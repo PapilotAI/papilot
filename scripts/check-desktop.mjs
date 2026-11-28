@@ -393,6 +393,9 @@ try {
   await captureZoom('zoom');
   // A pop-out open when the main window closes remembers where it was.
   const openSource = async window => {
+    // At 1.25 a small screen's window is too narrow for the task list, which
+    // holds the file menu; the saved interface size stays as it is.
+    await window.evaluate(() => window.papilotDesktop.setZoom(1));
     await window.locator('.manuscript-row').getByRole('button', { name: /^(Files|文件)/ }).click();
     await window.getByRole('list', { name: /^(Repository files|仓库文件)$/ }).getByRole('button', { name: 'main.tex', exact: true }).click();
     const [popup] = await Promise.all([application.waitForEvent('window'), window.getByRole('button', { name: /^(Open in a new window|在新窗口中打开)$/ }).click()]);
