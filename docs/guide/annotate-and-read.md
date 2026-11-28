@@ -33,6 +33,7 @@ The **Marking tools** rail sits beside the PDF on desktop and floats along the b
 ## AI review and agent-created notes
 
 - **Read-only `/ai-review`**: run `/ai-review` in **New task** (with a read-only-capable agent such as Codex, Claude, GLM or Papilot Writer) to get short, line-anchored suggestions under **AI suggestions** without editing any files; click **Keep on manuscript** (bookmark icon) on any finding you want to keep as a manuscript note.
+- Antigravity can read the current review's PDF and its line-anchored text. If a command needs approval, ask Antigravity to continue using the supplied text, or switch agents in the review.
 - **Agent-placed annotations**: ask an ordinary task to read external feedback (for example from a pasted referee report or `comments.txt`) and place anchored annotations directly onto your manuscript PDF.
 - **Voice notes (macOS)**: enable the optional **Settings → Experiments → Typeless voice notes** integration to trigger your configured Typeless dictation shortcut when creating a PDF note ([Experimental Features](experiments.md#typeless-voice-notes-macos)).
 

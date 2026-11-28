@@ -6,6 +6,7 @@ Notable changes to Papilot, newest first. The format follows [Keep a Changelog](
 
 ### Fixed
 
+- Let Antigravity read the current AI review's PDF on the first turn and when continuing, including after moving the paper. When a tool needs approval during AI review, Papilot reports the permission error. ([#374](https://github.com/PapilotAI/papilot/issues/374))
 - Saving a task's LaTeX file, or committing a file open in the source editor, no longer occasionally stops the editor with “Field is not present in this state”. The bars beside changed lines and their marks along the scrollbar now stay in place and follow the new text they compare with.
 
 ## [0.15.0] - 2026-11-28

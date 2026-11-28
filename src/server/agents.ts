@@ -14,6 +14,8 @@ import { DATA, ROOT } from './paths.ts';
 import { imageType } from './attachments.ts';
 import { ClaudeText } from './claude-text.ts';
 import { antigravityLimits } from './antigravity-usage.ts';
+import { reviewPdfInstruction, type ReviewSnapshot } from './ai-review.ts';
+import { realPath } from './real-path.ts';
 
 // Papilot drives every agent through the request and notification surface of
 // the Codex app-server: thread/start, thread/resume, turn/start,
@@ -54,6 +56,7 @@ export { agentDirs, findExecutable };
 export interface Thread { permissions?: TaskPermissions; readOnly?: boolean; ephemeral?: boolean; webSearch?: boolean; mcp?: { command: string; args: string[] }; cwd: string; instructions: string; model: string | null; started: boolean }
 export interface Turn { id: string; threadId: string; clientId?: string; status: 'inProgress' | 'completed' | 'interrupted' | 'failed'; stop: () => void }
 export interface Item { id: string; type: string; [key: string]: unknown }
+type AiReviewTurn = Pick<ReviewSnapshot, 'pdf'>;
 
 // Shared bookkeeping: threads, turns and the notifications Papilot expects.
 export abstract class Adapter extends EventEmitter implements AgentRuntime {
@@ -61,7 +64,7 @@ export abstract class Adapter extends EventEmitter implements AgentRuntime {
   protected threads = new Map<string, Thread>();
   protected turns = new Map<string, Turn>();
   abstract start(): Promise<void>;
-  protected abstract run(turn: Turn, thread: Thread, text: string, effort: string | null, images: string[]): void;
+  protected abstract run(turn: Turn, thread: Thread, text: string, effort: string | null, images: string[], aiReview?: AiReviewTurn): void;
   protected account(): unknown { return { account: null, requiresOpenaiAuth: false }; }
   protected models(): unknown { return { data: [] }; }
   protected limits(): unknown { throw new Error('This agent does not report usage.'); }
@@ -95,7 +98,7 @@ export abstract class Adapter extends EventEmitter implements AgentRuntime {
       const settings = { ...thread, cwd: params.cwd || thread.cwd };
       setImmediate(() => {
         if (turn.status !== 'inProgress') return;
-        try { this.run(turn, settings, text, params.effort || null, images); }
+        try { this.run(turn, settings, text, params.effort || null, images, params.aiReview); }
         catch (error) { this.finish(turn, 'failed', error instanceof Error ? error.message : String(error)); }
       });
       return { turn: { id: turn.id } };
@@ -696,13 +699,13 @@ export class AntigravityAgent extends Adapter {
   protected models() {
     return { data: this.catalog.map(model => ({ model: model.model, displayName: model.displayName, isDefault: model.isDefault, supportedReasoningEfforts: model.efforts.map(effort => ({ reasoningEffort: effort })), defaultReasoningEffort: model.defaultEffort })) };
   }
-  protected run(turn: Turn, thread: Thread, text: string, effort: string | null, images: string[]) {
-    // Attachments live outside the worktree. Grant read access to only the
-    // selected files for this invocation; adding their directory as a workspace
-    // would also expose other tasks' attachments and permit writes there.
-    const permissions = thread.readOnly ? 'plan' : thread.permissions || 'workspace';
+  protected run(turn: Turn, thread: Thread, text: string, effort: string | null, images: string[], aiReview?: AiReviewTurn) {
+    // Attachments and the preserved review PDF can live outside the worktree.
+    // Grant access to individual files for this invocation only.
+    const permissions = thread.readOnly ? 'plan' : aiReview ? 'workspace' : thread.permissions || 'workspace';
     const full = permissions === 'full';
     const settings: Record<string, unknown> = { toolPermission: full ? 'always-proceed' : 'request-review', allowNonWorkspaceAccess: full, enableTerminalSandbox: false };
+    const allow: string[] = [];
     try {
       const files = images.map(file => {
         const resolved = fs.realpathSync(file);
@@ -712,14 +715,27 @@ export class AntigravityAgent extends Adapter {
       if (files.length) {
         for (const [index, file] of files.entries()) text = text.replaceAll(images[index], file);
         text += '\n\nOpen the attached images with your file/image tools: ' + files.map(file => JSON.stringify(file)).join(', ') + '. If your tools cannot view an image, tell the user rather than guessing what it contains.';
-        settings.permissions = { allow: files.map(file => `read_file(${file})`) };
+        allow.push(...files.map(file => `read_file(${file})`));
       }
     } catch (error) { this.finish(turn, 'failed', error instanceof Error ? error.message : String(error)); return; }
-    if (this.isolation) {
-      const prevAllow = ((settings.permissions as { allow?: string[] } | undefined)?.allow) || [];
-      const isoAllow = typeof this.isolation === 'object' ? this.isolation.files.map(file => `write_file(${file})`) : [];
-      settings.permissions = { allow: [...prevAllow, ...isoAllow], ask: [], deny: [...(this.isolation === 'read-only' ? ['read_file(*)', 'write_file(*)'] : []), 'command(*)', 'read_url(*)', 'execute_url(*)', 'mcp(*)'] };
+    if (aiReview) {
+      let file: string | undefined;
+      if (aiReview.pdf) {
+        try {
+          const resolved = realPath(aiReview.pdf);
+          if (fs.lstatSync(aiReview.pdf).isFile() && !/[()[\]{}*?\r\n]/.test(resolved)) file = resolved;
+        } catch { /* The PDF is optional because the worktree has the line text. */ }
+      }
+      if (file) {
+        allow.push(`read_file(${file})`);
+        text += '\n\n' + reviewPdfInstruction(file);
+      }
+      text += '\n\nUse your file-reading tool for the supplied PDF text and line IDs. Antigravity declines shell commands that need approval during this review.';
     }
+    if (this.isolation) {
+      const isoAllow = typeof this.isolation === 'object' ? this.isolation.files.map(file => `write_file(${file})`) : [];
+      settings.permissions = { allow: [...allow, ...isoAllow], ask: [], deny: [...(this.isolation === 'read-only' ? ['read_file(*)', 'write_file(*)'] : []), 'command(*)', 'read_url(*)', 'execute_url(*)', 'mcp(*)'] };
+    } else if (allow.length) settings.permissions = { allow };
     const conversation = this.conversations[turn.threadId], entry = this.catalog.find(model => model.model === thread.model);
     const model = entry ? entry.ids[effort || entry.defaultEffort || ''] || Object.values(entry.ids)[0] : thread.model;
     // agy has no separate system prompt: the first turn carries Papilot's instructions.
@@ -770,13 +786,12 @@ export class AntigravityAgent extends Adapter {
       // an empty response. Only a finished final reply shows the agent went on
       // to complete its turn after a denial; progress text is not that reply.
       // The timeline keeps the denied operation and its target; the error is a
-      // fixed sentence so the app can translate it. A read-only helper cannot
-      // change its permissions and Always proceed is already broadest, so
-      // neither gets advice about them.
+      // fixed sentence so the app can translate it. Only editing tasks using
+      // narrower permissions can switch to Always proceed.
       if (result?.status === 'SUCCESS' && denied.length && !(lastReply >= 0 && lastReply === lastStep)) {
         const tool = lastTool;
         if (tool?.index === lastStep && actions.some(action => action.action === tool.name)) this.item(turn, { ...tool.item, status: 'declined' });
-        return this.finish(turn, 'failed', thread.readOnly || full ? 'Antigravity stopped because an operation needed permission.' : 'Antigravity stopped because an operation needed permission. Ask it to continue without that operation, or select Always proceed (approves all tools) and ask it to continue.');
+        return this.finish(turn, 'failed', aiReview || thread.readOnly || full ? 'Antigravity stopped because an operation needed permission.' : 'Antigravity stopped because an operation needed permission. Ask it to continue without that operation, or select Always proceed (approves all tools) and ask it to continue.');
       }
       // agy retries a failed model request itself and records each failed
       // attempt as an error step. It still reports the turn as an error when a

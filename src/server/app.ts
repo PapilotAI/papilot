@@ -55,6 +55,7 @@ import { PaperCreations } from './create-paper.ts';
 import { Universe } from './universe.ts';
 import { DATA, pageViewDir } from './paths.ts';
 import { registerAiReviewRoutes } from './ai-review-routes.ts';
+import { resolveReviewPdf } from './ai-review.ts';
 import { detectLatex, detectPhitex } from './latex-installation.ts';
 import { readCompiler, writeCompiler } from '../../engine/src/core/config.ts';
 import { systemRequirements } from './system-requirements.ts';
@@ -196,6 +197,7 @@ export async function buildApp(options: AppOptions) {
   // started before the paper first switched documents and stamped it.
   const taskDocument = (task: Task) => store.findTask(task.id)?.document ?? task.document;
   workspace.prepareReview = (task, worktree) => manuscripts.captureReview(store.project(task.projectId).path, worktree, task.id, task.document);
+  workspace.resolveReviewPdf = (task, snapshot) => resolveReviewPdf(store, manuscripts, task, snapshot);
   workspace.sourcePages = (task, file, lines) => manuscripts.sourcePages(task.projectId, file, lines, taskDocument(task));
   workspace.paperBuild = task => manuscripts.paperBuild(task.projectId, taskDocument(task));
   // One literature library serves every paper; agents read the PDFs of the

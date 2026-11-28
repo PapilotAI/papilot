@@ -5,7 +5,7 @@ import { CollaborationRuntime, type CollaborationHost } from './collaboration-ru
 import { collaborationReady, resolveCollaborationConfig } from './collaboration-auto.ts';
 import { CodexUsageTracker, normalizeCodexUsage, normalizeTurnUsage } from './activity.ts';
 import type { WorkflowChange } from './collaboration-edits.ts';
-import { aiReviewInstructions, parseAiReview, reviewPrompt, saveReviewText, type ReviewSnapshot } from './ai-review.ts';
+import { aiReviewInstructions, originalReviewRequest, parseAiReview, reviewPrompt, reviewTextPath, saveReviewText, type ReviewSnapshot } from './ai-review.ts';
 import { createHash, randomUUID } from 'node:crypto';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
@@ -490,6 +490,7 @@ export class Workspace extends EventEmitter {
   // request passed; one resumed after a restart uses prepareReview.
   private reviewCopies = new Map<string, (worktree: string, document?: string) => Promise<ReviewSnapshot>>();
   prepareReview: (task: Task, worktree: string) => Promise<ReviewSnapshot> = async () => { throw new Error('The PDF snapshot for this review is unavailable. Start a new AI review.'); };
+  resolveReviewPdf?: (task: Task, snapshot: ReviewSnapshot) => Promise<string | undefined>;
   /** The manuscript pages where lines of a paper file print; app.ts connects the manuscript builds. */
   paperTools?: PaperToolCall;
   private toolBridge = new AgentToolBridge(PAPER_TOOLS);
@@ -1088,7 +1089,8 @@ export class Workspace extends EventEmitter {
     // it. Runs saved before startedAt existed count once something followed them.
     const turns = runs.filter(run => replies.has(run.id)).map((run, index) => {
       const reply = replies.get(run.id)!;
-      return `Earlier turn ${index + 1}, request:\n${run.prompt}\n\nEarlier turn ${index + 1}, ${reply.length ? 'reply:\n' + reply.join('\n\n') : 'no reply.'}`;
+      const request = task.mode === 'review' ? originalReviewRequest(run) : run.prompt;
+      return `Earlier turn ${index + 1}, request:\n${request}\n\nEarlier turn ${index + 1}, ${reply.length ? 'reply:\n' + reply.join('\n\n') : 'no reply.'}`;
     });
     if (!turns.length) return '';
     return 'Papilot handoff: earlier turns of this task ran in another agent session, which you cannot see. Its conversation follows, oldest first. '
@@ -1154,13 +1156,13 @@ export class Workspace extends EventEmitter {
         await delay(1000);
       }
     }
-    let snapshot: ReviewSnapshot | undefined, file = '';
+    let snapshot: ReviewSnapshot | undefined;
     if (task.mode === 'review') try {
       // The copy compiles the document the engine recorded for it, also when
       // the paper switched to another while it was being made.
       const document = typeof info.document === 'string' ? info.document : task.document, fresh = this.reviewCopies.get(taskId);
       snapshot = await (fresh ? fresh(info.worktree, document) : this.prepareReview({ ...task, document }, info.worktree));
-      file = await saveReviewText(info.worktree, snapshot);
+      await saveReviewText(info.worktree, snapshot);
     } catch (error) {
       // Discard the copy, so a retry copies the manuscript again with the author's fixes.
       if (await client.post(`${taskRoute(task.name)}/finish`, { force: true }).then(result => result?.finished === true, () => false)) this.store.updateTask(taskId, { preparation: {} });
@@ -1170,8 +1172,8 @@ export class Workspace extends EventEmitter {
       const run = this.store.runByKey('initial-' + taskId);
       if (snapshot) {
         this.store.saveReviewInput(taskId, snapshot);
-        // The review reads the PDF of this exact copy.
-        if (run?.status === 'queued') this.store.saveRun({ ...run, prompt: reviewPrompt(run.prompt, snapshot, file) });
+        // An unprepared review from an older version still has its raw request.
+        if (run?.status === 'queued' && !run.reviewRequestOnly) this.store.saveRun({ ...run, reviewRequestOnly: true });
       }
       this.store.updateTask(taskId, { worktree: info.worktree, deferred: info.deferred === true, ...(typeof info.document === 'string' ? { document: info.document } : {}), ...(snapshot ? { aiReview: { key: snapshot.key } } : {}), status: run?.status === 'queued' ? 'queued' : 'idle', preparation: null, error: null });
     });
@@ -1214,15 +1216,13 @@ export class Workspace extends EventEmitter {
       if (task.error) prompt += '\n\nLatest task/review error:\n' + task.error + '\nThe latest accepted manuscript is at ' + this.store.project(task.projectId).path + '. You may read it to understand accepted changes, but must only edit your isolated task worktree. Prepare a revised proposal for another review; never write to or accept changes in the manuscript checkout.';
     }
     if (files.length) prompt = (prompt || 'The user attached reference material without an instruction. Briefly identify the material and ask what they would like to do with it. Do not change the manuscript yet.') + this.attachments.prompt(files);
-    // A new AI review adds its PDF once its copy is prepared. Later messages
-    // save the text again: a review started by an older Papilot has no file.
+    // Ensure a review started by an older Papilot has its line text.
     if (task.mode === 'review' && !options.admit) {
-      const snapshot = this.store.reviewInput(taskId);
-      prompt = reviewPrompt(prompt, snapshot, await saveReviewText(task.worktree, snapshot));
+      await saveReviewText(task.worktree, this.store.reviewInput(taskId));
     }
     const noteOptionsRequested = task.mode !== 'review' && this.agentOf(task) !== 'collaboration' && !isManualAgent(this.agentOf(task)) && Boolean(options.notes?.length || options.reviewNotes?.length) && this.store.preference<boolean>('note-alternatives') === true;
     if (noteOptionsRequested) prompt += '\n\n' + preparedNoteOptionsInstructions(this.store.preference('note-alternative-range'));
-    const run: Run = { id: randomUUID(), taskId, requestKey, prompt, ...(noteOptionsRequested ? { noteOptionsRequested } : {}), ...(files.length ? { attachments: files } : {}), feedbackCursor: cursor, status: 'queued', createdAt: Date.now(), finishedAt: null, reviewRound: 0 };
+    const run: Run = { id: randomUUID(), taskId, requestKey, prompt, ...(task.mode === 'review' ? { reviewRequestOnly: true } : {}), ...(noteOptionsRequested ? { noteOptionsRequested } : {}), ...(files.length ? { attachments: files } : {}), feedbackCursor: cursor, status: 'queued', createdAt: Date.now(), finishedAt: null, reviewRound: 0 };
     const meta: MessageMeta = { ...(options.skill ? { skill: { id: options.skill.id, name: options.skill.name, ...(options.skill.icon ? { icon: options.skill.icon } : {}) } } : {}), ...(options.notes?.length ? { notes: summarizeNotes(options.notes) } : options.reviewNotes?.length ? { notes: options.reviewNotes } : {}), ...(summary ? { feedback: summary } : {}), ...(options.feedback ? { sendsFeedback: true } : {}), ...(options.build ? { build: options.build } : {}) };
     if (options.groupInstructions && Object.keys(options.groupInstructions).length) meta.groupInstructions = options.groupInstructions;
     if (meta.notes && text.trim()) meta.request = text.trim();
@@ -1679,7 +1679,12 @@ ${['antigravity', 'zcode'].includes(runAgent) ? 'Use file tools for manuscript e
     const permissionMode = task.mode !== 'review' && !['codex', 'collaboration', 'claude', 'glm', 'papilot'].includes(runAgent)
       ? agent.permissionOptions?.().find(option => option.value === (task.permissions || 'workspace')) : undefined;
     const remembered = (task.memoryDigest ?? '') === memoryDigest(memory) ? '' : memoryUpdate(memory) + '\n\n';
-    const message = (task.handoff ? this.handoffPrompt(task, run) : '') + run.prompt;
+    const snapshot = task.mode === 'review' ? this.store.reviewInput(task.id) : undefined;
+    const pdf = snapshot && this.resolveReviewPdf ? await this.resolveReviewPdf(task, snapshot).catch(() => undefined) : snapshot?.pdf;
+    if (this.closing || this.active.get(task.id)?.id !== run.id) return;
+    const aiReview = snapshot && runAgent === 'antigravity' ? { pdf } : undefined;
+    const request = snapshot ? reviewPrompt(originalReviewRequest(run), { ...snapshot, pdf: aiReview ? undefined : pdf }, reviewTextPath(task.worktree)) : run.prompt;
+    const message = (task.handoff ? this.handoffPrompt(task, run) : '') + request;
     const prompt = remembered + (permissionMode
       ? `Papilot settings update: current permissions are ${permissionMode.label}. This supersedes earlier Papilot messages fixing the access mode, including claims that shell commands are unavailable. ${taskAccessInstructions}\n\n${message}`
       : message);
@@ -1710,7 +1715,7 @@ ${['antigravity', 'zcode'].includes(runAgent) ? 'Use file tools for manuscript e
     const serviceTier = exec ? undefined : effectiveServiceTier(model, task.serviceTier);
     // Apply the native policy (including configured roots and tmp exclusions)
     // and the current worktree reviewer even on already-loaded threads.
-    try { result = await agent.request('turn/start', { threadId: task.threadId, input, cwd: task.worktree, ...permissions?.turn, ...reviewer, clientUserMessageId: run.id, ...(activeModel ? { model: activeModel } : {}), ...(effort ? { effort } : {}), ...(codex && serviceTier ? { serviceTier } : {}) }); }
+    try { result = await agent.request('turn/start', { threadId: task.threadId, input, cwd: task.worktree, ...permissions?.turn, ...reviewer, clientUserMessageId: run.id, ...(activeModel ? { model: activeModel } : {}), ...(effort ? { effort } : {}), ...(codex && serviceTier ? { serviceTier } : {}), ...(aiReview ? { aiReview } : {}) }); }
     catch (error) {
       if (this.active.get(task.id)?.id !== run.id) return;
       if (error instanceof RpcResponseError) throw error;

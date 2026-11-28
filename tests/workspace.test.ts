@@ -3154,6 +3154,22 @@ test('an adapter that refuses read-only tasks can still run editing turns', asyn
   } finally { f.close(); }
 });
 
+test('closing the workspace while recovering an AI review PDF leaves the turn unsent', { timeout: 5000 }, async () => {
+  const f = fixture(), resolving = deferred<void>(), pdf = deferred<string | undefined>();
+  f.workspace.resolveReviewPdf = () => { resolving.resolve(); return pdf.promise; };
+  try {
+    f.store.updateTask(f.task.id, { mode: 'review', worktree: reviewCopy(), aiReview: { key: 'saved-review' } });
+    f.store.saveReviewInput(f.task.id, { key: 'saved-review', lines: [] });
+    f.codex.ready = true;
+    await f.workspace.enqueue(f.task.id, 'Continue reviewing.', 'review-before-shutdown');
+    await resolving.promise;
+    await f.workspace.close();
+    pdf.resolve('/saved-review.pdf');
+    await tick();
+    assert.ok(!f.codex.calls.some(call => call.method === 'turn/start'));
+  } finally { pdf.resolve(undefined); f.close(); }
+});
+
 test('AI review uses normal agent tools and approvals, saves PDF notes, and never publishes or delivers edits', async () => {
   const f = fixture();
   try {
@@ -3275,7 +3291,7 @@ test('creating an AI review skill task persists its snapshot and queues review-o
     assert.equal(created.status, 'queued');
     assert.deepEqual(f.store.reviewInput(created.id), reviewInput);
     assert.equal(savedText(worktree), 'p1-l1\tRead this claim.\n');
-    assert.ok(f.store.runs().find(run => run.taskId === created.id)!.prompt.includes(path.join(worktree, '.papilot-pdf-lines.txt')));
+    assert.ok(f.store.runs().find(run => run.taskId === created.id)!.reviewRequestOnly);
     assert.match(f.store.runs().find(run => run.taskId === created.id)!.prompt, /do not edit, rewrite, commit, or apply changes/i);
     assert.equal(f.store.items(created.id)[0].meta?.skill?.id, 'ai-review');
     assert.equal(f.store.items(created.id)[0].text, '');
