@@ -1,13 +1,40 @@
 // Where a note on the PDF comes from in the LaTeX source. Reading the page
 // takes a long paper hundreds of milliseconds, so this runs in the PDF
 // reader's worker thread (see pdf-reader.ts), never on the server's event loop.
-import { execFile } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
-import { promisify } from 'node:util';
+import { SynctexIndex } from '../../engine/src/render/synctex.ts';
 
 type Rect = [number, number, number, number];
-const exec = promisify(execFile);
+
+const isWindowsPath = (value: string) => /^[a-z]:[\\/]/i.test(value) || value.startsWith('\\\\') || value.startsWith('//');
+const pathApi = (a: string, b?: string) => (process.platform === 'win32' || isWindowsPath(a) || (b ? isWindowsPath(b) : false) ? path.win32 : path);
+
+export function resolveSynctexInput(input: string, base: string) {
+  const api = pathApi(input, base);
+  return api.resolve(base, input);
+}
+
+export function relativeInside(root: string, target: string) {
+  const api = pathApi(root, target);
+  const inside = (base: string, file: string) => {
+    const relative = api.relative(base, file);
+    if (!relative || relative === '..' || relative.startsWith('..' + api.sep) || api.isAbsolute(relative)) return null;
+    return relative.split(api.sep).join('/');
+  };
+  const direct = inside(root, target);
+  if (direct) return direct;
+  // Handle filesystem aliases such as macOS /var -> /private/var when TeX
+  // records the canonical path while the caller passes the symlinked root.
+  try { return inside(fs.realpathSync(root), fs.realpathSync(target)); }
+  catch { return null; }
+}
+
+const samePath = (a: string, b: string) => {
+  const api = pathApi(a, b);
+  const left = api.resolve(a), right = api.resolve(b);
+  return api === path.win32 ? left.toLowerCase() === right.toLowerCase() : left === right;
+};
 
 // `synctex edit` maps a PDF position (big points from the top-left corner) to
 // the source file and line that produced it.
@@ -98,9 +125,9 @@ export interface MarkPage {
 }
 export interface MarkRequest {
   pdf: string; page: number; rect: Rect; rects: Rect[]; selected: string;
-  // The compiled copy's source folder, the paper's source folder within the
-  // project, and the working tree the lines are followed into.
-  root?: string; sourceDir?: string; working?: string;
+  // The compiled copy's source folder, the directory TeX ran in, the paper's
+  // source folder within the project, and the working tree the lines are followed into.
+  root?: string; cwd?: string; sourceDir?: string; working?: string;
 }
 // `compiled` is where the mark is in the compiled copy of its file, before
 // following it into the working tree, for callers that follow it themselves.
@@ -113,7 +140,7 @@ export interface Located { quote: string; source: { file: string; lines: [number
 export async function locateMark(
   document: { length: number; page(index: number): MarkPage },
   request: MarkRequest,
-  { containsCenter, opcodesWithin }: { containsCenter: (clip: Rect, rect: Rect) => boolean; opcodesWithin: (a: string[], b: string[], timeout: number) => LineOp[] | null },
+  { containsCenter, opcodesWithin, synctex }: { containsCenter: (clip: Rect, rect: Rect) => boolean; opcodesWithin: (a: string[], b: string[], timeout: number) => LineOp[] | null; synctex?: SynctexIndex },
 ): Promise<Located | null> {
   const { pdf, page, rect, rects, selected } = request;
   if (!Number.isInteger(page) || page < 0 || page >= document.length) return null;
@@ -135,14 +162,40 @@ export async function locateMark(
     if (marked.length > 1) points.push(centre(line.chars[marked[marked.length - 1]].rect));
   }
   if (!points.length) points.push(...clips.slice(0, 12).map(centre));
-  const hits = (await Promise.all(points.map(([x, y]) => exec('synctex', ['edit', '-o', `${page + 1}:${(x - x0).toFixed(1)}:${(y - y0).toFixed(1)}:${pdf}`]).then(r => parseSynctex(r.stdout), () => null)))).filter(hit => hit !== null);
-  const files = new Map<string, { input: string; lines: number[] }>();
-  for (const hit of hits) {
-    const relative = path.relative(request.root || path.dirname(hit.input), hit.input);
-    const file = path.posix.join(request.sourceDir || '', (relative.startsWith('..') ? path.basename(hit.input) : relative).split(path.sep).join('/'));
-    files.set(file, { input: hit.input, lines: [...(files.get(file)?.lines || []), hit.line] });
+  const ownIndex = !synctex;
+  const index = synctex ?? new SynctexIndex(pdf, { root: request.root, cwd: request.cwd });
+  const base = request.cwd || request.root || path.dirname(pdf);
+  const files = new Map<string, { input: string; lines: number[]; exists: boolean }>();
+  try {
+    for (const [x, y] of points) {
+      let chosen: { file: string; input: string; line: number; exists: boolean } | null = null;
+      for (const hit of index.edit(page + 1, x - x0, y - y0)) {
+        const input = resolveSynctexInput(hit.input, base);
+        if (request.root) {
+          const relative = relativeInside(request.root, input);
+          if (!relative) continue;
+          const exists = fs.existsSync(input);
+          const file = path.posix.join(request.sourceDir || '', relative);
+          if (exists) { chosen = { file, input, line: hit.line, exists: true }; break; }
+          chosen ??= { file, input, line: hit.line, exists: false };
+        } else {
+          const file = path.posix.join(request.sourceDir || '', pathApi(input).basename(input));
+          chosen = { file, input, line: hit.line, exists: fs.existsSync(input) };
+          break;
+        }
+      }
+      if (!chosen) continue;
+      const prev = files.get(chosen.file);
+      files.set(chosen.file, {
+        input: prev?.exists ? prev.input : chosen.input,
+        lines: [...(prev?.lines || []), chosen.line],
+        exists: Boolean(prev?.exists || chosen.exists),
+      });
+    }
+  } finally {
+    if (ownIndex) index.close();
   }
-  const [file, found] = [...files].sort((a, b) => b[1].lines.length - a[1].lines.length)[0] || [];
+  const [file, found] = [...files].sort((a, b) => Number(b[1].exists) - Number(a[1].exists) || b[1].lines.length - a[1].lines.length)[0] || [];
   if (!file || !found) return { quote, source: null };
   const source = fs.existsSync(found.input) ? fs.readFileSync(found.input, 'utf8').split('\n') : [];
   const lines = settleLines(source, [Math.min(...found.lines), Math.max(...found.lines)], first, last);
@@ -150,7 +203,7 @@ export async function locateMark(
   // The build compiled a copy of the source; the working tree may have
   // moved on since, by later edits or because these are older pages.
   const working = request.working && path.join(request.working, ...file.split('/'));
-  if (working && path.resolve(working) !== path.resolve(found.input)) {
+  if (working && !samePath(working, found.input)) {
     if (!fs.existsSync(working)) return { quote, source: null, compiled };
     const now = fs.readFileSync(working, 'utf8').split('\n');
     if (now.length !== source.length || now.some((line, index) => line !== source[index])) {

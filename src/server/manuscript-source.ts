@@ -8,6 +8,7 @@ import { ENGINE } from './paths.ts';
 import type { SourceFile, SourcePlace, SourceSave } from '../shared.ts';
 import type { Manuscripts } from './manuscript.ts';
 import { placeLines } from './build-problems.ts';
+import { relativeInside } from './note-location.ts';
 
 // Manual LaTeX edits from the manuscript PDF. A click names a passage of the
 // compiled snapshot; the author edits its file as it is now, beside the file's
@@ -125,8 +126,7 @@ export async function locateSource(manuscripts: Manuscripts, projectId: string, 
   // the file as it is now, keeping a passage edited since then.
   const source = (await manuscripts.locate(projectId, key, page, rect, rects, quote)).compiled;
   // Text a class or package printed, such as a title page, has no source in the paper.
-  const relative = source && path.relative(manuscripts.compiled(projectId, key).root, source.input);
-  if (!source || !relative || relative.startsWith('..') || path.isAbsolute(relative)) return { source: null };
+  if (!source || !relativeInside(manuscripts.compiled(projectId, key).root, source.input)) return { source: null };
   const { splitLines, opcodesWithin, paragraph } = await engine();
   let compiled: string;
   try { compiled = fs.readFileSync(source.input, 'utf8'); }
@@ -230,7 +230,7 @@ export async function placeCompiledSource(build: ReturnType<Manuscripts['compile
         }) };
       }
       finally { raw.destroy(); }
-    }, anchorQuote);
+    }, anchorQuote, { root: build.root, cwd: build.cwd });
     return { place };
   } finally { document.close(); }
 }

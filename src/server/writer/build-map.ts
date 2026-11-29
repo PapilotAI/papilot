@@ -16,7 +16,7 @@ import { blankComments, contentsEntry, onlyInput } from './plain-text.ts';
 // text line by line; what an edit added only shows after the next build.
 
 /** A build of the paper: its PDF and the snapshot of the source folder it compiled. */
-export interface CompiledPaper { pdf: string; root: string; sourceDir: string; builtAt?: number; pages?: number }
+export interface CompiledPaper { pdf: string; root: string; cwd?: string; sourceDir: string; builtAt?: number; pages?: number }
 
 export interface Place { file: string; line: number }
 export interface TracedHeading extends Place { kind: string; level: number; number: string; title: string; page?: string; anchor?: string; labels: string[]; ranges: Record<string, [number, number][]>; changed?: boolean }

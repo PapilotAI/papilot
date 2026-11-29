@@ -18,7 +18,8 @@ import type { Annotation, BuildProblem, BuildProgress, BuildRepairResult, GitDif
 import { ignorePattern } from '../commit.ts';
 import { PdfReader } from './pdf-reader.ts';
 import { annotatePdf, type ExportNote } from './annotated-pdf.ts';
-import { collectProblems, countProblems, locateProblems, scrubLog, sortProblems, syncView, type StoredProblem } from './build-problems.ts';
+import { SynctexIndex } from '../../engine/src/render/synctex.ts';
+import { collectProblems, countProblems, locateProblems, scrubLog, sortProblems, syncViewFrom, type StoredProblem } from './build-problems.ts';
 import { parseLatexRepair } from './latex-repair.ts';
 import { MEMORY_PATHS } from './memory.ts';
 // Where a note comes from in the source, worked out in the PDF reader's worker.
@@ -471,7 +472,7 @@ function unexplainedErrors(details: string[], problems: StoredProblem[]) {
 // `problems` come from the last finished build. They are placed on the PDF
 // named `problemsKey`; a failed build has no PDF of its own to place them on.
 interface Build {
-  tree: string; status: ManuscriptBuild['status']; key?: string; pdf?: string; root?: string; sourceDir?: string; pages?: [number, number][]; builtAt?: number; error?: string; progress?: BuildProgress;
+  tree: string; status: ManuscriptBuild['status']; key?: string; pdf?: string; root?: string; cwd?: string; sourceDir?: string; pages?: [number, number][]; builtAt?: number; error?: string; progress?: BuildProgress;
   problems?: StoredProblem[]; problemsKey?: string; log?: string; logFolder?: string; previewOnly?: () => boolean;
   failureId?: string; failedProject?: BuildProject;
   // Stops the compilation when the paper compiles another document instead.
@@ -495,7 +496,7 @@ export class Manuscripts extends EventEmitter {
   // pass may already have replaced; reading words, locating and exporting on
   // those pages must still work. Builds keep their folders (and SyncTeX) until
   // the cache is pruned days later.
-  private shown = new Map<string, { pdf: string; root?: string; sourceDir?: string; document?: string }>();
+  private shown = new Map<string, { pdf: string; root?: string; cwd?: string; sourceDir?: string; document?: string }>();
   // The root document each paper compiles, as its latest build found it.
   private documents = new Map<string, string>();
   // Each paper's working tree, where located lines are followed to.
@@ -572,13 +573,13 @@ export class Manuscripts extends EventEmitter {
     this.roots.set(this.sessions.get(projectId)?.projectId || projectId, root);
   }
 
-  private remember(projectId: string, key: string, pdf: string, root?: string, sourceDir?: string, document?: string) {
+  private remember(projectId: string, key: string, pdf: string, root?: string, sourceDir?: string, document?: string, cwd?: string) {
     const id = `${projectId}:${key}`;
     this.shown.delete(id);
-    this.shown.set(id, { pdf, root, sourceDir, document });
+    this.shown.set(id, { pdf, root, cwd, sourceDir, document });
     if (this.shown.size > 200) this.shown.delete(this.shown.keys().next().value!);
     const session = this.sessions.get(projectId);
-    if (session) this.remember(session.projectId, key, pdf, root, sourceDir, document);
+    if (session) this.remember(session.projectId, key, pdf, root, sourceDir, document, cwd);
   }
 
   private shownBuild(projectId: string, key: string) {
@@ -586,8 +587,8 @@ export class Manuscripts extends EventEmitter {
       const build = this.builds.get(id);
       if (build?.pdf && build.key === key) {
         const document = this.documents.get(id);
-        this.remember(id, key, build.pdf, build.root, build.sourceDir, document);
-        return { pdf: build.pdf, root: build.root, sourceDir: build.sourceDir, document };
+        this.remember(id, key, build.pdf, build.root, build.sourceDir, document, build.cwd);
+        return { pdf: build.pdf, root: build.root, cwd: build.cwd, sourceDir: build.sourceDir, document };
       }
     }
     const shown = key ? this.shown.get(`${projectId}:${key}`) : undefined;
@@ -743,7 +744,7 @@ export class Manuscripts extends EventEmitter {
   // Keep the previous pages visible while a newer working tree compiles.
   private start(projectId: string, root: string, tree: string, previous?: Build, force = false, tested?: { project: BuildProject; result: BuildInfo; pages: [number, number][] }) {
     if (previous?.key && previous.pdf) this.oldPdfs.set(`${root}:${previous.key}`, previous.pdf);
-    const build: Build = { tree, status: 'building', stop: new AbortController(), key: previous?.key, pdf: previous?.pdf, root: previous?.root, sourceDir: previous?.sourceDir, pages: previous?.pages, builtAt: previous?.builtAt, problems: previous?.problems, problemsKey: previous?.problemsKey, log: previous?.log, logFolder: previous?.logFolder };
+    const build: Build = { tree, status: 'building', stop: new AbortController(), key: previous?.key, pdf: previous?.pdf, root: previous?.root, cwd: previous?.cwd, sourceDir: previous?.sourceDir, pages: previous?.pages, builtAt: previous?.builtAt, problems: previous?.problems, problemsKey: previous?.problemsKey, log: previous?.log, logFolder: previous?.logFolder };
     this.builds.set(projectId, build);
     this.roots.set(projectId, root);
     this.roots.set(this.sessions.get(projectId)?.projectId || projectId, root);
@@ -759,25 +760,25 @@ export class Manuscripts extends EventEmitter {
         const sizes = (pdf: string) => pageSizes(mupdf, pdf);
         // A pass that latexmk follows with more work already shows the edit;
         // its pages replace the previous PDF while references settle.
-        const pass = async (preview: { pdf: string; root: string }) => {
+        const pass = async (preview: { pdf: string; root: string; cwd?: string }) => {
           if (this.builds.get(projectId) !== build || build.status !== 'building') return;
           const pages = await sizes(preview.pdf), key = createHash('sha256').update(preview.pdf).digest('hex').slice(0, 16);
           if (this.builds.get(projectId) !== build || build.status !== 'building') return;
           this.oldPdfs.set(`${root}:${key}`, preview.pdf);
-          this.remember(projectId, key, preview.pdf, preview.root, project!.source_dir || '', project!.main);
-          Object.assign(build, { key, pdf: preview.pdf, root: preview.root, sourceDir: project!.source_dir || '', pages, builtAt: Date.now() });
+          this.remember(projectId, key, preview.pdf, preview.root, project!.source_dir || '', project!.main, preview.cwd);
+          Object.assign(build, { key, pdf: preview.pdf, root: preview.root, cwd: preview.cwd, sourceDir: project!.source_dir || '', pages, builtAt: Date.now() });
           this.emit('change', projectId);
         };
-        const result = tested?.result ?? await new Builder(project, new Repo(root)).build(tree, ['full'], null, { force, signal: build.stop!.signal, priority: () => Date.now() - (this.viewed.get(projectId) ?? 0) < 15000 ? 'foreground' : 'normal', pass: (preview: { pdf: string; root: string }) => void pass(preview).catch(() => undefined), progress: (progress: Omit<BuildProgress, 'startedAt'>) => { if (this.builds.get(projectId) === build) build.progress = { ...progress, startedAt }; } });
+        const result = tested?.result ?? await new Builder(project, new Repo(root)).build(tree, ['full'], null, { force, signal: build.stop!.signal, priority: () => Date.now() - (this.viewed.get(projectId) ?? 0) < 15000 ? 'foreground' : 'normal', pass: (preview: { pdf: string; root: string; cwd?: string }) => void pass(preview).catch(() => undefined), progress: (progress: Omit<BuildProgress, 'startedAt'>) => { if (this.builds.get(projectId) === build) build.progress = { ...progress, startedAt }; } });
         const pages = tested?.pages ?? await sizes(result.pdf);
         const key = previewKey(result.key, result.pdf, result.root);
-        this.remember(projectId, key, result.pdf, result.root, project!.source_dir || '', project!.main);
+        this.remember(projectId, key, result.pdf, result.root, project!.source_dir || '', project!.main, result.cwd);
         if (this.builds.get(projectId) !== build) return;
         const log = String(result.pdf).replace(/\.pdf$/, '.log');
         let problems: StoredProblem[] = [];
         try { problems = collectProblems(await fs.promises.readFile(log), { cwd: result.cwd, root: result.root, sourceDir: project!.source_dir || '', outDir: path.dirname(result.pdf) }); } catch { /* A build without a readable log reports no problems. */ }
         problems.push(...unexplainedErrors(result.errors || [], problems).map((message): StoredProblem => ({ kind: 'error', severity: 'error', message: scrubLog(message, path.dirname(result.root)) })));
-        Object.assign(build, { status: 'ready', key, pdf: result.pdf, root: result.root, sourceDir: project!.source_dir || '', pages, builtAt: Date.now(), error: undefined, problems, problemsKey: key, log: fs.existsSync(log) ? log : undefined, logFolder: path.dirname(result.root) });
+        Object.assign(build, { status: 'ready', key, pdf: result.pdf, root: result.root, cwd: result.cwd, sourceDir: project!.source_dir || '', pages, builtAt: Date.now(), error: undefined, problems, problemsKey: key, log: fs.existsSync(log) ? log : undefined, logFolder: path.dirname(result.root) });
         // Place the problems now, so the list is ready when someone opens it.
         if (problems.length) void this.problems(projectId).catch(() => undefined);
       } catch (error) {
@@ -801,7 +802,7 @@ export class Manuscripts extends EventEmitter {
         if (!problems.length || unexplained.length) problems.push({ kind: 'error', severity: 'error', message: scrubLog([...(problems.length ? [] : [detail.message || 'The manuscript could not be compiled.']), ...unexplained].join('\n'), logFolder) });
         // The previous PDF stays on screen, and so do its warnings and places;
         // a pass of this build that was shown went with its folder.
-        Object.assign(build, { key: previous?.key, pdf: previous?.pdf, root: previous?.root, sourceDir: previous?.sourceDir, pages: previous?.pages, builtAt: previous?.builtAt });
+        Object.assign(build, { key: previous?.key, pdf: previous?.pdf, root: previous?.root, cwd: previous?.cwd, sourceDir: previous?.sourceDir, pages: previous?.pages, builtAt: previous?.builtAt });
         const shown = build.problemsKey && build.problemsKey === build.key ? (build.problems || []).filter(problem => problem.severity !== 'error') : [];
         Object.assign(build, { status: 'failed', failureId: randomUUID(), failedProject: project, error: message, problems: [...problems, ...shown], problemsKey: shown.length ? build.problemsKey : undefined, log: detail.log && fs.existsSync(detail.log) ? detail.log : undefined, logFolder });
       }
@@ -886,7 +887,7 @@ export class Manuscripts extends EventEmitter {
               bounds, width: bounds[2] - bounds[0], height: bounds[3] - bounds[1],
               search: (needle: string) => raw.search(needle, {}).flat().map(q => [Math.min(q[0], q[2], q[4], q[6]), Math.min(q[1], q[3], q[5], q[7]), Math.max(q[0], q[2], q[4], q[6]), Math.max(q[1], q[3], q[5], q[7])]),
             };
-          }));
+          }, undefined, { root: build.root, cwd: build.cwd }));
         } finally { for (const page of pages.values()) page.destroy(); document.close(); }
       })();
       placed.catch(() => this.located.delete(problems));
@@ -1099,21 +1100,24 @@ export class Manuscripts extends EventEmitter {
   paperBuild(projectId: string, document?: string) {
     const build = this.builds.get(this.existingSession(projectId, document));
     if (!build?.pdf || !build.root || !fs.existsSync(build.pdf) || (document && this.documentOf(projectId, build.key!) !== document)) return null;
-    return { pdf: build.pdf, root: build.root, sourceDir: build.sourceDir || '', builtAt: build.builtAt, pages: build.pages?.length };
+    return { pdf: build.pdf, root: build.root, cwd: build.cwd, sourceDir: build.sourceDir || '', builtAt: build.builtAt, pages: build.pages?.length };
   }
   async sourcePages(projectId: string, file: string, lines: number[], document?: string): Promise<number[] | null> {
     const build = this.builds.get(this.existingSession(projectId, document));
     if (!build?.pdf || !fs.existsSync(build.pdf) || (document && this.documentOf(projectId, build.key!) !== document)) return null;
     const relative = path.posix.relative(build.sourceDir || '', file.split(path.sep).join('/'));
-    if (relative.startsWith('..')) return [];
+    if (relative === '..' || relative.startsWith('../')) return [];
     const input = path.join(build.root || path.dirname(build.pdf), relative), pages = new Set<number>();
-    // A blank or preamble line prints nothing; the next few lines stand in for it.
-    await Promise.all(lines.slice(0, 12).map(async line => {
-      for (let next = line; next < line + 4; next++) {
-        const boxes = await syncView(build.pdf!, input, next);
-        if (boxes.length) { for (const box of boxes) pages.add(box.page + 1); return; }
+    const index = new SynctexIndex(build.pdf, { root: build.root, cwd: build.cwd });
+    try {
+      // A blank or preamble line prints nothing; the next few lines stand in for it.
+      for (const line of lines.slice(0, 12)) {
+        for (let next = line; next < line + 4; next++) {
+          const boxes = syncViewFrom(index, input, next);
+          if (boxes.length) { for (const box of boxes) pages.add(box.page + 1); break; }
+        }
       }
-    }));
+    } finally { index.close(); }
     return [...pages].sort((a, b) => a - b);
   }
   pdf(projectId: string, key: string) {
@@ -1125,9 +1129,9 @@ export class Manuscripts extends EventEmitter {
   /** The PDF named `key` and the folder its sources were compiled in, which
    *  holds `sourceDir` of the repository: the PDF shown now, or one shown
    *  shortly before whose files are still there. */
-  compiled(projectId: string, key: string) {
+  compiled(projectId: string, key: string): { pdf: string; root: string; cwd?: string; sourceDir: string } {
     const pdf = this.pdf(projectId, key), shown = this.shownBuild(projectId, key)!;
-    return { pdf, root: shown.root || path.dirname(pdf), sourceDir: shown.sourceDir || '' };
+    return { pdf, root: shown.root || path.dirname(pdf), ...(shown.cwd ? { cwd: shown.cwd } : {}), sourceDir: shown.sourceDir || '' };
   }
 
   async noteSections(projectId: string, key: string, notes: Annotation[]): Promise<NoteSections> {
@@ -1174,12 +1178,12 @@ export class Manuscripts extends EventEmitter {
   }
   /** Where a mark on a manuscript preview PDF is, followed into `working`'s files. */
   async locateShown(projectId: string, key: string, page: number, rect: Rect, rects: Rect[], selected: string, working: string) {
-    const { pdf, root, sourceDir } = this.compiled(projectId, key);
-    return this.pdfReader.locate({ pdf, page, rect, rects, selected, root, sourceDir, working });
+    const { pdf, root, cwd, sourceDir } = this.compiled(projectId, key);
+    return this.pdfReader.locate({ pdf, page, rect, rects, selected, root, cwd, sourceDir, working });
   }
   async locate(projectId: string, key: string, page: number, rect: Rect, rects: Rect[] = [], selected = '') {
     const pdf = this.pdf(projectId, key), build = this.shownBuild(projectId, key)!;
-    const located = await this.pdfReader.locate({ pdf, page, rect, rects, selected, root: build.root, sourceDir: build.sourceDir, working: this.roots.get(projectId) });
+    const located = await this.pdfReader.locate({ pdf, page, rect, rects, selected, root: build.root, cwd: build.cwd, sourceDir: build.sourceDir, working: this.roots.get(projectId) });
     if (!located) throw Object.assign(new Error('That page is not part of the manuscript.'), { statusCode: 400 });
     return located;
   }

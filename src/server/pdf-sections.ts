@@ -38,7 +38,7 @@ export async function readSectionNotes(document: PdfDocument, compiled: Compiled
   for (const note of notes) {
     if (!traced || note.key !== key) { anchored.push(note); continue; }
     await yieldToReader();
-    const located = await locate({ pdf: compiled.pdf, root: compiled.root, sourceDir: compiled.sourceDir, page: note.page, rect: note.rect, rects: note.rects || [], selected: note.quote }).catch(() => null);
+    const located = await locate({ pdf: compiled.pdf, root: compiled.root, cwd: compiled.cwd, sourceDir: compiled.sourceDir, page: note.page, rect: note.rect, rects: note.rects || [], selected: note.quote }).catch(() => null);
     anchored.push({ ...note, source: located?.source || null });
   }
   const layouts = new Map<number, SectionPageLayout>();

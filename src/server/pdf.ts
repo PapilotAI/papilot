@@ -183,7 +183,7 @@ export async function fullPaperSource(connect: Connect, root: string, name: stri
   const { key, document } = await fullPaperBuild(connect, root, name, round, 'after');
   const b = await builder(root, document), compiled = await b.completed(key);
   if (!compiled) throw notFound();
-  return { key, pdf: compiled.pdf, root: compiled.root, sourceDir: b.project.source_dir || '' };
+  return { key, pdf: compiled.pdf, root: compiled.root, ...(compiled.cwd ? { cwd: compiled.cwd } : {}), sourceDir: b.project.source_dir || '' };
 }
 
 /** A round's already-compiled PDF for the retained fallback reader, or a

@@ -252,6 +252,12 @@ export class Locator {
   cache = new Map<string, Box[]>();
   private index: SynctexIndex | null = null;
   constructor(public build: Build) {}
+  private synctex() {
+    return (this.index ??= new SynctexIndex(this.build.info.pdf, {
+      root: this.build.info.root,
+      cwd: this.build.info.cwd,
+    }));
+  }
   baseline(
     page: number,
     origin: [number, number],
@@ -263,9 +269,9 @@ export class Locator {
     page: number,
     origins: ([number, number] | undefined)[],
   ): (number | undefined)[] {
-    this.index ??= new SynctexIndex(this.build.info.pdf);
+    const index = this.synctex();
     const candidates = origins.map((origin) =>
-      origin ? this.index!.baseline(page + 1, origin[0], origin[1]) : [],
+      origin ? index.baseline(page + 1, origin[0], origin[1]) : [],
     );
     // An overflowing script may overlap the next line. Its rectangle alone
     // cannot own a glyph when the complete printed line corresponds to a
@@ -293,11 +299,11 @@ export class Locator {
   lookup(file: string, line: number): Box[] {
     const key = `${file}:${line}`;
     if (this.cache.has(key)) return this.cache.get(key)!;
-    this.index ??= new SynctexIndex(this.build.info.pdf);
+    const index = this.synctex();
     const records: Box[] = [],
       shipped = new Set<number>(),
       margins = this.build.margins;
-    for (const result of this.index.view(file, line)) {
+    for (const result of index.view(file, line)) {
       const [number, , y, h, v, W, height] = result.map(printed),
         page = number - 1,
         fields = { h, W };
@@ -528,10 +534,10 @@ export class Locator {
                 ),
               )
               .filter((line) => source[line - 1]?.trim());
-    this.index ??= new SynctexIndex(this.build.info.pdf);
+    const index = this.synctex();
     const pages = new Set<number>();
     for (const line of queries)
-      for (const [number] of this.index.view(file, line))
+      for (const [number] of index.view(file, line))
         if (number >= 1 && number <= this.build.document.length)
           pages.add(number - 1);
     return [...pages]

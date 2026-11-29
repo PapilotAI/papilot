@@ -7,7 +7,13 @@ import { spawn, spawnSync } from '../engine/src/core/commands.mjs';
 import { findCommand, npmCli, terminateTree } from '../engine/src/core/platform.mjs';
 import { cleanPath } from '../engine/src/core/git.ts';
 import { relocate } from '../engine/src/core/build.ts';
+import { unwrapLog } from '../engine/src/core/tex-log.ts';
+import { opcodesWithin } from '../engine/src/core/diff.ts';
+import { PdfDocument, containsCenter } from '../engine/src/render/pdf.ts';
 import { SynctexIndex, windowsSynctex } from '../engine/src/render/synctex.ts';
+import { collectProblems } from '../src/server/build-problems.ts';
+import { placeCompiledSource } from '../src/server/manuscript-source.ts';
+import { locateMark, relativeInside, resolveSynctexInput } from '../src/server/note-location.ts';
 import { backendEnvironment, linkBundle, startBackend } from '../desktop/runtime.ts';
 import { gzipSync, gunzipSync } from 'node:zlib';
 import { findExecutable, spawnSyncCommand, execCommand } from '../bin/agent-paths.mjs';
@@ -309,11 +315,375 @@ test('Windows SyncTeX normalizes only Input paths after decoding, preserving lin
 
 test('reused SyncTeX relocates cache keys while preserving legacy path bytes', async () => {
   const dir = temporary(), oldKey = 'a'.repeat(32), newKey = 'b'.repeat(32);
-  const prefix = Buffer.concat([Buffer.from('Input:1:C:/'), Buffer.from([0xc2, 0xdb, 0xce, 0xc4]), Buffer.from('/cache/builds/')]);
+  const prefix = Buffer.concat([Buffer.from('Input:1:C:/'), Buffer.from([0xc2, 0xdb, 0xce, 0xc4]), Buffer.from('/cache/builds')]);
   const file = path.join(dir, 'main.synctex.gz');
   try {
-    fs.writeFileSync(file, gzipSync(Buffer.concat([prefix, Buffer.from(oldKey + '/src/main.tex\n')])));
-    await relocate(file, path.join(dir, oldKey), path.join(dir, newKey));
-    assert.deepEqual(gunzipSync(fs.readFileSync(file)), Buffer.concat([prefix, Buffer.from(newKey + '/src/main.tex\n')]));
+    for (const [left, right] of [['/', '/'], ['\\', '\\'], ['/', '\\'], ['\\', '/']] as const) {
+      fs.writeFileSync(file, gzipSync(Buffer.concat([prefix, Buffer.from(`${left}${oldKey}${right}src/main.tex\n`)])));
+      await relocate(file, path.join(dir, oldKey), path.join(dir, newKey));
+      assert.deepEqual(gunzipSync(fs.readFileSync(file)), Buffer.concat([prefix, Buffer.from(`${left}${newKey}${right}src/main.tex\n`)]), `separators ${left}..${right}`);
+    }
+    // Cross-parent relocation handles Windows drive-letter casing, mixed separators, and legacy GBK prefixes.
+    const cross = path.join(dir, 'cross.synctex.gz');
+    fs.writeFileSync(cross, gzipSync(Buffer.from('Input:1:c:/old/cache/src/main.tex\nInput:2:C:\\old\\cache\\src\\part.tex\nInput:3:c:\\old/cache/src/mixed.tex\n')));
+    await relocate(cross, 'C:/old/cache', 'D:/new/location', () => 'windows-1252');
+    assert.equal(
+      gunzipSync(fs.readFileSync(cross)).toString(),
+      'Input:1:D:/new/location/src/main.tex\nInput:2:D:\\new\\location\\src\\part.tex\nInput:3:D:/new/location/src/mixed.tex\n',
+    );
+    const gbkCross = path.join(dir, 'gbk-cross.log');
+    // Both UTF-8 and GBK copies of the old prefix relocate without corrupting UTF-8 text on the same line.
+    const mixedLog = Buffer.concat([
+      Buffer.from('Input:1:C:/论文/old/src/utf8.tex\n', 'utf8'),
+      Buffer.from('Input:2:C:/'), Buffer.from([0xc2, 0xdb, 0xce, 0xc4]), Buffer.from('/old/src/gbk.tex:3: '), Buffer.from('中文保持不变\n', 'utf8'),
+    ]);
+    fs.writeFileSync(gbkCross, mixedLog);
+    await relocate(gbkCross, 'C:/论文/old', 'D:/new/cache', () => 'gbk');
+    assert.equal(
+      fs.readFileSync(gbkCross, 'utf8'),
+      'Input:1:D:/new/cache/src/utf8.tex\nInput:2:D:/new/cache/src/gbk.tex:3: 中文保持不变\n',
+    );
+    // Moving a GBK SyncTeX file with a GBK filename (丂 = 81 40) to a non-ASCII destination stays readable by SynctexIndex.
+    const gbkSyncPdf = path.join(dir, 'relocated.pdf');
+    const gbkSync = path.join(dir, 'relocated.synctex.gz');
+    const template = gunzipSync(fs.readFileSync('examples/papilot-paper/preview/main.synctex.gz'));
+    const replaceBuf = (src: Buffer, from: Buffer, to: Buffer) => {
+      const chunks: Buffer[] = [];
+      for (let cursor = 0, at = src.indexOf(from); ; at = src.indexOf(from, cursor)) {
+        if (at < 0) { chunks.push(src.subarray(cursor)); break; }
+        chunks.push(src.subarray(cursor, at), to);
+        cursor = at + from.length;
+      }
+      return Buffer.concat(chunks);
+    };
+    const gbkSrc = replaceBuf(
+      replaceBuf(template, Buffer.from('@PAPILOT_EXAMPLE@'), Buffer.concat([Buffer.from('C:/'), Buffer.from([0xc2, 0xdb, 0xce, 0xc4]), Buffer.from('/old/src')])),
+      Buffer.from('/main.tex'),
+      Buffer.concat([Buffer.from('/'), Buffer.from([0x81, 0x40]), Buffer.from('.tex')]),
+    );
+    fs.writeFileSync(gbkSync, gzipSync(gbkSrc));
+    await relocate(gbkSync, 'C:/论文/old', 'D:/新/cache', () => 'gbk');
+    const platform = Object.getOwnPropertyDescriptor(process, 'platform')!;
+    try {
+      Object.defineProperty(process, 'platform', { ...platform, value: 'win32' });
+      const idx = new SynctexIndex(gbkSyncPdf, { encoding: () => 'gbk', exists: () => false });
+      try {
+        const hits = Array.from({ length: 100 }, (_, i) => idx.view('D:/新/cache/src/丂.tex', i + 1));
+        assert.ok(hits.some(rows => rows.length > 0), 'relocated GBK SyncTeX with non-ASCII destination and filename remains readable');
+      } finally { idx.close(); }
+      // Moving a CP936 SyncTeX with an ASCII old prefix and valid-UTF-8-looking GBK filename (D0 A1 = 小) to a non-ASCII destination preserves 小.tex.
+      const asciiBase = fs.mkdtempSync(path.join(os.tmpdir(), 'papilot-relocate-ascii-'));
+      try {
+        const xiaoFrom = path.join(asciiBase, 'old-ascii'), xiaoTo = path.join(asciiBase, '新', 'cache');
+        fs.mkdirSync(path.join(xiaoTo, 'src'), { recursive: true });
+        fs.writeFileSync(path.join(xiaoTo, 'src', '小.tex'), 'content\n');
+        const xiaoSyncPdf = path.join(xiaoTo, 'xiao.pdf'), xiaoSync = path.join(xiaoTo, 'xiao.synctex.gz');
+        const xiaoSrc = replaceBuf(
+          replaceBuf(template, Buffer.from('@PAPILOT_EXAMPLE@'), Buffer.from(xiaoFrom.split(path.sep).join('/') + '/src')),
+          Buffer.from('/main.tex'),
+          Buffer.concat([Buffer.from('/'), Buffer.from([0xd0, 0xa1]), Buffer.from('.tex')]),
+        );
+        fs.writeFileSync(xiaoSync, gzipSync(xiaoSrc));
+        await relocate(xiaoSync, xiaoFrom, xiaoTo, () => 'gbk');
+        const relocatedText = gunzipSync(fs.readFileSync(xiaoSync)).toString('utf8');
+        assert.ok(relocatedText.includes(`Input:1:${xiaoTo.split(path.sep).join('/')}/src/小.tex`), 'relocated bytes decode D0 A1 to 小.tex');
+        const xiaoIdx = new SynctexIndex(xiaoSyncPdf, { root: path.join(xiaoTo, 'src'), encoding: () => 'gbk' });
+        try {
+          const hits = Array.from({ length: 100 }, (_, i) => xiaoIdx.view(path.join(xiaoTo, 'src', '小.tex'), i + 1));
+          assert.ok(hits.some(rows => rows.length > 0), 'relocated ASCII-prefix + D0 A1 filename resolves to 小.tex rather than С.tex');
+        } finally { xiaoIdx.close(); }
+      } finally { fs.rmSync(asciiBase, { recursive: true, force: true }); }
+    } finally { Object.defineProperty(process, 'platform', platform); }
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('Windows SyncTeX disambiguates GBK D0 A1 (小 vs UTF-8 С) and matches drive casing in forward and reverse lookups', async () => {
+  const base = fs.mkdtempSync(path.join(os.tmpdir(), 'papilot-synctex-gbk-'));
+  const paper = path.join(base, '小'), pdf = path.join(paper, 'main.pdf');
+  const platform = Object.getOwnPropertyDescriptor(process, 'platform')!;
+  const template = gunzipSync(fs.readFileSync('examples/papilot-paper/preview/main.synctex.gz'));
+  const replaceBytes = (source: Buffer, needle: Buffer, replacement: Buffer) => {
+    const chunks: Buffer[] = [];
+    for (let cursor = 0, at = source.indexOf(needle); ; at = source.indexOf(needle, cursor)) {
+      if (at < 0) { chunks.push(source.subarray(cursor)); break; }
+      chunks.push(source.subarray(cursor, at), replacement);
+      cursor = at + needle.length;
+    }
+    return Buffer.concat(chunks);
+  };
+  try {
+    fs.mkdirSync(paper, { recursive: true });
+    fs.copyFileSync('examples/papilot-paper/preview/main.pdf', pdf);
+    fs.copyFileSync('examples/papilot-paper/main.tex', path.join(paper, 'main.tex'));
+    // D0 A1 is GBK for 小, and also valid UTF-8 for Cyrillic С.
+    const gbkXiao = Buffer.from([0xd0, 0xa1]);
+    const gbkLine = Buffer.concat([Buffer.from('Input:1:C:/'), gbkXiao, Buffer.from('/main.tex\n')]);
+    assert.equal(new TextDecoder('utf-8', { fatal: true }).decode(gbkLine), 'Input:1:C:/С/main.tex\n');
+    assert.equal(
+      windowsSynctex(gbkLine, () => 'gbk', file => file === 'C:/小/main.tex').toString(),
+      'Input:1:C:/小/main.tex\n',
+      'existing GBK path wins over valid-UTF-8 mojibake',
+    );
+    const utf8Xiao = Buffer.from('Input:1:C:/小/main.tex\n', 'utf8');
+    let acpCalls = 0;
+    assert.equal(
+      windowsSynctex(utf8Xiao, () => { acpCalls++; return 'gbk'; }, file => file === 'C:/小/main.tex'),
+      utf8Xiao,
+    );
+    assert.equal(acpCalls, 0, 'must not query ACP when UTF-8 path exists');
+    // One matching UTF-8 path must not suppress GBK when another Input only resolves in GBK.
+    const twoInputs = Buffer.concat([
+      Buffer.from('Input:1:C:/'), gbkXiao, Buffer.from('/a.tex\nInput:2:C:/'), gbkXiao, Buffer.from('/b.tex\n'),
+    ]);
+    assert.equal(
+      windowsSynctex(twoInputs, () => 'gbk', file => file === 'C:/С/a.tex' || file === 'C:/小/a.tex' || file === 'C:/小/b.tex' ? 2 : 0).toString(),
+      'Input:1:C:/小/a.tex\nInput:2:C:/小/b.tex\n',
+    );
+    // A genuine UTF-8 path outside the snapshot (score 1) must not be rewritten to an unrelated in-snapshot GBK path (score 2).
+    acpCalls = 0;
+    assert.equal(
+      windowsSynctex(gbkLine, () => { acpCalls++; return 'gbk'; }, file => file === 'C:/С/main.tex' ? 1 : file === 'C:/小/main.tex' ? 2 : 0),
+      gbkLine,
+    );
+    assert.equal(acpCalls, 0, 'must not query ACP when every UTF-8 non-ASCII Input exists');
+
+    Object.defineProperty(process, 'platform', { ...platform, value: 'win32' });
+    const gbkPrefix = Buffer.concat([Buffer.from(base.split(path.sep).join('/') + '/'), gbkXiao]);
+    const gbkSynctex = replaceBytes(template, Buffer.from('@PAPILOT_EXAMPLE@'), gbkPrefix);
+    for (const compressed of [true, false]) {
+      const sync = pdf.replace(/\.pdf$/, compressed ? '.synctex.gz' : '.synctex');
+      fs.writeFileSync(sync, compressed ? gzipSync(gbkSynctex) : gbkSynctex);
+      const index = new SynctexIndex(pdf, { root: paper, encoding: () => 'gbk' });
+      const doc = new PdfDocument(pdf);
+      try {
+        let hit: [number, number, number] | undefined;
+        for (let line = 1; line <= 120 && !hit; line++) {
+          for (const [pageNum, x, y] of index.view(path.join(paper, 'main.tex'), line)) {
+            if (index.edit(pageNum, x, y)[0]?.input === path.join(paper, 'main.tex').split(path.sep).join('/')) {
+              hit = [pageNum, x, y];
+              break;
+            }
+          }
+        }
+        assert.ok(hit, `${compressed ? 'gzip' : 'plain'} forward & reverse lookup resolves GBK D0 A1 path to 小/main.tex`);
+        const [pageNum, x, y] = hit!;
+        const reversed = index.edit(pageNum, x, y);
+        assert.equal(reversed[0].input, path.join(paper, 'main.tex').split(path.sep).join('/'));
+
+        const page = doc.page(pageNum - 1);
+        const [x0, y0, x1, y1] = page.bounds;
+        const fx = (x - x0) / (x1 - x0), fy = (y - y0) / (y1 - y0);
+        const rect: [number, number, number, number] = [Math.max(0, fx - 0.005), Math.max(0, fy - 0.005), Math.min(1, fx + 0.005), Math.min(1, fy + 0.005)];
+        const located = await locateMark(doc, { pdf, page: pageNum - 1, rect, rects: [rect], selected: '', root: paper, cwd: paper, working: paper }, { containsCenter, opcodesWithin, synctex: index });
+        assert.ok(located?.source, 'locateMark resolves GBK D0 A1 path to real source file');
+        assert.equal(located!.source!.file, 'main.tex');
+      } finally {
+        doc.close();
+        index.close();
+        fs.unlinkSync(sync);
+      }
+    }
+
+    // Drive-letter casing and relative Input records match case-insensitively on Windows.
+    const driveData = template.toString('utf8').replaceAll('@PAPILOT_EXAMPLE@', 'E:/Paper/小');
+    const driveSync = pdf.replace(/\.pdf$/, '.synctex.gz');
+    fs.writeFileSync(driveSync, gzipSync(driveData));
+    const driveIndex = new SynctexIndex(pdf, { encoding: () => 'gbk', exists: () => false });
+    try {
+      const upper = Array.from({ length: 100 }, (_, i) => driveIndex.view('E:/Paper/小/main.tex', i + 1));
+      const lower = Array.from({ length: 100 }, (_, i) => driveIndex.view('e:\\paper\\小\\main.tex', i + 1));
+      assert.ok(upper.some(rows => rows.length > 0));
+      assert.deepEqual(lower, upper, 'Windows forward lookup ignores drive-letter and path case');
+    } finally {
+      driveIndex.close();
+      fs.unlinkSync(driveSync);
+    }
+
+    const relativeData = template.toString('utf8').replaceAll('@PAPILOT_EXAMPLE@', '.');
+    fs.writeFileSync(driveSync, gzipSync(relativeData));
+    const relIndex = new SynctexIndex(pdf, { cwd: 'D:\\work\\sub', encoding: () => 'gbk', exists: () => false });
+    try {
+      const hits = Array.from({ length: 100 }, (_, i) => relIndex.view('d:/work/sub/main.tex', i + 1));
+      assert.ok(hits.some(rows => rows.length > 0), 'relative Input records resolve against compiler cwd');
+      const outsideHits = Array.from({ length: 100 }, (_, i) => relIndex.view('d:/snapshot/main.tex', i + 1));
+      assert.ok(outsideHits.every(rows => rows.length === 0), 'forward lookup must not match an unrelated folder by suffix');
+    } finally {
+      relIndex.close();
+      fs.unlinkSync(driveSync);
+    }
+
+    // Drive-relative rooted Input inherits compiler drive; UNC .. clamps at the share root.
+    fs.writeFileSync(driveSync, gzipSync(template.toString('utf8').replaceAll('@PAPILOT_EXAMPLE@', '/paper')));
+    const rootedIndex = new SynctexIndex(pdf, { cwd: 'D:\\work\\doc', encoding: () => 'gbk', exists: () => false });
+    try {
+      const hits = Array.from({ length: 100 }, (_, i) => rootedIndex.view('D:\\paper\\main.tex', i + 1));
+      assert.ok(hits.some(rows => rows.length > 0), 'drive-relative rooted Input inherits compiler drive');
+    } finally {
+      rootedIndex.close();
+      fs.unlinkSync(driveSync);
+    }
+
+    fs.writeFileSync(driveSync, gzipSync(template.toString('utf8').replaceAll('@PAPILOT_EXAMPLE@', '\\\\server\\share\\a\\..\\..\\paper')));
+    const uncIndex = new SynctexIndex(pdf, { encoding: () => 'gbk', exists: () => false });
+    try {
+      const hits = Array.from({ length: 100 }, (_, i) => uncIndex.view('//server/share/paper/main.tex', i + 1));
+      assert.ok(hits.some(rows => rows.length > 0), 'UNC Input containing .. preserves share root');
+    } finally {
+      uncIndex.close();
+      fs.unlinkSync(driveSync);
+    }
+
+    // With an explicit nested compiler cwd, an unrelated С/main.tex under root must not suppress GBK 小/main.tex under cwd.
+    const nestedRoot = path.join(base, 'nested'), nestedCwd = path.join(nestedRoot, 'doc');
+    const decoy = path.join(nestedRoot, 'С'), realDir = path.join(nestedCwd, '小');
+    fs.mkdirSync(decoy, { recursive: true });
+    fs.mkdirSync(realDir, { recursive: true });
+    fs.copyFileSync('examples/papilot-paper/main.tex', path.join(decoy, 'main.tex'));
+    fs.copyFileSync('examples/papilot-paper/main.tex', path.join(realDir, 'main.tex'));
+    fs.writeFileSync(driveSync, gzipSync(replaceBytes(template, Buffer.from('@PAPILOT_EXAMPLE@'), Buffer.concat([Buffer.from('./'), gbkXiao]))));
+    const nestedIndex = new SynctexIndex(pdf, { root: nestedRoot, cwd: nestedCwd, encoding: () => 'gbk' });
+    try {
+      const hits = Array.from({ length: 100 }, (_, i) => nestedIndex.view(path.join(realDir, 'main.tex'), i + 1));
+      assert.ok(hits.some(rows => rows.length > 0), 'explicit cwd disambiguates ./小/main.tex even when root/С/main.tex exists');
+    } finally {
+      nestedIndex.close();
+      fs.unlinkSync(driveSync);
+    }
+  } finally {
+    Object.defineProperty(process, 'platform', platform);
+    fs.rmSync(base, { recursive: true, force: true });
+  }
+});
+
+test('SyncTeX reverse path resolution handles nested cwd, ..draft.tex, duplicate basenames, and cross-drive hits', async () => {
+  assert.equal(resolveSynctexInput('./sections/intro.tex', 'D:\\paper\\doc'), 'D:\\paper\\doc\\sections\\intro.tex');
+  assert.equal(resolveSynctexInput('/paper/main.tex', 'D:\\work\\doc'), 'D:\\paper\\main.tex');
+  assert.equal(relativeInside('D:\\paper', 'D:\\paper\\..draft.tex'), '..draft.tex');
+  assert.equal(relativeInside('D:\\paper', 'D:\\other\\main.tex'), null);
+  assert.equal(relativeInside('D:\\paper', 'C:\\texlive\\article.cls'), null);
+
+  const base = fs.mkdtempSync(path.join(os.tmpdir(), 'papilot-synctex-paths-'));
+  const root = path.join(base, 'root'), nested = path.join(root, 'doc'), outside = path.join(base, 'outside');
+  const pdf = path.join(nested, 'main.pdf'), sync = path.join(nested, 'main.synctex.gz');
+  const template = gunzipSync(fs.readFileSync('examples/papilot-paper/preview/main.synctex.gz')).toString('utf8');
+  try {
+    fs.mkdirSync(nested, { recursive: true });
+    fs.mkdirSync(outside, { recursive: true });
+    fs.copyFileSync('examples/papilot-paper/preview/main.pdf', pdf);
+    fs.copyFileSync('examples/papilot-paper/main.tex', path.join(nested, 'main.tex'));
+    fs.copyFileSync('examples/papilot-paper/main.tex', path.join(root, 'main.tex'));
+    fs.copyFileSync('examples/papilot-paper/main.tex', path.join(outside, 'main.tex'));
+
+    // Relative Input resolved against nested compiler cwd (not process.cwd()).
+    fs.writeFileSync(sync, gzipSync(template.replaceAll('@PAPILOT_EXAMPLE@', '.')));
+    const doc = new PdfDocument(pdf);
+    try {
+      const idx = new SynctexIndex(pdf, { root, cwd: nested });
+      let hitPoint: [number, number, number] | undefined;
+      try {
+        for (let line = 1; line <= 120 && !hitPoint; line++) {
+          for (const [p, x, y] of idx.view(path.join(nested, 'main.tex'), line)) {
+            const back = idx.edit(p, x, y);
+            if (back[0]?.input.endsWith('/main.tex')) { hitPoint = [p - 1, x, y]; break; }
+          }
+        }
+      } finally { idx.close(); }
+      assert.ok(hitPoint, 'should find a PDF coordinate owned by main.tex');
+      const page = doc.page(hitPoint![0]);
+      const [x0, y0, x1, y1] = page.bounds;
+      const fx = (hitPoint![1] - x0) / (x1 - x0), fy = (hitPoint![2] - y0) / (y1 - y0);
+      const rect: [number, number, number, number] = [Math.max(0, fx - 0.005), Math.max(0, fy - 0.005), Math.min(1, fx + 0.005), Math.min(1, fy + 0.005)];
+      const located = await locateMark(doc, { pdf, page: hitPoint![0], rect, rects: [rect], selected: '', root, cwd: nested, working: root }, { containsCenter, opcodesWithin });
+      assert.equal(located?.source?.file, 'doc/main.tex');
+
+      // Forward placement for a task review build with nested compiler cwd locates relative Input records.
+      const placed = await placeCompiledSource({ pdf, root, cwd: nested, sourceDir: '' }, 'doc/main.tex', located!.source!.lines[0] - 1, located!.source!.lines[1], 0, undefined, root);
+      assert.ok(placed.place, 'placeCompiledSource resolves relative Input records against nested cwd');
+
+      // An outside-root file with the same basename as root/main.tex must be rejected.
+      fs.writeFileSync(sync, gzipSync(template.replaceAll('@PAPILOT_EXAMPLE@', outside.split(path.sep).join('/'))));
+      const rejected = await locateMark(doc, { pdf, page: hitPoint![0], rect, rects: [rect], selected: '', root, cwd: nested, working: root }, { containsCenter, opcodesWithin });
+      assert.equal(rejected?.source, null, 'outside-root hit must not fall back to duplicate basename inside root');
+
+      // Symlinked filesystem aliases (such as macOS /var -> /private/var) match in both forward and reverse lookup.
+      if (!windows) {
+        const alias = path.join(base, 'alias-root');
+        fs.symlinkSync(root, alias);
+        fs.writeFileSync(sync, gzipSync(template.replaceAll('@PAPILOT_EXAMPLE@', fs.realpathSync(nested).split(path.sep).join('/'))));
+        const aliasIndex = new SynctexIndex(pdf, { root: alias, cwd: path.join(alias, 'doc') });
+        try {
+          const hits = Array.from({ length: 120 }, (_, i) => aliasIndex.view(path.join(alias, 'doc', 'main.tex'), i + 1));
+          assert.ok(hits.some(rows => rows.length > 0), 'forward lookup matches canonical realpath against symlinked query path');
+        } finally { aliasIndex.close(); }
+        const aliasLocated = await locateMark(doc, { pdf, page: hitPoint![0], rect, rects: [rect], selected: '', root: alias, cwd: path.join(alias, 'doc'), working: alias }, { containsCenter, opcodesWithin });
+        assert.equal(aliasLocated?.source?.file, 'doc/main.tex');
+      }
+    } finally { doc.close(); }
+  } finally { fs.rmSync(base, { recursive: true, force: true }); }
+});
+
+test('unwrapLog and collectProblems decode Windows GBK log paths while keeping UTF-8 source quotes', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'papilot-log-gbk-'));
+  const sub = path.join(dir, '论文'), xiaoDir = path.join(dir, '小');
+  const file = path.join(sub, 'main.tex'), xiaoFile = path.join(xiaoDir, 'main.tex');
+  const parentFile = path.join(dir, 'main.tex');
+  try {
+    fs.mkdirSync(sub, { recursive: true });
+    fs.mkdirSync(xiaoDir, { recursive: true });
+    fs.writeFileSync(parentFile, '\\documentclass{article}\n\\begin{document}\n\\input{小/main}\n\\end{document}\n');
+    fs.writeFileSync(file, '\\documentclass{article}\n\\begin{document}\n\\ref{missing}\n\\end{document}\n');
+    fs.writeFileSync(xiaoFile, '\\documentclass{article}\n\\begin{document}\n\\ref{missing}\n\\end{document}\n');
+    const gbkSub = Buffer.from([0xc2, 0xdb, 0xce, 0xc4]);
+    const gbkXiao = Buffer.from([0xd0, 0xa1]);
+    // Same-line mix: GBK file path + UTF-8 error message on one logical line.
+    const sameLineLog = Buffer.concat([
+      Buffer.from(`${dir.split(path.sep).join('/')}/`),
+      gbkSub,
+      Buffer.from('/main.tex:3: '),
+      Buffer.from('未定义命令中文\n', 'utf8'),
+    ]);
+    const sameLineProblems = collectProblems(sameLineLog, { cwd: dir, root: dir, sourceDir: '', encoding: () => 'gbk' });
+    assert.equal(sameLineProblems.length, 1);
+    assert.equal(sameLineProblems[0].file, '论文/main.tex');
+    assert.equal(sameLineProblems[0].line, 3);
+    assert.equal(sameLineProblems[0].message, '未定义命令中文');
+
+    // Raw GBK D0 A1 (小) children opened on the same line as a UTF-8 parent ./中文.tex.
+    fs.writeFileSync(path.join(dir, '中文.tex'), '\\documentclass{article}\n\\begin{document}\n\\end{document}\n');
+    fs.writeFileSync(path.join(xiaoDir, 'a.tex'), '\\input{小/b}\n');
+    fs.writeFileSync(path.join(xiaoDir, 'b.tex'), '\\ref{missing}\n');
+    const multiLog = Buffer.concat([
+      Buffer.from('(./中文.tex (./', 'utf8'), gbkXiao, Buffer.from('/a.tex (./'), gbkXiao,
+      Buffer.from('/b.tex\nLaTeX Warning: Reference `missing\' on page 1 undefined on input line 1.\n)))\n'),
+    ]);
+    const multiProblems = collectProblems(multiLog, { cwd: dir, root: dir, sourceDir: '', encoding: () => 'gbk' });
+    assert.equal(multiProblems.length, 1);
+    assert.equal(multiProblems[0].file, '小/b.tex');
+    assert.equal(multiProblems[0].line, 1);
+
+    // DBCS characters whose trail byte is < 0x80 (GBK 81 40 = 丂, Shift-JIS 83 5C = ソ), including adjacent to UTF-8.
+    const gbkTrailAscii = Buffer.concat([Buffer.from('(./'), Buffer.from([0x81, 0x40]), Buffer.from('/main.tex)\n')]);
+    assert.equal(unwrapLog(gbkTrailAscii, () => 'gbk')[0], '(./丂/main.tex)');
+    const adjacentMixed = Buffer.concat([Buffer.from('中文', 'utf8'), Buffer.from([0x81, 0x40]), Buffer.from('\n')]);
+    assert.equal(unwrapLog(adjacentMixed, () => 'gbk')[0], '中文丂');
+    const reverseAdjacentMixed = Buffer.concat([Buffer.from([0x81, 0x40]), Buffer.from('中文\n', 'utf8')]);
+    assert.equal(unwrapLog(reverseAdjacentMixed, () => 'gbk')[0], '丂中文');
+    // Pure GBK E4 B8 AD 40 (涓瑻) looks like 3-byte UTF-8 中 + ASCII @; file matching recovers ./涓瑻.tex.
+    fs.writeFileSync(path.join(dir, '涓瑻.tex'), '\\documentclass{article}\n\\begin{document}\n\\ref{missing}\n\\end{document}\n');
+    const gbkSplitLog = Buffer.concat([
+      Buffer.from('(./'), Buffer.from([0xe4, 0xb8, 0xad, 0x40]),
+      Buffer.from('.tex\nLaTeX Warning: Reference `missing\' on page 1 undefined on input line 3.\n)\n'),
+    ]);
+    const gbkSplitProblems = collectProblems(gbkSplitLog, { cwd: dir, root: dir, sourceDir: '', encoding: () => 'gbk' });
+    assert.equal(gbkSplitProblems.length, 1);
+    assert.equal(gbkSplitProblems[0].file, '涓瑻.tex');
+    assert.equal(gbkSplitProblems[0].line, 3);
+    const sjisTrailBackslash = Buffer.concat([Buffer.from('(.\\'), Buffer.from([0x83, 0x5c]), Buffer.from('\\main.tex)\n')]);
+    assert.equal(unwrapLog(sjisTrailBackslash, () => 'shift_jis')[0], '(.\\ソ\\main.tex)');
+
+    // A 79-byte wrap cutting a 2-byte GBK character in half is rejoined before decoding.
+    const prefix = '(' + 'a'.repeat(77);
+    const wrapped = Buffer.concat([Buffer.from(prefix), Buffer.from([0xc2, 0x0a, 0xdb, 0xce, 0xc4]), Buffer.from('.tex)\n')]);
+    assert.equal(unwrapLog(wrapped, () => 'gbk')[0], `${prefix}论文.tex)`);
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });

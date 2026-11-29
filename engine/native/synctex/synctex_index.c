@@ -51,6 +51,59 @@ __attribute__((export_name("st_view"))) int st_view(const char *input, int line)
 
 __attribute__((export_name("st_results"))) double *st_results(void) { return results; }
 
+static int *edits = NULL;
+static int edit_capacity = 0;
+
+/* What `synctex edit -o page:x:y:output` reports: input tag and source line
+ * for each matching node, in the scanner's order. */
+__attribute__((export_name("st_edit"))) int st_edit(int page, double h, double v) {
+    int count = 0;
+    synctex_node_p node;
+    if (!scanner) return -1;
+    if (synctex_edit_query(scanner, page, (float)h, (float)v) <= 0) return 0;
+    while ((node = synctex_scanner_next_result(scanner)) != NULL) {
+        if (count == edit_capacity) {
+            int next_capacity = edit_capacity ? 2 * edit_capacity : 16;
+            int *next = realloc(edits, sizeof(int) * 2 * next_capacity);
+            if (!next) return count;
+            edits = next;
+            edit_capacity = next_capacity;
+        }
+        int *row = edits + 2 * count++;
+        row[0] = synctex_node_tag(node);
+        row[1] = synctex_node_line(node);
+    }
+    return count;
+}
+
+__attribute__((export_name("st_edit_results"))) int *st_edit_results(void) { return edits; }
+
+__attribute__((export_name("st_input_name"))) const char *st_input_name(int tag) {
+    return scanner ? synctex_scanner_get_name(scanner, tag) : NULL;
+}
+
+static int *input_tags = NULL;
+static int input_capacity = 0;
+
+__attribute__((export_name("st_inputs"))) int st_inputs(void) {
+    int count = 0;
+    synctex_node_p node;
+    if (!scanner) return 0;
+    for (node = synctex_scanner_input(scanner); node; node = synctex_node_sibling(node)) {
+        if (count == input_capacity) {
+            int next_capacity = input_capacity ? 2 * input_capacity : 32;
+            int *next = realloc(input_tags, sizeof(int) * next_capacity);
+            if (!next) return count;
+            input_tags = next;
+            input_capacity = next_capacity;
+        }
+        input_tags[count++] = synctex_node_tag(node);
+    }
+    return count;
+}
+
+__attribute__((export_name("st_input_results"))) int *st_input_results(void) { return input_tags; }
+
 /* Actual hboxes and their line baselines. A child can extend outside a zero
  * height parent (raisebox/smash), so walk the tree without clipping to parents.
  * Horizontal-list edges carry inline vertical offsets; vertical-list edges

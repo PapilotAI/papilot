@@ -13,6 +13,7 @@ import { Cancelled, ProcessError, capture, commandVersion, runAsync, which } fro
 import { Lease } from "./pool.ts";
 import { progressReader, writtenPages } from "./progress.ts";
 import { unwrapLog } from "./tex-log.ts";
+import { windowsEncoding, windowsSynctex } from "../render/synctex.ts";
 import type { BuildInfo, BuildProgress } from "../types.ts";
 
 function latexmkPerlEnv(): NodeJS.ProcessEnv | undefined {
@@ -122,62 +123,163 @@ async function filesIn(root: string): Promise<string[]> {
 // folder. When folders differ only in their equal-length key, paths are
 // replaced in place; when moved across parent directories of different lengths,
 // text/gzipped SyncTeX and log files are rewritten with the new prefix.
-export async function relocate(file: string, from: string, to: string) {
+const isRelocateDelimiter = (prev: number) =>
+  prev <= 0x20 || prev === 0x22 || prev === 0x27 || prev === 0x28 || prev === 0x3a || prev === 0x3b || prev === 0x3c || prev === 0x3d || prev === 0x7c;
+
+function replaceMixedPathPrefix(data: Buffer, cleanFrom: string, cleanTo: string, legacyDecoder?: TextDecoder | null): { out: Buffer; matched: boolean; usedLegacy: boolean } {
+  const parts = cleanFrom.split("/"), segBufs = parts.map((part) => Buffer.from(part, "utf8"));
+  const hasDrive = /^[a-zA-Z]:$/.test(parts[0]);
+  const driveLower = hasDrive ? parts[0].charCodeAt(0) | 0x20 : 0;
+  const fromSlash = cleanFrom + "/", toSlash = cleanTo + "/";
+  const toSlashBuf = Buffer.from(toSlash, "utf8"), toBackBuf = Buffer.from(cleanTo.replaceAll("/", "\\") + "\\", "utf8");
+  const suffixDelta = toSlash.length > fromSlash.length && toSlash.toLowerCase().endsWith(fromSlash.toLowerCase())
+    ? toSlashBuf.length - Buffer.from(fromSlash, "utf8").length
+    : 0;
+  let usedLegacy = false;
+  const matchSegment = (pos: number, index: number): { end: number; legacy: boolean } | null => {
+    const seg = segBufs[index];
+    if (pos + seg.length <= data.length) {
+      let exact = true;
+      for (let j = 0; j < seg.length; j++) if (data[pos + j] !== seg[j]) { exact = false; break; }
+      if (exact) return { end: pos + seg.length, legacy: false };
+    }
+    if (!legacyDecoder || !/[^\x00-\x7f]/.test(parts[index])) return null;
+    // Match a Windows ANSI-encoded non-ASCII segment up to its real path
+    // separator without decoding or altering any other bytes in the file.
+    const maxEnd = Math.min(data.length, pos + parts[index].length * 4 + 1);
+    for (let end = pos + 1; end < maxEnd; end++) {
+      if (data[end] !== 0x2f && data[end] !== 0x5c) continue;
+      try {
+        if (legacyDecoder.decode(data.subarray(pos, end)) === parts[index]) return { end, legacy: true };
+      } catch { /* Continue past a DBCS trail byte such as Shift-JIS 0x5c. */ }
+    }
+    return null;
+  };
+  const matchAt = (at: number): { end: number; allBackslash: boolean; legacy: boolean } | null => {
+    if (at > 0 && (hasDrive || parts[0] === "") && !isRelocateDelimiter(data[at - 1])) return null;
+    let pos = at, allBackslash = true, sawSep = false, hitLegacy = false;
+    for (let i = 0; i < segBufs.length; i++) {
+      if (i > 0) {
+        if (pos >= data.length || (data[pos] !== 0x2f && data[pos] !== 0x5c)) return null;
+        sawSep = true;
+        if (data[pos] !== 0x5c) allBackslash = false;
+        pos++;
+      }
+      if (i === 0 && hasDrive) {
+        if (pos + 2 > data.length || (data[pos] | 0x20) !== driveLower || data[pos + 1] !== 0x3a) return null;
+        pos += 2;
+      } else {
+        const nextSeg = matchSegment(pos, i);
+        if (!nextSeg) return null;
+        pos = nextSeg.end;
+        if (nextSeg.legacy) hitLegacy = true;
+      }
+    }
+    if (pos >= data.length || (data[pos] !== 0x2f && data[pos] !== 0x5c)) return null;
+    sawSep = true;
+    if (data[pos] !== 0x5c) allBackslash = false;
+    pos++;
+    if (suffixDelta && at >= suffixDelta) {
+      const existing = data.subarray(at - suffixDelta, pos).toString("utf8").replaceAll("\\", "/");
+      if (existing === toSlash || (hasDrive && existing.toLowerCase() === toSlash.toLowerCase())) return null;
+    }
+    return { end: pos, allBackslash: sawSep && allBackslash, legacy: hitLegacy };
+  };
+  const chunks: Buffer[] = [];
+  let cursor = 0, matched = false;
+  const firstNonAscii = !hasDrive && parts[0] !== "" && /[^\x00-\x7f]/.test(parts[0]);
+  for (let at = 0; at < data.length; at++) {
+    if (hasDrive) {
+      if ((data[at] | 0x20) !== driveLower) continue;
+    } else if (parts[0] === "") {
+      if (data[at] !== 0x2f && data[at] !== 0x5c) continue;
+    } else if (!firstNonAscii && data[at] !== segBufs[0][0]) continue;
+    const hit = matchAt(at);
+    if (!hit) continue;
+    if (at > cursor) chunks.push(data.subarray(cursor, at));
+    chunks.push(hit.allBackslash ? toBackBuf : toSlashBuf);
+    cursor = hit.end;
+    at = hit.end - 1;
+    matched = true;
+    if (hit.legacy) usedLegacy = true;
+  }
+  if (!matched) return { out: data, matched: false, usedLegacy: false };
+  if (cursor < data.length) chunks.push(data.subarray(cursor));
+  return { out: Buffer.concat(chunks), matched: true, usedLegacy };
+}
+
+export async function relocate(file: string, from: string, to: string, encoding?: () => string) {
   // Cache keys are ASCII even when TeX writes the shared parent directory in
   // a Windows ANSI code page. Match that unique path component so relocation
   // preserves the original encoding, including in files reused without TeX.
   const cleanFrom = from.replaceAll("\\", "/").replace(/\/+$/, ""),
     cleanTo = to.replaceAll("\\", "/").replace(/\/+$/, "");
   if (!cleanFrom || !cleanTo || /^[a-zA-Z]:$/.test(cleanFrom) || /^[a-zA-Z]:$/.test(cleanTo)) return;
-  const keys = path.dirname(cleanFrom) === path.dirname(cleanTo)
-    && [path.basename(cleanFrom), path.basename(cleanTo)].every(name => /^[a-f0-9]{32}$/.test(name));
-  const old = Buffer.from((keys ? "/" + path.basename(cleanFrom) : cleanFrom) + "/"),
-    next = Buffer.from((keys ? "/" + path.basename(cleanTo) : cleanTo) + "/");
-  if (old.equals(next)) return;
+  const sameParent = (a: string, b: string) =>
+    a === b || (/^[a-zA-Z]:\//.test(a) && /^[a-zA-Z]:\//.test(b) && a[0].toLowerCase() === b[0].toLowerCase() && a.slice(1) === b.slice(1));
+  const keys = sameParent(path.posix.dirname(cleanFrom), path.posix.dirname(cleanTo))
+    && [path.posix.basename(cleanFrom), path.posix.basename(cleanTo)].every(name => /^[a-f0-9]{32}$/.test(name));
+  if (cleanFrom === cleanTo) return;
   let data: Buffer;
   try { data = await fs.promises.readFile(file); }
   catch { return; }
   const zipped = file.endsWith(".gz");
   if (zipped) data = await unzip(data);
-  const suffixDelta = next.length > old.length && next.subarray(next.length - old.length).equals(old)
-    ? next.length - old.length
-    : 0;
-  const boundary = (at: number) => {
-    if (keys) return true;
-    if (suffixDelta && at >= suffixDelta && data.subarray(at - suffixDelta, at + old.length).equals(next)) return false;
-    if (at === 0 || old[0] !== 0x2f /* '/' */) return true;
-    const prev = data[at - 1];
-    // Allow file/log/SyncTeX delimiters before a leading '/', treating path
-    // characters (including non-ASCII UTF-8 bytes) as part of an existing path.
-    return prev <= 0x20 || prev === 0x22 || prev === 0x27 || prev === 0x28 || prev === 0x3a || prev === 0x3b || prev === 0x3c || prev === 0x3d || prev === 0x7c;
-  };
-  let at = data.indexOf(old);
   let matched = false;
-  let out: Buffer;
-  if (old.length === next.length) {
-    for (; at >= 0; at = data.indexOf(old, at + (boundary(at) ? next.length : 1))) {
-      if (!boundary(at)) continue;
-      next.copy(data, at);
-      matched = true;
+  let current = data;
+  if (keys) {
+    const oldKey = path.posix.basename(cleanFrom), newKey = path.posix.basename(cleanTo);
+    if (oldKey === newKey) return;
+    // Preserve surrounding separators so backslash and mixed-separator Windows paths relocate too.
+    for (const [left, right] of [["/", "/"], ["\\", "\\"], ["/", "\\"], ["\\", "/"]] as const) {
+      const old = Buffer.from(left + oldKey + right), next = Buffer.from(left + newKey + right);
+      for (let at = current.indexOf(old); at >= 0; at = current.indexOf(old, at + next.length)) {
+        next.copy(current, at);
+        matched = true;
+      }
     }
-    if (!matched) return;
-    out = data;
   } else {
-    const chunks: Buffer[] = [];
-    let cursor = 0;
-    for (; at >= 0; at = data.indexOf(old, at + 1)) {
-      if (!boundary(at)) continue;
-      if (at > cursor) chunks.push(data.subarray(cursor, at));
-      chunks.push(next);
-      cursor = at + old.length;
-      at = cursor - 1;
-      matched = true;
+    const codecFn = encoding || process.platform === "win32" ? (encoding ?? windowsEncoding) : undefined;
+    let legacyDecoder: TextDecoder | null = null;
+    if (codecFn) {
+      try {
+        const codec = codecFn();
+        if (!/^utf-?8$/i.test(codec)) legacyDecoder = new TextDecoder(codec, { fatal: true });
+      } catch { /* Proceed with UTF-8 prefix matching when ACP is unavailable. */ }
     }
-    if (!matched) return;
-    if (cursor < data.length) chunks.push(data.subarray(cursor));
-    out = Buffer.concat(chunks);
+    const isSynctex = /\.synctex(?:\.gz)?$/i.test(file);
+    let decodedSynctex = false;
+    if (isSynctex && codecFn && legacyDecoder && current.some((byte) => byte >= 0x80)) {
+      // Resolve legacy Windows SyncTeX encoding (including valid-UTF-8-looking
+      // GBK names such as D0 A1 = 小) before writing a UTF-8 destination prefix.
+      const fromLower = cleanFrom.toLowerCase() + "/";
+      const matchInput = (input: string) => {
+        const normalized = input.replaceAll("\\", "/");
+        if (fs.existsSync(normalized)) return true;
+        if (normalized.toLowerCase().startsWith(fromLower)) {
+          return fs.existsSync(cleanTo + "/" + normalized.slice(fromLower.length));
+        }
+        return false;
+      };
+      try {
+        const normalized = Buffer.from(windowsSynctex(current, codecFn, matchInput));
+        if (!normalized.equals(current)) {
+          current = normalized;
+          decodedSynctex = true;
+        }
+      } catch { /* Fall back to segment-level matching below. */ }
+    }
+    let replaced = replaceMixedPathPrefix(current, cleanFrom, cleanTo, legacyDecoder);
+    if (replaced.usedLegacy && isSynctex && legacyDecoder && !decodedSynctex) {
+      try {
+        replaced = replaceMixedPathPrefix(Buffer.from(legacyDecoder.decode(current), "utf8"), cleanFrom, cleanTo);
+      } catch { /* Keep segment-replaced output when whole-file decode fails. */ }
+    }
+    current = replaced.out;
+    matched = replaced.matched;
   }
-  await fs.promises.writeFile(file, zipped ? await zip(out, { level: 1 }) : out);
+  if (!matched) return;
+  await fs.promises.writeFile(file, zipped ? await zip(current, { level: 1 }) : current);
 }
 /** How much a build matters to the person waiting: the PDF on screen comes
  *  first, a speculative build last. */
@@ -1132,7 +1234,7 @@ export class Builder {
     if (reused && !failure)
       await Promise.all([path.join(out, job + ".synctex.gz"), texLog].map((file) => relocate(file, path.dirname(base!.root), folder)));
     const logBytes = await fs.promises.readFile(texLog).catch(() => Buffer.alloc(0)),
-      logText = logBytes.toString("utf8"),
+      logText = unwrapLog(logBytes).join("\n"),
       fatal = fatalLog(logBytes),
       // latexmk reports the errors TeX went past with its exit status. A
       // latexmk that a timeout or a shutdown killed has none, and may have
@@ -1155,7 +1257,10 @@ export class Builder {
       await fs.promises.mkdir(path.dirname(kept), { recursive: true });
       await fs.promises.writeFile(
         kept,
-        transcriptText + (logText ? "\n\n--- TeX log ---\n" + logText : ""),
+        Buffer.concat([
+          Buffer.from(transcriptText, "utf8"),
+          ...(logBytes.length ? [Buffer.from("\n\n--- TeX log ---\n", "utf8"), logBytes] : []),
+        ]),
       );
       const tail = transcriptText.split("\n").slice(-25);
       await fs.promises.rm(folder, { recursive: true, force: true });
@@ -1299,7 +1404,7 @@ export class Builder {
       await lease.release();
     }
     const logBytes = await fs.promises.readFile(texLog).catch(() => Buffer.alloc(0)),
-      logText = logBytes.toString("utf8"),
+      logText = unwrapLog(logBytes).join("\n"),
       transcriptText = await fs.promises.readFile(transcript, "utf8").catch(() => ""),
       // PhiTeX, like latexmk -f, continues past errors and reports them with
       // its exit status.
@@ -1311,7 +1416,13 @@ export class Builder {
       const kept = path.join(p.state, "logs", key + ".log"),
         details = compilerDiagnostics(logText, transcriptText);
       await fs.promises.mkdir(path.dirname(kept), { recursive: true });
-      await fs.promises.writeFile(kept, transcriptText + (logText ? "\n\n--- TeX log ---\n" + logText : ""));
+      await fs.promises.writeFile(
+        kept,
+        Buffer.concat([
+          Buffer.from(transcriptText, "utf8"),
+          ...(logBytes.length ? [Buffer.from("\n\n--- TeX log ---\n", "utf8"), logBytes] : []),
+        ]),
+      );
       await fs.promises.rm(folder, { recursive: true, force: true });
       throw new BuildError(
         failure?.message.includes("ENOENT") ? PHITEX_MISSING : "LaTeX failed to compile.",

@@ -1,12 +1,9 @@
-import { execFile } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { promisify } from 'node:util';
 import { countProblems, type BuildProblem } from '../shared.ts';
 import { LOG_WRAP, unwrapLog } from '../../engine/src/core/tex-log.ts';
-
-const exec = promisify(execFile);
+import { SynctexIndex, type SynctexOptions, type ViewResult } from '../../engine/src/render/synctex.ts';
 
 // A problem as read from the log: `input` is the file as TeX named it, relative
 // to the directory TeX ran in. It never leaves the server.
@@ -36,8 +33,39 @@ const CONTEXT = /^(?:<[a-z*][a-z ]*>|l\.\d+) /;
 // that file prints. Only a "(" followed by a file that exists opens a file, so
 // parentheses in messages and wrapped text keep the stack balanced but never
 // change the current file. `opened` collects every file TeX read.
-export function parseLatexLog(text: string | Buffer, isFile: (name: string) => boolean = () => true, opened?: Set<string>): LogProblem[] {
-  const lines = unwrapLog(text), stack: (string | null)[] = [], found: LogProblem[] = [], seen = new Set<string>(), occurrences = new Map<string, number>();
+export function parseLatexLog(text: string | Buffer, isFile?: (name: string) => boolean, opened?: Set<string>, encoding?: () => string): LogProblem[] {
+  const checkFile = isFile ?? (() => true);
+  // pdfTeX prints a name with spaces unquoted, so the longest run of the line
+  // that names an existing file wins.
+  const fileAt = (rest: string): [string, number] | null => {
+    const quoted = /^"([^"]+)"/.exec(rest);
+    if (quoted) return checkFile(quoted[1]) ? [quoted[1], quoted[0].length] : null;
+    const run = /^[^()[\]{}<>"]*/.exec(rest.slice(0, 512))![0];
+    if (!run || /^\s/.test(run)) return null;
+    const cuts = [run.length];
+    for (let at = run.lastIndexOf(' '); at > 0; at = run.lastIndexOf(' ', at - 1)) cuts.push(at);
+    for (const cut of cuts) {
+      const name = run.slice(0, cut).trimEnd();
+      if (name && looksLikeFile(name) && checkFile(name)) return [name, name.length];
+    }
+    return null;
+  };
+  const matchLogFile = isFile ? (line: string) => {
+    let matched = 0, unresolved = 0;
+    const located = /^(.+?):(\d+): /.exec(line);
+    if (located && looksLikeFile(located[1])) {
+      if (checkFile(located[1])) matched++;
+      else if (/[^\x00-\x7f]/.test(located[1])) unresolved++;
+    }
+    for (let j = line.indexOf('('); j >= 0; j = line.indexOf('(', j + 1)) {
+      const rest = line.slice(j + 1), found = fileAt(rest);
+      if (found) { matched++; j += found[1]; continue; }
+      const raw = (/^"([^"]+)"/.exec(rest)?.[1] ?? /^[^()[\]{}<>"]*/.exec(rest.slice(0, 512))?.[0] ?? '').trimEnd();
+      if (raw && /[^\x00-\x7f]/.test(raw) && (looksLikeFile(raw) || /\.[A-Za-z][\w-]*\b/.test(raw))) unresolved++;
+    }
+    return { matched, unresolved };
+  } : undefined;
+  const lines = unwrapLog(text, { encoding, match: matchLogFile }), stack: (string | null)[] = [], found: LogProblem[] = [], seen = new Set<string>(), occurrences = new Map<string, number>();
   const current = () => { for (let i = stack.length - 1; i >= 0; i--) if (stack[i]) return stack[i]!; return undefined; };
   const add = (problem: LogProblem) => {
     // Keep the position among all marks on the line, before repeated keys
@@ -49,21 +77,6 @@ export function parseLatexLog(text: string | Buffer, isFile: (name: string) => b
     }
     const id = JSON.stringify([problem.kind, problem.key, problem.input, problem.line, problem.end, problem.message]);
     if (!seen.has(id)) { seen.add(id); found.push(problem); }
-  };
-  // pdfTeX prints a name with spaces unquoted, so the longest run of the line
-  // that names an existing file wins.
-  const fileAt = (rest: string): [string, number] | null => {
-    const quoted = /^"([^"]+)"/.exec(rest);
-    if (quoted) return isFile(quoted[1]) ? [quoted[1], quoted[0].length] : null;
-    const run = /^[^()[\]{}<>"]*/.exec(rest.slice(0, 512))![0];
-    if (!run || /^\s/.test(run)) return null;
-    const cuts = [run.length];
-    for (let at = run.lastIndexOf(' '); at > 0; at = run.lastIndexOf(' ', at - 1)) cuts.push(at);
-    for (const cut of cuts) {
-      const name = run.slice(0, cut).trimEnd();
-      if (name && looksLikeFile(name) && isFile(name)) return [name, name.length];
-    }
-    return null;
   };
   const scan = (line: string) => {
     for (let j = 0; j < line.length; j++) {
@@ -170,21 +183,21 @@ const GENERATED = new Set(['.aux', '.bbl', '.toc', '.lof', '.lot', '.loa', '.out
 // directory it ran in; the paper shows them relative to its repository, like
 // note sources. A label defined twice is listed at each definition among the
 // files TeX read.
-export function collectProblems(log: string | Buffer, { cwd, root, sourceDir, outDir = path.join(cwd, 'build') }: { cwd: string; root: string; sourceDir: string; outDir?: string }): StoredProblem[] {
+export function collectProblems(log: string | Buffer, { cwd, root, sourceDir, outDir = path.join(cwd, 'build'), encoding }: { cwd: string; root: string; sourceDir: string; outDir?: string; encoding?: () => string }): StoredProblem[] {
   const resolve = (name: string) => path.resolve(cwd, name), known = new Map<string, boolean>(), opened = new Set<string>();
   const isFile = (name: string) => {
     let result = known.get(name);
     if (result === undefined) { try { result = fs.statSync(resolve(name)).isFile(); } catch { result = false; } known.set(name, result); }
     return result;
   };
-  const parsed = parseLatexLog(log, isFile, opened);
+  const parsed = parseLatexLog(log, isFile, opened, encoding);
   const display = (absolute: string) => {
     const relative = path.relative(root, absolute);
-    return relative.startsWith('..') || path.isAbsolute(relative) ? undefined : path.posix.join(sourceDir || '', relative.split(path.sep).join('/'));
+    return !relative || relative === '..' || relative.startsWith('..' + path.sep) || path.isAbsolute(relative) ? undefined : path.posix.join(sourceDir || '', relative.split(path.sep).join('/'));
   };
   const generated = (absolute: string) => {
     const inside = path.relative(outDir, absolute);
-    return (!inside.startsWith('..') && !path.isAbsolute(inside)) || GENERATED.has(path.extname(absolute)) || absolute.endsWith('.run.xml');
+    return (inside !== '..' && !inside.startsWith('..' + path.sep) && !path.isAbsolute(inside)) || GENERATED.has(path.extname(absolute)) || absolute.endsWith('.run.xml');
   };
   let sources: { file: string; lines: string[] }[] | null = null;
   const output: StoredProblem[] = [];
@@ -237,9 +250,21 @@ export function placementOrder(problems: Pick<BuildProblem, 'severity'>[], limit
   return new Set(problems.map((problem, index) => index).sort((a, b) => rank[problems[a].severity] - rank[problems[b].severity] || a - b).slice(0, limit));
 }
 
+const toSyncBox = ([page, x, y, h, v, W, H]: ViewResult): SyncBox => ({ page: page - 1, x, y, h, v, W, H });
+
+export function syncViewFrom(index: SynctexIndex, file: string, line: number): SyncBox[] {
+  return index.view(file, line)
+    .map(toSyncBox)
+    .filter(box => [box.page, box.x, box.y, box.h, box.v, box.W, box.H].every(Number.isFinite) && box.page >= 0);
+}
+
 // The boxes one source line printed, as `synctex view` lists them.
-export const syncView = (pdf: string, file: string, line: number) =>
-  exec('synctex', ['view', '-i', `${line}:0:${file}`, '-o', pdf], { timeout: 10000 }).then(result => parseSynctexView(result.stdout), () => [] as SyncBox[]);
+export const syncView = async (pdf: string, file: string, line: number, options?: SynctexOptions): Promise<SyncBox[]> => {
+  const index = new SynctexIndex(pdf, options);
+  try { return syncViewFrom(index, file, line); }
+  catch { return []; }
+  finally { index.close(); }
+};
 
 // The box around what source lines printed on one page, in page points.
 // Boxes taller than a good part of the page are whole floats or pages, so
@@ -262,8 +287,11 @@ function pageFraction(rect: number[], text: Pick<PageText, 'bounds' | 'width' | 
 /** Where source lines were printed: of the pages that show them, the one
  *  nearest `near` (a section title also prints in the contents), and the box
  *  around them there, as fractions of the page. */
-export async function placeLines(pdf: string, source: string, lines: number[], near: number, openPage: (page: number) => (Pick<PageText, 'bounds' | 'width' | 'height'> & Partial<Pick<PageText, 'search'>>) | null, quote?: string) {
-  const boxes = (await Promise.all(lines.map(line => syncView(pdf, source, line)))).flat();
+export async function placeLines(pdf: string, source: string, lines: number[], near: number, openPage: (page: number) => (Pick<PageText, 'bounds' | 'width' | 'height'> & Partial<Pick<PageText, 'search'>>) | null, quote?: string, synctexOptions?: SynctexOptions) {
+  const index = new SynctexIndex(pdf, synctexOptions);
+  let boxes: SyncBox[];
+  try { boxes = lines.flatMap(line => syncViewFrom(index, source, line)); }
+  finally { index.close(); }
   if (!boxes.length) return null;
   const pages = [...new Set(boxes.map(box => box.page))].sort((a, b) => Math.abs(a - near) - Math.abs(b - near) || a - b);
   if (quote !== undefined && pages.length > 1) {
@@ -281,12 +309,12 @@ export async function placeLines(pdf: string, source: string, lines: number[], n
   return { page, rect: pageFraction(boxRect(boxes, page, text).rect, text) };
 }
 
-export async function locateProblems(problems: StoredProblem[], pdf: string, openPage: (page: number) => PageText | null, limit = LOCATE_LIMIT): Promise<BuildProblem[]> {
-  // SyncTeX reads its whole file on every call, so each source line is asked once.
-  const views = new Map<string, Promise<SyncBox[]>>();
+export async function locateProblems(problems: StoredProblem[], pdf: string, openPage: (page: number) => PageText | null, limit = LOCATE_LIMIT, synctexOptions?: SynctexOptions): Promise<BuildProblem[]> {
+  const index = new SynctexIndex(pdf, synctexOptions);
+  const views = new Map<string, SyncBox[]>();
   const view = (file: string, line: number) => {
     const id = `${line}:${file}`;
-    if (!views.has(id)) views.set(id, syncView(pdf, file, line));
+    if (!views.has(id)) views.set(id, syncViewFrom(index, file, line));
     return views.get(id)!;
   };
   // TeX warns about the missing references of one source line in reading
@@ -296,11 +324,11 @@ export async function locateProblems(problems: StoredProblem[], pdf: string, ope
     const id = JSON.stringify([problem.source, problem.line, problem.kind]), seen = counted.get(id) || 0;
     ordinal.set(problem, problem.occurrence ?? seen); counted.set(id, (problem.occurrence ?? seen) + 1);
   }
-  const place = async (problem: StoredProblem): Promise<BuildProblem> => {
+  const place = (problem: StoredProblem): BuildProblem => {
     const { source, occurrence: _occurrence, ...shown } = problem;
     if (!source || !problem.line) return shown;
     const lines = problem.end && problem.end !== problem.line ? [problem.line, problem.end] : [problem.line];
-    const boxes = (await Promise.all(lines.map(line => view(source, line)))).flat();
+    const boxes = lines.flatMap(line => view(source, line));
     if (!boxes.length) return shown;
     const page = boxes[0].page, text = openPage(page);
     if (!text) return shown;
@@ -322,15 +350,16 @@ export async function locateProblems(problems: StoredProblem[], pdf: string, ope
     }
     return { ...shown, page, rect: pageFraction(rect, text) };
   };
-  const output: BuildProblem[] = new Array(problems.length), chosen = placementOrder(problems, limit);
-  let next = 0;
-  await Promise.all(Array.from({ length: 6 }, async () => {
-    for (let index = next++; index < problems.length; index = next++) {
+  try {
+    const output: BuildProblem[] = new Array(problems.length), chosen = placementOrder(problems, limit);
+    for (let index = 0; index < problems.length; index++) {
       if (!chosen.has(index)) { const { source: _source, occurrence: _occurrence, ...shown } = problems[index]; output[index] = shown; continue; }
-      output[index] = await place(problems[index]);
+      output[index] = place(problems[index]);
     }
-  }));
-  return output;
+    return output;
+  } finally {
+    index.close();
+  }
 }
 
 // Errors first, then the paper's order: page, then position on the page.

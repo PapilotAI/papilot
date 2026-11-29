@@ -28,7 +28,11 @@ SUMS
 tar -xzf zlib.tar.gz
 z="zlib-$ZLIB_VERSION"
 # include/syslog.h: WASI has no syslog; SyncTeX needs only its level names.
-"$WASI_SDK/bin/clang" --target=wasm32-wasi --sysroot="$WASI_SDK/share/wasi-sysroot" \
+target=wasm32-wasi
+if [ -d "$WASI_SDK/share/wasi-sysroot/include/wasm32-wasip1" ]; then
+  target=wasm32-wasip1
+fi
+"$WASI_SDK/bin/clang" --target="$target" --sysroot="$WASI_SDK/share/wasi-sysroot" \
   -O2 -mexec-model=reactor -I"$here/include" -I"$z" -I. -DHAVE_UNISTD_H -w -o "$out" \
   "$here/synctex_index.c" synctex_parser.c synctex_parser_utils.c \
   "$z/adler32.c" "$z/crc32.c" "$z/deflate.c" "$z/gzclose.c" "$z/gzlib.c" "$z/gzread.c" \

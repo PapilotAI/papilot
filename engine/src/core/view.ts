@@ -3,7 +3,7 @@ import path from "node:path";
 import { randomBytes } from "node:crypto";
 import { Builder, BuildError, auxiliaryBuildError, auxiliaryDiagnostics } from "./build.ts";
 import { cleanPath, within } from "./git.ts";
-import { capture } from "./process.ts";
+import { SynctexIndex } from "../render/synctex.ts";
 import { mupdf } from "../render/pdf.ts";
 import type { App } from "../server.ts";
 import type { Project } from "./config.ts";
@@ -83,18 +83,16 @@ function location(project: Project, worktree: string, value: string): Location {
 }
 // The pages SyncTeX gives for a source line, or for the nearest line that
 // printed something.
-async function pagesOf(pdf: string, file: string, line: number) {
+function pagesOf(index: SynctexIndex, file: string, line: number) {
   for (let distance = 0; distance <= NEARBY; distance++)
     for (const candidate of distance ? [line - distance, line + distance] : [line]) {
       if (candidate < 1) continue;
-      const output = (await capture(
-        "synctex",
-        ["view", "-i", `${candidate}:0:${file}`, "-o", pdf],
-        { check: false, timeout: 20000 },
-      ).catch(() => ({ stdout: Buffer.alloc(0) }))).stdout.toString();
       const pages = [
         ...new Set(
-          [...output.matchAll(/^Page:(\d+)$/gm)].map((m) => Number(m[1])),
+          index
+            .view(file, candidate)
+            .map(([page]) => page)
+            .filter((page) => Number.isInteger(page) && page > 0),
         ),
       ];
       if (pages.length) return pages;
@@ -173,15 +171,22 @@ export async function view(
       missing: string[] = [],
       ask = (index: number, asked: string) =>
         wanted.set(index, [...(wanted.get(index) ?? []), asked]);
-    for (const l of locations) {
-      // The build compiles an export of the source folder.
-      const file = path.join(
-          build.root,
-          path.posix.relative(project.source_dir || ".", l.file),
-        ),
-        found = fs.existsSync(file) ? await pagesOf(pdf, file, l.line) : [];
-      if (found.length) found.forEach((page) => ask(page, l.asked));
-      else missing.push(`${l.asked}: SyncTeX places no typeset text at or near this line.`);
+    const synctex = locations.length
+      ? new SynctexIndex(pdf, { root: build.root, cwd: build.cwd })
+      : null;
+    try {
+      for (const l of locations) {
+        // The build compiles an export of the source folder.
+        const file = path.join(
+            build.root,
+            path.posix.relative(project.source_dir || ".", l.file),
+          ),
+          found = fs.existsSync(file) ? pagesOf(synctex!, file, l.line) : [];
+        if (found.length) found.forEach((page) => ask(page, l.asked));
+        else missing.push(`${l.asked}: SyncTeX places no typeset text at or near this line.`);
+      }
+    } finally {
+      synctex?.close();
     }
     if (labels.length && !hasLabels) {
       missing.push("This PDF has no page-label metadata, so printed page numbers cannot be located reliably. Ask for source locations (file:line) instead.");

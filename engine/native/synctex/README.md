@@ -1,7 +1,8 @@
 # SyncTeX index
 
-`src/render/synctex.wasm` answers the forward queries that `synctex view -i
-line:0:input -o pdf` answers, without starting a process per query. The CLI
+`src/render/synctex.wasm` answers the forward (`synctex view -i line:0:input -o
+pdf`) and reverse (`synctex edit -o page:x:y:pdf`) queries, without starting a
+process per query. The CLI
 parses the whole `.synctex.gz` again every time, which for a 300-page thesis
 costs about 0.12 s per source line. The module keeps one SyncTeX scanner open
 per build, so each query is a lookup in the parser's index of nodes by input

@@ -5,6 +5,7 @@ import { readSectionHeadings, readSectionNotes } from './pdf-sections.ts';
 import { pathToFileURL } from 'node:url';
 import { parentPort, workerData } from 'node:worker_threads';
 import type { Annotation } from '../shared.ts';
+import { SynctexIndex } from '../../engine/src/render/synctex.ts';
 import { AnnotationPages, placeAnnotation, type AnnotationPlacement } from './annotation-placement.ts';
 import { locateMark, type LineOp, type MarkRequest } from './note-location.ts';
 
@@ -31,7 +32,10 @@ const operations = {
   sectionHeadings: (compiled: CompiledPaper) => reading(async open => readSectionHeadings(open(compiled.pdf), compiled)),
   sectionNotes: ({ compiled, key, notes, headings }: { compiled: CompiledPaper; key: string; notes: Annotation[]; headings: SectionHeading[] }) => reading(async open => {
     const document = open(compiled.pdf);
-    return readSectionNotes(document, compiled, key, notes, headings, request => locateMark(document, request, { containsCenter, opcodesWithin }));
+    const synctex = new SynctexIndex(compiled.pdf, { root: compiled.root, cwd: compiled.cwd });
+    try {
+      return await readSectionNotes(document, compiled, key, notes, headings, request => locateMark(document, request, { containsCenter, opcodesWithin, synctex }));
+    } finally { synctex.close(); }
   }),
   locate: (request: MarkRequest) => reading(open => locateMark(open(request.pdf), request, { containsCenter, opcodesWithin: opcodesWithin as (a: string[], b: string[], timeout: number) => LineOp[] | null })),
   // Notes from earlier PDFs, placed on the current one. A note whose place

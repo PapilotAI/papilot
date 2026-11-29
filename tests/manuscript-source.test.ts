@@ -113,12 +113,12 @@ test('the manuscript editor reports the file and why its LaTeX bytes cannot be r
 const latexmk = (() => {
   try {
     execFileSync('pdflatex', ['--version'], { stdio: 'ignore' });
-    execFileSync('synctex', ['help'], { stdio: 'ignore' });
-    return execFileSync('which', ['latexmk'], { encoding: 'utf8' }).trim();
-  } catch { return ''; }
+    execFileSync('latexmk', ['-v'], { stdio: 'ignore' });
+    return true;
+  } catch { return false; }
 })();
 
-test('a click on the PDF opens its source, a save compiles it, and the saved lines are found again', { skip: !latexmk && 'needs latexmk, pdflatex and synctex', timeout: 180000 }, async () => {
+test('a click on the PDF opens its source, a save compiles it, and the saved lines are found again', { skip: !latexmk && 'needs latexmk and pdflatex', timeout: 180000 }, async () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'papilot-source-paper-'));
   const git = (...args: string[]) => execFileSync('git', args, { cwd: root }).toString().trim();
   const manuscripts = new Manuscripts(), intro = path.join(root, 'sections/intro.tex');
@@ -194,5 +194,44 @@ test('a click on the PDF opens its source, a save compiles it, and the saved lin
     const again = (await locateSource(manuscripts, 'paper', root, second.key!, 0, shallows, [shallows], 'shallows')).source!;
     assert.match(lines(again, again.passage), /undefinedcommand/);
     assert.equal(again.drifted, true);
+  } finally { fs.rmSync(root, { recursive: true, force: true }); }
+});
+
+test('non-ASCII project paths round-trip through PDF click, save, and forward source placement', { skip: !latexmk && 'needs latexmk and pdflatex', timeout: 180000 }, async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'papilot-小论文-'));
+  const git = (...args: string[]) => execFileSync('git', args, { cwd: root }).toString().trim();
+  const manuscripts = new Manuscripts(), chapter = path.join(root, '章节', '小.tex');
+  async function settled() {
+    for (let attempt = 0; attempt < 1200; attempt++) {
+      const { build } = await manuscripts.state('paper-unicode', root);
+      if (build.status !== 'building') return build;
+      await new Promise(resolve => setTimeout(resolve, 100));
+    }
+    throw new Error('Compilation did not finish');
+  }
+  try {
+    fs.mkdirSync(path.join(root, '章节'), { recursive: true });
+    fs.writeFileSync(path.join(root, 'main.tex'), '\\documentclass{article}\n\\begin{document}\n\\input{章节/小}\n\\end{document}\n');
+    fs.writeFileSync(chapter, '\\section{Intro}\nAn opening paragraph in the chapter.\n\nAlbatrosses soar across the ocean.\n');
+    git('init', '-q'); git('add', '.'); git('-c', 'user.name=Test', '-c', 'user.email=test@localhost', 'commit', '-qm', 'Paper');
+    const first = await settled();
+    assert.equal(first.status, 'ready', first.error);
+    const rectOf = (key: string, text: string) => {
+      const document = new PdfDocument(manuscripts.pdf('paper-unicode', key)), page = document.page(0);
+      try {
+        const [x0, y0, x1, y1] = page.search(text)[0];
+        return [x0 / page.width, y0 / page.height, x1 / page.width, y1 / page.height] as [number, number, number, number];
+      } finally { document.close(); }
+    };
+    const word = rectOf(first.key!, 'Albatrosses');
+    const located = (await locateSource(manuscripts, 'paper-unicode', root, first.key!, 0, word, [word], 'Albatrosses')).source!;
+    assert.equal(located.file, '章节/小.tex');
+    const saved = await saveSource('paper-unicode', root, { id: 'unicode-edit', file: located.file, revision: located.revision, text: located.text.replace('Albatrosses soar', 'Gannets dive') });
+    await manuscripts.written('paper-unicode', root);
+    const second = await settled();
+    assert.equal(second.status, 'ready', second.error);
+    const { place } = await placeSource(manuscripts, 'paper-unicode', second.key!, saved.source.file, saved.changed[0], saved.changed[1], 0);
+    assert.ok(place, 'saved lines in non-ASCII path locate on the recompiled PDF');
+    assert.equal(place!.page, 0);
   } finally { fs.rmSync(root, { recursive: true, force: true }); }
 });

@@ -1,7 +1,8 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { SynctexIndex } from '../../../engine/src/render/synctex.ts';
 import { engine } from '../references.ts';
-import { syncView } from '../build-problems.ts';
+import { syncViewFrom } from '../build-problems.ts';
 import { pdfWords } from '../manuscript.ts';
 import { blankComments, definitions, project, simpleMacros, wordCount } from './plain-text.ts';
 import { isProse, SKIP_DIRS } from './policy.ts';
@@ -53,13 +54,16 @@ const time = (at?: number) => at ? new Date(at).toISOString().slice(11, 16) + ' 
 // places its source lines in. Text TeX skipped (a comment environment, an
 // \iffalse) prints nothing, so it is not there. Kept per build.
 const printed = new Map<string, Promise<string | null>>();
-function printedText(pdf: string, snapshot: string, start: number, end: number) {
+function printedText(pdf: string, snapshot: string, start: number, end: number, synctexOptions?: { root?: string; cwd?: string }) {
   const key = `${pdf}:${fs.statSync(pdf).mtimeMs}:${snapshot}:${start}-${end}`;
   if (!printed.has(key)) {
     if (printed.size > 16) printed.delete(printed.keys().next().value!);
     printed.set(key, (async () => {
-      const lines = Array.from({ length: Math.min(400, end - start + 1) }, (_, i) => start + i), boxes: Awaited<ReturnType<typeof syncView>> = [];
-      for (let i = 0; i < lines.length; i += 16) boxes.push(...(await Promise.all(lines.slice(i, i + 16).map(line => syncView(pdf, snapshot, line)))).flat());
+      const lines = Array.from({ length: Math.min(400, end - start + 1) }, (_, i) => start + i);
+      const index = new SynctexIndex(pdf, synctexOptions);
+      let boxes: ReturnType<typeof syncViewFrom>;
+      try { boxes = lines.flatMap(line => syncViewFrom(index, snapshot, line)); }
+      finally { index.close(); }
       const pages = [...new Set(boxes.map(box => box.page))].sort((a, b) => a - b), text: string[] = [];
       for (const page of pages.slice(0, 3)) {
         const own = boxes.filter(box => box.page === page && box.H > 0 && box.W > 0 && box.H < 60);
@@ -147,7 +151,7 @@ export async function paperMap(root: string, options: { compiled?: CompiledPaper
         const { file, start, end } = traced.abstract;
         // The build's own copy of the file, which its PDF was typeset from.
         const snapshot = path.join(compiled!.root, path.posix.relative(compiled!.sourceDir || '', file));
-        const text = traced.changed.includes(file) ? null : await printedText(compiled!.pdf, snapshot, start, end);
+        const text = traced.changed.includes(file) ? null : await printedText(compiled!.pdf, snapshot, start, end, { root: compiled!.root, cwd: compiled!.cwd });
         const shown = text ?? project(blankComments((read(file) || '').split('\n').slice(start - 1, end).join('\n')), macros).text.trim();
         lines.push(`Abstract (${file}:${start}-${end}${text ? '' : ', from the source'}):`, shown.slice(0, 3000) + (shown.length > 3000 ? ' …' : ''));
       } else lines.push('Abstract: none (no abstract environment).');
