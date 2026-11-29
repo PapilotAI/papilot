@@ -10,6 +10,7 @@ import type { NoteGroup } from '../note-groups.ts';
 import { markText } from './note-content.tsx';
 import { sendsMessage } from './composer.ts';
 import { noteFromTask, noteToTask } from './note-flight.ts';
+import { viewOf } from './owner-window.ts';
 import { useTypelessNote } from './typeless.tsx';
 
 export interface PdfNoteActions {
@@ -188,26 +189,26 @@ export function PdfNoteCard({ controller, note, number, index, total, selected, 
   useImperativeHandle(controller, () => ({ save: () => save('close', false) }));
   useEffect(() => {
     if (inline && !editing) return;
-    const element = card.current!;
+    const element = card.current!, doc = element.ownerDocument, view = viewOf(element) as typeof window;
     const outside = (event: PointerEvent) => {
       if (event.button !== 0) return;
       const path = event.composedPath();
       if (!path.includes(element)) { void save('close', false); return; }
       // In a list the editor is only the text, so the rest of the card counts
       // as elsewhere too; its own buttons save as part of what they do.
-      if (inline && editing && !path.includes(input.current!) && !path.some(node => node instanceof Element && node.matches('.pdf-note-tools button'))) void save('close', false);
+      if (inline && editing && !path.includes(input.current!) && !path.some(node => node instanceof view.Element && node.matches('.pdf-note-tools button'))) void save('close', false);
     };
     const escape = (event: KeyboardEvent) => {
-      if (inline && !element.contains(document.activeElement)) return;
+      if (inline && !element.contains(doc.activeElement)) return;
       if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing || event.keyCode === 229) return;
-      const dialog = event.target instanceof Element ? event.target.closest('dialog,[role="dialog"],[role="menu"],[role="listbox"]') : null;
+      const dialog = event.target instanceof view.Element ? event.target.closest('dialog,[role="dialog"],[role="menu"],[role="listbox"]') : null;
       if (dialog && dialog !== element) return;
       event.preventDefault(); event.stopPropagation();
-      void save('close', element.contains(document.activeElement));
+      void save('close', element.contains(doc.activeElement));
     };
-    document.addEventListener('pointerdown', outside, true);
-    document.addEventListener('keydown', escape, true);
-    return () => { document.removeEventListener('pointerdown', outside, true); document.removeEventListener('keydown', escape, true); };
+    doc.addEventListener('pointerdown', outside, true);
+    doc.addEventListener('keydown', escape, true);
+    return () => { doc.removeEventListener('pointerdown', outside, true); doc.removeEventListener('keydown', escape, true); };
   }, [inline, editing, draft, busy, note.comment, onClose, onSave, onToggle, onDraftChange]);
   useLayoutEffect(() => {
     const element = input.current;
@@ -232,7 +233,7 @@ export function PdfNoteCard({ controller, note, number, index, total, selected, 
     <div className="pdf-note-content"><div className="pdf-suggestion-body">{note.stamp && <span className="pdf-note-stamp"><Icon name="spark" size={12}/>{note.stamp}</span>}{editing ?
       <textarea ref={input} id={typeless.inputId} className="pdf-note-input" aria-label={deleting ? t('Replacement for mark {n}', { n: number }) : t('Edit note {n}', { n: number })} placeholder={deleting ? t('Replace with… (leave empty to delete)') : t('Write a note…')} value={draft} rows={1} readOnly={busy} onChange={event => onDraftChange(event.target.value)} onKeyDown={event => { if (sendsMessage(event.nativeEvent, window.matchMedia('(pointer: coarse)').matches)) { event.preventDefault(); void save(enterAction); } }}/>
       : !editable ? <p>{note.comment}</p> : <p ref={text} className="pdf-note-text note-edit-trigger" role="button" tabIndex={busy ? -1 : 0} aria-disabled={busy} aria-label={t('Edit note {n}: {comment}', { n: number, comment: shown })} title={deleting ? t('Give a replacement') : t('Edit note')} onClick={() => {
-        const selection = window.getSelection();
+        const selection = viewOf(text.current).getSelection();
         if (selection && !selection.isCollapsed && text.current?.contains(selection.anchorNode)) return;
         edit();
       }} onKeyDown={event => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); edit(); } }} data-kind={note.kind}>{shown}</p>}

@@ -64,9 +64,11 @@ export function openPopout(name: string, title: string, onClosed: () => void, pl
     clones.set(node, clone);
     if (old) old.replaceWith(clone); else doc.head.append(clone);
   };
+  // Framed pop-outs have their own OS title bar, not the main window's chrome.
+  const mirrored = (name: string) => !name.startsWith('data-desktop');
   const mirror = (from: Element, to: Element) => {
-    for (const attribute of [...to.attributes]) if (!from.hasAttribute(attribute.name)) to.removeAttribute(attribute.name);
-    for (const attribute of from.attributes) to.setAttribute(attribute.name, attribute.value);
+    for (const attribute of [...to.attributes]) if (!from.hasAttribute(attribute.name) || !mirrored(attribute.name)) to.removeAttribute(attribute.name);
+    for (const attribute of from.attributes) if (mirrored(attribute.name)) to.setAttribute(attribute.name, attribute.value);
   };
   document.head.childNodes.forEach(copy);
   mirror(document.documentElement, doc.documentElement);
@@ -98,6 +100,8 @@ export function openPopout(name: string, title: string, onClosed: () => void, pl
     open.delete(win);
     visibilityChanged();
     styles.disconnect(); theme.disconnect();
+    doc.removeEventListener('visibilitychange', visibilityChanged);
+    win.removeEventListener('pagehide', closed);
     window.removeEventListener('pagehide', closed);
     if (!win.closed) win.close();
   };

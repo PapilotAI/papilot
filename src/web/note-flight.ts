@@ -142,7 +142,7 @@ export function animateSubmittedNotes(notes: { note: NoteResult; source: HTMLEle
   const count = notes.filter(note => note.returned).length;
   const land = () => { if (count && target.isConnected) receive(target, count); };
   if (still()) { land(); return; }
-  const flights = notes.filter(({ source }) => visible(source)).slice(0, 5).map(({ note, source, returned }, index) => ({
+  const flights = notes.filter(({ source }) => !elsewhere(source) && visible(source)).slice(0, 5).map(({ note, source, returned }, index) => ({
     animation: animateSubmittedNote(note, source, target, returned, index * 90), returned,
   }));
   const arrivals = flights.flatMap(({ animation, returned }) => returned ? [animation.finished] : []);

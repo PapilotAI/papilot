@@ -177,7 +177,7 @@ export function AgentPicker({ label, agents, agent, model, effort, serviceTier, 
     panel.current?.showPopover(); position(); setOpen(true);
     const chosen = visible.find(isSelected);
     setActive(chosen?.key || visible[0]?.key || '');
-    requestAnimationFrame(() => revealOption(list.current?.querySelector<HTMLElement>('[aria-selected="true"]')));
+    viewOf(panel.current).requestAnimationFrame(() => revealOption(list.current?.querySelector<HTMLElement>('[aria-selected="true"]')));
     // Typing filters right away; on a touch screen the keyboard would cover the list, so search waits for a tap.
     if (!window.matchMedia('(pointer: coarse)').matches) search.current?.focus({ preventScroll: true });
   }

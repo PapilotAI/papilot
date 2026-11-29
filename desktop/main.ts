@@ -9,7 +9,7 @@ import { readEnvironment, saveEnvironment, startWsl, linuxPath, type Environment
 import { overleafSignIn } from './overleaf-sign-in.js';
 import { typelessControl } from './typeless-control.js';
 import { detectWindowButtons, windowButtonsArgument, type WindowButtons } from './window-buttons.js';
-import { isPopout, isZoom, placeOnDisplays, popoutPlaces } from './popout-windows.js';
+import { isPopout, isZoom, popoutBounds, popoutPlaces } from './popout-windows.js';
 
 const nix = process.env.PAPILOT_INSTALL_METHOD === 'nix';
 const packageUpdates = process.env.PAPILOT_DESKTOP_PACKAGE_UPDATES === '1' ||
@@ -84,14 +84,8 @@ function showWindow() {
   const places = popoutPlaces(app.getPath('userData'));
   window.webContents.setWindowOpenHandler(({ url, frameName, features }) => {
     if (!isPopout(url, frameName)) { external(url); return { action: 'deny' }; }
-    // The page asks in its own pixels, which the interface size scales; the
-    // window is sized and placed in the screen's. A panel dropped outside the
-    // window opens where it was dropped.
     const zoom = window?.webContents.getZoomFactor() ?? 1;
-    const asked = (name: string) => { const value = new RegExp(`(?:^|,)${name}=(-?\\d+)`).exec(features); return value ? Math.round(Number(value[1]) * zoom) : undefined; };
-    const [x, y, width, height] = ['left', 'top', 'width', 'height'].map(asked);
-    const size = width !== undefined && height !== undefined ? { width, height } : {};
-    const place = x !== undefined && y !== undefined ? { ...size, x, y } : placeOnDisplays(places.read(frameName), screen.getAllDisplays().map(display => display.workArea)) ?? size;
+    const place = popoutBounds(features, zoom, places.read(frameName), screen.getAllDisplays().map(display => display.workArea));
     return { action: 'allow', overrideBrowserWindowOptions: { ...place, minWidth: 360, minHeight: 300, titleBarStyle: 'default', autoHideMenuBar: process.platform !== 'darwin' } };
   });
   window.webContents.on('did-create-window', (child, { url, frameName }) => {
@@ -102,9 +96,9 @@ function showWindow() {
     // While a pop-out shows the workspace, the page behind it keeps its pace
     // even when its own window is hidden.
     window?.webContents.setBackgroundThrottling(false);
-    child.on('closed', () => { popouts.delete(child); if (!popouts.size) window?.webContents.setBackgroundThrottling(true); });
+    child.on('closed', () => { popouts.delete(child); if (!popouts.size && window && !window.isDestroyed()) window.webContents.setBackgroundThrottling(true); });
     // Its blank page resets the zoom as it loads.
-    const size = () => { if (window) child.webContents.setZoomFactor(window.webContents.getZoomFactor()); };
+    const size = () => { if (window && !child.isDestroyed()) child.webContents.setZoomFactor(window.webContents.getZoomFactor()); };
     size(); child.webContents.on('did-finish-load', size);
     child.webContents.setWindowOpenHandler(({ url }) => { external(url); return { action: 'deny' }; });
     child.webContents.on('will-navigate', (event, url) => { event.preventDefault(); external(url); });
@@ -215,8 +209,8 @@ else {
       } catch (error) { dialog.showErrorBox('Could not open folder', error instanceof Error ? error.message : String(error)); }
     };
     ipcMain.on('papilot:zoomed', (event, factor: unknown) => {
-      if (!window || event.sender !== window.webContents || !isZoom(factor)) return;
-      for (const child of popouts.keys()) child.webContents.setZoomFactor(factor);
+      if (!window || event.sender !== window.webContents || event.senderFrame !== window.webContents.mainFrame || !isZoom(factor)) return;
+      for (const child of popouts.keys()) if (!child.isDestroyed()) child.webContents.setZoomFactor(factor);
     });
     ipcMain.on('papilot:window', (event, action: unknown) => {
       if (!window || event.sender !== window.webContents || event.senderFrame !== window.webContents.mainFrame) return;

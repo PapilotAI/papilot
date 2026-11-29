@@ -79,7 +79,7 @@ export function GroupInstruction({ group, value, disabled, onChange }: { group: 
   useEffect(() => {
     const element = input.current!;
     let width = element.clientWidth;
-    const observer = new ResizeObserver(() => {
+    const observer = new (viewOf(element) as typeof window).ResizeObserver(() => {
       if (element.clientWidth !== width) { width = element.clientWidth; resize(); }
     });
     observer.observe(element);

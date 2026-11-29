@@ -176,6 +176,27 @@ try {
   await expect.poll(() => popup.isClosed()).toBe(true);
   await expect(tabs.getByRole('tab', { name: 'intro.tex' })).toHaveCount(0);
 
+  // Opening a source file for the first time inside an already popped-out panel
+  // binds CodeMirror to the pop-out window's document (focus and editing work).
+  const [freshPanel] = await Promise.all([page.waitForEvent('popup'), (async () => {
+    await page.locator('.manuscript-side-header').getByRole('button', { name: /^Panel position/ }).click();
+    await page.getByRole('menuitemradio', { name: 'Open in a new window', exact: true }).click();
+  })()]);
+  watch(freshPanel);
+  await fileMenu.click();
+  await page.getByRole('list', { name: 'Repository files' }).getByRole('button', { name: 'intro.tex', exact: true }).click();
+  const panelField = freshPanel.locator('.source-panel').getByRole('textbox', { name: 'Edit LaTeX source' });
+  await expect(panelField).toContainText('Herons wade.');
+  await panelField.click();
+  await expect(freshPanel.locator('.source-panel .cm-editor')).toHaveClass(/cm-focused/);
+  // Typing in a panel-dock pop-out and closing it immediately keeps the dirty state.
+  await freshPanel.keyboard.press('End');
+  await freshPanel.keyboard.insertText(' Cranes call.');
+  await freshPanel.close();
+  await expect(page.locator('.manuscript-side')).toBeVisible();
+  await expect(tabs.locator('.side-tab-close[data-dirty]')).toBeVisible();
+  await expect(field).toContainText('Cranes call.');
+
   assert.deepEqual(errors, []);
   console.log('PASS: the source editor opens in a window of its own with its draft and history, saves and compiles from there, follows the theme, and returns to its tab when the window or tab closes');
 } catch (error) {

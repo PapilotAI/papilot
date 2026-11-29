@@ -227,6 +227,9 @@ export function usePanelDock({ key, widthKey, property, panel, label, title, ena
     window.addEventListener('keydown', escape, true);
     return () => window.removeEventListener('keydown', escape, true);
   }, [Boolean(drag)]);
+  // Touch browsers open a window as a tab over the workspace, as the source
+  // tab's own pop-out button also leaves out there.
+  const windows = !window.matchMedia('(hover: none)').matches;
   // The window follows the pointer, so a press that never travels still
   // clicks what it pressed; the handlers see this render's sizes.
   const dragged = useRef(drag);
@@ -244,7 +247,7 @@ export function usePanelDock({ key, widthKey, property, panel, label, title, ena
       try { move.element.setPointerCapture(move.pointer); } catch { /* the press already ended */ }
     }
     // Beyond the window, it is dropped into a window of its own.
-    if (event.clientX < 0 || event.clientY < 0 || event.clientX >= window.innerWidth || event.clientY >= window.innerHeight) {
+    if (windows && (event.clientX < 0 || event.clientY < 0 || event.clientX >= window.innerWidth || event.clientY >= window.innerHeight)) {
       setDrag({ zone: 'window', rect: { x: size.left, y: size.top, width: size.width, height: size.height } });
       return;
     }
@@ -279,6 +282,7 @@ export function usePanelDock({ key, widthKey, property, panel, label, title, ena
     const controller = listening.current = new AbortController(), signal = controller.signal;
     window.addEventListener('pointermove', event => live.current.move(event), { signal });
     for (const type of ['pointerup', 'pointercancel'] as const) window.addEventListener(type, event => live.current.end(event), { signal });
+    window.addEventListener('blur', cancelMove, { signal });
   };
 
   // Resizing: the edge between a docked panel and the rest of its area, or
@@ -288,7 +292,8 @@ export function usePanelDock({ key, widthKey, property, panel, label, title, ena
   useEffect(() => { if (!enabled) { stopResize(); if (moving.current) cancelMove(); } }, [enabled]);
   const resizeStart = (event: ReactPointerEvent<HTMLDivElement>) => {
     if (event.button !== 0 || resizing.current) return;
-    event.preventDefault(); event.stopPropagation(); event.currentTarget.focus();
+    event.preventDefault(); event.stopPropagation();
+    if (event.currentTarget.tabIndex >= 0) event.currentTarget.focus();
     const box = current();
     resizing.current = { x: event.clientX, y: event.clientY, width: box?.width ?? size.panelWidth, height: box?.height ?? size.panelHeight, float, edge: (event.currentTarget.dataset.edge as Edge | undefined) || 'se' };
     event.currentTarget.setPointerCapture(event.pointerId);
@@ -328,7 +333,7 @@ export function usePanelDock({ key, widthKey, property, panel, label, title, ena
   const resizer = !enabled || popout ? null : dock === 'float'
     ? <>{EDGES.map(edge => edge === 'se'
       ? <div key={edge} className="panel-corner" data-edge={edge} role="separator" aria-label={label} aria-valuenow={float.width} aria-valuemin={MIN_WIDTH} aria-valuemax={view.width} aria-valuetext={`${float.width} × ${float.height}`} {...resizerProps}/>
-      : <div key={edge} className="panel-edge" data-edge={edge} aria-hidden="true" {...resizerProps} tabIndex={-1} onKeyDown={undefined} title={undefined}/>)}</>
+      : <div key={edge} className="panel-edge" data-edge={edge} aria-hidden="true" {...resizerProps} tabIndex={undefined} onKeyDown={undefined} title={undefined}/>)}</>
     : <div className="panel-resizer" role="separator" aria-orientation={dock === 'bottom' ? 'horizontal' : 'vertical'} aria-label={label}
       aria-valuenow={dock === 'bottom' ? size.panelHeight : size.panelWidth} aria-valuemin={dock === 'bottom' ? MIN_HEIGHT : MIN_WIDTH} aria-valuemax={dock === 'bottom' ? maxHeight : maxWidth} {...resizerProps}/>;
 
@@ -340,9 +345,6 @@ export function usePanelDock({ key, widthKey, property, panel, label, title, ena
   const position: Position = fill?.on ? 'fill' : dock;
   const names: Record<Position, string> = { right: t('Dock on the right'), left: t('Dock on the left'), bottom: t('Dock at the bottom'), float: t('Float over the page'), fill: t('Fill the window'), window: t('Open in a new window') };
   const icons: Record<Position, string> = { right: 'dockRight', left: 'dockLeft', bottom: 'dockBottom', float: 'dockFloat', fill: 'expand', window: 'external' };
-  // Touch browsers open a window as a tab over the workspace, as the source
-  // tab's own pop-out button also leaves out there.
-  const windows = !window.matchMedia('(hover: none)').matches;
   const choices: Position[] = [...DOCKS, ...fill ? ['fill' as const] : [], ...windows ? ['window' as const] : []];
   const menuLabel = t('Panel position');
   return {

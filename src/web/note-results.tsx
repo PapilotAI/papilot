@@ -8,6 +8,8 @@ import { errorText, t, tn } from './i18n.ts';
 import { reviewDraft, useReviewDraft } from './review-draft.ts';
 import { browserStorage } from './storage.ts';
 import { NotePreviewCache } from './note-preview-cache.ts';
+import { viewOf } from './owner-window.ts';
+import { popoutDocuments } from './popout-window.ts';
 
 export interface NoteFocus { key: string; change: NoteChange; sequence: number; historical: boolean }
 type OptionsRequest = (id: string, key: string, body?: { round: number; option?: string; id?: string; accept?: boolean; reject?: boolean }) => Promise<NoteOptions>;
@@ -85,7 +87,7 @@ interface Links {
   clearFocus: () => void; decisionSaved: (decision: Advance) => void;
   focusNote: (key: string) => void;
   returns: Record<string, { pending: boolean; error?: string }>;
-  returnNote?: (key: string, source: HTMLElement) => void;
+  returnNote?: (key: string, source: HTMLElement | null) => void;
   reviewOperation?: (decision?: string, undone?: string) => void;
   replayReturn?: (direction: 'undo' | 'redo') => boolean;
   confirmReturns: (receipts: NoteReturnReceipt[], source?: HTMLElement | null) => void;
@@ -120,8 +122,12 @@ export function NoteResultsProvider({ task, items, read, optionsRequest, preview
   useEffect(() => { setNotes([]); setPreview(null); setFocus(null); setSelected(''); setError(false); setAdvance(null); }, [id]);
   const showNote = (key: string) => {
     setSelected(key); setReveal(value => value + 1); actions.current.openChat();
-    requestAnimationFrame(() => {
-      const element = [...document.querySelectorAll<HTMLElement>('[data-note-result]')].find(element => element.dataset.noteResult === key);
+    const find = () => [document, ...popoutDocuments()]
+      .flatMap(doc => [...doc.querySelectorAll<HTMLElement>('[data-note-result]')])
+      .find(element => element.dataset.noteResult === key);
+    const existing = find();
+    (existing ? viewOf(existing) : window).requestAnimationFrame(() => {
+      const element = find();
       element?.scrollIntoView({ block: 'center' }); element?.focus({ preventScroll: true });
     });
   };
@@ -221,7 +227,7 @@ export function NoteResultsProvider({ task, items, read, optionsRequest, preview
     window.addEventListener(NOTE_RETURN_HISTORY, replayed);
     return () => window.removeEventListener(NOTE_RETURN_HISTORY, replayed);
   });
-  function returnNote(key: string, source: HTMLElement) {
+  function returnNote(key: string, source: HTMLElement | null) {
     const note = notes.find(note => note.key === key);
     if (!returnRequest || !id || !note?.note.id || note.returned === undefined || (note.returned && note.undoReturnAt === undefined) || runningReturns.current.has(key)) return;
     runningReturns.current.add(key);
@@ -256,10 +262,13 @@ export function NoteReturnAction({ noteKey }: { noteKey: string }) {
       onClick={event => {
         event.stopPropagation();
         const found = event.currentTarget.closest<HTMLElement>('[data-note-result], .papilot-inline-note');
-        const source = found && found.ownerDocument !== window.document
+        // Inline notes inside the review iframe fly from the iframe; a popped-out
+        // chat window is a separate top-level document and keeps its own element.
+        const inFrame = Boolean(found?.ownerDocument.defaultView?.frameElement);
+        const source = inFrame
           ? [...window.document.querySelectorAll<HTMLIFrameElement>('.review-frame')].find(frame => frame.getBoundingClientRect().height) || null
           : found;
-        if (source && !pending) links.returnNote!(noteKey, source);
+        if (!pending) links.returnNote!(noteKey, source);
       }}><Icon name={note.returned ? 'manuscriptNote' : 'checkedManuscriptNote'}/></button>
   </span>;
 }

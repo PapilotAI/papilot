@@ -6,7 +6,7 @@
    up with the toolbars' bottom rules, so the header below needs none. */
 [data-desktop-controls="left"] .sidebar{position:relative;padding-top:var(--toolbar-height);background-image:linear-gradient(var(--line),var(--line));background-size:100% 1px;background-position:0 calc(var(--toolbar-height) - 1px);background-repeat:no-repeat}
 [data-desktop-controls="left"] .sidebar-header{border-bottom:0}
-[data-desktop-controls="left"] .sidebar-header>.icon-button{position:absolute;top:7px;right:12px;z-index:21;-webkit-app-region:no-drag}
+[data-desktop-controls="left"] .sidebar-header>.icon-button{position:absolute;top:7px;right:12px;z-index:20;-webkit-app-region:no-drag}
 [data-desktop]{--desktop-controls-width:calc(20px + 32px * var(--desktop-window-buttons))}
 [data-desktop="win32"]{--desktop-controls-width:calc(46px * var(--desktop-window-buttons))}
 [data-desktop="darwin"]{--desktop-leading-space:92px}
@@ -14,8 +14,9 @@
 [data-desktop-controls="left"] .sidebar-collapsed .desktop-window-drag{width:var(--desktop-leading-space)}
 [data-desktop-controls="left"] .sidebar-collapsed .sidebar-toggle{margin-left:var(--desktop-leading-space,0px)}
 /* Docked on the left, with the sidebar hidden, a panel's header is what
-   meets the leading controls. */
+   meets the leading controls; the pages beside it no longer do. */
 [data-desktop-controls="left"] .sidebar-collapsed .dock-area[data-dock=left]>:is(.manuscript-side,.activity-panel)>:is(.panel-heading,.manuscript-side-header){padding-left:calc(4px + var(--desktop-leading-space,0px))}
+[data-desktop-controls="left"] .main .dock-area[data-dock=left]>:is(.manuscript-pages,.review-panel) .sidebar-toggle{margin-left:0}
 [data-desktop] :is(.pdf-toolbar,.workspace-navigation,.review-placeholder-toolbar,.git-toolbar,.git-details-toolbar,.git-diff-toolbar,.review-host-bar,.panel-heading,.manuscript-side-header){-webkit-app-region:drag}
 /* Over the changes the host bar lets clicks through to the viewer's own bar,
    whose controls it marks with these holes. They take no clicks themselves. */
@@ -66,6 +67,7 @@
   [data-desktop] .sidebar{position:fixed}
   [data-desktop-controls="left"] .desktop-window-drag{width:var(--desktop-leading-space)}
   [data-desktop-controls="left"] .main .sidebar-toggle{margin-left:var(--desktop-leading-space,0px)}
+  [data-desktop-controls="left"] .dock-area[data-dock=left]>:is(.manuscript-side,.activity-panel)>:is(.panel-heading,.manuscript-side-header){padding-left:calc(4px + var(--desktop-leading-space,0px))}
   [data-desktop-controls="right"] .manuscript:not(.panel-collapsed)>.manuscript-pages{--desktop-window-space:var(--desktop-controls-width)}
   [data-desktop-controls="right"] .manuscript-side{--desktop-window-space:0px}
 }

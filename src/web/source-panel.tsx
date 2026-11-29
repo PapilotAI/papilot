@@ -129,7 +129,7 @@ export function useSourceEdit({ api, projectId, taskId, version, build, head, pd
 
   // The editor is created with its tab, and asks for whatever is current
   // through these, which change on every render.
-  const actions = useRef<{ save: () => void; escape: () => boolean; typed: () => void; line: (line: number) => void; sync: () => void }>({ save: () => {}, escape: () => false, typed: () => {}, line: () => {}, sync: () => {} });
+  const actions = useRef<{ save: () => void; escape: () => boolean; typed: () => void; settleTyping: () => void; line: (line: number) => void; sync: () => void }>({ save: () => {}, escape: () => false, typed: () => {}, settleTyping: () => {}, line: () => {}, sync: () => {} });
   // One callback for the tab's whole life: a new one on each render would
   // make React detach and attach the editor every time.
   const mount = useRef((element: HTMLDivElement | null) => {
@@ -137,11 +137,13 @@ export function useSourceEdit({ api, projectId, taskId, version, build, head, pd
     host.current = element;
     // Moving between this page and a pop-out window keeps the editor: the
     // old place lets go before the new one takes it, in the same commit.
+    // Flush any pending typing frame before the old window can close.
     if (!element) {
+      actions.current.settleTyping();
       queueMicrotask(() => { if (!host.current) { editor.current?.destroy(); editor.current = null; shown.current = null; } });
       return;
     }
-    if (editor.current) { editor.current.attach(element); return; }
+    if (editor.current) { actions.current.settleTyping(); editor.current.attach(element); return; }
     void import('./source-codemirror.ts').then(({ SourceCodeEditor }) => {
       if (host.current !== element || editor.current) return;
       editor.current = new SourceCodeEditor({
@@ -324,6 +326,7 @@ export function useSourceEdit({ api, projectId, taskId, version, build, head, pd
     typing.current.window?.cancelAnimationFrame(typing.current.frame); clearTimeout(typing.current.wait);
     pending();
   };
+  actions.current.settleTyping = settleTyping;
   actions.current.typed = () => {
     // The passage stops standing out on the PDF, as it does in the editor;
     // a draft coming back is not the author typing.
@@ -509,6 +512,7 @@ export function useSourceEdit({ api, projectId, taskId, version, build, head, pd
   }, [popout]);
   const body = edit && <SourcePanel edit={edit} dirty={dirty} mount={mount} blocked={blocked} onClose={popout ? () => undefined : close}
     onReload={() => void reload()} onJump={jump} onProblems={onProblems ?? (() => undefined)}/>;
+  const dockBack = (focusMain = false) => { settleTyping(); setPopout(null); if (focusMain) window.focus(); };
   return {
     open, follow, close, editing: Boolean(edit),
     /** Opens a file at lines, with `marks` within them standing out and flashing. */
@@ -527,7 +531,7 @@ export function useSourceEdit({ api, projectId, taskId, version, build, head, pd
         <p className="source-panel-message">{t('This file is open in a separate window.')}</p>
         <div className="source-panel-away-actions">
           <button type="button" className="button secondary compact" onClick={() => popout.window.focus()}>{t('Show window')}</button>
-          <button type="button" className="button ghost compact" onClick={() => setPopout(null)}>{t('Move back here')}</button>
+          <button type="button" className="button ghost compact" onClick={() => dockBack()}>{t('Move back here')}</button>
         </div>
       </section>
       {createPortal(<div className="popout-source">
@@ -535,7 +539,7 @@ export function useSourceEdit({ api, projectId, taskId, version, build, head, pd
           <Icon name="toolSource" size={14}/>
           <span className="popout-source-file" title={edit.file?.file}>{edit.file?.file || name}</span>
           {(dirty || edit.saving) && <span className="popout-source-dirty" title={t('Unsaved')}/>}
-          <button type="button" className="button ghost compact" onClick={() => { setPopout(null); window.focus(); }}>{t('Move back to the main window')}</button>
+          <button type="button" className="button ghost compact" onClick={() => dockBack(true)}>{t('Move back to the main window')}</button>
         </header>
         {body}
       </div>, popout.root)}

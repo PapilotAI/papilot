@@ -152,8 +152,8 @@ const cursorsField = StateField.define<RemoteCursor[]>({
 class CursorWidget extends WidgetType {
   constructor(readonly cursor: RemoteCursor, readonly first: boolean) { super(); }
   eq(other: CursorWidget) { return other.cursor.client === this.cursor.client && other.cursor.name === this.cursor.name && other.cursor.line === this.cursor.line && other.cursor.column === this.cursor.column && other.first === this.first; }
-  toDOM() {
-    const caret = document.createElement('span'), flag = document.createElement('span');
+  toDOM(view: EditorView) {
+    const doc = view.dom.ownerDocument, caret = doc.createElement('span'), flag = doc.createElement('span');
     caret.className = 'cm-remote-cursor'; caret.style.setProperty('--author', String(personHue(this.cursor.id)));
     caret.setAttribute('aria-hidden', 'true'); caret.dataset.fresh = '';
     if (this.first) caret.dataset.first = '';
@@ -210,7 +210,7 @@ const flashField = StateField.define<DecorationSet>({
 class ChangeBar extends GutterMarker {
   constructor(readonly name: string) { super(); }
   eq(other: ChangeBar) { return other.name === this.name; }
-  toDOM() { const bar = document.createElement('div'); bar.className = this.name; return bar; }
+  toDOM(view: EditorView) { const bar = view.dom.ownerDocument.createElement('div'); bar.className = this.name; return bar; }
 }
 const bars = new Map<string, ChangeBar>();
 const bar = (kind: ChangeKind, first: boolean, last: boolean) => {
@@ -235,8 +235,9 @@ export function changedLines(base: Text, doc: Text, chunks = Chunk.build(base, d
 // It only shows; the scrollbar beneath it keeps working.
 function changeRuler(changes: (view: EditorView) => ReturnType<typeof changedLines>) {
   return ViewPlugin.fromClass(class {
-    dom = document.createElement('div');
+    dom: HTMLDivElement;
     constructor(readonly view: EditorView) {
+      this.dom = view.dom.ownerDocument.createElement('div');
       this.dom.className = 'cm-change-ruler';
       this.dom.setAttribute('aria-hidden', 'true');
       view.dom.appendChild(this.dom);
@@ -259,9 +260,10 @@ function changeRuler(changes: (view: EditorView) => ReturnType<typeof changedLin
           };
         },
         write: ({ width, marks }) => {
+          const doc = view.dom.ownerDocument;
           this.dom.style.width = `${width}px`;
           this.dom.replaceChildren(...marks.map(mark => {
-            const element = document.createElement('div');
+            const element = doc.createElement('div');
             element.className = `cm-ruler-mark cm-ruler-${mark.kind}`;
             element.style.top = `${(mark.top * 100).toFixed(3)}%`;
             element.style.height = `max(3px, ${((mark.bottom - mark.top) * 100).toFixed(3)}%)`;
@@ -334,12 +336,13 @@ class CardHead extends WidgetType {
   eq(other: CardHead) {
     return other.before === this.before && other.label === this.label && JSON.stringify([other.card, other.units, other.removed]) === JSON.stringify([this.card, this.units, this.removed]);
   }
-  toDOM() {
-    const block = document.createElement('div'), head = document.createElement('div'), title = document.createElement('span'), buttons = document.createElement('span');
+  toDOM(view: EditorView) {
+    const doc = view.dom.ownerDocument;
+    const block = doc.createElement('div'), head = doc.createElement('div'), title = doc.createElement('span'), buttons = doc.createElement('span');
     block.className = 'cm-review-card'; head.className = 'cm-review-head'; title.className = 'cm-review-title'; buttons.className = 'cm-review-buttons';
     title.textContent = this.card.title;
     for (const action of this.card.actions) {
-      const button = document.createElement('button');
+      const button = doc.createElement('button');
       button.type = 'button'; button.className = `cm-review-${action.kind}`;
       button.title = action.lock || action.label; button.setAttribute('aria-label', action.label); button.disabled = Boolean(action.lock);
       button.innerHTML = `<svg viewBox="0 0 16 16" aria-hidden="true">${ICONS[action.kind] ?? ''}</svg>`;
@@ -350,12 +353,12 @@ class CardHead extends WidgetType {
     }
     head.append(title, buttons); block.append(head);
     if (this.before) {
-      const row = document.createElement('div');
+      const row = doc.createElement('div');
       row.className = 'cm-review-before'; row.dataset.label = this.label;
       let at = 0;
       for (const [from, to] of this.removed) {
         row.append(this.before.slice(at, from));
-        const word = document.createElement('span');
+        const word = doc.createElement('span');
         word.className = 'cm-review-removed'; word.textContent = this.before.slice(from, to);
         row.append(word); at = to;
       }
@@ -429,7 +432,8 @@ export class SourceCodeEditor {
 
   constructor(private options: SourceEditorOptions) {
     this.review = [reviewField, reviewView(options)];
-    this.view = new EditorView({ parent: options.parent, state: this.state('', Text.empty) });
+    // The editor may open inside a panel that is already in a pop-out window.
+    this.view = new EditorView({ parent: options.parent, state: this.state('', Text.empty), root: options.parent.getRootNode() as Document | ShadowRoot });
     this.unsubscribeFont = onEditorFontSize(size => this.view.dispatch({ effects: this.font.reconfigure(fontTheme(size)) }));
   }
 

@@ -334,9 +334,24 @@ try {
   await page.evaluate(() => localStorage.setItem('papilot:group-instructions', JSON.stringify({ paper: { yellow: 'An unrelated draft.' } })));
   await page.reload();
   await expect(originalRow(1)).toHaveAttribute('data-returned', 'true');
-  await takeBack(originalRow(2));
+  // In a popped-out Chat window: clicking a review note link focuses the note
+  // in the pop-out, and returning a note from the pop-out succeeds without a
+  // bogus flight animation in the main window.
+  await page.emulateMedia({ reducedMotion: 'no-preference' });
+  const flightsBeforePopout = (await flights()).length;
+  const [chatPopup] = await Promise.all([page.waitForEvent('popup'), (async () => {
+    await page.locator('#conversation-panel .panel-heading').getByRole('button', { name: /^Panel position/ }).click();
+    await page.getByRole('menuitemradio', { name: 'Open in a new window', exact: true }).click();
+  })()]);
+  await frame().getByRole('button', { name: 'Show note 1: Keep the technical term.', exact: true }).click();
+  await expect(chatPopup.locator('[data-note-result="request-2:0"]')).toHaveClass(/linked-note-selected/);
+  await takeBack(chatPopup.locator('[data-note-result="request-1:2"]'));
   releaseMissed();
+  await expect(chatPopup.locator('[data-note-result="request-1:2"]')).toHaveAttribute('data-returned', 'true');
+  assert.equal((await flights()).length, flightsBeforePopout, 'returning from a pop-out launches no flight in the main window');
+  await chatPopup.close();
   await expect(originalRow(2)).toHaveAttribute('data-returned', 'true');
+  await page.emulateMedia({ reducedMotion: 'reduce' });
   assert.deepEqual(decisions, preserved);
   assert.equal(optionWrites.length, 2, 'Returning a note sends no review decision');
 

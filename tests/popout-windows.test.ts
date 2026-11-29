@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import assert from 'node:assert/strict';
-import { isPopout, isZoom, placeOnDisplays, popoutPlaces, POPOUT_PREFIX } from '../desktop/popout-windows.ts';
+import { isPopout, isZoom, placeOnDisplays, popoutBounds, popoutPlaces, POPOUT_PREFIX } from '../desktop/popout-windows.ts';
 import { POPOUT_PREFIX as WEB_PREFIX } from '../src/web/popout-window.ts';
 import { INTERFACE_SIZES } from '../src/web/appearance.ts';
 
@@ -47,4 +47,28 @@ test('the place is kept in the app data and survives a bad file', t => {
 test('pop-outs take every interface size and nothing else', () => {
   for (const size of INTERFACE_SIZES) assert.equal(isZoom(size), true, String(size));
   for (const bad of [0, 0.5, 3, NaN, '1.25', null]) assert.equal(isZoom(bad), false, String(bad));
+});
+
+test('popoutBounds scales size by zoom while keeping dropped screen coordinates unscaled and on-display', () => {
+  const laptop = { x: 0, y: 25, width: 1440, height: 875 }, monitor = { x: 1440, y: 0, width: 2560, height: 1440 };
+  const areas = [laptop, monitor];
+  // Dragged out at 150% interface size: left/top are already screen DIPs, width/height scale with zoom.
+  assert.deepEqual(
+    popoutBounds('popup,width=400,height=500,left=1200,top=200', 1.5, undefined, areas),
+    { x: 1200, y: 200, width: 600, height: 750 },
+  );
+  // A drop above the work area or off-screen falls back to the scaled size so the OS places it visibly.
+  assert.deepEqual(
+    popoutBounds('popup,width=400,height=500,left=5000,top=200', 1.5, undefined, areas),
+    { width: 600, height: 750 },
+  );
+  assert.deepEqual(
+    popoutBounds('popup,width=400,height=500,left=100,top=-10', 1, undefined, [laptop]),
+    { width: 400, height: 500 },
+  );
+  // Opened from the menu (no left/top): reopens at saved bounds when on a connected display.
+  assert.deepEqual(
+    popoutBounds('popup,width=400,height=500', 1.25, { x: 1600, y: 100, width: 700, height: 600 }, areas),
+    { x: 1600, y: 100, width: 700, height: 600 },
+  );
 });

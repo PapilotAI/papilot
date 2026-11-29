@@ -333,6 +333,7 @@ try {
   await page.evaluate(() => window.papilotDesktop.setZoom(1.25));
   const zoomed = await openPopout();
   assert.deepEqual(await popoutWindow().then(({ zoom, mainZoom, sandbox }) => ({ zoom, mainZoom, sandbox })), { zoom: 1.25, mainZoom: 1.25, sandbox: true });
+  assert.equal(await zoomed.evaluate(() => document.documentElement.hasAttribute('data-desktop')), false, 'framed pop-outs do not inherit main-window desktop chrome attributes');
   // Sized in the page's pixels, at the interface size: it shows what it asked for.
   // The screen is in its own pixels, which the interface size does not scale; a
   // window wider than the screen is narrowed to fit it.

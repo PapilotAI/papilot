@@ -127,6 +127,7 @@ try {
   // Every edge resizes it, keeping the opposite side in place.
   const edged = await box(side), west = await box(area.locator('> .panel-edge[data-edge="w"]'));
   await page.mouse.move(west.x + 4, west.y + 40); await page.mouse.down(); await page.mouse.move(west.x + 64, west.y + 40, { steps: 4 }); await page.mouse.up();
+  assert.equal(await page.evaluate(() => document.activeElement?.getAttribute('aria-hidden')), null, 'resizing from a pointer-only edge never focuses an aria-hidden element');
   await expect.poll(async () => { const b = await box(side); return [Math.round(b.x - edged.x), Math.round(b.right - edged.right)]; }).toEqual([60, 0]);
   const north = await box(area.locator('> .panel-edge[data-edge="n"]'));
   await page.mouse.move(north.x + 40, north.y + 4); await page.mouse.down(); await page.mouse.move(north.x + 40, north.y + 34, { steps: 4 }); await page.mouse.up();
@@ -252,6 +253,29 @@ try {
   await expect(picker).toHaveAttribute('aria-expanded', 'true');
   await outSide.locator('.task-notes-panel').evaluate(element => element.dispatchEvent(new Event('scroll')));
   await expect(picker).toHaveAttribute('aria-expanded', 'false');
+  // Editing a note inline in the panel's window saves and closes on Escape or outside click.
+  const noteCard = outSide.locator('.task-notes-panel .pdf-note-card').first();
+  await noteCard.getByRole('button', { name: 'Edit note 1', exact: true }).click();
+  const noteInput = noteCard.locator('textarea');
+  await expect(noteInput).toBeFocused();
+  await noteInput.fill('Name the pelican species');
+  await popup.keyboard.press('Escape');
+  await expect(noteInput).toHaveCount(0);
+  await expect(noteCard).toContainText('Name the pelican species');
+  await noteCard.getByRole('button', { name: 'Edit note 1', exact: true }).click();
+  await noteInput.fill('Name the species');
+  await outSide.locator('.manuscript-side-header').click();
+  await expect(noteInput).toHaveCount(0);
+  await expect(noteCard).toContainText('Name the species');
+  // Selecting text inside a note card in the pop-out does not open edit mode.
+  await noteCard.locator('.pdf-note-text').evaluate(element => {
+    const range = element.ownerDocument.createRange();
+    range.selectNodeContents(element);
+    const selection = element.ownerDocument.defaultView.getSelection();
+    selection.removeAllRanges(); selection.addRange(range);
+    element.click();
+  });
+  await expect(noteInput).toHaveCount(0);
   // A note deleted there comes back with the undo shortcut there.
   await outSide.getByRole('button', { name: 'Delete note 1', exact: true }).click();
   await expect(page.locator('.note-tag')).toHaveCount(0);
@@ -309,13 +333,21 @@ try {
   assert.equal(Math.round((await box(side)).width), 340);
 
   // Touch browsers open a window as a tab over the workspace: the menu
-  // offers none there.
+  // offers none there, and dragging past the edge does not open one either.
   const tablet = await browser.newPage({ locale: 'en-US', viewport: { width: 1180, height: 820 }, isMobile: true, hasTouch: true });
   await tablet.addInitScript(() => { localStorage.setItem('papilot:project', 'paper'); localStorage.setItem('papilot:language', 'en'); });
   await tablet.goto(`http://127.0.0.1:${listener.port}`);
-  await tablet.locator('.manuscript-side-header').getByRole('button', { name: /^Panel position/ }).click();
+  const tabletPos = tablet.locator('.manuscript-side-header').getByRole('button', { name: /^Panel position/ });
+  await tabletPos.click();
   await expect(tablet.getByRole('menuitemradio', { name: 'Dock on the left' })).toBeVisible();
   await expect(tablet.getByRole('menuitemradio', { name: 'Open in a new window' })).toHaveCount(0);
+  await tablet.keyboard.press('Escape');
+  const tabletHandle = await box(tabletPos);
+  await tablet.mouse.move(tabletHandle.x + 14, tabletHandle.y + 14); await tablet.mouse.down();
+  await tablet.mouse.move(-60, 400, { steps: 6 });
+  await expect(tablet.locator('.dock-preview[data-zone=window]')).toHaveCount(0);
+  await tablet.mouse.up();
+  await expect(tablet.locator('.manuscript')).not.toHaveAttribute('data-dock', 'window');
   await tablet.close();
 
   assert.deepEqual(errors, []);

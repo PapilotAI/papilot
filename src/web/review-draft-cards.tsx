@@ -4,6 +4,7 @@ import { t, tn } from './i18n.ts';
 import { groupName, groupStyle } from './note-groups.tsx';
 import { reviewDraft, useReviewDraft, type ReviewNote } from './review-draft.ts';
 import { useNoteResults } from './note-results.tsx';
+import { viewOf } from './owner-window.ts';
 import type { Task } from '../shared.ts';
 import './review-draft.css';
 
@@ -25,11 +26,12 @@ export function ReviewDraftCards({ task, feedbackCount, onReveal }: { task: Task
   useEffect(() => {
     if (!state.editing) return;
     setExpanded(true);
-    const id = requestAnimationFrame(() => {
+    const view = viewOf(box.current);
+    const id = view.requestAnimationFrame(() => {
       const field = Array.from(box.current?.querySelectorAll<HTMLTextAreaElement>('textarea[data-note-id]') || []).find(input => input.dataset.noteId === state.editing!.id);
       field?.focus({ preventScroll: true }); field?.scrollIntoView({ block: 'nearest' });
     });
-    return () => cancelAnimationFrame(id);
+    return () => view.cancelAnimationFrame(id);
   }, [state.editing]);
   if (!state.notes.length && !feedbackCount) return null;
   const count = state.notes.length;

@@ -31,6 +31,23 @@ export function placeOnDisplays(saved: unknown, areas: Bounds[]): Bounds | undef
   return { x: Math.round(saved.x), y: Math.round(saved.y), width: Math.round(Math.min(saved.width, area.width)), height: Math.round(Math.min(saved.height, area.height)) };
 }
 
+// Resolves BrowserWindow bounds from window.open features, zoom, and saved
+// bounds. Width and height come from CSS pixels (scaled by zoom); left and top
+// come from screen coordinates (unscaled) and are checked against displays so
+// a drop never opens an unreachable window.
+export function popoutBounds(features: string, zoom: number, saved: unknown, areas: Bounds[]): Partial<Bounds> {
+  const asked = (name: string) => { const value = new RegExp(`(?:^|,)${name}=(-?\\d+)`).exec(features); return value ? Number(value[1]) : undefined; };
+  const x = asked('left'), y = asked('top');
+  const rawWidth = asked('width'), rawHeight = asked('height');
+  const width = rawWidth !== undefined ? Math.round(rawWidth * zoom) : undefined;
+  const height = rawHeight !== undefined ? Math.round(rawHeight * zoom) : undefined;
+  const size = width !== undefined && height !== undefined ? { width, height } : {};
+  if (x !== undefined && y !== undefined) {
+    return placeOnDisplays({ x, y, width: width ?? 900, height: height ?? 1000 }, areas) ?? size;
+  }
+  return placeOnDisplays(saved, areas) ?? size;
+}
+
 // Each kind of pop-out, by its window name, keeps its own place.
 export function popoutPlaces(data: string) {
   const file = path.join(data, 'popout-windows.json');

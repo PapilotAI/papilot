@@ -3,7 +3,7 @@ import type { AgentId, ManualGithubContext } from '../shared.ts';
 import { BrandIcon } from './brand-icon.tsx';
 import { Icon } from './icons.tsx';
 import { errorText, t } from './i18n.ts';
-import { copyText } from './owner-window.ts';
+import { copyText, viewOf } from './owner-window.ts';
 
 type Api = <T>(route: string, body?: unknown, signal?: AbortSignal) => Promise<T>;
 export interface ManualExecutorPreview {
@@ -107,7 +107,7 @@ export function ManualTurnCard({ taskId, runId, api, refreshKey, onExecutor }: {
     }
     setShow(true);
     announce(t('Copy the prompt from the field below.'), false);
-    requestAnimationFrame(() => { field.current?.focus(); field.current?.select(); });
+    viewOf(button).requestAnimationFrame(() => { field.current?.focus(); field.current?.select(); });
   }
 
   async function syncGithub(remoteName: string) {
