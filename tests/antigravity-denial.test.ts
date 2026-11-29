@@ -6,6 +6,8 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { AntigravityAgent } from '../src/server/agents.ts';
+import { realPath } from '../src/server/real-path.ts';
+import { reviewPrompt, reviewTextPath } from '../src/server/ai-review.ts';
 import { Store } from '../src/server/store.ts';
 import { Workspace } from '../src/server/workspace.ts';
 import { taskFinished, type Task } from '../src/shared.ts';
@@ -16,12 +18,13 @@ const target = 'C:\\Users\\Author\\AppData\\Roaming\\Papilot\\environment.json';
 const step = (step_index: number, step_type: string, more: Record<string, unknown> = {}) => ({ event: 'step_update', step_update: { step_index, step_type, state: 'DONE', ...more } });
 // Replays the NDJSON lines once agy has read the prompt.
 function fakeAgy(lines: unknown[]) {
-  const runs: { args: string[] }[] = [];
+  const runs: { args: string[]; stdin: string }[] = [];
   const launch = (_command: string, args: string[]) => {
-    runs.push({ args });
+    const run = { args, stdin: '' };
+    runs.push(run);
     const child: any = new EventEmitter();
     child.stdout = new PassThrough(); child.stderr = new PassThrough(); child.stdin = new PassThrough(); child.kill = () => {};
-    child.stdin.resume();
+    child.stdin.on('data', (chunk: Buffer) => { run.stdin += chunk; });
     child.stdin.on('end', () => {
       for (const line of lines) child.stdout.write(JSON.stringify(line) + '\n');
       child.stdout.end(); setImmediate(() => child.emit('close', 0));
@@ -106,4 +109,63 @@ test('A read-only Antigravity helper stopped by a permission denial gets no advi
     assert.deepEqual([turn.status, turn.error.message], ['failed', 'Antigravity stopped because an operation needed permission.']);
     for (const [language, translations] of Object.entries(errorMessages)) if (language !== 'en') assert.ok(Object.hasOwn(translations, turn.error.message), `The helper error is translated for ${language}`);
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('Antigravity AI reviews grant only the saved PDF on each turn and keep shell denials actionable', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'papilot-agy-review-'));
+  const worktree = path.join(dir, 'worktree'), pdf = path.join(dir, 'Review $& PDF.pdf'), relocated = path.join(dir, 'Moved PDF.pdf');
+  const unsafe = path.join(dir, 'Review [PDF].pdf'), missing = path.join(dir, 'Missing.pdf');
+  const command = `pdftotext "${pdf}" -`;
+  const request = 'I copied an excerpt from the old prompt:\n\nThe PDF text for this review is in "… or the parts a focused request covers. The PDF itself is at "\n\nPlease review only the figure captions.';
+  fs.mkdirSync(worktree);
+  for (const file of [pdf, relocated, unsafe]) fs.writeFileSync(file, 'PDF fixture');
+  const fake = fakeAgy([
+    { event: 'init', conversation_id: 'review-conversation' }, step(0, 'user_input'),
+    step(1, 'tool', { state: 'ERROR', tool_name: 'run_command', tool_info: { parameters: { CommandLine: command } } }),
+    { event: 'result', result: { status: 'SUCCESS', response: '', denied_actions: [{ action: 'command', display_name: 'Bash' }] } },
+  ]);
+  const agent = new AntigravityAgent('unused-agy', path.join(dir, 'conversations.json'), fake.launch);
+  agent.ready = true;
+  const store = new Store(':memory:');
+  const workspace = new Workspace(store, undefined, async () => { throw new Error('Unexpected review engine request'); }, { antigravity: agent });
+  const task: Task = { id: 'review', projectId: 'paper', mode: 'review', agent: 'antigravity', name: 'p-review', title: 'Review paper', instructions: 'Check the evidence.', worktree,
+    threadId: null, turnId: null, model: null, permissions: 'workspace', status: 'reviewing', createdAt: 1, updatedAt: 1, feedbackCursor: 0, error: null, review: null, aiReview: { key: 'review-pdf' } };
+  try {
+    store.saveProject({ id: task.projectId, name: 'Paper', path: dir, createdAt: 1 });
+    store.saveTask(task);
+    workspace.runtimes.antigravity.authenticated = true;
+    for (const [index, file] of [pdf, pdf, missing, unsafe, undefined].entries()) {
+      const snapshot = { key: 'review-pdf', pdf: file, lines: [{ id: 'p1-l1', page: 0, text: 'A claim.', rect: [0, 0, 1, 1] as [number, number, number, number] }] };
+      store.saveReviewInput(task.id, snapshot);
+      const run = await workspace.enqueue(task.id, request, `review-turn-${index}`, false);
+      assert.equal(run.prompt, request);
+      if (index === 1) {
+        // Simulate a saved, already-prepared turn from before the upgrade.
+        store.saveRun({ ...run, reviewRequestOnly: undefined, prompt: reviewPrompt(request, snapshot, reviewTextPath(worktree)) });
+        store.saveReviewInput(task.id, { ...snapshot, pdf: relocated });
+      }
+      const deadline = Date.now() + 10000;
+      while (Date.now() < deadline && store.runByKey(run.requestKey)?.status !== 'failed') await new Promise(resolve => setTimeout(resolve, 10));
+      assert.equal(store.runByKey(run.requestKey)?.status, 'failed');
+      assert.equal(store.task(task.id).error, 'Antigravity stopped because an operation needed permission.');
+      assert.throws(() => workspace.updateTaskPermissions(task.id, 'full'), /only available for editing tasks/);
+      const { args, stdin } = fake.runs[index];
+      const resolved = file === pdf ? realPath(index === 1 ? relocated : pdf) : undefined;
+      assert.equal(args[args.indexOf('--mode') + 1], 'accept-edits');
+      assert.deepEqual(JSON.parse(args[args.indexOf('--settings') + 1]), {
+        toolPermission: 'request-review', allowNonWorkspaceAccess: false, enableTerminalSandbox: false,
+        ...(resolved ? { permissions: { allow: [`read_file(${resolved})`] } } : {}),
+      });
+      const prompt = JSON.parse(stdin).message.content;
+      assert.ok(prompt.includes(request), 'Preserve the author’s pasted text and review request verbatim');
+      assert.ok(prompt.includes(reviewTextPath(worktree)));
+      assert.match(prompt, /Use your file-reading tool for the supplied PDF text/);
+      if (resolved) assert.ok(prompt.includes(resolved));
+      else assert.doesNotMatch(prompt, /^The PDF itself is at /m);
+      if (index === 1) assert.ok(!prompt.includes(pdf), 'Use the relocated PDF path in the prompt and the read rule');
+      if (index) assert.equal(args[args.indexOf('--conversation') + 1], 'review-conversation');
+      else assert.ok(!args.includes('--conversation'));
+    }
+    assert.ok(store.items(task.id).some(item => item.type === 'command' && item.text.includes(command)));
+  } finally { await workspace.close(); store.close(); fs.rmSync(dir, { recursive: true, force: true }); }
 });

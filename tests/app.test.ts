@@ -18,6 +18,7 @@ import { annotationRevision, PaperTools } from '../src/server/paper-tools.ts';
 import type { SystemRequirements } from '../src/shared.ts';
 import { PassThrough } from 'node:stream';
 import type { Codex } from '../src/server/codex.ts';
+import type { AgentRuntime } from '../src/server/agents.ts';
 import type { ReviewClient } from '../src/server/review.ts';
 import { AGENT_IDS, type Annotation, type Task } from '../src/shared.ts';
 import { summarizeNotes } from '../src/notes.ts';
@@ -27,12 +28,13 @@ const LOCAL = { host: '127.0.0.1:7274' };
 class FakeAgent extends EventEmitter { ready = false; async request() { return {}; } respond() {} reject() {} close() {} }
 const task = (id: string, projectId: string): Task => ({ id, projectId, name: 'p-' + id, title: id, instructions: 'Edit.', worktree: '/unused', threadId: null, turnId: null, model: null, status: 'reviewing', createdAt: 1, updatedAt: 1, feedbackCursor: 0, error: null, review: null });
 
-async function fixture(latexInstallation: AppOptions['latexInstallation'] = async () => ({ distribution: 'MacTeX', version: '2025', path: '/usr/local/texlive/2025' })) {
+async function fixture(latexInstallation: AppOptions['latexInstallation'] = async () => ({ distribution: 'MacTeX', version: '2025', path: '/usr/local/texlive/2025' }), overrides: ConstructorParameters<typeof Workspace>[3] = {}) {
   const store = new Store(':memory:'), dist = fs.mkdtempSync(path.join(os.tmpdir(), 'papilot-app-'));
   fs.writeFileSync(path.join(dist, 'index.html'), '<html>app</html>');
   fs.writeFileSync(path.join(dist, '.env'), 'SECRET=1');
   const review: ReviewClient = { url: 'http://127.0.0.1:9', token: 'review-token', get: async () => ({}) as any, post: async () => ({}) as any };
-  const workspace = new Workspace(store, new FakeAgent() as unknown as Codex, async () => review, Object.fromEntries(AGENT_IDS.filter(id => id !== 'codex').map(id => [id, new FakeAgent() as unknown as Codex])));
+  const agents = Object.fromEntries(AGENT_IDS.filter(id => id !== 'codex').map(id => [id, new FakeAgent() as unknown as Codex]));
+  const workspace = new Workspace(store, new FakeAgent() as unknown as Codex, async () => review, { ...agents, ...overrides });
   workspace.runtimes.codex.account = 'owner@example.com';
   store.saveProject({ id: 'thesis', name: 'Thesis', path: '/unused/thesis', createdAt: 1 });
   store.saveProject({ id: 'grant', name: 'Grant', path: '/unused/grant', createdAt: 1 });
@@ -1582,8 +1584,19 @@ test('the annotated PDF carries the paper\'s current notes and nothing else', as
   } finally { await f.close(); }
 });
 
-test('changing a relocated paper path recovers its preserved review PDF without a build cache', async () => {
-  const f = await fixture(), base = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'papilot-review-move-')));
+test('continuing after moving a paper recovers the archived review PDF before opening the viewer', { timeout: 10000 }, async () => {
+  const antigravity = new FakeAgent() as unknown as AgentRuntime;
+  let receiveTurn!: (params: { aiReview: { pdf?: string }; input: { text: string }[] }) => void;
+  const turn = new Promise<Parameters<typeof receiveTurn>[0]>(resolve => { receiveTurn = resolve; });
+  antigravity.request = async (method, params) => {
+    if (method === 'thread/start') return { thread: { id: 'relocated-review-thread' } };
+    if (method === 'turn/start') {
+      receiveTurn(params);
+      return { turn: { id: 'relocated-review-turn' } };
+    }
+    return {};
+  };
+  const f = await fixture(undefined, { antigravity }), base = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'papilot-review-move-')));
   const root = path.join(base, 'paper'), moved = path.join(base, 'moved-paper'), worktree = path.join(base, 'task');
   const git = (folder: string, ...args: string[]) => execFileSync('git', ['-C', folder, ...args], { stdio: ['ignore', 'pipe', 'pipe'] });
   try {
@@ -1596,7 +1609,7 @@ test('changing a relocated paper path recovers its preserved review PDF without 
     const pdf = await f.manuscripts.preserveReviewPdf(root, 'thesis-task', path.resolve('tests/fixtures/outline.pdf'));
     const key = createHash('sha256').update(original).digest('hex').slice(0, 16);
     f.store.saveProject({ ...f.store.project('thesis'), path: root });
-    f.store.updateTask('thesis-task', { mode: 'review', status: 'reviewing', worktree, aiReview: { key } });
+    f.store.updateTask('thesis-task', { mode: 'review', agent: 'antigravity', status: 'reviewing', worktree, aiReview: { key } });
     f.store.saveReviewInput('thesis-task', { key, pdf, lines: [] });
     f.store.saveAnnotation({ id: 'finding', projectId: 'thesis', key, page: 0, rect: [0.1, 0.1, 0.8, 0.2], quote: 'Claim', comment: 'Explain this claim.', source: null, createdAt: 1, aiReview: { taskId: 'thesis-task', agent: 'codex' } });
     const reviewBase = '/api/tasks/thesis-task/ai-review';
@@ -1610,6 +1623,16 @@ test('changing a relocated paper path recovers its preserved review PDF without 
     assert.equal(fs.existsSync(pdf), false);
     assert.deepEqual(fs.readFileSync(relocated), original);
     assert.equal(await f.manuscripts.cachedPdf(moved, key), null);
+    assert.equal(f.store.reviewInput('thesis-task').pdf, pdf);
+    antigravity.ready = true;
+    f.workspace.runtimes.antigravity.authenticated = true;
+    const continued = await f.local.inject({ method: 'POST', url: '/api/tasks/thesis-task/messages', headers: f.as, payload: { text: 'Check the diagrams.', requestKey: 'review-after-move' } });
+    assert.equal(continued.statusCode, 200, continued.body);
+    const sent = await turn;
+    assert.deepEqual(sent.aiReview, { pdf: relocated });
+    assert.match(sent.input[0].text, /^Check the diagrams\./);
+    assert.ok(!sent.input[0].text.includes(pdf), 'The old PDF path is absent from the continuation');
+    assert.equal(f.store.reviewInput('thesis-task').pdf, relocated);
     const recovered = await get();
     assert.equal(recovered.statusCode, 200, recovered.body);
     assert.equal(recovered.json().key, key);

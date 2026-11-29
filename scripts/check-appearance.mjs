@@ -301,6 +301,32 @@ try {
     await window.getByRole('button', { name: 'Hide task list', exact: true }).click();
     await expect(window.getByRole('button', { name: 'Show task list', exact: true })).toBeVisible();
     await clear('sidebar hidden');
+    // Wherever the chat docks, the toolbar now touching the controls' edge
+    // keeps clear of them.
+    const position = async place => {
+      await window.locator('.activity-panel').getByRole('button', { name: /^Panel position/ }).click();
+      await window.getByRole('menuitemradio', { name: place, exact: true }).click();
+      await window.waitForFunction(() => document.getAnimations().every(animation => animation.playState !== 'running'));
+    };
+    for (const place of ['Dock on the left', 'Dock at the bottom', 'Float over the page']) {
+      await position(place);
+      await clear(`sidebar hidden, chat: ${place}`);
+      if (side === 'left' && place === 'Dock on the left') {
+        const margin = await window.locator('.review-panel .sidebar-toggle').evaluate(el => getComputedStyle(el).marginLeft);
+        assert.equal(margin, '0px', `${name}: sidebar toggle beside a left-docked chat needs no leading window-button margin`);
+      }
+    }
+    // Narrow desktop windows (<= 900px, e.g. at higher interface sizes) hide
+    // the sidebar as a drawer without .sidebar-collapsed; a left-docked chat
+    // still clears left-side window buttons.
+    await window.getByRole('button', { name: 'Show task list', exact: true }).click();
+    await position('Dock on the left');
+    await window.setViewportSize({ width: 800, height: 700 });
+    await window.waitForFunction(() => document.getAnimations().every(animation => animation.playState !== 'running'));
+    await clear('800px, sidebar uncollapsed, chat: Dock on the left');
+    await window.setViewportSize({ width: 1440, height: 960 });
+    await window.getByRole('button', { name: 'Hide task list', exact: true }).click();
+    await position('Dock on the right');
     // Narrow windows show the task list as a drawer over the workspace, so
     // check the toolbars with it closed.
     for (const width of [900, 680]) {

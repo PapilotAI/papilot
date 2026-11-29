@@ -75,7 +75,7 @@ export class WriterAgent extends Adapter {
   // Each provider's own model list, when it could be fetched.
   private catalog = new Map<string, Listing>();
   private gatewayError: string | null = null;
-  private listing?: Promise<void>;
+  private listing?: Promise<unknown>;
   private waits = new Map<string, Wait>();
   private dir: string;
   constructor(private options: WriterOptions = {}) { super(); this.dir = options.dir || WRITER_DIR; }
@@ -172,7 +172,7 @@ export class WriterAgent extends Adapter {
             }
           }
         }
-        if (this.credentials!.gatewayOnly()) return;
+        if (this.credentials!.gatewayOnly()) return failure;
         registry.refresh();
         const usable = registry.getAvailable().filter(model => !isCustomProvider(model.provider) && !isGatewayProvider(model.provider) && this.credentials!.usable(model.provider));
         await Promise.all([...new Set(usable.map(model => model.provider))].map(async provider => {
@@ -191,12 +191,10 @@ export class WriterAgent extends Adapter {
             if (force) failure ??= error;
           }
         }));
+        return failure;
       })().finally(() => { this.listing = undefined; this.listingForced = false; });
-      await this.listing;
-      return failure;
     }
-    await this.listing;
-    return undefined;
+    return this.listing;
   }
   private defaultModel() { return this.available()[0]; }
   private accountState() {

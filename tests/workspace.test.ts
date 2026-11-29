@@ -3154,6 +3154,22 @@ test('an adapter that refuses read-only tasks can still run editing turns', asyn
   } finally { f.close(); }
 });
 
+test('closing the workspace while recovering an AI review PDF leaves the turn unsent', { timeout: 5000 }, async () => {
+  const f = fixture(), resolving = deferred<void>(), pdf = deferred<string | undefined>();
+  f.workspace.resolveReviewPdf = () => { resolving.resolve(); return pdf.promise; };
+  try {
+    f.store.updateTask(f.task.id, { mode: 'review', worktree: reviewCopy(), aiReview: { key: 'saved-review' } });
+    f.store.saveReviewInput(f.task.id, { key: 'saved-review', lines: [] });
+    f.codex.ready = true;
+    await f.workspace.enqueue(f.task.id, 'Continue reviewing.', 'review-before-shutdown');
+    await resolving.promise;
+    await f.workspace.close();
+    pdf.resolve('/saved-review.pdf');
+    await tick();
+    assert.ok(!f.codex.calls.some(call => call.method === 'turn/start'));
+  } finally { pdf.resolve(undefined); f.close(); }
+});
+
 test('AI review uses normal agent tools and approvals, saves PDF notes, and never publishes or delivers edits', async () => {
   const f = fixture();
   try {
@@ -3275,7 +3291,7 @@ test('creating an AI review skill task persists its snapshot and queues review-o
     assert.equal(created.status, 'queued');
     assert.deepEqual(f.store.reviewInput(created.id), reviewInput);
     assert.equal(savedText(worktree), 'p1-l1\tRead this claim.\n');
-    assert.ok(f.store.runs().find(run => run.taskId === created.id)!.prompt.includes(path.join(worktree, '.papilot-pdf-lines.txt')));
+    assert.ok(f.store.runs().find(run => run.taskId === created.id)!.reviewRequestOnly);
     assert.match(f.store.runs().find(run => run.taskId === created.id)!.prompt, /do not edit, rewrite, commit, or apply changes/i);
     assert.equal(f.store.items(created.id)[0].meta?.skill?.id, 'ai-review');
     assert.equal(f.store.items(created.id)[0].text, '');
@@ -4552,7 +4568,7 @@ test('refreshAgent reloads connected agent models and retryTurn refreshes missin
     // Simulate a task that failed because its saved model was absent from a stale catalog.
     f.workspace.runtimes.antigravity.models = [{ id: 'gemini-4-hydrogen', name: 'Gemini 4 Hydrogen', isDefault: true, efforts: ['high'], defaultEffort: 'high' }];
     f.store.updateTask(f.task.id, { agent: 'antigravity', model: 'gemini-4-neon', effort: 'high', status: 'failed', error: 'invalid model selection', threadId: null, turnId: null, archivedAt: 100 });
-    f.store.saveRun({ id: 'failed-run-1', taskId: f.task.id, requestKey: 'build-fix:job-1', prompt: 'Tighten the conclusion.', status: 'failed', createdAt: 1, finishedAt: 2, reviewRound: 0 });
+    f.store.saveRun({ id: 'failed-run-1', taskId: f.task.id, requestKey: 'build-fix:job-1', prompt: 'Tighten the conclusion.', model: 'gemini-4-hydrogen', status: 'failed', createdAt: 1, finishedAt: 2, reviewRound: 0 });
     f.store.saveItem({ id: 'failed-run-1', taskId: f.task.id, type: 'user', text: 'Tighten the conclusion.', createdAt: 1, meta: { notes: [{ where: 'Page 1', quote: 'Old', comment: 'Fix' }] } });
     const snapBefore = f.workspace.snapshot();
     assert.equal(snapBefore.tasks.find(t => t.id === f.task.id)?.canRetry, true);
@@ -4566,6 +4582,7 @@ test('refreshAgent reloads connected agent models and retryTurn refreshes missin
     assert.equal(f.store.items(f.task.id).filter(item => item.type === 'user').length, 1, 'retry does not duplicate user bubbles');
     const retriedRun = f.store.lastRun(f.task.id)!;
     assert.equal(retriedRun.id, 'failed-run-1', 'retry keeps the original run ID so PDF notes and Collaboration metadata stay linked');
+    assert.equal(retriedRun.model, undefined, 'retry clears the failed attempt model so the retried turn uses the current task model');
     assert.equal(retriedRun.requestKey, 'build-fix:job-1', 'retry preserves build-repair and merge prefixes verbatim');
     assert.ok(retriedRun.attemptId && retriedRun.attemptId !== retriedRun.id, 'retry assigns a fresh attemptId for clientUserMessageId');
     for (let i = 0; i < 100 && !agy.calls.some(call => call.method === 'turn/start'); i++) await tick();
@@ -4576,7 +4593,7 @@ test('refreshAgent reloads connected agent models and retryTurn refreshes missin
 
     // If refreshing the agent fails, retryTurn rejects, leaves the failed task actionable, and keeps a healthy agent connected.
     f.store.updateTask(f.task.id, { status: 'failed', failedRunId: 'failed-run-1', error: 'invalid model selection' });
-    f.store.saveRun({ id: 'failed-run-1', taskId: f.task.id, requestKey: 'build-fix:job-1', prompt: 'Tighten the conclusion.', status: 'failed', createdAt: 1, finishedAt: 2, reviewRound: 0 });
+    f.store.saveRun({ id: 'failed-run-1', taskId: f.task.id, requestKey: 'build-fix:job-1', prompt: 'Tighten the conclusion.', model: 'gemini-4-hydrogen', status: 'failed', createdAt: 1, finishedAt: 2, reviewRound: 0 });
     f.workspace.runtimes.antigravity.models = [{ id: 'gemini-4-hydrogen', name: 'Gemini 4 Hydrogen', isDefault: true, efforts: ['high'], defaultEffort: 'high' }];
     (agy as any).refresh = async () => { throw new Error('agy login expired'); };
     await assert.rejects(() => f.workspace.retryTurn(f.task.id), /agy login expired/);

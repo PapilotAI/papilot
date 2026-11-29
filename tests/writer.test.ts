@@ -365,8 +365,12 @@ test('Papilot Writer lists the provider\'s models and falls back to Pi\'s entrie
   assert.equal(fetchCount, 2, 'refresh bypasses CATALOG_TTL');
   assert.deepEqual((await refreshed.request('model/list')).data.map((m: any) => m.model).sort(), ['openai/gpt-6', 'openai/gpt-6.2']);
   failFetch = true;
-  await assert.rejects(() => refreshed.refresh(), /temporary outage/);
-  assert.equal(fetchCount, 3);
+  const [firstFail, secondFail] = await Promise.allSettled([refreshed.refresh(), refreshed.refresh()]);
+  assert.equal(firstFail.status, 'rejected');
+  assert.equal(secondFail.status, 'rejected');
+  assert.match(String(firstFail.reason), /temporary outage/);
+  assert.match(String(secondFail.reason), /temporary outage/);
+  assert.equal(fetchCount, 3, 'concurrent failing refreshes share one probe and both report the error');
   assert.deepEqual((await refreshed.request('model/list')).data.map((m: any) => m.model).sort(), ['openai/gpt-6', 'openai/gpt-6.2'], 'transient refresh failure preserves the last good catalog');
 });
 

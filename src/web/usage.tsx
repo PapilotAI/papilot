@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import type { AgentId, RuntimeStatus, Usage, UsageWindow } from '../shared.ts';
 import { locale, t } from './i18n.ts';
 import { Icon } from './icons.tsx';
+import { popoutVisible } from './popout-window.ts';
 
 const plans: Record<string, string> = { pro: 'Pro', plus: 'Plus', team: 'Team', business: 'Business', enterprise: 'Enterprise', edu: 'Edu', free: 'Free', go: 'Go' };
 
@@ -91,7 +92,7 @@ export function PickerUsage({ agent, name, runtime, refresh }: { agent: AgentId;
       finally { pending = false; if (!disposed) setLoading(false); }
     };
     void read();
-    const timer = setInterval(() => { if (document.visibilityState === 'visible') void read(); }, 60_000);
+    const timer = setInterval(() => { if (document.visibilityState === 'visible' || popoutVisible()) void read(); }, 60_000);
     return () => { disposed = true; clearInterval(timer); };
   }, [agent, refresh, revision]);
   return <div className="picker-usage">

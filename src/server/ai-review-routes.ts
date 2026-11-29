@@ -4,6 +4,7 @@ import type { FastifyInstance } from 'fastify';
 import type { Store } from './store.ts';
 import { pdfWords, type Manuscripts } from './manuscript.ts';
 import { isTaskReviewNote } from '../shared.ts';
+import { resolveReviewPdf } from './ai-review.ts';
 
 export function registerAiReviewRoutes(app: FastifyInstance, store: Store, manuscripts: Manuscripts) {
   const access = { config: { resource: { task: 'id' } } };
@@ -22,18 +23,9 @@ export function registerAiReviewRoutes(app: FastifyInstance, store: Store, manus
     store.updateTask(id, { aiReview: { key: store.reviewInput(id).key, ...task.aiReview, revision: (task.aiReview?.revision || 0) + 1 } });
   }
   async function pdf(id: string) {
-    const task = review(id), snapshot = store.reviewInput(id);
-    if (snapshot.pdf && fs.existsSync(snapshot.pdf)) return snapshot.pdf;
-    const root = store.project(task.projectId).path;
-    // A repository move leaves the old absolute path stale, but the task's
-    // preserved PDF moves with its repository state. Reuse those exact bytes.
-    const relocated = await manuscripts.savedReviewPdf(root, id);
-    if (relocated) { store.saveReviewInput(id, { ...snapshot, pdf: relocated }); return relocated; }
-    // Older reviews retained geometry but not a PDF. Recover only that exact build.
-    const original = await manuscripts.cachedPdf(root, snapshot.key);
-    if (!original) throw new Error('The PDF copy for this review is unavailable. Start a new AI review.');
-    const saved = await manuscripts.preserveReviewPdf(root, id, original);
-    store.saveReviewInput(id, { ...snapshot, pdf: saved }); return saved;
+    const file = await resolveReviewPdf(store, manuscripts, review(id), store.reviewInput(id));
+    if (!file) throw new Error('The PDF copy for this review is unavailable. Start a new AI review.');
+    return file;
   }
   app.get<{ Params: { id: string } }>('/api/tasks/:id/ai-review', access, async request => {
     const task = review(request.params.id), snapshot = store.reviewInput(task.id);

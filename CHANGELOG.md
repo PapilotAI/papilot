@@ -4,6 +4,21 @@ Notable changes to Papilot, newest first. The format follows [Keep a Changelog](
 
 ## [Unreleased]
 
+### Added
+
+- Refresh connected agents' model catalogs on demand in **Settings → Agents** (and on reconnect) without losing the cached model list if a probe fails, and recover from failed conversation steps with **Retry** and **Refresh** actions directly on the step error card. ([#376](https://github.com/PapilotAI/papilot/pull/376))
+- Edit LaTeX on another display: **Open in a new window** on the source editor's tab moves the editor, with its unsaved text, undo history and a task's review cards, into a window of its own. Saving there compiles as usual, and **Move back here**, or closing the window, returns it to its tab.
+- Arrange the workspace like a code editor: the manuscript's side panel and a task's chat dock on the right, left or bottom, float over the page, or open in a window of their own for another display, from the new position button in the panel's header or by dragging the panel by its header. A docked panel dropped on another edge docks there, anywhere else it floats, and outside the Papilot window it opens in its own; closing that window docks it again. A floating panel moves freely anywhere in the window and resizes from any edge or corner. Panels remember their place in this browser, and **Reset panel layout** restores the default. The desktop app reopens each window where it was last closed and at the interface size.
+
+### Changed
+
+- A task's **Review**, **Split** and **Chat** switch on the desktop is replaced by **Hide chat** and **Show chat**, as the manuscript's panel already has, and **Fill the window** in the chat's position menu. Phones keep their **Review** and **Chat** tabs.
+
+### Fixed
+
+- Let Antigravity read the current AI review's PDF on the first turn and when continuing, including after moving the paper. When a tool needs approval during AI review, Papilot reports the permission error. ([#374](https://github.com/PapilotAI/papilot/issues/374))
+- Saving a task's LaTeX file, or committing a file open in the source editor, no longer occasionally stops the editor with “Field is not present in this state”. The bars beside changed lines and their marks along the scrollbar now stay in place and follow the new text they compare with.
+
 ## [0.15.0] - 2026-11-28
 
 Manage cited PDFs and check claims in the new Library, compare whole review pages side by side, use Papilot directly inside VS Code, orchestrate any connected agents in Collaboration Mode v2, install via Homebrew, Scoop, WinGet, and signed APT, and browse the new searchable documentation site. See the [release notes](docs/releases/0.15.0/release-notes.md) for update instructions.
