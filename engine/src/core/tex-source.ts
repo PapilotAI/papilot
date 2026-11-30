@@ -96,18 +96,23 @@ export function structuralSource(text: string): string {
   return chars.join("");
 }
 
+const INPUT_COMMAND = /\\(?:(?<command>input|include|subfile)\s*\{(?<file>[^}]+)\}|import\s*\*?\s*\{(?<directory>[^{}]*)\}\s*\{(?<imported>[^{}]+)\})/;
+
+export function resolveSourceInput(main: string, value: string, directory = "") {
+  value = value.trim();
+  directory = directory.trim();
+  if (!value || [directory, value].some((part) => /[\\#]/.test(part) || path.posix.isAbsolute(part))) return null;
+  const file = path.posix.join(path.posix.dirname(main), directory, value);
+  if (file === ".." || file.startsWith("../")) return null;
+  return path.posix.extname(file) ? file : file + ".tex";
+}
+
 export function sourceInputs(source: string, main: string) {
   const result: { file: string; line: number }[] = [];
-  for (const match of source.matchAll(
-    /\\(?:input|include|subfile)\s*\{([^}]+)\}/g,
-  )) {
-    const value = match[1].trim();
-    if (!value || /[\\#]/.test(value) || path.posix.isAbsolute(value)) continue;
-    let file = path.posix.normalize(
-      path.posix.join(path.posix.dirname(main), value),
-    );
-    if (file === ".." || file.startsWith("../")) continue;
-    if (!path.posix.extname(file)) file += ".tex";
+  for (const match of source.matchAll(new RegExp(INPUT_COMMAND.source, "g"))) {
+    const { file: input, imported, directory } = match.groups!;
+    const file = resolveSourceInput(main, input ?? imported, directory);
+    if (!file) continue;
     result.push({
       file,
       line: source.slice(0, match.index).split("\n").length,
@@ -206,21 +211,22 @@ export function readingOrder(
       for (; cursor <= last; cursor++) own.set(cursor, position++);
     };
     cursor = lineAt(start);
-    const pattern =
-      /\\(input|include|subfile)\s*\{([^}]+)\}|\\(chapter|clearpage|cleardoublepage|newpage)(?![A-Za-z@])/g;
+    const pageBreak = /\\(?<break>chapter|clearpage|cleardoublepage|newpage)(?![A-Za-z@])/;
+    const pattern = new RegExp(`${INPUT_COMMAND.source}|${pageBreak.source}`, "g");
     pattern.lastIndex = start;
     for (let match = pattern.exec(source); match && match.index < end; match = pattern.exec(source)) {
       const at = lineAt(match.index);
       take(at);
-      if (match[1]) {
+      const { command, file: input, imported, directory, break: forced } = match.groups!;
+      if (!forced) {
         // Text before and after an input on its line reads around the file.
         odd.add(at);
-        const child = sourceInputs(match[0], main)[0]?.file,
-          include = match[1] === "include";
+        const child = resolveSourceInput(main, input ?? imported, directory),
+          include = command === "include";
         if (include) breaks.push(position++);
         if (child) walk(child);
         if (include) breaks.push(position++);
-      } else if (match[3] === "chapter" ? chapters : match[3] === "newpage" ? newpage : true)
+      } else if (forced === "chapter" ? chapters : forced === "newpage" ? newpage : true)
         breaks.push(own.get(at)!);
     }
     take(lineAt(end));

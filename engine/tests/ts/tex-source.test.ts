@@ -1,4 +1,5 @@
 import { expect, it } from "vitest";
+import { buildOutline } from "../../src/core/outline.ts";
 import {
   bodyFiles,
   readingOrder,
@@ -71,6 +72,44 @@ it("distinguishes escaped percent from a comment after a line break command", ()
   expect(sourceInputs(source, "main.tex").map((i) => i.file)).toEqual([
     "one.tex",
     "two.tex",
+  ]);
+});
+
+it("discovers imported body files in the reading order and outline", () => {
+  const main = "paper/main.tex",
+    chapter = "paper/sections/body.tex",
+    files: Record<string, string> = {
+      [main]: String.raw`\begin{document}
+Before.
+% \import{sections}{ignored}
+\import*{sections/}% comment between arguments
+  {body}
+After.
+\end{document}`,
+      [chapter]: "\\section{Imported section}\nBody text.",
+    },
+    read = (file: string) => files[file];
+  expect(sourceInputs(structuralSource(files[main]), main)).toEqual([
+    { file: chapter, line: 4 },
+  ]);
+  expect(bodyFiles(read, main)).toEqual([main, chapter]);
+  const order = readingOrder(read, main);
+  expect(order.at(main, 1)!).toBeLessThan(order.at(chapter, 1)!);
+  expect(order.at(chapter, 1)!).toBeLessThan(order.at(main, 5)!);
+  expect(order.broken(order.at(main, 1)!, order.at(main, 5)!)).toBe(false);
+  expect(buildOutline(read, main).nodes).toMatchObject([
+    { file: chapter, title: "Imported section" },
+  ]);
+});
+
+it("ignores imports that do not resolve to a literal project path", () => {
+  const source = String.raw`\import{\dynamic}{body}
+\import{/absolute}{body}
+\import{chapters}{/absolute.tex}
+\import{../../outside}{body}
+\import{}{local.tex}`;
+  expect(sourceInputs(source, "paper/main.tex")).toEqual([
+    { file: "paper/local.tex", line: 5 },
   ]);
 });
 

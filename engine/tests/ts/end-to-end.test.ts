@@ -11,6 +11,28 @@ import { prepareDemo, applyDemo } from "../../examples/demo.ts";
 import { Fixture, METHOD } from "./helpers.ts";
 import type { Strip } from "../../src/types.ts";
 const tex = Boolean(which("latexmk") && which("pdflatex"));
+it.skipIf(!tex)("renders text changes in a file loaded by import", async () => {
+  const f = new Fixture();
+  try {
+    f.write("paper/main.tex", f.read("paper/main.tex")
+      .replace("\\usepackage{hyperref}", "\\usepackage{hyperref}\n\\usepackage{import}")
+      .replace("\\input{sections/method}", "\\import{sections}{method.tex}"));
+    f.repo.run(["add", "paper/main.tex"]);
+    f.repo.run(["commit", "-qm", "Use import for the method section"]);
+    const app = f.app(), task = app.tasks.create("imported-body");
+    f.edit(task, METHOD, "Method sentence 4.", "Method sentence four.");
+    const job = app.publisher.submit(task.name);
+    await app.publisher.join();
+    expect(app.publisher.job(job.id).result).toMatchObject({ outcome: "published", kinds: { text: 1 } });
+    const review = app.review.roundDetail(task.name, 1);
+    expect(review.units[0]).toMatchObject({ file: METHOD, visual: "text", section: "2 Method" });
+    const blocks = review.sections.flatMap((section) => section.blocks);
+    expect(blocks.some((block) => block.kind === "change" && block.before.length && block.after.length)).toBe(true);
+  } finally {
+    await f.close();
+  }
+}, 120000);
+
 it.skipIf(!tex)(
   "retains shell-helper tracebacks in diagnostics and the saved build log",
   async () => {
