@@ -35,8 +35,8 @@ jobs:
       matrix:
         node: [22, 24]
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-node@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: ${{ matrix.node }}
           cache: npm
@@ -86,7 +86,7 @@ jobs:
           PAPILOT_BROWSER_CHANNEL: chromium
       - name: Keep star counter screenshots
         if: matrix.node == 22 && !cancelled()
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: website-stars
           path: test-results/site/stars-*.png
@@ -105,8 +105,8 @@ jobs:
     steps:
       - name: Isolate test worktrees
         run: echo "PAPILOT_WORKTREES=$RUNNER_TEMP/papilot-worktrees" >> "$GITHUB_ENV"
-      - uses: actions/checkout@v7
-      - uses: actions/setup-node@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 22
           cache: npm
@@ -151,7 +151,7 @@ jobs:
           PAPILOT_BROWSER_CHANNEL: chromium
       - name: Keep review screenshots and timings
         if: ${{ !cancelled() }}
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: review-browser-results
           path: test-results/
@@ -170,8 +170,8 @@ jobs:
     steps:
       - name: Isolate test worktrees
         run: echo "PAPILOT_WORKTREES=$RUNNER_TEMP/papilot-worktrees" >> "$GITHUB_ENV"
-      - uses: actions/checkout@v7
-      - uses: actions/setup-node@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 22
           cache: npm
@@ -274,7 +274,7 @@ jobs:
         run: node --import tsx scripts/check-pdf-peek.mjs
       - name: Keep floating control screenshots
         if: ${{ !cancelled() }}
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: pdf-floating-links
           path: |
@@ -315,7 +315,7 @@ jobs:
         run: node --import tsx scripts/check-writer-setup.mjs
       - name: Keep Writer settings screenshots
         if: ${{ !cancelled() }}
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: writer-setup
           path: test-results/custom-api-*.png
@@ -395,7 +395,7 @@ jobs:
         run: node --import tsx scripts/check-workspace-switcher.mjs
       - name: Keep paper workflow screenshots
         if: ${{ !cancelled() }}
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: paper-workflows
           path: |
@@ -419,7 +419,7 @@ jobs:
           retention-days: 7
       - name: Keep screenshots of a failed check
         if: failure()
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: interface-results
           path: test-results/
@@ -441,8 +441,8 @@ jobs:
           - target: darwin-x64
             runner: macos-15-intel
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-node@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 22
           cache: npm
@@ -460,7 +460,7 @@ jobs:
       - run: npm --prefix vscode test
       - run: npm --prefix vscode run package
       - name: Keep the extension package
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: vscode-extension-${{ matrix.target }}
           path: vscode/papilot-${{ matrix.target }}.vsix
@@ -490,7 +490,7 @@ jobs:
           PAPILOT_HOST_INSPECT: '1'
       - name: Keep extension screenshots
         if: ${{ !cancelled() && runner.os == 'Linux' }}
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: vscode-extension-screenshots
           path: |
@@ -507,8 +507,8 @@ jobs:
     runs-on: windows-latest
     timeout-minutes: 25
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-node@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24
           cache: npm
@@ -534,7 +534,7 @@ jobs:
           $env:Path = "$runtime;$env:Path"
           & (Join-Path $runtime 'node.exe') $npm --prefix vscode run package
       - name: Keep the Windows extension package
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: vscode-extension-win32-x64
           path: vscode/papilot-win32-x64.vsix
@@ -549,11 +549,11 @@ jobs:
     outputs:
       desktop: ${{ steps.scope.outputs.desktop }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           # A pull request's merge commit and the base it merges into.
           fetch-depth: 2
-      - uses: actions/setup-node@v7
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24
       - id: scope
@@ -583,7 +583,7 @@ jobs:
     needs: [check, review, interface, vscode, windows, changes, desktop]
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Require explicit success from every required job
         env:
           CHECK_RESULT: ${{ needs.check.result }}
