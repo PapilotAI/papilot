@@ -3,6 +3,7 @@ import path from "node:path";
 import { argument, buildOutline } from "../core/outline.ts";
 import {
   bodyFiles,
+  sourceInputKey,
   sourceInputs,
   structuralSource,
 } from "../core/tex-source.ts";
@@ -33,14 +34,15 @@ function frameEnvironments(
     seen = new Set<string>(),
     definitions = new Map<string, string>(),
     parents = new Map<string, { file: string; line: number }[]>();
-  const walk = (file: string) => {
-    if (seen.has(file)) return;
-    seen.add(file);
+  const walk = (file: string, importDirs: readonly string[] = []) => {
+    const key = sourceInputKey(file, importDirs);
+    if (seen.has(key)) return;
+    seen.add(key);
     const text = structuralSource(read(file) ?? "");
-    for (const input of sourceInputs(text, main)) {
+    for (const input of sourceInputs(text, main, read, importDirs)) {
       if (!parents.has(input.file)) parents.set(input.file, []);
       parents.get(input.file)!.push({ file, line: input.line });
-      walk(input.file);
+      walk(input.file, input.importDirs);
     }
     // Wrapper environments are often defined in a project-local package.
     // Installed TeX packages need no filesystem search here: read() returns
@@ -59,7 +61,7 @@ function frameEnvironments(
             local + (match[0].includes("Class") ? ".cls" : ".sty"),
           ),
         );
-        if (child !== ".." && !child.startsWith("../")) walk(child);
+        if (child !== ".." && !child.startsWith("../")) walk(child, importDirs);
       }
     }
     for (const match of text.matchAll(

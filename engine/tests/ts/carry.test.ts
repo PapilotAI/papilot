@@ -118,6 +118,20 @@ describe("carried comparisons after an inline edit", () => {
       { ALPHA: [[1], [1]], BRAVO: [[1], [1]], CHARLIE: [[2], [2]] }, [inline("paper/body.tex", "Charlie")])).toEqual(["BRAVO"]);
   });
 
+  it.each([
+    ["deleting an import", "\\import{sections}{detail}\n", "\\import{sections}{detail}\n", ""],
+    ["changing a multiline import", "\\import{sections}\n{detail}\n", "{detail}", "{replacement}"],
+  ])("holds earlier previews when %s can change their references", async (_description, command, old, next) => {
+    const paper = {
+      "paper/main.tex": ARTICLE.replace("\\begin{document}", "\\usepackage{import}\n\\begin{document}"),
+      "paper/body.tex": paragraphs("Alpha") + "\\clearpage\n\nMore body text.\n" + command,
+      "paper/sections/detail.tex": "\\section{Details}\\label{details}\n",
+      "paper/sections/replacement.tex": "\\section{Different details}\n",
+    };
+    expect(await carried(paper, [["paper/body.tex", "Alpha opens", "Alpha ALPHA refers to Section~\\ref{details} and opens"]],
+      { ALPHA: [[1], [1]] }, [["paper/body.tex", old, next]])).toEqual([]);
+  });
+
   it("holds earlier pages of the run when the edit is in a float", async () => {
     const body = paragraphs("Alpha") + "\\begin{figure}\n\\centering\n\\caption{Charlie opens this caption.}\n\\end{figure}\n\n" + paragraphs("Delta");
     expect(await carried({ "paper/main.tex": ARTICLE, "paper/body.tex": body }, propose("paper/body.tex", "Alpha", "Charlie", "Delta"),

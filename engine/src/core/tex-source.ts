@@ -96,25 +96,56 @@ export function structuralSource(text: string): string {
   return chars.join("");
 }
 
-const INPUT_COMMAND = /\\(?:(?<command>input|include|subfile)\s*\{(?<file>[^}]+)\}|import\s*\*?\s*\{(?<directory>[^{}]*)\}\s*\{(?<imported>[^{}]+)\})/;
+export const IMPORT_COMMAND = /\\import\s*\*?\s*\{(?<directory>[^{}]*)\}\s*\{(?<imported>[^{}]+)\}/;
+const INPUT_COMMAND = new RegExp(String.raw`\\(?<command>input|include|subfile)\s*\{(?<file>[^}]+)\}|${IMPORT_COMMAND.source}`, "g");
 
-export function resolveSourceInput(main: string, value: string, directory = "") {
-  value = value.trim();
-  directory = directory.trim();
-  if (!value || [directory, value].some((part) => /[\\#]/.test(part) || path.posix.isAbsolute(part))) return null;
-  const file = path.posix.join(path.posix.dirname(main), directory, value);
-  if (file === ".." || file.startsWith("../")) return null;
-  return path.posix.extname(file) ? file : file + ".tex";
+type ReadSource = (file: string) => string | null | undefined;
+interface SourceInput {
+  file: string;
+  importDirs: readonly string[];
 }
 
-export function sourceInputs(source: string, main: string) {
-  const result: { file: string; line: number }[] = [];
-  for (const match of source.matchAll(new RegExp(INPUT_COMMAND.source, "g"))) {
+export const sourceInputKey = (file: string, importDirs: readonly string[]) => JSON.stringify([file, ...importDirs]);
+
+export function resolveSourceInput(
+  read: ReadSource,
+  main: string,
+  value: string,
+  directory: string | undefined,
+  importDirs: readonly string[],
+): SourceInput | null {
+  value = value.trim();
+  directory = directory?.trim();
+  const invalid = (part: string) => /[\\#]/.test(part) || path.posix.isAbsolute(part);
+  if (!value || invalid(value) || (directory !== undefined && invalid(directory))) return null;
+  const base = path.posix.dirname(main),
+    locate = (dir: string) => {
+      const file = path.posix.join(dir, value);
+      if (file === ".." || file.startsWith("../")) return null;
+      return path.posix.extname(file) ? file : file + ".tex";
+    };
+  if (directory !== undefined) {
+    const dir = path.posix.join(base, directory, "."), file = locate(dir);
+    return file ? { file, importDirs: [dir, ...importDirs.filter((previous) => previous !== dir)] } : null;
+  }
+  // An import adds its directory to LaTeX's input path for the whole call.
+  // A regular input inherits that path, even if the file is found at the root.
+  for (const dir of importDirs) {
+    const file = locate(dir);
+    if (file && read(file) != null) return { file, importDirs };
+  }
+  const file = locate(base);
+  return file ? { file, importDirs } : null;
+}
+
+export function sourceInputs(source: string, main: string, read: ReadSource, importDirs: readonly string[] = []) {
+  const result: (SourceInput & { line: number })[] = [];
+  for (const match of source.matchAll(INPUT_COMMAND)) {
     const { file: input, imported, directory } = match.groups!;
-    const file = resolveSourceInput(main, input ?? imported, directory);
-    if (!file) continue;
+    const target = resolveSourceInput(read, main, input ?? imported, directory, importDirs);
+    if (!target) continue;
     result.push({
-      file,
+      ...target,
       line: source.slice(0, match.index).split("\n").length,
     });
   }
@@ -124,12 +155,14 @@ export function sourceInputs(source: string, main: string) {
 // Body membership is independent of the optional section outline. Inputs may
 // occur after text, several times on one line, or inside a frame command.
 export function bodyFiles(
-  read: (file: string) => string | null | undefined,
+  read: ReadSource,
   main: string,
 ): string[] {
-  const files = new Set<string>();
-  const walk = (file: string) => {
-    if (files.has(file)) return;
+  const files = new Set<string>(), seen = new Set<string>();
+  const walk = (file: string, importDirs: readonly string[] = []) => {
+    const key = sourceInputKey(file, importDirs);
+    if (seen.has(key)) return;
+    seen.add(key);
     const text = read(file);
     if (text == null) return;
     let source = structuralSource(text);
@@ -141,7 +174,7 @@ export function bodyFiles(
       if (ending) source = source.slice(0, ending.index);
     }
     files.add(file);
-    for (const input of sourceInputs(source, main)) walk(input.file);
+    for (const input of sourceInputs(source, main, read, importDirs)) walk(input.file, input.importDirs);
   };
   walk(main);
   return [...files].sort();
@@ -164,23 +197,24 @@ const ONE_COLUMN =
   /\\documentclass\s*(?:\[[^\]]*\])?\s*\{\s*(?:article|report|book|memoir|scrartcl|scrreprt|scrbook|amsart|amsbook)\s*\}/;
 
 export function readingOrder(
-  read: (file: string) => string | null | undefined,
+  read: ReadSource,
   main: string,
 ): ReadingOrder {
   const lines = new Map<string, Map<number, number>>(),
     unclear = new Map<string, Set<number>>(),
     repeated = new Set<string>(),
+    seen = new Set<string>(),
     breaks: number[] = [];
   let position = 0,
     // titlesec and KOMA-Script can turn chapters into run-in headings, and
     // \newpage only ends a column in two-column layouts.
     chapters = true,
     newpage = false;
-  const walk = (file: string) => {
-    if (lines.has(file)) {
-      repeated.add(file);
-      return;
-    }
+  const walk = (file: string, importDirs: readonly string[] = []) => {
+    if (lines.has(file)) repeated.add(file);
+    const key = sourceInputKey(file, importDirs);
+    if (seen.has(key)) return;
+    seen.add(key);
     const text = read(file);
     if (text == null) return;
     const source = structuralSource(text);
@@ -221,10 +255,10 @@ export function readingOrder(
       if (!forced) {
         // Text before and after an input on its line reads around the file.
         odd.add(at);
-        const child = resolveSourceInput(main, input ?? imported, directory),
+        const child = resolveSourceInput(read, main, input ?? imported, directory, importDirs),
           include = command === "include";
         if (include) breaks.push(position++);
-        if (child) walk(child);
+        if (child) walk(child.file, child.importDirs);
         if (include) breaks.push(position++);
       } else if (forced === "chapter" ? chapters : forced === "newpage" ? newpage : true)
         breaks.push(own.get(at)!);

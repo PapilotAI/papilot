@@ -53,6 +53,37 @@ const chapter = (name: string, other: string, cite: string, opening: string) => 
 ${opening} See Section~\ref{sec:${other}} on page~\pageref{sec:${other}} and \cite{${cite}}.
 ${Array.from({ length: 40 }, (_, i) => `Body ${name} sentence ${i}.`).join(" ")}
 `;
+it.skipIf(!tex)("rebuilds each chapter that reads a shared file through input or import", async () => {
+  const f = new Fixture();
+  try {
+    f.write("paper/main.tex", String.raw`\documentclass{book}
+\usepackage{import}
+\begin{document}
+\include{a}
+\include{b}
+\include{c}
+\end{document}
+`);
+    f.write("paper/a.tex", "\\chapter{First}\n\\input{shared/detail}\n");
+    f.write("paper/b.tex", "\\chapter{Second}\n\\import{shared}{detail}\n");
+    f.write("paper/c.tex", "\\chapter{Third}\nUnrelated content.\n");
+    f.write("paper/shared/detail.tex", "Original shared material.\n");
+    f.repo.run(["add", "-A"]);
+    f.repo.run(["commit", "-qm", "Book with shared chapter content"]);
+    const before = f.repo.rev("HEAD"),
+      builder = new Builder({ ...loadProject(f.root), compiler: "latexmk" }, f.repo),
+      seed = await builder.buildSeed(before);
+    f.write("paper/shared/detail.tex", "Updated shared material.\n");
+    f.repo.run(["commit", "-qam", "Revise shared content"]);
+    const after = f.repo.rev("HEAD"),
+      targets = await builder.planAsync(before, after, ["paper/shared/detail.tex"]);
+    expect(targets).toEqual(["a", "b"]);
+    const revised = await builder.build(after, targets, seed), pdf = text(revised.pdf);
+    expect(pdf.match(/Updated shared material\./g)).toHaveLength(2);
+    expect(pdf).not.toContain("Unrelated content.");
+  } finally { await f.close(); }
+});
+
 it.skipIf(!tex)("keeps saved chapter scopes on latexmk after PhiTeX is enabled", async () => {
   const f = new Fixture();
   try {

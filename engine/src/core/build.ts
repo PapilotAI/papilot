@@ -13,6 +13,7 @@ import { Cancelled, ProcessError, capture, commandVersion, runAsync, which } fro
 import { Lease } from "./pool.ts";
 import { progressReader, writtenPages } from "./progress.ts";
 import { unwrapLog } from "./tex-log.ts";
+import { sourceInputKey, sourceInputs, structuralSource } from "./tex-source.ts";
 import { windowsEncoding, windowsSynctex } from "../render/synctex.ts";
 import type { BuildInfo, BuildProgress } from "../types.ts";
 
@@ -413,17 +414,18 @@ export function affectedTargets(
   targets: string[],
 ) {
   const owners: Record<string, Set<string>> = {};
-  function visit(file: string, target: string, seen: Set<string>) {
-    if (!path.posix.extname(file)) file += ".tex";
-    if (seen.has(file) || !(file in texts)) return;
-    seen.add(file);
+  const read = (file: string) => texts[file];
+  function visit(file: string, target: string, seen: Set<string>, importDirs: readonly string[] = []) {
+    const key = sourceInputKey(file, importDirs), text = read(file);
+    if (seen.has(key) || text == null) return;
+    seen.add(key);
     (owners[file] ??= new Set()).add(target);
-    for (const m of stripComments(texts[file]).matchAll(
-      /\\(?:input|include|subfile)\{([^}]+)\}/g,
-    ))
-      visit(path.posix.normalize(m[1].trim()), target, seen);
+    // The text map and include targets are both relative to the document directory.
+    for (const input of sourceInputs(structuralSource(text), ".", read, importDirs))
+      visit(input.file, target, seen, input.importDirs);
   }
-  targets.forEach((t) => visit(t, t, new Set()));
+  for (const target of targets)
+    visit(path.posix.extname(target) ? target : target + ".tex", target, new Set());
   const selected = new Set<string>();
   for (const file of changed) {
     if (!owners[file]) return ["full"];

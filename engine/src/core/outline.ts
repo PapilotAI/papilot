@@ -84,7 +84,7 @@ export function buildOutline(
     if (root && (!stack.length || stack.at(-1)!.file !== file)) return;
     for (const node of stack) (node.points[file] ??= new Set()).add(line);
   };
-  const walk = (file: string, active: string[] = []) => {
+  const walk = (file: string, active: string[] = [], importDirs: readonly string[] = []) => {
     if (active.includes(file)) {
       warnings.push("Circular input: " + file);
       return;
@@ -143,7 +143,9 @@ export function buildOutline(
         continue;
       }
       const joined = lines.slice(i).join("\n"),
-        [first, firstEnd] = argument(joined, match[0].length),
+        start = match[0].length,
+        star = command === "import" && !match[2] ? /^\s*\*/.exec(joined.slice(start))?.[0] : undefined,
+        [first, firstEnd] = argument(joined, start + (star?.length ?? 0)),
         [value, end] = command === "import" ? argument(joined, firstEnd) : [first, firstEnd];
       if (first === null || value === null) {
         warnings.push(`Could not parse ${file}:${i + 1}`);
@@ -153,8 +155,8 @@ export function buildOutline(
       const consumed = joined.slice(0, end).split("\n").length;
       if (["input", "include", "subfile", "import"].includes(command)) {
         if (!root) record(file, i + 1, root);
-        const child = resolveSourceInput(main, value, command === "import" ? first : "");
-        if (child) walk(child, [...active, file]);
+        const child = resolveSourceInput(read, main, value, command === "import" ? first : undefined, importDirs);
+        if (child) walk(child.file, [...active, file], child.importDirs);
         else
           warnings.push(`Dynamic input needs manual review: ${file}:${i + 1}`);
         i += consumed;
