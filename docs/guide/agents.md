@@ -18,7 +18,7 @@ Open **Settings → Agents** to see every supported agent, its live status, dete
 
 ### Built-in paper agent
 
-- **Papilot Writer** (`papilot`): included out of the box (powered by an embedded Pi SDK with paper-specific outline, reading-text search, reference lookup and `view_pages` tools; see [Papilot Writer architecture](../paper-agent.md)). Open **Settings → Agents → Papilot Writer** to sign in with a **ChatGPT Plus/Pro** or **GitHub Copilot** subscription via browser OAuth, enter an API key for **Anthropic**, **OpenAI**, **Google**, **OpenRouter**, **DeepSeek**, **xAI**, **Moonshot**, **Z.ai** or **Mistral** (Anthropic requires an API key), or configure any OpenAI-compatible endpoint under **Custom API**.
+- **Papilot Writer** (`papilot`): included out of the box (powered by an embedded Pi SDK with paper-specific outline, reading-text search, reference lookup and `view_pages` tools; see [Papilot Writer architecture](../paper-agent.md)). Open **Settings → Agents → Papilot Writer** to sign in with a **ChatGPT Plus/Pro** or **GitHub Copilot** subscription via browser OAuth, enter an API key for **Anthropic**, **OpenAI**, **Google**, **OpenRouter**, **DeepSeek**, **xAI**, **Moonshot**, **Z.ai** or **Mistral** (Anthropic requires an API key), or connect a relay under **Custom API**. Enter its base URL and key, choose the wire protocol, and use **Fetch models** or type a model ID. **Test connection** sends a short prompt to that model before saving.
 - **Papilot Writer vs Pi**: Papilot Writer is isolated in `PAPILOT_DATA/papilot-writer` and does not load `~/.pi` plugins. Selecting **Pi** runs your separately installed `pi` CLI (`1.5.1+`) with your own Pi providers, skills and extensions.
 
 ### Host CLIs and API-key agents

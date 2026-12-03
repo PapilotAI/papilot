@@ -34,9 +34,13 @@ async function fixture(language = 'en', options = {}) {
         if (pathname.endsWith('/keys')) {
           if (failSave) return route.fulfill({ status: 400, json: { error: 'Invalid fixture key' } });
           Object.assign(auth.providers.find(p => p.id === body.provider), { configured: true, source: 'stored' });
+        } else if (pathname.endsWith('/custom-api/models')) {
+          return route.fulfill({ json: { models: ['org/writer', 'org/alternate'] } });
+        } else if (pathname.endsWith('/custom-api/test')) {
+          return route.fulfill({ json: { ok: true } });
         } else if (pathname.endsWith('/custom-api')) {
           if (failSave) return route.fulfill({ status: 400, json: { error: 'Invalid fixture URL' } });
-          auth.customApi = { baseUrl: body.baseUrl, model: body.model };
+          auth.customApi = { baseUrl: body.baseUrl, model: body.model, api: body.api };
           Object.assign(auth.providers.find(p => p.id === 'custom-api'), { configured: true, source: 'stored' });
         } else if (pathname.endsWith('/logins')) {
           auth.logins.push({ id: 'fixture-login', provider: body.provider, name: 'ChatGPT', status: 'waiting', url: 'https://example.com/fixture-login', instructions: 'Continue in your browser. Fixture code: TEST-1234', error: null, startedAt: 1 });
@@ -118,11 +122,18 @@ try {
   await expect(base).toBeFocused();
   await base.fill('https://api.example.test/v1');
   await base.press('Tab');
-  await expect(model).toBeFocused();
-  await model.fill('org/writer');
-  await model.press('Tab');
+  const protocol = customForm.getByRole('combobox', { name: 'API protocol' });
+  await expect(protocol).toBeFocused();
+  await protocol.selectOption('openai-responses');
+  await protocol.press('Tab');
   await expect(key).toBeFocused();
   await key.fill('fixture-api-key');
+  await customForm.getByRole('button', { name: 'Fetch models' }).click();
+  await customForm.getByRole('combobox', { name: 'Model ID' }).selectOption('org/writer');
+  await customForm.getByRole('button', { name: 'Test connection' }).click();
+  await expect(customForm.getByRole('status')).toHaveText('Connection successful');
+  await customForm.getByRole('button', { name: 'Enter manually' }).click();
+  await expect(model).toHaveValue('org/writer');
   f.failSave(true);
   await key.press('Enter');
   await expect(customForm.getByRole('alert')).toHaveText('Invalid fixture URL');
@@ -133,7 +144,7 @@ try {
   await key.press('Enter');
   await expect(custom).toHaveAttribute('data-configured', 'true');
   await expect(custom).toBeFocused();
-  assert.deepEqual(f.calls.at(-1).body, { baseUrl: 'https://api.example.test/v1', model: 'org/writer', key: 'fixture-api-key' });
+  assert.deepEqual(f.calls.at(-1).body, { baseUrl: 'https://api.example.test/v1', model: 'org/writer', key: 'fixture-api-key', api: 'openai-responses' });
   await custom.click();
   await expect(base).toHaveValue('https://api.example.test/v1');
   await expect(model).toHaveValue('org/writer');

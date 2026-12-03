@@ -2,8 +2,11 @@ import { createHash, randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import type { AuthStorage, ModelRegistry } from '@mariozechner/pi-coding-agent';
+import { customRuntimeBase, fetchCustomModels, validModelId } from './custom-api.ts';
+import { customStream } from './custom-stream.ts';
+import type { Api, Model } from '@mariozechner/pi-ai';
 import { DATA } from '../paths.ts';
-import type { WriterAuth, WriterCustomApi, WriterLogin, WriterProvider } from '../../shared.ts';
+import type { WriterApiFormat, WriterAuth, WriterCustomApi, WriterLogin, WriterProvider } from '../../shared.ts';
 
 // Papilot Writer's credentials. They live in Papilot's own data folder, never
 // in ~/.pi, so a Pi setup on the same host (its logins, extensions, settings)
@@ -35,7 +38,7 @@ const LOGIN_PROVIDERS: { id: string; name: string }[] = [
 const SUBSCRIPTION_TOKEN = /^sk-ant-oat/;
 const CUSTOM_API = 'custom-api';
 export const GATEWAY_PROVIDER = 'model-gateway';
-export type GatewayApiFormat = 'openai-responses' | 'anthropic-messages' | 'google-generative-ai' | 'openai-completions';
+export type GatewayApiFormat = WriterApiFormat;
 const GATEWAY_APIS = new Set<GatewayApiFormat>(['openai-responses', 'anthropic-messages', 'google-generative-ai', 'openai-completions']);
 export interface WriterGatewayConfig {
   baseUrl: string;
@@ -44,12 +47,12 @@ export interface WriterGatewayConfig {
   api: GatewayApiFormat;
   name: string;
 }
-type CustomApi = WriterCustomApi & { key: string };
+type CustomApi = Required<WriterCustomApi> & { key: string };
 export const isCustomProvider = (id: string) => id.startsWith(`${CUSTOM_API}-`);
 export const isGatewayProvider = (id: string) => id === GATEWAY_PROVIDER;
 export const customModelUnavailable = () => new Error('This custom API model is unavailable. Choose an available model to continue.');
 // A task's saved model identifies the endpoint as well as the model name.
-const customId = (baseUrl: string) => `${CUSTOM_API}-${createHash('sha256').update(baseUrl).digest('hex').slice(0, 24)}`;
+const customId = ({ baseUrl, api }: CustomApi) => `${CUSTOM_API}-${createHash('sha256').update(api === 'openai-completions' ? baseUrl : api + ':' + baseUrl).digest('hex').slice(0, 24)}`;
 
 export function parseGatewayApi(value: unknown, fallback: GatewayApiFormat = 'openai-responses'): GatewayApiFormat {
   return typeof value === 'string' && GATEWAY_APIS.has(value as GatewayApiFormat) ? value as GatewayApiFormat : fallback;
@@ -94,23 +97,35 @@ function readGatewayConfig(env: NodeJS.ProcessEnv): WriterGatewayConfig | undefi
   return { baseUrl, keyEnv, key, api, name };
 }
 
-function customApi(input: Record<string, unknown>, previous?: CustomApi): CustomApi {
-  const base = typeof input.baseUrl === 'string' && input.baseUrl.length <= 2048 ? input.baseUrl.trim() : '';
-  const url = URL.parse(base);
-  const loopback = url && ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname);
-  if (url) url.pathname = url.pathname.replace(/(?:\/+chat\/completions)+\/*$/, '').replace(/\/+$/, '');
-  const baseUrl = url?.href.replace(/\/$/, '') ?? '';
-  if (!url || baseUrl.length > 2048 || (url.protocol !== 'https:' && !(loopback && url.protocol === 'http:')) || url.username || url.password || /[?#]/.test(base)) {
-    throw new Error('Enter an HTTPS API base URL, or an HTTP URL on localhost, without credentials, a query or a fragment.');
-  }
-  const model = typeof input.model === 'string' ? input.model.trim() : '';
-  if (!model || model.length > 160 || /\s|[\u0000-\u001f\u007f]/.test(model)) throw new Error('Enter a model ID without spaces and with at most 160 characters.');
+function customEndpoint(input: Record<string, unknown>, previous?: CustomApi) {
+  const api = input.api === undefined ? 'openai-completions' : input.api;
+  if (!GATEWAY_APIS.has(api as WriterApiFormat)) throw new Error('Choose a supported API protocol.');
+  const url = validateGatewayBaseUrl(input.baseUrl);
+  if (!url || url.length > 2048) throw new Error('Enter an HTTPS API base URL, or an HTTP URL on localhost, without credentials, a query or a fragment.');
+  // Keep previously accepted full Chat Completions URLs working.
+  const baseUrl = api === 'openai-completions' ? url.replace(/(?:\/+chat\/completions)+$/, '') : url;
   const key = typeof input.key === 'string' ? input.key.trim() : '';
   if (input.key !== undefined && typeof input.key !== 'string') throw new Error('Paste the API key exactly as the provider shows it.');
   if (key && (/[^!-~]/.test(key) || key.length > 4096 || claudeSubscription(key))) throw new Error('Paste the API key exactly as the provider shows it.');
   const saved = key || (previous?.baseUrl === baseUrl ? previous.key : '');
   if (!saved) throw new Error('Enter an API key for this endpoint.');
-  return { baseUrl, model, key: saved };
+  return { baseUrl, api: api as WriterApiFormat, key: saved };
+}
+
+function customApi(input: Record<string, unknown>, previous?: CustomApi): CustomApi {
+  const endpoint = customEndpoint(input, previous);
+  const model = typeof input.model === 'string' ? input.model.trim() : '';
+  if (!validModelId(model, endpoint.api)) throw new Error('Enter a model ID without spaces and with at most 160 characters.');
+  return { ...endpoint, model };
+}
+
+function customModel(config: CustomApi): Model<Api> {
+  return {
+    provider: customId(config), api: config.api, baseUrl: customRuntimeBase(config), id: config.model,
+    name: config.model, reasoning: false, input: ['text'], contextWindow: 32768, maxTokens: 4096,
+    cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+    ...(config.api === 'openai-completions' && { compat: { supportsStore: false, supportsStrictMode: false } }),
+  };
 }
 
 /** Whether a Claude credential is a subscription token rather than an API key. */
@@ -126,7 +141,7 @@ export class WriterCredentials {
   private exclusiveGateway: boolean;
   constructor(
     private storage: AuthStorage, private env: NodeJS.ProcessEnv = process.env, private changed: () => void = () => {},
-    private customStore?: { file: string; registry: ModelRegistry },
+    private customStore?: { file: string; registry: ModelRegistry; ai: typeof import('@mariozechner/pi-ai') },
   ) {
     this.exclusiveGateway = isGatewayOnlyEnv(this.env);
     this.gatewayConfig = readGatewayConfig(this.env);
@@ -155,27 +170,38 @@ export class WriterCredentials {
 
   private applyCustom(next?: CustomApi) {
     const registry = this.customStore!.registry;
-    const previousId = this.custom && customId(this.custom.baseUrl), nextId = next && customId(next.baseUrl);
+    const previousId = this.custom && customId(this.custom), nextId = next && customId(next);
     if (previousId && previousId !== nextId) {
       this.storage.removeRuntimeApiKey(previousId);
       registry.unregisterProvider(previousId);
     }
     if (next && nextId) {
       this.storage.setRuntimeApiKey(nextId, next.key);
+      const model = customModel(next);
+      const ai = this.customStore!.ai;
       registry.registerProvider(nextId, {
-        name: new URL(next.baseUrl).host,
-        baseUrl: next.baseUrl, api: 'openai-completions',
-        // Pi requires a configured key for registration. The literal key
-        // above takes precedence over its config-value resolver.
-        apiKey: CUSTOM_API,
-        models: [{
-          id: next.model, name: next.model, reasoning: false, input: ['text'],
-          contextWindow: 32768, maxTokens: 4096, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-          compat: { supportsStore: false, supportsStrictMode: false },
-        }],
+        name: new URL(next.baseUrl).host, baseUrl: model.baseUrl, api: nextId, apiKey: CUSTOM_API,
+        streamSimple: (registered, context, options) => customStream(ai, next.api, registered, context, options),
+        models: [{ ...model, api: nextId }],
       });
     }
     this.custom = next;
+  }
+
+  async fetchCustomModels(input: Record<string, unknown>) {
+    this.rejectIfGatewayOnly();
+    return fetchCustomModels(customEndpoint(input, this.custom));
+  }
+
+  async testCustomConnection(input: Record<string, unknown>) {
+    this.rejectIfGatewayOnly();
+    const config = customApi(input, this.custom);
+    const result = await customStream(this.customStore!.ai, config.api, customModel(config), {
+      messages: [{ role: 'user', content: 'Reply OK.', timestamp: Date.now() }],
+    }, { apiKey: config.key, maxTokens: 16, maxRetries: 0, signal: AbortSignal.timeout(20000) }, true).result();
+    if (result.stopReason === 'error' || result.stopReason === 'aborted' || !result.content.length && !result.usage.output) {
+      throw new Error(result.errorMessage?.replaceAll(config.key, '[redacted]') || 'The endpoint did not return a valid API response.');
+    }
   }
 
   setCustomApi(input: Record<string, unknown>) {
@@ -195,7 +221,7 @@ export class WriterCredentials {
   redactCustomErrors(provider: string) {
     const key = provider === GATEWAY_PROVIDER
       ? (this.gatewayConfig?.key || '')
-      : (this.custom && customId(this.custom.baseUrl) === provider ? this.custom.key : '');
+      : (this.custom && customId(this.custom) === provider ? this.custom.key : '');
     return (message: string) => key ? message.replaceAll(key, '[redacted]') : message;
   }
 
@@ -232,7 +258,7 @@ export class WriterCredentials {
     const custom = this.custom;
     return {
       providers, logins: [...this.logins.values()].map(({ abort: _a, prompt: _p, code: _c, ...login }) => login),
-      ...(custom && { customApi: { baseUrl: custom.baseUrl, model: custom.model } }),
+      ...(custom && { customApi: { baseUrl: custom.baseUrl, model: custom.model, api: custom.api } }),
     };
   }
 

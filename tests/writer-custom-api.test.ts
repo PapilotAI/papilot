@@ -10,7 +10,7 @@ import { buildApp, gitQueue } from '../src/server/app.ts';
 import { Manuscripts } from '../src/server/manuscript.ts';
 import { Store } from '../src/server/store.ts';
 import { Workspace } from '../src/server/workspace.ts';
-import { WriterAgent } from '../src/server/writer/agent.ts';
+import { WriterAgent, type WriterOptions } from '../src/server/writer/agent.ts';
 
 function fixture(t: { after: (callback: () => void) => void }) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'papilot-custom-api-'));
@@ -18,12 +18,12 @@ function fixture(t: { after: (callback: () => void) => void }) {
   return dir;
 }
 
-function createWriter(dir: string) {
+function createWriter(dir: string, setup?: WriterOptions['setup']) {
   // Pi can detect keys from the runner environment even with in-memory auth.
   const auth = AuthStorage.inMemory();
   const hasAuth = auth.hasAuth.bind(auth);
   auth.hasAuth = provider => provider.startsWith('custom-api-') && hasAuth(provider);
-  return new WriterAgent({ dir, auth, env: {}, fetch: async url => { assert.fail(`Unexpected model discovery: ${url}`); } });
+  return new WriterAgent({ dir, auth, setup, env: {}, fetch: async url => { assert.fail(`Unexpected model discovery: ${url}`); } });
 }
 
 test('custom API settings enforce access, retain the key only for the same URL and survive a restart', async t => {
@@ -41,6 +41,10 @@ test('custom API settings enforce access, retain the key only for the same URL a
     assert.equal(empty.providers.find((provider: any) => provider.kind === 'custom').configured, false);
     const denied = await app.inject({ method: 'POST', url, headers: { ...headers, 'x-papilot-token': 'wrong' }, payload: { baseUrl, key, model: 'test' } });
     assert.equal(denied.statusCode, 403);
+    for (const suffix of ['/models', '/test']) {
+      const result = await app.inject({ method: 'POST', url: url + suffix, headers: { ...headers, 'x-papilot-token': 'wrong' }, payload: { baseUrl, model: 'test', key } });
+      assert.equal(result.statusCode, 403);
+    }
     for (const invalid of ['file:///tmp/test', 'http://api.example.test/v1', 'https://user:pass@api.example.test/v1', baseUrl + '?secret=yes', baseUrl + '#', baseUrl + '/' + '论文'.repeat(150)]) {
       const response = await put({ baseUrl: invalid, model: 'test', key });
       assert.equal(response.statusCode, 400, invalid);
@@ -53,7 +57,7 @@ test('custom API settings enforce access, retain the key only for the same URL a
 
     const saved = await put({ baseUrl: baseUrl + '//chat/completions/', model: 'org/paper', key });
     assert.equal(saved.statusCode, 200, saved.body);
-    assert.deepEqual(saved.json().customApi, { baseUrl, model: 'org/paper' });
+    assert.deepEqual(saved.json().customApi, { baseUrl, model: 'org/paper', api: 'openai-completions' });
     assert.doesNotMatch(saved.body + (await status()).body, /fixture-private-key/);
     if (process.platform !== 'win32') assert.equal(fs.statSync(file).mode & 0o777, 0o600);
     const initial = (await writer.request('model/list')).data[0];
@@ -65,6 +69,8 @@ test('custom API settings enforce access, retain the key only for the same URL a
     assert.equal((await put({ baseUrl: baseUrl + '/other', model: 'org/paper', key: '' })).statusCode, 400);
     assert.equal((await put({ baseUrl, model: 'org/edited', key: '' })).statusCode, 200);
     assert.equal(JSON.parse(fs.readFileSync(file, 'utf8')).key, key);
+    // Older releases persisted no wire protocol.
+    fs.writeFileSync(file, JSON.stringify({ baseUrl, model: 'org/edited', key }));
     const restarted = createWriter(dir);
     try {
       await restarted.start();
@@ -150,4 +156,99 @@ test('Writer uses an OpenAI-compatible stream for edits, reports authentication 
     assert.match((await run('Continue editing.')).error.message, /custom API model is unavailable/);
     assert.equal(requests.length, 3);
   } finally { writer.close(); await api.close(); }
+});
+
+test('discover and test unsaved custom protocols, including paged lists and manually entered models', async t => {
+  let sdk!: typeof import('@mariozechner/pi-ai');
+  let registry!: import('@mariozechner/pi-coding-agent').ModelRegistry;
+  const dir = fixture(t), writer = createWriter(dir, (models, ai) => { registry = models; sdk = ai; });
+  t.after(() => writer.close());
+  await writer.preload();
+  const auth = writer.credentials!, api = Fastify();
+  const expected = 'test-api-key', model = 'paper-1';
+  const streamEvent = (data: object, type?: string) => (type ? 'event: ' + type + '\n' : '') + 'data: ' + JSON.stringify(data) + '\n\n';
+  const message = { type: 'message', id: 'msg_test', role: 'assistant', content: [{ type: 'output_text', text: 'OK', annotations: [] }], status: 'completed' };
+  const responses = [
+    { type: 'response.output_item.added', item: { ...message, content: [] } },
+    { type: 'response.content_part.added', part: { type: 'output_text', text: '' } },
+    { type: 'response.output_text.delta', delta: 'OK' },
+    { type: 'response.output_item.done', item: message },
+    { type: 'response.completed', response: { id: 'resp_test', status: 'completed', output: [message], usage: { input_tokens: 3, output_tokens: 1 } } },
+  ];
+  const anthropicEvents = [
+    { type: 'message_start', message: { type: 'message', id: 'msg_test', role: 'assistant', model, content: [], usage: { input_tokens: 3, output_tokens: 0 } } },
+    { type: 'content_block_start', index: 0, content_block: { type: 'text', text: '' } },
+    { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: 'OK' } },
+    { type: 'content_block_stop', index: 0 },
+    { type: 'message_delta', delta: { stop_reason: 'end_turn' }, usage: { output_tokens: 1 } },
+    { type: 'message_stop' },
+  ];
+  const checks = [
+    { api: 'openai-completions', group: 'chat', version: '/v1', post: '/chat/completions', result: streamEvent({ choices: [{ index: 0, delta: { role: 'assistant', content: 'OK' }, finish_reason: 'stop' }] }) + 'data: [DONE]\n\n' },
+    { api: 'openai-responses', group: 'responses', version: '/v1', post: '/responses', result: responses.map(data => streamEvent(data, data.type)).join('') },
+    { api: 'anthropic-messages', group: 'anthropic', version: '/v1', post: '/messages', result: anthropicEvents.map(data => streamEvent(data, data.type)).join('') },
+    { api: 'google-generative-ai', group: 'google', version: '/v1beta', post: '/models/paper-1:streamGenerateContent', result: streamEvent({ candidates: [{ content: { role: 'model', parts: [{ text: 'OK' }] }, finishReason: 'STOP' }] }) },
+  ];
+  const prevAuth = process.env.ANTHROPIC_AUTH_TOKEN, prevVertex = process.env.GOOGLE_GENAI_USE_VERTEXAI;
+  process.env.ANTHROPIC_AUTH_TOKEN = 'host-only-test-token'; process.env.GOOGLE_GENAI_USE_VERTEXAI = 'true';
+  t.after(() => {
+    if (prevAuth === undefined) delete process.env.ANTHROPIC_AUTH_TOKEN; else process.env.ANTHROPIC_AUTH_TOKEN = prevAuth;
+    if (prevVertex === undefined) delete process.env.GOOGLE_GENAI_USE_VERTEXAI; else process.env.GOOGLE_GENAI_USE_VERTEXAI = prevVertex;
+  });
+  for (const entry of checks) {
+    const root = '/' + entry.group + entry.version;
+    const google = entry.group === 'google', anthropic = entry.group === 'anthropic';
+    const header = google ? 'x-goog-api-key' : anthropic ? 'x-api-key' : 'authorization';
+    const key = google || anthropic ? expected : 'Bearer ' + expected;
+    api.get(root + '/models', async request => {
+      assert.equal(request.headers[header], key);
+      const query = request.query as Record<string, string>;
+      if (google) return query.pageToken ? { models: [{ name: 'models/paper-2' }] } : { models: [{ name: 'models/paper-1', supportedGenerationMethods: ['generateContent'] }], nextPageToken: 'next' };
+      if (anthropic && !query.after_id) return { data: [{ id: model }], has_more: true, last_id: model };
+      return { data: [{ id: model }, { id: 'paper-2' }] };
+    });
+    api.post(root + entry.post, async (request, reply) => {
+      assert.equal(request.headers[header], key);
+      if (!google) assert.equal((request.body as any).model, model);
+      assert.notEqual(request.headers.authorization, 'Bearer host-only-test-token');
+      if (!google) assert.equal((request.body as any).stream, true);
+      return reply.type('text/event-stream').send(entry.result);
+    });
+  }
+  api.get('/relay/models', async (request, reply) => request.headers.authorization === 'Bearer ' + expected
+    ? { data: [{ id: 'relay/gemini' }] } : reply.code(401).send());
+  let leaked = false;
+  api.get('/redirect/models', async (_request, reply) => reply.redirect('/target'));
+  api.post('/redirect/v1/messages', async (_request, reply) => reply.code(307).header('Location', '/target').send());
+  api.post('/target', async () => { leaked = true; return {}; });
+  api.get('/target', async () => { leaked = true; return { data: [] }; });
+  api.post('/fail/chat/completions', async (_request, reply) => reply.code(401).send({ error: expected }));
+  const host = await api.listen({ host: '127.0.0.1', port: 0 });
+  t.after(() => api.close());
+  for (const entry of checks) {
+    const draft = { api: entry.api, baseUrl: host + '/' + entry.group + entry.version, key: expected };
+    assert.deepEqual(await auth.fetchCustomModels(draft), [model, 'paper-2']);
+    await auth.testCustomConnection({ ...draft, model });
+    assert.equal(auth.status().customApi, undefined);
+  }
+  assert.equal(fs.existsSync(path.join(dir, 'custom-api.json')), false);
+  for (const entry of checks) {
+    auth.setCustomApi({ api: entry.api, baseUrl: host + '/' + entry.group + entry.version, key: expected, model });
+    const registered = registry.getAvailable().find(item => item.id === model)!;
+    const credentials = await registry.getApiKeyAndHeaders(registered);
+    assert.ok(credentials.ok);
+    const reply = await sdk.completeSimple(registered, { messages: [{ role: 'user', content: 'Test', timestamp: Date.now() }] }, credentials);
+    assert.equal(reply.stopReason, 'stop', reply.errorMessage);
+    assert.ok(reply.content.some(part => part.type === 'text' && part.text === 'OK'));
+  }
+  assert.deepEqual(await auth.fetchCustomModels({ api: 'google-generative-ai', baseUrl: host + '/relay', key: expected }), ['relay/gemini']);
+  const saved = { baseUrl: host + '/responses/v1', model, api: 'openai-responses', key: expected };
+  auth.setCustomApi(saved);
+  await auth.testCustomConnection({ ...saved, key: '' });
+  await assert.rejects(auth.testCustomConnection({ ...saved, key: '', baseUrl: host + '/other' }), /Enter an API key/);
+  await assert.rejects(auth.fetchCustomModels({ ...saved, api: 'invalid' }), /protocol/);
+  await assert.rejects(auth.fetchCustomModels({ ...saved, baseUrl: host + '/redirect' }));
+  await assert.rejects(auth.testCustomConnection({ ...saved, api: 'anthropic-messages', baseUrl: host + '/redirect' }));
+  assert.equal(leaked, false);
+  await assert.rejects(auth.testCustomConnection({ ...saved, baseUrl: host + '/fail', api: 'openai-completions' }), (err: Error) => /401/.test(err.message) && !err.message.includes(expected));
 });

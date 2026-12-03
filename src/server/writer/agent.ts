@@ -99,7 +99,7 @@ export class WriterAgent extends Adapter {
     // Load only bundled models and the endpoint saved in Papilot settings.
     this.registry = sdk.ModelRegistry.inMemory(this.storage);
     this.credentials = new WriterCredentials(this.storage, this.options.env || process.env, () => { this.catalog.clear(); this.emit('credentials'); },
-      { file: path.join(this.dir, 'custom-api.json'), registry: this.registry });
+      { file: path.join(this.dir, 'custom-api.json'), registry: this.registry, ai });
     this.options.setup?.(this.registry, ai);
   }
 

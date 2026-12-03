@@ -60,11 +60,10 @@ Settings → Agents → Papilot Writer:
   redirect cannot reach the Papilot host, the author pastes the redirect URL.
 - **API keys**: Anthropic, OpenAI, Google, OpenRouter, DeepSeek, xAI,
   Moonshot, Z.ai, Mistral. Keys in Papilot's environment work too.
-- **Custom API**: Save one OpenAI-compatible Chat Completions base URL, model
-  ID and API key. Writer uses the supplied ID directly and needs streaming
+- **Custom API**: Choose OpenAI Chat Completions, OpenAI Responses, Anthropic Messages or Google Gemini. Enter the API base URL and key, then fetch models or type an ID. **Test connection** sends a short generation request to the selected model before saving. Writer needs streaming
   and function calling from the provider. The model supports text input with
   a 32,768-token context and up to 4,096 output tokens. The key stays on the
-  Papilot host. The settings API returns the model ID and URL only.
+  Papilot host. The settings API returns the protocol, model ID and URL.
 - Claude is API-key only. Anthropic does not allow subscription logins
   through third-party harnesses, so `sk-ant-oat` tokens are refused.
 

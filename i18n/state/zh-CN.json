@@ -9,6 +9,11 @@
     "textHash": "daa3b12b3d05b2630ae2661f038f173871695ffb8004059554b617e0921ed949",
     "model": "gemini-4-argon-medium"
   },
+  "API protocol": {
+    "revision": "f294e905153e1c94f9db75f317db566bb67a51f7ddd3d90b9a86d21379f0003d",
+    "textHash": "aa946ad4ec4c58f9e3887fc0cb7946257c4c4a2b99a7c94a34f0307e96b430fe",
+    "model": "gpt-6.2-astra"
+  },
   "Add PDF": {
     "revision": "0b88621b365ba6268b1f9bd9f9ff813056d629c4872475c8960c30fa9bfcbf0b",
     "textHash": "5b62b44860a6ee5cbd2c075724b6965e4a844ee41b33d289538b4e28e4826a94",
@@ -264,6 +269,11 @@
     "textHash": "bb2b62e421f7dd434ae9c73533ed4a9f8bc9c50deaca5bdb170cecfbd9eb7a51",
     "model": "gemini-4-argon-medium"
   },
+  "Choose a model": {
+    "revision": "e680c90c422d2c93118ea3a34515c22a62571440b9842db910d2d5d32e1197b3",
+    "textHash": "1afed6a81a2512d29377567beffd90e1a5017efc5b334dcb99c481390eca9126",
+    "model": "gpt-6.2-astra"
+  },
   "Choose a paper": {
     "revision": "17f13c733b7b92313353d845c82e7694ce87db48de7050143e70ba4008d2723d",
     "textHash": "7d57fb098c32c4bdc5e74e341266a4bcbbb29a2a82c73e65275094fd0587f114",
@@ -333,6 +343,11 @@
     "revision": "93bf2049e8fac0f68b03b7dc169e8c2be3bbf855346a18a60ac9c6a8ed5cde00",
     "textHash": "79f5d558eaad20e6d3a3ed42984e9a49aea046b52bee62e976d09bb9edc82257",
     "model": "gemini-4-argon-medium"
+  },
+  "Connection successful": {
+    "revision": "c572845c00359f97b52ced556cdf2d5af12c991242c3ff45037c97a272e6b4bb",
+    "textHash": "4a19cb8a31d71f3388f0b3f3cc3a49ac1cb0aabf073d8eebb8809abcdb8f084b",
+    "model": "gpt-6.2-astra"
   },
   "Conversation": {
     "revision": "d2f3fbddb29a427340b7a82ac913e741d7ee4bfb8d6d57440bf369e883ab1820",
@@ -494,6 +509,11 @@
     "textHash": "ae4c7e5d55b129fc7f30677ee24dddbbd925ed9c4bddbd0839c1e30dcca8a0e9",
     "model": "gemini-4-argon-medium"
   },
+  "Enter manually": {
+    "revision": "a1ad10d1b6aa7bdc18606b3c431ca2385c9f4e3813ab69d4fd7e5c18de68f567",
+    "textHash": "c6dd40c3fcc3117392ea94048b73292ea28c4213d6340f08f2f0a1593b1b2e40",
+    "model": "gpt-6.2-astra"
+  },
   "Every cited work has a PDF.": {
     "revision": "de163528c97998daca1125fb9a9f7d68d917757c7beb5e982a97796bc4c22a0d",
     "textHash": "40c8e3a912dbd344a16b8a047ef31e40fb174055cb4d570711d8036ff4f212b7",
@@ -513,6 +533,11 @@
     "revision": "ca126559433431aea0f4b1fbd61eb0a6dcdb40f3c76db0776192073c6a46286f",
     "textHash": "4c322f4b7d921c0fc50f269d3335f054c9730e9a81f0d5ba2ce22507de21a361",
     "model": "gemini-4-argon-medium"
+  },
+  "Fetch models": {
+    "revision": "5c243f0620d9de975c16597ac7dd3b9d901f06cff56d667e00243c0a37334f41",
+    "textHash": "83fcfb4c1f2c16418d8b9f468594d2fd47d3a3f53d6dfbee5f21af6c58198c1b",
+    "model": "gpt-6.2-astra"
   },
   "Find openly available PDFs of these cited works and add each to Papilot's library with library_add. Use legal copies only: the authors' or their institutions' pages, preprint servers, repositories and publishers' open-access pages; never shadow libraries such as Sci-Hub or LibGen. Papilot keeps a PDF only when its first page shows the work's full title or DOI. Do not edit any file. Report which works you added and where each copy came from, and which you could not find.": {
     "revision": "54f111d463ca5949f0d29a32b8590f392d25563ecce96d4b4401f9cdb951cfc3",
@@ -798,6 +823,11 @@
     "revision": "15e8ca2e987bb81c07cdc6d33f92302a60b5886c02559bdc3987fec5e081fa7e",
     "textHash": "4f6d86b5ee6373eae1f1e478a7c169047e772c4756fec61b7c3fccc23c468a83",
     "model": "gemini-4-argon-medium"
+  },
+  "No models returned. Enter a model ID.": {
+    "revision": "ccca4737a5839baa74b56a05284546371ed6b39b67af2ffe883dbd4178a67854",
+    "textHash": "b80160b9db633ab1090e4430175f92bdd46431cd48261d90bd1e3fc2268e23bf",
+    "model": "gpt-6.2-astra"
   },
   "No selectable text: agents cannot read it.": {
     "revision": "f996091f93eed70161033c2f09a2126dea8238357c270b6f4a8f131faa765ab3",
@@ -1378,6 +1408,11 @@
     "revision": "1e9941b750fa376f08c613af4fdad0fd7f2c51a06a26258c22b106be1b942ecc",
     "textHash": "b341b84a73883bda780f79eb391182d6e0daa907271c90e69f017041cb5a442a",
     "model": "codex"
+  },
+  "Test connection": {
+    "revision": "411fa0b30474aad9c8779dc8aa97ec7c24c01ad014d1a38ebee599bc8c9f54a9",
+    "textHash": "0a98a48eaaac417549f71ebe7afd2fd02c97d101930377385641726f2c8fc183",
+    "model": "gpt-6.2-astra"
   },
   "The PDFs of the works you cite": {
     "revision": "b12090c3c8f1af1128aaa541faec9527173af0669e9585790945cce204be3136",

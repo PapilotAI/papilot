@@ -6,6 +6,8 @@ Notable changes to Papilot, newest first. The format follows [Keep a Changelog](
 
 ### Added
 
+- Fetch available models and test a selected model in Writer’s Custom API settings. Choose OpenAI Chat Completions, OpenAI Responses, Anthropic Messages or Google Gemini.
+
 - Refresh connected agents' model catalogs on demand in **Settings → Agents** (and on reconnect) without losing the cached model list if a probe fails, and recover from failed conversation steps with **Retry** and **Refresh** actions directly on the step error card. ([#376](https://github.com/PapilotAI/papilot/pull/376))
 - Edit LaTeX on another display: **Open in a new window** on the source editor's tab moves the editor, with its unsaved text, undo history and a task's review cards, into a window of its own. Saving there compiles as usual, and **Move back here**, or closing the window, returns it to its tab.
 - Arrange the workspace like a code editor: the manuscript's side panel and a task's chat dock on the right, left or bottom, float over the page, or open in a window of their own for another display, from the new position button in the panel's header or by dragging the panel by its header. A docked panel dropped on another edge docks there, anywhere else it floats, and outside the Papilot window it opens in its own; closing that window docks it again. A floating panel moves freely anywhere in the window and resizes from any edge or corner. Panels remember their place in this browser, and **Reset panel layout** restores the default. The desktop app reopens each window where it was last closed and at the interface size.

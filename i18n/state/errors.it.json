@@ -204,6 +204,11 @@
     "textHash": "5eeed72256df9ef27816c5e02bc503569e8d3c86f0e8055f4f678492b3e664ec",
     "model": "gemini-4-argon-medium"
   },
+  "Choose a supported API protocol.": {
+    "revision": "caecf400d3a83b273ccf835db917fe2df021ad9c98f89024a280ca11c6cd7bb3",
+    "textHash": "49fa6196b6ac45c1c80ae1ce114911b0e3f1a97a2a832b1e890c00162e49f893",
+    "model": "gpt-6.2-astra"
+  },
   "Choose a supported LaTeX engine.": {
     "revision": "de32ec40a0e7050aa6a16f4e25d5f354eca7e4d01ea596e4fae58853ae894a6b",
     "textHash": "886fb27850717ddb123dc7ff33a7277bcc6545c09137bd099e8c8809e50b40d8",
@@ -1408,6 +1413,16 @@
     "revision": "7fb1ff9f4a4c44f874ce2c854ede7c7df52e6e9c3a8d244345e3b127da3445e3",
     "textHash": "4f0ff970982cd51b1513988cab44607f603c5a4381f4633ad14f91f88915d33c",
     "model": "gemini-4-argon-medium"
+  },
+  "The endpoint did not return a model list.": {
+    "revision": "c4f841e16898e6986e187604a84e5627cfb764b7914588792a778e0ee4c35fe0",
+    "textHash": "8b2ab915ef68cde8b6df33686993e99c72fe70a4d32d72cecbd9075b922180bb",
+    "model": "gpt-6.2-astra"
+  },
+  "The endpoint did not return a valid API response.": {
+    "revision": "f4697a6000bb0e8a07e7be4544475d7f42d90017e35c0bebaad3e115076f65e6",
+    "textHash": "5b9eb0e9dbca101cb82b2fc2dc80a45d8ae3601d8e33dbc70910618daf22700b",
+    "model": "gpt-6.2-astra"
   },
   "The independent audit returned incomplete outcomes. Retry the audit.": {
     "revision": "3e2db1da7802150ce2c17efeb0d91f0ba9fb0d45d5182502d6046b42a884473a",
