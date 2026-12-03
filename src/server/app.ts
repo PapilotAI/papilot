@@ -31,7 +31,7 @@ import type { ReviewSnapshot } from './ai-review.ts';
 import type { Library } from './library.ts';
 import { plain } from '../../engine/src/core/verify.ts';
 import { type Manuscripts, gitAbortMerge, gitCommit, gitDiff, gitDiscard, gitFinishMerge, gitIgnore, gitRemote, gitStage, gitStatus, gitSync } from './manuscript.ts';
-import { gitHistory, gitVersion, gitVersionDiff, gitRestoreVersion } from './git-history.ts';
+import { gitHistory, gitVersion, gitVersionDiff, gitRestoreVersion, versionHash } from './git-history.ts';
 import { locateSource, placeCompiledSource, placeSource, readFile, saveSource } from './manuscript-source.ts';
 import { captureAnchor, resolveAnchors, isSourceAnchor } from './manuscript-anchors.ts';
 import { gitOverview } from './git-overview.ts';
@@ -263,7 +263,7 @@ export async function buildApp(options: AppOptions) {
   // changes can have changed its files. A task changes them when it is
   // applied, or, for one that writes accepted changes directly, once its
   // last pending change is decided ('decided' below).
-  const WRITES = /^\/api\/projects\/:id\/git\/|^\/review\/:projectId\/api\/changes\/(?:decide|undo)$/;
+  const WRITES = /^\/api\/projects\/:id\/git\/(?!history\/)|^\/review\/:projectId\/api\/changes\/(?:decide|undo)$/;
   app.addHook('onResponse', async (request, reply) => {
     if (request.method !== 'POST' || reply.statusCode >= 400 || !WRITES.test(request.routeOptions.url || '')) return;
     const params = (request.params || {}) as Record<string, string>;
@@ -1270,6 +1270,17 @@ export async function buildApp(options: AppOptions) {
   app.get<{ Params: { id: string }; Querystring: { before?: string } }>('/api/projects/:id/git/history', project(), request => gitHistory(store.project(request.params.id).path, request.query.before));
   app.get<{ Params: { id: string; hash: string } }>('/api/projects/:id/git/history/:hash', project(), request => gitVersion(store.project(request.params.id).path, request.params.hash));
   app.get<{ Params: { id: string; hash: string }; Querystring: { path?: string } }>('/api/projects/:id/git/history/:hash/diff', project(), request => gitVersionDiff(store.project(request.params.id).path, request.params.hash, string(request.query.path, 'File path', 4096)));
+  app.post<{ Params: { id: string; hash: string } }>('/api/projects/:id/git/history/:hash/compare', project(), async (request, reply) => {
+    const paper = store.project(request.params.id), version = await versionHash(paper.path, request.params.hash);
+    const controller = new AbortController(), closed = () => controller.abort();
+    reply.raw.once('close', closed);
+    try { return await manuscripts.compareVersion(paper.id, paper.path, version, await requestedDocument(request), controller.signal); }
+    finally { reply.raw.off('close', closed); controller.abort(); }
+  });
+  app.get<{ Params: { id: string; hash: string }; Querystring: { key?: string } }>('/api/projects/:id/git/history/:hash/manuscript.pdf', project(), (request, reply) => {
+    const paper = store.project(request.params.id), pdf = manuscripts.versionPdf(paper.id, paper.path, request.params.hash, String(request.query.key || ''));
+    return reply.type('application/pdf').header('Cache-Control', 'private, max-age=31536000, immutable').sendFile(path.basename(pdf), path.dirname(pdf), { cacheControl: false });
+  });
   app.post<{ Params: { id: string } }>('/api/projects/:id/git/restore', project(), request => {
     const project = store.project(request.params.id), b = request.body as any;
     const hash = string(b?.hash, 'Version', 64), head = string(b?.head, 'Current version', 64);
@@ -1444,6 +1455,9 @@ export async function buildApp(options: AppOptions) {
     // A delete mark may name a replacement; with none, the text simply goes.
     const comment = b.group || b.kind === 'delete' ? optional(b.comment, 'Note') : string(b.comment, 'Note'), key = string(b.key, 'Preview key', 64), page = Number(b.page);
     const selected = typeof b.quote === 'string' ? b.quote : '';
+    if (b.comparisonTree !== undefined || b.comparisonDocument !== undefined) {
+      await manuscripts.checkComparisonNote(project.id, project.path, key, string(b.comparisonTree, 'Comparison snapshot', 64), string(b.comparisonDocument, 'Compared document', 4096), await requestedDocument(request));
+    }
     // The note is saved at once and SyncTeX finds its source afterwards: in a
     // long paper that lookup took seconds, during which the note box spun.
     const located = manuscripts.locate(project.id, key, page, b.rect, rects, selected);

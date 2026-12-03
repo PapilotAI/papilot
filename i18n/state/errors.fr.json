@@ -434,6 +434,16 @@
     "textHash": "9086f7f2f4f48d545146d21a2520451b4ceb9567e5e934ae44089587a7263073",
     "model": "gemini-4-argon-medium"
   },
+  "Could not compile the current draft. {reason}": {
+    "revision": "861ac0635ba9442d902c1520910f4dd182f1e63eb7428975c02c1ca610603489",
+    "textHash": "032d7af159f5bcdb39884edd58c43e95511b0618131c771bb83bb826151214ec",
+    "model": "codex"
+  },
+  "Could not compile the saved version. {reason}": {
+    "revision": "f3719f7e5cbf8743d443ca4f7d677d472b9b1ca974af22d5516826fa27fd6121",
+    "textHash": "cbd86e63ea975263c4c158a381d0297ecda378095f284bc3c711cc2b15e5d403",
+    "model": "codex"
+  },
   "Could not complete the environment checks. Please try again.": {
     "revision": "842a6178ab81a9294302ca8fed599604b0c88372dd968cb4991ac85f0c430bdd",
     "textHash": "3d546a50ef3e4b49a7e9d7e8587f9bf88b60c08fec811f5498825d9462e877da",
@@ -1369,6 +1379,11 @@
     "textHash": "121729bb8aa729d039c083ed3a734850273bab9fe9d424be28833b7bef0a07f0",
     "model": "gemini-4-argon-medium"
   },
+  "The current draft has changed. Refresh the comparison to add annotations.": {
+    "revision": "9826e89767e0a8f60886394ca828d8eb699bcd3c99754d3e26b963147978d94e",
+    "textHash": "b53d05a98e8e08421730934697e3676924fc38d1e22d72802c961f689b219f90",
+    "model": "codex"
+  },
   "The current turn is still stopping. Wait for it to finish, then retry.": {
     "revision": "396d4e584eef3ef30eff23486f266e9a045b1f331db353a9328000f41753c5dc",
     "textHash": "1ce42c7d5354ca0b9fa653d9e30d059a8d58038397b85d41654f21ca19241e20",
@@ -1533,6 +1548,11 @@
     "revision": "5c5cbaddd441ab9f129959dc455abca1288ad1299ec82c52bd77db70e1f23bc5",
     "textHash": "1cc18cb5b4a09c34b70e227191091c0843388721ddb0c80a3ca0f256c5b41547",
     "model": "gemini-4-argon-medium"
+  },
+  "The selected version does not contain the current root document.": {
+    "revision": "c5442043ed14e78c14ee5e71cdc4ff656a1ddece90233fc360e19dfd0616ef87",
+    "textHash": "170b6df03149a4127d256e4e48c502c5a84b117614451f8325b34003011548a7",
+    "model": "codex"
   },
   "The server is shutting down.": {
     "revision": "054d414b60a6bfc64c5ccb730769c7980412085721c98329ceccea7a489a9c9f",

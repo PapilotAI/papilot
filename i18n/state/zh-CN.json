@@ -314,6 +314,11 @@
     "textHash": "c2cad342cda99ca274103f00d6dd68b0b5daf2e0a5868ea53caeaca08ce8c330",
     "model": "manual"
   },
+  "Compare with current draft": {
+    "revision": "a8f0a8b6e8b567ee637408267b29756258c8547f9f6f239ade1493a8a49e5cc3",
+    "textHash": "db99d1ac4f45e9dcf5f6f66978b55ed888105451371a1081e8302c0feb05880d",
+    "model": "codex"
+  },
   "Compile this paper first.": {
     "revision": "f36675dbde15406115859be7529ed810bf60bb433fd8ceb502655bcadf02b574",
     "textHash": "cbe29b08820fad569e173beaf23d43f2180d8769568cb4cb55626c167e748e0e",
@@ -404,6 +409,11 @@
     "textHash": "09a0f095cad25eed057b8e028c4ae61b0bab4d7740f0833785fd9318844bf553",
     "model": "codex"
   },
+  "Current draft": {
+    "revision": "ed725ba9be683682678c026361127f359cb4f44cf8ed0cf3b5a9281f25403d11",
+    "textHash": "70f31f0f7b55ece19d61ee5acdf64050056b6d294c9651f5f44d5bab4d21dc56",
+    "model": "codex"
+  },
   "Data directory": {
     "revision": "bd8367f81f3b9a8a967d5ec077982fece99b14c9fe6aea04dbfc41b341abc6c7",
     "textHash": "95ad5bf35f521bc6ee899c5c19b69ededb16808e81811e6aa1d72d40c7b814d0",
@@ -437,6 +447,16 @@
   "Dictate PDF notes with Typeless.": {
     "revision": "760f29a75c6a12b61deaf723174068f4945b845e55eb35a9e555bf8015f38e34",
     "textHash": "b19a3cecd1d34c2e049fec8bb50ebbc10140be64bc65f884d4c944edc7a358c3",
+    "model": "codex"
+  },
+  "Difference {current} of {total}": {
+    "revision": "23a26123849d97a20594a2b0623b925c3fcc3c8caf2a129f12504414602ccb09",
+    "textHash": "126572e543f0b4ed6f6b924a12e662e8930e8310a19b7880fc8f36e27f5b2a3b",
+    "model": "codex"
+  },
+  "Discard and close": {
+    "revision": "ed1972089cfeee39c9049080feba86b7db492a6af34908447ab355f60802e90e",
+    "textHash": "7e5590b331a28557196270a540e7c0b9344eb456e9861d50b2b56264769e4a91",
     "model": "codex"
   },
   "Disconnect": {
@@ -744,6 +764,11 @@
     "textHash": "1e56b74ede2ed8e95bce7ae72ea92350011d757c1853e9744a1153b0d8119a43",
     "model": "manual"
   },
+  "Next difference": {
+    "revision": "3ed1cd194e075cd3d83a1214224cbeed1b8c29a2e77b71a73b2451a2b96b500e",
+    "textHash": "0e597fc3de5fbc702d47b802ab8ed73faf553917ef3891ed0a37844385d3250a",
+    "model": "codex"
+  },
   "No DOI or arXiv ID": {
     "revision": "f28d6514a8d8338242603ad1adb06a49adef57d3cd663a533c22cc9184632bb9",
     "textHash": "85fb05f8e911ba3a9ac1233a72afb5dd3ca746bb5f1c1c031344c2af825bfdf7",
@@ -783,6 +808,11 @@
     "revision": "07c91342801f80e24159c5c1e04f721b0c559ea07141509c6479fd08bb3fadd3",
     "textHash": "9cd709b562be686ed52a7ffa9deb725ec63c47a139e0d0f769adb087aa1c682c",
     "model": "gemini-4-argon-medium"
+  },
+  "No changed passages or figures.": {
+    "revision": "cffee36af3db52cb25bc3e55e4a3837a8b26dfa7d236fb074996e3ca399e8662",
+    "textHash": "7907cfe0013da8913be2eb2e51567def1b0706a4a644d8c5df8c8738593b9d37",
+    "model": "codex"
   },
   "No citation is flagged.": {
     "revision": "16259937eb94005eebde05351cb2821fb08a53ac2697a3d38b2eb3387b4c1d9a",
@@ -1069,6 +1099,11 @@
     "textHash": "fb98559264af56cebf3b81ec524d723b415ac0f481a9ccd14c7177dcbfdceb72",
     "model": "gemini-4-argon-medium"
   },
+  "Preparing the PDF comparison…": {
+    "revision": "87c31c7b37802b0aed89522bda59411e53256d800920e80cb7fb32f7d3edc18c",
+    "textHash": "52ceb110d9ab08bfc1a426bd41be363cd2c8b4ce431082e94dd17dadcbb7896b",
+    "model": "codex"
+  },
   "Preview unavailable": {
     "revision": "a0e937b25017392df1ac0b8a8c13aa0f974354c8589ddeb911b2174878722935",
     "textHash": "a1c3ce8944f8bb275cd6352ae065c7bb8b9f0c3f4d9666018d5d9d3f10a2ccda",
@@ -1078,6 +1113,11 @@
     "revision": "6d728f2df013a96d762d6fb94f32869b28c811807f8337a8a693b6710c044042",
     "textHash": "15cd8a6d1e7ce2530d6a3bc01bb18b460c682891fe42a9cad38b15852acf2653",
     "model": "manual"
+  },
+  "Previous difference": {
+    "revision": "4bfea2e1d9e4491517c90923d577c10053a0939ef90dd9506c88a39b497f5c3d",
+    "textHash": "d308b20bcd54ba049e889660c8e78f4922aa8d25b37355d632cdce4f947a1b66",
+    "model": "codex"
   },
   "Problem": {
     "revision": "29beaf635798adc0f2e297baf31070a9e3ce2580b5629097f47865a10cb81bdc",
@@ -1113,6 +1153,11 @@
     "revision": "679a8e97973a7cb5c8646d278a124477270f15612fa2f6f5e6d48718bbb0f68a",
     "textHash": "86b6d0d63062ba81715ba82376104aa54f47edb20d8b5e8ddf399e04a57a7468",
     "model": "gemini-4-argon-medium"
+  },
+  "Refresh comparison": {
+    "revision": "f716682c645cb1a045f21ab290cb4c9cf9bca01308ad7b9e464ffc72c9fc8227",
+    "textHash": "800349643f214a525e7b71978c9024631957806b084986048b3c1132f41e0976",
+    "model": "codex"
   },
   "Refresh papers": {
     "revision": "fe854d433015b79ff621db8a54fd219e387a3c1867590875ac495dd5f51cb3fe",
@@ -1194,6 +1239,11 @@
     "textHash": "2a4350536adc3681a3d5ac1b7b207a4269c11b3d4ce98f34868429c8d08bb85c",
     "model": "manual"
   },
+  "Saved version": {
+    "revision": "d93e06ba928ada1b435ddb963d11040e6c11c44642900f98ebb9f92fa996630c",
+    "textHash": "6fd29579ab66d263eefe74db0720937e2b50c57d4a7a5d31bea70fe1b076d854",
+    "model": "codex"
+  },
   "Search projects": {
     "revision": "936c02b913a33bd50f2898da63ed999cc79dedb29081cf78f80b31b3c338371c",
     "textHash": "dfb59ea2b7a20c66c4841706e5526336277afd2a3598e31247c8b4eb4cd39a2a",
@@ -1208,6 +1258,11 @@
     "revision": "58679313d51eea343160f2e74d1becda9fb1b7b207d3080e40d922e742929a2e",
     "textHash": "214903d3df07f0fc166c18fd8c3f7be82dc5cc83cf9d616da4a02f4b33efbb7a",
     "model": "gemini-4-argon-medium"
+  },
+  "Select a passage in the refreshed PDF to place this annotation.": {
+    "revision": "51d826cb0d655a63597d4d8618ff7aec333e6e522bc677519a6c830fd3422008",
+    "textHash": "ca8174c699e41ba6ca4b57900b77e48b791d911dc143ad5df411f2e97d658af0",
+    "model": "codex"
   },
   "Select a task in Papers, or start a new conversation.": {
     "revision": "cceb0157118eb5f772f275a79b26970d97d2fab000f353221ea1b1e045a43749",
@@ -1384,6 +1439,11 @@
     "textHash": "da4a2e949ee85cbd084793c5bf0b603ce900d44dadd2af19b2a2d6d12464d412",
     "model": "gemini-4-argon-medium"
   },
+  "The current draft has changed. Refresh the comparison to add annotations.": {
+    "revision": "55232df908d6152bc002b82b504e25f5d4574ba4e35bcca4365dfcd725af3e77",
+    "textHash": "5882db4cd078b8ef7abe72d7f205b7d8f39adc84587bd854e7adb33a3593dc4b",
+    "model": "codex"
+  },
   "The folder with zotero.sqlite and storage. Zotero shows it in Settings, under Advanced, Files and Folders.": {
     "revision": "4ac3b4c65fbe49fc1efc0187c44ba17d492ad9f5464545b8135bb3294b7880d5",
     "textHash": "379831ff5d140e2cc6092288da855121ab0ed37749432fbd8392262eabf9f603",
@@ -1477,6 +1537,11 @@
   "Unknown Papilot action.": {
     "revision": "1ca2b2efadab74bdb5bc154c27734a747549b450159aba1300104eee977f4916",
     "textHash": "f23ece57020c853206dfccf7f49886d1ad28e89e5d1184f77535efda25cf64fe",
+    "model": "codex"
+  },
+  "Unsaved annotation": {
+    "revision": "f19f0bddf7294077870c60253739d822322b828ba21506bb136b3b79aaf12662",
+    "textHash": "bda2ef817b347defe1a78d5702dce5cc7833037b7679020d8388a52b0f69d6f0",
     "model": "codex"
   },
   "Use": {

@@ -1,5 +1,6 @@
 import { Worker } from 'node:worker_threads';
-import type { Annotation, PageReadingLayout } from '../shared.ts';
+import type { Annotation, GitPdfComparison, PageReadingLayout } from '../shared.ts';
+import type { BuildInfo } from '../../engine/src/types.ts';
 import type { AnnotationPlacement } from './annotation-placement.ts';
 import type { Located, MarkRequest } from './note-location.ts';
 import type { NoteSections, SectionHeading } from './note-sections.ts';
@@ -36,6 +37,9 @@ export class PdfReader {
   /** The text under a marked region of a PDF page and the source lines it
    *  came from; null when the page does not exist. */
   locate(request: MarkRequest): Promise<Located | null> { return this.call('locate', request); }
+  differences(before: BuildInfo, after: BuildInfo, main: string, sourceDir: string): Promise<GitPdfComparison['differences']> {
+    return this.sectionReader.call('differences', { before, after, main, sourceDir });
+  }
   /** Notes from earlier PDFs placed on the current one, in order; null for
    *  a note whose place is not proven. */
   place(current: string, notes: { note: Annotation; previous: string }[]): Promise<(AnnotationPlacement | null)[]> {
