@@ -17,11 +17,13 @@ const page = await context.newPage();
 await page.clock.install();
 await page.addInitScript(() => localStorage.setItem('papilot:advanced-git', 'on'));
 const errors = []; page.on('pageerror', error => errors.push(error.message));
-// On desktop the chat's position menu fills the window with it or docks it beside the review.
+// On desktop the chat's position menu fills the window with it or docks it
+// beside the review; the panels hidden on the manuscript come back first.
 async function placeChat(position) {
-  await page.locator('#conversation-panel .panel-heading').getByRole('button', { name: /^Panel position/ }).click();
+  if (await page.locator('.panel-layout[data-hidden]').count()) await page.getByRole('button', { name: 'Show panels', exact: true }).first().click();
+  await page.locator('.panel-group:has(#conversation-panel)').getByRole('button', { name: /^Panel position/ }).click();
   await page.getByRole('menuitemradio', { name: position, exact: true }).click();
-  await expect(page.locator('.task-grid')).toHaveClass(position === 'Fill the window' ? /layout-conversation/ : /layout-split/);
+  if (position === 'Fill the window') await expect(page.locator('.panel-layout')).toHaveAttribute('data-filled'); else await expect(page.locator('.panel-layout')).not.toHaveAttribute('data-filled');
 }
 const diffFailures = [];
 page.on('requestfailed', request => {
@@ -128,8 +130,8 @@ try {
   assert.equal(note.comment, 'Save before opening version management');
   await page.locator('.manuscript-link').click();
 
-  await expect(page.getByRole('tablist', { name: 'Manuscript panels' }).getByRole('tab', { name: /^Version Management/ })).toHaveCount(0);
-  await page.getByRole('button', { name: 'Collapse manuscript panel', exact: true }).click();
+  await expect(page.getByRole('tablist', { name: 'Side panels' }).getByRole('tab', { name: /^Version Management/ })).toHaveCount(0);
+  await page.getByRole('button', { name: 'Hide panels', exact: true }).click();
   await openGit();
   await expect(workspace).toBeVisible();
   await expect(page.locator('.manuscript')).toHaveCount(0);
@@ -381,10 +383,11 @@ try {
     await expect(details.locator('.git-diff-view')).toContainText('New main.tex');
   }
   await page.setViewportSize({ width: 820, height: 800 });
-  // Git keeps the manuscript's collapsed preference and PDF view separate.
+  // Git keeps the panels' hidden preference and PDF view separate.
   await page.getByRole('button', { name: 'Show task list', exact: true }).click();
   await page.locator('.manuscript-link').click();
-  await expect(page.locator('.manuscript-side')).toBeHidden();
+  const panelsHidden = await page.evaluate(() => JSON.parse(localStorage.getItem('papilot:panels') || '{}').hidden === true);
+  await (panelsHidden ? expect(page.locator('.manuscript .panel-group')).toBeHidden() : expect(page.locator('.manuscript .panel-group')).toBeVisible());
   await expect(page.locator('.git-workspace')).toHaveCount(0);
   // The new-task default and current conversation deliberately disagree.
   await page.setViewportSize({ width: 1440, height: 900 });

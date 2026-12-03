@@ -307,18 +307,19 @@ try {
   await page.getByRole('list', { name: /^(Repository files|仓库文件)$/ }).getByRole('button', { name: 'main.tex', exact: true }).click();
   const sourceField = page.locator('.source-panel').getByRole('textbox');
   await expect(sourceField).toContainText('Local paper.');
-  // A panel that docks and floats moves by its header, so the header is not
-  // the window's title bar; the PDF toolbar still is.
+  // A group of side panels moves by its tabs, so they are not the window's
+  // title bar; the PDF toolbar still is.
   const region = locator => locator.first().evaluate(element => getComputedStyle(element).getPropertyValue('-webkit-app-region'));
-  assert.equal(await page.locator('.manuscript').getAttribute('data-dock'), 'right');
-  assert.equal(await region(page.locator('.manuscript-side-header')), 'no-drag');
+  const group = page.locator('.panel-group:has([data-tab="new"])');
+  await expect(group).toHaveAttribute('data-dock', 'right');
+  assert.equal(await region(group.locator('.panel-strip')), 'no-drag');
   assert.equal(await region(page.locator('.manuscript-pages .pdf-toolbar')), 'drag');
-  const panelPosition = page.locator('.manuscript-side-header').getByRole('button', { name: /^(Panel position|面板位置)/ });
+  const panelPosition = group.getByRole('button', { name: /^(Panel position|面板位置)/ });
   await panelPosition.click(); await page.getByRole('menuitemradio', { name: /^(Float over the page|浮动在页面上方)$/ }).click();
-  await expect(page.locator('.manuscript')).toHaveAttribute('data-dock', 'float');
-  assert.equal(await region(page.locator('.manuscript-side')), 'no-drag', 'a floating panel takes the presses over a toolbar it covers');
+  await expect(group).toHaveAttribute('data-dock', 'float');
+  assert.equal(await region(page.locator('.panel-float')), 'no-drag', 'a floating group takes the presses over a toolbar it covers');
   await panelPosition.click(); await page.getByRole('menuitem', { name: /^(Reset panel layout|重置面板布局)$/ }).click();
-  await expect(page.locator('.manuscript')).toHaveAttribute('data-dock', 'right');
+  await expect(group).toHaveAttribute('data-dock', 'right');
   const popOut = page.getByRole('button', { name: /^(Open in a new window|在新窗口中打开)$/ });
   const openPopout = async () => {
     const [popup] = await Promise.all([application.waitForEvent('window'), popOut.click()]);
@@ -355,7 +356,7 @@ try {
   assert.deepEqual((await popoutWindow()).bounds, place);
   await page.getByRole('button', { name: /^(Move back here|移回此处)$/ }).click();
   await expect.poll(popoutWindow).toBe(undefined);
-  await page.getByRole('tablist').locator('.side-tab-close').click();
+  await page.locator('[data-tab="source"] .panel-tab-close').click();
   // A paper moves by choosing its folder, never by typing a path.
   await paperMenu.click();
   await page.getByRole('menuitem', { name: /^(Edit local-paper|编辑 local-paper)$/ }).click();

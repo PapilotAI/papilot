@@ -262,6 +262,8 @@ try {
   await expect(manuscriptCard.getByText(note.comment, { exact: true })).toBeVisible();
   await expect(manuscriptCard.getByRole('button', { name: 'Keep on manuscript', exact: true })).toHaveCount(0);
   await manuscriptCard.getByRole('button', { name: 'Include suggestion 2 in this task', exact: true }).click();
+  // A chat kept beside New task may be in front of it.
+  await page.getByRole('tab', { name: 'New task', exact: true }).click();
   await page.getByRole('button', { name: 'Start task', exact: true }).click();
   await expect.poll(() => edits.length).toBe(1);
   assert.deepEqual(edits[0].annotations, ['copied-finding-1']);

@@ -17,9 +17,9 @@ const browser = await chromium.launch({ channel: process.env.PAPILOT_BROWSER_CHA
 const errors = [];
 // On desktop the chat's position menu fills the window with it or docks it beside the review.
 async function placeChat(page, position) {
-  await page.locator('#conversation-panel .panel-heading').getByRole('button', { name: /^Panel position/ }).click();
+  await page.locator('.panel-group:has(#conversation-panel)').getByRole('button', { name: /^Panel position/ }).click();
   await page.getByRole('menuitemradio', { name: position, exact: true }).click();
-  await expect(page.locator('.task-grid')).toHaveClass(position === 'Fill the window' ? /layout-conversation/ : /layout-split/);
+  if (position === 'Fill the window') await expect(page.locator('.panel-layout')).toHaveAttribute('data-filled'); else await expect(page.locator('.panel-layout')).not.toHaveAttribute('data-filled');
 }
 const task = { id: 'collab-task', projectId: 'paper', agent: 'collaboration', model: 'gpt-test', name: 'collab', title: 'Revise the notes', instructions: '', worktree: '/tmp/paper', threadId: 'thread', turnId: 'turn', status: 'running', createdAt: 1, updatedAt: 1, review: null };
 const runtime = { connected: true, authenticated: true, installed: true, models: [{ id: 'gpt-test', name: 'Test model', isDefault: true, efforts: [], defaultEffort: null }] };

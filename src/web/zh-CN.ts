@@ -357,8 +357,7 @@ export const zhCN: Record<string, string> = {
   'PDF preview': 'PDF 预览', 'The manuscript did not compile.': '稿件编译失败。', 'Opening the PDF…': '正在打开 PDF…',
   'Compiling the PDF…': '正在编译 PDF…',
   'Files': '文件', 'Repository files': '仓库文件', 'Loading files…': '正在加载文件…',
-  'Compiled document': '当前编译的文档', 'Compile this document': '编译此文档', 'Compile {name}': '编译 {name}',
-  'Manuscript panels': '稿件面板', 'Contents': '目录',
+  'Compiled document': '当前编译的文档', 'Compile this document': '编译此文档', 'Compile {name}': '编译 {name}', 'Contents': '目录',
   'This PDF has no bookmarks.': '此 PDF 没有书签。', 'Contents will appear when the PDF is ready.': 'PDF 就绪后会显示目录。',
   'You are offline. Your draft is kept in this browser.': '你已离线。草稿保存在此浏览器中。',
   'Agent settings': '智能体设置', 'Add skill': '添加技能', 'Fast': '快速', 'Fast mode': '快速模式',
@@ -406,8 +405,7 @@ export const zhCN: Record<string, string> = {
   'Add an agent': '添加智能体', 'No agent': '没有智能体',
   'Connecting to {agent}…': '正在连接 {agent}…', 'Connecting…': '正在连接…', 'Reconnect': '重新连接',
   'Refresh': '刷新', 'Refreshing…': '正在刷新…', 'Use the current {agent} sign-in on the Papilot host': '使用 Papilot 主机上当前的 {agent} 登录',
-  'Sign in as the user running Papilot, then select Refresh.': '请使用运行 Papilot 的用户登录，然后选择“刷新”。',
-  'Resize chat panel': '调整对话面板宽度', 'Drag to resize · Double-click to reset': '拖动调整宽度 · 双击还原',
+  'Sign in as the user running Papilot, then select Refresh.': '请使用运行 Papilot 的用户登录，然后选择“刷新”。', 'Drag to resize · Double-click to reset': '拖动调整宽度 · 双击还原',
   'PDF review': 'PDF 审阅', 'Could not generate the PDF comparison.': 'PDF 对比生成失败。', 'Retry build': '重新生成',
   'Deletion is in progress': '正在删除', 'This task is reserved until its worktree cleanup is confirmed. Use Retry deletion if the connection was interrupted.': '在确认工作树清理完成之前，此任务会保留。如果连接中断，请使用“重试删除”。',
   'Preparing task results…': '正在整理任务结果…', 'PDF comparison': 'PDF 修改对比', 'No manuscript changes': '本次没有修改论文',
@@ -588,8 +586,6 @@ export const zhCN: Record<string, string> = {
 
   // Accounts and people
    '{name}, {time}': '{name}，{time}', '{name} sent review feedback, {time}': '{name} 发送了审阅反馈，{time}', 'from {name}': '来自 {name}',
-  'Resize manuscript panel': '调整稿件右栏宽度',
-  'Collapse manuscript panel': '收起稿件右栏', 'Expand manuscript panel': '展开稿件右栏',
   'Archived tasks': '已归档任务', 'Show current tasks': '显示未归档任务', 'Show archived tasks': '显示已归档任务',
   'Search tasks': '搜索任务', 'Search tasks…': '搜索任务…', 'Search task titles and instructions': '搜索任务标题和初始指令', 'Clear task search': '清除任务搜索',
   'Search archived tasks…': '搜索已归档任务…',
@@ -716,7 +712,6 @@ export const zhCN: Record<string, string> = {
   'Show {n} other problem': '查看其他 {n} 个问题', 'Show {n} other problems': '查看其他 {n} 个问题',
   'This passage changed after the PDF was compiled. It is shown as it is now.': 'PDF 生成后这段又改过，这里显示的是当前版本。',
   'Load the current source': '载入当前源码',
-  'Task panels': '任务面板',
   "{selected} of {total} selected": "已选择 {selected} / {total} 条",
   'Add to task': '加入任务', 'Includes subsections': '包含子章节',
   // Collaboration mode settings.

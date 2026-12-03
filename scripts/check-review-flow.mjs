@@ -135,11 +135,11 @@ await page.route('**/review/**', reviewRoutes);
 const viewer = () => page.frameLocator('.review-frame');
 const sync = async () => page.evaluate(() => window.dispatchEvent(new Event('online')));
 // On desktop the chat's position menu fills the window with it or docks it beside the review.
-const chatPosition = () => page.locator('#conversation-panel .panel-heading').getByRole('button', { name: /^Panel position/ });
+const chatPosition = () => page.locator('.panel-group:has(#conversation-panel)').getByRole('button', { name: /^Panel position/ });
 async function placeChat(position) {
   await chatPosition().click();
   await page.getByRole('menuitemradio', { name: position, exact: true }).click();
-  await expect(page.locator('.task-grid')).toHaveClass(position === 'Fill the window' ? /layout-conversation/ : /layout-split/);
+  if (position === 'Fill the window') await expect(page.locator('.panel-layout')).toHaveAttribute('data-filled'); else await expect(page.locator('.panel-layout')).not.toHaveAttribute('data-filled');
 }
 async function expectStatus(locator, label, token) {
   await expect(locator).toBeVisible();
@@ -309,7 +309,7 @@ try {
   await page.mouse.wheel(0, 120);
   await expect.poll(() => chat.evaluate(el => el.scrollTop)).toBeGreaterThan(200);
   assert.equal(await paper.evaluate(el => el.scrollTop), paperTop);
-  assert.deepEqual(await page.evaluate(() => [document.querySelector('.main').scrollTop, document.querySelector('.task-grid').scrollTop]), [0, 0]);
+  assert.deepEqual(await page.evaluate(() => [document.querySelector('.main').scrollTop, document.querySelector('.panel-layout').scrollTop]), [0, 0]);
   timeline = []; task.review.unsent = 0; await sync();
   await page.setViewportSize({ width: 1440, height: 1000 });
   await paper.evaluate(el => { el.scrollTop = 0; });
@@ -684,7 +684,7 @@ try {
     await expect(card.getByRole('textbox')).toHaveCount(0);
     await expect(card.getByRole('button', { name: /apply|commit|manual/i })).toHaveCount(0);
     await card.getByRole('button', { name: 'Open chat', exact: true }).click();
-    await expect(page.locator('.task-grid')).toHaveClass(/layout-conversation/);
+    await expect(page.locator('.panel-layout')).toHaveAttribute('data-filled');
     await expect(chatPosition()).toHaveAccessibleName('Panel position · Filling the window');
     await placeChat('Dock on the right');
   }
@@ -781,7 +781,7 @@ try {
   // Questions keep the author's PDF layout and offer both PDF and chat.
   await page.setViewportSize({ width: 1440, height: 1000 });
   // Phone tabs leave the desktop layout side by side.
-  await expect(page.locator('.task-grid')).toHaveClass(/layout-split/);
+  await expect(page.locator('.panel-layout')).not.toHaveAttribute('data-filled'); await expect(page.locator('.panel-layout')).not.toHaveAttribute('data-hidden');
   const question = { ...task, id: 'question-fixture', name: 'question', title: 'What does this equation mean?', status: 'reviewing', review: { state: 'editing', round: null, counts: {}, job: { status: 'done', outcome: 'empty' } } };
   snapshot.tasks.push(question); await sync();
   await page.locator('[data-task="question-fixture"] .task-link').click();
@@ -790,13 +790,11 @@ try {
   await expect(page.getByText('This equation expresses conservation of mass.', { exact: true })).toBeVisible();
   await expect(page.locator('.review-panel')).toBeVisible();
   const questionViews = page.getByRole('group', { name: 'Workspace view' });
-  // On desktop the chat hides from its header, or fills the window from its position menu.
-  const hideChat = page.getByRole('button', { name: 'Hide chat', exact: true });
-  const showChat = page.getByRole('button', { name: 'Show chat', exact: true });
+  // On desktop the panels hide, and the chat's group fills the window from its position menu.
+  const hideChat = page.getByRole('button', { name: 'Hide panels', exact: true });
   await expect(questionViews).toHaveCount(0);
-  await expect(page.locator('.task-grid')).toHaveClass(/layout-split/);
+  await expect(page.locator('.panel-layout')).not.toHaveAttribute('data-filled'); await expect(page.locator('.panel-layout')).not.toHaveAttribute('data-hidden');
   await expect(hideChat).toHaveAttribute('aria-expanded', 'true');
-  await expect(showChat).toHaveCount(0);
   await expect(chatPosition()).toHaveAccessibleName('Panel position · Docked on the right');
   await expect(page.getByRole('button', { name: 'Generate PDF comparison', exact: true })).toHaveCount(0);
   await page.reload();
@@ -862,7 +860,7 @@ try {
   await page.screenshot({ path: 'test-results/answer-only-mobile.png', fullPage: true });
   for (const status of ['running', 'queued', 'waiting_input']) {
     question.status = status; await sync();
-    await expect(page.locator('.task-grid')).toHaveClass(/show-conversation/);
+    await expect(page.locator('.panel-layout')).toHaveClass(/show-panel/);
     await expect(questionViews.getByRole('button')).toHaveCount(2);
     await expect(page.getByText('This equation expresses conservation of mass.', { exact: true })).toBeVisible();
   }
@@ -872,8 +870,7 @@ try {
   await hideChat.click();
   await expect(page.locator('.review-frame')).toBeVisible();
   await expect(questionViews).toHaveCount(0);
-  await expect(page.locator('.task-grid')).toHaveClass(/layout-review/);
-  await expect(showChat).toHaveAttribute('aria-expanded', 'false');
+  await expect(page.locator('.panel-layout')).toHaveAttribute('data-hidden');
   await expect(hideChat).toBeHidden();
   question.review.job.outcome = 'unchanged'; await sync();
   await expect(page.locator('.review-frame')).toBeVisible();

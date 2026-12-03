@@ -13,12 +13,12 @@ import { ClearAnnotationsDialog } from './clear-annotations-dialog.tsx';
 import { useGroupInstructions, type GroupDraftChange } from './group-instructions.ts';
 import { markText, NoteQuote } from './note-content.tsx';
 import { NoteAttachButton, NoteEditButton, PdfNoteCard, TaskRemoveButton } from './pdf-suggestion.tsx';
-import { StrictMode, Suspense, lazy, useCallback, useEffect, useId, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { StrictMode, Suspense, lazy, useCallback, type ComponentProps, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { flushSync } from 'react-dom';
 import { ignorePattern } from '../commit.ts';
 import { effectiveServiceTier, modelServiceTier, AGENT_IDS, isAgentId, isManualAgent, isTaskReviewNote, taskFinished } from '../shared.ts';
-import type { ChatgptProSettings as ChatgptProSettingsState, TaskCommitReview, CompilerChoice, LatexInstallation, ZoteroStatus, AgentId, Annotation, AnnotationGroupEdit, AnnotationGroupState, AnnotationBatch, AnnotationBatchResult, NoteSection, PageReadingLayout, BuildRepairResult, MarkKind, GitDiff, GitFile, GitOverview, GitStatus, Manuscript, ManuscriptProblems, Project, RuntimeStatus, Skill, Snapshot, Task, TimelineItem } from '../shared.ts';
+import type { ChatgptProSettings as ChatgptProSettingsState, PendingRequest, TaskCommitReview, CompilerChoice, LatexInstallation, ZoteroStatus, AgentId, Annotation, AnnotationGroupEdit, AnnotationGroupState, AnnotationBatch, AnnotationBatchResult, NoteSection, PageReadingLayout, BuildRepairResult, MarkKind, GitDiff, GitFile, GitOverview, GitStatus, Manuscript, ManuscriptProblems, Project, RuntimeStatus, Skill, Snapshot, Task, TimelineItem } from '../shared.ts';
 import { SkillPicker, skillName } from './skills.tsx';
 import { reviewDraft, useReviewDraft, reviewSubmission } from './review-draft.ts';
 import { ComposerDraft, sendsMessage, taskTitle, pendingReviewFeedback } from './composer.ts';
@@ -45,7 +45,7 @@ import { HostAccountMenu } from './host-account-menu.tsx';
 import { NewPaperDialog } from './new-paper-dialog.tsx';
 import { CompileButton } from './compile-button.tsx';
 import { ProblemsButton, fixRequest, type ProblemsHandle } from './build-problems.tsx';
-import { SourceTab, useSourceEdit } from './source-panel.tsx';
+import { useSourceEdit } from './source-panel.tsx';
 import type { OpenSource, ReviewChanges } from '../../engine/src/web/review-events.ts';
 import { useTheme } from './theme.tsx';
 import { SettingsDialog, type SettingsInitialPage } from './settings.tsx';
@@ -88,7 +88,8 @@ import { returnNotes } from './note-flight.ts';
 import { UsageSummary, type RefreshUsage } from './usage.tsx';
 import { useNoteUndo } from './use-note-undo.ts';
 import { NOTE_RETURN_HISTORY, NoteResultsProvider } from './note-results.tsx';
-import { usePanelDock } from './panel-dock.tsx';
+import { PanelGroups, usePanelLayout, type PanelTab } from './panel-groups.tsx';
+import { chatTab, chatTask, groupOf, NEW_TASK, SOURCE, TASK_SOURCE } from './panel-layout.ts';
 import { POPOUT_VISIBILITY, focusedDocument, popoutFocused, popoutVisible } from './popout-window.ts';
 import { RepositoryFilesMenu } from './repository-files.tsx';
 import { OverleafLinkDialog, OverleafPanel, OverleafRow } from './overleaf.tsx';
@@ -851,7 +852,16 @@ function PreparingTask({ task }: { task: Task }) {
 }
 
 type ManuscriptPanel = 'pdf' | 'task' | 'source';
-function ManuscriptView({ evidenceActions, evidenceFocus, onEvidenceShown, showsChecks = false, onOpenTask, returnedPlace, onPlaceShown, notesRequest, taskCards, navigationGuard, collapsed, setCollapsed, project, data, error, view, setView, region, setRegion, active, setActive, actions, newTask, tools, share, navigation, onGit, writer, reportError, onFixProblems, diagnoseBuild, openFile, onOpened, onEditing }: { returnedPlace?: string; onPlaceShown: (id: string) => void; notesRequest?: number; openFile?: { file: string; line?: number } | null; onOpened?: () => void; onEditing?: (file: string | null) => void; navigationGuard: React.Ref<NotesHandle>; collapsed: boolean; setCollapsed: React.Dispatch<React.SetStateAction<boolean>>; taskCards: ReturnType<typeof useNoteCards>; onFixProblems?: (request: string) => void; diagnoseBuild?: (failureId: string) => Promise<BuildRepairResult>; navigation?: React.ReactNode; newTask: (notes: React.ReactNode) => React.ReactNode; tools?: React.ReactNode; share?: React.ReactNode; onGit: (status: GitStatus) => void; writer?: CommitMessageChoice; reportError: (error: unknown) => void; project: Project; data: Manuscript | null; error: string; view: ManuscriptPanel; setView: (view: ManuscriptPanel) => void; region: boolean; setRegion: (on: boolean) => void; active: string; setActive: (id: string) => void; actions: NoteActions; onOpenTask: (id: string) => void; evidenceActions?: EvidenceActions; evidenceFocus?: { id: string; at: number } | null; onEvidenceShown?: () => void; showsChecks?: boolean }) {
+// What the page asks of the manuscript: saving its notes before leaving, and
+// showing a note on the PDF.
+type ManuscriptHandle = NotesHandle & { show: (note: Annotation) => void };
+// The manuscript's pages: its PDF, or its uncommitted changes. New task and
+// the source editor are panels beside it (panel-groups.tsx), which the page
+// owns so that they stay while a task is open.
+function ManuscriptView({ evidenceActions, evidenceFocus, onEvidenceShown, showsChecks = false, onOpenTask, returnedPlace, onPlaceShown, notesRequest, navigationGuard, project, data, error, setView, region, setRegion, active, setActive, actions, tools, share, panelControls, navigation, onGit, writer, reportError, onFixProblems, diagnoseBuild, pdf, source, problems, review, modeRef, showPanel }: { returnedPlace?: string; onPlaceShown: (id: string) => void; notesRequest?: number; navigationGuard: React.Ref<ManuscriptHandle>; onFixProblems?: (request: string) => void; diagnoseBuild?: (failureId: string) => Promise<BuildRepairResult>; navigation?: React.ReactNode; tools?: React.ReactNode; share?: React.ReactNode; panelControls?: React.ReactNode; onGit: (status: GitStatus) => void; writer?: CommitMessageChoice; reportError: (error: unknown) => void; project: Project; data: Manuscript | null; error: string; setView: (view: ManuscriptPanel) => void; region: boolean; setRegion: (on: boolean) => void; active: string; setActive: (id: string) => void; actions: NoteActions; onOpenTask: (id: string) => void; evidenceActions?: EvidenceActions; evidenceFocus?: { id: string; at: number } | null; onEvidenceShown?: () => void; showsChecks?: boolean;
+  pdf: React.RefObject<PdfHandle | null>; source: ReturnType<typeof useSourceEdit>; problems: React.RefObject<ProblemsHandle | null>; review: React.RefObject<ReviewSources | null>; modeRef: React.RefObject<PdfMode>;
+  /** Brings New task or the source editor forward, wherever it is. */
+  showPanel: (panel: 'task' | 'source', focus?: boolean) => void }) {
   const build = data?.build, notes = data?.annotations || [], git = data?.git;
   // Marks are read only while a citation check of this paper is shown in it.
   const evidence = useEvidenceMarks(project.id, build?.key, api, !isPlayground && showsChecks);
@@ -867,7 +877,6 @@ function ManuscriptView({ evidenceActions, evidenceFocus, onEvidenceShown, shows
     onEvidenceShown?.();
     requestAnimationFrame(() => pdf.current?.showPlace(mark.page, [Math.min(...mark.rects.map(r => r[0])), Math.min(...mark.rects.map(r => r[1])), Math.max(...mark.rects.map(r => r[2])), Math.max(...mark.rects.map(r => r[3]))], { keep: true }));
   }, [evidenceFocus, evidence]);
-  const pdf = useRef<PdfHandle>(null);
   // Each root document keeps its reading place, named with the build it
   // arrives with; the place saved before documents had their own goes to the
   // first one opened.
@@ -884,74 +893,51 @@ function ManuscriptView({ evidenceActions, evidenceFocus, onEvidenceShown, shows
   useEffect(() => { if (notesRequest) { showMode('pdf'); setReadingNotes(true); } }, [notesRequest]);
   useEffect(() => { if (returnedPlace) showMode('pdf'); }, [returnedPlace]);
   const notesPanel = useRef<NotesHandle>(null);
-  const taskNotes = useRef<NotesHandle>(null);
   useImperativeHandle(navigationGuard, () => ({ save: async () => {
     if (pdf.current && !await pdf.current.save()) return false;
-    if (taskNotes.current && !await taskNotes.current.save()) return false;
     if (notesPanel.current && !await notesPanel.current.save()) return false;
     return true;
-  } }));
+  }, show: note => void show(note) }));
   async function closeReadingNotes() {
     if (readingNotes && notesPanel.current && !await notesPanel.current.save()) return false;
     setReadingNotes(false); return true;
   }
-  const canCollapse = useMedia('(min-width: 681px)'), hidden = canCollapse && collapsed;
-  const sideBySide = useMedia('(min-width: 901px)');
-  const panelId = useId(), panelToggle = useRef<HTMLButtonElement>(null), taskTab = useRef<HTMLButtonElement>(null);
-  const panel = usePanelDock({ key: 'manuscript', widthKey: 'papilot:manuscript-width', property: '--manuscript-width', panel: '.manuscript-side', label: t('Resize manuscript panel'), title: `${project.name} — Papilot`, enabled: sideBySide && !hidden, onResize: () => pdf.current?.fitWidth() });
-  // While the panel is in its own window, the toolbar brings that window forward.
-  const showWindow = panel.away && <button type="button" className="icon-button panel-toggle" aria-label={t('Show panel window')} title={t('Show panel window')} onClick={panel.away}><Icon name="external" size={18}/></button>;
-  useEffect(() => { browserStorage.setItem('papilot:manuscript-panel', collapsed ? 'hidden' : 'visible'); }, [collapsed]);
-  const togglePanel = canCollapse && <button ref={panelToggle} type="button" className="icon-button manuscript-panel-toggle" aria-label={hidden ? t('Expand manuscript panel') : t('Collapse manuscript panel')} title={hidden ? t('Expand manuscript panel') : t('Collapse manuscript panel')} aria-expanded={!hidden} aria-controls={panelId} onClick={() => {
-    setCollapsed(value => !value); pdf.current?.fitWidth();
-    requestAnimationFrame(() => panelToggle.current?.focus());
-  }}><Icon name={hidden ? 'panelExpand' : 'panelCollapse'} size={18}/></button>;
   // Sharing exports the paper, so it sits with the page's own tools.
-  const pageTools = <>{tools}{share}{hidden && togglePanel}{showWindow}</>;
+  const pageTools = <>{tools}{share}{panelControls}</>;
   // The note library opens at the right of the pages; a floating panel there
   // keeps it beside the panel instead of under it, when there is room.
   const pages = useRef<HTMLElement>(null);
   function libraryPlace(): React.CSSProperties | undefined {
-    const float = panel.floating, box = pages.current?.getBoundingClientRect();
-    if (!float || !box) return undefined;
+    const box = pages.current?.getBoundingClientRect();
+    if (!box) return undefined;
     const width = Math.min(340, box.width - 16), right = box.right - 8;
-    if (float.x >= right || float.x + float.width <= right - width) return undefined;
-    const beside = box.right - float.x + 8;
-    return box.right - beside - width >= box.left + 8 ? { right: beside } : undefined;
+    for (const panel of document.querySelectorAll<HTMLElement>('.panel-float:not([hidden])')) {
+      const float = panel.getBoundingClientRect();
+      if (float.left >= right || float.right <= right - width) continue;
+      const beside = box.right - float.left + 8;
+      return box.right - beside - width >= box.left + 8 ? { right: beside } : undefined;
+    }
+    return undefined;
   }
   // PDF or Changes stays as the author left it when they come back to the paper.
   const [mode, showMode] = useState<PdfMode>(() => !isPlayground && readPlace('mode:' + project.id) === 'changes' ? 'changes' : 'pdf'), [committing, setCommitting] = useState(false);
   const setMode = (value: PdfMode) => {
     if (isPlayground && value === 'changes') { window.dispatchEvent(new CustomEvent('papilot:playground-open', { detail: 'example-clarity' })); return; }
     showMode(value); savePlace('mode:' + project.id, value); };
-  // The last build's problems sit beside Recompile and open only when asked.
-  const problems = useRef<ProblemsHandle>(null);
-  // Editing a passage's LaTeX by hand, from a click on the PDF, in a tab
-  // beside New task that exists while a passage is open.
-  const review = useRef<ReviewSources>(null), modeRef = useRef<PdfMode>('pdf');
-  // In Changes, moving to a changed line in the editor shows its change.
-  const source = useSourceEdit({ api, projectId: project.id, build, head: git?.head?.hash ?? null, pdf, onProblems: () => problems.current?.open(),
-    onLine: (file, line) => { if (modeRef.current === 'changes') review.current?.select(file, line); } });
+  // The last build's problems sit beside Recompile and open only when asked;
+  // in Changes, moving to a changed line in the editor shows its change.
   modeRef.current = mode;
-  useEffect(() => { if (view === 'source' && !source.editing) setView(window.matchMedia('(max-width: 680px)').matches ? 'pdf' : 'task'); }, [source.editing, view]);
-  // A file picked in the Manuscript row's file menu opens in the source tab.
-  useEffect(() => {
-    if (!openFile) return;
-    setView('source'); setCollapsed(false); source.openFile(openFile.file, openFile.line); onOpened?.();
-  }, [openFile]);
-  useEffect(() => { onEditing?.(source.tab?.file || null); }, [source.tab?.file]);
-  useEffect(() => () => onEditing?.(null), []);
   const problemsButton = <ProblemsButton ref={problems} counts={build?.problems} status={build?.status} failureId={build?.failureId} pdfKey={build?.key} logUrl={`/api/projects/${project.id}/manuscript/log`} diagnose={diagnoseBuild}
     load={() => api<ManuscriptProblems>(`/projects/${project.id}/manuscript/problems`)}
     onJump={problem => { if (problem.page === undefined || !problem.rect) return; if (phone()) setView('pdf'); const { page, rect } = problem; requestAnimationFrame(() => pdf.current?.showPlace(page, rect)); }}
     onFix={onFixProblems && ((list, diagnosis) => {
       const request = fixRequest(list);
       onFixProblems(diagnosis ? `Repair the project files in this task worktree as needed to resolve the errors. Preserve the scientific content.\n\nDiagnosis:\n${diagnosis}\n\n${request}` : request);
-      setView('task'); setCollapsed(false);
+      showPanel('task');
     })}/>;
   // The button always says how many notes are saved, and pops as more arrive.
   const notesLabel = notes.length ? `${t('My notes')} · ${tn(notes.length, 'Note on the PDF', '{n} notes on the PDF')}` : t('My notes');
-  const pdfTools = <>{tools}{problemsButton}<button type="button" data-notes-home="library" className={'icon-button' + (readingNotes ? ' active' : '')} aria-label={notesLabel} title={notesLabel} aria-pressed={readingNotes} onClick={() => { if (readingNotes) void closeReadingNotes(); else { setActive(''); setReadingNotes(true); } }}><Icon name="notes" size={16}/>{notes.length > 0 && <span className="notes-count" aria-hidden="true">{notes.length}</span>}</button>{share}{hidden && togglePanel}{showWindow}</>;
+  const pdfTools = <>{tools}{problemsButton}<button type="button" data-notes-home="library" className={'icon-button' + (readingNotes ? ' active' : '')} aria-label={notesLabel} title={notesLabel} aria-pressed={readingNotes} onClick={() => { if (readingNotes) void closeReadingNotes(); else { setActive(''); setReadingNotes(true); } }}><Icon name="notes" size={16}/>{notes.length > 0 && <span className="notes-count" aria-hidden="true">{notes.length}</span>}</button>{share}{panelControls}</>;
   const staged = Array.isArray(git?.files) && !git.merging ? git.files.filter(file => file.staged).map(file => file.path) : [];
   const reloadGit = () => void api<GitStatus>(`/projects/${project.id}/git`).then(onGit, () => undefined);
   const commitButton = (inFrame: boolean) => staged.length > 0 && (inFrame
@@ -962,7 +948,6 @@ function ManuscriptView({ evidenceActions, evidenceFocus, onEvidenceShown, shows
   </>;
   const numbered = notes.map((note, index) => ({ note, number: index + 1 }));
   const phone = () => window.matchMedia('(max-width: 680px)').matches;
-  const side = view === 'source' && source.panel ? 'source' : 'task';
   async function show(note: Annotation) {
     if (note.key !== build?.key || !await closeReadingNotes()) return;
     setMode('pdf');
@@ -972,15 +957,13 @@ function ManuscriptView({ evidenceActions, evidenceFocus, onEvidenceShown, shows
   }
   async function reviewAddedNotes() {
     if (!await closeReadingNotes()) return;
-    setView('task'); setCollapsed(false);
-    requestAnimationFrame(() => taskTab.current?.focus());
+    showPanel('task', true);
   }
-  return <div {...panel.area} className={'manuscript dock-area show-' + view + (hidden ? ' panel-collapsed' : '')}>
-    {panel.resizer}
+  return <>
     {mode === 'changes' ? <section className="manuscript-pages" aria-label={t('Uncommitted changes in the PDF')}>
       <ReviewFrame key={'changes:' + project.id} changesOf={project.id} lead={switcher} tools={<>{commitButton(false)}{pageTools}</>} completion={commitButton(true)} onDecided={reloadGit}
-        sources={review} onOpenSource={isPlayground ? undefined : request => { if (phone()) return false; source.reveal(request.file, request.lines, request.marks); setView('source'); setCollapsed(false); return true; }}
-        onCurrentChange={change => { if (!phone()) void source.follow(change, () => { setView('source'); setCollapsed(false); }); }}/>
+        sources={review} onOpenSource={isPlayground ? undefined : request => { if (phone()) return false; source.reveal(request.file, request.lines, request.marks); showPanel('source'); return true; }}
+        onCurrentChange={change => { if (!phone()) void source.follow(change, () => showPanel('source')); }}/>
     </section> : <section ref={pages} className="manuscript-pages" aria-label={t('PDF preview')} aria-busy={!build || build.status === 'building'}>
       {!build?.key && <div className="pdf-toolbar manuscript-lead" role="toolbar" aria-label={t('PDF controls')}>{switcher}<div className="pdf-toolbar-spacer"/>{pdfTools}</div>}
       {error && <div className="manuscript-note error" role="alert">{error}</div>}
@@ -993,24 +976,11 @@ function ManuscriptView({ evidenceActions, evidenceFocus, onEvidenceShown, shows
           anchorApi={(action, body) => api(`/projects/${project.id}/manuscript/anchors${action === 'resolve' ? '/resolve' : ''}`, body)}
           history={actions.history} noteActions={{ has: actions.selection.has, toggle: note => actions.selection.set([note.id], !actions.selection.has(note.id)), remove: actions.remove, restore: actions.restore, edit: actions.edit, regroup: actions.regroup, onEditing: actions.onEditing, onBusy: actions.onReviewBusy, disabled: actions.sending }} onDeselect={() => setActive('')}
           onCreate={actions.add} onSelect={async note => { if (await closeReadingNotes()) setActive(note.id); }} outline={outline} section={section} onOutline={setOutline} onSection={setSection} lead={switcher} tools={pdfTools}
-          onSource={async (target, key) => { if (!await closeReadingNotes()) return; setActive(''); setView('source'); setCollapsed(false); void source.open(target, key); }} passage={source.passage}/></Suspense>
+          onSource={async (target, key) => { if (!await closeReadingNotes()) return; setActive(''); showPanel('source'); void source.open(target, key); }} passage={source.passage}/></Suspense>
         : !error && build?.status !== 'failed' && <div className="review-placeholder"><div className="placeholder-icon"><span className="spinner large"/></div><h2>{t('Compiling the PDF…')}</h2></div>}
       {returnedPlace && active === returnedPlace && notes.some(note => note.id === returnedPlace && note.key !== build?.key) && <div className="manuscript-note" role="status"><NotePlacementWarning/></div>}
       {readingNotes && <><div aria-hidden="true" className="pdf-reading-notes-scrim" onClick={() => void closeReadingNotes()}/><aside className="pdf-reading-notes" style={libraryPlace()} aria-label={t('PDF note library')}><NotesPanel key={project.id + ':' + (manuscriptDocument(data) || '')} controller={notesPanel} notes={notes} sections={data?.noteSections} pageLayouts={data?.notePageLayouts} currentKey={build?.key} active={active} actions={actions} onShow={show} onAdded={() => void reviewAddedNotes()} onClose={() => void closeReadingNotes()}/></aside></>}
     </section>}
-    {panel.place(<aside id={panelId} className="manuscript-side" aria-label={t('Manuscript panels')} hidden={hidden}>
-      <div className="manuscript-side-header" {...panel.header}>
-        {!hidden && !panel.away && togglePanel}
-        <div className="side-tabs" role="tablist" aria-label={t('Manuscript panels')}>
-          <button ref={taskTab} role="tab" data-task-home aria-selected={side === 'task'} title={t('New task')} onClick={() => setView('task')}><Icon name="compose" size={14}/><span className="tab-label">{t('New task')}</span>{actions.selection.selected.length > 0 && <span className="count" aria-hidden="true">{actions.selection.selected.length}</span>}</button>
-          {source.tab && <SourceTab tab={source.tab} selected={side === 'source'} onSelect={() => setView('source')} onClose={source.close} onPopOut={panel.away ? undefined : source.popOut}/>}
-        </div>
-        {panel.control}
-      </div>
-      <div className="side-pane" hidden={side !== 'task'}>{newTask(<TaskNotes cards={taskCards} controller={taskNotes} notes={notes} currentKey={build?.key} actions={actions} onShow={show}/>)}</div>
-      {source.panel && <div className="side-pane" hidden={side !== 'source'}>{source.panel}</div>}
-    </aside>)}
-    {panel.preview}
     {committing && <CommitDialog branch={git?.branch ?? null} files={staged} staged remote={Boolean(git?.remote)} agent={writer && agentLabel(writer.agent)} onClose={() => setCommitting(false)}
       generate={writer && (fresh => api<{ message: string }>(`/projects/${project.id}/git/message`, { paths: staged, staged: true, ...writer, language: commitMessageLanguage(), fresh }).then(result => result.message))}
       commit={async (message, push) => {
@@ -1019,7 +989,35 @@ function ManuscriptView({ evidenceActions, evidenceFocus, onEvidenceShown, shows
         // The commit stands even when the push fails; the author can push again.
         if (result.pushError) reportError(result.pushError);
       }}/>}
-  </div>;
+  </>;
+}
+
+interface ChatTimeline { items: TimelineItem[]; loading: boolean; error: string; retry: () => void }
+const NO_REQUESTS: PendingRequest[] = [];
+// A chat in a tab while another task, or the manuscript, is in view reads its
+// own conversation, and keeps it current while its task is at work.
+function ChatItems({ taskId, version, working, cache, revisions, children }: { taskId: string; version: string; working: boolean; cache: Map<string, TimelineItem[]>; revisions: Map<string, string>; children: (history: ChatTimeline) => React.ReactNode }) {
+  const [items, setItems] = useState(() => cache.get(taskId));
+  const [error, setError] = useState('');
+  const [request] = useState(() => new ReadRequest<{ items: TimelineItem[]; revision?: string; partial?: boolean }>());
+  const load = useCallback(async () => {
+    const since = cache.has(taskId) ? revisions.get(taskId) : undefined;
+    try {
+      await request.run(taskId, signal => api<{ items: TimelineItem[]; revision?: string; partial?: boolean }>('/tasks/' + taskId + '/items' + (since ? '?since=' + encodeURIComponent(since) : ''), undefined, signal), timeline => {
+        const current = cache.get(taskId), next = timeline.partial && current ? mergeTimeline(current, timeline.items) : timeline.items;
+        if (timeline.revision) revisions.set(taskId, timeline.revision); else revisions.delete(taskId);
+        cache.set(taskId, next); setItems(next); setError('');
+      });
+    } catch (e) { setError(e instanceof Error ? e.message : String(e)); }
+  }, [taskId, request, cache, revisions]);
+  useEffect(() => { void load(); }, [load, version]);
+  useEffect(() => {
+    if (!working) return;
+    const timer = setInterval(() => { if (!document.hidden || popoutVisible()) void load(); }, 2500);
+    return () => clearInterval(timer);
+  }, [load, working]);
+  useEffect(() => () => request.cancel(), [request]);
+  return <>{children({ items: items ?? [], loading: items === undefined && !error, error, retry: () => void load() })}</>;
 }
 
 function App() {
@@ -1080,7 +1078,8 @@ function App() {
   const [sidebarVisible, setSidebarVisible] = useState(() => browserStorage.getItem('papilot:sidebar') !== 'hidden');
   // Papilot opens tasks with the review and chat side by side. A chosen view
   // lasts until Papilot is closed, so one switch never changes the default.
-  const [layout, setLayout] = useState<'split' | 'review' | 'conversation'>('split');
+  // The side panels: New task, the source editors and chats, as tab groups.
+  const panels = usePanelLayout();
   const narrow = useMedia('(max-width: 900px)'), mobile = useMedia('(max-width: 680px)');
   const [mobileTab, setMobileTab] = useState('review');
   const layoutTransition = useRef<ViewTransition | null>(null);
@@ -1097,7 +1096,7 @@ function App() {
   // The open paper's Overleaf dialog: linking it, or its sync's details.
   const [overleafOpen, setOverleafOpen] = useState(false);
   const [manuscriptView, setManuscriptView] = useState<ManuscriptPanel>(() => window.matchMedia('(max-width: 680px)').matches ? 'pdf' : 'task');
-  const manuscriptNavigationGuard = useRef<NotesHandle>(null);
+  const manuscriptNavigationGuard = useRef<ManuscriptHandle>(null);
   const [libraryRequest, setLibraryRequest] = useState(0);
   // A citation check's quote, opened from the paper's PDF: the Library shows the cited work's PDF there.
   const [libraryFocus, setLibraryFocus] = useState<LibraryFocus | null>(null);
@@ -1117,7 +1116,6 @@ function App() {
     await api('/citation-checks', { id, projectId: project.id, agent: choice.agent, model: choice.model, effort: choice.effort, title: t('Check citations') });
     await refresh(true); setSelected(id); setSidebar(false);
   };
-  const [manuscriptCollapsed, setManuscriptCollapsed] = useState(() => browserStorage.getItem('papilot:manuscript-panel') === 'hidden');
   // Without a task, the main area shows the manuscript or a tool from the
   // sidebar's Tools menu, such as the reference check.
   const [page, setPage] = useState<'manuscript' | 'library' | 'git'>(() => browserStorage.getItem('papilot:page') === 'git' ? 'git' : 'manuscript');
@@ -1507,7 +1505,7 @@ function App() {
       timelineCache.current.delete(created.id); timelineRevisions.current.delete(created.id);
       await refresh(true);
       setTaskSearch(''); setShowArchived(false); setSelected(created.id); setPage('manuscript');
-      setMobileTab(created.status === 'reviewing' ? 'review' : 'conversation'); setLayout('split'); setSidebar(false);
+      setMobileTab(created.status === 'reviewing' ? 'review' : 'conversation'); setSidebar(false);
     } catch (e) { if (!(e instanceof Error && e.name === 'PlaygroundDownloadRequired')) setCreateError(e instanceof Error ? e.message : String(e)); }
     finally { setCreating(false); }
   }
@@ -1546,6 +1544,8 @@ function App() {
         snapshotRef.current = next; snapshotText.current = ''; setState(next);
       }
       setAddedTask(null);
+      // Its chat opens beside New task, to follow the answer.
+      if (!mobile) panels.reveal(chatTab(created.id));
       if (source?.width) setFlyingTask({ id: created.id, title: created.title, source });
       else setAddedTask({ id: created.id, title: created.title });
       ++manuscriptRequest.current;
@@ -1561,7 +1561,20 @@ function App() {
         .map(entry => reviewing ? entry : entry.kind === 'clear' ? { ...entry, selected: [] }
           : 'note' in entry && entry.note.projectId === target ? { ...entry, selected: false } : entry);
       historyChanged();
-      if (restoreFocus && input?.isConnected && (input.ownerDocument.activeElement === input.ownerDocument.body || input.closest('form')?.contains(input.ownerDocument.activeElement))) input.focus({ preventScroll: true });
+      // Focus stays with the composer, or, where the task's chat came forward
+      // over it, goes to the chat's tab.
+      if (restoreFocus && input?.isConnected && (input.ownerDocument.activeElement === input.ownerDocument.body || input.closest('form')?.contains(input.ownerDocument.activeElement))) {
+        const doc = input.ownerDocument;
+        if (mobile) input.focus({ preventScroll: true });
+        // Focus goes to the reply box of the task's chat, which came forward
+        // over the composer, once it shows.
+        else {
+          const pane = `[data-pane="${CSS.escape(chatTab(created.id))}"] .composer textarea`;
+          let tries = 0;
+          const focus = () => { const box = doc.querySelector<HTMLElement>(pane); if (box) box.focus({ preventScroll: true }); else if (++tries < 30) requestAnimationFrame(focus); };
+          requestAnimationFrame(focus);
+        }
+      }
       // Reload pending notes from the server: a retry may have returned an
       // earlier successful task, while newer notes still belong to the draft.
       if (notes.length) void loadManuscript(target);
@@ -1633,7 +1646,11 @@ function App() {
   }
   function hideSidebar() {
     if (narrow) { setSidebar(false); return; }
-    setSidebarVisible(false); requestAnimationFrame(() => document.querySelector<HTMLButtonElement>('.main .sidebar-toggle')?.focus());
+    // A group filling the window carries its own, over the page's.
+    setSidebarVisible(false); requestAnimationFrame(() => {
+      const toggles = [...document.querySelectorAll<HTMLButtonElement>('.main .sidebar-toggle')];
+      (toggles.find(toggle => toggle.checkVisibility({ visibilityProperty: true })) ?? toggles[0])?.focus();
+    });
   }
 
   async function rename(target: Task, value: string) {
@@ -1663,7 +1680,7 @@ function App() {
       const request = ++switchRequest.current, context = switchContext.current;
       const returned = !id && project && lastReturned.current.get(project.id);
       if (!returned && id === (task?.id ?? (manuscriptOpen ? '' : null))) { setSidebar(false); return; }
-      if (manuscriptNavigationGuard.current && !await manuscriptNavigationGuard.current.save()) return;
+      if (!await saveManuscriptNotes()) return;
       // A later shortcut or mouse navigation supersedes a slow note save.
       if (request !== switchRequest.current || context !== switchContext.current) return;
       // Saving a note can take time; recheck the destination before navigating.
@@ -1680,12 +1697,18 @@ function App() {
       } else setReturnedPlace('');
       setSelected(id); setPage('manuscript'); setRegion(false); setSidebar(false); setTaskSearch('');
       if (!id && mobile) setManuscriptView('pdf');
-      if (openReview) { setMobileTab('review'); setLayout(current => current === 'conversation' ? 'split' : current); }
+      if (openReview) { setMobileTab('review'); if (panels.filled) panels.setFilled(null); }
     } catch (error) { reportError(error); }
+  }
+  // Leaving the paper's pages saves its notes, including those being edited
+  // in New task, and stays if that fails.
+  async function saveManuscriptNotes() {
+    if (manuscriptNavigationGuard.current && !await manuscriptNavigationGuard.current.save()) return false;
+    return !taskNotes.current || await taskNotes.current.save();
   }
   async function openGit() {
     if (!gitAvailable) return;
-    if (manuscriptNavigationGuard.current && !await manuscriptNavigationGuard.current.save()) return;
+    if (!await saveManuscriptNotes()) return;
     if (snapshotRef.current?.gitAvailable === false) return;
     if (mobile && project) savePlace('git-view:' + project.id, 'changes');
     setSelected(''); setPage('git'); setRegion(false); setSidebar(false);
@@ -1783,7 +1806,7 @@ function App() {
     if (!project) return;
     try {
       const request = ++switchRequest.current, context = switchContext.current;
-      if (manuscriptNavigationGuard.current && !await manuscriptNavigationGuard.current.save()) return;
+      if (!await saveManuscriptNotes()) return;
       if (request !== switchRequest.current || context !== switchContext.current) return;
       await api(`/projects/${project.id}/document`, { main: file });
       if (request !== switchRequest.current || context !== switchContext.current) return;
@@ -2083,13 +2106,19 @@ function App() {
   // telling the agent about them stays optional.
   const asksRevision = Boolean(reviewSubmission(localReview).notes.length || (pendingReviewFeedback(task?.review || null) && (task?.review?.comments ?? task?.review?.counts?.commented ?? 0) > 0));
   const active = Boolean(task && ACTIVE.includes(task.status));
-  const taskLayout = layout, taskTab = mobileTab;
-  const conversationVisible = mobile ? taskTab === 'conversation' : taskLayout !== 'review';
-  // On a computer, a change's source opens beside the conversation, in the
-  // editor the manuscript uses, with the round's changes in the text and
-  // Accept and Reject on each; the editor and the review follow each other.
-  // A save there is reviewed like an edit in the review, which keeps its place.
-  const [taskSide, setTaskSide] = useState<'chat' | 'source'>('chat');
+  // Phones show the review or the chat; elsewhere the chat is a tab among the
+  // side panels (panel-groups.tsx), with the manuscript's.
+  const taskTab = mobileTab;
+  const taskChat = task ? chatTab(task.id) : '';
+  const chatGroup = task ? groupOf(panels.layout, taskChat) : undefined;
+  const chatAway = Boolean(chatGroup && panels.popouts[chatGroup.id]);
+  const conversationVisible = mobile ? taskTab === 'conversation'
+    : Boolean(chatGroup && chatGroup.selected === taskChat && (chatAway || (!panels.hidden && (!panels.filled || panels.filled === chatGroup.id))));
+  // On a computer, a change's source opens in a tab beside the conversation,
+  // in the editor the manuscript uses, with the round's changes in the text
+  // and Accept and Reject on each; the editor and the review follow each
+  // other. A save there is reviewed like an edit in the review, which keeps
+  // its place.
   const taskReview = useRef<ReviewSources>(null);
   const [taskChanges, setTaskChanges] = useState<ReviewChanges | null>(null);
   useEffect(() => setTaskChanges(null), [task?.id]);
@@ -2099,34 +2128,76 @@ function App() {
     onTaskSaved: (next, file, line) => taskReview.current?.saved(next, file, line),
     onLine: (file, line) => taskReview.current?.select(file, line),
     review: { changes: taskChanges, decide: (changes, action) => { if (taskChanges) taskReview.current?.decide(taskChanges.round, changes, action); } } });
-  useEffect(() => { if (!taskSource.editing) setTaskSide('chat'); }, [taskSource.editing]);
   // Phones and the static demo, which has no files to edit, keep the review's
   // own inline LaTeX.
   const openTaskSource = mobile || isPlayground ? undefined : (request: OpenSource) => {
     taskSource.reveal(request.file, request.lines, request.marks);
-    setTaskSide('source');
-    setLayout(current => current === 'review' ? 'split' : current);
+    panels.reveal(TASK_SOURCE);
     return true;
   };
-  const chatPanel = usePanelDock({ key: 'task', widthKey: 'papilot:chat-width', property: '--chat-width', panel: '.activity-panel', label: t('Resize chat panel'),
-    title: task ? `${task.title} — Papilot` : 'Papilot', enabled: Boolean(task) && !mobile && taskLayout === 'split' && task?.mode !== 'citations',
-    fill: { on: !mobile && taskLayout === 'conversation', set: on => selectLayout(on ? 'conversation' : 'split') } });
-  const taskSourceSide = taskSource.tab && taskSource.panel ? {
-    selected: taskSide === 'source', panel: taskSource.panel,
-    tabs: <div className="side-tabs panel-tabs" role="tablist" aria-label={t('Task panels')}>
-      <button role="tab" aria-selected={taskSide === 'chat'} onClick={() => setTaskSide('chat')}><Icon name="chat" size={14}/><span className="tab-label">{t('Chat')}</span></button>
-      <SourceTab tab={taskSource.tab} selected={taskSide === 'source'} onSelect={() => setTaskSide('source')} onClose={taskSource.close} onPopOut={chatPanel.away ? undefined : taskSource.popOut}/>
-    </div>,
-  } : undefined;
+  // Editing the manuscript's LaTeX by hand, from a click on the PDF or a
+  // change in Changes, in a tab that stays while a task is open. In Changes,
+  // moving to a changed line in the editor shows its change.
+  const manuscriptPdf = useRef<PdfHandle>(null), manuscriptProblems = useRef<ProblemsHandle>(null), manuscriptReview = useRef<ReviewSources>(null), manuscriptMode = useRef<PdfMode>('pdf');
+  const manuscriptSource = useSourceEdit({ api, projectId: project?.id ?? '', build: shownManuscript?.build, head: shownManuscript?.git?.head?.hash ?? null, pdf: manuscriptPdf,
+    onProblems: () => manuscriptProblems.current?.open(),
+    onLine: (file, line) => { if (manuscriptMode.current === 'changes') manuscriptReview.current?.select(file, line); } });
+  // Phones show New task or the source in place of the PDF; elsewhere they
+  // come forward among the panels.
+  function showManuscriptPanel(panel: 'task' | 'source', focus = false) {
+    const tab = panel === 'task' ? NEW_TASK : SOURCE;
+    setManuscriptView(panel);
+    if (!mobile) panels.reveal(tab);
+    if (focus) requestAnimationFrame(() => document.querySelector<HTMLElement>(`[data-tab="${tab}"] [role=tab]`)?.focus());
+  }
+  useEffect(() => { if (manuscriptView === 'source' && !manuscriptSource.editing) setManuscriptView(mobile ? 'pdf' : 'task'); }, [manuscriptSource.editing, manuscriptView]);
+  // A file picked in the Manuscript row's file menu opens in the source tab.
+  useEffect(() => {
+    if (!openFile || !project) return;
+    manuscriptSource.openFile(openFile.file, openFile.line); showManuscriptPanel('source'); setOpenFile(null);
+  }, [openFile, project?.id]);
+  useEffect(() => { setEditingFile(manuscriptSource.tab?.file || null); }, [manuscriptSource.tab?.file]);
+  // New task's notes show on the manuscript's PDF, which comes back for them.
+  const taskNotes = useRef<NotesHandle>(null);
+  function showManuscriptNote(note: Annotation) {
+    if (!task && manuscriptOpen && manuscriptNavigationGuard.current) { manuscriptNavigationGuard.current.show(note); return; }
+    setSelected(''); setPage('manuscript'); setManuscriptView('pdf'); setReturnedPlace(note.id); setActiveNote(note.id);
+  }
+  // Opening a task brings its chat forward among the panels, as the chat came
+  // beside the review before, in a tab of its own; panels the author hid
+  // stay hidden.
+  useEffect(() => {
+    if (task && task.mode !== 'citations') panels.reveal(chatTab(task.id), { show: false });
+  }, [task?.id]);
+  // The chats of tasks that are gone close.
+  useEffect(() => { if (state) panels.retain(tab => { const id = chatTask(tab); return id === null || state.tasks.some(item => item.id === id); }); }, [state?.tasks]);
+  const requestsByTask = useMemo(() => {
+    const map = new Map<string, PendingRequest[]>();
+    for (const request of state?.requests || []) map.set(request.taskId, [...map.get(request.taskId) || [], request]);
+    return map;
+  }, [state?.requests]);
+  const composerFor = (id: string) => {
+    if (!composers.current.has(id)) composers.current.set(id, new ComposerDraft('papilot:draft:' + id, browserStorage, uuid));
+    return composers.current.get(id)!;
+  };
+  // The open task's chat comes forward, filling the window if asked.
+  function showChat(fill = false) {
+    if (!task) return;
+    if (mobile) { setMobileTab('conversation'); return; }
+    panels.reveal(chatTab(task.id), { fill });
+  }
+  // The review comes back from behind a chat filling the window.
+  function showReview() {
+    setMobileTab('review');
+    if (panels.filled) panels.setFilled(null);
+  }
   const pause = () => { if (task) void action('/tasks/' + task.id + '/interrupt'); };
-  // The chat docks or floats like the manuscript's panel when both panels show.
-  // The chat hides and comes back as the manuscript's panel does.
-  const hideChat = !mobile && <button type="button" className="icon-button panel-toggle" data-chat-toggle aria-label={t('Hide chat')} title={t('Hide chat')} aria-expanded="true" aria-controls={chatPanel.away ? undefined : 'conversation-panel'}
-    onClick={() => { chatPanel.closeWindow(); selectLayout('review'); }}><Icon name="panelCollapse" size={18}/></button>;
-  const showChat = !mobile && (!conversationVisible || chatPanel.away) && <button type="button" className="icon-button panel-toggle" data-chat-toggle aria-label={chatPanel.away ? t('Show chat window') : t('Show chat')} title={chatPanel.away ? t('Show chat window') : t('Show chat')} aria-expanded={chatPanel.away ? undefined : false}
-    onClick={() => chatPanel.away ? chatPanel.away() : selectLayout('split')}><Icon name={chatPanel.away ? 'external' : 'panelExpand'} size={18}/>{replyNeeded && <i className="attention-dot" aria-hidden="true"/>}</button>;
+  // Brings back a chat that is closed, behind another tab, hidden with the
+  // panels or in its own window.
   // With only the chat in view, the feedback bar moves to the end of the conversation.
-  const chatOnly = mobile ? taskTab === 'conversation' : taskLayout === 'conversation';
+  const chatOnly = mobile ? taskTab === 'conversation' : Boolean(chatGroup && panels.filled === chatGroup.id && chatGroup.selected === taskChat && !chatAway);
+  // A phone shows the chat when the chat fills a wider window.
+  useEffect(() => { if (chatOnly && !mobile) setMobileTab('conversation'); }, [chatOnly]);
   const saved = task ? taskSaveStatus(task) : null;
   const savedResult = (message: string) => <TaskSaved message={message} disabled={taskActionBusy} onArchive={task && saved && !task.archivedAt && taskFinished(task) ? () => void archiveTask(task) : undefined}
     onDelete={task && saved && taskFinished(task) ? () => void deleteSavedTask(task) : undefined}/>;
@@ -2158,29 +2229,27 @@ function App() {
     apply={() => saveTask('workspace')} commit={(message, confirmation) => saveTask('commit', message, confirmation)}
     agent={commitWriter && agentLabel(commitWriter.agent)} generate={commitWriter && (fresh => api<{ message: string }>(`/tasks/${task.id}/commit-message`, { ...commitWriter, fresh, language: commitMessageLanguage() }).then(result => result.message))}
     shown={isPlayground ? undefined : () => void api(`/tasks/${task.id}/predict`, {}).catch(() => undefined)}/>
-    : merging ? <TaskConflict status={task.status} waiting={mergeWaiting} onChat={() => selectLayout('conversation')}/>
+    : merging ? <TaskConflict status={task.status} waiting={mergeWaiting} onChat={() => showChat(true)}/>
     : saved === 'committed' && task.delivery ? savedResult(t('Committed {hash} to {branch}', { hash: task.delivery.commit?.slice(0, 7) || '', branch: task.delivery.branch || '' }))
     : saved === 'applied' ? savedResult(t('Applied to manuscript')) : null);
   // What Papilot noticed in the author's reviews comes up beside saving, below the save step.
   const answered = task ? memoryAnswers.current.get(task.id) || memoryAnswers.current.set(task.id, new Set()).get(task.id)! : undefined;
   const memoryNudge = task && answered && shownSuggestions(task, answered).length ? <MemoryNudge key={task.id} task={task} answered={answered} api={api} onChange={() => void refresh(true)}/> : null;
   const completion = applicationStep || memoryNudge ? <>{applicationStep}{memoryNudge}</> : null;
-  const reviewFeedback = (card: boolean) => task?.mode === 'review' ? (card && task.aiReview?.notes ? <button type="button" className="ai-review-link" onClick={() => { setMobileTab('review'); setLayout(current => current === 'conversation' ? 'split' : current); }}><Icon name="notes" size={14}/>{tn(task.aiReview.notes, 'View {n} review suggestion', 'View {n} review suggestions')}<Icon name="arrowRight" size={13}/></button> : null) : null;
+  const reviewFeedback = (card: boolean) => task?.mode === 'review' ? (card && task.aiReview?.notes ? <button type="button" className="ai-review-link" onClick={() => { showReview(); }}><Icon name="notes" size={14}/>{tn(task.aiReview.notes, 'View {n} review suggestion', 'View {n} review suggestions')}<Icon name="arrowRight" size={13}/></button> : null) : null;
   const sidebarToggle = (narrow || !sidebarVisible) && <button className="icon-button sidebar-toggle" aria-label={t('Show task list')} title={t('Show task list')} aria-expanded={sidebarShown} aria-controls="task-sidebar" onClick={() => narrow ? setSidebar(true) : setSidebarVisible(true)}><Icon name={narrow ? 'menu' : 'sidebar'} size={20}/>{addedTask && !sidebarShown && <span key={addedTask.id} className="task-added-dot" aria-hidden="true"/>}</button>;
-  function selectLayout(next: typeof layout) {
-    if (next === (mobile ? mobileTab : layout) && !layoutTransition.current) return;
+  // Phones switch between the review and the chat.
+  function selectLayout(next: 'review' | 'conversation') {
+    if (next === mobileTab && !layoutTransition.current) return;
     layoutTransition.current?.skipTransition();
     layoutTransition.current = null;
     const update = () => {
-      flushSync(() => {
-        if (!mobile) setLayout(next);
-        if (next !== 'split') setMobileTab(next);
-      });
+      flushSync(() => setMobileTab(next));
       // Keep keyboard focus with the switcher as it moves between toolbars.
       // With a view transition this runs a frame or more after the click; if
       // the author has moved on, say into the composer, focus stays there.
       const focused = document.activeElement;
-      if (!focused || focused === document.body || focused.closest('.workspace-view-selector, [data-chat-toggle]')) document.querySelector<HTMLElement>(mobile ? '.workspace-view-selector [aria-pressed="true"]' : '[data-chat-toggle]')?.focus({ preventScroll: true });
+      if (!focused || focused === document.body || focused.closest('.workspace-view-selector')) document.querySelector<HTMLElement>('.workspace-view-selector [aria-pressed="true"]')?.focus({ preventScroll: true });
     };
     if (!document.startViewTransition || window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
       document.documentElement.classList.remove('switching-workspace');
@@ -2206,11 +2275,11 @@ function App() {
   }
   const taskStateActions = task && (
         <div className="task-state-actions">
-          {task.status === 'deleting' ? <button className="button secondary compact" onClick={() => setDeleteTarget(task)}>{t('Retry deletion')}</button> : task.status === 'uncertain' ? <button className="button secondary compact" disabled={taskActionBusy} aria-busy={taskActionBusy} onClick={() => void action('/tasks/' + task.id + '/reconcile')}><Icon name="refresh" size={14}/>{t('Check status')}</button> : active && !conversationVisible ? <button className="button secondary compact" aria-label={t('Pause task')} title={t('Pause {agent}', { agent: agentName(task) })} disabled={taskActionBusy} aria-busy={taskActionBusy} onClick={pause}><Icon name="pause" size={14}/><span className="button-label">{t('Pause')}</span></button> : task.error && !conversationVisible ? <button className="button secondary compact" onClick={() => { setMobileTab('conversation'); setLayout(current => current === 'review' ? 'split' : current); }}>{t('View details')}</button> : null}
+          {task.status === 'deleting' ? <button className="button secondary compact" onClick={() => setDeleteTarget(task)}>{t('Retry deletion')}</button> : task.status === 'uncertain' ? <button className="button secondary compact" disabled={taskActionBusy} aria-busy={taskActionBusy} onClick={() => void action('/tasks/' + task.id + '/reconcile')}><Icon name="refresh" size={14}/>{t('Check status')}</button> : active && !conversationVisible ? <button className="button secondary compact" aria-label={t('Pause task')} title={t('Pause {agent}', { agent: agentName(task) })} disabled={taskActionBusy} aria-busy={taskActionBusy} onClick={pause}><Icon name="pause" size={14}/><span className="button-label">{t('Pause')}</span></button> : task.error && !conversationVisible ? <button className="button secondary compact" onClick={() => showChat()}>{t('View details')}</button> : null}
         </div>
   );
-  // Phones show one panel at a time; elsewhere the chat's own toggle and
-  // position menu arrange it (panel-dock.tsx).
+  // Phones show one panel at a time; elsewhere the chat is a tab among the
+  // side panels (panel-groups.tsx).
   const workspaceViews = task && mobile && <div className="view-selector workspace-view-selector" role="group" aria-label={t('Workspace view')}>
           <button aria-label={pending ? t('Review, {n} to decide', { n: pending }) : t('Review')} aria-pressed={mobileTab === 'review'} onClick={() => selectLayout('review')}><Icon name="paper" size={16}/><span>{t('Review')}</span>{pending > 0 && <b className="view-count" aria-hidden="true">{pending}</b>}</button>
           <button aria-label={replyNeeded ? t('Chat (reply needed)') : t('Chat')} aria-pressed={mobileTab === 'conversation'} onClick={() => selectLayout('conversation')}><Icon name="chat" size={16}/><span>{t('Chat')}</span>{replyNeeded && <i className="attention-dot" aria-hidden="true"/>}</button>
@@ -2343,11 +2412,84 @@ function App() {
     window.dispatchEvent(new Event('papilot:manuscript'));
     return result;
   }
+  // A paper's note results load from its tasks, also in a chat of a task
+  // that is not the open one.
+  const noteResultRequests: Pick<ComponentProps<typeof NoteResultsProvider>, 'read' | 'returnRequest' | 'optionsRequest' | 'previewRequest'> = {
+    read: id => api<{ notes: NoteResult[] }>(`/tasks/${id}/note-results`),
+    returnRequest: isPlayground ? undefined : changeReturnedNote,
+    optionsRequest: (id, key, body) => body ? api(`/tasks/${id}/note-options`, { key, ...body }) : api(`/tasks/${id}/note-options?key=${encodeURIComponent(key)}`),
+    previewRequest: (id, key, round, option, retry, version, background) => api(`/tasks/${id}/note-options/preview?key=${encodeURIComponent(key)}&round=${round}&option=${encodeURIComponent(option)}${retry ? '&retry=1' : ''}${background ? '&background=1' : ''}${version ? '&comparison=' + encodeURIComponent(version) : ''}`, undefined, undefined, undefined, background ? 'low' : 'auto'),
+  };
+  // A chat's error card offers a retry, a refresh of the agent, or the
+  // comparison when only the chat is in view.
+  const errorActions = (item: Task, alone: boolean) => {
+    const busy = pendingActions.has('/tasks/' + item.id);
+    return item.preparation && item.status === 'failed' ? <div className="task-error-actions">
+      <button type="button" className="button secondary compact" disabled={busy} aria-busy={busy} onClick={() => void action('/tasks/' + item.id + '/prepare')}><Icon name="refresh" size={14}/>{t('Retry')}</button>
+      <button type="button" className="button secondary compact" onClick={() => setDeleteTarget(item)}><Icon name="trash" size={14}/>{t('Delete task…')}</button>
+    </div> : ((!isPlayground && item.canRetry) || (alone && item.mode !== 'review' && ['failed', 'interrupted'].includes(item.status))) ? <div className="task-error-actions">
+      {!isPlayground && item.canRetry && (() => {
+        const retryAgent = item.retryAgent || item.agent || 'codex';
+        const refreshPath = '/runtime/' + retryAgent + '/refresh';
+        return <>
+          <button type="button" className="button secondary compact" disabled={!online || busy || pendingActions.has(refreshPath)} aria-busy={busy || undefined} onClick={() => void action('/tasks/' + item.id + '/retry')}><Icon name="refresh" size={14}/>{t('Retry')}</button>
+          {runtimes[retryAgent]?.canRefresh && <button type="button" className="button secondary compact" disabled={!online || busy || pendingActions.has(refreshPath)} aria-busy={pendingActions.has(refreshPath) || undefined} onClick={() => void action(refreshPath, { wake: true })}><Icon name="refresh" size={14}/>{pendingActions.has(refreshPath) ? t('Refreshing…') : t('Refresh')}</button>}
+        </>;
+      })()}
+      {alone && item.mode !== 'review' && ['failed', 'interrupted'].includes(item.status) && <button type="button" className="button secondary compact" disabled={busy} aria-busy={busy} onClick={() => void action('/tasks/' + item.id + '/publish')}><Icon name="diff" size={14}/>{item.review?.round ? t('Regenerate PDF comparison') : t('Generate PDF comparison')}</button>}
+    </div> : null;
+  };
+  const openTask = (id: string) => { setSelected(id); setSidebar(false); };
+  // A task's chat, in a tab: the open task's reads what the page loads for it;
+  // another's reads its own conversation (ChatItems).
+  const chatActivity = (item: Task, history: ChatTimeline, primary: boolean) => {
+    const alone = primary && chatOnly;
+    return <Activity key={item.id} primary={primary} runtimes={runtimes} manualSettingsVersion={manualSettingsVersion} relatedTasks={state?.tasks.filter(other => other.id === item.restart?.taskId || other.restart?.taskId === item.id) || []} onOpenTask={openTask}
+      onRevealQuote={primary ? showReview : () => openTask(item.id)} task={item} runtime={runtimes[item.agent || 'codex']} reconnecting={pendingActions.has('/reconnect')} onReconnect={() => void action('/reconnect')}
+      connection={<AgentConnectionNotice name={agentName(item)} runtime={runtimes[item.agent || 'codex']} reconnecting={pendingActions.has('/reconnect')} onReconnect={() => void action('/reconnect')}/>}
+      composer={composerFor(item.id)} answerDrafts={answerDrafts.current} items={history.items} loading={history.loading} loadError={history.error} retry={history.retry}
+      requests={primary ? taskRequests : requestsByTask.get(item.id) ?? NO_REQUESTS} refresh={() => void refresh(true)} errorActions={errorActions(item, alone)} onTaskSaved={acceptSavedTask} reportError={reportError}
+      pause={() => void action('/tasks/' + item.id + '/interrupt')} pausing={pendingActions.has('/tasks/' + item.id)} skills={projectSkills}
+      feedback={alone ? <>{reviewFeedback(true)}{completion && <div className="review-feedback card commit-card task-delivery">{completion}</div>}</> : null}
+      openReview={primary ? alone ? showReview : undefined : () => openTask(item.id)}/>;
+  };
+  const chatContent = (item: Task) => item.id === task?.id
+    ? chatActivity(item, { items: timeline.taskId === item.id ? timeline.items : timelineCache.current.get(item.id) || [], loading: timeline.taskId === item.id ? itemsLoading : !timelineCache.current.has(item.id), error: timelineError.taskId === item.id ? timelineError.message : '', retry: () => void refreshTimeline(item.id) }, true)
+    : <ChatItems key={item.id} taskId={item.id} version={`${item.updatedAt}:${item.status}`} working={ACTIVE.includes(item.status)} cache={timelineCache.current} revisions={timelineRevisions.current}>
+      {history => <NoteResultsProvider task={item} items={history.items} {...noteResultRequests} openReview={() => openTask(item.id)} openChat={() => panels.reveal(chatTab(item.id))}>{chatActivity(item, history, false)}</NoteResultsProvider>}
+    </ChatItems>;
+  // The paper's tabs: New task, its source editor, the open task's, and the
+  // chats opened beside them.
+  const panelsShown = Boolean(project && ((task && task.mode !== 'citations') || (!task && manuscriptOpen)));
+  const openChats = project ? panels.layout.groups.flatMap(group => group.tabs).flatMap(tab => {
+    const id = chatTask(tab), item = id && state?.tasks.find(other => other.id === id);
+    return item && item.projectId === project.id && item.mode !== 'citations' ? [item] : [];
+  }) : [];
+  const sourceTab = (edit: typeof manuscriptSource, id: string, title?: string): PanelTab[] => edit.tab && edit.panel ? [{
+    id, label: edit.tab.name, title: title || edit.tab.file || t('Edit source'), icon: 'toolSource', dirty: edit.tab.dirty || edit.tab.saving, onClose: edit.close, keep: true, popOut: edit.popOut, content: edit.panel,
+  }] : [];
+  const panelTabs: PanelTab[] = panelsShown && project ? [
+    { id: NEW_TASK, label: t('New task'), icon: 'compose', pinned: true, keep: true, attributes: { 'data-task-home': '' },
+      badge: noteSelection.selected.length > 0 ? <span className="count" aria-hidden="true">{noteSelection.selected.length}</span> : undefined,
+      content: newTaskPanel(<TaskNotes key={project.id} cards={taskCards} controller={taskNotes} notes={shownManuscript?.annotations || []} currentKey={shownManuscript?.build.key} actions={noteActions} onShow={showManuscriptNote}/>) },
+    ...sourceTab(manuscriptSource, SOURCE),
+    ...task ? sourceTab(taskSource, TASK_SOURCE, taskSource.tab ? `${taskSource.tab.file} · ${task.title}` : undefined) : [],
+    ...openChats.map(item => ({ id: chatTab(item.id), label: item.title, title: item.title, icon: 'chat', onClose: () => panels.close(chatTab(item.id)), 
+      badge: requestsByTask.has(item.id) ? <i className="attention-dot" aria-label={t('Needs your reply')}/> : ACTIVE.includes(item.status) ? <span className="panel-tab-working" aria-label={t('Running')}/> : undefined,
+      content: chatContent(item) })),
+  ] : [];
+  // Beside the page's own tools: hiding the panels, and bringing their
+  // windows forward.
+  const panelControls = !mobile && panelsShown && <>
+    {Object.keys(panels.popouts).length > 0 && <button type="button" className="icon-button panel-toggle" aria-label={t('Show panel window')} title={t('Show panel window')} onClick={panels.showWindows}><Icon name="external" size={18}/></button>}
+    <button type="button" className="icon-button panel-toggle" data-panel-toggle aria-label={panels.hidden ? t('Show panels') : t('Hide panels')} title={panels.hidden ? t('Show panels') : t('Hide panels')} aria-expanded={!panels.hidden}
+      onClick={() => panels.setHidden(!panels.hidden)}><Icon name={panels.hidden ? 'panelExpand' : 'panelCollapse'} size={18}/></button>
+  </>;
   return <NoteResultsProvider reviewOperation={recordReviewOperation} replayReturn={direction => history[direction].at(-1)?.kind === 'return' && replayAnnotation(direction)} onDecisionReturns={receipts => {
     const fresh = task ? applyReviewReturns(task.id, receipts) : new Set<string>();
     if (fresh.size) void refresh(true);
     return fresh;
-  }} task={task} items={task ? timeline.taskId === task.id ? timeline.items : timelineCache.current.get(task.id) || [] : []} read={id => api(`/tasks/${id}/note-results`)} returnRequest={isPlayground ? undefined : changeReturnedNote} optionsRequest={(id, key, body) => body ? api(`/tasks/${id}/note-options`, { key, ...body }) : api(`/tasks/${id}/note-options?key=${encodeURIComponent(key)}`)} previewRequest={(id, key, round, option, retry, version, background) => api(`/tasks/${id}/note-options/preview?key=${encodeURIComponent(key)}&round=${round}&option=${encodeURIComponent(option)}${retry ? '&retry=1' : ''}${background ? '&background=1' : ''}${version ? '&comparison=' + encodeURIComponent(version) : ''}`, undefined, undefined, undefined, background ? 'low' : 'auto')} openReview={() => { setMobileTab('review'); setLayout(current => current === 'conversation' ? 'split' : current); }} openChat={() => { setTaskSide('chat'); if (chatPanel.away) chatPanel.away(); else { setMobileTab('conversation'); setLayout(current => current === 'review' ? 'split' : current); } }}><div className={'app-shell' + (sidebarVisible ? '' : ' sidebar-collapsed')}>
+  }} task={task} items={task ? timeline.taskId === task.id ? timeline.items : timelineCache.current.get(task.id) || [] : []} {...noteResultRequests} openReview={() => { showReview(); }} openChat={() => { showChat(); }}><div className={'app-shell' + (sidebarVisible ? '' : ' sidebar-collapsed')}>
     <DesktopWindowChrome/>
     {project && <WorkspaceSwitcher key={project.id} active={task?.id ?? (manuscriptOpen ? '' : null)}
       items={[{ id: '', title: t('Manuscript') }, ...[...tasks].reverse().filter(item => item.status !== 'deleting' && (!item.archivedAt || item.id === task?.id)).map(item => ({ id: item.id, title: item.title }))]}
@@ -2405,7 +2547,11 @@ function App() {
           {renaming === row.id ? <form className="task-rename" onSubmit={e => { e.preventDefault(); refocus.current = row.id; e.currentTarget.querySelector('input')?.blur(); }}>
             <input name="title" aria-label={t('Rename {name}', { name: row.title })} defaultValue={row.title} maxLength={120} autoFocus onFocus={e => e.currentTarget.select()} onBlur={e => void rename(row, e.currentTarget.value)} onKeyDown={e => { if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); refocus.current = row.id; e.currentTarget.value = row.title; e.currentTarget.blur(); } }}/>
           </form>
-          : <button aria-current={row.id === selected ? 'page' : undefined} className={'task-link ' + (row.id === selected ? 'active' : '')} onClick={() => { setSelected(row.id); setSidebar(false); }} onDoubleClick={() => { if (row.status !== 'deleting') setRenaming(row.id); }}><span className="task-title" id={'task-title-' + row.id} title={row.title}>{row.title}</span><span className="task-meta"><Status task={row}/><span className="task-time">{ago(row.updatedAt)}</span></span></button>}
+          : <button aria-current={row.id === selected ? 'page' : undefined} className={'task-link ' + (row.id === selected ? 'active' : '')} onClick={() => {
+            // The open task, chosen again, brings its chat back.
+            if (row.id === selected && !mobile && row.mode !== 'citations') showChat();
+            setSelected(row.id); setSidebar(false);
+          }} onDoubleClick={() => { if (row.status !== 'deleting') setRenaming(row.id); }}><span className="task-title" id={'task-title-' + row.id} title={row.title}>{row.title}</span><span className="task-meta"><Status task={row}/><span className="task-time">{ago(row.updatedAt)}</span></span></button>}
           {canPin && <button type="button" className="icon-button task-pin"
             aria-label={t('Pin task')} aria-describedby={renaming === row.id ? undefined : 'task-title-' + row.id}
             aria-pressed={pinned} aria-disabled={pinDisabled}
@@ -2454,27 +2600,15 @@ function App() {
       {state && !state.host && <RequirementsBanner state={requirements} onOpen={setSettings}/>}
       {state && !online && <div className="connection-banner" role="status"><Icon name="alert" size={15}/><span>{t('Connection lost. Showing the last update; your draft is kept.')}</span><button onClick={() => void refresh(true)}>{t('Retry connection')}</button></div>}
       {task?.mode === 'citations' ? <CitationCheckView key={task.id} task={task} load={api} agents={readOnlyAgents.map(id => ({ value: id, label: agentLabel(id), runtime: runtimes[id] }))} reconnect={async () => { await api('/reconnect', {}); await refresh(true); }} lead={!mobile ? sidebarToggle : null} onOpen={(target, evidence) => evidenceActions.open?.(target, evidence)} onCite={suggestion => draftInvestigation(citeRequest(suggestion))}/>
-      : task ? <div {...chatPanel.area} className={`task-grid dock-area layout-${taskLayout} show-${taskTab}`}>
-          {chatPanel.resizer}
-          <section id="review-panel" className="review-panel" aria-label={t('PDF review')}>
-          {!mobile && !chatOnly && task.status === 'deleting' && (sidebarToggle || !conversationVisible) && <div className="review-placeholder-toolbar">{sidebarToggle}{!conversationVisible && <>{manuscriptShortcut}{workspaceViews}</>}<div className="panel-tools">{!conversationVisible && taskStateActions}{showChat}</div></div>}
+      : panelsShown && project ? <PanelGroups panels={panels} tabs={panelTabs} enabled={!narrow} title="Papilot" label={t('Side panels')} lead={sidebarToggle}
+          middle={task ? <section id="review-panel" className="review-panel" aria-label={t('PDF review')}>
+          {!mobile && !chatOnly && task.status === 'deleting' && <div className="review-placeholder-toolbar">{sidebarToggle}{manuscriptShortcut}<div className="panel-tools">{taskStateActions}{panelControls}</div></div>}
           {(task.review?.state === 'build_failed' || task.status === 'failed' && task.review?.job?.status === 'failed') && <div className="review-build-error" role="status"><Icon name="alert" size={15}/><span>{t('Could not generate the PDF comparison.')}</span><button className="button secondary compact" disabled={taskActionBusy} onClick={() => void action('/tasks/' + task.id + '/publish')}>{t('Retry build')}</button></div>}
-          {task.status === 'deleting' ? <div className="review-placeholder"><div className="placeholder-icon"><Icon name="trash" size={22}/></div><h2>{t('Deletion is in progress')}</h2><p>{t('This task is reserved until its worktree cleanup is confirmed. Use Retry deletion if the connection was interrupted.')}</p></div> : !task.preparation && task.mode === 'review' ? <AiReviewView key={task.id} task={task} api={api} onCopied={() => void loadManuscript(task.projectId)} lead={!mobile && !chatOnly && (sidebarToggle || !conversationVisible) ? <>{sidebarToggle}{!conversationVisible && <>{manuscriptShortcut}{workspaceViews}</>}</> : null} tools={!mobile ? <>{!conversationVisible && taskStateActions}{showChat}</> : null}/> : <TaskDocument key={task.id} projectId={task.projectId} manuscript={manuscriptData.data} placeholder={task.preparation ? <PreparingTask task={task}/> : <PendingComparison task={task} busy={taskActionBusy} onBuild={() => void action('/tasks/' + task.id + '/publish')}/>} task={task} sources={taskReview} onOpenSource={openTaskSource} onRetryComparison={isPlayground ? undefined : () => void action('/tasks/' + task.id + '/publish')} retryBusy={comparisonRetryBusy} onChanges={next => setTaskChanges(current => JSON.stringify(current) === JSON.stringify(next) ? current : next)} onCurrentChange={change => { if (taskSource.editing && taskSide === 'source') void taskSource.follow(change, () => undefined); }} onDecided={() => void refresh(true)} lead={!mobile && !chatOnly && (sidebarToggle || !conversationVisible) ? <>{sidebarToggle}{!conversationVisible && <>{manuscriptShortcut}{workspaceViews}</>}</> : null} tools={<>{reviewTools}{!mobile && !conversationVisible && taskStateActions}{showChat}</>} completion={chatOnly ? null : completion} onComment={() => { setTaskSide('chat'); if (chatPanel.away) chatPanel.away(); else { setMobileTab('conversation'); setLayout(current => current === 'review' ? 'split' : current); } }}/>}
-        </section>{chatPanel.place(<Activity key={task.id} runtimes={runtimes} manualSettingsVersion={manualSettingsVersion} relatedTasks={state?.tasks.filter(other => other.id === task.restart?.taskId || other.restart?.taskId === task.id) || []} onOpenTask={id => { setSelected(id); setSidebar(false); }} source={taskSourceSide} dock={chatPanel.control ? { header: chatPanel.header, control: chatPanel.control } : undefined} onRevealQuote={() => { setMobileTab('review'); setLayout(current => current === 'conversation' ? 'split' : current); }} task={task} lead={!mobile ? <>{chatOnly && sidebarToggle}{hideChat}</> : null} tools={!mobile && conversationVisible ? taskControls : null} connection={<AgentConnectionNotice name={agentName(task)} runtime={runtimes[task.agent || 'codex']} reconnecting={pendingActions.has('/reconnect')} onReconnect={() => void action('/reconnect')}/>} runtime={runtimes[task.agent || 'codex']} reconnecting={pendingActions.has('/reconnect')} onReconnect={() => void action('/reconnect')} composer={composers.current.get(task.id)!} answerDrafts={answerDrafts.current} items={timeline.taskId === task.id ? timeline.items : timelineCache.current.get(task.id) || []} loading={timeline.taskId === task.id ? itemsLoading : !timelineCache.current.has(task.id)} loadError={timelineError.taskId === task.id ? timelineError.message : ''} retry={() => void refreshTimeline(task.id)} requests={taskRequests} refresh={() => void refresh(true)} errorActions={task.preparation && task.status === 'failed' ? <div className="task-error-actions">
-            <button type="button" className="button secondary compact" disabled={taskActionBusy} aria-busy={taskActionBusy} onClick={() => void action('/tasks/' + task.id + '/prepare')}><Icon name="refresh" size={14}/>{t('Retry')}</button>
-            <button type="button" className="button secondary compact" onClick={() => setDeleteTarget(task)}><Icon name="trash" size={14}/>{t('Delete task…')}</button>
-          </div> : ((!isPlayground && task.canRetry) || (chatOnly && task.mode !== 'review' && ['failed', 'interrupted'].includes(task.status))) ? <div className="task-error-actions">
-            {!isPlayground && task.canRetry && (() => {
-              const retryAgent = task.retryAgent || task.agent || 'codex';
-              const refreshPath = '/runtime/' + retryAgent + '/refresh';
-              return <>
-                <button type="button" className="button secondary compact" disabled={!online || taskActionBusy || pendingActions.has(refreshPath)} aria-busy={taskActionBusy || undefined} onClick={() => void action('/tasks/' + task.id + '/retry')}><Icon name="refresh" size={14}/>{t('Retry')}</button>
-                {runtimes[retryAgent]?.canRefresh && <button type="button" className="button secondary compact" disabled={!online || taskActionBusy || pendingActions.has(refreshPath)} aria-busy={pendingActions.has(refreshPath) || undefined} onClick={() => void action(refreshPath, { wake: true })}><Icon name="refresh" size={14}/>{pendingActions.has(refreshPath) ? t('Refreshing…') : t('Refresh')}</button>}
-              </>;
-            })()}
-            {chatOnly && task.mode !== 'review' && ['failed', 'interrupted'].includes(task.status) && <button type="button" className="button secondary compact" disabled={taskActionBusy} aria-busy={taskActionBusy} onClick={() => void action('/tasks/' + task.id + '/publish')}><Icon name="diff" size={14}/>{task.review?.round ? t('Regenerate PDF comparison') : t('Generate PDF comparison')}</button>}
-          </div> : null} onTaskSaved={acceptSavedTask} reportError={reportError} pause={pause} pausing={taskActionBusy} skills={projectSkills} feedback={chatOnly ? <>{reviewFeedback(true)}{completion && <div className="review-feedback card commit-card task-delivery">{completion}</div>}</> : null} openReview={chatOnly ? () => { setMobileTab('review'); setLayout(current => current === 'conversation' ? 'split' : current); } : undefined}/>)}{chatPanel.preview}</div>
-      : manuscriptOpen && project ? <ManuscriptView evidenceActions={evidenceActions} evidenceFocus={evidenceFocus} onEvidenceShown={() => setEvidenceFocus(null)} showsChecks={Boolean(state?.tasks.some(item => item.projectId === project.id && item.mode === 'citations' && item.citationCheck?.show))} onOpenTask={id => void switchWorkspace(id, true)} returnedPlace={returnedPlace} onPlaceShown={id => setReturnedPlace(current => id === current ? '' : current)} notesRequest={libraryRequest} taskCards={taskCards} key={project.id + project.path} navigationGuard={manuscriptNavigationGuard} collapsed={manuscriptCollapsed} setCollapsed={setManuscriptCollapsed} navigation={!mobile ? sidebarToggle : null} project={project} data={shownManuscript} error={manuscriptData.error} view={manuscriptView} setView={setManuscriptView} region={region} setRegion={setRegion} active={activeNote} setActive={setActiveNote} actions={noteActions} newTask={newTaskPanel} tools={!mobile ? manuscriptTools : null} share={!mobile ? manuscriptShare : null} onFixProblems={fixProblems} diagnoseBuild={isPlayground || !diagnosisAgent ? undefined : failureId => api<BuildRepairResult>(`/projects/${project.id}/manuscript/repair`, { failureId, agent: diagnosisAgent.agent, model: diagnosisAgent.model })} onGit={status => updateGit(project.id, status)} writer={commitWriter} reportError={reportError} openFile={openFile} onOpened={() => setOpenFile(null)} onEditing={setEditingFile}/>
+          {task.status === 'deleting' ? <div className="review-placeholder"><div className="placeholder-icon"><Icon name="trash" size={22}/></div><h2>{t('Deletion is in progress')}</h2><p>{t('This task is reserved until its worktree cleanup is confirmed. Use Retry deletion if the connection was interrupted.')}</p></div> : !task.preparation && task.mode === 'review' ? <AiReviewView key={task.id} task={task} api={api} onCopied={() => void loadManuscript(task.projectId)} lead={!mobile && !chatOnly && (sidebarToggle || manuscriptShortcut) ? <>{sidebarToggle}{manuscriptShortcut}</> : null} tools={!mobile ? <>{taskStateActions}{panelControls}</> : null}/> : <TaskDocument key={task.id} projectId={task.projectId} manuscript={manuscriptData.data} placeholder={task.preparation ? <PreparingTask task={task}/> : <PendingComparison task={task} busy={taskActionBusy} onBuild={() => void action('/tasks/' + task.id + '/publish')}/>} task={task} sources={taskReview} onOpenSource={openTaskSource} onRetryComparison={isPlayground ? undefined : () => void action('/tasks/' + task.id + '/publish')} retryBusy={comparisonRetryBusy} onChanges={next => setTaskChanges(current => JSON.stringify(current) === JSON.stringify(next) ? current : next)} onCurrentChange={change => { if (taskSource.editing && panels.shows(TASK_SOURCE)) void taskSource.follow(change, () => undefined); }} onDecided={() => void refresh(true)} lead={!mobile && !chatOnly && (sidebarToggle || manuscriptShortcut) ? <>{sidebarToggle}{manuscriptShortcut}</> : null} tools={<>{reviewTools}{!mobile && taskStateActions}{panelControls}</>} completion={chatOnly ? null : completion} onComment={() => { showChat(); }}/>}
+        </section> : <ManuscriptView evidenceActions={evidenceActions} evidenceFocus={evidenceFocus} onEvidenceShown={() => setEvidenceFocus(null)} showsChecks={Boolean(state?.tasks.some(item => item.projectId === project.id && item.mode === 'citations' && item.citationCheck?.show))} onOpenTask={id => void switchWorkspace(id, true)} returnedPlace={returnedPlace} onPlaceShown={id => setReturnedPlace(current => id === current ? '' : current)} notesRequest={libraryRequest} key={project.id + project.path} navigationGuard={manuscriptNavigationGuard} navigation={!mobile ? sidebarToggle : null} project={project} data={shownManuscript} error={manuscriptData.error} setView={setManuscriptView} region={region} setRegion={setRegion} active={activeNote} setActive={setActiveNote} actions={noteActions} tools={!mobile ? manuscriptTools : null} share={!mobile ? manuscriptShare : null} panelControls={panelControls} onFixProblems={fixProblems} diagnoseBuild={isPlayground || !diagnosisAgent ? undefined : failureId => api<BuildRepairResult>(`/projects/${project.id}/manuscript/repair`, { failureId, agent: diagnosisAgent.agent, model: diagnosisAgent.model })} onGit={status => updateGit(project.id, status)} writer={commitWriter} reportError={reportError} pdf={manuscriptPdf} source={manuscriptSource} problems={manuscriptProblems} review={manuscriptReview} modeRef={manuscriptMode} showPanel={showManuscriptPanel}/>}
+          show={mobile ? task ? taskChat : manuscriptView === 'source' ? SOURCE : NEW_TASK : undefined}
+          className={(task ? 'task-view' : 'manuscript') + (mobile ? (task ? taskTab === 'conversation' : manuscriptView !== 'pdf') ? ' show-panel' : ' show-middle' : '')}
+          onResize={() => manuscriptPdf.current?.fitWidth()}/>
       : gitOpen && project ? <GitWorkspace key={project.id + project.path} projectId={project.id} navigation={sidebarToggle} git={projectGit} hosted={Boolean(state?.host)} onStatus={status => updateGit(project.id, status)} resolver={conflictWriter} resolution={resolution?.busy || resolution?.merge === mergeId ? resolution : undefined} setResolution={value => setGitResolutions(resolutions => {
         if (value) return { ...resolutions, [commitContextKey]: value };
         const { [commitContextKey]: _, ...others } = resolutions;

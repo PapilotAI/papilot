@@ -802,36 +802,35 @@ try {
   assert.equal(await page.getByText(/Proofread|Each task edits its own Git worktree/).count(), 0);
   await page.getByRole('button', { name: /^Clarify the introduction/ }).click();
   console.log('PASS: English UI, stale selection recovery, paper menu, modal focus containment, Escape, focus restoration, and the new-task composer');
-  // On desktop, Hide chat leaves only the review, Show chat brings the chat
-  // back beside it, and the chat's position menu fills the window with it.
-  const taskGrid = page.locator('.task-grid');
-  const hideChat = page.getByRole('button', { name: 'Hide chat', exact: true });
-  const showChat = page.getByRole('button', { name: 'Show chat', exact: true });
-  const chatPosition = page.locator('#conversation-panel .panel-heading').getByRole('button', { name: /^Panel position/ });
+  // On desktop, Hide panels leaves only the review, Show panels brings the
+  // chat's tab back beside it, and the chat's position menu fills the window
+  // with it.
+  const panelLayout = page.locator('.panel-layout');
+  const panelToggle = page.locator('[data-panel-toggle]');
+  const chatTab = page.locator(`[data-tab="chat:${task.id}"] [role=tab]`);
+  const chatPosition = page.locator('.panel-group:has(#conversation-panel)').getByRole('button', { name: /^Panel position/ });
   const workspaceLayouts = { Review: 'review', Split: 'split', Chat: 'conversation' };
-  const currentLayout = () => taskGrid.evaluate(grid => ['review', 'split', 'conversation'].find(layout => grid.classList.contains('layout-' + layout)));
-  async function settleLayout(layout) {
-    await page.waitForFunction(layout => !document.documentElement.classList.contains('switching-workspace') && document.querySelector('.task-grid')?.classList.contains('layout-' + layout), layout);
-  }
+  const currentLayout = () => panelLayout.evaluate(element => element.hasAttribute('data-hidden') ? 'review' : element.hasAttribute('data-filled') ? 'conversation' : 'split');
+  async function settleLayout(layout) { await expect.poll(currentLayout).toBe(layout); }
   async function placeChat(position) {
     await chatPosition.click();
     await page.getByRole('menuitemradio', { name: position, exact: true }).click();
   }
   async function selectWorkspaceView(name) {
-    const target = workspaceLayouts[name], current = await currentLayout();
-    if (target === 'review') { if (current !== 'review') await hideChat.click(); }
-    else {
-      if (current === 'review') { await showChat.click(); await settleLayout('split'); }
-      if (target === 'conversation' && current !== 'conversation') await placeChat('Fill the window');
-      if (target === 'split' && current === 'conversation') await placeChat('Dock on the right');
+    const target = workspaceLayouts[name];
+    if (target === 'review') {
+      if (await currentLayout() === 'conversation') await placeChat('Dock on the right');
+      if (await currentLayout() !== 'review') await panelToggle.click();
+    } else {
+      if (await currentLayout() === 'review') { await panelToggle.click(); await settleLayout('split'); }
+      if (target === 'conversation' && await currentLayout() !== 'conversation') await placeChat('Fill the window');
+      if (target === 'split' && await currentLayout() === 'conversation') await placeChat('Dock on the right');
     }
     await settleLayout(target);
   }
   async function expectChatShown(shown) {
-    await expect(taskGrid).toHaveClass(new RegExp(`layout-${shown ? 'split' : 'review'}`));
-    await expect(shown ? hideChat : showChat).toHaveAttribute('aria-expanded', String(shown));
-    if (shown) await expect(showChat).toHaveCount(0);
-    else await expect(hideChat).toBeHidden();
+    await settleLayout(shown ? 'split' : 'review');
+    await expect(panelToggle).toHaveAttribute('aria-expanded', String(shown));
   }
   assert.equal(await page.getByRole('group', { name: 'Workspace view' }).count(), 0, 'Desktop tasks have no view switcher');
   await selectWorkspaceView('Review');
@@ -841,7 +840,6 @@ try {
   await selectWorkspaceView('Chat');
   assert.equal(await page.getByRole('region', { name: 'PDF review', exact: true }).isVisible(), false);
   await expect(chatPosition).toHaveAccessibleName('Panel position · Filling the window');
-  await expect(hideChat).toBeVisible();
   await page.getByText('3 changes to review', { exact: true }).waitFor();
   await page.getByRole('button', { name: 'Open review', exact: true }).click();
   await expectChatShown(true);
@@ -849,8 +847,8 @@ try {
   assert.equal(await page.getByRole('button', { name: 'Open review', exact: true }).count(), 0);
   assert.equal(await page.getByRole('region', { name: 'PDF review', exact: true }).isVisible(), true);
   assert.equal(await page.locator('.topbar').count(), 0);
-  assert.equal((await page.locator('.task-grid').boundingBox()).y, 0, 'The task fills the space freed by the header');
-  assert.equal(await page.locator('.panel-heading').getByRole('button', { name: 'Delete task', exact: true }).count(), 0);
+  assert.equal((await page.locator('.panel-layout').boundingBox()).y, 0, 'The task fills the space freed by the header');
+  assert.equal(await page.locator('.panel-strip').getByRole('button', { name: 'Delete task', exact: true }).count(), 0);
   // Review actions sit beside the reader controls; wide panes use the shared
   // marking rail, while narrow panes expose the compact color picker.
   const reviewTools = page.locator('.review-tools');
@@ -867,16 +865,17 @@ try {
   await page.keyboard.press('Escape');
   assert.equal(await taskMenu.evaluate(el => el === document.activeElement), true);
   console.log('PASS: Views select explicitly, PDF tools stay with the review, and menus support keyboard navigation');
-  // Focus follows the chat toggle to its counterpart; the position menu keeps it.
-  const focusAfterSwitch = { Review: showChat, Split: hideChat, Chat: chatPosition };
+  // Focus stays on the panel toggle, as it hides and shows the panels, and
+  // on the position menu.
+  const focusAfterSwitch = { Review: panelToggle, Split: panelToggle, Chat: chatPosition };
   for (const name of ['Review', 'Split', 'Chat']) {
     await selectWorkspaceView(name);
     await expect(focusAfterSwitch[name]).toBeFocused();
     await page.getByRole('button', { name: 'Hide task list', exact: true }).click();
     const showTasks = page.getByRole('button', { name: 'Show task list', exact: true });
-    await page.waitForFunction(() => document.querySelector('.main .sidebar-toggle') === document.activeElement);
+    await page.waitForFunction(() => document.activeElement?.matches('.main .sidebar-toggle'));
     await showTasks.click();
-    assert.equal((await page.locator('.task-grid').boundingBox()).y, 0);
+    assert.equal((await page.locator('.panel-layout').boundingBox()).y, 0);
   }
   await selectWorkspaceView('Split');
   await page.waitForFunction(() => document.querySelector('.review-frame').contentDocument.documentElement.style.getPropertyValue('--papilot-lead') === '0px');
@@ -928,8 +927,8 @@ try {
   await page.locator('.textLayer span').filter({ hasText: /^Fixture ?$/ }).first().waitFor();
   assert.equal(await pdfPages.count(), 2);
   assert.equal(await page.getByLabel('Page number').inputValue(), '1');
-  const manuscriptDivider = page.getByRole('separator', { name: 'Resize manuscript panel' });
-  const manuscriptSide = page.locator('.manuscript-side');
+  const manuscriptDivider = page.getByRole('separator', { name: 'Resize side panels' });
+  const manuscriptSide = page.locator('.panel-column[data-side=right]');
   const originalSideWidth = Math.round((await manuscriptSide.boundingBox()).width);
   assert.equal(await selectedValue(page.getByRole('combobox', { name: 'Zoom', exact: true })), 'page-width');
   await selectOption(page.getByRole('combobox', { name: 'Zoom', exact: true }), '1.25');
@@ -939,7 +938,7 @@ try {
   assert.equal(await selectedValue(page.getByRole('combobox', { name: 'Zoom', exact: true })), '1.25');
   const originalPdfWidth = await page.locator('.pdf-container').evaluate(box => box.clientWidth);
   await manuscriptDivider.focus(); await page.keyboard.press('ArrowLeft');
-  await page.waitForFunction(width => Math.round(document.querySelector('.manuscript-side').getBoundingClientRect().width) === width, originalSideWidth + 24);
+  await page.waitForFunction(width => Math.round(document.querySelector('.panel-column[data-side=right]').getBoundingClientRect().width) === width, originalSideWidth + 24);
   await page.waitForFunction(width => Math.abs(document.querySelector('.pdfViewer .page')?.getBoundingClientRect().width - (width - 24)) < 2, originalPdfWidth);
   await selectOption(page.getByRole('combobox', { name: 'Zoom', exact: true }), '1');
   const manuscriptHandle = await manuscriptDivider.boundingBox();
@@ -949,7 +948,7 @@ try {
   assert.equal(widenedSide, originalSideWidth + 144);
   await page.waitForFunction(width => Math.abs(document.querySelector('.pdfViewer .page')?.getBoundingClientRect().width - (width - 144)) < 2, originalPdfWidth);
   assert.equal(await page.evaluate(() => localStorage.getItem('papilot:pdf-zoom')), 'page-width');
-  assert.equal(await page.evaluate(() => localStorage.getItem('papilot:manuscript-width')), String(widenedSide));
+  assert.equal(await page.evaluate(() => JSON.parse(localStorage.getItem('papilot:panels') || '{}').sizes?.right ?? null), widenedSide);
   await page.reload(); await manuscriptDivider.waitFor();
   assert.equal(Math.round((await manuscriptSide.boundingBox()).width), widenedSide, 'manuscript width survives a reload');
   await page.setViewportSize({ width: 1000, height: 900 });
@@ -957,18 +956,20 @@ try {
   const narrowManuscript = await page.locator('.manuscript').boundingBox();
   assert.ok(Math.round((await manuscriptSide.boundingBox()).width) <= Math.round(narrowManuscript.width - 360) && narrowManuscript.width - 360 < widenedSide, 'a narrow desktop clamps the saved width');
   await page.setViewportSize({ width: 800, height: 900 });
-  await manuscriptDivider.waitFor({ state: 'hidden' });
+  // One panel below the page: its top edge is the only one to resize.
+  await page.locator('.panel-resizer[data-side=right]').waitFor({ state: 'hidden' });
+  await expect(manuscriptDivider).toHaveAttribute('data-side', 'bottom');
   assert.equal(await page.evaluate(() => document.body.classList.contains('resizing')), false);
   await page.setViewportSize({ width: 1440, height: 900 }); await manuscriptDivider.waitFor();
   assert.equal(Math.round((await manuscriptSide.boundingBox()).width), widenedSide);
   await manuscriptDivider.focus(); await page.keyboard.press('End');
-  await page.waitForFunction(() => Math.round(document.querySelector('.manuscript-side').getBoundingClientRect().width) === 300);
+  await page.waitForFunction(() => Math.round(document.querySelector('.panel-column[data-side=right]').getBoundingClientRect().width) === 300);
   await manuscriptDivider.dblclick();
   assert.equal(Math.round((await manuscriptSide.boundingBox()).width), originalSideWidth);
-  assert.equal(await page.evaluate(() => localStorage.getItem('papilot:manuscript-width')), null);
+  assert.equal(await page.evaluate(() => JSON.parse(localStorage.getItem('papilot:panels') || '{}').sizes?.right ?? null), null);
   await page.waitForFunction(width => Math.abs(document.querySelector('.pdfViewer .page')?.getBoundingClientRect().width - width) < 2, originalPdfWidth);
   await page.locator('.textLayer span').filter({ hasText: /^Fixture ?$/ }).first().waitFor();
-  console.log('PASS: Manuscript panel resizes with pointer and keyboard, persists, clamps on narrow screens and resets');
+  console.log('PASS: Side panels resize with pointer and keyboard, persist, clamp on narrow screens and reset');
   // A wide window can still contain a narrow PDF pane. Every control stays inside it.
   await page.setViewportSize({ width: 1024, height: 900 });
   await manuscriptDivider.focus(); await page.keyboard.press('Home');
@@ -983,8 +984,9 @@ try {
   await manuscriptDivider.dblclick();
 
   await page.setViewportSize({ width: 1440, height: 900 });
-  // Contents opens beside PDF / Changes without replacing the task panel.
-  assert.deepEqual((await page.getByRole('tablist', { name: 'Manuscript panels' }).getByRole('tab').allInnerTexts()).map(text => text.replace(/\s+/g, ' ')), ['New task']);
+  // Contents opens beside PDF / Changes without replacing the panels. The
+  // chat of the task opened before stays.
+  assert.deepEqual((await page.getByRole('tablist', { name: 'Side panels' }).getByRole('tab').allInnerTexts()).map(text => text.replace(/\s+/g, ' ')), ['New task', task.title]);
   const contentsTrigger = page.getByRole('button', { name: 'Contents', exact: true });
   await contentsTrigger.click();
   const contents = page.getByRole('menu', { name: 'Contents', exact: true });
@@ -1010,16 +1012,16 @@ try {
   assert.equal(await prompt.inputValue(), 'Keep this draft beside the PDF.');
   await page.screenshot({ path: 'test-results/new-task-beside-pdf.png', fullPage: true });
   const beforeCollapseWidth = (await page.locator('.manuscript-pages').boundingBox()).width;
-  const collapsePanel = page.getByRole('button', { name: 'Collapse manuscript panel', exact: true });
-  const expandPanel = page.getByRole('button', { name: 'Expand manuscript panel', exact: true });
+  const collapsePanel = page.getByRole('button', { name: 'Hide panels', exact: true });
+  const expandPanel = page.getByRole('button', { name: 'Show panels', exact: true });
   await collapsePanel.click();
   await manuscriptSide.waitFor({ state: 'hidden' });
   await manuscriptDivider.waitFor({ state: 'hidden' });
   assert.ok((await page.locator('.manuscript-pages').boundingBox()).width > beforeCollapseWidth + 250);
-  await page.waitForFunction(() => document.activeElement === document.querySelector('.pdf-toolbar .manuscript-panel-toggle'));
+  await page.waitForFunction(() => document.activeElement === document.querySelector('.pdf-toolbar [data-panel-toggle]'));
   assert.equal(await expandPanel.getAttribute('aria-expanded'), 'false');
-  // Collapsed, the toggle is the last toolbar control and the PDF link leaves with the panel.
-  assert.equal(await page.locator('.manuscript-pages .pdf-toolbar > :last-child').first().getAttribute('aria-label'), 'Expand manuscript panel');
+  // The toggle is the last toolbar control, and the PDF link is not in the toolbar.
+  assert.equal(await page.locator('.manuscript-pages .pdf-toolbar > :last-child').first().getAttribute('aria-label'), 'Show panels');
   assert.equal(await page.locator('.pdf-toolbar').getByRole('link', { name: 'Open PDF', exact: true }).count(), 0);
   await page.screenshot({ path: 'test-results/manuscript-panel-collapsed.png', fullPage: true });
   await page.clock.runFor(100);
@@ -1030,9 +1032,9 @@ try {
   assert.equal(await prompt.inputValue(), 'Keep this draft beside the PDF.');
   assert.equal(Math.round((await manuscriptSide.boundingBox()).width), originalSideWidth);
   assert.equal(await page.getByLabel('Page number').inputValue(), '2');
-  await page.waitForFunction(() => document.activeElement === document.querySelector('.manuscript-side-header .manuscript-panel-toggle'));
+  await page.waitForFunction(() => document.activeElement === document.querySelector('.pdf-toolbar [data-panel-toggle]'));
   await page.waitForFunction(() => Boolean(window.pendingPdfResize));
-  console.log('PASS: Manuscript panel collapses and expands from the keyboard, preserving its draft, PDF and width');
+  console.log('PASS: Side panels hide and show from the keyboard, preserving the draft, PDF and width');
   await prompt.fill('');
   await page.getByLabel('Page number').fill('1');
   await page.getByLabel('Page number').press('Enter');
@@ -1325,7 +1327,10 @@ try {
   assert.equal(await prompt.inputValue(), '');
   await page.getByRole('button', { name: 'Start task', exact: true }).click();
   await page.locator('.task-list').getByRole('button', { name: /^Define the operator here/ }).waitFor();
-  assert.equal(await prompt.isVisible(), true);
+  // The task's chat comes forward beside New task, to follow its answer; the
+  // page stays on the manuscript.
+  await expect(page.locator('.panel-tab[data-selected]')).toContainText('Define the operator here');
+  assert.equal(await prompt.isVisible(), false);
   assert.equal(await page.locator('.task-link.active').count(), 0);
   assert.equal(noteSends.length, 1);
   assert.ok(noteSends[0].id.length >= 16);
@@ -1512,13 +1517,14 @@ try {
   await page.getByRole('heading', { name: task.title }).waitFor();
   console.log('PASS: Each paper has a PDF view with contents, paging, zoom and find; text and region notes are added, deleted and sent as one task; Git changes are diffed, committed and pushed');
 
-  const divider = page.getByRole('separator', { name: 'Resize chat panel' });
-  const chatPanel = page.getByRole('region', { name: 'Codex conversation', exact: true });
+  const divider = page.getByRole('separator', { name: 'Resize side panels' });
+  // The chat's side resizes, as the manuscript's panels do.
+  const chatPanel = page.locator('.panel-column[data-side=right]:has(#conversation-panel)');
   const defaultWidth = Math.round((await chatPanel.boundingBox()).width);
   await divider.focus();
   await page.keyboard.press('ArrowLeft');
   assert.equal(Math.round((await chatPanel.boundingBox()).width), defaultWidth + 24);
-  assert.equal(await page.evaluate(() => localStorage.getItem('papilot:chat-width')), String(defaultWidth + 24));
+  assert.equal(await page.evaluate(() => JSON.parse(localStorage.getItem('papilot:panels') || '{}').sizes?.right ?? null), defaultWidth + 24);
   const handle = await divider.boundingBox();
   await page.mouse.move(handle.x + 4, handle.y + 300);
   await page.mouse.down();
@@ -1527,7 +1533,7 @@ try {
   assert.ok(Math.abs((await chatPanel.boundingBox()).width - (defaultWidth + 124)) <= 2);
   await divider.dblclick();
   assert.equal(Math.round((await chatPanel.boundingBox()).width), defaultWidth);
-  assert.equal(await page.evaluate(() => localStorage.getItem('papilot:chat-width')), null);
+  assert.equal(await page.evaluate(() => JSON.parse(localStorage.getItem('papilot:panels') || '{}').sizes?.right ?? null), null);
   const copy = page.getByRole('button', { name: 'Copy message' });
   await copy.click();
   await page.getByRole('button', { name: 'Copied' }).waitFor();
@@ -1729,7 +1735,8 @@ try {
   failCreate = false;
   await page.getByRole('button', { name: 'Start task' }).click();
   await page.waitForFunction(() => document.querySelector('.new-task-panel textarea')?.value === '');
-  assert.equal(await prompt.isVisible(), true);
+  await expect(page.locator('.panel-tab[data-selected]')).toHaveAttribute('data-tab', /^chat:/);
+  assert.equal(await prompt.isVisible(), false);
   assert.equal(await page.locator('.task-link.active').count(), 0);
   assert.equal(creates.length, 2);
   assert.equal(creates[1].agent, 'codex');
@@ -1767,7 +1774,7 @@ try {
   await input.fill('New text typed during submission.');
   releaseMessage();
   holdMessage = null;
-  await page.waitForFunction(() => !document.querySelector('.send-button').disabled);
+  await page.waitForFunction(() => !document.querySelector('#conversation-panel .send-button').disabled);
   assert.equal(await input.inputValue(), 'New text typed during submission.');
   assert.notEqual(messages[0].requestKey, messages[1].requestKey);
   await page.reload();
@@ -1898,7 +1905,7 @@ try {
   await input.press('Control+Enter');
   await input.fill('New text typed during submission.');
   releaseMessage(); holdMessage = null;
-  await page.waitForFunction(() => !document.querySelector('.send-button').disabled);
+  await page.waitForFunction(() => !document.querySelector('#conversation-panel .send-button').disabled);
   assert.equal(messages.length, beforeNavigationSend + 1);
   assert.equal(await input.inputValue(), 'New text typed during submission.');
   console.log('PASS: Task navigation retains pending sends and cannot duplicate a message');
@@ -1907,7 +1914,7 @@ try {
   await input.press('Shift+Enter');
   await input.pressSequentially('Second line');
   await input.press('Enter');
-  await page.waitForFunction(() => document.querySelector('.composer textarea').value === '');
+  await page.waitForFunction(() => document.querySelector('#conversation-panel .composer textarea').value === '');
   assert.equal(messages.length, beforeEnterSend + 1);
   assert.equal(messages.at(-1).text, 'First line\nSecond line');
   await input.fill('New text typed during submission.');
@@ -1925,7 +1932,8 @@ try {
   await page.locator(`[data-task="${createResult.id}"] .task-link`).waitFor();
   releaseState();
   assert.equal(await page.locator('.task-link.active').count(), 0);
-  assert.equal(await prompt.isVisible(), true);
+  await expect(page.locator(`[data-tab="chat:${createResult.id}"]`)).toHaveAttribute('data-selected');
+  assert.equal(await prompt.isVisible(), false);
   await expect(page.locator(`[data-task="${createResult.id}"] .status`)).toHaveText('Preparing…');
   // Retry, failure and phone layouts are covered by check-task-preparation.
   createResult.status = 'reviewing'; createResult.preparation = null;
@@ -2210,7 +2218,7 @@ try {
   await page.evaluate(() => window.dispatchEvent(new Event('online')));
   const pauseButton = page.locator('.composer').getByRole('button', { name: 'Pause task' });
   await pauseButton.waitFor();
-  assert.equal(await page.locator('.panel-heading').getByRole('button', { name: 'Pause task' }).count(), 0);
+  assert.equal(await page.locator('.panel-strip').getByRole('button', { name: 'Pause task' }).count(), 0);
   assert.equal(await page.getByRole('button', { name: 'Send instructions', exact: true }).isEnabled(), true);
   await selectWorkspaceView('Review');
   await page.locator('.review-tools').getByRole('button', { name: 'Pause task' }).waitFor();
@@ -2286,7 +2294,7 @@ try {
   await papersPage.reload();
   await manuscriptDraft.waitFor();
   assert.equal(await manuscriptDraft.inputValue(), 'Continue editing this paper after reload.');
-  assert.equal(await papersPage.locator('.task-grid').count(), 0);
+  assert.equal(await papersPage.locator('.task-view').count(), 0);
   assert.equal(await papersPage.getByRole('button', { name: /^Paper:/ }).getAttribute('aria-label'), 'Paper: Second paper');
   assert.deepEqual(await papersPage.evaluate(() => [localStorage.getItem('papilot:task'), localStorage.getItem('papilot:project')]), ['', otherPaper.id]);
   await papersPage.getByRole('button', { name: new RegExp('^' + otherTask.title) }).click();

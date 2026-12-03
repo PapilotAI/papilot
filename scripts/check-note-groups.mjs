@@ -279,8 +279,9 @@ try {
   await page.screenshot({ path: 'test-results/note-groups-desktop.png', fullPage: true });
   await page.getByRole('button', { name: 'Start task', exact: true }).click();
   await expect.poll(() => requests.length).toBe(1);
-  await expect(page.locator('.annotation-group')).toHaveCount(0);
-  await expect(page.getByRole('textbox', { name: 'Describe the revision' })).toHaveValue('');
+  await expect(page.locator('.new-task-panel .annotation-group')).toHaveCount(0);
+  // The task's chat comes forward over New task, whose draft is cleared.
+  await expect(page.locator('.new-task-panel textarea')).toHaveValue('');
   await page.locator('.task-link').first().click();
   await expect(page.locator('.thread .annotation-group')).toHaveCount(2);
   await expect(page.locator('.notes-request')).toHaveText('Explain yellow selections. Shorten purple selections.');
