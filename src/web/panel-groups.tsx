@@ -208,9 +208,11 @@ export function PanelGroups({ panels, tabs, enabled, middle, lead, title, label,
   // In the desktop app a group floats only in a window: one left floating in
   // the page, as when its window closes or one is saved from a browser, docks
   // on the right instead.
-  const strayFloats = desktopWindow && windows && enabled ? layout.groups.filter(group => group.dock === 'float' && !popouts[group.id]).map(group => group.id).join(',') : '';
+  // One filling the window, as chosen from its window's menu, docks once it
+  // no longer does.
+  const strayFloats = desktopWindow && windows && enabled ? layout.groups.filter(group => group.dock === 'float' && !popouts[group.id] && group.id !== filled).map(group => group.id).join(',') : '';
   useEffect(() => {
-    if (strayFloats) update(current => strayFloats.split(',').reduce((next, id) => dockGroup(next, id, 'right'), current));
+    if (strayFloats) update(current => strayFloats.split(',').reduce((next, id) => dockGroup(next, id, 'right', undefined, Object.keys(popouts)), current));
   }, [strayFloats]);
   const live = useRef(popouts); live.current = popouts;
   // Leaving the paper's pages, as for the library, closes the windows, and
@@ -221,7 +223,9 @@ export function PanelGroups({ panels, tabs, enabled, middle, lead, title, label,
   // Sizes: each side's width and the bottom's height, fitted to the area.
   const docked = (dock: Dock) => shown.filter(entry => entry.group.dock === dock && !popouts[entry.group.id]);
   const left = docked('left'), right = docked('right'), bottom = docked('bottom'), floating = docked('float');
-  const hidden = Boolean(layout.hidden);
+  // A phone picks the page or its panel in its own view switch, and has no
+  // control to show panels hidden in a wider window.
+  const hidden = Boolean(layout.hidden) && show === undefined;
   const fallback = clamp(size.width * 0.3, 320, 420);
   const width = (side: 'left' | 'right') => {
     const other = side === 'left' ? right : left, otherWidth = other.length ? MIN_WIDTH : 0;
@@ -417,7 +421,7 @@ export function PanelGroups({ panels, tabs, enabled, middle, lead, title, label,
       return;
     }
     if (target.kind === 'join' || target.kind === 'tabs') { update(current => mergeGroup(current, subject.group, target.group)); return; }
-    if (target.kind === 'dock') { update(current => dockGroup(current, subject.group, target.dock)); setAnnouncement(where[target.dock]); return; }
+    if (target.kind === 'dock') { update(current => dockGroup(current, subject.group, target.dock, undefined, Object.keys(popouts))); setAnnouncement(where[target.dock]); return; }
     if (target.kind === 'float') { update(current => dockGroup(current, subject.group, 'float', target.rect)); setAnnouncement(where.float); }
   };
   const handlers = useRef({ move: (_event: PointerEvent) => {}, end: (_event: PointerEvent) => {} });
@@ -589,7 +593,8 @@ export function PanelGroups({ panels, tabs, enabled, middle, lead, title, label,
     if (next === 'fill') { setFilled(groupId); update(current => ({ ...current, hidden: false })); setAnnouncement(where.fill); return; }
     if (filled === groupId) setFilled(null);
     // Chosen from its own window while the panels are hidden, it shows.
-    update(current => ({ ...dockGroup(current, groupId, next), hidden: false }));
+    const away = Object.keys(popouts).filter(id => id !== groupId);
+    update(current => ({ ...dockGroup(current, groupId, next, undefined, away), hidden: false }));
     setAnnouncement(where[next]);
   };
   const reset = () => {

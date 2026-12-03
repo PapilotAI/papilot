@@ -399,7 +399,7 @@ body.moving-panel{-webkit-user-select:none;user-select:none}
 .panel-column[data-side=bottom]>.panel-group+.panel-group{border-left:1px solid var(--line)}
 .panel-group{position:relative;min-width:0;min-height:0;display:flex;flex-direction:column;background:var(--bg)}
 .panel-group[hidden]{display:none}
-.panel-strip{display:flex;align-items:center;gap:2px;height:var(--toolbar-height);min-width:0;padding:0 4px;border-bottom:1px solid var(--line);flex-shrink:0;container-type:inline-size}
+.panel-strip{display:flex;align-items:center;gap:2px;height:var(--toolbar-height);min-width:0;padding:0 4px;border-bottom:1px solid var(--line);flex-shrink:0;container:panel-strip/inline-size}
 .panel-tabs{display:flex;align-items:center;align-self:stretch;flex:1;min-width:0;gap:2px;padding:0 4px}
 /* The tabs after the pinned ones, as a browser's: they share the width,
    narrowing together down to their icons, then scroll with a fade at each
@@ -436,9 +436,11 @@ body.moving-panel{-webkit-user-select:none;user-select:none}
    its tooltip and, for screen readers, its hidden label, with a badge on
    the icon's corner. An unsaved tab keeps its dot. */
 @container panel-tab (max-width:110px){
-  .panel-tab:not([data-selected]) .panel-tab-close:not([data-dirty]),.panel-tab .panel-tab-action{display:none}
+  .panel-tab:not([data-selected]) .panel-tab-close:not([data-dirty]){display:none}
   .panel-tab:not([data-selected])>[role=tab]{padding-inline-end:8px}
 }
+/* The one in front keeps its window button until its name has no room. */
+@container panel-tab (max-width:80px){.panel-tab .panel-tab-action{display:none}}
 @container panel-tab (max-width:56px){
   .panel-tab .tab-label{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
   .panel-tab:is(:has(>.panel-tab-close),*)>[role=tab]{justify-content:center;padding-inline:6px}

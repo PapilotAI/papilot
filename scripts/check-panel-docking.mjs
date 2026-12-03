@@ -258,10 +258,11 @@ try {
   await tab('chat:ask-2').click();
   await expect(page.locator('.activity-panel')).toContainText('An agent in Papilot.');
   await shot('chats');
-  // Back on the manuscript, the chats stay open.
+  // Back on the manuscript, the chats stay open and New task comes forward.
   await page.getByRole('button', { name: /^Manuscript/ }).first().click();
   await expect(words).toBeVisible();
-  await expect.poll(() => tabs(home)).toEqual(['new', 'source', 'chat:ask-1', 'chat:ask-2*']);
+  await expect.poll(() => tabs(home)).toEqual(['new*', 'source', 'chat:ask-1', 'chat:ask-2']);
+  await tab('chat:ask-2').click();
   await expect(page.locator('.activity-panel')).toContainText('An agent in Papilot.');
   // A tab in the back, narrowed past its cross, closes from the middle button.
   await tab('chat:ask-1').click({ button: 'middle' });

@@ -87,6 +87,8 @@ test('groups dock elsewhere and join others', () => {
   assert.equal(layout.groups[1].dock, 'float');
   assert.deepEqual(tabs(mergeGroup(layout, layout.groups[1].id)), ['right:new,source,chat:a>chat:a']);
   assert.deepEqual(tabs(dockGroup(layout, layout.groups[1].id, 'right')), ['right:new,source,chat:a>chat:a'], 'docked where a group is, its tabs join it');
+  assert.deepEqual(tabs(dockGroup(layout, layout.groups[1].id, 'right', undefined, [layout.groups[0].id])), ['right:new,source>source', 'right:chat:a>chat:a'],
+    'a group in a window of its own is not on that side, so the docked group stays apart from it');
   assert.deepEqual(tabs(dockGroup(layout, layout.groups[1].id, 'left')), ['right:new,source>source', 'left:chat:a>chat:a']);
   assert.deepEqual(tabs(mergeGroup(layout, layout.groups[0].id)), ['float:chat:a,new,source>source'], 'the first group joins the next one');
 });

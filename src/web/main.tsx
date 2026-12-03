@@ -1010,7 +1010,9 @@ function ChatItems({ taskId, version, working, cache, revisions, children }: { t
       });
     } catch (e) { setError(e instanceof Error ? e.message : String(e)); }
   }, [taskId, request, cache, revisions]);
-  useEffect(() => { void load(); }, [load, version]);
+  // A read already under way may predate the change, such as the task's last
+  // reply as it finishes, after which nothing polls: it reads again.
+  useEffect(() => { request.cancel(); void load(); }, [load, version]);
   useEffect(() => {
     if (!working) return;
     const timer = setInterval(() => { if (!document.hidden || popoutVisible()) void load(); }, 2500);
@@ -1828,7 +1830,8 @@ function App() {
   // An agent looks into the problems as a new task the author can edit first.
   const draftInvestigation = (text: string) => {
     setNewDraft(current => current.trim() ? current.trimEnd() + '\n\n' + text : text);
-    setSelected(''); setPage('manuscript'); setManuscriptView('task'); setRegion(false);
+    // New task comes forward among the panels, where the draft is.
+    setSelected(''); setPage('manuscript'); showManuscriptPanel('task'); setRegion(false);
   };
   // What the paper's checked citations and suggestions do: a quote opens the
   // cited work in the Library, a suggestion becomes a task draft or goes.
@@ -2176,8 +2179,13 @@ function App() {
   // Opening a task brings its chat forward among the panels, as the chat came
   // beside the review before, in a tab of its own; panels the author hid
   // stay hidden.
+  // Back on the manuscript from a task, its chat stays open, and New task
+  // comes forward for the next request.
+  const leftTask = useRef<string | undefined>(undefined);
   useEffect(() => {
     if (task && task.mode !== 'citations') panels.reveal(chatTab(task.id), { show: false });
+    else if (!task && leftTask.current) panels.reveal(NEW_TASK, { show: false });
+    leftTask.current = task?.id;
   }, [task?.id]);
   // A phone's Chat view shows the open task's chat, even one closed in a
   // wider window, which has no tab strip to bring it back from.

@@ -161,12 +161,13 @@ export function detachTab(layout: Layout, tab: string, where: { nextTo: string }
 
 /** A whole group docked elsewhere, or floating at a place. Docked on a side
  *  that has a group already, its tabs join that group: groups stack on a
- *  side only when a tab splits off on purpose. */
-export function dockGroup(layout: Layout, groupId: string, dock: Dock, float?: Rect): Layout {
+ *  side only when a tab splits off on purpose. Groups in windows of their
+ *  own (`away`) are not on that side of the page, so it joins none of them. */
+export function dockGroup(layout: Layout, groupId: string, dock: Dock, float?: Rect, away: readonly string[] = []): Layout {
   // Already on that side, as when it comes back from filling the window or
   // from a window of its own, it keeps its place beside the others.
   if (dock !== 'float' && layout.groups.find(group => group.id === groupId)?.dock === dock) return layout;
-  const there = dock === 'float' ? undefined : layout.groups.find(group => group.dock === dock && group.id !== groupId);
+  const there = dock === 'float' ? undefined : layout.groups.find(group => group.dock === dock && group.id !== groupId && !away.includes(group.id));
   if (there) return mergeGroup(layout, groupId, there.id);
   return { ...layout, groups: layout.groups.map(group => group.id === groupId ? { ...group, dock, ...float ? { float } : {} } : group) };
 }
