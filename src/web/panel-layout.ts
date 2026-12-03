@@ -97,6 +97,16 @@ export function normalize(layout: Layout): Layout {
 
 export const groupOf = (layout: Layout, tab: string) => layout.groups.find(group => group.tabs.includes(tab));
 
+/** The tab a group shows: the one in front while it is open; otherwise, as
+ *  for a closed editor that keeps its place for when it opens again, its
+ *  nearest open neighbour. */
+export function frontTab(group: Group, open: (tab: string) => boolean): string | undefined {
+  if (open(group.selected)) return group.selected;
+  const at = group.tabs.indexOf(group.selected);
+  for (let step = 1; step < group.tabs.length; step++) for (const index of [at - step, at + step]) if (index >= 0 && index < group.tabs.length && open(group.tabs[index])) return group.tabs[index];
+  return group.tabs.find(open);
+}
+
 /** A tab in front, added first if it has no group: a chat joins the other
  *  chats, any other tab the group with New task. Added behind, it leaves its
  *  group's tab in front. */

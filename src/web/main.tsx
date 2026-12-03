@@ -2122,11 +2122,6 @@ function App() {
   const taskChat = task ? chatTab(task.id) : '';
   const chatGroup = task ? groupOf(panels.layout, taskChat) : undefined;
   const chatAway = Boolean(chatGroup && panels.popouts[chatGroup.id]);
-  // A narrow window's one panel shows the tab last brought forward, whatever
-  // each group has in front, and never fills the window.
-  const inFront = (tab: string) => narrow ? panels.active === tab && Boolean(groupOf(panels.layout, tab)) : panels.shows(tab);
-  const conversationVisible = mobile ? taskTab === 'conversation'
-    : Boolean(chatGroup && inFront(taskChat) && (chatAway || (!panels.hidden && (narrow || !panels.filled || panels.filled === chatGroup.id))));
   // On a computer, a change's source opens in a tab beside the conversation,
   // in the editor the manuscript uses, with the round's changes in the text
   // and Accept and Reject on each; the editor and the review follow each
@@ -2164,6 +2159,21 @@ function App() {
       });
     },
     onLine: (file, line) => { if (manuscriptMode.current === 'changes') manuscriptReview.current?.select(file, line); } });
+  // The tabs there are now, as the panels list them (panelTabs): New task,
+  // each source while its editor is open, and this paper's tasks' chats.
+  const tabOpen = (tab: string) => {
+    if (tab === NEW_TASK) return true;
+    if (tab === SOURCE) return Boolean(manuscriptSource.tab && manuscriptSource.panel);
+    if (tab === TASK_SOURCE) return Boolean(task && taskSource.tab && taskSource.panel);
+    const id = chatTask(tab), item = id ? state?.tasks.find(other => other.id === id) : undefined;
+    return Boolean(item && project && item.projectId === project.id && item.mode !== 'citations');
+  };
+  // A narrow window's one panel shows the tab last brought forward, whatever
+  // each group has in front, and never fills the window; elsewhere a group
+  // shows its tab in front, or its nearest open one (frontTab).
+  const inFront = (tab: string) => narrow ? panels.active === tab && Boolean(groupOf(panels.layout, tab)) : panels.shows(tab, tabOpen);
+  const conversationVisible = mobile ? taskTab === 'conversation'
+    : Boolean(chatGroup && inFront(taskChat) && (chatAway || (!panels.hidden && (narrow || !panels.filled || panels.filled === chatGroup.id))));
   // Phones show New task or the source in place of the PDF; elsewhere they
   // come forward among the panels.
   function showManuscriptPanel(panel: 'task' | 'source', focus = false) {

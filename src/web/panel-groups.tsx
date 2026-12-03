@@ -11,7 +11,7 @@ import { ActionMenu } from './action-menu.tsx';
 import { Icon } from './icons.tsx';
 import { t } from './i18n.ts';
 import {
-  closeTab, detachTab, dockGroup, DOCKS, dropZone, EDGES, fitFloat, groupOf, groupZone, MAIN_HEIGHT, MAIN_WIDTH, mergeGroup, migrateLayout, MIN_HEIGHT, MIN_WIDTH,
+  closeTab, detachTab, dockGroup, DOCKS, dropZone, frontTab, EDGES, fitFloat, groupOf, groupZone, MAIN_HEIGHT, MAIN_WIDTH, mergeGroup, migrateLayout, MIN_HEIGHT, MIN_WIDTH,
   moveTab, NEW_TASK, normalize, openTab, parseLayout, resizeFloat, retainTabs, select, tabIndex, type Dock, type Edge, type Group, type Layout, type Rect,
 } from './panel-layout.ts';
 
@@ -97,7 +97,8 @@ export function usePanelLayout() {
     hidden: Boolean(layout.hidden),
     setHidden(hidden: boolean) { if (hidden) setFilled(null); setLayout(current => ({ ...current, hidden })); },
     /** The tab in front of the group that holds it, if any. */
-    shows: (tab: string) => Boolean(groupOf(layout, tab)?.selected === tab),
+    /** Whether a tab is the one its group shows, given which tabs are open. */
+    shows: (tab: string, open: (tab: string) => boolean = () => true) => { const group = groupOf(layout, tab); return Boolean(group && frontTab(group, open) === tab); },
     /** Brings every panel window forward, as the toolbar's button does. */
     showWindows: () => { for (const popout of Object.values(popouts)) popout.window.focus(); },
     /** The page's document and each panel window's, where a tab may be. */
@@ -140,15 +141,11 @@ export function PanelGroups({ panels, tabs, enabled, middle, lead, title, label,
   const byId = new Map(tabs.map(tab => [tab.id, tab]));
   // Each group as shown: only the tabs there are now. A group with none
   // (a paper's chats while another paper is open) waits, unseen.
-  // A tab in front that has gone, such as a closed editor, which keeps its
-  // place for when it opens again, leaves its nearest neighbour in front.
-  const nearest = (group: Group) => {
-    const at = group.tabs.indexOf(group.selected);
-    for (let step = 1; step < group.tabs.length; step++) for (const index of [at - step, at + step]) if (byId.has(group.tabs[index])) return group.tabs[index];
-  };
+  // A tab in front that has gone leaves its nearest neighbour in front
+  // (frontTab), as the page reckons too.
   const shown = layout.groups.map(group => {
     const here = group.tabs.filter(tab => byId.has(tab)), own = [...here.filter(tab => byId.get(tab)!.pinned), ...here.filter(tab => !byId.get(tab)!.pinned)];
-    return { group, own, selected: own.includes(group.selected) ? group.selected : nearest(group) ?? own[0] };
+    return { group, own, selected: frontTab(group, tab => byId.has(tab)) ?? own[0] };
   }).filter(entry => entry.own.length);
   // A tab that turns up outside every group joins one.
   const missing = tabs.filter(tab => !groupOf(layout, tab.id)).map(tab => tab.id).join(',');

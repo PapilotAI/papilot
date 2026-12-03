@@ -611,6 +611,14 @@ html:is([lang=zh-CN],[lang=zh-Hant]) .hero .review-page :is(del,ins){white-space
 .tb-tab{display:inline-flex;align-items:center;gap:6px;height:30px;padding:0 6px;color:var(--text)}
 .tb-tab .ic{width:15px;height:15px}
 .tb-picked:empty{display:none}
+/* The side panels' tabs: New task as an icon, then the chat's tab, the one
+   in front underlined, as in the app's tab strip. */
+.app-tb.side .tb-tab,.sync-tb .tb-tab{position:relative;flex:0 1 auto;min-width:0;max-width:200px;padding:0 8px;font-size:12px}
+.tb-tab.tb-front::after{content:"";position:absolute;inset:auto 6px -8px;border-bottom:2px solid var(--button)}
+.tb-pin{color:var(--text-2)}
+.tb-pin+.tb-tab{margin-left:4px}
+.tb-tab-label{min-width:0;overflow:hidden;text-overflow:ellipsis}
+.tb-tab .tb-close{width:12px;height:12px;color:var(--text-3)}
 .review-head .pressed{background:var(--bg-hover)}
 .tb-seg>b.pressed{background:var(--bg-hover)}
 /* A revision replaces the first attempt in place. */

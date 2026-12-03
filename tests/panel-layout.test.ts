@@ -1,8 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  chatTab, closeTab, defaultLayout, detachTab, dockGroup, dropZone, fitFloat, groupZone, mergeGroup, migrateLayout, moveTab, select,
-  NEW_TASK, openTab, parseLayout, resizeFloat, retainTabs, SOURCE, tabIndex, type Layout,
+  chatTab, closeTab, frontTab, defaultLayout, detachTab, dockGroup, dropZone, fitFloat, groupZone, mergeGroup, migrateLayout, moveTab, select,
+  NEW_TASK, openTab, parseLayout, resizeFloat, retainTabs, SOURCE, tabIndex, TASK_SOURCE, type Layout,
 } from '../src/web/panel-layout.ts';
 
 const area = { width: 1000, height: 800 };
@@ -142,4 +142,12 @@ test('each chat opened has a tab of its own, after the others', () => {
   layout = openTab(layout, chatTab('b'));
   assert.deepEqual(tabs(layout), ['right:new,source,chat:a,chat:b>chat:b']);
   assert.deepEqual(tabs(openTab(layout, chatTab('a'))), ['right:new,source,chat:a,chat:b>chat:a'], 'an open chat only comes forward');
+});
+
+test('a group shows its tab in front while open, else its nearest open neighbour', () => {
+  const group = { id: 'g1', dock: 'right' as const, tabs: [NEW_TASK, chatTab('a'), TASK_SOURCE, chatTab('b')], selected: TASK_SOURCE };
+  assert.equal(frontTab(group, () => true), TASK_SOURCE);
+  assert.equal(frontTab(group, tab => tab !== TASK_SOURCE), chatTab('a'), 'a closed editor leaves the tab before it in front');
+  assert.equal(frontTab(group, tab => tab === chatTab('b')), chatTab('b'));
+  assert.equal(frontTab(group, () => false), undefined);
 });
