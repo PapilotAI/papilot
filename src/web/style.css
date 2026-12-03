@@ -510,6 +510,9 @@ body.moving-panel{-webkit-user-select:none;user-select:none}
 /* A group in a window of its own fills it. */
 .popout-panel{flex:1;min-height:0;display:flex;flex-direction:column}
 .popout-panel>.panel-group{flex:1;min-height:0}
+/* A tab dragged from another window joins this group when it lands here. */
+.popout-panel{position:relative}
+.popout-panel[data-drop]::after{content:"";position:absolute;inset:4px;z-index:30;border:2px dashed var(--accent);border-radius:var(--r);background:color-mix(in srgb,var(--accent) 8%,transparent);pointer-events:none}
 /* Without a title bar (macOS, in the app), the tabs start after the traffic
    lights and their empty space moves the window. */
 .popout-panel[data-traffic-lights] .panel-strip{padding-inline-start:78px;-webkit-app-region:drag}

@@ -49,7 +49,7 @@
 .source-panel-away{justify-content:center;align-items:center;gap:12px;padding:24px 16px}
 .source-panel-away>.source-panel-message{padding:0}
 .source-panel-away-actions{display:flex;flex-wrap:wrap;justify-content:center;gap:8px}
-.popout-root{position:fixed;inset:0;display:flex;flex-direction:column;background:var(--bg);color:var(--text);font:13px/1.45 var(--sans)}
+.popout-root{position:fixed;inset:0;display:flex;flex-direction:column;background:var(--bg);color:var(--text)}
 .popout-source{flex:1;min-height:0;display:flex;flex-direction:column}
 .popout-source-header{display:flex;align-items:center;gap:8px;min-height:40px;padding:4px 8px 4px 14px;border-bottom:1px solid var(--line);color:var(--text-2);font-size:12px}
 .popout-source-file{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--text);font-weight:500}
