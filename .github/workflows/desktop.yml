@@ -114,6 +114,7 @@ jobs:
         with:
           path: ${{ steps.desktop-packages.outputs.dir }}
           key: ${{ steps.desktop-packages.outputs.key }}
+      - run: node scripts/check-install-scripts.mjs
       - run: npm ci
       # Making the installers takes most of a full build. The smoke tests
       # launch the unpacked app, which --dir builds by itself.

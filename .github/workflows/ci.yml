@@ -43,6 +43,7 @@ jobs:
           cache-dependency-path: |
             package-lock.json
             engine/package-lock.json
+      - run: node scripts/check-install-scripts.mjs
       - run: npm ci
       - run: npm run setup:review
       - name: Install TeX for PDF integration tests
@@ -113,6 +114,7 @@ jobs:
           cache-dependency-path: |
             package-lock.json
             engine/package-lock.json
+      - run: node scripts/check-install-scripts.mjs
       - run: npm ci
       - run: npm run setup:review
       - name: Install TeX
@@ -178,6 +180,7 @@ jobs:
           cache-dependency-path: |
             package-lock.json
             engine/package-lock.json
+      - run: node scripts/check-install-scripts.mjs
       - run: npm ci
       - run: npm run setup:review
       - name: Install TeX
@@ -450,6 +453,7 @@ jobs:
             package-lock.json
             engine/package-lock.json
             vscode/package-lock.json
+      - run: node scripts/check-install-scripts.mjs
       - run: npm ci
       - run: npm run setup:review
       - run: npm --prefix vscode ci
@@ -516,6 +520,7 @@ jobs:
             package-lock.json
             engine/package-lock.json
             vscode/package-lock.json
+      - run: node scripts/check-install-scripts.mjs
       - run: npm ci
       - run: npm run setup:review
       - run: npm run typecheck
@@ -576,11 +581,23 @@ jobs:
     with:
       quick: ${{ needs.changes.outputs.desktop == 'quick' }}
 
+  dependency-review:
+    name: Dependency review
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/dependency-review-action@bbc44d14a204704ccc493733616cd1e93a0321ec # v5.0.1
+        with:
+          fail-on-severity: high
+          fail-on-scopes: runtime, development, unknown
+
   # The check to require: it passes when every job above passed or was not needed.
   passed:
     name: CI passed
     if: always()
-    needs: [check, review, interface, vscode, windows, changes, desktop]
+    needs: [check, review, interface, vscode, windows, dependency-review, changes, desktop]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -591,6 +608,7 @@ jobs:
           INTERFACE_RESULT: ${{ needs.interface.result }}
           VSCODE_RESULT: ${{ needs.vscode.result }}
           WINDOWS_RESULT: ${{ needs.windows.result }}
+          DEPENDENCY_REVIEW_RESULT: ${{ needs.dependency-review.result }}
           CHANGES_RESULT: ${{ needs.changes.result }}
           DESKTOP_SCOPE: ${{ needs.changes.outputs.desktop }}
           DESKTOP_RESULT: ${{ needs.desktop.result }}

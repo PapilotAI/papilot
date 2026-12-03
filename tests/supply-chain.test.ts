@@ -2,8 +2,14 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
+import { parse as parseYaml } from 'yaml';
+import {
+  checkAllLockfiles,
+  findUnexpectedInstallScripts,
+} from '../scripts/check-install-scripts.mjs';
 
 const COMMIT_SHA = /^[0-9a-f]{40}$/;
+const MIN_COOLDOWN_DAYS = 3;
 
 function workflowFiles(dir: string): string[] {
   const results: string[] = [];
@@ -15,9 +21,36 @@ function workflowFiles(dir: string): string[] {
   return results.sort();
 }
 
-function packageNameFromLockKey(key: string): string {
-  const index = key.lastIndexOf('node_modules/');
-  return index >= 0 ? key.slice(index + 'node_modules/'.length) : key;
+function collectActionUses(doc: unknown, file: string): Array<{ where: string; target: string }> {
+  const uses: Array<{ where: string; target: string }> = [];
+  if (!doc || typeof doc !== 'object') return uses;
+  const record = doc as Record<string, unknown>;
+
+  const checkSteps = (steps: unknown, prefix: string) => {
+    if (!Array.isArray(steps)) return;
+    steps.forEach((step, index) => {
+      if (step && typeof step === 'object' && typeof (step as Record<string, unknown>).uses === 'string') {
+        uses.push({ where: `${file} ${prefix}.steps[${index}]`, target: (step as Record<string, string>).uses.trim() });
+      }
+    });
+  };
+
+  if (record.jobs && typeof record.jobs === 'object' && !Array.isArray(record.jobs)) {
+    for (const [jobId, job] of Object.entries(record.jobs as Record<string, unknown>)) {
+      if (!job || typeof job !== 'object') continue;
+      const jobRecord = job as Record<string, unknown>;
+      if (typeof jobRecord.uses === 'string') {
+        uses.push({ where: `${file} jobs.${jobId}`, target: jobRecord.uses.trim() });
+      }
+      checkSteps(jobRecord.steps, `jobs.${jobId}`);
+    }
+  }
+
+  if (record.runs && typeof record.runs === 'object' && !Array.isArray(record.runs)) {
+    checkSteps((record.runs as Record<string, unknown>).steps, 'runs');
+  }
+
+  return uses;
 }
 
 test('every external GitHub Action in .github is pinned to a full commit SHA', () => {
@@ -27,72 +60,108 @@ test('every external GitHub Action in .github is pinned to a full commit SHA', (
   ];
   assert.ok(files.length > 0, 'expected workflow or action YAML files');
   const unpinned: string[] = [];
+  let checked = 0;
+
   for (const file of files) {
-    const lines = fs.readFileSync(file, 'utf8').split(/\r?\n/);
-    for (let i = 0; i < lines.length; i++) {
-      const match = /^\s*(?:-\s*)?uses:\s*([^\s#]+)/.exec(lines[i]);
-      if (!match) continue;
-      const target = match[1].replace(/^['"]|['"]$/g, '');
+    const doc = parseYaml(fs.readFileSync(file, 'utf8'));
+    for (const { where, target } of collectActionUses(doc, file)) {
       if (target.startsWith('./')) continue;
+      checked++;
       const at = target.lastIndexOf('@');
       const ref = at >= 0 ? target.slice(at + 1) : '';
-      if (!COMMIT_SHA.test(ref)) unpinned.push(`${file}:${i + 1} (${target})`);
+      if (!COMMIT_SHA.test(ref)) unpinned.push(`${where} (${target})`);
     }
   }
+
+  assert.ok(checked > 0, 'expected at least one external GitHub Action reference');
   assert.deepEqual(unpinned, [], `Pin external GitHub Actions to a 40-character commit SHA:\n${unpinned.join('\n')}`);
 });
 
-test('Dependabot enforces a cooldown period on every ecosystem update rule', () => {
-  const content = fs.readFileSync(path.join('.github', 'dependabot.yml'), 'utf8');
-  const blocks = content.split(/(?=^[ \t]*-[ \t]+package-ecosystem:)/m).slice(1);
-  assert.ok(blocks.length >= 2, 'expected github-actions and npm update rules in dependabot.yml');
-  for (const block of blocks) {
-    const eco = /package-ecosystem:[ \t]*["']?([^\s"']+)["']?/.exec(block)?.[1];
-    assert.ok(eco, `expected package-ecosystem in block:\n${block}`);
-    assert.match(block, /^[ \t]+cooldown:[ \t]*$/m, `Dependabot rule for ${eco} must define a cooldown block`);
-    const days = Number(/^[ \t]+default-days:[ \t]*(\d+)[ \t]*$/m.exec(block)?.[1] ?? NaN);
-    assert.ok(Number.isInteger(days) && days >= 3, `Dependabot cooldown default-days for ${eco} must be at least 3 days`);
+test('Dependabot enforces cooldown periods across every ecosystem and composite action directory', () => {
+  const config = parseYaml(fs.readFileSync(path.join('.github', 'dependabot.yml'), 'utf8')) as {
+    updates?: Array<{
+      'package-ecosystem'?: string;
+      directory?: string;
+      directories?: string[];
+      cooldown?: Record<string, unknown>;
+    }>;
+  };
+  const updates = config?.updates ?? [];
+  assert.ok(updates.length >= 2, 'expected github-actions and npm update rules in dependabot.yml');
+
+  const cooldownFields = ['default-days', 'semver-major-days', 'semver-minor-days', 'semver-patch-days'] as const;
+  let actionsDirs: string[] = [];
+
+  for (const rule of updates) {
+    const eco = rule['package-ecosystem'] ?? 'unknown';
+    assert.ok(rule.cooldown && typeof rule.cooldown === 'object', `Dependabot rule for ${eco} must define a cooldown block`);
+    const defaultDays = rule.cooldown['default-days'];
+    assert.ok(
+      typeof defaultDays === 'number' && Number.isInteger(defaultDays) && defaultDays >= MIN_COOLDOWN_DAYS,
+      `Dependabot cooldown default-days for ${eco} must be an integer >= ${MIN_COOLDOWN_DAYS}`,
+    );
+    for (const field of cooldownFields) {
+      const value = rule.cooldown[field];
+      if (value === undefined) continue;
+      assert.ok(
+        typeof value === 'number' && Number.isInteger(value) && value >= MIN_COOLDOWN_DAYS,
+        `Dependabot cooldown ${field} for ${eco} must be an integer >= ${MIN_COOLDOWN_DAYS}`,
+      );
+    }
+    if (eco === 'github-actions') {
+      actionsDirs = rule.directories ?? (rule.directory ? [rule.directory] : []);
+    }
+  }
+
+  const compositeActionDirs = workflowFiles(path.join('.github', 'actions'))
+    .filter((file) => path.basename(file) === 'action.yml' || path.basename(file) === 'action.yaml')
+    .map((file) => `/${path.dirname(file).split(path.sep).join('/')}`);
+  for (const dir of compositeActionDirs) {
+    assert.ok(
+      actionsDirs.includes(dir),
+      `Dependabot github-actions directories must include composite action directory ${dir}`,
+    );
   }
 });
 
-// Packages explicitly reviewed and allowed to run npm lifecycle install scripts.
-// If a dependency update adds a new package with hasInstallScript, inspect its
-// install script before adding it here.
-const ALLOWED_INSTALL_SCRIPTS: Record<string, ReadonlySet<string>> = {
-  'package-lock.json': new Set([
-    '@google/genai',
-    'electron-winstaller',
-    'esbuild',
-    'fsevents',
-    'koffi',
-    'protobufjs',
-  ]),
-  'engine/package-lock.json': new Set([
-    'esbuild',
-    'fsevents',
-  ]),
-  'vscode/package-lock.json': new Set([
-    '@vscode/vsce-sign',
-    'esbuild',
-    'keytar',
-  ]),
-};
-
 test('lockfiles do not introduce unreviewed npm install scripts', () => {
-  for (const [lockfile, allowed] of Object.entries(ALLOWED_INSTALL_SCRIPTS)) {
-    const lock = JSON.parse(fs.readFileSync(lockfile, 'utf8')) as {
-      packages?: Record<string, { version?: string; hasInstallScript?: boolean }>;
-    };
-    const unexpected: string[] = [];
-    for (const [key, meta] of Object.entries(lock.packages ?? {})) {
-      if (!key || !meta?.hasInstallScript) continue;
-      const name = packageNameFromLockKey(key);
-      if (!allowed.has(name)) unexpected.push(`${name}@${meta.version ?? 'unknown'} (${key})`);
-    }
-    assert.deepEqual(
-      unexpected,
-      [],
-      `Unexpected package(s) with npm install scripts in ${lockfile}. Inspect their install scripts before adding them to ALLOWED_INSTALL_SCRIPTS:\n${unexpected.join('\n')}`,
-    );
-  }
+  checkAllLockfiles();
+
+  const allowed = new Set(['esbuild']);
+  assert.deepEqual(
+    findUnexpectedInstallScripts(
+      {
+        packages: {
+          '': { version: '1.0.0' },
+          'node_modules/my-esbuild': { name: 'esbuild', version: '0.28.2', hasInstallScript: true },
+        },
+      },
+      allowed,
+      'alias-allowed',
+    ),
+    [],
+  );
+
+  assert.deepEqual(
+    findUnexpectedInstallScripts(
+      {
+        packages: {
+          '': { version: '1.0.0' },
+          'node_modules/esbuild': { name: 'evil-pkg', version: '1.0.0', hasInstallScript: true },
+        },
+      },
+      allowed,
+      'alias-spoof',
+    ),
+    ['evil-pkg@1.0.0 (node_modules/esbuild)'],
+  );
+
+  assert.throws(
+    () => findUnexpectedInstallScripts({ lockfileVersion: 1 }, allowed, 'legacy'),
+    /must contain a v2\/v3 "packages" object/,
+  );
+  assert.throws(
+    () => findUnexpectedInstallScripts({ packages: {} }, allowed, 'empty'),
+    /empty "packages" object/,
+  );
 });
