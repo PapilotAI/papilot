@@ -16,6 +16,7 @@ Notable changes to Papilot, newest first. The format follows [Keep a Changelog](
 
 ### Fixed
 
+- Show typeset review changes for LaTeX files loaded with `\import{directory}{file}`.
 - Fix **Edit source (`E`)**, source-to-PDF navigation, build problem placement, and TeX log attribution on Windows when project folders or filenames contain non-ASCII characters under legacy ANSI code pages (such as Simplified Chinese CP936/GBK), including byte sequences that also decode as valid UTF-8. ([#375](https://github.com/PapilotAI/papilot/issues/375))
 - Let Antigravity read the current AI review's PDF on the first turn and when continuing, including after moving the paper. When a tool needs approval during AI review, Papilot reports the permission error. ([#374](https://github.com/PapilotAI/papilot/issues/374))
 - Saving a task's LaTeX file, or committing a file open in the source editor, no longer occasionally stops the editor with “Field is not present in this state”. The bars beside changed lines and their marks along the scrollbar now stay in place and follow the new text they compare with.

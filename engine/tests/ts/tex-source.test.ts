@@ -1,10 +1,13 @@
 import { expect, it } from "vitest";
+import { buildOutline } from "../../src/core/outline.ts";
 import {
   bodyFiles,
   readingOrder,
   sourceInputs,
   structuralSource,
 } from "../../src/core/tex-source.ts";
+
+const noFile = () => null;
 
 it.each([
   String.raw`\Verb[fontsize=\small]|\frame{example}|`,
@@ -17,8 +20,8 @@ it.each([
   expect(source.length).toBe(text.length);
   expect(source).not.toContain("\\frame");
   expect(source).toContain("\\end{itemize}");
-  expect(sourceInputs(source, "paper/main.tex")).toEqual([
-    { file: "paper/actual.tex", line: 1 },
+  expect(sourceInputs(source, "paper/main.tex", noFile)).toEqual([
+    { file: "paper/actual.tex", line: 1, importDirs: [] },
   ]);
 });
 
@@ -40,8 +43,8 @@ Text. \input{actual}`;
   );
   expect(source).not.toContain("\\frame");
   expect(source).not.toContain("\\begin");
-  expect(sourceInputs(source, "paper/main.tex")).toEqual([
-    { file: "paper/actual.tex", line: 10 },
+  expect(sourceInputs(source, "paper/main.tex", noFile)).toEqual([
+    { file: "paper/actual.tex", line: 10, importDirs: [] },
   ]);
 });
 
@@ -68,9 +71,90 @@ it("distinguishes escaped percent from a comment after a line break command", ()
   const source =
     structuralSource(String.raw`\% visible \input{one} \\% \input{hidden}
 \input{two}`);
-  expect(sourceInputs(source, "main.tex").map((i) => i.file)).toEqual([
+  expect(sourceInputs(source, "main.tex", noFile).map((i) => i.file)).toEqual([
     "one.tex",
     "two.tex",
+  ]);
+});
+
+it("discovers imported body files in the reading order and outline", () => {
+  const main = "paper/main.tex",
+    chapter = "paper/sections/body.tex",
+    files: Record<string, string> = {
+      [main]: String.raw`\begin{document}
+Before.
+% \import{sections}{ignored}
+\import *{sections/}% comment between arguments
+  {body}
+After.
+\end{document}`,
+      [chapter]: "\\section{Imported section}\nBody text.",
+    },
+    read = (file: string) => files[file];
+  expect(sourceInputs(structuralSource(files[main]), main, noFile)).toEqual([
+    { file: chapter, line: 4, importDirs: ["paper/sections"] },
+  ]);
+  expect(bodyFiles(read, main)).toEqual([main, chapter]);
+  const order = readingOrder(read, main);
+  expect(order.at(main, 1)!).toBeLessThan(order.at(chapter, 1)!);
+  expect(order.at(chapter, 1)!).toBeLessThan(order.at(main, 5)!);
+  expect(order.broken(order.at(main, 1)!, order.at(main, 5)!)).toBe(false);
+  expect(buildOutline(read, main).nodes).toMatchObject([
+    { file: chapter, title: "Imported section" },
+  ]);
+});
+
+it.each([true, false])("resolves inputs within an import before the document directory (shadow file %s)", (shadow) => {
+  const main = "paper/main.tex",
+    detail = "paper/sections/detail.tex",
+    files: Record<string, string> = {
+      [main]: "\\begin{document}\n\\import{sections}{body.tex}\n\\input{root-only}\n\\end{document}",
+      "paper/sections/body.tex": "\\input{detail}\n",
+      [detail]: "\\section{Imported detail}\nActual detail.\n",
+      "paper/root-only.tex": "\\section{Root detail}\nRoot text.\n",
+      "paper/sections/root-only.tex": "\\section{Wrong scope}\n",
+      ...(shadow ? { "paper/detail.tex": "\\section{Wrong detail}\nShadow text.\n" } : {}),
+    },
+    read = (file: string) => files[file];
+  expect(bodyFiles(read, main)).toEqual([main, "paper/root-only.tex", "paper/sections/body.tex", detail]);
+  const order = readingOrder(read, main);
+  expect(order.at(detail, 1)).not.toBeNull();
+  expect(order.at("paper/detail.tex", 1)).toBeNull();
+  expect(order.at(detail, 1)!).toBeLessThan(order.at("paper/root-only.tex", 1)!);
+  expect(buildOutline(read, main).nodes.map(({ file, title }) => ({ file, title }))).toEqual([
+    { file: detail, title: "Imported detail" },
+    { file: "paper/root-only.tex", title: "Root detail" },
+  ]);
+});
+
+it("tracks a shared input read under two different import directories", () => {
+  const main = "main.tex",
+    files: Record<string, string> = {
+      [main]: "\\begin{document}\n\\import{one}{body}\n\\import{two}{body}\n\\end{document}",
+      "one/body.tex": "\\input{shared}\n",
+      "two/body.tex": "\\input{shared}\n",
+      "shared.tex": "\\input{detail}\n",
+      "one/detail.tex": "\\section{One}\nOne text.\n",
+      "two/detail.tex": "\\section{Two}\nTwo text.\n",
+    },
+    read = (file: string) => files[file];
+  expect(bodyFiles(read, main)).toEqual(Object.keys(files).sort());
+  const order = readingOrder(read, main);
+  expect([...order.files].sort()).toEqual(Object.keys(files).sort());
+  expect(order.at("shared.tex", 0)).toBeNull();
+  expect(order.at("one/detail.tex", 1)).not.toBeNull();
+  expect(order.at("two/detail.tex", 1)).not.toBeNull();
+  expect(buildOutline(read, main).nodes.map((node) => node.file)).toEqual(["one/detail.tex", "two/detail.tex"]);
+});
+
+it("ignores imports that do not resolve to a literal project path", () => {
+  const source = String.raw`\import{\dynamic}{body}
+\import{/absolute}{body}
+\import{chapters}{/absolute.tex}
+\import{../../outside}{body}
+\import{}{local.tex}`;
+  expect(sourceInputs(source, "paper/main.tex", noFile)).toEqual([
+    { file: "paper/local.tex", line: 5, importDirs: ["paper"] },
   ]);
 });
 

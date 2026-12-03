@@ -1,5 +1,5 @@
-import path from "node:path";
 import { createHash } from "node:crypto";
+import { resolveSourceInput } from "./tex-source.ts";
 import type { Heading, Ranges, SectionRef, Span } from "../types.ts";
 const LEVELS: Record<string, number> = {
   part: 0,
@@ -10,7 +10,7 @@ const LEVELS: Record<string, number> = {
   subsubsection: 4,
 };
 const COMMAND =
-  /^\s*\\(part|chapter|addchap|section|subsection|subsubsection|input|include|subfile|appendix|mainmatter|frontmatter|backmatter)\b(\*)?/;
+  /^\s*\\(part|chapter|addchap|section|subsection|subsubsection|input|include|subfile|import|appendix|mainmatter|frontmatter|backmatter)\b(\*)?/;
 export const stripComments = (text: string) =>
   text.replace(/(?<!\\)%[^\n]*/g, "");
 export function sourceLines(text: string) {
@@ -73,31 +73,18 @@ export function buildOutline(
     counters: number[] | null;
     appendix: boolean;
   };
-  const base = path.posix.dirname(main),
-    nodes: Draft[] = [],
+  const nodes: Draft[] = [],
     stack: Draft[] = [],
     warnings: string[] = [],
     used = new Set<string>();
   const counters = [0, 0, 0, 0, 0];
   let appendix = false,
     numbered = true;
-  const resolve = (value: string) => {
-    value = value.trim();
-    if (!value || /[\\#]/.test(value)) return null;
-    const file = path.posix.normalize(path.posix.join(base, value));
-    return file === ".." ||
-      file.startsWith("../") ||
-      path.posix.isAbsolute(value)
-      ? null
-      : path.posix.extname(file)
-        ? file
-        : file + ".tex";
-  };
   const record = (file: string, line: number, root: boolean) => {
     if (root && (!stack.length || stack.at(-1)!.file !== file)) return;
     for (const node of stack) (node.points[file] ??= new Set()).add(line);
   };
-  const walk = (file: string, active: string[] = []) => {
+  const walk = (file: string, active: string[] = [], importDirs: readonly string[] = []) => {
     if (active.includes(file)) {
       warnings.push("Circular input: " + file);
       return;
@@ -156,17 +143,20 @@ export function buildOutline(
         continue;
       }
       const joined = lines.slice(i).join("\n"),
-        [value, end] = argument(joined, match[0].length);
-      if (value === null) {
+        start = match[0].length,
+        star = command === "import" && !match[2] ? /^\s*\*/.exec(joined.slice(start))?.[0] : undefined,
+        [first, firstEnd] = argument(joined, start + (star?.length ?? 0)),
+        [value, end] = command === "import" ? argument(joined, firstEnd) : [first, firstEnd];
+      if (first === null || value === null) {
         warnings.push(`Could not parse ${file}:${i + 1}`);
         i++;
         continue;
       }
       const consumed = joined.slice(0, end).split("\n").length;
-      if (["input", "include", "subfile"].includes(command)) {
+      if (["input", "include", "subfile", "import"].includes(command)) {
         if (!root) record(file, i + 1, root);
-        const child = resolve(value);
-        if (child) walk(child, [...active, file]);
+        const child = resolveSourceInput(read, main, value, command === "import" ? first : undefined, importDirs);
+        if (child) walk(child.file, [...active, file], child.importDirs);
         else
           warnings.push(`Dynamic input needs manual review: ${file}:${i + 1}`);
         i += consumed;

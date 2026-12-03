@@ -4,7 +4,7 @@ import { opcodes } from "./diff.ts";
 import { splitLines, textOf, withHashesAsync } from "./changes.ts";
 import { isFigure, type Project } from "./config.ts";
 import { atomicWriteAsync, readJson } from "./files.ts";
-import { bodyFiles, readingOrder, structuralSource, type ReadingOrder } from "./tex-source.ts";
+import { bodyFiles, IMPORT_COMMAND, readingOrder, structuralSource, type ReadingOrder } from "./tex-source.ts";
 import { revisionReaderAsync } from "./tasks.ts";
 import type { App } from "../server.ts";
 import type { ChangeBlock, PlaceView, RenderedRound, Round, Strip, Unit } from "../types.ts";
@@ -299,8 +299,10 @@ type Changed = Record<Side, { passages: Passage[]; version: Version | null }>;
 // Commands whose count or arguments number, label or cite things across the
 // document: changing them can change any page. References only read them.
 const NUMBERED =
-  /\\(?:begin|end)\s*\{[^}]*\}|\\[A-Za-z]*(?:cite|label)[A-Za-z]*\*?(?:\s*\[[^\]]*\])*\s*\{[^}]*\}|\\(?:part|chapter|(?:sub)*section|(?:sub)?paragraph|caption|footnote(?:mark|text)?|item|bibitem|tag|notag|nonumber|(?:ref)?stepcounter|addtocounter|setcounter|input|include|subfile)(?![A-Za-z@])\*?|\\\\/g;
+  /\\(?:begin|end)\s*\{[^}]*\}|\\[A-Za-z]*(?:cite|label)[A-Za-z]*\*?(?:\s*\[[^\]]*\])*\s*\{[^}]*\}|\\(?:part|chapter|(?:sub)*section|(?:sub)?paragraph|caption|footnote(?:mark|text)?|item|bibitem|tag|notag|nonumber|(?:ref)?stepcounter|addtocounter|setcounter|input|include|subfile|import)(?![A-Za-z@])\*?|\\\\/g;
 const numbering = (text: string) => (structuralSource(text).match(NUMBERED) ?? []).map((token) => token.replace(/\s+/g, "")).join("\n");
+const imports = (text: string) => JSON.stringify([...structuralSource(text).matchAll(new RegExp(IMPORT_COMMAND.source, "g"))]
+  .map(({ groups }) => [groups!.directory.trim(), groups!.imported.trim()]));
 const FLOAT = /figure|table|algorithm|listing/i;
 // Whether `offset` of a file lies inside a float environment.
 function inFloat(text: string, offset: number) {
@@ -343,6 +345,8 @@ async function changedPassages(
         b = textOf(fresh[file]);
       if (a === null || b === null) return null;
       if (file === project.main && preamble(a) !== preamble(b)) return null;
+      // An import's directory or file may change on a line below its command.
+      if ((a.includes("\\import") || b.includes("\\import")) && imports(a) !== imports(b)) return null;
       const before = splitLines(a),
         lines = splitLines(b);
       for (const [, i, j, x, y] of opcodes(before, lines).filter((op) => op[0] !== "equal")) {
