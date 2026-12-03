@@ -55,7 +55,9 @@ function usePdfNotePosition(card: RefObject<HTMLElement | null>, rect: Annotatio
       if (actionPoint) {
         // Keep the action at the pointer's page position while the editor
         // grows or flips at a viewport edge. The button is outside the card.
-        const point = { x: page.left + actionPoint.x * page.width, y: page.top + actionPoint.y * page.height };
+        // On a whole pixel, which some platforms snap the button to anyway
+        // (down, not to the nearest), so it stays within half a pixel.
+        const point = { x: Math.round(page.left + actionPoint.x * page.width), y: Math.round(page.top + actionPoint.y * page.height) };
         const gap = 24;
         if (right - point.x >= width + gap) { x = point.x + gap; y = point.y - 20; }
         else if (point.x - left >= width + gap) { x = point.x - width - gap; y = point.y - 20; }
