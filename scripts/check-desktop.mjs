@@ -329,6 +329,17 @@ try {
     await page.mouse.move(pagesBox.x + pagesBox.width / 2, pagesBox.y + pagesBox.height / 2, { steps: 8 }); await page.mouse.up();
   })()]);
   await expect(floated.locator('.popout-panel .source-panel').getByRole('textbox')).toContainText('Local paper.');
+  // On macOS it has no title bar: the traffic lights sit at the start of its
+  // tabs, whose empty space moves the window. Elsewhere the system frame stays.
+  const floatedStrip = floated.locator('.popout-panel .panel-strip');
+  const lights = await application.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().find(window => window.webContents.getURL() === 'about:blank')?.getWindowButtonPosition?.() ?? null);
+  if (process.platform === 'darwin') {
+    assert.deepEqual(lights, { x: 14, y: 15 });
+    assert.equal(await floatedStrip.evaluate(element => [getComputedStyle(element).getPropertyValue('-webkit-app-region'), getComputedStyle(element).paddingInlineStart].join(' ')), 'drag 78px');
+    assert.equal(await floatedStrip.locator('[role=tab]').first().evaluate(element => getComputedStyle(element).getPropertyValue('-webkit-app-region')), 'no-drag');
+  } else {
+    assert.equal(await floatedStrip.evaluate(element => getComputedStyle(element).getPropertyValue('-webkit-app-region')), 'none');
+  }
   await expect(page.locator('.panel-float')).toHaveCount(0);
   await floated.close();
   await expect(group.locator('[data-tab="source"]')).toHaveCount(1);

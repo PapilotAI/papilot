@@ -3,6 +3,10 @@ import { createPortal } from 'react-dom';
 import { openPopout, type Popout } from './popout-window.ts';
 import { browserStorage } from './storage.ts';
 import { desktopWindow } from './desktop-chrome.tsx';
+
+// On macOS the app gives a floating group's window no title bar: its tabs
+// hold the traffic lights and move the window (desktop/popout-windows.ts).
+const trafficLightsInStrip = desktopWindow && window.papilotDesktop?.platform === 'darwin';
 import { ActionMenu } from './action-menu.tsx';
 import { Icon } from './icons.tsx';
 import { t } from './i18n.ts';
@@ -595,7 +599,7 @@ export function PanelGroups({ panels, tabs, enabled, middle, lead, title, label,
           : <div key={edge} className="panel-edge" data-edge={edge} aria-hidden="true" {...resizerProps('float', entry.group)} title={undefined}/>)}
       </div>;
     })}
-    {enabled && shown.filter(entry => popouts[entry.group.id]).map(entry => createPortal(<div className="popout-panel">{groupView(entry, { movable: false, menu: true })}</div>, popouts[entry.group.id].root, entry.group.id))}
+    {enabled && shown.filter(entry => popouts[entry.group.id]).map(entry => createPortal(<div className="popout-panel" data-traffic-lights={trafficLightsInStrip || undefined}>{groupView(entry, { movable: false, menu: true })}</div>, popouts[entry.group.id].root, entry.group.id))}
     {enabled && drag?.target && !(drag.target.kind === 'float' && !drag.subject.tab && layout.groups.find(group => group.id === drag.subject.group)?.dock === 'float') && <div className="dock-preview" data-zone={drag.target.kind === 'dock' ? drag.target.dock : drag.target.kind} aria-hidden="true"
       style={{ left: drag.target.rect.x, top: drag.target.rect.y, width: drag.target.rect.width, height: drag.target.rect.height }}>
       {drag.target.kind === 'window' && <span>{t('Release to open in a new window')}</span>}

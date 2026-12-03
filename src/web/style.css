@@ -510,6 +510,10 @@ body.moving-panel{-webkit-user-select:none;user-select:none}
 /* A group in a window of its own fills it. */
 .popout-panel{flex:1;min-height:0;display:flex;flex-direction:column}
 .popout-panel>.panel-group{flex:1;min-height:0}
+/* Without a title bar (macOS, in the app), the tabs start after the traffic
+   lights and their empty space moves the window. */
+.popout-panel[data-traffic-lights] .panel-strip{padding-inline-start:78px;-webkit-app-region:drag}
+.popout-panel[data-traffic-lights] .panel-strip :is(button,[role=tab],.panel-tab,.dock-handle,.menu-anchor){-webkit-app-region:no-drag}
 .panel-toggle[aria-expanded=true]:not(:hover){background:transparent;color:var(--text-2)}
 .panel-toggle{position:relative}
 .panel-toggle>.attention-dot{position:absolute;top:5px;right:5px}
