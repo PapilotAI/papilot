@@ -2,6 +2,7 @@ import { Fragment, useEffect, useId, useLayoutEffect, useRef, useState, type CSS
 import { createPortal } from 'react-dom';
 import { openPopout, type Popout } from './popout-window.ts';
 import { browserStorage } from './storage.ts';
+import { desktopWindow } from './desktop-chrome.tsx';
 import { ActionMenu } from './action-menu.tsx';
 import { Icon } from './icons.tsx';
 import { t } from './i18n.ts';
@@ -194,6 +195,13 @@ export function PanelGroups({ panels, tabs, enabled, middle, lead, title, label,
   useEffect(() => {
     for (const id of Object.keys(popouts)) if (!enabled || !shownIds.split(',').includes(id)) closeWindow(id);
   }, [enabled, shownIds, popouts]);
+  // In the desktop app a group floats only in a window: one left floating in
+  // the page, as when its window closes or one is saved from a browser, docks
+  // on the right instead.
+  const strayFloats = desktopWindow && windows && enabled ? layout.groups.filter(group => group.dock === 'float' && !popouts[group.id]).map(group => group.id).join(',') : '';
+  useEffect(() => {
+    if (strayFloats) update(current => strayFloats.split(',').reduce((next, id) => dockGroup(next, id, 'right'), current));
+  }, [strayFloats]);
   const live = useRef(popouts); live.current = popouts;
   // Leaving the paper's pages, as for the library, closes the windows, and
   // their groups dock again.
@@ -352,7 +360,10 @@ export function PanelGroups({ panels, tabs, enabled, middle, lead, title, label,
     // Over the page: near its edges a panel docks there, elsewhere it floats.
     const page = middleBox.current ? boxOf(middleBox.current) : { x: size.left, y: size.top, width: size.width, height: size.height };
     const zone = move.subject.tab ? dropZone({ x: point.x - page.x, y: point.y - page.y }, page) : dropZone({ x: point.x - size.left, y: point.y - size.top }, size);
-    return zone === 'float' ? floatAt() : { kind: 'dock', dock: zone, rect: sideRect(zone) };
+    // In the desktop app a group floats in a window of its own, which moves
+    // anywhere, past the Papilot window too.
+    if (zone === 'float') { const target = floatAt(); return desktopWindow && windows ? { kind: 'window', rect: target.rect } : target; }
+    return { kind: 'dock', dock: zone, rect: sideRect(zone) };
   };
   const drop = (subject: Subject, target: Target, event: PointerEvent, move: NonNullable<typeof moving.current>) => {
     if (target.kind === 'window') {
@@ -490,7 +501,7 @@ export function PanelGroups({ panels, tabs, enabled, middle, lead, title, label,
   };
   const strip = (entry: typeof shown[number], options: { movable: boolean; menu: boolean }) => {
     const { group, own, selected } = entry, away = Boolean(popouts[group.id]), position: Dock | 'fill' | 'window' = away ? 'window' : filled === group.id ? 'fill' : group.dock;
-    const choices: (Dock | 'fill' | 'window')[] = [...DOCKS, 'fill', ...windows ? ['window' as const] : []];
+    const choices: (Dock | 'fill' | 'window')[] = [...DOCKS.filter(dock => !(desktopWindow && windows && dock === 'float')), 'fill', ...windows ? ['window' as const] : []];
     const header = options.movable ? {
       onPointerDown: (event: ReactPointerEvent<HTMLElement>) => {
         // A control in the strip keeps its press.

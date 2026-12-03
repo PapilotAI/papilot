@@ -315,9 +315,24 @@ try {
   assert.equal(await region(group.locator('.panel-strip')), 'no-drag');
   assert.equal(await region(page.locator('.manuscript-pages .pdf-toolbar')), 'drag');
   const panelPosition = group.getByRole('button', { name: /^(Panel position|面板位置)/ });
-  await panelPosition.click(); await page.getByRole('menuitemradio', { name: /^(Float over the page|浮动在页面上方)$/ }).click();
-  await expect(group).toHaveAttribute('data-dock', 'float');
-  assert.equal(await region(page.locator('.panel-float')), 'no-drag', 'a floating group takes the presses over a toolbar it covers');
+  // In the app a group floats only in a window of its own, which moves
+  // anywhere: the menu has no floating over the page, and a tab dropped on
+  // the page opens in a window there. Closed, the window docks it on the right.
+  await panelPosition.click();
+  await expect(page.getByRole('menuitemradio', { name: /^(Open in a new window|在新窗口中打开)$/ })).toBeVisible();
+  await expect(page.getByRole('menuitemradio', { name: /^(Float over the page|浮动在页面上方)$/ })).toHaveCount(0);
+  await page.keyboard.press('Escape');
+  const sourceTab = page.locator('[data-tab="source"] [role=tab]'), from = await sourceTab.boundingBox(), pagesBox = await page.locator('.panel-middle').boundingBox();
+  const [floated] = await Promise.all([application.waitForEvent('window'), (async () => {
+    await page.mouse.move(from.x + from.width / 2, from.y + from.height / 2); await page.mouse.down();
+    await page.mouse.move(from.x + from.width / 2 - 20, from.y + 30, { steps: 3 });
+    await page.mouse.move(pagesBox.x + pagesBox.width / 2, pagesBox.y + pagesBox.height / 2, { steps: 8 }); await page.mouse.up();
+  })()]);
+  await expect(floated.locator('.popout-panel .source-panel').getByRole('textbox')).toContainText('Local paper.');
+  await expect(page.locator('.panel-float')).toHaveCount(0);
+  await floated.close();
+  await expect(group.locator('[data-tab="source"]')).toHaveCount(1);
+  await expect(page.locator('.panel-float')).toHaveCount(0);
   await panelPosition.click(); await page.getByRole('menuitem', { name: /^(Reset panel layout|重置面板布局)$/ }).click();
   await expect(group).toHaveAttribute('data-dock', 'right');
   const popOut = page.getByRole('button', { name: /^(Open in a new window|在新窗口中打开)$/ });
