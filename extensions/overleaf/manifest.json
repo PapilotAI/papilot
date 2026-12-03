@@ -1,0 +1,10 @@
+{
+  "manifest_version": 3,
+  "name": "__MSG_extensionName__",
+  "default_locale": "en",
+  "version": "0.1.0",
+  "description": "__MSG_description__",
+  "permissions": ["activeTab", "scripting"],
+  "action": { "default_title": "__MSG_action__" },
+  "background": { "service_worker": "action.js" }
+}

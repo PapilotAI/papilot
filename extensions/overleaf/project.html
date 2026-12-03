@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title data-i18n="title">Overleaf source · Papilot</title>
+<link rel="stylesheet" href="project.css">
+<main>
+  <h1 data-i18n="heading">Overleaf source</h1>
+  <p id="project"></p>
+  <p id="file"></p>
+  <p><a data-i18n="zip" id="archive" target="_blank" rel="noreferrer" hidden>Download project ZIP</a></p>
+  <p data-i18n="intro">Open the same file in a local Papilot paper. You can download a copy here or use a file from the project's source ZIP.</p>
+  <button data-i18n="download" id="download" disabled>Download source</button>
+  <button data-i18n="pair" id="pair" disabled>Choose matching local file</button>
+  <button data-i18n="review" id="review" hidden>Review local changes</button>
+  <section id="changes" hidden>
+    <h2 data-i18n="changes">Review changes</h2>
+    <details open><summary data-i18n="old">Current Overleaf text to replace</summary><pre id="old"></pre></details>
+    <details open><summary data-i18n="new">Replacement from the local file</summary><pre id="new"></pre></details>
+    <button data-i18n="apply" id="apply">Apply to Overleaf</button>
+  </section>
+  <p id="status" role="status"></p>
+</main>
+<script type="module" src="project.js"></script>
+</html>
