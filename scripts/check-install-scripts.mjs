@@ -26,8 +26,9 @@ export const ALLOWED_INSTALL_SCRIPTS = {
 };
 
 export function packageNameFromLockKey(key) {
-  const index = key.lastIndexOf('node_modules/');
-  return index >= 0 ? key.slice(index + 'node_modules/'.length) : key;
+  const segments = key.split('/');
+  const index = segments.lastIndexOf('node_modules');
+  return index >= 0 ? segments.slice(index + 1).join('/') : key;
 }
 
 export function findUnexpectedInstallScripts(lock, allowed, label = 'lockfile') {

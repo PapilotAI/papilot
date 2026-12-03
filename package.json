@@ -151,7 +151,8 @@
     "remark-gfm": "^4.0.1",
     "remark-math": "^6.0.0",
     "typescript": "^7.0.2",
-    "vite": "^8.3.8"
+    "vite": "^8.3.8",
+    "yaml": "^2.9.1"
   },
   "overrides": {
     "get-uri": {

@@ -90,7 +90,7 @@ test('Dependabot enforces cooldown periods across every ecosystem and composite 
   assert.ok(updates.length >= 2, 'expected github-actions and npm update rules in dependabot.yml');
 
   const cooldownFields = ['default-days', 'semver-major-days', 'semver-minor-days', 'semver-patch-days'] as const;
-  let actionsDirs: string[] = [];
+  const actionsDirs = new Set<string>();
 
   for (const rule of updates) {
     const eco = rule['package-ecosystem'] ?? 'unknown';
@@ -109,16 +109,19 @@ test('Dependabot enforces cooldown periods across every ecosystem and composite 
       );
     }
     if (eco === 'github-actions') {
-      actionsDirs = rule.directories ?? (rule.directory ? [rule.directory] : []);
+      for (const dir of rule.directories ?? (rule.directory ? [rule.directory] : [])) {
+        actionsDirs.add(dir);
+      }
     }
   }
 
+  assert.ok(actionsDirs.has('/'), 'Dependabot github-actions directories must include "/" for .github/workflows');
   const compositeActionDirs = workflowFiles(path.join('.github', 'actions'))
     .filter((file) => path.basename(file) === 'action.yml' || path.basename(file) === 'action.yaml')
     .map((file) => `/${path.dirname(file).split(path.sep).join('/')}`);
   for (const dir of compositeActionDirs) {
     assert.ok(
-      actionsDirs.includes(dir),
+      actionsDirs.has(dir),
       `Dependabot github-actions directories must include composite action directory ${dir}`,
     );
   }
@@ -154,6 +157,24 @@ test('lockfiles do not introduce unreviewed npm install scripts', () => {
       'alias-spoof',
     ),
     ['evil-pkg@1.0.0 (node_modules/esbuild)'],
+  );
+
+  assert.deepEqual(
+    findUnexpectedInstallScripts(
+      {
+        packages: {
+          '': { version: '1.0.0' },
+          'node_modules/@evil-node_modules/esbuild': { version: '1.0.0', hasInstallScript: true },
+          'node_modules/a/node_modules/@other/esbuild': { version: '1.0.0', hasInstallScript: true },
+        },
+      },
+      allowed,
+      'scoped-distinction',
+    ),
+    [
+      '@evil-node_modules/esbuild@1.0.0 (node_modules/@evil-node_modules/esbuild)',
+      '@other/esbuild@1.0.0 (node_modules/a/node_modules/@other/esbuild)',
+    ],
   );
 
   assert.throws(
