@@ -99,7 +99,7 @@ export function usePanelLayout() {
 }
 export type Panels = ReturnType<typeof usePanelLayout>;
 
-type Target = { kind: 'tabs'; group: string; index: number; rect: Rect } | { kind: 'join' | 'split'; group: string; rect: Rect }
+type Target = { kind: 'tabs'; group: string; index: number; rect: Rect } | { kind: 'join' | 'split'; group: string; rect: Rect; away?: boolean }
   | { kind: 'dock'; dock: Dock; rect: Rect } | { kind: 'float'; rect: Rect } | { kind: 'window'; rect: Rect };
 type Subject = { tab: string; group: string } | { group: string; tab?: undefined };
 
@@ -326,9 +326,25 @@ export function PanelGroups({ panels, tabs, enabled, middle, lead, title, label,
     return { x: size.left, y: size.top + size.height - h, width: size.width, height: h };
   };
   // What is under the pointer: a group's tabs or body, or the page.
+  // A drag can cross windows: from this one onto a group in a window of its
+  // own, or from that window back here. The windows share the interface
+  // size, so screen positions are in the same pixels in each.
   const targetAt = (event: PointerEvent, move: NonNullable<typeof moving.current>): Target | null => {
-    const point = { x: event.clientX, y: event.clientY };
-    if (windows && (point.x < 0 || point.y < 0 || point.x >= window.innerWidth || point.y >= window.innerHeight)) return { kind: 'window', rect: { x: size.left, y: size.top, width: size.width, height: size.height } };
+    const from = (event.target as Node | null)?.ownerDocument?.defaultView ?? window;
+    // The app's window has no frame; a browser's has its toolbars above.
+    const frame = desktopWindow ? { x: 0, y: 0 } : { x: (window.outerWidth - window.innerWidth) / 2, y: window.outerHeight - window.innerHeight };
+    const point = from === window ? { x: event.clientX, y: event.clientY } : { x: event.screenX - window.screenX - frame.x, y: event.screenY - window.screenY - frame.y };
+    const outside = point.x < 0 || point.y < 0 || point.x >= window.innerWidth || point.y >= window.innerHeight;
+    if (outside || from !== window) {
+      // Back over the window it came from, the drag does nothing yet.
+      if (from !== window && event.clientX >= 0 && event.clientY >= 0 && event.clientX < from.innerWidth && event.clientY < from.innerHeight) return null;
+      for (const [id, popout] of Object.entries(popouts)) {
+        const other = popout.window;
+        if (id === move.subject.group || other.closed) continue;
+        if (event.screenX >= other.screenX && event.screenX < other.screenX + other.outerWidth && event.screenY >= other.screenY && event.screenY < other.screenY + other.outerHeight) return { kind: 'join', group: id, rect: { x: 0, y: 0, width: 0, height: 0 }, away: true };
+      }
+    }
+    if (windows && outside) return { kind: 'window', rect: { x: size.left, y: size.top, width: size.width, height: size.height } };
     const source = layout.groups.find(group => group.id === move.subject.group);
     const floatAt = (): Target => {
       // A floating group keeps its shape; a tab floats in a group of its own,
@@ -418,8 +434,11 @@ export function PanelGroups({ panels, tabs, enabled, middle, lead, title, label,
   };
   const dragged = useRef(drag); dragged.current = drag;
   const startMove = (event: ReactPointerEvent<HTMLElement>, subject: Subject) => {
-    if (!enabled || popouts[subject.group] || event.button !== 0 || moving.current || event.currentTarget.ownerDocument !== document) return;
-    const groupBox = area.current?.querySelector(`[data-group="${subject.group}"]`)?.getBoundingClientRect();
+    // In a window of its own, a group's tabs move out of it; the window
+    // itself moves the group.
+    const away = Boolean(popouts[subject.group]);
+    if (!enabled || (away && !subject.tab) || event.button !== 0 || moving.current || (!away && event.currentTarget.ownerDocument !== document)) return;
+    const groupBox = (away ? event.currentTarget.closest('.panel-group') : area.current?.querySelector(`[data-group="${subject.group}"]`))?.getBoundingClientRect();
     if (!groupBox) return;
     const floats = !subject.tab && layout.groups.find(group => group.id === subject.group)?.dock === 'float';
     // A floating group stays where the pointer holds it; anything else is
@@ -428,9 +447,11 @@ export function PanelGroups({ panels, tabs, enabled, middle, lead, title, label,
     moved.current = false;
     listening.current?.abort();
     const controller = listening.current = new AbortController(), signal = controller.signal;
-    window.addEventListener('pointermove', event => handlers.current.move(event), { signal });
-    for (const type of ['pointerup', 'pointercancel'] as const) window.addEventListener(type, event => handlers.current.end(event), { signal });
-    window.addEventListener('blur', cancelMove, { signal });
+    const host = event.currentTarget.ownerDocument.defaultView ?? window;
+    host.addEventListener('pointermove', event => handlers.current.move(event), { signal });
+    for (const type of ['pointerup', 'pointercancel'] as const) host.addEventListener(type, event => handlers.current.end(event), { signal });
+    if (away) host.addEventListener('keydown', event => { if (event.key === 'Escape') { event.preventDefault(); cancelMove(); } }, { signal });
+    else window.addEventListener('blur', cancelMove, { signal });
   };
   useEffect(() => { if (!enabled && moving.current) cancelMove(); }, [enabled]);
 
@@ -599,8 +620,8 @@ export function PanelGroups({ panels, tabs, enabled, middle, lead, title, label,
           : <div key={edge} className="panel-edge" data-edge={edge} aria-hidden="true" {...resizerProps('float', entry.group)} title={undefined}/>)}
       </div>;
     })}
-    {enabled && shown.filter(entry => popouts[entry.group.id]).map(entry => createPortal(<div className="popout-panel" data-traffic-lights={trafficLightsInStrip || undefined}>{groupView(entry, { movable: false, menu: true })}</div>, popouts[entry.group.id].root, entry.group.id))}
-    {enabled && drag?.target && !(drag.target.kind === 'float' && !drag.subject.tab && layout.groups.find(group => group.id === drag.subject.group)?.dock === 'float') && <div className="dock-preview" data-zone={drag.target.kind === 'dock' ? drag.target.dock : drag.target.kind} aria-hidden="true"
+    {enabled && shown.filter(entry => popouts[entry.group.id]).map(entry => createPortal(<div className="popout-panel" data-traffic-lights={trafficLightsInStrip || undefined} data-drop={(drag?.target?.kind === 'join' && drag.target.group === entry.group.id) || undefined}>{groupView(entry, { movable: true, menu: true })}</div>, popouts[entry.group.id].root, entry.group.id))}
+    {enabled && drag?.target && !(drag.target.kind === 'join' && drag.target.away) && !(drag.target.kind === 'float' && !drag.subject.tab && layout.groups.find(group => group.id === drag.subject.group)?.dock === 'float') && <div className="dock-preview" data-zone={drag.target.kind === 'dock' ? drag.target.dock : drag.target.kind} aria-hidden="true"
       style={{ left: drag.target.rect.x, top: drag.target.rect.y, width: drag.target.rect.width, height: drag.target.rect.height }}>
       {drag.target.kind === 'window' && <span>{t('Release to open in a new window')}</span>}
     </div>}

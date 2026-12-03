@@ -412,6 +412,39 @@ try {
   await expect(page.locator('.note-tag')).toHaveCount(0);
   await popup.keyboard.press('ControlOrMeta+z');
   await expect(page.locator('.note-tag')).toHaveCount(1);
+  // A tab moves between windows: dragged out of the group's window onto the
+  // page's right edge, it docks there; dragged from the page onto that
+  // window, it joins the group again. A real pointer crossing windows cannot
+  // be driven here, so the events carry the screen places each window sees.
+  const pointer = (locator, type, init) => locator.evaluate((element, [type, init]) => {
+    const view = element.ownerDocument.defaultView;
+    element.dispatchEvent(new view.PointerEvent(type, { bubbles: true, cancelable: true, composed: true, pointerId: 7, isPrimary: true, button: 0, buttons: type === 'pointerup' ? 0 : 1, ...init }));
+  }, [type, init]);
+  const screenOf = target => target.evaluate(() => ({ x: screenX, y: screenY, width: outerWidth, height: outerHeight, frameX: (outerWidth - innerWidth) / 2, frameY: outerHeight - innerHeight }));
+  const travelling = (await away.locator('.panel-tab').evaluateAll(list => list.map(item => item.dataset.tab))).filter(id => id !== 'new').at(-1);
+  assert.ok(travelling, 'the group has a tab to move');
+  const awayTab = popup.locator(`[data-tab="${travelling}"] [role=tab]`), held = await awayTab.boundingBox();
+  const main = await screenOf(page), area = await box(layout);
+  const onPageEdge = { clientX: -40, clientY: -40, screenX: main.x + main.frameX + area.right - 20, screenY: main.y + main.frameY + area.y + area.height / 2 };
+  await pointer(awayTab, 'pointerdown', { clientX: held.x + 10, clientY: held.y + 10, screenX: 0, screenY: 0 });
+  await pointer(popup.locator('html'), 'pointermove', { clientX: held.x + 30, clientY: held.y + 30, screenX: 0, screenY: 0 });
+  await pointer(popup.locator('html'), 'pointermove', onPageEdge);
+  await expect(page.locator('.dock-preview[data-zone=right]'), 'the page shows where it docks').toBeVisible();
+  await pointer(popup.locator('html'), 'pointerup', onPageEdge);
+  const arrived = page.locator(`.panel-group:has([data-tab="${travelling}"])`);
+  await expect(arrived).toHaveAttribute('data-dock', 'right');
+  await expect(away.locator(`[data-tab="${travelling}"]`)).toHaveCount(0);
+  const windowPlace = await screenOf(popup), pageTab = tab(travelling), start = await pageTab.boundingBox();
+  const overWindow = { clientX: -40, clientY: -40, screenX: windowPlace.x + windowPlace.width / 2, screenY: windowPlace.y + windowPlace.height / 2 };
+  await pointer(pageTab, 'pointerdown', { clientX: start.x + 10, clientY: start.y + 10 });
+  await pointer(page.locator('html'), 'pointermove', { clientX: start.x + 30, clientY: start.y + 30 });
+  await pointer(page.locator('html'), 'pointermove', overWindow);
+  await expect(popup.locator('.popout-panel[data-drop]'), 'the window shows the tab would join it').toHaveCount(1);
+  await expect(page.locator('.dock-preview')).toHaveCount(0);
+  await pointer(page.locator('html'), 'pointerup', overWindow);
+  await expect(away.locator(`[data-tab="${travelling}"]`)).toHaveCount(1);
+  await expect(arrived).toHaveCount(0);
+  await expect(popup.locator('.popout-panel[data-drop]')).toHaveCount(0);
   // Between the phone and side-by-side widths, the group still fills its window.
   await popup.setViewportSize({ width: 800, height: 760 });
   await expect.poll(async () => Math.round((await box(away)).height)).toBeGreaterThan(700);
