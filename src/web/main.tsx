@@ -89,7 +89,7 @@ import { UsageSummary, type RefreshUsage } from './usage.tsx';
 import { useNoteUndo } from './use-note-undo.ts';
 import { NOTE_RETURN_HISTORY, NoteResultsProvider } from './note-results.tsx';
 import { PanelGroups, usePanelLayout, type PanelTab } from './panel-groups.tsx';
-import { chatTab, chatTask, groupOf, NEW_TASK, openTab, SOURCE, TASK_SOURCE } from './panel-layout.ts';
+import { chatTab, chatTask, frontTab, groupOf, NEW_TASK, openTab, SOURCE, TASK_SOURCE } from './panel-layout.ts';
 import { POPOUT_VISIBILITY, focusedDocument, popoutFocused, popoutVisible } from './popout-window.ts';
 import { RepositoryFilesMenu } from './repository-files.tsx';
 import { OverleafLinkDialog, OverleafPanel, OverleafRow } from './overleaf.tsx';
@@ -1889,7 +1889,7 @@ function App() {
     selection: { ...noteSelection, set(ids, checked) {
       // Every deselection entry point (PDF, library and task) waits for the
       // task draft to save. A failed save leaves it attached and recoverable.
-      if (checked) noteSelection.set(ids, true);
+      if (checked) { noteSelection.set(ids, true); if (!task) newTaskOverChat(); }
       else void taskCards.saveAll(ids).then(saved => { if (saved) noteSelection.set(ids, false); });
     } },
     instructions: groupDrafts,
@@ -2168,6 +2168,13 @@ function App() {
     const id = chatTask(tab), item = id ? state?.tasks.find(other => other.id === id) : undefined;
     return Boolean(item && project && item.projectId === project.id && item.mode !== 'citations');
   };
+  // New task comes forward for the next request, as notes join it or the
+  // author returns to the manuscript, over a chat but never over a source
+  // being edited.
+  const newTaskOverChat = () => {
+    const group = groupOf(panels.layout, NEW_TASK), front = group && frontTab(group, tabOpen);
+    if (front && chatTask(front) !== null) panels.reveal(NEW_TASK, { show: false });
+  };
   // A narrow window's one panel shows the tab last brought forward, whatever
   // each group has in front, and never fills the window; elsewhere a group
   // shows its tab in front, or its nearest open one (frontTab).
@@ -2199,12 +2206,12 @@ function App() {
   // beside the review before, in a tab of its own; panels the author hid
   // stay hidden.
   // Back on the manuscript from a task, its chat stays open, and New task
-  // comes forward for the next request.
+  // comes forward over it (newTaskOverChat).
   const leftTask = useRef<string | undefined>(undefined);
   useEffect(() => {
     const chat = task && task.mode !== 'citations' ? chatTab(task.id) : null;
     if (chat) panels.reveal(chat, { show: false });
-    else if (!task && leftTask.current) panels.reveal(NEW_TASK, { show: false });
+    else if (!task && leftTask.current) newTaskOverChat();
     // A group filling the window keeps doing so only while it holds the open
     // task's chat; the manuscript, or another task's review, comes back.
     if (panels.filled && (!chat || groupOf(openTab(panels.layout, chat), chat)?.id !== panels.filled)) panels.setFilled(null);

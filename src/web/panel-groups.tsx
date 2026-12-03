@@ -73,7 +73,10 @@ export function usePanelLayout() {
   const [popouts, setPopouts] = useState<Record<string, Popout>>({});
   // The tab the author last brought forward, which a narrow window shows.
   const [active, setActive] = useState(NEW_TASK);
-  const update = (change: (layout: Layout) => Layout) => setLayout(current => change(current));
+  // Every change applies to the latest layout, at once, so what reveal or a
+  // drop reads next is what the change left, even within one event.
+  const latest = useRef(layout);
+  const update = (change: (layout: Layout) => Layout) => { const next = change(latest.current); if (next === latest.current) return; latest.current = next; setLayout(next); };
   return {
     layout, update, filled, setFilled, popouts, setPopouts, active, setActive,
     /** Brings a tab forward wherever it is, showing the panels; a tab in a
@@ -82,21 +85,20 @@ export function usePanelLayout() {
       setActive(tab);
       // Only in front of its group, as when a task opens, it leaves hidden
       // panels hidden.
-      setLayout(current => ({ ...openTab(current, tab), ...show ? { hidden: false } : {} }));
+      update(current => ({ ...openTab(current, tab), ...show ? { hidden: false } : {} }));
       if (!show) return;
-      // A tab added now joins its group, which may be in a window.
-      const group = groupOf(openTab(layout, tab), tab), away = group && popouts[group.id];
+      // The tab's group, which may be in a window.
+      const group = groupOf(latest.current, tab), away = group && popouts[group.id];
       if (away) { away.window.focus(); return; }
       if (fill) setFilled(group?.id ?? null);
       else if (filled && group?.id !== filled) setFilled(null);
     },
     /** Adds a tab beside the others without bringing it forward. */
-    place(tab: string) { setLayout(current => openTab(current, tab, false)); },
-    close(tab: string) { setLayout(current => closeTab(current, tab)); },
-    retain(keep: (tab: string) => boolean) { setLayout(current => retainTabs(current, keep)); },
+    place(tab: string) { update(current => openTab(current, tab, false)); },
+    close(tab: string) { update(current => closeTab(current, tab)); },
+    retain(keep: (tab: string) => boolean) { update(current => retainTabs(current, keep)); },
     hidden: Boolean(layout.hidden),
-    setHidden(hidden: boolean) { if (hidden) setFilled(null); setLayout(current => ({ ...current, hidden })); },
-    /** The tab in front of the group that holds it, if any. */
+    setHidden(hidden: boolean) { if (hidden) setFilled(null); update(current => ({ ...current, hidden })); },
     /** Whether a tab is the one its group shows, given which tabs are open. */
     shows: (tab: string, open: (tab: string) => boolean = () => true) => { const group = groupOf(layout, tab); return Boolean(group && frontTab(group, open) === tab); },
     /** Brings every panel window forward, as the toolbar's button does. */
@@ -609,6 +611,7 @@ export function PanelGroups({ panels, tabs, enabled, middle, lead, title, label,
   const reset = () => {
     for (const id of Object.keys(popouts)) closeWindow(id);
     setFilled(null);
+    panels.setActive(NEW_TASK);
     // Every tab comes back into one group on the right, New task first.
     update(current => normalize({ groups: [{ id: 'g1', dock: 'right', tabs: [NEW_TASK, ...current.groups.flatMap(group => group.tabs).filter(tab => tab !== NEW_TASK)], selected: NEW_TASK }], sizes: {} }));
     setAnnouncement(where.right);

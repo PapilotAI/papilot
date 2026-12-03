@@ -262,6 +262,12 @@ try {
   await page.getByRole('button', { name: /^Manuscript/ }).first().click();
   await expect(words).toBeVisible();
   await expect.poll(() => tabs(home)).toEqual(['new*', 'source', 'chat:ask-1', 'chat:ask-2']);
+  // A source in front, as the author edits it beside a task, stays there.
+  await page.locator('.task-row', { hasText: 'Which model are you' }).locator('.task-link').click();
+  await tab('source').click();
+  await page.getByRole('button', { name: /^Manuscript/ }).first().click();
+  await expect(words).toBeVisible();
+  await expect.poll(() => tabs(home)).toEqual(['new', 'source*', 'chat:ask-1', 'chat:ask-2']);
   await tab('chat:ask-2').click();
   await expect(page.locator('.activity-panel')).toContainText('An agent in Papilot.');
   // A tab in the back, narrowed past its cross, closes from the middle button.
