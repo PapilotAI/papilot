@@ -419,9 +419,11 @@ body.moving-panel{-webkit-user-select:none;user-select:none}
 @keyframes panel-tabs-fade-end{from{--tab-fade-end:var(--tab-fade)}}
 /* A tab and its buttons, as one text tab like its neighbours: a dot while
    unsaved, a cross under the pointer or keyboard. */
-.panel-tab{container:panel-tab/inline-size;position:relative;display:flex;flex:0 1 180px;min-inline-size:52px;align-items:center;border-radius:var(--r);color:var(--text-3);transition:color .15s,opacity .15s}
+.panel-tab{container:panel-tab/inline-size;position:relative;display:flex;flex:0 1 180px;min-inline-size:48px;align-items:center;border-radius:var(--r);color:var(--text-3);transition:color .15s,opacity .15s}
 .panel-tab:hover{color:var(--text-2)}
 .panel-tab[data-selected]{color:var(--text)}
+/* A thin line between two tabs in the back, as a browser's. */
+.panel-tab:not([data-selected])+.panel-tab:not([data-selected])::before{content:"";position:absolute;inset-block:9px;inset-inline-start:-2px;border-inline-start:1px solid var(--line)}
 .panel-tab[data-dragging]{opacity:.45}
 .panel-tab>[role=tab]{position:relative;display:flex;flex:1;align-items:center;gap:6px;min-width:0;height:28px;padding:0 8px;border-radius:var(--r);font-size:12px;font-weight:500;color:inherit;-webkit-user-select:none;user-select:none}
 /* The tab in front is marked by shape too, which forced colors keep. */
@@ -429,15 +431,19 @@ body.moving-panel{-webkit-user-select:none;user-select:none}
 .panel-tab:has(>.panel-tab-close)>[role=tab]{padding-right:2px}
 .panel-tab>[role=tab]>svg{flex-shrink:0}
 .panel-tab .tab-label{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;text-align:start}
-/* Narrowed to its icon, a tab is named by its tooltip and, for screen
-   readers, its hidden label; only the one in front, or one unsaved, keeps
-   its cross, and a badge sits on the icon's corner. */
-@container panel-tab (max-width:84px){
-  .panel-tab .tab-label{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
-  .panel-tab>[role=tab]{justify-content:center}
-  .panel-tab:not([data-selected])>[role=tab]{padding-inline:8px}
-  .panel-tab>[role=tab]>:is(.count,.attention-dot,.panel-tab-working){position:absolute;top:3px;right:3px}
+/* Narrowing, a tab in the back gives up its cross first, keeping its icon
+   and as much of its name as fits; narrower still, only its icon, named by
+   its tooltip and, for screen readers, its hidden label, with a badge on
+   the icon's corner. An unsaved tab keeps its dot. */
+@container panel-tab (max-width:110px){
   .panel-tab:not([data-selected]) .panel-tab-close:not([data-dirty]),.panel-tab .panel-tab-action{display:none}
+  .panel-tab:not([data-selected])>[role=tab]{padding-inline-end:8px}
+}
+@container panel-tab (max-width:56px){
+  .panel-tab .tab-label{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
+  .panel-tab:is(:has(>.panel-tab-close),*)>[role=tab]{justify-content:center;padding-inline:6px}
+  .panel-tab .panel-tab-close{margin-right:2px}
+  .panel-tab>[role=tab]>:is(.count,.attention-dot,.panel-tab-working){position:absolute;top:3px;right:3px}
 }
 /* New task: an icon ahead of the others, named by its tooltip, which
    always shows. */

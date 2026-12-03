@@ -263,7 +263,8 @@ try {
   await expect(words).toBeVisible();
   await expect.poll(() => tabs(home)).toEqual(['new', 'source', 'chat:ask-1', 'chat:ask-2*']);
   await expect(page.locator('.activity-panel')).toContainText('An agent in Papilot.');
-  await tab('chat:ask-1').locator('xpath=..').getByRole('button', { name: 'Close' }).click();
+  // A tab in the back, narrowed past its cross, closes from the middle button.
+  await tab('chat:ask-1').click({ button: 'middle' });
   await expect.poll(() => tabs(home)).toEqual(['new', 'source', 'chat:ask-2*']);
 
   // Hidden, the panels leave the PDF the whole area; shown again, they are
