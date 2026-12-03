@@ -321,7 +321,9 @@ try {
   await panelPosition.click(); await page.getByRole('menuitem', { name: /^(Reset panel layout|重置面板布局)$/ }).click();
   await expect(group).toHaveAttribute('data-dock', 'right');
   const popOut = page.getByRole('button', { name: /^(Open in a new window|在新窗口中打开)$/ });
+  // The editor's tab, in front, carries the button; the reset left New task there.
   const openPopout = async () => {
+    await page.locator('[data-tab="source"] [role=tab]').click();
     const [popup] = await Promise.all([application.waitForEvent('window'), popOut.click()]);
     await expect(popup.locator('.popout-root').getByRole('textbox')).toContainText('Local paper.');
     return popup;
