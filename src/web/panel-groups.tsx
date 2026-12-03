@@ -74,7 +74,6 @@ export function usePanelLayout() {
   // The tab the author last brought forward, which a narrow window shows.
   const [active, setActive] = useState(NEW_TASK);
   const update = (change: (layout: Layout) => Layout) => setLayout(current => change(current));
-  const focusWindow = (tab: string) => { const group = groupOf(layout, tab); const away = group && popouts[group.id]; if (away) { away.window.focus(); return true; } return false; };
   return {
     layout, update, filled, setFilled, popouts, setPopouts, active, setActive,
     /** Brings a tab forward wherever it is, showing the panels; a tab in a
@@ -84,8 +83,10 @@ export function usePanelLayout() {
       // Only in front of its group, as when a task opens, it leaves hidden
       // panels hidden.
       setLayout(current => ({ ...openTab(current, tab), ...show ? { hidden: false } : {} }));
-      if (!show || focusWindow(tab)) return;
-      const group = groupOf(openTab(layout, tab), tab);
+      if (!show) return;
+      // A tab added now joins its group, which may be in a window.
+      const group = groupOf(openTab(layout, tab), tab), away = group && popouts[group.id];
+      if (away) { away.window.focus(); return; }
       if (fill) setFilled(group?.id ?? null);
       else if (filled && group?.id !== filled) setFilled(null);
     },
@@ -415,7 +416,12 @@ export function PanelGroups({ panels, tabs, enabled, middle, lead, title, label,
       const tab = subject.tab;
       if (target.kind === 'tabs' || target.kind === 'join') update(current => moveTab(current, tab, target.group, target.kind === 'tabs' ? target.index : undefined));
       else if (target.kind === 'split') update(current => detachTab(current, tab, { nextTo: target.group }));
-      else if (target.kind === 'dock') update(current => detachTab(current, tab, { dock: target.dock }));
+      else if (target.kind === 'dock') {
+        // The only tab of a group in a window of its own brings that group
+        // back, even to the side it docks on.
+        if (popouts[subject.group] && groupOf(layout, tab)?.tabs.length === 1) { moveGroup(subject.group, target.dock); return; }
+        update(current => detachTab(current, tab, { dock: target.dock }));
+      }
       else update(current => detachTab(current, tab, { dock: 'float', float: target.rect }));
       setAnnouncement(target.kind === 'float' ? where.float : target.kind === 'dock' ? where[target.dock] : where[layout.groups.find(group => group.id === target.group)?.dock ?? 'right']);
       return;
@@ -581,11 +587,17 @@ export function PanelGroups({ panels, tabs, enabled, middle, lead, title, label,
         <ActionMenu label={`${t('Panel position')} · ${where[position]}`} className="icon-button dock-button" actions={[
           ...choices.map(value => ({ id: value, label: names[value], icon: icons[value], checked: position === value, divider: value === 'fill', select: () => moveGroup(group.id, value) })),
           { id: 'split', label: t('Move tab to a new group'), icon: 'dockRight', divider: true, disabled: own.length < 2, select: () => update(current => detachTab(current, selected, { nextTo: group.id })) },
-          { id: 'merge', label: t('Merge with another group'), disabled: shown.length < 2, select: () => update(current => mergeGroup(current, group.id)) },
+          { id: 'merge', label: t('Merge with another group'), disabled: shown.length < 2, select: () => update(current => mergeGroup(current, group.id, mergeTarget(group))) },
           { id: 'reset', label: t('Reset panel layout'), divider: true, select: reset },
         ]}><Icon name={icons[position]} size={16}/></ActionMenu>
       </span>}
     </div>;
+  };
+  // A group merges into one shown here, not one of another paper's that
+  // waits unseen: the one before it on its side, or the first other.
+  const mergeTarget = (group: Group) => {
+    const before = shown.slice(0, shown.findIndex(entry => entry.group.id === group.id)).reverse();
+    return (before.find(entry => entry.group.dock === group.dock) ?? shown.find(entry => entry.group.id !== group.id))?.group.id;
   };
   const moveGroup = (groupId: string, next: Dock | 'fill' | 'window') => {
     if (next === 'window') { if (!popouts[groupId]) openWindow(groupId); return; }

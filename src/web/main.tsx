@@ -89,7 +89,7 @@ import { UsageSummary, type RefreshUsage } from './usage.tsx';
 import { useNoteUndo } from './use-note-undo.ts';
 import { NOTE_RETURN_HISTORY, NoteResultsProvider } from './note-results.tsx';
 import { PanelGroups, usePanelLayout, type PanelTab } from './panel-groups.tsx';
-import { chatTab, chatTask, groupOf, NEW_TASK, SOURCE, TASK_SOURCE } from './panel-layout.ts';
+import { chatTab, chatTask, groupOf, NEW_TASK, openTab, SOURCE, TASK_SOURCE } from './panel-layout.ts';
 import { POPOUT_VISIBILITY, focusedDocument, popoutFocused, popoutVisible } from './popout-window.ts';
 import { RepositoryFilesMenu } from './repository-files.tsx';
 import { OverleafLinkDialog, OverleafPanel, OverleafRow } from './overleaf.tsx';
@@ -2153,7 +2153,16 @@ function App() {
   // moving to a changed line in the editor shows its change.
   const manuscriptPdf = useRef<PdfHandle>(null), manuscriptProblems = useRef<ProblemsHandle>(null), manuscriptReview = useRef<ReviewSources>(null), manuscriptMode = useRef<PdfMode>('pdf');
   const manuscriptSource = useSourceEdit({ api, projectId: project?.id ?? '', build: shownManuscript?.build, head: shownManuscript?.git?.head?.hash ?? null, pdf: manuscriptPdf,
-    onProblems: () => manuscriptProblems.current?.open(),
+    onProblems: () => {
+      if (manuscriptProblems.current) { manuscriptProblems.current.open(); return; }
+      // The tab stays while a task is open; the problems sit beside the
+      // manuscript's Recompile, which comes back first.
+      void switchWorkspace('').then(() => {
+        let tries = 0;
+        const open = () => { if (manuscriptProblems.current) manuscriptProblems.current.open(); else if (++tries < 60) requestAnimationFrame(open); };
+        requestAnimationFrame(open);
+      });
+    },
     onLine: (file, line) => { if (manuscriptMode.current === 'changes') manuscriptReview.current?.select(file, line); } });
   // Phones show New task or the source in place of the PDF; elsewhere they
   // come forward among the panels.
@@ -2183,8 +2192,12 @@ function App() {
   // comes forward for the next request.
   const leftTask = useRef<string | undefined>(undefined);
   useEffect(() => {
-    if (task && task.mode !== 'citations') panels.reveal(chatTab(task.id), { show: false });
+    const chat = task && task.mode !== 'citations' ? chatTab(task.id) : null;
+    if (chat) panels.reveal(chat, { show: false });
     else if (!task && leftTask.current) panels.reveal(NEW_TASK, { show: false });
+    // A group filling the window keeps doing so only while it holds the open
+    // task's chat; the manuscript, or another task's review, comes back.
+    if (panels.filled && (!chat || groupOf(openTab(panels.layout, chat), chat)?.id !== panels.filled)) panels.setFilled(null);
     leftTask.current = task?.id;
   }, [task?.id]);
   // A phone's Chat view shows the open task's chat, even one closed in a
@@ -2622,7 +2635,7 @@ function App() {
       {state && !state.host && <RequirementsBanner state={requirements} onOpen={setSettings}/>}
       {state && !online && <div className="connection-banner" role="status"><Icon name="alert" size={15}/><span>{t('Connection lost. Showing the last update; your draft is kept.')}</span><button onClick={() => void refresh(true)}>{t('Retry connection')}</button></div>}
       {task?.mode === 'citations' ? <CitationCheckView key={task.id} task={task} load={api} agents={readOnlyAgents.map(id => ({ value: id, label: agentLabel(id), runtime: runtimes[id] }))} reconnect={async () => { await api('/reconnect', {}); await refresh(true); }} lead={!mobile ? sidebarToggle : null} onOpen={(target, evidence) => evidenceActions.open?.(target, evidence)} onCite={suggestion => draftInvestigation(citeRequest(suggestion))}/>
-      : panelsShown && project ? <PanelGroups panels={panels} tabs={panelTabs} enabled={!narrow} title="Papilot" label={t('Side panels')} lead={sidebarToggle}
+      : panelsShown && project ? <PanelGroups panels={panels} tabs={panelTabs} enabled={!narrow} title="Papilot" label={t('Side panels')} lead={task ? <>{sidebarToggle}{manuscriptShortcut}{taskStateActions}</> : sidebarToggle}
           middle={task ? <section id="review-panel" className="review-panel" aria-label={t('PDF review')}>
           {!mobile && !chatOnly && task.status === 'deleting' && <div className="review-placeholder-toolbar">{sidebarToggle}{manuscriptShortcut}<div className="panel-tools">{taskStateActions}{panelControls}</div></div>}
           {(task.review?.state === 'build_failed' || task.status === 'failed' && task.review?.job?.status === 'failed') && <div className="review-build-error" role="status"><Icon name="alert" size={15}/><span>{t('Could not generate the PDF comparison.')}</span><button className="button secondary compact" disabled={taskActionBusy} onClick={() => void action('/tasks/' + task.id + '/publish')}>{t('Retry build')}</button></div>}

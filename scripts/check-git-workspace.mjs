@@ -109,7 +109,14 @@ const workspace = page.getByRole('region', { name: 'Version Management', exact: 
 const panel = workspace.locator('.git-panel');
 const details = workspace.locator('.git-details');
 const toolbar = workspace.locator('.git-toolbar');
-const openGit = async () => { if (!await page.locator('.git-link').isVisible()) await page.getByRole('button', { name: 'Show task list', exact: true }).click(); await page.locator('.git-link').click(); };
+// Once the page shows either the sidebar's link or the button that opens it.
+const openGit = async () => {
+  const showTasks = page.getByRole('button', { name: 'Show task list', exact: true });
+  const link = page.locator('.git-link'), toggle = showTasks.filter({ visible: true });
+  await expect.poll(async () => await link.isVisible() || await toggle.count() > 0).toBe(true);
+  if (!await link.isVisible()) await toggle.first().click();
+  await page.locator('.git-link').click();
+};
 try {
   await page.goto(origin);
   await page.locator('.manuscript-link').click();
