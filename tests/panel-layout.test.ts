@@ -82,6 +82,7 @@ test('a group of its own never replaces the same group', () => {
 test('groups dock elsewhere and join others', () => {
   let layout = openTab(openTab(defaultLayout(), SOURCE), chatTab('a'));
   layout = detachTab(layout, chatTab('a'), { nextTo: layout.groups[0].id });
+  assert.equal(dockGroup(layout, layout.groups[1].id, 'right'), layout, 'docked on its own side, as back from filling the window, it stays beside the others');
   layout = dockGroup(layout, layout.groups[1].id, 'float', { x: 1, y: 2, width: 300, height: 400 });
   assert.equal(layout.groups[1].dock, 'float');
   assert.deepEqual(tabs(mergeGroup(layout, layout.groups[1].id)), ['right:new,source,chat:a>chat:a']);

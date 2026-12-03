@@ -449,10 +449,14 @@ try {
   await popup.setViewportSize({ width: 800, height: 760 });
   await expect.poll(async () => Math.round((await box(away)).height)).toBeGreaterThan(700);
   await popup.setViewportSize({ width: 420, height: 760 });
+  // Docked from its window while the panels are hidden, it shows.
+  await page.getByRole('button', { name: 'Hide panels', exact: true }).click();
   await away.getByRole('button', { name: /^Panel position/ }).click();
   await popup.getByRole('menuitemradio', { name: 'Dock on the left' }).click();
   await expect.poll(() => popup.isClosed()).toBe(true);
   await expect(home).toHaveAttribute('data-dock', 'left');
+  await expect(layout).not.toHaveAttribute('data-hidden');
+  await expect(home).toBeVisible();
 
   // Dragged past the window's edge, a group opens in a window of its own;
   // closing that window docks it where it was. A tab dragged out takes a

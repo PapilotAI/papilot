@@ -163,6 +163,9 @@ export function detachTab(layout: Layout, tab: string, where: { nextTo: string }
  *  that has a group already, its tabs join that group: groups stack on a
  *  side only when a tab splits off on purpose. */
 export function dockGroup(layout: Layout, groupId: string, dock: Dock, float?: Rect): Layout {
+  // Already on that side, as when it comes back from filling the window or
+  // from a window of its own, it keeps its place beside the others.
+  if (dock !== 'float' && layout.groups.find(group => group.id === groupId)?.dock === dock) return layout;
   const there = dock === 'float' ? undefined : layout.groups.find(group => group.dock === dock && group.id !== groupId);
   if (there) return mergeGroup(layout, groupId, there.id);
   return { ...layout, groups: layout.groups.map(group => group.id === groupId ? { ...group, dock, ...float ? { float } : {} } : group) };

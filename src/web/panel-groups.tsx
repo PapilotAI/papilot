@@ -64,8 +64,12 @@ export function usePanelLayout() {
     browserStorage.setItem(KEY, JSON.stringify(layout));
     for (const key of OLD_KEYS) browserStorage.removeItem(key);
   }, [layout]);
-  // The group filling the window, such as a chat read on its own.
-  const [filled, setFilled] = useState<string | null>(null);
+  // The group filling the window, such as a chat read on its own. A group
+  // that goes, as when it merges into another, fills nothing, and a later
+  // group given its id does not fill the window.
+  const [filledId, setFilled] = useState<string | null>(null);
+  const filled = filledId && layout.groups.some(group => group.id === filledId) ? filledId : null;
+  useEffect(() => { if (filledId && !filled) setFilled(null); }, [filledId, filled]);
   const [popouts, setPopouts] = useState<Record<string, Popout>>({});
   // The tab the author last brought forward, which a narrow window shows.
   const [active, setActive] = useState(NEW_TASK);
@@ -95,6 +99,8 @@ export function usePanelLayout() {
     shows: (tab: string) => Boolean(groupOf(layout, tab)?.selected === tab),
     /** Brings every panel window forward, as the toolbar's button does. */
     showWindows: () => { for (const popout of Object.values(popouts)) popout.window.focus(); },
+    /** The page's document and each panel window's, where a tab may be. */
+    documents: () => [document, ...Object.values(popouts).map(popout => popout.window.document)],
   };
 }
 export type Panels = ReturnType<typeof usePanelLayout>;
@@ -243,12 +249,14 @@ export function PanelGroups({ panels, tabs, enabled, middle, lead, title, label,
   useEffect(() => { if (enabled && arranged.current !== arrangement) { arranged.current = arrangement; resized.current?.(); } }, [arrangement, enabled]);
 
   // Tabs: one pane each, mounted while in front or kept, moved between groups.
-  const hosts = useRef(new Map<string, HTMLElement>()), bodies = useRef(new Map<string, HTMLElement>());
+  const hosts = useRef(new Map<string, HTMLElement>()), bodies = useRef(new Map<string, HTMLElement>()), stale = useRef(new Set<HTMLElement>());
   // A pane is never out of its document, where an editor in it would have
   // no selection: it waits in the body, hidden, until its group takes it.
   const hostFor = (tab: string, doc: Document) => {
     let host = hosts.current.get(tab);
     if (!host || host.ownerDocument !== doc) {
+      // The pane it had in another window's document goes once this renders.
+      if (host) stale.current.add(host);
       host = doc.createElement('div');
       host.className = 'panel-pane';
       host.hidden = true;
@@ -264,6 +272,8 @@ export function PanelGroups({ panels, tabs, enabled, middle, lead, title, label,
   const single = enabled ? null : (show && byId.has(show) ? show : byId.has(panels.active) ? panels.active : shown[0]?.selected);
   const mounted = tabs.filter(tab => tab.keep || (enabled ? front.has(tab.id) : tab.id === single));
   useLayoutEffect(() => {
+    for (const host of stale.current) host.remove();
+    stale.current.clear();
     for (const tab of mounted) {
       const groupId = enabled ? groupFor.get(tab.id) : 'single', body = groupId ? bodies.current.get(groupId) : undefined, host = hosts.current.get(tab.id);
       if (!host) continue;
@@ -499,7 +509,7 @@ export function PanelGroups({ panels, tabs, enabled, middle, lead, title, label,
       return;
     }
     if (event.key === 'Enter') { event.preventDefault(); setSize_(dock, undefined); return; }
-    const column = area.current?.querySelector(`.panel-column[data-side="${dock}"]`)?.getBoundingClientRect();
+    const column = area.current?.querySelector(enabled ? `.panel-column[data-side="${dock}"]` : '[data-group=single]')?.getBoundingClientRect();
     const now = column ? Math.round(dock === 'bottom' ? column.height : column.width) : 0, min = dock === 'bottom' ? MIN_HEIGHT : MIN_WIDTH, max = sideMax(dock);
     const grow = dock === 'bottom' ? 'ArrowUp' : dock === 'left' ? 'ArrowRight' : 'ArrowLeft', shrink = dock === 'bottom' ? 'ArrowDown' : dock === 'left' ? 'ArrowLeft' : 'ArrowRight';
     const next = event.key === grow ? now + STEP : event.key === shrink ? now - STEP : event.key === 'Home' ? max : event.key === 'End' ? min : null;
@@ -513,7 +523,9 @@ export function PanelGroups({ panels, tabs, enabled, middle, lead, title, label,
   // A group: its tabs, its position button and its body, where the panes go.
   const names: Record<Dock | 'fill' | 'window', string> = { right: t('Dock on the right'), left: t('Dock on the left'), bottom: t('Dock at the bottom'), float: t('Float over the page'), fill: t('Fill the window'), window: t('Open in a new window') };
   const icons: Record<Dock | 'fill' | 'window', string> = { right: 'dockRight', left: 'dockLeft', bottom: 'dockBottom', float: 'dockFloat', fill: 'expand', window: 'external' };
-  const selectTab = (groupId: string, tab: string) => { panels.setActive(tab); update(current => select(current, groupId, tab)); };
+  // In one panel, the tab also comes forward in the group that holds it, which
+  // the page reads to tell what shows.
+  const selectTab = (groupId: string, tab: string) => { panels.setActive(tab); update(current => select(current, groupId === 'single' ? groupOf(current, tab)?.id ?? groupId : groupId, tab)); };
   const tabKeys = (groupId: string, own: string[]) => (event: ReactKeyboardEvent<HTMLDivElement>) => {
     const index = own.findIndex(tab => event.target === event.currentTarget.ownerDocument.getElementById(tabDomId(uid + '-tab', tab)));
     if (index < 0) return;
@@ -576,7 +588,8 @@ export function PanelGroups({ panels, tabs, enabled, middle, lead, title, label,
     closeWindow(groupId);
     if (next === 'fill') { setFilled(groupId); update(current => ({ ...current, hidden: false })); setAnnouncement(where.fill); return; }
     if (filled === groupId) setFilled(null);
-    update(current => dockGroup(current, groupId, next));
+    // Chosen from its own window while the panels are hidden, it shows.
+    update(current => ({ ...dockGroup(current, groupId, next), hidden: false }));
     setAnnouncement(where[next]);
   };
   const reset = () => {

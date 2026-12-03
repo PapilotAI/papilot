@@ -302,13 +302,14 @@ try {
     await expect(window.getByRole('button', { name: 'Show task list', exact: true })).toBeVisible();
     await clear('sidebar hidden');
     // Wherever the chat's group docks, the toolbar or tabs now touching the
-    // controls' edge keep clear of them.
+    // controls' edge keep clear of them. In the app a group floats only in a
+    // window of its own, so filling the window is the last place here.
     const position = async place => {
       await window.locator('.panel-group:has(#conversation-panel)').getByRole('button', { name: /^Panel position/ }).click();
       await window.getByRole('menuitemradio', { name: place, exact: true }).click();
       await window.waitForFunction(() => document.getAnimations().every(animation => animation.playState !== 'running' || animation.timeline instanceof ScrollTimeline));
     };
-    for (const place of ['Dock on the left', 'Dock at the bottom', 'Float over the page']) {
+    for (const place of ['Dock on the left', 'Dock at the bottom', 'Fill the window']) {
       await position(place);
       await clear(`sidebar hidden, chat: ${place}`);
       if (side === 'left' && place === 'Dock on the left') {

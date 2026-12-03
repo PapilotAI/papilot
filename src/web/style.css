@@ -522,13 +522,13 @@ body.moving-panel{-webkit-user-select:none;user-select:none}
 .panel-toggle>.attention-dot{position:absolute;top:5px;right:5px}
 /* A short group along the bottom gives its height to the composer: no
    welcome, and the start of a task just below the tabs. */
-.panel-group[data-dock=bottom] .new-task-welcome{display:none}
-.panel-group[data-dock=bottom] .new-task-start{margin:0;padding:4px 0 8px}
+.panel-column[data-side=bottom]>.panel-group:not([data-filled]) .new-task-welcome{display:none}
+.panel-column[data-side=bottom]>.panel-group:not([data-filled]) .new-task-start{margin:0;padding:4px 0 8px}
 .new-task-compose{display:contents}
-.panel-group[data-dock=bottom] .new-task-panel.has-notes .new-task-start{flex-direction:row;align-items:stretch;gap:16px}
-.panel-group[data-dock=bottom] .new-task-panel.has-notes .task-notes-panel{flex:1 1 0;min-width:0}
-.panel-group[data-dock=bottom] .new-task-panel.has-notes .new-task-compose{display:flex;flex-direction:column;gap:8px;flex:1 1 0;min-width:0;min-height:0;overflow:auto}
-.panel-group[data-dock=bottom] .new-task-panel .composer textarea{min-height:64px}
+.panel-column[data-side=bottom]>.panel-group:not([data-filled]) .new-task-panel.has-notes .new-task-start{flex-direction:row;align-items:stretch;gap:16px}
+.panel-column[data-side=bottom]>.panel-group:not([data-filled]) .new-task-panel.has-notes .task-notes-panel{flex:1 1 0;min-width:0}
+.panel-column[data-side=bottom]>.panel-group:not([data-filled]) .new-task-panel.has-notes .new-task-compose{display:flex;flex-direction:column;gap:8px;flex:1 1 0;min-width:0;min-height:0;overflow:auto}
+.panel-column[data-side=bottom]>.panel-group:not([data-filled]) .new-task-panel .composer textarea{min-height:64px}
 .dock-handle{display:flex;flex:none}
 .dock-button{width:28px;height:28px;color:var(--text-3);cursor:grab;touch-action:none;-webkit-user-select:none;user-select:none}
 .dock-button:hover,.dock-button[aria-expanded=true]{color:var(--text)}

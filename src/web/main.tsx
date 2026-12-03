@@ -1564,14 +1564,21 @@ function App() {
       // Focus stays with the composer, or, where the task's chat came forward
       // over it, goes to the chat's tab.
       if (restoreFocus && input?.isConnected && (input.ownerDocument.activeElement === input.ownerDocument.body || input.closest('form')?.contains(input.ownerDocument.activeElement))) {
-        const doc = input.ownerDocument;
         if (mobile) input.focus({ preventScroll: true });
         // Focus goes to the reply box of the task's chat, which came forward
         // over the composer, once it shows.
         else {
           const pane = `[data-pane="${CSS.escape(chatTab(created.id))}"] .composer textarea`;
           let tries = 0;
-          const focus = () => { const box = doc.querySelector<HTMLElement>(pane); if (box) box.focus({ preventScroll: true }); else if (++tries < 30) requestAnimationFrame(focus); };
+          // The chat may be in a panel window; if it never shows, focus stays
+          // with the composer.
+          const docs = panels.documents();
+          const focus = () => {
+            const box = docs.map(other => other.querySelector<HTMLElement>(pane)).find(Boolean);
+            if (box) box.focus({ preventScroll: true });
+            else if (++tries < 30) requestAnimationFrame(focus);
+            else if (input.isConnected) input.focus({ preventScroll: true });
+          };
           requestAnimationFrame(focus);
         }
       }
@@ -2112,8 +2119,11 @@ function App() {
   const taskChat = task ? chatTab(task.id) : '';
   const chatGroup = task ? groupOf(panels.layout, taskChat) : undefined;
   const chatAway = Boolean(chatGroup && panels.popouts[chatGroup.id]);
+  // A narrow window's one panel shows the tab last brought forward, whatever
+  // each group has in front, and never fills the window.
+  const inFront = (tab: string) => narrow ? panels.active === tab && Boolean(groupOf(panels.layout, tab)) : panels.shows(tab);
   const conversationVisible = mobile ? taskTab === 'conversation'
-    : Boolean(chatGroup && chatGroup.selected === taskChat && (chatAway || (!panels.hidden && (!panels.filled || panels.filled === chatGroup.id))));
+    : Boolean(chatGroup && inFront(taskChat) && (chatAway || (!panels.hidden && (narrow || !panels.filled || panels.filled === chatGroup.id))));
   // On a computer, a change's source opens in a tab beside the conversation,
   // in the editor the manuscript uses, with the round's changes in the text
   // and Accept and Reject on each; the editor and the review follow each
@@ -2148,7 +2158,7 @@ function App() {
     const tab = panel === 'task' ? NEW_TASK : SOURCE;
     setManuscriptView(panel);
     if (!mobile) panels.reveal(tab);
-    if (focus) requestAnimationFrame(() => document.querySelector<HTMLElement>(`[data-tab="${tab}"] [role=tab]`)?.focus());
+    if (focus) requestAnimationFrame(() => panels.documents().map(doc => doc.querySelector<HTMLElement>(`[data-tab="${tab}"] [role=tab]`)).find(Boolean)?.focus());
   }
   useEffect(() => { if (manuscriptView === 'source' && !manuscriptSource.editing) setManuscriptView(mobile ? 'pdf' : 'task'); }, [manuscriptSource.editing, manuscriptView]);
   // A file picked in the Manuscript row's file menu opens in the source tab.
@@ -2169,6 +2179,10 @@ function App() {
   useEffect(() => {
     if (task && task.mode !== 'citations') panels.reveal(chatTab(task.id), { show: false });
   }, [task?.id]);
+  // A phone's Chat view shows the open task's chat, even one closed in a
+  // wider window, which has no tab strip to bring it back from.
+  const chatClosed = mobile && Boolean(task && task.mode !== 'citations' && !chatGroup);
+  useEffect(() => { if (chatClosed && task) panels.reveal(chatTab(task.id), { show: false }); }, [chatClosed]);
   // The chats of tasks that are gone close.
   useEffect(() => { if (state) panels.retain(tab => { const id = chatTask(tab); return id === null || state.tasks.some(item => item.id === id); }); }, [state?.tasks]);
   const requestsByTask = useMemo(() => {
@@ -2195,7 +2209,7 @@ function App() {
   // Brings back a chat that is closed, behind another tab, hidden with the
   // panels or in its own window.
   // With only the chat in view, the feedback bar moves to the end of the conversation.
-  const chatOnly = mobile ? taskTab === 'conversation' : Boolean(chatGroup && panels.filled === chatGroup.id && chatGroup.selected === taskChat && !chatAway);
+  const chatOnly = mobile ? taskTab === 'conversation' : Boolean(!narrow && chatGroup && panels.filled === chatGroup.id && chatGroup.selected === taskChat && !chatAway);
   // A phone shows the chat when the chat fills a wider window.
   useEffect(() => { if (chatOnly && !mobile) setMobileTab('conversation'); }, [chatOnly]);
   const saved = task ? taskSaveStatus(task) : null;
@@ -2604,7 +2618,7 @@ function App() {
           middle={task ? <section id="review-panel" className="review-panel" aria-label={t('PDF review')}>
           {!mobile && !chatOnly && task.status === 'deleting' && <div className="review-placeholder-toolbar">{sidebarToggle}{manuscriptShortcut}<div className="panel-tools">{taskStateActions}{panelControls}</div></div>}
           {(task.review?.state === 'build_failed' || task.status === 'failed' && task.review?.job?.status === 'failed') && <div className="review-build-error" role="status"><Icon name="alert" size={15}/><span>{t('Could not generate the PDF comparison.')}</span><button className="button secondary compact" disabled={taskActionBusy} onClick={() => void action('/tasks/' + task.id + '/publish')}>{t('Retry build')}</button></div>}
-          {task.status === 'deleting' ? <div className="review-placeholder"><div className="placeholder-icon"><Icon name="trash" size={22}/></div><h2>{t('Deletion is in progress')}</h2><p>{t('This task is reserved until its worktree cleanup is confirmed. Use Retry deletion if the connection was interrupted.')}</p></div> : !task.preparation && task.mode === 'review' ? <AiReviewView key={task.id} task={task} api={api} onCopied={() => void loadManuscript(task.projectId)} lead={!mobile && !chatOnly && (sidebarToggle || manuscriptShortcut) ? <>{sidebarToggle}{manuscriptShortcut}</> : null} tools={!mobile ? <>{taskStateActions}{panelControls}</> : null}/> : <TaskDocument key={task.id} projectId={task.projectId} manuscript={manuscriptData.data} placeholder={task.preparation ? <PreparingTask task={task}/> : <PendingComparison task={task} busy={taskActionBusy} onBuild={() => void action('/tasks/' + task.id + '/publish')}/>} task={task} sources={taskReview} onOpenSource={openTaskSource} onRetryComparison={isPlayground ? undefined : () => void action('/tasks/' + task.id + '/publish')} retryBusy={comparisonRetryBusy} onChanges={next => setTaskChanges(current => JSON.stringify(current) === JSON.stringify(next) ? current : next)} onCurrentChange={change => { if (taskSource.editing && panels.shows(TASK_SOURCE)) void taskSource.follow(change, () => undefined); }} onDecided={() => void refresh(true)} lead={!mobile && !chatOnly && (sidebarToggle || manuscriptShortcut) ? <>{sidebarToggle}{manuscriptShortcut}</> : null} tools={<>{reviewTools}{!mobile && taskStateActions}{panelControls}</>} completion={chatOnly ? null : completion} onComment={() => { showChat(); }}/>}
+          {task.status === 'deleting' ? <div className="review-placeholder"><div className="placeholder-icon"><Icon name="trash" size={22}/></div><h2>{t('Deletion is in progress')}</h2><p>{t('This task is reserved until its worktree cleanup is confirmed. Use Retry deletion if the connection was interrupted.')}</p></div> : !task.preparation && task.mode === 'review' ? <AiReviewView key={task.id} task={task} api={api} onCopied={() => void loadManuscript(task.projectId)} lead={!mobile && !chatOnly && (sidebarToggle || manuscriptShortcut) ? <>{sidebarToggle}{manuscriptShortcut}</> : null} tools={!mobile ? <>{taskStateActions}{panelControls}</> : null}/> : <TaskDocument key={task.id} projectId={task.projectId} manuscript={manuscriptData.data} placeholder={task.preparation ? <PreparingTask task={task}/> : <PendingComparison task={task} busy={taskActionBusy} onBuild={() => void action('/tasks/' + task.id + '/publish')}/>} task={task} sources={taskReview} onOpenSource={openTaskSource} onRetryComparison={isPlayground ? undefined : () => void action('/tasks/' + task.id + '/publish')} retryBusy={comparisonRetryBusy} onChanges={next => setTaskChanges(current => JSON.stringify(current) === JSON.stringify(next) ? current : next)} onCurrentChange={change => { if (taskSource.editing && inFront(TASK_SOURCE)) void taskSource.follow(change, () => undefined); }} onDecided={() => void refresh(true)} lead={!mobile && !chatOnly && (sidebarToggle || manuscriptShortcut) ? <>{sidebarToggle}{manuscriptShortcut}</> : null} tools={<>{reviewTools}{!mobile && taskStateActions}{panelControls}</>} completion={chatOnly ? null : completion} onComment={() => { showChat(); }}/>}
         </section> : <ManuscriptView evidenceActions={evidenceActions} evidenceFocus={evidenceFocus} onEvidenceShown={() => setEvidenceFocus(null)} showsChecks={Boolean(state?.tasks.some(item => item.projectId === project.id && item.mode === 'citations' && item.citationCheck?.show))} onOpenTask={id => void switchWorkspace(id, true)} returnedPlace={returnedPlace} onPlaceShown={id => setReturnedPlace(current => id === current ? '' : current)} notesRequest={libraryRequest} key={project.id + project.path} navigationGuard={manuscriptNavigationGuard} navigation={!mobile ? sidebarToggle : null} project={project} data={shownManuscript} error={manuscriptData.error} setView={setManuscriptView} region={region} setRegion={setRegion} active={activeNote} setActive={setActiveNote} actions={noteActions} tools={!mobile ? manuscriptTools : null} share={!mobile ? manuscriptShare : null} panelControls={panelControls} onFixProblems={fixProblems} diagnoseBuild={isPlayground || !diagnosisAgent ? undefined : failureId => api<BuildRepairResult>(`/projects/${project.id}/manuscript/repair`, { failureId, agent: diagnosisAgent.agent, model: diagnosisAgent.model })} onGit={status => updateGit(project.id, status)} writer={commitWriter} reportError={reportError} pdf={manuscriptPdf} source={manuscriptSource} problems={manuscriptProblems} review={manuscriptReview} modeRef={manuscriptMode} showPanel={showManuscriptPanel}/>}
           show={mobile ? task ? taskChat : manuscriptView === 'source' ? SOURCE : NEW_TASK : undefined}
           className={(task ? 'task-view' : 'manuscript') + (mobile ? (task ? taskTab === 'conversation' : manuscriptView !== 'pdf') ? ' show-panel' : ' show-middle' : '')}
