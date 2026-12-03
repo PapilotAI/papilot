@@ -349,6 +349,11 @@
     "textHash": "4a19cb8a31d71f3388f0b3f3cc3a49ac1cb0aabf073d8eebb8809abcdb8f084b",
     "model": "gpt-6.2-astra"
   },
+  "Context window (tokens)": {
+    "revision": "7449e54e277a4b38bf900da248d47e75c4e8eac77b3da08a178ab2dad34b12cc",
+    "textHash": "96458384dc433a111cacf60beb285d5b5badb954d433bf27e58f6f074aa1f71f",
+    "model": "gpt-6.2-astra"
+  },
   "Conversation": {
     "revision": "d2f3fbddb29a427340b7a82ac913e741d7ee4bfb8d6d57440bf369e883ab1820",
     "textHash": "6bf6d3f3d6261b7505285078ddb2f7f1b5fa98c2777ccd67bafb222ea05d8e9a",
@@ -734,6 +739,11 @@
     "textHash": "734aeb1639b6c27f09dc197d23010356d63292ecc5023b332863e82f0e40973f",
     "model": "gemini-4-argon-medium"
   },
+  "Maximum output (tokens)": {
+    "revision": "397be36f41e80861b441121d225882b7d14b563b6e7682aca613e08e3cd3f7ea",
+    "textHash": "11756fd8db34f907edf8bec56ba27e53cdfcd4d31b890363eeddb14be791e098",
+    "model": "gpt-6.2-astra"
+  },
   "Model": {
     "revision": "0ff3b6aa5dcb4b8fdac8185ce093f1f6e02df5ed2179da2258aed34c09829d4d",
     "textHash": "c98e118e0a43f078bac8043a1ac8ccac8a554f8e8bca6a7c57de386a7970c71f",
@@ -743,6 +753,11 @@
     "revision": "99f8c5dd4d12be2f0a9276a94199adb21659a85abea5c70dc6ceb00cb10c6fc6",
     "textHash": "0c72229b7db0e1a90413556b39f909bd42af32a5bbb1567e51acb8149fe655d3",
     "model": "gemini-4-argon-medium"
+  },
+  "Model settings": {
+    "revision": "b8e9dd04c99e78f7a8dffd9cef6c1b22fdb041e89bdfa18eb3b7be574d0a4c4f",
+    "textHash": "082a738ae620ae345660f64f13c026d49c47f56e5d57e09451d909d533c0ef4b",
+    "model": "gpt-6.2-astra"
   },
   "More actions for {key}": {
     "revision": "31b1c5ecce8bc8203acf827c843c80f6cae977f409607343e4eb8475bb1ff146",

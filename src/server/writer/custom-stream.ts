@@ -2,21 +2,34 @@ import { Worker } from 'node:worker_threads';
 import type { Api, AssistantMessage, Context, Model, SimpleStreamOptions } from '@mariozechner/pi-ai';
 import type { WriterApiFormat } from '../../shared.ts';
 
-type Ai = Pick<typeof import('@mariozechner/pi-ai'), 'createAssistantMessageEventStream'>;
+export type CustomStreamSdk = Pick<typeof import('@mariozechner/pi-ai'), 'createAssistantMessageEventStream'> &
+  Pick<typeof import('@mariozechner/pi-coding-agent'), 'estimateTokens'>;
 
 // Pi's provider SDKs use global fetch and some also consult the host's credentials.
 // Isolate both per request so concurrent built-in providers retain their own settings.
-export function customStream(ai: Ai, api: WriterApiFormat, model: Model<Api>, context: Context, options: SimpleStreamOptions = {}, probe = false) {
+export function customStream(ai: CustomStreamSdk, api: WriterApiFormat, model: Model<Api>, context: Context, options: SimpleStreamOptions = {}, probe = false) {
   const stream = ai.createAssistantMessageEventStream();
   const { signal, onPayload, onResponse } = options;
   // AgentCore also supplies executable tools and callbacks. Only serialize the wire inputs.
-  const { temperature, maxTokens, apiKey, cacheRetention, sessionId, headers, timeoutMs,
-    maxRetries, maxRetryDelayMs, metadata, reasoning, thinkingBudgets } = options;
+  const { temperature, apiKey, cacheRetention, sessionId, headers, timeoutMs,
+    maxRetries, maxRetryDelayMs, metadata, reasoning } = options;
+  const tools = context.tools?.map(({ name, description, parameters }) => ({ name, description, parameters }));
+  const overhead = Math.ceil(((context.systemPrompt?.length ?? 0) + JSON.stringify(tools ?? []).length) / 4);
+  const input = context.messages.reduce((sum, message) => sum + ai.estimateTokens(message), overhead);
+  // Summaries and regular replies share the saved ceiling and the available context.
+  const maxTokens = Math.min(options.maxTokens ?? model.maxTokens, model.maxTokens, Math.max(1, model.contextWindow - input));
+  const thinkingBudgets = { ...options.thinkingBudgets };
+  if (api === 'google-generative-ai' && reasoning && reasoning !== 'xhigh') {
+    // Named level-based Gemini models ignore numeric budgets. Budget-based models and
+    // relay aliases need a concrete amount below the combined thought/output allowance.
+    const budget = thinkingBudgets[reasoning] ?? { minimal: 128, low: 2048, medium: 8192, high: 24576 }[reasoning];
+    thinkingBudgets[reasoning] = Math.min(budget, Math.max(0, maxTokens - 1));
+  }
   const worker = new Worker(new URL('./custom-stream-worker.mjs', import.meta.url), {
     execArgv: [], env: {}, workerData: {
-      model: { ...model, api }, probe, context: {
+      model: { ...model, api, maxTokens }, probe, context: {
         systemPrompt: context.systemPrompt, messages: context.messages,
-        tools: context.tools?.map(({ name, description, parameters }) => ({ name, description, parameters })),
+        tools,
       },
       settings: { temperature, maxTokens, apiKey, cacheRetention, sessionId, headers, timeoutMs,
         maxRetries, maxRetryDelayMs, metadata, reasoning, thinkingBudgets, transport: 'sse' },

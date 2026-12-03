@@ -63,6 +63,9 @@
 .settings-dialog .writer-custom-api :is(input,select):focus{border-color:var(--accent);background:var(--raised)}
 .writer-custom-api p:not(.writer-error){margin:4px 0 0;font-size:12px;line-height:1.5;color:var(--text-2);overflow-wrap:anywhere}
 .writer-custom-api .writer-probe-status:empty{display:none}
+.writer-model-settings>summary{cursor:pointer;font-size:13px;color:var(--text-2)}
+.writer-model-settings>label{display:block;margin-top:10px}
+.settings-dialog .writer-model-settings input:user-invalid{border-color:var(--danger)}
 .writer-custom-actions{display:flex;justify-content:flex-end;flex-wrap:wrap;gap:8px}
 .writer-login{display:grid;gap:12px;padding-top:4px}
 .writer-login-instructions{margin:0;font-size:12px;line-height:1.5;color:var(--text-2);overflow-wrap:anywhere}

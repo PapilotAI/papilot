@@ -35,12 +35,13 @@ async function fixture(language = 'en', options = {}) {
           if (failSave) return route.fulfill({ status: 400, json: { error: 'Invalid fixture key' } });
           Object.assign(auth.providers.find(p => p.id === body.provider), { configured: true, source: 'stored' });
         } else if (pathname.endsWith('/custom-api/models')) {
-          return route.fulfill({ json: { models: ['org/writer', 'org/alternate'] } });
+          return route.fulfill({ json: { models: ['org/writer', 'org/alternate'], details: [{ id: 'org/writer', contextWindow: 120000, maxTokens: 8000, efforts: ['low', 'high'], effort: 'low' }, { id: 'org/alternate' }] } });
         } else if (pathname.endsWith('/custom-api/test')) {
           return route.fulfill({ json: { ok: true } });
         } else if (pathname.endsWith('/custom-api')) {
           if (failSave) return route.fulfill({ status: 400, json: { error: 'Invalid fixture URL' } });
-          auth.customApi = { baseUrl: body.baseUrl, model: body.model, api: body.api };
+          const { key: _key, ...config } = body;
+          auth.customApi = config;
           Object.assign(auth.providers.find(p => p.id === 'custom-api'), { configured: true, source: 'stored' });
         } else if (pathname.endsWith('/logins')) {
           auth.logins.push({ id: 'fixture-login', provider: body.provider, name: 'ChatGPT', status: 'waiting', url: 'https://example.com/fixture-login', instructions: 'Continue in your browser. Fixture code: TEST-1234', error: null, startedAt: 1 });
@@ -130,7 +131,28 @@ try {
   await key.fill('fixture-api-key');
   await customForm.getByRole('button', { name: 'Fetch models' }).click();
   await customForm.getByRole('combobox', { name: 'Model ID' }).selectOption('org/writer');
+  await customForm.locator('summary').click();
+  const effort = customForm.getByLabel('Default reasoning effort');
+  const window = customForm.getByLabel('Context window (tokens)');
+  const output = customForm.getByLabel('Maximum output (tokens)');
+  await expect(window).toHaveValue('120000');
+  await expect(output).toHaveValue('8000');
+  await expect(effort).toHaveValue('low');
+  await expect(effort.locator('option')).toHaveCount(3);
+  await customForm.getByRole('combobox', { name: 'Model ID' }).selectOption('org/alternate');
+  await expect(window).toHaveValue('');
+  await expect(effort).toHaveValue('off');
+  await customForm.getByRole('combobox', { name: 'Model ID' }).selectOption('org/writer');
+  await window.fill('90000');
+  await output.fill('90001');
+  const beforeInvalid = f.calls.length;
   await customForm.getByRole('button', { name: 'Test connection' }).click();
+  await expect(output).toBeFocused();
+  assert.equal(f.calls.length, beforeInvalid);
+  await output.fill('6000');
+  await effort.selectOption('high');
+  await customForm.getByRole('button', { name: 'Test connection' }).click();
+  assert.equal(f.calls.at(-1).body.effort, 'high');
   await expect(customForm.getByRole('status')).toHaveText('Connection successful');
   await customForm.getByRole('button', { name: 'Enter manually' }).click();
   await expect(model).toHaveValue('org/writer');
@@ -144,11 +166,15 @@ try {
   await key.press('Enter');
   await expect(custom).toHaveAttribute('data-configured', 'true');
   await expect(custom).toBeFocused();
-  assert.deepEqual(f.calls.at(-1).body, { baseUrl: 'https://api.example.test/v1', model: 'org/writer', key: 'fixture-api-key', api: 'openai-responses' });
+  assert.deepEqual(f.calls.at(-1).body, { baseUrl: 'https://api.example.test/v1', model: 'org/writer', key: 'fixture-api-key', api: 'openai-responses', effort: 'high', efforts: ['low','high'], contextWindow: 90000, maxTokens: 6000 });
   await custom.click();
   await expect(base).toHaveValue('https://api.example.test/v1');
   await expect(model).toHaveValue('org/writer');
   await expect(key).toHaveValue('');
+  await customForm.locator('summary').click();
+  await expect(window).toHaveValue('90000');
+  await expect(output).toHaveValue('6000');
+  await expect(effort).toHaveValue('high');
   await expect(customForm).toContainText('Leave blank to keep the saved key for this URL.');
   await model.fill('org/edited');
   await model.press('Enter');
@@ -231,6 +257,7 @@ try {
         await f.page.locator('.settings-dialog').screenshot({ animations: 'disabled', path: `test-results/writer-setup-${width}.png` });
       }
       await f.page.locator('.writer-provider').last().click();
+      await f.page.locator('.writer-custom-api summary').click();
       await fits(f.page, `${language}/${width}/custom-api`);
       if (language === 'zh-Hans') {
         await f.page.locator('.writer-custom-api').screenshot({ animations: 'disabled', path: `test-results/custom-api-${width}.png` });
@@ -242,6 +269,7 @@ try {
     if (language === 'zh-Hans') await f.page.locator('.settings-dialog').screenshot({ animations: 'disabled', path: 'test-results/writer-setup-dark.png' });
     await f.page.setViewportSize({ width: 390, height: 1000 });
     await f.page.locator('.writer-provider').last().click();
+    await f.page.locator('.writer-custom-api summary').click();
     await fits(f.page, `${language}/dark/custom-api`);
     if (language === 'zh-Hans') await f.page.locator('.writer-custom-api').screenshot({ animations: 'disabled', path: 'test-results/custom-api-dark.png' });
     await f.context.close();

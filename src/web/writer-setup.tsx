@@ -1,5 +1,6 @@
 import { useEffect, useId, useRef, useState } from 'react';
-import type { RuntimeStatus, WriterApiFormat, WriterAuth, WriterCustomApi, WriterProvider } from '../shared.ts';
+import { CUSTOM_MODEL_DEFAULTS, writerEfforts, type RuntimeStatus, type WriterApiFormat, type WriterAuth, type WriterCustomApi, type WriterListedModel, type WriterModelSettings, type WriterProvider } from '../shared.ts';
+import { effortName } from './effort-slider.tsx';
 import { BrandIcon, type Brand } from './brand-icon.tsx';
 import { Icon } from './icons.tsx';
 import { errorText, t } from './i18n.ts';
@@ -149,7 +150,10 @@ function CustomApiEditor({ config, title, disabled, error, writer, save, remove 
   const [baseUrl, setBaseUrl] = useState(config?.baseUrl ?? '');
   const [api, setApi] = useState<WriterApiFormat>(config?.api ?? 'openai-completions');
   const [key, setKey] = useState(''), [model, setModel] = useState(config?.model ?? '');
-  const [models, setModels] = useState<string[]>([]), [manual, setManual] = useState(true);
+  const [models, setModels] = useState<WriterListedModel[]>([]), [manual, setManual] = useState(true);
+  const [settings, setSettings] = useState<WriterModelSettings>(() => config ? {
+    contextWindow: config.contextWindow, maxTokens: config.maxTokens, effort: config.effort, efforts: config.efforts,
+  } : {});
   const [checking, setChecking] = useState<'models' | 'test' | null>(null), [notice, setNotice] = useState('');
   const [probeError, setProbeError] = useState('');
   const problem = probeError || error;
@@ -157,19 +161,35 @@ function CustomApiEditor({ config, title, disabled, error, writer, save, remove 
   const textInput = { autoComplete: 'off', autoCorrect: 'off', autoCapitalize: 'none', spellCheck: false } as const;
   const locked = disabled || Boolean(checking);
   const canProbe = Boolean(baseUrl.trim() && (key.trim() || config));
-  function resetEndpoint() {
+  const contextWindow = settings.contextWindow ?? CUSTOM_MODEL_DEFAULTS.contextWindow;
+  function resetEndpoint(clearSettings = true) {
     setModels([]); setManual(true); setProbeError(''); setNotice('');
+    if (clearSettings) setSettings({});
+  }
+  function updateSettings(update: WriterModelSettings) {
+    setSettings(previous => ({ ...previous, ...update })); setProbeError(''); setNotice('');
   }
   function changeModel(value: string) {
+    if (value !== model) {
+      const match = models.find(item => item.id === value);
+      setSettings(match ? { contextWindow: match.contextWindow, maxTokens: match.maxTokens, effort: match.effort, efforts: match.efforts } : {});
+    }
     setModel(value); setProbeError(''); setNotice('');
   }
   async function probe(action: 'models' | 'test') {
     setChecking(action); setProbeError(''); setNotice('');
     try {
-      const draft = { baseUrl, api, key, model };
+      const draft = { baseUrl, api, key, model, ...settings };
       if (action === 'models') {
-        const result = await writer<{ models: string[] }>('/custom-api/models', draft);
-        setModels(result.models);
+        const result = await writer<{ models: string[]; details?: WriterListedModel[] }>('/custom-api/models', draft);
+        const found = result.details ?? result.models.map(id => ({ id }));
+        setModels(found);
+        const match = result.details?.find(item => item.id === model);
+        if (match) setSettings(previous => ({
+          contextWindow: previous.contextWindow ?? match.contextWindow, maxTokens: previous.maxTokens ?? match.maxTokens,
+          effort: previous.effort && (previous.effort === 'off' || !match.efforts || match.efforts.includes(previous.effort)) ? previous.effort : match.effort,
+          efforts: match.efforts ?? previous.efforts,
+        }));
         setManual(!result.models.length);
         if (!result.models.length) setNotice(t('No models returned. Enter a model ID.'));
       } else {
@@ -181,7 +201,7 @@ function CustomApiEditor({ config, title, disabled, error, writer, save, remove 
   }
   return <form className="writer-custom-api" aria-labelledby={title} method="post" onSubmit={event => {
     event.preventDefault();
-    if (!locked) { setProbeError(''); save({ baseUrl, model, key, api }); }
+    if (!locked) { setProbeError(''); save({ baseUrl, model, key, api, ...settings }); }
   }}>
     <div>
       <label htmlFor={`${id}-url`}>{t('API base URL')}</label>
@@ -196,7 +216,7 @@ function CustomApiEditor({ config, title, disabled, error, writer, save, remove 
     </div>
     <div>
       <label htmlFor={`${id}-key`}>{t('API key')}</label>
-      <input id={`${id}-key`} name="key" type="password" autoComplete="new-password" spellCheck={false} required={!config} maxLength={4096} disabled={locked} value={key} onChange={event => { setKey(event.target.value); resetEndpoint(); }} aria-describedby={config ? `${id}-key-help` : undefined}/>
+      <input id={`${id}-key`} name="key" type="password" autoComplete="new-password" spellCheck={false} required={!config} maxLength={4096} disabled={locked} value={key} onChange={event => { setKey(event.target.value); resetEndpoint(false); }} aria-describedby={config ? `${id}-key-help` : undefined}/>
       {config && <p id={`${id}-key-help`}>{t('Leave blank to keep the saved key for this URL.')}</p>}
     </div>
     <div>
@@ -205,15 +225,27 @@ function CustomApiEditor({ config, title, disabled, error, writer, save, remove 
         ? <input {...textInput} id={`${id}-model`} name="model" required maxLength={160} disabled={locked} value={model} onChange={event => changeModel(event.target.value)}/>
         : <select id={`${id}-model`} name="model" required disabled={locked} value={model} onChange={event => changeModel(event.target.value)}>
             {!model && <option value="" disabled>{t('Choose a model')}</option>}
-            {model && !models.includes(model) && <option>{model}</option>}
-            {models.map(item => <option key={item}>{item}</option>)}
+            {model && !models.some(item => item.id === model) && <option>{model}</option>}
+            {models.map(item => <option key={item.id}>{item.id}</option>)}
           </select>}
     </div>
     <div className="writer-custom-actions">
       <button type="button" className="button secondary compact" disabled={locked || !canProbe} onClick={() => void probe('models')}>{checking === 'models' && <span className="spinner"/>}{t('Fetch models')}</button>
       {!manual && <button type="button" className="button secondary compact" disabled={locked} onClick={() => setManual(true)}>{t('Enter manually')}</button>}
-      <button type="button" className="button secondary compact" disabled={locked || !model.trim() || !canProbe} onClick={() => void probe('test')}>{checking === 'test' && <span className="spinner"/>}{t('Test connection')}</button>
+      <button type="button" className="button secondary compact" disabled={locked || !model.trim() || !canProbe} onClick={event => { if (event.currentTarget.form?.reportValidity()) void probe('test'); }}>{checking === 'test' && <span className="spinner"/>}{t('Test connection')}</button>
     </div>
+    <details className="writer-model-settings">
+      <summary>{t('Model settings')}</summary>
+      <label htmlFor={`${id}-effort`}>{t('Default reasoning effort')}</label>
+      <select id={`${id}-effort`} disabled={locked} value={settings.effort ?? 'off'} onChange={event => updateSettings({ effort: event.target.value as WriterModelSettings['effort'] })}>
+        <option value="off">{t('Off')}</option>
+        {(settings.efforts ?? writerEfforts(api)).map(level => <option key={level} value={level}>{effortName(level)}</option>)}
+      </select>
+      <label htmlFor={`${id}-context`}>{t('Context window (tokens)')}</label>
+      <input id={`${id}-context`} type="number" inputMode="numeric" min="1" step="1" disabled={locked} placeholder={String(CUSTOM_MODEL_DEFAULTS.contextWindow)} value={settings.contextWindow ?? ''} onChange={event => updateSettings({ contextWindow: event.target.value === '' ? undefined : event.target.valueAsNumber })}/>
+      <label htmlFor={`${id}-output`}>{t('Maximum output (tokens)')}</label>
+      <input id={`${id}-output`} type="number" inputMode="numeric" min="1" step="1" max={contextWindow} disabled={locked} placeholder={String(Math.min(contextWindow, CUSTOM_MODEL_DEFAULTS.maxTokens))} value={settings.maxTokens ?? ''} onChange={event => updateSettings({ maxTokens: event.target.value === '' ? undefined : event.target.valueAsNumber })}/>
+    </details>
     <p role="status" className="writer-probe-status">{notice}</p>
     {problem && <p ref={errorRef} className="runtime-agent-error writer-error" role="alert" tabIndex={-1}>{errorText(problem)}</p>}
     <div className="writer-custom-actions">

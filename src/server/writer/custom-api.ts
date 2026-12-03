@@ -1,6 +1,49 @@
-import type { WriterApiFormat } from '../../shared.ts';
+import { CUSTOM_MODEL_DEFAULTS, writerEfforts, type WriterApiFormat, type WriterEffort, type WriterListedModel, type WriterModelSettings } from '../../shared.ts';
 
 type Endpoint = { api: WriterApiFormat; baseUrl: string; key: string };
+
+const tokenLimit = (value: unknown): value is number => typeof value === 'number' && Number.isSafeInteger(value) && value > 0;
+
+export function customLimits(settings: WriterModelSettings) {
+  const contextWindow = settings.contextWindow ?? CUSTOM_MODEL_DEFAULTS.contextWindow;
+  return { contextWindow, maxTokens: settings.maxTokens ?? Math.min(contextWindow, CUSTOM_MODEL_DEFAULTS.maxTokens) };
+}
+
+export function customSettings(input: Record<string, unknown>, api: WriterApiFormat): WriterModelSettings {
+  const { contextWindow, maxTokens, effort, efforts } = input;
+  const levels = writerEfforts(api, Array.isArray(efforts));
+  const isEffort = (value: unknown): value is WriterEffort => levels.some(level => level === value);
+  if (contextWindow !== undefined && !tokenLimit(contextWindow) || maxTokens !== undefined && !tokenLimit(maxTokens))
+    throw new Error('Token limits must be positive whole numbers.');
+  const limits = { contextWindow, maxTokens };
+  const effective = customLimits(limits);
+  if (effective.maxTokens > effective.contextWindow)
+    throw new Error('Maximum output cannot exceed the context window.');
+  if (efforts !== undefined && (!Array.isArray(efforts) || !efforts.every(isEffort)) ||
+      effort !== undefined && effort !== 'off' && (!isEffort(effort) || Array.isArray(efforts) && !efforts.includes(effort)))
+    throw new Error('Choose a supported reasoning effort.');
+  return { ...limits, effort, efforts: efforts && levels.filter(level => efforts.includes(level)) };
+}
+
+function listedSettings(row: Record<string, any>, api: WriterApiFormat): WriterModelSettings {
+  const window = row.contextWindow ?? row.context_window ?? row.context_length ?? row.inputTokenLimit ?? row.max_input_tokens;
+  const output = row.maxTokens ?? row.max_output_tokens ?? row.outputTokenLimit ?? row.top_provider?.max_completion_tokens ?? row.max_tokens;
+  const raw = row.efforts ?? row.supported_reasoning_levels;
+  const levels = writerEfforts(api, true), native = row.capabilities?.effort;
+  let efforts: readonly WriterEffort[] | undefined;
+  if (Array.isArray(raw)) efforts = levels.filter(level => raw.some(item => (item?.effort ?? item) === level));
+  else if (native?.supported) efforts = levels.filter(level => native[level]?.supported);
+  else if (row.thinking === true || row.reasoning === true || row.capabilities?.thinking?.supported || Array.isArray(row.supported_parameters) && row.supported_parameters.includes('reasoning'))
+    efforts = levels.filter(level => level !== 'xhigh');
+  else if (row.thinking === false || row.reasoning === false || row.capabilities?.thinking?.supported === false) efforts = [];
+  const effort = row.default_reasoning_effort;
+  return {
+    ...(tokenLimit(window) && { contextWindow: window }),
+    ...(tokenLimit(output) && (!tokenLimit(window) || output <= window) && { maxTokens: output }),
+    ...(efforts && { efforts: [...efforts] }),
+    ...(levels.includes(effort) && (!efforts || efforts.includes(effort)) && { effort }),
+  };
+}
 
 export function validModelId(id: string, api: WriterApiFormat) {
   if (!id || id.length > 160 || /[\s\u0000-\u001f\u007f]/.test(id)) return false;
@@ -39,10 +82,10 @@ async function modelPage(endpoint: Endpoint, route: string, signal: AbortSignal)
   catch { throw new Error('The endpoint did not return a valid API response.'); }
 }
 
-export async function fetchCustomModels(endpoint: Endpoint): Promise<string[]> {
+export async function fetchCustomModels(endpoint: Endpoint): Promise<WriterListedModel[]> {
   const google = endpoint.api === 'google-generative-ai', anthropic = endpoint.api === 'anthropic-messages';
   const path = anthropic ? '/v1/models' : '/models';
-  const models = new Set<string>(), cursors = new Set<string>();
+  const models = new Map<string, WriterListedModel>(), cursors = new Set<string>();
   const signal = AbortSignal.timeout(20000);
   let cursor = '';
   do {
@@ -54,11 +97,11 @@ export async function fetchCustomModels(endpoint: Endpoint): Promise<string[]> {
     for (const row of rows) {
       const id = googleList && typeof row?.name === 'string' ? row.name.replace(/^models\//, '') : row?.id;
       if (googleList && Array.isArray(row?.supportedGenerationMethods) && !row.supportedGenerationMethods.includes('generateContent')) continue;
-      if (typeof id === 'string' && validModelId(id, endpoint.api)) models.add(id);
+      if (typeof id === 'string' && validModelId(id, endpoint.api) && !models.has(id)) models.set(id, { id, ...listedSettings(row, endpoint.api) });
     }
     cursor = googleList ? result.nextPageToken : anthropic && result.has_more ? result.last_id : '';
     if (cursor && (typeof cursor !== 'string' || cursors.has(cursor))) throw new Error('The endpoint did not return a valid API response.');
     cursors.add(cursor);
   } while (cursor);
-  return [...models].sort();
+  return [...models.keys()].sort().map(id => models.get(id)!);
 }

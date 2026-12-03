@@ -1554,6 +1554,11 @@
     "textHash": "5f4dbb9123cb4673d4e21c7363d94431e87c12a320f3caed8d541027ed52adc4",
     "model": "gemini-4-argon-medium"
   },
+  "Context window (tokens)": {
+    "revision": "a3743ba1119e380eca295c392146e73f884bb70d2c936cfe73977548c8d55642",
+    "textHash": "36785d6faa165cc892d071cddbcc14a7cb46e3046f2002cfcb4f79b2a68204d3",
+    "model": "gpt-6.2-astra"
+  },
   "Continue later": {
     "revision": "e9042688eee1fe37ded45a0aa26ccad39b8a030d88c4f01a72ef6e08ed05b422",
     "textHash": "f702d7fedaca7d0cdef5c103a9b7b43c7d82748c230b1c01480778c24ffaf6b3",
@@ -1855,7 +1860,7 @@
     "model": "gemini-4-argon-medium"
   },
   "Default reasoning effort": {
-    "revision": "9b46531b7461456f96615d92cd59c44645ffbe424510807a49cb68a1dc6f0b5a",
+    "revision": "33ac3cc1811e4dd32a1141b8a47ae6b2b50d7364f1e0bd4570df1f6f6899d50c",
     "textHash": "069434523762bcef898ff203eeb95402575d51b09b3faac30e393f476be01e25",
     "model": "gemini-4-argon-medium"
   },
@@ -3239,6 +3244,11 @@
     "textHash": "d70e194f2bdd1fe69407c76716cafdb53a11335c0e2dd71396f10eacb019baf9",
     "model": "gemini-4-argon-high"
   },
+  "Maximum output (tokens)": {
+    "revision": "20c4f6ef4da8d04f6b8898244e868e9811edf5ba10ee62800794da9b60275d1a",
+    "textHash": "1b49fafc0f43ac91f4433163ffd7ae6cdfb1c14d4270ee756308d910d3fe3342",
+    "model": "gpt-6.2-astra"
+  },
   "Memory": {
     "revision": "46221bdb6d22a1afac2d38a583209ba6b58c495c6acf9ebe2ea025af238aa29b",
     "textHash": "0316333303fcb29de0e05998cff74a8f5640ef3a43e80e891c85fdae64df8a7a",
@@ -3328,6 +3338,11 @@
     "revision": "a59927d9ff825e2aee40004104c2d56b57eef497cb92329bbad877afad38461c",
     "textHash": "f1d61c8a896977ab324f83b7392cbfc41eb25933b02a8d85ddc51d68224e997b",
     "model": "gemini-4-argon-medium"
+  },
+  "Model settings": {
+    "revision": "271fdcddf9580dcae0f3361bcde1c58124e7c3b75bfc6524cb4a9b887dea427f",
+    "textHash": "65b81ab19a8b378b78388bc630e6c4ffb7d85ff18947237c9601455e213f217b",
+    "model": "gpt-6.2-astra"
   },
   "Model {n}": {
     "revision": "3de1950d1c0bb7c290ea7008098a49c54a75d3c784c5691918d2bd5269bf7d69",
@@ -3865,7 +3880,7 @@
     "model": "gemini-4-argon-medium"
   },
   "Off": {
-    "revision": "bd9b55cb5857c1aa869299d0138b34e35217e1b34303a15f253337563c3cec58",
+    "revision": "293e65b478dc215c4cee886475ab6ac4c9c61dc9b2616654867e1707373d15bb",
     "textHash": "8157ad5d94fe8260c8c840629aabb807d91291f7c540e54a06d1152c406c23b7",
     "model": "gemini-4-argon-medium"
   },

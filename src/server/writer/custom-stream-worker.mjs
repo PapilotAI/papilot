@@ -17,7 +17,15 @@ const hook = (name, value) => new Promise(resolve => {
   parentPort.once('message', resolve);
   parentPort.postMessage({ hook: name, value });
 });
-if (onPayload) settings.onPayload = value => hook('payload', value);
+if (onPayload || model.api === 'anthropic-messages' && settings.reasoning) settings.onPayload = async payload => {
+  // Extended thinking requires at least 1024 tokens, plus room for visible output.
+  // Adaptive thinking has no numeric budget.
+  if (model.api === 'anthropic-messages' && payload.thinking?.type === 'enabled') {
+    if (payload.max_tokens <= 1024) throw new Error('Anthropic extended thinking needs more than 1024 output tokens.');
+    payload.thinking.budget_tokens = Math.min(payload.max_tokens - 1, Math.max(1024, payload.thinking.budget_tokens));
+  }
+  return onPayload ? await hook('payload', payload) ?? payload : payload;
+};
 if (onResponse) settings.onResponse = value => hook('response', value);
 const { streamSimple } = await import('@mariozechner/pi-ai');
 for await (const event of streamSimple(model, context, settings)) parentPort.postMessage(event);

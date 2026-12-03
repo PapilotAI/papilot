@@ -2,11 +2,11 @@ import { createHash, randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import type { AuthStorage, ModelRegistry } from '@mariozechner/pi-coding-agent';
-import { customRuntimeBase, fetchCustomModels, validModelId } from './custom-api.ts';
-import { customStream } from './custom-stream.ts';
+import { customLimits, customRuntimeBase, customSettings, fetchCustomModels, validModelId } from './custom-api.ts';
+import { customStream, type CustomStreamSdk } from './custom-stream.ts';
 import type { Api, Model } from '@mariozechner/pi-ai';
 import { DATA } from '../paths.ts';
-import type { WriterApiFormat, WriterAuth, WriterCustomApi, WriterLogin, WriterProvider } from '../../shared.ts';
+import { WRITER_EFFORTS, writerEfforts, type WriterApiFormat, type WriterAuth, type WriterCustomApi, type WriterLogin, type WriterProvider } from '../../shared.ts';
 
 // Papilot Writer's credentials. They live in Papilot's own data folder, never
 // in ~/.pi, so a Pi setup on the same host (its logins, extensions, settings)
@@ -47,7 +47,7 @@ export interface WriterGatewayConfig {
   api: GatewayApiFormat;
   name: string;
 }
-type CustomApi = Required<WriterCustomApi> & { key: string };
+type CustomApi = WriterCustomApi & { api: WriterApiFormat; key: string };
 export const isCustomProvider = (id: string) => id.startsWith(`${CUSTOM_API}-`);
 export const isGatewayProvider = (id: string) => id === GATEWAY_PROVIDER;
 export const customModelUnavailable = () => new Error('This custom API model is unavailable. Choose an available model to continue.');
@@ -116,13 +116,16 @@ function customApi(input: Record<string, unknown>, previous?: CustomApi): Custom
   const endpoint = customEndpoint(input, previous);
   const model = typeof input.model === 'string' ? input.model.trim() : '';
   if (!validModelId(model, endpoint.api)) throw new Error('Enter a model ID without spaces and with at most 160 characters.');
-  return { ...endpoint, model };
+  return { ...endpoint, model, ...customSettings(input, endpoint.api) };
 }
 
 function customModel(config: CustomApi): Model<Api> {
+  const levels = config.efforts ?? (config.effort && config.effort !== 'off' ? writerEfforts(config.api) : []);
   return {
     provider: customId(config), api: config.api, baseUrl: customRuntimeBase(config), id: config.model,
-    name: config.model, reasoning: false, input: ['text'], contextWindow: 32768, maxTokens: 4096,
+    name: config.model, reasoning: levels.length > 0, input: ['text'], ...customLimits(config),
+    ...(levels.length > 0 && { thinkingLevelMap: Object.fromEntries(WRITER_EFFORTS
+      .filter(level => !levels.includes(level) || level === 'xhigh').map(level => [level, levels.includes(level) ? level : null])) }),
     cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
     ...(config.api === 'openai-completions' && { compat: { supportsStore: false, supportsStrictMode: false } }),
   };
@@ -141,7 +144,7 @@ export class WriterCredentials {
   private exclusiveGateway: boolean;
   constructor(
     private storage: AuthStorage, private env: NodeJS.ProcessEnv = process.env, private changed: () => void = () => {},
-    private customStore?: { file: string; registry: ModelRegistry; ai: typeof import('@mariozechner/pi-ai') },
+    private customStore?: { file: string; registry: ModelRegistry; ai: CustomStreamSdk },
   ) {
     this.exclusiveGateway = isGatewayOnlyEnv(this.env);
     this.gatewayConfig = readGatewayConfig(this.env);
@@ -164,6 +167,7 @@ export class WriterCredentials {
 
   gateway(): WriterGatewayConfig | undefined { return this.gatewayConfig; }
   gatewayOnly(): boolean { return this.exclusiveGateway; }
+  defaultCustomEffort(provider: string) { return this.custom && customId(this.custom) === provider ? this.custom.effort ?? 'off' : undefined; }
   private rejectIfGatewayOnly() {
     if (this.exclusiveGateway) throw new Error('This host manages Papilot Writer through a configured model gateway.');
   }
@@ -196,9 +200,11 @@ export class WriterCredentials {
   async testCustomConnection(input: Record<string, unknown>) {
     this.rejectIfGatewayOnly();
     const config = customApi(input, this.custom);
-    const result = await customStream(this.customStore!.ai, config.api, customModel(config), {
+    const model = customModel(config);
+    const reasoning = config.effort === 'off' ? undefined : config.effort;
+    const result = await customStream(this.customStore!.ai, config.api, model, {
       messages: [{ role: 'user', content: 'Reply OK.', timestamp: Date.now() }],
-    }, { apiKey: config.key, maxTokens: 16, maxRetries: 0, signal: AbortSignal.timeout(20000) }, true).result();
+    }, { apiKey: config.key, reasoning, maxTokens: reasoning ? Math.min(model.maxTokens, 2048) : 16, maxRetries: 0, signal: AbortSignal.timeout(20000) }, true).result();
     if (result.stopReason === 'error' || result.stopReason === 'aborted' || !result.content.length && !result.usage.output) {
       throw new Error(result.errorMessage?.replaceAll(config.key, '[redacted]') || 'The endpoint did not return a valid API response.');
     }
@@ -255,10 +261,14 @@ export class WriterCredentials {
     if (this.customStore) providers.push({
       id: CUSTOM_API, name: 'Custom API', kind: 'custom', configured: Boolean(this.custom), source: this.custom ? 'stored' : null,
     });
-    const custom = this.custom;
+    let customApi: WriterCustomApi | undefined;
+    if (this.custom) {
+      const { key: _key, ...settings } = this.custom;
+      customApi = settings;
+    }
     return {
       providers, logins: [...this.logins.values()].map(({ abort: _a, prompt: _p, code: _c, ...login }) => login),
-      ...(custom && { customApi: { baseUrl: custom.baseUrl, model: custom.model, api: custom.api } }),
+      ...(customApi && { customApi }),
     };
   }
 
