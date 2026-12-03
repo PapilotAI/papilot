@@ -105,10 +105,10 @@ function createFixture() {
     async connect() {
       await workspace.connect();
     },
-    close() {
-      workspace.close();
+    async close() {
+      await workspace.close();
       store.close();
-      fs.rmSync(dir, { recursive: true, force: true });
+      await fs.promises.rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
     },
   };
 }
@@ -228,7 +228,7 @@ test('ChatGPT Pro (web) runs as a native manual task: claims annotations, waits 
     assert.equal(finished.manualExecutor?.agent, 'codex');
     assert.ok(f.published.length >= 1, 'Normal PDF comparison publication was triggered');
   } finally {
-    f.close();
+    await f.close();
   }
 });
 
@@ -325,7 +325,7 @@ test('explicit local executor choice, pause, switch agent, and delete work clean
     assert.equal(f.store.findTask(toDelete.id), undefined);
     assert.equal(f.store.preference(`manual-prompt:${toDelete.id}`), undefined);
   } finally {
-    f.close();
+    await f.close();
   }
 });
 
@@ -375,7 +375,7 @@ test('buildManualPrompt extracts bounded line windows for large files and blocks
     const missingPrompt = buildManualPrompt(path.join(dir, 'does-not-exist'), task, run, items);
     assert.match(missingPrompt, /Fix theorem 1\./);
   } finally {
-    fs.rmSync(root, { recursive: true, force: true });
+    fs.rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
 });
 
@@ -438,7 +438,7 @@ test('GitHub context reuses pushed remote branch, pushes snapshot commits withou
     assert.equal(reused.reusedRemote, true);
     assert.equal(reused.branch, 'main');
     assert.equal(reused.url, 'https://github.com/acme/quantum-paper/tree/main');
-    fs.rmSync(path.join(worktree, '.papilot-cache'), { recursive: true, force: true });
+    await fs.promises.rm(path.join(worktree, '.papilot-cache'), { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
 
     // Staged rename of a tracked file into .papilot-tmp still marks the worktree dirty.
     git(worktree, ['mv', 'main.tex', '.papilot-tmp']);
@@ -474,6 +474,6 @@ test('GitHub context reuses pushed remote branch, pushes snapshot commits withou
     const detected = await githubRemotes(worktree);
     assert.deepEqual(detected, [{ name: 'origin', repository: 'acme/quantum-paper', url: 'https://github.com/acme/quantum-paper' }]);
   } finally {
-    fs.rmSync(root, { recursive: true, force: true });
+    await fs.promises.rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   }
 });
