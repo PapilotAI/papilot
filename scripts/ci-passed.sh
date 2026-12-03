@@ -8,7 +8,17 @@ set -euo pipefail
 event=${GITHUB_EVENT_NAME:-}
 if [[ "$event" == push && "${GITHUB_REF:-}" != refs/heads/main ]]; then event=workflow_call; fi
 case "$event" in
-  pull_request|push)
+  pull_request)
+    [[ "${DEPENDENCY_REVIEW_RESULT:-}" == success ]] || exit 1
+    [[ "${CHANGES_RESULT:-}" == success ]] || exit 1
+    case "${DESKTOP_SCOPE:-}" in
+      none) [[ "${DESKTOP_RESULT:-}" == skipped ]] || exit 1 ;;
+      quick|installers)
+        [[ "${DESKTOP_RESULT:-}" == success && "${DESKTOP_VERIFIED:-}" == success ]] || exit 1 ;;
+      *) exit 1 ;;
+    esac ;;
+  push)
+    [[ "${DEPENDENCY_REVIEW_RESULT:-}" == skipped ]] || exit 1
     [[ "${CHANGES_RESULT:-}" == success ]] || exit 1
     case "${DESKTOP_SCOPE:-}" in
       none) [[ "${DESKTOP_RESULT:-}" == skipped ]] || exit 1 ;;
@@ -17,6 +27,6 @@ case "$event" in
       *) exit 1 ;;
     esac ;;
   workflow_dispatch|workflow_call)
-    [[ "${CHANGES_RESULT:-}" == skipped && "${DESKTOP_RESULT:-}" == skipped ]] || exit 1 ;;
+    [[ "${DEPENDENCY_REVIEW_RESULT:-}" == skipped && "${CHANGES_RESULT:-}" == skipped && "${DESKTOP_RESULT:-}" == skipped ]] || exit 1 ;;
   *) exit 1 ;;
 esac

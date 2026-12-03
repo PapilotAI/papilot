@@ -18,7 +18,7 @@ runs:
         echo "key=tex-debs-v3-$ImageOS-$ImageVersion-$(uname -m)-$(sha256sum <<< "$packages" | cut -c1-16)" >> "$GITHUB_OUTPUT"
 
     - id: cache
-      uses: actions/cache/restore@v5
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: ${{ steps.packages.outputs.dir }}
         key: ${{ steps.packages.outputs.key }}
@@ -59,7 +59,7 @@ runs:
     # Only main saves: pull requests restore its cache, and one of their own
     # would add 274 MB that no other branch can use.
     - if: github.ref == 'refs/heads/main' && steps.cache.outputs.cache-hit != 'true' && steps.download.outcome == 'success'
-      uses: actions/cache/save@v5
+      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: ${{ steps.packages.outputs.dir }}
         key: ${{ steps.packages.outputs.key }}
