@@ -340,7 +340,7 @@ try {
   await page.emulateMedia({ reducedMotion: 'no-preference' });
   const flightsBeforePopout = (await flights()).length;
   const [chatPopup] = await Promise.all([page.waitForEvent('popup'), (async () => {
-    await page.locator('#conversation-panel .panel-heading').getByRole('button', { name: /^Panel position/ }).click();
+    await page.locator('.panel-group:has(#conversation-panel)').getByRole('button', { name: /^Panel position/ }).click();
     await page.getByRole('menuitemradio', { name: 'Open in a new window', exact: true }).click();
   })()]);
   await frame().getByRole('button', { name: 'Show note 1: Keep the technical term.', exact: true }).click();

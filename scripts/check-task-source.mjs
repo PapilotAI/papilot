@@ -63,73 +63,75 @@ try {
     localStorage.setItem('papilot:language', 'en');
   });
   await page.goto(`http://127.0.0.1:${listener.port}`);
-  const viewer = page.frameLocator('.review-frame'), side = page.locator('#conversation-panel');
+  // The chat and the source editor are tabs of one side panel group, which
+  // keeps its id while it moves (check-panel-docking.mjs covers the groups).
+  const viewer = page.frameLocator('.review-frame'), side = page.locator('.panel-group[data-group="g1"]');
   await expect(viewer.locator('.change.current')).toBeVisible({ timeout: 60000 });
 
-  // The chat docks like the manuscript's panel (check-panel-docking.mjs):
-  // on the left, beside the review, or floating over it with the review
-  // still usable around it.
-  const grid = page.locator('.task-grid'), review = page.locator('#review-panel');
-  const position = side.getByRole('button', { name: 'Panel position' });
+  // The chat's group docks on the left beside the review, or floats over it
+  // with the review still usable around it.
+  const layout = page.locator('.panel-layout'), review = page.locator('#review-panel');
+  const position = side.getByRole('button', { name: /^Panel position/ });
   const rect = locator => locator.evaluate(element => element.getBoundingClientRect().toJSON());
+  await expect(side.locator('#conversation-panel')).toBeVisible();
   await position.click(); await page.getByRole('menuitemradio', { name: 'Dock on the left' }).click();
-  await expect(grid).toHaveAttribute('data-dock', 'left');
+  await expect(side).toHaveAttribute('data-dock', 'left');
   assert.ok((await rect(side)).right <= (await rect(review)).left + 1, 'the chat is left of the review');
   await page.screenshot({ path: 'test-results/task-dock-left.png' });
   await position.click(); await page.getByRole('menuitemradio', { name: 'Float over the page' }).click();
-  await expect(grid).toHaveAttribute('data-dock', 'float');
-  assert.equal(Math.round((await rect(review)).width), Math.round((await rect(grid)).width), 'the review takes the whole width');
+  await expect(side).toHaveAttribute('data-dock', 'float');
+  assert.equal(Math.round((await rect(review)).width), Math.round((await rect(layout)).width), 'the review takes the whole width');
   await expect(viewer.locator('.change.current')).toBeVisible();
   await page.screenshot({ path: 'test-results/task-dock-float.png' });
-  // Its header's empty space moves it.
-  const heading = await rect(side.locator('.panel-heading')), before = await rect(side), button = await rect(position);
-  await page.mouse.move(button.x - 40, heading.y + heading.height / 2); await page.mouse.down();
-  await page.mouse.move(button.x - 240, heading.y + heading.height / 2 + 100, { steps: 6 }); await page.mouse.up();
+  // Its tabs' empty space moves it.
+  const strip = await rect(side.locator('.panel-strip')), before = await rect(side), button = await rect(position);
+  await page.mouse.move(button.x - 30, strip.y + strip.height / 2); await page.mouse.down();
+  await page.mouse.move(button.x - 230, strip.y + strip.height / 2 + 100, { steps: 6 }); await page.mouse.up();
   await expect.poll(async () => { const after = await rect(side); return [Math.round(after.x - before.x), Math.round(after.y - before.y)]; }).toEqual([-200, 100]);
   // Its own window: the review takes the whole width and its toolbar brings
   // the chat forward; closing the window docks the chat where it was.
   const [chatWindow] = await Promise.all([page.waitForEvent('popup'), position.click().then(() => page.getByRole('menuitemradio', { name: 'Open in a new window' }).click())]);
-  await expect(grid).toHaveAttribute('data-dock', 'window');
+  await expect(side).toHaveCount(0);
   await expect(chatWindow.locator('#conversation-panel .composer textarea')).toBeVisible();
-  await expect(page.getByRole('button', { name: 'Show chat window' })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Show panel window' })).toBeVisible();
   await chatWindow.screenshot({ path: 'test-results/task-dock-window.png' });
   await chatWindow.close();
-  await expect(grid).toHaveAttribute('data-dock', 'float');
+  await expect(side).toHaveAttribute('data-dock', 'float');
   // Filling the window brings the chat back from its own.
   const [again] = await Promise.all([page.waitForEvent('popup'), position.click().then(() => page.getByRole('menuitemradio', { name: 'Open in a new window' }).click())]);
-  await again.locator('#conversation-panel .panel-heading').getByRole('button', { name: /^Panel position/ }).click();
+  await again.locator('.panel-group').getByRole('button', { name: /^Panel position/ }).click();
   await again.getByRole('menuitemradio', { name: 'Fill the window' }).click();
   await expect.poll(() => again.isClosed()).toBe(true);
-  await expect(grid).toHaveClass(/layout-conversation/);
-  await expect(side.locator('.composer textarea')).toBeVisible();
+  await expect(layout).toHaveAttribute('data-filled');
+  await expect(side.locator('#conversation-panel .composer textarea')).toBeVisible();
   await position.click(); await page.getByRole('menuitemradio', { name: 'Float over the page' }).click();
-  await expect(grid).toHaveClass(/layout-split/);
+  await expect(layout).not.toHaveAttribute('data-filled');
   await position.click(); await page.getByRole('menuitem', { name: 'Reset panel layout' }).click();
-  await expect(grid).toHaveAttribute('data-dock', 'right');
+  await expect(side).toHaveAttribute('data-dock', 'right');
 
-  // The chat hides and comes back from its own toggle, and fills the window
-  // from its menu.
-  await side.getByRole('button', { name: 'Hide chat' }).click();
-  await expect(grid).toHaveClass(/layout-review/);
+  // The panels hide; Show panels brings them back, and choosing the open
+  // task again brings its chat forward after another tab; the chat's group
+  // fills the window from its menu.
+  await page.getByRole('button', { name: 'Hide panels', exact: true }).click();
+  await expect(layout).toHaveAttribute('data-hidden');
   await expect(side).toBeHidden();
-  const showChat = page.getByRole('button', { name: 'Show chat', exact: true });
-  await expect(showChat).toBeFocused();
-  await page.waitForFunction(() => !document.documentElement.classList.contains('switching-workspace'));
   await page.screenshot({ path: 'test-results/task-chat-hidden.png' });
-  await showChat.click();
-  await expect(grid).toHaveClass(/layout-split/);
-  await expect(side.getByRole('button', { name: 'Hide chat' })).toBeFocused();
+  await page.getByRole('button', { name: 'Show panels', exact: true }).click();
+  await expect(layout).not.toHaveAttribute('data-hidden');
+  await side.getByRole('tab', { name: 'New task' }).click();
+  await page.locator('.task-link.active').click();
+  await expect(side.getByRole('tab', { name: 'Edit three pages' })).toHaveAttribute('aria-selected', 'true');
   await position.click(); await page.getByRole('menuitemradio', { name: 'Fill the window' }).click();
-  await expect(grid).toHaveClass(/layout-conversation/);
+  await expect(layout).toHaveAttribute('data-filled');
   await expect(position).toHaveAccessibleName(/Filling the window/);
   await position.click(); await page.getByRole('menuitemradio', { name: 'Dock on the right' }).click();
-  await expect(grid).toHaveClass(/layout-split/);
+  await expect(layout).not.toHaveAttribute('data-filled');
 
   // LaTeX on a change opens its file beside the chat, at the change, not in the card.
   await viewer.locator('.change.current .source-toggle').click();
-  const tab = side.getByRole('tab', { name: 'method.tex' }), chat = side.getByRole('tab', { name: 'Chat' });
+  const tab = side.getByRole('tab', { name: 'method.tex' }), chat = side.getByRole('tab', { name: 'Edit three pages' });
   await expect(tab).toHaveAttribute('aria-selected', 'true');
-  await expect(tab).toHaveAttribute('title', METHOD);
+  await expect(tab).toHaveAttribute('title', `${METHOD} · Edit three pages`);
   await expect(viewer.locator('.change.current .source'), 'the card shows no source of its own').toHaveCount(0);
   const editor = side.locator('.cm-editor'), field = side.locator('.cm-content');
   await expect(editor).toBeVisible();
@@ -197,7 +199,7 @@ try {
   await side.locator('.cm-line', { hasText: 'third paragraph' }).click();
   await page.keyboard.press('End');
   await page.keyboard.type(' Typed in Papilot.');
-  const unsaved = side.locator('.side-tab-close[data-dirty]');
+  const unsaved = side.locator('[data-tab="task-source"] .panel-tab-close[data-dirty]');
   await expect(unsaved).toHaveAttribute('title', /^Unsaved/);
   await chat.click();
   await expect(side.locator('.composer-wrap')).toBeVisible();
@@ -222,9 +224,9 @@ try {
   await expect(side.locator('.source-panel-error')).toHaveCount(0);
 
   // Closing the tab returns to the chat.
-  await side.locator('.side-tab-close').click();
+  await side.locator('[data-tab="task-source"] .panel-tab-close').click();
   await expect(tab).toHaveCount(0);
-  await expect(chat).toHaveCount(0);
+  await expect(chat).toHaveAttribute('aria-selected', 'true');
   await expect(side.locator('.composer-wrap')).toBeVisible();
 
   // An earlier round keeps its inline LaTeX: the editor shows the files as
@@ -303,7 +305,7 @@ try {
     await page.emulateMedia({ colorScheme: 'light' });
     await expect(page.locator('html')).toHaveAttribute('data-theme', 'light');
     await expect(viewer.locator('html')).toHaveAttribute('data-theme', 'light');
-    await side.locator('.side-tab-close').click();
+    await side.locator('[data-tab="task-source"] .panel-tab-close').click();
     // All pending quiet changes remain reviewable and accept cleanly.
     const quietTotal = Object.keys(app.review.pageState(quiet.name).decisions).length;
     assert.ok(quietTotal >= 2, `expected at least 2 quiet units, got ${quietTotal}`);
@@ -331,7 +333,7 @@ try {
     await page.emulateMedia({ colorScheme: 'light' });
     await expect(page.locator('html')).toHaveAttribute('data-theme', 'light');
     await expect(viewer.locator('html')).toHaveAttribute('data-theme', 'light');
-    await side.locator('.side-tab-close').click();
+    await side.locator('[data-tab="task-source"] .panel-tab-close').click();
     // Hosted Retry comparison on the sourceOnly banner triggers a clean rebuild without error toasts.
     const retryResponse = page.waitForResponse(response => response.url().endsWith('/api/tasks/fix-baseline/publish') && response.request().method() === 'POST');
     await viewer.locator('.banner-with-action').getByRole('button', { name: 'Retry comparison', exact: true }).click();

@@ -36,6 +36,31 @@ export const popoutVisible = () => [...open].some(win => { try { return !win.clo
 export const POPOUT_VISIBILITY = 'papilot:popout-visibility';
 const visibilityChanged = () => document.dispatchEvent(new Event(POPOUT_VISIBILITY));
 
+// A pop-out is a window on a computer, so in its copies of the page's
+// sheets, the rules for a phone's screen (a maximum width of 680px or less)
+// never apply and those for wider than a phone always do, whatever its
+// window's width: a panel looks there as it does docked. Only the conditions
+// change; rewriting a sheet from its rules' text would lose declarations
+// that do not serialize, such as a font shorthand with a variable.
+const PHONE_WIDTH = 680;
+export function computerMedia(media: string): 'all' | 'not all' | null {
+  // As written, or as the build's minifier writes it: (width <= 680px).
+  const widths = [...media.matchAll(/(?:max-width\s*:|width\s*<=?)\s*(\d+(?:\.\d+)?)px/g)].map(match => Number(match[1]));
+  if (widths.length && widths.every(width => width <= PHONE_WIDTH)) return 'not all';
+  if (/^\(\s*(?:min-width\s*:\s*681px|width\s*>\s*680px|width\s*>=\s*681px)\s*\)$/.test(media.trim())) return 'all';
+  return null;
+}
+const forComputer = (sheet: CSSStyleSheet | null) => {
+  if (!sheet) return;
+  try {
+    for (const rule of sheet.cssRules) {
+      if (!('media' in rule)) continue;
+      const list = (rule as CSSMediaRule).media, media = computerMedia(list.mediaText);
+      if (media) list.mediaText = media;
+    }
+  } catch { /* not readable */ }
+};
+
 // A pop-out opens only from a user's click, which a popup blocker allows;
 // null when it is blocked anyway.
 // A place on the screen, such as where a panel was dropped outside the
@@ -54,15 +79,18 @@ export function openPopout(name: string, title: string, onClosed: () => void, pl
   doc.write('<!doctype html><html><head><meta charset="utf-8"></head><body></body></html>');
   doc.close();
   doc.title = title;
+  let disposed = false;
   const clones = new Map<Node, Element>();
   const copy = (node: Node) => {
     if (!(node instanceof HTMLStyleElement || (node instanceof HTMLLinkElement && node.rel === 'stylesheet'))) return;
-    const clone = doc.importNode(node, true);
+    const clone = doc.importNode(node, true) as HTMLStyleElement | HTMLLinkElement;
     if (node instanceof HTMLLinkElement) (clone as HTMLLinkElement).href = node.href;
+    clone.addEventListener('load', () => forComputer(clone.sheet));
     // A sheet that changes keeps its place, so rules apply in the page's order.
     const old = clones.get(node);
     clones.set(node, clone);
     if (old) old.replaceWith(clone); else doc.head.append(clone);
+    forComputer(clone.sheet);
   };
   // Framed pop-outs have their own OS title bar, not the main window's chrome.
   const mirrored = (name: string) => !name.startsWith('data-desktop');
@@ -90,7 +118,6 @@ export function openPopout(name: string, title: string, onClosed: () => void, pl
   const root = doc.createElement('div');
   root.className = 'popout-root';
   doc.body.append(root);
-  let disposed = false;
   open.add(win);
   doc.addEventListener('visibilitychange', visibilityChanged);
   visibilityChanged();
