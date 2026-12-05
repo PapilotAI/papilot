@@ -42,7 +42,7 @@ try {
     'docs/windows.md', 'docs/apt.md', 'docs/aur.md', 'docs/nix.md', 'docs/typeless.md',
     'docs/annotation-routing.md', 'docs/antigravity-usage.md', 'docs/agent-tools.md',
     'docs/paper-agent.md', 'docs/performance.md', 'docs/fine-grained-diff.md',
-    'docs/readme/README.zh-CN.md', 'desktop/README.md', 'i18n/README.md', '.github/workflows/release.yml',
+    'docs/readme/README.zh-CN.md', 'desktop/README.md', 'extensions/overleaf/README.md', 'i18n/README.md', '.github/workflows/release.yml',
     'README.md', 'CHANGELOG.md', '.github/CONTRIBUTING.md', 'engine/docs/reference.md',
     'src', 'public', 'i18n/config.json', 'i18n/languages.json',
     'package.json', 'index.html', 'vite.config.ts', 'LICENSE', 'engine/src', 'engine/package.json',
