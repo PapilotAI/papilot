@@ -277,7 +277,7 @@ try {
   await expect(deletingCard).toBeVisible();
   await expect(deleted).toHaveCount(0);
   assert.equal(restores, restoresBefore + 1);
-  await page.locator('.side-tabs [data-task-home]').click();
+  await page.locator('[data-task-home]').click();
   await page.keyboard.press('ControlOrMeta+z');
   await page.waitForTimeout(300);
   assert.equal(restores, restoresBefore + 1, 'A later ⌘Z must not replay an undone deletion');
@@ -723,7 +723,7 @@ try {
   assert.notEqual(backgrounds[0], backgrounds[1], 'Selected cards must have a distinct highlight');
   await expect(all()).toHaveAttribute('aria-pressed', 'mixed');
   await expect(group('Yellow')).toHaveAttribute('aria-pressed', 'mixed');
-  await expect(page.locator('.side-tabs .count')).toHaveText('4');
+  await expect(page.locator('.panel-tab .count')).toHaveText('4');
   await page.reload(); await notesReady();
   await expect(instruction('Yellow')).toHaveValue('Explain the reasoning step by step.');
   await expect(instruction('Purple')).toHaveValue('Shorten this wording.');
@@ -769,6 +769,8 @@ try {
   await expect(page.locator('.thread .group-instruction-sent')).toHaveText('Explain the reasoning step by step.');
   await page.locator('.manuscript-link').click();
   await page.reload(); await notesReady();
+  // The task's chat, opened when it started, is in front of New task.
+  await page.getByRole('tab', { name: 'New task', exact: true }).click();
   await expect(instruction('Yellow')).toHaveCount(0);
   await expect(instruction('Purple')).toHaveCount(0);
   await expect(all()).toHaveAttribute('aria-pressed', 'false');
@@ -794,6 +796,8 @@ try {
   assert.equal(sent[1].instructions, '');
   assert.equal(await page.evaluate(() => localStorage.getItem('papilot:group-instructions')), null);
   assert.deepEqual(notes, [original[4], concurrent]);
+  // The task's chat came forward over New task.
+  await page.getByRole('tab', { name: 'New task', exact: true }).click();
   await expect(all()).toHaveAttribute('aria-pressed', 'false'); await prompt().fill('A question without any annotations.'); await send().click();
   await expect.poll(() => sent.length).toBe(3);
   assert.equal(sent[2].annotations, undefined); assert.deepEqual(notes, [original[4], concurrent]);
@@ -827,6 +831,7 @@ try {
   // so it can never add the note to the next one.
   await page.setViewportSize({ width: 1440, height: 900 });
   await notesReady();
+  await page.getByRole('tab', { name: 'New task', exact: true }).click();
   await setSelection(check('n5'), true);
   await page.locator('.task-notes-panel [data-note="n5"]').getByRole('button', { name: /^Delete note/ }).click();
   await expect(page.locator('.task-notes-panel .note-dismissed')).toContainText('Note deleted.');
@@ -838,7 +843,7 @@ try {
   await expect.poll(() => sent.length).toBe(5);
   await expect(page.locator('.task-notes-panel .note-dismissed')).toHaveCount(0);
   assert.equal(sent[4].annotations, undefined);
-  await page.locator('.side-tabs [role="tab"]').first().focus();
+  await page.locator('.panel-tabs [role="tab"]').first().focus();
   await page.keyboard.press('ControlOrMeta+z');
   await expect(check('n5')).toHaveAttribute('aria-pressed', 'false');
   await expect(page.locator('.task-notes-panel [data-note="n5"]')).toHaveCount(0);

@@ -135,7 +135,7 @@ try {
   await expect(page.locator('.composer-attachments .attachment')).toHaveCount(0);
   assert.equal(messages[0].requestKey, messages[1].requestKey);
   await expect(page.locator('.message-attachments .attachment')).toHaveCount(4);
-  await page.getByLabel('Choose attachments').setInputFiles({ name: '另一张实验结果图.png', mimeType: 'image/png', buffer: png });
+  await page.locator('#conversation-panel').getByLabel('Choose attachments').setInputFiles({ name: '另一张实验结果图.png', mimeType: 'image/png', buffer: png });
   await expect(page.locator('.composer-attachments .attachment')).toHaveCount(1);
   await page.evaluate(() => localStorage.setItem('papilot:language', 'zh-CN'));
   await page.reload();

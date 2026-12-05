@@ -527,7 +527,7 @@ export function useSourceEdit({ api, projectId, taskId, version, build, head, pd
     // The tab names the file, with a dot while there are unsaved changes.
     tab: edit ? { file: edit.file?.file || '', name, dirty, saving: Boolean(edit.saving) } : null,
     panel: edit ? popout ? <>
-      <section className="source-panel source-panel-away" role="tabpanel" aria-label={t('Edit source')}>
+      <section className="source-panel source-panel-away" aria-label={t('Edit source')}>
         <p className="source-panel-message">{t('This file is open in a separate window.')}</p>
         <div className="source-panel-away-actions">
           <button type="button" className="button secondary compact" onClick={() => popout.window.focus()}>{t('Show window')}</button>
@@ -549,23 +549,6 @@ export function useSourceEdit({ api, projectId, taskId, version, build, head, pd
   };
 }
 
-/** The source tab, which closes itself like an editor's: a dot while
- *  unsaved, a cross under the pointer. */
-export function SourceTab({ tab, selected, onSelect, onClose, onPopOut }: {
-  tab: { file: string; name: string; dirty: boolean; saving: boolean }; selected: boolean;
-  onSelect: () => void; onClose: () => void;
-  /** Opens the editor in a window of its own. */
-  onPopOut?: () => void;
-}) {
-  const unsaved = `${t('Unsaved')} · ${t('Close (the draft is kept)')}`;
-  return <span className="side-tab-closable" role="presentation" data-selected={selected}>
-    <button role="tab" aria-selected={selected} title={tab.file || t('Edit source')} onClick={onSelect}><Icon name="toolSource" size={14}/><span className="tab-label">{tab.name}</span></button>
-    {onPopOut && <button type="button" className="side-tab-action side-tab-popout" aria-label={t('Open in a new window')} title={t('Open in a new window')} onClick={onPopOut}><Icon name="external" size={12}/></button>}
-    <button type="button" className="side-tab-close" data-dirty={tab.dirty || tab.saving || undefined}
-      aria-label={tab.dirty ? unsaved : t('Close')} title={tab.dirty ? unsaved : t('Close')} onClick={onClose}><Icon name="close" size={12}/></button>
-  </span>;
-}
-
 function SourcePanel({ edit, dirty, mount, blocked, onClose, onReload, onJump, onProblems }: {
   /** The browser refused the editor's own window. */
   blocked: boolean;
@@ -575,7 +558,7 @@ function SourcePanel({ edit, dirty, mount, blocked, onClose, onReload, onJump, o
   onJump: (line: number) => void; onProblems: () => void;
 }) {
   const file = edit.file, compile = edit.compile;
-  return <section className="source-panel" role="tabpanel" aria-label={t('Edit source')} data-state={edit.state}
+  return <section className="source-panel" aria-label={t('Edit source')} data-state={edit.state}
     onKeyDown={event => {
       if (event.key === 'Escape' && !event.defaultPrevented && !dirty && !edit.saving) { event.preventDefault(); onClose(); }
     }}>

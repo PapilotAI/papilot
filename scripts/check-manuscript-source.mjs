@@ -84,7 +84,7 @@ try {
   await page.setViewportSize(viewport);
   const rail = page.getByRole('toolbar', { name: 'Marking tools' });
   const panel = page.locator('.source-panel'), field = panel.getByRole('textbox', { name: 'Edit LaTeX source' });
-  const tabs = page.getByRole('tablist', { name: 'Manuscript panels' }), close = tabs.locator('.side-tab-close'), unsaved = tabs.locator('.side-tab-close[data-dirty]');
+  const tabs = page.getByRole('tablist', { name: 'Side panels' }), close = tabs.locator('.panel-tab-close'), unsaved = tabs.locator('.panel-tab-close[data-dirty]');
   // A build of the working tree as it is now, finished and shown.
   // The page learns of the build at its next poll.
   const compiled = async () => { const build = await settle(); assert.equal(build.status, 'ready', build.error); await expect(page.locator('.manuscript-note.error.brief')).toHaveCount(0, { timeout: 30000 }); return build; };
@@ -316,7 +316,7 @@ try {
   await tabs.getByRole('tab', { name: 'New task' }).click();
   await expect(panel).toBeHidden();
   // A selected task with notes must stay readable beside an open file tab.
-  await page.getByRole('separator', { name: 'Resize manuscript panel', exact: true }).press('End');
+  await page.getByRole('separator', { name: 'Resize side panels', exact: true }).press('End');
   await rail.getByRole('button', { name: 'Sticky note', exact: true }).click();
   await page.locator('.point-capture').first().click({ position: { x: 100, y: 100 } });
   const note = page.getByRole('dialog', { name: 'PDF note 1', exact: true });
@@ -329,13 +329,14 @@ try {
   await taskTab.click();
   await expect.poll(() => taskTab.evaluate(element => {
     const parent = element.getBoundingClientRect();
-    const children = [...element.children].map(child => child.getBoundingClientRect());
+    // Pinned, the tab shows its icon and note count; its name is its tooltip.
+    const children = [...element.children].filter(child => !child.classList.contains('tab-label')).map(child => child.getBoundingClientRect());
     return children.every((box, index) => box.width > 0 && box.left >= parent.left && box.right <= parent.right && (index === 0 || box.left >= children[index - 1].right));
-  }), { message: 'the task icon, label and note count do not collapse or overlap next to a source tab' }).toBe(true);
+  }), { message: 'the task icon and note count do not collapse or overlap next to a source tab' }).toBe(true);
   await shot('narrow-task-notes');
   await removeAll.click();
   await rail.getByRole('button', { name: 'Undo', exact: true }).click();
-  await page.getByRole('separator', { name: 'Resize manuscript panel', exact: true }).press('Enter');
+  await page.getByRole('separator', { name: 'Resize side panels', exact: true }).press('Enter');
   await tabs.getByRole('tab', { name: 'intro.tex' }).click();
   await expect(field).toBeVisible();
 

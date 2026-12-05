@@ -273,7 +273,9 @@ try {
   await selectText(1);
   const add = page.getByRole('button', { name: 'Add note', exact: true });
   const addBox = await add.boundingBox();
-  const addPoint = { x: addBox.x + addBox.width / 2, y: addBox.y + addBox.height / 2 };
+  // A pointer is on a whole pixel: the browser reports a click there, so
+  // the action comes to that point, not to a fraction it never saw.
+  const addPoint = { x: Math.round(addBox.x + addBox.width / 2), y: Math.round(addBox.y + addBox.height / 2) };
   await page.mouse.click(addPoint.x, addPoint.y);
   await expectAtPointer(addPoint);
   await expect(microphone).toBeEnabled();

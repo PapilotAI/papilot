@@ -9,6 +9,13 @@ export const POPOUT_PREFIX = 'papilot-popout-';
 export type Bounds = { x: number; y: number; width: number; height: number };
 
 export const isPopout = (url: string, frameName: string) => url === 'about:blank' && frameName.startsWith(POPOUT_PREFIX) && frameName.length <= 200;
+// A group of side panels floating in a window of its own (panel-groups.tsx).
+// On macOS it has no title bar: its tabs are the window's top, with the
+// traffic lights at their start, centred on a toolbar's height at the
+// interface size. Windows and Linux keep the system frame.
+export const slimPopout = (frameName: string, platform: string) => platform === 'darwin' && frameName.startsWith(POPOUT_PREFIX + 'dock-');
+export const TOOLBAR_HEIGHT = 44;
+export const trafficLights = (zoom: number) => ({ x: 14, y: Math.max(0, Math.round((TOOLBAR_HEIGHT * zoom - 14) / 2)) });
 
 // An interface size the workspace chose (INTERFACE_SIZES in src/web/appearance.ts).
 export const isZoom = (value: unknown): value is number => typeof value === 'number' && value >= 1 && value <= 2;
