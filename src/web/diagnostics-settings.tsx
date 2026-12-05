@@ -13,7 +13,7 @@ export interface DiagnosticsSettingsProps {
   /** The compiler for this host: GET with no choice, POST with one. */
   compiler?: (choice?: CompilerChoice['compiler']) => Promise<CompilerChoice>;
   /** Papilot Writer's providers: GET with no body, POST with one. */
-  writer?: (route: string, body?: unknown) => Promise<WriterAuth>;
+  writer?: <T = WriterAuth>(route: string, body?: unknown) => Promise<T>;
   /** Saves a change to which agents and models are offered. */
   agentSettings?: (change: AgentSettingsChange) => Promise<void>;
   /** When set, restricts the agents shown to this host allowlist. */

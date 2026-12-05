@@ -9,7 +9,7 @@ import type { ContextPart } from '../../shared.ts';
 
 const tokens = (chars: number) => Math.ceil(chars / 4);
 const IMAGE = 1200;
-// Pi's default; Papilot Writer does not change it.
+// Pi's default for models without a custom window.
 export const COMPACTION_RESERVE = 16384;
 
 /** The paper map, or an update to it, opens the author's messages. */
@@ -17,7 +17,7 @@ const MAP = /<paper-map(?:-update)?>[\s\S]*?<\/paper-map(?:-update)?>/g;
 
 type Block = { type: string; text?: string; thinking?: string; name?: string; arguments?: unknown };
 
-export function contextBreakdown(session: Pick<AgentSession, 'systemPrompt' | 'messages' | 'getAllTools' | 'getActiveToolNames'>, total: number, window: number): ContextPart[] {
+export function contextBreakdown(session: Pick<AgentSession, 'systemPrompt' | 'messages' | 'getAllTools' | 'getActiveToolNames'>, total: number, window: number, reserveTokens = COMPACTION_RESERVE): ContextPart[] {
   const parts: Record<string, number> = { system: tokens(session.systemPrompt.length), tools: 0, map: 0, messages: 0, replies: 0, toolCalls: 0, toolResults: 0, summaries: 0 };
   const active = new Set(session.getActiveToolNames());
   for (const tool of session.getAllTools()) if (active.has(tool.name)) parts.tools += tokens(tool.name.length + (tool.description || '').length + JSON.stringify(tool.parameters || {}).length);
@@ -40,6 +40,6 @@ export function contextBreakdown(session: Pick<AgentSession, 'systemPrompt' | 'm
   // Rounding may leave a few tokens over or under; the largest part absorbs it.
   const drift = total - used.reduce((sum, part) => sum + part.tokens, 0);
   if (used.length && total > 0) used.reduce((largest, part) => part.tokens > largest.tokens ? part : largest).tokens += drift;
-  const reserve = Math.min(COMPACTION_RESERVE, Math.max(0, window - total));
+  const reserve = Math.min(reserveTokens, Math.max(0, window - total));
   return [...used, ...(reserve ? [{ id: 'reserve', tokens: reserve }] : []), { id: 'free', tokens: Math.max(0, window - total - reserve) }];
 }

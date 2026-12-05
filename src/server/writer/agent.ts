@@ -99,7 +99,8 @@ export class WriterAgent extends Adapter {
     // Load only bundled models and the endpoint saved in Papilot settings.
     this.registry = sdk.ModelRegistry.inMemory(this.storage);
     this.credentials = new WriterCredentials(this.storage, this.options.env || process.env, () => { this.catalog.clear(); this.emit('credentials'); },
-      { file: path.join(this.dir, 'custom-api.json'), registry: this.registry });
+      { file: path.join(this.dir, 'custom-api.json'), registry: this.registry,
+        ai: { createAssistantMessageEventStream: ai.createAssistantMessageEventStream, estimateTokens: sdk.estimateTokens } });
     this.options.setup?.(this.registry, ai);
   }
 
@@ -230,10 +231,11 @@ export class WriterAgent extends Adapter {
     const sources = new Map(this.credentials!.status().providers.map(provider => [provider.id, provider.name]));
     return { data: available.map(model => {
       const listed = this.catalog.get(model.provider)?.efforts.get(model.id);
-      const efforts = listed || (model.reasoning ? this.ai!.getSupportedThinkingLevels(model).filter(level => level !== 'off') : []);
+      const customEffort = this.credentials!.defaultCustomEffort(model.provider);
+      const efforts = listed || (model.reasoning ? this.ai!.getSupportedThinkingLevels(model).filter(level => customEffort !== undefined || level !== 'off') : []);
       return {
         model: modelId(model), displayName: model.name, source: sources.get(model.provider) || this.registry!.getProviderDisplayName(model.provider), isDefault: model === fallback,
-        supportedReasoningEfforts: efforts.map(reasoningEffort => ({ reasoningEffort })), defaultReasoningEffort: efforts.includes('medium') ? 'medium' : efforts[0] || null,
+        supportedReasoningEfforts: efforts.map(reasoningEffort => ({ reasoningEffort })), defaultReasoningEffort: efforts.length ? customEffort ?? (efforts.includes('medium') ? 'medium' : efforts[0]) : null,
       };
     }) };
   }
@@ -358,10 +360,15 @@ export class WriterAgent extends Adapter {
   protected run(turn: Turn, thread: Thread, text: string, effort: string | null, images: string[]) { void this.execute(turn, thread, text, effort, images); }
   private async execute(turn: Turn, thread: Thread, text: string, effort: string | null, images: string[]) {
     let error: string | null = null, stopped = false, live: Live | undefined, unsubscribe = () => {};
+    let finishWaiting: (() => void) | undefined;
+    let cancelPendingRetry: (() => void) | undefined;
     let redactError = (message: string) => message;
     turn.stop = () => {
       stopped = true;
       for (const [id, wait] of this.waits) if (wait.turn === turn) this.reject(id, 'The turn was stopped.');
+      live?.session.abortCompaction();
+      cancelPendingRetry?.();
+      finishWaiting?.();
       void live?.session.abort();
       this.finish(turn, 'interrupted');
     };
@@ -374,10 +381,25 @@ export class WriterAgent extends Adapter {
       if (stopped) return;
       live.turn = turn;
       const session = live.session;
-      if (session.model?.provider !== model.provider || session.model?.id !== model.id) await session.setModel(model);
+      const current = session.model, custom = isCustomProvider(model.provider);
+      if (current?.provider !== model.provider || current.id !== model.id || custom && (
+        current.contextWindow !== model.contextWindow || current.maxTokens !== model.maxTokens ||
+        this.ai!.getSupportedThinkingLevels(current).join() !== this.ai!.getSupportedThinkingLevels(model).join()
+      )) await session.setModel(model);
       const listed = this.catalog.get(model.provider)?.efforts.get(model.id);
       const levels = listed?.length ? listed : model.reasoning ? this.ai!.getSupportedThinkingLevels(model) : ['off'];
-      session.setThinkingLevel((effort && levels.includes(effort as never) ? effort : levels.includes('medium' as never) ? 'medium' : levels[0]) as never);
+      const fallback = this.credentials!.defaultCustomEffort(model.provider) ?? (levels.includes('medium' as never) ? 'medium' : levels[0]);
+      session.setThinkingLevel((effort && levels.includes(effort as never) ? effort : fallback) as never);
+      // Pi refreshes settings when the model or effort changes. Apply per-turn limits afterwards.
+      if (custom || current && isCustomProvider(current.provider)) {
+        const defaults = this.sdk!.DEFAULT_COMPACTION_SETTINGS;
+        // Pi's normal reserve and recent-history allowance can exceed a small custom window.
+        const quarter = Math.max(1, Math.floor(model.contextWindow / 4));
+        session.settingsManager.applyOverrides({ compaction: custom ? {
+          reserveTokens: Math.min(Math.max(1, Math.floor(model.contextWindow / 2)), Math.max(model.maxTokens, Math.min(quarter, defaults.reserveTokens))),
+          keepRecentTokens: Math.min(quarter, defaults.keepRecentTokens),
+        } : defaults });
+      }
       unsubscribe = this.translate(turn, session, value => { error = redactError(value); }, redactError);
       const pictures: ImageContent[] = [];
       for (const file of images) {
@@ -392,6 +414,34 @@ export class WriterAgent extends Adapter {
       let prompt = map ? `${map}\n\n${text}` : text;
       for (let rounds = 0; !stopped && rounds < 20; rounds++) {
         await session.prompt(prompt, rounds === 0 && pictures.length ? { images: pictures } : undefined);
+        // Pi can resolve prompt() while its automatic summary is still in flight.
+        // Finish the turn after the summary is persisted, so the next prompt won't repeat it.
+        if (session.isCompacting && !stopped) await new Promise<void>(resolve => {
+          let retrying = false;
+          const off = session.subscribe(event => {
+            if (event.type === 'compaction_end') {
+              if (event.willRetry) {
+                error = null; retrying = true;
+                // Pi schedules continue() after saving the summary. If stopped before
+                // it starts, discard only this in-memory session so it cannot send again.
+                cancelPendingRetry = () => {
+                  session.agent.state.messages = [];
+                  session.dispose();
+                  this.live.delete(turn.threadId);
+                };
+              }
+              else {
+                if (event.errorMessage && event.reason === 'overflow') error = redactError(event.errorMessage);
+                finishWaiting?.();
+              }
+            } else if (retrying && event.type === 'agent_start') cancelPendingRetry = undefined;
+            else if (retrying && event.type === 'agent_end') {
+              // Pi emits agent_end just before checking whether this reply also needs compaction.
+              queueMicrotask(() => { if (!session.isCompacting) finishWaiting?.(); });
+            }
+          });
+          finishWaiting = () => { off(); finishWaiting = undefined; resolve(); };
+        });
         // Pi fixes a run's tools when it starts, so entering chore mode ends
         // the run and the next one starts with run_command.
         if (!live.choreChanged || error || stopped) break;
@@ -447,7 +497,7 @@ export class WriterAgent extends Adapter {
         }
         const usage = session.getContextUsage();
         if (usage?.tokens) this.notify('thread/tokenUsage/updated', { threadId: turn.threadId, turnId: turn.id, tokenUsage: { last: { totalTokens: usage.tokens }, modelContextWindow: usage.contextWindow },
-          breakdown: contextBreakdown(session, usage.tokens, usage.contextWindow) });
+          breakdown: contextBreakdown(session, usage.tokens, usage.contextWindow, session.settingsManager.getCompactionReserveTokens()) });
       } else if (event.type === 'tool_execution_start') {
         const item = toolItem(event.toolCallId, event.toolName, event.args || {});
         shown.set(event.toolCallId, item);
@@ -474,6 +524,7 @@ export class WriterAgent extends Adapter {
 
   async closeThread(threadId: string) {
     const live = this.live.get(threadId);
+    live?.turn?.stop();
     if (live) { try { live.session.dispose(); } catch { /* Already closed. */ } this.live.delete(threadId); }
     await super.closeThread(threadId);
   }

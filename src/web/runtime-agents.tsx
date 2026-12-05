@@ -48,7 +48,7 @@ function agentAvailability(online: boolean, runtime?: RuntimeStatus, off = false
   return runtime.error ? 'unavailable' : 'connecting';
 }
 
-export function RuntimeAgents({ online, runtimes, allowedAgents, report, busy, checkFailed, checkAgain, reconnect, refreshAgent, writer, save }: { online: boolean; runtimes: Partial<Record<AgentId, RuntimeStatus>>; allowedAgents?: AgentId[]; report: DiagnosticReport | null; busy: boolean; checkFailed: boolean; checkAgain: () => void; reconnect: () => Promise<void>; refreshAgent?: (id: AgentId) => Promise<void>; writer?: (route: string, body?: unknown) => Promise<WriterAuth>; save?: (change: AgentSettingsChange) => Promise<void> }) {
+export function RuntimeAgents({ online, runtimes, allowedAgents, report, busy, checkFailed, checkAgain, reconnect, refreshAgent, writer, save }: { online: boolean; runtimes: Partial<Record<AgentId, RuntimeStatus>>; allowedAgents?: AgentId[]; report: DiagnosticReport | null; busy: boolean; checkFailed: boolean; checkAgain: () => void; reconnect: () => Promise<void>; refreshAgent?: (id: AgentId) => Promise<void>; writer?: <T = WriterAuth>(route: string, body?: unknown) => Promise<T>; save?: (change: AgentSettingsChange) => Promise<void> }) {
   const [selected, setSelected] = useState<AgentId | null>(null);
   const names = useId();
   // Choices being saved show at once, until the host reports them.
