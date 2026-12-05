@@ -218,6 +218,9 @@ jobs:
       - name: git-workspace
         if: ${{ !cancelled() }}
         run: node --import tsx scripts/check-git-workspace.mjs
+      - name: history-comparison
+        if: ${{ !cancelled() }}
+        run: node --import tsx scripts/check-history-comparison.mjs
       - name: imports
         if: ${{ !cancelled() }}
         run: node --import tsx scripts/check-imports.mjs
@@ -416,6 +419,7 @@ jobs:
             test-results/note-sort-*.png
             test-results/note-return-*.png
             test-results/pdf-tools-note-open.png
+            test-results/history-comparison-*.png
             test-results/typeless-*.png
             test-results/in-flight-marks/*.png
           if-no-files-found: ignore

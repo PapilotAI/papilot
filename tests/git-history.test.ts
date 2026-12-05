@@ -5,6 +5,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { gitHistory, gitVersion, gitVersionDiff, gitRestoreVersion } from '../src/server/git-history.ts';
+import { Manuscripts } from '../src/server/manuscript.ts';
 
 function fixture(t: test.TestContext) {
   const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'papilot-versions-')));
@@ -262,4 +263,71 @@ for (const concurrentEdit of [false, true]) test(`restore handles a rejected ref
   if (concurrentEdit) assert.equal(fs.readFileSync(path.join(root, '.git', recoveries[0], 'before/main.tex'), 'utf8'), 'Current paper\n');
   else assert.equal(git('status', '--porcelain'), '');
   assert.ok(!fs.existsSync(index + '.lock'));
+});
+
+const hasTeX = (() => {
+  try { execFileSync('latexmk', ['-v'], { stdio: 'ignore' }); execFileSync('pdflatex', ['--version'], { stdio: 'ignore' }); return true; }
+  catch { return false; }
+})();
+
+// Stopping the engine terminates every compiler in this test process.
+const manuscripts = new Manuscripts();
+test.after(() => manuscripts.stop());
+
+test('comparing an explicit root isolates its historical PDF and binds notes to the exact current build', { skip: !hasTeX && 'needs LaTeX', timeout: 90000 }, async t => {
+  const { root, git, write, commit } = fixture(t);
+  const source = (text: string) => '\\documentclass{article}\n\\begin{document}\n' + text + '\n\\end{document}\n';
+  write('main.tex', source('Primary paper.'));
+  const first = commit('Start paper');
+  write('letter.tex', source('Original response.'));
+  const version = commit('Add response letter');
+  try {
+    const clean = await manuscripts.compareVersion('paper', root, version, 'main.tex');
+    assert.deepEqual(clean.differences, []);
+    assert.equal(clean.oldKey, clean.currentKey, 'identical source trees share the manuscript build');
+    write('letter.tex', source('Revised response.'));
+    assert.deepEqual((await manuscripts.compareVersion('paper', root, first, 'main.tex')).differences, [], 'a change outside this document produces no PDF differences');
+    await assert.rejects(manuscripts.compareVersion('paper', root, first, 'letter.tex'), /does not contain the current root document/);
+    const pair = await manuscripts.compareVersion('paper', root, version, 'letter.tex');
+    assert.equal(pair.document, 'letter.tex'); assert.notEqual(pair.oldKey, pair.currentKey);
+    assert.ok(pair.differences.some(d => d.before.length && d.after.length));
+    assert.ok(fs.existsSync(manuscripts.versionPdf('paper', root, version, pair.oldKey)));
+    assert.throws(() => manuscripts.versionPdf('another-project', root, version, pair.oldKey));
+    assert.throws(() => manuscripts.versionPdf('paper', root, first, pair.oldKey));
+    assert.throws(() => manuscripts.pdf('paper', pair.oldKey), 'a historical PDF alone is never registered for manuscript annotations');
+    await manuscripts.checkComparisonNote('paper', root, pair.currentKey, pair.currentTree, 'letter.tex', 'letter.tex');
+    const conflict = (error: unknown) => (error as { statusCode: number }).statusCode === 409;
+    await assert.rejects(manuscripts.checkComparisonNote('paper', root, pair.currentKey, pair.currentTree, 'letter.tex', 'main.tex'), conflict);
+    await assert.rejects(manuscripts.checkComparisonNote('paper', root, pair.oldKey, pair.currentTree, 'letter.tex', 'letter.tex'), conflict);
+    write('letter.tex', source('A third response.'));
+    await assert.rejects(manuscripts.checkComparisonNote('paper', root, pair.currentKey, pair.currentTree, 'letter.tex', 'letter.tex'), conflict);
+    assert.equal(git('rev-parse', 'HEAD'), version);
+    write('letter.tex', source('\\input{missing-appendix}'));
+    await assert.rejects(manuscripts.compareVersion('paper', root, version, 'letter.tex'), /Could not compile the current draft/);
+    const broken = commit('Reference a missing appendix');
+    write('letter.tex', source('Working response.'));
+    await assert.rejects(manuscripts.compareVersion('paper', root, broken, 'letter.tex'), /Could not compile the saved version/);
+  } finally { manuscripts.forgetProject('paper'); }
+});
+
+test('automatic latexmk rules are taken from the revision being compiled', { skip: !hasTeX && 'needs LaTeX', timeout: 90000 }, async t => {
+  const { root, git, write, commit } = fixture(t);
+  const tex = (text: string) => '\\documentclass{article}\n\\begin{document}\n' + text + '\n\\end{document}\n';
+  const rc = '.latexmkrc';
+  try {
+    write('main.tex', tex('Initial survey.'));
+    const initial = commit('Initial survey');
+    write(rc, "open(my $file, '>', 'field-data.tex') or die $!; print $file 'Archived wetlands.'; close($file);\n");
+    write('main.tex', tex('\\input{field-data}'));
+    const archived = commit('Generate field data during compilation');
+    const added = await manuscripts.compareVersion('paper', root, initial);
+    assert.ok(added.differences.length, 'an old commit compiles before the working copy added an rc file');
+    fs.unlinkSync(path.join(root, rc));
+    write('main.tex', tex('We surveyed estuaries.'));
+    const removed = await manuscripts.compareVersion('paper', root, archived);
+    assert.equal(removed.oldKey, added.currentKey, 'the historical snapshot still uses its own rc file');
+    assert.ok(removed.differences.length);
+    assert.equal(fs.existsSync(path.join(root, 'field-data.tex')), false, 'the rule only writes inside the build');
+    assert.equal(git('rev-parse', 'HEAD'), archived);
+  } finally { manuscripts.forgetProject('paper'); }
 });

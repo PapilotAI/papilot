@@ -14,9 +14,10 @@ import { promisify } from 'node:util';
 import { pathToFileURL } from 'node:url';
 import { ENGINE, ROOT } from './paths.ts';
 import { stateDir } from './state.ts';
-import type { Annotation, BuildProblem, BuildProgress, BuildRepairResult, GitDiffScope, GitFile, GitStatus, ManuscriptBuild, ManuscriptProblems } from '../shared.ts';
+import type { Annotation, BuildProblem, BuildProgress, BuildRepairResult, GitDiffScope, GitFile, GitPdfComparison, GitStatus, ManuscriptBuild, ManuscriptProblems } from '../shared.ts';
 import { ignorePattern } from '../commit.ts';
 import { PdfReader } from './pdf-reader.ts';
+import { buildHistoryPair } from './history-build.ts';
 import { annotatePdf, type ExportNote } from './annotated-pdf.ts';
 import { SynctexIndex } from '../../engine/src/render/synctex.ts';
 import { collectProblems, countProblems, locateProblems, scrubLog, sortProblems, syncViewFrom, type StoredProblem } from './build-problems.ts';
@@ -725,6 +726,39 @@ export class Manuscripts extends EventEmitter {
    *  note can only be made on such a PDF, which is never guessed. */
   documentOf(projectId: string, key: string) {
     return this.shownBuild(projectId, key)?.document;
+  }
+
+  /** Build the selected commit and a frozen working tree with the manuscript's
+   * ordinary settings. The current PDF has exactly the key used by its notes. */
+  async compareVersion(projectId: string, root: string, version: string, document?: string, signal?: AbortSignal): Promise<GitPdfComparison> {
+    const currentTree = await this.snapshot(root);
+    const { project, old, current } = await buildHistoryPair(root, version, currentTree, document, signal);
+    signal?.throwIfAborted();
+    const oldKey = previewKey(old.key, old.pdf, old.root), currentKey = previewKey(current.key, current.pdf, current.root);
+    const differences = old.key === current.key ? [] : await this.pdfReader.differences(old, current, project.main, project.source_dir);
+    signal?.throwIfAborted();
+    // Historical pages have a separate read-only address. Only the working
+    // snapshot joins the manuscript previews on which a note can be written.
+    this.remember(JSON.stringify([projectId, root, version]), oldKey, old.pdf);
+    this.roots.set(projectId, root);
+    this.remember(projectId, currentKey, current.pdf, current.root, project.source_dir, project.main, current.cwd);
+    return { oldKey, currentKey, currentTree, document: project.main, differences };
+  }
+
+  versionPdf(projectId: string, root: string, version: string, key: string) {
+    return this.pdf(JSON.stringify([projectId, root, version]), key);
+  }
+
+  async checkComparisonNote(projectId: string, root: string, key: string, tree: string, comparedDocument: string, document?: string) {
+    const stale = () => Object.assign(new Error('The current draft has changed. Refresh the comparison to add annotations.'), { statusCode: 409 });
+    if (this.documentOf(projectId, key) !== comparedDocument || await this.snapshot(root) !== tree) throw stale();
+    const { Builder, Repo, loadProject } = await engine();
+    const project = loadProject(root, undefined, document);
+    if (project.main !== comparedDocument) throw stale();
+    // A different compiler or a forced recompilation can replace a PDF even
+    // when every source file is the same. Never authorize the older geometry.
+    const build = await new Builder(project, new Repo(root)).cached(tree, ['full'], null);
+    if (!build || previewKey(build.key, build.pdf, build.root) !== key) throw stale();
   }
   /** The paper compiles another of its root documents now. The PDF on screen
    *  is not an earlier version of that one, so it does not stay while the
