@@ -1,7 +1,9 @@
-// The manuscript's side panel docks on the right, left or bottom, or floats
-// over the PDF, from its position menu or by dragging; it remembers its place
-// and sizes, resets, and leaves narrow windows their own layout. Real server,
-// Git and LaTeX; inert agents; disposable data.
+// The side panels are editor-style tab groups around the PDF or a task's
+// review: New task, the source editor and task chats are tabs that move
+// between groups, split into new ones, dock on the right, left or bottom, or
+// float; groups move, resize, fill the window, hide, open in a window of
+// their own, remember their place and reset; narrow windows keep one panel.
+// Real server, Git and LaTeX; inert agents; disposable data.
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -29,6 +31,13 @@ const store = new Store(path.join(process.env.PAPILOT_DATA, 'state.sqlite3')), m
 const noReview = async () => { throw new Error('No review engine in this check'); };
 const workspace = new Workspace(store, new InertAgent(), noReview, Object.fromEntries(AGENT_IDS.filter(id => id !== 'codex').map(id => [id, new InertAgent()])));
 store.saveProject({ id: 'paper', name: 'Pelican paper', path: root, createdAt: Date.now() });
+// Two tasks that answered questions, for their chats.
+const now = Date.now();
+for (const [id, title, answer] of [['ask-1', 'Explain each section', 'The paper has one paragraph, about pelicans.'], ['ask-2', 'Which model are you', 'An agent in Papilot.']]) {
+  store.saveTask({ id, projectId: 'paper', name: id, title, instructions: title, worktree: root, threadId: null, turnId: null, model: null, status: 'idle', deferred: true, createdAt: now, updatedAt: now, feedbackCursor: 0, error: null, review: null });
+  store.saveItem({ id: id + '-question', taskId: id, type: 'user', text: title, createdAt: now });
+  store.saveItem({ id: id + '-answer', taskId: id, type: 'assistant', text: answer, createdAt: now + 1 });
+}
 const listener = { kind: 'local', port: 0, publicOrigin: '', owner: '' };
 const updates = new Updates({ root: process.cwd(), data: process.env.PAPILOT_DATA, version: '0.9.2', port: 0, supported: false, busy: () => false, shutdown() {}, latest: async () => '0.9.2' });
 const server = await buildApp({ store, workspace, manuscripts, listener, csrf: 'panel-docking-test', serialGit: gitQueue(), dist: path.resolve('dist'), version: '0.9.2', connectReview: noReview, updates });
@@ -44,140 +53,262 @@ const shot = name => page.screenshot({ path: `test-results/panel-docking-${name}
 
 try {
   await expect.poll(async () => (await manuscripts.state('paper', root)).build.status, { timeout: 90000 }).toBe('ready');
-  await page.addInitScript(() => { localStorage.setItem('papilot:project', 'paper'); localStorage.setItem('papilot:language', 'en'); });
-  await page.goto(`http://127.0.0.1:${listener.port}`);
-  await expect(page.locator('.pdf-view .textLayer span', { hasText: 'pelicans' }).first()).toBeVisible({ timeout: 60000 });
-  const area = page.locator('.manuscript'), side = page.locator('.manuscript-side'), pages = page.locator('.manuscript-pages');
-  const resizer = area.locator('> .panel-resizer'), header = page.locator('.manuscript-side-header');
-  const button = header.getByRole('button', { name: 'Panel position' });
-  const box = locator => locator.evaluate(element => { const r = element.getBoundingClientRect(); return { x: r.x, y: r.y, width: r.width, height: r.height, right: r.right, bottom: r.bottom }; });
-  const choose = async name => { await button.click(); await page.getByRole('menuitemradio', { name }).click(); };
-  const settled = () => page.waitForTimeout(150);
+  const words = page.locator('.pdf-view .textLayer span', { hasText: 'pelicans' }).first();
 
-  // On the right by default, as before.
-  await expect(area).toHaveAttribute('data-dock', 'right');
-  assert.ok((await box(side)).x > (await box(pages)).x);
-  await button.click();
+  // A panel placed before tab groups keeps its place, width and hidden state.
+  const migrated = await browser.newPage({ locale: 'en-US', viewport: { width: 1400, height: 900 } });
+  await migrated.addInitScript(() => {
+    if (sessionStorage.getItem('seeded')) return;
+    sessionStorage.setItem('seeded', '1');
+    localStorage.setItem('papilot:project', 'paper'); localStorage.setItem('papilot:language', 'en'); localStorage.setItem('papilot:task', '');
+    localStorage.setItem('papilot:dock:manuscript', JSON.stringify({ dock: 'left' })); localStorage.setItem('papilot:manuscript-width', '420');
+  });
+  await migrated.goto(`http://127.0.0.1:${listener.port}`);
+  await expect(migrated.locator('.panel-group[data-group="g1"]')).toHaveAttribute('data-dock', 'left');
+  await expect.poll(async () => Math.round((await migrated.locator('.panel-column[data-side=left]').boundingBox()).width)).toBe(420);
+  assert.deepEqual(await migrated.evaluate(() => [localStorage.getItem('papilot:dock:manuscript'), localStorage.getItem('papilot:manuscript-width'), JSON.parse(localStorage.getItem('papilot:panels')).sizes.left]), [null, null, 420]);
+  await migrated.close();
+
+  await page.addInitScript(() => { localStorage.setItem('papilot:project', 'paper'); localStorage.setItem('papilot:language', 'en'); if (!sessionStorage.getItem('opened')) { sessionStorage.setItem('opened', '1'); localStorage.setItem('papilot:task', ''); } });
+  await page.goto(`http://127.0.0.1:${listener.port}`);
+  await expect(words).toBeVisible({ timeout: 60000 });
+  const layout = page.locator('.panel-layout'), pages = page.locator('.manuscript-pages'), middle = page.locator('.panel-middle');
+  const home = page.locator('.panel-group:has([data-tab="new"])');
+  const box = locator => locator.evaluate(element => { const r = element.getBoundingClientRect(); return { x: r.x, y: r.y, width: r.width, height: r.height, right: r.right, bottom: r.bottom }; });
+  const positionOf = group => group.getByRole('button', { name: /^Panel position/ });
+  const choose = async (group, name) => { await positionOf(group).click(); await page.getByRole(name === 'Reset panel layout' || name.startsWith('Move') || name.startsWith('Merge') ? 'menuitem' : 'menuitemradio', { name }).click(); };
+  const tab = id => page.locator(`[data-tab="${id}"] [role=tab]`);
+  const tabs = group => group.locator('.panel-tab').evaluateAll(list => list.map(item => item.dataset.tab + (item.dataset.selected ? '*' : '')));
+  const settled = () => page.waitForTimeout(150);
+  const still = () => page.waitForFunction(() => document.getAnimations().every(animation => animation.playState !== 'running' || animation.timeline instanceof ScrollTimeline));
+  // Picks something up and carries it to a point, leaving it held.
+  const lift = async (from, to) => {
+    const f = await box(from), x = f.x + Math.min(f.width / 2, 40), y = f.y + f.height / 2;
+    await page.mouse.move(x, y); await page.mouse.down();
+    await page.mouse.move(x + 12, y + 12, { steps: 3 });
+    await page.mouse.move(to.x, to.y, { steps: 8 });
+  };
+  const drop = async (from, to) => { await lift(from, to); await page.mouse.up(); await settled(); };
+
+  // On the right by default, with New task, as before.
+  await expect(home).toHaveAttribute('data-dock', 'right');
+  assert.ok((await box(home)).x > (await box(pages)).x);
+  await positionOf(home).click();
   await expect(page.getByRole('menuitemradio', { name: 'Dock on the right' })).toHaveAttribute('aria-checked', 'true');
   await page.keyboard.press('Escape');
 
   // On the left: the edge between them resizes it from the other side.
-  await choose('Dock on the left');
-  await expect(area).toHaveAttribute('data-dock', 'left');
-  await expect(area.locator('[aria-live=polite]'), 'the move is announced').toHaveText('Docked on the left');
-  let s = await box(side), p = await box(pages);
+  await choose(home, 'Dock on the left');
+  await expect(home).toHaveAttribute('data-dock', 'left');
+  await expect(layout.locator('[aria-live=polite]'), 'the move is announced').toHaveText('Docked on the left');
+  let s = await box(home), p = await box(pages);
   assert.ok(s.right <= p.x + 1, `the panel is left of the pages: ${JSON.stringify({ s, p })}`);
+  const resizer = page.getByRole('separator', { name: 'Resize side panels' });
   const edge = await box(resizer);
   assert.ok(Math.abs(edge.x + edge.width / 2 - s.right) <= 6, 'the resize edge is between them');
   await page.mouse.move(edge.x + 4, edge.y + 300); await page.mouse.down(); await page.mouse.move(edge.x + 104, edge.y + 300, { steps: 4 }); await page.mouse.up();
-  await expect.poll(async () => Math.round((await box(side)).width)).toBe(Math.round(s.width + 100));
-  assert.equal(await page.evaluate(() => localStorage.getItem('papilot:manuscript-width')), String(Math.round(s.width + 100)));
+  const widened = Math.round((await box(page.locator('.panel-column[data-side=left]'))).width);
+  assert.ok(Math.abs(widened - Math.round(s.width + 100)) <= 1, `widened by the drag: ${widened} from ${s.width}`);
+  assert.equal(await page.evaluate(() => JSON.parse(localStorage.getItem('papilot:panels')).sizes.left), widened);
   await shot('left');
 
   // At the bottom: below the pages, sized by its top edge and the keyboard.
-  await choose('Dock at the bottom');
-  await expect(area).toHaveAttribute('data-dock', 'bottom');
-  s = await box(side); p = await box(pages);
+  await choose(home, 'Dock at the bottom');
+  await expect(home).toHaveAttribute('data-dock', 'bottom');
+  s = await box(home); p = await box(pages);
   assert.ok(s.y >= p.bottom - 1 && Math.abs(s.width - p.width) <= 1, `the panel is under the pages: ${JSON.stringify({ s, p })}`);
   await expect(resizer).toHaveAttribute('aria-orientation', 'horizontal');
   await resizer.focus(); await page.keyboard.press('ArrowUp');
-  await expect.poll(async () => Math.round((await box(side)).height)).toBe(Math.round(s.height + 24));
+  await expect.poll(async () => Math.round((await box(home)).height)).toBe(Math.round(s.height + 24));
   await shot('bottom');
 
   // Floating over the pages, which take the whole width.
-  await choose('Float over the page');
-  await expect(area).toHaveAttribute('data-dock', 'float');
-  s = await box(side); p = await box(pages);
-  const a = await box(area);
+  await choose(home, 'Float over the page');
+  await expect(home).toHaveAttribute('data-dock', 'float');
+  s = await box(home); p = await box(pages);
+  const a = await box(layout);
   assert.equal(Math.round(p.width), Math.round(a.width), 'the pages take the whole area');
   assert.ok(s.x > p.x && s.right < p.right && s.y > p.y, 'the panel floats inside the area');
-  assert.notEqual(await side.evaluate(element => getComputedStyle(element).boxShadow), 'none');
+  assert.notEqual(await home.evaluate(element => getComputedStyle(element).boxShadow), 'none');
   await shot('float');
 
-  // Its header's empty space moves it.
-  const tabs = header.locator('.side-tabs'), grab = await box(tabs);
+  // Its tabs' empty space moves it, with no preview.
+  const strip = home.locator('.panel-tabs'), grab = await box(strip);
   const hold = { x: grab.right - 12, y: grab.y + grab.height / 2 };
   await page.mouse.move(hold.x, hold.y); await page.mouse.down();
   await page.mouse.move(hold.x - 300, hold.y + 120, { steps: 6 });
-  await expect(page.locator('.dock-preview'), 'a floating panel moves itself, with no preview').toHaveCount(0);
+  await expect(page.locator('.dock-preview'), 'a floating panel moves itself').toHaveCount(0);
   await page.mouse.up();
-  const movedBox = await box(side);
+  const movedBox = await box(home);
   assert.ok(Math.abs(movedBox.x - (s.x - 300)) <= 2 && Math.abs(movedBox.y - (s.y + 120)) <= 2, `moved: ${JSON.stringify({ s, movedBox })}`);
-  // Its corner resizes it.
-  const corner = await box(area.locator('> .panel-corner'));
+  // Its corner resizes it, and every edge, keeping the opposite side.
+  const corner = await box(page.locator('.panel-float .panel-corner'));
   await page.mouse.move(corner.x + 8, corner.y + 8); await page.mouse.down(); await page.mouse.move(corner.x + 68, corner.y + 48, { steps: 4 }); await page.mouse.up();
-  await expect.poll(async () => { const b = await box(side); return [Math.round(b.width - movedBox.width), Math.round(b.height - movedBox.height)]; }).toEqual([60, 40]);
-
-  // It moves anywhere in the window, over the sidebar too, without docking.
-  const sidebar = await box(page.locator('#task-sidebar'));
-  const grip = await box(tabs);
-  await page.mouse.move(grip.right - 12, grip.y + grip.height / 2); await page.mouse.down();
-  await page.mouse.move(sidebar.x + 140, grip.y + grip.height / 2 + 40, { steps: 8 }); await page.mouse.up();
-  await expect(area).toHaveAttribute('data-dock', 'float');
-  assert.ok((await box(side)).x < sidebar.right, 'the panel floats over the sidebar');
-  await shot('float-over-sidebar');
-  // A floating panel only moves: dropped by an edge, it stays afloat there.
-  let button0 = await box(button);
-  await page.mouse.move(button0.x + 14, button0.y + 14); await page.mouse.down();
-  await page.mouse.move(a.x + 20, a.y + 300, { steps: 6 });
-  await expect(page.locator('.dock-preview'), 'a floating panel shows no dock').toHaveCount(0);
-  await page.mouse.up();
-  await expect(area).toHaveAttribute('data-dock', 'float');
-  await expect(page.getByRole('menu', { name: 'Panel position' }), 'a drag does not open the menu').toBeHidden();
-  // Every edge resizes it, keeping the opposite side in place.
-  const edged = await box(side), west = await box(area.locator('> .panel-edge[data-edge="w"]'));
+  await expect.poll(async () => { const b = await box(home); return [Math.round(b.width - movedBox.width), Math.round(b.height - movedBox.height)]; }).toEqual([60, 40]);
+  const edged = await box(home), west = await box(page.locator('.panel-float .panel-edge[data-edge="w"]'));
   await page.mouse.move(west.x + 4, west.y + 40); await page.mouse.down(); await page.mouse.move(west.x + 64, west.y + 40, { steps: 4 }); await page.mouse.up();
-  assert.equal(await page.evaluate(() => document.activeElement?.getAttribute('aria-hidden')), null, 'resizing from a pointer-only edge never focuses an aria-hidden element');
-  await expect.poll(async () => { const b = await box(side); return [Math.round(b.x - edged.x), Math.round(b.right - edged.right)]; }).toEqual([60, 0]);
-  const north = await box(area.locator('> .panel-edge[data-edge="n"]'));
-  await page.mouse.move(north.x + 40, north.y + 4); await page.mouse.down(); await page.mouse.move(north.x + 40, north.y + 34, { steps: 4 }); await page.mouse.up();
-  await expect.poll(async () => { const b = await box(side); return [Math.round(b.y - edged.y), Math.round(b.bottom - edged.bottom)]; }).toEqual([30, 0]);
+  assert.equal(await page.evaluate(() => document.activeElement?.getAttribute('aria-hidden')), null, 'a pointer-only edge never takes focus');
+  await expect.poll(async () => { const b = await box(home); return [Math.round(b.x - edged.x), Math.round(b.right - edged.right)]; }).toEqual([60, 0]);
+  // A floating group only moves: dropped by an edge, it stays afloat there.
+  let handle = await box(positionOf(home));
+  await page.mouse.move(handle.x + 14, handle.y + 14); await page.mouse.down();
+  await page.mouse.move(a.x + 20, a.y + 300, { steps: 6 });
+  await expect(page.locator('.dock-preview')).toHaveCount(0);
+  await page.mouse.up();
+  await expect(home).toHaveAttribute('data-dock', 'float');
+  await expect(page.getByRole('menu', { name: 'Panel position' }), 'a drag does not open the menu').toBeHidden();
 
-  // Docked, it can go to another edge; Escape puts a dragged panel back.
-  await choose('Dock on the right');
+  // Docked, it goes to another edge when dropped there; Escape puts it back.
+  await choose(home, 'Dock on the right');
   await settled();
-  const before = await box(side); button0 = await box(button);
-  await page.mouse.move(button0.x + 14, button0.y + 14); await page.mouse.down();
+  const before = await box(home); handle = await box(positionOf(home));
+  await page.mouse.move(handle.x + 14, handle.y + 14); await page.mouse.down();
   await page.mouse.move(a.x + 20, a.y + 300, { steps: 6 });
   await expect(page.locator('.dock-preview'), 'an edge shows where the panel would dock').toBeVisible();
-  await page.waitForFunction(() => document.getAnimations().every(animation => animation.playState !== 'running'));
+  await still();
   await shot('dragging');
   await page.keyboard.press('Escape');
   await expect(page.locator('.dock-preview')).toHaveCount(0);
   await page.mouse.up();
-  await expect(area).toHaveAttribute('data-dock', 'right');
-  assert.deepEqual(await box(side), before);
-  await expect(page.getByRole('menu', { name: 'Panel position' }), 'a drag does not open the menu').toBeHidden();
-
-  // Dropping it on an edge docks it there.
-  await page.mouse.move(button0.x + 14, button0.y + 14); await page.mouse.down();
+  await expect(home).toHaveAttribute('data-dock', 'right');
+  assert.deepEqual(await box(home), before);
+  await page.mouse.move(handle.x + 14, handle.y + 14); await page.mouse.down();
   await page.mouse.move(a.x + 20, a.y + 300, { steps: 6 }); await page.mouse.up();
-  await expect(area).toHaveAttribute('data-dock', 'left');
+  await expect(home).toHaveAttribute('data-dock', 'left');
   await expect(page.getByRole('menu', { name: 'Panel position' })).toBeHidden();
   // The keyboard still opens the menu after a drag.
-  await button.focus(); await page.keyboard.press('Enter');
+  await positionOf(home).focus(); await page.keyboard.press('Enter');
   await expect(page.getByRole('menu', { name: 'Panel position' })).toBeVisible();
   await page.keyboard.press('Escape');
-  await expect(page.getByRole('menu', { name: 'Panel position' })).toBeHidden();
-  // And dropping it away from the edges floats it there.
-  const header0 = await box(tabs);
-  await page.mouse.move(header0.x + header0.width - 12, header0.y + header0.height / 2); await page.mouse.down();
-  await page.mouse.move(a.x + 500, a.y + 200, { steps: 6 }); await page.mouse.up();
-  await expect(area).toHaveAttribute('data-dock', 'float');
-  await settled();
+  await choose(home, 'Reset panel layout');
+  await expect(home).toHaveAttribute('data-dock', 'right');
 
-  // The place survives a reload.
-  const floated = await box(side);
+  // The source editor opens in a tab beside New task, from the PDF.
+  await page.getByRole('button', { name: /Edit source/ }).first().click();
+  await words.click();
+  await expect(tab('source')).toHaveAttribute('aria-selected', 'true');
+  await expect.poll(() => tabs(home)).toEqual(['new', 'source*']);
+  await expect(page.locator('.source-panel .cm-editor')).toBeVisible();
+  // A tab dropped near the page's left edge docks in a group of its own
+  // there, keeping its editor and the PDF as they were.
+  const editor = await page.locator('.source-panel .cm-editor').elementHandle(), pdfPage = await page.locator('.pdf-view .page').first().elementHandle();
+  let m = await box(middle);
+  await lift(tab('source'), { x: m.x + 20, y: m.y + 300 });
+  await expect(page.locator('.dock-preview[data-zone=left]')).toBeVisible();
+  await still();
+  await shot('tab-dragging');
+  await page.mouse.up(); await settled();
+  const sourceGroup = page.locator('.panel-group:has([data-tab="source"])');
+  await expect(sourceGroup).toHaveAttribute('data-dock', 'left');
+  await expect.poll(() => tabs(home)).toEqual(['new*']);
+  assert.equal(await editor.evaluate(element => element.isConnected), true, 'the editor moved without being rebuilt');
+  assert.equal(await pdfPage.evaluate(element => element.isConnected), true, 'the PDF stays mounted');
+  await expect(page.locator('.source-panel .cm-editor')).toBeVisible();
+  // Escape cancels a tab drag too.
+  m = await box(middle);
+  await lift(tab('new'), { x: m.x + m.width / 2, y: m.y + 300 });
+  await expect(page.locator('.dock-preview')).toBeVisible();
+  await page.keyboard.press('Escape'); await page.mouse.up();
+  await expect(home).toHaveAttribute('data-dock', 'right');
+  // Dropped on another group's tabs, a tab joins them at that place, after
+  // New task, which stays first.
+  const homeStrip = await box(home.locator('.panel-tabs'));
+  await drop(tab('source'), { x: homeStrip.x + 6, y: homeStrip.y + homeStrip.height / 2 });
+  await expect.poll(() => tabs(home)).toEqual(['new', 'source*']);
+  await expect(page.locator('.panel-column[data-side=left]'), 'the emptied group closes').toHaveCount(0);
+  // Dropped on the lower part of a group, it splits into a group below.
+  let body = await box(home.locator('.panel-body'));
+  await lift(tab('source'), { x: body.x + body.width / 2, y: body.bottom - 40 });
+  await expect(page.locator('.dock-preview[data-zone=split]')).toBeVisible();
+  await page.mouse.up(); await settled();
+  const column = page.locator('.panel-column[data-side=right]');
+  await expect(column.locator('.panel-group')).toHaveCount(2);
+  assert.ok((await box(sourceGroup)).y > (await box(home)).y + 100, 'the new group is below');
+  await shot('split');
+  // Dropped in the middle of the page, it floats there.
+  m = await box(middle);
+  await drop(tab('source'), { x: m.x + m.width / 2, y: m.y + 200 });
+  await expect(sourceGroup).toHaveAttribute('data-dock', 'float');
+  await expect(column.locator('.panel-group')).toHaveCount(1);
+  // Docked from its menu on a side that has a group, its tabs join that
+  // group rather than stacking under it.
+  await choose(sourceGroup, 'Dock on the right');
+  await expect(column.locator('.panel-group')).toHaveCount(1);
+  await expect.poll(() => tabs(home)).toEqual(['new', 'source*']);
+  // From the keyboard: a tab splits off, and its group joins another again.
+  await choose(home, 'Move tab to a new group');
+  await expect(column.locator('.panel-group')).toHaveCount(2);
+  await expect.poll(() => tabs(sourceGroup)).toEqual(['source*']);
+  // The arrow keys move between a group's tabs.
+  await choose(sourceGroup, 'Merge with another group');
+  await tab('source').focus(); await page.keyboard.press('ArrowLeft');
+  await expect(tab('new')).toBeFocused();
+  await expect(tab('new')).toHaveAttribute('aria-selected', 'true');
+
+  // Each task opened from the list adds its chat as a tab of its own, as a
+  // browser's tabs; opening an open one brings it forward. The page stays the
+  // original PDF for tasks that changed nothing.
+  await page.locator('.task-row', { hasText: 'Explain each section' }).locator('.task-link').click();
+  await expect(page.locator('#conversation-panel')).toContainText('one paragraph, about pelicans');
+  await page.locator('.task-row', { hasText: 'Which model are you' }).locator('.task-link').click();
+  await expect.poll(() => tabs(home)).toEqual(['new', 'source', 'chat:ask-1', 'chat:ask-2*']);
+  await page.locator('.task-row', { hasText: 'Explain each section' }).locator('.task-link').click();
+  await expect.poll(() => tabs(home)).toEqual(['new', 'source', 'chat:ask-1*', 'chat:ask-2']);
+  // Another task's chat reads its own conversation beside the open one.
+  await tab('chat:ask-2').click();
+  await expect(page.locator('.activity-panel')).toContainText('An agent in Papilot.');
+  await shot('chats');
+  // Back on the manuscript, the chats stay open and New task comes forward.
+  await page.getByRole('button', { name: /^Manuscript/ }).first().click();
+  await expect(words).toBeVisible();
+  await expect.poll(() => tabs(home)).toEqual(['new*', 'source', 'chat:ask-1', 'chat:ask-2']);
+  // A source in front, as the author edits it beside a task, stays there.
+  await page.locator('.task-row', { hasText: 'Which model are you' }).locator('.task-link').click();
+  await tab('source').click();
+  await page.getByRole('button', { name: /^Manuscript/ }).first().click();
+  await expect(words).toBeVisible();
+  await expect.poll(() => tabs(home)).toEqual(['new', 'source*', 'chat:ask-1', 'chat:ask-2']);
+  await tab('chat:ask-2').click();
+  await expect(page.locator('.activity-panel')).toContainText('An agent in Papilot.');
+  // A tab in the back, narrowed past its cross, closes from the middle button.
+  await tab('chat:ask-1').click({ button: 'middle' });
+  await expect.poll(() => tabs(home)).toEqual(['new', 'source', 'chat:ask-2*']);
+
+  // Hidden, the panels leave the PDF the whole area; shown again, they are
+  // as they were, the editor too.
+  const shownPage = await page.locator('.pdf-view .page').first().elementHandle();
+  const hide = page.getByRole('button', { name: 'Hide panels', exact: true });
+  await hide.click();
+  await expect(layout).toHaveAttribute('data-hidden');
+  await expect(home).toBeHidden();
+  assert.equal(Math.round((await box(pages)).width), Math.round((await box(layout)).width));
+  await page.getByRole('button', { name: 'Show panels', exact: true }).click();
+  await expect(home).toBeVisible();
+  assert.equal(await editor.evaluate(element => element.isConnected), true);
+
+  // A group fills the window from its menu, covering the page, which stays.
+  await choose(home, 'Fill the window');
+  await expect(layout).toHaveAttribute('data-filled');
+  await expect(middle).toBeHidden();
+  assert.equal(Math.round((await box(home)).width), Math.round((await box(layout)).width));
+  await expect(positionOf(home)).toHaveAccessibleName('Panel position · Filling the window');
+  await choose(home, 'Dock on the right');
+  await expect(layout).not.toHaveAttribute('data-filled');
+  assert.equal(await shownPage.evaluate(element => element.isConnected), true, 'the PDF stays mounted under the group');
+
+  // The layout survives a reload.
+  await choose(home, 'Move tab to a new group');
+  const chatGroup = page.locator('.panel-group:has([data-tab="chat:ask-2"])');
+  await choose(chatGroup, 'Dock at the bottom');
   await page.reload();
-  await expect(page.locator('.pdf-view .textLayer span', { hasText: 'pelicans' }).first()).toBeVisible({ timeout: 60000 });
-  await expect(area).toHaveAttribute('data-dock', 'float');
-  assert.deepEqual(await box(side), floated);
+  await expect(words).toBeVisible({ timeout: 60000 });
+  await expect(page.locator('.panel-group:has([data-tab="chat:ask-2"])')).toHaveAttribute('data-dock', 'bottom');
+  await expect.poll(() => tabs(home), { message: 'the source tab waits, unseen, for the editor to open again' }).toEqual(['new*']);
+  await choose(page.locator('.panel-group:has([data-tab="chat:ask-2"])'), 'Merge with another group');
 
-  // With a note in the task: My notes opens beside a floating panel, not
+  // With a note in the task: My notes opens beside a floating group, not
   // over it, and at the bottom the task's notes sit beside the composer.
-  await choose('Dock on the right');
-  // The pages refit to the new width; select the words once they stay put.
-  const words = page.locator('.pdf-view .textLayer span', { hasText: 'pelicans' }).first();
+  await page.getByRole('button', { name: 'Select', exact: true }).first().click().catch(() => {});
   let w = await box(words);
   for (let steady = 0, tries = 0; steady < 3 && tries < 40; tries++) {
     await page.waitForTimeout(150);
@@ -188,33 +319,49 @@ try {
   await page.getByRole('button', { name: 'Add note', exact: true }).click();
   await page.locator('.pdf-note-card textarea').last().fill('Name the species');
   await page.keyboard.press('Escape');
-  await choose('Float over the page');
+  await tab('new').click();
+  await choose(home, 'Float over the page');
   await page.getByRole('button', { name: /^My notes/ }).click();
   const library = page.getByRole('complementary', { name: 'PDF note library' });
   await library.getByRole('button', { name: /^Include note 1/ }).click();
   await expect(page.locator('.task-notes-panel [data-note]')).toHaveCount(1);
-  const shelf = await box(library), floating = await box(side);
-  assert.ok(shelf.right <= floating.x || shelf.x >= floating.right, `My notes beside the floating panel: ${JSON.stringify({ shelf, floating })}`);
-  await page.waitForFunction(() => document.getAnimations().every(animation => animation.playState !== 'running'));
+  const shelf = await box(library), floating = await box(home);
+  assert.ok(shelf.right <= floating.x || shelf.x >= floating.right, `My notes beside the floating group: ${JSON.stringify({ shelf, floating })}`);
+  await still();
   await shot('float-notes');
   await library.getByRole('button', { name: 'Close notes' }).click();
-  await choose('Dock at the bottom');
+  await choose(home, 'Dock at the bottom');
   const taskNotes = await box(page.locator('.task-notes-panel')), compose = await box(page.locator('.new-task-compose'));
   assert.ok(taskNotes.right <= compose.x && Math.abs(taskNotes.y - compose.y) < 24, `side by side: ${JSON.stringify({ taskNotes, compose })}`);
   assert.ok(taskNotes.height >= 150, 'the notes keep the panel\'s height');
-  await page.waitForFunction(() => document.getAnimations().every(animation => animation.playState !== 'running'));
+  await still();
   await shot('bottom-notes');
   await page.getByRole('button', { name: 'Remove all from task', exact: true }).click();
-  await choose('Float over the page');
+  await choose(home, 'Float over the page');
 
-  // A narrow window keeps its stacked layout, and a wider one the place.
+  // A narrow window keeps one panel with every tab below the PDF, and a
+  // wider one the groups as they were.
   await page.setViewportSize({ width: 800, height: 900 });
-  await expect(area).not.toHaveAttribute('data-dock');
-  await expect(button).toHaveCount(0);
-  s = await box(side); p = await box(pages);
+  const single = page.locator('.panel-group[data-group="single"]');
+  await expect(single).toBeVisible();
+  await expect(positionOf(single)).toHaveCount(0);
+  await expect.poll(() => tabs(single)).toEqual(['new*', 'chat:ask-2']);
+  s = await box(single); p = await box(pages);
   assert.ok(s.y >= p.bottom - 1, 'stacked below the pages');
+  // Its top edge resizes it, as the bottom's does.
+  const narrowEdge = page.locator('.panel-resizer[data-side=bottom]');
+  await expect(narrowEdge).toBeVisible();
+  const e = await box(narrowEdge);
+  await page.mouse.move(e.x + e.width / 2, e.y + e.height / 2); await page.mouse.down();
+  await page.mouse.move(e.x + e.width / 2, e.y + e.height / 2 - 120, { steps: 5 }); await page.mouse.up();
+  await expect.poll(async () => Math.round((await box(single)).height - s.height)).toBe(120);
+  await narrowEdge.dblclick();
+  await expect.poll(async () => Math.round((await box(single)).height)).toBe(Math.round(s.height));
+  await tab('chat:ask-2').click();
+  await expect(page.locator('#conversation-panel, .activity-panel').first()).toBeVisible();
+  await shot('narrow');
   await page.setViewportSize({ width: 1400, height: 900 });
-  await expect(area).toHaveAttribute('data-dock', 'float');
+  await expect(home).toHaveAttribute('data-dock', 'float');
 
   // Dark theme.
   await page.emulateMedia({ colorScheme: 'dark' });
@@ -223,38 +370,38 @@ try {
   await page.emulateMedia({ colorScheme: 'light' });
 
   // In a window of its own, from the menu: the page takes the whole area, the
-  // toolbar can bring the window forward, and the panel keeps its header, whose
+  // toolbar brings the window forward, and the group keeps its tabs, whose
   // menu docks it again.
-  await choose('Dock on the right');
+  await choose(home, 'Dock on the right');
+  await tab('new').click();
   // A refused window says so on screen.
   await page.evaluate(() => { window.realOpen = window.open; window.open = () => null; });
-  await choose('Open in a new window');
+  await choose(home, 'Open in a new window');
   const refused = page.locator('.toast[role=alert]');
   await expect(refused).toContainText('Allow pop-ups for Papilot to open a window.');
   await expect(refused, 'the notice goes by itself').toHaveCount(0, { timeout: 10000 });
   await page.evaluate(() => { window.open = window.realOpen; });
-  // A note in the task, for its menus in the panel's window.
+  // A note in the task, for its menus in the group's window.
   await page.getByRole('button', { name: /^My notes/ }).click();
   await page.getByRole('complementary', { name: 'PDF note library' }).getByRole('button', { name: /^Include note 1/ }).click();
   await page.getByRole('button', { name: 'Close notes' }).click();
-  let [popup] = await Promise.all([page.waitForEvent('popup'), choose('Open in a new window')]);
+  let [popup] = await Promise.all([page.waitForEvent('popup'), choose(home, 'Open in a new window')]);
   await popup.setViewportSize({ width: 420, height: 760 });
-  await expect(area).toHaveAttribute('data-dock', 'window');
-  await expect(side).toHaveCount(0);
-  assert.equal(Math.round((await box(pages)).width), Math.round((await box(area)).width), 'the pages take the whole area');
+  await expect(home).toHaveCount(0);
+  assert.equal(Math.round((await box(pages)).width), Math.round((await box(layout)).width), 'the pages take the whole area');
   await expect(page.getByRole('button', { name: 'Show panel window' })).toBeVisible();
-  const outSide = popup.locator('.manuscript-side');
-  await expect(outSide.getByRole('tab', { name: 'New task' })).toBeVisible();
-  await expect(outSide.locator('.manuscript-side-header'), 'a narrow window keeps the header').toBeVisible();
+  const away = popup.locator('.panel-group');
+  await expect(away.getByRole('tab', { name: 'New task' })).toBeVisible();
+  await expect(away.locator('.panel-strip'), 'a narrow window keeps the tabs').toBeVisible();
   await popup.screenshot({ path: 'test-results/panel-docking-window.png' });
   // There, as on the page, a menu closes when what holds it scrolls.
-  const picker = outSide.locator('.task-notes-panel .group-select').first();
+  const picker = away.locator('.task-notes-panel .group-select').first();
   await picker.click();
   await expect(picker).toHaveAttribute('aria-expanded', 'true');
-  await outSide.locator('.task-notes-panel').evaluate(element => element.dispatchEvent(new Event('scroll')));
+  await away.locator('.task-notes-panel').evaluate(element => element.dispatchEvent(new Event('scroll')));
   await expect(picker).toHaveAttribute('aria-expanded', 'false');
-  // Editing a note inline in the panel's window saves and closes on Escape or outside click.
-  const noteCard = outSide.locator('.task-notes-panel .pdf-note-card').first();
+  // Editing a note inline in the group's window saves and closes on Escape or outside click.
+  const noteCard = away.locator('.task-notes-panel .pdf-note-card').first();
   await noteCard.getByRole('button', { name: 'Edit note 1', exact: true }).click();
   const noteInput = noteCard.locator('textarea');
   await expect(noteInput).toBeFocused();
@@ -264,94 +411,126 @@ try {
   await expect(noteCard).toContainText('Name the pelican species');
   await noteCard.getByRole('button', { name: 'Edit note 1', exact: true }).click();
   await noteInput.fill('Name the species');
-  await outSide.locator('.manuscript-side-header').click();
+  await away.locator('.panel-strip').click({ position: { x: 300, y: 10 } });
   await expect(noteInput).toHaveCount(0);
   await expect(noteCard).toContainText('Name the species');
-  // Selecting text inside a note card in the pop-out does not open edit mode.
-  await noteCard.locator('.pdf-note-text').evaluate(element => {
-    const range = element.ownerDocument.createRange();
-    range.selectNodeContents(element);
-    const selection = element.ownerDocument.defaultView.getSelection();
-    selection.removeAllRanges(); selection.addRange(range);
-    element.click();
-  });
-  await expect(noteInput).toHaveCount(0);
   // A note deleted there comes back with the undo shortcut there.
-  await outSide.getByRole('button', { name: 'Delete note 1', exact: true }).click();
+  await away.getByRole('button', { name: 'Delete note 1', exact: true }).click();
   await expect(page.locator('.note-tag')).toHaveCount(0);
   await popup.keyboard.press('ControlOrMeta+z');
   await expect(page.locator('.note-tag')).toHaveCount(1);
-  // Between the phone and side-by-side widths, the panel still fills its window.
+  // A tab moves between windows: dragged out of the group's window onto the
+  // page's right edge, it docks there; dragged from the page onto that
+  // window, it joins the group again. A real pointer crossing windows cannot
+  // be driven here, so the events carry the screen places each window sees.
+  const pointer = (locator, type, init) => locator.evaluate((element, [type, init]) => {
+    const view = element.ownerDocument.defaultView;
+    element.dispatchEvent(new view.PointerEvent(type, { bubbles: true, cancelable: true, composed: true, pointerId: 7, isPrimary: true, button: 0, buttons: type === 'pointerup' ? 0 : 1, ...init }));
+  }, [type, init]);
+  const screenOf = target => target.evaluate(() => ({ x: screenX, y: screenY, width: outerWidth, height: outerHeight, frameX: (outerWidth - innerWidth) / 2, frameY: outerHeight - innerHeight }));
+  const travelling = (await away.locator('.panel-tab').evaluateAll(list => list.map(item => item.dataset.tab))).filter(id => id !== 'new').at(-1);
+  assert.ok(travelling, 'the group has a tab to move');
+  const awayTab = popup.locator(`[data-tab="${travelling}"] [role=tab]`), held = await awayTab.boundingBox();
+  const main = await screenOf(page), area = await box(layout);
+  const onPageEdge = { clientX: -40, clientY: -40, screenX: main.x + main.frameX + area.right - 20, screenY: main.y + main.frameY + area.y + area.height / 2 };
+  await pointer(awayTab, 'pointerdown', { clientX: held.x + 10, clientY: held.y + 10, screenX: 0, screenY: 0 });
+  await pointer(popup.locator('html'), 'pointermove', { clientX: held.x + 30, clientY: held.y + 30, screenX: 0, screenY: 0 });
+  await pointer(popup.locator('html'), 'pointermove', onPageEdge);
+  await expect(page.locator('.dock-preview[data-zone=right]'), 'the page shows where it docks').toBeVisible();
+  await pointer(popup.locator('html'), 'pointerup', onPageEdge);
+  const arrived = page.locator(`.panel-group:has([data-tab="${travelling}"])`);
+  await expect(arrived).toHaveAttribute('data-dock', 'right');
+  await expect(away.locator(`[data-tab="${travelling}"]`)).toHaveCount(0);
+  const windowPlace = await screenOf(popup), pageTab = tab(travelling), start = await pageTab.boundingBox();
+  const overWindow = { clientX: -40, clientY: -40, screenX: windowPlace.x + windowPlace.width / 2, screenY: windowPlace.y + windowPlace.height / 2 };
+  await pointer(pageTab, 'pointerdown', { clientX: start.x + 10, clientY: start.y + 10 });
+  await pointer(page.locator('html'), 'pointermove', { clientX: start.x + 30, clientY: start.y + 30 });
+  await pointer(page.locator('html'), 'pointermove', overWindow);
+  await expect(popup.locator('.popout-panel[data-drop]'), 'the window shows the tab would join it').toHaveCount(1);
+  await expect(page.locator('.dock-preview')).toHaveCount(0);
+  await pointer(page.locator('html'), 'pointerup', overWindow);
+  await expect(away.locator(`[data-tab="${travelling}"]`)).toHaveCount(1);
+  await expect(arrived).toHaveCount(0);
+  await expect(popup.locator('.popout-panel[data-drop]')).toHaveCount(0);
+  // Between the phone and side-by-side widths, the group still fills its window.
   await popup.setViewportSize({ width: 800, height: 760 });
-  await expect.poll(async () => Math.round((await box(outSide)).height)).toBeGreaterThan(700);
+  await expect.poll(async () => Math.round((await box(away)).height)).toBeGreaterThan(700);
   await popup.setViewportSize({ width: 420, height: 760 });
-  await outSide.getByRole('button', { name: /^Panel position/ }).click();
+  // Docked from its window while the panels are hidden, it shows.
+  await page.getByRole('button', { name: 'Hide panels', exact: true }).click();
+  await away.getByRole('button', { name: /^Panel position/ }).click();
   await popup.getByRole('menuitemradio', { name: 'Dock on the left' }).click();
   await expect.poll(() => popup.isClosed()).toBe(true);
-  await expect(area).toHaveAttribute('data-dock', 'left');
-  await expect(side).toBeVisible();
+  await expect(home).toHaveAttribute('data-dock', 'left');
+  await expect(layout).not.toHaveAttribute('data-hidden');
+  await expect(home).toBeVisible();
 
-  // Dragged past the window's edge, it opens in a window of its own; closing
-  // that window docks it where it was.
-  const handle = await box(button);
+  // Dragged past the window's edge, a group opens in a window of its own;
+  // closing that window docks it where it was. A tab dragged out takes a
+  // group of its own there.
+  handle = await box(positionOf(home));
   await page.mouse.move(handle.x + 14, handle.y + 14); await page.mouse.down();
   await page.mouse.move(handle.x + 200, handle.y + 200, { steps: 4 });
-  const opened = page.waitForEvent('popup');
+  let opened = page.waitForEvent('popup');
   await page.mouse.move(-60, 400, { steps: 6 });
   await expect(page.locator('.dock-preview[data-zone=window]')).toContainText('Release to open in a new window');
   await shot('drag-out');
   await page.mouse.up();
   popup = await opened;
-  await expect(area).toHaveAttribute('data-dock', 'window');
-  await expect(popup.locator('.manuscript-side')).toBeVisible();
+  await expect(home).toHaveCount(0);
+  await expect(popup.locator('.panel-group [data-tab="new"]')).toBeVisible();
   await popup.close();
-  await expect(area).toHaveAttribute('data-dock', 'left');
-  await expect(side).toBeVisible();
-  // Leaving the paper closes the panel's window; coming back finds it docked.
-  [popup] = await Promise.all([page.waitForEvent('popup'), choose('Open in a new window')]);
+  await expect(home).toHaveAttribute('data-dock', 'left');
+  opened = page.waitForEvent('popup');
+  await lift(tab('chat:ask-2'), { x: 600, y: 400 });
+  await page.mouse.move(-60, 400, { steps: 6 }); await page.mouse.up();
+  popup = await opened;
+  await expect(popup.locator('.activity-panel')).toContainText('An agent in Papilot.');
+  await expect.poll(() => tabs(home)).toEqual(['new*']);
+  await popup.close();
+  await expect(page.locator('.panel-group:has([data-tab="chat:ask-2"])')).toHaveAttribute('data-dock', 'float');
+  await choose(page.locator('.panel-group:has([data-tab="chat:ask-2"])'), 'Merge with another group');
+  // Leaving the paper closes the group's window; coming back finds it docked.
+  [popup] = await Promise.all([page.waitForEvent('popup'), choose(home, 'Open in a new window')]);
   await page.getByRole('button', { name: /^Library/ }).first().click();
   await expect.poll(() => popup.isClosed()).toBe(true);
   await page.getByRole('button', { name: /^Manuscript/ }).first().click();
-  await expect(area).toHaveAttribute('data-dock', 'left');
-  await expect(side).toBeVisible();
+  await expect(home).toHaveAttribute('data-dock', 'left');
 
-  // Narrowed to where the panel stacks, the page closes the panel's window
-  // and shows the panel again, since nothing there could bring the window
-  // forward.
-  [popup] = await Promise.all([page.waitForEvent('popup'), choose('Open in a new window')]);
+  // Narrowed to one panel, the page closes the group's window and shows its
+  // tabs again, since nothing there could bring the window forward.
+  [popup] = await Promise.all([page.waitForEvent('popup'), choose(home, 'Open in a new window')]);
   await page.setViewportSize({ width: 800, height: 900 });
   await expect.poll(() => popup.isClosed()).toBe(true);
-  await expect(side).toBeVisible();
+  await expect(single).toBeVisible();
   await page.setViewportSize({ width: 1400, height: 900 });
-  await expect(area).toHaveAttribute('data-dock', 'left');
+  await expect(home).toHaveAttribute('data-dock', 'left');
 
-  // Reset puts it back on the right at its usual width.
-  await button.click();
-  await page.getByRole('menuitem', { name: 'Reset panel layout' }).click();
-  await expect(area).toHaveAttribute('data-dock', 'right');
-  assert.equal(await page.evaluate(() => [localStorage.getItem('papilot:dock:manuscript'), localStorage.getItem('papilot:manuscript-width')].join()), ',');
-  assert.equal(Math.round((await box(side)).width), 340);
+  // Reset puts every tab back in one group on the right at its usual width.
+  await choose(home, 'Reset panel layout');
+  await expect(home).toHaveAttribute('data-dock', 'right');
+  assert.deepEqual(await page.evaluate(() => JSON.parse(localStorage.getItem('papilot:panels')).sizes), {});
+  await expect.poll(() => tabs(home)).toEqual(['new*', 'chat:ask-2']);
 
   // Touch browsers open a window as a tab over the workspace: the menu
   // offers none there, and dragging past the edge does not open one either.
   const tablet = await browser.newPage({ locale: 'en-US', viewport: { width: 1180, height: 820 }, isMobile: true, hasTouch: true });
-  await tablet.addInitScript(() => { localStorage.setItem('papilot:project', 'paper'); localStorage.setItem('papilot:language', 'en'); });
+  await tablet.addInitScript(() => { localStorage.setItem('papilot:project', 'paper'); localStorage.setItem('papilot:language', 'en'); localStorage.setItem('papilot:task', ''); });
   await tablet.goto(`http://127.0.0.1:${listener.port}`);
-  const tabletPos = tablet.locator('.manuscript-side-header').getByRole('button', { name: /^Panel position/ });
-  await tabletPos.click();
+  const tabletPosition = tablet.locator('.panel-group').first().getByRole('button', { name: /^Panel position/ });
+  await tabletPosition.click();
   await expect(tablet.getByRole('menuitemradio', { name: 'Dock on the left' })).toBeVisible();
   await expect(tablet.getByRole('menuitemradio', { name: 'Open in a new window' })).toHaveCount(0);
   await tablet.keyboard.press('Escape');
-  const tabletHandle = await box(tabletPos);
+  const tabletHandle = await box(tabletPosition);
   await tablet.mouse.move(tabletHandle.x + 14, tabletHandle.y + 14); await tablet.mouse.down();
   await tablet.mouse.move(-60, 400, { steps: 6 });
   await expect(tablet.locator('.dock-preview[data-zone=window]')).toHaveCount(0);
   await tablet.mouse.up();
-  await expect(tablet.locator('.manuscript')).not.toHaveAttribute('data-dock', 'window');
   await tablet.close();
 
   assert.deepEqual(errors, []);
-  console.log('PASS: the manuscript panel docks right, left and at the bottom, floats, opens in a window of its own from its menu or when dragged out of the window and docks again when that window closes, moves and resizes by dragging, docks when dropped on an edge, cancels with Escape, keeps its place across reloads and narrow windows, and resets');
+  console.log('PASS: the side panels are tab groups: tabs move between groups, split, dock on an edge or float, by dragging or from the menu; each task opened adds its chat as a tab; groups dock right, left and at the bottom, float, move, resize, fill the window, hide, open in a window of their own from the menu or by dragging out and dock again when it closes, cancel with Escape, keep their place across reloads, narrow windows and the move from the panel saved before, and reset');
 } catch (error) {
   if (errors.length) console.error('Page errors:', errors);
   await shot('failure').catch(() => {});

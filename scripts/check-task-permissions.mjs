@@ -21,9 +21,9 @@ const context = await browser.newContext({ locale: 'en-US', viewport: { width: 1
 const page = await context.newPage(), errors = [];
 // On desktop the chat's position menu fills the window with it or docks it beside the review.
 async function placeChat(position) {
-  await page.locator('#conversation-panel .panel-heading').getByRole('button', { name: /^Panel position/ }).click();
+  await page.locator('.panel-group:has(#conversation-panel)').getByRole('button', { name: /^Panel position/ }).click();
   await page.getByRole('menuitemradio', { name: position, exact: true }).click();
-  await expect(page.locator('.task-grid')).toHaveClass(position === 'Fill the window' ? /layout-conversation/ : /layout-split/);
+  if (position === 'Fill the window') await expect(page.locator('.panel-layout')).toHaveAttribute('data-filled'); else await expect(page.locator('.panel-layout')).not.toHaveAttribute('data-filled');
 }
 page.on('pageerror', error => errors.push(error.message));
 const task = { id: 'fixture-task', projectId: 'paper', agent: 'codex', name: 'p-task', title: 'Revise the introduction', instructions: 'Keep the meaning.', worktree: '/tmp/paper', threadId: 'thread', turnId: 'turn', model: null, effort: null, status: 'running', createdAt: 1, updatedAt: 1, feedbackCursor: 0, error: null, review: null };

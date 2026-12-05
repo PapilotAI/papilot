@@ -38,7 +38,7 @@ const marks = () => page.locator('.page[data-page-number="1"] .note-tag[data-kin
 const toolbarLines = () => page.evaluate(() => {
   const top = document.querySelector('.main').getBoundingClientRect().top, lines = new Set();
   const add = (element, offset = 0) => { const box = element?.getBoundingClientRect(); if (box?.height) lines.add(Math.round(box.bottom + offset - top)); };
-  document.querySelectorAll('.main :is(.pdf-toolbar,.panel-heading,.manuscript-side-header,.workspace-navigation,.review-placeholder-toolbar,.git-toolbar,.git-details-toolbar,.git-diff-toolbar)').forEach(element => add(element));
+  document.querySelectorAll('.main :is(.pdf-toolbar,.panel-strip,.workspace-navigation,.review-placeholder-toolbar,.git-toolbar,.git-details-toolbar,.git-diff-toolbar)').forEach(element => add(element));
   const frame = document.querySelector('.review-frame'), viewer = frame?.contentDocument;
   if (viewer && !viewer.documentElement.hasAttribute('data-papilot-toolbar-stacked')) add(viewer.querySelector('.bar'), frame.getBoundingClientRect().top);
   return [...lines].join(' ');
@@ -154,7 +154,7 @@ try {
   await expect(input).toHaveValue('Make the design philosophy more concrete.');
   await expect(page.locator('.task-row')).toHaveCount(3);
   fs.mkdirSync('test-results', { recursive: true });
-  await page.getByRole('separator', { name: 'Resize manuscript panel', exact: true }).press('End');
+  await page.getByRole('separator', { name: 'Resize side panels', exact: true }).press('End');
   let currentLocale = 'en';
   const translated = (locale, text) => locale === 'en' ? text : JSON.parse(fs.readFileSync(`src/web/locales/${locale}.json`, 'utf8'))[text];
   for (const locale of ['de', 'fr', 'en']) {
@@ -164,12 +164,12 @@ try {
     currentLocale = locale;
     const remove = page.getByRole('button', { name: translated(locale, 'Remove all from task'), exact: true });
     await expect(remove).toHaveText(translated(locale, 'Remove all from task'));
-    // The header holds the tabs and the panel's controls; the list's action
+    // The strip holds the tabs and the group's controls; the list's action
     // sits with the list.
-    const side = page.locator('.manuscript-side');
+    const side = page.locator('.panel-group:has([data-task-home])');
     await expect.poll(() => side.evaluate(element => {
-      const header = element.querySelector('.manuscript-side-header').getBoundingClientRect();
-      const tabs = element.querySelector('.side-tabs').getBoundingClientRect();
+      const header = element.querySelector('.panel-strip').getBoundingClientRect();
+      const tabs = element.querySelector('.panel-tabs').getBoundingClientRect();
       const tab = element.querySelector('[data-task-home]').getBoundingClientRect();
       const button = element.querySelector('.task-notes-panel .note-select-all').getBoundingClientRect();
       const box = element.getBoundingClientRect();
@@ -177,7 +177,7 @@ try {
     }), { message: `${locale}: the current tab, badge and full action label fit a 300px side panel` }).toBe(true);
     await page.screenshot({ path: `test-results/task-note-action-${locale}.png` });
   }
-  await page.getByRole('separator', { name: 'Resize manuscript panel', exact: true }).press('Enter');
+  await page.getByRole('separator', { name: 'Resize side panels', exact: true }).press('Enter');
   await expect(page.getByRole('button', { name: 'Remove all from task', exact: true })).toHaveText('Remove all from task');
   await page.getByRole('button', { name: 'Remove all from task', exact: true }).click();
   await page.screenshot({ path: 'test-results/playground-desktop.png' });

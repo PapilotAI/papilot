@@ -67,11 +67,11 @@ const canvas = preview.locator('.pdfViewer canvas').first();
 const pdfPage = preview.locator('.pdfViewer .page').first();
 const views = page.getByRole('group', { name: 'Workspace view' });
 // On desktop the chat's position menu fills the window with it or docks it beside the PDF.
-const chatPosition = page.locator('#conversation-panel .panel-heading').getByRole('button', { name: /^Panel position/ });
+const chatPosition = page.locator('.panel-group:has(#conversation-panel)').getByRole('button', { name: /^Panel position/ });
 async function placeChat(position) {
   await chatPosition.click();
   await page.getByRole('menuitemradio', { name: position, exact: true }).click();
-  await expect(page.locator('.task-grid')).toHaveClass(position === 'Fill the window' ? /layout-conversation/ : /layout-split/);
+  if (position === 'Fill the window') await expect(page.locator('.panel-layout')).toHaveAttribute('data-filled'); else await expect(page.locator('.panel-layout')).not.toHaveAttribute('data-filled');
 }
 async function readable() {
   await expect(preview).toBeVisible();
@@ -95,7 +95,7 @@ async function sync() { task.updatedAt++; await page.evaluate(() => window.dispa
 try {
   await page.goto(`http://127.0.0.1:${server.server.address().port}`);
   await readable();
-  await expect(page.locator('.task-grid')).toHaveClass(/layout-split/);
+  await expect(page.locator('.panel-layout')).not.toHaveAttribute('data-filled'); await expect(page.locator('.panel-layout')).not.toHaveAttribute('data-hidden');
   let original = await pdfPage.elementHandle();
   for (const status of ['queued', 'waiting_input', 'building', 'failed', 'reviewing']) {
     task.status = status;
@@ -106,8 +106,8 @@ try {
     await expect(preview.locator('.review-placeholder')).toHaveCount(0);
     await readable();
     assert.ok(await original.evaluate(el => el.isConnected), 'Task status must not remount the PDF');
-    // Every task status keeps the chat's hide and fill-the-window controls.
-    await expect(page.getByRole('button', { name: 'Hide chat', exact: true })).toBeVisible();
+    // Every task status keeps the panels' hide and the chat's fill-the-window controls.
+    await expect(page.getByRole('button', { name: 'Hide panels', exact: true })).toBeVisible();
     await expect(chatPosition).toBeVisible();
     // A stopped turn can build its first comparison from the toolbar, without
     // a prompt over the PDF; waiting turns and answers have nothing to build.
@@ -320,17 +320,17 @@ try {
   task.status = 'running'; task.review = { state: 'editing', round: null, counts: {} };
   manuscript.build = { status: 'ready', key: 'rebuilt', current: true };
   await sync();
-  await expect(page.locator('.task-grid')).toHaveClass(/layout-conversation/);
+  await expect(page.locator('.panel-layout')).toHaveAttribute('data-filled');
   await expect.poll(() => requests.some(url => url.includes('key=rebuilt'))).toBe(true);
   await placeChat('Dock on the right');
   await readable();
   await expect.poll(() => box.evaluate(el => Math.round(el.scrollTop))).toBeGreaterThan(500);
   // A chosen view lasts for the session; Papilot starts side by side again.
   await placeChat('Fill the window');
-  await expect(page.locator('.task-grid')).toHaveClass(/layout-conversation/);
+  await expect(page.locator('.panel-layout')).toHaveAttribute('data-filled');
   await page.evaluate(() => localStorage.setItem('papilot:layout', 'conversation'));
   await page.reload();
-  await expect(page.locator('.task-grid')).toHaveClass(/layout-split/);
+  await expect(page.locator('.panel-layout')).not.toHaveAttribute('data-filled'); await expect(page.locator('.panel-layout')).not.toHaveAttribute('data-hidden');
   assert.equal(await page.evaluate(() => localStorage.getItem('papilot:layout')), null, 'An earlier saved view is cleared');
   assert.deepEqual(errors, []);
   console.log('PASS: Persistent PDF across task states, marking before review, build-bound diagnostics, delayed/failed/repaired replacements, keyboard disclosure, desktop/mobile themes, PDF-mode escape, hidden Chat shortcuts/place retention, and reload');

@@ -22,7 +22,7 @@
 - 在**当前稿**一侧添加的批注会出现在稿件的**我的批注**中，可以勾选后交给任务处理。如果写批注时稿件发生变化，点击**刷新对比**。在新 PDF 上重新选择段落，就能接着保存刚才输入的批注。
 - 点击 **Restore this version** 会在完整保留既有提交历史的前提下生成一条恢复到该版本内容的新本地提交，绝不会强制改写历史。
 
-![旧版高亮 gulls，当前稿高亮 herons，旁边的批注要求注明鹭鸟的物种。](../../assets/history-comparison.png)
+![旧版高亮 gulls，当前稿高亮 herons，旁边的批注要求注明鹭鸟的物种。](../../assets/readme-showcase/history-comparison.zh-CN.png)
 
 ## 高级 Git 视图与合并冲突
 

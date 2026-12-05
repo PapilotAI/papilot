@@ -22,7 +22,7 @@ Neither **Apply** nor **Commit** inside a task review pushes to a remote reposit
 - Add a note on the **Current draft** PDF. It appears in the manuscript’s **My notes** panel and can be included in a task. If the manuscript changes while you are writing a note, choose **Refresh comparison**. Select the passage again to place your unsaved comment on the updated PDF.
 - Choose **Restore this version** to create a new forward commit restoring that snapshot's contents — your existing commit history stays intact and never gets force-rewritten.
 
-![A saved PDF highlights “gulls” and the current draft highlights “herons” with a note asking for the species.](../assets/history-comparison.png)
+![A saved PDF highlights “gulls” and the current draft highlights “herons” with a note asking for the species.](../assets/readme-showcase/history-comparison.png)
 
 ## Advanced Git and merge conflicts
 

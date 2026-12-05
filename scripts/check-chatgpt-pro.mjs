@@ -196,8 +196,10 @@ try {
 
     await composer.getByRole('button', { name: text('Start task') }).click();
 
-    // Stays on the Manuscript without flipping away to a separate form page!
-    await expect(page.locator('.new-task-panel')).toBeVisible();
+    // Stays on the Manuscript without flipping away to a separate form page;
+    // beside a wide PDF, the task's chat comes forward over New task.
+    if (width > 680) await expect(page.locator('.panel-tab[data-selected][data-tab^="chat:"]')).toBeVisible();
+    else await expect(page.locator('.new-task-panel')).toBeVisible();
     if (width < 600) await page.locator('.sidebar-toggle').click();
     const taskRow = page.locator('.task-row').filter({ hasText: 'Tighten the wording here' });
     await expect(taskRow).toHaveCount(1);

@@ -66,14 +66,14 @@ try {
   const fileMenu = page.locator('.manuscript-row').getByRole('button', { name: /^Files/ });
   await fileMenu.click();
   await page.getByRole('list', { name: 'Repository files' }).getByRole('button', { name: 'intro.tex', exact: true }).click();
-  const tabs = page.getByRole('tablist', { name: 'Manuscript panels' });
+  const tabs = page.getByRole('tablist', { name: 'Side panels' });
   const field = page.locator('.source-panel').getByRole('textbox', { name: 'Edit LaTeX source' });
   await expect(field).toContainText('Pelicans glide');
   // A draft with an undo step, made in this window.
   await field.locator('.cm-line', { hasText: 'Pelicans glide' }).click();
   await page.keyboard.press('End');
   await page.keyboard.insertText(' Herons wade.');
-  await expect(tabs.locator('.side-tab-close[data-dirty]')).toBeVisible();
+  await expect(tabs.locator('.panel-tab-close[data-dirty]')).toBeVisible();
 
   const popOut = tabs.getByRole('button', { name: 'Open in a new window', exact: true });
   // A browser that refuses the window gets a word about it, not silence.
@@ -109,7 +109,7 @@ try {
   await outField.click();
   await popup.keyboard.press('ControlOrMeta+s');
   await expect.poll(() => fs.readFileSync(intro, 'utf8')).toContain('Pelicans glide over the water. Herons wade.');
-  await expect(tabs.locator('.side-tab-close[data-dirty]'), 'a saved file has no dot').toHaveCount(0);
+  await expect(tabs.locator('.panel-tab-close[data-dirty]'), 'a saved file has no dot').toHaveCount(0);
   await expect.poll(() => popup.title()).toBe('intro.tex — Papilot');
   assert.equal((await settle()).status, 'ready');
   await expect(page.locator('.pdf-view .textLayer span', { hasText: 'Herons' }).first()).toBeVisible({ timeout: 60000 });
@@ -123,7 +123,7 @@ try {
   await page.emulateMedia({ colorScheme: 'dark' });
   await expect.poll(() => popup.evaluate(() => document.documentElement.dataset.theme)).toBe('dark');
   const background = () => popup.locator('.popout-root').evaluate(element => getComputedStyle(element).backgroundColor);
-  assert.equal(await background(), await page.locator('.manuscript-side').evaluate(element => getComputedStyle(element).backgroundColor));
+  assert.equal(await background(), await page.locator('.panel-group').first().evaluate(element => getComputedStyle(element).backgroundColor));
   assert.notEqual(await background(), 'rgb(255, 255, 255)');
   await popup.screenshot({ path: 'test-results/source-popout-dark.png' });
   await page.emulateMedia({ colorScheme: 'light' });
@@ -155,31 +155,31 @@ try {
   await expect(popOut).toBeHidden();
   await page.setViewportSize({ width: 1280, height: 900 });
 
-  // From the panel's own window, the tab offers no further window: the
-  // panel is already on its own.
+  // From its group's own window, the tab offers no further window: the
+  // group is already on its own.
   const [panelWindow] = await Promise.all([page.waitForEvent('popup'), (async () => {
-    await page.locator('.manuscript-side-header').getByRole('button', { name: /^Panel position/ }).click();
+    await page.locator('.panel-group:has([data-tab="new"])').getByRole('button', { name: /^Panel position/ }).click();
     await page.getByRole('menuitemradio', { name: 'Open in a new window', exact: true }).click();
   })()]);
   watch(panelWindow);
   await expect(panelWindow.getByRole('tab', { name: 'intro.tex' })).toBeVisible();
-  await expect(panelWindow.locator('.side-tab-popout')).toHaveCount(0);
+  await expect(panelWindow.locator('.panel-tab-action')).toHaveCount(0);
   await panelWindow.close();
-  await expect(page.locator('.manuscript-side')).toBeVisible();
+  await expect(page.locator('.panel-group:has([data-tab="new"])')).toBeVisible();
   await expect(popOut).toBeVisible();
 
   // Closing the tab while the editor is out closes the window.
   [popup] = await Promise.all([page.waitForEvent('popup'), popOut.click()]);
   watch(popup);
   await expect(popup.getByRole('textbox', { name: 'Edit LaTeX source' })).toBeVisible();
-  await tabs.locator('.side-tab-close').click();
+  await tabs.locator('.panel-tab-close').click();
   await expect.poll(() => popup.isClosed()).toBe(true);
   await expect(tabs.getByRole('tab', { name: 'intro.tex' })).toHaveCount(0);
 
   // Opening a source file for the first time inside an already popped-out panel
   // binds CodeMirror to the pop-out window's document (focus and editing work).
   const [freshPanel] = await Promise.all([page.waitForEvent('popup'), (async () => {
-    await page.locator('.manuscript-side-header').getByRole('button', { name: /^Panel position/ }).click();
+    await page.locator('.panel-group:has([data-tab="new"])').getByRole('button', { name: /^Panel position/ }).click();
     await page.getByRole('menuitemradio', { name: 'Open in a new window', exact: true }).click();
   })()]);
   watch(freshPanel);
@@ -193,8 +193,8 @@ try {
   await freshPanel.keyboard.press('End');
   await freshPanel.keyboard.insertText(' Cranes call.');
   await freshPanel.close();
-  await expect(page.locator('.manuscript-side')).toBeVisible();
-  await expect(tabs.locator('.side-tab-close[data-dirty]')).toBeVisible();
+  await expect(page.locator('.panel-group:has([data-tab="new"])')).toBeVisible();
+  await expect(tabs.locator('.panel-tab-close[data-dirty]')).toBeVisible();
   await expect(field).toContainText('Cranes call.');
 
   assert.deepEqual(errors, []);

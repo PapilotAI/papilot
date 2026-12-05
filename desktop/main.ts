@@ -9,7 +9,7 @@ import { readEnvironment, saveEnvironment, startWsl, linuxPath, type Environment
 import { overleafSignIn } from './overleaf-sign-in.js';
 import { typelessControl } from './typeless-control.js';
 import { detectWindowButtons, windowButtonsArgument, type WindowButtons } from './window-buttons.js';
-import { isPopout, isZoom, popoutBounds, popoutPlaces } from './popout-windows.js';
+import { isPopout, isZoom, popoutBounds, popoutPlaces, slimPopout, trafficLights } from './popout-windows.js';
 
 const nix = process.env.PAPILOT_INSTALL_METHOD === 'nix';
 const packageUpdates = process.env.PAPILOT_DESKTOP_PACKAGE_UPDATES === '1' ||
@@ -67,6 +67,8 @@ function zoom(direction: 'in' | 'out' | 'reset') {
 // The workspace's pop-out windows, which take its interface size.
 // Each pop-out, with how it saves its place.
 const popouts = new Map<BrowserWindow, () => void>();
+// Pop-outs without a title bar, whose traffic lights follow the interface size.
+const slimPopouts = new Set<BrowserWindow>();
 function showWindow() {
   if (window) { if (window.isMinimized()) window.restore(); window.show(); window.focus(); return; }
   if (!origin) return;
@@ -86,7 +88,8 @@ function showWindow() {
     if (!isPopout(url, frameName)) { external(url); return { action: 'deny' }; }
     const zoom = window?.webContents.getZoomFactor() ?? 1;
     const place = popoutBounds(features, zoom, places.read(frameName), screen.getAllDisplays().map(display => display.workArea));
-    return { action: 'allow', overrideBrowserWindowOptions: { ...place, minWidth: 360, minHeight: 300, titleBarStyle: 'default', autoHideMenuBar: process.platform !== 'darwin' } };
+    const slim = slimPopout(frameName, process.platform) ? { titleBarStyle: 'hidden' as const, trafficLightPosition: trafficLights(zoom) } : { titleBarStyle: 'default' as const };
+    return { action: 'allow', overrideBrowserWindowOptions: { ...place, minWidth: 360, minHeight: 300, ...slim, autoHideMenuBar: process.platform !== 'darwin' } };
   });
   window.webContents.on('did-create-window', (child, { url, frameName }) => {
     // Only the workspace itself, not a frame within it, opens a pop-out.
@@ -96,9 +99,15 @@ function showWindow() {
     // While a pop-out shows the workspace, the page behind it keeps its pace
     // even when its own window is hidden.
     window?.webContents.setBackgroundThrottling(false);
-    child.on('closed', () => { popouts.delete(child); if (!popouts.size && window && !window.isDestroyed()) window.webContents.setBackgroundThrottling(true); });
+    child.on('closed', () => { popouts.delete(child); slimPopouts.delete(child); if (!popouts.size && window && !window.isDestroyed()) window.webContents.setBackgroundThrottling(true); });
     // Its blank page resets the zoom as it loads.
-    const size = () => { if (window && !child.isDestroyed()) child.webContents.setZoomFactor(window.webContents.getZoomFactor()); };
+    if (slimPopout(frameName, process.platform)) slimPopouts.add(child);
+    const size = () => {
+      if (!window || child.isDestroyed()) return;
+      const zoom = window.webContents.getZoomFactor();
+      child.webContents.setZoomFactor(zoom);
+      if (slimPopouts.has(child)) child.setWindowButtonPosition(trafficLights(zoom));
+    };
     size(); child.webContents.on('did-finish-load', size);
     child.webContents.setWindowOpenHandler(({ url }) => { external(url); return { action: 'deny' }; });
     child.webContents.on('will-navigate', (event, url) => { event.preventDefault(); external(url); });
@@ -210,7 +219,7 @@ else {
     };
     ipcMain.on('papilot:zoomed', (event, factor: unknown) => {
       if (!window || event.sender !== window.webContents || event.senderFrame !== window.webContents.mainFrame || !isZoom(factor)) return;
-      for (const child of popouts.keys()) if (!child.isDestroyed()) child.webContents.setZoomFactor(factor);
+      for (const child of popouts.keys()) if (!child.isDestroyed()) { child.webContents.setZoomFactor(factor); if (slimPopouts.has(child)) child.setWindowButtonPosition(trafficLights(factor)); }
     });
     ipcMain.on('papilot:window', (event, action: unknown) => {
       if (!window || event.sender !== window.webContents || event.senderFrame !== window.webContents.mainFrame) return;
