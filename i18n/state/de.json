@@ -1139,16 +1139,6 @@
     "textHash": "20460806e15449acdcda7811ed1be8766db5f3a95f2c85c20d72e1fb2cab890d",
     "model": "gemini-4-argon-medium"
   },
-  "Close": {
-    "revision": "0e990158aae89ab23014e111f15e288d2ff94a6a24b6640d21d28b8283a9e334",
-    "textHash": "b808f6e97075772fe36de2ee4ea0eb310550f84baa9ea8aa88314f21e467616d",
-    "model": "gemini-4-argon-medium"
-  },
-  "Close (the draft is kept)": {
-    "revision": "e35625172af01cb88aab31eaf77d1c8edef0c8c425c2259e92af148a58a763f9",
-    "textHash": "534fcd5637ed137d8365c101d7041baf726de802f93dc582400c1de9ed47c38b",
-    "model": "gemini-4-argon-medium"
-  },
   "Close agent details": {
     "revision": "714809d9d2e4cd7ef55375d5761afd7fa3a32fff9dc0f4bcde51e32e1d2fa0e0",
     "textHash": "5a3f2551722b588134490dacfa8b758944d387a7d15e5c847bcfbf0e9addd9ac",
@@ -1212,11 +1202,6 @@
   "Collaboration mode routes and races annotations across the agents connected in Settings → Agents.": {
     "revision": "fc3e5224d8d6a7233eeb1a1603cf730fdea736265b0ca8ea8410b278b138e849",
     "textHash": "5d3671212b6ceeb9f46bef3f718a8d5ff24e92f976114ccb4ec8cfa446dfddff",
-    "model": "gemini-4-argon-medium"
-  },
-  "Collapse manuscript panel": {
-    "revision": "0e611c39fd12cc0c9f72dbd7dc9e1ca69907a0cf54fef09e5c8ecded24e57d02",
-    "textHash": "efde895ea96c473b47347ba321dd498436516c37090222e61a54159ef8fb358b",
     "model": "gemini-4-argon-medium"
   },
   "Collapse {group} notes": {
@@ -2159,11 +2144,6 @@
     "textHash": "c3be2aa6c2d740014a2d6a3eb83d6fdd6bfae25a97864b5065566654054e4b68",
     "model": "gemini-4-argon-medium"
   },
-  "Drag to resize · Double-click to reset": {
-    "revision": "5b7f540dc96b5b1ab8f2f6114421498bc5667a9225b436cd438c172fce229d65",
-    "textHash": "60f189e344e4681ddbf473376dd4c30f08a8da7aea15e9db52e047cbb695ed68",
-    "model": "gemini-4-argon-medium"
-  },
   "Draw a box around a figure, table or equation.": {
     "revision": "ad087446c2c86965c821a1162a49d9036c628572309074462a57a4221613d0fd",
     "textHash": "7a8e8fecd3838894b260156de5ceaecc100f2a8bd0bdc8f9b8b17b7d5987b373",
@@ -2239,11 +2219,6 @@
     "textHash": "697ecf25f64c595b26566ae41008ea1a046bd4622d34a966a5d7628cc0afa220",
     "model": "gemini-4-argon-medium"
   },
-  "Edit source": {
-    "revision": "8dedad11f72f40c245232c43c125a10b2992d46c989368285030d2bcf26ac4b9",
-    "textHash": "f01a759052da97198bca0d7eb562658f9e0d95ab41af0abfae863cece1516f93",
-    "model": "gemini-4-argon-medium"
-  },
   "Edit {name}": {
     "revision": "b8eb2281521e8c32f3fd2cbd7944ccd3169cabfdfa9172338723d7b5154cae33",
     "textHash": "7f7bb6b7ad6b4cb5554c4c198d4bbd1e97fbfedd9224ae470b5a0eaef3b07522",
@@ -2317,11 +2292,6 @@
   "Expand": {
     "revision": "578412e617f0362e67576ce78b0029a44bcfdc6fefce45e0ff9cb419e266eac1",
     "textHash": "17a80a8ab7a28a5aeee0c0ae732a671c71b463b764521aad46fa921a62d9debe",
-    "model": "gemini-4-argon-medium"
-  },
-  "Expand manuscript panel": {
-    "revision": "5a93699450d743ad2a8d515d7d7fbd66a97a177a42405f734a9a9b1c33250e57",
-    "textHash": "d0c7a96fd7bd734c9c9d07364b1e93db3095001d2ee17ef2c3e4644e9ca40336",
     "model": "gemini-4-argon-medium"
   },
   "Expand {group} notes": {
@@ -3192,11 +3162,6 @@
   "Manuscript": {
     "revision": "a1534e1fed1c9a6c9e2d44c520831fcf42b83288f9bf77bdd280c7e20eb2b156",
     "textHash": "1fa362a6b4024a80bd6fb332a5aec01ae3d8e55e1957ec131c7ddb0d445d0b17",
-    "model": "gemini-4-argon-medium"
-  },
-  "Manuscript panels": {
-    "revision": "eae8d5783754e8768771b5d3252a431c7d6cd75ddf00cec581f408e0eacc4bc4",
-    "textHash": "8cdce12b4f2adc456172be2a7c6974ddfa7f710776ac2206e557cb617e47f175",
     "model": "gemini-4-argon-medium"
   },
   "Manuscript view": {
@@ -5044,16 +5009,6 @@
     "textHash": "ad767f670755f0d24f81762b671574728fb224b5f52c750bda26566c2975db9a",
     "model": "gemini-4-argon-medium"
   },
-  "Resize chat panel": {
-    "revision": "7dde79d0d64e0cff5131c2ca53d047a18abb2dc14914c539b43427822a3479bf",
-    "textHash": "17a0008e37fc05bb46fe803a48ccd663d82514967e588058a7af5da13d552f35",
-    "model": "gemini-4-argon-medium"
-  },
-  "Resize manuscript panel": {
-    "revision": "0253380c852480d7e994dc97b24d673127775e1add5c67e9b33bed94a39e0aaf",
-    "textHash": "995d025f152436a348c4741460de80324898629886f43068c3a050919802856c",
-    "model": "gemini-4-argon-medium"
-  },
   "Resolve undefined references, overfull boxes and other build warnings": {
     "revision": "93d99f4e02d80dbba1cf9c31b5b37ed8c2d3501d7a9dc6a522c8718704981773",
     "textHash": "71da9683e554b6b1c46241e436e58ef39ccb48ee3f0ad6838a83d2467b0525a0",
@@ -5317,11 +5272,6 @@
   "Run tool": {
     "revision": "cd1b25dd555d815a00052b2a16965a7f95eac4757f7c3021363df2d0bdc9dc30",
     "textHash": "8f70809d600855bc407dad8f33881cc7ab032e8a71c2ee60524673bf16a6b99a",
-    "model": "gemini-4-argon-medium"
-  },
-  "Running": {
-    "revision": "05be5cd4ad224d5320250ec4a07bd91b7fd61c61c344519f1df2aae2827eea86",
-    "textHash": "f85fd2bc5619c724c70b913e97bb3f515481d7bf6de290c0755d3d8a7ac8c028",
     "model": "gemini-4-argon-medium"
   },
   "Runt": {
@@ -6154,11 +6104,6 @@
     "textHash": "2e5c718e47e6d3affcac8cf3cc3e59a25f61e43a75a4b1b768f72c0a07d61afe",
     "model": "codex"
   },
-  "Task panels": {
-    "revision": "e85747f3ab2773b6426ae3c90199aaf76776e1218a5bf4a2eb89f94c883b8cd2",
-    "textHash": "46b4fbb46f2b9bc229b60b38bed53b229bb910007154681f7f75b63f2f591cc6",
-    "model": "gemini-4-argon-medium"
-  },
   "Task progress": {
     "revision": "20e8f57910eec68b6eeefc1e5245a9bd3b4a8cf41eca9cf4cc635ae50f2e0a60",
     "textHash": "79a0ed1c8304f7733c472d231e7d4fa823f2743cd62de76907817971aefcdd88",
@@ -6712,11 +6657,6 @@
   "Unplaced suggestions": {
     "revision": "4714243093fa5dbd8130d53cd68780b5b70ca6931d98562d3bd36cbea252da5a",
     "textHash": "d17caf4271861f707712072c576b6f4c4c8747594db50cf043968f3374a5f1eb",
-    "model": "gemini-4-argon-medium"
-  },
-  "Unsaved": {
-    "revision": "4a6cfde14e791a3c0da1ad85f9ffd07bdb4b8265de8e1759503dd9edeb847271",
-    "textHash": "786fd16ed0d1a67587a40240d91c468b93ef2e99f81231a98ef80f7a13b2db05",
     "model": "gemini-4-argon-medium"
   },
   "Unsaved changes": {

@@ -260,7 +260,7 @@ Beta & 96.1 & 18 \\\hline
       // Apply the real pane resize action and PDF zoom without moving keyboard
       // focus away or sending an outside pointer click, which dismisses Peek.
       const beforePane = await link.boundingBox();
-      await page.getByRole('separator', { name: 'Resize manuscript panel' }).dispatchEvent('keydown', { key: 'ArrowLeft' });
+      await page.getByRole('separator', { name: 'Resize side panels' }).dispatchEvent('keydown', { key: 'ArrowLeft' });
       await expect.poll(async () => (await box.boundingBox())?.width).toBeLessThan(beforeBox.width);
       await expect.poll(async () => (await link.boundingBox())?.width).toBeLessThan(beforePane.width);
       await assertPlacement();
@@ -276,6 +276,8 @@ Beta & 96.1 & 18 \\\hline
       // Park a still-visible link near the lower right after a viewport resize.
       // Placement must flip vertically and clamp horizontally.
       await page.setViewportSize({ width: 820, height: 640 });
+      // The panels move below the page once the narrower window is known.
+      await expect(page.locator('.panel-layout.is-single')).toBeVisible();
       await box.evaluate(el => { el.scrollTop += 16; });
       const view = await box.boundingBox();
       await link.evaluate((el, view) => {

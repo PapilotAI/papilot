@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import assert from 'node:assert/strict';
-import { isPopout, isZoom, placeOnDisplays, popoutBounds, popoutPlaces, POPOUT_PREFIX } from '../desktop/popout-windows.ts';
+import { isPopout, isZoom, placeOnDisplays, popoutBounds, popoutPlaces, POPOUT_PREFIX, slimPopout, trafficLights } from '../desktop/popout-windows.ts';
 import { POPOUT_PREFIX as WEB_PREFIX } from '../src/web/popout-window.ts';
 import { INTERFACE_SIZES } from '../src/web/appearance.ts';
 
@@ -71,4 +71,13 @@ test('popoutBounds scales size by zoom while keeping dropped screen coordinates 
     popoutBounds('popup,width=400,height=500', 1.25, { x: 1600, y: 100, width: 700, height: 600 }, areas),
     { x: 1600, y: 100, width: 700, height: 600 },
   );
+});
+
+test('a floating group of side panels has no title bar on macOS only, with its traffic lights centred on its tabs', () => {
+  assert.equal(slimPopout(POPOUT_PREFIX + 'dock-g2', 'darwin'), true);
+  assert.equal(slimPopout(POPOUT_PREFIX + 'dock-g2', 'win32'), false, 'Windows keeps its frame');
+  assert.equal(slimPopout(POPOUT_PREFIX + 'dock-g2', 'linux'), false, 'and Linux');
+  assert.equal(slimPopout(POPOUT_PREFIX + 'source-paper', 'darwin'), false, 'the source editor keeps its title bar');
+  assert.deepEqual(trafficLights(1), { x: 14, y: 15 });
+  assert.deepEqual(trafficLights(1.25), { x: 14, y: 21 });
 });

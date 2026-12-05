@@ -63,7 +63,9 @@ try {
     const instructions = page.getByRole('textbox', { name: 'Instructions for Codex', exact: true });
     await instructions.fill('Keep this unsent task draft.');
     await begin(); await expect(selected).toHaveText('Manuscript');
-    await release(); await expect(draft).toHaveValue('Keep this unsent manuscript draft.');
+    // The task's chat, kept since a draft was typed in it, stays in front of
+    // New task, whose draft is as it was.
+    await release(); await expect(page.locator('.new-task-panel textarea')).toHaveValue('Keep this unsent manuscript draft.');
     // A quick second invocation returns to the last task, independent of list order.
     await page.keyboard.press(`${modifier}+Backquote`); await expect(taskLink('b')).toHaveAttribute('aria-current', 'page');
     await expect(instructions).toHaveValue('Keep this unsent task draft.');

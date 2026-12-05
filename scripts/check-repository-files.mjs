@@ -115,7 +115,7 @@ try {
   await files.getByRole('button', { name: 'sections' }).click();
   await files.getByRole('button', { name: 'intro.tex' }).click();
   await expect(files).toBeHidden();
-  const tabs = page.getByRole('tablist', { name: 'Manuscript panels' });
+  const tabs = page.getByRole('tablist', { name: 'Side panels' });
   await expect(tabs.getByRole('tab', { name: /intro\.tex/ })).toHaveAttribute('aria-selected', 'true');
   await expect(page.locator('.source-panel .cm-content')).toContainText('Pelicans glide over the water.');
   await menu.click();

@@ -150,7 +150,7 @@ export function createPlaygroundData(storage: Store, version: string, pdfKey: st
     if (path === '/playground/reset' && body !== undefined) {
       // Remove durable edits before saving the seed: quota failures must not
       // resurrect old progress when the reset button reloads the page.
-      for (const key of [storageKey, 'papilot:new-task', 'papilot:new-task-request', 'papilot:task', 'papilot:page', 'papilot:selected-notes', `papilot:commit:${projectId}`, ...[...plans, reviewPlan].flatMap(plan => [`papilot:review-notes:${plan.id}`, `papilot:draft:${plan.id}`])]) {
+      for (const key of [storageKey, 'papilot:new-task', 'papilot:new-task-request', 'papilot:task', 'papilot:page', 'papilot:panels', 'papilot:selected-notes', `papilot:commit:${projectId}`, ...[...plans, reviewPlan].flatMap(plan => [`papilot:review-notes:${plan.id}`, `papilot:draft:${plan.id}`])]) {
         try { if (storage.removeItem) storage.removeItem(key); else storage.setItem(key, ''); } catch { /* A reload also resets tab-local drafts. */ }
       }
       local = seed(); persist();

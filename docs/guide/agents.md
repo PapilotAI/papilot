@@ -21,7 +21,7 @@ Open **Settings → Agents** to see every supported agent, its live status, dete
 - **Papilot Writer** (`papilot`): included out of the box (powered by an embedded Pi SDK with paper-specific outline, reading-text search, reference lookup and `view_pages` tools; see [Papilot Writer architecture](../paper-agent.md)). Open **Settings → Agents → Papilot Writer** to sign in with a **ChatGPT Plus/Pro** or **GitHub Copilot** subscription via browser OAuth, enter an API key for **Anthropic**, **OpenAI**, **Google**, **OpenRouter**, **DeepSeek**, **xAI**, **Moonshot**, **Z.ai** or **Mistral** (Anthropic requires an API key), or connect a relay under **Custom API**. Enter its base URL and key, choose the wire protocol, and use **Fetch models** or type a model ID. **Model settings** shows any context window, output limit and reasoning levels the relay reports. You can edit the limits and pick a default effort, then override the effort for a task. With no reported limits or edits, Writer uses 32,768 context tokens and up to 4,096 output tokens. As the conversation approaches its window, Writer calls the model to summarize older turns and keeps recent messages. This uses API tokens. **Test connection** sends a short prompt with the selected effort before saving.
 - **Papilot Writer vs Pi**: Papilot Writer is isolated in `PAPILOT_DATA/papilot-writer` and does not load `~/.pi` plugins. Selecting **Pi** runs your separately installed `pi` CLI (`1.5.1+`) with your own Pi providers, skills and extensions.
 
-![Custom API settings after a successful connection test](../assets/writer-custom-api.png)
+![Custom API settings after a successful connection test](../assets/readme-showcase/writer-custom-api.png)
 
 ### Host CLIs and API-key agents
 

@@ -84,9 +84,9 @@ await page.route('**/review/**', route => route.fulfill({ contentType: 'text/htm
 const sync = () => page.evaluate(() => window.dispatchEvent(new Event('online')));
 // On desktop the chat's position menu fills the window with it or docks it beside the review.
 async function placeChat(position) {
-  await page.locator('#conversation-panel .panel-heading').getByRole('button', { name: /^Panel position/ }).click();
+  await page.locator('.panel-group:has(#conversation-panel)').getByRole('button', { name: /^Panel position/ }).click();
   await page.getByRole('menuitemradio', { name: position, exact: true }).click();
-  await expect(page.locator('.task-grid')).toHaveClass(position === 'Fill the window' ? /layout-conversation/ : /layout-split/);
+  if (position === 'Fill the window') await expect(page.locator('.panel-layout')).toHaveAttribute('data-filled'); else await expect(page.locator('.panel-layout')).not.toHaveAttribute('data-filled');
 }
 try {
   await page.goto(origin);
@@ -166,8 +166,9 @@ try {
   assert.match(await firstCreated.evaluate(el => getComputedStyle(el).animationName), /task-land/);
   await expect(page.getByRole('heading', { name: 'Manuscript', exact: true })).toHaveCount(1);
   await expect(page.locator('.task-link.active')).toHaveCount(0);
-  await expect(page.getByRole('textbox', { name: 'Describe the revision', exact: true })).toHaveValue('');
-  await expect(page.getByRole('textbox', { name: 'Describe the revision', exact: true })).toBeFocused();
+  // The task's chat comes forward over New task, with the focus in its reply box.
+  await expect(page.locator('.new-task-panel textarea')).toHaveValue('');
+  await expect(page.locator(`[data-pane="chat:${creates[0].id}"] .composer textarea`)).toBeFocused();
   await page.screenshot({ path: 'test-results/task-added-desktop.png' });
 
   // Notes, a skill and the overall request share one draft and survive a failure.
@@ -193,7 +194,7 @@ try {
   await selectOption(page.getByRole('dialog', { name: 'Settings' }).getByRole('combobox', { name: 'Language' }), 'zh-Hans');
   await page.keyboard.press('Escape');
   await expect(page.locator('.task-notes-panel').getByRole('button', { name: '全部移出', exact: true })).toBeVisible();
-  await expect(page.locator('.side-tabs .count')).toHaveText('2');
+  await expect(page.locator('.panel-tab .count')).toHaveText('2');
   await page.screenshot({ path: 'test-results/merged-task-notes.png' });
   await page.setViewportSize({ width: 390, height: 844 });
   await expect.poll(() => page.locator('.sidebar').evaluate(element => element.getBoundingClientRect().right)).toBeLessThanOrEqual(0);
@@ -209,7 +210,7 @@ try {
   await expect(page.getByText('Connection lost. Try again.', { exact: true })).toBeVisible();
   await expect(draft).toHaveValue('Keep all technical terms.');
   await expect(page.locator('.composer-skill .skill-chip')).toHaveText('Polish');
-  await expect(page.locator('.side-tabs .count')).toHaveText('2');
+  await expect(page.locator('.panel-tab .count')).toHaveText('2');
   failCreate = false;
   await page.getByRole('button', { name: 'Start task', exact: true }).click();
   await expect.poll(() => creates.length).toBe(3);
@@ -217,8 +218,8 @@ try {
   assert.deepEqual(creates[2].annotations, ['draft-note-1', 'draft-note-2']);
   assert.equal(creates[2].skill, 'polish');
   assert.equal(creates[2].instructions, 'Keep all technical terms.');
-  await expect(draft).toHaveValue('');
-  await expect(draft).toBeFocused();
+  await expect(page.locator('.new-task-panel textarea')).toHaveValue('');
+  await expect(page.locator('[data-pane^="chat:"]:not([hidden]) .composer textarea')).toBeFocused();
   await expect(page.locator('.note-list li')).toHaveCount(0);
   await expect(page.locator('.composer-skill')).toHaveCount(0);
   await expect(page.locator('.review-frame')).toHaveCount(0);
@@ -228,15 +229,15 @@ try {
   await expect(page.locator('.thread .sent-notes li')).toHaveCount(2);
   await page.locator('.manuscript-link').click();
   await expect(page.locator('.note-list li')).toHaveCount(0);
-  await expect(draft).toHaveValue('');
+  await expect(page.locator('.new-task-panel textarea')).toHaveValue('');
   await expect(page.locator('.composer-skill')).toHaveCount(0);
   // Consecutive mobile submissions keep the composer and drawer in place.
   await page.setViewportSize({ width: 390, height: 844 });
   await draft.fill('Check notation.');
   await page.getByRole('button', { name: 'Start task', exact: true }).click();
   await expect.poll(() => creates.length).toBe(4);
-  await expect(draft).toHaveValue('');
-  await expect(draft).toBeFocused();
+  await expect(page.locator('.new-task-panel textarea')).toHaveValue('');
+  await expect(page.locator('.new-task-panel textarea')).toBeFocused();
   await expect(page.locator('.task-added-dot')).toBeVisible();
   await expect(page.getByRole('button', { name: 'New task', exact: true })).toHaveAttribute('aria-pressed', 'true');
   assert.equal(await page.locator('.main').evaluate(el => el.inert), false);
@@ -247,8 +248,8 @@ try {
   await draft.fill('Check citations.');
   await page.getByRole('button', { name: 'Start task', exact: true }).click();
   await expect.poll(() => creates.length).toBe(5);
-  await expect(draft).toHaveValue('');
-  await expect(draft).toBeFocused();
+  await expect(page.locator('.new-task-panel textarea')).toHaveValue('');
+  await expect(page.locator('.new-task-panel textarea')).toBeFocused();
   assert.notEqual(creates[3].id, creates[4].id);
   const lastCreated = page.locator(`[data-task="${creates[4].id}"]`);
   await expect(lastCreated).toHaveClass(/task-added/);

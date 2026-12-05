@@ -289,7 +289,7 @@ try {
         const hasOneDivider = await window.locator('.desktop-window-drag').evaluate((chrome, compact) => {
           const rule = getComputedStyle(chrome, '::after');
           if (compact) return rule.content === 'none';
-          const toolbar = getComputedStyle(document.querySelector('.activity-panel > .panel-heading'));
+          const toolbar = getComputedStyle(document.querySelector('.panel-strip'));
           return rule.left === '0px' && rule.right === '0px' && rule.bottom === '0px'
             && rule.borderBottom === toolbar.borderBottom && rule.pointerEvents === 'none';
         }, result.width <= 680);
@@ -301,14 +301,15 @@ try {
     await window.getByRole('button', { name: 'Hide task list', exact: true }).click();
     await expect(window.getByRole('button', { name: 'Show task list', exact: true })).toBeVisible();
     await clear('sidebar hidden');
-    // Wherever the chat docks, the toolbar now touching the controls' edge
-    // keeps clear of them.
+    // Wherever the chat's group docks, the toolbar or tabs now touching the
+    // controls' edge keep clear of them. In the app a group floats only in a
+    // window of its own, so filling the window is the last place here.
     const position = async place => {
-      await window.locator('.activity-panel').getByRole('button', { name: /^Panel position/ }).click();
+      await window.locator('.panel-group:has(#conversation-panel)').getByRole('button', { name: /^Panel position/ }).click();
       await window.getByRole('menuitemradio', { name: place, exact: true }).click();
-      await window.waitForFunction(() => document.getAnimations().every(animation => animation.playState !== 'running'));
+      await window.waitForFunction(() => document.getAnimations().every(animation => animation.playState !== 'running' || animation.timeline instanceof ScrollTimeline));
     };
-    for (const place of ['Dock on the left', 'Dock at the bottom', 'Float over the page']) {
+    for (const place of ['Dock on the left', 'Dock at the bottom', 'Fill the window']) {
       await position(place);
       await clear(`sidebar hidden, chat: ${place}`);
       if (side === 'left' && place === 'Dock on the left') {
@@ -322,7 +323,7 @@ try {
     await window.getByRole('button', { name: 'Show task list', exact: true }).click();
     await position('Dock on the left');
     await window.setViewportSize({ width: 800, height: 700 });
-    await window.waitForFunction(() => document.getAnimations().every(animation => animation.playState !== 'running'));
+    await window.waitForFunction(() => document.getAnimations().every(animation => animation.playState !== 'running' || animation.timeline instanceof ScrollTimeline));
     await clear('800px, sidebar uncollapsed, chat: Dock on the left');
     await window.setViewportSize({ width: 1440, height: 960 });
     await window.getByRole('button', { name: 'Hide task list', exact: true }).click();
@@ -331,7 +332,7 @@ try {
     // check the toolbars with it closed.
     for (const width of [900, 680]) {
       await window.setViewportSize({ width, height: 700 });
-      await window.waitForFunction(() => document.getAnimations().every(animation => animation.playState !== 'running'));
+      await window.waitForFunction(() => document.getAnimations().every(animation => animation.playState !== 'running' || animation.timeline instanceof ScrollTimeline));
       await clear(`${width}px`);
     }
     await window.screenshot({ animations: 'disabled', path: `test-results/window-buttons-${name}-680.png` });

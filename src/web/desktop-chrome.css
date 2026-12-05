@@ -13,19 +13,20 @@
 [data-desktop-controls="left"]:not([data-desktop="darwin"]){--desktop-leading-space:var(--desktop-controls-width)}
 [data-desktop-controls="left"] .sidebar-collapsed .desktop-window-drag{width:var(--desktop-leading-space)}
 [data-desktop-controls="left"] .sidebar-collapsed .sidebar-toggle{margin-left:var(--desktop-leading-space,0px)}
-/* Docked on the left, with the sidebar hidden, a panel's header is what
-   meets the leading controls; the pages beside it no longer do. */
-[data-desktop-controls="left"] .sidebar-collapsed .dock-area[data-dock=left]>:is(.manuscript-side,.activity-panel)>:is(.panel-heading,.manuscript-side-header){padding-left:calc(4px + var(--desktop-leading-space,0px))}
-[data-desktop-controls="left"] .main .dock-area[data-dock=left]>:is(.manuscript-pages,.review-panel) .sidebar-toggle{margin-left:0}
-[data-desktop] :is(.pdf-toolbar,.workspace-navigation,.review-placeholder-toolbar,.git-toolbar,.git-details-toolbar,.git-diff-toolbar,.review-host-bar,.panel-heading,.manuscript-side-header){-webkit-app-region:drag}
+/* With panels docked on the left and the sidebar hidden, the top group's
+   tabs are what meet the leading controls; the page beside them no longer
+   does. A group filling the window meets them itself. */
+[data-desktop-controls="left"] .sidebar-collapsed :is(.panel-layout[data-left]:not([data-filled]) .panel-column[data-side=left]>.panel-group:first-child,.panel-group[data-filled])>.panel-strip{padding-left:calc(4px + var(--desktop-leading-space,0px))}
+[data-desktop-controls="left"] .main .panel-layout[data-left]>.panel-middle .sidebar-toggle{margin-left:0}
+[data-desktop] :is(.pdf-toolbar,.workspace-navigation,.review-placeholder-toolbar,.git-toolbar,.git-details-toolbar,.git-diff-toolbar,.review-host-bar){-webkit-app-region:drag}
 /* Over the changes the host bar lets clicks through to the viewer's own bar,
    whose controls it marks with these holes. They take no clicks themselves. */
 .review-host-bar>.review-bar-hole{position:absolute;pointer-events:none;-webkit-app-region:no-drag}
 [data-desktop] :is(button,a,input,select,textarea,[role="slider"],[role="combobox"]){-webkit-app-region:no-drag}
-/* A side panel that docks and floats (panel-dock.tsx) moves by its header,
-   so the header is no longer the window's title bar; floating, the panel also
-   takes the presses over a toolbar it covers. */
-[data-desktop] .dock-area[data-dock]>:is(.manuscript-side,.activity-panel)>:is(.panel-heading,.manuscript-side-header),[data-desktop] .dock-area[data-dock=float]>:is(.manuscript-side,.activity-panel,.panel-edge,.panel-corner){-webkit-app-region:no-drag}
+/* A side panel's group moves by its tabs (panel-groups.tsx), so they are not
+   the window's title bar; floating, a group also takes the presses over a
+   toolbar it covers. */
+[data-desktop] :is(.panel-strip,.panel-float){-webkit-app-region:no-drag}
 /* app-region inherits, so a popover or dialog opened from a toolbar would be a
    drag handle too. On macOS that stops every click reaching the window. */
 [data-desktop] :is([popover],dialog){-webkit-app-region:no-drag}
@@ -47,13 +48,14 @@
 }
 [data-desktop-controls="right"] .sidebar-header{border-bottom:1px solid var(--line);-webkit-app-region:drag}
 [data-desktop-controls="right"] .main{--desktop-window-space:var(--desktop-controls-width)}
-/* A panel docked on the right (or stacked, undocked) takes the controls' room
-   from the pages beside it; docked elsewhere, the pages reach the edge and
-   keep it, and the panel's own header does not need it. */
-[data-desktop-controls="right"] .manuscript:not(.panel-collapsed):is(:not([data-dock]),[data-dock=right])>.manuscript-pages,
-[data-desktop-controls="right"] .task-grid.layout-split:is(:not([data-dock]),[data-dock=right])>.review-panel,
-[data-desktop-controls="right"] .dock-area:is([data-dock=left],[data-dock=bottom],[data-dock=float])>:is(.manuscript-side,.activity-panel){--desktop-window-space:0px}
-[data-desktop-controls="right"] :is(.pdf-toolbar,.workspace-navigation,.review-placeholder-toolbar,.panel-heading,.manuscript-side-header,.git-details-toolbar,.git-diff-toolbar,.review-tools){padding-right:calc(8px + var(--desktop-window-space,0px))}
+/* Panels docked on the right take the controls' room from the page beside
+   them, in their top group's tabs; otherwise the page reaches the edge and
+   keeps it. A group filling the window takes it too; other groups do not
+   meet the controls. */
+[data-desktop-controls="right"] .panel-layout[data-right]:not([data-filled])>.panel-middle,
+[data-desktop-controls="right"] .panel-group{--desktop-window-space:0px}
+[data-desktop-controls="right"] :is(.panel-layout:not([data-filled]) .panel-column[data-side=right]>.panel-group:first-child,.panel-group[data-filled]){--desktop-window-space:var(--desktop-controls-width)}
+[data-desktop-controls="right"] :is(.pdf-toolbar,.workspace-navigation,.review-placeholder-toolbar,.panel-strip,.git-details-toolbar,.git-diff-toolbar,.review-tools){padding-right:calc(8px + var(--desktop-window-space,0px))}
 [data-desktop-controls="right"] .review-host-bar.pdf-toolbar{padding-right:0}
 [data-desktop-controls="right"] .git-workspace .git-panel{--desktop-window-space:0px}
 @media(max-width:680px){
@@ -62,14 +64,11 @@
   [data-desktop-controls="right"] .git-toolbar{padding-right:calc(8px + var(--desktop-window-space,0px))}
   [data-desktop-controls="right"] .git-details{--desktop-window-space:0px}
 }
-@container (max-width:180px){[data-desktop-controls="right"] .side-tabs>button .tab-label{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}}
+@container panel-strip (max-width:180px){[data-desktop-controls="right"] .panel-tab .tab-label{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}}
 @media(max-width:900px){
   [data-desktop] .sidebar{position:fixed}
   [data-desktop-controls="left"] .desktop-window-drag{width:var(--desktop-leading-space)}
   [data-desktop-controls="left"] .main .sidebar-toggle{margin-left:var(--desktop-leading-space,0px)}
-  [data-desktop-controls="left"] .dock-area[data-dock=left]>:is(.manuscript-side,.activity-panel)>:is(.panel-heading,.manuscript-side-header){padding-left:calc(4px + var(--desktop-leading-space,0px))}
-  [data-desktop-controls="right"] .manuscript:not(.panel-collapsed)>.manuscript-pages{--desktop-window-space:var(--desktop-controls-width)}
-  [data-desktop-controls="right"] .manuscript-side{--desktop-window-space:0px}
 }
 /* The phone-width bar leads with the manuscript shortcut, so the whole bar
    clears left-side controls rather than only the task list toggle. */
