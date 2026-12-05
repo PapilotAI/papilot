@@ -274,6 +274,65 @@ export function PanelGroups({ panels, tabs, enabled, middle, lead, title, label,
   for (const entry of shown) { for (const tab of entry.own) groupFor.set(tab, entry.group.id); front.add(entry.selected); }
   // One panel shows the tab the page or the author picked.
   const single = enabled ? null : (show && byId.has(show) ? show : byId.has(panels.active) ? panels.active : shown[0]?.selected);
+  const closeFocus = useRef<{ doc: Document; group: string } | null>(null);
+  const activeGroups = useRef(new WeakMap<Document, string>());
+  useEffect(() => {
+    const pending = closeFocus.current;
+    if (!pending) return;
+    closeFocus.current = null;
+    if (pending.doc.defaultView?.closed) return;
+    const groups = [...pending.doc.querySelectorAll<HTMLElement>('.panel-group')].filter(group => group.checkVisibility() && !group.closest('[inert]'));
+    const group = groups.find(group => group.dataset.group === pending.group) ?? groups[0];
+    const tab = group?.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]');
+    const id = tab?.closest('.panel-tab')?.getAttribute('data-tab');
+    if (group?.dataset.group) activeGroups.current.set(pending.doc, group.dataset.group);
+    if (id) panels.setActive(id);
+    tab?.focus();
+  });
+  // The native menu delivers this to the focused window, including a group
+  // in a pop-out. Reuse the tab's close action so source drafts are kept.
+  useEffect(() => {
+    const windows = [window, ...Object.values(popouts).map(popout => popout.window)];
+    const activate = (event: Event) => {
+      const target = event.target as Element | null;
+      const group = target?.closest?.('.panel-group');
+      if (!group) return;
+      activeGroups.current.set(group.ownerDocument, group.getAttribute('data-group')!);
+      const tab = target?.closest('.panel-tab')?.getAttribute('data-tab')
+        ?? (group.getAttribute('data-group') === 'single' ? single : shown.find(entry => entry.group.id === group.getAttribute('data-group'))?.selected);
+      if (tab) panels.setActive(tab);
+    };
+    const close = (event: Event) => {
+      const host = event.currentTarget as Window, doc = host.document;
+      if (doc.querySelector('dialog:modal')) { event.preventDefault(); return; }
+      const visible = shown.filter(entry => docOf(entry.group.id) === doc && bodies.current.get(enabled ? entry.group.id : 'single')?.checkVisibility());
+      if (!visible.length) return;
+      const focused = doc.activeElement?.closest('.panel-group')?.getAttribute('data-group');
+      const entry = visible.find(entry => entry.group.id === focused)
+        ?? visible.find(entry => entry.group.id === activeGroups.current.get(doc))
+        ?? visible.find(entry => entry.selected === panels.active) ?? visible[0];
+      const tab = byId.get(single ?? entry?.selected ?? '');
+      if (!tab?.onClose) {
+        // New task is permanent. Do not close a window containing other
+        // tabs just because its pinned composer is selected.
+        if (visible.some(entry => entry.own.some(id => byId.get(id)?.onClose))) event.preventDefault();
+        return;
+      }
+      event.preventDefault();
+      closeFocus.current = { doc, group: enabled ? entry!.group.id : 'single' };
+      tab.onClose();
+    };
+    for (const host of windows) {
+      host.addEventListener('papilot:close-tab', close);
+      host.document.addEventListener('focusin', activate);
+      host.document.addEventListener('pointerdown', activate);
+    }
+    return () => { for (const host of windows) {
+      host.removeEventListener('papilot:close-tab', close);
+      host.document.removeEventListener('focusin', activate);
+      host.document.removeEventListener('pointerdown', activate);
+    } };
+  });
   const mounted = tabs.filter(tab => tab.keep || (enabled ? front.has(tab.id) : tab.id === single));
   useLayoutEffect(() => {
     for (const host of stale.current) host.remove();
