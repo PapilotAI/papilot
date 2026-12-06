@@ -426,7 +426,9 @@ try {
   await page.reload();
   await expect(banner).toHaveCount(0);
   await page.setViewportSize({ width: 1440, height: 1000 });
+  await expect(page.locator('.panel-layout')).not.toHaveClass(/is-single/);
   await input.fill('Run my own custom task');
+  await expect(input).toHaveValue('Run my own custom task');
   await page.getByRole('button', { name: 'Start task', exact: true }).click();
   await expect(download).toBeVisible();
   await download.getByRole('button', { name: 'Close', exact: true }).click();

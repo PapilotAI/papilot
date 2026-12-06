@@ -609,8 +609,11 @@ try {
   await selectOption(settingsDialog.getByRole('combobox', { name: '语言', exact: true }), 'system');
   await closeSettings();
   await page.setViewportSize({ width: 1440, height: 900 });
+  await expect(page.locator('.panel-layout')).not.toHaveClass(/is-single/);
   console.log('PASS: Agent diagnostics retry, LaTeX installation, translated mobile layout, changelog and contribution links');
-  await page.getByRole('textbox', { name: 'Instructions for Codex' }).fill('Preserve this draft while changing appearance.');
+  const followUpDraft = page.getByRole('textbox', { name: 'Instructions for Codex' });
+  await followUpDraft.fill('Preserve this draft while changing appearance.');
+  await expect(followUpDraft).toHaveValue('Preserve this draft while changing appearance.');
   await page.emulateMedia({ colorScheme: 'dark' });
   await themeIs('dark');
   await chooseTheme('Light');

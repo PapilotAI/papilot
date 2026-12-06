@@ -123,7 +123,10 @@ try {
   await expect(page.getByRole('textbox', { name: 'Describe the revision', exact: true })).toBeVisible();
   await included('parent').getByRole('button', { name: /^Remove (?:note|suggestion) / }).click();
   await page.setViewportSize({ width: 1440, height: 900 });
-  await page.getByRole('textbox', { name: 'Describe the revision', exact: true }).fill('Improve these comments together.');
+  await expect(page.locator('.panel-layout')).not.toHaveClass(/is-single/);
+  const revisionInput = page.getByRole('textbox', { name: 'Describe the revision', exact: true });
+  await revisionInput.fill('Improve these comments together.');
+  await expect(revisionInput).toHaveValue('Improve these comments together.');
   // Choose Papilot Writer using the normal composer model picker.
   await page.getByRole('button', { name: 'Agent settings', exact: true }).click();
   await page.getByRole('option', { name: /Writer test.*Papilot Writer/ }).last().click();

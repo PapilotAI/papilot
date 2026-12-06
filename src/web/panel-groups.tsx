@@ -276,6 +276,7 @@ export function PanelGroups({ panels, tabs, enabled, middle, lead, title, label,
   const single = enabled ? null : (show && byId.has(show) ? show : byId.has(panels.active) ? panels.active : shown[0]?.selected);
   const closeFocus = useRef<{ doc: Document; group: string } | null>(null);
   const activeGroups = useRef(new WeakMap<Document, string>());
+  const focusedPane = useRef(new WeakMap<Document, { host: HTMLElement; element: HTMLElement }>());
   useEffect(() => {
     const pending = closeFocus.current;
     if (!pending) return;
@@ -347,22 +348,76 @@ export function PanelGroups({ panels, tabs, enabled, middle, lead, title, label,
       host.setAttribute('role', 'tabpanel');
       host.dataset.pane = tab.id;
       host.setAttribute('aria-labelledby', tabDomId(uid + '-tab', tab.id));
-      const place = body?.isConnected ? body : host.ownerDocument.body;
+      const doc = host.ownerDocument, docView = doc.defaultView;
+      const place = body?.isConnected ? body : doc.body;
+      const moving = host.parentNode !== place;
+      const tracked = focusedPane.current.get(doc);
+      const activeInside = docView && doc.activeElement instanceof docView.HTMLElement && host.contains(doc.activeElement) ? doc.activeElement : null;
+      const restore = moving ? (activeInside ?? (tracked?.host === host && host.contains(tracked.element) ? tracked.element : null)) : null;
       // moveBefore keeps focus and state inside the pane, where supported.
-      if (host.parentNode !== place) {
-        if ('moveBefore' in place && host.isConnected && host.ownerDocument === place.ownerDocument) {
+      // When React detaches a group container across the single-panel breakpoint
+      // (or on browsers without moveBefore), restore focus synchronously after moving.
+      if (moving) {
+        if ('moveBefore' in place && host.isConnected && doc === place.ownerDocument) {
           try { (place as HTMLElement & { moveBefore: (node: Node, child: Node | null) => void }).moveBefore(host, null); } catch { place.append(host); }
         } else place.append(host);
       }
       host.hidden = place !== body || (enabled ? !front.has(tab.id) : tab.id !== single);
+      if (restore && !host.hidden && !host.closest('[inert]') && (typeof restore.checkVisibility !== 'function' || restore.checkVisibility())) {
+        if (!doc.querySelector('dialog:modal') && (!doc.activeElement || doc.activeElement === doc.body)) {
+          restore.focus({ preventScroll: true });
+        }
+      }
     }
     const shownNow = new Set(mounted.map(tab => tab.id));
     for (const [id, host] of hosts.current) {
       // A tab behind another, unmounted, leaves its pane empty and hidden.
       if (byId.has(id)) { if (!shownNow.has(id)) host.hidden = true; if (!host.isConnected) { host.hidden = true; host.ownerDocument.body.append(host); } continue; }
+      if (focusedPane.current.get(host.ownerDocument)?.host === host) focusedPane.current.delete(host.ownerDocument);
       host.remove(); hosts.current.delete(id);
     }
   });
+  // Track the focused element inside each document's panes from layout commit so
+  // child autofocus effects and later interactions survive synchronous reparenting.
+  useLayoutEffect(() => {
+    const docs = [document, ...Object.values(popouts).map(popout => popout.window.document)];
+    const record = (doc: Document, target: EventTarget | null) => {
+      const docView = doc.defaultView;
+      const element = docView && target instanceof docView.HTMLElement ? target : null;
+      const pane = element?.closest<HTMLElement>('.panel-pane');
+      if (pane && element && [...hosts.current.values()].includes(pane)) focusedPane.current.set(doc, { host: pane, element });
+      else focusedPane.current.delete(doc);
+    };
+    const onFocusIn = (event: FocusEvent) => { record(event.currentTarget as Document, event.target); };
+    const onFocusOut = (event: FocusEvent) => {
+      const doc = event.currentTarget as Document;
+      const current = focusedPane.current.get(doc);
+      if (!current || event.target !== current.element) return;
+      const docView = doc.defaultView;
+      const related = docView && event.relatedTarget instanceof docView.Node ? event.relatedTarget : null;
+      if (related && current.host.contains(related)) return;
+      if (related) { focusedPane.current.delete(doc); return; }
+      // Chromium fires focusout with relatedTarget === null while React detaches an
+      // ancestor container, right before useLayoutEffect re-attaches the pane host.
+      // Defer clearing to a microtask so synchronous reparenting can restore focus.
+      queueMicrotask(() => {
+        if (focusedPane.current.get(doc) === current && doc.activeElement !== current.element) {
+          focusedPane.current.delete(doc);
+        }
+      });
+    };
+    for (const doc of docs) {
+      record(doc, doc.activeElement);
+      doc.addEventListener('focusin', onFocusIn);
+      doc.addEventListener('focusout', onFocusOut);
+    }
+    return () => {
+      for (const doc of docs) {
+        doc.removeEventListener('focusin', onFocusIn);
+        doc.removeEventListener('focusout', onFocusOut);
+      }
+    };
+  }, [popouts]);
   useEffect(() => () => { for (const host of hosts.current.values()) host.remove(); }, []);
   // A tab coming forward in a strip that scrolls comes into view.
   const fronts = shown.map(entry => entry.group.id + ':' + entry.selected).join(',');
