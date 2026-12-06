@@ -300,6 +300,11 @@ export function detectMain(root: string) {
     `Several root documents were found (${found.slice(0, 6).join(", ")}). Set "main" in ${settingsName(root)}.`,
   );
 }
+function latexmkrcCandidates(docDir: string) {
+  return [...new Set([docDir, ""])].flatMap(dir =>
+    ["latexmkrc", ".latexmkrc"].map(name => path.posix.join(dir, name)),
+  );
+}
 /** Identify the existing inputs even when another build setting is invalid. */
 export function loadBuildDocuments(root: string, settings: { main?: unknown; latexmkrc?: unknown }, ignoreLatexmkrc = false) {
   for (const key of ["main", "latexmkrc"] as const)
@@ -311,11 +316,7 @@ export function loadBuildDocuments(root: string, settings: { main?: unknown; lat
     throw new Error(`Root document not found: ${main}`);
   const latexmkrc = ignoreLatexmkrc ? null : settings.latexmkrc
     ? cleanPath(settings.latexmkrc as string)
-    : ([...new Set([doc_dir, ""])]
-        .flatMap((dir) =>
-          ["latexmkrc", ".latexmkrc"].map((n) => path.posix.join(dir, n)),
-        )
-        .find((f) => fs.existsSync(path.join(root, f))) ?? null);
+    : (latexmkrcCandidates(doc_dir).find(f => fs.existsSync(path.join(root, f))) ?? null);
   return { main, doc_dir, latexmkrc };
 }
 /** The settings `document` compiles with: those of the paper's current

@@ -33,7 +33,7 @@ const lift = (index: number, step: number) => { const [lx, ly] = at(LIFT, index 
 // pointer's direction lifts a segment, and a click takes it. Number keys pick
 // a slot outright; the middle writes an ordinary note instead; Escape or a
 // click well outside closes it.
-export function StampWheel({ x, y, stamps, onPick, onFree, onClose }: { x: number; y: number; stamps: Stamp[]; onPick: (stamp: Stamp) => void; onFree: () => void; onClose: () => void }) {
+export function StampWheel({ x, y, stamps, onPick, onFree, onClose, host }: { host?: Element | null; x: number; y: number; stamps: Stamp[]; onPick: (stamp: Stamp) => void; onFree: () => void; onClose: () => void }) {
   const overlay = useRef<HTMLDivElement>(null);
   const [hover, setHover] = useState<number | null>(null);
   const cx = Math.max(OUTER + 16, Math.min(x, window.innerWidth - OUTER - 16)), cy = Math.max(OUTER + 16, Math.min(y, window.innerHeight - OUTER - 64));
@@ -83,7 +83,7 @@ export function StampWheel({ x, y, stamps, onPick, onFree, onClose }: { x: numbe
       </button>
     </div>
     {shown && <p key={hover} className="stamp-caption" style={{ left: cx, top: cy + OUTER + 12 }} aria-live="polite">{shown.instruction}</p>}
-  </div>, document.body);
+  </div>, host ?? document.body);
 }
 
 // The same ring, still, for settings: it shows where each note sits and the

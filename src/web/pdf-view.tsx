@@ -43,7 +43,7 @@ export type Rect = [number, number, number, number];
 export type { OutlineItem } from '../../engine/src/web/pdf-reader.ts';
 // `showPlace` scrolls a place into view and marks it briefly; with `keep`,
 // a place already in view is marked without moving the pages.
-export interface PdfHandle { goTo: (item: OutlineItem) => void; goToNote: (note: Annotation) => void; showPlace: (page: number, rect: Rect, options?: { keep?: boolean }) => void; focus: () => void; fitWidth: () => void; save: () => Promise<boolean> }
+export interface PdfHandle { goTo: (item: OutlineItem) => void; goToNote: (note: Annotation) => void; showPlace: (page: number, rect: Rect, options?: { keep?: boolean }) => void; focus: () => void; fitWidth: () => void; save: () => Promise<boolean>; takeNewNoteDraft: () => string | null }
 // A touch selection also has its ends: the edge of its first and last word, with that line's top and bottom.
 // A passage quoted in an unsent chat message, numbered as in the message.
 export interface PdfComment { id: string; page: number; rects: Rect[]; number: number }
@@ -59,6 +59,14 @@ const percent = ([x0, y0, x1, y1]: Rect): React.CSSProperties => ({ left: `${x0 
 const bounds = (rects: Rect[]): Rect => [Math.min(...rects.map(r => r[0])), Math.min(...rects.map(r => r[1])), Math.max(...rects.map(r => r[2])), Math.max(...rects.map(r => r[3]))];
 const center = (rect: Rect): React.CSSProperties => ({ left: `${(rect[0] + rect[2]) * 50}%`, top: `${(rect[1] + rect[3]) * 50}%` });
 const typing = (target: EventTarget | null) => target instanceof Element && Boolean(target.closest('input,textarea,select,[contenteditable]:not([contenteditable="false"]),[role="textbox"],[role="combobox"]'));
+
+// Two readers can share a comparison dialog. Its shortcuts belong to the
+// focused reader; a nested dialog, such as the crop editor, keeps its own.
+function dialogOwnsKeys(root: HTMLElement | null) {
+  if (!document.querySelector('dialog[open]')) return false;
+  const focus = document.activeElement, owner = root?.closest('dialog[open]');
+  return !owner || !root?.contains(focus) || owner !== focus?.closest('dialog[open]');
+}
 
 function closeDocument(task?: PDFDocumentLoadingTask) {
   void task?.destroy().catch(failure => console.error('Unable to close PDF', failure));
@@ -238,6 +246,8 @@ export const PdfView = forwardRef<PdfHandle, {
    *  the reader shows those of the build on screen, also while a replacement
    *  downloads or after it fails. */
   keyedNotes?: boolean; revealNote?: string; onNoteShown?: (id: string) => void;
+  /** Text retained after a comparison changed, to be placed at a newly chosen passage. */
+  recoveredDraft?: { text: string; placed: () => void };
   /** Source binding is available for a live manuscript; task PDFs are immutable snapshots. */
   anchorApi?: (action: 'capture' | 'resolve', body: unknown) => Promise<any>;
   onCreate: (page: number, rect: Rect, rects: Rect[], quote: string, comment: string, group?: NoteGroup, options?: { reveal?: boolean; quote?: boolean; kind?: MarkKind; stamp?: string; key?: string }) => Promise<void>;
@@ -327,6 +337,7 @@ export const PdfView = forwardRef<PdfHandle, {
   // Keep drafts available when a save fails or a blank edit is closed.
   const [noteDrafts, setNoteDrafts] = useState<Record<string, string>>({});
   const [newNoteDraft, setNewNoteDraft] = useState('');
+  const draftText = useRef(newNoteDraft); draftText.current = newNoteDraft;
   const noteCard = useRef<PdfNoteHandle>(null);
   const [dismissedNote, setDismissedNote] = useState<Annotation | null>(null);
   // The chosen tool; holding Space borrows the hand without changing it.
@@ -460,6 +471,11 @@ export const PdfView = forwardRef<PdfHandle, {
   const handle = useRef<PdfHandle | null>(null);
   useImperativeHandle(ref, () => handle.current = ({
     async save() { return await noteCard.current?.save() ?? true; },
+    takeNewNoteDraft() {
+      if (!editingRef.current) return null;
+      editingRef.current = null; setEditing(null);
+      return draftText.current;
+    },
     focus() { container.current?.focus({ preventScroll: true }); },
     fitWidth() { const viewer = tools.current?.viewer; if (viewer && viewer.currentScaleValue !== 'page-width') viewer.currentScaleValue = 'page-width'; },
     // Scroll to the section without pdf.js's link service, which focuses the
@@ -855,7 +871,7 @@ export const PdfView = forwardRef<PdfHandle, {
   useEffect(() => {
     const key = (e: KeyboardEvent) => {
       const viewer = tools.current?.viewer, mod = e.metaKey || e.ctrlKey;
-      if (!viewer || e.defaultPrevented || latest.current.suspended || !container.current?.clientHeight || document.querySelector('dialog[open]')) return;
+      if (!viewer || e.defaultPrevented || latest.current.suspended || !container.current?.clientHeight || dialogOwnsKeys(root.current)) return;
       // Ctrl/⌘ +/−/0 stay with the window zoom, as in other apps; the PDF
       // zooms with its toolbar, a pinch or Ctrl/⌘ + scroll.
       if (mod && e.key.toLowerCase() === 'f') { e.preventDefault(); if (findInput.current) findInput.current.select(); else setFindOpen(true); }
@@ -871,7 +887,7 @@ export const PdfView = forwardRef<PdfHandle, {
     const keyDown = (event: KeyboardEvent) => {
       if (event.defaultPrevented || event.isComposing || event.keyCode === 229 || event.metaKey || event.ctrlKey || event.altKey || latest.current.readOnly || latest.current.suspended || !container.current?.clientHeight) return;
       const focus = document.activeElement;
-      if (typing(event.target) || (focus && focus !== document.body && !root.current?.contains(focus)) || document.querySelector('dialog[open]')) return;
+      if (typing(event.target) || (focus && focus !== document.body && !root.current?.contains(focus)) || dialogOwnsKeys(root.current)) return;
       if (event.key === ' ') {
         if (focus?.closest('button,a,[role="button"]') || toolRef.current === 'hand' && !spaceRef.current.held) return;
         event.preventDefault();
@@ -906,7 +922,7 @@ export const PdfView = forwardRef<PdfHandle, {
       if (event.defaultPrevented || event.repeat || event.isComposing || event.keyCode === 229 || event.metaKey || event.ctrlKey || event.altKey
         || latest.current.suspended || !container.current?.clientHeight || !anchorControls.current) return;
       const focus = document.activeElement;
-      if (typing(event.target) || !focus || !root.current?.contains(focus) || document.querySelector('dialog[open]')
+      if (typing(event.target) || !focus || !root.current?.contains(focus) || dialogOwnsKeys(root.current)
         || (event.target instanceof Element && event.target.closest('[role="dialog"],[role="menu"],[role="listbox"]'))) return;
       const key = event.key.toLowerCase();
       if (key === 'b') {
@@ -936,10 +952,11 @@ export const PdfView = forwardRef<PdfHandle, {
       .catch(error => setMarkError(error instanceof Error ? error.message : String(error)));
   }
   function openCard(target: Target, at?: { x: number; y: number }) {
+    if (latest.current.markingDisabled || (latest.current.readOnly && !latest.current.onComment)) return;
     const page = tools.current?.viewer.getPageView(target.page)?.div;
     const box = page && at && window.matchMedia('(pointer: fine)').matches ? originalPageRect(page, cropRef.current) : null;
     const actionPoint = box && at ? { x: (at.x - box.left) / box.width, y: (at.y - box.top) / box.height } : undefined;
-    clearSelection(); setNewNoteDraft(''); setNoteError(''); setEditing({ ...target, actionPoint });
+    clearSelection(); setNewNoteDraft(latest.current.recoveredDraft?.text ?? ''); setNoteError(''); setEditing({ ...target, actionPoint });
   }
   // Where on screen a target ends, for the wheel when a key, not the pointer, asked for it.
   function screenPoint(target: Target) {
@@ -1001,7 +1018,7 @@ export const PdfView = forwardRef<PdfHandle, {
     setNoteBusy(true); setNoteError('');
     try {
       await latest.current.onCreate(editing.page, editing.rect, editing.rects, editing.quote, comment, undefined, { reveal: action === 'keep', quote: action === 'quote', ...(editing.point ? { kind: 'point' as const } : {}), key: shownRef.current.key });
-      setEditing(null); return true;
+      latest.current.recoveredDraft?.placed(); setEditing(null); return true;
     } catch (error) { setNoteError(error instanceof Error ? error.message : String(error)); return false; }
     finally { setNoteBusy(false); }
   }
@@ -1071,7 +1088,7 @@ export const PdfView = forwardRef<PdfHandle, {
     </div>
     </div>
     {loaded.current && <PdfPeek container={container} document={loaded.current} disabled={Boolean(props.suspended || editing || cropping || props.region || wheel)}/>}
-    {wheel && <StampWheel x={wheel.x} y={wheel.y} stamps={stamps} onPick={pickStamp} onClose={() => { setWheel(null); container.current?.focus({ preventScroll: true }); }}
+    {wheel && markable && !props.markingDisabled && <StampWheel host={root.current?.closest('dialog[open]')} x={wheel.x} y={wheel.y} stamps={stamps} onPick={pickStamp} onClose={() => { setWheel(null); container.current?.focus({ preventScroll: true }); }}
       onFree={() => { const target = wheel.target; setWheel(null); openCard(target); }}/>}
     {cropping && loaded.current && <PdfCropDialog document={loaded.current} page={page} crop={crop} onApply={next => tools.current?.cropTo(next)} onClose={() => {
       setCropping(false);
@@ -1130,7 +1147,7 @@ export const PdfView = forwardRef<PdfHandle, {
           finally { setNoteBusy(false); }
         }} onPrevious={() => adjacentNote(-1)} onNext={() => adjacentNote(1)}/>}
       {/* Holding Space lends the hand, so the page drags instead of boxing. */}
-      {props.region && active !== 'hand' && <div className="region-capture"
+      {props.region && markable && !props.markingDisabled && active !== 'hand' && <div className="region-capture"
         onPointerDown={e => {
           if (editing || e.button > 0) return;
           e.preventDefault(); e.currentTarget.setPointerCapture(e.pointerId);
@@ -1163,7 +1180,7 @@ export const PdfView = forwardRef<PdfHandle, {
           style={{ left: `${Math.max(crop[0] + 6 / layer.clientWidth, Math.min(x, crop[2] - 6 / layer.clientWidth)) * 100}%`, top: `${top * 100}%`, height: `${(bottom - top) * 100}%` }}/>; })}
       </>}
       {selection?.page === number - 1 && <PdfSelectionActions layer={layer} crop={crop} rect={bounds(selection.rects)} touch={Boolean(selection.handles)}>
-      {markable && selection?.page === number - 1 && !editing && (active === 'select' || active === 'note' || selection.handles) && <button type="button" className={'add-note' + (selection.handles ? ' touch' : '')} aria-label={pillTool === 'delete' ? t('Delete') : pillTool === 'magic' ? t('Quick notes') : pillGroup ? t('Add to {group}', { group: groupName(pillGroup) }) : t('Add note')} style={{ left: `${selection.rects[selection.rects.length - 1][2] * 100}%`, top: `${selection.rects[selection.rects.length - 1][3] * 100}%` }} onPointerDown={e => e.preventDefault()} onMouseDown={e => e.preventDefault()} onClick={event => { const at = event.detail ? { x: event.clientX, y: event.clientY } : undefined; if (pillTool) mark(selected(selection), at); else startNote(at); }}>{pillTool === 'delete' ? <><Icon name="toolStrike" size={14}/>{t('Delete')}</> : pillTool === 'magic' ? <><Icon name="toolMagic" size={14}/>{t('Quick notes')}</> : <><Icon name="pencil" size={14}/><GroupAction group={pillGroup}/></>}</button>}
+      {markable && !props.markingDisabled && selection?.page === number - 1 && !editing && (active === 'select' || active === 'note' || selection.handles) && <button type="button" className={'add-note' + (selection.handles ? ' touch' : '')} aria-label={pillTool === 'delete' ? t('Delete') : pillTool === 'magic' ? t('Quick notes') : pillGroup ? t('Add to {group}', { group: groupName(pillGroup) }) : t('Add note')} style={{ left: `${selection.rects[selection.rects.length - 1][2] * 100}%`, top: `${selection.rects[selection.rects.length - 1][3] * 100}%` }} onPointerDown={e => e.preventDefault()} onMouseDown={e => e.preventDefault()} onClick={event => { const at = event.detail ? { x: event.clientX, y: event.clientY } : undefined; if (pillTool) mark(selected(selection), at); else startNote(at); }}>{pillTool === 'delete' ? <><Icon name="toolStrike" size={14}/>{t('Delete')}</> : pillTool === 'magic' ? <><Icon name="toolMagic" size={14}/>{t('Quick notes')}</> : <><Icon name="pencil" size={14}/><GroupAction group={pillGroup}/></>}</button>}
       {!markable && props.onComment && selection?.page === number - 1 && <button type="button" className={'add-note' + (selection.handles ? ' touch' : '')} aria-label={t('Comment')} style={{ left: `${selection.rects[selection.rects.length - 1][2] * 100}%`, top: `${selection.rects[selection.rects.length - 1][3] * 100}%` }} onPointerDown={e => e.preventDefault()} onMouseDown={e => e.preventDefault()} onClick={() => openCard(selected(selection))}><Icon name="chat" size={14}/>{t('Comment')}</button>}
       {/* Beside "Add note", the Select tool also offers the passage's LaTeX. */}
       {markable && props.onSource && selection?.page === number - 1 && !selection.handles && !editing && active === 'select' && <button type="button" className="add-source" aria-label={t('Edit source')} title={t('Edit source')} style={{ left: `${selection.rects[selection.rects.length - 1][2] * 100}%`, top: `${selection.rects[selection.rects.length - 1][3] * 100}%` }} onPointerDown={e => e.preventDefault()} onMouseDown={e => e.preventDefault()} onClick={() => { const target = selected(selection); clearSelection(); props.onSource!(target, shownRef.current.key); }}><Icon name="toolSource" size={15}/></button>}
