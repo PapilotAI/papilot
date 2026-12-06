@@ -368,7 +368,9 @@ test('discover and test unsaved custom protocols, including paged lists and manu
   assert.equal(customStreamEnv({ HTTPS_PROXY: 'http://127.0.0.1:8080' }, ['--use-env-proxy']).NODE_USE_ENV_PROXY, '1');
   assert.equal(customStreamEnv({ HTTPS_PROXY: 'http://127.0.0.1:8080', NODE_OPTIONS: '"--use-env-proxy"' }, []).NODE_USE_ENV_PROXY, '1');
   assert.equal(customStreamEnv({ HTTPS_PROXY: 'http://127.0.0.1:8080', NODE_OPTIONS: '--use_env_proxy' }, []).NODE_USE_ENV_PROXY, '1');
+  assert.equal(customStreamEnv({ NODE_OPTIONS: '"--use_env_proxy=true"' }, []).NODE_USE_ENV_PROXY, '1');
   assert.equal(customStreamEnv({ HTTPS_PROXY: 'http://127.0.0.1:8080', NODE_USE_ENV_PROXY: '1' }, ['--no-use-env-proxy']).NODE_USE_ENV_PROXY, undefined);
+  assert.equal(customStreamEnv({ NODE_OPTIONS: '--use-env-proxy', NODE_USE_ENV_PROXY: '1' }, ['--no-use-env-proxy=1']).NODE_USE_ENV_PROXY, undefined);
 
   // Verify incremental delta reconstruction does not duplicate the first chunk and preserves streaming tool-call arguments.
   auth.setCustomApi({ api: 'openai-completions', baseUrl: host + '/chat/v1/stream-chunks', key: expected, model });
@@ -447,7 +449,7 @@ test('discover and test unsaved custom protocols, including paged lists and manu
       { messages: [{ role: 'user', content: 'Hi', timestamp: Date.now() }] },
       { apiKey: 'k', maxRetries: 0, signal: AbortSignal.timeout(4000) }, true).result().catch(() => {});
   `;
-  await promisify(execFile)(process.execPath, ['--use-env-proxy', '--import', 'tsx', '--input-type=module', '-e', probeScript], {
+  await promisify(execFile)(process.execPath, ['--use-env-proxy=true', '--import', 'tsx', '--input-type=module', '-e', probeScript], {
     cwd: path.resolve(import.meta.dirname, '..'),
     env: {
       ...process.env,

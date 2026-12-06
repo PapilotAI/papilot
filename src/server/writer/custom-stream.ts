@@ -45,7 +45,9 @@ export function customStreamEnv(source: NodeJS.ProcessEnv = process.env, execArg
   const flagTokens = [...parseNodeOptions(source.NODE_OPTIONS), ...execArgv];
   let envProxyFlag: boolean | undefined;
   for (const token of flagTokens) {
-    const normalized = token.startsWith('--') ? '--' + token.slice(2).replaceAll('_', '-') : token;
+    if (!token.startsWith('--')) continue;
+    // Node selects a boolean flag by its name, including when it has an '=value' suffix.
+    const normalized = token.split('=', 1)[0].replaceAll('_', '-');
     if (normalized === '--use-env-proxy') envProxyFlag = true;
     else if (normalized === '--no-use-env-proxy') envProxyFlag = false;
   }
