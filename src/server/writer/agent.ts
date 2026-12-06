@@ -100,7 +100,7 @@ export class WriterAgent extends Adapter {
     this.registry = sdk.ModelRegistry.inMemory(this.storage);
     this.credentials = new WriterCredentials(this.storage, this.options.env || process.env, () => { this.catalog.clear(); this.emit('credentials'); },
       { file: path.join(this.dir, 'custom-api.json'), registry: this.registry,
-        ai: { createAssistantMessageEventStream: ai.createAssistantMessageEventStream, estimateTokens: sdk.estimateTokens } });
+        ai: { createAssistantMessageEventStream: ai.createAssistantMessageEventStream, parseStreamingJson: ai.parseStreamingJson, estimateTokens: sdk.estimateTokens } });
     this.options.setup?.(this.registry, ai);
   }
 
@@ -367,6 +367,7 @@ export class WriterAgent extends Adapter {
       stopped = true;
       for (const [id, wait] of this.waits) if (wait.turn === turn) this.reject(id, 'The turn was stopped.');
       live?.session.abortCompaction();
+      live?.session.abortRetry();
       cancelPendingRetry?.();
       finishWaiting?.();
       void live?.session.abort();
@@ -400,7 +401,7 @@ export class WriterAgent extends Adapter {
           keepRecentTokens: Math.min(quarter, defaults.keepRecentTokens),
         } : defaults });
       }
-      unsubscribe = this.translate(turn, session, value => { error = redactError(value); }, redactError);
+      unsubscribe = this.translate(turn, session, value => { error = value ? redactError(value) : null; }, redactError);
       const pictures: ImageContent[] = [];
       for (const file of images) {
         const bytes = await fs.promises.readFile(file), mime = imageType(bytes);
@@ -414,10 +415,13 @@ export class WriterAgent extends Adapter {
       let prompt = map ? `${map}\n\n${text}` : text;
       for (let rounds = 0; !stopped && rounds < 20; rounds++) {
         await session.prompt(prompt, rounds === 0 && pictures.length ? { images: pictures } : undefined);
-        // Pi can resolve prompt() while its automatic summary is still in flight.
-        // Finish the turn after the summary is persisted, so the next prompt won't repeat it.
-        if (session.isCompacting && !stopped) await new Promise<void>(resolve => {
-          let retrying = false;
+        // Pi can resolve prompt() while its automatic summary or retry is still in flight.
+        // Finish the turn only after compaction and any follow-up retry settle.
+        if ((session.isCompacting || session.isRetrying) && !stopped) await new Promise<void>(resolve => {
+          let retrying = !session.isCompacting && session.isRetrying;
+          const finishIfIdle = () => {
+            queueMicrotask(() => { if (!session.isCompacting && !session.isRetrying) finishWaiting?.(); });
+          };
           const off = session.subscribe(event => {
             if (event.type === 'compaction_end') {
               if (event.willRetry) {
@@ -432,12 +436,19 @@ export class WriterAgent extends Adapter {
               }
               else {
                 if (event.errorMessage && event.reason === 'overflow') error = redactError(event.errorMessage);
-                finishWaiting?.();
+                finishIfIdle();
               }
             } else if (retrying && event.type === 'agent_start') cancelPendingRetry = undefined;
-            else if (retrying && event.type === 'agent_end') {
-              // Pi emits agent_end just before checking whether this reply also needs compaction.
-              queueMicrotask(() => { if (!session.isCompacting) finishWaiting?.(); });
+            else if (event.type === 'auto_retry_start') { error = null; retrying = true; }
+            else if (event.type === 'auto_retry_end') {
+              if (event.success) error = null;
+              else {
+                if (event.finalError) error = redactError(event.finalError);
+                finishIfIdle();
+              }
+            } else if (retrying && event.type === 'agent_end') {
+              // Pi emits agent_end just before checking whether this reply needs retry or compaction.
+              finishIfIdle();
             }
           });
           finishWaiting = () => { off(); finishWaiting = undefined; resolve(); };
@@ -463,7 +474,7 @@ export class WriterAgent extends Adapter {
   }
 
   // Pi's events as the items Papilot shows in the conversation.
-  private translate(turn: Turn, session: AgentSession, fail: (error: string) => void, redactError: (error: string) => string) {
+  private translate(turn: Turn, session: AgentSession, setError: (error: string | null) => void, redactError: (error: string) => string) {
     let message = 0, text = '';
     const shown = new Map<string, Item>();
     return session.subscribe((event: AgentSessionEvent) => {
@@ -475,7 +486,7 @@ export class WriterAgent extends Adapter {
       } else if (event.type === 'message_end' && event.message.role === 'assistant') {
         const final = event.message.content.filter(part => part.type === 'text').map(part => (part as { text: string }).text).join('') || text;
         if (final.trim()) this.item(turn, { id: `${turn.id}:text:${message}`, type: 'agentMessage', text: final });
-        if (event.message.stopReason === 'error') fail(event.message.errorMessage || 'The model provider returned an error.');
+        if (event.message.stopReason === 'error') setError(event.message.errorMessage || 'The model provider returned an error.');
         const stepUsage = event.message.usage;
         if (stepUsage) {
           const activeModel = session.model;
@@ -515,7 +526,11 @@ export class WriterAgent extends Adapter {
         if (started.kind === 'read' && !event.isError) item = { ...item, ...(details.path ? { target: details.path } : {}), ...(details.lines ? { lines: details.lines } : {}), ...(details.place ? { place: details.place } : {}) };
         this.item(turn, item);
       } else if (event.type === 'auto_retry_start') {
+        setError(null);
         this.item(turn, { id: `${turn.id}:retry:${event.attempt}`, type: 'toolCall', text: `Retrying after a provider error (${event.attempt}/${event.maxAttempts}): ${redactError(event.errorMessage).slice(0, 160)}`, status: 'completed' });
+      } else if (event.type === 'auto_retry_end') {
+        if (event.success) setError(null);
+        else if (event.finalError) setError(event.finalError);
       } else if (event.type === 'compaction_end' && event.result) {
         this.item(turn, { id: `${turn.id}:compaction:${Date.now()}`, type: 'toolCall', text: 'Summarized earlier turns to make room in the context', status: 'completed' });
       }

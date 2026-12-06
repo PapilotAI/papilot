@@ -1,10 +1,12 @@
 import assert from 'node:assert/strict';
+import { execFile } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { once } from 'node:events';
 import { createServer } from 'node:http';
 import test from 'node:test';
+import { promisify } from 'node:util';
 import { AuthStorage } from '@mariozechner/pi-coding-agent';
 import Fastify from 'fastify';
 import { buildApp, gitQueue } from '../src/server/app.ts';
@@ -12,6 +14,7 @@ import { Manuscripts } from '../src/server/manuscript.ts';
 import { Store } from '../src/server/store.ts';
 import { Workspace } from '../src/server/workspace.ts';
 import { WriterAgent, type WriterOptions } from '../src/server/writer/agent.ts';
+import { customStreamEnv } from '../src/server/writer/custom-stream.ts';
 
 function fixture(t: { after: (callback: () => void) => void }) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'papilot-custom-api-'));
@@ -237,6 +240,58 @@ test('discover and test unsaved custom protocols, including paged lists and manu
     ? { data: [{ id: 'relay/gemini' }] } : reply.code(401).send());
   let leaked = false;
   api.get('/redirect/models', async (_request, reply) => reply.redirect('/target'));
+  api.post('/google/v1beta/models/gemini-2.5-flash-lite:streamGenerateContent', async (request, reply) => {
+    payloads.set('flash-lite', request.body);
+    return reply.type('text/event-stream').send(streamEvent({ candidates: [{ content: { role: 'model', parts: [{ text: 'OK' }] }, finishReason: 'STOP' }] }));
+  });
+  api.post('/google/v1beta/models/gemini-2.5-flash:streamGenerateContent', async (request, reply) => {
+    payloads.set('flash', request.body);
+    return reply.type('text/event-stream').send(streamEvent({ candidates: [{ content: { role: 'model', parts: [{ text: 'OK' }] }, finishReason: 'STOP' }] }));
+  });
+  api.post('/google/v1beta/models/gemini-2.5-pro:streamGenerateContent', async (request, reply) => {
+    payloads.set('pro-off', request.body);
+    return reply.type('text/event-stream').send(streamEvent({ candidates: [{ content: { role: 'model', parts: [{ text: 'OK' }] }, finishReason: 'STOP' }] }));
+  });
+  api.post('/google/sigs/v1beta/models/paper-1:streamGenerateContent', async (_request, reply) => {
+    const chunks = [
+      { candidates: [{ content: { role: 'model', parts: [{ text: 'Plan', thought: true, thoughtSignature: 'tsig_1' }] } }] },
+      { candidates: [{ content: { role: 'model', parts: [{ text: 'Answer', thoughtSignature: 'xsig_1' }] }, finishReason: 'STOP' }] },
+    ];
+    return reply.type('text/event-stream').send(chunks.map(c => streamEvent(c)).join(''));
+  });
+  api.post('/anthropic/redacted/v1/messages', async (_request, reply) => {
+    const events = [
+      { type: 'message_start', message: { type: 'message', id: 'msg_redacted', role: 'assistant', model, content: [], usage: { input_tokens: 18, output_tokens: 0 } } },
+      { type: 'content_block_start', index: 0, content_block: { type: 'redacted_thinking', data: 'sig_opaque' } },
+      { type: 'content_block_stop', index: 0 },
+      { type: 'content_block_start', index: 1, content_block: { type: 'text', text: '' } },
+      { type: 'content_block_delta', index: 1, delta: { type: 'text_delta', text: 'OK' } },
+      { type: 'content_block_stop', index: 1 },
+      { type: 'message_delta', delta: { stop_reason: 'end_turn' }, usage: { output_tokens: 2 } },
+      { type: 'message_stop' },
+    ];
+    return reply.type('text/event-stream').send(events.map(e => streamEvent(e, e.type)).join(''));
+  });
+  api.post('/chat/v1/stream-chunks/chat/completions', async (_request, reply) => {
+    const chunks = [
+      { choices: [{ index: 0, delta: { role: 'assistant', content: 'AB' }, finish_reason: null }] },
+      { choices: [{ index: 0, delta: { content: 'CD' }, finish_reason: null }] },
+      { choices: [{ index: 0, delta: { tool_calls: [{ index: 0, id: 'call_1', type: 'function', function: { name: 'edit_file', arguments: '{"path":' } }] }, finish_reason: null }] },
+      { choices: [{ index: 0, delta: { tool_calls: [{ index: 0, function: { arguments: '"main.tex"}' } }] }, finish_reason: 'tool_calls' }] },
+    ];
+    return reply.type('text/event-stream').send(chunks.map(c => streamEvent(c)).join('') + 'data: [DONE]\n\n');
+  });
+  api.post('/responses/v1/initial-args/responses', async (_request, reply) => {
+    const events = [
+      { type: 'response.created', response: { id: 'resp_init' } },
+      { type: 'response.output_item.added', item: { type: 'function_call', id: 'fc_1', call_id: 'call_resp_1', name: 'read_file', arguments: '{"path":' } },
+      { type: 'response.function_call_arguments.delta', item_id: 'fc_1', delta: '"main.tex"}' },
+      { type: 'response.function_call_arguments.done', item_id: 'fc_1', arguments: '{"path":"main.tex"}' },
+      { type: 'response.output_item.done', item: { type: 'function_call', id: 'fc_1', call_id: 'call_resp_1', name: 'read_file', arguments: '{"path":"main.tex"}' } },
+      { type: 'response.completed', response: { id: 'resp_init', status: 'completed', usage: { input_tokens: 1, output_tokens: 1, total_tokens: 2 } } },
+    ];
+    return reply.type('text/event-stream').send(events.map(e => streamEvent(e)).join(''));
+  });
   api.post('/redirect/v1/messages', async (_request, reply) => reply.code(307).header('Location', '/target').send());
   api.post('/target', async () => { leaked = true; return {}; });
   api.get('/target', async () => { leaked = true; return { data: [] }; });
@@ -257,6 +312,15 @@ test('discover and test unsaved custom protocols, including paged lists and manu
       assert.equal(sent.generationConfig.maxOutputTokens, 1200);
       assert.ok(sent.generationConfig.thinkingConfig.thinkingBudget > 0 && sent.generationConfig.thinkingConfig.thinkingBudget < 1200);
       await assert.rejects(auth.testCustomConnection({ ...draft, model, effort: 'xhigh' }), /reasoning effort/);
+      await auth.testCustomConnection({ ...draft, model: 'gemini-2.5-flash-lite', effort: 'minimal', maxTokens: 4096 });
+      assert.equal(payloads.get('flash-lite').generationConfig.thinkingConfig.thinkingBudget, 512);
+      await assert.rejects(auth.testCustomConnection({ ...draft, model: 'gemini-2.5-flash-lite', effort: 'minimal', maxTokens: 400 }), /512/);
+      await auth.testCustomConnection({ ...draft, model: 'gemini-2.5-flash', effort: 'minimal', maxTokens: 64 });
+      assert.equal(payloads.get('flash').generationConfig.thinkingConfig.thinkingBudget, 63);
+      await auth.testCustomConnection({ ...draft, model: 'gemini-2.5-pro', efforts: ['low', 'high'], effort: 'off', maxTokens: 4096 });
+      assert.equal(payloads.get('pro-off').generationConfig.thinkingConfig, undefined);
+      assert.ok(payloads.get('pro-off').generationConfig.maxOutputTokens > 128);
+      await assert.rejects(auth.testCustomConnection({ ...draft, model: 'gemini-2.5-pro', effort: 'minimal', maxTokens: 100 }), /128/);
     }
     if (entry.group === 'anthropic') {
       assert.equal(sent.max_tokens, 1200);
@@ -277,6 +341,122 @@ test('discover and test unsaved custom protocols, including paged lists and manu
     assert.ok(reply.content.some(part => part.type === 'text' && part.text === 'OK'));
   }
   assert.deepEqual(await auth.fetchCustomModels({ api: 'google-generative-ai', baseUrl: host + '/relay', key: expected }), [{ id: 'relay/gemini' }]);
+  assert.deepEqual(customStreamEnv({
+    HTTPS_PROXY: 'https://proxy.example:8443',
+    http_proxy: 'http://proxy.example:8080',
+    NO_PROXY: 'localhost,127.0.0.1',
+    NODE_EXTRA_CA_CERTS: '/etc/ssl/corp-ca.pem',
+    NODE_USE_SYSTEM_CA: '1',
+    SSL_CERT_FILE: '/etc/ssl/cert.pem',
+    NODE_USE_ENV_PROXY: '1',
+    SystemRoot: 'C:\\Windows',
+    ANTHROPIC_API_KEY: 'secret-a',
+    ANTHROPIC_AUTH_TOKEN: 'secret-b',
+    OPENAI_API_KEY: 'secret-c',
+    GOOGLE_GENAI_USE_VERTEXAI: 'true',
+    PAPILOT_WRITER_GATEWAY_KEY: 'secret-d',
+  }), {
+    HTTPS_PROXY: 'https://proxy.example:8443',
+    http_proxy: 'http://proxy.example:8080',
+    NO_PROXY: 'localhost,127.0.0.1',
+    NODE_EXTRA_CA_CERTS: '/etc/ssl/corp-ca.pem',
+    NODE_USE_SYSTEM_CA: '1',
+    SSL_CERT_FILE: '/etc/ssl/cert.pem',
+    NODE_USE_ENV_PROXY: '1',
+    SystemRoot: 'C:\\Windows',
+  });
+  assert.equal(customStreamEnv({ HTTPS_PROXY: 'http://127.0.0.1:8080' }, ['--use-env-proxy']).NODE_USE_ENV_PROXY, '1');
+  assert.equal(customStreamEnv({ HTTPS_PROXY: 'http://127.0.0.1:8080', NODE_OPTIONS: '"--use-env-proxy"' }, []).NODE_USE_ENV_PROXY, '1');
+  assert.equal(customStreamEnv({ HTTPS_PROXY: 'http://127.0.0.1:8080', NODE_OPTIONS: '--use_env_proxy' }, []).NODE_USE_ENV_PROXY, '1');
+  assert.equal(customStreamEnv({ HTTPS_PROXY: 'http://127.0.0.1:8080', NODE_USE_ENV_PROXY: '1' }, ['--no-use-env-proxy']).NODE_USE_ENV_PROXY, undefined);
+
+  // Verify incremental delta reconstruction does not duplicate the first chunk and preserves streaming tool-call arguments.
+  auth.setCustomApi({ api: 'openai-completions', baseUrl: host + '/chat/v1/stream-chunks', key: expected, model });
+  const chunkModel = registry.getAvailable().find(item => item.id === model)!;
+  const chunkCreds = await registry.getApiKeyAndHeaders(chunkModel);
+  assert.ok(chunkCreds.ok);
+  const partialTexts: string[] = [];
+  const partialToolArgs: unknown[] = [];
+  for await (const ev of sdk.streamSimple(chunkModel, { messages: [{ role: 'user', content: 'Hi', timestamp: Date.now() }] }, chunkCreds)) {
+    if (ev.type === 'text_delta') partialTexts.push((ev.partial.content[ev.contentIndex] as { text: string }).text);
+    if (ev.type === 'toolcall_delta') partialToolArgs.push({ ...(ev.partial.content[ev.contentIndex] as { arguments: Record<string, unknown> }).arguments });
+  }
+  assert.deepEqual(partialTexts, ['AB', 'ABCD']);
+  assert.deepEqual(partialToolArgs.at(-1), { path: 'main.tex' });
+
+  // Verify OpenAI Responses tool calls that place the opening argument fragment in output_item.added preserve it across deltas.
+  auth.setCustomApi({ api: 'openai-responses', baseUrl: host + '/responses/v1/initial-args', key: expected, model });
+  const respModel = registry.getAvailable().find(item => item.id === model)!;
+  const respCreds = await registry.getApiKeyAndHeaders(respModel);
+  assert.ok(respCreds.ok);
+  const respDeltaArgs: unknown[] = [];
+  let respEndArgs: unknown;
+  for await (const ev of sdk.streamSimple(respModel, { messages: [{ role: 'user', content: 'Hi', timestamp: Date.now() }] }, respCreds)) {
+    if (ev.type === 'toolcall_delta') respDeltaArgs.push({ ...(ev.partial.content[ev.contentIndex] as { arguments: Record<string, unknown> }).arguments });
+    if (ev.type === 'toolcall_end') respEndArgs = ev.toolCall.arguments;
+  }
+  assert.deepEqual(respDeltaArgs, [{ path: 'main.tex' }]);
+  assert.deepEqual(respEndArgs, { path: 'main.tex' });
+
+  // Verify Anthropic redacted_thinking partial events preserve initial block fields, responseId and usage.
+  auth.setCustomApi({ api: 'anthropic-messages', baseUrl: host + '/anthropic/redacted', key: expected, model });
+  const anthModel = registry.getAvailable().find(item => item.id === model)!;
+  const anthCreds = await registry.getApiKeyAndHeaders(anthModel);
+  assert.ok(anthCreds.ok);
+  let thinkingStartPartial: any, thinkingEndPartial: any;
+  for await (const ev of sdk.streamSimple(anthModel, { messages: [{ role: 'user', content: 'Hi', timestamp: Date.now() }] }, anthCreds)) {
+    if (ev.type === 'thinking_start') thinkingStartPartial = { responseId: ev.partial.responseId, input: ev.partial.usage.input, block: { ...ev.partial.content[ev.contentIndex] } };
+    if (ev.type === 'thinking_end') thinkingEndPartial = { responseId: ev.partial.responseId, input: ev.partial.usage.input, block: { ...ev.partial.content[ev.contentIndex] } };
+  }
+  assert.equal(thinkingStartPartial?.responseId, 'msg_redacted');
+  assert.equal(thinkingStartPartial?.input, 18);
+  assert.equal(thinkingStartPartial?.block?.thinking, '[Reasoning redacted]');
+  assert.equal(thinkingStartPartial?.block?.redacted, true);
+  assert.equal(thinkingStartPartial?.block?.thinkingSignature, 'sig_opaque');
+  assert.equal(thinkingEndPartial?.responseId, 'msg_redacted');
+  assert.equal(thinkingEndPartial?.input, 18);
+
+  // Verify Gemini streaming deltas preserve thinkingSignature and textSignature on partial blocks.
+  auth.setCustomApi({ api: 'google-generative-ai', baseUrl: host + '/google/sigs/v1beta', key: expected, model });
+  const gemModel = registry.getAvailable().find(item => item.id === model)!;
+  const gemCreds = await registry.getApiKeyAndHeaders(gemModel);
+  assert.ok(gemCreds.ok);
+  let gemThinkingSig: string | undefined, gemTextSig: string | undefined;
+  for await (const ev of sdk.streamSimple(gemModel, { messages: [{ role: 'user', content: 'Hi', timestamp: Date.now() }] }, gemCreds)) {
+    if (ev.type === 'thinking_delta') gemThinkingSig = (ev.partial.content[ev.contentIndex] as { thinkingSignature?: string }).thinkingSignature;
+    if (ev.type === 'text_delta') gemTextSig = (ev.partial.content[ev.contentIndex] as { textSignature?: string }).textSignature;
+  }
+  assert.equal(gemThinkingSig, 'tsig_1');
+  assert.equal(gemTextSig, 'xsig_1');
+
+  // Verify a child process started with --use-env-proxy routes both discovery and customStream through the proxy.
+  let tunnels = 0;
+  const proxy = createServer((_req, res) => { res.writeHead(502); res.end(); });
+  proxy.on('connect', (_req, socket) => { tunnels++; socket.end('HTTP/1.1 502 Bad Gateway\r\n\r\n'); });
+  await new Promise<void>(resolve => proxy.listen(0, '127.0.0.1', resolve));
+  t.after(() => new Promise<void>(resolve => proxy.close(() => resolve())));
+  const proxyUrl = `http://127.0.0.1:${(proxy.address() as { port: number }).port}`;
+  const probeScript = `
+    import { createAssistantMessageEventStream, parseStreamingJson } from '@mariozechner/pi-ai';
+    import { estimateTokens } from '@mariozechner/pi-coding-agent';
+    import { fetchCustomModels } from './src/server/writer/custom-api.ts';
+    import { customStream } from './src/server/writer/custom-stream.ts';
+    await fetchCustomModels({ api: 'openai-completions', baseUrl: 'https://proxy-target.invalid/v1', key: 'k' }).catch(() => {});
+    await customStream({ createAssistantMessageEventStream, parseStreamingJson, estimateTokens }, 'openai-completions',
+      { id: 'paper', name: 'paper', api: 'openai-completions', provider: 'custom-api-test', baseUrl: 'https://proxy-target.invalid/v1', reasoning: false, input: ['text'], cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, contextWindow: 8000, maxTokens: 1000 },
+      { messages: [{ role: 'user', content: 'Hi', timestamp: Date.now() }] },
+      { apiKey: 'k', maxRetries: 0, signal: AbortSignal.timeout(4000) }, true).result().catch(() => {});
+  `;
+  await promisify(execFile)(process.execPath, ['--use-env-proxy', '--import', 'tsx', '--input-type=module', '-e', probeScript], {
+    cwd: path.resolve(import.meta.dirname, '..'),
+    env: {
+      ...process.env,
+      HTTPS_PROXY: proxyUrl, https_proxy: proxyUrl, HTTP_PROXY: proxyUrl, http_proxy: proxyUrl,
+      NO_PROXY: '', no_proxy: '', ALL_PROXY: '', all_proxy: '', NODE_USE_ENV_PROXY: '',
+    },
+    timeout: 15000,
+  });
+  assert.equal(tunnels, 2);
   const saved = { baseUrl: host + '/responses/v1', model, api: 'openai-responses', key: expected };
   auth.setCustomApi(saved);
   await auth.testCustomConnection({ ...saved, key: '' });
@@ -386,25 +566,30 @@ test('Writer compacts a custom model conversation at its saved window and contin
   assert.doesNotMatch(JSON.stringify(normal[2].messages), /OLD-MARKER/);
 });
 
-test('Writer reports the final response after an overflow summary and retry', { timeout: 20000 }, async t => {
+test('Writer reports the final response after an overflow summary and retry', { timeout: 30000 }, async t => {
   const dir = fixture(t), writer = createWriter(dir), api = Fastify();
   writer.on('request', request => { setImmediate(() => writer.respond(request.id, { success: false, contentItems: [] })); });
   const events: any[] = [];
   writer.on('notification', event => events.push(event));
-  let calls = 0, outcome: 'success' | 'error' | 'cancel' = 'success';
+  let calls = 0, outcome: 'success' | 'transient' | 'error' | 'cancel' = 'success';
   api.post('/v1/chat/completions', async (request, reply) => {
     const summary = !(request.body as any).tools?.length;
     if (!summary && ++calls === 2) return reply.code(400).send({ error: { code: 'context_length_exceeded', message: 'maximum context length exceeded' } });
     if (!summary && calls === 3 && outcome === 'error') return reply.code(401).send({ error: { message: 'Retry credential rejected' } });
-    const choices = [{ index: 0, delta: { role: 'assistant', content: summary ? 'Original task summary.' : calls === 3 ? 'Recovered answer.' : 'OK' }, finish_reason: 'stop' }];
-    return reply.type('text/event-stream').send('data: ' + JSON.stringify({ choices }) + '\n\ndata: [DONE]\n\n');
+    if (!summary && calls === 3 && outcome === 'transient') return reply.header('x-should-retry', 'false').code(503).send({ error: { message: 'Service temporarily overloaded (503)' } });
+    const text = summary ? 'Original task summary.' : calls === 4 ? 'Recovered after transient error.' : calls === 3 ? 'Recovered answer.' : 'OK';
+    const chunks = [
+      { choices: [{ index: 0, delta: { role: 'assistant', content: text.slice(0, 6) }, finish_reason: null }] },
+      { choices: [{ index: 0, delta: { content: text.slice(6) }, finish_reason: 'stop' }] },
+    ];
+    return reply.type('text/event-stream').send(chunks.map(chunk => 'data: ' + JSON.stringify(chunk) + '\n\n').join('') + 'data: [DONE]\n\n');
   });
   const baseUrl = await api.listen({ host: '127.0.0.1', port: 0 }) + '/v1';
   t.after(async () => { writer.close(); await api.close(); });
   await writer.start();
   writer.credentials!.setCustomApi({ baseUrl, key: 'local-key', model: 'paper', contextWindow: 24000 });
   const { data: [{ model }] } = await writer.request('model/list');
-  for (outcome of ['success', 'error', 'cancel'] as const) {
+  for (outcome of ['success', 'transient', 'error', 'cancel'] as const) {
     calls = 0; events.length = 0;
     const { thread } = await writer.request('thread/start', { cwd: dir, model });
     for (const text of ['Start the paper.', 'Continue the paper.']) {
@@ -427,9 +612,13 @@ test('Writer reports the final response after an overflow summary and retry', { 
           assert.equal(calls, 2);
           continue;
         }
-        assert.equal(calls, 3);
+        assert.equal(calls, outcome === 'transient' ? 4 : 3);
         assert.equal(final.status, outcome === 'error' ? 'failed' : 'completed', final.error?.message);
         if (outcome === 'error') assert.match(final.error.message, /Retry credential rejected/);
+        else if (outcome === 'transient') {
+          assert.ok(events.some(event => event.params.item?.text?.includes('Retrying after a provider error')));
+          assert.ok(events.some(event => event.params.item?.text === 'Recovered after transient error.'));
+        }
         else assert.ok(events.some(event => event.params.item?.text === 'Recovered answer.'));
       }
     }

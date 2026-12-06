@@ -182,6 +182,11 @@ try {
   await expect(output).toHaveValue('6000');
   await expect(effort).toHaveValue('high');
   await expect(customForm).toContainText('Leave blank to keep the saved key for this URL.');
+  await base.fill('https://api.example.test/v1/');
+  await expect(window).toHaveValue('90000');
+  await expect(output).toHaveValue('6000');
+  await expect(effort).toHaveValue('high');
+  await expect(key).not.toHaveAttribute('required');
   const fetchModels = customForm.getByRole('button', { name: 'Fetch models' });
   const testConnection = customForm.getByRole('button', { name: 'Test connection' });
   await base.fill('https://api.example.test/another-path');

@@ -206,7 +206,14 @@ function CustomApiEditor({ config, title, disabled, error, writer, save, remove 
   }}>
     <div>
       <label htmlFor={`${id}-url`}>{t('API base URL')}</label>
-      <input {...textInput} id={`${id}-url`} name="baseUrl" type="url" required maxLength={2048} disabled={locked} value={baseUrl} placeholder="https://example.com/v1" onChange={event => { setBaseUrl(event.target.value); resetEndpoint(); }}/>
+      <input {...textInput} id={`${id}-url`} name="baseUrl" type="url" required maxLength={2048} disabled={locked} value={baseUrl} placeholder="https://example.com/v1" onChange={event => {
+        const next = event.target.value;
+        const normalized = customApiBaseUrl(next, api);
+        const sameEndpoint = Boolean(normalized && normalized === customApiBaseUrl(baseUrl, api));
+        setBaseUrl(next);
+        if (sameEndpoint) { setProbeError(''); setNotice(''); }
+        else resetEndpoint();
+      }}/>
     </div>
     <div>
       <label htmlFor={`${id}-api`}>{t('API protocol')}</label>

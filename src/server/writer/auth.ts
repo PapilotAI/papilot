@@ -188,9 +188,10 @@ export class WriterCredentials {
     const config = customApi(input, this.custom);
     const model = customModel(config);
     const reasoning = config.effort === 'off' ? undefined : config.effort;
+    const alwaysThinks = config.api === 'google-generative-ai' && config.model.includes('2.5-pro');
     const result = await customStream(this.customStore!.ai, config.api, model, {
       messages: [{ role: 'user', content: 'Reply OK.', timestamp: Date.now() }],
-    }, { apiKey: config.key, reasoning, maxTokens: reasoning ? Math.min(model.maxTokens, 2048) : 16, maxRetries: 0, signal: AbortSignal.timeout(20000) }, true).result();
+    }, { apiKey: config.key, reasoning, maxTokens: reasoning || alwaysThinks ? Math.min(model.maxTokens, 2048) : 16, maxRetries: 0, signal: AbortSignal.timeout(20000) }, true).result();
     if (result.stopReason === 'error' || result.stopReason === 'aborted' || !result.content.length && !result.usage.output) {
       throw new Error(result.errorMessage?.replaceAll(config.key, '[redacted]') || 'The endpoint did not return a valid API response.');
     }
