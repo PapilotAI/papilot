@@ -141,6 +141,10 @@ export function WriterSetup({ writer, online, runtime }: {
   </section>;
 }
 
+function modelSettings({ contextWindow, maxTokens, effort, efforts }: WriterModelSettings = {}): WriterModelSettings {
+  return { contextWindow, maxTokens, effort, efforts };
+}
+
 function CustomApiEditor({ config, title, disabled, error, writer, save, remove }: {
   config?: WriterCustomApi; title: string; disabled: boolean; error: string | null;
   writer: <T>(route: string, body?: unknown) => Promise<T>;
@@ -151,29 +155,34 @@ function CustomApiEditor({ config, title, disabled, error, writer, save, remove 
   const [api, setApi] = useState<WriterApiFormat>(config?.api ?? 'openai-completions');
   const [key, setKey] = useState(''), [model, setModel] = useState(config?.model ?? '');
   const [models, setModels] = useState<WriterListedModel[]>([]), [manual, setManual] = useState(true);
-  const [settings, setSettings] = useState<WriterModelSettings>(() => config ? {
-    contextWindow: config.contextWindow, maxTokens: config.maxTokens, effort: config.effort, efforts: config.efforts,
-  } : {});
+  const [settingsDraft, setSettingsDraft] = useState<WriterCustomApi>();
   const [checking, setChecking] = useState<'models' | 'test' | null>(null), [notice, setNotice] = useState('');
   const [probeError, setProbeError] = useState('');
   const problem = probeError || error;
   useEffect(() => { if (problem) errorRef.current?.focus(); }, [problem]);
   const textInput = { autoComplete: 'off', autoCorrect: 'off', autoCapitalize: 'none', spellCheck: false } as const;
   const locked = disabled || Boolean(checking);
-  const canReuseKey = Boolean(config && customApiBaseUrl(baseUrl, api) === config.baseUrl);
+  const endpoint = customApiBaseUrl(baseUrl, api);
+  const canReuseKey = Boolean(config && endpoint === config.baseUrl);
   const canProbe = Boolean(baseUrl.trim() && (key.trim() || canReuseKey));
+  // Typing an equivalent URL can pass through several other URLs before it is complete.
+  const settingsUrl = endpoint ?? baseUrl;
+  const settings = modelSettings([settingsDraft, config].find(entry => entry && entry.baseUrl === settingsUrl &&
+    (entry.api ?? 'openai-completions') === api && entry.model === model));
   const contextWindow = settings.contextWindow ?? CUSTOM_MODEL_DEFAULTS.contextWindow;
-  function resetEndpoint(clearSettings = true) {
+  function resetDiscovery() {
     setModels([]); setManual(true); setProbeError(''); setNotice('');
-    if (clearSettings) setSettings({});
+  }
+  function setSettings(value: WriterModelSettings, modelId = model) {
+    setSettingsDraft({ baseUrl: settingsUrl, api, model: modelId, ...value });
   }
   function updateSettings(update: WriterModelSettings) {
-    setSettings(previous => ({ ...previous, ...update })); setProbeError(''); setNotice('');
+    setSettings({ ...settings, ...update }); setProbeError(''); setNotice('');
   }
   function changeModel(value: string) {
     if (value !== model) {
       const match = models.find(item => item.id === value);
-      setSettings(match ? { contextWindow: match.contextWindow, maxTokens: match.maxTokens, effort: match.effort, efforts: match.efforts } : {});
+      if (match) setSettings(modelSettings(match), value);
     }
     setModel(value); setProbeError(''); setNotice('');
   }
@@ -186,11 +195,11 @@ function CustomApiEditor({ config, title, disabled, error, writer, save, remove 
         const found = result.details ?? result.models.map(id => ({ id }));
         setModels(found);
         const match = result.details?.find(item => item.id === model);
-        if (match) setSettings(previous => ({
-          contextWindow: previous.contextWindow ?? match.contextWindow, maxTokens: previous.maxTokens ?? match.maxTokens,
-          effort: previous.effort && (previous.effort === 'off' || !match.efforts || match.efforts.includes(previous.effort)) ? previous.effort : match.effort,
-          efforts: match.efforts ?? previous.efforts,
-        }));
+        if (match) setSettings({
+          contextWindow: settings.contextWindow ?? match.contextWindow, maxTokens: settings.maxTokens ?? match.maxTokens,
+          effort: settings.effort && (settings.effort === 'off' || !match.efforts || match.efforts.includes(settings.effort)) ? settings.effort : match.effort,
+          efforts: match.efforts ?? settings.efforts,
+        });
         setManual(!result.models.length);
         if (!result.models.length) setNotice(t('No models returned. Enter a model ID.'));
       } else {
@@ -209,22 +218,22 @@ function CustomApiEditor({ config, title, disabled, error, writer, save, remove 
       <input {...textInput} id={`${id}-url`} name="baseUrl" type="url" required maxLength={2048} disabled={locked} value={baseUrl} placeholder="https://example.com/v1" onChange={event => {
         const next = event.target.value;
         const normalized = customApiBaseUrl(next, api);
-        const sameEndpoint = Boolean(normalized && normalized === customApiBaseUrl(baseUrl, api));
+        const sameEndpoint = Boolean(normalized && normalized === endpoint);
         setBaseUrl(next);
         if (sameEndpoint) { setProbeError(''); setNotice(''); }
-        else resetEndpoint();
+        else resetDiscovery();
       }}/>
     </div>
     <div>
       <label htmlFor={`${id}-api`}>{t('API protocol')}</label>
-      <select id={`${id}-api`} value={api} disabled={locked} onChange={event => { setApi(event.target.value as WriterApiFormat); resetEndpoint(); }}>
+      <select id={`${id}-api`} value={api} disabled={locked} onChange={event => { setApi(event.target.value as WriterApiFormat); resetDiscovery(); }}>
         <option value="openai-completions">OpenAI Chat Completions</option><option value="openai-responses">OpenAI Responses</option>
         <option value="anthropic-messages">Anthropic Messages</option><option value="google-generative-ai">Google Gemini</option>
       </select>
     </div>
     <div>
       <label htmlFor={`${id}-key`}>{t('API key')}</label>
-      <input id={`${id}-key`} name="key" type="password" autoComplete="new-password" spellCheck={false} required={!canReuseKey} maxLength={4096} disabled={locked} value={key} onChange={event => { setKey(event.target.value); resetEndpoint(false); }} aria-describedby={canReuseKey ? `${id}-key-help` : undefined}/>
+      <input id={`${id}-key`} name="key" type="password" autoComplete="new-password" spellCheck={false} required={!canReuseKey} maxLength={4096} disabled={locked} value={key} onChange={event => { setKey(event.target.value); resetDiscovery(); }} aria-describedby={canReuseKey ? `${id}-key-help` : undefined}/>
       {canReuseKey && <p id={`${id}-key-help`}>{t('Leave blank to keep the saved key for this URL.')}</p>}
     </div>
     <div>
