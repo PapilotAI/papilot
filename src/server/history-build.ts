@@ -23,18 +23,40 @@ export async function buildHistoryPair(root: string, version: string, tree: stri
     repo.treeIdAsync(tree, project.source_dir),
   ]);
   const historical = { ...project, latexmkrc: null };
+  const pair = new AbortController();
+  const forwardAbort = () => pair.abort(signal!.reason);
+  if (signal) {
+    if (signal.aborted) pair.abort(signal.reason);
+    else signal.addEventListener('abort', forwardAbort, { once: true });
+  }
   async function build(saved: boolean) {
-    try { return await new Builder(saved ? historical : project, repo).build(saved ? version : tree, ['full'], null, { priority: 'foreground', signal }); }
+    try { return await new Builder(saved ? historical : project, repo).build(saved ? version : tree, ['full'], null, { priority: 'foreground', signal: pair.signal }); }
     catch (error) {
       if (!(error instanceof BuildError)) throw error;
       const failure = saved ? new Error('Could not compile the saved version. {reason}') : new Error('Could not compile the current draft. {reason}');
       throw Object.assign(failure, { errorValues: { reason: [error.message, ...error.details].join('\n') } });
     }
   }
-  if (savedSourceTree === currentSourceTree) {
-    const current = await build(false);
-    return { project, old: current, current };
+  try {
+    if (savedSourceTree === currentSourceTree) {
+      const current = await build(false);
+      return { project, old: current, current };
+    }
+    let firstFailure: unknown;
+    let failed = false;
+    const run = async (saved: boolean) => {
+      try { return await build(saved); }
+      catch (error) {
+        if (!failed) { failed = true; firstFailure = error; pair.abort(); }
+        throw error;
+      }
+    };
+    const [oldResult, currentResult] = await Promise.allSettled([run(true), run(false)]);
+    if (failed) throw firstFailure;
+    if (oldResult.status === 'rejected') throw oldResult.reason;
+    if (currentResult.status === 'rejected') throw currentResult.reason;
+    return { project, old: oldResult.value, current: currentResult.value };
+  } finally {
+    signal?.removeEventListener('abort', forwardAbort);
   }
-  const [old, current] = await Promise.all([build(true), build(false)]);
-  return { project, old, current };
 }
