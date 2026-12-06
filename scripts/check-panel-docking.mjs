@@ -575,6 +575,26 @@ try {
   assert.equal(await closeTabRequest(multi), false, 'no closable tabs in this window leaves native window closing available');
   await other.close(); await multi.close();
 
+  // In a narrow window, closing a tab in the back from the middle button
+  // leaves the tab being read in front, though another group's selection
+  // would otherwise take its place.
+  const narrow = await browser.newPage({ locale: 'en-US', viewport: { width: 800, height: 900 } });
+  await narrow.addInitScript(() => {
+    localStorage.setItem('papilot:project', 'paper'); localStorage.setItem('papilot:language', 'en'); localStorage.setItem('papilot:task', '');
+    localStorage.setItem('papilot:panels', JSON.stringify({ groups: [
+      { id: 'g1', dock: 'right', tabs: ['new', 'chat:ask-1'], selected: 'new' },
+      { id: 'g2', dock: 'right', tabs: ['chat:ask-2'], selected: 'chat:ask-2' },
+    ], sizes: {} }));
+  });
+  await narrow.goto(`http://127.0.0.1:${listener.port}`);
+  const narrowTab = id => narrow.locator(`[data-tab="${id}"] [role=tab]`);
+  await narrowTab('chat:ask-2').click();
+  await expect(narrowTab('chat:ask-2')).toHaveAttribute('aria-selected', 'true');
+  await narrowTab('chat:ask-1').click({ button: 'middle' });
+  await expect(narrowTab('chat:ask-1')).toHaveCount(0);
+  await expect(narrowTab('chat:ask-2')).toHaveAttribute('aria-selected', 'true');
+  await narrow.close();
+
   assert.deepEqual(errors, []);
   console.log('PASS: the side panels are tab groups: tabs move between groups, split, dock on an edge or float, by dragging or from the menu; each task opened adds its chat as a tab; groups dock right, left and at the bottom, float, move, resize, fill the window, hide, open in a window of their own from the menu or by dragging out and dock again when it closes, cancel with Escape, keep their place across reloads, narrow windows and the move from the panel saved before, and reset');
 } catch (error) {

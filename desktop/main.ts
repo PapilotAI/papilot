@@ -65,14 +65,16 @@ function zoom(direction: 'in' | 'out' | 'reset') {
   window?.webContents.send('papilot:zoom', direction);
 }
 // Ask the focused window's tabs before closing that window. This also
-// reaches tab groups portaled into a pop-out's document.
+// reaches tab groups portaled into a pop-out's document. With no tab to
+// close, only a window whose closing keeps the app running closes: closing
+// the Windows or Linux main window would quit and stop running tasks.
 const closingTabs = new Set<BrowserWindow>();
 async function closeActiveTab(target: BrowserWindow | undefined) {
   if (!target || target.isDestroyed() || closingTabs.has(target)) return;
   closingTabs.add(target);
   try {
     const handled = await target.webContents.executeJavaScript("!window.dispatchEvent(new Event('papilot:close-tab', { cancelable: true }))");
-    if (!handled && !target.isDestroyed()) target.close();
+    if (!handled && !target.isDestroyed() && (process.platform === 'darwin' || target !== window)) target.close();
   } catch (error) { console.warn('Could not close the active tab:', error); }
   finally { closingTabs.delete(target); }
 }

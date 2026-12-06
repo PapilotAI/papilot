@@ -298,8 +298,11 @@ export function PanelGroups({ panels, tabs, enabled, middle, lead, title, label,
       const group = target?.closest?.('.panel-group');
       if (!group) return;
       activeGroups.current.set(group.ownerDocument, group.getAttribute('data-group')!);
-      const tab = target?.closest('.panel-tab')?.getAttribute('data-tab')
-        ?? (group.getAttribute('data-group') === 'single' ? single : shown.find(entry => entry.group.id === group.getAttribute('data-group'))?.selected);
+      // Choosing a tab brings it forward already. Pressing one to close it,
+      // with its cross or the middle button, must not, or a narrow window
+      // would show another tab once it closes.
+      if (target?.closest('.panel-tab')) return;
+      const tab = group.getAttribute('data-group') === 'single' ? single : shown.find(entry => entry.group.id === group.getAttribute('data-group'))?.selected;
       if (tab) panels.setActive(tab);
     };
     const close = (event: Event) => {
