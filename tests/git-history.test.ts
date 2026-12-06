@@ -1,10 +1,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
+import { once } from 'node:events';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { Builder, BuildError } from '../engine/src/core/build.ts';
 import { gitHistory, gitVersion, gitVersionDiff, gitRestoreVersion } from '../src/server/git-history.ts';
+import { buildHistoryPair } from '../src/server/history-build.ts';
 import { Manuscripts } from '../src/server/manuscript.ts';
 
 function fixture(t: test.TestContext) {
@@ -372,6 +375,41 @@ test('editing outside source_dir still reuses the trusted build when comparing w
     assert.equal(compared.oldKey, compared.currentKey);
     assert.deepEqual(compared.differences, []);
   } finally { manuscripts.forgetProject('paper'); }
+});
+
+test('a history build failure cancels its sibling and preserves the failing side and reason', async t => {
+  const { root, git, write, commit } = fixture(t);
+  write('.latexmkrc', '# Project build settings\n');
+  write('main.tex', '\\documentclass{article}\n\\begin{document}Saved.\\end{document}\n');
+  const saved = commit('Saved draft');
+  write('main.tex', '\\documentclass{article}\n\\begin{document}Current.\\end{document}\n');
+  git('add', 'main.tex');
+  const current = git('write-tree');
+
+  for (const [side, failing] of [['saved version', saved], ['current draft', current]]) {
+    await t.test(side, async t => {
+      const request = new AbortController();
+      t.after(() => request.abort());
+      let siblingFinished = false;
+      t.mock.method(Builder.prototype, 'build', async function (this: Builder, ...args: Parameters<Builder['build']>) {
+        const [rev, , , options] = args;
+        assert.equal(this.project.latexmkrc, rev === saved ? null : '.latexmkrc');
+        if (rev === failing) throw new BuildError('Compilation failed', ['Missing figure']);
+        const signal = options?.signal;
+        assert.ok(signal);
+        if (!signal.aborted) await once(signal, 'abort');
+        // The cancelled build still has asynchronous cleanup to finish.
+        await new Promise<void>(resolve => setImmediate(resolve));
+        siblingFinished = true;
+        throw new Error('Other build cancelled');
+      });
+      await assert.rejects(buildHistoryPair(root, saved, current, 'main.tex', request.signal), {
+        message: `Could not compile the ${side}. {reason}`, errorValues: { reason: 'Compilation failed\nMissing figure' },
+      });
+      assert.ok(siblingFinished, 'the other build must finish cancelling before the comparison rejects');
+      assert.equal(request.signal.aborted, false);
+    });
+  }
 });
 
 test('Manuscripts.state snapshots the working tree if an in-flight build settles mid-poll', async t => {
