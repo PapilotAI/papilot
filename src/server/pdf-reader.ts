@@ -23,6 +23,8 @@ interface SectionDocument {
 export class PdfReader {
   private reader: PdfReadWorker;
   private sectionReader: PdfReadWorker;
+  private comparisonReader: PdfReadWorker;
+  private comparisonQueue = Promise.resolve();
   private stopped = false;
   // Retain only plain outline/assignment data when the PDF worker goes idle.
   // Twenty recent builds bounds history, matching other manuscript caches.
@@ -32,13 +34,35 @@ export class PdfReader {
     // Even the first trace/outline read can be expensive on a long paper.
     // Section analysis must never queue in front of an interactive location.
     this.sectionReader = new PdfReadWorker(idleMs);
+    this.comparisonReader = new PdfReadWorker(idleMs);
   }
 
   /** The text under a marked region of a PDF page and the source lines it
    *  came from; null when the page does not exist. */
   locate(request: MarkRequest): Promise<Located | null> { return this.call('locate', request); }
-  differences(before: BuildInfo, after: BuildInfo, main: string, sourceDir: string): Promise<GitPdfComparison['differences']> {
-    return this.sectionReader.call('differences', { before, after, main, sourceDir });
+  differences(before: BuildInfo, after: BuildInfo, main: string, sourceDir: string, signal?: AbortSignal): Promise<GitPdfComparison['differences']> {
+    // MuPDF cannot process a cancellation message during a synchronous diff.
+    // Give it one worker, with only the active job posted so terminating it
+    // never interrupts another comparison or an interactive outline read.
+    return new Promise((resolve, reject) => {
+      signal?.throwIfAborted();
+      let running = false, stopping: Promise<void> | undefined;
+      const cancel = () => {
+        if (running) stopping = this.comparisonReader.interrupt(signal!.reason);
+        reject(signal!.reason);
+      };
+      signal?.addEventListener('abort', cancel, { once: true });
+      this.comparisonQueue = this.comparisonQueue.then(async () => {
+        if (signal?.aborted) return;
+        running = true;
+        try {
+          resolve(await this.comparisonReader.call<GitPdfComparison['differences']>('differences', { before, after, main, sourceDir }));
+        } finally {
+          signal?.removeEventListener('abort', cancel);
+          await stopping;
+        }
+      }).catch(reject);
+    });
   }
   /** Notes from earlier PDFs placed on the current one, in order; null for
    *  a note whose place is not proven. */
@@ -120,7 +144,7 @@ export class PdfReader {
   async stop() {
     this.stopped = true;
     this.sectionDocuments.clear();
-    await Promise.all([this.reader.stop(), this.sectionReader.stop()]);
+    await Promise.all([this.reader.stop(), this.sectionReader.stop(), this.comparisonReader.stop(), this.comparisonQueue]);
   }
 }
 
@@ -177,11 +201,14 @@ class PdfReadWorker {
     for (const job of this.jobs.values()) job.reject(error);
     this.jobs.clear();
   }
-  async stop() {
-    this.stopped = true;
+  async interrupt(reason: Error) {
     clearTimeout(this.idle);
     const worker = this.worker;
-    if (worker) this.lost(worker, new Error('The server is shutting down.'));
+    if (worker) this.lost(worker, reason);
     await worker?.terminate();
+  }
+  stop() {
+    this.stopped = true;
+    return this.interrupt(new Error('The server is shutting down.'));
   }
 }

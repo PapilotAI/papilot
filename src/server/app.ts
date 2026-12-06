@@ -1271,11 +1271,14 @@ export async function buildApp(options: AppOptions) {
   app.get<{ Params: { id: string; hash: string } }>('/api/projects/:id/git/history/:hash', project(), request => gitVersion(store.project(request.params.id).path, request.params.hash));
   app.get<{ Params: { id: string; hash: string }; Querystring: { path?: string } }>('/api/projects/:id/git/history/:hash/diff', project(), request => gitVersionDiff(store.project(request.params.id).path, request.params.hash, string(request.query.path, 'File path', 4096)));
   app.post<{ Params: { id: string; hash: string } }>('/api/projects/:id/git/history/:hash/compare', project(), async (request, reply) => {
-    const paper = store.project(request.params.id), version = await versionHash(paper.path, request.params.hash);
+    if (reply.raw.destroyed) return;
+    const paper = store.project(request.params.id);
     const controller = new AbortController(), closed = () => controller.abort();
     reply.raw.once('close', closed);
-    try { return await manuscripts.compareVersion(paper.id, paper.path, version, await requestedDocument(request), controller.signal); }
-    finally { reply.raw.off('close', closed); controller.abort(); }
+    try {
+      const version = await versionHash(paper.path, request.params.hash);
+      return await manuscripts.compareVersion(paper.id, paper.path, version, await requestedDocument(request), controller.signal);
+    } finally { reply.raw.off('close', closed); controller.abort(); }
   });
   app.get<{ Params: { id: string; hash: string }; Querystring: { key?: string } }>('/api/projects/:id/git/history/:hash/manuscript.pdf', project(), (request, reply) => {
     const paper = store.project(request.params.id), pdf = manuscripts.versionPdf(paper.id, paper.path, request.params.hash, String(request.query.key || ''));

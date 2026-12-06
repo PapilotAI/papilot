@@ -2,7 +2,7 @@
 // screen, then send a native PDF note to the new-task composer.
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { EventEmitter } from 'node:events';
+import { EventEmitter, once } from 'node:events';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -37,6 +37,11 @@ const workspace = new Workspace(store, new InertAgent(), async () => { throw new
 store.saveProject({ id: 'paper', name: 'Coastal bird survey', path: root, createdAt: 1 });
 const listener = { kind: 'local', port: 0, publicOrigin: '', owner: '' };
 const server = await buildApp({ store, workspace, manuscripts, listener, csrf: 'history-check', serialGit: gitQueue(), dist: path.resolve('dist'), version: 'test' });
+server.addHook('preHandler', (request, reply, done) => {
+  done();
+  // Deliver the transport's close event while the route is awaiting Git.
+  if (request.headers['x-fixture-disconnect']) reply.raw.emit('close');
+});
 await server.listen({ host: '127.0.0.1', port: 0 }); listener.port = server.server.address().port;
 const browser = await chromium.launch({ channel: process.env.PAPILOT_BROWSER_CHANNEL || 'chrome', headless: true });
 const context = await browser.newContext({ locale: 'en-US', viewport: { width: 1440, height: 900 }, colorScheme: 'light' });
@@ -45,6 +50,16 @@ const errors = []; page.on('pageerror', error => errors.push(error.message));
 fs.mkdirSync('test-results', { recursive: true });
 const shot = name => page.screenshot({ path: 'test-results/history-comparison-' + name + '.png', animations: 'disabled' });
 try {
+  const compareUrl = 'http://127.0.0.1:' + listener.port + '/api/projects/paper/git/history/' + version + '/compare';
+  const disconnected = await fetch(compareUrl, { method: 'POST', headers: { 'x-papilot-token': 'history-check', 'x-fixture-disconnect': '1' } });
+  assert.match((await disconnected.json()).error || '', /aborted/i);
+  // Disconnect a real client after both LaTeX builds, when the PDF worker starts.
+  const controller = new AbortController();
+  const started = once(process, 'worker', { signal: AbortSignal.timeout(60000) });
+  const pending = fetch(compareUrl, { method: 'POST', headers: { 'x-papilot-token': 'history-check' }, signal: controller.signal });
+  const [abandonedWorker] = await Promise.race([started, pending.then(response => { throw new Error('Unexpected early response: ' + response.status); })]);
+  controller.abort();
+  await assert.rejects(pending, { name: 'AbortError' });
   await page.addInitScript(() => { localStorage.setItem('papilot:project', 'paper'); localStorage.setItem('papilot:page', 'git'); localStorage.setItem('papilot:language', 'en'); });
   await page.goto('http://127.0.0.1:' + listener.port);
   await page.locator('.git-detail-switcher').getByRole('button', { name: 'Version history', exact: true }).click();
@@ -55,6 +70,7 @@ try {
   const result = await response;
   assert.equal(result.status(), 200, await result.text());
   const compared = await result.json(), dialog = page.locator('dialog.history-comparison');
+  assert.equal(abandonedWorker.threadId, -1, 'the disconnected request released its worker before the new comparison finished');
   const past = dialog.getByRole('region', { name: 'Saved version' }), current = dialog.getByRole('region', { name: 'Current draft' });
   const word = (side, text) => side.locator('.textLayer span').filter({ hasText: text }).first();
   await expect(word(past, 'gulls')).toBeVisible({ timeout: 60000 });
@@ -158,7 +174,7 @@ try {
   await include.click(); await expect(include).toHaveAttribute('aria-pressed', 'false');
   await include.click(); await expect(include).toHaveAttribute('aria-pressed', 'true');
   assert.deepEqual(errors, []);
-  console.log('PASS: actual historical and uncommitted PDFs, highlights, manuscript note and task selection, stale protection, Git isolation, desktop and mobile');
+  console.log('PASS: comparison cancellation and refresh, actual historical and uncommitted PDFs, highlights, manuscript note and task selection, stale protection, Git isolation, desktop and mobile');
 } catch (error) {
   await shot('failure').catch(() => {}); throw error;
 } finally {

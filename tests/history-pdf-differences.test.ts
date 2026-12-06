@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { once } from 'node:events';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -23,6 +24,27 @@ function pdf(root: string, name: string, pages: string[]): BuildInfo {
 }
 const line = (text: string, y = 230) => `BT /F 12 Tf 30 ${y} Td (${text}) Tj ET\n`;
 const covers = (rects: Rect[], x: number, y: number) => rects.some(r => r[0] < x && x < r[2] && r[1] < y && y < r[3]);
+
+test('cancelling history comparisons releases their worker and leaves other PDF reads available', async t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'papilot-pdf-cancel-')), reader = new PdfReader();
+  t.after(async () => { await reader.stop(); fs.rmSync(root, { recursive: true, force: true }); });
+  const before = pdf(root, 'before', [line('First result.')]), after = pdf(root, 'after', [line('Revised result.')]);
+  const compare = (signal?: AbortSignal) => reader.differences(before, after, 'main.tex', '', signal);
+  const active = new AbortController(), queued = new AbortController();
+  const started = once(process, 'worker');
+  const first = compare(active.signal);
+  const [worker] = await started;
+  const outline = reader.sections({ pdf: after.pdf, root, sourceDir: '' }, after.key, []);
+  const second = compare(queued.signal), refreshed = compare();
+  const cancelled = Promise.all([first, second].map(job => assert.rejects(job, { name: 'AbortError' })));
+  queued.abort();
+  active.abort();
+  await cancelled;
+  assert.ok((await refreshed).length);
+  assert.equal(worker.threadId, -1, 'the cancelled worker exited before the refreshed comparison finished');
+  assert.deepEqual((await outline).sections, []);
+  await assert.rejects(compare(active.signal), { name: 'AbortError' });
+});
 
 test('PDF comparisons pair changed words, preserve one-sided edits and use page fractions', async t => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'papilot-pdf-words-')), reader = new PdfReader();

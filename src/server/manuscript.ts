@@ -731,11 +731,13 @@ export class Manuscripts extends EventEmitter {
   /** Build the selected commit and a frozen working tree with the manuscript's
    * ordinary settings. The current PDF has exactly the key used by its notes. */
   async compareVersion(projectId: string, root: string, version: string, document?: string, signal?: AbortSignal): Promise<GitPdfComparison> {
+    signal?.throwIfAborted();
     const currentTree = await this.snapshot(root);
+    signal?.throwIfAborted();
     const { project, old, current } = await buildHistoryPair(root, version, currentTree, document, signal);
     signal?.throwIfAborted();
     const oldKey = previewKey(old.key, old.pdf, old.root), currentKey = previewKey(current.key, current.pdf, current.root);
-    const differences = old.key === current.key ? [] : await this.pdfReader.differences(old, current, project.main, project.source_dir);
+    const differences = old.key === current.key ? [] : await this.pdfReader.differences(old, current, project.main, project.source_dir, signal);
     signal?.throwIfAborted();
     // Historical pages have a separate read-only address. Only the working
     // snapshot joins the manuscript previews on which a note can be written.

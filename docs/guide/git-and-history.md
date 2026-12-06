@@ -18,7 +18,7 @@ Neither **Apply** nor **Commit** inside a task review pushes to a remote reposit
 ## Version history and restore
 
 - Expand any commit under **Version history** to inspect which files changed in that snapshot.
-- Choose **Compare with current draft** to see that version beside the PDF of your saved working files, including uncommitted edits. Both sides use the current root document and compiler settings. Use the arrows to move between highlighted differences.
+- Choose **Compare with current draft** to see that version beside the PDF of your saved working files, including uncommitted edits. Both sides use the current root document and compiler settings. Use the arrows to move between highlighted differences. Closing the comparison stops any remaining PDF processing.
 - Add a note on the **Current draft** PDF. It appears in the manuscript’s **My notes** panel and can be included in a task. If the manuscript changes while you are writing a note, choose **Refresh comparison**. Select the passage again to place your unsaved comment on the updated PDF.
 - Choose **Restore this version** to create a new forward commit restoring that snapshot's contents — your existing commit history stays intact and never gets force-rewritten.
 
