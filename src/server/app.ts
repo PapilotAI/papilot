@@ -583,6 +583,14 @@ export async function buildApp(options: AppOptions) {
     credentials.setCustomApi((request.body || {}) as Record<string, unknown>);
     return credentials.status();
   });
+  app.post('/api/writer/custom-api/models', async request => {
+    const details = await (await writer()).fetchCustomModels((request.body || {}) as Record<string, unknown>);
+    return { models: details.map(model => model.id), details };
+  });
+  app.post('/api/writer/custom-api/test', async request => {
+    await (await writer()).testCustomConnection((request.body || {}) as Record<string, unknown>);
+    return { ok: true };
+  });
   app.post<{ Params: { provider: string } }>('/api/writer/providers/:provider/remove', async request => { const credentials = await writer(); credentials.remove(request.params.provider); return credentials.status(); });
   app.post('/api/writer/logins', async request => {
     const body = (request.body || {}) as any, credentials = await writer();

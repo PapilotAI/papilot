@@ -1,5 +1,6 @@
 import { useEffect, useId, useRef, useState } from 'react';
-import type { RuntimeStatus, WriterAuth, WriterCustomApi, WriterProvider } from '../shared.ts';
+import { CUSTOM_MODEL_DEFAULTS, customApiBaseUrl, writerEfforts, type RuntimeStatus, type WriterApiFormat, type WriterAuth, type WriterCustomApi, type WriterListedModel, type WriterModelSettings, type WriterProvider } from '../shared.ts';
+import { effortName } from './effort-slider.tsx';
 import { BrandIcon, type Brand } from './brand-icon.tsx';
 import { Icon } from './icons.tsx';
 import { errorText, t } from './i18n.ts';
@@ -13,7 +14,7 @@ function ProviderMark({ id }: { id: string }) {
 // Provider credentials remain local to Papilot. Only the selected key editor is
 // mounted; subscription sign-ins keep their existing polling and redirect flow.
 export function WriterSetup({ writer, online, runtime }: {
-  writer: (route: string, body?: unknown) => Promise<WriterAuth>;
+  writer: <T = WriterAuth>(route: string, body?: unknown) => Promise<T>;
   online: boolean;
   runtime?: RuntimeStatus;
 }) {
@@ -80,7 +81,7 @@ export function WriterSetup({ writer, online, runtime }: {
   const selectedEditor = selectedProvider && <div className="writer-key-editor" id={editorId} ref={editor} onKeyDown={event => { if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); if (!busy) closeEditor(); } }}>
     <header><div><ProviderMark id={selectedProvider.id}/><h6 id={`${editorId}-title`} tabIndex={-1}>{providerName(selectedProvider)}</h6></div><button type="button" className="icon-button" aria-label={t('Close')} disabled={Boolean(busy)} onClick={closeEditor}><Icon name="close" size={15}/></button></header>
     {selectedProvider.kind === 'custom' ? <CustomApiEditor config={auth.customApi} title={`${editorId}-title`} disabled={unavailable} error={error}
-      save={body => void act(selectedProvider.id, '/custom-api', body).then(ok => { if (ok) closeEditor(); })}
+      writer={writer} save={body => void act(selectedProvider.id, '/custom-api', body).then(ok => { if (ok) closeEditor(); })}
       remove={() => void act(selectedProvider.id, `/providers/${selectedProvider.id}/remove`).then(ok => { if (ok) closeEditor(); })}/>
     : selectedProvider.configured ? <div className="writer-key-connected">
       <p><Icon name={selectedProvider.kind === 'gateway' && gatewayFailed ? 'info' : 'check'} size={15}/>{selectedProvider.source === 'environment' ? t('From {variable}', { variable: selectedProvider.env || '' }) : t('Saved')}</p>
@@ -140,36 +141,133 @@ export function WriterSetup({ writer, online, runtime }: {
   </section>;
 }
 
-function CustomApiEditor({ config, title, disabled, error, save, remove }: {
+function modelSettings({ contextWindow, maxTokens, effort, efforts }: WriterModelSettings = {}): WriterModelSettings {
+  return { contextWindow, maxTokens, effort, efforts };
+}
+
+function CustomApiEditor({ config, title, disabled, error, writer, save, remove }: {
   config?: WriterCustomApi; title: string; disabled: boolean; error: string | null;
+  writer: <T>(route: string, body?: unknown) => Promise<T>;
   save: (body: WriterCustomApi & { key: string }) => void; remove: () => void;
 }) {
   const id = useId(), errorRef = useRef<HTMLParagraphElement>(null);
-  useEffect(() => { if (error) errorRef.current?.focus(); }, [error]);
+  const [baseUrl, setBaseUrl] = useState(config?.baseUrl ?? '');
+  const [api, setApi] = useState<WriterApiFormat>(config?.api ?? 'openai-completions');
+  const [key, setKey] = useState(''), [model, setModel] = useState(config?.model ?? '');
+  const [models, setModels] = useState<WriterListedModel[]>([]), [manual, setManual] = useState(true);
+  const [settingsDraft, setSettingsDraft] = useState<WriterCustomApi>();
+  const [checking, setChecking] = useState<'models' | 'test' | null>(null), [notice, setNotice] = useState('');
+  const [probeError, setProbeError] = useState('');
+  const problem = probeError || error;
+  useEffect(() => { if (problem) errorRef.current?.focus(); }, [problem]);
   const textInput = { autoComplete: 'off', autoCorrect: 'off', autoCapitalize: 'none', spellCheck: false } as const;
+  const locked = disabled || Boolean(checking);
+  const endpoint = customApiBaseUrl(baseUrl, api);
+  const canReuseKey = Boolean(config && endpoint === config.baseUrl);
+  const canProbe = Boolean(baseUrl.trim() && (key.trim() || canReuseKey));
+  // Typing an equivalent URL can pass through several other URLs before it is complete.
+  const settingsUrl = endpoint ?? baseUrl;
+  const settings = modelSettings([settingsDraft, config].find(entry => entry && entry.baseUrl === settingsUrl &&
+    (entry.api ?? 'openai-completions') === api && entry.model === model));
+  const contextWindow = settings.contextWindow ?? CUSTOM_MODEL_DEFAULTS.contextWindow;
+  function resetDiscovery() {
+    setModels([]); setManual(true); setProbeError(''); setNotice('');
+  }
+  function setSettings(value: WriterModelSettings, modelId = model) {
+    setSettingsDraft({ baseUrl: settingsUrl, api, model: modelId, ...value });
+  }
+  function updateSettings(update: WriterModelSettings) {
+    setSettings({ ...settings, ...update }); setProbeError(''); setNotice('');
+  }
+  function changeModel(value: string) {
+    if (value !== model) {
+      const match = models.find(item => item.id === value);
+      if (match) setSettings(modelSettings(match), value);
+    }
+    setModel(value); setProbeError(''); setNotice('');
+  }
+  async function probe(action: 'models' | 'test') {
+    setChecking(action); setProbeError(''); setNotice('');
+    try {
+      const draft = { baseUrl, api, key, model, ...settings };
+      if (action === 'models') {
+        const result = await writer<{ models: string[]; details?: WriterListedModel[] }>('/custom-api/models', draft);
+        const found = result.details ?? result.models.map(id => ({ id }));
+        setModels(found);
+        const match = result.details?.find(item => item.id === model);
+        if (match) setSettings({
+          contextWindow: settings.contextWindow ?? match.contextWindow, maxTokens: settings.maxTokens ?? match.maxTokens,
+          effort: settings.effort && (settings.effort === 'off' || !match.efforts || match.efforts.includes(settings.effort)) ? settings.effort : match.effort,
+          efforts: match.efforts ?? settings.efforts,
+        });
+        setManual(!result.models.length);
+        if (!result.models.length) setNotice(t('No models returned. Enter a model ID.'));
+      } else {
+        await writer('/custom-api/test', draft);
+        setNotice(t('Connection successful'));
+      }
+    } catch (e) { setProbeError(e instanceof Error ? e.message : String(e)); }
+    finally { setChecking(null); }
+  }
   return <form className="writer-custom-api" aria-labelledby={title} method="post" onSubmit={event => {
     event.preventDefault();
-    const form = new FormData(event.currentTarget);
-    save({ baseUrl: String(form.get('baseUrl')), model: String(form.get('model')), key: String(form.get('key')) });
+    if (!locked) { setProbeError(''); save({ baseUrl, model, key, api, ...settings }); }
   }}>
     <div>
       <label htmlFor={`${id}-url`}>{t('API base URL')}</label>
-      <input {...textInput} id={`${id}-url`} name="baseUrl" type="url" required maxLength={2048} defaultValue={config?.baseUrl} placeholder="https://example.com/v1" aria-describedby={`${id}-url-help`}/>
-      <p id={`${id}-url-help`}>{t('Use an OpenAI-compatible Chat Completions endpoint.')}</p>
+      <input {...textInput} id={`${id}-url`} name="baseUrl" type="url" required maxLength={2048} disabled={locked} value={baseUrl} placeholder="https://example.com/v1" onChange={event => {
+        const next = event.target.value;
+        const normalized = customApiBaseUrl(next, api);
+        const sameEndpoint = Boolean(normalized && normalized === endpoint);
+        setBaseUrl(next);
+        if (sameEndpoint) { setProbeError(''); setNotice(''); }
+        else resetDiscovery();
+      }}/>
     </div>
     <div>
-      <label htmlFor={`${id}-model`}>{t('Model ID')}</label>
-      <input {...textInput} id={`${id}-model`} name="model" required maxLength={160} defaultValue={config?.model}/>
+      <label htmlFor={`${id}-api`}>{t('API protocol')}</label>
+      <select id={`${id}-api`} value={api} disabled={locked} onChange={event => { setApi(event.target.value as WriterApiFormat); resetDiscovery(); }}>
+        <option value="openai-completions">OpenAI Chat Completions</option><option value="openai-responses">OpenAI Responses</option>
+        <option value="anthropic-messages">Anthropic Messages</option><option value="google-generative-ai">Google Gemini</option>
+      </select>
     </div>
     <div>
       <label htmlFor={`${id}-key`}>{t('API key')}</label>
-      <input id={`${id}-key`} name="key" type="password" autoComplete="new-password" spellCheck={false} required={!config} maxLength={4096} aria-describedby={config ? `${id}-key-help` : undefined}/>
-      {config && <p id={`${id}-key-help`}>{t('Leave blank to keep the saved key for this URL.')}</p>}
+      <input id={`${id}-key`} name="key" type="password" autoComplete="new-password" spellCheck={false} required={!canReuseKey} maxLength={4096} disabled={locked} value={key} onChange={event => { setKey(event.target.value); resetDiscovery(); }} aria-describedby={canReuseKey ? `${id}-key-help` : undefined}/>
+      {canReuseKey && <p id={`${id}-key-help`}>{t('Leave blank to keep the saved key for this URL.')}</p>}
     </div>
-    {error && <p ref={errorRef} className="runtime-agent-error writer-error" role="alert" tabIndex={-1}>{errorText(error)}</p>}
+    <div>
+      <label htmlFor={`${id}-model`}>{t('Model ID')}</label>
+      {manual
+        ? <input {...textInput} id={`${id}-model`} name="model" required maxLength={160} disabled={locked} value={model} onChange={event => changeModel(event.target.value)}/>
+        : <select id={`${id}-model`} name="model" required disabled={locked} value={model} onChange={event => changeModel(event.target.value)}>
+            {!model && <option value="" disabled>{t('Choose a model')}</option>}
+            {model && !models.some(item => item.id === model) && <option>{model}</option>}
+            {models.map(item => <option key={item.id}>{item.id}</option>)}
+          </select>}
+    </div>
     <div className="writer-custom-actions">
-      {config && <button type="button" className="button secondary compact" disabled={disabled} onClick={remove}>{t('Remove')}</button>}
-      <button type="submit" className="button primary compact" disabled={disabled}>{t('Save')}</button>
+      <button type="button" className="button secondary compact" disabled={locked || !canProbe} onClick={() => void probe('models')}>{checking === 'models' && <span className="spinner"/>}{t('Fetch models')}</button>
+      {!manual && <button type="button" className="button secondary compact" disabled={locked} onClick={() => setManual(true)}>{t('Enter manually')}</button>}
+      <button type="button" className="button secondary compact" disabled={locked || !model.trim() || !canProbe} onClick={event => { if (event.currentTarget.form?.reportValidity()) void probe('test'); }}>{checking === 'test' && <span className="spinner"/>}{t('Test connection')}</button>
+    </div>
+    <details className="writer-model-settings" onInvalidCapture={event => { event.currentTarget.open = true; }}>
+      <summary>{t('Model settings')}</summary>
+      <label htmlFor={`${id}-effort`}>{t('Default reasoning effort')}</label>
+      <select id={`${id}-effort`} disabled={locked} value={settings.effort ?? 'off'} onChange={event => updateSettings({ effort: event.target.value as WriterModelSettings['effort'] })}>
+        <option value="off">{t('Off')}</option>
+        {(settings.efforts ?? writerEfforts(api)).map(level => <option key={level} value={level}>{effortName(level)}</option>)}
+      </select>
+      <label htmlFor={`${id}-context`}>{t('Context window (tokens)')}</label>
+      <input id={`${id}-context`} type="number" inputMode="numeric" min="1" step="1" disabled={locked} placeholder={String(CUSTOM_MODEL_DEFAULTS.contextWindow)} value={settings.contextWindow ?? ''} onChange={event => updateSettings({ contextWindow: event.target.value === '' ? undefined : event.target.valueAsNumber })}/>
+      <label htmlFor={`${id}-output`}>{t('Maximum output (tokens)')}</label>
+      <input id={`${id}-output`} type="number" inputMode="numeric" min="1" step="1" max={contextWindow} disabled={locked} placeholder={String(Math.min(contextWindow, CUSTOM_MODEL_DEFAULTS.maxTokens))} value={settings.maxTokens ?? ''} onChange={event => updateSettings({ maxTokens: event.target.value === '' ? undefined : event.target.valueAsNumber })}/>
+    </details>
+    <p role="status" className="writer-probe-status">{notice}</p>
+    {problem && <p ref={errorRef} className="runtime-agent-error writer-error" role="alert" tabIndex={-1}>{errorText(problem)}</p>}
+    <div className="writer-custom-actions">
+      {config && <button type="button" className="button secondary compact" disabled={locked} onClick={remove}>{t('Remove')}</button>}
+      <button type="submit" className="button primary compact" disabled={locked}>{t('Save')}</button>
     </div>
   </form>;
 }
