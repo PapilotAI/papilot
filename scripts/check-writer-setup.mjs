@@ -146,9 +146,15 @@ try {
   await window.fill('90000');
   await output.fill('90001');
   const beforeInvalid = f.calls.length;
-  await customForm.getByRole('button', { name: 'Test connection' }).click();
-  await expect(output).toBeFocused();
+  for (const name of ['Test connection', 'Save']) {
+    await customForm.locator('summary').click();
+    await expect(output).toBeHidden();
+    await customForm.getByRole('button', { name, exact: true }).click();
+    await expect(output).toBeFocused();
+    await expect(output).toBeVisible();
+  }
   assert.equal(f.calls.length, beforeInvalid);
+  await page.screenshot({ animations: 'disabled', path: 'test-results/custom-api-token-validation.png' });
   await output.fill('6000');
   await effort.selectOption('high');
   await customForm.getByRole('button', { name: 'Test connection' }).click();
@@ -176,6 +182,29 @@ try {
   await expect(output).toHaveValue('6000');
   await expect(effort).toHaveValue('high');
   await expect(customForm).toContainText('Leave blank to keep the saved key for this URL.');
+  const fetchModels = customForm.getByRole('button', { name: 'Fetch models' });
+  const testConnection = customForm.getByRole('button', { name: 'Test connection' });
+  await base.fill('https://api.example.test/another-path');
+  await expect(key).toHaveAttribute('required', '');
+  await expect(key).not.toHaveAttribute('aria-describedby');
+  await expect(fetchModels).toBeDisabled();
+  await expect(testConnection).toBeDisabled();
+  await customForm.getByRole('button', { name: 'Save', exact: true }).click();
+  await expect(key).toBeFocused();
+  await base.scrollIntoViewIfNeeded();
+  await page.screenshot({ animations: 'disabled', path: 'test-results/custom-api-changed-endpoint.png' });
+  await key.fill('replacement-fixture-key');
+  await expect(testConnection).toBeEnabled();
+  await key.fill('');
+  await base.fill('https://API.EXAMPLE.TEST:443/v1/');
+  await expect(key).not.toHaveAttribute('required');
+  await expect(fetchModels).toBeEnabled();
+  await expect(testConnection).toBeEnabled();
+  await protocol.selectOption('openai-completions');
+  await base.fill('https://api.example.test/v1/chat/completions/');
+  await expect(key).not.toHaveAttribute('required');
+  await expect(testConnection).toBeEnabled();
+  await base.fill('https://api.example.test/v1');
   await model.fill('org/edited');
   await model.press('Enter');
   await expect(custom).toBeFocused();

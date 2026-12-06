@@ -5,6 +5,11 @@ import type { WriterApiFormat } from '../../shared.ts';
 export type CustomStreamSdk = Pick<typeof import('@mariozechner/pi-ai'), 'createAssistantMessageEventStream'> &
   Pick<typeof import('@mariozechner/pi-coding-agent'), 'estimateTokens'>;
 
+// Keep host networking (including lowercase proxy variables and Windows paths)
+// without exposing other providers' credentials or Node preload options.
+const networkEnv = new Set(['HTTP_PROXY', 'HTTPS_PROXY', 'NO_PROXY', 'ALL_PROXY', 'NODE_USE_ENV_PROXY',
+  'NODE_EXTRA_CA_CERTS', 'NODE_USE_SYSTEM_CA', 'SSL_CERT_FILE', 'SSL_CERT_DIR', 'SYSTEMROOT', 'WINDIR']);
+
 // Pi's provider SDKs use global fetch and some also consult the host's credentials.
 // Isolate both per request so concurrent built-in providers retain their own settings.
 export function customStream(ai: CustomStreamSdk, api: WriterApiFormat, model: Model<Api>, context: Context, options: SimpleStreamOptions = {}, probe = false) {
@@ -26,7 +31,9 @@ export function customStream(ai: CustomStreamSdk, api: WriterApiFormat, model: M
     thinkingBudgets[reasoning] = Math.min(budget, Math.max(0, maxTokens - 1));
   }
   const worker = new Worker(new URL('./custom-stream-worker.mjs', import.meta.url), {
-    execArgv: [], env: {}, workerData: {
+    execArgv: [],
+    env: Object.fromEntries(Object.entries(process.env).filter(([name]) => networkEnv.has(name.toUpperCase()))),
+    workerData: {
       model: { ...model, api, maxTokens }, probe, context: {
         systemPrompt: context.systemPrompt, messages: context.messages,
         tools,

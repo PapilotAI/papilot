@@ -6,7 +6,7 @@ import { customLimits, customRuntimeBase, customSettings, fetchCustomModels, val
 import { customStream, type CustomStreamSdk } from './custom-stream.ts';
 import type { Api, Model } from '@mariozechner/pi-ai';
 import { DATA } from '../paths.ts';
-import { WRITER_EFFORTS, writerEfforts, type WriterApiFormat, type WriterAuth, type WriterCustomApi, type WriterLogin, type WriterProvider } from '../../shared.ts';
+import { customApiBaseUrl, validateGatewayBaseUrl, WRITER_EFFORTS, writerEfforts, type WriterApiFormat, type WriterAuth, type WriterCustomApi, type WriterLogin, type WriterProvider } from '../../shared.ts';
 
 // Papilot Writer's credentials. They live in Papilot's own data folder, never
 // in ~/.pi, so a Pi setup on the same host (its logins, extensions, settings)
@@ -38,6 +38,7 @@ const LOGIN_PROVIDERS: { id: string; name: string }[] = [
 const SUBSCRIPTION_TOKEN = /^sk-ant-oat/;
 const CUSTOM_API = 'custom-api';
 export const GATEWAY_PROVIDER = 'model-gateway';
+export { validateGatewayBaseUrl };
 export type GatewayApiFormat = WriterApiFormat;
 const GATEWAY_APIS = new Set<GatewayApiFormat>(['openai-responses', 'anthropic-messages', 'google-generative-ai', 'openai-completions']);
 export interface WriterGatewayConfig {
@@ -56,19 +57,6 @@ const customId = ({ baseUrl, api }: CustomApi) => `${CUSTOM_API}-${createHash('s
 
 export function parseGatewayApi(value: unknown, fallback: GatewayApiFormat = 'openai-responses'): GatewayApiFormat {
   return typeof value === 'string' && GATEWAY_APIS.has(value as GatewayApiFormat) ? value as GatewayApiFormat : fallback;
-}
-
-/** Validates an HTTPS (or localhost HTTP) gateway URL without credentials,
- *  query string, or fragment. When `allowedOrigin` is given, rejects any
- *  cross-origin URL so model discovery cannot redirect credentials elsewhere. */
-export function validateGatewayBaseUrl(rawUrl: unknown, allowedOrigin?: string): string | null {
-  const trimmed = typeof rawUrl === 'string' ? rawUrl.trim() : '';
-  if (!trimmed || trimmed.length > 2048 || /[?#]/.test(trimmed)) return null;
-  const parsed = URL.parse(trimmed);
-  const loopback = parsed && ['localhost', '127.0.0.1', '[::1]'].includes(parsed.hostname);
-  if (!parsed || (parsed.protocol !== 'https:' && !(loopback && parsed.protocol === 'http:')) || parsed.username || parsed.password) return null;
-  if (allowedOrigin && parsed.origin !== allowedOrigin) return null;
-  return parsed.href.replace(/\/+$/, '');
 }
 
 const isGatewayOnlyEnv = (env: NodeJS.ProcessEnv) => env.PAPILOT_WRITER_GATEWAY_ONLY === '1' || env.PAPILOT_WRITER_GATEWAY_ONLY === 'true';
@@ -100,10 +88,8 @@ function readGatewayConfig(env: NodeJS.ProcessEnv): WriterGatewayConfig | undefi
 function customEndpoint(input: Record<string, unknown>, previous?: CustomApi) {
   const api = input.api === undefined ? 'openai-completions' : input.api;
   if (!GATEWAY_APIS.has(api as WriterApiFormat)) throw new Error('Choose a supported API protocol.');
-  const url = validateGatewayBaseUrl(input.baseUrl);
-  if (!url || url.length > 2048) throw new Error('Enter an HTTPS API base URL, or an HTTP URL on localhost, without credentials, a query or a fragment.');
-  // Keep previously accepted full Chat Completions URLs working.
-  const baseUrl = api === 'openai-completions' ? url.replace(/(?:\/+chat\/completions)+$/, '') : url;
+  const baseUrl = customApiBaseUrl(input.baseUrl, api as WriterApiFormat);
+  if (!baseUrl) throw new Error('Enter an HTTPS API base URL, or an HTTP URL on localhost, without credentials, a query or a fragment.');
   const key = typeof input.key === 'string' ? input.key.trim() : '';
   if (input.key !== undefined && typeof input.key !== 'string') throw new Error('Paste the API key exactly as the provider shows it.');
   if (key && (/[^!-~]/.test(key) || key.length > 4096 || claudeSubscription(key))) throw new Error('Paste the API key exactly as the provider shows it.');

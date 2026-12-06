@@ -399,6 +399,27 @@ export function collaborationConfig(value: unknown, legacyRoutes?: unknown): Col
 // stored by Papilot or read from the environment.
 export interface WriterProvider { id: string; name: string; kind: 'login' | 'key' | 'custom' | 'gateway'; env?: string; configured: boolean; source: 'stored' | 'environment' | null }
 export type WriterApiFormat = 'openai-completions' | 'openai-responses' | 'anthropic-messages' | 'google-generative-ai';
+/** Validate an HTTPS (or localhost HTTP) gateway URL without credentials, a
+ *  query or a fragment. Model discovery may also pin it to an allowed origin. */
+export function validateGatewayBaseUrl(rawUrl: unknown, allowedOrigin?: string): string | null {
+  const trimmed = typeof rawUrl === 'string' ? rawUrl.trim() : '';
+  if (!trimmed || trimmed.length > 2048 || /[?#]/.test(trimmed)) return null;
+  let parsed: URL;
+  try { parsed = new URL(trimmed); } catch { return null; }
+  const loopback = ['localhost', '127.0.0.1', '[::1]'].includes(parsed.hostname);
+  if ((parsed.protocol !== 'https:' && !(loopback && parsed.protocol === 'http:')) || parsed.username || parsed.password) return null;
+  if (allowedOrigin && parsed.origin !== allowedOrigin) return null;
+  return parsed.href.replace(/\/+$/, '');
+}
+
+/** The saved-key identity used by both the settings form and the server. */
+export function customApiBaseUrl(rawUrl: unknown, api: WriterApiFormat): string | null {
+  const url = validateGatewayBaseUrl(rawUrl);
+  if (!url || url.length > 2048) return null;
+  // Earlier releases also accepted a full Chat Completions URL.
+  return api === 'openai-completions' ? url.replace(/(?:\/+chat\/completions)+$/, '') : url;
+}
+
 export const WRITER_EFFORTS = ['minimal', 'low', 'medium', 'high', 'xhigh'] as const;
 export type WriterEffort = typeof WRITER_EFFORTS[number];
 export function writerEfforts(api: WriterApiFormat, advertised = false): readonly WriterEffort[] {

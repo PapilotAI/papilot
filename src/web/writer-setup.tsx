@@ -1,5 +1,5 @@
 import { useEffect, useId, useRef, useState } from 'react';
-import { CUSTOM_MODEL_DEFAULTS, writerEfforts, type RuntimeStatus, type WriterApiFormat, type WriterAuth, type WriterCustomApi, type WriterListedModel, type WriterModelSettings, type WriterProvider } from '../shared.ts';
+import { CUSTOM_MODEL_DEFAULTS, customApiBaseUrl, writerEfforts, type RuntimeStatus, type WriterApiFormat, type WriterAuth, type WriterCustomApi, type WriterListedModel, type WriterModelSettings, type WriterProvider } from '../shared.ts';
 import { effortName } from './effort-slider.tsx';
 import { BrandIcon, type Brand } from './brand-icon.tsx';
 import { Icon } from './icons.tsx';
@@ -160,7 +160,8 @@ function CustomApiEditor({ config, title, disabled, error, writer, save, remove 
   useEffect(() => { if (problem) errorRef.current?.focus(); }, [problem]);
   const textInput = { autoComplete: 'off', autoCorrect: 'off', autoCapitalize: 'none', spellCheck: false } as const;
   const locked = disabled || Boolean(checking);
-  const canProbe = Boolean(baseUrl.trim() && (key.trim() || config));
+  const canReuseKey = Boolean(config && customApiBaseUrl(baseUrl, api) === config.baseUrl);
+  const canProbe = Boolean(baseUrl.trim() && (key.trim() || canReuseKey));
   const contextWindow = settings.contextWindow ?? CUSTOM_MODEL_DEFAULTS.contextWindow;
   function resetEndpoint(clearSettings = true) {
     setModels([]); setManual(true); setProbeError(''); setNotice('');
@@ -216,8 +217,8 @@ function CustomApiEditor({ config, title, disabled, error, writer, save, remove 
     </div>
     <div>
       <label htmlFor={`${id}-key`}>{t('API key')}</label>
-      <input id={`${id}-key`} name="key" type="password" autoComplete="new-password" spellCheck={false} required={!config} maxLength={4096} disabled={locked} value={key} onChange={event => { setKey(event.target.value); resetEndpoint(false); }} aria-describedby={config ? `${id}-key-help` : undefined}/>
-      {config && <p id={`${id}-key-help`}>{t('Leave blank to keep the saved key for this URL.')}</p>}
+      <input id={`${id}-key`} name="key" type="password" autoComplete="new-password" spellCheck={false} required={!canReuseKey} maxLength={4096} disabled={locked} value={key} onChange={event => { setKey(event.target.value); resetEndpoint(false); }} aria-describedby={canReuseKey ? `${id}-key-help` : undefined}/>
+      {canReuseKey && <p id={`${id}-key-help`}>{t('Leave blank to keep the saved key for this URL.')}</p>}
     </div>
     <div>
       <label htmlFor={`${id}-model`}>{t('Model ID')}</label>
@@ -234,7 +235,7 @@ function CustomApiEditor({ config, title, disabled, error, writer, save, remove 
       {!manual && <button type="button" className="button secondary compact" disabled={locked} onClick={() => setManual(true)}>{t('Enter manually')}</button>}
       <button type="button" className="button secondary compact" disabled={locked || !model.trim() || !canProbe} onClick={event => { if (event.currentTarget.form?.reportValidity()) void probe('test'); }}>{checking === 'test' && <span className="spinner"/>}{t('Test connection')}</button>
     </div>
-    <details className="writer-model-settings">
+    <details className="writer-model-settings" onInvalidCapture={event => { event.currentTarget.open = true; }}>
       <summary>{t('Model settings')}</summary>
       <label htmlFor={`${id}-effort`}>{t('Default reasoning effort')}</label>
       <select id={`${id}-effort`} disabled={locked} value={settings.effort ?? 'off'} onChange={event => updateSettings({ effort: event.target.value as WriterModelSettings['effort'] })}>

@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { once } from 'node:events';
+import { createServer } from 'node:http';
 import test from 'node:test';
 import { AuthStorage } from '@mariozechner/pi-coding-agent';
 import Fastify from 'fastify';
@@ -285,6 +286,54 @@ test('discover and test unsaved custom protocols, including paged lists and manu
   await assert.rejects(auth.testCustomConnection({ ...saved, api: 'anthropic-messages', baseUrl: host + '/redirect' }));
   assert.equal(leaked, false);
   await assert.rejects(auth.testCustomConnection({ ...saved, baseUrl: host + '/fail', api: 'openai-completions' }), (err: Error) => /401/.test(err.message) && !err.message.includes(expected));
+});
+
+test('custom connection probes honor the host proxy and its local bypass list', async t => {
+  const writer = createWriter(fixture(t));
+  t.after(() => writer.close());
+  await writer.start();
+  const relay = Fastify();
+  relay.post('/v1/chat/completions', async (request, reply) => {
+    assert.equal(request.headers.authorization, 'Bearer fixture-key');
+    return reply.header('Connection', 'close').type('text/event-stream').send(
+      'data: {"choices":[{"index":0,"delta":{"content":"OK"},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n');
+  });
+  const origin = await relay.listen({ host: '127.0.0.1', port: 0 });
+  t.after(() => relay.close());
+  let proxied = 0;
+  // The fixture proxy can only reach the in-process relay.
+  const proxy = createServer((req, res) => {
+    proxied++;
+    req.url = new URL(req.url!, origin).pathname;
+    relay.server.emit('request', req, res);
+  });
+  proxy.on('connect', (req, socket, head) => {
+    if (req.url !== new URL(origin).host) return socket.destroy();
+    proxied++;
+    socket.write('HTTP/1.1 200 Connection Established\r\n\r\n');
+    if (head.length) socket.unshift(head);
+    relay.server.emit('connection', socket);
+  });
+  proxy.listen(0, '127.0.0.1');
+  await once(proxy, 'listening');
+  t.after(() => new Promise<void>(resolve => proxy.close(() => resolve())));
+  const address = proxy.address();
+  assert.ok(address && typeof address === 'object');
+  const url = 'http://127.0.0.1:' + address.port;
+  const network = { HTTP_PROXY: url, http_proxy: url, NO_PROXY: '', no_proxy: '', NODE_USE_ENV_PROXY: '1' };
+  const previous = Object.keys(network).map(name => [name, process.env[name]] as const);
+  t.after(() => {
+    for (const [name, value] of previous) {
+      if (value === undefined) delete process.env[name]; else process.env[name] = value;
+    }
+  });
+  Object.assign(process.env, network);
+  const draft = { api: 'openai-completions', baseUrl: origin + '/v1', key: 'fixture-key', model: 'writer' };
+  await writer.credentials!.testCustomConnection(draft);
+  assert.equal(proxied, 1);
+  process.env.NO_PROXY = process.env.no_proxy = '127.0.0.1';
+  await writer.credentials!.testCustomConnection(draft);
+  assert.equal(proxied, 1);
 });
 
 test('Writer compacts a custom model conversation at its saved window and continues with the summary', { timeout: 20000 }, async t => {
