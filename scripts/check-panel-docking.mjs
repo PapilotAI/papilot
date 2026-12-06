@@ -93,6 +93,21 @@ try {
   // On the right by default, with New task, as before.
   await expect(home).toHaveAttribute('data-dock', 'right');
   assert.ok((await box(home)).x > (await box(pages)).x);
+
+  // Fresh-load autofocused composer keeps focus and typing across the
+  // single-panel breakpoint without an explicit click or focus() call.
+  const composerDraft = page.getByRole('textbox', { name: 'Describe the revision', exact: true });
+  await expect(composerDraft).toBeFocused();
+  await page.keyboard.type('initial ');
+  await page.setViewportSize({ width: 800, height: 900 });
+  await expect(page.locator('.panel-group[data-group="single"]')).toBeVisible();
+  await expect(composerDraft).toBeFocused();
+  await page.keyboard.type('more');
+  await expect(composerDraft).toHaveValue('initial more');
+  await page.setViewportSize({ width: 1400, height: 900 });
+  await expect(home).toHaveAttribute('data-dock', 'right');
+  await expect(composerDraft).toBeFocused();
+  await composerDraft.fill('');
   await positionOf(home).click();
   await expect(page.getByRole('menuitemradio', { name: 'Dock on the right' })).toHaveAttribute('aria-checked', 'true');
   await page.keyboard.press('Escape');
@@ -361,10 +376,15 @@ try {
   await choose(home, 'Float over the page');
 
   // A narrow window keeps one panel with every tab below the PDF, and a
-  // wider one the groups as they were.
+  // wider one the groups as they were, without dropping composer focus.
+  await composerDraft.focus();
+  await expect(composerDraft).toBeFocused();
   await page.setViewportSize({ width: 800, height: 900 });
   const single = page.locator('.panel-group[data-group="single"]');
   await expect(single).toBeVisible();
+  await expect(composerDraft).toBeFocused();
+  await page.keyboard.type('Resize keeps focus.');
+  await expect(composerDraft).toHaveValue('Resize keeps focus.');
   await expect(positionOf(single)).toHaveCount(0);
   await expect.poll(() => tabs(single)).toEqual(['new*', 'chat:ask-2']);
   s = await box(single); p = await box(pages);
@@ -381,8 +401,13 @@ try {
   await tab('chat:ask-2').click();
   await expect(page.locator('#conversation-panel, .activity-panel').first()).toBeVisible();
   await shot('narrow');
+  await tab('new').click();
+  await composerDraft.focus();
+  await expect(composerDraft).toBeFocused();
   await page.setViewportSize({ width: 1400, height: 900 });
   await expect(home).toHaveAttribute('data-dock', 'float');
+  await expect(composerDraft).toBeFocused();
+  await composerDraft.fill('');
 
   // Dark theme.
   await page.emulateMedia({ colorScheme: 'dark' });

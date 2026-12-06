@@ -233,7 +233,10 @@ try {
   await expect(page.locator('.composer-skill')).toHaveCount(0);
   // Consecutive mobile submissions keep the composer and drawer in place.
   await page.setViewportSize({ width: 390, height: 844 });
+  await expect(page.locator('.panel-layout')).toHaveClass(/is-single/);
+  await expect(page.getByRole('button', { name: 'New task', exact: true })).toHaveAttribute('aria-pressed', 'true');
   await draft.fill('Check notation.');
+  await expect(draft).toHaveValue('Check notation.');
   await page.getByRole('button', { name: 'Start task', exact: true }).click();
   await expect.poll(() => creates.length).toBe(4);
   await expect(page.locator('.new-task-panel textarea')).toHaveValue('');

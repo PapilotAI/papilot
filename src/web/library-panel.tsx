@@ -1,4 +1,4 @@
-import { lazy, Suspense, useCallback, useEffect, useId, useMemo, useRef, useState, type CSSProperties, type DragEvent, type ReactNode } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type DragEvent, type ReactNode } from 'react';
 import type { OutlineItem, PdfHandle, PdfPassage } from './pdf-view.tsx';
 import type { BibliographyEntry, CitationEvidence, CitationFinding, CitationSuggestion, CitationVerdict, CitingSentence, LibraryEntry, LibraryReport, ReferenceCheck } from '../shared.ts';
 import { Icon } from './icons.tsx';
@@ -186,15 +186,13 @@ const byline = (entry: BibliographyEntry) => {
   return [who, value(entry, 'year')].filter(Boolean).join(' ');
 };
 const venueOf = (entry: BibliographyEntry) => readable(value(entry, 'journal') || value(entry, 'booktitle') || value(entry, 'publisher') || value(entry, 'school') || value(entry, 'institution'));
-function useNarrow() {
-  const query = '(max-width: 760px)', [narrow, setNarrow] = useState(() => window.matchMedia(query).matches);
-  useEffect(() => {
-    const media = window.matchMedia(query), change = () => setNarrow(media.matches);
-    media.addEventListener('change', change);
-    return () => media.removeEventListener('change', change);
-  }, []);
-  return narrow;
-}
+const NARROW_QUERY = '(max-width: 760px)';
+const watchNarrow = (onStoreChange: () => void) => {
+  const media = window.matchMedia(NARROW_QUERY);
+  media.addEventListener('change', onStoreChange);
+  return () => media.removeEventListener('change', onStoreChange);
+};
+const useNarrow = () => useSyncExternalStore(watchNarrow, () => window.matchMedia(NARROW_QUERY).matches);
 
 /** Small counts of a work's verdicts, for its row in the list. */
 function TallyDots({ tally, suggested = 0 }: { tally: Tally; suggested?: number }) {
