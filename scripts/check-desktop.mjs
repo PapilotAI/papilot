@@ -307,6 +307,18 @@ try {
   await page.getByRole('list', { name: /^(Repository files|仓库文件)$/ }).getByRole('button', { name: 'main.tex', exact: true }).click();
   const sourceField = page.locator('.source-panel').getByRole('textbox');
   await expect(sourceField).toContainText('Local paper.');
+  // Exercise Electron's menu command against the actual renderer, with an
+  // unsaved source draft. A second open restores the draft, not a new file.
+  const closeTabMenu = async target => {
+    const window = await application.browserWindow(target);
+    await application.evaluate(({ Menu }, window) => {
+      const item = Menu.getApplicationMenu().getMenuItemById('close-tab');
+      if (item.accelerator !== 'CmdOrCtrl+W') throw new Error('Missing close-tab accelerator');
+      const closeWindow = Menu.getApplicationMenu().getMenuItemById('close-window');
+      if (closeWindow.role !== 'close' || closeWindow.accelerator !== 'CmdOrCtrl+Shift+W') throw new Error('Missing close-window accelerator');
+      item.click(item, window);
+    }, window);
+  };
   // A group of side panels moves by its tabs, so they are not the window's
   // title bar; the PDF toolbar still is.
   const region = locator => locator.first().evaluate(element => getComputedStyle(element).getPropertyValue('-webkit-app-region'));
@@ -341,8 +353,23 @@ try {
     assert.equal(await floatedStrip.evaluate(element => getComputedStyle(element).getPropertyValue('-webkit-app-region')), 'none');
   }
   await expect(page.locator('.panel-float')).toHaveCount(0);
-  await floated.close();
+  const floatedSource = floated.locator('.source-panel').getByRole('textbox');
+  await floatedSource.press('End');
+  await floatedSource.press('Enter');
+  await floatedSource.pressSequentially('% Keep close-tab draft');
+  await closeTabMenu(floated);
+  await expect.poll(() => floated.isClosed()).toBe(true);
+  await expect(page.locator('[data-tab="source"]')).toHaveCount(0);
+  await page.locator('.manuscript-row').getByRole('button', { name: /^(Files|文件)/ }).click();
+  await page.getByRole('list', { name: /^(Repository files|仓库文件)$/ }).getByRole('button', { name: 'main.tex', exact: true }).click();
+  await expect(sourceField).toContainText('% Keep close-tab draft');
   await expect(group.locator('[data-tab="source"]')).toHaveCount(1);
+  await closeTabMenu(page);
+  await expect(page.locator('[data-tab="source"]')).toHaveCount(0);
+  assert.equal(await application.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].isVisible()), true);
+  await page.locator('.manuscript-row').getByRole('button', { name: /^(Files|文件)/ }).click();
+  await page.getByRole('list', { name: /^(Repository files|仓库文件)$/ }).getByRole('button', { name: 'main.tex', exact: true }).click();
+  await expect(sourceField).toContainText('% Keep close-tab draft');
   await expect(page.locator('.panel-float')).toHaveCount(0);
   await panelPosition.click(); await page.getByRole('menuitem', { name: /^(Reset panel layout|重置面板布局)$/ }).click();
   await expect(group).toHaveAttribute('data-dock', 'right');

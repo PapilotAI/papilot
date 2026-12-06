@@ -70,7 +70,7 @@ function sourceFiles(directory: string): string[] {
   return fs.readdirSync(directory, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name)).flatMap(entry => {
     const file = path.join(directory, entry.name);
     if (entry.isDirectory()) return entry.name === 'locales' ? [] : sourceFiles(file);
-    return /\.tsx?$/.test(entry.name) && !/^(?:i18n|zh-CN)\.ts$/.test(entry.name) ? [file] : [];
+    return /\.(?:tsx?|mjs)$/.test(entry.name) && !/^(?:i18n|zh-CN)\.ts$/.test(entry.name) ? [file] : [];
   });
 }
 

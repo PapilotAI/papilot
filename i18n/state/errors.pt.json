@@ -104,6 +104,11 @@
     "textHash": "5708d7e010d4b5194978f10a1ac8a7d47ea7ba9d4e32d1508261da8f776fb67a",
     "model": "gemini-4-argon-medium"
   },
+  "Anthropic extended thinking needs more than 1024 output tokens.": {
+    "revision": "648829515f5d579bf365054736d5299ad60c2dd9a447d581b2d9fb0d7f7b83f2",
+    "textHash": "729ca3f8c790831d262432ad05da48c5cf1357f416558eda16b2f757f9c3ca36",
+    "model": "gpt-6.2-astra"
+  },
   "Antigravity did not report structured usage.": {
     "revision": "95fe17e701a29e6e9cddfe54cc63b05d5de05c0e17490e255e1d24ff4fec7ebf",
     "textHash": "297c971cf850700547e56798e872640f871a0ab802886ea893b358995e5372f9",
@@ -204,6 +209,11 @@
     "textHash": "c3dfc628262e61d37e89db9149bf03160c553e95e3fa22ef6704eae7f72127a2",
     "model": "gemini-4-argon-medium"
   },
+  "Choose a supported API protocol.": {
+    "revision": "6c5b278c7559e2acf576511e437ced8b0aefedd951efdf50d094b9c34453c923",
+    "textHash": "5152431e9be7eaed6626b14fdf0e619a04e1c95ab22d1f36e0db31986bc149e3",
+    "model": "gpt-6.2-astra"
+  },
   "Choose a supported LaTeX engine.": {
     "revision": "86a0fe684f4cab28155905a73b64d702aece65f4516b26c7da7ea47103daea1a",
     "textHash": "96984afe35f79aae0d8b813a835505e9c29f9530ae24deb59383558e1e98fa87",
@@ -218,6 +228,11 @@
     "revision": "c269ee1c931d25dec28a234a8b94836cc4deb6b92e27109218c28e0b5dbe64d8",
     "textHash": "c80eceae567a90d033d9b3c07d0e6d02b8794432b5cbc3dad0450e68a1b25860",
     "model": "gemini-4-argon-medium"
+  },
+  "Choose a supported reasoning effort.": {
+    "revision": "7cd0cc82113724b7265a60a9be8e3bd75c663ca1053b09f00881c6257ec6f369",
+    "textHash": "0db6f21cf4a777c0e8b0b087b0f83c8c3a0b7c4a37ab9a1b4a316386e4d86b2f",
+    "model": "gpt-6.2-astra"
   },
   "Choose a supported worker for each collaboration role.": {
     "revision": "2ff6eb048e253cc59bde92348311c01a58646f4546d7d7a78cf14edff10e9dd5",
@@ -504,6 +519,11 @@
     "textHash": "d33dac31aced718ff5f76485764a25f7b3a9ddd10845aba4284289cedbc38e6f",
     "model": "gemini-4-argon-medium"
   },
+  "Custom API origin changed.": {
+    "revision": "25fea9ee25374e444b8071b98e02edf0433914bb85322ac2646dbe93dce43bda",
+    "textHash": "686109587370e2f8c8f01c4df6869da2eec4f22ff94ac3544dfcec36c5fa0e50",
+    "model": "gpt-6.2-astra"
+  },
   "Delegated edits must stay within the selected source files.": {
     "revision": "b947dea92ace1fb7cb6a7901bea80c15f6531798dd2c31485f62fa13a19b5105",
     "textHash": "0ad62354aa3b9728848b90029d9441eb246387d44dde7331c86e6781bcc4f917",
@@ -773,6 +793,11 @@
     "revision": "478bd65aa988c9ced1eff640b67255284b333dd2cd6ef542285bd8d21e9e7213",
     "textHash": "4611404fbe3e3900041fef7d241e362f7eb37b7461369e981106e7f65a0ec388",
     "model": "gemini-4-argon-medium"
+  },
+  "Maximum output cannot exceed the context window.": {
+    "revision": "c19ccebbc4904e434bdb7f800c9c3e09ee0b70b093033a8287995a8b84f306d3",
+    "textHash": "4959ab28a9395f7679b1d40afc09b1f0affbef6415ab90b92d062b7a13766e22",
+    "model": "gpt-6.2-astra"
   },
   "Memory changed on disk. Reload it before saving.": {
     "revision": "3b90296df5d50e7f52657aa93123bfa025ee68f6cf231526322f2dbeb949cd82",
@@ -1423,6 +1448,16 @@
     "revision": "2cfbb54e95ed8cb37a58101e1f6efab0aad247ae136224b6940d73be412173f7",
     "textHash": "b8df1d35ac306bb539b41f9e5763c150545da2a028e546c6aee64d3dc52abf58",
     "model": "gemini-4-argon-medium"
+  },
+  "The endpoint did not return a model list.": {
+    "revision": "ec21a8d4616a9286e5a0dc86477e03efe9ffd1c72f8198bb5e6ca250d91c021b",
+    "textHash": "623f891a9b67025f8436f404db859f7b5e4132a61f728d3edbb7a7a6d6af6e79",
+    "model": "gpt-6.2-astra"
+  },
+  "The endpoint did not return a valid API response.": {
+    "revision": "d4c702aeb08ba7918c738a5ead38970303c517fef1c68e7e522f3b76b5db70bf",
+    "textHash": "610b283a033cc9788b47067876d71e933e64dc347c8bc0018dc9f29fb64bc117",
+    "model": "gpt-6.2-astra"
   },
   "The independent audit returned incomplete outcomes. Retry the audit.": {
     "revision": "744c9e2ae67e578d7498e891e8bcc23a8e78a18554d615c95ac8e8450efcaa53",
@@ -2083,6 +2118,11 @@
     "revision": "8826a4cdbd41a050d4c3b5bf2261adf89ca369418e884cfa67781daaaccd358a",
     "textHash": "f8ebb89b5cc99279c5c7c90bb07531be4589f9840e2cebf709d00aae17a6d5e2",
     "model": "gemini-4-argon-medium"
+  },
+  "Token limits must be positive whole numbers.": {
+    "revision": "ed43af5cfd96fb71b89dfcb41680d753347feafd9adb8f137b233a12ebfcbf70",
+    "textHash": "734f5ccd57b0e2b7fee9fda9b10496685c22e83722cfbaa022f31255a53d6752",
+    "model": "gpt-6.2-astra"
   },
   "Turn this agent on in Settings → Agents first.": {
     "revision": "51bc2a4746dd34e0b90b5d1b274b4e12a2e37a8cf436ce81694460ec63c3a81e",
