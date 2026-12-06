@@ -254,6 +254,27 @@ try {
   await expect.poll(() => tabs(home)).toEqual(['new', 'source', 'chat:ask-1', 'chat:ask-2*']);
   await page.locator('.task-row', { hasText: 'Explain each section' }).locator('.task-link').click();
   await expect.poll(() => tabs(home)).toEqual(['new', 'source', 'chat:ask-1*', 'chat:ask-2']);
+  // The native Close Tab request closes only the selected tab, chooses its
+  // remaining neighbour and restores keyboard focus. Reopening keeps the chat.
+  const closeTabRequest = target => target.evaluate(() => !window.dispatchEvent(new Event('papilot:close-tab', { cancelable: true })));
+  await tab('new').click();
+  assert.equal(await closeTabRequest(page), true, 'the pinned composer protects other open tabs');
+  await expect(tab('chat:ask-2')).toHaveCount(1);
+  await tab('chat:ask-2').click();
+  assert.equal(await closeTabRequest(page), true);
+  await expect.poll(() => tabs(home)).toEqual(['new', 'source', 'chat:ask-1*']);
+  await expect(tab('chat:ask-1')).toBeFocused();
+  await page.setViewportSize({ width: 800, height: 900 });
+  await expect(tab('chat:ask-1')).toHaveAttribute('aria-selected', 'true');
+  await page.setViewportSize({ width: 1400, height: 900 });
+  await choose(home, 'Move tab to a new group');
+  await tab('chat:ask-1').focus();
+  assert.equal(await closeTabRequest(page), true);
+  await expect(tab('chat:ask-1')).toHaveCount(0);
+  await expect(home.locator('[role=tab][aria-selected=true]')).toBeFocused();
+  await page.locator('.task-row', { hasText: 'Explain each section' }).locator('.task-link').click();
+  await page.locator('.task-row', { hasText: 'Which model are you' }).locator('.task-link').click();
+  await expect(tab('chat:ask-2')).toHaveAttribute('aria-selected', 'true');
   // Another task's chat reads its own conversation beside the open one.
   await tab('chat:ask-2').click();
   await expect(page.locator('.activity-panel')).toContainText('An agent in Papilot.');
@@ -528,6 +549,51 @@ try {
   await expect(tablet.locator('.dock-preview[data-zone=window]')).toHaveCount(0);
   await tablet.mouse.up();
   await tablet.close();
+
+  // Each window remembers its own active group after focus moves to the
+  // PDF. Working in a detached chat must not retarget the main shortcut.
+  const multi = await browser.newPage({ locale: 'en-US', viewport: { width: 1400, height: 900 } });
+  await multi.addInitScript(() => {
+    localStorage.setItem('papilot:project', 'paper'); localStorage.setItem('papilot:language', 'en'); localStorage.setItem('papilot:task', '');
+    localStorage.setItem('papilot:panels', JSON.stringify({ groups: [
+      { id: 'g1', dock: 'right', tabs: ['new'], selected: 'new' },
+      { id: 'g2', dock: 'right', tabs: ['chat:ask-1'], selected: 'chat:ask-1' },
+      { id: 'g3', dock: 'left', tabs: ['chat:ask-2'], selected: 'chat:ask-2' },
+    ], sizes: {} }));
+  });
+  await multi.goto(`http://127.0.0.1:${listener.port}`);
+  const third = multi.locator('.panel-group[data-group="g3"]');
+  await third.getByRole('button', { name: /^Panel position/ }).click();
+  const [other] = await Promise.all([multi.waitForEvent('popup'), multi.getByRole('menuitemradio', { name: 'Open in a new window' }).click()]);
+  await multi.locator('[data-tab="chat:ask-1"] [role=tab]').focus();
+  await other.locator('[data-tab="chat:ask-2"] [role=tab]').focus();
+  await multi.locator('.pdf-container').focus();
+  assert.equal(await closeTabRequest(multi), true);
+  await expect(multi.locator('[data-tab="chat:ask-1"]')).toHaveCount(0);
+  await expect(other.locator('[data-tab="chat:ask-2"]')).toHaveCount(1);
+  await expect(multi.locator('[data-tab="new"] [role=tab]')).toBeFocused();
+  assert.equal(await closeTabRequest(multi), false, 'no closable tabs in this window leaves native window closing available');
+  await other.close(); await multi.close();
+
+  // In a narrow window, closing a tab in the back from the middle button
+  // leaves the tab being read in front, though another group's selection
+  // would otherwise take its place.
+  const narrow = await browser.newPage({ locale: 'en-US', viewport: { width: 800, height: 900 } });
+  await narrow.addInitScript(() => {
+    localStorage.setItem('papilot:project', 'paper'); localStorage.setItem('papilot:language', 'en'); localStorage.setItem('papilot:task', '');
+    localStorage.setItem('papilot:panels', JSON.stringify({ groups: [
+      { id: 'g1', dock: 'right', tabs: ['new', 'chat:ask-1'], selected: 'new' },
+      { id: 'g2', dock: 'right', tabs: ['chat:ask-2'], selected: 'chat:ask-2' },
+    ], sizes: {} }));
+  });
+  await narrow.goto(`http://127.0.0.1:${listener.port}`);
+  const narrowTab = id => narrow.locator(`[data-tab="${id}"] [role=tab]`);
+  await narrowTab('chat:ask-2').click();
+  await expect(narrowTab('chat:ask-2')).toHaveAttribute('aria-selected', 'true');
+  await narrowTab('chat:ask-1').click({ button: 'middle' });
+  await expect(narrowTab('chat:ask-1')).toHaveCount(0);
+  await expect(narrowTab('chat:ask-2')).toHaveAttribute('aria-selected', 'true');
+  await narrow.close();
 
   assert.deepEqual(errors, []);
   console.log('PASS: the side panels are tab groups: tabs move between groups, split, dock on an edge or float, by dragging or from the menu; each task opened adds its chat as a tab; groups dock right, left and at the bottom, float, move, resize, fill the window, hide, open in a window of their own from the menu or by dragging out and dock again when it closes, cancel with Escape, keep their place across reloads, narrow windows and the move from the panel saved before, and reset');

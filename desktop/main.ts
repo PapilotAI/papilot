@@ -64,6 +64,18 @@ function external(url: string) {
 function zoom(direction: 'in' | 'out' | 'reset') {
   window?.webContents.send('papilot:zoom', direction);
 }
+// Ask the focused window's tabs before closing that window. This also
+// reaches tab groups portaled into a pop-out's document.
+const closingTabs = new Set<BrowserWindow>();
+async function closeActiveTab(target: BrowserWindow | undefined) {
+  if (!target || target.isDestroyed() || closingTabs.has(target)) return;
+  closingTabs.add(target);
+  try {
+    const handled = await target.webContents.executeJavaScript("!window.dispatchEvent(new Event('papilot:close-tab', { cancelable: true }))");
+    if (!handled && !target.isDestroyed()) target.close();
+  } catch (error) { console.warn('Could not close the active tab:', error); }
+  finally { closingTabs.delete(target); }
+}
 // The workspace's pop-out windows, which take its interface size.
 // Each pop-out, with how it saves its place.
 const popouts = new Map<BrowserWindow, () => void>();
@@ -272,7 +284,12 @@ else {
         { label: nix ? 'Updates managed by Nix' : packageUpdates ? 'Updates managed outside Papilot' : 'Download Updates…', enabled: !nix && !packageUpdates, click: () => external(releases) },
         { type: 'separator' }, { role: 'hide' }, { role: 'hideOthers' }, { role: 'unhide' }, { type: 'separator' }, { role: 'quit' },
       ] },
-      { label: 'File', submenu: [{ id: 'open-folder', label: 'Open Paper…', accelerator: 'CmdOrCtrl+O', click: () => void openFolder() }, { type: 'separator' }, process.platform === 'darwin' ? { role: 'close' } : { role: 'quit' }] },
+      { label: 'File', submenu: [
+        { id: 'open-folder', label: 'Open Paper…', accelerator: 'CmdOrCtrl+O', click: () => void openFolder() }, { type: 'separator' },
+        { id: 'close-tab', label: 'Close Tab', accelerator: 'CmdOrCtrl+W', click: (_item, target) => { if (target instanceof BrowserWindow) void closeActiveTab(target); else target?.close(); } },
+        { id: 'close-window', role: 'close', label: 'Close Window', accelerator: 'CmdOrCtrl+Shift+W' },
+        ...(process.platform === 'darwin' ? [] : [{ role: 'quit' as const }]),
+      ] },
       ...(process.platform === 'win32' ? [{ label: 'Environment', submenu: [{ label: environment.kind === 'wsl' ? `WSL · ${environment.distribution}…` : 'Windows…', click: () => openEnvironment() }] }] : []),
       { role: 'editMenu' },
       // Zoom steps the interface size saved in Settings › Appearance, so the
