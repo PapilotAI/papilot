@@ -342,6 +342,7 @@
   "Compile {name}": "Compilar {name}",
   "Compiled document": "Documento compilado",
   "Compiled the paper": "Compilou o artigo",
+  "Compiled with LaTeX errors; some pages may be incomplete.": "Compilado com erros de LaTeX; algumas páginas podem estar incompletas.",
   "Compiling the PDF…": "Compilando o PDF…",
   "Complete PDF comparison": "Comparação completa do PDF",
   "Completed": "Concluído",

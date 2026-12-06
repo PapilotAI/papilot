@@ -108,6 +108,7 @@
   "Comparing the typeset pages…": "正在对比排版后的页面…",
   "Compile this paper first.": "请先编译这篇论文。",
   "Compiled the paper": "编译了论文",
+  "Compiled with LaTeX errors; some pages may be incomplete.": "编译包含 LaTeX 错误；部分页面可能不完整。",
   "Complete PDF comparison": "完整 PDF 前后对比",
   "Connect a local agent in Settings → Agents to apply replies.": "请在“设置 → 智能体”中连接本地智能体以应用回复。",
   "Connect account": "连接账号",

@@ -1271,7 +1271,7 @@ export async function buildApp(options: AppOptions) {
   app.get<{ Params: { id: string; hash: string } }>('/api/projects/:id/git/history/:hash', project(), request => gitVersion(store.project(request.params.id).path, request.params.hash));
   app.get<{ Params: { id: string; hash: string }; Querystring: { path?: string } }>('/api/projects/:id/git/history/:hash/diff', project(), request => gitVersionDiff(store.project(request.params.id).path, request.params.hash, string(request.query.path, 'File path', 4096)));
   app.post<{ Params: { id: string; hash: string } }>('/api/projects/:id/git/history/:hash/compare', project(), async (request, reply) => {
-    if (reply.raw.destroyed) return;
+    if (reply.raw.destroyed || reply.raw.closed) return;
     const paper = store.project(request.params.id);
     const controller = new AbortController(), closed = () => controller.abort();
     reply.raw.once('close', closed);

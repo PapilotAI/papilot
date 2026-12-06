@@ -300,7 +300,7 @@ export function detectMain(root: string) {
     `Several root documents were found (${found.slice(0, 6).join(", ")}). Set "main" in ${settingsName(root)}.`,
   );
 }
-export function latexmkrcCandidates(docDir: string) {
+function latexmkrcCandidates(docDir: string) {
   return [...new Set([docDir, ""])].flatMap(dir =>
     ["latexmkrc", ".latexmkrc"].map(name => path.posix.join(dir, name)),
   );

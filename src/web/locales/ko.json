@@ -342,6 +342,7 @@
   "Compile {name}": "{name} 컴파일",
   "Compiled document": "컴파일된 문서",
   "Compiled the paper": "논문을 컴파일했습니다",
+  "Compiled with LaTeX errors; some pages may be incomplete.": "LaTeX 오류가 있는 상태로 컴파일되었습니다. 일부 페이지가 불완전할 수 있습니다.",
   "Compiling the PDF…": "PDF 컴파일 중…",
   "Complete PDF comparison": "전체 PDF 비교",
   "Completed": "완료됨",

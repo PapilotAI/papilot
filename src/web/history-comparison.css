@@ -22,6 +22,8 @@
 .history-pdf[data-side=before]{--history-ink:var(--red)}
 .history-pdf[data-side=after]{--history-ink:var(--green)}
 .history-pdf>h3::before{content:"";width:9px;height:9px;flex:none;border:1px solid var(--history-ink);border-radius:2px;background:color-mix(in srgb,var(--history-ink) 24%,transparent)}
+.history-pdf-warning{display:flex;align-items:center;gap:6px;margin:0;padding:6px 12px;border-bottom:1px solid var(--line);background:color-mix(in srgb,var(--amber,var(--red)) 12%,transparent);color:var(--text);font-size:12px}
+.history-pdf-warning>svg{flex:none;color:var(--amber,var(--red))}
 .history-pdf-mark{position:absolute;box-sizing:border-box;pointer-events:none;background:color-mix(in srgb,var(--history-ink) 25%,transparent);border-bottom:2px solid var(--history-ink)}
 .history-pdf[data-side=before] .history-pdf-mark{border-bottom-style:dashed}
 .history-pdf-mark[data-selected]{outline:1px solid var(--history-ink)}

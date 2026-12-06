@@ -342,6 +342,7 @@
   "Compile {name}": "Kompilera {name}",
   "Compiled document": "Kompilerat dokument",
   "Compiled the paper": "Kompilerade artikeln",
+  "Compiled with LaTeX errors; some pages may be incomplete.": "Kompilerad med LaTeX-fel; vissa sidor kan vara ofullständiga.",
   "Compiling the PDF…": "Kompilerar PDF…",
   "Complete PDF comparison": "Fullständig PDF-jämförelse",
   "Completed": "Slutförd",

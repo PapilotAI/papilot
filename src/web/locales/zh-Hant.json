@@ -342,6 +342,7 @@
   "Compile {name}": "編譯 {name}",
   "Compiled document": "已編譯的文件",
   "Compiled the paper": "編譯了論文",
+  "Compiled with LaTeX errors; some pages may be incomplete.": "編譯包含 LaTeX 錯誤；部分頁面可能不完整。",
   "Compiling the PDF…": "正在編譯 PDF…",
   "Complete PDF comparison": "完整 PDF 對比",
   "Completed": "已完成",

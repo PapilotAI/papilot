@@ -1394,6 +1394,11 @@
     "textHash": "20f624a4ce0a7e70c0e604f2e1be1e61a04c941d403ba5cbfcd3dddd87573ca1",
     "model": "gemini-4-argon-medium"
   },
+  "Compiled with LaTeX errors; some pages may be incomplete.": {
+    "revision": "65fe83f72e963b1a6b7171aa7b080314d35cf71afd4a4f37ff3e6ab3de35bf67",
+    "textHash": "09e603cdcb7162b08d583ff435f580e5a9979c3935b576f17b63abd50f0a740c",
+    "model": "manual"
+  },
   "Compiling the PDF…": {
     "revision": "6ad5f990de74d6b77a9ad1bfd49590f127e41f92028efb31abd71546725b4ac8",
     "textHash": "d82896d8ff9b565ff877a23867b0c48bbcc88575e867b2b4b914bee97b466d1b",

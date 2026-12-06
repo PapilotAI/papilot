@@ -324,6 +324,11 @@
     "textHash": "cbe29b08820fad569e173beaf23d43f2180d8769568cb4cb55626c167e748e0e",
     "model": "codex"
   },
+  "Compiled with LaTeX errors; some pages may be incomplete.": {
+    "revision": "a0ff432456d24a6a6794802ecc816f873227ffdf1c10f72af1356c02f6a445a6",
+    "textHash": "586a31cb6adcea47e75550ff5c61501b13715db419c6e00c577a56a45b794aec",
+    "model": "manual"
+  },
   "Connect a local agent in Settings → Agents to apply replies.": {
     "revision": "40277b256b96993e6acbc63d89a5d7477ac9d7cb7fcc490a38f9d86622152004",
     "textHash": "b9401fcb242f0428305c309b0e2bd38e19b216f399551fc90fbf2f1a3cce5064",

@@ -132,7 +132,7 @@ try {
   await current.getByRole('button', { name: 'Add note', exact: true }).click();
   await card.getByRole('textbox').fill(second);
   await page.route('**/api/projects/paper/annotations', async route => {
-    fs.appendFileSync(observations, 'A later field observation.\\n');
+    fs.appendFileSync(observations, 'A later field observation.\n');
     await route.continue();
   }, { times: 1 });
   const refusal = page.waitForResponse(r => r.request().method() === 'POST' && r.url().endsWith('/annotations'));
@@ -140,6 +140,7 @@ try {
   assert.equal((await refusal).status(), 409); assert.equal(store.annotations('paper').length, 1);
   await dialog.getByRole('button', { name: 'Refresh comparison', exact: true }).first().click();
   await expect(word(current, 'later')).toBeVisible({ timeout: 60000 });
+  await expect(dialog.locator('.history-pdf-warning')).toHaveCount(0);
   await expect(dialog.getByLabel('Unsaved annotation')).toHaveValue(second);
   await dialog.getByRole('button', { name: 'Close', exact: true }).first().click();
   await expect(dialog.getByRole('button', { name: 'Discard and close', exact: true })).toBeVisible();
@@ -163,6 +164,14 @@ try {
   await expect(dialog.getByText(/The current draft has changed/)).toBeVisible({ timeout: 20000 });
   await dragPdfText(page, word(current, 'herons'));
   await expect(current.getByRole('button', { name: 'Add note', exact: true })).toHaveCount(0);
+
+  // Recovered TeX errors surface a per-side warning on the affected PDF only.
+  fs.appendFileSync(observations, '\\undefinedhistorymacro\n');
+  await dialog.getByRole('button', { name: 'Refresh comparison', exact: true }).first().click();
+  await expect(current.locator('.history-pdf-warning')).toBeVisible({ timeout: 60000 });
+  await expect(past.locator('.history-pdf-warning')).toHaveCount(0);
+  fs.writeFileSync(observations, 'We surveyed estuaries along both coasts.\nA later field observation.\n');
+
   await dialog.getByRole('button', { name: 'Close', exact: true }).first().click();
   await expect(open).toBeFocused();
   await page.locator('.manuscript-link').click();

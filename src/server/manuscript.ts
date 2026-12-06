@@ -662,8 +662,15 @@ export class Manuscripts extends EventEmitter {
     // Polling an in-flight build needs its status, not another source snapshot.
     // Once it finishes, the next read checks for edits made during compilation.
     // The snapshot comes first so an unchanged tree can reuse the last status.
-    const tree = building ? current.tree : await this.snapshot(root), status = await this.gitStatus(root, building, building ? undefined : tree);
+    let tree = building ? current.tree : await this.snapshot(root);
+    const status = await this.gitStatus(root, building, building ? undefined : tree);
     let build = this.builds.get(projectId);
+    if (building && build?.status !== 'building') {
+      // The in-flight build settled while this poll waited on gitStatus;
+      // inspect the working tree now instead of reporting the old build as current.
+      tree = await this.snapshot(root);
+      build = this.builds.get(projectId);
+    }
     if (!build || (build.status !== 'building' && (build.tree !== tree || rebuild))) build = this.start(projectId, root, tree, build, rebuild);
     const { status: state, key, pages, builtAt, error, failureId } = build, document = key ? this.documentOf(projectId, key) : undefined;
     return { git: status, build: { status: state, key, ...(document ? { document } : {}), pages, builtAt, error, failureId, tree: build.tree, current: build.tree === tree && state === 'ready', problems: build.problems && countProblems(build.problems), ...(state === 'building' && build.progress ? { progress: build.progress } : {}) } };
@@ -744,7 +751,12 @@ export class Manuscripts extends EventEmitter {
     this.remember(JSON.stringify([projectId, root, version]), oldKey, old.pdf);
     this.roots.set(projectId, root);
     this.remember(projectId, currentKey, current.pdf, current.root, project.source_dir, project.main, current.cwd);
-    return { oldKey, currentKey, currentTree, document: project.main, differences };
+    return {
+      oldKey, currentKey, currentTree, document: project.main,
+      ...(old.errors?.length ? { oldErrors: old.errors.length } : {}),
+      ...(current.errors?.length ? { currentErrors: current.errors.length } : {}),
+      differences,
+    };
   }
 
   versionPdf(projectId: string, root: string, version: string, key: string) {

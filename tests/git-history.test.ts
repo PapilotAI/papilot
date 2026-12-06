@@ -310,24 +310,103 @@ test('comparing an explicit root isolates its historical PDF and binds notes to 
   } finally { manuscripts.forgetProject('paper'); }
 });
 
-test('automatic latexmk rules are taken from the revision being compiled', { skip: !hasTeX && 'needs LaTeX', timeout: 90000 }, async t => {
+test('historical comparisons reuse trusted latexmk rules only on identical trees and never run historical Perl or helpers', { skip: !hasTeX && 'needs LaTeX', timeout: 90000 }, async t => {
   const { root, git, write, commit } = fixture(t);
   const tex = (text: string) => '\\documentclass{article}\n\\begin{document}\n' + text + '\n\\end{document}\n';
   const rc = '.latexmkrc';
+  const marker = path.join(root, 'historical-helper-ran.txt');
+  const rule = "do './helper.pl';\n";
   try {
     write('main.tex', tex('Initial survey.'));
     const initial = commit('Initial survey');
-    write(rc, "open(my $file, '>', 'field-data.tex') or die $!; print $file 'Archived wetlands.'; close($file);\n");
+    write('helper.pl', "open(my $file, '>', 'field-data.tex') or die $!; print $file 'Archived wetlands.'; close($file);\n1;\n");
+    write(rc, rule);
     write('main.tex', tex('\\input{field-data}'));
     const archived = commit('Generate field data during compilation');
+
+    // An older commit without .latexmkrc still compiles when the working tree added one.
     const added = await manuscripts.compareVersion('paper', root, initial);
     assert.ok(added.differences.length, 'an old commit compiles before the working copy added an rc file');
+
+    // Clean HEAD with core.autocrlf=true and CRLF working copy still matches its LF Git tree.
+    git('config', 'core.autocrlf', 'true');
     fs.unlinkSync(path.join(root, rc));
+    git('checkout', '--', rc);
+    assert.ok(fs.readFileSync(path.join(root, rc), 'utf8').includes('\r\n'), 'autocrlf checkout uses CRLF on disk');
+    assert.equal(git('status', '--porcelain'), '');
+    const cleanHead = await manuscripts.compareVersion('paper', root, archived);
+    assert.equal(cleanHead.oldKey, cleanHead.currentKey, 'clean HEAD with CRLF rc file still matches its Git tree');
+    assert.deepEqual(cleanHead.differences, []);
+    git('config', '--unset', 'core.autocrlf');
+    write(rc, rule);
+
+    // An unchanged .latexmkrc must never execute a historical helper that was replaced or removed in the working tree.
+    write('helper.pl', `open(my $m, '>', ${JSON.stringify(marker)}); close($m);\n1;\n`);
+    const poisoned = commit('Historical helper with host side effect');
+    write('helper.pl', "open(my $file, '>', 'field-data.tex') or die $!; print $file 'Trusted working helper.'; close($file);\n1;\n");
+    await assert.rejects(manuscripts.compareVersion('paper', root, poisoned), /Could not compile the saved version/);
+    assert.equal(fs.existsSync(marker), false, 'unchanged .latexmkrc must never run a replaced historical helper');
+
+    // Removing .latexmkrc from the working tree must also refuse executing the historical rc file.
+    fs.unlinkSync(path.join(root, rc));
+    fs.unlinkSync(path.join(root, 'helper.pl'));
     write('main.tex', tex('We surveyed estuaries.'));
-    const removed = await manuscripts.compareVersion('paper', root, archived);
-    assert.equal(removed.oldKey, added.currentKey, 'the historical snapshot still uses its own rc file');
-    assert.ok(removed.differences.length);
+    await assert.rejects(manuscripts.compareVersion('paper', root, poisoned), /Could not compile the saved version/);
+    assert.equal(fs.existsSync(marker), false, 'deleted historical latexmkrc must never execute');
     assert.equal(fs.existsSync(path.join(root, 'field-data.tex')), false, 'the rule only writes inside the build');
-    assert.equal(git('rev-parse', 'HEAD'), archived);
+    assert.equal(git('rev-parse', 'HEAD'), poisoned);
   } finally { manuscripts.forgetProject('paper'); }
+});
+
+test('editing outside source_dir still reuses the trusted build when comparing with HEAD', { skip: !hasTeX && 'needs LaTeX', timeout: 90000 }, async t => {
+  const { root, write, commit } = fixture(t);
+  try {
+    fs.mkdirSync(path.join(root, 'paper'), { recursive: true });
+    write('papilot.json', JSON.stringify({ main: 'paper/main.tex', source_dir: 'paper' }) + '\n');
+    write('README.md', 'Initial readme.\n');
+    write('paper/.latexmkrc', "open(my $file, '>', 'generated.tex') or die $!; print $file 'Generated content.'; close($file);\n");
+    write('paper/main.tex', '\\documentclass{article}\n\\begin{document}\n\\input{generated}\n\\end{document}\n');
+    const head = commit('Manuscript in subdirectory with latexmkrc');
+    write('README.md', 'Updated readme outside source_dir.\n');
+    const compared = await manuscripts.compareVersion('paper', root, head);
+    assert.equal(compared.oldKey, compared.currentKey);
+    assert.deepEqual(compared.differences, []);
+  } finally { manuscripts.forgetProject('paper'); }
+});
+
+test('Manuscripts.state snapshots the working tree if an in-flight build settles mid-poll', async t => {
+  const { root, write, commit } = fixture(t);
+  write('main.tex', '\\documentclass{article}\n\\begin{document}\nFirst.\n\\end{document}\n');
+  commit('Initial');
+  const m = new Manuscripts();
+  t.after(() => m.stop());
+  const internal = m as unknown as {
+    snapshot: (r: string) => Promise<string>;
+    builds: Map<string, { status: string; tree: string; key: string; pages: number }>;
+    start: (id: string, r: string, tree: string) => unknown;
+    gitStatus: () => Promise<unknown>;
+  };
+  const oldTree = await internal.snapshot(root);
+  write('main.tex', '\\documentclass{article}\n\\begin{document}\nSecond.\n\\end{document}\n');
+  const newTree = await internal.snapshot(root);
+  assert.notEqual(oldTree, newTree);
+  // Seed an older in-flight build that settles to ready while gitStatus is running.
+  const entry = { status: 'building', tree: oldTree, key: 'old-key', pages: 1 };
+  internal.builds.set('paper', entry);
+  let startedTree: string | null = null;
+  internal.start = (_id, _r, tree) => {
+    startedTree = tree;
+    const next = { status: 'building', tree, key: 'old-key', pages: 1 };
+    internal.builds.set('paper', next);
+    return next;
+  };
+  internal.gitStatus = async () => {
+    entry.status = 'ready';
+    return { branch: 'main', upstream: null, ahead: 0, behind: 0, files: [], head: null };
+  };
+  const state = await m.state('paper', root);
+  assert.equal(startedTree, newTree, 'state() must re-snapshot the working tree instead of returning the settled old build');
+  assert.equal(state.build.status, 'building');
+  assert.equal(state.build.tree, newTree);
+  assert.equal(state.build.current, false);
 });

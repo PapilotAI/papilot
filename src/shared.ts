@@ -505,6 +505,7 @@ export interface GitVersionDetail { version: GitVersion; files: { path: string; 
 export interface GitPdfPlace { page: number; rects: [number, number, number, number][] }
 export interface GitPdfComparison {
   oldKey: string; currentKey: string; currentTree: string; document: string;
+  oldErrors?: number; currentErrors?: number;
   differences: { before: GitPdfPlace[]; after: GitPdfPlace[] }[];
 }
 export interface GitWorktree {

@@ -36,10 +36,12 @@ function HistoryPdf({ comparison, side, projectId, version, chosen, difference, 
   useEffect(() => {
     if (pdf && target?.rects.length) pdf.showPlace(target.page, target.rects[0], { keep: true });
   }, [pdf, target, chosen]);
+  const errorCount = isCurrent ? comparison.currentErrors : comparison.oldErrors;
   return <section className="history-pdf" data-side={side} aria-label={isCurrent ? t('Current draft') : t('Saved version')}>
     <h3><span>{isCurrent ? t('Current draft') : t('Saved version')}</span>
       <small title={isCurrent ? comparison.document : version.message}>{isCurrent ? comparison.document : version.hash.slice(0, 7) + ' · ' + version.message.split('\n')[0]}</small>
     </h3>
+    {errorCount ? <p className="history-pdf-warning" role="status"><Icon name="alert" size={14}/>{t('Compiled with LaTeX errors; some pages may be incomplete.')}</p> : null}
     <Suspense fallback={<p className="history-comparison-status" role="status">{t('Opening the PDF…')}</p>}>
       <PdfView ref={connect} url={url} pdfKey={key} keyedNotes words={isCurrent ? base + '/manuscript/words' + query : undefined}
         readOnly={!isCurrent || stale} notes={isCurrent ? notes.map((note, index) => ({ note, number: index + 1 })) : []}
@@ -81,12 +83,14 @@ export function HistoryComparison({ projectId, version, api, build, read, observ
     return () => controller.abort();
   }, [api, projectId, version.hash, attempt, observe]);
 
-  // Only reads started after this comparison was captured can make it stale.
-  // A rebuild can replace the PDF before a poll ever sees the captured key.
+  // Only fresh working-tree observations started after this comparison was
+  // captured can make it stale; an older in-progress build reports its prior
+  // tree until it finishes. Save-time 409 checks still guard every annotation.
   const sameSource = build?.tree === data?.currentTree && (!build?.document || build.document === data?.document);
+  const settled = Boolean(build && build.status !== 'building');
   const ready = build?.current && build.status === 'ready';
   const sameKey = build?.key === data?.currentKey;
-  const changed = Boolean(data && (read ?? 0) > lastRead.current && build?.tree && (!sameSource || (ready && !sameKey)));
+  const changed = Boolean(data && (read ?? 0) > lastRead.current && settled && build?.tree && (!sameSource || (ready && !sameKey)));
   const stale = Boolean(data && (conflict === data || changed));
   useEffect(() => { if (data && changed) expire(data); }, [data, changed]);
 

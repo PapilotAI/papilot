@@ -342,6 +342,7 @@
   "Compile {name}": "{name}をコンパイル",
   "Compiled document": "コンパイル済みドキュメント",
   "Compiled the paper": "論文をコンパイルしました",
+  "Compiled with LaTeX errors; some pages may be incomplete.": "LaTeX エラーを含んだ状態でコンパイルされました。一部のページが不完全な可能性があります。",
   "Compiling the PDF…": "PDFをコンパイル中…",
   "Complete PDF comparison": "PDF 全体の比較",
   "Completed": "完了",
