@@ -8,6 +8,7 @@ import type { Annotation } from '../shared.ts';
 import { SynctexIndex } from '../../engine/src/render/synctex.ts';
 import { AnnotationPages, placeAnnotation, type AnnotationPlacement } from './annotation-placement.ts';
 import { locateMark, type LineOp, type MarkRequest } from './note-location.ts';
+import { historyPdfDifferences, type HistoryPdfRequest } from './history-pdf-differences.ts';
 
 const { engine } = workerData as { engine: string };
 const [{ PdfDocument, containsCenter }, { opcodesWithin }] = await Promise.all([
@@ -29,6 +30,7 @@ async function reading<T>(work: (open: (file: string) => Document) => Promise<T>
 }
 
 const operations = {
+  differences: (request: HistoryPdfRequest) => historyPdfDifferences(engine, request),
   sectionHeadings: (compiled: CompiledPaper) => reading(async open => readSectionHeadings(open(compiled.pdf), compiled)),
   sectionNotes: ({ compiled, key, notes, headings }: { compiled: CompiledPaper; key: string; notes: Annotation[]; headings: SectionHeading[] }) => reading(async open => {
     const document = open(compiled.pdf);

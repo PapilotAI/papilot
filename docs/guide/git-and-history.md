@@ -18,7 +18,12 @@ Neither **Apply** nor **Commit** inside a task review pushes to a remote reposit
 ## Version history and restore
 
 - Expand any commit under **Version history** to inspect which files changed in that snapshot.
+- Choose **Compare with current draft** to see that version beside the PDF of your saved working files, including uncommitted edits. Both sides use the selected root document and compiler. Use the arrows to move between highlighted differences. Closing the comparison stops any remaining PDF processing.
+- If the configured source directory is identical in both versions, both sides show the current build. When the sources differ, Papilot compiles the saved version with project-specific latexmk rules (such as `.latexmkrc`) disabled. Older drafts that rely on those rules to generate input files may fail to compile. A warning above either PDF means LaTeX produced it with errors and some pages may be incomplete.
+- Add a note on the **Current draft** PDF. It appears in the manuscript’s **My notes** panel and can be included in a task. If the manuscript changes while you are writing a note, choose **Refresh comparison**. Select the passage again to place your unsaved comment on the updated PDF.
 - Choose **Restore this version** to create a new forward commit restoring that snapshot's contents — your existing commit history stays intact and never gets force-rewritten.
+
+![A saved PDF highlights “gulls” and the current draft highlights “herons” with a note asking for the species.](../assets/readme-showcase/history-comparison.png)
 
 ## Advanced Git and merge conflicts
 

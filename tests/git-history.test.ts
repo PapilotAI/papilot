@@ -1,10 +1,14 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
+import { once } from 'node:events';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { Builder, BuildError } from '../engine/src/core/build.ts';
 import { gitHistory, gitVersion, gitVersionDiff, gitRestoreVersion } from '../src/server/git-history.ts';
+import { buildHistoryPair } from '../src/server/history-build.ts';
+import { Manuscripts } from '../src/server/manuscript.ts';
 
 function fixture(t: test.TestContext) {
   const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'papilot-versions-')));
@@ -262,4 +266,185 @@ for (const concurrentEdit of [false, true]) test(`restore handles a rejected ref
   if (concurrentEdit) assert.equal(fs.readFileSync(path.join(root, '.git', recoveries[0], 'before/main.tex'), 'utf8'), 'Current paper\n');
   else assert.equal(git('status', '--porcelain'), '');
   assert.ok(!fs.existsSync(index + '.lock'));
+});
+
+const hasTeX = (() => {
+  try { execFileSync('latexmk', ['-v'], { stdio: 'ignore' }); execFileSync('pdflatex', ['--version'], { stdio: 'ignore' }); return true; }
+  catch { return false; }
+})();
+
+// Stopping the engine terminates every compiler in this test process.
+const manuscripts = new Manuscripts();
+test.after(() => manuscripts.stop());
+
+test('comparing an explicit root isolates its historical PDF and binds notes to the exact current build', { skip: !hasTeX && 'needs LaTeX', timeout: 90000 }, async t => {
+  const { root, git, write, commit } = fixture(t);
+  const source = (text: string) => '\\documentclass{article}\n\\begin{document}\n' + text + '\n\\end{document}\n';
+  write('main.tex', source('Primary paper.'));
+  const first = commit('Start paper');
+  write('letter.tex', source('Original response.'));
+  const version = commit('Add response letter');
+  try {
+    const clean = await manuscripts.compareVersion('paper', root, version, 'main.tex');
+    assert.deepEqual(clean.differences, []);
+    assert.equal(clean.oldKey, clean.currentKey, 'identical source trees share the manuscript build');
+    write('letter.tex', source('Revised response.'));
+    assert.deepEqual((await manuscripts.compareVersion('paper', root, first, 'main.tex')).differences, [], 'a change outside this document produces no PDF differences');
+    await assert.rejects(manuscripts.compareVersion('paper', root, first, 'letter.tex'), /does not contain the current root document/);
+    const pair = await manuscripts.compareVersion('paper', root, version, 'letter.tex');
+    assert.equal(pair.document, 'letter.tex'); assert.notEqual(pair.oldKey, pair.currentKey);
+    assert.ok(pair.differences.some(d => d.before.length && d.after.length));
+    assert.ok(fs.existsSync(manuscripts.versionPdf('paper', root, version, pair.oldKey)));
+    assert.throws(() => manuscripts.versionPdf('another-project', root, version, pair.oldKey));
+    assert.throws(() => manuscripts.versionPdf('paper', root, first, pair.oldKey));
+    assert.throws(() => manuscripts.pdf('paper', pair.oldKey), 'a historical PDF alone is never registered for manuscript annotations');
+    await manuscripts.checkComparisonNote('paper', root, pair.currentKey, pair.currentTree, 'letter.tex', 'letter.tex');
+    const conflict = (error: unknown) => (error as { statusCode: number }).statusCode === 409;
+    await assert.rejects(manuscripts.checkComparisonNote('paper', root, pair.currentKey, pair.currentTree, 'letter.tex', 'main.tex'), conflict);
+    await assert.rejects(manuscripts.checkComparisonNote('paper', root, pair.oldKey, pair.currentTree, 'letter.tex', 'letter.tex'), conflict);
+    write('letter.tex', source('A third response.'));
+    await assert.rejects(manuscripts.checkComparisonNote('paper', root, pair.currentKey, pair.currentTree, 'letter.tex', 'letter.tex'), conflict);
+    assert.equal(git('rev-parse', 'HEAD'), version);
+    write('letter.tex', source('\\input{missing-appendix}'));
+    await assert.rejects(manuscripts.compareVersion('paper', root, version, 'letter.tex'), /Could not compile the current draft/);
+    const broken = commit('Reference a missing appendix');
+    write('letter.tex', source('Working response.'));
+    await assert.rejects(manuscripts.compareVersion('paper', root, broken, 'letter.tex'), /Could not compile the saved version/);
+  } finally { manuscripts.forgetProject('paper'); }
+});
+
+test('historical comparisons reuse trusted latexmk rules only on identical trees and never run historical Perl or helpers', { skip: !hasTeX && 'needs LaTeX', timeout: 90000 }, async t => {
+  const { root, git, write, commit } = fixture(t);
+  const tex = (text: string) => '\\documentclass{article}\n\\begin{document}\n' + text + '\n\\end{document}\n';
+  const rc = '.latexmkrc';
+  const marker = path.join(root, 'historical-helper-ran.txt');
+  const rule = "do './helper.pl';\n";
+  try {
+    write('main.tex', tex('Initial survey.'));
+    const initial = commit('Initial survey');
+    write('helper.pl', "open(my $file, '>', 'field-data.tex') or die $!; print $file 'Archived wetlands.'; close($file);\n1;\n");
+    write(rc, rule);
+    write('main.tex', tex('\\input{field-data}'));
+    const archived = commit('Generate field data during compilation');
+
+    // An older commit without .latexmkrc still compiles when the working tree added one.
+    const added = await manuscripts.compareVersion('paper', root, initial);
+    assert.ok(added.differences.length, 'an old commit compiles before the working copy added an rc file');
+
+    // Clean HEAD with core.autocrlf=true and CRLF working copy still matches its LF Git tree.
+    git('config', 'core.autocrlf', 'true');
+    fs.unlinkSync(path.join(root, rc));
+    git('checkout', '--', rc);
+    assert.ok(fs.readFileSync(path.join(root, rc), 'utf8').includes('\r\n'), 'autocrlf checkout uses CRLF on disk');
+    assert.equal(git('status', '--porcelain'), '');
+    const cleanHead = await manuscripts.compareVersion('paper', root, archived);
+    assert.equal(cleanHead.oldKey, cleanHead.currentKey, 'clean HEAD with CRLF rc file still matches its Git tree');
+    assert.deepEqual(cleanHead.differences, []);
+    git('config', '--unset', 'core.autocrlf');
+    write(rc, rule);
+
+    // An unchanged .latexmkrc must never execute a historical helper that was replaced or removed in the working tree.
+    write('helper.pl', `open(my $m, '>', ${JSON.stringify(marker)}); close($m);\n1;\n`);
+    const poisoned = commit('Historical helper with host side effect');
+    write('helper.pl', "open(my $file, '>', 'field-data.tex') or die $!; print $file 'Trusted working helper.'; close($file);\n1;\n");
+    await assert.rejects(manuscripts.compareVersion('paper', root, poisoned), /Could not compile the saved version/);
+    assert.equal(fs.existsSync(marker), false, 'unchanged .latexmkrc must never run a replaced historical helper');
+
+    // Removing .latexmkrc from the working tree must also refuse executing the historical rc file.
+    fs.unlinkSync(path.join(root, rc));
+    fs.unlinkSync(path.join(root, 'helper.pl'));
+    write('main.tex', tex('We surveyed estuaries.'));
+    await assert.rejects(manuscripts.compareVersion('paper', root, poisoned), /Could not compile the saved version/);
+    assert.equal(fs.existsSync(marker), false, 'deleted historical latexmkrc must never execute');
+    assert.equal(fs.existsSync(path.join(root, 'field-data.tex')), false, 'the rule only writes inside the build');
+    assert.equal(git('rev-parse', 'HEAD'), poisoned);
+  } finally { manuscripts.forgetProject('paper'); }
+});
+
+test('editing outside source_dir still reuses the trusted build when comparing with HEAD', { skip: !hasTeX && 'needs LaTeX', timeout: 90000 }, async t => {
+  const { root, write, commit } = fixture(t);
+  try {
+    fs.mkdirSync(path.join(root, 'paper'), { recursive: true });
+    write('papilot.json', JSON.stringify({ main: 'paper/main.tex', source_dir: 'paper' }) + '\n');
+    write('README.md', 'Initial readme.\n');
+    write('paper/.latexmkrc', "open(my $file, '>', 'generated.tex') or die $!; print $file 'Generated content.'; close($file);\n");
+    write('paper/main.tex', '\\documentclass{article}\n\\begin{document}\n\\input{generated}\n\\end{document}\n');
+    const head = commit('Manuscript in subdirectory with latexmkrc');
+    write('README.md', 'Updated readme outside source_dir.\n');
+    const compared = await manuscripts.compareVersion('paper', root, head);
+    assert.equal(compared.oldKey, compared.currentKey);
+    assert.deepEqual(compared.differences, []);
+  } finally { manuscripts.forgetProject('paper'); }
+});
+
+test('a history build failure cancels its sibling and preserves the failing side and reason', async t => {
+  const { root, git, write, commit } = fixture(t);
+  write('.latexmkrc', '# Project build settings\n');
+  write('main.tex', '\\documentclass{article}\n\\begin{document}Saved.\\end{document}\n');
+  const saved = commit('Saved draft');
+  write('main.tex', '\\documentclass{article}\n\\begin{document}Current.\\end{document}\n');
+  git('add', 'main.tex');
+  const current = git('write-tree');
+
+  for (const [side, failing] of [['saved version', saved], ['current draft', current]]) {
+    await t.test(side, async t => {
+      const request = new AbortController();
+      t.after(() => request.abort());
+      let siblingFinished = false;
+      t.mock.method(Builder.prototype, 'build', async function (this: Builder, ...args: Parameters<Builder['build']>) {
+        const [rev, , , options] = args;
+        assert.equal(this.project.latexmkrc, rev === saved ? null : '.latexmkrc');
+        if (rev === failing) throw new BuildError('Compilation failed', ['Missing figure']);
+        const signal = options?.signal;
+        assert.ok(signal);
+        if (!signal.aborted) await once(signal, 'abort');
+        // The cancelled build still has asynchronous cleanup to finish.
+        await new Promise<void>(resolve => setImmediate(resolve));
+        siblingFinished = true;
+        throw new Error('Other build cancelled');
+      });
+      await assert.rejects(buildHistoryPair(root, saved, current, 'main.tex', request.signal), {
+        message: `Could not compile the ${side}. {reason}`, errorValues: { reason: 'Compilation failed\nMissing figure' },
+      });
+      assert.ok(siblingFinished, 'the other build must finish cancelling before the comparison rejects');
+      assert.equal(request.signal.aborted, false);
+    });
+  }
+});
+
+test('Manuscripts.state snapshots the working tree if an in-flight build settles mid-poll', async t => {
+  const { root, write, commit } = fixture(t);
+  write('main.tex', '\\documentclass{article}\n\\begin{document}\nFirst.\n\\end{document}\n');
+  commit('Initial');
+  const m = new Manuscripts();
+  t.after(() => m.stop());
+  const internal = m as unknown as {
+    snapshot: (r: string) => Promise<string>;
+    builds: Map<string, { status: string; tree: string; key: string; pages: number }>;
+    start: (id: string, r: string, tree: string) => unknown;
+    gitStatus: () => Promise<unknown>;
+  };
+  const oldTree = await internal.snapshot(root);
+  write('main.tex', '\\documentclass{article}\n\\begin{document}\nSecond.\n\\end{document}\n');
+  const newTree = await internal.snapshot(root);
+  assert.notEqual(oldTree, newTree);
+  // Seed an older in-flight build that settles to ready while gitStatus is running.
+  const entry = { status: 'building', tree: oldTree, key: 'old-key', pages: 1 };
+  internal.builds.set('paper', entry);
+  let startedTree: string | null = null;
+  internal.start = (_id, _r, tree) => {
+    startedTree = tree;
+    const next = { status: 'building', tree, key: 'old-key', pages: 1 };
+    internal.builds.set('paper', next);
+    return next;
+  };
+  internal.gitStatus = async () => {
+    entry.status = 'ready';
+    return { branch: 'main', upstream: null, ahead: 0, behind: 0, files: [], head: null };
+  };
+  const state = await m.state('paper', root);
+  assert.equal(startedTree, newTree, 'state() must re-snapshot the working tree instead of returning the settled old build');
+  assert.equal(state.build.status, 'building');
+  assert.equal(state.build.tree, newTree);
+  assert.equal(state.build.current, false);
 });

@@ -10,10 +10,11 @@ export type HistorySelection = { list: 'history'; path: string; hash: string; su
 const subject = (version: GitVersion) => version.message.split('\n')[0];
 const date = (value: number) => new Date(value).toLocaleString(locale(), { month: 'short', day: 'numeric', year: new Date(value).getFullYear() === new Date().getFullYear() ? undefined : 'numeric', hour: '2-digit', minute: '2-digit' });
 
-export function VersionHistory({ git, busy, collapsible = true, refreshKey = 0, load, loadVersion, restore, onOpenDiff, selection }: {
+export function VersionHistory({ git, busy, collapsible = true, refreshKey = 0, load, loadVersion, restore, onCompare, onOpenDiff, selection }: {
   git: GitStatus; busy: boolean; collapsible?: boolean; refreshKey?: number; load: (before: string | null, signal: AbortSignal) => Promise<GitHistory>;
   loadVersion: (hash: string, signal: AbortSignal) => Promise<GitVersionDetail>;
   restore: (hash: string, head: string) => Promise<void>;
+  onCompare?: (version: GitVersion) => void;
   onOpenDiff: (selection: HistorySelection) => void; selection: HistorySelection | null;
 }) {
   const [paneOpen, toggle] = usePane('versions', true);
@@ -55,7 +56,10 @@ export function VersionHistory({ git, busy, collapsible = true, refreshKey = 0, 
         </button>
         {expanded && !current && <button type="button" className="icon-button git-restore-version" aria-label={t('Restore this version')} title={t('Restore this version')} disabled={busy} onClick={() => setRestoring(version)}><Icon name="restore" size={14}/></button>}
         </div>
-        {expanded && <VersionDetail version={version} load={loadVersion} onOpenDiff={onOpenDiff} selection={selection}/>}
+        {expanded && <div className="git-version-detail">
+          {onCompare && <button type="button" className="button secondary compact" disabled={busy} onClick={() => onCompare(version)}><Icon name="diff" size={14}/>{t('Compare with current draft')}</button>}
+          <VersionDetail version={version} load={loadVersion} onOpenDiff={onOpenDiff} selection={selection}/>
+        </div>}
       </li>;
     })}</ol>
     {data?.next && <button type="button" className="git-history-more" disabled={loading} onClick={() => void more()}>{loading ? t('Loading versions…') : t('Older versions')}</button>}
@@ -81,7 +85,7 @@ function VersionDetail({ version, load, selection, onOpenDiff }: {
     return () => controller.abort();
   }, [load, version.hash, retry]);
   const body = version.message.split('\n').slice(1).join('\n').trim();
-  return <div className="git-version-detail">
+  return <>
     {body && <p className="git-version-message">{body}</p>}
     {error ? <p className="inline-error" role="alert">{error} <button type="button" onClick={() => setRetry(value => value + 1)}>{t('Retry')}</button></p>
       : !detail ? <p className="git-overview-note" role="status">{t('Loading the diff…')}</p>
@@ -91,7 +95,7 @@ function VersionDetail({ version, load, selection, onOpenDiff }: {
           <Icon name="file" size={14}/><span>{file.path.slice(slash + 1)}</span>{slash > 0 && <small>{file.path.slice(0, slash)}</small>}<code>{file.status}</code>
         </button></li>;
       })}</ul> : <p className="git-overview-note">{t('No file changes in this version.')}</p>}
-  </div>;
+  </>;
 }
 
 function RestoreVersionDialog({ version, git, busy, onClose, onConfirm }: { version: GitVersion; git: GitStatus; busy: boolean; onClose: () => void; onConfirm: () => Promise<void> }) {

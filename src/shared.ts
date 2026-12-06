@@ -538,6 +538,13 @@ export type GitDiffScope = 'all' | 'staged' | 'unstaged';
 export interface GitVersion { hash: string; message: string; author: string; date: number }
 export interface GitHistory { versions: GitVersion[]; next: string | null }
 export interface GitVersionDetail { version: GitVersion; files: { path: string; status: string; from?: string }[] }
+/** Zero-based PDF pages with rectangles relative to the page's top left. */
+export interface GitPdfPlace { page: number; rects: [number, number, number, number][] }
+export interface GitPdfComparison {
+  oldKey: string; currentKey: string; currentTree: string; document: string;
+  oldErrors?: number; currentErrors?: number;
+  differences: { before: GitPdfPlace[]; after: GitPdfPlace[] }[];
+}
 export interface GitWorktree {
   path: string; branch: string | null; head: string | null; current: boolean; bare: boolean;
   locked?: string; prunable?: string; status: GitStatus | null; error?: string;

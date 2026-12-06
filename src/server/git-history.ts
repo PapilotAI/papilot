@@ -23,7 +23,7 @@ function versions(output: string): GitVersion[] {
   for (let i = 0; i + 3 < fields.length; i += 4) result.push({ hash: fields[i], author: fields[i + 1], date: Number(fields[i + 2]) * 1000, message: fields[i + 3].trimEnd() });
   return result;
 }
-async function versionHash(root: string, hash: string) {
+export async function versionHash(root: string, hash: string) {
   if (!/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(hash)) throw new Error('Choose a version from this manuscript’s history.');
   await git(root, ['merge-base', '--is-ancestor', hash, 'HEAD']);
   return hash;
