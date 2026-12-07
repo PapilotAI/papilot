@@ -24,6 +24,7 @@ function fixture(t: test.TestContext) {
 
 test('Git history and commit summaries stay readable with signature display enabled', async t => {
   const { root, git, write, commit } = fixture(t);
+  git('config', 'core.autocrlf', 'false');
   const key = path.join(root, '.git', 'fixture-signing-key');
   try { execFileSync('ssh-keygen', ['-q', '-t', 'ed25519', '-N', '', '-f', key], { stdio: 'pipe' }); }
   catch (error) {
