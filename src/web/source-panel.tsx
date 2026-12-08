@@ -69,7 +69,8 @@ interface Edit {
 }
 // What the editor shows next, once it holds the file: lines to scroll to and
 // mark, and lines to flash.
-interface Reveal { lines: Lines; mark: boolean; caret: boolean; marks?: Lines[]; word?: [number, number]; flash?: Lines[] }
+// Lines to flash can still be on their way: they flash once known.
+interface Reveal { lines: Lines; mark: boolean; caret: boolean; marks?: Lines[]; word?: [number, number]; flash?: Lines[] | Promise<Lines[]> }
 
 export function useSourceEdit({ api, projectId, taskId, version, build, head, pdf, onProblems, onLine, onTaskSaved, review }: {
   api: Api; projectId: string;
@@ -183,7 +184,7 @@ export function useSourceEdit({ api, projectId, taskId, version, build, head, pd
       if (reveal.caret) view.focus();
       // A glide to the place ends before the lines flash.
       const flash = reveal.flash, owner = request.current;
-      if (flash) setTimeout(() => { if (request.current === owner) editor.current?.flash(flash); }, loaded ? 0 : 260);
+      if (flash) setTimeout(() => void Promise.resolve(flash).then(lines => { if (request.current === owner) editor.current?.flash(lines); }), loaded ? 0 : 260);
     }
     showReview();
     showPeople(loaded);
@@ -246,26 +247,29 @@ export function useSourceEdit({ api, projectId, taskId, version, build, head, pd
       if (id !== request.current) return;
       if (!source) { update(current => ({ ...current, state: current.file ? 'ready' : 'missing', error: current.file ? t('No LaTeX source was found here. Click a line of text instead.') : undefined })); return; }
       const file = normalize(source);
-      // A click names a point; the page then marks the whole passage, and
-      // the whole passage flashes in the editor.
-      let marked = anchor, lines: Lines = file.focus;
-      if (target.point && !file.drifted) {
-        const { place } = await api<{ place: SourcePlace | null }>(`/projects/${projectId}/manuscript/source/place?key=${encodeURIComponent(key)}&file=${encodeURIComponent(file.file)}&start=${file.passage[0]}&end=${file.passage[1]}&near=${target.page}`).catch(() => ({ place: null }));
-        if (id !== request.current) return;
-        if (place && place.page === target.page) { marked = { page: place.page, rect: place.rect, marks: [place.rect] }; lines = file.passage; }
-      }
       // The caret and highlight go to what the click hit, and the words
       // picked on the page stand out within it.
       const pick = { quote: target.quote, word: target.word };
       const word = file.drifted ? null : findPicked(file.text, lineSpan(file.text, file.focus), pick) ?? findPicked(file.text, lineSpan(file.text, file.passage), pick);
-      update(current => ({ ...current, anchor: marked, state: 'ready', file: replaces(current.file, file) }));
-      show({ lines: file.focus, mark: true, caret: true, word: word ?? undefined, flash: [lines] });
+      update(current => ({ ...current, anchor, state: 'ready', file: replaces(current.file, file) }));
+      // A click names a point; the page then marks the whole passage, and
+      // the whole passage flashes in the editor. Finding it on the page asks
+      // the server again, so the editor opens at the click without waiting.
+      const placed = target.point && !file.drifted ? placePassage(id, key, target.page, file) : null;
+      show({ lines: file.focus, mark: true, caret: true, word: word ?? undefined, flash: placed ? placed.then(found => [found ? file.passage : file.focus]) : [file.focus] });
     } catch (error) {
       if (id !== request.current) return;
       update(current => ({ ...current, state: current.file ? 'ready' : 'failed', error: message(error) }));
       // The PDF may have been replaced meanwhile; fetch the one shown now.
       window.dispatchEvent(new Event('papilot:manuscript'));
     }
+  }
+  // Marks the passage of a click on its page, when it printed there; whether it did.
+  async function placePassage(id: number, key: string, page: number, file: SourceFile) {
+    const { place } = await api<{ place: SourcePlace | null }>(`/projects/${projectId}/manuscript/source/place?key=${encodeURIComponent(key)}&file=${encodeURIComponent(file.file)}&start=${file.passage[0]}&end=${file.passage[1]}&near=${page}`).catch(() => ({ place: null }));
+    if (id !== request.current || !place || place.page !== page) return false;
+    update(current => ({ ...current, anchor: { page: place.page, rect: place.rect, marks: [place.rect] } }));
+    return true;
   }
   // Another file, or the same one at another version, replaces what is open
   // only when it is not the version already there.

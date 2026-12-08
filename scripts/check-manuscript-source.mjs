@@ -176,11 +176,27 @@ try {
 
   // The tool opens the clicked passage's file in a tab beside New task, at
   // the passage, with the clicked line highlighted and flashing.
+  // Finding the passage on the page is a second request; the editor opens
+  // at the click without waiting for it, and the passage flashes once found.
   await rail.getByRole('button', { name: 'Edit source' }).click();
   await watchFlashes();
+  const placeRoute = /\/manuscript\/source\/place\?/;
+  let releasePlace;
+  const placeHeld = new Promise(resolve => { releasePlace = resolve; });
+  await page.route(placeRoute, async route => { await placeHeld; await route.continue(); });
+  const placing = page.waitForRequest(placeRoute);
   await word('pelicans').click();
+  await placing;
   await expect(panel.locator('.cm-editor')).toBeVisible();
   await expect.poll(text).toBe(ORIGINAL);
+  await expect(field, 'the editor takes the keyboard while the passage is still being found').toBeFocused();
+  await expect(panel.locator('.cm-source-focus')).toContainText('pelicans');
+  await expect(panel.getByText('Finding the source…')).toHaveCount(0);
+  assert.equal(await flashed(), '', 'nothing flashes before the passage is known');
+  const placed = page.waitForResponse(placeRoute);
+  releasePlace();
+  await placed;
+  await page.unroute(placeRoute);
   await expect(tabs.getByRole('tab', { name: 'intro.tex' }), 'the tab names the file and shows its path').toHaveAttribute('title', 'sections/intro.tex');
   await expect(panel.locator('header'), 'the tab is the only header').toHaveCount(0);
   await expect(panel.locator('.cm-source-focus')).toContainText('pelicans');

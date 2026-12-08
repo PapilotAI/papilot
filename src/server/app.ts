@@ -923,7 +923,7 @@ export async function buildApp(options: AppOptions) {
     if (!round || !current.worktree) return { place: null };
     const { file, start, end } = request.query;
     const build = await fullPaperSource(connectReview, project.path, current.name, round);
-    const found = await placeCompiledSource(build, file, start, end, undefined, undefined, current.worktree);
+    const found = await placeCompiledSource(manuscripts, build, file, start, end, undefined, undefined, current.worktree);
     return found.place ? { place: found.place, key: build.key, url: `/api/tasks/${encodeURIComponent(current.id)}/pdf?round=${round}&build=${build.key}` } : found;
   });
   app.get<{ Params: { id: string }; Querystring: { round?: string; version?: string; download?: string; retained?: string; metadata?: string; build?: string } }>('/api/tasks/:id/pdf', task, async (request, reply) => {

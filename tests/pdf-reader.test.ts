@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { gunzipSync, gzipSync } from 'node:zlib';
 import { performance } from 'node:perf_hooks';
 import { PdfReader } from '../src/server/pdf-reader.ts';
 import { AnnotationPages, placeAnnotation } from '../src/server/annotation-placement.ts';
@@ -79,6 +80,41 @@ test('a marked region is read in the worker: its words, and no page outside the 
     assert.equal((await reader.locate({ pdf: paper, page: 2, rect, rects: [rect], selected: 'The selected words.' }))?.quote, 'The selected words.');
     assert.equal(await reader.locate({ pdf: paper, page: 99, rect, rects: [], selected: '' }), null);
   } finally { await reader.stop(); }
+});
+
+test('a click and its passage are read from one build in the worker, and a PDF rewritten in place is read again', { timeout: 120000 }, async () => {
+  const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'papilot-pdf-build-')), reader = new PdfReader();
+  try {
+    const pdf = path.join(folder, 'main.pdf');
+    fs.cpSync('examples/papilot-paper', folder, { recursive: true });
+    fs.copyFileSync(paper, pdf);
+    const template = gunzipSync(fs.readFileSync('examples/papilot-paper/preview/main.synctex.gz')).toString('utf8');
+    fs.writeFileSync(path.join(folder, 'main.synctex.gz'), gzipSync(template.replaceAll('@PAPILOT_EXAMPLE@', folder)));
+    const { rect, text } = markedLine(5), request = { pdf, page: 5, rect, rects: [rect], selected: '', root: folder, cwd: folder };
+    const located = await reader.locate(request);
+    assert.equal(located?.quote, text);
+    assert.match(located?.compiled?.file ?? '', /\.tex$/);
+    const { input, lines } = located!.compiled!;
+    // The passage the click named prints on the clicked page.
+    const place = await reader.placePassage({ pdf, input, lines: [lines[0], lines[1]], near: 5, root: folder, cwd: folder });
+    assert.equal(place?.page, 5);
+    assert.ok(place.rect[1] <= rect[3] && place.rect[3] >= rect[1], `the passage ${place.rect} covers the click ${rect}`);
+    assert.equal(await reader.placePassage({ pdf, input: path.join(folder, 'unprinted.tex'), lines: [1], near: 5, root: folder, cwd: folder }), null);
+
+    // A build that writes its PDF to the same path is read again.
+    fs.copyFileSync(shifted(folder), pdf);
+    const document = new PdfDocument(pdf);
+    let moved: string;
+    try {
+      const page = document.page(5), [x0, y0, x1, y1] = page.bounds;
+      moved = page.text([x0 + rect[0] * (x1 - x0), y0 + rect[1] * (y1 - y0), x0 + rect[2] * (x1 - x0), y0 + rect[3] * (y1 - y0)]).replace(/�/g, '').replace(/\s+/g, ' ').trim();
+    } finally { document.close(); }
+    assert.notEqual(moved, text);
+    assert.equal((await reader.locate(request))?.quote, moved);
+  } finally {
+    await reader.stop();
+    fs.rmSync(folder, { recursive: true, force: true });
+  }
 });
 
 test('a stopped reader refuses work, and an idle worker ends without keeping the process alive', { timeout: 120000 }, async () => {
