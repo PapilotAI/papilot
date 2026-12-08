@@ -270,11 +270,13 @@ export function useSourceEdit({ api, projectId, taskId, version, build, head, pd
     }
   }
   // Marks the passage of a click on its page, when it printed there; whether
-  // it did, or 'stale' when the author edited or another place replaced the click's.
+  // it did, or 'stale' when the author edited, the file changed on disk, or
+  // another place replaced the click's.
   async function placePassage(id: number, key: string, page: number, file: SourceFile, clicked: Edit['anchor']) {
     const typed = edits.current;
     const { place } = await api<{ place: SourcePlace | null }>(`/projects/${projectId}/manuscript/source/place?key=${encodeURIComponent(key)}&file=${encodeURIComponent(file.file)}&start=${file.passage[0]}&end=${file.passage[1]}&near=${page}`).catch(() => ({ place: null }));
-    if (id !== request.current || edits.current !== typed || latest.current?.anchor !== clicked) return 'stale';
+    const shown = latest.current?.file;
+    if (id !== request.current || edits.current !== typed || latest.current?.anchor !== clicked || shown?.file !== file.file || shown.revision !== file.revision) return 'stale';
     if (!place || place.page !== page) return false;
     update(current => ({ ...current, anchor: { page: place.page, rect: place.rect, marks: [place.rect] } }));
     return true;
