@@ -209,6 +209,30 @@ try {
   await page.waitForTimeout(700);
   await shot('open');
 
+  // Typing before the passage is found makes its answer stale: the edited
+  // text is neither marked on the page nor flashed by the old line numbers.
+  let releaseStale;
+  const staleHeld = new Promise(resolve => { releaseStale = resolve; });
+  await page.route(placeRoute, async route => { await staleHeld; await route.continue(); });
+  const stalePlacing = page.waitForRequest(placeRoute);
+  await expect(panel.locator('.cm-source-flash'), 'the last flash has ended').toHaveCount(0, { timeout: 5000 });
+  await rail.getByRole('button', { name: 'Edit source' }).click();
+  await word('pelicans').click();
+  await stalePlacing;
+  await watchFlashes();
+  await expect(field).toBeFocused();
+  await page.keyboard.press('End');
+  await page.keyboard.insertText(' Typed.');
+  const stalePlaced = page.waitForResponse(placeRoute);
+  releaseStale();
+  await stalePlaced;
+  await page.unroute(placeRoute);
+  await page.waitForTimeout(600);
+  await expect(page.locator('.source-mark'), 'nothing is marked for text edited since the click').toHaveCount(0);
+  { const lines = await flashed(); assert.equal(lines, '', `nothing flashes for text edited since the click: ${lines}`); }
+  await page.keyboard.press('ControlOrMeta+z');
+  await expect.poll(text).toBe(ORIGINAL);
+
   // The editor's own font size comes from Settings and changes only the
   // editor; Ctrl/⌘ +/− stay with the window zoom even while it is focused.
   const editorFont = () => panel.locator('.cm-content').evaluate(content => [getComputedStyle(content).fontSize, getComputedStyle(content.closest('.cm-scroller')).lineHeight]);
