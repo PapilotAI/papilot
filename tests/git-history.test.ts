@@ -25,6 +25,7 @@ function fixture(t: test.TestContext) {
 test('Git history and commit summaries stay readable with signature display enabled', async t => {
   const { root, git, write, commit } = fixture(t);
   git('config', 'core.autocrlf', 'false');
+  git('config', 'diff.noprefix', 'false');
   const key = path.join(root, '.git', 'fixture-signing-key');
   try { execFileSync('ssh-keygen', ['-q', '-t', 'ed25519', '-N', '', '-f', key], { stdio: 'pipe' }); }
   catch (error) {
@@ -68,11 +69,16 @@ test('Git history and commit summaries stay readable with signature display enab
     assert.deepEqual(await recentCommitSubjects(root), ['Review draft', 'First draft']);
   });
   await t.test('merge conflict context contains just the subjects from each side', async () => {
-    assert.throws(() => git('merge', 'revision'), /CONFLICT|Command failed/);
+    assert.throws(
+      () => git('merge', '--no-ff', 'revision'),
+      (error: unknown) => (error as { status?: number }).status === 1 && fs.existsSync(path.join(root, '.git', 'MERGE_HEAD')),
+    );
     try {
       const context = await mergeConflicts(root);
       assert.deepEqual([context.ours, context.theirs], [['Review draft'], ['Propose revision']]);
-    } finally { git('merge', '--abort'); }
+    } finally {
+      if (fs.existsSync(path.join(root, '.git', 'MERGE_HEAD'))) git('merge', '--abort');
+    }
   });
   await t.test('the restore commit uses the original subject', async () => {
     const restored = await gitRestoreVersion(root, initial, head);
