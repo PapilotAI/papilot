@@ -47,6 +47,7 @@ if (packaged) {
     : '/usr/bin:/bin';
   const node = path.join(resources, 'runtime/bin', process.platform === 'win32' ? 'node.exe' : 'node'), server = path.join(resources, 'server');
   assert.match(execFileSync(node, ['--version'], { encoding: 'utf8' }), /^v\d+\./);
+  assert.equal(execFileSync(node, ['-p', 'process.arch'], { encoding: 'utf8' }).trim(), process.arch);
   assert.match(execFileSync(node, [path.join(resources, 'runtime/lib/node_modules/npm/bin/npm-cli.js'), '--version'], { encoding: 'utf8' }), /^\d+\./);
   // Codex is a host tool; the installer does not carry it.
   assert.ok(!fs.existsSync(path.join(server, 'node_modules/@openai/codex')), 'the installer does not bundle Codex');
@@ -70,6 +71,7 @@ async function dismissInitialSetup(page) {
 let application, origin;
 try {
   application = await launch();
+  assert.equal(await application.evaluate(() => process.arch), process.arch);
   const page = await application.firstWindow({ timeout: 90000 });
   const errors = [];
   page.on('pageerror', error => errors.push(error.message));

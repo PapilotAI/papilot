@@ -11,7 +11,7 @@ scoop install papilot/papilot
 winget install PapilotAI.Papilot
 ```
 
-You can also download the Windows x64 installer (`Papilot-VERSION-win-x64.exe`) or portable app (`Papilot-VERSION-win-x64-portable.exe`) directly. The installer lets you choose an installation folder and adds Start menu and desktop shortcuts; the portable app runs without installation. Both include Node.js and npm; install Codex yourself. Windows installers are unsigned. The desktop workflow builds and tests Windows x64 alongside macOS and Linux.
+You can also download the Windows installer (`Papilot-VERSION-win-ARCH.exe`) or portable app (`Papilot-VERSION-win-ARCH-portable.exe`) directly. The installer lets you choose an installation folder and adds Start menu and desktop shortcuts; the portable app runs without installation. Both include Node.js and npm; install Codex yourself. Windows installers are unsigned. The desktop workflow builds and tests Windows x64 and ARM64 alongside macOS and Linux.
 
 ## Choose an environment
 
@@ -49,7 +49,7 @@ npm.cmd run desktop:build
 npm.cmd run desktop:build -- --dir
 ```
 
-The installer is `release/desktop/Papilot-VERSION-win-x64.exe`; the portable executable is `release/desktop/Papilot-VERSION-win-x64-portable.exe`, and the unpacked executable is `release/desktop/win-unpacked/Papilot.exe`. Build on Windows with a Node runtime matching the target CPU. Native release CI currently targets x64. The installer bundles Node and npm; Git, TeX, Codex and other agent CLIs are host tools. Unsigned development installers do not have a trusted publisher signature.
+The installer is `release/desktop/Papilot-VERSION-win-ARCH.exe` (`x64` or `arm64`); the portable executable is `release/desktop/Papilot-VERSION-win-ARCH-portable.exe`, and the unpacked executable is `release/desktop/win-unpacked/Papilot.exe` on x64 or `release/desktop/win-arm64-unpacked/Papilot.exe` on ARM64. Build on Windows with a Node runtime matching the target CPU. Native release CI builds and smoke-tests both x64 and ARM64. The installer bundles Node and npm; Git, TeX, Codex and other agent CLIs are host tools. Unsigned development installers do not have a trusted publisher signature.
 
 For the browser/server version from this checkout:
 
@@ -106,7 +106,7 @@ The proxy must listen on a LAN interface if it runs on another computer. Agent s
 ```powershell
 npm.cmd run typecheck
 node --import tsx --test tests/windows.test.ts tests/wsl.test.ts
-$env:PAPILOT_DESKTOP_EXECUTABLE = "$PWD\release\desktop\win-unpacked\Papilot.exe"
+$env:PAPILOT_DESKTOP_EXECUTABLE = "$PWD\release\desktop\win-unpacked\Papilot.exe" # win-arm64-unpacked\Papilot.exe on ARM64
 npm.cmd run test:desktop
 node scripts/check-desktop-environments.mjs
 ```

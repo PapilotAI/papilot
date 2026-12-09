@@ -31,7 +31,10 @@ export async function checkDesktopNotifications(application, page, snapshot) {
     const window = BrowserWindow.getAllWindows()[0];
     return { hidden: !window.isVisible() || window.isMinimized(), focused: window.isFocused() };
   });
-  const expectBackgroundWindow = () => expect.poll(nativeWindowState).toEqual({ hidden: true, focused: false });
+  // Windows 11 can keep a minimized window focused when no other top-level
+  // window exists to take focus; a hidden or minimized window is already in
+  // the background for notifications (document.hidden === true).
+  const expectBackgroundWindow = () => expect.poll(async () => (await nativeWindowState()).hidden).toBe(true);
   let focusSession, windowState;
   const restoreWindowState = async () => {
     if (!windowState) return;
