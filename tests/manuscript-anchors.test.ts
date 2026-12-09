@@ -85,7 +85,7 @@ test('saved TeX anchors survive re-pagination, source edits, reopening and delet
     const newText = search(second, 'pelicans');
     assert.ok(positions[0].place!.rect[1] <= newText.rect[1] + .02 && positions[0].place!.rect[3] >= newText.rect[3] - .02);
     // Reading anchors needs only the current build and the durable snapshot.
-    const currentOnly = { compiled: (project: string, key: string) => { assert.equal(key, second); return manuscripts.compiled(project, key); }, locate: manuscripts.locate.bind(manuscripts) } as Manuscripts;
+    const currentOnly = { compiled: (project: string, key: string) => { assert.equal(key, second); return manuscripts.compiled(project, key); }, locate: manuscripts.locate.bind(manuscripts), placePassage: manuscripts.placePassage.bind(manuscripts) } as Manuscripts;
     assert.equal((await resolveAnchors(currentOnly, store, 'paper', second, anchors))[0].place?.page, 1);
     assert.equal(store.anchorSource('another-project', source.revision), undefined, 'snapshots belong to their project');
     fs.writeFileSync(sourceFile, fs.readFileSync(sourceFile, 'utf8').replace('A unique paragraph about pelicans.', 'A revised paragraph about herons.'));

@@ -1,7 +1,8 @@
 import { Worker } from 'node:worker_threads';
-import type { Annotation, GitPdfComparison, PageReadingLayout } from '../shared.ts';
+import type { Annotation, GitPdfComparison, PageReadingLayout, SourcePlace } from '../shared.ts';
 import type { BuildInfo } from '../../engine/src/types.ts';
 import type { AnnotationPlacement } from './annotation-placement.ts';
+import type { PassageRequest } from './build-problems.ts';
 import type { Located, MarkRequest } from './note-location.ts';
 import type { NoteSections, SectionHeading } from './note-sections.ts';
 import type { CompiledPaper } from './writer/build-map.ts';
@@ -40,6 +41,9 @@ export class PdfReader {
   /** The text under a marked region of a PDF page and the source lines it
    *  came from; null when the page does not exist. */
   locate(request: MarkRequest): Promise<Located | null> { return this.call('locate', request); }
+  /** Where source lines of a compiled file printed on its PDF, from the same
+   *  open PDF and SyncTeX index as `locate`. */
+  placePassage(request: PassageRequest): Promise<SourcePlace | null> { return this.call('placePassage', request); }
   differences(before: BuildInfo, after: BuildInfo, main: string, sourceDir: string, signal?: AbortSignal): Promise<GitPdfComparison['differences']> {
     // MuPDF cannot process a cancellation message during a synchronous diff.
     // Give it one worker, with only the active job posted so terminating it

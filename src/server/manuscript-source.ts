@@ -7,7 +7,7 @@ import { pathToFileURL } from 'node:url';
 import { ENGINE } from './paths.ts';
 import type { SourceFile, SourcePlace, SourceSave } from '../shared.ts';
 import type { Manuscripts } from './manuscript.ts';
-import { placeLines } from './build-problems.ts';
+import type { PassageRequest } from './build-problems.ts';
 import { relativeInside } from './note-location.ts';
 
 // Manual LaTeX edits from the manuscript PDF. A click names a passage of the
@@ -24,15 +24,14 @@ const exec = promisify(execFile);
 
 async function engine() {
   const load = (file: string) => import(pathToFileURL(path.join(ENGINE, file)).href);
-  const [{ opcodesWithin }, { splitLines, textOf }, { safePath }, { atomicWrite }, { sourceRange }, { PdfDocument }] = await Promise.all(
-    ['src/core/diff.ts', 'src/core/changes.ts', 'src/core/review.ts', 'src/core/files.ts', 'src/render/locate.ts', 'src/render/pdf.ts'].map(load));
-  return { opcodesWithin, splitLines, textOf, safePath, atomicWrite, paragraph: sourceRange, PdfDocument } as {
+  const [{ opcodesWithin }, { splitLines, textOf }, { safePath }, { atomicWrite }, { sourceRange }] = await Promise.all(
+    ['src/core/diff.ts', 'src/core/changes.ts', 'src/core/review.ts', 'src/core/files.ts', 'src/render/locate.ts'].map(load));
+  return { opcodesWithin, splitLines, textOf, safePath, atomicWrite, paragraph: sourceRange } as {
     opcodesWithin: (a: string[], b: string[], timeout: number) => Op[] | null;
     splitLines: (text: string) => string[]; textOf: (data: Buffer | null) => string | null;
     safePath: (root: string, file: string) => string;
     atomicWrite: (file: string, data: Uint8Array) => void;
     paragraph: (lines: string[], start: number, end: number) => [number, number];
-    PdfDocument: any;
   };
 }
 
@@ -196,41 +195,25 @@ export async function saveSource(projectId: string, root: string, input: unknown
 /** Where lines [start, end) of a file were printed in the PDF named `key`:
  *  the page nearest `near` that shows them, and the box around them there. */
 export async function placeSource(manuscripts: Manuscripts, projectId: string, key: string, file: unknown, start: unknown, end: unknown, near: unknown, anchorQuote?: string): Promise<{ place: SourcePlace | null }> {
-  return placeCompiledSource(manuscripts.compiled(projectId, key), file, start, end, near, anchorQuote);
+  return placeCompiledSource(manuscripts, manuscripts.compiled(projectId, key), file, start, end, near, anchorQuote);
 }
 
 /** Use the same mapping for manuscript previews and task review builds. An
- *  editor can require that its on-disk source still matches the build. */
-export async function placeCompiledSource(build: ReturnType<Manuscripts['compiled']>, file: unknown, start: unknown, end: unknown, near: unknown, anchorQuote?: string, worktree?: string): Promise<{ place: SourcePlace | null; stale?: true }> {
+ *  editor can require that its on-disk source still matches the build. The
+ *  PDF reader places the lines, off the server's event loop. */
+export async function placeCompiledSource(reader: { placePassage(request: PassageRequest): Promise<SourcePlace | null> }, build: ReturnType<Manuscripts['compiled']>, file: unknown, start: unknown, end: unknown, near: unknown, anchorQuote?: string, worktree?: string): Promise<{ place: SourcePlace | null; stale?: true }> {
   const name = fileName(file), from = lineNumber(start), to = Math.max(from + 1, lineNumber(end));
   const relative = path.posix.relative(build.sourceDir || '.', name);
   if (!relative || relative === '..' || relative.startsWith('../')) return { place: null };
   const input = path.join(build.root, relative);
   if (!fs.existsSync(input)) return { place: null };
-  const { PdfDocument, safePath } = await engine();
   if (worktree) {
+    const { safePath } = await engine();
     const [saved, compiled] = await Promise.all([fs.promises.readFile(safePath(worktree, name)), fs.promises.readFile(safePath(build.root, relative))]);
     if (!saved.equals(compiled)) return { place: null, stale: true };
   }
-  // SyncTeX reads its whole file per question; a long passage asks about a sample of its lines.
+  // A long passage asks SyncTeX about a sample of its lines.
   const count = to - from, asked = Math.min(count, 6), lines = [...new Set(Array.from({ length: asked }, (_, index) => from + 1 + Math.round(index * (count - 1) / Math.max(1, asked - 1))))];
-  const document = new PdfDocument(build.pdf);
-  try {
-    const place = await placeLines(build.pdf, input, lines, Number.isInteger(Number(near)) ? Number(near) : 0, page => {
-      if (!Number.isInteger(page) || page < 0 || page >= document.length) return null;
-      const raw = document.raw.loadPage(page);
-      try {
-        const bounds = raw.getBounds();
-        return { bounds, width: bounds[2] - bounds[0], height: bounds[3] - bounds[1], ...(anchorQuote === undefined ? {} : {
-          // Keep each search hit whole even when the quoted text wraps lines.
-          search: (needle: string) => document.page(page).raw.search(needle, {}).map((quads: number[][]) => {
-            const xs = quads.flatMap(q => [q[0], q[2], q[4], q[6]]), ys = quads.flatMap(q => [q[1], q[3], q[5], q[7]]);
-            return [Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)];
-          }),
-        }) };
-      }
-      finally { raw.destroy(); }
-    }, anchorQuote, { root: build.root, cwd: build.cwd });
-    return { place };
-  } finally { document.close(); }
+  const place = await reader.placePassage({ pdf: build.pdf, input, lines, near: Number.isInteger(Number(near)) ? Number(near) : 0, quote: anchorQuote, root: build.root, cwd: build.cwd });
+  return { place };
 }

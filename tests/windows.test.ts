@@ -13,6 +13,7 @@ import { PdfDocument, containsCenter } from '../engine/src/render/pdf.ts';
 import { SynctexIndex, windowsSynctex } from '../engine/src/render/synctex.ts';
 import { collectProblems } from '../src/server/build-problems.ts';
 import { placeCompiledSource } from '../src/server/manuscript-source.ts';
+import { PdfReader } from '../src/server/pdf-reader.ts';
 import { locateMark, relativeInside, resolveSynctexInput } from '../src/server/note-location.ts';
 import { backendEnvironment, linkBundle, startBackend } from '../desktop/runtime.ts';
 import { gzipSync, gunzipSync } from 'node:zlib';
@@ -597,8 +598,11 @@ test('SyncTeX reverse path resolution handles nested cwd, ..draft.tex, duplicate
       assert.equal(located?.source?.file, 'doc/main.tex');
 
       // Forward placement for a task review build with nested compiler cwd locates relative Input records.
-      const placed = await placeCompiledSource({ pdf, root, cwd: nested, sourceDir: '' }, 'doc/main.tex', located!.source!.lines[0] - 1, located!.source!.lines[1], 0, undefined, root);
-      assert.ok(placed.place, 'placeCompiledSource resolves relative Input records against nested cwd');
+      const reader = new PdfReader();
+      try {
+        const placed = await placeCompiledSource(reader, { pdf, root, cwd: nested, sourceDir: '' }, 'doc/main.tex', located!.source!.lines[0] - 1, located!.source!.lines[1], 0, undefined, root);
+        assert.ok(placed.place, 'placeCompiledSource resolves relative Input records against nested cwd');
+      } finally { await reader.stop(); }
 
       // An outside-root file with the same basename as root/main.tex must be rejected.
       fs.writeFileSync(sync, gzipSync(template.replaceAll('@PAPILOT_EXAMPLE@', outside.split(path.sep).join('/'))));
