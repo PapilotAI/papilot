@@ -7,8 +7,9 @@ import os from 'node:os';
 import path from 'node:path';
 import { Builder, BuildError } from '../engine/src/core/build.ts';
 import { gitHistory, gitVersion, gitVersionDiff, gitRestoreVersion } from '../src/server/git-history.ts';
+import { gitOverview } from '../src/server/git-overview.ts';
 import { buildHistoryPair } from '../src/server/history-build.ts';
-import { Manuscripts } from '../src/server/manuscript.ts';
+import { gitStatus, Manuscripts, mergeConflicts, recentCommitSubjects } from '../src/server/manuscript.ts';
 
 function fixture(t: test.TestContext) {
   const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'papilot-versions-')));
@@ -20,6 +21,70 @@ function fixture(t: test.TestContext) {
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   return { root, git, write, commit };
 }
+
+test('Git history and commit summaries stay readable with signature display enabled', async t => {
+  const { root, git, write, commit } = fixture(t);
+  git('config', 'core.autocrlf', 'false');
+  git('config', 'diff.noprefix', 'false');
+  const key = path.join(root, '.git', 'fixture-signing-key');
+  try { execFileSync('ssh-keygen', ['-q', '-t', 'ed25519', '-N', '', '-f', key], { stdio: 'pipe' }); }
+  catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+    t.skip('OpenSSH is needed to sign the fixture commits');
+    return;
+  }
+  write('.git/allowed-signers', `writer@localhost ${fs.readFileSync(key + '.pub', 'utf8')}`);
+  git('config', 'gpg.format', 'ssh');
+  git('config', 'gpg.ssh.program', 'ssh-keygen');
+  git('config', 'gpg.ssh.allowedSignersFile', path.join(root, '.git', 'allowed-signers'));
+  git('config', 'user.signingkey', key);
+  git('config', 'commit.gpgsign', 'true');
+  write('main.tex', 'Initial text\n');
+  const initial = commit('First draft');
+  git('checkout', '-qb', 'revision');
+  write('main.tex', 'Different text\n');
+  commit('Propose revision');
+  git('checkout', '-q', 'main');
+  write('main.tex', 'Revised text\n');
+  const head = commit('Review draft');
+  git('config', 'log.showSignature', 'true');
+  assert.match(git('log', '-1', '--format=%s'), /Good "git" signature/);
+
+  await t.test('version rows include usable commit hashes', async () => {
+    const { versions } = await gitHistory(root);
+    assert.deepEqual(versions.map(({ hash, message }) => [hash, message]), [[head, 'Review draft'], [initial, 'First draft']]);
+    assert.deepEqual((await gitVersion(root, head)).version, versions[0]);
+  });
+  await t.test('version diffs start with the patch', async () => {
+    const { diff } = await gitVersionDiff(root, head, 'main.tex');
+    assert.match(diff, /^diff --git a\/main\.tex b\/main\.tex\n/);
+    assert.match(diff, /\+Revised text/);
+  });
+  await t.test('the commit graph contains only commits', async () => {
+    const { commits } = await gitOverview(root);
+    assert.deepEqual(commits.map(({ subject }) => subject).sort(), ['First draft', 'Propose revision', 'Review draft']);
+  });
+  await t.test('the status hash and recent subjects contain just commit data', async () => {
+    assert.equal((await gitStatus(root)).head?.hash, git('rev-parse', '--short', 'HEAD'));
+    assert.deepEqual(await recentCommitSubjects(root), ['Review draft', 'First draft']);
+  });
+  await t.test('merge conflict context contains just the subjects from each side', async () => {
+    assert.throws(
+      () => git('merge', '--no-ff', 'revision'),
+      (error: unknown) => (error as { status?: number }).status === 1 && fs.existsSync(path.join(root, '.git', 'MERGE_HEAD')),
+    );
+    try {
+      const context = await mergeConflicts(root);
+      assert.deepEqual([context.ours, context.theirs], [['Review draft'], ['Propose revision']]);
+    } finally {
+      if (fs.existsSync(path.join(root, '.git', 'MERGE_HEAD'))) git('merge', '--abort');
+    }
+  });
+  await t.test('the restore commit uses the original subject', async () => {
+    const restored = await gitRestoreVersion(root, initial, head);
+    assert.equal(git('log', '-1', '--no-show-signature', '--format=%s', restored.commit), 'Restore version: First draft');
+  });
+});
 
 test('version history paginates without losing messages and follows the manuscript through merges', async t => {
   const { root, git, write, commit } = fixture(t);

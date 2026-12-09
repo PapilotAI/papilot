@@ -118,7 +118,7 @@ export async function gitStatus(root: string): Promise<GitStatus> {
   const [status, numstat, head, remotes] = await Promise.all([
     git(root, ['status', '--porcelain=v2', '--branch', '-z', '--untracked-files=all'], { GIT_OPTIONAL_LOCKS: '0' }),
     git(root, ['diff', '--numstat', '-z', 'HEAD']).catch(() => ''),
-    git(root, ['log', '-1', '--format=%h%x00%s%x00%ct']).catch(() => ''),
+    git(root, ['log', '--no-show-signature', '-1', '--format=%h%x00%s%x00%ct']).catch(() => ''),
     git(root, ['remote']).catch(() => ''),
   ]);
   const [hash, subject, time] = head.trim().split('\0');
@@ -212,7 +212,7 @@ export async function commitChanges(root: string, paths: string[], staged = fals
 }
 
 export async function recentCommitSubjects(root: string) {
-  return (await git(root, ['log', '-8', '--format=%s']).catch(() => '')).split('\n').filter(Boolean);
+  return (await git(root, ['log', '--no-show-signature', '-8', '--format=%s']).catch(() => '')).split('\n').filter(Boolean);
 }
 
 // Adds the patterns for the chosen untracked build files to the repository's
@@ -354,7 +354,7 @@ export async function gitAbortMerge(root: string) {
 export async function mergeConflicts(root: string) {
   const status = await gitStatus(root);
   if (!status.merging) throw new Error('No merge is in progress.');
-  const subjects = async (range: string) => (await git(root, ['log', '-12', '--format=%s', range]).catch(() => '')).split('\n').filter(Boolean);
+  const subjects = async (range: string) => (await git(root, ['log', '--no-show-signature', '-12', '--format=%s', range]).catch(() => '')).split('\n').filter(Boolean);
   return { files: status.merging.conflicts, branch: status.branch || 'HEAD', upstream: status.upstream || 'the remote branch', ours: await subjects('MERGE_HEAD..HEAD'), theirs: await subjects('HEAD..MERGE_HEAD') };
 }
 
