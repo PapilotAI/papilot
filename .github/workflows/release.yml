@@ -113,7 +113,7 @@ jobs:
       - name: Require every tested desktop installer and the update layer
         run: |
           version="${GITHUB_REF_NAME#v}"
-          for suffix in mac-arm64.dmg mac-arm64.zip mac-x64.dmg mac-x64.zip linux-x86_64.AppImage linux-amd64.deb win-x64.exe win-x64-portable.exe; do
+          for suffix in mac-arm64.dmg mac-arm64.zip mac-x64.dmg mac-x64.zip linux-x86_64.AppImage linux-amd64.deb win-x64.exe win-x64-portable.exe win-arm64.exe win-arm64-portable.exe; do
             test -s "release/desktop/Papilot-$version-$suffix"
           done
           test -s "release/desktop/papilot-app-$version.tgz"

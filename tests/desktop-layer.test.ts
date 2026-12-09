@@ -56,6 +56,10 @@ test('main builds carry their commit in the version', () => {
 });
 
 test('a dev build reuses the published installers only for the same shell', () => {
+  assert.ok(INSTALLER_SUFFIXES.includes('win-x64.exe'));
+  assert.ok(INSTALLER_SUFFIXES.includes('win-x64-portable.exe'));
+  assert.ok(INSTALLER_SUFFIXES.includes('win-arm64.exe'));
+  assert.ok(INSTALLER_SUFFIXES.includes('win-arm64-portable.exe'));
   const fingerprint = 'f'.repeat(64), installers = INSTALLER_SUFFIXES.map(suffix => `Papilot-0.9.0-dev.abcdef1-${suffix}`);
   const previous = { format: 1, version: '0.9.0-dev.' + 'a'.repeat(40), fingerprint, installers };
   const assets = ['desktop.json', 'papilot-app-x.tgz', ...installers];

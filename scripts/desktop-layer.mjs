@@ -49,7 +49,7 @@ export function desktopVersion(version, revision = process.env.PAPILOT_DESKTOP_R
   return `${version}-dev.${revision}`;
 }
 export const layerName = version => `papilot-app-${version}.tgz`;
-export const INSTALLER_SUFFIXES = ['mac-arm64.dmg', 'mac-arm64.zip', 'mac-x64.dmg', 'mac-x64.zip', 'linux-x86_64.AppImage', 'linux-amd64.deb', 'win-x64.exe', 'win-x64-portable.exe'];
+export const INSTALLER_SUFFIXES = ['mac-arm64.dmg', 'mac-arm64.zip', 'mac-x64.dmg', 'mac-x64.zip', 'linux-x86_64.AppImage', 'linux-amd64.deb', 'win-x64.exe', 'win-x64-portable.exe', 'win-arm64.exe', 'win-arm64-portable.exe'];
 // A nightly build whose shell matches the published dev build keeps its
 // installers and uploads only the layer.
 export function reusableInstallers(previous, assets, fingerprint) {
