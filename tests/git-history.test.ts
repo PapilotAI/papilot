@@ -34,6 +34,7 @@ test('Git history and commit summaries stay readable with signature display enab
   }
   write('.git/allowed-signers', `writer@localhost ${fs.readFileSync(key + '.pub', 'utf8')}`);
   git('config', 'gpg.format', 'ssh');
+  git('config', 'gpg.ssh.program', 'ssh-keygen');
   git('config', 'gpg.ssh.allowedSignersFile', path.join(root, '.git', 'allowed-signers'));
   git('config', 'user.signingkey', key);
   git('config', 'commit.gpgsign', 'true');
