@@ -287,11 +287,8 @@ function pageFraction(rect: number[], text: Pick<PageText, 'bounds' | 'width' | 
 /** Where source lines were printed: of the pages that show them, the one
  *  nearest `near` (a section title also prints in the contents), and the box
  *  around them there, as fractions of the page. */
-export async function placeLines(pdf: string, source: string, lines: number[], near: number, openPage: (page: number) => (Pick<PageText, 'bounds' | 'width' | 'height'> & Partial<Pick<PageText, 'search'>>) | null, quote?: string, synctexOptions?: SynctexOptions) {
-  const index = new SynctexIndex(pdf, synctexOptions);
-  let boxes: SyncBox[];
-  try { boxes = lines.flatMap(line => syncViewFrom(index, source, line)); }
-  finally { index.close(); }
+export async function placeLines(index: SynctexIndex, source: string, lines: number[], near: number, openPage: (page: number) => (Pick<PageText, 'bounds' | 'width' | 'height'> & Partial<Pick<PageText, 'search'>>) | null, quote?: string) {
+  const boxes = lines.flatMap(line => syncViewFrom(index, source, line));
   if (!boxes.length) return null;
   const pages = [...new Set(boxes.map(box => box.page))].sort((a, b) => Math.abs(a - near) - Math.abs(b - near) || a - b);
   if (quote !== undefined && pages.length > 1) {
@@ -307,6 +304,32 @@ export async function placeLines(pdf: string, source: string, lines: number[], n
   const page = pages[0], text = openPage(page);
   if (!text) return null;
   return { page, rect: pageFraction(boxRect(boxes, page, text).rect, text) };
+}
+
+/** Source lines of a compiled file, `input`, to place on its PDF. */
+export interface PassageRequest { pdf: string; input: string; lines: number[]; near: number; quote?: string; root?: string; cwd?: string }
+interface PassagePdf {
+  length: number;
+  raw: { loadPage(page: number): { getBounds(): number[]; destroy(): void } };
+  page(page: number): { raw: { search(needle: string, options: object): number[][][] } };
+}
+/** Where a passage of `request.input` printed on an open PDF. */
+export function placePassage(document: PassagePdf, index: SynctexIndex, { input, lines, near, quote }: PassageRequest) {
+  return placeLines(index, input, lines, near, page => {
+    if (!Number.isInteger(page) || page < 0 || page >= document.length) return null;
+    const raw = document.raw.loadPage(page);
+    try {
+      const bounds = raw.getBounds();
+      return { bounds, width: bounds[2] - bounds[0], height: bounds[3] - bounds[1], ...(quote === undefined ? {} : {
+        // Keep each search hit whole even when the quoted text wraps lines.
+        search: (needle: string) => document.page(page).raw.search(needle, {}).map(quads => {
+          const xs = quads.flatMap(q => [q[0], q[2], q[4], q[6]]), ys = quads.flatMap(q => [q[1], q[3], q[5], q[7]]);
+          return [Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)];
+        }),
+      }) };
+    }
+    finally { raw.destroy(); }
+  }, quote);
 }
 
 export async function locateProblems(problems: StoredProblem[], pdf: string, openPage: (page: number) => PageText | null, limit = LOCATE_LIMIT, synctexOptions?: SynctexOptions): Promise<BuildProblem[]> {

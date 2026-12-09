@@ -14,13 +14,13 @@ import { promisify } from 'node:util';
 import { pathToFileURL } from 'node:url';
 import { ENGINE, ROOT } from './paths.ts';
 import { stateDir } from './state.ts';
-import type { Annotation, BuildProblem, BuildProgress, BuildRepairResult, GitDiffScope, GitFile, GitPdfComparison, GitStatus, ManuscriptBuild, ManuscriptProblems } from '../shared.ts';
+import type { Annotation, BuildProblem, BuildProgress, BuildRepairResult, GitDiffScope, GitFile, GitPdfComparison, GitStatus, ManuscriptBuild, ManuscriptProblems, SourcePlace } from '../shared.ts';
 import { ignorePattern } from '../commit.ts';
 import { PdfReader } from './pdf-reader.ts';
 import { buildHistoryPair } from './history-build.ts';
 import { annotatePdf, type ExportNote } from './annotated-pdf.ts';
 import { SynctexIndex } from '../../engine/src/render/synctex.ts';
-import { collectProblems, countProblems, locateProblems, scrubLog, sortProblems, syncViewFrom, type StoredProblem } from './build-problems.ts';
+import { collectProblems, countProblems, locateProblems, scrubLog, sortProblems, syncViewFrom, type PassageRequest, type StoredProblem } from './build-problems.ts';
 import { parseLatexRepair } from './latex-repair.ts';
 import { MEMORY_PATHS } from './memory.ts';
 // Where a note comes from in the source, worked out in the PDF reader's worker.
@@ -1180,6 +1180,10 @@ export class Manuscripts extends EventEmitter {
   compiled(projectId: string, key: string): { pdf: string; root: string; cwd?: string; sourceDir: string } {
     const pdf = this.pdf(projectId, key), shown = this.shownBuild(projectId, key)!;
     return { pdf, root: shown.root || path.dirname(pdf), ...(shown.cwd ? { cwd: shown.cwd } : {}), sourceDir: shown.sourceDir || '' };
+  }
+
+  placePassage(request: PassageRequest): Promise<SourcePlace | null> {
+    return this.pdfReader.placePassage(request);
   }
 
   async noteSections(projectId: string, key: string, notes: Annotation[]): Promise<NoteSections> {

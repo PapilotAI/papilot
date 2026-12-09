@@ -176,11 +176,27 @@ try {
 
   // The tool opens the clicked passage's file in a tab beside New task, at
   // the passage, with the clicked line highlighted and flashing.
+  // Finding the passage on the page is a second request; the editor opens
+  // at the click without waiting for it, and the passage flashes once found.
   await rail.getByRole('button', { name: 'Edit source' }).click();
   await watchFlashes();
+  const placeRoute = /\/manuscript\/source\/place\?/;
+  let releasePlace;
+  const placeHeld = new Promise(resolve => { releasePlace = resolve; });
+  await page.route(placeRoute, async route => { await placeHeld; await route.continue(); });
+  const placing = page.waitForRequest(placeRoute);
   await word('pelicans').click();
+  await placing;
   await expect(panel.locator('.cm-editor')).toBeVisible();
   await expect.poll(text).toBe(ORIGINAL);
+  await expect(field, 'the editor takes the keyboard while the passage is still being found').toBeFocused();
+  await expect(panel.locator('.cm-source-focus')).toContainText('pelicans');
+  await expect(panel.getByText('Finding the source…')).toHaveCount(0);
+  assert.equal(await flashed(), '', 'nothing flashes before the passage is known');
+  const placed = page.waitForResponse(placeRoute);
+  releasePlace();
+  await placed;
+  await page.unroute(placeRoute);
   await expect(tabs.getByRole('tab', { name: 'intro.tex' }), 'the tab names the file and shows its path').toHaveAttribute('title', 'sections/intro.tex');
   await expect(panel.locator('header'), 'the tab is the only header').toHaveCount(0);
   await expect(panel.locator('.cm-source-focus')).toContainText('pelicans');
@@ -192,6 +208,30 @@ try {
   await expect(panel.locator('.cm-change-bar')).toHaveCount(0);
   await page.waitForTimeout(700);
   await shot('open');
+
+  // Typing before the passage is found makes its answer stale: the edited
+  // text is neither marked on the page nor flashed by the old line numbers.
+  let releaseStale;
+  const staleHeld = new Promise(resolve => { releaseStale = resolve; });
+  await page.route(placeRoute, async route => { await staleHeld; await route.continue(); });
+  const stalePlacing = page.waitForRequest(placeRoute);
+  await expect(panel.locator('.cm-source-flash'), 'the last flash has ended').toHaveCount(0, { timeout: 5000 });
+  await rail.getByRole('button', { name: 'Edit source' }).click();
+  await word('pelicans').click();
+  await stalePlacing;
+  await watchFlashes();
+  await expect(field).toBeFocused();
+  await page.keyboard.press('End');
+  await page.keyboard.insertText(' Typed.');
+  const stalePlaced = page.waitForResponse(placeRoute);
+  releaseStale();
+  await stalePlaced;
+  await page.unroute(placeRoute);
+  await page.waitForTimeout(600);
+  await expect(page.locator('.source-mark'), 'nothing is marked for text edited since the click').toHaveCount(0);
+  { const lines = await flashed(); assert.equal(lines, '', `nothing flashes for text edited since the click: ${lines}`); }
+  await page.keyboard.press('ControlOrMeta+z');
+  await expect.poll(text).toBe(ORIGINAL);
 
   // The editor's own font size comes from Settings and changes only the
   // editor; Ctrl/⌘ +/− stay with the window zoom even while it is focused.

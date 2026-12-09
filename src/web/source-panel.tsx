@@ -69,7 +69,9 @@ interface Edit {
 }
 // What the editor shows next, once it holds the file: lines to scroll to and
 // mark, and lines to flash.
-interface Reveal { lines: Lines; mark: boolean; caret: boolean; marks?: Lines[]; word?: [number, number]; flash?: Lines[] }
+// Lines to flash can still be on their way: they flash once known, unless
+// they turn out to be none.
+interface Reveal { lines: Lines; mark: boolean; caret: boolean; marks?: Lines[]; word?: [number, number]; flash?: Lines[] | Promise<Lines[] | null> }
 
 export function useSourceEdit({ api, projectId, taskId, version, build, head, pdf, onProblems, onLine, onTaskSaved, review }: {
   api: Api; projectId: string;
@@ -106,6 +108,9 @@ export function useSourceEdit({ api, projectId, taskId, version, build, head, pd
   const request = useRef(0), saving = useRef(false), shownBuild = useRef(build); shownBuild.current = build;
   // Set while a kept draft is put back into the editor.
   const restoring = useRef(false);
+  // Counts the author's edits, so that an answer about the text as it was
+  // can tell it came too late.
+  const edits = useRef(0);
   // Asks for a sync when the file stays the same but there is something to show.
   const [tick, setTick] = useState(0), followed = useRef('');
   const show = (reveal: Reveal) => { pending.current = reveal; setTick(value => value + 1); };
@@ -183,7 +188,7 @@ export function useSourceEdit({ api, projectId, taskId, version, build, head, pd
       if (reveal.caret) view.focus();
       // A glide to the place ends before the lines flash.
       const flash = reveal.flash, owner = request.current;
-      if (flash) setTimeout(() => { if (request.current === owner) editor.current?.flash(flash); }, loaded ? 0 : 260);
+      if (flash) setTimeout(() => void Promise.resolve(flash).then(lines => { if (lines && request.current === owner) editor.current?.flash(lines); }), loaded ? 0 : 260);
     }
     showReview();
     showPeople(loaded);
@@ -246,26 +251,35 @@ export function useSourceEdit({ api, projectId, taskId, version, build, head, pd
       if (id !== request.current) return;
       if (!source) { update(current => ({ ...current, state: current.file ? 'ready' : 'missing', error: current.file ? t('No LaTeX source was found here. Click a line of text instead.') : undefined })); return; }
       const file = normalize(source);
-      // A click names a point; the page then marks the whole passage, and
-      // the whole passage flashes in the editor.
-      let marked = anchor, lines: Lines = file.focus;
-      if (target.point && !file.drifted) {
-        const { place } = await api<{ place: SourcePlace | null }>(`/projects/${projectId}/manuscript/source/place?key=${encodeURIComponent(key)}&file=${encodeURIComponent(file.file)}&start=${file.passage[0]}&end=${file.passage[1]}&near=${target.page}`).catch(() => ({ place: null }));
-        if (id !== request.current) return;
-        if (place && place.page === target.page) { marked = { page: place.page, rect: place.rect, marks: [place.rect] }; lines = file.passage; }
-      }
       // The caret and highlight go to what the click hit, and the words
       // picked on the page stand out within it.
       const pick = { quote: target.quote, word: target.word };
       const word = file.drifted ? null : findPicked(file.text, lineSpan(file.text, file.focus), pick) ?? findPicked(file.text, lineSpan(file.text, file.passage), pick);
-      update(current => ({ ...current, anchor: marked, state: 'ready', file: replaces(current.file, file) }));
-      show({ lines: file.focus, mark: true, caret: true, word: word ?? undefined, flash: [lines] });
+      update(current => ({ ...current, anchor, state: 'ready', file: replaces(current.file, file) }));
+      // A click names a point; the page then marks the whole passage, and
+      // the whole passage flashes in the editor. Finding it on the page asks
+      // the server again, so the editor opens at the click without waiting.
+      // Lines typed meanwhile make it stale: then nothing marks or flashes.
+      const placed = target.point && !file.drifted ? placePassage(id, key, target.page, file, anchor) : null;
+      show({ lines: file.focus, mark: true, caret: true, word: word ?? undefined, flash: placed ? placed.then(found => found === 'stale' ? null : [found ? file.passage : file.focus]) : [file.focus] });
     } catch (error) {
       if (id !== request.current) return;
       update(current => ({ ...current, state: current.file ? 'ready' : 'failed', error: message(error) }));
       // The PDF may have been replaced meanwhile; fetch the one shown now.
       window.dispatchEvent(new Event('papilot:manuscript'));
     }
+  }
+  // Marks the passage of a click on its page, when it printed there; whether
+  // it did, or 'stale' when the author edited, the file changed on disk, or
+  // another place replaced the click's.
+  async function placePassage(id: number, key: string, page: number, file: SourceFile, clicked: Edit['anchor']) {
+    const typed = edits.current;
+    const { place } = await api<{ place: SourcePlace | null }>(`/projects/${projectId}/manuscript/source/place?key=${encodeURIComponent(key)}&file=${encodeURIComponent(file.file)}&start=${file.passage[0]}&end=${file.passage[1]}&near=${page}`).catch(() => ({ place: null }));
+    const shown = latest.current?.file;
+    if (id !== request.current || edits.current !== typed || latest.current?.anchor !== clicked || shown?.file !== file.file || shown.revision !== file.revision) return 'stale';
+    if (!place || place.page !== page) return false;
+    update(current => ({ ...current, anchor: { page: place.page, rect: place.rect, marks: [place.rect] } }));
+    return true;
   }
   // Another file, or the same one at another version, replaces what is open
   // only when it is not the version already there.
@@ -330,6 +344,7 @@ export function useSourceEdit({ api, projectId, taskId, version, build, head, pd
   actions.current.typed = () => {
     // The passage stops standing out on the PDF, as it does in the editor;
     // a draft coming back is not the author typing.
+    if (!restoring.current) edits.current++;
     if (!restoring.current && latest.current?.anchor?.marks.length) update(value => value.anchor ? { ...value, anchor: { ...value.anchor, marks: [] } } : value);
     typing.current.window?.cancelAnimationFrame(typing.current.frame); clearTimeout(typing.current.wait);
     // The next frame of a window that paints: the editor's own, this one while
