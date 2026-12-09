@@ -4,7 +4,7 @@ import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { gitCommit, gitDiff, gitStage, gitStatus, gitSync } from '../src/server/manuscript.ts';
+import { gitAbortMerge, gitCommit, gitDiff, gitStage, gitStatus, gitSync } from '../src/server/manuscript.ts';
 import { parseGitDiff } from '../src/web/git-diff.ts';
 
 function fixture() {
@@ -14,7 +14,7 @@ function fixture() {
   const write = (cwd: string, name: string, text: string) => fs.writeFileSync(path.join(cwd, name), text);
   function clone(target: string) {
     git(base, 'clone', '-q', remote, target);
-    for (const [key, value] of [['user.name', 'Test'], ['user.email', 'test@localhost'], ['commit.gpgsign', 'false'], ['merge.conflictStyle', 'merge'], ['core.hooksPath', path.join(base, 'no-hooks')]]) git(target, 'config', key, value);
+    for (const [key, value] of [['user.name', 'Test'], ['user.email', 'test@localhost'], ['commit.gpgsign', 'false'], ['core.autocrlf', 'false'], ['merge.conflictStyle', 'merge'], ['core.hooksPath', path.join(base, 'no-hooks')]]) git(target, 'config', key, value);
   }
   function edit(cwd: string, name: string, text: string) { write(cwd, name, text); git(cwd, 'add', '--', name); git(cwd, 'commit', '-qm', 'Edit ' + name); }
   git(base, 'init', '-q', '--bare', '-b', 'main', remote); clone(mine);
@@ -178,5 +178,63 @@ test('amend replaces the last commit using only the chosen files and keeps other
     await gitCommit(f.mine, 'Include notes', null, true);
     assert.equal(f.git(f.mine, 'rev-list', '--count', 'HEAD'), count);
     assert.equal(f.git(f.mine, 'show', 'HEAD:notes.md'), 'Keep staged.');
+  } finally { f.close(); }
+});
+
+test('sync surfaces signing failures on clean diverged merges instead of reporting zero conflicts', async () => {
+  const f = fixture();
+  try {
+    f.edit(f.mine, 'local.tex', 'Local.\n');
+    f.edit(f.other, 'remote.tex', 'Remote.\n');
+    f.git(f.other, 'push', '-q');
+    const remoteBefore = f.git(f.remote, 'rev-parse', 'main');
+    f.git(f.mine, 'config', 'gpg.format', 'ssh');
+    f.git(f.mine, 'config', 'gpg.ssh.program', 'nonexistent-papilot-signer');
+    f.git(f.mine, 'config', 'user.signingkey', path.join(f.mine, '.git', 'missing-key'));
+    f.git(f.mine, 'config', 'commit.gpgsign', 'true');
+    await assert.rejects(gitSync(f.mine), /nonexistent-papilot-signer|failed to sign|failed to write commit object/i);
+    assert.equal(f.git(f.remote, 'rev-parse', 'main'), remoteBefore, 'A failed merge commit is never pushed');
+    assert.deepEqual((await gitStatus(f.mine)).merging?.conflicts, []);
+    await gitAbortMerge(f.mine);
+    assert.equal((await gitStatus(f.mine)).merging, null);
+  } finally { f.close(); }
+});
+
+test('sync keeps a rerere auto-resolved conflict stop in merging state instead of throwing', async () => {
+  const f = fixture();
+  try {
+    f.edit(f.mine, 'main.tex', 'Local version.\n');
+    f.edit(f.other, 'main.tex', 'Remote version.\n');
+    f.git(f.other, 'push', '-q');
+    f.git(f.mine, 'config', 'rerere.enabled', 'true');
+    f.git(f.mine, 'config', 'rerere.autoUpdate', 'true');
+    f.git(f.mine, 'fetch', '-q');
+    assert.throws(() => f.git(f.mine, 'merge', '--no-ff', 'origin/main'));
+    f.write(f.mine, 'main.tex', 'Resolved version.\n');
+    f.git(f.mine, 'add', 'main.tex');
+    f.git(f.mine, 'rerere');
+    f.git(f.mine, 'merge', '--abort');
+
+    const status = await gitSync(f.mine);
+    assert.deepEqual(status.merging?.conflicts, []);
+    await gitAbortMerge(f.mine);
+    assert.equal((await gitStatus(f.mine)).merging, null);
+  } finally { f.close(); }
+});
+
+test('sync surfaces pre-merge-commit hook rejections on clean diverged merges', async () => {
+  const f = fixture();
+  try {
+    f.edit(f.mine, 'local.tex', 'Local.\n');
+    f.edit(f.other, 'remote.tex', 'Remote.\n');
+    f.git(f.other, 'push', '-q');
+    const hooksDir = path.join(f.mine, '.git', 'test-hooks');
+    fs.mkdirSync(hooksDir, { recursive: true });
+    fs.writeFileSync(path.join(hooksDir, 'pre-merge-commit'), '#!/bin/sh\necho "merge hook rejected" >&2\nexit 1\n', { mode: 0o755 });
+    f.git(f.mine, 'config', 'core.hooksPath', hooksDir);
+    await assert.rejects(gitSync(f.mine), /merge hook rejected|Not committing merge/i);
+    assert.deepEqual((await gitStatus(f.mine)).merging?.conflicts, []);
+    await gitAbortMerge(f.mine);
+    assert.equal((await gitStatus(f.mine)).merging, null);
   } finally { f.close(); }
 });

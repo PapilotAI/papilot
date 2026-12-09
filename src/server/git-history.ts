@@ -3,7 +3,7 @@ import { promisify } from 'node:util';
 import fs, { existsSync, lstatSync, readdirSync, realpathSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import type { GitDiff, GitHistory, GitVersion, GitVersionDetail } from '../shared.ts';
-import { gitStatus } from './manuscript.ts';
+import { commitSignArgs, gitStatus } from './manuscript.ts';
 
 const exec = promisify(execFile);
 async function git(root: string, args: string[], env: NodeJS.ProcessEnv = {}) {
@@ -270,7 +270,8 @@ export async function gitRestoreVersion(root: string, hash: string, expectedHead
     const localIgnored = (await git(root, ['ls-files', '--others', '--ignored', '--exclude-standard', '-z'])).split('\0').filter(Boolean);
     if (overwritesIgnoredFiles(root, targetPaths, localIgnored)) throw Object.assign(new Error('Move local ignored files out of the way before restoring this version.'), { statusCode: 409 });
     const subject = (await git(root, ['log', '--no-show-signature', '-1', '--format=%s', hash])).trim();
-    const commit = (await git(root, ['commit-tree', tree.trim(), '-p', head, '-m', `Restore version: ${subject}`, '-m', `Restores ${hash}. Previous versions remain in history.`])).trim();
+    const sign = await commitSignArgs(root);
+    const commit = (await git(root, ['commit-tree', ...sign, tree.trim(), '-p', head, '-m', `Restore version: ${subject}`, '-m', `Restores ${hash}. Previous versions remain in history.`])).trim();
     const before = fs.readFileSync(index);
     let installed = before;
     try {

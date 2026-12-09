@@ -172,6 +172,20 @@ export function mergeInProgress(root: string) {
   const dir = gitDir(root);
   return Boolean(dir && fs.existsSync(path.join(dir, 'MERGE_HEAD')));
 }
+async function hasUnmergedEntries(root: string) {
+  return Boolean((await git(root, ['ls-files', '--unmerged', '-z']).catch(() => '')).length);
+}
+export async function commitSignArgs(root: string) {
+  const env = { ...process.env };
+  delete env.GIT_CONFIG;
+  try {
+    const out = (await exec('git', ['config', '--type=bool', '--default=false', '--get', 'commit.gpgsign'], { cwd: root, timeout: 30_000, env, maxBuffer: 64 * 1024 * 1024 })).stdout;
+    return out.trim() === 'true' ? ['--gpg-sign'] : [];
+  } catch (error) {
+    const e = error as { stderr?: string; message?: string };
+    throw new Error(e.stderr?.trim() || e.message || 'Could not read commit.gpgsign.');
+  }
+}
 export const conflictMarkers = (root: string, file: string) => /^(?:<{7}|>{7})(?: |$)/m.test(readText(path.join(root, file)));
 
 // Paths from the browser are matched against the changed files, and Git reads
@@ -305,7 +319,9 @@ export async function gitRemote(root: string, action: 'fetch' | 'pull' | 'merge'
     // from its upstream; conflicts leave the merge in progress to resolve.
     // A host's merge.autoStash setting must not hide the author's pending edits.
     if (action === 'pull') await gitAction(root, ['-c', 'core.autocrlf=false', 'pull', '--ff-only', '--no-autostash'], 120_000);
-    else await gitAction(root, ['-c', 'core.autocrlf=false', 'pull', '--no-rebase', '--ff', '--no-edit', '--no-autostash'], 120_000).catch(error => { if (!mergeInProgress(root)) throw error; });
+    else await gitAction(root, ['-c', 'core.autocrlf=false', '-c', 'rerere.autoUpdate=false', 'pull', '--no-rebase', '--ff', '--no-edit', '--no-autostash'], 120_000).catch(async error => {
+      if (!mergeInProgress(root) || !(await hasUnmergedEntries(root))) throw error;
+    });
   } else if (status.upstream) await gitAction(root, ['push'], 120_000);
   else {
     if (!status.branch) throw new Error('Check out a branch before pushing.');

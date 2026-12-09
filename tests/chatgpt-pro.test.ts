@@ -477,3 +477,96 @@ test('GitHub context reuses pushed remote branch, pushes snapshot commits withou
     await fs.promises.rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   }
 });
+
+test('syncWorktreeToGithub honors commit.gpgsign and preserves configured Git identity', async t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'papilot-manual-github-sign-'));
+  try {
+    const bare = path.join(root, 'remote.git');
+    const worktree = path.join(root, 'worktree');
+    fs.mkdirSync(bare, { recursive: true });
+    fs.mkdirSync(worktree, { recursive: true });
+    const git = (cwd: string, args: string[]) => execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+    git(bare, ['init', '--bare', '-b', 'main']);
+    git(worktree, ['init', '-b', 'main']);
+    git(worktree, ['config', 'user.name', 'Signed Author']);
+    git(worktree, ['config', 'user.email', 'signed@example.edu']);
+    const key = path.join(worktree, '.git', 'snapshot-signing-key');
+    try { execFileSync('ssh-keygen', ['-q', '-t', 'ed25519', '-N', '', '-f', key], { stdio: 'pipe' }); }
+    catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+      t.skip('OpenSSH is needed to sign fixture commits');
+      return;
+    }
+    const allowed = path.join(worktree, '.git', 'allowed-signers');
+    fs.writeFileSync(allowed, `signed@example.edu ${fs.readFileSync(key + '.pub', 'utf8')}`);
+    git(worktree, ['config', 'gpg.format', 'ssh']);
+    git(worktree, ['config', 'gpg.ssh.program', 'ssh-keygen']);
+    git(worktree, ['config', 'gpg.ssh.allowedSignersFile', allowed]);
+    git(worktree, ['config', 'user.signingkey', key]);
+    git(worktree, ['config', 'commit.gpgsign', 'true']);
+    fs.writeFileSync(path.join(worktree, 'main.tex'), '\\documentclass{article}\n');
+    git(worktree, ['add', '.']);
+    git(worktree, ['commit', '-m', 'Initial signed commit']);
+    git(worktree, ['remote', 'add', 'origin', bare]);
+    git(worktree, ['push', '-u', 'origin', 'main']);
+
+    fs.writeFileSync(path.join(worktree, 'main.tex'), '\\documentclass{article}\n% edited\n');
+    const synced = await syncWorktreeToGithub(worktree, 'signed-snapshot', {
+      name: 'origin',
+      repository: 'acme/quantum-paper',
+      url: 'https://github.com/acme/quantum-paper',
+    });
+    assert.equal(synced.reusedRemote, false);
+    const raw = git(bare, ['cat-file', '-p', synced.commit]);
+    assert.match(raw, /^committer Signed Author <signed@example\.edu>/m);
+    assert.match(raw, /^gpgsig -----BEGIN SSH SIGNATURE-----/m);
+    assert.match(git(worktree, ['log', '-1', '--show-signature', '--format=%s', synced.commit]), /Good "git" signature/);
+
+    // Role-specific author.* / committer.* config is also preserved when user.* is unset.
+    git(worktree, ['config', '--unset', 'user.name']);
+    git(worktree, ['config', '--unset', 'user.email']);
+    git(worktree, ['config', 'author.name', 'Role Author']);
+    git(worktree, ['config', 'author.email', 'author@example.edu']);
+    git(worktree, ['config', 'committer.name', 'Role Committer']);
+    git(worktree, ['config', 'committer.email', 'committer@example.edu']);
+    fs.writeFileSync(path.join(worktree, 'main.tex'), '\\documentclass{article}\n% role-identity edit\n');
+    const roleSynced = await syncWorktreeToGithub(worktree, 'signed-role-snapshot', {
+      name: 'origin',
+      repository: 'acme/quantum-paper',
+      url: 'https://github.com/acme/quantum-paper',
+    });
+    const roleRaw = git(bare, ['cat-file', '-p', roleSynced.commit]);
+    assert.match(roleRaw, /^author Role Author <author@example\.edu>/m);
+    assert.match(roleRaw, /^committer Role Committer <committer@example\.edu>/m);
+    assert.match(roleRaw, /^gpgsig -----BEGIN SSH SIGNATURE-----/m);
+
+    // Git's EMAIL environment fallback is also preserved when email configs are unset.
+    git(worktree, ['config', '--unset', 'author.email']);
+    git(worktree, ['config', '--unset', 'committer.email']);
+    const emptyGlobal = path.join(root, 'empty.gitconfig');
+    fs.writeFileSync(emptyGlobal, '');
+    const prevEnv = { EMAIL: process.env.EMAIL, GIT_CONFIG_GLOBAL: process.env.GIT_CONFIG_GLOBAL, GIT_CONFIG_NOSYSTEM: process.env.GIT_CONFIG_NOSYSTEM };
+    process.env.EMAIL = 'env-fallback@example.edu';
+    process.env.GIT_CONFIG_GLOBAL = emptyGlobal;
+    process.env.GIT_CONFIG_NOSYSTEM = '1';
+    try {
+      fs.writeFileSync(path.join(worktree, 'main.tex'), '\\documentclass{article}\n% env-email edit\n');
+      const envSynced = await syncWorktreeToGithub(worktree, 'signed-env-email', {
+        name: 'origin',
+        repository: 'acme/quantum-paper',
+        url: 'https://github.com/acme/quantum-paper',
+      });
+      const envRaw = git(bare, ['cat-file', '-p', envSynced.commit]);
+      assert.match(envRaw, /^author Role Author <env-fallback@example\.edu>/m);
+      assert.match(envRaw, /^committer Role Committer <env-fallback@example\.edu>/m);
+      assert.match(envRaw, /^gpgsig -----BEGIN SSH SIGNATURE-----/m);
+    } finally {
+      for (const [k, v] of Object.entries(prevEnv)) {
+        if (v === undefined) delete process.env[k];
+        else process.env[k] = v;
+      }
+    }
+  } finally {
+    await fs.promises.rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+  }
+});

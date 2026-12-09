@@ -614,3 +614,56 @@ it("applies non-deferred accepts cleanly to CRLF files under core.autocrlf=true"
     await fx.close();
   }
 });
+
+it("signs task delivery commits when commit.gpgsign=true while keeping internal snapshots unsigned", async (ctx) => {
+  const fx = new Fixture();
+  try {
+    const key = path.join(fx.root, ".git", "delivery-signing-key");
+    try {
+      execFileSync("ssh-keygen", ["-q", "-t", "ed25519", "-N", "", "-f", key], { stdio: "pipe" });
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") { ctx.skip(); return; }
+      throw error;
+    }
+    const email = execFileSync("git", ["-C", fx.root, "config", "--get", "user.email"], { encoding: "utf8" }).trim();
+    const allowed = path.join(fx.root, ".git", "allowed-signers");
+    fs.writeFileSync(allowed, `${email} ${fs.readFileSync(`${key}.pub`, "utf8")}`);
+    for (const [k, v] of [
+      ["gpg.format", "ssh"],
+      ["gpg.ssh.program", "ssh-keygen"],
+      ["gpg.ssh.allowedSignersFile", allowed],
+      ["user.signingkey", key],
+      ["commit.gpgsign", "true"],
+    ]) {
+      execFileSync("git", ["-C", fx.root, "config", k, v]);
+    }
+
+    const local = fx.app();
+    const commitTask = local.tasks.create("signed-commit", "Signed commit", [], ["paper"], true);
+    expect(execFileSync("git", ["-C", fx.root, "cat-file", "-p", commitTask.base], { encoding: "utf8" })).not.toContain("gpgsig ");
+    fx.edit(commitTask, METHOD, "Method sentence 2.", "Signed commit edit.");
+    const r1 = fakeRound(local, commitTask.name);
+    await local.review.decide(commitTask.name, { action: "accept", round: 1, changes: r1.units.map((u) => u.id) });
+    const committed = await local.delivery.apply(commitTask.name, false, "commit", "Signed current-branch delivery");
+    expect(committed.delivery?.mode).toBe("commit");
+    expect(execFileSync("git", ["-C", fx.root, "log", "-1", "--show-signature", "--format=%s", "HEAD"], { encoding: "utf8" })).toContain('Good "git" signature');
+
+    const branchTask = local.tasks.create("signed-branch", "Signed branch", [], ["paper"], true);
+    fx.edit(branchTask, METHOD, "Method sentence 4.", "Signed branch edit.");
+    const r2 = fakeRound(local, branchTask.name);
+    await local.review.decide(branchTask.name, { action: "accept", round: 1, changes: r2.units.map((u) => u.id) });
+    const branched = await local.delivery.deliver(branchTask.name, "branch", "Signed task-branch delivery");
+    expect(branched.mode).toBe("branch");
+    expect(execFileSync("git", ["-C", fx.root, "log", "-1", "--show-signature", "--format=%s", `papilot/${branchTask.name}`], { encoding: "utf8" })).toContain('Good "git" signature');
+
+    // Invalid commit.gpgsign values surface a Git error instead of silently creating an unsigned commit.
+    execFileSync("git", ["-C", fx.root, "config", "commit.gpgsign", "typo"]);
+    const badConfigTask = local.tasks.create("bad-gpgsign", "Bad gpgsign", [], ["paper"], true);
+    fx.edit(badConfigTask, METHOD, "Method sentence 6.", "Should not commit unsigned.");
+    const r3 = fakeRound(local, badConfigTask.name);
+    await local.review.decide(badConfigTask.name, { action: "accept", round: 1, changes: r3.units.map((u) => u.id) });
+    await expect(local.delivery.apply(badConfigTask.name, false, "commit", "Invalid signing config")).rejects.toThrow(/bad boolean|commit\.gpgsign/i);
+  } finally {
+    await fx.close();
+  }
+});

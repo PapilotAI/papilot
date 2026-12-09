@@ -18,6 +18,7 @@ Notable changes to Papilot, newest first. The format follows [Keep a Changelog](
 
 ### Fixed
 
+- Honor `commit.gpgsign=true` when creating restore, task-delivery, and GitHub snapshot commits, and surface commit-signing errors during Git sync instead of reporting a zero-conflict merge.
 - Keep signed commits readable in the Git panel and **Version history** when Git is configured to display signature verification in logs.
 - **Edit source (`E`)** opens the clicked passage in the editor promptly on long manuscripts. The editor no longer waits while the passage is marked on the page, and repeated jumps within one build reuse its SyncTeX data instead of parsing it again. ([#414](https://github.com/PapilotAI/papilot/issues/414))
 - In the desktop app, **⌘W** / **Ctrl+W** closes the active chat or source tab before the window, including in detached tab groups. **⌘⇧W** / **Ctrl+Shift+W** closes the focused window. Source drafts are kept. ([#399](https://github.com/PapilotAI/papilot/issues/399))
