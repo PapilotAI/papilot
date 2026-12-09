@@ -49,6 +49,7 @@ interface Wait { resolve: (value: any) => void; turn: Turn; kind: 'approval' | '
 const DEFAULT_MODELS: Record<string, string> = {
   'openai-codex': 'gpt-5.5', anthropic: 'claude-opus-4-7', 'github-copilot': 'gpt-5.4', openai: 'gpt-5.4', google: 'gemini-3.1-pro-preview',
   openrouter: 'anthropic/claude-opus-4.7', deepseek: 'deepseek-v4-pro', xai: 'grok-4.20-0309-reasoning', moonshotai: 'kimi-k2.6', zai: 'glm-5.1', mistral: 'mistral-large-latest',
+  minimax: 'MiniMax-M4', 'minimax-cn': 'MiniMax-M4',
 };
 const PROVIDER_ORDER = Object.keys(DEFAULT_MODELS);
 const CHORE_TOOLS = new Set(['run_command']);

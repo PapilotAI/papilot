@@ -545,3 +545,34 @@ test('Writer uses the common annotation tools without entering shell mode', asyn
   assert.equal(h.approvals.length, 0);
   assert.equal(writerTools(host('/unused', { mode: () => 'read-only' })).some(tool => tool.name === 'annotation_create'), false);
 });
+
+test('MiniMax model discovery uses regional endpoints and constructs M4 from the account list', async () => {
+  const { getModels, getSupportedThinkingLevels, streamSimple } = await import('@mariozechner/pi-ai');
+  const { fromList, listModels } = await import('../src/server/writer/models.ts');
+  const { AuthStorage } = await import('@mariozechner/pi-coding-agent');
+  const credentials = new WriterCredentials(AuthStorage.inMemory(), {});
+  for (const [provider, base] of [['minimax', 'https://api.minimax.io/v1'], ['minimax-cn', 'https://api.minimax.cn/v1']] as const) {
+    credentials.setKey(provider, 'test-key');
+    assert.equal(credentials.usable(provider), true);
+    assert.equal(credentials.status().providers.find(p => p.id === provider)?.source, 'stored');
+    const builtins = getModels(provider);
+    const listed = await listModels(provider, 'test-key', builtins[0], async (url, init) => {
+      assert.equal(url, base + '/models');
+      assert.equal(new Headers(init?.headers).get('authorization'), 'Bearer test-key');
+      return Response.json({ data: [{ id: 'MiniMax-M4' }, { id: builtins[0].id }] });
+    }, 'test');
+    const [m4, legacy] = fromList(listed!, builtins);
+    assert.equal(legacy.api, builtins[0].api);
+    assert.equal(m4.baseUrl, base);
+    assert.equal(m4.contextWindow, 1_000_000);
+    assert.equal(m4.maxTokens, 262_144);
+    assert.deepEqual(m4.input, ['text', 'image']);
+    assert.deepEqual(getSupportedThinkingLevels(m4), ['low', 'medium', 'high', 'xhigh']);
+    let payload: unknown;
+    await streamSimple(m4, { messages: [{ role: 'user', content: 'hello', timestamp: 0 }] }, {
+      apiKey: 'test-key', reasoning: 'xhigh', onPayload(body) { payload = body; throw new Error('captured locally'); },
+    }).result();
+    assert.equal((payload as { model: string }).model, 'MiniMax-M4');
+    assert.equal((payload as { reasoning_effort: string }).reasoning_effort, 'xhigh');
+  }
+});

@@ -24,6 +24,7 @@ async function get(fetcher: Fetch, url: string, headers: Record<string, string>)
   return response.json() as Promise<any>;
 }
 const trimSlash = (url: string) => url.replace(/\/+$/, '');
+const minimaxBase = (provider: string) => provider === 'minimax' ? 'https://api.minimax.io/v1' : provider === 'minimax-cn' ? 'https://api.minimax.cn/v1' : null;
 
 // The ChatGPT account id is a claim in the Codex access token.
 function chatgptAccount(token: string) {
@@ -32,7 +33,9 @@ function chatgptAccount(token: string) {
 
 /** A provider's own model list, or null when it has none Papilot can read. */
 export async function listModels(provider: string, token: string, template: Model<Api>, fetcher: Fetch, clientVersion: string): Promise<Listed[] | null> {
-  const base = trimSlash(template.baseUrl || '');
+  // Pi's native MiniMax entries use the Anthropic Messages base, while model
+  // discovery uses the regional OpenAI-compatible /v1/models endpoint.
+  const base = minimaxBase(provider) || trimSlash(template.baseUrl || '');
   if (provider === 'openai-codex') {
     const account = chatgptAccount(token);
     const body = await get(fetcher, `${base || 'https://chatgpt.com/backend-api'}/codex/models?client_version=${encodeURIComponent(clientVersion)}`, { Authorization: `Bearer ${token}`, originator: 'pi', ...(account ? { 'chatgpt-account-id': account } : {}) });
@@ -151,6 +154,19 @@ export function fromList(listed: Listed[], builtins: Model<Api>[]): Model<Api>[]
   return listed.filter(entry => !seen.has(entry.id) && seen.add(entry.id)).map(entry => {
     const template = templateFor(entry, builtins), same = template.id === entry.id;
     const efforts = entry.efforts?.length ? entry.efforts : null;
+    const minimax = minimaxBase(template.provider);
+    // Older Pi catalogs only contain text-only M2.7 templates and format M4
+    // as an older Anthropic extended-thinking model. Its native Chat endpoint
+    // takes reasoning_effort directly and preserves the returned reasoning.
+    if (!same && minimax && entry.id === 'MiniMax-M4') {
+      return {
+        ...template, id: entry.id, name: entry.name || entry.id, api: 'openai-completions', baseUrl: minimax,
+        contextWindow: 1_000_000, maxTokens: 262_144, input: ['text', 'image'], reasoning: true,
+        thinkingLevelMap: { off: null, minimal: null, xhigh: 'xhigh' },
+        compat: { supportsStore: false, supportsDeveloperRole: false, supportsStrictMode: false },
+        cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+      } satisfies Model<'openai-completions'>;
+    }
     return {
       ...template, id: entry.id, name: entry.name || (same ? template.name : entry.id),
       contextWindow: entry.contextWindow || template.contextWindow, maxTokens: entry.maxTokens || template.maxTokens,
