@@ -513,3 +513,53 @@ test('Manuscripts.state snapshots the working tree if an in-flight build settles
   assert.equal(state.build.tree, newTree);
   assert.equal(state.build.current, false);
 });
+
+test('restoring a version honors commit.gpgsign and leaves the repository untouched if signing fails', async t => {
+  const { root, git, write, commit } = fixture(t);
+  git('config', 'core.autocrlf', 'false');
+  const key = path.join(root, '.git', 'restore-signing-key');
+  try { execFileSync('ssh-keygen', ['-q', '-t', 'ed25519', '-N', '', '-f', key], { stdio: 'pipe' }); }
+  catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+    t.skip('OpenSSH is needed to sign fixture commits');
+    return;
+  }
+  write('.git/allowed-signers', `writer@localhost ${fs.readFileSync(key + '.pub', 'utf8')}`);
+  git('config', 'gpg.format', 'ssh');
+  git('config', 'gpg.ssh.program', 'ssh-keygen');
+  git('config', 'gpg.ssh.allowedSignersFile', path.join(root, '.git', 'allowed-signers'));
+  git('config', 'user.signingkey', key);
+  git('config', 'commit.gpgsign', 'true');
+  write('main.tex', 'First draft\n');
+  const first = commit('First draft');
+  write('main.tex', 'Second draft\n');
+  const head = commit('Second draft');
+
+  const restored = await gitRestoreVersion(root, first, head);
+  assert.match(git('log', '-1', '--show-signature', '--format=%s', restored.commit), /Good "git" signature/);
+  assert.equal(fs.readFileSync(path.join(root, 'main.tex'), 'utf8'), 'First draft\n');
+
+  // GIT_CONFIG must not mask the repository's commit.gpgsign=true setting.
+  const emptyConfig = path.join(root, '.git', 'empty.gitconfig');
+  fs.writeFileSync(emptyConfig, '');
+  const previousGitConfig = process.env.GIT_CONFIG;
+  process.env.GIT_CONFIG = emptyConfig;
+  let restoredWithEnv: Awaited<ReturnType<typeof gitRestoreVersion>>;
+  try {
+    restoredWithEnv = await gitRestoreVersion(root, head, restored.commit);
+  } finally {
+    if (previousGitConfig === undefined) delete process.env.GIT_CONFIG;
+    else process.env.GIT_CONFIG = previousGitConfig;
+  }
+  assert.match(git('log', '-1', '--show-signature', '--format=%s', restoredWithEnv.commit), /Good "git" signature/);
+
+  git('config', 'gpg.ssh.program', 'nonexistent-papilot-signer');
+  await assert.rejects(gitRestoreVersion(root, first, restoredWithEnv.commit), /nonexistent-papilot-signer|failed to sign|failed to write commit object/i);
+  assert.equal(git('rev-parse', 'HEAD'), restoredWithEnv.commit);
+  assert.equal(fs.readFileSync(path.join(root, 'main.tex'), 'utf8'), 'Second draft\n');
+
+  git('config', 'gpg.ssh.program', 'ssh-keygen');
+  git('config', 'commit.gpgsign', 'typo');
+  await assert.rejects(gitRestoreVersion(root, first, restoredWithEnv.commit), /bad boolean|commit\.gpgsign/i);
+  assert.equal(git('rev-parse', 'HEAD'), restoredWithEnv.commit);
+});

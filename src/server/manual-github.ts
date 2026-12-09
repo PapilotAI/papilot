@@ -4,6 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import type { ManualGithubRemote, ManualGithubSynced } from '../shared.ts';
+import { commitSignArgs } from './manuscript.ts';
 
 const exec = promisify(execFile);
 const LOCAL_TIMEOUT = 15_000;
@@ -197,17 +198,37 @@ export async function syncWorktreeToGithub(worktree: string, taskName: string, r
     await git(worktree, ['rm', '-rf', '--cached', '--ignore-unmatch', '--', ':(glob)**/.papilot-*', '.papilot-*'], { env: indexEnv }).catch(() => {});
     const tree = (await git(worktree, ['write-tree'], { env: indexEnv })).trim();
     if (!head || tree !== headTree) {
+      const sign = await commitSignArgs(worktree);
       const commitArgs = head
-        ? ['commit-tree', tree, '-p', head, '-m', `Papilot ChatGPT Pro snapshot (${taskName})`]
-        : ['commit-tree', tree, '-m', `Papilot ChatGPT Pro snapshot (${taskName})`];
-      commit = (await git(worktree, commitArgs, {
-        env: {
+        ? ['commit-tree', ...sign, tree, '-p', head, '-m', `Papilot ChatGPT Pro snapshot (${taskName})`]
+        : ['commit-tree', ...sign, tree, '-m', `Papilot ChatGPT Pro snapshot (${taskName})`];
+      let env: NodeJS.ProcessEnv;
+      if (sign.length) {
+        const cleanEnv: NodeJS.ProcessEnv = { ...process.env, GIT_TERMINAL_PROMPT: '0', GIT_OPTIONAL_LOCKS: '0' };
+        delete cleanEnv.GIT_CONFIG;
+        const readConfig = (key: string) => exec('git', ['config', '--get', key], { cwd: worktree, timeout: LOCAL_TIMEOUT, maxBuffer: 16 * 1024 * 1024, env: cleanEnv }).then(({ stdout }) => stdout.trim()).catch(() => '');
+        const [authorName, authorEmail, committerName, committerEmail, userName, userEmail] = await Promise.all([
+          readConfig('author.name'),
+          readConfig('author.email'),
+          readConfig('committer.name'),
+          readConfig('committer.email'),
+          readConfig('user.name'),
+          readConfig('user.email'),
+        ]);
+        env = {};
+        if (!process.env.GIT_AUTHOR_NAME && !authorName && !userName) env.GIT_AUTHOR_NAME = 'Papilot';
+        if (!process.env.GIT_AUTHOR_EMAIL && !process.env.EMAIL && !authorEmail && !userEmail) env.GIT_AUTHOR_EMAIL = 'papilot@local';
+        if (!process.env.GIT_COMMITTER_NAME && !committerName && !userName) env.GIT_COMMITTER_NAME = 'Papilot';
+        if (!process.env.GIT_COMMITTER_EMAIL && !process.env.EMAIL && !committerEmail && !userEmail) env.GIT_COMMITTER_EMAIL = 'papilot@local';
+      } else {
+        env = {
           GIT_AUTHOR_NAME: process.env.GIT_AUTHOR_NAME || 'Papilot',
           GIT_AUTHOR_EMAIL: process.env.GIT_AUTHOR_EMAIL || 'papilot@local',
           GIT_COMMITTER_NAME: process.env.GIT_COMMITTER_NAME || 'Papilot',
           GIT_COMMITTER_EMAIL: process.env.GIT_COMMITTER_EMAIL || 'papilot@local',
-        },
-      })).trim();
+        };
+      }
+      commit = (await git(worktree, commitArgs, { env, ...(sign.length ? { timeout: PUSH_TIMEOUT } : {}) })).trim();
     }
   } finally {
     fs.rmSync(tempDir, { recursive: true, force: true });
