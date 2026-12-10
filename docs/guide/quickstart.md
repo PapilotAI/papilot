@@ -14,7 +14,7 @@ On first launch, the desktop app includes a prebuilt **Papilot paper** sample PD
    - If Git or LaTeX is missing, a banner at the top of the workspace links directly to **Settings → Git** (**Check again**) and **Settings → LaTeX** (**Detect again**).
 
 2. **Connect an agent.** Open **Settings → Agents** (`⌘,` on macOS, or the gear button at the bottom of the sidebar).
-   - **Fastest built-in option**: select **Papilot Writer** and sign in with ChatGPT Plus/Pro, GitHub Copilot or an API key (Anthropic, OpenAI, Google, OpenRouter, DeepSeek, xAI, Moonshot, Z.ai or Mistral).
+   - **Fastest built-in option**: select **Papilot Writer** and sign in with ChatGPT Plus/Pro, GitHub Copilot or an API key (Anthropic, OpenAI, Google, OpenRouter, DeepSeek, xAI, Moonshot, Z.ai, Mistral or MiniMax).
    - **Existing coding agent**: sign in to a CLI already on your machine (such as `codex login`, `claude auth login`, `copilot login`, `kimi login`, `agy`, `qwen`, `opencode auth login`, `pi` or `grok login`), then click **Reconnect** (or **Refresh**) in **Settings → Agents**. See [Agents & Models](agents.md).
 
 3. **Open a paper or start from a template.** Click **New paper** (or **Import or open**):

@@ -59,7 +59,7 @@ Settings → Agents → Papilot Writer:
   through Pi's OAuth flows. The sign-in page opens in the browser. If its
   redirect cannot reach the Papilot host, the author pastes the redirect URL.
 - **API keys**: Anthropic, OpenAI, Google, OpenRouter, DeepSeek, xAI,
-  Moonshot, Z.ai, Mistral. Keys in Papilot's environment work too.
+  Moonshot, Z.ai, Mistral, MiniMax (`minimax.io` / `minimax.cn`). Keys in Papilot's environment work too.
 - **Custom API**: Choose OpenAI Chat Completions, OpenAI Responses, Anthropic Messages or Google Gemini. Enter the API base URL and key, then fetch models or type an ID. **Test connection** sends a short generation request to the selected model before saving. Writer needs streaming
   and function calling from the provider. Model settings accept the advertised or manually entered context window, maximum output and default reasoning effort. Legacy settings use 32,768 context tokens and at most 4,096 output tokens. A task can override the default effort. Writer sizes automatic compaction to the active window and caps summary output at the model's output limit. The key stays on the Papilot host.
 - Claude is API-key only. Anthropic does not allow subscription logins

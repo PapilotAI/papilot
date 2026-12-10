@@ -18,7 +18,7 @@
 
 ### 内置论文智能体
 
-- **Papilot Writer**（`papilot`）：开箱内置（基于内嵌 Pi SDK 构建，提供论文大纲、阅读文本检索、参考文献核验与排版页面预览工具；架构说明见 [Papilot Writer](../../paper-agent.md)）。在 **Settings → Agents → Papilot Writer** 中，可通过浏览器 OAuth 登录 **ChatGPT Plus/Pro** 或 **GitHub Copilot** 订阅，填写 **Anthropic**、**OpenAI**、**Google**、**OpenRouter**、**DeepSeek**、**xAI**、**Moonshot**、**Z.ai** 或 **Mistral** 的 API 密钥（Anthropic 仅支持 API 密钥），或在 **自定义 API** 中填写中转站的基础网址和密钥，选择协议后点击 **获取模型**，也可以手动输入模型 ID。在 **模型设置** 中可查看中转站返回的上下文窗口、最大输出和推理档位，也可以手动填写限制、选择默认推理强度。每个任务都可以另选档位。未返回或填写长度时，默认上下文为 32,768 tokens，最大输出为 4,096 tokens。对话接近窗口上限时，Writer 会调用当前模型总结较早的内容，保留近期消息；生成摘要会消耗 API tokens。保存前可点击 **测试连接**，用选定的推理强度发送一次简短请求。
+- **Papilot Writer**（`papilot`）：开箱内置（基于内嵌 Pi SDK 构建，提供论文大纲、阅读文本检索、参考文献核验与排版页面预览工具；架构说明见 [Papilot Writer](../../paper-agent.md)）。在 **Settings → Agents → Papilot Writer** 中，可通过浏览器 OAuth 登录 **ChatGPT Plus/Pro** 或 **GitHub Copilot** 订阅，填写 **Anthropic**、**OpenAI**、**Google**、**OpenRouter**、**DeepSeek**、**xAI**、**Moonshot**、**Z.ai**、**Mistral** 或 **MiniMax**（`minimax.io` / `minimax.cn`）的 API 密钥（Anthropic 仅支持 API 密钥），或在 **自定义 API** 中填写中转站的基础网址和密钥，选择协议后点击 **获取模型**，也可以手动输入模型 ID。在 **模型设置** 中可查看中转站返回的上下文窗口、最大输出和推理档位，也可以手动填写限制、选择默认推理强度。每个任务都可以另选档位。未返回或填写长度时，默认上下文为 32,768 tokens，最大输出为 4,096 tokens。对话接近窗口上限时，Writer 会调用当前模型总结较早的内容，保留近期消息；生成摘要会消耗 API tokens。保存前可点击 **测试连接**，用选定的推理强度发送一次简短请求。
 - **Papilot Writer 与 Pi 的区别**：Papilot Writer 独立存放在 `PAPILOT_DATA/papilot-writer` 下，不加载 `~/.pi` 扩展；选择 **Pi** 则会通过 RPC 调用你自己安装的 `pi` CLI（需 `1.5.1+`）及其自定义供应商、技能和扩展。
 
 使用已保存的端点时，密钥可留空。重新输入同一地址或在末尾添加斜杠，都会保留该模型的设置。更换主机或基础路径后，请重新输入密钥。获取模型、测试连接和 Writer 写作请求都会使用服务端的环境代理配置（`--use-env-proxy` 或 `NODE_USE_ENV_PROXY=1`）和额外受信任的证书（`NODE_EXTRA_CA_CERTS`）。

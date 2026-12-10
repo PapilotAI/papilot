@@ -25,6 +25,10 @@ async function get(fetcher: Fetch, url: string, headers: Record<string, string>)
 }
 const trimSlash = (url: string) => url.replace(/\/+$/, '');
 const minimaxBase = (provider: string) => provider === 'minimax' ? 'https://api.minimax.io/v1' : provider === 'minimax-cn' ? 'https://api.minimax.cn/v1' : null;
+// Chat-capable MiniMax language models (excludes video/Hailuo, music, image, embedding IDs).
+const MINIMAX_CHAT = /^(?:MiniMax-(?:M\d|Text-)|abab)/i;
+// MiniMax M3+ models speak native OpenAI Chat Completions with 1M context and multimodal input.
+const MINIMAX_MODERN = /^MiniMax-M(?:[3-9]|\d{2,})(?:[.-]|$)/i;
 
 // The ChatGPT account id is a claim in the Codex access token.
 function chatgptAccount(token: string) {
@@ -70,9 +74,10 @@ export async function listModels(provider: string, token: string, template: Mode
   }
   // OpenAI and the OpenAI-compatible providers (OpenRouter, DeepSeek, xAI, Moonshot, Z.ai, Mistral, MiniMax).
   if (!base) return null;
+  const minimax = Boolean(minimaxBase(provider));
   const body = await get(fetcher, `${base}/models`, { Authorization: `Bearer ${token}` });
   return (body?.data || [])
-    .filter((model: any) => model?.id && !NOT_CHAT.test(model.id) && (provider !== 'openai' || /^(gpt-|o\d|chatgpt-)/.test(model.id)))
+    .filter((model: any) => model?.id && !NOT_CHAT.test(model.id) && (provider !== 'openai' || /^(gpt-|o\d|chatgpt-)/.test(model.id)) && (!minimax || MINIMAX_CHAT.test(model.id)))
     .map((model: any) => ({ id: String(model.id), name: model.name || undefined, contextWindow: Number(model.context_length) || undefined, maxTokens: Number(model.top_provider?.max_completion_tokens) || undefined }));
 }
 
@@ -156,10 +161,11 @@ export function fromList(listed: Listed[], builtins: Model<Api>[]): Model<Api>[]
     const efforts = entry.efforts?.length ? entry.efforts : null;
     const minimax = minimaxBase(template.provider);
     // Older Pi catalogs only contain text-only M2.7 templates on the Anthropic
-    // Messages route with legacy budget-based thinking. Newer regional MiniMax
+    // Messages route with legacy budget-based thinking. M3+ regional MiniMax
     // models speak native Chat Completions with 1M context, image input and
-    // direct reasoning_effort control, preserving returned reasoning content.
-    if (!same && minimax) {
+    // direct reasoning_effort control (Pi caps effort at xhigh; M3 ignores it
+    // harmlessly) while preserving returned reasoning_content across turns.
+    if (!same && minimax && MINIMAX_MODERN.test(entry.id)) {
       return {
         ...template, id: entry.id, name: entry.name || entry.id, api: 'openai-completions', baseUrl: minimax,
         contextWindow: entry.contextWindow || 1_000_000, maxTokens: entry.maxTokens || 262_144,
@@ -177,4 +183,14 @@ export function fromList(listed: Listed[], builtins: Model<Api>[]): Model<Api>[]
       cost: same ? template.cost : { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
     };
   });
+}
+
+/** Fallback models when a provider's live catalog is unavailable. */
+export function fallbackModels(provider: string, preferred: string | undefined, builtins: Model<Api>[]): Model<Api>[] {
+  // Pi's bundled MiniMax catalog only ships retired M2.7 entries; synthesize
+  // the active default model on the regional OpenAI route until discovery succeeds.
+  if (minimaxBase(provider) && preferred && builtins.length && !builtins.some(model => model.id === preferred)) {
+    return fromList([{ id: preferred }], builtins);
+  }
+  return builtins;
 }

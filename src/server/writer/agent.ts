@@ -9,7 +9,7 @@ import { imageType } from '../attachments.ts';
 import { AUTH_FILE, GATEWAY_PROVIDER, WRITER_DIR, WriterCredentials, isCustomProvider, isGatewayProvider, customModelUnavailable } from './auth.ts';
 import { CHARTER, COMPACTION } from './charter.ts';
 import { contextBreakdown } from './context.ts';
-import { fromList, listGatewayModels, listModels } from './models.ts';
+import { fallbackModels, fromList, listGatewayModels, listModels } from './models.ts';
 import { toolError, type WriterMode } from './policy.ts';
 import { mapMessage, mapUpdate, paperMap, type BuildNote } from './paper-map.ts';
 import { compiledPaper } from './build-map.ts';
@@ -129,7 +129,7 @@ export class WriterAgent extends Adapter {
       ...providers.flatMap(provider => {
         const listed = this.catalog.get(provider)?.models;
         // A provider's own list is already in its order of preference.
-        const models = listed || usable.filter(model => model.provider === provider).reverse();
+        const models = listed || fallbackModels(provider, DEFAULT_MODELS[provider], usable.filter(model => model.provider === provider).reverse());
         // The Codex backend ranks its list; other lists come in no useful order.
         const preferred = provider === 'openai-codex' && listed ? listed[0] : models.find(model => model.id === DEFAULT_MODELS[provider]);
         return [...(preferred ? [preferred] : []), ...models.filter(model => model !== preferred)].slice(0, PER_PROVIDER);
@@ -327,7 +327,13 @@ export class WriterAgent extends Adapter {
         if (!ctx.model) return undefined;
         const auth = await ctx.modelRegistry.getApiKeyAndHeaders(ctx.model);
         if (!auth.ok || !auth.apiKey) return undefined;
-        const result = await sdk.compact(event.preparation, ctx.model, auth.apiKey, auth.headers, [COMPACTION, event.customInstructions].filter(Boolean).join('\n\n'), event.signal);
+        // Always-thinking models (e.g. MiniMax-M4) default to maximum effort
+        // when reasoning is omitted, which can exhaust the summary token budget.
+        const levels = ctx.model.reasoning ? this.ai!.getSupportedThinkingLevels(ctx.model) : [];
+        const thinkingLevel = levels.length && !levels.includes('off') ? levels[0] : undefined;
+        const result = await sdk.compact(event.preparation, ctx.model, auth.apiKey, auth.headers, [COMPACTION, event.customInstructions].filter(Boolean).join('\n\n'), event.signal, thinkingLevel);
+        // Reject thinking-only responses that leave no summary text behind.
+        if (!result.summary.replace(/<(?:read|modified)-files>[\s\S]*?<\/(?:read|modified)-files>/g, '').trim()) return { cancel: true };
         return { compaction: result };
       });
     };
