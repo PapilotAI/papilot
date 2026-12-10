@@ -561,26 +561,28 @@ test('MiniMax model discovery filters non-chat entries, constructs M3+ models, r
       assert.equal(new Headers(init?.headers).get('authorization'), 'Bearer test-key');
       return Response.json({
         data: [
-          { id: 'MiniMax-M4' }, { id: 'MiniMax-M3.1-Flash' }, { id: 'MiniMax-M2.5' }, { id: builtins[0].id },
+          { id: 'MiniMax-M4' }, { id: 'MiniMax-M3.1-Flash' }, { id: 'MiniMax-M3' }, { id: 'MiniMax-M2.5' }, { id: builtins[0].id },
           { id: 'MiniMax-H3' }, { id: 'MiniMax-Hailuo-02' }, { id: 'music-3.0' }, { id: 'image-01' }, { id: 'embo-01' },
         ],
       });
     }, 'test');
-    assert.deepEqual(listed?.map(entry => entry.id), ['MiniMax-M4', 'MiniMax-M3.1-Flash', 'MiniMax-M2.5', builtins[0].id]);
-    const [m4, m3Flash, legacyUnlisted, legacyBuiltin] = fromList(listed!, builtins);
+    assert.deepEqual(listed?.map(entry => entry.id), ['MiniMax-M4', 'MiniMax-M3.1-Flash', 'MiniMax-M3', 'MiniMax-M2.5', builtins[0].id]);
+    const [m4, m3Flash, m3Base, legacyUnlisted, legacyBuiltin] = fromList(listed!, builtins);
     for (const legacy of [legacyUnlisted, legacyBuiltin]) {
       assert.equal(legacy.api, builtins[0].api);
       assert.deepEqual(legacy.input, ['text']);
       assert.equal(legacy.contextWindow, builtins[0].contextWindow);
     }
-    for (const model of [m4, m3Flash]) {
+    for (const model of [m4, m3Flash, m3Base]) {
       assert.equal(model.api, 'openai-completions');
       assert.equal(model.baseUrl, base);
       assert.equal(model.contextWindow, 1_000_000);
       assert.equal(model.maxTokens, 262_144);
       assert.deepEqual(model.input, ['text', 'image']);
-      assert.deepEqual(getSupportedThinkingLevels(model), ['low', 'medium', 'high', 'xhigh']);
     }
+    assert.deepEqual(getSupportedThinkingLevels(m4), ['low', 'medium', 'high', 'xhigh']);
+    assert.deepEqual(getSupportedThinkingLevels(m3Flash), ['low', 'medium', 'high', 'xhigh']);
+    assert.equal(m3Base.reasoning, false);
     let payload: any;
     await streamSimple(m4, {
       messages: [
@@ -631,6 +633,9 @@ test('MiniMax model discovery filters non-chat entries, constructs M3+ models, r
       mode = 'fail';
       await agent.refreshModels(false, true);
       assert.deepEqual(agent.available().map(m => m.id), ['MiniMax-M4', 'MiniMax-M3.1-Flash']);
+      mode = 'non-chat';
+      await agent.refreshModels(false, true);
+      assert.deepEqual(agent.available().map(m => m.id), ['MiniMax-M4', 'MiniMax-M3.1-Flash']);
     } finally {
       agent.close();
       fs.rmSync(fallbackDir, { recursive: true, force: true });
@@ -646,7 +651,7 @@ test('Writer compaction sends lowest supported effort for always-thinking models
   const auth = AuthStorage.inMemory();
   auth.setRuntimeApiKey('always-think', 'test-key');
   const compactReasonings: (string | undefined)[] = [];
-  let compactMode: 'empty' | 'text' = 'empty';
+  let compactMode: 'empty' | 'error' | 'text' = 'empty';
   const agent = new WriterAgent({
     dir: store,
     auth,
@@ -666,6 +671,16 @@ test('Writer compaction sends lowest supported effort for always-thinking models
           const isCompaction = /summarization assistant/i.test(context.systemPrompt || '');
           if (isCompaction) compactReasonings.push(options?.reasoning);
           queueMicrotask(() => {
+            if (isCompaction && compactMode === 'error') {
+              const errMsg = {
+                role: 'assistant' as const, content: [], api: model.api, provider: model.provider, model: model.id,
+                usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
+                stopReason: 'error' as const, errorMessage: 'provider overloaded', timestamp: Date.now(),
+              };
+              stream.push({ type: 'error', reason: 'error', error: errMsg });
+              stream.end();
+              return;
+            }
             const content = isCompaction && compactMode === 'empty'
               ? [{ type: 'thinking' as const, thinking: 'Ran out of output budget while thinking.' }]
               : [{ type: 'text' as const, text: isCompaction ? '## Goal\nKeep section 1 concise.' : 'Done.' }];
@@ -705,12 +720,24 @@ test('Writer compaction sends lowest supported effort for always-thinking models
     await runTurn('First turn');
     await runTurn('Second turn');
     const session = (agent as any).live.get(thread.id).session;
+    // Empty summary on regular compaction is cancelled at low effort.
     await assert.rejects(() => session.compact(), /Compaction cancelled/);
     assert.deepEqual(compactReasonings, ['low']);
+    // Provider error inside compaction is cancelled rather than falling back to Pi's unguarded compaction at session effort.
+    compactMode = 'error';
+    await assert.rejects(() => session.compact(), /Compaction cancelled/);
+    assert.deepEqual(compactReasonings, ['low', 'low']);
+    // Split-turn thinking-only compaction is also cancelled (heading alone does not pass validation).
+    compactMode = 'empty';
+    session.settingsManager.applyOverrides({ compaction: { keepRecentTokens: 1, reserveTokens: 1000 } });
+    await assert.rejects(() => session.compact(), /Compaction cancelled/);
+    assert.deepEqual(compactReasonings, ['low', 'low', 'low', 'low']);
+    // Valid text summary succeeds on the split turn and saves cleanly.
     compactMode = 'text';
     const result = await session.compact();
+    assert.match(result.summary, /Turn Context \(split turn\)/);
     assert.match(result.summary, /Keep section 1 concise/);
-    assert.deepEqual(compactReasonings, ['low', 'low']);
+    assert.deepEqual(compactReasonings, ['low', 'low', 'low', 'low', 'low', 'low']);
     await agent.closeThread(thread.id);
   } finally {
     agent.close();

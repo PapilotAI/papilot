@@ -162,15 +162,16 @@ export function fromList(listed: Listed[], builtins: Model<Api>[]): Model<Api>[]
     const minimax = minimaxBase(template.provider);
     // Older Pi catalogs only contain text-only M2.7 templates on the Anthropic
     // Messages route with legacy budget-based thinking. M3+ regional MiniMax
-    // models speak native Chat Completions with 1M context, image input and
-    // direct reasoning_effort control (Pi caps effort at xhigh; M3 ignores it
-    // harmlessly) while preserving returned reasoning_content across turns.
+    // models speak native Chat Completions with 1M context and image input,
+    // preserving returned reasoning_content across turns. Base MiniMax-M3
+    // ignores reasoning_effort, while M3.1+/M4+ accept low..xhigh (Pi's cap).
     if (!same && minimax && MINIMAX_MODERN.test(entry.id)) {
+      const adjustableEffort = !/^MiniMax-M3(?:-|$)/i.test(entry.id);
       return {
         ...template, id: entry.id, name: entry.name || entry.id, api: 'openai-completions', baseUrl: minimax,
         contextWindow: entry.contextWindow || 1_000_000, maxTokens: entry.maxTokens || 262_144,
-        input: entry.input || ['text', 'image'], reasoning: true,
-        thinkingLevelMap: { off: null, minimal: null, xhigh: 'xhigh' },
+        input: entry.input || ['text', 'image'], reasoning: adjustableEffort,
+        ...(adjustableEffort ? { thinkingLevelMap: { off: null, minimal: null, xhigh: 'xhigh' } } : {}),
         compat: { supportsStore: false, supportsDeveloperRole: false, supportsStrictMode: false },
         cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
       } satisfies Model<'openai-completions'>;

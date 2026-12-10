@@ -186,6 +186,7 @@ export class WriterAgent extends Adapter {
             const listed = token ? await listModels(provider, token, builtins[0], fetcher, CODEX_CLIENT_VERSION) : null;
             const models = listed ? fromList(listed, builtins) : [];
             if (models.length) this.catalog.set(provider, { models, efforts: new Map(listed!.filter(entry => entry.efforts?.length).map(entry => [entry.id, entry.efforts!])), at: Date.now() });
+            else if (cached) cached.at = Date.now() - CATALOG_TTL + 60000;
             else this.catalog.delete(provider);
           } catch (error) {
             // Offline or refused: keep the last list, or fall back to Pi's built-in entries.
@@ -331,9 +332,24 @@ export class WriterAgent extends Adapter {
         // when reasoning is omitted, which can exhaust the summary token budget.
         const levels = ctx.model.reasoning ? this.ai!.getSupportedThinkingLevels(ctx.model) : [];
         const thinkingLevel = levels.length && !levels.includes('off') ? levels[0] : undefined;
-        const result = await sdk.compact(event.preparation, ctx.model, auth.apiKey, auth.headers, [COMPACTION, event.customInstructions].filter(Boolean).join('\n\n'), event.signal, thinkingLevel);
-        // Reject thinking-only responses that leave no summary text behind.
-        if (!result.summary.replace(/<(?:read|modified)-files>[\s\S]*?<\/(?:read|modified)-files>/g, '').trim()) return { cancel: true };
+        let result;
+        try {
+          result = await sdk.compact(event.preparation, ctx.model, auth.apiKey, auth.headers, [COMPACTION, event.customInstructions].filter(Boolean).join('\n\n'), event.signal, thinkingLevel);
+        } catch {
+          // Cancel on failure so Pi does not fall back to an unguarded compaction at the session's effort.
+          return { cancel: true };
+        }
+        // Reject thinking-only responses that leave required summary sections empty.
+        const stripped = result.summary.replace(/<(?:read|modified)-files>[\s\S]*?<\/(?:read|modified)-files>/g, '');
+        if (event.preparation.isSplitTurn && event.preparation.turnPrefixMessages.length > 0) {
+          const marker = '\n\n---\n\n**Turn Context (split turn):**\n\n';
+          const index = stripped.indexOf(marker);
+          const historyPart = index >= 0 ? stripped.slice(0, index).trim() : '';
+          const turnPart = index >= 0 ? stripped.slice(index + marker.length).trim() : '';
+          if (!turnPart || (event.preparation.messagesToSummarize.length > 0 && !historyPart)) return { cancel: true };
+        } else if (!stripped.trim()) {
+          return { cancel: true };
+        }
         return { compaction: result };
       });
     };
