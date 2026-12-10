@@ -4,6 +4,10 @@ Notable changes to Papilot, newest first. The format follows [Keep a Changelog](
 
 ## [Unreleased]
 
+### Fixed
+
+- Link papers to self-hosted Overleaf servers older than July 2026, which refused documents opened at the same time with `joinLeaveEpoch mismatch`. Papilot still opens several documents at once, and on such a server opens the rest one at a time. ([#421](https://github.com/PapilotAI/papilot/issues/421))
+
 ## [0.16.0] - 2026-12-10
 
 Arrange workspace panels into draggable tab groups and detached windows, compare any saved version with your current manuscript PDF, discover and test custom Writer APIs or connect directly to MiniMax (`minimax.io` / `minimax.cn`), install native Windows ARM64 desktop builds, and rely on faster SyncTeX jumps, `\import` PDF diffs, and signed Git commits. See the [release notes](docs/releases/0.16.0/release-notes.md) for update instructions.
