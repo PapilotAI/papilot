@@ -545,3 +545,227 @@ test('Writer uses the common annotation tools without entering shell mode', asyn
   assert.equal(h.approvals.length, 0);
   assert.equal(writerTools(host('/unused', { mode: () => 'read-only' })).some(tool => tool.name === 'annotation_create'), false);
 });
+
+test('MiniMax model discovery filters non-chat entries, constructs M3+ models, replays reasoning, and falls back to M4', async () => {
+  const { getModels, getSupportedThinkingLevels, streamSimple } = await import('@mariozechner/pi-ai');
+  const { fromList, listModels } = await import('../src/server/writer/models.ts');
+  const { AuthStorage } = await import('@mariozechner/pi-coding-agent');
+  const credentials = new WriterCredentials(AuthStorage.inMemory(), {});
+  for (const [provider, base] of [['minimax', 'https://api.minimax.io/v1'], ['minimax-cn', 'https://api.minimax.cn/v1']] as const) {
+    credentials.setKey(provider, 'test-key');
+    assert.equal(credentials.usable(provider), true);
+    assert.equal(credentials.status().providers.find(p => p.id === provider)?.source, 'stored');
+    const builtins = getModels(provider);
+    const listed = await listModels(provider, 'test-key', builtins[0], async (url, init) => {
+      assert.equal(url, base + '/models');
+      assert.equal(new Headers(init?.headers).get('authorization'), 'Bearer test-key');
+      return Response.json({
+        data: [
+          { id: 'MiniMax-M4' }, { id: 'MiniMax-M3.1-Flash' }, { id: 'MiniMax-M3' }, { id: 'MiniMax-M2.5' }, { id: builtins[0].id },
+          { id: 'MiniMax-H3' }, { id: 'MiniMax-Hailuo-02' }, { id: 'music-3.0' }, { id: 'image-01' }, { id: 'embo-01' },
+        ],
+      });
+    }, 'test');
+    assert.deepEqual(listed?.map(entry => entry.id), ['MiniMax-M4', 'MiniMax-M3.1-Flash', 'MiniMax-M3', 'MiniMax-M2.5', builtins[0].id]);
+    const [m4, m3Flash, m3Base, legacyUnlisted, legacyBuiltin] = fromList(listed!, builtins);
+    for (const legacy of [legacyUnlisted, legacyBuiltin]) {
+      assert.equal(legacy.api, builtins[0].api);
+      assert.deepEqual(legacy.input, ['text']);
+      assert.equal(legacy.contextWindow, builtins[0].contextWindow);
+    }
+    for (const model of [m4, m3Flash, m3Base]) {
+      assert.equal(model.api, 'openai-completions');
+      assert.equal(model.baseUrl, base);
+      assert.equal(model.contextWindow, 1_000_000);
+      assert.equal(model.maxTokens, 262_144);
+      assert.deepEqual(model.input, ['text', 'image']);
+    }
+    assert.deepEqual(getSupportedThinkingLevels(m4), ['low', 'medium', 'high', 'xhigh']);
+    assert.deepEqual(getSupportedThinkingLevels(m3Flash), ['low', 'medium', 'high', 'xhigh']);
+    assert.equal(m3Base.reasoning, false);
+    let payload: any;
+    await streamSimple(m4, {
+      messages: [
+        { role: 'user', content: 'check section 1', timestamp: 0 },
+        {
+          role: 'assistant', api: m4.api, provider: m4.provider, model: m4.id, stopReason: 'toolUse', timestamp: 1,
+          usage: { input: 10, output: 20, cacheRead: 0, cacheWrite: 0, totalTokens: 30, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
+          content: [
+            { type: 'thinking', thinking: 'Inspect main.tex first.', thinkingSignature: 'reasoning_content' },
+            { type: 'toolCall', id: 'call_1', name: 'read_file', arguments: { path: 'main.tex' } },
+          ],
+        },
+        { role: 'toolResult', toolCallId: 'call_1', toolName: 'read_file', content: [{ type: 'text', text: '\\section{Intro}' }], isError: false, timestamp: 2 },
+      ],
+    }, {
+      apiKey: 'test-key', reasoning: 'xhigh', onPayload(body) { payload = body; throw new Error('captured locally'); },
+    }).result();
+    assert.equal(payload.model, 'MiniMax-M4');
+    assert.equal(payload.reasoning_effort, 'xhigh');
+    const replayedAssistant = payload.messages.find((msg: any) => msg.role === 'assistant');
+    assert.equal(replayedAssistant?.reasoning_content, 'Inspect main.tex first.');
+    assert.equal(replayedAssistant?.tool_calls?.[0]?.id, 'call_1');
+
+    // A discovery outage or non-chat-only list falls back to active M4 instead of retired M2.7 builtins.
+    const auth = AuthStorage.inMemory();
+    auth.set(provider, { type: 'api_key', key: 'test-key' });
+    let mode: 'fail' | 'non-chat' | 'ok' = 'fail';
+    const fallbackDir = fs.mkdtempSync(path.join(os.tmpdir(), 'papilot-minimax-fallback-'));
+    const agent = new WriterAgent({
+      dir: fallbackDir,
+      auth,
+      env: {},
+      fetch: async () => mode === 'fail'
+        ? new Response('unavailable', { status: 503 })
+        : mode === 'non-chat'
+          ? Response.json({ data: [{ id: 'MiniMax-H3' }, { id: 'music-3.0' }] })
+          : Response.json({ data: [{ id: 'MiniMax-M3.1-Flash' }, { id: 'MiniMax-M4' }] }),
+    });
+    try {
+      await agent.refreshModels();
+      assert.deepEqual(agent.available().map(m => `${m.id}:${m.api}:${m.baseUrl}`), [`MiniMax-M4:openai-completions:${base}`]);
+      mode = 'non-chat';
+      await agent.refreshModels(false, true);
+      assert.deepEqual(agent.available().map(m => `${m.id}:${m.api}:${m.baseUrl}`), [`MiniMax-M4:openai-completions:${base}`]);
+      mode = 'ok';
+      await agent.refreshModels(false, true);
+      assert.deepEqual(agent.available().map(m => m.id), ['MiniMax-M4', 'MiniMax-M3.1-Flash']);
+      mode = 'fail';
+      await agent.refreshModels(false, true);
+      assert.deepEqual(agent.available().map(m => m.id), ['MiniMax-M4', 'MiniMax-M3.1-Flash']);
+      mode = 'non-chat';
+      await agent.refreshModels(false, true);
+      assert.deepEqual(agent.available().map(m => m.id), ['MiniMax-M4', 'MiniMax-M3.1-Flash']);
+    } finally {
+      agent.close();
+      fs.rmSync(fallbackDir, { recursive: true, force: true });
+    }
+  }
+});
+
+test('Writer compaction sends lowest supported effort for always-thinking models and cancels empty summaries', async () => {
+  const { AuthStorage } = await import('@mariozechner/pi-coding-agent');
+  const { createAssistantMessageEventStream } = await import('@mariozechner/pi-ai');
+  const dir = paper();
+  const store = fs.mkdtempSync(path.join(os.tmpdir(), 'papilot-compact-effort-'));
+  const auth = AuthStorage.inMemory();
+  auth.setRuntimeApiKey('always-think', 'test-key');
+  const compactReasonings: (string | undefined)[] = [];
+  let compactMode: 'empty' | 'error' | 'mixed-repeat-split' | 'text' = 'empty';
+  let sawMixedHistory = false, sawMixedPrefix = false;
+  const agent = new WriterAgent({
+    dir: store,
+    auth,
+    env: {},
+    setup(registry) {
+      registry.registerProvider('always-think', {
+        baseUrl: 'https://always-think.invalid/v1',
+        apiKey: 'always-think',
+        api: 'always-think-test',
+        models: [{
+          id: 'think-only-m4', name: 'Always Think M4', reasoning: true, input: ['text'],
+          cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, contextWindow: 100000, maxTokens: 8192,
+          thinkingLevelMap: { off: null, minimal: null, xhigh: 'xhigh' },
+        }],
+        streamSimple(model, context, options) {
+          const stream = createAssistantMessageEventStream();
+          const isCompaction = /summarization assistant/i.test(context.systemPrompt || '');
+          const promptText = JSON.stringify(context.messages);
+          const isTurnPrefix = isCompaction && /PREFIX of a turn/.test(promptText);
+          if (isCompaction) {
+            compactReasonings.push(options?.reasoning);
+            if (compactMode === 'mixed-repeat-split') {
+              if (isTurnPrefix) sawMixedPrefix = true;
+              else sawMixedHistory = true;
+            }
+          }
+          queueMicrotask(() => {
+            if (isCompaction && compactMode === 'error') {
+              const errMsg = {
+                role: 'assistant' as const, content: [], api: model.api, provider: model.provider, model: model.id,
+                usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
+                stopReason: 'error' as const, errorMessage: 'provider overloaded', timestamp: Date.now(),
+              };
+              stream.push({ type: 'error', reason: 'error', error: errMsg });
+              stream.end();
+              return;
+            }
+            const thinkingOnly = isCompaction && (compactMode === 'empty' || (compactMode === 'mixed-repeat-split' && isTurnPrefix));
+            const content = thinkingOnly
+              ? [{ type: 'thinking' as const, thinking: 'Ran out of output budget while thinking.' }]
+              : [{
+                type: 'text' as const,
+                text: isCompaction
+                  ? (compactMode === 'mixed-repeat-split'
+                    ? '## Goal\nEarlier summary.\n\n---\n\n**Turn Context (split turn):**\n\nOld prefix.'
+                    : '## Goal\nKeep section 1 concise.')
+                  : 'Done.',
+              }];
+            const msg = {
+              role: 'assistant' as const, content, api: model.api, provider: model.provider, model: model.id,
+              usage: { input: 100, output: 50, cacheRead: 0, cacheWrite: 0, totalTokens: 150, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
+              stopReason: (thinkingOnly ? 'length' : 'stop') as 'length' | 'stop',
+              timestamp: Date.now(),
+            };
+            stream.push({ type: 'done', reason: msg.stopReason, message: msg });
+            stream.end();
+          });
+          return stream;
+        },
+      });
+    },
+  });
+  try {
+    agent.on('request', request => {
+      if (request.method === 'item/tool/call' && request.params.tool === 'paper_build') {
+        setImmediate(() => agent.respond(request.id, { success: false, contentItems: [] }));
+      }
+    });
+    await agent.start();
+    const { thread } = await agent.request('thread/start', { cwd: dir, developerInstructions: 'Edit the paper.' });
+    const runTurn = async (text: string) => {
+      const done = new Promise<any>(resolve => {
+        const onNote = (note: any) => {
+          if (note.method === 'turn/completed') { agent.off('notification', onNote); resolve(note.params.turn); }
+        };
+        agent.on('notification', onNote);
+      });
+      await agent.request('turn/start', { threadId: thread.id, input: [{ type: 'text', text }], model: 'always-think/think-only-m4', effort: 'medium' });
+      const turn = await done;
+      assert.equal(turn.status, 'completed', turn.error?.message);
+    };
+    await runTurn('First turn');
+    await runTurn('Second turn');
+    const session = (agent as any).live.get(thread.id).session;
+    // Empty summary on regular compaction is cancelled at low effort.
+    await assert.rejects(() => session.compact(), /Compaction cancelled/);
+    assert.deepEqual(compactReasonings, ['low']);
+    // Provider error inside compaction is cancelled rather than falling back to Pi's unguarded compaction at session effort.
+    compactMode = 'error';
+    await assert.rejects(() => session.compact(), /Compaction cancelled/);
+    assert.deepEqual(compactReasonings, ['low', 'low']);
+    // Split-turn thinking-only compaction is also cancelled (heading alone does not pass validation).
+    compactMode = 'empty';
+    session.settingsManager.applyOverrides({ compaction: { keepRecentTokens: 1, reserveTokens: 1000 } });
+    await assert.rejects(() => session.compact(), /Compaction cancelled/);
+    assert.deepEqual(compactReasonings, ['low', 'low', 'low', 'low']);
+    // Valid text summary succeeds on the split turn and saves cleanly.
+    compactMode = 'text';
+    const result = await session.compact();
+    assert.match(result.summary, /Turn Context \(split turn\)/);
+    assert.match(result.summary, /Keep section 1 concise/);
+    assert.deepEqual(compactReasonings, ['low', 'low', 'low', 'low', 'low', 'low']);
+    // Repeated split-turn where history reuses a previous split-turn heading while turn-prefix is empty must still cancel.
+    await runTurn('Third turn');
+    compactMode = 'mixed-repeat-split';
+    await assert.rejects(() => session.compact(), /Compaction cancelled/);
+    assert.equal(sawMixedHistory, true);
+    assert.equal(sawMixedPrefix, true);
+    assert.deepEqual(compactReasonings, ['low', 'low', 'low', 'low', 'low', 'low', 'low', 'low']);
+    await agent.closeThread(thread.id);
+  } finally {
+    agent.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+    fs.rmSync(store, { recursive: true, force: true });
+  }
+});

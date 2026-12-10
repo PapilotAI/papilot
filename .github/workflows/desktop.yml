@@ -32,7 +32,7 @@ permissions:
 jobs:
   build:
     name: ${{ matrix.target }}
-    runs-on: ${{ fromJSON('{"mac-arm64":"macos-15","mac-x64":"macos-15-intel","linux-x64":"ubuntu-22.04","win-x64":"windows-2022"}')[matrix.target] }}
+    runs-on: ${{ fromJSON('{"mac-arm64":"macos-15","mac-x64":"macos-15-intel","linux-x64":"ubuntu-22.04","win-x64":"windows-2022","win-arm64":"windows-11-arm"}')[matrix.target] }}
     timeout-minutes: 45
     env:
       # Dev builds: their server and update layer report the commit.
@@ -40,9 +40,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # Intel Macs run the same code on the slowest runner, so quick checks
-        # leave them to full builds.
-        target: ${{ fromJSON(inputs.quick && '["mac-arm64","linux-x64","win-x64"]' || '["mac-arm64","mac-x64","linux-x64","win-x64"]') }}
+        # Intel Macs and Windows ARM64 run the same code on secondary runners,
+        # so quick checks leave them to full builds.
+        target: ${{ fromJSON(inputs.quick && '["mac-arm64","linux-x64","win-x64"]' || '["mac-arm64","mac-x64","linux-x64","win-x64","win-arm64"]') }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
@@ -153,7 +153,7 @@ jobs:
         if: runner.os == 'Windows'
         timeout-minutes: 15
         env:
-          PAPILOT_DESKTOP_EXECUTABLE: ${{ github.workspace }}/release/desktop/win-unpacked/Papilot.exe
+          PAPILOT_DESKTOP_EXECUTABLE: ${{ github.workspace }}/release/desktop/${{ matrix.target == 'win-arm64' && 'win-arm64-unpacked' || 'win-unpacked' }}/Papilot.exe
         run: |
           npm run test:desktop
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

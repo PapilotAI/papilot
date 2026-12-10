@@ -14,13 +14,13 @@ import { promisify } from 'node:util';
 import { pathToFileURL } from 'node:url';
 import { ENGINE, ROOT } from './paths.ts';
 import { stateDir } from './state.ts';
-import type { Annotation, BuildProblem, BuildProgress, BuildRepairResult, GitDiffScope, GitFile, GitPdfComparison, GitStatus, ManuscriptBuild, ManuscriptProblems } from '../shared.ts';
+import type { Annotation, BuildProblem, BuildProgress, BuildRepairResult, GitDiffScope, GitFile, GitPdfComparison, GitStatus, ManuscriptBuild, ManuscriptProblems, SourcePlace } from '../shared.ts';
 import { ignorePattern } from '../commit.ts';
 import { PdfReader } from './pdf-reader.ts';
 import { buildHistoryPair } from './history-build.ts';
 import { annotatePdf, type ExportNote } from './annotated-pdf.ts';
 import { SynctexIndex } from '../../engine/src/render/synctex.ts';
-import { collectProblems, countProblems, locateProblems, scrubLog, sortProblems, syncViewFrom, type StoredProblem } from './build-problems.ts';
+import { collectProblems, countProblems, locateProblems, scrubLog, sortProblems, syncViewFrom, type PassageRequest, type StoredProblem } from './build-problems.ts';
 import { parseLatexRepair } from './latex-repair.ts';
 import { MEMORY_PATHS } from './memory.ts';
 // Where a note comes from in the source, worked out in the PDF reader's worker.
@@ -118,7 +118,7 @@ export async function gitStatus(root: string): Promise<GitStatus> {
   const [status, numstat, head, remotes] = await Promise.all([
     git(root, ['status', '--porcelain=v2', '--branch', '-z', '--untracked-files=all'], { GIT_OPTIONAL_LOCKS: '0' }),
     git(root, ['diff', '--numstat', '-z', 'HEAD']).catch(() => ''),
-    git(root, ['log', '-1', '--format=%h%x00%s%x00%ct']).catch(() => ''),
+    git(root, ['log', '--no-show-signature', '-1', '--format=%h%x00%s%x00%ct']).catch(() => ''),
     git(root, ['remote']).catch(() => ''),
   ]);
   const [hash, subject, time] = head.trim().split('\0');
@@ -172,6 +172,20 @@ export function mergeInProgress(root: string) {
   const dir = gitDir(root);
   return Boolean(dir && fs.existsSync(path.join(dir, 'MERGE_HEAD')));
 }
+async function hasUnmergedEntries(root: string) {
+  return Boolean((await git(root, ['ls-files', '--unmerged', '-z']).catch(() => '')).length);
+}
+export async function commitSignArgs(root: string) {
+  const env = { ...process.env };
+  delete env.GIT_CONFIG;
+  try {
+    const out = (await exec('git', ['config', '--type=bool', '--default=false', '--get', 'commit.gpgsign'], { cwd: root, timeout: 30_000, env, maxBuffer: 64 * 1024 * 1024 })).stdout;
+    return out.trim() === 'true' ? ['--gpg-sign'] : [];
+  } catch (error) {
+    const e = error as { stderr?: string; message?: string };
+    throw new Error(e.stderr?.trim() || e.message || 'Could not read commit.gpgsign.');
+  }
+}
 export const conflictMarkers = (root: string, file: string) => /^(?:<{7}|>{7})(?: |$)/m.test(readText(path.join(root, file)));
 
 // Paths from the browser are matched against the changed files, and Git reads
@@ -212,7 +226,7 @@ export async function commitChanges(root: string, paths: string[], staged = fals
 }
 
 export async function recentCommitSubjects(root: string) {
-  return (await git(root, ['log', '-8', '--format=%s']).catch(() => '')).split('\n').filter(Boolean);
+  return (await git(root, ['log', '--no-show-signature', '-8', '--format=%s']).catch(() => '')).split('\n').filter(Boolean);
 }
 
 // Adds the patterns for the chosen untracked build files to the repository's
@@ -305,7 +319,9 @@ export async function gitRemote(root: string, action: 'fetch' | 'pull' | 'merge'
     // from its upstream; conflicts leave the merge in progress to resolve.
     // A host's merge.autoStash setting must not hide the author's pending edits.
     if (action === 'pull') await gitAction(root, ['-c', 'core.autocrlf=false', 'pull', '--ff-only', '--no-autostash'], 120_000);
-    else await gitAction(root, ['-c', 'core.autocrlf=false', 'pull', '--no-rebase', '--ff', '--no-edit', '--no-autostash'], 120_000).catch(error => { if (!mergeInProgress(root)) throw error; });
+    else await gitAction(root, ['-c', 'core.autocrlf=false', '-c', 'rerere.autoUpdate=false', 'pull', '--no-rebase', '--ff', '--no-edit', '--no-autostash'], 120_000).catch(async error => {
+      if (!mergeInProgress(root) || !(await hasUnmergedEntries(root))) throw error;
+    });
   } else if (status.upstream) await gitAction(root, ['push'], 120_000);
   else {
     if (!status.branch) throw new Error('Check out a branch before pushing.');
@@ -354,7 +370,7 @@ export async function gitAbortMerge(root: string) {
 export async function mergeConflicts(root: string) {
   const status = await gitStatus(root);
   if (!status.merging) throw new Error('No merge is in progress.');
-  const subjects = async (range: string) => (await git(root, ['log', '-12', '--format=%s', range]).catch(() => '')).split('\n').filter(Boolean);
+  const subjects = async (range: string) => (await git(root, ['log', '--no-show-signature', '-12', '--format=%s', range]).catch(() => '')).split('\n').filter(Boolean);
   return { files: status.merging.conflicts, branch: status.branch || 'HEAD', upstream: status.upstream || 'the remote branch', ours: await subjects('MERGE_HEAD..HEAD'), theirs: await subjects('HEAD..MERGE_HEAD') };
 }
 
@@ -1180,6 +1196,10 @@ export class Manuscripts extends EventEmitter {
   compiled(projectId: string, key: string): { pdf: string; root: string; cwd?: string; sourceDir: string } {
     const pdf = this.pdf(projectId, key), shown = this.shownBuild(projectId, key)!;
     return { pdf, root: shown.root || path.dirname(pdf), ...(shown.cwd ? { cwd: shown.cwd } : {}), sourceDir: shown.sourceDir || '' };
+  }
+
+  placePassage(request: PassageRequest): Promise<SourcePlace | null> {
+    return this.pdfReader.placePassage(request);
   }
 
   async noteSections(projectId: string, key: string, notes: Annotation[]): Promise<NoteSections> {

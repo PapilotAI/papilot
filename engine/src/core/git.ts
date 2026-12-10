@@ -277,6 +277,11 @@ export class Repo {
   hashObjectAsync(data: Buffer) {
     return this.textAsync(["hash-object", "-w", "--stdin"], { input: data });
   }
+  async commitSignArgsAsync() {
+    const env = { ...process.env };
+    delete env.GIT_CONFIG;
+    return (await this.textAsync(["config", "--type=bool", "--default=false", "--get", "commit.gpgsign"], { env })) === "true" ? ["--gpg-sign"] : [];
+  }
   commitTreeAsync(tree: string, parent: string | null, message: string) {
     return this.textAsync(
       ["commit-tree", "--no-gpg-sign", tree, ...(parent ? ["-p", parent] : []), "-m", message],

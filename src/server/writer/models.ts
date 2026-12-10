@@ -24,6 +24,11 @@ async function get(fetcher: Fetch, url: string, headers: Record<string, string>)
   return response.json() as Promise<any>;
 }
 const trimSlash = (url: string) => url.replace(/\/+$/, '');
+const minimaxBase = (provider: string) => provider === 'minimax' ? 'https://api.minimax.io/v1' : provider === 'minimax-cn' ? 'https://api.minimax.cn/v1' : null;
+// Chat-capable MiniMax language models (excludes video/Hailuo, music, image, embedding IDs).
+const MINIMAX_CHAT = /^(?:MiniMax-(?:M\d|Text-)|abab)/i;
+// MiniMax M3+ models speak native OpenAI Chat Completions with 1M context and multimodal input.
+const MINIMAX_MODERN = /^MiniMax-M(?:[3-9]|\d{2,})(?:[.-]|$)/i;
 
 // The ChatGPT account id is a claim in the Codex access token.
 function chatgptAccount(token: string) {
@@ -32,7 +37,9 @@ function chatgptAccount(token: string) {
 
 /** A provider's own model list, or null when it has none Papilot can read. */
 export async function listModels(provider: string, token: string, template: Model<Api>, fetcher: Fetch, clientVersion: string): Promise<Listed[] | null> {
-  const base = trimSlash(template.baseUrl || '');
+  // Pi's native MiniMax entries use the Anthropic Messages base, while model
+  // discovery uses the regional OpenAI-compatible /v1/models endpoint.
+  const base = minimaxBase(provider) || trimSlash(template.baseUrl || '');
   if (provider === 'openai-codex') {
     const account = chatgptAccount(token);
     const body = await get(fetcher, `${base || 'https://chatgpt.com/backend-api'}/codex/models?client_version=${encodeURIComponent(clientVersion)}`, { Authorization: `Bearer ${token}`, originator: 'pi', ...(account ? { 'chatgpt-account-id': account } : {}) });
@@ -65,11 +72,12 @@ export async function listModels(provider: string, token: string, template: Mode
       .filter((model: any) => /^models\/gemini/.test(model?.name || '') && (model.supportedGenerationMethods || []).includes('generateContent') && !NOT_CHAT.test(model.name))
       .map((model: any) => ({ id: String(model.name).replace(/^models\//, ''), name: model.displayName || undefined, contextWindow: Number(model.inputTokenLimit) || undefined, maxTokens: Number(model.outputTokenLimit) || undefined }));
   }
-  // OpenAI and the OpenAI-compatible providers (OpenRouter, DeepSeek, xAI, Moonshot, Z.ai, Mistral).
+  // OpenAI and the OpenAI-compatible providers (OpenRouter, DeepSeek, xAI, Moonshot, Z.ai, Mistral, MiniMax).
   if (!base) return null;
+  const minimax = Boolean(minimaxBase(provider));
   const body = await get(fetcher, `${base}/models`, { Authorization: `Bearer ${token}` });
   return (body?.data || [])
-    .filter((model: any) => model?.id && !NOT_CHAT.test(model.id) && (provider !== 'openai' || /^(gpt-|o\d|chatgpt-)/.test(model.id)))
+    .filter((model: any) => model?.id && !NOT_CHAT.test(model.id) && (provider !== 'openai' || /^(gpt-|o\d|chatgpt-)/.test(model.id)) && (!minimax || MINIMAX_CHAT.test(model.id)))
     .map((model: any) => ({ id: String(model.id), name: model.name || undefined, contextWindow: Number(model.context_length) || undefined, maxTokens: Number(model.top_provider?.max_completion_tokens) || undefined }));
 }
 
@@ -151,6 +159,23 @@ export function fromList(listed: Listed[], builtins: Model<Api>[]): Model<Api>[]
   return listed.filter(entry => !seen.has(entry.id) && seen.add(entry.id)).map(entry => {
     const template = templateFor(entry, builtins), same = template.id === entry.id;
     const efforts = entry.efforts?.length ? entry.efforts : null;
+    const minimax = minimaxBase(template.provider);
+    // Older Pi catalogs only contain text-only M2.7 templates on the Anthropic
+    // Messages route with legacy budget-based thinking. M3+ regional MiniMax
+    // models speak native Chat Completions with 1M context and image input,
+    // preserving returned reasoning_content across turns. Base MiniMax-M3
+    // ignores reasoning_effort, while M3.1+/M4+ accept low..xhigh (Pi's cap).
+    if (!same && minimax && MINIMAX_MODERN.test(entry.id)) {
+      const adjustableEffort = !/^MiniMax-M3(?:-|$)/i.test(entry.id);
+      return {
+        ...template, id: entry.id, name: entry.name || entry.id, api: 'openai-completions', baseUrl: minimax,
+        contextWindow: entry.contextWindow || 1_000_000, maxTokens: entry.maxTokens || 262_144,
+        input: entry.input || ['text', 'image'], reasoning: adjustableEffort,
+        ...(adjustableEffort ? { thinkingLevelMap: { off: null, minimal: null, xhigh: 'xhigh' } } : {}),
+        compat: { supportsStore: false, supportsDeveloperRole: false, supportsStrictMode: false },
+        cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+      } satisfies Model<'openai-completions'>;
+    }
     return {
       ...template, id: entry.id, name: entry.name || (same ? template.name : entry.id),
       contextWindow: entry.contextWindow || template.contextWindow, maxTokens: entry.maxTokens || template.maxTokens,
@@ -159,4 +184,14 @@ export function fromList(listed: Listed[], builtins: Model<Api>[]): Model<Api>[]
       cost: same ? template.cost : { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
     };
   });
+}
+
+/** Fallback models when a provider's live catalog is unavailable. */
+export function fallbackModels(provider: string, preferred: string | undefined, builtins: Model<Api>[]): Model<Api>[] {
+  // Pi's bundled MiniMax catalog only ships retired M2.7 entries; synthesize
+  // the active default model on the regional OpenAI route until discovery succeeds.
+  if (minimaxBase(provider) && preferred && builtins.length && !builtins.some(model => model.id === preferred)) {
+    return fromList([{ id: preferred }], builtins);
+  }
+  return builtins;
 }

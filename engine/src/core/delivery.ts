@@ -154,7 +154,8 @@ export class Deliveries {
     }
     if (mode === "branch") {
       const tree = await app.repo.treeWithAsync(data.parent!, contents);
-      data.commit = await app.repo.textAsync(["commit-tree", tree, "-p", data.parent!, "-m", message.trim()]);
+      const sign = await app.repo.commitSignArgsAsync();
+      data.commit = await app.repo.textAsync(["commit-tree", ...sign, tree, "-p", data.parent!, "-m", message.trim()]);
     }
     if (mode === "commit" && (!message.trim() || message.length > 5000)) throw new Error("Write a commit message (at most 5,000 characters).");
     if (mode === "commit") await planCurrentCommit(app.repo, data, before, files, message, confirmation);

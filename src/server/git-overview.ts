@@ -62,7 +62,7 @@ export async function gitOverview(root: string, tasks: Pick<Task, 'id' | 'worktr
   const heads = [...new Set(worktrees.flatMap(tree => tree.head ? [tree.head] : []))];
   if (!heads.length && !refs.size) return { worktrees, commits: [], truncated: false };
   const limit = 80;
-  const log = await git(root, ['log', '--topo-order', `-${limit + 1}`, '--format=%H%x00%P%x00%s%x00%an%x00%ct', '--branches', '--remotes', '--tags', ...heads, '--']);
+  const log = await git(root, ['log', '--no-show-signature', '--topo-order', `-${limit + 1}`, '--format=%H%x00%P%x00%s%x00%an%x00%ct', '--branches', '--remotes', '--tags', ...heads, '--']);
   const commits: GitGraphCommit[] = log.trim().split('\n').filter(Boolean).map(line => {
     const [hash, parents, subject, author, date] = line.split('\0');
     return { hash, parents: parents ? parents.split(' ') : [], subject, author, date: Number(date) * 1000, refs: [], remotes: [], tags: [], ...refs.get(hash) };

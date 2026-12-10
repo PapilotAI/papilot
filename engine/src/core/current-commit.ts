@@ -50,7 +50,8 @@ export async function planCurrentCommit(repo: Repo, data: Delivery, before: stri
   data.parent = parent;
   data.indexBefore = index;
   data.indexAfter = await repo.treeWithAsync(index, nextIndex);
-  data.commit = await repo.textAsync(["commit-tree", tree, "-p", parent, "-m", message.trim()]);
+  const sign = await repo.commitSignArgsAsync();
+  data.commit = await repo.textAsync(["commit-tree", ...sign, tree, "-p", parent, "-m", message.trim()]);
 }
 
 // Hold Git's index lock while checking and installing the recorded result.

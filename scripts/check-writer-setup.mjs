@@ -18,6 +18,7 @@ const providerList = [
   ['anthropic', 'Anthropic (Claude)', 'key', 'ANTHROPIC_API_KEY'], ['openai', 'OpenAI', 'key', 'OPENAI_API_KEY'], ['google', 'Google Gemini', 'key', 'GEMINI_API_KEY'],
   ['openrouter', 'OpenRouter', 'key', 'OPENROUTER_API_KEY'], ['deepseek', 'DeepSeek', 'key', 'DEEPSEEK_API_KEY'], ['xai', 'xAI (Grok)', 'key', 'XAI_API_KEY'],
   ['moonshotai', 'Moonshot (Kimi)', 'key', 'MOONSHOT_API_KEY'], ['zai', 'Z.ai (GLM)', 'key', 'ZAI_API_KEY'], ['mistral', 'Mistral', 'key', 'MISTRAL_API_KEY'],
+  ['minimax', 'MiniMax (minimax.io)', 'key', 'MINIMAX_API_KEY'], ['minimax-cn', 'MiniMax (minimax.cn)', 'key', 'MINIMAX_CN_API_KEY'],
   ['custom-api', 'Custom API', 'custom'],
 ];
 async function fixture(language = 'en', options = {}) {
@@ -113,6 +114,8 @@ try {
   await expect(page.locator('.writer-key-connected')).toContainText('DEEPSEEK_API_KEY');
   await expect(page.locator('.writer-key-editor').getByRole('button', { name: 'Remove', exact: true })).toHaveCount(0);
   await page.locator('.writer-key-editor h6').press('Escape');
+  await expect(tile('MiniMax (minimax.io)').locator('.brand-icon')).toHaveAttribute('data-brand', 'minimax');
+  await expect(tile('MiniMax (minimax.cn)').locator('.brand-icon')).toHaveAttribute('data-brand', 'minimax');
 
   const custom = tile('Custom API');
   await custom.press('Enter');
