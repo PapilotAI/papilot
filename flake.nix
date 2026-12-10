@@ -45,6 +45,7 @@
               git
               which
               texliveFull
+              typst
               nixfmt
             ];
 

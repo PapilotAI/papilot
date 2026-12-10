@@ -11,6 +11,13 @@ type Engine = (typeof ENGINES)[number];
  *  (https://phitex.org), which the author installs. */
 export const COMPILERS = ["latexmk", "phitex"] as const;
 export type Compiler = (typeof COMPILERS)[number];
+/** The markup a root document is written in, by its extension: Typst
+ *  compiles with `typst`; Markdown is not compiled, its page renders it. */
+export type Format = "latex" | "typst" | "markdown";
+export function formatOf(file: string): Format {
+  const extension = path.extname(file).toLowerCase();
+  return extension === ".typ" ? "typst" : extension === ".md" || extension === ".markdown" ? "markdown" : "latex";
+}
 interface Settings {
   main?: string;
   engine?: Engine;
@@ -96,6 +103,7 @@ export interface Project {
   root: string;
   state: string;
   main: string;
+  format: Format;
   engine: Engine;
   /** PhiTeX when the author chose it for this host and it supports the
    *  engine, otherwise latexmk. */
@@ -279,17 +287,16 @@ export function detectMain(root: string) {
         text.includes("\\begin{document}")
       );
     });
+  if (!found.length) found.push(...typstRoots(root, directories));
   if (found.length === 1) return found[0];
   if (!found.length)
     throw new Error(
       `No root document found. Set "main" in ${settingsName(root)}, e.g. {"main":"path/to/main.tex"}.`,
     );
-  const rank = (file: string) => [
-    file.split("/").length,
-    PREFERRED.includes(path.basename(file, ".tex").toLowerCase())
-      ? PREFERRED.indexOf(path.basename(file, ".tex").toLowerCase())
-      : PREFERRED.length,
-  ];
+  const rank = (file: string) => {
+    const name = path.basename(file, path.extname(file)).toLowerCase();
+    return [file.split("/").length, PREFERRED.includes(name) ? PREFERRED.indexOf(name) : PREFERRED.length];
+  };
   found.sort((a, b) => rank(a)[0] - rank(b)[0] || rank(a)[1] - rank(b)[1]);
   if (
     JSON.stringify(rank(found[0])) !== JSON.stringify(rank(found[1])) &&
@@ -299,6 +306,16 @@ export function detectMain(root: string) {
   throw new Error(
     `Several root documents were found (${found.slice(0, 6).join(", ")}). Set "main" in ${settingsName(root)}.`,
   );
+}
+/** The Typst files no other Typst file includes or imports. */
+function typstRoots(root: string, directories: string[]) {
+  const files = directories.flatMap((directory) =>
+    fs.readdirSync(path.join(root, directory)).filter((name) => name.endsWith(".typ")).map((name) => path.posix.join(directory, name)));
+  const used = new Set<string>();
+  for (const file of files)
+    for (const match of read(root, file).matchAll(/#(?:include|import)\s+"([^"]+\.typ)"/g))
+      used.add(path.posix.normalize(path.posix.join(path.posix.dirname(file), match[1])));
+  return files.filter((file) => !used.has(file));
 }
 function latexmkrcCandidates(docDir: string) {
   return [...new Set([docDir, ""])].flatMap(dir =>
@@ -461,6 +478,7 @@ export function loadProject(root: string, overrides?: BuildOverrides, document?:
     root,
     state: stateOf(root),
     main,
+    format: formatOf(main),
     doc_dir,
     engine: engine as Engine,
     // PhiTeX does not run LuaLaTeX yet.
@@ -485,8 +503,8 @@ export const signature = (p: Project) =>
     p.preload,
     p.dependencies,
     p.halt_on_error,
-    // Existing keys stay valid: only PhiTeX builds add this.
-    ...(p.compiler === "phitex" ? ["phitex"] : []),
+    // Existing keys stay valid: only PhiTeX, Typst and Markdown builds add this.
+    ...(p.format !== "latex" ? [p.format] : p.compiler === "phitex" ? ["phitex"] : []),
   ]);
 export const isFigure = (p: Project, file: string) => within(file, p.figures);
 

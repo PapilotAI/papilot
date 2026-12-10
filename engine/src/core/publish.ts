@@ -377,6 +377,8 @@ export class Publisher {
       old = baseline.status === "fulfilled" ? baseline.value : await builder.build(before, targets, seed, { ...options, pastErrors: true });
     this.guesses.set(name, old.key);
     const indirect = this.tracking.get(name) ?? false;
+    // A Markdown round renders nothing ahead: it shows its source.
+    if (project.format === "markdown") return;
     const units = await withHashesAsync(app.repo, before, after, await diffUnitsAsync(app.repo, before, after, (f) => isFigure(project, f)));
     if (signal.aborted) return;
     await this.renderCached(
@@ -877,11 +879,14 @@ export class Publisher {
       baselineErrors: old?.errors ?? baselineErrors,
       revisedErrors: next.errors,
       sourceOnly: old ? undefined : true,
+      markdown: project.format === "markdown" ? project.main : undefined,
     };
     try {
       // A successful repair can still be reviewed when there are no Before
       // pages. Use the regular source diffs and require the same decisions.
-      if (!old) {
+      // A Markdown document has no PDF: its page shows the changes in the
+      // source text, rendered.
+      if (!old || project.format === "markdown") {
         await fs.promises.writeFile(path.join(output, "round.json"), JSON.stringify(sourceComparison(units)));
       } else {
         // The comparison the agent's writes were rendered into ahead, when it

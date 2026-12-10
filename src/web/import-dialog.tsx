@@ -22,7 +22,7 @@ function BuildStatus({ draft }: { draft: PaperImport }) {
   const label = draft.phase === 'repairing' ? t('The assistant is fixing compilation…')
     : progress?.step === 'bibliography' ? t('Processing the bibliography…')
       : progress?.step === 'pdf' ? t('Writing the PDF…')
-        : typesetting ? t('Typesetting with LaTeX, pass {n}…', { n: typesetting.pass })
+        : typesetting ? t('Typesetting, pass {n}…', { n: typesetting.pass })
           : t('Preparing version history and compiling the PDF…');
   const total = typesetting?.total ? Math.max(typesetting.total, typesetting.pages) : null;
   return <div className="import-status">
@@ -88,14 +88,20 @@ export function ImportPanel({ api, agent, canRepair, source, onChooseFolder, onD
   async function uploadFiles(list: ImportFile[], archive: boolean) {
     const files = list.filter(item => !ignoredImportPath(item.path));
     if (!files.length) throw new Error(t('No files found in this folder.'));
-    if (archive && (files.length !== 1 || !/\.zip$/i.test(files[0].file.name))) throw new Error(t('Drop one folder or LaTeX ZIP file.'));
+    if (archive && (files.length !== 1 || !/\.zip$/i.test(files[0].file.name))) throw new Error(t('Drop one folder or ZIP file.'));
     const name = archive ? files[0].file.name.replace(/\.zip$/i, '') : files[0].path.split('/')[0];
     const body = new FormData();
     for (const item of files) body.append('files', item.file, encodeURIComponent(item.path));
     await start(await api<PaperImport>(`/imports/upload?name=${encodeURIComponent(name.slice(0, 120))}&archive=${archive}`, body));
   }
   const upload = (list: File[], archive: boolean) => run(() => uploadFiles(list.map(file => ({ file, path: file.webkitRelativePath || file.name })), archive));
-  const openFolder = async (path: string) => start(await api<PaperImport>('/imports', { path }));
+  // A Markdown file opens at once: it has nothing to compile first, and its
+  // folder is left as it is.
+  const openFolder = async (path: string) => {
+    if (!/\.(?:md|markdown)$/i.test(path.trim())) return start(await api<PaperImport>('/imports', { path }));
+    const opened = await api<{ project: Project } | { candidates: string[] }>('/projects/open', { path: path.trim() });
+    if ('project' in opened) await onDone(opened.project);
+  };
   const importLink = (url: string) => run(async () => {
     if (source === 'overleaf' && !overleafOrigin(url)) throw new Error(t('Paste the link of an Overleaf project.'));
     const sync = syncs(url);
@@ -115,7 +121,7 @@ export function ImportPanel({ api, agent, canRepair, source, onChooseFolder, onD
     const links = (transfer.getData('text/uri-list') || transfer.getData('text/plain')).trim().split(/\r?\n/).filter(line => line && !line.startsWith('#'));
     if (!files.length && links.length === 1 && /^https?:\/\//i.test(links[0])) { setLink(links[0]); void importLink(links[0]); return; }
     void run(async () => {
-      if (files.length !== 1 || entries.length > 1) throw new Error(t('Drop one folder or LaTeX ZIP file.'));
+      if (files.length !== 1 || entries.length > 1) throw new Error(t('Drop one folder or ZIP file.'));
       const entry = entries[0];
       if (entry?.isDirectory) await uploadFiles(await droppedFolder(entry as FileSystemDirectoryEntry), false);
       else await uploadFiles(files.map(file => ({ file, path: file.name })), true);
@@ -164,7 +170,7 @@ export function ImportPanel({ api, agent, canRepair, source, onChooseFolder, onD
         </section>
         {source !== 'overleaf' && <section className="import-original" aria-labelledby={linkId + '-original'}>
           <h3 id={linkId + '-original'}>{t('Open existing folder')}</h3>
-          <p id={linkId + '-original-hint'}>{t('Work in the original folder. Changes are saved directly to your files.')}</p>
+          <p id={linkId + '-original-hint'}>{t('Work in the original folder, or open one Markdown file. Changes are saved directly to your files.')}</p>
           {onChooseFolder ? <button type="button" data-choose-folder className="button secondary compact" aria-describedby={linkId + '-original-hint'} disabled={locked} onClick={() => void chooseFolder()}><Icon name="folder" size={15}/>{t('Choose folder…')}</button>
             : <form className="import-path" aria-labelledby={linkId + '-original'} onSubmit={event => { event.preventDefault(); void run(() => openFolder(form.path)); }}>
               <FolderField id={linkId + '-path'} api={api} label={t('Folder path')} value={form.path} onChange={path => setForm(current => ({ ...current, path }))} title={t('Open existing folder')} action={t('Open this folder')}
@@ -191,15 +197,16 @@ export function ImportPanel({ api, agent, canRepair, source, onChooseFolder, onD
         </div>
         <form onSubmit={event => { event.preventDefault(); void build(); }}>
           <label>{t('Paper name')}<input required maxLength={120} value={form.name} disabled={locked} onChange={event => setForm(current => ({ ...current, name: event.target.value }))}/></label>
-          <div className="import-settings"><label>{t('Main TeX file')}{draft.candidates.length > 1
+          <div className="import-settings"><label>{t('Main file')}{draft.candidates.length > 1
             // The app's list matches the theme and shows long nested paths as name and folder.
             // A detected main file stays editable, since other files are not listed then.
-            ? <ChipSelect className="field-select" label={t('Main TeX file')} value={form.main} disabled={locked} onChange={main => setForm(current => ({ ...current, main }))} display={form.main.split('/').at(-1) || t('Select')}
+            ? <ChipSelect className="field-select" label={t('Main file')} value={form.main} disabled={locked} onChange={main => setForm(current => ({ ...current, main }))} display={form.main.split('/').at(-1) || t('Select')}
               options={draft.candidates.map(file => ({ value: file, label: file.split('/').at(-1)!, detail: file.includes('/') ? file.slice(0, file.lastIndexOf('/')) : undefined }))}/>
-            : <input aria-label={t('Main TeX file')} value={form.main} disabled={locked} onChange={event => setForm(current => ({ ...current, main: event.target.value }))} placeholder="main.tex" spellCheck={false}/>}</label>
-          <label>{t('LaTeX engine')}<ChipSelect className="field-select" label={t('LaTeX engine')} value={form.engine} disabled={locked} onChange={engine => setForm(current => ({ ...current, engine }))} options={[{ value: 'pdflatex', label: 'pdfLaTeX' }, { value: 'xelatex', label: 'XeLaTeX' }, { value: 'lualatex', label: 'LuaLaTeX' }]}/></label></div>
+            : <input aria-label={t('Main file')} value={form.main} disabled={locked} onChange={event => setForm(current => ({ ...current, main: event.target.value }))} placeholder="main.tex" spellCheck={false}/>}</label>
+          {/* Typst documents have no TeX engine. */}
+          {!/\.typ$/i.test(form.main) && <label>{t('LaTeX engine')}<ChipSelect className="field-select" label={t('LaTeX engine')} value={form.engine} disabled={locked} onChange={engine => setForm(current => ({ ...current, engine }))} options={[{ value: 'pdflatex', label: 'pdfLaTeX' }, { value: 'xelatex', label: 'XeLaTeX' }, { value: 'lualatex', label: 'LuaLaTeX' }]}/></label>}</div>
           {!draft.candidates.length && <p className="import-notice warn" role="alert"><Icon name="alert" size={15}/><span>{t('Could not detect a main file. Enter its path relative to the paper folder.')}</span></p>}
-          {draft.candidates.length > 1 && draft.phase === 'choose' && <p className="import-notice"><Icon name="info" size={15}/><span>{t('Several TeX files were found. Check the selected main document before continuing.')}</span></p>}
+          {draft.candidates.length > 1 && draft.phase === 'choose' && <p className="import-notice"><Icon name="info" size={15}/><span>{t('Several documents were found. Check the selected main document before continuing.')}</span></p>}
           {working && <BuildStatus draft={draft}/>}
           {draft.phase === 'ready' && <p className="import-success" role="status"><Icon name="check" size={16}/><span>{t('Your paper compiled successfully. It is ready for editing.')}</span></p>}
           {(failure || draft.phase === 'failed') && <div className={'import-problem' + (preparationFailure ? ' danger-card' : '')} role="alert">

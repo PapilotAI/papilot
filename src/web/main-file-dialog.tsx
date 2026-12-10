@@ -25,9 +25,9 @@ export function MainFileDialog({ name, candidates, open, onClose }: { name: stri
     <section className="modal">
       <button className="modal-close icon-button" aria-label={t('Close')} disabled={busy} onClick={close}><Icon name="close"/></button>
       <h2 id="main-file-title">{name}</h2>
-      <p className="modal-description">{t('Several TeX files were found. Check the selected main document before continuing.')}</p>
+      <p className="modal-description">{t('Several documents were found. Check the selected main document before continuing.')}</p>
       <form onSubmit={event => { event.preventDefault(); void submit(); }}>
-        <label>{t('Main TeX file')}<ChipSelect className="field-select" label={t('Main TeX file')} value={main} disabled={busy} onChange={setMain} options={candidates.map(file => ({ value: file, label: file }))}/></label>
+        <label>{t('Main file')}<ChipSelect className="field-select" label={t('Main file')} value={main} disabled={busy} onChange={setMain} options={candidates.map(file => ({ value: file, label: file }))}/></label>
         {error && <p className="inline-error" role="alert">{error}</p>}
         <div className="button-row">
           <button type="button" className="button secondary" disabled={busy} onClick={close}>{t('Cancel')}</button>

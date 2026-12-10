@@ -134,7 +134,7 @@ tool set.
 
 ### Permission modes
 
-- **Paper edits** (default): LaTeX edits run, other changes ask first.
+- **Paper edits** (default): edits to the manuscript (LaTeX, Typst or Markdown) and BibTeX files run, other changes ask first.
 - **Full access**: never asks, still confined to the worktree.
 - **Read-only** (review tasks): no writes, moves, deletes or commands.
 

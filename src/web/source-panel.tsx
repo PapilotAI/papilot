@@ -152,7 +152,7 @@ export function useSourceEdit({ api, projectId, taskId, version, build, head, pd
     void import('./source-codemirror.ts').then(({ SourceCodeEditor }) => {
       if (host.current !== element || editor.current) return;
       editor.current = new SourceCodeEditor({
-        parent: element, label: t('Edit LaTeX source'),
+        parent: element, label: t('Edit source'),
         onChange: () => actions.current.typed(), onSave: () => actions.current.save(), onEscape: () => actions.current.escape(),
         onCursor: line => actions.current.line(line), onChangeBar: line => actions.current.line(line),
         onDecide: (changes, action) => reviewing.current?.decide(changes, action),
@@ -171,7 +171,7 @@ export function useSourceEdit({ api, projectId, taskId, version, build, head, pd
       if (held && held.file !== file.file) keepDraft(scope, held, view.text);
       // A kept draft comes back as one edit over the file on disk, which ⌘Z undoes.
       const draft = held?.file === file.file ? null : readDraft(scope, file);
-      view.load(file.text, file.base);
+      view.load(file.text, file.base, file.file);
       if (draft !== null && draft !== file.text) {
         restoring.current = true;
         try { view.replace(draft); } finally { restoring.current = false; }
@@ -249,7 +249,7 @@ export function useSourceEdit({ api, projectId, taskId, version, build, head, pd
     try {
       const { source } = await api<{ source: SourceFile | null }>(`/projects/${projectId}/manuscript/source/locate`, { key, page: target.page, rect: target.rect, rects: target.rects, quote: target.quote }, undefined, 30000);
       if (id !== request.current) return;
-      if (!source) { update(current => ({ ...current, state: current.file ? 'ready' : 'missing', error: current.file ? t('No LaTeX source was found here. Click a line of text instead.') : undefined })); return; }
+      if (!source) { update(current => ({ ...current, state: current.file ? 'ready' : 'missing', error: current.file ? t('No source was found here. Click a line of text instead.') : undefined })); return; }
       const file = normalize(source);
       // The caret and highlight go to what the click hit, and the words
       // picked on the page stand out within it.
@@ -499,7 +499,7 @@ export function useSourceEdit({ api, projectId, taskId, version, build, head, pd
     editor.current?.focus();
   }
 
-  const name = edit?.file ? edit.file.file.slice(edit.file.file.lastIndexOf('/') + 1) : t('LaTeX source');
+  const name = edit?.file ? edit.file.file.slice(edit.file.file.lastIndexOf('/') + 1) : t('Source');
   // The editor in a window of its own, to put on another display. It stays
   // this hook's: the file, its draft, the review's cards and the compile of
   // a save carry on, and closing the window brings it back to its tab.
@@ -578,7 +578,7 @@ function SourcePanel({ edit, dirty, mount, blocked, onClose, onReload, onJump, o
       if (event.key === 'Escape' && !event.defaultPrevented && !dirty && !edit.saving) { event.preventDefault(); onClose(); }
     }}>
     {file?.drifted && <p className="source-panel-note">{t('This passage changed after the PDF was compiled. It is shown as it is now.')}</p>}
-    {edit.state === 'missing' && <p className="source-panel-message" role="status">{t('No LaTeX source was found here. Click a line of text instead.')}</p>}
+    {edit.state === 'missing' && <p className="source-panel-message" role="status">{t('No source was found here. Click a line of text instead.')}</p>}
     {blocked && <p className="source-panel-error" role="alert">{t('Allow pop-ups for Papilot to open a window.')}</p>}
     {edit.state === 'failed' && <p className="source-panel-error" role="alert">{edit.error}</p>}
     <div className="source-panel-editor" ref={mount} hidden={!file} data-loading={edit.state === 'loading' || undefined}/>

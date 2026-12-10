@@ -164,6 +164,11 @@
     "textHash": "389bad03b27a5b5bcada95e4ba24769b60d79425a1a5c017b2715f9524d0321c",
     "model": "gemini-4-argon-medium"
   },
+  "Choose a Markdown file.": {
+    "revision": "ab2036f80cd2e23bfec100b74caa26c147cefe8b8631edbfca1e1d1c05a5e91a",
+    "textHash": "8e4f881a6085e55942669264f025c1d393b9d7f3fbfc0f001ac75dd5ff1918a9",
+    "model": "gemini-4-neon-medium"
+  },
   "Choose a Pi provider and model.": {
     "revision": "d96644f5d0c053719d11728fda6fb3392e25a5d11ce5fd4db21581dbbb964368",
     "textHash": "bbb05b3659363d7375c1639063bc527a31f79a50051f233847102e9ae9e266b5",
@@ -173,6 +178,11 @@
     "revision": "67a0aba2aeaefee5e4336eb48ddba662ce685599f34786996217572926dcefd5",
     "textHash": "c443d33b7a6e3d8277e2cc5c678789186a11b183e68b39531ed22ea5b23d6933",
     "model": "gemini-4-argon-medium"
+  },
+  "Choose a Typst file, or a TeX file with \\documentclass and \\begin{document}.": {
+    "revision": "23728a5dae62dec313b4881241675d22fdfeed2ff1b1c83a389ee66693d09525",
+    "textHash": "b76fba7483c4ad8d9d10a075d68a89519c81cb4190822f37e59907f9111edb98",
+    "model": "gemini-4-neon-medium"
   },
   "Choose a ZIP smaller than 64 MB.": {
     "revision": "c1d093664a5434097aaeb2c783c8fcb43086737ad85a79b8b40a5cdf50724f05",
@@ -278,6 +288,11 @@
     "revision": "29b5011b96218d28c9352d455a6b20cdc99877679b5f565dd1f71720fc6653cc",
     "textHash": "a014eb213e8046babdd1be51539b035a1551f5ae12564c3363c8d7f981b6ad12",
     "model": "gemini-4-argon-medium"
+  },
+  "Choose an existing TeX or Typst main file.": {
+    "revision": "a625bcef448351dedb8803214be91010add6007416c8640272982529be060230",
+    "textHash": "44ad3fafb92fe7e1ab0ade38dce80337a5d0a5156caad650dd73fbf52ea815f2",
+    "model": "gemini-4-neon-medium"
   },
   "Choose another agent for an AI review. Collaboration mode edits annotations.": {
     "revision": "e41e519b37c6400f3e9c86826c8c66f49c3e4b98f202fef674a41d8c8f671aa3",
@@ -648,6 +663,11 @@
     "revision": "66cb9acec5f7cf934295d5c0468f767d7a99af40c52a6e50e481a6aca53c0de0",
     "textHash": "61a8e259d200d31f755b56ee6143069755a6e0fd89947b55099e418eca170d39",
     "model": "gemini-4-argon-medium"
+  },
+  "Image not found.": {
+    "revision": "38a667c3698e54d5f5ccb3f348eee70d828fe40852c55f06864ce05fb50c871f",
+    "textHash": "9c0935a851d6062d348338832e60b358d2cca1e4ef7d1ac3d73f6ba43506661e",
+    "model": "Gemini 4 Carbon (Medium)"
   },
   "Images must be 5 MB or smaller.": {
     "revision": "387f67eea148392b31b94d7e68c29d73967b6f6fed73b513c8e6f12a2dc9379a",
@@ -1168,6 +1188,11 @@
     "revision": "5b98b623122d9ac0c4cc8089e47519d0368e29048b62397867203daaf39f896a",
     "textHash": "ae5644eb9e0a8fdcdbda003b625134881faec94b8ba8386b3f0468a6b44f420b",
     "model": "gemini-4-argon-medium"
+  },
+  "Select a folder containing the paper, or a Markdown file.": {
+    "revision": "990a191a8a20399bcfe5b87f264a623dfe366b489d4ced772034aa1a3d895a89",
+    "textHash": "e4340983c3f9cdd6cb43586fb551a47867f5fde96a08de4f61e227b54326b69d",
+    "model": "gemini-4-neon-medium"
   },
   "Select a folder containing the paper.": {
     "revision": "4581c4b05a556713bda1e45f9027dd0a9fbfb55ba0a88eefe05edfe4824e9158",
@@ -1893,6 +1918,11 @@
     "revision": "d2535805a97c28c080df40aa856b7afdfef60167cc8dd473c57608b43babdce6",
     "textHash": "f30ea870491ef20f52c2ac12fdd248e0842fa6d3e64c1d9c4e3b42e65af3d671",
     "model": "codex"
+  },
+  "This manuscript compiles to a PDF.": {
+    "revision": "751c127024edefe77cc41b818ab98aa9bf31c45203ea210fb4dac8179a94ece2",
+    "textHash": "92dcb2725bf20fe56d6b8b3880c78543fb3fc865eb1d0038073332f358181a22",
+    "model": "gemini-4-neon-medium"
   },
   "This manuscript preview is out of date. Refresh it and try again.": {
     "revision": "146be6e8da30f77368e984c7a5ffdd3b4c2081e30125da16bb8708c81fd53eb2",

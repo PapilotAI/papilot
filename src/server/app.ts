@@ -36,6 +36,7 @@ import { locateSource, placeCompiledSource, placeSource, readFile, saveSource } 
 import { captureAnchor, resolveAnchors, isSourceAnchor } from './manuscript-anchors.ts';
 import { gitOverview } from './git-overview.ts';
 import { findSkill, listedSkill, loadSkills } from './skills.ts';
+import { documentFormat } from './paper-format.ts';
 import { registerSkillRoutes } from './skill-routes.ts';
 import { registerMemoryRoutes } from './memory-routes.ts';
 import { type Listener, equals, guard } from './access.ts';
@@ -50,6 +51,7 @@ import { Diagnostics } from './diagnostics.ts';
 import { attachmentIds } from './attachments.ts';
 import { MAX_ATTACHMENT_BYTES, MAX_ATTACHMENTS } from '../shared.ts';
 import { PaperImports, openFolder } from './imports.ts';
+import { DocumentSync, MARKDOWN_FILE, documentAssetPath } from './documents.ts';
 import { checkDocument, chooseDocument, noteDocumentFilter, repositoryFiles } from './repository-files.ts';
 import { PaperCreations } from './create-paper.ts';
 import { Universe } from './universe.ts';
@@ -104,7 +106,7 @@ export function gitQueue() {
     queue.set(projectId, run);
     return run.finally(() => { if (queue.get(projectId) === run) queue.delete(projectId); });
   };
-  return Object.assign(serialGit, { get busy() { return queue.size > 0; } });
+  return Object.assign(serialGit, { get busy() { return queue.size > 0; }, busyFor: (projectId: string) => queue.has(projectId) });
 }
 
 // Quick notes as one person saved them: up to eight, each with a unique id.
@@ -259,6 +261,10 @@ export async function buildApp(options: AppOptions) {
       void manuscripts.refresh(project.id, project.path).catch(() => undefined);
     } catch { /* The paper is gone. */ }
   };
+  // Markdown documents open from a mirror kept in step with the author's file.
+  const documentSync = new DocumentSync(refreshManuscript, id => serialGit.busyFor(id) || workspace.writingPaper(id));
+  for (const paper of store.projects()) documentSync.watch(paper);
+  app.addHook('onClose', async () => documentSync.stop());
   // Refresh when a Git action or a decision on the paper's own uncommitted
   // changes can have changed its files. A task changes them when it is
   // applied, or, for one that writes accepted changes directly, once its
@@ -635,13 +641,20 @@ export async function buildApp(options: AppOptions) {
     catch (error) { return { templates: [], error: (error as Error).message }; }
   });
   app.post('/api/projects/create', request => { requireMultiPaper(); return creations!.create((request.body || {}) as any, (root, name) => workspace.addProject(root, name)); });
-  app.post('/api/projects/open', request => { requireMultiPaper(); return openFolder((request.body || {}) as any, root => workspace.projectByPath(root), (root, name) => workspace.addProject(root, name)); });
+  app.post('/api/projects/open', async request => {
+    requireMultiPaper();
+    const opened = await openFolder((request.body || {}) as any, root => workspace.projectByPath(root), (root, name) => workspace.addProject(root, name));
+    if ('project' in opened) documentSync.watch(opened.project);
+    return opened;
+  });
   // Hosts with their own file browser can register an existing repository
   // without selecting a default document or changing its build settings.
   app.post('/api/projects/register', async request => {
     requireMultiPaper();
     const root = await workspace.projectRoot(string((request.body as any)?.path, 'Repository path'));
-    return { project: await workspace.addProject(root) };
+    const added = await workspace.addProject(root);
+    documentSync.watch(added);
+    return { project: added };
   });
   if (!options.singlePaper) registerImportUpload(app, imports);
   app.post('/api/folders', request => listFolders((request.body || {}) as any));
@@ -665,12 +678,12 @@ export async function buildApp(options: AppOptions) {
   app.post<{ Params: { id: string } }>('/api/imports/:id/finish', request => { requireMultiPaper(); return imports!.finish(request.params.id, (root, name) => workspace.addProject(root, name)); });
   app.post<{ Params: { id: string } }>('/api/projects/:id/rename', project(), request => workspace.renameProject(request.params.id, string((request.body as any).name, 'Paper name', 120)));
   const paperIdle = (id: string) => { if (manuscripts.busyForProject(id) || changes.busyForProject(id)) throw Object.assign(new Error('Wait for this paper’s PDF build to finish before changing its path or removing it.'), { statusCode: 409 }); };
-  const forgetPaper = (id: string) => { manuscripts.forgetProject(id); changes.forgetProject(id); };
+  const forgetPaper = (id: string) => { manuscripts.forgetProject(id); changes.forgetProject(id); documentSync.unwatch(id); };
   app.post<{ Params: { id: string } }>('/api/projects/:id/path', async request => {
     requireMultiPaper();
     const id = request.params.id, body = request.body as any;
     const result = await workspace.changeProjectPath(id, string(body?.path, 'Repository path', 4000), () => paperIdle(id), body?.name === undefined ? undefined : string(body.name, 'Paper name', 120));
-    forgetPaper(id); overleaf.moved(id); return result;
+    forgetPaper(id); documentSync.watch(store.project(id)); overleaf.moved(id); return result;
   });
   app.post<{ Params: { id: string } }>('/api/projects/:id/remove', request => {
     requireMultiPaper();
@@ -683,7 +696,11 @@ export async function buildApp(options: AppOptions) {
   const optional = (value: unknown, name: string, max?: number) => value === undefined || value === '' ? '' : string(value, name, max);
   // Each new note's source lookup while it runs, by note ID.
   const locating = new Map<string, Promise<void>>();
-  app.get<{ Params: { id: string } }>('/api/projects/:id/skills', project(), request => ({ skills: loadSkills(store.project(request.params.id).path).map(listedSkill) }));
+  app.get<{ Params: { id: string } }>('/api/projects/:id/skills', project(), request => {
+    const root = store.project(request.params.id).path, format = documentFormat(root);
+    // AI review writes its notes on the PDF, which a Markdown document does not have.
+    return { skills: loadSkills(root).filter(skill => (!skill.formats || skill.formats.includes(format)) && !(format === 'markdown' && skill.output === 'annotations')).map(listedSkill) };
+  });
   app.post('/api/tasks', { config: { resource: { project: 'projectId', from: 'body' } } }, async request => {
     const b = request.body as any, skill = skillName(b.skill), attachments = attachmentIds(b.attachments);
     if (b.annotations !== undefined && (!Array.isArray(b.annotations) || b.annotations.some((id: unknown) => typeof id !== 'string' || !id || id.length > 64))) throw new Error('Select valid PDF notes for this task.');
@@ -1455,29 +1472,37 @@ export async function buildApp(options: AppOptions) {
   });
   // Notes are not automatically included in prompts. Explicit annotation-management
   // requests can also use the task-scoped paper tools to access manuscript notes.
+  const isLines = (value: unknown): value is [number, number] => Array.isArray(value) && value.length === 2 && value.every(v => Number.isInteger(v) && v >= 1) && value[1] >= value[0];
   app.post<{ Params: { id: string } }>('/api/projects/:id/annotations', project(), async request => {
     const project = store.project(request.params.id), b = request.body as any;
-    if (!isRect(b.rect)) throw new Error('Select text or mark a region on the page first.');
+    const lines = isLines(b.lines) ? b.lines : undefined;
+    if (!isRect(b.rect) && !lines) throw new Error('Select text or mark a region on the page first.');
+    const initialRect: [number, number, number, number] = isRect(b.rect) ? b.rect : [0, 0, 1, 0.001];
     const rects = Array.isArray(b.rects) ? b.rects.filter(isRect) : [];
     if (b.group !== undefined && !isNoteGroup(b.group)) throw new Error('Invalid annotation group.');
     if (b.kind !== undefined && !isMarkKind(b.kind)) throw new Error('Invalid kind of mark.');
     // A quick note's name labels its mark; its comment is the instruction.
     const stamp = b.stamp === undefined ? '' : string(b.stamp, 'Quick note name', 40).replace(/[·\n]/g, ' ').trim();
     // A delete mark may name a replacement; with none, the text simply goes.
-    const comment = b.group || b.kind === 'delete' ? optional(b.comment, 'Note') : string(b.comment, 'Note'), key = string(b.key, 'Preview key', 64), page = Number(b.page);
+    const comment = b.group || b.kind === 'delete' ? optional(b.comment, 'Note') : string(b.comment, 'Note'), key = string(b.key, 'Preview key', 64), page = lines ? 0 : Number(b.page);
+    if (!Number.isInteger(page) || page < 0) throw new Error('That page is not part of the manuscript.');
     const selected = typeof b.quote === 'string' ? b.quote : '';
     if (b.comparisonTree !== undefined || b.comparisonDocument !== undefined) {
       await manuscripts.checkComparisonNote(project.id, project.path, key, string(b.comparisonTree, 'Comparison snapshot', 64), string(b.comparisonDocument, 'Compared document', 4096), await requestedDocument(request));
     }
     // The note is saved at once and SyncTeX finds its source afterwards: in a
     // long paper that lookup took seconds, during which the note box spun.
-    const located = manuscripts.locate(project.id, key, page, b.rect, rects, selected);
-    // A preview that is gone fails at once and is reported; a lookup that
-    // takes time is not waited for.
-    const settled = await Promise.race([located.then(value => ({ value }), (error: unknown) => ({ error })), new Promise<null>(resolve => setImmediate(() => resolve(null)))]);
+    // Markdown line lookups only read one text file and finish right away.
+    const located = manuscripts.locate(project.id, key, page, initialRect, rects, selected, lines);
+    // A preview that is gone fails at once and is reported; a slow PDF lookup
+    // is not waited for.
+    const settled = lines
+      ? await located.then(value => ({ value }), (error: unknown) => ({ error }))
+      : await Promise.race([located.then(value => ({ value }), (error: unknown) => ({ error })), new Promise<null>(resolve => setImmediate(() => resolve(null)))]);
     if (settled && 'error' in settled) throw settled.error;
+    const settledRect = settled?.value && 'rect' in settled.value && settled.value.rect ? settled.value.rect : initialRect;
     const document = manuscripts.documentOf(project.id, key);
-    const note = store.saveAnnotation({ id: randomUUID(), projectId: project.id, ...(document ? { document } : {}), key, page, rect: b.rect, ...(b.group ? { group: b.group } : {}), ...(b.kind ? { kind: b.kind } : {}), ...(stamp ? { stamp } : {}), ...(rects.length ? { rects } : {}), comment, quote: settled?.value.quote || selected, source: settled?.value.source ?? null, createdAt: Date.now() });
+    const note = store.saveAnnotation({ id: randomUUID(), projectId: project.id, ...(document ? { document } : {}), key, page, rect: settledRect, ...(b.group ? { group: b.group } : {}), ...(b.kind ? { kind: b.kind } : {}), ...(stamp ? { stamp } : {}), ...(rects.length ? { rects } : {}), comment, quote: settled?.value.quote || selected, source: settled?.value.source ?? null, createdAt: Date.now() });
     store.recordActivity({
       key: `note:${note.id}`,
       at: note.createdAt,
@@ -1486,11 +1511,12 @@ export async function buildApp(options: AppOptions) {
       data: { source: 'author', ...(note.group ? { group: note.group } : {}), ...(note.kind ? { markKind: note.kind } : {}), projectName: project.name },
     });
     if (!settled) {
-      const lookup = located.then(({ quote, source }) => {
+      const lookup = located.then(result => {
         // Keep what the author changed meanwhile; a note moved to a newer PDF
         // was placed there with its own source.
         const current = store.annotation(project.id, note.id);
-        if (current.key === key && !current.taskId) store.saveAnnotation({ ...current, quote: quote || current.quote, source });
+        const nextRect = 'rect' in result && result.rect ? result.rect : current.rect;
+        if (current.key === key && !current.taskId) store.saveAnnotation({ ...current, rect: nextRect, quote: result.quote || current.quote, source: result.source });
       }).catch(() => undefined).finally(() => locating.delete(note.id));
       locating.set(note.id, lookup);
     }
@@ -1629,12 +1655,36 @@ export async function buildApp(options: AppOptions) {
   const pdfName = (name: string, suffix = '') => (name.replace(/[^\w.-]+/g, '-').replace(/^-+|-+$/g, '') || 'manuscript') + suffix + '.pdf';
   app.get<{ Params: { id: string }; Querystring: { key?: string; download?: string } }>('/api/projects/:id/manuscript.pdf', project(), (request, reply) => {
     const project = store.project(request.params.id), pdf = manuscripts.pdf(project.id, String(request.query.key || ''));
+    if (MARKDOWN_FILE.test(pdf)) throw Object.assign(new Error('This file is not a PDF.'), { statusCode: 404 });
     // Each key names one immutable build, so the viewer can cache and range-read it.
     return reply.type('application/pdf').header('Content-Disposition', `${request.query.download === '1' ? 'attachment' : 'inline'}; filename="${pdfName(project.name)}"`).header('Cache-Control', 'private, max-age=31536000, immutable').sendFile(path.basename(pdf), path.dirname(pdf), { cacheControl: false });
   });
+  // A Markdown document's build is its source as built, which the page renders.
+  app.get<{ Params: { id: string }; Querystring: { key?: string } }>('/api/projects/:id/manuscript/markdown', project(), async (request, reply) => {
+    const built = manuscripts.pdf(request.params.id, String(request.query.key || ''));
+    if (!MARKDOWN_FILE.test(built)) throw Object.assign(new Error('This manuscript compiles to a PDF.'), { statusCode: 404 });
+    return reply.header('Cache-Control', 'private, max-age=31536000, immutable').send({ text: await fs.promises.readFile(built, 'utf8') });
+  });
+  const sendDocumentAsset = async (projectId: string, rawPath: string, reply: any, requestedDoc?: string) => {
+    const paper = store.project(projectId);
+    const doc = requestedDoc?.trim() || await manuscripts.document(paper.id, paper.path);
+    const asset = documentAssetPath(paper, doc, rawPath);
+    if (!asset) throw Object.assign(new Error('Image not found.'), { statusCode: 404 });
+    return reply
+      .type(asset.mime)
+      .header('X-Content-Type-Options', 'nosniff')
+      .header('Content-Security-Policy', "default-src 'none'; sandbox")
+      .header('Cross-Origin-Resource-Policy', 'same-origin')
+      .header('Cache-Control', 'private, no-cache')
+      .send(fs.createReadStream(asset.file));
+  };
+  // Local images beside a Markdown document (or inside the project document's folder).
+  app.get<{ Params: { id: string }; Querystring: { path?: string; doc?: string } }>('/api/projects/:id/manuscript/asset', project(), (request, reply) =>
+    sendDocumentAsset(request.params.id, String(request.query.path || ''), reply, typeof request.query.doc === 'string' ? request.query.doc : undefined));
   // The same build with the notes on it, as they are now.
   app.get<{ Params: { id: string }; Querystring: { key?: string } }>('/api/projects/:id/manuscript/annotated.pdf', project(), async (request, reply) => {
     const project = store.project(request.params.id), key = String(request.query.key || '');
+    if (MARKDOWN_FILE.test(manuscripts.pdf(project.id, key))) throw Object.assign(new Error('This file is not a PDF.'), { statusCode: 404 });
     const notes = store.annotations(project.id).filter(note => !note.taskId && !isTaskReviewNote(note) && note.key === key)
       // A deletion's card, if any, gives its replacement.
       .map(note => ({ page: note.page, rect: note.rect, rects: note.rects, comment: note.kind === 'delete' && note.comment.trim() ? `→ ${note.comment}` : note.comment, group: note.group, review: Boolean(note.aiReview), author: note.author?.name, ...(note.kind === 'delete' ? { strike: true } : {}) }));
@@ -1681,6 +1731,9 @@ export async function buildApp(options: AppOptions) {
     const file = (await requestedChanges(request)).file(store.project(request.params.projectId).id, Number(request.params.number), request.params.file);
     return reply.header('Cache-Control', 'private, max-age=31536000, immutable').type(file.endsWith('.svg') ? 'image/svg+xml' : 'image/png').send(fs.createReadStream(file));
   });
+  // Local images referenced inside Markdown diffs in the review viewer.
+  app.get<{ Params: { projectId: string }; Querystring: { path?: string; doc?: string } }>('/review/:projectId/manuscript/asset', changesAccess, (request, reply) =>
+    sendDocumentAsset(request.params.projectId, String(request.query.path || ''), reply, typeof request.query.doc === 'string' ? request.query.doc : undefined));
   app.post<{ Params: { projectId: string } }>('/review/:projectId/api/changes/decide', changesAccess, async request => {
     changesToken(request);
     const project = store.project(request.params.projectId), b = request.body as any, action = CHANGE_ACTIONS[String(b?.action)];
@@ -1833,7 +1886,7 @@ export async function buildApp(options: AppOptions) {
           // A round's new version as one complete PDF, which Papilot compiles,
           // lets the review show the changes in the whole paper.
           const round = request.method === 'GET' && response.ok ? /^\/api\/tasks\/([a-z0-9-]+)\/rounds\/(\d+)$/.exec(route) : null;
-          if (round && !(value as { rendering?: string }).rendering && !(value as { sourceOnly?: boolean }).sourceOnly)
+          if (round && !(value as { rendering?: string }).rendering && !(value as { sourceOnly?: boolean }).sourceOnly && !(value as { markdown?: unknown }).markdown)
             Object.assign(value as object, { pdf: `${prefix}/pdf/${round[1]}/${round[2]}`, pdfBefore: `${prefix}/pdf/${round[1]}/${round[2]}?version=before`, passes: `${prefix}/pdf/${round[1]}/${round[2]}/passes` });
           return rewriteReviewJson(value, prefix);
         }

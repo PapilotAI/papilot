@@ -25,7 +25,7 @@ const catalog: Partial<Record<AgentId, AgentModel[]>> = {
 };
 const permissions: Partial<Record<AgentId, TaskPermissionOption[]>> = {
   papilot: [
-    { value: 'workspace', label: 'Paper edits', detail: 'Read, edit LaTeX and BibTeX, compile, view pages and add verified references without asking. Ask before other files change, files are moved or deleted, and before chore mode runs shell commands.' },
+    { value: 'workspace', label: 'Paper edits', detail: 'Read, edit manuscript and BibTeX files, compile, view pages and add verified references without asking. Ask before other files change, files are moved or deleted, and before chore mode runs shell commands.' },
     { value: 'full', label: 'Full access', detail: 'Never ask: every edit, deletion and chore-mode command runs without approval, still only inside the task worktree.' },
   ],
   codex: [

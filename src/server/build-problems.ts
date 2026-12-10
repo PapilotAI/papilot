@@ -226,6 +226,19 @@ export function collectProblems(log: string | Buffer, { cwd, root, sourceDir, ou
   return output;
 }
 
+/** The problems in Typst's short diagnostics (`file:line:column: error:
+ *  message`), with files named like collectProblems names them. */
+export function typstProblems(lines: string[], { cwd, root, sourceDir }: { cwd: string; root: string; sourceDir: string }): StoredProblem[] {
+  return lines.flatMap((line): StoredProblem[] => {
+    const match = /^(.+?):(\d+):\d+: (error|warning): (.*)$/.exec(line.trim());
+    if (!match) return [];
+    const absolute = path.resolve(cwd, match[1]), relative = path.relative(root, absolute);
+    const inside = relative && relative !== '..' && !relative.startsWith('..' + path.sep) && !path.isAbsolute(relative);
+    const problem: StoredProblem = { kind: match[3] === 'error' ? 'error' : 'other', severity: match[3] === 'error' ? 'error' : 'warning', message: match[4] };
+    return [inside ? { ...problem, file: path.posix.join(sourceDir || '', relative.split(path.sep).join('/')), line: Number(match[2]), source: absolute } : problem];
+  });
+}
+
 interface SyncBox { page: number; x: number; y: number; h: number; v: number; W: number; H: number }
 // `synctex view` lists one record per box: the point it names (x, y) and the
 // box itself, h from the left and v at its baseline, W wide and H tall.

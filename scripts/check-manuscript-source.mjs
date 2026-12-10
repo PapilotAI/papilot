@@ -83,7 +83,7 @@ try {
   await selectOption(zoomChip, 'page-width');
   await page.setViewportSize(viewport);
   const rail = page.getByRole('toolbar', { name: 'Marking tools' });
-  const panel = page.locator('.source-panel'), field = panel.getByRole('textbox', { name: 'Edit LaTeX source' });
+  const panel = page.locator('.source-panel'), field = panel.getByRole('textbox', { name: 'Edit source' });
   const tabs = page.getByRole('tablist', { name: 'Side panels' }), close = tabs.locator('.panel-tab-close'), unsaved = tabs.locator('.panel-tab-close[data-dirty]');
   // A build of the working tree as it is now, finished and shown.
   // The page learns of the build at its next poll.

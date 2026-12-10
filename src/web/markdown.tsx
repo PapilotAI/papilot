@@ -19,52 +19,11 @@ function FileReference({ path, children }: { path: string; children: ReactNode }
   return <button type="button" className="file-reference" title={path} aria-label={copied ? t('Copied path') : t('Copy path: {path}', { path })} onClick={event => void copy(event.currentTarget)}>{children}</button>;
 }
 
-// Code is never mathematics: fenced blocks, then inline code spans.
-const CODE = /(```[\s\S]*?(?:```|$)|~~~[\s\S]*?(?:~~~|$)|`[^`\n]+`)/;
-export const hasMath = (text: string) => text.split(CODE).some((part, index) => index % 2 === 0 && /\$|\\\(|\\\[/.test(part));
-// remark-math reads dollar delimiters. LaTeX's \[…\] on lines of its own
-// becomes a $$ block at the same indentation, so lists and quotes keep their
-// structure; within a line it becomes $$…$$, and \(…\) becomes $…$. A doubled
-// backslash, as in the line break \\[4pt], is not a delimiter.
-export function normalizeMath(text: string) {
-  return text.split(CODE).map((part, index) => index % 2 ? part : literalDollars(part
-    .replace(/(^|\n)([ \t]*)\\\[((?:(?!\\\]|\n[ \t]*\n)[\s\S])+?)\\\][ \t]*(?=\n|$)/g, (_, start: string, indent: string, body: string) => `${start}${indent}$$\n${displayLines(body, indent)}\n${indent}$$`)
-    .replace(/(?<!\\)\\\[((?:(?!\\\])[^\n])+?)\\\]/g, (_, body: string) => `$$${body.trim()}$$`)
-    .replace(/(?<!\\)\\\(((?:(?!\\\))[^\n])+?)\\\)/g, (_, body: string) => `$${body.trim()}$`))).join('');
-}
-// The formula's own lines keep their indentation; one written beside the
-// delimiter takes the delimiter's.
-function displayLines(body: string, indent: string) {
-  const lines = body.split('\n');
-  if (!lines[0].trim()) lines.shift(); else lines[0] = indent + lines[0].trim();
-  if (lines.length > 1 && !lines[lines.length - 1].trim()) lines.pop(); else lines[lines.length - 1] = lines[lines.length - 1].trimEnd();
-  return lines.join('\n');
-}
-// Single dollars pair as in Pandoc: the opening one comes before a non-space,
-// and the next dollar closes it if it follows a non-space and precedes no
-// digit. Any other dollar, such as a price, is escaped and stays literal.
-function literalDollars(text: string) {
-  let out = '';
-  for (let i = 0; i < text.length;) {
-    if (text[i] === '\\') { out += text.slice(i, i + 2); i += 2; continue; }
-    if (text[i] !== '$') { out += text[i++]; continue; }
-    if (text[i + 1] === '$') {
-      const end = text.indexOf('$$', i + 2);
-      out += text.slice(i, end < 0 ? i + 2 : end + 2); i = end < 0 ? i + 2 : end + 2; continue;
-    }
-    let close = -1;
-    if (/\S/.test(text[i + 1] || '')) for (let j = i + 1; j < text.length; j++) {
-      if (text[j] === '\\') { j++; continue; }
-      if (text.startsWith('\n\n', j)) break;
-      if (text[j] === '$') { if (text[j + 1] !== '$' && /\S/.test(text[j - 1]) && !/\d/.test(text[j + 1] || '')) close = j; break; }
-    }
-    if (close < 0) { out += '\\$'; i++; } else { out += text.slice(i, close + 1); i = close + 1; }
-  }
-  return out;
-}
+import { hasMath, normalizeMath } from '../../engine/src/web/markdown-source.ts';
+export { hasMath, normalizeMath };
 
 let loadedMath: MathPlugins | null = null, loadingMath: Promise<MathPlugins> | null = null;
-function useMath(wanted: boolean) {
+export function useMath(wanted: boolean) {
   const [math, setMath] = useState(loadedMath);
   useEffect(() => {
     if (!wanted || math) return;
@@ -92,7 +51,7 @@ const components: Components = {
   // Do not load arbitrary images embedded in agent output automatically.
   img: ({ alt }) => <span>{alt}</span>,
 };
-const urlTransform = (url: string) => /^(?:https?:\/\/|mailto:|#)/i.test(url) || (!/^[a-z][a-z\d+.-]*:/i.test(url) && !url.startsWith('//')) ? url : '';
+export const urlTransform = (url: string) => /^(?:https?:\/\/|mailto:|#)/i.test(url) || (!/^[a-z][a-z\d+.-]*:/i.test(url) && !url.startsWith('//')) ? url : '';
 const plainPlugins = [remarkGfm];
 
 // Renders agent replies. Raw HTML stays text, only web and mail links open,

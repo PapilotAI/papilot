@@ -4,6 +4,11 @@ Notable changes to Papilot, newest first. The format follows [Keep a Changelog](
 
 ## [Unreleased]
 
+### Added
+
+- Open and compile **Typst** papers. Papilot finds the root `.typ` file, compiles it with the `typst` command you install, lists Typst's errors and warnings with their file and line, and maps the PDF back to the source by matching printed and source text, so notes, source editing, agent tasks and PDF reviews work as for LaTeX papers. Papilot Writer edits `.typ` files freely, and LaTeX-only skills are hidden for Typst papers. See [Typst papers](docs/guide/papers-and-templates.md#typst-papers).
+- Open a single **Markdown** file as a document, without adding Git or other files to its folder. Papilot keeps a versioned copy in step with your file, shows the document as a formatted page with math, local images, click-to-source, page annotations (reanchored across edits and sendable to agents) and clean print-to-PDF output, and reviews agent edits as formatted passages before and after with changed words and inline formatting marked; applying a task writes your file. See [Markdown documents](docs/guide/papers-and-templates.md#markdown-documents).
+
 ## [0.16.0] - 2026-12-10
 
 Arrange workspace panels into draggable tab groups and detached windows, compare any saved version with your current manuscript PDF, discover and test custom Writer APIs or connect directly to MiniMax (`minimax.io` / `minimax.cn`), install native Windows ARM64 desktop builds, and rely on faster SyncTeX jumps, `\import` PDF diffs, and signed Git commits. See the [release notes](docs/releases/0.16.0/release-notes.md) for update instructions.

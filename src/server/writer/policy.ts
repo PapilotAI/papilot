@@ -2,8 +2,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 
 // Which of Papilot Writer's actions run without asking. Writing prose is the
-// agent's job, so reading anything in the task worktree and editing LaTeX or
-// BibTeX runs freely. Changes whose effects are hard to see in a review of
+// agent's job, so reading anything in the task worktree and editing the
+// paper's LaTeX, Typst, Markdown or BibTeX runs freely. Changes whose effects are hard to see in a review of
 // the text, such as data, scripts, packages, build settings, binaries,
 // overwrites, moves, deletions and commands, ask the author first. Nothing
 // may reach outside the worktree or into Git's or Papilot's state.
@@ -18,7 +18,7 @@ export interface Decision { tier: Tier; reason: string }
 export type Action = 'read' | 'edit' | 'create' | 'overwrite' | 'move' | 'delete' | 'command';
 
 // The paper's own text: free to edit in paper mode.
-const PROSE = new Set(['.tex', '.bib', '.ltx']);
+const PROSE = new Set(['.tex', '.bib', '.ltx', '.typ', '.md']);
 // Plain text the tools can read and show. Anything else is treated as binary.
 const TEXT = new Set([...PROSE, '.sty', '.cls', '.bst', '.bbx', '.cbx', '.dtx', '.ins', '.def', '.cfg', '.clo', '.md', '.txt', '.csv', '.tsv',
   '.json', '.yaml', '.yml', '.toml', '.xml', '.svg', '.tikz', '.pgf', '.pgf-plot', '.dat', '.table', '.py', '.r', '.jl', '.m', '.sh', '.gp', '.plt',
@@ -66,9 +66,9 @@ export function decide(mode: WriterMode, action: Action, rel = ''): Decision {
   if (action === 'delete') return { tier: 'ask', reason: `Deleting ${rel} is easy to miss in a review.` };
   if (action === 'move') return { tier: 'ask', reason: `Moving ${rel} changes where the paper finds it.` };
   if (!isText(rel)) return { tier: 'ask', reason: `${rel} is not a text file, so the change cannot be reviewed as text.` };
-  if (!isProse(rel)) return { tier: 'ask', reason: `${rel} is not LaTeX or BibTeX: changing data, code, packages or build settings can change results.` };
+  if (!isProse(rel)) return { tier: 'ask', reason: `${rel} is not the paper's text or bibliography: changing data, code, packages or build settings can change results.` };
   if (action === 'overwrite') return { tier: 'ask', reason: `Rewriting all of ${rel} replaces text that may already be accepted.` };
-  return { tier: 'safe', reason: 'Editing LaTeX and BibTeX is the paper work itself.' };
+  return { tier: 'safe', reason: 'Editing the paper\'s text and bibliography is the paper work itself.' };
 }
 
 /** Folders skipped when listing or searching: output and tool caches. */

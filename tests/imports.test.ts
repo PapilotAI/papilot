@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
-import { PaperImports, inspectPaper, openFolder, prepareRepository, texFiles } from '../src/server/imports.ts';
+import { PaperImports, inspectPaper, openFolder, prepareRepository, documentFiles } from '../src/server/imports.ts';
 import { Manuscripts } from '../src/server/manuscript.ts';
 
 const source = '\\documentclass{article}\n\\begin{document}\nHello paper.\n\\end{document}\n';
@@ -184,7 +184,7 @@ test('main files deeper than twenty folders are discoverable without following s
     fs.writeFileSync(path.join(f.root, main), source);
     fs.symlinkSync(f.root, path.join(f.root, 'loop'), 'dir');
     fs.symlinkSync(path.join(f.root, main), path.join(f.root, 'linked.tex'));
-    assert.deepEqual(texFiles(f.root), [main]);
+    assert.deepEqual(documentFiles(f.root), [main]);
     assert.equal((await f.imports.create({ path: f.root })).main, main);
   } finally { t.after(f.close); }
 });
@@ -322,7 +322,7 @@ test('the desktop opens a folder as a paper at once and asks only which of sever
     fs.writeFileSync(path.join(f.root, 'a.tex'), source); fs.writeFileSync(path.join(f.root, 'b.tex'), source.replace('\\documentclass', '% !TEX program = lualatex\n\\documentclass'));
     assert.deepEqual(await openFolder({ path: f.root }, known, register), { name: 'original', candidates: ['a.tex', 'b.tex'] });
     assert.deepEqual(fs.readdirSync(f.root).sort(), ['a.tex', 'b.tex', 'notes.txt']);
-    await assert.rejects(openFolder({ path: f.root, main: '../thesis/main.tex' }, known, register), /existing TeX main file/);
+    await assert.rejects(openFolder({ path: f.root, main: '../thesis/main.tex' }, known, register), /existing TeX or Typst main file/);
     const chosen = await openFolder({ path: f.root, main: 'b.tex' }, known, register);
     assert.ok('project' in chosen);
     assert.deepEqual(JSON.parse(fs.readFileSync(path.join(f.root, '.git/papilot/settings.json'), 'utf8')), { main: 'b.tex', engine: 'lualatex', source_dir: '' });

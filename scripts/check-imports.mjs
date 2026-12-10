@@ -120,7 +120,7 @@ try {
   await page.setViewportSize({ width: 1280, height: 850 }); await page.emulateMedia({ colorScheme: 'light' }); result = 'failed';
   const transfer = await page.evaluateHandle(() => { const transfer = new DataTransfer(); transfer.items.add(new File(['fixture zip bytes'], 'paper.zip', { type: 'application/zip' })); return transfer; });
   await page.locator('.import-drop').dispatchEvent('drop', { dataTransfer: transfer });
-  await page.getByRole('combobox', { name: 'Main TeX file', exact: true }).waitFor().catch(async error => { console.log(requests, errors, await dialog.innerText()); throw error; });
+  await page.getByRole('combobox', { name: 'Main file', exact: true }).waitFor().catch(async error => { console.log(requests, errors, await dialog.innerText()); throw error; });
   assert.equal(requests.filter(item => item.body?.zip).at(-1).body.zip, Buffer.from('fixture zip bytes').toString('base64'));
   await page.getByText('The paper needs a little help').waitFor(); await page.getByText('This paper may need XeLaTeX. Change the engine below and retry.').waitFor();
   await page.getByRole('button', { name: 'Continue later' }).click();
@@ -153,9 +153,9 @@ try {
     // A detected main file is the only candidate the server sends, so it stays editable.
     uploadCandidates = ['main.tex'];
     await page.locator('input[webkitdirectory]').setInputFiles(temp);
-    const detectedMain = page.getByRole('textbox', { name: 'Main TeX file', exact: true }); await detectedMain.waitFor();
+    const detectedMain = page.getByRole('textbox', { name: 'Main file', exact: true }); await detectedMain.waitFor();
     assert.equal(await detectedMain.inputValue(), 'main.tex');
-    assert.equal(await page.getByRole('combobox', { name: 'Main TeX file', exact: true }).count(), 0);
+    assert.equal(await page.getByRole('combobox', { name: 'Main file', exact: true }).count(), 0);
     uploadCandidates = null;
     const uploaded = requests.filter(request => request.route === '/api/imports/upload').at(-1).body.files;
     for (const name of ['a"b.tex', 'a%22b.tex', '论文.tex']) assert.ok(uploaded.some(file => file.path.endsWith('/' + name)), name);
@@ -166,7 +166,7 @@ try {
     for (let index = 0; index < 120; index++) fs.writeFileSync(path.join(temp, 'nested', `${index}.txt`), 'asset');
     const dropBox = await page.locator('.import-drop').boundingBox(), cdp = await context.newCDPSession(page);
     for (const type of ['dragEnter', 'dragOver', 'drop']) await cdp.send('Input.dispatchDragEvent', { type, x: dropBox.x + 20, y: dropBox.y + 20, data: { items: [], files: [temp], dragOperationsMask: 1 } });
-    await page.getByRole('combobox', { name: 'Main TeX file', exact: true }).waitFor();
+    await page.getByRole('combobox', { name: 'Main file', exact: true }).waitFor();
     const dropped = requests.filter(request => request.route === '/api/imports/upload').at(-1).body.files;
     assert.equal(dropped.length, 125, 'Folder drops read all directory batches');
     assert.ok(dropped.some(file => file.path.endsWith('/nested/119.txt')));
@@ -180,7 +180,7 @@ try {
   const opened = () => requests.filter(request => request.route === '/api/imports').length;
   // A typed path opens directly.
   await field.fill('/papers/typed-paper'); await page.getByRole('button', { name: 'Open', exact: true }).click();
-  const main = page.getByRole('combobox', { name: 'Main TeX file', exact: true }); await main.waitFor();
+  const main = page.getByRole('combobox', { name: 'Main file', exact: true }); await main.waitFor();
   assert.deepEqual(requests.filter(request => request.route === '/api/imports').at(-1).body, { path: '/papers/typed-paper' });
   // Main files use the app's themed list, showing nested paths as file name and folder.
   await main.click(); await page.getByRole('option', { name: /supplement\.tex/ }).waitFor();
@@ -222,7 +222,7 @@ try {
   await page.getByRole('button', { name: 'large-local-paper', exact: true }).click();
   await page.getByText('No folders inside.', { exact: true }).waitFor();
   await page.getByRole('button', { name: 'Open this folder', exact: true }).click();
-  await page.getByRole('combobox', { name: 'Main TeX file', exact: true }).waitFor();
+  await page.getByRole('combobox', { name: 'Main file', exact: true }).waitFor();
   assert.deepEqual(requests.filter(request => request.route === '/api/imports').at(-1).body, { path: '/papers/large-local-paper' });
   await page.getByRole('button', { name: 'Choose different files', exact: true }).click();
   // A browser on this computer uses the system picker; cancelling it changes nothing.
@@ -244,7 +244,7 @@ try {
   picker = { path: '/papers/large-local-paper' };
   await browse.click();
   assert.deepEqual(requests.filter(request => request.route === '/api/folders/choose').at(-1).body, { title: 'Open existing folder', path: '/papers/typed' });
-  await page.getByRole('combobox', { name: 'Main TeX file', exact: true }).waitFor();
+  await page.getByRole('combobox', { name: 'Main file', exact: true }).waitFor();
   assert.deepEqual(requests.filter(request => request.route === '/api/imports').at(-1).body, { path: '/papers/large-local-paper' });
   assert.equal(requests.filter(request => request.route.endsWith('/build')).length, builds, 'Local folder selection only inspects the paper');
   result = 'failed'; failure = 'spawnSync /usr/bin/git ENOBUFS';

@@ -49,6 +49,9 @@ jobs:
       - name: Install TeX for PDF integration tests
         if: matrix.node == 22
         uses: ./.github/actions/setup-tex
+      - name: Install Typst for PDF integration tests
+        if: matrix.node == 22
+        uses: ./.github/actions/setup-typst
       - run: npm run typecheck
       # The runner image already has the libraries Chromium needs. Installing
       # them (--with-deps) needs Ubuntu's package mirror, which the runner
@@ -119,6 +122,8 @@ jobs:
       - run: npm run setup:review
       - name: Install TeX
         uses: ./.github/actions/setup-tex
+      - name: Install Typst
+        uses: ./.github/actions/setup-typst
       - name: Install browser
         working-directory: engine
         run: npx playwright install chromium
@@ -185,6 +190,8 @@ jobs:
       - run: npm run setup:review
       - name: Install TeX
         uses: ./.github/actions/setup-tex
+      - name: Install Typst
+        uses: ./.github/actions/setup-typst
       - name: Install browser
         working-directory: engine
         run: npx playwright install chromium

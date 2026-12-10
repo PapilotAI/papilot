@@ -291,7 +291,7 @@ try {
   const mainDialog = page.getByRole('dialog', { name: 'two-mains' });
   await expect(mainDialog).toBeVisible();
   assert.deepEqual(fs.readdirSync(twoMains).sort(), ['a.tex', 'b.tex'], 'Asking for the main file changes nothing');
-  await selectOption(mainDialog.getByRole('combobox', { name: /^(Main TeX file|TeX 主文件)$/ }), 'b.tex');
+  await selectOption(mainDialog.getByRole('combobox', { name: /^(Main file|主文件)$/ }), 'b.tex');
   await mainDialog.screenshot({ path: 'test-results/desktop-main-file.png' });
   await mainDialog.getByRole('button', { name: /^(Open paper|打开论文)$/ }).click();
   await opened('two-mains');

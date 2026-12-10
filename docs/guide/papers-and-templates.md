@@ -26,6 +26,24 @@ Open **New paper → Templates** (or browse [papilot.ai/universe/](https://papil
 
 ![Papilot Universe template gallery](../assets/readme-showcase/why-universe.png)
 
+## Typst papers
+
+Papilot also compiles papers written in [Typst](https://typst.app). Install the `typst` command on the host (for example `brew install typst`, `winget install --id Typst.Typst` or `cargo install --locked typst-cli`); a TeX distribution is not needed for Typst papers.
+
+- **Opening**: open or import the folder as usual. When the folder has no LaTeX root document, Papilot picks the Typst file that no other Typst file includes or imports, preferring `main.typ`; with several candidates it asks which one to compile. The **Files** list marks those files with **Compile this document**.
+- **Notes, source editing and reviews**: Typst writes no SyncTeX, so Papilot maps the PDF back to the source by matching the printed text with the source text. Prose maps to its exact source line, including `#include`d files; formulas, tables and text a template generates may map to the nearest line or not at all. Reviews of Typst papers list their changes without grouping them by section.
+- **Problems**: Typst's errors and warnings appear in the **Problems** list with their file and line. A Typst paper with an error has no new PDF, so the previous one stays on screen. **Fix with an agent…** starts a repair task directly; the build-settings diagnosis is for LaTeX papers only.
+
+## Markdown documents
+
+Open a single Markdown file (`.md` or `.markdown`) to read it as a page and let agents edit it. Nothing needs to be installed, and Papilot adds no Git repository or other files to the file's folder.
+
+- **Opening**: choose **File › Open Markdown File…** in the desktop app, or enter the file's path under **Open existing folder** in the import dialog. Papilot keeps its own copy with version history in its data folder and keeps it in step with your file: saving in Papilot writes your file, and saving in another editor updates Papilot within a second or two. If both changed at once, your file wins. Opening the same file again brings back its tasks and history.
+- **Reading**: the document shows as a formatted page with tables, task lists, `$…$` / `$$…$$` / `\(...\)` math and local images beside your file. Click a paragraph, heading or list item to open its lines in the source editor; saving updates the page. Use the print button in the toolbar (or **File › Print…**, `⌘P` / `Ctrl+P`) to print or save as PDF. Web links open in a new tab; links to other files are not followed and remote images show their description.
+- **Notes on the page**: select text on the rendered page to add a note, mark a deletion/replacement, or highlight in a color group. Notes appear in **My notes**, follow your edits as lines move, and can be attached to any agent task with their quoted text, heading context and source lines.
+- **Agent tasks and reviews**: tasks edit the document like any paper. The review shows each changed passage formatted, before and after, with changed words and inline formatting changes marked; accept, reject, comment and undo work as for a paper, and **Apply** writes the result to your file.
+- **What is different**: AI review skills, annotated-PDF export, Version Management, the library and the file list are not available for Markdown documents. Removing a document from Papilot leaves your file untouched.
+
 ## Manage papers and multi-document repositories
 
 - **Switch root `.tex` documents**: in the sidebar, **Manuscript** shows the active root file (such as `main.tex`). Click that filename to open **Files**: any `.tex` file with `\documentclass` has a green play button (**Compile this document**) so you can switch between a paper, slides and a rebuttal letter in the same repository while keeping separate build settings and PDF reading positions per document.

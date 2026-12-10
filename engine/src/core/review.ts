@@ -362,6 +362,10 @@ export class Review {
     }
     return detail;
   }
+  private markdownSides(file: string, before: string, after: string) {
+    const text = (rev: string) => this.app.repo.blobs(rev, [file])[file]?.toString("utf8") ?? "";
+    return { file, before: text(before), after: text(after) };
+  }
   roundDetail(name: string, number: number, proposedFor?: number): RoundDetail {
     const round = this.round(name, number),
       render = readJson<RenderedRound>(
@@ -454,6 +458,7 @@ export class Review {
       ...(round.summary.baselineErrors?.length ? { baselineErrors: round.summary.baselineErrors } : {}),
       ...(round.summary.revisedErrors?.length ? { revisedErrors: round.summary.revisedErrors } : {}),
       ...(round.summary.sourceOnly ? { sourceOnly: true } : {}),
+      ...(round.summary.markdown ? { markdown: this.markdownSides(round.summary.markdown, round.before, round.after) } : {}),
       builds: round.summary.builds ?? [],
       files: `/files/${name}/${number}/`,
       ...(round.summary.builds?.length

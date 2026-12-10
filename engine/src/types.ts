@@ -113,6 +113,8 @@ export interface Round {
     revisedErrors?: string[];
     /** The accepted text produced no PDF, so the review shows source diffs. */
     sourceOnly?: true;
+    /** The Markdown document the round changes, which has no PDF. */
+    markdown?: string;
   };
   created: number;
   /** Whether its PDF comparison is rendered. A round is inserted first and
@@ -215,6 +217,7 @@ export interface BuildInfo {
   targets: string[];
   root: string;
   cwd: string;
+  /** The build's output: a PDF, or for a Markdown document its source as built. */
   pdf: string;
   seconds: number;
   warnings: string[];
@@ -523,6 +526,8 @@ export interface RoundDetail extends Omit<RenderedRound, "units"> {
   /** Compilation errors in the revised text, which still produced a PDF. */
   revisedErrors?: string[];
   sourceOnly?: true;
+  /** A Markdown document's text before and after the round, which its page renders. */
+  markdown?: { file: string; before: string; after: string };
   /** The round's own comparison is still rendering, or failed. */
   rendering?: "pending" | "failed";
   files: string;

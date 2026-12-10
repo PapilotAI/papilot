@@ -450,9 +450,9 @@ export const PdfView = forwardRef<PdfHandle, {
     const current = capturePosition(), prepared = anchorTarget.current;
     if (!prepared || prepared.key !== shownRef.current.key || !current || prepared.reading.page !== current.page || prepared.reading.left !== current.left || prepared.reading.top !== current.top) prepareAnchor();
     const captured = anchorTarget.current;
-    if (!captured?.key) throw new Error(t('No LaTeX source was found here. Click a line of text instead.'));
+    if (!captured?.key) throw new Error(t('No source was found here. Click a line of text instead.'));
     const { source } = await props.anchorApi('capture', { ...captured.target, key: captured.key });
-    if (!source) throw new Error(t('No LaTeX source was found here. Click a line of text instead.'));
+    if (!source) throw new Error(t('No source was found here. Click a line of text instead.'));
     return { ...captured.position, source, key: captured.key };
   }
   async function resolveAnchors(anchors: PdfAnchor[]) {

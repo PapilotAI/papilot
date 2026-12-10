@@ -109,6 +109,7 @@ export const zhCN: Record<string, string> = {
     "复制选中的文本，并附上这处修改的文件、行号和 PDF 页码",
   "Copy reference": "复制引用",
   "{n} edits · LaTeX": "{n} 处编辑 · LaTeX",
+  "{n} edits · Markdown": "{n} 处编辑 · Markdown",
   "Revised after your comment: ": "根据你的评论修订：",
   "No visible change in the PDF.": "PDF 中没有可见变化。",
   "No PDF preview for this source change.": "这处源码改动没有对应的 PDF 预览。",
@@ -198,6 +199,10 @@ export const zhCN: Record<string, string> = {
   Cancel: "取消",
   Send: "发送",
   "Show LaTeX source": "显示 LaTeX 源码",
+  "Show Markdown source": "显示 Markdown 源码",
+  // A Markdown change shows the blocks it touches; a side may have none.
+  "Not in the earlier version.": "原版本中没有这段。",
+  "Removed.": "已删除。",
   Undo: "撤销",
   "Copy selected PDF text": "复制选中的 PDF 文本",
   "Select text directly in the PDF preview. Copy reference includes the selection and its file, line numbers and page. Review shortcuts pause while text is selected.":

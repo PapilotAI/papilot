@@ -519,6 +519,11 @@
     "textHash": "e2f6c7eab5b82f5efced564b5933b9dca4c666c11fb96d897385bba8e2cbfbb3",
     "model": "gemini-4-argon-medium"
   },
+  "Not in the earlier version.": {
+    "revision": "71db71670d78028a5438661fea297ed09e899bde6000498a9539d7020d5bb914",
+    "textHash": "411c2a70f6406c3d0f8728ce62450d9117f11edbdbd14bbfba1c396c8fee0e6b",
+    "model": "gemini-4-neon-medium"
+  },
   "Not verified": {
     "revision": "5ee3a4e9e20791e0424ff71844f46197d2718f492b77d7dbd4fd3d976b0cc411",
     "textHash": "4dfb38e6f8e747982bbb67cc109f80bf8bdd9ade521073abafa60d0fd1d9caff",
@@ -669,6 +674,11 @@
     "textHash": "5b0697d1e8f51d695d880f772949f7f9fdee41165db1fe38463173a9bcdb386b",
     "model": "gemini-4-argon-medium"
   },
+  "Removed.": {
+    "revision": "6ff4071a1de3595f10865c0c5c8f2833e5e82404ffcc0195f7badba4c0f42b2d",
+    "textHash": "f163671579a2f31566e63466f6721733f03d7da52de69e34a6483a67c5018b6e",
+    "model": "gemini-4-neon-medium"
+  },
   "Rendering the diff": {
     "revision": "52e395b165676844677d67822dd75151046c9ce52dbd9407f455b98d9229598d",
     "textHash": "e7ec94108e49705053d4895a6591a36517abd3b1ea09d3b0db08721341dd4b92",
@@ -748,6 +758,11 @@
     "revision": "38ddf4e1806047fc1e099b01f5717db5ada5bd2f51d9db0a91e5575e643a0074",
     "textHash": "079bef4e232ff78a9c6def1c06f7a059cf4ddd087271bd03892d7463947fdf96",
     "model": "gemini-4-argon-medium"
+  },
+  "Show Markdown source": {
+    "revision": "e13d48f4f665243855f42f932d9aa2591cc1e2daa1ebefe80898fcf1cedeea2e",
+    "textHash": "50788419ac3b316b8523101619aa68ad880737042ac0bc79726a491065f8d18e",
+    "model": "gemini-4-neon-medium"
   },
   "Show {n} more": {
     "revision": "7e39399fee396ed03f901f4150c817b1644e9407bbd26279eaea11d187be32b2",
@@ -1163,6 +1178,11 @@
     "revision": "4fbe3701ec7445656bdbc94b9b395a524896e3b52c255dcbf69a6166ecb376db",
     "textHash": "3f6260129635fe571e303e99872f1165b4a80b3758b971bb11861933d5b40d47",
     "model": "gemini-4-argon-medium"
+  },
+  "{n} edits · Markdown": {
+    "revision": "05343e07d399ea3c70b21cb8ace0aaf8bc94a9ecf692268295f7dd8ba5cc3253",
+    "textHash": "2142256e27a72f031ca8638753b508a785db3d76f9eed3d0f71e35b859e37dbd",
+    "model": "gemini-4-neon-medium"
   },
   "{n} entries changed": {
     "revision": "1c21462e9e47501ccf350ead76fd81e276e9c46defa8acec0373cd26133d1dec",

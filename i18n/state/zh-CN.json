@@ -309,6 +309,11 @@
     "textHash": "2615a39ff5b4cf035c03d7567755f4ccff991b88c51b44dd26567c1e0fc3d020",
     "model": "gemini-4-argon-medium"
   },
+  "Click a passage or drag over text to edit its source directly. Saving updates the PDF without an agent.": {
+    "revision": "c1d7de717f4f088245450f17881f2466a4726d7f194970af5400199ac47b28ba",
+    "textHash": "aed050764582013309e5f9585bfc2f471f828b89db5284f47b0d96fa99e68d0d",
+    "model": "gemini-4-neon-medium"
+  },
   "Collaboration mode": {
     "revision": "f7ba05fafacbd447e8b99f4053047de5c478e1daa90e7b618199151aa5d23637",
     "textHash": "4321cd73905d3e2602ea16d7a0121f3c69918c3ba082306eee0ad28612bbcc34",
@@ -493,6 +498,11 @@
     "revision": "65ee55070011ad13de943be5ac5ffc33b091bd4585c2c474771af143ca6a5935",
     "textHash": "6e90ac940752ebf13ab2d29a0d0d635ea9596d2e6d112962644b3d3dcb364eee",
     "model": "gemini-4-argon-medium"
+  },
+  "Document controls": {
+    "revision": "c3ebea257a9fa7ff1d7e411ec9993d435d950d53a96896d1ffd34e924ba44627",
+    "textHash": "26e19635c1bef1cc7809727a1b655afb956d1ce3d4d6172ebe8e9369907e7c4d",
+    "model": "gemini-4-neon-medium"
   },
   "Done": {
     "revision": "f455889409343f716095599425a31c14ebd614710094671ec88b7ac198e5c24a",
@@ -758,6 +768,11 @@
     "revision": "0729ce635d76e5056f5bdb33f8373dfdd485d2a365da7e48b101b04bad1e8ef2",
     "textHash": "bf4cedf76a4ed11664e6e9147d16e74530ba611b7da1eddd9d5cdb6d5cce4f5c",
     "model": "gemini-4-argon-medium"
+  },
+  "Manuscript edits run; other changes ask first": {
+    "revision": "0f7fbaa5e69122476374fc81a60664de05f66f397726e0f052f139fbf121da2a",
+    "textHash": "64b703661cf62020559600673f9c74aa80bdaf819d4831f432e1044dd3265e6b",
+    "model": "gemini-4-neon-medium"
   },
   "Match bibliography entries with your Zotero libraries by citation key, DOI or title, and use their PDFs. Zotero is never changed.": {
     "revision": "022e312c74a8e731dfc113804e991386baa3a28e5e1e250f75653a769ca15596",
@@ -1404,10 +1419,20 @@
     "textHash": "d0b8f27a7116688bf3ebdcf69bcf7c8302672b8e2d16fb387f56f9d35334270d",
     "model": "gemini-4-argon-medium"
   },
+  "Sizes the source editor only. The PDF and the rest of the interface keep their size.": {
+    "revision": "89815368d2b8cd0fe2858758bded27af3767d611b20e68f0c60fe67a08914076",
+    "textHash": "aae5b742a83d49dd91a0240df2eaa1ad57165978052a76505cfd80a23ff3f937",
+    "model": "gemini-4-neon-medium"
+  },
   "Skip approval prompts; native rules still apply": {
     "revision": "eaed6f5827622569d9d7d1dd8996fbb45222cf203834f9ae8cca46ce361ac781",
     "textHash": "edf11720a106c483c3cb745457e5c8cf7437f6aacd0fb7d58f6df62fae7472f4",
     "model": "manual"
+  },
+  "Source comparison": {
+    "revision": "9bbd001a52ee8106d3383fb4a5e5e181b6570b8fd35b15b0a14f353c1062717f",
+    "textHash": "ad47c8ab6ccd3dd65afa0202a20c6818fd60e6d1362beafa210ae65742e90c2d",
+    "model": "gemini-4-neon-medium"
   },
   "Source unavailable": {
     "revision": "fd2569595bada5b0d232b2a13a8d3827da6753d955aeae5c607374d2f52d78ee",
@@ -1698,6 +1723,11 @@
     "revision": "33112435081b703f49be5b3b3bb6f2be270b60797123478c1961682ca25cd08d",
     "textHash": "21f181513a163eac4dd02981a2ced5aed3140192ca3d0e24be19384f0083e52d",
     "model": "gemini-4-argon-medium"
+  },
+  "Work in the original folder, or open one Markdown file. Changes are saved directly to your files.": {
+    "revision": "a03b582cc706c899dbc8f61ea7f4e2ce18decd8195b54014fe1fbefcff986562",
+    "textHash": "36082ce94285412608deddc79b2911ddd935b8a41a21cf34a9793ee4438bc8cb",
+    "model": "gemini-4-neon-medium"
   },
   "Work in the original folder. Changes are saved directly to your files.": {
     "revision": "352137f99ec00a754f91a7a864b7ceb5cb82b9d3e5ed240cfbb82825da3f41a2",

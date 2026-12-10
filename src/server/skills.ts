@@ -1,3 +1,4 @@
+import type { Format } from './paper-format.ts';
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
@@ -13,7 +14,7 @@ import { skillMetadata, skillInstructions } from '../skill-metadata.ts';
 // folder with a SKILL.md (the Agent Skills layout) whose other files the
 // agent may read. Front matter gives its name, description, composer hint
 // and order.
-export interface SkillFile extends Skill { body: string; folder?: string; order: number }
+export interface SkillFile extends Skill { body: string; folder?: string; order: number; formats?: Format[] }
 export const SKILL_NAME = /^[a-z0-9][a-z0-9-]{0,47}$/;
 // Global authoring tools belong to the user, independently of the database or
 // a temporary demo's PAPILOT_DATA directory.
@@ -37,7 +38,9 @@ export function parseSkill(text: string, id: string, source: Skill['source'], fo
   text = text.replace(/^\uFEFF/, '').replace(/\r\n?/g, '\n');
   const fields = skillMetadata(text), body = skillInstructions(text).trim();
   if (!body) return null;
-  return { id, name: fields.name || id, description: fields.description || '', hint: fields.hint || '', ...(isSkillIcon(fields.icon) ? { icon: fields.icon } : {}), source, body, ...(fields.output === 'annotations' ? { output: 'annotations' as const } : {}), ...(folder ? { folder } : {}), order: fields.order && Number.isFinite(Number(fields.order)) ? Number(fields.order) : 1000 };
+  // `formats: latex` limits a skill to papers in those markups.
+  const formats = (fields.formats || '').split(',').map(format => format.trim().toLowerCase()).filter((format): format is Format => ['latex', 'typst', 'markdown'].includes(format));
+  return { id, name: fields.name || id, description: fields.description || '', hint: fields.hint || '', ...(isSkillIcon(fields.icon) ? { icon: fields.icon } : {}), source, body, ...(fields.output === 'annotations' ? { output: 'annotations' as const } : {}), ...(formats.length ? { formats } : {}), ...(folder ? { folder } : {}), order: fields.order && Number.isFinite(Number(fields.order)) ? Number(fields.order) : 1000 };
 }
 
 function read(dir: string, source: Skill['source']): SkillFile[] {
