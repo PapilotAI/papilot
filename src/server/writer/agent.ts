@@ -343,9 +343,9 @@ export class WriterAgent extends Adapter {
         const stripped = result.summary.replace(/<(?:read|modified)-files>[\s\S]*?<\/(?:read|modified)-files>/g, '');
         if (event.preparation.isSplitTurn && event.preparation.turnPrefixMessages.length > 0) {
           const marker = '\n\n---\n\n**Turn Context (split turn):**\n\n';
-          const index = stripped.indexOf(marker);
-          const historyPart = index >= 0 ? stripped.slice(0, index).trim() : '';
-          const turnPart = index >= 0 ? stripped.slice(index + marker.length).trim() : '';
+          const first = stripped.indexOf(marker), last = stripped.lastIndexOf(marker);
+          const historyPart = first >= 0 ? stripped.slice(0, first).trim() : '';
+          const turnPart = last >= 0 ? stripped.slice(last + marker.length).trim() : '';
           if (!turnPart || (event.preparation.messagesToSummarize.length > 0 && !historyPart)) return { cancel: true };
         } else if (!stripped.trim()) {
           return { cancel: true };

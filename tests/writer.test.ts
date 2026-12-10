@@ -651,7 +651,7 @@ test('Writer compaction sends lowest supported effort for always-thinking models
   const auth = AuthStorage.inMemory();
   auth.setRuntimeApiKey('always-think', 'test-key');
   const compactReasonings: (string | undefined)[] = [];
-  let compactMode: 'empty' | 'error' | 'text' = 'empty';
+  let compactMode: 'empty' | 'error' | 'mixed-repeat-split' | 'text' = 'empty';
   const agent = new WriterAgent({
     dir: store,
     auth,
@@ -669,6 +669,8 @@ test('Writer compaction sends lowest supported effort for always-thinking models
         streamSimple(model, context, options) {
           const stream = createAssistantMessageEventStream();
           const isCompaction = /summarization assistant/i.test(context.systemPrompt || '');
+          const promptText = JSON.stringify(context.messages);
+          const isTurnPrefix = isCompaction && /split turn|turn prefix/i.test(promptText);
           if (isCompaction) compactReasonings.push(options?.reasoning);
           queueMicrotask(() => {
             if (isCompaction && compactMode === 'error') {
@@ -681,13 +683,21 @@ test('Writer compaction sends lowest supported effort for always-thinking models
               stream.end();
               return;
             }
-            const content = isCompaction && compactMode === 'empty'
+            const thinkingOnly = isCompaction && (compactMode === 'empty' || (compactMode === 'mixed-repeat-split' && isTurnPrefix));
+            const content = thinkingOnly
               ? [{ type: 'thinking' as const, thinking: 'Ran out of output budget while thinking.' }]
-              : [{ type: 'text' as const, text: isCompaction ? '## Goal\nKeep section 1 concise.' : 'Done.' }];
+              : [{
+                type: 'text' as const,
+                text: isCompaction
+                  ? (compactMode === 'mixed-repeat-split'
+                    ? '## Goal\nEarlier summary.\n\n---\n\n**Turn Context (split turn):**\n\nOld prefix.'
+                    : '## Goal\nKeep section 1 concise.')
+                  : 'Done.',
+              }];
             const msg = {
               role: 'assistant' as const, content, api: model.api, provider: model.provider, model: model.id,
               usage: { input: 100, output: 50, cacheRead: 0, cacheWrite: 0, totalTokens: 150, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
-              stopReason: (isCompaction && compactMode === 'empty' ? 'length' : 'stop') as 'length' | 'stop',
+              stopReason: (thinkingOnly ? 'length' : 'stop') as 'length' | 'stop',
               timestamp: Date.now(),
             };
             stream.push({ type: 'done', reason: msg.stopReason, message: msg });
@@ -738,6 +748,11 @@ test('Writer compaction sends lowest supported effort for always-thinking models
     assert.match(result.summary, /Turn Context \(split turn\)/);
     assert.match(result.summary, /Keep section 1 concise/);
     assert.deepEqual(compactReasonings, ['low', 'low', 'low', 'low', 'low', 'low']);
+    // Repeated split-turn where history reuses a previous split-turn heading while turn-prefix is empty must still cancel.
+    await runTurn('Third turn');
+    compactMode = 'mixed-repeat-split';
+    await assert.rejects(() => session.compact(), /Compaction cancelled/);
+    assert.deepEqual(compactReasonings, ['low', 'low', 'low', 'low', 'low', 'low', 'low', 'low']);
     await agent.closeThread(thread.id);
   } finally {
     agent.close();
