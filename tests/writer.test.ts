@@ -546,7 +546,7 @@ test('Writer uses the common annotation tools without entering shell mode', asyn
   assert.equal(writerTools(host('/unused', { mode: () => 'read-only' })).some(tool => tool.name === 'annotation_create'), false);
 });
 
-test('MiniMax model discovery uses regional endpoints and constructs M4 from the account list', async () => {
+test('MiniMax model discovery uses regional endpoints and constructs discovered models from the account list', async () => {
   const { getModels, getSupportedThinkingLevels, streamSimple } = await import('@mariozechner/pi-ai');
   const { fromList, listModels } = await import('../src/server/writer/models.ts');
   const { AuthStorage } = await import('@mariozechner/pi-coding-agent');
@@ -559,15 +559,18 @@ test('MiniMax model discovery uses regional endpoints and constructs M4 from the
     const listed = await listModels(provider, 'test-key', builtins[0], async (url, init) => {
       assert.equal(url, base + '/models');
       assert.equal(new Headers(init?.headers).get('authorization'), 'Bearer test-key');
-      return Response.json({ data: [{ id: 'MiniMax-M4' }, { id: builtins[0].id }] });
+      return Response.json({ data: [{ id: 'MiniMax-M4' }, { id: 'MiniMax-M3.1-Flash' }, { id: builtins[0].id }] });
     }, 'test');
-    const [m4, legacy] = fromList(listed!, builtins);
+    const [m4, m3Flash, legacy] = fromList(listed!, builtins);
     assert.equal(legacy.api, builtins[0].api);
-    assert.equal(m4.baseUrl, base);
-    assert.equal(m4.contextWindow, 1_000_000);
-    assert.equal(m4.maxTokens, 262_144);
-    assert.deepEqual(m4.input, ['text', 'image']);
-    assert.deepEqual(getSupportedThinkingLevels(m4), ['low', 'medium', 'high', 'xhigh']);
+    for (const model of [m4, m3Flash]) {
+      assert.equal(model.api, 'openai-completions');
+      assert.equal(model.baseUrl, base);
+      assert.equal(model.contextWindow, 1_000_000);
+      assert.equal(model.maxTokens, 262_144);
+      assert.deepEqual(model.input, ['text', 'image']);
+      assert.deepEqual(getSupportedThinkingLevels(model), ['low', 'medium', 'high', 'xhigh']);
+    }
     let payload: unknown;
     await streamSimple(m4, { messages: [{ role: 'user', content: 'hello', timestamp: 0 }] }, {
       apiKey: 'test-key', reasoning: 'xhigh', onPayload(body) { payload = body; throw new Error('captured locally'); },

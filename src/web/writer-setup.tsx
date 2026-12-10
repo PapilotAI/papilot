@@ -7,7 +7,7 @@ import { errorText, t } from './i18n.ts';
 import './writer-setup.css';
 
 function ProviderMark({ id }: { id: string }) {
-  const brands: Record<string, Brand> = { 'openai-codex': 'openai', 'github-copilot': 'copilot', anthropic: 'claude', openai: 'openai', google: 'gemini', openrouter: 'openrouter', mistral: 'mistral', deepseek: 'deepseek', xai: 'grok', moonshotai: 'kimi', zai: 'glm' };
+  const brands: Record<string, Brand> = { 'openai-codex': 'openai', 'github-copilot': 'copilot', anthropic: 'claude', openai: 'openai', google: 'gemini', openrouter: 'openrouter', mistral: 'mistral', minimax: 'minimax', 'minimax-cn': 'minimax', deepseek: 'deepseek', xai: 'grok', moonshotai: 'kimi', zai: 'glm' };
   return <span className="writer-provider-mark" aria-hidden="true">{brands[id] ? <BrandIcon name={brands[id]} size={23}/> : <Icon name="globe" size={23}/>}</span>;
 }
 

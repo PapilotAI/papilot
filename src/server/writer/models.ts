@@ -68,7 +68,7 @@ export async function listModels(provider: string, token: string, template: Mode
       .filter((model: any) => /^models\/gemini/.test(model?.name || '') && (model.supportedGenerationMethods || []).includes('generateContent') && !NOT_CHAT.test(model.name))
       .map((model: any) => ({ id: String(model.name).replace(/^models\//, ''), name: model.displayName || undefined, contextWindow: Number(model.inputTokenLimit) || undefined, maxTokens: Number(model.outputTokenLimit) || undefined }));
   }
-  // OpenAI and the OpenAI-compatible providers (OpenRouter, DeepSeek, xAI, Moonshot, Z.ai, Mistral).
+  // OpenAI and the OpenAI-compatible providers (OpenRouter, DeepSeek, xAI, Moonshot, Z.ai, Mistral, MiniMax).
   if (!base) return null;
   const body = await get(fetcher, `${base}/models`, { Authorization: `Bearer ${token}` });
   return (body?.data || [])
@@ -155,13 +155,15 @@ export function fromList(listed: Listed[], builtins: Model<Api>[]): Model<Api>[]
     const template = templateFor(entry, builtins), same = template.id === entry.id;
     const efforts = entry.efforts?.length ? entry.efforts : null;
     const minimax = minimaxBase(template.provider);
-    // Older Pi catalogs only contain text-only M2.7 templates and format M4
-    // as an older Anthropic extended-thinking model. Its native Chat endpoint
-    // takes reasoning_effort directly and preserves the returned reasoning.
-    if (!same && minimax && entry.id === 'MiniMax-M4') {
+    // Older Pi catalogs only contain text-only M2.7 templates on the Anthropic
+    // Messages route with legacy budget-based thinking. Newer regional MiniMax
+    // models speak native Chat Completions with 1M context, image input and
+    // direct reasoning_effort control, preserving returned reasoning content.
+    if (!same && minimax) {
       return {
         ...template, id: entry.id, name: entry.name || entry.id, api: 'openai-completions', baseUrl: minimax,
-        contextWindow: 1_000_000, maxTokens: 262_144, input: ['text', 'image'], reasoning: true,
+        contextWindow: entry.contextWindow || 1_000_000, maxTokens: entry.maxTokens || 262_144,
+        input: entry.input || ['text', 'image'], reasoning: true,
         thinkingLevelMap: { off: null, minimal: null, xhigh: 'xhigh' },
         compat: { supportsStore: false, supportsDeveloperRole: false, supportsStrictMode: false },
         cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },

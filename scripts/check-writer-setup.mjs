@@ -114,6 +114,8 @@ try {
   await expect(page.locator('.writer-key-connected')).toContainText('DEEPSEEK_API_KEY');
   await expect(page.locator('.writer-key-editor').getByRole('button', { name: 'Remove', exact: true })).toHaveCount(0);
   await page.locator('.writer-key-editor h6').press('Escape');
+  await expect(setup.locator('.writer-provider').filter({ hasText: /^MiniMaxAPI key$/ }).locator('.brand-icon')).toHaveAttribute('data-brand', 'minimax');
+  await expect(tile('MiniMax (China)').locator('.brand-icon')).toHaveAttribute('data-brand', 'minimax');
 
   const custom = tile('Custom API');
   await custom.press('Enter');
