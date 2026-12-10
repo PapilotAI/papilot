@@ -226,7 +226,9 @@ jobs:
         run: node --import tsx scripts/check-imports.mjs
       - name: overleaf
         if: ${{ !cancelled() }}
-        run: node --import tsx scripts/check-overleaf.mjs
+        run: |
+          node --import tsx scripts/check-overleaf.mjs
+          node --import tsx scripts/check-overleaf-browser-extension.mjs
       - name: locales
         if: ${{ !cancelled() }}
         run: node --import tsx scripts/check-locales.mjs
