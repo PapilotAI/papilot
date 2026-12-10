@@ -652,6 +652,7 @@ test('Writer compaction sends lowest supported effort for always-thinking models
   auth.setRuntimeApiKey('always-think', 'test-key');
   const compactReasonings: (string | undefined)[] = [];
   let compactMode: 'empty' | 'error' | 'mixed-repeat-split' | 'text' = 'empty';
+  let sawMixedHistory = false, sawMixedPrefix = false;
   const agent = new WriterAgent({
     dir: store,
     auth,
@@ -670,8 +671,14 @@ test('Writer compaction sends lowest supported effort for always-thinking models
           const stream = createAssistantMessageEventStream();
           const isCompaction = /summarization assistant/i.test(context.systemPrompt || '');
           const promptText = JSON.stringify(context.messages);
-          const isTurnPrefix = isCompaction && /split turn|turn prefix/i.test(promptText);
-          if (isCompaction) compactReasonings.push(options?.reasoning);
+          const isTurnPrefix = isCompaction && /PREFIX of a turn/.test(promptText);
+          if (isCompaction) {
+            compactReasonings.push(options?.reasoning);
+            if (compactMode === 'mixed-repeat-split') {
+              if (isTurnPrefix) sawMixedPrefix = true;
+              else sawMixedHistory = true;
+            }
+          }
           queueMicrotask(() => {
             if (isCompaction && compactMode === 'error') {
               const errMsg = {
@@ -752,6 +759,8 @@ test('Writer compaction sends lowest supported effort for always-thinking models
     await runTurn('Third turn');
     compactMode = 'mixed-repeat-split';
     await assert.rejects(() => session.compact(), /Compaction cancelled/);
+    assert.equal(sawMixedHistory, true);
+    assert.equal(sawMixedPrefix, true);
     assert.deepEqual(compactReasonings, ['low', 'low', 'low', 'low', 'low', 'low', 'low', 'low']);
     await agent.closeThread(thread.id);
   } finally {
