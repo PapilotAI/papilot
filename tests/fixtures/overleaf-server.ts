@@ -55,8 +55,8 @@ export class FakeOverleaf {
   failUpload = new Set<string>();
   /** How many WebSocket upgrades to refuse with a 502. */
   failUpgrades = 0;
-  /** How long a join takes, and whether, like Overleaf before July 2026, a
-   *  join that a later one on the same connection overtook is refused. */
+  /** How long a join takes, and whether the server refuses overlapping joins
+   *  when a later join on the same connection overtakes an earlier one. */
   joinDelay = 0;
   joinEpochs = false;
   joinMismatches = 0;

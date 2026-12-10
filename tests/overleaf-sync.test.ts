@@ -188,21 +188,21 @@ test('edits go as tracked changes while Overleaf tracks this author, and directl
   await t.close(sync);
 });
 
-test('documents are joined several at a time, and one at a time on an Overleaf that refuses overlapping joins', async () => {
+test('documents are joined several at a time, and one at a time on an Overleaf that refuses overlapping joins', async context => {
   const project = (server: FakeOverleaf) => { for (let i = 0; i < 8; i++) server.addDoc(`part${i}.tex`, `Part ${i}\n`); server.joinDelay = 20; };
   const fast = await setup(project);
   const first = fast.sync();
+  context.after(() => fast.close(first));
   await first.fetchAll();
   assert.ok(fast.server.mostJoinsInFlight > 1, 'joins overlap by default');
-  await fast.close(first);
-  // Overleaf before July 2026 refuses a join another one overtook.
+  // Servers that reject overlapping joins refuse a join another one overtook.
   const t = await setup(server => { project(server); server.joinEpochs = true; });
   const sync = t.sync();
+  context.after(() => t.close(sync));
   await sync.fetchAll();
   for (let i = 0; i < 8; i++) assert.equal(t.read(`part${i}.tex`), `Part ${i}\n`);
   assert.ok(t.server.joinMismatches > 0, 'the first joins overlapped');
   const refused = t.server.joinMismatches;
   await sync.fetchAll();
   assert.equal(t.server.joinMismatches, refused, 'later joins wait their turn');
-  await t.close(sync);
 });

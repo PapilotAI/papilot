@@ -6,7 +6,7 @@ Notable changes to Papilot, newest first. The format follows [Keep a Changelog](
 
 ### Fixed
 
-- Link papers to self-hosted Overleaf servers older than July 2026, which refused documents opened at the same time with `joinLeaveEpoch mismatch`. Papilot still opens several documents at once, and on such a server opens the rest one at a time. ([#421](https://github.com/PapilotAI/papilot/issues/421))
+- Link papers to Overleaf servers that refuse overlapping document joins with `joinLeaveEpoch mismatch`. Papilot still opens several documents at once, and on such a server opens the rest one at a time. ([#421](https://github.com/PapilotAI/papilot/issues/421))
 
 ## [0.16.0] - 2026-12-10
 
