@@ -6,6 +6,7 @@ Notable changes to Papilot, newest first. The format follows [Keep a Changelog](
 
 ### Added
 
+- Connect **Papilot Writer** directly to **MiniMax (`minimax.io`)** and **MiniMax (`minimax.cn`)** in **Settings → Agents → Papilot Writer**, discovering regional models from `/v1/models` and routing M3+ models through MiniMax's native OpenAI Chat Completions endpoint with 1M context, image input and reasoning effort controls. ([#419](https://github.com/PapilotAI/papilot/pull/419))
 - Compare a saved version with the current draft from **Version history**. The two PDFs highlight changed passages and figures, including uncommitted edits. Each PDF shows a warning if LaTeX produced it with errors. Notes added to the current draft are available for manuscript tasks. Closing the comparison cancels its PDF work.
 - Fetch available models and test a selected model in Writer’s Custom API settings. Choose OpenAI Chat Completions, OpenAI Responses, Anthropic Messages or Google Gemini. Custom models can use advertised or manually entered token limits and a default reasoning effort. Retyping an equivalent endpoint URL preserves those settings. Custom requests honor the server’s proxy and trusted CA settings.
 - Refresh connected agents' model catalogs on demand in **Settings → Agents** (and on reconnect) without losing the cached model list if a probe fails, and recover from failed conversation steps with **Retry** and **Refresh** actions directly on the step error card. ([#376](https://github.com/PapilotAI/papilot/pull/376))

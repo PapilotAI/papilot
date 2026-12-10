@@ -11,6 +11,7 @@
 .brand-icon[data-brand=latex]{--brand-color:var(--text-2)}
 .brand-icon[data-brand=gemini]{--brand-color:#4285f4}
 .brand-icon[data-brand=mistral]{--brand-color:#f28c28}
+.brand-icon[data-brand=minimax]{--brand-color:#f23f5d}
 .brand-icon[data-brand=arxiv]{--brand-color:#b31b1b}
 .brand-icon[data-brand=overleaf]{--brand-color:#04652f}
 .brand-icon[data-brand=zotero]{--brand-color:#cc2936}

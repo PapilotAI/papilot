@@ -9,7 +9,7 @@ import { imageType } from '../attachments.ts';
 import { AUTH_FILE, GATEWAY_PROVIDER, WRITER_DIR, WriterCredentials, isCustomProvider, isGatewayProvider, customModelUnavailable } from './auth.ts';
 import { CHARTER, COMPACTION } from './charter.ts';
 import { contextBreakdown } from './context.ts';
-import { fromList, listGatewayModels, listModels } from './models.ts';
+import { fallbackModels, fromList, listGatewayModels, listModels } from './models.ts';
 import { toolError, type WriterMode } from './policy.ts';
 import { mapMessage, mapUpdate, paperMap, type BuildNote } from './paper-map.ts';
 import { compiledPaper } from './build-map.ts';
@@ -49,6 +49,7 @@ interface Wait { resolve: (value: any) => void; turn: Turn; kind: 'approval' | '
 const DEFAULT_MODELS: Record<string, string> = {
   'openai-codex': 'gpt-5.5', anthropic: 'claude-opus-4-7', 'github-copilot': 'gpt-5.4', openai: 'gpt-5.4', google: 'gemini-3.1-pro-preview',
   openrouter: 'anthropic/claude-opus-4.7', deepseek: 'deepseek-v4-pro', xai: 'grok-4.20-0309-reasoning', moonshotai: 'kimi-k2.6', zai: 'glm-5.1', mistral: 'mistral-large-latest',
+  minimax: 'MiniMax-M4', 'minimax-cn': 'MiniMax-M4',
 };
 const PROVIDER_ORDER = Object.keys(DEFAULT_MODELS);
 const CHORE_TOOLS = new Set(['run_command']);
@@ -128,7 +129,7 @@ export class WriterAgent extends Adapter {
       ...providers.flatMap(provider => {
         const listed = this.catalog.get(provider)?.models;
         // A provider's own list is already in its order of preference.
-        const models = listed || usable.filter(model => model.provider === provider).reverse();
+        const models = listed || fallbackModels(provider, DEFAULT_MODELS[provider], usable.filter(model => model.provider === provider).reverse());
         // The Codex backend ranks its list; other lists come in no useful order.
         const preferred = provider === 'openai-codex' && listed ? listed[0] : models.find(model => model.id === DEFAULT_MODELS[provider]);
         return [...(preferred ? [preferred] : []), ...models.filter(model => model !== preferred)].slice(0, PER_PROVIDER);
@@ -185,6 +186,7 @@ export class WriterAgent extends Adapter {
             const listed = token ? await listModels(provider, token, builtins[0], fetcher, CODEX_CLIENT_VERSION) : null;
             const models = listed ? fromList(listed, builtins) : [];
             if (models.length) this.catalog.set(provider, { models, efforts: new Map(listed!.filter(entry => entry.efforts?.length).map(entry => [entry.id, entry.efforts!])), at: Date.now() });
+            else if (cached) cached.at = Date.now() - CATALOG_TTL + 60000;
             else this.catalog.delete(provider);
           } catch (error) {
             // Offline or refused: keep the last list, or fall back to Pi's built-in entries.
@@ -326,7 +328,28 @@ export class WriterAgent extends Adapter {
         if (!ctx.model) return undefined;
         const auth = await ctx.modelRegistry.getApiKeyAndHeaders(ctx.model);
         if (!auth.ok || !auth.apiKey) return undefined;
-        const result = await sdk.compact(event.preparation, ctx.model, auth.apiKey, auth.headers, [COMPACTION, event.customInstructions].filter(Boolean).join('\n\n'), event.signal);
+        // Always-thinking models (e.g. MiniMax-M4) default to maximum effort
+        // when reasoning is omitted, which can exhaust the summary token budget.
+        const levels = ctx.model.reasoning ? this.ai!.getSupportedThinkingLevels(ctx.model) : [];
+        const thinkingLevel = levels.length && !levels.includes('off') ? levels[0] : undefined;
+        let result;
+        try {
+          result = await sdk.compact(event.preparation, ctx.model, auth.apiKey, auth.headers, [COMPACTION, event.customInstructions].filter(Boolean).join('\n\n'), event.signal, thinkingLevel);
+        } catch {
+          // Cancel on failure so Pi does not fall back to an unguarded compaction at the session's effort.
+          return { cancel: true };
+        }
+        // Reject thinking-only responses that leave required summary sections empty.
+        const stripped = result.summary.replace(/<(?:read|modified)-files>[\s\S]*?<\/(?:read|modified)-files>/g, '');
+        if (event.preparation.isSplitTurn && event.preparation.turnPrefixMessages.length > 0) {
+          const marker = '\n\n---\n\n**Turn Context (split turn):**\n\n';
+          const first = stripped.indexOf(marker), last = stripped.lastIndexOf(marker);
+          const historyPart = first >= 0 ? stripped.slice(0, first).trim() : '';
+          const turnPart = last >= 0 ? stripped.slice(last + marker.length).trim() : '';
+          if (!turnPart || (event.preparation.messagesToSummarize.length > 0 && !historyPart)) return { cancel: true };
+        } else if (!stripped.trim()) {
+          return { cancel: true };
+        }
         return { compaction: result };
       });
     };

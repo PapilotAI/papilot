@@ -14,7 +14,7 @@ Papilot 运行在你自己的电脑（macOS、Windows 或 Linux）上，文稿�
    - 若主机缺少 Git 或 LaTeX，工作区顶部提示条可直接打开 **Settings → Git**（点击 **Check again**）或 **Settings → LaTeX**（点击 **Detect again**）。
 
 2. **连接智能体。** 打开 **Settings → Agents**（macOS 按 `⌘,`，或点击侧边栏底部的齿轮图标）。
-   - **最省心的内置方式**：选择 **Papilot Writer**，通过浏览器登录 ChatGPT Plus/Pro 或 GitHub Copilot，或填写 API 密钥（支持 Anthropic、OpenAI、Google、OpenRouter、DeepSeek、xAI、Moonshot、Z.ai、Mistral）。
+   - **最省心的内置方式**：选择 **Papilot Writer**，通过浏览器登录 ChatGPT Plus/Pro 或 GitHub Copilot，或填写 API 密钥（支持 Anthropic、OpenAI、Google、OpenRouter、DeepSeek、xAI、Moonshot、Z.ai、Mistral、MiniMax）。
    - **复用本机编程智能体**：在主机终端完成对应 CLI 登录（如 `codex login`、`claude auth login`、`copilot login`、`kimi login`、`agy`、`qwen`、`opencode auth login`、`pi` 或 `grok login`），随后在 **Settings → Agents** 中点击 **Reconnect**（或 **Refresh**）。详见[智能体与模型](agents.md)。
 
 3. **打开论文或从模板新建。** 点击 **New paper**（或 **Import or open**）：
