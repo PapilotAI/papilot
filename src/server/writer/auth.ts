@@ -30,8 +30,8 @@ const KEY_PROVIDERS: { id: string; name: string; env: string }[] = [
   { id: 'moonshotai', name: 'Moonshot (Kimi)', env: 'MOONSHOT_API_KEY' },
   { id: 'zai', name: 'Z.ai (GLM)', env: 'ZAI_API_KEY' },
   { id: 'mistral', name: 'Mistral', env: 'MISTRAL_API_KEY' },
-  { id: 'minimax', name: 'MiniMax', env: 'MINIMAX_API_KEY' },
-  { id: 'minimax-cn', name: 'MiniMax (China)', env: 'MINIMAX_CN_API_KEY' },
+  { id: 'minimax', name: 'MiniMax (minimax.io)', env: 'MINIMAX_API_KEY' },
+  { id: 'minimax-cn', name: 'MiniMax (minimax.cn)', env: 'MINIMAX_CN_API_KEY' },
 ];
 const LOGIN_PROVIDERS: { id: string; name: string }[] = [
   { id: 'openai-codex', name: 'ChatGPT Plus or Pro' },
