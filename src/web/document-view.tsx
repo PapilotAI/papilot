@@ -5,6 +5,7 @@ import {
 import { canonicalGroup, type NoteGroup } from '../note-groups.ts';
 import { isTaskReviewNote, type Annotation, type InFlightMark, type MarkKind } from '../shared.ts';
 import { DocumentPage, blockLines, isLocalAssetPath, type Lines } from './document-page.tsx';
+import { ActionMenu } from './action-menu.tsx';
 import { t } from './i18n.ts';
 import { Icon } from './icons.tsx';
 import { GroupAction, groupName, groupStyle } from './note-groups.tsx';
@@ -13,11 +14,42 @@ import { PdfNoteCard, type PdfNoteActions, type PdfNoteHandle } from './pdf-sugg
 import { PdfToolRail, TOOL_KEYS, type PdfTool } from './pdf-tool-rail.tsx';
 import { loadStamps, useStamps, type Stamp } from './stamps.ts';
 import { StampWheel } from './stamp-wheel.tsx';
+import { browserStorage } from './storage.ts';
+import { withoutFrontMatter } from '../../engine/src/web/markdown-source.ts';
 import './pdf-suggestion.css';
 import './pdf-tools.css';
 import './source-panel.css';
 
 export { DocumentPage, blockLines, isLocalAssetPath };
+
+export type DocumentStyle = 'paper' | 'github' | 'hotcrp';
+export type DocumentWidth = 'narrow' | 'standard' | 'wide' | 'full';
+const DOC_STYLES: readonly DocumentStyle[] = ['paper', 'github', 'hotcrp'];
+const DOC_WIDTHS: readonly DocumentWidth[] = ['narrow', 'standard', 'wide', 'full'];
+
+function readDocPref<T extends string>(key: string, projectId: string | undefined, allowed: readonly T[], fallback: T): T {
+  const candidates = projectId ? [`${key}:${projectId}`, key] : [key];
+  for (const name of candidates) {
+    const value = browserStorage.getItem(name);
+    if (value && (allowed as readonly string[]).includes(value)) return value as T;
+  }
+  return fallback;
+}
+
+function writeDocPref(key: string, projectId: string | undefined, value: string) {
+  browserStorage.setItem(key, value);
+  if (projectId) browserStorage.setItem(`${key}:${projectId}`, value);
+}
+
+/** Counts body words and characters (excluding YAML front matter) for
+ *  rebuttal / HotCRP character-budget checking. */
+function documentCounts(text: string): { words: number; chars: number } {
+  const body = withoutFrontMatter(text.replace(/\r\n?/g, '\n')).trim();
+  if (!body) return { words: 0, chars: 0 };
+  const cjk = (body.match(/[\u4e00-\u9fff\u3040-\u30ff\uac00-\ud7af]/g) || []).length;
+  const latin = (body.replace(/[\u4e00-\u9fff\u3040-\u30ff\uac00-\ud7af]/g, ' ').match(/\S+/g) || []).length;
+  return { words: latin + cjk, chars: body.length };
+}
 
 type Box = { left: number; top: number; width: number; height: number };
 
@@ -204,6 +236,8 @@ export const DocumentView = forwardRef<DocumentViewHandle, {
   revealNote, onNoteShown, onSelect, onDeselect, onCreate, noteActions, history, onOpenTask,
 }, ref) {
   const [text, setText] = useState<string | null>(null), [error, setError] = useState('');
+  const [docStyle, setDocStyle] = useState<DocumentStyle>(() => readDocPref('papilot:doc-style', projectId, DOC_STYLES, 'paper'));
+  const [docWidth, setDocWidth] = useState<DocumentWidth>(() => readDocPref('papilot:doc-width', projectId, DOC_WIDTHS, 'standard'));
   const [passage, setPassage] = useState<Lines | null>(null);
   const [tool, setTool] = useState<PdfTool>('select');
   const stamps = useStamps();
@@ -281,7 +315,7 @@ export const DocumentView = forwardRef<DocumentViewHandle, {
       if (box) next.push({ note: mark.note, number: 0, inFlight: mark, ...box });
     }
     setPlaced(next);
-  }, [text, currentNotes, currentInFlight]);
+  }, [text, currentNotes, currentInFlight, docStyle, docWidth]);
 
   useLayoutEffect(() => {
     measureNotes();
@@ -536,16 +570,41 @@ export const DocumentView = forwardRef<DocumentViewHandle, {
     } finally { setNoteBusy(false); }
   }
 
+  useEffect(() => {
+    setDocStyle(readDocPref('papilot:doc-style', projectId, DOC_STYLES, 'paper'));
+    setDocWidth(readDocPref('papilot:doc-width', projectId, DOC_WIDTHS, 'standard'));
+  }, [projectId]);
+
+  const pickStyle = (next: DocumentStyle) => { setDocStyle(next); writeDocPref('papilot:doc-style', projectId, next); };
+  const pickWidth = (next: DocumentWidth) => { setDocWidth(next); writeDocPref('papilot:doc-width', projectId, next); };
+  const counts = useMemo(() => docStyle === 'hotcrp' && text !== null ? documentCounts(text) : null, [docStyle, text]);
+
   const compact = pageSize.width > 0 && pageSize.width <= 680;
   const selectionEnd = selection ? (selection.rects.at(-1) || selection.rect) : null;
 
+  const styleMenu = <ActionMenu label={t('Page style')} className="icon-button" actions={[
+    { id: 'style-paper', label: t('Paper'), detail: t('Serif academic reading'), checked: docStyle === 'paper', select: () => pickStyle('paper') },
+    { id: 'style-github', label: 'GitHub', detail: t('GitHub Flavored Markdown'), checked: docStyle === 'github', select: () => pickStyle('github') },
+    { id: 'style-hotcrp', label: 'HotCRP', detail: t('Conference rebuttal style'), checked: docStyle === 'hotcrp', select: () => pickStyle('hotcrp') },
+    { id: 'width-narrow', label: t('Narrow'), hint: '58ch', checked: docWidth === 'narrow', divider: true, select: () => pickWidth('narrow') },
+    { id: 'width-standard', label: t('Standard'), hint: '72ch', checked: docWidth === 'standard', select: () => pickWidth('standard') },
+    { id: 'width-wide', label: t('Wide'), hint: '92ch', checked: docWidth === 'wide', select: () => pickWidth('wide') },
+    { id: 'width-full', label: t('Full width'), hint: '100%', checked: docWidth === 'full', select: () => pickWidth('full') },
+  ]}><Icon name="heading" size={16}/></ActionMenu>;
+
   return <div ref={rootRef} className={`document-view tool-${tool}`}>
-    <div className="pdf-toolbar manuscript-lead" role="toolbar" aria-label={t('Document controls')}>{lead}<div className="pdf-toolbar-spacer"/>{tools}</div>
+    <div className="pdf-toolbar manuscript-lead" role="toolbar" aria-label={t('Document controls')}>
+      {lead}
+      <div className="pdf-toolbar-spacer"/>
+      {counts && <span className="document-counts" title={t('Conference rebuttal style')}>{t('{words} words · {chars} chars', { words: counts.words, chars: counts.chars })}</span>}
+      {styleMenu}
+      {tools}
+    </div>
     <div className="pdf-body">
       {onCreate && <PdfToolRail tool={tool} onTool={pickTool} tools={railTools} group={group} onGroup={onGroupChange} disabled={noteLocked} editing={Boolean(editing)} stamps={stamps} locked={locked} onLock={lockSlot} history={railHistory} sourceTool={Boolean(onSource)}/>}
       <div className="pdf-scroll-host">
         <div ref={scroll} className="document-scroll" tabIndex={0} aria-label={t('Document')}>
-          {text !== null && <div ref={wrap} className="document-page-wrap">
+          {text !== null && <div ref={wrap} className="document-page-wrap" data-style={docStyle} data-width={docWidth}>
             <article ref={article} className="document-page" aria-label={t('Document')}
               onPointerUp={handleArticlePointerUp}
               onClick={event => {

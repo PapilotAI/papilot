@@ -241,6 +241,7 @@
   "Overleaf stopped responding. Papilot reconnects.": "Overleafの応答が停止しました。Papilotが再接続します。",
   "Overleaf sync is not available.": "Overleaf との同期は利用できません。",
   "Overleaf updates arrived out of order.": "Overleaf の更新が順不同で届きました。",
+  "PAPILOT_TYPST_UNIVERSE_URL must be an https URL.": "PAPILOT_TYPST_UNIVERSE_URLはhttps URLである必要があります。",
   "PAPILOT_UNIVERSE_URL must be an https URL.": "PAPILOT_UNIVERSE_URL は https の URL である必要があります。",
   "PDF review preparation was stopped.": "PDF レビューの準備が停止されました。",
   "Paper name is too long.": "論文名が長すぎます。",

@@ -12,9 +12,10 @@ import exampleThumbnail from './example-paper.jpg';
 
 const draftKey = 'papilot:create-paper', identityKey = draftKey + ':request';
 // A Universe template as /api/universe lists it; null below means the blank paper.
-export type PaperTemplate = { id: string; version: string; name: string; description?: string; zh?: { name?: string }; category: string; tags: string[]; organization?: string; venue?: { name: string; year?: number; full?: string }; template?: string; engine: string; thumbnail?: string };
+export type TemplateFormat = 'latex' | 'typst';
+export type PaperTemplate = { id: string; version: string; name: string; description?: string; format?: TemplateFormat; zh?: { name?: string }; category: string; tags: string[]; organization?: string; venue?: { name: string; year?: number; full?: string }; template?: string; engine: string; thumbnail?: string; updatedAt?: number };
 // family: the name of the shared template a conference uses (PLDI 2027 → PACMPL).
-type Choice = Pick<PaperTemplate, 'id' | 'version' | 'name' | 'zh' | 'engine' | 'thumbnail' | 'organization' | 'venue'> & { family?: string };
+type Choice = Pick<PaperTemplate, 'id' | 'version' | 'name' | 'format' | 'zh' | 'engine' | 'thumbnail' | 'organization' | 'venue'> & { family?: string };
 type Form = { name: string; parent: string; template: Choice | null; example?: boolean };
 function initialForm(): Form {
   try {
@@ -31,11 +32,12 @@ const priority = (template: PaperTemplate) => { const index = AI_CONFERENCES.ind
 type Group = typeof GROUPS[number] | 'all';
 const groupOf = (template: PaperTemplate): typeof GROUPS[number] => (GROUPS as readonly string[]).includes(template.category) ? template.category as typeof GROUPS[number] : 'other';
 const groupLabel = (group: Group) => ({ all: t('All'), thesis: t('Theses'), conference: t('Conferences'), journal: t('Journals'), slides: t('Slides'), poster: t('Posters'), cv: t('CVs'), book: t('Books'), other: t('Other') })[group];
-const ENGINE: Record<string, string> = { pdflatex: 'pdfLaTeX', xelatex: 'XeLaTeX', lualatex: 'LuaLaTeX' };
+const ENGINE: Record<string, string> = { pdflatex: 'pdfLaTeX', xelatex: 'XeLaTeX', lualatex: 'LuaLaTeX', typst: 'Typst' };
+const PAGE_SIZE = 60;
 const templateName = (template: Choice) => locale().startsWith('zh') && template.zh?.name ? template.zh.name : template.name;
 // Where a template comes from, unless its name already says so (NeurIPS 2026).
 const templateMeta = (template: Choice) => { if (template.family) return template.family; const from = template.venue ? [template.venue.name, template.venue.year].filter(Boolean).join(' ') : template.organization ?? ''; return template.name.includes(from) ? '' : from; };
-const choiceOf = ({ id, version, name, zh, engine, thumbnail, organization, venue }: PaperTemplate, family?: string): Choice => ({ id, version, name, ...(zh ? { zh } : {}), engine, ...(thumbnail ? { thumbnail } : {}), ...(organization ? { organization } : {}), ...(venue ? { venue } : {}), ...(family ? { family } : {}) });
+const choiceOf = ({ id, version, name, format, zh, engine, thumbnail, organization, venue }: PaperTemplate, family?: string): Choice => ({ id, version, name, ...(format === 'typst' ? { format: 'typst' } : {}), ...(zh ? { zh } : {}), engine, ...(thumbnail ? { thumbnail } : {}), ...(organization ? { organization } : {}), ...(venue ? { venue } : {}), ...(family ? { family } : {}) });
 const isVenue = (template: PaperTemplate) => Boolean(template.template || template.venue);
 // crypto.randomUUID is unavailable on LAN HTTP. Keep a UUID-shaped random ID.
 const uuid = () => crypto.randomUUID?.() || Array.from(crypto.getRandomValues(new Uint8Array(16)), b => b.toString(16).padStart(2, '0')).join('').replace(/^(.{8})(.{4})(.{4})(.{4})(.{12})$/, '$1-$2-$3-$4-$5');
@@ -47,8 +49,13 @@ export function CreatePaperPanel({ api, onDone, preset, tab, active, onBusyChang
   // A saved draft starts at the details. A link from the Universe website waits on
   // the template step until its exact version is found, so Create cannot use another.
   const [step, setStep] = useState<'template' | 'details'>(() => !preset && (initialForm().template || initialForm().example) ? 'details' : 'template');
-  const [templates, setTemplates] = useState<PaperTemplate[] | null>(null), [unavailable, setUnavailable] = useState(false), [catalogAttempt, setCatalogAttempt] = useState(0);
-  const [group, setGroup] = useState<Group>('all'), [query, setQuery] = useState('');
+  const [format, setFormat] = useState<TemplateFormat>(() => !preset && initialForm().template?.format === 'typst' ? 'typst' : 'latex');
+  const [catalogs, setCatalogs] = useState<Record<TemplateFormat, { list: PaperTemplate[]; unavailable: boolean } | null>>({ latex: null, typst: null });
+  const [catalogAttempt, setCatalogAttempt] = useState(0);
+  const [group, setGroup] = useState<Group>('all'), [query, setQuery] = useState(''), [limit, setLimit] = useState(PAGE_SIZE);
+  const currentCatalog = catalogs[format];
+  const templates = currentCatalog ? currentCatalog.list : null;
+  const unavailable = Boolean(currentCatalog?.unavailable);
   // Choosing Blank is explicit, even if a website link is still resolving.
   useEffect(() => { if (active && tab === 'blank') presetPending.current = false; }, [active, tab]);
   useEffect(() => {
@@ -57,17 +64,23 @@ export function CreatePaperPanel({ api, onDone, preset, tab, active, onBusyChang
     return () => { live = false; };
   }, []);
   useEffect(() => {
+    if (catalogs[format] && !catalogs[format]!.unavailable && catalogAttempt === 0) return;
     let live = true;
-    setTemplates(null); setUnavailable(false);
+    setCatalogs(current => ({ ...current, [format]: null }));
     const loaded = (list: PaperTemplate[], problem = '') => {
       if (!live) return;
-      setTemplates(list); setUnavailable(!list.length && Boolean(problem));
-      const found = presetPending.current && preset && list.find(item => item.id === preset.id && item.version === preset.version);
+      setCatalogs(current => ({ ...current, [format]: { list, unavailable: !list.length && Boolean(problem) } }));
+      const found = format === 'latex' && presetPending.current && preset && list.find(item => item.id === preset.id && item.version === preset.version);
       if (found) { presetPending.current = false; setForm(current => ({ ...current, example: false, template: choiceOf(found, list.find(item => item.id === found.template)?.name) })); setStep('details'); }
     };
-    void api<{ templates?: PaperTemplate[]; error?: string }>('/universe').then(value => loaded(Array.isArray(value?.templates) ? value.templates : [], value?.error), failure => loaded([], failure instanceof Error ? failure.message : String(failure)));
+    const route = format === 'typst' ? '/universe?format=typst' : '/universe';
+    void api<{ templates?: PaperTemplate[]; error?: string }>(route).then(value => loaded(Array.isArray(value?.templates) ? value.templates : [], value?.error), failure => loaded([], failure instanceof Error ? failure.message : String(failure)));
     return () => { live = false; };
-  }, [catalogAttempt]);
+  }, [format, catalogAttempt]);
+  function selectFormat(next: TemplateFormat) {
+    if (next === format) return;
+    setFormat(next); setGroup('all'); setLimit(PAGE_SIZE); setCatalogAttempt(0);
+  }
   function focusStep() {
     const selector = step === 'details' || tab === 'blank' ? '[name="name"]' : '.template-search input';
     dialog.current?.querySelector<HTMLInputElement>(selector)?.focus();
@@ -85,7 +98,7 @@ export function CreatePaperPanel({ api, onDone, preset, tab, active, onBusyChang
     if (pending.current) return;
     pending.current = true; setOperation('create'); setError('');
     try {
-      const body = { name: form.name.trim(), parent: form.parent.trim(), ...(chosen ? { template: { id: chosen.id, version: chosen.version } } : example ? { example: true } : {}) };
+      const body = { name: form.name.trim(), parent: form.parent.trim(), ...(chosen ? { template: { id: chosen.id, version: chosen.version, ...(chosen.format === 'typst' ? { format: 'typst' as const } : {}) } } : example ? { example: true } : {}) };
       const id = requestId(browserStorage, identityKey, JSON.stringify(body), uuid);
       const paper = await api<Project>('/projects/create', { id, ...body });
       await onDone(paper);
@@ -105,40 +118,48 @@ export function CreatePaperPanel({ api, onDone, preset, tab, active, onBusyChang
   const familyName = (item: PaperTemplate) => item.template ? templates?.find(other => other.id === item.template)?.name : undefined;
   // A conference matches its shared template by id (lipics), not by that template's name,
   // which lists other venues (PACMPL (POPL, PLDI, …)).
-  const matches = (item: PaperTemplate) => words.every(word => [item.id, item.name, item.zh?.name, item.organization, item.venue?.name, item.venue?.full, item.template, ...item.tags].some(value => value?.toLowerCase().includes(word)));
+  const matches = (item: PaperTemplate) => words.every(word => [item.id, item.name, item.zh?.name, item.organization, item.venue?.name, item.venue?.full, item.template, ...(format === 'typst' ? [item.description] : []), ...item.tags].some(value => value?.toLowerCase().includes(word)));
   // One card per result, including conferences with their own author kits. Shared
   // kit aliases appear in Conferences and search without duplicating the All grid.
   const shown = (templates || []).filter(item => {
     if (!matches(item)) return false;
-    if (group === 'conference') return isVenue(item);
+    if (group === 'conference') return format === 'typst' ? groupOf(item) === 'conference' : isVenue(item);
     if (group === 'all') return !item.template || words.length > 0;
     return !item.template && groupOf(item) === group;
   });
-  shown.sort((a, b) => priority(a) - priority(b)
-    || (group === 'all' ? GROUPS.indexOf(groupOf(a)) - GROUPS.indexOf(groupOf(b)) : 0)
-    || a.name.localeCompare(b.name, 'en', { sensitivity: 'base' }));
+  if (format === 'latex') {
+    shown.sort((a, b) => priority(a) - priority(b)
+      || (group === 'all' ? GROUPS.indexOf(groupOf(a)) - GROUPS.indexOf(groupOf(b)) : 0)
+      || a.name.localeCompare(b.name, 'en', { sensitivity: 'base' }));
+  }
+  const visible = format === 'typst' ? shown.slice(0, limit) : shown;
   const pick = (template: PaperTemplate | null) => { presetPending.current = false; setForm(current => ({ ...current, example: !template, template: template && choiceOf(template, familyName(template)) })); setError(''); setStep('details'); };
   return <div ref={dialog} className="create-paper-dialog">
       {tab === 'templates' && unavailable && <div className="template-status" role="status"><span>{t('Templates are unavailable. You can still create a blank paper.')}</span><button type="button" className="button ghost compact" disabled={busy} onClick={() => { focusStep(); setCatalogAttempt(value => value + 1); }}>{t('Retry')}</button></div>}
       {tab === 'templates' && step === 'template' ? <>
         <search className="template-tools" aria-label={t('Templates')}>
           <div className="template-browse">
-            <label className="template-search" htmlFor={id + '-search'}><Icon name="search" size={14}/><input id={id + '-search'} type="search" value={query} placeholder={t('Search templates')} aria-label={t('Search templates')} autoComplete="off" spellCheck={false} onChange={event => setQuery(event.target.value)}/></label>
-            <a className="button ghost compact template-contribute" href="https://github.com/PapilotAI/universe/blob/main/CONTRIBUTING.md" target="_blank" rel="noreferrer" aria-label={t('Contribute')} title={t('Contribute')}><Icon name="github" size={16}/><span>{t('Contribute')}</span></a>
+            <div className="template-groups template-formats" role="group" aria-label={t('Format')}>
+              <button type="button" className="button ghost compact" aria-pressed={format === 'latex'} onClick={() => selectFormat('latex')}>LaTeX</button>
+              <button type="button" className="button ghost compact" aria-pressed={format === 'typst'} onClick={() => selectFormat('typst')}>Typst</button>
+            </div>
+            <label className="template-search" htmlFor={id + '-search'}><Icon name="search" size={14}/><input id={id + '-search'} type="search" value={query} placeholder={t('Search templates')} aria-label={t('Search templates')} autoComplete="off" spellCheck={false} onChange={event => { setQuery(event.target.value); setLimit(PAGE_SIZE); }}/></label>
+            <a className="button ghost compact template-contribute" href={format === 'typst' ? 'https://typst.app/universe' : 'https://github.com/PapilotAI/universe/blob/main/CONTRIBUTING.md'} target="_blank" rel="noreferrer" aria-label={format === 'typst' ? 'Typst Universe' : t('Contribute')} title={format === 'typst' ? 'Typst Universe' : t('Contribute')}><Icon name={format === 'typst' ? 'globe' : 'github'} size={16}/><span>{format === 'typst' ? 'Typst Universe' : t('Contribute')}</span></a>
           </div>
-          {groups.length > 1 && <div className="template-groups" role="group" aria-label={t('Template type')}>{(['all', ...groups] as Group[]).map(key => <button key={key} type="button" className="button ghost compact" aria-pressed={group === key} onClick={() => setGroup(key)}>{groupLabel(key)}</button>)}</div>}
+          {groups.length > 1 && <div className="template-groups" role="group" aria-label={t('Template type')}>{(['all', ...groups] as Group[]).map(key => <button key={key} type="button" className="button ghost compact" aria-pressed={group === key} onClick={() => { setGroup(key); setLimit(PAGE_SIZE); }}>{groupLabel(key)}</button>)}</div>}
         </search>
         <ul className="template-grid" role="list" aria-label={t('Templates')}>
-          {group === 'all' && !words.length && <li><button type="button" className="template-card" aria-pressed={Boolean(form.example)} onClick={() => pick(null)}>
+          {format === 'latex' && group === 'all' && !words.length && <li><button type="button" className="template-card" aria-pressed={Boolean(form.example)} onClick={() => pick(null)}>
             <span className="template-thumb"><img src={exampleThumbnail} alt="" loading="lazy"/></span>
             <span className="template-name">{t('Example project')}</span>
           </button></li>}
-          {shown.map(item => <li key={item.id}><button type="button" className="template-card" aria-pressed={form.template?.id === item.id} title={item.venue?.full ?? templateName(item)} onClick={() => pick(item)}>
+          {visible.map(item => <li key={`${item.format ?? 'latex'}:${item.id}`}><button type="button" className="template-card" aria-pressed={form.template?.id === item.id && (form.template?.format ?? 'latex') === (item.format ?? 'latex')} title={item.venue?.full ?? item.description ?? templateName(item)} onClick={() => pick(item)}>
             <span className="template-thumb">{item.thumbnail && <img src={item.thumbnail} alt="" loading="lazy" referrerPolicy="no-referrer"/>}</span>
             <span className="template-name">{templateName(item)}</span>
-            <span className="template-meta">{familyName(item) ?? templateMeta(item)}</span>
+            <span className="template-meta">{familyName(item) ?? (templateMeta(item) || item.description)}</span>
           </button></li>)}
           {templates === null && [0, 1, 2].map(key => <li key={key} className="template-card placeholder" aria-hidden="true"><span className="template-thumb"/></li>)}
+          {shown.length > visible.length && <li className="template-more"><button type="button" className="button secondary compact" onClick={() => setLimit(current => current + PAGE_SIZE)}>{t('Show more')}</button></li>}
         </ul>
       </> : <>
         {tab === 'templates' && <div className="template-chosen">

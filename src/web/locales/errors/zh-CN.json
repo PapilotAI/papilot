@@ -241,6 +241,7 @@
   "Overleaf stopped responding. Papilot reconnects.": "Overleaf 已停止响应，Papilot 正在重新连接。",
   "Overleaf sync is not available.": "Overleaf 同步不可用。",
   "Overleaf updates arrived out of order.": "Overleaf 更新未按顺序到达。",
+  "PAPILOT_TYPST_UNIVERSE_URL must be an https URL.": "PAPILOT_TYPST_UNIVERSE_URL 必须是 https URL。",
   "PAPILOT_UNIVERSE_URL must be an https URL.": "PAPILOT_UNIVERSE_URL 必须是 https URL。",
   "PDF review preparation was stopped.": "PDF 审稿准备已停止。",
   "Paper name is too long.": "论文名称过长。",

@@ -1009,6 +1009,11 @@
     "textHash": "f5b7d946fc76243601c395a5229f925bc61f2baeadb2486a7fa4d5cf95661e23",
     "model": "gemini-4-argon-medium"
   },
+  "PAPILOT_TYPST_UNIVERSE_URL must be an https URL.": {
+    "revision": "da904b109fdd5ef78c7908597efb65217ae1718814973088e757706e4644dbff",
+    "textHash": "68d95fec069acee0397e7404769de3479458545d7edb9cd109f5cc1738530a87",
+    "model": "Gemini 4 Carbon (Medium)"
+  },
   "PAPILOT_UNIVERSE_URL must be an https URL.": {
     "revision": "e31e3e302360d02d50af00e6a2ab8d7fce64c0fb7fddb137b4bf90fed29dc50d",
     "textHash": "dc09105a0b9e609388741a11570e29729174e3044372bafdba74ca30a9d324ff",

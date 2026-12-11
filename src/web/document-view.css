@@ -7,9 +7,61 @@
 .document-scroll{position:absolute;inset:0;overflow:auto;overscroll-behavior:contain;background:var(--canvas);padding:20px 16px 64px;outline:none}
 @media (min-width:681px){.document-scroll{scrollbar-gutter:stable}}
 .document-page-wrap{position:relative;max-width:calc(72ch + 112px);margin:0 auto}
+.document-page-wrap[data-width="narrow"]{max-width:calc(58ch + 112px)}
+.document-page-wrap[data-width="standard"]{max-width:calc(72ch + 112px)}
+.document-page-wrap[data-width="wide"]{max-width:calc(92ch + 112px)}
+.document-page-wrap[data-width="full"]{max-width:none}
+.document-counts{flex:none;margin-inline-end:6px;padding:0 8px;height:22px;display:inline-flex;align-items:center;border-radius:999px;background:var(--bg-muted);color:var(--text-2);font:500 11px/1 var(--mono);font-variant-numeric:tabular-nums;white-space:nowrap}
 .document-page{box-sizing:border-box;width:100%;padding:48px 56px;background:var(--pdf-page);color:var(--text);border:0;border-radius:0;
   box-shadow:0 0 0 1px rgb(0 0 0/.04),0 1px 3px rgb(0 0 0/.08);
   font-family:var(--serif);font-size:17px;line-height:1.6;text-align:start;overflow-wrap:break-word}
+
+/* GitHub Flavored Markdown style preset. */
+.document-page-wrap[data-style="github"] .document-page{
+  font-family:var(--sans);font-size:16px;line-height:1.55;padding:40px 48px;
+}
+.document-page-wrap[data-style="github"] .document-page :where(h1,h2){
+  font-weight:600;padding-bottom:.3em;border-bottom:1px solid var(--line);
+}
+.document-page-wrap[data-style="github"] .document-page :where(h1){font-size:2em}
+.document-page-wrap[data-style="github"] .document-page :where(h2){font-size:1.5em}
+.document-page-wrap[data-style="github"] .document-page :where(h3){font-size:1.25em;font-weight:600}
+.document-page-wrap[data-style="github"] .document-page :where(blockquote){
+  padding:0 1em;border-inline-start:.25em solid var(--line-strong);color:var(--text-2);
+}
+.document-page-wrap[data-style="github"] .document-page :where(code){
+  font-size:85%;padding:.2em .4em;border-radius:6px;
+}
+.document-page-wrap[data-style="github"] .document-page :where(pre){
+  padding:16px;border-radius:6px;font-size:85%;line-height:1.45;
+}
+.document-page-wrap[data-style="github"] .document-page :where(th,td){padding:6px 13px}
+.document-page-wrap[data-style="github"] .document-page :where(th){font-weight:600;background:var(--bg-subtle)}
+.document-page-wrap[data-style="github"] .document-page :where(tbody tr:nth-child(2n)){background:var(--bg-subtle)}
+
+/* HotCRP / conference rebuttal style preset: compact sans-serif, clear reviewer
+   quote callouts, tight lists & tables for dense author responses. */
+.document-page-wrap[data-style="hotcrp"] .document-page{
+  font-family:var(--sans);font-size:14.5px;line-height:1.5;padding:32px 44px;
+}
+.document-page-wrap[data-style="hotcrp"] .document-page :where(h1,h2,h3,h4,h5,h6){
+  font-weight:600;line-height:1.3;margin:1.1em 0 .35em;
+}
+.document-page-wrap[data-style="hotcrp"] .document-page :where(h1){font-size:1.3em;margin-top:0;padding-bottom:.25em;border-bottom:1px solid var(--line)}
+.document-page-wrap[data-style="hotcrp"] .document-page :where(h2){font-size:1.12em;padding-bottom:2px;border-bottom:1px solid var(--line)}
+.document-page-wrap[data-style="hotcrp"] .document-page :where(h3){font-size:1.02em}
+.document-page-wrap[data-style="hotcrp"] .document-page :where(p,ul,ol,pre,table){margin:0 0 .65em}
+.document-page-wrap[data-style="hotcrp"] .document-page :where(li){margin:.2em 0}
+.document-page-wrap[data-style="hotcrp"] .document-page :where(blockquote){
+  margin:.55em 0;padding:.45em .85em;border-inline-start:3px solid var(--accent);
+  background:var(--bg-subtle);border-radius:0 var(--r-sm) var(--r-sm) 0;color:var(--text-2);
+}
+.document-page-wrap[data-style="hotcrp"] .document-page :where(blockquote > :last-child){margin-bottom:0}
+.document-page-wrap[data-style="hotcrp"] .document-page :where(code){font-size:.86em}
+.document-page-wrap[data-style="hotcrp"] .document-page :where(pre){padding:10px 12px;font-size:13px}
+.document-page-wrap[data-style="hotcrp"] .document-page :where(table){font-size:13px}
+.document-page-wrap[data-style="hotcrp"] .document-page :where(th,td){padding:3px 8px}
+.document-page-wrap[data-style="hotcrp"] .document-page :where(th){font-weight:600;background:var(--bg-subtle)}
 .document-page :where(p,li,blockquote){text-wrap:pretty}
 .document-page :where(h1,h2,h3,h4,h5,h6){font-family:var(--sans);line-height:1.25;margin:1.6em 0 .6em;text-wrap:balance}
 .document-page :where(h1){font-size:1.75em;margin-top:0}
@@ -49,8 +101,8 @@
 
 @media (max-width:680px){
   .document-scroll{padding:0 0 72px;background:var(--pdf-page)}
-  .document-page{padding:20px 16px;box-shadow:none}
-  .document-page-wrap:has(.note-tag) .document-page{padding-inline:34px}
+  .document-page-wrap[data-style] .document-page,.document-page{padding:20px 16px;box-shadow:none}
+  .document-page-wrap[data-style]:has(.note-tag) .document-page,.document-page-wrap:has(.note-tag) .document-page{padding-inline:34px}
 }
 
 /* Clean print / Save as PDF output for Markdown documents: drop app chrome,

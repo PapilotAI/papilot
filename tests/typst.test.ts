@@ -3,11 +3,15 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { gzipSync } from 'node:zlib';
+import tar from 'tar-stream';
 import { typstProblems } from '../src/server/build-problems.ts';
+import { PaperCreations } from '../src/server/create-paper.ts';
 import { openFolder, prepareRepository } from '../src/server/imports.ts';
 import { documentFormat, formatInstructions } from '../src/server/paper-format.ts';
 import { repositoryFiles } from '../src/server/repository-files.ts';
 import { loadSkills, parseSkill } from '../src/server/skills.ts';
+import { Universe } from '../src/server/universe.ts';
 import { decide } from '../src/server/writer/policy.ts';
 
 function folder(t: test.TestContext, files: Record<string, string>) {
@@ -67,4 +71,57 @@ test('skills limited to some formats are offered only for papers in them', t => 
   assert.equal(parseSkill('---\nname: Any\n---\nDo it.\n', 'any', 'builtin')?.formats, undefined);
   const builtin = loadSkills(folder(t, {})).find(item => item.id === 'latex-warnings');
   assert.deepEqual(builtin?.formats, ['latex']);
+});
+
+async function makeTarGz(entries: Record<string, string>) {
+  const pack = tar.pack();
+  for (const [name, content] of Object.entries(entries)) pack.entry({ name }, content);
+  pack.finalize();
+  const chunks: Buffer[] = [];
+  for await (const chunk of pack) chunks.push(chunk as Buffer);
+  return gzipSync(Buffer.concat(chunks));
+}
+
+test('Typst Universe lists latest template versions and creates a Typst paper without a LaTeX engine', async t => {
+  const archive = await makeTarGz({
+    'lib.typ': '#let conf(body) = body\n',
+    'template/main.typ': '#import "@preview/clean-conf:0.2.0": conf\n#show: conf\n= Hello\n',
+    'template/refs.bib': '@article{a, title={A}}\n',
+  });
+  const index = [
+    { name: 'helper-only', version: '1.0.0', entrypoint: 'lib.typ' },
+    { name: 'clean-conf', version: '0.1.0', categories: ['paper'], keywords: ['conference'], description: 'Old version', template: { path: 'template', entrypoint: 'main.typ', thumbnail: 'thumb.png' }, updatedAt: 100 },
+    { name: 'clean-conf', version: '0.2.0', categories: ['paper'], keywords: ['conference', 'icml'], authors: ['Ada <ada@example.com>'], license: 'MIT', description: 'Conference paper kit', template: { path: 'template', entrypoint: 'main.typ', thumbnail: 'thumb.png' }, updatedAt: 200 },
+  ];
+  const fetcher: typeof fetch = async input => {
+    const url = String(input);
+    if (url === 'https://packages.typst.org/preview/index.json') return new Response(JSON.stringify(index), { status: 200, headers: { 'content-type': 'application/json' } });
+    if (url === 'https://packages.typst.org/preview/clean-conf-0.2.0.tar.gz') return new Response(archive, { status: 200 });
+    return new Response('not found', { status: 404 });
+  };
+  const universe = new Universe('https://papilot.ai/universe/', fetcher, () => 1000, 'https://packages.typst.org/preview/');
+  const list = await universe.templates(false, 'typst');
+  assert.equal(list.length, 1);
+  assert.equal(list[0].id, 'clean-conf');
+  assert.equal(list[0].version, '0.2.0');
+  assert.equal(list[0].format, 'typst');
+  assert.equal(list[0].engine, 'typst');
+  assert.equal(list[0].category, 'conference');
+  assert.equal(list[0].organization, 'Ada');
+  assert.equal(list[0].thumbnail, 'https://packages.typst.org/preview/thumbnails/clean-conf-0.2.0-small.webp');
+
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'papilot-typst-create-data-'));
+  const parentDir = fs.mkdtempSync(path.join(os.tmpdir(), 'papilot-typst-create-parent-'));
+  t.after(() => { fs.rmSync(dataDir, { recursive: true, force: true }); fs.rmSync(parentDir, { recursive: true, force: true }); });
+  const creations = new PaperCreations(dataDir, universe);
+  const created = await creations.create({
+    id: '11111111-1111-4111-8111-111111111111',
+    name: 'my-typst-paper',
+    parent: parentDir,
+    template: { id: 'clean-conf', version: '0.2.0', format: 'typst' },
+  }, async (root, name) => ({ id: 'p1', name, path: root, createdAt: 1 }));
+  assert.equal(fs.existsSync(path.join(created.path, 'main.typ')), true);
+  assert.equal(fs.existsSync(path.join(created.path, 'refs.bib')), true);
+  assert.equal(fs.existsSync(path.join(created.path, 'lib.typ')), false, 'only files inside template.path are copied');
+  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(created.path, '.git/papilot/settings.json'), 'utf8')), { main: 'main.typ', source_dir: '' });
 });

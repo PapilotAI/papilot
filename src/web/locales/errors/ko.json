@@ -241,6 +241,7 @@
   "Overleaf stopped responding. Papilot reconnects.": "Overleaf가 응답하지 않습니다. Papilot이 다시 연결합니다.",
   "Overleaf sync is not available.": "Overleaf 동기화를 사용할 수 없습니다.",
   "Overleaf updates arrived out of order.": "Overleaf 업데이트가 순서대로 도착하지 않았습니다.",
+  "PAPILOT_TYPST_UNIVERSE_URL must be an https URL.": "PAPILOT_TYPST_UNIVERSE_URL은 https URL이어야 합니다.",
   "PAPILOT_UNIVERSE_URL must be an https URL.": "PAPILOT_UNIVERSE_URL은 https URL이어야 합니다.",
   "PDF review preparation was stopped.": "PDF 검토 준비가 중지되었습니다.",
   "Paper name is too long.": "논문 이름이 너무 깁니다.",

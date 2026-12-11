@@ -225,6 +225,41 @@ export async function readZip(buffer: Buffer) {
   return files;
 }
 
+/** Reads a gzipped tar archive into memory, optionally keeping only files under
+ *  `subdir` (stripped of that prefix) with the same path and size limits as ZIPs. */
+export async function readTarGz(buffer: Buffer, subdir?: string): Promise<Map<string, Buffer>> {
+  if (buffer.length > MAX_BYTES) throw new Error('The source download exceeds 64 MB.');
+  if (buffer[0] === 0x1f && buffer[1] === 0x8b) {
+    try { buffer = await promisify(gunzip)(buffer, { maxOutputLength: MAX_BYTES }); }
+    catch { throw new Error('The source archive is damaged or expands beyond 64 MB.'); }
+  }
+  const prefix = subdir ? safeName(subdir.replace(/^(?:\.\/)+/, '').replace(/\/+$/, '')) + '/' : '';
+  const files = new Map<string, Buffer>(), seen = new Set<string>();
+  const archive = tar.extract();
+  let count = 0, total = 0;
+  await new Promise<void>((resolve, reject) => {
+    archive.on('error', reject); archive.on('finish', resolve);
+    archive.on('entry', (header, stream, next) => { void (async () => {
+      if (++count > MAX_FILES || (total += header.size ?? 0) > MAX_BYTES) throw new Error('The source archive expands beyond 64 MB or 5,000 files.');
+      const raw = header.name.replace(/^(?:\.\/)+/, '').replace(/\/$/, '');
+      if (prefix && raw !== prefix.slice(0, -1) && !raw.startsWith(prefix)) { stream.resume(); next(); return; }
+      if (header.type !== 'file' && header.type !== 'directory') throw new Error('Source archive links and special files are not supported.');
+      const relative = prefix ? raw.slice(prefix.length) : raw;
+      if (!relative && header.type === 'directory') { stream.resume(); next(); return; }
+      const name = safeName(relative);
+      if (header.type === 'directory' || name.split('/').some(skip)) { stream.resume(); next(); return; }
+      if (seen.has(name.toLowerCase())) throw new Error('The source archive contains the same file twice.');
+      seen.add(name.toLowerCase());
+      const chunks: Buffer[] = [];
+      for await (const chunk of stream) chunks.push(chunk as Buffer);
+      files.set(name, Buffer.concat(chunks));
+      next();
+    })().catch(error => archive.destroy(error)); });
+    archive.end(buffer);
+  });
+  return files;
+}
+
 export async function extractSource(buffer: Buffer, root: string, zipOnly = false) {
   if (buffer.length > MAX_BYTES) throw new Error('The source download exceeds 64 MB.');
   if (buffer.subarray(0, 2).toString() === 'PK') return extractZip(buffer, root, true);

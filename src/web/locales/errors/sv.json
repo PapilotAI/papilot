@@ -241,6 +241,7 @@
   "Overleaf stopped responding. Papilot reconnects.": "Overleaf slutade svara. Papilot återansluter.",
   "Overleaf sync is not available.": "Synkronisering med Overleaf är inte tillgänglig.",
   "Overleaf updates arrived out of order.": "Uppdateringar från Overleaf kom i fel ordning.",
+  "PAPILOT_TYPST_UNIVERSE_URL must be an https URL.": "PAPILOT_TYPST_UNIVERSE_URL måste vara en https-URL.",
   "PAPILOT_UNIVERSE_URL must be an https URL.": "PAPILOT_UNIVERSE_URL måste vara en https-URL.",
   "PDF review preparation was stopped.": "Förberedelsen av PDF-granskningen har stoppats.",
   "Paper name is too long.": "Artikelnamnet är för långt.",

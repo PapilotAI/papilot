@@ -241,6 +241,7 @@
   "Overleaf stopped responding. Papilot reconnects.": "Overleaf ne répond plus. Papilot se reconnecte.",
   "Overleaf sync is not available.": "La synchronisation avec Overleaf n’est pas disponible.",
   "Overleaf updates arrived out of order.": "Les mises à jour d’Overleaf sont arrivées dans le désordre.",
+  "PAPILOT_TYPST_UNIVERSE_URL must be an https URL.": "PAPILOT_TYPST_UNIVERSE_URL doit être une URL https.",
   "PAPILOT_UNIVERSE_URL must be an https URL.": "PAPILOT_UNIVERSE_URL doit être une URL https.",
   "PDF review preparation was stopped.": "La préparation de la révision du PDF a été arrêtée.",
   "Paper name is too long.": "Le nom de l’article est trop long.",

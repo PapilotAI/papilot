@@ -635,9 +635,10 @@ export async function buildApp(options: AppOptions) {
     return { model: b.model as string | undefined, effort: b.effort as string | undefined, serviceTier: b.serviceTier === undefined ? undefined : string(b.serviceTier, 'Service tier', 64) };
   };
   app.get('/api/projects/create-defaults', () => creations!.defaults());
-  app.get('/api/universe', async () => {
+  app.get<{ Querystring: { format?: string } }>('/api/universe', async request => {
     if (!universe) return { templates: [], error: 'Templates are not available here.' };
-    try { return { templates: await universe.templates() }; }
+    const format = request.query.format === 'typst' ? 'typst' : 'latex';
+    try { return { templates: await universe.templates(false, format) }; }
     catch (error) { return { templates: [], error: (error as Error).message }; }
   });
   app.post('/api/projects/create', request => { requireMultiPaper(); return creations!.create((request.body || {}) as any, (root, name) => workspace.addProject(root, name)); });

@@ -886,4 +886,13 @@ export const zhCN: Record<string, string> = {
   "{n} notes on the document": "文档上的 {n} 条批注",
   "Print or save as PDF": "打印或另存为 PDF",
   "{title} change review": "{title} 改动审阅",
+  "Format": "格式",
+  "Page style": "页面样式",
+  "Serif academic reading": "衬线学术阅读排版",
+  "GitHub Flavored Markdown": "GitHub 风格 Markdown",
+  "Conference rebuttal style": "会议 Rebuttal 紧凑排版",
+  "Narrow": "较窄",
+  "Wide": "较宽",
+  "Full width": "全宽",
+  "{words} words · {chars} chars": "{words} 词 · {chars} 字符",
 };

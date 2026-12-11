@@ -40,6 +40,7 @@ Summarize your findings and next steps here.
 \end{document}
 `;
 const ignores = '*.aux\n*.log\n*.fls\n*.fdb_latexmk\n*.synctex.gz\n*.toc\n*.out\nmain.pdf\n.DS_Store\n';
+const typstIgnores = 'main.pdf\n.DS_Store\n';
 type Input = { id?: unknown; name?: unknown; parent?: unknown; template?: unknown; example?: unknown };
 type Receipt = { id: string; name: string; parent: string; root: string; dev: number; ino: number; prepared: boolean; example?: boolean; template?: TemplateChoice & { sha256: string } };
 const starterFiles = (example: boolean) => new Map<string, string | Buffer>([['main.tex', example ? EXAMPLE_PAPER_SOURCE : NEW_PAPER_SOURCE], ['.gitignore', ignores]]);
@@ -79,7 +80,7 @@ export class PaperCreations {
     let parent: string;
     try { parent = realPath(expanded); if (!fs.statSync(parent).isDirectory()) throw new Error(); }
     catch { throw new Error('Choose an existing folder to save the paper in.'); }
-    const key = JSON.stringify([name, parent, template ? template.id + '@' + template.version : '', example]), running = this.pending.get(id);
+    const key = JSON.stringify([name, parent, template ? `${template.format ?? 'latex'}:${template.id}@${template.version}` : '', example]), running = this.pending.get(id);
     if (running) {
       if (running.key !== key) throw new Error('This creation request already belongs to another paper.');
       return running.work;
@@ -94,14 +95,14 @@ export class PaperCreations {
     let receipt: Receipt;
     const save = () => { fs.writeFileSync(receiptFile + '.tmp', JSON.stringify(receipt), { mode: 0o600 }); fs.renameSync(receiptFile + '.tmp', receiptFile); };
     const saved = fs.existsSync(receiptFile) ? JSON.parse(fs.readFileSync(receiptFile, 'utf8')) as Receipt : undefined;
-    if (saved && (saved.name !== name || saved.parent !== parent || saved.root !== root || saved.template?.id !== template?.id || saved.template?.version !== template?.version || Boolean(saved.example) !== example)) throw new Error('This creation request already belongs to another paper.');
+    if (saved && (saved.name !== name || saved.parent !== parent || saved.root !== root || saved.template?.id !== template?.id || saved.template?.version !== template?.version || (saved.template?.format ?? 'latex') !== (template?.format ?? 'latex') || Boolean(saved.example) !== example)) throw new Error('This creation request already belongs to another paper.');
     // Download before touching the disk, so an offline attempt leaves nothing behind.
     let starter = starterFiles(example), chosen: UniverseTemplate | undefined;
     if (template && !saved?.prepared) {
       const downloaded = await this.universe!.download(template, saved?.template?.sha256);
       chosen = downloaded.template;
       starter = new Map<string, string | Buffer>(downloaded.files);
-      if (!starter.has('.gitignore')) starter.set('.gitignore', ignores);
+      if (!starter.has('.gitignore')) starter.set('.gitignore', chosen.format === 'typst' ? typstIgnores : ignores);
     }
     if (saved) {
       receipt = saved;
@@ -113,7 +114,7 @@ export class PaperCreations {
         throw new Error('Could not create the paper folder. Check the save location and its permissions.');
       }
       const stat = fs.lstatSync(root);
-      receipt = { id, name, parent, root, dev: stat.dev, ino: stat.ino, prepared: false, ...(example ? { example: true } : {}), ...(chosen ? { template: { id: chosen.id, version: chosen.version, sha256: chosen.archive.sha256 } } : {}) };
+      receipt = { id, name, parent, root, dev: stat.dev, ino: stat.ino, prepared: false, ...(example ? { example: true } : {}), ...(chosen ? { template: { id: chosen.id, version: chosen.version, ...(chosen.format === 'typst' ? { format: 'typst' as const } : {}), sha256: chosen.archive.sha256 } } : {}) };
       try { save(); } catch (error) { fs.rmdirSync(root); throw error; }
     }
     function owned() {
@@ -130,7 +131,7 @@ export class PaperCreations {
           catch (error) { if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error; }
         }
         await prepareRepository(root, chosen ? `Create paper from ${chosen.name} (${chosen.id} ${chosen.version}) in Papilot` : 'Create paper in Papilot');
-        if (chosen) await rememberMain(root, chosen.main, chosen.engine);
+        if (chosen) await rememberMain(root, chosen.main, chosen.format === 'typst' ? '' : chosen.engine);
         receipt.prepared = true; save();
       } catch (error) {
         // Directory ownership does not imply ownership of everything inside:

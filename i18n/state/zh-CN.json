@@ -1395,9 +1395,9 @@
     "model": "gemini-4-argon-medium"
   },
   "Show more": {
-    "revision": "c08cf00e85b99b606850a9176caf9e4748248fb0419b72d056fe22649f20fb81",
+    "revision": "45770187732d109836dc23715615d1425c731c6dbf6626893bc7b323e00e6261",
     "textHash": "331af79f34e7a551441d0aa5c2a4eebaccea5f2a3db89f87bad09d66080fc384",
-    "model": "gemini-4-argon-medium"
+    "model": "Gemini 4 Carbon (Medium)"
   },
   "Show prompt": {
     "revision": "391629f5c2fc193a9b3be04b1a0e8e02113b938925684304bf879f4103bbed9a",
