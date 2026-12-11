@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { bibliographyReport, documentFiles } from '../../../engine/src/core/bib.ts';
 import { detectMain, formatOf, loadProject } from '../../../engine/src/core/config.ts';
-import { typstBalanced, typstLabels, typstSource } from '../../../engine/src/core/markup.ts';
+import { typstBalanced, typstLabels, typstScan, typstSource } from '../../../engine/src/core/markup.ts';
 import { buildOutline } from '../../../engine/src/core/outline.ts';
 import { SynctexIndex } from '../../../engine/src/render/synctex.ts';
 import { textMapFile } from '../../../engine/src/render/text-map.ts';
@@ -43,10 +43,15 @@ export interface PaperMap {
 }
 
 export function reader(root: string) {
+  const base = fs.realpathSync(root);
   return (file: string) => {
-    const target = path.resolve(root, file);
-    if (target !== root && !target.startsWith(root + path.sep)) return null;
-    try { return fs.statSync(target).isFile() ? fs.readFileSync(target, 'utf8') : null; } catch { return null; }
+    const target = path.resolve(base, file);
+    if (target !== base && !target.startsWith(base + path.sep)) return null;
+    try {
+      const real = fs.realpathSync(target);
+      if (real !== base && !real.startsWith(base + path.sep)) return null;
+      return fs.statSync(real).isFile() ? fs.readFileSync(real, 'utf8') : null;
+    } catch { return null; }
   };
 }
 const cap = <T>(items: T[], limit: number, show: (item: T) => string) =>
@@ -116,14 +121,14 @@ export function outlineOf(traced: Traced): Heading[] {
       ranges: heading.ranges, parent: parent ? ids.get(parent) : null, page: heading.page, changed: heading.changed };
   });
 }
-function typstMain(root: string): string | null {
+function typstProject(root: string): { main: string; sourceDir?: string } | null {
   try {
     const project = loadProject(root);
-    return project.format === 'typst' ? project.main : null;
+    return project.format === 'typst' ? { main: project.main, sourceDir: project.source_dir } : null;
   } catch {
     try {
       const main = detectMain(root);
-      return formatOf(main) === 'typst' ? main : null;
+      return formatOf(main) === 'typst' ? { main } : null;
     } catch {
       return null;
     }
@@ -178,7 +183,7 @@ function typstFloats(file: string, source: string): TypstFloat[] {
       if (capStr) caption = capStr[1].replace(/\s+/g, ' ').trim();
     }
     const after = clean.slice(close + 1, close + 120);
-    const label = /^\s*<([A-Za-z0-9_\-:.]+)>/.exec(after)?.[1] ?? '';
+    const label = /^\s*<([\p{L}\p{N}\p{M}_.:-]+)>/u.exec(after)?.[1] ?? '';
     if (!caption && !label) continue;
     const kind = /\btable\s*\(/.test(args) ? 'table' : 'figure';
     found.push({ kind, name: label, file, line: lineAt(clean, m.index), caption });
@@ -192,8 +197,8 @@ export function paperOutline(root: string, compiled: CompiledPaper | null): Head
     const real = fs.realpathSync(root);
     const traced = compiled && fs.existsSync(compiled.pdf) ? readTrace(compiled, real) : null;
     if (traced) return outlineOf(traced);
-    const main = typstMain(real);
-    return main ? buildOutline(reader(real), main).nodes : [];
+    const typst = typstProject(real);
+    return typst ? buildOutline(reader(real), typst.main, typst.sourceDir).nodes : [];
   } catch { return []; }
 }
 
@@ -206,10 +211,11 @@ export async function paperMap(root: string, options: { compiled?: CompiledPaper
     const read = reader(root);
     let traced: Traced | null = null;
     try { traced = compiled && fs.existsSync(compiled.pdf) ? readTrace(compiled, root) : null; } catch { traced = null; }
-    const typstRoot = !traced?.main ? typstMain(root) : null;
-    if (typstRoot) {
-      const { files, bibs } = documentFiles(read, typstRoot);
-      const outline = buildOutline(read, typstRoot).nodes;
+    const typst = !traced?.main ? typstProject(root) : null;
+    if (typst) {
+      const { main: typstRoot, sourceDir } = typst;
+      const { files, bibs } = documentFiles(read, typstRoot, sourceDir);
+      const outline = buildOutline(read, typstRoot, sourceDir).nodes;
       result.main = typstRoot;
       result.files = files;
       result.bibs = bibs;
@@ -237,7 +243,8 @@ export async function paperMap(root: string, options: { compiled?: CompiledPaper
       for (const [file, source] of result.sources) {
         if (!file.toLowerCase().endsWith('.typ')) continue;
         floats.push(...typstFloats(file, source));
-        for (const label of typstLabels(typstSource(source)))
+        const scanned = typstScan(source);
+        for (const label of typstLabels(scanned.source, scanned.codeStrings))
           allLabels.push({ name: label.name, file, line: lineAt(source, label.at) });
       }
       if (floats.length) lines.push('', `Floats (${floats.length}):`, ...floats.slice(0, 40).map(item => `- ${item.kind}${item.name ? ` ${item.name}` : ''} ${item.file}:${item.line}${item.caption ? ` "${item.caption.slice(0, 90)}${item.caption.length > 90 ? '…' : ''}"` : ''}`),
@@ -247,7 +254,7 @@ export async function paperMap(root: string, options: { compiled?: CompiledPaper
       lines.push('', `Labels: ${allLabels.length} set.${others.length ? ` Besides headings and floats: ${cap(others, 30, label => `${label.name} (${label.file}:${label.line})`)}` : ''}`);
 
       try {
-        const report = bibliographyReport({ read, main: typstRoot, outline });
+        const report = bibliographyReport({ read, main: typstRoot, outline, sourceDir });
         const citedCount = report.entries.filter(entry => entry.cited.length > 0).length;
         lines.push('', `References: ${report.entries.length} ${report.entries.length === 1 ? 'entry' : 'entries'} in ${bibs.join(', ') || 'no bibliography file'}, ${citedCount} cited.`);
         const missing = [...new Set(report.missing.map(item => item.key))];
@@ -346,7 +353,7 @@ export function outlineLines(nodes: Heading[], maxLevel: number, sources: Map<st
       if (!isProse(file)) continue;
       for (const [a, b] of list) size += wordCount(sources.get(file) || '', a, b, file);
     }
-    return `${'  '.repeat(Math.max(0, node.level - base))}- ${node.number ? node.number + ' ' : ''}${node.title}${node.page ? ` (p. ${node.page})` : ''} — ${spans(node)} (${compactWords(size)})${node.labels.length ? ` [${node.labels.join(', ')}]` : ''}${node.changed ? ' (its heading line was edited since the build)' : ''}`;
+    return `${'  '.repeat(Math.min(16, Math.max(0, node.level - base)))}- ${node.number ? node.number + ' ' : ''}${node.title}${node.page ? ` (p. ${node.page})` : ''} — ${spans(node)} (${compactWords(size)})${node.labels.length ? ` [${node.labels.join(', ')}]` : ''}${node.changed ? ' (its heading line was edited since the build)' : ''}`;
   });
 }
 

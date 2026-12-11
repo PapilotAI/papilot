@@ -117,9 +117,9 @@ export class Build {
     this.document = new PdfDocument(info.pdf);
     this.margins = new Margins(this.document);
     this.locator = new Locator(this);
-    const outline = buildOutline((n) => this.read(n), main);
+    const outline = buildOutline((n) => this.read(n), main, sourceDir);
     this.outline = outline.nodes;
-    this.bodyFiles = markupBodyFiles((name) => this.read(name), main) ?? bodyFiles((name) => this.read(name), main);
+    this.bodyFiles = markupBodyFiles((name) => this.read(name), main, sourceDir) ?? bodyFiles((name) => this.read(name), main);
     this.slides = /\\documentclass\s*(?:\[[^\]]*\]\s*)?\{beamer\}/.test(
       structuralSource(this.read(main) ?? ""),
     );
@@ -142,12 +142,16 @@ export class Build {
     );
   }
   read(name: string) {
-    const root = path.resolve(this.info.root);
-    const file = path.resolve(this.path(name));
-    if (file !== root && !file.startsWith(root + path.sep)) return null;
-    return fs.existsSync(file) && fs.statSync(file).isFile()
-      ? fs.readFileSync(file, "utf8")
-      : null;
+    try {
+      const root = fs.realpathSync(this.info.root);
+      const file = path.resolve(this.path(name));
+      if (file !== root && !file.startsWith(root + path.sep)) return null;
+      const real = fs.realpathSync(file);
+      if (real !== root && !real.startsWith(root + path.sep)) return null;
+      return fs.statSync(real).isFile() ? fs.readFileSync(real, "utf8") : null;
+    } catch {
+      return null;
+    }
   }
   close() {
     this.document.close();

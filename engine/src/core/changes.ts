@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { Repo, within } from "./git.ts";
 import { groups, opcodes } from "./diff.ts";
-import { entrySpans } from "./bib.ts";
+import { entrySpans, isHayagrivaText } from "./bib.ts";
 import { consolidateRewrites, textEdits } from "./text-edits.ts";
 import { groupEnvironmentEdits } from "./environment-edits.ts";
 import type { Scope, Unit, Op } from "../types.ts";
@@ -64,8 +64,12 @@ export function unitsOf(
     const left = binary ? [] : splitLines(a!),
       right = binary ? [] : splitLines(b!);
     let hunks = binary ? [] : groups(opcodes(left, right), 0);
-    if (!binary && file.endsWith(".bib"))
-      hunks = byEntry(hunks, entrySpans(a!), entrySpans(b!));
+    const isBib =
+      !binary &&
+      (file.endsWith(".bib") ||
+        (/\.ya?ml$/i.test(file) && (isHayagrivaText(a!) || isHayagrivaText(b!))));
+    if (isBib)
+      hunks = byEntry(hunks, entrySpans(a!, file), entrySpans(b!, file));
     const whole =
       binary || status !== "modified" || isFigure(file) || !hunks.length;
     if (whole) hunks = [[["replace", 0, left.length, 0, right.length]]];
@@ -77,7 +81,7 @@ export function unitsOf(
     const l = offsets(left),
       r = offsets(right);
     const fine =
-      !whole && !file.endsWith(".bib")
+      !whole && !isBib
         ? groupEnvironmentEdits(a!, b!, consolidateRewrites(a!, b!, textEdits(a!, b!)))
         : null;
     const lineAt = (offsets: number[], offset: number) => {

@@ -4,21 +4,56 @@ import { formatOf } from "./config.ts";
 /** Source files whose lines are typeset: TeX, Typst and Markdown. */
 export const isMarkup = (file: string) => /\.(?:tex|typ|md|markdown)$/i.test(file);
 
-/** Typst source with comments (`//`, nested `/* ... *\/`) and raw blocks/spans
- *  blanked to spaces, preserving exact character offsets and line breaks. */
-export function typstSource(text: string): string {
+/** Shared Typst Unicode label and reference patterns (matching Typst's lexer). */
+export const TYPST_LABEL_RE = /<([\p{L}\p{N}\p{M}_.:-]+)>/gu;
+export const TYPST_REF_RE = /(?<![A-Za-z0-9._%+\\-])@([\p{L}\p{N}_][\p{L}\p{N}\p{M}_.:-]*)/gu;
+
+export interface TypstScan {
+  /** Comments and raw spans blanked to spaces, preserving offsets and line breaks. */
+  source: string;
+  /** Ranges `[start, end)` of string literals in Typst code mode (not markup quotes). */
+  codeStrings: [number, number][];
+}
+
+const CODE_STATEMENT = /^#(?:let|import|include|set|show|return)\b/;
+const CODE_CALL = /^#(?:[A-Za-z_][\p{L}\p{N}_-]*(?:\.[A-Za-z_][\p{L}\p{N}_-]*)*)\s*\(/u;
+
+/** Single-pass mode-aware Typst scanner that blanks comments and raw blocks/spans
+ *  while keeping code-mode string literals intact and recording their spans. */
+export function typstScan(text: string, initialMode: "markup" | "code" = "markup"): TypstScan {
   const out = text.split("");
+  const codeStrings: [number, number][] = [];
   const blank = (from: number, to: number) => {
     for (let k = from; k < to; k++)
       if (out[k] !== "\n" && out[k] !== "\r") out[k] = " ";
   };
+  type Frame = { mode: "markup" | "code"; close: ")" | "}" | "]" | "eol" };
+  const stack: Frame[] = [{ mode: initialMode, close: "eol" }];
+  const mode = () => stack.at(-1)!.mode;
+
   let i = 0;
   while (i < text.length) {
     const ch = text[i];
+    const inCode = mode() === "code";
+
+    // Code-mode string literals: never start comments or markup citations inside them.
+    if (inCode && ch === '"') {
+      const start = i++;
+      while (i < text.length && text[i] !== '"') {
+        if (text[i] === "\\") i++;
+        i++;
+      }
+      if (i < text.length) i++;
+      codeStrings.push([start, i]);
+      continue;
+    }
+
     if (ch === "\\") {
       i += 2;
       continue;
     }
+
+    // Raw spans/blocks exist in both markup and code mode.
     if (ch === "`") {
       const start = i;
       let ticks = 0;
@@ -41,9 +76,10 @@ export function typstSource(text: string): string {
       blank(start, i);
       continue;
     }
+
     if (ch === "/" && text[i + 1] === "/") {
-      // URL schemes like https:// in markup or strings are not comments.
-      if (i > 0 && text[i - 1] === ":") {
+      // URL schemes like https:// in markup are auto-links, not comments.
+      if (!inCode && i > 0 && text[i - 1] === ":") {
         i += 2;
         continue;
       }
@@ -53,6 +89,7 @@ export function typstSource(text: string): string {
       blank(start, i);
       continue;
     }
+
     if (ch === "/" && text[i + 1] === "*") {
       const start = i;
       let depth = 1;
@@ -71,9 +108,81 @@ export function typstSource(text: string): string {
       blank(start, i);
       continue;
     }
+
+    if (inCode) {
+      const top = stack.at(-1)!;
+      if (ch === "(") {
+        stack.push({ mode: "code", close: ")" });
+        i++;
+        continue;
+      }
+      if (ch === "{") {
+        stack.push({ mode: "code", close: "}" });
+        i++;
+        continue;
+      }
+      if (ch === "[") {
+        stack.push({ mode: "markup", close: "]" });
+        i++;
+        continue;
+      }
+      if (stack.length > 1 && ch === top.close) {
+        stack.pop();
+        i++;
+        continue;
+      }
+      if (stack.length > 1 && top.close === "eol" && (ch === "\n" || ch === ";")) {
+        stack.pop();
+        i++;
+        continue;
+      }
+      i++;
+      continue;
+    }
+
+    // Markup mode: close content block if nested inside code.
+    if (stack.length > 1 && ch === "]" && stack.at(-1)!.close === "]") {
+      stack.pop();
+      i++;
+      continue;
+    }
+
+    // Markup -> code transitions starting with `#`.
+    if (ch === "#") {
+      if (text[i + 1] === "{") {
+        stack.push({ mode: "code", close: "}" });
+        i += 2;
+        continue;
+      }
+      if (text[i + 1] === "(") {
+        stack.push({ mode: "code", close: ")" });
+        i += 2;
+        continue;
+      }
+      const slice = text.slice(i, i + 128);
+      const stmt = CODE_STATEMENT.exec(slice);
+      if (stmt) {
+        stack.push({ mode: "code", close: "eol" });
+        i += stmt[0].length;
+        continue;
+      }
+      const call = CODE_CALL.exec(slice);
+      if (call) {
+        stack.push({ mode: "code", close: ")" });
+        i += call[0].length;
+        continue;
+      }
+    }
+
     i++;
   }
-  return out.join("");
+  return { source: out.join(""), codeStrings };
+}
+
+/** Typst source with comments (`//`, nested `/* ... *\/`) and raw blocks/spans
+ *  blanked to spaces, preserving exact character offsets and line breaks. */
+export function typstSource(text: string, initialMode: "markup" | "code" = "markup"): string {
+  return typstScan(text, initialMode).source;
 }
 
 /** Matching closing delimiter for `(` (code mode, skips `"..."` and nested `[...]`) or `[` (content mode). */
@@ -112,92 +221,58 @@ export function typstBalanced(
   return -1;
 }
 
-/** Ranges `[start, end)` of Typst `$ ... $` math spans in comment/raw-blanked source. */
-export function typstMathSpans(source: string): [number, number][] {
-  const spans: [number, number][] = [];
-  const skipString = (at: number) => {
-    let j = at + 1;
-    while (j < source.length && source[j] !== '"') {
-      if (source[j] === "\\") j++;
-      j++;
-    }
-    return j < source.length ? j + 1 : j;
-  };
-  const scanRange = (from: number, to: number) => {
-    let i = from;
-    while (i < to) {
-      const ch = source[i];
-      if (ch === "\\") {
-        i += 2;
-        continue;
-      }
-      // Skip code-mode string literals inside `#func(...)` (e.g. `regex("foo$")`),
-      // while still scanning `[...]` content blocks inside those calls for math.
-      if (ch === "#") {
-        const call = /^#(?:(?:set|show|let)\s+)?[A-Za-z_][A-Za-z0-9_.-]*\s*\(/.exec(source.slice(i, to));
-        if (call) {
-          const open = i + call[0].length - 1;
-          const close = typstBalanced(source, open, "(", ")");
-          if (close >= 0 && close < to) {
-            let j = open + 1;
-            while (j < close) {
-              if (source[j] === "\\") { j += 2; continue; }
-              if (source[j] === '"') { j = skipString(j); continue; }
-              if (source[j] === "[") {
-                const end = typstBalanced(source, j, "[", "]");
-                if (end > j && end <= close) { scanRange(j + 1, end); j = end + 1; continue; }
-              }
-              j++;
-            }
-            i = close + 1;
-            continue;
-          }
-        }
-        // Skip string literal on `#let name = "..."` lines so `#let s = "$"` never opens math.
-        const assign = /^#let\s+[A-Za-z_][A-Za-z0-9_-]*\s*=\s*"/.exec(source.slice(i, to));
-        if (assign) {
-          i = skipString(i + assign[0].length - 1);
-          continue;
-        }
-      }
-      if (ch !== "$") {
-        i++;
-        continue;
-      }
-      const start = i++;
-      while (i < to) {
-        if (source[i] === "\\") {
-          i += 2;
-          continue;
-        }
-        if (source[i] === "$") {
-          i++;
-          spans.push([start, i]);
-          break;
-        }
-        i++;
-      }
-    }
-  };
-  scanRange(0, source.length);
-  return spans;
-}
-
-const inRanges = (ranges: readonly [number, number][], at: number) => {
+export const insideSpan = (ranges: readonly [number, number][], at: number) => {
   let low = 0,
     high = ranges.length - 1;
   while (low <= high) {
     const mid = (low + high) >> 1;
     if (ranges[mid][1] <= at) low = mid + 1;
     else if (ranges[mid][0] > at) high = mid - 1;
-    else return true;
+    else return ranges[mid];
   }
-  return false;
+  return undefined;
 };
 
-/** Splits top-level comma-separated Typst code arguments, respecting strings, `(...)` and `[...]`. */
-export function splitTypstArgs(args: string): string[] {
-  const parts: string[] = [];
+/** Ranges `[start, end)` of Typst `$ ... $` math spans in comment/raw-blanked source,
+ *  skipping `$` characters inside code-mode string literals. */
+export function typstMathSpans(source: string, codeStrings?: readonly [number, number][]): [number, number][] {
+  const strings = codeStrings ?? typstScan(source).codeStrings;
+  const spans: [number, number][] = [];
+  let i = 0;
+  while (i < source.length) {
+    const str = insideSpan(strings, i);
+    if (str) {
+      i = str[1];
+      continue;
+    }
+    if (source[i] === "\\") {
+      i += 2;
+      continue;
+    }
+    if (source[i] !== "$") {
+      i++;
+      continue;
+    }
+    const start = i++;
+    while (i < source.length) {
+      if (source[i] === "\\") {
+        i += 2;
+        continue;
+      }
+      if (source[i] === "$") {
+        i++;
+        spans.push([start, i]);
+        break;
+      }
+      i++;
+    }
+  }
+  return spans;
+}
+
+/** Splits top-level comma-separated Typst code arguments with their exact offsets inside `args`. */
+export function splitTypstArgsWithOffsets(args: string): { text: string; offset: number }[] {
+  const parts: { text: string; offset: number }[] = [];
   let start = 0;
   for (let i = 0; i < args.length; i++) {
     const ch = args[i];
@@ -221,15 +296,39 @@ export function splitTypstArgs(args: string): string[] {
       continue;
     }
     if (ch === ",") {
-      parts.push(args.slice(start, i));
+      parts.push({ text: args.slice(start, i), offset: start });
       start = i + 1;
     }
   }
-  parts.push(args.slice(start));
+  parts.push({ text: args.slice(start), offset: start });
   return parts;
 }
 
-/** The files a Typst file `#include`s (relative to its folder, or `/...` from the project root). */
+/** Splits top-level comma-separated Typst code arguments, respecting strings, `(...)` and `[...]`. */
+export const splitTypstArgs = (args: string) => splitTypstArgsWithOffsets(args).map((p) => p.text);
+
+/** Extracts the positional target `<key>` or `label("key")` from `#cite(...)` or `#ref(...)`
+ *  arguments, returning the key and its exact offset inside `source`. */
+export function typstCallLabelTarget(
+  args: string,
+  argsOffset: number,
+): { key: string; at: number } | null {
+  for (const part of splitTypstArgsWithOffsets(args)) {
+    const lead = part.text.length - part.text.trimStart().length;
+    const trimmed = part.text.trim();
+    if (!trimmed || /^[A-Za-z_][A-Za-z0-9_-]*\s*:/.test(trimmed)) continue;
+    const angle = /^<([\p{L}\p{N}\p{M}_.:-]+)>$/u.exec(trimmed);
+    if (angle) return { key: angle[1], at: argsOffset + part.offset + lead + 1 };
+    const fn = /^label\s*\(\s*"([^"]+)"\s*\)$/.exec(trimmed);
+    if (fn) {
+      const quote = trimmed.indexOf('"');
+      return { key: fn[1], at: argsOffset + part.offset + lead + quote + 1 };
+    }
+  }
+  return null;
+}
+
+/** The files a Typst file `#include`s (relative to its folder, or `/...` from the Typst root). */
 export const typstIncludes = (text: string) =>
   [...typstSource(text).matchAll(/(?<![A-Za-z0-9_.-])#include(?:\s*\(\s*|\s+)"([^"]+)"/g)].map(
     (match) => match[1],
@@ -241,7 +340,7 @@ export const typstLocalImports = (text: string, codeMode = false) => {
   const pattern = codeMode
     ? /(?<![A-Za-z0-9_.-])#?import(?:\s*\(\s*|\s+)"([^"]+)"/g
     : /(?<![A-Za-z0-9_.-])#import(?:\s*\(\s*|\s+)"([^"]+)"/g;
-  return [...typstSource(text).matchAll(pattern)]
+  return [...typstSource(text, codeMode ? "code" : "markup").matchAll(pattern)]
     .map((match) => match[1])
     .filter((target) => !target.startsWith("@"));
 };
@@ -283,14 +382,18 @@ export function typstBibliographies(source: string): { paths: string[]; full: bo
   return { paths, full };
 }
 
-/** Label definitions `<name>` attached to Typst elements (not `cite(<key>)` / `ref(<key>)` / `#show <lbl>:` args). */
-export function typstLabels(source: string): { name: string; at: number }[] {
-  const math = typstMathSpans(source);
+/** Label definitions `<name>` attached to Typst elements (not `cite(<key>)` / `ref(<key>)` / `#show <lbl>:` / code strings). */
+export function typstLabels(
+  source: string,
+  codeStrings?: readonly [number, number][],
+): { name: string; at: number }[] {
+  const strings = codeStrings ?? typstScan(source).codeStrings;
+  const math = typstMathSpans(source, strings);
   const found: { name: string; at: number }[] = [];
-  for (const match of source.matchAll(/<([A-Za-z0-9_\-:.]+)>/g)) {
+  for (const match of source.matchAll(TYPST_LABEL_RE)) {
     const at = match.index;
     const after = at + match[0].length;
-    if (inRanges(math, at)) continue;
+    if (insideSpan(strings, at) || insideSpan(math, at)) continue;
     if (at > 0 && (source[at - 1] === "\\" || source[at - 1] === "<")) continue;
     if (source[after] === ">") continue;
     // Skip `#show <label>:` rules (label followed by `:` after optional horizontal spaces).
@@ -331,27 +434,42 @@ export const resolveTypstPath = (fromFile: string, target: string, rootDir = "")
       )
     : path.posix.normalize(path.posix.join(path.posix.dirname(fromFile), target));
 
-/** Resolves a Typst path safely within the repository, supporting `/...` against repo root or `main`'s folder. */
+/** Resolves a Typst path safely within the repository, honoring Typst's `--root` (`sourceDir`)
+ *  for `/...` paths (defaulting to `main`'s folder before falling back to repository root). */
 export function resolveTypstTarget(
   read: (file: string) => string | null | undefined,
   fromFile: string,
   target: string,
   main: string,
+  sourceDir?: string,
 ): string | null {
-  const primary = resolveTypstPath(fromFile, target);
-  if (!target.startsWith("/")) return isSafeTypstPath(primary) ? primary : null;
-  if (isSafeTypstPath(primary) && read(primary) != null) return primary;
+  if (!target.startsWith("/")) {
+    const rel = resolveTypstPath(fromFile, target);
+    return isSafeTypstPath(rel) ? rel : null;
+  }
+  // When sourceDir is explicitly configured (including ""), match `typst compile --root <sourceDir>`.
+  if (sourceDir !== undefined) {
+    const resolved = resolveTypstPath(fromFile, target, sourceDir);
+    return isSafeTypstPath(resolved) ? resolved : null;
+  }
   const mainDir = path.posix.dirname(main);
   if (mainDir && mainDir !== ".") {
     const underMain = resolveTypstPath(fromFile, target, mainDir);
     if (isSafeTypstPath(underMain) && read(underMain) != null) return underMain;
   }
-  return isSafeTypstPath(primary) ? primary : null;
+  const primary = resolveTypstPath(fromFile, target, "");
+  if (isSafeTypstPath(primary) && read(primary) != null) return primary;
+  const fallback = mainDir && mainDir !== "." ? resolveTypstPath(fromFile, target, mainDir) : primary;
+  return isSafeTypstPath(fallback) ? fallback : null;
 }
 
 /** The files the body of a Typst or Markdown document reads, from its root
  *  document; null for TeX, whose inputs tex-source.ts follows. */
-export function markupBodyFiles(read: (file: string) => string | null | undefined, main: string) {
+export function markupBodyFiles(
+  read: (file: string) => string | null | undefined,
+  main: string,
+  sourceDir?: string,
+) {
   const format = formatOf(main);
   if (format === "latex") return null;
   const files = new Set<string>();
@@ -362,7 +480,7 @@ export function markupBodyFiles(read: (file: string) => string | null | undefine
     files.add(file);
     if (format === "typst")
       for (const included of typstIncludes(text)) {
-        const target = resolveTypstTarget(read, file, included, main);
+        const target = resolveTypstTarget(read, file, included, main, sourceDir);
         if (target) walk(target);
       }
   };

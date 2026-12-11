@@ -15,6 +15,7 @@ import {
 import { Builder, BuildError } from "../../src/core/build.ts";
 import { detectMain, formatOf, loadProject } from "../../src/core/config.ts";
 import { Repo } from "../../src/core/git.ts";
+import { unitsOf } from "../../src/core/changes.ts";
 import { buildOutline } from "../../src/core/outline.ts";
 import { which } from "../../src/core/process.ts";
 import { typesetWords } from "../../src/render/round.ts";
@@ -239,36 +240,36 @@ it("extracts Typst bibliographies, citations, citing/uncited sentences and exclu
     [
       "smith2020",
       [
-        "main.typ:6 (1 Introduction)",
-        "main.typ:11 (1 Introduction)",
-        "sections/eval.typ:2 (2 Evaluation)",
+        "main.typ:6 (Introduction)",
+        "main.typ:11 (Introduction)",
+        "sections/eval.typ:2 (Evaluation)",
       ],
     ],
     [
       "jones2021",
       [
-        "main.typ:7 (1 Introduction)",
-        "sections/eval.typ:2 (2 Evaluation)",
+        "main.typ:7 (Introduction)",
+        "sections/eval.typ:2 (Evaluation)",
       ],
     ],
     ["unused2019", []],
   ]);
   // Internal labels (@sec:intro, @fig:arch), email, @preview, comments and raw code are NOT missing citations.
   expect(report.missing.map((m) => [m.key, m.file, m.line, m.section])).toEqual([
-    ["missing2025", "main.typ", 11, "1 Introduction"],
+    ["missing2025", "main.typ", 11, "Introduction"],
   ]);
 
   const citing = citingSentences(doc);
   expect(citing.map((s) => ({ keys: s.keys, section: s.section, sentence: s.sentence }))).toEqual([
-    { keys: ["smith2020"], section: "1 Introduction", sentence: "Prior studies confirm this scaling law [smith2020, p. 4]." },
-    { keys: ["jones2021"], section: "1 Introduction", sentence: "[jones2021] introduced an alternative formulation." },
-    { keys: ["missing2025", "smith2020"], section: "1 Introduction", sentence: "Also check missing [missing2025] and CJK citation 已有研究[smith2020]。" },
-    { keys: ["jones2021"], section: "2 Evaluation", sentence: "Our baseline matches previous benchmarks [jones2021]." },
-    { keys: ["smith2020"], section: "2 Evaluation", sentence: "Confirmed in [smith2020]." },
+    { keys: ["smith2020"], section: "Introduction", sentence: "Prior studies confirm this scaling law [smith2020, p. 4]." },
+    { keys: ["jones2021"], section: "Introduction", sentence: "[jones2021] introduced an alternative formulation." },
+    { keys: ["missing2025", "smith2020"], section: "Introduction", sentence: "Also check missing [missing2025] and CJK citation 已有研究[smith2020]。" },
+    { keys: ["jones2021"], section: "Evaluation", sentence: "Our baseline matches previous benchmarks [jones2021]." },
+    { keys: ["smith2020"], section: "Evaluation", sentence: "Confirmed in [smith2020]." },
   ]);
 
   const uncited = uncitedSentences(doc);
-  expect(uncited.some((s) => s.sentence.includes("long-horizon convergence") && s.section === "1 Introduction")).toBe(true);
+  expect(uncited.some((s) => s.sentence.includes("long-horizon convergence") && s.section === "Introduction")).toBe(true);
   expect(uncited.some((s) => s.sentence.includes("set page"))).toBe(false);
 
   // Standalone citations() call respects per-file labels.
@@ -365,10 +366,10 @@ it("tracks Typst bibliography changes and newly missing citations in referenceCh
     newDoc,
   );
   expect(refs?.entries.map((e) => [e.key, e.status, e.cited.map((c) => c.section)])).toEqual([
-    ["b", "added", ["1 Intro"]],
+    ["b", "added", ["Intro"]],
   ]);
   expect(refs?.missing).toEqual([
-    { key: "nope", file: "main.typ", line: 2, unit: "u1", section: "1 Intro" },
+    { key: "nope", file: "main.typ", line: 2, unit: "u1", section: "Intro" },
   ]);
 });
 
@@ -461,4 +462,84 @@ it("handles review edge cases: bracketed @cite, multiple inline math spans, half
   const afterFootnote = uncited.find((s) => s.sentence.includes("without a leading bracket"));
   expect(afterFootnote?.sentence.startsWith("This following")).toBe(true);
   expect(uncited.some((s) => s.sentence.includes("Alice"))).toBe(false);
+});
+
+it("handles Astra review findings: bounded heading levels, source_dir priority, code strings, Unicode keys, flow/folded Hayagriva, post-include sections, outlined:false numbering, and YAML entry grouping", () => {
+  // 1. Bounded heading level & numbering default + outlined:false counter step.
+  const numberedFiles: Record<string, string> = {
+    "main.typ": [
+      "#set heading(numbering: \"1.\")",
+      "= First",
+      "#heading(outlined: false)[Hidden Numbered]",
+      "#heading(level: 999999999999)[Clamped Deep]",
+      "= Last",
+      "#include \"sub.typ\"",
+      "Back in main after include, citing @étude and @café.",
+      "#bibliography(\"refs.yml\")",
+    ].join("\n"),
+    "sub.typ": "== Methods\nDetails.\n",
+    "refs.yml": [
+      "étude: {type: book, title: Study, date: 2020}",
+      "café:",
+      "  type: article",
+      "  title: >",
+      "    Folded",
+      "    Title",
+      "  date: 2021",
+    ].join("\n"),
+  };
+  const readN = (f: string) => numberedFiles[f] ?? null;
+  const outN = buildOutline(readN, "main.typ");
+  // `Hidden Numbered` advances counter to 2 even though omitted from outline, so `Last` is 3!
+  expect(outN.nodes.map((n) => [n.number, n.title, n.level])).toEqual([
+    ["1", "First", 2],
+    ["2.0.0.0.0.0.0.0.0.1", "Clamped Deep", 11],
+    ["3", "Last", 2],
+    ["3.1", "Methods", 3],
+  ]);
+  const repN = bibliographyReport({ read: readN, main: "main.typ", outline: outN.nodes });
+  expect(repN.missing).toEqual([]);
+  expect(repN.entries.map((e) => [e.key, Object.fromEntries(e.fields.map((f) => [f.name, f.value])).title, e.cited.map((c) => c.section)])).toEqual([
+    ["étude", "Study", ["3.1 Methods"]],
+    ["café", "Folded Title", ["3.1 Methods"]],
+  ]);
+
+  // 2. sourceDir root priority: paper/refs.yml wins over repo-root refs.yml.
+  const multiPaper: Record<string, string> = {
+    "refs.yml": "wrong: {type: misc, title: Wrong Root}\n",
+    "paper/refs.yml": "right: {type: misc, title: Right Paper}\n",
+    "paper/main.typ": "= Intro\nSee @right.\n#bibliography(\"/refs.yml\")\n",
+  };
+  expect(documentFiles((f) => multiPaper[f] ?? null, "paper/main.typ", "paper").bibs).toEqual(["paper/refs.yml"]);
+  expect(documentFiles((f) => multiPaper[f] ?? null, "paper/main.typ").bibs).toEqual(["paper/refs.yml"]);
+
+  // 3. Code-mode strings with `@ghost` and `/*` do not create false citations or hide real ones;
+  //    multiline `#cite(supplement: [real], <real>)` anchors to `<real>`'s line, not supplement's.
+  const codeStrDoc: Record<string, string> = {
+    "main.typ": [
+      "#let person = \"@ghost\"",
+      "#let delimiter = \"/*\"",
+      "See @real here.",
+      "#cite(",
+      "  supplement: [real],",
+      "  form: \"prose\",",
+      "  <real>,",
+      ")",
+      "#bibliography(\"refs.bib\")",
+    ].join("\n"),
+    "refs.bib": "@article{real, title={Real Work}, year={2024}}\n",
+  };
+  const repCode = bibliographyReport({
+    read: (f) => codeStrDoc[f] ?? null,
+    main: "main.typ",
+    outline: buildOutline((f) => codeStrDoc[f] ?? null, "main.typ").nodes,
+  });
+  expect(repCode.missing).toEqual([]);
+  expect(repCode.entries[0].cited.map((c) => c.line)).toEqual([3, 7]);
+
+  // 4. Hayagriva YAML edits to two fields of one entry group into a single atomic unit.
+  const oldYml = Buffer.from("smith2020:\n  type: article\n  title: Old Title\n  author: Alice Smith\n  date: 2020\n");
+  const newYml = Buffer.from("smith2020:\n  type: article\n  title: New Title\n  author: Alice Smith\n  date: 2024\n");
+  const yamlUnits = unitsOf(["refs.yml"], { "refs.yml": oldYml }, { "refs.yml": newYml }, () => false);
+  expect(yamlUnits).toHaveLength(1);
 });

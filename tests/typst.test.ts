@@ -195,11 +195,14 @@ test('paperMap, paperOutline, Writer tools and libraryInputs work on multi-file 
   const root = folder(t, {
     'main.typ': [
       '#set document(title: "Typst Systems Paper")',
+      '#set heading(numbering: "1.")',
       '#let accent(x) = strong(x)',
+      '#let person = "@ghost"',
       '= Introduction <sec:intro>',
       'We evaluate #accent[fast] compilers following @smith2020 and @missing2025.',
+      'Our #text("result") holds for @étude.',
       '#figure([diagram], caption: [System architecture]) <fig:arch>',
-      'As illustrated in @fig:arch and #cite(<smith2020>).',
+      'As illustrated in @fig:arch and #cite(form: "prose", <smith2020>).',
       '#include "sections/method.typ"',
       '#bibliography("refs.bib")',
     ].join('\n'),
@@ -213,6 +216,11 @@ test('paperMap, paperOutline, Writer tools and libraryInputs work on multi-file 
       '  title = {Fast Compilers for Everyone},',
       '  author = {Smith, Alice},',
       '  year = {2020},',
+      '}',
+      '@book{étude,',
+      '  title = {Étude Typographique},',
+      '  author = {Martin, Claire},',
+      '  year = {2022},',
       '}',
     ].join('\n'),
   });
@@ -231,8 +239,8 @@ test('paperMap, paperOutline, Writer tools and libraryInputs work on multi-file 
   assert.match(map.text, /Title \(main\.typ:1\): Typst Systems Paper/);
   assert.match(map.text, /1 Introduction/);
   assert.match(map.text, /2 Method/);
-  assert.match(map.text, /figure fig:arch main\.typ:5 "System architecture"/);
-  assert.match(map.text, /References: 1 entry in refs\.bib, 1 cited\./);
+  assert.match(map.text, /figure fig:arch main\.typ:8 "System architecture"/);
+  assert.match(map.text, /References: 2 entries in refs\.bib, 2 cited\./);
   assert.match(map.text, /Cited but missing from the bibliography: missing2025/);
 
   const host: ToolHost = {
@@ -255,7 +263,8 @@ test('paperMap, paperOutline, Writer tools and libraryInputs work on multi-file 
 
   assert.match(await call('paper_outline', { section: 'Method' }), /2 Method.*sections\/method\.typ:1-3/);
   assert.match(await call('read_file', { section: 'sec:method' }), /Our #accent\[pipeline\] runs in linear time/);
-  assert.match(await call('search_text', { query: 'evaluate fast compilers' }), /main\.typ:4/);
+  assert.match(await call('search_text', { query: 'evaluate fast compilers' }), /main\.typ:6/);
+  assert.match(await call('search_text', { query: 'Our result holds' }), /main\.typ:7/);
 
   // A document with no #set document(title: ...) must not pick up #bibliography(..., title: [References]).
   const noTitleRoot = folder(t, {
@@ -265,24 +274,75 @@ test('paperMap, paperOutline, Writer tools and libraryInputs work on multi-file 
   assert.match((await paperMap(noTitleRoot)).text, /Title: none detected\./);
 
   const introRefs = await call('find_references', { name: 'sec:intro' });
-  assert.match(introRefs, /^label: main\.typ:3:/m);
+  assert.match(introRefs, /^label: main\.typ:5:/m);
   assert.match(introRefs, /^reference: sections\/method\.typ:3:/m);
 
   const smithRefs = await call('find_references', { name: 'smith2020' });
   assert.match(smithRefs, /^bib entry: refs\.bib:1:/m);
-  assert.match(smithRefs, /^reference: main\.typ:4:/m);
-  assert.match(smithRefs, /^citation: main\.typ:6:/m);
+  assert.match(smithRefs, /^reference: main\.typ:6:/m);
+  assert.match(smithRefs, /^citation: main\.typ:9:/m);
+
+  const unicodeRefs = await call('find_references', { name: 'étude' });
+  assert.match(unicodeRefs, /^bib entry: refs\.bib:6:/m);
+  assert.match(unicodeRefs, /^reference: main\.typ:7:/m);
+
+  // Code string `"@ghost"` is not reported by find_references or libraryInputs.
+  assert.match(await call('find_references', { name: 'ghost' }), /appears nowhere/);
 
   const macroRefs = await call('find_references', { name: '#accent' });
-  assert.match(macroRefs, /^definition: main\.typ:2:/m);
-  assert.match(macroRefs, /^use: main\.typ:4:/m);
+  assert.match(macroRefs, /^definition: main\.typ:3:/m);
+  assert.match(macroRefs, /^use: main\.typ:6:/m);
   assert.match(macroRefs, /^use: sections\/method\.typ:2:/m);
 
   const lib = await libraryInputs(root, false);
   assert.deepEqual(lib.result.bibs, ['refs.bib']);
-  assert.equal(lib.result.entries.length, 1);
+  assert.equal(lib.result.entries.length, 2);
   assert.equal(lib.result.entries[0].key, 'smith2020');
   assert.equal(lib.result.entries[0].cited.length, 2);
   assert.deepEqual(lib.result.missing.map(m => m.key), ['missing2025']);
   assert.ok(lib.sentences.some(s => s.keys.includes('smith2020') && s.section === '1 Introduction'));
+});
+
+test('Writer and Library readers block symlink escapes outside the worktree, and add_reference supports declared Hayagriva YAML', async t => {
+  const outside = folder(t, { 'secret.bib': '@article{leaked, title={Top Secret}, year={2025}}\n', 'secret.typ': '= Leaked Secret\n' });
+  const root = folder(t, {
+    'main.typ': '= Intro\n#include "link.typ"\nSee @existing.\n#bibliography("refs.yml")\n',
+    'refs.yml': 'existing:\n  type: article\n  title: Existing Study\n  date: 2023\n',
+    'config.yml': 'name: ci\non: push\n',
+  });
+  fs.symlinkSync(path.join(outside, 'secret.typ'), path.join(root, 'link.typ'));
+  fs.symlinkSync(path.join(outside, 'secret.bib'), path.join(root, 'leak.bib'));
+  await prepareRepository(root);
+
+  // Symlinked `#include "link.typ"` must not be read into outline or map.
+  const map = await paperMap(root);
+  assert.equal(map.outline.some(n => n.title === 'Leaked Secret'), false);
+  const lib = await libraryInputs(root, false);
+  assert.equal(lib.result.entries.some(e => e.key === 'leaked'), false);
+
+  // `add_reference` adds verified entries to a declared Hayagriva YAML file and rejects unrelated YAML files.
+  const host: ToolHost = {
+    cwd: root,
+    mode: () => 'full',
+    approve: async () => true,
+    ask: async () => [],
+    papilot: async () => ({ success: false, text: 'not used' }),
+    lastBuild: () => null,
+    recordBuild: () => {},
+    chore: () => null,
+    enterChore: async () => false,
+    exitChore: () => {},
+    fetch: async () => new Response('@article{added2024, title={Added Work}, author={Doe, Jane and Roe, John}, year={2024}, journal={Nature}, doi={10.1000/xyz}}\n', { status: 200 }),
+  };
+  const addRef = writerTools(host).find(item => item.name === 'add_reference')!;
+  const res = await addRef.execute('call-1', { bib_file: 'refs.yml', doi: '10.1000/xyz', key: 'added2024' } as never, undefined, undefined, undefined as never);
+  const out = (res.content[0] as { text: string }).text;
+  assert.match(out, /Added added2024 to refs\.yml/);
+  const updated = fs.readFileSync(path.join(root, 'refs.yml'), 'utf8');
+  assert.match(updated, /added2024:\n  type: article\n  title: "Added Work"/);
+  assert.match(updated, /doi: "10\.1000\/xyz"/);
+  // Duplicate key in Hayagriva YAML is refused.
+  await assert.rejects(() => addRef.execute('call-2', { bib_file: 'refs.yml', doi: '10.1000/xyz', key: 'added2024' } as never, undefined, undefined, undefined as never), /already has an entry/);
+  // Unrelated YAML config file is refused.
+  await assert.rejects(() => addRef.execute('call-3', { bib_file: 'config.yml', doi: '10.1000/xyz', key: 'x' } as never, undefined, undefined, undefined as never), /declared Hayagriva/);
 });

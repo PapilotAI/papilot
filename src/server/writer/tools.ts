@@ -7,13 +7,13 @@ import { createTwoFilesPatch } from 'diff';
 import { Type, type Static, type TSchema } from '@mariozechner/pi-ai';
 import type { ToolDefinition } from '@mariozechner/pi-coding-agent';
 import { decide, isProse, isText, resolveInside, SKIP_DIRS, toolError, type Action, type WriterMode } from './policy.ts';
-import { documentFiles, parseHayagriva } from '../../../engine/src/core/bib.ts';
+import { documentFiles, isHayagrivaText, parseHayagriva } from '../../../engine/src/core/bib.ts';
 import { detectMain, formatOf, loadProject } from '../../../engine/src/core/config.ts';
-import { typstBalanced, typstLabels, typstMathSpans, typstSource } from '../../../engine/src/core/markup.ts';
+import { TYPST_REF_RE, insideSpan, typstBalanced, typstCallLabelTarget, typstLabels, typstMathSpans, typstScan } from '../../../engine/src/core/markup.ts';
 import { argumentsOf, definitions, documentStart, eachNode, lineAt, literal, parseTex, project, projectTypst, simpleMacros } from './plain-text.ts';
 import { compiledPaper } from './build-map.ts';
 import { outlineLines, paperMap, reader, type BuildNote, type Heading } from './paper-map.ts';
-import { bibKeys, checkBibtex, describeCandidate, fetchBibtex, searchReferences } from './references.ts';
+import { bibKeys, bibtexToHayagriva, checkBibtex, describeCandidate, fetchBibtex, searchReferences } from './references.ts';
 
 // Papilot Writer's tools. They are about the paper (its outline, sections,
 // labels, citations, build and pages) rather than a code base, and each one
@@ -259,10 +259,10 @@ export function writerTools(host: ToolHost): ToolDefinition[] {
       const macro = key.startsWith('\\') || key.startsWith('#') ? key.slice(1) : null;
       const yamlBibs = new Set<string>();
       if (!macro) {
-        let typstEntry: string | null = null;
-        try { const proj = loadProject(root); if (proj.format === 'typst') typstEntry = proj.main; }
-        catch { try { const detected = detectMain(root); if (formatOf(detected) === 'typst') typstEntry = detected; } catch { /* ignore */ } }
-        if (typstEntry) for (const file of documentFiles(reader(root), typstEntry).bibs) if (/\.ya?ml$/i.test(file)) yamlBibs.add(file);
+        let typstEntry: { main: string; sourceDir?: string } | null = null;
+        try { const proj = loadProject(root); if (proj.format === 'typst') typstEntry = { main: proj.main, sourceDir: proj.source_dir }; }
+        catch { try { const detected = detectMain(root); if (formatOf(detected) === 'typst') typstEntry = { main: detected }; } catch { /* ignore */ } }
+        if (typstEntry) for (const file of documentFiles(reader(root), typstEntry.main, typstEntry.sourceDir).bibs) if (/\.ya?ml$/i.test(file)) yamlBibs.add(file);
       }
       const found: string[] = [];
       walk(root, root, 12, (rel, isDir) => {
@@ -286,27 +286,26 @@ export function writerTools(host: ToolHost): ToolDefinition[] {
         }
         // In Typst, blank comments and raw blocks before scanning labels, citations, refs and #let bindings.
         if (type === '.typ') {
-          const clean = typstSource(source);
+          const { source: clean, codeStrings } = typstScan(source);
           if (macro) {
             const escaped = macro.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
             for (const m of clean.matchAll(new RegExp(`(?<![A-Za-z0-9_.-])#?let\\s+${escaped}(?![A-Za-z0-9_-])`, 'g')))
-              add('definition', lineAt(clean, m.index));
+              if (!insideSpan(codeStrings, m.index)) add('definition', lineAt(clean, m.index));
             for (const m of clean.matchAll(new RegExp(`(?<![A-Za-z0-9_.-])#${escaped}(?![A-Za-z0-9_-])`, 'g')))
-              add('use', lineAt(clean, m.index));
+              if (!insideSpan(codeStrings, m.index)) add('use', lineAt(clean, m.index));
             return;
           }
-          for (const label of typstLabels(clean)) if (label.name === key) add('label', lineAt(clean, label.at));
-          const math = typstMathSpans(clean);
-          const inMath = (at: number) => math.some(([a, b]) => at >= a && at < b);
+          for (const label of typstLabels(clean, codeStrings)) if (label.name === key) add('label', lineAt(clean, label.at));
+          const math = typstMathSpans(clean, codeStrings);
           for (const m of clean.matchAll(/(?<![A-Za-z0-9_.-])#?(cite|ref)\s*\(/g)) {
+            if (insideSpan(codeStrings, m.index)) continue;
             const open = m.index + m[0].length - 1, close = typstBalanced(clean, open, '(', ')');
             if (close < 0) continue;
-            const args = clean.slice(open + 1, close);
-            const target = /^\s*<([A-Za-z0-9_\-:.]+)>/.exec(args)?.[1] ?? /^\s*label\s*\(\s*"([^"]+)"\s*\)/.exec(args)?.[1];
-            if (target === key) add(m[1] === 'cite' ? 'citation' : 'reference', lineAt(clean, m.index));
+            const target = typstCallLabelTarget(clean.slice(open + 1, close), open + 1);
+            if (target?.key === key) add(m[1] === 'cite' ? 'citation' : 'reference', lineAt(clean, target.at));
           }
-          for (const m of clean.matchAll(/(?<![A-Za-z0-9._%+\\-])@([A-Za-z0-9_][A-Za-z0-9_\-:.]*)/g)) {
-            if (inMath(m.index) || clean[m.index + m[0].length] === '/') continue;
+          for (const m of clean.matchAll(TYPST_REF_RE)) {
+            if (insideSpan(codeStrings, m.index) || insideSpan(math, m.index) || clean[m.index + m[0].length] === '/') continue;
             if (m[1].replace(/[.:]+$/, '') === key) add('reference', lineAt(clean, m.index));
           }
           return;
@@ -531,16 +530,29 @@ export function writerTools(host: ToolHost): ToolDefinition[] {
 
   const add = tool({
     name: 'add_reference', label: 'Add reference',
-    description: 'Add a bibliography entry to a .bib file. Give a DOI or an arXiv ID to add the published record (preferred), or a full BibTeX entry, which is checked against Crossref, DBLP and arXiv; an entry the record does not confirm needs the author\'s approval. Refuses keys already in the file.',
-    promptSnippet: 'add_reference: add a verified .bib entry',
+    description: 'Add a bibliography entry to a .bib file or a declared Hayagriva .yml/.yaml bibliography file. Give a DOI or an arXiv ID to add the published record (preferred), or a full BibTeX entry, which is checked against Crossref, DBLP and arXiv; an entry the record does not confirm needs the author\'s approval. Refuses keys already in the file.',
+    promptSnippet: 'add_reference: add a verified bibliography entry',
     parameters: Type.Object({
-      bib_file: Type.String({ description: 'The .bib file, relative to the worktree.' }), key: Type.Optional(Type.String({ description: 'The citation key to use.' })),
+      bib_file: Type.String({ description: 'The .bib or declared Hayagriva .yml/.yaml bibliography file, relative to the worktree.' }), key: Type.Optional(Type.String({ description: 'The citation key to use.' })),
       doi: Type.Optional(Type.String()), arxiv: Type.Optional(Type.String()), bibtex: Type.Optional(Type.String()),
     }),
     async execute({ bib_file, key, doi, arxiv, bibtex }, signal) {
       const { abs, rel } = resolveInside(cwd, bib_file);
-      if (!rel.toLowerCase().endsWith('.bib')) throw toolError('Choose a .bib file.');
+      const lower = rel.toLowerCase();
+      const isYaml = lower.endsWith('.yml') || lower.endsWith('.yaml');
       const current = fs.existsSync(abs) ? fs.readFileSync(abs, 'utf8') : '';
+      if (!lower.endsWith('.bib')) {
+        let allowedYaml = false;
+        if (isYaml) {
+          const root = fs.realpathSync(cwd);
+          let typstEntry: { main: string; sourceDir?: string } | null = null;
+          try { const proj = loadProject(root); if (proj.format === 'typst') typstEntry = { main: proj.main, sourceDir: proj.source_dir }; }
+          catch { try { const detected = detectMain(root); if (formatOf(detected) === 'typst') typstEntry = { main: detected }; } catch { /* ignore */ } }
+          const declared = typstEntry ? documentFiles(reader(root), typstEntry.main, typstEntry.sourceDir).bibs : [];
+          allowedYaml = declared.includes(rel) || (Boolean(current) && isHayagrivaText(current));
+        }
+        if (!allowedYaml) throw toolError('Choose a .bib file or a declared Hayagriva .yml/.yaml bibliography file.');
+      }
       let entry: string, summary: string;
       if (doi || arxiv) {
         entry = await fetchBibtex({ doi, arxiv }, key, host.fetch);
@@ -558,11 +570,13 @@ export function writerTools(host: ToolHost): ToolDefinition[] {
       } else throw toolError('Give a DOI, an arXiv ID or a BibTeX entry.');
       const newKey = /^\s*@\w+\s*\{\s*([^,\s]+)/.exec(entry)?.[1];
       if (!newKey) throw toolError('The entry has no citation key.');
-      if ((await bibKeys(current)).has(newKey)) throw toolError(`${rel} already has an entry with the key ${newKey}.`);
+      const existingKeys = isYaml ? new Set(parseHayagriva(current).map(item => item.key)) : await bibKeys(current);
+      if (existingKeys.has(newKey)) throw toolError(`${rel} already has an entry with the key ${newKey}.`);
+      const written = isYaml ? await bibtexToHayagriva(entry) : entry;
       await permit(host, current ? 'edit' : 'create', rel, { kind: 'file', title: `Add ${newKey} to ${rel}`, path: rel }, signal);
       fs.mkdirSync(path.dirname(abs), { recursive: true });
-      fs.writeFileSync(abs, current + (current && !current.endsWith('\n\n') ? (current.endsWith('\n') ? '\n' : '\n\n') : '') + entry);
-      return text(`Added ${newKey} to ${rel}, from ${summary}:\n${entry}`, { path: rel, key: newKey, changed: true });
+      fs.writeFileSync(abs, current + (current && !current.endsWith('\n\n') ? (current.endsWith('\n') ? '\n' : '\n\n') : '') + written);
+      return text(`Added ${newKey} to ${rel}, from ${summary}:\n${written}`, { path: rel, key: newKey, changed: true });
     },
   });
 

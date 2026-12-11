@@ -1,7 +1,7 @@
 import { parse } from '@unified-latex/unified-latex-util-parse';
 import { attachMacroArgs } from '@unified-latex/unified-latex-util-arguments';
 import type * as Ast from '@unified-latex/unified-latex-types';
-import { typstBalanced, typstSource } from '../../../engine/src/core/markup.ts';
+import { insideSpan, splitTypstArgsWithOffsets, typstBalanced, typstScan } from '../../../engine/src/core/markup.ts';
 
 // The paper's text as a reader sees it, with a way back to the source. A
 // phrase in the PDF is often broken up in the LaTeX: by line breaks, ~, \emph,
@@ -116,9 +116,11 @@ export function contentsEntry(text: string) {
 /** Nodes as the reader would read them. */
 export const readingText = (nodes: Ast.Node[]) => projectNodes(nodes, new Map()).text.trim();
 // A file's reading text and its words, worked out once for each version of it.
+const TEXT_CALLS = new Set(['text', 'emph', 'strong', 'underline', 'strike', 'smallcaps', 'highlight', 'sub', 'super', 'heading', 'box', 'block', 'align', 'footnote']);
+
 /** Projects Typst source onto reading text, preserving exact source offsets. */
 export function projectTypst(source: string): Projection {
-  const clean = typstSource(source);
+  const { source: clean, codeStrings } = typstScan(source);
   let text = '';
   const offsets: number[] = [];
   const emit = (value: string, from: number, each = false) => {
@@ -180,25 +182,55 @@ export function projectTypst(source: string): Projection {
         const close = typstBalanced(clean, i + ref[0].length - 1, '(', ')');
         if (close >= 0) { emit(' [ref] ', i); i = close + 1; continue; }
       }
-      // Unwrap inline content calls like `#emph[...]`, `#accent[fast]`, `#heading(level: 2)[Title]`.
-      const call = /^#[A-Za-z_][A-Za-z0-9_.-]*/.exec(clean.slice(i));
+      // Unwrap inline content calls like `#emph[...]`, `#accent[fast]`, `#heading(level: 2)[Title]`,
+      // and literal string arguments of text-producing calls like `#text("result")` or `#text(fill: red, "result")`.
+      const call = /^#([A-Za-z_][A-Za-z0-9_.-]*)/.exec(clean.slice(i));
       if (call) {
-        let j = i + call[0].length;
+        const callName = call[1];
+        let j = i + call[0].length, argOpen = -1, argClose = -1;
         if (clean[j] === '(') {
           const close = typstBalanced(clean, j, '(', ')');
-          if (close >= 0) j = close + 1;
+          if (close >= 0) { argOpen = j; argClose = close; j = close + 1; }
         }
         if (clean[j] === '[') { emit(' ', i); i = j + 1; continue; }
+        if (argOpen >= 0 && TEXT_CALLS.has(callName)) {
+          const args = clean.slice(argOpen + 1, argClose);
+          let emittedArg = false;
+          for (const part of splitTypstArgsWithOffsets(args)) {
+            const lead = part.text.length - part.text.trimStart().length;
+            const trimmed = part.text.trim();
+            if (!trimmed || /^[A-Za-z_][A-Za-z0-9_-]*\s*:/.test(trimmed)) continue;
+            if (trimmed.startsWith('"') && trimmed.endsWith('"') && trimmed.length >= 2) {
+              const innerStart = argOpen + 1 + part.offset + lead + 1;
+              const inner = clean.slice(innerStart, innerStart + trimmed.length - 2);
+              emit(' ', i);
+              for (let k = 0; k < inner.length; k++) {
+                if (inner[k] === '\\' && k + 1 < inner.length) { emit(inner[k + 1], innerStart + k + 1); k++; }
+                else emit(inner[k], innerStart + k);
+              }
+              emit(' ', argClose);
+              emittedArg = true;
+            } else if (trimmed.startsWith('[') && trimmed.endsWith(']')) {
+              const innerStart = argOpen + 1 + part.offset + lead + 1;
+              const innerProj = projectTypst(clean.slice(innerStart, innerStart + trimmed.length - 2));
+              emit(' ', i);
+              for (let k = 0; k < innerProj.text.length; k++) emit(innerProj.text[k], innerStart + innerProj.offsets[k]);
+              emit(' ', argClose);
+              emittedArg = true;
+            }
+          }
+          if (emittedArg) { i = argClose + 1; continue; }
+        }
       }
     }
-    // Strip label tags `<sec:intro>`.
-    if (ch === '<') {
-      const tag = /^<[A-Za-z0-9_\-:.]+>/.exec(clean.slice(i));
+    // Strip label tags `<sec:intro>` (including Unicode labels).
+    if (ch === '<' && !insideSpan(codeStrings, i)) {
+      const tag = /^<[\p{L}\p{N}\p{M}_.:-]+>/u.exec(clean.slice(i));
       if (tag) { emit(' ', i); i += tag[0].length; continue; }
     }
-    // Stand-in for shorthand `@key` / `@key[supplement]`.
-    if (ch === '@' && (i === 0 || !/[A-Za-z0-9._%+\\-]/.test(clean[i - 1]))) {
-      const ref = /^@([A-Za-z0-9_][A-Za-z0-9_\-:.]*)/.exec(clean.slice(i));
+    // Stand-in for shorthand `@key` / `@key[supplement]` (outside code strings).
+    if (ch === '@' && !insideSpan(codeStrings, i) && (i === 0 || !/[A-Za-z0-9._%+\\-]/.test(clean[i - 1]))) {
+      const ref = /^@([\p{L}\p{N}_][\p{L}\p{N}\p{M}_.:-]*)/u.exec(clean.slice(i));
       if (ref && clean[i + ref[0].length] !== '/') {
         const key = ref[1].replace(/[.:]+$/, '');
         if (key) {

@@ -1,10 +1,14 @@
 import { createHash } from "node:crypto";
 import { formatOf } from "./config.ts";
 import {
+  TYPST_LABEL_RE,
+  insideSpan,
   resolveTypstTarget,
   splitTypstArgs,
   typstBalanced,
+  typstLocalImports,
   typstMathSpans,
+  typstScan,
   typstSource,
 } from "./markup.ts";
 import { resolveSourceInput } from "./tex-source.ts";
@@ -75,7 +79,7 @@ export function compactRanges(points: Record<string, Set<number>>): Ranges {
 
 export function plainTypstTitle(value: string) {
   return value
-    .replace(/<[A-Za-z0-9_\-:.]+>/g, "")
+    .replace(TYPST_LABEL_RE, "")
     .replace(/#(?:emph|strong|underline|strike|smallcaps|highlight|sub|super|text)\b(?:\([^)]*\))?\[([^\]]*)\]/g, "$1")
     .replace(/\*([^*\n]+)\*/g, "$1")
     .replace(/(?<![A-Za-z0-9])_([^_\n]+)_(?![A-Za-z0-9])/g, "$1")
@@ -85,14 +89,42 @@ export function plainTypstTitle(value: string) {
     .trim();
 }
 
+const MAX_TYPST_DEPTH = 10;
 const TYPST_KIND = (depth: number) =>
   depth === 1 ? "section" : depth === 2 ? "subsection" : depth === 3 ? "subsubsection" : "heading";
+
+function clampTypstDepth(raw: number) {
+  if (!Number.isFinite(raw)) return MAX_TYPST_DEPTH;
+  return Math.min(MAX_TYPST_DEPTH, Math.max(1, Math.trunc(raw)));
+}
+
+function headingNumberingArg(args: string): boolean | null {
+  for (const part of splitTypstArgs(args)) {
+    const m = /^\s*numbering\s*:\s*([\s\S]*)$/.exec(part);
+    if (!m) continue;
+    const val = m[1].trim();
+    return /^none\b/.test(val) ? false : Boolean(val);
+  }
+  return null;
+}
+
+function scanSetHeadingNumbering(source: string): boolean | null {
+  let state: boolean | null = null;
+  for (const m of source.matchAll(/(?<![A-Za-z0-9_.-])#?set\s+heading\s*\(/g)) {
+    const open = m.index + m[0].length - 1;
+    const close = typstBalanced(source, open, "(", ")");
+    if (close < 0) continue;
+    const rule = headingNumberingArg(source.slice(open + 1, close));
+    if (rule !== null) state = rule;
+  }
+  return state;
+}
 
 function parseTypstHeadingCall(joined: string, start: number) {
   let at = start;
   while (at < joined.length && /[ \t]/.test(joined[at])) at++;
   let depth = 1;
-  let numbered = true;
+  let numbered: boolean | null = null;
   let outlined = true;
   let title: string | null = null;
   if (joined[at] === "(") {
@@ -105,8 +137,8 @@ function parseTypstHeadingCall(joined: string, start: number) {
       const named = /^([A-Za-z_][A-Za-z0-9_-]*)\s*:\s*([\s\S]*)$/.exec(trimmed);
       if (named) {
         const k = named[1], v = named[2].trim();
-        if (k === "level" && /^\d+$/.test(v)) depth = Math.max(1, Number(v));
-        else if (k === "numbering" && /^none\b/.test(v)) numbered = false;
+        if (k === "level" && /^\d+$/.test(v)) depth = clampTypstDepth(Number(v));
+        else if (k === "numbering") numbered = /^none\b/.test(v) ? false : Boolean(v);
         else if (k === "outlined" && /^false\b/.test(v)) outlined = false;
         continue;
       }
@@ -129,6 +161,7 @@ function parseTypstHeadingCall(joined: string, start: number) {
 function buildTypstOutline(
   read: (file: string) => string | null | undefined,
   main: string,
+  sourceDir?: string,
 ) {
   type Draft = Omit<Heading, "number" | "ranges" | "files"> & {
     points: Record<string, Set<number>>;
@@ -138,9 +171,23 @@ function buildTypstOutline(
     stack: Draft[] = [],
     warnings: string[] = [],
     used = new Set<string>();
-  const counters = [0, 0, 0, 0, 0, 0, 0];
-  const record = (file: string, line: number, root: boolean) => {
-    if (root && (!stack.length || stack.at(-1)!.file !== file)) return;
+  const counters = new Array<number>(MAX_TYPST_DEPTH + 2).fill(0);
+  // Typst headings are unnumbered by default unless `#set heading(numbering: ...)` enables numbering.
+  let numberingEnabled = false;
+  const importedSeen = new Set<string>();
+  const scanImportedNumbering = (fromFile: string, text: string, codeMode: boolean) => {
+    for (const target of typstLocalImports(text, codeMode)) {
+      const resolved = resolveTypstTarget(read, fromFile, target, main, sourceDir);
+      if (!resolved || importedSeen.has(resolved)) continue;
+      importedSeen.add(resolved);
+      const body = read(resolved);
+      if (body == null) continue;
+      const rule = scanSetHeadingNumbering(typstSource(body, "code"));
+      if (rule !== null) numberingEnabled = rule;
+      scanImportedNumbering(resolved, body, true);
+    }
+  };
+  const record = (file: string, line: number) => {
     for (const node of stack) (node.points[file] ??= new Set()).add(line);
   };
   const walk = (file: string, active: string[] = []) => {
@@ -153,39 +200,39 @@ function buildTypstOutline(
       warnings.push("Input not found: " + file);
       return;
     }
-    const root = file === main,
-      cleaned = typstSource(text),
-      mathSpans = typstMathSpans(cleaned),
+    scanImportedNumbering(file, text, false);
+    const { source: cleaned, codeStrings } = typstScan(text),
+      mathSpans = typstMathSpans(cleaned, codeStrings),
       lines = sourceLines(cleaned),
       lineStarts: number[] = [];
     for (let pos = 0, k = 0; k < lines.length; k++) {
       lineStarts.push(pos);
       pos += lines[k].length + 1;
     }
-    const inMath = (offset: number) => {
-      let low = 0, high = mathSpans.length - 1;
-      while (low <= high) {
-        const mid = (low + high) >> 1;
-        if (mathSpans[mid][1] <= offset) low = mid + 1;
-        else if (mathSpans[mid][0] > offset) high = mid - 1;
-        else return true;
-      }
-      return false;
-    };
     const first = lines.findIndex((line) => line.trim()),
-      opening = first >= 0 && !inMath(lineStarts[first]) ? /^\s*(=+)[ \t]+\S/.exec(lines[first]) : null;
+      opening = first >= 0 && !insideSpan(mathSpans, lineStarts[first]) ? /^\s*(=+)[ \t]+\S/.exec(lines[first]) : null;
     const prefix = opening ? first : 0;
     if (prefix) {
-      const openingLevel = opening![1].length + 1;
+      const openingLevel = clampTypstDepth(opening![1].length) + 1;
       while (stack.length && stack.at(-1)!.level >= openingLevel) stack.pop();
     }
     let i = 0;
     while (i < lines.length) {
       const line = lines[i];
+      const setHeading = /^\s*#set\s+heading\s*\(/.exec(line);
+      if (setHeading) {
+        const joined = lines.slice(i).join("\n");
+        const open = setHeading[0].length - 1;
+        const close = typstBalanced(joined, open, "(", ")");
+        if (close > open) {
+          const rule = headingNumberingArg(joined.slice(open + 1, close));
+          if (rule !== null) numberingEnabled = rule;
+        }
+      }
       const includeMatch = /^\s*#include(?:\s*\(\s*|\s+)"([^"]+)"/.exec(line);
       if (includeMatch) {
-        if (!root) record(file, i + 1, root);
-        const child = resolveTypstTarget(read, file, includeMatch[1], main);
+        if (file !== main) record(file, i + 1);
+        const child = resolveTypstTarget(read, file, includeMatch[1], main, sourceDir);
         if (child) walk(child, [...active, file]);
         else warnings.push(`Dynamic input needs manual review: ${file}:${i + 1}`);
         i++;
@@ -194,15 +241,15 @@ function buildTypstOutline(
 
       let depth = 0,
         rawTitle: string | null = null,
-        isNumbered = true,
+        headingNumbered: boolean | null = null,
         outlined = true,
         consumed = 1,
         rest = "";
 
-      if (!inMath(lineStarts[i])) {
+      if (!insideSpan(mathSpans, lineStarts[i])) {
         const eq = /^\s*(=+)[ \t]+(.+?)\s*$/.exec(line);
         if (eq) {
-          depth = eq[1].length;
+          depth = clampTypstDepth(eq[1].length);
           rawTitle = eq[2];
           rest = eq[2];
         } else {
@@ -213,7 +260,7 @@ function buildTypstOutline(
             if (parsed) {
               depth = parsed.depth;
               rawTitle = parsed.title;
-              isNumbered = parsed.numbered;
+              headingNumbered = parsed.numbered;
               outlined = parsed.outlined;
               consumed = joined.slice(0, parsed.end).split("\n").length;
               rest = joined.slice(parsed.end).split("\n")[0];
@@ -222,20 +269,33 @@ function buildTypstOutline(
         }
       }
 
-      if (rawTitle === null || !outlined) {
-        if (i >= prefix) record(file, i + 1, root);
+      if (rawTitle === null) {
+        if (i >= prefix && !/^\s*#bibliography\s*\(/.test(line)) record(file, i + 1);
         i++;
         continue;
       }
 
       const level = depth + 1;
-      while (counters.length <= level) counters.push(0);
+      const isNumbered = headingNumbered ?? numberingEnabled;
+      if (isNumbered) {
+        counters[level]++;
+        counters.fill(0, level + 1);
+      }
+
+      // In Typst, `outlined: false` still advances the counter when numbered,
+      // but is omitted from the outline and does not start a new outline section.
+      if (!outlined) {
+        for (let k = 0; k < consumed; k++) if (i + k >= prefix) record(file, i + k + 1);
+        i += consumed;
+        continue;
+      }
+
       while (stack.length && stack.at(-1)!.level >= level) stack.pop();
 
-      const labels = [...rest.matchAll(/<([A-Za-z0-9_\-:.]+)>/g)].map((m) => m[1]);
+      const labels = [...rest.matchAll(TYPST_LABEL_RE)].map((m) => m[1]);
       for (const following of lines.slice(i + consumed, i + consumed + 4)) {
         if (!following.trim()) continue;
-        const found = /^\s*<([A-Za-z0-9_\-:.]+)>\s*$/.exec(following);
+        const found = /^\s*<([\p{L}\p{N}\p{M}_.:-]+)>\s*$/u.exec(following);
         if (!found) break;
         labels.push(found[1]);
       }
@@ -247,11 +307,6 @@ function buildTypstOutline(
       if (used.has(id))
         id += ":" + createHash("sha256").update(`${file}:${i}`).digest("hex").slice(0, 8);
       used.add(id);
-
-      if (isNumbered) {
-        counters[level]++;
-        counters.fill(0, level + 1);
-      }
 
       const node: Draft = {
         id,
@@ -268,8 +323,8 @@ function buildTypstOutline(
       nodes.push(node);
       stack.push(node);
       if (i === prefix)
-        for (let k = 0; k < prefix; k++) record(file, k + 1, root);
-      for (let k = 0; k < consumed; k++) record(file, i + k + 1, root);
+        for (let k = 0; k < prefix; k++) record(file, k + 1);
+      for (let k = 0; k < consumed; k++) record(file, i + k + 1);
       i += consumed;
     }
   };
@@ -296,8 +351,9 @@ function buildTypstOutline(
 export function buildOutline(
   read: (file: string) => string | null | undefined,
   main: string,
+  sourceDir?: string,
 ) {
-  if (formatOf(main) === "typst") return buildTypstOutline(read, main);
+  if (formatOf(main) === "typst") return buildTypstOutline(read, main, sourceDir);
   type Draft = Omit<Heading, "number" | "ranges" | "files"> & {
     points: Record<string, Set<number>>;
     counters: number[] | null;
