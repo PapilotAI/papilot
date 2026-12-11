@@ -19,11 +19,11 @@ export interface ProseSentence { file: string; line: number; section: string | n
 interface Checker { lookup(inputs: Input[], start?: boolean, retry?: boolean): { checks: Record<string, ReferenceCheck>; pending: number } }
 interface Confirmations { of(inputs: Input[]): Record<string, number>; set(input: Input, on: boolean): void }
 interface Engine {
-  bibliographyReport(doc: { read(file: string): string | null; main: string; outline: unknown[] }): Omit<BibliographyReport, 'checks' | 'pending' | 'confirmed'>;
-  citingSentences(doc: { read(file: string): string | null; main: string; outline: unknown[] }): Omit<CitingSentence, 'id' | 'findings'>[];
-  uncitedSentences(doc: { read(file: string): string | null; main: string; outline: unknown[] }): ProseSentence[];
-  buildOutline(read: (file: string) => string | null, main: string): { nodes: unknown[] };
-  loadProject(root: string): { main: string };
+  bibliographyReport(doc: { read(file: string): string | null; main: string; outline: unknown[]; sourceDir?: string }): Omit<BibliographyReport, 'checks' | 'pending' | 'confirmed'>;
+  citingSentences(doc: { read(file: string): string | null; main: string; outline: unknown[]; sourceDir?: string }): Omit<CitingSentence, 'id' | 'findings'>[];
+  uncitedSentences(doc: { read(file: string): string | null; main: string; outline: unknown[]; sourceDir?: string }): ProseSentence[];
+  buildOutline(read: (file: string) => string | null, main: string, sourceDir?: string): { nodes: unknown[] };
+  loadProject(root: string): { main: string; source_dir: string };
   checkInputs(references: unknown): Input[];
   entryInputs(entries: unknown[]): Input[];
   ReferenceChecker: new (file: string) => Checker;
@@ -88,26 +88,28 @@ function reader(root: string, seen: Map<string, string>) {
     const target = path.resolve(base, file);
     if (target !== base && !target.startsWith(base + path.sep)) return null;
     try {
-      const stat = fs.statSync(target);
+      const real = fs.realpathSync(target);
+      if (real !== base && !real.startsWith(base + path.sep)) { seen.set(target, ''); return null; }
+      const stat = fs.statSync(real);
       seen.set(target, stat.isFile() ? `${stat.size}:${stat.mtimeMs}` : '');
-      return stat.isFile() ? fs.readFileSync(target, 'utf8') : null;
+      return stat.isFile() ? fs.readFileSync(real, 'utf8') : null;
     } catch { seen.set(target, ''); return null; }
   };
 }
 const stamp = (target: string) => { try { const stat = fs.statSync(target); return stat.isFile() ? `${stat.size}:${stat.mtimeMs}` : ''; } catch { return ''; } };
 // Parsing a long paper takes a few hundred milliseconds and the library polls
 // while it works, so a paper is parsed again only when a file it read changed.
-const reports = new Map<string, { main: string; seen: Map<string, string>; value: Promise<Awaited<ReturnType<typeof parse>>> }>();
+const reports = new Map<string, { main: string; sourceDir: string; seen: Map<string, string>; value: Promise<Awaited<ReturnType<typeof parse>>> }>();
 async function report(root: string) {
-  const mods = await engine(), { main } = mods.loadProject(root), kept = reports.get(root);
-  if (kept && kept.main === main && [...kept.seen].every(([target, value]) => stamp(target) === value)) return kept.value;
-  const seen = new Map<string, string>(), value = parse(mods, root, main, seen);
-  reports.set(root, { main, seen, value });
+  const mods = await engine(), { main, source_dir: sourceDir } = mods.loadProject(root), kept = reports.get(root);
+  if (kept && kept.main === main && kept.sourceDir === sourceDir && [...kept.seen].every(([target, value]) => stamp(target) === value)) return kept.value;
+  const seen = new Map<string, string>(), value = parse(mods, root, main, sourceDir, seen);
+  reports.set(root, { main, sourceDir, seen, value });
   value.catch(() => { if (reports.get(root)?.value === value) reports.delete(root); });
   return value;
 }
-async function parse(mods: Engine, root: string, main: string, seen: Map<string, string>) {
-  const read = reader(root, seen), doc = { read, main, outline: mods.buildOutline(read, main).nodes };
+async function parse(mods: Engine, root: string, main: string, sourceDir: string, seen: Map<string, string>) {
+  const read = reader(root, seen), doc = { read, main, sourceDir, outline: mods.buildOutline(read, main, sourceDir).nodes };
   const result = mods.bibliographyReport(doc);
   return { result, inputs: mods.entryInputs(result.entries), sentences: mods.citingSentences(doc), uncited: mods.uncitedSentences(doc) };
 }

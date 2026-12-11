@@ -29,7 +29,7 @@ For Typst the build writes a `<job>.papilot-map.json` sidecar next to the PDF, m
 
 The implementation is `engine/src/render/text-map.ts`.
 
-`SynctexIndex` opens the sidecar when there is no `.synctex.gz`, and answers `view` and `edit` from it (`baseline` returns nothing, which its consumer treats as unknown). Prose maps exactly; math, tables and generated text map to the nearest prose line or not at all, which every consumer already handles as "unmapped". The review's `.tex`-only gates (`locate.ts`, `round.ts`, `carry.ts`) accept Typst files, and the files a document's body reads come from `engine/src/core/markup.ts`. TeX-only structure (the section outline, chapter builds, beamer frames) stays empty for other formats, so their reviews list changes without section headings.
+`SynctexIndex` opens the sidecar when there is no `.synctex.gz`, and answers `view` and `edit` from it (`baseline` returns nothing, which its consumer treats as unknown). Prose maps exactly; math, tables and generated text map to the nearest prose line or not at all, which every consumer already handles as "unmapped". The review's `.tex`-only gates (`locate.ts`, `round.ts`, `carry.ts`) accept Typst files, and the files a document's body reads come from `engine/src/core/markup.ts`. For Typst documents, `outline.ts` parses Typst headings (`=`, `==`, `#heading(...)`) and `<label>`s across `#include` files (ignoring comments and raw blocks) so PDF reviews group changes by section and citations report their section; `bib.ts` discovers `#bibliography(...)` files (`.bib` and Hayagriva `.yml`/`.yaml`) and extracts `@key` and `#cite(<key>, ...)` citations while excluding internal `<label>` cross-references and emails, powering Library, evidence marks, citation checks and review bibliography diffs. TeX-only build features (chapter builds, beamer frames) stay LaTeX-only.
 
 ## Markdown pages
 
@@ -55,11 +55,12 @@ A Markdown file is usually one file in a folder with other things, often without
 ## Agents
 
 - Prompts that only said "LaTeX" say "paper" or "markup" instead. A task on a paper in another format also gets one line naming the format and root document (`src/server/paper-format.ts`); LaTeX prompts are unchanged.
-- Papilot Writer treats `.typ` and `.md` as prose files. Its paper map, which comes from a TeX trace, says that it maps only LaTeX papers instead of asking for another build; its other LaTeX-only tools degrade to finding nothing.
+- Papilot Writer treats `.typ` and `.md` as prose files. For Typst projects, its paper map, `paper_outline`, `read_file(section: ...)`, `search_text` and `find_references` read the Typst source outline, `#figure` captions, `<label>` definitions, `@key` / `#cite(...)` / `#ref(...)` uses, `#let` bindings and bibliography entries directly. For single Markdown files, the paper map tells the agent to read the file directly.
 - Skills may declare `formats:` in their front matter; `latex-warnings` declares `latex` and is hidden elsewhere.
 
 ## Delivery
 
 1. Typst projects: format detection, compile, diagnostics, source map, Typst Universe templates in **New document → Templates** (format selector defaulting to LaTeX, `.tar.gz` starter extraction from `packages.typst.org/preview`), agent and review gates, editor highlighting, docs, tests with a real `typst` (skipped when missing) and CI installing a pinned Typst release.
 2. Markdown: single-file mirrors with two-way sync, the rendered page with click-to-source, style and width presets (**Paper**, **GitHub**, **HotCRP** with word/character counts), local images, print to PDF, page annotations with line-based reanchoring and heading sections, reviews of agent edits as rendered blocks (with front-matter hiding, math normalization, local images and formatting-edit marks), and tests.
-3. Follow-up: version history and comparison for single-file documents, format-aware system requirements, section grouping from PDF bookmarks, citation checks and the library for Typst and Markdown.
+3. Typst bibliography, outline and Writer support: `#bibliography(...)` (`.bib` and Hayagriva `.yml`/`.yaml`), `@key` / `#cite(...)` citation parsing and Library/review checks (excluding internal `<label>` cross-references), Typst heading outline and section grouping in PDF reviews, and Papilot Writer paper map / `paper_outline` / `search_text` / `find_references`.
+4. Follow-up: version history and comparison for single-file documents, format-aware system requirements, and citation checks for Markdown.

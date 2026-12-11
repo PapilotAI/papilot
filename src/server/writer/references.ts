@@ -92,5 +92,50 @@ export async function checkBibtex(text: string, fetcher: Fetch = fetch) {
 /** Keys already in a .bib text. */
 export async function bibKeys(text: string) { return new Set((await verify()).parseBib(text).map(entry => entry.key)); }
 
+const yamlStr = (value: string) => JSON.stringify(value.replace(/\s+/g, ' ').trim());
+const HAYAGRIVA_TYPE: Record<string, string> = {
+  article: 'article', inproceedings: 'article', conference: 'article', incollection: 'chapter',
+  book: 'book', inbook: 'chapter', phdthesis: 'thesis', mastersthesis: 'thesis',
+  techreport: 'report', proceedings: 'proceedings', misc: 'misc', online: 'web',
+};
+
+/** Converts one verified BibTeX entry into a Hayagriva YAML entry for Typst `.yml`/`.yaml` bibliographies. */
+export async function bibtexToHayagriva(bibtex: string): Promise<string> {
+  const [entry] = (await verify()).parseBib(bibtex, 'new.bib');
+  if (!entry || entry.error) throw toolError('The BibTeX entry could not be converted to Hayagriva YAML.');
+  const fields = new Map(entry.fields.map(f => [f.name.toLowerCase(), (f.resolved ?? f.value).replace(/[{}]/g, '').trim()]));
+  const type = HAYAGRIVA_TYPE[entry.type.toLowerCase()] || 'misc';
+  const key = /^[A-Za-z0-9_.-]+$/.test(entry.key) ? entry.key : JSON.stringify(entry.key);
+  const lines = [`${key}:`, `  type: ${type}`];
+  const title = fields.get('title');
+  if (title) lines.push(`  title: ${yamlStr(title)}`);
+  const author = fields.get('author');
+  if (author) {
+    const people = author.split(/\s+and\s+/i).map(p => p.trim()).filter(Boolean);
+    if (people.length === 1) lines.push(`  author: ${yamlStr(people[0])}`);
+    else if (people.length > 1) lines.push('  author:', ...people.map(p => `    - ${yamlStr(p)}`));
+  }
+  const date = fields.get('date') || fields.get('year');
+  if (date) lines.push(`  date: ${date}`);
+  const journal = fields.get('journal') || fields.get('journaltitle');
+  const booktitle = fields.get('booktitle');
+  if (booktitle) lines.push('  parent:', '    type: proceedings', `    title: ${yamlStr(booktitle)}`);
+  else if (journal) lines.push('  parent:', '    type: periodical', `    title: ${yamlStr(journal)}`);
+  if (fields.get('volume')) lines.push(`  volume: ${yamlStr(fields.get('volume')!)}`);
+  if (fields.get('number')) lines.push(`  issue: ${yamlStr(fields.get('number')!)}`);
+  if (fields.get('pages')) lines.push(`  page-range: ${yamlStr(fields.get('pages')!)}`);
+  if (fields.get('publisher')) lines.push(`  publisher: ${yamlStr(fields.get('publisher')!)}`);
+  if (fields.get('url')) lines.push(`  url: ${yamlStr(fields.get('url')!)}`);
+  const doi = fields.get('doi'), arxiv = fields.get('eprint'), isbn = fields.get('isbn'), issn = fields.get('issn');
+  if (doi || arxiv || isbn || issn) {
+    lines.push('  serial-number:');
+    if (doi) lines.push(`    doi: ${yamlStr(doi)}`);
+    if (arxiv) lines.push(`    arxiv: ${yamlStr(arxiv)}`);
+    if (isbn) lines.push(`    isbn: ${yamlStr(isbn)}`);
+    if (issn) lines.push(`    issn: ${yamlStr(issn)}`);
+  }
+  return lines.join('\n') + '\n';
+}
+
 export const describeCandidate = (c: Candidate, index: number) =>
   `${index + 1}. ${c.title || '(untitled)'} — ${c.authors.slice(0, 4).join(', ')}${c.authors.length > 4 ? ' et al.' : ''}${c.year ? ` (${c.year})` : ''}${c.venue ? `, ${c.venue}` : ''}${c.doi ? `, doi:${c.doi}` : ''}${c.arxiv ? `, arXiv:${c.arxiv}` : ''} [${c.source}]`;

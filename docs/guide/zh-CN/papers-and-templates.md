@@ -31,7 +31,8 @@
 Papilot 也支持编译用 [Typst](https://typst.app) 编写的文档，并在右侧编辑源码时实时同步预览 PDF。请在主机上安装 `typst` 命令（例如 `brew install typst`、`winget install --id Typst.Typst` 或 `cargo install --locked typst-cli`）；Typst 文档不需要 TeX 发行版。
 
 - **打开或从模板创建**：照常打开或导入文件夹，或者打开 **New document → Templates** 并将格式从 **LaTeX** 切换为 **Typst**，直接浏览并创建 [Typst Universe](https://typst.app/universe) 模板。文件夹里没有 LaTeX 主文档时，Papilot 会选择没有被其他 Typst 文件 include 或 import 的 Typst 文件，优先 `main.typ`；有多个候选时会请你选择要编译的文件。**Files** 列表会为这些文件显示 **Compile this document**。
-- **批注、编辑源码与审阅**：Typst 不生成 SyncTeX，Papilot 通过比对 PDF 上印出的文字和源码文字，把 PDF 位置对应回源码。正文会对应到准确的源码行（包括 `#include` 的文件）；公式、表格和模板生成的文字可能对应到最近的一行，也可能没有对应。Typst 论文的审阅会列出改动，但不按章节分组。
+- **批注、编辑源码与审阅**：Typst 不生成 SyncTeX，Papilot 通过比对 PDF 上印出的文字和源码文字，把 PDF 位置对应回源码。正文会对应到准确的源码行（包括 `#include` 的文件）；公式、表格和模板生成的文字可能对应到最近的一行，也可能没有对应。审阅会按 Typst 标题（`=`、`==`、`#heading(...)`，跨 `#include` 文件）对改动分组，**Papilot Writer** 也能直接解析 Typst 文档大纲、图表、标签与引用。
+- **文献库与引用检查**：Papilot 会自动识别 `#bibliography(...)` 指定的 `.bib` 与 Hayagriva `.yml` / `.yaml` 文献文件，追踪跨 `#include` 文件的 `@key` 和 `#cite(<key>, ...)` 引用（并排除文档内部 `<label>` 交叉引用），因此**文献库**、引用核查、证据标记和审阅文献改动检查都像 LaTeX 文档一样可用。
 - **问题列表**：Typst 的错误和警告会带着文件与行号显示在 **Problems** 列表中。有错误的 Typst 论文不会生成新的 PDF，因此会继续显示上一版 PDF。**Fix with an agent…** 会直接创建修复任务；编译设置诊断只适用于 LaTeX 论文。
 
 ## Markdown 文档
