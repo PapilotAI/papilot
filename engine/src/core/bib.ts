@@ -13,7 +13,6 @@ import {
   typstLocalImports,
   typstMathSpans,
   typstScan,
-  typstSource,
 } from "./markup.ts";
 import { deepestNode } from "./outline.ts";
 import { compact, doiOf, plain } from "./verify.ts";
@@ -327,8 +326,11 @@ const parseYamlFlowMap = (raw: string): [string, string][] | null => {
   return pairs;
 };
 
-const stripYamlLineComment = (line: string) => {
-  let quote = "";
+const stripYamlLineComment = (
+  line: string,
+  openQuote: "" | '"' | "'" = "",
+): { text: string; quote: "" | '"' | "'" } => {
+  let quote: "" | '"' | "'" = openQuote;
   for (let i = 0; i < line.length; i++) {
     const ch = line[i];
     if (quote) {
@@ -338,9 +340,11 @@ const stripYamlLineComment = (line: string) => {
       continue;
     }
     if (ch === '"' || ch === "'") quote = ch;
-    else if (ch === "#" && (i === 0 || /\s/.test(line[i - 1]))) return line.slice(0, i).trimEnd();
+    else if (ch === "#" && (i === 0 || /\s/.test(line[i - 1]))) {
+      return { text: line.slice(0, i).trimEnd(), quote: "" };
+    }
   }
-  return line;
+  return { text: line, quote };
 };
 
 const BLOCK_SCALAR = /^([>|])([+-])?\d*(?:\s+#.*)?$/;
@@ -524,12 +528,14 @@ function parseHayagrivaDetailed(text: string): HayagrivaParsed[] {
       const flowStart = /^("[^"]+"|'[^']+'|[^#\s][^#]*?):\s*(\{[\s\S]*)$/.exec(trimmed);
       if (flowStart) {
         flush();
-        let combined = stripYamlLineComment(flowStart[2]);
+        let { text: combined, quote: openQuote } = stripYamlLineComment(flowStart[2]);
         let endIdx = i;
         let flow = parseYamlFlowMap(combined);
         while (!flow && endIdx + 1 < rawLines.length) {
           endIdx++;
-          const nextClean = stripYamlLineComment(rawLines[endIdx]).trim();
+          const stripped = stripYamlLineComment(rawLines[endIdx], openQuote);
+          openQuote = stripped.quote;
+          const nextClean = stripped.text.trim();
           if (nextClean) combined += " " + nextClean;
           flow = parseYamlFlowMap(combined);
         }
@@ -667,12 +673,14 @@ function parseHayagrivaDetailed(text: string): HayagrivaParsed[] {
       sectionIndent = indent;
       continue;
     }
-    let resolvedTopVal = stripYamlLineComment(val);
+    let { text: resolvedTopVal, quote: openQuote } = stripYamlLineComment(val);
     if (resolvedTopVal.startsWith("{") && !parseYamlFlowMap(resolvedTopVal)) {
       let endIdx = i;
       while (endIdx + 1 < rawLines.length && !parseYamlFlowMap(resolvedTopVal)) {
         endIdx++;
-        const nextClean = stripYamlLineComment(rawLines[endIdx]).trim();
+        const stripped = stripYamlLineComment(rawLines[endIdx], openQuote);
+        openQuote = stripped.quote;
+        const nextClean = stripped.text.trim();
         if (nextClean) resolvedTopVal += " " + nextClean;
       }
       if (parseYamlFlowMap(resolvedTopVal)) {
@@ -1281,15 +1289,16 @@ function typstDocumentMeta(read: (file: string) => string | null, main: string, 
       if (!bibs.includes(resolved)) bibs.push(resolved);
     }
   };
-  const scanImports = (file: string, text: string, codeMode = false) => {
-    for (const imported of typstLocalImports(text, codeMode)) {
+  const scanImports = (file: string, text: string) => {
+    for (const imported of typstLocalImports(text)) {
       const target = resolveTypstTarget(read, file, imported, main, sourceDir);
       if (!target || scanned.has(target)) continue;
       scanned.add(target);
       const body = read(target);
       if (body == null) continue;
-      collectBibs(target, typstScan(body, "code"));
-      scanImports(target, body, true);
+      // Imported `.typ` modules always start in markup mode in Typst.
+      collectBibs(target, typstScan(body));
+      scanImports(target, body);
     }
   };
   const walk = (file: string) => {
@@ -1301,7 +1310,7 @@ function typstDocumentMeta(read: (file: string) => string | null, main: string, 
     const scan = typstScan(text);
     collectBibs(file, scan);
     for (const label of typstLabels(scan.source, scan.codeStrings)) labels.add(label.name);
-    scanImports(file, text, false);
+    scanImports(file, text);
     for (const included of typstIncludes(text)) {
       const target = resolveTypstTarget(read, file, included, main, sourceDir);
       if (target) walk(target);

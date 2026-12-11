@@ -628,27 +628,39 @@ it("handles Astra re-review findings: symlinked build root, Typst root containme
 });
 
 it("handles Astra final verification findings: prose bibliography calls, inline #if closing, inactive #let/multiline-string headings, flow YAML comments, and explicit type: misc", () => {
-  // 1. Ordinary prose and escaped `\#bibliography(...)` are ignored; executable code-mode `bibliography(...)` still works.
+  // 1. Ordinary prose (in main or imported `.typ` modules) and escaped `\#bibliography(...)` are ignored;
+  //    executable `#bibliography(...)` and code-mode `bibliography(...)` inside template code blocks still work.
   const proseBib: Record<string, string> = {
     "main.typ": [
+      "#import \"lib.typ\": thing",
       "The example is bibliography(\"site.yml\").",
       "Escaped \\#bibliography(\"site.yml\") is also text.",
       "#show: tpl.with(bibliography: bibliography(\"refs.yml\"))",
+    ].join("\n"),
+    "lib.typ": [
+      "#let thing = 1",
+      "The example is bibliography(\"site.yml\").",
     ].join("\n"),
     "site.yml": "site:\n  title: Docs\n",
     "refs.yml": "k: {type: misc, title: Title}\n",
   };
   expect(documentFiles((f) => proseBib[f] ?? null, "main.typ").bibs).toEqual(["refs.yml"]);
 
-  // 2. `#if true [Yes.] See "@real".` returns to markup mode after `]` so `@real` is extracted.
+  // 2. `#if true [Yes.] See "@real".` and `#if { true } { "@ghost" } See "@real".` handle condition vs body blocks cleanly.
   const ctrlFiles: Record<string, string> = {
     "main.typ": [
       "#if true [Yes.] See \"@real\".",
       "#if true { \"@ghost\" }",
+      "#if { true } { \"@ghost\" } See \"@real\".",
+      "#if [a] == [a] { \"@ghost\" } else { \"@ghost2\" } See \"@real\".",
       "#box([#set text(red)]) Also \"@real\".",
       "#bibliography(\"refs.yml\")",
     ].join("\n"),
-    "refs.yml": "real: {type: book, # inline comment\n  title: My Book }\n",
+    "refs.yml": [
+      "real: {type: book, # inline comment",
+      "  title: \"Part one",
+      "  #2 edition\", date: 2024}",
+    ].join("\n"),
   };
   const ctrlRead = (f: string) => ctrlFiles[f] ?? null;
   const ctrlRep = bibliographyReport({
@@ -658,14 +670,15 @@ it("handles Astra final verification findings: prose bibliography calls, inline 
   });
   expect(ctrlRep.missing).toEqual([]);
   expect(ctrlRep.entries.map((e) => [e.key, Object.fromEntries(e.fields.map((f) => [f.name, f.value])).title, e.cited.map((c) => c.line)])).toEqual([
-    ["real", "My Book", [1, 3]],
+    ["real", "Part one #2 edition", [1, 3, 4, 5]],
   ]);
 
-  // 3. Unused `#let` template body and multiline code strings never activate numbering or create headings.
+  // 3. Unused `#let` template body (including nested `#let` inside it) and multiline code strings never activate numbering or create headings.
   const inactiveFiles: Record<string, string> = {
     "main.typ": [
       "#let tpl(body) = [",
       "#set heading(numbering: \"1.\")",
+      "#let x = 1",
       "#body",
       "]",
       "#let sample = \"",

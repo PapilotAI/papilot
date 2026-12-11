@@ -214,17 +214,17 @@ function buildTypstOutline(
   const importedFilesOf = (fromFile: string, text: string) => {
     const result: string[] = [];
     const seen = new Set<string>();
-    const collect = (file: string, body: string, codeMode: boolean) => {
-      for (const target of typstLocalImports(body, codeMode)) {
+    const collect = (file: string, body: string) => {
+      for (const target of typstLocalImports(body)) {
         const resolved = resolveTypstTarget(read, file, target, main, sourceDir);
         if (!resolved || seen.has(resolved)) continue;
         seen.add(resolved);
         result.push(resolved);
         const child = read(resolved);
-        if (child != null) collect(resolved, child, true);
+        if (child != null) collect(resolved, child);
       }
     };
-    collect(fromFile, text, false);
+    collect(fromFile, text);
     return result;
   };
   const record = (file: string, line: number) => {
@@ -286,7 +286,7 @@ function buildTypstOutline(
             for (const imported of localImports) {
               const body = read(imported);
               if (body == null) continue;
-              const rule = typstFunctionNumbering(typstSource(body, "code"), fnName);
+              const rule = typstFunctionNumbering(typstSource(body), fnName);
               if (rule !== null) { numberingEnabled = rule; break; }
             }
           }

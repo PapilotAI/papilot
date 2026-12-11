@@ -20,8 +20,24 @@ export interface TypstScan {
 }
 
 const CODE_STATEMENT = /^#(?:let|import|include|set|show|return|if|else|for|while|context)\b/;
-const CONTROL_STATEMENT = /^#(?:if|else|for|while|context)\b/;
+const CONTROL_COND = /^#(?:if|for|while)\b/;
+const CONTROL_BODY = /^#(?:else|context)\b/;
+const CONTROL_CONT_KW = new Set(["in", "and", "or", "not", "if"]);
+const CONTROL_CONT_OP = /^(?:==|!=|<=|>=|[<>+\-*/.,])/;
 const CODE_CALL = /^#(?:[A-Za-z_][\p{L}\p{N}_-]*(?:\.[A-Za-z_][\p{L}\p{N}_-]*)*)\s*\(/u;
+
+function normalizeSpans(spans: [number, number][]): [number, number][] {
+  if (spans.length <= 1) return spans;
+  spans.sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+  const merged: [number, number][] = [spans[0]];
+  for (let i = 1; i < spans.length; i++) {
+    const prev = merged[merged.length - 1];
+    const cur = spans[i];
+    if (cur[0] <= prev[1]) prev[1] = Math.max(prev[1], cur[1]);
+    else merged.push(cur);
+  }
+  return merged;
+}
 
 /** Single-pass mode-aware Typst scanner that blanks comments and raw blocks/spans
  *  while tracking code-mode string literals, code regions, and `#let` definitions. */
@@ -34,7 +50,13 @@ export function typstScan(text: string, initialMode: "markup" | "code" = "markup
     for (let k = from; k < to; k++)
       if (out[k] !== "\n" && out[k] !== "\r") out[k] = " ";
   };
-  type Frame = { mode: "markup" | "code"; close: ")" | "}" | "]" | "eol"; control?: boolean; letStart?: number };
+  type Frame = {
+    mode: "markup" | "code";
+    close: ")" | "}" | "]" | "eol";
+    control?: "cond" | "body";
+    controlBody?: boolean;
+    letStart?: number;
+  };
   const stack: Frame[] = [{ mode: initialMode, close: "eol" }];
   const mode = () => stack.at(-1)!.mode;
   let codeStart = initialMode === "code" ? 0 : -1;
@@ -46,17 +68,28 @@ export function typstScan(text: string, initialMode: "markup" | "code" = "markup
       codeStart = -1;
     }
   };
-  const popFrame = (at: number) => {
+  const popFrame = (at: number): Frame | undefined => {
     const popped = stack.pop();
     if (popped?.letStart !== undefined && at > popped.letStart)
       letRegions.push([popped.letStart, at]);
     syncCode(at);
+    return popped;
   };
-  const popTrailingControl = (at: number) => {
+  const finishControlBlock = (at: number, wasBody: boolean) => {
+    const parent = stack.at(-1);
+    if (!parent?.control) return;
+    if (!wasBody) {
+      // Closed a condition block like `{ true }` in `#if { true } { ... }`; body comes next.
+      parent.control = "body";
+      return;
+    }
     while (stack.length > 1 && stack.at(-1)!.control) {
       let j = at;
       while (j < text.length && (text[j] === " " || text[j] === "\t")) j++;
-      if (/^else\b/.test(text.slice(j, j + 8))) break;
+      if (/^else(?![A-Za-z0-9_-])/.test(text.slice(j, j + 8))) {
+        stack.at(-1)!.control = "body";
+        break;
+      }
       popFrame(at);
     }
   };
@@ -68,6 +101,8 @@ export function typstScan(text: string, initialMode: "markup" | "code" = "markup
 
     // Code-mode string literals: never start comments or markup citations inside them.
     if (inCode && ch === '"') {
+      const top = stack.at(-1)!;
+      if (top.control === "cond") top.control = "body";
       const start = i++;
       while (i < text.length && text[i] !== '"') {
         if (text[i] === "\\") i++;
@@ -147,22 +182,22 @@ export function typstScan(text: string, initialMode: "markup" | "code" = "markup
         continue;
       }
       if (ch === "{") {
-        stack.push({ mode: "code", close: "}" });
+        stack.push({ mode: "code", close: "}", ...(top.control === "body" ? { controlBody: true } : {}) });
         i++;
         continue;
       }
       if (ch === "[") {
         syncCode(i);
-        stack.push({ mode: "markup", close: "]" });
+        stack.push({ mode: "markup", close: "]", ...(top.control === "body" ? { controlBody: true } : {}) });
         syncCode(i + 1);
         i++;
         continue;
       }
       if (stack.length > 1 && ch === top.close) {
-        const wasBlock = ch === "}";
         i++;
-        popFrame(i);
-        if (wasBlock) popTrailingControl(i);
+        const popped = popFrame(i);
+        if (ch === "}") finishControlBlock(i, Boolean(popped?.controlBody));
+        else if (ch === ")" && stack.at(-1)?.control === "cond") stack.at(-1)!.control = "body";
         continue;
       }
       if (stack.length > 1 && top.close === "eol" && (ch === "\n" || ch === ";")) {
@@ -179,6 +214,28 @@ export function typstScan(text: string, initialMode: "markup" | "code" = "markup
         popFrame(i);
         continue;
       }
+      // Track condition vs body phase on `#if`/`#for`/`#while`/`#else`/`#context` frames.
+      if (top.control) {
+        if (ch === " " || ch === "\t") {
+          i++;
+          continue;
+        }
+        const slice = text.slice(i, i + 16);
+        const op = CONTROL_CONT_OP.exec(slice);
+        if (op) {
+          top.control = "cond";
+          i += op[0].length;
+          continue;
+        }
+        if (/[A-Za-z0-9_]/.test(ch)) {
+          const word = /^[A-Za-z0-9_-]+/.exec(text.slice(i, i + 64))![0];
+          if (word === "else") top.control = "body";
+          else if (CONTROL_CONT_KW.has(word)) top.control = "cond";
+          else if (top.control === "cond") top.control = "body";
+          i += word.length;
+          continue;
+        }
+      }
       i++;
       continue;
     }
@@ -186,8 +243,8 @@ export function typstScan(text: string, initialMode: "markup" | "code" = "markup
     // Markup mode: close content block if nested inside code.
     if (stack.length > 1 && ch === "]" && stack.at(-1)!.close === "]") {
       i++;
-      popFrame(i);
-      popTrailingControl(i);
+      const popped = popFrame(i);
+      finishControlBlock(i, Boolean(popped?.controlBody));
       continue;
     }
 
@@ -222,8 +279,8 @@ export function typstScan(text: string, initialMode: "markup" | "code" = "markup
       const stmt = CODE_STATEMENT.exec(slice);
       if (stmt) {
         const isLet = stmt[0] === "#let";
-        const isControl = CONTROL_STATEMENT.test(stmt[0]);
-        stack.push({ mode: "code", close: "eol", ...(isControl ? { control: true } : {}), ...(isLet ? { letStart: i } : {}) });
+        const control = CONTROL_COND.test(stmt[0]) ? "cond" : CONTROL_BODY.test(stmt[0]) ? "body" : undefined;
+        stack.push({ mode: "code", close: "eol", ...(control ? { control } : {}), ...(isLet ? { letStart: i } : {}) });
         syncCode(i);
         i += stmt[0].length;
         continue;
@@ -241,7 +298,12 @@ export function typstScan(text: string, initialMode: "markup" | "code" = "markup
   }
   while (stack.length > 1) popFrame(text.length);
   if (codeStart >= 0 && text.length > codeStart) codeRegions.push([codeStart, text.length]);
-  return { source: out.join(""), codeStrings, codeRegions, letRegions };
+  return {
+    source: out.join(""),
+    codeStrings: normalizeSpans(codeStrings),
+    codeRegions: normalizeSpans(codeRegions),
+    letRegions: normalizeSpans(letRegions),
+  };
 }
 
 /** Typst source with comments (`//`, nested `/* ... *\/`) and raw blocks/spans
@@ -402,15 +464,12 @@ export const typstIncludes = (text: string) => {
 };
 
 /** Local `#import "file.typ"` paths (excluding `@preview/...` / `@local/...` packages).
- *  Pass `codeMode = true` for imported `.typ` library files where `import` has no `#`. */
-export const typstLocalImports = (text: string, codeMode = false) => {
-  const { source, codeStrings } = typstScan(text, codeMode ? "code" : "markup");
-  const pattern = codeMode
-    ? /(?<![A-Za-z0-9_.\\-])#?import(?:\s*\(\s*|\s+)"([^"]+)"/g
-    : /(?<![A-Za-z0-9_.\\-])#import(?:\s*\(\s*|\s+)"([^"]+)"/g;
-  return [...source.matchAll(pattern)]
-    .filter((match) => !insideSpan(codeStrings, match.index))
-    .map((match) => match[1])
+ *  Typst files always begin in markup mode, so bare `import` is recognized only inside code regions. */
+export const typstLocalImports = (text: string) => {
+  const { source, codeStrings, codeRegions } = typstScan(text);
+  return [...source.matchAll(/(?<![A-Za-z0-9_.\\-])(#?)import(?:\s*\(\s*|\s+)"([^"]+)"/g)]
+    .filter((match) => !insideSpan(codeStrings, match.index) && (match[1] === "#" || insideSpan(codeRegions, match.index)))
+    .map((match) => match[2])
     .filter((target) => !target.startsWith("@"));
 };
 
