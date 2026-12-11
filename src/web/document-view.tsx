@@ -1,5 +1,5 @@
 import {
-  forwardRef, Fragment, useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState,
+  forwardRef, Fragment, useCallback, useDeferredValue, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState,
   type CSSProperties, type ReactNode,
 } from 'react';
 import { canonicalGroup, type NoteGroup } from '../note-groups.ts';
@@ -62,6 +62,7 @@ export interface DocumentHistoryActions {
 
 export interface DocumentViewHandle {
   goToNote: (note: Annotation) => void;
+  revealLine: (line: number) => void;
   save: () => Promise<boolean>;
 }
 
@@ -214,6 +215,8 @@ export const DocumentView = forwardRef<DocumentViewHandle, {
   projectId?: string;
   load: (key: string) => Promise<{ text: string }>;
   buildKey: string;
+  /** Unsaved live text from the open source editor, rendered directly as the author types. */
+  liveText?: string | null;
   lead: ReactNode;
   tools: ReactNode;
   onSource?: (lines: Lines) => void;
@@ -231,11 +234,12 @@ export const DocumentView = forwardRef<DocumentViewHandle, {
   history?: DocumentHistoryActions;
   onOpenTask?: (id: string) => void;
 }>(function DocumentView({
-  projectId, load, buildKey, lead, tools, onSource,
+  projectId, load, buildKey, liveText = null, lead, tools, onSource,
   notes = [], inFlightMarks = [], active = '', group = null, onGroupChange,
   revealNote, onNoteShown, onSelect, onDeselect, onCreate, noteActions, history, onOpenTask,
 }, ref) {
   const [text, setText] = useState<string | null>(null), [error, setError] = useState('');
+  const shownText = useDeferredValue(liveText ?? text);
   const [docStyle, setDocStyle] = useState<DocumentStyle>(() => readDocPref('papilot:doc-style', projectId, DOC_STYLES, 'paper'));
   const [docWidth, setDocWidth] = useState<DocumentWidth>(() => readDocPref('papilot:doc-width', projectId, DOC_WIDTHS, 'standard'));
   const [passage, setPassage] = useState<Lines | null>(null);
@@ -283,6 +287,14 @@ export const DocumentView = forwardRef<DocumentViewHandle, {
     return () => { current = false; };
   }, [buildKey]);
 
+  const prevLive = useRef(liveText);
+  useEffect(() => {
+    if (prevLive.current !== liveText) {
+      if (prevLive.current !== null && liveText !== null) setPassage(null);
+      prevLive.current = liveText;
+    }
+  }, [liveText]);
+
   useEffect(() => {
     const root = article.current;
     if (!root) return;
@@ -293,7 +305,7 @@ export const DocumentView = forwardRef<DocumentViewHandle, {
       const lines = blockLines(block);
       if (lines && lines[0] < end && lines[1] > start && !block.querySelector('[data-line]')) block.classList.add('source-passage');
     }
-  }, [text, passage?.[0], passage?.[1]]);
+  }, [shownText, passage?.[0], passage?.[1]]);
 
   const currentNotes = useMemo(() => notes.filter(({ note }) => note.key === buildKey), [notes, buildKey]);
   const currentInFlight = useMemo(() => inFlightMarks.filter(mark => mark.note.key === buildKey), [inFlightMarks, buildKey]);
@@ -301,7 +313,7 @@ export const DocumentView = forwardRef<DocumentViewHandle, {
   // Measure normalized highlight boxes relative to the rendered article without mutating React's DOM.
   const measureNotes = useCallback(() => {
     const root = article.current;
-    if (!root || text === null) { setPlaced([]); return; }
+    if (!root || shownText === null) { setPlaced([]); return; }
     const origin = root.getBoundingClientRect();
     if (!origin.width || !origin.height) return;
     setPageSize({ width: origin.width, height: origin.height });
@@ -315,7 +327,7 @@ export const DocumentView = forwardRef<DocumentViewHandle, {
       if (box) next.push({ note: mark.note, number: 0, inFlight: mark, ...box });
     }
     setPlaced(next);
-  }, [text, currentNotes, currentInFlight, docStyle, docWidth]);
+  }, [shownText, currentNotes, currentInFlight, docStyle, docWidth]);
 
   useLayoutEffect(() => {
     measureNotes();
@@ -359,22 +371,40 @@ export const DocumentView = forwardRef<DocumentViewHandle, {
     }
   }, [placed, pageSize.height]);
 
+  const revealLine = useCallback((line: number) => {
+    const root = article.current, scroller = scroll.current;
+    if (!root || !scroller) return;
+    let target: Element | null = null;
+    for (const block of root.querySelectorAll('[data-line]')) {
+      const span = blockLines(block);
+      if (!span || block.querySelector('[data-line]')) continue;
+      if (span[0] <= line && line < span[1]) { target = block; break; }
+      if (span[0] <= line) target = block;
+    }
+    if (!target) return;
+    const view = scroller.getBoundingClientRect(), box = target.getBoundingClientRect();
+    if (box.top >= view.top + 16 && box.bottom <= view.bottom - 16) return;
+    const reduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    target.scrollIntoView({ block: 'nearest', behavior: reduced ? 'auto' : 'smooth' });
+  }, []);
+
   useImperativeHandle(ref, () => ({
     goToNote: scrollToNote,
+    revealLine,
     save: async () => noteCard.current ? noteCard.current.save() : true,
-  }), [scrollToNote]);
+  }), [scrollToNote, revealLine]);
 
   // Reveal a note returned from a task once the page and its note boxes are measured.
   useEffect(() => {
     if (!revealNote) { revealedRef.current = ''; return; }
-    if (revealedRef.current === revealNote || text === null) return;
+    if (revealedRef.current === revealNote || shownText === null) return;
     const entry = notes.find(({ note }) => note.id === revealNote);
     if (!entry) return;
     if (entry.note.key === buildKey && !placed.some(item => !item.inFlight && item.note.id === revealNote)) return;
     revealedRef.current = revealNote;
     if (entry.note.key === buildKey) scrollToNote(entry.note);
     onNoteShown?.(revealNote);
-  }, [revealNote, text, notes, buildKey, placed, scrollToNote, onNoteShown]);
+  }, [revealNote, shownText, notes, buildKey, placed, scrollToNote, onNoteShown]);
 
   function clearSelection() {
     window.getSelection()?.removeAllRanges();
@@ -577,7 +607,7 @@ export const DocumentView = forwardRef<DocumentViewHandle, {
 
   const pickStyle = (next: DocumentStyle) => { setDocStyle(next); writeDocPref('papilot:doc-style', projectId, next); };
   const pickWidth = (next: DocumentWidth) => { setDocWidth(next); writeDocPref('papilot:doc-width', projectId, next); };
-  const counts = useMemo(() => docStyle === 'hotcrp' && text !== null ? documentCounts(text) : null, [docStyle, text]);
+  const counts = useMemo(() => docStyle === 'hotcrp' && shownText !== null ? documentCounts(shownText) : null, [docStyle, shownText]);
 
   const compact = pageSize.width > 0 && pageSize.width <= 680;
   const selectionEnd = selection ? (selection.rects.at(-1) || selection.rect) : null;
@@ -604,7 +634,7 @@ export const DocumentView = forwardRef<DocumentViewHandle, {
       {onCreate && <PdfToolRail tool={tool} onTool={pickTool} tools={railTools} group={group} onGroup={onGroupChange} disabled={noteLocked} editing={Boolean(editing)} stamps={stamps} locked={locked} onLock={lockSlot} history={railHistory} sourceTool={Boolean(onSource)}/>}
       <div className="pdf-scroll-host">
         <div ref={scroll} className="document-scroll" tabIndex={0} aria-label={t('Document')}>
-          {text !== null && <div ref={wrap} className="document-page-wrap" data-style={docStyle} data-width={docWidth}>
+          {shownText !== null && <div ref={wrap} className="document-page-wrap" data-style={docStyle} data-width={docWidth}>
             <article ref={article} className="document-page" aria-label={t('Document')}
               onPointerUp={handleArticlePointerUp}
               onClick={event => {
@@ -615,7 +645,7 @@ export const DocumentView = forwardRef<DocumentViewHandle, {
                 if (editing || activePlaced || wheel) return;
                 const lines = blockLines(target);
                 if (lines) { setPassage(lines); onSource(lines); }
-              }}><DocumentPage text={text} assetUrl={assetUrl}/></article>
+              }}><DocumentPage text={shownText} assetUrl={assetUrl}/></article>
 
             {/* Shared .note-layer overlay: reuses Papilot's .note-mark, .note-tag, .in-flight-* & PdfNoteCard directly. */}
             <div className="note-layer document-note-overlay" aria-hidden="false">
