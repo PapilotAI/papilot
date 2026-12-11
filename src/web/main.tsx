@@ -990,7 +990,7 @@ function ManuscriptView({ evidenceActions, evidenceFocus, onEvidenceShown, shows
           // The previous PDF stays readable; the details wait in the problem list.
           ? <div className="manuscript-note error brief" role="alert"><span>{t('The latest changes did not compile. This is the last PDF that did.')}</span><button type="button" className="note-link" onClick={() => problems.current?.open()}>{t('Show problems')}</button></div>
           : <div className="manuscript-note error" role="alert"><strong>{t('The manuscript did not compile.')}</strong><pre>{build.error}</pre></div>)}
-      {build?.key && build.document && isMarkdown(build.document) ? <DocumentView ref={docView} projectId={project.id} buildKey={build.key} liveText={source.draft?.file === build.document ? source.draft.text : null} lead={navigation} tools={<>{tools}{notesButton}{share}{panelControls}</>}
+      {build?.key && build.document && isMarkdown(build.document) ? <DocumentView ref={docView} projectId={project.id} buildKey={build.key} liveText={source.draft?.file === build.document ? source.draft.text : null} sourceOpen={source.editing} lead={navigation} tools={<>{tools}{notesButton}{share}{panelControls}</>}
           load={key => api<{ text: string }>(`/projects/${project.id}/manuscript/markdown?key=${encodeURIComponent(key)}`)}
           notes={numbered} inFlightMarks={data?.inFlightMarks} active={active} group={actions.group} onGroupChange={actions.setGroup} revealNote={returnedPlace} onNoteShown={onPlaceShown}
           onSelect={async note => { if (await closeReadingNotes()) setActive(note.id); }}

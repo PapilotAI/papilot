@@ -217,6 +217,8 @@ export const DocumentView = forwardRef<DocumentViewHandle, {
   buildKey: string;
   /** Unsaved live text from the open source editor, rendered directly as the author types. */
   liveText?: string | null;
+  /** True while the manuscript source editor is open; closing it clears the passage highlight. */
+  sourceOpen?: boolean;
   lead: ReactNode;
   tools: ReactNode;
   onSource?: (lines: Lines) => void;
@@ -234,7 +236,7 @@ export const DocumentView = forwardRef<DocumentViewHandle, {
   history?: DocumentHistoryActions;
   onOpenTask?: (id: string) => void;
 }>(function DocumentView({
-  projectId, load, buildKey, liveText = null, lead, tools, onSource,
+  projectId, load, buildKey, liveText = null, sourceOpen = false, lead, tools, onSource,
   notes = [], inFlightMarks = [], active = '', group = null, onGroupChange,
   revealNote, onNoteShown, onSelect, onDeselect, onCreate, noteActions, history, onOpenTask,
 }, ref) {
@@ -294,6 +296,7 @@ export const DocumentView = forwardRef<DocumentViewHandle, {
       prevLive.current = liveText;
     }
   }, [liveText]);
+  useEffect(() => { if (!sourceOpen) setPassage(null); }, [sourceOpen]);
 
   useEffect(() => {
     const root = article.current;
@@ -509,6 +512,7 @@ export const DocumentView = forwardRef<DocumentViewHandle, {
       if (event.target instanceof Element && event.target.closest('dialog,[role="dialog"],[role="menu"],[role="listbox"]')) return;
       if (event.key === 'Escape') {
         if (locked !== null) { event.preventDefault(); setLocked(null); }
+        else if (passage) { event.preventDefault(); setPassage(null); }
         else if (tool !== 'select') { event.preventDefault(); setTool('select'); }
         return;
       }
@@ -523,7 +527,7 @@ export const DocumentView = forwardRef<DocumentViewHandle, {
     };
     document.addEventListener('keydown', onKeyDown);
     return () => document.removeEventListener('keydown', onKeyDown);
-  }, [editing, wheel, locked, tool, stamps, railTools, lockSlot, pickTool]);
+  }, [editing, wheel, locked, passage, tool, stamps, railTools, lockSlot, pickTool]);
 
   useEffect(() => {
     let frame = 0;
@@ -622,6 +626,16 @@ export const DocumentView = forwardRef<DocumentViewHandle, {
     { id: 'width-full', label: t('Full width'), hint: '100%', checked: docWidth === 'full', select: () => pickWidth('full') },
   ]}><Icon name="heading" size={16}/></ActionMenu>;
 
+  useEffect(() => {
+    // Allow Escape to clear a passage highlight even when focus is outside rootRef (e.g. page body).
+    if (!passage) return;
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === 'Escape' && !event.defaultPrevented && !isTyping(event.target)) setPassage(null);
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [passage]);
+
   return <div ref={rootRef} className={`document-view tool-${tool}`}>
     <div className="pdf-toolbar manuscript-lead" role="toolbar" aria-label={t('Document controls')}>
       {lead}
@@ -633,18 +647,24 @@ export const DocumentView = forwardRef<DocumentViewHandle, {
     <div className="pdf-body">
       {onCreate && <PdfToolRail tool={tool} onTool={pickTool} tools={railTools} group={group} onGroup={onGroupChange} disabled={noteLocked} editing={Boolean(editing)} stamps={stamps} locked={locked} onLock={lockSlot} history={railHistory} sourceTool={Boolean(onSource)}/>}
       <div className="pdf-scroll-host">
-        <div ref={scroll} className="document-scroll" tabIndex={0} aria-label={t('Document')}>
+        <div ref={scroll} className="document-scroll" tabIndex={0} aria-label={t('Document')}
+          onClick={event => {
+            if (passage && !(event.target as Element).closest('[data-line]')) setPassage(null);
+          }}>
           {shownText !== null && <div ref={wrap} className="document-page-wrap" data-style={docStyle} data-width={docWidth}>
             <article ref={article} className="document-page" aria-label={t('Document')}
               onPointerUp={handleArticlePointerUp}
               onClick={event => {
                 if (performance.now() - dismissedAt.current < 300) return;
-                if (!onSource || (tool !== 'select' && tool !== 'source')) return;
                 const target = event.target as Element;
                 if (target.closest('a[href],.pdf-note-card,.add-note,.add-source,.note-tag,.in-flight-tag') || !window.getSelection()?.isCollapsed) return;
                 if (editing || activePlaced || wheel) return;
                 const lines = blockLines(target);
-                if (lines) { setPassage(lines); onSource(lines); }
+                if (!lines) { setPassage(null); return; }
+                if (passage && passage[0] === lines[0] && passage[1] === lines[1]) { setPassage(null); return; }
+                if (!onSource || (tool !== 'select' && tool !== 'source')) { setPassage(null); return; }
+                setPassage(lines);
+                onSource(lines);
               }}><DocumentPage text={shownText} assetUrl={assetUrl}/></article>
 
             {/* Shared .note-layer overlay: reuses Papilot's .note-mark, .note-tag, .in-flight-* & PdfNoteCard directly. */}
