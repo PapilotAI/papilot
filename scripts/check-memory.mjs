@@ -97,8 +97,8 @@ try {
   const card = save.getByRole('region', { name: 'Writing memory' });
   await expect(card).toContainText('Remember this writing habit?');
   await expect(card).toContainText(rule);
-  await expect(card).toContainText('All papers');
-  await expect(save.getByRole('button', { name: 'Commit to manuscript', exact: true })).toBeEnabled();
+  await expect(card).toContainText('All documents');
+  await expect(save.getByRole('button', { name: 'Commit to document', exact: true })).toBeEnabled();
   const prompted = card.locator('.memory-examples > li');
   await expect(prompted.first()).toBeHidden();
   await card.getByText('What prompted it', { exact: true }).click();
@@ -129,17 +129,17 @@ try {
   const list = settings.locator('.memory-list li[data-memory-rule]');
   const group = name => settings.getByRole('region', { name, exact: true });
   await expect(settings.getByRole('switch', { name: 'Learn from reviews' })).toBeChecked();
-  await settings.getByRole('radio', { name: 'All papers' }).check();
+  await settings.getByRole('radio', { name: 'All documents' }).check();
   await expect(list).toHaveCount(1);
   await expect(list.first()).toContainText(rule);
   await page.screenshot({ animations: 'disabled', path: 'test-results/memory-settings-personal-desktop.png' });
   // Kept for this paper instead: in the checkout only, invisible to Git.
   await list.first().getByRole('button', { name: 'More actions for this preference' }).click();
-  await page.getByRole('menuitem', { name: 'Move to this paper' }).click();
-  await expect(group('All papers').locator('.memory-empty')).toHaveText('No preferences yet');
+  await page.getByRole('menuitem', { name: 'Move to this document' }).click();
+  await expect(group('All documents').locator('.memory-empty')).toHaveText('No preferences yet');
   assert.deepEqual([rules(personalFile), rules(localFile)], [[], [rule]]);
   assert.equal(git('status', '--porcelain', '--untracked-files=all'), '');
-  await settings.getByRole('radio', { name: 'This paper' }).check();
+  await settings.getByRole('radio', { name: 'This document' }).check();
   await expect(list).toHaveCount(1);
   await expect(group('Only on this computer').locator('[data-memory-rule] > p')).toHaveText([rule]);
   await expect(group('Shared with coauthors')).toContainText('.papilot/memory.md');
@@ -182,13 +182,13 @@ try {
   assert.equal(git('status', '--porcelain', '--untracked-files=all'), '?? .papilot/memory.md\n');
 
   // A rule for all papers, added from Settings.
-  await settings.getByRole('radio', { name: 'All papers' }).check();
-  await expect(group('All papers').locator('.memory-empty')).toHaveText('No preferences yet');
-  await group('All papers').getByRole('button', { name: 'Add preference' }).click();
+  await settings.getByRole('radio', { name: 'All documents' }).check();
+  await expect(group('All documents').locator('.memory-empty')).toHaveText('No preferences yet');
+  await group('All documents').getByRole('button', { name: 'Add preference' }).click();
   await settings.getByRole('textbox', { name: 'New preference' }).fill('Prefer British spelling.');
   await settings.getByRole('button', { name: 'Add', exact: true }).click();
   await expect(list).toHaveCount(1);
-  await expect(group('All papers').getByRole('button', { name: 'Add preference' })).toBeFocused();
+  await expect(group('All documents').getByRole('button', { name: 'Add preference' })).toBeFocused();
   assert.deepEqual(rules(personalFile), ['Prefer British spelling.']);
   // Suggested preferences can be written in a chosen language.
   const language = settings.getByRole('combobox', { name: 'Memory language', exact: true });
@@ -228,7 +228,7 @@ try {
   await phoneSettings.getByRole('button', { name: 'Close' }).click();
   await phoneCard.getByRole('button', { name: 'Dismiss' }).click();
   await expect(phoneCard).toHaveCount(0);
-  await expect(phone.locator('.task-delivery').getByRole('button', { name: 'Commit to manuscript', exact: true })).toBeVisible();
+  await expect(phone.locator('.task-delivery').getByRole('button', { name: 'Commit to document', exact: true })).toBeVisible();
   assert.deepEqual(store.preference('memory-dismissed:paper'), [ruleKey(voice)]);
   assert.deepEqual(store.preference('memory-dismissed'), [ruleKey(voice)], 'a rule for all papers is dismissed in every paper');
   await phone.close();

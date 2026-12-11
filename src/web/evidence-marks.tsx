@@ -195,7 +195,7 @@ export function SourceEvidence({ uses, onShow }: { uses: SourceUse[]; onShow?: (
         <p className="evidence-row-head"><VerdictLabel verdict={use.verdict}/><code className="evidence-where">{use.file}:{use.line}</code></p>
         <p className="evidence-sentence-text"><CitedSentence text={use.sentence}/></p>
         {use.note && <p className="evidence-note">{use.note}</p>}
-        {onShow && <div className="evidence-actions"><button type="button" className="button secondary compact" onClick={() => { close(); onShow(use); }}><Icon name="paper" size={13}/>{t('Show in paper')}</button></div>}
+        {onShow && <div className="evidence-actions"><button type="button" className="button secondary compact" onClick={() => { close(); onShow(use); }}><Icon name="paper" size={13}/>{t('Show in document')}</button></div>}
       </div>
     </li>)}</ol>}/>;
 }

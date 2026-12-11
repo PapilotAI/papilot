@@ -45,7 +45,7 @@ Select a sentence, or box an equation or a figure, and write what should change.
 <td width="50%" valign="top">
 <picture><source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme-showcase/why-review-dark.png"><img src="docs/assets/readme-showcase/why-review.png" alt="A change shown typeset, before and after, with Accept, Reject and Comment." width="100%"></picture><br>
 <b>Review every change typeset</b><br>
-Each edit comes back as a before-and-after on the PDF. Accept, reject or comment on it; nothing reaches your paper until you accept it.
+Each edit comes back as a before-and-after on the PDF or rendered page. Accept, reject or comment on it; nothing reaches your document until you accept it.
 </td>
 </tr>
 <tr>
@@ -76,7 +76,7 @@ Open Papilot on your phone or tablet over <a href="docs/guide.md#remote-access-w
 <td colspan="2" valign="top">
 <picture><source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme-showcase/why-universe-dark.png"><img src="docs/assets/readme-showcase/why-universe.png" alt="Papilot Universe: LaTeX templates for theses, journals, conferences, CVs and posters." width="100%"></picture><br>
 <b>Start from a template</b><br>
-<a href="https://papilot.ai/universe/">Papilot Universe</a> has theses, journal and conference kits, slides, posters, CVs and books, and points more than 400 conferences to the template their call for papers asks for. Choose one and Papilot creates the paper, ready to compile.
+<a href="https://papilot.ai/universe/">Papilot Universe</a> and <a href="https://typst.app/universe">Typst Universe</a> cover theses, journal and conference kits, slides, posters, CVs and books, and point more than 400 conferences to the template their call for papers asks for. Choose one and Papilot creates the document, ready to compile.
 </td>
 </tr>
 </table>
@@ -184,7 +184,7 @@ papilot demo
     <source media="(prefers-color-scheme: dark) and (max-width: 600px)" srcset="docs/assets/readme-showcase/flow-compact-dark.png">
     <source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme-showcase/flow-dark.png">
     <source media="(max-width: 600px)" srcset="docs/assets/readme-showcase/flow-compact.png">
-    <img src="docs/assets/readme-showcase/flow.png" alt="1. Open your paper: a folder, an Overleaf project or a template. 2. Mark the PDF. 3. The agent edits a copy in its own Git worktree. 4. See it typeset: the sentence becomes the T-Abs inference rule, drawn on the page. 5. You decide: accept, reject or comment for another round. 6. Commit and sync: changes land in your files and Git history, and sync to Overleaf if linked." width="1000">
+    <img src="docs/assets/readme-showcase/flow.png" alt="1. Open your document: a folder, a Markdown file, an Overleaf project or a template. 2. Mark the page. 3. The agent edits a copy in its own Git worktree. 4. See it typeset: the sentence becomes the T-Abs inference rule, drawn on the page. 5. You decide: accept, reject or comment for another round. 6. Commit and sync: changes land in your files and Git history, and sync to Overleaf if linked." width="1000">
   </picture>
 </p>
 

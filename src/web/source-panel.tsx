@@ -73,13 +73,18 @@ interface Edit {
 // they turn out to be none.
 interface Reveal { lines: Lines; mark: boolean; caret: boolean; marks?: Lines[]; word?: [number, number]; flash?: Lines[] | Promise<Lines[] | null> }
 
-export function useSourceEdit({ api, projectId, taskId, version, build, head, pdf, onProblems, onLine, onTaskSaved, review }: {
+export function useSourceEdit({ api, projectId, taskId, version, build, head, pdf, liveFile, liveAll, onProblems, onLine, onTaskSaved, review }: {
   api: Api; projectId: string;
   /** Edits this task's files, in its worktree, rather than the paper's. */
   taskId?: string;
   /** Changes when the files may have changed elsewhere, such as a task's round. */
   version?: unknown;
   build?: ManuscriptBuild; head?: string | null; pdf?: RefObject<PdfHandle | null>;
+  /** When editing this file (e.g., a Markdown document), expose its live text
+   *  as the author types so the rendered page updates without waiting for save. */
+  liveFile?: string;
+  /** Expose live drafts for any edited file in the project (used for Typst live preview). */
+  liveAll?: boolean;
   onProblems?: () => void;
   /** The author moved to a line (0-based) of the file, in the editor. */
   onLine?: (file: string, line: number) => void;
@@ -102,6 +107,24 @@ export function useSourceEdit({ api, projectId, taskId, version, build, head, pd
   // must not reach the newly shown task's review.
   const currentScope = useRef(scope); currentScope.current = scope;
   const [dirty, setDirty] = useState(false);
+  const [draft, setDraft] = useState<{ file: string; text: string; dirty: boolean } | null>(null);
+  const liveRef = useRef(liveFile); liveRef.current = liveFile;
+  const liveAllRef = useRef(Boolean(liveAll)); liveAllRef.current = Boolean(liveAll);
+  const syncDraft = (file?: string, text?: string, isDirty = false) => {
+    const target = liveRef.current;
+    const match = liveAllRef.current ? Boolean(file) : Boolean(target && file === target);
+    if (!match || !file || text === undefined) {
+      setDraft(current => current === null ? current : null);
+      return;
+    }
+    setDraft(current => current && current.file === file && current.text === text && current.dirty === isDirty ? current : { file, text, dirty: isDirty });
+  };
+  useEffect(() => {
+    if (!liveFile && !liveAll) { setDraft(null); return; }
+    const file = latest.current?.file;
+    if (editor.current && file && (liveAll || file.file === liveFile)) syncDraft(file.file, editor.current.text, editor.current.text !== file.text);
+    else setDraft(current => current && (liveAll || current.file === liveFile) ? current : null);
+  }, [liveFile, liveAll]);
   const editor = useRef<SourceCodeEditor | null>(null), host = useRef<HTMLDivElement | null>(null);
   // The file version the editor holds, and what to show once it does.
   const shown = useRef<SourceFile | null>(null), pending = useRef<Reveal | null>(null);
@@ -124,7 +147,7 @@ export function useSourceEdit({ api, projectId, taskId, version, build, head, pd
     const owner = request.current;
     return (change: (edit: Edit) => Edit) => { if (request.current === owner) update(change); };
   };
-  useEffect(() => { setEdit(null); followed.current = ''; request.current++; }, [scope]);
+  useEffect(() => { setEdit(null); setDraft(null); followed.current = ''; request.current++; }, [scope]);
   // The editor's code loads while the manuscript is idle, so the first
   // source opens without waiting for it.
   useEffect(() => {
@@ -152,7 +175,7 @@ export function useSourceEdit({ api, projectId, taskId, version, build, head, pd
     void import('./source-codemirror.ts').then(({ SourceCodeEditor }) => {
       if (host.current !== element || editor.current) return;
       editor.current = new SourceCodeEditor({
-        parent: element, label: t('Edit LaTeX source'),
+        parent: element, label: t('Edit source'),
         onChange: () => actions.current.typed(), onSave: () => actions.current.save(), onEscape: () => actions.current.escape(),
         onCursor: line => actions.current.line(line), onChangeBar: line => actions.current.line(line),
         onDecide: (changes, action) => reviewing.current?.decide(changes, action),
@@ -171,7 +194,7 @@ export function useSourceEdit({ api, projectId, taskId, version, build, head, pd
       if (held && held.file !== file.file) keepDraft(scope, held, view.text);
       // A kept draft comes back as one edit over the file on disk, which ⌘Z undoes.
       const draft = held?.file === file.file ? null : readDraft(scope, file);
-      view.load(file.text, file.base);
+      view.load(file.text, file.base, file.file);
       if (draft !== null && draft !== file.text) {
         restoring.current = true;
         try { view.replace(draft); } finally { restoring.current = false; }
@@ -180,6 +203,7 @@ export function useSourceEdit({ api, projectId, taskId, version, build, head, pd
     shown.current = file;
     view.setReadOnly(Boolean(current?.saving));
     setDirty(view.text !== file.text);
+    syncDraft(file.file, view.text, view.text !== file.text);
     const reveal = pending.current;
     if (reveal) {
       pending.current = null;
@@ -249,7 +273,7 @@ export function useSourceEdit({ api, projectId, taskId, version, build, head, pd
     try {
       const { source } = await api<{ source: SourceFile | null }>(`/projects/${projectId}/manuscript/source/locate`, { key, page: target.page, rect: target.rect, rects: target.rects, quote: target.quote }, undefined, 30000);
       if (id !== request.current) return;
-      if (!source) { update(current => ({ ...current, state: current.file ? 'ready' : 'missing', error: current.file ? t('No LaTeX source was found here. Click a line of text instead.') : undefined })); return; }
+      if (!source) { update(current => ({ ...current, state: current.file ? 'ready' : 'missing', error: current.file ? t('No source was found here. Click a line of text instead.') : undefined })); return; }
       const file = normalize(source);
       // The caret and highlight go to what the click hit, and the words
       // picked on the page stand out within it.
@@ -324,7 +348,7 @@ export function useSourceEdit({ api, projectId, taskId, version, build, head, pd
     const view = editor.current, file = latest.current?.file;
     clearTimeout(typing.current.timer);
     if (view && file) keepDraft(scope, file, view.text);
-    request.current++; setEdit(null); setDirty(false);
+    request.current++; setEdit(null); setDirty(false); setDraft(null);
     pdf?.current?.focus();
   }
 
@@ -357,6 +381,7 @@ export function useSourceEdit({ api, projectId, taskId, version, build, head, pd
       if (!view || !file) return;
       const text = view.text;
       setDirty(text !== file.text);
+      syncDraft(file.file, text, text !== file.text);
       if (latest.current?.error) update(value => ({ ...value, error: undefined }));
       clearTimeout(typing.current.timer);
       typing.current.timer = setTimeout(() => keepDraft(scope, file, text), 400);
@@ -403,7 +428,9 @@ export function useSourceEdit({ api, projectId, taskId, version, build, head, pd
       } else {
         const result = await api<SourceSave>(`/projects/${projectId}/manuscript/source`, { id, file: file.file, revision: file.revision, text }, undefined, 60000);
         saved = normalize(result.source);
-        compile = { file: saved.file, tree: result.tree, before, since: result.at, lines: result.changed, state: 'building' };
+        if (!liveRef.current || saved.file !== liveRef.current) {
+          compile = { file: saved.file, tree: result.tree, before, since: result.at, lines: result.changed, state: 'building' };
+        }
       }
       browserStorage.removeItem(draftKey(scope, file.file));
       // The save happened even if another passage was opened meanwhile; the
@@ -499,7 +526,7 @@ export function useSourceEdit({ api, projectId, taskId, version, build, head, pd
     editor.current?.focus();
   }
 
-  const name = edit?.file ? edit.file.file.slice(edit.file.file.lastIndexOf('/') + 1) : t('LaTeX source');
+  const name = edit?.file ? edit.file.file.slice(edit.file.file.lastIndexOf('/') + 1) : t('Source');
   // The editor in a window of its own, to put on another display. It stays
   // this hook's: the file, its draft, the review's cards and the compile of
   // a save carry on, and closing the window brings it back to its tab.
@@ -530,6 +557,7 @@ export function useSourceEdit({ api, projectId, taskId, version, build, head, pd
   const dockBack = (focusMain = false) => { settleTyping(); setPopout(null); if (focusMain) window.focus(); };
   return {
     open, follow, close, editing: Boolean(edit),
+    draft: draft ? { ...draft, building: Boolean(edit?.saving || edit?.compile?.state === 'building') } : null,
     /** Opens a file at lines, with `marks` within them standing out and flashing. */
     reveal: (file: string, lines: Lines, marks: Lines[]) => void openAt(file, { lines, mark: marking, caret: true, marks, flash: marks }),
     /** Opens a file at its start, or keeps the one open where it is; at a
@@ -578,7 +606,7 @@ function SourcePanel({ edit, dirty, mount, blocked, onClose, onReload, onJump, o
       if (event.key === 'Escape' && !event.defaultPrevented && !dirty && !edit.saving) { event.preventDefault(); onClose(); }
     }}>
     {file?.drifted && <p className="source-panel-note">{t('This passage changed after the PDF was compiled. It is shown as it is now.')}</p>}
-    {edit.state === 'missing' && <p className="source-panel-message" role="status">{t('No LaTeX source was found here. Click a line of text instead.')}</p>}
+    {edit.state === 'missing' && <p className="source-panel-message" role="status">{t('No source was found here. Click a line of text instead.')}</p>}
     {blocked && <p className="source-panel-error" role="alert">{t('Allow pop-ups for Papilot to open a window.')}</p>}
     {edit.state === 'failed' && <p className="source-panel-error" role="alert">{edit.error}</p>}
     <div className="source-panel-editor" ref={mount} hidden={!file} data-loading={edit.state === 'loading' || undefined}/>

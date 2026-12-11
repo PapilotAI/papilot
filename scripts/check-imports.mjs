@@ -71,7 +71,7 @@ try {
   const page = await context.newPage(); page.setDefaultTimeout(10000); page.on('pageerror', error => errors.push(error.message));
   await page.goto(`http://127.0.0.1:${server.server.address().port}`);
   await page.getByRole('button', { name: 'Import or open', exact: true }).first().click();
-  let dialog = page.getByRole('dialog', { name: 'New paper' }); await dialog.waitFor();
+  let dialog = page.getByRole('dialog', { name: 'New document' }); await dialog.waitFor();
   assert.equal(await dialog.getByRole('button', { name: 'Cancel', exact: true }).count(), 0);
   await dialog.getByRole('button', { name: 'Close', exact: true }).click();
   await dialog.waitFor({ state: 'hidden' });
@@ -85,7 +85,7 @@ try {
   assert.ok(Math.abs(folderButton.y - zipButton.y) < 1); assert.ok(folderButton.height <= 32 && zipButton.height <= 32);
   await dialog.screenshot({ animations: 'disabled', path: 'test-results/import-start.png' });
   // Link errors preserve the entered URL; retry uses the usual compile flow.
-  const urlInput = dialog.getByRole('textbox', { name: 'Paper or repository link', exact: true });
+  const urlInput = dialog.getByRole('textbox', { name: 'Document or repository link', exact: true });
   await urlInput.fill('https://arxiv.org/abs/1706.03762v7');
   await urlInput.press('Enter');
   await dialog.getByRole('alert').filter({ hasText: 'No source was found' }).waitFor();
@@ -100,50 +100,50 @@ try {
   assert.equal(await dialog.evaluate(el => el.scrollWidth <= el.clientWidth), true);
   linkResult = 'wait'; result = 'ready';
   await dialog.getByRole('button', { name: 'Import link', exact: true }).click();
-  await dialog.getByText('Downloading paper source…', { exact: true }).waitFor();
+  await dialog.getByText('Downloading document source…', { exact: true }).waitFor();
   assert.equal(await urlInput.isDisabled(), true);
   assert.equal(await dialog.getByRole('button', { name: 'Import link', exact: true }).isDisabled(), true);
   await dialog.screenshot({ animations: 'disabled', path: 'test-results/import-link-loading-mobile.png' });
   releaseLink(); linkResult = 'ready';
-  await page.getByText('Your paper compiled successfully. It is ready for editing.').waitFor();
+  await page.getByText('Your document compiled successfully. It is ready for editing.').waitFor();
   await page.getByRole('button', { name: 'Choose different files', exact: true }).click();
   // A browser-tab URL drag reaches the same importer, including the share hash.
   const uri = await page.evaluateHandle(() => { const transfer = new DataTransfer(); transfer.setData('text/uri-list', '# shared paper\r\nhttps://www.overleaf.com/read/abcdefgh#prefix'); return transfer; });
   await page.locator('.import-drop').dispatchEvent('drop', { dataTransfer: uri });
-  await page.getByText('Your paper compiled successfully. It is ready for editing.').waitFor();
+  await page.getByText('Your document compiled successfully. It is ready for editing.').waitFor();
   assert.deepEqual(requests.filter(item => item.route === '/api/imports').at(-1).body, { url: 'https://www.overleaf.com/read/abcdefgh#prefix' });
   await page.getByRole('button', { name: 'Choose different files', exact: true }).click();
   await urlInput.fill('https://papers.example/source.tar.gz?download=1'); await urlInput.press('Enter');
-  await page.getByText('Your paper compiled successfully. It is ready for editing.').waitFor();
+  await page.getByText('Your document compiled successfully. It is ready for editing.').waitFor();
   assert.deepEqual(requests.filter(item => item.route === '/api/imports').at(-1).body, { url: 'https://papers.example/source.tar.gz?download=1' });
   await page.getByRole('button', { name: 'Choose different files', exact: true }).click();
   await page.setViewportSize({ width: 1280, height: 850 }); await page.emulateMedia({ colorScheme: 'light' }); result = 'failed';
   const transfer = await page.evaluateHandle(() => { const transfer = new DataTransfer(); transfer.items.add(new File(['fixture zip bytes'], 'paper.zip', { type: 'application/zip' })); return transfer; });
   await page.locator('.import-drop').dispatchEvent('drop', { dataTransfer: transfer });
-  await page.getByRole('combobox', { name: 'Main TeX file', exact: true }).waitFor().catch(async error => { console.log(requests, errors, await dialog.innerText()); throw error; });
+  await page.getByRole('combobox', { name: 'Main file', exact: true }).waitFor().catch(async error => { console.log(requests, errors, await dialog.innerText()); throw error; });
   assert.equal(requests.filter(item => item.body?.zip).at(-1).body.zip, Buffer.from('fixture zip bytes').toString('base64'));
-  await page.getByText('The paper needs a little help').waitFor(); await page.getByText('This paper may need XeLaTeX. Change the engine below and retry.').waitFor();
+  await page.getByText('The document needs a little help').waitFor(); await page.getByText('This document may need XeLaTeX. Change the engine below and retry.').waitFor();
   await page.getByRole('button', { name: 'Continue later' }).click();
   await page.getByRole('button', { name: 'Import or open', exact: true }).first().click();
-  await page.getByText('The paper needs a little help').waitFor();
+  await page.getByText('The document needs a little help').waitFor();
   await selectOption(page.getByRole('combobox', { name: 'LaTeX engine', exact: true }), 'xelatex');
   await page.setViewportSize({ width: 360, height: 740 }); await page.emulateMedia({ colorScheme: 'dark' });
   await dialog.screenshot({ animations: 'disabled', path: 'test-results/import-failure-mobile.png' });
   assert.equal(await dialog.evaluate(el => el.scrollWidth <= el.clientWidth), true);
   await page.getByRole('button', { name: 'Help fix compilation' }).click();
-  await page.getByText('Your paper compiled successfully. It is ready for editing.').waitFor();
+  await page.getByText('Your document compiled successfully. It is ready for editing.').waitFor();
   await page.getByText('Fixed a missing package reference.').waitFor();
-  await dialog.getByRole('button', { name: 'Open paper', exact: true }).click(); await dialog.waitFor({ state: 'hidden' });
+  await dialog.getByRole('button', { name: 'Open document', exact: true }).click(); await dialog.waitFor({ state: 'hidden' });
   assert.equal(state.projects.length, 1);
   await page.setViewportSize({ width: 1280, height: 850 }); await page.emulateMedia({ colorScheme: 'light' });
-  await page.getByRole('button', { name: 'Paper: My paper', exact: true }).click();
-  assert.equal(await page.getByRole('menuitem', { name: /^(Open paper…|Import from link…)$/ }).count(), 0);
+  await page.getByRole('button', { name: 'Document: My paper', exact: true }).click();
+  assert.equal(await page.getByRole('menuitem', { name: /^(Open document…|Import from link…)$/ }).count(), 0);
   assert.equal(await page.getByRole('menuitem', { name: 'Import or open', exact: true }).count(), 1);
   await page.getByRole('menuitem', { name: 'Import or open', exact: true }).click();
   // Dismissing a native file picker fires a bubbling `cancel` at its input; only the dialog's own cancel (Escape) closes it.
   for (const input of ['input[webkitdirectory]', 'input[accept^=".zip"]']) {
     await page.locator(input).dispatchEvent('cancel');
-    assert.equal(await page.getByRole('dialog', { name: 'New paper', exact: true }).isVisible(), true, `${input} cancel closed the dialog`);
+    assert.equal(await page.getByRole('dialog', { name: 'New document', exact: true }).isVisible(), true, `${input} cancel closed the dialog`);
   }
   // Browser folder input preserves relative file names, including binary assets.
   const temp = fs.mkdtempSync('/tmp/papilot-ui-import-');
@@ -153,42 +153,42 @@ try {
     // A detected main file is the only candidate the server sends, so it stays editable.
     uploadCandidates = ['main.tex'];
     await page.locator('input[webkitdirectory]').setInputFiles(temp);
-    const detectedMain = page.getByRole('textbox', { name: 'Main TeX file', exact: true }); await detectedMain.waitFor();
+    const detectedMain = page.getByRole('textbox', { name: 'Main file', exact: true }); await detectedMain.waitFor();
     assert.equal(await detectedMain.inputValue(), 'main.tex');
-    assert.equal(await page.getByRole('combobox', { name: 'Main TeX file', exact: true }).count(), 0);
+    assert.equal(await page.getByRole('combobox', { name: 'Main file', exact: true }).count(), 0);
     uploadCandidates = null;
     const uploaded = requests.filter(request => request.route === '/api/imports/upload').at(-1).body.files;
     for (const name of ['a"b.tex', 'a%22b.tex', '论文.tex']) assert.ok(uploaded.some(file => file.path.endsWith('/' + name)), name);
     assert.ok(uploaded.some(file => file.path.endsWith('/main.tex'))); assert.ok(uploaded.some(file => file.data === Buffer.from([0, 255, 32]).toString('base64')));
-    await page.getByText('Your paper compiled successfully. It is ready for editing.').waitFor();
+    await page.getByText('Your document compiled successfully. It is ready for editing.').waitFor();
     await page.getByRole('button', { name: 'Choose different files', exact: true }).click();
     fs.mkdirSync(path.join(temp, 'nested'));
     for (let index = 0; index < 120; index++) fs.writeFileSync(path.join(temp, 'nested', `${index}.txt`), 'asset');
     const dropBox = await page.locator('.import-drop').boundingBox(), cdp = await context.newCDPSession(page);
     for (const type of ['dragEnter', 'dragOver', 'drop']) await cdp.send('Input.dispatchDragEvent', { type, x: dropBox.x + 20, y: dropBox.y + 20, data: { items: [], files: [temp], dragOperationsMask: 1 } });
-    await page.getByRole('combobox', { name: 'Main TeX file', exact: true }).waitFor();
+    await page.getByRole('combobox', { name: 'Main file', exact: true }).waitFor();
     const dropped = requests.filter(request => request.route === '/api/imports/upload').at(-1).body.files;
     assert.equal(dropped.length, 125, 'Folder drops read all directory batches');
     assert.ok(dropped.some(file => file.path.endsWith('/nested/119.txt')));
     assert.ok(dropped.some(file => file.data === Buffer.from([0, 255, 32]).toString('base64')));
     await cdp.detach();
   } finally { fs.rmSync(temp, { recursive: true, force: true }); }
-  await page.getByText('Your paper compiled successfully. It is ready for editing.').waitFor();
+  await page.getByText('Your document compiled successfully. It is ready for editing.').waitFor();
   await page.getByRole('button', { name: 'Choose different files', exact: true }).click();
   const builds = requests.filter(request => request.route.endsWith('/build')).length;
   const browse = page.getByRole('button', { name: 'Browse…', exact: true }), field = page.getByRole('textbox', { name: 'Folder path', exact: true });
   const opened = () => requests.filter(request => request.route === '/api/imports').length;
   // A typed path opens directly.
   await field.fill('/papers/typed-paper'); await page.getByRole('button', { name: 'Open', exact: true }).click();
-  const main = page.getByRole('combobox', { name: 'Main TeX file', exact: true }); await main.waitFor();
+  const main = page.getByRole('combobox', { name: 'Main file', exact: true }); await main.waitFor();
   assert.deepEqual(requests.filter(request => request.route === '/api/imports').at(-1).body, { path: '/papers/typed-paper' });
   // Main files use the app's themed list, showing nested paths as file name and folder.
   await main.click(); await page.getByRole('option', { name: /supplement\.tex/ }).waitFor();
   // A long list scrolls without squeezing two-line options together.
   assert.deepEqual(await page.locator('.select-option').evaluateAll(options => options.filter(option => option.scrollHeight > option.clientHeight + 1).map(option => option.textContent)), []);
-  await page.getByRole('dialog', { name: 'New paper' }).screenshot({ animations: 'disabled', path: 'test-results/import-main-file.png' });
+  await page.getByRole('dialog', { name: 'New document' }).screenshot({ animations: 'disabled', path: 'test-results/import-main-file.png' });
   await page.keyboard.press('Escape');
-  assert.equal(await page.getByRole('dialog', { name: 'New paper' }).isVisible(), true, 'Escape closes only the file list');
+  assert.equal(await page.getByRole('dialog', { name: 'New document' }).isVisible(), true, 'Escape closes only the file list');
   await page.getByRole('button', { name: 'Choose different files', exact: true }).click();
   // Other devices browse folders on the Papilot computer below the field, which follows along.
   await field.fill('');
@@ -202,11 +202,11 @@ try {
   await page.getByRole('button', { name: 'Parent folder', exact: true }).click();
   await page.getByRole('button', { name: 'thesis', exact: true }).waitFor();
   assert.equal(await field.inputValue(), '/Users/you/papers');
-  await page.getByRole('dialog', { name: 'New paper' }).screenshot({ animations: 'disabled', path: 'test-results/import-browse-folders.png' });
+  await page.getByRole('dialog', { name: 'New document' }).screenshot({ animations: 'disabled', path: 'test-results/import-browse-folders.png' });
   // Escape closes only the folder list and returns to the field.
   await page.keyboard.press('Escape');
   await page.getByText('Folders on the computer running Papilot', { exact: true }).waitFor({ state: 'detached' });
-  assert.equal(await page.getByRole('dialog', { name: 'New paper' }).isVisible(), true);
+  assert.equal(await page.getByRole('dialog', { name: 'New document' }).isVisible(), true);
   await page.waitForFunction(() => document.activeElement?.getAttribute('name') === 'path');
   // A path typed while the list loads is kept, and the field keeps focus.
   holdListing = true; await field.fill(''); await browse.click();
@@ -222,7 +222,7 @@ try {
   await page.getByRole('button', { name: 'large-local-paper', exact: true }).click();
   await page.getByText('No folders inside.', { exact: true }).waitFor();
   await page.getByRole('button', { name: 'Open this folder', exact: true }).click();
-  await page.getByRole('combobox', { name: 'Main TeX file', exact: true }).waitFor();
+  await page.getByRole('combobox', { name: 'Main file', exact: true }).waitFor();
   assert.deepEqual(requests.filter(request => request.route === '/api/imports').at(-1).body, { path: '/papers/large-local-paper' });
   await page.getByRole('button', { name: 'Choose different files', exact: true }).click();
   // A browser on this computer uses the system picker; cancelling it changes nothing.
@@ -234,8 +234,8 @@ try {
   picker = 'wait'; before = opened();
   await browse.click();
   await page.waitForFunction(() => document.querySelector('.folder-field-browse')?.getAttribute('aria-busy') === 'true');
-  assert.equal(await page.getByRole('dialog', { name: 'New paper' }).locator('.spinner').count(), 0, 'Waiting for the picker shows no spinner');
-  await page.getByRole('dialog', { name: 'New paper' }).screenshot({ animations: 'disabled', path: 'test-results/import-picker-wait.png' });
+  assert.equal(await page.getByRole('dialog', { name: 'New document' }).locator('.spinner').count(), 0, 'Waiting for the picker shows no spinner');
+  await page.getByRole('dialog', { name: 'New document' }).screenshot({ animations: 'disabled', path: 'test-results/import-picker-wait.png' });
   await field.fill('/papers/typed');
   await page.waitForFunction(() => !document.querySelector('.folder-field-browse[aria-busy]'));
   releasePicker(); await new Promise(resolve => setTimeout(resolve, 100));
@@ -244,22 +244,22 @@ try {
   picker = { path: '/papers/large-local-paper' };
   await browse.click();
   assert.deepEqual(requests.filter(request => request.route === '/api/folders/choose').at(-1).body, { title: 'Open existing folder', path: '/papers/typed' });
-  await page.getByRole('combobox', { name: 'Main TeX file', exact: true }).waitFor();
+  await page.getByRole('combobox', { name: 'Main file', exact: true }).waitFor();
   assert.deepEqual(requests.filter(request => request.route === '/api/imports').at(-1).body, { path: '/papers/large-local-paper' });
   assert.equal(requests.filter(request => request.route.endsWith('/build')).length, builds, 'Local folder selection only inspects the paper');
   result = 'failed'; failure = 'spawnSync /usr/bin/git ENOBUFS';
   await page.getByRole('button', { name: 'Prepare and compile', exact: true }).click();
-  await page.getByText('Could not prepare the paper', { exact: true }).waitFor();
-  assert.equal(await page.getByText('The paper needs a little help', { exact: true }).count(), 0);
+  await page.getByText('Could not prepare the document', { exact: true }).waitFor();
+  assert.equal(await page.getByText('The document needs a little help', { exact: true }).count(), 0);
   assert.equal(await page.getByRole('button', { name: 'Help fix compilation', exact: true }).count(), 0);
   // Electron's unified Import entry opens the same link/ZIP/folder dialog.
   await context.addInitScript(() => { window.fixturePickerCalls = 0; window.papilotDesktop = { platform: 'darwin', chooseDirectory: () => new Promise((resolve, reject) => { window.fixturePickerCalls++; window.fixtureResolvePicker = resolve; window.fixtureRejectPicker = () => reject(new Error('Folder picker unavailable.')); }), minimize() {}, maximize() {}, close() {} }; });
   await page.getByRole('button', { name: 'Continue later' }).click();
   await page.evaluate(() => localStorage.removeItem('papilot:paper-import'));
   await page.reload();
-  await page.getByRole('button', { name: 'Paper: My paper', exact: true }).click();
+  await page.getByRole('button', { name: 'Document: My paper', exact: true }).click();
   await page.getByRole('menuitem', { name: 'Import or open', exact: true }).click();
-  await page.getByRole('dialog', { name: 'New paper' }).getByRole('textbox', { name: 'Paper or repository link', exact: true }).waitFor();
+  await page.getByRole('dialog', { name: 'New document' }).getByRole('textbox', { name: 'Document or repository link', exact: true }).waitFor();
   assert.equal(await page.evaluate(() => window.fixturePickerCalls), 0, 'Import opens without invoking the native picker');
   await dialog.getByRole('button', { name: 'Choose folder…', exact: true }).click();
   await dialog.getByRole('status').waitFor();
@@ -281,9 +281,9 @@ try {
   try {
     const phone = await touchContext.newPage(); await phone.goto(`http://127.0.0.1:${server.server.address().port}`);
     await phone.getByRole('button', { name: '显示任务列表', exact: true }).click();
-    await phone.getByRole('button', { name: '论文：My paper', exact: true }).click();
+    await phone.getByRole('button', { name: '文档：My paper', exact: true }).click();
     await phone.getByRole('menuitem', { name: '导入或打开', exact: true }).click();
-    const phoneDialog = phone.getByRole('dialog', { name: '新建论文', exact: true }), input = phoneDialog.getByRole('textbox', { name: '论文或仓库链接', exact: true });
+    const phoneDialog = phone.getByRole('dialog', { name: '新建文档', exact: true }), input = phoneDialog.getByRole('textbox', { name: '文档或仓库链接', exact: true });
     await input.waitFor();
     await phoneDialog.screenshot({ animations: 'disabled', path: 'test-results/import-link-touch-zh.png' });
     const dimensions = await input.evaluate(el => ({ size: parseFloat(getComputedStyle(el).fontSize), height: el.getBoundingClientRect().height, coarse: matchMedia('(pointer: coarse)').matches }));

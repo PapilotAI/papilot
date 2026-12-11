@@ -1252,6 +1252,7 @@ progress.pdf-preparing::-moz-progress-bar{background:none}
 .paper-location .button{flex:none}
 .paper-dialog-actions .paper-remove{margin-right:auto;padding-left:0;color:var(--red)}
 @media(max-width:680px){.menu-item-row>button{min-height:50px;padding:5px 12px}.menu-item-row .paper-actions{flex-basis:40px;min-height:40px;width:40px;height:40px}.paper-dialog-actions{gap:6px}.paper-dialog-actions .button{padding-inline:10px;font-size:13px}.paper-dialog-actions .paper-remove{padding-inline:0;gap:4px}}
+@media(max-width:380px){.paper-dialog-actions{gap:4px}.paper-dialog-actions .button{padding-inline:8px;font-size:12px}.paper-dialog-actions .paper-remove{padding-inline:0;gap:3px}}
 .menu-separator{height:1px;background:var(--menu-line);margin:6px 0}
 
 /* Dialogs: a 48px header, the title at the left and the close button at the

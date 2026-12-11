@@ -1,3 +1,4 @@
+import { isMarkup } from "../core/markup.ts";
 import fs from "node:fs";
 import path from "node:path";
 import { readJson, writeJson } from "../core/files.ts";
@@ -96,7 +97,7 @@ export function classify(
   )
     return { pairs: [], comparison: "identical" };
   const located =
-      name.endsWith(".tex") && unit.kind !== "binary" && body.has(name),
+      isMarkup(name) && unit.kind !== "binary" && body.has(name),
     whole = unit.whole_file || figureFiles(name),
     own0 = {
       left:
@@ -275,7 +276,7 @@ function owners(old: Build, next: Build, units: Unit[], body: Set<string>) {
   const records = (build: Build, unit: Unit, start: number, end: number) => {
       const file = build.path(unit.file);
       if (
-        !unit.file.endsWith(".tex") ||
+        !isMarkup(unit.file) ||
         !body.has(unit.file) ||
         !fs.existsSync(file)
       )

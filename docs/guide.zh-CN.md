@@ -10,7 +10,7 @@
 
 - **[快速上手](guide/zh-CN/quickstart.md)** — 六步走通你的第一次受审阅修订。
 - **[安装指南](guide/zh-CN/installation.md)** — macOS、Windows 与 WSL（[windows.md](windows.md)）、Linux APT（[apt.md](apt.md)）、Arch AUR（[aur.md](aur.md)）、AppImage/`.deb`、Nix（[nix.md](nix.md)）、CLI 与 VS Code 扩展。
-- **[论文导入与模板](guide/zh-CN/papers-and-templates.md)** — 打开本地文件夹、从 arXiv/GitHub/ZIP/Overleaf 导入、使用 Papilot Universe 模板与切换多主文档。
+- **[文档导入与模板](guide/zh-CN/papers-and-templates.md)** — 打开本地 LaTeX/Typst 文件夹或单个 Markdown 文件、从 arXiv/GitHub/ZIP/Overleaf 导入、使用 Papilot Universe 与 Typst Universe 模板并切换多主文档。
 
 ### 写作与审阅
 
@@ -39,7 +39,7 @@
 <a id="your-first-revision"></a>
 <a id="install-and-run"></a>
 
-- **快速上手、安装与论文导入**：[快速上手](guide/zh-CN/quickstart.md) · [安装指南](guide/zh-CN/installation.md) · [论文导入与模板](guide/zh-CN/papers-and-templates.md)
+- **快速上手、安装与文档导入**：[快速上手](guide/zh-CN/quickstart.md) · [安装指南](guide/zh-CN/installation.md) · [文档导入与模板](guide/zh-CN/papers-and-templates.md)
 
 <a id="agents"></a>
 <a id="task-permissions"></a>
@@ -57,7 +57,7 @@
 <a id="ask-an-agent-to-annotate"></a>
 <a id="ai-review"></a>
 
-- **PDF 批注、审阅与手动修改源码**：[PDF 批注与阅读](guide/zh-CN/annotate-and-read.md) · [审阅、应用与提交](guide/zh-CN/review-and-save.md) · [Accept、Apply、Commit 与 Sync](guide/zh-CN/review-and-save.md#关键区别acceptapplycommit-与-sync) · [手动编辑 LaTeX 源码](guide/zh-CN/review-and-save.md#自己动手修改-latex-源码) · [多文档仓库管理](guide/zh-CN/papers-and-templates.md#管理论文与多主文档仓库)
+- **PDF 批注、审阅与手动修改源码**：[PDF 批注与阅读](guide/zh-CN/annotate-and-read.md) · [审阅、应用与提交](guide/zh-CN/review-and-save.md) · [Accept、Apply、Commit 与 Sync](guide/zh-CN/review-and-save.md#关键区别acceptapplycommit-与-sync) · [手动编辑 LaTeX 源码](guide/zh-CN/review-and-save.md#自己动手修改-latex-源码) · [多文档仓库管理](guide/zh-CN/papers-and-templates.md#管理文档与多主文档仓库)
 
 <a id="sync-with-overleaf"></a>
 <a id="version-history-and-git"></a>

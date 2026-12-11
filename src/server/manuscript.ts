@@ -1,4 +1,4 @@
-import type { NoteSections } from './note-sections.ts';
+import { groupSectionNotes, type NoteSections, type SectionHeading } from './note-sections.ts';
 import type { ReviewSnapshot } from './ai-review.ts';
 import { markedPage } from './note-pages.ts';
 import type { Project as BuildProject } from '../../engine/src/core/config.ts';
@@ -20,13 +20,122 @@ import { PdfReader } from './pdf-reader.ts';
 import { buildHistoryPair } from './history-build.ts';
 import { annotatePdf, type ExportNote } from './annotated-pdf.ts';
 import { SynctexIndex } from '../../engine/src/render/synctex.ts';
-import { collectProblems, countProblems, locateProblems, scrubLog, sortProblems, syncViewFrom, type PassageRequest, type StoredProblem } from './build-problems.ts';
+import { collectProblems, countProblems, typstProblems, locateProblems, scrubLog, sortProblems, syncViewFrom, type PassageRequest, type StoredProblem } from './build-problems.ts';
 import { parseLatexRepair } from './latex-repair.ts';
 import { MEMORY_PATHS } from './memory.ts';
+import { MARKDOWN_FILE } from './documents.ts';
+import { followLines, sourceExcerpt, type LineOp, type Located } from './note-location.ts';
 // Where a note comes from in the source, worked out in the PDF reader's worker.
 export { anchor, followLines, parseSynctex, settleLines, sourceExcerpt, type Anchor } from './note-location.ts';
 
 type Rect = [number, number, number, number];
+
+/** Normalized vertical band for a Markdown line range, so position sorting
+ *  follows document order without PDF pages. */
+export function markdownLineRect([start, end]: [number, number], totalLines: number): Rect {
+  const total = Math.max(1, totalLines);
+  const y0 = Math.max(0, Math.min(0.999, (start - 1) / total));
+  const y1 = Math.min(1, Math.max(y0 + 0.001, end / total));
+  return [0, Number(y0.toFixed(6)), 1, Number(y1.toFixed(6))];
+}
+
+function cleanHeadingTitle(raw: string) {
+  return raw
+    .replace(/!\[([^\]]*)\]\([^)]*\)/g, '$1')
+    .replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')
+    .replace(/`([^`]+)`/g, '$1')
+    .replace(/(\*\*|__|\*|_|~~)/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+/** Headings in a Markdown file as SectionHeading entries with 1-based line ranges. */
+export function markdownHeadings(file: string, lines: string[]): SectionHeading[] {
+  let index = 0;
+  if (/^\uFEFF?---[ \t]*$/.test(lines[0] ?? '')) {
+    for (let k = 1; k < lines.length; k++) {
+      if (/^(?:---|\.\.\.)[ \t]*$/.test(lines[k])) { index = k + 1; break; }
+    }
+  }
+  const found: { line: number; level: number; title: string }[] = [];
+  let fence: { char: string; length: number } | null = null;
+  for (; index < lines.length; index++) {
+    const line = lines[index];
+    const fenceMatch = /^[ ]{0,3}(`{3,}|~{3,})/.exec(line);
+    if (fenceMatch) {
+      const marker = fenceMatch[1];
+      if (!fence) fence = { char: marker[0], length: marker.length };
+      else if (marker[0] === fence.char && marker.length >= fence.length && /^[ ]{0,3}(?:`{3,}|~{3,})[ \t]*$/.test(line)) fence = null;
+      continue;
+    }
+    if (fence) continue;
+    const heading = /^[ ]{0,3}(#{1,6})[ \t]+(.+?)(?:[ \t]+#+[ \t]*)?$/.exec(line);
+    if (!heading) continue;
+    const title = cleanHeadingTitle(heading[2]);
+    if (title) found.push({ line: index + 1, level: heading[1].length, title });
+  }
+  const total = Math.max(1, lines.length);
+  return found.map((entry, at) => {
+    let end = total;
+    for (let next = at + 1; next < found.length; next++) {
+      if (found[next].level <= entry.level) { end = found[next].line - 1; break; }
+    }
+    return {
+      id: `md-${entry.line}`,
+      title: entry.title,
+      level: entry.level,
+      ranges: { [file]: [[entry.line, Math.max(entry.line, end)]] },
+      position: { page: 0, top: (entry.line - 1) / total },
+    };
+  });
+}
+
+function markdownLinesMatchQuote(lines: string[], span: [number, number], quote: string): boolean {
+  const needle = quote.replace(/\s+/g, ' ').trim().toLowerCase();
+  if (!needle) return true;
+  const plain = (line: string) => cleanHeadingTitle(line).replace(/^>\s?/, '').replace(/^\s*(?:[-*+]|\d+\.)\s+/, '').replace(/\s+/g, ' ').trim().toLowerCase();
+  const slice = lines.slice(Math.max(0, span[0] - 1), Math.min(lines.length, span[1]));
+  const raw = slice.join(' ').replace(/\s+/g, ' ').trim().toLowerCase();
+  if (raw.includes(needle)) return true;
+  const cleaned = slice.map(plain).join(' ').replace(/\s+/g, ' ').trim();
+  return cleaned.includes(needle);
+}
+
+function followMarkdownLines(ops: LineOp[], lines: [number, number], newLines: string[], quote: string): [number, number] | null {
+  const followed = followLines(ops, lines);
+  if (!followed) return null;
+  const [start, end] = lines;
+  const touched = ops.some(([tag, a1, a2]) => tag !== 'equal' && a1 < end && a2 > start - 1);
+  if (touched && quote.trim() && !markdownLinesMatchQuote(newLines, followed, quote)) return null;
+  return followed;
+}
+
+function findMarkdownQuoteLines(lines: string[], quote: string): [number, number] | null {
+  const needle = quote.replace(/\s+/g, ' ').trim().toLowerCase();
+  if (needle.length < 4) return null;
+  const plain = (line: string) => cleanHeadingTitle(line).replace(/^>\s?/, '').replace(/^\s*(?:[-*+]|\d+\.)\s+/, '').replace(/\s+/g, ' ').trim().toLowerCase();
+  const hits: [number, number][] = [];
+  for (let i = 0; i < lines.length; i++) {
+    if (plain(lines[i]).includes(needle) || lines[i].replace(/\s+/g, ' ').toLowerCase().includes(needle)) {
+      hits.push([i + 1, i + 1]);
+      if (hits.length > 1) return null;
+    }
+  }
+  if (hits.length === 1) return hits[0];
+  // Check contiguous non-blank blocks for multi-line quotes.
+  for (let i = 0; i < lines.length;) {
+    if (!lines[i].trim()) { i++; continue; }
+    let j = i;
+    while (j + 1 < lines.length && lines[j + 1].trim()) j++;
+    const joined = lines.slice(i, j + 1).map(plain).join(' ').replace(/\s+/g, ' ').trim();
+    if (joined.includes(needle)) {
+      hits.push([i + 1, j + 1]);
+      if (hits.length > 1) return null;
+    }
+    i = j + 1;
+  }
+  return hits.length === 1 ? hits[0] : null;
+}
 
 function relativeBuildPath(buildRoot: string, pdfPath: string): string | null {
   const isWin = /^[a-zA-Z]:[\\/]/.test(buildRoot) || /^[a-zA-Z]:[\\/]/.test(pdfPath);
@@ -443,13 +552,14 @@ async function pageSizes(mupdf: any, pdf: string) {
 }
 
 async function engine() {
-  const [{ Builder, BuildError, reprioritize }, { Repo, gitBinary, stateOf }, config, { mupdf, PdfDocument, containsCenter, walkText }] = await Promise.all([
+  const [{ Builder, BuildError, reprioritize }, { Repo, gitBinary, stateOf }, config, { mupdf, PdfDocument, containsCenter, walkText }, { opcodesWithin }] = await Promise.all([
     import(pathToFileURL(path.join(ENGINE, 'src/core/build.ts')).href) as Promise<typeof import('../../engine/src/core/build.ts')>,
     import(pathToFileURL(path.join(ENGINE, 'src/core/git.ts')).href) as Promise<typeof import('../../engine/src/core/git.ts')>,
     import(pathToFileURL(path.join(ENGINE, 'src/core/config.ts')).href) as Promise<typeof import('../../engine/src/core/config.ts')>,
     import(pathToFileURL(path.join(ENGINE, 'src/render/pdf.ts')).href),
+    import(pathToFileURL(path.join(ENGINE, 'src/core/diff.ts')).href) as Promise<{ opcodesWithin: (a: string[], b: string[], timeout: number) => LineOp[] | null }>,
   ]);
-  return { config, loadProject: config.loadProject, Builder, BuildError, reprioritize, Repo, gitBinary, stateOf, mupdf, PdfDocument, containsCenter, walkText };
+  return { config, loadProject: config.loadProject, Builder, BuildError, reprioritize, Repo, gitBinary, stateOf, mupdf, PdfDocument, containsCenter, walkText, opcodesWithin };
 }
 
 // Every word on a page with its exact place, for the PDF view's selection
@@ -757,6 +867,9 @@ export class Manuscripts extends EventEmitter {
     signal?.throwIfAborted();
     const currentTree = await this.snapshot(root);
     signal?.throwIfAborted();
+    if ((await engine()).loadProject(root, undefined, document).format === 'markdown') {
+      throw Object.assign(new Error('Visual PDF comparison is not available for Markdown documents.'), { statusCode: 400 });
+    }
     const { project, old, current } = await buildHistoryPair(root, version, currentTree, document, signal);
     signal?.throwIfAborted();
     const oldKey = previewKey(old.key, old.pdf, old.root), currentKey = previewKey(current.key, current.pdf, current.root);
@@ -834,13 +947,16 @@ export class Manuscripts extends EventEmitter {
           this.emit('change', projectId);
         };
         const result = tested?.result ?? await new Builder(project, new Repo(root)).build(tree, ['full'], null, { force, signal: build.stop!.signal, priority: () => Date.now() - (this.viewed.get(projectId) ?? 0) < 15000 ? 'foreground' : 'normal', pass: (preview: { pdf: string; root: string; cwd?: string }) => void pass(preview).catch(() => undefined), progress: (progress: Omit<BuildProgress, 'startedAt'>) => { if (this.builds.get(projectId) === build) build.progress = { ...progress, startedAt }; } });
-        const pages = tested?.pages ?? await sizes(result.pdf);
+        // A Markdown document's build is its source, rendered as a page without pages.
+        const pages = tested?.pages ?? (project.format === 'markdown' ? [] : await sizes(result.pdf));
         const key = previewKey(result.key, result.pdf, result.root);
         this.remember(projectId, key, result.pdf, result.root, project!.source_dir || '', project!.main, result.cwd);
         if (this.builds.get(projectId) !== build) return;
         const log = String(result.pdf).replace(/\.pdf$/, '.log');
         let problems: StoredProblem[] = [];
-        try { problems = collectProblems(await fs.promises.readFile(log), { cwd: result.cwd, root: result.root, sourceDir: project!.source_dir || '', outDir: path.dirname(result.pdf) }); } catch { /* A build without a readable log reports no problems. */ }
+        // Typst reports its warnings itself; TeX writes them to its log.
+        if (project!.format !== 'latex') problems = typstProblems(result.warnings, { cwd: result.cwd, root: result.root, sourceDir: project!.source_dir || '' });
+        else try { problems = collectProblems(await fs.promises.readFile(log), { cwd: result.cwd, root: result.root, sourceDir: project!.source_dir || '', outDir: path.dirname(result.pdf) }); } catch { /* A build without a readable log reports no problems. */ }
         problems.push(...unexplainedErrors(result.errors || [], problems).map((message): StoredProblem => ({ kind: 'error', severity: 'error', message: scrubLog(message, path.dirname(result.root)) })));
         Object.assign(build, { status: 'ready', key, pdf: result.pdf, root: result.root, cwd: result.cwd, sourceDir: project!.source_dir || '', pages, builtAt: Date.now(), error: undefined, problems, problemsKey: key, log: fs.existsSync(log) ? log : undefined, logFolder: path.dirname(result.root) });
         // Place the problems now, so the list is ready when someone opens it.
@@ -852,7 +968,8 @@ export class Manuscripts extends EventEmitter {
         // The engine keeps latexmk's transcript and the TeX log of a failed
         // build; its sources are gone, so files resolve in the working tree.
         let problems: StoredProblem[] = [];
-        if (detail.log && project) try {
+        if (project && project.format !== 'latex') problems = typstProblems(detail.details || [], { cwd: path.join(root, project.doc_dir || '.'), root: path.join(root, project.source_dir || '.'), sourceDir: project.source_dir || '' }).map(({ source: _source, ...problem }) => problem);
+        else if (detail.log && project) try {
           const kept = await fs.promises.readFile(detail.log), marker = Buffer.from('\n\n--- TeX log ---\n'), at = kept.indexOf(marker);
           // TeX stopped in its first pass, before references resolve, so only
           // the errors of a failed run mean anything.
@@ -900,6 +1017,46 @@ export class Manuscripts extends EventEmitter {
   }
   private reanchoring = new Map<string, Promise<Annotation[]>>();
   private async place(projectId: string, root: string, notes: Annotation[], pdfFile: string, buildKey: string, cacheKey: (note: Annotation) => string): Promise<Annotation[]> {
+    // Markdown builds hold the source file directly: follow each note's source
+    // lines (or unique quote) into the newer snapshot instead of reading a PDF.
+    if (MARKDOWN_FILE.test(pdfFile)) {
+      const { opcodesWithin } = await engine();
+      const newLines = (await fs.promises.readFile(pdfFile, 'utf8')).replace(/\r\n?/g, '\n').split('\n');
+      const file = this.documentOf(projectId, buildKey) || path.basename(pdfFile);
+      const oldCache = new Map<string, string[] | null>();
+      for (const note of notes) {
+        const key = cacheKey(note);
+        if (note.key === buildKey || this.placements.has(key)) continue;
+        let nextLines: [number, number] | null = null;
+        if (note.source?.lines) {
+          if (!oldCache.has(note.key)) {
+            const oldPath = await this.cachedPdf(root, note.key).catch(() => null);
+            const oldText = oldPath && fs.existsSync(oldPath) ? await fs.promises.readFile(oldPath, 'utf8').catch(() => null) : null;
+            oldCache.set(note.key, oldText !== null ? oldText.replace(/\r\n?/g, '\n').split('\n') : null);
+          }
+          const oldLines = oldCache.get(note.key);
+          if (oldLines) {
+            const ops = opcodesWithin(oldLines, newLines, 1000);
+            nextLines = ops && followMarkdownLines(ops, note.source.lines, newLines, note.quote);
+          }
+        }
+        if (!nextLines && note.quote) nextLines = findMarkdownQuoteLines(newLines, note.quote);
+        this.placements.set(key, nextLines ? {
+          key: buildKey,
+          page: 0,
+          rect: markdownLineRect(nextLines, newLines.length),
+          rects: undefined,
+          source: { file: note.source?.file || file, lines: nextLines, excerpt: sourceExcerpt(pdfFile, nextLines) },
+        } : null);
+      }
+      const output = notes.map(note => {
+        const placement = note.key === buildKey ? null : this.placements.get(cacheKey(note));
+        return placement ? { ...note, ...placement } : note;
+      });
+      if (this.placements.size > 2000) this.placements.clear();
+      if (this.oldPdfs.size > 500) this.oldPdfs.clear();
+      return this.builds.get(projectId)?.key === buildKey ? output : notes;
+    }
     // Each note to place, with the earlier PDF it was written on.
     const wanted = new Map<string, { note: Annotation; previous: string | null }>();
     for (const note of notes) {
@@ -933,7 +1090,7 @@ export class Manuscripts extends EventEmitter {
     const build = this.builds.get(projectId);
     if (!build?.problems) return { status: build?.status || 'building', problems: [], log: Boolean(build?.log) };
     const { problems, problemsKey: key, pdf, failureId } = build;
-    if (!key || key !== build.key || !pdf) return { status: build.status, failureId, problems: sortProblems(problems.map(({ source: _source, occurrence: _occurrence, ...problem }) => problem)), log: Boolean(build.log) };
+    if (!problems.length || !key || key !== build.key || !pdf || MARKDOWN_FILE.test(pdf)) return { status: build.status, failureId, problems: sortProblems(problems.map(({ source: _source, occurrence: _occurrence, ...problem }) => problem)), log: Boolean(build.log) };
     let placed = this.located.get(problems);
     if (!placed) {
       placed = (async () => {
@@ -1168,7 +1325,7 @@ export class Manuscripts extends EventEmitter {
   }
   async sourcePages(projectId: string, file: string, lines: number[], document?: string): Promise<number[] | null> {
     const build = this.builds.get(this.existingSession(projectId, document));
-    if (!build?.pdf || !fs.existsSync(build.pdf) || (document && this.documentOf(projectId, build.key!) !== document)) return null;
+    if (!build?.pdf || MARKDOWN_FILE.test(build.pdf) || !fs.existsSync(build.pdf) || (document && this.documentOf(projectId, build.key!) !== document)) return null;
     const relative = path.posix.relative(build.sourceDir || '', file.split(path.sep).join('/'));
     if (relative === '..' || relative.startsWith('../')) return [];
     const input = path.join(build.root || path.dirname(build.pdf), relative), pages = new Set<number>();
@@ -1203,7 +1360,13 @@ export class Manuscripts extends EventEmitter {
   }
 
   async noteSections(projectId: string, key: string, notes: Annotation[]): Promise<NoteSections> {
-    return this.pdfReader.sections(this.compiled(projectId, key), key, notes);
+    const compiled = this.compiled(projectId, key);
+    if (MARKDOWN_FILE.test(compiled.pdf)) {
+      const file = this.documentOf(projectId, key) || path.basename(compiled.pdf);
+      const lines = (await fs.promises.readFile(compiled.pdf, 'utf8')).replace(/\r\n?/g, '\n').split('\n');
+      return groupSectionNotes(notes, key, markdownHeadings(file, lines));
+    }
+    return this.pdfReader.sections(compiled, key, notes);
   }
 
   /** A page of a PDF as a PNG, with a commented passage marked on it. */
@@ -1249,8 +1412,44 @@ export class Manuscripts extends EventEmitter {
     const { pdf, root, cwd, sourceDir } = this.compiled(projectId, key);
     return this.pdfReader.locate({ pdf, page, rect, rects, selected, root, cwd, sourceDir, working });
   }
-  async locate(projectId: string, key: string, page: number, rect: Rect, rects: Rect[] = [], selected = '') {
+  async locate(projectId: string, key: string, page: number, rect: Rect, rects: Rect[] = [], selected = '', lines?: [number, number]): Promise<Located & { rect?: Rect }> {
     const pdf = this.pdf(projectId, key), build = this.shownBuild(projectId, key)!;
+    if (MARKDOWN_FILE.test(pdf)) {
+      const quote = selected.replace(/\s+/g, ' ').trim();
+      const builtLines = (await fs.promises.readFile(pdf, 'utf8')).replace(/\r\n?/g, '\n').split('\n');
+      const total = Math.max(1, builtLines.length);
+      const clamp = ([a, b]: [number, number]): [number, number] => {
+        const start = Math.max(1, Math.min(total, Math.trunc(a)));
+        return [start, Math.max(start, Math.min(total, Math.trunc(b)))];
+      };
+      const initial: [number, number] | null = lines ? clamp(lines) : findMarkdownQuoteLines(builtLines, quote);
+      const file = build.document || path.basename(pdf);
+      if (!initial) return { quote, source: null, rect: markdownLineRect([1, 1], total) };
+      const compiled = { file, input: pdf, lines: initial };
+      const workingRoot = this.roots.get(projectId);
+      const workingFile = workingRoot ? path.join(workingRoot, ...file.split('/')) : null;
+      if (workingFile && fs.existsSync(workingFile)) {
+        const currentLines = (await fs.promises.readFile(workingFile, 'utf8')).replace(/\r\n?/g, '\n').split('\n');
+        const same = currentLines.length === builtLines.length && currentLines.every((line, index) => line === builtLines[index]);
+        if (!same) {
+          const { opcodesWithin } = await engine();
+          const ops = opcodesWithin(builtLines, currentLines, 1000);
+          const followed = (ops && followMarkdownLines(ops, initial, currentLines, quote)) || findMarkdownQuoteLines(currentLines, quote);
+          return {
+            quote,
+            source: followed ? { file, lines: followed, excerpt: sourceExcerpt(workingFile, followed) } : null,
+            compiled,
+            rect: markdownLineRect(followed ?? initial, Math.max(1, currentLines.length)),
+          };
+        }
+      }
+      return {
+        quote,
+        source: { file, lines: initial, excerpt: sourceExcerpt(pdf, initial) },
+        compiled,
+        rect: markdownLineRect(initial, total),
+      };
+    }
     const located = await this.pdfReader.locate({ pdf, page, rect, rects, selected, root: build.root, cwd: build.cwd, sourceDir: build.sourceDir, working: this.roots.get(projectId) });
     if (!located) throw Object.assign(new Error('That page is not part of the manuscript.'), { statusCode: 400 });
     return located;

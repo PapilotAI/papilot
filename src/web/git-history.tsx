@@ -117,7 +117,7 @@ function RestoreVersionDialog({ version, git, busy, onClose, onConfirm }: { vers
     <section className="modal delete-dialog">
       <h2 id="restore-version-title">{t('Restore this version?')}</h2>
       <p className="git-restore-name">{subject(version)}<small>{version.author} · {date(version.date)}</small></p>
-      <p>{t('The manuscript’s files will match this version. A new version records the restoration, so all previous versions remain available.')}</p>
+      <p>{t('The document’s files will match this version. A new version records the restoration, so all previous versions remain available.')}</p>
       {blocked && <p className="inline-error" role="status">{blocked}</p>}
       {error && <p className="inline-error" role="alert">{error}</p>}
       <div className="button-row">

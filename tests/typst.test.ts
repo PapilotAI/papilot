@@ -1,0 +1,189 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { gzipSync } from 'node:zlib';
+import tar from 'tar-stream';
+import { typstProblems } from '../src/server/build-problems.ts';
+import { PaperCreations } from '../src/server/create-paper.ts';
+import { openFolder, prepareRepository } from '../src/server/imports.ts';
+import { documentFormat, formatInstructions } from '../src/server/paper-format.ts';
+import { repositoryFiles } from '../src/server/repository-files.ts';
+import { loadSkills, parseSkill } from '../src/server/skills.ts';
+import { compileTypstPreview } from '../src/server/typst-preview.ts';
+import { Universe } from '../src/server/universe.ts';
+import { decide } from '../src/server/writer/policy.ts';
+
+function folder(t: test.TestContext, files: Record<string, string>) {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'papilot-typst-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  for (const [file, text] of Object.entries(files)) {
+    fs.mkdirSync(path.dirname(path.join(root, file)), { recursive: true });
+    fs.writeFileSync(path.join(root, file), text);
+  }
+  return root;
+}
+const PAPER = { 'main.typ': '#import "template.typ": paper\n#show: paper\n= Introduction\nText.\n#include "sections/method.typ"\n', 'template.typ': '#let paper(body) = body\n', 'sections/method.typ': '= Method\nMore text.\n' };
+
+test('a folder with a Typst paper opens with its root document and no TeX engine', async t => {
+  const root = folder(t, PAPER), projects = new Map<string, { id: string; name: string; path: string; createdAt: number }>();
+  const register = async (dir: string, name: string) => { const project = { id: '1', name, path: dir, createdAt: 0 }; projects.set(dir, project); return project; };
+  const opened = await openFolder({ path: root }, dir => projects.get(dir), register);
+  assert.ok('project' in opened);
+  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(root, '.git/papilot/settings.json'), 'utf8')), { main: 'main.typ', source_dir: '' });
+  assert.equal(documentFormat(root), 'typst');
+  assert.match(formatInstructions(root), /written in Typst, not LaTeX; its root document is main\.typ/);
+  // The file browser offers Typst files no other file includes as documents.
+  const roots = (await repositoryFiles(root, 'main.typ')).filter(file => file.root).map(file => file.path);
+  assert.deepEqual(roots, ['main.typ']);
+});
+
+test('a LaTeX paper gets no format note', async t => {
+  const root = folder(t, { 'main.tex': '\\documentclass{article}\n\\begin{document}\nHi\n\\end{document}\n' });
+  await prepareRepository(root);
+  assert.equal(documentFormat(root), 'latex');
+  assert.equal(formatInstructions(root), '');
+});
+
+test('Typst diagnostics become problems at their source lines', () => {
+  const root = path.join(os.tmpdir(), 'snapshot'), cwd = path.join(root, 'paper');
+  assert.deepEqual(typstProblems([
+    'sections/method.typ:4:12: error: unknown variable: alpha',
+    'main.typ:1:16: warning: unknown font family: nosuchfont',
+    '/elsewhere/lib.typ:3:1: error: outside the paper',
+    'error: failed to write PDF file',
+  ], { cwd, root, sourceDir: '' }), [
+    { kind: 'error', severity: 'error', message: 'unknown variable: alpha', file: 'paper/sections/method.typ', line: 4, source: path.join(cwd, 'sections/method.typ') },
+    { kind: 'other', severity: 'warning', message: 'unknown font family: nosuchfont', file: 'paper/main.typ', line: 1, source: path.join(cwd, 'main.typ') },
+    { kind: 'error', severity: 'error', message: 'outside the paper' },
+  ]);
+});
+
+test('Papilot Writer edits Typst and Markdown as the paper itself', () => {
+  assert.equal(decide('paper', 'edit', 'sections/method.typ').tier, 'safe');
+  assert.equal(decide('paper', 'edit', 'paper.md').tier, 'safe');
+  assert.equal(decide('paper', 'edit', 'data/results.csv').tier, 'ask');
+});
+
+test('skills limited to some formats are offered only for papers in them', t => {
+  const skill = parseSkill('---\nname: Fix LaTeX warnings\nformats: latex\n---\nFix them.\n', 'latex-warnings', 'builtin');
+  assert.deepEqual(skill?.formats, ['latex']);
+  assert.equal(parseSkill('---\nname: Any\n---\nDo it.\n', 'any', 'builtin')?.formats, undefined);
+  const builtin = loadSkills(folder(t, {})).find(item => item.id === 'latex-warnings');
+  assert.deepEqual(builtin?.formats, ['latex']);
+});
+
+async function makeTarGz(entries: Record<string, string>) {
+  const pack = tar.pack();
+  for (const [name, content] of Object.entries(entries)) pack.entry({ name }, content);
+  pack.finalize();
+  const chunks: Buffer[] = [];
+  for await (const chunk of pack) chunks.push(chunk as Buffer);
+  return gzipSync(Buffer.concat(chunks));
+}
+
+test('Typst Universe lists latest template versions and creates a Typst paper without a LaTeX engine', async t => {
+  const archive = await makeTarGz({
+    'lib.typ': '#let conf(body) = body\n',
+    'template/main.typ': '#import "@preview/clean-conf:0.2.0": conf\n#show: conf\n= Hello\n',
+    'template/refs.bib': '@article{a, title={A}}\n',
+  });
+  const index = [
+    { name: 'helper-only', version: '1.0.0', entrypoint: 'lib.typ' },
+    { name: 'clean-conf', version: '0.1.0', categories: ['paper'], keywords: ['conference'], description: 'Old version', template: { path: 'template', entrypoint: 'main.typ', thumbnail: 'thumb.png' }, updatedAt: 100 },
+    { name: 'clean-conf', version: '0.2.0', categories: ['paper'], keywords: ['conference', 'icml'], authors: ['Ada <ada@example.com>'], license: 'MIT', description: 'Conference paper kit', template: { path: 'template', entrypoint: 'main.typ', thumbnail: 'thumb.png' }, updatedAt: 200 },
+  ];
+  const fetcher: typeof fetch = async input => {
+    const url = String(input);
+    if (url === 'https://packages.typst.org/preview/index.json') return new Response(JSON.stringify(index), { status: 200, headers: { 'content-type': 'application/json' } });
+    if (url === 'https://packages.typst.org/preview/clean-conf-0.2.0.tar.gz') return new Response(archive, { status: 200 });
+    return new Response('not found', { status: 404 });
+  };
+  const universe = new Universe('https://papilot.ai/universe/', fetcher, () => 1000, 'https://packages.typst.org/preview/');
+  const list = await universe.templates(false, 'typst');
+  assert.equal(list.length, 1);
+  assert.equal(list[0].id, 'clean-conf');
+  assert.equal(list[0].version, '0.2.0');
+  assert.equal(list[0].format, 'typst');
+  assert.equal(list[0].engine, 'typst');
+  assert.equal(list[0].category, 'conference');
+  assert.equal(list[0].organization, 'Ada');
+  assert.equal(list[0].thumbnail, 'https://packages.typst.org/preview/thumbnails/clean-conf-0.2.0-small.webp');
+
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'papilot-typst-create-data-'));
+  const parentDir = fs.mkdtempSync(path.join(os.tmpdir(), 'papilot-typst-create-parent-'));
+  t.after(() => { fs.rmSync(dataDir, { recursive: true, force: true }); fs.rmSync(parentDir, { recursive: true, force: true }); });
+  const creations = new PaperCreations(dataDir, universe);
+  const created = await creations.create({
+    id: '11111111-1111-4111-8111-111111111111',
+    name: 'my-typst-paper',
+    parent: parentDir,
+    template: { id: 'clean-conf', version: '0.2.0', format: 'typst' },
+  }, async (root, name) => ({ id: 'p1', name, path: root, createdAt: 1 }));
+  assert.equal(fs.existsSync(path.join(created.path, 'main.typ')), true);
+  assert.equal(fs.existsSync(path.join(created.path, 'refs.bib')), true);
+  assert.equal(fs.existsSync(path.join(created.path, 'lib.typ')), false, 'only files inside template.path are copied');
+  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(created.path, '.git/papilot/settings.json'), 'utf8')), { main: 'main.typ', source_dir: '' });
+});
+
+test('compileTypstPreview compiles unsaved root and included edits without modifying disk and rejects traversal', async t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'papilot-typst-live-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  fs.mkdirSync(path.join(dir, 'sections'), { recursive: true });
+  const originalMain = '= Live Title\n\n#include "sections/body.typ"\n';
+  const originalBody = 'Original section body.\n';
+  fs.writeFileSync(path.join(dir, 'main.typ'), originalMain);
+  fs.writeFileSync(path.join(dir, 'sections/body.typ'), originalBody);
+
+  await assert.rejects(() => compileTypstPreview({
+    projectId: 'p-trav', root: dir, document: 'main.typ', file: '../outside.typ', text: 'bad',
+  }), /Invalid file path/);
+
+  const probe = spawnSync('typst', ['--version'], { stdio: 'ignore' });
+  if (probe.error) { t.skip('typst CLI not installed'); return; }
+
+  // 1. Direct root edit via stdin
+  const rootRes = await compileTypstPreview({
+    projectId: 'p-live', root: dir, document: 'main.typ', file: 'main.typ', text: '= Unsaved Root\n\nHello $a^2 + b^2 = c^2$.\n',
+  });
+  assert.equal(rootRes.ok, true);
+  if (rootRes.ok) assert.equal(rootRes.pdf.subarray(0, 4).toString('ascii'), '%PDF');
+
+  // 2. Included subfile edit via ephemeral symlink overlay
+  const subRes = await compileTypstPreview({
+    projectId: 'p-live', root: dir, document: 'main.typ', file: 'sections/body.typ', text: 'Updated *included* paragraph.\n',
+  });
+  assert.equal(subRes.ok, true);
+  if (subRes.ok) assert.equal(subRes.pdf.subarray(0, 4).toString('ascii'), '%PDF');
+
+  // 3. Mid-keystroke syntax error returns structured problems without throwing
+  const errRes = await compileTypstPreview({
+    projectId: 'p-live', root: dir, document: 'main.typ', file: 'main.typ', text: '= Broken\n\n#heading(\n',
+  });
+  assert.equal(errRes.ok, false);
+  if (!errRes.ok) assert.ok(errRes.problems && errRes.problems.length > 0);
+
+  // 4. Repository files on disk remain completely untouched
+  assert.equal(fs.readFileSync(path.join(dir, 'main.typ'), 'utf8'), originalMain);
+  assert.equal(fs.readFileSync(path.join(dir, 'sections/body.typ'), 'utf8'), originalBody);
+
+  // 5. Pre-aborted signal returns aborted immediately without spawning typst
+  const aborted = new AbortController();
+  aborted.abort();
+  const abortedRes = await compileTypstPreview({
+    projectId: 'p-abort', root: dir, document: 'main.typ', file: 'sections/body.typ', text: 'ignored', signal: aborted.signal,
+  });
+  assert.deepEqual(abortedRes, { ok: false, aborted: true });
+});
+
+test('markupBodyFiles resolves Typst root-relative and parenthesized includes', async () => {
+  const { markupBodyFiles } = await import('../engine/src/core/markup.ts');
+  const files: Record<string, string> = {
+    'docs/main.typ': '#include "/chapters/a.typ"\n#include("sub/b.typ")\n',
+    'chapters/a.typ': 'A\n',
+    'docs/sub/b.typ': 'B\n',
+  };
+  assert.deepEqual(markupBodyFiles(f => files[f], 'docs/main.typ'), ['chapters/a.typ', 'docs/main.typ', 'docs/sub/b.typ']);
+});

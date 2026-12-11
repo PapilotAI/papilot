@@ -31,7 +31,7 @@ export const missingTools = (state: RequirementsState): RequiredTool[] => (['git
 export function RequirementsBanner({ state, onOpen }: { state: RequirementsState; onOpen: (tool: RequiredTool) => void }) {
   const tools = missingTools(state);
   if (!tools.length) return null;
-  return <div className="requirements-banner" role="status"><Icon name="info" size={18}/><span>{state.failed || requirementsFailed(state.report) ? t('Could not check the required tools.') : t('A few tools are needed before you can work on papers.')}</span>{tools.map(tool => <button type="button" key={tool} onClick={() => onOpen(tool)}>{tool === 'git' ? 'Git' : 'LaTeX'}<Icon name="chevronRight" size={12}/></button>)}</div>;
+  return <div className="requirements-banner" role="status"><Icon name="info" size={18}/><span>{state.failed || requirementsFailed(state.report) ? t('Could not check the required tools.') : t('A few tools are needed before you can work on documents.')}</span>{tools.map(tool => <button type="button" key={tool} onClick={() => onOpen(tool)}>{tool === 'git' ? 'Git' : 'LaTeX'}<Icon name="chevronRight" size={12}/></button>)}</div>;
 }
 
 export function ToolRequirement({ tool, state, online, showRecheck = true }: { tool: RequiredTool; state: RequirementsState; online: boolean; showRecheck?: boolean }) {

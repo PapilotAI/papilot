@@ -396,6 +396,9 @@ export const OUTLINE_TRACE = String.raw`\makeatletter
 const fatalLog = (log: Buffer) =>
   /^(?:!\s*|[^\r\n]+:\d+:\s*)?(?:Emergency stop\.|TeX capacity exceeded)|^\s*\*\*\* \(job aborted|^\s*!?\s*==> Fatal error occurred|^\(That makes 100 errors; please try again\.\)/m.test(unwrapLog(log).join("\n"));
 const PHITEX_MISSING = "PhiTeX was not found. Install it from phitex.org, or choose latexmk in Settings.";
+const TYPST_MISSING = "Typst was not found. Install it from typst.app (for example with Homebrew, winget or cargo).";
+// Typst's short diagnostics: `file:line:column: error: message`.
+const TYPST_DIAGNOSTIC = /^(.+?):(\d+):(\d+): (error|warning): (.*)$/;
 const SAVED = /^Papilot: pass (\d+) output saved/m, NEXT = /^Run number \d+ of rule '([^' ]+)/m;
 /** A TeX pass's PDF, shown while the build goes on. */
 export interface PassPreview { pass: number; pdf: string; root: string; cwd: string }
@@ -577,6 +580,8 @@ export class Builder {
       targets = includes(next[main] ?? "");
     if (
       !p.partial_builds ||
+      // Typst compiles the whole document at once, quickly.
+      p.format !== "latex" ||
       // PhiTeX rebuilds only what an edit affects, from its own state of the
       // whole document.
       p.compiler === "phitex" ||
@@ -621,7 +626,8 @@ export class Builder {
         matched = true;
         // The latest full result governs scope even when its auxiliaries
         // cannot be reused: callers compare whole to retain its diagnostics.
-        if (info.errors?.length) {
+        // Only TeX's chapter builds start from a seed's auxiliary files.
+        if (info.errors?.length || this.project.format !== "latex") {
           await this.remember(["full"], { ...entry, key: info.key, tree });
           return info;
         }
@@ -657,10 +663,13 @@ export class Builder {
       );
     let version: string;
     try {
-      version = await commandVersion(p.compiler === "phitex" ? "phitex" : p.engine);
+      version = p.format === "markdown" ? "markdown"
+        : p.format === "typst" ? await commandVersion("typst")
+        : await commandVersion(p.compiler === "phitex" ? "phitex" : p.engine);
     } catch {
       throw new BuildError(
-        p.compiler === "phitex" ? PHITEX_MISSING : `${p.engine} was not found. Install TeX Live (or MacTeX) with latexmk.`,
+        p.format !== "latex" ? TYPST_MISSING
+          : p.compiler === "phitex" ? PHITEX_MISSING : `${p.engine} was not found. Install TeX Live (or MacTeX) with latexmk.`,
       );
     }
     const tree = await this.repo.treeIdAsync(rev, p.source_dir),
@@ -1006,10 +1015,14 @@ export class Builder {
         path.posix.relative(p.source_dir || ".", p.doc_dir || "."),
       ),
       main = path.posix.basename(p.main),
-      job = path.posix.basename(main, ".tex"),
+      job = path.posix.basename(main, path.posix.extname(main)),
       out = path.join(cwd, "build");
+    if (p.format === "markdown")
+      return this.compileMarkdown(tree, key, source, cwd, main);
     if (!(await prepareBuildDirectory(source, out)))
       throw new BuildError("LaTeX failed to compile.", ["The build output path must be a directory inside the snapshot."]);
+    if (p.format === "typst")
+      return this.compileTypst(tree, key, source, cwd, out, main, job, date, progress, scheduled, signal);
     const included = includes(await fs.promises.readFile(path.join(cwd, main), "utf8"));
     const auxDirectories = [...new Set(included.map(target => path.dirname(path.resolve(out, target + ".aux"))))];
     const prepared = await Promise.all(auxDirectories.map(dir => prepareBuildDirectory(source, dir)));
@@ -1285,6 +1298,123 @@ export class Builder {
       warnings: warnings(logText),
       ...(tikzDirectories.size ? { tikzDirectories: [...tikzDirectories] } : {}),
       ...(errors ? { errors } : {}),
+    };
+    await writeJsonAsync(path.join(folder, "result.json"), result);
+    return result;
+  }
+  // Typst compiles the whole document in one quick run. It writes no
+  // SyncTeX, so the build maps the PDF's text back to the source instead
+  // (see text-map.ts).
+  // A Markdown document needs no compiler: Papilot's page renders it, from the
+  // snapshot this build keeps of it, each block knowing its source lines.
+  private async compileMarkdown(tree: string, key: string, source: string, cwd: string, main: string): Promise<BuildInfo> {
+    const result: BuildInfo = { key, tree, targets: ["full"], root: source, cwd, pdf: path.join(cwd, main), seconds: 0, warnings: [] };
+    await writeJsonAsync(path.join(path.dirname(source), "result.json"), result);
+    return result;
+  }
+  private async compileTypst(
+    tree: string,
+    key: string,
+    source: string,
+    cwd: string,
+    out: string,
+    main: string,
+    job: string,
+    date: ReturnType<typeof buildDate>,
+    progress?: (progress: BuildProgress) => void,
+    scheduled?: Active,
+    signal?: AbortSignal,
+  ): Promise<BuildInfo> {
+    const p = this.project,
+      folder = path.dirname(source),
+      pdf = path.join(out, job + ".pdf"),
+      deps = path.join(folder, "typst-deps.json"),
+      transcript = path.join(folder, "typst.log");
+    const abandon = async () => {
+      await fs.promises.rm(folder, { recursive: true, force: true });
+      throw new Cancelled();
+    };
+    // Output tracked in Git is not this build's.
+    await fs.promises.rm(pdf, { force: true });
+    // A share of the TeX pool for as long as Typst runs (see schedule).
+    const lease = new Lease(() => scheduled?.priority ?? "normal");
+    if (scheduled) { scheduled.lease = lease; lease.onLent = schedule; }
+    const release = () => void lease.release();
+    signal?.addEventListener("abort", release, { once: true });
+    let failure: Error | null = null, output = "", ran = now();
+    try {
+      try { await lease.ready; }
+      catch (error) { if (signal?.aborted) return await abandon(); throw error; }
+      signal?.removeEventListener("abort", release);
+      if (signal?.aborted) return await abandon();
+      progress?.({ step: "tex", pass: 1, pages: 0, total: null });
+      ran = now();
+      try {
+        await runAsync("typst", [
+          "compile", "--root", source, "--diagnostic-format", "short", "--deps", deps, "--deps-format", "json",
+          main.startsWith("-") ? "./" + main : main, path.relative(cwd, pdf),
+        ], {
+          cwd,
+          env: { ...process.env, ...date },
+          timeout: 1800000,
+          signal,
+          started: (child) => {
+            lease.attach(child);
+            if (!scheduled) return;
+            scheduled.child = child;
+            schedule();
+          },
+          output: (chunk) => { output += chunk.toString(); },
+        });
+      } catch (error) {
+        failure = error as Error;
+      } finally {
+        if (scheduled) { scheduled.child = undefined; scheduled.paused = false; scheduled.lease = undefined; schedule(); }
+        lease.detach();
+        await lease.release();
+      }
+    } finally {
+      signal?.removeEventListener("abort", release);
+      if (scheduled?.lease === lease) scheduled.lease = undefined;
+      await lease.release();
+    }
+    if (failure instanceof Cancelled) return abandon();
+    await fs.promises.writeFile(transcript, output);
+    const lines = output.split(/\r?\n/),
+      diagnostics = (kind: string) => lines.filter((line) => TYPST_DIAGNOSTIC.exec(line)?.[4] === kind);
+    // Typst writes no PDF when the document has an error.
+    if (failure || !fs.existsSync(pdf)) {
+      const kept = path.join(p.state, "logs", key + ".log"), errors = diagnostics("error");
+      await fs.promises.mkdir(path.dirname(kept), { recursive: true });
+      await fs.promises.writeFile(kept, output);
+      await fs.promises.rm(folder, { recursive: true, force: true });
+      throw new BuildError(
+        failure?.message.includes("ENOENT") ? TYPST_MISSING : "Typst failed to compile.",
+        errors.length ? errors : lines.filter(Boolean).slice(-25),
+        kept,
+      );
+    }
+    try {
+      const inputs = (readJson<{ inputs?: unknown }>(deps, {}).inputs ?? []) as unknown[];
+      const { writeTextMap } = await import("../render/text-map.ts"), root = path.join(cwd, main);
+      const files = inputs.flatMap((input) => {
+        if (typeof input !== "string" || !/\.typ$/i.test(input)) return [];
+        const file = path.resolve(cwd, input);
+        return relativeInside(source, file) === null || file === root ? [] : [file];
+      });
+      writeTextMap(pdf, [root, ...files].map((file) => ({ file, format: "typst" as const })));
+    } catch {
+      // Without a map the PDF still shows; notes and reviews then find no source lines.
+    }
+    const result: BuildInfo = {
+      key,
+      tree,
+      targets: ["full"],
+      root: source,
+      cwd,
+      pdf,
+      seconds: Math.round((now() - ran) * 10) / 10,
+      warnings: diagnostics("warning"),
     };
     await writeJsonAsync(path.join(folder, "result.json"), result);
     return result;

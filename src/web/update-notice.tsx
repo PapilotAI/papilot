@@ -87,12 +87,12 @@ export function UpdateNotice({ api, version }: { api: UpdateApi; version: string
     {open && <dialog ref={dialog} className="update-dialog" aria-labelledby="update-title" onCancel={event => { event.preventDefault(); setOpen(false); }} onKeyDown={keepDialogFocus} onClick={event => { if (event.target === event.currentTarget) setOpen(false); }}>
       <div className="update-heading"><h2 id="update-title">{t('Update Papilot')}</h2><button className="icon-button" aria-label={t('Close')} onClick={() => setOpen(false)}><Icon name="close" size={16}/></button></div>
       <p className="update-versions"><span>{versionLabel(status.currentVersion)}</span><Icon name="arrowRight" size={14}/><strong>{versionLabel(status.latestVersion || status.currentVersion)}</strong></p>
-      <p role="status">{status.downloadUrl ? t('Download the latest desktop app for your system from GitHub Releases. Your papers and settings stay in place.')
+      <p role="status">{status.downloadUrl ? t('Download the latest desktop app for your system from GitHub Releases. Your documents and settings stay in place.')
         : status.phase === 'installing' ? t('Downloading and checking the new version…')
         : status.phase === 'waiting' ? t('The update is ready. Waiting for tasks and PDF builds to finish before restarting.')
         : status.phase === 'restarting' ? t('Restarting Papilot. This page will reconnect automatically; your drafts are kept.')
         : status.phase === 'failed' ? t('The update did not finish. Your current version is still available. You can retry here.')
-        : t('Install the new version and restart automatically when tasks are idle. Your papers, tasks and settings stay in place.')}</p>
+        : t('Install the new version and restart automatically when tasks are idle. Your documents, tasks and settings stay in place.')}</p>
       {!status.canUpdate && !status.downloadUrl && <p className="inline-error">{unavailableReason(status)}</p>}
       {(error || status.error) && <p className="inline-error" role="alert">{updateError(error || status.error!)}</p>}
       <div className="update-actions"><button className="button ghost" onClick={() => setOpen(false)}>{busy ? t('Close') : t('Later')}</button>
@@ -144,7 +144,7 @@ export function UpdateSettings({ api }: { api: UpdateApi }) {
           : status.phase === 'restarting' ? t('Restarting Papilot. This page will reconnect automatically; your drafts are kept.')
           : checking ? null
           : status.phase === 'failed' ? t('The update did not finish. Your current version is still available. You can retry here.')
-          : available ? status.downloadUrl ? t('Download the latest desktop app for your system from GitHub Releases. Your papers and settings stay in place.') : t('Install the new version and restart automatically when tasks are idle. Your papers, tasks and settings stay in place.')
+          : available ? status.downloadUrl ? t('Download the latest desktop app for your system from GitHub Releases. Your documents and settings stay in place.') : t('Install the new version and restart automatically when tasks are idle. Your documents, tasks and settings stay in place.')
           : status.latestVersion ? t('You are using the latest version on this channel.') : t('Check for updates to see the latest version.')}</p>}
         {message && <p className="update-status-error" role="alert">{message === 'Could not check for updates. Try again when connected.' ? t('Check your connection and try again.') : updateError(message)}</p>}
         {status.latestVersion && status.latestVersion !== status.currentVersion && <div className="update-release">

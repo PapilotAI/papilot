@@ -12,6 +12,7 @@ import { gunzip } from 'node:zlib';
 import { downloadPaperSource } from './paper-link.ts';
 import { DATA, ENGINE } from './paths.ts';
 import { realPath } from './real-path.ts';
+import { MARKDOWN_FILE, mirrorDocument } from './documents.ts';
 import type { PaperImport, Project } from '../shared.ts';
 import type { Manuscripts } from './manuscript.ts';
 
@@ -43,7 +44,9 @@ async function config(root: string): Promise<Record<string, unknown>> {
   const { legacySettings } = await import(pathToFileURL(path.join(ENGINE, 'src/core/legacy-state.ts')).href) as LegacyState;
   return legacySettings(root) ?? {};
 }
-export function texFiles(root: string) {
+// The files a paper can compile: TeX and Typst documents.
+const DOCUMENT = /\.(?:tex|typ)$/i;
+export function documentFiles(root: string) {
   const files: string[] = [], folders = [''];
   while (folders.length) {
     const folder = folders.pop()!;
@@ -51,13 +54,13 @@ export function texFiles(root: string) {
       if (skip(item.name) || ['build', 'out', 'output'].includes(item.name)) continue;
       const file = path.posix.join(folder, item.name);
       if (item.isDirectory()) folders.push(file);
-      else if (item.isFile() && /\.tex$/i.test(file)) files.push(file);
+      else if (item.isFile() && DOCUMENT.test(file)) files.push(file);
     }
   }
   return files.sort();
 }
-export function existingTex(root: string, file: unknown): file is string {
-  if (typeof file !== 'string' || !/\.tex$/i.test(file)) return false;
+export function existingDocument(root: string, file: unknown): file is string {
+  if (typeof file !== 'string' || !DOCUMENT.test(file)) return false;
   try {
     safeName(file);
     let current = root;
@@ -75,37 +78,41 @@ function sourceHead(file: string) {
     return buffer.subarray(0, fs.readSync(fd, buffer, 0, buffer.length, 0)).toString('utf8');
   } finally { fs.closeSync(fd); }
 }
-/** Whether a TeX file of the folder is a root document: one that declares its
- *  class and begins the document, outside comments. */
+/** Whether a file of the folder is a root document: a TeX file that declares
+ *  its class and begins the document, outside comments, or any Typst file,
+ *  since each one compiles on its own. */
 export function isRootDocument(root: string, file: unknown): file is string {
-  if (!existingTex(root, file)) return false;
+  if (!existingDocument(root, file)) return false;
+  if (/\.typ$/i.test(file)) return true;
   const text = sourceHead(path.join(root, file)).replace(/(?<!\\)%[^\n]*/g, '');
   return /\\documentclass\b/.test(text) && /\\begin\s*\{document\}/.test(text);
 }
 export async function inspectPaper(root: string) {
   let settings: Record<string, unknown> = {}, error: string | undefined;
   try { settings = await config(root); } catch (failure) { error = (failure as Error).message; }
-  let main = existingTex(root, settings.main) ? settings.main : '', engine = '';
+  let main = existingDocument(root, settings.main) ? settings.main : '', engine = '';
   // Most papers already declare their main file or keep it near the root.
   // Do not enumerate caches, assets and supporting papers just to open them.
   if (!main) {
     try {
       const detected = (await configModule()).detectMain(root);
-      if (existingTex(root, detected)) main = detected;
+      if (existingDocument(root, detected)) main = detected;
     } catch { /* Unusual layouts fall back to a deeper search. */ }
   }
   let candidates = main ? [main] : [];
   if (!main) {
-    const files = texFiles(root), roots = files.filter(file => isRootDocument(root, file));
+    const files = documentFiles(root), roots = files.filter(file => isRootDocument(root, file));
     main = roots.length === 1 ? roots[0] : '';
     const found = new Set(roots);
     candidates = [...roots, ...files.filter(file => !found.has(file))];
   }
   try { if (main) engine = await engineFor(root, main, settings); } catch (failure) { error = (failure as Error).message; }
-  return { candidates, main, engine: engine || 'pdflatex', error };
+  return { candidates, main, engine: engine || (/\.tex$/i.test(main) || !main ? 'pdflatex' : ''), error };
 }
-// Engine detection also works before Git initialization by reading the source hints.
+// Engine detection also works before Git initialization by reading the source
+// hints. Typst documents have no TeX engine.
 async function engineFor(root: string, main: string, settings: Record<string, unknown>) {
+  if (!/\.tex$/i.test(main)) return '';
   if (typeof settings.engine === 'string' && settings.engine) return settings.engine;
   const text = sourceHead(path.join(root, main));
   const rc = [path.join(path.dirname(main), '.latexmkrc'), path.join(path.dirname(main), 'latexmkrc'), '.latexmkrc', 'latexmkrc'].find(file => fs.existsSync(path.join(root, file)));
@@ -118,7 +125,8 @@ export async function rememberMain(root: string, main: string, engine: string) {
   const { readSettings, writeSettings } = await configModule();
   const settings = readSettings(root), folder = typeof settings.source_dir === 'string' ? settings.source_dir.replace(/\/+$/, '') : null;
   const contains = folder === '' || (folder !== null && main.startsWith(folder + '/'));
-  const next = { ...settings, main, engine, ...(contains ? {} : { source_dir: '' }) };
+  const { engine: _engine, ...rest } = settings;
+  const next = { ...(engine ? { ...settings, engine } : rest), main, ...(contains ? {} : { source_dir: '' }) };
   if (JSON.stringify(next) !== JSON.stringify(settings)) writeSettings(root, next);
 }
 async function repositoryRoot(root: string) {
@@ -142,8 +150,17 @@ export async function prepareRepository(root: string, message = 'Import paper in
 // files returns them, so the author can pick one.
 export async function openFolder(input: { path?: unknown; main?: unknown }, known: (root: string) => Project | undefined, register: (root: string, name: string) => Promise<Project>): Promise<{ project: Project } | { name: string; candidates: string[] }> {
   if (typeof input.path !== 'string' || !input.path.trim()) throw new Error('Enter a folder path.');
-  const root = realPath(input.path);
-  if (!fs.statSync(root).isDirectory()) throw new Error('Select a folder containing the paper.');
+  const selected = realPath(input.path);
+  // A Markdown file opens on its own, without making its folder a repository.
+  if (fs.statSync(selected).isFile() && MARKDOWN_FILE.test(selected)) {
+    const { root, main } = await mirrorDocument(selected);
+    const project = known(root);
+    if (project) return { project };
+    await rememberMain(root, main, '');
+    return { project: await register(root, main) };
+  }
+  const root = selected;
+  if (!fs.statSync(root).isDirectory()) throw new Error('Select a folder containing the paper, or a Markdown file.');
   const project = known(root);
   if (project) return { project };
   await repositoryRoot(root);
@@ -154,7 +171,7 @@ export async function openFolder(input: { path?: unknown; main?: unknown }, know
     return { name: path.basename(root), candidates: detected.candidates };
   }
   const main = input.main ?? detected.main;
-  if (!existingTex(root, main)) throw new Error('Choose an existing TeX main file.');
+  if (!existingDocument(root, main)) throw new Error('Choose an existing TeX or Typst main file.');
   await prepareRepository(root);
   await rememberMain(root, main, await engineFor(root, main, (await configModule()).readSettings(root)));
   return { project: await register(root, path.basename(root)) };
@@ -205,6 +222,41 @@ export async function readZip(buffer: Buffer) {
     for await (const chunk of stream) chunks.push(chunk as Buffer);
     files.set(name, Buffer.concat(chunks));
   }, true);
+  return files;
+}
+
+/** Reads a gzipped tar archive into memory, optionally keeping only files under
+ *  `subdir` (stripped of that prefix) with the same path and size limits as ZIPs. */
+export async function readTarGz(buffer: Buffer, subdir?: string): Promise<Map<string, Buffer>> {
+  if (buffer.length > MAX_BYTES) throw new Error('The source download exceeds 64 MB.');
+  if (buffer[0] === 0x1f && buffer[1] === 0x8b) {
+    try { buffer = await promisify(gunzip)(buffer, { maxOutputLength: MAX_BYTES }); }
+    catch { throw new Error('The source archive is damaged or expands beyond 64 MB.'); }
+  }
+  const prefix = subdir ? safeName(subdir.replace(/^(?:\.\/)+/, '').replace(/\/+$/, '')) + '/' : '';
+  const files = new Map<string, Buffer>(), seen = new Set<string>();
+  const archive = tar.extract();
+  let count = 0, total = 0;
+  await new Promise<void>((resolve, reject) => {
+    archive.on('error', reject); archive.on('finish', resolve);
+    archive.on('entry', (header, stream, next) => { void (async () => {
+      if (++count > MAX_FILES || (total += header.size ?? 0) > MAX_BYTES) throw new Error('The source archive expands beyond 64 MB or 5,000 files.');
+      const raw = header.name.replace(/^(?:\.\/)+/, '').replace(/\/$/, '');
+      if (prefix && raw !== prefix.slice(0, -1) && !raw.startsWith(prefix)) { stream.resume(); next(); return; }
+      if (header.type !== 'file' && header.type !== 'directory') throw new Error('Source archive links and special files are not supported.');
+      const relative = prefix ? raw.slice(prefix.length) : raw;
+      if (!relative && header.type === 'directory') { stream.resume(); next(); return; }
+      const name = safeName(relative);
+      if (header.type === 'directory' || name.split('/').some(skip)) { stream.resume(); next(); return; }
+      if (seen.has(name.toLowerCase())) throw new Error('The source archive contains the same file twice.');
+      seen.add(name.toLowerCase());
+      const chunks: Buffer[] = [];
+      for await (const chunk of stream) chunks.push(chunk as Buffer);
+      files.set(name, Buffer.concat(chunks));
+      next();
+    })().catch(error => archive.destroy(error)); });
+    archive.end(buffer);
+  });
   return files;
 }
 
@@ -347,7 +399,7 @@ export class PaperImports {
       if (!copied && [...this.sessions.values()].some(item => item.path === root)) return this.get([...this.sessions.values()].find(item => item.path === root)!.id);
       const detected = await inspectPaper(root);
       // The main document and compiler chosen on Overleaf come first.
-      if (preset.main && existingTex(root, preset.main)) { detected.main = preset.main; detected.candidates = [preset.main, ...detected.candidates.filter(file => file !== preset.main)]; }
+      if (preset.main && existingDocument(root, preset.main)) { detected.main = preset.main; detected.candidates = [preset.main, ...detected.candidates.filter(file => file !== preset.main)]; }
       const engine = ({ pdflatex: 'pdflatex', latex: 'pdflatex', xelatex: 'xelatex', lualatex: 'lualatex' } as Record<string, string>)[preset.compiler || ''];
       if (engine) detected.engine = engine;
       signal?.throwIfAborted();
@@ -366,9 +418,9 @@ export class PaperImports {
     const value = this.get(id);
     if (this.active.has(id)) return value;
     if (this.registered(value.path)) throw new Error('This paper is already added. Open it from the paper list.');
-    const main = input.main ?? value.main, engine = input.engine ?? value.engine;
-    if (!existingTex(value.path, main)) throw new Error('Choose an existing TeX main file.');
-    if (!['pdflatex', 'xelatex', 'lualatex'].includes(engine as string)) throw new Error('Choose a supported LaTeX engine.');
+    const main = input.main ?? value.main, engine = typeof main === 'string' && /\.tex$/i.test(main) ? input.engine ?? value.engine : '';
+    if (!existingDocument(value.path, main)) throw new Error('Choose an existing TeX or Typst main file.');
+    if (/\.tex$/i.test(main) && !['pdflatex', 'xelatex', 'lualatex'].includes(engine as string)) throw new Error('Choose a supported LaTeX engine.');
     if (input.name !== undefined && (typeof input.name !== 'string' || !input.name.trim() || input.name.length > 120)) throw new Error('Enter a paper name under 120 characters.');
     this.active.add(id);
     const previousError = value.error || '';

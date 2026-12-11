@@ -37,8 +37,10 @@ function showRailTip(button: Element | null) {
 
 // Shared by the manuscript and the embedded review; gestures stay with each viewer.
 export interface PdfToolRailHandle { expand: () => void }
-export function PdfToolRail({ tool, onTool, group, onGroup, disabled, suspended, editing, stamps, locked, onLock, history, sourceTool, anchors, controller, readingTools, endTools }: {
+export function PdfToolRail({ tool, onTool, tools, group, onGroup, disabled, suspended, editing, stamps, locked, onLock, history, sourceTool, anchors, controller, readingTools, endTools }: {
   tool: PdfTool; onTool: (tool: PdfTool) => void;
+  /** Optional subset of tools to offer (Markdown pages omit PDF-only tools). */
+  tools?: readonly PdfTool[];
   anchors?: ReactNode; controller?: Ref<PdfToolRailHandle>;
   /** Offer the tool that opens a passage's LaTeX for editing by hand. */
   sourceTool?: boolean;
@@ -101,11 +103,12 @@ export function PdfToolRail({ tool, onTool, group, onGroup, disabled, suspended,
     { id: 'region', icon: 'toolRegion', label: t('Region'), key: 'M', hint: t('Draw a box around a figure, table or equation.') },
     { id: 'point', icon: 'toolSticky', label: t('Sticky note'), key: 'P', hint: t('Click anywhere on the page to leave a note there.') },
     { id: 'delete', icon: 'toolStrike', label: t('Delete'), key: 'D', hint: t('Strike out text to ask for it to be removed. Open the mark to give a replacement.') },
-    ...(sourceTool ? [{ id: 'source' as const, icon: 'toolSource', label: t('Edit source'), key: 'E', hint: t('Click a passage or drag over text to edit its LaTeX directly. Saving updates the PDF without an agent.') }] : []),
+    ...(sourceTool ? [{ id: 'source' as const, icon: 'toolSource', label: t('Edit source'), key: 'E', hint: t('Click a passage or drag over text to edit its source directly. Saving updates the PDF without an agent.') }] : []),
     { id: 'select', icon: 'toolSelect', label: t('Select'), key: 'V', hint: t('Select text to copy it or add a note from the button beside it.') },
     { id: 'hand', icon: 'toolHand', label: t('Hand'), key: 'H', hint: t('Drag to move around the page. Hold Space to use it with any tool.') },
   ];
-  const visibleTools = mobile ? railTools.filter(item => item.id !== 'hand') : railTools;
+  const allowed = tools ? railTools.filter(item => tools.includes(item.id)) : railTools;
+  const visibleTools = mobile ? allowed.filter(item => item.id !== 'hand') : allowed;
   return <div ref={rail} className="pdf-rail" data-anchors={Boolean(anchors) || undefined} data-collapsed={collapsed} data-suspended={suspended || editing || undefined} role="toolbar" aria-orientation={mobile ? 'horizontal' : 'vertical'} aria-label={t('Marking tools')}
       onTouchStart={event => {
         if (!mobile || event.touches.length !== 1 || (event.target as Element).closest('[popover], dialog, [role="dialog"]')) { swipeStart.current = null; return; }

@@ -265,7 +265,7 @@ try {
   await page.getByRole('dialog', { name: '设置', exact: true }).getByRole('button', { name: '技能', exact: true }).click();
   const chinese = page.getByRole('dialog', { name: '技能', exact: true });
   await expect(chinese).toBeVisible();
-  await expect(chinese.getByRole('group', { name: '技能范围' }).getByRole('button', { name: '本论文', exact: true })).toHaveCount(0);
+  await expect(chinese.getByRole('group', { name: '技能范围' }).getByRole('button', { name: '当前文档', exact: true })).toHaveCount(0);
   await page.emulateMedia({ colorScheme: 'dark' });
   await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
   await page.screenshot({ path: '/tmp/papilot-skills-list-dark-chinese.png', animations: 'disabled' });

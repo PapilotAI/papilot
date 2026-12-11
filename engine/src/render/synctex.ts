@@ -2,6 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { execFileSync } from "node:child_process";
 import { gunzipSync, gzipSync } from "node:zlib";
+import { TextMap } from "./text-map.ts";
 
 let ansiEncoding: string | undefined;
 export function windowsEncoding() {
@@ -392,6 +393,8 @@ export class SynctexIndex {
   private base?: string;
   private realPaths = new Map<string, string | null>();
   private open: boolean;
+  // Typst and pandoc builds have a text map instead (see text-map.ts).
+  private text: TextMap | null = null;
   constructor(pdf: string, options: SynctexOptions = {}) {
     this.base = options.cwd ?? options.root;
     let memory: WebAssembly.Memory | undefined;
@@ -413,6 +416,7 @@ export class SynctexIndex {
     this.open = this.exports.st_open(name) !== 0;
     this.exports.st_free(name);
     if (this.open) this.indexInputs();
+    else this.text = TextMap.open(pdf, this.windows);
   }
   private string(text: string) {
     const encoded = new TextEncoder().encode(text + "\0"),
@@ -485,6 +489,7 @@ export class SynctexIndex {
   }
   // What `synctex view -i line:0:input -o pdf` reports, in its order.
   view(input: string, line: number): ViewResult[] {
+    if (this.text) return this.text.view(resolvePlatformPath(input, this.windows, this.base), line);
     if (!this.exports || !this.open) return [];
     const matched = new Set<string>();
     const resolved = resolvePlatformPath(input, this.windows, this.base);
@@ -510,6 +515,7 @@ export class SynctexIndex {
   }
   // What `synctex edit -o page:x:y:pdf` reports, in the scanner's order.
   edit(page: number, x: number, y: number): EditResult[] {
+    if (this.text) return this.text.edit(page, x, y);
     if (!this.exports || !this.open) return [];
     const count = this.exports.st_edit(page, x, y);
     if (count <= 0) return [];

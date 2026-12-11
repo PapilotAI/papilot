@@ -18,9 +18,9 @@ export function AboutSettings({ onLicenses }: { onLicenses: () => void }) {
     <section className="settings-card settings-card-body">
     <div className="settings-product">
       <PapilotMark size={52}/>
-      <div><div className="settings-product-name">Papilot <span className="settings-version" title={info.version}>v{versionLabel(info.version)}</span></div><p>{t('A workspace for your papers.')}</p></div>
+      <div><div className="settings-product-name">Papilot <span className="settings-version" title={info.version}>v{versionLabel(info.version)}</span></div><p>{t('A workspace for your documents.')}</p></div>
     </div>
-    <p className="settings-intro">{t('Read, annotate, and revise your papers with AI, all in one place.')}</p>
+    <p className="settings-intro">{t('Read, annotate, and revise your documents with AI, all in one place.')}</p>
     </section>
     <section className="settings-card settings-resources">
       <SettingsLink href={info.repository} icon="github" title={t('GitHub repository')} detail={new URL(info.repository).pathname.slice(1)}/>

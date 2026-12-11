@@ -651,7 +651,7 @@ export function ActivitySettings({ load, initialProjectId }: { load: LoadActivit
       value: paper.id,
       label: paper.removed ? `${paper.name} (${t('Removed')})` : paper.name,
     }));
-    return [{ value: 'all', label: t('All papers') }, ...items];
+    return [{ value: 'all', label: t('All documents') }, ...items];
   }, [current.projects]);
 
   const today = dayNumber(current.today);
@@ -729,7 +729,7 @@ export function ActivitySettings({ load, initialProjectId }: { load: LoadActivit
       <div className="activity-filter-controls">
         {paperOptions.length > 2 && (
           <ChipSelect
-            label={t('Paper filter')}
+            label={t('Document filter')}
             value={projectId}
             onChange={value => setProjectId(value)}
             options={paperOptions}

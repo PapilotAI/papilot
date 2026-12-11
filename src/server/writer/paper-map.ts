@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { SynctexIndex } from '../../../engine/src/render/synctex.ts';
+import { textMapFile } from '../../../engine/src/render/text-map.ts';
 import { engine } from '../references.ts';
 import { syncViewFrom } from '../build-problems.ts';
 import { pdfWords } from '../manuscript.ts';
@@ -84,7 +85,7 @@ function printedText(pdf: string, snapshot: string, start: number, end: number, 
   return printed.get(key)!;
 }
 
-// The paper's TeX files, for a map without a build.
+// The paper's source files, for a map without a TeX outline.
 function texFiles(root: string) {
   const found: string[] = [];
   const walk = (dir: string, depth: number) => {
@@ -93,7 +94,7 @@ function texFiles(root: string) {
       if (entry.name.startsWith('.') || SKIP_DIRS.has(entry.name)) continue;
       const rel = dir ? `${dir}/${entry.name}` : entry.name;
       if (entry.isDirectory()) walk(rel, depth + 1);
-      else if (/\.(?:tex|bib)$/i.test(entry.name)) found.push(rel);
+      else if (/\.(?:tex|typ|md|markdown|bib)$/i.test(entry.name)) found.push(rel);
     }
   };
   try { walk('', 0); } catch { /* An unreadable folder lists nothing. */ }
@@ -127,10 +128,14 @@ export async function paperMap(root: string, options: { compiled?: CompiledPaper
     try { traced = compiled && fs.existsSync(compiled.pdf) ? readTrace(compiled, root) : null; } catch { traced = null; }
     if (!traced?.main) {
       const files = texFiles(root);
-      lines.push(compiled
+      // Typst and Markdown builds have no outline trace; check_build would not add one.
+      const traceless = compiled && fs.existsSync(textMapFile(compiled.pdf));
+      lines.push(traceless
+        ? 'Papilot maps the sections of LaTeX papers only. Read this paper\'s files directly; search_text and check_build work as usual.'
+        : compiled
         ? 'The latest build of the paper predates Papilot\'s outline, so there is no map of its sections yet. Call check_build: the map then shows the paper as TeX typeset it.'
         : 'The paper has not been compiled yet, so there is no map of its sections. Call check_build: the map then shows the paper as TeX typeset it.');
-      if (files.length) lines.push(`TeX and bibliography files in the worktree (${files.length}): ${cap(files, 60, file => file)}`);
+      if (files.length) lines.push(`Source and bibliography files in the worktree (${files.length}): ${cap(files, 60, file => file)}`);
       result.files = files;
       // Searches still cover the paper's files.
       for (const file of files.filter(isProse)) { const text = read(file); if (text != null) result.sources.set(file, text); }

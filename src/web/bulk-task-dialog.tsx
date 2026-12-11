@@ -54,7 +54,7 @@ export function BulkTaskDialog({ target, submit, onSuccess, refresh, onClose }: 
     <section className="modal delete-dialog">
       <h2 id={id + '-title'}>{deleting ? target.archived ? t('Delete all archived tasks?') : t('Delete all current tasks?') : t('Archive all tasks?')}</h2>
       <p id={id + '-description'} className="delete-task-name">{target.paper} · {tn(target.tasks.length, '{n} task', '{n} tasks')}</p>
-      {deleting && <p>{t('Cannot be undone. Manuscript changes are kept.')}</p>}
+      {deleting && <p>{t('Cannot be undone. Document changes are kept.')}</p>}
       {busy && <p><progress max={remaining.length} value={processed} aria-label={t('Task progress')}/> {t('{done} of {total}', { done: processed, total: remaining.length })}</p>}
       {failures.length > 0 && <div role="alert">
         <p>{tn(failures.length, '{n} task failed.', '{n} tasks failed.')}</p>

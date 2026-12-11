@@ -21,6 +21,7 @@ import type {
   VisualUnit,
 } from "../types.ts";
 import { PdfStrip } from "./PdfStrip.tsx";
+import { MarkdownChange } from "./MarkdownChange.tsx";
 import { SourceEditor } from "./SourceEditor.tsx";
 import { ChangeMap } from "./ChangeMap.tsx";
 import { CompilationErrors } from "./CompilationErrors.tsx";
@@ -2008,8 +2009,11 @@ export function ReviewApp({
       hasEffects = blockEffects.length > 0,
       binaryOnly = known.length > 0 && known.every((u) => u.kind === "binary"),
       hasSourceText = known.some((u) => u.kind !== "binary"),
+      // Changes to the Markdown document show rendered; edits to other files,
+      // like a bibliography, show as source.
+      markdown = detail?.markdown && known.some((u) => u.kind === "text" && u.file === detail.markdown!.file) ? detail.markdown : undefined,
       unavailableReason: UnavailableComparisonReason | null =
-        !block.waiting && !bib.length
+        !block.waiting && !bib.length && !markdown
           ? block.identical && !hasEffects
             ? "identical"
             : !hasStrips && detail?.sourceOnly
@@ -2033,6 +2037,9 @@ export function ReviewApp({
       location = describeLocation(known, t),
       kindLabel = bib.length
         ? t("Bibliography")
+        // A Markdown change is its source: there is no kind of PDF change to name.
+        : markdown
+        ? ""
         : block.reflow
         ? t("Reflow")
         : changeKinds(known)
@@ -2223,14 +2230,16 @@ export function ReviewApp({
           </button>
           <button
             className={`link source-toggle ${source ? "active" : ""}`}
-            title={[t('Show LaTeX source'), shortcuts.source.map(bindingLabel).join(' / ')].filter(Boolean).join(' · ')}
+            title={[detail?.markdown ? t('Show Markdown source') : t('Show LaTeX source'), shortcuts.source.map(bindingLabel).join(' / ')].filter(Boolean).join(' · ')}
             aria-keyshortcuts={shortcuts.source.join(' ')}
             aria-expanded={source}
             onClick={(event) => { event.stopPropagation(); toggleSource(index); }}
           >
-            {block.units.length > 1
-              ? t("{n} edits · LaTeX", { n: block.units.length })
-              : "LaTeX"}
+            {detail?.markdown
+              ? block.units.length > 1 ? t("{n} edits · Markdown", { n: block.units.length }) : "Markdown"
+              : block.units.length > 1
+                ? t("{n} edits · LaTeX", { n: block.units.length })
+                : "LaTeX"}
           </button>
         </header>
         {known.some((u) => u.history?.length) && (
@@ -2293,6 +2302,7 @@ export function ReviewApp({
           displayBefore.length > 0 &&
           images(displayBefore, "before")}
         {displayAfter.length > 0 && images(displayAfter, "after")}
+        {markdown && <MarkdownChange sides={markdown} units={known} resolved={resolved}/>}
         {resolved === "mixed" && mixedPreview?.strips?.length && mixedPreview.files && (
           <div className="side after mixed-resolved" aria-label={t("After")}>
             {mixedPreview.strips.map((image) => (
@@ -2515,6 +2525,11 @@ export function ReviewApp({
     else if (paperPending) root.dataset.fullPaper = "pending";
     else delete root.dataset.fullPaper;
   }, [paperView, paperPending, compare]);
+  useEffect(() => {
+    const root = document.documentElement;
+    if (detail?.markdown) root.dataset.markdownReview = "1";
+    else delete root.dataset.markdownReview;
+  }, [Boolean(detail?.markdown)]);
   useEffect(() => {
     const root = document.documentElement;
     if (detail?.round) {

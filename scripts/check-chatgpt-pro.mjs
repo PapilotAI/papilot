@@ -109,7 +109,7 @@ try {
           runId: 'run-1',
           prompt: syncedGithub
             ? `Use your GitHub connector to inspect \`${syncedGithub.repository}\` on branch \`${syncedGithub.branch}\`.\n\n## Repository context\n\n- Repository: \`${syncedGithub.repository}\`\n- Branch: \`${syncedGithub.branch}\`\n\n## Request\n\nTighten the wording here.\n\nFocus files:\n- \`paper.tex\` (L3)`
-            : '## Request\n\nTighten the wording here.\n\n## Current LaTeX source\n\n### `paper.tex`\n```latex\nThe effect is really small.\n```',
+            : '## Request\n\nTighten the wording here.\n\n## Current source\n\n### `paper.tex`\n```latex\nThe effect is really small.\n```',
           executor: { agent: 'codex', name: 'Codex', model: 'gpt-5.4' },
           github: { remotes: [githubRemote], synced: syncedGithub, syncing: false, autoSync: autoSyncGithub, syncError: null },
         });

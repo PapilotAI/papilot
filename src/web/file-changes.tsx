@@ -47,7 +47,7 @@ export function ChangeSummary({ items }: { items: TimelineItem[] }) {
   const list = [...rows.values()];
   const places = list.filter(row => row.name).length;
   return <section className="change-summary" aria-label={t('Changes')}>
-    <header><Icon name="diff" size={14}/><strong>{t('Changes')}</strong><span>{places ? tn(places, '{n} place in the paper', '{n} places in the paper') + (files.size > 1 ? ' · ' + tn(files.size, '{n} file', '{n} files') : '') : tn(files.size, '{n} file', '{n} files')}</span></header>
+    <header><Icon name="diff" size={14}/><strong>{t('Changes')}</strong><span>{places ? tn(places, '{n} place in the document', '{n} places in the document') + (files.size > 1 ? ' · ' + tn(files.size, '{n} file', '{n} files') : '') : tn(files.size, '{n} file', '{n} files')}</span></header>
     <ul>{list.map(row => <li key={row.key}>
       <span className="change-where">{row.name || row.file}{row.page && <span className="change-page">{t('p. {page}', { page: row.page })}</span>}</span>
       {count(row)}

@@ -285,7 +285,7 @@ export function writerTools(host: ToolHost): ToolDefinition[] {
 
   const edit = tool({
     name: 'edit_file', label: 'Edit',
-    description: 'Edit a file by exact text replacement. Each old_text must occur exactly once in the file (include enough surrounding text to make it unique). Edits apply in order. LaTeX and BibTeX edits run directly; other files need the author\'s approval. Returns the diff.',
+    description: 'Edit a file by exact text replacement. Each old_text must occur exactly once in the file (include enough surrounding text to make it unique). Edits apply in order. Edits to manuscript (LaTeX, Typst or Markdown) and BibTeX files run directly; other files need the author\'s approval. Returns the diff.',
     promptSnippet: 'edit_file: replace exact text in a file',
     parameters: Type.Object({
       path: Type.String(),
@@ -313,7 +313,7 @@ export function writerTools(host: ToolHost): ToolDefinition[] {
 
   const write = tool({
     name: 'write_file', label: 'Write',
-    description: 'Create a file with the given content, or replace all of an existing file. New LaTeX and BibTeX files are created directly; replacing a whole file or writing any other kind of file needs the author\'s approval. Prefer edit_file for changes to existing files.',
+    description: 'Create a file with the given content, or replace all of an existing file. New manuscript and BibTeX files are created directly; replacing a whole file or writing any other kind of file needs the author\'s approval. Prefer edit_file for changes to existing files.',
     promptSnippet: 'write_file: create a file',
     parameters: Type.Object({ path: Type.String(), content: Type.String() }),
     async execute({ path: file, content }, signal) {

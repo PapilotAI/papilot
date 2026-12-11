@@ -20,7 +20,7 @@ export function ComparisonProgress({ job }: { job?: ReviewJob | null }) {
       const total = progress.total ? Math.max(progress.total, progress.pages) : null;
       const label = progress.step === 'bibliography' ? t('Processing the bibliography…')
         : progress.step === 'pdf' ? t('Writing the PDF…')
-          : typesetting ? t('Typesetting with LaTeX, pass {n}…', { n: progress.pass }) : t('Compiling the PDF…');
+          : typesetting ? t('Typesetting, pass {n}…', { n: progress.pass }) : t('Compiling the PDF…');
       return <div className="comparison-build" key={side}>
         <div className="comparison-build-label"><strong>{side === 'baseline' ? t('Before') : t('After')}</strong><span>{label}</span></div>
         {typesetting && <div className="comparison-pages">

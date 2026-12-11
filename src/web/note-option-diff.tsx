@@ -107,7 +107,7 @@ export function NoteOptionDiff({ detail, focus, stale = false, onShowSource }: {
 export function NoteOptionSource({ detail, focus, stale = false }: { detail: RoundDetail; focus: string[]; stale?: boolean }) {
   const scoped = noteComparisonScope(detail, focus);
   const lines = (start: number, end: number) => end <= start ? String(start) : `${start}–${end}`;
-  return <div className="note-option-comparison note-option-source" role="region" aria-label={t('LaTeX comparison')} tabIndex={stale ? -1 : 0} data-revision={detail.after} data-stale={stale || undefined} inert={stale} aria-hidden={stale || undefined}>
+  return <div className="note-option-comparison note-option-source" role="region" aria-label={t('Source comparison')} tabIndex={stale ? -1 : 0} data-revision={detail.after} data-stale={stale || undefined} inert={stale} aria-hidden={stale || undefined}>
     {scoped.units.map(unit => {
       const related = focus.includes(unit.id), parts = wordDiff(unit.old_text, unit.new_text);
       return <section className="note-source-unit" key={unit.id} data-unit={unit.id} data-related={related}>

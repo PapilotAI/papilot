@@ -67,7 +67,7 @@ try {
   await fileMenu.click();
   await page.getByRole('list', { name: 'Repository files' }).getByRole('button', { name: 'intro.tex', exact: true }).click();
   const tabs = page.getByRole('tablist', { name: 'Side panels' });
-  const field = page.locator('.source-panel').getByRole('textbox', { name: 'Edit LaTeX source' });
+  const field = page.locator('.source-panel').getByRole('textbox', { name: 'Edit source' });
   await expect(field).toContainText('Pelicans glide');
   // A draft with an undo step, made in this window.
   await field.locator('.cm-line', { hasText: 'Pelicans glide' }).click();
@@ -89,7 +89,7 @@ try {
   const away = page.locator('.source-panel-away');
   await expect(away).toContainText('This file is open in a separate window.');
   await expect(popOut, 'an editor in a window has no pop-out button').toHaveCount(0);
-  const outField = popup.getByRole('textbox', { name: 'Edit LaTeX source' });
+  const outField = popup.getByRole('textbox', { name: 'Edit source' });
   await expect(outField).toContainText('Herons wade.');
   await expect(popup.locator('.popout-source-file')).toHaveText('intro.tex');
   await expect.poll(() => popup.title()).toBe('• intro.tex — Papilot');
@@ -143,7 +143,7 @@ try {
   // Closing the window from its frame brings the editor back too.
   [popup] = await Promise.all([page.waitForEvent('popup'), popOut.click()]);
   watch(popup);
-  await expect(popup.getByRole('textbox', { name: 'Edit LaTeX source' })).toContainText('Herons wade.');
+  await expect(popup.getByRole('textbox', { name: 'Edit source' })).toContainText('Herons wade.');
   await popup.close();
   await expect(away).toHaveCount(0);
   await expect(field).toContainText('Herons wade.');
@@ -171,7 +171,7 @@ try {
   // Closing the tab while the editor is out closes the window.
   [popup] = await Promise.all([page.waitForEvent('popup'), popOut.click()]);
   watch(popup);
-  await expect(popup.getByRole('textbox', { name: 'Edit LaTeX source' })).toBeVisible();
+  await expect(popup.getByRole('textbox', { name: 'Edit source' })).toBeVisible();
   await tabs.locator('.panel-tab-close').click();
   await expect.poll(() => popup.isClosed()).toBe(true);
   await expect(tabs.getByRole('tab', { name: 'intro.tex' })).toHaveCount(0);
@@ -185,7 +185,7 @@ try {
   watch(freshPanel);
   await fileMenu.click();
   await page.getByRole('list', { name: 'Repository files' }).getByRole('button', { name: 'intro.tex', exact: true }).click();
-  const panelField = freshPanel.locator('.source-panel').getByRole('textbox', { name: 'Edit LaTeX source' });
+  const panelField = freshPanel.locator('.source-panel').getByRole('textbox', { name: 'Edit source' });
   await expect(panelField).toContainText('Herons wade.');
   await panelField.click();
   await expect(freshPanel.locator('.source-panel .cm-editor')).toHaveClass(/cm-focused/);

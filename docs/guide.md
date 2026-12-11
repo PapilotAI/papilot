@@ -10,7 +10,7 @@ Read on the web with search and sidebar navigation: **[papilot.ai/guide/](https:
 
 - **[Quickstart](guide/quickstart.md)** — complete your first reviewed revision in six steps.
 - **[Installation](guide/installation.md)** — macOS, Windows & WSL ([windows.md](windows.md)), Linux APT ([apt.md](apt.md)), Arch AUR ([aur.md](aur.md)), AppImage/`.deb`, Nix ([nix.md](nix.md)), CLI and VS Code.
-- **[Papers & Templates](guide/papers-and-templates.md)** — open local folders, import from arXiv/GitHub/ZIP/Overleaf, start from Papilot Universe templates and switch root documents.
+- **[Documents & Templates](guide/papers-and-templates.md)** — open local LaTeX/Typst folders or Markdown files, import from arXiv/GitHub/ZIP/Overleaf, start from Papilot Universe or Typst Universe templates and switch root documents.
 
 ### Writing & review
 
@@ -39,7 +39,7 @@ Read on the web with search and sidebar navigation: **[papilot.ai/guide/](https:
 <a id="your-first-revision"></a>
 <a id="install-and-run"></a>
 
-- **Quickstart, installation & papers**: [Quickstart](guide/quickstart.md) · [Installation](guide/installation.md) · [Papers & Templates](guide/papers-and-templates.md)
+- **Quickstart, installation & documents**: [Quickstart](guide/quickstart.md) · [Installation](guide/installation.md) · [Documents & Templates](guide/papers-and-templates.md)
 
 <a id="agents"></a>
 <a id="task-permissions"></a>
@@ -57,7 +57,7 @@ Read on the web with search and sidebar navigation: **[papilot.ai/guide/](https:
 <a id="ask-an-agent-to-annotate"></a>
 <a id="ai-review"></a>
 
-- **PDF annotation, review & direct LaTeX edits**: [Annotate & Read](guide/annotate-and-read.md) · [Review & Save](guide/review-and-save.md) · [Accept, Apply, Commit & Sync](guide/review-and-save.md#accept-apply-commit-and-sync) · [Edit LaTeX source yourself](guide/review-and-save.md#edit-latex-source-yourself) · [Browse files & switch documents](guide/papers-and-templates.md#manage-papers-and-multi-document-repositories)
+- **PDF annotation, review & direct LaTeX edits**: [Annotate & Read](guide/annotate-and-read.md) · [Review & Save](guide/review-and-save.md) · [Accept, Apply, Commit & Sync](guide/review-and-save.md#accept-apply-commit-and-sync) · [Edit LaTeX source yourself](guide/review-and-save.md#edit-latex-source-yourself) · [Browse files & switch documents](guide/papers-and-templates.md#manage-documents-and-multi-document-repositories)
 
 <a id="sync-with-overleaf"></a>
 <a id="version-history-and-git"></a>

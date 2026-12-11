@@ -66,7 +66,7 @@ try {
     await page.getByRole('button', { name: label(id, 'Settings'), exact: true }).waitFor();
     assert.equal(await page.locator('html').getAttribute('lang'), id, 'preference survives reload');
     await page.locator('.home').getByRole('button', { name: label(id, 'Import or open'), exact: true }).click();
-    const importDialog = page.getByRole('dialog', { name: label(id, 'New paper'), exact: true });
+    const importDialog = page.getByRole('dialog', { name: label(id, 'New document'), exact: true });
     await importDialog.getByRole('button', { name: label(id, 'Browse…'), exact: true }).click();
     await importDialog.getByRole('button', { name: 'paper', exact: true }).waitFor();
     for (const width of [1440, 390, 320]) {

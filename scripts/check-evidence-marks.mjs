@@ -130,7 +130,7 @@ async function run(viewport, name) {
   await expect(sourceCard.locator('.evidence-where').first()).toHaveText('main.tex:3');
   await page.screenshot({ path: `test-results/evidence-source-${name}.png`, animations: 'disabled' });
   // And goes back to the sentence in the paper, its card open and the sentence singled out.
-  await press(sourceCard.getByRole('button', { name: 'Show in paper' }).nth(1));
+  await press(sourceCard.getByRole('button', { name: 'Show in document' }).nth(1));
   await expect(page.locator('.manuscript .evidence-card li[data-focused]')).toHaveCount(1);
   await expect(page.locator('.manuscript .evidence-card li[data-focused] .evidence-sentence-text')).toContainText('Linear values can be updated in place');
   // Shown once: closed, it stays closed when the marks are read again.

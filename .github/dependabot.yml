@@ -4,6 +4,7 @@ updates:
     directories:
       - /
       - /.github/actions/setup-tex
+      - /.github/actions/setup-typst
     schedule:
       interval: weekly
       day: monday

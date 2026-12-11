@@ -201,7 +201,7 @@ try {
   const taskCommit = page.locator('.task-apply');
   const taskMessage = taskCommit.getByRole('textbox', { name: 'Commit message', exact: true });
   const generateTaskMessage = taskCommit.getByRole('button', { name: 'Generate commit message', exact: true });
-  const commitTask = taskCommit.getByRole('button', { name: 'Commit to manuscript', exact: true });
+  const commitTask = taskCommit.getByRole('button', { name: 'Commit to document', exact: true });
   await expect(taskMessage).toHaveValue('Clarify the introduction');
   assert.equal(messageRequests.at(-1).language, 'en');
   assert.equal(messageRequests.at(-1).fresh, false);
@@ -704,7 +704,7 @@ try {
   await page.reload();
   snapshot.projects.push({ id: 'without-conversation', name: 'Another paper', path: '/tmp/another-paper', createdAt: 2 });
   await page.evaluate(() => window.dispatchEvent(new Event('focus')));
-  await page.getByRole('button', { name: 'Paper: Example paper' }).click();
+  await page.getByRole('button', { name: 'Document: Example paper' }).click();
   await page.getByRole('menuitemradio', { name: 'Another paper', exact: true }).click();
   await openGit();
   await expect(merge.getByRole('button', { name: 'Resolve with Codex', exact: true })).toBeVisible();
