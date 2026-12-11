@@ -1,20 +1,29 @@
 import {
-  forwardRef, memo, useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState,
+  forwardRef, useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState,
   type CSSProperties, type ReactNode,
 } from 'react';
-import ReactMarkdown, { type Components } from 'react-markdown';
-import remarkGfm from 'remark-gfm';
-import { GROUP_COLORS, NOTE_GROUPS, canonicalGroup, type NoteGroup } from '../note-groups.ts';
+import { canonicalGroup, type NoteGroup } from '../note-groups.ts';
 import type { Annotation, InFlightMark, MarkKind } from '../shared.ts';
-import { sourceLines, withoutFrontMatter } from '../../engine/src/web/markdown-source.ts';
 import { sendsMessage } from './composer.ts';
+import { DocumentPage, blockLines, isLocalAssetPath, type Lines } from './document-page.tsx';
 import { t } from './i18n.ts';
 import { Icon } from './icons.tsx';
-import { hasMath, normalizeMath, urlTransform, useMath } from './markdown.tsx';
-import { NoteQuote, markText } from './note-content.tsx';
+import { markText } from './note-content.tsx';
+import { GroupAction, GroupPicker, groupName, groupStyle } from './note-groups.tsx';
+import { NoteEditButton } from './pdf-suggestion.tsx';
+import { PdfToolRail, type PdfTool } from './pdf-tool-rail.tsx';
+import type { Stamp } from './stamps.ts';
+import './pdf-suggestion.css';
+import './pdf-tools.css';
+import './source-panel.css';
 
-type Lines = [number, number];
+export { DocumentPage, blockLines, isLocalAssetPath };
+
 type Box = { left: number; top: number; width: number; height: number };
+
+const NO_STAMPS: Stamp[] = [];
+const NOOP = () => {};
+const DOC_SHORTCUTS: Record<string, PdfTool> = { v: 'select', t: 'note', d: 'delete', e: 'source' };
 
 export interface DocumentNoteActions {
   has: (id: string) => boolean;
@@ -24,6 +33,13 @@ export interface DocumentNoteActions {
   regroup: (note: Annotation, group: NoteGroup | null) => Promise<void>;
   onEditing: (editing: boolean) => void;
   disabled: boolean;
+}
+
+export interface DocumentHistoryActions {
+  canUndo: boolean;
+  canRedo: boolean;
+  undo: () => void | Promise<void>;
+  redo: () => void | Promise<void>;
 }
 
 export interface DocumentViewHandle {
@@ -41,94 +57,36 @@ export interface DocumentNoteCreate {
   quoteInTask?: boolean;
 }
 
-/** The block's source lines in the editor's terms: a 0-based start and an exclusive end. */
-export function blockLines(element: Element | null): Lines | null {
-  const match = /^(\d+)-(\d+)$/.exec(element?.closest('[data-line]')?.getAttribute('data-line') ?? '');
-  return match ? [Number(match[1]) - 1, Number(match[2])] : null;
-}
-
-/** True when `src` is a relative path beside the Markdown document. */
-export function isLocalAssetPath(src: string | undefined): src is string {
-  const trimmed = src?.trim() ?? '';
-  return Boolean(trimmed) && !trimmed.startsWith('/') && !trimmed.startsWith('\\') && !trimmed.startsWith('//') && !trimmed.startsWith('#') && !/^[a-z][a-z\d+.-]*:/i.test(trimmed);
-}
-
-function DocumentImage({ src, alt, title, resolve }: { src?: string; alt?: string; title?: string; resolve?: (src: string) => string | null }) {
-  const url = src && resolve ? resolve(src) : null;
-  const [broken, setBroken] = useState(false);
-  useEffect(() => { setBroken(false); }, [url]);
-  if (!url || broken) return <span className="document-image">{alt || ''}</span>;
-  return <img src={url} alt={alt ?? ''} title={title} loading="lazy" decoding="async" onError={() => setBroken(true)}/>;
-}
-
-function buildComponents(resolveAsset?: (src: string) => string | null): Components {
-  return {
-    // Relative links point beside the author's file, which is not served.
-    a: ({ href, children, title, node: _node, ...rest }) => !href || !/^(?:https?:\/\/|mailto:|#)/i.test(href) ? <>{children}</> : href.startsWith('#')
-      ? <a href={href} title={title} {...rest}>{children}</a>
-      : <a href={href} title={title} target="_blank" rel="noopener noreferrer" {...rest}>{children}</a>,
-    img: ({ src, alt, title }) => <DocumentImage src={src} alt={alt} title={title} resolve={resolveAsset}/>,
-  };
-}
-
-const defaultComponents = buildComponents();
-const linesPlugin = sourceLines(), rehypeLines = [linesPlugin];
-
-/** A Markdown document, rendered the way agent replies are: raw HTML stays
- *  text, local images resolve through the server, and mathematics is typeset
- *  once KaTeX has loaded. */
-export const DocumentPage = memo(function DocumentPage({ text, assetUrl }: { text: string; assetUrl?: (src: string) => string | null }) {
-  const math = useMath(hasMath(text));
-  const remarkPlugins = useMemo(() => math ? [remarkGfm, ...math.remark] : [remarkGfm], [math]);
-  const rehypePlugins = useMemo(() => math ? [...math.rehype, linesPlugin] : rehypeLines, [math]);
-  const components = useMemo(() => assetUrl ? buildComponents(assetUrl) : defaultComponents, [assetUrl]);
-  const source = withoutFrontMatter(text.replace(/\r\n?/g, '\n'));
-  return <ReactMarkdown remarkPlugins={remarkPlugins} rehypePlugins={rehypePlugins} urlTransform={urlTransform} components={components}>{math ? normalizeMath(source, true) : source}</ReactMarkdown>;
-});
-
 function blockRange1Based(element: Element): Lines | null {
   const match = /^(\d+)-(\d+)$/.exec(element.getAttribute('data-line') ?? '');
   return match ? [Number(match[1]), Number(match[2])] : null;
 }
 
-function elementOf(node: Node | null): Element | null {
-  return node?.nodeType === 1 ? node as Element : node?.parentElement ?? null;
-}
-
-/** 1-based inclusive source line range covered by a DOM selection inside `article`. */
-function selectionLines(article: HTMLElement, range: Range): Lines | null {
-  let start = Infinity, end = 0;
-  for (const block of article.querySelectorAll('[data-line]')) {
-    if (block.querySelector('[data-line]')) continue;
-    try {
-      if (!range.intersectsNode(block)) continue;
-    } catch { continue; }
-    const span = blockRange1Based(block);
-    if (!span) continue;
-    start = Math.min(start, span[0]);
-    end = Math.max(end, span[1]);
-  }
-  if (end >= start && Number.isFinite(start)) return [start, end];
-  const from = elementOf(range.startContainer)?.closest('[data-line]');
-  const to = elementOf(range.endContainer)?.closest('[data-line]');
-  const a = from ? blockRange1Based(from) : null, b = to ? blockRange1Based(to) : null;
+function selectionLines(article: Element, range: Range): Lines | null {
+  const toElement = (node: Node | null) => node?.nodeType === Node.ELEMENT_NODE ? node as Element : node?.parentElement ?? null;
+  const startBlock = toElement(range.startContainer)?.closest('[data-line]');
+  const endBlock = toElement(range.endContainer)?.closest('[data-line]');
+  const a = startBlock && article.contains(startBlock) ? blockRange1Based(startBlock) : null;
+  const b = endBlock && article.contains(endBlock) ? blockRange1Based(endBlock) : null;
   if (a && b) return [Math.min(a[0], b[0]), Math.max(a[1], b[1])];
   return a ?? b;
 }
 
 function mergeRects(raw: Box[]): Box[] {
-  const sorted = raw.filter(r => r.width > 1 && r.height > 1).sort((a, b) => a.top - b.top || a.left - b.left);
+  const clean = raw.filter(r => r.width > 0.5 && r.height > 0.5).sort((a, b) => a.top - b.top || a.left - b.left);
   const merged: Box[] = [];
-  for (const r of sorted) {
+  for (const r of clean) {
     const prev = merged.at(-1);
-    if (prev && Math.abs(prev.top - r.top) < Math.min(prev.height, r.height) * 0.6 && r.left <= prev.left + prev.width + 6) {
+    if (prev && Math.abs(prev.top - r.top) < 4 && Math.abs(prev.height - r.height) < 6 && r.left <= prev.left + prev.width + 6) {
       const right = Math.max(prev.left + prev.width, r.left + r.width);
       const bottom = Math.max(prev.top + prev.height, r.top + r.height);
       prev.left = Math.min(prev.left, r.left);
       prev.top = Math.min(prev.top, r.top);
       prev.width = right - prev.left;
       prev.height = bottom - prev.top;
-    } else merged.push({ ...r });
+    } else {
+      merged.push({ ...r });
+    }
   }
   return merged;
 }
@@ -209,26 +167,16 @@ function placeNote(article: HTMLElement, origin: DOMRect, note: Annotation): { r
   return { rects, anchor: { left, top, width: right - left, height: bottom - top } };
 }
 
-function noteColorStyle(group?: NoteGroup): CSSProperties | undefined {
-  if (!group) return undefined;
-  const canonical = canonicalGroup(group);
-  return { '--note-color': GROUP_COLORS[canonical], '--note-ink': canonical === 'yellow' ? '#422f00' : '#fff' } as CSSProperties;
+function flightStatus(mark: InFlightMark) {
+  if (mark.status === 'reviewing' || mark.ready) return t('Ready for review');
+  if (mark.status === 'waiting_input') return t('Needs your reply');
+  if (mark.status === 'interrupted') return t('Paused');
+  if (mark.status === 'failed' || mark.status === 'uncertain') return t('Needs attention');
+  return t('Running');
 }
 
-function groupLabel(group: NoteGroup): string {
-  switch (canonicalGroup(group)) {
-    case 'yellow': return t('Yellow');
-    case 'green': return t('Green');
-    case 'purple': return t('Purple');
-    case 'orange': return t('Orange');
-    case 'red': return t('Red');
-  }
-}
-
-function noteLinesLabel(note: Annotation) {
-  if (!note.source) return t('Document');
-  const [start, end] = note.source.lines;
-  return `${note.source.file}:${start}${end !== start ? `–${end}` : ''}`;
+function isTyping(target: EventTarget | null) {
+  return target instanceof HTMLElement && Boolean(target.closest('input,textarea,select,[contenteditable="true"],.cm-editor'));
 }
 
 interface SelectionDraft {
@@ -236,12 +184,14 @@ interface SelectionDraft {
   lines: Lines;
   quote: string;
   anchor: Box;
+  end: { x: number; y: number };
   rects: Box[];
 }
 
-/** The manuscript of a Markdown document. Clicking a block opens its lines in
- *  the source editor; selecting text lets the reader attach notes that go to
- *  agents with the exact source lines and quoted text. */
+/** The manuscript of a Markdown document, styled to match Papilot's canvas-tool
+ *  PDF workspace: paper sheet on --canvas, floating left PdfToolRail, flat
+ *  translucent .note-mark highlights, filled .note-tag pins, blue .add-note
+ *  selection pill, and borderless .pdf-note-card popovers. */
 export const DocumentView = forwardRef<DocumentViewHandle, {
   projectId?: string;
   load: (key: string) => Promise<{ text: string }>;
@@ -252,19 +202,25 @@ export const DocumentView = forwardRef<DocumentViewHandle, {
   notes?: { note: Annotation; number: number }[];
   inFlightMarks?: InFlightMark[];
   active?: string;
+  group?: NoteGroup | null;
+  onGroupChange?: (group: NoteGroup | null) => void;
   revealNote?: string;
   onNoteShown?: (id: string) => void;
   onSelect?: (note: Annotation) => void;
   onDeselect?: () => void;
   onCreate?: (draft: DocumentNoteCreate) => Promise<void>;
   noteActions?: DocumentNoteActions;
+  history?: DocumentHistoryActions;
   onOpenTask?: (id: string) => void;
 }>(function DocumentView({
   projectId, load, buildKey, lead, tools, onSource,
-  notes = [], inFlightMarks = [], active = '', revealNote, onNoteShown, onSelect, onDeselect, onCreate, noteActions, onOpenTask,
+  notes = [], inFlightMarks = [], active = '', group = null, onGroupChange,
+  revealNote, onNoteShown, onSelect, onDeselect, onCreate, noteActions, history, onOpenTask,
 }, ref) {
   const [text, setText] = useState<string | null>(null), [error, setError] = useState('');
   const [passage, setPassage] = useState<Lines | null>(null);
+  const [tool, setTool] = useState<PdfTool>('select');
+  const rootRef = useRef<HTMLDivElement>(null);
   const article = useRef<HTMLElement>(null), scroll = useRef<HTMLDivElement>(null), wrap = useRef<HTMLDivElement>(null);
   const [placed, setPlaced] = useState<PlacedNote[]>([]);
   const [selection, setSelection] = useState<SelectionDraft | null>(null);
@@ -276,6 +232,14 @@ export const DocumentView = forwardRef<DocumentViewHandle, {
   const dismissedOnPointerDown = useRef(false);
   const revealedRef = useRef('');
   const composeInput = useRef<HTMLTextAreaElement>(null), editInput = useRef<HTMLTextAreaElement>(null);
+
+  const railTools = useMemo<readonly PdfTool[]>(() => ['note', 'delete', ...(onSource ? ['source' as const] : []), 'select'], [onSource]);
+  const railHistory = useMemo(() => history ? {
+    canUndo: history.canUndo,
+    canRedo: history.canRedo,
+    undo: () => void history.undo(),
+    redo: () => void history.redo(),
+  } : undefined, [history]);
 
   const assetUrl = useMemo(() => projectId ? (src: string) => isLocalAssetPath(src) ? `/api/projects/${projectId}/manuscript/asset?path=${encodeURIComponent(src)}&v=${encodeURIComponent(buildKey)}` : null : undefined, [projectId, buildKey]);
 
@@ -312,15 +276,15 @@ export const DocumentView = forwardRef<DocumentViewHandle, {
     const next: PlacedNote[] = [];
     for (const { note, number } of currentNotes) {
       const box = placeNote(root, origin, note);
-      if (box) next.push({ note, number, badgeTop: box.anchor.top, ...box });
+      if (box) next.push({ note, number, badgeTop: box.anchor.top + box.anchor.height / 2, ...box });
     }
     for (const mark of currentInFlight) {
       const box = placeNote(root, origin, mark.note);
-      if (box) next.push({ note: mark.note, number: 0, badgeTop: box.anchor.top, inFlight: mark, ...box });
+      if (box) next.push({ note: mark.note, number: 0, badgeTop: box.anchor.top + box.anchor.height / 2, inFlight: mark, ...box });
     }
-    // Keep margin badges from stacking on top of each other when notes share a line.
-    const gap = window.matchMedia('(pointer: coarse)').matches ? 36 : 28;
-    const order = next.map((item, index) => ({ index, top: item.anchor.top })).sort((a, b) => a.top - b.top || a.index - b.index);
+    // Keep margin pins from stacking on top of each other when notes share a line.
+    const gap = window.matchMedia('(pointer: coarse)').matches ? 34 : 26;
+    const order = next.map((item, index) => ({ index, top: item.badgeTop })).sort((a, b) => a.top - b.top || a.index - b.index);
     let minTop = -Infinity;
     for (const entry of order) {
       const top = Math.max(entry.top, minTop);
@@ -356,11 +320,22 @@ export const DocumentView = forwardRef<DocumentViewHandle, {
     return () => noteActions?.onEditing(false);
   }, [editingActive, composing, noteActions]);
 
+  // Auto-grow borderless .pdf-note-input textareas, matching PdfNoteCard.
+  useLayoutEffect(() => {
+    const el = composeInput.current;
+    if (el) { el.style.height = '0'; el.style.height = `${el.scrollHeight}px`; }
+  }, [composeText, composing]);
+
+  useLayoutEffect(() => {
+    const el = editInput.current;
+    if (el) { el.style.height = '0'; el.style.height = `${el.scrollHeight}px`; }
+  }, [activeDraft, editingActive]);
+
   const saveActiveEdit = useCallback(async () => {
     if (!editingActive || !activePlaced || !noteActions) return true;
     const trimmed = activeDraft.trim();
     const optional = activePlaced.note.kind === 'delete' || Boolean(activePlaced.note.group);
-    if (!trimmed && !optional) { setActiveError(t('Write a note first.')); return false; }
+    if (!trimmed && !optional) { setEditingActive(false); setActiveDraft(activePlaced.note.comment); setActiveError(''); return true; }
     if (trimmed === activePlaced.note.comment.trim()) { setEditingActive(false); setActiveError(''); return true; }
     setActiveBusy(true); setActiveError('');
     try {
@@ -372,6 +347,26 @@ export const DocumentView = forwardRef<DocumentViewHandle, {
       return false;
     } finally { setActiveBusy(false); }
   }, [editingActive, activePlaced, activeDraft, noteActions]);
+
+  const submitCompose = useCallback(async (quoteInTask = false): Promise<boolean> => {
+    if (!composing || !onCreate || composeBusy) return false;
+    const trimmed = composeText.trim();
+    const optional = composing.kind === 'delete' || Boolean(composing.group);
+    if (!trimmed && !optional) {
+      setComposing(null); setComposeText(''); setComposeError('');
+      return true;
+    }
+    setComposeBusy(true); setComposeError('');
+    try {
+      await onCreate({ buildKey: composing.buildKey, lines: composing.lines, quote: composing.quote, comment: trimmed, group: composing.group, kind: composing.kind, quoteInTask });
+      setComposing(null); setComposeText(''); setSelection(null);
+      window.getSelection()?.removeAllRanges();
+      return true;
+    } catch (e) {
+      setComposeError(e instanceof Error ? e.message : String(e));
+      return false;
+    } finally { setComposeBusy(false); }
+  }, [composing, onCreate, composeBusy, composeText]);
 
   const scrollToNote = useCallback((note: Annotation) => {
     const root = article.current, scroller = scroll.current;
@@ -398,8 +393,11 @@ export const DocumentView = forwardRef<DocumentViewHandle, {
 
   useImperativeHandle(ref, () => ({
     goToNote: scrollToNote,
-    save: saveActiveEdit,
-  }), [scrollToNote, saveActiveEdit]);
+    save: async () => {
+      if (composing) return submitCompose(false);
+      return saveActiveEdit();
+    },
+  }), [scrollToNote, composing, submitCompose, saveActiveEdit]);
 
   // Reveal a note returned from a task once the page and its note boxes are measured.
   useEffect(() => {
@@ -413,60 +411,136 @@ export const DocumentView = forwardRef<DocumentViewHandle, {
     onNoteShown?.(revealNote);
   }, [revealNote, text, notes, buildKey, placed, scrollToNote, onNoteShown]);
 
-  // Capture text selection inside the document page to offer the note toolbar.
-  const readSelection = useCallback(() => {
+  // Single-key tool shortcuts matching PdfView (V Select, T Note, D Delete, E Edit source, Esc back to Select).
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || event.isComposing || event.metaKey || event.ctrlKey || event.altKey) return;
+      if (isTyping(event.target) || composing || editingActive) return;
+      const activeEl = document.activeElement;
+      if (activeEl && activeEl !== document.body && !rootRef.current?.contains(activeEl)) return;
+      if (event.key === 'Escape' && tool !== 'select') {
+        event.preventDefault();
+        setTool('select');
+        return;
+      }
+      const next = DOC_SHORTCUTS[event.key.toLowerCase()];
+      if (next && railTools.includes(next)) {
+        event.preventDefault();
+        setTool(next);
+      }
+    };
+    document.addEventListener('keydown', onKeyDown);
+    return () => document.removeEventListener('keydown', onKeyDown);
+  }, [tool, railTools, composing, editingActive]);
+
+  const readCurrentSelection = useCallback((): SelectionDraft | null => {
     const root = article.current;
-    if (!root || !onCreate || noteActions?.disabled) { setSelection(null); return; }
+    if (!root || !onCreate || noteActions?.disabled) return null;
     const sel = window.getSelection();
-    if (!sel || sel.isCollapsed || !sel.rangeCount) { setSelection(null); return; }
+    if (!sel || sel.isCollapsed || !sel.rangeCount) return null;
     const range = sel.getRangeAt(0);
-    if (!root.contains(range.startContainer) || !root.contains(range.endContainer)) { setSelection(null); return; }
+    if (!root.contains(range.startContainer) || !root.contains(range.endContainer)) return null;
     const quote = range.toString().replace(/\s+/g, ' ').trim();
-    if (!quote) { setSelection(null); return; }
+    if (!quote) return null;
     const lines = selectionLines(root, range);
-    if (!lines) { setSelection(null); return; }
+    if (!lines) return null;
     const origin = root.getBoundingClientRect();
     const rects = mergeRects(Array.from(range.getClientRects()).map(r => rectRelativeTo(r, origin)));
-    if (!rects.length) { setSelection(null); return; }
+    if (!rects.length) return null;
     const left = Math.min(...rects.map(r => r.left)), top = Math.min(...rects.map(r => r.top));
     const right = Math.max(...rects.map(r => r.left + r.width)), bottom = Math.max(...rects.map(r => r.top + r.height));
-    setSelection({ buildKey, lines, quote, rects, anchor: { left, top, width: right - left, height: bottom - top } });
+    const last = rects[rects.length - 1];
+    return {
+      buildKey,
+      lines,
+      quote,
+      rects,
+      anchor: { left, top, width: right - left, height: bottom - top },
+      end: { x: last.left + last.width, y: last.top + last.height },
+    };
   }, [buildKey, onCreate, noteActions?.disabled]);
+
+  const applySelectionWithTool = useCallback(async (draft: SelectionDraft, chosenTool: PdfTool) => {
+    if (!onCreate || composeBusy) return;
+    if (chosenTool === 'delete') {
+      setComposeBusy(true); setError('');
+      try {
+        await onCreate({ buildKey: draft.buildKey, lines: draft.lines, quote: draft.quote, comment: '', kind: 'delete' });
+        setSelection(null);
+        window.getSelection()?.removeAllRanges();
+      } catch (e) {
+        setError(e instanceof Error ? e.message : String(e));
+      } finally { setComposeBusy(false); }
+      return;
+    }
+    if (group) {
+      setComposeBusy(true); setError('');
+      try {
+        await onCreate({ buildKey: draft.buildKey, lines: draft.lines, quote: draft.quote, comment: '', group });
+        setSelection(null);
+        window.getSelection()?.removeAllRanges();
+      } catch (e) {
+        setError(e instanceof Error ? e.message : String(e));
+      } finally { setComposeBusy(false); }
+      return;
+    }
+    setComposing({ ...draft });
+    setComposeText('');
+    setComposeError('');
+    setSelection(null);
+    onDeselect?.();
+  }, [onCreate, composeBusy, group, onDeselect]);
 
   useEffect(() => {
     let frame = 0;
     const onSelectionChange = () => {
       if (composing) return;
       cancelAnimationFrame(frame);
-      frame = requestAnimationFrame(readSelection);
+      frame = requestAnimationFrame(() => {
+        const next = readCurrentSelection();
+        setSelection(tool === 'select' ? next : null);
+      });
     };
     document.addEventListener('selectionchange', onSelectionChange);
     return () => { cancelAnimationFrame(frame); document.removeEventListener('selectionchange', onSelectionChange); };
-  }, [composing, readSelection]);
+  }, [composing, tool, readCurrentSelection]);
 
-  // Close popovers on outside click or Escape.
+  // Continuous marking when Note (T) or Delete (D) tool is active: releasing a drag marks immediately.
+  const handleArticlePointerUp = useCallback(() => {
+    if (tool !== 'note' && tool !== 'delete') return;
+    if (composing || noteActions?.disabled) return;
+    const draft = readCurrentSelection();
+    if (!draft) return;
+    void applySelectionWithTool(draft, tool);
+  }, [tool, composing, noteActions?.disabled, readCurrentSelection, applySelectionWithTool]);
+
+  // Close/save popovers on outside click or Escape, matching PdfNoteCard.
   useEffect(() => {
     if (!composing && !activePlaced) return;
     const onPointerDown = (event: PointerEvent) => {
+      if (event.button !== 0) return;
       const target = event.target as Element | null;
-      if (popoverRef.current?.contains(target) || target?.closest('.document-note-badge,.document-selection-bar')) return;
+      if (popoverRef.current?.contains(target) || target?.closest('.note-tag,.add-note,.add-source,.group-palette,.pdf-rail')) return;
       // Swallow the ensuing article click so dismissing a popover does not open the source editor.
       dismissedOnPointerDown.current = true;
       setTimeout(() => { dismissedOnPointerDown.current = false; }, 0);
-      if (composing) { setComposing(null); setComposeText(''); setComposeError(''); }
+      if (composing) void submitCompose(false);
       if (activePlaced) void saveActiveEdit().then(ok => { if (ok) onDeselect?.(); });
     };
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== 'Escape') return;
+      if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing) return;
+      const target = event.target instanceof Element ? event.target.closest('dialog,[role="dialog"],[role="menu"],[role="listbox"]') : null;
+      if (target && target !== popoverRef.current) return;
       event.preventDefault();
-      if (composing) { setComposing(null); setComposeText(''); setComposeError(''); return; }
-      if (editingActive) { setEditingActive(false); setActiveDraft(activePlaced?.note.comment ?? ''); setActiveError(''); return; }
+      event.stopPropagation();
+      if (composing) { void submitCompose(false); return; }
+      if (editingActive) { void saveActiveEdit(); return; }
       if (activePlaced) onDeselect?.();
     };
     document.addEventListener('pointerdown', onPointerDown, true);
     document.addEventListener('keydown', onKeyDown, true);
     return () => { document.removeEventListener('pointerdown', onPointerDown, true); document.removeEventListener('keydown', onKeyDown, true); };
-  }, [composing, activePlaced, editingActive, saveActiveEdit, onDeselect]);
+  }, [composing, activePlaced, editingActive, submitCompose, saveActiveEdit, onDeselect]);
 
   useLayoutEffect(() => {
     if (composing) composeInput.current?.focus({ preventScroll: true });
@@ -479,170 +553,135 @@ export const DocumentView = forwardRef<DocumentViewHandle, {
     }
   }, [editingActive]);
 
-  async function submitCompose(quoteInTask = false) {
-    if (!composing || !onCreate || composeBusy) return;
-    const trimmed = composeText.trim();
-    const optional = composing.kind === 'delete' || Boolean(composing.group);
-    if (!trimmed && !optional) { setComposeError(t('Write a note first.')); return; }
-    setComposeBusy(true); setComposeError('');
-    try {
-      await onCreate({ buildKey: composing.buildKey, lines: composing.lines, quote: composing.quote, comment: trimmed, group: composing.group, kind: composing.kind, quoteInTask });
-      setComposing(null); setComposeText(''); setSelection(null);
-      window.getSelection()?.removeAllRanges();
-    } catch (e) {
-      setComposeError(e instanceof Error ? e.message : String(e));
-    } finally { setComposeBusy(false); }
-  }
-
-  async function createGroupHighlight(group: NoteGroup) {
-    if (!selection || !onCreate || composeBusy) return;
-    setComposeBusy(true); setError('');
-    try {
-      await onCreate({ buildKey: selection.buildKey, lines: selection.lines, quote: selection.quote, comment: '', group });
-      setSelection(null);
-      window.getSelection()?.removeAllRanges();
-    } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
-    } finally { setComposeBusy(false); }
-  }
-
-  function popoverStyle(anchor: Box, preferAbove = false, estWidth = 304): CSSProperties {
+  function cardStyle(anchor: Box, width = 280): CSSProperties {
     const pageWidth = article.current?.clientWidth ?? 640;
-    const left = Math.max(8, Math.min(anchor.left, Math.max(8, pageWidth - estWidth - 8)));
-    const top = preferAbove && anchor.top > 52 ? anchor.top - 44 : anchor.top + anchor.height + 10;
-    return { left, top };
+    const left = Math.max(8, Math.min(anchor.left, Math.max(8, pageWidth - width - 8)));
+    const top = anchor.top + anchor.height + 10;
+    return { left, top, width: `min(${width}px, calc(100% - 16px))` };
   }
 
-  return <div className="document-view">
+  function selectionPillStyle(end: { x: number; y: number }): CSSProperties {
+    const pageWidth = article.current?.clientWidth ?? 640;
+    const left = Math.max(120, Math.min(end.x, pageWidth - (onSource ? 44 : 12)));
+    return { left, top: end.y };
+  }
+
+  return <div ref={rootRef} className={`document-view tool-${tool}`}>
     <div className="pdf-toolbar manuscript-lead" role="toolbar" aria-label={t('Document controls')}>{lead}<div className="pdf-toolbar-spacer"/>{tools}</div>
-    <div ref={scroll} className="document-scroll">
-      {error && <div className="manuscript-note error brief" role="alert"><span>{error}</span><button type="button" className="icon-button" aria-label={t('Dismiss')} onClick={() => setError('')}><Icon name="close" size={14}/></button></div>}
-      {text !== null && <div ref={wrap} className="document-page-wrap">
-        <article ref={article} className="document-page" aria-label={t('Document')}
-          onClick={event => {
-            if (dismissedOnPointerDown.current) { dismissedOnPointerDown.current = false; return; }
-            if (!onSource) return;
-            const target = event.target as Element;
-            // Following a link, clicking a note UI control, or selecting text is not asking for the source.
-            if (target.closest('a[href],.document-note-popover,.document-selection-bar,.document-note-badge') || !window.getSelection()?.isCollapsed) return;
-            if (composing || activePlaced) return;
-            const lines = blockLines(target);
-            if (lines) { setPassage(lines); onSource(lines); }
-          }}><DocumentPage text={text} assetUrl={assetUrl}/></article>
+    <div className="pdf-body">
+      {onCreate && <PdfToolRail tool={tool} onTool={next => { setTool(next); if (next !== 'select') setSelection(null); }} tools={railTools} group={group} onGroup={onGroupChange} disabled={noteActions?.disabled} editing={Boolean(composing || editingActive)} stamps={NO_STAMPS} locked={null} onLock={NOOP} history={railHistory} sourceTool={Boolean(onSource)}/>}
+      <div className="pdf-scroll-host">
+        <div ref={scroll} className="document-scroll" tabIndex={0} aria-label={t('Document')}>
+          {text !== null && <div ref={wrap} className="document-page-wrap">
+            <article ref={article} className="document-page" aria-label={t('Document')}
+              onPointerUp={handleArticlePointerUp}
+              onClick={event => {
+                if (dismissedOnPointerDown.current) { dismissedOnPointerDown.current = false; return; }
+                if (!onSource || (tool !== 'select' && tool !== 'source')) return;
+                const target = event.target as Element;
+                // Following a link, clicking a note UI control, or selecting text is not asking for the source.
+                if (target.closest('a[href],.pdf-note-card,.add-note,.add-source,.note-tag,.in-flight-tag') || !window.getSelection()?.isCollapsed) return;
+                if (composing || activePlaced) return;
+                const lines = blockLines(target);
+                if (lines) { setPassage(lines); onSource(lines); }
+              }}><DocumentPage text={text} assetUrl={assetUrl}/></article>
 
-        {/* Non-destructive overlay layer for saved notes, in-flight task marks, and active selection highlight. */}
-        <div className="document-note-overlay" aria-hidden="false">
-          {placed.map(item => {
-            const { note, number, rects, badgeTop, inFlight } = item;
-            const isActive = !inFlight && note.id === active;
-            const isFlashing = note.id === flashId;
-            const style = noteColorStyle(note.group);
-            return <div key={inFlight ? `flight:${note.id}` : note.id} className={'document-note-group' + (isActive ? ' active' : '') + (isFlashing ? ' flashing' : '') + (inFlight ? ' in-flight' : '')} data-kind={note.kind} data-group={note.group ? canonicalGroup(note.group) : undefined} style={style}>
-              {rects.map((r, i) => <span key={i} className="document-note-mark" style={{ left: r.left, top: r.top, width: r.width, height: r.height }} aria-hidden="true"/>)}
-              {inFlight
-                ? <button type="button" className="document-note-badge in-flight" style={{ top: badgeTop }} title={inFlight.title} aria-label={t('Open task: {title}', { title: inFlight.title })} onClick={() => onOpenTask?.(inFlight.taskId)}><Icon name="chat" size={12}/></button>
-                : <button type="button" className={'document-note-badge' + (isActive ? ' active' : '') + (noteActions?.has(note.id) ? ' selected' : '')} style={{ top: badgeTop }} aria-label={t('Note {n}', { n: number })} aria-expanded={isActive} title={note.comment || markText(note)} onClick={event => { event.stopPropagation(); setSelection(null); setComposing(null); if (isActive) onDeselect?.(); else onSelect?.(note); }}>{number}</button>}
-            </div>;
-          })}
-          {composing && composing.rects.map((r, i) => <span key={`draft:${i}`} className="document-note-mark draft" data-kind={composing.kind} style={{ left: r.left, top: r.top, width: r.width, height: r.height, ...noteColorStyle(composing.group) }} aria-hidden="true"/>)}
-        </div>
-
-        {/* Floating toolbar shown while text is selected on the Markdown page. */}
-        {selection && !composing && onCreate && <div className="document-selection-bar" role="toolbar" aria-label={t('Selection actions')} style={popoverStyle(selection.anchor, true, 340)} onPointerDown={event => event.preventDefault()}>
-          <button type="button" className="document-selection-btn primary" onClick={() => { setComposing({ ...selection }); setComposeText(''); setComposeError(''); setSelection(null); onDeselect?.(); }}>
-            <Icon name="notes" size={14}/><span>{t('Add note')}</span>
-          </button>
-          <button type="button" className="document-selection-btn" aria-label={t('Delete or replace')} title={t('Delete or replace')} onClick={() => { setComposing({ ...selection, kind: 'delete' }); setComposeText(''); setComposeError(''); setSelection(null); onDeselect?.(); }}>
-            <Icon name="toolStrike" size={14}/>
-          </button>
-          <span className="document-selection-sep" role="separator" aria-orientation="vertical"/>
-          <div className="document-selection-groups" role="group" aria-label={t('Annotation groups')}>
-            {NOTE_GROUPS.map(group => {
-              const name = groupLabel(group);
-              return <button key={group} type="button" className="document-group-dot" style={noteColorStyle(group)} aria-label={t('Highlight in {group}', { group: name })} title={name} disabled={composeBusy} onClick={() => void createGroupHighlight(group)}><span/></button>;
-            })}
-          </div>
-          {onSource && <>
-            <span className="document-selection-sep" role="separator" aria-orientation="vertical"/>
-            <button type="button" className="document-selection-btn" aria-label={t('Edit source')} title={t('Edit source')} onClick={() => { const span: Lines = [selection.lines[0] - 1, selection.lines[1]]; setPassage(span); onSource(span); setSelection(null); window.getSelection()?.removeAllRanges(); }}>
-              <Icon name="toolSource" size={14}/>
-            </button>
-          </>}
-        </div>}
-
-        {/* Inline compose popover for creating a new note on the selected text. */}
-        {composing && <section ref={popoverRef} className="document-note-popover" role="dialog" aria-modal="false" aria-label={composing.kind === 'delete' ? t('Delete or replace') : t('Add note')} style={popoverStyle(composing.anchor)}>
-          <div className="document-note-head">
-            <span className="document-note-lines">{composing.lines[0] === composing.lines[1] ? t('Line {n}', { n: composing.lines[0] }) : t('Lines {start}–{end}', { start: composing.lines[0], end: composing.lines[1] })}</span>
-            <button type="button" className="icon-button" aria-label={t('Close note')} onClick={() => { setComposing(null); setComposeText(''); setComposeError(''); }}><Icon name="close" size={14}/></button>
-          </div>
-          <NoteQuote text={composing.quote} kind={composing.kind}/>
-          <form onSubmit={event => { event.preventDefault(); void submitCompose(false); }}>
-            <textarea ref={composeInput} className="document-note-input" rows={2} aria-label={composing.kind === 'delete' ? t('Replacement text') : t('Note')} placeholder={composing.kind === 'delete' ? t('Replace with… (leave empty to delete)') : t('Write a note…')} value={composeText} readOnly={composeBusy} onChange={event => setComposeText(event.target.value)}
-              onKeyDown={event => { if (sendsMessage(event.nativeEvent, window.matchMedia('(pointer: coarse)').matches)) { event.preventDefault(); void submitCompose(false); } }}/>
-            {composeError && <p className="inline-error" role="alert">{composeError}</p>}
-            <div className="document-note-foot">
-              <div className="document-selection-groups" role="group" aria-label={t('Annotation groups')}>
-                {NOTE_GROUPS.map(group => {
-                  const name = groupLabel(group);
-                  return <button key={group} type="button" className={'document-group-dot' + (composing.group === group ? ' active' : '')} style={noteColorStyle(group)} aria-pressed={composing.group === group} aria-label={name} title={name} onClick={() => setComposing(current => current ? { ...current, group: current.group === group ? undefined : group } : null)}><span/></button>;
-                })}
-              </div>
-              <span className="document-note-foot-space"/>
-              <button type="button" className="button ghost compact" disabled={composeBusy || (!composeText.trim() && composing.kind !== 'delete' && !composing.group)} onClick={() => void submitCompose(true)} title={t('Quote in chat')}>{t('Add to task')}</button>
-              <button type="submit" className="button primary compact" disabled={composeBusy || (!composeText.trim() && composing.kind !== 'delete' && !composing.group)}>{composeBusy ? <span className="spinner light"/> : t('Save')}</button>
+            {/* Non-destructive overlay using Papilot's exact .note-mark, .note-tag & .in-flight-* classes. */}
+            <div className="document-note-overlay" aria-hidden="false">
+              {placed.map(item => {
+                const { note, number, rects, badgeTop, inFlight } = item;
+                const isActive = !inFlight && note.id === active;
+                const isFlashing = note.id === flashId;
+                const style = groupStyle(note.group);
+                if (inFlight) {
+                  return <div key={`flight:${note.id}`} className="document-note-group">
+                    {rects.map((r, i) => <div key={i} className="in-flight-mark" data-note={note.id} style={{ left: r.left, top: r.top, width: r.width, height: r.height }} aria-hidden="true"/>)}
+                    <button type="button" className="in-flight-tag" data-note={note.id} data-status={inFlight.ready ? 'reviewing' : inFlight.status} data-side="right" style={{ top: badgeTop, right: 12 }} aria-label={`${t('Review')} · ${inFlight.title} · ${flightStatus(inFlight)}`} onClick={() => onOpenTask?.(inFlight.taskId)}>
+                      <span className="in-flight-dot" aria-hidden="true"/>
+                      <span className="in-flight-label" aria-hidden="true">{inFlight.title} · {flightStatus(inFlight)}</span>
+                    </button>
+                  </div>;
+                }
+                return <div key={note.id} className="document-note-group">
+                  {rects.map((r, i) => <div key={i} className={'note-mark' + (isActive ? ' active' : '') + (isFlashing ? ' flashing' : '')} data-note={note.id} data-group={note.group ? canonicalGroup(note.group) : undefined} data-kind={note.kind} style={{ left: r.left, top: r.top, width: r.width, height: r.height, ...style }} aria-hidden="true"/>)}
+                  <button type="button" className={'note-tag' + (isActive ? ' active' : '')} data-note={note.id} data-group={note.group ? canonicalGroup(note.group) : undefined} data-kind={note.kind} style={{ top: badgeTop, right: 12, ...style }} aria-label={t('Note {n}', { n: number })} aria-expanded={isActive} title={note.group ? t('Annotation groups') : note.comment} onClick={event => { event.stopPropagation(); setSelection(null); setComposing(null); if (isActive) onDeselect?.(); else onSelect?.(note); }}>{number}</button>
+                </div>;
+              })}
+              {composing && composing.rects.map((r, i) => <div key={`draft:${i}`} className="note-mark draft" data-kind={composing.kind} data-group={composing.group ? canonicalGroup(composing.group) : undefined} style={{ left: r.left, top: r.top, width: r.width, height: r.height, ...groupStyle(composing.group) }} aria-hidden="true"/>)}
             </div>
-          </form>
-        </section>}
 
-        {/* Active note card popover for viewing, editing, grouping, deleting or attaching to a task. */}
-        {activePlaced && !composing && noteActions && <section ref={popoverRef} className="document-note-popover" role="dialog" aria-modal="false" aria-label={t('Note {n}', { n: activePlaced.number })} style={popoverStyle(activePlaced.anchor)}>
-          <div className="document-note-head">
-            <span className="document-note-pill" style={noteColorStyle(activePlaced.note.group)}>{activePlaced.number}</span>
-            <span className="document-note-lines">{noteLinesLabel(activePlaced.note)}</span>
-            <button type="button" className="icon-button" aria-label={t('Close note')} onClick={() => void saveActiveEdit().then(ok => { if (ok) onDeselect?.(); })}><Icon name="close" size={14}/></button>
-          </div>
-          <NoteQuote text={activePlaced.note.quote} kind={activePlaced.note.kind}/>
-          {editingActive ? <form onSubmit={event => { event.preventDefault(); void saveActiveEdit(); }}>
-            <textarea ref={editInput} className="document-note-input" rows={2} aria-label={t('Edit note {n}', { n: activePlaced.number })} placeholder={activePlaced.note.kind === 'delete' ? t('Replace with… (leave empty to delete)') : t('Write a note…')} value={activeDraft} readOnly={activeBusy} onChange={event => setActiveDraft(event.target.value)}
-              onKeyDown={event => { if (sendsMessage(event.nativeEvent, window.matchMedia('(pointer: coarse)').matches)) { event.preventDefault(); void saveActiveEdit(); } }}/>
-            {activeError && <p className="inline-error" role="alert">{activeError}</p>}
-            <div className="document-note-foot">
-              <span className="document-note-foot-space"/>
-              <button type="button" className="button ghost compact" disabled={activeBusy} onClick={() => { setEditingActive(false); setActiveDraft(activePlaced.note.comment); setActiveError(''); }}>{t('Cancel')}</button>
-              <button type="submit" className="button primary compact" disabled={activeBusy}>{t('Save')}</button>
-            </div>
-          </form> : <>
-            <p className="document-note-text" data-kind={activePlaced.note.kind} onClick={() => { if (!noteActions.disabled) setEditingActive(true); }}>
-              {activePlaced.note.stamp && <span className="pdf-note-stamp"><Icon name="spark" size={12}/>{activePlaced.note.stamp}</span>}
-              {markText(activePlaced.note) || (activePlaced.note.group ? t('Color group') : '')}
-            </p>
-            {activeError && <p className="inline-error" role="alert">{activeError}</p>}
-            <div className="document-note-foot">
-              <div className="document-selection-groups" role="group" aria-label={t('Annotation groups')}>
-                {NOTE_GROUPS.map(group => {
-                  const selected = activePlaced.note.group ? canonicalGroup(activePlaced.note.group) === group : false;
-                  const name = groupLabel(group);
-                  return <button key={group} type="button" className={'document-group-dot' + (selected ? ' active' : '')} style={noteColorStyle(group)} aria-pressed={selected} aria-label={name} title={name} disabled={activeBusy || noteActions.disabled} onClick={() => {
-                    setActiveBusy(true); setActiveError('');
-                    void noteActions.regroup(activePlaced.note, selected ? null : group).catch(e => setActiveError(e instanceof Error ? e.message : String(e))).finally(() => setActiveBusy(false));
-                  }}><span/></button>;
-                })}
-              </div>
-              <span className="document-note-foot-space"/>
-              {onSource && activePlaced.note.source && <button type="button" className="icon-button" aria-label={t('Edit source')} title={t('Edit source')} onClick={() => { const [s, e] = activePlaced.note.source!.lines; const span: Lines = [s - 1, e]; setPassage(span); onSource(span); }}><Icon name="toolSource" size={14}/></button>}
-              <button type="button" className="icon-button" aria-label={t('Edit note {n}', { n: activePlaced.number })} title={t('Edit note')} disabled={activeBusy || noteActions.disabled} onClick={() => setEditingActive(true)}><Icon name="pencil" size={14}/></button>
-              <button type="button" className="icon-button document-note-delete" aria-label={t('Delete note {n}', { n: activePlaced.number })} title={t('Delete note')} disabled={activeBusy || noteActions.disabled} onClick={() => {
-                setActiveBusy(true); setActiveError('');
-                void noteActions.remove(activePlaced.note).then(() => onDeselect?.(), e => setActiveError(e instanceof Error ? e.message : String(e))).finally(() => setActiveBusy(false));
-              }}><Icon name="trash" size={14}/></button>
-              <button type="button" className={'note-send' + (noteActions.has(activePlaced.note.id) ? ' active' : '')} aria-label={t('Include note {n} in this task', { n: activePlaced.number })} aria-pressed={noteActions.has(activePlaced.note.id)} title={noteActions.has(activePlaced.note.id) ? t('Remove note {n} from task', { n: activePlaced.number }) : t('Quote in chat')} disabled={activeBusy || noteActions.disabled} onClick={() => noteActions.toggle(activePlaced.note)}>
-                {noteActions.has(activePlaced.note.id) ? <Icon name="close" size={12}/> : <Icon name="arrowRight" size={15}/>}
+            {/* Papilot's native floating blue selection pill (+ Edit source icon beside it on desktop). */}
+            {selection && !composing && onCreate && tool === 'select' && <>
+              <button type="button" className="add-note" aria-label={group ? t('Add to {group}', { group: groupName(group) }) : t('Add note')} style={selectionPillStyle(selection.end)} onPointerDown={e => e.preventDefault()} onMouseDown={e => e.preventDefault()} onClick={() => void applySelectionWithTool(selection, 'note')}>
+                <Icon name="pencil" size={14}/><GroupAction group={group}/>
               </button>
-            </div>
-          </>}
-        </section>}
-      </div>}
+              {onSource && <button type="button" className="add-source" aria-label={t('Edit source')} title={t('Edit source')} style={selectionPillStyle(selection.end)} onPointerDown={e => e.preventDefault()} onMouseDown={e => e.preventDefault()} onClick={() => { const span: Lines = [selection.lines[0] - 1, selection.lines[1]]; setPassage(span); onSource(span); setSelection(null); window.getSelection()?.removeAllRanges(); }}>
+                <Icon name="toolSource" size={15}/>
+              </button>}
+            </>}
+
+            {/* Compact borderless compose popover, matching PdfNoteCard (.pdf-note-compose). */}
+            {composing && <section ref={popoverRef} className="pdf-note-card pdf-personal-note pdf-note-compose" role="dialog" aria-modal="false" aria-label={composing.kind === 'delete' ? t('Delete') : t('Add note')} style={cardStyle(composing.anchor, 280)}>
+              <div className="pdf-note-content">
+                <div className="pdf-suggestion-body">
+                  <textarea ref={composeInput} className="pdf-note-input" rows={1} aria-label={composing.kind === 'delete' ? t('Replacement for mark {n}', { n: notes.length + 1 }) : t('Edit note {n}', { n: notes.length + 1 })} placeholder={composing.kind === 'delete' ? t('Replace with… (leave empty to delete)') : t('Write a note…')} value={composeText} readOnly={composeBusy} onChange={event => setComposeText(event.target.value)}
+                    onKeyDown={event => { if (sendsMessage(event.nativeEvent, window.matchMedia('(pointer: coarse)').matches)) { event.preventDefault(); void submitCompose(true); } }}/>
+                </div>
+                <div className="pdf-note-compose-tools">
+                  {composeText.trim() && <button type="button" className="icon-button pdf-note-delete" aria-label={t('Delete note')} title={t('Delete note')} disabled={composeBusy} onClick={() => { setComposing(null); setComposeText(''); setComposeError(''); }}><Icon name="trash" size={14}/></button>}
+                  <button type="button" className="note-send" aria-label={t('Include note {n} in this task', { n: notes.length + 1 })} title={t('Quote in chat')} disabled={composeBusy || (!composeText.trim() && composing.kind !== 'delete' && !composing.group)} onClick={() => void submitCompose(true)}>
+                    {composeBusy ? <span className="spinner light"/> : <Icon name="arrowRight" size={15}/>}
+                  </button>
+                </div>
+              </div>
+              {composeError && <p className="inline-error" role="alert">{composeError}</p>}
+            </section>}
+
+            {/* Active note popover, matching PdfNoteCard (.pdf-note-card.pdf-personal-note). */}
+            {activePlaced && !composing && noteActions && (() => {
+              const { note, number, anchor } = activePlaced;
+              const deleting = note.kind === 'delete';
+              const shown = deleting ? markText(note) : note.comment || (note.group ? t('Highlighted in {group}', { group: groupName(note.group) }) : '');
+              const selected = noteActions.has(note.id);
+              const optional = deleting || Boolean(note.group);
+              return <section ref={popoverRef} className="pdf-note-card pdf-personal-note" role="dialog" aria-modal="false" aria-label={t('Note {n}', { n: number })} style={cardStyle(anchor, 280)}>
+                <div className="pdf-note-content">
+                  <div className="pdf-suggestion-body">
+                    {note.stamp && <span className="pdf-note-stamp"><Icon name="spark" size={12}/>{note.stamp}</span>}
+                    {editingActive
+                      ? <textarea ref={editInput} className="pdf-note-input" rows={1} aria-label={deleting ? t('Replacement for mark {n}', { n: number }) : t('Edit note {n}', { n: number })} placeholder={deleting ? t('Replace with… (leave empty to delete)') : t('Write a note…')} value={activeDraft} readOnly={activeBusy} onChange={event => setActiveDraft(event.target.value)}
+                          onKeyDown={event => { if (sendsMessage(event.nativeEvent, window.matchMedia('(pointer: coarse)').matches)) { event.preventDefault(); void saveActiveEdit(); } }}/>
+                      : <p className="pdf-note-text note-edit-trigger" role="button" tabIndex={activeBusy ? -1 : 0} aria-disabled={activeBusy} aria-label={t('Edit note {n}: {comment}', { n: number, comment: shown })} title={deleting ? t('Give a replacement') : t('Edit note')} data-kind={note.kind} onClick={() => { if (!noteActions.disabled && !activeBusy) setEditingActive(true); }} onKeyDown={event => { if ((event.key === 'Enter' || event.key === ' ') && !noteActions.disabled && !activeBusy) { event.preventDefault(); setEditingActive(true); } }}>{shown}</p>}
+                  </div>
+                </div>
+                {activeError && <p className="inline-error" role="alert">{activeError}</p>}
+                <div className="pdf-note-tools">
+                  <span className="pdf-note-tools-space"/>
+                  <GroupPicker forNote value={note.group ?? null} disabled={activeBusy || noteActions.disabled || editingActive} onChange={nextGroup => {
+                    setActiveBusy(true); setActiveError('');
+                    void noteActions.regroup(note, nextGroup).catch(e => setActiveError(e instanceof Error ? e.message : String(e))).finally(() => setActiveBusy(false));
+                  }}/>
+                  {!editingActive && <NoteEditButton number={number} disabled={activeBusy || noteActions.disabled} onEdit={() => setEditingActive(true)}/>}
+                  <button type="button" className="icon-button pdf-note-delete" aria-label={t('Delete note {n}', { n: number })} title={t('Delete note')} disabled={activeBusy || noteActions.disabled} onClick={() => {
+                    setActiveBusy(true); setActiveError('');
+                    void noteActions.remove(note).then(() => onDeselect?.(), e => setActiveError(e instanceof Error ? e.message : String(e))).finally(() => setActiveBusy(false));
+                  }}><Icon name="trash" size={14}/></button>
+                  <button type="button" className="note-send" aria-label={t('Include note {n} in this task', { n: number })} aria-pressed={selected} title={selected ? t('Remove note {n} from task', { n: number }) : t('Quote in chat')} disabled={activeBusy || noteActions.disabled || (editingActive && !activeDraft.trim() && !optional)} onClick={() => {
+                    void (editingActive ? saveActiveEdit() : Promise.resolve(true)).then(ok => {
+                      if (!ok) return;
+                      noteActions.toggle(note);
+                      if (!selected) onDeselect?.();
+                    });
+                  }}>
+                    {activeBusy ? <span className="spinner light"/> : selected ? <Icon name="close" size={12}/> : <Icon name="arrowRight" size={15}/>}
+                  </button>
+                </div>
+              </section>;
+            })()}
+          </div>}
+        </div>
+        {error && <div className="pdf-suggestion-undo" role="alert">{error}<button type="button" onClick={() => setError('')}>{t('Close')}</button></div>}
+      </div>
     </div>
   </div>;
 });

@@ -1,9 +1,14 @@
-/* A Markdown document, read as a page rather than a PDF. The app's root
-   font is 11px for its controls, so the reading size is set here in px. */
-.document-view{flex:1;min-height:0;display:flex;flex-direction:column}
-.document-scroll{flex:1;min-height:0;overflow:auto;overscroll-behavior:contain;padding:24px 16px 64px}
-.document-page-wrap{position:relative;max-width:calc(72ch + 96px);margin:0 auto}
-.document-page{box-sizing:border-box;width:100%;padding:40px 48px;background:var(--bg);color:var(--text);border:1px solid var(--line);border-radius:var(--r-md);
+/* A Markdown document, styled to match Papilot's canvas-tool PDF workspace:
+   a sharp-cornered paper sheet (--pdf-page) on the grey canvas (--canvas),
+   sharing the left PdfToolRail, .note-mark/.note-tag overlays, .add-note pill
+   and .pdf-note-card popovers. The app's root font is 11px for its controls,
+   so the reading size is set here in px. */
+.document-view{flex:1;min-height:0;display:flex;flex-direction:column;background:var(--canvas)}
+.document-scroll{position:absolute;inset:0;overflow:auto;overscroll-behavior:contain;background:var(--canvas);padding:20px 16px 64px;outline:none}
+@media (min-width:681px){.document-scroll{scrollbar-gutter:stable}}
+.document-page-wrap{position:relative;max-width:calc(72ch + 112px);margin:0 auto}
+.document-page{box-sizing:border-box;width:100%;padding:48px 56px;background:var(--pdf-page);color:var(--text);border:0;border-radius:0;
+  box-shadow:0 0 0 1px rgb(0 0 0/.04),0 1px 3px rgb(0 0 0/.08);
   font-family:var(--serif);font-size:17px;line-height:1.6;text-align:start;overflow-wrap:break-word}
 .document-page :where(p,li,blockquote){text-wrap:pretty}
 .document-page :where(h1,h2,h3,h4,h5,h6){font-family:var(--sans);line-height:1.25;margin:1.6em 0 .6em;text-wrap:balance}
@@ -23,114 +28,31 @@
 .document-page :where(a){color:var(--accent)}
 /* Any block opens its source; the one open in the editor stays marked. */
 .document-page [data-line]{cursor:text;border-radius:var(--r-sm)}
+.tool-source .document-page [data-line]{cursor:pointer}
+@media (hover:hover){
+  .tool-source .document-page [data-line]:hover{background:var(--accent-soft)}
+}
 @media (prefers-reduced-motion:no-preference){
   .document-page [data-line]{transition:background-color .15s var(--ease)}
 }
 .document-page .source-passage{background:var(--accent-soft);box-shadow:0 0 0 4px var(--accent-soft)}
 .document-page :where(.document-image){color:var(--text-3);font-style:italic}
 .document-page :where(.katex-display){overflow-x:auto;overflow-y:hidden}
+/* Delete tool selection shows a clean strike line, matching pdf-tools.css. */
+.tool-delete .document-page ::selection{background:transparent;text-decoration:line-through;text-decoration-color:var(--delete);text-decoration-thickness:1.5px}
 
-/* Page annotations overlay: highlights stay non-interactive so selection and
-   copying work naturally; numbered margin badges open each note card. */
+/* Non-destructive overlay reusing .note-mark, .note-tag & .in-flight-* from style.css.
+   HTML text is not inverted via --pdf-filter in dark mode, so highlights stay normal-blended. */
 .document-note-overlay{position:absolute;inset:0;pointer-events:none;z-index:2}
-.document-note-mark{position:absolute;border-radius:3px;pointer-events:none;
-  background:color-mix(in srgb,var(--note-color,var(--accent)) 20%,transparent);
-  box-shadow:0 0 0 1px color-mix(in srgb,var(--note-color,var(--accent)) 35%,transparent)}
-.document-note-group.active .document-note-mark{
-  background:color-mix(in srgb,var(--note-color,var(--accent)) 32%,transparent);
-  box-shadow:0 0 0 1.5px var(--note-color,var(--accent))}
-.document-note-group.flashing .document-note-mark{
-  background:color-mix(in srgb,var(--note-color,var(--accent)) 42%,transparent)}
-.document-note-group.in-flight .document-note-mark{
-  background:color-mix(in srgb,var(--accent) 12%,transparent);
-  box-shadow:none;border-bottom:1.5px dashed var(--accent)}
-.document-note-group[data-kind="delete"] .document-note-mark,
-.document-note-mark.draft[data-kind="delete"]{
-  background:color-mix(in srgb,var(--danger) 16%,transparent);
-  box-shadow:0 0 0 1px color-mix(in srgb,var(--danger) 35%,transparent)}
-.document-note-group[data-kind="delete"] .document-note-mark::after,
-.document-note-mark.draft[data-kind="delete"]::after{
-  content:"";position:absolute;left:0;right:0;top:50%;height:1.5px;background:var(--danger)}
-.document-note-mark.draft{
-  background:color-mix(in srgb,var(--note-color,var(--accent)) 28%,transparent);
-  box-shadow:0 0 0 1.5px var(--note-color,var(--accent))}
-
-.document-note-badge{position:absolute;right:10px;pointer-events:auto;
-  display:inline-flex;align-items:center;justify-content:center;
-  min-inline-size:24px;min-block-size:24px;padding:0 6px;
-  border:1px solid color-mix(in srgb,var(--note-color,var(--accent)) 45%,var(--line));
-  border-radius:999px;background:var(--bg);color:var(--text);
-  font:600 11px/1 var(--sans);cursor:pointer;box-shadow:var(--shadow-sm)}
-.document-note-badge:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
-.document-note-badge.active,.document-note-badge.selected{
-  background:var(--note-color,var(--accent));border-color:var(--note-color,var(--accent));color:var(--note-ink,#fff)}
-.document-note-group[data-kind="delete"] .document-note-badge{
-  border-color:var(--danger);color:var(--danger)}
-.document-note-group[data-kind="delete"] .document-note-badge.active,
-.document-note-group[data-kind="delete"] .document-note-badge.selected{
-  background:var(--danger);color:#fff}
-.document-note-badge.in-flight{color:var(--accent);border-style:dashed}
-@media (hover:hover){
-  .document-note-badge:hover{border-color:var(--note-color,var(--accent));transform:scale(1.06)}
-}
-
-/* Floating selection toolbar anchored above the chosen passage. */
-.document-selection-bar{position:absolute;z-index:6;display:inline-flex;flex-wrap:wrap;align-items:center;gap:4px;
-  padding:4px 6px;border:1px solid var(--line);border-radius:10px;
-  background:var(--raised);color:var(--text);box-shadow:var(--float);
-  font:500 12px/1 var(--sans);max-width:calc(100% - 16px)}
-.document-selection-btn{display:inline-flex;align-items:center;justify-content:center;gap:5px;
-  min-inline-size:28px;min-block-size:28px;padding:0 8px;border:0;border-radius:6px;
-  background:transparent;color:var(--text);font:inherit;cursor:pointer;white-space:nowrap}
-.document-selection-btn:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
-.document-selection-btn.primary{background:var(--accent-soft);color:var(--accent)}
-@media (hover:hover){
-  .document-selection-btn:hover{background:var(--bg-muted)}
-  .document-selection-btn.primary:hover{background:color-mix(in srgb,var(--accent) 18%,var(--bg))}
-}
-.document-selection-sep{display:inline-block;inline-size:1px;block-size:18px;border-inline-start:1px solid var(--line);margin:0 2px}
-.document-selection-groups{display:inline-flex;align-items:center;gap:2px}
-.document-group-dot{display:inline-flex;align-items:center;justify-content:center;
-  min-inline-size:24px;min-block-size:24px;padding:0;border:0;border-radius:6px;background:transparent;cursor:pointer}
-.document-group-dot>span{width:13px;height:13px;border-radius:50%;background:var(--note-color);box-shadow:inset 0 0 0 1px rgb(0 0 0 / .12)}
-.document-group-dot.active>span{outline:2px solid var(--text);outline-offset:2px}
-.document-group-dot:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
-@media (hover:hover){
-  .document-group-dot:hover:not(:disabled){background:var(--bg-muted)}
-}
-
-/* Anchored popover for writing or editing a page note. */
-.document-note-popover{position:absolute;z-index:7;width:min(304px,calc(100% - 16px));
-  box-sizing:border-box;padding:10px 10px 8px 12px;border:1px solid var(--line);border-radius:12px;
-  background:var(--raised);color:var(--text);box-shadow:var(--float);
-  font:13px/1.5 var(--sans);display:flex;flex-direction:column;gap:8px}
-.document-note-head{display:flex;align-items:center;gap:6px;font-size:11px;color:var(--text-3)}
-.document-note-head .icon-button{margin-left:auto;min-inline-size:24px;min-block-size:24px}
-.document-note-pill{display:inline-flex;align-items:center;justify-content:center;min-width:20px;height:20px;
-  padding:0 5px;border-radius:999px;background:var(--note-color,var(--accent));color:var(--note-ink,#fff);font:600 11px/1 var(--sans)}
-.document-note-lines{font-family:var(--mono);font-size:11px;color:var(--text-2);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.document-note-input{display:block;box-sizing:border-box;width:100%;min-height:56px;max-height:180px;
-  padding:7px 9px;border:1px solid var(--line);border-radius:7px;background:var(--bg);color:var(--text);
-  font:13px/1.5 var(--sans);resize:vertical}
-.document-note-input:focus{outline:none;border-color:var(--accent)}
-.document-note-text{margin:0;white-space:pre-wrap;overflow-wrap:anywhere;cursor:text;padding:2px 0}
-.document-note-text[data-kind="delete"]{color:var(--danger)}
-.document-note-foot{display:flex;align-items:center;gap:4px;margin-top:2px}
-.document-note-foot-space{flex:1}
-.document-note-delete:hover:not(:disabled){color:var(--danger)}
-
-@media (pointer:coarse){
-  .document-note-badge{min-inline-size:32px;min-block-size:32px}
-  .document-selection-btn{min-inline-size:36px;min-block-size:36px}
-  .document-group-dot{min-inline-size:32px;min-block-size:32px}
-  .document-note-input{font-size:16px}
-}
+.document-note-overlay .note-mark{mix-blend-mode:normal}
+.document-note-overlay .note-mark.flashing{background:color-mix(in srgb,var(--note-color,var(--accent)) 42%,transparent)}
+.document-note-overlay .note-tag:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
 
 @media (max-width:680px){
-  .document-scroll{padding:0}
-  .document-page{padding:20px 16px;border:0;border-radius:0}
-  .document-page-wrap:has(.document-note-badge) .document-page{padding-inline-end:40px}
-  .document-note-badge{right:6px}
+  .document-scroll{padding:0 0 72px;background:var(--pdf-page)}
+  .document-page{padding:20px 16px;box-shadow:none}
+  .document-page-wrap:has(.note-tag) .document-page{padding-inline-end:40px}
+  .document-note-overlay .note-tag{right:6px!important}
 }
 
 /* Clean print / Save as PDF output for Markdown documents: drop app chrome,
@@ -141,7 +63,8 @@
   :root:has(.document-view){color-scheme:light!important}
   html:has(.document-view),body:has(.document-view),#root:has(.document-view),
   .app-shell:has(.document-view),.main:has(.document-view),.panel-layout:has(.document-view),
-  .panel-middle:has(.document-view),.manuscript-pages:has(.document-view),.document-view,.document-scroll{
+  .panel-middle:has(.document-view),.manuscript-pages:has(.document-view),.document-view,
+  .document-view .pdf-body,.document-view .pdf-scroll-host,.document-scroll{
     display:block!important;width:100%!important;height:auto!important;min-height:0!important;max-height:none!important;
     overflow:visible!important;position:static!important;background:#fff!important;color:#111!important;
     padding:0!important;margin:0!important;border:0!important;grid-template-columns:none!important;grid-template-rows:none!important;
@@ -159,18 +82,20 @@
   .app-shell:has(.document-view) .panel-edge,
   .app-shell:has(.document-view) .panel-float,
   .app-shell:has(.document-view) .pdf-toolbar,
+  .app-shell:has(.document-view) .pdf-rail,
   .app-shell:has(.document-view) .pdf-reading-notes,
   .app-shell:has(.document-view) .pdf-reading-notes-scrim,
+  .app-shell:has(.document-view) .pdf-suggestion-undo,
   .app-shell:has(.document-view) .update-notice,
   .app-shell:has(.document-view) .manuscript-note,
-  .document-note-overlay,.document-selection-bar,.document-note-popover{
+  .document-note-overlay,.document-view .add-note,.document-view .add-source,.document-view .pdf-note-card{
     display:none!important;
   }
   .document-page-wrap{max-width:none!important;margin:0!important}
   .document-page{
     padding:0!important;border:0!important;border-radius:0!important;box-shadow:none!important;
     background:#fff!important;color:#111!important;font-size:11pt;line-height:1.55;
-    --bg:#fff;--bg-muted:#f5f5f5;--text:#111;--text-2:#444;--text-3:#666;--line:#d8d8d8;--line-strong:#bbb;--accent:#0b5cad;
+    --bg:#fff;--bg-muted:#f5f5f5;--pdf-page:#fff;--text:#111;--text-2:#444;--text-3:#666;--line:#d8d8d8;--line-strong:#bbb;--accent:#0b5cad;
   }
   .document-page .source-passage{background:none!important;box-shadow:none!important}
   .document-page :where(h1,h2,h3,h4,h5,h6){break-after:avoid;page-break-after:avoid}

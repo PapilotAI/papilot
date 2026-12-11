@@ -991,12 +991,12 @@ function ManuscriptView({ evidenceActions, evidenceFocus, onEvidenceShown, shows
         : <div className="manuscript-note error" role="alert"><strong>{t('The manuscript did not compile.')}</strong><pre>{build.error}</pre></div>)}
       {build?.key && build.document && isMarkdown(build.document) ? <DocumentView ref={docView} projectId={project.id} buildKey={build.key} lead={navigation} tools={<>{tools}{problemsButton}{notesButton}{share}{panelControls}</>}
           load={key => api<{ text: string }>(`/projects/${project.id}/manuscript/markdown?key=${encodeURIComponent(key)}`)}
-          notes={numbered} inFlightMarks={data?.inFlightMarks} active={active} revealNote={returnedPlace} onNoteShown={onPlaceShown}
+          notes={numbered} inFlightMarks={data?.inFlightMarks} active={active} group={actions.group} onGroupChange={actions.setGroup} revealNote={returnedPlace} onNoteShown={onPlaceShown}
           onSelect={async note => { if (await closeReadingNotes()) setActive(note.id); }}
           onDeselect={() => setActive('')}
           onCreate={draft => actions.add(0, [0, 0, 1, 0.001], [], draft.quote, draft.comment, draft.group, { key: draft.buildKey, lines: draft.lines, kind: draft.kind, quote: draft.quoteInTask, reveal: !draft.group && draft.kind !== 'delete' })}
           noteActions={{ has: actions.selection.has, toggle: note => actions.selection.set([note.id], !actions.selection.has(note.id)), remove: actions.remove, edit: actions.edit, regroup: actions.regroup, onEditing: actions.onEditing, disabled: actions.sending }}
-          onOpenTask={onOpenTask}
+          history={actions.history} onOpenTask={onOpenTask}
           onSource={isPhone ? undefined : lines => { showPanel('source'); source.reveal(build.document!, lines, []); }}/>
         : build?.key ? <Suspense fallback={<div className="review-loading"><p role="status">{t('Opening the PDF…')}</p></div>}><PdfView key={place} ref={pdf} place={place} pdfKey={build.key} url={pdfAsset(`/api/projects/${project.id}/manuscript.pdf?key=${build.key}`)} words={wordAsset(`/api/projects/${project.id}/manuscript/words?key=${build.key}`)} keyedNotes revealNote={returnedPlace} onNoteShown={onPlaceShown} notes={numbered} active={active} region={region} setRegion={setRegion} group={actions.group} onGroupChange={actions.setGroup} markingDisabled={actions.sending}
           inFlightMarks={data?.inFlightMarks} onOpenTask={onOpenTask} margin={evidence.length && evidenceActions ? page => <PaperEvidence marks={evidence.filter(mark => mark.page === page)} actions={evidenceActions} focus={shownEvidence}/> : undefined}

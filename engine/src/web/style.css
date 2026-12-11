@@ -2632,8 +2632,8 @@ body {
 .markdown-side :where(th, td) { border: 1px solid var(--line); padding: 2px 8px; }
 .markdown-side del { color: var(--red); text-decoration-thickness: 1.5px; }
 .markdown-side ins { color: var(--green); text-decoration: none; background: color-mix(in srgb, var(--green) 14%, transparent); border-radius: 2px; }
-.markdown-side [data-changed="del"] { background: color-mix(in srgb, var(--red) 14%, transparent); border-radius: 2px; outline: 1px solid color-mix(in srgb, var(--red) 30%, transparent); }
-.markdown-side [data-changed="ins"] { background: color-mix(in srgb, var(--green) 14%, transparent); border-radius: 2px; outline: 1px solid color-mix(in srgb, var(--green) 30%, transparent); }
+.markdown-side [data-changed="del"] { background: color-mix(in srgb, var(--red) 14%, transparent); border-radius: 2px; padding: 0 2px; }
+.markdown-side [data-changed="ins"] { background: color-mix(in srgb, var(--green) 14%, transparent); border-radius: 2px; padding: 0 2px; }
 .markdown-side img { display: block; max-width: 100%; height: auto; border-radius: 4px; margin: .4em 0; }
 .markdown-side .markdown-empty { color: var(--text-3); font: italic 13px/1.5 var(--sans); }
 .markdown-side .markdown-image { color: var(--text-3); font-style: italic; }

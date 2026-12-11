@@ -109,7 +109,7 @@ test('only Markdown files open without a folder', async () => {
 test('a document page marks each block with its source lines, without front matter or live HTML', async () => {
   const { createElement } = await import('react');
   const { renderToStaticMarkup } = await import('react-dom/server');
-  const { DocumentPage } = await import('../src/web/document-view.tsx');
+  const { DocumentPage } = await import('../src/web/document-page.tsx');
   const html = renderToStaticMarkup(createElement(DocumentPage, { text: '---\ntitle: Notes\n---\n# Reading speed\n\nTypesetting changed\nreading speed.\n\n- first\n- second\n\n<script>alert(1)</script>\n\n[x](javascript:alert(1)) [site](https://example.com) [api](/api/projects)\n' }));
   assert.match(html, /<h1 data-line="4-4">Reading speed<\/h1>/);
   assert.match(html, /<p data-line="6-7">Typesetting changed\nreading speed.<\/p>/);
@@ -122,7 +122,7 @@ test('a document page marks each block with its source lines, without front matt
 test('a document page renders local relative images through assetUrl and keeps remote images as alt text', async () => {
   const { createElement } = await import('react');
   const { renderToStaticMarkup } = await import('react-dom/server');
-  const { DocumentPage, isLocalAssetPath } = await import('../src/web/document-view.tsx');
+  const { DocumentPage, isLocalAssetPath } = await import('../src/web/document-page.tsx');
   const html = renderToStaticMarkup(createElement(DocumentPage, {
     text: '![Diagram](figures/arch.png "Arch")\n\n![Remote](https://example.com/pic.png)\n',
     assetUrl: (src: string) => isLocalAssetPath(src) ? `/api/projects/p1/manuscript/asset?path=${encodeURIComponent(src)}` : null,
