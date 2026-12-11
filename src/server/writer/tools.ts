@@ -2,11 +2,12 @@ import { PAPER_TOOLS } from '../paper-tools.ts';
 import fs from 'node:fs';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
+import { MAX_INLINE_IMAGE_BYTES } from '../attachments.ts';
 import { killTree } from '../../../bin/agent-paths.mjs';
 import { createTwoFilesPatch } from 'diff';
 import { Type, type Static, type TSchema } from '@mariozechner/pi-ai';
 import type { ToolDefinition } from '@mariozechner/pi-coding-agent';
-import { decide, isProse, isText, resolveInside, SKIP_DIRS, toolError, type Action, type WriterMode } from './policy.ts';
+import { decide, isProse, isText, resolveInside, resolveReadPath, SKIP_DIRS, toolError, type Action, type WriterMode } from './policy.ts';
 import { documentFiles, parseHayagriva } from '../../../engine/src/core/bib.ts';
 import { detectMain, formatOf, loadProject } from '../../../engine/src/core/config.ts';
 import { TYPST_REF_RE, insideSpan, typstBalanced, typstCallLabelTarget, typstLabels, typstMathSpans, typstScan } from '../../../engine/src/core/markup.ts';
@@ -41,8 +42,16 @@ export interface ToolHost {
   fetch?: Fetch;
 }
 
-const MAX_LINES = 400, MAX_OUTPUT = 30000, MAX_IMAGE = 5 * 1024 * 1024;
+const MAX_LINES = 400, MAX_OUTPUT = 30000;
 const IMAGES: Record<string, string> = { '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.gif': 'image/gif', '.webp': 'image/webp' };
+function hasNullBytePrefix(file: string): boolean {
+  const fd = fs.openSync(file, 'r');
+  try {
+    const head = Buffer.alloc(8000);
+    const bytes = fs.readSync(fd, head, 0, head.length, 0);
+    return head.subarray(0, bytes).includes(0);
+  } finally { fs.closeSync(fd); }
+}
 const text = (value: string, details: Record<string, unknown> = {}) => ({ content: [{ type: 'text' as const, text: value }], details });
 const clip = (value: string, limit = MAX_OUTPUT) => value.length > limit ? `${value.slice(0, limit)}\n… (${value.length - limit} more characters not shown)` : value;
 const numbered = (lines: string[], first: number) => lines.map((line, index) => `${String(first + index).padStart(5)}  ${line}`).join('\n');
@@ -61,19 +70,30 @@ async function permit(host: ToolHost, action: Action, rel: string, request: Omit
   if (decision.tier === 'ask' && !(await host.approve({ ...request, reason: decision.reason }, signal))) throw toolError('The author declined this action. Do not retry it; continue without it or ask the author how to proceed.');
 }
 
-// Text files under a folder, skipping build output and caches.
-function walk(root: string, start: string, depth: number, visit: (rel: string, isDir: boolean, level: number) => boolean | void) {
+// Files under a folder, skipping build output and caches while safely following symlinks.
+function walk(root: string, start: string, depth: number, visit: (rel: string, isDir: boolean, level: number, abs: string) => boolean | void) {
+  const seen = new Set<string>();
   const go = (dir: string, level: number) => {
+    let real: string;
+    try { real = fs.realpathSync(dir); } catch { return; }
+    if (seen.has(real)) return;
+    seen.add(real);
     let entries: fs.Dirent[];
     try { entries = fs.readdirSync(dir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name)); } catch { return; }
     for (const entry of entries) {
-      if (entry.isSymbolicLink()) continue;
-      const abs = path.join(dir, entry.name), rel = path.relative(root, abs).split(path.sep).join('/');
-      if (entry.isDirectory()) {
+      const abs = path.join(dir, entry.name);
+      const rel = path.relative(root, abs).split(path.sep).join('/');
+      let isDir = entry.isDirectory();
+      if (entry.isSymbolicLink()) {
+        const stat = fs.statSync(abs, { throwIfNoEntry: false });
+        if (!stat) continue;
+        isDir = stat.isDirectory();
+      }
+      if (isDir) {
         if (SKIP_DIRS.has(entry.name)) continue;
-        if (visit(rel, true, level) === false) return;
+        if (visit(rel, true, level, abs) === false) return;
         if (level + 1 < depth) go(abs, level + 1);
-      } else if (visit(rel, false, level) === false) return;
+      } else if (visit(rel, false, level, abs) === false) return;
     }
   };
   go(start, 0);
@@ -154,10 +174,10 @@ export function writerTools(host: ToolHost): ToolDefinition[] {
 
   const read = tool({
     name: 'read_file', label: 'Read',
-    description: `Read a file in the worktree with line numbers, or a whole section by giving section instead of path. Reads at most ${MAX_LINES} lines per call; use start_line and end_line for the rest. Images (PNG, JPEG, GIF, WebP) are shown to you as images.`,
+    description: `Read a file (in the worktree or anywhere on this computer, via relative, ~/ or absolute path) with line numbers, or a whole section by giving section instead of path. Reads at most ${MAX_LINES} lines per call; use start_line and end_line for the rest. Images (PNG, JPEG, GIF, WebP) are shown to you as images.`,
     promptSnippet: 'read_file: read a file or a section with line numbers',
     parameters: Type.Object({
-      path: Type.Optional(Type.String({ description: 'File path relative to the worktree.' })),
+      path: Type.Optional(Type.String({ description: 'File path relative to the worktree, ~/..., or an absolute path.' })),
       section: Type.Optional(Type.String({ description: 'A section title, number or label, instead of path.' })),
       start_line: Type.Optional(Type.Integer({ minimum: 1 })), end_line: Type.Optional(Type.Integer({ minimum: 1 })),
     }),
@@ -177,57 +197,67 @@ export function writerTools(host: ToolHost): ToolDefinition[] {
         }
       }
       if (!file) throw toolError('Give a path or a section.');
-      const { abs, rel } = resolveInside(cwd, file);
+      const { abs, rel, inside } = resolveReadPath(cwd, file);
       const stat = fs.statSync(abs, { throwIfNoEntry: false });
       if (!stat) throw toolError(`${rel} does not exist.`);
       if (stat.isDirectory()) throw toolError(`${rel} is a folder. Use list_files.`);
       const image = IMAGES[path.extname(rel).toLowerCase()];
       if (image) {
-        if (stat.size > MAX_IMAGE) throw toolError(`${rel} is too large to show (${Math.round(stat.size / 1048576)} MB).`);
+        if (stat.size > MAX_INLINE_IMAGE_BYTES) {
+          return text(`${rel} (${stat.size} bytes, ${image}) — too large to inline in a vision message; it is available on disk at ${abs} (use copy_file to include it in the paper or run_command to inspect/resize it).`, { path: rel });
+        }
         return { content: [{ type: 'text', text: `${rel}:` }, { type: 'image', data: fs.readFileSync(abs).toString('base64'), mimeType: image }], details: { path: rel } };
       }
-      if (!isText(rel) && fs.readFileSync(abs).subarray(0, 8000).includes(0)) throw toolError(`${rel} is a binary file.`);
+      if (!isText(rel) && hasNullBytePrefix(abs)) throw toolError(`${rel} is a binary file.`);
       const lines = fs.readFileSync(abs, 'utf8').split('\n');
       const last = Math.min(lines.length, end || lines.length, start + MAX_LINES - 1);
       if (start > lines.length) return text(`${rel} has only ${lines.length} lines.`);
       const more = last < (end || lines.length) ? `\n… continue with start_line ${last + 1} (the file has ${lines.length} lines).` : '';
-      return text(`${rel}:${start}-${last} of ${lines.length}\n${numbered(lines.slice(start - 1, last), start)}${more}`, { path: rel, lines: `${start}-${last}`, place: await placeOf(rel, start, last, signal, id) });
+      return text(`${rel}:${start}-${last} of ${lines.length}\n${numbered(lines.slice(start - 1, last), start)}${more}`, { path: rel, lines: `${start}-${last}`, place: inside ? await placeOf(rel, start, last, signal, id) : null });
     },
   });
 
   const list = tool({
     name: 'list_files', label: 'List',
-    description: 'List files and folders in the worktree (build output and caches are skipped).',
-    promptSnippet: 'list_files: list the worktree\'s files',
-    parameters: Type.Object({ path: Type.Optional(Type.String()), depth: Type.Optional(Type.Integer({ minimum: 1, maximum: 6 })) }),
+    description: 'List files and folders in the worktree or any folder on this computer (build output and caches are skipped).',
+    promptSnippet: 'list_files: list files in the worktree or another folder',
+    parameters: Type.Object({ path: Type.Optional(Type.String({ description: 'Folder path relative to the worktree, ~/..., or an absolute path.' })), depth: Type.Optional(Type.Integer({ minimum: 1, maximum: 6 })) }),
     async execute({ path: folder = '.', depth = 3 }) {
-      const { abs, rel } = resolveInside(cwd, folder), out: string[] = [];
-      walk(fs.realpathSync(cwd), abs, depth, (file, isDir, level) => { out.push(`${'  '.repeat(level)}${path.posix.basename(file)}${isDir ? '/' : ''}`); return out.length < 500; });
+      const { abs, rel, inside } = resolveReadPath(cwd, folder), out: string[] = [];
+      const stat = fs.statSync(abs, { throwIfNoEntry: false });
+      if (!stat) throw toolError(`${rel} does not exist.`);
+      if (!stat.isDirectory()) throw toolError(`${rel} is a file. Use read_file.`);
+      walk(inside ? fs.realpathSync(cwd) : abs, abs, depth, (file, isDir, level) => { out.push(`${'  '.repeat(level)}${path.posix.basename(file)}${isDir ? '/' : ''}`); return out.length < 500; });
       return text(`${rel}/\n${out.join('\n')}${out.length >= 500 ? '\n… (more files not shown)' : ''}`);
     },
   });
 
   const search = tool({
     name: 'search_source', label: 'Search source',
-    description: 'Search the raw source of the worktree\'s text files (LaTeX, BibTeX, data, code) for a string or regular expression, line by line. To find wording in the paper, use search_text instead, which sees through macros and line breaks.',
-    promptSnippet: 'search_source: grep the raw source files',
+    description: 'Search text files (LaTeX, BibTeX, data, code) in the worktree or another folder for a string or regular expression, line by line. To find wording in the paper, use search_text instead, which sees through macros and line breaks.',
+    promptSnippet: 'search_source: grep raw source files',
     parameters: Type.Object({
       pattern: Type.String({ minLength: 1 }), regex: Type.Optional(Type.Boolean({ description: 'Treat pattern as a JavaScript regular expression.' })),
-      path: Type.Optional(Type.String({ description: 'Limit to this file or folder.' })), case_sensitive: Type.Optional(Type.Boolean()),
+      path: Type.Optional(Type.String({ description: 'Limit to this file or folder (relative, ~/..., or absolute).' })), case_sensitive: Type.Optional(Type.Boolean()),
       max_results: Type.Optional(Type.Integer({ minimum: 1, maximum: 500 })),
     }),
     async execute({ pattern, regex, path: within = '.', case_sensitive, max_results = 100 }) {
       const flags = case_sensitive ? 'g' : 'gi';
       let matcher: RegExp;
       try { matcher = new RegExp(regex ? pattern : pattern.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), flags); } catch (error) { throw toolError(`Invalid regular expression: ${(error as Error).message}`); }
-      const { abs } = resolveInside(cwd, within), root = fs.realpathSync(cwd), hits: string[] = [];
-      const scan = (rel: string) => {
-        if (!isText(rel)) return;
-        const lines = fs.readFileSync(path.join(root, rel), 'utf8').split('\n');
-        lines.forEach((line, index) => { matcher.lastIndex = 0; if (hits.length < max_results && matcher.test(line)) hits.push(`${rel}:${index + 1}: ${line.trim().slice(0, 240)}`); });
+      const { abs, rel, inside } = resolveReadPath(cwd, within), hits: string[] = [];
+      const stat = fs.statSync(abs, { throwIfNoEntry: false });
+      if (!stat) throw toolError(`${rel} does not exist.`);
+      const scan = (display: string, filePath: string) => {
+        if (!isText(display)) return;
+        const lines = fs.readFileSync(filePath, 'utf8').split('\n');
+        lines.forEach((line, index) => { matcher.lastIndex = 0; if (hits.length < max_results && matcher.test(line)) hits.push(`${display}:${index + 1}: ${line.trim().slice(0, 240)}`); });
       };
-      if (fs.statSync(abs).isFile()) scan(path.relative(root, abs).split(path.sep).join('/'));
-      else walk(root, abs, 12, (rel, isDir) => { if (!isDir) scan(rel); return hits.length < max_results; });
+      if (stat.isFile()) scan(rel, abs);
+      else walk(inside ? fs.realpathSync(cwd) : abs, abs, 12, (entryRel, isDir, _level, entryAbs) => {
+        if (!isDir) scan(inside ? entryRel : entryAbs, entryAbs);
+        return hits.length < max_results;
+      });
       return text(hits.length ? `${hits.length}${hits.length >= max_results ? '+' : ''} matches\n${hits.join('\n')}` : 'No matches.');
     },
   });
@@ -390,6 +420,33 @@ export function writerTools(host: ToolHost): ToolDefinition[] {
     },
   });
 
+  const copy = tool({
+    name: 'copy_file', label: 'Copy',
+    description: 'Copy a file (such as an uploaded attachment, figure or data file from anywhere on this computer) into the task worktree.',
+    promptSnippet: 'copy_file: copy a file into the worktree',
+    parameters: Type.Object({
+      from: Type.String({ description: 'Source file path (relative, ~/..., or absolute).' }),
+      to: Type.String({ description: 'Destination path inside the worktree.' }),
+    }),
+    async execute({ from, to }, signal) {
+      const source = resolveReadPath(cwd, from), target = resolveInside(cwd, to);
+      const stat = fs.statSync(source.abs, { throwIfNoEntry: false });
+      if (!stat) throw toolError(`${source.rel} does not exist.`);
+      if (stat.isDirectory()) throw toolError(`${source.rel} is a folder; copy files individually or use run_command.`);
+      const targetStat = fs.statSync(target.abs, { throwIfNoEntry: false });
+      const exists = Boolean(targetStat);
+      if (targetStat?.isDirectory()) throw toolError(`${target.rel} is a folder.`);
+      if (targetStat && stat.dev === targetStat.dev && stat.ino === targetStat.ino) {
+        return text(`${source.rel} and ${target.rel} are the same file.`);
+      }
+      await permit(host, exists ? 'overwrite' : 'create', target.rel, { kind: 'file', title: `Copy ${source.rel} to ${target.rel}`, path: target.rel }, signal);
+      fs.mkdirSync(path.dirname(target.abs), { recursive: true });
+      fs.copyFileSync(source.abs, target.abs);
+      try { fs.chmodSync(target.abs, 0o644); } catch { /* Best-effort on Windows. */ }
+      return text(`Copied ${source.rel} to ${target.rel}.`, { path: target.rel, from: source.rel, changed: true });
+    },
+  });
+
   const move = tool({
     name: 'move_file', label: 'Move',
     description: 'Move or rename a file in the worktree. Needs the author\'s approval. Update every \\input, \\include and \\includegraphics that names it.',
@@ -423,12 +480,12 @@ export function writerTools(host: ToolHost): ToolDefinition[] {
 
   const command = tool({
     name: 'run_command', label: 'Command',
-    description: 'Chore mode only. Run a shell command in the worktree for the chore the author approved, such as regenerating a figure or table from data or running a script. Do not use it to compile the paper (use check_build) or to read and edit LaTeX (use the paper tools). Call exit_chore_mode when the chore is done.',
-    promptSnippet: 'run_command: run a shell command for the approved chore',
+    description: 'Run a shell command in the worktree (available directly in full access mode, or after enter_chore_mode in paper mode), such as regenerating a figure or table from data or running a script. Do not use it to compile the paper (use check_build) or to read and edit prose (use the paper tools).',
+    promptSnippet: 'run_command: run a shell command in the worktree',
     parameters: Type.Object({ command: Type.String({ minLength: 1 }), timeout_seconds: Type.Optional(Type.Integer({ minimum: 1, maximum: 1800 })) }),
     async execute({ command: line, timeout_seconds = 300 }, signal) {
-      if (!host.chore()) throw toolError('Shell commands run only in chore mode. Call enter_chore_mode first.');
       if (host.mode() === 'read-only') throw toolError('This task is read-only.');
+      if (host.mode() !== 'full' && !host.chore()) throw toolError('Shell commands run only in chore mode. Call enter_chore_mode first.');
       signal?.throwIfAborted();
       const result = await new Promise<{ code: number | null; output: string }>((resolve, reject) => {
         // Node quotes cmd.exe's /c argument so quoted executable paths work too.
@@ -646,8 +703,8 @@ export function writerTools(host: ToolHost): ToolDefinition[] {
     },
   }));
   const reading = [outline, read, searchText, search, references, list, build, view, lookup, web, ask];
-  return host.mode() === 'read-only' ? reading : [...reading, ...annotations, edit, write, add, move, remove, enterChore, exitChore, command];
+  return host.mode() === 'read-only' ? reading : [...reading, ...annotations, edit, write, copy, add, move, remove, enterChore, exitChore, command];
 }
 
 /** Tools that change files, so Papilot shows them as file changes. */
-export const FILE_TOOLS = new Set(['edit_file', 'write_file', 'move_file', 'delete_file', 'add_reference']);
+export const FILE_TOOLS = new Set(['edit_file', 'write_file', 'copy_file', 'move_file', 'delete_file', 'add_reference']);

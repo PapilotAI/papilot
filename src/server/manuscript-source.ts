@@ -17,7 +17,6 @@ import { relativeInside } from './note-location.ts';
 type Op = ['equal' | 'replace' | 'insert' | 'delete', number, number, number, number];
 type Rect = [number, number, number, number];
 
-const MAX_FILE = 2_000_000;
 // How long a passage may grow when it is widened to its paragraph or kept whole.
 const PARAGRAPH = 40, LARGEST = 200;
 const exec = promisify(execFile);
@@ -92,7 +91,6 @@ async function readSource(root: string, file: string): Promise<Source> {
   try { stat = fs.statSync(target); }
   catch { throw Object.assign(new Error('This source file no longer exists.'), { statusCode: 404 }); }
   if (!stat.isFile()) throw new Error('This file cannot be edited here.');
-  if (stat.size > MAX_FILE) throw new Error('This source file is too large to edit here.');
   const data = fs.readFileSync(target), text = textOf(data);
   if (text === null) {
     if (path.extname(file).toLowerCase() !== '.tex') throw new Error('This file is not text that can be edited here.');
@@ -109,8 +107,8 @@ async function readSource(root: string, file: string): Promise<Source> {
 // resolves the path from the paper's folder, wherever the repository starts.
 async function committed(root: string, file: string) {
   try {
-    const { stdout } = await exec('git', ['show', `HEAD:./${file}`], { cwd: root, encoding: 'buffer', maxBuffer: MAX_FILE * 2, timeout: 15000 });
-    const { textOf } = await engine(), text = stdout.length <= MAX_FILE ? textOf(stdout) : null;
+    const { stdout } = await exec('git', ['show', `HEAD:./${file}`], { cwd: root, encoding: 'buffer', maxBuffer: 256 * 1024 * 1024, timeout: 15000 });
+    const { textOf } = await engine(), text = textOf(stdout);
     return text === null ? null : text;
   } catch { return null; }
 }
@@ -166,7 +164,7 @@ export async function saveSource(projectId: string, root: string, input: unknown
   const id = body.id, text = body.text, expected = body.revision;
   if (typeof id !== 'string' || !/^[A-Za-z0-9-]{1,80}$/.test(id)) throw new Error('Invalid source edit.');
   if (typeof expected !== 'string' || !/^[0-9a-f]{64}$/.test(expected)) throw new Error('Invalid source edit.');
-  if (typeof text !== 'string' || text.includes('\0') || text.length > MAX_FILE) throw new Error('Invalid source edit.');
+  if (typeof text !== 'string' || text.includes('\0')) throw new Error('Invalid source edit.');
   const file = fileName(body.file);
   const request = createHash('sha256').update(JSON.stringify([projectId, file, expected, text])).digest('hex');
   const source = await readSource(root, file), now = revision(source.data), done = applied.get(`${projectId}:${id}`);
@@ -179,10 +177,6 @@ export async function saveSource(projectId: string, root: string, input: unknown
   const { splitLines, atomicWrite, opcodesWithin } = await engine();
   const lines = splitLines(text.replace(/\r\n/g, '\n').replace(/\n/g, eol));
   const data = Buffer.concat([source.bom ? BOM : Buffer.alloc(0), Buffer.from(lines.join(''), 'utf8')]);
-  // The text's length counts characters; the file is the encoded bytes, which
-  // multi-byte characters and CRLF line endings make longer. Refuse before
-  // writing a file the editor could not read back.
-  if (data.length > MAX_FILE) throw new Error('This source file is too large to edit here.');
   atomicWrite(source.target, data);
   const ops = opcodesWithin(source.lines, lines, 1000)?.filter(([kind]) => kind !== 'equal');
   const changed: [number, number] = !ops ? [0, lines.length] : ops.length ? [Math.min(...ops.map(op => op[3])), Math.max(...ops.map(op => op[4]))] : [0, 0];

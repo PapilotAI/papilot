@@ -67,12 +67,12 @@ test('attachment upload removes its file if the project disappears while writing
   assert.equal(f.count(), 0);
 });
 
-test('successful attachment storage retains the complete bytes and read-only permissions', async t => {
+test('successful attachment storage retains the complete bytes with standard permissions', async t => {
   const f = fixture(t), bytes = Buffer.from([0, 255, 128, 1, 2]);
   const uploaded = await f.attachments.upload('paper', 'data.bin', bytes);
   assert.deepEqual(fs.readFileSync(f.attachments.path(uploaded)), bytes);
   assert.deepEqual(f.attachments.get('paper', uploaded.id), uploaded);
   assert.equal(uploaded.size, bytes.length);
   assert.equal(f.count(), 1);
-  if (process.platform !== 'win32') assert.equal(fs.statSync(f.attachments.path(uploaded)).mode & 0o777, 0o400);
+  if (process.platform !== 'win32') assert.equal(fs.statSync(f.attachments.path(uploaded)).mode & 0o600, 0o600);
 });

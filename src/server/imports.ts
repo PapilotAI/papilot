@@ -17,8 +17,6 @@ import type { PaperImport, Project } from '../shared.ts';
 import type { Manuscripts } from './manuscript.ts';
 
 const execute = promisify(execFile);
-// Downloads and in-memory template previews remain bounded. Local uploads stream to disk.
-const MAX_BYTES = 64 * 1024 * 1024, MAX_FILES = 5000;
 const skip = (name: string) => ['.git', '__macosx', '.ds_store', 'node_modules', '.papilot'].includes(name.toLowerCase()) || name.startsWith('._');
 // Disable line-ending conversion so imported repositories commit working-tree
 // bytes as-is on Windows (`core.autocrlf=true`), matching `engine/src/core/git.ts`.
@@ -177,8 +175,7 @@ export async function openFolder(input: { path?: unknown; main?: unknown }, know
   return { project: await register(root, path.basename(root)) };
 }
 // Uploaded ZIPs and Universe templates share path and file-type validation.
-async function zipEntries(buffer: Buffer | string, visit: (name: string, stream: NodeJS.ReadableStream) => Promise<void>, bounded = false, signal?: AbortSignal) {
-  if (bounded && typeof buffer !== 'string' && buffer.length > MAX_BYTES) throw new Error('Choose a ZIP smaller than 64 MB.');
+async function zipEntries(buffer: Buffer | string, visit: (name: string, stream: NodeJS.ReadableStream) => Promise<void>, _bounded = false, signal?: AbortSignal) {
   const zip = await new Promise<yauzl.ZipFile>((resolve, reject) => {
     const options = { lazyEntries: true, strictFileNames: true, validateEntrySizes: true };
     const ready = (error: Error | null, value: yauzl.ZipFile) => error ? reject(error) : resolve(value);
@@ -188,12 +185,10 @@ async function zipEntries(buffer: Buffer | string, visit: (name: string, stream:
   // A file-backed ZIP releases its descriptor asynchronously; callers may delete it next.
   const closed = typeof buffer === 'string' ? new Promise<void>(resolve => zip.once('close', resolve)) : undefined;
   try { await new Promise<void>((resolve, reject) => {
-    let count = 0, total = 0;
     const fail = (error: unknown) => { zip.close(); reject(error); };
     zip.on('error', fail); zip.on('end', resolve);
     zip.on('entry', (entry: yauzl.Entry) => { void (async () => {
       signal?.throwIfAborted();
-      if (bounded && (++count > MAX_FILES || (total += entry.uncompressedSize) > MAX_BYTES)) throw new Error('The ZIP expands beyond 64 MB or 5,000 files.');
       const name = safeName(entry.fileName.replace(/\/$/, ''));
       const mode = (entry.externalFileAttributes >>> 16) & 0o170000;
       if (mode && mode !== 0o100000 && mode !== 0o040000) throw new Error('ZIP links and special files are not supported.');
@@ -226,21 +221,18 @@ export async function readZip(buffer: Buffer) {
 }
 
 /** Reads a gzipped tar archive into memory, optionally keeping only files under
- *  `subdir` (stripped of that prefix) with the same path and size limits as ZIPs. */
+ *  `subdir` (stripped of that prefix). */
 export async function readTarGz(buffer: Buffer, subdir?: string): Promise<Map<string, Buffer>> {
-  if (buffer.length > MAX_BYTES) throw new Error('The source download exceeds 64 MB.');
   if (buffer[0] === 0x1f && buffer[1] === 0x8b) {
-    try { buffer = await promisify(gunzip)(buffer, { maxOutputLength: MAX_BYTES }); }
-    catch { throw new Error('The source archive is damaged or expands beyond 64 MB.'); }
+    try { buffer = await promisify(gunzip)(buffer); }
+    catch { throw new Error('The source archive is damaged.'); }
   }
   const prefix = subdir ? safeName(subdir.replace(/^(?:\.\/)+/, '').replace(/\/+$/, '')) + '/' : '';
   const files = new Map<string, Buffer>(), seen = new Set<string>();
   const archive = tar.extract();
-  let count = 0, total = 0;
   await new Promise<void>((resolve, reject) => {
     archive.on('error', reject); archive.on('finish', resolve);
     archive.on('entry', (header, stream, next) => { void (async () => {
-      if (++count > MAX_FILES || (total += header.size ?? 0) > MAX_BYTES) throw new Error('The source archive expands beyond 64 MB or 5,000 files.');
       const raw = header.name.replace(/^(?:\.\/)+/, '').replace(/\/$/, '');
       if (prefix && raw !== prefix.slice(0, -1) && !raw.startsWith(prefix)) { stream.resume(); next(); return; }
       if (header.type !== 'file' && header.type !== 'directory') throw new Error('Source archive links and special files are not supported.');
@@ -261,12 +253,11 @@ export async function readTarGz(buffer: Buffer, subdir?: string): Promise<Map<st
 }
 
 export async function extractSource(buffer: Buffer, root: string, zipOnly = false) {
-  if (buffer.length > MAX_BYTES) throw new Error('The source download exceeds 64 MB.');
-  if (buffer.subarray(0, 2).toString() === 'PK') return extractZip(buffer, root, true);
+  if (buffer.subarray(0, 2).toString() === 'PK') return extractZip(buffer, root, false);
   if (zipOnly) throw new Error('Overleaf did not return a source ZIP. Try a read-only sharing link or upload the ZIP.');
   if (buffer[0] === 0x1f && buffer[1] === 0x8b) {
-    try { buffer = await promisify(gunzip)(buffer, { maxOutputLength: MAX_BYTES }); }
-    catch { throw new Error('The source archive is damaged or expands beyond 64 MB.'); }
+    try { buffer = await promisify(gunzip)(buffer); }
+    catch { throw new Error('The source archive is damaged.'); }
   }
   const head = buffer.subarray(0, 300000).toString('utf8');
   if (/^\s*(?:<!doctype\s+html|<html|<\?xml)|^%PDF-/i.test(head)) throw new Error('This link returned a web page or PDF, not LaTeX source. Use an arXiv paper link, an Overleaf sharing link, or a source archive download.');
@@ -274,11 +265,10 @@ export async function extractSource(buffer: Buffer, root: string, zipOnly = fals
   if (!buffer.includes(0) && /\\(?:documentclass|documentstyle|begin\s*\{document\})/.test(head)) {
     fs.writeFileSync(path.join(root, 'main.tex'), buffer, { flag: 'wx', mode: 0o600 }); return;
   }
-  const archive = tar.extract(), seen = new Set<string>(); let count = 0, total = 0;
+  const archive = tar.extract(), seen = new Set<string>();
   await new Promise<void>((resolve, reject) => {
     archive.on('error', reject); archive.on('finish', resolve);
     archive.on('entry', (header, stream, next) => { void (async () => {
-      if (++count > MAX_FILES || (total += header.size ?? 0) > MAX_BYTES) throw new Error('The source archive expands beyond 64 MB or 5,000 files.');
       if (header.type !== 'file' && header.type !== 'directory') throw new Error('Source archive links and special files are not supported.');
       // Conventional tar exports prefix names with ./ and may include ./ itself.
       const raw = header.name.replace(/^(?:\.\/)+/, '').replace(/\/$/, '');

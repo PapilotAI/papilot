@@ -26,7 +26,7 @@ const write = (file, text) => { fs.mkdirSync(path.dirname(path.join(root, file))
 write('thesis/main.tex', '\\documentclass{article}\n\\begin{document}\n\\input{sections/intro}\n\\end{document}\n');
 write('thesis/sections/intro.tex', 'Pelicans glide over the water.\n');
 write('letter/response.tex', '\\documentclass{article}\n\\begin{document}\nWe thank the reviewers.\n\\end{document}\n');
-write('figures/plot.png', Buffer.from([0x89, 0x50, 0x4e, 0x47]));
+write('figures/plot.png', Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==', 'base64'));
 git('init', '-q'); git('config', 'user.name', 'Test'); git('config', 'user.email', 'test@localhost');
 git('add', '.'); git('commit', '-qm', 'Paper');
 
@@ -64,7 +64,7 @@ const errors = [];
 page.on('pageerror', error => errors.push(error.message));
 page.on('response', response => { if (response.status() >= 500) errors.push(`${response.status()} ${response.url()}`); });
 fs.mkdirSync('test-results', { recursive: true });
-const shot = name => page.screenshot({ path: `test-results/repository-files-${name}.png` });
+const shot = name => page.screenshot({ animations: 'disabled', path: `test-results/repository-files-${name}.png` });
 const settle = async () => {
   let result;
   await expect.poll(async () => { result = await manuscripts.state('paper', root); return result.build.status; }, { timeout: 90000 }).not.toBe('building');
@@ -105,26 +105,84 @@ try {
   // The thesis is compiled; its folders are open, the others closed.
   await expect(row('main.tex').getByRole('img', { name: 'Compiled document' })).toBeVisible();
   await expect(files.getByRole('button', { name: 'main.tex', exact: true })).toBeFocused();
-  await expect(files.getByRole('button', { name: 'letter' })).toHaveAttribute('aria-expanded', 'false');
-  await expect(files.getByRole('button', { name: 'plot.png' })).toHaveCount(0);
-  await files.getByRole('button', { name: 'figures' }).click();
-  // The source editor edits text; an image is listed but opens nowhere.
-  await expect(files.getByRole('button', { name: 'plot.png' })).toBeDisabled();
+  await expect(files.getByRole('button', { name: 'letter', exact: true })).toHaveAttribute('aria-expanded', 'false');
+  await expect(files.getByRole('button', { name: 'plot.png', exact: true })).toHaveCount(0);
+  await files.getByRole('button', { name: 'figures', exact: true }).click();
+  // Folder row actions become visible on hover and keyboard focus on desktop.
+  const figuresHead = files.locator('.repo-row.folder', { has: page.getByRole('button', { name: 'figures', exact: true }) }).locator('>.repo-row-head');
+  await figuresHead.hover();
+  await expect.poll(() => figuresHead.locator('>.repo-row-actions').evaluate(el => getComputedStyle(el).opacity)).toBe('1');
+  await figuresHead.getByRole('button', { name: 'Upload files to figures', exact: true }).focus();
+  await expect.poll(() => figuresHead.locator('>.repo-row-actions').evaluate(el => getComputedStyle(el).opacity)).toBe('1');
+  // Images open in the inline preview dialog rather than being disabled.
+  const plotButton = files.getByRole('button', { name: 'plot.png', exact: true });
+  await expect(plotButton).toBeEnabled();
+  await plotButton.click();
+  const preview = page.locator('dialog.repo-preview-dialog[open]');
+  await expect(preview).toBeVisible();
+  await expect(preview.locator('img')).toBeVisible();
+  await shot('preview-image');
+  await page.keyboard.press('Escape');
+  await expect(preview).toBeHidden();
+  await menu.click();
+
+  // Direct file management: create folder, upload a figure, rename, and delete with confirmation.
+  const panel = page.locator('.repo-files-panel');
+  await panel.getByRole('button', { name: 'New folder', exact: true }).click();
+  await panel.getByPlaceholder('e.g. figures').fill('assets');
+  await panel.getByRole('button', { name: 'Create folder', exact: true }).click();
+  await expect(files.getByRole('button', { name: 'assets', exact: true })).toBeVisible();
+
+  const uploadChooser = page.waitForEvent('filechooser');
+  await panel.getByRole('button', { name: 'Upload files', exact: true }).click();
+  await (await uploadChooser).setFiles({
+    name: 'diagram.png',
+    mimeType: 'image/png',
+    buffer: Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==', 'base64'),
+  });
+  await expect(files.getByRole('button', { name: 'diagram.png', exact: true })).toBeVisible();
+  assert.equal(fs.existsSync(path.join(root, 'diagram.png')), true);
+
+  await files.locator('.repo-row.file', { has: page.getByRole('button', { name: 'diagram.png', exact: true }) }).getByRole('button', { name: 'Rename diagram.png', exact: true }).click();
+  const renameInput = panel.getByRole('textbox', { name: 'New path for diagram.png', exact: true });
+  await renameInput.fill('figures/diagram-v2.png');
+  await panel.getByRole('button', { name: 'Save name', exact: true }).click();
+  await expect(files.getByRole('button', { name: 'diagram-v2.png', exact: true })).toBeVisible();
+  assert.equal(fs.existsSync(path.join(root, 'figures/diagram-v2.png')), true);
+
+  await files.locator('.repo-row.file', { has: page.getByRole('button', { name: 'diagram-v2.png', exact: true }) }).getByRole('button', { name: 'Delete figures/diagram-v2.png', exact: true }).click();
+  const confirmDialog = page.locator('dialog.repo-confirm-dialog[open]');
+  await expect(confirmDialog).toBeVisible();
+  await expect(confirmDialog.getByRole('button', { name: 'Cancel', exact: true })).toBeFocused();
+  await shot('delete-confirm');
+  await confirmDialog.getByRole('button', { name: 'Delete', exact: true }).click();
+  await expect(confirmDialog).toBeHidden();
+  await menu.click();
+  await expect(files.getByRole('button', { name: 'diagram-v2.png', exact: true })).toHaveCount(0);
+  assert.equal(fs.existsSync(path.join(root, 'figures/diagram-v2.png')), false);
+
+  await files.locator('.repo-row.folder', { has: page.getByRole('button', { name: 'assets', exact: true }) }).getByRole('button', { name: 'Delete assets', exact: true }).click();
+  await expect(confirmDialog).toBeVisible();
+  await confirmDialog.getByRole('button', { name: 'Delete', exact: true }).click();
+  await expect(confirmDialog).toBeHidden();
+  await menu.click();
+  await expect(files.getByRole('button', { name: 'assets', exact: true })).toHaveCount(0);
+  assert.equal(fs.existsSync(path.join(root, 'assets')), false);
 
   // Any file opens in the source tab, beside the PDF.
-  await files.getByRole('button', { name: 'sections' }).click();
-  await files.getByRole('button', { name: 'intro.tex' }).click();
+  await files.getByRole('button', { name: 'sections', exact: true }).click();
+  await files.getByRole('button', { name: 'intro.tex', exact: true }).click();
   await expect(files).toBeHidden();
   const tabs = page.getByRole('tablist', { name: 'Side panels' });
   await expect(tabs.getByRole('tab', { name: /intro\.tex/ })).toHaveAttribute('aria-selected', 'true');
   await expect(page.locator('.source-panel .cm-content')).toContainText('Pelicans glide over the water.');
   await menu.click();
-  await expect(files.getByRole('button', { name: 'intro.tex' })).toHaveAttribute('aria-current', 'true');
-  await expect(files.getByRole('button', { name: 'intro.tex' })).toBeFocused();
+  await expect(files.getByRole('button', { name: 'intro.tex', exact: true })).toHaveAttribute('aria-current', 'true');
+  await expect(files.getByRole('button', { name: 'intro.tex', exact: true })).toBeFocused();
   await shot('open');
 
   // The letter compiles instead of the thesis, from its row.
-  await files.getByRole('button', { name: 'letter' }).click();
+  await files.getByRole('button', { name: 'letter', exact: true }).click();
   // Its play button shows without pointing at it, and stays inside its row.
   const play = files.getByRole('button', { name: 'Compile response.tex' });
   await expect(play).toBeVisible();
@@ -203,7 +261,7 @@ try {
   // Once the files can be read, the next reading lists them.
   await page.unroute('**/api/projects/paper/files');
   await page.evaluate(() => window.dispatchEvent(new Event('focus')));
-  await expect(files.getByRole('button', { name: 'thesis' })).toBeVisible();
+  await expect(files.getByRole('button', { name: 'thesis', exact: true })).toBeVisible();
   await page.keyboard.press('Escape');
 
   // Closed, the menu reads no files, also when the paper changes; opened
@@ -218,21 +276,21 @@ try {
   await page.waitForTimeout(500);
   assert.equal(reads, 0, 'the closed menu read the files');
   await menu.click();
-  await expect(files.getByRole('button', { name: 'notes.tex' })).toBeVisible();
+  await expect(files.getByRole('button', { name: 'notes.tex', exact: true })).toBeVisible();
   assert.ok(reads > 0);
   await page.keyboard.press('Escape');
 
   // Escape closes the menu and the browser returns focus to its button; the
   // folders opened stay open.
   await menu.click();
-  await files.getByRole('button', { name: 'figures' }).click();
+  await files.getByRole('button', { name: 'figures', exact: true }).click();
   await page.keyboard.press('Escape');
   await expect(files).toBeHidden();
   await expect(menu).toBeFocused();
   await page.reload();
   await menu.click();
-  await expect(files.getByRole('button', { name: 'letter' })).toHaveAttribute('aria-expanded', 'true');
-  await expect(files.getByRole('button', { name: 'figures' })).toHaveAttribute('aria-expanded', 'false');
+  await expect(files.getByRole('button', { name: 'letter', exact: true })).toHaveAttribute('aria-expanded', 'true');
+  await expect(files.getByRole('button', { name: 'figures', exact: true })).toHaveAttribute('aria-expanded', 'false');
   await page.keyboard.press('Escape');
 
   // Keyboard navigation does not trigger a note card's outside-pointer
@@ -324,6 +382,23 @@ try {
   await compileFromKeyboard('response.tex');
   await expect(word('reviewers')).toBeVisible({ timeout: 60000 });
   assert.equal(store.annotations('paper').find(item => item.comment === 'New floating note retained on failure')?.document, 'thesis/main.tex');
+
+  // Inspect dark-mode desktop and mobile layouts of the repository files menu.
+  await page.emulateMedia({ colorScheme: 'dark' });
+  await menu.click();
+  await expect(files).toBeVisible();
+  await shot('dark-open');
+  await page.keyboard.press('Escape');
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.emulateMedia({ colorScheme: 'light' });
+  await page.getByRole('button', { name: 'Show task list', exact: true }).click();
+  await expect(menu).toBeVisible();
+  await menu.click();
+  await expect(files).toBeVisible();
+  const panelBox = await page.locator('.repo-files-panel').boundingBox();
+  assert.ok(panelBox && panelBox.x >= 0 && panelBox.x + panelBox.width <= 391, `mobile file menu must fit viewport: ${JSON.stringify(panelBox)}`);
+  await shot('mobile-open');
+  await page.keyboard.press('Escape');
   assert.deepEqual(errors, []);
   console.log('Repository file menu check passed.');
 } catch (error) {

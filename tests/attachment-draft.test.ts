@@ -67,14 +67,11 @@ test('upgrading restores an account-scoped file draft without replacing a curren
 });
 
 
-test('saved drafts retain files above the send limit until the author removes enough', () => {
+test('saved drafts accept arbitrary numbers of files without an artificial send limit', () => {
   const { storage } = setup();
-  storage.setItem('files', JSON.stringify(Array.from({ length: 11 }, (_, i) => ({ ...uploaded, id: 'file-' + i }))));
+  storage.setItem('files', JSON.stringify(Array.from({ length: 15 }, (_, i) => ({ ...uploaded, id: 'file-' + i }))));
   const reopened = new AttachmentDraft('files', storage);
-  assert.equal(reopened.getSnapshot().error, 'Attach up to 10 files per message.');
-  assert.equal(reopened.getSnapshot().files.length, 11);
-  assert.equal(reopened.getSnapshot().blocked, true);
-  reopened.remove('file-10');
-  assert.equal(reopened.getSnapshot().blocked, false);
   assert.equal(reopened.getSnapshot().error, '');
+  assert.equal(reopened.getSnapshot().files.length, 15);
+  assert.equal(reopened.getSnapshot().blocked, false);
 });

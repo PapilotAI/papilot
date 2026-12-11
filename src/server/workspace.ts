@@ -54,7 +54,7 @@ import { canonicalGroup, groupsWithoutInstructions, parseGroupInstructions, type
 import { commitChanges, conflictMarkers, gitCommit, gitRemote, gitStatus, mergeConflicts, mergeInProgress, recentCommitSubjects } from './manuscript.ts';
 import { Memory, memoryDigest, memoryUpdate } from './memory.ts';
 import { MEMORY_EVIDENCE, MEMORY_LANGUAGE, MEMORY_LEARNING, MEMORY_SINCE, acceptedSuggestions, dismissedKey, evidenceHash, hasEvidence, learningPrompt, memoryLearningInstructions, taskEvidence, type EvidenceRecord, type MemoryEvidence } from './memory-learning.ts';
-import { AGENT_IDS, COLLABORATION_WORKERS, DEFAULT_COLLABORATION_CONFIG, isAgentId, isCollaborationStrategy, isManualAgent, usesCodex, effectiveServiceTier, modelServiceTier, isTaskReviewNote, collaborationConfig, collaborationRoutes, type ChatgptProSettings, type CollaborationConfig, type CollaborationRole, type CollaborationRoute, type CollaborationRoutes, type CollaborationSettings, type CollaborationWorkerAgent, type PreparedNoteOptions } from '../shared.ts';
+import { AGENT_IDS, COLLABORATION_WORKERS, DEFAULT_COLLABORATION_CONFIG, defaultTaskPermissions, isAgentId, isCollaborationStrategy, isManualAgent, usesCodex, effectiveServiceTier, modelServiceTier, isTaskReviewNote, collaborationConfig, collaborationRoutes, type ChatgptProSettings, type CollaborationConfig, type CollaborationRole, type CollaborationRoute, type CollaborationRoutes, type CollaborationSettings, type CollaborationWorkerAgent, type PreparedNoteOptions } from '../shared.ts';
 import type { Project, HelperChoice, Task, TaskPermissions, Run, TimelineItem, PendingRequest, RuntimeStatus, Snapshot, PendingReview, PendingBuild, AgentModel, Usage, AgentId, MessageMeta, FeedbackSummary, BuildFailure, Annotation, NoteSummary, TaskReconciliation, TaskCommitReview, PageView, ToolPlace } from '../shared.ts';
 
 const execute = promisify(execFile);
@@ -973,7 +973,8 @@ export class Workspace extends EventEmitter {
     if (taskAgent === 'collaboration' && input.prepareReview) throw new Error('Choose another agent for an AI review. Collaboration mode edits annotations.');
     if (isManualAgent(taskAgent) && input.prepareReview) throw new Error('Choose a local agent for an AI review.');
     if (input.prepareReview) this.requireReviewAgent(taskAgent);
-    this.validateTaskPermissions(input.permissions ?? 'workspace', taskAgent, Boolean(input.prepareReview));
+    const taskPermissions = input.prepareReview ? (input.permissions ?? 'workspace') : (input.permissions ?? this.defaultPermissionsFor(taskAgent));
+    this.validateTaskPermissions(taskPermissions, taskAgent, Boolean(input.prepareReview));
     if (input.prepareReview && (input.annotations?.length || input.attachments?.length)) throw new Error('AI review uses the manuscript PDF. Start a separate editing task to send notes or attachments.');
     // Pin the model shown to the author, including for clients using the default.
     const agentModels = this.runtimes[taskAgent].models, hidden = this.hiddenModels[taskAgent] || [];
@@ -1010,7 +1011,7 @@ export class Workspace extends EventEmitter {
       const instructions = notes.length ? notesInstructions(notes, input.instructions, groupInstructions) : input.instructions;
       const name = 'p-' + input.id.toLowerCase().replace(/[^a-z0-9-]/g, '').slice(0, 48);
     const task: Task = { ...(input.prepareReview ? { mode: 'review' as const } : {}), id: input.id, projectId: project.id, ...(input.document ? { document: input.document } : {}), name, title: input.title, titleSource: 'prompt', instructions: skill ? skillPrompt(skill, instructions) : instructions,
-      permissions: input.permissions || 'workspace', worktree: '', deferred: true, threadId: null, turnId: null, agent: input.agent || 'codex', model: input.model || null, effort: input.effort || null, ...(input.serviceTier ? { serviceTier: input.serviceTier } : {}), status: 'preparing', preparation: {},
+      permissions: taskPermissions, worktree: '', deferred: true, threadId: null, turnId: null, agent: input.agent || 'codex', model: input.model || null, effort: input.effort || null, ...(input.serviceTier ? { serviceTier: input.serviceTier } : {}), status: 'preparing', preparation: {},
         createdAt: Date.now(), updatedAt: Date.now(), feedbackCursor: 0, error: null, review: null };
     // One transaction saves the task, its first message and the claims on
     // its notes and attachments, so none can be sent by another task.
@@ -1036,12 +1037,12 @@ export class Workspace extends EventEmitter {
   }
   private async switchAgent(taskId: string, input: AgentSwitch): Promise<Task> {
     const task = this.store.task(taskId), from = this.agentOf(task);
-    const permissions = input.permissions ?? 'workspace';
+    const permissions = input.permissions ?? (task.mode === 'review' ? 'workspace' : this.defaultPermissionsFor(input.agent));
     // A request retried after its switch was made, or sent from a tab that
     // missed it, applies its settings as a choice from the same agent does.
     if (input.agent === from) {
       const saved = this.updateTaskModel(taskId, { model: input.model ?? '', effort: input.effort ?? '', ...(from === 'codex' ? { serviceTier: input.serviceTier || 'default' } : {}) });
-      return (saved.permissions || 'workspace') === permissions ? saved : this.updateTaskPermissions(taskId, permissions);
+      return (saved.permissions || this.defaultPermissionsFor(from)) === permissions ? saved : this.updateTaskPermissions(taskId, permissions);
     }
     const destination = () => {
       this.assertAgentAllowed(input.agent);
@@ -1715,7 +1716,11 @@ ${['antigravity', 'zcode'].includes(runAgent) ? 'Use file tools for manuscript e
     }, true);
     this.store.updateTask(task.id, { status: 'running', turnId: null, error: null, failedRunId: null });
     const reviewer = await this.approvalReviewer(task);
-    const permissions = task.mode !== 'review' ? await agent.taskPermissionConfig?.(task.permissions || 'workspace', task.worktree) : undefined;
+    const agentOptions = agent.permissionOptions?.() || [];
+    const effectivePermissions = task.permissions && (!agentOptions.length || agentOptions.some(option => option.value === task.permissions))
+      ? task.permissions
+      : this.defaultPermissionsFor(runAgent);
+    const permissions = task.mode !== 'review' ? await agent.taskPermissionConfig?.(effectivePermissions, task.worktree) : undefined;
     if (runAttempt(this.active.get(task.id)) !== runAttempt(run)) return;
     // A new thread hears the author's memory in its instructions. Resumed
     // threads keep their first instructions under most agents, so a change
@@ -1776,7 +1781,7 @@ ${['antigravity', 'zcode'].includes(runAgent) ? 'Use file tools for manuscript e
     // old Papilot access instructions as well as the native policy, so an old
     // "file tools only" conversation can use newly selected permissions.
     const permissionMode = task.mode !== 'review' && !['codex', 'collaboration', 'claude', 'glm', 'papilot'].includes(runAgent)
-      ? agent.permissionOptions?.().find(option => option.value === (task.permissions || 'workspace')) : undefined;
+      ? agent.permissionOptions?.().find(option => option.value === effectivePermissions) : undefined;
     const remembered = (task.memoryDigest ?? '') === memoryDigest(memory) ? '' : memoryUpdate(memory) + '\n\n';
     const snapshot = task.mode === 'review' ? this.store.reviewInput(task.id) : undefined;
     const pdf = snapshot && this.resolveReviewPdf ? await this.resolveReviewPdf(task, snapshot).catch(() => undefined) : snapshot?.pdf;
@@ -1788,7 +1793,7 @@ ${['antigravity', 'zcode'].includes(runAgent) ? 'Use file tools for manuscript e
       ? `Papilot settings update: current permissions are ${permissionMode.label}. This supersedes earlier Papilot messages fixing the access mode, including claims that shell commands are unavailable. ${taskAccessInstructions}\n\n${message}`
       : message);
     let paperInstructions = '';
-    if (this.paperTools && task.mode !== 'review' && !isCollabV2 && !(runAgent === 'cursor' && task.permissions !== 'full')) {
+    if (this.paperTools && task.mode !== 'review' && !isCollabV2 && !(runAgent === 'cursor' && effectivePermissions !== 'full')) {
       const epoch = this.connectionEpochs.get(runAgent);
       const current = () => !this.closing && agent.ready && runAttempt(this.active.get(task.id)) === runAttempt(run) && this.connectionEpochs.get(runAgent) === epoch;
       paperInstructions = '\n\n' + paperToolInstructions;
@@ -1799,8 +1804,9 @@ ${['antigravity', 'zcode'].includes(runAgent) ? 'Use file tools for manuscript e
       }
       if (!current()) return;
     }
-    if (this.paperTools && task.mode !== 'review' && runAgent === 'cursor' && task.permissions !== 'full') paperInstructions = '\n\nThe current Cursor sandbox blocks local network tools, so annotation operations are unavailable in this turn. Explain this limitation if asked to save annotations; never claim to have saved them.';
+    if (this.paperTools && task.mode !== 'review' && runAgent === 'cursor' && effectivePermissions !== 'full') paperInstructions = '\n\nThe current Cursor sandbox blocks local network tools, so annotation operations are unavailable in this turn. Explain this limitation if asked to save annotations; never claim to have saved them.';
     const input = [{ type: 'text', text: prompt + paperInstructions + (isLegacyCollab ? '\n\nWorkflow annotation ledger (use these IDs in delegation and audit):\n' + JSON.stringify(this.workflowNotesFor(task, run)) : '') }, ...(run.attachments || []).filter(file => file.mime.startsWith('image/')).map(file => ({ type: 'localImage', path: this.attachments.path(file) }))];
+    const attachmentPaths = runAgent === 'antigravity' && run.attachments?.length ? run.attachments.map(file => this.attachments.path(file)) : undefined;
     let result: any;
     run = { ...run, model: activeModel };
     this.active.set(task.id, run);
@@ -1814,7 +1820,7 @@ ${['antigravity', 'zcode'].includes(runAgent) ? 'Use file tools for manuscript e
     const serviceTier = exec ? undefined : effectiveServiceTier(model, task.serviceTier);
     // Apply the native policy (including configured roots and tmp exclusions)
     // and the current worktree reviewer even on already-loaded threads.
-    try { result = await agent.request('turn/start', { threadId: task.threadId, input, cwd: task.worktree, ...permissions?.turn, ...reviewer, clientUserMessageId: runAttempt(run), ...(activeModel ? { model: activeModel } : {}), ...(effort ? { effort } : {}), ...(codex && serviceTier ? { serviceTier } : {}), ...(aiReview ? { aiReview } : {}) }); }
+    try { result = await agent.request('turn/start', { threadId: task.threadId, input, cwd: task.worktree, ...permissions?.turn, ...reviewer, clientUserMessageId: runAttempt(run), ...(activeModel ? { model: activeModel } : {}), ...(effort ? { effort } : {}), ...(codex && serviceTier ? { serviceTier } : {}), ...(aiReview ? { aiReview } : {}), ...(attachmentPaths ? { attachmentPaths } : {}) }); }
     catch (error) {
       if (runAttempt(this.active.get(task.id)) !== runAttempt(run)) return;
       if (error instanceof RpcResponseError) throw error;
@@ -3241,6 +3247,9 @@ ${['antigravity', 'zcode'].includes(runAgent) ? 'Use file tools for manuscript e
   private requireReadOnlyAgent(agent?: AgentId) {
     if (agent && this.agents[agent].supportsReadOnlyTasks === false) throw new Error('The selected agent does not support read-only tasks. Select another agent.');
   }
+  defaultPermissionsFor(agent: AgentId): TaskPermissions {
+    return defaultTaskPermissions(this.agents[agent]?.permissionOptions?.());
+  }
   private validateTaskPermissions(value: unknown, agent: AgentId, reviewing: boolean) {
     if (typeof value !== 'string' || !value) throw new Error('Invalid task permissions.');
     if (value === 'workspace') return;
@@ -3248,10 +3257,10 @@ ${['antigravity', 'zcode'].includes(runAgent) ? 'Use file tools for manuscript e
     if (!this.agents[agent].permissionOptions?.().some(option => option.value === value)) throw new Error('Invalid task permissions for this agent.');
   }
   updateTaskPermissions(taskId: string, permissions: unknown) {
-    const task = this.store.task(taskId);
-    this.validateTaskPermissions(permissions, this.agentOf(task), task.mode === 'review');
+    const task = this.store.task(taskId), agent = this.agentOf(task);
+    this.validateTaskPermissions(permissions, agent, task.mode === 'review');
     if (this.active.has(taskId) || BUSY.has(task.status) || task.status === 'queued' || task.pendingRunId || task.pendingBuild || task.pendingReview || this.preparing.has(taskId)) throw new Error('Pause the task and wait for it to finish before changing permissions.');
-    if ((task.permissions || 'workspace') === permissions) return task;
+    if (task.permissions === permissions) return task;
     // Instructions stay valid across choices; adapters apply permissions at
     // turn/start without reloading the conversation.
     return this.store.updateTask(taskId, { permissions: permissions as string });

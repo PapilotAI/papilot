@@ -261,7 +261,7 @@ export function createServer(app: App) {
     server.post<{ Params: { name: string }; Body: SourceEditRequest }>(
       "/api/tasks/:name/source",
       { schema: { body: { type: "object", additionalProperties: false, required: ["id", "round", "change", "revision", "text"], properties: {
-        id: { type: "string", pattern: "^[A-Za-z0-9-]{1,80}$" }, round: { type: "integer", minimum: 1 }, change: { type: "string", pattern: "^c[0-9]+$" }, revision: { type: "string", pattern: "^[a-f0-9]{64}$" }, text: { type: "string", maxLength: 200000 },
+        id: { type: "string", pattern: "^[A-Za-z0-9-]{1,80}$" }, round: { type: "integer", minimum: 1 }, change: { type: "string", pattern: "^c[0-9]+$" }, revision: { type: "string", pattern: "^[a-f0-9]{64}$" }, text: { type: "string" },
       } } } },
       request => app.sourceEdits.save(request.params.name, request.body),
     );
@@ -273,8 +273,8 @@ export function createServer(app: App) {
     );
     server.post<{ Params: { name: string }; Body: SourceFileSave }>(
       "/api/tasks/:name/source/file",
-      { bodyLimit: 8 * 1024 * 1024, schema: { body: { type: "object", additionalProperties: false, required: ["id", "round", "file", "revision", "text"], properties: {
-        id: { type: "string", pattern: "^[A-Za-z0-9-]{1,80}$" }, round: { type: "integer", minimum: 1 }, file: { type: "string", minLength: 1, maxLength: 1024 }, revision: { type: "string", pattern: "^[a-f0-9]{64}$" }, text: { type: "string", maxLength: 2000000 },
+      { schema: { body: { type: "object", additionalProperties: false, required: ["id", "round", "file", "revision", "text"], properties: {
+        id: { type: "string", pattern: "^[A-Za-z0-9-]{1,80}$" }, round: { type: "integer", minimum: 1 }, file: { type: "string", minLength: 1, maxLength: 1024 }, revision: { type: "string", pattern: "^[a-f0-9]{64}$" }, text: { type: "string" },
       } } } },
       request => app.sourceEdits.saveFile(request.params.name, request.body),
     );

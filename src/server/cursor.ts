@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { Adapter, loadPackage, packageFile, toolItem, type Item, type Thread, type Turn } from './agents.ts';
-import { imageType } from './attachments.ts';
+import { readInlineImage } from './attachments.ts';
 import { DATA } from './paths.ts';
 import type { TaskPermissionOption } from '../shared.ts';
 
@@ -146,11 +146,11 @@ export class CursorAgent extends Adapter {
       const agent = await this.agent(turn.threadId, thread.cwd, model, Boolean(thread.readOnly) || thread.permissions !== 'full', Boolean(thread.ephemeral));
       // Cursor's harness prompt stays in place: the first turn carries Papilot's instructions.
       const prompt = thread.started ? text : `${thread.instructions}\n\n---\n\n${text}`;
-      const attached = await Promise.all(images.map(async file => {
-        const bytes = await fs.promises.readFile(file), mimeType = imageType(bytes);
-        if (!mimeType) throw new Error('This image format is not supported.');
-        return { data: bytes.toString('base64'), mimeType };
-      }));
+      const attached: Array<{ data: string; mimeType: 'image/png' | 'image/jpeg' | 'image/gif' | 'image/webp' }> = [];
+      for (const file of images) {
+        const inline = await readInlineImage(file);
+        if (inline) attached.push(inline);
+      }
       if (stopped) return;
       run = await agent.send(attached.length ? { text: prompt, images: attached } : prompt, { ...(model ? { model } : {}), onDelta: ({ update }) => {
         if (update.type !== 'text-delta' || !update.text) return;

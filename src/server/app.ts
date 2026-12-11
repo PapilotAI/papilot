@@ -5,6 +5,7 @@ import { isCommitMessageLanguage, type CommitMessageLanguage } from '../commit.t
 import { AGENT_NAMES, isManualAgent, noteAlternativeRange, NOTE_ALTERNATIVE_RANGES, validLanes, validRacers, validRoute, validRoutes, taskFinished, type CollaborationRoute, type InFlightMark } from '../shared.ts';
 import Fastify from 'fastify';
 import compress from '@fastify/compress';
+import multipart from '@fastify/multipart';
 import staticFiles from '@fastify/static';
 import { registerImportUpload } from './import-upload.ts';
 import { listFolders, nearestFolder } from './folders.ts';
@@ -50,10 +51,9 @@ import { noteOptionsSummary } from './prepared-note-options.ts';
 import type { Updates } from './updates.ts';
 import { Diagnostics } from './diagnostics.ts';
 import { attachmentIds } from './attachments.ts';
-import { MAX_ATTACHMENT_BYTES, MAX_ATTACHMENTS } from '../shared.ts';
 import { PaperImports, openFolder } from './imports.ts';
 import { DocumentSync, MARKDOWN_FILE, documentAssetPath } from './documents.ts';
-import { checkDocument, chooseDocument, noteDocumentFilter, repositoryFiles } from './repository-files.ts';
+import { checkDocument, chooseDocument, createRepositoryFolder, deleteRepositoryEntry, noteDocumentFilter, readRepositoryRawFile, renameRepositoryEntry, repositoryFiles, repositoryFolders, revealRepositoryPath, uploadRepositoryFiles } from './repository-files.ts';
 import { PaperCreations } from './create-paper.ts';
 import { Universe } from './universe.ts';
 import { DATA, pageViewDir } from './paths.ts';
@@ -288,13 +288,23 @@ export async function buildApp(options: AppOptions) {
   const project = (param = 'id') => ({ config: { resource: { project: param } } }), task = { config: { resource: { task: 'id' } } };
   registerOverleafRoutes(app, overleaf, () => project(), request => isLocalRequest(request.headers, listener.port));
   app.addContentTypeParser('application/octet-stream', { parseAs: 'buffer' }, (_request, body, done) => done(null, body));
-  app.post<{ Params: { id: string } }>('/api/projects/:id/attachments', { ...project(), bodyLimit: MAX_ATTACHMENT_BYTES }, async request => {
-    if (!Buffer.isBuffer(request.body)) throw new Error('Upload a file as binary data.');
-    const header = request.headers['x-papilot-filename'];
-    if (typeof header !== 'string') throw new Error('Choose a file with a valid name.');
-    let name: string;
-    try { name = decodeURIComponent(header); } catch { throw new Error('Choose a file with a valid name.'); }
-    return workspace.attachments.upload(request.params.id, name, request.body);
+  app.register(async uploads => {
+    uploads.removeContentTypeParser('application/octet-stream');
+    uploads.addContentTypeParser('application/octet-stream', (_request, payload, done) => done(null, payload));
+    uploads.post<{ Params: { id: string } }>('/api/projects/:id/attachments', project(), async (request, reply) => {
+      if (!request.body || typeof (request.body as NodeJS.ReadableStream).pipe !== 'function') throw new Error('Upload a file as binary data.');
+      const header = request.headers['x-papilot-filename'];
+      if (typeof header !== 'string') throw new Error('Choose a file with a valid name.');
+      let name: string;
+      try { name = decodeURIComponent(header); } catch { throw new Error('Choose a file with a valid name.'); }
+      const controller = new AbortController();
+      const aborted = () => controller.abort();
+      const closed = () => { if (!reply.raw.writableFinished) aborted(); };
+      request.raw.on('aborted', aborted);
+      reply.raw.on('close', closed);
+      try { return await workspace.attachments.uploadStream(request.params.id, name, request.body as NodeJS.ReadableStream, controller.signal); }
+      finally { request.raw.off('aborted', aborted); reply.raw.off('close', closed); }
+    });
   });
   app.get<{ Params: { id: string; attachment: string } }>('/api/projects/:id/attachments/:attachment', project(), (request, reply) => {
     const file = workspace.attachments.get(request.params.id, request.params.attachment);
@@ -677,7 +687,7 @@ export async function buildApp(options: AppOptions) {
   // A waiting picker request would otherwise hold shutdown open.
   app.addHook('preClose', async () => closeFolderPicker());
   // Legacy base64 clients still buffer JSON; browser file uploads use the streaming route above.
-  app.post('/api/imports', { bodyLimit: 90 * 1024 * 1024 }, request => { requireMultiPaper(); return imports!.create((request.body || {}) as any); });
+  app.post('/api/imports', request => { requireMultiPaper(); return imports!.create((request.body || {}) as any); });
   app.get<{ Params: { id: string } }>('/api/imports/:id', request => { requireMultiPaper(); return imports!.get(request.params.id); });
   app.post<{ Params: { id: string } }>('/api/imports/:id/build', request => { requireMultiPaper(); return imports!.build(request.params.id, (request.body || {}) as any); });
   app.post<{ Params: { id: string } }>('/api/imports/:id/repair', request => { requireMultiPaper(); return imports!.build(request.params.id, (request.body || {}) as any, (root, error) => workspace.repairImport(root, error, { agent: agent((request.body as any)?.agent) })); });
@@ -839,7 +849,7 @@ export async function buildApp(options: AppOptions) {
     return retryReviewRead(connectReview, store.project(current.projectId).path, async client =>
       taskSource(await client.get<SourceFileRead>(`${taskRoute(current.name)}/source/file?file=${encodeURIComponent(file)}`)));
   });
-  app.post<{ Params: { id: string } }>('/api/tasks/:id/source', { ...task, bodyLimit: 8 * 1024 * 1024 }, async request => {
+  app.post<{ Params: { id: string } }>('/api/tasks/:id/source', task, async request => {
     const current = store.task(request.params.id), project = store.project(current.projectId), b = (request.body || {}) as any;
     const client = await connectReview(project.path), route = `${taskRoute(current.name)}/source/file`;
     const input = { id: string(b.id, 'Source edit ID', 80), round: b.round, file: string(b.file, 'Source file', 1024), revision: b.revision, text: b.text };
@@ -1017,7 +1027,7 @@ export async function buildApp(options: AppOptions) {
         },
         render: (pdf, page, rects) => manuscripts.notePage(pdf, page, rects),
         attach: async (name, png) => (await workspace.attachments.upload(task.projectId, name, png)).id,
-      }, MAX_ATTACHMENTS - attachments.length);
+      }, Infinity);
       reviewNotes = pages.notes; attachments.push(...pages.attachments);
     }
     return workspace.enqueue(task.id, text, string(b.requestKey, 'Request ID', 100), true, { skill, feedback, reviewNotes, attachments, returnedNotes });
@@ -1401,10 +1411,71 @@ export async function buildApp(options: AppOptions) {
   app.post<{ Params: { id: string } }>('/api/projects/:id/manuscript', project(), async request => manuscript(request.params.id, true, await requestedDocument(request)));
   // The file browser: the repository's files, and the root document the
   // paper compiles, which can be any of its root documents.
-  app.get<{ Params: { id: string } }>('/api/projects/:id/files', project(), async request => {
-    const project = store.project(request.params.id);
-    const document = await manuscripts.document(project.id, project.path);
-    return { document: document ?? null, files: await repositoryFiles(project.path, document) };
+  const listProjectFiles = async (id: string) => {
+    const project = store.project(id);
+    const [document, folders] = await Promise.all([manuscripts.document(project.id, project.path), repositoryFolders(project.path)]);
+    return { document: document ?? null, files: await repositoryFiles(project.path, document), folders };
+  };
+  app.get<{ Params: { id: string } }>('/api/projects/:id/files', project(), async request => listProjectFiles(request.params.id));
+  app.register(async uploads => {
+    await uploads.register(multipart, { preservePath: true, limits: { fileSize: Infinity, files: Infinity, parts: Infinity, fields: Infinity } });
+    uploads.post<{ Params: { id: string }; Querystring: { dir?: string } }>('/api/projects/:id/files/upload', project(), async (request, reply) => {
+      const current = store.project(request.params.id);
+      const controller = new AbortController();
+      const aborted = () => controller.abort();
+      const closed = () => { if (!reply.raw.writableFinished) aborted(); };
+      request.raw.on('aborted', aborted);
+      reply.raw.on('close', closed);
+      try {
+        const uploaded = await serialGit(current.id, () => workspace.exclusiveCommit(current.id, () =>
+          uploadRepositoryFiles(current.path, request.files(), request.query.dir, controller.signal)));
+        refreshManuscript(current.id);
+        return { uploaded, ...(await listProjectFiles(current.id)) };
+      } catch (error) {
+        // Earlier parts of a multi-file upload may already have landed on disk.
+        refreshManuscript(current.id);
+        throw error;
+      } finally { request.raw.off('aborted', aborted); reply.raw.off('close', closed); }
+    });
+  });
+  app.post<{ Params: { id: string } }>('/api/projects/:id/files/folder', project(), request => {
+    const current = store.project(request.params.id);
+    return serialGit(current.id, () => workspace.exclusiveCommit(current.id, async () => {
+      const folder = await createRepositoryFolder(current.path, (request.body as { path?: unknown } | null)?.path);
+      return { path: folder, ...(await listProjectFiles(current.id)) };
+    }));
+  });
+  app.post<{ Params: { id: string } }>('/api/projects/:id/files/rename', project(), request => {
+    const current = store.project(request.params.id), b = (request.body || {}) as { from?: unknown; to?: unknown };
+    return serialGit(current.id, () => workspace.exclusiveCommit(current.id, async () => {
+      const renamed = await renameRepositoryEntry(current.path, b.from, b.to);
+      refreshManuscript(current.id);
+      return { ...renamed, ...(await listProjectFiles(current.id)) };
+    }));
+  });
+  app.post<{ Params: { id: string } }>('/api/projects/:id/files/delete', project(), request => {
+    const current = store.project(request.params.id), b = (request.body || {}) as { path?: unknown };
+    return serialGit(current.id, () => workspace.exclusiveCommit(current.id, async () => {
+      const removed = await deleteRepositoryEntry(current.path, b.path);
+      refreshManuscript(current.id);
+      return { path: removed, ...(await listProjectFiles(current.id)) };
+    }));
+  });
+  app.get<{ Params: { id: string }; Querystring: { file?: string; download?: string } }>('/api/projects/:id/files/raw', project(), (request, reply) => {
+    const current = store.project(request.params.id);
+    const file = readRepositoryRawFile(current.path, request.query.file);
+    const disposition = file.inline && request.query.download !== '1' ? 'inline' : 'attachment';
+    reply.type(file.mime)
+      .header('X-Content-Type-Options', 'nosniff')
+      .header('Content-Disposition', `${disposition}; filename="file"; filename*=UTF-8''${encodeURIComponent(file.name).replace(/'/g, '%27')}`);
+    if (disposition === 'attachment') reply.header('Content-Security-Policy', "default-src 'none'; sandbox");
+    return reply.send(fs.createReadStream(file.abs));
+  });
+  app.post<{ Params: { id: string } }>('/api/projects/:id/files/reveal', project(), async request => {
+    if (!isLocalRequest(request.headers, listener.port)) return { unavailable: true };
+    const current = store.project(request.params.id), b = (request.body || {}) as { path?: unknown };
+    await revealRepositoryPath(current.path, b.path);
+    return { ok: true };
   });
   // One switch at a time per paper, and not during its other Git work: each
   // reads and writes the settings and the documents compiled before.
@@ -1464,7 +1535,7 @@ export async function buildApp(options: AppOptions) {
   });
   app.get<{ Params: { id: string }; Querystring: { file?: string } }>('/api/projects/:id/manuscript/source', project(), async request =>
     authored(request.params.id, await readFile(store.project(request.params.id).path, request.query.file)));
-  app.post<{ Params: { id: string } }>('/api/projects/:id/manuscript/source', { ...project(), bodyLimit: 8 * 1024 * 1024 }, request => {
+  app.post<{ Params: { id: string } }>('/api/projects/:id/manuscript/source', project(), request => {
     const project = store.project(request.params.id);
     // Like reverting a change: one Git write at a time, never during a commit.
     return serialGit(project.id, () => workspace.exclusiveCommit(project.id, async () => {

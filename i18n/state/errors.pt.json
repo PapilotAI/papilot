@@ -9,6 +9,16 @@
     "textHash": "cbb94fb16ee9c2a08b8058324bfc61e72b5a4e99fe188a7755d9c7cb88ee4fe0",
     "model": "gemini-4-argon-medium"
   },
+  "A file or folder with that name already exists.": {
+    "revision": "bd82ae73f0c0606b186a70028609e5d5bb8c9c45eeda4a84d5b55fda25e51d0e",
+    "textHash": "3569237c5fb55ed490a56d10500b70f62a608eb9daf5fd257337ff53019db943",
+    "model": "Gemini 4 Carbon (Medium)"
+  },
+  "A file with that name already exists.": {
+    "revision": "461504925ba74f48d76969c54091c442586bc5c9c94cac5fd1c3a0810255d3f1",
+    "textHash": "c4652c461361a5cd5f302ede44e9debb38fe15fd8311ddee6e78d0b97eddfcaf",
+    "model": "Gemini 4 Carbon (Medium)"
+  },
   "A file with this name already exists on Overleaf.": {
     "revision": "e3d0835b264dace6e314dd200636226147e94c82f7bf1109a6bd01e2ae1db847",
     "textHash": "e21879e027506178c3cb45ff65edaf6e2fb77ab8420cbbeff2394f7e25cd8df1",
@@ -129,10 +139,10 @@
     "textHash": "314281c667f7c9b6d5d1d57e851ab693cf0148b8e7a6c56fbfdaa12799e53ed1",
     "model": "gemini-4-argon-medium"
   },
-  "Attachments must total 100 MB or less.": {
-    "revision": "174b4ec554b4b34d183a0dc8f82af4d67f3b59f5f8958d790e500d6f37e78052",
-    "textHash": "0b8bbeeaac2b2805e29dcffe546b205d050cdac4f5bab0b11b4e2fd0b3c19af0",
-    "model": "gemini-4-argon-medium"
+  "Cannot move a folder into itself.": {
+    "revision": "06cade43d70120e609e16a44db46dc40f1d1157ce90cc6a8e932511ef25555cd",
+    "textHash": "e646c8a1100ad7649a22c1955f22b60ef355b9579b320056277090b9c54a8a35",
+    "model": "Gemini 4 Carbon (Medium)"
   },
   "Check for a newer release before updating.": {
     "revision": "15a573c394c93b771426ab8105430f345e1bcb3adca6a52ff1c4e76efa4b9052",
@@ -179,11 +189,6 @@
     "textHash": "ac0d453a2a936daf99bf1fac641668b3a9aa3a61a09001a13c883f3a0461d8bb",
     "model": "gemini-4-neon-medium"
   },
-  "Choose a ZIP smaller than 64 MB.": {
-    "revision": "2de60fb2cc0a86bee7ac3bbab9b2eddda6ac7e1a5c172d4fb2a67bc1955cf0a6",
-    "textHash": "51bec8ce159c1527eb072059ca8d312eab3df103700bd393967b8830671595d5",
-    "model": "gemini-4-argon-medium"
-  },
   "Choose a browser.": {
     "revision": "4bb9853b5ff33309ef92fb5a2acfdf9b68f90b4d7cd80ddf39ba48d590778c5b",
     "textHash": "571c0a410f401edb02ce0a2f82405c9193308af1ea448443cd2892b4da956027",
@@ -198,6 +203,11 @@
     "revision": "9df1c4d8d246754739dc81c9475aec0efa8b603d0c4aee024b1d0ce313caee3d",
     "textHash": "048c8380bd0af683d1b163439cc8e2d7b4063f2ea86aed6c57cbce04e2edbafe",
     "model": "gemini-4-argon-medium"
+  },
+  "Choose a file.": {
+    "revision": "3a1a2f42d66fc21ceecca0d7e848ce8a0fa37587465334611c4f73637834b5dd",
+    "textHash": "124c757ad72eca3fae0e18c9109226b5ec8da73ee697d8bb08e6d325a4cdb283",
+    "model": "Gemini 4 Carbon (Medium)"
   },
   "Choose a model and reasoning effort.": {
     "revision": "3294880734886426c442c184e2805797e03011c9e69d7d6489e93430602658e3",
@@ -293,6 +303,11 @@
     "revision": "284aeb682f6c8c56689f49608bb6a68fa318946875390877a4ddea43dd6b8491",
     "textHash": "09e5a98a0311661cb6ca633735b91fedfe22ad5bfae8893a361e7a3887926af6",
     "model": "gemini-4-argon-medium"
+  },
+  "Choose at least one file to upload.": {
+    "revision": "5848b49ad8e1d68757c8f444fb9d96839dd68f820d40f6ee01052e7510c340dc",
+    "textHash": "908dcbc89c6ab1665ed77c61b4c977cf9ee1740310baad32f56acd532480d575",
+    "model": "Gemini 4 Carbon (Medium)"
   },
   "Choose latexmk or PhiTeX.": {
     "revision": "953058fe1c88f8007ee85006e390c8dd063c35562a7da874f53907da6cba1025",
@@ -599,6 +614,11 @@
     "textHash": "402e3831b58079633551b616470aec127221f732c8d1e2dd23026479a0599893",
     "model": "gemini-4-argon-medium"
   },
+  "Enter a valid file path.": {
+    "revision": "3f3a1013cf4dcc05434fa5f290555bddf4f2174e3bc1cdf87bb964e451faa9d7",
+    "textHash": "56894614b01e8f1c6e90c3947b4a71ff7b2e7949b3d04779085372a36bbb3608",
+    "model": "Gemini 4 Carbon (Medium)"
+  },
   "Enter the address of the Overleaf server.": {
     "revision": "06babb710de2ee343916ab1218973af79920c9761bbd8d2e9b8a7bebba11fbfc",
     "textHash": "ed39349cee7f757d5b478a7fbac44158eb40d89e78e268f5670eb05667e2d2d2",
@@ -609,10 +629,10 @@
     "textHash": "70e9072fc446c6507b13850a7621f47b3d4b3ae34e81cda0174e0ef5f33cb762",
     "model": "codex"
   },
-  "Files must be 25 MB or smaller.": {
-    "revision": "67a38908a7d18df66280e600f165a675d5de261cb722a1258203b6fbe9643487",
-    "textHash": "a652f53866a996174c722153f46ea3d79679fde35a15d57ecbcc14d5cb012c3b",
-    "model": "gemini-4-argon-medium"
+  "Files inside .git cannot be changed here.": {
+    "revision": "2b92696979025010188c968a85f4aff6963c9901b9431a44a5b418e41536e17e",
+    "textHash": "55ab639a849509be4dcb470c45e8dc90a60f5131ac0d104f5f269316763f1175",
+    "model": "Gemini 4 Carbon (Medium)"
   },
   "Finish or abort the merge before committing other changes.": {
     "revision": "e2dc311b101edf8bfc806d1474cd4ae6ba1046908f4d59dd664618efcc9a494f",
@@ -663,11 +683,6 @@
     "revision": "4b5edba7d419d9320adacce5e2a5b83534991df30d2176f28b435b4a985dcbbf",
     "textHash": "affd9611ab55d156732bef17a27e6fc9c53926ca10f8f028efd9b07845b40f7e",
     "model": "Gemini 4 Carbon (Medium)"
-  },
-  "Images must be 5 MB or smaller.": {
-    "revision": "27d9b3a27274f0f940601a8afba0dd2ba381cba5df6591a4891bec918fd7ff35",
-    "textHash": "143a6a0fbd0222ba5e304199954e4895a7777900ca967a59eec788e9db44b86d",
-    "model": "gemini-4-argon-medium"
   },
   "Import not found.": {
     "revision": "e69b8c8d5282800e44bdc25fbd745234b67e09a52a871bb43cbc88dd1cd58629",
@@ -1089,6 +1104,11 @@
     "textHash": "112806005e8ab4465ab5316e168a4090ac0b19713490b1eae77392db38dae318",
     "model": "gemini-4-argon-medium"
   },
+  "Path must stay inside the paper folder.": {
+    "revision": "8ae71a4e672b0874a906d781c665d74db7b5853aec73e47f8efc92df2681ea75",
+    "textHash": "2a1515aeadc535202e404dfcec783c1bd9a515af786eb1c73c645d0f53cbc01e",
+    "model": "Gemini 4 Carbon (Medium)"
+  },
   "Pause Codex before building a review.": {
     "revision": "308122470366ad5a5b307b5ff3e84ad6c2d1d7684395dce6b68a325a85519248",
     "textHash": "02fc29b76ab18e31b48f9c2e34bfeb0c4568bccb0fca58457ee6eb71d67d17e7",
@@ -1254,15 +1274,15 @@
     "textHash": "a58decf5c45eac2194e0410fa791410b44468d58da9620b321dee0639794e16b",
     "model": "gemini-4-argon-medium"
   },
-  "Select up to 10 valid attachments.": {
-    "revision": "b43928726c32589f22fd2b9fab93f84835d63f6b88e39dc8529b78ebb57d83f2",
-    "textHash": "dc007c99f5c455a6202d0c933359ced339437b34cfaa88f1c908a2b483afcf7b",
-    "model": "gemini-4-argon-medium"
-  },
   "Select valid PDF notes for this task.": {
     "revision": "eba42a80ac576e49f3d71565903542f15b25785b01cd78e56b4ac9518f215dd7",
     "textHash": "8adcb480ed184704bfb2d5feb76aba7896531e79aefd114237c11415f9bf12f0",
     "model": "gemini-4-argon-medium"
+  },
+  "Select valid attachments.": {
+    "revision": "c9a5953c899eb2f21d1bb049cc3776eb465f74c33b56dbcb456fcc993d6bca69",
+    "textHash": "bd61da1d64bcf1ad4ded9ddde73df52c7954a14b3c63024dd74a42dab07614c5",
+    "model": "Gemini 4 Carbon (Medium)"
   },
   "Select valid review notes.": {
     "revision": "f137c6daa545fdda4e618500013f8a8265de1be728ce1abc1807ba31a680def6",
@@ -1422,11 +1442,6 @@
   "The ZIP contains the same file twice.": {
     "revision": "be3ec64fa209e0c1d7e817354920c9c2061de384209e1bfc27128275d66fc30c",
     "textHash": "a558b3eb0a293a5784fcb32ba2a158e030b357e122dd38d1b7559b5b8450bab1",
-    "model": "gemini-4-argon-medium"
-  },
-  "The ZIP expands beyond 64 MB or 5,000 files.": {
-    "revision": "9a3ac520fb486042cfadd1ef5c67adb35fb4555857b1a77ad3fae022d91f3c44",
-    "textHash": "112d9eac85bdf42900ad186e941139db0731371d78ccb609c1decfccd35de877",
     "model": "gemini-4-argon-medium"
   },
   "The agent is editing this task's files. Pause the task before rejecting or editing changes.": {
@@ -1659,15 +1674,10 @@
     "textHash": "7e2eb3004aa8389f5705cb573e615e936fcb2e51169b16b2da9601e1666a4622",
     "model": "codex"
   },
-  "The source archive expands beyond 64 MB or 5,000 files.": {
-    "revision": "d5576b93aa5806816d8900b3199ccf72cd9374a5daea93ccb2a8ae11e12773db",
-    "textHash": "79617d74898d33ff385f39fe92d1dcb76701900e529ab0003203aba9a5f076ca",
-    "model": "codex"
-  },
-  "The source archive is damaged or expands beyond 64 MB.": {
-    "revision": "eadb6392f3298256ae09c865f611c37aa34499db042760163fed841ee00576b2",
-    "textHash": "d79814507866b1a5dce3deb569055623f16d3e9008d5d93d49d2937a2f527680",
-    "model": "codex"
+  "The source archive is damaged.": {
+    "revision": "4c93e0f8fe3de207d1248d27a2fc492bf219c2193f918d83d216fe0a45fe50d8",
+    "textHash": "ee84f17da2f1b072ebb0c6343258a1b2c5cd2ce94e8ef6b5d0b0823ef860c680",
+    "model": "Gemini 4 Carbon (Medium)"
   },
   "The source changed while merging delegated edits. Retry the delegation.": {
     "revision": "299bd73c1f9cea865e42a6810d1e3d38d15811b8326ae6468a3572a93c10d637",
@@ -1678,11 +1688,6 @@
     "revision": "267fae63f7d9b1f5f40599a998c15b2de87bd137e4459a3e223fc1f5d630970a",
     "textHash": "ffea117aa65829ed0a5a1eb0ab6ff28b7e27acab8416c63eb0900444fb455df7",
     "model": "gemini-4-argon-medium"
-  },
-  "The source download exceeds 64 MB.": {
-    "revision": "b26936a8bdae565d5b727ddfaddba6379d24bc830162373fd1d1653a65614d6e",
-    "textHash": "65191b40344547d09355a500680dae7c13fee4c8031164bd7de3ac3698e78bf7",
-    "model": "codex"
   },
   "The source download timed out. Try again or upload the source archive.": {
     "revision": "0b7767dc37e7966b45038ad456c1b5557f3eced117b042ac1e0461d135a666c5",
@@ -1723,6 +1728,11 @@
     "revision": "3fb7a0072c209845dca049ae3414b081d82505587b5f0fbf96bc013728065e5e",
     "textHash": "aa90ded40f3381a27aecbbb6700929f8883320f3929284f4b703ac5beb169b78",
     "model": "codex"
+  },
+  "The target folder is a file.": {
+    "revision": "8d01e341d3bc7cf9a14d842d64a4360e5e072996093f24437419c2b945209e6f",
+    "textHash": "2693e261a6b8d6d78c5eda9dd002d2435d5303e97e6e4a017173efdf290780fd",
+    "model": "Gemini 4 Carbon (Medium)"
   },
   "The task was paused before these instructions were queued. Your draft has been kept.": {
     "revision": "4e3c680e9a4a6bd208f9dbfa95293ff53647b6bd7d60f4094773fae3abf3793e",
@@ -1909,6 +1919,16 @@
     "textHash": "a7abd50b0dca5d01a0398bd22a4092a353b3d856eb085e6cd2622942e5d50b62",
     "model": "gemini-4-argon-medium"
   },
+  "This file no longer exists.": {
+    "revision": "3e33d2651669444978a46dcc763bbeaf74b6062924762bddff4ef24574ed2f6c",
+    "textHash": "b3b165fa4f1b00280e066910cb3585e7ac4f3ea62043b83850408f0ec01ffa41",
+    "model": "Gemini 4 Carbon (Medium)"
+  },
+  "This file or folder no longer exists.": {
+    "revision": "c252f72847179f377382c768340943c4f979a2f998b8cd6d3d5b8dd8259ef045",
+    "textHash": "19dd272d72edd23d4cbd2ab877e401591cf1e34304888cf1dacb1b28ab1772eb",
+    "model": "Gemini 4 Carbon (Medium)"
+  },
   "This folder belongs to a parent Git repository. Select its root folder, or upload a copy.": {
     "revision": "d109a6043370da7683634855415a313759b3c29da33270467d4f33fc57ec81f2",
     "textHash": "07dffbe5a01b13359328045f77e7b91ad847358c9dd0e56fdc26e4b8a2b65904",
@@ -2074,11 +2094,6 @@
     "textHash": "8cc56eb68f61bc4be4544818f628291a139985df546a5147342c4a111c509d0a",
     "model": "Gemini 4 Carbon (Medium)"
   },
-  "This source file is too large to edit here.": {
-    "revision": "875ce2e20bd87b53d127072d4761f82ed0bc012f0be922d13362c8dbc30c019d",
-    "textHash": "e5d45abc9c346c281ef76a22e523ca1f47deb4ef284e6929fa1186bc7819f5fc",
-    "model": "gemini-4-argon-medium"
-  },
   "This source file no longer exists.": {
     "revision": "df1b7e1be5d705617b80039fc451f7ca91c9bee764ba6d55d58007c75c572fda",
     "textHash": "4d8ba45048c090f709123968cc211cce000f350bec32b06f0ba042a8f93d8a14",
@@ -2203,11 +2218,6 @@
     "revision": "e3c186419aa66ec76c952528f17b06cfde12bbc4e12401034d980baf4fb427c4",
     "textHash": "028d1d07b510d67bb9aa85843b58a2c6a92b8d79afe03f48e6065de5af30be17",
     "model": "codex"
-  },
-  "Unused attachments have reached 500 MB. Remove attachments from your drafts before uploading more.": {
-    "revision": "a4ddc5da60509d6c49dea41130fa751da7f751344ad97c22ac92b33fe022e429",
-    "textHash": "43341ed85724f14c98ded6599c930ff1d2b8c085ccf847039a48002b5124c091",
-    "model": "gemini-4-argon-medium"
   },
   "Updates are managed outside Papilot.": {
     "revision": "9a5d9f88e605f0c07ef690236172fa7fcf1b1ce6e1c22cb172b53b46b56f3366",

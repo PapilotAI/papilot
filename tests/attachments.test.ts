@@ -8,9 +8,9 @@ import { Store } from '../src/server/store.ts';
 import { Workspace } from '../src/server/workspace.ts';
 import { Manuscripts } from '../src/server/manuscript.ts';
 import { buildApp, gitQueue } from '../src/server/app.ts';
-import { attachmentIds } from '../src/server/attachments.ts';
+import { attachmentIds, readInlineImage } from '../src/server/attachments.ts';
 import { ClaudeAgent } from '../src/server/agents.ts';
-import { MAX_ATTACHMENT_BYTES, MAX_IMAGE_BYTES, type Task } from '../src/shared.ts';
+import type { Task } from '../src/shared.ts';
 
 const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=', 'base64');
 const headers = { host: '127.0.0.1:7274', origin: 'http://127.0.0.1:7274', 'x-papilot-token': 'csrf' };
@@ -34,13 +34,15 @@ async function fixture() {
   return { dir, store, agent, workspace, app, upload, task, async close() { await app.close(); workspace.close(); store.close(); fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); } };
 }
 
-test('binary uploads enforce CSRF, body limits and safe downloads, and retain Unicode names', async () => {
+test('binary uploads enforce CSRF, stream arbitrary sizes and safe downloads, and retain Unicode names', async () => {
   const f = await fixture();
   try {
     assert.equal((await f.upload('secret.png', PNG, { 'x-papilot-token': 'wrong' })).statusCode, 403);
     assert.equal((await f.upload('empty', Buffer.alloc(0))).statusCode, 400);
-    assert.equal((await f.upload('huge.bin', Buffer.alloc(MAX_ATTACHMENT_BYTES + 1))).statusCode, 413);
-    assert.equal((await f.upload('huge.png', Buffer.concat([PNG, Buffer.alloc(MAX_IMAGE_BYTES)]))).statusCode, 400);
+    // Large images (>5 MB) and large binaries are accepted without artificial size caps.
+    const largeImage = await f.upload('huge.png', Buffer.concat([PNG, Buffer.alloc(6 * 1024 * 1024)]));
+    assert.equal(largeImage.statusCode, 200, largeImage.body);
+    assert.equal(largeImage.json().mime, 'image/png');
     const response = await f.upload('../../公式.png', PNG);
     assert.equal(response.statusCode, 200, response.body);
     const file = response.json();
@@ -68,7 +70,7 @@ test('draft files attach to one task, survive restart, and reach Codex as images
     assert.deepEqual(run.attachments, [image, data]);
     assert.match(run.prompt, /results.csv/);
     // The listing is JSON for the agent, so the path appears escaped there.
-    const listing = run.prompt.split('User-provided attachments (read-only reference material):\n')[1].split('\nRead these files')[0].split('\n');
+    const listing = run.prompt.split('User-provided attachments (reference material):\n')[1].split('\nRead these files')[0].split('\n');
     assert.ok(listing.some(line => (JSON.parse(line) as { path: string }).path === f.workspace.attachments.path(data)));
     assert.deepEqual(f.store.items(f.task.id)[0].meta?.attachments, [image, data]);
     assert.equal(f.workspace.attachments.get('paper', image.id).id, image.id);
@@ -132,4 +134,20 @@ test('Claude receives structured image bytes with text instead of losing non-tex
     assert.equal(messages[0].message.content[0].text.trim(), 'Explain this figure.');
     assert.deepEqual(messages[0].message.content[1], { type: 'image', source: { type: 'base64', media_type: 'image/png', data: PNG.toString('base64') } });
   } finally { agent.close(); fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('readInlineImage skips oversized images gracefully and rejects non-images', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'papilot-inline-image-'));
+  try {
+    const small = path.join(dir, 'small.png');
+    const large = path.join(dir, 'large.png');
+    const text = path.join(dir, 'notes.txt');
+    fs.writeFileSync(small, PNG);
+    fs.writeFileSync(large, Buffer.concat([PNG, Buffer.alloc(4 * 1024 * 1024)]));
+    fs.writeFileSync(text, 'not an image');
+    const ok = await readInlineImage(small);
+    assert.deepEqual(ok, { data: PNG.toString('base64'), mimeType: 'image/png' });
+    assert.equal(await readInlineImage(large), null);
+    await assert.rejects(() => readInlineImage(text), /image format/);
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });

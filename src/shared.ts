@@ -2,10 +2,6 @@ import type { GroupInstructions, NoteGroup } from './note-groups.ts';
 import { isSkillIcon, type SkillIcon } from './skill-icons.ts';
 export type TaskStatus = 'preparing' | 'idle' | 'queued' | 'running' | 'waiting_input' | 'building' | 'reviewing' | 'interrupted' | 'failed' | 'uncertain' | 'deleting';
 export interface Project { id: string; name: string; path: string; createdAt: number; /** For a Markdown document, the author's file that Papilot's copy follows. */ origin?: string }
-export const MAX_ATTACHMENTS = 10;
-export const MAX_ATTACHMENT_BYTES = 25 * 1024 * 1024;
-export const MAX_IMAGE_BYTES = 5 * 1024 * 1024;
-export const MAX_ATTACHMENT_TOTAL = 100 * 1024 * 1024;
 export interface Attachment { id: string; projectId: string; name: string; size: number; mime: string }
 export type UpdateChannel = 'stable' | 'dev';
 export interface UpdateProgress {
@@ -54,9 +50,15 @@ export interface TaskReconciliation {
   sourceBase: string; sourceAccepted: string; base: string; ready: boolean;
   intent?: { mode: 'workspace' | 'commit'; message: string };
 }
-// Adapter-owned IDs; workspace is the backwards-compatible default.
+// Adapter-owned IDs; prefer native auto mode when offered, otherwise full access.
 export type TaskPermissions = string;
 export interface TaskPermissionOption { value: TaskPermissions; label: string; detail: string }
+export function defaultTaskPermissions(options?: TaskPermissionOption[]): TaskPermissions {
+  if (!options?.length) return 'workspace';
+  if (options.some(option => option.value === 'auto')) return 'auto';
+  if (options.some(option => option.value === 'full')) return 'full';
+  return options[0].value;
+}
 /** An agent chosen for a helper step, such as resolving conflicts. */
 export interface HelperChoice { agent: AgentId; model?: string; effort?: string; serviceTier?: string }
 /** A manual relay turn (ChatGPT Pro web): waits for a pasted reply, then hands off to a local agent in the same task. */
@@ -618,7 +620,7 @@ export interface PageReadingLayout { gutter: number; spanning: [number, number][
 // The repository's files, as Git sees them, with the TeX files that are root
 // documents, and the one the paper compiles (null when none is chosen yet).
 export interface RepositoryFile { path: string; root?: true }
-export interface RepositoryFiles { document: string | null; files: RepositoryFile[] }
+export interface RepositoryFiles { document: string | null; files: RepositoryFile[]; folders?: string[] }
 /** A display-only position; the task's original annotation stays unchanged. */
 export interface InFlightMark { note: Annotation; taskId: string; title: string; status: TaskStatus; ready?: true }
 export interface AnnotationGroupState { id: string; createdAt: number; group: NoteGroup | null; groupInstruction?: string }
