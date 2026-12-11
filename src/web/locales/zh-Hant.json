@@ -769,7 +769,7 @@
   "Loading version management…": "正在載入版本管理…",
   "Loading versions…": "正在讀取版本…",
   "Loading workspace statistics…": "正在載入工作區統計…",
-  "Loading…": "正在載入…",
+  "Loading…": "載入中…",
   "Local agent for edits": "用於編輯的本機智慧代理",
   "Local: {status}": "本機：{status}",
   "Location": "位置",

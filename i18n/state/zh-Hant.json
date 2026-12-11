@@ -3155,9 +3155,9 @@
     "model": "manual"
   },
   "Loading…": {
-    "revision": "2b9d6c2f4c5a12c711829e13a3419c3d31b812ad5d56c7a879055fb6b17d1f36",
-    "textHash": "3456fed2e7fac2a0d0bb0ddb6c3784485bc4541653573ee07e78df45e9ee978a",
-    "model": "gemini-4-argon-medium"
+    "revision": "9206744a0d0ad7eab8ed97706ff2a864f1169377a0354f5fbdbaf6adbc500913",
+    "textHash": "1145661d74cab2388df3860d45a66f0aa1af761e9a84b3f082b054648f9fd5c0",
+    "model": "Gemini 4 Carbon (Medium)"
   },
   "Location": {
     "revision": "0e770e745607eefdcc9dc816fa868aa780f04e77315c97c3f37f86fc088cd5d7",
@@ -5230,7 +5230,7 @@
     "model": "gemini-4-argon-medium"
   },
   "Review": {
-    "revision": "4012140223b74f9ddd4a756cd8fca0f6a3a2d7d65a514933d7f2d4eb0f27b4c7",
+    "revision": "1ab912197b1e790b96debf5df0b11dd391f0b29d961bf2da5f830d97b89d6d90",
     "textHash": "a2e30e7d2b14e7111cc10163ad488241acb36162bcea58d96cb0280335a00d72",
     "model": "Gemini 4 Carbon (Medium)"
   },

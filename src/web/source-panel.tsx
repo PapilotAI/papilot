@@ -424,7 +424,9 @@ export function useSourceEdit({ api, projectId, taskId, version, build, head, pd
       } else {
         const result = await api<SourceSave>(`/projects/${projectId}/manuscript/source`, { id, file: file.file, revision: file.revision, text }, undefined, 60000);
         saved = normalize(result.source);
-        compile = { file: saved.file, tree: result.tree, before, since: result.at, lines: result.changed, state: 'building' };
+        if (!liveRef.current || saved.file !== liveRef.current) {
+          compile = { file: saved.file, tree: result.tree, before, since: result.at, lines: result.changed, state: 'building' };
+        }
       }
       browserStorage.removeItem(draftKey(scope, file.file));
       // The save happened even if another passage was opened meanwhile; the
