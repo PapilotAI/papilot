@@ -5,7 +5,7 @@ import type { AgentSession, AgentSessionEvent, AuthStorage, ExtensionFactory, Mo
 import type { Api, ImageContent, Model } from '@mariozechner/pi-ai';
 import type { TaskPermissionOption, TaskPermissions } from '../../shared.ts';
 import { Adapter, type Item, type Thread, type Turn } from '../agents.ts';
-import { imageType } from '../attachments.ts';
+import { readInlineImage } from '../attachments.ts';
 import { AUTH_FILE, GATEWAY_PROVIDER, WRITER_DIR, WriterCredentials, isCustomProvider, isGatewayProvider, customModelUnavailable } from './auth.ts';
 import { CHARTER, COMPACTION } from './charter.ts';
 import { contextBreakdown } from './context.ts';
@@ -53,7 +53,7 @@ const DEFAULT_MODELS: Record<string, string> = {
 };
 const PROVIDER_ORDER = Object.keys(DEFAULT_MODELS);
 const CHORE_TOOLS = new Set(['run_command']);
-const FILE_TOOLS = new Set(['edit_file', 'write_file', 'move_file', 'delete_file', 'add_reference']);
+const FILE_TOOLS = new Set(['edit_file', 'write_file', 'copy_file', 'move_file', 'delete_file', 'add_reference']);
 const PER_PROVIDER = 30;
 // How long a provider's model list is trusted before it is fetched again.
 const CATALOG_TTL = 10 * 60 * 1000;
@@ -108,7 +108,7 @@ export class WriterAgent extends Adapter {
   permissionOptions(): TaskPermissionOption[] {
     return [
       { value: 'workspace', label: 'Paper edits', detail: 'Read, edit manuscript and BibTeX files, compile, view pages and add verified references without asking. Ask before other files change, files are moved or deleted, and before chore mode runs shell commands.' },
-      { value: 'full', label: 'Full access', detail: 'Never ask: every edit, deletion and chore-mode command runs without approval, still only inside the task worktree.' },
+      { value: 'full', label: 'Full access', detail: 'Never ask: read external folders and run every edit, copy, deletion and shell command without approval.' },
     ];
   }
   async taskPermissionConfig(value: TaskPermissions) {
@@ -305,16 +305,19 @@ export class WriterAgent extends Adapter {
     };
   }
 
-  // The tools Pi offers in the next request: run_command only in chore mode.
+  // The tools Pi offers in the next request: run_command is active in full access or chore mode.
   private activate(live: Live) {
-    live.session.setActiveToolsByName(live.tools.filter(name => live.chore || !CHORE_TOOLS.has(name)));
+    live.session.setActiveToolsByName(live.tools.filter(name => live.mode === 'full' || live.chore || !CHORE_TOOLS.has(name)));
     live.choreChanged = false;
   }
 
   private async open(threadId: string, thread: Thread, model: Model<Api>): Promise<Live> {
     const known = this.live.get(threadId);
     const mode: WriterMode = thread.readOnly ? 'read-only' : thread.permissions === 'full' ? 'full' : 'paper';
-    if (known && known.cwd === thread.cwd && (known.mode === 'read-only') === (mode === 'read-only')) { known.mode = mode; return known; }
+    if (known && known.cwd === thread.cwd && (known.mode === 'read-only') === (mode === 'read-only')) {
+      if (known.mode !== mode) { known.mode = mode; this.activate(known); }
+      return known;
+    }
     known?.session.dispose();
     const sdk = this.sdk!, sessions = path.join(this.dir, 'sessions');
     fs.mkdirSync(sessions, { recursive: true });
@@ -427,9 +430,8 @@ export class WriterAgent extends Adapter {
       unsubscribe = this.translate(turn, session, value => { error = value ? redactError(value) : null; }, redactError);
       const pictures: ImageContent[] = [];
       for (const file of images) {
-        const bytes = await fs.promises.readFile(file), mime = imageType(bytes);
-        if (!mime) throw new Error('This image format is not supported.');
-        pictures.push({ type: 'image', data: bytes.toString('base64'), mimeType: mime });
+        const inline = await readInlineImage(file);
+        if (inline) pictures.push({ type: 'image', data: inline.data, mimeType: inline.mimeType });
       }
       // The paper map opens the request: whole the first time, then only what
       // changed. Earlier maps stay in the history, so the provider's prompt
@@ -580,7 +582,7 @@ const resultText = (result: any) => (result?.content || []).filter((part: { type
 
 /** A tool call as Papilot shows it: file changes, commands, page views, the rest by name. */
 export function toolItem(id: string, name: string, args: Record<string, any>): Item {
-  if (FILE_TOOLS.has(name)) return { id, type: 'fileChange', changes: [{ path: String(args.path || args.bib_file || args.from || '') }], status: 'inProgress' };
+  if (FILE_TOOLS.has(name)) return { id, type: 'fileChange', changes: [{ path: String(args.path || args.to || args.bib_file || args.from || '') }], status: 'inProgress' };
   if (name === 'run_command') return { id, type: 'commandExecution', command: String(args.command || ''), status: 'inProgress' };
   if (name === 'view_pages') return { id, type: 'dynamicToolCall', tool: 'view_pdf', arguments: args, status: 'inProgress' };
   const label: Record<string, string> = { paper_outline: 'Outline', read_file: 'Read', search_text: 'Search text', search_source: 'Search source', find_references: 'Find references', list_files: 'List files',

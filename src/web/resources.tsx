@@ -15,6 +15,11 @@ export function Resource({ route, children }: { route: string; children: (url: s
   return children(resolve ? value?.route === route ? value.url : undefined : route);
 }
 
+export function useResourceLink() {
+  const link = useContext(Resources)?.link;
+  return (route: string) => (link ? link(route) : route);
+}
+
 export function ResourceLink({ route, ...props }: Omit<AnchorHTMLAttributes<HTMLAnchorElement>, 'href' | 'target' | 'rel'> & { route: string }) {
   const link = useContext(Resources)?.link;
   return <a {...props} href={link ? link(route) : route} target={link ? undefined : '_blank'} rel="noreferrer"/>;

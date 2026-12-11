@@ -1,5 +1,5 @@
 import { useId, useState } from 'react';
-import { type RuntimeStatus, type Task, type TaskPermissions } from '../shared.ts';
+import { defaultTaskPermissions, type RuntimeStatus, type Task, type TaskPermissions } from '../shared.ts';
 import { Icon } from './icons.tsx';
 import { t } from './i18n.ts';
 import { savePermissionPreference } from './agent-preferences.ts';
@@ -57,6 +57,7 @@ function permissionDetail(detail: string) {
     "Disable the command sandbox and bypass tool approvals, subject to managed settings.": t("Bypass sandbox and approvals"),
     "Read, edit manuscript and BibTeX files, compile, view pages and add verified references without asking. Ask before other files change, files are moved or deleted, and before chore mode runs shell commands.": t("Manuscript edits run; other changes ask first"),
     "Never ask: every edit, deletion and chore-mode command runs without approval, still only inside the task worktree.": t("Never ask; stays in the task worktree"),
+    "Never ask: read external folders and run every edit, copy, deletion and shell command without approval.": t("Never ask; reads external folders and runs tools without approval"),
   };
   return messages[detail] || '';
 }
@@ -85,12 +86,13 @@ export function TaskPermissionOptions({ task, runtime, disabled, save, onSaved, 
   const busy = ['running', 'waiting_input', 'building', 'uncertain', 'queued', 'deleting'].includes(task.status);
   if (task.mode === 'review') return null;
   // A task being prepared starts in a moment; it cannot be paused.
-  return <PermissionOptions runtime={runtime} value={task.permissions || 'workspace'} disabled={disabled || busy || task.status === 'preparing' || saving} hint={busy ? t('Pause to change') : undefined}
+  const fallback = defaultTaskPermissions(runtime?.permissionOptions);
+  return <PermissionOptions runtime={runtime} value={task.permissions || fallback} disabled={disabled || busy || task.status === 'preparing' || saving} hint={busy ? t('Pause to change') : undefined}
     onChange={async permissions => {
       setSaving(true); onSaving(true);
       try {
         const saved = await save(permissions);
-        savePermissionPreference(saved.agent || 'codex', saved.permissions || 'workspace'); onSaved(saved);
+        savePermissionPreference(saved.agent || 'codex', saved.permissions || fallback); onSaved(saved);
       }
       catch (error) { reportError(error); }
       finally { refresh(); setSaving(false); onSaving(false); }

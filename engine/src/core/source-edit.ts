@@ -10,7 +10,7 @@ import type { PageState, SourceExcerpt, SourceEditRequest, SourceFileRead, Sourc
 const hash = (value: string | Buffer) => createHash("sha256").update(value).digest("hex");
 const revision = (value: Buffer | null) => hash(value === null ? Buffer.from([0]) : Buffer.concat([Buffer.from([1]), value]));
 type SavedEdit = { request: string; file: string; expected: string | null; target: string; applied: boolean };
-const MAX_FILE = 2_000_000, BOM = Buffer.from([0xef, 0xbb, 0xbf]);
+const BOM = Buffer.from([0xef, 0xbb, 0xbf]);
 
 /** A whole file edited as text, with \n line breaks, as bytes in the file's
  *  own line endings and with its byte order mark. */
@@ -66,7 +66,6 @@ export class SourceEdits {
     const current = readBytes(safePath(task.worktree, unit.file));
     const original = textOf(this.app.repo.blob(round.after, unit.file)), text = textOf(current);
     if (original === null || text === null) throw new Error("This change has no editable text source.");
-    if (Buffer.byteLength(text) > 2_000_000) throw new Error("This source file is too large for inline editing.");
     const lines = splitLines(text), prior = splitLines(original);
     const [start, end] = unit.whole_file ? [0, lines.length] : sourceRange(prior, lines, unit.ops[0][3], unit.ops.at(-1)![4]);
     return { round: number, change, file: unit.file, revision: revision(current), start, end, text: lines.slice(start, end).join("") };
@@ -75,7 +74,7 @@ export class SourceEdits {
   save(name: string, input: SourceEditRequest) {
     return this.app.exclusive(async () => {
       const identity = input.id;
-      if (!/^[A-Za-z0-9-]{1,80}$/.test(identity) || typeof input.text !== "string" || input.text.includes("\0") || input.text.length > 200000)
+      if (!/^[A-Za-z0-9-]{1,80}$/.test(identity) || typeof input.text !== "string" || input.text.includes("\0"))
         throw new Error("Invalid source edit.");
       const request = hash(JSON.stringify(input));
       let saved = this.app.store.one<{ task: string; data: SavedEdit }>("SELECT task,data FROM source_edits WHERE id=?", identity);
@@ -106,7 +105,6 @@ export class SourceEdits {
     if (!round) throw new Error("This task has no review yet.");
     const current = readBytes(safePath(task.worktree, file));
     if (current === null) throw new Error("This source file no longer exists.");
-    if (current.length > MAX_FILE) throw new Error("This source file is too large to edit here.");
     const text = textOf(current);
     if (text === null) throw new Error("This file is not text that can be edited here.");
     const base = this.app.repo.blob(task.base, file), before = this.app.repo.blob(round.before, file), after = this.app.repo.blob(round.after, file);
@@ -136,7 +134,7 @@ export class SourceEdits {
   saveFile(name: string, input: SourceFileSave): Promise<PageState & { source: SourceFileRead }> {
     return this.app.exclusive(async () => {
       const identity = input.id;
-      if (!/^[A-Za-z0-9-]{1,80}$/.test(identity) || typeof input.text !== "string" || input.text.includes("\0") || input.text.length > MAX_FILE)
+      if (!/^[A-Za-z0-9-]{1,80}$/.test(identity) || typeof input.text !== "string" || input.text.includes("\0"))
         throw new Error("Invalid source edit.");
       const request = hash(JSON.stringify(input));
       let saved = this.app.store.one<{ task: string; data: SavedEdit }>("SELECT task,data FROM source_edits WHERE id=?", identity);
@@ -145,13 +143,9 @@ export class SourceEdits {
         // A round after the one the file was read in leaves the save valid
         // while the file is unchanged, which its revision proves.
         const { task } = this.writable(name, this.app.review.latestRound(name)?.number ?? input.round), current = readBytes(safePath(task.worktree, input.file));
-        if (current === null || current.length > MAX_FILE || textOf(current) === null) throw new Error("This file is not text that can be edited here.");
+        if (current === null || textOf(current) === null) throw new Error("This file is not text that can be edited here.");
         if (revision(current) !== input.revision) throw new Error("The source changed while you were editing. Your draft is kept.");
-        // The text's length counts characters; the file is the encoded bytes,
-        // which multi-byte characters and CRLF line endings make longer.
-        // Refuse before publishing a file the editor could not read back.
         const target = fileBytes(current, input.text);
-        if (target.length > MAX_FILE) throw new Error("This source file is too large to edit here.");
         const data: SavedEdit = { request, file: input.file, expected: current.toString("base64"), target: target.toString("base64"), applied: false };
         this.app.store.execute("INSERT INTO source_edits(id,task,data) VALUES(?,?,?)", identity, name, JSON.stringify(data));
         saved = { task: name, data };

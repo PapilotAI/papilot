@@ -53,7 +53,8 @@ test('Grok launches native wrappers and resumes with restricted permissions in a
   try {
     await agent.start();
     const { thread } = await agent.request('thread/start', { cwd: dir, taskPermissions: 'full', developerInstructions: 'Only edit this paper.' });
-    for (const taskPermissions of ['full', 'workspace']) {
+    assert.deepEqual(agent.permissionOptions().map(o => o.value), ['workspace', 'auto', 'full']);
+    for (const taskPermissions of ['full', 'auto', 'workspace']) {
       const completed = new Promise<any>(resolve => {
         const listener = (message: any) => {
           if (message.method !== 'turn/completed') return;
@@ -66,17 +67,23 @@ test('Grok launches native wrappers and resumes with restricted permissions in a
       assert.equal((await completed).status, 'completed');
     }
     const calls = records(), prompts = calls.filter(call => call.method === 'session/prompt');
-    assert.equal(prompts.length, 2);
-    assert.deepEqual(prompts.map(call => call.sessionId), [thread.id, thread.id]);
-    assert.notEqual(prompts[0].pid, prompts[1].pid, 'revoking YOLO must use a fresh process');
-    assert.deepEqual(prompts.map(call => call.meta), [{ yoloMode: true, autoMode: false }, { yoloMode: false, autoMode: false }]);
+    assert.equal(prompts.length, 3);
+    assert.deepEqual(prompts.map(call => call.sessionId), [thread.id, thread.id, thread.id]);
+    assert.notEqual(prompts[0].pid, prompts[1].pid, 'changing from YOLO to Auto must use a fresh process');
+    assert.notEqual(prompts[1].pid, prompts[2].pid, 'changing from Auto to Workspace must use a fresh process');
+    assert.deepEqual(prompts.map(call => call.meta), [
+      { yoloMode: true, autoMode: false },
+      { yoloMode: false, autoMode: true },
+      { yoloMode: false, autoMode: false },
+    ]);
     assert.equal(prompts[0].prompt[0].text, 'Only edit this paper.\n\n---\n\n' + prompt);
     assert.equal(prompts[1].prompt[0].text, prompt);
+    assert.equal(prompts[2].prompt[0].text, prompt);
     const resumed = calls.find(call => call.method === 'session/resume');
     assert.equal(resumed.sessionId, thread.id);
     assert.equal(resumed.cwd, dir);
     const launches = calls.filter(call => call.method === 'started');
-    assert.equal(launches.length, 3, 'discovery and each task worker use the same launcher');
+    assert.equal(launches.length, 4, 'discovery and each task worker use the same launcher');
     for (const call of launches) assert.deepEqual(call.args, ['--no-auto-update', 'agent', '--no-leader', 'stdio']);
   } finally {
     agent.close();

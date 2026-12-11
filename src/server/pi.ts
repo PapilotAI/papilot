@@ -7,7 +7,7 @@ import { agentPath, execCommand, killTree, spawnCommand } from '../../bin/agent-
 import { piExecutable, PI_MIN_VERSION, supportedPi } from '../../bin/pi-cli.mjs';
 import { Adapter, toolItem, type Item, type Thread, type Turn } from './agents.ts';
 import { DATA } from './paths.ts';
-import { imageType } from './attachments.ts';
+import { readInlineImage } from './attachments.ts';
 import type { TaskPermissions } from '../shared.ts';
 
 type RecordValue = Record<string, any>;
@@ -183,11 +183,12 @@ export class PiAgent extends Adapter {
       }
       await rpc.request('set_thinking_level', { level: effort || this.defaultEffort });
       if (aborted || settled) return;
-      const nativeImages = images.map(file => {
-        const bytes = fs.readFileSync(file), mimeType = imageType(bytes);
-        if (!mimeType) throw new Error('Pi could not read the attached image.');
-        return { type: 'image', data: bytes.toString('base64'), mimeType };
-      });
+      const nativeImages: Array<{ type: 'image'; data: string; mimeType: string }> = [];
+      for (const file of images) {
+        let inline: Awaited<ReturnType<typeof readInlineImage>>;
+        try { inline = await readInlineImage(file); } catch { throw new Error('Pi could not read the attached image.'); }
+        if (inline) nativeImages.push({ type: 'image', data: inline.data, mimeType: inline.mimeType });
+      }
       const response = await rpc.request('prompt', { message: text, ...(nativeImages.length ? { images: nativeImages } : {}) }, 0);
       if (response?.disposition === 'handled') {
         handled = true;

@@ -1,12 +1,12 @@
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 
-// Which of Papilot Writer's actions run without asking. Writing prose is the
-// agent's job, so reading anything in the task worktree and editing the
-// paper's LaTeX, Typst, Markdown or BibTeX runs freely. Changes whose effects are hard to see in a review of
-// the text, such as data, scripts, packages, build settings, binaries,
-// overwrites, moves, deletions and commands, ask the author first. Nothing
-// may reach outside the worktree or into Git's or Papilot's state.
+// Which of Papilot Writer's actions run without asking. Reading files anywhere
+// on this computer (the paper, attachments, experiment folders or other papers)
+// is always allowed. Writing prose in the task worktree runs freely; changes
+// whose effects are hard to see in a review of the text ask in paper mode and
+// run freely in full access mode. Writes stay out of Git's internal `.git/`.
 
 /** An error the model reads in a tool result; the author never sees it, so it is not translated. */
 export const toolError = (message: string) => new Error(message);
@@ -30,6 +30,8 @@ export const isText = (file: string) => TEXT.has(path.extname(file).toLowerCase(
 
 /** A path inside the worktree: its absolute and worktree-relative forms. */
 export interface Inside { abs: string; rel: string }
+/** Any readable path on the host: worktree-relative when inside, else absolute. */
+export interface ReadablePath { abs: string; rel: string; inside: boolean }
 
 // The nearest existing ancestor's real path, so a symlink cannot lead out.
 function realAncestor(target: string) {
@@ -38,6 +40,20 @@ function realAncestor(target: string) {
     try { return path.join(fs.realpathSync(current), path.relative(current, target)); }
     catch { const parent = path.dirname(current); if (parent === current) return target; current = parent; }
   }
+}
+
+/** Resolves any readable path: worktree-relative, `~/...`, or absolute anywhere on the machine. */
+export function resolveReadPath(cwd: string, file: string): ReadablePath {
+  if (typeof file !== 'string' || !file.trim()) throw toolError('Give a file or folder path.');
+  if (file.includes('\0')) throw toolError('The path contains a NUL character.');
+  const root = fs.realpathSync(cwd);
+  const raw = file.trim().replace(/^@/, '');
+  const expanded = raw === '~' ? os.homedir() : /^~[\\/]/.test(raw) ? path.join(os.homedir(), raw.slice(2)) : raw;
+  const abs = path.resolve(root, expanded);
+  const real = realAncestor(abs);
+  const rel = path.relative(root, real);
+  const inside = !rel.startsWith('..') && !path.isAbsolute(rel);
+  return { abs, rel: inside ? (rel ? rel.split(path.sep).join('/') : '.') : abs, inside };
 }
 
 /** Resolves a path the model gave against the worktree, or throws why not. */

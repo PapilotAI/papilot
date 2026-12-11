@@ -51,11 +51,12 @@ Leave the key blank to reuse it for the saved endpoint. Retyping the same addres
 
 ## Task permissions
 
-Open the model picker and select **Permissions** before creating a task or sending its next message (pause a running task first):
+Open the model picker and select **Permissions** before creating a task or sending its next message (pause a running task first). New tasks default to an agent's native **Auto** mode when offered, and otherwise **Full access** when offered:
 
-- **Papilot Writer** defaults to **Paper edits** (`.tex`, `.bib` and `.ltx` edits run freely inside the worktree; deletions, non-LaTeX files and shell commands ask in Chat first) and also offers **Full access** (still confined to the task worktree).
-- **Codex** defaults to **Workspace access** (`workspace-write` sandbox with `on-request` approvals) and offers **Full access**.
-- **Claude** and **GLM** default to **Sandboxed edits** on macOS, Linux and WSL (`Accept edits` without a command sandbox on native Windows) and offer bypass mode.
-- **ACP and CLI agents** expose their advertised native modes (such as **Default**, **Auto edit**, **Allow all** or **YOLO**), forwarding interactive tool approvals and questions directly into the task conversation.
+- **Papilot Writer** defaults to **Full access** (read external folders and symlinks on the machine, and run every edit, copy, deletion and shell command in the task worktree without approval) and also offers **Paper edits** (`.tex`, `.bib` and `.ltx` edits run freely; deletions, non-manuscript files and shell commands ask in Chat first).
+- **Codex** defaults to **Full access** and also offers **Workspace access** (`workspace-write` sandbox with `on-request` approvals).
+- **Claude** defaults to **Auto** (`auto` permission mode) and also offers **Sandboxed edits** (or **Accept edits** on native Windows) and **Full access** (bypass mode). **GLM** omits Claude's native auto classifier and defaults to **Full access**.
+- **Grok** defaults to **Auto** (`autoMode`) and also offers **Workspace** and **YOLO** (`Full access`).
+- **ACP and CLI agents** default to **Auto** when advertised by the agent, otherwise **Full access** when available, and expose all native modes (such as **Default**, **Auto edit**, **Allow all** or **YOLO**), forwarding interactive tool approvals and questions directly into the task conversation.
 
 Permission choices are remembered per agent in your browser or desktop app without affecting `/ai-review` tasks, which always run read-only. Next: customize instructions, memory and uploads in [Skills, Memory & Attachments](skills-and-memory.md).

@@ -11,7 +11,7 @@ import { pathToFileURL } from 'node:url';
 import type { AccountInfo, ModelInfo, Options, PermissionResult, SDKMessage, SDKRateLimitInfo, SDKUserMessage } from '@anthropic-ai/claude-agent-sdk';
 import { AGENT_NAMES, type TaskPermissions, type TaskPermissionOption } from '../shared.ts';
 import { DATA, ROOT } from './paths.ts';
-import { imageType } from './attachments.ts';
+import { readInlineImage } from './attachments.ts';
 import { ClaudeText } from './claude-text.ts';
 import { antigravityLimits } from './antigravity-usage.ts';
 import { reviewPdfInstruction, type ReviewSnapshot } from './ai-review.ts';
@@ -66,7 +66,7 @@ export abstract class Adapter extends EventEmitter implements AgentRuntime {
   protected threads = new Map<string, Thread>();
   protected turns = new Map<string, Turn>();
   abstract start(): Promise<void>;
-  protected abstract run(turn: Turn, thread: Thread, text: string, effort: string | null, images: string[], aiReview?: AiReviewTurn): void;
+  protected abstract run(turn: Turn, thread: Thread, text: string, effort: string | null, images: string[], aiReview?: AiReviewTurn, attachments?: string[]): void;
   protected account(): unknown { return { account: null, requiresOpenaiAuth: false }; }
   protected models(): unknown { return { data: [] }; }
   protected limits(): unknown { throw new Error('This agent does not report usage.'); }
@@ -93,6 +93,7 @@ export abstract class Adapter extends EventEmitter implements AgentRuntime {
       if (params.model !== undefined) thread.model = params.model || null;
       const text = (params.input || []).filter((part: { text?: unknown }) => typeof part.text === 'string').map((part: { text: string }) => part.text).join('\n');
       const images = (params.input || []).filter((part: { type?: string; path?: string }) => part.type === 'localImage' && typeof part.path === 'string').map((part: { path: string }) => part.path);
+      const attachments = Array.isArray(params.attachmentPaths) ? params.attachmentPaths.filter((file: unknown): file is string => typeof file === 'string') : [];
       const turn: Turn = { id: randomUUID(), threadId: String(params.threadId), clientId: params.clientUserMessageId, status: 'inProgress', stop: () => {} };
       turn.stop = () => this.finish(turn, 'interrupted');
       this.turns.set(turn.id, turn);
@@ -100,7 +101,7 @@ export abstract class Adapter extends EventEmitter implements AgentRuntime {
       const settings = { ...thread, cwd: params.cwd || thread.cwd };
       setImmediate(() => {
         if (turn.status !== 'inProgress') return;
-        try { this.run(turn, settings, text, params.effort || null, images, params.aiReview); }
+        try { this.run(turn, settings, text, params.effort || null, images, params.aiReview, attachments); }
         catch (error) { this.finish(turn, 'failed', error instanceof Error ? error.message : String(error)); }
       });
       return { turn: { id: turn.id } };
@@ -217,20 +218,23 @@ export class ClaudeAgent extends Adapter {
         : this.cli
         ? 'Automatically approve edits and sandboxed commands. Other permission requests are denied in print mode.'
         : 'Automatically approve edits and sandboxed commands. Ask before other actions.' },
+      { value: 'auto', label: 'Auto', detail: 'Approve safe operations' },
       { value: 'full', label: 'Bypass permissions', detail: 'Disable the command sandbox and bypass tool approvals, subject to managed settings.' },
     ];
   }
   async taskPermissionConfig(value: TaskPermissions) {
+    if (!this.permissionOptions().some(option => option.value === value)) throw new Error('This agent does not support the selected permissions.');
     return { thread: { taskPermissions: value }, turn: { taskPermissions: value } };
   }
   private nativePermissions(thread: Thread) {
     const full = !thread.readOnly && thread.permissions === 'full';
+    const auto = !thread.readOnly && thread.permissions === 'auto';
     // Native Windows has no Claude command sandbox. Keep acceptEdits and its
     // approval rules; requiring an unavailable sandbox prevents even startup.
     // WSL runs the Linux backend and retains the strict sandbox configuration.
-    return { permissionMode: full ? 'bypassPermissions' as const : 'acceptEdits' as const,
+    return { permissionMode: full ? 'bypassPermissions' as const : auto ? 'auto' as const : 'acceptEdits' as const,
       ...(full ? { allowDangerouslySkipPermissions: true } : {}),
-      sandbox: full || this.platform === 'win32' ? { enabled: false } : { enabled: true, failIfUnavailable: true, autoAllowBashIfSandboxed: true, allowUnsandboxedCommands: false,
+      sandbox: full || auto || this.platform === 'win32' ? { enabled: false } : { enabled: true, failIfUnavailable: true, autoAllowBashIfSandboxed: true, allowUnsandboxedCommands: false,
         ...(thread.webSearch ? { network: { allowedDomains: ['*'] } } : {}) } };
   }
   protected name = 'Claude';
@@ -394,9 +398,8 @@ export class ClaudeAgent extends Adapter {
     try {
       const content: Record<string, unknown>[] = [{ type: 'text', text }];
       for (const file of images) {
-        const bytes = await fs.promises.readFile(file), mime = imageType(bytes);
-        if (!mime) throw new Error('This image format is not supported.');
-        content.push({ type: 'image', source: { type: 'base64', media_type: mime, data: bytes.toString('base64') } });
+        const inline = await readInlineImage(file);
+        if (inline) content.push({ type: 'image', source: { type: 'base64', media_type: inline.mimeType, data: inline.data } });
       }
       // System instructions can be as long as the manuscript; argv cannot.
       let promptFile: string | undefined;
@@ -476,9 +479,8 @@ export class ClaudeAgent extends Adapter {
       const prompt = images.length ? (async function* (): AsyncGenerator<SDKUserMessage> {
         const content: Array<Exclude<SDKUserMessage['message']['content'], string>[number]> = [{ type: 'text', text }];
         for (const file of images) {
-          const bytes = await fs.promises.readFile(file), mime = imageType(bytes);
-          if (!mime) throw new Error('This image format is not supported.');
-          content.push({ type: 'image', source: { type: 'base64', media_type: mime, data: bytes.toString('base64') } });
+          const inline = await readInlineImage(file);
+          if (inline) content.push({ type: 'image', source: { type: 'base64', media_type: inline.mimeType, data: inline.data } });
         }
         yield { type: 'user', message: { role: 'user', content }, parent_tool_use_id: null, session_id: turn.threadId };
       })() : text;
@@ -628,6 +630,9 @@ export function glmEndpoint(env: NodeJS.ProcessEnv = process.env) {
 const GLM_KEY = 'GLM needs a GLM Coding Plan or API key: start Papilot with ZHIPU_API_KEY (open.bigmodel.cn) or ZAI_API_KEY (api.z.ai) set.';
 export class GlmAgent extends ClaudeAgent {
   protected name = 'GLM';
+  permissionOptions(): TaskPermissionOption[] {
+    return super.permissionOptions().filter(option => option.value !== 'auto');
+  }
   constructor(load: () => Promise<typeof import('@anthropic-ai/claude-agent-sdk')['query']> = () => loadClaude(true), private env: NodeJS.ProcessEnv = process.env,
     platform: NodeJS.Platform = process.platform) { super(load, () => null, undefined, platform); }
   detect() { return Boolean(glmEndpoint(this.env)); }
@@ -737,10 +742,10 @@ export class AntigravityAgent extends Adapter {
   protected models() {
     return { data: this.catalog.map(model => ({ model: model.model, displayName: model.displayName, isDefault: model.isDefault, supportedReasoningEfforts: model.efforts.map(effort => ({ reasoningEffort: effort })), defaultReasoningEffort: model.defaultEffort })) };
   }
-  protected run(turn: Turn, thread: Thread, text: string, effort: string | null, images: string[], aiReview?: AiReviewTurn) {
+  protected run(turn: Turn, thread: Thread, text: string, effort: string | null, images: string[], aiReview?: AiReviewTurn, attachments: string[] = []) {
     // Attachments and the preserved review PDF can live outside the worktree.
     // Grant access to individual files for this invocation only.
-    const permissions = thread.readOnly ? 'plan' : aiReview ? 'workspace' : thread.permissions || 'workspace';
+    const permissions = thread.readOnly ? 'plan' : aiReview || this.isolation ? 'workspace' : thread.permissions || 'workspace';
     const full = permissions === 'full';
     const settings: Record<string, unknown> = { toolPermission: full ? 'always-proceed' : 'request-review', allowNonWorkspaceAccess: full, enableTerminalSandbox: false };
     const allow: string[] = [];
@@ -754,6 +759,16 @@ export class AntigravityAgent extends Adapter {
         for (const [index, file] of files.entries()) text = text.replaceAll(images[index], file);
         text += '\n\nOpen the attached images with your file/image tools: ' + files.map(file => JSON.stringify(file)).join(', ') + '. If your tools cannot view an image, tell the user rather than guessing what it contains.';
         allow.push(...files.map(file => `read_file(${file})`));
+      }
+      for (const file of attachments) {
+        if (images.includes(file)) continue;
+        try {
+          const resolved = fs.realpathSync(file);
+          if (fs.statSync(resolved).isFile() && !/[()*\r\n]/.test(resolved)) {
+            if (resolved !== file) text = text.replaceAll(file, resolved);
+            allow.push(`read_file(${resolved})`);
+          }
+        } catch { /* Missing attachment handled by prompt/tool error. */ }
       }
     } catch (error) { this.finish(turn, 'failed', error instanceof Error ? error.message : String(error)); return; }
     if (aiReview) {

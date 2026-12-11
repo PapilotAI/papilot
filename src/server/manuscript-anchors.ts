@@ -36,7 +36,7 @@ async function compiledText(manuscripts: Manuscripts, projectId: string, key: st
   try { input = safePath(build.root, relative); } catch { return null; }
   try {
     const stat = await fs.stat(input);
-    if (!stat.isFile() || stat.size > 2_000_000) return null;
+    if (!stat.isFile()) return null;
     return await fs.readFile(input, 'utf8');
   } catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null; throw error; }
 }

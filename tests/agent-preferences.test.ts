@@ -38,13 +38,16 @@ test('legacy choices migrate once to the selected model or resolved host default
   }
 });
 
-test('permissions are restored only for the matching agent and available modes', () => {
+test('permissions default to auto when offered, else full, and restore per-agent choices', () => {
   const store = storage();
-  const runtime: RuntimeStatus = { connected: true, authenticated: true, account: null, error: null, models: [], permissionOptions: [{ value: 'full', label: 'Full access', detail: '' }] };
-  savePermissionPreference('codex', 'full', store);
-  assert.equal(readPermissionPreference('codex', runtime, store), 'full');
-  assert.equal(readPermissionPreference('claude', runtime, store), 'workspace');
+  const fullOnly: RuntimeStatus = { connected: true, authenticated: true, account: null, error: null, models: [], permissionOptions: [{ value: 'workspace', label: 'Workspace', detail: '' }, { value: 'full', label: 'Full access', detail: '' }] };
+  const withAuto: RuntimeStatus = { connected: true, authenticated: true, account: null, error: null, models: [], permissionOptions: [{ value: 'workspace', label: 'Workspace', detail: '' }, { value: 'auto', label: 'Auto', detail: '' }, { value: 'full', label: 'Full access', detail: '' }] };
+  assert.equal(readPermissionPreference('codex', fullOnly, store), 'full');
+  assert.equal(readPermissionPreference('claude', withAuto, store), 'auto');
+  savePermissionPreference('codex', 'workspace', store);
+  assert.equal(readPermissionPreference('codex', fullOnly, store), 'workspace');
+  assert.equal(readPermissionPreference('claude', fullOnly, store), 'full');
   assert.equal(readPermissionPreference('codex', undefined, store), 'workspace');
-  assert.equal(readPermissionPreference('codex', { ...runtime, permissionOptions: [] }, store), 'workspace');
-  assert.equal(readPermissionPreference('codex', runtime, store), 'full', 'a temporary missing capability does not erase the choice');
+  assert.equal(readPermissionPreference('codex', { ...fullOnly, permissionOptions: [] }, store), 'workspace');
+  assert.equal(readPermissionPreference('codex', fullOnly, store), 'workspace', 'a temporary missing capability does not erase the choice');
 });

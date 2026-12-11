@@ -1,5 +1,5 @@
 import { useSyncExternalStore } from 'react';
-import { AGENT_IDS, type AgentId, type AgentModel, type RuntimeStatus, type TaskPermissions } from '../shared.ts';
+import { AGENT_IDS, defaultTaskPermissions, type AgentId, type AgentModel, type RuntimeStatus, type TaskPermissions } from '../shared.ts';
 import { browserStorage } from './storage.ts';
 
 type Storage = Pick<typeof browserStorage, 'getItem' | 'setItem' | 'removeItem'>;
@@ -44,7 +44,7 @@ export function saveModelPreferences(agent: AgentId, model: string, value: Model
 }
 export function readPermissionPreference(agent: AgentId, runtime?: RuntimeStatus, storage: Storage = browserStorage): TaskPermissions {
   const value = storage.getItem(permissionKey(agent));
-  return value && runtime?.permissionOptions?.some(option => option.value === value) ? value : 'workspace';
+  return value && runtime?.permissionOptions?.some(option => option.value === value) ? value : defaultTaskPermissions(runtime?.permissionOptions);
 }
 export function savePermissionPreference(agent: AgentId, value: TaskPermissions, storage: Storage = browserStorage) {
   storage.setItem(permissionKey(agent), value); changed();

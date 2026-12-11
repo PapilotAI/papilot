@@ -1,6 +1,6 @@
 import { agentLabel, agentOff, canReviewWith } from './agent-choice.ts';
 import { type ReactNode, useEffect, useRef, useState } from 'react';
-import { AGENT_IDS, effectiveServiceTier, modelServiceTier, type AgentId, type RuntimeStatus, type Task } from '../shared.ts';
+import { AGENT_IDS, defaultTaskPermissions, effectiveServiceTier, modelServiceTier, type AgentId, type RuntimeStatus, type Task } from '../shared.ts';
 import { AgentPicker } from './agent-picker.tsx';
 import { t } from './i18n.ts';
 import type { RefreshUsage } from './usage.tsx';
@@ -75,12 +75,12 @@ export function TaskModelPicker({ task, runtime, runtimes, disabled, reconnectin
     queue.current = queue.current.then(async () => {
       try {
         remember(saved.current);
-        if (task.mode !== 'review') savePermissionPreference(agent, task.permissions || 'workspace');
-        const runtime = runtimes[nextAgent], model = runtime?.models.find(model => id ? model.id === id : model.isDefault);
+        if (task.mode !== 'review') savePermissionPreference(agent, task.permissions || defaultTaskPermissions(runtime?.permissionOptions));
+        const nextRuntime = runtimes[nextAgent], model = nextRuntime?.models.find(model => id ? model.id === id : model.isDefault);
         const preference = readModelPreferences(nextAgent, id, model);
         await switchAgent({ agent: nextAgent, model: id, effort: preference ? taskEffort(preference.effort, model) : '',
           ...(nextAgent === 'codex' ? { serviceTier: modelServiceTier(model, preference?.serviceTier) } : {}),
-          permissions: task.mode === 'review' ? 'workspace' : readPermissionPreference(nextAgent, runtime), stop: true });
+          permissions: task.mode === 'review' ? 'workspace' : readPermissionPreference(nextAgent, nextRuntime), stop: true });
       }
       catch (error) { reportError(error); }
       finally { switchPending.current = false; setSwitching(false); onSaving(false); refresh(); }
@@ -97,7 +97,7 @@ export function TaskModelPicker({ task, runtime, runtimes, disabled, reconnectin
   }));
   return <><AgentPicker refreshUsage={refreshUsage} agents={options} agent={agent}
     permissions={permissions}
-    permissionMode={task.mode !== 'review' ? task.permissions || 'workspace' : undefined}
+    permissionMode={task.mode !== 'review' ? task.permissions || defaultTaskPermissions(runtime?.permissionOptions) : undefined}
     model={choice.model || ''} effort={choice.effort || ''} serviceTier={agent === 'codex' ? choice.serviceTier || 'default' : undefined}
     disabled={disabled || switching} reconnecting={reconnecting} onReconnect={onReconnect} description={pending.current ? t('Saving…') : t('Next turn')}
     onSelect={select}

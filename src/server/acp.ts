@@ -8,7 +8,7 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import type { AgentId, TaskPermissionOption, TaskPermissions } from '../shared.ts';
 import { Adapter, findExecutable, type Item, type Thread, type Turn } from './agents.ts';
-import { imageType } from './attachments.ts';
+import { readInlineImage } from './attachments.ts';
 import { ROOT, VERSION } from './paths.ts';
 
 interface Choice { value: string; name: string }
@@ -470,9 +470,8 @@ export class AcpAgent extends Adapter {
       const prompt: any[] = [{ type: 'text', text: thread.started ? text : `${thread.instructions}\n\n---\n\n${text}` }];
       if (images.length && !this.capabilities.promptCapabilities?.image) throw new Error(`This ${this.name} version does not support image input. Update it, or send the images to another agent.`);
       for (const file of images) {
-        const bytes = await fs.promises.readFile(file), mimeType = imageType(bytes);
-        if (!mimeType) throw new Error('This image format is not supported.');
-        prompt.push({ type: 'image', data: bytes.toString('base64'), mimeType });
+        const inline = await readInlineImage(file);
+        if (inline) prompt.push({ type: 'image', data: inline.data, mimeType: inline.mimeType });
       }
       if (stopped) return this.finish(turn, 'interrupted');
       // Image loading may outlive the transport. Keep this session unstarted
