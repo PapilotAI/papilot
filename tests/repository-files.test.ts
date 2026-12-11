@@ -45,13 +45,14 @@ async function setup() {
   store.saveProject({ id: 'paper', name: 'Paper', path: repo, createdAt: 1 });
   const updates = new Updates({ root: process.cwd(), data: dist, version: '9.9.9', port: 0, supported: false, busy: () => false, shutdown() {}, latest: async () => '9.9.9', install: async () => '' });
   const diagnostics = new Diagnostics(async () => ({ version: '9.9.9', ok: true, checks: [] }));
+  const manuscripts = new Manuscripts();
   const listener = { kind: 'local' as const, port: 0, publicOrigin: 'https://remote.example.ts.net', owner: 'owner@example' };
   const app = await buildApp({
     store, workspace, updates, diagnostics,
     systemRequirements: async () => ({ platform: 'linux', checks: [] }),
     latexInstallation: async () => null,
     phitexVersion: async () => null,
-    manuscripts: new Manuscripts(),
+    manuscripts,
     csrf: 'csrf-token',
     serialGit: gitQueue(),
     dist,
@@ -68,9 +69,10 @@ async function setup() {
     async close() {
       updates.close();
       await app.close();
+      await manuscripts.stop();
       workspace.close();
       store.close();
-      fs.rmSync(dir, { recursive: true, force: true });
+      fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
     },
   };
 }
@@ -103,9 +105,24 @@ test('project files support streaming multipart uploads (single, folder, large, 
     assert.equal(bigRes.status, 200);
     assert.equal(fs.statSync(path.join(f.repo, 'figures/arch.png')).size, big.length);
 
-    // Guardrails: reject writes into .git or outside the project folder.
+    // Guardrails: reject writes into .git (directly or via an in-repo symlink) or outside the project folder.
     for (const bad of ['../escape.tex', '.git/config', 'sub/../../escape.tex']) {
       assert.throws(() => safeProjectPath(f.repo, bad), /paper folder|\.git|valid file path/);
+    }
+    if (process.platform !== 'win32') {
+      fs.symlinkSync(path.join(f.repo, '.git'), path.join(f.repo, 'git-link'));
+      assert.throws(() => safeProjectPath(f.repo, 'git-link/config'), /\.git/);
+      fs.unlinkSync(path.join(f.repo, 'git-link'));
+
+      // Replacing an existing executable script preserves its mode bits on POSIX.
+      const scriptPath = path.join(f.repo, 'build.sh');
+      fs.writeFileSync(scriptPath, '#!/bin/sh\necho old\n', { mode: 0o755 });
+      const scriptForm = new FormData();
+      scriptForm.append('file', new Blob(['#!/bin/sh\necho new\n']), 'build.sh');
+      const scriptRes = await fetch(`${f.url}/api/projects/paper/files/upload`, { method: 'POST', headers: f.headers, body: scriptForm });
+      assert.equal(scriptRes.status, 200);
+      assert.equal(fs.statSync(scriptPath).mode & 0o777, 0o755);
+      fs.unlinkSync(scriptPath);
     }
     const badDir = new FormData();
     badDir.append('file', new Blob(['x']), 'a.txt');
@@ -200,6 +217,17 @@ test('project files support folder creation, rename, delete, raw preview/downloa
     assert.equal(delFolder.status, 200);
     assert.equal(fs.existsSync(path.join(f.repo, 'assets')), false);
     assert.equal((await fetch(`${f.url}/api/projects/paper/files/delete`, { method: 'POST', headers: json, body: JSON.stringify({ path: '.git' }) })).status, 400);
+
+    // Leading-space filename must not collide with the trimmed sibling on POSIX.
+    if (process.platform !== 'win32') {
+      fs.writeFileSync(path.join(f.repo, ' notes.tex'), 'spaced');
+      fs.writeFileSync(path.join(f.repo, 'notes.tex'), 'plain');
+      const delSpaced = await fetch(`${f.url}/api/projects/paper/files/delete`, { method: 'POST', headers: json, body: JSON.stringify({ path: ' notes.tex' }) });
+      assert.equal(delSpaced.status, 200);
+      assert.equal(fs.existsSync(path.join(f.repo, ' notes.tex')), false);
+      assert.equal(fs.existsSync(path.join(f.repo, 'notes.tex')), true);
+      fs.unlinkSync(path.join(f.repo, 'notes.tex'));
+    }
 
     // Non-local reveal (e.g. forwarded by Tailscale) returns unavailable instead of executing an OS opener.
     const remoteReveal = await f.app.inject({

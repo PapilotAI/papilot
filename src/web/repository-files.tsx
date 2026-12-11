@@ -75,6 +75,7 @@ function useRepositoryFiles(api: Api, projectId: string, version: unknown, open:
   const request = useRef(0), read = useRef<unknown>(undefined);
   const apply = useCallback((files: RepositoryFiles) => {
     if (!Array.isArray(files?.files)) return;
+    request.current++;
     setValue({
       document: typeof files.document === 'string' ? files.document : null,
       files: files.files.filter(file => typeof file?.path === 'string'),
@@ -283,6 +284,8 @@ export function RepositoryFilesMenu({ api, projectId, version, shownDocument, ed
     } catch (failure) {
       setActionError(failure instanceof Error ? failure.message : String(failure));
       setStatus(null);
+      void reload();
+      onChanged?.();
     } finally { setBusy(false); }
   }
 

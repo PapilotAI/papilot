@@ -57,10 +57,15 @@ function realAncestor(target: string) {
 
 /** Validates and resolves a relative POSIX path inside the repository root,
  *  refusing path traversal and writes into `.git/`. */
-export function safeProjectPath(root: string, value: unknown, { allowSymlink = false, leafEntry = false }: { allowSymlink?: boolean; leafEntry?: boolean } = {}): { abs: string; rel: string } {
+export function safeProjectPath(
+  root: string,
+  value: unknown,
+  { allowSymlink = false, leafEntry = false, normalizeBackslash = process.platform === 'win32' }: { allowSymlink?: boolean; leafEntry?: boolean; normalizeBackslash?: boolean } = {},
+): { abs: string; rel: string } {
   if (typeof value !== 'string') throw new Error('Enter a valid file path.');
-  const normalized = value.replace(/\\/g, '/').replace(/^\/+|\/+$/g, '').trim();
-  if (!normalized || normalized.length > 4000 || /[\x00-\x1f]/.test(normalized)) throw new Error('Enter a valid file path.');
+  const raw = normalizeBackslash ? value.replace(/\\/g, '/') : value;
+  const normalized = raw.replace(/^\/+|\/+$/g, '');
+  if (!normalized || !normalized.trim() || normalized.length > 4000 || /[\x00-\x1f]/.test(normalized)) throw new Error('Enter a valid file path.');
   const parts = normalized.split('/');
   if (parts.some(part => !part || part === '.' || part === '..' || part.includes(':'))) throw new Error('Enter a valid file path.');
   if (parts.some(part => part.toLowerCase() === '.git')) throw new Error('Files inside .git cannot be changed here.');
@@ -75,6 +80,9 @@ export function safeProjectPath(root: string, value: unknown, { allowSymlink = f
     const rel = path.relative(realRoot, checked);
     if (leafEntry ? (rel.startsWith('..') || path.isAbsolute(rel)) : (!rel || rel.startsWith('..') || path.isAbsolute(rel))) {
       throw new Error('Path must stay inside the paper folder.');
+    }
+    if (rel && rel.split(path.sep).some(part => part.toLowerCase() === '.git')) {
+      throw new Error('Files inside .git cannot be changed here.');
     }
   }
   return { abs: lexical, rel: parts.join('/') };
@@ -165,7 +173,7 @@ export async function uploadRepositoryFiles(
     }
     const relative = baseDir ? `${baseDir}/${cleaned}` : cleaned;
     let abs: string, rel: string;
-    try { ({ abs, rel } = safeProjectPath(root, relative)); }
+    try { ({ abs, rel } = safeProjectPath(root, relative, { normalizeBackslash: true })); }
     catch (error) {
       for await (const _chunk of part.file) { /* Drain before throwing so Fastify returns JSON cleanly. */ }
       throw error;
@@ -179,6 +187,9 @@ export async function uploadRepositoryFiles(
     const temp = path.join(path.dirname(abs), `.papilot-upload-${randomUUID()}.tmp`);
     try {
       await pipeline(part.file, fs.createWriteStream(temp, { flags: 'wx', mode: 0o644 }), { signal });
+      if (existing?.isFile()) {
+        await fs.promises.chmod(temp, existing.mode & 0o777).catch(() => undefined);
+      }
       await fs.promises.rename(temp, abs);
       uploaded.push(rel);
     } catch (error) {

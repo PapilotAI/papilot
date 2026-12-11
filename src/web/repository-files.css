@@ -39,7 +39,7 @@
 .repo-row-actions{position:absolute;top:50%;right:2px;transform:translateY(-50%);display:flex;align-items:center;gap:1px}
 .repo-row-actions>.icon-button,.repo-row-actions>.repo-state{display:grid;place-items:center;width:24px;height:24px;border-radius:var(--r)}
 .repo-row.folder>.repo-row-head>.repo-row-actions,.repo-row.file>.repo-row-head>.repo-row-actions>.repo-hover-action{opacity:0;transition:opacity .12s}
-.repo-row-head:hover>.repo-row-actions,.repo-row-head:focus-within>.repo-row-actions,
+.repo-row.folder>.repo-row-head:hover>.repo-row-actions,.repo-row.folder>.repo-row-head:focus-within>.repo-row-actions,
 .repo-row.file>.repo-row-head:hover>.repo-row-actions>.repo-hover-action,.repo-row.file>.repo-row-head:focus-within>.repo-row-actions>.repo-hover-action{opacity:1}
 .repo-row-actions>.repo-compile>svg{width:14px;height:14px}
 .repo-row-actions>.repo-compile{color:var(--green)}

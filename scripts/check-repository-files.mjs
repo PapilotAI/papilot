@@ -108,6 +108,12 @@ try {
   await expect(files.getByRole('button', { name: 'letter', exact: true })).toHaveAttribute('aria-expanded', 'false');
   await expect(files.getByRole('button', { name: 'plot.png', exact: true })).toHaveCount(0);
   await files.getByRole('button', { name: 'figures', exact: true }).click();
+  // Folder row actions become visible on hover and keyboard focus on desktop.
+  const figuresHead = files.locator('.repo-row.folder', { has: page.getByRole('button', { name: 'figures', exact: true }) }).locator('>.repo-row-head');
+  await figuresHead.hover();
+  await expect.poll(() => figuresHead.locator('>.repo-row-actions').evaluate(el => getComputedStyle(el).opacity)).toBe('1');
+  await figuresHead.getByRole('button', { name: 'Upload files to figures', exact: true }).focus();
+  await expect.poll(() => figuresHead.locator('>.repo-row-actions').evaluate(el => getComputedStyle(el).opacity)).toBe('1');
   // Images open in the inline preview dialog rather than being disabled.
   const plotButton = files.getByRole('button', { name: 'plot.png', exact: true });
   await expect(plotButton).toBeEnabled();

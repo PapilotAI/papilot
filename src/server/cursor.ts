@@ -146,7 +146,11 @@ export class CursorAgent extends Adapter {
       const agent = await this.agent(turn.threadId, thread.cwd, model, Boolean(thread.readOnly) || thread.permissions !== 'full', Boolean(thread.ephemeral));
       // Cursor's harness prompt stays in place: the first turn carries Papilot's instructions.
       const prompt = thread.started ? text : `${thread.instructions}\n\n---\n\n${text}`;
-      const attached = (await Promise.all(images.map(file => readInlineImage(file)))).filter((item): item is NonNullable<typeof item> => Boolean(item));
+      const attached: Array<{ data: string; mimeType: 'image/png' | 'image/jpeg' | 'image/gif' | 'image/webp' }> = [];
+      for (const file of images) {
+        const inline = await readInlineImage(file);
+        if (inline) attached.push(inline);
+      }
       if (stopped) return;
       run = await agent.send(attached.length ? { text: prompt, images: attached } : prompt, { ...(model ? { model } : {}), onDelta: ({ update }) => {
         if (update.type !== 'text-delta' || !update.text) return;

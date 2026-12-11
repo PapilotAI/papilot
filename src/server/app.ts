@@ -1427,6 +1427,10 @@ export async function buildApp(options: AppOptions) {
           uploadRepositoryFiles(current.path, request.files(), request.query.dir, controller.signal)));
         refreshManuscript(current.id);
         return { uploaded, ...(await listProjectFiles(current.id)) };
+      } catch (error) {
+        // Earlier parts of a multi-file upload may already have landed on disk.
+        refreshManuscript(current.id);
+        throw error;
       } finally { request.raw.off('aborted', aborted); reply.raw.off('close', closed); }
     });
   });
