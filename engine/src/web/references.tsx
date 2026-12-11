@@ -162,7 +162,7 @@ export function risks(
     if (cite.unit)
       result.set(cite.unit, [
         ...(result.get(cite.unit) ?? []),
-        { label: `\\cite{${cite.key}}`, reasons: [t("No bibliography entry has this key.")] },
+        { label: cite.file.toLowerCase().endsWith(".typ") ? `@${cite.key}` : `\\cite{${cite.key}}`, reasons: [t("No bibliography entry has this key.")] },
       ]);
   return result;
 }
@@ -444,7 +444,7 @@ export function ReferenceBanner({ references, checks, pending, confirmed = {}, c
             ))}
             {references.missing.map((cite, i) => (
               <li key={`missing-${i}`}>
-                {link(cite.unit, `\\cite{${cite.key}}`)} — {t("No bibliography entry has this key.")}{" "}
+                {link(cite.unit, cite.file.toLowerCase().endsWith(".typ") ? `@${cite.key}` : `\\cite{${cite.key}}`)} — {t("No bibliography entry has this key.")}{" "}
                 <span className="muted">{where(cite)}</span>
               </li>
             ))}

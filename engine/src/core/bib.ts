@@ -1,4 +1,16 @@
 import path from "node:path";
+import { formatOf } from "./config.ts";
+import {
+  resolveTypstTarget,
+  splitTypstArgs,
+  typstBalanced,
+  typstBibliographies,
+  typstIncludes,
+  typstLabels,
+  typstLocalImports,
+  typstMathSpans,
+  typstSource,
+} from "./markup.ts";
 import { deepestNode } from "./outline.ts";
 import { compact, doiOf, plain } from "./verify.ts";
 import type {
@@ -228,6 +240,246 @@ export function parseBib(text: string, file = "", macros = defaultMacros()): Bib
   return entries;
 }
 
+const unquoteYaml = (raw: string) => {
+  const trimmed = raw.trim();
+  if (trimmed.startsWith('"')) {
+    let out = "";
+    for (let i = 1; i < trimmed.length; i++) {
+      if (trimmed[i] === "\\" && i + 1 < trimmed.length) {
+        out += trimmed[++i];
+      } else if (trimmed[i] === '"') {
+        return out;
+      } else {
+        out += trimmed[i];
+      }
+    }
+    return out;
+  }
+  if (trimmed.startsWith("'")) {
+    let out = "";
+    for (let i = 1; i < trimmed.length; i++) {
+      if (trimmed[i] === "'" && trimmed[i + 1] === "'") {
+        out += "'";
+        i++;
+      } else if (trimmed[i] === "'") {
+        return out;
+      } else {
+        out += trimmed[i];
+      }
+    }
+    return out;
+  }
+  // Strip trailing inline YAML comment preceded by whitespace.
+  return trimmed.replace(/\s+#.*$/, "").trim();
+};
+
+const splitYamlList = (inner: string) => {
+  const items: string[] = [];
+  let start = 0, quote = "";
+  for (let i = 0; i < inner.length; i++) {
+    const ch = inner[i];
+    if (quote) {
+      if (quote === '"' && ch === "\\") { i++; continue; }
+      if (quote === "'" && ch === "'" && inner[i + 1] === "'") { i++; continue; }
+      if (ch === quote) quote = "";
+      continue;
+    }
+    if (ch === '"' || ch === "'") quote = ch;
+    else if (ch === ",") {
+      items.push(inner.slice(start, i));
+      start = i + 1;
+    }
+  }
+  items.push(inner.slice(start));
+  return items;
+};
+
+/** Parses Typst's Hayagriva YAML bibliography format (`.yml` / `.yaml`) into BibEntry records. */
+export function parseHayagriva(text: string): BibEntry[] {
+  const entries: BibEntry[] = [];
+  const rawLines = text.split(/\r?\n/);
+  interface Draft {
+    key: string;
+    type: string;
+    start: number;
+    end: number;
+    fields: Map<string, string>;
+    authors: string[];
+    parentType: string;
+    parentTitle: string;
+  }
+  let current: Draft | null = null;
+  let section = "";
+  let sectionIndent = -1;
+  let pendingAuthor: { name?: string; given?: string } | null = null;
+
+  const flushAuthor = () => {
+    if (!current || !pendingAuthor) return;
+    const full = pendingAuthor.given
+      ? `${pendingAuthor.given} ${pendingAuthor.name ?? ""}`.trim()
+      : (pendingAuthor.name ?? "").trim();
+    if (full) current.authors.push(full);
+    pendingAuthor = null;
+  };
+  const flush = () => {
+    if (!current) return;
+    flushAuthor();
+    if (current.authors.length && !current.fields.has("author"))
+      current.fields.set("author", current.authors.join(" and "));
+    if (current.parentTitle && !current.fields.has("journal") && !current.fields.has("booktitle")) {
+      const venue = /proceedings|book|anthology|collection/i.test(current.parentType)
+        ? "booktitle"
+        : "journal";
+      current.fields.set(venue, current.parentTitle);
+    }
+    const date = current.fields.get("date");
+    if (date && !current.fields.has("year")) {
+      const year = /\b(\d{4})\b/.exec(date)?.[1];
+      if (year) current.fields.set("year", year);
+    }
+    const fields: BibField[] = [...current.fields].map(([name, value]) => ({
+      name,
+      value,
+      resolved: value,
+    }));
+    entries.push({
+      key: current.key,
+      type: current.type,
+      fields,
+      lines: [current.start, current.end],
+    });
+    current = null;
+    section = "";
+    sectionIndent = -1;
+  };
+
+  for (let i = 0; i < rawLines.length; i++) {
+    const lineNo = i + 1;
+    const raw = rawLines[i];
+    const trimmed = raw.trim();
+    if (!trimmed || trimmed.startsWith("#") || trimmed === "---" || trimmed === "...") continue;
+    const indent = raw.length - raw.trimStart().length;
+
+    if (indent === 0) {
+      // Allow unquoted keys containing `:` (e.g. `smith:2020:`) by matching up to the final `:`.
+      const head = /^("[^"]+"|'[^']+'|[^#\s][^#]*?):\s*(?:#.*)?$/.exec(trimmed);
+      if (head) {
+        flush();
+        current = {
+          key: unquoteYaml(head[1]),
+          type: "misc",
+          start: lineNo,
+          end: lineNo,
+          fields: new Map(),
+          authors: [],
+          parentType: "",
+          parentTitle: "",
+        };
+      }
+      continue;
+    }
+    if (!current) continue;
+    current.end = lineNo;
+
+    if (section && indent <= sectionIndent && !trimmed.startsWith("-")) {
+      flushAuthor();
+      section = "";
+      sectionIndent = -1;
+    }
+
+    // List item under a section (e.g. `author:\n  - Smith, Alice` or `parent:\n  - type: proceedings`).
+    if (trimmed.startsWith("- ") || trimmed === "-") {
+      const item = trimmed.slice(1).trim();
+      if (section === "author") {
+        flushAuthor();
+        const kv = /^([A-Za-z0-9_-]+)\s*:\s*(.*)$/.exec(item);
+        if (kv) {
+          pendingAuthor = {};
+          const k = kv[1].toLowerCase(), v = unquoteYaml(kv[2]);
+          if (k === "name") pendingAuthor.name = v;
+          else if (k === "given-name") pendingAuthor.given = v;
+        } else if (item) {
+          current.authors.push(unquoteYaml(item));
+        }
+      } else if (section === "parent") {
+        const kv = /^([A-Za-z0-9_-]+)\s*:\s*(.*)$/.exec(item);
+        if (kv) {
+          const k = kv[1].toLowerCase(), v = unquoteYaml(kv[2]);
+          if (k === "type" && v && !current.parentType) current.parentType = v;
+          else if (k === "title" && v && !current.parentTitle) current.parentTitle = v;
+        }
+      }
+      continue;
+    }
+
+    const kv = /^([A-Za-z0-9_-]+)\s*:\s*(.*)$/.exec(trimmed);
+    if (!kv) continue;
+    const k = kv[1].toLowerCase(), val = kv[2].trim();
+
+    if (section) {
+      if (section === "author") {
+        const v = unquoteYaml(val);
+        pendingAuthor ??= {};
+        if (k === "name") pendingAuthor.name = v;
+        else if (k === "given-name") pendingAuthor.given = v;
+      } else if (section === "serial-number") {
+        const v = unquoteYaml(val);
+        if (k === "doi" && v) current.fields.set("doi", v);
+        else if (k === "arxiv" && v) {
+          current.fields.set("eprint", v);
+          current.fields.set("archiveprefix", "arXiv");
+        } else if ((k === "isbn" || k === "issn") && v) current.fields.set(k, v);
+      } else if (section === "parent") {
+        const v = unquoteYaml(val);
+        if (k === "type" && v && !current.parentType) current.parentType = v;
+        else if (k === "title" && v && !current.parentTitle) current.parentTitle = v;
+      } else if ((section === "title" || section === "url") && k === "value") {
+        const v = unquoteYaml(val);
+        if (v) current.fields.set(section, v);
+      }
+      // Never let nested subkeys (such as `url.date` or `organization.type`) overwrite top-level fields.
+      continue;
+    }
+
+    if (!val || val.startsWith("#")) {
+      section = k;
+      sectionIndent = indent;
+      continue;
+    }
+    if (k === "type") {
+      current.type = unquoteYaml(val).toLowerCase() || "misc";
+    } else if (k === "author") {
+      if (val.startsWith("[") && val.endsWith("]")) {
+        for (const item of splitYamlList(val.slice(1, -1))) {
+          const clean = unquoteYaml(item);
+          if (clean) current.authors.push(clean);
+        }
+      } else {
+        const clean = unquoteYaml(val);
+        if (clean) current.authors.push(clean);
+      }
+    } else if (k === "arxiv") {
+      const v = unquoteYaml(val);
+      if (v) {
+        current.fields.set("eprint", v);
+        current.fields.set("archiveprefix", "arXiv");
+      }
+    } else {
+      const mapped =
+        k === "issue" ? "number" : k === "page-range" ? "pages" : k;
+      const v = unquoteYaml(val);
+      if (v) current.fields.set(mapped, v);
+    }
+  }
+  flush();
+  return entries;
+}
+
+const isYamlBib = (file: string) => /\.ya?ml$/i.test(file);
+function parseBibliography(text: string, file = "", macros?: Macros): BibEntry[] {
+  return isYamlBib(file) ? parseHayagriva(text) : parseBib(text, file, macros);
+}
+
 export interface EntryChange {
   key: string;
   oldKey?: string;
@@ -444,7 +696,99 @@ function citeCommands(source: string) {
   }
   return found;
 }
-export function citations(text: string, file: string) {
+const insideRanges = (ranges: readonly [number, number][], at: number) => {
+  let low = 0,
+    high = ranges.length - 1;
+  while (low <= high) {
+    const mid = (low + high) >> 1;
+    if (ranges[mid][1] <= at) low = mid + 1;
+    else if (ranges[mid][0] > at) high = mid - 1;
+    else return ranges[mid];
+  }
+  return undefined;
+};
+
+// Typst citations in comment/raw-blanked source: explicit `#cite(<key>, ...)`
+// and shorthand `@key` / `@key[supplement]`, skipping internal document labels.
+function typstCiteCommands(source: string, excludeLabels?: ReadonlySet<string>): Command[] {
+  const found: Command[] = [];
+  const math = typstMathSpans(source);
+  const occupied: [number, number][] = [];
+
+  for (const match of source.matchAll(/(?<![A-Za-z0-9_.-])#?cite\s*\(/g)) {
+    const before = source.slice(Math.max(0, match.index - 20), match.index);
+    if (/(?:^|[^\w-])(?:set|show|let)\s+$/.test(before)) continue;
+    const open = match.index + match[0].length - 1;
+    const close = typstBalanced(source, open, "(", ")");
+    if (close < 0) continue;
+    const args = source.slice(open + 1, close);
+    // Find positional `<key>` or `label("key")` regardless of named-argument order.
+    let key = "";
+    for (const part of splitTypstArgs(args)) {
+      const trimmed = part.trim();
+      if (!trimmed || /^[A-Za-z_][A-Za-z0-9_-]*\s*:/.test(trimmed)) continue;
+      const m = /^<([A-Za-z0-9_\-:.]+)>$/.exec(trimmed) ?? /^label\s*\(\s*"([^"]+)"\s*\)$/.exec(trimmed);
+      if (m) { key = m[1]; break; }
+    }
+    if (!key) continue;
+    const keyAt = open + 1 + args.indexOf(key);
+    const notes: string[] = [];
+    const supBracket = /(?:^|,)\s*supplement\s*:\s*\[/.exec(args);
+    if (supBracket) {
+      const supOpen = open + 1 + supBracket.index + supBracket[0].length - 1;
+      const supClose = typstBalanced(source, supOpen, "[", "]");
+      if (supClose > supOpen) notes.push(source.slice(supOpen + 1, supClose));
+    } else {
+      const supStr = /(?:^|,)\s*supplement\s*:\s*"((?:\\.|[^"\\])*)"/.exec(args);
+      if (supStr) notes.push(supStr[1]);
+    }
+    const form = /(?:^|,)\s*form\s*:\s*"(prose|author|year)"/.exec(args)?.[1];
+    found.push({
+      name: form ? "citet" : "cite",
+      start: match.index,
+      end: close + 1,
+      keys: [{ key, at: keyAt }],
+      notes,
+    });
+    if (!occupied.length || match.index >= occupied.at(-1)![1])
+      occupied.push([match.index, close + 1]);
+  }
+
+  for (const match of source.matchAll(/(?<![A-Za-z0-9._%+\\-])@([A-Za-z0-9_][A-Za-z0-9_\-:.]*)/g)) {
+    const at = match.index;
+    if (insideRanges(math, at) || insideRanges(occupied, at)) continue;
+    if (source[at + match[0].length] === "/") continue; // Package spec like @preview/pkg:1.0.0
+    const key = match[1].replace(/[.:]+$/, "");
+    if (!key || excludeLabels?.has(key)) continue;
+    let end = at + 1 + key.length;
+    const notes: string[] = [];
+    if (source[end] === "[") {
+      const close = typstBalanced(source, end, "[", "]");
+      if (close > end) {
+        notes.push(source.slice(end + 1, close));
+        end = close + 1;
+      }
+    }
+    found.push({
+      name: "cite",
+      start: at,
+      end,
+      keys: [{ key, at: at + 1 }],
+      notes,
+    });
+  }
+  return found.sort((a, b) => a.start - b.start);
+}
+
+export function citations(text: string, file: string, excludeLabels?: ReadonlySet<string>) {
+  if (formatOf(file) === "typst") {
+    const source = typstSource(text),
+      lineAt = lines(source),
+      labels = excludeLabels ?? new Set(typstLabels(source).map((l) => l.name));
+    return typstCiteCommands(source, labels).flatMap((command) =>
+      command.keys.map(({ key, at }) => ({ key, file, line: lineAt(at) })),
+    );
+  }
   const source = texSource(text),
     lineAt = lines(source);
   return citeCommands(source).flatMap((command) => command.keys.map(({ key, at }) => ({ key, file, line: lineAt(at) })));
@@ -595,21 +939,180 @@ function prose(source: string, from: number, to: number, commands: Command[], ma
     .trim();
 }
 
+const TYPST_BLOCK =
+  /\n[ \t]*\n|(?:^|\n)[ \t]*=+[ \t]+[^\n]*|(?:^|\n)[ \t]*(?:[-+]|\d+\.)[ \t]+|(?:^|\n)[ \t]*#(?:import|include|set|show|let|bibliography|pagebreak|colbreak|outline)\b[^\n]*|caption\s*:\s*\[/g;
+const TYPST_PUNCTUATION = /[.!?](?=["'’”)\]}]*(?:\s|$|#footnote\b))|[。！？]/g;
+const TYPST_NOT_PROSE = /(?<![A-Za-z0-9_.-])#(?:set|show|let|table|grid|stack|align|bibliography|import|include|outline)\s*:?\s*(?:[A-Za-z0-9_.-]+\s*(?:=\s*)?)?\(/g;
+
+function typstLayout(source: string): Layout {
+  const notes: [number, number][] = [];
+  for (const match of source.matchAll(/#footnote\s*\[/g)) {
+    const open = match.index + match[0].length;
+    if (notes.length && open < notes.at(-1)![1]) continue;
+    const close = typstBalanced(source, open - 1, "[", "]");
+    notes.push([open, close >= 0 ? close : source.length]);
+  }
+  const math = typstMathSpans(source);
+  const ends = (from: number, to: number, top: boolean) => {
+    const found: number[] = [];
+    TYPST_PUNCTUATION.lastIndex = from;
+    for (let match; (match = TYPST_PUNCTUATION.exec(source)) && match.index < to; ) {
+      if (insideRanges(math, match.index) || (top && insideRanges(notes, match.index))) continue;
+      if (match[0] === "." && ABBREVIATION.test(source.slice(Math.max(from, match.index - 12), match.index))) continue;
+      found.push(match.index + 1);
+    }
+    return found;
+  };
+  const bounds = [...source.matchAll(TYPST_BLOCK)]
+    .map((m): [number, number] => [m.index, m.index + m[0].length])
+    .filter(([at]) => !insideRanges(notes, at) && !insideRanges(math, at))
+    .sort((a, b) => a[0] - b[0]);
+  return {
+    notes,
+    bounds,
+    ends: ends(0, source.length, true),
+    endsIn: (from: number, to: number) => ends(from, to, false),
+    note: (at: number) => insideRanges(notes, at),
+  };
+}
+
+function typstProse(
+  source: string,
+  from: number,
+  to: number,
+  commands: Command[],
+  map: Layout,
+  labels: ReadonlySet<string>,
+) {
+  const own = map.note(from);
+  const cuts: { start: number; end: number; text: string }[] = [];
+  for (const command of commands) {
+    if (command.end <= from || command.start >= to) continue;
+    const keys = [...new Set(command.keys.map((k) => k.key))].join(", "),
+      [pre, post] = command.notes.length > 1 ? command.notes : ["", command.notes[0] ?? ""];
+    cuts.push({
+      start: command.start,
+      end: command.end,
+      text: `\u0000${pre.trim() ? pre.trim() + " " : ""}${keys}${post.trim() ? ", " + post.trim() : ""}\u0001`,
+    });
+  }
+  for (const [open, close] of map.notes) {
+    if (open > from && close < to && (!own || own[0] !== open)) {
+      const command = source.lastIndexOf("#footnote", open);
+      if (command >= 0) cuts.push({ start: command, end: close + 1, text: "" });
+    }
+  }
+  cuts.sort((a, b) => a.start - b.start);
+  let text = "",
+    at = from;
+  for (const cut of cuts) {
+    if (cut.end <= at) continue;
+    text += source.slice(at, Math.max(at, cut.start)) + cut.text;
+    at = Math.max(at, cut.end);
+  }
+  text += source.slice(at, to);
+  return text
+    .replace(/(?<!\\)\$(?:\\.|[^$\\])*\$/g, (span) => {
+      const inner = span.slice(1, -1);
+      return inner.includes("\n") || (/^\s/.test(inner) && /\s$/.test(inner)) ? " [formula] " : inner;
+    })
+    .replace(/#ref\s*\(\s*<[^>]+>(?:[^)]*)\)/g, "[ref]")
+    .replace(/(?<![A-Za-z0-9._%+\\-])@([A-Za-z0-9_][A-Za-z0-9_\-:.]*)(?:\[[^\]]*\])?/g, (match, raw: string) => {
+      const key = raw.replace(/[.:]+$/, "");
+      return labels.has(key) ? "[ref]" + raw.slice(key.length) : match;
+    })
+    .replace(/<[A-Za-z0-9_\-:.]+>/g, "")
+    .replace(/#(?:emph|strong|underline|strike|smallcaps|highlight|sub|super|text)\b(?:\([^)]*\))?\[([^\]]*)\]/g, "$1")
+    .replace(/\*([^*\n]+)\*/g, "$1")
+    .replace(/(?<![A-Za-z0-9])_([^_\n]+)_(?![A-Za-z0-9])/g, "$1")
+    .replace(/\\([*_$#@<>\\~])/g, "$1")
+    .replace(/~/g, " ")
+    .replace(/\$/g, "")
+    .replace(/\u0000/g, "[")
+    .replace(/\u0001/g, "]")
+    .replace(/\s+([,.;:!?)])/g, "$1")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+function typstDocumentMeta(read: (file: string) => string | null, main: string) {
+  const files: string[] = [];
+  const bibs: string[] = [];
+  const labels = new Set<string>();
+  const scanned = new Set<string>();
+  let full = false;
+
+  const collectBibs = (file: string, source: string) => {
+    const found = typstBibliographies(source);
+    if (found.full) full = true;
+    for (const target of found.paths) {
+      const resolved = resolveTypstTarget(read, file, target, main);
+      if (!resolved || !/\.(?:bib|ya?ml)$/i.test(resolved)) continue;
+      if (!bibs.includes(resolved)) bibs.push(resolved);
+    }
+  };
+  const scanImports = (file: string, text: string, codeMode = false) => {
+    for (const imported of typstLocalImports(text, codeMode)) {
+      const target = resolveTypstTarget(read, file, imported, main);
+      if (!target || scanned.has(target)) continue;
+      scanned.add(target);
+      const body = read(target);
+      if (body == null) continue;
+      collectBibs(target, typstSource(body));
+      scanImports(target, body, true);
+    }
+  };
+  const walk = (file: string) => {
+    if (files.includes(file)) return;
+    const text = read(file);
+    if (text == null) return;
+    files.push(file);
+    scanned.add(file);
+    const source = typstSource(text);
+    collectBibs(file, source);
+    for (const label of typstLabels(source)) labels.add(label.name);
+    scanImports(file, text, false);
+    for (const included of typstIncludes(text)) {
+      const target = resolveTypstTarget(read, file, included, main);
+      if (target) walk(target);
+    }
+  };
+  walk(main);
+  return { files, bibs, full, labels };
+}
+
+function typstExcludedLabels(
+  labels: ReadonlySet<string>,
+  entries: Map<string, BibEntry[]>,
+) {
+  const bibKeys = new Set<string>();
+  for (const list of entries.values()) for (const entry of list) bibKeys.add(entry.key);
+  const excluded = new Set<string>();
+  for (const label of labels) if (!bibKeys.has(label)) excluded.add(label);
+  return excluded;
+}
+
 /** A place the document cites works, with the sentence that makes the claim. */
 export interface CitingSentence { keys: string[]; file: string; line: number; section: string | null; sentence: string }
 /** Every sentence that cites works, in reading order, with all the works it
  * cites, for checking what they say against it. \nocite adds to the
  * bibliography without a claim, so it is left out. */
 export function citingSentences(doc: Document): CitingSentence[] {
-  const { files } = documentFiles((f) => doc.read(f), doc.main),
-    found: CitingSentence[] = [];
+  const isTypst = formatOf(doc.main) === "typst";
+  const meta = isTypst ? typstDocumentMeta((f) => doc.read(f), doc.main) : null;
+  const { files } = meta ?? documentFiles((f) => doc.read(f), doc.main);
+  const excludeLabels = meta
+    ? typstExcludedLabels(meta.labels, bibliographyEntries((f) => doc.read(f), meta.bibs))
+    : undefined;
+  const found: CitingSentence[] = [];
   for (const file of files) {
     const text = doc.read(file);
     if (text == null) continue;
-    const source = texSource(text),
+    const typst = formatOf(file) === "typst";
+    const source = typst ? typstSource(text) : texSource(text),
       lineAt = lines(source),
-      commands = citeCommands(source),
-      map = layout(text, source),
+      commands = typst ? typstCiteCommands(source, excludeLabels) : citeCommands(source),
+      map = typst ? typstLayout(source) : layout(text, source),
       sentences = new Map<string, CitingSentence>();
     for (const command of commands) {
       const keys = [...new Set(command.keys.map((k) => k.key))].filter((key) => key !== "*");
@@ -621,7 +1124,15 @@ export function citingSentences(doc: Document): CitingSentence[] {
         continue;
       }
       const line = lineAt(command.keys[0].at),
-        sentence: CitingSentence = { keys, file, line, section: sectionOf(doc, file, line), sentence: prose(source, from, to, commands, map) };
+        sentence: CitingSentence = {
+          keys,
+          file,
+          line,
+          section: sectionOf(doc, file, line),
+          sentence: typst
+            ? typstProse(source, from, to, commands, map, excludeLabels ?? new Set())
+            : prose(source, from, to, commands, map),
+        };
       sentences.set(`${from}:${to}`, sentence);
       found.push(sentence);
     }
@@ -636,35 +1147,58 @@ export interface ProseSentence { file: string; line: number; section: string | n
  * Footnotes are sentences of their own; the preamble and sentences of only a
  * few words are left out. */
 export function uncitedSentences(doc: Document): ProseSentence[] {
-  const { files } = documentFiles((f) => doc.read(f), doc.main),
-    found: ProseSentence[] = [];
+  const isTypst = formatOf(doc.main) === "typst";
+  const meta = isTypst ? typstDocumentMeta((f) => doc.read(f), doc.main) : null;
+  const { files } = meta ?? documentFiles((f) => doc.read(f), doc.main);
+  const excludeLabels = meta
+    ? typstExcludedLabels(meta.labels, bibliographyEntries((f) => doc.read(f), meta.bibs))
+    : undefined;
+  const found: ProseSentence[] = [];
   for (const file of files) {
     const text = doc.read(file);
     if (text == null) continue;
-    const source = texSource(text),
+    const typst = formatOf(file) === "typst";
+    const source = typst ? typstSource(text) : texSource(text),
       lineAt = lines(source),
-      commands = citeCommands(source),
-      map = layout(text, source),
-      body = file === doc.main ? Math.max(0, source.search(/\\begin\s*\{document\}/)) : 0,
+      commands = typst ? typstCiteCommands(source, excludeLabels) : citeCommands(source),
+      map = typst ? typstLayout(source) : layout(text, source),
+      body = typst ? 0 : file === doc.main ? Math.max(0, source.search(/\\begin\s*\{document\}/)) : 0,
       // Tables, displayed mathematics and drawings are not sentences of prose.
-      skipped = [...source.matchAll(NOT_PROSE)].map((m): [number, number] => {
-        const close = new RegExp(String.raw`\\end\s*\{${m[1].replace("*", "\\*")}\}`, "g");
-        close.lastIndex = m.index + m[0].length;
-        return [m.index, close.exec(source) ? close.lastIndex : source.length];
-      }),
+      skipped: [number, number][] = typst
+        ? [...source.matchAll(TYPST_NOT_PROSE)].map((m): [number, number] => {
+            const open = m.index + m[0].length - 1;
+            const close = typstBalanced(source, open, "(", ")");
+            return [m.index, close >= 0 ? close + 1 : source.length];
+          })
+        : [...source.matchAll(NOT_PROSE)].map((m): [number, number] => {
+            const close = new RegExp(String.raw`\\end\s*\{${m[1].replace("*", "\\*")}\}`, "g");
+            close.lastIndex = m.index + m[0].length;
+            return [m.index, close.exec(source) ? close.lastIndex : source.length];
+          }),
       // A footnote is a sentence or more of its own; one that cites makes the claim it hangs on cited too.
-      notes = map.notes.map(([open, close]) => ({ start: source.lastIndexOf("\\footnote", open), open, close, cites: commands.some((c) => c.start >= open && c.start < close) })),
-      cuts = [...new Set([body, ...map.bounds.flatMap(([at, after]) => [at, after]), ...map.ends, ...notes.flatMap((n) => [n.start, n.open, n.close, ...map.endsIn(n.open, n.close)]), source.length])]
+      notes = map.notes.map(([open, close]) => ({
+        start: source.lastIndexOf(typst ? "#footnote" : "\\footnote", open),
+        open,
+        close,
+        cites: commands.some((c) => c.start >= open && c.start < close),
+      })),
+      cuts = [...new Set([body, ...map.bounds.flatMap(([at, after]) => [at, after]), ...map.ends, ...notes.flatMap((n) => [n.start, n.open, n.close, ...(typst ? [Math.min(source.length, n.close + 1)] : []), ...map.endsIn(n.open, n.close)]), source.length])]
         .filter((at) => at >= body)
         .sort((a, b) => a - b);
     for (let index = 0; index + 1 < cuts.length; index++) {
       const from = cuts[index], to = cuts[index + 1];
-      // Headings, environment edges and a footnote's own command are not prose.
-      if (map.bounds.some(([at, after]) => at === from && after === to) || notes.some((n) => to === n.open) || commands.some((c) => c.start < to && c.end > from)) continue;
+      // Headings, environment edges and a footnote's own command/closing bracket are not prose.
+      if (map.bounds.some(([at, after]) => at === from && after === to) || notes.some((n) => to === n.open || (typst && from === n.close && to === n.close + 1)) || commands.some((c) => c.start < to && c.end > from)) continue;
       if (skipped.some(([start, stop]) => from >= start && to <= stop) || notes.some((n) => n.cites && to === n.start)) continue;
-      const sentence = prose(source, from, to, [], map), words = sentence.split(/\s+/).filter((word) => /\p{L}{2,}/u.test(word)).length;
+      const sentence = typst
+        ? typstProse(source, from, to, [], map, excludeLabels ?? new Set())
+        : prose(source, from, to, [], map);
+      const words = sentence.split(/\s+/).filter((word) => /\p{L}{2,}/u.test(word)).length;
+      const directives = typst
+        ? (source.slice(from, to).match(/#[A-Za-z_][A-Za-z0-9_-]*/g)?.length ?? 0)
+        : (source.slice(from, to).match(/\\[A-Za-z@]+/g)?.length ?? 0);
       // Settings and macros, written as commands, are not a claim either.
-      if (words < 6 || (source.slice(from, to).match(/\\[A-Za-z@]+/g)?.length ?? 0) * 2 > words) continue;
+      if (words < 6 || directives * 2 > words) continue;
       const line = lineAt(from + (source.slice(from, to).length - source.slice(from, to).trimStart().length));
       found.push({ file, line, section: sectionOf(doc, file, line), sentence });
     }
@@ -674,8 +1208,17 @@ export function uncitedSentences(doc: Document): ProseSentence[] {
 const NOT_PROSE = /\\begin\s*\{((?:tabular|tabularx|tabulary|longtable|array|mathpar|align|alignat|gather|multline|flalign|eqnarray|equation|displaymath|math|tikzpicture|verbatim|lstlisting|minted)\*?)\}/g;
 
 // The document's files in reading order, from the main file through
-// \input, \include, \subfile and \import, and the .bib files it names.
+// \input, \include, \subfile and \import (or Typst #include), and the
+// bibliography files it names.
 export function documentFiles(read: (file: string) => string | null, main: string) {
+  const format = formatOf(main);
+  if (format === "typst") {
+    const { files, bibs } = typstDocumentMeta(read, main);
+    return { files, bibs };
+  }
+  if (format === "markdown") {
+    return { files: read(main) == null ? [] : [main], bibs: [] };
+  }
   const base = path.posix.dirname(main),
     files: string[] = [],
     bibs: string[] = [];
@@ -720,20 +1263,23 @@ export interface Document {
   outline: Heading[];
 }
 function citationsOf(doc: Document) {
-  const { files, bibs } = documentFiles((f) => doc.read(f), doc.main),
-    cites = files.flatMap((file) => citations(doc.read(file) ?? "", file)),
+  const isTypst = formatOf(doc.main) === "typst";
+  const meta = isTypst ? typstDocumentMeta((f) => doc.read(f), doc.main) : null;
+  const { files, bibs } = meta ?? documentFiles((f) => doc.read(f), doc.main),
     entries = bibliographyEntries(doc.read.bind(doc), bibs),
+    excludeLabels = meta ? typstExcludedLabels(meta.labels, entries) : undefined,
+    cites = files.flatMap((file) => citations(doc.read(file) ?? "", file, excludeLabels)),
     keys = new Map<string, number>();
   for (const values of entries.values())
     for (const entry of values)
       keys.set(entry.key, (keys.get(entry.key) ?? 0) + 1);
-  return { cites, bibs, entries, keys, all: cites.some((c) => c.key === "*") };
+  return { cites, bibs, entries, keys, all: Boolean(meta?.full) || cites.some((c) => c.key === "*") };
 }
 // BibTeX reads databases in declaration order, retaining @string definitions
 // for subsequent files. Keep the defining file with every dependency.
 export function bibliographyEntries(read: (file: string) => string | null, bibs: string[]) {
   const macros = defaultMacros();
-  return new Map(bibs.map((file) => [file, parseBib(read(file) ?? "", file, macros)]));
+  return new Map(bibs.map((file) => [file, parseBibliography(read(file) ?? "", file, macros)]));
 }
 const sectionOf = (doc: Document, file: string, line: number) => {
   const node = deepestNode(doc.outline, file, line, line);
@@ -761,14 +1307,15 @@ export function referenceChanges(
   old: Document,
   next: Document,
 ): References | undefined {
-  const bibUnits = units.filter((u) => u.file.endsWith(".bib") && u.kind === "text");
   const before = citationsOf(old),
     after = citationsOf(next),
+    bibFiles = new Set([...before.bibs, ...after.bibs]),
+    bibUnits = units.filter((u) => (u.file.endsWith(".bib") || bibFiles.has(u.file)) && u.kind === "text"),
     entries: ReferenceEntry[] = [];
   for (const file of new Set([...bibUnits.map((u) => u.file), ...before.bibs, ...after.bibs])) {
     const counts = new Map<string, number>(),
-      a = before.entries.get(file) ?? parseBib(old.read(file) ?? "", file),
-      b = after.entries.get(file) ?? parseBib(next.read(file) ?? "", file);
+      a = before.entries.get(file) ?? parseBibliography(old.read(file) ?? "", file),
+      b = after.entries.get(file) ?? parseBibliography(next.read(file) ?? "", file);
     for (const change of compareEntries(a, b, file)) {
       const affected = bibUnits.filter((u) =>
         change.status === "removed"
@@ -852,9 +1399,12 @@ export function referenceChanges(
 // rather than a round's changes.
 export function bibliographyReport(doc: Document): Bibliography {
   const read = (file: string) => doc.read(file),
-    { files, bibs } = documentFiles(read, doc.main),
+    isTypst = formatOf(doc.main) === "typst",
+    meta = isTypst ? typstDocumentMeta(read, doc.main) : null,
+    { files, bibs } = meta ?? documentFiles(read, doc.main),
     parsed = bibliographyEntries(read, bibs),
-    cites = files.flatMap((file) => citations(read(file) ?? "", file)),
+    excludeLabels = meta ? typstExcludedLabels(meta.labels, parsed) : undefined,
+    cites = files.flatMap((file) => citations(read(file) ?? "", file, excludeLabels)),
     place = (c: { file: string; line: number }): ReferenceCitation => ({
       file: c.file,
       line: c.line,
@@ -922,6 +1472,6 @@ export function bibliographyReport(doc: Document): Bibliography {
         .filter(distinct)
         .map((list) => ({ ids: list.map((e) => e.id), by: "title" as const })),
     ],
-    all_cited: cites.some((c) => c.key === "*"),
+    all_cited: Boolean(meta?.full) || cites.some((c) => c.key === "*"),
   };
 }

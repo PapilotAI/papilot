@@ -3,10 +3,21 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, expect, it } from "vitest";
 import { App } from "../../src/server.ts";
+import {
+  bibliographyReport,
+  citations,
+  citingSentences,
+  documentFiles,
+  parseHayagriva,
+  referenceChanges,
+  uncitedSentences,
+} from "../../src/core/bib.ts";
 import { Builder, BuildError } from "../../src/core/build.ts";
 import { detectMain, formatOf, loadProject } from "../../src/core/config.ts";
 import { Repo } from "../../src/core/git.ts";
+import { buildOutline } from "../../src/core/outline.ts";
 import { which } from "../../src/core/process.ts";
+import { typesetWords } from "../../src/render/round.ts";
 import { SynctexIndex } from "../../src/render/synctex.ts";
 import { alignWords, textMapFile, tokens } from "../../src/render/text-map.ts";
 
@@ -115,10 +126,339 @@ it.skipIf(!typst)("reviews an edit to an included Typst file as a text change", 
       ["chapters/method.typ", "text", "twice", "three times"],
       ["chapters/method.typ", "text", "mean", "median"],
     ]);
-    // Typst papers have no TeX outline, so their changes are not grouped by section.
-    const change = [...review.sections.flatMap((section) => section.blocks), ...review.loose].find((block) => block.kind === "change");
+    // Typst headings now group changes into sections in the review.
+    const methodSection = review.sections.find((section) => section.title === "Method");
+    expect(methodSection).toBeTruthy();
+    const change = methodSection!.blocks.find((block) => block.kind === "change");
     expect(change && change.kind === "change" && change.before.length && change.after.length).toBeTruthy();
   } finally {
     await app.close();
   }
 }, 120000);
+
+it("builds a hierarchical Typst outline across #include files while ignoring comments and raw blocks", () => {
+  const files: Record<string, string> = {
+    "main.typ": [
+      "#set heading(numbering: \"1.\")",
+      "// = Commented Heading",
+      "/* = Outer /* nested */ Heading */",
+      "```typ",
+      "= Raw Code Heading",
+      "```",
+      "= Introduction <sec:intro>",
+      "Opening prose.",
+      "== Background",
+      "<sec:bg>",
+      "Details here.",
+      "#include \"chapters/method.typ\"",
+      "#heading(level: 1, numbering: none)[Acknowledgments] <sec:ack>",
+      "Thanks.",
+      "#heading(level: 1, outlined: false)[Hidden]",
+      "Not in outline.",
+    ].join("\n"),
+    "chapters/method.typ": [
+      "= Method <sec:method>",
+      "Algorithm details.",
+      "=== Fine-grained Step",
+      "Step text.",
+    ].join("\n"),
+  };
+  const outline = buildOutline((f) => files[f] ?? null, "main.typ");
+  expect(outline.warnings).toEqual([]);
+  expect(
+    outline.nodes.map((n) => ({
+      title: n.title,
+      number: n.number,
+      level: n.level,
+      file: n.file,
+      line: n.line,
+      labels: n.labels,
+    })),
+  ).toEqual([
+    { title: "Introduction", number: "1", level: 2, file: "main.typ", line: 7, labels: ["sec:intro"] },
+    { title: "Background", number: "1.1", level: 3, file: "main.typ", line: 9, labels: ["sec:bg"] },
+    { title: "Method", number: "2", level: 2, file: "chapters/method.typ", line: 1, labels: ["sec:method"] },
+    { title: "Fine-grained Step", number: "2.0.1", level: 4, file: "chapters/method.typ", line: 3, labels: [] },
+    { title: "Acknowledgments", number: "", level: 2, file: "main.typ", line: 13, labels: ["sec:ack"] },
+  ]);
+  expect(outline.nodes[0].ranges["main.typ"]).toEqual([[7, 11]]);
+  expect(outline.nodes[2].ranges["chapters/method.typ"]).toEqual([[1, 4]]);
+});
+
+it("extracts Typst bibliographies, citations, citing/uncited sentences and excludes internal labels and emails", () => {
+  const files: Record<string, string> = {
+    "main.typ": [
+      "#import \"@preview/clean:0.1.0\": paper",
+      "#import \"template.typ\": setup",
+      "#set page(paper: \"a4\", margin: 1in)",
+      "= Introduction <sec:intro>",
+      "Contact alice@example.com for data. See @sec:intro and @fig:arch for context.",
+      "Prior studies confirm this scaling law @smith2020[p. 4].",
+      "#cite(<jones2021>, form: \"prose\") introduced an alternative formulation.",
+      "This claim about long-horizon convergence has enough words to need a citation.",
+      "// @commented_out should not be parsed.",
+      "`@raw_code` should not be parsed either.",
+      "Also check missing @missing2025 and CJK citation 已有研究@smith2020。",
+      "#figure([box], caption: [Overview]) <fig:arch>",
+      "#include \"sections/eval.typ\"",
+      "#bibliography(\"refs.bib\", style: \"ieee\")",
+    ].join("\n"),
+    "template.typ": "#let setup(body) = body\n",
+    "sections/eval.typ": [
+      "= Evaluation <sec:eval>",
+      "Our baseline matches previous benchmarks @jones2021#footnote[Confirmed in @smith2020.].",
+    ].join("\n"),
+    "refs.bib": [
+      "@article{smith2020,",
+      "  title = {Scaling Laws in Practice},",
+      "  author = {Smith, Alice},",
+      "  year = {2020},",
+      "}",
+      "@inproceedings{jones2021,",
+      "  title = {Alternative Formulations},",
+      "  author = {Jones, Bob},",
+      "  year = {2021},",
+      "}",
+      "@misc{unused2019,",
+      "  title = {Unused Paper},",
+      "  year = {2019},",
+      "}",
+    ].join("\n"),
+  };
+  const read = (f: string) => files[f] ?? null;
+  const doc = { read, main: "main.typ", outline: buildOutline(read, "main.typ").nodes };
+
+  expect(documentFiles(read, "main.typ")).toEqual({
+    files: ["main.typ", "sections/eval.typ"],
+    bibs: ["refs.bib"],
+  });
+
+  const report = bibliographyReport(doc);
+  expect(report.bibs).toEqual(["refs.bib"]);
+  expect(report.entries.map((e) => [e.key, e.cited.map((c) => `${c.file}:${c.line} (${c.section})`)])).toEqual([
+    [
+      "smith2020",
+      [
+        "main.typ:6 (1 Introduction)",
+        "main.typ:11 (1 Introduction)",
+        "sections/eval.typ:2 (2 Evaluation)",
+      ],
+    ],
+    [
+      "jones2021",
+      [
+        "main.typ:7 (1 Introduction)",
+        "sections/eval.typ:2 (2 Evaluation)",
+      ],
+    ],
+    ["unused2019", []],
+  ]);
+  // Internal labels (@sec:intro, @fig:arch), email, @preview, comments and raw code are NOT missing citations.
+  expect(report.missing.map((m) => [m.key, m.file, m.line, m.section])).toEqual([
+    ["missing2025", "main.typ", 11, "1 Introduction"],
+  ]);
+
+  const citing = citingSentences(doc);
+  expect(citing.map((s) => ({ keys: s.keys, section: s.section, sentence: s.sentence }))).toEqual([
+    { keys: ["smith2020"], section: "1 Introduction", sentence: "Prior studies confirm this scaling law [smith2020, p. 4]." },
+    { keys: ["jones2021"], section: "1 Introduction", sentence: "[jones2021] introduced an alternative formulation." },
+    { keys: ["missing2025", "smith2020"], section: "1 Introduction", sentence: "Also check missing [missing2025] and CJK citation 已有研究[smith2020]。" },
+    { keys: ["jones2021"], section: "2 Evaluation", sentence: "Our baseline matches previous benchmarks [jones2021]." },
+    { keys: ["smith2020"], section: "2 Evaluation", sentence: "Confirmed in [smith2020]." },
+  ]);
+
+  const uncited = uncitedSentences(doc);
+  expect(uncited.some((s) => s.sentence.includes("long-horizon convergence") && s.section === "1 Introduction")).toBe(true);
+  expect(uncited.some((s) => s.sentence.includes("set page"))).toBe(false);
+
+  // Standalone citations() call respects per-file labels.
+  expect(citations("= A <sec:a>\nSee @sec:a and @ref1.\n", "paper.typ")).toEqual([
+    { key: "ref1", file: "paper.typ", line: 2 },
+  ]);
+});
+
+it("parses Hayagriva YAML bibliographies and supports Typst bibliography(..., full: true)", () => {
+  const yml = [
+    "# Hayagriva sample",
+    "vaswani2017:",
+    "  type: article",
+    "  title: \"Attention Is All You Need\"",
+    "  author:",
+    "    - Vaswani, Ashish",
+    "    - name: Shazeer",
+    "      given-name: Noam",
+    "  date: 2017-06-12",
+    "  serial-number:",
+    "    doi: 10.48550/arXiv.1706.03762",
+    "    arxiv: 1706.03762",
+    "  parent:",
+    "    type: proceedings",
+    "    title: NeurIPS",
+  ].join("\n");
+  const parsed = parseHayagriva(yml);
+  expect(parsed).toHaveLength(1);
+  expect(parsed[0].key).toBe("vaswani2017");
+  expect(parsed[0].type).toBe("article");
+  expect(parsed[0].lines).toEqual([2, 15]);
+  const map = Object.fromEntries(parsed[0].fields.map((f) => [f.name, f.value]));
+  expect(map).toMatchObject({
+    title: "Attention Is All You Need",
+    author: "Vaswani, Ashish and Noam Shazeer",
+    year: "2017",
+    doi: "10.48550/arXiv.1706.03762",
+    eprint: "1706.03762",
+    archiveprefix: "arXiv",
+    booktitle: "NeurIPS",
+  });
+
+  const files: Record<string, string> = {
+    "main.typ": "= Intro\nSee @vaswani2017.\n#bibliography(\"refs.yml\", full: true)\n",
+    "refs.yml": yml,
+  };
+  const read = (f: string) => files[f] ?? null;
+  const report = bibliographyReport({ read, main: "main.typ", outline: buildOutline(read, "main.typ").nodes });
+  expect(report.all_cited).toBe(true);
+  expect(report.entries).toHaveLength(1);
+  expect(report.entries[0].cited).toHaveLength(1);
+  expect(report.missing).toEqual([]);
+});
+
+it("does not strip % as a comment in Typst prose during typesetWords comparison", () => {
+  expect(typesetWords("Accuracy rose by 5% to 92%.", "typst")).not.toEqual(
+    typesetWords("Accuracy rose by 5% to 98%.", "typst"),
+  );
+  // LaTeX behavior stays unchanged.
+  expect(typesetWords("Accuracy rose by 5% old comment", "latex")).toEqual(
+    typesetWords("Accuracy rose by 5% new comment", "latex"),
+  );
+});
+
+it("tracks Typst bibliography changes and newly missing citations in referenceChanges", () => {
+  const oldFiles: Record<string, string> = {
+    "main.typ": "= Intro\nExisting work @a.\n#bibliography(\"refs.bib\")\n",
+    "refs.bib": "@article{a, title={Alpha}, year={2020}}\n",
+  };
+  const newFiles: Record<string, string> = {
+    "main.typ": "= Intro\nExisting work @a, @b, and @nope.\n#bibliography(\"refs.bib\")\n",
+    "refs.bib": "@article{a, title={Alpha}, year={2020}}\n@article{b, title={Beta}, year={2024}}\n",
+  };
+  const oldRead = (f: string) => oldFiles[f] ?? null;
+  const newRead = (f: string) => newFiles[f] ?? null;
+  const oldDoc = { read: oldRead, main: "main.typ", outline: buildOutline(oldRead, "main.typ").nodes };
+  const newDoc = { read: newRead, main: "main.typ", outline: buildOutline(newRead, "main.typ").nodes };
+  const refs = referenceChanges(
+    [
+      {
+        id: "u1", file: "main.typ", kind: "text", status: "modified",
+        old_start: 2, old_end: 2, new_start: 2, new_end: 2,
+        old_text: "Existing work @a.\n", new_text: "Existing work @a, @b, and @nope.\n",
+        ops: [["replace", 1, 2, 1, 2]], whole_file: false, truncated: false,
+      },
+      {
+        id: "u2", file: "refs.bib", kind: "text", status: "modified",
+        old_start: 2, old_end: 1, new_start: 2, new_end: 2,
+        old_text: "", new_text: "@article{b, title={Beta}, year={2024}}\n",
+        ops: [["insert", 1, 1, 1, 2]], whole_file: false, truncated: false,
+      },
+    ],
+    oldDoc,
+    newDoc,
+  );
+  expect(refs?.entries.map((e) => [e.key, e.status, e.cited.map((c) => c.section)])).toEqual([
+    ["b", "added", ["1 Intro"]],
+  ]);
+  expect(refs?.missing).toEqual([
+    { key: "nope", file: "main.typ", line: 2, unit: "u1", section: "1 Intro" },
+  ]);
+});
+
+it("handles review edge cases: bracketed @cite, multiple inline math spans, half-open intervals, Hayagriva subkeys, and traversal guards", () => {
+  const files: Record<string, string> = {
+    "paper/main.typ": [
+      "#set bibliography(full: true)",
+      "#show <custom-rule>: set text(red)",
+      "#show regex(\"foo$\"): strong",
+      "#show: template.with(\n  authors: (\"Alice\", \"Bob\"),\n)",
+      "= Intro: <sec:intro>",
+      "We sample $t in (0, 1]$ on a (5\") screen and compute $a$ and $b$ following #emph[@smith:2020].",
+      "$",
+      "  x",
+      "  = y + z",
+      "$",
+      "A short claim#footnote[@smith:2020]. This following sentence has enough words to remain uncited without a leading bracket.",
+      "#cite(form: \"prose\", <smith:2020>, supplement: [Case a)]) confirms it.",
+      "#include \"/chapters/sub.typ\"",
+      "#include \"/../../etc/passwd\"",
+      "#bibliography(style: \"ieee\", \"refs.yml\")",
+    ].join("\n"),
+    "paper/chapters/sub.typ": [
+      "#heading(",
+      "  level: 2,",
+      "  [Nested #emph[Sub] Title],",
+      ") <sec:sub>",
+      "See @sec:intro and @sec:sub and @custom-rule.",
+    ].join("\n"),
+    "paper/refs.yml": [
+      "smith:2020:",
+      "  type: article",
+      "  title: \"Issue #5\" # trailing comment",
+      "  author: [\"Smith, Alice\", \"Jones, Bob\"]",
+      "  date: 2020-05-01",
+      "  url:",
+      "    value: https://example.com",
+      "    date: 2026-03-15",
+      "  parent:",
+      "    - type: proceedings",
+      "      title: ICML",
+      "doe2021:",
+      "  type: report",
+      "  title: Single Author Mapping",
+      "  author:",
+      "    name: Doe",
+      "    given-name: Jane",
+      "  date: 2021",
+    ].join("\n"),
+  };
+  const read = (f: string) => files[f] ?? null;
+  const outline = buildOutline(read, "paper/main.typ");
+  // Half-open interval $(0, 1]$, quote (5"), and multiline math `= y + z` do not break outline.
+  expect(outline.nodes.map((n) => [n.title, n.level, n.labels])).toEqual([
+    ["Intro:", 2, ["sec:intro"]],
+    ["Nested Sub Title", 3, ["sec:sub"]],
+  ]);
+
+  const doc = { read, main: "paper/main.typ", outline: outline.nodes };
+  expect(documentFiles(read, "paper/main.typ")).toEqual({
+    files: ["paper/main.typ", "paper/chapters/sub.typ"],
+    bibs: ["paper/refs.yml"],
+  });
+
+  const report = bibliographyReport(doc);
+  expect(report.all_cited).toBe(true);
+  const smith = report.entries.find((e) => e.key === "smith:2020")!;
+  expect(smith).toBeTruthy();
+  const smithFields = Object.fromEntries(smith.fields.map((f) => [f.name, f.value]));
+  expect(smithFields).toMatchObject({
+    title: "Issue #5",
+    author: "Smith, Alice and Jones, Bob",
+    date: "2020-05-01",
+    year: "2020",
+    url: "https://example.com",
+    booktitle: "ICML",
+  });
+  // `@smith:2020` inside `#emph[@smith:2020]`, `#footnote[@smith:2020]`, and `#cite(form: "prose", <smith:2020>, supplement: [Case a)])`.
+  expect(smith.cited).toHaveLength(3);
+  const doe = report.entries.find((e) => e.key === "doe2021")!;
+  expect(Object.fromEntries(doe.fields.map((f) => [f.name, f.value])).author).toBe("Jane Doe");
+  // `@sec:intro` (heading ending with `:`) and `@sec:sub` are internal labels; `@custom-rule` (`#show <custom-rule>:`) is NOT a label def.
+  expect(report.missing.map((m) => m.key)).toEqual(["custom-rule"]);
+
+  const citing = citingSentences(doc);
+  expect(citing[0].sentence).toBe("We sample t in (0, 1] on a (5\") screen and compute a and b following [smith:2020].");
+  expect(citing[2].sentence).toBe("[smith:2020, Case a)] confirms it.");
+
+  const uncited = uncitedSentences(doc);
+  const afterFootnote = uncited.find((s) => s.sentence.includes("without a leading bracket"));
+  expect(afterFootnote?.sentence.startsWith("This following")).toBe(true);
+  expect(uncited.some((s) => s.sentence.includes("Alice"))).toBe(false);
+});

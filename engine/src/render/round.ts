@@ -1,3 +1,4 @@
+import { formatOf, type Format } from "../core/config.ts";
 import { isMarkup } from "../core/markup.ts";
 import fs from "node:fs";
 import path from "node:path";
@@ -34,22 +35,26 @@ import type {
   Strip,
   Unit,
 } from "../types.ts";
-export function typesetWords(text: string) {
+export function typesetWords(text: string, format: Format = "latex") {
   // TeX comments consume the end-of-line too. Keeping that newline would
   // turn a standalone comment into a paragraph break, or split foo%\nbar.
-  const uncommented = (text.match(/[^\n]*\n|[^\n]+$/g) ?? [])
-    .map((line) => {
-      line = line.replace(/^[ \t]+/, "");
-      for (let i = 0; i < line.length; i++) {
-        if (line[i] === "\\") {
-          i++;
-          continue;
-        }
-        if (line[i] === "%") return line.slice(0, i);
-      }
-      return line;
-    })
-    .join("");
+  // In Typst and Markdown, % is literal text, not a comment delimiter.
+  const uncommented =
+    format === "latex"
+      ? (text.match(/[^\n]*\n|[^\n]+$/g) ?? [])
+          .map((line) => {
+            line = line.replace(/^[ \t]+/, "");
+            for (let i = 0; i < line.length; i++) {
+              if (line[i] === "\\") {
+                i++;
+                continue;
+              }
+              if (line[i] === "%") return line.slice(0, i);
+            }
+            return line;
+          })
+          .join("")
+      : text;
   return uncommented
     .split(/\n[ \t]*\n/)
     .filter((p) => p.trim())
@@ -68,11 +73,15 @@ export function classify(
   // A changed line may be inside a whitespace-sensitive environment without
   // including its \begin in the hunk. Inspect the owning file before using
   // the source-only no-op shortcut; the PDF is the authority for these files.
+  const format = formatOf(name);
   const whitespaceSensitive =
-    /\\(?:verb\b|lstinline\b|mintinline\b|begin\{(?:verbatim\*?|Verbatim|lstlisting|minted)\})/.test(
-      (old.read(name) ?? "") + (next.read(name) ?? ""),
-    );
-  const sameWords = (a: string, b: string) => JSON.stringify(typesetWords(a)) === JSON.stringify(typesetWords(b));
+    format === "latex"
+      ? /\\(?:verb\b|lstinline\b|mintinline\b|begin\{(?:verbatim\*?|Verbatim|lstlisting|minted)\})/.test(
+          (old.read(name) ?? "") + (next.read(name) ?? ""),
+        )
+      : /`/.test((old.read(name) ?? "") + (next.read(name) ?? ""));
+  const sameWords = (a: string, b: string) =>
+    JSON.stringify(typesetWords(a, format)) === JSON.stringify(typesetWords(b, format));
   let sourceIdentical = sameWords(unit.old_text, unit.new_text);
   if (sourceIdentical && unit.text_ops) {
     // Compare the edit in its full source context. A whitespace-only excerpt
@@ -85,11 +94,13 @@ export function classify(
       sourceIdentical = sameWords(a, candidate);
     } else sourceIdentical = false;
   }
-  // A .bib file is not typeset where it is written, and % in a URL is not
-  // a comment there: its edits are compared in the PDF.
+  // A .bib file, Hayagriva YAML or Typst file (where // comments and line
+  // breaks change layout) is compared in the PDF rather than via TeX's
+  // whitespace-only source shortcut.
   if (
     unit.kind !== "binary" &&
-    !name.endsWith(".bib") &&
+    format === "latex" &&
+    isMarkup(name) &&
     !whitespaceSensitive &&
     !unit.truncated &&
     unit.status === "modified" &&

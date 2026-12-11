@@ -1,11 +1,15 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { bibliographyReport, documentFiles } from '../../../engine/src/core/bib.ts';
+import { detectMain, formatOf, loadProject } from '../../../engine/src/core/config.ts';
+import { typstBalanced, typstLabels, typstSource } from '../../../engine/src/core/markup.ts';
+import { buildOutline } from '../../../engine/src/core/outline.ts';
 import { SynctexIndex } from '../../../engine/src/render/synctex.ts';
 import { textMapFile } from '../../../engine/src/render/text-map.ts';
 import { engine } from '../references.ts';
 import { syncViewFrom } from '../build-problems.ts';
 import { pdfWords } from '../manuscript.ts';
-import { blankComments, definitions, project, simpleMacros, wordCount } from './plain-text.ts';
+import { blankComments, definitions, lineAt, project, simpleMacros, wordCount } from './plain-text.ts';
 import { isProse, SKIP_DIRS } from './policy.ts';
 import { diffArrays } from 'diff';
 import { readTrace, type CompiledPaper, type Traced } from './build-map.ts';
@@ -112,9 +116,85 @@ export function outlineOf(traced: Traced): Heading[] {
       ranges: heading.ranges, parent: parent ? ids.get(parent) : null, page: heading.page, changed: heading.changed };
   });
 }
-/** Only the outline of the paper in a worktree, from its latest build; empty without one. */
+function typstMain(root: string): string | null {
+  try {
+    const project = loadProject(root);
+    return project.format === 'typst' ? project.main : null;
+  } catch {
+    try {
+      const main = detectMain(root);
+      return formatOf(main) === 'typst' ? main : null;
+    } catch {
+      return null;
+    }
+  }
+}
+
+function typstTitle(source: string): { title: string; line: number } | null {
+  const clean = typstSource(source);
+  const extractTitleArg = (args: string, baseOffset: number) => {
+    const m = /(?:^|,)\s*title\s*:\s*(?:\[([^\]]+)\]|"((?:\\.|[^"\\])+)")/.exec(args);
+    const raw = (m?.[1] ?? m?.[2] ?? '').replace(/\s+/g, ' ').trim();
+    return raw ? { title: raw, line: lineAt(clean, baseOffset + m!.index) } : null;
+  };
+  for (const m of clean.matchAll(/#set\s+document\s*\(/g)) {
+    const open = m.index + m[0].length - 1, close = typstBalanced(clean, open, '(', ')');
+    if (close < 0) continue;
+    const found = extractTitleArg(clean.slice(open + 1, close), open + 1);
+    if (found) return found;
+  }
+  for (const m of clean.matchAll(/#show\s*:\s*[A-Za-z0-9_.-]+\s*\(/g)) {
+    const open = m.index + m[0].length - 1, close = typstBalanced(clean, open, '(', ')');
+    if (close < 0) continue;
+    const found = extractTitleArg(clean.slice(open + 1, close), open + 1);
+    if (found) return found;
+  }
+  const direct = /#title\s*(?:\[([^\]]+)\]|\(\s*"((?:\\.|[^"\\])+)"\s*\))/.exec(clean);
+  if (direct) {
+    const raw = (direct[1] ?? direct[2] ?? '').replace(/\s+/g, ' ').trim();
+    if (raw) return { title: raw, line: lineAt(clean, direct.index) };
+  }
+  return null;
+}
+
+interface TypstFloat { kind: string; name: string; file: string; line: number; caption: string }
+function typstFloats(file: string, source: string): TypstFloat[] {
+  const clean = typstSource(source), found: TypstFloat[] = [];
+  for (const m of clean.matchAll(/(?<![A-Za-z0-9_.-])#?figure\s*\(/g)) {
+    const before = clean.slice(Math.max(0, m.index - 20), m.index);
+    if (/(?:^|[^\w-])(?:set|show|let)\s+$/.test(before)) continue;
+    const open = m.index + m[0].length - 1;
+    const close = typstBalanced(clean, open, '(', ')');
+    if (close < 0) continue;
+    const args = clean.slice(open + 1, close);
+    let caption = '';
+    const capBracket = /\bcaption\s*:\s*\[/.exec(args);
+    if (capBracket) {
+      const capOpen = open + 1 + capBracket.index + capBracket[0].length - 1;
+      const capClose = typstBalanced(clean, capOpen, '[', ']');
+      if (capClose > capOpen) caption = clean.slice(capOpen + 1, capClose).replace(/\s+/g, ' ').trim();
+    } else {
+      const capStr = /\bcaption\s*:\s*"((?:\\.|[^"\\])*)"/.exec(args);
+      if (capStr) caption = capStr[1].replace(/\s+/g, ' ').trim();
+    }
+    const after = clean.slice(close + 1, close + 120);
+    const label = /^\s*<([A-Za-z0-9_\-:.]+)>/.exec(after)?.[1] ?? '';
+    if (!caption && !label) continue;
+    const kind = /\btable\s*\(/.test(args) ? 'table' : 'figure';
+    found.push({ kind, name: label, file, line: lineAt(clean, m.index), caption });
+  }
+  return found;
+}
+
+/** Only the outline of the paper in a worktree, from its latest build (or Typst source); empty without one. */
 export function paperOutline(root: string, compiled: CompiledPaper | null): Heading[] {
-  try { const traced = compiled && fs.existsSync(compiled.pdf) ? readTrace(compiled, fs.realpathSync(root)) : null; return traced ? outlineOf(traced) : []; } catch { return []; }
+  try {
+    const real = fs.realpathSync(root);
+    const traced = compiled && fs.existsSync(compiled.pdf) ? readTrace(compiled, real) : null;
+    if (traced) return outlineOf(traced);
+    const main = typstMain(real);
+    return main ? buildOutline(reader(real), main).nodes : [];
+  } catch { return []; }
 }
 
 /** Builds the map of the paper in a worktree from its latest build. Never throws. */
@@ -126,12 +206,61 @@ export async function paperMap(root: string, options: { compiled?: CompiledPaper
     const read = reader(root);
     let traced: Traced | null = null;
     try { traced = compiled && fs.existsSync(compiled.pdf) ? readTrace(compiled, root) : null; } catch { traced = null; }
-    if (!traced?.main) {
+    const typstRoot = !traced?.main ? typstMain(root) : null;
+    if (typstRoot) {
+      const { files, bibs } = documentFiles(read, typstRoot);
+      const outline = buildOutline(read, typstRoot).nodes;
+      result.main = typstRoot;
+      result.files = files;
+      result.bibs = bibs;
+      result.outline = outline;
+      for (const file of files.filter(isProse)) { const text = read(file); if (text != null) result.sources.set(file, text); }
+
+      lines.push(`Typst document${compiled?.pages ? ` (${compiled.pages} pages in the latest build)` : ''}: structure read directly from the Typst sources. Line numbers are 1-based.`);
+      lines.push('');
+      const foundTitle = typstTitle(read(typstRoot) ?? '');
+      lines.push(foundTitle ? `Title (${typstRoot}:${foundTitle.line}): ${foundTitle.title}` : 'Title: none detected.');
+      lines.push('');
+      lines.push(`Main file: ${typstRoot} (Typst)`);
+      lines.push(`Files read (${files.length}): ${cap(files, 40, file => { const text = read(file); return text == null ? `${file} (gone)` : `${file} (${text.split('\n').length} lines)`; })}`);
+      if (bibs.length) lines.push(`Bibliography files: ${bibs.join(', ')}`);
+
+      if (outline.length) {
+        const top = Math.min(...outline.map(node => node.level));
+        lines.push('', 'Outline (each heading with every file and line range it spans, subsections included):');
+        lines.push(...outlineLines(outline, outline.length > 150 ? 1 : 9, result.sources, top));
+        if (outline.length > 150) lines.push(`  … deeper headings omitted (${outline.length} in all); use paper_outline with a section.`);
+      } else lines.push('', 'Outline: no headings found.');
+
+      const floats: TypstFloat[] = [];
+      const allLabels: { name: string; file: string; line: number }[] = [];
+      for (const [file, source] of result.sources) {
+        if (!file.toLowerCase().endsWith('.typ')) continue;
+        floats.push(...typstFloats(file, source));
+        for (const label of typstLabels(typstSource(source)))
+          allLabels.push({ name: label.name, file, line: lineAt(source, label.at) });
+      }
+      if (floats.length) lines.push('', `Floats (${floats.length}):`, ...floats.slice(0, 40).map(item => `- ${item.kind}${item.name ? ` ${item.name}` : ''} ${item.file}:${item.line}${item.caption ? ` "${item.caption.slice(0, 90)}${item.caption.length > 90 ? '…' : ''}"` : ''}`),
+        ...(floats.length > 40 ? [`- … ${floats.length - 40} more`] : []));
+      const named = new Set([...outline.flatMap(node => node.labels), ...floats.map(item => item.name).filter(Boolean)]);
+      const others = allLabels.filter(label => !named.has(label.name));
+      lines.push('', `Labels: ${allLabels.length} set.${others.length ? ` Besides headings and floats: ${cap(others, 30, label => `${label.name} (${label.file}:${label.line})`)}` : ''}`);
+
+      try {
+        const report = bibliographyReport({ read, main: typstRoot, outline });
+        const citedCount = report.entries.filter(entry => entry.cited.length > 0).length;
+        lines.push('', `References: ${report.entries.length} ${report.entries.length === 1 ? 'entry' : 'entries'} in ${bibs.join(', ') || 'no bibliography file'}, ${citedCount} cited.`);
+        const missing = [...new Set(report.missing.map(item => item.key))];
+        if (missing.length) lines.push(`Cited but missing from the bibliography: ${cap(missing, 15, key => key)}`);
+        const duplicates = [...new Set(report.duplicates.map(ids => report.entries.find(e => e.id === ids[0])?.key).filter((k): k is string => Boolean(k)))];
+        if (duplicates.length) lines.push(`Duplicate entries: ${cap(duplicates, 10, key => key)}`);
+      } catch { /* A malformed bibliography shows up in the build instead. */ }
+    } else if (!traced?.main) {
       const files = texFiles(root);
-      // Typst and Markdown builds have no outline trace; check_build would not add one.
+      // Markdown builds have no outline trace; check_build would not add one.
       const traceless = compiled && fs.existsSync(textMapFile(compiled.pdf));
       lines.push(traceless
-        ? 'Papilot maps the sections of LaTeX papers only. Read this paper\'s files directly; search_text and check_build work as usual.'
+        ? 'Papilot maps the sections of LaTeX and Typst documents only. Read this document\'s files directly; search_text and check_build work as usual.'
         : compiled
         ? 'The latest build of the paper predates Papilot\'s outline, so there is no map of its sections yet. Call check_build: the map then shows the paper as TeX typeset it.'
         : 'The paper has not been compiled yet, so there is no map of its sections. Call check_build: the map then shows the paper as TeX typeset it.');
@@ -215,7 +344,7 @@ export function outlineLines(nodes: Heading[], maxLevel: number, sources: Map<st
     let size = 0;
     for (const [file, list] of Object.entries(node.ranges || {})) {
       if (!isProse(file)) continue;
-      for (const [a, b] of list) size += wordCount(sources.get(file) || '', a, b);
+      for (const [a, b] of list) size += wordCount(sources.get(file) || '', a, b, file);
     }
     return `${'  '.repeat(Math.max(0, node.level - base))}- ${node.number ? node.number + ' ' : ''}${node.title}${node.page ? ` (p. ${node.page})` : ''} — ${spans(node)} (${compactWords(size)})${node.labels.length ? ` [${node.labels.join(', ')}]` : ''}${node.changed ? ' (its heading line was edited since the build)' : ''}`;
   });

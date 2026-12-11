@@ -142,7 +142,9 @@ export class Build {
     );
   }
   read(name: string) {
-    const file = this.path(name);
+    const root = path.resolve(this.info.root);
+    const file = path.resolve(this.path(name));
+    if (file !== root && !file.startsWith(root + path.sep)) return null;
     return fs.existsSync(file) && fs.statSync(file).isFile()
       ? fs.readFileSync(file, "utf8")
       : null;

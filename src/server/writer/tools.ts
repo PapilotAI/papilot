@@ -7,9 +7,12 @@ import { createTwoFilesPatch } from 'diff';
 import { Type, type Static, type TSchema } from '@mariozechner/pi-ai';
 import type { ToolDefinition } from '@mariozechner/pi-coding-agent';
 import { decide, isProse, isText, resolveInside, SKIP_DIRS, toolError, type Action, type WriterMode } from './policy.ts';
-import { outlineLines, paperMap, type BuildNote, type Heading } from './paper-map.ts';
+import { documentFiles, parseHayagriva } from '../../../engine/src/core/bib.ts';
+import { detectMain, formatOf, loadProject } from '../../../engine/src/core/config.ts';
+import { typstBalanced, typstLabels, typstMathSpans, typstSource } from '../../../engine/src/core/markup.ts';
+import { argumentsOf, definitions, documentStart, eachNode, lineAt, literal, parseTex, project, projectTypst, simpleMacros } from './plain-text.ts';
 import { compiledPaper } from './build-map.ts';
-import { argumentsOf, definitions, documentStart, eachNode, lineAt, literal, parseTex, project, simpleMacros } from './plain-text.ts';
+import { outlineLines, paperMap, reader, type BuildNote, type Heading } from './paper-map.ts';
 import { bibKeys, checkBibtex, describeCandidate, fetchBibtex, searchReferences } from './references.ts';
 
 // Papilot Writer's tools. They are about the paper (its outline, sections,
@@ -223,13 +226,17 @@ export function writerTools(host: ToolHost): ToolDefinition[] {
       regex: Type.Optional(Type.Boolean()), max_results: Type.Optional(Type.Integer({ minimum: 1, maximum: 200 })),
     }),
     async execute({ query, regex, max_results = 40 }) {
-      const map = await mapNow(), macros = simpleMacros([...map.sources.values()]), hits: string[] = [];
+      const map = await mapNow();
+      const texSources = [...map.sources].filter(([file]) => !file.toLowerCase().endsWith('.typ')).map(([, source]) => source);
+      const macros = texSources.length ? simpleMacros(texSources) : new Map<string, string>();
+      const hits: string[] = [];
       const loose = (value: string) => value.trim().toLowerCase().replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/\s+/g, '\\s*');
       let pattern: RegExp;
       try { pattern = new RegExp(regex ? query : loose(query), 'gi'); } catch (error) { throw toolError(`Invalid regular expression: ${(error as Error).message}`); }
       for (const [file, source] of map.sources) {
-        const from = documentStart(source);
-        const view = project(source.slice(from), macros);
+        const isTypst = file.toLowerCase().endsWith('.typ');
+        const from = isTypst ? 0 : documentStart(source);
+        const view = isTypst ? projectTypst(source) : project(source.slice(from), macros);
         for (const m of view.text.matchAll(pattern)) {
           if (!m[0] || hits.length >= max_results) break;
           const first = lineAt(source, from + view.offsets[m.index!]), last = lineAt(source, from + view.offsets[m.index! + m[0].length - 1]);
@@ -244,15 +251,24 @@ export function writerTools(host: ToolHost): ToolDefinition[] {
 
   const references = tool({
     name: 'find_references', label: 'References',
-    description: 'Find where a label is defined and referenced, where a citation key is cited and defined in a .bib file, or where a macro (given with its backslash) is defined and used.',
+    description: 'Find where a label is defined and referenced, where a citation key is cited and defined in a bibliography file, or where a macro/function (given with its backslash or #) is defined and used.',
     promptSnippet: 'find_references: uses of a label, citation key or macro',
-    parameters: Type.Object({ name: Type.String({ minLength: 1, description: 'A label (sec:intro), a citation key (smith2020) or a macro (\\method).' }) }),
+    parameters: Type.Object({ name: Type.String({ minLength: 1, description: 'A label (sec:intro), a citation key (smith2020) or a macro (\\method or #method).' }) }),
     async execute({ name }) {
-      const root = fs.realpathSync(cwd), key = name.trim(), macro = key.startsWith('\\') ? key.slice(1) : null;
+      const root = fs.realpathSync(cwd), key = name.trim();
+      const macro = key.startsWith('\\') || key.startsWith('#') ? key.slice(1) : null;
+      const yamlBibs = new Set<string>();
+      if (!macro) {
+        let typstEntry: string | null = null;
+        try { const proj = loadProject(root); if (proj.format === 'typst') typstEntry = proj.main; }
+        catch { try { const detected = detectMain(root); if (formatOf(detected) === 'typst') typstEntry = detected; } catch { /* ignore */ } }
+        if (typstEntry) for (const file of documentFiles(reader(root), typstEntry).bibs) if (/\.ya?ml$/i.test(file)) yamlBibs.add(file);
+      }
       const found: string[] = [];
       walk(root, root, 12, (rel, isDir) => {
         const type = isDir ? '' : path.extname(rel).toLowerCase();
-        if (!['.tex', '.bib', '.sty', '.cls', '.ltx'].includes(type)) return;
+        const isYamlBib = !isDir && yamlBibs.has(rel);
+        if (!['.tex', '.typ', '.bib', '.sty', '.cls', '.ltx'].includes(type) && !isYamlBib) return;
         const source = fs.readFileSync(path.join(root, rel), 'utf8'), lines = source.split('\n'), seen = new Set<number>();
         const add = (kind: string, line: number) => {
           if (seen.has(line) || found.length >= 200) return;
@@ -261,6 +277,38 @@ export function writerTools(host: ToolHost): ToolDefinition[] {
         // A .bib file names its entries @type{key, ...}.
         if (type === '.bib') {
           if (!macro) lines.forEach((line, index) => { const open = line.indexOf('{'), at = line.trimStart(); if (at.startsWith('@') && open > 0 && line.slice(open + 1).split(',')[0].trim() === key) add('bib entry', index + 1); });
+          return;
+        }
+        // A Hayagriva YAML bibliography names its entries as top-level keys.
+        if (isYamlBib) {
+          if (!macro) for (const entry of parseHayagriva(source)) if (entry.key === key) add('bib entry', entry.lines[0]);
+          return;
+        }
+        // In Typst, blank comments and raw blocks before scanning labels, citations, refs and #let bindings.
+        if (type === '.typ') {
+          const clean = typstSource(source);
+          if (macro) {
+            const escaped = macro.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+            for (const m of clean.matchAll(new RegExp(`(?<![A-Za-z0-9_.-])#?let\\s+${escaped}(?![A-Za-z0-9_-])`, 'g')))
+              add('definition', lineAt(clean, m.index));
+            for (const m of clean.matchAll(new RegExp(`(?<![A-Za-z0-9_.-])#${escaped}(?![A-Za-z0-9_-])`, 'g')))
+              add('use', lineAt(clean, m.index));
+            return;
+          }
+          for (const label of typstLabels(clean)) if (label.name === key) add('label', lineAt(clean, label.at));
+          const math = typstMathSpans(clean);
+          const inMath = (at: number) => math.some(([a, b]) => at >= a && at < b);
+          for (const m of clean.matchAll(/(?<![A-Za-z0-9_.-])#?(cite|ref)\s*\(/g)) {
+            const open = m.index + m[0].length - 1, close = typstBalanced(clean, open, '(', ')');
+            if (close < 0) continue;
+            const args = clean.slice(open + 1, close);
+            const target = /^\s*<([A-Za-z0-9_\-:.]+)>/.exec(args)?.[1] ?? /^\s*label\s*\(\s*"([^"]+)"\s*\)/.exec(args)?.[1];
+            if (target === key) add(m[1] === 'cite' ? 'citation' : 'reference', lineAt(clean, m.index));
+          }
+          for (const m of clean.matchAll(/(?<![A-Za-z0-9._%+\\-])@([A-Za-z0-9_][A-Za-z0-9_\-:.]*)/g)) {
+            if (inMath(m.index) || clean[m.index + m[0].length] === '/') continue;
+            if (m[1].replace(/[.:]+$/, '') === key) add('reference', lineAt(clean, m.index));
+          }
           return;
         }
         // In LaTeX, the parser tells a command from text and leaves out comments.
@@ -279,7 +327,7 @@ export function writerTools(host: ToolHost): ToolDefinition[] {
       // Definitions first, then uses.
       const order = ['definition', 'label', 'bib entry'], rank = (line: string) => order.some(kind => line.startsWith(kind + ':')) ? 0 : 1;
       found.sort((a, b) => rank(a) - rank(b));
-      return text(found.length ? found.join('\n') : `${key} appears nowhere in the paper's LaTeX or BibTeX files.`);
+      return text(found.length ? found.join('\n') : `${key} appears nowhere in the paper's LaTeX, Typst or BibTeX files.`);
     },
   });
 

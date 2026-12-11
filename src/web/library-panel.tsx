@@ -127,9 +127,11 @@ function items(report: LibraryReport): Item[] {
   const list: Item[] = [], byId = new Map(report.entries.map(entry => [entry.id, entry]));
   // One item for each key cited without an entry, with every place.
   for (const key of [...new Set(report.missing.map(cite => cite.key))]) {
-    const places = report.missing.filter(cite => cite.key === key).map(cite => `${cite.file}:${cite.line}`).join('; ');
-    list.push({ id: `missing:${key}`, key, label: `\\cite{${key}}`, problems: [t('No entry has this key.') + gap() + places], soft: false,
-      fix: t('{cite} ({places}) has no entry with this key.', { cite: `\\cite{${key}}`, places }) });
+    const cites = report.missing.filter(cite => cite.key === key);
+    const places = cites.map(cite => `${cite.file}:${cite.line}`).join('; ');
+    const citeText = cites.every(cite => cite.file.toLowerCase().endsWith('.typ')) ? `@${key}` : `\\cite{${key}}`;
+    list.push({ id: `missing:${key}`, key, label: citeText, problems: [t('No entry has this key.') + gap() + places], soft: false,
+      fix: t('{cite} ({places}) has no entry with this key.', { cite: citeText, places }) });
   }
   for (const entry of report.entries) {
     const check = report.checks[entry.id], mine = entry.id in report.confirmed, problems: string[] = [], fixes: string[] = [];
