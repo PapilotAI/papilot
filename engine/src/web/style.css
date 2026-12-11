@@ -2630,10 +2630,42 @@ body {
 .markdown-side :where(pre) { font-size: .8125em; white-space: pre-wrap; }
 .markdown-side :where(table) { border-collapse: collapse; }
 .markdown-side :where(th, td) { border: 1px solid var(--line); padding: 2px 8px; }
-.markdown-side del { color: var(--red); text-decoration-thickness: 1.5px; }
-.markdown-side ins { color: var(--green); text-decoration: none; background: color-mix(in srgb, var(--green) 14%, transparent); border-radius: 2px; }
-.markdown-side [data-changed="del"] { background: color-mix(in srgb, var(--red) 14%, transparent); border-radius: 2px; padding: 0 2px; }
-.markdown-side [data-changed="ins"] { background: color-mix(in srgb, var(--green) 14%, transparent); border-radius: 2px; padding: 0 2px; }
+/* Match Papilot's PDF diff strips (inline.ts): keep normal text ink, paint an
+   18% red/green highlight behind changed spans, and draw a thin red strike line
+   through deletions (including KaTeX math). */
+.markdown-side del,
+.markdown-side [data-changed="del"] {
+  color: inherit;
+  background: color-mix(in srgb, var(--red) 18%, transparent);
+  border-radius: 2px;
+  padding: 0 1px;
+  text-decoration: line-through;
+  text-decoration-color: var(--red);
+  text-decoration-thickness: 1.25px;
+}
+.markdown-side ins,
+.markdown-side [data-changed="ins"] {
+  color: inherit;
+  background: color-mix(in srgb, var(--green) 18%, transparent);
+  border-radius: 2px;
+  padding: 0 1px;
+  text-decoration: none;
+}
+.markdown-side [data-changed="del"]:has(.katex) {
+  position: relative;
+  display: inline-block;
+  text-decoration: none;
+}
+.markdown-side [data-changed="del"]:has(.katex)::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 55%;
+  height: 1.25px;
+  background: var(--red);
+  pointer-events: none;
+}
 .markdown-side img { display: block; max-width: 100%; height: auto; border-radius: 4px; margin: .4em 0; }
 .markdown-side .markdown-empty { color: var(--text-3); font: italic 13px/1.5 var(--sans); }
 .markdown-side .markdown-image { color: var(--text-3); font-style: italic; }
