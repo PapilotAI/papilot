@@ -39,9 +39,10 @@ export const slug = (text: string) =>
     .replace(/^-+|-+$/g, "")
     .slice(0, 40)
     .replace(/-+$/g, "");
+const isOutlineSource = (p: string) => p.endsWith(".tex") || p.endsWith(".typ");
 export async function revisionReaderAsync(repo: Repo, rev: string, folder: string) {
   const files = (await repo.runAsync(["ls-tree", "-r", "-z", "--name-only", rev, ...(folder ? ["--", folder] : [])]))
-      .toString().split("\0").filter((p) => p.endsWith(".tex")),
+      .toString().split("\0").filter(isOutlineSource),
     blobs = await repo.blobsAsync(rev, files);
   return (file: string) => blobs[file]?.toString() ?? null;
 }
@@ -61,7 +62,7 @@ async function removeWorktree(folder: string) {
   }
 }
 export function revisionReader(repo: Repo, rev: string, folder: string) {
-  const files = repo.files(rev, folder).filter((p) => p.endsWith(".tex")),
+  const files = repo.files(rev, folder).filter(isOutlineSource),
     blobs = repo.blobs(rev, files);
   return (file: string) => blobs[file]?.toString() ?? null;
 }
@@ -106,7 +107,8 @@ export class Tasks {
     const project = this.app.projectFor(document), reserved = this.reserve(project, name, title, sections, files);
     if ("existing" in reserved) return reserved.existing;
     const base = this.app.repo.snapshot([project.source_dir, ...reserved.paths], GENERATED);
-    const scope = this.scopeOf(project, sections.length ? revisionReader(this.app.repo, base, project.doc_dir) : null, sections, reserved.paths);
+    const folder = project.format === "typst" ? project.source_dir : project.doc_dir;
+    const scope = this.scopeOf(project, sections.length ? revisionReader(this.app.repo, base, folder) : null, sections, reserved.paths);
     fs.mkdirSync(path.dirname(reserved.worktree), { recursive: true });
     this.app.repo.run(["worktree", "add", "--detach", reserved.worktree, base]);
     return this.record(reserved, base, scope, deferred, project.main);
@@ -128,7 +130,8 @@ export class Tasks {
       // The manuscript is read between writes, which may be changing it; the
       // much longer checkout of the worktree is not.
       const base = await this.app.exclusive(() => this.app.repo.snapshotAsync([project.source_dir, ...reserved.paths], GENERATED));
-      const scope = this.scopeOf(project, sections.length ? await revisionReaderAsync(this.app.repo, base, project.doc_dir) : null, sections, reserved.paths);
+      const folder = project.format === "typst" ? project.source_dir : project.doc_dir;
+      const scope = this.scopeOf(project, sections.length ? await revisionReaderAsync(this.app.repo, base, folder) : null, sections, reserved.paths);
       await fs.promises.mkdir(path.dirname(reserved.worktree), { recursive: true });
       await this.app.repo.runAsync(["worktree", "add", "--detach", reserved.worktree, base]);
       return this.record(reserved, base, scope, deferred, project.main);
@@ -196,7 +199,7 @@ export class Tasks {
         ranges: null,
         paths: paths.length ? paths : [project.source_dir],
       };
-    const outline = buildOutline(read, project.main);
+    const outline = buildOutline(read, project.main, project.source_dir);
     const [ranges, chosen] = selectedRanges(
       outline.nodes,
       resolveSections(outline.nodes, sections),

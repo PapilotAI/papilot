@@ -83,7 +83,8 @@ export class Reconciliations {
     let scope = task.scope;
     if (scope.sections.length) {
       const project = app.projectOf(task);
-      const outline = buildOutline(await revisionReaderAsync(app.repo, data.reviewBase, project.doc_dir), project.main);
+      const folder = project.format === "typst" ? project.source_dir : project.doc_dir;
+      const outline = buildOutline(await revisionReaderAsync(app.repo, data.reviewBase, folder), project.main, project.source_dir);
       const [ranges, sections] = selectedRanges(outline.nodes, resolveSections(outline.nodes, scope.sections.map(section => section.id.replace(/^label:/, ""))));
       scope = { ranges, sections, paths: Object.keys(ranges).sort() };
     }

@@ -158,6 +158,42 @@ function parseTypstHeadingCall(joined: string, start: number) {
   return { depth, numbered, outlined, title, end: at };
 }
 
+function typstFunctionNumbering(code: string, name: string): boolean | null {
+  const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const pattern = new RegExp(`(?<![A-Za-z0-9_.-])#?let\\s+${escaped}\\s*\\(`, "g");
+  for (const m of code.matchAll(pattern)) {
+    const open = m.index + m[0].length - 1;
+    const close = typstBalanced(code, open, "(", ")");
+    if (close < 0) continue;
+    let at = close + 1;
+    while (at < code.length && /\s/.test(code[at])) at++;
+    if (code[at] !== "=") continue;
+    at++;
+    while (at < code.length && /\s/.test(code[at])) at++;
+    if (code[at] === "{") {
+      let depth = 1, end = at + 1;
+      for (; end < code.length && depth > 0; end++) {
+        if (code[end] === '"') {
+          end++;
+          while (end < code.length && code[end] !== '"') { if (code[end] === "\\") end++; end++; }
+          continue;
+        }
+        if (code[end] === "{") depth++;
+        else if (code[end] === "}") depth--;
+      }
+      const rule = scanSetHeadingNumbering(code.slice(at + 1, end - 1));
+      if (rule !== null) return rule;
+    } else if (code[at] === "[") {
+      const end = typstBalanced(code, at, "[", "]");
+      if (end > at) {
+        const rule = scanSetHeadingNumbering(code.slice(at + 1, end));
+        if (rule !== null) return rule;
+      }
+    }
+  }
+  return null;
+}
+
 function buildTypstOutline(
   read: (file: string) => string | null | undefined,
   main: string,
@@ -172,20 +208,24 @@ function buildTypstOutline(
     warnings: string[] = [],
     used = new Set<string>();
   const counters = new Array<number>(MAX_TYPST_DEPTH + 2).fill(0);
-  // Typst headings are unnumbered by default unless `#set heading(numbering: ...)` enables numbering.
+  // Typst headings are unnumbered by default unless `#set heading(numbering: ...)`
+  // or an applied `#show: template` rule enables numbering in the current scope.
   let numberingEnabled = false;
-  const importedSeen = new Set<string>();
-  const scanImportedNumbering = (fromFile: string, text: string, codeMode: boolean) => {
-    for (const target of typstLocalImports(text, codeMode)) {
-      const resolved = resolveTypstTarget(read, fromFile, target, main, sourceDir);
-      if (!resolved || importedSeen.has(resolved)) continue;
-      importedSeen.add(resolved);
-      const body = read(resolved);
-      if (body == null) continue;
-      const rule = scanSetHeadingNumbering(typstSource(body, "code"));
-      if (rule !== null) numberingEnabled = rule;
-      scanImportedNumbering(resolved, body, true);
-    }
+  const importedFilesOf = (fromFile: string, text: string) => {
+    const result: string[] = [];
+    const seen = new Set<string>();
+    const collect = (file: string, body: string, codeMode: boolean) => {
+      for (const target of typstLocalImports(body, codeMode)) {
+        const resolved = resolveTypstTarget(read, file, target, main, sourceDir);
+        if (!resolved || seen.has(resolved)) continue;
+        seen.add(resolved);
+        result.push(resolved);
+        const child = read(resolved);
+        if (child != null) collect(resolved, child, true);
+      }
+    };
+    collect(fromFile, text, false);
+    return result;
   };
   const record = (file: string, line: number) => {
     for (const node of stack) (node.points[file] ??= new Set()).add(line);
@@ -200,7 +240,7 @@ function buildTypstOutline(
       warnings.push("Input not found: " + file);
       return;
     }
-    scanImportedNumbering(file, text, false);
+    const localImports = importedFilesOf(file, text);
     const { source: cleaned, codeStrings } = typstScan(text),
       mathSpans = typstMathSpans(cleaned, codeStrings),
       lines = sourceLines(cleaned),
@@ -229,12 +269,31 @@ function buildTypstOutline(
           if (rule !== null) numberingEnabled = rule;
         }
       }
+      // Only apply a template's `set heading(numbering: ...)` when `#show: fn` actually invokes it.
+      const showApply = /^\s*#show\s*:\s*([A-Za-z_][A-Za-z0-9_-]*)(?:\.with\s*\(|\s*$|\s*;)/.exec(line);
+      if (showApply) {
+        const fnName = showApply[1];
+        const selfRule = typstFunctionNumbering(cleaned, fnName);
+        if (selfRule !== null) numberingEnabled = selfRule;
+        else {
+          for (const imported of localImports) {
+            const body = read(imported);
+            if (body == null) continue;
+            const rule = typstFunctionNumbering(typstSource(body, "code"), fnName);
+            if (rule !== null) { numberingEnabled = rule; break; }
+          }
+        }
+      }
       const includeMatch = /^\s*#include(?:\s*\(\s*|\s+)"([^"]+)"/.exec(line);
       if (includeMatch) {
         if (file !== main) record(file, i + 1);
         const child = resolveTypstTarget(read, file, includeMatch[1], main, sourceDir);
-        if (child) walk(child, [...active, file]);
-        else warnings.push(`Dynamic input needs manual review: ${file}:${i + 1}`);
+        if (child) {
+          // `#set` rules inside an `#include`d file are scoped to that file in Typst.
+          const savedNumbering = numberingEnabled;
+          walk(child, [...active, file]);
+          numberingEnabled = savedNumbering;
+        } else warnings.push(`Dynamic input needs manual review: ${file}:${i + 1}`);
         i++;
         continue;
       }

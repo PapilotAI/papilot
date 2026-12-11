@@ -200,7 +200,7 @@ test('paperMap, paperOutline, Writer tools and libraryInputs work on multi-file 
       '#let person = "@ghost"',
       '= Introduction <sec:intro>',
       'We evaluate #accent[fast] compilers following @smith2020 and @missing2025.',
-      'Our #text("result") holds for @étude.',
+      'Our #text("result") and #text("second\\nline") hold for @étude.',
       '#figure([diagram], caption: [System architecture]) <fig:arch>',
       'As illustrated in @fig:arch and #cite(form: "prose", <smith2020>).',
       '#include "sections/method.typ"',
@@ -264,7 +264,8 @@ test('paperMap, paperOutline, Writer tools and libraryInputs work on multi-file 
   assert.match(await call('paper_outline', { section: 'Method' }), /2 Method.*sections\/method\.typ:1-3/);
   assert.match(await call('read_file', { section: 'sec:method' }), /Our #accent\[pipeline\] runs in linear time/);
   assert.match(await call('search_text', { query: 'evaluate fast compilers' }), /main\.typ:6/);
-  assert.match(await call('search_text', { query: 'Our result holds' }), /main\.typ:7/);
+  assert.match(await call('search_text', { query: 'Our result' }), /main\.typ:7/);
+  assert.match(await call('search_text', { query: 'second line' }), /main\.typ:7/);
 
   // A document with no #set document(title: ...) must not pick up #bibliography(..., title: [References]).
   const noTitleRoot = folder(t, {
@@ -309,6 +310,7 @@ test('Writer and Library readers block symlink escapes outside the worktree, and
     'main.typ': '= Intro\n#include "link.typ"\nSee @existing.\n#bibliography("refs.yml")\n',
     'refs.yml': 'existing:\n  type: article\n  title: Existing Study\n  date: 2023\n',
     'config.yml': 'name: ci\non: push\n',
+    'site.yml': 'site:\n  title: Documentation\n  theme: dark\n',
   });
   fs.symlinkSync(path.join(outside, 'secret.typ'), path.join(root, 'link.typ'));
   fs.symlinkSync(path.join(outside, 'secret.bib'), path.join(root, 'leak.bib'));
@@ -320,7 +322,11 @@ test('Writer and Library readers block symlink escapes outside the worktree, and
   const lib = await libraryInputs(root, false);
   assert.equal(lib.result.entries.some(e => e.key === 'leaked'), false);
 
-  // `add_reference` adds verified entries to a declared Hayagriva YAML file and rejects unrelated YAML files.
+  // `add_reference` preserves concurrent edits made while a lookup is pending, and rejects undeclared YAML files (`site.yml`, `config.yml`).
+  let releaseFetch!: () => void;
+  const fetchGate = new Promise<void>(resolve => { releaseFetch = resolve; });
+  let fetchStarted!: () => void;
+  const started = new Promise<void>(resolve => { fetchStarted = resolve; });
   const host: ToolHost = {
     cwd: root,
     mode: () => 'full',
@@ -332,17 +338,28 @@ test('Writer and Library readers block symlink escapes outside the worktree, and
     chore: () => null,
     enterChore: async () => false,
     exitChore: () => {},
-    fetch: async () => new Response('@article{added2024, title={Added Work}, author={Doe, Jane and Roe, John}, year={2024}, journal={Nature}, doi={10.1000/xyz}}\n', { status: 200 }),
+    fetch: async () => {
+      fetchStarted();
+      await fetchGate;
+      return new Response('@article{added2024, title={Added Work}, author={Doe, Jane and Roe, John}, year={2024}, journal={Nature}, doi={10.1000/xyz}}\n', { status: 200 });
+    },
   };
   const addRef = writerTools(host).find(item => item.name === 'add_reference')!;
-  const res = await addRef.execute('call-1', { bib_file: 'refs.yml', doi: '10.1000/xyz', key: 'added2024' } as never, undefined, undefined, undefined as never);
+  const pending = addRef.execute('call-1', { bib_file: 'refs.yml', doi: '10.1000/xyz', key: 'added2024' } as never, undefined, undefined, undefined as never);
+  await started;
+  // Concurrent author edit while DOI lookup is in flight.
+  fs.appendFileSync(path.join(root, 'refs.yml'), '\nconcurrent2025:\n  type: book\n  title: Concurrent Entry\n  date: 2025\n');
+  releaseFetch();
+  const res = await pending;
   const out = (res.content[0] as { text: string }).text;
   assert.match(out, /Added added2024 to refs\.yml/);
   const updated = fs.readFileSync(path.join(root, 'refs.yml'), 'utf8');
+  assert.match(updated, /concurrent2025:/);
   assert.match(updated, /added2024:\n  type: article\n  title: "Added Work"/);
   assert.match(updated, /doi: "10\.1000\/xyz"/);
   // Duplicate key in Hayagriva YAML is refused.
   await assert.rejects(() => addRef.execute('call-2', { bib_file: 'refs.yml', doi: '10.1000/xyz', key: 'added2024' } as never, undefined, undefined, undefined as never), /already has an entry/);
-  // Unrelated YAML config file is refused.
+  // Undeclared YAML files (including one with a `title` field) are refused.
   await assert.rejects(() => addRef.execute('call-3', { bib_file: 'config.yml', doi: '10.1000/xyz', key: 'x' } as never, undefined, undefined, undefined as never), /declared Hayagriva/);
+  await assert.rejects(() => addRef.execute('call-4', { bib_file: 'site.yml', doi: '10.1000/xyz', key: 'x' } as never, undefined, undefined, undefined as never), /declared Hayagriva/);
 });

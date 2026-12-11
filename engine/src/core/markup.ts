@@ -15,7 +15,7 @@ export interface TypstScan {
   codeStrings: [number, number][];
 }
 
-const CODE_STATEMENT = /^#(?:let|import|include|set|show|return)\b/;
+const CODE_STATEMENT = /^#(?:let|import|include|set|show|return|if|else|for|while|context)\b/;
 const CODE_CALL = /^#(?:[A-Za-z_][\p{L}\p{N}_-]*(?:\.[A-Za-z_][\p{L}\p{N}_-]*)*)\s*\(/u;
 
 /** Single-pass mode-aware Typst scanner that blanks comments and raw blocks/spans
@@ -149,6 +149,18 @@ export function typstScan(text: string, initialMode: "markup" | "code" = "markup
 
     // Markup -> code transitions starting with `#`.
     if (ch === "#") {
+      // Direct string expression in markup mode: `#"/*"` or `#"@ghost"`.
+      if (text[i + 1] === '"') {
+        const start = i + 1;
+        i += 2;
+        while (i < text.length && text[i] !== '"') {
+          if (text[i] === "\\") i++;
+          i++;
+        }
+        if (i < text.length) i++;
+        codeStrings.push([start, i]);
+        continue;
+      }
       if (text[i + 1] === "{") {
         stack.push({ mode: "code", close: "}" });
         i += 2;
@@ -424,18 +436,27 @@ export function typstLabels(
 export const isSafeTypstPath = (resolved: string) =>
   Boolean(resolved) && resolved !== ".." && !resolved.startsWith("../") && !path.posix.isAbsolute(resolved);
 
+const isWithinTypstRoot = (resolved: string, rootDir: string) => {
+  if (!isSafeTypstPath(resolved)) return false;
+  const cleanRoot = rootDir && rootDir !== "." ? path.posix.normalize(rootDir) : "";
+  if (!cleanRoot || cleanRoot === ".") return true;
+  return resolved === cleanRoot || resolved.startsWith(cleanRoot + "/");
+};
+
 /** Resolves a Typst include/import path against `fromFile` (POSIX-relative) or `rootDir` when leading `/`. */
-export const resolveTypstPath = (fromFile: string, target: string, rootDir = "") =>
-  target.startsWith("/")
-    ? path.posix.normalize(
-        rootDir && rootDir !== "."
-          ? path.posix.join(rootDir, target.replace(/^\/+/, ""))
-          : target.replace(/^\/+/, ""),
-      )
-    : path.posix.normalize(path.posix.join(path.posix.dirname(fromFile), target));
+export const resolveTypstPath = (fromFile: string, target: string, rootDir = "") => {
+  if (target.startsWith("/")) {
+    const inner = path.posix.normalize(target.replace(/^\/+/, ""));
+    if (!isSafeTypstPath(inner)) return "..";
+    return rootDir && rootDir !== "."
+      ? path.posix.normalize(path.posix.join(rootDir, inner))
+      : inner;
+  }
+  return path.posix.normalize(path.posix.join(path.posix.dirname(fromFile), target));
+};
 
 /** Resolves a Typst path safely within the repository, honoring Typst's `--root` (`sourceDir`)
- *  for `/...` paths (defaulting to `main`'s folder before falling back to repository root). */
+ *  for both relative and `/...` paths (defaulting to `main`'s folder before falling back to repository root). */
 export function resolveTypstTarget(
   read: (file: string) => string | null | undefined,
   fromFile: string,
@@ -445,17 +466,18 @@ export function resolveTypstTarget(
 ): string | null {
   if (!target.startsWith("/")) {
     const rel = resolveTypstPath(fromFile, target);
+    if (sourceDir !== undefined) return isWithinTypstRoot(rel, sourceDir) ? rel : null;
     return isSafeTypstPath(rel) ? rel : null;
   }
   // When sourceDir is explicitly configured (including ""), match `typst compile --root <sourceDir>`.
   if (sourceDir !== undefined) {
     const resolved = resolveTypstPath(fromFile, target, sourceDir);
-    return isSafeTypstPath(resolved) ? resolved : null;
+    return isWithinTypstRoot(resolved, sourceDir) ? resolved : null;
   }
   const mainDir = path.posix.dirname(main);
   if (mainDir && mainDir !== ".") {
     const underMain = resolveTypstPath(fromFile, target, mainDir);
-    if (isSafeTypstPath(underMain) && read(underMain) != null) return underMain;
+    if (isWithinTypstRoot(underMain, mainDir) && read(underMain) != null) return underMain;
   }
   const primary = resolveTypstPath(fromFile, target, "");
   if (isSafeTypstPath(primary) && read(primary) != null) return primary;

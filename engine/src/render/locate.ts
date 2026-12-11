@@ -143,11 +143,12 @@ export class Build {
   }
   read(name: string) {
     try {
-      const root = fs.realpathSync(this.info.root);
+      const lexicalRoot = path.resolve(this.info.root);
       const file = path.resolve(this.path(name));
-      if (file !== root && !file.startsWith(root + path.sep)) return null;
+      if (file !== lexicalRoot && !file.startsWith(lexicalRoot + path.sep)) return null;
+      const realRoot = fs.realpathSync(lexicalRoot);
       const real = fs.realpathSync(file);
-      if (real !== root && !real.startsWith(root + path.sep)) return null;
+      if (real !== realRoot && !real.startsWith(realRoot + path.sep)) return null;
       return fs.statSync(real).isFile() ? fs.readFileSync(real, "utf8") : null;
     } catch {
       return null;

@@ -495,17 +495,24 @@ export function parseHayagriva(text: string): BibEntry[] {
     const indent = raw.length - raw.trimStart().length;
 
     if (indent === 0) {
-      // Allow both block entries (`smith:2020:`) and flow-mapping entries (`k: {type: book, title: Study}`).
-      const flowHead = /^("[^"]+"|'[^']+'|[^#\s][^#]*?):\s*(\{[\s\S]*\})\s*(?:#.*)?$/.exec(trimmed);
-      if (flowHead) {
+      // Allow block entries (`smith:2020:`) and single- or multi-line flow-mapping entries (`k: {type: book,\n title: Study}`).
+      const flowStart = /^("[^"]+"|'[^']+'|[^#\s][^#]*?):\s*(\{[\s\S]*)$/.exec(trimmed);
+      if (flowStart) {
         flush();
-        const flow = parseYamlFlowMap(flowHead[2]);
+        let combined = flowStart[2];
+        let endIdx = i;
+        let flow = parseYamlFlowMap(combined);
+        while (!flow && endIdx + 1 < rawLines.length) {
+          endIdx++;
+          combined += " " + rawLines[endIdx].trim();
+          flow = parseYamlFlowMap(combined);
+        }
         if (flow) {
           current = {
-            key: unquoteYaml(flowHead[1]),
+            key: unquoteYaml(flowStart[1]),
             type: "misc",
             start: lineNo,
-            end: lineNo,
+            end: endIdx + 1,
             fields: new Map(),
             authors: [],
             parentType: "",
@@ -513,6 +520,7 @@ export function parseHayagriva(text: string): BibEntry[] {
           };
           for (const [fk, fv] of flow) applyTopField(current, fk, fv);
           flush();
+          i = endIdx;
         }
         continue;
       }
@@ -629,20 +637,38 @@ export function parseHayagriva(text: string): BibEntry[] {
       sectionIndent = indent;
       continue;
     }
-    applyTopField(current, k, val);
+    let resolvedTopVal = val;
+    if (resolvedTopVal.startsWith("{") && !parseYamlFlowMap(resolvedTopVal)) {
+      let endIdx = i;
+      while (endIdx + 1 < rawLines.length && !parseYamlFlowMap(resolvedTopVal)) {
+        endIdx++;
+        resolvedTopVal += " " + rawLines[endIdx].trim();
+      }
+      if (parseYamlFlowMap(resolvedTopVal)) {
+        i = endIdx;
+        current.end = endIdx + 1;
+      }
+    }
+    applyTopField(current, k, resolvedTopVal);
   }
   flush();
   return entries;
 }
 
-const HAYAGRIVA_INDICATORS = new Set(["title", "author", "date", "year", "doi", "eprint", "journal", "booktitle", "publisher", "url"]);
-/** Whether a `.yml`/`.yaml` file's text looks like a Hayagriva bibliography. */
+const HAYAGRIVA_TYPES = new Set([
+  "article", "book", "chapter", "proceedings", "thesis", "report", "web", "misc",
+  "anthology", "periodical", "conference", "reference", "anthos", "manuscript",
+  "patent", "post", "entry", "case", "legislation", "repository", "artwork",
+  "video", "audio", "exhibition", "newspaper", "scene", "blog", "thread", "original",
+]);
+const HAYAGRIVA_BIB_FIELDS = new Set(["author", "doi", "eprint", "isbn", "issn", "journal", "booktitle"]);
+/** Whether a `.yml`/`.yaml` file's text looks like a Hayagriva bibliography (not generic YAML config like `site.yml`). */
 export function isHayagrivaText(text: string): boolean {
   const parsed = parseHayagriva(text);
   return parsed.some(
     (entry) =>
-      entry.type !== "misc" ||
-      entry.fields.some((f) => HAYAGRIVA_INDICATORS.has(f.name)),
+      (entry.type !== "misc" && HAYAGRIVA_TYPES.has(entry.type)) ||
+      entry.fields.some((f) => HAYAGRIVA_BIB_FIELDS.has(f.name)),
   );
 }
 

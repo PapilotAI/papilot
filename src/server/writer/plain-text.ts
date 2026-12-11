@@ -205,8 +205,23 @@ export function projectTypst(source: string): Projection {
               const inner = clean.slice(innerStart, innerStart + trimmed.length - 2);
               emit(' ', i);
               for (let k = 0; k < inner.length; k++) {
-                if (inner[k] === '\\' && k + 1 < inner.length) { emit(inner[k + 1], innerStart + k + 1); k++; }
-                else emit(inner[k], innerStart + k);
+                if (inner[k] === '\\' && k + 1 < inner.length) {
+                  const esc = inner[k + 1];
+                  if (esc === 'n' || esc === 'r' || esc === 't') { emit(' ', innerStart + k); k++; continue; }
+                  if (esc === 'u' && inner[k + 2] === '{') {
+                    const endBrace = inner.indexOf('}', k + 3);
+                    if (endBrace > k + 3) {
+                      const codePoint = Number.parseInt(inner.slice(k + 3, endBrace), 16);
+                      if (Number.isFinite(codePoint) && codePoint >= 0 && codePoint <= 0x10ffff) {
+                        emit(String.fromCodePoint(codePoint), innerStart + k);
+                        k = endBrace;
+                        continue;
+                      }
+                    }
+                  }
+                  emit(esc, innerStart + k + 1);
+                  k++;
+                } else emit(inner[k], innerStart + k);
               }
               emit(' ', argClose);
               emittedArg = true;

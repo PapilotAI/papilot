@@ -7,7 +7,7 @@ import { createTwoFilesPatch } from 'diff';
 import { Type, type Static, type TSchema } from '@mariozechner/pi-ai';
 import type { ToolDefinition } from '@mariozechner/pi-coding-agent';
 import { decide, isProse, isText, resolveInside, SKIP_DIRS, toolError, type Action, type WriterMode } from './policy.ts';
-import { documentFiles, isHayagrivaText, parseHayagriva } from '../../../engine/src/core/bib.ts';
+import { documentFiles, parseHayagriva } from '../../../engine/src/core/bib.ts';
 import { detectMain, formatOf, loadProject } from '../../../engine/src/core/config.ts';
 import { TYPST_REF_RE, insideSpan, typstBalanced, typstCallLabelTarget, typstLabels, typstMathSpans, typstScan } from '../../../engine/src/core/markup.ts';
 import { argumentsOf, definitions, documentStart, eachNode, lineAt, literal, parseTex, project, projectTypst, simpleMacros } from './plain-text.ts';
@@ -540,7 +540,6 @@ export function writerTools(host: ToolHost): ToolDefinition[] {
       const { abs, rel } = resolveInside(cwd, bib_file);
       const lower = rel.toLowerCase();
       const isYaml = lower.endsWith('.yml') || lower.endsWith('.yaml');
-      const current = fs.existsSync(abs) ? fs.readFileSync(abs, 'utf8') : '';
       if (!lower.endsWith('.bib')) {
         let allowedYaml = false;
         if (isYaml) {
@@ -549,7 +548,7 @@ export function writerTools(host: ToolHost): ToolDefinition[] {
           try { const proj = loadProject(root); if (proj.format === 'typst') typstEntry = { main: proj.main, sourceDir: proj.source_dir }; }
           catch { try { const detected = detectMain(root); if (formatOf(detected) === 'typst') typstEntry = { main: detected }; } catch { /* ignore */ } }
           const declared = typstEntry ? documentFiles(reader(root), typstEntry.main, typstEntry.sourceDir).bibs : [];
-          allowedYaml = declared.includes(rel) || (Boolean(current) && isHayagrivaText(current));
+          allowedYaml = declared.includes(rel);
         }
         if (!allowedYaml) throw toolError('Choose a .bib file or a declared Hayagriva .yml/.yaml bibliography file.');
       }
@@ -570,12 +569,17 @@ export function writerTools(host: ToolHost): ToolDefinition[] {
       } else throw toolError('Give a DOI, an arXiv ID or a BibTeX entry.');
       const newKey = /^\s*@\w+\s*\{\s*([^,\s]+)/.exec(entry)?.[1];
       if (!newKey) throw toolError('The entry has no citation key.');
-      const existingKeys = isYaml ? new Set(parseHayagriva(current).map(item => item.key)) : await bibKeys(current);
-      if (existingKeys.has(newKey)) throw toolError(`${rel} already has an entry with the key ${newKey}.`);
       const written = isYaml ? await bibtexToHayagriva(entry) : entry;
-      await permit(host, current ? 'edit' : 'create', rel, { kind: 'file', title: `Add ${newKey} to ${rel}`, path: rel }, signal);
+      const beforePermit = fs.existsSync(abs) ? fs.readFileSync(abs, 'utf8') : '';
+      const keysBefore = isYaml ? new Set(parseHayagriva(beforePermit).map(item => item.key)) : await bibKeys(beforePermit);
+      if (keysBefore.has(newKey)) throw toolError(`${rel} already has an entry with the key ${newKey}.`);
+      await permit(host, beforePermit ? 'edit' : 'create', rel, { kind: 'file', title: `Add ${newKey} to ${rel}`, path: rel }, signal);
+      // Re-read after lookup and approval so concurrent edits are never overwritten.
+      const latest = fs.existsSync(abs) ? fs.readFileSync(abs, 'utf8') : '';
+      const latestKeys = isYaml ? new Set(parseHayagriva(latest).map(item => item.key)) : await bibKeys(latest);
+      if (latestKeys.has(newKey)) throw toolError(`${rel} already has an entry with the key ${newKey}.`);
       fs.mkdirSync(path.dirname(abs), { recursive: true });
-      fs.writeFileSync(abs, current + (current && !current.endsWith('\n\n') ? (current.endsWith('\n') ? '\n' : '\n\n') : '') + written);
+      fs.writeFileSync(abs, latest + (latest && !latest.endsWith('\n\n') ? (latest.endsWith('\n') ? '\n' : '\n\n') : '') + written);
       return text(`Added ${newKey} to ${rel}, from ${summary}:\n${written}`, { path: rel, key: newKey, changed: true });
     },
   });

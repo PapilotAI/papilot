@@ -8,6 +8,7 @@ import {
   citations,
   citingSentences,
   documentFiles,
+  isHayagrivaText,
   parseHayagriva,
   referenceChanges,
   uncitedSentences,
@@ -542,4 +543,86 @@ it("handles Astra review findings: bounded heading levels, source_dir priority, 
   const newYml = Buffer.from("smith2020:\n  type: article\n  title: New Title\n  author: Alice Smith\n  date: 2024\n");
   const yamlUnits = unitsOf(["refs.yml"], { "refs.yml": oldYml }, { "refs.yml": newYml }, () => false);
   expect(yamlUnits).toHaveLength(1);
+});
+
+it("handles Astra re-review findings: symlinked build root, Typst root containment, #\"/*\" & #if code strings, numbering scope isolation, multiline flow YAML, strict YAML detection, and section-scoped Typst tasks", async () => {
+  // 1. Typst root containment rejects `../refs.yml` and `/../refs.yml` escaping `source_dir: "paper"`.
+  const escaped: Record<string, string> = {
+    "refs.yml": "leaked: {type: book, title: Outside}\n",
+    "paper/main.typ": "#bibliography(\"../refs.yml\")\n#bibliography(\"/../refs.yml\")\n",
+  };
+  expect(documentFiles((f) => escaped[f] ?? null, "paper/main.typ", "paper").bibs).toEqual([]);
+
+  // 2. Direct string `#"/*"` does not blank subsequent citations, and `#if true { "@ghost" }` is not a citation.
+  const scanFiles: Record<string, string> = {
+    "main.typ": [
+      "#\"/*\"",
+      "#if true { \"@ghost\" }",
+      "See @real.",
+      "#bibliography(\"refs.yml\")",
+    ].join("\n"),
+    "refs.yml": "real: {type: book,\n  title: Study, date: 2020}\n",
+  };
+  const scanRead = (f: string) => scanFiles[f] ?? null;
+  const scanRep = bibliographyReport({
+    read: scanRead,
+    main: "main.typ",
+    outline: buildOutline(scanRead, "main.typ").nodes,
+  });
+  expect(scanRep.bibs).toEqual(["refs.yml"]);
+  expect(scanRep.missing).toEqual([]);
+  expect(scanRep.entries.map((e) => [e.key, e.lines, e.cited.map((c) => c.line)])).toEqual([
+    ["real", [1, 2], [3]],
+  ]);
+
+  // 3. Heading numbering does not leak from an unused imported function or from an `#include`d file.
+  const scopeFiles: Record<string, string> = {
+    "main.typ": [
+      "#import \"unused.typ\": helper",
+      "= Main One",
+      "#include \"sub.typ\"",
+      "= Main Two",
+    ].join("\n"),
+    "unused.typ": "#let helper(body) = { set heading(numbering: \"1.\"); body }\n",
+    "sub.typ": "#set heading(numbering: \"1.\")\n== Sub Numbered\n",
+  };
+  const scopeOut = buildOutline((f) => scopeFiles[f] ?? null, "main.typ");
+  expect(scopeOut.nodes.map((n) => [n.title, n.number])).toEqual([
+    ["Main One", ""],
+    ["Sub Numbered", "0.1"],
+    ["Main Two", ""],
+  ]);
+
+  // 4. Generic YAML config (`site.yml`) is not classified as Hayagriva.
+  expect(isHayagrivaText("site:\n  title: Documentation\n  theme: dark\n")).toBe(false);
+
+  // 5. Section-scoped review tasks can select Typst headings in a real Git repo,
+  //    and Build.read works under a symlinked build root while blocking escaping symlinks.
+  const { root } = repository({
+    "main.typ": "= Intro\nOpening.\n#include \"sections/method.typ\"\n",
+    "sections/method.typ": "= Method <sec:method>\nDetails.\n",
+  });
+  const app = new App(root);
+  app.url = "http://127.0.0.1:9";
+  try {
+    const task = app.tasks.create("typst-scoped", "Typst scoped", ["Method"]);
+    expect(task.scope.sections.map((s) => s.title)).toEqual(["Method"]);
+    expect(task.scope.paths).toEqual(["sections/method.typ"]);
+  } finally {
+    await app.close();
+  }
+  if (typst) {
+    const { root: bRoot, repo: bRepo } = repository({ "main.typ": "= Symlink Root\nHello.\n" });
+    const built = await new Builder(loadProject(bRoot), bRepo).build("HEAD");
+    const linkDir = path.join(path.dirname(built.root), "symlink-root");
+    fs.symlinkSync(built.root, linkDir);
+    const { Build } = await import("../../src/render/locate.ts");
+    const b = new Build({ ...built, root: linkDir }, "main.typ", "");
+    try {
+      expect(b.read("main.typ")).toContain("= Symlink Root");
+      expect(b.outline.map((n) => n.title)).toEqual(["Symlink Root"]);
+    } finally {
+      b.close();
+    }
+  }
 });
