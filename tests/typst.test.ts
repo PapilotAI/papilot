@@ -363,3 +363,60 @@ test('Writer and Library readers block symlink escapes outside the worktree, and
   await assert.rejects(() => addRef.execute('call-3', { bib_file: 'config.yml', doi: '10.1000/xyz', key: 'x' } as never, undefined, undefined, undefined as never), /declared Hayagriva/);
   await assert.rejects(() => addRef.execute('call-4', { bib_file: 'site.yml', doi: '10.1000/xyz', key: 'x' } as never, undefined, undefined, undefined as never), /declared Hayagriva/);
 });
+
+test('concurrent .bib add_reference calls preserve both entries, prose bibliography() does not authorize YAML, and UTF-16 escapes preserve search line numbers', async t => {
+  const root = folder(t, {
+    'main.typ': [
+      '#text("\\u{1F600}\\u{1F600}\\u{1F600}\\u{1F600}\\u{1F600}")',
+      'The final result uses bibliography("site.yml").',
+      '#bibliography("refs.bib")',
+    ].join('\n'),
+    'refs.bib': '@article{seed, title={Seed Paper}, year={2020}}\n',
+    'site.yml': 'site:\n  title: Docs\n  theme: dark\n',
+  });
+  await prepareRepository(root);
+
+  const host: ToolHost = {
+    cwd: root,
+    mode: () => 'full',
+    approve: async () => true,
+    ask: async () => [],
+    papilot: async () => ({ success: false, text: 'not used' }),
+    lastBuild: () => null,
+    recordBuild: () => {},
+    chore: () => null,
+    enterChore: async () => false,
+    exitChore: () => {},
+    fetch: async (input) => {
+      const url = String(input);
+      if (url.includes('10.1000/first')) {
+        return new Response('@article{first2024, title={First Paper}, author={One, A.}, year={2024}}\n', { status: 200 });
+      }
+      return new Response('@article{second2024, title={Second Paper}, author={Two, B.}, year={2024}}\n', { status: 200 });
+    },
+  };
+  const tools = new Map(writerTools(host).map(item => [item.name, item]));
+  const addRef = tools.get('add_reference')!;
+
+  // 1. Two concurrent `.bib` additions serialize cleanly so neither overwrites the other.
+  const [r1, r2] = await Promise.all([
+    addRef.execute('c1', { bib_file: 'refs.bib', doi: '10.1000/first', key: 'first2024' } as never, undefined, undefined, undefined as never),
+    addRef.execute('c2', { bib_file: 'refs.bib', doi: '10.1000/second', key: 'second2024' } as never, undefined, undefined, undefined as never),
+  ]);
+  assert.equal((r1.details as { changed: boolean }).changed, true);
+  assert.equal((r2.details as { changed: boolean }).changed, true);
+  const bibDisk = fs.readFileSync(path.join(root, 'refs.bib'), 'utf8');
+  assert.match(bibDisk, /@article\{seed,/);
+  assert.match(bibDisk, /@article\{first2024,/);
+  assert.match(bibDisk, /@article\{second2024,/);
+
+  // 2. Ordinary prose mentioning `bibliography("site.yml")` does not authorize editing `site.yml`.
+  await assert.rejects(
+    () => addRef.execute('c3', { bib_file: 'site.yml', doi: '10.1000/first', key: 'nope' } as never, undefined, undefined, undefined as never),
+    /declared Hayagriva/,
+  );
+
+  // 3. Surrogate-pair `\u{1F600}` escapes on line 1 do not shift `final` on line 2 to line 1.
+  const search = await tools.get('search_text')!.execute('c4', { query: 'final' } as never, undefined, undefined, undefined as never);
+  assert.match((search.content[0] as { text: string }).text, /main\.typ:2:/);
+});

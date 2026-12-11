@@ -626,3 +626,60 @@ it("handles Astra re-review findings: symlinked build root, Typst root containme
     }
   }
 });
+
+it("handles Astra final verification findings: prose bibliography calls, inline #if closing, inactive #let/multiline-string headings, flow YAML comments, and explicit type: misc", () => {
+  // 1. Ordinary prose and escaped `\#bibliography(...)` are ignored; executable code-mode `bibliography(...)` still works.
+  const proseBib: Record<string, string> = {
+    "main.typ": [
+      "The example is bibliography(\"site.yml\").",
+      "Escaped \\#bibliography(\"site.yml\") is also text.",
+      "#show: tpl.with(bibliography: bibliography(\"refs.yml\"))",
+    ].join("\n"),
+    "site.yml": "site:\n  title: Docs\n",
+    "refs.yml": "k: {type: misc, title: Title}\n",
+  };
+  expect(documentFiles((f) => proseBib[f] ?? null, "main.typ").bibs).toEqual(["refs.yml"]);
+
+  // 2. `#if true [Yes.] See "@real".` returns to markup mode after `]` so `@real` is extracted.
+  const ctrlFiles: Record<string, string> = {
+    "main.typ": [
+      "#if true [Yes.] See \"@real\".",
+      "#if true { \"@ghost\" }",
+      "#box([#set text(red)]) Also \"@real\".",
+      "#bibliography(\"refs.yml\")",
+    ].join("\n"),
+    "refs.yml": "real: {type: book, # inline comment\n  title: My Book }\n",
+  };
+  const ctrlRead = (f: string) => ctrlFiles[f] ?? null;
+  const ctrlRep = bibliographyReport({
+    read: ctrlRead,
+    main: "main.typ",
+    outline: buildOutline(ctrlRead, "main.typ").nodes,
+  });
+  expect(ctrlRep.missing).toEqual([]);
+  expect(ctrlRep.entries.map((e) => [e.key, Object.fromEntries(e.fields.map((f) => [f.name, f.value])).title, e.cited.map((c) => c.line)])).toEqual([
+    ["real", "My Book", [1, 3]],
+  ]);
+
+  // 3. Unused `#let` template body and multiline code strings never activate numbering or create headings.
+  const inactiveFiles: Record<string, string> = {
+    "main.typ": [
+      "#let tpl(body) = [",
+      "#set heading(numbering: \"1.\")",
+      "#body",
+      "]",
+      "#let sample = \"",
+      "= Ghost",
+      "\"",
+      "= Plain",
+    ].join("\n"),
+  };
+  const inactiveOut = buildOutline((f) => inactiveFiles[f] ?? null, "main.typ");
+  expect(inactiveOut.nodes.map((n) => [n.title, n.number])).toEqual([["Plain", ""]]);
+
+  // 4. Explicit `type: misc` Hayagriva entries pass `isHayagrivaText` and group atomically in review diffs.
+  expect(isHayagrivaText("k: {type: misc, title: Title}\n")).toBe(true);
+  const oldMisc = Buffer.from("k:\n  type: misc\n  title: Old\n  date: 2020\n");
+  const newMisc = Buffer.from("k:\n  type: misc\n  title: New\n  date: 2024\n");
+  expect(unitsOf(["refs.yml"], { "refs.yml": oldMisc }, { "refs.yml": newMisc }, () => false)).toHaveLength(1);
+});

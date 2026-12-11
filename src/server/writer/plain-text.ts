@@ -129,7 +129,7 @@ export function projectTypst(source: string): Projection {
       const at = each ? from + i : from;
       i += ch.length;
       if (/\s/.test(ch)) { if (text && !text.endsWith(' ')) { text += ' '; offsets.push(at); } }
-      else { text += ch; offsets.push(at); }
+      else { text += ch; for (let u = 0; u < ch.length; u++) offsets.push(at); }
     }
   };
   let i = 0;
@@ -337,7 +337,7 @@ function projectNodes(nodes: Ast.Node[], macros: Map<string, string>, source = '
       const at = each ? from + i : from;
       i += ch.length;
       if (/\s/.test(ch)) { if (text && !text.endsWith(' ')) { text += ' '; offsets.push(at); } }
-      else { text += ch; offsets.push(at); }
+      else { text += ch; for (let u = 0; u < ch.length; u++) offsets.push(at); }
     }
   };
   const walk = (list: Ast.Node[]) => {

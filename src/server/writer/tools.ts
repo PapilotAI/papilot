@@ -105,6 +105,21 @@ export function findSection(outline: Heading[], selector: string) {
 const sectionSpans = (node: Heading): { file: string; start: number; end: number }[] =>
   Object.entries(node.ranges || {}).flatMap(([file, list]) => list.map(([start, end]) => ({ file, start, end })));
 
+const bibWriteLocks = new Map<string, Promise<unknown>>();
+async function withBibFileLock<T>(key: string, fn: () => Promise<T>): Promise<T> {
+  const prev = bibWriteLocks.get(key) ?? Promise.resolve();
+  let release!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  const tail = prev.then(() => gate, () => gate);
+  bibWriteLocks.set(key, tail);
+  await prev.catch(() => {});
+  try { return await fn(); }
+  finally {
+    release();
+    if (bibWriteLocks.get(key) === tail) bibWriteLocks.delete(key);
+  }
+}
+
 export function writerTools(host: ToolHost): ToolDefinition[] {
   // Where a read was in the paper, for the chat; a read outside the paper's text has no place.
   const placeOf = async (rel: string, start: number, end: number, signal: AbortSignal | undefined, id: string): Promise<Place | null> => {
@@ -574,12 +589,15 @@ export function writerTools(host: ToolHost): ToolDefinition[] {
       const keysBefore = isYaml ? new Set(parseHayagriva(beforePermit).map(item => item.key)) : await bibKeys(beforePermit);
       if (keysBefore.has(newKey)) throw toolError(`${rel} already has an entry with the key ${newKey}.`);
       await permit(host, beforePermit ? 'edit' : 'create', rel, { kind: 'file', title: `Add ${newKey} to ${rel}`, path: rel }, signal);
-      // Re-read after lookup and approval so concurrent edits are never overwritten.
-      const latest = fs.existsSync(abs) ? fs.readFileSync(abs, 'utf8') : '';
-      const latestKeys = isYaml ? new Set(parseHayagriva(latest).map(item => item.key)) : await bibKeys(latest);
-      if (latestKeys.has(newKey)) throw toolError(`${rel} already has an entry with the key ${newKey}.`);
-      fs.mkdirSync(path.dirname(abs), { recursive: true });
-      fs.writeFileSync(abs, latest + (latest && !latest.endsWith('\n\n') ? (latest.endsWith('\n') ? '\n' : '\n\n') : '') + written);
+      // Serialize the read-check-append critical section per file so concurrent
+      // `add_reference` calls (even across `await bibKeys`) never overwrite each other.
+      await withBibFileLock(abs, async () => {
+        const latest = fs.existsSync(abs) ? fs.readFileSync(abs, 'utf8') : '';
+        const latestKeys = isYaml ? new Set(parseHayagriva(latest).map(item => item.key)) : await bibKeys(latest);
+        if (latestKeys.has(newKey)) throw toolError(`${rel} already has an entry with the key ${newKey}.`);
+        fs.mkdirSync(path.dirname(abs), { recursive: true });
+        fs.writeFileSync(abs, latest + (latest && !latest.endsWith('\n\n') ? (latest.endsWith('\n') ? '\n' : '\n\n') : '') + written);
+      });
       return text(`Added ${newKey} to ${rel}, from ${summary}:\n${written}`, { path: rel, key: newKey, changed: true });
     },
   });

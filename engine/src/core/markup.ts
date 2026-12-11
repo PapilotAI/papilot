@@ -13,23 +13,53 @@ export interface TypstScan {
   source: string;
   /** Ranges `[start, end)` of string literals in Typst code mode (not markup quotes). */
   codeStrings: [number, number][];
+  /** Ranges `[start, end)` scanned in Typst code mode (including `#{...}`, `#(...)`, `#let`, `#show`, etc.). */
+  codeRegions: [number, number][];
+  /** Ranges `[start, end)` of `#let ...` definitions (including `{...}` and `[...]` bodies). */
+  letRegions: [number, number][];
 }
 
 const CODE_STATEMENT = /^#(?:let|import|include|set|show|return|if|else|for|while|context)\b/;
+const CONTROL_STATEMENT = /^#(?:if|else|for|while|context)\b/;
 const CODE_CALL = /^#(?:[A-Za-z_][\p{L}\p{N}_-]*(?:\.[A-Za-z_][\p{L}\p{N}_-]*)*)\s*\(/u;
 
 /** Single-pass mode-aware Typst scanner that blanks comments and raw blocks/spans
- *  while keeping code-mode string literals intact and recording their spans. */
+ *  while tracking code-mode string literals, code regions, and `#let` definitions. */
 export function typstScan(text: string, initialMode: "markup" | "code" = "markup"): TypstScan {
   const out = text.split("");
   const codeStrings: [number, number][] = [];
+  const codeRegions: [number, number][] = [];
+  const letRegions: [number, number][] = [];
   const blank = (from: number, to: number) => {
     for (let k = from; k < to; k++)
       if (out[k] !== "\n" && out[k] !== "\r") out[k] = " ";
   };
-  type Frame = { mode: "markup" | "code"; close: ")" | "}" | "]" | "eol" };
+  type Frame = { mode: "markup" | "code"; close: ")" | "}" | "]" | "eol"; control?: boolean; letStart?: number };
   const stack: Frame[] = [{ mode: initialMode, close: "eol" }];
   const mode = () => stack.at(-1)!.mode;
+  let codeStart = initialMode === "code" ? 0 : -1;
+  const syncCode = (at: number) => {
+    const inCode = mode() === "code";
+    if (inCode && codeStart < 0) codeStart = at;
+    else if (!inCode && codeStart >= 0) {
+      if (at > codeStart) codeRegions.push([codeStart, at]);
+      codeStart = -1;
+    }
+  };
+  const popFrame = (at: number) => {
+    const popped = stack.pop();
+    if (popped?.letStart !== undefined && at > popped.letStart)
+      letRegions.push([popped.letStart, at]);
+    syncCode(at);
+  };
+  const popTrailingControl = (at: number) => {
+    while (stack.length > 1 && stack.at(-1)!.control) {
+      let j = at;
+      while (j < text.length && (text[j] === " " || text[j] === "\t")) j++;
+      if (/^else\b/.test(text.slice(j, j + 8))) break;
+      popFrame(at);
+    }
+  };
 
   let i = 0;
   while (i < text.length) {
@@ -122,18 +152,31 @@ export function typstScan(text: string, initialMode: "markup" | "code" = "markup
         continue;
       }
       if (ch === "[") {
+        syncCode(i);
         stack.push({ mode: "markup", close: "]" });
+        syncCode(i + 1);
         i++;
         continue;
       }
       if (stack.length > 1 && ch === top.close) {
-        stack.pop();
+        const wasBlock = ch === "}";
         i++;
+        popFrame(i);
+        if (wasBlock) popTrailingControl(i);
         continue;
       }
       if (stack.length > 1 && top.close === "eol" && (ch === "\n" || ch === ";")) {
-        stack.pop();
         i++;
+        popFrame(i);
+        continue;
+      }
+      if (
+        stack.length > 2 &&
+        top.close === "eol" &&
+        (ch === "]" || ch === ")" || ch === "}") &&
+        stack[stack.length - 2].close === ch
+      ) {
+        popFrame(i);
         continue;
       }
       i++;
@@ -142,8 +185,9 @@ export function typstScan(text: string, initialMode: "markup" | "code" = "markup
 
     // Markup mode: close content block if nested inside code.
     if (stack.length > 1 && ch === "]" && stack.at(-1)!.close === "]") {
-      stack.pop();
       i++;
+      popFrame(i);
+      popTrailingControl(i);
       continue;
     }
 
@@ -159,28 +203,35 @@ export function typstScan(text: string, initialMode: "markup" | "code" = "markup
         }
         if (i < text.length) i++;
         codeStrings.push([start, i]);
+        codeRegions.push([start - 1, i]);
         continue;
       }
       if (text[i + 1] === "{") {
         stack.push({ mode: "code", close: "}" });
+        syncCode(i);
         i += 2;
         continue;
       }
       if (text[i + 1] === "(") {
         stack.push({ mode: "code", close: ")" });
+        syncCode(i);
         i += 2;
         continue;
       }
       const slice = text.slice(i, i + 128);
       const stmt = CODE_STATEMENT.exec(slice);
       if (stmt) {
-        stack.push({ mode: "code", close: "eol" });
+        const isLet = stmt[0] === "#let";
+        const isControl = CONTROL_STATEMENT.test(stmt[0]);
+        stack.push({ mode: "code", close: "eol", ...(isControl ? { control: true } : {}), ...(isLet ? { letStart: i } : {}) });
+        syncCode(i);
         i += stmt[0].length;
         continue;
       }
       const call = CODE_CALL.exec(slice);
       if (call) {
         stack.push({ mode: "code", close: ")" });
+        syncCode(i);
         i += call[0].length;
         continue;
       }
@@ -188,7 +239,9 @@ export function typstScan(text: string, initialMode: "markup" | "code" = "markup
 
     i++;
   }
-  return { source: out.join(""), codeStrings };
+  while (stack.length > 1) popFrame(text.length);
+  if (codeStart >= 0 && text.length > codeStart) codeRegions.push([codeStart, text.length]);
+  return { source: out.join(""), codeStrings, codeRegions, letRegions };
 }
 
 /** Typst source with comments (`//`, nested `/* ... *\/`) and raw blocks/spans
@@ -341,28 +394,41 @@ export function typstCallLabelTarget(
 }
 
 /** The files a Typst file `#include`s (relative to its folder, or `/...` from the Typst root). */
-export const typstIncludes = (text: string) =>
-  [...typstSource(text).matchAll(/(?<![A-Za-z0-9_.-])#include(?:\s*\(\s*|\s+)"([^"]+)"/g)].map(
-    (match) => match[1],
-  );
+export const typstIncludes = (text: string) => {
+  const { source, codeStrings } = typstScan(text);
+  return [...source.matchAll(/(?<![A-Za-z0-9_.\\-])#include(?:\s*\(\s*|\s+)"([^"]+)"/g)]
+    .filter((match) => !insideSpan(codeStrings, match.index))
+    .map((match) => match[1]);
+};
 
 /** Local `#import "file.typ"` paths (excluding `@preview/...` / `@local/...` packages).
  *  Pass `codeMode = true` for imported `.typ` library files where `import` has no `#`. */
 export const typstLocalImports = (text: string, codeMode = false) => {
+  const { source, codeStrings } = typstScan(text, codeMode ? "code" : "markup");
   const pattern = codeMode
-    ? /(?<![A-Za-z0-9_.-])#?import(?:\s*\(\s*|\s+)"([^"]+)"/g
-    : /(?<![A-Za-z0-9_.-])#import(?:\s*\(\s*|\s+)"([^"]+)"/g;
-  return [...typstSource(text, codeMode ? "code" : "markup").matchAll(pattern)]
+    ? /(?<![A-Za-z0-9_.\\-])#?import(?:\s*\(\s*|\s+)"([^"]+)"/g
+    : /(?<![A-Za-z0-9_.\\-])#import(?:\s*\(\s*|\s+)"([^"]+)"/g;
+  return [...source.matchAll(pattern)]
+    .filter((match) => !insideSpan(codeStrings, match.index))
     .map((match) => match[1])
     .filter((target) => !target.startsWith("@"));
 };
 
-/** Bibliography files named in `#bibliography(...)` calls, and whether `full: true` is set. */
-export function typstBibliographies(source: string): { paths: string[]; full: boolean } {
+/** Bibliography files named in executable `#bibliography(...)` (or code-mode `bibliography(...)`) calls,
+ *  and whether `full: true` is set. Ordinary prose like `bibliography("site.yml")` is ignored. */
+export function typstBibliographies(
+  source: string,
+  scan?: Pick<TypstScan, "codeStrings" | "codeRegions">,
+): { paths: string[]; full: boolean } {
+  const { codeStrings, codeRegions } = scan ?? typstScan(source);
   const paths: string[] = [];
   let full = false;
-  const call = /(?<![A-Za-z0-9_.-])#?bibliography\s*\(/g;
+  const call = /(?<![A-Za-z0-9_.\\-])(#?)bibliography\s*\(/g;
   for (const match of source.matchAll(call)) {
+    if (insideSpan(codeStrings, match.index)) continue;
+    const hasHash = match[1] === "#";
+    // Bare `bibliography(...)` without `#` is executable only inside Typst code mode.
+    if (!hasHash && !insideSpan(codeRegions, match.index)) continue;
     const before = source.slice(Math.max(0, match.index - 20), match.index);
     const open = match.index + match[0].length - 1;
     const close = typstBalanced(source, open, "(", ")");

@@ -241,7 +241,7 @@ function buildTypstOutline(
       return;
     }
     const localImports = importedFilesOf(file, text);
-    const { source: cleaned, codeStrings } = typstScan(text),
+    const { source: cleaned, codeStrings, codeRegions, letRegions } = typstScan(text),
       mathSpans = typstMathSpans(cleaned, codeStrings),
       lines = sourceLines(cleaned),
       lineStarts: number[] = [];
@@ -249,8 +249,12 @@ function buildTypstOutline(
       lineStarts.push(pos);
       pos += lines[k].length + 1;
     }
+    const isInactive = (offset: number) =>
+      Boolean(insideSpan(codeStrings, offset) || insideSpan(letRegions, offset));
     const first = lines.findIndex((line) => line.trim()),
-      opening = first >= 0 && !insideSpan(mathSpans, lineStarts[first]) ? /^\s*(=+)[ \t]+\S/.exec(lines[first]) : null;
+      opening = first >= 0 && !isInactive(lineStarts[first]) && !insideSpan(mathSpans, lineStarts[first]) && !insideSpan(codeRegions, lineStarts[first])
+        ? /^\s*(=+)[ \t]+\S/.exec(lines[first])
+        : null;
     const prefix = opening ? first : 0;
     if (prefix) {
       const openingLevel = clampTypstDepth(opening![1].length) + 1;
@@ -259,32 +263,36 @@ function buildTypstOutline(
     let i = 0;
     while (i < lines.length) {
       const line = lines[i];
-      const setHeading = /^\s*#set\s+heading\s*\(/.exec(line);
-      if (setHeading) {
-        const joined = lines.slice(i).join("\n");
-        const open = setHeading[0].length - 1;
-        const close = typstBalanced(joined, open, "(", ")");
-        if (close > open) {
-          const rule = headingNumberingArg(joined.slice(open + 1, close));
-          if (rule !== null) numberingEnabled = rule;
+      const lineOffset = lineStarts[i];
+      const inactive = isInactive(lineOffset);
+      if (!inactive) {
+        const setHeading = /^\s*#set\s+heading\s*\(/.exec(line);
+        if (setHeading) {
+          const joined = lines.slice(i).join("\n");
+          const open = setHeading[0].length - 1;
+          const close = typstBalanced(joined, open, "(", ")");
+          if (close > open) {
+            const rule = headingNumberingArg(joined.slice(open + 1, close));
+            if (rule !== null) numberingEnabled = rule;
+          }
         }
-      }
-      // Only apply a template's `set heading(numbering: ...)` when `#show: fn` actually invokes it.
-      const showApply = /^\s*#show\s*:\s*([A-Za-z_][A-Za-z0-9_-]*)(?:\.with\s*\(|\s*$|\s*;)/.exec(line);
-      if (showApply) {
-        const fnName = showApply[1];
-        const selfRule = typstFunctionNumbering(cleaned, fnName);
-        if (selfRule !== null) numberingEnabled = selfRule;
-        else {
-          for (const imported of localImports) {
-            const body = read(imported);
-            if (body == null) continue;
-            const rule = typstFunctionNumbering(typstSource(body, "code"), fnName);
-            if (rule !== null) { numberingEnabled = rule; break; }
+        // Only apply a template's `set heading(numbering: ...)` when `#show: fn` actually invokes it.
+        const showApply = /^\s*#show\s*:\s*([A-Za-z_][A-Za-z0-9_-]*)(?:\.with\s*\(|\s*$|\s*;)/.exec(line);
+        if (showApply) {
+          const fnName = showApply[1];
+          const selfRule = typstFunctionNumbering(cleaned, fnName);
+          if (selfRule !== null) numberingEnabled = selfRule;
+          else {
+            for (const imported of localImports) {
+              const body = read(imported);
+              if (body == null) continue;
+              const rule = typstFunctionNumbering(typstSource(body, "code"), fnName);
+              if (rule !== null) { numberingEnabled = rule; break; }
+            }
           }
         }
       }
-      const includeMatch = /^\s*#include(?:\s*\(\s*|\s+)"([^"]+)"/.exec(line);
+      const includeMatch = !inactive ? /^\s*#include(?:\s*\(\s*|\s+)"([^"]+)"/.exec(line) : null;
       if (includeMatch) {
         if (file !== main) record(file, i + 1);
         const child = resolveTypstTarget(read, file, includeMatch[1], main, sourceDir);
@@ -305,8 +313,8 @@ function buildTypstOutline(
         consumed = 1,
         rest = "";
 
-      if (!insideSpan(mathSpans, lineStarts[i])) {
-        const eq = /^\s*(=+)[ \t]+(.+?)\s*$/.exec(line);
+      if (!inactive && !insideSpan(mathSpans, lineOffset)) {
+        const eq = !insideSpan(codeRegions, lineOffset) ? /^\s*(=+)[ \t]+(.+?)\s*$/.exec(line) : null;
         if (eq) {
           depth = clampTypstDepth(eq[1].length);
           rawTitle = eq[2];

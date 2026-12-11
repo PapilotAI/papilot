@@ -327,15 +327,36 @@ const parseYamlFlowMap = (raw: string): [string, string][] | null => {
   return pairs;
 };
 
+const stripYamlLineComment = (line: string) => {
+  let quote = "";
+  for (let i = 0; i < line.length; i++) {
+    const ch = line[i];
+    if (quote) {
+      if (quote === '"' && ch === "\\") { i++; continue; }
+      if (quote === "'" && ch === "'" && line[i + 1] === "'") { i++; continue; }
+      if (ch === quote) quote = "";
+      continue;
+    }
+    if (ch === '"' || ch === "'") quote = ch;
+    else if (ch === "#" && (i === 0 || /\s/.test(line[i - 1]))) return line.slice(0, i).trimEnd();
+  }
+  return line;
+};
+
 const BLOCK_SCALAR = /^([>|])([+-])?\d*(?:\s+#.*)?$/;
 
-/** Parses Typst's Hayagriva YAML bibliography format (`.yml` / `.yaml`) into BibEntry records. */
-export function parseHayagriva(text: string): BibEntry[] {
-  const entries: BibEntry[] = [];
+interface HayagrivaParsed {
+  entry: BibEntry;
+  explicitType: boolean;
+}
+
+function parseHayagrivaDetailed(text: string): HayagrivaParsed[] {
+  const entries: HayagrivaParsed[] = [];
   const rawLines = text.split(/\r?\n/);
   interface Draft {
     key: string;
     type: string;
+    explicitType: boolean;
     start: number;
     end: number;
     fields: Map<string, string>;
@@ -395,6 +416,7 @@ export function parseHayagriva(text: string): BibEntry[] {
     }
     if (k === "type") {
       draft.type = unquoteYaml(val).toLowerCase() || "misc";
+      draft.explicitType = true;
     } else if (k === "author") {
       if (val.startsWith("[") && val.endsWith("]")) {
         for (const item of splitYamlList(val.slice(1, -1))) applyFlowAuthor(draft, item);
@@ -477,10 +499,13 @@ export function parseHayagriva(text: string): BibEntry[] {
       resolved: value,
     }));
     entries.push({
-      key: current.key,
-      type: current.type,
-      fields,
-      lines: [current.start, current.end],
+      entry: {
+        key: current.key,
+        type: current.type,
+        fields,
+        lines: [current.start, current.end],
+      },
+      explicitType: current.explicitType,
     });
     current = null;
     section = "";
@@ -495,22 +520,24 @@ export function parseHayagriva(text: string): BibEntry[] {
     const indent = raw.length - raw.trimStart().length;
 
     if (indent === 0) {
-      // Allow block entries (`smith:2020:`) and single- or multi-line flow-mapping entries (`k: {type: book,\n title: Study}`).
+      // Allow block entries (`smith:2020:`) and single- or multi-line flow-mapping entries (`k: {type: book, # comment\n title: Study}`).
       const flowStart = /^("[^"]+"|'[^']+'|[^#\s][^#]*?):\s*(\{[\s\S]*)$/.exec(trimmed);
       if (flowStart) {
         flush();
-        let combined = flowStart[2];
+        let combined = stripYamlLineComment(flowStart[2]);
         let endIdx = i;
         let flow = parseYamlFlowMap(combined);
         while (!flow && endIdx + 1 < rawLines.length) {
           endIdx++;
-          combined += " " + rawLines[endIdx].trim();
+          const nextClean = stripYamlLineComment(rawLines[endIdx]).trim();
+          if (nextClean) combined += " " + nextClean;
           flow = parseYamlFlowMap(combined);
         }
         if (flow) {
           current = {
             key: unquoteYaml(flowStart[1]),
             type: "misc",
+            explicitType: false,
             start: lineNo,
             end: endIdx + 1,
             fields: new Map(),
@@ -530,6 +557,7 @@ export function parseHayagriva(text: string): BibEntry[] {
         current = {
           key: unquoteYaml(head[1]),
           type: "misc",
+          explicitType: false,
           start: lineNo,
           end: lineNo,
           fields: new Map(),
@@ -625,8 +653,10 @@ export function parseHayagriva(text: string): BibEntry[] {
       current.end = i + 1;
       if (block.value) {
         const mapped = k === "issue" ? "number" : k === "page-range" ? "pages" : k;
-        if (k === "type") current.type = block.value.toLowerCase() || "misc";
-        else if (k === "author") current.authors.push(block.value);
+        if (k === "type") {
+          current.type = block.value.toLowerCase() || "misc";
+          current.explicitType = true;
+        } else if (k === "author") current.authors.push(block.value);
         else current.fields.set(mapped, block.value);
       }
       continue;
@@ -637,12 +667,13 @@ export function parseHayagriva(text: string): BibEntry[] {
       sectionIndent = indent;
       continue;
     }
-    let resolvedTopVal = val;
+    let resolvedTopVal = stripYamlLineComment(val);
     if (resolvedTopVal.startsWith("{") && !parseYamlFlowMap(resolvedTopVal)) {
       let endIdx = i;
       while (endIdx + 1 < rawLines.length && !parseYamlFlowMap(resolvedTopVal)) {
         endIdx++;
-        resolvedTopVal += " " + rawLines[endIdx].trim();
+        const nextClean = stripYamlLineComment(rawLines[endIdx]).trim();
+        if (nextClean) resolvedTopVal += " " + nextClean;
       }
       if (parseYamlFlowMap(resolvedTopVal)) {
         i = endIdx;
@@ -655,6 +686,11 @@ export function parseHayagriva(text: string): BibEntry[] {
   return entries;
 }
 
+/** Parses Typst's Hayagriva YAML bibliography format (`.yml` / `.yaml`) into BibEntry records. */
+export function parseHayagriva(text: string): BibEntry[] {
+  return parseHayagrivaDetailed(text).map((item) => item.entry);
+}
+
 const HAYAGRIVA_TYPES = new Set([
   "article", "book", "chapter", "proceedings", "thesis", "report", "web", "misc",
   "anthology", "periodical", "conference", "reference", "anthos", "manuscript",
@@ -664,10 +700,9 @@ const HAYAGRIVA_TYPES = new Set([
 const HAYAGRIVA_BIB_FIELDS = new Set(["author", "doi", "eprint", "isbn", "issn", "journal", "booktitle"]);
 /** Whether a `.yml`/`.yaml` file's text looks like a Hayagriva bibliography (not generic YAML config like `site.yml`). */
 export function isHayagrivaText(text: string): boolean {
-  const parsed = parseHayagriva(text);
-  return parsed.some(
-    (entry) =>
-      (entry.type !== "misc" && HAYAGRIVA_TYPES.has(entry.type)) ||
+  return parseHayagrivaDetailed(text).some(
+    ({ entry, explicitType }) =>
+      (explicitType && HAYAGRIVA_TYPES.has(entry.type)) ||
       entry.fields.some((f) => HAYAGRIVA_BIB_FIELDS.has(f.name)),
   );
 }
@@ -1237,8 +1272,8 @@ function typstDocumentMeta(read: (file: string) => string | null, main: string, 
   const scanned = new Set<string>();
   let full = false;
 
-  const collectBibs = (file: string, source: string) => {
-    const found = typstBibliographies(source);
+  const collectBibs = (file: string, scan: ReturnType<typeof typstScan>) => {
+    const found = typstBibliographies(scan.source, scan);
     if (found.full) full = true;
     for (const target of found.paths) {
       const resolved = resolveTypstTarget(read, file, target, main, sourceDir);
@@ -1253,7 +1288,7 @@ function typstDocumentMeta(read: (file: string) => string | null, main: string, 
       scanned.add(target);
       const body = read(target);
       if (body == null) continue;
-      collectBibs(target, typstSource(body, "code"));
+      collectBibs(target, typstScan(body, "code"));
       scanImports(target, body, true);
     }
   };
@@ -1263,9 +1298,9 @@ function typstDocumentMeta(read: (file: string) => string | null, main: string, 
     if (text == null) return;
     files.push(file);
     scanned.add(file);
-    const { source, codeStrings } = typstScan(text);
-    collectBibs(file, source);
-    for (const label of typstLabels(source, codeStrings)) labels.add(label.name);
+    const scan = typstScan(text);
+    collectBibs(file, scan);
+    for (const label of typstLabels(scan.source, scan.codeStrings)) labels.add(label.name);
     scanImports(file, text, false);
     for (const included of typstIncludes(text)) {
       const target = resolveTypstTarget(read, file, included, main, sourceDir);
