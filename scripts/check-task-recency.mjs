@@ -182,12 +182,12 @@ try {
     const other = { ...task('other', now), projectId: 'other', title: 'Second paper task' };
     snapshot.tasks.push(other);
     await page.evaluate(() => window.dispatchEvent(new Event('focus')));
-    await page.getByRole('button', { name: 'Paper: Example paper' }).click();
+    await page.getByRole('button', { name: 'Document: Example paper' }).click();
     await page.getByRole('menuitemradio', { name: 'Second paper', exact: true }).click();
     await expect(titles).toHaveText([other.title]);
     await choose(page, other, 'Pin task');
     await expect(pin(page, other)).toHaveAttribute('aria-pressed', 'true');
-    await page.getByRole('button', { name: 'Paper: Second paper' }).click();
+    await page.getByRole('button', { name: 'Document: Second paper' }).click();
     await page.getByRole('menuitemradio', { name: 'Example paper', exact: true }).click();
     await expect(titles).toHaveText([newerTitle, added.title, earlierTitle]);
 

@@ -160,7 +160,7 @@ try {
   update = { ...update, latestVersion: '0.9.0', phase: 'available', downloadUrl };
   await page.reload(); await badge.waitFor(); await badge.click(); await dialog.waitFor();
   await expect(dialog.getByRole('link', { name: '下载桌面版更新', exact: true })).toHaveAttribute('href', downloadUrl);
-  await expect(dialog.getByText('从 GitHub Releases 下载适合当前系统的最新桌面版。论文和设置会保留。', { exact: true })).toBeVisible();
+  await expect(dialog.getByText('从 GitHub Releases 下载适合当前系统的最新桌面版。文档和设置会保留。', { exact: true })).toBeVisible();
   assert.equal(await dialog.getByText(/npm/).count(), 0, 'A release that needs a new installer is not an npm problem');
   await page.screenshot({ path: 'test-results/desktop-installer-dialog.png' });
   await dialog.getByRole('button', { name: '稍后', exact: true }).click();

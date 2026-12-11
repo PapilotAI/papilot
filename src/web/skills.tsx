@@ -25,7 +25,7 @@ export function SkillMenu({ id, skills, active, onPick, onActive }: { id: string
     {skills.length ? skills.map((skill, index) => <div key={skill.id} role="option" id={`${id}-${index}`} title={skillDescription(skill)} aria-selected={index === active} className={'skill-option' + (index === active ? ' active' : '')}
       onPointerDown={event => { event.preventDefault(); onPick(skill); }} onPointerEnter={() => onActive(index)}>
       <span className="skill-name" data-skill-icon={skillIcon(skill)}><Icon name={skillIcon(skill)} size={14}/>{skillName(skill)}</span>
-      {skill.source !== 'builtin' && <span className="skill-source">{skill.source === 'paper' ? t('This paper') : t('Yours')}</span>}
+      {skill.source !== 'builtin' && <span className="skill-source">{skill.source === 'paper' ? t('This document') : t('Yours')}</span>}
     </div>) : <p className="skill-empty">{t('No matching skills')}</p>}
   </div>;
 }

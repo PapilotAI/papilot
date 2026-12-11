@@ -19,10 +19,10 @@
     "textHash": "0a07f659461970d8d8dcefe4fff96a1745599810dc7d47391e95c803b7b2072c",
     "model": "gemini-4-argon-medium"
   },
-  "/Users/you/papers/my-paper": {
-    "revision": "f1ca92f5d7a108b7bdcba5e31f3088f9347f38b9a3aa7b5e143eec65e24a27a8",
-    "textHash": "3205f723cebe337adb608bdae635a7a1333285eedb1e558762798b512c517199",
-    "model": "manual"
+  "/Users/you/documents/my-doc": {
+    "revision": "45a65ef6984828b7eb2c3cb23b66e30aae2ea43cbb1157944db4826ba49252be",
+    "textHash": "44145bac489cc8847753f1e7e9b898233d13552b55a1f75aabc75fa9cfb0e432",
+    "model": "Gemini 4 Carbon (Medium)"
   },
   "30 days": {
     "revision": "b8bbfb55766b8f15967c3e38a2a068c8d683db47907b0d3bb506e00f80af9b76",
@@ -39,15 +39,20 @@
     "textHash": "15eda702006af0d29cae127f57e6b0035ce1c2d6c3d78deff899ea75aa14c509",
     "model": "manual"
   },
+  "A few tools are needed before you can work on documents.": {
+    "revision": "c4fc694753bf1bf4f49d4ded081e62daee06c2c301b90450d232dda0f816e76d",
+    "textHash": "b2971bea694ab7f99c86c26c48bd0fedb8d1e42a2ee184462b145999545a0d4a",
+    "model": "Gemini 4 Carbon (Medium)"
+  },
   "A package, font or source file may be missing. Check the details below, restore the missing file or ask for help.": {
     "revision": "f4fa7ab1a2a06ea360b5b635082c31babd72c9a9ea3f742f0ee1a3b187133d59",
     "textHash": "8a8c66fd3e45c1ccf1f923781b12d86daaa3a100fa3cce689bf261940a29041e",
     "model": "gemini-4-argon-medium"
   },
-  "A skill with the same ID takes priority here: this paper, then global, then built-in.": {
-    "revision": "add653ff6be742ac2c71b6817e2ca7cdce4905c2f1e51cd1df6d31003365c33b",
-    "textHash": "1dc10abc1b4cc58a677dbf52672a71fdab14cb1a062ea3ad14737c0b77bbdafb",
-    "model": "gemini-4-argon-medium"
+  "A skill with the same ID takes priority here: this document, then global, then built-in.": {
+    "revision": "63beeec256a0e064b018118193ae74dc7d57f0d25a82bc6d8efce46da8c70dbd",
+    "textHash": "a1c6328e19bbf4bac4b5a28626ecfc8b7d42b3c1d507ecae3592854dbc22f0c7",
+    "model": "Gemini 4 Carbon (Medium)"
   },
   "A skill with this ID already exists in this location.": {
     "revision": "b83b52097d15b5af89755784a569d664d9eaa325737cb48eba5babbcb0e195b6",
@@ -64,10 +69,10 @@
     "textHash": "335f649576d95be53e374693f5a36cccfa186e2a8339ba91ad1cb4188a2d3666",
     "model": "gemini-4-argon-medium"
   },
-  "A workspace for your papers.": {
-    "revision": "c9460ae41b3344b08716f2262eebd6e9a6241fc9dfa6eb237dc3d4e56af65576",
-    "textHash": "8dd3d57f033523169bde9ad37db26e25a2ae6bc2639c05fbb3fc9442ce339c50",
-    "model": "gemini-4-argon-medium"
+  "A workspace for your documents.": {
+    "revision": "317fc84df1e1045a89a8b0edd77a2b227af04b4af9f436c959fb223d5d5dbacb",
+    "textHash": "74c716b4981dc57f6723223cb51535d187e8f38eadd0b5b669b7b71b718736a1",
+    "model": "Gemini 4 Carbon (Medium)"
   },
   "AI is resolving conflicts…": {
     "revision": "03f7b4704f4d2f43d846ec11ffc637c90a9e0c5e61136591852ed6afa1540f0c",
@@ -299,10 +304,10 @@
     "textHash": "9b5f1e7d44a5b336875f9cd8a54de9c2053337add6ae0109398ebb52e0b3199b",
     "model": "Gemini 4 Carbon (Medium)"
   },
-  "Add your first paper": {
-    "revision": "d7c9998e21468fa7a1c5dd5c6f5e155c01b34faba8f75798aa05226e80014b97",
-    "textHash": "e06a9605382bc8cf0a6e4bfafa9a38cf0431f6b33818558e75b377225ad235df",
-    "model": "gemini-4-argon-medium"
+  "Add your first document": {
+    "revision": "50bb491061a5ac97e6b4d2b4544b8919c4c0783af0cbb2a1fc09ff46d4a6ebaf",
+    "textHash": "c9ff272685586fbf4e4bc4328a0015bf3996b60c03a9cea92c8dae238a23eee4",
+    "model": "Gemini 4 Carbon (Medium)"
   },
   "Added": {
     "revision": "4730a6bf7a3e66be8b2b1e1748364da1913ef3608ce22007af675aa1314de5ac",
@@ -394,10 +399,10 @@
     "textHash": "7f65ef4af637ae9b348393b844f2358baf03b3ed29b8305574efdef89346abe8",
     "model": "gemini-4-argon-medium"
   },
-  "All papers": {
-    "revision": "b79f851b30bda74170482990bfbb5f061200a5453a77579501bcf2c656d24328",
-    "textHash": "14e89269076a24f6e97766f5567e4e20049ac13c70cf2d810bc36109578460f1",
-    "model": "gemini-4-argon-medium"
+  "All documents": {
+    "revision": "a1925e25a05b8a6b57fe1ec5f49e11306c9fd191cf0a89f672987ee2cbcd7cd1",
+    "textHash": "4ebfe073c600e9a93ede044415fba661024bee1c5195139dabe2995ea53c6a5d",
+    "model": "Gemini 4 Carbon (Medium)"
   },
   "All projects": {
     "revision": "9cf1c0bfc3f78d1a75aeee6f9d8659631836855569ada0c1585b175b053f5645",
@@ -499,10 +504,10 @@
     "textHash": "735222532f6fe68321f5b2fedf5cbd6157e7adc17f54a63e201423bc6c26d6d9",
     "model": "gemini-4-argon-medium"
   },
-  "Applied to manuscript": {
-    "revision": "024d31259a0bc936f349ee95a05a337875231711adad08821abed8a803a49f80",
-    "textHash": "26d25b7a38ea9c6ae5d0d2af245b054c0f1e079e5ec26f81f1e0cc3da3078d1f",
-    "model": "gemini-4-argon-high"
+  "Applied to document": {
+    "revision": "fbb7f71a30ad72938cad998818ad67288177573f39ab918447b1720413de0ea8",
+    "textHash": "60518b4ee83760d885ecf8b8a7d9272acf71ec43d6fcf6ec3b87137e0f3af5db",
+    "model": "Gemini 4 Carbon (Medium)"
   },
   "Apply": {
     "revision": "acf3cdb0e6e1c12df6ef09107d64ca7f50e52ea9d58cac7b86d7cd5ca8e557c4",
@@ -804,10 +809,10 @@
     "textHash": "e4e9bd26642a47386bf125eb243c12e766794f5e33fe1b1c76146e21b676904d",
     "model": "gemini-4-argon-medium"
   },
-  "Cannot be undone. Manuscript changes are kept.": {
-    "revision": "ab892490efd4c66b9eaeb4ff734dd1d6e7643332aebbbfc360847fa8d5ac228d",
-    "textHash": "1fb74c75718b758a1380cccceac608e4f108b3e32cb11da313d91cfa998e6159",
-    "model": "codex"
+  "Cannot be undone. Document changes are kept.": {
+    "revision": "cf37fffb87c7f51f8e213a89089ff676d0226c85f8dc2be92c04d3e596fab3b7",
+    "textHash": "5417e112bc7967e12a61b0a1fab6f1fb1fe19f6cd5c6759e0346ad9a3b82f7cf",
+    "model": "Gemini 4 Carbon (Medium)"
   },
   "Cannot tell": {
     "revision": "94680b54a8bdf095da486a7a2e516c90cefd54abd5c25d194f94011212459e31",
@@ -850,9 +855,9 @@
     "model": "gemini-4-argon-medium"
   },
   "Change…": {
-    "revision": "04a89da842a9026307ac355a7867dd1d988ec7c885957a329f801a6640382365",
+    "revision": "3b5542bbd189bb7270b47e2134da9b4d115e8d403c2bd50e4627d2274bc6843b",
     "textHash": "5e8d7fabab820c083ce9126e56b4184d60a30a43e89f1a5bf7e6d8ca00309052",
-    "model": "gemini-4-argon-medium"
+    "model": "Gemini 4 Carbon (Medium)"
   },
   "Chart": {
     "revision": "3e38b375b40c2151ecbd0f84727b656801dddede390a4be922e109bb5284919e",
@@ -979,10 +984,10 @@
     "textHash": "9c8e655fa8d886437e77dd009ac2347ace1822bb40cab33fa395900ff6fe112b",
     "model": "gemini-4-argon-medium"
   },
-  "Checking for manuscript changes. A PDF comparison is generated only when needed.": {
-    "revision": "29a543b7d4529e5f974e0b8b125ac49ddf48acc319600590ddf1755aaa00b580",
-    "textHash": "dfe149393f3056094213363d3819ad6765a13189154fc56bc9732b4cacae8a74",
-    "model": "gemini-4-argon-medium"
+  "Checking for document changes. A PDF comparison is generated only when needed.": {
+    "revision": "cefe476ad711e279c3f168b94e59654e4bac7f5a369f5a49989490f3c593f9ae",
+    "textHash": "f9baed0206e669ec4c1db8f9b220ab6239ddc525ce12d17a760833fc8342ca69",
+    "model": "Gemini 4 Carbon (Medium)"
   },
   "Checking for updates…": {
     "revision": "8930b152c1967b020c3a59862847e0102f6f6a6953c8fdfbd025dfe5efa3fc4c",
@@ -1122,11 +1127,6 @@
   "Click a key to change it, then press the new shortcut. Escape cancels; Backspace clears it.": {
     "revision": "06d9f675c54912b7f087186fba2bccafce32a6a12f6e56fe7f1cb238fd5465ad",
     "textHash": "2ce6a0075a36a5b8a30b0727b647aca984abef847c8558caa245ecb8ff2f5ce8",
-    "model": "gemini-4-argon-medium"
-  },
-  "Click a passage or drag over text to edit its LaTeX directly. Saving updates the PDF without an agent.": {
-    "revision": "5d7381bf1a2fa79b9b91e954a73c37b0778301a86472ff36379db531ed14e39d",
-    "textHash": "da0571d8162a97aa00ff6c0930300e99c8b5498e9f94ac2e5fd0da45a3d3df7f",
     "model": "gemini-4-argon-medium"
   },
   "Click a passage or drag over text to edit its source directly. Saving updates the PDF without an agent.": {
@@ -1284,10 +1284,10 @@
     "textHash": "a4a74de7b3bc12cc544c706d21af14315356556c22d97e66972e4124c10b39fe",
     "model": "gemini-4-argon-medium"
   },
-  "Commit to manuscript": {
-    "revision": "1525af0d120ff346dad374242ed4e9a7ce43c1566efe0c191ad6f8ccdda0a2b4",
-    "textHash": "c418430091ba343fc2a3b9d0e67eae8609c157c9096a6c88d11f8c94327f11ff",
-    "model": "gemini-4-argon-high"
+  "Commit to document": {
+    "revision": "ba4dde9c96a6b3c51a264725d6a232d56c8cecbcc98f7ea30050f7d20dd609bd",
+    "textHash": "2f7e5ec6e0ea24f06f33cf7e4768230965ccf211641ff270040783836da422f3",
+    "model": "Gemini 4 Carbon (Medium)"
   },
   "Commit to {branch}": {
     "revision": "ac0c2b8796ac26d2b31795f0efc54753459575a9573c77b4bbcc8293e66900fc",
@@ -1409,6 +1409,11 @@
     "textHash": "20f624a4ce0a7e70c0e604f2e1be1e61a04c941d403ba5cbfcd3dddd87573ca1",
     "model": "gemini-4-argon-medium"
   },
+  "Compiled the document": {
+    "revision": "7a1450e25d3892cd50a7b64bb2350d74676bab80fbd819fd1403d4dd9b852fe7",
+    "textHash": "dceabc53d4ba3f593caaef73c027163d0fe51cab494abfb4bec374ed0cfe1b8c",
+    "model": "Gemini 4 Carbon (Medium)"
+  },
   "Compiled with LaTeX errors; some pages may be incomplete.": {
     "revision": "65fe83f72e963b1a6b7171aa7b080314d35cf71afd4a4f37ff3e6ab3de35bf67",
     "textHash": "09e603cdcb7162b08d583ff435f580e5a9979c3935b576f17b63abd50f0a740c",
@@ -1479,10 +1484,10 @@
     "textHash": "a90870d4a0bebfe0d07fbbd6779022d6be3c89cc87b15741fe0e307040acdc81",
     "model": "gemini-4-argon-medium"
   },
-  "Connect an assistant in Settings to help repair this paper.": {
-    "revision": "933e3eaf4da17d123de2884e2b142ac941536d94c44b46fa8abc1192e1d92a89",
-    "textHash": "bfce6db3cc8a39e823c8479ef94c92e62a52536a335ec86a3d1e935d877cf1ce",
-    "model": "gemini-4-argon-medium"
+  "Connect an assistant in Settings to help repair this document.": {
+    "revision": "26b2d043860061453b53dbd9e1850f21948ab00a352fb0b1aed4249636495fda",
+    "textHash": "5e94c6c0050778c3a300123c93e4f0fc9c820a773143ac32d95edc9f8e6059d8",
+    "model": "Gemini 4 Carbon (Medium)"
   },
   "Connect and sign in to at least one agent in Settings → Agents, then enable Collaboration mode in Settings → Experiments.": {
     "revision": "1c57b2e6733e7792c9bf7b97ece9eec34a5d1bcc545bac85721372aa6c115043",
@@ -1514,10 +1519,10 @@
     "textHash": "05af3151ca6ddb0ba6339586d6686e9f7d99e036ed130a39535c3ac15c23bdc6",
     "model": "gemini-4-argon-medium"
   },
-  "Connecting to your papers and tasks…": {
-    "revision": "82b6069758b60736689f1521f91ffc84af3feab45c9fc713ee373abbcc4d7909",
-    "textHash": "037b8e32119c22d832e01a890e4a686c5cc3eec67f9e4834ad0a4811381e60c7",
-    "model": "gemini-4-argon-medium"
+  "Connecting to your documents and tasks…": {
+    "revision": "d3fb74370fb2207164a613aa80b0d7a39b8a25c9973c7abb92cf08e4c099f2ab",
+    "textHash": "92bf28c7b25131400e776a3ec68ecb4fdcf833611d0fbc80515e877d759376ff",
+    "model": "Gemini 4 Carbon (Medium)"
   },
   "Connecting to {agent}…": {
     "revision": "bf4463ca5a7ab9fd2fb569af50bc82907f3782b9fd6c0e9adbb43bbc1ccc4882",
@@ -1629,10 +1634,10 @@
     "textHash": "9a018e5ac422fb30cc3fc44b08b56646eae26211264de0f681c6fe4fe87888cd",
     "model": "gemini-4-argon-medium"
   },
-  "Copy this built-in skill to customize it for all papers or this paper.": {
-    "revision": "87cf99c6d09f09b40d766c107f6b85cfc16451e7ed12ec55e0faa356e2ff93c8",
-    "textHash": "765be4a5a58086f4d0042343d03cd24028c5d8b7eeb8036192b2e8c5099a37b7",
-    "model": "gemini-4-argon-medium"
+  "Copy this built-in skill to customize it for all documents or this document.": {
+    "revision": "ff80f148a32e5a0104f2088c84abaa15f52777089f6d95228af3324e59017703",
+    "textHash": "75daefc8fb29bdd309476d6b5f015081b8275fbebdfe12d1253f6919756361c9",
+    "model": "Gemini 4 Carbon (Medium)"
   },
   "Could cite": {
     "revision": "edbee4052e725ac8d1acc425e80a6dc31e8ebe7bb66ea1633a5cc49409d44270",
@@ -1659,10 +1664,10 @@
     "textHash": "fd97d5589124e3b8f628658dda582c6123ea54c40983e5e9bc30b3c565d11911",
     "model": "gemini-4-argon-medium"
   },
-  "Could not detect a main file. Enter its path relative to the paper folder.": {
-    "revision": "386610f54120c4a606c5fc038d8467fd7dff7a9f3e3ac6ac7441d5d9bdb3ccde",
-    "textHash": "45164ab207e1f2a6e056ebaed360f5937d869c679c33b44ca917617e4ee890f6",
-    "model": "gemini-4-argon-high"
+  "Could not detect a main file. Enter its path relative to the document folder.": {
+    "revision": "31e7dacf71fdb0911eec127837384123166a15c9044f37364265bf4394ff6c39",
+    "textHash": "40080d5c4be813ddb43979b50f80e2e8af096a8bf315d1139ef26d186594909e",
+    "model": "Gemini 4 Carbon (Medium)"
   },
   "Could not generate the PDF comparison.": {
     "revision": "f9053856902806fa7935a94403c587a9ed3ed1366c647e5d0788110d37f1385d",
@@ -1689,10 +1694,10 @@
     "textHash": "5047492d137db8ede7e0b19bf5233a24d4360fe5cb0cb7b829ed4c4574da7d46",
     "model": "gemini-4-argon-medium"
   },
-  "Could not prepare the paper": {
-    "revision": "3d92dd8728830d491b0a8793435f7ba4f20b66541e042953259a903a3c890f55",
-    "textHash": "89eac16d2f21ec96f00e8628c4c2917e73f0b34775e01e51bfd34128abdc6d6a",
-    "model": "gemini-4-argon-high"
+  "Could not prepare the document": {
+    "revision": "59948d2f40fe52125139cbec11dcac8572cba82198bee449fc51eb8a72191fb2",
+    "textHash": "2e5bd16896b339b5c096af4cc6427b4b5c25d90c43293db2e505d191ad2a54e7",
+    "model": "Gemini 4 Carbon (Medium)"
   },
   "Could not prepare this task": {
     "revision": "d75b290f4a7610c2fc5e6a10c0fb5f6eabfebeb924ca6a9af524ab517982ff91",
@@ -1763,6 +1768,16 @@
     "revision": "1200ca4e1bc9df860b0014c3c728b9b70382b293014ef35bfd137c424a06e0fa",
     "textHash": "e381676bd2396139b1665246081add8f897d5fe65d003237115bbf0181be922f",
     "model": "gemini-4-argon-medium"
+  },
+  "Create document": {
+    "revision": "cd049d8af6a7a8446a4ca3a235d7af1497bdf9515bcfbf6086884fac8c0cc096",
+    "textHash": "306decc8bd65aa278f9d645cc4913d9625959680b61c11f67cc1e94fa2b08728",
+    "model": "Gemini 4 Carbon (Medium)"
+  },
+  "Creating your document…": {
+    "revision": "c6ca6620e102d816b54c84aa56e3c29a21b933b1d3b87633a7dfab3b53420320",
+    "textHash": "622f6fd89104b85ad42b9523b489f301576e83731c4d98574426a1445b6f2361",
+    "model": "Gemini 4 Carbon (Medium)"
   },
   "Credits available": {
     "revision": "53dce71c3336c01599df5003f319113b9ad73678c374da1181ad147daeee9e3b",
@@ -2129,6 +2144,46 @@
     "textHash": "21a6bb2d4fb6c3963ea6240f5190a659f8deba69b7f8d25bb18127a0cfc8eb7b",
     "model": "gemini-4-neon-medium"
   },
+  "Document edits": {
+    "revision": "12ff727305dd7b01e59786811f821d9f0e8d619eedf409d6404ea14435c5f511",
+    "textHash": "88eeb12e456b82999e5d8844ef28abc623c0f2ab01804fded0ad29439c7b129c",
+    "model": "Gemini 4 Carbon (Medium)"
+  },
+  "Document filter": {
+    "revision": "b196400719d2f64b4f1717d0125ebd3dcd91b0cc35ca5e01392723fca836c5be",
+    "textHash": "121d5d2e3ff9c54cbe0825eee5f25b059a05e384cb0a43ece61dbe6db3b39f5a",
+    "model": "Gemini 4 Carbon (Medium)"
+  },
+  "Document maps": {
+    "revision": "418d9b9cc63faa26d938ddee07f525626b63bb322e6b42ab1adbe43bfc78395b",
+    "textHash": "a522acbf0f3aecf4a13a9d36fc4ddee433ca82c9329a060be29413657243d794",
+    "model": "Gemini 4 Carbon (Medium)"
+  },
+  "Document name": {
+    "revision": "44d1d93609404063f0445515f825e0b7274ea657ffeba1c5b02a1abad9634c4f",
+    "textHash": "129deeb0be6d188f52e052cc7b37f78605e42ef6ac45837b0ed38a0ac7c13d42",
+    "model": "Gemini 4 Carbon (Medium)"
+  },
+  "Document or repository link": {
+    "revision": "ba06df50b787c7ee14826155fb03329c9bd6225ee97fbb124be2efb9340d97a3",
+    "textHash": "be68ab8cc13212ccd9bb8312a2f8075c41797138823eae4ad79c6aa73c8d37c6",
+    "model": "Gemini 4 Carbon (Medium)"
+  },
+  "Document source": {
+    "revision": "5404ac654d5a3b28aba4a17a301c4ce87e5ef0f0360f7efb2b1e2fd419c14960",
+    "textHash": "b302e4af7d401a03c47a6204fb5445f20adb46524eb7a3f1ca521ba14002ae8e",
+    "model": "Gemini 4 Carbon (Medium)"
+  },
+  "Document: {name}": {
+    "revision": "80316eb856c07175c4e9d955ff210a841b35eb854c6286b2d7e1f5413f02a108",
+    "textHash": "a85c46714b775bfe64176f582e7e2b917e1e1d00076905f7569f1f04582bee2d",
+    "model": "Gemini 4 Carbon (Medium)"
+  },
+  "Documents and tasks": {
+    "revision": "d4fb431d7b2cab00f6436e3d248457045115f93e7d42416f3e0c747d05ccde4f",
+    "textHash": "753d24b0ff400a05ec133a502660af1fc4b3f826d7534d2db1e0fc7c3381ef39",
+    "model": "Gemini 4 Carbon (Medium)"
+  },
   "Done": {
     "revision": "711b6e8e922a6424bcf97a4fd1ca5ca823d89ad218eba0c457aa779d3a06fe2e",
     "textHash": "05981f391fe5e84cabd7afca08934652a79730e053e1cfee42f554a1085c6c6a",
@@ -2139,10 +2194,10 @@
     "textHash": "6ccd72b504711aec62556c8fecfe02bb447e2b149bf5b0e46bd513b5f45d26b4",
     "model": "gemini-4-argon-high"
   },
-  "Download the latest desktop app for your system from GitHub Releases. Your papers and settings stay in place.": {
-    "revision": "dab09c733a15d096b569d602cc12df152e516a545993f5082455dd9b0c91d116",
-    "textHash": "da518fba1d410a8b3ff328c88cc5661043955a4393396ba4948275268f19db5b",
-    "model": "gemini-4-argon-high"
+  "Download the latest desktop app for your system from GitHub Releases. Your documents and settings stay in place.": {
+    "revision": "9103145bd5575aae3cbdf26a22eaee09bba89cc5dc9f29870d2c12d1055d05a4",
+    "textHash": "4853c1bd10a5843138e668bb9e20521102c58503ff2b50ec480f6fdb40bc175e",
+    "model": "Gemini 4 Carbon (Medium)"
   },
   "Downloading and building the selected GitHub commit…": {
     "revision": "6db761772fd66bd9b40dd59d749813dd682f71f1e1bcd24cc28eec21e71be67a",
@@ -2154,10 +2209,10 @@
     "textHash": "6a454017166b2f738c77eae4945c85c39e51810d0c23cdd89bf96e00e2c65919",
     "model": "gemini-4-argon-medium"
   },
-  "Downloading paper source…": {
-    "revision": "554d325b6a29859d721a5a77c8c687bddf575e3d156d4ff7a67d9d436870851f",
-    "textHash": "1d2291db9ef24a5959d3aadcc628d58fd414555b6de22a779c7bd45303cc51c5",
-    "model": "codex"
+  "Downloading document source…": {
+    "revision": "d8b7def1b6ecd4bab5cbeea081188401220451b82012f54f1e1cbc3bea60ac0f",
+    "textHash": "c6e39e92779d9e74d9223642d63d30e60aaa2c7341e2b1c5a5b3c496a29207ec",
+    "model": "Gemini 4 Carbon (Medium)"
   },
   "Drag over text and write a note straight away. Click again to pick a color, and marks join that color group.": {
     "revision": "d8cf9a5f4a7030db100819ab8104d61c063c19edf2871fdc31e0640b46a67d07",
@@ -2199,11 +2254,6 @@
     "textHash": "20f710199398ba205d8f244619e43a8c595a824451869a3d46d1631f949f383f",
     "model": "gemini-4-argon-medium"
   },
-  "Drop one folder or LaTeX ZIP file.": {
-    "revision": "e74ed70d84381ff484529d1a4e95c9be24d1dd9659615f436c4fcc2f0ccde679",
-    "textHash": "4aa129e7ce0e4565b04f870660db86a56fc4d6b9708497f3dcd6903de3e5db34",
-    "model": "gemini-4-argon-high"
-  },
   "Drop one folder or ZIP file.": {
     "revision": "e6740bd77dd75969b002c901172cd829f49cd268218ca8e8baae18df1dd50e25",
     "textHash": "46ec41546d50eb8fbebc1b2fb0141905af48bfbd1eaedbacb3a66231aef586b7",
@@ -2224,15 +2274,15 @@
     "textHash": "49e493ba9d9cdaee71ba7bb3ab264f727587c1f9fb91372939a98e0d23a8faf7",
     "model": "gemini-4-argon-medium"
   },
-  "Edit LaTeX source": {
-    "revision": "a974dd011be9b247ca878a8df9e8222ec2b6c4b67ef46dd9b99ec82115bc1a57",
-    "textHash": "79ac42561e1013a6ca8b3b6777e7189b39ca8de3e980fe9883e345bf7525b228",
-    "model": "gemini-4-argon-medium"
-  },
   "Edit anchor: {name}": {
     "revision": "c1da5c4c1e016654f573740b2a7446612cd25b71e400d39edbf61f088e71adf0",
     "textHash": "4c1a4092ea6f22fd24b749cd746357774102a490efcaa31ffcf41f8438908d44",
     "model": "manual"
+  },
+  "Edit document": {
+    "revision": "92a90d423f6192c3ca1b1989fd7eaf7f6dcec5ed01400b148d84602d8b1b667a",
+    "textHash": "1de61b3cb32d75133a8e425633d9bade7c1e50729cb9d94d372fdb49e83e8164",
+    "model": "Gemini 4 Carbon (Medium)"
   },
   "Edit note": {
     "revision": "c659f5b67ce0e89bde892bc741dc70545111128cc184be927235d516352fca02",
@@ -2248,11 +2298,6 @@
     "revision": "4d31b3dc7926cd8a7046bebf7a568d976f370c623710d696703c23063a4af4e3",
     "textHash": "9bc5b7dadfd9f17df859824184145df76c0ea9a1eaf04ac5e4ea5f5c692099aa",
     "model": "Gemini 4 Carbon (Medium)"
-  },
-  "Edit paper": {
-    "revision": "8721efbfca918d3ddbb376dcd682d240a5764376f41b346edd3e150b8a642420",
-    "textHash": "344e50017cf9851b434086f1046058fb086cc2d9954c96703522c93358c9026f",
-    "model": "gemini-4-argon-medium"
   },
   "Edit preference": {
     "revision": "7e13eea9d2ab6b83cce03a18c7bd80d5a1bd6440392b8be4449fedb64749f7a6",
@@ -2689,10 +2734,10 @@
     "textHash": "d62a8a632f676351f52ec3620eeafac6f4056a50909b0f1f43a3b563957d10f9",
     "model": "gemini-4-argon-medium"
   },
-  "If the task changes the manuscript, a PDF comparison will appear here. Otherwise, read the answer in the chat.": {
-    "revision": "b9dfcac30a178f749b225998673552f189a5a46ac171aa8fddffb2bc8aa4e123",
-    "textHash": "834bbb0f332b00c6ec1277c1852dfa4b9ee8d3bd42e71b3c0deaa1fc869c4cb1",
-    "model": "gemini-4-argon-medium"
+  "If the task changes the document, a PDF comparison will appear here. Otherwise, read the answer in the chat.": {
+    "revision": "224b4e20e004c1636f287c02b14e416c727e405a82a664c6da5f68d12021b5bb",
+    "textHash": "7df944b40782f1448b02d8c6488fc91619cc0f58863e5571e04deeb43b8619f9",
+    "model": "Gemini 4 Carbon (Medium)"
   },
   "Ignore": {
     "revision": "69ea093e82e10ad0a05543d0b96c0d760270186befe94ae32cca664dad9cd0e1",
@@ -2754,10 +2799,10 @@
     "textHash": "3c3eb26f070eb84ecba5721157b0050659f479ed39c8556e4cf2514dd7510204",
     "model": "gemini-4-argon-medium"
   },
-  "In your paper": {
-    "revision": "c0f4f58b66f45950a18aad6b0dab863e9ce55780aaefd33d957eadfd92105052",
-    "textHash": "7a28627241e60f8cb5c40ef29ccf9a764f76b62ab270aacda8d7e784b30fa876",
-    "model": "gemini-4-argon-medium"
+  "In your document": {
+    "revision": "b362bbbea81d0753207a89425ea752da78a092d89c7fa23c0b8e2068d0c8881c",
+    "textHash": "d9ff5b5e71db1a696bc2d74609a01943bd623531356934d852d22d2830235097",
+    "model": "Gemini 4 Carbon (Medium)"
   },
   "Include note {n} in this task": {
     "revision": "52e4184ea794c51cb935ecd4a0b5e95fae8c2f93cd9e30d119a1a4a6b6f2915f",
@@ -2799,10 +2844,10 @@
     "textHash": "4013a596b774aae1bd50228ec52a61a8531c8ec8cb9415f94174d8c5a4805e10",
     "model": "codex"
   },
-  "Install the new version and restart automatically when tasks are idle. Your papers, tasks and settings stay in place.": {
-    "revision": "a10de8c0343861f6c862a65f0cf1a03ba97d2d9e319f1294460840cface09fba",
-    "textHash": "b3092ccf76decc6df84599875a5eaf515094b31f8eb1b841ee7bfa3f71e8395b",
-    "model": "gemini-4-argon-medium"
+  "Install the new version and restart automatically when tasks are idle. Your documents, tasks and settings stay in place.": {
+    "revision": "32073aac1d977c76e221a2f0afddfc27b25124b5db0f0001f7faed1a6a105c4e",
+    "textHash": "e1d60c000e73a814e8414eb836d2a45332a1e89c79b5711dcbf87c449e2dd773",
+    "model": "Gemini 4 Carbon (Medium)"
   },
   "Install {command} on the host running Papilot, then complete its login or provider setup below.": {
     "revision": "ba995df1c5444f65fb8d70093ef2e09adea3d71e1fe9b914c3bfa706e088188b",
@@ -2929,10 +2974,10 @@
     "textHash": "a2b9760723fdffa3ef6995a3d5f2c07625945ad7f6633e481105267a55b1443d",
     "model": "gemini-4-argon-high"
   },
-  "Keep this paper’s": {
-    "revision": "fe4a0988c769fd1c80036e14b9182b86c07a4e4e673aa1136bb413418654cd15",
-    "textHash": "5cfeaebc6e9100eb2b4f470a4c39041ee9136b52717bf220706cc834a78635bf",
-    "model": "gemini-4-argon-medium"
+  "Keep this document’s": {
+    "revision": "5db4548392e5a986828b7c574e580910b82f4ec4b2b2161476b0f001f567627c",
+    "textHash": "47a97c0c722ba5771bdcadf1ad2af568f3b705d3495b2932031c4fef4bdda4bc",
+    "model": "Gemini 4 Carbon (Medium)"
   },
   "Kept": {
     "revision": "066681e5f13b32cc18e61099a36d4687ef23166f490df33f9399bb3aa4de3fa5",
@@ -2954,11 +2999,6 @@
     "textHash": "c3d308cca3c1640c0a14e2842523051f6b54f16530e8b735459f63941affb9b5",
     "model": "gemini-4-argon-medium"
   },
-  "LaTeX Git repository · Requires a commit and latexmk": {
-    "revision": "703a0f95bbb19feda1f6d0db67cdc611dbe920d49c0da52b462612011ae3bd67",
-    "textHash": "0f51ba8b95c128a2d1686f830b53ac0bfe653c6be1bcaf7417674f03eedc6e6d",
-    "model": "gemini-4-argon-medium"
-  },
   "LaTeX engine": {
     "revision": "87be43710b7573cb2cd62760434b0813b48433852e058d7226d070f7192c0f83",
     "textHash": "068a82314647d07217eeb42238a3a72b2033e19dfe7757b54951809a348a1b59",
@@ -2969,10 +3009,10 @@
     "textHash": "316376baeed9f51d96edde61302b3fcc61fbb2baa725956613093fb3573e0cf6",
     "model": "gemini-4-argon-medium"
   },
-  "LaTeX source": {
-    "revision": "4a55fdd1c7ec24c2abf5db2978b8b8c835b9a20dee3879eaadc8c7c0f3f79787",
-    "textHash": "3dcca3ff8fc6e9946d48fc894a6e981273cbbb2555120d07bade8d8e275c2924",
-    "model": "gemini-4-argon-medium"
+  "LaTeX, Typst, or Markdown document": {
+    "revision": "60cd057b0b4387af266cbf2cf088ddb2f68b99b45342ebc166eb747068a8a0c5",
+    "textHash": "1ad112f4c8ea51db3e36b59b100394961bb8396b83f992a2860baa073b2888ad",
+    "model": "Gemini 4 Carbon (Medium)"
   },
   "Label defined more than once": {
     "revision": "3c9f7328881feaea440522640103d42a6de3747d492a9837319834f45473c55f",
@@ -3160,9 +3200,9 @@
     "model": "Gemini 4 Carbon (Medium)"
   },
   "Location": {
-    "revision": "2fe227ceada910a46bc1accfcb5c31868c8247799557971bbfbc5a814ec4d7c0",
+    "revision": "c5304392fbfef889594f115b61ec70095887482685af0c1cad6a3467123e3996",
     "textHash": "d7effa1c65a8edb02d68ae4aea8090e1764a8c6d43c8428dce72c3c19552d33e",
-    "model": "gemini-4-argon-medium"
+    "model": "Gemini 4 Carbon (Medium)"
   },
   "Locked": {
     "revision": "5db1a4b31f320daf3c5a2c6192141467498e7e084976f1c1e30a76ab49f4a145",
@@ -3208,11 +3248,6 @@
     "revision": "5c6d24b6511f6b6cdb278a308b12594c7b0ad8e1c7cb68850e6e697b7fbbfb60",
     "textHash": "4368ac6b7791d249b35cbe7ae69feb6a6dbeb66603eb4a39094409068781f578",
     "model": "Gemini 4 Carbon (Medium)"
-  },
-  "Main TeX file": {
-    "revision": "173a3bf7319fe9de50dc11489db40ce4871a4c65fa78cc6e4fcfa5f210aa1580",
-    "textHash": "4e5bfb3638236c8cc795dcd196fb137eb8c48366cbd62e971e88759285cc9775",
-    "model": "gemini-4-argon-medium"
   },
   "Main file": {
     "revision": "abfce9fe35cb5072cbd44334b692638b9f91c8e190f8db7f7c53b4fbe0b7595a",
@@ -3419,10 +3454,10 @@
     "textHash": "0b64663341dfe72fa764818e2de44aa3f5d2154b7b288a677b486d928d0995cb",
     "model": "gemini-4-argon-medium"
   },
-  "Move to all papers": {
-    "revision": "25988ea7f3e5ecdb527949eb193a817d2f83ca5d1ca3fe576f26c7e998a0e0f8",
-    "textHash": "7428373d059c225976bfda7602bb96b65c5b15363e84580f5635b60f55c2eed4",
-    "model": "gemini-4-argon-medium"
+  "Move to all documents": {
+    "revision": "b13e94ace39b9670cb786f270c4f3a7bbf78f6277c0cb85dee1c2325f4446b60",
+    "textHash": "3924b634d08ce0830144794f1b19bc5ce555da5387c090a76966684d2139bc69",
+    "model": "Gemini 4 Carbon (Medium)"
   },
   "Move to the next visible change.": {
     "revision": "6c1bfeb9a3371d7c3134e65641eb5ce4a53e1e7107a64c63d473376016578697",
@@ -3434,10 +3469,10 @@
     "textHash": "714d938d75b10225b03e1386f87a7308973259f3b3660e58d64c75f82c2628d0",
     "model": "gemini-4-argon-medium"
   },
-  "Move to this paper": {
-    "revision": "00917554a02409bee040e44625babb5f8744034a644e2a1397eedb3eb6fe02af",
-    "textHash": "cd0c622e89293a1428c18c726a01dd33cb46e6e84bbdccab2c39e9346ec28e65",
-    "model": "gemini-4-argon-medium"
+  "Move to this document": {
+    "revision": "109ea40d51be2e8cbc2c6f41165a24b2eff5b45a3c821b2479b00faed1541a79",
+    "textHash": "b1adc965aa704699499d4af0f7e0892d6bffffd475c829e1d40890678a24371a",
+    "model": "Gemini 4 Carbon (Medium)"
   },
   "Move {name}": {
     "revision": "d05478656d373623b2a9f356e442a7322624f188dae7f42e355d3fafc8963d48",
@@ -3469,15 +3504,15 @@
     "textHash": "5275bd73da440c782b4e7444eb654f3fd45db3be23094af29eb0147e7b0647fa",
     "model": "Gemini 4 Carbon (Medium)"
   },
-  "New paper": {
-    "revision": "3127c96ad287b197230c85ae845b41d4d7f35b203f137ad458e45f9cce2cfea5",
-    "textHash": "d90da4774ded160946b154b397159404a7cb9f9b790105348fba10ba6987ba1f",
-    "model": "manual-review"
+  "New document": {
+    "revision": "731373f8cf2f2cbd25d4cd868aa95cd8aeb6f471e3181500f466081af2ed9f8e",
+    "textHash": "aee859c33e189b1f495005a113716ef86ad6b23d1c71e2ae26c7ae1e409610c0",
+    "model": "Gemini 4 Carbon (Medium)"
   },
-  "New paper…": {
-    "revision": "5fff375983269aac46c199eb2b2a0d6e24fd6e917475c09b49a15170aac64ecd",
-    "textHash": "3c71da96c52dc2cbcaae8781327d34cbc58198b68e65becb14c81814e65679de",
-    "model": "gemini-4-argon-medium"
+  "New document…": {
+    "revision": "81f9e9eae5c9a1b1e00a8a67cd9b472eccd870bf6a962f4d6eaecc75047f90fb",
+    "textHash": "1e57b76b2310e4f46bd0afab96d978f94705f46d53261d508b8599cdf3ee56cb",
+    "model": "Gemini 4 Carbon (Medium)"
   },
   "New preference": {
     "revision": "0edf58672703eb94c37e271e6a31db8bd0fd42c75abf44f71dbd617cc1e27f8e",
@@ -3569,11 +3604,6 @@
     "textHash": "de231b8a7c672c5057b084ac20ec940c13b6860c2497caf0b8d9daccda7cd652",
     "model": "codex"
   },
-  "No LaTeX source was found here. Click a line of text instead.": {
-    "revision": "518dbe14a0fd6e340da3c8bf008e7daa400af2a6c18fd9a69850499bba0202cd",
-    "textHash": "19f4dc413dcc2e36ea10a67f1b24b64c8a82e683544c4e2653fe3b6f1adf9018",
-    "model": "gemini-4-argon-medium"
-  },
   "No PDF": {
     "revision": "28ffc90a6a9ee35bee6a214d48efcff786e1f189cf6de6378aab6cc99bd446f9",
     "textHash": "7567a8d6caa2cbe1eefc6a073d57043befd7a163acc3e9a6a14f6941b015d5fa",
@@ -3634,6 +3664,11 @@
     "textHash": "2dd8edf23f14537f846ddf84dd06f422b5fa1ecb846d0d4c3e4869b4b323485e",
     "model": "gemini-4-argon-medium"
   },
+  "No document changes": {
+    "revision": "d698db74aef3d369817c96af5cea41eab84d455ef24a064b638a09e3ab2a0cd0",
+    "textHash": "6e24ea2dc272d85e9d126a54b321fe2bf9e9f2958093c89f2f08aacb9804e504",
+    "model": "Gemini 4 Carbon (Medium)"
+  },
   "No entry has this key.": {
     "revision": "ec240fd86297f8004bee2f6bfaff65a735041a8fb6ed1fa99469d9511e78f192",
     "textHash": "cfec5ccd3e16b02b2ab40fc1837661cdee8e158afba5e8b7f779b09fd0f29252",
@@ -3657,11 +3692,6 @@
   "No linked task": {
     "revision": "023225f2d5a4fa56a88942b37fba71dd873128371de51ad4543ea6347ec26ca3",
     "textHash": "7a2e0e46871c0fd6bc397f7f9e05d4547858f66f1b2c604bbdd66221605c4a49",
-    "model": "gemini-4-argon-medium"
-  },
-  "No manuscript changes": {
-    "revision": "2ffff313434a098893007fdc0dc297c0d07005134341e87089af67b77c8ad317",
-    "textHash": "32edc2c3bb91e4598ec5d989f7ec965c003baeb96dbc5cfd17ccc30bafcd73e0",
     "model": "gemini-4-argon-medium"
   },
   "No matches": {
@@ -3794,10 +3824,10 @@
     "textHash": "6b08a95f041ddfaddf6272aeb1c6fe4ec6b9e30bf4e1c67a9663254f1fa62dd4",
     "model": "gemini-4-argon-medium"
   },
-  "Not cited in the paper.": {
-    "revision": "32ac173766304266751991ed6ae0bf25e01988478a844f1fb853b0dacd5ffcac",
-    "textHash": "6c08e49d363e6aca8674b420494bc34820e36c7b743a636720b5ac9a521de7ad",
-    "model": "gemini-4-argon-medium"
+  "Not cited in the document.": {
+    "revision": "285329fa0f5d7cb49a0e0c020cddc11bf9b9766a1e5d11accb016d702b476f8c",
+    "textHash": "91285be98c316d0eccce4dd389f861e1f675b6afc38db7ef83c94bf0049d3bb4",
+    "model": "Gemini 4 Carbon (Medium)"
   },
   "Not configured": {
     "revision": "eb85d210f9d72ec643dd4a08d69bf551ca91367927b1cf608a208e1929210f89",
@@ -3969,10 +3999,10 @@
     "textHash": "0ae37512d5bb79b5b0a2ede07b96e540dbd47962c58fd7b46750e464ccea7bd8",
     "model": "gemini-4-argon-medium"
   },
-  "Only manuscript changes need a PDF comparison. Answers to questions are in the chat.": {
-    "revision": "9c4ec30c9e75d5f9f0ef02b41ecf7e54008695a114c614b8c907927a95e74fbf",
-    "textHash": "554abbbe5e3489632c397512fbd463016a1778359cdb7b7aca5a182ce5634d44",
-    "model": "gemini-4-argon-medium"
+  "Only document changes need a PDF comparison. Answers to questions are in the chat.": {
+    "revision": "7ed971fb016cb22d1247077bb2fa910f91abb1b53c90912a925a37a72629c117",
+    "textHash": "f3b90d41eaf31dfa19de9ecacaec68116a4afb38987e74c406793106a44fd66e",
+    "model": "Gemini 4 Carbon (Medium)"
   },
   "Only on this computer": {
     "revision": "3cf45684e1f5bc671a65b8041e39b023a6c8df2cdd0cbbd5e186d1ea522ce4b4",
@@ -4024,6 +4054,11 @@
     "textHash": "1b01fb896aca3936b29d621e285d44975a6c8056f7d7843468d3bb1e5f62b28a",
     "model": "codex"
   },
+  "Open document": {
+    "revision": "67bc0099b10577d837e865721feb3b218c34d53a748942c665272c7edb8917ca",
+    "textHash": "865c8bbc321b44166c0cef0aaeb26e53b2b2701d7d13750b2ec067a8ff1645b1",
+    "model": "Gemini 4 Carbon (Medium)"
+  },
   "Open existing folder": {
     "revision": "1bc9b1bbbd5b1c8292b6e61c4b0091850e876d905dd786f5af1dbf5b6d48d772",
     "textHash": "4b9f510a67405d2a0952108ed0690a86937282568471612d78270f10a886f24b",
@@ -4032,11 +4067,6 @@
   "Open in Overleaf": {
     "revision": "daa06c56021435401565782287a075783847eb444ae222631d46765ac8201afe",
     "textHash": "ad5ad0224be6f332f75b096bab3cd41d3fdb65364acc80c0a94cfa952462aa0b",
-    "model": "gemini-4-argon-medium"
-  },
-  "Open paper": {
-    "revision": "dc74fa97de33a6bf741fccaa52f606ab6b325b2ae0b29bb2eb3e90641633e850",
-    "textHash": "71ebfbb6104a4c100283415616430240540f29ed4e1048f34885d6196b482a43",
     "model": "gemini-4-argon-medium"
   },
   "Open review": {
@@ -4284,40 +4314,10 @@
     "textHash": "21d5c2c7cffbb51e163cadd2b18c60ceeb19bbcc4e6f1bfcd659fbf4462884f4",
     "model": "Gemini 4 Carbon (Medium)"
   },
-  "Paper filter": {
-    "revision": "6875610d6dde2891f4f565168513a3b1ec1e5088b3c74e59a00b9abe7ae91b05",
-    "textHash": "fa35d40c6c219c7b12b6f08cf36748ab89223fc0736bdc0fe4b295baa6cb00d7",
-    "model": "manual"
-  },
-  "Paper name": {
-    "revision": "d3230bafc0431fae52c1a7d0b562c275f729a8324a9e8f9fd2ec010953ccb499",
-    "textHash": "c313db56efb67d573de6bc983bb8173484c2ccfaac68621682143d87782a275e",
-    "model": "gemini-4-argon-medium"
-  },
-  "Paper or repository link": {
-    "revision": "a65923c861dab6995104f3c142c64aea55e2c074a31f6485e223744c20b7fe79",
-    "textHash": "9a58700f33af2b3599168f6c864a5bc89c219a0a5f31f4ef156d2145feb88643",
-    "model": "manual-review"
-  },
-  "Paper source": {
-    "revision": "7cef2ef97a698bc53d2c43be186c8937899814cdde8618546fb4de3ad2a20bbe",
-    "textHash": "f3ea90d913aa7d4f284396ab22fcac414fdc9abbbf4cd25f4d95690aa4412b5e",
-    "model": "manual-review"
-  },
-  "Paper: {name}": {
-    "revision": "d09adfdd39b69e375127f60a79f3383ed6b032f8c5a6adc27bbef692194820c1",
-    "textHash": "5f8a5c253ea2bb0953ac8ccf9cc2595f38342da0273f519cfc103f1f40ab4f96",
-    "model": "gemini-4-argon-medium"
-  },
   "Papers": {
     "revision": "4e743cae9cba67b587f2d3be8f65982b182ffb69a5267684acc087739dc5bc5a",
     "textHash": "4405a3175032ab4e48fdc01515153b091824173a63680a8229aad62584034f2b",
     "model": "codex"
-  },
-  "Papers and tasks": {
-    "revision": "c5f681a071b50884d324c2f264182183667742752c11dadbfea7798d44404a5d",
-    "textHash": "29742a29de06f12b6263d48af58262a13c1695d851bf170498ec22459bb76045",
-    "model": "gemini-4-argon-medium"
   },
   "Papilot cannot find npm on this computer. Updates are unavailable until npm is installed.": {
     "revision": "9e07fdc98ef910f6845c4080e68399e0c5592dcb4626baa58db22465d5a2abc7",
@@ -4454,10 +4454,10 @@
     "textHash": "505e4f795136b2f51f2923b22c9705a12bacb3146c5e4cce767336922cc9d0a7",
     "model": "gemini-4-argon-medium"
   },
-  "PhiTeX {version} rebuilds only what each edit changes. LuaLaTeX papers keep using latexmk.": {
-    "revision": "02571176768ae16ae4158c4f7672d775b46abe86c23adf46550636eff7ad7417",
-    "textHash": "38744955c85a0f7630599de7faa595bab3a3327a02c8b15b1e100575289fb52c",
-    "model": "gemini-4-argon-medium"
+  "PhiTeX {version} rebuilds only what each edit changes. LuaLaTeX documents keep using latexmk.": {
+    "revision": "72edd6cc893d3d96de573e2934590f353009f215455208b3c6399c70c3a97a5f",
+    "textHash": "fdf049e9d2cb71636ef079bac9d3098c7ddca6747c59cd8e17dbe23608e4c849",
+    "model": "Gemini 4 Carbon (Medium)"
   },
   "Plan changes; may write planning files": {
     "revision": "8a2c4e3f970735a287d5a14f9003ac6553a0ea780ecaa782c929fbcc3059ea50",
@@ -4769,15 +4769,15 @@
     "textHash": "471fc3ddde03d29081d32b8da0810c5d08f295550e69a3494de0e0302929619f",
     "model": "gemini-4-argon-medium"
   },
-  "Read, annotate, and revise your papers with AI, all in one place.": {
-    "revision": "aa12c250ec62f6566f07520d75651e5e40bf7f389b05761cda6f59b157b12d6d",
-    "textHash": "e20f30fed657c4018205584fe5da771e6cb73d4c830ba0d81843e458f2df6117",
-    "model": "gemini-4-argon-medium"
+  "Read, annotate, and revise your documents with AI, all in one place.": {
+    "revision": "0d3aa8cb5b0a11200e7ec7fac68caa1affd97ce64ae5944959f2b8b2222c9871",
+    "textHash": "78c9becc1c3536006a4ca7197be87b448c54f0998572186eea0ed393cc19d659",
+    "model": "Gemini 4 Carbon (Medium)"
   },
-  "Reading paper files…": {
-    "revision": "9fb683d858b0df4343d6b429d5080d82e5e41c1aaafd3e94efdb67b813bd2a9b",
-    "textHash": "da5dff93aa3f158101e857df651e7de47045705413123baffbe2c233f7f22508",
-    "model": "gemini-4-argon-medium"
+  "Reading document files…": {
+    "revision": "e6044a2f97faf127afa9c285915c2237d9f084f5c5cd564993a4082e6c7ea465",
+    "textHash": "e2bf43d0c0cac8c1196ebf67e72a62cf045b8c50ce3a4c193b7cbf1e180fb216",
+    "model": "Gemini 4 Carbon (Medium)"
   },
   "Reading the bibliography…": {
     "revision": "1b78a94842d8d23854fc9e93c7770bfe9cb4f427f5f7ed6540b616747b309900",
@@ -4969,6 +4969,16 @@
     "textHash": "64a0f78c9c84de75798b8eaa517ead17ae641406fb97afc60b4c4d58af87d3ea",
     "model": "gemini-4-argon-medium"
   },
+  "Remove document": {
+    "revision": "71a0c93e535ce2954097a36aa5e56e27a2643ed3968ba43727e351f42b9b74c1",
+    "textHash": "ec359c632ba1c0cd6e591d1b268f7f53aadcf3af9d0a2eed28b5c416ad3d9b9f",
+    "model": "Gemini 4 Carbon (Medium)"
+  },
+  "Remove document?": {
+    "revision": "a01e0294dbbd89e42accf8fe126b1a0e471acebb8838860ddc13707d2a14eb5e",
+    "textHash": "e2a6bd3895d431bca852e5240a99c9c13c4374970b9709e614668de042b12bd2",
+    "model": "Gemini 4 Carbon (Medium)"
+  },
   "Remove from Papilot": {
     "revision": "f3e9c07d72eb2b4d7a73a6d4078374257aee2b1cb858f552140046798259a618",
     "textHash": "d336b2df89172c4bc9e743f9c144e03e871246b78069ffa0d6ad3814957b4304",
@@ -4984,16 +4994,6 @@
     "textHash": "ebfcc14dcf55a2052d66e355a3af89cb054a68f5b81015312bdc3467ebcd970e",
     "model": "Gemini 4 Carbon (Medium)"
   },
-  "Remove paper": {
-    "revision": "51d3c3476ec66601161f8242054e7ea8393ab0abad93a910ba571855ee5e9688",
-    "textHash": "e9870279b40b56c1ed3cec4683a5c956bf2efadcf6bb140ddbdd843ced80c717",
-    "model": "gemini-4-argon-medium"
-  },
-  "Remove paper?": {
-    "revision": "80385f212c5e1ecf07b5bf24167f0d2f79839a5dc14d15b3b0a55c65f2ea8a14",
-    "textHash": "fd4b9cb9e8ee07ae327dff2ed0ae283b319e7e820cb2a58f8245a42069fe76ae",
-    "model": "gemini-4-argon-medium"
-  },
   "Remove suggestion {n} from task": {
     "revision": "f255e2f80fecaed1dab1bf1865ee809e6a5e3cdb5b2c068a5ac8912193e375c3",
     "textHash": "8c3f20e08d9629a725a1ba084912ab097cc61b1e6f3a8beb16770c8c36771488",
@@ -5004,10 +5004,10 @@
     "textHash": "af4cff6186262088d229e293f481deade0a588a07af2b62c9a1c785b1bf4f4b4",
     "model": "gemini-4-argon-medium"
   },
-  "Remove this paper and its tasks, conversations and notes from Papilot?": {
-    "revision": "5e23aae8aaa9c9ccd79a6c18d04469211a4e9b04f169215fb3a93099ebcb76c4",
-    "textHash": "f665c5973eb83090f3fe0c5aa39cb2712c7bff48caa7a5a8d25f5f4097be2e13",
-    "model": "gemini-4-argon-medium"
+  "Remove this document and its tasks, conversations and notes from Papilot?": {
+    "revision": "f758681529905f71bbedbaf694855e3c0beefe20bcc2df20a50b8b44052a1048",
+    "textHash": "d192ff3dbf14050f8276e750c47e6962088734373a12ec6ebfa8dc65c0033a16",
+    "model": "Gemini 4 Carbon (Medium)"
   },
   "Removed": {
     "revision": "c39cc1417b685e340a8f9812abe62f6020dd42f73991f8654ed4d3ce12f30685",
@@ -5044,10 +5044,10 @@
     "textHash": "68b0abb47c666a836d4d81ce972b1cf9c7308249608a2ae36b24d3ee10d3e2e1",
     "model": "gemini-4-argon-medium"
   },
-  "Repairs are saved as uncommitted changes. Review them in the paper’s file changes.": {
-    "revision": "0319f2eb3ff60c81f88e98797fa2cc1cebf2631fb01648c58486b1ec64a60450",
-    "textHash": "301b54ad9deeb38d465b6309cbd01bbf66f29cd129df3a7a08a7bb357f3e486c",
-    "model": "gemini-4-argon-medium"
+  "Repairs are saved as uncommitted changes. Review them in the document’s file changes.": {
+    "revision": "54ac81e3f6324bd83e917572ffac4f71bab5e14e45db746931732f68da029295",
+    "textHash": "c3050ace2786f0b12ffd2ef5da68f6f09fec9f1e87140577220ac4dcd127b141",
+    "model": "Gemini 4 Carbon (Medium)"
   },
   "Replace with: {text}": {
     "revision": "f9e4ac3f222597849e20558d6b1bb3e0bce39b30df1b796528705744d365a9cf",
@@ -5074,10 +5074,10 @@
     "textHash": "bef08af5890f65e9c9eca400462610b2657651727e7eda610a11c1badf00cfbf",
     "model": "gemini-4-argon-medium"
   },
-  "Reply in the chat to continue. A PDF comparison is needed only if the manuscript changes.": {
-    "revision": "55bf7b283a44518679fa9b7339dc3ebdeedc2f61f77548d0746666de1c70aedd",
-    "textHash": "2ea2262be29a304dbdf84dca1945e7838d62f74c6b8fc70fe4f40689bc2a97d1",
-    "model": "gemini-4-argon-medium"
+  "Reply in the chat to continue. A PDF comparison is needed only if the document changes.": {
+    "revision": "8ed1f9841deeb40587df06ebe8cfacc096de34f89f368daa4104bb62435da639",
+    "textHash": "7ff934393bd729db866e255f10e3862f8d1e33420810a9e7303ecc17ed9e585c",
+    "model": "Gemini 4 Carbon (Medium)"
   },
   "Reply to {agent}": {
     "revision": "cd633e533e537bd0a17709d727ddc0668ed536fdf550bfb5ce36fd6147ca06d6",
@@ -5569,6 +5569,11 @@
     "textHash": "a70d9330171ffbc50d9aaeab2afd2816ba4574295ff64527159e1e99105e53aa",
     "model": "gemini-4-argon-medium"
   },
+  "Searched the document": {
+    "revision": "4f1c1d60a28cfdd690f5f5015bfc85c5d53d6b2466e795443edf31c31faec974",
+    "textHash": "1087ba16229ec4f8124601604ea2f6f20f727d4c9e2ff96e28ef5ba6aa6fa541",
+    "model": "Gemini 4 Carbon (Medium)"
+  },
   "See license notice": {
     "revision": "61ac3832a5246ec10a458d7c1523913b15c32558b6bd77778bac349b78584fa4",
     "textHash": "706404a95327d89336f07e8a261bf4e43249f5009b8f70de1a50a397f277d7ad",
@@ -5719,11 +5724,6 @@
     "textHash": "3333690f4ba61827d846d58300cc50382ce34e6eeaf5cf35b011d60d193ba9bf",
     "model": "gemini-4-argon-medium"
   },
-  "Several TeX files were found. Check the selected main document before continuing.": {
-    "revision": "30d2b72eeb320841a549d2a40bad3751eddc6b79d79f51726c4f609d12f0028d",
-    "textHash": "538d4dac8ac8d27d7179a41166b38623ec6cf87ac3fa7a26eddbae9b612b7b60",
-    "model": "gemini-4-argon-medium"
-  },
   "Several documents were found. Check the selected main document before continuing.": {
     "revision": "ed4d5f4a686c8a283622c7711f69858ee1b00f676a79f9909a6caede8f684252",
     "textHash": "a4c6d65d30a55f6ffdfd9d4a52342f76ba428a8627f926c14f3d52d8203b6a7c",
@@ -5804,10 +5804,10 @@
     "textHash": "4a23917a38f459c048a4426642dee3b26da519bf4c8abe71e80bc306dee2292d",
     "model": "gemini-4-argon-medium"
   },
-  "Show in paper": {
-    "revision": "70d4fb77dcf35133abd57782d87da213a535a4632e031a4be88f2eb60dd589ee",
-    "textHash": "4af5d776052eb4ae2fc8c96e5d775fd28be1500a0f3dd5a166c844a738dfd86c",
-    "model": "gemini-4-argon-medium"
+  "Show in document": {
+    "revision": "825c068feb06ecd264e149f5f63c84f057fdee6204ef806ac51feab90bb4d8c7",
+    "textHash": "f3a9fe7ec65d6229fb29db28f375cd0194e6fb992be0179961ab3009c5951baf",
+    "model": "Gemini 4 Carbon (Medium)"
   },
   "Show in the paper": {
     "revision": "a6d109cfc4db2a7283cb4e7f701d239f9456f74d9eaaa4cab364c24277c8d527",
@@ -6174,10 +6174,10 @@
     "textHash": "8116c7fff753647cd209fae4e5a356245a41ebfecc0528be9e016953836748af",
     "model": "Gemini 4 Carbon (Medium)"
   },
-  "Suggestions stay in this task until you copy them to the manuscript": {
-    "revision": "24a0d43e6ef09115d3f80935bf7edc99d353823bd1e325cc301752087c4f8501",
-    "textHash": "58957aa9541e62afefc913d465e12229d381e26f93147b74c6ddb554c8bb66f4",
-    "model": "gemini-4-argon-medium"
+  "Suggestions stay in this task until you copy them to the document": {
+    "revision": "222e2be2fb0ad65bcd0e12c8d9f36b7a2f97a3be55173450f645865525bdd958",
+    "textHash": "e558bea57b708d0686a997ca68ce0502fcfeffecec2cbebda2efe428131bc071",
+    "model": "Gemini 4 Carbon (Medium)"
   },
   "Summary metrics": {
     "revision": "e52d25b588cfed0a5e4baa24309b5a3a4e9ecd771e02a7330e5044fcf6741e39",
@@ -6289,10 +6289,10 @@
     "textHash": "7351fc8f354e305c861bee5af80bdbf05c572c324ca98375f106cd4c41fc454a",
     "model": "manual-review"
   },
-  "Templates are unavailable. You can still create a blank paper.": {
-    "revision": "01b43a4f89a22f5c798fc4c5b482349a7151c9a5df886144911d6da578adf4a8",
-    "textHash": "a91d5d00baa4c55524aeafe538b06857228e7cc066723a497f73482299b559ff",
-    "model": "codex"
+  "Templates are unavailable. You can still create a blank document.": {
+    "revision": "84097d29d2c5d63dccfd013d61df3055c6336ee12bd94682b302d9d006eb6fe4",
+    "textHash": "35a3af05f9dbe3fc68389acca5d2418a15b84e86ef054626fe2c250998c71ba1",
+    "model": "Gemini 4 Carbon (Medium)"
   },
   "Test connection": {
     "revision": "2ad636669474223fa8a846d633c64463e8047d86ccfb3afefb11c826ee7dbc9b",
@@ -6318,6 +6318,11 @@
     "revision": "57b1a0a34b5afcd43f308e2dda86e9cb1fc019beb4c6bba5b266d8738bec2663",
     "textHash": "06ca5e7f8ec7e9626c06b75c18fc33a297938ae7c0ced5a17d6ce9b8b46636af",
     "model": "gemini-4-argon-medium"
+  },
+  "The active document changed. Open My notes again.": {
+    "revision": "1f6650b47dfda53358cc7288443e3c16878322ac11988ce170d07c41649a2030",
+    "textHash": "092999b266d77687faad6385725991e162d9c3bea216e7fa06787c91d3eed31f",
+    "model": "Gemini 4 Carbon (Medium)"
   },
   "The agent could not connect. Check its setup and try again.": {
     "revision": "c3353b459c7c93011a67c7a6339b21f5df62aa26f9d5849c972908bd6a5cf67b",
@@ -6348,6 +6353,21 @@
     "revision": "fb62785e4c9f2b381f08bee945d386ee48244c1bdfd5bc91edb57806b27451b5",
     "textHash": "dc536ec37638ff4d5b21286c2b63c69d5caec910b75fa9acd00e6072dd2e9b16",
     "model": "gemini-4-argon-medium"
+  },
+  "The document did not compile.": {
+    "revision": "def6b87de9fb2b264609e95f4c1d0dfe76777686dada21493124461585923708",
+    "textHash": "f1502c74dc8cd0524dd103c361b40acfc45b867dfa0deec560cb6f76d306e7d4",
+    "model": "Gemini 4 Carbon (Medium)"
+  },
+  "The document needs a little help": {
+    "revision": "932d4b62d631510405a54c5d38d4940a4568222122df439cd6a37516abd24eae",
+    "textHash": "f14b316dc5845f4861e27fd3eecaa9105b16b3128edd45a77986b6087dea44c0",
+    "model": "Gemini 4 Carbon (Medium)"
+  },
+  "The document’s files will match this version. A new version records the restoration, so all previous versions remain available.": {
+    "revision": "e80933212152247e6b8c9033f13d360ac8decf3fe15074d8b41651a4ce929369",
+    "textHash": "469a70e93471cc5b4ebd76936f6fb1cc0027f0639c00b6313a5c49e202153333",
+    "model": "Gemini 4 Carbon (Medium)"
   },
   "The file “{name}” is empty.": {
     "revision": "cecdf7dc3ffa96d8adb4ae36459be3997b064b14092ace165163cdd071ca0ffb",
@@ -6409,11 +6429,6 @@
     "textHash": "ef62ebbe277965351dea81c5e08679425afc1bc301db7d886cbae563187c384d",
     "model": "gemini-4-argon-medium"
   },
-  "The manuscript did not compile.": {
-    "revision": "905f0d75f7e988d20e80a41e75a565e472ee755bfc23defa572876485bcf8272",
-    "textHash": "0a78b9ae88d54591124c481aa787dc6399d3e10ecc4f3c911463f1b722033222",
-    "model": "gemini-4-argon-medium"
-  },
   "The merge stopped at conflicts.": {
     "revision": "c75a2a8b9c95278dcd5a234fe59e0aae1fd74e2708f01c68955efdf2a2d691d4",
     "textHash": "493d51113143dc6e21824985f75fdc3e2b3639a32dec3ae53ccebcdb466e13a4",
@@ -6428,11 +6443,6 @@
     "revision": "a03c51ca9e4c55d97ef359fa97e3afd48fb0438f27297379605fd48365176b3a",
     "textHash": "77b9e46883bdf5a469ed9e3220e210ac832f81b0d94ef1ec4aa7d4f5d22fe159",
     "model": "codex"
-  },
-  "The paper needs a little help": {
-    "revision": "0cb9c0cf56e77f5356d9b61f9cdde3cbb69a1bec60dfb9d3466c2b4ac55a6d98",
-    "textHash": "b11685aed3079a732faad595539e27443fbc28220985cd567f0a774c40580598",
-    "model": "gemini-4-argon-medium"
   },
   "The position in the new PDF could not be confirmed. The original text and note are kept.": {
     "revision": "ee1c9b33dd6c58c93a9dc8bd984c04168842388191afb79b635d9372c54890bc",
@@ -6529,6 +6539,21 @@
     "textHash": "20187a8d5512ea8bbac6a5c6c3244564704fad5ba7b81aa0547deed2c9b8cb34",
     "model": "gemini-4-argon-medium"
   },
+  "This document": {
+    "revision": "f0aabfe480efd90959d903ff058f675ef1e30fa958c7b010054137eeff86a87e",
+    "textHash": "0996f27ebd653fcc700d7587572f099c4ce5b04347d3f166c28f6dee5ca2345b",
+    "model": "Gemini 4 Carbon (Medium)"
+  },
+  "This document may need XeLaTeX. Change the engine below and retry.": {
+    "revision": "b38f90f93c87258617cfcde2365b32740e2b8dd5e1595d93bbdf575c772413de",
+    "textHash": "52c9b93b831659ab063ed208a0eb6b638c25b86888014b8e2f30e33fbb2060b9",
+    "model": "Gemini 4 Carbon (Medium)"
+  },
+  "This document names no .bib file with {bibliography} or {addbibresource}.": {
+    "revision": "2f5196ec0c4ccba2d28fbc6e518f7e55c00432b1736b4d6b294e560a646390cc",
+    "textHash": "fd6a8f61d3deaf429fbdec2ee5177b3056390cfb6a00e7cef320303106079529",
+    "model": "Gemini 4 Carbon (Medium)"
+  },
   "This does not follow from the previous sentence. Add a transition, or refer back to what came before.": {
     "revision": "9cc95376c58302f5afe2e79bcea8e8d8b48e60a38ad8ea6fed919afca6921ecb",
     "textHash": "9824df823844e91510235051154dfefeb2af51382825cb887171b841cf985b84",
@@ -6547,21 +6572,6 @@
   "This model uses its own reasoning settings.": {
     "revision": "364b53df7fd08d204806e653d1f0bc07e90dc1e8fd99a75809472dc597abcfca",
     "textHash": "c9b18bf6ebf132946344f0f0410ecdb00d106caecba7491582d084ab30e4a7d9",
-    "model": "gemini-4-argon-medium"
-  },
-  "This paper": {
-    "revision": "520521d992398a0ded099ec1bae0b6e413a6103178562e3ed0c3db15d2cf7a73",
-    "textHash": "a80b83336bb9349e308bfd1305d3e8095876a26437294265cd67d9a67318a62b",
-    "model": "gemini-4-argon-medium"
-  },
-  "This paper may need XeLaTeX. Change the engine below and retry.": {
-    "revision": "6a2fab48e4400cc7d971c70f5f4c1baafbc0daa7a985ec49f056ff4fad539879",
-    "textHash": "c81fbb3438a9efe33c20be5c470f7cbd04008276451e7070e21ac722b081f762",
-    "model": "gemini-4-argon-medium"
-  },
-  "This paper names no .bib file with {bibliography} or {addbibresource}.": {
-    "revision": "3e4c57121da6404a3bd2d83095c15705095d0bf979bec10829862c2f561f19b9",
-    "textHash": "49ed8107e8876fc011e6563c116520e3f09b1c6fd0b3242eb9011ccb78b2a51b",
     "model": "gemini-4-argon-medium"
   },
   "This passage changed after the PDF was compiled. It is shown as it is now.": {
@@ -6614,10 +6624,10 @@
     "textHash": "36c5d44ce9ca8dd2f9c75e947d1e4171b1619caae5bbffdb1ebcfbfb040465cc",
     "model": "gemini-4-argon-medium"
   },
-  "This task did not change the manuscript. Read the answer in the chat.": {
-    "revision": "1bf6bf55a2d5ffd7c9d2a515f032fbcd97242fc3557c7ec8be129e1651a94cad",
-    "textHash": "e6e35015ddd62021aa7111b0367cfca5858795460efe03a28c9246f20d9e3684",
-    "model": "gemini-4-argon-medium"
+  "This task did not change the document. Read the answer in the chat.": {
+    "revision": "411ab06e72c8cc80b60a53e16d2908a88e2b79fd95da1fd6c56ef3760c4e7c87",
+    "textHash": "4aa6f31752093393dd1d5b430bdd22fb800c56e2ff1adc2d5ea514fddf6696d4",
+    "model": "Gemini 4 Carbon (Medium)"
   },
   "This task is being deleted": {
     "revision": "e04e311b996b0d5db2c0c85a2c7580b938cb824af465f52b9b52d689d693fb4c",
@@ -6699,6 +6709,11 @@
     "textHash": "e85b9423cdf38bfb046edbeedee17f27307bf4b5bf5fc3903e300ffc5e64e2bb",
     "model": "gemini-4-argon-medium"
   },
+  "Try Papilot Writer, the writing agent built into Papilot. Your current agent stays the default until you switch.": {
+    "revision": "f2be40fbc132893c13e4183fb318baa4918df5d2bb923de314f9c2075bb505aa",
+    "textHash": "bea34397240e3f7a6c7f7665cb1ce10cdaad390135f442ab73f5d180906c009e",
+    "model": "Gemini 4 Carbon (Medium)"
+  },
   "Turn every agent on and show every model": {
     "revision": "5cda4f98fe70baeb7ceb8869b5fd7bc06a794d91592ebfa2cfbf6ef46cdfccf9",
     "textHash": "d1452f26482e306521bf5c58850eea90030edb3b249cdeb382dd0daf9c39a829",
@@ -6717,11 +6732,6 @@
   "Typesetting and other remarks": {
     "revision": "cb5117088f56b8382835f3ca5ccb8fcefd6118628a008fd374f4a1e64b822859",
     "textHash": "e1c4f878b916adbe300775f8a6040ed0783268ce13f9e111174f88b120c2841f",
-    "model": "gemini-4-argon-medium"
-  },
-  "Typesetting with LaTeX, pass {n}…": {
-    "revision": "00ed2d82b7f95bedc6536565fb3b38f56e0999a40f43da0c9aa29fa820e621c1",
-    "textHash": "66545c492b66d5554e0502058a9834890c063904ea2ed1004af3a7d1efc154e3",
     "model": "gemini-4-argon-medium"
   },
   "Typesetting, pass {n}…": {
@@ -7114,6 +7124,11 @@
     "textHash": "405b5bfd8e1cf8fb38e61d71772b5ef11f016cb628d94ee7911fe83d1db1578e",
     "model": "gemini-4-argon-medium"
   },
+  "Version management of the document": {
+    "revision": "b364ed9b5894ae25b3f2286564b267c231a9a99a2c0c82577d67559e2e9f1dae",
+    "textHash": "a92074dd23c1069b124eaf2fe82c2a19ada62f2ec810988a9b0b766465dad196",
+    "model": "Gemini 4 Carbon (Medium)"
+  },
   "View & help": {
     "revision": "9b6733a23c56b1075188587e3e533fbf3355c198e49813b64e05175333dd0237",
     "textHash": "f342fc8495fbd41680bef1cec78380c72988c17116056f355e735ebb0771172a",
@@ -7289,11 +7304,6 @@
     "textHash": "4480f335883b785d921fe6c134cdf66d2df5c55dcbcec6bc73a04b0d7e049cb8",
     "model": "gemini-4-neon-medium"
   },
-  "Work in the original folder. Changes are saved directly to your files.": {
-    "revision": "377f1320645432bca66190188e4fb0ff342b7194df11f44dadd72a4eb3735b01",
-    "textHash": "8bb66644063323f361109abc8768194edf4af7a866c693195f441a99ccfe5d81",
-    "model": "manual"
-  },
   "Works": {
     "revision": "041ef9bdd0eeacf3d3980d954ab6432659e83cafc3cc2b2ba997c256074b20e7",
     "textHash": "bf7e78bd97088a8ffa4555f256aba297aabb6bfeeb4d8a1c14bddb24240df8ed",
@@ -7389,14 +7399,14 @@
     "textHash": "6bd7d33a93e61563869d0cb34bf9c2aa4d05a8f30dc082ae244cb6aab948daf5",
     "model": "gemini-4-argon-medium"
   },
+  "Your document compiled successfully. It is ready for editing.": {
+    "revision": "fe54d7077bfec75830eb61bf6e84494f93a89411d9c5ba529d5e6263e7c8e9ff",
+    "textHash": "0bebed003ff481b28d97c6e88b4d3411362f823a7f4b698149b39e856071afa6",
+    "model": "Gemini 4 Carbon (Medium)"
+  },
   "Your note": {
     "revision": "71f068914be04ab1eda5a9d291c21244dffcab0a87aba43ef2cb6b3fc2a57c5e",
     "textHash": "816274ed34fb633b7c60d8852926f30222e6a47f39292dfcd3c40df67b306ff4",
-    "model": "gemini-4-argon-medium"
-  },
-  "Your paper compiled successfully. It is ready for editing.": {
-    "revision": "1ef9b5d44433027951cabc47a190457565577fd412c8b8f93d5c4a06035b5cd3",
-    "textHash": "3c0b06aeaa4d73dc89e766160610252d3e3b80ed0c6db852473c8938124b461a",
     "model": "gemini-4-argon-medium"
   },
   "Your projects": {
@@ -7479,6 +7489,11 @@
     "textHash": "72ba26bc70a78b6cdaa0d8ecbb6626789d9fdbc4f02abb6cdc61181d6c693de3",
     "model": "gemini-4-argon-medium"
   },
+  "compiled the document": {
+    "revision": "e66a3cbf46195cceb9afa472cd88ec5afffb0a37873504838929923c924979d2",
+    "textHash": "f08348c58311add2cd96df0829ec692b731620aa00c5bddebd44b38723663af9",
+    "model": "Gemini 4 Carbon (Medium)"
+  },
   "detached": {
     "revision": "6103f468e2a84da7554ebc007dd19d36a11f3e4829501b3c8ce3510fac067acc",
     "textHash": "904c23353c0b870164bd4d44fae3fc668711bd6ed1ba81f38e2a720ddcd5f5a2",
@@ -7529,7 +7544,6 @@
     "textHash": "d584e1d726de1eb2688a151a3f869ae1831bc3989b8c603ef535e702f58e888c",
     "model": "gemini-4-argon-medium"
   },
-  "messages": {},
   "no record in Crossref, DBLP or arXiv matches it.": {
     "revision": "9f81e13bdfabe980f98628f7ee1946d97395d1cc850a9f6cd2abe22b93b1642b",
     "textHash": "9858e762450bd000be7760bfe7340cef2a56d92c4970aedda09a48f4579adf17",
@@ -8130,10 +8144,20 @@
     "textHash": "d6b8dd8f43e5e976a7f4f6653597924bba2ffb208369890b7fd3e993e3828c4d",
     "model": "gemini-4-argon-medium"
   },
+  "{n} place in the document": {
+    "revision": "ffa8b557a62d21ba874b1126a9fe3562e6f45c36552b32eacdd1508cc3b68516",
+    "textHash": "c31904ccde315497a669c97042bf45818ae16b19856e1cbfec320fa046287b47",
+    "model": "Gemini 4 Carbon (Medium)"
+  },
   "{n} places changed on both sides": {
     "revision": "cebf152d4cdb2d330e06af84575b01a447af5d6613d5b3fc2939d03ed6c1b6c7",
     "textHash": "ee70426195acb0c154c46ad1997d70f3259db6495dbc9c1059165eed0abca3e7",
     "model": "gemini-4-argon-medium"
+  },
+  "{n} places in the document": {
+    "revision": "22e38b00f1cec3ab7d61466b6e76a7e80f643041b9ab453d8bdb3d465a5efa61",
+    "textHash": "89ca428cfae68c33e7b7aea7436056e9418f6b1a30a465368f9338659ca44783",
+    "model": "Gemini 4 Carbon (Medium)"
   },
   "{n} problem": {
     "revision": "5be57b69f7835c8bbb51cd6ad8ac1b832e38eae2bfc77c43c33ddd853d27ac10",

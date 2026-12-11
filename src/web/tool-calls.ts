@@ -80,9 +80,9 @@ export function toolSentence(item: TimelineItem): string | null {
       return !target ? t('Read a file') : tool.lines ? t('Read {file}, lines {lines}', { file: target, lines: range(tool.lines) }) : t('Read {file}', { file: target });
     case 'list': return target && target !== '.' ? t('Listed the files in {folder}', { folder: target }) : t('Listed the files');
     case 'outline': return target ? t('Read the outline of {section}', { section: target }) : t('Read the outline');
-    case 'search': return target ? t('Searched for “{query}”', { query: target }) : t('Searched the paper');
+    case 'search': return target ? t('Searched for “{query}”', { query: target }) : t('Searched the document');
     case 'references': return target ? t('Found where {name} is used', { name: target }) : t('Found references');
-    case 'build': return t('Compiled the paper');
+    case 'build': return t('Compiled the document');
     case 'lookup': return target ? t('Looked up “{query}”', { query: target }) : t('Looked up a reference');
     case 'web': return target ? t('Read {url}', { url: target }) : t('Read a webpage');
     case 'ask': return t('Asked you a question');
@@ -116,7 +116,7 @@ export function toolSummary(items: TimelineItem[], editedFiles: (item: TimelineI
       case 'outline': return t('read the outline');
       case 'search': return tn(n, 'searched {n} time', 'searched {n} times');
       case 'references': return tn(n, 'traced {n} reference', 'traced {n} references');
-      case 'build': return t('compiled the paper');
+      case 'build': return t('compiled the document');
       case 'lookup': return tn(n, 'looked up {n} reference', 'looked up {n} references');
       case 'web': return tn(n, 'read {n} webpage', 'read {n} webpages');
       case 'ask': return t('asked you a question');

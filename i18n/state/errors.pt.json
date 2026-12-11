@@ -174,11 +174,6 @@
     "textHash": "e5a02dcfecadcfef1d70b0a1c7fdadc0d8f11788f9c37b255bb49fe9dba10068",
     "model": "manual"
   },
-  "Choose a TeX file with \\documentclass and \\begin{document}.": {
-    "revision": "2eb7c1f9aaffa73345cd9c1d8b510679e128923078c60c7abaa9fcb58240a2b2",
-    "textHash": "a5f3e03f200ba7b61d3b7f4141cd916861f14402f022c2954250683fe14415ad",
-    "model": "gemini-4-argon-medium"
-  },
   "Choose a Typst file, or a TeX file with \\documentclass and \\begin{document}.": {
     "revision": "b67b464cbc367df6c4a1846fef6b380aca033f26b1a038879385339eef9ca1c4",
     "textHash": "ac0d453a2a936daf99bf1fac641668b3a9aa3a61a09001a13c883f3a0461d8bb",
@@ -2349,7 +2344,6 @@
     "textHash": "fdf127b04e37b89178ab0e211042ac66e00acd017beeedfd49a233fa22cf10b3",
     "model": "gemini-4-argon-medium"
   },
-  "messages": {},
   "npm is unavailable to Papilot.": {
     "revision": "7e48a8b20e11c0b1059451247a1b267d075358697708ec7ec0c2d886c79a1461",
     "textHash": "024efe37ce69f4c29ec0be396b2f7477b6461bcb850f8d741402de7bf3cf8518",

@@ -139,7 +139,7 @@ export function CreatePaperPanel({ api, onDone, preset, tab, active, onBusyChang
   const visible = format === 'typst' ? shown.slice(0, limit) : shown;
   const pick = (template: PaperTemplate | null) => { presetPending.current = false; setForm(current => ({ ...current, example: !template, template: template && choiceOf(template, familyName(template)) })); setError(''); setStep('details'); };
   return <div ref={dialog} className="create-paper-dialog">
-      {tab === 'templates' && unavailable && <div className="template-status" role="status"><span>{t('Templates are unavailable. You can still create a blank paper.')}</span><button type="button" className="button ghost compact" disabled={busy} onClick={() => { focusStep(); setCatalogAttempt(value => value + 1); }}>{t('Retry')}</button></div>}
+      {tab === 'templates' && unavailable && <div className="template-status" role="status"><span>{t('Templates are unavailable. You can still create a blank document.')}</span><button type="button" className="button ghost compact" disabled={busy} onClick={() => { focusStep(); setCatalogAttempt(value => value + 1); }}>{t('Retry')}</button></div>}
       {tab === 'templates' && step === 'template' ? <>
         <search className="template-tools" aria-label={t('Templates')}>
           <div className="template-browse">
@@ -172,16 +172,16 @@ export function CreatePaperPanel({ api, onDone, preset, tab, active, onBusyChang
           <button type="button" className="button ghost compact" disabled={busy} onClick={() => setStep('template')}>{t('Change…')}</button>
         </div>}
       <form onSubmit={event => { event.preventDefault(); void submit(); }}>
-        <label htmlFor={id + '-name'}>{t('Paper name')}</label><input id={id + '-name'} name="name" value={form.name} required maxLength={120} autoComplete="off" disabled={busy} onChange={event => setForm(current => ({ ...current, name: event.target.value }))}/>
+        <label htmlFor={id + '-name'}>{t('Document name')}</label><input id={id + '-name'} name="name" value={form.name} required maxLength={120} autoComplete="off" disabled={busy} onChange={event => setForm(current => ({ ...current, name: event.target.value }))}/>
         {nativeFolders ? <>
           <div className="create-paper-save-label" id={id + '-location'}>{t('Save in')}</div>
           <div className="create-paper-location"><Icon name="folder" size={16}/><div className="create-paper-location-copy" role="group" aria-labelledby={id + '-location'}><strong>{form.parent.split(/[\\/]/).filter(Boolean).at(-1) || form.parent}</strong><span>{form.parent}</span></div><button type="button" className="button secondary compact" disabled={busy} onClick={() => void browse()}>{t('Change…')}</button></div>
         </> : <FolderField id={id + '-parent'} name="parent" api={api} label={t('Save in')} value={form.parent} onChange={parent => setForm(current => ({ ...current, parent }))} title={t('Save in')} action={t('Use this folder')} disabled={busy} onError={setError} onPicked={parent => setForm(current => ({ ...current, parent }))}/>}
-        {operation === 'create' && <p className="create-paper-status" role="status"><span className="spinner"/>{t('Creating your paper…')}</p>}
+        {operation === 'create' && <p className="create-paper-status" role="status"><span className="spinner"/>{t('Creating your document…')}</p>}
         {error && <p className="inline-error" role="alert">{error}</p>}
         <div className="create-paper-footer">
           <p className="create-paper-target" title={target || undefined} aria-live="polite">{target && <span className="create-paper-target-path"><span className="paper-location-parent">{target.slice(0, -name.length)}</span><span className="paper-location-name">{name}</span></span>}</p>
-          <button type="submit" className="button primary" disabled={busy || !form.name.trim() || !form.parent.trim()}>{t('Create paper')}</button>
+          <button type="submit" className="button primary" disabled={busy || !form.name.trim() || !form.parent.trim()}>{t('Create document')}</button>
         </div>
       </form>
       </>}

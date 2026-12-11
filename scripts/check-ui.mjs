@@ -744,15 +744,15 @@ try {
   await page.getByRole('button', { name: /^Clarify the introduction/ }).click();
   console.log('PASS: Notification scenarios, background filtering, master switch, persistence and cross-tab sync');
 
-  const switcher = page.getByRole('button', { name: 'Paper: Example paper', exact: true });
+  const switcher = page.getByRole('button', { name: 'Document: Example paper', exact: true });
   await switcher.click();
   await page.getByRole('menuitemradio', { name: 'Example paper', exact: true }).waitFor();
   assert.equal(await page.getByRole('menuitemradio', { name: 'Example paper', exact: true }).getAttribute('aria-checked'), 'true');
   await page.getByRole('menuitem', { name: 'Import or open', exact: true }).click();
-  const dialog = page.getByRole('dialog', { name: 'New paper' });
+  const dialog = page.getByRole('dialog', { name: 'New document' });
   await dialog.waitFor();
   // Importing a copy leads the dialog; the link field receives focus.
-  await expect(dialog.getByRole('textbox', { name: 'Paper or repository link', exact: true })).toBeFocused();
+  await expect(dialog.getByRole('textbox', { name: 'Document or repository link', exact: true })).toBeFocused();
   for (let i = 0; i < 18; i++) {
     await page.keyboard.press(i < 9 ? 'Tab' : 'Shift+Tab');
     // Native dialogs allow focus to visit browser chrome while the document
@@ -760,17 +760,17 @@ try {
     assert.equal(await dialog.evaluate(el => el.matches(':modal') &&
       (el.contains(document.activeElement) || (document.activeElement === document.body && !document.hasFocus()))), true);
   }
-  await dialog.getByRole('textbox', { name: 'Paper or repository link', exact: true }).focus();
+  await dialog.getByRole('textbox', { name: 'Document or repository link', exact: true }).focus();
   await switcher.evaluate(el => el.focus());
-  await expect(dialog.getByRole('textbox', { name: 'Paper or repository link', exact: true })).toBeFocused();
+  await expect(dialog.getByRole('textbox', { name: 'Document or repository link', exact: true })).toBeFocused();
   await page.keyboard.press('Escape');
   await dialog.waitFor({ state: 'hidden' });
   assert.equal(await switcher.evaluate(el => el === document.activeElement), true);
 
-  const paperName = page.getByRole('button', { name: 'Paper: Example paper', exact: true });
+  const paperName = page.getByRole('button', { name: 'Document: Example paper', exact: true });
   await paperName.click();
   await page.getByRole('menuitem', { name: 'Edit ' + (await page.locator('.project-switcher-name').innerText()), exact: true }).click();
-  let paperBox = page.getByRole('textbox', { name: 'Paper name', exact: true });
+  let paperBox = page.getByRole('textbox', { name: 'Document name', exact: true });
   assert.equal(await paperBox.evaluate(el => el === document.activeElement && el.selectionStart === 0 && el.selectionEnd === el.value.length), true);
   await paperBox.fill('Something else');
   await paperBox.press('Escape');
@@ -779,18 +779,18 @@ try {
   assert.equal(await paperName.evaluate(el => el === document.activeElement), true);
   await paperName.click();
   await page.getByRole('menuitem', { name: 'Edit ' + (await page.locator('.project-switcher-name').innerText()), exact: true }).click();
-  paperBox = page.getByRole('textbox', { name: 'Paper name', exact: true });
+  paperBox = page.getByRole('textbox', { name: 'Document name', exact: true });
   await paperBox.fill('  Small   Steps ');
   await paperBox.press('Enter');
-  const renamedPaper = page.getByRole('button', { name: 'Paper: Small Steps', exact: true });
+  const renamedPaper = page.getByRole('button', { name: 'Document: Small Steps', exact: true });
   await renamedPaper.waitFor();
   assert.deepEqual(paperRenames, [{ id: task.projectId, name: 'Small Steps' }]);
   assert.equal(await renamedPaper.evaluate(el => el === document.activeElement), true);
-  await page.getByRole('button', { name: 'Paper: Small Steps', exact: true }).waitFor();
+  await page.getByRole('button', { name: 'Document: Small Steps', exact: true }).waitFor();
   await renamedPaper.click();
   await page.getByRole('menuitem', { name: 'Edit ' + (await page.locator('.project-switcher-name').innerText()), exact: true }).click();
-  await page.getByRole('textbox', { name: 'Paper name', exact: true }).fill('Example paper');
-  await page.getByRole('textbox', { name: 'Paper name', exact: true }).press('Enter');
+  await page.getByRole('textbox', { name: 'Document name', exact: true }).fill('Example paper');
+  await page.getByRole('textbox', { name: 'Document name', exact: true }).press('Enter');
   await paperName.waitFor();
   assert.equal(paperRenames.length, 2);
   console.log('PASS: Papers rename from the paper menu; Escape cancels and Enter saves the trimmed name');
@@ -2002,7 +2002,7 @@ try {
     }
     const drawerToggle = page.getByRole('button', { name: 'Show task list', exact: true });
     await drawerToggle.click();
-    const drawer = page.getByRole('dialog', { name: 'Papers and tasks' });
+    const drawer = page.getByRole('dialog', { name: 'Documents and tasks' });
     assert.equal(await drawer.evaluate(el => el.contains(document.activeElement)), true);
     assert.equal(await page.locator('.main').evaluate(el => el.inert), true);
     const lastTaskMenu = drawer.getByRole('button', { name: /^Task actions for / }).last();
@@ -2023,10 +2023,10 @@ try {
     await drawer.waitFor({ state: 'hidden' });
     assert.equal(await drawerToggle.evaluate(el => el === document.activeElement), true);
     await drawerToggle.click();
-    await drawer.getByRole('button', { name: 'Paper: Example paper', exact: true }).click();
+    await drawer.getByRole('button', { name: 'Document: Example paper', exact: true }).click();
     await page.getByRole('menuitem', { name: 'Import or open', exact: true }).click();
-    await page.getByRole('dialog', { name: 'New paper' }).waitFor();
-    await expect(page.getByRole('dialog', { name: 'New paper' }).getByRole('textbox', { name: 'Paper or repository link', exact: true })).toBeFocused();
+    await page.getByRole('dialog', { name: 'New document' }).waitFor();
+    await expect(page.getByRole('dialog', { name: 'New document' }).getByRole('textbox', { name: 'Document or repository link', exact: true })).toBeFocused();
     await page.keyboard.press('Escape');
     if (width === 390) {
       await page.locator('.manuscript-link').click();
@@ -2283,11 +2283,11 @@ try {
   await papersPage.route('**/api/**', route => route.fulfill({ json: route.request().url().endsWith('/api/runtime/requirements') ? readyRequirements : route.request().url().endsWith('/api/state') ? paperState : { items: [], build: { status: 'building' }, git: { files: [] } } }));
   await papersPage.goto(origin);
   await papersPage.getByRole('heading', { name: otherTask.title }).waitFor();
-  assert.equal(await papersPage.getByRole('button', { name: /^Paper:/ }).getAttribute('aria-label'), 'Paper: Second paper');
+  assert.equal(await papersPage.getByRole('button', { name: /^Document:/ }).getAttribute('aria-label'), 'Document: Second paper');
   await papersPage.locator('.manuscript-link').click();
   await papersPage.getByRole('tab', { name: 'New task', exact: true }).click();
   await papersPage.getByRole('textbox', { name: 'Describe the revision' }).waitFor();
-  assert.equal(await papersPage.getByRole('button', { name: /^Paper:/ }).getAttribute('aria-label'), 'Paper: Second paper');
+  assert.equal(await papersPage.getByRole('button', { name: /^Document:/ }).getAttribute('aria-label'), 'Document: Second paper');
   // A saved empty task means the manuscript. A newer task in another paper
   // must not steal the page on reload, nor change the selected paper.
   const unrelatedTask = { ...otherTask, id: 'unrelated-task', projectId: snapshot.projects[0].id, title: 'A newer task in the first paper' };
@@ -2298,22 +2298,22 @@ try {
   await manuscriptDraft.waitFor();
   assert.equal(await manuscriptDraft.inputValue(), 'Continue editing this paper after reload.');
   assert.equal(await papersPage.locator('.task-view').count(), 0);
-  assert.equal(await papersPage.getByRole('button', { name: /^Paper:/ }).getAttribute('aria-label'), 'Paper: Second paper');
+  assert.equal(await papersPage.getByRole('button', { name: /^Document:/ }).getAttribute('aria-label'), 'Document: Second paper');
   assert.deepEqual(await papersPage.evaluate(() => [localStorage.getItem('papilot:task'), localStorage.getItem('papilot:project')]), ['', otherPaper.id]);
   await papersPage.getByRole('button', { name: new RegExp('^' + otherTask.title) }).click();
   await papersPage.getByRole('heading', { name: otherTask.title, exact: true }).waitFor();
   await papersPage.reload();
   await papersPage.getByRole('heading', { name: otherTask.title, exact: true }).waitFor();
-  assert.equal(await papersPage.getByRole('button', { name: /^Paper:/ }).getAttribute('aria-label'), 'Paper: Second paper');
+  assert.equal(await papersPage.getByRole('button', { name: /^Document:/ }).getAttribute('aria-label'), 'Document: Second paper');
   // A task removed while the page was closed falls back to its manuscript,
   // and the next reload must keep that explicit manuscript selection.
   paperState.tasks = [unrelatedTask];
   await papersPage.reload(); await manuscriptDraft.waitFor();
   await papersPage.reload(); await manuscriptDraft.waitFor();
-  assert.equal(await papersPage.getByRole('button', { name: /^Paper:/ }).getAttribute('aria-label'), 'Paper: Second paper');
+  assert.equal(await papersPage.getByRole('button', { name: /^Document:/ }).getAttribute('aria-label'), 'Document: Second paper');
   paperState.projects = snapshot.projects;
   await papersPage.reload(); await manuscriptDraft.waitFor();
-  assert.equal(await papersPage.getByRole('button', { name: /^Paper:/ }).getAttribute('aria-label'), `Paper: ${snapshot.projects[0].name}`);
+  assert.equal(await papersPage.getByRole('button', { name: /^Document:/ }).getAttribute('aria-label'), `Document: ${snapshot.projects[0].name}`);
   assert.equal(await papersPage.evaluate(() => localStorage.getItem('papilot:project')), snapshot.projects[0].id);
   await papers.close();
   console.log('PASS: Reload restores the manuscript or selected task and its paper, preserves drafts, and recovers from removed tasks and papers');

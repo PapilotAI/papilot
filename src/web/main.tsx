@@ -150,7 +150,7 @@ function Status({ task }: { task: Task }) {
   const answered = noManuscriptChanges(task), done = task.status === 'reviewing' && task.review?.state === 'done';
   const saved = taskSaveStatus(task);
   const awaitingManual = task.status === 'waiting_input' && task.manualTurn?.status === 'awaiting_reply';
-  return <span className={`status ${task.status}${saved ? ' done' : ''}`}><i/>{saved === 'committed' ? t('Committed') : saved === 'applied' ? t('Applied to manuscript') : answered ? t('Completed') : done ? t('Review complete') : awaitingManual ? t('Waiting for ChatGPT Pro') : task.status === 'running' ? t('{agent} is working', { agent: workingAgentName(task) }) : task.status === 'preparing' ? preparingLabel(task) : task.status === 'building' && task.review?.ready ? t('Ready for review') : statusNames()[task.status] || task.status}</span>;
+  return <span className={`status ${task.status}${saved ? ' done' : ''}`}><i/>{saved === 'committed' ? t('Committed') : saved === 'applied' ? t('Applied to document') : answered ? t('Completed') : done ? t('Review complete') : awaitingManual ? t('Waiting for ChatGPT Pro') : task.status === 'running' ? t('{agent} is working', { agent: workingAgentName(task) }) : task.status === 'preparing' ? preparingLabel(task) : task.status === 'building' && task.review?.ready ? t('Ready for review') : statusNames()[task.status] || task.status}</span>;
 }
 function ago(timestamp: number) {
   const minutes = Math.floor((Date.now() - timestamp) / 60000);
@@ -819,11 +819,11 @@ function PendingComparison({ task, busy, onBuild, markdown = false }: { task: Ta
   // first poll. Never display that job's progress or elapsed time.
   const job = task.review?.job && ['queued', 'running'].includes(task.review.job.status)
     && (!task.pendingBuild || task.pendingBuild.job === task.review.job.id) ? task.review.job : null;
-  let title = answered ? t('No manuscript changes') : markdown ? t('Changes') : t('PDF comparison');
-  let detail = answered ? t('This task did not change the manuscript. Read the answer in the chat.') : markdown ? '' : t('Only manuscript changes need a PDF comparison. Answers to questions are in the chat.');
+  let title = answered ? t('No document changes') : markdown ? t('Changes') : t('PDF comparison');
+  let detail = answered ? t('This task did not change the document. Read the answer in the chat.') : markdown ? '' : t('Only document changes need a PDF comparison. Answers to questions are in the chat.');
   if (task.status === 'building') {
     title = t('Preparing task results…');
-    detail = markdown ? '' : t('Checking for manuscript changes. A PDF comparison is generated only when needed.');
+    detail = markdown ? '' : t('Checking for document changes. A PDF comparison is generated only when needed.');
     if (job?.status === 'queued') title = t('Queued');
     else if (!markdown && job?.phase === 'build') {
       title = t('Compiling the PDF…');
@@ -837,12 +837,12 @@ function PendingComparison({ task, busy, onBuild, markdown = false }: { task: Ta
     }
   } else if (task.status === 'running' || task.status === 'queued') {
     title = task.status === 'running' ? t('{agent} is working', { agent: workingAgentName(task) }) : t('Queued');
-    detail = markdown ? '' : t('If the task changes the manuscript, a PDF comparison will appear here. Otherwise, read the answer in the chat.');
+    detail = markdown ? '' : t('If the task changes the document, a PDF comparison will appear here. Otherwise, read the answer in the chat.');
   } else if (task.status === 'waiting_input') {
     title = task.manualTurn?.status === 'awaiting_reply' ? t('Waiting for ChatGPT Pro') : t('Needs your reply');
     detail = task.manualTurn?.status === 'awaiting_reply'
       ? t('Copy the prompt in the chat, then paste ChatGPT Pro’s reply there to apply edits.')
-      : markdown ? '' : t('Reply in the chat to continue. A PDF comparison is needed only if the manuscript changes.');
+      : markdown ? '' : t('Reply in the chat to continue. A PDF comparison is needed only if the document changes.');
   } else if (task.status === 'uncertain') {
     title = t('Check task status');
     detail = markdown ? '' : t('Confirm whether the task is still running before generating a PDF comparison.');
@@ -992,7 +992,7 @@ function ManuscriptView({ evidenceActions, evidenceFocus, onEvidenceShown, shows
         : build.key
           // The previous PDF stays readable; the details wait in the problem list.
           ? <div className="manuscript-note error brief" role="alert"><span>{t('The latest changes did not compile. This is the last PDF that did.')}</span><button type="button" className="note-link" onClick={() => problems.current?.open()}>{t('Show problems')}</button></div>
-          : <div className="manuscript-note error" role="alert"><strong>{t('The manuscript did not compile.')}</strong><pre>{build.error}</pre></div>)}
+          : <div className="manuscript-note error" role="alert"><strong>{t('The document did not compile.')}</strong><pre>{build.error}</pre></div>)}
       {build?.key && build.document && isMarkdown(build.document) ? <DocumentView ref={docView} projectId={project.id} buildKey={build.key} liveText={source.draft?.file === build.document ? source.draft.text : null} sourceOpen={source.editing} lead={navigation} tools={<>{tools}{notesButton}{share}{panelControls}</>}
           load={key => api<{ text: string }>(`/projects/${project.id}/manuscript/markdown?key=${encodeURIComponent(key)}`)}
           notes={numbered} inFlightMarks={data?.inFlightMarks} active={active} group={actions.group} onGroupChange={actions.setGroup} revealNote={returnedPlace} onNoteShown={onPlaceShown}
@@ -2021,7 +2021,7 @@ function App() {
   activeDocument.current = batchDocument;
   const historyDisabled = creating || Boolean(marking) || noteEditing || reviewNoteBusy || history.busy || noteWrites.current.size > 0;
   async function changeAnnotationBatch(target: AnnotationBatch, undo?: ClearedNotes) {
-    if (!project || activeDocument.current !== target.document) throw new Error(t('The manuscript document changed. Open My notes again.'));
+    if (!project || activeDocument.current !== target.document) throw new Error(t('The active document changed. Open My notes again.'));
     if (historyDisabled || history.busy || noteWrites.current.size) throw new Error(t('Wait for the annotations to finish saving.'));
     history.busy = true;
     historyChanged();
@@ -2328,7 +2328,7 @@ function App() {
     shown={isPlayground ? undefined : () => void api(`/tasks/${task.id}/predict`, {}).catch(() => undefined)}/>
     : merging ? <TaskConflict status={task.status} waiting={mergeWaiting} onChat={() => showChat(true)}/>
     : saved === 'committed' && task.delivery ? savedResult(t('Committed {hash} to {branch}', { hash: task.delivery.commit?.slice(0, 7) || '', branch: task.delivery.branch || '' }))
-    : saved === 'applied' ? savedResult(t('Applied to manuscript')) : null);
+    : saved === 'applied' ? savedResult(t('Applied to document')) : null);
   // What Papilot noticed in the author's reviews comes up beside saving, below the save step.
   const answered = task ? memoryAnswers.current.get(task.id) || memoryAnswers.current.set(task.id, new Set()).get(task.id)! : undefined;
   const memoryNudge = task && answered && shownSuggestions(task, answered).length ? <MemoryNudge key={task.id} task={task} answered={answered} api={api} onChange={() => void refresh(true)}/> : null;
@@ -2602,7 +2602,7 @@ function App() {
     {project && <WorkspaceSwitcher key={project.id} active={task?.id ?? (manuscriptOpen ? '' : null)}
       items={[{ id: '', title: t('Manuscript') }, ...[...tasks].reverse().filter(item => item.status !== 'deleting' && (!item.archivedAt || item.id === task?.id)).map(item => ({ id: item.id, title: item.title }))]}
       onSelect={id => void switchWorkspace(id)}/>}
-    <aside ref={sidebarRef} role={narrow && sidebar ? 'dialog' : undefined} aria-modal={narrow && sidebar ? true : undefined} onKeyDown={e => { if (!narrow || !sidebar || modal || editingPaper) return; if (e.key === 'Escape') { e.preventDefault(); setSidebar(false); } else keepDialogFocus(e); }} id="task-sidebar" className={'sidebar ' + (sidebar ? 'is-open' : '')} aria-label={t('Papers and tasks')}>
+    <aside ref={sidebarRef} role={narrow && sidebar ? 'dialog' : undefined} aria-modal={narrow && sidebar ? true : undefined} onKeyDown={e => { if (!narrow || !sidebar || modal || editingPaper) return; if (e.key === 'Escape') { e.preventDefault(); setSidebar(false); } else keepDialogFocus(e); }} id="task-sidebar" className={'sidebar ' + (sidebar ? 'is-open' : '')} aria-label={t('Documents and tasks')}>
       {state?.host?.homeUrl ? <>
         <div className="sidebar-header has-host-nav">
           <a href={state.host.homeUrl} className="host-home-link host-brand-link" aria-label={t('All projects')} title={t('All projects')}><Icon name="arrowLeft" size={14}/><PapilotMark size={16} className="brand-mark"/><span>{t('All projects')}</span></a>
@@ -2611,18 +2611,18 @@ function App() {
         {state.projects.length > 0 && project && <div className="sidebar-paper-bar">
           {state.singlePaper
             ? <button type="button" className="project-switcher single-paper-title" title={project.name} aria-label={t('Edit {name}', { name: project.name })} onClick={() => setEditingPaper(project)}><span className="project-switcher-name">{project.name}</span><Icon name="pen" size={13}/></button>
-            : <ActionMenu label={t('Paper: {name}', { name: project.name })} className="project-switcher" menuClassName="paper-menu" align="start" actions={[
+            : <ActionMenu label={t('Document: {name}', { name: project.name })} className="project-switcher" menuClassName="paper-menu" align="start" actions={[
               ...state.projects.map(p => ({ id: p.id, label: p.name, detail: shortPath(p.path), title: p.path, checked: p.id === project.id, select: p.id === project.id ? undefined : () => { setProjectId(p.id); setSelected(''); }, edit: { label: t('Edit {name}', { name: p.name }), select: () => setEditingPaper(p) } })),
-              { label: t('New paper…'), icon: 'plus', divider: true, select: createProject },
+              { label: t('New document…'), icon: 'plus', divider: true, select: createProject },
               { label: t('Import or open'), icon: 'download', select: importProject },
               ...((canSyncOverleaf || overleafSync) ? [{ label: overleafSync ? t('Overleaf sync…') : t('Sync with Overleaf…'), icon: <BrandIcon name="overleaf" size={16}/>, divider: true, select: () => setOverleafOpen(true) }] : []),
             ]}><span className="project-switcher-name">{project.name}</span><Icon name="chevronDown" size={13}/></ActionMenu>}
         </div>}
       </> : <div className="sidebar-header">
         {state?.projects.length && project ? state.singlePaper ? <button type="button" className="project-switcher single-paper-title" title={project.name} aria-label={t('Edit {name}', { name: project.name })} onClick={() => setEditingPaper(project)}><span className="project-switcher-name">{project.name}</span><Icon name="pen" size={13}/></button>
-          : <ActionMenu label={t('Paper: {name}', { name: project.name })} className="project-switcher" menuClassName="paper-menu" align="start" actions={[
+          : <ActionMenu label={t('Document: {name}', { name: project.name })} className="project-switcher" menuClassName="paper-menu" align="start" actions={[
             ...state.projects.map(p => ({ id: p.id, label: p.name, detail: shortPath(p.path), title: p.path, checked: p.id === project.id, select: p.id === project.id ? undefined : () => { setProjectId(p.id); setSelected(''); }, edit: { label: t('Edit {name}', { name: p.name }), select: () => setEditingPaper(p) } })),
-            { label: t('New paper…'), icon: 'plus', divider: true, select: createProject },
+            { label: t('New document…'), icon: 'plus', divider: true, select: createProject },
             { label: t('Import or open'), icon: 'download', select: importProject },
             ...((canSyncOverleaf || overleafSync) ? [{ label: overleafSync ? t('Overleaf sync…') : t('Sync with Overleaf…'), icon: <BrandIcon name="overleaf" size={16}/>, divider: true, select: () => setOverleafOpen(true) }] : []),
           ]}><span className="project-switcher-name">{project.name}</span><Icon name="chevronDown" size={13}/></ActionMenu>
@@ -2634,7 +2634,7 @@ function App() {
           <div className="manuscript-row"><button data-notes-home="manuscript" aria-label={t('Manuscript')} aria-description={countDescription} className={'nav-link manuscript-link' + (manuscriptOpen ? ' active' : '')} aria-current={manuscriptOpen ? 'page' : undefined} title={t('Switch tasks and manuscript') + ' (' + workspaceShortcutLabel + ')'} aria-keyshortcuts={workspaceModifier + '+`'} onClick={() => void switchWorkspace('')}><Icon name={project.origin ? 'paper' : 'pdf'} size={16}/><span className="nav-label">{t('Manuscript')}</span>{manuscriptCount}</button>{!isPlayground && gitAvailable && !project.origin && <RepositoryFilesMenu key={project.id} api={api} projectId={project.id} version={`${manuscriptData.data?.build?.tree}:${manuscriptData.data?.build?.document}`} shownDocument={manuscriptData.data?.build?.document} editing={manuscriptOpen ? editingFile : null} onOpen={openRepositoryFile} onCompile={compileDocument}/>}</div>
           {/* A Markdown document is one file whose history Papilot keeps itself. */}
           {!project.origin && <>
-          <button className={'nav-link git-link' + (gitOpen ? ' active' : '')} disabled={!gitAvailable} aria-describedby={!gitAvailable ? 'git-install-hint' : undefined} aria-label={gitAvailable && projectGit?.files?.length ? t('Version Management, {n} changed', { n: projectGit.files.length }) : t('Version Management')} aria-current={gitOpen ? 'page' : undefined} title={gitAvailable ? t('Version management of the manuscript') + '\n' + gitSummary(projectGit) : t('Install Git in this environment to use version management.')} onClick={openGit}><Icon name="restore" size={16}/><span className="nav-label">{t('Version Management')}</span><span className="nav-meta">{gitAvailable && projectGit?.files?.length ? <span className="count">{projectGit.files.length}</span> : null}</span></button>
+          <button className={'nav-link git-link' + (gitOpen ? ' active' : '')} disabled={!gitAvailable} aria-describedby={!gitAvailable ? 'git-install-hint' : undefined} aria-label={gitAvailable && projectGit?.files?.length ? t('Version Management, {n} changed', { n: projectGit.files.length }) : t('Version Management')} aria-current={gitOpen ? 'page' : undefined} title={gitAvailable ? t('Version management of the document') + '\n' + gitSummary(projectGit) : t('Install Git in this environment to use version management.')} onClick={openGit}><Icon name="restore" size={16}/><span className="nav-label">{t('Version Management')}</span><span className="nav-meta">{gitAvailable && projectGit?.files?.length ? <span className="count">{projectGit.files.length}</span> : null}</span></button>
           {overleafSync && <OverleafRow sync={overleafSync} onOpen={() => { setOverleafOpen(true); setSidebar(false); }}/>}
           {!gitAvailable && <p className="git-install-hint" id="git-install-hint"><a href="https://git-scm.com/install/" target="_blank" rel="noreferrer">{t('Install Git in this environment to use version management.')}</a></p>}
           <button className={'nav-link library-link' + (libraryOpen ? ' active' : '')} aria-current={libraryOpen ? 'page' : undefined} title={t('The PDFs of the works you cite')} onClick={() => { if (isPlayground) { requestPlaygroundDownload(); return; } setSelected(''); setPage('library'); setSidebar(false); }}><Icon name="library" size={16}/><span className="nav-label">{t('Library')}</span><span className="nav-meta">{problems ? <span className="count">{problems}</span> : null}</span></button>
@@ -2729,8 +2729,8 @@ function App() {
           <header className="library-page-head"><h2>{t('Library')}</h2><span>{project.name}</span></header>
           <LibraryPanel key={project.id} projectId={project.id} place={'library:' + project.id} data={library} onInvestigate={draftInvestigation} onCheck={isPlayground ? undefined : () => void startCheck().catch(reportError)} focus={libraryFocus} onFocused={() => setLibraryFocus(null)} onShowInPaper={use => { setEvidenceFocus({ id: use.sentenceId, at: Date.now() }); setSelected(''); setPage('manuscript'); }}/>
         </section>
-      : !state ? <div className="home"><div className="home-inner"><div className="home-mark"><span className="spinner"/></div><h1>{t('Opening your workspace')}</h1><p className="home-copy" role="status">{connectionError || t('Connecting to your papers and tasks…')}</p>{connectionError && <button className="button secondary" onClick={() => void refresh(true)}>{t('Retry connection')}</button>}</div></div>
-      : <div className="home"><div className="home-inner"><PapilotMark size={52} className="home-logo"/><h1>{t('Add your first paper')}</h1><div className="home-paper-actions"><button className="button primary" onClick={createProject}><Icon name="plus" size={16}/>{t('New paper')}</button><button className="button secondary" onClick={importProject}><Icon name="download" size={16}/>{t('Import or open')}</button></div>{overleafEntry && <div className="home-integrations">{overleafEntry}</div>}</div></div>}
+      : !state ? <div className="home"><div className="home-inner"><div className="home-mark"><span className="spinner"/></div><h1>{t('Opening your workspace')}</h1><p className="home-copy" role="status">{connectionError || t('Connecting to your documents and tasks…')}</p>{connectionError && <button className="button secondary" onClick={() => void refresh(true)}>{t('Retry connection')}</button>}</div></div>
+      : <div className="home"><div className="home-inner"><PapilotMark size={52} className="home-logo"/><h1>{t('Add your first document')}</h1><div className="home-paper-actions"><button className="button primary" onClick={createProject}><Icon name="plus" size={16}/>{t('New document')}</button><button className="button secondary" onClick={importProject}><Icon name="download" size={16}/>{t('Import or open')}</button></div>{overleafEntry && <div className="home-integrations">{overleafEntry}</div>}</div></div>}
     </main>
     {error && !modal && <div role="alert" className="toast"><Icon name="alert" size={16}/><span>{error}</span><button className="icon-button" aria-label={t('Dismiss error')} onClick={() => setError('')}><Icon name="close" size={14}/></button></div>}
     {comparing && project && <HistoryComparison key={comparing.projectId + ':' + comparing.version.hash} projectId={project.id} version={comparing.version} api={api} onClose={() => setComparison(null)}
@@ -2760,7 +2760,7 @@ function App() {
       await refresh(true);
     }}/>}
     {mainChoice && <MainFileDialog key={mainChoice.path} name={mainChoice.name} candidates={mainChoice.candidates} open={main => openFolder(mainChoice.path, main)} onClose={() => setMainChoice(null)}/>}
-    {openingFolder && !mainChoice && <div role="status" className="toast toast-status"><span className="spinner"/><span>{t('Reading paper files…')}</span></div>}
+    {openingFolder && !mainChoice && <div role="status" className="toast toast-status"><span className="spinner"/><span>{t('Reading document files…')}</span></div>}
     {modal && <NewPaperDialog key={createPreset ? createPreset.id + '@' + createPreset.version : 'new'} initialTab={modal === 'create' ? 'blank' : 'import'} source={modal === 'overleaf' ? 'overleaf' : undefined} preset={createPreset ?? undefined} api={api} agent={agentChoice} canRepair={Object.values(runtimes).some(runtime => runtime?.connected && runtime.authenticated)} onChooseFolder={nativeFolders ? async () => { const path = await chooseDirectory(); if (path) await openFolder(path); } : undefined} onClose={() => { setModal(null); setCreatePreset(null); }} onDone={async paper => {
       setCreatePreset(null);
       await refresh(true);

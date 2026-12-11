@@ -31,7 +31,7 @@ export function MainFileDialog({ name, candidates, open, onClose }: { name: stri
         {error && <p className="inline-error" role="alert">{error}</p>}
         <div className="button-row">
           <button type="button" className="button secondary" disabled={busy} onClick={close}>{t('Cancel')}</button>
-          <button className="button primary" disabled={busy}>{t('Open paper')}</button>
+          <button className="button primary" disabled={busy}>{t('Open document')}</button>
         </div>
       </form>
     </section>

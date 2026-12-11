@@ -106,7 +106,7 @@ try {
     await expect(page.locator('.single-paper-title')).toHaveText('Attention Mechanisms');
     await expect(page.getByRole('button', { name: 'Import or open' })).toHaveCount(0);
 
-    // Single-paper rename dialog hides Repository path and Remove paper.
+    // Single-paper rename dialog hides Repository path and Remove document.
     await page.locator('.single-paper-title').click();
     const paperDialog = page.locator('dialog[open] .paper-dialog');
     await expect(paperDialog).toBeVisible();

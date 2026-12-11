@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src="../assets/wordmark.svg#gh-light-mode-only" width="220" height="69" alt="Papilot"><img src="../assets/wordmark-dark.svg#gh-dark-mode-only" width="220" height="69" alt="Papilot"><br>**Nästa generations AI-baserade LaTeX-redigerare**
+<img src="../assets/wordmark.svg#gh-light-mode-only" width="220" height="69" alt="Papilot"><img src="../assets/wordmark-dark.svg#gh-dark-mode-only" width="220" height="69" alt="Papilot"><br>**Nästa generations AI-drivna LaTeX-redigerare**
 
 <h3>Läs&nbsp;eller&nbsp;skriv&nbsp;inte&nbsp;<code>.tex</code>&emsp; Arbeta&nbsp;direkt&nbsp;i&nbsp;<img src="../assets/pdf.svg" width="17" height="24" align="absmiddle" alt="PDF"></h3>
 
@@ -26,7 +26,7 @@
   <source media="(prefers-color-scheme: dark) and (max-width: 600px)" srcset="../assets/readme-showcase/hero-compact-dark.png">
   <source media="(prefers-color-scheme: dark)" srcset="../assets/readme-showcase/hero-dark.png">
   <source media="(max-width: 600px)" srcset="../assets/readme-showcase/hero-compact.png">
-  <img src="../assets/readme-showcase/hero.png" alt="Papilot visar en AI-redigering som typsatt före och efter i PDF:en, med Godkänn, Avvisa och Kommentera." width="900">
+  <img src="../assets/readme-showcase/hero.png" alt="Papilot visar en AI-redigering som en typsatt före- och eftervy i PDF:en, med Acceptera, Avvisa och Kommentera." width="900">
 </picture>
 </a>
 </p>
@@ -40,45 +40,45 @@
 <table>
 <tr>
 <td width="50%" valign="top">
-<picture><source media="(prefers-color-scheme: dark)" srcset="../assets/readme-showcase/why-annotate-dark.png"><img src="../assets/readme-showcase/why-annotate.png" alt="En mening och en figur markerade med ramar i PDF:en, var och en med en anteckning till agenten." width="100%"></picture><br>
-<b>Markera direkt på sidan</b><br>
-Markera en mening eller rama in en ekvation eller en figur och skriv vad som ska ändras. Din agent får exakt rätt källkodsrader, oavsett vilken fil de ligger i.
+<picture><source media="(prefers-color-scheme: dark)" srcset="../assets/readme-showcase/why-annotate-dark.png"><img src="../assets/readme-showcase/why-annotate.png" alt="En mening och en figur inramade i PDF:en, var och en med en anteckning till agenten." width="100%"></picture><br>
+<b>Peka på sidan</b><br>
+Markera en mening eller rama in en ekvation eller figur och skriv vad som ska ändras. Din agent får de exakta källraderna, oavsett vilken fil de finns i.
 </td>
 <td width="50%" valign="top">
-<picture><source media="(prefers-color-scheme: dark)" srcset="../assets/readme-showcase/why-review-dark.png"><img src="../assets/readme-showcase/why-review.png" alt="En ändring som visas färdigtypsatt, före och efter, med Godkänn, Avvisa och Kommentera." width="100%"></picture><br>
-<b>Granska varje ändring färdigtypsatt</b><br>
-Varje redigering visas som före och efter direkt i PDF:en. Godkänn, avvisa eller kommentera den – ingenting hamnar i din artikel förrän du har godkänt det.
+<picture><source media="(prefers-color-scheme: dark)" srcset="../assets/readme-showcase/why-review-dark.png"><img src="../assets/readme-showcase/why-review.png" alt="En ändring som visas typsatt, före och efter, med Acceptera, Avvisa och Kommentera." width="100%"></picture><br>
+<b>Granska varje ändring typsatt</b><br>
+Varje redigering visas som ett före och efter i PDF:en eller på den renderade sidan. Acceptera, avvisa eller kommentera den; ingenting når ditt dokument förrän du accepterar det.
 </td>
 </tr>
 <tr>
 <td width="50%" valign="top">
-<picture><source media="(prefers-color-scheme: dark)" srcset="../assets/readme-showcase/why-overleaf-dark.png"><img src="../assets/readme-showcase/why-overleaf.png" alt="Papilot och Overleaf sida vid sida, synkroniserade i realtid åt båda hållen, med medförfattarnas markörer i Overleaf." width="100%"></picture><br>
-<b><picture><source media="(prefers-color-scheme: dark)" srcset="../assets/readme-icons/overleaf-dark.svg"><img src="../assets/readme-icons/overleaf.svg" width="16" height="16" align="absmiddle" alt=""></picture>&nbsp;Realtidssynkronisering med Overleaf</b><br>
-Medförfattare fortsätter skriva i Overleaf. Dina godkända ändringar når dem på ungefär en sekund, och deras ändringar hamnar i dina filer och i din PDF med deras namn.
+<picture><source media="(prefers-color-scheme: dark)" srcset="../assets/readme-showcase/why-overleaf-dark.png"><img src="../assets/readme-showcase/why-overleaf.png" alt="Papilot och Overleaf sida vid sida, synkade i realtid åt båda hållen, med medförfattares markörer i Overleaf." width="100%"></picture><br>
+<b><picture><source media="(prefers-color-scheme: dark)" srcset="../assets/readme-icons/overleaf-dark.svg"><img src="../assets/readme-icons/overleaf.svg" width="16" height="16" align="absmiddle" alt=""></picture>&nbsp;Realtidssynk med Overleaf</b><br>
+Medförfattare fortsätter skriva i Overleaf. Dina accepterade ändringar når dem på ungefär en sekund, och deras ändringar hamnar i dina filer och din PDF med deras namn.
 </td>
 <td width="50%" valign="top">
 <picture><source media="(prefers-color-scheme: dark)" srcset="../assets/readme-showcase/why-agents-dark.png"><img src="../assets/readme-showcase/why-agents.png" alt="Modellmenyn under chatten, med modeller från Codex, Claude och GLM." width="100%"></picture><br>
 <b>Valfri agent, valfri modell</b><br>
-Välj en modell från valfri ansluten agent under chatten. Byt till en annan agent så kör Papilot om din förfrågan med den.
+Välj en modell från valfri ansluten agent under chatten. Byt till en annan agent så kör Papilot din förfrågan på nytt med den.
 </td>
 </tr>
 <tr>
 <td width="50%" valign="top">
-<picture><source media="(prefers-color-scheme: dark)" srcset="../assets/readme-showcase/why-record-dark.png"><img src="../assets/readme-showcase/why-record.png" alt="Godkända ändringar som har checkats in med ett meddelande och pushats, i versionshistoriken." width="100%"></picture><br>
-<b>Varje ändring sparas i historiken</b><br>
-Varje uppgift körs i ett eget Git-arbetsträd, åtskilt från dina filer. Att checka in godkända ändringar är ett separat steg, och varje ändring finns kvar i din Git-historik.
+<picture><source media="(prefers-color-scheme: dark)" srcset="../assets/readme-showcase/why-record-dark.png"><img src="../assets/readme-showcase/why-record.png" alt="Accepterade ändringar incheckade med ett meddelande och pushade, i versionshistoriken." width="100%"></picture><br>
+<b>Varje ändring dokumenterad</b><br>
+Varje uppgift körs i sitt eget Git-arbetsträd, avskilt från dina filer. Att checka in accepterade ändringar är ett separat steg, och varje ändring finns kvar i din Git-historik.
 </td>
 <td width="50%" valign="top">
-<picture><source media="(prefers-color-scheme: dark)" srcset="../assets/readme-showcase/why-phone-dark.png"><img src="../assets/readme-showcase/why-phone.png" alt="Samma granskning på en mobiltelefon, framför skrivbordsfönstret." width="100%"></picture><br>
-<b>Granska från mobilen</b><br>
-Öppna Papilot på din mobil eller surfplatta via <a href="../guide.md#remote-access-with-tailscale">Tailscale</a>, och läs PDF:en, gör markeringar och godkänn ändringar även när du inte sitter vid skrivbordet.
+<picture><source media="(prefers-color-scheme: dark)" srcset="../assets/readme-showcase/why-phone-dark.png"><img src="../assets/readme-showcase/why-phone.png" alt="Samma granskning på en telefon, framför skrivbordsfönstret." width="100%"></picture><br>
+<b>Granska från din telefon</b><br>
+Öppna Papilot på din telefon eller surfplatta via <a href="../guide.md#remote-access-with-tailscale">Tailscale</a>, läs sedan PDF:en, gör markeringar och acceptera ändringar även när du inte sitter vid skrivbordet.
 </td>
 </tr>
 <tr>
 <td colspan="2" valign="top">
-<picture><source media="(prefers-color-scheme: dark)" srcset="../assets/readme-showcase/why-universe-dark.png"><img src="../assets/readme-showcase/why-universe.png" alt="Papilot Universe: LaTeX-mallar för avhandlingar, tidskrifter, konferenser, CV:n och postrar." width="100%"></picture><br>
-<b>Börja från en mall</b><br>
-<a href="https://papilot.ai/universe/">Papilot Universe</a> innehåller mallar för avhandlingar, tidskrifter och konferenser, presentationer, postrar, CV:n och böcker, och kopplar mer än 400 konferenser till den mall som deras inbjudan (call for papers) kräver. Välj en mall så skapar Papilot artikeln, redo att kompileras.
+<picture><source media="(prefers-color-scheme: dark)" srcset="../assets/readme-showcase/why-universe-dark.png"><img src="../assets/readme-showcase/why-universe.png" alt="Papilot Universe: LaTeX-mallar för avhandlingar, tidskrifter, konferenser, CV:n och posters." width="100%"></picture><br>
+<b>Utgå från en mall</b><br>
+<a href="https://papilot.ai/universe/">Papilot Universe</a> och <a href="https://typst.app/universe">Typst Universe</a> omfattar avhandlingar, mallpaket för tidskrifter och konferenser, presentationer, posters, CV:n och böcker, och kopplar över 400 konferenser till den mall som efterfrågas i deras inbjudan att skicka in artiklar. Välj en mall så skapar Papilot dokumentet, redo att kompileras.
 </td>
 </tr>
 </table>
@@ -92,7 +92,7 @@ Varje uppgift körs i ett eget Git-arbetsträd, åtskilt från dina filer. Att c
 ## Kom igång
 
 <p align="center">
-<a href="https://papilot.ai/#download"><picture><source media="(prefers-color-scheme: dark) and (max-width: 600px)" srcset="../assets/readme-downloads/mac-compact-dark.png"><source media="(prefers-color-scheme: dark)" srcset="../assets/readme-downloads/mac-dark.png"><source media="(max-width: 600px)" srcset="../assets/readme-downloads/mac-compact.png"><img src="../assets/readme-downloads/mac.png" alt="Ladda ner för macOS: Apple Silicon och Intel, DMG, ZIP eller Homebrew." width="49%"></picture></a>
+<a href="https://papilot.ai/#download"><picture><source media="(prefers-color-scheme: dark) and (max-width: 600px)" srcset="../assets/readme-downloads/mac-compact-dark.png"><source media="(prefers-color-scheme: dark)" srcset="../assets/readme-downloads/mac-dark.png"><source media="(max-width: 600px)" srcset="../assets/readme-downloads/mac-compact.png"><img src="../assets/readme-downloads/mac.png" alt="Ladda ner för macOS: Apple silicon och Intel, DMG, ZIP eller Homebrew." width="49%"></picture></a>
 <a href="https://papilot.ai/#download"><picture><source media="(prefers-color-scheme: dark) and (max-width: 600px)" srcset="../assets/readme-downloads/windows-compact-dark.png"><source media="(prefers-color-scheme: dark)" srcset="../assets/readme-downloads/windows-dark.png"><source media="(max-width: 600px)" srcset="../assets/readme-downloads/windows-compact.png"><img src="../assets/readme-downloads/windows.png" alt="Ladda ner för Windows: x64-installationsprogram, portabel app eller Scoop." width="49%"></picture></a>
 <a href="https://papilot.ai/#download"><picture><source media="(prefers-color-scheme: dark) and (max-width: 600px)" srcset="../assets/readme-downloads/linux-compact-dark.png"><source media="(prefers-color-scheme: dark)" srcset="../assets/readme-downloads/linux-dark.png"><source media="(max-width: 600px)" srcset="../assets/readme-downloads/linux-compact.png"><img src="../assets/readme-downloads/linux.png" alt="Ladda ner för Linux: AppImage, APT (.deb), AUR eller Nix." width="49%"></picture></a>
 <a href="../guide.md#install-and-run"><picture><source media="(prefers-color-scheme: dark) and (max-width: 600px)" srcset="../assets/readme-downloads/terminal-compact-dark.png"><source media="(prefers-color-scheme: dark)" srcset="../assets/readme-downloads/terminal-dark.png"><source media="(max-width: 600px)" srcset="../assets/readme-downloads/terminal-compact.png"><img src="../assets/readme-downloads/terminal.png" alt="Installera i en terminal: npm install -g papilot, sedan papilot demo. Kräver Node.js 22.22+." width="49%"></picture></a>
@@ -111,7 +111,7 @@ brew trust PapilotAI/tap
 brew install --cask PapilotAI/tap/papilot
 ```
 
-<sub>Osignerad — tillåt i Integritet och säkerhet vid första start (<a href="https://github.com/PapilotAI/homebrew-tap#gatekeeper-note">detaljer</a>).</sub>
+<sub>Osignerad — tillåt under Integritet och säkerhet vid första starten (<a href="https://github.com/PapilotAI/homebrew-tap#gatekeeper-note">detaljer</a>).</sub>
 
 <picture><source media="(prefers-color-scheme: dark)" srcset="../assets/readme-icons/scoop-dark.svg"><img src="../assets/readme-icons/scoop.svg" width="16" height="16" align="absmiddle" alt=""></picture>&nbsp;**Windows · [Scoop](https://github.com/PapilotAI/scoop-bucket)**
 
@@ -131,7 +131,7 @@ echo "deb [arch=amd64 signed-by=/etc/apt/keyrings/papilot.gpg] https://papilot.a
 sudo apt update && sudo apt install papilot
 ```
 
-<sub>Signerat arkiv — verifiera fingeravtryck i <a href="../apt.md">APT-guiden</a>.</sub>
+<sub>Signerat förråd — verifiera fingeravtrycket i <a href="../apt.md">APT-guiden</a>.</sub>
 
 <picture><source media="(prefers-color-scheme: dark)" srcset="../assets/readme-icons/archlinux-dark.svg"><img src="../assets/readme-icons/archlinux.svg" width="15" height="15" align="absmiddle" alt=""></picture>&nbsp;**Arch Linux · [AUR](../aur.md)**
 
@@ -160,7 +160,7 @@ papilot demo
 
 </details>
 
-<p align="center"><sub>Kostnadsfritt och med öppen källkod. Kräver Git, en TeX-distribution och en inloggad <a href="#agents">agent</a>.</sub></p>
+<p align="center"><sub>Gratis och öppen källkod. Kräver Git, en TeX-distribution och en inloggad <a href="#agents">agent</a>.</sub></p>
 
 <a id="agents"></a>
 
@@ -192,7 +192,7 @@ papilot demo
     <source media="(prefers-color-scheme: dark) and (max-width: 600px)" srcset="../assets/readme-showcase/flow-compact-dark.png">
     <source media="(prefers-color-scheme: dark)" srcset="../assets/readme-showcase/flow-dark.png">
     <source media="(max-width: 600px)" srcset="../assets/readme-showcase/flow-compact.png">
-    <img src="../assets/readme-showcase/flow.png" alt="1. Öppna din artikel: en mapp, ett Overleaf-projekt eller en mall. 2. Markera i PDF:en. 3. Agenten redigerar en kopia i ett eget Git-arbetsträd. 4. Se resultatet typsatt: meningen blir slutledningsregeln T-Abs, utritad på sidan. 5. Du bestämmer: godkänn, avvisa eller kommentera för en ny vända. 6. Checka in och synkronisera: ändringarna hamnar i dina filer och i din Git-historik, och synkroniseras till Overleaf om projektet är länkat." width="1000">
+    <img src="../assets/readme-showcase/flow.png" alt="1. Öppna ditt dokument: en mapp, en Markdown-fil, ett Overleaf-projekt eller en mall. 2. Markera på sidan. 3. Agenten redigerar en kopia i sitt eget Git-arbetsträd. 4. Se det typsatt: meningen blir slutledningsregeln T-Abs, utritad på sidan. 5. Du bestämmer: acceptera, avvisa eller kommentera för en ny vända. 6. Checka in och synka: ändringarna hamnar i dina filer och din Git-historik, och synkas med Overleaf om projektet är länkat." width="1000">
   </picture>
 </p>
 
@@ -203,9 +203,9 @@ papilot demo
 ## Gemenskap
 
 <p align="center">
-<a href="https://github.com/PapilotAI/papilot/issues/new/choose"><picture><source media="(prefers-color-scheme: dark) and (max-width: 600px)" srcset="../assets/readme-community/issue-compact-dark.png"><source media="(prefers-color-scheme: dark)" srcset="../assets/readme-community/issue-dark.png"><source media="(max-width: 600px)" srcset="../assets/readme-community/issue-compact.png"><img src="../assets/readme-community/issue.png" alt="Rapportera en bugg: skapa ett ärende, även ett enkelt utkast." width="49%"></picture></a>
+<a href="https://github.com/PapilotAI/papilot/issues/new/choose"><picture><source media="(prefers-color-scheme: dark) and (max-width: 600px)" srcset="../assets/readme-community/issue-compact-dark.png"><source media="(prefers-color-scheme: dark)" srcset="../assets/readme-community/issue-dark.png"><source media="(max-width: 600px)" srcset="../assets/readme-community/issue-compact.png"><img src="../assets/readme-community/issue.png" alt="Rapportera ett fel: öppna ett ärende, även ett kortfattat sådant." width="49%"></picture></a>
 <a href="https://github.com/PapilotAI/papilot/discussions"><picture><source media="(prefers-color-scheme: dark) and (max-width: 600px)" srcset="../assets/readme-community/discussion-compact-dark.png"><source media="(prefers-color-scheme: dark)" srcset="../assets/readme-community/discussion-dark.png"><source media="(max-width: 600px)" srcset="../assets/readme-community/discussion-compact.png"><img src="../assets/readme-community/discussion.png" alt="Ställ en fråga eller dela en idé i Discussions." width="49%"></picture></a>
-<a href="https://discord.gg/WdgZDDAvwj"><picture><source media="(prefers-color-scheme: dark) and (max-width: 600px)" srcset="../assets/readme-community/discord-compact-dark.png"><source media="(prefers-color-scheme: dark)" srcset="../assets/readme-community/discord-dark.png"><source media="(max-width: 600px)" srcset="../assets/readme-community/discord-compact.png"><img src="../assets/readme-community/discord.png" alt="Chatta på Discord med personerna som bygger och använder Papilot." width="49%"></picture></a>
+<a href="https://discord.gg/WdgZDDAvwj"><picture><source media="(prefers-color-scheme: dark) and (max-width: 600px)" srcset="../assets/readme-community/discord-compact-dark.png"><source media="(prefers-color-scheme: dark)" srcset="../assets/readme-community/discord-dark.png"><source media="(max-width: 600px)" srcset="../assets/readme-community/discord-compact.png"><img src="../assets/readme-community/discord.png" alt="Chatta på Discord med dem som bygger och använder Papilot." width="49%"></picture></a>
 <a href="../../.github/CONTRIBUTING.md"><picture><source media="(prefers-color-scheme: dark) and (max-width: 600px)" srcset="../assets/readme-community/contribute-compact-dark.png"><source media="(prefers-color-scheme: dark)" srcset="../assets/readme-community/contribute-dark.png"><source media="(max-width: 600px)" srcset="../assets/readme-community/contribute-compact.png"><img src="../assets/readme-community/contribute.png" alt="Bidra: pull requests är välkomna, även sådana som skrivits med AI-agenter." width="49%"></picture></a>
 </p>
 
@@ -213,13 +213,13 @@ Papilot uppdateras ofta: se [ändringsloggen](../../CHANGELOG.md).
 
 <a id="contributors"></a>
 
-## Medverkande
+## Bidragsgivare
 
 <p>
   <a href="https://github.com/PapilotAI/papilot/graphs/contributors">
     <picture>
       <source media="(max-width: 600px)" srcset="https://papilot.ai/readme-contributors/compact.svg">
-      <img src="https://papilot.ai/readme-contributors/desktop.svg" alt="Medverkande till Papilot">
+      <img src="https://papilot.ai/readme-contributors/desktop.svg" alt="Bidragsgivare till Papilot">
     </picture>
   </a>
 </p>

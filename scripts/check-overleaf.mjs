@@ -118,8 +118,8 @@ try {
   assert.equal(await page.evaluate(() => localStorage.getItem('papilot:paper-import')), 'ordinary-draft');
   await page.evaluate(() => localStorage.setItem('papilot:overleaf-import', 'overleaf-draft'));
   await page.locator('.home-paper-actions').getByRole('button', { name: 'Import or open', exact: true }).click();
-  const ordinaryImport = page.getByRole('dialog', { name: 'New paper', exact: true });
-  await expect(ordinaryImport.getByRole('textbox', { name: 'Paper name', exact: true })).toHaveValue('ZIP paper');
+  const ordinaryImport = page.getByRole('dialog', { name: 'New document', exact: true });
+  await expect(ordinaryImport.getByRole('textbox', { name: 'Document name', exact: true })).toHaveValue('ZIP paper');
   assert.equal(await page.evaluate(() => localStorage.getItem('papilot:overleaf-import')), 'overleaf-draft');
   await ordinaryImport.getByRole('button', { name: 'Choose different files', exact: true }).click();
   await ordinaryImport.getByRole('button', { name: 'Close', exact: true }).click();
@@ -131,8 +131,8 @@ try {
   // The generic entry can resume an Overleaf import after a different paper opens.
   await page.locator('.project-switcher').click();
   await page.getByRole('menuitem', { name: 'Import or open', exact: true }).click();
-  await expect(ordinaryImport.getByRole('textbox', { name: 'Paper name', exact: true })).toHaveValue('Overleaf paper');
-  await ordinaryImport.getByRole('button', { name: 'Open paper', exact: true }).click();
+  await expect(ordinaryImport.getByRole('textbox', { name: 'Document name', exact: true })).toHaveValue('Overleaf paper');
+  await ordinaryImport.getByRole('button', { name: 'Open document', exact: true }).click();
   await expect(ordinaryImport).toBeHidden();
   assert.equal(await page.evaluate(() => localStorage.getItem('papilot:overleaf-import')), null);
   await expect(page.locator('.new-task-panel')).toBeVisible();
@@ -203,7 +203,7 @@ try {
     { url: `${OVERLEAF}/project/${projectId}` }, { url: `${OVERLEAF}/project/${projectId}` },
   ]);
   await expect(dialog.getByRole('button', { name: 'Keep Overleaf’s' })).toHaveAttribute('aria-pressed', 'true');
-  await dialog.getByRole('button', { name: 'Keep this paper’s' }).click();
+  await dialog.getByRole('button', { name: 'Keep this document’s' }).click();
   await page.screenshot({ path: 'test-results/overleaf-compare.png', animations: 'disabled' });
   await dialog.getByRole('button', { name: 'Start syncing' }).click();
   await expect(dialog).toBeHidden();
@@ -286,7 +286,7 @@ try {
   overleaf = { ...overleaf, syncs: [linked()] };
   await page.setViewportSize({ width: 390, height: 844 });
   await page.reload();
-  await page.getByRole('button', { name: /Show task list|Papers and tasks|menu/i }).first().click().catch(() => undefined);
+  await page.getByRole('button', { name: /Show task list|Documents and tasks|menu/i }).first().click().catch(() => undefined);
   const phoneRow = page.getByRole('button', { name: /^Overleaf:/ });
   if (await phoneRow.isVisible()) {
     await phoneRow.click();
@@ -319,9 +319,9 @@ try {
   await expect(page.getByLabel('Session cookie from overleaf.com')).toBeVisible();
   await page.screenshot({ path: 'test-results/overleaf-import-sign-in.png', animations: 'disabled' });
   await useChrome.click();
-  await expect(page.getByLabel('Paper name')).toHaveValue('Thesis draft');
+  await expect(page.getByLabel('Document name')).toHaveValue('Thesis draft');
   assert.deepEqual(posts.filter(post => post.path === '/api/overleaf/sign-in').at(-1).body, { origin: OVERLEAF, browser: 'chrome:Profile 1' });
-  await expect(page.getByRole('button', { name: 'Open paper' })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Open document' })).toBeVisible();
   assert.deepEqual(posts.filter(post => post.path === '/api/imports').at(-1).body, { url: `${OVERLEAF}/project/${projectId}`, sync: true });
   await page.keyboard.press('Escape');
   // Real touch media queries must keep the shared phone input typography.

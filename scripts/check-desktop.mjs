@@ -266,11 +266,11 @@ try {
       return folder ? { canceled: false, filePaths: [folder] } : { canceled: true, filePaths: [] };
     };
   }, folder);
-  const paperMenu = page.getByRole('button', { name: /^Paper:|^论文：/ });
-  const importDialog = page.getByRole('dialog', { name: /^(New paper|新建论文)$/ });
+  const paperMenu = page.getByRole('button', { name: /^Paper:|^文档：/ });
+  const importDialog = page.getByRole('dialog', { name: /^(New document|新建文档)$/ });
   const openFromSidebar = async () => { await paperMenu.click(); await page.getByRole('menuitem', { name: /^(Import or open|导入或打开)$/ }).click(); await importDialog.getByRole('button', { name: /^(Choose folder…|选择文件夹…)$/ }).click(); };
   const openFromFileMenu = () => application.evaluate(({ Menu }) => Menu.getApplicationMenu().getMenuItemById('open-folder').click());
-  const opened = name => expect(page.getByRole('button', { name: new RegExp(`^(Paper: |论文：)${name}$`) })).toBeVisible({ timeout: 30000 });
+  const opened = name => expect(page.getByRole('button', { name: new RegExp(`^(Document: |文档：)${name}$`) })).toBeVisible({ timeout: 30000 });
   await pick(null);
   await openFromSidebar();
   await expect.poll(() => application.evaluate(() => globalThis.pickerCalls)).toBe(1);
@@ -283,7 +283,7 @@ try {
   assert.deepEqual(openRequests, [{ route: '/api/projects/open', body: { path: localPaper } }]);
   assert.deepEqual(JSON.parse(fs.readFileSync(path.join(localPaper, '.git/papilot/settings.json'), 'utf8')), { main: 'main.tex', engine: 'pdflatex', source_dir: '' });
   assert.ok(fs.existsSync(path.join(localPaper, '.git')), 'The opened folder gets its version history in place');
-  // File › Open Paper… asks for the main file only when several could be it.
+  // File › Open Document… asks for the main file only when several could be it.
   const twoMains = path.join(data, 'two-mains'); fs.mkdirSync(twoMains);
   for (const name of ['a.tex', 'b.tex']) fs.writeFileSync(path.join(twoMains, name), '\\documentclass{article}\n\\begin{document}\nPaper.\n\\end{document}\n');
   await pick(twoMains);
@@ -293,7 +293,7 @@ try {
   assert.deepEqual(fs.readdirSync(twoMains).sort(), ['a.tex', 'b.tex'], 'Asking for the main file changes nothing');
   await selectOption(mainDialog.getByRole('combobox', { name: /^(Main file|主文件)$/ }), 'b.tex');
   await mainDialog.screenshot({ path: 'test-results/desktop-main-file.png' });
-  await mainDialog.getByRole('button', { name: /^(Open paper|打开论文)$/ }).click();
+  await mainDialog.getByRole('button', { name: /^(Open document|打开文档)$/ }).click();
   await opened('two-mains');
   await expect(mainDialog).toBeHidden();
   assert.deepEqual(openRequests.slice(1), [{ route: '/api/projects/open', body: { path: twoMains } }, { route: '/api/projects/open', body: { path: twoMains, main: 'b.tex' } }]);
@@ -417,7 +417,7 @@ try {
   // A paper moves by choosing its folder, never by typing a path.
   await paperMenu.click();
   await page.getByRole('menuitem', { name: /^(Edit local-paper|编辑 local-paper)$/ }).click();
-  const paperDialog = page.getByRole('dialog', { name: /^(Edit paper|编辑论文)$/ });
+  const paperDialog = page.getByRole('dialog', { name: /^(Edit document|编辑文档)$/ });
   const location = paperDialog.getByRole('group', { name: /^(Location|位置)$/ });
   await expect(location).toContainText(path.basename(localPaper));
   assert.equal(await paperDialog.getByRole('textbox').count(), 1, 'Only the paper name is typed');

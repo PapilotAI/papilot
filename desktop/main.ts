@@ -288,7 +288,7 @@ else {
         { type: 'separator' }, { role: 'hide' }, { role: 'hideOthers' }, { role: 'unhide' }, { type: 'separator' }, { role: 'quit' },
       ] },
       { label: 'File', submenu: [
-        { id: 'open-folder', label: 'Open Paper…', accelerator: 'CmdOrCtrl+O', click: () => void openFolder() },
+        { id: 'open-folder', label: 'Open Document…', accelerator: 'CmdOrCtrl+O', click: () => void openFolder() },
         { id: 'open-markdown', label: 'Open Markdown File…', accelerator: 'CmdOrCtrl+Shift+O', click: () => void openFolder(true) }, { type: 'separator' },
         { id: 'print', label: 'Print…', accelerator: 'CmdOrCtrl+P', click: (_item, target) => { if (target instanceof BrowserWindow && !target.isDestroyed()) target.webContents.print(); } }, { type: 'separator' },
         { id: 'close-tab', label: 'Close Tab', accelerator: 'CmdOrCtrl+W', click: (_item, target) => { if (target instanceof BrowserWindow) void closeActiveTab(target); else target?.close(); } },

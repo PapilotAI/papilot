@@ -28,7 +28,7 @@
       "indexKicker": "User documentation",
       "indexSeoTitle": "Papilot Docs · Quickstart, Workflows, Agents and Reference",
       "indexDescription": "Install Papilot, annotate and review LaTeX revisions directly on the compiled PDF, connect coding agents, sync with Overleaf and troubleshoot issues.",
-      "indexLead": "Revise LaTeX papers directly on the compiled PDF with Papilot Writer or {{codingAgentCount}} coding agents, and review every typeset change before it reaches your files.",
+      "indexLead": "Revise LaTeX, Typst, and Markdown documents directly on the rendered page with Papilot Writer or {{codingAgentCount}} coding agents, and review every typeset change before it reaches your files.",
       "tabOverview": "Overview",
       "tabGuides": "Guides",
       "tabAgents": "Agents",
@@ -46,7 +46,7 @@
       "cardAgents": "Papilot Writer, {{codingAgentCount}} coding agents, seamless switching and task permissions.",
       "workflowTitle": "How Papilot works",
       "workflowSub": "Mark the PDF → isolated worktree edit → typeset diff → apply or commit",
-      "workflowVisualAlt": "Six-step Papilot workflow from opening a paper to committing changes",
+      "workflowVisualAlt": "Six-step Papilot workflow from opening a document to committing changes",
       "quickLinksTitle": "Explore every topic",
       "contents": "On this page",
       "mobileContents": "Page sections",
@@ -93,7 +93,7 @@
       "indexTitle": "Papilot 文档",
       "indexKicker": "用户文档中心",
       "indexSeoTitle": "Papilot 文档 · 快速上手、写作审阅、智能体与参考",
-      "indexDescription": "安装 Papilot，直接在 PDF 上批注和审阅 LaTeX 论文修改，连接编程智能体，与 Overleaf 实时协作并查阅故障排查与配置参考。",
+      "indexDescription": "安装 Papilot，直接在渲染页面上批注和审阅 LaTeX、Typst 和 Markdown 文档修改，连接编程智能体，与 Overleaf 实时协作并查阅故障排查与配置参考。",
       "indexLead": "搭配 Papilot Writer 或 {{codingAgentCount}} 种编程智能体，直接在编译后的 PDF 上批注并逐条审阅排版前后对比——确认前绝不改动原稿。",
       "tabOverview": "概览",
       "tabGuides": "使用指南",
@@ -112,7 +112,7 @@
       "cardAgents": "内置 Papilot Writer、{{codingAgentCount}} 种编程智能体、原地切换与任务权限。",
       "workflowTitle": "核心工作流一览",
       "workflowSub": "PDF 批注 → 独立工作树修改 → 排版对比审阅 → 应用或提交",
-      "workflowVisualAlt": "Papilot 从打开论文到 PDF 批注、审阅和提交的完整六步流程",
+      "workflowVisualAlt": "Papilot 从打开文档到页面批注、审阅和提交的完整六步流程",
       "quickLinksTitle": "全部专题直达",
       "contents": "本页目录",
       "mobileContents": "本页小节",
@@ -197,16 +197,16 @@
       "group": "getting-started",
       "locales": {
         "en": {
-          "title": "Papers and Templates",
-          "shortTitle": "Papers & templates",
-          "summary": "Open an existing LaTeX folder, import from arXiv, GitHub or ZIP, start from 400+ Papilot Universe templates and switch root documents.",
-          "description": "Open local LaTeX repositories, import copies from arXiv, GitHub, Overleaf or archives, start from Papilot Universe templates and manage multi-document repos."
+          "title": "Documents and Templates",
+          "shortTitle": "Documents & templates",
+          "summary": "Open a local LaTeX/Typst folder or Markdown file, import from arXiv, GitHub or ZIP, start from Papilot Universe or Typst Universe templates and switch root documents.",
+          "description": "Open local LaTeX, Typst, or Markdown documents, import copies from arXiv, GitHub, Overleaf or archives, start from Papilot Universe or Typst Universe templates and manage multi-document repos."
         },
         "zh-CN": {
-          "title": "论文导入与模板",
-          "shortTitle": "论文导入与模板",
-          "summary": "打开本地 LaTeX 仓库，从 arXiv、GitHub、ZIP 导入副本，使用 400+ 会议与学位模板，以及管理多主文档仓库。",
-          "description": "在 Papilot 中打开本地论文、从 arXiv/GitHub/Overleaf/压缩包导入、通过 Papilot Universe 创建模板项目并切换多主文档。"
+          "title": "文档导入与模板",
+          "shortTitle": "文档导入与模板",
+          "summary": "打开本地 LaTeX/Typst 仓库或单个 Markdown 文件，从 arXiv、GitHub、ZIP 导入副本，使用 Papilot Universe 与 Typst Universe 模板，以及管理多主文档仓库。",
+          "description": "在 Papilot 中打开本地文档、从 arXiv/GitHub/Overleaf/压缩包导入、通过 Papilot Universe 或 Typst Universe 创建模板项目并切换多主文档。"
         }
       }
     },
@@ -326,7 +326,7 @@
           "title": "Phone and Tablet Access",
           "shortTitle": "Phone & tablet",
           "summary": "Open your host workspace privately over Tailscale or SSH to read the PDF, leave notes and accept changes away from your desk.",
-          "description": "Configure private Tailscale Serve or SSH port forwarding to read, annotate and review Papilot papers from an iPhone, iPad or Android device."
+          "description": "Configure private Tailscale Serve or SSH port forwarding to read, annotate and review Papilot documents from an iPhone, iPad or Android device."
         },
         "zh-CN": {
           "title": "手机与平板远程访问",

@@ -17,8 +17,8 @@ On first launch, the desktop app includes a prebuilt **Papilot paper** sample PD
    - **Fastest built-in option**: select **Papilot Writer** and sign in with ChatGPT Plus/Pro, GitHub Copilot or an API key (Anthropic, OpenAI, Google, OpenRouter, DeepSeek, xAI, Moonshot, Z.ai, Mistral or MiniMax).
    - **Existing coding agent**: sign in to a CLI already on your machine (such as `codex login`, `claude auth login`, `copilot login`, `kimi login`, `agy`, `qwen`, `opencode auth login`, `pi` or `grok login`), then click **Reconnect** (or **Refresh**) in **Settings → Agents**. See [Agents & Models](agents.md).
 
-3. **Open a paper or start from a template.** Click **New paper** (or **Import or open**):
-   - **Open existing folder** (`File › Open Paper…`, `⌘O` / `Ctrl+O`) edits your folder in place and initializes local Git history if needed.
+3. **Open a document or start from a template.** Click **New document** (or **Import or open**):
+   - **Open existing folder** (`File › Open Document…`, `⌘O` / `Ctrl+O`) edits your folder in place and initializes local Git history if needed.
    - **Import a copy** saves an independent copy from a ZIP, folder, arXiv URL, public GitHub URL or read-only Overleaf link; enable **Keep in sync with Overleaf** for live two-way Overleaf sync.
    - **Templates** creates a ready-to-compile folder from the offline **Example project** or any [Papilot Universe](https://papilot.ai/universe/) template. See [Papers & Templates](papers-and-templates.md).
 

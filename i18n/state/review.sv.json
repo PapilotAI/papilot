@@ -84,10 +84,10 @@
     "textHash": "93e8ca1ecdbc0c4805fde01715343e9e578e9fd91a4ef14207b504ace8fe53a9",
     "model": "gemini-4-argon-medium"
   },
-  "An agent can write an entry for a work that does not exist, or with the wrong authors, year or DOI. Check each one before it goes into your paper.": {
-    "revision": "40df1eb51c26ecfe34a3dd83d2a540e0ce02f56d8f815682ac6f7fc288c06f29",
-    "textHash": "5916d7e72bf166ac7118c3ca27c004e5b0eae6b18da91a859b415ccbabdd69fc",
-    "model": "gemini-4-argon-medium"
+  "An agent can write an entry for a work that does not exist, or with the wrong authors, year or DOI. Check each one before it goes into your document.": {
+    "revision": "6a414509dbbf68955ce311b5a3f3e4ccddc78d7edb75f50f818cbfce5a01ea15",
+    "textHash": "1e3a11075a6ec06f7d728547fd2d1e016d40c81eb70013ef2283f2ae415c8014",
+    "model": "Gemini 4 Carbon (Medium)"
   },
   "Another entry in the bibliography has the same key.": {
     "revision": "7d21afaa7d27c513ce7e5eae0eeeabb75afe04803ad0525f7c19cb6db74c119b",
@@ -514,10 +514,10 @@
     "textHash": "c43d04a2b206b0958de89c6459c58292d6ab3d813ff7094a005533d886538f19",
     "model": "gemini-4-argon-medium"
   },
-  "Not cited in the paper, so it does not appear in the PDF.": {
-    "revision": "d4fb875211f2cc536e03383d8dcb568e8de219841f92d24aa772f4f10fbb71eb",
-    "textHash": "2d0c6e4a40d986c00427889ac1809ab54b05c545b32a94381de03c2e1ee59f9f",
-    "model": "gemini-4-argon-medium"
+  "Not cited in the document, so it does not appear in the PDF.": {
+    "revision": "b454d021240b5c5540a324ce65460a7e4a997a1682f3597342efab27ad635838",
+    "textHash": "7c91341af5a649b752d44213319f0144c71e77b14b0066add68d3e6c3f33f854",
+    "model": "Gemini 4 Carbon (Medium)"
   },
   "Not in the earlier version.": {
     "revision": "ad0c8f67e7c2e36261eedb4f18fd03c3f5e0015aa06f1109f050d16722393348",

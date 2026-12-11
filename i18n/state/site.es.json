@@ -44,10 +44,10 @@
     "textHash": "0d9c689999605c215a0c1b20d22093be1c45bf79768c2816ce1cb5468f2e0f0b",
     "model": "gemini-4-argon-high"
   },
-  "A paper is written to be read, so every change has to be right. However many there are, each one is shown typeset, and nothing that hasn't been accepted reaches the paper. If one isn't right yet, comment on it and the agent revises it.": {
-    "revision": "10755ad20f9518df62087bd681b9cc6decb0c0c763d93da39846908e87fc95fc",
-    "textHash": "67430649ee2033ea6bcea0b5d8f52a43b4a93b1d097ecf0a8b6fce4ea2dde515",
-    "model": "gemini-4-argon-high"
+  "A document is written to be read, so every change has to be right. However many there are, each one is shown typeset, and nothing that hasn't been accepted reaches the document. If one isn't right yet, comment on it and the agent revises it.": {
+    "revision": "4428f5167879b182338a8399baeb226b8f037f4275f8e4d642ba38e9797a498d",
+    "textHash": "3443d4450adc08a6aee2c0bdda2a659dcfc3d48dfdd899a86709e01a5e78313d",
+    "model": "Gemini 4 Carbon (Medium)"
   },
   "A sentence and a figure boxed on the PDF, each with a note, sent to the agent together": {
     "revision": "5b5ee1108348c4954840e9ca13309fff53cb777f51707f4858bb0ddaead1ff5c",
@@ -149,6 +149,16 @@
     "textHash": "10797e407a62963c9f1e672c0939a04e7ca3099503d84e0621b4fdf4fd54c6d6",
     "model": "gemini-4-argon-high"
   },
+  "Create document": {
+    "revision": "9d56aa9fbb031813977c9adbeaebeed748e294901b3d79192d3867566d264d0b",
+    "textHash": "bfea5b3fa67fbf6d3e701bca73e8f9e711073f7fbb20406691c2db25fbfbc136",
+    "model": "Gemini 4 Carbon (Medium)"
+  },
+  "Creating your document…": {
+    "revision": "af60e65afc7a08ca51ef38a72e55ab4da24428e8d2e6458e82bd2fe0e1d2a1e6",
+    "textHash": "e461ab5a25e4d7271de2e2fd96c6ed18d71749ec70114aebb24d5726af07ede7",
+    "model": "Gemini 4 Carbon (Medium)"
+  },
   "Dark mode": {
     "revision": "8487fed722436c79ce58f7a8add788836ea2cb0a914b46328f6eb16dd626ffb9",
     "textHash": "808d4a199c7409397c7c2cb6105401a7acaaf0d3a7d159ec21851ea6d651655f",
@@ -168,6 +178,11 @@
     "revision": "0365a3153312de88d5d6f190a95351955bc0bc4c8caf5c8d12043a98396df230",
     "textHash": "d01eb4811ed0c8ad70b1bc05b40336b229fa8631645c88b275fae380fac0bcf5",
     "model": "gemini-4-argon-high"
+  },
+  "Document name": {
+    "revision": "fa09e8bf59b286efb201a64a5edb06931465e16b99a3200b176694ddd1961302",
+    "textHash": "b8ab9de65ba41b2ba92056061aa018f3bfa747fd399472f38bfb48e3c3f1f3ef",
+    "model": "Gemini 4 Carbon (Medium)"
   },
   "Download for Linux": {
     "revision": "d7dfcfe1eb5927a2cda17c27fa9118c76bd7a31260aea5f01f5e2011ae5079e4",
@@ -189,10 +204,10 @@
     "textHash": "7b31e2574ff46ac64a200f22dda0fb1b1e0df97d5c7021b175775746541d2391",
     "model": "gemini-4-argon-high"
   },
-  "Each task runs in its own Git worktree, and committing and pushing accepted changes is a separate step. Every change to the paper stays in its Git history.": {
-    "revision": "ee3dfbb781b2fa38b7cdd4ae36bbf33605101580a3004af4fa9dadd3021319fb",
-    "textHash": "81cea930f0cc779ee072b4c676c646717fbda7794afc6b73f14c4aa451658e8b",
-    "model": "gemini-4-argon-high"
+  "Each task runs in its own Git worktree, and committing and pushing accepted changes is a separate step. Every change to the document stays in its Git history.": {
+    "revision": "ff791431211a81b6c110f3af67f4d9b177e53778fd36fe92253583e3bfad38da",
+    "textHash": "dcfcb6692b72b140a37cdbb5701f167f39b6b6779844ffda9885956276392d28",
+    "model": "Gemini 4 Carbon (Medium)"
   },
   "Edits merge as you type": {
     "revision": "d164f16a8d45a154f883915f332501975d319c21c84520b8bed1cd5ef4f5d3d2",
@@ -249,10 +264,10 @@
     "textHash": "7ae9d418353b399fa1d9404c5187943c0be487ffa9c952b6dbb7dee8d17610d5",
     "model": "gemini-4-argon-high"
   },
-  "Link the paper to its Overleaf project. Changes you apply or commit reach coauthors in about a second, and what they write lands in your files and PDF.": {
-    "revision": "e64528da53d615cf5cd2338107114f54fe59b1058ff5560a238b7de52bcdf05d",
-    "textHash": "90e392c7044e5f246dd6cbba59da7fa08d50099f3b57aa1b39b63fd439519227",
-    "model": "gemini-4-argon-medium"
+  "Link the document to its Overleaf project. Changes you apply or commit reach coauthors in about a second, and what they write lands in your files and PDF.": {
+    "revision": "34de4f74b091c189155e28d9da7e3144e43f6f5515a9c4357d50ef122df2e7e5",
+    "textHash": "38d302960379894a4204e186ba4fe9c22ecb04c759739efa64d72636e80a8c56",
+    "model": "Gemini 4 Carbon (Medium)"
   },
   "Links": {
     "revision": "aa41fa4de8f5aafed33e5ec96ffd32fc0259952899b47c1bc64f394450f2894f",
@@ -299,10 +314,15 @@
     "textHash": "937f0bbf03c79a7066ffac8a7281444354dbb1b357a5dd04ac21e9bae4884dc6",
     "model": "gemini-4-argon-high"
   },
-  "New paper from a template: searching POPL finds the PACMPL template its call for papers asks for, and Create paper sets it up, ready to compile": {
-    "revision": "bfcd8ab84a4ca62bb76f7ea72e0cde2a6fef3ac6583f0e5730c4c8498692da36",
-    "textHash": "8d9c3a775912d94cce54eb6a08706d794621234b5ae11b0a57450c6b6ef0afc2",
-    "model": "gemini-4-argon-medium"
+  "New document": {
+    "revision": "d4254d73b481f08b71f314ad344bd4a737dc820d50b1b14cd1314d2cc11bc008",
+    "textHash": "23f05f3194fbe6240a362814ba577298ebdb5a9d8539d68a7ed28f77f3c35843",
+    "model": "Gemini 4 Carbon (Medium)"
+  },
+  "New document from a template: searching POPL finds the PACMPL template its call for papers asks for, and Create document sets it up, ready to compile": {
+    "revision": "7a471f202d17610d95c11e26db173c3bccff8c2dfe8231d1f24da83dfd5a86c3",
+    "textHash": "ab7337cb10c9691dca9d1f2bb40ea588cefc92fe0d4979f473e99e1791ecec8a",
+    "model": "Gemini 4 Carbon (Medium)"
   },
   "Note on the PDF": {
     "revision": "1f93866926f112557b7d5a234b6e3834d758250733d4053e23938931a0cd7770",
@@ -334,10 +354,10 @@
     "textHash": "e4ac25431dec547143641c63a54db65931afac5a06032a5b4c87f61e66374256",
     "model": "gemini-4-argon-high"
   },
-  "Papilot Universe has theses, journal and conference kits, slides, posters, CVs and books, and points more than 400 conferences to the template their call for papers asks for. Choose one and Papilot creates the paper, ready to compile.": {
-    "revision": "743ee68d3d0e85e0097dfa5c78713341c1fd08bcf9280313a0f25f4eb5c5d654",
-    "textHash": "e2c1f501c5df4a67cf01112a0d02f8062727e509166b3122742bd6879c00d640",
-    "model": "gemini-4-argon-medium"
+  "Papilot Universe and Typst Universe cover theses, journal and conference kits, slides, posters, CVs and books, and point more than 400 conferences to the template their call for papers asks for. Choose one and Papilot creates the document, ready to compile.": {
+    "revision": "4cf6b0e865b249350c8c770cb605b8e9a2f12d0012387918de63b385a2fba405",
+    "textHash": "3030b979a0b54cb92754329b75fcf078d456677bda4ca0d1df6f302f25846ecc",
+    "model": "Gemini 4 Carbon (Medium)"
   },
   "Papilot on a phone: two changes shown typeset on the page, each accepted with a tap": {
     "revision": "40226cb7b2392da6a4e9f74baae7d18864fd2a53925d0d61674d483c4bd46b40",

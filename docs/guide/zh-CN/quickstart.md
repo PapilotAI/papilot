@@ -17,8 +17,8 @@ Papilot 运行在你自己的电脑（macOS、Windows 或 Linux）上，文稿�
    - **最省心的内置方式**：选择 **Papilot Writer**，通过浏览器登录 ChatGPT Plus/Pro 或 GitHub Copilot，或填写 API 密钥（支持 Anthropic、OpenAI、Google、OpenRouter、DeepSeek、xAI、Moonshot、Z.ai、Mistral、MiniMax）。
    - **复用本机编程智能体**：在主机终端完成对应 CLI 登录（如 `codex login`、`claude auth login`、`copilot login`、`kimi login`、`agy`、`qwen`、`opencode auth login`、`pi` 或 `grok login`），随后在 **Settings → Agents** 中点击 **Reconnect**（或 **Refresh**）。详见[智能体与模型](agents.md)。
 
-3. **打开论文或从模板新建。** 点击 **New paper**（或 **Import or open**）：
-   - **Open existing folder**（`File › Open Paper…`，`⌘O` / `Ctrl+O`）直接在原文件夹就地编辑，并在需要时自动初始化本地 Git 历史。
+3. **打开文档或从模板新建。** 点击 **New document**（或 **Import or open**）：
+   - **Open existing folder**（`File › Open Document…`，`⌘O` / `Ctrl+O`）直接在原文件夹就地编辑，并在需要时自动初始化本地 Git 历史。
    - **Import a copy** 会将文件夹、ZIP、arXiv 链接、公开 GitHub 仓库或只读 Overleaf 链接复制为独立副本；如果导入可编辑 Overleaf 项目且希望双向同步，保持开启 **Keep in sync with Overleaf**。
    - **Templates** 可从离线可用的 **Example project** 或 [Papilot Universe](https://papilot.ai/universe/) 模板库创建开箱即编译的新论文。详见[论文导入与模板](papers-and-templates.md)。
 
@@ -36,7 +36,7 @@ Papilot 运行在你自己的电脑（macOS、Windows 或 Linux）上，文稿�
    - 或填写/点击 `✨` 自动生成提交说明后点击 **Commit**（`Commit to manuscript`）：把已接受的改动写入文件，**同时**在当前分支创建一条只包含本任务已接受改动的本地 Git 提交。
    - 这两个按钮都不会自动推送到远端。需要拉取或推送 Git 历史时，打开 **Version Management** 点击 **Sync**（或 **Push**）；若论文已关联 Overleaf，应用或提交后的改动约一秒内就会自动同步给合作者。详见[审阅、应用与提交](review-and-save.md)。
 
-![从打开论文、PDF 批注到审阅提交与同步的六步流程](../../assets/readme-showcase/flow.zh-CN.png)
+![从打开文档、页面批注到审阅提交与同步的六步流程](../../assets/readme-showcase/flow.zh-CN.png)
 
 ## 界面语言与外观
 

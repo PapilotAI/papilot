@@ -196,7 +196,7 @@ export function OverleafLinkDialog({ api, projectId, overleaf, current, onClose,
           {files(comparison.different)}
           <div className="view-selector overleaf-choice" role="group" aria-label={t('Where files differ')}>
             <button type="button" aria-pressed={choice === 'overleaf'} onClick={() => setChoice('overleaf')}><BrandIcon name="overleaf" size={14}/>{t('Keep Overleaf’s')}</button>
-            <button type="button" aria-pressed={choice === 'local'} onClick={() => setChoice('local')}><Icon name="paper" size={14}/>{t('Keep this paper’s')}</button>
+            <button type="button" aria-pressed={choice === 'local'} onClick={() => setChoice('local')}><Icon name="paper" size={14}/>{t('Keep this document’s')}</button>
           </div>
         </>}
       </div>}

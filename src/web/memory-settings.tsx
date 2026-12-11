@@ -53,10 +53,10 @@ export function MemorySettings({ project, api, hosted = false }: MemorySettingsO
   const file = (scope: MemoryScope) => catalog?.files.find(entry => entry.scope === scope);
   // The shared file is offered when Git would carry it, or when it already holds rules.
   const scopes: MemoryScope[] = view === 'personal' ? ['personal'] : ['paper', ...(catalog?.shareable || file('shared')?.rules.length ? ['shared' as const] : [])];
-  const groupName = (scope: MemoryScope) => scope === 'paper' ? (hosted ? t('This paper') : t('Only on this computer')) : scope === 'shared' ? t('Shared with coauthors') : t('All papers');
+  const groupName = (scope: MemoryScope) => scope === 'paper' ? (hosted ? t('This document') : t('Only on this computer')) : scope === 'shared' ? t('Shared with coauthors') : t('All documents');
   const moves = (scope: MemoryScope, rule: string): MenuAction[] => [
     ...(['paper', 'shared', 'personal'] as MemoryScope[]).filter(other => other !== scope && (project || other === 'personal')).map(to => ({
-      label: to === 'shared' ? t('Share with coauthors') : to === 'paper' ? (scope === 'shared' ? t('Stop sharing') : t('Move to this paper')) : t('Move to all papers'),
+      label: to === 'shared' ? t('Share with coauthors') : to === 'paper' ? (scope === 'shared' ? t('Stop sharing') : t('Move to this document')) : t('Move to all documents'),
       disabled: busy || (to === 'shared' && !catalog?.shareable),
       select: () => void change('move', { scope, to, text: rule, revisions: { from: file(scope)?.revision, to: file(to)?.revision } }),
     })),
@@ -99,7 +99,7 @@ export function MemorySettings({ project, api, hosted = false }: MemorySettingsO
       {project && <div className="segmented memory-view" role="radiogroup" aria-label={t('Preferences for')}>
         {(['paper', 'personal'] as View[]).map(option => <label key={option} className={view === option ? 'checked' : undefined}>
           <input type="radio" name={name} value={option} checked={view === option} onChange={() => { setView(option); setEditing(null); }}/>
-          <span>{option === 'paper' ? t('This paper') : t('All papers')}</span>
+          <span>{option === 'paper' ? t('This document') : t('All documents')}</span>
         </label>)}
       </div>}
       {!catalog && !error && <p className="memory-loading" role="status">{t('Loading memory…')}</p>}

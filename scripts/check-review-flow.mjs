@@ -544,7 +544,7 @@ try {
   task.deferred = true; task.review.files = ['main.tex']; gitFiles = [];
   await sync();
   const applyButton = () => card.getByRole('button', { name: 'Apply to workspace', exact: true });
-  const commitButton = () => card.getByRole('button', { name: 'Commit to manuscript', exact: true });
+  const commitButton = () => card.getByRole('button', { name: 'Commit to document', exact: true });
   await expect.poll(() => predictRequests.length).toBeGreaterThan(0);
   await expect(applyButton()).toBeVisible();
   await expect(commitButton()).toBeEnabled();
@@ -608,8 +608,8 @@ try {
   task.memory = undefined; await sync();
   await expect(nudge).toHaveCount(0);
   await applyButton().click();
-  await expect(card.getByText('Applied to manuscript', { exact: true })).toBeVisible();
-  await expect(taskStatus).toHaveText('Applied to manuscript');
+  await expect(card.getByText('Applied to document', { exact: true })).toBeVisible();
+  await expect(taskStatus).toHaveText('Applied to document');
   task.review.comments = 1; await sync();
   await expect(card.getByRole('button', { name: 'Archive task', exact: true })).toHaveCount(0);
   await expect(card.getByRole('button', { name: 'Delete task', exact: true })).toHaveCount(0);
@@ -617,14 +617,14 @@ try {
   await expect(card.getByRole('button', { name: 'Archive task', exact: true })).toBeVisible();
   await expect(card.getByRole('button', { name: 'Delete task', exact: true })).toBeVisible();
   await page.reload();
-  await expect(taskStatus).toHaveText('Applied to manuscript');
+  await expect(taskStatus).toHaveText('Applied to document');
   assert.equal(archiveRequests.length, 0, 'saving and reloading never archives without a click');
   // Tasks committed by older versions use the same action, even with no new edits.
   task.delivery = { mode: 'branch', branch: 'papilot/flow', commit: 'abc1234', accepted: 'old' };
   await sync();
   await expect(applyButton()).toBeVisible();
   await applyButton().click();
-  await expect(card.getByText('Applied to manuscript', { exact: true })).toBeVisible();
+  await expect(card.getByText('Applied to document', { exact: true })).toBeVisible();
   // A legacy branch can instead become one commit on the current manuscript branch.
   task.delivery = { mode: 'branch', branch: 'papilot/flow', commit: 'old1234', accepted: 'old' };
   await sync();
@@ -673,7 +673,7 @@ try {
   await sync();
   await expect(card.getByRole('button', { name: 'Keep latest wording and apply', exact: true })).toBeVisible();
   await card.getByRole('button', { name: 'Keep latest wording and apply', exact: true }).click();
-  await expect(taskStatus).toHaveText('Applied to manuscript');
+  await expect(taskStatus).toHaveText('Applied to document');
   assert.equal(applyRequests.at(-1).keepCurrent, true);
   // If AI needs an answer or is interrupted, continue in chat without a source editor.
   task.delivery = null; task.review.files = ['main.tex'];
@@ -709,7 +709,7 @@ try {
   await page.screenshot({ path: 'test-results/task-apply-mobile.png', fullPage: true, animations: 'disabled' });
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 390);
   await applyButton().click();
-  await expect(card.getByText('Applied to manuscript', { exact: true })).toBeVisible();
+  await expect(card.getByText('Applied to document', { exact: true })).toBeVisible();
   assert.equal(commitRequests.length, 3, 'Only explicit commit choices create commits');
   await expect(card.getByRole('button', { name: 'Archive task', exact: true })).toBeVisible();
   await page.screenshot({ path: 'test-results/archive-offer-mobile.png', fullPage: true, animations: 'disabled' });
@@ -724,7 +724,7 @@ try {
   await page.locator('.archive-toggle').click();
   await page.locator(`[data-task="${task.id}"] .task-link`).click();
   await expect(card.getByRole('button', { name: 'Archive task', exact: true })).toHaveCount(0);
-  await expect(card.getByText('Applied to manuscript', { exact: true })).toBeVisible();
+  await expect(card.getByText('Applied to document', { exact: true })).toBeVisible();
   await page.getByRole('button', { name: `Task actions for ${task.title}`, exact: true }).click();
   await page.getByRole('menuitem', { name: 'Restore task', exact: true }).click();
   await expect(card.getByRole('button', { name: 'Archive task', exact: true })).toBeVisible();
@@ -737,7 +737,7 @@ try {
   // The fixture's task comes back for the rest of the flow.
   snapshot.tasks.unshift(task); await sync();
   await page.locator(`[data-task="${task.id}"] .task-link`).click();
-  await expect(card.getByText('Applied to manuscript', { exact: true })).toBeVisible();
+  await expect(card.getByText('Applied to document', { exact: true })).toBeVisible();
   task.deferred = false; task.delivery = null;
   await page.setViewportSize({ width: 1440, height: 1000 }); await sync();
   console.log('PASS: Both save choices, shared message, legacy branch migration, automatic AI conflict resolution, combined commit confirmation, intent recovery, desktop and mobile');
@@ -812,7 +812,7 @@ try {
     ['Awaiting decisions', { review: { ...savedReview, state: 'reviewing', counts: { pending: 1 }, files: ['main.tex'] } }, 'Ready for review', '--green'],
     ['Awaiting application', { review: { ...savedReview, files: ['main.tex'] } }, 'Review complete', '--green'],
     ['Review without delivery', {}, 'Review complete', '--green'],
-    ['Applied changes', { delivery: applied }, 'Applied to manuscript', '--text-3'],
+    ['Applied changes', { delivery: applied }, 'Applied to document', '--text-3'],
     ['Committed changes', { delivery: committed }, 'Committed', '--text-3'],
     ['Task branch only', { delivery: { ...committed, mode: 'branch' } }, 'Review complete', '--green'],
     ['New changes after delivery', { delivery: committed, review: { ...savedReview, round: 2, files: ['main.tex'] } }, 'Review complete', '--green'],
@@ -839,7 +839,7 @@ try {
         await expectStatus(row.locator('.status'), label, token);
       }
       Object.assign(statusFixture, statusBase, { title: 'Applied changes', delivery: applied }); await sync();
-      await expectStatus(page.locator('[data-task="status-fixture"] .status'), 'Applied to manuscript', '--text-3');
+      await expectStatus(page.locator('[data-task="status-fixture"] .status'), 'Applied to document', '--text-3');
       await expectStatus(questionStatus, 'Completed', '--green');
       await page.screenshot({ path: `test-results/answer-status-${theme}-${width}.png`, fullPage: true, animations: 'disabled' });
       if (width === 390) await page.getByRole('button', { name: 'Hide task list', exact: true }).click();

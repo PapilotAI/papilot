@@ -18,8 +18,8 @@ async function checkNativePicker(page, dialog, requests, picked, screenshot) {
   await change.click();
   await page.waitForFunction(() => document.querySelector('.new-paper-dialog .modal-close')?.disabled);
   assert.equal(await change.isDisabled(), true);
-  assert.equal(await dialog.getByRole('textbox', { name: 'Paper name', exact: true }).isDisabled(), true);
-  assert.equal(await dialog.getByRole('button', { name: 'Create paper', exact: true }).isDisabled(), true);
+  assert.equal(await dialog.getByRole('textbox', { name: 'Document name', exact: true }).isDisabled(), true);
+  assert.equal(await dialog.getByRole('button', { name: 'Create document', exact: true }).isDisabled(), true);
   assert.equal(await dialog.getByRole('tab').evaluateAll(tabs => tabs.every(tab => tab.disabled)), true, 'Picking keeps the dialog locked');
   assert.equal(await dialog.locator('.create-paper-status').count(), 0, 'Picking a folder must not announce paper creation');
   assert.equal(requests.length, before, 'Picking a folder must not send a creation request');
@@ -27,7 +27,7 @@ async function checkNativePicker(page, dialog, requests, picked, screenshot) {
   await page.evaluate(picked => window.finishDirectory(picked), picked);
   await page.waitForFunction(expected => document.querySelector('.create-paper-location-copy span')?.textContent === expected && !document.querySelector('.new-paper-dialog .modal-close')?.disabled, picked ?? previous);
   assert.equal(await change.isEnabled(), true);
-  assert.equal(await dialog.getByRole('button', { name: 'Create paper', exact: true }).isEnabled(), true);
+  assert.equal(await dialog.getByRole('button', { name: 'Create document', exact: true }).isEnabled(), true);
   assert.equal(await dialog.locator('.create-paper-status').count(), 0);
   assert.equal(requests.length, before, 'Closing the picker must not create a paper');
 }
@@ -76,10 +76,10 @@ try {
     });
     const page = await context.newPage(); page.on('pageerror', error => errors.push(error.message));
     await page.goto(origin);
-    const create = page.getByRole('button', { name: 'New paper', exact: true });
+    const create = page.getByRole('button', { name: 'New document', exact: true });
     await create.click();
-    let dialog = page.getByRole('dialog', { name: 'New paper', exact: true });
-    const name = dialog.getByRole('textbox', { name: 'Paper name', exact: true }), location = dialog.getByRole('textbox', { name: 'Save in', exact: true });
+    let dialog = page.getByRole('dialog', { name: 'New document', exact: true });
+    const name = dialog.getByRole('textbox', { name: 'Document name', exact: true }), location = dialog.getByRole('textbox', { name: 'Save in', exact: true });
     await name.fill('研究论文');
     await page.waitForFunction(parent => document.querySelector('[name=parent]')?.value === parent || document.querySelector('.create-paper-location-copy span')?.textContent === parent, parent);
     // The dialog shows the folder it will create instead of explaining it.
@@ -115,9 +115,9 @@ try {
       await page.waitForFunction(parent => document.querySelector('[name=parent]')?.value === parent, parent);
     }
     const creationRequest = page.waitForRequest('**/api/projects/create');
-    await dialog.getByRole('button', { name: 'Create paper', exact: true }).click();
+    await dialog.getByRole('button', { name: 'Create document', exact: true }).click();
     await creationRequest;
-    await dialog.getByRole('status').filter({ hasText: 'Creating your paper…' }).waitFor();
+    await dialog.getByRole('status').filter({ hasText: 'Creating your document…' }).waitFor();
     assert.equal(await name.isDisabled(), true, 'Creation keeps the form locked');
     await page.screenshot({ path: `test-results/create-paper-creating-${mode}.png`, animations: 'disabled' });
     releaseCreation();
@@ -127,23 +127,23 @@ try {
       const first = requests.at(-1);
       assert.equal(await name.inputValue(), '研究论文'); assert.equal(await location.inputValue(), parent);
       await page.reload(); await create.click();
-      dialog = page.getByRole('dialog', { name: 'New paper', exact: true });
-      assert.equal(await dialog.getByRole('textbox', { name: 'Paper name', exact: true }).inputValue(), '研究论文');
+      dialog = page.getByRole('dialog', { name: 'New document', exact: true });
+      assert.equal(await dialog.getByRole('textbox', { name: 'Document name', exact: true }).inputValue(), '研究论文');
       fail = false;
-      await dialog.getByRole('button', { name: 'Create paper', exact: true }).click();
+      await dialog.getByRole('button', { name: 'Create document', exact: true }).click();
       await dialog.waitFor({ state: 'hidden' });
       assert.deepEqual(requests.at(-1), first, 'Retry after reload retains the creation identity and inputs');
       await page.setViewportSize({ width: 1280, height: 800 }); await page.emulateMedia({ colorScheme: 'light' });
     } else await dialog.waitFor({ state: 'hidden' });
     assert.equal(requests.at(-1).parent, desktop ? picked : parent);
     await page.getByText('latexmk not found: install TeX Live, then compile again.', { exact: false }).first().waitFor();
-    const switcher = page.getByRole('button', { name: 'Paper: 研究论文', exact: true });
+    const switcher = page.getByRole('button', { name: 'Document: 研究论文', exact: true });
     if (!(await switcher.isVisible())) await page.getByRole('button', { name: 'Show task list', exact: true }).click();
     await switcher.click();
-    await page.getByRole('menuitem', { name: 'New paper…', exact: true }).click();
-    dialog = page.getByRole('dialog', { name: 'New paper', exact: true });
+    await page.getByRole('menuitem', { name: 'New document…', exact: true }).click();
+    dialog = page.getByRole('dialog', { name: 'New document', exact: true });
     await dialog.waitFor();
-    assert.equal(await dialog.getByRole('textbox', { name: 'Paper name', exact: true }).inputValue(), '', 'Successful creation clears the saved draft');
+    assert.equal(await dialog.getByRole('textbox', { name: 'Document name', exact: true }).inputValue(), '', 'Successful creation clears the saved draft');
     await dialog.getByRole('button', { name: 'Close', exact: true }).click();
     assert.equal(await switcher.evaluate(element => element === document.activeElement), true, 'Closing returns focus before React removes the dialog');
     await context.close();
@@ -190,23 +190,23 @@ try {
     });
     const page = await context.newPage(); page.on('pageerror', error => errors.push(error.message));
     await page.goto(origin);
-    const dialog = page.getByRole('dialog', { name: 'New paper', exact: true });
+    const dialog = page.getByRole('dialog', { name: 'New document', exact: true });
     const chosen = dialog.locator('.template-chosen');
     if (link) {
       await dialog.locator('.template-card.placeholder').first().waitFor();
-      assert.equal(await dialog.getByRole('button', { name: 'Create paper', exact: true }).count(), 0, 'Create waits for the linked template');
+      assert.equal(await dialog.getByRole('button', { name: 'Create document', exact: true }).count(), 0, 'Create waits for the linked template');
       releaseCatalog();
     }
     if (link?.version === '2025') {
       // A version the index no longer has asks for a new choice instead of substituting one.
       await dialog.getByRole('list', { name: 'Templates' }).getByRole('listitem').nth(2).waitFor();
-      assert.equal(await dialog.getByRole('button', { name: 'Create paper', exact: true }).count(), 0);
+      assert.equal(await dialog.getByRole('button', { name: 'Create document', exact: true }).count(), 0);
       await dialog.getByRole('listitem').filter({ hasText: 'NeurIPS 2026' }).click();
     } else if (link) {
       await chosen.getByText('pdfLaTeX', { exact: true }).waitFor(); assert.equal(await chosen.locator('strong').innerText(), 'NeurIPS 2026');
-      assert.equal(await dialog.getByRole('textbox', { name: 'Paper name', exact: true }).isVisible(), true, 'A website link opens the details with its template');
+      assert.equal(await dialog.getByRole('textbox', { name: 'Document name', exact: true }).isVisible(), true, 'A website link opens the details with its template');
     } else {
-      await page.getByRole('button', { name: 'New paper', exact: true }).first().click();
+      await page.getByRole('button', { name: 'New document', exact: true }).first().click();
       await dialog.getByRole('tab', { name: 'Templates', exact: true }).click();
       const grid = dialog.getByRole('list', { name: 'Templates' });
       await grid.getByRole('listitem').nth(10).waitFor();
@@ -257,12 +257,12 @@ try {
       await grid.getByRole('listitem').filter({ hasText: 'Tsinghua' }).click();
       await page.screenshot({ path: 'test-results/create-paper-templates.png', animations: 'disabled' });
     }
-    await dialog.getByRole('textbox', { name: 'Paper name', exact: true }).fill('Thesis');
+    await dialog.getByRole('textbox', { name: 'Document name', exact: true }).fill('Thesis');
     if (link) await checkNativePicker(page, dialog, requests, '/home/author/papers', `test-results/create-paper-picker-template-${link.version}.png`);
     const creationRequest = page.waitForRequest('**/api/projects/create');
-    await dialog.getByRole('button', { name: 'Create paper', exact: true }).click();
+    await dialog.getByRole('button', { name: 'Create document', exact: true }).click();
     await creationRequest;
-    await dialog.getByRole('status').filter({ hasText: 'Creating your paper…' }).waitFor();
+    await dialog.getByRole('status').filter({ hasText: 'Creating your document…' }).waitFor();
     assert.equal(await chosen.getByRole('button', { name: 'Change…', exact: true }).isDisabled(), true, 'Creation keeps the template locked');
     releaseCreation();
     await dialog.getByRole('alert').filter({ hasText: 'Stop here.' }).waitFor();
@@ -271,12 +271,12 @@ try {
     if (link?.version === '2026') {
       // Tabs retain each draft, but a blank creation never inherits a template.
       await dialog.getByRole('tab', { name: 'Import or open', exact: true }).click();
-      const url = dialog.getByRole('textbox', { name: 'Paper or repository link', exact: true });
+      const url = dialog.getByRole('textbox', { name: 'Document or repository link', exact: true });
       await url.fill('https://arxiv.org/abs/1706.03762');
       const blankTab = dialog.getByRole('tab', { name: 'Blank', exact: true });
       await blankTab.click();
-      assert.equal(await dialog.getByRole('textbox', { name: 'Paper name', exact: true }).inputValue(), 'Thesis');
-      await dialog.getByRole('button', { name: 'Create paper', exact: true }).click();
+      assert.equal(await dialog.getByRole('textbox', { name: 'Document name', exact: true }).inputValue(), 'Thesis');
+      await dialog.getByRole('button', { name: 'Create document', exact: true }).click();
       await dialog.getByRole('alert').waitFor();
       assert.equal(requests.at(-1).template, undefined);
       await blankTab.focus(); await page.keyboard.press('ArrowRight');
@@ -286,14 +286,14 @@ try {
       assert.equal(await chosen.locator('strong').textContent(), 'NeurIPS 2026');
       await chosen.getByRole('button', { name: 'Change…', exact: true }).click();
       await dialog.getByRole('listitem').filter({ hasText: 'Example project' }).click();
-      await dialog.getByRole('button', { name: 'Create paper', exact: true }).click();
+      await dialog.getByRole('button', { name: 'Create document', exact: true }).click();
       await dialog.getByRole('alert').waitFor();
       assert.equal(requests.at(-1).example, true); assert.equal(requests.at(-1).template, undefined);
       await dialog.getByRole('tab', { name: 'Import or open', exact: true }).click();
       await dialog.getByRole('button', { name: 'Choose folder…', exact: true }).click();
       await dialog.waitFor({ state: 'hidden' });
-      const switcher = page.getByRole('button', { name: 'Paper: Local paper', exact: true });
-      for (const [entry, tab] of [['New paper…', 'Blank'], ['Import or open', 'Import or open']]) {
+      const switcher = page.getByRole('button', { name: 'Document: Local paper', exact: true });
+      for (const [entry, tab] of [['New document…', 'Blank'], ['Import or open', 'Import or open']]) {
         await switcher.click(); await page.getByRole('menuitem', { name: entry, exact: true }).click();
         assert.equal(await dialog.getByRole('tab', { name: tab, exact: true }).getAttribute('aria-selected'), 'true', 'Ordinary entries do not reuse a closed template link');
         await page.keyboard.press('Escape'); await dialog.waitFor({ state: 'hidden' });
@@ -326,9 +326,9 @@ try {
     });
     const page = await context.newPage(); page.on('pageerror', error => errors.push(error.message));
     await page.goto(origin);
-    const dialog = page.getByRole('dialog', { name: 'New paper', exact: true });
+    const dialog = page.getByRole('dialog', { name: 'New document', exact: true });
     if (!linked) {
-      await page.getByRole('button', { name: 'New paper', exact: true }).click();
+      await page.getByRole('button', { name: 'New document', exact: true }).click();
       await dialog.getByRole('tab', { name: 'Templates', exact: true }).click();
     }
     const notice = dialog.getByRole('status').filter({ hasText: 'Templates are unavailable.' });
@@ -342,8 +342,8 @@ try {
       await page.screenshot({ path: 'test-results/create-paper-loading-mobile.png', animations: 'disabled' });
       release(); await response;
       await dialog.locator('.template-chosen strong').filter({ hasText: 'NeurIPS 2026' }).waitFor();
-      await dialog.getByRole('textbox', { name: 'Paper name' }).fill('Recovered template');
-      await dialog.getByRole('button', { name: 'Create paper', exact: true }).click();
+      await dialog.getByRole('textbox', { name: 'Document name' }).fill('Recovered template');
+      await dialog.getByRole('button', { name: 'Create document', exact: true }).click();
       await dialog.getByRole('alert').filter({ hasText: 'Stop here.' }).waitFor();
       assert.deepEqual(requests.at(-1).template, { id: 'neurips', version: '2026' }, 'Retry resolves the exact linked version until the user makes a choice');
       await page.screenshot({ path: 'test-results/create-paper-recovered-mobile.png', animations: 'disabled' });
@@ -353,7 +353,7 @@ try {
     if (scenario === 'offline') await page.screenshot({ path: 'test-results/create-paper-offline-mobile.png', animations: 'disabled' });
     if (scenario === 'pending-example') await dialog.getByRole('button', { name: 'Example project', exact: true }).click();
     else await dialog.getByRole('tab', { name: 'Blank', exact: true }).click();
-    const name = dialog.getByRole('textbox', { name: 'Paper name' });
+    const name = dialog.getByRole('textbox', { name: 'Document name' });
     if (scenario === 'saved') assert.equal(await name.inputValue(), 'Saved paper');
     else await name.fill('Offline paper');
     if (scenario.startsWith('pending')) {
@@ -366,7 +366,7 @@ try {
         await dialog.getByRole('tab', { name: 'Blank', exact: true }).click();
       }
     }
-    await dialog.getByRole('button', { name: 'Create paper', exact: true }).click();
+    await dialog.getByRole('button', { name: 'Create document', exact: true }).click();
     await dialog.getByRole('alert').filter({ hasText: 'Stop here.' }).waitFor();
     assert.equal('template' in requests.at(-1), false, `${scenario}: create stays local`);
     assert.equal(Boolean(requests.at(-1).example), scenario === 'pending-example');
@@ -384,12 +384,12 @@ try {
       else await dialog.getByRole('button', { name: /^NeurIPS 2026/ }).waitFor();
       await dialog.getByRole('tab', { name: 'Blank', exact: true }).click();
       assert.equal(await name.inputValue(), scenario === 'saved' ? 'Saved paper' : 'Offline paper');
-      await dialog.getByRole('button', { name: 'Create paper', exact: true }).click();
+      await dialog.getByRole('button', { name: 'Create document', exact: true }).click();
       await dialog.getByRole('alert').filter({ hasText: 'Stop here.' }).waitFor();
       assert.equal('template' in requests.at(-1), false, 'Catalog recovery preserves the explicit blank choice');
     }
     await context.close();
   }
   assert.deepEqual(errors, []);
-  console.log('PASS: Create paper from empty state and switcher, native Windows/WSL picker paths, browser host location, mobile layout, retry across reload, workspace compilation errors, AI-first template cards, contribution link, offline recovery and website links');
+  console.log('PASS: Create document from empty state and switcher, native Windows/WSL picker paths, browser host location, mobile layout, retry across reload, workspace compilation errors, AI-first template cards, contribution link, offline recovery and website links');
 } finally { await browser.close(); await server.close(); }

@@ -8,7 +8,7 @@
 | **Windows (x64)** | Scoop、WinGet、NSIS 安装版（`.exe`）、便携版（`.exe`） | **WSL** 模式：Linux 版 Node.js 22.22+、npm、Git 与 TeX Live；**原生 Windows**：[Git for Windows](https://git-scm.com/download/win) 与 TeX Live（或带 Perl 的 MiKTeX） |
 | **Linux (x64)** | 签名 APT（`https://papilot.ai/apt`）、Arch AUR（`papilot-bin`）、`.AppImage`、`.deb`、Nix | Git 与带 `latexmk`、`synctex` 的 TeX Live（Nix 自动内置） |
 
-- **Typst 论文**：还需要安装 [Typst](https://typst.app)（`brew install typst`、`winget install --id Typst.Typst` 或 Linux 发布版二进制）；Typst 论文不需要 TeX。Nix 安装已包含 Typst。详见 [Typst 论文](papers-and-templates.md#typst-论文)。
+- **Typst 文档**：还需要安装 [Typst](https://typst.app)（`brew install typst`、`winget install --id Typst.Typst` 或 Linux 发布版二进制）；Typst 文档不需要 TeX。Nix 安装已包含 Typst。详见 [Typst 文档](papers-and-templates.md#typst-文档)。
 - **检查运行环境**：打开 **Settings → Git**（点击 **Check again**）与 **Settings → LaTeX**（点击 **Detect again**）。若启动 Papilot 后才安装 Git 或 TeX 且仍未识别，请重启 Papilot 以读取更新后的 `PATH`。
 
 ## macOS

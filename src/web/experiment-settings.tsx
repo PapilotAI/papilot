@@ -26,7 +26,7 @@ function PhitexExperiment({ choose, online }: { choose: ChooseCompiler; online: 
     <div className="settings-row settings-toggle">
       <div className="settings-text">
         <label className="settings-name" htmlFor={id}>{t('Compile with PhiTeX')}</label>
-        <p id={id + '-detail'}>{choice.phitex ? t('PhiTeX {version} rebuilds only what each edit changes. LuaLaTeX papers keep using latexmk.', { version: choice.phitex }) : <>{t('PhiTeX is not installed on this computer.')} <a href="https://phitex.org" target="_blank" rel="noreferrer">phitex.org</a></>}</p>
+        <p id={id + '-detail'}>{choice.phitex ? t('PhiTeX {version} rebuilds only what each edit changes. LuaLaTeX documents keep using latexmk.', { version: choice.phitex }) : <>{t('PhiTeX is not installed on this computer.')} <a href="https://phitex.org" target="_blank" rel="noreferrer">phitex.org</a></>}</p>
         {failed && <p role="alert" className="settings-warning">{t('Could not save the compiler. Try again.')}</p>}
       </div>
       <input id={id} type="checkbox" className="switch" role="switch" aria-describedby={id + '-detail'} checked={choice.compiler === 'phitex'} disabled={saving || !online || (!choice.phitex && choice.compiler !== 'phitex')} onChange={event => void save(choice, event.target.checked ? 'phitex' : 'latexmk')}/>

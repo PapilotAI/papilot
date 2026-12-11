@@ -21,7 +21,7 @@ export function permissionText(text: string) {
     "Unrestricted": t("Unrestricted"),
     "Accept edits": t("Accept edits"),
     "Always proceed": t("Always proceed"),
-    "Paper edits": t("Paper edits"),
+    "Paper edits": t("Document edits"),
   };
   return messages[text] || text;
 }
