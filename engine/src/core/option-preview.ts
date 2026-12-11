@@ -175,8 +175,9 @@ export async function previewNoteOption(app: App, name: string, input: OptionInp
     const expanded = Boolean(seed?.errors?.length);
     if (expanded) { targets = ["full"]; seed = null; }
     const baseline = !expanded && keys.length >= 2 ? await builder.completed(keys.at(-2)!) : null;
+    const markdownFile = project.format === "markdown" ? project.main : round.summary.markdown;
     const [old, next] = await Promise.all([
-      round.summary.sourceOnly ? null : baseline ?? builder.build(round.before, targets, seed, { date, priority }),
+      round.summary.sourceOnly || markdownFile ? null : baseline ?? builder.build(round.before, targets, seed, { date, priority }),
       builder.build(after, targets, seed, { date, priority }),
     ]);
     fs.mkdirSync(output, { recursive: true });
@@ -184,15 +185,17 @@ export async function previewNoteOption(app: App, name: string, input: OptionInp
     // an insertion). Keep its decision ID in the saved round, but do not render
     // a before/after card for an edit that this candidate no longer contains.
     const visible = candidate.units.filter(unit => unit.kind !== "text" || unit.truncated || unit.whole_file || unit.old_text !== unit.new_text);
-    if (old) await render(output, { main: project.main, source_dir: project.source_dir, figures: project.figures, old, new: next, units: visible, indirect: false }, undefined, priority);
-    const rendered = old
+    if (old && !markdownFile) await render(output, { main: project.main, source_dir: project.source_dir, figures: project.figures, old, new: next, units: visible, indirect: false }, undefined, priority);
+    const rendered = old && !markdownFile
       ? readJson<RenderedRound>(path.join(output, "round.json"), { units: {}, sections: [], loose: [] })
       : sourceComparison(visible);
-    fs.copyFileSync(next.pdf, path.join(output, "preview.pdf"));
+    if (!markdownFile) fs.copyFileSync(next.pdf, path.join(output, "preview.pdf"));
     const files = `/option-files/${name}/${round.number}/${key}/`;
     const detail: RoundDetail = groupFormattingChanges({ ...rendered, task: name, round: round.number, before: round.before, after,
       units: visible.map(unit => ({ ...unit, ...rendered.units[unit.id] })),
-      warnings: [...(old?.warnings ?? []), ...next.warnings], files, pdf: files + "preview.pdf", build: { key: next.key, targets },
+      warnings: [...(old?.warnings ?? []), ...next.warnings], files,
+      ...(markdownFile ? { markdown: { file: markdownFile, before: app.repo.blob(round.before, markdownFile)?.toString("utf8") ?? "", after: app.repo.blob(after, markdownFile)?.toString("utf8") ?? "" } } : { pdf: files + "preview.pdf" }),
+      build: { key: next.key, targets },
       ...(next.errors?.length ? { revisedErrors: next.errors } : {}),
       ...(old?.errors?.length ? { baselineErrors: old.errors } : {}),
       ...(round.summary.sourceOnly ? { sourceOnly: true, baselineErrors: round.summary.baselineErrors } : {}),

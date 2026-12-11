@@ -20,7 +20,7 @@ On first launch, the desktop app includes a prebuilt **Papilot paper** sample PD
 3. **Open a document or start from a template.** Click **New document** (or **Import or open**):
    - **Open existing folder** (`File › Open Document…`, `⌘O` / `Ctrl+O`) edits your folder in place and initializes local Git history if needed.
    - **Import a copy** saves an independent copy from a ZIP, folder, arXiv URL, public GitHub URL or read-only Overleaf link; enable **Keep in sync with Overleaf** for live two-way Overleaf sync.
-   - **Templates** creates a ready-to-compile folder from the offline **Example project** or any [Papilot Universe](https://papilot.ai/universe/) template. See [Papers & Templates](papers-and-templates.md).
+   - **Templates** creates a ready-to-compile folder from the offline **Example project** or any [Papilot Universe](https://papilot.ai/universe/) / Typst Universe template. See [Documents & Templates](papers-and-templates.md).
 
 4. **Mark what should change on the PDF.** In **Manuscript**, use the marking toolbar beside the PDF (or at the bottom on a phone):
    - Choose **Note** (`T`) to drag across a sentence, or **Region** (`M`) to box an equation, table or figure, and write what should change. (With **Select** `V`, highlight text and click **Add note**.)

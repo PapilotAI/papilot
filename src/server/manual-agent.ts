@@ -192,7 +192,7 @@ export function buildManualPrompt(worktree: string, task: Task, run: Run, items:
     if (!resolved) continue;
     const content = readUtf8(resolved);
     if (!content) continue;
-    const language = relative.endsWith('.bib') ? 'bibtex' : relative.endsWith('.tex') ? 'latex' : relative.endsWith('.typ') ? 'typst' : relative.endsWith('.md') ? 'markdown' : 'text';
+    const language = relative.endsWith('.bib') ? 'bibtex' : relative.endsWith('.tex') ? 'latex' : relative.endsWith('.typ') ? 'typst' : /\.(?:md|markdown)$/i.test(relative) ? 'markdown' : 'text';
     let rendered: string;
     if (content.length <= MAX_FULL_FILE_CHARS && content.length <= remaining) {
       rendered = `### \`${relative}\`\n\n${markdownFence(language, content)}`;

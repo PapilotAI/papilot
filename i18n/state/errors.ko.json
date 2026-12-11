@@ -2019,6 +2019,11 @@
     "textHash": "922bd9a34b8f65a82329f6900eb43f66503009f17bd637381180f4ee1bbed0fd",
     "model": "gemini-4-argon-medium"
   },
+  "This project has too many files for live preview.": {
+    "revision": "ef54526be311e2e2603fe58e94b5de0eece73760595e9f0ffade4045824f2777",
+    "textHash": "286ea96b1abbe12855dfa4881672ce808672f1c3f318016cb527fafa408b5028",
+    "model": "Gemini 4 Carbon (Medium)"
+  },
   "This repository has no commits yet. Commit once to compare later changes in the PDF.": {
     "revision": "913c3241a0065d004fa95971da7eb8fb9f6ff8631fe92db91a7e2ca7cb065a3e",
     "textHash": "a0fed349f01afc6090782ff7729b0a02b90a029d9150de0c190bf16524f1b434",
@@ -2238,6 +2243,11 @@
     "revision": "bc82ff9712340fa6f214e8be01f5007fd3c339cbce5dd29cd390be6a3aee4357",
     "textHash": "bdef9da7b58e427d11629c345d9b66758a304b16a4b1b3338ac37d0667b5c48b",
     "model": "codex"
+  },
+  "Visual PDF comparison is not available for Markdown documents.": {
+    "revision": "bfa087ea989387e74b9d7b0751fe923ddcc4acd70a4774d67f39901acb4478c9",
+    "textHash": "d7b1c905b24e2da4a4c8c79e9e7d354afd15056b90ecc07bb1e8c4cffd6488fe",
+    "model": "Gemini 4 Carbon (Medium)"
   },
   "Wait for repository preparation to finish.": {
     "revision": "420236eb72e9318125dbf97d42fc26c03b1c6aa0d35d28fcdb6c8816faa0fb3e",

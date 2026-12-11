@@ -1017,10 +1017,10 @@ export class Builder {
       main = path.posix.basename(p.main),
       job = path.posix.basename(main, path.posix.extname(main)),
       out = path.join(cwd, "build");
-    if (!(await prepareBuildDirectory(source, out)))
-      throw new BuildError("LaTeX failed to compile.", ["The build output path must be a directory inside the snapshot."]);
     if (p.format === "markdown")
       return this.compileMarkdown(tree, key, source, cwd, main);
+    if (!(await prepareBuildDirectory(source, out)))
+      throw new BuildError("LaTeX failed to compile.", ["The build output path must be a directory inside the snapshot."]);
     if (p.format === "typst")
       return this.compileTypst(tree, key, source, cwd, out, main, job, date, progress, scheduled, signal);
     const included = includes(await fs.promises.readFile(path.join(cwd, main), "utf8"));
@@ -1398,7 +1398,7 @@ export class Builder {
       const inputs = (readJson<{ inputs?: unknown }>(deps, {}).inputs ?? []) as unknown[];
       const { writeTextMap } = await import("../render/text-map.ts"), root = path.join(cwd, main);
       const files = inputs.flatMap((input) => {
-        if (typeof input !== "string" || !input.endsWith(".typ")) return [];
+        if (typeof input !== "string" || !/\.typ$/i.test(input)) return [];
         const file = path.resolve(cwd, input);
         return relativeInside(source, file) === null || file === root ? [] : [file];
       });

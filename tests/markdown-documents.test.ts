@@ -12,6 +12,7 @@ const { DocumentSync, documentAssetPath, documentOrigin, mirrorDocument } = awai
 const { openFolder } = await import('../src/server/imports.ts');
 const { readSettings, writeSettings } = await import('../engine/src/core/config.ts');
 const { Manuscripts, markdownHeadings, markdownLineRect } = await import('../src/server/manuscript.ts');
+const { Changes } = await import('../src/server/changes.ts');
 const { notesInstructions, readNotesInstructions, summarizeNotes } = await import('../src/notes.ts');
 test.after(() => fs.rmSync(data, { recursive: true, force: true }));
 
@@ -270,6 +271,29 @@ test('Markdown notes locate, assign headings, reanchor after edits and format pr
     assert.notEqual(thirdState.build.key, secondState.build.key);
     const [unplaced] = await manuscripts.reanchor('md-doc', root, [reanchored]);
     assert.equal(unplaced.key, secondState.build.key);
+
+    // Uncommitted changes comparison works for Markdown without invoking MuPDF.
+    const changes = new Changes(path.join(data, 'changes-test'));
+    const initialChanges = await changes.state('md-doc', root, 'csrf');
+    let state = initialChanges;
+    for (let i = 0; i < 40 && state.state === 'building'; i++) {
+      await new Promise(r => setTimeout(r, 50));
+      state = await changes.state('md-doc', root, 'csrf');
+    }
+    assert.equal(state.state, 'reviewing');
+    const detail = changes.detail('md-doc', state.round!);
+    assert.equal(detail.pdf, undefined);
+    assert.equal(detail.markdown?.file, 'essay.md');
+    assert.ok(detail.markdown?.after.includes('Completely unrelated replacement sentence.'));
+    assert.throws(() => changes.pdf('md-doc', state.round!), /out of date/i);
+
+    // Visual PDF comparison rejects Markdown documents cleanly.
+    await assert.rejects(() => manuscripts.compareVersion('md-doc', root, 'HEAD', 'essay.md'), /not available for Markdown/i);
+
+    // Literal '%' in an image filename still resolves beside the origin file.
+    fs.writeFileSync(path.join(f.root, '50%.png'), Buffer.from([137, 80, 78, 71]));
+    const pctAsset = documentAssetPath({ path: root, origin: f.file }, 'essay.md', '50%.png');
+    assert.equal(pctAsset?.mime, 'image/png');
   } finally {
     await manuscripts.stop();
     f.cleanup();

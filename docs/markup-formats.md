@@ -60,6 +60,6 @@ A Markdown file is usually one file in a folder with other things, often without
 
 ## Delivery
 
-1. Typst projects: format detection, compile, diagnostics, source map, Typst Universe templates in **New paper → Templates** (format selector defaulting to LaTeX, `.tar.gz` starter extraction from `packages.typst.org/preview`), agent and review gates, editor highlighting, docs, tests with a real `typst` (skipped when missing) and CI installing a pinned Typst release.
+1. Typst projects: format detection, compile, diagnostics, source map, Typst Universe templates in **New document → Templates** (format selector defaulting to LaTeX, `.tar.gz` starter extraction from `packages.typst.org/preview`), agent and review gates, editor highlighting, docs, tests with a real `typst` (skipped when missing) and CI installing a pinned Typst release.
 2. Markdown: single-file mirrors with two-way sync, the rendered page with click-to-source, style and width presets (**Paper**, **GitHub**, **HotCRP** with word/character counts), local images, print to PDF, page annotations with line-based reanchoring and heading sections, reviews of agent edits as rendered blocks (with front-matter hiding, math normalization, local images and formatting-edit marks), and tests.
 3. Follow-up: version history and comparison for single-file documents, format-aware system requirements, section grouping from PDF bookmarks, citation checks and the library for Typst and Markdown.

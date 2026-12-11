@@ -266,7 +266,7 @@ try {
       return folder ? { canceled: false, filePaths: [folder] } : { canceled: true, filePaths: [] };
     };
   }, folder);
-  const paperMenu = page.getByRole('button', { name: /^Paper:|^文档：/ });
+  const paperMenu = page.getByRole('button', { name: /^Document:|^文档：/ });
   const importDialog = page.getByRole('dialog', { name: /^(New document|新建文档)$/ });
   const openFromSidebar = async () => { await paperMenu.click(); await page.getByRole('menuitem', { name: /^(Import or open|导入或打开)$/ }).click(); await importDialog.getByRole('button', { name: /^(Choose folder…|选择文件夹…)$/ }).click(); };
   const openFromFileMenu = () => application.evaluate(({ Menu }) => Menu.getApplicationMenu().getMenuItemById('open-folder').click());

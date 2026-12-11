@@ -203,8 +203,8 @@ export function ImportPanel({ api, agent, canRepair, source, onChooseFolder, onD
             ? <ChipSelect className="field-select" label={t('Main file')} value={form.main} disabled={locked} onChange={main => setForm(current => ({ ...current, main }))} display={form.main.split('/').at(-1) || t('Select')}
               options={draft.candidates.map(file => ({ value: file, label: file.split('/').at(-1)!, detail: file.includes('/') ? file.slice(0, file.lastIndexOf('/')) : undefined }))}/>
             : <input aria-label={t('Main file')} value={form.main} disabled={locked} onChange={event => setForm(current => ({ ...current, main: event.target.value }))} placeholder="main.tex" spellCheck={false}/>}</label>
-          {/* Typst documents have no TeX engine. */}
-          {!/\.typ$/i.test(form.main) && <label>{t('LaTeX engine')}<ChipSelect className="field-select" label={t('LaTeX engine')} value={form.engine} disabled={locked} onChange={engine => setForm(current => ({ ...current, engine }))} options={[{ value: 'pdflatex', label: 'pdfLaTeX' }, { value: 'xelatex', label: 'XeLaTeX' }, { value: 'lualatex', label: 'LuaLaTeX' }]}/></label>}</div>
+          {/* Typst and Markdown documents have no TeX engine. */}
+          {!/\.(?:typ|md|markdown)$/i.test(form.main) && <label>{t('LaTeX engine')}<ChipSelect className="field-select" label={t('LaTeX engine')} value={form.engine} disabled={locked} onChange={engine => setForm(current => ({ ...current, engine }))} options={[{ value: 'pdflatex', label: 'pdfLaTeX' }, { value: 'xelatex', label: 'XeLaTeX' }, { value: 'lualatex', label: 'LuaLaTeX' }]}/></label>}</div>
           {!draft.candidates.length && <p className="import-notice warn" role="alert"><Icon name="alert" size={15}/><span>{t('Could not detect a main file. Enter its path relative to the document folder.')}</span></p>}
           {draft.candidates.length > 1 && draft.phase === 'choose' && <p className="import-notice"><Icon name="info" size={15}/><span>{t('Several documents were found. Check the selected main document before continuing.')}</span></p>}
           {working && <BuildStatus draft={draft}/>}

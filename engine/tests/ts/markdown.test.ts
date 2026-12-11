@@ -110,3 +110,31 @@ it("hides front matter, normalizes math, renders local images and marks formatti
   expect(imgHtml).toContain('src="manuscript/asset?path=figs%2Fa.png&amp;doc=docs%2Fnotes.md"');
   expect(imgHtml).toContain('src="manuscript/asset?path=figs%2Fb.png&amp;doc=docs%2Fnotes.md"');
 });
+
+it("keeps fenced code blocks intact across blank lines and renders pure insertions/deletions cleanly", async () => {
+  const { createElement } = await import("react");
+  const { renderToStaticMarkup } = await import("react-dom/server");
+  const { MarkdownChange } = await import("../../src/web/MarkdownChange.tsx");
+  const { blockSpan } = await import("../../src/web/markdown-source.ts");
+
+  const doc = "Intro.\n\n```ts\nconst a = 1;\n\nconst b = 2;\n```\n\nOutro.\n";
+  const fence = blockSpan(doc, 4, 4);
+  expect(fence.text).toBe("```ts\nconst a = 1;\n\nconst b = 2;\n```");
+  expect(fence.line).toBe(3);
+
+  // Pure block insertion at EOF should show empty Before, not diff the untouched paragraph.
+  const beforeIns = "First paragraph.\n";
+  const afterIns = "First paragraph.\n\nSecond paragraph.\n";
+  const insUnit = { id: "c001", file: "notes.md", status: "modified", kind: "text", whole_file: false, ops: [["insert", 1, 1, 1, 3]], old_start: 1, old_end: 1, new_start: 2, new_end: 3, old_text: "", new_text: "\nSecond paragraph.\n", truncated: false } satisfies Unit;
+  const insHtml = renderToStaticMarkup(createElement(MarkdownChange, { sides: { file: "notes.md", before: beforeIns, after: afterIns }, units: [insUnit] }));
+  expect(insHtml).toContain("Not in the earlier version.");
+  expect(insHtml).toContain("<ins>Second paragraph.</ins>");
+  expect(insHtml).not.toContain("First paragraph.");
+
+  // Pure block deletion at EOF should show empty After, not diff the untouched paragraph.
+  const delUnit = { id: "c002", file: "notes.md", status: "modified", kind: "text", whole_file: false, ops: [["delete", 1, 3, 1, 1]], old_start: 2, old_end: 3, new_start: 1, new_end: 1, old_text: "\nSecond paragraph.\n", new_text: "", truncated: false } satisfies Unit;
+  const delHtml = renderToStaticMarkup(createElement(MarkdownChange, { sides: { file: "notes.md", before: afterIns, after: beforeIns }, units: [delUnit] }));
+  expect(delHtml).toContain("<del>Second paragraph.</del>");
+  expect(delHtml).toContain("Removed.");
+  expect(delHtml).not.toContain("First paragraph.");
+});

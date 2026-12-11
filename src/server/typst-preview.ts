@@ -8,6 +8,9 @@ import { relativeInside } from './note-location.ts';
 
 const MAX_TEXT_BYTES = 2_000_000;
 const MAX_PDF_BYTES = 64 * 1024 * 1024;
+const MAX_OVERLAY_FILES = 5_000;
+const MAX_OVERLAY_COPY_BYTES = 128 * 1024 * 1024;
+const SKIP_OVERLAY_DIRS = new Set(['.git', 'node_modules', 'build', '.venv', 'venv', 'dist', '.cache', 'target']);
 const TIMEOUT_MS = 15_000;
 
 export type TypstPreviewResult =
@@ -35,34 +38,57 @@ function safeProjectRelative(root: string, file: string): string {
 
 /** Builds a lightweight overlay of `root` where only `relFile` holds `text`,
  *  using hard links (zero extra bytes, valid inside Typst's `--root` sandbox)
- *  with a copy fallback across devices. Multi-file Typst projects (#include /
- *  #import) compile unsaved edits without touching the user's repository. */
-function makeOverlay(root: string, relFile: string, text: string): string {
-  const overlay = fs.mkdtempSync(path.join(os.tmpdir(), 'papilot-typst-live-'));
-  const targetRel = relFile.split('/');
-  const populate = (srcDir: string, dstDir: string, depth: number, onPath: boolean) => {
-    let entries: fs.Dirent[] = [];
-    try { entries = fs.readdirSync(srcDir, { withFileTypes: true }); } catch { return; }
-    for (const entry of entries) {
-      if (entry.name === '.git' || entry.name === 'node_modules') continue;
-      const from = path.join(srcDir, entry.name);
-      const to = path.join(dstDir, entry.name);
-      const matchesSegment = onPath && entry.name === targetRel[depth];
-      if (matchesSegment && depth === targetRel.length - 1) continue;
-      if (entry.isDirectory()) {
-        fs.mkdirSync(to, { recursive: true });
-        populate(from, to, depth + 1, matchesSegment);
-      } else if (entry.isFile()) {
-        try { fs.linkSync(from, to); }
-        catch { try { fs.copyFileSync(from, to); } catch { /* ignore unreadable */ } }
+ *  with a bounded copy fallback across devices. Multi-file Typst projects
+ *  (#include / #import) compile unsaved edits without touching the repository. */
+async function makeOverlay(root: string, relFile: string, text: string, signal: AbortSignal): Promise<string | null> {
+  const overlay = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'papilot-typst-live-'));
+  try {
+    const targetRel = relFile.split('/');
+    let fileCount = 0;
+    let copiedBytes = 0;
+    const populate = async (srcDir: string, dstDir: string, depth: number, onPath: boolean): Promise<boolean> => {
+      if (signal.aborted) return false;
+      let entries: fs.Dirent[] = [];
+      try { entries = await fs.promises.readdir(srcDir, { withFileTypes: true }); } catch { return true; }
+      for (const entry of entries) {
+        if (signal.aborted) return false;
+        if (SKIP_OVERLAY_DIRS.has(entry.name)) continue;
+        const from = path.join(srcDir, entry.name);
+        const to = path.join(dstDir, entry.name);
+        const matchesSegment = onPath && entry.name === targetRel[depth];
+        if (matchesSegment && depth === targetRel.length - 1) continue;
+        if (entry.isDirectory()) {
+          await fs.promises.mkdir(to, { recursive: true });
+          if (!(await populate(from, to, depth + 1, matchesSegment))) return false;
+        } else if (entry.isFile()) {
+          if (++fileCount > MAX_OVERLAY_FILES) {
+            throw Object.assign(new Error('This project has too many files for live preview.'), { statusCode: 400 });
+          }
+          try { await fs.promises.link(from, to); }
+          catch {
+            try {
+              const stat = await fs.promises.stat(from);
+              if (copiedBytes + stat.size > MAX_OVERLAY_COPY_BYTES) continue;
+              await fs.promises.copyFile(from, to);
+              copiedBytes += stat.size;
+            } catch { /* ignore unreadable */ }
+          }
+        }
       }
+      return true;
+    };
+    if (!(await populate(root, overlay, 0, true)) || signal.aborted) {
+      await fs.promises.rm(overlay, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }).catch(() => undefined);
+      return null;
     }
-  };
-  populate(root, overlay, 0, true);
-  const dstLeaf = path.join(overlay, ...targetRel);
-  fs.mkdirSync(path.dirname(dstLeaf), { recursive: true });
-  fs.writeFileSync(dstLeaf, text, 'utf8');
-  return overlay;
+    const dstLeaf = path.join(overlay, ...targetRel);
+    await fs.promises.mkdir(path.dirname(dstLeaf), { recursive: true });
+    await fs.promises.writeFile(dstLeaf, text, 'utf8');
+    return overlay;
+  } catch (error) {
+    await fs.promises.rm(overlay, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }).catch(() => undefined);
+    throw error;
+  }
 }
 
 /** Compiles an unsaved Typst editor buffer directly to PDF bytes in memory
@@ -77,6 +103,7 @@ export async function compileTypstPreview(options: {
   signal?: AbortSignal;
 }): Promise<TypstPreviewResult> {
   const { projectId, root, text, signal } = options;
+  if (signal?.aborted) return { ok: false, aborted: true };
   if (typeof text !== 'string' || Buffer.byteLength(text, 'utf8') > MAX_TEXT_BYTES) {
     throw Object.assign(new Error('This source file is too large for live preview.'), { statusCode: 400 });
   }
@@ -96,7 +123,12 @@ export async function compileTypstPreview(options: {
   let overlay: string | null = null;
   try {
     if (controller.signal.aborted) return { ok: false, aborted: true };
-    const compileRoot = useStdin ? root : (overlay = makeOverlay(root, file, text));
+    let compileRoot = root;
+    if (!useStdin) {
+      overlay = await makeOverlay(root, file, text, controller.signal);
+      if (!overlay || controller.signal.aborted) return { ok: false, aborted: true };
+      compileRoot = overlay;
+    }
     const inputArg = useStdin ? '-' : (main.startsWith('-') ? './' + main : main);
     const args = ['compile', '--root', compileRoot, '--diagnostic-format', 'short', '-f', 'pdf', inputArg, '-'];
 
@@ -159,8 +191,8 @@ export async function compileTypstPreview(options: {
         });
       });
 
+      child.stdin.on('error', () => { /* child may exit early on syntax error or ENOENT */ });
       if (useStdin) {
-        child.stdin.on('error', () => { /* child may exit early on syntax error */ });
         child.stdin.end(text, 'utf8');
       } else {
         child.stdin.end();
@@ -170,7 +202,7 @@ export async function compileTypstPreview(options: {
     signal?.removeEventListener('abort', onAbort);
     if (inFlight.get(projectId) === controller) inFlight.delete(projectId);
     if (overlay) {
-      await fs.promises.rm(overlay, { recursive: true, force: true }).catch(() => undefined);
+      await fs.promises.rm(overlay, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }).catch(() => undefined);
     }
   }
 }

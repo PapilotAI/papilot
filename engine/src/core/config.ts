@@ -313,8 +313,8 @@ function typstRoots(root: string, directories: string[]) {
     fs.readdirSync(path.join(root, directory)).filter((name) => name.endsWith(".typ")).map((name) => path.posix.join(directory, name)));
   const used = new Set<string>();
   for (const file of files)
-    for (const match of read(root, file).matchAll(/#(?:include|import)\s+"([^"]+\.typ)"/g))
-      used.add(path.posix.normalize(path.posix.join(path.posix.dirname(file), match[1])));
+    for (const match of read(root, file).matchAll(/#(?:include|import)(?:\s*\(\s*|\s+)"([^"]+\.typ)"/gi))
+      used.add(match[1].startsWith("/") ? path.posix.normalize(match[1].replace(/^\/+/, "")) : path.posix.normalize(path.posix.join(path.posix.dirname(file), match[1])));
   return files.filter((file) => !used.has(file));
 }
 function latexmkrcCandidates(docDir: string) {

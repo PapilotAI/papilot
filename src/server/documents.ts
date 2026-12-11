@@ -32,7 +32,7 @@ export function documentAssetPath(project: Pick<Project, 'path' | 'origin'>, doc
   const cleaned = rawPath.trim().split(/[?#]/, 1)[0];
   if (!cleaned || cleaned.includes('\0') || cleaned.startsWith('/') || cleaned.startsWith('\\') || cleaned.startsWith('//') || /^[a-z][a-z\d+.-]*:/i.test(cleaned)) return null;
   let decoded: string;
-  try { decoded = decodeURIComponent(cleaned); } catch { return null; }
+  try { decoded = decodeURIComponent(cleaned); } catch { decoded = cleaned; }
   if (!decoded || decoded.includes('\0') || path.isAbsolute(decoded) || /^[a-z]:[\\/]/i.test(decoded)) return null;
   const origin = project.origin ?? documentOrigin(project.path);
   let realBase: string;
@@ -164,7 +164,11 @@ export class DocumentSync {
     const origin = readOrigin(project.path);
     if (!origin) return false;
     let theirs: Buffer, ours: Buffer;
-    try { theirs = fs.readFileSync(origin.file); ours = fs.readFileSync(mirror); } catch { return false; }
+    try { theirs = fs.readFileSync(origin.file); ours = fs.readFileSync(mirror); }
+    catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false;
+      throw error;
+    }
     const [their, our] = [hash(theirs), hash(ours)];
     if (their === our) { if (origin.synced !== our) writeOrigin(project.path, { ...origin, synced: our }); return false; }
     if (their === origin.synced) {

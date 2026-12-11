@@ -2140,9 +2140,9 @@
     "model": "gemini-4-argon-medium"
   },
   "Document controls": {
-    "revision": "95ba6cdd2333ba9ee36930be866e103bbcedad7fcfed028b0c66f02d089eef94",
+    "revision": "a921b7b2d016670a98b5f478e60989d6c0a2a325d4d16bfe0da3260fb659ef64",
     "textHash": "b227cc816d691101128735ad1d84d7da6b73c5f4f7b42b494d5fafdf96e0af56",
-    "model": "gemini-4-neon-medium"
+    "model": "Gemini 4 Carbon (Medium)"
   },
   "Document edits": {
     "revision": "eec0507488b48e89439f83c307dfbb25627867d67ff597b2d0048c36caba60cf",
@@ -3283,6 +3283,11 @@
     "revision": "6e86c8c65cafa5f28f6e889b9b71ce6cebee85130d0d9b3174ff1bacbd4d21bd",
     "textHash": "cdfa60dce22bef1c41aa2b83d3e82c1177825a9381bc468c5f5ed960b6ab916a",
     "model": "gemini-4-argon-medium"
+  },
+  "Mark to delete": {
+    "revision": "5cf8d59e2c93ab51ff429aeacb82a2eaf45aefd06773fee58d7463f115c78bbc",
+    "textHash": "0148f9e983401adb1b6bba2c20c3c02e78f0d727c0c293627cea02b6517332c6",
+    "model": "Gemini 4 Carbon (Medium)"
   },
   "Marked region": {
     "revision": "ae1b02c3ddac927d544ca3119639a433ec653a18380b4c53474d9c9e61f65ca9",
@@ -4725,9 +4730,9 @@
     "model": "Gemini 4 Carbon (Medium)"
   },
   "Quick notes": {
-    "revision": "b63378f3144ae70ec50e3df1c9a17c11cbb66a2893ebf43112d6554f624062d0",
+    "revision": "993ae4895f1dd932101c15e305578a4962eb1c038ee2c1d5ade6a2f35fa1502a",
     "textHash": "a4b5be086bf1c3f4463bacdf35a555c43ec4e0afcc08948778389173421805ce",
-    "model": "gemini-4-argon-medium"
+    "model": "Gemini 4 Carbon (Medium)"
   },
   "Quote in chat": {
     "revision": "8191e4d270eed406f93dd350c33897ac649261c77ba8549ba3fc7d4b5c54274e",
@@ -5230,7 +5235,7 @@
     "model": "gemini-4-argon-medium"
   },
   "Review": {
-    "revision": "1d0c904b89b8b59c62fdb78760fbfa94bef531de4cfda383e71f42cc36191af4",
+    "revision": "9b8f3fd9030daef613679e7fb2dde865f5aa5d57b1f6f14ad59ad4c3e6e0d266",
     "textHash": "15ec3a6c6e4dae1f716f39c16ddc3acd17697f471fcb1aedb2ab7b76c8a7ee17",
     "model": "Gemini 4 Carbon (Medium)"
   },
@@ -6449,6 +6454,16 @@
     "textHash": "729869e7b1217abd55c5f7042d537134b9108df3a4c3ff008dbecd589eb791dd",
     "model": "gemini-4-argon-medium"
   },
+  "The review could not be loaded.": {
+    "revision": "636ea82bcd0b3e4425d0fa9f7b0de818fddfc489ca1a04fc3cd005bfe689a1c8",
+    "textHash": "bbf82f869149466a5f2e60d2a87afa6cfb507093209b9d2a6dcbe3f1fa95cf64",
+    "model": "Gemini 4 Carbon (Medium)"
+  },
+  "The review is taking longer than expected.": {
+    "revision": "d943cf5c7cd6ee2e02b8444d1c966e9780bebb4805fb52e0b16738319905b078",
+    "textHash": "79779772bacd692627b2b862225a72ada0f2347a6dacec73a30a277e6432b12d",
+    "model": "Gemini 4 Carbon (Medium)"
+  },
   "The skill must contain instructions.": {
     "revision": "b97c40df9e6ed491cf802f93d63412e8eaab658b421beb33504fff0a98d97b41",
     "textHash": "7d078d503914212a90d37e031c0de463aa87063969d2a3643019abb8eec2411f",
@@ -6758,6 +6773,11 @@
     "revision": "7b78986890a2bfb288dffeb6a98ccd58779fd36dbb365faf3626f1a657d9c17b",
     "textHash": "26684f4eff3825c0254cd56e66cc7317cd102c1d6bae1e8a961b67ac4427dcd2",
     "model": "codex-reviewed"
+  },
+  "Uncommitted changes": {
+    "revision": "dfed6c0e863abd2a9023d53cc23ad5fc548daeb703fd45e353c9ee657c7f6cb0",
+    "textHash": "2503da61a7cb4845d8bd85de1a3fd6b0207bb2ed7d53cec6ed8a596013f20abf",
+    "model": "Gemini 4 Carbon (Medium)"
   },
   "Uncommitted changes in the PDF": {
     "revision": "984213d2dcfba89d8c4f8feffd27569caf369b5e77b058cc0ddcfa7b2173a244",

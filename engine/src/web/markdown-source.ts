@@ -173,16 +173,60 @@ export function markRanges(ranges: SourceRange[], tag: "ins" | "del") {
 }
 
 /** The whole blocks around lines `start`–`end` (1-based, inclusive): the text
- *  up to the blank lines that separate a block from its neighbours. */
+ *  up to the blank lines that separate a block from its neighbours, keeping
+ *  fenced code blocks and multi-line `$$` math blocks intact across blank lines. */
 export function blockSpan(text: string, start: number, end: number) {
   const lines = text.split("\n"), blank = (k: number) => !lines[k]?.trim();
-  let first = Math.max(0, Math.min(start, lines.length) - 1), last = Math.max(first, Math.min(end, lines.length) - 1);
-  if (!(blank(first) && first === last)) {
-    while (first > 0 && !blank(first - 1)) first--;
-    while (last + 1 < lines.length && !blank(last + 1)) last++;
+  const fenced: [number, number][] = [];
+  let open: { marker: string; start: number } | null = null;
+  for (let i = 0; i < lines.length; i++) {
+    const trimmed = lines[i].trimStart();
+    if (!open) {
+      const code = trimmed.match(/^(`{3,}|~{3,})/);
+      if (code) { open = { marker: code[1], start: i }; continue; }
+      if (/^\$\$[ \t]*$/.test(trimmed)) { open = { marker: "$$", start: i }; continue; }
+    } else if (open.marker === "$$") {
+      if (/^\$\$[ \t]*$/.test(trimmed)) { fenced.push([open.start, i]); open = null; }
+    } else if (trimmed.startsWith(open.marker) && new RegExp(`^${open.marker[0]}{${open.marker.length},}[ \\t]*$`).test(trimmed)) {
+      fenced.push([open.start, i]); open = null;
+    }
   }
-  while (first < last && blank(first)) first++;
-  while (last > first && blank(last)) last--;
+  if (open) fenced.push([open.start, lines.length - 1]);
+  const expandFences = (lo: number, hi: number): [number, number] => {
+    let a = lo, b = hi, changed = true;
+    while (changed) {
+      changed = false;
+      for (const [fStart, fEnd] of fenced) {
+        if (fStart <= b && fEnd >= a && (fStart < a || fEnd > b)) {
+          a = Math.min(a, fStart); b = Math.max(b, fEnd); changed = true;
+        }
+      }
+    }
+    return [a, b];
+  };
+  let [first, last] = expandFences(
+    Math.max(0, Math.min(start, lines.length) - 1),
+    Math.max(0, Math.min(end, lines.length) - 1),
+  );
+  if (last < first) last = first;
+  const insideFence = (k: number) => fenced.some(([fStart, fEnd]) => k >= fStart && k <= fEnd);
+  // Trim separator blank lines at the edges of the changed range before
+  // expanding outward, so an insertion/deletion that includes its separating
+  // blank line never pulls in an untouched neighbouring paragraph.
+  while (first < last && blank(first) && !insideFence(first)) first++;
+  while (last > first && blank(last) && !insideFence(last)) last--;
+  if (!(blank(first) && first === last && !insideFence(first))) {
+    while (first > 0 && (!blank(first - 1) || insideFence(first - 1))) {
+      first--;
+      [first, last] = expandFences(first, last);
+    }
+    while (last + 1 < lines.length && (!blank(last + 1) || insideFence(last + 1))) {
+      last++;
+      [first, last] = expandFences(first, last);
+    }
+  }
+  while (first < last && blank(first) && !insideFence(first)) first++;
+  while (last > first && blank(last) && !insideFence(last)) last--;
   const offset = lines.slice(0, first).reduce((sum, line) => sum + line.length + 1, 0);
   const slice = lines.slice(first, last + 1).join("\n");
   return { text: blank(first) && first === last ? "" : slice, line: first + 1, offset };

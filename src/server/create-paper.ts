@@ -40,7 +40,7 @@ Summarize your findings and next steps here.
 \end{document}
 `;
 const ignores = '*.aux\n*.log\n*.fls\n*.fdb_latexmk\n*.synctex.gz\n*.toc\n*.out\nmain.pdf\n.DS_Store\n';
-const typstIgnores = 'main.pdf\n.DS_Store\n';
+const typstIgnores = (main = 'main.typ') => `${main.replace(/\.typ$/i, '.pdf')}\n.DS_Store\n`;
 type Input = { id?: unknown; name?: unknown; parent?: unknown; template?: unknown; example?: unknown };
 type Receipt = { id: string; name: string; parent: string; root: string; dev: number; ino: number; prepared: boolean; example?: boolean; template?: TemplateChoice & { sha256: string } };
 const starterFiles = (example: boolean) => new Map<string, string | Buffer>([['main.tex', example ? EXAMPLE_PAPER_SOURCE : NEW_PAPER_SOURCE], ['.gitignore', ignores]]);
@@ -102,7 +102,7 @@ export class PaperCreations {
       const downloaded = await this.universe!.download(template, saved?.template?.sha256);
       chosen = downloaded.template;
       starter = new Map<string, string | Buffer>(downloaded.files);
-      if (!starter.has('.gitignore')) starter.set('.gitignore', chosen.format === 'typst' ? typstIgnores : ignores);
+      if (!starter.has('.gitignore')) starter.set('.gitignore', chosen.format === 'typst' ? typstIgnores(chosen.main) : ignores);
     }
     if (saved) {
       receipt = saved;

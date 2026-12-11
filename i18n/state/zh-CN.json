@@ -500,9 +500,9 @@
     "model": "gemini-4-argon-medium"
   },
   "Document controls": {
-    "revision": "c3ebea257a9fa7ff1d7e411ec9993d435d950d53a96896d1ffd34e924ba44627",
-    "textHash": "26e19635c1bef1cc7809727a1b655afb956d1ce3d4d6172ebe8e9369907e7c4d",
-    "model": "gemini-4-neon-medium"
+    "revision": "59de64ecdd4289b6ebc864a66a94bfe12874ce3b56866b37399731a09a5b0f1d",
+    "textHash": "3e2974fbea03a66083b690ab3c4a366950a37135fb12bf76f7fff174d8339f22",
+    "model": "Gemini 4 Carbon (Medium)"
   },
   "Done": {
     "revision": "f455889409343f716095599425a31c14ebd614710094671ec88b7ac198e5c24a",
@@ -758,6 +758,11 @@
     "revision": "0f7fbaa5e69122476374fc81a60664de05f66f397726e0f052f139fbf121da2a",
     "textHash": "64b703661cf62020559600673f9c74aa80bdaf819d4831f432e1044dd3265e6b",
     "model": "gemini-4-neon-medium"
+  },
+  "Mark to delete": {
+    "revision": "b8e1e5e9bf9c1b426461a6cc09045a16006fe79f9671cc0c4eecff763b6a61b6",
+    "textHash": "03890c590556c4aa68cf1323f05ef2a2a0a7639eeb585cc2fee922a289dee968",
+    "model": "Gemini 4 Carbon (Medium)"
   },
   "Match bibliography entries with your Zotero libraries by citation key, DOI or title, and use their PDFs. Zotero is never changed.": {
     "revision": "022e312c74a8e731dfc113804e991386baa3a28e5e1e250f75653a769ca15596",
@@ -1509,6 +1514,16 @@
     "textHash": "949a70261f18e7937d2eb83fc1fa69477d40a11d1b6bfebd73bbab584bd3ef6c",
     "model": "codex"
   },
+  "The review could not be loaded.": {
+    "revision": "903d0bcc511520dec5a466f6a4fa6c0b18556fd02e603848ce41d28b75661ed1",
+    "textHash": "f4adbedf84d99020866089a7a6a591d8e4149cd44fb73bdb4f2965f78c0bda8f",
+    "model": "Gemini 4 Carbon (Medium)"
+  },
+  "The review is taking longer than expected.": {
+    "revision": "7a26d5c44848fff4582f9061fe666e662ad4f930d34e261e5debcad4ae1f7867",
+    "textHash": "bdf0678a852be1d9f8b2c80caf98535beab0de00ed04c5707df7a8fe55d6e326",
+    "model": "Gemini 4 Carbon (Medium)"
+  },
   "The task needs conflict resolution before it can be applied. See the conversation.": {
     "revision": "571b6d59071f40d5c68b540490e287bec6748cf23b4df09cda4c50df9ca7a8d3",
     "textHash": "f92e019041263d8feb1f0078956c943a33d1eca8b705264231563b9dea0827ca",
@@ -1588,6 +1603,11 @@
     "revision": "9a27d25f562e148860cb4288a657de90388a21b24134750f84c722a39e4d72a5",
     "textHash": "37528ee62e2ba5a8e9f2ff22edde676f3c84a72d4cf2487557d5158848f9046a",
     "model": "codex"
+  },
+  "Uncommitted changes": {
+    "revision": "ddabf1965184ee7fb54f08669a40c0783c1ff5fa790eaacbc5d159d231bf166b",
+    "textHash": "8d36692d78509325708ca58d3854663a24913ec204d302b17f201c8f2bf41bc7",
+    "model": "Gemini 4 Carbon (Medium)"
   },
   "Unknown Papilot action.": {
     "revision": "1ca2b2efadab74bdb5bc154c27734a747549b450159aba1300104eee977f4916",

@@ -52,7 +52,7 @@ export function editedRanges(before: string, after: string) {
 
 const Side = memo(function Side({ text, line, ranges, side, file }: { text: string; line: number; ranges: SourceRange[]; side: "before" | "after"; file: string }) {
   const tag = side === "before" ? "del" : "ins";
-  const rehype = useMemo(() => [markMathRanges(ranges, tag), rehypeKatex, sourceLines(line), markRanges(ranges, tag)], [line, ranges, tag]);
+  const rehype = useMemo(() => [markMathRanges(ranges, tag), [rehypeKatex, { strict: "ignore", trust: false }] as [typeof rehypeKatex, { strict: string; trust: boolean }], sourceLines(line), markRanges(ranges, tag)], [line, ranges, tag]);
   const components = useMemo(() => buildComponents(file), [file]);
   return <div className={`side ${side} markdown-side`} aria-label={side === "before" ? t("Before") : t("After")}>
     {text ? <ReactMarkdown remarkPlugins={[remarkGfm, remarkMath]} rehypePlugins={rehype} urlTransform={urlTransform} components={components}>{text}</ReactMarkdown>
@@ -75,8 +75,19 @@ export function MarkdownChange({ sides, units, resolved }: {
     const touchesFrontMatter = oldStart <= frontMatterEndLine(rawBefore) || newStart <= frontMatterEndLine(rawAfter);
     const beforeSource = touchesFrontMatter ? rawBefore : withoutFrontMatter(rawBefore);
     const afterSource = touchesFrontMatter ? rawAfter : withoutFrontMatter(rawAfter);
-    const beforeSpan = blockSpan(beforeSource, oldStart, oldEnd);
-    const afterSpan = blockSpan(afterSource, newStart, newEnd);
+    const spanEnd = (span: { text: string; line: number }) => span.line + span.text.split("\n").length - 1;
+    const allOps = text.flatMap((u) => u.ops ?? []);
+    const onlyInserted = text.every((u) => u.status === "added" || (u.old_text === "" && (u.ops ?? []).every((op) => op[1] === op[2]))) && allOps.length > 0;
+    const onlyDeleted = text.every((u) => u.status === "deleted" || (u.new_text === "" && (u.ops ?? []).every((op) => op[3] === op[4]))) && allOps.length > 0;
+    let beforeSpan = blockSpan(beforeSource, oldStart, oldEnd);
+    let afterSpan = blockSpan(afterSource, newStart, newEnd);
+    // Pure whole-block insertions/deletions have a clamped 1-line anchor on the
+    // empty side; do not pull an untouched neighbouring paragraph into the diff.
+    if (onlyInserted && (!afterSpan.text || (afterSpan.line >= newStart && spanEnd(afterSpan) <= newEnd))) {
+      beforeSpan = { text: "", line: oldStart, offset: 0 };
+    } else if (onlyDeleted && (!beforeSpan.text || (beforeSpan.line >= oldStart && spanEnd(beforeSpan) <= oldEnd))) {
+      afterSpan = { text: "", line: newStart, offset: 0 };
+    }
     const beforeText = normalizeMath(beforeSpan.text, true);
     const afterText = normalizeMath(afterSpan.text, true);
     return {

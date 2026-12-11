@@ -168,4 +168,22 @@ test('compileTypstPreview compiles unsaved root and included edits without modif
   // 4. Repository files on disk remain completely untouched
   assert.equal(fs.readFileSync(path.join(dir, 'main.typ'), 'utf8'), originalMain);
   assert.equal(fs.readFileSync(path.join(dir, 'sections/body.typ'), 'utf8'), originalBody);
+
+  // 5. Pre-aborted signal returns aborted immediately without spawning typst
+  const aborted = new AbortController();
+  aborted.abort();
+  const abortedRes = await compileTypstPreview({
+    projectId: 'p-abort', root: dir, document: 'main.typ', file: 'sections/body.typ', text: 'ignored', signal: aborted.signal,
+  });
+  assert.deepEqual(abortedRes, { ok: false, aborted: true });
+});
+
+test('markupBodyFiles resolves Typst root-relative and parenthesized includes', async () => {
+  const { markupBodyFiles } = await import('../engine/src/core/markup.ts');
+  const files: Record<string, string> = {
+    'docs/main.typ': '#include "/chapters/a.typ"\n#include("sub/b.typ")\n',
+    'chapters/a.typ': 'A\n',
+    'docs/sub/b.typ': 'B\n',
+  };
+  assert.deepEqual(markupBodyFiles(f => files[f], 'docs/main.typ'), ['chapters/a.typ', 'docs/main.typ', 'docs/sub/b.typ']);
 });

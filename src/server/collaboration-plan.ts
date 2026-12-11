@@ -81,7 +81,7 @@ function listTexFiles(root: string, maxFiles = 80): string[] {
       const nextRel = rel ? `${rel}/${entry.name}` : entry.name;
       const full = path.join(dir, entry.name);
       if (entry.isDirectory()) walk(full, nextRel);
-      else if (entry.isFile() && /\.(tex|typ|md|bib|sty|cls)$/i.test(entry.name)) results.push(nextRel);
+      else if (entry.isFile() && /\.(tex|typ|md|markdown|bib|sty|cls)$/i.test(entry.name)) results.push(nextRel);
     }
   };
   walk(root, '');
@@ -149,7 +149,7 @@ function findQuoteLines(content: string, quote: string): [number, number] | null
 function candidateFileFromWhere(where: string, texFiles: string[]): string | null {
   const trimmed = where.trim();
   if (!trimmed) return null;
-  const match = trimmed.match(/([^\s:,()]+\.(?:tex|typ|md|bib|sty|cls))/i);
+  const match = trimmed.match(/([^\s:,()]+\.(?:tex|typ|md|markdown|bib|sty|cls))/i);
   if (match) {
     const found = match[1].replaceAll('\\', '/').replace(/^\.\//, '');
     if (texFiles.includes(found)) return found;

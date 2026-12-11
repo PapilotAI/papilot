@@ -20,7 +20,7 @@ Papilot 运行在你自己的电脑（macOS、Windows 或 Linux）上，文稿�
 3. **打开文档或从模板新建。** 点击 **New document**（或 **Import or open**）：
    - **Open existing folder**（`File › Open Document…`，`⌘O` / `Ctrl+O`）直接在原文件夹就地编辑，并在需要时自动初始化本地 Git 历史。
    - **Import a copy** 会将文件夹、ZIP、arXiv 链接、公开 GitHub 仓库或只读 Overleaf 链接复制为独立副本；如果导入可编辑 Overleaf 项目且希望双向同步，保持开启 **Keep in sync with Overleaf**。
-   - **Templates** 可从离线可用的 **Example project** 或 [Papilot Universe](https://papilot.ai/universe/) 模板库创建开箱即编译的新论文。详见[论文导入与模板](papers-and-templates.md)。
+   - **Templates** 可从离线可用的 **Example project** 或 [Papilot Universe](https://papilot.ai/universe/) / Typst Universe 模板库创建开箱即用的新文档。详见[文档导入与模板](papers-and-templates.md)。
 
 4. **直接在 PDF 上指出要改什么。** 在 **Manuscript** 视图中，使用 PDF 旁边的标注工具栏（手机端位于底部）：
    - 选 **Note**（`T`）划选句子，或选 **Region**（`M`）框选公式、表格或插图，写下修改要求（使用 **Select** `V` 划选文字后也可点击旁边的 **Add note**）。

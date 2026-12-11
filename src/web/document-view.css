@@ -6,10 +6,12 @@
 .document-view{flex:1;min-height:0;display:flex;flex-direction:column;background:var(--canvas)}
 .document-scroll{position:absolute;inset:0;overflow:auto;overscroll-behavior:contain;background:var(--canvas);padding:20px 16px 64px;outline:none}
 @media (min-width:681px){.document-scroll{scrollbar-gutter:stable}}
-.document-page-wrap{position:relative;max-width:calc(72ch + 112px);margin:0 auto}
-.document-page-wrap[data-width="narrow"]{max-width:calc(58ch + 112px)}
-.document-page-wrap[data-width="standard"]{max-width:calc(72ch + 112px)}
-.document-page-wrap[data-width="wide"]{max-width:calc(92ch + 112px)}
+/* Calibrated to ~58 / 72 / 92 characters at the 16–17px reading size plus 112px
+   page padding, rather than `ch` which would measure against :root's 11px UI font. */
+.document-page-wrap{position:relative;max-width:820px;margin:0 auto}
+.document-page-wrap[data-width="narrow"]{max-width:680px}
+.document-page-wrap[data-width="standard"]{max-width:820px}
+.document-page-wrap[data-width="wide"]{max-width:1040px}
 .document-page-wrap[data-width="full"]{max-width:none}
 .document-counts{flex:none;margin-inline-end:6px;padding:0 8px;height:22px;display:inline-flex;align-items:center;border-radius:999px;background:var(--bg-muted);color:var(--text-2);font:500 11px/1 var(--mono);font-variant-numeric:tabular-nums;white-space:nowrap}
 .document-page{box-sizing:border-box;width:100%;padding:48px 56px;background:var(--pdf-page);color:var(--text);border:0;border-radius:0;
@@ -29,7 +31,7 @@
 .document-page-wrap[data-style="github"] .document-page :where(blockquote){
   padding:0 1em;border-inline-start:.25em solid var(--line-strong);color:var(--text-2);
 }
-.document-page-wrap[data-style="github"] .document-page :where(code){
+.document-page-wrap[data-style="github"] .document-page :where(:not(pre) > code){
   font-size:85%;padding:.2em .4em;border-radius:6px;
 }
 .document-page-wrap[data-style="github"] .document-page :where(pre){
@@ -57,7 +59,7 @@
   background:var(--bg-subtle);border-radius:0 var(--r-sm) var(--r-sm) 0;color:var(--text-2);
 }
 .document-page-wrap[data-style="hotcrp"] .document-page :where(blockquote > :last-child){margin-bottom:0}
-.document-page-wrap[data-style="hotcrp"] .document-page :where(code){font-size:.86em}
+.document-page-wrap[data-style="hotcrp"] .document-page :where(:not(pre) > code){font-size:.86em}
 .document-page-wrap[data-style="hotcrp"] .document-page :where(pre){padding:10px 12px;font-size:13px}
 .document-page-wrap[data-style="hotcrp"] .document-page :where(table){font-size:13px}
 .document-page-wrap[data-style="hotcrp"] .document-page :where(th,td){padding:3px 8px}
@@ -145,7 +147,7 @@
   .document-page{
     padding:0!important;border:0!important;border-radius:0!important;box-shadow:none!important;
     background:#fff!important;color:#111!important;font-size:11pt;line-height:1.55;
-    --bg:#fff;--bg-muted:#f5f5f5;--pdf-page:#fff;--text:#111;--text-2:#444;--text-3:#666;--line:#d8d8d8;--line-strong:#bbb;--accent:#0b5cad;
+    --bg:#fff;--bg-muted:#f5f5f5;--bg-subtle:#f7f7f7;--pdf-page:#fff;--text:#111;--text-2:#444;--text-3:#666;--line:#d8d8d8;--line-strong:#bbb;--accent:#0b5cad;
   }
   .document-page .source-passage{background:none!important;box-shadow:none!important}
   .document-page :where(h1,h2,h3,h4,h5,h6){break-after:avoid;page-break-after:avoid}

@@ -26,21 +26,24 @@ export function useTypstLivePreview({ projectId, document, buildKey, draft, toke
   const [preview, setPreview] = useState<{ url: string; projectId: string; document: string } | null>(null);
   const currentUrl = useRef<string | null>(null);
   const lastCompiled = useRef<string>('');
-  const revokeTimers = useRef<ReturnType<typeof setTimeout>[]>([]);
+  const revokeTimers = useRef(new Set<ReturnType<typeof setTimeout>>());
 
   const swapUrl = (next: { url: string; projectId: string; document: string } | null) => {
     const prev = currentUrl.current;
     currentUrl.current = next?.url ?? null;
     setPreview(next);
     if (prev && prev !== next?.url) {
-      const timer = setTimeout(() => URL.revokeObjectURL(prev), 5000);
-      revokeTimers.current.push(timer);
+      const timer = setTimeout(() => {
+        revokeTimers.current.delete(timer);
+        URL.revokeObjectURL(prev);
+      }, 5000);
+      revokeTimers.current.add(timer);
     }
   };
 
   useEffect(() => () => {
     for (const timer of revokeTimers.current) clearTimeout(timer);
-    revokeTimers.current = [];
+    revokeTimers.current.clear();
     if (currentUrl.current) { URL.revokeObjectURL(currentUrl.current); currentUrl.current = null; }
   }, []);
 
@@ -60,7 +63,7 @@ export function useTypstLivePreview({ projectId, document, buildKey, draft, toke
 
   useEffect(() => {
     if (!active || !draft || !draft.dirty) return;
-    const signature = `${projectId}:${document}:${draft.file}:${draft.text}`;
+    const signature = `${projectId}:${document}:${buildKey ?? ''}:${draft.file}:${draft.text}`;
     if (signature === lastCompiled.current) return;
     const controller = new AbortController();
     const timer = setTimeout(() => {
@@ -86,7 +89,7 @@ export function useTypstLivePreview({ projectId, document, buildKey, draft, toke
       })();
     }, DEBOUNCE_MS);
     return () => { clearTimeout(timer); controller.abort(); };
-  }, [active, projectId, document, draft?.file, draft?.text, draft?.dirty, token]);
+  }, [active, projectId, document, buildKey, draft?.file, draft?.text, draft?.dirty, token]);
 
   return preview && preview.projectId === projectId && preview.document === document ? preview.url : null;
 }

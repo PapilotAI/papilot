@@ -867,6 +867,9 @@ export class Manuscripts extends EventEmitter {
     signal?.throwIfAborted();
     const currentTree = await this.snapshot(root);
     signal?.throwIfAborted();
+    if ((await engine()).loadProject(root, undefined, document).format === 'markdown') {
+      throw Object.assign(new Error('Visual PDF comparison is not available for Markdown documents.'), { statusCode: 400 });
+    }
     const { project, old, current } = await buildHistoryPair(root, version, currentTree, document, signal);
     signal?.throwIfAborted();
     const oldKey = previewKey(old.key, old.pdf, old.root), currentKey = previewKey(current.key, current.pdf, current.root);

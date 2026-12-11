@@ -94,7 +94,7 @@ function texFiles(root: string) {
       if (entry.name.startsWith('.') || SKIP_DIRS.has(entry.name)) continue;
       const rel = dir ? `${dir}/${entry.name}` : entry.name;
       if (entry.isDirectory()) walk(rel, depth + 1);
-      else if (/\.(?:tex|typ|md|bib)$/i.test(entry.name)) found.push(rel);
+      else if (/\.(?:tex|typ|md|markdown|bib)$/i.test(entry.name)) found.push(rel);
     }
   };
   try { walk('', 0); } catch { /* An unreadable folder lists nothing. */ }

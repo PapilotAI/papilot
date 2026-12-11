@@ -529,6 +529,9 @@ export const DocumentView = forwardRef<DocumentViewHandle, {
     return () => document.removeEventListener('keydown', onKeyDown);
   }, [editing, wheel, locked, passage, tool, stamps, railTools, lockSlot, pickTool]);
 
+  const coarsePointer = typeof window !== 'undefined' && typeof window.matchMedia === 'function' && window.matchMedia('(pointer: coarse)').matches;
+  const pillTool = tool === 'select' || (coarsePointer && (tool === 'note' || tool === 'delete' || tool === 'magic'));
+
   useEffect(() => {
     let frame = 0;
     const onSelectionChange = () => {
@@ -536,19 +539,20 @@ export const DocumentView = forwardRef<DocumentViewHandle, {
       cancelAnimationFrame(frame);
       frame = requestAnimationFrame(() => {
         const next = readCurrentSelection();
-        setSelection(tool === 'select' ? next : null);
+        setSelection(pillTool ? next : null);
       });
     };
     document.addEventListener('selectionchange', onSelectionChange);
     return () => { cancelAnimationFrame(frame); document.removeEventListener('selectionchange', onSelectionChange); };
-  }, [editing, tool, readCurrentSelection]);
+  }, [editing, pillTool, readCurrentSelection]);
 
   const handleArticlePointerUp = useCallback((event: React.PointerEvent) => {
+    if (event.pointerType === 'touch') return;
     if (tool !== 'note' && tool !== 'delete' && tool !== 'magic') return;
     if (editing || wheel || noteLocked) return;
     const draft = readCurrentSelection();
     if (!draft) return;
-    mark(draft, tool, event.pointerType === 'touch' ? undefined : { x: event.clientX, y: event.clientY });
+    mark(draft, tool, { x: event.clientX, y: event.clientY });
   }, [tool, editing, wheel, noteLocked, readCurrentSelection, mark]);
 
   async function saveNewNote(comment: string, action: 'keep' | 'close' | 'quote') {
@@ -648,12 +652,12 @@ export const DocumentView = forwardRef<DocumentViewHandle, {
       {onCreate && <PdfToolRail tool={tool} onTool={pickTool} tools={railTools} group={group} onGroup={onGroupChange} disabled={noteLocked} editing={Boolean(editing)} stamps={stamps} locked={locked} onLock={lockSlot} history={railHistory} sourceTool={Boolean(onSource)}/>}
       <div className="pdf-scroll-host">
         <div ref={scroll} className="document-scroll" tabIndex={0} aria-label={t('Document')}
+          onPointerUp={handleArticlePointerUp}
           onClick={event => {
             if (passage && !(event.target as Element).closest('[data-line]')) setPassage(null);
           }}>
           {shownText !== null && <div ref={wrap} className="document-page-wrap" data-style={docStyle} data-width={docWidth}>
             <article ref={article} className="document-page" aria-label={t('Document')}
-              onPointerUp={handleArticlePointerUp}
               onClick={event => {
                 if (performance.now() - dismissedAt.current < 300) return;
                 const target = event.target as Element;
@@ -672,7 +676,7 @@ export const DocumentView = forwardRef<DocumentViewHandle, {
               {placed.map(({ note, number, rects, inFlight }, index) => inFlight ? <Fragment key={`flight:${note.id}`}>
                 {rects.map((rect, part) => <div key={part} className="in-flight-mark" data-note={note.id} style={percent(rect)}/>)}
                 <button type="button" className="in-flight-tag" data-note={note.id} data-status={inFlight.ready ? 'reviewing' : inFlight.status} data-side={spots[index]?.left === undefined ? 'right' : 'left'} style={spots[index]}
-                  aria-label={`${t('Review')} · ${inFlight.title} · ${flightStatus(inFlight)}`} onClick={() => onOpenTask?.(inFlight.taskId)}>
+                  aria-label={`${t('Review')} · ${inFlight.title} · ${flightStatus(inFlight)}`} onClick={event => { event.stopPropagation(); onOpenTask?.(inFlight.taskId); }}>
                   <span className="in-flight-dot" aria-hidden="true"/>
                   <span className="in-flight-label" aria-hidden="true">{inFlight.title} · {flightStatus(inFlight)}</span>
                 </button>
@@ -683,11 +687,11 @@ export const DocumentView = forwardRef<DocumentViewHandle, {
 
               {wheel && wheel.target.rects.map((rect, index) => <div key={`wheel:${index}`} className="note-mark draft" style={percent(rect)}/>)}
 
-              {selection && selectionEnd && !editing && onCreate && tool === 'select' && <>
-                <button type="button" className="add-note" aria-label={group ? t('Add to {group}', { group: groupName(group) }) : t('Add note')} style={{ left: `${selectionEnd[2] * 100}%`, top: `${selectionEnd[3] * 100}%` }} onPointerDown={e => e.preventDefault()} onMouseDown={e => e.preventDefault()} onClick={event => { const at = event.detail ? { x: event.clientX, y: event.clientY } : undefined; mark(selection, 'note', at); }}>
-                  <Icon name="pencil" size={14}/><GroupAction group={group}/>
+              {selection && selectionEnd && !editing && onCreate && pillTool && <>
+                <button type="button" className="add-note" aria-label={tool === 'delete' ? t('Mark to delete') : tool === 'magic' ? t('Quick notes') : group ? t('Add to {group}', { group: groupName(group) }) : t('Add note')} style={{ left: `${selectionEnd[2] * 100}%`, top: `${selectionEnd[3] * 100}%` }} onPointerDown={e => e.preventDefault()} onMouseDown={e => e.preventDefault()} onClick={event => { event.stopPropagation(); const at = event.detail ? { x: event.clientX, y: event.clientY } : undefined; mark(selection, tool === 'delete' || tool === 'magic' ? tool : 'note', at); }}>
+                  <Icon name={tool === 'delete' ? 'toolDelete' : tool === 'magic' ? 'toolMagic' : 'pencil'} size={14}/>{tool !== 'delete' && tool !== 'magic' && <GroupAction group={group}/>}
                 </button>
-                {onSource && <button type="button" className="add-source" aria-label={t('Edit source')} title={t('Edit source')} style={{ left: `${selectionEnd[2] * 100}%`, top: `${selectionEnd[3] * 100}%` }} onPointerDown={e => e.preventDefault()} onMouseDown={e => e.preventDefault()} onClick={() => mark(selection, 'source')}>
+                {onSource && tool === 'select' && <button type="button" className="add-source" aria-label={t('Edit source')} title={t('Edit source')} style={{ left: `${selectionEnd[2] * 100}%`, top: `${selectionEnd[3] * 100}%` }} onPointerDown={e => e.preventDefault()} onMouseDown={e => e.preventDefault()} onClick={event => { event.stopPropagation(); mark(selection, 'source'); }}>
                   <Icon name="toolSource" size={15}/>
                 </button>}
               </>}

@@ -68,7 +68,9 @@ async function typstIncluded(root: string, files: string[]) {
   const included = new Set<string>();
   for (const file of files.filter(name => /\.typ$/i.test(name))) {
     const text = await fs.promises.readFile(path.join(root, file), 'utf8').catch(() => '');
-    for (const match of text.matchAll(/#(?:include|import)\s+"([^"]+\.typ)"/g)) included.add(path.posix.normalize(path.posix.join(path.posix.dirname(file), match[1])));
+    for (const match of text.matchAll(/#(?:include|import)(?:\s*\(\s*|\s+)"([^"]+\.typ)"/gi)) {
+      included.add(match[1].startsWith('/') ? path.posix.normalize(match[1].replace(/^\/+/, '')) : path.posix.normalize(path.posix.join(path.posix.dirname(file), match[1])));
+    }
   }
   return included;
 }

@@ -71,7 +71,9 @@ function sourceTokens(sources: SourceFile[]) {
       if (!code) for (const token of tokens(text.normalize("NFKC"))) result.push({ text: token.text, input, line: index + 1 });
       if (format !== "typst") return;
       for (const name of typstIncludes(text)) {
-        const included = inputs.indexOf(path.resolve(path.dirname(file), name));
+        const rootDir = sources[0] ? path.dirname(sources[0].file) : path.dirname(file);
+        const target = name.startsWith("/") ? path.resolve(rootDir, name.replace(/^\/+/, "")) : path.resolve(path.dirname(file), name);
+        const included = inputs.indexOf(target);
         if (included >= 0) read(included);
       }
     });

@@ -135,9 +135,10 @@ function typstTemplate(raw: Record<string, any>, base: string): TypstEntry | und
   if (!raw || typeof raw !== 'object' || !raw.template || typeof raw.template !== 'object') return undefined;
   const id = typeof raw.name === 'string' && ID.test(raw.name) && raw.name.length <= 80 ? raw.name : undefined;
   const version = typeof raw.version === 'string' && VERSION.test(raw.version) && raw.version.length <= 40 ? raw.version : undefined;
-  const templatePath = safeRelative(raw.template.path, /^[^\0]+$/);
+  const rawPath = typeof raw.template.path === 'string' ? raw.template.path.trim() : '';
+  const templatePath = rawPath === '.' || rawPath === './' ? '' : safeRelative(rawPath, /^[^\0]+$/);
   const main = safeRelative(raw.template.entrypoint, /\.typ$/i);
-  if (!id || !version || !templatePath || !main) return undefined;
+  if (!id || !version || templatePath === undefined || !main) return undefined;
   const url = inside(base, `${id}-${version}.tar.gz`);
   if (!url) return undefined;
   const thumbnail = typeof raw.template.thumbnail === 'string' && raw.template.thumbnail.trim()
@@ -210,13 +211,16 @@ export class Universe {
         this.cached = { at: this.now(), templates };
         return templates;
       } catch (err) {
-        if (!fresh && this.cached) return this.cached.templates;
         console.warn('[universe] latex index load failed:', err instanceof Error ? err.message : String(err));
         throw new Error('Could not load templates. Check the internet connection and try again.');
       }
       finally { this.loading = undefined; }
     })();
-    return this.loading;
+    try { return await this.loading; }
+    catch (err) {
+      if (!fresh && this.cached) return this.cached.templates;
+      throw err;
+    }
   }
 
   private async loadTypst(fresh = false): Promise<{ entries: Map<string, TypstEntry>; templates: UniverseTemplate[] }> {
@@ -242,13 +246,16 @@ export class Universe {
         this.typstCached = { at: this.now(), entries, templates };
         return { entries, templates };
       } catch (err) {
-        if (!fresh && this.typstCached) return this.typstCached;
         console.warn('[universe] typst index load failed:', err instanceof Error ? err.message : String(err));
         throw new Error('Could not load templates. Check the internet connection and try again.');
       }
       finally { this.typstLoading = undefined; }
     })();
-    return this.typstLoading;
+    try { return await this.typstLoading; }
+    catch (err) {
+      if (!fresh && this.typstCached) return this.typstCached;
+      throw err;
+    }
   }
 
   // Resolves the exact version the author chose and verifies its archive.

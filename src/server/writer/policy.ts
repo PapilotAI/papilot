@@ -18,7 +18,7 @@ export interface Decision { tier: Tier; reason: string }
 export type Action = 'read' | 'edit' | 'create' | 'overwrite' | 'move' | 'delete' | 'command';
 
 // The paper's own text: free to edit in paper mode.
-const PROSE = new Set(['.tex', '.bib', '.ltx', '.typ', '.md']);
+const PROSE = new Set(['.tex', '.bib', '.ltx', '.typ', '.md', '.markdown']);
 // Plain text the tools can read and show. Anything else is treated as binary.
 const TEXT = new Set([...PROSE, '.sty', '.cls', '.bst', '.bbx', '.cbx', '.dtx', '.ins', '.def', '.cfg', '.clo', '.md', '.txt', '.csv', '.tsv',
   '.json', '.yaml', '.yml', '.toml', '.xml', '.svg', '.tikz', '.pgf', '.pgf-plot', '.dat', '.table', '.py', '.r', '.jl', '.m', '.sh', '.gp', '.plt',
