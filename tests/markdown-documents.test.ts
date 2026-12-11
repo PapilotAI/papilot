@@ -9,6 +9,7 @@ import { execFileSync } from 'node:child_process';
 const data = fs.mkdtempSync(path.join(os.tmpdir(), 'papilot-markdown-data-'));
 process.env.PAPILOT_DATA = data;
 const { DocumentSync, documentAssetPath, documentOrigin, mirrorDocument } = await import('../src/server/documents.ts');
+const { realPath } = await import('../src/server/real-path.ts');
 const { openFolder } = await import('../src/server/imports.ts');
 const { readSettings, writeSettings } = await import('../engine/src/core/config.ts');
 const { Manuscripts, markdownHeadings, markdownLineRect } = await import('../src/server/manuscript.ts');
@@ -17,7 +18,7 @@ const { notesInstructions, readNotesInstructions, summarizeNotes } = await impor
 test.after(() => fs.rmSync(data, { recursive: true, force: true }));
 
 function folder() {
-  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'papilot-markdown-')));
+  const root = realPath(fs.mkdtempSync(path.join(os.tmpdir(), 'papilot-markdown-')));
   fs.writeFileSync(path.join(root, 'essay.md'), '# Essay\n\nFirst draft.\n');
   fs.writeFileSync(path.join(root, 'todo.txt'), 'not part of it\n');
   return { root, file: path.join(root, 'essay.md'), cleanup: () => fs.rmSync(root, { recursive: true, force: true }) };
