@@ -19,12 +19,12 @@ export interface TypstScan {
   letRegions: [number, number][];
 }
 
-const CODE_STATEMENT = /^#(?:let|import|include|set|show|return|if|else|for|while|context)\b/;
-const CONTROL_COND = /^#(?:if|for|while)\b/;
-const CONTROL_BODY = /^#(?:else|context)\b/;
+const CODE_STATEMENT = /^#(?:let|import|include|set|show|return|if|else|for|while|context)(?![\p{L}\p{N}\p{M}_-])/u;
+const CONTROL_COND = new Set(["#if", "#for", "#while"]);
+const CONTROL_BODY = new Set(["#else", "#context"]);
 const CONTROL_CONT_KW = new Set(["in", "and", "or", "not", "if"]);
 const CONTROL_CONT_OP = /^(?:==|!=|<=|>=|[<>+\-*/.,])/;
-const CODE_CALL = /^#(?:[A-Za-z_][\p{L}\p{N}_-]*(?:\.[A-Za-z_][\p{L}\p{N}_-]*)*)\s*\(/u;
+const CODE_CALL = /^#(?:[\p{L}_][\p{L}\p{N}\p{M}_-]*(?:\.[\p{L}_][\p{L}\p{N}\p{M}_-]*)*)\s*\(/u;
 
 function normalizeSpans(spans: [number, number][]): [number, number][] {
   if (spans.length <= 1) return spans;
@@ -86,7 +86,7 @@ export function typstScan(text: string, initialMode: "markup" | "code" = "markup
     while (stack.length > 1 && stack.at(-1)!.control) {
       let j = at;
       while (j < text.length && (text[j] === " " || text[j] === "\t")) j++;
-      if (/^else(?![A-Za-z0-9_-])/.test(text.slice(j, j + 8))) {
+      if (/^else(?![\p{L}\p{N}\p{M}_-])/u.test(text.slice(j, j + 8))) {
         stack.at(-1)!.control = "body";
         break;
       }
@@ -227,8 +227,9 @@ export function typstScan(text: string, initialMode: "markup" | "code" = "markup
           i += op[0].length;
           continue;
         }
-        if (/[A-Za-z0-9_]/.test(ch)) {
-          const word = /^[A-Za-z0-9_-]+/.exec(text.slice(i, i + 64))![0];
+        const ident = /^[\p{L}\p{N}_][\p{L}\p{N}\p{M}_-]*/u.exec(text.slice(i, i + 128));
+        if (ident) {
+          const word = ident[0];
           if (word === "else") top.control = "body";
           else if (CONTROL_CONT_KW.has(word)) top.control = "cond";
           else if (top.control === "cond") top.control = "body";
@@ -279,7 +280,7 @@ export function typstScan(text: string, initialMode: "markup" | "code" = "markup
       const stmt = CODE_STATEMENT.exec(slice);
       if (stmt) {
         const isLet = stmt[0] === "#let";
-        const control = CONTROL_COND.test(stmt[0]) ? "cond" : CONTROL_BODY.test(stmt[0]) ? "body" : undefined;
+        const control = CONTROL_COND.has(stmt[0]) ? "cond" : CONTROL_BODY.has(stmt[0]) ? "body" : undefined;
         stack.push({ mode: "code", close: "eol", ...(control ? { control } : {}), ...(isLet ? { letStart: i } : {}) });
         syncCode(i);
         i += stmt[0].length;
