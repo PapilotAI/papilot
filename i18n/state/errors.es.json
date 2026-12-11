@@ -809,6 +809,11 @@
     "textHash": "02e733b4ce50e10a0f40ba8b4834eda69314017bbe7fad5847fa7b158cbc51ba",
     "model": "gemini-4-argon-medium"
   },
+  "Live preview is available for Typst documents only.": {
+    "revision": "802faabf88b5ba1b6d41c41a0620ac213c70aea8418c776abb5b9bc271bd0e78",
+    "textHash": "a63f4c10cd6d7cb4459b54f1d2d867b135cc107c4075250f56baa9079a73bcf2",
+    "model": "Gemini 4 Carbon (Medium)"
+  },
   "Manage this suggestion in its AI review task, or copy it to the manuscript first.": {
     "revision": "021a29487ab02fee634e35ccd183d4d0be25c4c6fbb2e1a765a029c50d02385e",
     "textHash": "20d3a8cf3e61304c006d97323290d55ad49c94b739dad79f7d28fa18a033674d",
@@ -823,6 +828,11 @@
     "revision": "a2370ca10437ece96e61e06cdfbb2e09f5d5baf1b31ce7bfefaa9629bb180588",
     "textHash": "fa344ab848deebd0e834fe5bdd958b510fc2b2cd22860cb28cc215bb197e867a",
     "model": "gemini-4-argon-medium"
+  },
+  "Missing file or text.": {
+    "revision": "19b11c7c3bb517701954360b70722084518c29cd4ff3f7ac0ced5ca720b22582",
+    "textHash": "ed8dae79be7ce468209957f52b1c08a74fd42a77c63a4c18b8aa98d225d79518",
+    "model": "Gemini 4 Carbon (Medium)"
   },
   "Missing update restart job.": {
     "revision": "fbf45d2c0ac64b5f7a27ee90bbaf6ec0dee95f2a2871e9730439eda31de5b07d",
@@ -1118,6 +1128,11 @@
     "revision": "ec65ad425f79a3c10be0db56f0ac642cb91e444bc8f8ffb2d2feb8a64a72dbd5",
     "textHash": "0d5545fabecbcab266ed64bcc9cf777a907ea53ffe1be2f48202908108da0a48",
     "model": "manual"
+  },
+  "Preview PDF exceeded the size limit.": {
+    "revision": "7660b39417a259aefd1894fd900e92172769c79500aec38271574042c59792e3",
+    "textHash": "bb524dfb6eeb5c0511c2cf7994877eca08337868d6cdb0d32f1636f349f871ca",
+    "model": "Gemini 4 Carbon (Medium)"
   },
   "Provide source evidence as an array.": {
     "revision": "c27f558a7a4a623872ea02efc60b2bab1e5dd722ee0b37247bcd2e4c16e3aa09",
@@ -2054,6 +2069,11 @@
     "textHash": "9fba8c527b3eef76977733cb3fd74dbf4e8ea5766e8456df011d94feaa0f064d",
     "model": "gemini-4-argon-medium"
   },
+  "This source file is too large for live preview.": {
+    "revision": "e8811056bf6b74c0e530332680bbdcfaec31c65b30293a94e52bafd4566192aa",
+    "textHash": "e85ac344406b2ce1b92e1bfc8232ba1c12ecd150f9d2223f132d8b1bf878923d",
+    "model": "Gemini 4 Carbon (Medium)"
+  },
   "This source file is too large to edit here.": {
     "revision": "139bfe6fa515f23523543251ce241db717c6064233595fd04ffba2e8f415ada5",
     "textHash": "58383c354e13aab2812afd1b5160e81773357cd5259c9f502af9e37d6fe42440",
@@ -2163,6 +2183,11 @@
     "revision": "e74bdf67fa767ae90c766b9d59b65dcb3dcafb1ea9d749cd598e6de9d834e22e",
     "textHash": "33c5ec85aa98cffbdb430c55b97c2b983156eb0e6eb95bc64c48ff3b86fcfce6",
     "model": "gemini-4-argon-medium"
+  },
+  "Typst live preview timed out.": {
+    "revision": "63211305aad97918613ab9af6116dc5f60274fdb4f991980f3cf783cba17c605",
+    "textHash": "a46f2c5b4efdb6a977db23776b0a07a785c849350a98f250f529eb66862b8e2e",
+    "model": "Gemini 4 Carbon (Medium)"
   },
   "Unknown Git action.": {
     "revision": "69d390b884fd2dfc39368a071feb22f57227ca294c8f71203d6fd77bbb9300d8",

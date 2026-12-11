@@ -33,6 +33,7 @@ import { plain } from '../../engine/src/core/verify.ts';
 import { type Manuscripts, gitAbortMerge, gitCommit, gitDiff, gitDiscard, gitFinishMerge, gitIgnore, gitRemote, gitStage, gitStatus, gitSync } from './manuscript.ts';
 import { gitHistory, gitVersion, gitVersionDiff, gitRestoreVersion, versionHash } from './git-history.ts';
 import { locateSource, placeCompiledSource, placeSource, readFile, saveSource } from './manuscript-source.ts';
+import { compileTypstPreview } from './typst-preview.ts';
 import { captureAnchor, resolveAnchors, isSourceAnchor } from './manuscript-anchors.ts';
 import { gitOverview } from './git-overview.ts';
 import { findSkill, listedSkill, loadSkills } from './skills.ts';
@@ -1665,6 +1666,27 @@ export async function buildApp(options: AppOptions) {
     const built = manuscripts.pdf(request.params.id, String(request.query.key || ''));
     if (!MARKDOWN_FILE.test(built)) throw Object.assign(new Error('This manuscript compiles to a PDF.'), { statusCode: 404 });
     return reply.header('Cache-Control', 'private, max-age=31536000, immutable').send({ text: await fs.promises.readFile(built, 'utf8') });
+  });
+  // Live Typst preview from an unsaved editor buffer: compiles directly to PDF
+  // bytes without writing to the repository or waiting for a full build + map.
+  app.post<{ Params: { id: string }; Body: { file?: unknown; text?: unknown; document?: unknown } }>('/api/projects/:id/manuscript/typst-preview', { ...project(), bodyLimit: 4 * 1024 * 1024 }, async (request, reply) => {
+    const paper = store.project(request.params.id), body = (request.body || {}) as { file?: unknown; text?: unknown; document?: unknown };
+    const file = typeof body.file === 'string' ? body.file : '';
+    const text = typeof body.text === 'string' ? body.text : null;
+    if (!file || text === null) throw Object.assign(new Error('Missing file or text.'), { statusCode: 400 });
+    const doc = (typeof body.document === 'string' && body.document.trim()) || await manuscripts.document(paper.id, paper.path);
+    if (!doc || !/\.typ$/i.test(doc)) throw Object.assign(new Error('Live preview is available for Typst documents only.'), { statusCode: 400 });
+    const abort = new AbortController();
+    const onClose = () => { if (!reply.raw.writableEnded) abort.abort(); };
+    reply.raw.on('close', onClose);
+    try {
+      const result = await compileTypstPreview({ projectId: paper.id, root: paper.path, document: doc, file, text, signal: abort.signal });
+      reply.header('Cache-Control', 'no-store');
+      if (result.ok) return reply.type('application/pdf').send(result.pdf);
+      return reply.type('application/json').send(result);
+    } finally {
+      reply.raw.off('close', onClose);
+    }
   });
   const sendDocumentAsset = async (projectId: string, rawPath: string, reply: any, requestedDoc?: string) => {
     const paper = store.project(projectId);

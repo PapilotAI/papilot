@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -11,6 +12,7 @@ import { openFolder, prepareRepository } from '../src/server/imports.ts';
 import { documentFormat, formatInstructions } from '../src/server/paper-format.ts';
 import { repositoryFiles } from '../src/server/repository-files.ts';
 import { loadSkills, parseSkill } from '../src/server/skills.ts';
+import { compileTypstPreview } from '../src/server/typst-preview.ts';
 import { Universe } from '../src/server/universe.ts';
 import { decide } from '../src/server/writer/policy.ts';
 
@@ -124,4 +126,46 @@ test('Typst Universe lists latest template versions and creates a Typst paper wi
   assert.equal(fs.existsSync(path.join(created.path, 'refs.bib')), true);
   assert.equal(fs.existsSync(path.join(created.path, 'lib.typ')), false, 'only files inside template.path are copied');
   assert.deepEqual(JSON.parse(fs.readFileSync(path.join(created.path, '.git/papilot/settings.json'), 'utf8')), { main: 'main.typ', source_dir: '' });
+});
+
+test('compileTypstPreview compiles unsaved root and included edits without modifying disk and rejects traversal', async t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'papilot-typst-live-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  fs.mkdirSync(path.join(dir, 'sections'), { recursive: true });
+  const originalMain = '= Live Title\n\n#include "sections/body.typ"\n';
+  const originalBody = 'Original section body.\n';
+  fs.writeFileSync(path.join(dir, 'main.typ'), originalMain);
+  fs.writeFileSync(path.join(dir, 'sections/body.typ'), originalBody);
+
+  await assert.rejects(() => compileTypstPreview({
+    projectId: 'p-trav', root: dir, document: 'main.typ', file: '../outside.typ', text: 'bad',
+  }), /Invalid file path/);
+
+  const probe = spawnSync('typst', ['--version'], { stdio: 'ignore' });
+  if (probe.error) { t.skip('typst CLI not installed'); return; }
+
+  // 1. Direct root edit via stdin
+  const rootRes = await compileTypstPreview({
+    projectId: 'p-live', root: dir, document: 'main.typ', file: 'main.typ', text: '= Unsaved Root\n\nHello $a^2 + b^2 = c^2$.\n',
+  });
+  assert.equal(rootRes.ok, true);
+  if (rootRes.ok) assert.equal(rootRes.pdf.subarray(0, 4).toString('ascii'), '%PDF');
+
+  // 2. Included subfile edit via ephemeral symlink overlay
+  const subRes = await compileTypstPreview({
+    projectId: 'p-live', root: dir, document: 'main.typ', file: 'sections/body.typ', text: 'Updated *included* paragraph.\n',
+  });
+  assert.equal(subRes.ok, true);
+  if (subRes.ok) assert.equal(subRes.pdf.subarray(0, 4).toString('ascii'), '%PDF');
+
+  // 3. Mid-keystroke syntax error returns structured problems without throwing
+  const errRes = await compileTypstPreview({
+    projectId: 'p-live', root: dir, document: 'main.typ', file: 'main.typ', text: '= Broken\n\n#heading(\n',
+  });
+  assert.equal(errRes.ok, false);
+  if (!errRes.ok) assert.ok(errRes.problems && errRes.problems.length > 0);
+
+  // 4. Repository files on disk remain completely untouched
+  assert.equal(fs.readFileSync(path.join(dir, 'main.typ'), 'utf8'), originalMain);
+  assert.equal(fs.readFileSync(path.join(dir, 'sections/body.typ'), 'utf8'), originalBody);
 });

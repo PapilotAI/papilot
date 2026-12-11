@@ -73,7 +73,7 @@ interface Edit {
 // they turn out to be none.
 interface Reveal { lines: Lines; mark: boolean; caret: boolean; marks?: Lines[]; word?: [number, number]; flash?: Lines[] | Promise<Lines[] | null> }
 
-export function useSourceEdit({ api, projectId, taskId, version, build, head, pdf, liveFile, onProblems, onLine, onTaskSaved, review }: {
+export function useSourceEdit({ api, projectId, taskId, version, build, head, pdf, liveFile, liveAll, onProblems, onLine, onTaskSaved, review }: {
   api: Api; projectId: string;
   /** Edits this task's files, in its worktree, rather than the paper's. */
   taskId?: string;
@@ -83,6 +83,8 @@ export function useSourceEdit({ api, projectId, taskId, version, build, head, pd
   /** When editing this file (e.g., a Markdown document), expose its live text
    *  as the author types so the rendered page updates without waiting for save. */
   liveFile?: string;
+  /** Expose live drafts for any edited file in the project (used for Typst live preview). */
+  liveAll?: boolean;
   onProblems?: () => void;
   /** The author moved to a line (0-based) of the file, in the editor. */
   onLine?: (file: string, line: number) => void;
@@ -105,22 +107,24 @@ export function useSourceEdit({ api, projectId, taskId, version, build, head, pd
   // must not reach the newly shown task's review.
   const currentScope = useRef(scope); currentScope.current = scope;
   const [dirty, setDirty] = useState(false);
-  const [draft, setDraft] = useState<{ file: string; text: string } | null>(null);
+  const [draft, setDraft] = useState<{ file: string; text: string; dirty: boolean } | null>(null);
   const liveRef = useRef(liveFile); liveRef.current = liveFile;
-  const syncDraft = (file?: string, text?: string) => {
+  const liveAllRef = useRef(Boolean(liveAll)); liveAllRef.current = Boolean(liveAll);
+  const syncDraft = (file?: string, text?: string, isDirty = false) => {
     const target = liveRef.current;
-    if (!target || !file || file !== target || text === undefined) {
+    const match = liveAllRef.current ? Boolean(file) : Boolean(target && file === target);
+    if (!match || !file || text === undefined) {
       setDraft(current => current === null ? current : null);
       return;
     }
-    setDraft(current => current && current.file === file && current.text === text ? current : { file, text });
+    setDraft(current => current && current.file === file && current.text === text && current.dirty === isDirty ? current : { file, text, dirty: isDirty });
   };
   useEffect(() => {
-    if (!liveFile) { setDraft(null); return; }
+    if (!liveFile && !liveAll) { setDraft(null); return; }
     const file = latest.current?.file;
-    if (editor.current && file?.file === liveFile) syncDraft(file.file, editor.current.text);
-    else setDraft(current => current && current.file === liveFile ? current : null);
-  }, [liveFile]);
+    if (editor.current && file && (liveAll || file.file === liveFile)) syncDraft(file.file, editor.current.text, editor.current.text !== file.text);
+    else setDraft(current => current && (liveAll || current.file === liveFile) ? current : null);
+  }, [liveFile, liveAll]);
   const editor = useRef<SourceCodeEditor | null>(null), host = useRef<HTMLDivElement | null>(null);
   // The file version the editor holds, and what to show once it does.
   const shown = useRef<SourceFile | null>(null), pending = useRef<Reveal | null>(null);
@@ -199,7 +203,7 @@ export function useSourceEdit({ api, projectId, taskId, version, build, head, pd
     shown.current = file;
     view.setReadOnly(Boolean(current?.saving));
     setDirty(view.text !== file.text);
-    syncDraft(file.file, view.text);
+    syncDraft(file.file, view.text, view.text !== file.text);
     const reveal = pending.current;
     if (reveal) {
       pending.current = null;
@@ -377,7 +381,7 @@ export function useSourceEdit({ api, projectId, taskId, version, build, head, pd
       if (!view || !file) return;
       const text = view.text;
       setDirty(text !== file.text);
-      syncDraft(file.file, text);
+      syncDraft(file.file, text, text !== file.text);
       if (latest.current?.error) update(value => ({ ...value, error: undefined }));
       clearTimeout(typing.current.timer);
       typing.current.timer = setTimeout(() => keepDraft(scope, file, text), 400);
@@ -552,7 +556,8 @@ export function useSourceEdit({ api, projectId, taskId, version, build, head, pd
     onReload={() => void reload()} onJump={jump} onProblems={onProblems ?? (() => undefined)}/>;
   const dockBack = (focusMain = false) => { settleTyping(); setPopout(null); if (focusMain) window.focus(); };
   return {
-    open, follow, close, editing: Boolean(edit), draft,
+    open, follow, close, editing: Boolean(edit),
+    draft: draft ? { ...draft, building: Boolean(edit?.saving || edit?.compile?.state === 'building') } : null,
     /** Opens a file at lines, with `marks` within them standing out and flashing. */
     reveal: (file: string, lines: Lines, marks: Lines[]) => void openAt(file, { lines, mark: marking, caret: true, marks, flash: marks }),
     /** Opens a file at its start, or keeps the one open where it is; at a
