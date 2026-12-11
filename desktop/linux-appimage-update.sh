@@ -99,8 +99,7 @@ fi
 
 TARGET_DIR="$(dirname "$TARGET_APPIMAGE")"
 NEW_FILE="${TARGET_DIR}/.papilot-update.$$.AppImage"
-BACKUP_FILE="${TARGET_APPIMAGE}.papilot-backup.$$"
-rm -f "$NEW_FILE" "$BACKUP_FILE" 2>/dev/null || true
+rm -f "$NEW_FILE" 2>/dev/null || true
 
 log "Replacing $TARGET_APPIMAGE with Papilot $VERSION."
 if ! cp "$STAGED_FILE" "$NEW_FILE" || ! chmod 0755 "$NEW_FILE"; then
@@ -112,27 +111,17 @@ if ! cp "$STAGED_FILE" "$NEW_FILE" || ! chmod 0755 "$NEW_FILE"; then
   exit 1
 fi
 
-if ! mv "$TARGET_APPIMAGE" "$BACKUP_FILE"; then
+# Same-filesystem rename atomically replaces the target without leaving a window
+# where the launcher path is absent.
+if ! mv -f "$NEW_FILE" "$TARGET_APPIMAGE"; then
   rm -f "$NEW_FILE" 2>/dev/null || true
-  log "Could not back up existing AppImage."
+  log "Could not move new AppImage into place."
   write_status "failed" "$CURRENT_VERSION" "Could not replace the existing Papilot AppImage."
   cleanup
   relaunch_if_needed
   exit 1
 fi
 
-if ! mv "$NEW_FILE" "$TARGET_APPIMAGE"; then
-  rm -f "$TARGET_APPIMAGE" 2>/dev/null || true
-  mv "$BACKUP_FILE" "$TARGET_APPIMAGE" 2>/dev/null || true
-  rm -f "$NEW_FILE" 2>/dev/null || true
-  log "Could not move new AppImage into place; restored backup."
-  write_status "failed" "$CURRENT_VERSION" "Could not install the updated Papilot AppImage. The previous version has been restored."
-  cleanup
-  relaunch_if_needed
-  exit 1
-fi
-
-rm -f "$BACKUP_FILE" 2>/dev/null || true
 write_status "updated" "$VERSION" ""
 log "Updated AppImage to Papilot $VERSION."
 cleanup

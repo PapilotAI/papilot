@@ -25,6 +25,8 @@ export interface ElectronClientResponse {
   statusMessage?: string;
   headers: Record<string, string | string[]>;
   on(event: string, listener: (...args: unknown[]) => void): void;
+  pause?(): void;
+  resume?(): void;
 }
 
 export interface ElectronClientRequest {
@@ -122,6 +124,7 @@ export function createElectronFetch(netRequest: ElectronNetRequestFn): typeof fe
               if (streamClosed) return;
               const bytes = chunk instanceof Uint8Array ? chunk : Buffer.from(chunk as ArrayBuffer);
               controller.enqueue(new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.byteLength));
+              if (controller.desiredSize !== null && controller.desiredSize <= 0) response.pause?.();
             });
             response.on('end', () => {
               if (streamClosed) return;
@@ -141,6 +144,9 @@ export function createElectronFetch(netRequest: ElectronNetRequestFn): typeof fe
               cleanupAbort();
               controller.error(signal?.aborted ? abortError() : new Error('Connection aborted'));
             });
+          },
+          pull() {
+            if (!streamClosed) response.resume?.();
           },
           cancel() {
             streamClosed = true;
@@ -544,10 +550,21 @@ export async function openDownloadedInstaller(
   if (options.downloadsDir) {
     try {
       await fsp.mkdir(options.downloadsDir, { recursive: true });
-      const candidate = path.join(options.downloadsDir, staged.target.name);
-      await fsp.copyFile(staged.filePath, candidate);
-      await fsp.rm(staged.filePath, { force: true }).catch(() => {});
-      finalPath = candidate;
+      const ext = path.extname(staged.target.name);
+      const stem = ext ? staged.target.name.slice(0, -ext.length) : staged.target.name;
+      for (let i = 0; i < 50; i++) {
+        const candidate = path.join(options.downloadsDir, i === 0 ? staged.target.name : `${stem} (${i})${ext}`);
+        try {
+          // Exclusive create: never overwrite an existing file or follow a symlink in Downloads.
+          await fsp.copyFile(staged.filePath, candidate, fs.constants.COPYFILE_EXCL);
+          await fsp.rm(staged.filePath, { force: true }).catch(() => {});
+          finalPath = candidate;
+          break;
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code === 'EEXIST') continue;
+          throw error;
+        }
+      }
     } catch {
       // Keep the verified copy in Papilot's own installer cache if Downloads is unavailable.
       finalPath = staged.filePath;

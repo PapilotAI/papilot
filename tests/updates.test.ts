@@ -361,6 +361,7 @@ test('installation is deduplicated, allows ongoing work, and restarts only after
   try {
     await f.updates.check();
     assert.equal(f.updates.install('0.7.0').phase, 'installing');
+    assert.equal(f.updates.snapshot().canCancel, undefined, 'Non-desktop npm/git installs do not advertise cancel');
     assert.equal(f.updates.install('0.7.0').phase, 'installing');
     assert.equal(installs, 1); assert.equal(f.updates.restarting, false);
     done('/prepared'); await tick();
@@ -576,6 +577,14 @@ test('desktop discovery reads per-platform installer assets and builds direct do
   assert.equal(foundOlder?.installer, undefined);
   assert.equal(foundOlder?.downloadUrl, `${DESKTOP_RELEASES}/download/v1.2.0/${macDmgName}`);
   assert.equal(foundOlder?.releaseNotesUrl, `${DESKTOP_RELEASES}/tag/v1.2.0`);
+
+  // Legacy Dev manifests with only the `installers` list still produce a direct download URL.
+  const devVer = `1.2.0-dev.${'a'.repeat(40)}`;
+  const devDmg = 'Papilot-1.2.0-dev.aaaaaaa-mac-arm64.dmg';
+  const legacyDev = desktopRelease('desktop-dev', devVer, { installers: [devDmg] });
+  const foundLegacyDev = await latestDesktopRelease(githubFixture(legacyDev.files).fetcher, 'dev', 'e'.repeat(64), { assetKey: 'mac-arm64-dmg', directAssetKey: 'mac-arm64-dmg' });
+  assert.equal(foundLegacyDev?.downloadUrl, `${DESKTOP_RELEASES}/download/desktop-dev/${devDmg}`);
+  assert.equal(foundLegacyDev?.releaseNotesUrl, `${DESKTOP_RELEASES}/tag/desktop-dev`);
 });
 
 test('desktop auto-installer stages with progress, cancels cleanly, enforces local-only activation and prefers layers', async () => {
@@ -713,7 +722,6 @@ test('initialInstallerError surfaces a prior WSL host installer failure', () => 
 
 test('HTTP /api/updates routes enforce per-request isLocalRequest for host installers', async t => {
   const data = temporary();
-  t.after(() => fs.rmSync(data, { recursive: true, force: true }));
   const store = new Store(path.join(data, 'papilot.sqlite'));
   const workspace = new Workspace(store), manuscripts = new Manuscripts(), changes = new Changes();
   const bundle = { root: '/app/server', version: '0.16.0', fingerprint };
@@ -745,7 +753,12 @@ test('HTTP /api/updates routes enforce per-request isLocalRequest for host insta
     dist: null, version: '0.16.0',
     listener: { kind: 'local', port: 4000, publicOrigin: 'https://papilot.tailnet.ts.net', owner: 'author@example.com' },
   });
-  t.after(async () => { updates.close(); await app.close(); store.close(); });
+  t.after(async () => {
+    updates.close();
+    await app.close();
+    store.close();
+    fs.rmSync(data, { recursive: true, force: true });
+  });
 
   const localRes = await app.inject({ method: 'GET', url: '/api/updates', headers: { host: '127.0.0.1:4000' } });
   assert.equal(localRes.statusCode, 200);

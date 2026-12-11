@@ -287,12 +287,20 @@ export async function downloadVerifiedFile(url, destination, options) {
       }
       if (next.done) break;
       const value = next.value;
-      downloaded += value.byteLength;
-      if (downloaded > size) {
+      if (downloaded + value.byteLength > size) {
         corrupted = true;
         throw new Error(errorMessage);
       }
-      await handle.write(value);
+      let offset = 0;
+      while (offset < value.byteLength) {
+        const { bytesWritten } = await handle.write(value, offset, value.byteLength - offset);
+        if (bytesWritten <= 0) {
+          corrupted = true;
+          throw new Error(errorMessage);
+        }
+        offset += bytesWritten;
+      }
+      downloaded += value.byteLength;
       hash.update(value);
       report(downloaded === size);
     }

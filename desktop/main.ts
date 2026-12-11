@@ -7,7 +7,7 @@ import { createElectronFetch, detectDesktopInstall, openDownloadedInstaller, pre
 import { isUpdateCanceled } from './update-download.mjs';
 import { desktopNotifications } from './notifications.js';
 import { chooseEnvironment } from './environment-window.js';
-import { readEnvironment, saveEnvironment, startWsl, linuxPath, type Environment } from './wsl.js';
+import { readEnvironment, saveEnvironment, prepareWsl, startWsl, linuxPath, type Environment } from './wsl.js';
 import { overleafSignIn } from './overleaf-sign-in.js';
 import { typelessControl } from './typeless-control.js';
 import { detectWindowButtons, windowButtonsArgument, type WindowButtons } from './window-buttons.js';
@@ -265,10 +265,11 @@ else {
     }
     const wslResultFile = path.join(updatePaths.folder, 'installer-result.json');
     let pendingWslResult: { phase: 'updated' | 'failed'; version?: string | null; error?: string | null } | undefined;
+    let hasWslResultFile = false;
     if (environment.kind === 'wsl') {
       const previousResult = read(wslResultFile);
       if (previousResult) {
-        fs.rmSync(wslResultFile, { force: true });
+        hasWslResultFile = true;
         if (previousResult.succeeded === true) {
           pendingWslResult = {
             phase: 'updated',
@@ -511,8 +512,22 @@ else {
     };
     // Legacy npm activations (updates/active.json) are never used.
     try {
-      if (environment.kind === 'wsl') await launch(root);
-      else server = await startServer(data, bundle, launch);
+      if (environment.kind === 'wsl') {
+        // After a Windows installer update, the bundled WSL server archive ID changed;
+        // run the idempotent WSL preparation step before starting the new runtime.
+        if (pendingWslResult?.phase === 'updated') {
+          await prepareWsl(environment.distribution, wslAssets, text => {
+            try { fs.appendFileSync(log, text); } catch {}
+          });
+        }
+        await launch(root);
+        if (hasWslResultFile) {
+          fs.rmSync(wslResultFile, { force: true });
+          hasWslResultFile = false;
+        }
+      } else {
+        server = await startServer(data, bundle, launch);
+      }
     } catch (error) {
       if (process.platform !== 'win32') throw error;
       await backend?.stop(); backend = undefined;

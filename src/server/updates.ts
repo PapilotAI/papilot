@@ -110,12 +110,17 @@ export async function latestDesktopRelease(
   const releasePage = `${DESKTOP_RELEASES}/tag/${tag}`;
   const directKey = host?.directAssetKey || host?.assetKey || null;
   const directAsset = directKey ? manifestAsset(manifest, directKey, tag, version) : undefined;
-  const derivedName = !directAsset && directKey && channel === 'stable' ? desktopAssetFilename(version, directKey) : null;
+  const legacyDevName = !directAsset && directKey && Array.isArray(manifest.installers)
+    ? manifest.installers.find((entry: unknown): entry is string => validDesktopAssetName(entry, directKey))
+    : undefined;
+  const derivedName = !directAsset && !legacyDevName && directKey && channel === 'stable' ? desktopAssetFilename(version, directKey) : null;
   const directDownloadUrl = directAsset
     ? `${DESKTOP_RELEASES}/download/${tag}/${directAsset.name}`
-    : derivedName
-      ? `${DESKTOP_RELEASES}/download/${tag}/${derivedName}`
-      : releasePage;
+    : legacyDevName
+      ? `${DESKTOP_RELEASES}/download/${tag}/${legacyDevName}`
+      : derivedName
+        ? `${DESKTOP_RELEASES}/download/${tag}/${derivedName}`
+        : releasePage;
   return {
     version,
     downloadUrl: directDownloadUrl,
@@ -430,7 +435,8 @@ export class Updates {
     const fd = fs.openSync(this.lock, 'wx', 0o600); fs.writeFileSync(fd, JSON.stringify({ pid: process.pid })); fs.closeSync(fd);
     const gen = ++this.installGeneration;
     const controller = new AbortController();
-    this.activeAbort = controller;
+    // Only desktop downloads honor AbortSignal end-to-end; web/CLI npm/git updates do not advertise cancel.
+    this.activeAbort = this.options.desktop ? controller : null;
     this.activeInstallHostOnly = hostOnly;
     this.progress = undefined;
     this.openedInstaller = undefined;

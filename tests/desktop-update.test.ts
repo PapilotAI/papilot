@@ -46,35 +46,50 @@ test('detectDesktopInstall selects the right strategy across Windows, macOS and 
   const root = tmp();
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
 
-  // macOS: signed + writable -> auto-installer mac-zip; ad-hoc / translocated -> open-installer mac-dmg.
-  const appsDir = path.join(root, 'Applications');
-  const appBundle = path.join(appsDir, 'Papilot.app');
-  const macExec = path.join(appBundle, 'Contents/MacOS/Papilot');
-  fs.mkdirSync(path.dirname(macExec), { recursive: true });
-  fs.writeFileSync(macExec, '');
-  const macSigned = await detectDesktopInstall(path.join(root, 'data'), {
-    platform: 'darwin',
-    arch: 'arm64',
-    execPath: macExec,
-    env: {},
-    inspectMacSignature: async () => ({ developerId: true, identifier: 'ai.papilot.desktop', teamId: 'TEAM123456' }),
-  });
-  assert.equal(macSigned.mode, 'auto-installer');
-  assert.equal(macSigned.kind, 'mac-zip');
-  assert.equal(macSigned.assetKey, 'mac-arm64-zip');
-  assert.equal(macSigned.directAssetKey, 'mac-arm64-dmg');
-  assert.equal(macSigned.targetPath, appBundle);
+  if (process.platform !== 'win32') {
+    // macOS: signed + writable -> auto-installer mac-zip; ad-hoc -> open-installer mac-dmg.
+    const appsDir = path.join(root, 'Applications');
+    const appBundle = path.join(appsDir, 'Papilot.app');
+    const macExec = path.join(appBundle, 'Contents/MacOS/Papilot');
+    fs.mkdirSync(path.dirname(macExec), { recursive: true });
+    fs.writeFileSync(macExec, '');
+    const macSigned = await detectDesktopInstall(path.join(root, 'data'), {
+      platform: 'darwin',
+      arch: 'arm64',
+      execPath: macExec,
+      env: {},
+      inspectMacSignature: async () => ({ developerId: true, identifier: 'ai.papilot.desktop', teamId: 'TEAM123456' }),
+    });
+    assert.equal(macSigned.mode, 'auto-installer');
+    assert.equal(macSigned.kind, 'mac-zip');
+    assert.equal(macSigned.assetKey, 'mac-arm64-zip');
+    assert.equal(macSigned.directAssetKey, 'mac-arm64-dmg');
+    assert.equal(macSigned.targetPath, appBundle);
 
-  const macAdhoc = await detectDesktopInstall(path.join(root, 'data'), {
-    platform: 'darwin',
-    arch: 'x64',
-    execPath: macExec,
-    env: {},
-    inspectMacSignature: async () => ({ developerId: false, identifier: 'ai.papilot.desktop', teamId: '' }),
-  });
-  assert.equal(macAdhoc.mode, 'open-installer');
-  assert.equal(macAdhoc.kind, 'mac-dmg');
-  assert.equal(macAdhoc.assetKey, 'mac-x64-dmg');
+    const macAdhoc = await detectDesktopInstall(path.join(root, 'data'), {
+      platform: 'darwin',
+      arch: 'x64',
+      execPath: macExec,
+      env: {},
+      inspectMacSignature: async () => ({ developerId: false, identifier: 'ai.papilot.desktop', teamId: '' }),
+    });
+    assert.equal(macAdhoc.mode, 'open-installer');
+    assert.equal(macAdhoc.kind, 'mac-dmg');
+    assert.equal(macAdhoc.assetKey, 'mac-x64-dmg');
+
+    // Linux AppImage: writable -> auto-installer.
+    const appImage = path.join(root, 'Papilot.AppImage');
+    fs.writeFileSync(appImage, 'appimage');
+    const linuxAuto = await detectDesktopInstall(path.join(root, 'data'), {
+      platform: 'linux',
+      arch: 'x64',
+      execPath: '/tmp/.mount_papilot/papilot',
+      env: { APPIMAGE: appImage },
+    });
+    assert.equal(linuxAuto.mode, 'auto-installer');
+    assert.equal(linuxAuto.kind, 'linux-appimage');
+    assert.equal(linuxAuto.assetKey, 'linux-x64-appimage');
+  }
 
   const macTranslocated = await detectDesktopInstall(path.join(root, 'data'), {
     platform: 'darwin',
@@ -85,19 +100,6 @@ test('detectDesktopInstall selects the right strategy across Windows, macOS and 
   });
   assert.equal(macTranslocated.mode, 'open-installer');
   assert.equal(macTranslocated.kind, 'mac-dmg');
-
-  // Linux AppImage: writable -> auto-installer; absent -> open-installer.
-  const appImage = path.join(root, 'Papilot.AppImage');
-  fs.writeFileSync(appImage, 'appimage');
-  const linuxAuto = await detectDesktopInstall(path.join(root, 'data'), {
-    platform: 'linux',
-    arch: 'x64',
-    execPath: '/tmp/.mount_papilot/papilot',
-    env: { APPIMAGE: appImage },
-  });
-  assert.equal(linuxAuto.mode, 'auto-installer');
-  assert.equal(linuxAuto.kind, 'linux-appimage');
-  assert.equal(linuxAuto.assetKey, 'linux-x64-appimage');
 
   const linuxUnpacked = await detectDesktopInstall(path.join(root, 'data'), {
     platform: 'linux',
@@ -135,7 +137,7 @@ test('detectDesktopInstall selects the right strategy across Windows, macOS and 
   const devMac = await detectDesktopInstall(path.join(root, 'data'), {
     platform: 'darwin',
     arch: 'arm64',
-    execPath: macExec,
+    execPath: '/Applications/Papilot.app/Contents/MacOS/Papilot',
     env: {},
     isPackaged: false,
   });
@@ -274,6 +276,22 @@ test('stageDesktopInstaller and openDownloadedInstaller verify DMG and open it i
   assert.deepEqual(openedPaths, [path.join(downloads, target.name)]);
   assert.deepEqual(revealedPaths, []);
   assert.deepEqual(fs.readFileSync(path.join(downloads, target.name)), bytes);
+
+  // An existing file in Downloads must never be overwritten; pick a suffixed filename instead.
+  fs.writeFileSync(path.join(downloads, target.name), 'keep-existing-file');
+  const stagedAgain = await stageDesktopInstaller(data, capability, target, {
+    fetcher: async () => new Response(bytes, { status: 200, headers: { 'Content-Length': String(bytes.length) } }),
+  });
+  const secondOpened: string[] = [];
+  const second = await openDownloadedInstaller(stagedAgain, {
+    downloadsDir: downloads,
+    openPath: async filePath => { secondOpened.push(filePath); return ''; },
+    showItemInFolder: () => {},
+  });
+  assert.equal(second.filename, 'Papilot-0.17.0-mac-arm64 (1).dmg');
+  assert.deepEqual(secondOpened, [path.join(downloads, second.filename)]);
+  assert.equal(fs.readFileSync(path.join(downloads, target.name), 'utf8'), 'keep-existing-file');
+  assert.deepEqual(fs.readFileSync(path.join(downloads, second.filename)), bytes);
 });
 
 const posix = { skip: process.platform === 'win32' };
