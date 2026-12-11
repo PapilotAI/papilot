@@ -1,4 +1,4 @@
-import { MAX_ATTACHMENTS, MAX_ATTACHMENT_BYTES, MAX_ATTACHMENT_TOTAL, MAX_IMAGE_BYTES, type Attachment } from '../shared.ts';
+import type { Attachment } from '../shared.ts';
 import { t } from './i18n.ts';
 
 export type UploadAttachment = (file: File, signal: AbortSignal) => Promise<Attachment>;
@@ -38,9 +38,7 @@ export class AttachmentDraft {
   }
   private changed() {
     const files = this.entries.flatMap(entry => entry.attachment ? [entry.attachment] : []);
-    const limit = this.entries.length > MAX_ATTACHMENTS ? t('Attach up to 10 files per message.')
-      : this.entries.reduce((sum, entry) => sum + entry.size, 0) > MAX_ATTACHMENT_TOTAL ? t('Attachments must total 100 MB or less.') : '';
-    this.snapshot = { entries: this.entries, files, blocked: Boolean(limit) || this.entries.some(entry => entry.uploading || Boolean(entry.error)), error: limit || this.error };
+    this.snapshot = { entries: this.entries, files, blocked: this.entries.some(entry => entry.uploading || Boolean(entry.error)), error: this.error };
     if (files.length) this.storage.setItem(this.key, JSON.stringify(files)); else this.storage.removeItem(this.key);
     for (const listener of this.listeners) listener();
   }
@@ -48,12 +46,7 @@ export class AttachmentDraft {
     this.error = '';
     const added: DraftAttachment[] = [];
     for (const file of files) {
-      const total = this.entries.reduce((sum, entry) => sum + entry.size, 0);
-      if (this.entries.length >= MAX_ATTACHMENTS) { this.error = t('Attach up to 10 files per message.'); break; }
       if (!file.size) { this.error = t('The file “{name}” is empty.', { name: file.name }); continue; }
-      if (file.size > MAX_ATTACHMENT_BYTES) { this.error = t('Files must be 25 MB or smaller.'); continue; }
-      if (['image/png', 'image/jpeg', 'image/gif', 'image/webp'].includes(file.type) && file.size > MAX_IMAGE_BYTES) { this.error = t('Images must be 5 MB or smaller.'); continue; }
-      if (total + file.size > MAX_ATTACHMENT_TOTAL) { this.error = t('Attachments must total 100 MB or less.'); continue; }
       const entry: DraftAttachment = { key: crypto.randomUUID?.() || Array.from(crypto.getRandomValues(new Uint8Array(16)), n => n.toString(16).padStart(2, '0')).join(''), name: file.name, size: file.size, file, uploading: true };
       this.entries = [...this.entries, entry]; added.push(entry);
     }

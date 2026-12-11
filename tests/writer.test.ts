@@ -769,3 +769,57 @@ test('Writer compaction sends lowest supported effort for always-thinking models
     fs.rmSync(store, { recursive: true, force: true });
   }
 });
+
+test('Writer reads, lists and searches external folders, follows symlinks safely, reads large images, and copies external files into the worktree', async () => {
+  const dir = paper();
+  const external = fs.mkdtempSync(path.join(os.tmpdir(), 'papilot-writer-ext-'));
+  try {
+    fs.writeFileSync(path.join(external, 'notes.txt'), 'External experiment alpha=0.42\n');
+    const png = Buffer.concat([
+      Buffer.from([137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82]),
+      Buffer.alloc(6 * 1024 * 1024, 1),
+    ]);
+    fs.writeFileSync(path.join(external, 'huge.png'), png);
+    // Symlink external folder inside the worktree, plus a symlink loop to ensure walk terminates.
+    fs.symlinkSync(external, path.join(dir, 'linked-exp'));
+    fs.mkdirSync(path.join(external, 'nested'));
+    fs.symlinkSync(external, path.join(external, 'nested', 'loop'));
+
+    const hPaper = host(dir, { mode: () => 'paper' });
+    const toolsPaper = writerTools(hPaper);
+    // External read, list and search work without approval or leaving-worktree errors.
+    assert.match(await call(toolsPaper, 'read_file', { path: path.join(external, 'notes.txt') }), /alpha=0\.42/);
+    assert.match(await call(toolsPaper, 'list_files', { path: external }), /notes\.txt/);
+    assert.match(await call(toolsPaper, 'search_source', { pattern: 'alpha=0.42', path: external }), /notes\.txt/);
+    // Symlink traversal inside worktree works and does not loop forever.
+    const listed = await call(toolsPaper, 'list_files', { path: '.' });
+    assert.match(listed, /linked-exp\//);
+    assert.match(listed, /notes\.txt/);
+    // Large >5 MB images do not fail with a size error or OOM inline base64; Writer returns metadata + on-disk path.
+    const bigRead = await call(toolsPaper, 'read_file', { path: path.join(external, 'huge.png') });
+    assert.match(bigRead, /huge\.png/);
+    assert.match(bigRead, /image\/png/);
+    // Small images still return inline image content.
+    fs.writeFileSync(path.join(external, 'small.png'), png.subarray(0, 64));
+    assert.match(await call(toolsPaper, 'read_file', { path: path.join(external, 'small.png') }), /\[image\]/);
+    // Writes still refuse paths outside the worktree.
+    await assert.rejects(() => call(toolsPaper, 'write_file', { path: path.join(external, 'out.tex'), content: 'no' }), /outside the task worktree/);
+    // copy_file asks in paper mode and copies the external file into the worktree.
+    const copied = await call(toolsPaper, 'copy_file', { from: path.join(external, 'notes.txt'), to: 'assets/exp-notes.txt' });
+    assert.match(copied, /Copied/);
+    assert.equal(hPaper.approvals.length, 1);
+    assert.equal(fs.readFileSync(path.join(dir, 'assets/exp-notes.txt'), 'utf8'), 'External experiment alpha=0.42\n');
+
+    // In full mode, copy_file runs without asking and still refuses .git/ or outside destinations.
+    const hFull = host(dir, { mode: () => 'full' });
+    const toolsFull = writerTools(hFull);
+    await call(toolsFull, 'copy_file', { from: path.join(external, 'notes.txt'), to: 'assets/full-notes.txt' });
+    assert.equal(hFull.approvals.length, 0);
+    await assert.rejects(() => call(toolsFull, 'copy_file', { from: path.join(external, 'notes.txt'), to: '.git/injected' }), /Git's own folder/);
+    await assert.rejects(() => call(toolsFull, 'copy_file', { from: path.join(external, 'notes.txt'), to: '../outside.txt' }), /outside the task worktree/);
+    assert.deepEqual(toolItem('1', 'copy_file', { from: '/tmp/a.png', to: 'figures/a.png' }), { id: '1', type: 'fileChange', changes: [{ path: 'figures/a.png' }], status: 'inProgress' });
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+    fs.rmSync(external, { recursive: true, force: true });
+  }
+});

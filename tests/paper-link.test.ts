@@ -268,7 +268,11 @@ test('failed source imports reject traversal, links, duplicates, PDFs, HTML and 
     await assert.rejects(imports.create({ url: 'https://papers.example/file.zip' }));
     assert.deepEqual(fs.readdirSync(path.join(directory, 'papers')), []);
   }
-  await assert.rejects(extractSource(gzipSync(Buffer.alloc(65 * 1024 * 1024)), directory), /64 MB/);
+  const largeDir = path.join(directory, 'large');
+  fs.mkdirSync(largeDir, { recursive: true });
+  await extractSource(gzipSync(Buffer.from(source + '\n' + ' '.repeat(65 * 1024 * 1024))), largeDir);
+  assert.ok(fs.statSync(path.join(largeDir, 'main.tex')).size > 64 * 1024 * 1024);
+  fs.rmSync(largeDir, { recursive: true, force: true });
   await assert.rejects(extractSource(Buffer.from(source), directory, true), /source ZIP/);
   const imports = new PaperImports(new Manuscripts(), directory);
   await assert.rejects(imports.create({ url: 'https://papers.example/file.zip', files: [] }), /Choose one/);

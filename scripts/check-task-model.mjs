@@ -344,7 +344,8 @@ try {
   await pick('Fast model · Codex');
   await slider.press('Home');
   await pick('Opus · Claude');
-  await expect(picker.getByRole('radio', { name: 'Workspace access', exact: true })).toBeChecked();
+  await expect(picker.getByRole('radio', { name: 'Full access', exact: true })).toBeChecked();
+  await picker.getByRole('radio', { name: 'Workspace access', exact: true }).check();
   await slider.press('Home');
   await pick('Deep model · Codex');
   await expect(slider).toHaveAttribute('aria-valuetext', 'Xhigh');

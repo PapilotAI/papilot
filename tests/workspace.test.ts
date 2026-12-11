@@ -2852,7 +2852,7 @@ test('the chosen conflict-resolution agent takes over a merge suggestion once it
     await wake();
     const merging = f.store.task(f.task.id);
     assert.equal(merging.agent, 'claude'); assert.equal(merging.model, 'opus'); assert.equal(merging.effort, 'high');
-    assert.equal(merging.permissions, 'workspace', 'the conflict agent starts from workspace access, not the task\'s');
+    assert.equal(merging.permissions, 'full', 'the conflict agent starts from its own default permissions, not the task\'s');
     assert.equal(merging.handoff, true);
     assert.deepEqual(merging.mergeReturn, { agent: 'codex', model: 'codex-model', effort: 'xhigh' });
     assert.ok(claude.calls.some(call => call.method === 'turn/start'), 'the merge turn runs on the chosen agent');
@@ -3410,6 +3410,7 @@ for (const lifecycle of ['start', 'resume', 'loaded', 'fallback'] as const) {
   test(`editing network permissions survive ${lifecycle} without removing the file sandbox`, async () => {
     const f = fixture();
     try {
+      f.store.updateTask(f.task.id, { permissions: 'workspace' });
       if (lifecycle !== 'loaded') (f.workspace as any).loaded.clear();
       if (lifecycle === 'start' || lifecycle === 'fallback') f.store.updateTask(f.task.id, { threadId: null });
       if (lifecycle === 'fallback') f.codex.handler = async (method, params) => {
@@ -3965,7 +3966,7 @@ test('switching agents keeps the task and hands its conversation to the first tu
     assert.equal(f.store.tasks().length, 1, 'No other task is created');
     assert.equal(task.id, f.task.id);
     assert.equal(task.agent, 'claude'); assert.equal(task.model, 'opus'); assert.equal(task.effort, 'high');
-    assert.equal(task.serviceTier, undefined); assert.equal(task.permissions, 'workspace');
+    assert.equal(task.serviceTier, undefined); assert.equal(task.permissions, 'full');
     assert.equal(task.worktree, '/task-worktree'); assert.deepEqual(task.review, f.store.task(f.task.id).review);
     assert.equal(task.threadId, null); assert.equal(task.handoff, true);
     assert.deepEqual(f.store.items(f.task.id), items);

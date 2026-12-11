@@ -5,7 +5,7 @@ import path from 'node:path';
 import Fastify from 'fastify';
 import staticFiles from '@fastify/static';
 import { Codex } from '../src/server/codex.ts';
-import { ClaudeAgent } from '../src/server/agents.ts';
+import { ClaudeAgent, GlmAgent } from '../src/server/agents.ts';
 import { CursorAgent } from '../src/server/cursor.ts';
 import { ACP_PROFILES } from '../src/server/acp.ts';
 import { WORKBUDDY_PROFILE } from '../src/server/workbuddy.ts';
@@ -26,7 +26,7 @@ async function placeChat(position) {
   if (position === 'Fill the window') await expect(page.locator('.panel-layout')).toHaveAttribute('data-filled'); else await expect(page.locator('.panel-layout')).not.toHaveAttribute('data-filled');
 }
 page.on('pageerror', error => errors.push(error.message));
-const task = { id: 'fixture-task', projectId: 'paper', agent: 'codex', name: 'p-task', title: 'Revise the introduction', instructions: 'Keep the meaning.', worktree: '/tmp/paper', threadId: 'thread', turnId: 'turn', model: null, effort: null, status: 'running', createdAt: 1, updatedAt: 1, feedbackCursor: 0, error: null, review: null };
+const task = { id: 'fixture-task', projectId: 'paper', agent: 'codex', permissions: 'workspace', name: 'p-task', title: 'Revise the introduction', instructions: 'Keep the meaning.', worktree: '/tmp/paper', threadId: 'thread', turnId: 'turn', model: null, effort: null, status: 'running', createdAt: 1, updatedAt: 1, feedbackCursor: 0, error: null, review: null };
 const runtime = { permissionOptions: new Codex().permissionOptions(), connected: true, authenticated: true, account: null, error: null, models: [
   { id: 'fast-model', name: 'Fast model', isDefault: true, efforts: ['low', 'medium', 'high'], defaultEffort: 'medium' },
   { id: 'deep-model', name: 'Deep model', isDefault: false, efforts: ['low', 'medium', 'high', 'xhigh'], defaultEffort: 'high', serviceTiers: ['priority'] },
@@ -213,7 +213,7 @@ try {
   await page.screenshot({ animations: 'disabled', path: 'test-results/task-permissions-claude-windows-mobile.png' });
   await menu.press('Escape'); await page.setViewportSize({ width: 1440, height: 900 });
   snapshot.runtimes.claude.permissionOptions = sandboxedOptions;
-  task.agent = 'glm'; snapshot.runtimes.glm = { ...runtime, permissionOptions: new ClaudeAgent(undefined, undefined, undefined, 'linux').permissionOptions() };
+  task.agent = 'glm'; snapshot.runtimes.glm = { ...runtime, permissionOptions: new GlmAgent(undefined, {}, 'linux').permissionOptions() };
   await page.reload(); await open();
   await expect(menu.getByText('Sandboxed; exceptions need approval', { exact: true })).toBeVisible();
   task.agent = 'kimi'; task.model = null;
@@ -264,12 +264,15 @@ try {
   await expect(menu.getByRole('slider', { name: 'Reasoning effort', exact: true })).toBeVisible();
   await expect(page.locator(':popover-open')).toHaveCount(1);
   await page.screenshot({ animations: 'disabled', path: 'test-results/task-permissions-new.png' });
-  // Switching agents updates permissions inside the same open menu.
+  // Switching agents updates permissions inside the same open menu: agents with no saved preference default to Auto when offered.
+  await page.evaluate(() => { localStorage.removeItem('papilot:permissions:kimi'); localStorage.removeItem('papilot:permissions:claude'); });
   await menu.getByRole('option', { name: 'Kimi K3 · Kimi', exact: true }).last().click();
-  await menu.getByRole('radio', { name: 'Auto', exact: true }).check();
+  await expect(menu.getByRole('radio', { name: 'Auto', exact: true })).toBeChecked();
   await expect(fresh.locator('.agent-permission-label')).toHaveText('Auto');
   await menu.getByRole('option', { name: 'Opus · Claude', exact: true }).last().click();
-  await expect(menu.getByRole('radio', { name: 'Sandboxed edits', exact: true })).toBeChecked();
+  await expect(menu.getByRole('radio', { name: 'Auto', exact: true })).toBeChecked();
+  await expect(fresh.locator('.agent-permission-label')).toHaveText('Auto');
+  await menu.getByRole('radio', { name: 'Sandboxed edits', exact: true }).check();
   await expect(fresh.locator('.agent-permission-label')).toHaveText('Sandboxed edits');
   await menu.getByRole('radio', { name: 'Bypass permissions', exact: true }).check();
   await expect(menu.getByRole('radio', { name: 'Bypass permissions', exact: true })).toBeChecked();

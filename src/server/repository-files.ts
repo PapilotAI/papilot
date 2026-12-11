@@ -1,14 +1,18 @@
-import { execFile } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import { pipeline } from 'node:stream/promises';
 import { promisify } from 'node:util';
 import { pathToFileURL } from 'node:url';
 import { ENGINE } from './paths.ts';
 import { existingDocument, isRootDocument } from './imports.ts';
+import { imageType } from './attachments.ts';
 import type { RepositoryFile } from '../shared.ts';
 
-// The paper's file browser: every file of its repository, of which the TeX
-// files that are root documents can be compiled instead of the current one.
+// The paper's file browser: every file and folder of its repository, of which
+// the root documents can be compiled instead of the current one, plus direct
+// streaming upload and file management inside the repository.
 
 const execute = promisify(execFile);
 // Whether each TeX file is a root document, by file and version: the browser
@@ -39,6 +43,86 @@ export async function noteDocumentFilter(root: string, document: string | null |
   return (note: { document?: string }) => !note.document || note.document === document || !away(note.document);
 }
 
+const SKIP_FOLDERS = new Set(['.git', 'node_modules', '.papilot', '__pycache__', '.venv', 'venv', '_minted']);
+const SKIP_UPLOAD = (part: string) => ['.git', '__macosx', '.ds_store'].includes(part.toLowerCase()) || part.startsWith('._');
+
+// Resolves the nearest existing ancestor's real path so symlinks cannot escape root.
+function realAncestor(target: string) {
+  let current = target;
+  for (;;) {
+    try { return path.join(fs.realpathSync(current), path.relative(current, target)); }
+    catch { const parent = path.dirname(current); if (parent === current) return target; current = parent; }
+  }
+}
+
+/** Validates and resolves a relative POSIX path inside the repository root,
+ *  refusing path traversal and writes into `.git/`. */
+export function safeProjectPath(
+  root: string,
+  value: unknown,
+  { allowSymlink = false, leafEntry = false, normalizeBackslash = process.platform === 'win32' }: { allowSymlink?: boolean; leafEntry?: boolean; normalizeBackslash?: boolean } = {},
+): { abs: string; rel: string } {
+  if (typeof value !== 'string') throw new Error('Enter a valid file path.');
+  const raw = normalizeBackslash ? value.replace(/\\/g, '/') : value;
+  const normalized = raw.replace(/^\/+|\/+$/g, '');
+  if (!normalized || !normalized.trim() || normalized.length > 4000 || /[\x00-\x1f]/.test(normalized)) throw new Error('Enter a valid file path.');
+  const parts = normalized.split('/');
+  if (parts.some(part => !part || part === '.' || part === '..' || part.includes(':'))) throw new Error('Enter a valid file path.');
+  if (parts.some(part => part.toLowerCase() === '.git')) throw new Error('Files inside .git cannot be changed here.');
+  const realRoot = fs.realpathSync(root);
+  const lexical = path.resolve(realRoot, ...parts);
+  const lexicalRel = path.relative(realRoot, lexical);
+  if (!lexicalRel || lexicalRel.startsWith('..') || path.isAbsolute(lexicalRel)) throw new Error('Path must stay inside the paper folder.');
+  if (!allowSymlink) {
+    // When renaming/deleting a symlink entry itself, its parent directory must stay
+    // inside the repo while the symlink leaf may point elsewhere.
+    const checked = leafEntry ? realAncestor(path.dirname(lexical)) : realAncestor(lexical);
+    const rel = path.relative(realRoot, checked);
+    if (leafEntry ? (rel.startsWith('..') || path.isAbsolute(rel)) : (!rel || rel.startsWith('..') || path.isAbsolute(rel))) {
+      throw new Error('Path must stay inside the paper folder.');
+    }
+    if (rel && rel.split(path.sep).some(part => part.toLowerCase() === '.git')) {
+      throw new Error('Files inside .git cannot be changed here.');
+    }
+  }
+  return { abs: lexical, rel: parts.join('/') };
+}
+
+/** Lists non-ignored folders inside the repository (including empty ones) so
+ *  newly created folders appear in the file tree before they hold files. */
+export async function repositoryFolders(root: string): Promise<string[]> {
+  const realRoot = fs.realpathSync(root);
+  const candidates: string[] = [];
+  const walk = async (dir: string, rel: string, depth: number) => {
+    if (depth > 20) return;
+    let entries: fs.Dirent[];
+    try { entries = await fs.promises.readdir(dir, { withFileTypes: true }); } catch { return; }
+    for (const entry of entries) {
+      if (!entry.isDirectory()) continue;
+      if (SKIP_FOLDERS.has(entry.name.toLowerCase())) continue;
+      const nextRel = rel ? `${rel}/${entry.name}` : entry.name;
+      candidates.push(nextRel);
+      await walk(path.join(dir, entry.name), nextRel, depth + 1);
+    }
+  };
+  await walk(realRoot, '', 0);
+  if (!candidates.length) return [];
+  const ignored = new Set<string>();
+  try {
+    const output = await new Promise<string>((resolve, reject) => {
+      const child = spawn('git', ['-C', root, 'check-ignore', '--stdin', '-z'], { stdio: ['pipe', 'pipe', 'ignore'] });
+      let out = '';
+      child.stdout.on('data', chunk => { out += chunk.toString(); });
+      child.on('error', reject);
+      child.on('close', code => { resolve(code === 0 || code === 1 ? out : ''); });
+      child.stdin.on('error', () => {});
+      child.stdin.end(candidates.join('\0') + '\0');
+    });
+    for (const item of output.split('\0')) if (item) ignored.add(item);
+  } catch { /* Keep candidate folders when git check-ignore is unavailable. */ }
+  return candidates.filter(folder => !ignored.has(folder)).sort();
+}
+
 /** The files Git sees in the repository: tracked ones still on disk and
  *  untracked ones it does not ignore. The root documents are those that
  *  begin a document, the current one and those the paper compiled before. */
@@ -60,6 +144,141 @@ export async function repositoryFiles(root: string, current?: string): Promise<R
     files.push(isRoot ? { path: file, root: true } : { path: file });
   }
   return files;
+}
+
+/** Streams uploaded files directly into the repository root or `dir` without
+ *  file-size, file-count or file-type caps. Existing files at the same path
+ *  are replaced atomically. */
+export async function uploadRepositoryFiles(
+  root: string,
+  parts: AsyncIterable<{ filename: string; file: NodeJS.ReadableStream }>,
+  dir?: unknown,
+  signal?: AbortSignal,
+): Promise<string[]> {
+  const baseDir = typeof dir === 'string' && dir.trim() ? safeProjectPath(root, dir).rel : '';
+  if (baseDir) {
+    const baseAbs = path.join(fs.realpathSync(root), ...baseDir.split('/'));
+    const stat = await fs.promises.stat(baseAbs).catch(() => undefined);
+    if (stat && !stat.isDirectory()) throw new Error('The target folder is a file.');
+  }
+  const uploaded: string[] = [];
+  for await (const part of parts) {
+    signal?.throwIfAborted();
+    let decoded: string;
+    try { decoded = decodeURIComponent(part.filename || ''); } catch { decoded = part.filename || ''; }
+    const cleaned = decoded.replace(/\\/g, '/').replace(/^\/+|\/+$/g, '');
+    if (!cleaned || cleaned.split('/').some(SKIP_UPLOAD)) {
+      for await (const _chunk of part.file) { /* Drain ignored entries without buffering. */ }
+      continue;
+    }
+    const relative = baseDir ? `${baseDir}/${cleaned}` : cleaned;
+    let abs: string, rel: string;
+    try { ({ abs, rel } = safeProjectPath(root, relative, { normalizeBackslash: true })); }
+    catch (error) {
+      for await (const _chunk of part.file) { /* Drain before throwing so Fastify returns JSON cleanly. */ }
+      throw error;
+    }
+    const existing = await fs.promises.lstat(abs).catch(() => undefined);
+    if (existing?.isDirectory()) {
+      for await (const _chunk of part.file) { /* Drain before throwing. */ }
+      throw new Error(`Cannot overwrite folder “${rel}” with a file.`);
+    }
+    await fs.promises.mkdir(path.dirname(abs), { recursive: true });
+    const temp = path.join(path.dirname(abs), `.papilot-upload-${randomUUID()}.tmp`);
+    try {
+      await pipeline(part.file, fs.createWriteStream(temp, { flags: 'wx', mode: 0o644 }), { signal });
+      if (existing?.isFile()) {
+        await fs.promises.chmod(temp, existing.mode & 0o777).catch(() => undefined);
+      }
+      await fs.promises.rename(temp, abs);
+      uploaded.push(rel);
+    } catch (error) {
+      await fs.promises.rm(temp, { force: true }).catch(() => undefined);
+      throw error;
+    }
+  }
+  if (!uploaded.length) throw new Error('Choose at least one file to upload.');
+  return uploaded;
+}
+
+/** Creates a folder (and any missing parents) inside the repository. */
+export async function createRepositoryFolder(root: string, target: unknown): Promise<string> {
+  const { abs, rel } = safeProjectPath(root, target);
+  const existing = await fs.promises.lstat(abs).catch(() => undefined);
+  if (existing && !existing.isDirectory()) throw new Error('A file with that name already exists.');
+  await fs.promises.mkdir(abs, { recursive: true });
+  return rel;
+}
+
+/** Renames or moves a file or folder inside the repository. */
+export async function renameRepositoryEntry(root: string, from: unknown, to: unknown): Promise<{ from: string; to: string }> {
+  const source = safeProjectPath(root, from, { leafEntry: true }), target = safeProjectPath(root, to, { leafEntry: true });
+  if (source.rel === target.rel) return { from: source.rel, to: target.rel };
+  if (target.rel.startsWith(source.rel + '/')) throw new Error('Cannot move a folder into itself.');
+  const existingSource = await fs.promises.lstat(source.abs).catch(() => undefined);
+  if (!existingSource) throw Object.assign(new Error('This file or folder no longer exists.'), { statusCode: 404 });
+  const existingTarget = await fs.promises.lstat(target.abs).catch(() => undefined);
+  const caseOnlySameEntry = Boolean(
+    existingTarget && source.rel.toLowerCase() === target.rel.toLowerCase() &&
+    existingSource.ino === existingTarget.ino && existingSource.dev === existingTarget.dev,
+  );
+  if (existingTarget && !caseOnlySameEntry) throw new Error('A file or folder with that name already exists.');
+  await fs.promises.mkdir(path.dirname(target.abs), { recursive: true });
+  if (caseOnlySameEntry) {
+    const hop = path.join(path.dirname(source.abs), `.papilot-rename-${randomUUID()}`);
+    await fs.promises.rename(source.abs, hop);
+    try { await fs.promises.rename(hop, target.abs); }
+    catch (error) {
+      await fs.promises.rename(hop, source.abs).catch(() => undefined);
+      throw error;
+    }
+  } else {
+    await fs.promises.rename(source.abs, target.abs);
+  }
+  return { from: source.rel, to: target.rel };
+}
+
+/** Deletes a file or folder inside the repository. */
+export async function deleteRepositoryEntry(root: string, target: unknown): Promise<string> {
+  const { abs, rel } = safeProjectPath(root, target, { leafEntry: true });
+  const existing = await fs.promises.lstat(abs).catch(() => undefined);
+  if (!existing) throw Object.assign(new Error('This file or folder no longer exists.'), { statusCode: 404 });
+  await fs.promises.rm(abs, { recursive: true, force: true });
+  return rel;
+}
+
+/** Resolves a repository file for raw preview or download. */
+export function readRepositoryRawFile(root: string, file: unknown): { abs: string; rel: string; name: string; mime: string; inline: boolean } {
+  const { abs, rel } = safeProjectPath(root, file, { allowSymlink: true });
+  let stat: fs.Stats;
+  try { stat = fs.statSync(abs); }
+  catch { throw Object.assign(new Error('This file no longer exists.'), { statusCode: 404 }); }
+  if (!stat.isFile()) throw new Error('Choose a file.');
+  const head = Buffer.alloc(16);
+  const fd = fs.openSync(abs, 'r');
+  try { fs.readSync(fd, head, 0, head.length, 0); } finally { fs.closeSync(fd); }
+  const image = imageType(head);
+  const pdf = head.subarray(0, 5).toString('ascii') === '%PDF-';
+  const ext = path.extname(rel).toLowerCase();
+  const mime = image || (pdf ? 'application/pdf' : ext === '.svg' ? 'image/svg+xml' : 'application/octet-stream');
+  const inline = Boolean(image || pdf);
+  return { abs, rel, name: path.posix.basename(rel), mime, inline };
+}
+
+/** Opens the repository folder (or selects a file inside it) in the local file manager. */
+export async function revealRepositoryPath(root: string, relative?: unknown): Promise<void> {
+  const realRoot = fs.realpathSync(root);
+  const target = typeof relative === 'string' && relative.trim() ? safeProjectPath(realRoot, relative).abs : realRoot;
+  const stat = await fs.promises.stat(target).catch(() => undefined);
+  if (!stat) throw Object.assign(new Error('This file or folder no longer exists.'), { statusCode: 404 });
+  const platform = process.platform;
+  if (platform === 'darwin') {
+    await execute('open', stat.isDirectory() ? [target] : ['-R', target], { timeout: 10000 });
+  } else if (platform === 'win32') {
+    await execute('explorer.exe', stat.isDirectory() ? [target] : [`/select,${target}`], { timeout: 10000 }).catch(() => undefined);
+  } else {
+    await execute('xdg-open', [stat.isDirectory() ? target : path.dirname(target)], { timeout: 10000 });
+  }
 }
 
 // The Typst files another Typst file includes or imports: parts of a

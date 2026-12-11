@@ -27,6 +27,7 @@ export class GrokAgent extends EventEmitter implements AgentRuntime {
   permissionOptions(): TaskPermissionOption[] {
     return [
       { value: 'workspace', label: 'Default', detail: 'Ask before tools' },
+      { value: 'auto', label: 'Auto', detail: 'Approve safe operations' },
       { value: 'full', label: 'YOLO', detail: 'Approve all tools' },
     ];
   }
@@ -35,7 +36,7 @@ export class GrokAgent extends EventEmitter implements AgentRuntime {
     return { thread: { taskPermissions: value }, turn: { taskPermissions: value } };
   }
   private worker(permissions: TaskPermissions) {
-    const agent = new AcpAgent({ ...ACP_PROFILES.grok, sessionMeta: { yoloMode: permissions === 'full', autoMode: false } }, this.binary, this.launch);
+    const agent = new AcpAgent({ ...ACP_PROFILES.grok, sessionMeta: { yoloMode: permissions === 'full', autoMode: permissions === 'auto' } }, this.binary, this.launch);
     this.workers.add(agent);
     agent.on('notification', message => {
       this.emit('notification', message);

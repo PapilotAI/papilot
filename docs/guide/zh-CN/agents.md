@@ -51,11 +51,12 @@
 
 ## 任务权限
 
-创建编辑任务时或在发送下一条消息前（运行中的任务需先暂停），打开模型菜单点击 **Permissions** 即可切换权限模式：
+创建编辑任务时或在发送下一条消息前（运行中的任务需先暂停），打开模型菜单点击 **Permissions** 即可切换权限模式。新任务会按智能体能力默认选择原生 **Auto**（自动）模式，没有 **Auto** 时默认选择 **Full access**（完全访问）：
 
-- **Papilot Writer** 默认使用 **Paper edits**（工作树内的 `.tex`、`.bib`、`.ltx` 修改直接执行；删除文件、非 LaTeX 文件与终端命令会在对话中先征求同意），也可切换为 **Full access**（仍严格限制在任务工作树内）。
-- **Codex** 默认使用 **Workspace access**（工作树写沙盒 + 按需审批），并提供 **Full access**。
-- **Claude** 与 **GLM** 在 macOS、Linux 和 WSL 下默认启用 **Sandboxed edits**（原生 Windows 下为无命令沙盒的 **Accept edits**），并提供跳过审批模式。
-- **ACP 与其他 CLI 智能体**提供各自原生支持的模式（如 **Default**、**Auto edit**、**Allow all** 或 **YOLO**），工具审批与提问都会直接转发到聊天面板。
+- **Papilot Writer** 默认使用 **Full access**（可读取本机其他文件夹与符号链接，并在任务工作树内直接执行编辑、复制、删除和终端命令，无需逐次审批），也可切换为 **Paper edits**（仅原稿与 `.bib` 修改直接执行，其余改动与终端命令在对话中征求同意）。
+- **Codex** 默认使用 **Full access**，也提供 **Workspace access**（工作树写沙盒 + 按需审批）。
+- **Claude** 默认使用 **Auto**（`auto` 权限模式），也提供 **Sandboxed edits**（原生 Windows 下为 **Accept edits**）和跳过审批模式。**GLM** 不含 Claude 的原生 Auto 分类器，默认使用 **Full access**。
+- **Grok** 默认使用 **Auto**（`autoMode`），也提供 **Workspace** 与 **YOLO**。
+- **ACP 与其他 CLI 智能体**在原生支持 `auto` 时默认选择 **Auto**，否则优先默认 **Full access**，并保留各自支持的原生模式（如 **Default**、**Auto edit**、**Allow all** 或 **YOLO**），工具审批与提问都会直接转发到聊天面板。
 
 权限选择会在当前浏览器或桌面端中按智能体分别记住；只读的 `/ai-review` 任务始终保持只读。下一步：前往[技能、写作记忆与附件](skills-and-memory.md)定制提示技能、持久偏好与附件上传。

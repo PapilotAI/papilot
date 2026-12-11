@@ -39,7 +39,8 @@ Save lasting writing preferences (such as voice, terminology, claim strength, La
 
 ## File and image attachments
 
-Attach reference materials via **+ → Add files…**, drag-and-drop onto the composer, or pasting an image from your clipboard:
+Attach reference materials via **+ → Add files…**, drag-and-drop onto the composer, or pasting an image from your clipboard, or add files and folders directly to your document directory from the **Files** menu:
 
-- **Per-message limits**: up to **10 files** per message, **25 MB** per file, **5 MB** per PNG/JPEG/GIF/WebP image, and **100 MB** total per message.
-- **How agents receive them**: Codex, Claude, Papilot Writer, Kimi and other vision-capable models receive raster images natively (DeepSeek Harness is text-only). Other files are stored outside the manuscript tree and passed by local path so the agent can read referee PDFs, data tables or notes — or copy a new figure into the task worktree for typeset review.
+- **Direct project files**: open **Files** in the toolbar to upload files or entire folders (or drag-and-drop onto the file list or a subfolder like `figures/`), create folders, rename or delete entries, preview images/PDFs inline, or reveal the folder locally.
+- **No artificial upload caps**: both chat attachments and direct project file uploads stream directly to disk with no fixed file count, size or type limits. Very large raster images stay attached on disk and are referenced by path when they exceed a vision API's inline image payload limit.
+- **How agents receive them**: Codex, Claude, Papilot Writer, Kimi and other vision-capable models receive raster images natively (DeepSeek Harness is text-only). Other files are stored outside the manuscript tree and passed by local path so any agent (including Antigravity and Papilot Writer) can read referee PDFs, data tables or external folders — or copy a new figure into the task worktree for typeset review.

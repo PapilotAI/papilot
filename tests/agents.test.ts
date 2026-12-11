@@ -1157,3 +1157,62 @@ test('Claude refresh re-probes account and models with single-flight deduplicati
     assert.deepEqual((await agent.request('model/list')).data.map((m: any) => m.model), ['claude-opus-5-5']);
   } finally { agent.close(); }
 });
+
+test('Claude offers auto mode while GLM omits auto, and Antigravity allows reading non-image attachments', async () => {
+  const { defaultTaskPermissions } = await import('../src/shared.ts');
+  const claude = new ClaudeAgent(undefined, () => null);
+  const glm = new GlmAgent(undefined, {});
+  assert.deepEqual(claude.permissionOptions().map(o => o.value), ['workspace', 'auto', 'full']);
+  assert.equal(defaultTaskPermissions(claude.permissionOptions()), 'auto');
+  assert.deepEqual(glm.permissionOptions().map(o => o.value), ['workspace', 'full']);
+  assert.equal(defaultTaskPermissions(glm.permissionOptions()), 'full');
+
+  // Verify Claude CLI receives --permission-mode auto with sandbox disabled when auto is selected.
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'papilot-claude-auto-'));
+  try {
+    const cliLaunches: string[][] = [];
+    const cliAgent = new ClaudeAgent(undefined, () => 'claude', ((_cmd: string, args: string[]) => {
+      cliLaunches.push(args);
+      const child = new EventEmitter() as any;
+      child.stdin = new PassThrough();
+      child.stdout = new PassThrough();
+      child.stderr = new PassThrough();
+      child.kill = () => {};
+      setImmediate(() => {
+        child.stdout.write(JSON.stringify({ type: 'result', subtype: 'success', is_error: false, session_id: 's1' }) + '\n');
+        child.stdout.end();
+        child.emit('close', 0);
+      });
+      return child;
+    }) as any);
+    cliAgent.ready = true;
+    Object.assign(cliAgent, { cli: 'claude' });
+    const seen = events(cliAgent);
+    const { thread } = await cliAgent.request('thread/start', { cwd: dir, taskPermissions: 'auto' });
+    await cliAgent.request('turn/start', { threadId: thread.id, input: [{ type: 'text', text: 'Hello' }] });
+    assert.equal((await completed(seen)).status, 'completed');
+    const modeIdx = cliLaunches[0].indexOf('--permission-mode');
+    assert.equal(cliLaunches[0][modeIdx + 1], 'auto');
+    const settingsIdx = cliLaunches[0].indexOf('--settings');
+    assert.deepEqual(JSON.parse(cliLaunches[0][settingsIdx + 1]).sandbox, { enabled: false });
+    cliAgent.close();
+
+    // Antigravity non-full mode grants read_file(...) for non-image attachmentPaths as well as images.
+    const csv = path.join(dir, 'results.csv');
+    fs.writeFileSync(csv, 'a,b\n1,2\n');
+    const fake = fakeAgy([[JSON.stringify({ event: 'result', result: { status: 'SUCCESS' } })]]);
+    const agy = new AntigravityAgent('agy', path.join(dir, 'conversations.json'), fake.launch as any);
+    agy.ready = true;
+    const agySeen = events(agy);
+    const agyThread = (await agy.request('thread/start', { cwd: dir, taskPermissions: 'workspace' })).thread;
+    await agy.request('turn/start', { threadId: agyThread.id, attachmentPaths: [csv], input: [{ type: 'text', text: 'Read csv' }] });
+    assert.equal((await completed(agySeen)).status, 'completed');
+    const agySettings = JSON.parse(fake.launches[0].args[fake.launches[0].args.indexOf('--settings') + 1]);
+    assert.deepEqual(agySettings.permissions, { allow: [`read_file(${fs.realpathSync(csv)})`] });
+    agy.close();
+  } finally {
+    claude.close();
+    glm.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
