@@ -58,6 +58,10 @@ export function CreatePaperPanel({ api, onDone, preset, tab, active, onBusyChang
   const unavailable = Boolean(currentCatalog?.unavailable);
   // Choosing Blank is explicit, even if a website link is still resolving.
   useEffect(() => { if (active && tab === 'blank') presetPending.current = false; }, [active, tab]);
+  // If a background prefetch failed while on Blank (e.g. brief reconnect), retry automatically when opening Templates.
+  useEffect(() => {
+    if (active && tab === 'templates' && currentCatalog?.unavailable) setCatalogAttempt(value => value + 1);
+  }, [active, tab]);
   useEffect(() => {
     let live = true;
     if (!form.parent) void api<{ parent: string }>('/projects/create-defaults').then(value => { if (live) setForm(current => current.parent ? current : { ...current, parent: value.parent }); }, failure => { if (live) setError(failure instanceof Error ? failure.message : String(failure)); });

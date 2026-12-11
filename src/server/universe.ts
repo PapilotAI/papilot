@@ -209,7 +209,11 @@ export class Universe {
         const seen = new Set<string>(), templates = index.templates.map((raw: Record<string, any>) => template(raw, this.base)).filter((value: UniverseTemplate | undefined): value is UniverseTemplate => !!value && !seen.has(value.id) && !!seen.add(value.id));
         this.cached = { at: this.now(), templates };
         return templates;
-      } catch { throw new Error('Could not load templates. Check the internet connection and try again.'); }
+      } catch (err) {
+        if (!fresh && this.cached) return this.cached.templates;
+        console.warn('[universe] latex index load failed:', err instanceof Error ? err.message : String(err));
+        throw new Error('Could not load templates. Check the internet connection and try again.');
+      }
       finally { this.loading = undefined; }
     })();
     return this.loading;
@@ -219,7 +223,7 @@ export class Universe {
     if (!fresh && this.typstCached && this.now() - this.typstCached.at < FRESH) return this.typstCached;
     this.typstLoading ??= (async () => {
       try {
-        const response = await this.fetcher(this.typstBase + 'index.json', { signal: AbortSignal.timeout(15_000), redirect: 'error', headers: { accept: 'application/json' } });
+        const response = await this.fetcher(this.typstBase + 'index.json', { signal: AbortSignal.timeout(25_000), redirect: 'error', headers: { accept: 'application/json' } });
         if (!response.ok) throw new Error(`HTTP ${response.status}`);
         const rawList = JSON.parse((await body(response, MAX_INDEX)).toString('utf8'));
         if (!Array.isArray(rawList)) throw new Error('unsupported index');
@@ -237,7 +241,11 @@ export class Universe {
           .sort((a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0) || a.name.localeCompare(b.name, 'en', { sensitivity: 'base' }));
         this.typstCached = { at: this.now(), entries, templates };
         return { entries, templates };
-      } catch { throw new Error('Could not load templates. Check the internet connection and try again.'); }
+      } catch (err) {
+        if (!fresh && this.typstCached) return this.typstCached;
+        console.warn('[universe] typst index load failed:', err instanceof Error ? err.message : String(err));
+        throw new Error('Could not load templates. Check the internet connection and try again.');
+      }
       finally { this.typstLoading = undefined; }
     })();
     return this.typstLoading;
