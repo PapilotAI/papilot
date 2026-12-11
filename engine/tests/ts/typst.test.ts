@@ -655,6 +655,9 @@ it("handles Astra final verification findings: prose bibliography calls, inline 
       "#if [a] == [a] { \"@ghost\" } else { \"@ghost2\" } See \"@real\".",
       "#let 条件 = true",
       "#if 条件 { \"@ghost\" } See \"@real\".",
+      "#let ℘ = true",
+      "#if ℘ { \"@ghost\" } See \"@real\".",
+      "#col·lega(\"@ghost\")",
       "#box([#set text(red)]) Also \"@real\".",
       "#bibliography(\"refs.yml\")",
     ].join("\n"),
@@ -672,7 +675,7 @@ it("handles Astra final verification findings: prose bibliography calls, inline 
   });
   expect(ctrlRep.missing).toEqual([]);
   expect(ctrlRep.entries.map((e) => [e.key, Object.fromEntries(e.fields.map((f) => [f.name, f.value])).title, e.cited.map((c) => c.line)])).toEqual([
-    ["real", "Part one #2 edition", [1, 3, 4, 6, 7]],
+    ["real", "Part one #2 edition", [1, 3, 4, 6, 8, 10]],
   ]);
 
   // 3. Unused `#let` template body (including nested `#let` inside it) and multiline code strings never activate numbering or create headings.

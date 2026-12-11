@@ -19,12 +19,12 @@ export interface TypstScan {
   letRegions: [number, number][];
 }
 
-const CODE_STATEMENT = /^#(?:let|import|include|set|show|return|if|else|for|while|context)(?![\p{L}\p{N}\p{M}_-])/u;
+const CODE_STATEMENT = /^#(?:let|import|include|set|show|return|if|else|for|while|context)(?![\p{XID_Continue}_-])/u;
 const CONTROL_COND = new Set(["#if", "#for", "#while"]);
 const CONTROL_BODY = new Set(["#else", "#context"]);
 const CONTROL_CONT_KW = new Set(["in", "and", "or", "not", "if"]);
 const CONTROL_CONT_OP = /^(?:==|!=|<=|>=|[<>+\-*/.,])/;
-const CODE_CALL = /^#(?:[\p{L}_][\p{L}\p{N}\p{M}_-]*(?:\.[\p{L}_][\p{L}\p{N}\p{M}_-]*)*)\s*\(/u;
+const CODE_CALL = /^#(?:[\p{XID_Start}_][\p{XID_Continue}_-]*(?:\.[\p{XID_Start}_][\p{XID_Continue}_-]*)*)\s*\(/u;
 
 function normalizeSpans(spans: [number, number][]): [number, number][] {
   if (spans.length <= 1) return spans;
@@ -86,7 +86,7 @@ export function typstScan(text: string, initialMode: "markup" | "code" = "markup
     while (stack.length > 1 && stack.at(-1)!.control) {
       let j = at;
       while (j < text.length && (text[j] === " " || text[j] === "\t")) j++;
-      if (/^else(?![\p{L}\p{N}\p{M}_-])/u.test(text.slice(j, j + 8))) {
+      if (/^else(?![\p{XID_Continue}_-])/u.test(text.slice(j, j + 8))) {
         stack.at(-1)!.control = "body";
         break;
       }
@@ -227,7 +227,7 @@ export function typstScan(text: string, initialMode: "markup" | "code" = "markup
           i += op[0].length;
           continue;
         }
-        const ident = /^[\p{L}\p{N}_][\p{L}\p{N}\p{M}_-]*/u.exec(text.slice(i, i + 128));
+        const ident = /^[\p{XID_Start}\p{N}_][\p{XID_Continue}_-]*/u.exec(text.slice(i, i + 128));
         if (ident) {
           const word = ident[0];
           if (word === "else") top.control = "body";
