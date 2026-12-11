@@ -41,9 +41,8 @@
 /* Delete tool selection shows a clean strike line, matching pdf-tools.css. */
 .tool-delete .document-page ::selection{background:transparent;text-decoration:line-through;text-decoration-color:var(--delete);text-decoration-thickness:1.5px}
 
-/* Non-destructive overlay reusing .note-mark, .note-tag & .in-flight-* from style.css.
+/* Non-destructive overlay reusing .note-layer, .note-mark, .note-tag & .in-flight-* from style.css.
    HTML text is not inverted via --pdf-filter in dark mode, so highlights stay normal-blended. */
-.document-note-overlay{position:absolute;inset:0;pointer-events:none;z-index:2}
 .document-note-overlay .note-mark{mix-blend-mode:normal}
 .document-note-overlay .note-mark.flashing{background:color-mix(in srgb,var(--note-color,var(--accent)) 42%,transparent)}
 .document-note-overlay .note-tag:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
@@ -51,8 +50,7 @@
 @media (max-width:680px){
   .document-scroll{padding:0 0 72px;background:var(--pdf-page)}
   .document-page{padding:20px 16px;box-shadow:none}
-  .document-page-wrap:has(.note-tag) .document-page{padding-inline-end:40px}
-  .document-note-overlay .note-tag{right:6px!important}
+  .document-page-wrap:has(.note-tag) .document-page{padding-inline:34px}
 }
 
 /* Clean print / Save as PDF output for Markdown documents: drop app chrome,

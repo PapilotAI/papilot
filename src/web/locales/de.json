@@ -645,7 +645,7 @@
   "Hide panels": "Bereiche ausblenden",
   "Hide prompt": "Prompt ausblenden",
   "Hide task list": "Aufgabenliste ausblenden",
-  "Highlighted in {group}": "In {group} hervorgehoben",
+  "Highlighted in {group}": "Hervorgehoben in {group}",
   "Highlighter": "Textmarker",
   "Hold {key} and press ` to cycle. Shift reverses; release {key} to switch. Esc cancels.": "{key} halten und mit ` auswählen. Shift kehrt die Richtung um; {key} loslassen zum Wechseln. Esc bricht ab.",
   "Hover over a highlighted key to see what it does.": "Bewegen Sie den Mauszeiger über eine hervorgehobene Taste, um ihre Funktion anzuzeigen.",
