@@ -210,7 +210,7 @@ try {
   await expect(opener).toBeEnabled();
   await expect(opener).toHaveAccessibleDescription(/ZCode · Default model/);
   await expect(activity).toContainText('Revised the opening paragraph.');
-  assert.deepEqual(switches[3], { agent: 'zcode', model: '', effort: '', permissions: 'workspace', stop: true });
+  assert.deepEqual(switches[3], { agent: 'zcode', model: '', effort: '', permissions: 'full', stop: true });
   assert.equal(task.model, null);
   assert.equal(switches.length, 4, 'Only explicit cross-agent choices switch agents');
   assert.equal(messages.length, 0, 'Switching to ZCode does not send the draft');

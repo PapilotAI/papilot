@@ -104,13 +104,13 @@ try {
   const effort = modelMenu.getByRole('slider', { name: 'Reasoning effort', exact: true });
   const fast = modelMenu.getByRole('switch', { name: 'Fast mode', exact: true });
   await expect(effort).toHaveAttribute('aria-valuetext', 'High');
-  await expect(modelMenu.getByRole('radio', { name: 'Document edits', exact: true })).toBeChecked();
+  await expect(modelMenu.getByRole('radio', { name: 'Full access', exact: true })).toBeChecked();
   await expect(fast).toHaveCount(0);
   await expect(modelMenu.getByRole('option', { name: 'GPT-6 Astra · ChatGPT Plus or Pro · Papilot Writer', exact: true })).toHaveAttribute('aria-selected', 'true');
   // Existing agents retain their own model, permission and fast-mode controls.
   await modelMenu.getByRole('option', { name: 'GPT-6 Astra · Codex', exact: true }).click();
   await expect(effort).toHaveAttribute('aria-valuetext', 'Xhigh');
-  await expect(modelMenu.getByRole('radio', { name: 'Workspace access', exact: true })).toBeChecked();
+  await expect(modelMenu.getByRole('radio', { name: 'Full access', exact: true })).toBeChecked();
   await fast.check();
   fs.mkdirSync('test-results', { recursive: true });
   await page.screenshot({ path: 'test-results/demo-models-desktop.png' });
