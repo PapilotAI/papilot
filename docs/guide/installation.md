@@ -113,3 +113,10 @@ papilot        # start at http://127.0.0.1:7274
   See [CLI, Stats & Config](reference.md#cli-commands-and-background-service) for flags, data directories and macOS `launchd` service setup.
 - **VS Code extension (`Papilot Workspace`)**: open and review Papilot papers directly inside VS Code alongside your editor tabs.
 - **From source**: see [Development and internals](../development.md).
+## Desktop Remote SSH
+
+Under **Settings → General → Environment → Change**, choose **Remote SSH**. Click a configured host to connect, or enter `user@hostname` under **New host**. Papilot uses the system OpenSSH client, including `HostName`, `User`, `Port`, `IdentityFile`, `Include`, and `ProxyJump` from `~/.ssh/config`. Set `PAPILOT_SSH_CONFIG` when launching Papilot to use a different config file.
+
+Use a Unix SSH host, such as Linux or macOS, with Bash, Node.js 22.22+ and npm, Git, and TeX Live (including `latexmk` and SyncTeX). On macOS, enable Remote Login and install MacTeX or another TeX Live distribution. The SSH server needs local forwarding enabled (`AllowTcpForwarding` and `AllowStreamLocalForwarding`). If OpenSSH asks you to verify a host fingerprint, compare it with the administrator's fingerprint before continuing. Papilot displays password, key passphrase, and keyboard-interactive prompts in the same dialog and keeps credentials in memory only for the current prompt.
+
+The first connection uploads Papilot's server and installs its npm dependencies under the remote user's home directory. Open a remote paper with **File → Open Paper**. Papilot runs Git, TeX, and detected agents such as Pi, Codex, and Claude Code on the host with that user's existing agent configuration. Tasks and drafts stay on the host, and the desktop reconnects when the SSH connection returns. In Remote SSH and WSL, the workspace toolbar shows the current environment and its response time. Click the badge to switch environments.

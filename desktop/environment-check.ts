@@ -2,12 +2,15 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { backendEnvironment, refreshWindowsPath } from './runtime.js';
 import { findCommand } from './platform.mjs';
-import { archiveInfo, distributions, linuxArgs, NODE, wslCommand, type Environment } from './wsl.js';
+import { archiveInfo, distributions, linuxArgs, NODE, wslCommand } from './wsl.js';
+import { type Environment } from './environment.js';
 
 export const setupLinks = {
   wsl: 'https://learn.microsoft.com/windows/wsl/install',
   node: 'https://nodejs.org/en/download',
   gitWindows: 'https://git-scm.com/install/windows',
+  gitMac: 'https://git-scm.com/install/mac',
+  texMac: 'https://tug.org/mactex/',
   gitLinux: 'https://git-scm.com/install/linux',
   texWindows: 'https://tug.org/texlive/windows.html',
   texLinux: 'https://tug.org/texlive/quickinstall.html',
@@ -48,7 +51,7 @@ export function wslReport(output: string): EnvironmentReport {
     { id: 'tex', ready: values.get('tex') === '', detail: values.get('tex') || '' },
   ], canPrepare: node, prepared: values.get('prepared') === 'yes' };
 }
-export async function inspectEnvironment(environment: Environment, assets: string, root: string): Promise<EnvironmentReport> {
+export async function inspectEnvironment(environment: Exclude<Environment, { kind: 'ssh' }>, assets: string, root: string): Promise<EnvironmentReport> {
   if (environment.kind === 'wsl') {
     if (!(await distributions()).includes(environment.distribution)) throw new Error('Choose an installed WSL distribution.');
     const { id } = archiveInfo(assets);
@@ -58,7 +61,7 @@ export async function inspectEnvironment(environment: Environment, assets: strin
   const env = backendEnvironment(process.execPath, root, root, inherited);
   const missing = ['latexmk', 'synctex'].filter(tool => !findCommand(tool, env));
   if (!['pdflatex', 'xelatex', 'lualatex'].some(tool => findCommand(tool, env))) missing.push('LaTeX');
-  const bundled = fs.existsSync(path.resolve(root, '../runtime/bin/node.exe'));
+  const bundled = fs.existsSync(path.resolve(root, '../runtime/bin', process.platform === 'win32' ? 'node.exe' : 'node'));
   return { checks: [
     { id: 'node', ready: true, detail: bundled ? 'bundled' : `Node.js ${process.versions.node}` },
     { id: 'git', ready: Boolean(findCommand('git', env)), detail: '' },

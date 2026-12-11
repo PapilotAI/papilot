@@ -684,6 +684,16 @@
     "textHash": "9dff88309b5475771c4c7416ed0763e5c3705db09fe084f7eaa9b83cc9615fa5",
     "model": "gemini-4-argon-medium"
   },
+  "Backend round-trip time {time}": {
+    "revision": "23f137bf299485c210a4fb2281dcc66dfd744e77c7dfe616c36a952d40b4c5ba",
+    "textHash": "39c292b9434fc893302a57eac4ca25a4f66bcf91faf08ae0d4724b4d2eec65fb",
+    "model": "manual"
+  },
+  "Backend temporarily unavailable": {
+    "revision": "93f50c7c02041ccab514be53dc006f651df796e16c88500e5e35d474428e8d4b",
+    "textHash": "9755cbdfe78a0e33769abf896b3cf10aade1410459927f5f73ab409fd05b1b6a",
+    "model": "manual"
+  },
   "Background": {
     "revision": "33c4e128db7aa6a59403a9b29b656a30746af1633d41fd2189e19ba0f7f7d98d",
     "textHash": "6aa2768a0bac50753624b3bfc68792971ecc8883a68e888d10027e382629eb1f",
@@ -3353,6 +3363,11 @@
     "revision": "4e589e6370cd246e506165c47dd78c968694218e55c9d484cc21dc154edbee01",
     "textHash": "373fdbba2ebb0bcb4a7430587384410b383f3eac4be1e21034a237b13e0dc81d",
     "model": "gpt-6.2-astra"
+  },
+  "Measuring backend response time": {
+    "revision": "fe85ba51a512c08576aa769ceffdeaa81a16aad4384be23a3e8b26fdf4ebf443",
+    "textHash": "58f3faa15a3c4db5124c84b91d08f354b5eb392ca25273ccb95f91a99d4cce65",
+    "model": "manual"
   },
   "Memory": {
     "revision": "ed7bbf167b9480a33a9d84efca493c9f4fe37eaf07ac85b3e51c28a7e31b22f1",

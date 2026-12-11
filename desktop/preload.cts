@@ -14,6 +14,7 @@ const setZoom = (factor: unknown) => {
 // argument; see window-buttons.ts.
 const windowButtonsArgument = '--papilot-window-buttons=';
 let windowButtons: unknown;
+const sshWindow = process.argv.includes('--papilot-ssh-window');
 try {
   const value = process.argv.find(arg => arg.startsWith(windowButtonsArgument));
   if (value) windowButtons = JSON.parse(value.slice(windowButtonsArgument.length));
@@ -24,16 +25,19 @@ try {
 contextBridge.exposeInMainWorld('papilotDesktop', {
   platform: process.platform,
   windowButtons,
-  typelessStatus: () => ipcRenderer.invoke('papilot:typeless-status'),
-  typelessShortcut: (inputId: string) => ipcRenderer.invoke('papilot:typeless-shortcut', inputId),
+  ...(!sshWindow ? {
+    typelessStatus: () => ipcRenderer.invoke('papilot:typeless-status'),
+    typelessShortcut: (inputId: string) => ipcRenderer.invoke('papilot:typeless-shortcut', inputId),
+  } : {}),
   minimize: () => ipcRenderer.send('papilot:window', 'minimize'),
   maximize: () => ipcRenderer.send('papilot:window', 'maximize'),
   close: () => ipcRenderer.send('papilot:window', 'close'),
-  chooseDirectory: (): Promise<string | null> => ipcRenderer.invoke('papilot:choose-directory'),
+  ...(!sshWindow ? { chooseDirectory: (): Promise<string | null> => ipcRenderer.invoke('papilot:choose-directory') } : {}),
   // Overleaf's sign-in page in its own window; resolves with the session's
   // cookies, or null when the author closes it.
-  overleafSignIn: (origin: string): Promise<string | null> => ipcRenderer.invoke('papilot:overleaf-sign-in', origin),
-  openEnvironment: () => ipcRenderer.invoke('papilot:open-environment'),
+  ...(!sshWindow ? { overleafSignIn: (origin: string): Promise<string | null> => ipcRenderer.invoke('papilot:overleaf-sign-in', origin) } : {}),
+  openEnvironment: (appearance?: { locale: string; dark: boolean }) => ipcRenderer.invoke('papilot:open-environment', appearance),
+  setEnvironmentAppearance: (appearance: { locale: string; dark: boolean }) => ipcRenderer.send('papilot:environment-appearance', appearance),
   environment: (): Promise<string> => ipcRenderer.invoke('papilot:current-environment'),
   notify: (alert: { taskId: string | null; title: string; body: string; sound: boolean }): Promise<boolean> => ipcRenderer.invoke('papilot:notify', alert),
   onOpenTask: (listener: (taskId: string) => void) => {
@@ -63,8 +67,8 @@ contextBridge.exposeInMainWorld('papilotDesktop', {
     return () => { ipcRenderer.off('papilot:zoom', receive); };
   },
   // File › Open Paper… picks the folder in the main process and sends its path.
-  onOpenFolder: (listener: (folder: string) => void) => {
-    const receive = (_event: IpcRendererEvent, folder: unknown) => { if (typeof folder === 'string') listener(folder); };
+  onOpenFolder: (listener: (folder?: string) => void) => {
+    const receive = (_event: IpcRendererEvent, folder: unknown) => { if (typeof folder === 'string' || folder === undefined) listener(folder); };
     ipcRenderer.on('papilot:open-folder', receive);
     return () => { ipcRenderer.off('papilot:open-folder', receive); };
   },
@@ -81,7 +85,7 @@ contextBridge.exposeInMainWorld('papilotEnvironment', {
   info: () => ipcRenderer.invoke('papilot:environment:info'),
   inspect: (value: unknown) => ipcRenderer.invoke('papilot:environment:inspect', value),
   copyInstall: () => ipcRenderer.invoke('papilot:environment:copyInstall'),
-  prepare: (distribution: string) => ipcRenderer.invoke('papilot:environment:prepare', distribution),
+  prepare: (value: unknown) => ipcRenderer.invoke('papilot:environment:prepare', value),
   cancel: () => ipcRenderer.invoke('papilot:environment:cancel'),
   apply: (value: unknown) => ipcRenderer.invoke('papilot:environment:apply', value),
   help: (key?: string) => ipcRenderer.invoke('papilot:environment:help', key),
@@ -89,5 +93,10 @@ contextBridge.exposeInMainWorld('papilotEnvironment', {
     const receive = (_event: IpcRendererEvent, text: unknown) => { if (typeof text === 'string') listener(text); };
     ipcRenderer.on('papilot:environment:progress', receive);
     return () => ipcRenderer.off('papilot:environment:progress', receive);
+  },
+  onStage: (listener: (stage: 'uploading' | 'activating') => void) => {
+    const receive = (_event: IpcRendererEvent, stage: unknown) => { if (stage === 'uploading' || stage === 'activating') listener(stage); };
+    ipcRenderer.on('papilot:environment:stage', receive);
+    return () => ipcRenderer.off('papilot:environment:stage', receive);
   },
 });

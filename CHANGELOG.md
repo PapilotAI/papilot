@@ -6,6 +6,7 @@ Notable changes to Papilot, newest first. The format follows [Keep a Changelog](
 
 ### Added
 
+- Connect the desktop app to a remote Unix host such as Linux or macOS under **Settings → General → Environment → Remote SSH**. Papilot reads OpenSSH host aliases, prepares its server on the host, and opens remote papers in place. Git, TeX, and configured agents run on the SSH host.
 - Upgrade the desktop app directly inside Papilot across Windows, macOS and Linux when a release changes the desktop shell, with live download progress, cancellation, HTTP `Range` resume and exact SHA-256 verification from `desktop.json` (no rate-limited GitHub API calls). Compatible ~5 MB code-layer updates remain the fast path and now avoid false invalidations from packaging-only artwork and builder config.
   - **Windows (`x64` and `arm64`, Native and WSL)**: registered per-user NSIS installs upgrade silently and reopen automatically once tasks and PDF builds finish; writable portable builds replace themselves and reopen automatically.
   - **macOS (`arm64` and `x64`)**: Developer ID-signed writable `.app` installs verify and swap atomically from the release `.zip` and reopen; unsigned or read-only installs download the exact `.dmg` directly inside Papilot and open it in Finder.

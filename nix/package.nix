@@ -93,6 +93,7 @@ buildNpmPackage {
   '';
 
   postInstall = ''
+    node scripts/desktop.mjs linux-payload
     npm --prefix engine prune --omit=dev --ignore-scripts
     cp -r engine/node_modules "$out/lib/node_modules/papilot/engine/"
     cp -r nix-agent-runtime "$out/lib/node_modules/papilot/"
@@ -104,6 +105,7 @@ buildNpmPackage {
     ''}
     mkdir -p "$out/lib/node_modules/papilot/.desktop"
     cp -r .desktop/app "$out/lib/node_modules/papilot/.desktop/"
+    cp -r .desktop/wsl "$out/lib/node_modules/papilot/.desktop/"
     cp -r desktop "$out/lib/node_modules/papilot/desktop"
     cat > "$out/lib/node_modules/papilot/.desktop/app/package.json" <<'EOF'
     {"name":"papilot-desktop","type":"module","main":"main.js"}

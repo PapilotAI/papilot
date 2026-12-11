@@ -31,6 +31,7 @@ async function open(options = {}) {
       copyInstall: async () => { state.copied = true; },
       help: async key => state.links.push(key),
       onProgress: () => {},
+      onStage: () => {},
     };
   }, options);
   await page.goto(`http://127.0.0.1:${server.server.address().port}/environment.html`);

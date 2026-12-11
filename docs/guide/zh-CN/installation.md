@@ -113,3 +113,10 @@ papilot        # 启动服务：http://127.0.0.1:7274
   命令行参数、数据目录与 macOS `launchd` 后台服务见[命令行、统计与配置](reference.md#命令行与后台服务)。
 - **VS Code 扩展（`Papilot Workspace`）**：可在 VS Code 内直接打开并审阅 Papilot 论文与改动。
 - **从源码构建**：详见[开发与内部架构](../../development.md)。
+## 桌面端 Remote SSH
+
+进入 **设置 → 通用 → 运行环境 → 更改**，选择 **Remote SSH**。点一个已配置的主机即可连接，也可以在 **新主机** 中输入 `user@hostname`。Papilot 使用系统 OpenSSH，读取 `~/.ssh/config` 中的 `HostName`、`User`、`Port`、`IdentityFile`、`Include` 和 `ProxyJump` 等配置。启动 Papilot 时可通过 `PAPILOT_SSH_CONFIG` 指定其他配置文件。
+
+远端需使用 Unix 系统（如 Linux 或 macOS），并安装 Bash、Node.js 22.22+、npm、Git，以及包含 `latexmk` 和 SyncTeX 的 TeX Live。在 macOS 上，请开启「远程登录」并安装 MacTeX 或其他 TeX Live 发行版。SSH 服务需允许本地转发（`AllowTcpForwarding` 和 `AllowStreamLocalForwarding`）。首次连接如出现指纹确认，请先与主机管理员提供的指纹核对。密码、密钥口令和键盘交互式验证都在同一种对话框里处理，输入仅在当前验证提示中使用。
+
+首次连接会自动上传 Papilot 服务端，并在远端用户的家目录安装 npm 依赖。通过 **文件 → 打开论文** 选择远端目录。Git、TeX 和已配置的 Pi、Codex、Claude Code 等智能体都在远端以该用户身份运行。任务与草稿保存在远端，SSH 恢复后桌面会自动重新连接。使用 Remote SSH 或 WSL 时，工作区工具栏会显示当前环境和往返延时，点击标识即可切换环境。
