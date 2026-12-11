@@ -125,7 +125,7 @@ try {
     await expect(buttons.nth(1)).toHaveAttribute('aria-label', /^(Maximize or restore window|最大化或还原窗口)$/);
     await expect(buttons.nth(2)).toHaveAttribute('aria-label', /^(Close window|关闭窗口)$/);
     const close = await buttons.nth(2).boundingBox();
-    assert.equal(close.x + close.width, await page.evaluate(() => innerWidth), 'Close is at the right window edge');
+    assert.equal(Math.round(close.x + close.width), await page.evaluate(() => innerWidth), 'Close is at the right window edge');
     const overlap = await page.evaluate(() => {
       const controls = document.querySelector('.desktop-window-buttons').getBoundingClientRect();
       return [...document.querySelectorAll('button,a,input,select')].filter(element => !element.closest('.desktop-window-buttons')).some(element => {
@@ -262,8 +262,15 @@ try {
     redirectServer.close();
   }
   if (process.platform === 'win32') {
-    await application.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setSize(900, 700));
-    await expect.poll(() => page.evaluate(() => innerWidth)).toBe(900);
+    // A native resize can round differently from the renderer's CSS viewport
+    // at fractional DPI. Exercise the compact layout away from its boundary.
+    const minimumSize = await application.evaluate(({ BrowserWindow }) => {
+      const window = BrowserWindow.getAllWindows()[0], minimum = window.getMinimumSize();
+      window.setMinimumSize(880, minimum[1]);
+      window.setSize(880, 700);
+      return minimum;
+    });
+    await page.waitForFunction(() => matchMedia('(max-width: 900px)').matches && !matchMedia('(max-width: 680px)').matches);
     await expect(page.locator('.sidebar')).toBeHidden();
     await expect.poll(async () => (await page.locator('.main').boundingBox()).x).toBe(0);
     await checkWindowsHitRegions(application, page);
@@ -277,7 +284,11 @@ try {
     await page.getByRole('button', { name: /^(Show task list|显示任务列表)$/ }).click();
     await page.locator('.sidebar').getByRole('button', { name: /^(Manuscript|稿件)/ }).click();
     await expect(page.locator('.pdf-toolbar')).toBeVisible();
-    await application.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setSize(1380, 900));
+    await application.evaluate(({ BrowserWindow }, minimumSize) => {
+      const window = BrowserWindow.getAllWindows()[0];
+      window.setSize(1380, 900);
+      window.setMinimumSize(...minimumSize);
+    }, minimumSize);
   }
   assert.ok(fs.existsSync(path.join(data, 'papilot.sqlite')), 'The bundled Node runtime can open SQLite');
   const rejected = await fetch(`${origin}/api/state`, { headers: { Origin: 'https://example.com' } });
@@ -445,7 +456,9 @@ try {
   assert.equal(await throttled(), false, 'the page keeps its pace while a pop-out shows it');
   await page.evaluate(() => window.papilotDesktop.setZoom(1));
   await expect.poll(() => popoutWindow().then(window => window.zoom)).toBe(1);
-  const place = { x: 120, y: 140, width: 700, height: 520 };
+  // Keep exact bounds checks on widths the native window manager round-trips
+  // at fractional DPI. At 125%, Windows reopens 700 DIP at 704 DIP.
+  const place = { x: 120, y: 140, width: 720, height: 520 };
   await application.evaluate(({ BrowserWindow }, place) => {
     const popup = BrowserWindow.getAllWindows().find(window => window.webContents.getURL() === 'about:blank');
     popup.setBounds(place); popup.close();

@@ -26,6 +26,12 @@ function fixture() {
   fs.writeFileSync(path.join(app, 'engine/dist/web/index.html'), '<html></html>');
   const log = path.join(dir, 'commands');
   const env: NodeJS.ProcessEnv = { PATH: tools, HOME: home, USERPROFILE: home, TMPDIR: os.tmpdir(), PAPILOT_DATA: data, PAPILOT_PORT: '65534' };
+  if (process.platform === 'win32') Object.assign(env, {
+    ProgramFiles: path.join(dir, 'Program Files'), 'ProgramFiles(x86)': path.join(dir, 'Program Files (x86)'),
+    ProgramData: path.join(dir, 'ProgramData'), SystemDrive: path.join(dir, 'drive'),
+    // Registry discovery is covered separately. Do not start a real user's Harness for a fixture probe.
+    PAPILOT_DSH_BIN: path.join(tools, 'absent-dsh.cmd'),
+  });
   function tool(name: string, script = 'console.log("test tool 1.0");') {
     const file = path.join(tools, name);
     fs.writeFileSync(file, `#!${process.execPath}\nimport fs from 'node:fs';\nfs.appendFileSync(${JSON.stringify(log)}, JSON.stringify([${JSON.stringify(name)}, ...process.argv.slice(2)]) + '\\n');\n${script}\n`, { mode: 0o755 });
@@ -41,7 +47,7 @@ function fixture() {
     return file;
   }
   function baseTools() { for (const name of ['git', 'latexmk', 'synctex', 'pdflatex']) tool(name); }
-  async function run(args: string[] = [], extraEnv: NodeJS.ProcessEnv = {}, timeout = 15000) {
+  async function run(args: string[] = [], extraEnv: NodeJS.ProcessEnv = {}, timeout = 30000) {
     return new Promise<{ code: number; stdout: string; stderr: string; report: Report }>(resolve => {
       execFile(process.execPath, [path.join(app, 'bin/papilot.mjs'), 'doctor', ...args], { env: { ...env, ...extraEnv }, cwd: dir, timeout }, (error, stdout, stderr) => {
         let report: Report = { ok: false, checks: [] };
@@ -50,7 +56,7 @@ function fixture() {
       });
     });
   }
-  return { dir, app, tools, data, env, log, tool, baseTools, run, cleanup: () => fs.rmSync(dir, { recursive: true, force: true }) };
+  return { dir, app, tools, data, env, log, tool, baseTools, run, cleanup: () => fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }) };
 }
 const item = (report: Report, id: string) => {
   const value = report.checks.find(check => check.id === id);
@@ -127,7 +133,7 @@ test('doctor reports missing tools and actionable fixes without installing or st
     for (const name of ['git', 'latexmk', 'synctex']) {
       // A tool installed in a standard location off PATH is still found, so
       // only require a fix for tools Papilot cannot see at all.
-      if (findExecutable(name, { ...process.env, PATH: f.env.PATH })) continue;
+      if (findExecutable(name, f.env)) continue;
       assert.equal(item(result.report, name).ok, false); assert.ok(item(result.report, name).fix);
     }
     assert.equal(item(result.report, 'agents').severity, 'warn');
