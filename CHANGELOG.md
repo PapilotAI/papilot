@@ -23,6 +23,7 @@ Notable changes to Papilot, newest first. The format follows [Keep a Changelog](
 
 ### Fixed
 
+- Keep the New document dialog open when a text selection ends outside it, and update the folder browser as the author types a path.
 - Link papers to Overleaf servers that refuse overlapping document joins with `joinLeaveEpoch mismatch`. Papilot still opens several documents at once, and on such a server opens the rest one at a time. ([#421](https://github.com/PapilotAI/papilot/issues/421))
 
 ## [0.16.0] - 2026-12-10
