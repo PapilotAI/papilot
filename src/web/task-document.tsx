@@ -75,7 +75,9 @@ export function TaskDocument({ task, projectId, manuscript, placeholder, ...revi
     reader.current?.showPlace(note.paper.page, [Math.min(...note.paper.rects.map(r => r[0])), first[1], Math.max(...note.paper.rects.map(r => r[2])), note.paper.rects.at(-1)![3]], { keep: true });
     reviewDraft(task.id).clearReveal();
   }, [draft.reveal, visibleReview, task.id]);
-  const url = lastRound ? pdfAsset(`/api/tasks/${task.id}/pdf?round=${lastRound}&retained=1`)
+  const markdownDoc = Boolean((task.document || manuscript?.build.document) && /\.(?:md|markdown)$/i.test(task.document || manuscript?.build.document || ''));
+  const url = markdownDoc ? ''
+    : lastRound ? pdfAsset(`/api/tasks/${task.id}/pdf?round=${lastRound}&retained=1`)
     : key ? pdfAsset(`/api/projects/${projectId}/manuscript.pdf?key=${key}`) : '';
   return <>
     {!visibleReview && hasReview && review.completion && <div className="task-document-actions">{review.completion}</div>}

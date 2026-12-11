@@ -1,23 +1,68 @@
 {
+  "A document is written to be read, so every change has to be right. However many there are, each one is shown typeset, and nothing that hasn't been accepted reaches the document. If one isn't right yet, comment on it and the agent revises it.": {
+    "revision": "92e26c957428789f9be6698fd6ae9186809553161809f4f3af388efeb881a444",
+    "textHash": "3367efc5b285e41fcb97327865eab0501e3f20efa0703b96310edc5b0a321644",
+    "model": "Gemini 4 Carbon (Medium)"
+  },
   "Browse LaTeX templates in Universe": {
     "revision": "eb7762b7a16866d81bb9395a489dfd4ba1eed43df381098fc89243d1abbdb5c5",
     "textHash": "22e961bddc85581a5f7c189807cfb8799c6f7f7bf1f15f4f2baab24ac7479cf5",
     "model": "manual"
+  },
+  "Create document": {
+    "revision": "a4b9296fd8a56f56375fc5cff729b55ea9e339f2b8b347c8d39ce328236a39f8",
+    "textHash": "db6e5400a756f127c3d6344068fb6d1311056a617178db4ee7a5ec75cba75027",
+    "model": "Gemini 4 Carbon (Medium)"
+  },
+  "Creating your document…": {
+    "revision": "ff027e86352b6223b73f26af92a091c7b31ab5a5d96b73c6f12312a57b998724",
+    "textHash": "a1d1ece1d2ef28fcebec43848467419987aa447c14d38896213f1605bdcc471e",
+    "model": "Gemini 4 Carbon (Medium)"
   },
   "Default model": {
     "revision": "03178e78fbc4508a7ae7937f1729d64a0951f8c2e195d51936e3bb6dc723066f",
     "textHash": "1e2933c6b813322a9bee618bc0799720c34cb038052f78c122045a812fc26283",
     "model": "gemini-4-argon-medium"
   },
+  "Document name": {
+    "revision": "fb34f3a063dfb193309e47284e7197ff15a458bbc6dd9c12491c11e68a2ce262",
+    "textHash": "f205937c6d1b429d81be566a143f9f4a1b5d13f0c53f99a2122559c5c156d976",
+    "model": "Gemini 4 Carbon (Medium)"
+  },
   "Download for Windows": {
     "revision": "941ba606f0f47df1cfe0a8a65a0609f6e4c86523a61236e0dc9330f2b499d8c5",
     "textHash": "fdf8d22d152cb52dafd0ff60b4b85e1494d7f706c4b9c405092a84058c101c70",
     "model": "manual"
   },
+  "Each task runs in its own Git worktree, and committing and pushing accepted changes is a separate step. Every change to the document stays in its Git history.": {
+    "revision": "f876cd7285936fd940a5e1dd19ebb212d619c5ea4f297ad98feea19d3c8b10a5",
+    "textHash": "f441dfd369918316f5833aceadcc01293289787ffe378b8326460109d502ce23",
+    "model": "Gemini 4 Carbon (Medium)"
+  },
   "Installer": {
     "revision": "856185713d71196c5587f52465c8732247ab5927d2fd930c664a7b09ad27bbab",
     "textHash": "197d648a8b9ad519d1668229a62c3d4bf4e9c364519181a0f30d34c0d99c61d6",
     "model": "manual"
+  },
+  "Link the document to its Overleaf project. Changes you apply or commit reach coauthors in about a second, and what they write lands in your files and PDF.": {
+    "revision": "762bed824926466355309a5fb2d07bae08ebac5e39adcab37fc005d3206c0e0b",
+    "textHash": "4d9aac19fa3bea0de1885577b7e27b9626ef44ed3c8cb9e9742d6572ab735836",
+    "model": "Gemini 4 Carbon (Medium)"
+  },
+  "New document": {
+    "revision": "7d1ed5412bf06f3630f5a11836ea9edf190d6fc4128b8777763e1927c162a8cc",
+    "textHash": "5d9acc8d580cab0f62d9f36656bf16572fbca05acff5216ef6b3dd961560bed3",
+    "model": "Gemini 4 Carbon (Medium)"
+  },
+  "New document from a template: searching POPL finds the PACMPL template its call for papers asks for, and Create document sets it up, ready to compile": {
+    "revision": "da03bdbf382abfb43b23c26555ea6f64b564eba6ab5e130cb83eee7e789d9f6a",
+    "textHash": "504ad504727cd3526487aece19a44a6c99c7f7e628f7ad2ba2f34bf4b1df1bb0",
+    "model": "Gemini 4 Carbon (Medium)"
+  },
+  "Papilot Universe and Typst Universe cover theses, journal and conference kits, slides, posters, CVs and books, and point more than 400 conferences to the template their call for papers asks for. Choose one and Papilot creates the document, ready to compile.": {
+    "revision": "85a6c73d12c41c8485eebea9963a37d99153a72471bc7c1034f814b9d03c41d7",
+    "textHash": "aa469ee77a16abd29f0f724cfa22af7692f076d3cbdd64c9c3dd6ed15febf159",
+    "model": "Gemini 4 Carbon (Medium)"
   },
   "Portable app": {
     "revision": "59c80c0e0e0209fb56daebf3cd6161f08bd4fc1bdf93efa786e9defaa8d615bf",

@@ -22,7 +22,7 @@ function BuildStatus({ draft }: { draft: PaperImport }) {
   const label = draft.phase === 'repairing' ? t('The assistant is fixing compilation…')
     : progress?.step === 'bibliography' ? t('Processing the bibliography…')
       : progress?.step === 'pdf' ? t('Writing the PDF…')
-        : typesetting ? t('Typesetting with LaTeX, pass {n}…', { n: typesetting.pass })
+        : typesetting ? t('Typesetting, pass {n}…', { n: typesetting.pass })
           : t('Preparing version history and compiling the PDF…');
   const total = typesetting?.total ? Math.max(typesetting.total, typesetting.pages) : null;
   return <div className="import-status">
@@ -88,14 +88,20 @@ export function ImportPanel({ api, agent, canRepair, source, onChooseFolder, onD
   async function uploadFiles(list: ImportFile[], archive: boolean) {
     const files = list.filter(item => !ignoredImportPath(item.path));
     if (!files.length) throw new Error(t('No files found in this folder.'));
-    if (archive && (files.length !== 1 || !/\.zip$/i.test(files[0].file.name))) throw new Error(t('Drop one folder or LaTeX ZIP file.'));
+    if (archive && (files.length !== 1 || !/\.zip$/i.test(files[0].file.name))) throw new Error(t('Drop one folder or ZIP file.'));
     const name = archive ? files[0].file.name.replace(/\.zip$/i, '') : files[0].path.split('/')[0];
     const body = new FormData();
     for (const item of files) body.append('files', item.file, encodeURIComponent(item.path));
     await start(await api<PaperImport>(`/imports/upload?name=${encodeURIComponent(name.slice(0, 120))}&archive=${archive}`, body));
   }
   const upload = (list: File[], archive: boolean) => run(() => uploadFiles(list.map(file => ({ file, path: file.webkitRelativePath || file.name })), archive));
-  const openFolder = async (path: string) => start(await api<PaperImport>('/imports', { path }));
+  // A Markdown file opens at once: it has nothing to compile first, and its
+  // folder is left as it is.
+  const openFolder = async (path: string) => {
+    if (!/\.(?:md|markdown)$/i.test(path.trim())) return start(await api<PaperImport>('/imports', { path }));
+    const opened = await api<{ project: Project } | { candidates: string[] }>('/projects/open', { path: path.trim() });
+    if ('project' in opened) await onDone(opened.project);
+  };
   const importLink = (url: string) => run(async () => {
     if (source === 'overleaf' && !overleafOrigin(url)) throw new Error(t('Paste the link of an Overleaf project.'));
     const sync = syncs(url);
@@ -115,7 +121,7 @@ export function ImportPanel({ api, agent, canRepair, source, onChooseFolder, onD
     const links = (transfer.getData('text/uri-list') || transfer.getData('text/plain')).trim().split(/\r?\n/).filter(line => line && !line.startsWith('#'));
     if (!files.length && links.length === 1 && /^https?:\/\//i.test(links[0])) { setLink(links[0]); void importLink(links[0]); return; }
     void run(async () => {
-      if (files.length !== 1 || entries.length > 1) throw new Error(t('Drop one folder or LaTeX ZIP file.'));
+      if (files.length !== 1 || entries.length > 1) throw new Error(t('Drop one folder or ZIP file.'));
       const entry = entries[0];
       if (entry?.isDirectory) await uploadFiles(await droppedFolder(entry as FileSystemDirectoryEntry), false);
       else await uploadFiles(files.map(file => ({ file, path: file.name })), true);
@@ -127,7 +133,7 @@ export function ImportPanel({ api, agent, canRepair, source, onChooseFolder, onD
   const preparationFailure = /ENOBUFS|ERR_CHILD_PROCESS_STDIO_MAXBUFFER|Git snapshot export/i.test(failure);
   const hint = preparationFailure ? t('Papilot could not prepare the files for compilation. This is an application error, not a LaTeX error.')
     : /not found|ENOENT|not installed/i.test(failure) && /latexmk|pdflatex|xelatex|lualatex/i.test(failure) ? t('Install TeX Live or MacTeX with latexmk on the computer running Papilot, then retry.')
-    : /fontspec|Unicode character|xeCJK/i.test(failure) ? t('This paper may need XeLaTeX. Change the engine below and retry.')
+    : /fontspec|Unicode character|xeCJK/i.test(failure) ? t('This document may need XeLaTeX. Change the engine below and retry.')
     : /not found|missing|cannot find/i.test(failure) ? t('A package, font or source file may be missing. Check the details below, restore the missing file or ask for help.')
     : t('Check the main file and engine, or ask the assistant to fix compilation. You can also edit the saved files and retry.');
   const canFinish = Boolean(draft?.versioned && !working);
@@ -143,7 +149,7 @@ export function ImportPanel({ api, agent, canRepair, source, onChooseFolder, onD
           <h3 id={linkId + '-copy'}>{source === 'overleaf' ? t('Overleaf') : t('Import a copy')}</h3>
           {source !== 'overleaf' && <p>{t('Save a separate copy in Papilot. Your original files stay unchanged.')}</p>}
           <form className="import-path import-link" aria-labelledby={linkId + '-label'} onSubmit={event => { event.preventDefault(); void importLink(link); }}>
-            <label id={linkId + '-label'} htmlFor={linkId}>{source === 'overleaf' ? t('Paste the link of an Overleaf project.') : t('Paper or repository link')}</label>
+            <label id={linkId + '-label'} htmlFor={linkId}>{source === 'overleaf' ? t('Paste the link of an Overleaf project.') : t('Document or repository link')}</label>
             <div className="import-path-row">
               <input ref={linkInput} id={linkId} name="url" type="url" inputMode="url" enterKeyHint="go" autoCapitalize="none" autoCorrect="off" spellCheck={false} value={link} required disabled={locked} maxLength={8000} aria-describedby={linkId + '-hint' + (fromLink && error ? ' ' + linkId + '-error' : '')} aria-invalid={fromLink && !!error || undefined} onChange={event => { setLink(event.target.value); if (fromLink) setError(''); }} placeholder={source === 'overleaf' ? 'https://www.overleaf.com/project/…' : t('Paste a link…')}/>
               <button type="submit" className="button primary compact" aria-label={t('Import link')} disabled={locked}><Icon name="arrowRight" size={15}/>{t('Import')}</button>
@@ -164,16 +170,16 @@ export function ImportPanel({ api, agent, canRepair, source, onChooseFolder, onD
         </section>
         {source !== 'overleaf' && <section className="import-original" aria-labelledby={linkId + '-original'}>
           <h3 id={linkId + '-original'}>{t('Open existing folder')}</h3>
-          <p id={linkId + '-original-hint'}>{t('Work in the original folder. Changes are saved directly to your files.')}</p>
+          <p id={linkId + '-original-hint'}>{t('Work in the original folder, or open one Markdown file. Changes are saved directly to your files.')}</p>
           {onChooseFolder ? <button type="button" data-choose-folder className="button secondary compact" aria-describedby={linkId + '-original-hint'} disabled={locked} onClick={() => void chooseFolder()}><Icon name="folder" size={15}/>{t('Choose folder…')}</button>
             : <form className="import-path" aria-labelledby={linkId + '-original'} onSubmit={event => { event.preventDefault(); void run(() => openFolder(form.path)); }}>
               <FolderField id={linkId + '-path'} api={api} label={t('Folder path')} value={form.path} onChange={path => setForm(current => ({ ...current, path }))} title={t('Open existing folder')} action={t('Open this folder')}
-                placeholder={t('/Users/you/papers/my-paper')} describedBy={linkId + '-original-hint'} disabled={locked} onError={setError} onPicked={path => { setForm(current => ({ ...current, path })); void run(() => openFolder(path)); }}>
+                placeholder={t('/Users/you/documents/my-doc')} describedBy={linkId + '-original-hint'} disabled={locked} onError={setError} onPicked={path => { setForm(current => ({ ...current, path })); void run(() => openFolder(path)); }}>
                 <button type="submit" className={'button compact ' + (form.path.trim() ? 'primary' : 'secondary')} disabled={locked}>{t('Open')}</button>
               </FolderField>
             </form>}
         </section>}
-        {busy && <p className="import-reading" role="status"><span className="spinner"/>{fromLink ? t('Downloading paper source…') : t('Reading paper files…')}</p>}
+        {busy && <p className="import-reading" role="status"><span className="spinner"/>{fromLink ? t('Downloading document source…') : t('Reading document files…')}</p>}
         {error && <p id={linkId + '-error'} className="inline-error" role="alert">{error}</p>}
       </> : <>
         <ol className="import-steps" aria-label={t('Import progress')}>
@@ -190,33 +196,34 @@ export function ImportPanel({ api, agent, canRepair, source, onChooseFolder, onD
           {!working && <button type="button" className="button ghost compact" disabled={busy} onClick={() => { forgetDraft(); setDraft(null); setError(''); }}>{t('Choose different files')}</button>}
         </div>
         <form onSubmit={event => { event.preventDefault(); void build(); }}>
-          <label>{t('Paper name')}<input required maxLength={120} value={form.name} disabled={locked} onChange={event => setForm(current => ({ ...current, name: event.target.value }))}/></label>
-          <div className="import-settings"><label>{t('Main TeX file')}{draft.candidates.length > 1
+          <label>{t('Document name')}<input required maxLength={120} value={form.name} disabled={locked} onChange={event => setForm(current => ({ ...current, name: event.target.value }))}/></label>
+          <div className="import-settings"><label>{t('Main file')}{draft.candidates.length > 1
             // The app's list matches the theme and shows long nested paths as name and folder.
             // A detected main file stays editable, since other files are not listed then.
-            ? <ChipSelect className="field-select" label={t('Main TeX file')} value={form.main} disabled={locked} onChange={main => setForm(current => ({ ...current, main }))} display={form.main.split('/').at(-1) || t('Select')}
+            ? <ChipSelect className="field-select" label={t('Main file')} value={form.main} disabled={locked} onChange={main => setForm(current => ({ ...current, main }))} display={form.main.split('/').at(-1) || t('Select')}
               options={draft.candidates.map(file => ({ value: file, label: file.split('/').at(-1)!, detail: file.includes('/') ? file.slice(0, file.lastIndexOf('/')) : undefined }))}/>
-            : <input aria-label={t('Main TeX file')} value={form.main} disabled={locked} onChange={event => setForm(current => ({ ...current, main: event.target.value }))} placeholder="main.tex" spellCheck={false}/>}</label>
-          <label>{t('LaTeX engine')}<ChipSelect className="field-select" label={t('LaTeX engine')} value={form.engine} disabled={locked} onChange={engine => setForm(current => ({ ...current, engine }))} options={[{ value: 'pdflatex', label: 'pdfLaTeX' }, { value: 'xelatex', label: 'XeLaTeX' }, { value: 'lualatex', label: 'LuaLaTeX' }]}/></label></div>
-          {!draft.candidates.length && <p className="import-notice warn" role="alert"><Icon name="alert" size={15}/><span>{t('Could not detect a main file. Enter its path relative to the paper folder.')}</span></p>}
-          {draft.candidates.length > 1 && draft.phase === 'choose' && <p className="import-notice"><Icon name="info" size={15}/><span>{t('Several TeX files were found. Check the selected main document before continuing.')}</span></p>}
+            : <input aria-label={t('Main file')} value={form.main} disabled={locked} onChange={event => setForm(current => ({ ...current, main: event.target.value }))} placeholder="main.tex" spellCheck={false}/>}</label>
+          {/* Typst and Markdown documents have no TeX engine. */}
+          {!/\.(?:typ|md|markdown)$/i.test(form.main) && <label>{t('LaTeX engine')}<ChipSelect className="field-select" label={t('LaTeX engine')} value={form.engine} disabled={locked} onChange={engine => setForm(current => ({ ...current, engine }))} options={[{ value: 'pdflatex', label: 'pdfLaTeX' }, { value: 'xelatex', label: 'XeLaTeX' }, { value: 'lualatex', label: 'LuaLaTeX' }]}/></label>}</div>
+          {!draft.candidates.length && <p className="import-notice warn" role="alert"><Icon name="alert" size={15}/><span>{t('Could not detect a main file. Enter its path relative to the document folder.')}</span></p>}
+          {draft.candidates.length > 1 && draft.phase === 'choose' && <p className="import-notice"><Icon name="info" size={15}/><span>{t('Several documents were found. Check the selected main document before continuing.')}</span></p>}
           {working && <BuildStatus draft={draft}/>}
-          {draft.phase === 'ready' && <p className="import-success" role="status"><Icon name="check" size={16}/><span>{t('Your paper compiled successfully. It is ready for editing.')}</span></p>}
+          {draft.phase === 'ready' && <p className="import-success" role="status"><Icon name="check" size={16}/><span>{t('Your document compiled successfully. It is ready for editing.')}</span></p>}
           {(failure || draft.phase === 'failed') && <div className={'import-problem' + (preparationFailure ? ' danger-card' : '')} role="alert">
-            <div className="import-problem-head"><Icon name="alert" size={16}/><strong>{preparationFailure ? t('Could not prepare the paper') : t('The paper needs a little help')}</strong></div>
+            <div className="import-problem-head"><Icon name="alert" size={16}/><strong>{preparationFailure ? t('Could not prepare the document') : t('The document needs a little help')}</strong></div>
             <p>{hint}</p>
             {draft.phase === 'failed' && !preparationFailure && <div className="import-problem-actions">
               <button type="button" className="button secondary compact" disabled={locked || !canRepair || !form.main} onClick={() => void build(true)}><Icon name="spark" size={14}/>{t('Help fix compilation')}</button>
-              {!canRepair && <span>{t('Connect an assistant in Settings to help repair this paper.')}</span>}
+              {!canRepair && <span>{t('Connect an assistant in Settings to help repair this document.')}</span>}
             </div>}
             <details><summary><Icon name="chevronRight" size={13}/>{t('Compilation details')}</summary><pre>{failure}</pre></details>
           </div>}
-          {draft.summary && <div className="import-summary"><div className="import-summary-head"><Icon name="spark" size={15}/><strong>{t('Repair summary')}</strong></div><p>{draft.summary}</p><p className="import-summary-note">{t('Repairs are saved as uncommitted changes. Review them in the paper’s file changes.')}</p></div>}
+          {draft.summary && <div className="import-summary"><div className="import-summary-head"><Icon name="spark" size={15}/><strong>{t('Repair summary')}</strong></div><p>{draft.summary}</p><p className="import-summary-note">{t('Repairs are saved as uncommitted changes. Review them in the document’s file changes.')}</p></div>}
           {error && <p className="inline-error" role="alert">{error}</p>}
           <div className="button-row import-footer">
             <button type="button" className="button ghost compact import-later" disabled={busy} onClick={close}>{t('Continue later')}</button>
             <button className={'button compact ' + (submitPrimary ? 'primary' : 'secondary')} disabled={locked || !form.main || !form.name.trim()} type="submit"><Icon name={draft.phase === 'choose' ? 'compile' : 'refresh'} size={15}/>{draft.phase === 'choose' ? t('Prepare and compile') : t('Retry compilation')}</button>
-            {canFinish && <button type="button" className={'button compact ' + (dirty ? 'secondary' : 'primary')} disabled={busy || dirty} onClick={() => void finish()}><Icon name="paper" size={15}/>{draft.phase === 'ready' ? t('Open paper') : t('Add and fix later')}</button>}
+            {canFinish && <button type="button" className={'button compact ' + (dirty ? 'secondary' : 'primary')} disabled={busy || dirty} onClick={() => void finish()}><Icon name="paper" size={15}/>{draft.phase === 'ready' ? t('Open document') : t('Add and fix later')}</button>}
           </div>
         </form>
       </>}

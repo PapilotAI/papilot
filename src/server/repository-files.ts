@@ -4,7 +4,7 @@ import path from 'node:path';
 import { promisify } from 'node:util';
 import { pathToFileURL } from 'node:url';
 import { ENGINE } from './paths.ts';
-import { existingTex, isRootDocument } from './imports.ts';
+import { existingDocument, isRootDocument } from './imports.ts';
 import type { RepositoryFile } from '../shared.ts';
 
 // The paper's file browser: every file of its repository, of which the TeX
@@ -35,7 +35,7 @@ export async function compiledBefore(root: string) {
  *  root that still exists keeps its own notes, including deleted notes. */
 export async function noteDocumentFilter(root: string, document: string | null | undefined) {
   const before = await compiledBefore(root), elsewhere = new Map<string, boolean>();
-  const away = (file: string) => elsewhere.get(file) ?? elsewhere.set(file, before.has(file) ? existingTex(root, file) : rootDocument(root, file)).get(file)!;
+  const away = (file: string) => elsewhere.get(file) ?? elsewhere.set(file, before.has(file) ? existingDocument(root, file) : rootDocument(root, file)).get(file)!;
   return (note: { document?: string }) => !note.document || note.document === document || !away(note.document);
 }
 
@@ -50,22 +50,35 @@ export async function repositoryFiles(root: string, current?: string): Promise<R
   // Off the event loop, in batches: a thesis can have thousands of figures and data files.
   for (let start = 0; start < listed.length; start += 64)
     stats.push(...await Promise.all(listed.slice(start, start + 64).map(file => fs.promises.stat(path.join(root, file)).catch(() => undefined))));
-  const files: RepositoryFile[] = [], before = await compiledBefore(root);
+  const files: RepositoryFile[] = [], before = await compiledBefore(root), included = await typstIncluded(root, listed);
   for (const [index, file] of listed.entries()) {
     const stat = stats[index];
     // A tracked file deleted since is gone; a submodule is listed as one entry, a folder.
     if (!stat?.isFile()) continue;
-    const isRoot = /\.tex$/i.test(file) && (file === current || before.has(file) || rootDocument(root, file, stat));
+    const isRoot = file === current || before.has(file)
+      || (/\.tex$/i.test(file) && rootDocument(root, file, stat)) || (/\.typ$/i.test(file) && !included.has(file));
     files.push(isRoot ? { path: file, root: true } : { path: file });
   }
   return files;
 }
 
+// The Typst files another Typst file includes or imports: parts of a
+// document, not documents of their own.
+async function typstIncluded(root: string, files: string[]) {
+  const included = new Set<string>();
+  for (const file of files.filter(name => /\.typ$/i.test(name))) {
+    const text = await fs.promises.readFile(path.join(root, file), 'utf8').catch(() => '');
+    for (const match of text.matchAll(/#(?:include|import)(?:\s*\(\s*|\s+)"([^"]+\.typ)"/gi)) {
+      included.add(match[1].startsWith('/') ? path.posix.normalize(match[1].replace(/^\/+/, '')) : path.posix.normalize(path.posix.join(path.posix.dirname(file), match[1])));
+    }
+  }
+  return included;
+}
 /** Checks that `main` can be the root document the paper compiles. */
 export async function checkDocument(root: string, main: unknown): Promise<string> {
   const { currentDocument, readSettings, loadProject } = await config();
-  if (!existingTex(root, main) || !(isRootDocument(root, main) || (await compiledBefore(root)).has(main) || currentDocument(root, readSettings(root)) === main))
-    throw new Error('Choose a TeX file with \\documentclass and \\begin{document}.');
+  if (!existingDocument(root, main) || !(isRootDocument(root, main) || (await compiledBefore(root)).has(main) || currentDocument(root, readSettings(root)) === main))
+    throw new Error('Choose a Typst file, or a TeX file with \\documentclass and \\begin{document}.');
   loadProject(root, undefined, main);
   return main;
 }

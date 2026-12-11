@@ -26,7 +26,8 @@
 .create-paper-footer>.button{flex:none}
 /* Templates share the same preview cards and responsive toolbar. */
 .template-tools{display:flex;flex-direction:column;gap:12px;min-width:0;margin:0 0 16px}
-.template-browse{display:flex;align-items:center;justify-content:space-between;gap:12px;min-width:0}
+.template-browse{display:flex;align-items:center;flex-wrap:wrap;gap:8px 10px;min-width:0}
+.template-formats{flex:none}
 /* Template types as a segmented control. */
 .template-groups{display:flex;align-self:flex-start;gap:0;max-width:100%;min-width:0;overflow-x:auto;padding:2px;border-radius:6px;background:var(--bg-muted)}
 .template-groups>.button.compact{flex:none;height:24px;padding:0 9px;border:0;border-radius:var(--r);background:transparent;font-size:12px;font-weight:500;color:var(--text-2)}
@@ -34,6 +35,7 @@
 .template-groups>.button[aria-pressed=true],.template-groups>.button[aria-pressed=true]:hover{background:var(--thumb);color:var(--text);box-shadow:0 0 0 1px var(--line)}
 .template-contribute{flex:none;margin-inline-start:auto}
 .template-contribute svg{flex:none}
+.template-more{grid-column:1/-1;justify-content:center;padding:4px 0}
 .template-search{display:flex;align-items:center;gap:6px;width:240px;max-width:100%;min-width:0;height:28px;margin:0;padding:0 8px;border:1px solid transparent;border-radius:var(--r);background:var(--bg-muted);color:var(--text-3);transition:background-color .15s,border-color .15s}
 .template-search:hover{border-color:var(--line)}
 .template-search:focus-within{background:var(--bg);border-color:var(--accent);box-shadow:none}

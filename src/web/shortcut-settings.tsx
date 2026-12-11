@@ -19,7 +19,7 @@ export function ShortcutSettings() {
     next: [t('Next change'), t('Move to the next visible change.')],
     previous: [t('Previous change'), t('Move to the previous visible change.')],
     pending: [t('Next undecided change'), t('Jump to the next change that still needs a decision.')],
-    source: [t('Show LaTeX source'), t('Show or hide the source for the current change.')],
+    source: [t('Show source'), t('Show or hide the source for the current change.')],
     undo: [t('Undo review decision'), t('Undo the last review decision or revert.')],
     help: [t('Keyboard shortcuts'), t('Open these shortcut settings.')],
   };

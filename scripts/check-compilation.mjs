@@ -112,7 +112,7 @@ try {
   await page.evaluate(() => window.dispatchEvent(new Event('focus')));
   await check(compile, red);
   await expect(initialToolbar).toBeVisible();
-  await expect(page.getByText('The manuscript did not compile.', { exact: true })).toBeVisible();
+  await expect(page.getByText('The document did not compile.', { exact: true })).toBeVisible();
   Object.assign(build, { status: 'ready', key: 'pdf', current: true, error: undefined });
   await page.evaluate(() => window.dispatchEvent(new Event('focus')));
   await expect(initialToolbar).toHaveCount(0);

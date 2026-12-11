@@ -1,3 +1,4 @@
+import { isMarkup } from "./markup.ts";
 import fs from "node:fs";
 import path from "node:path";
 import { opcodes } from "./diff.ts";
@@ -184,7 +185,7 @@ export async function provisional(
         body = new Set([...current.order.files, ...bodyFiles(then, project.main)]);
       // Other files, such as packages, macros read in the preamble and
       // bibliographies, can change any page.
-      local = (file) => isFigure(project, file) || (file.endsWith(".tex") && body.has(file));
+      local = (file) => isFigure(project, file) || (isMarkup(file) && body.has(file));
       changed = await changedPassages(app, project, previous, earlier, pages, next, local, current);
     }
     for (const unit of next.units) {

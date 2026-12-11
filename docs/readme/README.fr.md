@@ -2,9 +2,9 @@
 
 <img src="../assets/wordmark.svg#gh-light-mode-only" width="220" height="69" alt="Papilot"><img src="../assets/wordmark-dark.svg#gh-dark-mode-only" width="220" height="69" alt="Papilot"><br>**Éditeur LaTeX IA de nouvelle génération**
 
-<h3>Ne&nbsp;lisez&nbsp;et&nbsp;n'écrivez&nbsp;plus&nbsp;de&nbsp;<code>.tex</code>&emsp; Travaillez&nbsp;directement&nbsp;sur&nbsp;le&nbsp;<img src="../assets/pdf.svg" width="17" height="24" align="absmiddle" alt="PDF"></h3>
+<h3>Ne&nbsp;lisez&nbsp;ni&nbsp;n'écrivez&nbsp;de&nbsp;<code>.tex</code>&emsp; Travaillez&nbsp;directement&nbsp;sur&nbsp;le&nbsp;<img src="../assets/pdf.svg" width="17" height="24" align="absmiddle" alt="PDF"></h3>
 
-<a href="https://papilot.ai"><b>papilot.ai</b></a>&emsp;<a href="https://papilot.ai/demo">Démo en ligne</a>&emsp;<a href="#get-started">Prise en main</a>&emsp;<a href="#agents">Agents</a>&emsp;<a href="#how-it-works">Fonctionnement</a>
+<a href="https://papilot.ai"><b>papilot.ai</b></a>&emsp;<a href="https://papilot.ai/demo">Démo en ligne</a>&emsp;<a href="#get-started">Commencer</a>&emsp;<a href="#agents">Agents</a>&emsp;<a href="#how-it-works">Fonctionnement</a>
 
 <!-- BEGIN BADGES -->
 [![License: MIT](https://img.shields.io/github/license/PapilotAI/papilot?style=flat&color=22c55e)](../../LICENSE)
@@ -26,7 +26,7 @@
   <source media="(prefers-color-scheme: dark) and (max-width: 600px)" srcset="../assets/readme-showcase/hero-compact-dark.png">
   <source media="(prefers-color-scheme: dark)" srcset="../assets/readme-showcase/hero-dark.png">
   <source media="(max-width: 600px)" srcset="../assets/readme-showcase/hero-compact.png">
-  <img src="../assets/readme-showcase/hero.png" alt="Papilot affiche une modification de l'IA sous forme de comparatif avant/après composé directement sur le PDF, avec les options Accepter, Rejeter et Commenter." width="900">
+  <img src="../assets/readme-showcase/hero.png" alt="Papilot affiche une modification de l'IA sous forme d'avant-après mis en page sur le PDF, avec Accepter, Rejeter et Commenter." width="900">
 </picture>
 </a>
 </p>
@@ -40,21 +40,21 @@
 <table>
 <tr>
 <td width="50%" valign="top">
-<picture><source media="(prefers-color-scheme: dark)" srcset="../assets/readme-showcase/why-annotate-dark.png"><img src="../assets/readme-showcase/why-annotate.png" alt="Une phrase et une figure encadrées sur le PDF, chacune accompagnée d'une annotation pour l'agent." width="100%"></picture><br>
-<b>Pointez directement sur la page</b><br>
-Sélectionnez une phrase ou encadrez une équation ou une figure, puis indiquez la modification souhaitée. Votre agent reçoit les lignes sources exactes, quel que soit le fichier où elles se trouvent.
+<picture><source media="(prefers-color-scheme: dark)" srcset="../assets/readme-showcase/why-annotate-dark.png"><img src="../assets/readme-showcase/why-annotate.png" alt="Une phrase et une figure encadrées sur le PDF, chacune avec une annotation pour l'agent." width="100%"></picture><br>
+<b>Pointez sur la page</b><br>
+Sélectionnez une phrase, ou encadrez une équation ou une figure, et indiquez ce qui doit changer. Votre agent reçoit les lignes sources exactes, quel que soit le fichier où elles se trouvent.
 </td>
 <td width="50%" valign="top">
-<picture><source media="(prefers-color-scheme: dark)" srcset="../assets/readme-showcase/why-review-dark.png"><img src="../assets/readme-showcase/why-review.png" alt="Une modification affichée avec son rendu composé, avant et après, avec les options Accepter, Rejeter et Commenter." width="100%"></picture><br>
-<b>Faites la révision de chaque modification composée</b><br>
-Chaque modification revient sous forme de comparatif avant/après sur le PDF. Acceptez-la, rejetez-la ou commentez-la ; rien n'est intégré à votre article tant que vous ne l'avez pas accepté.
+<picture><source media="(prefers-color-scheme: dark)" srcset="../assets/readme-showcase/why-review-dark.png"><img src="../assets/readme-showcase/why-review.png" alt="Une modification affichée mise en page, avant et après, avec Accepter, Rejeter et Commenter." width="100%"></picture><br>
+<b>Révisez chaque modification mise en page</b><br>
+Chaque modification revient sous forme d'avant-après sur le PDF ou la page rendue. Acceptez-la, rejetez-la ou commentez-la ; rien n'intègre votre document tant que vous ne l'avez pas accepté.
 </td>
 </tr>
 <tr>
 <td width="50%" valign="top">
-<picture><source media="(prefers-color-scheme: dark)" srcset="../assets/readme-showcase/why-overleaf-dark.png"><img src="../assets/readme-showcase/why-overleaf.png" alt="Papilot et Overleaf côte à côte, synchronisés en temps réel dans les deux sens, avec les curseurs des coauteurs dans Overleaf." width="100%"></picture><br>
-<b><picture><source media="(prefers-color-scheme: dark)" srcset="../assets/readme-icons/overleaf-dark.svg"><img src="../assets/readme-icons/overleaf.svg" width="16" height="16" align="absmiddle" alt=""></picture>&nbsp;Synchronisation en temps réel avec Overleaf</b><br>
-Vos coauteurs continuent d'écrire dans Overleaf. Vos modifications acceptées leur parviennent en une seconde environ, et les leurs apparaissent dans vos fichiers et votre PDF avec leur nom.
+<picture><source media="(prefers-color-scheme: dark)" srcset="../assets/readme-showcase/why-overleaf-dark.png"><img src="../assets/readme-showcase/why-overleaf.png" alt="Papilot et Overleaf côte à côte, synchronisés en direct dans les deux sens, avec les curseurs des coauteurs dans Overleaf." width="100%"></picture><br>
+<b><picture><source media="(prefers-color-scheme: dark)" srcset="../assets/readme-icons/overleaf-dark.svg"><img src="../assets/readme-icons/overleaf.svg" width="16" height="16" align="absmiddle" alt=""></picture>&nbsp;Synchronisation en direct avec Overleaf</b><br>
+Vos coauteurs continuent d'écrire dans Overleaf. Vos modifications acceptées leur parviennent en environ une seconde, et les leurs arrivent dans vos fichiers et votre PDF sous leur nom.
 </td>
 <td width="50%" valign="top">
 <picture><source media="(prefers-color-scheme: dark)" srcset="../assets/readme-showcase/why-agents-dark.png"><img src="../assets/readme-showcase/why-agents.png" alt="Le menu des modèles sous la discussion, avec des modèles de Codex, Claude et GLM." width="100%"></picture><br>
@@ -65,20 +65,20 @@ Choisissez un modèle parmi tous les agents connectés sous la discussion. Passe
 <tr>
 <td width="50%" valign="top">
 <picture><source media="(prefers-color-scheme: dark)" srcset="../assets/readme-showcase/why-record-dark.png"><img src="../assets/readme-showcase/why-record.png" alt="Modifications acceptées validées avec un message et poussées, dans l'historique des versions." width="100%"></picture><br>
-<b>Chaque modification est tracée</b><br>
-Chaque tâche s'exécute dans son propre arbre de travail Git, à l'écart de vos fichiers. La validation des modifications acceptées est une étape distincte, et chaque changement reste conservé dans votre historique Git.
+<b>Chaque modification tracée</b><br>
+Chaque tâche s'exécute dans son propre arbre de travail Git, à l'écart de vos fichiers. Valider les modifications acceptées constitue une étape distincte, et chaque modification reste dans votre historique Git.
 </td>
 <td width="50%" valign="top">
 <picture><source media="(prefers-color-scheme: dark)" srcset="../assets/readme-showcase/why-phone-dark.png"><img src="../assets/readme-showcase/why-phone.png" alt="La même révision sur un téléphone, devant la fenêtre sur ordinateur." width="100%"></picture><br>
-<b>Faites vos révisions depuis votre téléphone</b><br>
-Ouvrez Papilot sur votre téléphone ou votre tablette via <a href="../guide.md#remote-access-with-tailscale">Tailscale</a>, puis lisez le PDF, ajoutez des annotations et acceptez des modifications loin de votre bureau.
+<b>Révisez depuis votre téléphone</b><br>
+Ouvrez Papilot sur votre téléphone ou votre tablette via <a href="../guide.md#remote-access-with-tailscale">Tailscale</a>, puis lisez le PDF, annotez-le et acceptez les modifications loin de votre bureau.
 </td>
 </tr>
 <tr>
 <td colspan="2" valign="top">
 <picture><source media="(prefers-color-scheme: dark)" srcset="../assets/readme-showcase/why-universe-dark.png"><img src="../assets/readme-showcase/why-universe.png" alt="Papilot Universe : modèles LaTeX pour thèses, revues, conférences, CV et posters." width="100%"></picture><br>
-<b>Démarrez à partir d'un modèle</b><br>
-<a href="https://papilot.ai/universe/">Papilot Universe</a> propose des modèles de thèses, des kits pour revues et conférences, des présentations, des posters, des CV et des livres, et associe plus de 400 conférences au modèle exigé par leur appel à communications. Choisissez-en un et Papilot crée l'article, prêt à être compilé.
+<b>Partez d'un modèle</b><br>
+<a href="https://papilot.ai/universe/">Papilot Universe</a> et <a href="https://typst.app/universe">Typst Universe</a> couvrent les thèses, les kits de revues et de conférences, les présentations, les posters, les CV et les ouvrages, et associent plus de 400 conférences au modèle exigé par leur appel à articles. Choisissez-en un et Papilot crée le document, prêt à compiler.
 </td>
 </tr>
 </table>
@@ -89,17 +89,17 @@ Ouvrez Papilot sur votre téléphone ou votre tablette via <a href="../guide.md#
 
 <a id="get-started"></a>
 
-## Prise en main
+## Commencer
 
 <p align="center">
-<a href="https://papilot.ai/#download"><picture><source media="(prefers-color-scheme: dark) and (max-width: 600px)" srcset="../assets/readme-downloads/mac-compact-dark.png"><source media="(prefers-color-scheme: dark)" srcset="../assets/readme-downloads/mac-dark.png"><source media="(max-width: 600px)" srcset="../assets/readme-downloads/mac-compact.png"><img src="../assets/readme-downloads/mac.png" alt="Télécharger pour macOS : Apple Silicon et Intel, DMG, ZIP ou Homebrew." width="49%"></picture></a>
+<a href="https://papilot.ai/#download"><picture><source media="(prefers-color-scheme: dark) and (max-width: 600px)" srcset="../assets/readme-downloads/mac-compact-dark.png"><source media="(prefers-color-scheme: dark)" srcset="../assets/readme-downloads/mac-dark.png"><source media="(max-width: 600px)" srcset="../assets/readme-downloads/mac-compact.png"><img src="../assets/readme-downloads/mac.png" alt="Télécharger pour macOS : Apple silicon et Intel, DMG, ZIP ou Homebrew." width="49%"></picture></a>
 <a href="https://papilot.ai/#download"><picture><source media="(prefers-color-scheme: dark) and (max-width: 600px)" srcset="../assets/readme-downloads/windows-compact-dark.png"><source media="(prefers-color-scheme: dark)" srcset="../assets/readme-downloads/windows-dark.png"><source media="(max-width: 600px)" srcset="../assets/readme-downloads/windows-compact.png"><img src="../assets/readme-downloads/windows.png" alt="Télécharger pour Windows : installateur x64, application portable ou Scoop." width="49%"></picture></a>
 <a href="https://papilot.ai/#download"><picture><source media="(prefers-color-scheme: dark) and (max-width: 600px)" srcset="../assets/readme-downloads/linux-compact-dark.png"><source media="(prefers-color-scheme: dark)" srcset="../assets/readme-downloads/linux-dark.png"><source media="(max-width: 600px)" srcset="../assets/readme-downloads/linux-compact.png"><img src="../assets/readme-downloads/linux.png" alt="Télécharger pour Linux : AppImage, APT (.deb), AUR ou Nix." width="49%"></picture></a>
 <a href="../guide.md#install-and-run"><picture><source media="(prefers-color-scheme: dark) and (max-width: 600px)" srcset="../assets/readme-downloads/terminal-compact-dark.png"><source media="(prefers-color-scheme: dark)" srcset="../assets/readme-downloads/terminal-dark.png"><source media="(max-width: 600px)" srcset="../assets/readme-downloads/terminal-compact.png"><img src="../assets/readme-downloads/terminal.png" alt="Installer dans un terminal : npm install -g papilot, puis papilot demo. Nécessite Node.js 22.22+." width="49%"></picture></a>
 </p>
 
 <details>
-<summary><picture><source media="(prefers-color-scheme: dark) and (max-width: 600px)" srcset="../assets/readme-downloads/pm-bar-compact-dark.png"><source media="(prefers-color-scheme: dark)" srcset="../assets/readme-downloads/pm-bar-dark.png"><source media="(max-width: 600px)" srcset="../assets/readme-downloads/pm-bar-compact.png"><img src="../assets/readme-downloads/pm-bar.png" alt="Gestionnaires de paquets : Homebrew, Scoop, APT, AUR, Nix et npm — afficher les commandes" width="96%" align="absmiddle"></picture></summary>
+<summary><picture><source media="(prefers-color-scheme: dark) and (max-width: 600px)" srcset="../assets/readme-downloads/pm-bar-compact-dark.png"><source media="(prefers-color-scheme: dark)" srcset="../assets/readme-downloads/pm-bar-dark.png"><source media="(max-width: 600px)" srcset="../assets/readme-downloads/pm-bar-compact.png"><img src="../assets/readme-downloads/pm-bar.png" alt="Gestionnaires de paquets : Homebrew, Scoop, APT, AUR, Nix et npm — afficher les commandes d'installation" width="96%" align="absmiddle"></picture></summary>
 
 <br>
 
@@ -111,7 +111,7 @@ brew trust PapilotAI/tap
 brew install --cask PapilotAI/tap/papilot
 ```
 
-<sub>Non signé — autorisez dans Confidentialité et sécurité au premier lancement (<a href="https://github.com/PapilotAI/homebrew-tap#gatekeeper-note">détails</a>).</sub>
+<sub>Non signé — autorisez l'application dans Confidentialité et sécurité au premier lancement (<a href="https://github.com/PapilotAI/homebrew-tap#gatekeeper-note">détails</a>).</sub>
 
 <picture><source media="(prefers-color-scheme: dark)" srcset="../assets/readme-icons/scoop-dark.svg"><img src="../assets/readme-icons/scoop.svg" width="16" height="16" align="absmiddle" alt=""></picture>&nbsp;**Windows · [Scoop](https://github.com/PapilotAI/scoop-bucket)**
 
@@ -131,7 +131,7 @@ echo "deb [arch=amd64 signed-by=/etc/apt/keyrings/papilot.gpg] https://papilot.a
 sudo apt update && sudo apt install papilot
 ```
 
-<sub>Dépôt signé — vérifiez l’empreinte dans le <a href="../apt.md">guide APT</a>.</sub>
+<sub>Dépôt signé — vérifiez l'empreinte dans le <a href="../apt.md">guide APT</a>.</sub>
 
 <picture><source media="(prefers-color-scheme: dark)" srcset="../assets/readme-icons/archlinux-dark.svg"><img src="../assets/readme-icons/archlinux.svg" width="15" height="15" align="absmiddle" alt=""></picture>&nbsp;**Arch Linux · [AUR](../aur.md)**
 
@@ -139,7 +139,7 @@ sudo apt update && sudo apt install papilot
 paru -S papilot-bin
 ```
 
-<sub>Ou compilez avec <code>makepkg -si</code> — voir le <a href="../aur.md">guide Arch</a>.</sub>
+<sub>Ou compilez avec <code>makepkg -si</code> — consultez le <a href="../aur.md">guide Arch</a>.</sub>
 
 <picture><source media="(prefers-color-scheme: dark)" srcset="../assets/readme-icons/nixos-dark.svg"><img src="../assets/readme-icons/nixos.svg" width="15" height="15" align="absmiddle" alt=""></picture>&nbsp;**Nix · [Flake](../nix.md)**
 
@@ -147,16 +147,16 @@ paru -S papilot-bin
 nix run github:PapilotAI/papilot -- demo
 ```
 
-<sub>Voir le <a href="../nix.md">guide Nix</a> pour les flakes, profils et environnements.</sub>
+<sub>Consultez le <a href="../nix.md">guide Nix</a> pour les flakes, les profils et les shells de développement.</sub>
 
-<picture><source media="(prefers-color-scheme: dark)" srcset="../assets/readme-icons/npm-dark.svg"><img src="../assets/readme-icons/npm.svg" width="16" height="16" align="absmiddle" alt=""></picture>&nbsp;**Node.js CLI · [npm](https://www.npmjs.com/package/papilot)**
+<picture><source media="(prefers-color-scheme: dark)" srcset="../assets/readme-icons/npm-dark.svg"><img src="../assets/readme-icons/npm.svg" width="16" height="16" align="absmiddle" alt=""></picture>&nbsp;**CLI Node.js · [npm](https://www.npmjs.com/package/papilot)**
 
 ```sh
 npm install -g papilot
 papilot demo
 ```
 
-<sub>Nécessite Node.js 22.22+ — voir le <a href="../guide.md#install-and-run">guide d’installation</a>.</sub>
+<sub>Nécessite Node.js 22.22+ — consultez le <a href="../guide.md#install-and-run">guide d'installation</a>.</sub>
 
 </details>
 
@@ -179,7 +179,7 @@ papilot demo
   </a>
 </p>
 
-<p align="center"><sub>Utilisez le compte ou la clé API dont vous disposez déjà, ou utilisez l'agent intégré Papilot Writer. <a href="../guide.md#agents">Configuration</a></sub></p>
+<p align="center"><sub>Utilisez le compte ou la clé API dont vous disposez déjà, ou l'agent intégré Papilot Writer. <a href="../guide.md#agents">Configuration</a></sub></p>
 
 <a id="how-it-works"></a>
 
@@ -192,7 +192,7 @@ papilot demo
     <source media="(prefers-color-scheme: dark) and (max-width: 600px)" srcset="../assets/readme-showcase/flow-compact-dark.png">
     <source media="(prefers-color-scheme: dark)" srcset="../assets/readme-showcase/flow-dark.png">
     <source media="(max-width: 600px)" srcset="../assets/readme-showcase/flow-compact.png">
-    <img src="../assets/readme-showcase/flow.png" alt="1. Ouvrez votre article : un dossier, un projet Overleaf ou un modèle. 2. Annotez le PDF. 3. L'agent modifie une copie dans son propre arbre de travail Git. 4. Visualisez le rendu composé : la phrase devient la règle d'inférence T-Abs, mise en forme sur la page. 5. Vous décidez : acceptez, rejetez ou commentez pour une nouvelle itération. 6. Validez et synchronisez : les modifications sont intégrées à vos fichiers et à votre historique Git, et synchronisées avec Overleaf s'il est lié." width="1000">
+    <img src="../assets/readme-showcase/flow.png" alt="1. Ouvrez votre document : un dossier, un fichier Markdown, un projet Overleaf ou un modèle. 2. Annotez la page. 3. L'agent modifie une copie dans son propre arbre de travail Git. 4. Voyez le résultat mis en page : la phrase devient la règle d'inférence T-Abs, dessinée sur la page. 5. Vous décidez : acceptez, rejetez ou commentez pour une nouvelle passe. 6. Validez et synchronisez : les modifications intègrent vos fichiers et votre historique Git, et se synchronisent avec Overleaf s'il est lié." width="1000">
   </picture>
 </p>
 
@@ -203,9 +203,9 @@ papilot demo
 ## Communauté
 
 <p align="center">
-<a href="https://github.com/PapilotAI/papilot/issues/new/choose"><picture><source media="(prefers-color-scheme: dark) and (max-width: 600px)" srcset="../assets/readme-community/issue-compact-dark.png"><source media="(prefers-color-scheme: dark)" srcset="../assets/readme-community/issue-dark.png"><source media="(max-width: 600px)" srcset="../assets/readme-community/issue-compact.png"><img src="../assets/readme-community/issue.png" alt="Signaler un bug : ouvrez un ticket, même succinct." width="49%"></picture></a>
-<a href="https://github.com/PapilotAI/papilot/discussions"><picture><source media="(prefers-color-scheme: dark) and (max-width: 600px)" srcset="../assets/readme-community/discussion-compact-dark.png"><source media="(prefers-color-scheme: dark)" srcset="../assets/readme-community/discussion-dark.png"><source media="(max-width: 600px)" srcset="../assets/readme-community/discussion-compact.png"><img src="../assets/readme-community/discussion.png" alt="Posez une question ou partagez une idée dans les Discussions." width="49%"></picture></a>
-<a href="https://discord.gg/WdgZDDAvwj"><picture><source media="(prefers-color-scheme: dark) and (max-width: 600px)" srcset="../assets/readme-community/discord-compact-dark.png"><source media="(prefers-color-scheme: dark)" srcset="../assets/readme-community/discord-dark.png"><source media="(max-width: 600px)" srcset="../assets/readme-community/discord-compact.png"><img src="../assets/readme-community/discord.png" alt="Discutez sur Discord avec les personnes qui développent et utilisent Papilot." width="49%"></picture></a>
+<a href="https://github.com/PapilotAI/papilot/issues/new/choose"><picture><source media="(prefers-color-scheme: dark) and (max-width: 600px)" srcset="../assets/readme-community/issue-compact-dark.png"><source media="(prefers-color-scheme: dark)" srcset="../assets/readme-community/issue-dark.png"><source media="(max-width: 600px)" srcset="../assets/readme-community/issue-compact.png"><img src="../assets/readme-community/issue.png" alt="Signaler un bug : ouvrez un ticket, même sommaire." width="49%"></picture></a>
+<a href="https://github.com/PapilotAI/papilot/discussions"><picture><source media="(prefers-color-scheme: dark) and (max-width: 600px)" srcset="../assets/readme-community/discussion-compact-dark.png"><source media="(prefers-color-scheme: dark)" srcset="../assets/readme-community/discussion-dark.png"><source media="(max-width: 600px)" srcset="../assets/readme-community/discussion-compact.png"><img src="../assets/readme-community/discussion.png" alt="Posez une question ou partagez une idée dans Discussions." width="49%"></picture></a>
+<a href="https://discord.gg/WdgZDDAvwj"><picture><source media="(prefers-color-scheme: dark) and (max-width: 600px)" srcset="../assets/readme-community/discord-compact-dark.png"><source media="(prefers-color-scheme: dark)" srcset="../assets/readme-community/discord-dark.png"><source media="(max-width: 600px)" srcset="../assets/readme-community/discord-compact.png"><img src="../assets/readme-community/discord.png" alt="Discutez sur Discord avec celles et ceux qui développent et utilisent Papilot." width="49%"></picture></a>
 <a href="../../.github/CONTRIBUTING.md"><picture><source media="(prefers-color-scheme: dark) and (max-width: 600px)" srcset="../assets/readme-community/contribute-compact-dark.png"><source media="(prefers-color-scheme: dark)" srcset="../assets/readme-community/contribute-dark.png"><source media="(max-width: 600px)" srcset="../assets/readme-community/contribute-compact.png"><img src="../assets/readme-community/contribute.png" alt="Contribuer : les pull requests sont les bienvenues, y compris celles rédigées avec des agents IA." width="49%"></picture></a>
 </p>
 
@@ -219,7 +219,7 @@ Papilot évolue fréquemment : consultez le [journal des modifications](../../CH
   <a href="https://github.com/PapilotAI/papilot/graphs/contributors">
     <picture>
       <source media="(max-width: 600px)" srcset="https://papilot.ai/readme-contributors/compact.svg">
-      <img src="https://papilot.ai/readme-contributors/desktop.svg" alt="Contributeurs de Papilot">
+      <img src="https://papilot.ai/readme-contributors/desktop.svg" alt="Les contributeurs de Papilot">
     </picture>
   </a>
 </p>

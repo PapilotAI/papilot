@@ -9,7 +9,7 @@ type API = <T>(route: string, body?: unknown) => Promise<T>;
 export const OPEN_MEMORY = 'papilot:open-memory';
 // Server errors arrive already translated (see api.ts).
 export const failureText = (failure: unknown) => failure instanceof Error ? failure.message : String(failure);
-export const memoryScopeName = (scope: MemoryScope) => scope === 'paper' ? t('This paper') : scope === 'shared' ? t('Shared with coauthors') : t('All papers');
+export const memoryScopeName = (scope: MemoryScope) => scope === 'paper' ? t('This document') : scope === 'shared' ? t('Shared with coauthors') : t('All documents');
 
 // Which of a task's suggestions to show: those waiting for an answer, and
 // those remembered here, so Undo stays at hand until the author moves on.

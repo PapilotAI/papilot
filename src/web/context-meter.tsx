@@ -9,7 +9,7 @@ import { viewOf } from './owner-window.ts';
 // latest request's input, cached input and output).
 
 const PARTS: Record<string, () => string> = {
-  system: () => t('System prompt'), tools: () => t('Tools'), map: () => t('Paper maps'), messages: () => t('Your messages'),
+  system: () => t('System prompt'), tools: () => t('Tools'), map: () => t('Document maps'), messages: () => t('Your messages'),
   replies: () => t('Replies'), toolCalls: () => t('Tool calls'), toolResults: () => t('Tool results'), summaries: () => t('Summaries of earlier turns'),
   cached: () => t('Cached input'), input: () => t('New input'), output: () => t('Output'),
   reserve: () => t('Compaction reserve'), free: () => t('Free space'),

@@ -3,6 +3,7 @@ name: Fix LaTeX warnings
 description: Resolve undefined references, overfull boxes and other build warnings
 hint: Anything to leave alone? Leave empty to fix every warning you can
 order: 6
+formats: latex
 ---
 Fix the problems LaTeX reports when it builds the paper.
 

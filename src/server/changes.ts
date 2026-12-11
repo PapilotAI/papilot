@@ -17,7 +17,7 @@ type Op = ['equal' | 'replace' | 'insert' | 'delete', number, number, number, nu
 export interface Unit { id: string; file: string; status: 'added' | 'deleted' | 'modified'; kind: string; whole_file: boolean; ops: Op[]; text_ops?: Op[]; old_start: number; old_end: number; new_start: number; new_end: number; old_text: string; new_text: string; truncated: boolean }
 type Decision = 'pending' | 'accepted' | 'rejected' | 'commented';
 export type ChangeAction = 'stage' | 'unstage' | 'revert';
-interface Round { number: number; before: string; after: string; key: string; units: Unit[]; folder: string; warnings: string[]; decisions: Record<string, Decision>; pdf?: string; baselineErrors?: string[]; revisedErrors?: string[] }
+interface Round { number: number; before: string; after: string; key: string; units: Unit[]; folder: string; warnings: string[]; decisions: Record<string, Decision>; pdf?: string; markdown?: { file: string; before: string; after: string }; baselineErrors?: string[]; revisedErrors?: string[] }
 interface Job { key: string; phase: 'build' | 'render'; status: 'running' | 'failed'; created: number; error?: string; details?: string[]; log?: string }
 interface Snapshot { before: string | null; after: string }
 interface Entry { mode: string; sha: string }
@@ -28,9 +28,9 @@ const conflict = (message: string) => Object.assign(new Error(message), { status
 
 async function engine() {
   const load = (file: string) => import(pathToFileURL(path.join(ENGINE, file)).href);
-  const [{ Builder, BuildError, buildDate }, { Repo }, { loadProject, isFigure }, { diffUnits, diffUnitsAsync, revertUnits, withUnits, splitLines, textOf }, { opcodes }, { textEdits }, { render, more }] = await Promise.all(
+  const [{ Builder, BuildError, buildDate }, { Repo }, { loadProject, isFigure }, { diffUnits, diffUnitsAsync, revertUnits, withUnits, splitLines, textOf }, { opcodes }, { textEdits }, { render, more, sourceComparison }] = await Promise.all(
     ['src/core/build.ts', 'src/core/git.ts', 'src/core/config.ts', 'src/core/changes.ts', 'src/core/diff.ts', 'src/core/text-edits.ts', 'src/core/publish.ts'].map(load));
-  return { Builder, BuildError, buildDate, Repo, loadProject, isFigure, diffUnits, diffUnitsAsync, revertUnits, withUnits, splitLines, textOf, opcodes, textEdits, render, more } as {
+  return { Builder, BuildError, buildDate, Repo, loadProject, isFigure, diffUnits, diffUnitsAsync, revertUnits, withUnits, splitLines, textOf, opcodes, textEdits, render, more, sourceComparison } as {
     Builder: any; BuildError: any; Repo: any; loadProject: (root: string, overrides?: unknown, document?: string) => any; isFigure: (project: any, file: string) => boolean;
     buildDate: () => { SOURCE_DATE_EPOCH: string; FORCE_SOURCE_DATE?: string };
     diffUnits: (repo: any, before: string, after: string, isFigure: (file: string) => boolean) => Unit[];
@@ -42,6 +42,7 @@ async function engine() {
     textEdits: (a: string, b: string) => Op[];
     render: (output: string, request: unknown, variant?: (units: Unit[]) => Promise<unknown>) => Promise<void>;
     more: (output: string, unit: string) => Promise<unknown[]>;
+    sourceComparison: (units: Unit[]) => unknown;
   };
 }
 
@@ -158,12 +159,19 @@ export class Changes {
     const job: Job = { key, phase: 'build', status: 'running', created: Date.now() };
     comparison.job = job;
     void (async () => {
-      const { Builder, BuildError, buildDate, Repo, loadProject, withUnits, render } = await engine();
+      const { Builder, BuildError, buildDate, Repo, loadProject, withUnits, render, sourceComparison } = await engine();
       const project = loadProject(root, undefined, this.document), repo = new Repo(root), number = comparison.next++;
       const units = await this.units(projectId, root, snapshot), folder = path.join(this.dir, projectId, String(number));
-      let warnings: string[] = [], pdf: string | undefined, baselineErrors: string[] | undefined, revisedErrors: string[] | undefined;
+      let warnings: string[] = [], pdf: string | undefined, markdown: Round['markdown'], baselineErrors: string[] | undefined, revisedErrors: string[] | undefined;
       fs.rmSync(folder, { recursive: true, force: true }); fs.mkdirSync(folder, { recursive: true });
-      if (units.length) {
+      if (project.format === 'markdown') {
+        markdown = {
+          file: project.main,
+          before: repo.blob(snapshot.before!, project.main)?.toString('utf8') ?? '',
+          after: repo.blob(snapshot.after, project.main)?.toString('utf8') ?? '',
+        };
+        fs.writeFileSync(path.join(folder, 'round.json'), JSON.stringify(units.length ? sourceComparison(units) : { units: {}, sections: [], loose: [] }));
+      } else if (units.length) {
         const builder = new Builder(project, repo), date = buildDate();
         const build = async (tree: string, what: string) => {
           try { return await builder.build(tree, ['full'], null, { date }); }
@@ -184,7 +192,7 @@ export class Changes {
         revisedErrors = next.errors;
         pdf = next.pdf;
       } else fs.writeFileSync(path.join(folder, 'round.json'), JSON.stringify({ units: {}, sections: [], loose: [] }));
-      comparison.rounds.push({ number, before: snapshot.before!, after: snapshot.after, key, units, folder, warnings, decisions: {}, pdf, baselineErrors, revisedErrors });
+      comparison.rounds.push({ number, before: snapshot.before!, after: snapshot.after, key, units, folder, warnings, decisions: {}, pdf, markdown, baselineErrors, revisedErrors });
       // The viewer may still show the round before; older ones go.
       for (const old of comparison.rounds.splice(0, Math.max(0, comparison.rounds.length - 3))) fs.rmSync(old.folder, { recursive: true, force: true });
       if (comparison.job === job) comparison.job = null;
@@ -236,6 +244,7 @@ export class Changes {
       ...(round.revisedErrors?.length ? { revisedErrors: round.revisedErrors } : {}),
       // The working tree compiles in full, so its PDF shows the whole paper.
       ...(round.pdf ? { pdf: `/review/${projectId}/changes/pdf/${round.number}` } : {}),
+      ...(round.markdown ? { markdown: round.markdown } : {}),
       ...(render.references ? { references: render.references } : {}),
     };
   }

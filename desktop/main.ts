@@ -203,12 +203,15 @@ else {
       if (!event.senderFrame || new URL(event.senderFrame.url).origin !== origin) return false;
       return notifications.show(alert);
     });
-    const chooseDirectory = async (parent: BrowserWindow) => {
-      const result = await dialog.showOpenDialog(parent, { properties: ['openDirectory'],
+    const choosePath = async (parent: BrowserWindow, options: Pick<Electron.OpenDialogOptions, 'properties' | 'filters'>) => {
+      const result = await dialog.showOpenDialog(parent, { ...options,
         ...(environment.kind === 'wsl' ? { defaultPath: `\\\\wsl.localhost\\${environment.distribution}\\home` } : {}) });
       const selected = result.canceled ? null : result.filePaths[0] || null;
       return selected && environment.kind === 'wsl' ? linuxPath(environment.distribution, selected) : selected;
     };
+    const chooseDirectory = (parent: BrowserWindow) => choosePath(parent, { properties: ['openDirectory'] });
+    // A Markdown file opens on its own, without its folder (see documents.ts).
+    const chooseMarkdown = (parent: BrowserWindow) => choosePath(parent, { properties: ['openFile'], filters: [{ name: 'Markdown', extensions: ['md', 'markdown'] }] });
     ipcMain.handle('papilot:overleaf-sign-in', async (event, server: unknown) => {
       if (!window || event.sender !== window.webContents || event.senderFrame !== window.webContents.mainFrame) return null;
       if (!event.senderFrame || new URL(event.senderFrame.url).origin !== origin || typeof server !== 'string') return null;
@@ -220,12 +223,12 @@ else {
       return chooseDirectory(window);
     });
     // Like an editor's File › Open Paper…: the chosen folder opens as a paper.
-    const openFolder = async () => {
+    const openFolder = async (markdown = false) => {
       showWindow();
       const target = window;
       if (!target || !target.webContents.getURL().startsWith(origin + '/')) return;
       try {
-        const folder = await chooseDirectory(target);
+        const folder = await (markdown ? chooseMarkdown : chooseDirectory)(target);
         if (folder && window === target) target.webContents.send('papilot:open-folder', folder);
       } catch (error) { dialog.showErrorBox('Could not open folder', error instanceof Error ? error.message : String(error)); }
     };
@@ -285,7 +288,9 @@ else {
         { type: 'separator' }, { role: 'hide' }, { role: 'hideOthers' }, { role: 'unhide' }, { type: 'separator' }, { role: 'quit' },
       ] },
       { label: 'File', submenu: [
-        { id: 'open-folder', label: 'Open Paper…', accelerator: 'CmdOrCtrl+O', click: () => void openFolder() }, { type: 'separator' },
+        { id: 'open-folder', label: 'Open Document…', accelerator: 'CmdOrCtrl+O', click: () => void openFolder() },
+        { id: 'open-markdown', label: 'Open Markdown File…', accelerator: 'CmdOrCtrl+Shift+O', click: () => void openFolder(true) }, { type: 'separator' },
+        { id: 'print', label: 'Print…', accelerator: 'CmdOrCtrl+P', click: (_item, target) => { if (target instanceof BrowserWindow && !target.isDestroyed()) target.webContents.print(); } }, { type: 'separator' },
         { id: 'close-tab', label: 'Close Tab', accelerator: 'CmdOrCtrl+W', click: (_item, target) => { if (target instanceof BrowserWindow) void closeActiveTab(target); else target?.close(); } },
         { id: 'close-window', role: 'close', label: 'Close Window', accelerator: 'CmdOrCtrl+Shift+W' },
         ...(process.platform === 'darwin' ? [] : [{ role: 'quit' as const }]),

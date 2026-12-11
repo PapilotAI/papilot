@@ -185,8 +185,8 @@ try {
   assert.equal(await handset.locator('.phone-tools').isVisible(), true, 'the tools return once nothing is left to decide');
   assert.equal(await handset.locator('.phone-decide').isVisible(), false);
 
-  // Searching a conference in the New paper dialog finds the template its
-  // call for papers asks for; Create paper opens the new paper.
+  // Searching a conference in the New document dialog finds the template its
+  // call for papers asks for; Create document opens the new paper.
   const template = page.locator('[data-scene=template]'), templateStep = step => page.waitForFunction(value => document.querySelector('[data-scene=template]').dataset.step === value, step);
   await template.scrollIntoViewIfNeeded();
   await page.mouse.move(1, 1);
@@ -407,7 +407,7 @@ try {
       // The hero note's links wrap inside it rather than spilling over its
       // sides, which fonts wider than this machine's would push off screen.
       assert.ok(await page.locator('.hero-note').evaluate(note => { const box = note.getBoundingClientRect(); return [...note.children].every(link => { const r = link.getBoundingClientRect(); return r.left >= box.left - 1 && r.right <= box.right + 1; }); }), `${locale}/${width}: the hero note's links fit inside it`);
-      // The New paper dialog's later steps fit as well as its gallery.
+      // The New document dialog's later steps fit as well as its gallery.
       for (const step of ['found', 'details', 'created']) {
         const fit = await page.locator('[data-scene=template]').evaluate((app, step) => {
           const before = app.dataset.step;

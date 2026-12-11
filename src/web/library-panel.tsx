@@ -147,7 +147,7 @@ function items(report: LibraryReport): Item[] {
     }
     if (check && !mine && check.status === 'unverified' && !hasPdf(report, entry)) { problems.push(t('No record in Crossref, DBLP or arXiv matches it.')); fixes.push(t('no record in Crossref, DBLP or arXiv matches it.')); }
     const soft = !problems.length && !report.all_cited && !entry.cited.length;
-    if (soft) { problems.push(t('Not cited in the paper.')); fixes.push(t('it is not cited.')); }
+    if (soft) { problems.push(t('Not cited in the document.')); fixes.push(t('it is not cited.')); }
     if (problems.length) list.push({ id: entry.id, key: entry.key, label: entry.key, entry, problems, soft,
       fix: t('{key} ({place}): {problems}', { key: entry.key, place: `${entry.file}:${entry.lines[0]}`, problems: fixes.join(gap()) }) });
   }
@@ -292,7 +292,7 @@ export function LibraryPanel({ projectId, data, onInvestigate, onCheck, place, f
     uses={report ? sourceUses(reading.entry.key, report.citations, report.suggestions ?? []) : []} onShow={onShowInPaper}/>;
   if (error && !report) return <section className="library-panel"><p className="inline-error" role="alert">{error}</p></section>;
   if (!report) return <section className="library-panel"><p className="library-empty">{t('Reading the bibliography…')}</p></section>;
-  if (!report.bibs.length) return <section className="library-panel"><p className="library-empty">{t('This paper names no .bib file with {bibliography} or {addbibresource}.', { bibliography: '\\bibliography', addbibresource: '\\addbibresource' })}</p></section>;
+  if (!report.bibs.length) return <section className="library-panel"><p className="library-empty">{t('This document names no .bib file with {bibliography} or {addbibresource}.', { bibliography: '\\bibliography', addbibresource: '\\addbibresource' })}</p></section>;
 
   const entries = report.library.entries, hasPdfOf = (key: string) => report.entries.some(entry => entry.key === key && entries[entry.id]?.pdf);
   // An entry BibTeX cannot read has no PDF to find; Problems lists it.
@@ -513,8 +513,8 @@ function WorkDetail({ projectId, entry, state, report, sentences, item, opened, 
       </div>
     </div>
     <section className="library-claims" aria-labelledby={`claims-${entry.id}`}>
-      <h3 id={`claims-${entry.id}`}>{t('In your paper')}<span className="count">{sentences.length + suggested.length}</span></h3>
-      {!sentences.length && !suggested.length ? <p className="library-empty">{report.all_cited ? t('Listed with \\nocite{*}; no sentence cites it.') : t('Not cited in the paper.')}</p>
+      <h3 id={`claims-${entry.id}`}>{t('In your document')}<span className="count">{sentences.length + suggested.length}</span></h3>
+      {!sentences.length && !suggested.length ? <p className="library-empty">{report.all_cited ? t('Listed with \\nocite{*}; no sentence cites it.') : t('Not cited in the document.')}</p>
         : <ol className="library-claim-list">{claims.map(claim => {
           const evidence = claim.evidence.map((item, i) => {
             const first = item.marks[0], from = `evidence:${claim.id}:${i}`;

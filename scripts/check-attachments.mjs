@@ -85,10 +85,10 @@ try {
   await expect(page.getByRole('button', { name: 'Start task', exact: true })).toBeEnabled();
   await page.reload();
   await expect(page.locator('.composer-attachments .attachment')).toHaveCount(2);
-  await page.getByRole('button', { name: 'Paper: Paper', exact: true }).click();
+  await page.getByRole('button', { name: 'Document: Paper', exact: true }).click();
   await page.getByRole('menuitemradio', { name: 'Other paper', exact: true }).click();
   await expect(page.locator('.composer-attachments .attachment')).toHaveCount(0);
-  await page.getByRole('button', { name: 'Paper: Other paper', exact: true }).click();
+  await page.getByRole('button', { name: 'Document: Other paper', exact: true }).click();
   await page.getByRole('menuitemradio', { name: 'Paper', exact: true }).click();
   await expect(page.locator('.composer-attachments .attachment')).toHaveCount(2);
   failUpload = true;

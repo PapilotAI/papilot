@@ -1,3 +1,4 @@
+import { isMarkup, markupBodyFiles } from "../core/markup.ts";
 import fs from "node:fs";
 import path from "node:path";
 import { argument, buildOutline } from "../core/outline.ts";
@@ -118,7 +119,7 @@ export class Build {
     this.locator = new Locator(this);
     const outline = buildOutline((n) => this.read(n), main);
     this.outline = outline.nodes;
-    this.bodyFiles = bodyFiles((name) => this.read(name), main);
+    this.bodyFiles = markupBodyFiles((name) => this.read(name), main) ?? bodyFiles((name) => this.read(name), main);
     this.slides = /\\documentclass\s*(?:\[[^\]]*\]\s*)?\{beamer\}/.test(
       structuralSource(this.read(main) ?? ""),
     );
@@ -339,7 +340,7 @@ export class Locator {
   }
   boxes(name: string, start: number, end: number) {
     const file = this.build.path(name);
-    if (!fs.existsSync(file) || path.extname(file) !== ".tex") return [];
+    if (!fs.existsSync(file) || !isMarkup(file)) return [];
     const result: Box[] = [];
     for (
       let line = Math.max(1, start);
@@ -358,7 +359,7 @@ export class Locator {
     exact?: Span[],
   ): Position[] {
     const file = this.build.path(name);
-    if (!fs.existsSync(file) || path.extname(file) !== ".tex") return [];
+    if (!fs.existsSync(file) || !isMarkup(file)) return [];
     const lines = fs.readFileSync(file, "utf8").split("\n");
     if (this.build.slides)
       return this.slidePages(file, lines, changed ?? [[start - 1, end]], whole, new Set(), false, exact);

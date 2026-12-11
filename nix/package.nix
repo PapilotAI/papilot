@@ -9,6 +9,7 @@
   which,
   texliveFull,
   tex ? texliveFull,
+  typst,
   autoPatchelfHook,
   openssl,
   zlib,
@@ -116,11 +117,12 @@ buildNpmPackage {
           git
           which
           tex
+          typst
         ]
       }
   '';
 
-  passthru.runtimePath = lib.makeBinPath [ nodejs_24 git which tex ];
+  passthru.runtimePath = lib.makeBinPath [ nodejs_24 git which tex typst ];
 
   doInstallCheck = true;
   installCheckPhase = ''

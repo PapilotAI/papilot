@@ -41,7 +41,7 @@ await page.route('**/review/**', route => route.fulfill({ contentType: 'text/htm
 const placeholder = page.locator('.review-placeholder');
 try {
   await page.goto(`http://127.0.0.1:${server.server.address().port}`);
-  await expect(placeholder).toContainText('正在检查论文是否有改动');
+  await expect(placeholder).toContainText('正在检查文档是否有改动');
   Object.assign(job, { phase: 'build', progress: { baseline: { step: 'tex', pass: 1, pages: 23, total: 180 } } });
   await expect(placeholder).toContainText('正在编译 PDF');
   await expect(placeholder).toContainText('第 23 / 180 页');
@@ -65,7 +65,7 @@ try {
 
   // A new request must not display the previous job's elapsed time or phase.
   task.pendingBuild = { ...task.pendingBuild, job: undefined, requestId: 'new' };
-  await expect(placeholder).toContainText('正在检查论文是否有改动');
+  await expect(placeholder).toContainText('正在检查文档是否有改动');
   await expect(page.locator('.comparison-elapsed')).toHaveCount(0);
   task.pendingBuild.job = job.id;
   task.status = 'failed'; task.error = 'Compiler failed'; job.status = 'failed';

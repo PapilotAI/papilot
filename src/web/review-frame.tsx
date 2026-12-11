@@ -316,6 +316,8 @@ export function ReviewFrame({ task, changesOf, tools, lead, completion, onCommen
   const expandedEffects = useIndirectChanges();
   useEffect(loadIndirectChanges, []);
   const [fullPaper, setFullPaper] = useState(false), [paperPending, setPaperPending] = useState(false);
+  const [frameMarkdown, setFrameMarkdown] = useState(false);
+  const markdownReview = Boolean((task?.document && /\.(?:md|markdown)$/i.test(task.document)) || frameMarkdown);
   const noteLinks = useNoteResults(), linksRef = useRef(noteLinks); linksRef.current = noteLinks;
   // Current changes open in the usual review; only older results need history.
   const linkedRound = quoteFocus?.note.round ?? (task && noteLinks?.focus?.historical ? noteLinks.focus.change.round : undefined);
@@ -430,13 +432,17 @@ export function ReviewFrame({ task, changesOf, tools, lead, completion, onCommen
     // only while the task's host toolbar is showing its compilation spinner.
     document?.documentElement.toggleAttribute('data-papilot-build-indicator', task?.status === 'building');
   }, [document, task?.status]);
-  // The review marks when its round is shown in the whole paper.
+  // The review marks when its round is shown in the whole paper, or as a Markdown page.
   useEffect(() => {
-    if (!document) { setFullPaper(false); setPaperPending(false); return; }
-    const root = document.documentElement, update = () => { setFullPaper(root.dataset.fullPaper === 'available'); setPaperPending(root.dataset.fullPaper === 'pending'); };
+    if (!document) { setFullPaper(false); setPaperPending(false); setFrameMarkdown(false); return; }
+    const root = document.documentElement, update = () => {
+      setFullPaper(root.dataset.fullPaper === 'available');
+      setPaperPending(root.dataset.fullPaper === 'pending');
+      setFrameMarkdown(root.dataset.markdownReview === '1');
+    };
     update();
     const watcher = new MutationObserver(update);
-    watcher.observe(root, { attributes: true, attributeFilter: ['data-full-paper'] });
+    watcher.observe(root, { attributes: true, attributeFilter: ['data-full-paper', 'data-markdown-review'] });
     return () => watcher.disconnect();
   }, [document]);
   useEffect(() => {
@@ -655,7 +661,7 @@ export function ReviewFrame({ task, changesOf, tools, lead, completion, onCommen
     event.preventDefault();
     if (!event.currentTarget.querySelector('.note-options[aria-busy="true"]') && !document.querySelector('.note-options[aria-busy="true"]')) document.defaultView?.dispatchEvent(new Event(UNDO_EVENT));
   }} className={'review-viewport' + (ready ? '' : ' review-pending') + (keepPdf ? ' keeps-pdf' : '')} aria-busy={!ready} aria-hidden={!ready && keepPdf && phase === 'loading' ? true : undefined}>
-    <iframe ref={frame} key={`${attempt}:${shown}:${linkedRound || ''}:${focusSequence || ''}`} title={task ? t('{title} PDF change review', { title: task.title }) : t('Uncommitted changes in the PDF')} src={task ? reviewUrl(task, linkedRound, linkedChange) : changesUrl(changesOf!)} onLoad={loaded} onError={() => setPhase('error')} className="review-frame" aria-hidden={!ready} tabIndex={ready ? 0 : -1}/>
+    <iframe ref={frame} key={`${attempt}:${shown}:${linkedRound || ''}:${focusSequence || ''}`} title={task ? (markdownReview ? t('{title} change review', { title: task.title }) : t('{title} PDF change review', { title: task.title })) : (markdownReview ? t('Uncommitted changes') : t('Uncommitted changes in the PDF'))} src={task ? reviewUrl(task, linkedRound, linkedChange) : changesUrl(changesOf!)} onLoad={loaded} onError={() => setPhase('error')} className="review-frame" aria-hidden={!ready} tabIndex={ready ? 0 : -1}/>
     {task && ready && <ReviewNoteConnections doc={document} round={linkedRound || task.review?.round || 0}/>}
     {task && ready && <NoteLinkError/>}
     <div ref={hostBar} className={'review-host-bar' + (pdfControls ? ' pdf-toolbar' : '')} role={pdfControls ? 'toolbar' : undefined} aria-label={pdfControls ? t('PDF controls') : undefined}>
@@ -663,14 +669,14 @@ export function ReviewFrame({ task, changesOf, tools, lead, completion, onCommen
       <div ref={toolbar} className="review-tools">
         {pdfControls && <PdfPageControls page={readingPdf ? reader?.page || 1 : 1} pages={readingPdf ? reader?.pages || 0 : 0} zoom={reader?.zoom || { value: 'page-width', scale: 1 }} preparing={reader?.preparing} onPage={page => readerCommand({ type: 'page', page })} onZoom={value => readerCommand({ type: 'zoom', value })} onZoomBy={factor => readerCommand({ type: 'zoomBy', factor })}/>}
         {pdfControls && <PdfFindButton open={findOpen} disabled={!readingPdf} onClick={() => findOpen ? closeFind() : setFindOpen(true)}/>}
-        {task && onComment && <ReviewNotes railSlot={railSlot} doc={ready && !noteLinks?.preview ? document : null} task={task} onComment={onComment}/>}
+        {task && onComment && !markdownReview && <ReviewNotes railSlot={railSlot} doc={ready && !noteLinks?.preview ? document : null} task={task} onComment={onComment}/>}
         {tools}
       </div>
       {readingPdf && findOpen && <PdfFind inputRef={findInput} query={query} matches={reader?.find || { current: 0, total: 0 }} notFound={reader?.find?.notFound || false} onQuery={value => { setQuery(value); readerCommand({ type: 'find', query: value, again: false, previous: false }); }} onNext={previous => readerCommand({ type: 'find', query, again: true, previous })} onClose={closeFind}/>}
       {dragHoles.map((hole, index) => <span key={index} className="review-bar-hole" style={hole}/>)}
     </div>
-    {task && onComment && <div ref={setRailSlot} className="review-marking-rail"/>}
+    {task && onComment && !markdownReview && <div ref={setRailSlot} className="review-marking-rail"/>}
     {slot && completion ? createPortal(completion, slot) : null}
-    {!ready && (!keepPdf || phase !== 'loading') && <div className="review-loading"><p role={phase === 'error' ? 'alert' : 'status'}>{phase === 'error' ? t('The PDF review could not be loaded.') : phase === 'slow' ? t('The PDF review is taking longer than expected.') : t('Loading PDF review…')}</p>{paperError && <button className="button secondary" onClick={() => document?.querySelector<HTMLButtonElement>('.paper-status[role="alert"] button')?.click()}>{t('Changes')}</button>}{phase !== 'loading' && <button className="button secondary" onClick={() => { setPhase('loading'); setAttempt(value => value + 1); }}>{t('Reload review')}</button>}</div>}
+    {!ready && (!keepPdf || phase !== 'loading') && <div className="review-loading"><p role={phase === 'error' ? 'alert' : 'status'}>{markdownReview ? (phase === 'error' ? t('The review could not be loaded.') : phase === 'slow' ? t('The review is taking longer than expected.') : t('Loading…')) : phase === 'error' ? t('The PDF review could not be loaded.') : phase === 'slow' ? t('The PDF review is taking longer than expected.') : t('Loading PDF review…')}</p>{paperError && <button className="button secondary" onClick={() => document?.querySelector<HTMLButtonElement>('.paper-status[role="alert"] button')?.click()}>{t('Changes')}</button>}{phase !== 'loading' && <button className="button secondary" onClick={() => { setPhase('loading'); setAttempt(value => value + 1); }}>{t('Reload review')}</button>}</div>}
   </div>;
 }

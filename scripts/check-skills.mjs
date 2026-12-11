@@ -137,7 +137,7 @@ try {
   await followUp.press('Backspace');
   await expect(page.locator('.composer-skill')).toHaveCount(0);
   await followUp.fill('/ven');
-  await expect(page.getByRole('option')).toHaveText([/Venue style.*This paper/]);
+  await expect(page.getByRole('option')).toHaveText([/Venue style.*This document/]);
   await expect(page.getByRole('option').locator('.skill-name')).toHaveAttribute('data-skill-icon', 'book');
   await followUp.press('Escape');
   await expect(page.getByRole('listbox')).toHaveCount(0);

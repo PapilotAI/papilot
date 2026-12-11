@@ -1,15 +1,15 @@
 import { Compartment, EditorState, RangeSet, StateEffect, StateField, Text, type Extension } from '@codemirror/state';
 import { Decoration, EditorView, GutterMarker, ViewPlugin, WidgetType, drawSelection, gutter, highlightActiveLine, highlightActiveLineGutter, keymap, lineNumbers, type DecorationSet, type ViewUpdate } from '@codemirror/view';
 import { defaultKeymap, history, historyKeymap, indentWithTab } from '@codemirror/commands';
-import { HighlightStyle, StreamLanguage, bracketMatching, syntaxHighlighting } from '@codemirror/language';
-import { stex } from '@codemirror/legacy-modes/mode/stex';
+import { HighlightStyle, bracketMatching, syntaxHighlighting } from '@codemirror/language';
 import { highlightSelectionMatches, search, searchKeymap } from '@codemirror/search';
 import { Chunk } from '@codemirror/merge';
 import { tags } from '@lezer/highlight';
 import { personHue } from './overleaf-presence.ts';
 import { editorFontSize, onEditorFontSize } from './editor-font.ts';
+import { languageFor } from './source-languages.ts';
 
-// The LaTeX editor of the manuscript's source tab, loaded when a source is
+// The source editor of the manuscript's source tab (LaTeX, Typst or Markdown), loaded when a source is
 // first opened. It shows the whole file, with bars beside the lines that
 // changed since the last commit and their places along the scrollbar. In a
 // task, it also shows the review's changes in the text, each with Accept and
@@ -31,8 +31,7 @@ export interface SourceEditorOptions {
   onDecide?: (changes: string[], action: string) => void;
 }
 
-const latex = StreamLanguage.define(stex);
-// The colours of the review's LaTeX, for light and dark pages.
+// The colours of the source's markup, for light and dark pages.
 const highlight = HighlightStyle.define([
   { tag: tags.tagName, color: 'var(--latex-command)' },
   { tag: tags.keyword, color: 'var(--latex-math)' },
@@ -437,11 +436,11 @@ export class SourceCodeEditor {
     this.unsubscribeFont = onEditorFontSize(size => this.view.dispatch({ effects: this.font.reconfigure(fontTheme(size)) }));
   }
 
-  private state(text: string, base: Text) {
+  private state(text: string, base: Text, file?: string) {
     const options = this.options;
     return EditorState.create({ doc: text, extensions: [
       lineNumbers(), highlightActiveLineGutter(), highlightActiveLine(), drawSelection(), history(), bracketMatching(),
-      search({ top: false }), highlightSelectionMatches(), latex, syntaxHighlighting(highlight), EditorView.lineWrapping, theme, this.font.of(fontTheme(editorFontSize())),
+      search({ top: false }), highlightSelectionMatches(), languageFor(file), syntaxHighlighting(highlight), EditorView.lineWrapping, theme, this.font.of(fontTheme(editorFontSize())),
       this.editable.of(EditorState.readOnly.of(false)), changeBars(base, options.onChangeBar), focusField, flashField, this.review, authorsField, cursorsField, cursorsView,
       EditorView.contentAttributes.of({ 'aria-label': options.label, spellcheck: 'false', autocapitalize: 'off', autocorrect: 'off' }),
       keymap.of([
@@ -461,9 +460,9 @@ export class SourceCodeEditor {
   get text() { return this.view.state.doc.toString(); }
 
   /** Shows a file, with a fresh undo history, beside its last commit. */
-  load(text: string, base: string | null) {
+  load(text: string, base: string | null, file?: string) {
     this.silent = true;
-    try { this.view.setState(this.state(text, lines(base))); } finally { this.silent = false; }
+    try { this.view.setState(this.state(text, lines(base), file)); } finally { this.silent = false; }
     this.reviewKey = null;
   }
 

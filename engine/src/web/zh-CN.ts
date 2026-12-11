@@ -24,9 +24,9 @@ export const zhCN: Record<string, string> = {
   "A newer round is available. Reload the page.": "有新一轮修改，请重新加载页面。",
   "This passage changed outside its displayed range. Rebuild the review and try again.": "这段源码的变化超出了显示范围，请重新构建审阅后再试。",
   "Merge review": "合并审阅",
-  "Your manuscript is unchanged until you save the merged result.": "保存合并结果前，论文保持不变。",
+  "Your manuscript is unchanged until you save the merged result.": "保存合并结果前，原稿保持不变。",
   "Wait for the merge suggestion before changing review decisions.": "请等待合并建议生成后再审核。",
-  "Choose how to save the accepted changes to your manuscript.": "请选择如何将已接受的改动保存到论文。",
+  "Choose how to save the accepted changes to your manuscript.": "请选择如何将已接受的改动保存到原稿。",
   "There are no accepted changes to save.": "没有需要保存的已接受改动。",
 
   // Review states
@@ -109,6 +109,7 @@ export const zhCN: Record<string, string> = {
     "复制选中的文本，并附上这处修改的文件、行号和 PDF 页码",
   "Copy reference": "复制引用",
   "{n} edits · LaTeX": "{n} 处编辑 · LaTeX",
+  "{n} edits · Markdown": "{n} 处编辑 · Markdown",
   "Revised after your comment: ": "根据你的评论修订：",
   "No visible change in the PDF.": "PDF 中没有可见变化。",
   "No PDF preview for this source change.": "这处源码改动没有对应的 PDF 预览。",
@@ -198,6 +199,10 @@ export const zhCN: Record<string, string> = {
   Cancel: "取消",
   Send: "发送",
   "Show LaTeX source": "显示 LaTeX 源码",
+  "Show Markdown source": "显示 Markdown 源码",
+  // A Markdown change shows the blocks it touches; a side may have none.
+  "Not in the earlier version.": "原版本中没有这段。",
+  "Removed.": "已删除。",
   Undo: "撤销",
   "Copy selected PDF text": "复制选中的 PDF 文本",
   "Select text directly in the PDF preview. Copy reference includes the selection and its file, line numbers and page. Review shortcuts pause while text is selected.":
@@ -260,11 +265,11 @@ export const zhCN: Record<string, string> = {
   "Another entry in the bibliography has the same key.": "参考文献里还有一个条目用了同一个 key。",
   "BibTeX cannot read this entry.": "BibTeX 读不了这个条目。",
   "The paper does not use this .bib file, so the entry will not appear.":
-    "论文没有用到这个 .bib 文件，这个条目不会出现在参考文献里。",
+    "文档没有用到这个 .bib 文件，这个条目不会出现在参考文献里。",
   "No bibliography entry has this key.": "没有参考文献条目用这个 key。",
   "Cited {n} time: {places}": "正文引用 {n} 处：{places}",
   "Cited {n} times: {places}": "正文引用 {n} 处：{places}",
-  "Not cited in the paper, so it does not appear in the PDF.": "正文没有引用，所以不会出现在 PDF 里。",
+  "Not cited in the document, so it does not appear in the PDF.": "正文没有引用，所以不会出现在 PDF 里。",
   "{sources} could not be reached.": "无法访问 {sources}。",
   "Looking this entry up in Crossref, DBLP and arXiv…": "正在 Crossref、DBLP 和 arXiv 中查找这个条目…",
   "Online checks are off in Settings, so this entry was not looked up.":
@@ -301,8 +306,8 @@ export const zhCN: Record<string, string> = {
   "online checks are off": "联网核对已关闭",
   "Stage bibliography entries that are not verified?": "暂存未核实的参考文献条目？",
   "Accept bibliography entries that are not verified?": "接受未核实的参考文献条目？",
-  "An agent can write an entry for a work that does not exist, or with the wrong authors, year or DOI. Check each one before it goes into your paper.":
-    "agent 可能写出根本不存在的文献，或者写错作者、年份、DOI。放进论文之前请逐条确认。",
+  "An agent can write an entry for a work that does not exist, or with the wrong authors, year or DOI. Check each one before it goes into your document.":
+    "agent 可能写出根本不存在的文献，或者写错作者、年份、DOI。放进文档之前请逐条确认。",
   "Stage anyway": "仍然暂存",
   "Accept anyway": "仍然接受",
   "Cites {key}, which no bibliography entry defines.": "引用了 {key}，但没有参考文献条目定义它。",

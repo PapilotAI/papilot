@@ -204,7 +204,8 @@ export async function placeSource(manuscripts: Manuscripts, projectId: string, k
 export async function placeCompiledSource(reader: { placePassage(request: PassageRequest): Promise<SourcePlace | null> }, build: ReturnType<Manuscripts['compiled']>, file: unknown, start: unknown, end: unknown, near: unknown, anchorQuote?: string, worktree?: string): Promise<{ place: SourcePlace | null; stale?: true }> {
   const name = fileName(file), from = lineNumber(start), to = Math.max(from + 1, lineNumber(end));
   const relative = path.posix.relative(build.sourceDir || '.', name);
-  if (!relative || relative === '..' || relative.startsWith('../')) return { place: null };
+  // A Markdown document's page has no PDF to place lines in.
+  if (!relative || relative === '..' || relative.startsWith('../') || !build.pdf.endsWith('.pdf')) return { place: null };
   const input = path.join(build.root, relative);
   if (!fs.existsSync(input)) return { place: null };
   if (worktree) {

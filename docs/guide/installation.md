@@ -8,6 +8,7 @@ Download the latest release (`v{{release}}`) from [papilot.ai/#download](https:/
 | **Windows (x64)** | Scoop, WinGet, NSIS `.exe` installer, portable `.exe` | **WSL** mode: Linux Node.js 22.22+, npm, Git and TeX Live. **Native Windows**: [Git for Windows](https://git-scm.com/download/win) and TeX Live (or MiKTeX + Perl) |
 | **Linux (x64)** | Signed APT (`https://papilot.ai/apt`), Arch AUR (`papilot-bin`), `.AppImage`, `.deb`, Nix | Git and TeX Live with `latexmk` and `synctex` (bundled by Nix) |
 
+- **Typst documents**: install [Typst](https://typst.app) as well (`brew install typst`, `winget install --id Typst.Typst`, or the Linux release binary); Typst documents do not need TeX. Nix installs bundle it. See [Typst documents](papers-and-templates.md#typst-documents).
 - **Checking prerequisites**: open **Settings → Git** (**Check again**) and **Settings → LaTeX** (**Detect again**). If you installed Git or TeX after launching Papilot and it is still not detected, restart Papilot so it inherits the updated `PATH`.
 
 ## macOS

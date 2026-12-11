@@ -314,7 +314,7 @@ try {
   await expect(page.locator(figure('Accepted changes'))).toHaveText(number(expected('30d').totals.accepted));
   await expect(page.locator(figure('Active days'))).toHaveText(number(expected('30d').totals.activeDays));
 
-  // Paper filter -> the removed paper's six days.
+  // Document filter -> the removed paper's six days.
   const paperSelect = page.locator('.activity-filter-controls .chip-select');
   await selectOption(paperSelect, p2.id);
   await expect(page.locator(figure('Accepted changes'))).toHaveText(number(expected('30d', p2.id).totals.accepted));

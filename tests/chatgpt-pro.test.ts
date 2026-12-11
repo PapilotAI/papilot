@@ -465,7 +465,7 @@ test('GitHub context reuses pushed remote branch, pushes snapshot commits withou
     assert.match(ghPrompt, new RegExp(synced.commit.slice(0, 12)));
     assert.match(ghPrompt, /sections\/intro\.tex` \(L1\)/);
     assert.match(ghPrompt, /Manuscript files in repository:/);
-    assert.doesNotMatch(ghPrompt, /## Current LaTeX source/);
+    assert.doesNotMatch(ghPrompt, /## Current source/);
     assert.doesNotMatch(ghPrompt, /Updated local draft text\./);
 
     // githubRemotes detects real GitHub remote URLs and ignores non-GitHub remotes.

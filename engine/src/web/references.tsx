@@ -179,7 +179,7 @@ function Cited({ entry }: { entry: ReferenceEntry }) {
     <p className="reference-cited">
       {places.length
         ? tn(places.length, "Cited {n} time: {places}", "Cited {n} times: {places}", { places: places.map(where).join("; ") })
-        : t("Not cited in the paper, so it does not appear in the PDF.")}
+        : t("Not cited in the document, so it does not appear in the PDF.")}
     </p>
   );
 }
@@ -483,7 +483,7 @@ export function ConfirmReferences({ items, staging, onCancel, onConfirm }: {
           ))}
         </ul>
         <p className="muted">
-          {t("An agent can write an entry for a work that does not exist, or with the wrong authors, year or DOI. Check each one before it goes into your paper.")}
+          {t("An agent can write an entry for a work that does not exist, or with the wrong authors, year or DOI. Check each one before it goes into your document.")}
         </p>
         <div className="references-confirm-actions">
           <button type="button" onClick={onCancel}>

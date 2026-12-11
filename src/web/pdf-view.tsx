@@ -1,5 +1,6 @@
 import type { NoteGroup } from '../note-groups.ts';
 import { GroupPicker, GroupAction, groupName, groupStyle } from './note-groups.tsx';
+import { flightStatus, tagLabel, tagSpots } from './note-marks.ts';
 import { forwardRef, Fragment, useEffect, useImperativeHandle, useMemo, useRef, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import * as pdfjs from 'pdfjs-dist';
@@ -165,30 +166,6 @@ function textContent({ words }: Words, view: number[]) {
     return { str: joined ? str + ' ' : str, dir: 'ltr', width: joined ? next[1] - left : width, height: size, transform: [size, 0, 0, size, view[0] + left, view[3] - baseline], fontName: 'exact', hasEOL: Boolean(eol) };
   });
   return { items, styles: { exact: { fontFamily: 'serif', ascent: 0.8, descent: -0.2, vertical: false } }, lang: null };
-}
-
-// Number tags sit in the page margin level with the first marked line, on the
-// side nearer the mark. Narrow pages stack colliding numbers down the margin;
-// wider pages have room for named quick notes and horizontal groups.
-const tagWidth = (name?: string) => name ? 30 + [...name].reduce((width, letter) => width + (letter.charCodeAt(0) > 0x2e80 ? 12 : 7), 0) : 20;
-function tagSpots(tags: { rect: Rect; name?: string }[], narrowHeight?: number) {
-  if (narrowHeight) {
-    const spots = tags.map(({ rect }) => ({ side: (rect[0] + rect[2]) / 2 > 0.5 ? 'right' : 'left', top: (rect[1] + rect[3]) / 2 * narrowHeight }));
-    for (const side of ['left', 'right']) {
-      const column = spots.filter(spot => spot.side === side).sort((a, b) => a.top - b.top);
-      // Keep 20px markers apart, including notes on nearby wrapped lines.
-      for (let i = 0; i < column.length; i++) column[i].top = Math.max(column[i].top, i ? column[i - 1].top + 24 : 10);
-      for (let i = column.length - 1; i >= 0; i--) column[i].top = Math.min(column[i].top, i < column.length - 1 ? column[i + 1].top - 24 : narrowHeight - 10);
-    }
-    return spots.map(spot => ({ [spot.side]: 8, top: `${spot.top / narrowHeight * 100}%` }) as React.CSSProperties);
-  }
-  const placed: { side: 'left' | 'right'; top: number; width: number }[] = [];
-  return tags.map(({ rect, name }) => {
-    const side: 'left' | 'right' = (rect[0] + rect[2]) / 2 > 0.5 ? 'right' : 'left', top = (rect[1] + rect[3]) / 2;
-    const offset = placed.filter(spot => spot.side === side && Math.abs(spot.top - top) < 0.015).reduce((sum, spot) => sum + spot.width + 4, 0);
-    placed.push({ side, top, width: tagWidth(name) });
-    return { [side]: 8 + offset, top: `${top * 100}%` } as React.CSSProperties;
-  });
 }
 
 // A pdf.js viewer that behaves like a local PDF reader: continuous pages,
@@ -450,9 +427,9 @@ export const PdfView = forwardRef<PdfHandle, {
     const current = capturePosition(), prepared = anchorTarget.current;
     if (!prepared || prepared.key !== shownRef.current.key || !current || prepared.reading.page !== current.page || prepared.reading.left !== current.left || prepared.reading.top !== current.top) prepareAnchor();
     const captured = anchorTarget.current;
-    if (!captured?.key) throw new Error(t('No LaTeX source was found here. Click a line of text instead.'));
+    if (!captured?.key) throw new Error(t('No source was found here. Click a line of text instead.'));
     const { source } = await props.anchorApi('capture', { ...captured.target, key: captured.key });
-    if (!source) throw new Error(t('No LaTeX source was found here. Click a line of text instead.'));
+    if (!source) throw new Error(t('No source was found here. Click a line of text instead.'));
     return { ...captured.position, source, key: captured.key };
   }
   async function resolveAnchors(anchors: PdfAnchor[]) {
@@ -1026,14 +1003,6 @@ export const PdfView = forwardRef<PdfHandle, {
   // On touch screens the button beside a selection does what the chosen tool does.
   const pillTool = active === 'delete' || active === 'magic' ? active : null;
   const lockedStamp = locked === null ? undefined : stamps[locked];
-  const tagLabel = (note: Annotation, label: number) => note.aiReview ? t('Suggestion {n}: {comment}', { n: label, comment: note.comment })
-    : note.stamp ? t('Quick note {n}: {name}', { n: label, name: note.stamp })
-    : note.kind === 'delete' ? note.comment ? t('Replacement {n}: {text}', { n: label, text: note.comment }) : t('Deletion {n}', { n: label })
-    : t('Note {n}: {comment}', { n: label, comment: note.group ? groupName(note.group) : note.comment });
-
-  const flightStatus = (mark: InFlightMark) => mark.status === 'reviewing' || mark.ready ? t('Ready for review')
-    : mark.status === 'waiting_input' ? t('Needs your reply') : mark.status === 'interrupted' ? t('Paused')
-    : mark.status === 'failed' || mark.status === 'uncertain' ? t('Needs attention') : t('Running');
 
   const cropTool = (className: string) => <button type="button" className={className + ' pdf-crop-toggle' + (isCropped(crop) ? ' active' : '')} aria-label={t('Crop margins')} title={t('Crop margins')} aria-haspopup="dialog" disabled={loading || Boolean(error) || Boolean(editing) || noteLocked} onClick={() => { clearSelection(); setCropping(true); }}><Icon name="crop" size={16}/></button>;
   const findTool = (className: string) => <PdfFindButton className={className} open={findOpen} onClick={() => { if (findOpen) closeFind(); else setFindOpen(true); }}/>;

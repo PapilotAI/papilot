@@ -29,11 +29,11 @@ export interface PdfNoteActions {
 function usePdfNotePosition(card: RefObject<HTMLElement | null>, rect: Annotation['rect'], preferredWidth = 280, enabled = true, anchorLayer?: HTMLElement, actionPoint?: { x: number; y: number }) {
   useLayoutEffect(() => {
     if (!enabled) return;
-    const element = card.current!, layer = anchorLayer ?? element.closest<HTMLElement>('.note-layer')!, viewport = layer.closest<HTMLElement>('.pdf-container')!;
+    const element = card.current!, layer = anchorLayer ?? element.closest<HTMLElement>('.note-layer')!, viewport = layer.closest<HTMLElement>('.pdf-container,.document-scroll')!;
     if (!viewport) return;
     let frame = 0;
     const place = () => {
-      const pageElement = layer.closest('.page');
+      const pageElement = layer.closest('.page,.document-page-wrap');
       if (!layer.isConnected || !pageElement) { element.style.visibility = 'hidden'; return; }
       const page = layer.getBoundingClientRect(), visiblePage = pageElement.getBoundingClientRect(), view = viewport.getBoundingClientRect();
       const left = (anchorLayer ? view.left : Math.max(page.left, view.left)) + 8, right = (anchorLayer ? view.right : Math.min(page.right, view.right)) - 8;
@@ -260,6 +260,6 @@ export function PdfNoteCard({ controller, note, number, index, total, selected, 
       }}/>}
     </div>}
   </section>;
-  const host = anchorLayer?.closest('.pdf-container')?.parentElement;
+  const host = anchorLayer?.closest('.pdf-container,.document-scroll')?.parentElement;
   return host ? createPortal(content, host) : content;
 }
