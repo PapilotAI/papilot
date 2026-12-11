@@ -90,7 +90,7 @@ try {
   await page.locator('#cancel').click(); await expect(page.locator('#status')).toHaveText('Setup canceled.'); await expect(page.locator('#refresh')).toBeEnabled(); await page.close();
   page = await open({ slow: true }); await page.locator('input[value=native]').check();
   await expect(page.locator('#continue')).toBeEnabled(); await page.waitForTimeout(650);
-  await expect(page.locator('[data-check=node]')).toContainText('Included with Papilot'); await page.close();
+  await expect(page.locator('[data-check=node]')).toHaveCount(0); await page.locator('[data-check=git]').waitFor(); await page.close();
   assert.deepEqual(errors, []);
   console.log('PASS: recommended WSL, install guides, recheck, prepare, persisted native choice, startup failure and retry, environment switching, missing WSL, failure, cancellation, stale-result isolation, and responsive bilingual layouts.');
 } finally { await browser.close(); await server.close(); }
