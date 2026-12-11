@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { insert, setup, until } from './fixtures/overleaf-sync-setup.ts';
+import type { FakeOverleaf } from './fixtures/overleaf-server.ts';
 
 test('an import downloads every file at its Overleaf path, and the live sync starts from it', async () => {
   const t = await setup(server => {
@@ -185,4 +186,23 @@ test('edits go as tracked changes while Overleaf tracks this author, and directl
   await until(() => t.server.text('main.tex') === 'Draft three\n', 'the direct edit');
   assert.equal(t.server.seeds.at(-1), undefined);
   await t.close(sync);
+});
+
+test('documents are joined several at a time, and one at a time on an Overleaf that refuses overlapping joins', async context => {
+  const project = (server: FakeOverleaf) => { for (let i = 0; i < 8; i++) server.addDoc(`part${i}.tex`, `Part ${i}\n`); server.joinDelay = 20; };
+  const fast = await setup(project);
+  const first = fast.sync();
+  context.after(() => fast.close(first));
+  await first.fetchAll();
+  assert.ok(fast.server.mostJoinsInFlight > 1, 'joins overlap by default');
+  // Servers that reject overlapping joins refuse a join another one overtook.
+  const t = await setup(server => { project(server); server.joinEpochs = true; });
+  const sync = t.sync();
+  context.after(() => t.close(sync));
+  await sync.fetchAll();
+  for (let i = 0; i < 8; i++) assert.equal(t.read(`part${i}.tex`), `Part ${i}\n`);
+  assert.ok(t.server.joinMismatches > 0, 'the first joins overlapped');
+  const refused = t.server.joinMismatches;
+  await sync.fetchAll();
+  assert.equal(t.server.joinMismatches, refused, 'later joins wait their turn');
 });

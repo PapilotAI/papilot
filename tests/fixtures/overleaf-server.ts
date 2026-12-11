@@ -12,7 +12,7 @@ type Type = 'sharejs-text-ot' | 'history-ot';
 interface Doc { kind: 'doc'; id: string; name: string; type: Type; text: string | TrackedText; version: number; ops: { op: unknown[]; v: number; source: string }[] }
 interface File { kind: 'file'; id: string; name: string; data: Buffer; hash: string }
 interface Folder { kind: 'folder'; id: string; name: string; children: (Doc | File | Folder)[] }
-interface Client { socket: WebSocket; publicId: string }
+interface Client { socket: WebSocket; publicId: string; joinEpoch: number }
 
 const objectId = () => randomBytes(12).toString('hex');
 const encodeLine = (line: string) => Buffer.from(line, 'utf8').toString('latin1');
@@ -55,6 +55,13 @@ export class FakeOverleaf {
   failUpload = new Set<string>();
   /** How many WebSocket upgrades to refuse with a 502. */
   failUpgrades = 0;
+  /** How long a join takes, and whether the server refuses overlapping joins
+   *  when a later join on the same connection overtakes an earlier one. */
+  joinDelay = 0;
+  joinEpochs = false;
+  joinMismatches = 0;
+  joinsInFlight = 0;
+  mostJoinsInFlight = 0;
   /** Hold back acknowledgements to simulate a slow server. */
   hold = false;
   private held: (() => void)[] = [];
@@ -184,7 +191,7 @@ export class FakeOverleaf {
   }
   broadcast(name: string, args: unknown[]) { for (const client of this.clients) this.send(client, name, args); }
   private connect(socket: WebSocket) {
-    const client: Client = { socket, publicId: 'P.' + objectId() };
+    const client: Client = { socket, publicId: 'P.' + objectId(), joinEpoch: 0 };
     this.clients.add(client);
     socket.on('close', () => this.clients.delete(client));
     socket.send('1::');
@@ -194,7 +201,14 @@ export class FakeOverleaf {
       if (!frame || frame[1] !== '5') return;
       const ackId = frame[2], { name, args } = JSON.parse(frame[5]) as { name: string; args: unknown[] };
       const ack = (...values: unknown[]) => { if (ackId) socket.send(`6:::${ackId}+${JSON.stringify(values)}`); };
-      if (name === 'joinDoc') {
+      if (name === 'joinDoc') void (async () => {
+        const epoch = ++client.joinEpoch;
+        this.joinsInFlight++;
+        this.mostJoinsInFlight = Math.max(this.mostJoinsInFlight, this.joinsInFlight);
+        // Overleaf checks access before it loads the document.
+        if (this.joinDelay) await new Promise(resolve => setTimeout(resolve, this.joinDelay));
+        this.joinsInFlight--;
+        if (this.joinEpochs && epoch !== client.joinEpoch) { this.joinMismatches++; ack({ message: 'joinLeaveEpoch mismatch' }); return; }
         const [id, fromVersion] = args as [string, number];
         const doc = this.byId(id)?.entity as Doc | undefined;
         if (!doc || doc.kind !== 'doc') { ack({ message: 'not found' }); return; }
@@ -204,7 +218,8 @@ export class FakeOverleaf {
           ? { content: (doc.text as TrackedText).content, trackedChanges: this.ranges(doc.text as TrackedText) }
           : (doc.text as string).split('\n').map(encodeLine);
         ack(null, lines, doc.version, updates, {}, doc.type, { canSkipLeaveDoc: true });
-      } else if (name === 'applyOtUpdate') {
+      })();
+      else if (name === 'applyOtUpdate') {
         if (this.permissions === 'readOnly') { ack({ message: 'not authorized' }); return; }
         const [id, update] = args as [string, { op: unknown[]; v: number; dupIfSource?: string[]; meta?: { tc?: string } }];
         this.seeds.push(update.meta?.tc);

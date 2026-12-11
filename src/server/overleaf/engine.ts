@@ -116,6 +116,8 @@ export interface SyncHooks {
 export class PaperSync extends EventEmitter {
   private http: OverleafHttp | null = null;
   private socket: OverleafSocket | null = null;
+  private oneJoinAtATime = false;
+  private joining: Promise<void> = Promise.resolve();
   private abort: AbortController | null = null;
   private docs = new Map<string, Doc>();
   private entities = new Map<string, Entity>();
@@ -384,7 +386,18 @@ export class PaperSync extends EventEmitter {
   }
 
   private async joinDoc(id: string, file: string, fromVersion = -1) {
-    const [lines, version, updates, , type] = await this.socket!.call('joinDoc', id, fromVersion, { encodeRanges: true, supportsHistoryOT: true }) as [string[] | StringFileRaw, number, Update[], unknown, DocType | undefined];
+    const socket = this.socket!, join = () => socket.call('joinDoc', id, fromVersion, { encodeRanges: true, supportsHistoryOT: true });
+    let reply: unknown[] | undefined;
+    // Joins overlap until a server that refuses overlapping joins rejects one
+    // that a later join overtook; from then on they go one at a time. Each of
+    // those follows every overlapping join, so none is overtaken; an
+    // overlapping join still under way may be refused, and then waits its
+    // turn too.
+    if (!this.oneJoinAtATime) {
+      try { reply = await join(); } catch (error) { if (!(error instanceof Error && error.message === 'joinLeaveEpoch mismatch')) throw error; this.oneJoinAtATime = true; }
+    }
+    if (!reply) { const turn = this.joining.then(join); this.joining = turn.then(() => undefined, () => undefined); reply = await turn; }
+    const [lines, version, updates, , type] = reply as [string[] | StringFileRaw, number, Update[], unknown, DocType | undefined];
     const kind: DocType = type === 'history-ot' ? 'history-ot' : 'sharejs-text-ot';
     const server = kind === 'history-ot' ? trackedText(lines as StringFileRaw) : (lines as string[]).map(decodeLine).join('\n');
     return { id, path: file, type: kind, server, version, updates: updates || [] };
