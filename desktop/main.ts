@@ -1,8 +1,10 @@
-import { app, BrowserWindow, dialog, ipcMain, Menu, Notification, screen, session, shell } from 'electron';
+import { app, BrowserWindow, dialog, ipcMain, Menu, net, Notification, screen, session, shell } from 'electron';
 import path from 'node:path';
 import fs from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import { backendEnvironment, refreshWindowsPath, startBackend, startServer, switchServer, type Bundle } from './runtime.js';
+import { backendEnvironment, layerFiles, refreshWindowsPath, startBackend, startServer, switchServer, writeJson, type Bundle } from './runtime.js';
+import { createElectronFetch, detectDesktopInstall, openDownloadedInstaller, prepareDesktopHandoff, stageDesktopInstaller, type StagedInstaller } from './desktop-update.js';
+import { isUpdateCanceled } from './update-download.mjs';
 import { desktopNotifications } from './notifications.js';
 import { chooseEnvironment } from './environment-window.js';
 import { readEnvironment, saveEnvironment, startWsl, linuxPath, type Environment } from './wsl.js';
@@ -15,7 +17,6 @@ const nix = process.env.PAPILOT_INSTALL_METHOD === 'nix';
 const packageUpdates = process.env.PAPILOT_DESKTOP_PACKAGE_UPDATES === '1' ||
   (process.platform === 'linux' && app.isPackaged && fs.existsSync(path.join(process.resourcesPath, 'package-managed')));
 
-const releases = 'https://github.com/PapilotAI/papilot/releases';
 app.setName('Papilot');
 if (process.platform === 'win32') app.setAppUserModelId('ai.papilot.desktop');
 if (process.env.PAPILOT_DESKTOP_DATA) app.setPath('userData', path.resolve(process.env.PAPILOT_DESKTOP_DATA));
@@ -247,9 +248,42 @@ else {
     const node = nix ? process.env.PAPILOT_DESKTOP_NODE : app.isPackaged ? path.join(process.resourcesPath, 'runtime/bin', process.platform === 'win32' ? 'node.exe' : 'node') : process.env.PAPILOT_DESKTOP_NODE;
     if (!node) throw new Error('Use npm run desktop to start the development app.');
     const read = (file: string) => { try { return JSON.parse(fs.readFileSync(file, 'utf8')); } catch { return null; } };
-    // Only packaged apps know their shell and install update layers.
+    // Only packaged apps know their shell and install update layers or host installers.
     const bundle: Bundle = { root, version: read(path.join(root, 'package.json'))?.version || '',
       fingerprint: !nix && !packageUpdates && app.isPackaged ? String(read(path.join(app.getAppPath(), 'package.json'))?.desktopFingerprint || '') : '' };
+    const updatePaths = layerFiles(data);
+    const pending = read(updatePaths.status);
+    if (app.isPackaged && pending?.phase === 'restarting' && pending.installerHandoff === true
+      && Number.isInteger(pending.pid) && pending.pid > 0 && pending.pid !== process.pid
+      && typeof pending.checkedAt === 'number' && Date.now() - pending.checkedAt < 10 * 60_000) {
+      // Prevent a manual reopen from racing the detached installer helper while it replaces this app.
+      try {
+        process.kill(pending.pid, 0);
+        app.quit();
+        return;
+      } catch { /* Normal interrupted-update recovery will report the failure. */ }
+    }
+    const wslResultFile = path.join(updatePaths.folder, 'installer-result.json');
+    let pendingWslResult: { phase: 'updated' | 'failed'; version?: string | null; error?: string | null } | undefined;
+    if (environment.kind === 'wsl') {
+      const previousResult = read(wslResultFile);
+      if (previousResult) {
+        fs.rmSync(wslResultFile, { force: true });
+        if (previousResult.succeeded === true) {
+          pendingWslResult = {
+            phase: 'updated',
+            version: typeof previousResult.version === 'string' ? previousResult.version : null,
+          };
+        } else if (previousResult.succeeded === false) {
+          pendingWslResult = {
+            phase: 'failed',
+            error: typeof previousResult.error === 'string' && previousResult.error.trim()
+              ? previousResult.error.trim()
+              : 'Could not start the desktop installer.',
+          };
+        }
+      }
+    }
     // A stable localhost origin preserves renderer drafts and preferences.
     const portFile = path.join(data, environment.kind === 'wsl' ? `desktop-port-wsl-${Buffer.from(environment.distribution).toString('hex')}.json` : 'desktop-port.json');
     let port = 0;
@@ -257,14 +291,22 @@ else {
       const saved = JSON.parse(fs.readFileSync(portFile, 'utf8'));
       if (Number.isInteger(saved) && saved > 0 && saved < 65536) port = saved;
     } catch { /* first launch */ }
-    // Finder-launched apps do not inherit a terminal's proxy variables.
-    let proxy = '';
-    if (!process.env.HTTPS_PROXY && !process.env.https_proxy && !process.env.HTTP_PROXY && !process.env.http_proxy && !process.env.ALL_PROXY && !process.env.all_proxy) {
-      const resolved = await session.defaultSession.resolveProxy('https://api.openai.com').catch(() => 'DIRECT');
-      const address = /^PROXY ([^; ]+)/.exec(resolved)?.[1];
-      if (address) proxy = `http://${address}`;
-    }
-    const inheritedEnv = environment.kind === 'native' ? await refreshWindowsPath() : process.env;
+    // Run startup host probes concurrently so update capability detection adds no launch latency.
+    const canHostInstall = Boolean(bundle.fingerprint) && process.env.PAPILOT_INSTALL_METHOD !== 'managed';
+    const [proxy, inheritedEnv, desktopInstall] = await Promise.all([
+      (!process.env.HTTPS_PROXY && !process.env.https_proxy && !process.env.HTTP_PROXY && !process.env.http_proxy && !process.env.ALL_PROXY && !process.env.all_proxy)
+        ? session.defaultSession.resolveProxy('https://api.openai.com').then(resolved => {
+          const address = /^PROXY ([^; ]+)/.exec(resolved)?.[1];
+          return address ? `http://${address}` : '';
+        }).catch(() => '')
+        : Promise.resolve(''),
+      environment.kind === 'native' ? refreshWindowsPath() : Promise.resolve(process.env),
+      detectDesktopInstall(data, { isPackaged: app.isPackaged && canHostInstall }),
+    ]);
+    const installerMode = canHostInstall && (desktopInstall.mode === 'auto-installer' || desktopInstall.mode === 'open-installer')
+      ? desktopInstall.mode : undefined;
+    const installerAssetKey = installerMode ? desktopInstall.assetKey : null;
+    const directAssetKey = desktopInstall.directAssetKey;
     const backendEnv = (server: string) => {
       const env: NodeJS.ProcessEnv = backendEnvironment(node, server, data, inheritedEnv);
       if (port) env.PAPILOT_PORT = String(port);
@@ -274,6 +316,11 @@ else {
       // Node's fetch and SDK HTTP clients can use the system proxy as well.
       env.NODE_USE_ENV_PROXY = '1';
       if (bundle.fingerprint) { env.PAPILOT_DESKTOP_BUNDLE = root; env.PAPILOT_DESKTOP_FINGERPRINT = bundle.fingerprint; }
+      if (installerMode && installerAssetKey) {
+        env.PAPILOT_DESKTOP_INSTALLER_MODE = installerMode;
+        env.PAPILOT_DESKTOP_ASSET_KEY = installerAssetKey;
+      }
+      if (directAssetKey) env.PAPILOT_DESKTOP_DIRECT_ASSET_KEY = directAssetKey;
       return env;
     };
     session.defaultSession.setPermissionRequestHandler((_contents, _permission, callback) => callback(false));
@@ -284,7 +331,12 @@ else {
           id: 'open-settings', label: 'Settings…', accelerator: 'Cmd+,',
           click: () => { showWindow(); window?.webContents.send('papilot:open-settings'); },
         }] : []),
-        { label: nix ? 'Updates managed by Nix' : packageUpdates ? 'Updates managed outside Papilot' : 'Download Updates…', enabled: !nix && !packageUpdates, click: () => external(releases) },
+        {
+          id: 'check-updates',
+          label: nix ? 'Updates managed by Nix' : packageUpdates ? 'Updates managed outside Papilot' : 'Check for Updates…',
+          enabled: !nix && !packageUpdates,
+          click: () => { showWindow(); window?.webContents.send('papilot:open-settings', 'updates'); },
+        },
         { type: 'separator' }, { role: 'hide' }, { role: 'hideOthers' }, { role: 'unhide' }, { type: 'separator' }, { role: 'quit' },
       ] },
       { label: 'File', submenu: [
@@ -311,28 +363,142 @@ else {
       { role: 'help', submenu: [{ label: 'Papilot Guide', click: () => external('https://github.com/PapilotAI/papilot#readme') }, { label: 'Show Logs', click: () => shell.showItemInFolder(log) }] },
     ]));
     let server = root;
+    let stagedInstaller: StagedInstaller | null = null;
+    const stageControllers = new Map<string, AbortController>();
+    let lastStage: Promise<void> = Promise.resolve();
+    const electronFetch = createElectronFetch(options => net.request(options));
+    if (process.env.PAPILOT_UPDATE_PROBE === '1') (globalThis as Record<string, unknown>).__papilotElectronFetch = electronFetch;
+    const installerFetch: typeof fetch = process.env.PAPILOT_DESKTOP_UPDATE_SOURCE ? fetch : electronFetch;
     const fatal = (message: string) => { dialog.showErrorBox('Papilot stopped', `${message}\n\nLog: ${log}`); app.quit(); };
+    const activateDesktopInstaller = async (request: Record<string, unknown>, stop: () => Promise<void>, notifyError: (message: string) => void) => {
+      let backendStopped = false;
+      const status = read(updatePaths.status) || { currentVersion: bundle.version, latestVersion: stagedInstaller?.target.version || null, phase: 'restarting', checkedAt: Date.now(), error: null, canUpdate: true };
+      try {
+        const target = request.target as Record<string, unknown> | undefined;
+        if (!stagedInstaller || !target || target.version !== stagedInstaller.target.version
+          || target.assetKey !== stagedInstaller.target.assetKey || target.name !== stagedInstaller.target.name
+          || target.size !== stagedInstaller.target.size || target.sha256 !== stagedInstaller.target.sha256) {
+          throw new Error('The staged desktop installer could not be verified.');
+        }
+        const handoff = await prepareDesktopHandoff(data, desktopInstall, stagedInstaller, bundle.version, {
+          resultPath: environment.kind === 'wsl' ? wslResultFile : undefined,
+        });
+        if (quitting) return;
+        await stop();
+        backendStopped = true;
+        if (quitting) return;
+        const pid = await handoff();
+        writeJson(updatePaths.status, {
+          ...status,
+          phase: 'restarting',
+          latestVersion: stagedInstaller.target.version,
+          checkedAt: Date.now(),
+          installerHandoff: true,
+          pid,
+        });
+        stopped = true;
+        app.quit();
+      } catch (error) {
+        const message = error instanceof Error ? error.message : 'Could not start the desktop installer.';
+        if (!backendStopped) {
+          notifyError(message);
+          return;
+        }
+        writeJson(updatePaths.status, { ...status, phase: 'failed', checkedAt: Date.now(), error: message, pid: process.pid });
+        fs.rmSync(updatePaths.lock, { force: true });
+        if (environment.kind === 'wsl') pendingWslResult = { phase: 'failed', error: message };
+        if (!quitting) await launch(server);
+      }
+    };
     // Starts a backend and resolves once it serves requests. The window follows
     // it if an occupied port moved it to a new origin.
     const launch = async (folder: string) => {
+      const wslResult = pendingWslResult;
+      pendingWslResult = undefined;
       const next = environment.kind === 'wsl'
-        ? await startWsl({ distribution: environment.distribution, assets: wslAssets, fingerprint: bundle.fingerprint, nodeMajor: read(path.join(wslAssets, 'manifest.json'))?.nodeMajor || '', port, log })
+        ? await startWsl({
+          distribution: environment.distribution,
+          assets: wslAssets,
+          fingerprint: bundle.fingerprint,
+          nodeMajor: read(path.join(wslAssets, 'manifest.json'))?.nodeMajor || '',
+          port,
+          log,
+          installerMode,
+          assetKey: installerAssetKey,
+          directAssetKey,
+          installerResult: wslResult,
+        })
         : startBackend({ node, root: folder, data, log, env: backendEnv(folder) });
       backend = next;
       let url: string;
       try { url = await next.ready; } catch (error) { await next.stop(); throw error; }
       next.child.once('exit', () => { if (!quitting && !switching && backend === next) fatal('The local server stopped unexpectedly. Reopen Papilot to continue.'); });
-      // The backend asks for the switch once its update is ready and idle.
+      // The backend asks for installer staging or activation once ready/idle.
       next.child.on('message', message => {
-        if (environment.kind === 'wsl' && (message as any)?.type === 'papilot:ready') {
-          const url = new URL((message as any).url);
+        const request = message as Record<string, any> | null;
+        if (environment.kind === 'wsl' && request?.type === 'papilot:ready') {
+          const url = new URL(request.url);
           if (url.protocol !== 'http:' || url.hostname !== '127.0.0.1' || !Number(url.port)) return;
           port = Number(url.port); fs.writeFileSync(portFile, JSON.stringify(port));
           if (origin && url.origin !== origin) { origin = url.origin; void window?.loadURL(origin); }
+          return;
         }
-        if (environment.kind === 'wsl' || nix || packageUpdates || backend !== next || switching || quitting || (message as { type?: unknown } | null)?.type !== 'papilot:activate') return;
+        if (nix || packageUpdates || backend !== next || quitting || !request) return;
+        if (request.type === 'papilot:installer-cancel' && typeof request.requestId === 'string') {
+          stageControllers.get(request.requestId)?.abort();
+          return;
+        }
+        if (request.type === 'papilot:installer-stage' && typeof request.requestId === 'string' && installerMode && installerAssetKey) {
+          const requestId = request.requestId;
+          const controller = new AbortController();
+          stageControllers.set(requestId, controller);
+          const previous = lastStage;
+          const run = previous.catch(() => {}).then(async () => {
+            if (controller.signal.aborted || quitting) return;
+            const staged = await stageDesktopInstaller(data, desktopInstall, request.target, {
+              fetcher: installerFetch,
+              signal: controller.signal,
+              onProgress: (downloaded, total) => {
+                if (backend === next && !quitting) next.send({ type: 'papilot:installer-progress', requestId, downloaded, total });
+              },
+            });
+            if (controller.signal.aborted || quitting) return;
+            if (desktopInstall.mode === 'open-installer') {
+              const opened = await openDownloadedInstaller(staged, {
+                downloadsDir: app.getPath('downloads'),
+                openPath: filePath => shell.openPath(filePath),
+                showItemInFolder: filePath => shell.showItemInFolder(filePath),
+              });
+              if (backend === next && !quitting) next.send({ type: 'papilot:installer-opened', requestId, filename: opened.filename });
+            } else {
+              stagedInstaller = staged;
+              if (backend === next && !quitting) next.send({ type: 'papilot:installer-staged', requestId });
+            }
+          }).catch(error => {
+            if (backend !== next || quitting) return;
+            next.send({
+              type: 'papilot:installer-error',
+              requestId,
+              canceled: isUpdateCanceled(error) || controller.signal.aborted,
+              error: error instanceof Error ? error.message : 'The desktop installer could not be verified.',
+            });
+          }).finally(() => { stageControllers.delete(requestId); });
+          lastStage = run;
+          return;
+        }
+        if (switching) return;
+        if (request.type === 'papilot:installer-activate' && desktopInstall.mode === 'auto-installer') {
+          switching = true;
+          void activateDesktopInstaller(request, () => next.stop(), error => {
+            if (backend === next && !quitting) next.send({ type: 'papilot:installer-activate-error', error });
+          })
+            .catch(error => fatal(`Papilot could not restart after the update: ${error instanceof Error ? error.message : error}`))
+            .finally(() => { switching = false; });
+          return;
+        }
+        if (environment.kind === 'wsl' || request.type !== 'papilot:activate') return;
         switching = true;
-        void switchServer(data, bundle, message, server, () => next.stop(), launch).then(running => { server = running; })
+        void switchServer(data, bundle, request, server, () => next.stop(), launch).then(running => { server = running; })
           .catch(error => fatal(`Papilot could not restart after the update: ${error instanceof Error ? error.message : error}`))
           .finally(() => { switching = false; });
       });

@@ -14,7 +14,7 @@ const origin = `http://127.0.0.1:${server.server.address().port}`;
 const browser = await chromium.launch({ channel: process.env.PAPILOT_BROWSER_CHANNEL || 'chrome', headless: true });
 const state = { version: '0.6.0', csrf: 'fixture', projects: [], tasks: [], requests: [], runtime: { connected: true, authenticated: false, account: null, error: null, models: [] } };
 let update = { currentVersion: '0.6.0', latestVersion: '0.6.0', phase: 'idle', checkedAt: Date.now(), error: null, canUpdate: true }, offline = false;
-const installs = [], errors = [];
+const installs = [], cancels = [], errors = [];
 const devVersion = '0.7.0-dev.' + 'a'.repeat(40), channels = [];
 fs.mkdirSync('test-results', { recursive: true });
 try {
@@ -25,6 +25,7 @@ try {
     if (pathname === '/api/state') return route.fulfill({ json: state });
     if (pathname === '/api/updates') return offline ? route.abort() : route.fulfill({ json: update });
     if (pathname === '/api/updates/install') { installs.push(route.request().postDataJSON()); update.phase = 'installing'; return route.fulfill({ json: update }); }
+    if (pathname === '/api/updates/cancel') { cancels.push(true); update = { ...update, phase: 'available', progress: undefined, canCancel: undefined, error: null }; return route.fulfill({ json: update }); }
     if (pathname === '/api/updates/channel') {
       const { channel } = route.request().postDataJSON(); channels.push(channel);
       update = { ...update, channel, latestVersion: channel === 'dev' ? devVersion : '0.7.0', error: null };
@@ -171,6 +172,48 @@ try {
   await expect(channel).toBeVisible();
   assert.equal(await settingsDialog.getByRole('button', { name: '立即更新', exact: true }).count(), 0, 'An installer download is not an in-place update');
   await settingsDialog.screenshot({ path: 'test-results/desktop-installer-settings.png' });
+  await settingsDialog.getByRole('button', { name: '关闭', exact: true }).click();
+  // Direct platform installer fallback shows direct download + release notes.
+  const directUrl = 'https://github.com/PapilotAI/papilot/releases/download/v0.9.0/Papilot-0.9.0-mac-arm64.dmg';
+  update = { currentVersion: '0.8.0', latestVersion: '0.9.0', phase: 'available', checkedAt: Date.now(), error: null, canUpdate: true, channel: 'stable', downloadUrl: directUrl, releaseNotesUrl: downloadUrl };
+  await page.reload();
+  await page.getByRole('button', { name: '设置', exact: true }).click();
+  await page.getByRole('button', { name: '版本更新', exact: true }).click();
+  await expect(settingsDialog.getByRole('link', { name: '下载桌面版更新', exact: true })).toHaveAttribute('href', directUrl);
+  await expect(settingsDialog.getByRole('link', { name: '更新日志', exact: true })).toHaveAttribute('href', downloadUrl);
+  await settingsDialog.screenshot({ path: 'test-results/desktop-direct-download.png', animations: 'disabled' });
+  // In-app installer download shows native <progress>, MB/percent and Cancel.
+  update = {
+    currentVersion: '0.8.0', latestVersion: '0.9.0', phase: 'installing', checkedAt: Date.now(), error: null, canUpdate: true, channel: 'stable',
+    updateMode: 'auto-installer', canCancel: true, progress: { downloaded: 48 * 1024 * 1024, total: 192 * 1024 * 1024 },
+  };
+  await page.evaluate(() => window.dispatchEvent(new Event('online')));
+  const progressBar = settingsDialog.locator('progress.update-progress-bar');
+  await expect(progressBar).toBeVisible();
+  await expect(progressBar).toHaveAttribute('value', String(48 * 1024 * 1024));
+  await expect(settingsDialog.getByText('48.0 MB / 192 MB', { exact: true })).toBeVisible();
+  await expect(settingsDialog.getByText('25%', { exact: true })).toBeVisible();
+  await settingsDialog.screenshot({ path: 'test-results/desktop-progress-settings-dark.png', animations: 'disabled' });
+  await page.emulateMedia({ colorScheme: 'light' });
+  await settingsDialog.screenshot({ path: 'test-results/desktop-progress-settings-light.png', animations: 'disabled' });
+  await page.setViewportSize({ width: 320, height: 700 });
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 320);
+  await settingsDialog.screenshot({ path: 'test-results/desktop-progress-mobile.png', animations: 'disabled' });
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await settingsDialog.getByRole('button', { name: '取消下载', exact: true }).click();
+  assert.equal(cancels.length, 1);
+  // Unsigned macOS open-installer downloads and opens the DMG directly.
+  update = {
+    currentVersion: '0.8.0', latestVersion: '0.9.0', phase: 'available', checkedAt: Date.now(), error: null, canUpdate: true, channel: 'stable',
+    updateMode: 'open-installer',
+  };
+  await page.evaluate(() => window.dispatchEvent(new Event('online')));
+  await expect(settingsDialog.getByRole('button', { name: '下载安装包', exact: true })).toBeVisible();
+  await settingsDialog.screenshot({ path: 'test-results/desktop-open-installer.png', animations: 'disabled' });
+  update = { ...update, openedInstaller: 'Papilot-0.9.0-mac-arm64.dmg' };
+  await page.evaluate(() => window.dispatchEvent(new Event('online')));
+  await expect(settingsDialog.getByText(/已下载并打开 Papilot-0\.9\.0-mac-arm64\.dmg/)).toBeVisible();
+  await settingsDialog.screenshot({ path: 'test-results/desktop-dmg-opened.png', animations: 'disabled' });
   await settingsDialog.getByRole('button', { name: '关闭', exact: true }).click();
   // Installations that pin their own version (PAPILOT_INSTALL_METHOD) update outside Papilot.
   state.version = '0.9.0';

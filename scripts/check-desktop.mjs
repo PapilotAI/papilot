@@ -39,6 +39,13 @@ const base = JSON.parse(fs.readFileSync('package.json', 'utf8')).version;
 // A nightly dev build bundles a dev version.
 const version = packaged ? JSON.parse(fs.readFileSync(path.join(resources, 'server/package.json'), 'utf8')).version : base;
 if (packaged) {
+  const helper = process.platform === 'win32' ? 'windows-update.ps1' : process.platform === 'darwin' ? 'macos-update.sh' : 'linux-appimage-update.sh';
+  if (fs.existsSync(path.join(resources, 'app.asar'))) {
+    const asar = require('@electron/asar'), archive = path.join(resources, 'app.asar');
+    assert.ok(!fs.existsSync(path.join(resources, helper)), 'The update helper has no loose resource');
+    assert.ok(!asar.statFile(archive, helper).unpacked, 'The update helper is inside the app archive');
+    assert.deepEqual(asar.extractFile(archive, helper), fs.readFileSync(path.join('desktop', helper)));
+  }
   // Exercise the bundled tools with no development Node on PATH.
   for (const key of Object.keys(env)) if (key.toLowerCase() === 'path') delete env[key];
   const git = process.platform === 'win32' && findCommand('git');
@@ -189,7 +196,7 @@ try {
     await expect(draft).toBeFocused();
     await openSettings();
     await expect(settings).toBeVisible();
-    await expect(settings.locator('#settings-title')).toHaveText(/^(General|常规)$/);
+    await expect(settings.locator('#settings-title')).toHaveText(/^(General|常规|通用)$/);
 
     await settings.locator('[data-settings-page="git"]').click();
     const search = settings.getByRole('searchbox');
@@ -212,10 +219,47 @@ try {
     await expect(pdfFocus).toBeFocused();
     await openSettings();
     await expect(settings).toBeVisible();
-    await expect(settings.locator('#settings-title')).toHaveText(/^(General|常规)$/);
+    await expect(settings.locator('#settings-title')).toHaveText(/^(General|常规|通用)$/);
     await page.screenshot({ path: 'test-results/desktop-macos-settings.png', animations: 'disabled' });
     await close();
     await expect(pdfFocus).toBeFocused();
+    // Check for Updates… in the app menu opens Settings straight to Updates,
+    // and re-clicking it while Settings is open on another page switches back.
+    await application.evaluate(({ Menu }) => Menu.getApplicationMenu().getMenuItemById('check-updates').click());
+    await expect(settings).toBeVisible();
+    await expect(settings.locator('#settings-title')).toHaveText(/^(Updates|版本更新)$/);
+    await settings.locator('[data-settings-page="git"]').click();
+    await expect(settings.locator('#settings-title')).toHaveText('Git');
+    await application.evaluate(({ Menu }) => Menu.getApplicationMenu().getMenuItemById('check-updates').click());
+    await expect(settings.locator('#settings-title')).toHaveText(/^(Updates|版本更新)$/);
+    await close();
+  }
+  // Verify Electron's real net.request adapter handles 302 manual redirects (GitHub Releases pattern).
+  const redirectServer = http.createServer((req, res) => {
+    if (req.url === '/download') {
+      res.writeHead(302, { Location: `http://127.0.0.1:${redirectServer.address().port}/asset.bin` });
+      res.end();
+      return;
+    }
+    res.writeHead(200, { 'Content-Type': 'application/octet-stream', 'Content-Length': '9' });
+    res.end('ok-binary');
+  });
+  await new Promise(resolve => redirectServer.listen(0, '127.0.0.1', resolve));
+  try {
+    const redirectOrigin = `http://127.0.0.1:${redirectServer.address().port}`;
+    const result = await application.evaluate(async (_electron, url) => {
+      const fetcher = globalThis.__papilotElectronFetch;
+      const first = await fetcher(`${url}/download`, { redirect: 'manual' });
+      const loc = first.headers.get('location');
+      const second = await fetcher(loc, { redirect: 'manual' });
+      return { firstStatus: first.status, loc, secondStatus: second.status, body: await second.text() };
+    }, redirectOrigin);
+    assert.equal(result.firstStatus, 302);
+    assert.equal(result.loc, `${redirectOrigin}/asset.bin`);
+    assert.equal(result.secondStatus, 200);
+    assert.equal(result.body, 'ok-binary');
+  } finally {
+    redirectServer.close();
   }
   if (process.platform === 'win32') {
     await application.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setSize(900, 700));

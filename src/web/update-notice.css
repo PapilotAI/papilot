@@ -6,14 +6,36 @@
 .update-badge.failed .update-dot{background:var(--amber)}
 .update-badge[aria-busy=true] .update-dot{width:7px;height:7px;right:2px;top:calc(50% - 7px);border:1px solid var(--accent-line);border-top-color:var(--accent);background:transparent;animation:spin .8s linear infinite}
 .update-dialog{width:min(360px,calc(100vw - 32px));padding:0 16px 16px;border:0;border-radius:var(--r-lg);background:var(--raised);color:var(--text);box-shadow:var(--float)}
-.update-dialog::backdrop{background:var(--scrim)}
+.update-dialog:modal{overscroll-behavior:contain}
+.update-dialog::backdrop{background:var(--scrim);overflow:hidden;overscroll-behavior:contain}
 .update-heading{display:flex;align-items:center;justify-content:space-between;gap:8px;min-height:48px;margin:0 -16px 12px;padding:0 10px 0 16px;border-bottom:1px solid var(--line)}
 .update-heading h2{margin:0;font-size:14px;font-weight:500}
 .update-versions{display:flex;align-items:center;flex-wrap:wrap;gap:8px;font:12px var(--mono);color:var(--text-2)}
 .update-versions>svg{width:14px;height:14px;color:var(--text-3)}
 .update-versions strong{color:var(--text);font-weight:500}
 .update-dialog p{margin-bottom:12px;font-size:12px;line-height:1.5}
-.update-actions{display:flex;justify-content:flex-end;gap:8px;margin-top:16px}
+.update-actions{display:flex;justify-content:flex-end;flex-wrap:wrap;gap:8px;margin-top:16px}
+.update-progress{display:flex;flex-direction:column;gap:6px;margin:8px 0 12px}
+.update-settings-progress{margin-left:24px}
+.update-settings-progress:empty{display:none}
+.update-progress-bar{appearance:none;display:block;width:100%;height:6px;border:0 solid;border-radius:999px;background:var(--line);overflow:clip;container-type:inline-size;--update-progress-size:32%;--update-progress-duration:1.4s}
+@media (prefers-reduced-motion:reduce){
+  .update-progress-bar{--update-progress-duration:10s}
+}
+.update-progress-bar:indeterminate{--update-progress-animation:var(--update-progress-indeterminate-animation,update-progress-indeterminate var(--update-progress-duration) infinite linear)}
+.update-progress-bar:dir(rtl){--update-progress-indeterminate-animation:update-progress-indeterminate var(--update-progress-duration) infinite linear reverse}
+.update-progress-bar::-webkit-progress-bar{background:transparent}
+.update-progress-bar::-webkit-progress-value{background:var(--accent);border-radius:999px;transition:inline-size .2s ease;animation:var(--update-progress-animation,none)}
+.update-progress-bar::-moz-progress-bar{background:var(--accent);border-radius:999px;transition:inline-size .2s ease;animation:var(--update-progress-animation,none)}
+@keyframes update-progress-indeterminate{
+  from,to{inline-size:var(--update-progress-size);margin-right:auto}
+  from{translate:-100%}
+  to{translate:100cqi}
+}
+.update-progress-meta{display:flex;justify-content:space-between;align-items:baseline;gap:8px;margin:0;font-size:11px;line-height:1.4;color:var(--text-2);font-variant-numeric:tabular-nums}
+.update-notes-row{margin:0 0 8px}
+.update-notes-link{font-size:11px;line-height:1.45;color:var(--text-2);text-decoration:underline;text-underline-offset:2px}
+.update-notes-link:hover{color:var(--text)}
 .update-settings code{font-size:12px;overflow-wrap:anywhere;color:var(--text)}
 .update-settings.settings-page{padding-top:4px}
 .update-product-row{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:12px;padding:12px 0}
@@ -39,6 +61,7 @@
 .update-status-error{white-space:pre-wrap}
 .update-status.failed .update-status-error{color:var(--red)}
 .update-release{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:12px;margin:12px 0 0 24px;padding-top:12px;border-top:1px solid var(--line)}
+.update-release-meta{display:flex;flex-direction:column;gap:4px;min-width:0}
 .update-release p{display:flex;align-items:baseline;flex-wrap:wrap;gap:4px 8px;min-width:0;margin:0;font-size:12px;color:var(--text-2)}
 .update-settings-notice{display:flex;align-items:flex-start;gap:8px;margin:0 0 12px;font-size:12px;line-height:1.5;color:var(--text-2);overflow-wrap:anywhere}
 .update-settings-notice>svg{flex:none;width:14px;height:14px;margin-top:2px;color:var(--text-3)}
@@ -57,7 +80,7 @@
 }
 @media(max-width:480px){
   .update-check{width:100%}
-  .update-status-description,.update-status-error,.update-release{margin-left:0}
+  .update-status-description,.update-status-error,.update-release,.update-settings-progress{margin-left:0}
   .update-release .button{width:100%}
   .update-channel .select-anchor,.update-channel .chip-select{width:100%;max-width:none}
 }

@@ -1,7 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { createHash } from 'node:crypto';
 import { createServer } from 'node:http';
 import { gzipSync } from 'node:zlib';
+import { downloadVerifiedFile, isUpdateCanceled } from '../bin/update-download.mjs';
 import { download } from '../src/server/update-install.ts';
 
 const url = 'https://github.com/PapilotAI/papilot/releases/download/v1.1.0/desktop.json';
@@ -95,4 +100,114 @@ test('update download cancels missing manifests and redirect bodies', async () =
   assert.equal(redirect.cancelled(), true);
   assert.equal(redirect.chunks(), 0);
   assert.deepEqual(requests, [url, 'https://release-assets.githubusercontent.com/desktop.json']);
+});
+
+test('downloadVerifiedFile streams with progress, cancels cleanly and resumes via HTTP Range', async t => {
+  const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'papilot-resume-'));
+  t.after(() => fs.rmSync(folder, { recursive: true, force: true }));
+  const payload = Buffer.concat([Buffer.alloc(4096, 0x41), Buffer.alloc(4096, 0x42), Buffer.alloc(2048, 0x43)]);
+  const sha256 = createHash('sha256').update(payload).digest('hex');
+  const assetUrl = 'https://github.com/PapilotAI/papilot/releases/download/v1.2.0/Papilot-1.2.0-win-x64.exe';
+  const destination = path.join(folder, 'Papilot-1.2.0-win-x64.exe');
+  const controller = new AbortController();
+  const seenRanges: (string | null)[] = [];
+  const progress: [number, number][] = [];
+
+  const firstFetch: typeof fetch = async (_input, init) => {
+    seenRanges.push(new Headers(init?.headers).get('range'));
+    let sent = 0;
+    const body = new ReadableStream<Uint8Array>({
+      pull(stream) {
+        if (sent === 0) {
+          sent = 4096;
+          stream.enqueue(payload.subarray(0, 4096));
+        } else {
+          controller.abort();
+        }
+      },
+    });
+    return new Response(body, { status: 200, headers: { 'Content-Length': String(payload.length) } });
+  };
+  await assert.rejects(
+    downloadVerifiedFile(assetUrl, destination, {
+      size: payload.length,
+      sha256,
+      fetcher: firstFetch,
+      signal: controller.signal,
+      onProgress: (downloaded, total) => progress.push([downloaded, total]),
+    }),
+    error => isUpdateCanceled(error),
+  );
+  assert.equal(fs.existsSync(destination), false);
+  assert.equal(fs.statSync(`${destination}.part`).size, 4096, 'Cancel retains partial bytes for resume');
+
+  const resumeFetch: typeof fetch = async (_input, init) => {
+    const range = new Headers(init?.headers).get('range');
+    seenRanges.push(range);
+    assert.equal(range, 'bytes=4096-');
+    const rest = payload.subarray(4096);
+    return new Response(rest, {
+      status: 206,
+      headers: {
+        'Content-Length': String(rest.length),
+        'Content-Range': `bytes 4096-${payload.length - 1}/${payload.length}`,
+      },
+    });
+  };
+  await downloadVerifiedFile(assetUrl, destination, {
+    size: payload.length,
+    sha256,
+    fetcher: resumeFetch,
+    onProgress: (downloaded, total) => progress.push([downloaded, total]),
+  });
+  assert.deepEqual(seenRanges, [null, 'bytes=4096-']);
+  assert.deepEqual(fs.readFileSync(destination), payload);
+  assert.equal(fs.existsSync(`${destination}.part`), false);
+  assert.equal(fs.existsSync(`${destination}.part.json`), false);
+  assert.deepEqual(progress.at(-1), [payload.length, payload.length]);
+
+  // A second call reuses the already verified file without hitting the network.
+  let networkCalls = 0;
+  await downloadVerifiedFile(assetUrl, destination, {
+    size: payload.length,
+    sha256,
+    fetcher: async () => { networkCalls++; return new Response(null, { status: 500 }); },
+  });
+  assert.equal(networkCalls, 0);
+});
+
+test('downloadVerifiedFile falls back when Range is ignored or rejected and removes corrupt files', async t => {
+  const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'papilot-resume-fallback-'));
+  t.after(() => fs.rmSync(folder, { recursive: true, force: true }));
+  const payload = Buffer.from('full-installer-bytes-for-fallback');
+  const sha256 = createHash('sha256').update(payload).digest('hex');
+  const assetUrl = 'https://github.com/PapilotAI/papilot/releases/download/v1.2.0/Papilot-1.2.0-mac-arm64.dmg';
+  const destination = path.join(folder, 'Papilot-1.2.0-mac-arm64.dmg');
+
+  fs.writeFileSync(`${destination}.part`, payload.subarray(0, 8));
+  fs.writeFileSync(`${destination}.part.json`, JSON.stringify({ url: assetUrl, size: payload.length, sha256 }));
+  let attempts = 0;
+  const fetcher: typeof fetch = async (_input, init) => {
+    attempts++;
+    if (attempts === 1) {
+      assert.equal(new Headers(init?.headers).get('range'), 'bytes=8-');
+      return new Response(null, { status: 416 });
+    }
+    assert.equal(new Headers(init?.headers).get('range'), null);
+    return new Response(payload, { status: 200, headers: { 'Content-Length': String(payload.length) } });
+  };
+  await downloadVerifiedFile(assetUrl, destination, { size: payload.length, sha256, fetcher });
+  assert.equal(attempts, 2);
+  assert.deepEqual(fs.readFileSync(destination), payload);
+
+  const corruptDest = path.join(folder, 'corrupt.dmg');
+  await assert.rejects(
+    downloadVerifiedFile(assetUrl, corruptDest, {
+      size: payload.length,
+      sha256: '0'.repeat(64),
+      fetcher: async () => new Response(payload, { status: 200, headers: { 'Content-Length': String(payload.length) } }),
+    }),
+  );
+  assert.equal(fs.existsSync(corruptDest), false);
+  assert.equal(fs.existsSync(`${corruptDest}.part`), false);
 });

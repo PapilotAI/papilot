@@ -10,6 +10,7 @@
 
 - **Typst 文档**：还需要安装 [Typst](https://typst.app)（`brew install typst`、`winget install --id Typst.Typst` 或 Linux 发布版二进制）；Typst 文档不需要 TeX。Nix 安装已包含 Typst。详见 [Typst 文档](papers-and-templates.md#typst-文档)。
 - **检查运行环境**：打开 **Settings → Git**（点击 **Check again**）与 **Settings → LaTeX**（点击 **Detect again**）。若启动 Papilot 后才安装 Git 或 TeX 且仍未识别，请重启 Papilot 以读取更新后的 `PATH`。
+- **桌面端应用内更新**：打开 **Settings → Updates**（或顶部菜单 **Papilot → Check for Updates…**）。壳未变化的版本直接热更新约 5 MB 代码；需要更换桌面壳时，Papilot 会在应用内直接下载并校验对应系统与架构的安装包（支持进度条、取消和断点续传）：Windows 安装版（x64/ARM64，含原生与 WSL 模式）自动静默升级并重启，可写目录的 Windows 便携版与 Linux AppImage 自动原地替换并重启，已签名的 macOS 自动替换 `.app` 并重启，其余 macOS 直接在应用内下载 `.dmg` 并自动弹出挂载窗口，无需跳转 GitHub 页面。包管理器安装（APT、AUR、Nix）继续由对应包管理器升级。
 
 ## macOS
 

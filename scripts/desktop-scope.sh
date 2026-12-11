@@ -20,7 +20,7 @@ while IFS= read -r file; do
     *.md | LICENSE | docs/* | site/* | tests/* | i18n/* | .github/ISSUE_TEMPLATE/* | .github/dependabot.yml | .github/workflows/site.yml | \
     scripts/build-site.mjs | scripts/check-site*.mjs | scripts/site-* | scripts/i18n.ts | scripts/i18n/*) ;;
     # How installers are made and tested.
-    scripts/desktop-layer.mjs | scripts/check-desktop.mjs | scripts/check-desktop-linux.sh | scripts/check-debian-repo.sh | .github/workflows/desktop.yml)
+    scripts/desktop-layer.mjs | scripts/desktop-signing.cjs | scripts/check-desktop.mjs | scripts/check-desktop-linux.sh | scripts/check-debian-repo.sh | desktop/builder.cjs | desktop/package-managed | desktop/assets/dmg-* | .github/workflows/desktop.yml)
       scope=installers ;;
     *) [[ $scope != none ]] || scope=quick ;;
   esac

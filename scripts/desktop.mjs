@@ -4,7 +4,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createRequire } from 'node:module';
 import { spawnSync, spawn } from 'node:child_process';
-import { buildLayer, desktopVersion, shellFingerprint } from './desktop-layer.mjs';
+import { attachInstallerAssets, buildLayer, desktopVersion, shellFingerprint } from './desktop-layer.mjs';
 import { dedupeEngine } from './desktop-dedupe.mjs';
 import { tarCommand } from '../bin/agent-paths.mjs';
 import { buildWindowsIcon } from './build-windows-icon.mjs';
@@ -31,6 +31,10 @@ const writeApp = (fingerprint) => {
 if (process.argv[2] === 'layer') {
   const release = buildLayer(root);
   console.log(`Built ${release.layer.name} (${(release.layer.size / 1048576).toFixed(1)} MB) for shell ${release.fingerprint.slice(0, 12)}.`);
+} else if (process.argv[2] === 'manifest') {
+  const folder = path.resolve(process.argv[3] || 'release/desktop');
+  const updated = attachInstallerAssets(folder, process.argv[4]);
+  console.log(`Attached ${Object.keys(updated.assets).length} installer checksums to ${path.join(folder, 'desktop.json')}.`);
 } else if (process.argv[2] === 'dev') {
   writeApp();
   if (!fs.existsSync('engine/dist/web/index.html')) runNpm(['run', 'setup:review']);
@@ -43,6 +47,10 @@ if (process.argv[2] === 'layer') {
   if (!['darwin', 'linux', 'win32'].includes(process.platform)) throw new Error('Desktop packaging currently supports macOS, Linux and Windows. Build on the target OS and CPU architecture.');
   if (process.platform === 'win32') buildWindowsIcon();
   writeApp(shellFingerprint(root));
+  // Bundle each platform's detached update helper inside app.asar so it is immutable.
+  if (process.platform === 'win32') fs.copyFileSync('desktop/windows-update.ps1', '.desktop/app/windows-update.ps1');
+  else if (process.platform === 'darwin') fs.copyFileSync('desktop/macos-update.sh', '.desktop/app/macos-update.sh');
+  else if (process.platform === 'linux') fs.copyFileSync('desktop/linux-appimage-update.sh', '.desktop/app/linux-appimage-update.sh');
   // Absent Actions secrets arrive as empty strings. electron-builder treats an
   // empty CSC_LINK as a certificate path, so omit unset signing credentials.
   for (const key of ['CSC_LINK', 'CSC_KEY_PASSWORD', 'CSC_NAME', 'APPLE_ID', 'APPLE_APP_SPECIFIC_PASSWORD', 'APPLE_TEAM_ID']) {
@@ -99,4 +107,4 @@ if (process.argv[2] === 'layer') {
     ...(process.platform === 'darwin' ? ['--require', path.join(root, 'scripts/desktop-signing.cjs')] : []),
     require.resolve('electron-builder/cli.js'), '--config', 'desktop/builder.cjs',
     process.platform === 'darwin' ? '--mac' : process.platform === 'win32' ? '--win' : '--linux', `--${process.arch}`, '--publish', 'never', ...process.argv.slice(3)]);
-} else throw new Error('Expected dev, package or layer.');
+} else throw new Error('Expected dev, package, layer or manifest.');

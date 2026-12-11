@@ -417,10 +417,14 @@ export async function buildApp(options: AppOptions) {
     return buildActivityReport(store, { tz, projectId, range });
   });
   if (options.updates) {
-    app.get('/api/updates', () => options.updates!.snapshot());
-    app.post('/api/updates/check', () => options.updates!.check());
-    app.post('/api/updates/channel', request => options.updates!.setChannel((request.body as any)?.channel));
-    app.post('/api/updates/install', request => options.updates!.install((request.body as any)?.version));
+    const updates = options.updates;
+    // Only requests originating on this host may stage or launch a local desktop installer.
+    const local = (request: { headers: Record<string, any> }) => isLocalRequest(request.headers, listener.port);
+    app.get('/api/updates', request => updates.snapshot(local(request)));
+    app.post('/api/updates/check', request => updates.check(local(request)));
+    app.post('/api/updates/channel', request => updates.setChannel((request.body as any)?.channel, local(request)));
+    app.post('/api/updates/install', request => updates.install((request.body as any)?.version, local(request)));
+    app.post('/api/updates/cancel', request => updates.cancel(local(request)));
   }
   app.get('/api/state', async (request, reply) => {
     await options.prepareDemo?.();

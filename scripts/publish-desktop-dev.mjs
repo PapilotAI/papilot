@@ -6,7 +6,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
-import { INSTALLER_SUFFIXES, reusableInstallers } from './desktop-layer.mjs';
+import { collectInstallerAssets, INSTALLER_SUFFIXES, reusableAssets, reusableInstallers } from './desktop-layer.mjs';
 
 const folder = path.resolve(process.argv[2] || 'release/desktop');
 const tag = 'desktop-dev', repo = process.env.GITHUB_REPOSITORY, commit = process.env.GITHUB_SHA;
@@ -35,15 +35,17 @@ const existing = new Set(release.assets.map(asset => asset.name));
 const previous = existing.has('desktop.json') ? JSON.parse(gh('release', 'download', tag, '--pattern', 'desktop.json', '--output', '-')) : null;
 
 let installers = reusableInstallers(previous, [...existing], manifest.fingerprint);
-if (installers) console.log(`The shell is unchanged; keeping ${installers.join(', ')}.`);
+let assets = installers ? reusableAssets(previous, [...existing], installers) : null;
+if (installers && assets) console.log(`The shell is unchanged; keeping ${installers.join(', ')}.`);
 else {
   installers = INSTALLER_SUFFIXES.map(suffix => `Papilot-${label}-${suffix}`);
   INSTALLER_SUFFIXES.forEach((suffix, index) => fs.renameSync(file(`Papilot-${base}-${suffix}`), file(installers[index])));
+  assets = collectInstallerAssets(folder, label);
   gh('release', 'upload', tag, ...installers.map(file), '--clobber');
 }
 gh('release', 'upload', tag, file(manifest.layer.name), '--clobber');
 // The manifest goes last: it only names assets that are already uploaded.
-fs.writeFileSync(file('desktop.json'), JSON.stringify({ ...manifest, installers }, null, 2) + '\n');
+fs.writeFileSync(file('desktop.json'), JSON.stringify({ ...manifest, installers, assets }, null, 2) + '\n');
 gh('release', 'upload', tag, file('desktop.json'), '--clobber');
 
 const keep = new Set(['desktop.json', manifest.layer.name, ...installers, ...(previous ? [previous.layer?.name, ...(previous.installers || [])] : [])]);

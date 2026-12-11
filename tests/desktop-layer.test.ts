@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { desktopVersion, INSTALLER_SUFFIXES, reusableInstallers, shellFingerprint } from '../scripts/desktop-layer.mjs';
+import { attachInstallerAssets, collectInstallerAssets, desktopVersion, INSTALLER_ASSETS, INSTALLER_SUFFIXES, reusableAssets, reusableInstallers, shellFingerprint } from '../scripts/desktop-layer.mjs';
 import { dedupeEngine } from '../scripts/desktop-dedupe.mjs';
 
 const write = (file: string, value: unknown) => { fs.mkdirSync(path.dirname(file), { recursive: true }); fs.writeFileSync(file, typeof value === 'string' ? value : JSON.stringify(value)); };
@@ -29,6 +29,13 @@ test('the shell fingerprint changes exactly when an update would need a new inst
     const same = (change: () => void, message: string) => { change(); assert.equal(shellFingerprint(root, '24.11.0'), base, message); };
     same(() => write(path.join(root, 'src/server/start.ts'), 'changed server'), 'Papilot code ships in the layer');
     same(() => write(path.join(root, 'desktop/README.md'), 'changed docs'), 'Documentation is not part of the shell');
+    same(() => write(path.join(root, 'desktop/builder.cjs'), 'changed builder config'), 'Packaging config does not change runtime shell');
+    same(() => write(path.join(root, 'desktop/tsconfig.json'), '{"compilerOptions":{}}'), 'TypeScript config does not change runtime shell');
+    same(() => write(path.join(root, 'desktop/package-managed'), 'managed'), 'Package-managed marker does not change runtime shell');
+    same(() => write(path.join(root, 'desktop/assets/dmg-background.png'), 'dmg art'), 'DMG artwork does not change runtime shell');
+    same(() => write(path.join(root, 'desktop/assets/icon-composer/background.svg'), '<svg/>'), 'Icon source art does not change runtime shell');
+    same(() => write(path.join(root, 'scripts/desktop-signing.cjs'), 'changed signing'), 'Signing concurrency shim does not change runtime shell');
+    same(() => { const pkg = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8')); pkg.devDependencies['electron-builder'] = '26.19.0'; write(path.join(root, 'package.json'), pkg); }, 'electron-builder version does not change runtime shell');
     const lock = JSON.parse(fs.readFileSync(path.join(root, 'package-lock.json'), 'utf8'));
     same(() => { lock.packages['node_modules/typescript'].version = '7.1.0'; write(path.join(root, 'package-lock.json'), lock); }, 'Development dependencies are not installed');
     same(() => { const pkg = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8')); pkg.devDependencies['@openai/codex'] = '0.165.0'; write(path.join(root, 'package.json'), pkg); }, 'Codex is a host tool, not part of the shell');
@@ -38,8 +45,8 @@ test('the shell fingerprint changes exactly when an update would need a new inst
       ['an engine dependency', () => write(path.join(root, 'engine/package-lock.json'), { packages: { 'node_modules/diff': { version: '9.1.0' } } })],
       ['the Electron app', () => write(path.join(root, 'desktop/main.ts'), 'changed main')],
       ['a helper copied into Electron', () => write(path.join(root, 'engine/src/core/platform.mjs'), 'updated process handling')],
+      ['the shared update downloader', () => write(path.join(root, 'bin/update-download.mjs'), 'updated downloader')],
       ['how the installer is staged', () => write(path.join(root, 'scripts/desktop.mjs'), 'changed stage')],
-      ['how the installer is signed', () => write(path.join(root, 'scripts/desktop-signing.cjs'), 'changed signing')],
       ['how engine dependencies are deduplicated', () => write(path.join(root, 'scripts/desktop-dedupe.mjs'), 'changed dedupe')],
     ] as const) {
       const before = shellFingerprint(root, '24.11.0');
@@ -69,6 +76,23 @@ test('a dev build reuses the published installers only for the same shell', () =
   assert.equal(reusableInstallers({ ...previous, format: 2 }, assets, fingerprint), null);
   assert.equal(reusableInstallers(previous, assets.slice(0, -1), fingerprint), null, 'An installer is missing from the release');
   assert.equal(reusableInstallers({ ...previous, installers: installers.slice(1) }, assets, fingerprint), null, 'Every platform needs an installer');
+
+  const releaseDir = fs.mkdtempSync(path.join(os.tmpdir(), 'papilot-manifest-'));
+  try {
+    write(path.join(releaseDir, 'desktop.json'), { format: 1, version: '0.16.0', fingerprint, layer: { name: 'papilot-app-0.16.0.tgz', size: 12, sha256: 'a'.repeat(64) } });
+    for (const suffix of INSTALLER_SUFFIXES) write(path.join(releaseDir, `Papilot-0.16.0-${suffix}`), `installer ${suffix}`);
+    const updated = attachInstallerAssets(releaseDir);
+    assert.equal(Object.keys(updated.assets).length, Object.keys(INSTALLER_ASSETS).length);
+    assert.equal(updated.assets['win-arm64-nsis'].name, 'Papilot-0.16.0-win-arm64.exe');
+    assert.match(updated.assets['mac-arm64-dmg'].sha256, /^[a-f0-9]{64}$/);
+    const devDir = fs.mkdtempSync(path.join(os.tmpdir(), 'papilot-dev-manifest-'));
+    try {
+      for (const suffix of INSTALLER_SUFFIXES) write(path.join(devDir, `Papilot-0.9.0-dev.abcdef1-${suffix}`), `dev ${suffix}`);
+      const collected = collectInstallerAssets(devDir, '0.9.0-dev.abcdef1');
+      assert.deepEqual(reusableAssets({ ...previous, assets: collected }, assets, installers), collected);
+      assert.equal(reusableAssets({ ...previous, assets: { ...collected, 'win-x64-nsis': { ...collected['win-x64-nsis'], sha256: 'bad' } } }, assets, installers), null);
+    } finally { fs.rmSync(devDir, { recursive: true, force: true }); }
+  } finally { fs.rmSync(releaseDir, { recursive: true, force: true }); }
 });
 
 test('the engine keeps only dependencies the server does not already provide', () => {

@@ -49,8 +49,8 @@ contextBridge.exposeInMainWorld('papilotDesktop', {
     ipcRenderer.on('papilot:new-paper', receive);
     return () => { ipcRenderer.off('papilot:new-paper', receive); };
   },
-  onOpenSettings: (listener: () => void) => {
-    const receive = () => listener();
+  onOpenSettings: (listener: (page?: string) => void) => {
+    const receive = (_event: IpcRendererEvent, page: unknown) => listener(typeof page === 'string' ? page : undefined);
     ipcRenderer.on('papilot:open-settings', receive);
     return () => { ipcRenderer.off('papilot:open-settings', receive); };
   },

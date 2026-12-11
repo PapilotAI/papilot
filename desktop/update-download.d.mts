@@ -1,0 +1,18 @@
+export {
+  DESKTOP_ASSET_SUFFIXES,
+  DESKTOP_RELEASES,
+  INSTALL_FAILED,
+  MAX_INSTALLER_BYTES,
+  UpdateCanceledError,
+  desktopAssetFilename,
+  desktopAssetKeyFor,
+  downloadBuffer,
+  downloadVerifiedFile,
+  isUpdateCanceled,
+  releaseAsset,
+  trustedReleaseOrigin,
+  validDesktopAssetName,
+  type DesktopAssetKey,
+  type DownloadVerifiedFileOptions,
+  type ReleaseAssetOptions,
+} from '../bin/update-download.mjs';

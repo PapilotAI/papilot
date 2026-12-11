@@ -118,6 +118,7 @@ jobs:
           done
           test -s "release/desktop/papilot-app-$version.tgz"
           test "$(node -p 'require("./release/desktop/desktop.json").version')" = "$version"
+          node scripts/desktop.mjs manifest release/desktop
       # Trusted publishing needs npm 11.5.1 or later.
       - run: npm install -g npm@11
       # A rerun after a later step failed finds the version already published.
