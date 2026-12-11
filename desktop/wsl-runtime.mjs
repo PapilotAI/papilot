@@ -106,6 +106,11 @@ if (action === 'install') {
         }
       }
       else if (message.type === 'papilot:rebind') rebind(message.instance);
+      else if (typeof message.type === 'string' && message.type.startsWith('papilot:installer-') && !stopping) {
+        if (backend?.child.connected) {
+          try { backend.child.send(message, () => {}); } catch {}
+        }
+      }
     } catch {}
   });
   const launch = async folder => {
@@ -116,6 +121,11 @@ if (action === 'install') {
     instance = randomUUID(); env.PAPILOT_DESKTOP_INSTANCE = instance;
     env.NODE_USE_ENV_PROXY = '1';
     env.PAPILOT_DESKTOP_BUNDLE = root; env.PAPILOT_DESKTOP_FINGERPRINT = bundle.fingerprint;
+    if (options.installerMode) env.PAPILOT_DESKTOP_INSTALLER_MODE = options.installerMode;
+    if (options.assetKey) env.PAPILOT_DESKTOP_ASSET_KEY = options.assetKey;
+    if (options.directAssetKey) env.PAPILOT_DESKTOP_DIRECT_ASSET_KEY = options.directAssetKey;
+    if (options.installerResult) { env.PAPILOT_DESKTOP_INSTALLER_RESULT = JSON.stringify(options.installerResult); options.installerResult = undefined; }
+    if (options.installerError) { env.PAPILOT_DESKTOP_INSTALLER_ERROR = options.installerError; options.installerError = undefined; }
     if (options.port) env.PAPILOT_PORT = String(options.port);
     if (options.probe) env.PAPILOT_UPDATE_PROBE = '1';
     const next = startBackend({ node: process.execPath, root: folder, data, log: backendLog, env });
@@ -131,6 +141,7 @@ if (action === 'install') {
     next.child.once('disconnect', () => { for (const id of [...unanswered]) busy(id); });
     next.child.on('message', message => {
       if (message?.type === 'papilot:can-switch') { unanswered.delete(message.id); send(message); return; }
+      if (typeof message?.type === 'string' && message.type.startsWith('papilot:installer-')) { send(message); return; }
       if (message?.type !== 'papilot:activate' || switching || stopping) return;
       switching = true;
       transition = switchServer(data, bundle, message, running, () => next.stop(), launch).then(root => { running = root; })

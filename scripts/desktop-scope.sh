@@ -20,22 +20,24 @@ while IFS= read -r file; do
     *.md | LICENSE | docs/* | site/* | tests/* | i18n/* | .github/ISSUE_TEMPLATE/* | .github/dependabot.yml | .github/workflows/site.yml | \
     scripts/build-site.mjs | scripts/check-site*.mjs | scripts/site-* | scripts/i18n.ts | scripts/i18n/*) ;;
     # How installers are made and tested.
-    scripts/desktop-layer.mjs | scripts/check-desktop.mjs | scripts/check-desktop-linux.sh | scripts/check-debian-repo.sh | .github/workflows/desktop.yml)
+    scripts/desktop-layer.mjs | scripts/desktop-signing.cjs | scripts/check-desktop.mjs | scripts/check-desktop-linux.sh | scripts/check-debian-repo.sh | desktop/builder.cjs | desktop/tsconfig.json | desktop/package-managed | desktop/assets/* | .github/workflows/desktop.yml)
       scope=installers ;;
     *) [[ $scope != none ]] || scope=quick ;;
   esac
 done <<< "$files"
 
 # The installer's contents, as the Dev channel decides on new installers:
-# Electron, Node, Codex, production dependencies and desktop/.
+# Electron, Node, Codex, production dependencies and desktop/, plus electron-builder version.
 if [[ $scope == quick ]]; then
   tree=$(mktemp -d)
   git worktree add -q --detach "$tree" "$base"
   # shellcheck disable=SC2016 # ${root} is JavaScript
   node --input-type=module -e '
+    import fs from "node:fs";
     const [root, base] = process.argv.slice(1);
     const { shellFingerprint } = await import(`${root}/scripts/desktop-layer.mjs`);
-    process.exit(shellFingerprint(base) === shellFingerprint(root) ? 0 : 1);
+    const builderVersion = dir => JSON.parse(fs.readFileSync(`${dir}/package-lock.json`, "utf8")).packages?.["node_modules/electron-builder"]?.version || "";
+    process.exit(shellFingerprint(base) === shellFingerprint(root) && builderVersion(base) === builderVersion(root) ? 0 : 1);
   ' "$PWD" "$tree" || scope=installers
   git worktree remove --force "$tree"
 fi

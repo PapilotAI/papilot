@@ -4,11 +4,26 @@ export type TaskStatus = 'preparing' | 'idle' | 'queued' | 'running' | 'waiting_
 export interface Project { id: string; name: string; path: string; createdAt: number; /** For a Markdown document, the author's file that Papilot's copy follows. */ origin?: string }
 export interface Attachment { id: string; projectId: string; name: string; size: number; mime: string }
 export type UpdateChannel = 'stable' | 'dev';
+export interface UpdateProgress {
+  downloaded: number;
+  total: number;
+}
+export type DesktopUpdateMode = 'layer' | 'auto-installer' | 'open-installer';
 export interface UpdateStatus {
   // Present when the installation pins its own version (PAPILOT_INSTALL_METHOD).
   packageManager?: 'nix' | 'managed';
-  // Present when the update must be downloaded as a new desktop app.
+  // Present when the update must be downloaded manually (direct platform installer URL when known).
   downloadUrl?: string;
+  // Optional release notes URL shown beside manual download links.
+  releaseNotesUrl?: string;
+  // Live download progress while phase === 'installing'.
+  progress?: UpdateProgress;
+  // Present while phase === 'installing' when the download can be canceled.
+  canCancel?: boolean;
+  // How the in-app desktop update applies (small code layer, automatic installer upgrade, or download & open installer).
+  updateMode?: DesktopUpdateMode;
+  // Filename of the downloaded installer opened for the user (e.g., macOS DMG).
+  openedInstaller?: string;
   channel?: UpdateChannel;
   currentVersion: string; latestVersion: string | null;
   phase: 'idle' | 'checking' | 'available' | 'installing' | 'waiting' | 'restarting' | 'updated' | 'failed';

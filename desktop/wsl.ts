@@ -95,8 +95,22 @@ export async function reachableWsl(url: string, instance: string, signal?: Abort
   }
   return false;
 }
-export async function startWsl(options: { distribution: string; assets: string; fingerprint: string; nodeMajor: string; port: number; log: string }) {
-  const child = await launchWsl(options.distribution, options.assets, 'serve', { fingerprint: options.fingerprint, nodeMajor: options.nodeMajor, port: options.port, probe: Boolean(process.env.PAPILOT_UPDATE_PROBE), data: process.env.PAPILOT_WSL_DATA });
+export async function startWsl(options: {
+  distribution: string; assets: string; fingerprint: string; nodeMajor: string; port: number; log: string;
+  installerMode?: string; assetKey?: string | null; directAssetKey?: string | null;
+  installerResult?: { phase: 'updated' | 'failed'; version?: string | null; error?: string | null };
+}) {
+  const child = await launchWsl(options.distribution, options.assets, 'serve', {
+    fingerprint: options.fingerprint,
+    nodeMajor: options.nodeMajor,
+    port: options.port,
+    probe: Boolean(process.env.PAPILOT_UPDATE_PROBE),
+    data: process.env.PAPILOT_WSL_DATA,
+    installerMode: options.installerMode,
+    assetKey: options.assetKey || undefined,
+    directAssetKey: options.directAssetKey || undefined,
+    installerResult: options.installerResult || undefined,
+  });
   fs.mkdirSync(path.dirname(options.log), { recursive: true });
   const log = fs.createWriteStream(options.log, { flags: 'a' });
   child.stderr.pipe(log, { end: false });
@@ -147,5 +161,10 @@ export async function startWsl(options: { distribution: string; assets: string; 
     child.once('exit', () => { clearTimeout(timer); resolve(); });
     child.stdin.end(JSON.stringify({ type: 'papilot:shutdown' }) + '\n');
   });
-  return { child: child as ChildProcess, ready, stop, idle: () => idleCheck(child, message => { child.stdin.write(JSON.stringify(message) + '\n'); }) };
+  const send = (message: Record<string, unknown>) => {
+    if (child.exitCode !== null || child.signalCode !== null || child.stdin.destroyed || child.stdin.writableEnded) return false;
+    try { child.stdin.write(JSON.stringify(message) + '\n'); return true; }
+    catch { return false; }
+  };
+  return { child: child as ChildProcess, ready, stop, send, idle: () => idleCheck(child, message => { child.stdin.write(JSON.stringify(message) + '\n'); }) };
 }

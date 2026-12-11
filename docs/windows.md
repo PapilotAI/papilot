@@ -13,6 +13,16 @@ winget install PapilotAI.Papilot
 
 You can also download the Windows installer (`Papilot-VERSION-win-ARCH.exe`) or portable app (`Papilot-VERSION-win-ARCH-portable.exe`) directly. The installer lets you choose an installation folder and adds Start menu and desktop shortcuts; the portable app runs without installation. Both include Node.js and npm; install Codex yourself. Windows installers are unsigned. The desktop workflow builds and tests Windows x64 and ARM64 alongside macOS and Linux.
 
+## Update Papilot
+
+Open **Settings → Updates** (or choose **Papilot → Check for Updates…**) and click **Update now** when a newer version is available. Papilot uses a small app-only code update (~5 MB) whenever the desktop shell is unchanged.
+
+When a release requires a new desktop shell, Papilot downloads the exact official `win-x64` or `win-arm64` installer inside the app with live download progress, cancellation and HTTP `Range` resume, verifies its size and SHA-256 against `desktop.json`, and waits for running tasks and PDF builds to finish:
+
+- **Installed app (NSIS, Native Windows and WSL modes)**: closes Papilot, upgrades the registered per-user installation silently (`/S /currentuser`), verifies the upgraded version and reopens Papilot automatically. In WSL mode, the WSL runtime updates on the next launch.
+- **Portable app**: replaces the writable portable executable after exit (with automatic rollback on error) and reopens it, or reveals the verified download if the folder is read-only.
+- **Remote sessions**: link directly to the matching `.exe` asset instead of the GitHub Releases page. Your documents and settings stay in place.
+
 ## Choose an environment
 
 The Windows desktop app recommends **WSL** on first launch. The setup screen detects installed distributions and checks Node.js/npm, Git and LaTeX in the selected environment. Missing tools get links to their official installation guides; **Check again** refreshes the results after installation. An existing environment selection is preserved. You can change it in **Settings → General → Environment**, or the **Environment** app menu.

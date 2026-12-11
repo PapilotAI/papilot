@@ -4,7 +4,13 @@ module.exports = {
   // Universe pages open templates with papilot://new?template=<id>&version=<version>.
   protocols: [{ name: 'Papilot', schemes: ['papilot'] }],
   directories: { app: '.desktop/app', output: 'release/desktop', buildResources: 'desktop/assets' },
-  files: ['*.js', '*.mjs', '*.cjs', '*.html', '*.css', 'typeless-keyboard', 'package.json', '!node_modules{,/**/*}'],
+  files: [
+    '*.js', '*.mjs', '*.cjs', '*.html', '*.css', 'typeless-keyboard', 'package.json',
+    ...(process.platform === 'win32' ? ['windows-update.ps1'] : []),
+    ...(process.platform === 'darwin' ? ['macos-update.sh'] : []),
+    ...(process.platform === 'linux' ? ['linux-appimage-update.sh'] : []),
+    '!node_modules{,/**/*}',
+  ],
   asarUnpack: ['typeless-keyboard'],
   extraResources: [
     { from: '.desktop/server', to: 'server' },

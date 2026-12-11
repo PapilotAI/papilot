@@ -55,7 +55,7 @@ export function backendEnvironment(node: string, root: string, data: string, inh
     PAPILOT_PUBLIC_ORIGIN: '', PAPILOT_TAILSCALE_LOGIN: '' };
   // The backend is ordinary Node, even when Electron itself was started by a tool.
   for (const key of ['ELECTRON_RUN_AS_NODE', 'NODE_OPTIONS', 'NODE_PATH', 'PAPILOT_REVIEW_ENGINE', 'PAPILOT_DESKTOP_SHELL', 'PAPILOT_DESKTOP_INSTALLER', 'PAPILOT_DESKTOP_CODEX',
-    'PAPILOT_DESKTOP_BUNDLE', 'PAPILOT_DESKTOP_FINGERPRINT']) delete (env as NodeJS.ProcessEnv)[key];
+    'PAPILOT_DESKTOP_BUNDLE', 'PAPILOT_DESKTOP_FINGERPRINT', 'PAPILOT_DESKTOP_INSTALLER_MODE', 'PAPILOT_DESKTOP_ASSET_KEY', 'PAPILOT_DESKTOP_DIRECT_ASSET_KEY', 'PAPILOT_DESKTOP_INSTALLER_ERROR', 'PAPILOT_DESKTOP_INSTALLER_RESULT']) delete (env as NodeJS.ProcessEnv)[key];
   if (process.platform === 'win32') for (const key of Object.keys(env)) if (key !== 'PATH' && key.toLowerCase() === 'path') delete (env as NodeJS.ProcessEnv)[key];
   return env;
 }
@@ -116,7 +116,12 @@ export function startBackend(options: { node: string; root: string; data: string
       } else terminate();
     });
   }
-  return { child, ready, stop, idle: () => idleCheck(child, message => new Promise<void>((resolve, reject) => {
+  const send = (message: Record<string, unknown>) => {
+    if (!child.connected) return false;
+    try { child.send(message, () => {}); return true; }
+    catch { return false; }
+  };
+  return { child, ready, stop, send, idle: () => idleCheck(child, message => new Promise<void>((resolve, reject) => {
     child.send(message, error => { if (error) reject(error); else resolve(); });
   })) };
 }
@@ -149,7 +154,7 @@ export function idleCheck(child: ChildProcess, send: (message: { type: string; i
 export interface Bundle { root: string; version: string; fingerprint: string }
 type Json = Record<string, any> | null;
 const readJson = (file: string): Json => { try { return JSON.parse(fs.readFileSync(file, 'utf8')); } catch { return null; } };
-function writeJson(file: string, value: unknown) {
+export function writeJson(file: string, value: unknown) {
   fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
   const temporary = file + '.' + process.pid + '.tmp';
   fs.writeFileSync(temporary, JSON.stringify(value), { mode: 0o600 });

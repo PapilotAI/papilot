@@ -10,6 +10,7 @@ Download the latest release (`v{{release}}`) from [papilot.ai/#download](https:/
 
 - **Typst documents**: install [Typst](https://typst.app) as well (`brew install typst`, `winget install --id Typst.Typst`, or the Linux release binary); Typst documents do not need TeX. Nix installs bundle it. See [Typst documents](papers-and-templates.md#typst-documents).
 - **Checking prerequisites**: open **Settings → Git** (**Check again**) and **Settings → LaTeX** (**Detect again**). If you installed Git or TeX after launching Papilot and it is still not detected, restart Papilot so it inherits the updated `PATH`.
+- **Automatic desktop updates**: open **Settings → Updates** (or **Papilot → Check for Updates…**). Compatible releases download a ~5 MB code update in place; releases that change the desktop shell download the exact verified installer for your OS and architecture inside Papilot with progress, cancellation and resume (silent upgrade and relaunch on Windows NSIS for both Native and WSL, self-replace on writable Windows Portable and Linux AppImage, automatic `.app` swap on Developer ID-signed macOS installs, or direct `.dmg` download and open in Finder). Package-managed installs (APT, AUR, Nix) continue updating through their package manager.
 
 ## macOS
 

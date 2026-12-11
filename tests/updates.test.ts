@@ -7,8 +7,13 @@ import net from 'node:net';
 import { spawn, execFileSync } from 'node:child_process';
 import { activeInstallation, agentSdkFolder, devRevision, newerVersion, readJson, releaseVersion, stableVersion, writeJson } from '../bin/installation.mjs';
 import { importLoader, killTree, tarCommand } from '../bin/agent-paths.mjs';
-import { DESKTOP_DEV_TAG, DESKTOP_RELEASES, latestDesktopRelease, latestRelease, Updates } from '../src/server/updates.ts';
-import { DEV_REPOSITORY, download, health, installLayer, installRelease, loaderFor, npmCli, prepareDev, probeInstallation, sleep } from '../src/server/update-install.ts';
+import { DESKTOP_DEV_TAG, DESKTOP_RELEASES, latestDesktopRelease, latestRelease, Updates, type DesktopInstallerAsset } from '../src/server/updates.ts';
+import { buildApp, gitQueue } from '../src/server/app.ts';
+import { Store } from '../src/server/store.ts';
+import { Workspace } from '../src/server/workspace.ts';
+import { Manuscripts } from '../src/server/manuscript.ts';
+import { Changes } from '../src/server/changes.ts';
+import { DEV_REPOSITORY, download, health, installLayer, installRelease, loaderFor, npmCli, prepareDev, probeInstallation, sleep, UpdateCanceledError } from '../src/server/update-install.ts';
 import { createHash } from 'node:crypto';
 import { restartRelease } from '../src/server/update-worker.ts';
 
@@ -132,7 +137,7 @@ test('a packaged desktop app updates in place with layers and links to installer
   const f = fixture({ data, desktop: true, bundle, latest: async () => { throw new Error('must not check npm'); },
     latestDesktop: async (channel: string) => { channels.push(channel); return found; },
     install: async () => { assert.fail('must not install npm releases'); },
-    installLayer: async (...args: unknown[]) => { installed.push(args); return '/data/layer'; },
+    installLayer: async (d: string, v: string, l: unknown, b: unknown) => { installed.push([d, v, l, b]); return '/data/layer'; },
     restart: async (root: string, version: string) => { restarts.push([root, version]); } });
   try {
     let status = await f.updates.check();
@@ -177,7 +182,7 @@ test('a packaged desktop app updates in place with layers and links to installer
   writeJson(path.join(fourth, 'updates/desktop/status.json'), { currentVersion: '0.6.0', latestVersion: '0.7.0', phase: 'failed', error: 'did not start', pid: 1 });
   found = { version: '0.7.0', downloadUrl: `${DESKTOP_RELEASES}/tag/v0.7.0`, layer };
   const k = fixture({ data: fourth, desktop: true, bundle, latestDesktop: async () => found,
-    installLayer: async (...args: unknown[]) => { retried.push(args); return '/data/layer'; }, restart: async () => {} });
+    installLayer: async (d: string, v: string, l: unknown, b: unknown) => { retried.push([d, v, l, b]); return '/data/layer'; }, restart: async () => {} });
   try {
     assert.equal(k.updates.snapshot().phase, 'failed'); assert.equal(k.updates.snapshot().latestVersion, '0.7.0');
     k.updates.install('0.7.0'); for (let i = 0; i < 5; i++) await tick();
@@ -356,6 +361,7 @@ test('installation is deduplicated, allows ongoing work, and restarts only after
   try {
     await f.updates.check();
     assert.equal(f.updates.install('0.7.0').phase, 'installing');
+    assert.equal(f.updates.snapshot().canCancel, undefined, 'Non-desktop npm/git installs do not advertise cancel');
     assert.equal(f.updates.install('0.7.0').phase, 'installing');
     assert.equal(installs, 1); assert.equal(f.updates.restarting, false);
     done('/prepared'); await tick();
@@ -540,4 +546,343 @@ for (const version of ['0.7.0', devVersion]) test(`a browser install of ${versio
     assert.ok(await health(port, version));
     assert.deepEqual((await (await fetch(base + '/api/state')).json()).projects.map((project: any) => project.id), ['kept-paper']);
   } finally { t.after(async () => { await stop(); fs.closeSync(log); await fs.promises.rm(folder, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); }); }
+});
+
+test('desktop discovery reads per-platform installer assets and builds direct download links', async () => {
+  const installerBytes = Buffer.from('installer-binary');
+  const winArm64Name = 'Papilot-1.2.0-win-arm64.exe';
+  const macDmgName = 'Papilot-1.2.0-mac-arm64.dmg';
+  const release = desktopRelease('v1.2.0', '1.2.0', {
+    assets: {
+      'win-arm64-nsis': { name: winArm64Name, size: installerBytes.length, sha256: sha256(installerBytes) },
+      'mac-arm64-dmg': { name: macDmgName, size: installerBytes.length, sha256: sha256(installerBytes) },
+    },
+  });
+  const github = githubFixture(release.files);
+  const foundWin = await latestDesktopRelease(github.fetcher, 'stable', 'e'.repeat(64), { assetKey: 'win-arm64-nsis', directAssetKey: 'win-arm64-nsis' });
+  assert.equal(foundWin?.downloadUrl, `${DESKTOP_RELEASES}/download/v1.2.0/${winArm64Name}`);
+  assert.equal(foundWin?.releaseNotesUrl, `${DESKTOP_RELEASES}/tag/v1.2.0`);
+  assert.deepEqual(foundWin?.installer, {
+    assetKey: 'win-arm64-nsis',
+    version: '1.2.0',
+    name: winArm64Name,
+    url: `${DESKTOP_RELEASES}/download/v1.2.0/${winArm64Name}`,
+    size: installerBytes.length,
+    sha256: sha256(installerBytes),
+  });
+
+  // Older manifests without an assets map still produce a direct stable download URL.
+  const older = desktopRelease('v1.2.0', '1.2.0');
+  const foundOlder = await latestDesktopRelease(githubFixture(older.files).fetcher, 'stable', 'e'.repeat(64), { assetKey: 'mac-arm64-dmg', directAssetKey: 'mac-arm64-dmg' });
+  assert.equal(foundOlder?.installer, undefined);
+  assert.equal(foundOlder?.downloadUrl, `${DESKTOP_RELEASES}/download/v1.2.0/${macDmgName}`);
+  assert.equal(foundOlder?.releaseNotesUrl, `${DESKTOP_RELEASES}/tag/v1.2.0`);
+
+  // Legacy Dev manifests with only the `installers` list still produce a direct download URL.
+  const devVer = `1.2.0-dev.${'a'.repeat(40)}`;
+  const devDmg = 'Papilot-1.2.0-dev.aaaaaaa-mac-arm64.dmg';
+  const legacyDev = desktopRelease('desktop-dev', devVer, { installers: [devDmg] });
+  const foundLegacyDev = await latestDesktopRelease(githubFixture(legacyDev.files).fetcher, 'dev', 'e'.repeat(64), { assetKey: 'mac-arm64-dmg', directAssetKey: 'mac-arm64-dmg' });
+  assert.equal(foundLegacyDev?.downloadUrl, `${DESKTOP_RELEASES}/download/desktop-dev/${devDmg}`);
+  assert.equal(foundLegacyDev?.releaseNotesUrl, `${DESKTOP_RELEASES}/tag/desktop-dev`);
+});
+
+test('desktop auto-installer stages with progress, cancels cleanly, enforces local-only activation and prefers layers', async () => {
+  const bundle = { root: '/app/server', version: '0.16.0', fingerprint };
+  const installer: DesktopInstallerAsset = {
+    assetKey: 'win-arm64-nsis',
+    version: '0.17.0',
+    name: 'Papilot-0.17.0-win-arm64.exe',
+    url: `${DESKTOP_RELEASES}/download/v0.17.0/Papilot-0.17.0-win-arm64.exe`,
+    size: 1000,
+    sha256: 'a'.repeat(64),
+  };
+  const release = {
+    version: '0.17.0',
+    downloadUrl: installer.url,
+    releaseNotesUrl: `${DESKTOP_RELEASES}/tag/v0.17.0`,
+    installer,
+  };
+  let busy = true, stageCalls = 0, finishStage!: (result: { opened?: string }) => void, rejectStage!: (error: Error) => void;
+  const activated: DesktopInstallerAsset[] = [];
+  const f = fixture({
+    desktop: true,
+    version: '0.16.0',
+    bundle,
+    busy: () => busy,
+    latestDesktop: async () => release,
+    desktopInstaller: {
+      mode: 'auto-installer' as const,
+      assetKey: 'win-arm64-nsis' as const,
+      directAssetKey: 'win-arm64-nsis' as const,
+      stage: (_target: DesktopInstallerAsset, onProgress: (d: number, t: number) => void, signal: AbortSignal) => {
+        stageCalls++;
+        onProgress(250, 1000);
+        return new Promise<{ opened?: string }>((resolve, reject) => {
+          finishStage = resolve;
+          rejectStage = reject;
+          signal.addEventListener('abort', () => reject(new UpdateCanceledError()), { once: true });
+        });
+      },
+      activate: async (target: DesktopInstallerAsset) => { activated.push(target); },
+    },
+  });
+  try {
+    const localStatus = await f.updates.check(true);
+    assert.equal(localStatus.phase, 'available');
+    assert.equal(localStatus.downloadUrl, undefined);
+    assert.equal(localStatus.updateMode, 'auto-installer');
+    const remoteStatus = f.updates.snapshot(false);
+    assert.equal(remoteStatus.downloadUrl, installer.url);
+    assert.equal(remoteStatus.releaseNotesUrl, release.releaseNotesUrl);
+    assert.throws(() => f.updates.install('0.17.0', false), /GitHub Releases/);
+
+    // Start, observe progress, cancel cleanly.
+    f.updates.install('0.17.0', true);
+    await tick();
+    assert.equal(f.updates.snapshot(true).phase, 'installing');
+    assert.deepEqual(f.updates.snapshot(true).progress, { downloaded: 250, total: 1000 });
+    assert.equal(f.updates.snapshot(true).canCancel, true);
+    const afterCancel = f.updates.cancel(true);
+    assert.equal(afterCancel.phase, 'available');
+    assert.equal(afterCancel.progress, undefined);
+    assert.equal(afterCancel.error, null);
+    assert.equal(fs.existsSync(path.join(f.data, 'updates/desktop/install.lock')), false);
+
+    // Retry and complete -> waits for requests & tasks, then activates.
+    const leave = f.updates.enter();
+    f.updates.install('0.17.0', true);
+    await tick();
+    assert.equal(stageCalls, 2);
+    finishStage({});
+    await tick();
+    assert.equal(f.updates.snapshot(true).phase, 'waiting');
+    assert.deepEqual(activated, []);
+    busy = false;
+    await f.updates.activate();
+    assert.deepEqual(activated, [], 'Still waiting on open HTTP request');
+    leave();
+    await tick();
+    assert.deepEqual(activated, [installer]);
+    assert.equal(f.updates.snapshot(true).phase, 'restarting');
+    void rejectStage;
+  } finally { f.close(); }
+});
+
+test('desktop open-installer downloads and opens DMG without entering restart flow', async () => {
+  const bundle = { root: '/app/server', version: '0.16.0', fingerprint };
+  const installer: DesktopInstallerAsset = {
+    assetKey: 'mac-arm64-dmg',
+    version: '0.17.0',
+    name: 'Papilot-0.17.0-mac-arm64.dmg',
+    url: `${DESKTOP_RELEASES}/download/v0.17.0/Papilot-0.17.0-mac-arm64.dmg`,
+    size: 500,
+    sha256: 'b'.repeat(64),
+  };
+  const f = fixture({
+    desktop: true,
+    version: '0.16.0',
+    bundle,
+    latestDesktop: async () => ({ version: '0.17.0', downloadUrl: installer.url, releaseNotesUrl: `${DESKTOP_RELEASES}/tag/v0.17.0`, installer }),
+    desktopInstaller: {
+      mode: 'open-installer' as const,
+      assetKey: 'mac-arm64-dmg' as const,
+      directAssetKey: 'mac-arm64-dmg' as const,
+      stage: async () => ({ opened: installer.name }),
+      activate: async () => assert.fail('open-installer must not call activate'),
+    },
+  });
+  try {
+    const status = await f.updates.check(true);
+    assert.equal(status.updateMode, 'open-installer');
+    f.updates.install('0.17.0', true);
+    await tick();
+    await tick();
+    const after = f.updates.snapshot(true);
+    assert.equal(after.phase, 'available');
+    assert.equal(after.openedInstaller, installer.name);
+    assert.equal(fs.existsSync(path.join(f.data, 'updates/desktop/install.lock')), false);
+  } finally { f.close(); }
+});
+
+test('initialInstallerError surfaces a prior WSL host installer failure', () => {
+  const bundle = { root: '/app/server', version: '0.16.0', fingerprint };
+  const f = fixture({
+    desktop: true,
+    version: '0.16.0',
+    bundle,
+    initialInstallerError: 'Papilot did not close before the installer could run. Close it and retry the update.',
+  });
+  try {
+    const status = f.updates.snapshot(true);
+    assert.equal(status.phase, 'failed');
+    assert.match(status.error!, /did not close/);
+  } finally { f.close(); }
+});
+
+test('HTTP /api/updates routes enforce per-request isLocalRequest for host installers', async t => {
+  const data = temporary();
+  const store = new Store(path.join(data, 'papilot.sqlite'));
+  const workspace = new Workspace(store), manuscripts = new Manuscripts(), changes = new Changes();
+  const bundle = { root: '/app/server', version: '0.16.0', fingerprint };
+  const installer: DesktopInstallerAsset = {
+    assetKey: 'win-x64-nsis',
+    version: '0.17.0',
+    name: 'Papilot-0.17.0-win-x64.exe',
+    url: `${DESKTOP_RELEASES}/download/v0.17.0/Papilot-0.17.0-win-x64.exe`,
+    size: 1000,
+    sha256: 'a'.repeat(64),
+  };
+  let staged = 0;
+  const updates = new Updates({
+    root: process.cwd(), data, version: '0.16.0', port: 4000, desktop: true, bundle,
+    busy: () => false, shutdown() {},
+    latestDesktop: async () => ({ version: '0.17.0', downloadUrl: installer.url, releaseNotesUrl: `${DESKTOP_RELEASES}/tag/v0.17.0`, installer }),
+    desktopInstaller: {
+      mode: 'auto-installer',
+      assetKey: 'win-x64-nsis',
+      directAssetKey: 'win-x64-nsis',
+      stage: async () => { staged++; return {}; },
+      activate: async () => {},
+    },
+  });
+  await updates.check(true);
+  const csrf = 'test-csrf-token';
+  const app = await buildApp({
+    store, workspace, manuscripts, changes, updates, csrf, serialGit: gitQueue(),
+    dist: null, version: '0.16.0',
+    listener: { kind: 'local', port: 4000, publicOrigin: 'https://papilot.tailnet.ts.net', owner: 'author@example.com' },
+  });
+  t.after(async () => {
+    updates.close();
+    await app.close();
+    store.close();
+    fs.rmSync(data, { recursive: true, force: true });
+  });
+
+  const localRes = await app.inject({ method: 'GET', url: '/api/updates', headers: { host: '127.0.0.1:4000' } });
+  assert.equal(localRes.statusCode, 200);
+  assert.equal(localRes.json().downloadUrl, undefined);
+  assert.equal(localRes.json().updateMode, 'auto-installer');
+
+  const remoteRes = await app.inject({ method: 'GET', url: '/api/updates', headers: { host: 'papilot.tailnet.ts.net', 'tailscale-user-login': 'author@example.com' } });
+  assert.equal(remoteRes.statusCode, 200);
+  assert.equal(remoteRes.json().downloadUrl, installer.url);
+  assert.equal(remoteRes.json().releaseNotesUrl, `${DESKTOP_RELEASES}/tag/v0.17.0`);
+
+  const remoteInstall = await app.inject({
+    method: 'POST', url: '/api/updates/install',
+    headers: { host: 'papilot.tailnet.ts.net', origin: 'https://papilot.tailnet.ts.net', 'x-papilot-token': csrf, 'tailscale-user-login': 'author@example.com', 'content-type': 'application/json' },
+    payload: { version: '0.17.0' },
+  });
+  assert.equal(remoteInstall.statusCode, 400);
+  assert.equal(staged, 0, 'Remote requests must never stage or run a host desktop installer');
+});
+
+test('cancel followed immediately by install serializes cleanup and never clobbers the retry', async () => {
+  const bundle = { root: '/app/server', version: '0.16.0', fingerprint };
+  const installer: DesktopInstallerAsset = {
+    assetKey: 'win-x64-nsis', version: '0.17.0', name: 'Papilot-0.17.0-win-x64.exe',
+    url: `${DESKTOP_RELEASES}/download/v0.17.0/Papilot-0.17.0-win-x64.exe`, size: 1000, sha256: 'a'.repeat(64),
+  };
+  const events: string[] = [];
+  let releaseFirst!: () => void, finishSecond!: (value: { opened?: string }) => void;
+  const f = fixture({
+    desktop: true, version: '0.16.0', bundle,
+    latestDesktop: async () => ({ version: '0.17.0', downloadUrl: installer.url, releaseNotesUrl: `${DESKTOP_RELEASES}/tag/v0.17.0`, installer }),
+    desktopInstaller: {
+      mode: 'auto-installer' as const, assetKey: 'win-x64-nsis' as const, directAssetKey: 'win-x64-nsis' as const,
+      stage: (_target: DesktopInstallerAsset, _onProgress: (d: number, t: number) => void, signal: AbortSignal) => {
+        const call = events.length === 0 ? 1 : 2;
+        events.push(`start:${call}`);
+        return new Promise<{ opened?: string }>((resolve, reject) => {
+          if (call === 1) {
+            signal.addEventListener('abort', () => {
+              // Simulate slow file-handle close after abort.
+              releaseFirst = () => { events.push('closed:1'); reject(new UpdateCanceledError()); };
+            }, { once: true });
+          } else {
+            finishSecond = value => { events.push('done:2'); resolve(value); };
+          }
+        });
+      },
+      activate: async () => { events.push('activate'); },
+    },
+  });
+  try {
+    await f.updates.check(true);
+    f.updates.install('0.17.0', true);
+    await tick();
+    // Remote browser must not cancel a host installer download.
+    assert.throws(() => f.updates.cancel(false), /GitHub Releases/);
+    f.updates.cancel(true);
+    // Immediately retry before download #1 finishes unwinding.
+    f.updates.install('0.17.0', true);
+    await tick();
+    assert.deepEqual(events, ['start:1'], 'Retry waits for canceled download #1 to close its file handle');
+    releaseFirst();
+    await tick();
+    await tick();
+    assert.deepEqual(events, ['start:1', 'closed:1', 'start:2']);
+    assert.equal(f.updates.snapshot(true).phase, 'installing');
+    assert.equal(fs.existsSync(path.join(f.data, 'updates/desktop/install.lock')), true, 'Download #1 cleanup must not remove retry lock');
+    finishSecond({});
+    await tick();
+    await tick();
+    assert.deepEqual(events, ['start:1', 'closed:1', 'start:2', 'done:2', 'activate']);
+  } finally { f.close(); }
+});
+
+test('WSL initialInstallerResult clears stale restarting status on success and failInstallerActivation recovers pre-stop errors', async () => {
+  const data = temporary();
+  const folder = path.join(data, 'updates/desktop');
+  fs.mkdirSync(folder, { recursive: true });
+  fs.writeFileSync(path.join(folder, 'status.json'), JSON.stringify({ currentVersion: '0.16.0', latestVersion: '0.17.0', phase: 'restarting', checkedAt: 1, error: null, canUpdate: true, pid: 999999 }));
+  fs.writeFileSync(path.join(folder, 'install.lock'), JSON.stringify({ pid: 999999 }));
+  const bundle = { root: '/app/server', version: '0.17.0', fingerprint };
+  const updates = new Updates({
+    root: process.cwd(), data, version: '0.17.0', port: 4000, desktop: true, bundle,
+    busy: () => false, shutdown() {},
+    initialInstallerResult: { phase: 'updated', version: '0.17.0' },
+  });
+  try {
+    const status = updates.snapshot(true);
+    assert.equal(status.phase, 'updated');
+    assert.equal(status.error, null);
+    assert.equal(fs.existsSync(path.join(folder, 'install.lock')), false);
+  } finally {
+    updates.close();
+    fs.rmSync(data, { recursive: true, force: true });
+  }
+
+  // Pre-stop activation error transitions restarting -> failed and releases lock.
+  const installer: DesktopInstallerAsset = {
+    assetKey: 'win-x64-nsis', version: '0.17.0', name: 'Papilot-0.17.0-win-x64.exe',
+    url: `${DESKTOP_RELEASES}/download/v0.17.0/Papilot-0.17.0-win-x64.exe`, size: 1000, sha256: 'a'.repeat(64),
+  };
+  const f = fixture({
+    desktop: true, version: '0.16.0', bundle: { root: '/app/server', version: '0.16.0', fingerprint },
+    latestDesktop: async () => ({ version: '0.17.0', downloadUrl: installer.url, releaseNotesUrl: `${DESKTOP_RELEASES}/tag/v0.17.0`, installer }),
+    desktopInstaller: {
+      mode: 'auto-installer' as const, assetKey: 'win-x64-nsis' as const, directAssetKey: 'win-x64-nsis' as const,
+      stage: async () => ({}),
+      activate: async () => {},
+    },
+  });
+  try {
+    // Concurrent remote then local check returns local auto-installer snapshot to local caller.
+    const [remoteCheck, localCheck] = await Promise.all([f.updates.check(false), f.updates.check(true)]);
+    assert.equal(remoteCheck.downloadUrl, installer.url);
+    assert.equal(localCheck.downloadUrl, undefined);
+    assert.equal(localCheck.updateMode, 'auto-installer');
+
+    f.updates.install('0.17.0', true);
+    await tick();
+    await tick();
+    assert.equal(f.updates.snapshot(true).phase, 'restarting');
+    f.updates.failInstallerActivation('The staged desktop installer could not be verified.');
+    assert.equal(f.updates.snapshot(true).phase, 'failed');
+    assert.match(f.updates.snapshot(true).error!, /could not be verified/);
+    assert.equal(fs.existsSync(path.join(f.data, 'updates/desktop/install.lock')), false);
+  } finally { f.close(); }
 });

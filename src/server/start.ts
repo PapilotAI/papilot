@@ -1,12 +1,13 @@
 import { createRuntime, ensureSinglePaper, resumeTasks, RUNTIME_SHUTDOWN_TIMEOUT_MS } from './runtime.ts';
 import fs from 'node:fs';
 import path from 'node:path';
-import { randomBytes } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import { ROOT, DATA, PORT, PUBLIC_ORIGIN, OWNER, VERSION } from './paths.ts';
 import { buildApp, gitQueue } from './app.ts';
 import { readHostChromeConfig } from './host-chrome.ts';
-import { Updates } from './updates.ts';
+import { Updates, type DesktopInstallerAsset, type DesktopInstallerBridge } from './updates.ts';
 import { readJson } from '../../bin/installation.mjs';
+import { DESKTOP_ASSET_SUFFIXES, UpdateCanceledError, type DesktopAssetKey } from '../../bin/update-download.mjs';
 import { desktopDemo } from './desktop-demo.ts';
 
 // One TeX pool for this installation: the review engines this server starts
@@ -18,12 +19,76 @@ if (singlePaperPath) await ensureSinglePaper(workspace, singlePaperPath, process
 const hostChrome = readHostChromeConfig(process.env);
 const desktop = process.env.PAPILOT_DESKTOP === '1';
 const prepareDemo = desktop && !singlePaperPath ? await desktopDemo(ROOT, DATA, store, workspace, manuscripts).catch(error => console.error('Could not prepare the demo paper:', error)) : undefined;
-// A packaged desktop app downloads only Papilot's own code built for its
-// installer (see desktop/runtime.ts) and asks the app to switch to it. npm
-// updates belong to the web server.
+// Packaged desktop updates hand activation to Electron. npm updates belong
+// to the web server.
 const bundleRoot = desktop && process.send ? process.env.PAPILOT_DESKTOP_BUNDLE : undefined, fingerprint = process.env.PAPILOT_DESKTOP_FINGERPRINT || '';
 const bundle = bundleRoot && fingerprint ? { root: bundleRoot, version: readJson(path.join(bundleRoot, 'package.json'))?.version || '', fingerprint } : undefined;
+const validAssetKey = (value: string | undefined): DesktopAssetKey | null => (value && value in DESKTOP_ASSET_SUFFIXES ? value as DesktopAssetKey : null);
+const installerMode = process.env.PAPILOT_DESKTOP_INSTALLER_MODE === 'auto-installer' || process.env.PAPILOT_DESKTOP_INSTALLER_MODE === 'open-installer'
+  ? process.env.PAPILOT_DESKTOP_INSTALLER_MODE : undefined;
+const installerAssetKey = validAssetKey(process.env.PAPILOT_DESKTOP_ASSET_KEY);
+const directAssetKey = validAssetKey(process.env.PAPILOT_DESKTOP_DIRECT_ASSET_KEY);
+const initialInstallerError = process.env.PAPILOT_DESKTOP_INSTALLER_ERROR?.trim() || undefined;
+const initialInstallerResult = (() => {
+  const raw = process.env.PAPILOT_DESKTOP_INSTALLER_RESULT;
+  if (!raw) return undefined;
+  try {
+    const parsed = JSON.parse(raw);
+    if (parsed && (parsed.phase === 'updated' || parsed.phase === 'failed')) {
+      return {
+        phase: parsed.phase as 'updated' | 'failed',
+        version: typeof parsed.version === 'string' ? parsed.version : null,
+        error: typeof parsed.error === 'string' ? parsed.error : null,
+      };
+    }
+  } catch {}
+  return undefined;
+})();
+const pendingStages = new Map<string, {
+  onProgress: (downloaded: number, total: number) => void;
+  resolve: (result: { opened?: string }) => void;
+  reject: (error: Error) => void;
+}>();
+const desktopInstaller: DesktopInstallerBridge | undefined = bundle && process.send && installerMode && installerAssetKey ? {
+  mode: installerMode,
+  assetKey: installerAssetKey,
+  directAssetKey,
+  stage(target: DesktopInstallerAsset, onProgress, signal) {
+    return new Promise((resolve, reject) => {
+      if (signal.aborted) { reject(new UpdateCanceledError()); return; }
+      const requestId = randomUUID();
+      const onAbort = () => {
+        pendingStages.delete(requestId);
+        process.send?.({ type: 'papilot:installer-cancel', requestId });
+        reject(new UpdateCanceledError());
+      };
+      const finish = (cb: () => void) => {
+        signal.removeEventListener('abort', onAbort);
+        pendingStages.delete(requestId);
+        cb();
+      };
+      pendingStages.set(requestId, {
+        onProgress,
+        resolve: result => finish(() => resolve(result)),
+        reject: error => finish(() => reject(error)),
+      });
+      signal.addEventListener('abort', onAbort, { once: true });
+      process.send!({ type: 'papilot:installer-stage', requestId, target }, error => {
+        if (error) finish(() => reject(error));
+      });
+    });
+  },
+  activate(target: DesktopInstallerAsset) {
+    return new Promise<void>((resolve, reject) => {
+      process.send!({ type: 'papilot:installer-activate', target }, error => (error ? reject(error) : resolve()));
+    });
+  },
+} : undefined;
 const updates = new Updates({ root: ROOT, data: DATA, version: VERSION, port: PORT, desktop, bundle,
+  desktopHost: directAssetKey ? { directAssetKey } : undefined,
+  desktopInstaller,
+  initialInstallerError,
+  initialInstallerResult,
   ...(bundle ? { restart: async (root: string, version: string) => { process.send!({ type: 'papilot:activate', root, version }); } } : {}),
   busy: () => workspace.busyForUpdate || manuscripts.busyForUpdate || changes.busyForUpdate, shutdown: () => shutdown() });
 const activation = desktop ? null : readJson(path.join(DATA, 'updates/active.json'));
@@ -72,10 +137,27 @@ if (process.platform !== 'win32') process.on('SIGHUP', shutdown);
 if (desktop && process.send) {
   process.on('disconnect', shutdown);
   process.on('message', message => {
-    const value = message as { type?: string; id?: string } | null;
+    const value = message as Record<string, any> | null;
     if (value?.type === 'papilot:shutdown') shutdown();
     if (value?.type === 'papilot:can-switch' && typeof value.id === 'string') process.send?.({ type: value.type, id: value.id,
       busy: workspace.busyForUpdate || manuscripts.busyForUpdate || changes.busyForUpdate || ['installing', 'waiting', 'restarting'].includes(updates.snapshot().phase) });
+    if (value?.type === 'papilot:installer-activate-error') {
+      updates.failInstallerActivation(typeof value.error === 'string' ? value.error : 'Could not start the desktop installer.');
+      return;
+    }
+    if (typeof value?.requestId === 'string') {
+      const pending = pendingStages.get(value.requestId);
+      if (!pending) return;
+      if (value.type === 'papilot:installer-progress' && typeof value.downloaded === 'number' && typeof value.total === 'number') {
+        pending.onProgress(value.downloaded, value.total);
+      } else if (value.type === 'papilot:installer-staged') {
+        pending.resolve({});
+      } else if (value.type === 'papilot:installer-opened' && typeof value.filename === 'string') {
+        pending.resolve({ opened: value.filename });
+      } else if (value.type === 'papilot:installer-error') {
+        pending.reject(value.canceled ? new UpdateCanceledError() : new Error(typeof value.error === 'string' ? value.error : 'The desktop installer could not be verified.'));
+      }
+    }
   });
   process.send({ type: 'papilot:ready', url: localUrl });
 }
