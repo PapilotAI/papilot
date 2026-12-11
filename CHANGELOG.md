@@ -6,6 +6,7 @@ Notable changes to Papilot, newest first. The format follows [Keep a Changelog](
 
 ### Added
 
+- Stop an in-progress manuscript compilation from the PDF toolbar and keep reading the last successful PDF.
 - Upgrade the desktop app directly inside Papilot across Windows, macOS and Linux when a release changes the desktop shell, with live download progress, cancellation, HTTP `Range` resume and exact SHA-256 verification from `desktop.json` (no rate-limited GitHub API calls). Compatible ~5 MB code-layer updates remain the fast path and now avoid false invalidations from packaging-only artwork and builder config.
   - **Windows (`x64` and `arm64`, Native and WSL)**: registered per-user NSIS installs upgrade silently and reopen automatically once tasks and PDF builds finish; writable portable builds replace themselves and reopen automatically.
   - **macOS (`arm64` and `x64`)**: Developer ID-signed writable `.app` installs verify and swap atomically from the release `.zip` and reopen; unsigned or read-only installs download the exact `.dmg` directly inside Papilot and open it in Finder.
