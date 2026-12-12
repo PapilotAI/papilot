@@ -1339,12 +1339,12 @@ function App() {
         if (text === snapshotText.current && snapshotRef.current) { setOfflineMutationsBlocked(''); setOnline(true); setConnectionError(''); setRemoteOffline(null); return; }
         const nextScope = next.connect?.activeRemote?.environmentId ?? null;
         if (!isPlayground && nextScope !== getActiveRemoteScope()) {
-          setSwitchingMutationsBlocked(t('Switching computers…'));
           setActiveRemoteScope(nextScope);
           const guardKey = 'papilot:scope-reloaded';
           const guardValue = nextScope ?? '__local__';
           try {
             if (sessionStorage.getItem(guardKey) !== guardValue) {
+              setSwitchingMutationsBlocked(t('Switching computers…'));
               sessionStorage.setItem(guardKey, guardValue);
               window.location.reload();
               return;

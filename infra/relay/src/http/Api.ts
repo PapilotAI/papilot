@@ -66,6 +66,7 @@ import {
   type RelayAccountProfileUpdateRequest,
   RelaySettingsSyncConflictError,
   RelaySettingsSyncTooLargeError,
+  RelayActivitySyncConflictError,
   RelayActivitySyncBatchTooLargeError,
 } from "@t3tools/contracts/relay";
 import {
@@ -1345,6 +1346,7 @@ export const layerClientApi = HttpApiBuilder.group(
               new RelaySettingsSyncConflictError({
                 code: "settings_sync_conflict",
                 version: error.version,
+                clearGeneration: error.clearGeneration,
                 payload: error.payload,
                 updatedAt: error.updatedAt,
                 updatedByDevice: error.updatedByDevice,
@@ -1404,11 +1406,19 @@ export const layerClientApi = HttpApiBuilder.group(
             .push({
               userId,
               deviceLabel: payload.deviceLabel,
+              expectedClearGeneration: payload.expectedClearGeneration,
               events: payload.events,
             })
             .pipe(
               Effect.mapError((error) =>
-                error._tag === "ActivitySyncBatchTooLarge"
+                error._tag === "ActivitySyncConflict"
+                  ? new RelayActivitySyncConflictError({
+                      code: "activity_sync_conflict",
+                      clearGeneration: error.clearGeneration,
+                      cleared: error.cleared,
+                      traceId,
+                    })
+                  : error._tag === "ActivitySyncBatchTooLarge"
                   ? new RelayActivitySyncBatchTooLargeError({
                       code: "activity_sync_batch_too_large",
                       maxEvents: error.maxEvents,

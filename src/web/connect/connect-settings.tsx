@@ -49,11 +49,13 @@ export async function signOutConnectSession({
         ? await auth.getRelayToken(connect.clerkJwtTemplate).catch(() => undefined)
         : undefined;
       await api('/connect/unlink', { ...(clerkToken ? { clerkToken } : {}) }).catch(() => undefined);
+      // Always clear cached server-side outbound proxy sessions on local sign-out even when the
+      // current view is already local; only reload if switching back from an active remote view.
       if (connect.activeRemote) {
         setSwitchingMutationsBlocked(t('Switching computers…'));
-        await api('/connect/remote/switch', { environmentId: null, clearCache: true }).catch(() => undefined);
         clearedRemoteCookie = true;
       }
+      await api('/connect/remote/switch', { environmentId: null, clearCache: true }).catch(() => undefined);
     }
     await auth.signOut();
     return { clearedRemoteCookie };

@@ -129,6 +129,7 @@ export async function requestState<T>(token: string, tag: string, signal?: Abort
     || !Array.isArray(value.requests)
     || !value.runtime
     || typeof value.runtime !== 'object'
+    || Array.isArray(value.runtime)
   ) {
     throw new Error(t('The server returned an invalid response. Please try again.'));
   }

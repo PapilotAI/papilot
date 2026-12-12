@@ -408,7 +408,7 @@ export function AccountSettingsPage({
       } else if (api) {
         await api('/connect/sync/config', { enabled: false, reset: true }).catch(() => undefined);
         await api('/connect/unlink', {}).catch(() => undefined);
-        if (connect.activeRemote) await api('/connect/remote/switch', { environmentId: null, clearCache: true }).catch(() => undefined);
+        await api('/connect/remote/switch', { environmentId: null, clearCache: true }).catch(() => undefined);
       }
       await auth.signOut().catch(() => undefined);
       await onChanged().catch(() => undefined);

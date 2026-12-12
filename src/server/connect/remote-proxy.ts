@@ -946,7 +946,17 @@ export class RemoteEnvironmentProxy {
       reply.raw.off('close', onClientClose);
       if (upstream.ok) {
         const remoteState = await upstream.json().catch(() => null) as Record<string, unknown> | null;
-        if (remoteState && typeof remoteState === 'object' && !Array.isArray(remoteState)) {
+        if (
+          remoteState
+          && typeof remoteState === 'object'
+          && !Array.isArray(remoteState)
+          && Array.isArray(remoteState.projects)
+          && Array.isArray(remoteState.tasks)
+          && Array.isArray(remoteState.requests)
+          && remoteState.runtime
+          && typeof remoteState.runtime === 'object'
+          && !Array.isArray(remoteState.runtime)
+        ) {
           const localConnect = context.getLocalConnectState();
           reply.code(200).send({
             ...remoteState,

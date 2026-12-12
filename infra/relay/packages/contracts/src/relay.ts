@@ -1054,6 +1054,7 @@ export type RelaySettingsSyncPayload = typeof RelaySettingsSyncPayload.Type;
 
 export const RelaySettingsSyncSnapshot = Schema.Struct({
   version: Schema.Int,
+  clearGeneration: Schema.optional(Schema.Int),
   payload: Schema.NullOr(RelaySettingsSyncPayload),
   updatedAt: Schema.NullOr(TrimmedNonEmptyString),
   updatedByDevice: Schema.NullOr(Schema.String),
@@ -1069,6 +1070,7 @@ export type RelaySettingsSyncPutRequest = typeof RelaySettingsSyncPutRequest.Typ
 
 export const RelaySettingsSyncPutResponse = Schema.Struct({
   version: Schema.Int,
+  clearGeneration: Schema.optional(Schema.Int),
   updatedAt: TrimmedNonEmptyString,
   updatedByDevice: Schema.NullOr(Schema.String),
 });
@@ -1079,6 +1081,7 @@ export class RelaySettingsSyncConflictError extends Schema.TaggedError<RelaySett
   {
     code: Schema.Literal("settings_sync_conflict"),
     version: Schema.Int,
+    clearGeneration: Schema.optional(Schema.Int),
     payload: Schema.NullOr(RelaySettingsSyncPayload),
     updatedAt: Schema.NullOr(TrimmedNonEmptyString),
     updatedByDevice: Schema.NullOr(Schema.String),
@@ -1159,6 +1162,7 @@ export type RelayActivitySyncPullResponse = typeof RelayActivitySyncPullResponse
 
 export const RelayActivitySyncPushRequest = Schema.Struct({
   deviceLabel: Schema.optional(Schema.String),
+  expectedClearGeneration: Schema.optional(Schema.NullOr(Schema.Int)),
   events: Schema.Array(RelayActivitySyncEventInput),
 });
 export type RelayActivitySyncPushRequest = typeof RelayActivitySyncPushRequest.Type;
@@ -1168,6 +1172,21 @@ export const RelayActivitySyncPushResponse = Schema.Struct({
   latestSeq: Schema.Int,
 });
 export type RelayActivitySyncPushResponse = typeof RelayActivitySyncPushResponse.Type;
+
+export class RelayActivitySyncConflictError extends Schema.TaggedError<RelayActivitySyncConflictError>()(
+  "RelayActivitySyncConflictError",
+  {
+    code: Schema.Literal("activity_sync_conflict"),
+    clearGeneration: Schema.Int,
+    cleared: Schema.Boolean,
+    traceId: TrimmedNonEmptyString,
+  },
+  { httpApiStatus: 409 },
+) {
+  override get message(): string {
+    return "Cloud sync data was cleared on another device.";
+  }
+}
 
 export class RelayActivitySyncBatchTooLargeError extends Schema.TaggedError<RelayActivitySyncBatchTooLargeError>()(
   "RelayActivitySyncBatchTooLargeError",
@@ -1185,6 +1204,7 @@ export class RelayActivitySyncBatchTooLargeError extends Schema.TaggedError<Rela
 
 const RelayActivitySyncErrors = [
   RelayAuthInvalidError,
+  RelayActivitySyncConflictError,
   RelayActivitySyncBatchTooLargeError,
   RelayInternalError,
 ] as const;

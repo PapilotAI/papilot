@@ -6,6 +6,7 @@ import * as TestClock from "effect/testing/TestClock";
 import * as RelayDb from "../db.ts";
 import { makePgliteRelayDb } from "../persistence/pgliteTestDb.ts";
 import * as ActivitySync from "./ActivitySync.ts";
+import * as SettingsSync from "./SettingsSync.ts";
 
 const makeTestLayer = (dbLayer: Layer.Layer<RelayDb.RelayDb>, onTransaction?: () => void) =>
   ActivitySync.layer.pipe(
@@ -169,5 +170,71 @@ describe("ActivitySync", () => {
       const err = yield* Effect.flip(sync.push({ userId: "user-1", events: oversized }));
       expect(err._tag).toBe("ActivitySyncBatchTooLarge");
     }),
+  );
+
+  it.effect(
+    "rejects stale activity uploads after SettingsSync.clear both while cleared and after recreation",
+    () =>
+      Effect.gen(function* () {
+        yield* TestClock.setTime(Date.parse("2026-12-12T00:00:00.000Z"));
+        const { layer } = yield* makePgliteRelayDb;
+        const txLayer = Layer.succeed(RelayDb.RelayTransactions, { withTransaction: (effect) => effect });
+        const servicesLayer = Layer.mergeAll(ActivitySync.layer, SettingsSync.layer).pipe(
+          Layer.provide(Layer.mergeAll(layer, txLayer)),
+        );
+        const { activitySync, settingsSync } = yield* Effect.gen(function* () {
+          return {
+            activitySync: yield* ActivitySync.ActivitySync,
+            settingsSync: yield* SettingsSync.SettingsSync,
+          };
+        }).pipe(Effect.provide(servicesLayer));
+
+        yield* settingsSync.put({ userId: "user-1", expectedVersion: 0, payload: { v: 1 } });
+        const okPush = yield* activitySync.push({
+          userId: "user-1",
+          expectedClearGeneration: 0,
+          events: [{ key: "usage:before", at: 1700000001000, kind: "token_usage", data: { total: 10 } }],
+        });
+        expect(okPush.accepted).toBe(1);
+
+        yield* settingsSync.clear({ userId: "user-1" });
+        yield* activitySync.clear({ userId: "user-1" });
+
+        const conflictCleared = yield* Effect.flip(
+          activitySync.push({
+            userId: "user-1",
+            expectedClearGeneration: 0,
+            events: [{ key: "usage:stale-1", at: 1700000002000, kind: "token_usage", data: { total: 20 } }],
+          }),
+        );
+        expect(conflictCleared._tag).toBe("ActivitySyncConflict");
+        if (conflictCleared._tag === "ActivitySyncConflict") {
+          expect(conflictCleared.clearGeneration).toBe(1);
+          expect(conflictCleared.cleared).toBe(true);
+        }
+        expect((yield* activitySync.pull({ userId: "user-1", afterSeq: 0, limit: 10 })).totalCount).toBe(0);
+
+        yield* settingsSync.put({ userId: "user-1", expectedVersion: 0, payload: { v: 2 } });
+        const conflictRecreated = yield* Effect.flip(
+          activitySync.push({
+            userId: "user-1",
+            expectedClearGeneration: 0,
+            events: [{ key: "usage:stale-2", at: 1700000003000, kind: "token_usage", data: { total: 30 } }],
+          }),
+        );
+        expect(conflictRecreated._tag).toBe("ActivitySyncConflict");
+        if (conflictRecreated._tag === "ActivitySyncConflict") {
+          expect(conflictRecreated.clearGeneration).toBe(1);
+          expect(conflictRecreated.cleared).toBe(false);
+        }
+        expect((yield* activitySync.pull({ userId: "user-1", afterSeq: 0, limit: 10 })).totalCount).toBe(0);
+
+        const freshPush = yield* activitySync.push({
+          userId: "user-1",
+          expectedClearGeneration: 1,
+          events: [{ key: "usage:fresh", at: 1700000004000, kind: "token_usage", data: { total: 40 } }],
+        });
+        expect(freshPush.accepted).toBe(1);
+      }),
   );
 });

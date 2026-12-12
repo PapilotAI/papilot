@@ -29,6 +29,7 @@ describe("SettingsSync", () => {
       const initial = yield* sync.get({ userId: "user-1" });
       expect(initial).toEqual({
         version: 0,
+        clearGeneration: 0,
         payload: null,
         updatedAt: null,
         updatedByDevice: null,
@@ -43,6 +44,7 @@ describe("SettingsSync", () => {
       });
       expect(first).toEqual({
         version: 1,
+        clearGeneration: 0,
         updatedAt: "2026-12-12T00:00:00.000Z",
         updatedByDevice: "MacBook-Pro",
       });
@@ -51,6 +53,7 @@ describe("SettingsSync", () => {
       const fetched = yield* sync.get({ userId: "user-1" });
       expect(fetched).toEqual({
         version: 1,
+        clearGeneration: 0,
         payload: { preferences: { theme: "dark" } },
         updatedAt: "2026-12-12T00:00:00.000Z",
         updatedByDevice: "MacBook-Pro",
@@ -82,6 +85,7 @@ describe("SettingsSync", () => {
       });
       expect(second).toEqual({
         version: 2,
+        clearGeneration: 0,
         updatedAt: "2026-12-12T00:05:00.000Z",
         updatedByDevice: "Windows-Laptop",
       });
@@ -96,17 +100,18 @@ describe("SettingsSync", () => {
       );
       expect(oversized._tag).toBe("SettingsSyncTooLarge");
 
-      // Clear removes cloud payload while monotonically advancing version so recreating
-      // data never collides with a stale device's pre-clear version number.
+      // Clear removes cloud payload while monotonically advancing version and clearGeneration
+      // so recreating data never collides with a stale device's pre-clear state.
       yield* sync.clear({ userId: "user-1" });
       expect(yield* sync.get({ userId: "user-1" })).toEqual({
         version: 3,
+        clearGeneration: 1,
         payload: null,
         updatedAt: null,
         updatedByDevice: null,
       });
 
-      // Recreating after clear advances to v4 (never reuses v1 or v2).
+      // Recreating after clear advances to v4 (never reuses v1 or v2) and preserves clearGeneration 1.
       const recreated = yield* sync.put({
         userId: "user-1",
         expectedVersion: 3,
@@ -114,6 +119,7 @@ describe("SettingsSync", () => {
         payload: { preferences: { theme: "sepia" } },
       });
       expect(recreated.version).toBe(4);
+      expect(recreated.clearGeneration).toBe(1);
 
       // A stale device still holding pre-clear v2 gets a 409 conflict instead of overwriting v4.
       const staleAfterRecreate = yield* Effect.flip(

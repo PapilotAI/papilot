@@ -12,6 +12,7 @@ export const MAX_SETTINGS_SYNC_BYTES = 512 * 1024; // 512 KiB
 
 export interface SettingsSyncSnapshot {
   readonly version: number;
+  readonly clearGeneration: number;
   readonly payload: Record<string, unknown> | null;
   readonly updatedAt: string | null;
   readonly updatedByDevice: string | null;
@@ -21,6 +22,7 @@ export class SettingsSyncConflict extends Schema.TaggedError<SettingsSyncConflic
   "SettingsSyncConflict",
   {
     version: Schema.Int,
+    clearGeneration: Schema.Int,
     payload: Schema.NullOr(Schema.Record(Schema.String, Schema.Unknown)),
     updatedAt: Schema.NullOr(Schema.String),
     updatedByDevice: Schema.NullOr(Schema.String),
@@ -56,6 +58,7 @@ export class SettingsSync extends Context.Service<
     }) => Effect.Effect<
       {
         readonly version: number;
+        readonly clearGeneration: number;
         readonly updatedAt: string;
         readonly updatedByDevice: string | null;
       },
@@ -76,10 +79,23 @@ function normalizeDeviceLabel(value: string | undefined): string | null {
   return trimmed ? trimmed.slice(0, 128) : null;
 }
 
-const CLEARED_SENTINEL_KEY = "__papilotCleared";
+export const CLEARED_SENTINEL_KEY = "__papilotCleared";
+export const CLEAR_GEN_META_KEY = "__papilotClearGen";
 
-function isClearedPayload(payload: Record<string, unknown> | null | undefined): boolean {
+export function isClearedSettingsPayload(payload: Record<string, unknown> | null | undefined): boolean {
   return Boolean(payload && payload[CLEARED_SENTINEL_KEY] === true);
+}
+
+export function readSettingsClearGeneration(payload: Record<string, unknown> | null | undefined): number {
+  const raw = payload?.[CLEAR_GEN_META_KEY];
+  return typeof raw === "number" && Number.isInteger(raw) && raw >= 0 ? raw : 0;
+}
+
+function stripInternalMeta(payload: Record<string, unknown>): Record<string, unknown> {
+  const clean = { ...payload };
+  delete clean[CLEARED_SENTINEL_KEY];
+  delete clean[CLEAR_GEN_META_KEY];
+  return clean;
 }
 
 const make = Effect.gen(function* () {
@@ -102,14 +118,17 @@ const make = Effect.gen(function* () {
       if (!row) {
         return {
           version: 0,
+          clearGeneration: 0,
           payload: null,
           updatedAt: null,
           updatedByDevice: null,
         };
       }
-      if (isClearedPayload(row.payloadJson)) {
+      const clearGeneration = readSettingsClearGeneration(row.payloadJson);
+      if (isClearedSettingsPayload(row.payloadJson)) {
         return {
           version: row.version,
+          clearGeneration,
           payload: null,
           updatedAt: null,
           updatedByDevice: null,
@@ -117,7 +136,8 @@ const make = Effect.gen(function* () {
       }
       return {
         version: row.version,
-        payload: row.payloadJson,
+        clearGeneration,
+        payload: stripInternalMeta(row.payloadJson),
         updatedAt: row.updatedAt,
         updatedByDevice: row.updatedByDevice ?? null,
       };
@@ -131,8 +151,7 @@ const make = Effect.gen(function* () {
     updatedByDevice,
     payload,
   }) {
-    const cleanPayload = { ...payload };
-    delete cleanPayload[CLEARED_SENTINEL_KEY];
+    const cleanPayload = stripInternalMeta(payload);
     const serialized = yield* encodeSettingsSyncJson(cleanPayload).pipe(
       Effect.mapError((cause) => new SettingsSyncPersistenceError({ operation: "put", cause })),
     );
@@ -145,7 +164,7 @@ const make = Effect.gen(function* () {
 
     const write = Effect.gen(function* () {
       yield* db.execute(
-        sql`select pg_advisory_xact_lock(hashtextextended(${`settings-sync:${userId}`}, 0))`,
+        sql`select pg_advisory_xact_lock(hashtextextended(${`user-sync:${userId}`}, 0))`,
       );
       const existingRows = yield* db
         .select({
@@ -159,7 +178,8 @@ const make = Effect.gen(function* () {
         .limit(1);
       const existing = existingRows[0];
       const currentVersion = existing?.version ?? 0;
-      const cleared = isClearedPayload(existing?.payloadJson);
+      const cleared = isClearedSettingsPayload(existing?.payloadJson);
+      const clearGeneration = readSettingsClearGeneration(existing?.payloadJson);
 
       if (
         expectedVersion !== undefined &&
@@ -169,19 +189,22 @@ const make = Effect.gen(function* () {
       ) {
         return yield* new SettingsSyncConflict({
           version: currentVersion,
-          payload: cleared ? null : (existing?.payloadJson ?? null),
+          clearGeneration,
+          payload: cleared ? null : (existing?.payloadJson ? stripInternalMeta(existing.payloadJson) : null),
           updatedAt: cleared ? null : (existing?.updatedAt ?? null),
           updatedByDevice: cleared ? null : (existing?.updatedByDevice ?? null),
         });
       }
 
       const nextVersion = currentVersion + 1;
+      const storedPayload =
+        clearGeneration > 0 ? { ...cleanPayload, [CLEAR_GEN_META_KEY]: clearGeneration } : cleanPayload;
       yield* db
         .insert(relayUserSettingsSync)
         .values({
           userId,
           version: nextVersion,
-          payloadJson: cleanPayload,
+          payloadJson: storedPayload,
           updatedByDevice: deviceLabel,
           updatedAt: now,
         })
@@ -189,7 +212,7 @@ const make = Effect.gen(function* () {
           target: relayUserSettingsSync.userId,
           set: {
             version: nextVersion,
-            payloadJson: cleanPayload,
+            payloadJson: storedPayload,
             updatedByDevice: deviceLabel,
             updatedAt: now,
           },
@@ -197,6 +220,7 @@ const make = Effect.gen(function* () {
 
       return {
         version: nextVersion,
+        clearGeneration,
         updatedAt: now,
         updatedByDevice: deviceLabel,
       };
@@ -218,26 +242,39 @@ const make = Effect.gen(function* () {
       const now = DateTime.formatIso(yield* DateTime.now);
       const clearTx = Effect.gen(function* () {
         yield* db.execute(
-          sql`select pg_advisory_xact_lock(hashtextextended(${`settings-sync:${userId}`}, 0))`,
+          sql`select pg_advisory_xact_lock(hashtextextended(${`user-sync:${userId}`}, 0))`,
         );
         const existingRows = yield* db
-          .select({ version: relayUserSettingsSync.version })
+          .select({
+            version: relayUserSettingsSync.version,
+            payloadJson: relayUserSettingsSync.payloadJson,
+          })
           .from(relayUserSettingsSync)
           .where(eq(relayUserSettingsSync.userId, userId))
           .limit(1);
         const existing = existingRows[0];
-        if (!existing) return;
-        // Advance version monotonically on clear so a subsequent write never reuses
-        // a version number held by a stale device before the clear.
+        // Advance both version and clearGeneration monotonically so a stale device cannot
+        // silently reuse a pre-clear version or repopulate cleared activity events.
+        const nextVersion = (existing?.version ?? 0) + 1;
+        const nextClearGen = readSettingsClearGeneration(existing?.payloadJson) + 1;
         yield* db
-          .update(relayUserSettingsSync)
-          .set({
-            version: existing.version + 1,
-            payloadJson: { [CLEARED_SENTINEL_KEY]: true },
+          .insert(relayUserSettingsSync)
+          .values({
+            userId,
+            version: nextVersion,
+            payloadJson: { [CLEARED_SENTINEL_KEY]: true, [CLEAR_GEN_META_KEY]: nextClearGen },
             updatedByDevice: null,
             updatedAt: now,
           })
-          .where(eq(relayUserSettingsSync.userId, userId));
+          .onConflictDoUpdate({
+            target: relayUserSettingsSync.userId,
+            set: {
+              version: nextVersion,
+              payloadJson: { [CLEARED_SENTINEL_KEY]: true, [CLEAR_GEN_META_KEY]: nextClearGen },
+              updatedByDevice: null,
+              updatedAt: now,
+            },
+          });
       });
       yield* transactions.withTransaction(clearTx);
     },

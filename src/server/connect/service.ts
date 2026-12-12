@@ -376,8 +376,11 @@ export class ConnectService {
     clerkToken: string;
     managedTunnelsEnabled?: boolean;
   }): Promise<ConnectStatusSnapshot> {
+    // Capture generation synchronously BEFORE queueing so any subsequent unlink / sign-out /
+    // newer link invalidates this queued operation before it even starts.
+    const generation = ++this.linkGeneration;
     return this.serializeLinkOp(async () => {
-      if (this.closed) return this.status();
+      if (this.closed || this.linkGeneration !== generation) return this.status();
       const relayUrl = normalizeSecureRelayUrl(this.config.relayUrl, { allowHttpLocalhost: true });
       if (!relayUrl) {
         throw Object.assign(new Error('Papilot Connect relay URL is not configured.'), { statusCode: 400 });
@@ -388,7 +391,6 @@ export class ConnectService {
       }
       const managedTunnelsEnabled = input.managedTunnelsEnabled !== false;
       const local = parseLocalLoopbackOrigin(this.getLocalOrigin());
-      const generation = ++this.linkGeneration;
 
       const challengeRes = await this.relayPost<{ challenge: string; expiresAt: string }>({
         url: `${relayUrl}/v1/client/environment-link-challenges`,

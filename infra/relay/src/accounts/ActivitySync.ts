@@ -7,10 +7,19 @@ import * as Schema from "effect/Schema";
 import type { RelayActivitySyncEvent, RelayActivitySyncEventInput } from "@t3tools/contracts/relay";
 
 import * as RelayDb from "../db.ts";
-import { relayUserActivityEvents } from "../persistence/schema.ts";
+import { relayUserActivityEvents, relayUserSettingsSync } from "../persistence/schema.ts";
+import { isClearedSettingsPayload, readSettingsClearGeneration } from "./SettingsSync.ts";
 
 export const MAX_ACTIVITY_SYNC_BATCH = 500;
 export const DEFAULT_ACTIVITY_SYNC_LIMIT = 500;
+
+export class ActivitySyncConflict extends Schema.TaggedError<ActivitySyncConflict>()(
+  "ActivitySyncConflict",
+  {
+    clearGeneration: Schema.Int,
+    cleared: Schema.Boolean,
+  },
+) {}
 
 export class ActivitySyncBatchTooLarge extends Schema.TaggedError<ActivitySyncBatchTooLarge>()(
   "ActivitySyncBatchTooLarge",
@@ -46,13 +55,14 @@ export class ActivitySync extends Context.Service<
     readonly push: (input: {
       readonly userId: string;
       readonly deviceLabel?: string | undefined;
+      readonly expectedClearGeneration?: number | null | undefined;
       readonly events: ReadonlyArray<RelayActivitySyncEventInput>;
     }) => Effect.Effect<
       {
         readonly accepted: number;
         readonly latestSeq: number;
       },
-      ActivitySyncBatchTooLarge | ActivitySyncPersistenceError
+      ActivitySyncConflict | ActivitySyncBatchTooLarge | ActivitySyncPersistenceError
     >;
     readonly clear: (input: {
       readonly userId: string;
@@ -65,6 +75,8 @@ function trimOptional(value: string | null | undefined, maxLen: number): string 
   const trimmed = value.trim();
   return trimmed ? trimmed.slice(0, maxLen) : null;
 }
+
+const isActivitySyncConflict = Schema.is(ActivitySyncConflict);
 
 const make = Effect.gen(function* () {
   const db = yield* RelayDb.RelayDb;
@@ -145,6 +157,7 @@ const make = Effect.gen(function* () {
   const push: ActivitySync["Service"]["push"] = Effect.fn("relay.activity_sync.push")(function* ({
     userId,
     deviceLabel,
+    expectedClearGeneration,
     events,
   }) {
     if (events.length > MAX_ACTIVITY_SYNC_BATCH) {
@@ -181,11 +194,24 @@ const make = Effect.gen(function* () {
     }));
 
     const write = Effect.gen(function* () {
-      // Serialize per-user sequence allocation and clears so concurrent transactions
-      // commit in strictly monotonic `seq` order and cursor-based pulls never skip events.
+      // Share the per-user sync advisory lock with SettingsSync so clear tombstones and
+      // concurrent activity uploads serialize cleanly in Postgres.
       yield* db.execute(
-        sql`select pg_advisory_xact_lock(hashtextextended(${`activity-sync:${userId}`}, 0))`,
+        sql`select pg_advisory_xact_lock(hashtextextended(${`user-sync:${userId}`}, 0))`,
       );
+      if (expectedClearGeneration !== undefined && expectedClearGeneration !== null) {
+        const settingsRows = yield* db
+          .select({ payloadJson: relayUserSettingsSync.payloadJson })
+          .from(relayUserSettingsSync)
+          .where(eq(relayUserSettingsSync.userId, userId))
+          .limit(1);
+        const settingsPayload = settingsRows[0]?.payloadJson;
+        const currentClearGen = readSettingsClearGeneration(settingsPayload);
+        const cleared = isClearedSettingsPayload(settingsPayload);
+        if (cleared || expectedClearGeneration !== currentClearGen) {
+          return yield* new ActivitySyncConflict({ clearGeneration: currentClearGen, cleared });
+        }
+      }
       if (values.length > 0) {
         yield* db
           .insert(relayUserActivityEvents)
@@ -229,7 +255,11 @@ const make = Effect.gen(function* () {
     return yield* transactions
       .withTransaction(write)
       .pipe(
-        Effect.mapError((cause) => new ActivitySyncPersistenceError({ operation: "push", cause })),
+        Effect.mapError((cause) =>
+          isActivitySyncConflict(cause)
+            ? cause
+            : new ActivitySyncPersistenceError({ operation: "push", cause }),
+        ),
       );
   });
 
@@ -237,7 +267,7 @@ const make = Effect.gen(function* () {
     function* ({ userId }) {
       const clearTx = Effect.gen(function* () {
         yield* db.execute(
-          sql`select pg_advisory_xact_lock(hashtextextended(${`activity-sync:${userId}`}, 0))`,
+          sql`select pg_advisory_xact_lock(hashtextextended(${`user-sync:${userId}`}, 0))`,
         );
         yield* db.delete(relayUserActivityEvents).where(eq(relayUserActivityEvents.userId, userId));
       });
