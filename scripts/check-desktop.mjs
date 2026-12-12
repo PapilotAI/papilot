@@ -38,6 +38,10 @@ const resources = packaged && (process.env.PAPILOT_DESKTOP_RESOURCES || path.res
 const base = JSON.parse(fs.readFileSync('package.json', 'utf8')).version;
 // A nightly dev build bundles a dev version.
 const version = packaged ? JSON.parse(fs.readFileSync(path.join(resources, 'server/package.json'), 'utf8')).version : base;
+if (packaged && process.platform === 'darwin' && process.arch === 'arm64' && process.env.GITHUB_ACTIONS === 'true' && process.env.RUNNER_ENVIRONMENT === 'github-hosted') {
+  // The fixture starts an isolated loopback sshd with sudo on the disposable runner.
+  execFileSync('/bin/bash', ['scripts/check-desktop-ssh-macos.sh', path.join(resources, 'wsl')], { stdio: 'inherit', timeout: 600000 });
+}
 if (packaged) {
   const helper = process.platform === 'win32' ? 'windows-update.ps1' : process.platform === 'darwin' ? 'macos-update.sh' : 'linux-appimage-update.sh';
   if (fs.existsSync(path.join(resources, 'app.asar'))) {

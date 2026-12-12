@@ -4,6 +4,7 @@ import { BrandIcon } from './brand-icon.tsx';
 import { PapilotMark } from './papilot-mark.tsx';
 import { ChipSelect } from './chip-select.tsx';
 import { keepDialogFocus } from './focus.ts';
+import { openDesktopEnvironment, useDesktopEnvironment } from './desktop-chrome.tsx';
 import { LANGUAGES, browserLanguage, errorText, setLanguage, t, useLanguage, type LanguageChoice } from './i18n.ts';
 import { NotificationSettings } from './notification-settings.tsx';
 import { browserStorage } from './storage.ts';
@@ -65,8 +66,7 @@ export function SettingsDialog({ theme, onTheme, resolved, appearance, onAppeara
     }
   }, [initialPage, initialPageSeq]);
   const [query, setQuery] = useState('');
-  const [environment, setEnvironment] = useState('');
-  useEffect(() => { if (window.papilotDesktop?.platform === 'win32') void window.papilotDesktop.environment?.().then(setEnvironment); }, []);
+  const { name: environment } = useDesktopEnvironment();
   const [checkReferences, setCheckReferences] = useState(() => browserStorage.getItem(REFERENCE_CHECKS) !== 'off');
   useEffect(() => {
     const opener = document.activeElement as HTMLElement | null;
@@ -199,9 +199,9 @@ export function SettingsDialog({ theme, onTheme, resolved, appearance, onAppeara
               <ChipSelect label={t('Language')} value={choice} onChange={value => setLanguage(value as LanguageChoice)} options={[{ value: 'system', label: t('Browser default ({language})', { language: browserName }) }, ...LANGUAGES.map(item => ({ value: item.id, label: item.name }))]}/>
             </div>
             <ModelDefaultSettings {...modelDefaults} singleAgent={singleAgent}/>
-            {window.papilotDesktop?.platform === 'win32' && <div className="settings-row settings-choice">
-              <div className="settings-text"><span className="settings-name">{t('Environment')}</span><p>{environment || 'Windows / WSL'}</p></div>
-              <button type="button" onClick={() => void window.papilotDesktop?.openEnvironment?.()}>{t('Change…')}</button>
+            {window.papilotDesktop?.openEnvironment && <div className="settings-row settings-choice">
+              <div className="settings-text"><span className="settings-name">{t('Environment')}</span>{environment && <p>{environment}</p>}</div>
+              <button type="button" onClick={() => void openDesktopEnvironment()}>{t('Change…')}</button>
             </div>}
           </section>
         </div>}

@@ -17,7 +17,8 @@ async function open(options = {}) {
     window.setupTest = { links: [], applied: [], copied: false, canceled: false, ready: false, options };
     const state = window.setupTest;
     window.papilotEnvironment = {
-      info: async () => ({ current: options.current || null, distributions: options.empty ? [] : ['Ubuntu', 'Debian'], startupError: options.startupError || '', discoveryError: options.discoveryError || '' }),
+      info: async () => ({ platform: options.platform || 'win32', windows: !options.platform, nativeName: options.nativeName,
+        appearance: options.appearance, current: options.current || null, distributions: options.empty ? [] : ['Ubuntu', 'Debian'], startupError: options.startupError || '', discoveryError: options.discoveryError || '' }),
       inspect: async value => {
         if (options.fail) throw Error('Distribution did not respond. Check again.');
         if (options.slow && value.kind === 'wsl') await new Promise(r => setTimeout(r, 500));
@@ -31,6 +32,7 @@ async function open(options = {}) {
       copyInstall: async () => { state.copied = true; },
       help: async key => state.links.push(key),
       onProgress: () => {},
+      onStage: () => {},
     };
   }, options);
   await page.goto(`http://127.0.0.1:${server.server.address().port}/environment.html`);
@@ -65,6 +67,19 @@ try {
   await page.setViewportSize({ width: 640, height: 600 });
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
   await page.screenshot({ path: 'test-results/environment-native-en.png', fullPage: true }); await page.close();
+
+  for (const [platform, nativeName, system, tex] of [['darwin', 'macOS', 'Mac', 'MacTeX'], ['linux', 'Linux', 'Linux', 'TeX Live']]) {
+    page = await open({ current: { kind: 'native' }, platform, nativeName, missing: ['git', 'tex'],
+      appearance: { locale: platform === 'darwin' ? 'zh-CN' : 'en', dark: platform === 'darwin' } });
+    await expect(page.locator('#wsl-option')).toBeHidden();
+    await expect(page.locator('#native-name')).toHaveText(nativeName);
+    await expect(page.locator('[data-check=tex]')).toContainText(tex);
+    await expect(page.locator('#checks')).not.toContainText('Windows');
+    for (const id of ['git', 'tex']) await page.locator('[data-check=' + id + '] button').click();
+    assert.deepEqual(await page.evaluate(() => window.setupTest.links), ['git' + system, 'tex' + system]);
+    await page.screenshot({ path: 'test-results/environment-' + platform + '.png' });
+    await page.close();
+  }
 
   const startupError = 'Papilot could not open its database. Check the data folder permissions.';
   page = await open({ current: { kind: 'native' }, startupError, prepared: true });
