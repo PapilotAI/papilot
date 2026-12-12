@@ -125,6 +125,7 @@ interface PendingMemoryCommit {
   provenance: 'cloud-accepted' | 'local-merge' | 'ambiguous';
   baselineText?: string;
   remoteContribution?: string;
+  replacedSharedBaseline?: boolean;
   accountId?: string;
 }
 
@@ -914,6 +915,7 @@ export class SettingsSyncService {
             cloudAccepted?: unknown;
             baselineText?: unknown;
             remoteContribution?: unknown;
+            replacedSharedBaseline?: unknown;
             accountId?: unknown;
           } | null | undefined;
           if (
@@ -942,6 +944,7 @@ export class SettingsSyncService {
             provenance,
             ...(typeof rec.baselineText === 'string' ? { baselineText: rec.baselineText } : {}),
             ...(typeof rec.remoteContribution === 'string' ? { remoteContribution: rec.remoteContribution } : {}),
+            ...(rec.replacedSharedBaseline === true ? { replacedSharedBaseline: true } : {}),
             ...(typeof rec.accountId === 'string' && rec.accountId.trim() ? { accountId: rec.accountId.trim() } : {}),
           };
         })(),
@@ -2248,7 +2251,14 @@ export class SettingsSyncService {
           const remerged = `${initialMergeRemoteMemory}\n\n${currentMemory.value}`;
           if (Buffer.byteLength(remerged, 'utf8') > MAX_MEMORY_BYTES) {
             warnings?.push('Personal memory exceeds the sync size limit.');
+            this.activePendingMemoryCommit = {
+              targetText: accepted.memory,
+              localHash: skillContentHash(prePutLocal.memory.value),
+              provenance: 'cloud-accepted',
+              remoteContribution: initialMergeRemoteMemory,
+            };
             skippedScopes.add('memory');
+            partialWriteScopes?.add('memory');
             hasInterveningLocalEdits = true;
           } else {
             const memOutcome = this.tryApplyLocalMemory(remerged, warnings, skippedScopes, currentMemory.value, {
@@ -2261,9 +2271,20 @@ export class SettingsSyncService {
               hasInterveningLocalEdits = true;
             } else if (memOutcome === 'intervening') {
               hasInterveningLocalEdits = true;
-              skippedScopes.add('memory');
+              const afterMem = this.readLocalMemory();
+              if (!afterMem.ok || (afterMem.value !== '' && afterMem.value !== initialMergeRemoteMemory && !afterMem.value.includes(initialMergeRemoteMemory))) {
+                this.activePendingMemoryCommit = {
+                  targetText: accepted.memory,
+                  localHash: skillContentHash(prePutLocal.memory.value),
+                  provenance: 'cloud-accepted',
+                  remoteContribution: initialMergeRemoteMemory,
+                };
+                skippedScopes.add('memory');
+                partialWriteScopes?.add('memory');
+              }
             } else {
               hasInterveningLocalEdits = true;
+              partialWriteScopes?.add('memory');
             }
           }
         } else {
@@ -2467,6 +2488,7 @@ export class SettingsSyncService {
     removedSkillIds: string[];
     preservedIntervening: boolean;
     memoryIndependentRemote?: string;
+    memoryReplacedSharedBaseline?: boolean;
   } {
     const next: CloudSettingsSyncPayload = { ...remote, schemaVersion: 1 };
     const appliedClient: Record<string, string | null> = {};
@@ -2572,6 +2594,7 @@ export class SettingsSyncService {
     }
 
     let memoryIndependentRemote: string | undefined;
+    let memoryReplacedSharedBaseline = false;
     if (scopes.memory && !excludedScopes?.has('memory')) {
       const localMemoryRes = this.readLocalMemory();
       const remoteMemory = typeof remote.memory === 'string' ? remote.memory : '';
@@ -2594,6 +2617,7 @@ export class SettingsSyncService {
           // replaced it locally during Attempt 1 while remote still holds `origMemory`: preserve
           // the replacement without prepending the superseded shared value.
           next.memory = localMemory;
+          memoryReplacedSharedBaseline = true;
         } else if (localMemory && remoteMemory && localMemory !== remoteMemory) {
           const combined = `${remoteMemory.trimEnd()}\n\n${localMemory.trimStart()}`;
           if (Buffer.byteLength(combined, 'utf8') <= MAX_MEMORY_BYTES) {
@@ -2607,7 +2631,15 @@ export class SettingsSyncService {
                 ...(memoryIndependentRemote ? { remoteContribution: memoryIndependentRemote } : {}),
               });
               if (memOutcome === 'written') serverChanged = true;
-              else if (memOutcome === 'intervening') preservedIntervening = true;
+              else if (memOutcome === 'intervening') {
+                preservedIntervening = true;
+                if (memoryIndependentRemote) {
+                  const afterMem = this.readLocalMemory();
+                  if (!afterMem.ok || (afterMem.value !== '' && afterMem.value !== memoryIndependentRemote && !afterMem.value.includes(memoryIndependentRemote))) {
+                    skippedScopes?.add('memory');
+                  }
+                }
+              }
             }
             next.memory = combined;
           } else {
@@ -2626,7 +2658,15 @@ export class SettingsSyncService {
               ...(memoryIndependentRemote ? { remoteContribution: memoryIndependentRemote } : {}),
             });
             if (memOutcome === 'written') serverChanged = true;
-            else if (memOutcome === 'intervening') preservedIntervening = true;
+            else if (memOutcome === 'intervening') {
+              preservedIntervening = true;
+              if (memoryIndependentRemote) {
+                const afterMem = this.readLocalMemory();
+                if (!afterMem.ok || (afterMem.value !== '' && afterMem.value !== memoryIndependentRemote && !afterMem.value.includes(memoryIndependentRemote))) {
+                  skippedScopes?.add('memory');
+                }
+              }
+            }
           }
           next.memory = mergedMemory;
         }
@@ -2687,6 +2727,7 @@ export class SettingsSyncService {
       removedSkillIds: [],
       preservedIntervening,
       memoryIndependentRemote,
+      memoryReplacedSharedBaseline,
     };
   }
 
@@ -2720,6 +2761,7 @@ export class SettingsSyncService {
     removedSkillIds: string[];
     preservedIntervening: boolean;
     memoryIndependentRemote?: string;
+    memoryReplacedSharedBaseline?: boolean;
   } {
     const next: CloudSettingsSyncPayload = { ...remote, schemaVersion: 1 };
     const appliedClient: Record<string, string | null> = {};
@@ -2727,6 +2769,7 @@ export class SettingsSyncService {
     let serverChanged = false;
     let preservedIntervening = false;
     let memoryIndependentRemote: string | undefined;
+    let memoryReplacedSharedBaseline = false;
     const removedSkillIds: string[] = [];
 
     const replaceLocalScopes = pendingReplaceLocalScopes ?? new Set<SnapshotScopeKey>();
@@ -2871,6 +2914,7 @@ export class SettingsSyncService {
       if (singleInitScopes.memory) {
         next.memory = initResult.mergedPayload.memory;
         memoryIndependentRemote = initResult.memoryIndependentRemote;
+        memoryReplacedSharedBaseline = Boolean(initResult.memoryReplacedSharedBaseline);
       }
       if (singleInitScopes.skills) next.skills = initResult.mergedPayload.skills;
     }
@@ -3132,6 +3176,7 @@ export class SettingsSyncService {
       removedSkillIds,
       preservedIntervening,
       memoryIndependentRemote,
+      memoryReplacedSharedBaseline,
     };
   }
 
@@ -3522,6 +3567,7 @@ export class SettingsSyncService {
         //   a stale combined target before reconciliation; preserve explicit local clears, or
         //   route to `pendingInitSet` so `mergeInitialPayload` recomputes against latest cloud +
         //   latest local without losing either peer edits or local text!
+        let pendingMemoryIntervening = false;
         if (
           file.scopes.memory
           && file.pendingMemoryCommit
@@ -3529,6 +3575,21 @@ export class SettingsSyncService {
           && strategy === 'merge'
           && !rejectedRemoteScopes.has('memory')
         ) {
+          const hadNoBaseline = !file.lastSyncedPayload;
+          const anchorMemoryBaseline = (anchor: string) => {
+            if (hadNoBaseline) {
+              for (const key of SNAPSHOT_SCOPE_KEYS) {
+                if (key !== 'memory' && file.scopes[key]) {
+                  pendingInitSet.add(key);
+                }
+              }
+            }
+            file = {
+              ...file,
+              lastSyncedPayload: { ...(file.lastSyncedPayload ?? { schemaVersion: 1 }), memory: anchor },
+              pendingMemoryCommit: null,
+            };
+          };
           const pendingMem = file.pendingMemoryCommit;
           const remoteMatchesTarget =
             typeof remotePayload.memory === 'string' && remotePayload.memory === pendingMem.targetText;
@@ -3597,15 +3658,12 @@ export class SettingsSyncService {
               skippedScopes.add('memory');
               rejectedRemoteScopes.add('memory');
               this.activePendingMemoryCommit = { ...pendingMem };
+              pendingMemoryIntervening = true;
             } else {
               pendingInitSet.delete('memory');
               pendingReplaceLocalSet.delete('memory');
               pendingReconcileSet.add('memory');
-              file = {
-                ...file,
-                lastSyncedPayload: { ...(file.lastSyncedPayload ?? { schemaVersion: 1 }), memory: anchorMemory },
-                pendingMemoryCommit: null,
-              };
+              anchorMemoryBaseline(anchorMemory);
             }
           };
           const commitPendingInstalled = () => {
@@ -3616,21 +3674,13 @@ export class SettingsSyncService {
             } else {
               pendingReconcileSet.delete('memory');
             }
-            file = {
-              ...file,
-              lastSyncedPayload: { ...(file.lastSyncedPayload ?? { schemaVersion: 1 }), memory: pendingMem.targetText },
-              pendingMemoryCommit: null,
-            };
+            anchorMemoryBaseline(pendingMem.targetText);
           };
           const commitPendingUserChanged = () => {
             pendingInitSet.delete('memory');
             pendingReplaceLocalSet.delete('memory');
             pendingReconcileSet.add('memory');
-            file = {
-              ...file,
-              lastSyncedPayload: { ...(file.lastSyncedPayload ?? { schemaVersion: 1 }), memory: pendingMem.targetText },
-              pendingMemoryCommit: null,
-            };
+            anchorMemoryBaseline(pendingMem.targetText);
           };
           if (!curMem.ok) {
             warnings.push(curMem.error);
@@ -3646,11 +3696,7 @@ export class SettingsSyncService {
               const anchor = typeof remotePayload.memory === 'string' && remotePayload.memory !== ''
                 ? remotePayload.memory
                 : pendingMem.targetText;
-              file = {
-                ...file,
-                lastSyncedPayload: { ...(file.lastSyncedPayload ?? { schemaVersion: 1 }), memory: anchor },
-                pendingMemoryCommit: null,
-              };
+              anchorMemoryBaseline(anchor);
             } else if (
               (pendingMem.remoteContribution
                 && pendingMem.baselineText !== undefined
@@ -3674,6 +3720,18 @@ export class SettingsSyncService {
                 commitPendingUserChanged();
               }
             } else if (
+              pendingMem.replacedSharedBaseline
+              && pendingMem.baselineText !== undefined
+              && remotePayload.memory === pendingMem.baselineText
+            ) {
+              // Local and cloud previously shared `baselineText`, and Attempt 2 tried to upload
+              // a local replacement but failed before cloud acceptance. Anchor to `baselineText`
+              // so subsequent local replacements upload cleanly without resurrecting `baselineText`.
+              pendingInitSet.delete('memory');
+              pendingReplaceLocalSet.delete('memory');
+              pendingReconcileSet.add('memory');
+              anchorMemoryBaseline(pendingMem.baselineText);
+            } else if (
               curMem.value === pendingMem.targetText
               && pendingMem.baselineText !== undefined
               && remotePayload.memory === pendingMem.baselineText
@@ -3681,11 +3739,7 @@ export class SettingsSyncService {
               pendingInitSet.delete('memory');
               pendingReplaceLocalSet.delete('memory');
               pendingReconcileSet.add('memory');
-              file = {
-                ...file,
-                lastSyncedPayload: { ...(file.lastSyncedPayload ?? { schemaVersion: 1 }), memory: pendingMem.baselineText ?? '' },
-                pendingMemoryCommit: null,
-              };
+              anchorMemoryBaseline(pendingMem.baselineText ?? '');
             } else {
               // Recompute initial merge cleanly against the latest remote text and current local
               // text so neither newer cloud edits nor intervening local edits are lost!
@@ -3701,7 +3755,19 @@ export class SettingsSyncService {
               const outcome = this.applyLocalMemory(pendingMem.targetText, curMem.value);
               if (outcome === 'written') pendingRemovalChanged = true;
               if (outcome === 'intervening') {
-                commitPendingUserChanged();
+                if (pendingMem.remoteContribution) {
+                  const afterMem = this.readLocalMemory();
+                  if (afterMem.ok && (afterMem.value === '' || afterMem.value === pendingMem.remoteContribution || afterMem.value.includes(pendingMem.remoteContribution))) {
+                    commitPendingUserChanged();
+                  } else {
+                    skippedScopes.add('memory');
+                    rejectedRemoteScopes.add('memory');
+                    this.activePendingMemoryCommit = { ...pendingMem };
+                    pendingMemoryIntervening = true;
+                  }
+                } else {
+                  commitPendingUserChanged();
+                }
               } else {
                 commitPendingInstalled();
               }
@@ -3735,11 +3801,7 @@ export class SettingsSyncService {
                 pendingInitSet.delete('memory');
                 pendingReplaceLocalSet.delete('memory');
                 pendingReconcileSet.add('memory');
-                file = {
-                  ...file,
-                  lastSyncedPayload: { ...(file.lastSyncedPayload ?? { schemaVersion: 1 }), memory: '' },
-                  pendingMemoryCommit: null,
-                };
+                anchorMemoryBaseline('');
               } else {
                 reconcileLocalEditWithRemote(currentRemote, currentRemote);
               }
@@ -4032,6 +4094,7 @@ export class SettingsSyncService {
             }
             const hasPendingLocalChanges =
               merged.preservedIntervening ||
+              pendingMemoryIntervening ||
               canonicalStringify(merged.mergedPayload) !== canonicalStringify(remotePayload) ||
               (!activityError && hasPendingActivity());
             return {
@@ -4090,7 +4153,7 @@ export class SettingsSyncService {
               ...(activity.importedCount > 0 ? { lastSyncedAt: new Date().toISOString() } : {}),
             }, activate);
           }
-          const hasPendingLocalChanges = hasLocalSettingsDrift || (!activityError && hasPendingActivity());
+          const hasPendingLocalChanges = hasLocalSettingsDrift || pendingMemoryIntervening || (!activityError && hasPendingActivity());
           return {
             action: reconciled.appliedClientSettings || activity.importedCount > 0 ? 'pulled' : 'noop',
             state,
@@ -4246,7 +4309,7 @@ export class SettingsSyncService {
               appliedClientSettings: finalAppliedClientSettings,
               syncedClientBaseline: extractClientBaseline(nextBaseline, file.scopes),
               serverChanged: commit.serverChanged || pendingRemovalChanged || activity.importedCount > 0,
-              ...(commit.hasInterveningLocalEdits ? { hasPendingLocalChanges: true } : {}),
+              ...(commit.hasInterveningLocalEdits || pendingMemoryIntervening ? { hasPendingLocalChanges: true } : {}),
             };
           }
           const commit = this.commitAcceptedMergeToDisk(
@@ -4304,7 +4367,7 @@ export class SettingsSyncService {
             appliedClientSettings: merged.appliedClientSettings,
             syncedClientBaseline: extractClientBaseline(nextBaseline, file.scopes),
             serverChanged: commit.serverChanged || pendingRemovalChanged || activity.importedCount > 0,
-            ...(commit.hasInterveningLocalEdits ? { hasPendingLocalChanges: true } : {}),
+            ...(commit.hasInterveningLocalEdits || pendingMemoryIntervening ? { hasPendingLocalChanges: true } : {}),
           };
         }
 
@@ -4384,6 +4447,7 @@ export class SettingsSyncService {
             appliedClientSettings: reconciled.appliedClientSettings,
             syncedClientBaseline: extractClientBaseline(nextBaseline, file.scopes),
             serverChanged: pendingRemovalChanged || activity.importedCount > 0,
+            ...(pendingMemoryIntervening ? { hasPendingLocalChanges: true } : {}),
           };
         }
 
@@ -4484,7 +4548,7 @@ export class SettingsSyncService {
           appliedClientSettings: finalAppliedClientSettings,
           syncedClientBaseline: extractClientBaseline(nextBaseline, file.scopes),
           serverChanged: activity.importedCount > 0 || commit.serverChanged || pendingRemovalChanged,
-          ...(commit.hasInterveningLocalEdits ? { hasPendingLocalChanges: true } : {}),
+          ...(commit.hasInterveningLocalEdits || pendingMemoryIntervening ? { hasPendingLocalChanges: true } : {}),
         };
       } catch (error) {
         if ((error as { bypassStaleCheck?: boolean })?.bypassStaleCheck) throw error;
@@ -4559,6 +4623,7 @@ export class SettingsSyncService {
       remoteMem: string,
       independentRemoteContribution: string | undefined,
       attemptExcludedScopes?: ReadonlySet<SnapshotScopeKey>,
+      replacedSharedBaseline = false,
     ) => {
       if (
         preserveRemoteIfLocalEmpty
@@ -4576,6 +4641,7 @@ export class SettingsSyncService {
           provenance: 'local-merge',
           baselineText: remoteMem,
           ...(independentRemoteContribution ? { remoteContribution: independentRemoteContribution } : {}),
+          ...(replacedSharedBaseline ? { replacedSharedBaseline: true } : {}),
           accountId,
         });
       } else {
@@ -4709,6 +4775,7 @@ export class SettingsSyncService {
     let appliedClientSettings: Record<string, string | null> | null = null;
     let retryRemovedSkillIds: string[] = [];
     let retryIndependentRemote: string | undefined;
+    let retryReplacedSharedBaseline = false;
 
     if (first.conflict.version === 0 || !first.conflict.payload) {
       merged = this.buildPayloadForPush(latestRemotePayload, scopes, clientSettings, false, warnings, skippedScopes, excludedScopes);
@@ -4734,6 +4801,7 @@ export class SettingsSyncService {
       appliedClientSettings = threeWay.appliedClientSettings;
       retryRemovedSkillIds = threeWay.removedSkillIds;
       retryIndependentRemote = threeWay.memoryIndependentRemote;
+      retryReplacedSharedBaseline = Boolean(threeWay.memoryReplacedSharedBaseline);
     } else if (preserveRemoteIfLocalEmpty) {
       const initial = this.mergeInitialPayload(
         latestRemotePayload,
@@ -4749,6 +4817,7 @@ export class SettingsSyncService {
       appliedClientSettings = initial.appliedClientSettings;
       retryRemovedSkillIds = initial.removedSkillIds;
       retryIndependentRemote = initial.memoryIndependentRemote;
+      retryReplacedSharedBaseline = Boolean(initial.memoryReplacedSharedBaseline);
     } else {
       merged = this.buildPayloadForPush(latestRemotePayload, scopes, clientSettings, false, warnings, skippedScopes, excludedScopes);
     }
@@ -4764,7 +4833,7 @@ export class SettingsSyncService {
       strictActiveSync: true,
     });
     const retryRemoteMemory = typeof latestRemotePayload.memory === 'string' ? latestRemotePayload.memory : '';
-    checkpointMemoryAttempt(merged, preRetryLocal, retryRemoteMemory, retryIndependentRemote, excludedScopes);
+    checkpointMemoryAttempt(merged, preRetryLocal, retryRemoteMemory, retryIndependentRemote, excludedScopes, retryReplacedSharedBaseline);
     const second = await this.pushCloudSnapshot(clerkToken, {
       expectedVersion: first.conflict.version,
       updatedByDevice: deviceLabel,

@@ -131,6 +131,7 @@ export function ConnectSettings({
   const syncState: ConnectSettingsSyncState = connect.sync ?? DEFAULT_SYNC_STATE;
   const envLoadSeqRef = useRef(0);
   const syncPreviewSeqRef = useRef(0);
+  const ownerOpGenRef = useRef(0);
   const activeUserIdRef = useRef<string | null>(auth.user?.id ?? null);
   activeUserIdRef.current = auth.user?.id ?? null;
   const getRelayTokenRef = useRef(auth.getRelayToken);
@@ -186,8 +187,9 @@ export function ConnectSettings({
       setEnvLoaded(false);
       setTunnelLimit(DEFAULT_MANAGED_TUNNEL_LIMIT);
       syncPreviewSeqRef.current += 1;
+      ownerOpGenRef.current += 1;
       setPendingEnablePreview(null);
-      setBusy((cur) => (cur === 'sync' ? '' : cur));
+      setBusy('');
       setConfirmClearSync(false);
       setConfirmRemoveId('');
     }
@@ -199,8 +201,9 @@ export function ConnectSettings({
 
   useEffect(() => {
     syncPreviewSeqRef.current += 1;
+    ownerOpGenRef.current += 1;
     setPendingEnablePreview(null);
-    setBusy((cur) => (cur === 'sync' ? '' : cur));
+    setBusy('');
     setConfirmClearSync(false);
     setConfirmRemoveId('');
     const currentUser = auth.user?.id ?? null;
@@ -219,10 +222,12 @@ export function ConnectSettings({
     }
     return () => {
       syncPreviewSeqRef.current += 1;
+      ownerOpGenRef.current += 1;
     };
   }, [auth.user?.id, connect.remote]);
 
   async function handleSignOut(fromPendingBanner = false) {
+    const opGen = ownerOpGenRef.current;
     setBusy('signout');
     setError('');
     let clearedRemoteCookie = false;
@@ -248,26 +253,31 @@ export function ConnectSettings({
         initialSteps: matchingPending?.steps,
       });
       clearedRemoteCookie = result.clearedRemoteCookie;
-      setPendingCleanup(null);
+      if (ownerOpGenRef.current === opGen) {
+        setPendingCleanup(null);
+      }
     } catch (e) {
       clearedRemoteCookie = Boolean((e as { clearedRemoteCookie?: boolean })?.clearedRemoteCookie);
-      setPendingCleanup(readPendingConnectCleanup());
-      setError(e instanceof Error ? e.message : String(e));
+      if (ownerOpGenRef.current === opGen) {
+        setPendingCleanup(readPendingConnectCleanup());
+        setError(e instanceof Error ? e.message : String(e));
+      }
     } finally {
       if (clearedRemoteCookie) {
-        setBusy('');
+        if (ownerOpGenRef.current === opGen) setBusy('');
         setActiveRemoteScope(null);
         window.location.reload();
       } else {
-        if (!connect.remote) await onChanged().catch(() => undefined);
-        setBusy('');
+        if (!connect.remote && ownerOpGenRef.current === opGen) await onChanged().catch(() => undefined);
+        if (ownerOpGenRef.current === opGen) setBusy('');
       }
     }
   }
 
   async function toggleThisComputer(nextEnabled: boolean, options?: { allowOtherAccount?: boolean }) {
     const initiatingUserId = auth.user?.id ?? null;
-    const isSameUser = () => !initiatingUserId || activeUserIdRef.current === initiatingUserId;
+    const opGen = ownerOpGenRef.current;
+    const isSameUser = () => ownerOpGenRef.current === opGen && (!initiatingUserId || activeUserIdRef.current === initiatingUserId);
     setBusy(nextEnabled ? 'link' : 'unlink');
     setError('');
     try {
@@ -327,6 +337,7 @@ export function ConnectSettings({
   }
 
   async function retryConnection() {
+    const opGen = ownerOpGenRef.current;
     setBusy('reconnect');
     setError('');
     try {
@@ -335,11 +346,11 @@ export function ConnectSettings({
       } else {
         await api('/connect/reconnect', {});
       }
-      await onChanged();
+      if (ownerOpGenRef.current === opGen) await onChanged();
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
+      if (ownerOpGenRef.current === opGen) setError(e instanceof Error ? e.message : String(e));
     } finally {
-      setBusy('');
+      if (ownerOpGenRef.current === opGen) setBusy('');
     }
   }
 
@@ -454,18 +465,23 @@ export function ConnectSettings({
   }
 
   async function handleClearCloudSync() {
+    const initiatingUserId = auth.user?.id ?? null;
+    const opGen = ownerOpGenRef.current;
+    const isSameUser = () => ownerOpGenRef.current === opGen && (!initiatingUserId || activeUserIdRef.current === initiatingUserId);
     setBusy('clear-sync');
     setError('');
     try {
-      const clerkToken = await auth.getRelayToken(connect.clerkJwtTemplate, auth.user?.id);
-      await clearCloudSync({ api, clerkToken, expectedUserId: auth.user?.id });
+      const clerkToken = await auth.getRelayToken(connect.clerkJwtTemplate, initiatingUserId ?? undefined);
+      if (!isSameUser()) return;
+      await clearCloudSync({ api, clerkToken, expectedUserId: initiatingUserId ?? undefined });
+      if (!isSameUser()) return;
       setConfirmClearSync(false);
       setPendingEnablePreview(null);
       await onChanged();
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
+      if (isSameUser()) setError(e instanceof Error ? e.message : String(e));
     } finally {
-      setBusy('');
+      if (ownerOpGenRef.current === opGen) setBusy('');
     }
   }
 
@@ -559,7 +575,8 @@ export function ConnectSettings({
 
   async function removeRemoteEnvironment(environmentId: string) {
     const initiatingUserId = auth.user?.id ?? null;
-    const isSameUser = () => !initiatingUserId || activeUserIdRef.current === initiatingUserId;
+    const opGen = ownerOpGenRef.current;
+    const isSameUser = () => ownerOpGenRef.current === opGen && (!initiatingUserId || activeUserIdRef.current === initiatingUserId);
     setBusy(`remove:${environmentId}`);
     setError('');
     try {

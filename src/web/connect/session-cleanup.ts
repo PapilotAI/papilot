@@ -3,7 +3,12 @@ import { setSwitchingMutationsBlocked } from '../api.ts';
 import { t } from '../i18n.ts';
 import { browserStorage } from '../storage.ts';
 import { canUseBrowserClerk, type ConnectAuthValue } from './provider.tsx';
-import { clearClientSyncBaseline, clearPendingAccountTransition, readClientSyncOwner } from './settings-sync.ts';
+import {
+  clearClientSyncBaseline,
+  clearPendingAccountTransition,
+  readClientSyncOwner,
+  readLastServerSyncOwner,
+} from './settings-sync.ts';
 
 export type ConnectApi = <T = any>(route: string, body?: unknown) => Promise<T>;
 
@@ -105,6 +110,7 @@ export async function signOutConnectSession({
 }): Promise<{ clearedRemoteCookie: boolean }> {
   let clearedRemoteCookie = false;
   const resolvedAccountId = accountId ?? auth.user?.id ?? null;
+  const initialBrowserOwner = readClientSyncOwner();
   const steps: PendingConnectCleanup['steps'] = { ...(initialSteps ?? {}) };
   const cleanupErrors: Error[] = [];
   const isDeviceOAuth = !connect.remote && !canUseBrowserClerk(connect.clerkPublishableKey);
@@ -123,7 +129,14 @@ export async function signOutConnectSession({
         cleanupErrors.push(error instanceof Error ? error : new Error(String(error)));
       }
       if (auth.signedIn) {
-        if (resolvedAccountId && auth.user?.id && auth.user.id !== resolvedAccountId) {
+        const currentBrowserOwner = readClientSyncOwner();
+        if (
+          resolvedAccountId
+          && (
+            (auth.user?.id && auth.user.id !== resolvedAccountId)
+            || (currentBrowserOwner && currentBrowserOwner !== initialBrowserOwner && currentBrowserOwner !== resolvedAccountId)
+          )
+        ) {
           throw Object.assign(
             new Error(t('The signed-in Papilot Connect account changed. Refresh and try again.')),
             { status: 409 },
@@ -233,7 +246,14 @@ export async function signOutConnectSession({
         // whenever live `auth.signedIn` is true (ignoring any stale cached `authSignedOut`
         // flag from an earlier attempt before the user signed back in).
         if (auth.signedIn) {
-          if (resolvedAccountId && auth.user?.id && auth.user.id !== resolvedAccountId) {
+          const currentBrowserOwner = readClientSyncOwner();
+          if (
+            resolvedAccountId
+            && (
+              (auth.user?.id && auth.user.id !== resolvedAccountId)
+              || (currentBrowserOwner && currentBrowserOwner !== initialBrowserOwner && currentBrowserOwner !== resolvedAccountId)
+            )
+          ) {
             throw Object.assign(
               new Error(t('The signed-in Papilot Connect account changed. Refresh and try again.')),
               { status: 409 },
@@ -258,10 +278,12 @@ export async function signOutConnectSession({
       throw cleanupErrors[0]!;
     }
     const currentBrowserOwner = readClientSyncOwner();
+    const lastServerOwner = readLastServerSyncOwner();
+    const effectiveOwner = currentBrowserOwner ?? lastServerOwner;
     const sameAccountActive =
       !resolvedAccountId
       || (
-        (!currentBrowserOwner || currentBrowserOwner === resolvedAccountId)
+        (!effectiveOwner || effectiveOwner === resolvedAccountId)
         && (!auth.user?.id || auth.user.id === resolvedAccountId)
       );
     if (sameAccountActive) {
@@ -276,7 +298,24 @@ export async function signOutConnectSession({
   } catch (error) {
     if (!clearedRemoteCookie) setSwitchingMutationsBlocked('');
     const err = error instanceof Error ? error : new Error(String(error));
-    if (!isAccountChangedError(err)) {
+    const currentBrowserOwner = readClientSyncOwner();
+    const lastServerOwner = readLastServerSyncOwner();
+    const effectiveOwner = currentBrowserOwner ?? lastServerOwner;
+    const existingPending = readPendingConnectCleanup();
+    const existingBelongsToOther = Boolean(
+      existingPending
+      && existingPending.accountId
+      && resolvedAccountId
+      && existingPending.accountId !== resolvedAccountId,
+    );
+    const otherAccountTookOver = Boolean(
+      resolvedAccountId
+      && (
+        (effectiveOwner && effectiveOwner !== resolvedAccountId)
+        || (auth.user?.id && auth.user.id !== resolvedAccountId)
+      ),
+    );
+    if (!isAccountChangedError(err) && !existingBelongsToOther && !otherAccountTookOver) {
       savePendingConnectCleanup({
         reason,
         accountId: resolvedAccountId,

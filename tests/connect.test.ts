@@ -13323,3 +13323,494 @@ test('Astra Pass 20 regressions: 409 peer-recreated skill overwrite persistence,
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('Astra Pass 21 regressions: checkpoint replay intervening edit, pull-only initial intervening edit, double/oversized remerge, failed 409 shared-baseline retry, and delayed sign-out ownership guards', async () => {
+  const {
+    signOutConnectSession,
+    readPendingConnectCleanup,
+    savePendingConnectCleanup,
+    clearPendingConnectCleanup,
+  } = await import('../src/web/connect/session-cleanup.ts');
+  const {
+    bindClientSyncAccount,
+    readClientSyncOwner,
+    readLastServerSyncOwner,
+  } = await import('../src/web/connect/settings-sync.ts');
+
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'papilot-connect-p21-'));
+  const relayUrl = 'https://relay.pass21.local';
+  const csrf = 'csrf-p21';
+  const makeJwt = (sub: string) =>
+    `${Buffer.from(JSON.stringify({ alg: 'RS256', typ: 'JWT' })).toString('base64url')}.${Buffer.from(
+      JSON.stringify({ sub, exp: Math.floor(Date.now() / 1000) + 3600 }),
+    ).toString('base64url')}.sig`;
+  const decodeSub = (auth: string | null) => {
+    if (!auth?.startsWith('Bearer ')) return 'unknown';
+    try {
+      return (JSON.parse(Buffer.from(auth.slice(7).split('.')[1]!, 'base64url').toString('utf8')) as { sub?: string }).sub ?? 'unknown';
+    } catch { return 'unknown'; }
+  };
+
+  interface CloudBox {
+    version: number;
+    clearGeneration: number;
+    payload: Record<string, unknown> | null;
+  }
+  const clouds = new Map<string, CloudBox>();
+  const getCloud = (sub: string): CloudBox => {
+    let box = clouds.get(sub);
+    if (!box) {
+      box = { version: 0, clearGeneration: 0, payload: null };
+      clouds.set(sub, box);
+    }
+    return box;
+  };
+  let onPostHook: ((sub: string, body: { expectedVersion: number; payload: Record<string, unknown> }) => '500' | void) | null = null;
+
+  const mockFetch: typeof fetch = async (input, init) => {
+    const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+    const parsed = new URL(url);
+    const method = (init?.method ?? 'GET').toUpperCase();
+    const headers = new Headers(init?.headers);
+    const sub = decodeSub(headers.get('authorization'));
+    const box = getCloud(sub);
+    if (parsed.pathname === '/v1/client/settings-sync' && method === 'GET') {
+      return new Response(JSON.stringify({
+        version: box.version,
+        clearGeneration: box.clearGeneration,
+        payload: box.payload,
+        updatedAt: box.version > 0 ? new Date().toISOString() : null,
+        updatedByDevice: box.version > 0 ? 'Peer' : null,
+      }), { status: 200, headers: { 'content-type': 'application/json' } });
+    }
+    if (parsed.pathname === '/v1/client/settings-sync' && method === 'POST') {
+      const body = JSON.parse(String(init?.body ?? '{}')) as { expectedVersion: number; payload: Record<string, unknown> };
+      const hookResult = onPostHook?.(sub, body);
+      if (hookResult === '500') {
+        return new Response(JSON.stringify({ error: 'temporary relay outage' }), {
+          status: 500,
+          headers: { 'content-type': 'application/json' },
+        });
+      }
+      if (body.expectedVersion !== box.version) {
+        return new Response(JSON.stringify({
+          error: 'version conflict',
+          version: box.version,
+          clearGeneration: box.clearGeneration,
+          payload: box.payload,
+          updatedAt: new Date().toISOString(),
+          updatedByDevice: 'Peer',
+        }), { status: 409, headers: { 'content-type': 'application/json' } });
+      }
+      box.version += 1;
+      box.payload = body.payload;
+      return new Response(JSON.stringify({
+        version: box.version,
+        clearGeneration: box.clearGeneration,
+        updatedAt: new Date().toISOString(),
+        updatedByDevice: 'ThisMac',
+      }), { status: 200, headers: { 'content-type': 'application/json' } });
+    }
+    if (parsed.pathname === '/v1/client/activity-sync') {
+      return new Response(JSON.stringify(
+        method === 'GET' ? { events: [], nextSeq: 0, hasMore: false, totalCount: 0 } : { accepted: 0, latestSeq: 0 },
+      ), { status: 200, headers: { 'content-type': 'application/json' } });
+    }
+    return new Response(JSON.stringify({ error: `unexpected ${method} ${url}` }), { status: 404, headers: { 'content-type': 'application/json' } });
+  };
+
+  const dataDir = path.join(dir, 'host');
+  const memDir = path.join(dataDir, 'memory');
+  const skillsDir = path.join(dataDir, 'skills');
+  fs.mkdirSync(memDir, { recursive: true });
+  fs.mkdirSync(skillsDir, { recursive: true });
+  const runtime = await createRuntime(dataDir);
+  const memory = new Memory({ user: memDir });
+  const skillsLib = new SkillLibrary({ builtin: path.join(dataDir, 'builtin'), user: skillsDir });
+  const connect = new ConnectService({
+    dataDir,
+    version: '0.16.0',
+    label: 'Host-P21',
+    getLocalOrigin: () => 'http://127.0.0.1:7728',
+    config: {
+      enabled: true,
+      relayUrl,
+      clerkPublishableKey: 'pk_test_Y2xlcmsuZXhhbXBsZS5jb20k',
+      clerkFrontendApiUrl: '',
+      clerkJwtTemplate: 'papilot-relay',
+      clerkOAuthClientId: '',
+      hostedAppUrl: '',
+    },
+    store: runtime.store,
+    getMemory: () => memory,
+    skillLibrary: skillsLib,
+    fetcher: mockFetch,
+  });
+  const app = await buildApp({
+    store: runtime.store,
+    workspace: runtime.workspace,
+    manuscripts: runtime.manuscripts,
+    changes: runtime.changes,
+    serialGit: gitQueue(),
+    dist: path.join(dataDir, 'dist'),
+    version: '0.16.0',
+    connect,
+    csrf,
+    listener: { kind: 'local', port: 7728, publicOrigin: '', owner: '' },
+  });
+  connect.bindSettingsSources({ store: runtime.store, getMemory: () => memory, skillLibrary: skillsLib });
+
+  const memFile = path.join(memDir, 'memory.md');
+  const syncAny = connect.sync as unknown as { applyLocalMemory: (t: string, e?: string) => string };
+  const origApplyMem = syncAny.applyLocalMemory.bind(connect.sync);
+
+  try {
+    // --- 1. P1 #1: Checkpoint replay intervening edit retains acknowledged checkpoint and preserves REMOTE ---
+    const tok1 = makeJwt('user_p21_1');
+    const c1 = getCloud('user_p21_1');
+    c1.version = 1;
+    c1.payload = { schemaVersion: 1, preferences: { client: {}, server: {} }, shortcuts: { client: {} }, memory: 'REMOTE', skills: {} };
+    fs.writeFileSync(memFile, 'LOCAL', 'utf8');
+    let failInitialWrite = true;
+    let injectReplayIntervening = false;
+    syncAny.applyLocalMemory = (text: string, expectedPrev?: string) => {
+      if (failInitialWrite && text === 'REMOTE\n\nLOCAL') {
+        failInitialWrite = false;
+        throw new Error('simulated disk write failure');
+      }
+      if (injectReplayIntervening && text === 'REMOTE\n\nLOCAL') {
+        injectReplayIntervening = false;
+        fs.writeFileSync(memFile, 'REVISED', 'utf8');
+      }
+      return origApplyMem(text, expectedPrev);
+    };
+    try {
+      const act1 = await app.inject({
+        method: 'POST',
+        url: '/api/connect/sync/now',
+        headers: { host: '127.0.0.1:7728', 'x-papilot-token': csrf },
+        payload: { clerkToken: tok1, expectedUserId: 'user_p21_1', mode: 'auto', strategy: 'merge', activate: true },
+      });
+      assert.equal(act1.statusCode, 200, act1.body);
+      assert.equal((c1.payload as { memory?: string }).memory, 'REMOTE\n\nLOCAL');
+      assert.equal(fs.readFileSync(memFile, 'utf8'), 'LOCAL');
+
+      injectReplayIntervening = true;
+      const retry1a = await app.inject({
+        method: 'POST',
+        url: '/api/connect/sync/now',
+        headers: { host: '127.0.0.1:7728', 'x-papilot-token': csrf },
+        payload: { clerkToken: tok1, expectedUserId: 'user_p21_1', mode: 'push' },
+      });
+      assert.equal(retry1a.statusCode, 200, retry1a.body);
+      assert.equal(retry1a.json().hasPendingLocalChanges, true, 'P1 #1: Replay intervening edit must report pending local changes');
+      assert.equal((c1.payload as { memory?: string }).memory, 'REMOTE\n\nLOCAL', 'P1 #1: Replay intervening edit must NOT overwrite cloud with bare REVISED');
+      assert.equal(fs.readFileSync(memFile, 'utf8'), 'REVISED');
+
+      const retry1b = await app.inject({
+        method: 'POST',
+        url: '/api/connect/sync/now',
+        headers: { host: '127.0.0.1:7728', 'x-papilot-token': csrf },
+        payload: { clerkToken: tok1, expectedUserId: 'user_p21_1', mode: 'push' },
+      });
+      assert.equal(retry1b.statusCode, 200, retry1b.body);
+      assert.equal(fs.readFileSync(memFile, 'utf8'), 'REMOTE\n\nREVISED', 'P1 #1: Follow-up push must preserve REMOTE alongside REVISED on disk');
+      assert.equal((c1.payload as { memory?: string }).memory, 'REMOTE\n\nREVISED', 'P1 #1: Follow-up push must upload REMOTE\\n\\nREVISED');
+    } finally {
+      syncAny.applyLocalMemory = origApplyMem;
+    }
+
+    // --- 2. P1 #2: Pull-only initial merge intervening edit retains pending init and preserves REMOTE ---
+    connect.clearConfirmedBrowserAccount();
+    connect.sync.resetSyncCursor();
+    const tok2 = makeJwt('user_p21_2');
+    const c2 = getCloud('user_p21_2');
+    c2.version = 1;
+    c2.payload = { schemaVersion: 1, preferences: { client: {}, server: {} }, shortcuts: { client: {} }, memory: 'REMOTE', skills: {} };
+    fs.writeFileSync(memFile, 'LOCAL', 'utf8');
+    let injectedPullIntervening = false;
+    syncAny.applyLocalMemory = (text: string, expectedPrev?: string) => {
+      if (!injectedPullIntervening && text === 'REMOTE\n\nLOCAL') {
+        injectedPullIntervening = true;
+        fs.writeFileSync(memFile, 'REVISED', 'utf8');
+      }
+      return origApplyMem(text, expectedPrev);
+    };
+    try {
+      const pull2 = await app.inject({
+        method: 'POST',
+        url: '/api/connect/sync/now',
+        headers: { host: '127.0.0.1:7728', 'x-papilot-token': csrf },
+        payload: { clerkToken: tok2, expectedUserId: 'user_p21_2', mode: 'pull', strategy: 'merge', activate: true },
+      });
+      assert.equal(pull2.statusCode, 200, pull2.body);
+      assert.equal(injectedPullIntervening, true);
+      assert.equal(pull2.json().hasPendingLocalChanges, true);
+    } finally {
+      syncAny.applyLocalMemory = origApplyMem;
+    }
+    const push2 = await app.inject({
+      method: 'POST',
+      url: '/api/connect/sync/now',
+      headers: { host: '127.0.0.1:7728', 'x-papilot-token': csrf },
+      payload: { clerkToken: tok2, expectedUserId: 'user_p21_2', mode: 'push' },
+    });
+    assert.equal(push2.statusCode, 200, push2.body);
+    assert.equal(fs.readFileSync(memFile, 'utf8'), 'REMOTE\n\nREVISED', 'P1 #2: Follow-up push must preserve REMOTE with REVISED on disk');
+    assert.equal((c2.payload as { memory?: string }).memory, 'REMOTE\n\nREVISED', 'P1 #2: Follow-up push must upload REMOTE\\n\\nREVISED');
+
+    // --- 3a. P2 #3a: Second intervening edit during remerged write must NOT resurrect superseded LOCAL ---
+    connect.clearConfirmedBrowserAccount();
+    connect.sync.resetSyncCursor();
+    const tok3a = makeJwt('user_p21_3a');
+    const c3a = getCloud('user_p21_3a');
+    c3a.version = 1;
+    c3a.payload = { schemaVersion: 1, preferences: { client: {}, server: {} }, shortcuts: { client: {} }, memory: 'REMOTE', skills: {} };
+    fs.writeFileSync(memFile, 'LOCAL', 'utf8');
+    onPostHook = (sub) => {
+      if (sub === 'user_p21_3a') {
+        fs.writeFileSync(memFile, 'DRAFT', 'utf8');
+      }
+    };
+    let injectedSecondEdit = false;
+    syncAny.applyLocalMemory = (text: string, expectedPrev?: string) => {
+      if (!injectedSecondEdit && text === 'REMOTE\n\nDRAFT') {
+        injectedSecondEdit = true;
+        fs.writeFileSync(memFile, 'REVISED', 'utf8');
+      }
+      return origApplyMem(text, expectedPrev);
+    };
+    try {
+      const act3a = await app.inject({
+        method: 'POST',
+        url: '/api/connect/sync/now',
+        headers: { host: '127.0.0.1:7728', 'x-papilot-token': csrf },
+        payload: { clerkToken: tok3a, expectedUserId: 'user_p21_3a', mode: 'auto', strategy: 'merge', activate: true },
+      });
+      assert.equal(act3a.statusCode, 200, act3a.body);
+      assert.equal(injectedSecondEdit, true);
+    } finally {
+      onPostHook = null;
+      syncAny.applyLocalMemory = origApplyMem;
+    }
+    const push3a = await app.inject({
+      method: 'POST',
+      url: '/api/connect/sync/now',
+      headers: { host: '127.0.0.1:7728', 'x-papilot-token': csrf },
+      payload: { clerkToken: tok3a, expectedUserId: 'user_p21_3a', mode: 'push' },
+    });
+    assert.equal(push3a.statusCode, 200, push3a.body);
+    assert.equal(fs.readFileSync(memFile, 'utf8'), 'REMOTE\n\nREVISED', 'P2 #3a: Double intervening edit must NOT resurrect LOCAL on disk');
+    assert.equal((c3a.payload as { memory?: string }).memory, 'REMOTE\n\nREVISED', 'P2 #3a: Double intervening edit must upload REMOTE\\n\\nREVISED');
+
+    // --- 3b. P2 #3b: Oversized intervening remerge that later shrinks must NOT resurrect superseded LOCAL ---
+    connect.clearConfirmedBrowserAccount();
+    connect.sync.resetSyncCursor();
+    const tok3b = makeJwt('user_p21_3b');
+    const c3b = getCloud('user_p21_3b');
+    const remoteBig = `REM-${'R'.repeat(70_000)}`;
+    const localSmall = 'LOCAL-ORIG';
+    c3b.version = 1;
+    c3b.payload = { schemaVersion: 1, preferences: { client: {}, server: {} }, shortcuts: { client: {} }, memory: remoteBig, skills: {} };
+    fs.writeFileSync(memFile, localSmall, 'utf8');
+    onPostHook = (sub) => {
+      if (sub === 'user_p21_3b') {
+        fs.writeFileSync(memFile, `HUGE-${'H'.repeat(70_000)}`, 'utf8');
+      }
+    };
+    try {
+      const act3b = await app.inject({
+        method: 'POST',
+        url: '/api/connect/sync/now',
+        headers: { host: '127.0.0.1:7728', 'x-papilot-token': csrf },
+        payload: { clerkToken: tok3b, expectedUserId: 'user_p21_3b', mode: 'auto', strategy: 'merge', activate: true },
+      });
+      assert.equal(act3b.statusCode, 200, act3b.body);
+    } finally {
+      onPostHook = null;
+    }
+    fs.writeFileSync(memFile, 'SMALL', 'utf8');
+    const push3b = await app.inject({
+      method: 'POST',
+      url: '/api/connect/sync/now',
+      headers: { host: '127.0.0.1:7728', 'x-papilot-token': csrf },
+      payload: { clerkToken: tok3b, expectedUserId: 'user_p21_3b', mode: 'push' },
+    });
+    assert.equal(push3b.statusCode, 200, push3b.body);
+    assert.equal(fs.readFileSync(memFile, 'utf8'), `${remoteBig}\n\nSMALL`, 'P2 #3b: Shrunken oversized remerge must NOT resurrect LOCAL-ORIG on disk');
+    assert.equal((c3b.payload as { memory?: string }).memory, `${remoteBig}\n\nSMALL`, 'P2 #3b: Shrunken oversized remerge must NOT upload LOCAL-ORIG');
+
+    // --- 4. P2 #4: Failed Attempt 2 after 409 on shared memory must NOT resurrect LOCAL when user edits to FINAL ---
+    connect.clearConfirmedBrowserAccount();
+    connect.sync.resetSyncCursor();
+    const tok4 = makeJwt('user_p21_4');
+    const c4 = getCloud('user_p21_4');
+    c4.version = 1;
+    c4.payload = {
+      schemaVersion: 1,
+      preferences: { client: {}, server: {} },
+      shortcuts: { client: {} },
+      memory: 'LOCAL',
+      skills: {},
+    };
+    fs.writeFileSync(memFile, 'LOCAL', 'utf8');
+    let post4Count = 0;
+    onPostHook = (sub) => {
+      if (sub !== 'user_p21_4') return;
+      post4Count += 1;
+      if (post4Count === 1) {
+        // Peer bumps unrelated preference (causing 409) while user edits memory LOCAL -> REVISED
+        c4.version = 2;
+        c4.payload = {
+          schemaVersion: 1,
+          preferences: { client: { 'papilot:language': 'fr' }, server: {} },
+          shortcuts: { client: {} },
+          memory: 'LOCAL',
+          skills: {},
+        };
+        fs.writeFileSync(memFile, 'REVISED', 'utf8');
+      } else if (post4Count === 2) {
+        // Attempt 2 fails BEFORE cloud acceptance (cloud still holds LOCAL)
+        return '500';
+      }
+    };
+    try {
+      const failAct4 = await app.inject({
+        method: 'POST',
+        url: '/api/connect/sync/now',
+        headers: { host: '127.0.0.1:7728', 'x-papilot-token': csrf },
+        payload: {
+          clerkToken: tok4,
+          expectedUserId: 'user_p21_4',
+          mode: 'auto',
+          strategy: 'merge',
+          activate: true,
+          clientSettings: { 'papilot:theme': 'dark' },
+        },
+      });
+      assert.equal(failAct4.statusCode, 502, `Attempt 2 must fail with 502 before cloud acceptance (got ${failAct4.statusCode}: ${failAct4.body})`);
+      assert.equal(post4Count, 2, 'Both Attempt 1 (409) and Attempt 2 (500) must have executed');
+      assert.equal((c4.payload as { memory?: string }).memory, 'LOCAL');
+    } finally {
+      onPostHook = null;
+    }
+    fs.writeFileSync(memFile, 'FINAL', 'utf8');
+    const retry4 = await app.inject({
+      method: 'POST',
+      url: '/api/connect/sync/now',
+      headers: { host: '127.0.0.1:7728', 'x-papilot-token': csrf },
+      payload: {
+        clerkToken: tok4,
+        expectedUserId: 'user_p21_4',
+        mode: 'auto',
+        strategy: 'merge',
+        activate: true,
+        clientSettings: { 'papilot:theme': 'dark' },
+      },
+    });
+    assert.equal(retry4.statusCode, 200, retry4.body);
+    assert.equal(fs.readFileSync(memFile, 'utf8'), 'FINAL', 'P2 #4: Recovery after failed Attempt 2 must NOT resurrect shared LOCAL on disk');
+    assert.equal((c4.payload as { memory?: string }).memory, 'FINAL', 'P2 #4: Recovery after failed Attempt 2 must upload FINAL');
+
+    // --- 5. P2 #5: Delayed sign-out failure/completion must NOT clobber B's deferred cleanup or lastServerOwner ---
+    const memStorage = new Map<string, string>();
+    const prevStorage = (globalThis as { localStorage?: unknown }).localStorage;
+    (globalThis as { localStorage?: unknown }).localStorage = {
+      getItem: (k: string) => memStorage.get(k) ?? null,
+      setItem: (k: string, v: string) => { memStorage.set(k, v); },
+      removeItem: (k: string) => { memStorage.delete(k); },
+      clear: () => { memStorage.clear(); },
+      get length() { return memStorage.size; },
+      key: (i: number) => [...memStorage.keys()][i] ?? null,
+    };
+    try {
+      clearPendingConnectCleanup();
+      // Case 5a: Tab A (stale closure with auth.user = user_A) begins signing out; while auth.signOut is
+      // in flight, Tab B signs in as user_B and records a deferred delete-account cleanup, then Tab A's
+      // signOut fails with a non-409 network error -> MUST NOT overwrite B's deferred cleanup record!
+      bindClientSyncAccount('user_A');
+      await assert.rejects(
+        () => signOutConnectSession({
+          connect: {
+            enabled: true,
+            remote: false,
+            linked: false,
+            relayUrl,
+            clerkPublishableKey: 'pk_test_Y2xlcmsuZXhhbXBsZS5jb20k',
+            clerkJwtTemplate: 'papilot-relay',
+            environmentId: 'env-1',
+            cloudUserId: null,
+            activeRemote: null,
+          } as never,
+          api: (async (route: string) => {
+            if (route === '/connect/sign-out') return { ok: true, lockId: 'lock-5a', steps: { unlinked: true, proxyCleared: true, syncReset: true, oauthSignedOut: true } };
+            return { ok: true };
+          }) as never,
+          auth: {
+            signedIn: true,
+            user: { id: 'user_A', name: 'A', email: 'a@example.com', imageUrl: '' },
+            getRelayToken: async () => makeJwt('user_A'),
+            signOut: async () => {
+              // Another tab signs in as B and records B's deferred delete-account cleanup while A's signOut is in flight!
+              bindClientSyncAccount('user_B');
+              savePendingConnectCleanup({
+                reason: 'delete-account',
+                accountId: 'user_B',
+                environmentId: 'env-1',
+                steps: { unlinked: true, proxyCleared: true, syncReset: true, authSignedOut: false },
+                message: 'Clerk delete pending',
+              });
+              throw Object.assign(new Error('network error'), { status: 500 });
+            },
+          },
+          accountId: 'user_A',
+        }),
+        /network error/i,
+      );
+      const survivingCleanup = readPendingConnectCleanup();
+      assert.equal(survivingCleanup?.accountId, 'user_B', 'P2 #5a: Delayed A failure must NOT overwrite B pending cleanup');
+      assert.equal(survivingCleanup?.reason, 'delete-account', 'P2 #5a: B deferred delete-account cleanup must stay intact');
+
+      // Case 5b: B is externally signed out (active owner null, lastServerOwner = user_B); delayed A sign-out succeeds -> MUST NOT clear B's lastServerOwner!
+      clearPendingConnectCleanup();
+      bindClientSyncAccount('user_B');
+      bindClientSyncAccount(null);
+      assert.equal(readClientSyncOwner(), null);
+      assert.equal(readLastServerSyncOwner(), 'user_B');
+      await signOutConnectSession({
+        connect: {
+          enabled: true,
+          remote: false,
+          linked: false,
+          relayUrl,
+          clerkPublishableKey: 'pk_test_Y2xlcmsuZXhhbXBsZS5jb20k',
+          clerkJwtTemplate: 'papilot-relay',
+          environmentId: 'env-1',
+          cloudUserId: null,
+          activeRemote: null,
+        } as never,
+        api: (async (route: string) => {
+          if (route === '/connect/sign-out') return { ok: true, lockId: 'lock-p21', steps: { unlinked: true, proxyCleared: true, syncReset: true, oauthSignedOut: true } };
+          return { ok: true };
+        }) as never,
+        auth: {
+          signedIn: false,
+          user: null,
+          getRelayToken: async () => '',
+          signOut: async () => undefined,
+        },
+        accountId: 'user_A',
+      });
+      assert.equal(readLastServerSyncOwner(), 'user_B', 'P2 #5b: Delayed A sign-out completion must NOT clear B lastServerOwner');
+    } finally {
+      (globalThis as { localStorage?: unknown }).localStorage = prevStorage;
+    }
+  } finally {
+    onPostHook = null;
+    await connect.close();
+    await app.close();
+    await runtime.workspace.close();
+    runtime.store.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
