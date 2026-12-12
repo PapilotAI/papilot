@@ -2549,6 +2549,7 @@ export class SettingsSyncService {
     interveningOrigin?: LocalDiskSnapshot,
     partialWriteScopes?: Set<SnapshotScopeKey>,
     sharedMemoryBaseline?: string,
+    preAttemptRemoteMemory?: string,
   ): {
     mergedPayload: CloudSettingsSyncPayload;
     appliedClientSettings: Record<string, string | null> | null;
@@ -2682,14 +2683,18 @@ export class SettingsSyncService {
           }
         } else if (
           interveningOrigin
+          && origMemory !== undefined
+          && localMemory === origMemory
           && sharedMemoryBaseline !== undefined
-          && localMemory === sharedMemoryBaseline
+          && origMemory === sharedMemoryBaseline
+          && preAttemptRemoteMemory === sharedMemoryBaseline
           && remoteMemory !== sharedMemoryBaseline
         ) {
-          // 409 retry: local and remote originally shared `sharedMemoryBaseline`, local remained
-          // unchanged, and a peer modified or cleared cloud memory during Attempt 1: adopt the
-          // peer's latest memory (including explicit `''` clear) as the accepted payload, while
-          // extracting ONLY boundary-aligned peer additions as `memoryIndependentRemote`.
+          // 409 retry: local and remote ACTUALLY shared `sharedMemoryBaseline` before Attempt 1,
+          // local stayed unchanged during Attempt 1, and a peer modified or cleared cloud memory
+          // during Attempt 1: adopt the peer's latest memory (including explicit `''` clear) as
+          // the accepted payload, while extracting ONLY boundary-aligned peer additions as
+          // `memoryIndependentRemote`.
           next.memory = remoteMemory;
           if (remoteMemory) {
             const baseMatch = findMemoryBlockMatch(remoteMemory, sharedMemoryBaseline);
@@ -2726,6 +2731,45 @@ export class SettingsSyncService {
           // preserve the replacement without prepending the superseded shared value.
           next.memory = localMemory;
           memoryReplacedSharedBaseline = true;
+        } else if (
+          localMemory && remoteMemory && localMemory !== remoteMemory
+          && !(interveningOrigin && origMemory !== undefined && localMemory !== origMemory)
+          && (containsMemoryBlock(localMemory, remoteMemory) || containsMemoryBlock(remoteMemory, localMemory))
+        ) {
+          // Whole-value boundary-aligned containment (checked BEFORE shared-baseline subtraction
+          // so re-enabling with `OLD\n\nMINE` vs `OLD\n\nMINE\n\nPEER` never duplicates `MINE`):
+          const localContainsRemote = containsMemoryBlock(localMemory, remoteMemory);
+          const combined = localContainsRemote ? localMemory : remoteMemory;
+          if (Buffer.byteLength(combined, 'utf8') <= MAX_MEMORY_BYTES) {
+            if (!localContainsRemote) {
+              const localMatch = findMemoryBlockMatch(remoteMemory, localMemory);
+              const peerAdditions = localMatch
+                ? [localMatch.prefix, localMatch.suffix].filter(Boolean).join('\n\n')
+                : remoteMemory;
+              if (peerAdditions) memoryIndependentRemote = peerAdditions;
+            }
+            if (commitLocal) {
+              const memOutcome = this.tryApplyLocalMemory(combined, warnings, skippedScopes, localMemory, {
+                provenance: combined === remoteMemory ? 'cloud-accepted' : 'local-merge',
+                ...(combined !== remoteMemory ? { baselineText: remoteMemory } : {}),
+                ...(memoryIndependentRemote ? { remoteContribution: memoryIndependentRemote } : {}),
+              });
+              if (memOutcome === 'written') serverChanged = true;
+              else if (memOutcome === 'intervening') {
+                preservedIntervening = true;
+                if (memoryIndependentRemote) {
+                  const afterMem = this.readLocalMemory();
+                  if (!afterMem.ok || (afterMem.value !== '' && afterMem.value !== memoryIndependentRemote && !containsMemoryBlock(afterMem.value, memoryIndependentRemote))) {
+                    skippedScopes?.add('memory');
+                  }
+                }
+              }
+            }
+            next.memory = combined;
+          } else {
+            warnings?.push('Personal memory exceeds the sync size limit.');
+            skippedScopes?.add('memory');
+          }
         } else if (
           sharedMemoryBaseline !== undefined
           && localMemory !== sharedMemoryBaseline
@@ -2813,7 +2857,7 @@ export class SettingsSyncService {
           }
         } else {
           const mergedMemory = remoteMemory || localMemory;
-          if (sharedMemoryBaseline !== undefined && localMemory !== sharedMemoryBaseline) {
+          if (sharedMemoryBaseline !== undefined && localMemory !== sharedMemoryBaseline && localMemory !== '') {
             memoryReplacedSharedBaseline = true;
           }
           if (remoteMemory && !localMemory) {
@@ -2922,6 +2966,7 @@ export class SettingsSyncService {
     pendingReplaceLocalScopes?: ReadonlySet<SnapshotScopeKey>,
     partialWriteScopes?: Set<SnapshotScopeKey>,
     sharedMemoryBaseline?: string,
+    preAttemptRemoteMemory?: string,
   ): {
     mergedPayload: CloudSettingsSyncPayload;
     appliedClientSettings: Record<string, string | null> | null;
@@ -3070,7 +3115,7 @@ export class SettingsSyncService {
         skills: scopes.skills && initScopes.has('skills') && !replaceLocalScopes.has('skills') && !excludedScopes?.has('skills'),
         statistics: false,
       };
-      const initResult = this.mergeInitialPayload(remote, singleInitScopes, clientSettings, warnings, skippedScopes, excludedScopes, commitLocal, interveningOrigin, partialWriteScopes, sharedMemoryBaseline);
+      const initResult = this.mergeInitialPayload(remote, singleInitScopes, clientSettings, warnings, skippedScopes, excludedScopes, commitLocal, interveningOrigin, partialWriteScopes, sharedMemoryBaseline, preAttemptRemoteMemory);
       if (initResult.serverChanged) serverChanged = true;
       if (initResult.preservedIntervening) preservedIntervening = true;
       if (initResult.appliedClientSettings) {
@@ -3233,8 +3278,40 @@ export class SettingsSyncService {
       } else {
         const l = localMemoryRes.value;
         if (l !== b) {
-          next.memory = l;
+          if (sharedMemoryBaseline !== undefined && b === sharedMemoryBaseline && r !== b && l !== '' && r !== '' && l !== r) {
+            // Recovery 409 conflict: local replaced the recovered shared baseline while cloud
+            // simultaneously gained peer changes (`r`): strip superseded `sharedMemoryBaseline`
+            // from peer additions when boundary-aligned so peer additions are never dropped!
+            const baseMatch = findMemoryBlockMatch(r, sharedMemoryBaseline);
+            const effectiveRemote = baseMatch
+              ? [baseMatch.prefix, baseMatch.suffix]
+                  .filter(Boolean)
+                  .filter(part => !containsMemoryBlock(l, part))
+                  .join('\n\n')
+              : (!containsMemoryBlock(l, r) ? r : '');
+            const combined = effectiveRemote ? `${effectiveRemote.trimEnd()}\n\n${l.trimStart()}` : l;
+            if (Buffer.byteLength(combined, 'utf8') <= MAX_MEMORY_BYTES) {
+              if (effectiveRemote) memoryIndependentRemote = effectiveRemote;
+              memoryReplacedSharedBaseline = true;
+              next.memory = combined;
+            } else {
+              warnings?.push('Personal memory exceeds the sync size limit.');
+              skippedScopes?.add('memory');
+            }
+          } else {
+            if (sharedMemoryBaseline !== undefined && b === sharedMemoryBaseline) {
+              memoryReplacedSharedBaseline = true;
+            }
+            next.memory = l;
+          }
         } else if (r !== b) {
+          if (sharedMemoryBaseline !== undefined && b === sharedMemoryBaseline && r) {
+            const baseMatch = findMemoryBlockMatch(r, sharedMemoryBaseline);
+            const peerAdditions = baseMatch
+              ? [baseMatch.prefix, baseMatch.suffix].filter(Boolean).join('\n\n')
+              : r;
+            if (peerAdditions) memoryIndependentRemote = peerAdditions;
+          }
           if (commitLocal) {
             const memOutcome = this.tryApplyLocalMemory(r, warnings, skippedScopes, l);
             if (memOutcome === 'written') serverChanged = true;
@@ -3618,6 +3695,12 @@ export class SettingsSyncService {
           // clear-generation boundary so reactivation never leaves deleted pre-clear rows behind
           // (locally authored events with source_account_id IS NULL are preserved).
           this.getStore()?.clearImportedActivity();
+          const keepCurrentGenCheckpoint = Boolean(
+            !cloudIsCleared
+            && file.pendingMemoryCommit
+            && file.pendingMemoryCommit.clearGeneration === remoteClearGen
+            && (!file.pendingMemoryCommit.accountId || file.pendingMemoryCommit.accountId === accountId),
+          );
           file = {
             ...file,
             clearGeneration: remoteClearGen,
@@ -3629,7 +3712,7 @@ export class SettingsSyncService {
             pendingReplaceLocalScopes: [],
             pendingSkillRemovals: [],
             pendingDeletedSkills: [],
-            pendingMemoryCommit: null,
+            pendingMemoryCommit: keepCurrentGenCheckpoint ? file.pendingMemoryCommit : null,
             disabledMemoryBaseline: null,
             activityLastSeq: 0,
           };
@@ -3752,6 +3835,7 @@ export class SettingsSyncService {
         //   latest local without losing either peer edits or local text!
         let pendingMemoryIntervening = false;
         let recoveredMemoryIndependentRemote: string | undefined;
+        let recoveredSharedMemoryBaseline: string | undefined;
         if (
           file.scopes.memory
           && file.pendingMemoryCommit
@@ -3900,6 +3984,7 @@ export class SettingsSyncService {
                   : currentRemote;
                 if (peerAdditions) recoveredMemoryIndependentRemote = peerAdditions;
               }
+              recoveredSharedMemoryBaseline = sharedBase;
               pendingInitSet.delete('memory');
               pendingReplaceLocalSet.delete('memory');
               pendingReconcileSet.add('memory');
@@ -4539,7 +4624,7 @@ export class SettingsSyncService {
               file.pendingSkillRemovals,
               recordAttemptedMemoryCommit,
               merged.memoryIndependentRemote ?? recoveredMemoryIndependentRemote,
-              activeSharedMemoryBaseline,
+              activeSharedMemoryBaseline ?? recoveredSharedMemoryBaseline,
             );
             if (!pushed || isStale()) return staleNoop();
             if (this.isSignOutLocked?.()) {
@@ -4564,7 +4649,7 @@ export class SettingsSyncService {
               warnings,
               partialWriteScopes,
               pendingInitSet.has('memory') || (isInitialDevice && !pendingReconcileSet.has('memory')) || Boolean(recoveredMemoryIndependentRemote)
-                ? (pushed.remoteMemory ?? recoveredMemoryIndependentRemote)
+                ? (pushed.retryUsed ? pushed.remoteMemory : (pushed.remoteMemory ?? recoveredMemoryIndependentRemote))
                 : undefined,
             );
             // Persist accepted settings baseline BEFORE syncing activity so an activity error
@@ -4966,24 +5051,46 @@ export class SettingsSyncService {
         onAttemptMemoryCommit?.(null);
       }
     };
+    const isInitialMemorySync = !basePayload || pendingInitScopes.has('memory');
     const attempt1IndependentRemote =
       initialMemoryIndependentRemote !== undefined
         ? initialMemoryIndependentRemote
-        : (initialRemoteMemory && prePutLocal.memory.ok && prePutLocal.memory.value !== initialRemoteMemory && !containsMemoryBlock(prePutLocal.memory.value, initialRemoteMemory)
+        : (isInitialMemorySync && initialRemoteMemory && prePutLocal.memory.ok && prePutLocal.memory.value !== initialRemoteMemory && !containsMemoryBlock(prePutLocal.memory.value, initialRemoteMemory)
           ? initialRemoteMemory
           : undefined);
-    const origSharedMemory =
+    const isRecoveredSharedBaseline = Boolean(
       initialSharedMemoryBaseline
-      ?? (prePutLocal.memory.ok && prePutLocal.memory.value !== '' && initialRemoteMemory !== ''
-        ? (
-            prePutLocal.memory.value === initialRemoteMemory || containsMemoryBlock(initialRemoteMemory, prePutLocal.memory.value)
-              ? prePutLocal.memory.value
-              : containsMemoryBlock(prePutLocal.memory.value, initialRemoteMemory)
-                ? initialRemoteMemory
-                : undefined
-          )
-        : undefined);
-    checkpointMemoryAttempt(payload, prePutLocal, initialRemoteMemory, attempt1IndependentRemote);
+      && basePayload
+      && basePayload.memory === initialSharedMemoryBaseline,
+    );
+    const initialSharedBaselineMatchesRemote = Boolean(
+      initialSharedMemoryBaseline
+      && (
+        isRecoveredSharedBaseline
+        || (initialRemoteMemory !== ''
+          && (initialRemoteMemory === initialSharedMemoryBaseline || containsMemoryBlock(initialRemoteMemory, initialSharedMemoryBaseline)))
+      ),
+    );
+    const origSharedMemory =
+      initialSharedBaselineMatchesRemote
+        ? initialSharedMemoryBaseline
+        : (prePutLocal.memory.ok && prePutLocal.memory.value !== '' && initialRemoteMemory !== ''
+          ? (
+              prePutLocal.memory.value === initialRemoteMemory || containsMemoryBlock(initialRemoteMemory, prePutLocal.memory.value)
+                ? prePutLocal.memory.value
+                : containsMemoryBlock(prePutLocal.memory.value, initialRemoteMemory)
+                  ? initialRemoteMemory
+                  : undefined
+            )
+          : undefined);
+    checkpointMemoryAttempt(
+      payload,
+      prePutLocal,
+      isRecoveredSharedBaseline ? initialSharedMemoryBaseline! : initialRemoteMemory,
+      attempt1IndependentRemote,
+      undefined,
+      isRecoveredSharedBaseline,
+    );
     const first = await this.pushCloudSnapshot(clerkToken, {
       expectedVersion: remote.version,
       updatedByDevice: deviceLabel,
@@ -5127,6 +5234,7 @@ export class SettingsSyncService {
         pendingReplaceLocalScopes,
         undefined,
         origSharedMemory,
+        initialRemoteMemory,
       );
       merged = threeWay.mergedPayload;
       appliedClientSettings = threeWay.appliedClientSettings;
@@ -5145,6 +5253,7 @@ export class SettingsSyncService {
         prePutLocal,
         undefined,
         origSharedMemory,
+        initialRemoteMemory,
       );
       merged = initial.mergedPayload;
       appliedClientSettings = initial.appliedClientSettings;
