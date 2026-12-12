@@ -75,6 +75,7 @@ function showChecks() {
   $('checks').replaceChildren();
   const linux = choice() === 'wsl' || platform === 'linux';
   const mac = !linux && platform === 'darwin';
+  const system = linux ? 'Linux' : mac ? 'Mac' : 'Windows';
   const labels = { node: text('Node.js & npm', 'Node.js 与 npm'), git: 'Git', tex: 'LaTeX' };
   const guidance = {
     node: text('Install Linux Node.js LTS (22.22+) with npm in this distribution.', '在该发行版中安装 Linux 版 Node.js LTS（22.22+，含 npm）。'),
@@ -94,7 +95,7 @@ function showChecks() {
     if (report && !check.ready) {
       const button = document.createElement('button'); button.type = 'button'; button.className = 'text-button';
       button.textContent = text('Install guide ↗', '安装指南 ↗'); button.setAttribute('aria-label', text('Install ', '安装 ') + labels[check.id]);
-      button.onclick = () => openHelp(check.id === 'node' ? 'node' : check.id === 'git' ? linux ? 'gitLinux' : mac ? 'gitMac' : 'gitWindows' : linux ? 'texLinux' : mac ? 'texMac' : 'texWindows');
+      button.onclick = () => openHelp(check.id === 'node' ? 'node' : check.id + system);
       row.append(button);
     } else { const state = document.createElement('span'); state.className = 'check-state'; state.textContent = report ? text('Ready', '就绪') : ''; row.append(state); }
     $('checks').append(row);

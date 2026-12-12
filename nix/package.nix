@@ -43,7 +43,6 @@ buildNpmPackage {
       ../engine/package-lock.json
       ../engine/tsconfig.json
       ../engine/vite.config.ts
-      ../engine/LICENSE
       ../package.json
       ../package-lock.json
       ../tsconfig.json

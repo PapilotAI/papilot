@@ -566,6 +566,12 @@ else {
           }
           callback({ requestHeaders: details.requestHeaders });
         });
+        // These actions drive the local file picker and installer. Switching
+        // back to a local environment relaunches with a fresh application menu.
+        for (const id of ['open-markdown', 'check-updates']) {
+          const item = Menu.getApplicationMenu()?.getMenuItemById(id);
+          if (item) item.enabled = false;
+        }
         remoteSession = partition;
         environment = value;
         remote = next;

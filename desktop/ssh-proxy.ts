@@ -47,14 +47,14 @@ function endToEnd(headers: IncomingHttpHeaders) {
 
 export async function sshProxy(port: number, target: () => SshTarget | undefined) {
   const key = randomBytes(32).toString('hex'), expected = Buffer.from(key);
-  let origin: URL | undefined;
   let lastTarget: SshTarget | undefined;
   const agent = new http.Agent({ keepAlive: true, maxFreeSockets: 4 });
   const proxy = http.createServer((incoming, response) => {
+    const host = '127.0.0.1:' + incoming.socket.localPort;
     const provided = Buffer.from(String(incoming.headers[DESKTOP_TOKEN] ?? ''));
     const site = incoming.headers['sec-fetch-site'];
-    if (!origin || provided.length !== expected.length || !timingSafeEqual(provided, expected) || incoming.headers.host !== origin.host
-      || incoming.headers.origin && incoming.headers.origin !== origin.origin || site === 'cross-site' || site === 'same-site'
+    if (provided.length !== expected.length || !timingSafeEqual(provided, expected) || incoming.headers.host !== host
+      || incoming.headers.origin && incoming.headers.origin !== 'http://' + host || site === 'cross-site' || site === 'same-site'
       || !incoming.url?.startsWith('/') || incoming.url.startsWith('//')) {
       response.writeHead(403).end(); return;
     }
@@ -90,6 +90,5 @@ export async function sshProxy(port: number, target: () => SshTarget | undefined
     if (error.code !== 'EADDRINUSE' || !port) throw error;
     return listenLoopback(proxy, 0);
   });
-  origin = new URL(`http://127.0.0.1:${bound}`);
-  return { origin: origin.origin, key, close: () => { agent.destroy(); proxy.close(); proxy.closeAllConnections(); } };
+  return { origin: `http://127.0.0.1:${bound}`, key, close: () => { agent.destroy(); proxy.close(); proxy.closeAllConnections(); } };
 }
