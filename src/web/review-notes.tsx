@@ -290,11 +290,14 @@ export function ReviewNotes({ doc, task, onComment, railSlot }: { railSlot: HTML
       if (current.current.busy) return;
       const detail = (event as CustomEvent<ReviewComment>).detail;
       const change = doc.querySelector<HTMLElement>(`.change[data-stop="${detail.stop}"]`);
-      if (!change) return;
-      const layer = layers.find(layer => change.contains(layer.strip) && layer.strip.closest('.after')) || layers.find(layer => change.contains(layer.strip));
-      const location = change.querySelector<HTMLElement>('.change-where');
-      const base = layer ? mark(layer, [], '', false) : { strip: '', round: detail.round, where: `Round ${detail.round} · ${location?.dataset.location || location?.textContent || ''}`, rects: [], region: false, quote: '' };
-      store.add(reviewCommentMark(base, detail, Array.from(change.querySelectorAll('.after .pdf-text')).map(el => el.textContent).join(' ').trim()));
+      let card = null;
+      if (change) {
+        const layer = layers.find(layer => change.contains(layer.strip) && layer.strip.closest('.after')) || layers.find(layer => change.contains(layer.strip));
+        const location = change.querySelector<HTMLElement>('.change-where');
+        const base = layer ? mark(layer, [], '', false) : { strip: '', round: detail.round, where: `Round ${detail.round} · ${location?.dataset.location || location?.textContent || ''}`, rects: [], region: false, quote: '' };
+        card = { base, quote: Array.from(change.querySelectorAll('.after .pdf-text')).map(el => el.textContent).join(' ').trim() };
+      }
+      store.add(reviewCommentMark(card, detail));
       onComment();
     };
     view.addEventListener('papilot:review:comment', comment);

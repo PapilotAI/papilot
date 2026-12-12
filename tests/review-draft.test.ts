@@ -90,12 +90,12 @@ test('Comment reopens one overall comment per change while quotations stay indep
 });
 test('scoped comments preserve their exact units and never merge with the surrounding change', () => {
   const saved = storage(), draft = new ReviewDraft('task', saved);
-  const selected = reviewCommentMark(mark, { round: 1, stop: 0, changes: ['c001'], scope: { where: 'After · main.tex:10', quote: 'efficient' } }, 'efficient and robust with five datasets');
+  const selected = reviewCommentMark({ base: mark, quote: 'efficient and robust with five datasets' }, { round: 1, stop: 0, changes: ['c001'], scope: { where: 'After · main.tex:10', quote: 'efficient' } });
   const id = draft.add(selected)!;
   draft.edit(id, 'Keep this concise.');
   assert.equal(draft.add(selected), id);
   draft.add({ ...selected, changes: ['c002'], quote: 'robust' });
-  draft.add(reviewCommentMark(mark, { round: 1, stop: 0 }, 'efficient and robust with five datasets'));
+  draft.add(reviewCommentMark({ base: mark, quote: 'efficient and robust with five datasets' }, { round: 1, stop: 0 }));
   const reopened = new ReviewDraft('task', saved), notes = reopened.getSnapshot().notes;
   assert.equal(notes.length, 3);
   assert.deepEqual(notes[0].changes, ['c001']);
@@ -191,4 +191,10 @@ test('review marks work on HTTP tailnet addresses without crypto.randomUUID', ()
     if (descriptor) Object.defineProperty(crypto, 'randomUUID', descriptor);
     else Reflect.deleteProperty(crypto, 'randomUUID');
   }
+});
+
+test('a whole-change comment without a change card takes its place and text from the review', () => {
+  const comment = reviewCommentMark(null, { round: 2, stop: 3, changes: ['c004'], whole: { where: 'After · main.tex:40', quote: 'bottom-likeness' } });
+  assert.deepEqual({ where: comment.where, quote: comment.quote, whole: comment.whole, stop: comment.stop, round: comment.round },
+    { where: 'Round 2 · After · main.tex:40', quote: 'bottom-likeness', whole: true, stop: 3, round: 2 });
 });

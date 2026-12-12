@@ -10,8 +10,12 @@ import { browserStorage } from './storage.ts';
 export type PaperPlace = { page: number; rects: Rect[]; round?: number; key?: string; build?: string };
 export type ReviewMark = { returned?: { original: string; createdAt: number; groupInstruction?: string; anchor?: NoteSummary['anchor'] }; paper?: PaperPlace; group?: NoteGroup; kind?: MarkKind; stamp?: string; strip: string; round: number; stop?: number; where: string; quote: string; rects: Rect[]; region: boolean; whole?: boolean; changes?: string[]; option?: { note: string; id: string; label: string; kind: 'comment' | 'reject' } };
 export type ReviewNote = ReviewMark & { id: string; comment: string };
-export type ReviewComment = { round: number; stop: number; changes?: string[]; scope?: { where: string; quote: string } };
-export function reviewCommentMark(base: ReviewMark, detail: ReviewComment, wholeQuote: string): ReviewMark {
+export type ReviewComment = { round: number; stop: number; changes?: string[]; scope?: { where: string; quote: string }; whole?: { where: string; quote: string } };
+// A comment from the review's own control. Without a change card to read
+// (the side-by-side pages show none), the place and text come from the event.
+export function reviewCommentMark(card: { base: ReviewMark; quote: string } | null, detail: ReviewComment): ReviewMark {
+  const base = card?.base ?? { strip: '', round: detail.round, where: `Round ${detail.round} · ${detail.whole?.where || `Change ${detail.stop + 1}`}`, rects: [], region: false, quote: '' };
+  const wholeQuote = card?.quote || detail.whole?.quote || '';
   return detail.scope ? {
     ...base, whole: false, stop: detail.stop, changes: detail.changes,
     where: `Round ${detail.round} · ${detail.scope.where} · Source changes: ${detail.changes?.join(', ') || ''}`,
