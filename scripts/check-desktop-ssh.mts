@@ -25,12 +25,13 @@ async function shutdownFixture() {
 }
 try {
   let workspace: string | undefined;
-  for (const first of [true, false]) {
+  for (const phase of ['install', 'reconnect', 'restart']) {
+    if (phase === 'restart') await shutdownFixture();
     let uploading = false;
     const ssh = await startSsh({ host: 'papilot-ci', assets, port: 0, log, signal: abort.signal,
       whenUploading: () => { uploading = true; } });
     try {
-      assert.equal(uploading, first, 'only the first connection uploads the server archive');
+      assert.equal(uploading, phase === 'install', 'only the first connection uploads the server archive');
       assert.equal(ssh.connected(), true);
       if (workspace) assert.equal(ssh.workspace, workspace);
       workspace = ssh.workspace;
@@ -44,7 +45,13 @@ try {
       assert.ok(fs.realpathSync(project.path).startsWith(fs.realpathSync(expectedHome) + '/'), project.path);
     } finally { await ssh.stop(); }
   }
-  console.log(`PASS: start and reconnect to the packaged Papilot server through OpenSSH on ${process.platform}`);
+  // Simulate losing the daemon's lease in the disposable remote home.
+  // A hard crash would leave the connection descriptor behind.
+  fs.rmdirSync(path.join(path.dirname(descriptor), 'server.lock'));
+  const deadline = Date.now() + 30000;
+  while (fs.existsSync(descriptor) && Date.now() < deadline) await delay(250);
+  assert.equal(fs.existsSync(descriptor), false, 'a lost lock triggers a clean backend shutdown');
+  console.log(`PASS: install, reconnect, restart and handle lock loss through OpenSSH on ${process.platform}`);
 } catch (error) {
   if (fs.existsSync(log)) console.error(fs.readFileSync(log, 'utf8'));
   throw error;
