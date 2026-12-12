@@ -398,7 +398,9 @@ export class RemoteEnvironmentProxy {
     this.fetcher = options.fetcher ?? fetch;
     this.dnsLookupFn = options.dnsLookup ?? dnsLookup;
     this.pinnedFetchFn = options.pinnedFetch ?? fetchPinnedHttps;
-    this.useCustomEndpointFetcher = Boolean(options.fetcher && !options.pinnedFetch && !options.dnsLookup);
+    this.useCustomEndpointFetcher = Boolean(
+      options.fetcher && options.fetcher !== fetch && !options.pinnedFetch && !options.dnsLookup,
+    );
     const { privateKey, publicKey } = generateKeyPairSync('ec', { namedCurve: 'P-256' });
     this.privateKeyPem = privateKey.export({ type: 'pkcs8', format: 'pem' }).toString();
     const rawJwk = publicKey.export({ format: 'jwk' }) as Record<string, unknown>;
@@ -426,7 +428,9 @@ export class RemoteEnvironmentProxy {
     set.add(controller);
     return () => {
       set?.delete(controller);
-      if (set && set.size === 0) this.activeControllers.delete(environmentId);
+      if (set && set.size === 0 && this.activeControllers.get(environmentId) === set) {
+        this.activeControllers.delete(environmentId);
+      }
     };
   }
 

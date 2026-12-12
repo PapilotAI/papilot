@@ -202,11 +202,15 @@ export class ConnectService {
     this.settingsSkillLibrary = options.skillLibrary ?? null;
     this.oauth = new ConnectOAuthManager(options.dataDir, this.config, this.fetcher, {
       onSessionCleared: () => {
+        this.linkGeneration += 1;
+        this.clearBootRetryTimer();
         this.remoteProxy.clearAll();
         this.sync.resetSyncCursor();
       },
       onAccountSignedIn: (user, previousUserId) => {
         if (previousUserId && previousUserId !== user.id) {
+          this.linkGeneration += 1;
+          this.clearBootRetryTimer();
           this.remoteProxy.clearAll();
           this.sync.resetSyncCursor();
         }
@@ -231,7 +235,7 @@ export class ConnectService {
     this.remoteProxy = new RemoteEnvironmentProxy({
       getRelayUrl: () => this.config.relayUrl,
       getLocalEnvironmentId: () => this.identity.environmentId,
-      fetcher: this.fetcher,
+      ...(options.fetcher ? { fetcher: options.fetcher } : {}),
     });
     this.tunnel = options.tunnel ?? new CloudflaredSupervisor(options.dataDir, {
       env: options.env,
@@ -1093,8 +1097,10 @@ export class ConnectService {
     // Consume the flow immediately so it cannot be replayed.
     this.remoteAuthFlows.delete(input.flowId);
 
-    // Ask Relay to verify the signed-in user owns this environment and mint a one-time
-    // bootstrap credential bound to the browser's DPoP key thumbprint.
+    // Ask Relay to verify the signed-in user owns this environment using an ephemeral DPoP keypair
+    // whose thumbprint matches Relay's DPoP binding requirement, then verify & consume the
+    // Relay-minted credential locally and issue a one-time bootstrap credential bound to the
+    // browser's own DPoP thumbprint.
     const relayBase = normalizeRelayIssuer(link.relayUrl || this.config.relayUrl);
     const { privateKey, publicKey } = generateKeyPairSync('ec', { namedCurve: 'P-256' });
     const ephemeralPrivPem = privateKey.export({ type: 'pkcs8', format: 'pem' }).toString();
@@ -1105,7 +1111,7 @@ export class ConnectService {
       x: String(rawJwk.x || ''),
       y: String(rawJwk.y || ''),
     };
-    computeDpopJwkThumbprint(ephemeralPubJwk);
+    const ephemeralThumbprint = computeDpopJwkThumbprint(ephemeralPubJwk);
 
     const dpopTokenUrl = `${relayBase}/v1/client/dpop-token`;
     const dpopTokenProof = signDpopProof({
@@ -1153,7 +1159,7 @@ export class ConnectService {
         authorization: `DPoP ${exchangeData.access_token}`,
         dpop: connectProof,
       },
-      body: JSON.stringify({ clientProofKeyThumbprint: flow.browserThumbprint }),
+      body: JSON.stringify({ clientProofKeyThumbprint: ephemeralThumbprint }),
       redirect: 'manual',
       signal: AbortSignal.timeout(20_000),
     });
@@ -1164,10 +1170,28 @@ export class ConnectService {
         error: connectData.message || 'This account does not have access to this computer.',
       };
     }
+
+    // Consume the Relay-minted credential bound to our ephemeral keypair to prove Relay verified
+    // account ownership and minted it against this host, then re-bind a fresh one-time bootstrap
+    // credential strictly to the requesting browser's DPoP thumbprint.
+    const latestLink = this.store.getLink();
+    const verifyNowMs = Date.now();
+    const consumed = this.store.consumeBootstrapCredential(connectData.credential, ephemeralThumbprint, verifyNowMs);
+    if (!latestLink || latestLink.revoked || !consumed || consumed.cloudUserId !== latestLink.cloudUserId) {
+      return {
+        status: 'denied',
+        error: 'This account does not have access to this computer.',
+      };
+    }
+    const browserBound = this.store.issueBootstrapCredential({
+      proofKeyThumbprint: flow.browserThumbprint,
+      cloudUserId: consumed.cloudUserId,
+      nowMs: verifyNowMs,
+    });
     return {
       status: 'authorized',
-      credential: connectData.credential,
-      expiresAt: connectData.expiresAt || new Date(Date.now() + 60_000).toISOString(),
+      credential: browserBound.credential,
+      expiresAt: browserBound.expiresAt,
     };
   }
 

@@ -1967,6 +1967,10 @@
     "textHash": "443a92ec8aab739192d29c872cf0ecd88bd47eb3560eb4ac5584d5856ff153d3",
     "model": "manual"
   },
+  "This account does not have access to this computer.": {
+    "source": "9fa6b04c00d3b55d7d582db547b4a66c0a1a95ba777b214915ec266f269d17d2",
+    "translation": "40655d86c926a87822dfe5a425cc81db24b502b442951e1684fe25147c06b4b3"
+  },
   "This agent does not report usage.": {
     "revision": "9012dad25287536115d38359f684648d2d8df70f086ae532ac524c7058c22097",
     "textHash": "56bc54fa919be7a4fb2e4ebc980cce271be2e5a8880c7ba868ab689f00522e8f",

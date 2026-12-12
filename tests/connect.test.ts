@@ -3293,8 +3293,15 @@ test('Astra Pass 2 account, tunnel ownership, remote browser OAuth, and proxy re
         return new Response(JSON.stringify({ accepted: 0, latestSeq: 0 }), { status: 200, headers: { 'content-type': 'application/json' } });
       }
       if (parsed.pathname === '/v1/client/dpop-token' && method === 'POST') {
+        const dpopVerify = verifyDpopProof({
+          proof: headers.get('dpop') ?? undefined,
+          method: 'POST',
+          url,
+          nowEpochSeconds: Math.floor(Date.now() / 1000),
+        });
+        assert.equal(dpopVerify.ok, true, 'Relay /v1/client/dpop-token requires valid DPoP proof');
         return new Response(JSON.stringify({
-          access_token: 'relay_ephemeral_dpop_token',
+          access_token: `relay_dpop:${dpopVerify.ok ? dpopVerify.thumbprint : ''}`,
           token_type: 'DPoP',
           expires_in: 120,
         }), { status: 200, headers: { 'content-type': 'application/json' } });
@@ -3302,6 +3309,24 @@ test('Astra Pass 2 account, tunnel ownership, remote browser OAuth, and proxy re
       if (parsed.pathname === `/v1/environments/${connectRef?.identity.environmentId}/connect` && method === 'POST') {
         remoteMintCalls += 1;
         const body = JSON.parse(String(init?.body || '{}')) as { clientProofKeyThumbprint: string };
+        const authHeader = headers.get('authorization') || '';
+        const token = authHeader.replace(/^DPoP\s+/i, '').trim();
+        const boundThumbprint = token.replace(/^relay_dpop:/, '');
+        // Enforce Relay Api.ts:1641 exact DPoP thumbprint equality check!
+        const dpopVerify = verifyDpopProof({
+          proof: headers.get('dpop') ?? undefined,
+          method: 'POST',
+          url,
+          nowEpochSeconds: Math.floor(Date.now() / 1000),
+          expectedThumbprint: boundThumbprint,
+          expectedAccessToken: token,
+        });
+        if (!dpopVerify.ok || body.clientProofKeyThumbprint !== boundThumbprint) {
+          return new Response(JSON.stringify({ message: 'DPoP thumbprint mismatch' }), {
+            status: 401,
+            headers: { 'content-type': 'application/json' },
+          });
+        }
         const now = Math.floor(Date.now() / 1000);
         const mintProof = signRelayJwt({
           typ: RELAY_MINT_REQUEST_TYP,
@@ -4035,14 +4060,15 @@ test('Astra Pass 2 sync regressions: oversize memory, unreadable skills dir, off
   }
 });
 
-test('Astra Pass 2 client regressions: atomic env credentials, mutation block, strict HTTP 200 JSON, and intervening sync edits', async () => {
+test('Astra Pass 2 & Pass 3 client regressions: atomic env credentials, independent switching/offline blocks, strict snapshot validation, and intervening sync edits', async () => {
   const {
     getActiveEnvironmentId,
     requestApi,
     requestApiWithCredentials,
     requestState,
     setActiveEnvironmentId,
-    setWorkspaceMutationsBlocked,
+    setOfflineMutationsBlocked,
+    setSwitchingMutationsBlocked,
   } = await import('../src/web/api.ts');
   const { applyRemoteClientSettings, runSettingsSync } = await import('../src/web/connect/settings-sync.ts');
   const { browserStorage } = await import('../src/web/storage.ts');
@@ -4051,7 +4077,8 @@ test('Astra Pass 2 client regressions: atomic env credentials, mutation block, s
   try {
     // 1. P1 #4: requestState MUST NOT mutate activeEnvironmentId on either error OR success (caller commits atomically).
     setActiveEnvironmentId('env_A');
-    setWorkspaceMutationsBlocked('');
+    setOfflineMutationsBlocked('');
+    setSwitchingMutationsBlocked('');
     globalThis.fetch = async () => new Response(JSON.stringify({
       error: 'Could not reach Computer B.',
       remoteEnvironmentOffline: true,
@@ -4066,7 +4093,7 @@ test('Astra Pass 2 client regressions: atomic env credentials, mutation block, s
     assert.equal(getActiveEnvironmentId(), 'env_A', 'Failed state poll must NOT overwrite activeEnvironmentId');
 
     // Blocking workspace mutations rejects non-/connect/ POSTs while still allowing offline recovery via requestApiWithCredentials.
-    setWorkspaceMutationsBlocked('Could not reach Computer B.');
+    setOfflineMutationsBlocked('Could not reach Computer B.');
     let fetchCalls = 0;
     let lastHeaders: Record<string, string> = {};
     globalThis.fetch = async (_input, init) => {
@@ -4080,14 +4107,26 @@ test('Astra Pass 2 client regressions: atomic env credentials, mutation block, s
     assert.equal(fetchCalls, 1);
     assert.equal(lastHeaders['x-papilot-token'], 'csrf_B');
     assert.equal(lastHeaders['x-papilot-env'], 'env_B');
-    setWorkspaceMutationsBlocked('');
 
-    // 2. P2 #15: Malformed HTTP 200 JSON throws instead of returning `{}`; AbortError propagates; malformed 500 still falls back cleanly.
+    // Pass 3 P2 #12: Clearing offline state (e.g. a successful poll) MUST NOT clear an active switching block!
+    setSwitchingMutationsBlocked('Switching computers…');
+    setOfflineMutationsBlocked('');
+    await assert.rejects(() => requestApi('/tasks', 'csrf_A', { prompt: 'still blocked' }), /Switching computers/);
+    assert.equal(fetchCalls, 1, 'Successful poll clearing offline block must not unblock mutations during active switch');
+    setSwitchingMutationsBlocked('');
+
+    // 2. P2 #15 & Pass 3 P2 #13: Malformed HTTP 200 JSON & incomplete snapshots throw instead of succeeding; AbortError propagates.
     globalThis.fetch = async () => new Response('{"truncated":', { status: 200, headers: { 'content-type': 'application/json' } });
     await assert.rejects(() => requestApi('/tasks', 'csrf_A', { prompt: 'x' }), /invalid response/i);
     await assert.rejects(() => requestState('csrf_A', ''), /invalid response/i);
 
     globalThis.fetch = async () => new Response(JSON.stringify({ notASnapshot: true }), { status: 200, headers: { 'content-type': 'application/json' } });
+    await assert.rejects(() => requestState('csrf_A', ''), /invalid response/i);
+
+    // Missing `requests` or `runtime` MUST be rejected before main.tsx reads `state.requests.filter`.
+    globalThis.fetch = async () => new Response(JSON.stringify({ csrf: 'c', projects: [], tasks: [] }), { status: 200, headers: { 'content-type': 'application/json' } });
+    await assert.rejects(() => requestState('csrf_A', ''), /invalid response/i);
+    globalThis.fetch = async () => new Response(JSON.stringify({ csrf: 'c', projects: [], tasks: [], requests: [] }), { status: 200, headers: { 'content-type': 'application/json' } });
     await assert.rejects(() => requestState('csrf_A', ''), /invalid response/i);
 
     globalThis.fetch = async () => {
@@ -4124,7 +4163,416 @@ test('Astra Pass 2 client regressions: atomic env credentials, mutation block, s
     assert.equal(browserStorage.getItem('papilot:theme'), 'dark');
   } finally {
     globalThis.fetch = origFetch;
-    setWorkspaceMutationsBlocked('');
+    setOfflineMutationsBlocked('');
+    setSwitchingMutationsBlocked('');
     setActiveEnvironmentId('');
+  }
+});
+
+test('Astra Pass 3 regressions: production DNS pinning, in-flight link sign-out cancellation, 409 skip preservation, recovered skills reconcile, merged skills cap, clear tombstone boundary, controller map identity, local restores preservation, and replace-local quickNotes validation', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'papilot-astra3-'));
+  const dirA = path.join(dir, 'a');
+  const dirB = path.join(dir, 'b');
+  const memDirA = path.join(dirA, 'memory');
+  const memDirB = path.join(dirB, 'memory');
+  const skillsDirA = path.join(dirA, 'skills');
+  const skillsDirB = path.join(dirB, 'skills');
+  fs.mkdirSync(memDirA, { recursive: true });
+  fs.mkdirSync(memDirB, { recursive: true });
+  fs.mkdirSync(skillsDirA, { recursive: true });
+  fs.mkdirSync(skillsDirB, { recursive: true });
+  const memoryA = new Memory({ user: memDirA });
+  const memoryB = new Memory({ user: memDirB });
+  const skillsA = new SkillLibrary({ builtin: path.join(dirA, 'builtin'), user: skillsDirA });
+  const skillsB = new SkillLibrary({ builtin: path.join(dirB, 'builtin'), user: skillsDirB });
+  const runtimeA = await createRuntime(dirA);
+  const runtimeB = await createRuntime(dirB);
+  const relayUrl = 'https://relay.example.test';
+  const csrf = 'csrf_astra3';
+  const fakeJwt = (sub: string) =>
+    `${Buffer.from(JSON.stringify({ alg: 'RS256' })).toString('base64url')}.${Buffer.from(JSON.stringify({ sub })).toString('base64url')}.sig`;
+  const token = fakeJwt('user_astra3');
+
+  // 1. Pass 3 P1 #2: Default production ConnectService construction (without injected fetcher) MUST keep DNS pinning enabled!
+  const prodConnect = new ConnectService({
+    dataDir: path.join(dir, 'prod-default'),
+    version: '0.16.0',
+    label: 'Prod Default',
+    config: { enabled: true, clerkPublishableKey: 'pk_live_Y2xlcmsucGFwaWxvdC5haSQ', clerkJwtTemplate: 't3-relay', clerkFrontendApiUrl: 'https://clerk.papilot.ai', clerkOAuthClientId: '2BkqyZw2BSho5PCV', relayUrl, hostedAppUrl: '' },
+    getLocalOrigin: () => 'http://127.0.0.1:7330',
+    tunnel: new FakeTunnelSupervisor(),
+  });
+  assert.equal(
+    (prodConnect.remoteProxy as unknown as { useCustomEndpointFetcher: boolean }).useCustomEndpointFetcher,
+    false,
+    'Default production ConnectService must NOT bypass DNS validation and pinning in RemoteEnvironmentProxy',
+  );
+  await prodConnect.close();
+
+  // 2. Pass 3 P1 #4: Signing out while an initial linkWithClerkToken() is in flight (no persisted link yet)
+  // MUST invalidate the in-flight link so it never saves or starts the tunnel afterward.
+  let resolveSlowLink!: (res: Response) => void;
+  const slowLinkPromise = new Promise<Response>(resolve => { resolveSlowLink = resolve; });
+  const linkDir = path.join(dir, 'inflight-link');
+  const linkRuntime = await createRuntime(linkDir);
+  const linkTunnel = new FakeTunnelSupervisor();
+  const linkConnect = new ConnectService({
+    dataDir: linkDir,
+    version: '0.16.0',
+    label: 'Inflight',
+    config: { enabled: true, clerkPublishableKey: 'pk_test_link', clerkJwtTemplate: 'papilot-relay', clerkFrontendApiUrl: '', clerkOAuthClientId: '', relayUrl, hostedAppUrl: '' },
+    getLocalOrigin: () => 'http://127.0.0.1:7333',
+    tunnel: linkTunnel,
+    fetcher: async (input, init) => {
+      const u = String(input);
+      if (u.endsWith('/v1/client/environment-link-challenges') && init?.method === 'POST') {
+        return new Response(JSON.stringify({
+          challenge: 'challenge_inflight_1',
+          expiresAt: new Date(Date.now() + 60_000).toISOString(),
+        }), { status: 200, headers: { 'content-type': 'application/json' } });
+      }
+      if (u.endsWith('/v1/client/environment-links') && init?.method === 'POST') return slowLinkPromise;
+      return new Response(JSON.stringify({ ok: true }), { status: 200, headers: { 'content-type': 'application/json' } });
+    },
+  });
+  const linkApp = await buildApp({
+    store: linkRuntime.store,
+    workspace: linkRuntime.workspace,
+    manuscripts: linkRuntime.manuscripts,
+    changes: linkRuntime.changes,
+    serialGit: gitQueue(),
+    dist: path.join(linkDir, 'dist'),
+    version: '0.16.0',
+    connect: linkConnect,
+    csrf,
+    listener: { kind: 'local', port: 7333, publicOrigin: '', owner: '' },
+  });
+  try {
+    const linkStart = linkConnect.linkWithClerkToken({ clerkToken: token, managedTunnelsEnabled: true });
+    await new Promise(resolve => setTimeout(resolve, 15));
+    // No link is persisted yet when the user signs out from another tab!
+    assert.equal(linkConnect.store.getLink(), null);
+    const signOutPromise = linkApp.inject({
+      method: 'POST',
+      url: '/api/connect/oauth/sign-out',
+      headers: { host: '127.0.0.1:7333', 'x-papilot-token': csrf },
+      payload: {},
+    });
+    await new Promise(resolve => setTimeout(resolve, 15));
+    // Now Relay responds with link credentials for the superseded in-flight link.
+    resolveSlowLink(new Response(JSON.stringify({
+      environmentId: linkConnect.identity.environmentId,
+      cloudUserId: 'user_astra3',
+      environmentCredential: 'env_cred',
+      cloudMintPublicKey: generateEd25519Pem().publicKeyPem,
+      endpoint: { httpBaseUrl: 'https://relay-112233445566.papilot.app', wsBaseUrl: 'wss://relay-112233445566.papilot.app', providerKind: 'cloudflare_tunnel' },
+      endpointRuntime: { providerKind: 'cloudflare_tunnel', tunnelId: 'tun_stale', connectorToken: 'tok_stale' },
+    }), { status: 200, headers: { 'content-type': 'application/json' } }));
+    const [, signOutRes] = await Promise.all([linkStart.catch(() => undefined), signOutPromise]);
+    assert.equal(signOutRes.statusCode, 200);
+    assert.equal(linkConnect.store.getLink(), null, 'Superseded in-flight link must NOT persist after sign-out');
+    assert.equal(linkTunnel.activeConfig, null, 'Superseded in-flight link must NOT start cloudflared after sign-out');
+  } finally {
+    await linkConnect.close();
+    await linkApp.close();
+    await linkRuntime.workspace.close();
+    linkRuntime.store.close();
+  }
+
+  // 3. Pass 3 P2 #9: Old controller cleanup after clearSession() + reconnect must NOT unregister newer controller!
+  {
+    const ctrlProxy = new RemoteEnvironmentProxy({
+      getRelayUrl: () => relayUrl,
+      getLocalEnvironmentId: () => 'env_local',
+    });
+    const track = (ctrlProxy as unknown as {
+      trackController: (envId: string, controller: AbortController) => () => void;
+    }).trackController.bind(ctrlProxy);
+    const oldCtrl = new AbortController();
+    const cleanupOld = track('env_x', oldCtrl);
+    ctrlProxy.clearSession('env_x');
+    assert.equal(oldCtrl.signal.aborted, true);
+    const newCtrl = new AbortController();
+    track('env_x', newCtrl);
+    // Delayed cleanup from the old aborted request runs AFTER the new request registered!
+    cleanupOld();
+    ctrlProxy.clearAll();
+    assert.equal(newCtrl.signal.aborted, true, 'Delayed old cleanup must NOT unregister the replacement controller set');
+  }
+
+  // 4. Sync Pass 3 regressions (#5, #6, #7, #8, #10, #11)
+  let cloudVersion = 0;
+  let cloudPayload: Record<string, unknown> | null = null;
+  let forceNextPut409 = false;
+  const cloudActivity: Array<{
+    seq: number;
+    key: string;
+    at: number;
+    kind: string;
+    projectId: string | null;
+    projectName: string | null;
+    taskId: string | null;
+    agent: string | null;
+    model: string | null;
+    undoneAt: number | null;
+    data: Record<string, unknown>;
+  }> = [];
+
+  const mockFetcher: typeof fetch = async (input, init) => {
+    const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+    const parsed = new URL(url);
+    const method = (init?.method || 'GET').toUpperCase();
+    if (parsed.pathname === '/v1/client/settings-sync') {
+      if (method === 'GET') {
+        return new Response(JSON.stringify({
+          version: cloudVersion,
+          payload: cloudPayload,
+          updatedAt: cloudPayload ? new Date().toISOString() : null,
+          updatedByDevice: cloudPayload ? 'Device A' : null,
+        }), { status: 200, headers: { 'content-type': 'application/json' } });
+      }
+      if (method === 'POST' || method === 'PUT') {
+        const body = JSON.parse(String(init?.body || '{}')) as { expectedVersion?: number; payload: Record<string, unknown> };
+        if (forceNextPut409) {
+          forceNextPut409 = false;
+          // Simulate a concurrent unrelated edit on cloud before returning 409!
+          cloudVersion += 1;
+          cloudPayload = {
+            ...(cloudPayload ?? {}),
+            preferences: {
+              ...((cloudPayload as { preferences?: Record<string, unknown> } | null)?.preferences ?? {}),
+              client: {
+                ...((cloudPayload as { preferences?: { client?: Record<string, string> } } | null)?.preferences?.client ?? {}),
+                'papilot:language': 'fr',
+              },
+            },
+          };
+          return new Response(JSON.stringify({
+            version: cloudVersion,
+            payload: cloudPayload,
+            updatedAt: new Date().toISOString(),
+            updatedByDevice: 'Device A',
+          }), { status: 409, headers: { 'content-type': 'application/json' } });
+        }
+        if (body.expectedVersion !== undefined && body.expectedVersion !== cloudVersion && !(!cloudPayload && body.expectedVersion === 0)) {
+          return new Response(JSON.stringify({
+            version: cloudVersion,
+            payload: cloudPayload,
+            updatedAt: cloudPayload ? new Date().toISOString() : null,
+            updatedByDevice: 'Device A',
+          }), { status: 409, headers: { 'content-type': 'application/json' } });
+        }
+        cloudVersion += 1;
+        cloudPayload = body.payload;
+        return new Response(JSON.stringify({
+          version: cloudVersion,
+          payload: cloudPayload,
+          updatedAt: new Date().toISOString(),
+          updatedByDevice: 'Device',
+        }), { status: 200, headers: { 'content-type': 'application/json' } });
+      }
+      if (method === 'DELETE') {
+        cloudVersion += 1;
+        cloudPayload = null;
+        return new Response(JSON.stringify({ ok: true }), { status: 200, headers: { 'content-type': 'application/json' } });
+      }
+    }
+    if (parsed.pathname === '/v1/client/activity-sync') {
+      if (method === 'GET') {
+        const afterSeq = Number(parsed.searchParams.get('afterSeq') || '0');
+        const events = cloudActivity.filter(e => e.seq > afterSeq);
+        const nextSeq = events.length > 0 ? events.at(-1)!.seq : afterSeq;
+        return new Response(JSON.stringify({ events, nextSeq, latestSeq: cloudActivity.length, hasMore: false }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        });
+      }
+      if (method === 'POST') {
+        const body = JSON.parse(String(init?.body || '{}')) as { events: Array<Omit<(typeof cloudActivity)[number], 'seq'>> };
+        for (const ev of body.events) {
+          cloudActivity.push({ ...ev, seq: cloudActivity.length + 1 });
+        }
+        return new Response(JSON.stringify({ accepted: body.events.length, latestSeq: cloudActivity.length }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        });
+      }
+      if (method === 'DELETE') {
+        cloudActivity.length = 0;
+        return new Response(JSON.stringify({ ok: true }), { status: 200, headers: { 'content-type': 'application/json' } });
+      }
+    }
+    throw new Error(`Unexpected fetch: ${method} ${url}`);
+  };
+
+  const makeConnect = (d: string, label: string, port: number) => new ConnectService({
+    dataDir: d,
+    version: '0.16.0',
+    label,
+    config: { enabled: true, clerkPublishableKey: 'pk_test_a3', clerkJwtTemplate: 'papilot-relay', clerkFrontendApiUrl: '', clerkOAuthClientId: '', relayUrl, hostedAppUrl: '' },
+    getLocalOrigin: () => `http://127.0.0.1:${port}`,
+    tunnel: new FakeTunnelSupervisor(),
+    fetcher: mockFetcher,
+  });
+
+  const connectA = makeConnect(dirA, 'Device A', 7341);
+  const connectB = makeConnect(dirB, 'Device B', 7342);
+  const appA = await buildApp({ store: runtimeA.store, workspace: runtimeA.workspace, manuscripts: runtimeA.manuscripts, changes: runtimeA.changes, serialGit: gitQueue(), dist: path.join(dirA, 'dist'), version: '0.16.0', connect: connectA, csrf, listener: { kind: 'local', port: 7341, publicOrigin: '', owner: '' } });
+  const appB = await buildApp({ store: runtimeB.store, workspace: runtimeB.workspace, manuscripts: runtimeB.manuscripts, changes: runtimeB.changes, serialGit: gitQueue(), dist: path.join(dirB, 'dist'), version: '0.16.0', connect: connectB, csrf, listener: { kind: 'local', port: 7342, publicOrigin: '', owner: '' } });
+  connectA.bindSettingsSources({ store: runtimeA.store, getMemory: () => memoryA, skillLibrary: skillsA });
+  connectB.bindSettingsSources({ store: runtimeB.store, getMemory: () => memoryB, skillLibrary: skillsB });
+
+  try {
+    // 4a. Pass 3 P1 #5 (409 retry with skipped oversize memory & over-limit quick notes) AND P1 #7 (merged skills > 64 cap):
+    const mem70A = 'A'.repeat(70 * 1024);
+    const mem70B = 'B'.repeat(70 * 1024);
+    const notesA = Array.from({ length: 6 }, (_, i) => ({ id: `na-${i}`, label: `A${i}`, instruction: `Do A${i}` }));
+    const notesB = Array.from({ length: 6 }, (_, i) => ({ id: `nb-${i}`, label: `B${i}`, instruction: `Do B${i}` }));
+    fs.writeFileSync(path.join(memDirA, 'memory.md'), mem70A, 'utf8');
+    runtimeA.store.savePreference('quick-notes', notesA);
+    for (let i = 0; i < 40; i += 1) {
+      skillsA.save('user', `skill-a-${i}`, `---\nname: Skill A ${i}\ndescription: A ${i}.\n---\nBody A ${i}.`, undefined);
+    }
+    await appA.inject({
+      method: 'POST',
+      url: '/api/connect/sync/now',
+      headers: { host: '127.0.0.1:7341', 'x-papilot-token': csrf },
+      payload: { clerkToken: token, mode: 'auto', strategy: 'merge', activate: true, clientSettings: { 'papilot:theme': 'light' } },
+    });
+
+    fs.writeFileSync(path.join(memDirB, 'memory.md'), mem70B, 'utf8');
+    runtimeB.store.savePreference('quick-notes', notesB);
+    for (let i = 0; i < 40; i += 1) {
+      skillsB.save('user', `skill-b-${i}`, `---\nname: Skill B ${i}\ndescription: B ${i}.\n---\nBody B ${i}.`, undefined);
+    }
+    // Force a real 409 conflict on Device B's merge push while an unrelated preference (`papilot:agent`) triggers a PUT!
+    forceNextPut409 = true;
+    const merge409B = await appB.inject({
+      method: 'POST',
+      url: '/api/connect/sync/now',
+      headers: { host: '127.0.0.1:7342', 'x-papilot-token': csrf },
+      payload: { clerkToken: token, mode: 'auto', strategy: 'merge', activate: true, clientSettings: { 'papilot:agent': 'codex' } },
+    });
+    assert.equal(merge409B.statusCode, 200, merge409B.body);
+    const snap = () => cloudPayload as unknown as {
+      memory?: string;
+      quickNotes?: unknown[];
+      skills?: Record<string, string>;
+    } | null;
+    assert.equal(snap()?.memory, mem70A, '409 retry must NOT overwrite cloud oversize memory');
+    assert.equal(fs.readFileSync(path.join(memDirB, 'memory.md'), 'utf8'), mem70B, '409 retry must preserve local oversize memory');
+    assert.deepEqual(snap()?.quickNotes, notesA, '409 retry must NOT overwrite cloud over-limit quick notes');
+    assert.deepEqual(runtimeB.store.preference('quick-notes'), notesB, '409 retry must preserve local over-limit quick notes');
+    assert.equal(Object.keys(snap()?.skills ?? {}).length, 40, 'Merged 80 skills must NOT upload or truncate cloud 40 skills');
+    assert.equal(skillsB.list().skills.filter(s => s.source === 'user').length, 40, 'Merged 80 skills must preserve local 40 skills');
+    assert.ok(String(merge409B.json().state.lastError || '').includes('Personal skills exceed the sync count limit.'));
+
+    // 4b. Pass 3 P2 #11 ("Use cloud" / replace-local validates quickNotes):
+    const invalidNineNotes = Array.from({ length: 9 }, (_, i) => ({ id: `cloud-n-${i}`, label: `N${i}`, instruction: `Do ${i}` }));
+    cloudVersion += 1;
+    cloudPayload = {
+      schemaVersion: 1,
+      quickNotes: invalidNineNotes,
+      memory: 'Small clean memory',
+      skills: { 'skill-a-0': skillsA.read('user', 'skill-a-0').content },
+      preferences: { client: { 'papilot:theme': 'dark' }, server: {} },
+    };
+    const replaceLocalB = await appB.inject({
+      method: 'POST',
+      url: '/api/connect/sync/now',
+      headers: { host: '127.0.0.1:7342', 'x-papilot-token': csrf },
+      payload: { clerkToken: token, mode: 'auto', strategy: 'replace-local' },
+    });
+    assert.equal(replaceLocalB.statusCode, 200);
+    assert.equal((runtimeB.store.preference<unknown[]>('quick-notes') ?? []).length, 6, 'replace-local must reject 9-note cloud collection');
+    assert.ok(String(replaceLocalB.json().state.lastError || '').includes('Quick notes exceed the sync limit.'));
+
+    // 4c. Pass 3 P1 #6: Unreadable skills dir during pull -> recovers -> equal-version pull merges unseen cloud skill `skill-b-new`!
+    // Reset both devices to clean baseline `{ 'skill-a-0' }`.
+    for (const s of skillsA.list().skills.filter(item => item.source === 'user' && item.id !== 'skill-a-0')) {
+      skillsA.remove('user', s.id, skillsA.read('user', s.id).revision);
+    }
+    for (const s of skillsB.list().skills.filter(item => item.source === 'user' && item.id !== 'skill-a-0')) {
+      skillsB.remove('user', s.id, skillsB.read('user', s.id).revision);
+    }
+    runtimeA.store.savePreference('quick-notes', notesA.slice(0, 2));
+    runtimeB.store.savePreference('quick-notes', notesA.slice(0, 2));
+    fs.writeFileSync(path.join(memDirA, 'memory.md'), 'Small clean memory', 'utf8');
+    fs.writeFileSync(path.join(memDirB, 'memory.md'), 'Small clean memory', 'utf8');
+    await appA.inject({ method: 'POST', url: '/api/connect/sync/now', headers: { host: '127.0.0.1:7341', 'x-papilot-token': csrf }, payload: { clerkToken: token, mode: 'auto', strategy: 'replace-cloud', clientSettings: { 'papilot:theme': 'dark' } } });
+    await appB.inject({ method: 'POST', url: '/api/connect/sync/now', headers: { host: '127.0.0.1:7342', 'x-papilot-token': csrf }, payload: { clerkToken: token, mode: 'pull', clientSettings: { 'papilot:theme': 'dark' } } });
+    // Device A adds `skill-added-in-cloud` and pushes.
+    skillsA.save('user', 'skill-added-in-cloud', '---\nname: Added\ndescription: Added.\n---\nKeep me!', undefined);
+    await appA.inject({ method: 'POST', url: '/api/connect/sync/now', headers: { host: '127.0.0.1:7341', 'x-papilot-token': csrf }, payload: { clerkToken: token, mode: 'push', clientSettings: { 'papilot:theme': 'dark' } } });
+    // Device B has unreadable skills root during pull -> skips skills, advances version, records pendingReconcileScopes: ['skills'].
+    const badSkillsFile = path.join(dirB, 'broken-skills-root');
+    fs.writeFileSync(badSkillsFile, 'not a dir', 'utf8');
+    connectB.bindSettingsSources({ store: runtimeB.store, getMemory: () => memoryB, skillLibrary: new SkillLibrary({ builtin: path.join(dirB, 'builtin'), user: badSkillsFile }) });
+    await appB.inject({ method: 'POST', url: '/api/connect/sync/now', headers: { host: '127.0.0.1:7342', 'x-papilot-token': csrf }, payload: { clerkToken: token, mode: 'pull', clientSettings: { 'papilot:theme': 'dark' } } });
+    // Skills root recovers! Equal-version pull on Device B MUST reconcile & import `skill-added-in-cloud`, and next push must keep it!
+    connectB.bindSettingsSources({ store: runtimeB.store, getMemory: () => memoryB, skillLibrary: skillsB });
+    await appB.inject({ method: 'POST', url: '/api/connect/sync/now', headers: { host: '127.0.0.1:7342', 'x-papilot-token': csrf }, payload: { clerkToken: token, mode: 'pull', clientSettings: { 'papilot:theme': 'dark' } } });
+    assert.ok(skillsB.read('user', 'skill-added-in-cloud').content.includes('Keep me!'), 'Recovered skills dir must import unseen cloud skill on equal-version pull');
+    await appB.inject({ method: 'POST', url: '/api/connect/sync/now', headers: { host: '127.0.0.1:7342', 'x-papilot-token': csrf }, payload: { clerkToken: token, mode: 'push', clientSettings: { 'papilot:theme': 'light' } } });
+    assert.ok(snap()?.skills?.['skill-added-in-cloud'], 'Subsequent push after recovery must NOT erase unseen cloud skill');
+
+    // 4d. Pass 3 P2 #10: Locally authored review_decision `restores` survives push + sanitized cloud echo pull!
+    const nowMs = Date.now();
+    const restorePayload = [{ key: 'decision:changes:p1:base:sigA', kind: 'change' }];
+    runtimeA.store.recordActivity({
+      key: 'decision:undo-preserve-1',
+      at: nowMs,
+      kind: 'review_decision',
+      projectId: 'p1',
+      data: { projectName: 'Paper 1', action: 'accept', count: 1, source: 'task', restores: restorePayload },
+    });
+    await appA.inject({ method: 'POST', url: '/api/connect/sync/now', headers: { host: '127.0.0.1:7341', 'x-papilot-token': csrf }, payload: { clerkToken: token, mode: 'push' } });
+    // Device A pulls back its own sanitized echo from cloudActivity -> local `restores` MUST remain intact!
+    await appA.inject({ method: 'POST', url: '/api/connect/sync/now', headers: { host: '127.0.0.1:7341', 'x-papilot-token': csrf }, payload: { clerkToken: token, mode: 'pull' } });
+    assert.deepEqual(
+      runtimeA.store.activityEvent('decision:undo-preserve-1')?.data.restores,
+      restorePayload,
+      'Sanitized cloud echo must NOT destroy locally authored undo `restores` metadata',
+    );
+    // Even if another device marks that decision undone, pulling `undoneAt` still preserves local `restores`!
+    const lastEv = cloudActivity.find(e => e.key === 'decision:undo-preserve-1')!;
+    cloudActivity.push({ ...lastEv, seq: cloudActivity.length + 1, undoneAt: nowMs + 500 });
+    await appA.inject({ method: 'POST', url: '/api/connect/sync/now', headers: { host: '127.0.0.1:7341', 'x-papilot-token': csrf }, payload: { clerkToken: token, mode: 'pull' } });
+    assert.equal(runtimeA.store.activityEvent('decision:undo-preserve-1')?.undoneAt, nowMs + 500);
+    assert.deepEqual(runtimeA.store.activityEvent('decision:undo-preserve-1')?.data.restores, restorePayload);
+
+    // 4e. Pass 3 P1 #8: Peer observing a cloud clear tombstone MUST disable sync locally and NOT auto-recreate cloud data!
+    await appA.inject({
+      method: 'POST',
+      url: '/api/connect/sync/clear',
+      headers: { host: '127.0.0.1:7341', 'x-papilot-token': csrf },
+      payload: { clerkToken: token },
+    });
+    assert.equal(cloudPayload, null);
+    assert.equal(cloudActivity.length, 0);
+    const peerPullAfterClear = await appB.inject({
+      method: 'POST',
+      url: '/api/connect/sync/now',
+      headers: { host: '127.0.0.1:7342', 'x-papilot-token': csrf },
+      payload: { clerkToken: token, mode: 'pull', clientSettings: { 'papilot:theme': 'light' } },
+    });
+    assert.equal(peerPullAfterClear.statusCode, 200);
+    assert.equal(peerPullAfterClear.json().action, 'noop');
+    assert.equal(peerPullAfterClear.json().state.enabled, false, 'Peer observing cloud clear tombstone must turn off sync locally');
+    assert.equal(peerPullAfterClear.json().hasPendingLocalChanges, false, 'Peer must NOT schedule auto-push after cloud clear');
+    assert.equal(cloudPayload, null, 'Cloud snapshot must remain cleared');
+    assert.equal(cloudActivity.length, 0, 'Cloud activity must remain cleared');
+    // Local files on Device B remain intact.
+    assert.ok(skillsB.read('user', 'skill-a-0').content.length > 0);
+  } finally {
+    await connectA.close();
+    await connectB.close();
+    await appA.close();
+    await appB.close();
+    await runtimeA.workspace.close();
+    await runtimeB.workspace.close();
+    runtimeA.store.close();
+    runtimeB.store.close();
+    fs.rmSync(dir, { recursive: true, force: true });
   }
 });

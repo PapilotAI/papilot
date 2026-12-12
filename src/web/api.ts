@@ -1,7 +1,8 @@
 import { errorText, t } from './i18n.ts';
 
 let activeEnvironmentId = '';
-let workspaceMutationsBlockedReason = '';
+let offlineMutationsBlockedReason = '';
+let switchingMutationsBlockedReason = '';
 
 export function getActiveEnvironmentId(): string {
   return activeEnvironmentId;
@@ -11,8 +12,12 @@ export function setActiveEnvironmentId(environmentId: string): void {
   activeEnvironmentId = environmentId;
 }
 
-export function setWorkspaceMutationsBlocked(reason: string): void {
-  workspaceMutationsBlockedReason = reason;
+export function setOfflineMutationsBlocked(reason: string): void {
+  offlineMutationsBlockedReason = reason;
+}
+
+export function setSwitchingMutationsBlocked(reason: string): void {
+  switchingMutationsBlockedReason = reason;
 }
 
 async function parseResponseJson(response: Response): Promise<any> {
@@ -76,8 +81,9 @@ async function sendApiRequest<T = any>(
 // Long operations wait for the server. The caller may cancel a request when
 // its view closes or a newer selection replaces it.
 export async function requestApi<T = any>(route: string, token: string, body?: unknown, signal?: AbortSignal, priority?: RequestPriority): Promise<T> {
-  if (body !== undefined && workspaceMutationsBlockedReason && !route.startsWith('/connect/')) {
-    throw new Error(workspaceMutationsBlockedReason);
+  const blockedReason = switchingMutationsBlockedReason || offlineMutationsBlockedReason;
+  if (body !== undefined && blockedReason && !route.startsWith('/connect/')) {
+    throw new Error(blockedReason);
   }
   return sendApiRequest<T>(route, token, activeEnvironmentId, body, signal, priority);
 }
@@ -114,7 +120,16 @@ export async function requestState<T>(token: string, tag: string, signal?: Abort
       },
     );
   }
-  if (!value || typeof value !== 'object' || typeof value.csrf !== 'string' || !Array.isArray(value.projects) || !Array.isArray(value.tasks)) {
+  if (
+    !value
+    || typeof value !== 'object'
+    || typeof value.csrf !== 'string'
+    || !Array.isArray(value.projects)
+    || !Array.isArray(value.tasks)
+    || !Array.isArray(value.requests)
+    || !value.runtime
+    || typeof value.runtime !== 'object'
+  ) {
     throw new Error(t('The server returned an invalid response. Please try again.'));
   }
   return { value: value as T, tag: response.headers.get('ETag') || '' };

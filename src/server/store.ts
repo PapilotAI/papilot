@@ -369,7 +369,9 @@ export class Store extends EventEmitter {
     let changed = 0;
     const ownerAccount = accountId.trim() || null;
     this.transaction(() => {
-      const selectExisting = this.db.prepare(`${ACTIVITY_COLUMNS} WHERE key=?`);
+      const selectExisting = this.db.prepare(
+        'SELECT key, at, kind, project_id, task_id, agent, model, undone_at, data, source_account_id FROM activity_events WHERE key=?',
+      );
       const selectLedger = this.db.prepare('SELECT fingerprint FROM activity_sync_ledger WHERE account_id=? AND key=?');
       const upsertEvent = this.db.prepare(
         `INSERT INTO activity_events(key, at, kind, project_id, task_id, agent, model, undone_at, data, source_account_id)
@@ -388,7 +390,7 @@ export class Store extends EventEmitter {
         'INSERT INTO activity_sync_ledger(account_id, key, fingerprint) VALUES(?,?,?) ON CONFLICT(account_id, key) DO UPDATE SET fingerprint=excluded.fingerprint',
       );
       for (const incoming of events) {
-        const existingRow = selectExisting.get(incoming.key) as ActivityRow | undefined;
+        const existingRow = selectExisting.get(incoming.key) as (ActivityRow & { source_account_id: string | null }) | undefined;
         const existing = existingRow ? activityEventRow(existingRow) : null;
         const nextFingerprint = fingerprintOf(incoming);
         const existingFingerprint = existing ? fingerprintOf(existing) : null;
@@ -402,6 +404,15 @@ export class Store extends EventEmitter {
           }
         }
         if (existingFingerprint !== nextFingerprint) {
+          // Preserve locally authored private fields (e.g. undo `restores` and prompt `title`)
+          // that are deliberately stripped from cloud activity uploads.
+          const mergedData = existing && existingRow?.source_account_id === null
+            ? {
+                ...(existing.data.title !== undefined ? { title: existing.data.title } : {}),
+                ...(existing.data.restores !== undefined ? { restores: existing.data.restores } : {}),
+                ...incoming.data,
+              }
+            : incoming.data;
           upsertEvent.run(
             incoming.key,
             Math.round(incoming.at),
@@ -411,7 +422,7 @@ export class Store extends EventEmitter {
             incoming.agent ?? null,
             incoming.model ?? null,
             incoming.undoneAt === null ? null : Math.round(incoming.undoneAt),
-            JSON.stringify(incoming.data),
+            JSON.stringify(mergedData),
             ownerAccount,
           );
           changed++;

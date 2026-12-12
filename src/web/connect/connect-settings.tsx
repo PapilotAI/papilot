@@ -1,12 +1,12 @@
 import { useCallback, useEffect, useId, useRef, useState } from 'react';
 import type { ConnectSettingsSyncScopes, ConnectSettingsSyncState, ConnectState } from '../../shared.ts';
-import { setWorkspaceMutationsBlocked } from '../api.ts';
+import { setSwitchingMutationsBlocked } from '../api.ts';
 import { initialsFor } from '../host-account-menu.tsx';
 import { errorText, locale, t, tn } from '../i18n.ts';
 import { Icon } from '../icons.tsx';
 import { PapilotMark } from '../papilot-mark.tsx';
 import { setActiveRemoteScope } from '../storage.ts';
-import { canUseBrowserClerk, useConnectAuth } from './provider.tsx';
+import { canUseBrowserClerk, useConnectAuth, type ConnectAuthValue } from './provider.tsx';
 import {
   DEFAULT_MANAGED_TUNNEL_LIMIT,
   getRelayTunnelLimit,
@@ -23,6 +23,45 @@ import {
 } from './settings-sync.ts';
 
 export type ConnectApi = <T = any>(route: string, body?: unknown) => Promise<T>;
+
+/**
+ * Shared sign-out teardown used by both Connect Settings and Account → Security.
+ * Always disables sync, unlinks this computer (cancelling any in-flight link and revoking
+ * inbound tunnel sessions), clears any active remote proxy selection, and signs out of auth.
+ */
+export async function signOutConnectSession({
+  connect,
+  api,
+  auth,
+}: {
+  connect: ConnectState;
+  api?: ConnectApi;
+  auth: Pick<ConnectAuthValue, 'signedIn' | 'getRelayToken' | 'signOut'>;
+}): Promise<{ clearedRemoteCookie: boolean }> {
+  let clearedRemoteCookie = false;
+  try {
+    if (connect.remote) {
+      await fetch('/api/connect/logout', { method: 'POST', credentials: 'same-origin' }).catch(() => undefined);
+      clearedRemoteCookie = true;
+    } else if (api) {
+      await api('/connect/sync/config', { enabled: false, reset: true }).catch(() => undefined);
+      const clerkToken = auth.signedIn
+        ? await auth.getRelayToken(connect.clerkJwtTemplate).catch(() => undefined)
+        : undefined;
+      await api('/connect/unlink', { ...(clerkToken ? { clerkToken } : {}) }).catch(() => undefined);
+      if (connect.activeRemote) {
+        setSwitchingMutationsBlocked(t('Switching computers…'));
+        await api('/connect/remote/switch', { environmentId: null, clearCache: true }).catch(() => undefined);
+        clearedRemoteCookie = true;
+      }
+    }
+    await auth.signOut();
+    return { clearedRemoteCookie };
+  } catch (error) {
+    if (!clearedRemoteCookie) setSwitchingMutationsBlocked('');
+    throw Object.assign(error instanceof Error ? error : new Error(String(error)), { clearedRemoteCookie });
+  }
+}
 
 const DEFAULT_SYNC_SCOPES: ConnectSettingsSyncScopes = {
   preferences: true,
@@ -161,26 +200,10 @@ export function ConnectSettings({
     setError('');
     let clearedRemoteCookie = false;
     try {
-      if (connect.remote) {
-        await fetch('/api/connect/logout', { method: 'POST', credentials: 'same-origin' }).catch(() => undefined);
-        clearedRemoteCookie = true;
-      } else {
-        await api('/connect/sync/config', { enabled: false, reset: true }).catch(() => undefined);
-        if (connect.linked && !connect.linkRevoked) {
-          const clerkToken = auth.signedIn
-            ? await auth.getRelayToken(connect.clerkJwtTemplate).catch(() => undefined)
-            : undefined;
-          await api('/connect/unlink', { ...(clerkToken ? { clerkToken } : {}) }).catch(() => undefined);
-        }
-        if (connect.activeRemote) {
-          setWorkspaceMutationsBlocked(t('Switching computers…'));
-          await api('/connect/remote/switch', { environmentId: null, clearCache: true }).catch(() => undefined);
-          clearedRemoteCookie = true;
-        }
-      }
-      await auth.signOut();
+      const result = await signOutConnectSession({ connect, api, auth });
+      clearedRemoteCookie = result.clearedRemoteCookie;
     } catch (e) {
-      setWorkspaceMutationsBlocked('');
+      clearedRemoteCookie = Boolean((e as { clearedRemoteCookie?: boolean })?.clearedRemoteCookie);
       setError(e instanceof Error ? e.message : String(e));
     } finally {
       if (clearedRemoteCookie) {
@@ -339,7 +362,7 @@ export function ConnectSettings({
   async function switchToEnvironment(environmentId: string | null) {
     setBusy(environmentId ? `switch:${environmentId}` : 'switch:local');
     setError('');
-    setWorkspaceMutationsBlocked(t('Switching computers…'));
+    setSwitchingMutationsBlocked(t('Switching computers…'));
     try {
       const clerkToken = environmentId && auth.signedIn
         ? await auth.getRelayToken(connect.clerkJwtTemplate).catch(() => '')
@@ -348,7 +371,7 @@ export function ConnectSettings({
       setActiveRemoteScope(environmentId);
       window.location.reload();
     } catch (e) {
-      setWorkspaceMutationsBlocked('');
+      setSwitchingMutationsBlocked('');
       setError(e instanceof Error ? e.message : String(e));
       setBusy('');
     }

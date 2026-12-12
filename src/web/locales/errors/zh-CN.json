@@ -505,6 +505,7 @@
   "This PDF is out of date. Refresh it and try again.": "此 PDF 已过期，请刷新后重试。",
   "This Papilot instance manages a single paper.": "当前 Papilot 实例仅管理单篇论文。",
   "This Pi thread is still running.": "此 Pi 会话仍在运行。",
+  "This account does not have access to this computer.": "此账号无权访问这台电脑。",
   "This agent does not report usage.": "此智能体不报告用量。",
   "This agent does not support the selected permissions.": "此 agent 不支持所选权限。",
   "This attachment is not available for this task.": "此附件不可用于该任务。",

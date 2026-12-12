@@ -310,10 +310,9 @@ export async function registerConnectRoutes(
     const clerkToken = activeLink && connect.oauth.hasSession()
       ? await connect.oauth.getAccessToken().catch(() => undefined)
       : undefined;
-    // Stop any active inbound tunnel and revoke all inbound/outbound sessions on sign-out.
-    if (activeLink) {
-      await connect.unlink({ ...(clerkToken ? { clerkToken } : {}) });
-    }
+    // Always unlink unconditionally so both persisted links AND any in-flight link operation
+    // are invalidated and all inbound/outbound sessions are revoked on sign-out.
+    await connect.unlink({ ...(clerkToken ? { clerkToken } : {}) });
     connect.remoteProxy.clearAll();
     connect.sync.resetSyncCursor();
     await connect.oauth.signOut();

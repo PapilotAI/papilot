@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useId, useRef, useState, type FormEvent } from 'react';
 import type { ConnectState } from '../../shared.ts';
-import type { ConnectApi } from './connect-settings.tsx';
+import { signOutConnectSession, type ConnectApi } from './connect-settings.tsx';
 import { ActionMenu, type MenuAction } from '../action-menu.tsx';
 import { initialsFor } from '../host-account-menu.tsx';
 import { t, tn } from '../i18n.ts';
@@ -377,22 +377,14 @@ export function AccountSettingsPage({
     setError('');
     let clearedRemoteCookie = false;
     try {
-      if (connect.remote) {
-        await fetch('/api/connect/logout', { method: 'POST', credentials: 'same-origin' }).catch(() => undefined);
-        clearedRemoteCookie = true;
-      } else if (api) {
-        await api('/connect/sync/config', { enabled: false, reset: true }).catch(() => undefined);
-        if (connect.activeRemote) {
-          await api('/connect/remote/switch', { environmentId: null, clearCache: true }).catch(() => undefined);
-          clearedRemoteCookie = true;
-        }
-      }
-      await auth.signOut();
+      const result = await signOutConnectSession({ connect, api, auth });
+      clearedRemoteCookie = result.clearedRemoteCookie;
       if (!clearedRemoteCookie) {
         if (!connect.remote) await onChanged().catch(() => undefined);
         onBackRef.current();
       }
     } catch (e) {
+      clearedRemoteCookie = Boolean((e as { clearedRemoteCookie?: boolean })?.clearedRemoteCookie);
       if (!connect.remote && !clearedRemoteCookie) await onChanged().catch(() => undefined);
       setError(e instanceof Error ? e.message : String(e));
       setSigningOut(false);
@@ -415,7 +407,7 @@ export function AccountSettingsPage({
         await fetch('/api/connect/logout', { method: 'POST', credentials: 'same-origin' }).catch(() => undefined);
       } else if (api) {
         await api('/connect/sync/config', { enabled: false, reset: true }).catch(() => undefined);
-        if (connect.linked || connect.linkRevoked) await api('/connect/unlink', {}).catch(() => undefined);
+        await api('/connect/unlink', {}).catch(() => undefined);
         if (connect.activeRemote) await api('/connect/remote/switch', { environmentId: null, clearCache: true }).catch(() => undefined);
       }
       await auth.signOut().catch(() => undefined);
