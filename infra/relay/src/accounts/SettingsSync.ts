@@ -184,8 +184,7 @@ const make = Effect.gen(function* () {
       if (
         expectedVersion !== undefined &&
         expectedVersion !== null &&
-        expectedVersion !== currentVersion &&
-        !(cleared && expectedVersion === 0)
+        expectedVersion !== currentVersion
       ) {
         return yield* new SettingsSyncConflict({
           version: currentVersion,

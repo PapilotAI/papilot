@@ -387,6 +387,7 @@
   "Stop the check before deleting it.": "삭제하기 전에 검사를 중지하세요.",
   "Stopped by author.": "저자가 중지했습니다.",
   "Stopped.": "중지됨.",
+  "Sync settings changed while clearing cloud data. Try again.": "클라우드 데이터를 지우는 동안 동기화 설정이 변경되었습니다. 다시 시도해 주세요.",
   "Synced settings exceed the cloud size limit (512 KB).": "동기화할 설정이 클라우드 용량 제한(512 KB)을 초과했습니다.",
   "Task not found.": "작업을 찾을 수 없습니다.",
   "Templates are not available here.": "여기서는 템플릿을 사용할 수 없습니다.",

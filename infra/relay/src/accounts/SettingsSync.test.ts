@@ -111,6 +111,22 @@ describe("SettingsSync", () => {
         updatedByDevice: null,
       });
 
+      // expectedVersion: 0 must NOT bypass a newer clear tombstone (requires exact current version).
+      const staleZeroAfterClear = yield* Effect.flip(
+        sync.put({
+          userId: "user-1",
+          expectedVersion: 0,
+          updatedByDevice: "MacBook-Pro",
+          payload: { preferences: { theme: "stale" } },
+        }),
+      );
+      expect(staleZeroAfterClear._tag).toBe("SettingsSyncConflict");
+      if (staleZeroAfterClear._tag === "SettingsSyncConflict") {
+        expect(staleZeroAfterClear.version).toBe(3);
+        expect(staleZeroAfterClear.clearGeneration).toBe(1);
+        expect(staleZeroAfterClear.payload).toBeNull();
+      }
+
       // Recreating after clear advances to v4 (never reuses v1 or v2) and preserves clearGeneration 1.
       const recreated = yield* sync.put({
         userId: "user-1",

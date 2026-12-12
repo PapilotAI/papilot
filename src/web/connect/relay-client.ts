@@ -57,8 +57,28 @@ async function parseRelayResponse<T>(response: Response): Promise<T> {
   return (json ?? {}) as T;
 }
 
+let dpopCacheGeneration = 0;
+const activeDpopControllers = new Set<AbortController>();
+
+function decodeJwtSubject(token: string): string {
+  const parts = token.split('.');
+  if (parts.length !== 3) return '';
+  try {
+    const padded = parts[1]!.replace(/-/g, '+').replace(/_/g, '/').padEnd(Math.ceil(parts[1]!.length / 4) * 4, '=');
+    const parsed = JSON.parse(atob(padded)) as { sub?: unknown };
+    return typeof parsed.sub === 'string' ? parsed.sub.trim() : '';
+  } catch {
+    return '';
+  }
+}
+
 export function clearRelayDpopTokenCache(): void {
+  dpopCacheGeneration += 1;
   dpopTokenCache.clear();
+  for (const controller of activeDpopControllers) {
+    controller.abort();
+  }
+  activeDpopControllers.clear();
 }
 
 export const DEFAULT_MANAGED_TUNNEL_LIMIT = 3;
@@ -105,49 +125,74 @@ async function getRelayDpopToken(
   clerkToken: string,
   scopes: readonly ('environment:connect' | 'environment:status')[],
   forceRefresh = false,
+  signal?: AbortSignal,
 ): Promise<string> {
   const base = normalizeRelayUrl(relayUrl);
+  const subject = decodeJwtSubject(clerkToken) || 'anon';
   const scope = [...scopes].sort().join(' ');
-  const cacheKey = `${base}|${scope}`;
+  const cacheKey = `${base}|${subject}|${scope}`;
+  const cacheGen = dpopCacheGeneration;
   const cached = dpopTokenCache.get(cacheKey);
   if (!forceRefresh && cached && cached.expiresAtMs > Date.now() + 15_000) {
     return cached.accessToken;
   }
-  const url = `${base}/v1/client/dpop-token`;
-  const proof = await createDpopProof({ method: 'POST', url });
-  const form = new URLSearchParams({
-    grant_type: 'urn:ietf:params:oauth:grant-type:token-exchange',
-    subject_token: clerkToken,
-    subject_token_type: 'urn:ietf:params:oauth:token-type:jwt',
-    requested_token_type: 'urn:ietf:params:oauth:token-type:access_token',
-    resource: base,
-    scope,
-    client_id: 't3-web',
-  });
-  const response = await fetch(url, {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/x-www-form-urlencoded',
-      DPoP: proof,
-    },
-    body: form.toString(),
-  });
-  const data = await parseRelayResponse<{ access_token: string; expires_in: number }>(response);
-  const expiresInSeconds = Number.isFinite(data.expires_in) ? Math.max(30, data.expires_in) : 60;
-  dpopTokenCache.set(cacheKey, {
-    relayUrl: base,
-    scopeKey: scope,
-    accessToken: data.access_token,
-    expiresAtMs: Date.now() + expiresInSeconds * 1000,
-  });
-  return data.access_token;
+  const controller = new AbortController();
+  const onExternalAbort = () => controller.abort();
+  if (signal) {
+    if (signal.aborted) controller.abort();
+    else signal.addEventListener('abort', onExternalAbort, { once: true });
+  }
+  activeDpopControllers.add(controller);
+  try {
+    const url = `${base}/v1/client/dpop-token`;
+    const proof = await createDpopProof({ method: 'POST', url });
+    if (controller.signal.aborted || dpopCacheGeneration !== cacheGen) {
+      throw new DOMException('Aborted', 'AbortError');
+    }
+    const form = new URLSearchParams({
+      grant_type: 'urn:ietf:params:oauth:grant-type:token-exchange',
+      subject_token: clerkToken,
+      subject_token_type: 'urn:ietf:params:oauth:token-type:jwt',
+      requested_token_type: 'urn:ietf:params:oauth:token-type:access_token',
+      resource: base,
+      scope,
+      client_id: 't3-web',
+    });
+    const response = await fetch(url, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/x-www-form-urlencoded',
+        DPoP: proof,
+      },
+      body: form.toString(),
+      signal: controller.signal,
+    });
+    const data = await parseRelayResponse<{ access_token: string; expires_in: number }>(response);
+    if (controller.signal.aborted || dpopCacheGeneration !== cacheGen) {
+      throw new DOMException('Aborted', 'AbortError');
+    }
+    const expiresInSeconds = Number.isFinite(data.expires_in) ? Math.max(30, data.expires_in) : 60;
+    dpopTokenCache.set(cacheKey, {
+      relayUrl: base,
+      scopeKey: scope,
+      accessToken: data.access_token,
+      expiresAtMs: Date.now() + expiresInSeconds * 1000,
+    });
+    return data.access_token;
+  } finally {
+    activeDpopControllers.delete(controller);
+    signal?.removeEventListener('abort', onExternalAbort);
+  }
 }
 
-function requestTimeoutSignal(ms: number): AbortSignal | undefined {
-  if (typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function') {
-    return AbortSignal.timeout(ms);
+function requestTimeoutSignal(ms: number, external?: AbortSignal): AbortSignal | undefined {
+  const timeout = typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function'
+    ? AbortSignal.timeout(ms)
+    : undefined;
+  if (external && timeout && typeof AbortSignal.any === 'function') {
+    return AbortSignal.any([external, timeout]);
   }
-  return undefined;
+  return external ?? timeout;
 }
 
 export async function getRelayEnvironmentStatus(
@@ -178,12 +223,13 @@ export async function connectRelayEnvironment(
   relayUrl: string,
   clerkToken: string,
   environmentId: string,
+  signal?: AbortSignal,
 ): Promise<RelayEnvironmentConnectResult> {
   const base = normalizeRelayUrl(relayUrl);
   const url = `${base}/v1/environments/${encodeURIComponent(environmentId)}/connect`;
   const thumbprint = await getDpopThumbprint();
   const send = async (forceRefresh: boolean) => {
-    const accessToken = await getRelayDpopToken(base, clerkToken, ['environment:connect', 'environment:status'], forceRefresh);
+    const accessToken = await getRelayDpopToken(base, clerkToken, ['environment:connect', 'environment:status'], forceRefresh, signal);
     const proof = await createDpopProof({ method: 'POST', url, accessToken });
     return fetch(url, {
       method: 'POST',
@@ -193,7 +239,7 @@ export async function connectRelayEnvironment(
         DPoP: proof,
       },
       body: JSON.stringify({ clientProofKeyThumbprint: thumbprint }),
-      signal: requestTimeoutSignal(30_000),
+      signal: requestTimeoutSignal(30_000, signal),
     });
   };
   let response = await send(false);
@@ -348,7 +394,7 @@ export async function disconnectRelayExternalAccount(
 }
 
 /** Redeems a Relay-minted one-time bootstrap credential on the current tunnel origin using a fresh DPoP proof. */
-export async function redeemTunnelSession(credential: string): Promise<{ authenticated: true; expiresAt: string; csrf: string }> {
+export async function redeemTunnelSession(credential: string, signal?: AbortSignal): Promise<{ authenticated: true; expiresAt: string; csrf: string }> {
   const url = `${window.location.origin}/api/connect/session`;
   const proof = await createDpopProof({ method: 'POST', url });
   const response = await fetch('/api/connect/session', {
@@ -359,6 +405,7 @@ export async function redeemTunnelSession(credential: string): Promise<{ authent
     },
     body: JSON.stringify({ credential }),
     credentials: 'same-origin',
+    ...(signal ? { signal } : {}),
   });
   const data = await response.json().catch(() => ({})) as { authenticated?: boolean; expiresAt?: string; csrf?: string; error?: string };
   if (!response.ok || !data.authenticated) {

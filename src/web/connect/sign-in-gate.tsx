@@ -244,26 +244,36 @@ export function ConnectSignInGate({
   const [showSignIn, setShowSignIn] = useState(false);
   const attemptedForUser = useRef<string>('');
   const attemptGenRef = useRef(0);
+  const attemptAbortRef = useRef<AbortController | null>(null);
   const getRelayTokenRef = useRef(auth.getRelayToken);
   getRelayTokenRef.current = auth.getRelayToken;
   const onAuthenticatedRef = useRef(onAuthenticated);
   onAuthenticatedRef.current = onAuthenticated;
 
-  useEffect(() => () => { attemptGenRef.current += 1; }, []);
+  useEffect(() => () => {
+    attemptGenRef.current += 1;
+    attemptAbortRef.current?.abort();
+    attemptAbortRef.current = null;
+  }, []);
 
   const establishSession = useCallback(async () => {
     if (useRemoteDeviceOAuth || !auth.signedIn || !bootstrap.relayUrl || !bootstrap.environmentId) return;
+    attemptAbortRef.current?.abort();
+    const controller = new AbortController();
+    attemptAbortRef.current = controller;
     const gen = ++attemptGenRef.current;
     setPhase('connecting');
     setError('');
     try {
       const clerkToken = await getRelayTokenRef.current(bootstrap.clerkJwtTemplate);
-      const minted = await connectRelayEnvironment(bootstrap.relayUrl, clerkToken, bootstrap.environmentId);
-      await redeemTunnelSession(minted.credential);
-      if (attemptGenRef.current !== gen) return;
+      if (attemptGenRef.current !== gen || controller.signal.aborted) return;
+      const minted = await connectRelayEnvironment(bootstrap.relayUrl, clerkToken, bootstrap.environmentId, controller.signal);
+      if (attemptGenRef.current !== gen || controller.signal.aborted) return;
+      await redeemTunnelSession(minted.credential, controller.signal);
+      if (attemptGenRef.current !== gen || controller.signal.aborted) return;
       onAuthenticatedRef.current();
     } catch (e) {
-      if (attemptGenRef.current !== gen) return;
+      if (attemptGenRef.current !== gen || controller.signal.aborted) return;
       setPhase('error');
       setError(e instanceof Error ? e.message : String(e));
     }
@@ -271,11 +281,17 @@ export function ConnectSignInGate({
 
   useEffect(() => {
     if (useRemoteDeviceOAuth || !auth.loaded || !auth.signedIn || !auth.user?.id) {
+      attemptGenRef.current += 1;
+      attemptAbortRef.current?.abort();
+      attemptAbortRef.current = null;
       attemptedForUser.current = '';
       return;
     }
     const attemptKey = `${auth.user.id}:${bootstrap.environmentId}`;
     if (attemptedForUser.current === attemptKey) return;
+    attemptGenRef.current += 1;
+    attemptAbortRef.current?.abort();
+    attemptAbortRef.current = null;
     attemptedForUser.current = attemptKey;
     void establishSession();
   }, [useRemoteDeviceOAuth, auth.loaded, auth.signedIn, auth.user?.id, bootstrap.environmentId, establishSession]);

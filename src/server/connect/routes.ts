@@ -310,18 +310,26 @@ export async function registerConnectRoutes(
     const clerkToken = activeLink && connect.oauth.hasSession()
       ? await connect.oauth.getAccessToken().catch(() => undefined)
       : undefined;
-    // Always run all local revocation steps so in-memory access ends immediately even if one
-    // persistent credential file fails to unlink, then surface any cleanup error to the caller.
+    // Always isolate and run every local revocation step so a failure in one (e.g. sync cursor
+    // write error) can never block unlinking or removing saved OAuth credentials.
     const cleanupErrors: Error[] = [];
     try {
       await connect.unlink({ ...(clerkToken ? { clerkToken } : {}) });
     } catch (error) {
       cleanupErrors.push(error instanceof Error ? error : new Error(String(error)));
     }
-    connect.remoteProxy.clearAll();
-    connect.sync.resetSyncCursor();
     try {
-      await connect.oauth.signOut();
+      connect.remoteProxy.clearAll();
+    } catch (error) {
+      cleanupErrors.push(error instanceof Error ? error : new Error(String(error)));
+    }
+    try {
+      connect.sync.resetSyncCursor();
+    } catch (error) {
+      cleanupErrors.push(error instanceof Error ? error : new Error(String(error)));
+    }
+    try {
+      await connect.oauth.signOut({ skipHooks: true });
     } catch (error) {
       cleanupErrors.push(error instanceof Error ? error : new Error(String(error)));
     }
@@ -428,6 +436,7 @@ export async function registerConnectRoutes(
       strategy?: 'merge' | 'replace-local' | 'replace-cloud';
       activate?: boolean;
       clientSettings?: Record<string, string | null>;
+      clientUninitialized?: boolean;
     };
     let clerkToken = typeof body.clerkToken === 'string' ? body.clerkToken.trim() : '';
     if (!clerkToken && connect.oauth.hasSession()) {
@@ -441,6 +450,7 @@ export async function registerConnectRoutes(
       strategy,
       activate: body.activate === true,
       clientSettings: body.clientSettings && typeof body.clientSettings === 'object' ? body.clientSettings : undefined,
+      clientUninitialized: body.clientUninitialized === true,
     });
   });
 

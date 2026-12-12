@@ -387,6 +387,7 @@
   "Stop the check before deleting it.": "Stoppa kontrollen innan du tar bort den.",
   "Stopped by author.": "Stoppad av författaren.",
   "Stopped.": "Stoppad.",
+  "Sync settings changed while clearing cloud data. Try again.": "Synkroniseringsinställningarna ändrades medan molndata rensades. Försök igen.",
   "Synced settings exceed the cloud size limit (512 KB).": "De synkroniserade inställningarna överskrider molngränsen (512 KB).",
   "Task not found.": "Uppgiften hittades inte.",
   "Templates are not available here.": "Mallar är inte tillgängliga här.",

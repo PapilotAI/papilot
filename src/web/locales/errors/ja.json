@@ -387,6 +387,7 @@
   "Stop the check before deleting it.": "チェックを削除する前に停止してください。",
   "Stopped by author.": "著者によって停止されました。",
   "Stopped.": "停止しました。",
+  "Sync settings changed while clearing cloud data. Try again.": "クラウドデータの消去中に同期設定が変更されました。もう一度お試しください。",
   "Synced settings exceed the cloud size limit (512 KB).": "同期する設定がクラウドのサイズ上限（512 KB）を超えています。",
   "Task not found.": "タスクが見つかりません。",
   "Templates are not available here.": "ここではテンプレートを利用できません。",

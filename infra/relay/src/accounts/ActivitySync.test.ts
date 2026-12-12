@@ -223,7 +223,8 @@ describe("ActivitySync", () => {
         expect(conflictLegacyCleared._tag).toBe("ActivitySyncConflict");
         expect((yield* activitySync.pull({ userId: "user-1", afterSeq: 0, limit: 10 })).totalCount).toBe(0);
 
-        yield* settingsSync.put({ userId: "user-1", expectedVersion: 0, payload: { v: 2 } });
+        const afterClear = yield* settingsSync.get({ userId: "user-1" });
+        yield* settingsSync.put({ userId: "user-1", expectedVersion: afterClear.version, payload: { v: 2 } });
         const conflictRecreated = yield* Effect.flip(
           activitySync.push({
             userId: "user-1",

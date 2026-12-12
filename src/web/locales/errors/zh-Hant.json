@@ -387,6 +387,7 @@
   "Stop the check before deleting it.": "請先停止檢查，再將其刪除。",
   "Stopped by author.": "已由作者停止。",
   "Stopped.": "已停止。",
+  "Sync settings changed while clearing cloud data. Try again.": "清除雲端資料時同步設定已變更，請重試。",
   "Synced settings exceed the cloud size limit (512 KB).": "待同步的設定超過雲端大小限制（512 KB）。",
   "Task not found.": "找不到任務。",
   "Templates are not available here.": "此處無法使用範本。",

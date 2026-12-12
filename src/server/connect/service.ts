@@ -168,6 +168,7 @@ export class ConnectService {
   private bootRetryTimer: NodeJS.Timeout | null = null;
   private closed = false;
   private linkOpQueue: Promise<void> = Promise.resolve();
+  private pendingRelayUnlink: { relayUrl: string; error: Error | null } | null = null;
   private readonly remoteAuthFlows = new Map<string, {
     flowId: string;
     deviceCode: string;
@@ -208,16 +209,21 @@ export class ConnectService {
         this.sync.resetSyncCursor();
       },
       onAccountSignedIn: (user, previousUserId) => {
+        // Always revoke the previous account's inbound link/sessions first so a sync cursor
+        // write error can never leave the previous account's tunnel active.
+        const activeLink = this.store.getLink();
+        if (activeLink && activeLink.cloudUserId !== user.id) {
+          void this.unlink().catch(() => undefined);
+        }
         if (previousUserId && previousUserId !== user.id) {
           this.linkGeneration += 1;
           this.clearBootRetryTimer();
           this.remoteProxy.clearAll();
-          this.sync.resetSyncCursor();
-        }
-        const activeLink = this.store.getLink();
-        if (activeLink && activeLink.cloudUserId !== user.id) {
-          // Never retain another account's inbound tunnel or sessions after switching accounts.
-          void this.unlink().catch(() => undefined);
+          try {
+            this.sync.resetSyncCursor();
+          } catch {
+            // In-memory account switch and previous-account unlink already ran.
+          }
         }
       },
     });
@@ -371,6 +377,34 @@ export class ConnectService {
     }
   }
 
+  private async deleteRelayEnvironmentLink(relayUrl: string, clerkToken: string): Promise<{ ok: true } | { ok: false; error: Error }> {
+    try {
+      const response = await this.fetcher(`${normalizeRelayIssuer(relayUrl)}/v1/client/environment-links/${encodeURIComponent(this.identity.environmentId)}`, {
+        method: 'DELETE',
+        headers: { Authorization: `Bearer ${clerkToken}` },
+        redirect: 'manual',
+        signal: AbortSignal.timeout(15_000),
+      });
+      if (response.ok || response.status === 404) {
+        return { ok: true };
+      }
+      return {
+        ok: false,
+        error: Object.assign(new Error(`Could not unlink this computer on Papilot Connect (HTTP ${response.status}).`), {
+          statusCode: response.status >= 400 && response.status < 600 ? response.status : 502,
+        }),
+      };
+    } catch (error) {
+      return {
+        ok: false,
+        error: Object.assign(
+          error instanceof Error ? error : new Error(String(error)),
+          { statusCode: 502 },
+        ),
+      };
+    }
+  }
+
   /** Links this Papilot server to the signed-in Clerk user via the live Relay and starts cloudflared. */
   async linkWithClerkToken(input: {
     clerkToken: string;
@@ -479,16 +513,12 @@ export class ConnectService {
       if (this.closed || this.linkGeneration !== generation) {
         // Reconcile the newly provisioned Relay environment inside this serialized operation
         // before any queued unlink or replacement link runs so tunnel quota is never orphaned.
-        try {
-          await this.fetcher(`${normalizeRelayIssuer(relayUrl)}/v1/client/environment-links/${encodeURIComponent(this.identity.environmentId)}`, {
-            method: 'DELETE',
-            headers: { Authorization: `Bearer ${clerkToken}` },
-            redirect: 'manual',
-            signal: AbortSignal.timeout(15_000),
-          });
-        } catch {
-          // Best-effort Relay cleanup for superseded provisioning.
+        const deleted = await this.deleteRelayEnvironmentLink(relayUrl, clerkToken);
+        if (!deleted.ok) {
+          this.pendingRelayUnlink = { relayUrl, error: deleted.error };
+          throw deleted.error;
         }
+        this.pendingRelayUnlink = null;
         return this.status();
       }
 
@@ -504,6 +534,7 @@ export class ConnectService {
         linkedAt: new Date().toISOString(),
         revoked: false,
       };
+      this.pendingRelayUnlink = null;
       this.clearBootRetryTimer();
       this.store.revokeAllSessions();
       this.store.saveLink(persisted);
@@ -532,19 +563,24 @@ export class ConnectService {
     const stopTunnel = this.tunnel.applyConfig(null);
     return this.serializeLinkOp(async () => {
       await stopTunnel;
-      if (!this.closed && this.linkGeneration === generation && link && options?.clerkToken?.trim()) {
-        try {
-          await this.fetcher(`${normalizeRelayIssuer(link.relayUrl)}/v1/client/environment-links/${encodeURIComponent(this.identity.environmentId)}`, {
-            method: 'DELETE',
-            headers: { Authorization: `Bearer ${options.clerkToken.trim()}` },
-            redirect: 'manual',
-            signal: AbortSignal.timeout(15_000),
-          });
-        } catch {
-          // Local unlink and session revocation already succeeded.
+      let relayCleanupError: Error | null = null;
+      const pending = this.pendingRelayUnlink;
+      const relayUrlToClean = link?.relayUrl ?? pending?.relayUrl ?? null;
+      if (!this.closed && this.linkGeneration === generation && relayUrlToClean) {
+        if (options?.clerkToken?.trim()) {
+          const deleted = await this.deleteRelayEnvironmentLink(relayUrlToClean, options.clerkToken.trim());
+          if (deleted.ok) {
+            this.pendingRelayUnlink = null;
+          } else if (pending) {
+            this.pendingRelayUnlink = { relayUrl: relayUrlToClean, error: deleted.error };
+            relayCleanupError = deleted.error;
+          }
+        } else if (pending?.error) {
+          relayCleanupError = pending.error;
         }
       }
       if (clearError) throw clearError;
+      if (relayCleanupError) throw relayCleanupError;
       return this.status();
     });
   }

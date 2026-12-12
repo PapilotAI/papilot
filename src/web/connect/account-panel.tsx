@@ -1,6 +1,12 @@
 import { useCallback, useEffect, useId, useRef, useState, type FormEvent } from 'react';
 import type { ConnectState } from '../../shared.ts';
-import { signOutConnectSession, type ConnectApi } from './connect-settings.tsx';
+import {
+  clearPendingConnectCleanup,
+  readPendingConnectCleanup,
+  savePendingConnectCleanup,
+  signOutConnectSession,
+  type ConnectApi,
+} from './connect-settings.tsx';
 import { ActionMenu, type MenuAction } from '../action-menu.tsx';
 import { initialsFor } from '../host-account-menu.tsx';
 import { t, tn } from '../i18n.ts';
@@ -400,41 +406,31 @@ export function AccountSettingsPage({
     if (deleting) return;
     setDeleting(true);
     setError('');
+    let clearedRemoteCookie = false;
     try {
-      const token = await auth.getRelayToken(connect.clerkJwtTemplate);
-      await deleteRelayAccount(connect.relayUrl, token);
-      const cleanupErrors: Error[] = [];
-      let clearedRemoteCookie = false;
-      if (connect.remote) {
-        try {
-          const res = await fetch('/api/connect/logout', { method: 'POST', credentials: 'same-origin' });
-          if (!res.ok) throw new Error(t('Request failed. Please try again.'));
-          clearedRemoteCookie = true;
-        } catch (err) {
-          cleanupErrors.push(err instanceof Error ? err : new Error(String(err)));
-        }
-      } else if (api) {
-        try { await api('/connect/sync/config', { enabled: false, reset: true }); } catch (err) { cleanupErrors.push(err instanceof Error ? err : new Error(String(err))); }
-        try { await api('/connect/unlink', {}); } catch (err) { cleanupErrors.push(err instanceof Error ? err : new Error(String(err))); }
-        try {
-          await api('/connect/remote/switch', { environmentId: null, clearCache: true });
-          if (connect.activeRemote) clearedRemoteCookie = true;
-        } catch (err) {
-          cleanupErrors.push(err instanceof Error ? err : new Error(String(err)));
-        }
+      // Only issue remote account deletion if a prior attempt has not already completed it.
+      const existingPending = readPendingConnectCleanup();
+      if (existingPending?.reason !== 'delete-account') {
+        const token = await auth.getRelayToken(connect.clerkJwtTemplate);
+        await deleteRelayAccount(connect.relayUrl, token);
+        savePendingConnectCleanup({ reason: 'delete-account', message: '' });
       }
-      try { await auth.signOut(); } catch (err) { cleanupErrors.push(err instanceof Error ? err : new Error(String(err))); }
-      await onChanged().catch(() => undefined);
-      if (cleanupErrors.length > 0) {
-        throw cleanupErrors[0]!;
+      const result = await signOutConnectSession({ connect, api, auth, reason: 'delete-account' });
+      clearedRemoteCookie = result.clearedRemoteCookie;
+      clearPendingConnectCleanup();
+      if (!clearedRemoteCookie) {
+        await onChanged().catch(() => undefined);
+        onBackRef.current();
       }
+    } catch (e) {
+      clearedRemoteCookie = Boolean((e as { clearedRemoteCookie?: boolean })?.clearedRemoteCookie);
+      if (!connect.remote && !clearedRemoteCookie) await onChanged().catch(() => undefined);
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
       if (clearedRemoteCookie) {
         setActiveRemoteScope(null);
         window.location.reload();
-      } else onBackRef.current();
-    } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
-    } finally {
+      }
       setDeleting(false);
     }
   }

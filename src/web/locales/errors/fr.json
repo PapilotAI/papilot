@@ -387,6 +387,7 @@
   "Stop the check before deleting it.": "Arrêtez la vérification avant de la supprimer.",
   "Stopped by author.": "Arrêté par l’auteur.",
   "Stopped.": "Arrêté.",
+  "Sync settings changed while clearing cloud data. Try again.": "Les paramètres de synchronisation ont changé pendant la suppression des données cloud. Réessayez.",
   "Synced settings exceed the cloud size limit (512 KB).": "Les paramètres synchronisés dépassent la limite de taille dans le cloud (512 Ko).",
   "Task not found.": "Tâche introuvable.",
   "Templates are not available here.": "Les modèles ne sont pas disponibles ici.",

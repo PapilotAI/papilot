@@ -5,7 +5,7 @@ import { initialsFor } from '../host-account-menu.tsx';
 import { errorText, locale, t, tn } from '../i18n.ts';
 import { Icon } from '../icons.tsx';
 import { PapilotMark } from '../papilot-mark.tsx';
-import { setActiveRemoteScope } from '../storage.ts';
+import { browserStorage, setActiveRemoteScope } from '../storage.ts';
 import { canUseBrowserClerk, useConnectAuth, type ConnectAuthValue } from './provider.tsx';
 import {
   DEFAULT_MANAGED_TUNNEL_LIMIT,
@@ -15,6 +15,7 @@ import {
   type RelayEnvironmentRecord,
 } from './relay-client.ts';
 import {
+  clearClientSyncBaseline,
   clearCloudSync,
   previewCloudSync,
   runSettingsSync,
@@ -24,19 +25,49 @@ import {
 
 export type ConnectApi = <T = any>(route: string, body?: unknown) => Promise<T>;
 
+const PENDING_CLEANUP_KEY = 'papilot:connect:pending-cleanup';
+
+export interface PendingConnectCleanup {
+  reason: 'signout' | 'delete-account';
+  message: string;
+}
+
+export function readPendingConnectCleanup(): PendingConnectCleanup | null {
+  try {
+    const raw = browserStorage.getItem(PENDING_CLEANUP_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<PendingConnectCleanup>;
+    if ((parsed.reason === 'signout' || parsed.reason === 'delete-account') && typeof parsed.message === 'string') {
+      return { reason: parsed.reason, message: parsed.message };
+    }
+  } catch { /* ignore */ }
+  return null;
+}
+
+export function savePendingConnectCleanup(record: PendingConnectCleanup): void {
+  try { browserStorage.setItem(PENDING_CLEANUP_KEY, JSON.stringify(record)); } catch { /* ignore */ }
+}
+
+export function clearPendingConnectCleanup(): void {
+  try { browserStorage.removeItem(PENDING_CLEANUP_KEY); } catch { /* ignore */ }
+}
+
 /**
  * Shared sign-out teardown used by both Connect Settings and Account → Security.
  * Always disables sync, unlinks this computer (cancelling any in-flight link and revoking
  * inbound tunnel sessions), clears any active remote proxy selection, and signs out of auth.
+ * Persists a retryable cleanup record if any step fails so errors survive reload or panel exit.
  */
 export async function signOutConnectSession({
   connect,
   api,
   auth,
+  reason = 'signout',
 }: {
   connect: ConnectState;
   api?: ConnectApi;
   auth: Pick<ConnectAuthValue, 'signedIn' | 'getRelayToken' | 'signOut'>;
+  reason?: 'signout' | 'delete-account';
 }): Promise<{ clearedRemoteCookie: boolean }> {
   let clearedRemoteCookie = false;
   try {
@@ -80,11 +111,17 @@ export async function signOutConnectSession({
         throw cleanupErrors[0]!;
       }
     }
-    await auth.signOut();
+    if (auth.signedIn) {
+      await auth.signOut();
+    }
+    clearPendingConnectCleanup();
+    clearClientSyncBaseline();
     return { clearedRemoteCookie };
   } catch (error) {
     if (!clearedRemoteCookie) setSwitchingMutationsBlocked('');
-    throw Object.assign(error instanceof Error ? error : new Error(String(error)), { clearedRemoteCookie });
+    const err = error instanceof Error ? error : new Error(String(error));
+    savePendingConnectCleanup({ reason, message: err.message });
+    throw Object.assign(err, { clearedRemoteCookie });
   }
 }
 
@@ -163,6 +200,7 @@ export function ConnectSettings({
   const syncDetailId = useId();
   const [busy, setBusy] = useState<string>('');
   const [error, setError] = useState<string>('');
+  const [pendingCleanup, setPendingCleanup] = useState<PendingConnectCleanup | null>(() => readPendingConnectCleanup());
   const [environments, setEnvironments] = useState<RelayEnvironmentRecord[]>([]);
   const [envLoaded, setEnvLoaded] = useState(false);
   const [envLoading, setEnvLoading] = useState(false);
@@ -225,10 +263,12 @@ export function ConnectSettings({
     setError('');
     let clearedRemoteCookie = false;
     try {
-      const result = await signOutConnectSession({ connect, api, auth });
+      const result = await signOutConnectSession({ connect, api, auth, reason: pendingCleanup?.reason ?? 'signout' });
       clearedRemoteCookie = result.clearedRemoteCookie;
+      setPendingCleanup(null);
     } catch (e) {
       clearedRemoteCookie = Boolean((e as { clearedRemoteCookie?: boolean })?.clearedRemoteCookie);
+      setPendingCleanup(readPendingConnectCleanup());
       setError(e instanceof Error ? e.message : String(e));
     } finally {
       if (clearedRemoteCookie) {
@@ -477,7 +517,20 @@ export function ConnectSettings({
 
   return (
     <div className="connect-settings-page">
-      {(error || (!auth.signedIn && auth.loadError)) && (
+      {pendingCleanup ? (
+        <div className="connect-banner is-error" role="alert">
+          <Icon name="alert" size={15} />
+          <span>{pendingCleanup.message || error || t('Request failed. Please try again.')}</span>
+          <button
+            type="button"
+            className="button ghost compact"
+            disabled={Boolean(busy)}
+            onClick={() => void handleSignOut()}
+          >
+            {t('Try again')}
+          </button>
+        </div>
+      ) : (error || (!auth.signedIn && auth.loadError)) && (
         <div className="connect-banner is-error" role="alert">
           <Icon name="alert" size={15} />
           <span>{error || auth.loadError}</span>

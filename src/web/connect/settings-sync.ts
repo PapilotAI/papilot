@@ -48,6 +48,27 @@ export interface ClientSyncNowResponse {
   hadInterveningClientEdits?: boolean;
 }
 
+const CLIENT_SYNC_INIT_KEY = 'papilot:connect:sync-client-init';
+
+function decodeJwtSubject(token: string | undefined): string {
+  if (!token) return '';
+  const parts = token.split('.');
+  if (parts.length !== 3) return '';
+  try {
+    const padded = parts[1]!.replace(/-/g, '+').replace(/_/g, '/').padEnd(Math.ceil(parts[1]!.length / 4) * 4, '=');
+    const parsed = JSON.parse(atob(padded)) as { sub?: unknown };
+    return typeof parsed.sub === 'string' ? parsed.sub.trim() : '';
+  } catch {
+    return '';
+  }
+}
+
+export function clearClientSyncBaseline(): void {
+  withoutBrowserStorageNotify(() => {
+    browserStorage.removeItem(CLIENT_SYNC_INIT_KEY);
+  });
+}
+
 export function readLocalClientSettings(): Record<string, string | null> {
   const result: Record<string, string | null> = {};
   for (const key of ALL_SYNCED_CLIENT_KEYS) {
@@ -139,17 +160,28 @@ export async function runSettingsSync({
   activate?: boolean;
 }): Promise<ClientSyncNowResponse> {
   const clientSettings = readLocalClientSettings();
+  const subject = decodeJwtSubject(clerkToken);
+  const expectedInitMarker = subject ? `v1:${subject}` : 'v1';
+  const clientUninitialized = !activate && browserStorage.getItem(CLIENT_SYNC_INIT_KEY) !== expectedInitMarker;
   const result = await api<ClientSyncNowResponse>('/connect/sync/now', {
     ...(clerkToken ? { clerkToken } : {}),
     mode,
     ...(strategy ? { strategy } : {}),
     ...(activate ? { activate: true } : {}),
+    ...(clientUninitialized ? { clientUninitialized: true } : {}),
     clientSettings,
   });
   let hadInterveningClientEdits = false;
   if (result.appliedClientSettings) {
     const applied = applyRemoteClientSettings(result.appliedClientSettings, clientSettings);
     hadInterveningClientEdits = applied.skippedDirty;
+  }
+  if (result.state.enabled && result.state.version > 0) {
+    withoutBrowserStorageNotify(() => {
+      browserStorage.setItem(CLIENT_SYNC_INIT_KEY, expectedInitMarker);
+    });
+  } else if (!result.state.enabled) {
+    clearClientSyncBaseline();
   }
   return { ...result, hadInterveningClientEdits };
 }
@@ -189,6 +221,9 @@ export function SettingsSyncAgent({
   useEffect(() => {
     if (!active) {
       lastSyncRevision.current = null;
+      if (auth.loaded && (!auth.signedIn || !connect?.sync?.enabled)) {
+        clearClientSyncBaseline();
+      }
       return;
     }
     let cancelled = false;

@@ -146,20 +146,32 @@ export class ConnectOAuthManager {
     this.account = account;
   }
 
-  private clearDisk(): void {
+  private clearDisk(options?: { skipHooks?: boolean }): void {
     this.authGeneration += 1;
     this.account = null;
     this.refreshInFlight = null;
-    this.hooks?.onSessionCleared?.();
+    const errors: Error[] = [];
+    // Always attempt persistent credential removal first so a hook failure (e.g., sync cursor
+    // write error) can never block removing oauth-account.json from disk.
     try {
       fs.rmSync(this.filePath, { force: true });
     } catch (error) {
       if ((error as NodeJS.ErrnoException)?.code !== 'ENOENT') {
-        throw Object.assign(new Error('Could not remove saved Papilot Connect credentials.'), {
+        errors.push(Object.assign(new Error('Could not remove saved Papilot Connect credentials.'), {
           statusCode: 500,
           cause: error,
-        });
+        }));
       }
+    }
+    if (!options?.skipHooks) {
+      try {
+        this.hooks?.onSessionCleared?.();
+      } catch (error) {
+        errors.push(error instanceof Error ? error : new Error(String(error)));
+      }
+    }
+    if (errors.length > 0) {
+      throw Object.assign(new Error(errors.map(e => e.message).join(' ')), { statusCode: 500 });
     }
   }
 
@@ -440,13 +452,13 @@ export class ConnectOAuthManager {
     }
   }
 
-  async signOut(): Promise<void> {
+  async signOut(options?: { skipHooks?: boolean }): Promise<void> {
     const current = this.account;
     this.pendingFlows.clear();
     this.pollInFlight.clear();
     let clearError: unknown = null;
     try {
-      this.clearDisk();
+      this.clearDisk(options);
     } catch (error) {
       clearError = error;
     }
