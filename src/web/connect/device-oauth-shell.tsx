@@ -5,6 +5,7 @@ import type {
   ConnectApiFn,
   ConnectAuthValue,
 } from './provider.tsx';
+import { bindClientSyncAccount } from './settings-sync.ts';
 
 interface DeviceStartResponse {
   flowId: string;
@@ -237,7 +238,10 @@ export default function DeviceOAuthShell({
       const res = await api<SessionResponse>('/connect/oauth/session');
       const nextUser = res.signedIn ? res.user : null;
       if (userRef.current?.id && userRef.current.id !== nextUser?.id) {
+        bindClientSyncAccount(nextUser?.id ?? null);
         onSignOut();
+      } else if (nextUser?.id) {
+        bindClientSyncAccount(nextUser.id);
       }
       setLoadError(undefined);
       setUser(nextUser);
@@ -265,6 +269,7 @@ export default function DeviceOAuthShell({
   }, [refreshSession]);
 
   const handleAuthorized = useCallback((nextUser: ConnectAccountUser) => {
+    bindClientSyncAccount(nextUser.id);
     onSignOut();
     setLoadError(undefined);
     setUser(nextUser);

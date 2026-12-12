@@ -10035,3 +10035,467 @@ test('Astra Pass 13 regressions: 409 retry ownership check, recovered memory vs 
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('Astra Pass 14 regressions: pull-only memory recovery, deferred Use cloud edit/clear preservation, blocked skill ENOTDIR safety, deleted pending overwrites, direct account switch & cross-tab storage guards, legacy kind migration, and final-read intervening checks', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'papilot-connect-p14-'));
+  const relayUrl = 'https://relay-p14.papilot.test';
+  const csrf = 'csrf_p14';
+  const makeJwt = (sub: string) =>
+    `${Buffer.from(JSON.stringify({ alg: 'none', typ: 'JWT' })).toString('base64url')}.${Buffer.from(JSON.stringify({ sub })).toString('base64url')}.sig`;
+  const decodeSub = (authHeader: string): string => {
+    const token = authHeader.replace(/^Bearer\s+/i, '').trim();
+    const parts = token.split('.');
+    return parts.length === 3 ? String((JSON.parse(Buffer.from(parts[1]!, 'base64url').toString('utf8')) as { sub?: string }).sub || '') : 'unknown';
+  };
+  const tokenA = makeJwt('user_A');
+  const tokenB = makeJwt('user_B');
+
+  interface CloudState {
+    version: number;
+    clearGeneration: number;
+    payload: Record<string, unknown> | null;
+  }
+  const clouds = new Map<string, CloudState>();
+  const getCloud = (sub: string): CloudState => {
+    let entry = clouds.get(sub);
+    if (!entry) {
+      entry = { version: 0, clearGeneration: 0, payload: null };
+      clouds.set(sub, entry);
+    }
+    return entry;
+  };
+
+  let onSettingsPost: (() => Promise<void> | void) | null = null;
+
+  const mockFetch: typeof fetch = async (input, init) => {
+    const url = String(input);
+    const parsed = new URL(url);
+    const method = (init?.method || 'GET').toUpperCase();
+    const headers = new Headers(init?.headers);
+    const sub = decodeSub(headers.get('authorization') || '');
+
+    if (parsed.pathname === '/v1/client/settings-sync' && method === 'GET') {
+      const c = getCloud(sub);
+      return new Response(JSON.stringify({
+        version: c.version,
+        clearGeneration: c.clearGeneration,
+        payload: c.payload,
+        updatedAt: c.version > 0 ? new Date().toISOString() : null,
+        updatedByDevice: c.version > 0 ? 'Peer' : null,
+      }), { status: 200, headers: { 'content-type': 'application/json' } });
+    }
+    if (parsed.pathname === '/v1/client/settings-sync' && method === 'POST') {
+      if (onSettingsPost) {
+        const hook = onSettingsPost;
+        onSettingsPost = null;
+        await hook();
+      }
+      const body = JSON.parse(String(init?.body || '{}')) as { expectedVersion: number; payload: Record<string, unknown>; updatedByDevice?: string };
+      const c = getCloud(sub);
+      if (body.expectedVersion !== c.version) {
+        return new Response(JSON.stringify({
+          version: c.version,
+          clearGeneration: c.clearGeneration,
+          payload: c.payload,
+          updatedAt: new Date().toISOString(),
+          updatedByDevice: 'Peer',
+        }), { status: 409, headers: { 'content-type': 'application/json' } });
+      }
+      c.version += 1;
+      c.payload = body.payload;
+      return new Response(JSON.stringify({
+        version: c.version,
+        clearGeneration: c.clearGeneration,
+        updatedAt: new Date().toISOString(),
+        updatedByDevice: body.updatedByDevice ?? 'Local',
+      }), { status: 200, headers: { 'content-type': 'application/json' } });
+    }
+    if (parsed.pathname === '/v1/client/activity-sync') {
+      return new Response(JSON.stringify(method === 'GET' ? { events: [], nextSeq: 0, hasMore: false, totalCount: 0 } : { accepted: 0, latestSeq: 0 }), { status: 200, headers: { 'content-type': 'application/json' } });
+    }
+    return new Response(JSON.stringify({ error: `unexpected ${method} ${url}` }), { status: 404, headers: { 'content-type': 'application/json' } });
+  };
+
+  const dataDir = path.join(dir, 'host');
+  const memDir = path.join(dataDir, 'memory');
+  const skillsDir = path.join(dataDir, 'skills');
+  fs.mkdirSync(memDir, { recursive: true });
+  fs.mkdirSync(skillsDir, { recursive: true });
+  const runtime = await createRuntime(dataDir);
+  const memory = new Memory({ user: memDir });
+  const skillsLib = new SkillLibrary({ builtin: path.join(dataDir, 'builtin'), user: skillsDir });
+  const connect = new ConnectService({
+    dataDir,
+    version: '0.16.0',
+    label: 'Host-P14',
+    getLocalOrigin: () => 'http://127.0.0.1:7721',
+    config: {
+      enabled: true,
+      relayUrl,
+      clerkPublishableKey: 'pk_test_Y2xlcmsuZXhhbXBsZS5jb20k',
+      clerkFrontendApiUrl: '',
+      clerkJwtTemplate: 'papilot-relay',
+      clerkOAuthClientId: '',
+      hostedAppUrl: '',
+    },
+    store: runtime.store,
+    getMemory: () => memory,
+    skillLibrary: skillsLib,
+    fetcher: mockFetch,
+  });
+  const app = await buildApp({
+    store: runtime.store,
+    workspace: runtime.workspace,
+    manuscripts: runtime.manuscripts,
+    changes: runtime.changes,
+    serialGit: gitQueue(),
+    dist: path.join(dataDir, 'dist'),
+    version: '0.16.0',
+    connect,
+    csrf,
+    listener: { kind: 'local', port: 7721, publicOrigin: '', owner: '' },
+  });
+  connect.bindSettingsSources({ store: runtime.store, getMemory: () => memory, skillLibrary: skillsLib });
+
+  const memFile = path.join(memDir, 'memory.md');
+  const skFooCloud = '---\nname: Foo\ndescription: Cloud Foo.\n---\nCloud foo content.';
+  const skFooLocal = '---\nname: Foo\ndescription: Local Foo.\n---\nLocal foo content.';
+
+  try {
+    // --- 1. P1 #3: Blocked skill installation (extensionless regular file `foo` -> ENOTDIR) MUST warn & NOT delete cloud `foo` on next push ---
+    const tok3 = makeJwt('user_p14_p3');
+    const c3 = getCloud('user_p14_p3');
+    c3.version = 1;
+    c3.payload = { schemaVersion: 1, preferences: { client: {}, server: {} }, shortcuts: { client: {} }, memory: 'm', skills: { foo: skFooCloud } };
+    fs.writeFileSync(path.join(skillsDir, 'foo'), 'blocking regular file', 'utf8');
+    const blockedRL = await app.inject({
+      method: 'POST',
+      url: '/api/connect/sync/now',
+      headers: { host: '127.0.0.1:7721', 'x-papilot-token': csrf },
+      payload: { clerkToken: tok3, expectedUserId: 'user_p14_p3', mode: 'auto', strategy: 'replace-local', activate: true },
+    });
+    assert.equal(blockedRL.statusCode, 200, blockedRL.body);
+    assert.ok(blockedRL.json().state.lastError, 'P1 #3: Blocked skill destination must record warning');
+    const pushAfterBlocked = await app.inject({
+      method: 'POST',
+      url: '/api/connect/sync/now',
+      headers: { host: '127.0.0.1:7721', 'x-papilot-token': csrf },
+      payload: { clerkToken: tok3, expectedUserId: 'user_p14_p3', mode: 'push' },
+    });
+    assert.equal(pushAfterBlocked.statusCode, 200, pushAfterBlocked.body);
+    assert.equal((c3.payload as { skills?: Record<string, string> }).skills?.foo, skFooCloud, 'P1 #3: Blocked skill installation MUST NOT delete cloud skill on next push');
+    fs.rmSync(path.join(skillsDir, 'foo'), { force: true });
+
+    // --- 2. P2 #8: Legacy pendingSkillRemovals entry without `kind` migrates conservatively to `overwrite` and NEVER unlinks local file ---
+    connect.sync.resetSyncCursor();
+    const tok8 = makeJwt('user_p14_p8');
+    const c8 = getCloud('user_p14_p8');
+    c8.version = 1;
+    c8.payload = { schemaVersion: 1, preferences: { client: {}, server: {} }, shortcuts: { client: {} }, memory: 'm', skills: {} };
+    skillsLib.save('user', 'legacy', skFooLocal, undefined);
+    const { createHash } = await import('node:crypto');
+    const legacyHash = createHash('sha256').update(skFooLocal, 'utf8').digest('hex');
+    const syncFilePath = path.join(dataDir, 'connect', 'settings-sync.json');
+    fs.writeFileSync(syncFilePath, JSON.stringify({
+      enabled: true,
+      accountId: 'user_p14_p8',
+      clearGeneration: 0,
+      scopes: { preferences: true, shortcuts: true, quickNotes: true, memory: true, skills: true, statistics: true },
+      version: 1,
+      lastSyncedAt: new Date().toISOString(),
+      lastSyncedByDevice: 'Peer',
+      lastError: null,
+      lastSyncedSkillIds: [],
+      lastSyncedPayload: { schemaVersion: 1, skills: {} },
+      pendingScopeInit: [],
+      pendingReconcileScopes: ['skills'],
+      pendingReplaceLocalScopes: [],
+      pendingSkillRemovals: [{ id: 'legacy', contentHash: legacyHash }],
+      activityLastSeq: 0,
+    }), 'utf8');
+    // Force reload from disk by clearing cache
+    (connect.sync as unknown as { fileCache: unknown }).fileCache = null;
+    const legacyPull = await app.inject({
+      method: 'POST',
+      url: '/api/connect/sync/now',
+      headers: { host: '127.0.0.1:7721', 'x-papilot-token': csrf },
+      payload: { clerkToken: tok8, expectedUserId: 'user_p14_p8', mode: 'pull' },
+    });
+    assert.equal(legacyPull.statusCode, 200, legacyPull.body);
+    assert.equal(fs.existsSync(path.join(skillsDir, 'legacy', 'SKILL.md')), true, 'P2 #8: Legacy pending entry without kind MUST NOT unlink local skill');
+    fs.rmSync(path.join(skillsDir, 'legacy'), { recursive: true, force: true });
+
+    // --- 3. P2 #6 & P2 #7: Direct A -> B transition works without intermediate clear AND cross-tab shared storage rejects stale Tab A ---
+    const { runSettingsSync, clearClientSyncBaseline } = await import('../src/web/connect/settings-sync.ts');
+    const prevStorage = (globalThis as { localStorage?: Storage }).localStorage;
+    const memStorage = new Map<string, string>();
+    (globalThis as { localStorage?: unknown }).localStorage = {
+      getItem: (k: string) => memStorage.get(k) ?? null,
+      setItem: (k: string, v: string) => { memStorage.set(k, v); },
+      removeItem: (k: string) => { memStorage.delete(k); },
+    };
+    try {
+      clearClientSyncBaseline();
+      // P2 #6: Complete A sync, then transition DIRECTLY to B without calling clearClientSyncBaseline()!
+      await runSettingsSync({
+        api: async <T,>() => ({
+          action: 'pulled',
+          state: { enabled: true, scopes: { preferences: true, shortcuts: true, quickNotes: true, memory: true, skills: true, statistics: true }, version: 1, lastSyncedAt: new Date().toISOString(), lastSyncedByDevice: 'PeerA', lastError: null },
+          appliedClientSettings: { 'papilot:theme': 'dark' },
+          syncedClientBaseline: { 'papilot:theme': 'dark' },
+          serverChanged: false,
+        } as unknown as T),
+        clerkToken: tokenA,
+        accountId: 'user_A',
+        mode: 'pull',
+      });
+      assert.equal(memStorage.get('papilot:theme'), 'dark');
+      const directB = await runSettingsSync({
+        api: async <T,>() => ({
+          action: 'pulled',
+          state: { enabled: true, scopes: { preferences: true, shortcuts: true, quickNotes: true, memory: true, skills: true, statistics: true }, version: 2, lastSyncedAt: new Date().toISOString(), lastSyncedByDevice: 'PeerB', lastError: null },
+          appliedClientSettings: { 'papilot:theme': 'light' },
+          syncedClientBaseline: { 'papilot:theme': 'light' },
+          serverChanged: false,
+        } as unknown as T),
+        clerkToken: tokenB,
+        accountId: 'user_B',
+        mode: 'pull',
+      });
+      assert.equal(directB.action, 'pulled', 'P2 #6: Direct account transition A -> B MUST NOT permanently suppress B');
+      assert.equal(memStorage.get('papilot:theme'), 'light');
+
+      // P2 #7: Cross-tab race — Tab A starts delayed pull, Tab B writes baseline & owner to shared localStorage (simulating another tab without touching Tab A's module epoch), Tab A resolves!
+      clearClientSyncBaseline();
+      let releaseTabA!: () => void;
+      const tabAPull = runSettingsSync({
+        api: async <T,>() => {
+          await new Promise<void>(resolve => { releaseTabA = resolve; });
+          return {
+            action: 'pulled',
+            state: { enabled: true, scopes: { preferences: true, shortcuts: true, quickNotes: true, memory: true, skills: true, statistics: true }, version: 1, lastSyncedAt: new Date().toISOString(), lastSyncedByDevice: 'PeerA', lastError: null },
+            appliedClientSettings: { 'papilot:theme': 'dark' },
+            syncedClientBaseline: { 'papilot:theme': 'dark' },
+            serverChanged: false,
+          } as unknown as T;
+        },
+        clerkToken: tokenA,
+        accountId: 'user_A',
+        mode: 'pull',
+      });
+      // Simulate Tab B (separate browser tab, separate JS module) completing sync & writing shared localStorage directly!
+      memStorage.set('papilot:theme', 'light');
+      memStorage.set('papilot:connect:sync-client-baseline', JSON.stringify({ accountId: 'user_B', version: 2, values: { 'papilot:theme': 'light' } }));
+      memStorage.set('papilot:connect:sync-client-owner', JSON.stringify({ accountId: 'user_B', epoch: 99 }));
+      releaseTabA();
+      const tabARes = await tabAPull;
+      assert.equal(tabARes.action, 'noop', 'P2 #7: Delayed Tab A response MUST be ignored after Tab B updated shared storage');
+      assert.equal(memStorage.get('papilot:theme'), 'light', 'P2 #7: Tab A MUST NOT overwrite Tab B theme');
+      const finalBase = JSON.parse(memStorage.get('papilot:connect:sync-client-baseline') || '{}') as { accountId?: string };
+      assert.equal(finalBase.accountId, 'user_B', 'P2 #7: Tab A MUST NOT overwrite Tab B baseline');
+    } finally {
+      (globalThis as { localStorage?: unknown }).localStorage = prevStorage;
+    }
+
+    // --- 4. Pass 13 #9 deterministic checks: applyLocalMemory & applyLocalUserSkills preflight verification ---
+    fs.writeFileSync(memFile, 'user-edited-after-preflight', 'utf8');
+    const memIntervening = (connect.sync as unknown as { applyLocalMemory: (t: string, e?: string) => string }).applyLocalMemory('cloud-text', 'preflight-old');
+    assert.equal(memIntervening, 'intervening', 'Pass 13 #9: applyLocalMemory must detect intervening edit against preflight');
+    assert.equal(fs.readFileSync(memFile, 'utf8'), 'user-edited-after-preflight');
+    skillsLib.save('user', 'appeared', skFooLocal, undefined);
+    const skillOutcome: { preservedIntervening?: boolean } = {};
+    (connect.sync as unknown as {
+      applyLocalUserSkills: (
+        inc: Record<string, string>,
+        prev: string[],
+        allow: boolean,
+        replaceAll: boolean,
+        w?: string[],
+        s?: Set<string>,
+        o?: { preservedIntervening?: boolean },
+        pre?: Record<string, string>,
+      ) => boolean;
+    }).applyLocalUserSkills({}, [], true, true, [], new Set(), skillOutcome, {});
+    assert.equal(skillOutcome.preservedIntervening, true, 'Pass 13 #9: Newly appearing skill absent from preflight must be preserved');
+    assert.equal(fs.existsSync(path.join(skillsDir, 'appeared', 'SKILL.md')), true);
+    fs.rmSync(path.join(skillsDir, 'appeared'), { recursive: true, force: true });
+
+    // --- 5. P1 #1, P1 #2, P2 #4, P2 #5: Permission-based recovery & deletion regressions ---
+    if (process.platform !== 'win32' && typeof process.getuid === 'function' && process.getuid() !== 0) {
+      // 5a. P1 #1: Failed pull-only memory merge MUST upload combined `CLOUD\n\nLOCAL` on push once writable!
+      connect.sync.resetSyncCursor();
+      const tok1 = makeJwt('user_p14_p1');
+      const c1 = getCloud('user_p14_p1');
+      c1.version = 1;
+      c1.payload = { schemaVersion: 1, preferences: { client: {}, server: {} }, shortcuts: { client: {} }, memory: 'CLOUD', skills: {} };
+      fs.writeFileSync(memFile, 'LOCAL', 'utf8');
+      connect.sync.updateConfig({ scopes: { memory: false } });
+      await app.inject({
+        method: 'POST',
+        url: '/api/connect/sync/now',
+        headers: { host: '127.0.0.1:7721', 'x-papilot-token': csrf },
+        payload: { clerkToken: tok1, expectedUserId: 'user_p14_p1', mode: 'auto', activate: true },
+      });
+      connect.sync.updateConfig({ scopes: { memory: true } });
+      fs.chmodSync(memDir, 0o500);
+      try {
+        await app.inject({
+          method: 'POST',
+          url: '/api/connect/sync/now',
+          headers: { host: '127.0.0.1:7721', 'x-papilot-token': csrf },
+          payload: { clerkToken: tok1, expectedUserId: 'user_p14_p1', mode: 'pull' },
+        });
+      } finally {
+        fs.chmodSync(memDir, 0o700);
+      }
+      const pushAfterPullMerge = await app.inject({
+        method: 'POST',
+        url: '/api/connect/sync/now',
+        headers: { host: '127.0.0.1:7721', 'x-papilot-token': csrf },
+        payload: { clerkToken: tok1, expectedUserId: 'user_p14_p1', mode: 'push' },
+      });
+      assert.equal(pushAfterPullMerge.statusCode, 200, pushAfterPullMerge.body);
+      assert.equal(fs.readFileSync(memFile, 'utf8'), 'CLOUD\n\nLOCAL', 'P1 #1: Disk must retain combined CLOUD\\n\\nLOCAL');
+      assert.equal((c1.payload as { memory?: string }).memory, 'CLOUD\n\nLOCAL', 'P1 #1: Pull-only pending merge MUST upload local text to cloud on recovery');
+
+      // 5b. P1 #2: Deferred Use cloud memory write -> user writes USER-EDIT -> pull MUST preserve USER-EDIT!
+      connect.sync.resetSyncCursor();
+      const tok2 = makeJwt('user_p14_p2');
+      const c2 = getCloud('user_p14_p2');
+      c2.version = 1;
+      c2.payload = { schemaVersion: 1, preferences: { client: {}, server: {} }, shortcuts: { client: {} }, memory: 'CLOUD-DEF', skills: {} };
+      fs.writeFileSync(memFile, 'ORIG-DEF', 'utf8');
+      fs.chmodSync(memFile, 0o000);
+      try {
+        await app.inject({
+          method: 'POST',
+          url: '/api/connect/sync/now',
+          headers: { host: '127.0.0.1:7721', 'x-papilot-token': csrf },
+          payload: { clerkToken: tok2, expectedUserId: 'user_p14_p2', mode: 'auto', strategy: 'replace-local', activate: true },
+        });
+      } finally {
+        fs.chmodSync(memFile, 0o600);
+      }
+      // Make memDir unwritable (0500) with readable memFile, run auto -> deferred commit fails & records fingerprint!
+      fs.chmodSync(memDir, 0o500);
+      try {
+        await app.inject({
+          method: 'POST',
+          url: '/api/connect/sync/now',
+          headers: { host: '127.0.0.1:7721', 'x-papilot-token': csrf },
+          payload: { clerkToken: tok2, expectedUserId: 'user_p14_p2', mode: 'auto' },
+        });
+      } finally {
+        fs.chmodSync(memDir, 0o700);
+      }
+      fs.writeFileSync(memFile, 'USER-EDIT', 'utf8');
+      const pullAfterDeferredEdit = await app.inject({
+        method: 'POST',
+        url: '/api/connect/sync/now',
+        headers: { host: '127.0.0.1:7721', 'x-papilot-token': csrf },
+        payload: { clerkToken: tok2, expectedUserId: 'user_p14_p2', mode: 'pull' },
+      });
+      assert.equal(pullAfterDeferredEdit.statusCode, 200, pullAfterDeferredEdit.body);
+      assert.equal(fs.readFileSync(memFile, 'utf8'), 'USER-EDIT', 'P1 #2: Deferred Use cloud MUST NOT overwrite subsequent USER-EDIT');
+      assert.equal(pullAfterDeferredEdit.json().hasPendingLocalChanges, true);
+
+      // 5c. P2 #4: Explicitly clearing memory to '' after failed first Use cloud write MUST be preserved on pull!
+      connect.sync.resetSyncCursor();
+      const tok4 = makeJwt('user_p14_p4');
+      const c4 = getCloud('user_p14_p4');
+      c4.version = 1;
+      c4.payload = { schemaVersion: 1, preferences: { client: {}, server: {} }, shortcuts: { client: {} }, memory: 'CLOUD-CLR', skills: {} };
+      fs.writeFileSync(memFile, 'LOCAL-NONEMPTY', 'utf8');
+      fs.chmodSync(memDir, 0o500);
+      try {
+        await app.inject({
+          method: 'POST',
+          url: '/api/connect/sync/now',
+          headers: { host: '127.0.0.1:7721', 'x-papilot-token': csrf },
+          payload: { clerkToken: tok4, expectedUserId: 'user_p14_p4', mode: 'auto', strategy: 'replace-local', activate: true },
+        });
+      } finally {
+        fs.chmodSync(memDir, 0o700);
+      }
+      fs.writeFileSync(memFile, '', 'utf8');
+      const pullAfterClear = await app.inject({
+        method: 'POST',
+        url: '/api/connect/sync/now',
+        headers: { host: '127.0.0.1:7721', 'x-papilot-token': csrf },
+        payload: { clerkToken: tok4, expectedUserId: 'user_p14_p4', mode: 'pull' },
+      });
+      assert.equal(pullAfterClear.statusCode, 200, pullAfterClear.body);
+      assert.equal(fs.readFileSync(memFile, 'utf8'), '', 'P2 #4: Explicitly cleared memory after failed Use cloud MUST stay empty');
+      assert.equal(pullAfterClear.json().hasPendingLocalChanges, true, 'P2 #4: Explicit clear must report pending local changes');
+
+      // 5d. P2 #5a & #5b: Deleting a skill after failed overwrite MUST NOT resurrect it on pull OR during an unrelated upload!
+      connect.sync.resetSyncCursor();
+      const tok5 = makeJwt('user_p14_p5');
+      const c5 = getCloud('user_p14_p5');
+      c5.version = 1;
+      c5.payload = { schemaVersion: 1, preferences: { client: {}, server: {} }, shortcuts: { client: {} }, memory: 'm5', skills: { foo: skFooCloud } };
+      skillsLib.save('user', 'foo', skFooLocal, undefined);
+      const fooDir = path.join(skillsDir, 'foo');
+      fs.chmodSync(fooDir, 0o500);
+      try {
+        await app.inject({
+          method: 'POST',
+          url: '/api/connect/sync/now',
+          headers: { host: '127.0.0.1:7721', 'x-papilot-token': csrf },
+          payload: { clerkToken: tok5, expectedUserId: 'user_p14_p5', mode: 'auto', strategy: 'merge', activate: true },
+        });
+      } finally {
+        fs.chmodSync(fooDir, 0o700);
+      }
+      // P2 #5b: Delete `foo` during an unrelated memory upload -> MUST NOT recreate `foo`!
+      fs.writeFileSync(memFile, 'm5-local-edit', 'utf8');
+      onSettingsPost = () => {
+        fs.rmSync(fooDir, { recursive: true, force: true });
+      };
+      const delDuringPost = await app.inject({
+        method: 'POST',
+        url: '/api/connect/sync/now',
+        headers: { host: '127.0.0.1:7721', 'x-papilot-token': csrf },
+        payload: { clerkToken: tok5, expectedUserId: 'user_p14_p5', mode: 'auto' },
+      });
+      assert.equal(delDuringPost.statusCode, 200, delDuringPost.body);
+      assert.equal(fs.existsSync(path.join(fooDir, 'SKILL.md')), false, 'P2 #5b: User-deleted pending overwrite MUST NOT be recreated during upload');
+      assert.equal(delDuringPost.json().hasPendingLocalChanges, true);
+
+      // P2 #5a: Fail overwrite of `foo` again, delete `foo` BEFORE retry pull -> pull MUST NOT reinstall `foo`!
+      connect.sync.resetSyncCursor();
+      const tok5a = makeJwt('user_p14_p5a');
+      const c5a = getCloud('user_p14_p5a');
+      c5a.version = 1;
+      c5a.payload = { schemaVersion: 1, preferences: { client: {}, server: {} }, shortcuts: { client: {} }, memory: 'm5a', skills: { foo: skFooCloud } };
+      skillsLib.save('user', 'foo', skFooLocal, undefined);
+      fs.chmodSync(fooDir, 0o500);
+      try {
+        await app.inject({
+          method: 'POST',
+          url: '/api/connect/sync/now',
+          headers: { host: '127.0.0.1:7721', 'x-papilot-token': csrf },
+          payload: { clerkToken: tok5a, expectedUserId: 'user_p14_p5a', mode: 'auto', strategy: 'merge', activate: true },
+        });
+      } finally {
+        fs.chmodSync(fooDir, 0o700);
+      }
+      fs.rmSync(fooDir, { recursive: true, force: true });
+      const pullAfterDelOverwrite = await app.inject({
+        method: 'POST',
+        url: '/api/connect/sync/now',
+        headers: { host: '127.0.0.1:7721', 'x-papilot-token': csrf },
+        payload: { clerkToken: tok5a, expectedUserId: 'user_p14_p5a', mode: 'pull' },
+      });
+      assert.equal(pullAfterDelOverwrite.statusCode, 200, pullAfterDelOverwrite.body);
+      assert.equal(fs.existsSync(path.join(fooDir, 'SKILL.md')), false, 'P2 #5a: Deleting a failed-overwrite skill before retry MUST NOT reinstall it on pull');
+      assert.equal(pullAfterDelOverwrite.json().hasPendingLocalChanges, true, 'P2 #5a: Deleted failed-overwrite skill must flag pending changes');
+    }
+  } finally {
+    await connect.close();
+    await app.close();
+    await runtime.workspace.close();
+    runtime.store.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

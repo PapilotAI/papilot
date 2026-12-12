@@ -51,13 +51,18 @@ export interface ClientSyncNowResponse {
 }
 
 const CLIENT_SYNC_BASELINE_KEY = 'papilot:connect:sync-client-baseline';
+const CLIENT_SYNC_OWNER_KEY = 'papilot:connect:sync-client-owner';
 let clientSyncEpoch = 0;
-let lastBaselineAccountId: string | null = null;
 
 interface StoredClientBaseline {
   accountId: string;
   version: number;
   values: Record<string, string | null>;
+}
+
+interface StoredClientSyncOwner {
+  accountId: string | null;
+  epoch: number;
 }
 
 function decodeJwtSubject(token: string | undefined): string {
@@ -73,14 +78,13 @@ function decodeJwtSubject(token: string | undefined): string {
   }
 }
 
-function readStoredClientBaseline(accountId: string): StoredClientBaseline | null {
+function readAnyStoredClientBaseline(): StoredClientBaseline | null {
   try {
     const raw = browserStorage.getItem(CLIENT_SYNC_BASELINE_KEY);
     if (!raw) return null;
     const parsed = JSON.parse(raw) as Partial<StoredClientBaseline>;
     if (
       typeof parsed.accountId === 'string'
-      && parsed.accountId === accountId
       && typeof parsed.version === 'number'
       && parsed.values
       && typeof parsed.values === 'object'
@@ -95,23 +99,80 @@ function readStoredClientBaseline(accountId: string): StoredClientBaseline | nul
   return null;
 }
 
+function readStoredClientBaseline(accountId: string): StoredClientBaseline | null {
+  const baseline = readAnyStoredClientBaseline();
+  return baseline && baseline.accountId === accountId ? baseline : null;
+}
+
+function readStoredSyncOwner(): StoredClientSyncOwner | null {
+  try {
+    const raw = browserStorage.getItem(CLIENT_SYNC_OWNER_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<StoredClientSyncOwner>;
+    if (
+      (parsed.accountId === null || typeof parsed.accountId === 'string')
+      && typeof parsed.epoch === 'number'
+      && Number.isFinite(parsed.epoch)
+    ) {
+      return { accountId: parsed.accountId, epoch: parsed.epoch };
+    }
+  } catch { /* ignore */ }
+  return null;
+}
+
+function writeStoredSyncOwner(accountId: string | null): void {
+  const prev = readStoredSyncOwner();
+  const nextEpoch = (prev?.epoch ?? 0) + 1;
+  withoutBrowserStorageNotify(() => {
+    browserStorage.setItem(CLIENT_SYNC_OWNER_KEY, JSON.stringify({ accountId, epoch: nextEpoch }));
+  });
+}
+
+/**
+ * Authoritatively binds browser sync state to `accountId` (or `null` when signed out),
+ * advancing both the in-tab epoch and shared cross-tab storage owner so in-flight responses
+ * from any previous account are discarded while the new account's requests proceed cleanly.
+ */
+export function bindClientSyncAccount(accountId: string | null): void {
+  const normalized = accountId?.trim() || null;
+  const prevOwner = readStoredSyncOwner();
+  const prevBaseline = readAnyStoredClientBaseline();
+  const ownerDiffers = prevOwner?.accountId !== normalized;
+  const baselineDiffers = Boolean(prevBaseline && prevBaseline.accountId !== normalized);
+  if (ownerDiffers || baselineDiffers) {
+    clientSyncEpoch += 1;
+    writeStoredSyncOwner(normalized);
+    if (normalized === null || baselineDiffers) {
+      withoutBrowserStorageNotify(() => {
+        browserStorage.removeItem(CLIENT_SYNC_BASELINE_KEY);
+        browserStorage.removeItem('papilot:connect:sync-client-init');
+      });
+    }
+  }
+}
+
 function writeStoredClientBaseline(record: StoredClientBaseline): void {
-  if (lastBaselineAccountId !== null && lastBaselineAccountId !== record.accountId) {
+  const prevOwner = readStoredSyncOwner();
+  const prevBaseline = readAnyStoredClientBaseline();
+  if (
+    (prevOwner && prevOwner.accountId !== record.accountId)
+    || (prevBaseline && prevBaseline.accountId !== record.accountId)
+  ) {
     clientSyncEpoch += 1;
   }
-  lastBaselineAccountId = record.accountId;
   withoutBrowserStorageNotify(() => {
     browserStorage.setItem(CLIENT_SYNC_BASELINE_KEY, JSON.stringify(record));
   });
+  writeStoredSyncOwner(record.accountId);
 }
 
 export function clearClientSyncBaseline(): void {
   clientSyncEpoch += 1;
-  lastBaselineAccountId = null;
   withoutBrowserStorageNotify(() => {
     browserStorage.removeItem(CLIENT_SYNC_BASELINE_KEY);
     browserStorage.removeItem('papilot:connect:sync-client-init');
   });
+  writeStoredSyncOwner(null);
 }
 
 export function readLocalClientSettings(): Record<string, string | null> {
@@ -219,6 +280,8 @@ export async function runSettingsSync({
   const clientSettings = readLocalClientSettings();
   const accountKey = accountId || decodeJwtSubject(clerkToken) || 'default';
   const startEpoch = clientSyncEpoch;
+  const startOwner = readStoredSyncOwner();
+  const startBaseline = readAnyStoredClientBaseline();
   // Preserve browser initialization semantics during merge activation so re-enabling sync
   // from a fresh browser hydrates cloud preferences instead of replacing them with nulls.
   const storedBaseline = strategy !== 'replace-cloud' ? readStoredClientBaseline(accountKey) : null;
@@ -234,9 +297,17 @@ export async function runSettingsSync({
     ...(clientUninitialized ? { clientUninitialized: true } : {}),
     clientSettings,
   });
+  const afterOwner = readStoredSyncOwner();
+  const afterBaseline = readAnyStoredClientBaseline();
   const epochChanged = clientSyncEpoch !== startEpoch;
-  const ownerChanged = lastBaselineAccountId !== null && lastBaselineAccountId !== accountKey;
-  if ((isCurrent && !isCurrent()) || epochChanged || ownerChanged) {
+  const ownerChangedToOther =
+    (afterOwner?.epoch !== startOwner?.epoch || afterOwner?.accountId !== startOwner?.accountId)
+    && afterOwner?.accountId !== accountKey;
+  const baselineChangedToOther =
+    (afterBaseline?.accountId !== startBaseline?.accountId || afterBaseline?.version !== startBaseline?.version)
+    && afterBaseline?.accountId !== accountKey;
+  const ownBaselineCleared = afterBaseline === null && startBaseline?.accountId === accountKey;
+  if ((isCurrent && !isCurrent()) || epochChanged || ownerChangedToOther || baselineChangedToOther || ownBaselineCleared) {
     return {
       ...result,
       action: 'noop',
@@ -320,6 +391,10 @@ export function SettingsSyncAgent({
     }
     // Scope in-flight state, queued pushes, and focus pull throttling strictly to this active
     // account generation so an old cancelled request can never suppress the next account's pull.
+    const activeAccountId = auth.user?.id ?? null;
+    if (activeAccountId) {
+      bindClientSyncAccount(activeAccountId);
+    }
     let cancelled = false;
     let inFlight = false;
     let pendingPush = false;
@@ -411,6 +486,17 @@ export function SettingsSyncAgent({
     };
     window.addEventListener('papilot:settings-sync-dirty', onServerDirty);
 
+    // Cancel outstanding background work if another browser tab switches account or clears sync.
+    const onCrossTabStorage = (event: StorageEvent) => {
+      if (event.key !== CLIENT_SYNC_OWNER_KEY && event.key !== CLIENT_SYNC_BASELINE_KEY) return;
+      const owner = readStoredSyncOwner();
+      if (activeAccountId && owner && owner.accountId !== activeAccountId) {
+        cancelled = true;
+        pendingPush = false;
+      }
+    };
+    window.addEventListener('storage', onCrossTabStorage);
+
     return () => {
       cancelled = true;
       pendingPush = false;
@@ -423,6 +509,7 @@ export function SettingsSyncAgent({
       document.removeEventListener('visibilitychange', onFocus);
       window.removeEventListener('online', onOnline);
       window.removeEventListener('papilot:settings-sync-dirty', onServerDirty);
+      window.removeEventListener('storage', onCrossTabStorage);
       offStorage();
     };
   }, [active, auth.user?.id]);

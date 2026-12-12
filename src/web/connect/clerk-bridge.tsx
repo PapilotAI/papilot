@@ -2,6 +2,7 @@ import { useAuth, useClerk, useUser } from '@clerk/react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { t } from '../i18n.ts';
 import type { ConnectAuthValue } from './provider.tsx';
+import { bindClientSyncAccount } from './settings-sync.ts';
 
 export function clerkAppearance(dark: boolean) {
   return {
@@ -49,7 +50,10 @@ export function ClerkAuthBridge({
   useEffect(() => {
     const nextId = isSignedIn && user?.id ? user.id : null;
     if (previousUserId.current && previousUserId.current !== nextId) {
+      bindClientSyncAccount(nextId);
       onSignOut();
+    } else if (nextId) {
+      bindClientSyncAccount(nextId);
     }
     previousUserId.current = nextId;
   }, [isSignedIn, user?.id, onSignOut]);
