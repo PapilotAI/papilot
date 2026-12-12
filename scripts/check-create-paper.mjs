@@ -445,7 +445,12 @@ try {
     assert.equal(Boolean(requests.at(-1).example), scenario === 'pending-example');
     assert.equal(requests.at(-1).parent, '/home/author');
     if (!scenario.startsWith('pending')) {
+      // Switching back retries the catalog automatically. Let that request
+      // fail before enabling recovery for the explicit keyboard retry.
+      const automatic = page.waitForRequest('**/api/universe');
       await dialog.getByRole('tab', { name: 'Templates', exact: true }).click();
+      await automatic;
+      await notice.waitFor();
       recover = true;
       const response = page.waitForResponse('**/api/universe');
       await dialog.getByRole('button', { name: 'Retry', exact: true }).focus(); await page.keyboard.press('Enter');
