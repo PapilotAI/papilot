@@ -1120,6 +1120,15 @@ function App() {
   // every new task, whether it starts from the composer or from PDF notes.
   useAgentPreferenceChanges();
   const [savedAgent, setAgentChoice] = useState<AgentId | null>(() => { const saved = browserStorage.getItem('papilot:agent'); return isAgentId(saved) ? saved : null; });
+  useEffect(() => {
+    const syncSavedAgent = (event: StorageEvent) => {
+      if (event.key !== 'papilot:agent' && event.key !== null) return;
+      const stored = browserStorage.getItem('papilot:agent');
+      setAgentChoice(isAgentId(stored) ? stored : null);
+    };
+    window.addEventListener('storage', syncSavedAgent);
+    return () => window.removeEventListener('storage', syncSavedAgent);
+  }, []);
   const [agentModels, setAgentModels] = useState(() => Object.fromEntries(AGENT_IDS.map(id => [id, browserStorage.getItem(`papilot:model:${id}`) || ''])) as Record<AgentId, string>);
   const [creating, setCreating] = useState(false), [createError, setCreateError] = useState('');
   const [addedTask, setAddedTask] = useState<Pick<Task, 'id' | 'title'> | null>(null);
@@ -1571,7 +1580,13 @@ function App() {
   useEffect(() => {
     // A later disconnect must keep the chosen agent and show its notice.
     // Nothing offered is not a choice: Codex is only the empty-state fallback.
+    // Re-check storage before writing so a newly synchronized `papilot:agent` is never overwritten.
     if (savedAgent === null && settled && taskAgents.includes(defaultAgent)) {
+      const stored = browserStorage.getItem('papilot:agent');
+      if (isAgentId(stored)) {
+        setAgentChoice(stored);
+        return;
+      }
       setAgentChoice(defaultAgent); browserStorage.setItem('papilot:agent', defaultAgent);
     }
   }, [savedAgent, settled, defaultAgent, taskAgents]);

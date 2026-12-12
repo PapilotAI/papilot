@@ -1,8 +1,8 @@
 import { useAuth, useClerk, useUser } from '@clerk/react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { t } from '../i18n.ts';
-import type { ConnectAuthValue } from './provider.tsx';
-import { bindClientSyncAccount } from './settings-sync.ts';
+import type { ConnectApiFn, ConnectAuthValue } from './provider.tsx';
+import { bindClientSyncAccount, readClientSyncOwner, registerAccountTransition } from './settings-sync.ts';
 
 export function clerkAppearance(dark: boolean) {
   return {
@@ -25,9 +25,11 @@ export function clerkAppearance(dark: boolean) {
 }
 
 export function ClerkAuthBridge({
+  api,
   onSignOut,
   onAuthChange,
 }: {
+  api?: ConnectApiFn;
   onSignOut: () => void;
   onAuthChange: (value: ConnectAuthValue) => void;
 }) {
@@ -48,15 +50,29 @@ export function ClerkAuthBridge({
   }, [fullyLoaded]);
 
   useEffect(() => {
+    if (!fullyLoaded) return;
+    const prevId = previousUserId.current ?? readClientSyncOwner();
     const nextId = isSignedIn && user?.id ? user.id : null;
-    if (previousUserId.current && previousUserId.current !== nextId) {
+    if (prevId && prevId !== nextId) {
       bindClientSyncAccount(nextId);
       onSignOut();
+      if (api && nextId) {
+        registerAccountTransition(
+          getToken({ skipCache: true }).then(token => {
+            if (!token) return;
+            return api('/connect/account/transition', {
+              clerkToken: token,
+              expectedUserId: nextId,
+              previousUserId: prevId,
+            });
+          }),
+        );
+      }
     } else if (nextId) {
       bindClientSyncAccount(nextId);
     }
     previousUserId.current = nextId;
-  }, [isSignedIn, user?.id, onSignOut]);
+  }, [fullyLoaded, isSignedIn, user?.id, onSignOut, api, getToken]);
 
   const getRelayToken = useCallback(async (template: string, expectedUserId?: string) => {
     const mismatchError = () => Object.assign(

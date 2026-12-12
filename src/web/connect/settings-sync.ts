@@ -53,6 +53,22 @@ export interface ClientSyncNowResponse {
 const CLIENT_SYNC_BASELINE_KEY = 'papilot:connect:sync-client-baseline';
 const CLIENT_SYNC_OWNER_KEY = 'papilot:connect:sync-client-owner';
 let clientSyncEpoch = 0;
+let pendingAccountTransition: Promise<unknown> | null = null;
+
+export function registerAccountTransition(promise: Promise<unknown>): void {
+  const tracked = promise.catch(() => undefined).finally(() => {
+    if (pendingAccountTransition === tracked) {
+      pendingAccountTransition = null;
+    }
+  });
+  pendingAccountTransition = tracked;
+}
+
+export async function awaitAccountTransition(): Promise<boolean> {
+  if (!pendingAccountTransition) return false;
+  await pendingAccountTransition;
+  return true;
+}
 
 interface StoredClientBaseline {
   accountId: string;
@@ -118,6 +134,10 @@ function readStoredSyncOwner(): StoredClientSyncOwner | null {
     }
   } catch { /* ignore */ }
   return null;
+}
+
+export function readClientSyncOwner(): string | null {
+  return readStoredSyncOwner()?.accountId ?? null;
 }
 
 function writeStoredSyncOwner(accountId: string | null): void {
@@ -237,6 +257,7 @@ export async function previewCloudSync({
   clerkToken?: string;
   expectedUserId?: string;
 }): Promise<CloudSyncPreview> {
+  if (pendingAccountTransition) await pendingAccountTransition;
   return api<CloudSyncPreview>('/connect/sync/preview', {
     ...(clerkToken ? { clerkToken } : {}),
     ...(expectedUserId ? { expectedUserId } : {}),
@@ -277,6 +298,7 @@ export async function runSettingsSync({
   activate?: boolean;
   isCurrent?: () => boolean;
 }): Promise<ClientSyncNowResponse> {
+  if (pendingAccountTransition) await pendingAccountTransition;
   const clientSettings = readLocalClientSettings();
   const accountKey = accountId || decodeJwtSubject(clerkToken) || 'default';
   const startEpoch = clientSyncEpoch;
@@ -307,7 +329,23 @@ export async function runSettingsSync({
     (afterBaseline?.accountId !== startBaseline?.accountId || afterBaseline?.version !== startBaseline?.version)
     && afterBaseline?.accountId !== accountKey;
   const ownBaselineCleared = afterBaseline === null && startBaseline?.accountId === accountKey;
-  if ((isCurrent && !isCurrent()) || epochChanged || ownerChangedToOther || baselineChangedToOther || ownBaselineCleared) {
+  const sameAccountSuperseded =
+    afterBaseline?.accountId === accountKey
+    && (
+      afterBaseline.version > result.state.version
+      || (
+        afterBaseline.version === result.state.version
+        && (startBaseline?.accountId !== accountKey || afterBaseline.version > startBaseline.version)
+      )
+    );
+  if (
+    (isCurrent && !isCurrent())
+    || epochChanged
+    || ownerChangedToOther
+    || baselineChangedToOther
+    || ownBaselineCleared
+    || sameAccountSuperseded
+  ) {
     return {
       ...result,
       action: 'noop',

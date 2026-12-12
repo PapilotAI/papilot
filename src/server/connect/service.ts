@@ -285,6 +285,50 @@ export class ConnectService {
     }
   }
 
+  /**
+   * Confirms an explicit browser Clerk account transition (e.g. A -> B without an intermediate
+   * sign-out), resetting the previous account's sync cursor and proxy sessions while refusing
+   * to proceed if a conflicting active OAuth session or unrevoked inbound link exists.
+   * Stale-tab background requests remain protected because this requires a live token for the
+   * new account and matching `previousUserId` provenance.
+   */
+  confirmAccountTransition(input: {
+    clerkToken?: string;
+    expectedUserId?: string;
+    previousUserId?: string;
+  }): { status: ConnectStatusSnapshot; sync: ReturnType<SettingsSyncService['status']> } {
+    if (this.isSignOutInProgress()) {
+      throw Object.assign(new Error('Sign-out is in progress. Try again in a moment.'), { statusCode: 409 });
+    }
+    const mismatchError = () => Object.assign(
+      new Error('The signed-in Papilot Connect account changed. Refresh and try again.'),
+      { statusCode: 409 },
+    );
+    const clerkToken = input.clerkToken?.trim() || '';
+    const sub = this.decodeJwtSubUnverified(clerkToken);
+    const expected = input.expectedUserId?.trim() || '';
+    if (!clerkToken || !sub) {
+      throw Object.assign(new Error('Sign in to Papilot Connect first.'), { statusCode: 401 });
+    }
+    const newUserId = sub;
+    if (expected && sub !== expected) throw mismatchError();
+    this.assertTokenMatchesActiveSession(clerkToken, newUserId);
+    const activeLink = this.store.getLink();
+    if (activeLink && !activeLink.revoked && activeLink.cloudUserId && activeLink.cloudUserId !== newUserId) {
+      throw mismatchError();
+    }
+    const currentSyncOwner = this.sync.accountId();
+    const prevUserId = input.previousUserId?.trim() || '';
+    if (currentSyncOwner && currentSyncOwner !== newUserId) {
+      if (!prevUserId || prevUserId !== currentSyncOwner) {
+        throw mismatchError();
+      }
+      this.remoteProxy.clearAll();
+      this.sync.resetSyncCursor();
+    }
+    return { status: this.status(), sync: this.sync.status() };
+  }
+
   assertExpectedAccount(
     expectedUserId: string | undefined,
     opts?: { checkLink?: boolean; checkOAuth?: boolean; checkSync?: boolean; clerkToken?: string },

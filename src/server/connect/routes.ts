@@ -473,6 +473,21 @@ export async function registerConnectRoutes(
     };
   });
 
+  app.post('/api/connect/account/transition', async (request, reply) => {
+    assertLocalRequest(request);
+    reply.header('Cache-Control', 'no-store').header('Pragma', 'no-cache');
+    const body = (request.body || {}) as {
+      clerkToken?: string;
+      expectedUserId?: string;
+      previousUserId?: string;
+    };
+    return connect.confirmAccountTransition({
+      clerkToken: typeof body.clerkToken === 'string' ? body.clerkToken.trim() : undefined,
+      expectedUserId: typeof body.expectedUserId === 'string' ? body.expectedUserId.trim() : undefined,
+      previousUserId: typeof body.previousUserId === 'string' ? body.previousUserId.trim() : undefined,
+    });
+  });
+
   // Local-only VS Code-style Settings Sync routes (never exposed over remote tunnel).
   app.get('/api/connect/sync/state', async (request, reply) => {
     assertLocalRequest(request);

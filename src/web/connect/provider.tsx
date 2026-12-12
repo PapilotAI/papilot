@@ -166,6 +166,7 @@ export function ConnectAuthProvider({
               <BrowserClerkShell
                 publishableKey={key}
                 dark={dark}
+                api={!remote ? api : undefined}
                 onSignOut={clearRelayDpopTokenCache}
                 onAuthChange={handleShellChange}
               />

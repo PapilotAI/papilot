@@ -116,13 +116,13 @@ const SNAPSHOT_SCOPE_KEYS: readonly SnapshotScopeKey[] = [
 interface PendingSkillRemoval {
   id: string;
   contentHash: string;
-  kind: 'remove' | 'overwrite';
+  kind: 'remove' | 'overwrite' | 'ambiguous';
 }
 
 interface PendingMemoryCommit {
   targetText: string;
   localHash: string;
-  cloudAccepted: boolean;
+  provenance: 'cloud-accepted' | 'local-merge' | 'ambiguous';
   baselineText?: string;
 }
 
@@ -139,6 +139,7 @@ interface StoredSyncFile extends ConnectSettingsSyncState {
   pendingReconcileScopes: SnapshotScopeKey[];
   pendingReplaceLocalScopes: SnapshotScopeKey[];
   pendingSkillRemovals: PendingSkillRemoval[];
+  pendingDeletedSkills: string[];
   pendingMemoryCommit: PendingMemoryCommit | null;
   activityLastSeq: number;
 }
@@ -220,6 +221,7 @@ function defaultStoredSync(): StoredSyncFile {
     pendingReconcileScopes: [],
     pendingReplaceLocalScopes: [],
     pendingSkillRemovals: [],
+    pendingDeletedSkills: [],
     pendingMemoryCommit: null,
     activityLastSeq: 0,
   };
@@ -778,7 +780,7 @@ export class SettingsSyncService {
   private queue: Promise<unknown> = Promise.resolve();
   private fileCache: StoredSyncFile | null = null;
   private syncGeneration = 0;
-  private activeFailedSkillRemovals = new Map<string, { contentHash: string; kind: 'remove' | 'overwrite' }>();
+  private activeFailedSkillRemovals = new Map<string, { contentHash: string; kind: 'remove' | 'overwrite' | 'ambiguous' }>();
   private activeExcludedSkillRemovals = new Set<string>();
   private activeDeletedOverwriteSkillIds = new Set<string>();
   private activeFailedSkillBaselineIds = new Set<string>();
@@ -822,6 +824,7 @@ export class SettingsSyncService {
         pendingReconcileScopes: [...this.fileCache.pendingReconcileScopes],
         pendingReplaceLocalScopes: [...this.fileCache.pendingReplaceLocalScopes],
         pendingSkillRemovals: this.fileCache.pendingSkillRemovals.map(entry => ({ ...entry })),
+        pendingDeletedSkills: [...this.fileCache.pendingDeletedSkills],
         pendingMemoryCommit: this.fileCache.pendingMemoryCommit ? { ...this.fileCache.pendingMemoryCommit } : null,
       };
     }
@@ -872,9 +875,14 @@ export class SettingsSyncService {
                   && typeof rec.contentHash === 'string'
                   && /^[0-9a-f]{64}$/.test(rec.contentHash)
                 ) {
-                  // Migrate ambiguous legacy entries conservatively: require explicit `'remove'`
-                  // provenance before ever unlinking a local file on retry.
-                  const kind = rec.kind === 'remove' ? 'remove' : 'overwrite';
+                  // Migrate ambiguous legacy entries conservatively: retain explicit `'ambiguous'`
+                  // state so they authorize NEITHER unlinking NOR deleting a recreated cloud skill.
+                  const kind: PendingSkillRemoval['kind'] =
+                    rec.kind === 'remove'
+                      ? 'remove'
+                      : rec.kind === 'overwrite'
+                        ? 'overwrite'
+                        : 'ambiguous';
                   return { id: rec.id, contentHash: rec.contentHash, kind };
                 }
               }
@@ -882,22 +890,44 @@ export class SettingsSyncService {
             })
             .filter((entry): entry is PendingSkillRemoval => entry !== null)
           : [],
-        pendingMemoryCommit:
-          raw.pendingMemoryCommit
-          && typeof raw.pendingMemoryCommit === 'object'
-          && typeof (raw.pendingMemoryCommit as { targetText?: unknown }).targetText === 'string'
-          && typeof (raw.pendingMemoryCommit as { localHash?: unknown }).localHash === 'string'
-          && /^[0-9a-f]{64}$/.test((raw.pendingMemoryCommit as { localHash: string }).localHash)
-          && sanitizeMemoryText((raw.pendingMemoryCommit as { targetText: string }).targetText) !== undefined
-            ? {
-                targetText: (raw.pendingMemoryCommit as { targetText: string }).targetText,
-                localHash: (raw.pendingMemoryCommit as { localHash: string }).localHash,
-                cloudAccepted: (raw.pendingMemoryCommit as { cloudAccepted?: unknown }).cloudAccepted !== false,
-                ...(typeof (raw.pendingMemoryCommit as { baselineText?: unknown }).baselineText === 'string'
-                  ? { baselineText: (raw.pendingMemoryCommit as { baselineText: string }).baselineText }
-                  : {}),
-              }
-            : null,
+        pendingDeletedSkills: Array.isArray(raw.pendingDeletedSkills)
+          ? raw.pendingDeletedSkills.filter((id): id is string => typeof id === 'string' && SKILL_NAME.test(id))
+          : [],
+        pendingMemoryCommit: (() => {
+          const rec = raw.pendingMemoryCommit as {
+            targetText?: unknown;
+            localHash?: unknown;
+            provenance?: unknown;
+            cloudAccepted?: unknown;
+            baselineText?: unknown;
+          } | null | undefined;
+          if (
+            !rec
+            || typeof rec !== 'object'
+            || typeof rec.targetText !== 'string'
+            || typeof rec.localHash !== 'string'
+            || !/^[0-9a-f]{64}$/.test(rec.localHash)
+            || sanitizeMemoryText(rec.targetText) === undefined
+          ) {
+            return null;
+          }
+          // Treat legacy records missing explicit provenance/cloudAccepted as `'ambiguous'`
+          // so recovery never advances the baseline to an unverified target and loses local text.
+          const provenance: PendingMemoryCommit['provenance'] =
+            rec.provenance === 'cloud-accepted' || rec.provenance === 'local-merge' || rec.provenance === 'ambiguous'
+              ? rec.provenance
+              : rec.cloudAccepted === true
+                ? 'cloud-accepted'
+                : rec.cloudAccepted === false
+                  ? 'local-merge'
+                  : 'ambiguous';
+          return {
+            targetText: rec.targetText,
+            localHash: rec.localHash,
+            provenance,
+            ...(typeof rec.baselineText === 'string' ? { baselineText: rec.baselineText } : {}),
+          };
+        })(),
         activityLastSeq: typeof raw.activityLastSeq === 'number' && Number.isInteger(raw.activityLastSeq) && raw.activityLastSeq >= 0
           ? raw.activityLastSeq
           : 0,
@@ -911,6 +941,7 @@ export class SettingsSyncService {
         pendingReconcileScopes: [...loaded.pendingReconcileScopes],
         pendingReplaceLocalScopes: [...loaded.pendingReplaceLocalScopes],
         pendingSkillRemovals: loaded.pendingSkillRemovals.map(entry => ({ ...entry })),
+        pendingDeletedSkills: [...loaded.pendingDeletedSkills],
         pendingMemoryCommit: loaded.pendingMemoryCommit ? { ...loaded.pendingMemoryCommit } : null,
       };
     } catch {
@@ -924,6 +955,7 @@ export class SettingsSyncService {
         pendingReconcileScopes: [],
         pendingReplaceLocalScopes: [],
         pendingSkillRemovals: [],
+        pendingDeletedSkills: [],
         pendingMemoryCommit: null,
       };
     }
@@ -943,6 +975,7 @@ export class SettingsSyncService {
       pendingReconcileScopes: [...merged.pendingReconcileScopes],
       pendingReplaceLocalScopes: [...merged.pendingReplaceLocalScopes],
       pendingSkillRemovals: merged.pendingSkillRemovals.map(entry => ({ ...entry })),
+      pendingDeletedSkills: [...merged.pendingDeletedSkills],
       pendingMemoryCommit: merged.pendingMemoryCommit ? { ...merged.pendingMemoryCommit } : null,
     };
     return this.toPublicState(merged);
@@ -1021,6 +1054,7 @@ export class SettingsSyncService {
       pendingReconcileScopes: [...pendingReconcileSet],
       pendingReplaceLocalScopes: [...pendingReplaceLocalSet],
       pendingSkillRemovals: nextScopes.skills ? current.pendingSkillRemovals : [],
+      pendingDeletedSkills: nextScopes.skills ? current.pendingDeletedSkills : [],
       pendingMemoryCommit: nextScopes.memory ? current.pendingMemoryCommit : null,
       ...(!current.scopes.skills && nextScopes.skills ? { lastSyncedSkillIds: [] } : {}),
       lastError: input.enabled === false ? null : current.lastError,
@@ -1051,6 +1085,7 @@ export class SettingsSyncService {
       pendingReconcileScopes: [],
       pendingReplaceLocalScopes: [],
       pendingSkillRemovals: [],
+      pendingDeletedSkills: [],
       pendingMemoryCommit: null,
       activityLastSeq: 0,
     });
@@ -1155,7 +1190,7 @@ export class SettingsSyncService {
     warnings?: string[],
     skippedScopes?: Set<SnapshotScopeKey>,
     originalLocalText?: string,
-    options?: { cloudAccepted?: boolean; baselineText?: string },
+    options?: { provenance?: 'cloud-accepted' | 'local-merge'; baselineText?: string },
   ): 'written' | 'unchanged' | 'intervening' | 'failed' {
     try {
       const outcome = this.applyLocalMemory(text, originalLocalText);
@@ -1169,7 +1204,7 @@ export class SettingsSyncService {
         this.activePendingMemoryCommit = {
           targetText: text,
           localHash: skillContentHash(originalLocalText),
-          cloudAccepted: options?.cloudAccepted !== false,
+          provenance: options?.provenance ?? 'cloud-accepted',
           ...(options?.baselineText !== undefined ? { baselineText: options.baselineText } : {}),
         };
       }
@@ -1299,8 +1334,9 @@ export class SettingsSyncService {
           excludeId = true;
           continue;
         }
-        if (entry.kind === 'overwrite') {
-          // Failed overwrites must NEVER unlink a local file when the skill is absent from cloud.
+        if (entry.kind !== 'remove') {
+          // Only explicit `'remove'` provenance may ever unlink a local file; failed overwrites
+          // and ambiguous legacy records must never delete local files.
           continue;
         }
         try {
@@ -2118,7 +2154,7 @@ export class SettingsSyncService {
           this.activePendingMemoryCommit = {
             targetText: accepted.memory,
             localHash: skillContentHash(prePutLocal.memory.value),
-            cloudAccepted: true,
+            provenance: 'cloud-accepted',
           };
           partialWriteScopes?.add('memory');
         }
@@ -2128,7 +2164,7 @@ export class SettingsSyncService {
       } else if (currentMemory.value !== prePutLocal.memory.value) {
         hasInterveningLocalEdits = true;
       } else {
-        const memOutcome = this.tryApplyLocalMemory(accepted.memory, warnings, skippedScopes, prePutLocal.memory.value, { cloudAccepted: true });
+        const memOutcome = this.tryApplyLocalMemory(accepted.memory, warnings, skippedScopes, prePutLocal.memory.value, { provenance: 'cloud-accepted' });
         if (memOutcome === 'written') {
           serverChanged = true;
         } else if (memOutcome === 'intervening') {
@@ -2428,7 +2464,7 @@ export class SettingsSyncService {
           if (Buffer.byteLength(combined, 'utf8') <= MAX_MEMORY_BYTES) {
             if (commitLocal) {
               const memOutcome = this.tryApplyLocalMemory(combined, warnings, skippedScopes, localMemory, {
-                cloudAccepted: false,
+                provenance: 'local-merge',
                 baselineText: remoteMemory,
               });
               if (memOutcome === 'written') serverChanged = true;
@@ -2443,7 +2479,7 @@ export class SettingsSyncService {
           const mergedMemory = remoteMemory || localMemory;
           if (commitLocal) {
             const memOutcome = this.tryApplyLocalMemory(mergedMemory, warnings, skippedScopes, localMemory, {
-              cloudAccepted: mergedMemory === remoteMemory,
+              provenance: mergedMemory === remoteMemory ? 'cloud-accepted' : 'local-merge',
               ...(mergedMemory !== remoteMemory ? { baselineText: remoteMemory } : {}),
             });
             if (memOutcome === 'written') serverChanged = true;
@@ -3098,7 +3134,7 @@ export class SettingsSyncService {
       // Track the most recently committed settings cursor so a subsequent failure never rolls back
       // an already-applied settings baseline.
       let persistedSettingsFile: StoredSyncFile | null = null;
-      this.activeFailedSkillRemovals = new Map<string, { contentHash: string; kind: 'remove' | 'overwrite' }>();
+      this.activeFailedSkillRemovals = new Map<string, { contentHash: string; kind: 'remove' | 'overwrite' | 'ambiguous' }>();
       this.activeExcludedSkillRemovals = new Set<string>();
       this.activeDeletedOverwriteSkillIds = new Set<string>();
       this.activeFailedSkillBaselineIds = new Set<string>();
@@ -3135,6 +3171,7 @@ export class SettingsSyncService {
             pendingReconcileScopes: [],
             pendingReplaceLocalScopes: [],
             pendingSkillRemovals: [],
+            pendingDeletedSkills: [],
             pendingMemoryCommit: null,
             activityLastSeq: 0,
           };
@@ -3210,6 +3247,7 @@ export class SettingsSyncService {
             pendingReconcileScopes: [],
             pendingReplaceLocalScopes: [],
             pendingSkillRemovals: [],
+            pendingDeletedSkills: [],
             pendingMemoryCommit: null,
             activityLastSeq: 0,
           };
@@ -3254,10 +3292,27 @@ export class SettingsSyncService {
             }
           }
         }
+        // Carry forward persisted deleted-overwrite skill IDs whose reconciliation was previously
+        // skipped (e.g. due to an unrelated invalid file), dropping any ID the user subsequently
+        // recreated on disk.
+        if (file.scopes.skills && file.pendingDeletedSkills.length > 0 && strategy !== 'replace-cloud') {
+          const lib = this.getSkillLibrary();
+          const enumerated = lib ? enumerateUserSkillFilesStrict(lib.roots.user) : { ok: true as const, value: [] };
+          const presentIds = enumerated.ok ? new Set(enumerated.value.map(entry => entry.id)) : null;
+          for (const id of file.pendingDeletedSkills) {
+            if (!presentIds || !presentIds.has(id)) {
+              this.activeDeletedOverwriteSkillIds.add(id);
+            }
+          }
+        }
         const nextPendingSkillRemovals = (): PendingSkillRemoval[] =>
           [...this.activeFailedSkillRemovals.entries()]
             .sort(([a], [b]) => a.localeCompare(b))
             .map(([id, entry]) => ({ id, contentHash: entry.contentHash, kind: entry.kind }));
+        const nextPendingDeletedSkills = (): string[] =>
+          file.scopes.skills && skippedScopes.has('skills')
+            ? [...this.activeDeletedOverwriteSkillIds].sort()
+            : [];
 
         const pendingInitSet = new Set<SnapshotScopeKey>(
           file.pendingScopeInit.filter(key => file.scopes[key]),
@@ -3272,33 +3327,34 @@ export class SettingsSyncService {
           pendingReconcileSet.add('skills');
         }
         // Retry a pending memory commit whose local disk write failed:
-        // - If `cloudAccepted` is true, install `targetText` and advance baseline to `targetText`
-        //   (keeping `'memory'` in `pendingReconcileSet` if remote has since moved past it).
-        // - If `cloudAccepted` is false (pull-only merge never uploaded yet), install `targetText`
-        //   while keeping the actual remote `baselineText` and scheduling reconciliation so the
-        //   merged local contribution is uploaded on push rather than overwritten by cloud!
-        // - If the user modified OR cleared local memory since the failure, drop replacement/init
-        //   intent and anchor baseline to `targetText` (guaranteed !== curMem.value) so 3-way
-        //   merge preserves both edits and explicit clears!
+        // - `'cloud-accepted'` (or `'ambiguous'` when cloud still matches `targetText`): install
+        //   `targetText` when local is unchanged and advance baseline to `targetText` (retaining
+        //   reconciliation if cloud has moved past it).
+        // - `'local-merge'` (or `'ambiguous'` when cloud differs from `targetText`): NEVER install
+        //   a stale combined target before reconciliation; preserve explicit local clears, or
+        //   route to `pendingInitSet` so `mergeInitialPayload` recomputes against latest cloud +
+        //   latest local without losing either peer edits or local text!
         if (file.scopes.memory && file.pendingMemoryCommit && strategy === 'merge' && !rejectedRemoteScopes.has('memory')) {
           const pendingMem = file.pendingMemoryCommit;
+          const remoteMatchesTarget =
+            typeof remotePayload.memory === 'string' && remotePayload.memory === pendingMem.targetText;
+          const effectiveCloudAccepted =
+            pendingMem.provenance === 'cloud-accepted'
+            || (pendingMem.provenance === 'ambiguous' && remoteMatchesTarget);
           const remoteDiffersFromTarget =
             typeof remotePayload.memory === 'string' && remotePayload.memory !== pendingMem.targetText;
           const curMem = this.readLocalMemory();
           const commitPendingInstalled = () => {
             pendingInitSet.delete('memory');
             pendingReplaceLocalSet.delete('memory');
-            const effectiveBaselineMemory = pendingMem.cloudAccepted
-              ? pendingMem.targetText
-              : (pendingMem.baselineText ?? '');
-            if (!pendingMem.cloudAccepted || remoteDiffersFromTarget) {
+            if (remoteDiffersFromTarget) {
               pendingReconcileSet.add('memory');
             } else {
               pendingReconcileSet.delete('memory');
             }
             file = {
               ...file,
-              lastSyncedPayload: { ...(file.lastSyncedPayload ?? { schemaVersion: 1 }), memory: effectiveBaselineMemory },
+              lastSyncedPayload: { ...(file.lastSyncedPayload ?? { schemaVersion: 1 }), memory: pendingMem.targetText },
               pendingMemoryCommit: null,
             };
           };
@@ -3317,6 +3373,41 @@ export class SettingsSyncService {
             skippedScopes.add('memory');
             rejectedRemoteScopes.add('memory');
             this.activePendingMemoryCommit = { ...pendingMem };
+          } else if (!effectiveCloudAccepted) {
+            if (curMem.value === '' && pendingMem.localHash !== skillContentHash('')) {
+              // User explicitly cleared local memory since the failed pull-only merge.
+              pendingInitSet.delete('memory');
+              pendingReplaceLocalSet.delete('memory');
+              pendingReconcileSet.add('memory');
+              const anchor = typeof remotePayload.memory === 'string' && remotePayload.memory !== ''
+                ? remotePayload.memory
+                : pendingMem.targetText;
+              file = {
+                ...file,
+                lastSyncedPayload: { ...(file.lastSyncedPayload ?? { schemaVersion: 1 }), memory: anchor },
+                pendingMemoryCommit: null,
+              };
+            } else if (
+              curMem.value === pendingMem.targetText
+              && pendingMem.baselineText !== undefined
+              && remotePayload.memory === pendingMem.baselineText
+            ) {
+              pendingInitSet.delete('memory');
+              pendingReplaceLocalSet.delete('memory');
+              pendingReconcileSet.add('memory');
+              file = {
+                ...file,
+                lastSyncedPayload: { ...(file.lastSyncedPayload ?? { schemaVersion: 1 }), memory: pendingMem.baselineText ?? '' },
+                pendingMemoryCommit: null,
+              };
+            } else {
+              // Recompute initial merge cleanly against the latest remote text and current local
+              // text so neither newer cloud edits nor intervening local edits are lost!
+              pendingReplaceLocalSet.delete('memory');
+              pendingReconcileSet.delete('memory');
+              pendingInitSet.add('memory');
+              file = { ...file, pendingMemoryCommit: null };
+            }
           } else if (curMem.value === pendingMem.targetText) {
             commitPendingInstalled();
           } else if (skillContentHash(curMem.value) === pendingMem.localHash) {
@@ -3487,6 +3578,7 @@ export class SettingsSyncService {
             pendingReconcileScopes: nextPendingReconcile(),
             pendingReplaceLocalScopes: nextPendingReplaceLocal(),
             pendingSkillRemovals: nextPendingSkillRemovals(),
+            pendingDeletedSkills: nextPendingDeletedSkills(),
             pendingMemoryCommit: nextPendingMemoryCommit(),
             activityLastSeq: file.activityLastSeq,
           };
@@ -3524,6 +3616,7 @@ export class SettingsSyncService {
               pendingReconcileScopes: [],
               pendingReplaceLocalScopes: [],
               pendingSkillRemovals: nextPendingSkillRemovals(),
+              pendingDeletedSkills: nextPendingDeletedSkills(),
               pendingMemoryCommit: nextPendingMemoryCommit(),
               lastError: formatWarnings(),
               activityLastSeq: file.activityLastSeq,
@@ -3586,6 +3679,7 @@ export class SettingsSyncService {
               pendingReconcileScopes: nextPendingReconcile(),
               pendingReplaceLocalScopes: nextPendingReplaceLocal(),
               pendingSkillRemovals: nextPendingSkillRemovals(),
+              pendingDeletedSkills: nextPendingDeletedSkills(),
               pendingMemoryCommit: nextPendingMemoryCommit(),
               activityLastSeq: file.activityLastSeq,
             };
@@ -3641,6 +3735,7 @@ export class SettingsSyncService {
             pendingReconcileScopes: nextPendingReconcile(),
             pendingReplaceLocalScopes: nextPendingReplaceLocal(),
             pendingSkillRemovals: nextPendingSkillRemovals(),
+            pendingDeletedSkills: nextPendingDeletedSkills(),
             pendingMemoryCommit: nextPendingMemoryCommit(),
             activityLastSeq: file.activityLastSeq,
           };
@@ -3773,6 +3868,7 @@ export class SettingsSyncService {
               pendingReconcileScopes: nextPendingReconcile(),
               pendingReplaceLocalScopes: nextPendingReplaceLocal(),
               pendingSkillRemovals: nextPendingSkillRemovals(),
+              pendingDeletedSkills: nextPendingDeletedSkills(),
               pendingMemoryCommit: nextPendingMemoryCommit(),
               activityLastSeq: pushed.cloudCleared ? 0 : file.activityLastSeq,
             };
@@ -3829,6 +3925,7 @@ export class SettingsSyncService {
             pendingReconcileScopes: nextPendingReconcile(),
             pendingReplaceLocalScopes: nextPendingReplaceLocal(),
             pendingSkillRemovals: nextPendingSkillRemovals(),
+            pendingDeletedSkills: nextPendingDeletedSkills(),
             pendingMemoryCommit: nextPendingMemoryCommit(),
             activityLastSeq: file.activityLastSeq,
           };
@@ -3899,6 +3996,7 @@ export class SettingsSyncService {
             pendingReconcileScopes: nextPendingReconcile(),
             pendingReplaceLocalScopes: nextPendingReplaceLocal(),
             pendingSkillRemovals: nextPendingSkillRemovals(),
+            pendingDeletedSkills: nextPendingDeletedSkills(),
             pendingMemoryCommit: nextPendingMemoryCommit(),
             activityLastSeq: file.activityLastSeq,
           };
@@ -4003,6 +4101,7 @@ export class SettingsSyncService {
           pendingReconcileScopes: nextPendingReconcile(),
           pendingReplaceLocalScopes: nextPendingReplaceLocal(),
           pendingSkillRemovals: nextPendingSkillRemovals(),
+          pendingDeletedSkills: nextPendingDeletedSkills(),
           pendingMemoryCommit: nextPendingMemoryCommit(),
           activityLastSeq: pushed.cloudCleared ? 0 : file.activityLastSeq,
         };

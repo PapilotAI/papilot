@@ -25,6 +25,7 @@ import {
   type PendingConnectCleanup,
 } from './session-cleanup.ts';
 import {
+  awaitAccountTransition,
   clearCloudSync,
   previewCloudSync,
   runSettingsSync,
@@ -180,16 +181,27 @@ export function ConnectSettings({
     return () => { envLoadSeqRef.current += 1; };
   }, [auth.signedIn, auth.user?.id, connect.enabled, connect.linked, loadEnvironments]);
 
+  const onChangedRef = useRef(onChanged);
+  onChangedRef.current = onChanged;
+
   useEffect(() => {
     syncPreviewSeqRef.current += 1;
     setPendingEnablePreview(null);
     setBusy((cur) => (cur === 'sync' ? '' : cur));
     setConfirmClearSync(false);
     setConfirmRemoveId('');
+    const currentUser = auth.user?.id ?? null;
+    if (currentUser && !connect.remote) {
+      void awaitAccountTransition().then((transitioned) => {
+        if (transitioned && activeUserIdRef.current === currentUser) {
+          void onChangedRef.current().catch(() => undefined);
+        }
+      });
+    }
     return () => {
       syncPreviewSeqRef.current += 1;
     };
-  }, [auth.user?.id]);
+  }, [auth.user?.id, connect.remote]);
 
   async function handleSignOut(fromPendingBanner = false) {
     setBusy('signout');
@@ -306,6 +318,10 @@ export function ConnectSettings({
     setError('');
     setConfirmClearSync(false);
     try {
+      await awaitAccountTransition();
+      if (syncPreviewSeqRef.current !== previewSeq || activeUserIdRef.current !== initiatingUserId) {
+        return;
+      }
       if (!nextEnabled) {
         setPendingEnablePreview(null);
         await api('/connect/sync/config', {
