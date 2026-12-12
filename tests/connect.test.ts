@@ -7833,7 +7833,8 @@ test('Astra Pass 9 regressions: stale sync 409 guards, sign-out hold blocking re
     await assert.rejects(staleRec401, /revoked|401/i);
     assert.equal(connectReplace.status().linkRevoked, false, 'Stale recovery 401 from previous link MUST NOT revoke replacement link');
 
-    // --- 7. P2 #8: Failed skill deletion during replace-local ("Use cloud") does NOT resurrect skill on next auto sync ---
+    // --- 7. P2 #8 & Pass 10: Failed skill deletion during replace-local ("Use cloud") retries ONLY the failed ID,
+    // NEVER resurrects it, and NEVER queues a newly created local skill for deletion ---
     if (process.platform !== 'win32' && typeof process.getuid === 'function' && process.getuid() !== 0) {
       const rlCloud = getCloud('user_RL');
       rlCloud.version = 1;
@@ -7861,7 +7862,8 @@ test('Astra Pass 9 regressions: stale sync 409 guards, sign-out hold blocking re
       } finally {
         fs.chmodSync(lockDir, 0o700);
       }
-      // After permissions recover, next auto sync MUST retry replace-local deletion and NEVER upload unwanted-local to cloud!
+      // User creates a brand-new local skill BEFORE the retry sync runs!
+      skillsLibRL.save('user', 'newly-created-skill', '---\nname: NewlyCreated\ndescription: Brand new.\n---\nKeep me.', undefined);
       const afterRecover = await appRL.inject({
         method: 'POST',
         url: '/api/connect/sync/now',
@@ -7875,7 +7877,28 @@ test('Astra Pass 9 regressions: stale sync 409 guards, sign-out hold blocking re
         'Unwanted local skill MUST NOT be uploaded to cloud after replace-local unlink recovers',
       );
       assert.equal(fs.existsSync(path.join(skillsRL, 'unwanted-local', 'SKILL.md')), false, 'Unwanted local skill MUST be deleted locally');
+      assert.equal(fs.existsSync(path.join(skillsRL, 'newly-created-skill', 'SKILL.md')), true, 'Newly created local skill MUST NOT be deleted by replacement retry');
+      assert.ok((rlCloud.payload as { skills?: Record<string, string> }).skills?.['newly-created-skill'], 'Newly created local skill MUST sync cleanly to cloud');
     }
+
+    // --- 8. Pass 10: Browser Clerk mode (no OAuth, no link) rejects delayed activation from A while B is synced ---
+    // appRL has NO OAuth session and NO active link, and sync is enabled for user_RL!
+    const delayedBrowserActA = await appRL.inject({
+      method: 'POST',
+      url: '/api/connect/sync/now',
+      headers: { host: '127.0.0.1:7674', 'x-papilot-token': csrf },
+      payload: { clerkToken: makeJwt('user_stale_browser'), expectedUserId: 'user_stale_browser', mode: 'auto', activate: true },
+    });
+    assert.equal(delayedBrowserActA.statusCode, 409, 'Delayed browser activation for another account MUST return 409 even without OAuth/link');
+    assert.equal(getCloud('user_stale_browser').payload, null, 'Active user skills MUST NEVER be uploaded to stale browser account');
+    assert.equal(connectRL.sync.status().enabled, true, 'Active user sync must stay enabled');
+    const delayedBrowserPreviewA = await appRL.inject({
+      method: 'POST',
+      url: '/api/connect/sync/preview',
+      headers: { host: '127.0.0.1:7674', 'x-papilot-token': csrf },
+      payload: { clerkToken: makeJwt('user_stale_browser'), expectedUserId: 'user_stale_browser' },
+    });
+    assert.equal(delayedBrowserPreviewA.statusCode, 409, 'Delayed browser preview for another account MUST return 409 while active user is synced');
   } finally {
     await connectMain.close();
     await connectReplace.close();

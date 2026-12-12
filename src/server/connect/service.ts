@@ -254,7 +254,12 @@ export class ConnectService {
     if (opts?.strictActiveSync) {
       const syncStatus = this.sync.status();
       const syncAccountId = this.sync.accountId();
-      if (syncStatus.enabled && syncAccountId && accountId && syncAccountId !== accountId) {
+      if (
+        syncAccountId
+        && accountId
+        && syncAccountId !== accountId
+        && (syncStatus.enabled || !activeOAuthId)
+      ) {
         throw mismatchError();
       }
     }
