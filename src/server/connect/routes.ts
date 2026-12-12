@@ -321,13 +321,80 @@ export async function registerConnectRoutes(
 
   app.post('/api/connect/oauth/sign-out', async (request, reply) => {
     assertLocalRequest(request);
+    const body = (request.body || {}) as { expectedUserId?: string };
+    const expectedUserId = typeof body.expectedUserId === 'string' ? body.expectedUserId.trim() : '';
+    connect.assertExpectedAccount(expectedUserId || undefined, {
+      checkLink: true,
+      checkOAuth: true,
+      checkSync: true,
+    });
     reply.header('Set-Cookie', formatRemoteEnvCookie(null));
     const activeLink = connect.store.getLink();
-    const clerkToken = activeLink && connect.oauth.hasSession()
+    const sessionUserId = connect.oauth.getSession().user?.id ?? null;
+    const canUseOAuthToken = Boolean(
+      activeLink
+      && connect.oauth.hasSession()
+      && (!expectedUserId || sessionUserId === expectedUserId),
+    );
+    const clerkToken = canUseOAuthToken
       ? await connect.oauth.getAccessToken().catch(() => undefined)
       : undefined;
-    await connect.signOutLocalSession({ ...(clerkToken ? { clerkToken } : {}) });
+    if (expectedUserId && clerkToken) {
+      connect.assertExpectedAccount(expectedUserId, { clerkToken, checkOAuth: true });
+    }
+    await connect.signOutLocalSession({
+      ...(clerkToken ? { clerkToken } : {}),
+      ...(expectedUserId ? { expectedUserId } : {}),
+    });
     return { ok: true };
+  });
+
+  app.post('/api/connect/sign-out', async (request, reply) => {
+    assertLocalRequest(request);
+    reply.header('Cache-Control', 'no-store').header('Pragma', 'no-cache');
+    const body = (request.body || {}) as {
+      phase?: 'begin' | 'complete';
+      lockId?: string;
+      clerkToken?: string;
+      expectedUserId?: string;
+      includeOAuth?: boolean;
+      steps?: {
+        unlinked?: boolean;
+        proxyCleared?: boolean;
+        syncReset?: boolean;
+        oauthSignedOut?: boolean;
+      };
+    };
+    if (body.phase === 'complete') {
+      if (typeof body.lockId === 'string' && body.lockId.trim()) {
+        connect.completeSignOutHold(body.lockId.trim());
+      }
+      return { ok: true };
+    }
+    const expectedUserId = typeof body.expectedUserId === 'string' ? body.expectedUserId.trim() : '';
+    let clerkToken = typeof body.clerkToken === 'string' ? body.clerkToken.trim() : '';
+    connect.assertExpectedAccount(expectedUserId || undefined, {
+      checkLink: true,
+      checkOAuth: true,
+      checkSync: true,
+      clerkToken: clerkToken || undefined,
+    });
+    if (!clerkToken && body.includeOAuth && connect.store.getLink() && connect.oauth.hasSession()) {
+      const sessionUserId = connect.oauth.getSession().user?.id ?? null;
+      if (!expectedUserId || sessionUserId === expectedUserId) {
+        clerkToken = await connect.oauth.getAccessToken().catch(() => '');
+      }
+    }
+    if (expectedUserId && clerkToken) {
+      connect.assertExpectedAccount(expectedUserId, { clerkToken, checkOAuth: true });
+    }
+    reply.header('Set-Cookie', formatRemoteEnvCookie(null));
+    return connect.beginSignOutSession({
+      ...(clerkToken ? { clerkToken } : {}),
+      ...(expectedUserId ? { expectedUserId } : {}),
+      includeOAuth: body.includeOAuth === true,
+      steps: body.steps,
+    });
   });
 
   app.post('/api/connect/oauth/user', async (request, reply) => {
@@ -344,25 +411,43 @@ export async function registerConnectRoutes(
 
   app.post('/api/connect/link', async request => {
     assertLocalRequest(request);
-    const body = (request.body || {}) as { clerkToken?: string; managedTunnelsEnabled?: boolean };
+    const body = (request.body || {}) as { clerkToken?: string; managedTunnelsEnabled?: boolean; expectedUserId?: string };
+    const expectedUserId = typeof body.expectedUserId === 'string' ? body.expectedUserId.trim() : '';
     let clerkToken = typeof body.clerkToken === 'string' ? body.clerkToken.trim() : '';
+    if (expectedUserId) {
+      connect.assertExpectedAccount(expectedUserId, { checkOAuth: !clerkToken && connect.oauth.hasSession(), clerkToken: clerkToken || undefined });
+    }
     if (!clerkToken && connect.oauth.hasSession()) {
       clerkToken = await connect.oauth.getAccessToken();
     }
     return connect.linkWithClerkToken({
       clerkToken,
       managedTunnelsEnabled: body.managedTunnelsEnabled,
+      ...(expectedUserId ? { expectedUserId } : {}),
     });
   });
 
   app.post('/api/connect/unlink', async request => {
     assertLocalRequest(request);
-    const body = (request.body || {}) as { clerkToken?: string };
+    const body = (request.body || {}) as { clerkToken?: string; expectedUserId?: string };
+    const expectedUserId = typeof body.expectedUserId === 'string' ? body.expectedUserId.trim() : '';
     let clerkToken = typeof body.clerkToken === 'string' ? body.clerkToken.trim() : '';
+    connect.assertExpectedAccount(expectedUserId || undefined, {
+      checkLink: true,
+      checkOAuth: !clerkToken && connect.oauth.hasSession(),
+      clerkToken: clerkToken || undefined,
+    });
     if (!clerkToken && connect.oauth.hasSession()) {
-      clerkToken = await connect.oauth.getAccessToken().catch(() => '');
+      const sessionUserId = connect.oauth.getSession().user?.id ?? null;
+      const activeLinkUserId = connect.store.getLink()?.cloudUserId ?? null;
+      if ((!expectedUserId || sessionUserId === expectedUserId) && (!activeLinkUserId || sessionUserId === activeLinkUserId)) {
+        clerkToken = await connect.oauth.getAccessToken().catch(() => '');
+      }
     }
-    return connect.unlink({ clerkToken: clerkToken || undefined });
+    return connect.unlink({
+      clerkToken: clerkToken || undefined,
+      ...(expectedUserId ? { expectedUserId } : {}),
+    });
   });
 
   app.post('/api/connect/reconnect', async request => {
@@ -396,8 +481,13 @@ export async function registerConnectRoutes(
     const body = (request.body || {}) as {
       enabled?: boolean;
       reset?: boolean;
+      expectedUserId?: string;
       scopes?: Partial<Record<'preferences' | 'shortcuts' | 'quickNotes' | 'memory' | 'skills' | 'statistics', boolean>>;
     };
+    const expectedUserId = typeof body.expectedUserId === 'string' ? body.expectedUserId.trim() : '';
+    if (expectedUserId) {
+      connect.assertExpectedAccount(expectedUserId, { checkSync: true, checkOAuth: true });
+    }
     if (body.reset === true) {
       connect.sync.resetSyncCursor();
     }

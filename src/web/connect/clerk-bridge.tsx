@@ -55,8 +55,12 @@ export function ClerkAuthBridge({
   }, [isSignedIn, user?.id, onSignOut]);
 
   const getRelayToken = useCallback(async (template: string, expectedUserId?: string) => {
+    const mismatchError = () => Object.assign(
+      new Error(t('The signed-in Papilot Connect account changed. Refresh and try again.')),
+      { status: 409 },
+    );
     if (expectedUserId && user?.id !== expectedUserId) {
-      throw new Error(t('The signed-in Papilot Connect account changed. Refresh and try again.'));
+      throw mismatchError();
     }
     const token = await getToken({ template, skipCache: true });
     if (!token) throw new Error(t('Could not obtain a Papilot Connect session token. Sign in and try again.'));
@@ -67,11 +71,11 @@ export function ClerkAuthBridge({
           const padded = parts[1]!.replace(/-/g, '+').replace(/_/g, '/').padEnd(Math.ceil(parts[1]!.length / 4) * 4, '=');
           const sub = (JSON.parse(atob(padded)) as { sub?: unknown }).sub;
           if (typeof sub === 'string' && sub.trim() && sub.trim() !== expectedUserId) {
-            throw new Error(t('The signed-in Papilot Connect account changed. Refresh and try again.'));
+            throw mismatchError();
           }
         }
       } catch (err) {
-        if (err instanceof Error && err.message === t('The signed-in Papilot Connect account changed. Refresh and try again.')) {
+        if ((err as { status?: number })?.status === 409) {
           throw err;
         }
       }

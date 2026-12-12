@@ -227,6 +227,7 @@ export default function DeviceOAuthShell({
   onAuthChange: (value: ConnectAuthValue) => void;
 }) {
   const [loaded, setLoaded] = useState(false);
+  const [loadError, setLoadError] = useState<string | undefined>(undefined);
   const [user, setUser] = useState<ConnectAccountUser | null>(null);
   const userRef = useRef<ConnectAccountUser | null>(null);
   userRef.current = user;
@@ -238,10 +239,13 @@ export default function DeviceOAuthShell({
       if (userRef.current?.id && userRef.current.id !== nextUser?.id) {
         onSignOut();
       }
+      setLoadError(undefined);
       setUser(nextUser);
       setLoaded(true);
-    } catch {
-      setUser(null);
+    } catch (error) {
+      // Preserve any known signed-in user and mark `loadError` so transient server hiccups
+      // on focus/visibility refresh never look like a confirmed sign-out or wipe sync baselines.
+      setLoadError(error instanceof Error ? error.message : String(error));
       setLoaded(true);
     }
   }, [api, onSignOut]);
@@ -262,6 +266,7 @@ export default function DeviceOAuthShell({
 
   const handleAuthorized = useCallback((nextUser: ConnectAccountUser) => {
     onSignOut();
+    setLoadError(undefined);
     setUser(nextUser);
     setLoaded(true);
   }, [onSignOut]);
@@ -282,13 +287,20 @@ export default function DeviceOAuthShell({
     }
   }, [api, refreshSession]);
 
-  const signOut = useCallback(async () => {
-    onSignOut();
+  const signOut = useCallback(async (expectedUserId?: string) => {
+    const targetUserId = expectedUserId ?? userRef.current?.id;
     try {
-      await api('/connect/oauth/sign-out', {});
+      await api('/connect/oauth/sign-out', {
+        ...(targetUserId ? { expectedUserId: targetUserId } : {}),
+      });
+      onSignOut();
+      setLoadError(undefined);
       setUser(null);
     } catch (error) {
-      // Refresh session so UI reflects whether oauth.json was already removed before another step failed.
+      if ((error as { status?: number })?.status !== 409) {
+        onSignOut();
+      }
+      // Refresh session so UI reflects the actual active account or whether oauth.json was cleared.
       await refreshSession().catch(() => undefined);
       throw error;
     }
@@ -312,6 +324,7 @@ export default function DeviceOAuthShell({
   const value = useMemo<ConnectAuthValue>(() => ({
     configured: true,
     loaded,
+    ...(loadError ? { loadError } : {}),
     signedIn: Boolean(user),
     user,
     getRelayToken,
@@ -319,7 +332,7 @@ export default function DeviceOAuthShell({
     renderSignIn,
     updateUser,
     signOut,
-  }), [loaded, user, getRelayToken, renderSignIn, updateUser, signOut]);
+  }), [loaded, loadError, user, getRelayToken, renderSignIn, updateUser, signOut]);
 
   useEffect(() => {
     onAuthChange(value);

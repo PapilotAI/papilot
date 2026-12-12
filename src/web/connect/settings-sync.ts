@@ -199,8 +199,10 @@ export async function runSettingsSync({
 }): Promise<ClientSyncNowResponse> {
   const clientSettings = readLocalClientSettings();
   const accountKey = accountId || decodeJwtSubject(clerkToken) || 'default';
-  const storedBaseline = !activate ? readStoredClientBaseline(accountKey) : null;
-  const clientUninitialized = !activate && !storedBaseline;
+  // Preserve browser initialization semantics during merge activation so re-enabling sync
+  // from a fresh browser hydrates cloud preferences instead of replacing them with nulls.
+  const storedBaseline = strategy !== 'replace-cloud' ? readStoredClientBaseline(accountKey) : null;
+  const clientUninitialized = strategy !== 'replace-cloud' && !storedBaseline;
   const result = await api<ClientSyncNowResponse>('/connect/sync/now', {
     ...(clerkToken ? { clerkToken } : {}),
     mode,
@@ -229,6 +231,21 @@ export async function runSettingsSync({
 
 const FOCUS_PULL_MIN_INTERVAL_MS = 60_000;
 const PUSH_DEBOUNCE_MS = 2_500;
+
+export function shouldClearClientSyncBaseline(
+  connect: ConnectState | undefined,
+  auth: { configured: boolean; loaded: boolean; loadError?: string; signedIn: boolean },
+): boolean {
+  return Boolean(
+    connect?.enabled
+    && !connect.remote
+    && !connect.activeRemote
+    && auth.configured
+    && auth.loaded
+    && !auth.loadError
+    && (!auth.signedIn || connect.sync?.enabled === false),
+  );
+}
 
 export function SettingsSyncAgent({
   connect,
@@ -262,17 +279,9 @@ export function SettingsSyncAgent({
   useEffect(() => {
     if (!active) {
       lastSyncRevision.current = null;
-      // Preserve the per-browser baseline during initial startup (or while viewing a remote
-      // environment) before local Connect config and auth have resolved; clear only on confirmed
-      // local sign-out or confirmed local sync disable.
-      if (
-        connect?.enabled
-        && !connect.remote
-        && !connect.activeRemote
-        && auth.configured
-        && auth.loaded
-        && (!auth.signedIn || connect.sync?.enabled === false)
-      ) {
+      // Preserve the per-browser baseline during initial startup, remote viewing, or transient
+      // auth refresh errors; clear only on confirmed local sign-out or confirmed local sync disable.
+      if (shouldClearClientSyncBaseline(connect, auth)) {
         clearClientSyncBaseline();
       }
       return;

@@ -21,7 +21,7 @@ export interface ConnectAuthValue {
   openSignIn: () => void;
   renderSignIn: (() => ReactNode) | null;
   updateUser?: (patch: Partial<ConnectAccountUser>) => Promise<void> | void;
-  signOut: () => Promise<void>;
+  signOut: (expectedUserId?: string) => Promise<void>;
 }
 
 const DEFAULT_VALUE: ConnectAuthValue = {

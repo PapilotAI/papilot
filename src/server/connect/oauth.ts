@@ -90,6 +90,7 @@ export interface ConnectOAuthHooks {
 export class ConnectOAuthManager {
   private readonly filePath: string;
   private account: PersistedOAuthAccount | null;
+  private pendingDiskClearAccountId: string | null = null;
   private readonly pendingFlows = new Map<string, PendingDeviceFlow>();
   private readonly pollInFlight = new Map<string, Promise<DeviceAuthorizationPollResult>>();
   private refreshInFlight: Promise<PersistedOAuthAccount> | null = null;
@@ -143,20 +144,30 @@ export class ConnectOAuthManager {
     } finally {
       fs.rmSync(tmp, { force: true });
     }
+    this.pendingDiskClearAccountId = null;
     this.account = account;
   }
 
+  pendingCredentialRemovalAccountId(): string | null {
+    return this.pendingDiskClearAccountId;
+  }
+
   private clearDisk(options?: { skipHooks?: boolean }): void {
+    const prevAccountId = this.account?.user.id ?? this.pendingDiskClearAccountId;
     this.authGeneration += 1;
     this.account = null;
     this.refreshInFlight = null;
     const errors: Error[] = [];
     // Always attempt persistent credential removal first so a hook failure (e.g., sync cursor
-    // write error) can never block removing oauth-account.json from disk.
+    // write error) can never block removing oauth.json from disk.
     try {
       fs.rmSync(this.filePath, { force: true });
+      this.pendingDiskClearAccountId = null;
     } catch (error) {
-      if ((error as NodeJS.ErrnoException)?.code !== 'ENOENT') {
+      if ((error as NodeJS.ErrnoException)?.code === 'ENOENT') {
+        this.pendingDiskClearAccountId = null;
+      } else {
+        this.pendingDiskClearAccountId = prevAccountId;
         errors.push(Object.assign(new Error('Could not remove saved Papilot Connect credentials.'), {
           statusCode: 500,
           cause: error,
@@ -452,7 +463,32 @@ export class ConnectOAuthManager {
     }
   }
 
-  async signOut(options?: { skipHooks?: boolean }): Promise<void> {
+  async signOut(options?: { skipHooks?: boolean; expectedUserId?: string }): Promise<void> {
+    const expected = options?.expectedUserId?.trim() || '';
+    if (expected) {
+      const activeId = this.account?.user.id ?? null;
+      if (activeId && activeId !== expected) {
+        throw Object.assign(
+          new Error('The signed-in Papilot Connect account changed. Refresh and try again.'),
+          { statusCode: 409 },
+        );
+      }
+      if (!activeId && this.pendingDiskClearAccountId && this.pendingDiskClearAccountId !== expected) {
+        throw Object.assign(
+          new Error('The signed-in Papilot Connect account changed. Refresh and try again.'),
+          { statusCode: 409 },
+        );
+      }
+      if (!activeId && !this.pendingDiskClearAccountId) {
+        const diskAccount = this.readFromDisk();
+        if (diskAccount && diskAccount.user.id !== expected) {
+          throw Object.assign(
+            new Error('The signed-in Papilot Connect account changed. Refresh and try again.'),
+            { statusCode: 409 },
+          );
+        }
+      }
+    }
     const current = this.account;
     this.pendingFlows.clear();
     this.pollInFlight.clear();

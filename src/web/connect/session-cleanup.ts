@@ -23,6 +23,12 @@ export interface PendingConnectCleanup {
   };
 }
 
+export function isAccountChangedError(error: unknown): boolean {
+  if (!error || typeof error !== 'object') return false;
+  const e = error as { status?: unknown; statusCode?: unknown };
+  return e.status === 409 || e.statusCode === 409;
+}
+
 export function readPendingConnectCleanup(): PendingConnectCleanup | null {
   try {
     const raw = browserStorage.getItem(PENDING_CLEANUP_KEY);
@@ -62,11 +68,25 @@ export function pendingCleanupAppliesTo(
   return pending.accountId === currentAccountId;
 }
 
+interface BeginSignOutResponse {
+  ok: boolean;
+  lockId: string;
+  steps: {
+    unlinked?: boolean;
+    proxyCleared?: boolean;
+    syncReset?: boolean;
+    oauthSignedOut?: boolean;
+  };
+  error: string | null;
+}
+
 /**
  * Shared sign-out teardown used by both Connect Settings and Account → Security.
- * Always isolates and attempts every unfinished cleanup step including authentication sign-out
- * (never skipping OAuth sign-out if sync reset fails), tracks completed steps per account and
- * environment, and persists a retryable recovery record on partial failure.
+ * - Uses authoritative server teardown with `expectedUserId` checks on every destructive route.
+ * - Holds a server-side sign-out lock (`lockId`) across browser Clerk's `auth.signOut()` so
+ *   another tab cannot relink while sign-out is completing.
+ * - Retries `/connect/oauth/sign-out` whenever device-OAuth credential removal remains unfinished,
+ *   even after a failed disk removal cleared in-memory `auth.signedIn`.
  */
 export async function signOutConnectSession({
   connect,
@@ -104,82 +124,117 @@ export async function signOutConnectSession({
       }
       if (auth.signedIn && !steps.authSignedOut) {
         try {
-          await auth.signOut();
+          await auth.signOut(resolvedAccountId ?? undefined);
           steps.authSignedOut = true;
         } catch (error) {
           cleanupErrors.push(error instanceof Error ? error : new Error(String(error)));
         }
       }
-    } else if (isDeviceOAuth && auth.signedIn && !steps.authSignedOut) {
-      // For local device OAuth, use the authoritative isolated server sign-out route (which locks
-      // against concurrent linking and runs unlink, proxy clear, sync reset, and oauth.json removal).
-      if (connect.activeRemote) {
-        setSwitchingMutationsBlocked(t('Switching computers…'));
-      }
-      try {
-        await auth.signOut();
-        steps.syncReset = true;
-        steps.unlinked = true;
-        steps.proxyCleared = true;
-        steps.authSignedOut = true;
-        if (connect.activeRemote) clearedRemoteCookie = true;
-      } catch (error) {
-        cleanupErrors.push(error instanceof Error ? error : new Error(String(error)));
-        // Ensure active remote proxy cookie is also cleared if needed.
-        if (api && connect.activeRemote) {
-          try {
-            await api('/connect/remote/switch', { environmentId: null, clearCache: true });
-            steps.proxyCleared = true;
-            clearedRemoteCookie = true;
-          } catch (switchErr) {
-            setSwitchingMutationsBlocked('');
-            cleanupErrors.push(switchErr instanceof Error ? switchErr : new Error(String(switchErr)));
+    } else if (isDeviceOAuth) {
+      // For local device OAuth, always invoke the authoritative server OAuth sign-out endpoint
+      // whenever credential removal or server cleanup remains unfinished — even if a previous
+      // failed disk removal already cleared in-memory `auth.signedIn`.
+      const needsServerSignOut = !steps.authSignedOut || !steps.syncReset || !steps.unlinked || !steps.proxyCleared;
+      if (needsServerSignOut) {
+        if (connect.activeRemote) {
+          setSwitchingMutationsBlocked(t('Switching computers…'));
+        }
+        try {
+          if (auth.signedIn) {
+            await auth.signOut(resolvedAccountId ?? undefined);
+          } else if (api) {
+            await api('/connect/oauth/sign-out', {
+              ...(resolvedAccountId ? { expectedUserId: resolvedAccountId } : {}),
+            });
+          } else {
+            await auth.signOut(resolvedAccountId ?? undefined);
+          }
+          steps.syncReset = true;
+          steps.unlinked = true;
+          steps.proxyCleared = true;
+          steps.authSignedOut = true;
+          if (connect.activeRemote) clearedRemoteCookie = true;
+        } catch (error) {
+          if (isAccountChangedError(error)) {
+            throw error;
+          }
+          cleanupErrors.push(error instanceof Error ? error : new Error(String(error)));
+          if (api && connect.activeRemote) {
+            try {
+              await api('/connect/remote/switch', { environmentId: null, clearCache: true });
+              steps.proxyCleared = true;
+              clearedRemoteCookie = true;
+            } catch (switchErr) {
+              setSwitchingMutationsBlocked('');
+              cleanupErrors.push(switchErr instanceof Error ? switchErr : new Error(String(switchErr)));
+            }
           }
         }
       }
     } else {
-      if (api) {
-        if (!steps.syncReset) {
-          try {
-            await api('/connect/sync/config', { enabled: false, reset: true });
-            steps.syncReset = true;
-          } catch (error) {
-            cleanupErrors.push(error instanceof Error ? error : new Error(String(error)));
-          }
-        }
-        const clerkToken = auth.signedIn
-          ? await auth.getRelayToken(connect.clerkJwtTemplate, resolvedAccountId ?? undefined).catch(() => undefined)
-          : undefined;
-        if (!steps.unlinked) {
-          try {
-            await api('/connect/unlink', { ...(clerkToken ? { clerkToken } : {}) });
-            steps.unlinked = true;
-          } catch (error) {
-            cleanupErrors.push(error instanceof Error ? error : new Error(String(error)));
-          }
-        }
-        if (!steps.proxyCleared) {
-          if (connect.activeRemote) {
-            setSwitchingMutationsBlocked(t('Switching computers…'));
-          }
-          try {
-            await api('/connect/remote/switch', { environmentId: null, clearCache: true });
-            steps.proxyCleared = true;
-            if (connect.activeRemote) clearedRemoteCookie = true;
-          } catch (error) {
-            if (connect.activeRemote) setSwitchingMutationsBlocked('');
-            cleanupErrors.push(error instanceof Error ? error : new Error(String(error)));
+      let clerkToken: string | undefined;
+      if (auth.signedIn && !steps.unlinked) {
+        try {
+          clerkToken = await auth.getRelayToken(connect.clerkJwtTemplate, resolvedAccountId ?? undefined);
+        } catch (error) {
+          if (isAccountChangedError(error)) {
+            throw error;
           }
         }
       }
-      // Always attempt authentication sign-out independently so a sync-reset or unlink failure
-      // never leaves OAuth/Clerk authentication credentials active.
-      if (auth.signedIn && !steps.authSignedOut) {
-        try {
-          await auth.signOut();
-          steps.authSignedOut = true;
-        } catch (error) {
-          cleanupErrors.push(error instanceof Error ? error : new Error(String(error)));
+      let lockId = '';
+      try {
+        if (api) {
+          if (connect.activeRemote && !steps.proxyCleared) {
+            setSwitchingMutationsBlocked(t('Switching computers…'));
+          }
+          try {
+            const res = await api<BeginSignOutResponse>('/connect/sign-out', {
+              phase: 'begin',
+              includeOAuth: false,
+              ...(clerkToken ? { clerkToken } : {}),
+              ...(resolvedAccountId ? { expectedUserId: resolvedAccountId } : {}),
+              steps: {
+                unlinked: Boolean(steps.unlinked),
+                proxyCleared: Boolean(steps.proxyCleared),
+                syncReset: Boolean(steps.syncReset),
+              },
+            });
+            lockId = typeof res?.lockId === 'string' ? res.lockId : '';
+            if (res?.steps) {
+              if (res.steps.syncReset) steps.syncReset = true;
+              if (res.steps.unlinked) steps.unlinked = true;
+              if (res.steps.proxyCleared) {
+                steps.proxyCleared = true;
+                if (connect.activeRemote) clearedRemoteCookie = true;
+              }
+            }
+            if (res && !res.ok && res.error) {
+              cleanupErrors.push(new Error(res.error));
+            }
+          } catch (error) {
+            if (isAccountChangedError(error)) {
+              throw error;
+            }
+            if (connect.activeRemote && !clearedRemoteCookie) {
+              setSwitchingMutationsBlocked('');
+            }
+            cleanupErrors.push(error instanceof Error ? error : new Error(String(error)));
+          }
+        }
+        // Always attempt Clerk sign-out while the server sign-out hold (`lockId`) is active
+        // so another tab cannot relink this computer before browser Clerk finishes signing out.
+        if (auth.signedIn && !steps.authSignedOut) {
+          try {
+            await auth.signOut(resolvedAccountId ?? undefined);
+            steps.authSignedOut = true;
+          } catch (error) {
+            cleanupErrors.push(error instanceof Error ? error : new Error(String(error)));
+          }
+        }
+      } finally {
+        if (lockId && api) {
+          await api('/connect/sign-out', { phase: 'complete', lockId }).catch(() => undefined);
         }
       }
     }
@@ -193,13 +248,15 @@ export async function signOutConnectSession({
   } catch (error) {
     if (!clearedRemoteCookie) setSwitchingMutationsBlocked('');
     const err = error instanceof Error ? error : new Error(String(error));
-    savePendingConnectCleanup({
-      reason,
-      accountId: resolvedAccountId,
-      environmentId: connect.environmentId,
-      message: err.message,
-      steps,
-    });
+    if (!isAccountChangedError(err)) {
+      savePendingConnectCleanup({
+        reason,
+        accountId: resolvedAccountId,
+        environmentId: connect.environmentId,
+        message: err.message,
+        steps,
+      });
+    }
     throw Object.assign(err, { clearedRemoteCookie });
   }
 }

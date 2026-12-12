@@ -169,6 +169,7 @@ export class ConnectService {
   private closed = false;
   private linkOpQueue: Promise<void> = Promise.resolve();
   private signOutLockCount = 0;
+  private readonly signOutHolds = new Map<string, NodeJS.Timeout>();
   private pendingRelayUnlink: {
     relayUrl: string;
     cloudUserId: string | null;
@@ -187,6 +188,55 @@ export class ConnectService {
     if (this.bootRetryTimer) {
       clearTimeout(this.bootRetryTimer);
       this.bootRetryTimer = null;
+    }
+  }
+
+  private isSignOutInProgress(): boolean {
+    return this.signOutLockCount > 0 || this.signOutHolds.size > 0;
+  }
+
+  private decodeJwtSubUnverified(token: string | undefined): string | null {
+    if (!token) return null;
+    const parts = token.split('.');
+    if (parts.length !== 3) return null;
+    try {
+      const payload = JSON.parse(Buffer.from(parts[1]!, 'base64url').toString('utf8')) as { sub?: unknown };
+      return typeof payload.sub === 'string' && payload.sub.trim() ? payload.sub.trim() : null;
+    } catch {
+      return null;
+    }
+  }
+
+  assertExpectedAccount(
+    expectedUserId: string | undefined,
+    opts?: { checkLink?: boolean; checkOAuth?: boolean; checkSync?: boolean; clerkToken?: string },
+  ): void {
+    const expected = expectedUserId?.trim() || '';
+    if (!expected) return;
+    const mismatchError = () => Object.assign(
+      new Error('The signed-in Papilot Connect account changed. Refresh and try again.'),
+      { statusCode: 409 },
+    );
+    if (opts?.clerkToken) {
+      const sub = this.decodeJwtSubUnverified(opts.clerkToken);
+      if (sub && sub !== expected) throw mismatchError();
+    }
+    if (opts?.checkOAuth) {
+      const activeOAuthId = this.oauth.getSession().user?.id ?? null;
+      if (activeOAuthId && activeOAuthId !== expected) throw mismatchError();
+      const pendingClearId = this.oauth.pendingCredentialRemovalAccountId();
+      if (!activeOAuthId && pendingClearId && pendingClearId !== expected) throw mismatchError();
+    }
+    if (opts?.checkLink) {
+      const activeLink = this.store.getLink();
+      if (activeLink?.cloudUserId && activeLink.cloudUserId !== expected) throw mismatchError();
+      if (!activeLink && this.pendingRelayUnlink?.cloudUserId && this.pendingRelayUnlink.cloudUserId !== expected) {
+        throw mismatchError();
+      }
+    }
+    if (opts?.checkSync) {
+      const syncAccountId = this.sync.accountId();
+      if (syncAccountId && syncAccountId !== expected) throw mismatchError();
     }
   }
 
@@ -415,15 +465,17 @@ export class ConnectService {
   async linkWithClerkToken(input: {
     clerkToken: string;
     managedTunnelsEnabled?: boolean;
+    expectedUserId?: string;
   }): Promise<ConnectStatusSnapshot> {
-    if (this.signOutLockCount > 0) {
+    if (this.isSignOutInProgress()) {
       throw Object.assign(new Error('Sign-out is in progress. Try again in a moment.'), { statusCode: 409 });
     }
+    this.assertExpectedAccount(input.expectedUserId, { checkOAuth: true, clerkToken: input.clerkToken });
     // Capture generation synchronously BEFORE queueing so any subsequent unlink / sign-out /
     // newer link invalidates this queued operation before it even starts.
     const generation = ++this.linkGeneration;
     return this.serializeLinkOp(async () => {
-      if (this.closed || this.signOutLockCount > 0 || this.linkGeneration !== generation) return this.status();
+      if (this.closed || this.isSignOutInProgress() || this.linkGeneration !== generation) return this.status();
       const relayUrl = normalizeSecureRelayUrl(this.config.relayUrl, { allowHttpLocalhost: true });
       if (!relayUrl) {
         throw Object.assign(new Error('Papilot Connect relay URL is not configured.'), { statusCode: 400 });
@@ -519,7 +571,7 @@ export class ConnectService {
         throw Object.assign(new Error('Relay returned an invalid signing key.'), { statusCode: 502 });
       }
 
-      if (this.closed || this.signOutLockCount > 0 || this.linkGeneration !== generation) {
+      if (this.closed || this.isSignOutInProgress() || this.linkGeneration !== generation) {
         // Reconcile the newly provisioned Relay environment inside this serialized operation
         // before any queued unlink or replacement link runs so tunnel quota is never orphaned.
         const deleted = await this.deleteRelayEnvironmentLink(relayUrl, clerkToken);
@@ -561,10 +613,24 @@ export class ConnectService {
   }
 
   /** Unlinks this machine locally (and on the Relay when a Clerk token is available) and revokes all remote sessions. */
-  async unlink(options?: { clerkToken?: string }): Promise<ConnectStatusSnapshot> {
-    const generation = ++this.linkGeneration;
+  async unlink(options?: { clerkToken?: string; expectedUserId?: string }): Promise<ConnectStatusSnapshot> {
+    this.assertExpectedAccount(options?.expectedUserId, {
+      checkLink: true,
+      clerkToken: options?.clerkToken,
+    });
+    this.linkGeneration += 1;
     this.clearBootRetryTimer();
     const link = this.store.getLink();
+    // Synchronously record the Relay cleanup obligation BEFORE clearing local link state so
+    // overlapping unlink calls can never drop the Relay DELETE or orphan tunnel quota.
+    if (link?.relayUrl) {
+      this.pendingRelayUnlink = {
+        relayUrl: link.relayUrl,
+        cloudUserId: link.cloudUserId,
+        environmentId: this.identity.environmentId,
+        error: this.pendingRelayUnlink?.error ?? null,
+      };
+    }
     // Clear link & revoke all remote sessions synchronously so no stale session can authenticate
     // while cloudflared shuts down or while prior Relay operations drain in the queue.
     // Still stop the tunnel and reconcile Relay before surfacing any persistent disk removal error.
@@ -579,25 +645,25 @@ export class ConnectService {
       await stopTunnel;
       let relayCleanupError: Error | null = null;
       const pending = this.pendingRelayUnlink;
-      const relayUrlToClean = link?.relayUrl ?? pending?.relayUrl ?? null;
-      const cloudUserId = link?.cloudUserId ?? pending?.cloudUserId ?? null;
-      if (!this.closed && this.linkGeneration === generation && relayUrlToClean) {
+      if (!this.closed && !this.store.getLink() && pending?.relayUrl) {
         if (options?.clerkToken?.trim()) {
-          const deleted = await this.deleteRelayEnvironmentLink(relayUrlToClean, options.clerkToken.trim());
+          const deleted = await this.deleteRelayEnvironmentLink(pending.relayUrl, options.clerkToken.trim());
           if (deleted.ok) {
-            this.pendingRelayUnlink = null;
+            if (this.pendingRelayUnlink === pending) {
+              this.pendingRelayUnlink = null;
+            }
           } else {
             // Retain and surface EVERY failed Relay unlink (both ordinary and superseded) so
             // orphaned Relay allocations are never silently discarded.
             this.pendingRelayUnlink = {
-              relayUrl: relayUrlToClean,
-              cloudUserId,
-              environmentId: this.identity.environmentId,
+              relayUrl: pending.relayUrl,
+              cloudUserId: pending.cloudUserId,
+              environmentId: pending.environmentId,
               error: deleted.error,
             };
             relayCleanupError = deleted.error;
           }
-        } else if (pending?.error) {
+        } else if (pending.error) {
           relayCleanupError = pending.error;
         }
       }
@@ -608,41 +674,133 @@ export class ConnectService {
   }
 
   /**
+   * Begins an authoritative server-side sign-out teardown and acquires a tracked sign-out hold
+   * (`lockId`) that rejects concurrent linking across all tabs until `completeSignOutHold(lockId)`
+   * is called (or the 60s safety TTL expires). Used for both browser Clerk and device OAuth.
+   */
+  async beginSignOutSession(options?: {
+    clerkToken?: string;
+    expectedUserId?: string;
+    includeOAuth?: boolean;
+    steps?: {
+      unlinked?: boolean;
+      proxyCleared?: boolean;
+      syncReset?: boolean;
+      oauthSignedOut?: boolean;
+    };
+  }): Promise<{
+    ok: boolean;
+    lockId: string;
+    steps: {
+      unlinked: boolean;
+      proxyCleared: boolean;
+      syncReset: boolean;
+      oauthSignedOut: boolean;
+    };
+    error: string | null;
+  }> {
+    this.assertExpectedAccount(options?.expectedUserId, {
+      checkLink: true,
+      checkOAuth: true,
+      checkSync: true,
+      clerkToken: options?.clerkToken,
+    });
+    const lockId = randomUUID();
+    const timer = setTimeout(() => {
+      this.signOutHolds.delete(lockId);
+    }, 60_000);
+    timer.unref();
+    this.signOutHolds.set(lockId, timer);
+    this.linkGeneration += 1;
+    this.clearBootRetryTimer();
+
+    const steps = {
+      unlinked: Boolean(options?.steps?.unlinked),
+      proxyCleared: Boolean(options?.steps?.proxyCleared),
+      syncReset: Boolean(options?.steps?.syncReset),
+      oauthSignedOut: Boolean(options?.steps?.oauthSignedOut),
+    };
+    const cleanupErrors: Error[] = [];
+
+    if (!steps.unlinked) {
+      try {
+        await this.unlink({
+          ...(options?.clerkToken ? { clerkToken: options.clerkToken } : {}),
+          ...(options?.expectedUserId ? { expectedUserId: options.expectedUserId } : {}),
+        });
+        steps.unlinked = true;
+      } catch (error) {
+        cleanupErrors.push(error instanceof Error ? error : new Error(String(error)));
+      }
+    }
+    if (!steps.proxyCleared) {
+      try {
+        this.remoteProxy.clearAll();
+        steps.proxyCleared = true;
+      } catch (error) {
+        cleanupErrors.push(error instanceof Error ? error : new Error(String(error)));
+      }
+    }
+    if (!steps.syncReset) {
+      try {
+        this.sync.resetSyncCursor();
+        steps.syncReset = true;
+      } catch (error) {
+        cleanupErrors.push(error instanceof Error ? error : new Error(String(error)));
+      }
+    }
+    if (options?.includeOAuth && !steps.oauthSignedOut) {
+      try {
+        await this.oauth.signOut({
+          skipHooks: true,
+          ...(options?.expectedUserId ? { expectedUserId: options.expectedUserId } : {}),
+        });
+        steps.oauthSignedOut = true;
+      } catch (error) {
+        cleanupErrors.push(error instanceof Error ? error : new Error(String(error)));
+      }
+    } else if (!options?.includeOAuth) {
+      steps.oauthSignedOut = true;
+    }
+
+    return {
+      ok: cleanupErrors.length === 0,
+      lockId,
+      steps,
+      error: cleanupErrors.length > 0 ? cleanupErrors.map(e => e.message).join(' ') : null,
+    };
+  }
+
+  completeSignOutHold(lockId: string): void {
+    const timer = this.signOutHolds.get(lockId);
+    if (timer) {
+      clearTimeout(timer);
+      this.signOutHolds.delete(lockId);
+      this.linkGeneration += 1;
+    }
+  }
+
+  /**
    * Authoritative local OAuth sign-out teardown: establishes a synchronous sign-out lock before
    * awaiting any cleanup so concurrent link requests cannot complete during or after sign-out,
    * isolates every revocation step, and aggregates any cleanup failures.
    */
-  async signOutLocalSession(options?: { clerkToken?: string }): Promise<void> {
+  async signOutLocalSession(options?: { clerkToken?: string; expectedUserId?: string }): Promise<void> {
     this.signOutLockCount += 1;
-    this.linkGeneration += 1;
-    this.clearBootRetryTimer();
-    const cleanupErrors: Error[] = [];
+    let lockId = '';
     try {
-      try {
-        await this.unlink({ ...(options?.clerkToken ? { clerkToken: options.clerkToken } : {}) });
-      } catch (error) {
-        cleanupErrors.push(error instanceof Error ? error : new Error(String(error)));
-      }
-      try {
-        this.remoteProxy.clearAll();
-      } catch (error) {
-        cleanupErrors.push(error instanceof Error ? error : new Error(String(error)));
-      }
-      try {
-        this.sync.resetSyncCursor();
-      } catch (error) {
-        cleanupErrors.push(error instanceof Error ? error : new Error(String(error)));
-      }
-      try {
-        await this.oauth.signOut({ skipHooks: true });
-      } catch (error) {
-        cleanupErrors.push(error instanceof Error ? error : new Error(String(error)));
+      const result = await this.beginSignOutSession({
+        ...(options?.clerkToken ? { clerkToken: options.clerkToken } : {}),
+        ...(options?.expectedUserId ? { expectedUserId: options.expectedUserId } : {}),
+        includeOAuth: true,
+      });
+      lockId = result.lockId;
+      if (!result.ok) {
+        throw Object.assign(new Error(result.error || 'Could not complete sign-out.'), { statusCode: 500 });
       }
     } finally {
+      if (lockId) this.completeSignOutHold(lockId);
       this.signOutLockCount = Math.max(0, this.signOutLockCount - 1);
-    }
-    if (cleanupErrors.length > 0) {
-      throw Object.assign(new Error(cleanupErrors.map(e => e.message).join(' ')), { statusCode: 500 });
     }
   }
 
@@ -726,7 +884,7 @@ export class ConnectService {
         token: link.environmentCredential,
         body: { cloudUserId: link.cloudUserId, tunnelId: link.endpointRuntime.tunnelId, origin, proof },
       });
-      if (this.linkGeneration !== generation) return 'not_linked';
+      if (this.closed || this.linkGeneration !== generation) return 'not_linked';
       if (response.status === 'ready') {
         const latest = this.store.getLink();
         if (latest && !latest.revoked && latest.originPort !== origin.localHttpPort) {
@@ -737,6 +895,10 @@ export class ConnectService {
     } catch (error) {
       if (this.linkGeneration !== generation) return 'not_linked';
       if ((error as { statusCode?: number })?.statusCode === 401) {
+        // Advance linkGeneration immediately on revocation so any concurrent recovery in flight
+        // cannot overwrite `revoked: true` or restart the tunnel after revocation.
+        this.linkGeneration += 1;
+        this.clearBootRetryTimer();
         let revokePersistError: unknown = null;
         try {
           this.store.markLinkRevoked();
@@ -768,7 +930,8 @@ export class ConnectService {
         body: { cloudUserId: link.cloudUserId, origin, proof },
         timeoutMs: 30_000,
       });
-      if (this.closed || this.linkGeneration !== generation) {
+      const latest = this.store.getLink();
+      if (this.closed || this.linkGeneration !== generation || !latest || latest.revoked) {
         return this.status();
       }
       const recoveredHttpUrl = normalizeRemoteHttpsBaseUrl(recovered.endpoint?.httpBaseUrl);
@@ -776,7 +939,7 @@ export class ConnectService {
         throw Object.assign(new Error('Relay returned an invalid tunnel endpoint.'), { statusCode: 502 });
       }
       const updated: PersistedConnectLink = {
-        ...link,
+        ...latest,
         endpoint: { ...recovered.endpoint, httpBaseUrl: recoveredHttpUrl },
         endpointRuntime: recovered.endpointRuntime,
         originPort: origin.localHttpPort,
@@ -784,10 +947,15 @@ export class ConnectService {
       };
       this.clearBootRetryTimer();
       this.store.saveLink(updated);
+      if (this.closed || this.linkGeneration !== generation || this.store.getLink()?.revoked) {
+        return this.status();
+      }
       await this.tunnel.applyConfig(updated.endpointRuntime);
       return this.status();
     } catch (error) {
       if (this.linkGeneration === generation && (error as { statusCode?: number })?.statusCode === 401) {
+        this.linkGeneration += 1;
+        this.clearBootRetryTimer();
         let revokePersistError: unknown = null;
         try {
           this.store.markLinkRevoked();
@@ -1349,6 +1517,8 @@ export class ConnectService {
     this.closed = true;
     this.linkGeneration += 1;
     this.clearBootRetryTimer();
+    for (const timer of this.signOutHolds.values()) clearTimeout(timer);
+    this.signOutHolds.clear();
     this.remoteAuthFlows.clear();
     this.remoteProxy.clearAll();
     await this.tunnel.close();

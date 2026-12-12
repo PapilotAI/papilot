@@ -302,9 +302,26 @@ function mergeThreeWayQuickNotes(
   const localMap = new Map((validLocal ?? []).map(item => [item.id, item]));
   const remoteMap = new Map((validRemote ?? []).map(item => [item.id, item]));
 
+  const sameIdOrder = (a: string[], b: string[]): boolean =>
+    a.length === b.length && a.every((id, idx) => id === b[idx]);
+  const baseIds = validBase.map(item => item.id);
+  const localIds = (validLocal ?? []).map(item => item.id);
+  const remoteIds = (validRemote ?? []).map(item => item.id);
+  const localReordered = !sameIdOrder(
+    localIds.filter(id => baseMap.has(id)),
+    baseIds.filter(id => localMap.has(id)),
+  );
+  const remoteReordered = hasRemote && !sameIdOrder(
+    remoteIds.filter(id => baseMap.has(id)),
+    baseIds.filter(id => remoteMap.has(id)),
+  );
+
   const orderedIds: string[] = [];
   const seen = new Set<string>();
-  for (const list of [validRemote ?? [], validLocal ?? [], validBase]) {
+  const orderSources = localReordered && !remoteReordered
+    ? [validLocal ?? [], validRemote ?? [], validBase]
+    : [validRemote ?? [], validLocal ?? [], validBase];
+  for (const list of orderSources) {
     for (const item of list) {
       if (!seen.has(item.id)) {
         seen.add(item.id);
@@ -833,6 +850,10 @@ export class SettingsSyncService {
     return this.toPublicState(this.loadFile());
   }
 
+  accountId(): string | null {
+    return this.loadFile().accountId;
+  }
+
   updateConfig(input: {
     enabled?: boolean;
     scopes?: Partial<ConnectSettingsSyncScopes>;
@@ -1049,11 +1070,14 @@ export class SettingsSyncService {
     previouslySyncedIds: string[],
     allowRemoval: boolean,
     replaceAll = false,
+    warnings?: string[],
+    skippedScopes?: Set<SnapshotScopeKey>,
   ): boolean {
     const library = this.getSkillLibrary();
     if (!library) return false;
     const root = library.roots.user;
     let changed = false;
+    let removalFailed = false;
 
     for (const [id, content] of Object.entries(incoming)) {
       if (!SKILL_NAME.test(id)) continue;
@@ -1089,13 +1113,26 @@ export class SettingsSyncService {
           if (!isSafeRegularPath(match.file, root)) continue;
           try {
             fs.unlinkSync(match.file);
-            if (match.folder && fs.readdirSync(match.folder).length === 0) fs.rmdirSync(match.folder);
             changed = true;
-          } catch {
-            // Ignore already removed files.
+            if (match.folder) {
+              try {
+                if (fs.readdirSync(match.folder).length === 0) fs.rmdirSync(match.folder);
+              } catch { /* Non-empty or already removed directory. */ }
+            }
+          } catch (error) {
+            // Ignore only ENOENT (already removed). Surface any permission/filesystem failure
+            // and keep skills pending reconciliation so the undeleted file cannot resurrect cloud data.
+            if ((error as NodeJS.ErrnoException)?.code !== 'ENOENT') {
+              removalFailed = true;
+            }
           }
         }
       }
+    }
+
+    if (removalFailed) {
+      warnings?.push('Could not update all personal skills for sync.');
+      skippedScopes?.add('skills');
     }
 
     return changed;
@@ -1575,8 +1612,9 @@ export class SettingsSyncService {
     accepted: CloudSettingsSyncPayload,
     prePutLocal: LocalDiskSnapshot,
     scopes: ConnectSettingsSyncScopes,
-    skippedScopes: ReadonlySet<SnapshotScopeKey>,
+    skippedScopes: Set<SnapshotScopeKey>,
     removedSkillIds: readonly string[],
+    warnings?: string[],
   ): { serverChanged: boolean; hasInterveningLocalEdits: boolean } {
     let serverChanged = false;
     let hasInterveningLocalEdits = false;
@@ -1613,7 +1651,22 @@ export class SettingsSyncService {
     if (scopes.quickNotes && !skippedScopes.has('quickNotes') && Object.prototype.hasOwnProperty.call(accepted, 'quickNotes')) {
       const currentNotes = this.readLocalQuickNotes();
       if (canonicalStringify(currentNotes) !== canonicalStringify(prePutLocal.quickNotes)) {
-        hasInterveningLocalEdits = true;
+        // Merge intervening local quick-note edits per ID against the pre-PUT snapshot so
+        // unrelated peer additions in `accepted.quickNotes` are applied locally instead of being
+        // dropped and deleted on the follow-up push.
+        const mergedIntervening = mergeThreeWayQuickNotes(
+          prePutLocal.quickNotes ?? null,
+          currentNotes ?? null,
+          accepted.quickNotes ?? null,
+          true,
+        );
+        if (mergedIntervening.ok) {
+          if (this.applyLocalQuickNotes(mergedIntervening.value)) serverChanged = true;
+          hasInterveningLocalEdits = true;
+        } else {
+          warnings?.push(mergedIntervening.error);
+          skippedScopes.add('quickNotes');
+        }
       } else if (this.applyLocalQuickNotes(accepted.quickNotes)) {
         serverChanged = true;
       }
@@ -1656,7 +1709,7 @@ export class SettingsSyncService {
           }
           safeRemovals.push(id);
         }
-        if (this.applyLocalUserSkills(safeIncoming, safeRemovals, safeRemovals.length > 0)) {
+        if (this.applyLocalUserSkills(safeIncoming, safeRemovals, safeRemovals.length > 0, false, warnings, skippedScopes)) {
           serverChanged = true;
         }
       }
@@ -1719,7 +1772,7 @@ export class SettingsSyncService {
         warnings?.push(localCheck.error);
         skippedScopes?.add('skills');
       } else {
-        if (this.applyLocalUserSkills(checkedSkills.value, previouslySyncedSkillIds, allowSkillRemoval, replaceAllSkills)) {
+        if (this.applyLocalUserSkills(checkedSkills.value, previouslySyncedSkillIds, allowSkillRemoval, replaceAllSkills, warnings, skippedScopes)) {
           serverChanged = true;
         }
         syncedSkillIds = Object.keys(checkedSkills.value).sort();
@@ -1913,7 +1966,7 @@ export class SettingsSyncService {
           warnings?.push(checkedSkills.error);
           skippedScopes?.add('skills');
         } else {
-          if (commitLocal && this.applyLocalUserSkills(checkedSkills.value, [], false)) {
+          if (commitLocal && this.applyLocalUserSkills(checkedSkills.value, [], false, false, warnings, skippedScopes)) {
             serverChanged = true;
           }
           next.skills = checkedSkills.value;
@@ -2189,7 +2242,7 @@ export class SettingsSyncService {
             skippedScopes?.add('skills');
           } else {
             removedSkillIds.push(...removedByRemote);
-            if (commitLocal && this.applyLocalUserSkills(checkedSkills.value, removedByRemote, removedByRemote.length > 0)) {
+            if (commitLocal && this.applyLocalUserSkills(checkedSkills.value, removedByRemote, removedByRemote.length > 0, false, warnings, skippedScopes)) {
               serverChanged = true;
             }
             next.skills = checkedSkills.value;
@@ -2449,6 +2502,23 @@ export class SettingsSyncService {
         const persistSettings = (nextFile: StoredSyncFile, enable = activate): ConnectSettingsSyncState => {
           persistedSettingsFile = nextFile;
           return this.saveFile(nextFile, true, enable);
+        };
+        const abortOnCloudClear = (): SyncNowResult => {
+          const resetState = this.resetSyncCursor();
+          if (activate) {
+            throw Object.assign(
+              new Error('Settings changed on another device while syncing. Try again.'),
+              { statusCode: 409, bypassStaleCheck: true },
+            );
+          }
+          return {
+            action: 'noop',
+            state: resetState,
+            appliedClientSettings: null,
+            syncedClientBaseline: null,
+            serverChanged: false,
+            hasPendingLocalChanges: false,
+          };
         };
         // Isolate activity sync errors after settings have been committed so the browser STILL
         // receives its accepted `appliedClientSettings` + `syncedClientBaseline` while `state.lastError`
@@ -2753,15 +2823,7 @@ export class SettingsSyncService {
             );
             if (!pushed || isStale()) return staleNoop();
             if (pushed.abortedOnClear) {
-              const resetState = this.resetSyncCursor();
-              return {
-                action: 'noop',
-                state: resetState,
-                appliedClientSettings: null,
-                syncedClientBaseline: null,
-                serverChanged: false,
-                hasPendingLocalChanges: false,
-              };
+              return abortOnCloudClear();
             }
             const commit = this.commitAcceptedMergeToDisk(
               pushed.payload,
@@ -2769,6 +2831,7 @@ export class SettingsSyncService {
               file.scopes,
               skippedScopes,
               pushed.removedSkillIds,
+              warnings,
             );
             // Persist accepted settings baseline BEFORE syncing activity so an activity error
             // never rolls back the settings cursor after local files and cloud have advanced.
@@ -2796,16 +2859,8 @@ export class SettingsSyncService {
               pushed.clearGeneration ?? remoteClearGen,
             );
             if (isStale()) return staleNoop();
-            if (activity.cloudCleared && !activate) {
-              const resetState = this.resetSyncCursor();
-              return {
-                action: 'noop',
-                state: resetState,
-                appliedClientSettings: null,
-                syncedClientBaseline: null,
-                serverChanged: false,
-                hasPendingLocalChanges: false,
-              };
+            if (activity.cloudCleared) {
+              return abortOnCloudClear();
             }
             if (activityError) {
               warnings.push(activityError);
@@ -2832,6 +2887,7 @@ export class SettingsSyncService {
             file.scopes,
             skippedScopes,
             merged.removedSkillIds,
+            warnings,
           );
           const nextBaseline = preserveSkippedScopeBaselines(remotePayload, file.lastSyncedPayload, skippedScopes);
           const settingsFile: StoredSyncFile = {
@@ -2855,16 +2911,8 @@ export class SettingsSyncService {
             expectedClearGeneration,
           );
           if (isStale()) return staleNoop();
-          if (activity.cloudCleared && !activate) {
-            const resetState = this.resetSyncCursor();
-            return {
-              action: 'noop',
-              state: resetState,
-              appliedClientSettings: null,
-              syncedClientBaseline: null,
-              serverChanged: false,
-              hasPendingLocalChanges: false,
-            };
+          if (activity.cloudCleared) {
+            return abortOnCloudClear();
           }
           if (activityError) {
             warnings.push(activityError);
@@ -2932,16 +2980,8 @@ export class SettingsSyncService {
             expectedClearGeneration,
           );
           if (isStale()) return staleNoop();
-          if (activity.cloudCleared && !activate) {
-            const resetState = this.resetSyncCursor();
-            return {
-              action: 'noop',
-              state: resetState,
-              appliedClientSettings: null,
-              syncedClientBaseline: null,
-              serverChanged: false,
-              hasPendingLocalChanges: false,
-            };
+          if (activity.cloudCleared) {
+            return abortOnCloudClear();
           }
           const activityChanged = activity.importedCount > 0 || activity.pushedCount > 0;
           if (activityError) {
@@ -2994,15 +3034,7 @@ export class SettingsSyncService {
         );
         if (!pushed || isStale()) return staleNoop();
         if (pushed.abortedOnClear) {
-          const resetState = this.resetSyncCursor();
-          return {
-            action: 'noop',
-            state: resetState,
-            appliedClientSettings: null,
-            syncedClientBaseline: null,
-            serverChanged: false,
-            hasPendingLocalChanges: false,
-          };
+          return abortOnCloudClear();
         }
         const commit = pushed.retryUsed
           ? this.commitAcceptedMergeToDisk(
@@ -3011,6 +3043,7 @@ export class SettingsSyncService {
             file.scopes,
             skippedScopes,
             pushed.removedSkillIds,
+            warnings,
           )
           : { serverChanged: false, hasInterveningLocalEdits: false };
         const nextBaseline = preserveSkippedScopeBaselines(pushed.payload, file.lastSyncedPayload, skippedScopes);
@@ -3037,16 +3070,8 @@ export class SettingsSyncService {
           pushed.clearGeneration ?? remoteClearGen,
         );
         if (isStale()) return staleNoop();
-        if (activity.cloudCleared && !activate) {
-          const resetState = this.resetSyncCursor();
-          return {
-            action: 'noop',
-            state: resetState,
-            appliedClientSettings: null,
-            syncedClientBaseline: null,
-            serverChanged: false,
-            hasPendingLocalChanges: false,
-          };
+        if (activity.cloudCleared) {
+          return abortOnCloudClear();
         }
         if (activityError) {
           warnings.push(activityError);
@@ -3066,6 +3091,7 @@ export class SettingsSyncService {
           ...(commit.hasInterveningLocalEdits ? { hasPendingLocalChanges: true } : {}),
         };
       } catch (error) {
+        if ((error as { bypassStaleCheck?: boolean })?.bypassStaleCheck) throw error;
         if (isStale()) return staleNoop();
         const message = error instanceof Error ? error.message : String(error);
         const baseForError = persistedSettingsFile ?? rawFile;
@@ -3138,8 +3164,12 @@ export class SettingsSyncService {
       this.getStore()?.clearActivitySyncLedger(accountId);
     }
     // If another device cleared cloud data (or cleared AND recreated it, advancing clearGeneration)
-    // while our write was in flight, respect the synchronization boundary instead of republishing.
-    if (abortOnClear && (!first.conflict.payload || conflictClearGen !== expectedClearGeneration)) {
+    // while our write was in flight — including during activation — respect the synchronization
+    // boundary and require fresh confirmation instead of silently reversing the clear.
+    const postGetCloudCleared =
+      conflictClearGen !== expectedClearGeneration ||
+      (Boolean(remote.payload) && !first.conflict.payload);
+    if (postGetCloudCleared || (abortOnClear && !first.conflict.payload)) {
       return {
         version: first.conflict.version,
         clearGeneration: conflictClearGen,

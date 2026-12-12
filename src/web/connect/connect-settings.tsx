@@ -16,6 +16,7 @@ import {
 } from './relay-client.ts';
 import {
   clearPendingConnectCleanup,
+  isAccountChangedError,
   pendingCleanupAppliesTo,
   readPendingConnectCleanup,
   savePendingConnectCleanup,
@@ -223,21 +224,38 @@ export function ConnectSettings({
     }
   }
 
-  async function toggleThisComputer(nextEnabled: boolean) {
+  async function toggleThisComputer(nextEnabled: boolean, options?: { allowOtherAccount?: boolean }) {
     setBusy(nextEnabled ? 'link' : 'unlink');
     setError('');
     try {
       if (nextEnabled) {
         const clerkToken = await auth.getRelayToken(connect.clerkJwtTemplate, auth.user?.id);
-        const linked = await api<ConnectState>('/connect/link', { clerkToken, managedTunnelsEnabled: true });
+        const linked = await api<ConnectState>('/connect/link', {
+          clerkToken,
+          managedTunnelsEnabled: true,
+          ...(auth.user?.id ? { expectedUserId: auth.user.id } : {}),
+        });
         if (linked?.tunnel?.cloudflared && !linked.tunnel.cloudflared.available && linked.tunnel.cloudflared.supported) {
           await api('/connect/install-cloudflared', {});
         }
+      } else if (options?.allowOtherAccount) {
+        await api('/connect/unlink', {
+          ...(connect.cloudUserId ? { expectedUserId: connect.cloudUserId } : {}),
+        });
       } else {
-        const clerkToken = auth.signedIn
-          ? await auth.getRelayToken(connect.clerkJwtTemplate, auth.user?.id).catch(() => undefined)
-          : undefined;
-        await api('/connect/unlink', { ...(clerkToken ? { clerkToken } : {}) });
+        const expectedUserId = auth.user?.id;
+        let clerkToken: string | undefined;
+        if (auth.signedIn) {
+          try {
+            clerkToken = await auth.getRelayToken(connect.clerkJwtTemplate, expectedUserId);
+          } catch (tokenErr) {
+            if (isAccountChangedError(tokenErr)) throw tokenErr;
+          }
+        }
+        await api('/connect/unlink', {
+          ...(clerkToken ? { clerkToken } : {}),
+          ...(expectedUserId ? { expectedUserId } : {}),
+        });
       }
       await onChanged();
       if (connect.linked === nextEnabled) {
@@ -278,7 +296,10 @@ export function ConnectSettings({
     try {
       if (!nextEnabled) {
         setPendingEnablePreview(null);
-        await api('/connect/sync/config', { enabled: false });
+        await api('/connect/sync/config', {
+          enabled: false,
+          ...(auth.user?.id ? { expectedUserId: auth.user.id } : {}),
+        });
         await onChanged();
         return;
       }
@@ -336,7 +357,10 @@ export function ConnectSettings({
     setBusy('sync');
     setError('');
     try {
-      await api('/connect/sync/config', { scopes: { [scope]: checked } });
+      await api('/connect/sync/config', {
+        scopes: { [scope]: checked },
+        ...(auth.user?.id ? { expectedUserId: auth.user.id } : {}),
+      });
       if (syncState.enabled && checked) {
         const clerkToken = await auth.getRelayToken(connect.clerkJwtTemplate, auth.user?.id);
         await runSettingsSync({ api, clerkToken, accountId: auth.user?.id, mode: 'auto' });
@@ -370,9 +394,14 @@ export function ConnectSettings({
     setError('');
     setSwitchingMutationsBlocked(t('Switching computers…'));
     try {
-      const clerkToken = environmentId && auth.signedIn
-        ? await auth.getRelayToken(connect.clerkJwtTemplate, auth.user?.id).catch(() => '')
-        : '';
+      let clerkToken = '';
+      if (environmentId && auth.signedIn) {
+        try {
+          clerkToken = await auth.getRelayToken(connect.clerkJwtTemplate, auth.user?.id);
+        } catch (tokenErr) {
+          if (isAccountChangedError(tokenErr)) throw tokenErr;
+        }
+      }
       await api('/connect/remote/switch', { environmentId, ...(clerkToken ? { clerkToken } : {}) });
       setActiveRemoteScope(environmentId);
       window.location.reload();
@@ -389,7 +418,10 @@ export function ConnectSettings({
     try {
       const clerkToken = await auth.getRelayToken(connect.clerkJwtTemplate, auth.user?.id);
       if (!connect.remote && environmentId === connect.environmentId) {
-        await api('/connect/unlink', { clerkToken });
+        await api('/connect/unlink', {
+          clerkToken,
+          ...(auth.user?.id ? { expectedUserId: auth.user.id } : {}),
+        });
         await onChanged();
       } else {
         await unlinkRelayEnvironment(connect.relayUrl, clerkToken, environmentId);
@@ -605,7 +637,7 @@ export function ConnectSettings({
                   type="button"
                   className="connect-ghost-danger-btn"
                   disabled={Boolean(busy)}
-                  onClick={() => void toggleThisComputer(false)}
+                  onClick={() => void toggleThisComputer(false, { allowOtherAccount: true })}
                 >
                   {busy === 'unlink' ? t('Disconnecting…') : t('Disconnect this computer')}
                 </button>

@@ -2214,6 +2214,7 @@ test('Connect concurrency & header regressions: proxied CSP/CORP, stale recovery
   let releaseRecovery401: (() => void) | null = null;
   let recoveryCalls = 0;
   const raceDir = path.join(dir, 'race');
+  let raceRevokeOnReg = false;
   const connectRace = new ConnectService({
     dataDir: raceDir,
     version: '0.16.0',
@@ -6598,18 +6599,25 @@ test('Astra Pass 7 regressions: expectedUserId 409, sign-out lock vs link, faile
     } = await import('../src/web/connect/session-cleanup.ts');
     clearPendingConnectCleanup();
     let authSignOutCalls = 0;
-    let unlinkCalls = 0;
-    let proxyClearCalls = 0;
+    let beginCalls = 0;
+    let completeCalls = 0;
     await assert.rejects(() => signOutConnectSession({
-      api: (async (route: string) => {
-        if (route === '/connect/sync/config') throw new Error('disk full');
-        if (route === '/connect/unlink') {
-          unlinkCalls += 1;
-          return {};
-        }
-        if (route === '/connect/remote/switch') {
-          proxyClearCalls += 1;
-          return {};
+      api: (async (route: string, body?: unknown) => {
+        if (route === '/connect/sign-out') {
+          const payload = (body || {}) as { phase?: string };
+          if (payload.phase === 'begin') {
+            beginCalls += 1;
+            return {
+              ok: false,
+              lockId: 'lock-7',
+              steps: { unlinked: true, proxyCleared: true, syncReset: false, oauthSignedOut: true },
+              error: 'disk full',
+            };
+          }
+          if (payload.phase === 'complete') {
+            completeCalls += 1;
+            return { ok: true };
+          }
         }
         return {};
       }) as <T = any>(route: string, body?: unknown) => Promise<T>,
@@ -6663,8 +6671,8 @@ test('Astra Pass 7 regressions: expectedUserId 409, sign-out lock vs link, faile
       },
     }), /disk full/);
     assert.equal(authSignOutCalls, 1, 'auth.signOut() MUST still run even when sync reset fails');
-    assert.equal(unlinkCalls, 1, 'unlink MUST still run even when sync reset fails');
-    assert.equal(proxyClearCalls, 1, 'remote proxy clear MUST still run even when sync reset fails');
+    assert.equal(beginCalls, 1, 'authoritative /connect/sign-out begin MUST run');
+    assert.equal(completeCalls, 1, 'authoritative /connect/sign-out complete MUST release lock');
     const pending = readPendingConnectCleanup();
     assert.ok(pending, 'Pending cleanup must be persisted for retry');
     assert.equal(pending.accountId, 'user_A');
@@ -6692,6 +6700,593 @@ test('Astra Pass 7 regressions: expectedUserId 409, sign-out lock vs link, faile
     runtimeA.store.close();
     runtimeB.store.close();
     runtimeSignout.store.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('Astra Pass 8 regressions: account guards on destructive routes, OAuth disk-removal retry, Browser Clerk sign-out hold vs relink, concurrent recovery vs revocation, fresh-browser merge reactivation, activation vs concurrent clear, intervening quick-note merge, overlapping unlinks, quick-note reorder preservation, transient auth loadError baseline safety, and failed skill unlink reconciliation', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'papilot-connect-pass8-'));
+  const dirGuard = path.join(dir, 'guard');
+  const dirRace = path.join(dir, 'race');
+  const dirOverlap = path.join(dir, 'overlap');
+  const dirSync = path.join(dir, 'sync');
+  const dirAct = path.join(dir, 'act');
+  const memDirSync = path.join(dirSync, 'mem');
+  const skillsDirSync = path.join(dirSync, 'skills');
+  const memDirAct = path.join(dirAct, 'mem');
+  const skillsDirAct = path.join(dirAct, 'skills');
+  for (const d of [dirGuard, dirRace, dirOverlap, dirSync, dirAct, memDirSync, skillsDirSync, memDirAct, skillsDirAct]) {
+    fs.mkdirSync(d, { recursive: true });
+  }
+
+  const runtimeGuard = await createRuntime(dirGuard);
+  const runtimeSync = await createRuntime(dirSync);
+  const runtimeAct = await createRuntime(dirAct);
+  const memorySync = new Memory({ user: memDirSync });
+  const skillsSync = new SkillLibrary({ builtin: path.join(dirSync, 'builtin'), user: skillsDirSync });
+  const memoryAct = new Memory({ user: memDirAct });
+  const skillsAct = new SkillLibrary({ builtin: path.join(dirAct, 'builtin'), user: skillsDirAct });
+
+  const csrf = 'csrf-pass8';
+  const relayUrl = 'https://relay.papilot.test';
+  const relayKeys = generateEd25519Pem();
+  const makeJwt = (sub: string) => {
+    const hdr = Buffer.from(JSON.stringify({ alg: 'none', typ: 'JWT' })).toString('base64url');
+    const pl = Buffer.from(JSON.stringify({ sub })).toString('base64url');
+    return `${hdr}.${pl}.sig`;
+  };
+  const tokenA = makeJwt('user_A');
+  const tokenB = makeJwt('user_B');
+
+  const makeSupervisor = (): TunnelSupervisor & { applyConfigs: Array<RelayManagedEndpointRuntimeConfig | null> } => {
+    const cloudflared: CloudflaredBinaryStatus = { available: true, executablePath: '/bin/cloudflared', version: '2026.1.0', source: 'path' };
+    let status: TunnelRuntimeStatus = { state: 'disabled', pid: null, protocol: null, readyConnections: 0, tunnelId: null, tunnelName: null, error: null, cloudflared };
+    const applyConfigs: Array<RelayManagedEndpointRuntimeConfig | null> = [];
+    return {
+      applyConfigs,
+      status: () => status,
+      installBinary: async () => cloudflared,
+      applyConfig: async (cfg) => {
+        applyConfigs.push(cfg);
+        status = cfg
+          ? { state: 'connected', pid: 100, protocol: 'http2', readyConnections: 4, tunnelId: 't1', tunnelName: 'p', error: null, cloudflared }
+          : { state: 'disabled', pid: null, protocol: null, readyConnections: 0, tunnelId: null, tunnelName: null, error: null, cloudflared };
+        return status;
+      },
+      close: async () => {
+        status = { state: 'disabled', pid: null, protocol: null, readyConnections: 0, tunnelId: null, tunnelName: null, error: null, cloudflared };
+      },
+    };
+  };
+
+  // --- Guard + Browser Clerk hold service ---
+  const guardConnectDir = path.join(dirGuard, 'connect');
+  fs.mkdirSync(guardConnectDir, { recursive: true });
+  fs.writeFileSync(path.join(guardConnectDir, 'oauth.json'), JSON.stringify({
+    accessToken: tokenB,
+    refreshToken: 'ref_B',
+    expiresAtMs: Date.now() + 3600_000,
+    user: { id: 'user_B', name: 'B', email: 'b@example.com', imageUrl: '' },
+  }), 'utf8');
+  let guardLinkCalls = 0;
+  let guardDeleteCalls = 0;
+  const connectGuard = new ConnectService({
+    dataDir: dirGuard,
+    version: '0.16.0',
+    config: { enabled: true, relayUrl, clerkPublishableKey: 'pk_test_Y2xlcmsucGFwaWxvdC50ZXN0JA', clerkFrontendApiUrl: '', clerkJwtTemplate: 'papilot-relay', clerkOAuthClientId: '', hostedAppUrl: '' },
+    getLocalOrigin: () => 'http://127.0.0.1:7571',
+    tunnel: makeSupervisor(),
+    store: runtimeGuard.store,
+    fetcher: async (input, init) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      const parsed = new URL(url);
+      const method = (init?.method ?? 'GET').toUpperCase();
+      if (parsed.pathname === '/v1/client/environment-link-challenges') {
+        return new Response(JSON.stringify({ challenge: 'c8', expiresAt: new Date(Date.now() + 60_000).toISOString() }), { status: 200, headers: { 'content-type': 'application/json' } });
+      }
+      if (parsed.pathname === '/v1/client/environment-links' && method === 'POST') {
+        guardLinkCalls += 1;
+        return new Response(JSON.stringify({
+          ok: true,
+          cloudUserId: 'user_B',
+          environmentId: connectGuard.identity.environmentId,
+          endpoint: { httpBaseUrl: 'https://relay-guard.papilot.app', wsBaseUrl: 'wss://relay-guard.papilot.app', providerKind: 'cloudflare_tunnel' },
+          endpointRuntime: { providerKind: 'cloudflare_tunnel', tunnelId: 'tun-g', tunnelName: 'p', tunnelToken: 'tok-g', originUrl: 'http://127.0.0.1:7571' },
+          relayIssuer: relayUrl,
+          environmentCredential: 'cred-g',
+          cloudMintPublicKey: relayKeys.publicKeyPem,
+        }), { status: 200, headers: { 'content-type': 'application/json' } });
+      }
+      if (parsed.pathname.startsWith('/v1/client/environment-links/') && method === 'DELETE') {
+        guardDeleteCalls += 1;
+        return new Response(JSON.stringify({ ok: true }), { status: 200, headers: { 'content-type': 'application/json' } });
+      }
+      throw new Error(`Unexpected guard fetch: ${method} ${url}`);
+    },
+  });
+  const appGuard = await buildApp({ store: runtimeGuard.store, workspace: runtimeGuard.workspace, manuscripts: runtimeGuard.manuscripts, changes: runtimeGuard.changes, serialGit: gitQueue(), dist: path.join(dirGuard, 'dist'), version: '0.16.0', connect: connectGuard, csrf, listener: { kind: 'local', port: 7571, publicOrigin: '', owner: '' } });
+
+  // --- Concurrent recovery vs revocation service (P1 #4) ---
+  const raceSup = makeSupervisor();
+  let releaseRecovery!: () => void;
+  let recoveryStarted!: () => void;
+  const recoveryStartedPromise = new Promise<void>(resolve => { recoveryStarted = resolve; });
+  let raceRevokeOnReg = false;
+  const connectRace = new ConnectService({
+    dataDir: dirRace,
+    version: '0.16.0',
+    config: { enabled: true, relayUrl, clerkPublishableKey: '', clerkFrontendApiUrl: '', clerkJwtTemplate: 'papilot-relay', clerkOAuthClientId: '', hostedAppUrl: '' },
+    getLocalOrigin: () => 'http://127.0.0.1:7572',
+    tunnel: raceSup,
+    fetcher: async (input, init) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      const parsed = new URL(url);
+      const method = (init?.method ?? 'GET').toUpperCase();
+      if (parsed.pathname === '/v1/client/environment-link-challenges') {
+        return new Response(JSON.stringify({ challenge: 'cr', expiresAt: new Date(Date.now() + 60_000).toISOString() }), { status: 200, headers: { 'content-type': 'application/json' } });
+      }
+      if (parsed.pathname === '/v1/client/environment-links' && method === 'POST') {
+        return new Response(JSON.stringify({
+          ok: true,
+          cloudUserId: 'user_R',
+          environmentId: connectRace.identity.environmentId,
+          endpoint: { httpBaseUrl: 'https://relay-race.papilot.app', wsBaseUrl: 'wss://relay-race.papilot.app', providerKind: 'cloudflare_tunnel' },
+          endpointRuntime: { providerKind: 'cloudflare_tunnel', tunnelId: 'tun-r', tunnelName: 'p', tunnelToken: 'tok-r', originUrl: 'http://127.0.0.1:7572' },
+          relayIssuer: relayUrl,
+          environmentCredential: 'cred-r',
+          cloudMintPublicKey: relayKeys.publicKeyPem,
+        }), { status: 200, headers: { 'content-type': 'application/json' } });
+      }
+      if (parsed.pathname.endsWith('/tunnel/recovery') && method === 'POST') {
+        if (!raceRevokeOnReg) {
+          return new Response(JSON.stringify({ status: 'ready' }), { status: 200, headers: { 'content-type': 'application/json' } });
+        }
+        return new Response(JSON.stringify({ error: 'revoked' }), { status: 401, headers: { 'content-type': 'application/json' } });
+      }
+      if (parsed.pathname.endsWith('/tunnel') && method === 'POST') {
+        recoveryStarted();
+        await new Promise<void>(resolve => { releaseRecovery = resolve; });
+        return new Response(JSON.stringify({
+          endpoint: { httpBaseUrl: 'https://relay-race-new.papilot.app', wsBaseUrl: 'wss://relay-race-new.papilot.app', providerKind: 'cloudflare_tunnel' },
+          endpointRuntime: { providerKind: 'cloudflare_tunnel', tunnelId: 'tun-r2', tunnelName: 'p', tunnelToken: 'tok-r2', originUrl: 'http://127.0.0.1:7572' },
+        }), { status: 200, headers: { 'content-type': 'application/json' } });
+      }
+      throw new Error(`Unexpected race fetch: ${method} ${url}`);
+    },
+  });
+
+  // --- Overlapping unlink service (P2 #8) ---
+  let overlapDeleteCalls = 0;
+  const connectOverlap = new ConnectService({
+    dataDir: dirOverlap,
+    version: '0.16.0',
+    config: { enabled: true, relayUrl, clerkPublishableKey: '', clerkFrontendApiUrl: '', clerkJwtTemplate: 'papilot-relay', clerkOAuthClientId: '', hostedAppUrl: '' },
+    getLocalOrigin: () => 'http://127.0.0.1:7573',
+    tunnel: makeSupervisor(),
+    fetcher: async (input, init) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      const parsed = new URL(url);
+      const method = (init?.method ?? 'GET').toUpperCase();
+      if (parsed.pathname === '/v1/client/environment-link-challenges') {
+        return new Response(JSON.stringify({ challenge: 'co', expiresAt: new Date(Date.now() + 60_000).toISOString() }), { status: 200, headers: { 'content-type': 'application/json' } });
+      }
+      if (parsed.pathname === '/v1/client/environment-links' && method === 'POST') {
+        return new Response(JSON.stringify({
+          ok: true,
+          cloudUserId: 'user_O',
+          environmentId: connectOverlap.identity.environmentId,
+          endpoint: { httpBaseUrl: 'https://relay-overlap.papilot.app', wsBaseUrl: 'wss://relay-overlap.papilot.app', providerKind: 'cloudflare_tunnel' },
+          endpointRuntime: { providerKind: 'cloudflare_tunnel', tunnelId: 'tun-o', tunnelName: 'p', tunnelToken: 'tok-o', originUrl: 'http://127.0.0.1:7573' },
+          relayIssuer: relayUrl,
+          environmentCredential: 'cred-o',
+          cloudMintPublicKey: relayKeys.publicKeyPem,
+        }), { status: 200, headers: { 'content-type': 'application/json' } });
+      }
+      if (parsed.pathname.startsWith('/v1/client/environment-links/') && method === 'DELETE') {
+        overlapDeleteCalls += 1;
+        return new Response(JSON.stringify({ ok: true }), { status: 200, headers: { 'content-type': 'application/json' } });
+      }
+      throw new Error(`Unexpected overlap fetch: ${method} ${url}`);
+    },
+  });
+
+  // --- Shared Settings Sync Relay mock for P1 #5, #6, #7, P2 #9, #11 ---
+  let cloudVersion = 0;
+  let cloudClearGen = 0;
+  let cloudPayload: Record<string, unknown> | null = null;
+  let onBeforePut: (() => void) | null = null;
+
+  const mockSyncFetch: typeof fetch = async (input, init) => {
+    const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+    const method = (init?.method ?? 'GET').toUpperCase();
+    if (url.startsWith(`${relayUrl}/v1/client/activity-sync`)) {
+      return new Response(JSON.stringify(method === 'GET' ? { events: [], latestSeq: 0, totalCount: 0 } : { acceptedCount: 0, latestSeq: 0 }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      });
+    }
+    if (url === `${relayUrl}/v1/client/settings-sync` && method === 'GET') {
+      return new Response(JSON.stringify({
+        version: cloudVersion,
+        clearGeneration: cloudClearGen,
+        payload: cloudPayload,
+        updatedAt: cloudVersion > 0 ? new Date().toISOString() : null,
+        updatedByDevice: cloudVersion > 0 ? 'Peer' : null,
+      }), { status: 200, headers: { 'content-type': 'application/json' } });
+    }
+    if (url === `${relayUrl}/v1/client/settings-sync` && method === 'POST') {
+      const hook = onBeforePut;
+      onBeforePut = null;
+      hook?.();
+      const body = JSON.parse(String(init?.body ?? '{}')) as { expectedVersion: number; payload: Record<string, unknown> };
+      if (body.expectedVersion !== cloudVersion) {
+        return new Response(JSON.stringify({
+          error: 'conflict',
+          version: cloudVersion,
+          clearGeneration: cloudClearGen,
+          payload: cloudPayload,
+        }), { status: 409, headers: { 'content-type': 'application/json' } });
+      }
+      cloudVersion += 1;
+      cloudPayload = body.payload;
+      return new Response(JSON.stringify({
+        version: cloudVersion,
+        clearGeneration: cloudClearGen,
+        updatedAt: new Date().toISOString(),
+        updatedByDevice: 'Device',
+      }), { status: 200, headers: { 'content-type': 'application/json' } });
+    }
+    throw new Error(`Unexpected pass8 sync fetch: ${method} ${url}`);
+  };
+
+  const connectSync = new ConnectService({
+    dataDir: dirSync,
+    version: '0.16.0',
+    config: { enabled: true, relayUrl, clerkPublishableKey: '', clerkFrontendApiUrl: '', clerkJwtTemplate: 'papilot-relay', clerkOAuthClientId: '', hostedAppUrl: '' },
+    getLocalOrigin: () => 'http://127.0.0.1:7574',
+    fetcher: mockSyncFetch,
+    tunnel: makeSupervisor(),
+    store: runtimeSync.store,
+    getMemory: () => memorySync,
+    skillLibrary: skillsSync,
+  });
+  const connectAct = new ConnectService({
+    dataDir: dirAct,
+    version: '0.16.0',
+    config: { enabled: true, relayUrl, clerkPublishableKey: '', clerkFrontendApiUrl: '', clerkJwtTemplate: 'papilot-relay', clerkOAuthClientId: '', hostedAppUrl: '' },
+    getLocalOrigin: () => 'http://127.0.0.1:7575',
+    fetcher: mockSyncFetch,
+    tunnel: makeSupervisor(),
+    store: runtimeAct.store,
+    getMemory: () => memoryAct,
+    skillLibrary: skillsAct,
+  });
+  const appSync = await buildApp({ store: runtimeSync.store, workspace: runtimeSync.workspace, manuscripts: runtimeSync.manuscripts, changes: runtimeSync.changes, serialGit: gitQueue(), dist: path.join(dirSync, 'dist'), version: '0.16.0', connect: connectSync, csrf, listener: { kind: 'local', port: 7574, publicOrigin: '', owner: '' } });
+  const appAct = await buildApp({ store: runtimeAct.store, workspace: runtimeAct.workspace, manuscripts: runtimeAct.manuscripts, changes: runtimeAct.changes, serialGit: gitQueue(), dist: path.join(dirAct, 'dist'), version: '0.16.0', connect: connectAct, csrf, listener: { kind: 'local', port: 7575, publicOrigin: '', owner: '' } });
+  connectSync.bindSettingsSources({ store: runtimeSync.store, getMemory: () => memorySync, skillLibrary: skillsSync });
+  connectAct.bindSettingsSources({ store: runtimeAct.store, getMemory: () => memoryAct, skillLibrary: skillsAct });
+
+  try {
+    // --- 1. P1 #1: Stale tab A cannot unlink or sign out user B ---
+    await connectGuard.linkWithClerkToken({ clerkToken: tokenB, expectedUserId: 'user_B' });
+    assert.equal(connectGuard.status().linked, true);
+    const staleUnlink = await appGuard.inject({
+      method: 'POST',
+      url: '/api/connect/unlink',
+      headers: { host: '127.0.0.1:7571', 'x-papilot-token': csrf },
+      payload: { expectedUserId: 'user_A' },
+    });
+    assert.equal(staleUnlink.statusCode, 409, 'Stale tab A unlink must return 409 instead of falling back to B token');
+    assert.equal(connectGuard.status().linked, true, 'User B link must survive stale tab A unlink');
+    assert.equal(guardDeleteCalls, 0);
+
+    const staleOAuthSignOut = await appGuard.inject({
+      method: 'POST',
+      url: '/api/connect/oauth/sign-out',
+      headers: { host: '127.0.0.1:7571', 'x-papilot-token': csrf },
+      payload: { expectedUserId: 'user_A' },
+    });
+    assert.equal(staleOAuthSignOut.statusCode, 409, 'Stale tab A oauth sign-out must return 409');
+    assert.equal(connectGuard.oauth.getSession().user?.id, 'user_B', 'User B OAuth session must remain active');
+    assert.equal(connectGuard.status().linked, true);
+
+    // --- 2. P1 #3: Browser Clerk sign-out holds server lock across auth.signOut(), blocking concurrent Tab 2 relink ---
+    const {
+      clearPendingConnectCleanup,
+      signOutConnectSession,
+    } = await import('../src/web/connect/session-cleanup.ts');
+    clearPendingConnectCleanup();
+    let releaseClerkSignOut!: () => void;
+    let clerkSignOutStarted!: () => void;
+    const clerkSignOutStartedPromise = new Promise<void>(resolve => { clerkSignOutStarted = resolve; });
+    const browserClerkSignOut = signOutConnectSession({
+      api: (async (route: string, body?: unknown) => {
+        const res = await appGuard.inject({
+          method: 'POST',
+          url: `/api${route}`,
+          headers: { host: '127.0.0.1:7571', 'x-papilot-token': csrf },
+          payload: (body ?? {}) as Record<string, unknown>,
+        });
+        const data = res.json();
+        if (res.statusCode >= 400) {
+          throw Object.assign(new Error(data.error || `HTTP ${res.statusCode}`), { status: res.statusCode });
+        }
+        return data;
+      }) as <T = any>(route: string, body?: unknown) => Promise<T>,
+      connect: {
+        ...connectGuard.status(),
+        remote: false,
+        activeRemote: null,
+      },
+      auth: {
+        signedIn: true,
+        user: { id: 'user_B', name: 'B', email: 'b@example.com', imageUrl: '' },
+        getRelayToken: async () => tokenB,
+        signOut: async () => {
+          clerkSignOutStarted();
+          await new Promise<void>(resolve => { releaseClerkSignOut = resolve; });
+        },
+      },
+    });
+    await clerkSignOutStartedPromise;
+    const linkCallsBeforeHold = guardLinkCalls;
+    const tab2Relink = await appGuard.inject({
+      method: 'POST',
+      url: '/api/connect/link',
+      headers: { host: '127.0.0.1:7571', 'x-papilot-token': csrf },
+      payload: { clerkToken: tokenB, expectedUserId: 'user_B' },
+    });
+    assert.equal(tab2Relink.statusCode, 409, 'Tab 2 relink during Browser Clerk sign-out MUST be rejected 409');
+    assert.equal(guardLinkCalls, linkCallsBeforeHold);
+    releaseClerkSignOut();
+    await browserClerkSignOut;
+    assert.equal(connectGuard.status().linked, false, 'Computer must remain unlinked after Browser Clerk sign-out');
+
+    // --- 3. P1 #2: Device OAuth credential-removal retry invokes /connect/oauth/sign-out even when auth.signedIn is false ---
+    let oauthRetryCalls = 0;
+    let oauthRetryAccount: string | undefined;
+    await signOutConnectSession({
+      api: (async (route: string, body?: unknown) => {
+        if (route === '/connect/oauth/sign-out') {
+          oauthRetryCalls += 1;
+          oauthRetryAccount = (body as { expectedUserId?: string })?.expectedUserId;
+          return { ok: true };
+        }
+        return {};
+      }) as <T = any>(route: string, body?: unknown) => Promise<T>,
+      connect: {
+        ...connectGuard.status(),
+        clerkPublishableKey: 'pk_live_Y2xlcmsucGFwaWxvdC5haSQ', // forces Device OAuth path
+        remote: false,
+        activeRemote: null,
+      },
+      auth: {
+        signedIn: false, // in-memory session already cleared after prior disk failure!
+        user: null,
+        getRelayToken: async () => { throw new Error('signed out'); },
+        signOut: async () => undefined,
+      },
+      accountId: 'user_A',
+      initialSteps: { unlinked: true, proxyCleared: true, syncReset: true, authSignedOut: false },
+    });
+    assert.equal(oauthRetryCalls, 1, 'Device OAuth retry MUST call /connect/oauth/sign-out even when auth.signedIn is false');
+    assert.equal(oauthRetryAccount, 'user_A', 'Device OAuth retry MUST pass expectedUserId guard');
+
+    // --- 4. P1 #4: Concurrent recovery cannot undo revocation ---
+    await connectRace.linkWithClerkToken({ clerkToken: makeJwt('user_R') });
+    await new Promise(resolve => setTimeout(resolve, 10));
+    raceRevokeOnReg = true;
+    const recoveryPromise = connectRace.recoverManagedTunnel();
+    await recoveryStartedPromise;
+    const regResult = await connectRace.registerManagedTunnelRecovery();
+    assert.equal(regResult, 'revoked');
+    const applyCountAfterRevoke = raceSup.applyConfigs.length;
+    releaseRecovery();
+    await recoveryPromise;
+    assert.equal(connectRace.status().linkRevoked, true, 'Revocation MUST survive concurrent recovery resolving later');
+    assert.equal(raceSup.applyConfigs.length, applyCountAfterRevoke, 'Concurrent recovery MUST NOT restart tunnel after revocation');
+
+    // --- 5. P2 #8: Overlapping unlink() calls coalesce cleanly and issue Relay DELETE ---
+    await connectOverlap.linkWithClerkToken({ clerkToken: makeJwt('user_O') });
+    overlapDeleteCalls = 0;
+    await Promise.all([
+      connectOverlap.unlink({ clerkToken: makeJwt('user_O') }),
+      connectOverlap.unlink({ clerkToken: makeJwt('user_O') }),
+    ]);
+    assert.equal(overlapDeleteCalls, 1, 'Overlapping unlink() calls must issue Relay DELETE instead of dropping cleanup');
+
+    // --- 6. P1 #5: Re-enabling sync with merge from a fresh browser hydrates cloud preferences instead of erasing them ---
+    const { clearClientSyncBaseline, runSettingsSync, shouldClearClientSyncBaseline } = await import('../src/web/connect/settings-sync.ts');
+    const { browserStorage } = await import('../src/web/storage.ts');
+    const actV1 = await appSync.inject({
+      method: 'POST',
+      url: '/api/connect/sync/now',
+      headers: { host: '127.0.0.1:7574', 'x-papilot-token': csrf },
+      payload: {
+        clerkToken: tokenA,
+        mode: 'auto',
+        activate: true,
+        clientSettings: { 'papilot:theme': 'dark', 'papilot:language': 'zh-CN' },
+      },
+    });
+    assert.equal(actV1.statusCode, 200, actV1.body);
+    // Disable sync on backend (stays at v1 with dark theme)
+    await appSync.inject({
+      method: 'POST',
+      url: '/api/connect/sync/config',
+      headers: { host: '127.0.0.1:7574', 'x-papilot-token': csrf },
+      payload: { enabled: false },
+    });
+    // Fresh browser with empty localStorage re-enables sync with merge!
+    clearClientSyncBaseline();
+    browserStorage.removeItem('papilot:theme');
+    browserStorage.removeItem('papilot:language');
+    const reactivateRes = await runSettingsSync({
+      api: (async (route: string, body?: unknown) => {
+        const res = await appSync.inject({
+          method: 'POST',
+          url: `/api${route}`,
+          headers: { host: '127.0.0.1:7574', 'x-papilot-token': csrf },
+          payload: (body ?? {}) as Record<string, unknown>,
+        });
+        return res.json();
+      }) as <T = any>(route: string, body?: unknown) => Promise<T>,
+      clerkToken: tokenA,
+      accountId: 'user_A',
+      mode: 'auto',
+      strategy: 'merge',
+      activate: true,
+    });
+    assert.equal(reactivateRes.appliedClientSettings?.['papilot:theme'], 'dark', 'Fresh browser merge reactivation MUST hydrate dark theme');
+    assert.equal((cloudPayload as unknown as { preferences?: { client?: Record<string, unknown> } } | null)?.preferences?.client?.['papilot:theme'], 'dark', 'Fresh browser merge reactivation must NOT erase cloud theme to null');
+    assert.equal(browserStorage.getItem('papilot:theme'), 'dark');
+
+    // --- 7. P2 #10: Transient auth loadError does NOT clear browser sync baseline ---
+    assert.equal(
+      shouldClearClientSyncBaseline(connectSync.status(), { configured: true, loaded: true, loadError: 'timeout', signedIn: false }),
+      false,
+      'Transient session error must NOT clear browser baseline',
+    );
+    assert.equal(
+      shouldClearClientSyncBaseline(connectSync.status(), { configured: true, loaded: true, signedIn: false }),
+      true,
+      'Confirmed sign-out clears browser baseline',
+    );
+
+    // --- 8. P1 #7 & P2 #9: Intervening quick-note edit merges per ID without deleting peer C, and unilateral local reorder is preserved ---
+    const qA = { id: 'qa', label: 'A', instruction: 'A' };
+    const qB = { id: 'qb', label: 'B', instruction: 'B' };
+    const qC = { id: 'qc', label: 'C', instruction: 'C' };
+    const qD = { id: 'qd', label: 'D', instruction: 'D' };
+    runtimeSync.store.savePreference('quick-notes', [qA]);
+    await appSync.inject({
+      method: 'POST',
+      url: '/api/connect/sync/now',
+      headers: { host: '127.0.0.1:7574', 'x-papilot-token': csrf },
+      payload: { clerkToken: tokenA, mode: 'push' },
+    });
+    // Peer adds C -> cloud has [A, C]; local adds B -> [A, B]; during PUT local ALSO adds D -> [A, B, D]!
+    cloudVersion += 1;
+    cloudPayload = { ...(cloudPayload ?? {}), quickNotes: [qA, qC] };
+    runtimeSync.store.savePreference('quick-notes', [qA, qB]);
+    onBeforePut = () => {
+      runtimeSync.store.savePreference('quick-notes', [qA, qB, qD]);
+    };
+    const interveningRes = await appSync.inject({
+      method: 'POST',
+      url: '/api/connect/sync/now',
+      headers: { host: '127.0.0.1:7574', 'x-papilot-token': csrf },
+      payload: { clerkToken: tokenA, mode: 'auto' },
+    });
+    assert.equal(interveningRes.statusCode, 200, interveningRes.body);
+    assert.equal(interveningRes.json().hasPendingLocalChanges, true);
+    const localAfterIntervening = (runtimeSync.store.preference('quick-notes') as Array<{ id: string }>).map(n => n.id);
+    assert.deepEqual(localAfterIntervening, ['qa', 'qc', 'qb', 'qd'], 'Local disk must preserve BOTH peer C and intervening local D');
+    const followupPush = await appSync.inject({
+      method: 'POST',
+      url: '/api/connect/sync/now',
+      headers: { host: '127.0.0.1:7574', 'x-papilot-token': csrf },
+      payload: { clerkToken: tokenA, mode: 'push' },
+    });
+    assert.equal(followupPush.statusCode, 200);
+    const cloudAfterFollowup = ((cloudPayload as { quickNotes?: Array<{ id: string }> }).quickNotes ?? []).map(n => n.id);
+    assert.deepEqual(cloudAfterFollowup, ['qa', 'qc', 'qb', 'qd'], 'Follow-up push must keep peer C alongside local D');
+
+    // Unilateral local reorder [B, A] survives unrelated peer update (P2 #9)
+    runtimeSync.store.savePreference('quick-notes', [qA, qB]);
+    await appSync.inject({
+      method: 'POST',
+      url: '/api/connect/sync/now',
+      headers: { host: '127.0.0.1:7574', 'x-papilot-token': csrf },
+      payload: { clerkToken: tokenA, mode: 'push' },
+    });
+    runtimeSync.store.savePreference('quick-notes', [qB, qA]);
+    cloudVersion += 1;
+    cloudPayload = { ...(cloudPayload ?? {}), memory: 'unrelated peer change' };
+    const reorderMerge = await appSync.inject({
+      method: 'POST',
+      url: '/api/connect/sync/now',
+      headers: { host: '127.0.0.1:7574', 'x-papilot-token': csrf },
+      payload: { clerkToken: tokenA, mode: 'auto' },
+    });
+    assert.equal(reorderMerge.statusCode, 200);
+    assert.deepEqual(
+      ((cloudPayload as { quickNotes?: Array<{ id: string }> }).quickNotes ?? []).map(n => n.id),
+      ['qb', 'qa'],
+      'Unilateral local quick-note reorder must survive 3-way merge',
+    );
+
+    // --- 9. P2 #11: Failed local skill unlink (non-ENOENT) retains pending reconciliation instead of resurrecting deleted cloud skill ---
+    if (process.platform !== 'win32' && typeof process.getuid === 'function' && process.getuid() !== 0) {
+      skillsSync.save('user', 'ephemeral-skill', '---\nname: Ephemeral\ndescription: Ephemeral.\n---\nBody.', undefined);
+      await appSync.inject({
+        method: 'POST',
+        url: '/api/connect/sync/now',
+        headers: { host: '127.0.0.1:7574', 'x-papilot-token': csrf },
+        payload: { clerkToken: tokenA, mode: 'push' },
+      });
+      assert.ok((cloudPayload as { skills?: Record<string, string> }).skills?.['ephemeral-skill']);
+      // Peer deletes ephemeral-skill, while local skill directory denies unlink (0500)!
+      cloudVersion += 1;
+      cloudPayload = { ...(cloudPayload ?? {}), skills: {} };
+      const skillFolder = path.join(skillsDirSync, 'ephemeral-skill');
+      const lockTarget = fs.existsSync(skillFolder) ? skillFolder : skillsDirSync;
+      fs.chmodSync(lockTarget, 0o500);
+      try {
+        const failedDelPull = await appSync.inject({
+          method: 'POST',
+          url: '/api/connect/sync/now',
+          headers: { host: '127.0.0.1:7574', 'x-papilot-token': csrf },
+          payload: { clerkToken: tokenA, mode: 'pull' },
+        });
+        assert.equal(failedDelPull.statusCode, 200);
+        assert.ok(failedDelPull.json().state.lastError, 'Failed local skill deletion must record warning');
+      } finally {
+        fs.chmodSync(lockTarget, 0o700);
+      }
+      // After permissions recover, next sync deletes the local skill cleanly and MUST NOT resurrect it in cloud!
+      const recoveredSync = await appSync.inject({
+        method: 'POST',
+        url: '/api/connect/sync/now',
+        headers: { host: '127.0.0.1:7574', 'x-papilot-token': csrf },
+        payload: { clerkToken: tokenA, mode: 'auto' },
+      });
+      assert.equal(recoveredSync.statusCode, 200);
+      assert.equal((cloudPayload as { skills?: Record<string, string> }).skills?.['ephemeral-skill'], undefined, 'Deleted skill must NOT be resurrected in cloud after failed unlink recovers');
+    }
+
+    // --- 10. P1 #6: Concurrent cloud clear during activation aborts with 409 instead of recreating over tombstone ---
+    fs.writeFileSync(path.join(memDirAct, 'memory.md'), 'local act', 'utf8');
+    onBeforePut = () => {
+      // Another device clears cloud data between GET and PUT!
+      cloudVersion += 1;
+      cloudClearGen += 1;
+      cloudPayload = null;
+    };
+    const actVsClear = await appAct.inject({
+      method: 'POST',
+      url: '/api/connect/sync/now',
+      headers: { host: '127.0.0.1:7575', 'x-papilot-token': csrf },
+      payload: { clerkToken: tokenA, mode: 'auto', strategy: 'merge', activate: true },
+    });
+    assert.equal(actVsClear.statusCode, 409, `Activation hitting concurrent cloud clear must return 409 (got ${actVsClear.statusCode}: ${actVsClear.body})`);
+    assert.equal(cloudPayload, null, 'Cloud tombstone MUST remain cleared instead of being reversed by activation');
+    assert.equal(connectAct.sync.status().enabled, false, 'Sync must remain disabled until user confirms again');
+  } finally {
+    await connectGuard.close();
+    await connectRace.close();
+    await connectOverlap.close();
+    await connectSync.close();
+    await connectAct.close();
+    await appGuard.close();
+    await appSync.close();
+    await appAct.close();
+    await runtimeGuard.workspace.close();
+    await runtimeSync.workspace.close();
+    await runtimeAct.workspace.close();
+    runtimeGuard.store.close();
+    runtimeSync.store.close();
+    runtimeAct.store.close();
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
