@@ -1,0 +1,434 @@
+import rateLimit from '@fastify/rate-limit';
+import type { FastifyInstance, FastifyRequest } from 'fastify';
+import {
+  formatRemoteEnvCookie,
+  parseRemoteEnvCookie,
+  shouldProxyToRemote,
+  validateRemoteProxyRequestUrl,
+} from './remote-proxy.ts';
+import {
+  CONNECT_SESSION_COOKIE_PLAIN,
+  CONNECT_SESSION_COOKIE_SECURE,
+  extractConnectCookie,
+  type ConnectService,
+} from './service.ts';
+import { isConnectTunnelRequest, isLocalRequest } from '../security.ts';
+
+function requestIsHttps(request: FastifyRequest, tunnelHost: string | null): boolean {
+  if (isConnectTunnelRequest(request.headers, request.raw.socket.remoteAddress, tunnelHost)) return true;
+  const proto = String(request.headers['x-forwarded-proto'] || '').split(',')[0]?.trim().toLowerCase();
+  return proto === 'https';
+}
+
+function externalRequestUrl(request: FastifyRequest, tunnelHost: string | null): string {
+  const isTunnel = isConnectTunnelRequest(request.headers, request.raw.socket.remoteAddress, tunnelHost);
+  const proto = isTunnel || requestIsHttps(request, tunnelHost) ? 'https' : 'http';
+  const host = (isTunnel && tunnelHost) ? tunnelHost : (request.headers.host || '127.0.0.1');
+  return `${proto}://${host}${request.url}`;
+}
+
+function formatSessionCookie(name: string, value: string, options: { secure: boolean; expiresAtMs?: number; clear?: boolean }): string {
+  const parts = [`${name}=${encodeURIComponent(value)}`, 'Path=/', 'HttpOnly', 'SameSite=Lax'];
+  if (options.secure) parts.push('Secure');
+  if (options.clear) parts.push('Max-Age=0', 'Expires=Thu, 01 Jan 1970 00:00:00 GMT');
+  else if (options.expiresAtMs !== undefined) parts.push(`Expires=${new Date(options.expiresAtMs).toUTCString()}`);
+  return parts.join('; ');
+}
+
+const PUBLIC_CONNECT_BODY_LIMIT = 64 * 1024;
+const remoteProxiedRequests = new WeakSet<FastifyRequest>();
+
+export function isRemoteProxiedRequest(request: FastifyRequest): boolean {
+  return remoteProxiedRequests.has(request);
+}
+
+export async function registerConnectRoutes(
+  app: FastifyInstance,
+  connect: ConnectService,
+  csrf: string,
+  getLocalPort: () => number,
+) {
+  // Public tunnel endpoints run inside a rate-limited Fastify scope so internet floods
+  // cannot exhaust memory or CPU on the host machine.
+  await app.register(async publicConnect => {
+    publicConnect.addContentTypeParser('application/x-www-form-urlencoded', { parseAs: 'string' }, (_request, body, done) => {
+      try {
+        const params = new URLSearchParams(typeof body === 'string' ? body : body.toString('utf8'));
+        const parsed: Record<string, string> = {};
+        for (const [key, value] of params.entries()) parsed[key] = value;
+        done(null, parsed);
+      } catch (error) {
+        done(error as Error);
+      }
+    });
+
+    await publicConnect.register(rateLimit, {
+      max: 60,
+      timeWindow: 60_000,
+      keyGenerator: request => {
+        const link = connect.store.getLink();
+        const isCloudflareTunnel =
+          link?.endpoint.providerKind === 'cloudflare_tunnel' &&
+          isConnectTunnelRequest(request.headers, request.raw.socket.remoteAddress, connect.tunnelHostname());
+        if (isCloudflareTunnel) {
+          const cfIp = typeof request.headers['cf-connecting-ip'] === 'string' ? request.headers['cf-connecting-ip'].trim() : '';
+          if (cfIp) return cfIp;
+        }
+        return request.ip || 'connect-public';
+      },
+    });
+
+    // Relay-authenticated tunnel health check (mutual Ed25519 JWT + replay guard).
+    publicConnect.post('/api/t3-connect/health', { config: { csrf: false }, bodyLimit: PUBLIC_CONNECT_BODY_LIMIT }, async (request, reply) => {
+      reply.header('Cache-Control', 'no-store').header('Pragma', 'no-cache');
+      return connect.answerHealthRequest((request.body || {}) as { proof?: string });
+    });
+
+    // Relay-authenticated one-time DPoP bootstrap credential minting.
+    publicConnect.post('/api/t3-connect/mint-credential', { config: { csrf: false }, bodyLimit: PUBLIC_CONNECT_BODY_LIMIT }, async (request, reply) => {
+      reply.header('Cache-Control', 'no-store').header('Pragma', 'no-cache');
+      return connect.mintCredential((request.body || {}) as { proof?: string });
+    });
+
+    // Public bootstrap probe so browsers opening a tunnel URL know whether Connect sign-in is required.
+    publicConnect.get('/api/connect/session', async (request, reply) => {
+      reply.header('Cache-Control', 'no-store').header('Pragma', 'no-cache');
+      const tunnelHost = connect.tunnelHostname();
+      const remote = isConnectTunnelRequest(request.headers, request.raw.socket.remoteAddress, tunnelHost);
+      const fullUrl = externalRequestUrl(request, tunnelHost);
+      const session = remote ? connect.authenticateRequest(request.headers, request.method, fullUrl, { requireSecureCookie: true }) : null;
+      const status = connect.sessionBootstrapStatus();
+      return {
+        authenticated: remote ? Boolean(session) : true,
+        remote,
+        enabled: status.enabled,
+        environmentId: status.environmentId,
+        label: status.label,
+        clerkPublishableKey: status.clerkPublishableKey,
+        clerkJwtTemplate: status.clerkJwtTemplate,
+        relayUrl: status.relayUrl,
+        expiresAt: session ? new Date(session.expiresAtMs).toISOString() : null,
+      };
+    });
+
+    // Redeems a one-time DPoP-bound bootstrap credential into a 1-hour HttpOnly browser session cookie.
+    publicConnect.post('/api/connect/session', { config: { csrf: false }, bodyLimit: PUBLIC_CONNECT_BODY_LIMIT }, async (request, reply) => {
+      reply.header('Cache-Control', 'no-store').header('Pragma', 'no-cache');
+      const body = (request.body || {}) as { credential?: string };
+      const credential = typeof body.credential === 'string' ? body.credential.trim() : '';
+      if (!credential) {
+        return reply.code(400).send({ error: 'Missing Connect bootstrap credential.' });
+      }
+      const tunnelHost = connect.tunnelHostname();
+      const fullUrl = externalRequestUrl(request, tunnelHost);
+      try {
+        const { token, session } = connect.redeemBootstrapCredential({
+          credential,
+          dpopProof: typeof request.headers.dpop === 'string' ? request.headers.dpop : undefined,
+          method: request.method,
+          url: fullUrl,
+          kind: 'cookie',
+          userAgent: typeof request.headers['user-agent'] === 'string' ? request.headers['user-agent'] : undefined,
+        });
+        const secure = requestIsHttps(request, tunnelHost);
+        const cookieName = secure ? CONNECT_SESSION_COOKIE_SECURE : CONNECT_SESSION_COOKIE_PLAIN;
+        reply.header('Set-Cookie', formatSessionCookie(cookieName, token, { secure, expiresAtMs: session.expiresAtMs }));
+        return {
+          authenticated: true,
+          expiresAt: new Date(session.expiresAtMs).toISOString(),
+          csrf,
+        };
+      } catch (error) {
+        const err = error as Error & { statusCode?: number; dpopFailureReason?: string };
+        if (err.dpopFailureReason) reply.header('WWW-Authenticate', 'DPoP');
+        return reply.code(err.statusCode || 401).send({ error: err.message });
+      }
+    });
+
+    // Revokes the current Connect browser session cookie and clears client session state.
+    publicConnect.post('/api/connect/logout', { config: { csrf: false }, bodyLimit: PUBLIC_CONNECT_BODY_LIMIT }, async (request, reply) => {
+      const tunnelHost = connect.tunnelHostname();
+      const secure = requestIsHttps(request, tunnelHost);
+      const token = extractConnectCookie(request.headers, { requireSecure: secure });
+      if (token) connect.store.revokeSessionByToken(token);
+      reply.header('Set-Cookie', [
+        formatSessionCookie(CONNECT_SESSION_COOKIE_SECURE, '', { secure: true, clear: true }),
+        formatSessionCookie(CONNECT_SESSION_COOKIE_PLAIN, '', { secure: false, clear: true }),
+      ]);
+      if (secure) reply.header('Clear-Site-Data', '"cookies", "storage", "cache"');
+      return { ok: true };
+    });
+
+    // T3-compatible RFC 8693 DPoP token exchange endpoint for non-browser / mobile DPoP clients.
+    publicConnect.post('/oauth/token', { config: { csrf: false }, bodyLimit: PUBLIC_CONNECT_BODY_LIMIT }, async (request, reply) => {
+      reply.header('Cache-Control', 'no-store').header('Pragma', 'no-cache');
+      const body = (request.body || {}) as Record<string, unknown>;
+      const subjectToken = typeof body.subject_token === 'string' ? body.subject_token.trim() : '';
+      if (!subjectToken) {
+        return reply.code(400).send({ error: 'invalid_request', error_description: 'Missing subject_token.' });
+      }
+      const tunnelHost = connect.tunnelHostname();
+      const fullUrl = externalRequestUrl(request, tunnelHost);
+      try {
+        const { token, session } = connect.redeemBootstrapCredential({
+          credential: subjectToken,
+          dpopProof: typeof request.headers.dpop === 'string' ? request.headers.dpop : undefined,
+          method: request.method,
+          url: fullUrl,
+          kind: 'dpop',
+          userAgent: typeof request.headers['user-agent'] === 'string' ? request.headers['user-agent'] : undefined,
+        });
+        const expiresIn = Math.max(1, Math.floor((session.expiresAtMs - Date.now()) / 1000));
+        return {
+          access_token: token,
+          token_type: 'DPoP',
+          expires_in: expiresIn,
+          scope: 'environment:connect',
+        };
+      } catch (error) {
+        const err = error as Error & { statusCode?: number; dpopFailureReason?: string };
+        reply.header('WWW-Authenticate', 'DPoP');
+        return reply.code(err.statusCode || 401).send({
+          error: 'invalid_grant',
+          error_description: err.message,
+          ...(err.dpopFailureReason ? { dpopFailureReason: err.dpopFailureReason } : {}),
+        });
+      }
+    });
+  });
+
+  const assertLocalRequest = (request: FastifyRequest) => {
+    if (
+      isConnectTunnelRequest(request.headers, request.raw.socket.remoteAddress, connect.tunnelHostname()) ||
+      !isLocalRequest(request.headers, getLocalPort())
+    ) {
+      throw Object.assign(new Error('Device sign-in is only available from the local workspace.'), { statusCode: 403 });
+    }
+  };
+
+  // Authenticated management routes for the Papilot UI.
+  app.get('/api/connect/status', async () => connect.status());
+
+  app.get('/api/connect/oauth/session', async (request, reply) => {
+    assertLocalRequest(request);
+    reply.header('Cache-Control', 'no-store').header('Pragma', 'no-cache');
+    return connect.oauth.getSession();
+  });
+
+  app.post('/api/connect/oauth/device/start', async (request, reply) => {
+    assertLocalRequest(request);
+    reply.header('Cache-Control', 'no-store').header('Pragma', 'no-cache');
+    return connect.oauth.startDeviceAuthorization();
+  });
+
+  app.post('/api/connect/oauth/device/poll', async (request, reply) => {
+    assertLocalRequest(request);
+    reply.header('Cache-Control', 'no-store').header('Pragma', 'no-cache');
+    const body = (request.body || {}) as { flowId?: string };
+    const flowId = typeof body.flowId === 'string' ? body.flowId.trim() : '';
+    if (!flowId) return reply.code(400).send({ error: 'Missing device authorization flow ID.' });
+    return connect.oauth.pollDeviceAuthorization(flowId);
+  });
+
+  app.post('/api/connect/oauth/device/cancel', async request => {
+    assertLocalRequest(request);
+    const body = (request.body || {}) as { flowId?: string };
+    if (typeof body.flowId === 'string' && body.flowId.trim()) {
+      connect.oauth.cancelDeviceAuthorization(body.flowId.trim());
+    }
+    return { ok: true };
+  });
+
+  app.post('/api/connect/oauth/token', async (request, reply) => {
+    assertLocalRequest(request);
+    reply.header('Cache-Control', 'no-store').header('Pragma', 'no-cache');
+    const token = await connect.oauth.getAccessToken();
+    return { token };
+  });
+
+  app.post('/api/connect/oauth/sign-out', async (request, reply) => {
+    assertLocalRequest(request);
+    reply.header('Set-Cookie', formatRemoteEnvCookie(null));
+    connect.remoteProxy.clearAll();
+    connect.sync.resetSyncCursor();
+    await connect.oauth.signOut();
+    return { ok: true };
+  });
+
+  app.post('/api/connect/oauth/user', async (request, reply) => {
+    assertLocalRequest(request);
+    reply.header('Cache-Control', 'no-store').header('Pragma', 'no-cache');
+    const body = (request.body || {}) as { name?: string; email?: string; imageUrl?: string };
+    const user = connect.oauth.updateCachedUser({
+      ...(typeof body.name === 'string' ? { name: body.name } : {}),
+      ...(typeof body.email === 'string' ? { email: body.email } : {}),
+      ...(typeof body.imageUrl === 'string' ? { imageUrl: body.imageUrl } : {}),
+    });
+    return { user };
+  });
+
+  app.post('/api/connect/link', async request => {
+    assertLocalRequest(request);
+    const body = (request.body || {}) as { clerkToken?: string; managedTunnelsEnabled?: boolean };
+    let clerkToken = typeof body.clerkToken === 'string' ? body.clerkToken.trim() : '';
+    if (!clerkToken && connect.oauth.hasSession()) {
+      clerkToken = await connect.oauth.getAccessToken();
+    }
+    return connect.linkWithClerkToken({
+      clerkToken,
+      managedTunnelsEnabled: body.managedTunnelsEnabled,
+    });
+  });
+
+  app.post('/api/connect/unlink', async request => {
+    assertLocalRequest(request);
+    const body = (request.body || {}) as { clerkToken?: string };
+    let clerkToken = typeof body.clerkToken === 'string' ? body.clerkToken.trim() : '';
+    if (!clerkToken && connect.oauth.hasSession()) {
+      clerkToken = await connect.oauth.getAccessToken().catch(() => '');
+    }
+    return connect.unlink({ clerkToken: clerkToken || undefined });
+  });
+
+  app.post('/api/connect/reconnect', async request => {
+    assertLocalRequest(request);
+    return connect.recoverManagedTunnel();
+  });
+
+  app.post('/api/connect/install-cloudflared', async request => {
+    assertLocalRequest(request);
+    return connect.installCloudflared();
+  });
+
+  app.post('/api/connect/revoke-sessions', async request => {
+    assertLocalRequest(request);
+    return {
+      revoked: connect.revokeAllSessions(),
+      status: connect.status(),
+    };
+  });
+
+  // Local-only VS Code-style Settings Sync routes (never exposed over remote tunnel).
+  app.get('/api/connect/sync/state', async (request, reply) => {
+    assertLocalRequest(request);
+    reply.header('Cache-Control', 'no-store').header('Pragma', 'no-cache');
+    return connect.sync.status();
+  });
+
+  app.post('/api/connect/sync/config', async (request, reply) => {
+    assertLocalRequest(request);
+    reply.header('Cache-Control', 'no-store').header('Pragma', 'no-cache');
+    const body = (request.body || {}) as {
+      enabled?: boolean;
+      reset?: boolean;
+      scopes?: Partial<Record<'preferences' | 'shortcuts' | 'quickNotes' | 'memory' | 'skills' | 'statistics', boolean>>;
+    };
+    if (body.reset === true) {
+      connect.sync.resetSyncCursor();
+    }
+    return connect.sync.updateConfig({
+      ...(typeof body.enabled === 'boolean' ? { enabled: body.enabled } : {}),
+      ...(body.scopes && typeof body.scopes === 'object' ? { scopes: body.scopes } : {}),
+    });
+  });
+
+  app.post('/api/connect/sync/preview', async (request, reply) => {
+    assertLocalRequest(request);
+    reply.header('Cache-Control', 'no-store').header('Pragma', 'no-cache');
+    const body = (request.body || {}) as { clerkToken?: string };
+    let clerkToken = typeof body.clerkToken === 'string' ? body.clerkToken.trim() : '';
+    if (!clerkToken && connect.oauth.hasSession()) {
+      clerkToken = await connect.oauth.getAccessToken();
+    }
+    return connect.sync.previewCloud(clerkToken);
+  });
+
+  app.post('/api/connect/sync/now', async (request, reply) => {
+    assertLocalRequest(request);
+    reply.header('Cache-Control', 'no-store').header('Pragma', 'no-cache');
+    const body = (request.body || {}) as {
+      clerkToken?: string;
+      mode?: 'auto' | 'pull' | 'push';
+      strategy?: 'merge' | 'replace-local' | 'replace-cloud';
+      activate?: boolean;
+      clientSettings?: Record<string, string | null>;
+    };
+    let clerkToken = typeof body.clerkToken === 'string' ? body.clerkToken.trim() : '';
+    if (!clerkToken && connect.oauth.hasSession()) {
+      clerkToken = await connect.oauth.getAccessToken();
+    }
+    const mode = body.mode === 'pull' || body.mode === 'push' ? body.mode : 'auto';
+    const strategy = body.strategy === 'replace-local' || body.strategy === 'replace-cloud' ? body.strategy : 'merge';
+    return connect.sync.syncNow({
+      clerkToken,
+      mode,
+      strategy,
+      activate: body.activate === true,
+      clientSettings: body.clientSettings && typeof body.clientSettings === 'object' ? body.clientSettings : undefined,
+    });
+  });
+
+  app.post('/api/connect/sync/clear', async (request, reply) => {
+    assertLocalRequest(request);
+    reply.header('Cache-Control', 'no-store').header('Pragma', 'no-cache');
+    const body = (request.body || {}) as { clerkToken?: string };
+    let clerkToken = typeof body.clerkToken === 'string' ? body.clerkToken.trim() : '';
+    if (!clerkToken && connect.oauth.hasSession()) {
+      clerkToken = await connect.oauth.getAccessToken();
+    }
+    return connect.sync.clearCloud(clerkToken);
+  });
+
+  // In-window remote environment switcher (local-only, never exposed over tunnel).
+  app.post('/api/connect/remote/switch', async (request, reply) => {
+    assertLocalRequest(request);
+    reply.header('Cache-Control', 'no-store').header('Pragma', 'no-cache');
+    const body = (request.body || {}) as { environmentId?: string | null; clerkToken?: string; clearCache?: boolean };
+    const envId = typeof body.environmentId === 'string' ? body.environmentId.trim() : '';
+    if (!envId || envId === connect.identity.environmentId) {
+      reply.header('Set-Cookie', formatRemoteEnvCookie(null));
+      if (body.clearCache) connect.remoteProxy.clearAll();
+      return { activeRemote: null };
+    }
+    let clerkToken = typeof body.clerkToken === 'string' ? body.clerkToken.trim() : '';
+    if (!clerkToken && connect.oauth.hasSession()) {
+      clerkToken = await connect.oauth.getAccessToken();
+    }
+    const activeRemote = await connect.remoteProxy.connect(envId, clerkToken);
+    reply.header('Set-Cookie', formatRemoteEnvCookie(activeRemote.environmentId));
+    return { activeRemote };
+  });
+
+  // Transparently proxy workspace /api/* and /review/* traffic when this browser tab selected a remote computer.
+  app.addHook('onRequest', async (request, reply) => {
+    if (
+      isConnectTunnelRequest(request.headers, request.raw.socket.remoteAddress, connect.tunnelHostname()) ||
+      !isLocalRequest(request.headers, getLocalPort())
+    ) {
+      return;
+    }
+    const envId = parseRemoteEnvCookie(request.headers.cookie);
+    if (!envId || envId === connect.identity.environmentId) return;
+    const validated = validateRemoteProxyRequestUrl(request.url);
+    if (!validated.ok) {
+      reply.code(400).send({ error: 'Invalid request path.' });
+      return reply;
+    }
+    const decodedPathname = validated.pathname;
+    const matchedRoute = request.routeOptions.url;
+    if (!shouldProxyToRemote(decodedPathname) || (matchedRoute && !shouldProxyToRemote(matchedRoute))) return;
+    remoteProxiedRequests.add(request);
+    await connect.remoteProxy.forward(request, reply, {
+      environmentId: envId,
+      localCsrf: csrf,
+      getLocalConnectState: () => ({ ...connect.status(), remote: false }),
+      getClerkToken: async () => {
+        if (connect.oauth.hasSession()) {
+          return connect.oauth.getAccessToken();
+        }
+        throw Object.assign(new Error('Sign in to Papilot Connect to reconnect.'), { statusCode: 401 });
+      },
+    });
+    return reply;
+  });
+}

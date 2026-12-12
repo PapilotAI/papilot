@@ -1,0 +1,279 @@
+import { useEffect, useRef } from 'react';
+import type { ConnectSettingsSyncState, ConnectState } from '../../shared.ts';
+import { browserStorage, onBrowserStorageWrite, storageKey, withoutBrowserStorageNotify } from '../storage.ts';
+import { useConnectAuth } from './provider.tsx';
+
+export const SYNCED_CLIENT_PREFERENCE_KEYS = [
+  'papilot:language',
+  'papilot:theme',
+  'papilot:appearance',
+  'papilot:editor-font-size',
+  'papilot:notifications',
+  'papilot:review:references',
+  'papilot:advanced-git',
+  'papilot:commit-message-language',
+  'papilot:commit-message-agent',
+  'papilot:conflict-resolution-agent',
+  'papilot:note-sort',
+  'papilot:agent',
+] as const;
+
+export const SYNCED_CLIENT_SHORTCUT_KEYS = [
+  'papilot:review:shortcuts',
+  'papilot:review:shortcut-bindings',
+] as const;
+
+const CLIENT_PREFERENCE_SET = new Set<string>(SYNCED_CLIENT_PREFERENCE_KEYS);
+const CLIENT_SHORTCUT_SET = new Set<string>(SYNCED_CLIENT_SHORTCUT_KEYS);
+const ALL_SYNCED_CLIENT_KEYS = new Set<string>([
+  ...SYNCED_CLIENT_PREFERENCE_KEYS,
+  ...SYNCED_CLIENT_SHORTCUT_KEYS,
+]);
+
+export type ClientSyncStrategy = 'merge' | 'replace-local' | 'replace-cloud';
+
+export interface CloudSyncPreview {
+  hasCloudData: boolean;
+  version: number;
+  updatedAt: string | null;
+  updatedByDevice: string | null;
+}
+
+export interface ClientSyncNowResponse {
+  action: 'pulled' | 'pushed' | 'merged' | 'noop';
+  state: ConnectSettingsSyncState;
+  appliedClientSettings: Record<string, string | null> | null;
+  serverChanged: boolean;
+  hasPendingLocalChanges?: boolean;
+}
+
+export function readLocalClientSettings(): Record<string, string | null> {
+  const result: Record<string, string | null> = {};
+  for (const key of ALL_SYNCED_CLIENT_KEYS) {
+    result[key] = browserStorage.getItem(key);
+  }
+  return result;
+}
+
+export function applyRemoteClientSettings(incoming: Record<string, string | null> | null | undefined): boolean {
+  if (!incoming) return false;
+  const changedKeys: string[] = [];
+  withoutBrowserStorageNotify(() => {
+    for (const [key, value] of Object.entries(incoming)) {
+      if (!ALL_SYNCED_CLIENT_KEYS.has(key)) continue;
+      const current = browserStorage.getItem(key);
+      if (value === null) {
+        if (current !== null) {
+          browserStorage.removeItem(key);
+          changedKeys.push(key);
+        }
+      } else if (typeof value === 'string' && current !== value) {
+        browserStorage.setItem(key, value);
+        changedKeys.push(key);
+      }
+    }
+  });
+  if (typeof window !== 'undefined') {
+    for (const key of changedKeys) {
+      try {
+        window.dispatchEvent(new StorageEvent('storage', { key: storageKey(key) }));
+      } catch {
+        window.dispatchEvent(new Event('storage'));
+      }
+    }
+  }
+  return changedKeys.length > 0;
+}
+
+export type SyncApiCaller = <T = any>(route: string, body?: unknown) => Promise<T>;
+
+export async function previewCloudSync({
+  api,
+  clerkToken,
+}: {
+  api: SyncApiCaller;
+  clerkToken?: string;
+}): Promise<CloudSyncPreview> {
+  return api<CloudSyncPreview>('/connect/sync/preview', {
+    ...(clerkToken ? { clerkToken } : {}),
+  });
+}
+
+export async function clearCloudSync({
+  api,
+  clerkToken,
+}: {
+  api: SyncApiCaller;
+  clerkToken?: string;
+}): Promise<ConnectSettingsSyncState> {
+  return api<ConnectSettingsSyncState>('/connect/sync/clear', {
+    ...(clerkToken ? { clerkToken } : {}),
+  });
+}
+
+export async function runSettingsSync({
+  api,
+  clerkToken,
+  mode,
+  strategy,
+  activate,
+}: {
+  api: SyncApiCaller;
+  clerkToken?: string;
+  mode: 'auto' | 'pull' | 'push';
+  strategy?: ClientSyncStrategy;
+  activate?: boolean;
+}): Promise<ClientSyncNowResponse> {
+  const clientSettings = readLocalClientSettings();
+  const result = await api<ClientSyncNowResponse>('/connect/sync/now', {
+    ...(clerkToken ? { clerkToken } : {}),
+    mode,
+    ...(strategy ? { strategy } : {}),
+    ...(activate ? { activate: true } : {}),
+    clientSettings,
+  });
+  if (result.appliedClientSettings) {
+    applyRemoteClientSettings(result.appliedClientSettings);
+  }
+  return result;
+}
+
+const FOCUS_PULL_MIN_INTERVAL_MS = 60_000;
+const PUSH_DEBOUNCE_MS = 2_500;
+
+export function SettingsSyncAgent({
+  connect,
+  api,
+  onChanged,
+}: {
+  connect?: ConnectState;
+  api: SyncApiCaller;
+  onChanged: () => Promise<void>;
+}) {
+  const auth = useConnectAuth();
+  const lastPullAt = useRef(0);
+  const lastSyncRevision = useRef<number | null>(null);
+  const pushTimer = useRef<number | null>(null);
+  const inFlight = useRef(false);
+  const pendingPush = useRef(false);
+  const schedulePushRef = useRef<(() => void) | null>(null);
+  const latestRef = useRef({ api, auth, onChanged, connect });
+  latestRef.current = { api, auth, onChanged, connect };
+
+  const active = Boolean(
+    connect?.enabled &&
+    !connect.remote &&
+    !connect.activeRemote &&
+    connect.sync?.enabled &&
+    auth.loaded &&
+    auth.signedIn,
+  );
+  const syncRevision = connect?.syncRevision ?? 0;
+
+  useEffect(() => {
+    if (!active) {
+      lastSyncRevision.current = null;
+      return;
+    }
+    let cancelled = false;
+
+    const triggerSync = async (mode: 'pull' | 'push') => {
+      const current = latestRef.current;
+      if (cancelled || !current.connect?.sync?.enabled || current.connect.activeRemote) return;
+      if (typeof navigator !== 'undefined' && !navigator.onLine) return;
+      if (inFlight.current) {
+        if (mode === 'push') pendingPush.current = true;
+        return;
+      }
+      inFlight.current = true;
+      if (mode === 'pull') lastPullAt.current = Date.now();
+      try {
+        const clerkToken = await current.auth.getRelayToken(current.connect.clerkJwtTemplate).catch(() => null);
+        if (!clerkToken || cancelled) return;
+        const result = await runSettingsSync({ api: current.api, clerkToken, mode });
+        if (!cancelled && mode === 'pull' && result.hasPendingLocalChanges) {
+          pendingPush.current = true;
+        }
+        if (!cancelled && (result.serverChanged || result.action !== 'noop')) {
+          void current.onChanged();
+        }
+      } catch {
+        // Background sync errors are recorded in sync.lastError on the server.
+      } finally {
+        inFlight.current = false;
+        if (!cancelled && pendingPush.current) {
+          pendingPush.current = false;
+          void triggerSync('push');
+        }
+      }
+    };
+
+    const schedulePush = () => {
+      if (pushTimer.current !== null) window.clearTimeout(pushTimer.current);
+      pushTimer.current = window.setTimeout(() => {
+        pushTimer.current = null;
+        void triggerSync('push');
+      }, PUSH_DEBOUNCE_MS);
+    };
+    schedulePushRef.current = schedulePush;
+
+    // Initial background pull on startup / sign-in.
+    void triggerSync('pull');
+
+    // Pull on window focus (throttled).
+    const onFocus = () => {
+      if (document.visibilityState === 'hidden') return;
+      if (Date.now() - lastPullAt.current < FOCUS_PULL_MIN_INTERVAL_MS) return;
+      void triggerSync('pull');
+    };
+    window.addEventListener('focus', onFocus);
+    document.addEventListener('visibilitychange', onFocus);
+
+    // Push on local client preference/shortcut writes (only for enabled scopes).
+    const offStorage = onBrowserStorageWrite(key => {
+      const scopes = latestRef.current.connect?.sync?.scopes;
+      if (CLIENT_PREFERENCE_SET.has(key) && scopes?.preferences) schedulePush();
+      else if (CLIENT_SHORTCUT_SET.has(key) && scopes?.shortcuts) schedulePush();
+    });
+
+    // Push on local server preference/memory/skill/statistics writes notified via SSE.
+    const onServerDirty = () => {
+      const scopes = latestRef.current.connect?.sync?.scopes;
+      if (scopes?.preferences || scopes?.quickNotes || scopes?.memory || scopes?.skills || scopes?.statistics) schedulePush();
+    };
+    window.addEventListener('papilot:settings-sync-dirty', onServerDirty);
+
+    return () => {
+      cancelled = true;
+      pendingPush.current = false;
+      schedulePushRef.current = null;
+      if (pushTimer.current !== null) {
+        window.clearTimeout(pushTimer.current);
+        pushTimer.current = null;
+      }
+      window.removeEventListener('focus', onFocus);
+      document.removeEventListener('visibilitychange', onFocus);
+      window.removeEventListener('papilot:settings-sync-dirty', onServerDirty);
+      offStorage();
+    };
+  }, [active]);
+
+  // Also observe server-side synced writes (preferences, notes, memory, skills, activity)
+  // via the polled `connect.syncRevision` counter so HTTP/1 desktop sessions without SSE still sync.
+  useEffect(() => {
+    if (!active) return;
+    if (lastSyncRevision.current === null) {
+      lastSyncRevision.current = syncRevision;
+      return;
+    }
+    if (syncRevision > lastSyncRevision.current) {
+      lastSyncRevision.current = syncRevision;
+      const scopes = latestRef.current.connect?.sync?.scopes;
+      if (scopes?.preferences || scopes?.quickNotes || scopes?.memory || scopes?.skills || scopes?.statistics) {
+        schedulePushRef.current?.();
+      }
+    }
+  }, [active, syncRevision]);
+
+  return null;
+}

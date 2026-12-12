@@ -1,0 +1,103 @@
+import { useAuth, useClerk, useUser } from '@clerk/react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { t } from '../i18n.ts';
+import type { ConnectAuthValue } from './provider.tsx';
+
+export function clerkAppearance(dark: boolean) {
+  return {
+    options: { shimmer: false },
+    variables: {
+      colorPrimary: dark ? '#3b82f6' : '#007aff',
+      colorPrimaryForeground: '#ffffff',
+      colorBackground: dark ? '#262626' : '#ffffff',
+      colorText: dark ? '#f4f4f5' : '#18181b',
+      colorTextSecondary: dark ? '#a1a1aa' : '#52525b',
+      colorInputBackground: dark ? '#1c1c1c' : '#f5f5f7',
+      colorInputText: dark ? '#f4f4f5' : '#18181b',
+      borderRadius: '10px',
+    },
+    elements: {
+      buttonArrowIcon: { display: 'none' },
+      footer: { background: 'transparent' },
+    },
+  };
+}
+
+export function ClerkAuthBridge({
+  onSignOut,
+  onAuthChange,
+}: {
+  onSignOut: () => void;
+  onAuthChange: (value: ConnectAuthValue) => void;
+}) {
+  const { isLoaded, isSignedIn, getToken, signOut } = useAuth();
+  const { user, isLoaded: userLoaded } = useUser();
+  const clerk = useClerk();
+  const previousUserId = useRef<string | null>(null);
+  const [timedOut, setTimedOut] = useState(false);
+  const fullyLoaded = isLoaded && (!isSignedIn || userLoaded);
+
+  useEffect(() => {
+    if (fullyLoaded) {
+      setTimedOut(false);
+      return;
+    }
+    const timer = window.setTimeout(() => setTimedOut(true), 10_000);
+    return () => window.clearTimeout(timer);
+  }, [fullyLoaded]);
+
+  useEffect(() => {
+    const nextId = isSignedIn && user?.id ? user.id : null;
+    if (previousUserId.current && previousUserId.current !== nextId) {
+      onSignOut();
+    }
+    previousUserId.current = nextId;
+  }, [isSignedIn, user?.id, onSignOut]);
+
+  const getRelayToken = useCallback(async (template: string) => {
+    const token = await getToken({ template, skipCache: true });
+    if (!token) throw new Error(t('Could not obtain a Papilot Connect session token. Sign in and try again.'));
+    return token;
+  }, [getToken]);
+
+  const openSignIn = useCallback(() => {
+    if (!isLoaded) return;
+    const href = typeof window !== 'undefined' ? window.location.href : undefined;
+    void clerk.redirectToSignIn({
+      ...(href ? { signInForceRedirectUrl: href, signUpForceRedirectUrl: href } : {}),
+    }).catch(() => undefined);
+  }, [clerk, isLoaded]);
+
+  const handleSignOut = useCallback(async () => {
+    onSignOut();
+    await signOut();
+  }, [onSignOut, signOut]);
+
+  const handleUpdateUser = useCallback(async () => {
+    try { await user?.reload(); } catch { /* Ignore transient reload failures. */ }
+  }, [user]);
+
+  const value = useMemo<ConnectAuthValue>(() => ({
+    configured: true,
+    loaded: fullyLoaded || timedOut,
+    ...(!fullyLoaded && timedOut ? { loadError: t('Could not load Papilot Connect sign-in. Check your network and try again.') } : {}),
+    signedIn: Boolean(fullyLoaded && isSignedIn),
+    user: fullyLoaded && isSignedIn && user ? {
+      id: user.id,
+      name: user.fullName || user.username || user.primaryEmailAddress?.emailAddress || '',
+      email: user.primaryEmailAddress?.emailAddress || '',
+      imageUrl: user.imageUrl || '',
+    } : null,
+    getRelayToken,
+    openSignIn,
+    renderSignIn: null,
+    updateUser: handleUpdateUser,
+    signOut: handleSignOut,
+  }), [fullyLoaded, timedOut, isSignedIn, user, getRelayToken, openSignIn, handleUpdateUser, handleSignOut]);
+
+  useEffect(() => {
+    onAuthChange(value);
+  }, [value, onAuthChange]);
+
+  return null;
+}

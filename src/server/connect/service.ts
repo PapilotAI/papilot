@@ -1,0 +1,892 @@
+import { createPublicKey, randomUUID } from 'node:crypto';
+import type { IncomingHttpHeaders } from 'node:http';
+import os from 'node:os';
+import { normalizeSecureRelayUrl, readConnectPublicConfig, type ConnectPublicConfig } from './config.ts';
+import {
+  decodeRelayJwtUnverified,
+  hasBoundedCloudProofLifetime,
+  loadOrCreateEnvironmentIdentity,
+  normalizePem,
+  normalizeRelayIssuer,
+  RELAY_HEALTH_REQUEST_TYP,
+  RELAY_HEALTH_RESPONSE_TYP,
+  RELAY_LINK_PROOF_TYP,
+  RELAY_MANAGED_TUNNEL_RECOVERY_TYP,
+  RELAY_MINT_REQUEST_TYP,
+  RELAY_MINT_RESPONSE_TYP,
+  sha256Hex,
+  signRelayJwt,
+  verifyDpopProof,
+  verifyRelayJwt,
+  type EnvironmentIdentity,
+} from './crypto.ts';
+import { CloudflaredSupervisor, type TunnelRuntimeStatus, type TunnelSupervisor } from './cloudflared.ts';
+import { ConnectOAuthManager } from './oauth.ts';
+import { normalizeRemoteHttpsBaseUrl, RemoteEnvironmentProxy } from './remote-proxy.ts';
+import { SettingsSyncService } from './settings-sync.ts';
+import type { ConnectSettingsSyncState } from '../../shared.ts';
+import type { Store } from '../store.ts';
+import type { Memory } from '../memory.ts';
+import type { SkillLibrary } from '../skill-library.ts';
+import {
+  ConnectStore,
+  type ConnectSessionRecord,
+  type PersistedConnectLink,
+  type RelayManagedEndpoint,
+  type RelayManagedEndpointRuntimeConfig,
+} from './store.ts';
+
+export const CONNECT_SESSION_COOKIE_SECURE = '__Host-papilot_connect';
+export const CONNECT_SESSION_COOKIE_PLAIN = 'papilot_connect';
+
+export interface ExecutionEnvironmentDescriptor {
+  environmentId: string;
+  label: string;
+  platform: {
+    os: 'darwin' | 'linux' | 'windows' | 'unknown';
+    arch: 'arm64' | 'x64' | 'other';
+  };
+  serverVersion: string;
+  capabilities: {
+    repositoryIdentity: false;
+  };
+}
+
+export interface ConnectStatusSnapshot {
+  enabled: boolean;
+  environmentId: string;
+  label: string;
+  clerkPublishableKey: string;
+  clerkJwtTemplate: string;
+  relayUrl: string;
+  hostedAppUrl: string;
+  linked: boolean;
+  linkRevoked: boolean;
+  cloudUserId: string | null;
+  linkedAt: string | null;
+  tunnelUrl: string | null;
+  tunnelHostname: string | null;
+  activeSessions: number;
+  tunnel: TunnelRuntimeStatus;
+  sync: ConnectSettingsSyncState;
+  syncRevision: number;
+}
+
+export interface ConnectServiceOptions {
+  dataDir: string;
+  version: string;
+  label?: string;
+  env?: Record<string, string | undefined>;
+  config?: ConnectPublicConfig;
+  getLocalOrigin: () => string;
+  fetcher?: typeof fetch;
+  tunnel?: TunnelSupervisor;
+  store?: Store;
+  getMemory?: () => Memory | null;
+  skillLibrary?: SkillLibrary;
+}
+
+function platformOs(): 'darwin' | 'linux' | 'windows' | 'unknown' {
+  if (process.platform === 'darwin') return 'darwin';
+  if (process.platform === 'linux') return 'linux';
+  if (process.platform === 'win32') return 'windows';
+  return 'unknown';
+}
+
+function platformArch(): 'arm64' | 'x64' | 'other' {
+  if (process.arch === 'arm64') return 'arm64';
+  if (process.arch === 'x64') return 'x64';
+  return 'other';
+}
+
+function parseCookies(header: string | undefined): Record<string, string> {
+  const result: Record<string, string> = {};
+  if (!header) return result;
+  for (const part of header.split(';')) {
+    const eq = part.indexOf('=');
+    if (eq <= 0) continue;
+    const key = part.slice(0, eq).trim();
+    const value = part.slice(eq + 1).trim();
+    if (key) {
+      try { result[key] = decodeURIComponent(value); } catch { result[key] = value; }
+    }
+  }
+  return result;
+}
+
+function parseLocalLoopbackOrigin(localOrigin: string): { httpBaseUrl: string; wsBaseUrl: string; origin: { localHttpHost: string; localHttpPort: number } } {
+  const parsed = new URL(localOrigin);
+  const host = parsed.hostname.toLowerCase().replace(/^\[(.*)\]$/, '$1');
+  if ((parsed.protocol !== 'http:' && parsed.protocol !== 'https:') || !['127.0.0.1', '::1', 'localhost'].includes(host)) {
+    throw Object.assign(new Error('Papilot Connect only exposes the local loopback server origin.'), { statusCode: 400 });
+  }
+  const port = Number(parsed.port || (parsed.protocol === 'https:' ? 443 : 80));
+  if (!Number.isInteger(port) || port < 1 || port > 65535) {
+    throw Object.assign(new Error('Invalid local server port.'), { statusCode: 400 });
+  }
+  const ws = new URL(parsed.origin);
+  ws.protocol = parsed.protocol === 'https:' ? 'wss:' : 'ws:';
+  return {
+    httpBaseUrl: parsed.origin,
+    wsBaseUrl: ws.origin,
+    origin: { localHttpHost: host === 'localhost' ? '127.0.0.1' : host, localHttpPort: port },
+  };
+}
+
+export function extractConnectCookie(headers: IncomingHttpHeaders, options?: { requireSecure?: boolean }): string | null {
+  const raw = typeof headers.cookie === 'string' ? headers.cookie : '';
+  if (!raw) return null;
+  const cookies = parseCookies(raw);
+  if (options?.requireSecure) {
+    return cookies[CONNECT_SESSION_COOKIE_SECURE] || null;
+  }
+  return cookies[CONNECT_SESSION_COOKIE_SECURE] || cookies[CONNECT_SESSION_COOKIE_PLAIN] || null;
+}
+
+export class ConnectService {
+  readonly identity: EnvironmentIdentity;
+  readonly config: ConnectPublicConfig;
+  readonly store: ConnectStore;
+  readonly oauth: ConnectOAuthManager;
+  readonly sync: SettingsSyncService;
+  readonly remoteProxy: RemoteEnvironmentProxy;
+  private readonly tunnel: TunnelSupervisor;
+  private readonly fetcher: typeof fetch;
+  private readonly version: string;
+  private readonly label: string;
+  private readonly getLocalOrigin: () => string;
+  private settingsStore: Store | null = null;
+  private settingsGetMemory: () => Memory | null = () => null;
+  private settingsSkillLibrary: SkillLibrary | null = null;
+  private onServerPreferencesChanged: (() => void) | null = null;
+  private recoveryInFlight = false;
+  private linkGeneration = 0;
+  private syncRevision = 0;
+  private bootRetryTimer: NodeJS.Timeout | null = null;
+  private closed = false;
+  private linkOpQueue: Promise<void> = Promise.resolve();
+
+  private clearBootRetryTimer(): void {
+    if (this.bootRetryTimer) {
+      clearTimeout(this.bootRetryTimer);
+      this.bootRetryTimer = null;
+    }
+  }
+
+  private serializeLinkOp<T>(fn: () => Promise<T>): Promise<T> {
+    const next = this.linkOpQueue.then(fn, fn);
+    this.linkOpQueue = next.then(() => undefined, () => undefined);
+    return next;
+  }
+
+  constructor(options: ConnectServiceOptions) {
+    this.identity = loadOrCreateEnvironmentIdentity(options.dataDir);
+    this.config = options.config ?? readConnectPublicConfig(process.env);
+    this.store = new ConnectStore(options.dataDir);
+    this.version = options.version;
+    this.label = (options.label || options.env?.PAPILOT_CONNECT_LABEL || process.env.PAPILOT_CONNECT_LABEL || os.hostname() || 'Papilot').trim().slice(0, 64) || 'Papilot';
+    this.getLocalOrigin = options.getLocalOrigin;
+    this.fetcher = options.fetcher ?? fetch;
+    this.settingsStore = options.store ?? null;
+    this.settingsGetMemory = options.getMemory ?? (() => null);
+    this.settingsSkillLibrary = options.skillLibrary ?? null;
+    this.oauth = new ConnectOAuthManager(options.dataDir, this.config, this.fetcher);
+    this.sync = new SettingsSyncService({
+      dataDir: options.dataDir,
+      getRelayUrl: () => this.config.relayUrl,
+      getDeviceLabel: () => this.label,
+      getCloudUserId: () => this.oauth.getSession().user?.id || this.store.getLink()?.cloudUserId || null,
+      getStore: () => this.settingsStore,
+      getMemory: () => this.settingsGetMemory(),
+      getSkillLibrary: () => this.settingsSkillLibrary,
+      onServerPreferencesChanged: () => this.onServerPreferencesChanged?.(),
+      fetcher: this.fetcher,
+    });
+    this.remoteProxy = new RemoteEnvironmentProxy({
+      getRelayUrl: () => this.config.relayUrl,
+      getLocalEnvironmentId: () => this.identity.environmentId,
+      fetcher: this.fetcher,
+    });
+    this.tunnel = options.tunnel ?? new CloudflaredSupervisor(options.dataDir, {
+      env: options.env,
+      onRecoveryNeeded: () => {
+        void this.recoverManagedTunnel().catch(error => {
+          console.warn('Papilot Connect tunnel recovery failed:', error instanceof Error ? error.message : String(error));
+        });
+      },
+    });
+  }
+
+  bindSettingsSources(sources: {
+    store: Store;
+    getMemory: () => Memory | null;
+    skillLibrary: SkillLibrary;
+    onServerPreferencesChanged?: () => void;
+  }) {
+    this.settingsStore = sources.store;
+    this.settingsGetMemory = sources.getMemory;
+    this.settingsSkillLibrary = sources.skillLibrary;
+    this.onServerPreferencesChanged = sources.onServerPreferencesChanged ?? null;
+  }
+
+  buildDescriptor(): ExecutionEnvironmentDescriptor {
+    return {
+      environmentId: this.identity.environmentId,
+      label: this.label,
+      platform: { os: platformOs(), arch: platformArch() },
+      serverVersion: this.version,
+      capabilities: { repositoryIdentity: false },
+    };
+  }
+
+  tunnelHostname(): string | null {
+    const link = this.store.getLink();
+    if (!link || link.revoked || !link.endpoint?.httpBaseUrl) return null;
+    try {
+      const parsed = new URL(link.endpoint.httpBaseUrl);
+      if (parsed.protocol !== 'https:') return null;
+      return parsed.host.toLowerCase();
+    } catch {
+      return null;
+    }
+  }
+
+  /** Lightweight public bootstrap status (avoids invoking tunnel/binary probes on public routes). */
+  sessionBootstrapStatus() {
+    const link = this.store.getLink();
+    return {
+      enabled: this.config.enabled,
+      environmentId: this.identity.environmentId,
+      label: this.label,
+      clerkPublishableKey: this.config.clerkPublishableKey,
+      clerkJwtTemplate: this.config.clerkJwtTemplate,
+      relayUrl: link?.relayUrl || this.config.relayUrl,
+    };
+  }
+
+  bumpSyncRevision(): void {
+    this.syncRevision += 1;
+  }
+
+  onSessionRevoked(listener: (sessionId: string | null) => void): () => void {
+    return this.store.onSessionRevoked(listener);
+  }
+
+  status(): ConnectStatusSnapshot {
+    const link = this.store.getLink();
+    const hostname = this.tunnelHostname();
+    return {
+      enabled: this.config.enabled,
+      environmentId: this.identity.environmentId,
+      label: this.label,
+      clerkPublishableKey: this.config.clerkPublishableKey,
+      clerkJwtTemplate: this.config.clerkJwtTemplate,
+      relayUrl: link?.relayUrl || this.config.relayUrl,
+      hostedAppUrl: this.config.hostedAppUrl,
+      linked: Boolean(link && !link.revoked),
+      linkRevoked: Boolean(link?.revoked),
+      cloudUserId: link?.cloudUserId ?? null,
+      linkedAt: link?.linkedAt ?? null,
+      tunnelUrl: link && !link.revoked ? link.endpoint.httpBaseUrl : null,
+      tunnelHostname: hostname,
+      activeSessions: this.store.activeSessionCount(),
+      tunnel: this.tunnel.status(),
+      sync: this.sync.status(),
+      syncRevision: this.syncRevision,
+    };
+  }
+
+  private async relayPost<T>(input: {
+    url: string;
+    token: string;
+    body: unknown;
+    timeoutMs?: number;
+  }): Promise<T> {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), input.timeoutMs ?? 15_000);
+    timer.unref();
+    try {
+      const response = await this.fetcher(input.url, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${input.token}`,
+        },
+        body: JSON.stringify(input.body),
+        redirect: 'manual',
+        signal: controller.signal,
+      });
+      const text = await response.text();
+      let json: Record<string, unknown> | null = null;
+      try { json = text ? JSON.parse(text) as Record<string, unknown> : null; } catch { /* non-json */ }
+      if (!response.ok) {
+        if (json?.code === 'environment_link_limit_exceeded') {
+          throw Object.assign(new Error('Tunnel limit reached. Remove an unused computer in Linked computers and try again.'), {
+            statusCode: response.status >= 400 && response.status < 600 ? response.status : 403,
+            relayCode: 'environment_link_limit_exceeded',
+          });
+        }
+        const message = typeof json?.message === 'string' ? json.message
+          : typeof json?.code === 'string' ? `Relay error: ${json.code}${typeof json.reason === 'string' ? ` (${json.reason})` : ''}`
+          : `Relay request failed (${response.status}).`;
+        throw Object.assign(new Error(message), {
+          statusCode: response.status >= 400 && response.status < 600 ? response.status : 502,
+          relayCode: typeof json?.code === 'string' ? json.code : undefined,
+        });
+      }
+      return (json ?? {}) as T;
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  /** Links this Papilot server to the signed-in Clerk user via the live Relay and starts cloudflared. */
+  async linkWithClerkToken(input: {
+    clerkToken: string;
+    managedTunnelsEnabled?: boolean;
+  }): Promise<ConnectStatusSnapshot> {
+    return this.serializeLinkOp(async () => {
+      if (this.closed) return this.status();
+      const relayUrl = normalizeSecureRelayUrl(this.config.relayUrl, { allowHttpLocalhost: true });
+      if (!relayUrl) {
+        throw Object.assign(new Error('Papilot Connect relay URL is not configured.'), { statusCode: 400 });
+      }
+      const clerkToken = input.clerkToken.trim();
+      if (!clerkToken) {
+        throw Object.assign(new Error('Sign in with Papilot Connect before linking this computer.'), { statusCode: 401 });
+      }
+      const managedTunnelsEnabled = input.managedTunnelsEnabled !== false;
+      const local = parseLocalLoopbackOrigin(this.getLocalOrigin());
+      const generation = ++this.linkGeneration;
+
+      const challengeRes = await this.relayPost<{ challenge: string; expiresAt: string }>({
+        url: `${relayUrl}/v1/client/environment-link-challenges`,
+        token: clerkToken,
+        body: {
+          notificationsEnabled: false,
+          liveActivitiesEnabled: false,
+          managedTunnelsEnabled,
+        },
+      });
+      if (!challengeRes.challenge) {
+        throw Object.assign(new Error('Relay did not return a link challenge.'), { statusCode: 502 });
+      }
+      if (this.closed || this.linkGeneration !== generation) {
+        return this.status();
+      }
+
+      const nowSeconds = Math.floor(Date.now() / 1000);
+      const challengeClaims = decodeRelayJwtUnverified(challengeRes.challenge);
+      const issuedAt = typeof challengeClaims?.iat === 'number' && Number.isSafeInteger(challengeClaims.iat) && challengeClaims.iat > 0
+        ? challengeClaims.iat
+        : nowSeconds;
+      const descriptor = this.buildDescriptor();
+      const proof = signRelayJwt({
+        privateKeyPem: this.identity.privateKeyPem,
+        typ: RELAY_LINK_PROOF_TYP,
+        payload: {
+          iss: `t3-env:${descriptor.environmentId}`,
+          aud: relayUrl,
+          sub: descriptor.environmentId,
+          jti: randomUUID(),
+          iat: issuedAt,
+          exp: issuedAt + 5 * 60,
+          challenge: challengeRes.challenge,
+          descriptor,
+          environmentId: descriptor.environmentId,
+          environmentPublicKey: normalizePem(this.identity.publicKeyPem),
+          endpoint: {
+            httpBaseUrl: local.httpBaseUrl,
+            wsBaseUrl: local.wsBaseUrl,
+            providerKind: managedTunnelsEnabled ? 'cloudflare_tunnel' : 'manual',
+          },
+          origin: local.origin,
+          scopes: managedTunnelsEnabled ? ['agent_activity_notifications', 'managed_tunnels'] : ['agent_activity_notifications'],
+        },
+      });
+
+      const linkRes = await this.relayPost<{
+        ok: boolean;
+        cloudUserId: string;
+        environmentId: string;
+        endpoint: RelayManagedEndpoint;
+        endpointRuntime: RelayManagedEndpointRuntimeConfig | null;
+        relayIssuer: string;
+        environmentCredential: string;
+        cloudMintPublicKey: string;
+      }>({
+        url: `${relayUrl}/v1/client/environment-links`,
+        token: clerkToken,
+        body: {
+          proof,
+          notificationsEnabled: false,
+          liveActivitiesEnabled: false,
+          managedTunnelsEnabled,
+        },
+        timeoutMs: 45_000,
+      });
+
+      const cloudUserId = typeof linkRes.cloudUserId === 'string' ? linkRes.cloudUserId.trim() : '';
+      const environmentCredential = typeof linkRes.environmentCredential === 'string' ? linkRes.environmentCredential.trim() : '';
+      const cloudMintPublicKey = typeof linkRes.cloudMintPublicKey === 'string' ? normalizePem(linkRes.cloudMintPublicKey) : '';
+      const endpointHttpUrl = normalizeRemoteHttpsBaseUrl(linkRes.endpoint?.httpBaseUrl);
+      if (!cloudUserId || !environmentCredential || !cloudMintPublicKey || !endpointHttpUrl) {
+        throw Object.assign(new Error('Relay returned an invalid link response.'), { statusCode: 502 });
+      }
+      let validEd25519 = false;
+      try {
+        validEd25519 = createPublicKey(cloudMintPublicKey).asymmetricKeyType === 'ed25519';
+      } catch {
+        validEd25519 = false;
+      }
+      if (!validEd25519) {
+        throw Object.assign(new Error('Relay returned an invalid signing key.'), { statusCode: 502 });
+      }
+
+      if (this.closed || this.linkGeneration !== generation) {
+        return this.status();
+      }
+
+      const persisted: PersistedConnectLink = {
+        cloudUserId,
+        relayUrl,
+        relayIssuer: normalizeRelayIssuer(linkRes.relayIssuer || relayUrl),
+        environmentCredential,
+        cloudMintPublicKey,
+        endpoint: { ...linkRes.endpoint, httpBaseUrl: endpointHttpUrl },
+        endpointRuntime: linkRes.endpointRuntime,
+        originPort: local.origin.localHttpPort,
+        linkedAt: new Date().toISOString(),
+        revoked: false,
+      };
+      this.clearBootRetryTimer();
+      this.store.revokeAllSessions();
+      this.store.saveLink(persisted);
+      await this.tunnel.applyConfig(persisted.endpointRuntime);
+      if (!this.closed && this.linkGeneration === generation && persisted.endpointRuntime?.providerKind === 'cloudflare_tunnel' && persisted.endpointRuntime.tunnelId) {
+        void this.registerManagedTunnelRecovery().catch(() => undefined);
+      }
+      return this.status();
+    });
+  }
+
+  /** Unlinks this machine locally (and on the Relay when a Clerk token is available) and revokes all remote sessions. */
+  async unlink(options?: { clerkToken?: string }): Promise<ConnectStatusSnapshot> {
+    const generation = ++this.linkGeneration;
+    this.clearBootRetryTimer();
+    const link = this.store.getLink();
+    // Clear link & revoke all remote sessions synchronously so no stale session can authenticate
+    // while cloudflared shuts down or while prior Relay operations drain in the queue.
+    this.store.clearLink();
+    const stopTunnel = this.tunnel.applyConfig(null);
+    return this.serializeLinkOp(async () => {
+      await stopTunnel;
+      if (!this.closed && this.linkGeneration === generation && link && options?.clerkToken?.trim()) {
+        try {
+          await this.fetcher(`${normalizeRelayIssuer(link.relayUrl)}/v1/client/environment-links/${encodeURIComponent(this.identity.environmentId)}`, {
+            method: 'DELETE',
+            headers: { Authorization: `Bearer ${options.clerkToken.trim()}` },
+            redirect: 'manual',
+            signal: AbortSignal.timeout(15_000),
+          });
+        } catch {
+          // Local unlink and session revocation already succeeded.
+        }
+      }
+      return this.status();
+    });
+  }
+
+  async startOnBoot(): Promise<void> {
+    if (!this.config.enabled || this.closed) return;
+    const link = this.store.getLink();
+    if (!link || link.revoked || !link.endpointRuntime || link.endpointRuntime.providerKind !== 'cloudflare_tunnel') {
+      return;
+    }
+    await this.reconcileTunnelOnBoot(this.linkGeneration, 0);
+  }
+
+  private async reconcileTunnelOnBoot(generation: number, attempt: number): Promise<void> {
+    this.clearBootRetryTimer();
+    if (!this.config.enabled || this.closed || this.linkGeneration !== generation) return;
+    const link = this.store.getLink();
+    if (!link || link.revoked || !link.endpointRuntime || link.endpointRuntime.providerKind !== 'cloudflare_tunnel') {
+      return;
+    }
+    // Always reconcile the current loopback port with Relay BEFORE starting cloudflared so
+    // an OS-reassigned desktop port can never expose an unrelated process on the previous port.
+    try {
+      const status = await this.registerManagedTunnelRecovery();
+      if (this.closed || this.linkGeneration !== generation) return;
+      if (status === 'ready') {
+        const latest = this.store.getLink();
+        if (latest && !latest.revoked && latest.endpointRuntime?.providerKind === 'cloudflare_tunnel') {
+          await this.tunnel.applyConfig(latest.endpointRuntime);
+        }
+        return;
+      }
+      if (status === 'recovery_required') {
+        await this.recoverManagedTunnel();
+        return;
+      }
+      await this.tunnel.applyConfig(null);
+    } catch {
+      if (this.closed || this.linkGeneration !== generation) return;
+      // Keep the connector stopped while origin reconciliation fails, and retry with backoff.
+      await this.tunnel.applyConfig(null).catch(() => undefined);
+      const delayMs = Math.min(60_000, 5_000 * 2 ** Math.min(attempt, 4));
+      this.bootRetryTimer = setTimeout(() => {
+        this.bootRetryTimer = null;
+        void this.reconcileTunnelOnBoot(generation, attempt + 1);
+      }, delayMs);
+      this.bootRetryTimer.unref();
+    }
+  }
+
+  private signRecoveryProof(link: PersistedConnectLink, input: { action: 'register'; tunnelId: string } | { action: 'recover' }): { proof: string; origin: { localHttpHost: string; localHttpPort: number } } {
+    const local = parseLocalLoopbackOrigin(this.getLocalOrigin());
+    const nowSeconds = Math.floor(Date.now() / 1000);
+    const base = {
+      iss: `t3-env:${this.identity.environmentId}`,
+      aud: normalizeRelayIssuer(link.relayIssuer || link.relayUrl),
+      sub: this.identity.environmentId,
+      jti: randomUUID(),
+      iat: nowSeconds,
+      exp: nowSeconds + 60,
+      environmentId: this.identity.environmentId,
+      cloudUserId: link.cloudUserId,
+      origin: local.origin,
+    };
+    const payload = input.action === 'register'
+      ? { ...base, action: 'register', tunnelId: input.tunnelId }
+      : { ...base, action: 'recover' };
+    return {
+      proof: signRelayJwt({ privateKeyPem: this.identity.privateKeyPem, typ: RELAY_MANAGED_TUNNEL_RECOVERY_TYP, payload }),
+      origin: local.origin,
+    };
+  }
+
+  async registerManagedTunnelRecovery(): Promise<'ready' | 'recovery_required' | 'not_linked' | 'revoked'> {
+    const link = this.store.getLink();
+    if (!link || link.revoked || !link.endpointRuntime?.tunnelId) return 'not_linked';
+    const generation = this.linkGeneration;
+    const { proof, origin } = this.signRecoveryProof(link, { action: 'register', tunnelId: link.endpointRuntime.tunnelId });
+    try {
+      const response = await this.relayPost<{ status: 'ready' | 'recovery_required' }>({
+        url: `${normalizeRelayIssuer(link.relayUrl)}/v1/environments/${encodeURIComponent(this.identity.environmentId)}/tunnel/recovery`,
+        token: link.environmentCredential,
+        body: { cloudUserId: link.cloudUserId, tunnelId: link.endpointRuntime.tunnelId, origin, proof },
+      });
+      if (this.linkGeneration !== generation) return 'not_linked';
+      if (response.status === 'ready') {
+        const latest = this.store.getLink();
+        if (latest && !latest.revoked && latest.originPort !== origin.localHttpPort) {
+          this.store.saveLink({ ...latest, originPort: origin.localHttpPort });
+        }
+      }
+      return response.status;
+    } catch (error) {
+      if (this.linkGeneration !== generation) return 'not_linked';
+      if ((error as { statusCode?: number })?.statusCode === 401) {
+        this.store.markLinkRevoked();
+        await this.tunnel.applyConfig(null);
+        return 'revoked';
+      }
+      throw error;
+    }
+  }
+
+  async recoverManagedTunnel(): Promise<ConnectStatusSnapshot> {
+    const link = this.store.getLink();
+    if (!link || link.revoked) return this.status();
+    if (this.recoveryInFlight) return this.status();
+    const generation = this.linkGeneration;
+    this.recoveryInFlight = true;
+    try {
+      const { proof, origin } = this.signRecoveryProof(link, { action: 'recover' });
+      const recovered = await this.relayPost<{
+        endpoint: RelayManagedEndpoint;
+        endpointRuntime: RelayManagedEndpointRuntimeConfig;
+      }>({
+        url: `${normalizeRelayIssuer(link.relayUrl)}/v1/environments/${encodeURIComponent(this.identity.environmentId)}/tunnel`,
+        token: link.environmentCredential,
+        body: { cloudUserId: link.cloudUserId, origin, proof },
+        timeoutMs: 30_000,
+      });
+      if (this.closed || this.linkGeneration !== generation) {
+        return this.status();
+      }
+      const recoveredHttpUrl = normalizeRemoteHttpsBaseUrl(recovered.endpoint?.httpBaseUrl);
+      if (!recoveredHttpUrl) {
+        throw Object.assign(new Error('Relay returned an invalid tunnel endpoint.'), { statusCode: 502 });
+      }
+      const updated: PersistedConnectLink = {
+        ...link,
+        endpoint: { ...recovered.endpoint, httpBaseUrl: recoveredHttpUrl },
+        endpointRuntime: recovered.endpointRuntime,
+        originPort: origin.localHttpPort,
+        revoked: false,
+      };
+      this.clearBootRetryTimer();
+      this.store.saveLink(updated);
+      await this.tunnel.applyConfig(updated.endpointRuntime);
+      return this.status();
+    } catch (error) {
+      if (this.linkGeneration === generation && (error as { statusCode?: number })?.statusCode === 401) {
+        this.store.markLinkRevoked();
+        await this.tunnel.applyConfig(null);
+      }
+      throw error;
+    } finally {
+      this.recoveryInFlight = false;
+    }
+  }
+
+  /** Relay callback: `POST /api/t3-connect/health` */
+  answerHealthRequest(body: { proof?: string }): {
+    environmentId: string;
+    status: 'online';
+    descriptor: ExecutionEnvironmentDescriptor;
+    checkedAt: string;
+    proof: string;
+  } {
+    const link = this.store.getLink();
+    if (!link || link.revoked) {
+      throw Object.assign(new Error('Environment is not linked to Papilot Connect.'), { statusCode: 401 });
+    }
+    if (!body?.proof || typeof body.proof !== 'string') {
+      throw Object.assign(new Error('Missing relay health proof.'), { statusCode: 400 });
+    }
+    const nowMs = Date.now();
+    const nowSeconds = Math.floor(nowMs / 1000);
+    const verified = verifyRelayJwt<{
+      iss: string; aud: string; sub: string; jti: string; iat: number; exp: number;
+      environmentId: string; nonce: string; scope: string[];
+    }>({
+      publicKeyPem: link.cloudMintPublicKey,
+      token: body.proof,
+      typ: RELAY_HEALTH_REQUEST_TYP,
+      issuer: normalizeRelayIssuer(link.relayIssuer || link.relayUrl),
+      audience: `t3-env:${this.identity.environmentId}`,
+      nowSeconds,
+    });
+    if (
+      !verified.ok ||
+      verified.claims.environmentId !== this.identity.environmentId ||
+      verified.claims.sub !== link.cloudUserId ||
+      typeof verified.claims.nonce !== 'string' || !verified.claims.nonce.trim() ||
+      !Array.isArray(verified.claims.scope) || verified.claims.scope.length !== 1 || verified.claims.scope[0] !== 'environment:status' ||
+      !hasBoundedCloudProofLifetime({ iat: verified.claims.iat, exp: verified.claims.exp, nowSeconds })
+    ) {
+      throw Object.assign(new Error('Invalid relay health proof.'), { statusCode: 401 });
+    }
+    const replayOk = this.store.consumeReplayKeys([
+      `health-jti:${sha256Hex(verified.claims.jti)}`,
+      `health-nonce:${sha256Hex(verified.claims.nonce)}`,
+    ], nowMs);
+    if (!replayOk) {
+      throw Object.assign(new Error('Replayed relay health proof.'), { statusCode: 401 });
+    }
+
+    const descriptor = this.buildDescriptor();
+    const checkedAt = new Date(nowMs).toISOString();
+    const responseProof = signRelayJwt({
+      privateKeyPem: this.identity.privateKeyPem,
+      typ: RELAY_HEALTH_RESPONSE_TYP,
+      payload: {
+        iss: `t3-env:${this.identity.environmentId}`,
+        aud: normalizeRelayIssuer(link.relayIssuer || link.relayUrl),
+        sub: this.identity.environmentId,
+        jti: randomUUID(),
+        iat: nowSeconds,
+        exp: nowSeconds + 5 * 60,
+        environmentId: this.identity.environmentId,
+        requestNonce: verified.claims.nonce,
+        status: 'online',
+        descriptor,
+        checkedAt,
+      },
+    });
+    return {
+      environmentId: this.identity.environmentId,
+      status: 'online',
+      descriptor,
+      checkedAt,
+      proof: responseProof,
+    };
+  }
+
+  /** Relay callback: `POST /api/t3-connect/mint-credential` */
+  mintCredential(body: { proof?: string }): {
+    credential: string;
+    expiresAt: string;
+    proof: string;
+  } {
+    const link = this.store.getLink();
+    if (!link || link.revoked) {
+      throw Object.assign(new Error('Environment is not linked to Papilot Connect.'), { statusCode: 401 });
+    }
+    if (!body?.proof || typeof body.proof !== 'string') {
+      throw Object.assign(new Error('Missing relay mint proof.'), { statusCode: 400 });
+    }
+    const nowMs = Date.now();
+    const nowSeconds = Math.floor(nowMs / 1000);
+    const verified = verifyRelayJwt<{
+      iss: string; aud: string; sub: string; jti: string; iat: number; exp: number;
+      environmentId: string; clientProofKeyThumbprint: string; cnf: { jkt: string }; nonce: string; scope: string[];
+    }>({
+      publicKeyPem: link.cloudMintPublicKey,
+      token: body.proof,
+      typ: RELAY_MINT_REQUEST_TYP,
+      issuer: normalizeRelayIssuer(link.relayIssuer || link.relayUrl),
+      audience: `t3-env:${this.identity.environmentId}`,
+      nowSeconds,
+    });
+    if (
+      !verified.ok ||
+      verified.claims.environmentId !== this.identity.environmentId ||
+      verified.claims.sub !== link.cloudUserId ||
+      typeof verified.claims.clientProofKeyThumbprint !== 'string' || !verified.claims.clientProofKeyThumbprint.trim() ||
+      verified.claims.cnf?.jkt !== verified.claims.clientProofKeyThumbprint ||
+      typeof verified.claims.nonce !== 'string' || !verified.claims.nonce.trim() ||
+      !Array.isArray(verified.claims.scope) || verified.claims.scope.length !== 1 || verified.claims.scope[0] !== 'environment:connect' ||
+      !hasBoundedCloudProofLifetime({ iat: verified.claims.iat, exp: verified.claims.exp, nowSeconds })
+    ) {
+      throw Object.assign(new Error('Invalid relay mint proof.'), { statusCode: 401 });
+    }
+    const replayOk = this.store.consumeReplayKeys([
+      `mint-jti:${sha256Hex(verified.claims.jti)}`,
+      `mint-nonce:${sha256Hex(verified.claims.nonce)}`,
+    ], nowMs);
+    if (!replayOk) {
+      throw Object.assign(new Error('Replayed relay mint proof.'), { statusCode: 401 });
+    }
+
+    const issued = this.store.issueBootstrapCredential({
+      proofKeyThumbprint: verified.claims.clientProofKeyThumbprint,
+      cloudUserId: link.cloudUserId,
+      nowMs,
+    });
+    const responseProof = signRelayJwt({
+      privateKeyPem: this.identity.privateKeyPem,
+      typ: RELAY_MINT_RESPONSE_TYP,
+      payload: {
+        iss: `t3-env:${this.identity.environmentId}`,
+        aud: normalizeRelayIssuer(link.relayIssuer || link.relayUrl),
+        sub: this.identity.environmentId,
+        jti: randomUUID(),
+        iat: nowSeconds,
+        exp: issued.expiresAtSeconds,
+        environmentId: this.identity.environmentId,
+        clientProofKeyThumbprint: verified.claims.clientProofKeyThumbprint,
+        requestNonce: verified.claims.nonce,
+        credential: issued.credential,
+      },
+    });
+    return {
+      credential: issued.credential,
+      expiresAt: issued.expiresAt,
+      proof: responseProof,
+    };
+  }
+
+  /** Redeems a one-time DPoP-bound bootstrap credential for a 1-hour Connect session. */
+  redeemBootstrapCredential(input: {
+    credential: string;
+    dpopProof: string | undefined;
+    method: string;
+    url: string;
+    kind: 'cookie' | 'dpop';
+    userAgent?: string;
+  }): { token: string; session: ConnectSessionRecord } {
+    const link = this.store.getLink();
+    if (!link || link.revoked) {
+      throw Object.assign(new Error('Environment is not linked to Papilot Connect.'), { statusCode: 401 });
+    }
+    const nowMs = Date.now();
+    const dpop = verifyDpopProof({
+      proof: input.dpopProof,
+      method: input.method,
+      url: input.url,
+      nowEpochSeconds: Math.floor(nowMs / 1000),
+    });
+    if (!dpop.ok) {
+      throw Object.assign(new Error(dpop.reason), { statusCode: 401, dpopFailureReason: dpop.code });
+    }
+    // Validate the bootstrap credential BEFORE recording replay markers so unauthenticated floods
+    // with bogus credentials cannot evict legitimate replay entries.
+    if (!this.store.peekBootstrapCredential(input.credential, dpop.thumbprint, nowMs)) {
+      throw Object.assign(new Error('Connect credential is invalid, expired, or already used.'), { statusCode: 401 });
+    }
+    const replayKey = `dpop:${sha256Hex(`${dpop.thumbprint}:${dpop.jti}`)}`;
+    if (!this.store.consumeReplayKeys([replayKey], nowMs)) {
+      throw Object.assign(new Error('DPoP proof replayed.'), { statusCode: 401, dpopFailureReason: 'replay' });
+    }
+    const consumed = this.store.consumeBootstrapCredential(input.credential, dpop.thumbprint, nowMs);
+    if (!consumed) {
+      throw Object.assign(new Error('Connect credential is invalid, expired, or already used.'), { statusCode: 401 });
+    }
+    return this.store.createSession({
+      kind: input.kind,
+      proofKeyThumbprint: consumed.proofKeyThumbprint,
+      cloudUserId: consumed.cloudUserId,
+      userAgent: input.userAgent,
+      nowMs,
+    });
+  }
+
+  /** Authenticates an incoming HTTP request arriving over the Cloudflare Tunnel via session cookie or DPoP token. */
+  authenticateRequest(
+    headers: IncomingHttpHeaders,
+    method: string,
+    url: string,
+    options?: { requireSecureCookie?: boolean },
+  ): ConnectSessionRecord | null {
+    const link = this.store.getLink();
+    if (!link || link.revoked) return null;
+
+    const authHeader = typeof headers.authorization === 'string' ? headers.authorization.trim() : '';
+    if (/^DPoP\s+/i.test(authHeader)) {
+      const token = authHeader.replace(/^DPoP\s+/i, '').trim();
+      const session = this.store.lookupSession(token, 'dpop');
+      if (!session || session.cloudUserId !== link.cloudUserId) return null;
+      const nowMs = Date.now();
+      const dpop = verifyDpopProof({
+        proof: typeof headers.dpop === 'string' ? headers.dpop : undefined,
+        method,
+        url,
+        nowEpochSeconds: Math.floor(nowMs / 1000),
+        expectedThumbprint: session.proofKeyThumbprint,
+        expectedAccessToken: token,
+      });
+      if (!dpop.ok) return null;
+      const replayKey = `dpop:${sha256Hex(`${dpop.thumbprint}:${dpop.jti}`)}`;
+      if (!this.store.consumeReplayKeys([replayKey], nowMs)) return null;
+      return session;
+    }
+
+    const cookieToken = extractConnectCookie(headers, { requireSecure: options?.requireSecureCookie });
+    if (cookieToken) {
+      const session = this.store.lookupSession(cookieToken, 'cookie');
+      return session && session.cloudUserId === link.cloudUserId ? session : null;
+    }
+    return null;
+  }
+
+  async installCloudflared(): Promise<ConnectStatusSnapshot> {
+    await this.tunnel.installBinary();
+    return this.status();
+  }
+
+  revokeAllSessions(): number {
+    return this.store.revokeAllSessions();
+  }
+
+  async close(): Promise<void> {
+    this.closed = true;
+    this.linkGeneration += 1;
+    this.clearBootRetryTimer();
+    this.remoteProxy.clearAll();
+    await this.tunnel.close();
+  }
+}

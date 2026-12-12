@@ -40,8 +40,9 @@ import { gitOverview } from './git-overview.ts';
 import { findSkill, listedSkill, loadSkills } from './skills.ts';
 import { documentFormat } from './paper-format.ts';
 import { registerSkillRoutes } from './skill-routes.ts';
+import { SkillLibrary } from './skill-library.ts';
 import { registerMemoryRoutes } from './memory-routes.ts';
-import { type Listener, equals, guard } from './access.ts';
+import { type Listener, equals, getTunnelSession, guard } from './access.ts';
 import { isTaskReviewNote, isAgentId, isMarkKind, PRESET_QUICK_NOTES, QUICK_NOTE_LIMIT, type AgentId, type Annotation, type EvidenceMark, type LibraryReport, type AnnotationBatch, type AnnotationBatchResult, type NoteReturnState, type NoteSummary, type QuickNote, type SourceFile, type Task } from '../shared.ts';
 import type { SourceFileRead } from '../../engine/src/types.ts';
 import { parseGroupInstructions } from '../note-groups.ts';
@@ -66,6 +67,9 @@ import { findExecutable } from '../../bin/agent-paths.mjs';
 import { OverleafService } from './overleaf/service.ts';
 import { registerOverleafRoutes } from './overleaf/routes.ts';
 import { resolveHostChrome, type HostChromeConfig } from './host-chrome.ts';
+import type { ConnectService } from './connect/service.ts';
+import { isRemoteProxiedRequest, registerConnectRoutes } from './connect/routes.ts';
+import { isConnectTunnelRequest } from './security.ts';
 
 const importsByWorkspace = new WeakMap<Workspace, PaperImports>();
 const overleafByWorkspace = new WeakMap<Workspace, OverleafService>();
@@ -164,6 +168,7 @@ export interface AppOptions {
   library?: Library;
   singlePaper?: boolean;
   hostChrome?: HostChromeConfig | null;
+  connect?: ConnectService;
 }
 
 // Serve the local workspace, including authenticated personal Tailscale access.
@@ -238,7 +243,7 @@ export async function buildApp(options: AppOptions) {
   const buildSettingsChanged = (projectId: string) => changes.buildSettingsChanged(projectId);
   manuscripts.on('build-settings', buildSettingsChanged);
   app.addHook('onClose', async () => { manuscripts.off('build-settings', buildSettingsChanged); });
-  guard(app, { listener, csrf: options.csrf });
+  guard(app, { listener, csrf: options.csrf, connect: options.connect });
   const updateRequests = new WeakMap<object, () => void>();
   app.addHook('onRequest', async (request, reply) => {
     if (!options.updates || !/^\/(api|review)\//.test(request.url) || /^\/api\/(?:updates(?:\/|$)|health(?:\?|$)|events(?:\?|$)|state(?:\?|$))/.test(request.url)) return;
@@ -272,6 +277,7 @@ export async function buildApp(options: AppOptions) {
   // last pending change is decided ('decided' below).
   const WRITES = /^\/api\/projects\/:id\/git\/(?!history\/)|^\/review\/:projectId\/api\/changes\/(?:decide|undo)$/;
   app.addHook('onResponse', async (request, reply) => {
+    if (isRemoteProxiedRequest(request)) return;
     if (request.method !== 'POST' || reply.statusCode >= 400 || !WRITES.test(request.routeOptions.url || '')) return;
     const params = (request.params || {}) as Record<string, string>;
     refreshManuscript(params.projectId ?? params.id);
@@ -282,11 +288,21 @@ export async function buildApp(options: AppOptions) {
     const { message, statusCode, errorValues } = error as Error & { statusCode?: number; errorValues?: Record<string, string | number> };
     reply.code(statusCode || 400).send({ error: message, ...(errorValues && { errorValues }) });
   });
-  registerSkillRoutes(app, store);
+  const skillLibrary = new SkillLibrary();
+  registerSkillRoutes(app, store, skillLibrary);
   registerMemoryRoutes(app, store, () => workspace.memory, refreshManuscript);
   registerAiReviewRoutes(app, store, manuscripts);
   const project = (param = 'id') => ({ config: { resource: { project: param } } }), task = { config: { resource: { task: 'id' } } };
   registerOverleafRoutes(app, overleaf, () => project(), request => isLocalRequest(request.headers, listener.port));
+  if (options.connect) {
+    options.connect.bindSettingsSources({
+      store,
+      getMemory: () => workspace.memory,
+      skillLibrary,
+      onServerPreferencesChanged: () => workspace.syncPreferenceRuntimes(),
+    });
+    await registerConnectRoutes(app, options.connect, options.csrf, () => listener.port);
+  }
   app.addContentTypeParser('application/octet-stream', { parseAs: 'buffer' }, (_request, body, done) => done(null, body));
   app.register(async uploads => {
     uploads.removeContentTypeParser('application/octet-stream');
@@ -441,10 +457,15 @@ export async function buildApp(options: AppOptions) {
     // Check the backend environment (Linux when using WSL), again on each poll
     // so installing Git unlocks version management without a page reload.
     const host = resolveHostChrome(options.hostChrome, request.headers, request.raw.socket.remoteAddress);
+    const connectState = options.connect && !host ? {
+      ...options.connect.status(),
+      remote: isConnectTunnelRequest(request.headers, request.raw.socket.remoteAddress, options.connect.tunnelHostname()),
+    } : undefined;
     const body = JSON.stringify({
       ...workspace.snapshot(),
       ...(options.singlePaper ? { singlePaper: true as const } : {}),
       ...(host ? { host } : {}),
+      ...(connectState ? { connect: connectState } : {}),
       gitAvailable: Boolean(findExecutable('git')),
       overleaf: overleaf.state(),
       csrf: options.csrf,
@@ -562,7 +583,28 @@ export async function buildApp(options: AppOptions) {
   });
   const eventStreams = new Set<ServerResponse>();
   app.addHook('preClose', async () => { for (const stream of eventStreams) stream.end(); });
+  const SYNCED_SERVER_WRITES = /^\/api\/(?:quick-notes|quick-model|agent-settings|note-alternatives|indirect-changes|preferences\/|memory|skills|agents\/|collaboration|chatgpt-pro|tasks\/:id\/memory\/:suggestion)/;
+  const notifySettingsSyncDirty = () => {
+    options.connect?.bumpSyncRevision();
+    for (const stream of eventStreams) {
+      try { stream.write('event: settings-sync\ndata: {}\n\n'); } catch { /* Closed stream. */ }
+    }
+  };
+  if (options.connect) {
+    store.on('activity-change', notifySettingsSyncDirty);
+    app.addHook('preClose', async () => { store.off('activity-change', notifySettingsSyncDirty); });
+  }
+  app.addHook('onResponse', async (request, reply) => {
+    if (isRemoteProxiedRequest(request)) return;
+    if (!options.connect || !['POST', 'PUT', 'PATCH', 'DELETE'].includes(request.method) || reply.statusCode >= 400) return;
+    if (!SYNCED_SERVER_WRITES.test(request.routeOptions.url || '')) return;
+    notifySettingsSyncDirty();
+  });
   app.get('/api/events', (request, reply) => {
+    const tunnelSession = getTunnelSession(request);
+    if (tunnelSession && tunnelSession.expiresAtMs <= Date.now()) {
+      return reply.code(401).send({ error: 'Sign in with Papilot Connect to access this workspace.', connectAuthRequired: true });
+    }
     reply.hijack();
     eventStreams.add(reply.raw);
     reply.raw.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache, no-transform', Connection: 'keep-alive', 'X-Accel-Buffering': 'no' });
@@ -583,8 +625,23 @@ export async function buildApp(options: AppOptions) {
     overleaf.on('presence', presence);
     manuscripts.on('change', paper);
     const heartbeat = setInterval(() => reply.raw.write(': heartbeat\n\n'), 15000);
+    let sessionExpiryTimer: NodeJS.Timeout | undefined;
+    let offSessionRevoked: (() => void) | undefined;
+    if (tunnelSession && options.connect) {
+      const endForRevocation = () => {
+        if (!reply.raw.destroyed) reply.raw.end();
+      };
+      offSessionRevoked = options.connect.onSessionRevoked(revokedId => {
+        if (revokedId === null || revokedId === tunnelSession.id) endForRevocation();
+      });
+      const remainingMs = Math.max(0, tunnelSession.expiresAtMs - Date.now());
+      sessionExpiryTimer = setTimeout(endForRevocation, remainingMs);
+      sessionExpiryTimer.unref();
+    }
     reply.raw.once('close', () => {
       eventStreams.delete(reply.raw);
+      offSessionRevoked?.();
+      if (sessionExpiryTimer) clearTimeout(sessionExpiryTimer);
       clearInterval(heartbeat); if (timer) clearTimeout(timer); if (paperTimer) clearTimeout(paperTimer); if (presenceTimer) clearTimeout(presenceTimer); workspace.off('change', change); overleaf.off('change', change); overleaf.off('presence', presence); manuscripts.off('change', paper);
     });
   });
