@@ -8,6 +8,9 @@ _site/
 engine/node_modules
 engine/dist/
 engine/.cache/
+infra/relay/node_modules
+infra/relay/packages/*/node_modules
+infra/relay/.alchemy/
 test-results/
 .desktop/
 release/desktop/
