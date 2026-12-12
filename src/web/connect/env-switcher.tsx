@@ -7,7 +7,7 @@ import { Icon } from '../icons.tsx';
 import { setActiveRemoteScope } from '../storage.ts';
 import { useConnectAuth } from './provider.tsx';
 import { listRelayEnvironments, type RelayEnvironmentRecord } from './relay-client.ts';
-import { isAccountChangedError } from './session-cleanup.ts';
+import { beginConnectSwitch, isAccountChangedError, isCurrentConnectSwitch } from './session-cleanup.ts';
 import type { ConnectApi } from './connect-settings.tsx';
 
 export function ConnectEnvironmentSwitcher({
@@ -23,6 +23,7 @@ export function ConnectEnvironmentSwitcher({
   const [environments, setEnvironments] = useState<RelayEnvironmentRecord[]>([]);
   const [switching, setSwitching] = useState(false);
   const switchOpGenRef = useRef(0);
+  const localSwitchSeqRef = useRef(0);
 
   const activeRemote = connect.activeRemote ?? null;
 
@@ -79,7 +80,12 @@ export function ConnectEnvironmentSwitcher({
     if (switching) return;
     const initiatingUserId = activeAccountId;
     const opGen = switchOpGenRef.current;
-    const isSameUser = () => switchOpGenRef.current === opGen && (!initiatingUserId || activeAccountRef.current === initiatingUserId);
+    const localSeq = ++localSwitchSeqRef.current;
+    const switchId = beginConnectSwitch();
+    const isCurrentSwitch = () =>
+      isCurrentConnectSwitch(switchId)
+      && switchOpGenRef.current === opGen
+      && (!initiatingUserId || activeAccountRef.current === initiatingUserId);
     setSwitching(true);
     const blockToken = setSwitchingMutationsBlocked(t('Switching computers…'));
     try {
@@ -91,8 +97,9 @@ export function ConnectEnvironmentSwitcher({
           if (isAccountChangedError(tokenErr)) throw tokenErr;
         }
       }
-      if (!isSameUser()) {
+      if (!isCurrentSwitch()) {
         setSwitchingMutationsBlocked('', blockToken);
+        if (localSwitchSeqRef.current === localSeq && switchOpGenRef.current === opGen) setSwitching(false);
         return;
       }
       await api('/connect/remote/switch', {
@@ -100,16 +107,17 @@ export function ConnectEnvironmentSwitcher({
         ...(clerkToken ? { clerkToken } : {}),
         ...(environmentId && initiatingUserId ? { expectedUserId: initiatingUserId } : {}),
       });
-      if (!isSameUser()) {
+      if (!isCurrentSwitch()) {
         setSwitchingMutationsBlocked('', blockToken);
+        if (localSwitchSeqRef.current === localSeq && switchOpGenRef.current === opGen) setSwitching(false);
         return;
       }
       setActiveRemoteScope(environmentId);
       window.location.reload();
     } catch (error) {
       setSwitchingMutationsBlocked('', blockToken);
-      if (isSameUser()) {
-        setSwitching(false);
+      if (localSwitchSeqRef.current === localSeq && switchOpGenRef.current === opGen) setSwitching(false);
+      if (isCurrentSwitch()) {
         onError?.(error);
       }
     }

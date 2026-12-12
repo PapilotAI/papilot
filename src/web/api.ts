@@ -4,6 +4,7 @@ let activeEnvironmentId = '';
 let offlineMutationsBlockedReason = '';
 let switchingMutationsBlockedReason = '';
 let switchingMutationsBlockToken = 0;
+const switchingMutationBlocks = new Map<number, string>();
 
 export function getActiveEnvironmentId(): string {
   return activeEnvironmentId;
@@ -20,12 +21,18 @@ export function setOfflineMutationsBlocked(reason: string): void {
 export function setSwitchingMutationsBlocked(reason: string, ownerToken?: number): number {
   if (reason) {
     switchingMutationsBlockToken += 1;
+    switchingMutationBlocks.set(switchingMutationsBlockToken, reason);
     switchingMutationsBlockedReason = reason;
     return switchingMutationsBlockToken;
   }
-  if (ownerToken === undefined || ownerToken === switchingMutationsBlockToken) {
+  if (ownerToken === undefined) {
+    switchingMutationBlocks.clear();
     switchingMutationsBlockedReason = '';
+    return switchingMutationsBlockToken;
   }
+  switchingMutationBlocks.delete(ownerToken);
+  const remaining = [...switchingMutationBlocks.values()];
+  switchingMutationsBlockedReason = remaining.length > 0 ? remaining[remaining.length - 1]! : '';
   return switchingMutationsBlockToken;
 }
 

@@ -110,17 +110,20 @@ export class Store extends EventEmitter {
     const prevName = prev ? (JSON.parse(prev.data) as Project).name : undefined;
     this.db.prepare('INSERT INTO projects VALUES(?,?,?) ON CONFLICT(id) DO UPDATE SET path=excluded.path,data=excluded.data').run(p.id, p.path, JSON.stringify(p));
     if (prevName !== undefined && prevName !== p.name) {
-      const invalidated = this.db.prepare(
+      this.db.prepare(
         'DELETE FROM activity_sync_ledger WHERE key IN (SELECT key FROM activity_events WHERE project_id=? AND source_account_id IS NULL)',
-      ).run(p.id).changes;
-      if (invalidated > 0) this.emit('activity-change');
+      ).run(p.id);
+      const hasLocalActivity = Boolean(this.db.prepare(
+        'SELECT 1 FROM activity_events WHERE project_id=? AND source_account_id IS NULL LIMIT 1',
+      ).get(p.id));
+      if (hasLocalActivity) this.emit('activity-change');
     }
     this.emit('change');
   }
   removeProject(id: string) {
     this.project(id);
     const tasks = (this.db.prepare('SELECT id FROM tasks WHERE project_id=?').all(id) as { id: string }[]).map(row => row.id);
-    let invalidatedActivity = 0;
+    let hasLocalActivity = false;
     this.transaction(() => {
       // Only Papilot records are removed. Never finish review tasks or touch their files.
       this.db.prepare('INSERT OR IGNORE INTO deleted_tasks SELECT id, ? FROM tasks WHERE project_id=?').run(Date.now(), id);
@@ -130,13 +133,16 @@ export class Store extends EventEmitter {
       const clearPrefix = `annotation-clear:${id}:`;
       this.db.prepare('DELETE FROM settings WHERE substr(key,1,?)=?').run(clearPrefix.length, clearPrefix);
       for (const table of ['tasks', 'annotations', 'anchor_sources']) this.db.prepare(`DELETE FROM ${table} WHERE project_id=?`).run(id);
-      invalidatedActivity = Number(this.db.prepare(
+      this.db.prepare(
         'DELETE FROM activity_sync_ledger WHERE key IN (SELECT key FROM activity_events WHERE project_id=? AND source_account_id IS NULL)',
-      ).run(id).changes);
+      ).run(id);
+      hasLocalActivity = Boolean(this.db.prepare(
+        'SELECT 1 FROM activity_events WHERE project_id=? AND source_account_id IS NULL LIMIT 1',
+      ).get(id));
       this.db.prepare('DELETE FROM projects WHERE id=?').run(id);
     });
     for (const task of tasks) this.itemRevisions.delete(task);
-    if (invalidatedActivity > 0) this.emit('activity-change');
+    if (hasLocalActivity) this.emit('activity-change');
     this.emit('change');
   }
   // What the author wrote and decided in a paper's other tasks, newest first (see memory-learning.ts).

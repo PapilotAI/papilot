@@ -14450,3 +14450,580 @@ test('Astra Pass 22 regressions: checkpoint replay peer append/replace, failed i
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('Astra Pass 23 regressions: boundary-aware memory matching, initial 409 shared baseline peer edits, shared-baseline checkpoint peer changes, consecutive failed reconciliation, overlapping switch blocks, pending-cleanup notifications, and rename during first activity upload', async () => {
+  const {
+    beginConnectSwitch,
+    clearPendingConnectCleanup,
+    isCurrentConnectSwitch,
+    onPendingConnectCleanupChange,
+    readPendingConnectCleanup,
+    savePendingConnectCleanup,
+  } = await import('../src/web/connect/session-cleanup.ts');
+  const {
+    requestApi,
+    setSwitchingMutationsBlocked,
+  } = await import('../src/web/api.ts');
+
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'papilot-connect-p23-'));
+  const relayUrl = 'https://relay.pass23.local';
+  const csrf = 'csrf-p23';
+  const makeJwt = (sub: string) =>
+    `${Buffer.from(JSON.stringify({ alg: 'RS256', typ: 'JWT' })).toString('base64url')}.${Buffer.from(
+      JSON.stringify({ sub, exp: Math.floor(Date.now() / 1000) + 3600 }),
+    ).toString('base64url')}.sig`;
+  const decodeSub = (auth: string | null) => {
+    if (!auth?.startsWith('Bearer ')) return 'unknown';
+    try {
+      return (JSON.parse(Buffer.from(auth.slice(7).split('.')[1]!, 'base64url').toString('utf8')) as { sub?: string }).sub ?? 'unknown';
+    } catch { return 'unknown'; }
+  };
+
+  interface CloudBox {
+    version: number;
+    clearGeneration: number;
+    payload: Record<string, unknown> | null;
+    activity: Array<{
+      seq: number;
+      key: string;
+      at: number;
+      kind: string;
+      projectId: string | null;
+      projectName: string | null;
+      taskId: string | null;
+      agent: string | null;
+      model: string | null;
+      undoneAt: number | null;
+      data: Record<string, unknown>;
+      sourceDevice: string | null;
+      updatedAt: string;
+    }>;
+  }
+  const clouds = new Map<string, CloudBox>();
+  const getCloud = (sub: string): CloudBox => {
+    let box = clouds.get(sub);
+    if (!box) {
+      box = { version: 0, clearGeneration: 0, payload: null, activity: [] };
+      clouds.set(sub, box);
+    }
+    return box;
+  };
+  let onPostHook: ((sub: string, body: { expectedVersion: number; payload: Record<string, unknown> }) => '500' | 'lose-after-commit' | void) | null = null;
+  let onActivityPostHook: ((sub: string) => Promise<void> | void) | null = null;
+
+  const mockFetch: typeof fetch = async (input, init) => {
+    const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+    const parsed = new URL(url);
+    const method = (init?.method ?? 'GET').toUpperCase();
+    const headers = new Headers(init?.headers);
+    const sub = decodeSub(headers.get('authorization'));
+    const box = getCloud(sub);
+    if (parsed.pathname === '/v1/client/settings-sync' && method === 'GET') {
+      return new Response(JSON.stringify({
+        version: box.version,
+        clearGeneration: box.clearGeneration,
+        payload: box.payload,
+        updatedAt: box.version > 0 ? new Date().toISOString() : null,
+        updatedByDevice: box.version > 0 ? 'Peer' : null,
+      }), { status: 200, headers: { 'content-type': 'application/json' } });
+    }
+    if (parsed.pathname === '/v1/client/settings-sync' && method === 'POST') {
+      const body = JSON.parse(String(init?.body ?? '{}')) as { expectedVersion: number; payload: Record<string, unknown> };
+      const hookResult = onPostHook?.(sub, body);
+      if (hookResult === '500') {
+        return new Response(JSON.stringify({ error: 'temporary relay outage' }), {
+          status: 500,
+          headers: { 'content-type': 'application/json' },
+        });
+      }
+      if (body.expectedVersion !== box.version) {
+        return new Response(JSON.stringify({
+          error: 'version conflict',
+          version: box.version,
+          clearGeneration: box.clearGeneration,
+          payload: box.payload,
+          updatedAt: new Date().toISOString(),
+          updatedByDevice: 'Peer',
+        }), { status: 409, headers: { 'content-type': 'application/json' } });
+      }
+      box.version += 1;
+      box.payload = body.payload;
+      if (hookResult === 'lose-after-commit') {
+        throw new Error('simulated connection reset after relay commit');
+      }
+      return new Response(JSON.stringify({
+        version: box.version,
+        clearGeneration: box.clearGeneration,
+        updatedAt: new Date().toISOString(),
+        updatedByDevice: 'ThisMac',
+      }), { status: 200, headers: { 'content-type': 'application/json' } });
+    }
+    if (parsed.pathname === '/v1/client/activity-sync' && method === 'GET') {
+      const afterSeq = Number(parsed.searchParams.get('afterSeq') ?? '0');
+      const events = box.activity.filter(ev => ev.seq > afterSeq);
+      const nextSeq = box.activity.length > 0 ? box.activity[box.activity.length - 1]!.seq : afterSeq;
+      return new Response(JSON.stringify({
+        events,
+        nextSeq,
+        hasMore: false,
+        totalCount: box.activity.length,
+      }), { status: 200, headers: { 'content-type': 'application/json' } });
+    }
+    if (parsed.pathname === '/v1/client/activity-sync' && method === 'POST') {
+      await onActivityPostHook?.(sub);
+      const body = JSON.parse(String(init?.body ?? '{}')) as {
+        events?: Array<{
+          key: string;
+          at: number;
+          kind: string;
+          projectId: string | null;
+          projectName: string | null;
+          taskId: string | null;
+          agent: string | null;
+          model: string | null;
+          undoneAt: number | null;
+          data: Record<string, unknown>;
+        }>;
+      };
+      const incoming = body.events ?? [];
+      for (const ev of incoming) {
+        const nextSeq = (box.activity[box.activity.length - 1]?.seq ?? 0) + 1;
+        const existingIdx = box.activity.findIndex(item => item.key === ev.key);
+        const stored = {
+          ...ev,
+          seq: nextSeq,
+          sourceDevice: 'ThisMac',
+          updatedAt: new Date().toISOString(),
+        };
+        if (existingIdx >= 0) box.activity[existingIdx] = stored;
+        else box.activity.push(stored);
+      }
+      const latestSeq = box.activity[box.activity.length - 1]?.seq ?? 0;
+      return new Response(JSON.stringify({ accepted: incoming.length, latestSeq }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      });
+    }
+    return new Response(JSON.stringify({ error: `unexpected ${method} ${url}` }), { status: 404, headers: { 'content-type': 'application/json' } });
+  };
+
+  const dataDir = path.join(dir, 'host');
+  const memDir = path.join(dataDir, 'memory');
+  const skillsDir = path.join(dataDir, 'skills');
+  fs.mkdirSync(memDir, { recursive: true });
+  fs.mkdirSync(skillsDir, { recursive: true });
+  const runtime = await createRuntime(dataDir);
+  const memory = new Memory({ user: memDir });
+  const skillsLib = new SkillLibrary({ builtin: path.join(dataDir, 'builtin'), user: skillsDir });
+  const connect = new ConnectService({
+    dataDir,
+    version: '0.16.0',
+    label: 'Host-P23',
+    getLocalOrigin: () => 'http://127.0.0.1:7730',
+    config: {
+      enabled: true,
+      relayUrl,
+      clerkPublishableKey: 'pk_test_Y2xlcmsuZXhhbXBsZS5jb20k',
+      clerkFrontendApiUrl: '',
+      clerkJwtTemplate: 'papilot-relay',
+      clerkOAuthClientId: '',
+      hostedAppUrl: '',
+    },
+    store: runtime.store,
+    getMemory: () => memory,
+    skillLibrary: skillsLib,
+    fetcher: mockFetch,
+  });
+  const app = await buildApp({
+    store: runtime.store,
+    workspace: runtime.workspace,
+    manuscripts: runtime.manuscripts,
+    changes: runtime.changes,
+    serialGit: gitQueue(),
+    dist: path.join(dataDir, 'dist'),
+    version: '0.16.0',
+    connect,
+    csrf,
+    listener: { kind: 'local', port: 7730, publicOrigin: '', owner: '' },
+  });
+  connect.bindSettingsSources({ store: runtime.store, getMemory: () => memory, skillLibrary: skillsLib });
+
+  const memFile = path.join(memDir, 'memory.md');
+  const syncAny = connect.sync as unknown as { applyLocalMemory: (t: string, e?: string) => string };
+  const origApplyMem = syncAny.applyLocalMemory.bind(connect.sync);
+
+  try {
+    // --- 1a. P1 #1: Partial textual overlap ("Cite Smith" vs "Cite Smithson") must NOT drop peer contribution ---
+    const tok1a = makeJwt('user_p23_1a');
+    const c1a = getCloud('user_p23_1a');
+    c1a.version = 1;
+    c1a.payload = { schemaVersion: 1, preferences: { client: {}, server: {} }, shortcuts: { client: {} }, memory: 'REMOTE', skills: {} };
+    fs.writeFileSync(memFile, 'LOCAL', 'utf8');
+    let failWrite1a = true;
+    let injectEdit1a = false;
+    syncAny.applyLocalMemory = (text: string, expectedPrev?: string) => {
+      if (failWrite1a && text === 'REMOTE\n\nLOCAL') {
+        failWrite1a = false;
+        throw new Error('simulated disk error');
+      }
+      if (injectEdit1a && text === 'REMOTE\n\nLOCAL') {
+        injectEdit1a = false;
+        fs.writeFileSync(memFile, 'REMOTE\n\nCite Smithson', 'utf8');
+      }
+      return origApplyMem(text, expectedPrev);
+    };
+    try {
+      await app.inject({
+        method: 'POST',
+        url: '/api/connect/sync/now',
+        headers: { host: '127.0.0.1:7730', 'x-papilot-token': csrf },
+        payload: { clerkToken: tok1a, expectedUserId: 'user_p23_1a', mode: 'auto', strategy: 'merge', activate: true },
+      });
+      c1a.version += 1;
+      c1a.payload = { ...(c1a.payload ?? {}), memory: 'REMOTE\n\nLOCAL\n\nCite Smith' };
+      injectEdit1a = true;
+      const push1aFirst = await app.inject({
+        method: 'POST',
+        url: '/api/connect/sync/now',
+        headers: { host: '127.0.0.1:7730', 'x-papilot-token': csrf },
+        payload: { clerkToken: tok1a, expectedUserId: 'user_p23_1a', mode: 'push' },
+      });
+      assert.equal(push1aFirst.statusCode, 200, push1aFirst.body);
+      assert.equal(push1aFirst.json().hasPendingLocalChanges, true);
+      assert.equal((c1a.payload as { memory?: string }).memory, 'REMOTE\n\nLOCAL\n\nCite Smith');
+    } finally {
+      syncAny.applyLocalMemory = origApplyMem;
+    }
+    await app.inject({
+      method: 'POST',
+      url: '/api/connect/sync/now',
+      headers: { host: '127.0.0.1:7730', 'x-papilot-token': csrf },
+      payload: { clerkToken: tok1a, expectedUserId: 'user_p23_1a', mode: 'push' },
+    });
+    const final1a = (c1a.payload as { memory?: string }).memory ?? '';
+    assert.equal(final1a, 'Cite Smith\n\nREMOTE\n\nCite Smithson', 'P1 #1a: Both Cite Smith and Cite Smithson must be preserved without duplicating REMOTE or resurrecting LOCAL');
+
+    // --- 1b. P1 #1: Overlapping shared-memory peer replacement ("Use Python 3.1" -> "Use Python 3.13") must NOT slice substring ---
+    connect.clearConfirmedBrowserAccount();
+    connect.sync.resetSyncCursor();
+    const tok1b = makeJwt('user_p23_1b');
+    const c1b = getCloud('user_p23_1b');
+    c1b.version = 1;
+    c1b.payload = { schemaVersion: 1, preferences: { client: {}, server: {} }, shortcuts: { client: {} }, memory: 'Use Python 3.1', skills: {} };
+    fs.writeFileSync(memFile, 'Use Python 3.1', 'utf8');
+    onPostHook = (sub) => {
+      if (sub === 'user_p23_1b') return 'lose-after-commit';
+    };
+    try {
+      await app.inject({
+        method: 'POST',
+        url: '/api/connect/sync/now',
+        headers: { host: '127.0.0.1:7730', 'x-papilot-token': csrf },
+        payload: { clerkToken: tok1b, expectedUserId: 'user_p23_1b', mode: 'auto', strategy: 'merge', activate: true, clientSettings: { 'papilot:theme': 'dark' } },
+      });
+    } finally {
+      onPostHook = null;
+    }
+    c1b.version += 1;
+    c1b.payload = { ...(c1b.payload ?? {}), memory: 'Use Python 3.13' };
+    fs.writeFileSync(memFile, 'Use Java', 'utf8');
+    const retry1b = await app.inject({
+      method: 'POST',
+      url: '/api/connect/sync/now',
+      headers: { host: '127.0.0.1:7730', 'x-papilot-token': csrf },
+      payload: { clerkToken: tok1b, expectedUserId: 'user_p23_1b', mode: 'auto', strategy: 'merge', activate: true, clientSettings: { 'papilot:theme': 'dark' } },
+    });
+    assert.equal(retry1b.statusCode, 200, retry1b.body);
+    assert.equal((c1b.payload as { memory?: string }).memory, 'Use Python 3.13\n\nUse Java', 'P1 #1b: Overlapping replacement must stay intact (not 3\\n\\nUse Java)');
+
+    // --- 2. P2 #2: Initial 409 retry with unchanged shared memory adopts peer clear/replace/append without resurrecting OLD ---
+    for (const [suffix, peerMem] of [['clear', ''], ['replace', 'NEW'], ['append', 'OLD\n\nPEER']] as const) {
+      connect.clearConfirmedBrowserAccount();
+      connect.sync.resetSyncCursor();
+      const sub = `user_p23_2_${suffix}`;
+      const tok = makeJwt(sub);
+      const box = getCloud(sub);
+      box.version = 1;
+      box.payload = { schemaVersion: 1, preferences: { client: {}, server: {} }, shortcuts: { client: {} }, memory: 'OLD', skills: {} };
+      fs.writeFileSync(memFile, 'OLD', 'utf8');
+      let fired = false;
+      onPostHook = (s) => {
+        if (s === sub && !fired) {
+          fired = true;
+          box.version = 2;
+          box.payload = { schemaVersion: 1, preferences: { client: {}, server: {} }, shortcuts: { client: {} }, memory: peerMem, skills: {} };
+        }
+      };
+      try {
+        const res = await app.inject({
+          method: 'POST',
+          url: '/api/connect/sync/now',
+          headers: { host: '127.0.0.1:7730', 'x-papilot-token': csrf },
+          payload: { clerkToken: tok, expectedUserId: sub, mode: 'auto', strategy: 'merge', activate: true, clientSettings: { 'papilot:theme': 'dark' } },
+        });
+        assert.equal(res.statusCode, 200, res.body);
+      } finally {
+        onPostHook = null;
+      }
+      assert.equal(fs.readFileSync(memFile, 'utf8'), peerMem, `P2 #2 (${suffix}): Disk must adopt peer memory`);
+      assert.equal((box.payload as { memory?: string }).memory, peerMem, `P2 #2 (${suffix}): Cloud must keep peer memory without resurrecting OLD`);
+    }
+
+    // --- 3a. P2 #3a: Lost first POST on shared OLD + unchanged local + peer clears cloud -> adopts '' ---
+    connect.clearConfirmedBrowserAccount();
+    connect.sync.resetSyncCursor();
+    const tok3a = makeJwt('user_p23_3a');
+    const c3a = getCloud('user_p23_3a');
+    c3a.version = 1;
+    c3a.payload = { schemaVersion: 1, preferences: { client: {}, server: {} }, shortcuts: { client: {} }, memory: 'OLD', skills: {} };
+    fs.writeFileSync(memFile, 'OLD', 'utf8');
+    onPostHook = (s) => (s === 'user_p23_3a' ? 'lose-after-commit' : undefined);
+    try {
+      await app.inject({
+        method: 'POST',
+        url: '/api/connect/sync/now',
+        headers: { host: '127.0.0.1:7730', 'x-papilot-token': csrf },
+        payload: { clerkToken: tok3a, expectedUserId: 'user_p23_3a', mode: 'auto', strategy: 'merge', activate: true, clientSettings: { 'papilot:theme': 'dark' } },
+      });
+    } finally {
+      onPostHook = null;
+    }
+    c3a.version += 1;
+    c3a.payload = { ...(c3a.payload ?? {}), memory: '' };
+    const retry3a = await app.inject({
+      method: 'POST',
+      url: '/api/connect/sync/now',
+      headers: { host: '127.0.0.1:7730', 'x-papilot-token': csrf },
+      payload: { clerkToken: tok3a, expectedUserId: 'user_p23_3a', mode: 'auto', strategy: 'merge', activate: true, clientSettings: { 'papilot:theme': 'dark' } },
+    });
+    assert.equal(retry3a.statusCode, 200, retry3a.body);
+    assert.equal(fs.readFileSync(memFile, 'utf8'), '', 'P2 #3a: Unchanged local must adopt peer clear');
+    assert.equal((c3a.payload as { memory?: string }).memory, '', 'P2 #3a: Must NOT republish OLD over peer clear');
+
+    // --- 3b. P2 #3b: Shared keep\ndelete shortened to keep during 409 + failed Attempt 2 + peer appends PEER -> PEER\n\nkeep ---
+    connect.clearConfirmedBrowserAccount();
+    connect.sync.resetSyncCursor();
+    const tok3b = makeJwt('user_p23_3b');
+    const c3b = getCloud('user_p23_3b');
+    c3b.version = 1;
+    c3b.payload = { schemaVersion: 1, preferences: { client: {}, server: {} }, shortcuts: { client: {} }, memory: 'keep\ndelete', skills: {} };
+    fs.writeFileSync(memFile, 'keep\ndelete', 'utf8');
+    let p3bCount = 0;
+    onPostHook = (s) => {
+      if (s !== 'user_p23_3b') return;
+      p3bCount += 1;
+      if (p3bCount === 1) {
+        c3b.version = 2;
+        c3b.payload = { schemaVersion: 1, preferences: { client: { 'papilot:language': 'fr' }, server: {} }, shortcuts: { client: {} }, memory: 'keep\ndelete', skills: {} };
+        fs.writeFileSync(memFile, 'keep', 'utf8');
+      } else if (p3bCount === 2) {
+        return '500';
+      }
+    };
+    try {
+      const fail3b = await app.inject({
+        method: 'POST',
+        url: '/api/connect/sync/now',
+        headers: { host: '127.0.0.1:7730', 'x-papilot-token': csrf },
+        payload: { clerkToken: tok3b, expectedUserId: 'user_p23_3b', mode: 'auto', strategy: 'merge', activate: true, clientSettings: { 'papilot:theme': 'dark' } },
+      });
+      assert.equal(fail3b.statusCode, 502);
+    } finally {
+      onPostHook = null;
+    }
+    c3b.version = 3;
+    c3b.payload = { ...(c3b.payload ?? {}), memory: 'keep\ndelete\n\nPEER' };
+    const retry3b = await app.inject({
+      method: 'POST',
+      url: '/api/connect/sync/now',
+      headers: { host: '127.0.0.1:7730', 'x-papilot-token': csrf },
+      payload: { clerkToken: tok3b, expectedUserId: 'user_p23_3b', mode: 'auto', strategy: 'merge', activate: true, clientSettings: { 'papilot:theme': 'dark' } },
+    });
+    assert.equal(retry3b.statusCode, 200, retry3b.body);
+    assert.equal(fs.readFileSync(memFile, 'utf8'), 'PEER\n\nkeep', 'P2 #3b: Deleted line must NOT be resurrected on disk');
+    assert.equal((c3b.payload as { memory?: string }).memory, 'PEER\n\nkeep', 'P2 #3b: Must upload PEER\\n\\nkeep without delete');
+
+    // --- 4. P2 #4: Second failed checkpoint reconciliation retains acknowledged provenance across peer appends ---
+    connect.clearConfirmedBrowserAccount();
+    connect.sync.resetSyncCursor();
+    const tok4 = makeJwt('user_p23_4');
+    const c4 = getCloud('user_p23_4');
+    c4.version = 1;
+    c4.payload = { schemaVersion: 1, preferences: { client: {}, server: {} }, shortcuts: { client: {} }, memory: 'REMOTE', skills: {} };
+    fs.writeFileSync(memFile, 'LOCAL', 'utf8');
+    let failCount4 = 0;
+    syncAny.applyLocalMemory = (text: string, expectedPrev?: string) => {
+      if (failCount4 < 2) {
+        failCount4 += 1;
+        throw new Error(`simulated disk error #${failCount4}`);
+      }
+      return origApplyMem(text, expectedPrev);
+    };
+    try {
+      await app.inject({
+        method: 'POST',
+        url: '/api/connect/sync/now',
+        headers: { host: '127.0.0.1:7730', 'x-papilot-token': csrf },
+        payload: { clerkToken: tok4, expectedUserId: 'user_p23_4', mode: 'auto', strategy: 'merge', activate: true },
+      });
+      c4.version += 1;
+      c4.payload = { ...(c4.payload ?? {}), memory: 'REMOTE\n\nLOCAL\n\nPEER' };
+      fs.writeFileSync(memFile, 'REMOTE\n\nREVISED', 'utf8');
+      await app.inject({
+        method: 'POST',
+        url: '/api/connect/sync/now',
+        headers: { host: '127.0.0.1:7730', 'x-papilot-token': csrf },
+        payload: { clerkToken: tok4, expectedUserId: 'user_p23_4', mode: 'push' },
+      });
+      assert.equal(failCount4, 2, 'Both initial write and first reconciliation write must have failed');
+    } finally {
+      syncAny.applyLocalMemory = origApplyMem;
+    }
+    c4.version += 1;
+    c4.payload = { ...(c4.payload ?? {}), memory: 'REMOTE\n\nLOCAL\n\nPEER\n\nPEER2' };
+    fs.writeFileSync(memFile, 'FINAL', 'utf8');
+    const retry4 = await app.inject({
+      method: 'POST',
+      url: '/api/connect/sync/now',
+      headers: { host: '127.0.0.1:7730', 'x-papilot-token': csrf },
+      payload: { clerkToken: tok4, expectedUserId: 'user_p23_4', mode: 'push' },
+    });
+    assert.equal(retry4.statusCode, 200, retry4.body);
+    assert.equal(fs.readFileSync(memFile, 'utf8'), 'REMOTE\n\nPEER\n\nPEER2\n\nFINAL', 'P2 #4: Consecutive failed reconciliation must NOT resurrect LOCAL');
+    assert.equal((c4.payload as { memory?: string }).memory, 'REMOTE\n\nPEER\n\nPEER2\n\nFINAL');
+
+    // --- 5. P2 #5: Overlapping switches keep mutations blocked until ALL active switches release AND supersede older switch ---
+    const switchX = beginConnectSwitch();
+    const tokenX = setSwitchingMutationsBlocked('Switching to X…');
+    const switchY = beginConnectSwitch();
+    const tokenY = setSwitchingMutationsBlocked('Switching to Y…');
+    assert.equal(isCurrentConnectSwitch(switchX), false, 'P2 #5: Older switch X must be superseded by newer switch Y');
+    assert.equal(isCurrentConnectSwitch(switchY), true);
+    // Reverse completion order: Y fails and releases tokenY while X is still pending!
+    setSwitchingMutationsBlocked('', tokenY);
+    await assert.rejects(
+      () => requestApi('/settings', 'tok', { foo: 1 }),
+      /Switching to X/,
+      'P2 #5: Releasing Y must keep mutations blocked while X is still pending',
+    );
+    setSwitchingMutationsBlocked('', tokenX);
+
+    // --- 6. P2 #6: Same-tab pending-cleanup subscription notifies immediately on save and clear ---
+    const memStorage = new Map<string, string>();
+    const prevStorage = (globalThis as { localStorage?: unknown }).localStorage;
+    const prevWindow = (globalThis as { window?: unknown }).window;
+    const listeners = new Map<string, Set<() => void>>();
+    (globalThis as { localStorage?: unknown }).localStorage = {
+      getItem: (k: string) => memStorage.get(k) ?? null,
+      setItem: (k: string, v: string) => { memStorage.set(k, v); },
+      removeItem: (k: string) => { memStorage.delete(k); },
+      clear: () => { memStorage.clear(); },
+      get length() { return memStorage.size; },
+      key: (i: number) => [...memStorage.keys()][i] ?? null,
+    };
+    (globalThis as { window?: unknown }).window = {
+      addEventListener: (ev: string, fn: () => void) => {
+        if (!listeners.has(ev)) listeners.set(ev, new Set());
+        listeners.get(ev)!.add(fn);
+      },
+      removeEventListener: (ev: string, fn: () => void) => { listeners.get(ev)?.delete(fn); },
+      dispatchEvent: (ev: Event) => {
+        for (const fn of listeners.get(ev.type) ?? []) fn();
+        return true;
+      },
+    };
+    try {
+      const seen: Array<string | null> = [];
+      const unsub = onPendingConnectCleanupChange(() => {
+        seen.push(readPendingConnectCleanup()?.message ?? null);
+      });
+      savePendingConnectCleanup({
+        reason: 'signout',
+        accountId: 'user_A',
+        environmentId: 'env-1',
+        steps: { authSignedOut: true },
+        message: 'Unlink failed',
+      });
+      clearPendingConnectCleanup();
+      unsub();
+      assert.deepEqual(seen, ['Unlink failed', null], 'P2 #6: Pending cleanup change notifications must fire on save and clear');
+    } finally {
+      (globalThis as { localStorage?: unknown }).localStorage = prevStorage;
+      (globalThis as { window?: unknown }).window = prevWindow;
+    }
+
+    // --- 7. P2 #7: Project rename during first activity upload emits activity-change AND prevents stale acknowledgment ---
+    connect.clearConfirmedBrowserAccount();
+    connect.sync.resetSyncCursor();
+    const tok7 = makeJwt('user_p23_7');
+    const c7 = getCloud('user_p23_7');
+    const projPath7 = path.join(dir, 'paper-rename-p23');
+    fs.mkdirSync(projPath7, { recursive: true });
+    const projId7 = 'proj-rename-p23';
+    runtime.store.saveProject({
+      id: projId7,
+      name: 'Old First',
+      path: projPath7,
+      createdAt: Date.now(),
+    });
+    const evKey7 = 'turn:rename-first-upload';
+    runtime.store.recordActivity({
+      key: evKey7,
+      at: Date.now(),
+      kind: 'agent_turn',
+      projectId: projId7,
+      taskId: 'task-7',
+      agent: 'codex',
+      model: 'gpt-5',
+      data: { role: 'edit', status: 'done' },
+    });
+    let activityChanges7 = 0;
+    const onActChange7 = () => { activityChanges7 += 1; };
+    runtime.store.on('activity-change', onActChange7);
+    let renamedDuringFirstUpload = false;
+    onActivityPostHook = (sub) => {
+      if (sub === 'user_p23_7' && !renamedDuringFirstUpload) {
+        renamedDuringFirstUpload = true;
+        runtime.store.saveProject({
+          id: projId7,
+          name: 'New First',
+          path: projPath7,
+          createdAt: Date.now(),
+        });
+      }
+    };
+    try {
+      const act7 = await app.inject({
+        method: 'POST',
+        url: '/api/connect/sync/now',
+        headers: { host: '127.0.0.1:7730', 'x-papilot-token': csrf },
+        payload: { clerkToken: tok7, expectedUserId: 'user_p23_7', mode: 'auto', strategy: 'merge', activate: true },
+      });
+      assert.equal(act7.statusCode, 200, act7.body);
+      assert.equal(renamedDuringFirstUpload, true);
+      assert.equal(activityChanges7, 1, 'P2 #7: Project rename during first upload must emit activity-change even with empty ledger');
+      assert.equal(c7.activity.find(e => e.key === evKey7)?.projectName, 'Old First');
+    } finally {
+      onActivityPostHook = null;
+      runtime.store.off('activity-change', onActChange7);
+    }
+    const push7 = await app.inject({
+      method: 'POST',
+      url: '/api/connect/sync/now',
+      headers: { host: '127.0.0.1:7730', 'x-papilot-token': csrf },
+      payload: { clerkToken: tok7, expectedUserId: 'user_p23_7', mode: 'push' },
+    });
+    assert.equal(push7.statusCode, 200, push7.body);
+    assert.equal(push7.json().action, 'pushed', 'P2 #7: Follow-up push must upload renamed projectName because stale acknowledgment was skipped');
+    assert.equal(c7.activity.find(e => e.key === evKey7)?.projectName, 'New First');
+  } finally {
+    setSwitchingMutationsBlocked('');
+    onPostHook = null;
+    onActivityPostHook = null;
+    await connect.close();
+    await app.close();
+    await runtime.workspace.close();
+    runtime.store.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

@@ -13,6 +13,37 @@ import {
 export type ConnectApi = <T = any>(route: string, body?: unknown) => Promise<T>;
 
 const PENDING_CLEANUP_KEY = 'papilot:connect:pending-cleanup';
+const PENDING_CLEANUP_EVENT = 'papilot:connect-pending-cleanup-changed';
+let activeConnectSwitchSeq = 0;
+
+function notifyPendingCleanupChanged(): void {
+  try {
+    if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function') {
+      window.dispatchEvent(new Event(PENDING_CLEANUP_EVENT));
+    }
+  } catch { /* ignore */ }
+}
+
+export function onPendingConnectCleanupChange(listener: () => void): () => void {
+  if (typeof window === 'undefined' || typeof window.addEventListener !== 'function') {
+    return () => undefined;
+  }
+  window.addEventListener(PENDING_CLEANUP_EVENT, listener);
+  return () => window.removeEventListener(PENDING_CLEANUP_EVENT, listener);
+}
+
+/**
+ * Coordinates environment switches across all UI entry points (sidebar switcher and Connect settings)
+ * so an older in-flight switch is superseded when a newer switch or sign-out begins.
+ */
+export function beginConnectSwitch(): number {
+  activeConnectSwitchSeq += 1;
+  return activeConnectSwitchSeq;
+}
+
+export function isCurrentConnectSwitch(switchId: number): boolean {
+  return activeConnectSwitchSeq === switchId;
+}
 
 export interface PendingConnectCleanup {
   reason: 'signout' | 'delete-account';
@@ -54,10 +85,12 @@ export function readPendingConnectCleanup(): PendingConnectCleanup | null {
 
 export function savePendingConnectCleanup(record: PendingConnectCleanup): void {
   try { browserStorage.setItem(PENDING_CLEANUP_KEY, JSON.stringify(record)); } catch { /* ignore */ }
+  notifyPendingCleanupChanged();
 }
 
 export function clearPendingConnectCleanup(): void {
   try { browserStorage.removeItem(PENDING_CLEANUP_KEY); } catch { /* ignore */ }
+  notifyPendingCleanupChanged();
 }
 
 export function pendingCleanupAppliesTo(
@@ -132,6 +165,7 @@ export async function signOutConnectSession({
 
   try {
     assertNotTakenOverByOtherAccount();
+    beginConnectSwitch();
     if (connect.remote) {
       try {
         const res = await fetch('/api/connect/logout', { method: 'POST', credentials: 'same-origin' });

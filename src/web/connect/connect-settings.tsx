@@ -15,8 +15,11 @@ import {
   type RelayEnvironmentRecord,
 } from './relay-client.ts';
 import {
+  beginConnectSwitch,
   clearPendingConnectCleanup,
   isAccountChangedError,
+  isCurrentConnectSwitch,
+  onPendingConnectCleanupChange,
   pendingCleanupAppliesTo,
   readPendingConnectCleanup,
   savePendingConnectCleanup,
@@ -166,6 +169,20 @@ export function ConnectSettings({
       if (envLoadSeqRef.current === seq) setEnvLoading(false);
     }
   }, [auth.signedIn, auth.user?.id, connect.relayUrl, connect.clerkJwtTemplate]);
+
+  useEffect(() => {
+    const syncPending = () => setPendingCleanup(readPendingConnectCleanup());
+    syncPending();
+    const unsub = onPendingConnectCleanupChange(syncPending);
+    const onStorage = (event: StorageEvent) => {
+      if (!event.key || event.key === 'papilot:connect:pending-cleanup') syncPending();
+    };
+    window.addEventListener('storage', onStorage);
+    return () => {
+      unsub();
+      window.removeEventListener('storage', onStorage);
+    };
+  }, []);
 
   useEffect(() => {
     if (auth.signedIn) {
@@ -560,7 +577,11 @@ export function ConnectSettings({
   async function switchToEnvironment(environmentId: string | null) {
     const initiatingUserId = auth.user?.id ?? null;
     const opGen = ownerOpGenRef.current;
-    const isSameUser = () => ownerOpGenRef.current === opGen && (!initiatingUserId || activeUserIdRef.current === initiatingUserId);
+    const switchId = beginConnectSwitch();
+    const isCurrentSwitch = () =>
+      isCurrentConnectSwitch(switchId)
+      && ownerOpGenRef.current === opGen
+      && (!initiatingUserId || activeUserIdRef.current === initiatingUserId);
     setBusy(environmentId ? `switch:${environmentId}` : 'switch:local');
     setError('');
     const blockToken = setSwitchingMutationsBlocked(t('Switching computers…'));
@@ -573,7 +594,7 @@ export function ConnectSettings({
           if (isAccountChangedError(tokenErr)) throw tokenErr;
         }
       }
-      if (!isSameUser()) {
+      if (!isCurrentSwitch()) {
         setSwitchingMutationsBlocked('', blockToken);
         return;
       }
@@ -582,7 +603,7 @@ export function ConnectSettings({
         ...(clerkToken ? { clerkToken } : {}),
         ...(environmentId && initiatingUserId ? { expectedUserId: initiatingUserId } : {}),
       });
-      if (!isSameUser()) {
+      if (!isCurrentSwitch()) {
         setSwitchingMutationsBlocked('', blockToken);
         return;
       }
@@ -590,7 +611,7 @@ export function ConnectSettings({
       window.location.reload();
     } catch (e) {
       setSwitchingMutationsBlocked('', blockToken);
-      if (isSameUser()) {
+      if (isCurrentSwitch()) {
         setError(e instanceof Error ? e.message : String(e));
         setBusy('');
       }
