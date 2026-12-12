@@ -70,7 +70,7 @@ test('a save replaces the file, keeps line endings, reports the changed lines, a
     assert.equal(crlf.base, null, 'a file that was never committed has no base');
     await saveSource('paper', root, { id: 'edit-3', file: 'crlf.tex', revision: crlf.revision, text: 'alpha\nBETA\nmore\ngamma' });
     assert.deepEqual(fs.readFileSync(path.join(root, 'crlf.tex')), Buffer.from('\uFEFFalpha\r\nBETA\r\nmore\r\ngamma'), 'CRLF and the byte order mark survive');
-    git('add', 'crlf.tex'); git('-c', 'user.name=Test', '-c', 'user.email=test@localhost', 'commit', '-qm', 'BOM');
+    git('-c', 'core.autocrlf=false', 'add', 'crlf.tex'); git('-c', 'user.name=Test', '-c', 'user.email=test@localhost', 'commit', '-qm', 'BOM');
     const committedBom = await readFile(root, 'crlf.tex');
     assert.equal(committedBom.text, 'alpha\r\nBETA\r\nmore\r\ngamma');
     assert.equal(committedBom.base, 'alpha\r\nBETA\r\nmore\r\ngamma', 'committed base omits the leading BOM to match editor text');
