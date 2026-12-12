@@ -3,7 +3,7 @@ import { setSwitchingMutationsBlocked } from '../api.ts';
 import { t } from '../i18n.ts';
 import { browserStorage } from '../storage.ts';
 import { canUseBrowserClerk, type ConnectAuthValue } from './provider.tsx';
-import { clearClientSyncBaseline } from './settings-sync.ts';
+import { clearClientSyncBaseline, clearPendingAccountTransition } from './settings-sync.ts';
 
 export type ConnectApi = <T = any>(route: string, body?: unknown) => Promise<T>;
 
@@ -246,6 +246,7 @@ export async function signOutConnectSession({
       throw cleanupErrors[0]!;
     }
     clearPendingConnectCleanup();
+    clearPendingAccountTransition();
     clearClientSyncBaseline();
     return { clearedRemoteCookie };
   } catch (error) {

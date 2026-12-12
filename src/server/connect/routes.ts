@@ -481,7 +481,7 @@ export async function registerConnectRoutes(
       expectedUserId?: string;
       previousUserId?: string;
     };
-    return connect.confirmAccountTransition({
+    return await connect.confirmAccountTransition({
       clerkToken: typeof body.clerkToken === 'string' ? body.clerkToken.trim() : undefined,
       expectedUserId: typeof body.expectedUserId === 'string' ? body.expectedUserId.trim() : undefined,
       previousUserId: typeof body.previousUserId === 'string' ? body.previousUserId.trim() : undefined,

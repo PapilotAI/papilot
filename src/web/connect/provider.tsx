@@ -100,12 +100,14 @@ export function canUseBrowserClerk(publishableKey: string): boolean {
  */
 export function ConnectAuthProvider({
   publishableKey,
+  clerkJwtTemplate,
   dark,
   remote = false,
   api,
   children,
 }: {
   publishableKey: string;
+  clerkJwtTemplate?: string;
   dark: boolean;
   remote?: boolean;
   api?: ConnectApiFn;
@@ -165,6 +167,7 @@ export function ConnectAuthProvider({
             ) : (
               <BrowserClerkShell
                 publishableKey={key}
+                clerkJwtTemplate={clerkJwtTemplate}
                 dark={dark}
                 api={!remote ? api : undefined}
                 onSignOut={clearRelayDpopTokenCache}

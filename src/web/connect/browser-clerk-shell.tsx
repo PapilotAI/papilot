@@ -4,12 +4,14 @@ import type { ConnectApiFn, ConnectAuthValue } from './provider.tsx';
 
 export default function BrowserClerkShell({
   publishableKey,
+  clerkJwtTemplate,
   dark,
   api,
   onSignOut,
   onAuthChange,
 }: {
   publishableKey: string;
+  clerkJwtTemplate?: string;
   dark: boolean;
   api?: ConnectApiFn;
   onSignOut: () => void;
@@ -17,7 +19,12 @@ export default function BrowserClerkShell({
 }) {
   return (
     <ClerkProvider publishableKey={publishableKey} appearance={clerkAppearance(dark)}>
-      <ClerkAuthBridge api={api} onSignOut={onSignOut} onAuthChange={onAuthChange} />
+      <ClerkAuthBridge
+        api={api}
+        clerkJwtTemplate={clerkJwtTemplate}
+        onSignOut={onSignOut}
+        onAuthChange={onAuthChange}
+      />
     </ClerkProvider>
   );
 }

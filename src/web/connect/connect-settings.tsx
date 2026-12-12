@@ -25,8 +25,8 @@ import {
   type PendingConnectCleanup,
 } from './session-cleanup.ts';
 import {
-  awaitAccountTransition,
   clearCloudSync,
+  ensureAccountTransitionReady,
   previewCloudSync,
   runSettingsSync,
   type ClientSyncStrategy,
@@ -192,11 +192,17 @@ export function ConnectSettings({
     setConfirmRemoveId('');
     const currentUser = auth.user?.id ?? null;
     if (currentUser && !connect.remote) {
-      void awaitAccountTransition().then((transitioned) => {
-        if (transitioned && activeUserIdRef.current === currentUser) {
-          void onChangedRef.current().catch(() => undefined);
-        }
-      });
+      void ensureAccountTransitionReady(currentUser)
+        .then((transitioned) => {
+          if (transitioned && activeUserIdRef.current === currentUser) {
+            void onChangedRef.current().catch(() => undefined);
+          }
+        })
+        .catch((err) => {
+          if (activeUserIdRef.current === currentUser) {
+            setError(err instanceof Error ? err.message : String(err));
+          }
+        });
     }
     return () => {
       syncPreviewSeqRef.current += 1;
@@ -318,7 +324,7 @@ export function ConnectSettings({
     setError('');
     setConfirmClearSync(false);
     try {
-      await awaitAccountTransition();
+      await ensureAccountTransitionReady(initiatingUserId ?? undefined);
       if (syncPreviewSeqRef.current !== previewSeq || activeUserIdRef.current !== initiatingUserId) {
         return;
       }

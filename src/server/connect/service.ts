@@ -164,6 +164,8 @@ export class ConnectService {
   private onServerPreferencesChanged: (() => void) | null = null;
   private recoveryInFlight = false;
   private linkGeneration = 0;
+  private accountTransitionGeneration = 0;
+  private confirmedBrowserAccountId: string | null = null;
   private syncRevision = 0;
   private bootRetryTimer: NodeJS.Timeout | null = null;
   private closed = false;
@@ -282,24 +284,52 @@ export class ConnectService {
       ) {
         throw mismatchError();
       }
+      if (
+        this.confirmedBrowserAccountId
+        && accountId
+        && this.confirmedBrowserAccountId !== accountId
+        && !activeOAuthId
+      ) {
+        throw mismatchError();
+      }
+    }
+  }
+
+  private async verifyClerkTokenWithRelay(clerkToken: string): Promise<void> {
+    const relayUrl = this.config.relayUrl.replace(/\/+$/, '');
+    if (!this.config.enabled || !relayUrl) {
+      throw Object.assign(new Error('Papilot Connect relay URL is not configured.'), { statusCode: 400 });
+    }
+    const res = await this.fetcher(`${relayUrl}/v1/client/settings-sync`, {
+      method: 'GET',
+      headers: {
+        Authorization: `Bearer ${clerkToken}`,
+        Accept: 'application/json',
+      },
+      signal: AbortSignal.timeout(10_000),
+    });
+    if (res.status === 401 || res.status === 403) {
+      throw Object.assign(new Error('Sign in to Papilot Connect first.'), { statusCode: 401 });
+    }
+    if (!res.ok) {
+      const text = await res.text().catch(() => '');
+      throw Object.assign(new Error(text || `Settings sync failed (${res.status}).`), { statusCode: 502 });
     }
   }
 
   /**
    * Confirms an explicit browser Clerk account transition (e.g. A -> B without an intermediate
-   * sign-out), resetting the previous account's sync cursor and proxy sessions while refusing
-   * to proceed if a conflicting active OAuth session or unrevoked inbound link exists.
-   * Stale-tab background requests remain protected because this requires a live token for the
-   * new account and matching `previousUserId` provenance.
+   * sign-out). Validates the new account's live token authoritatively against Relay, re-checks
+   * ownership invariants after the async call, invalidates any in-flight link/sync operations
+   * and outbound proxy sessions (even when no sync cursor existed yet), resets the previous
+   * sync cursor for fresh consent, and binds confirmed browser ownership to the new account so
+   * delayed requests from the previous account cannot race into the gap.
    */
-  confirmAccountTransition(input: {
+  async confirmAccountTransition(input: {
     clerkToken?: string;
     expectedUserId?: string;
     previousUserId?: string;
-  }): { status: ConnectStatusSnapshot; sync: ReturnType<SettingsSyncService['status']> } {
-    if (this.isSignOutInProgress()) {
-      throw Object.assign(new Error('Sign-out is in progress. Try again in a moment.'), { statusCode: 409 });
-    }
+  }): Promise<{ status: ConnectStatusSnapshot; sync: ReturnType<SettingsSyncService['status']> }> {
     const mismatchError = () => Object.assign(
       new Error('The signed-in Papilot Connect account changed. Refresh and try again.'),
       { statusCode: 409 },
@@ -312,20 +342,43 @@ export class ConnectService {
     }
     const newUserId = sub;
     if (expected && sub !== expected) throw mismatchError();
-    this.assertTokenMatchesActiveSession(clerkToken, newUserId);
-    const activeLink = this.store.getLink();
-    if (activeLink && !activeLink.revoked && activeLink.cloudUserId && activeLink.cloudUserId !== newUserId) {
-      throw mismatchError();
-    }
-    const currentSyncOwner = this.sync.accountId();
     const prevUserId = input.previousUserId?.trim() || '';
-    if (currentSyncOwner && currentSyncOwner !== newUserId) {
-      if (!prevUserId || prevUserId !== currentSyncOwner) {
+
+    const validatePreconditions = () => {
+      if (this.isSignOutInProgress()) {
+        throw Object.assign(new Error('Sign-out is in progress. Try again in a moment.'), { statusCode: 409 });
+      }
+      this.assertTokenMatchesActiveSession(clerkToken, newUserId);
+      const activeLink = this.store.getLink();
+      if (activeLink && !activeLink.revoked && activeLink.cloudUserId && activeLink.cloudUserId !== newUserId) {
         throw mismatchError();
       }
-      this.remoteProxy.clearAll();
-      this.sync.resetSyncCursor();
+      const currentOwner = this.sync.accountId() ?? this.confirmedBrowserAccountId;
+      if (currentOwner && currentOwner !== newUserId) {
+        if (!prevUserId || prevUserId !== currentOwner) {
+          throw mismatchError();
+        }
+      }
+    };
+
+    const startGen = this.accountTransitionGeneration;
+    validatePreconditions();
+    await this.verifyClerkTokenWithRelay(clerkToken);
+    if (this.accountTransitionGeneration !== startGen) {
+      throw mismatchError();
     }
+    validatePreconditions();
+
+    const currentOwner = this.sync.accountId() ?? this.confirmedBrowserAccountId;
+    const isIdentityChange = !currentOwner || currentOwner !== newUserId;
+    this.accountTransitionGeneration += 1;
+    if (isIdentityChange) {
+      this.linkGeneration += 1;
+      this.clearBootRetryTimer();
+      this.remoteProxy.clearAll();
+      this.sync.resetSyncCursor({ preserveBrowserAccount: true });
+    }
+    this.confirmedBrowserAccountId = newUserId;
     return { status: this.status(), sync: this.sync.status() };
   }
 
@@ -358,6 +411,10 @@ export class ConnectService {
     if (opts?.checkSync) {
       const syncAccountId = this.sync.accountId();
       if (syncAccountId && syncAccountId !== expected) throw mismatchError();
+      const activeOAuthId = this.oauth.getSession().user?.id ?? null;
+      if (!activeOAuthId && this.confirmedBrowserAccountId && this.confirmedBrowserAccountId !== expected) {
+        throw mismatchError();
+      }
     }
   }
 
@@ -380,12 +437,16 @@ export class ConnectService {
     this.settingsSkillLibrary = options.skillLibrary ?? null;
     this.oauth = new ConnectOAuthManager(options.dataDir, this.config, this.fetcher, {
       onSessionCleared: () => {
+        this.accountTransitionGeneration += 1;
         this.linkGeneration += 1;
+        this.confirmedBrowserAccountId = null;
         this.clearBootRetryTimer();
         this.remoteProxy.clearAll();
         this.sync.resetSyncCursor();
       },
       onAccountSignedIn: (user, previousUserId) => {
+        this.accountTransitionGeneration += 1;
+        this.confirmedBrowserAccountId = null;
         // Always revoke the previous account's inbound link/sessions first so a sync cursor
         // write error can never leave the previous account's tunnel active.
         const activeLink = this.store.getLink();
@@ -414,6 +475,9 @@ export class ConnectService {
       getMemory: () => this.settingsGetMemory(),
       getSkillLibrary: () => this.settingsSkillLibrary,
       onServerPreferencesChanged: () => this.onServerPreferencesChanged?.(),
+      onResetCursor: () => {
+        this.confirmedBrowserAccountId = null;
+      },
       isSignOutLocked: () => this.isSignOutInProgress(),
       assertSyncAccountAllowed: (accountId, opts) => this.assertSyncAccountAllowed(accountId, opts),
       fetcher: this.fetcher,
@@ -759,6 +823,7 @@ export class ConnectService {
       checkLink: true,
       clerkToken: options?.clerkToken,
     });
+    this.accountTransitionGeneration += 1;
     this.linkGeneration += 1;
     this.clearBootRetryTimer();
     const link = this.store.getLink();
@@ -863,6 +928,7 @@ export class ConnectService {
     }, 60_000);
     timer.unref();
     this.signOutHolds.set(lockId, timer);
+    this.accountTransitionGeneration += 1;
     this.linkGeneration += 1;
     this.clearBootRetryTimer();
     // Synchronously invalidate all in-flight syncs (including pending activations and activity
@@ -910,7 +976,8 @@ export class ConnectService {
       !steps.syncReset
       || syncState.enabled
       || syncState.version > 0
-      || Boolean(this.sync.accountId());
+      || Boolean(this.sync.accountId())
+      || Boolean(this.confirmedBrowserAccountId);
     if (needsSyncReset) {
       steps.syncReset = false;
       try {
@@ -1719,6 +1786,7 @@ export class ConnectService {
 
   async close(): Promise<void> {
     this.closed = true;
+    this.accountTransitionGeneration += 1;
     this.linkGeneration += 1;
     this.clearBootRetryTimer();
     for (const timer of this.signOutHolds.values()) clearTimeout(timer);

@@ -2,7 +2,14 @@ import { useAuth, useClerk, useUser } from '@clerk/react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { t } from '../i18n.ts';
 import type { ConnectApiFn, ConnectAuthValue } from './provider.tsx';
-import { bindClientSyncAccount, readClientSyncOwner, registerAccountTransition } from './settings-sync.ts';
+import {
+  beginClientAccountTransition,
+  bindClientSyncAccount,
+  clearPendingAccountTransition,
+  readClientSyncOwner,
+  readPendingAccountTransition,
+  savePendingAccountTransition,
+} from './settings-sync.ts';
 
 export function clerkAppearance(dark: boolean) {
   return {
@@ -26,10 +33,12 @@ export function clerkAppearance(dark: boolean) {
 
 export function ClerkAuthBridge({
   api,
+  clerkJwtTemplate,
   onSignOut,
   onAuthChange,
 }: {
   api?: ConnectApiFn;
+  clerkJwtTemplate?: string;
   onSignOut: () => void;
   onAuthChange: (value: ConnectAuthValue) => void;
 }) {
@@ -51,28 +60,54 @@ export function ClerkAuthBridge({
 
   useEffect(() => {
     if (!fullyLoaded) return;
-    const prevId = previousUserId.current ?? readClientSyncOwner();
     const nextId = isSignedIn && user?.id ? user.id : null;
+    const pending = readPendingAccountTransition();
+    let prevId: string | null = null;
+    if (nextId && pending) {
+      if (pending.previousUserId === nextId) {
+        // User returned to the original server-owned account; pending transition is no longer needed.
+        clearPendingAccountTransition();
+      } else {
+        // Retain original server-owner provenance across reloads, transient failures, or chained switches.
+        prevId = pending.previousUserId;
+      }
+    } else {
+      prevId = previousUserId.current ?? readClientSyncOwner();
+    }
     if (prevId && prevId !== nextId) {
-      bindClientSyncAccount(nextId);
-      onSignOut();
       if (api && nextId) {
-        registerAccountTransition(
-          getToken({ skipCache: true }).then(token => {
-            if (!token) return;
-            return api('/connect/account/transition', {
-              clerkToken: token,
-              expectedUserId: nextId,
-              previousUserId: prevId,
-            });
-          }),
-        );
+        // Persist transition provenance BEFORE updating browser sync owner so reload/retry never loses it.
+        savePendingAccountTransition({ previousUserId: prevId, nextUserId: nextId });
+        const runTransition = async () => {
+          const token = await getToken({
+            ...(clerkJwtTemplate ? { template: clerkJwtTemplate } : {}),
+            skipCache: true,
+          });
+          if (!token) {
+            throw new Error(t('Could not obtain a Papilot Connect session token. Sign in and try again.'));
+          }
+          await api('/connect/account/transition', {
+            clerkToken: token,
+            expectedUserId: nextId,
+            previousUserId: prevId,
+          });
+        };
+        bindClientSyncAccount(nextId);
+        onSignOut();
+        void beginClientAccountTransition({
+          previousUserId: prevId,
+          nextUserId: nextId,
+          run: runTransition,
+        }).catch(() => undefined);
+      } else {
+        bindClientSyncAccount(nextId);
+        onSignOut();
       }
     } else if (nextId) {
       bindClientSyncAccount(nextId);
     }
     previousUserId.current = nextId;
-  }, [fullyLoaded, isSignedIn, user?.id, onSignOut, api, getToken]);
+  }, [fullyLoaded, isSignedIn, user?.id, onSignOut, api, clerkJwtTemplate, getToken]);
 
   const getRelayToken = useCallback(async (template: string, expectedUserId?: string) => {
     const mismatchError = () => Object.assign(
