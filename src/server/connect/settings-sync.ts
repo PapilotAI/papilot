@@ -116,6 +116,7 @@ const SNAPSHOT_SCOPE_KEYS: readonly SnapshotScopeKey[] = [
 interface PendingSkillRemoval {
   id: string;
   contentHash: string;
+  kind: 'remove' | 'overwrite';
 }
 
 interface PendingMemoryCommit {
@@ -775,7 +776,7 @@ export class SettingsSyncService {
   private queue: Promise<unknown> = Promise.resolve();
   private fileCache: StoredSyncFile | null = null;
   private syncGeneration = 0;
-  private activeFailedSkillRemovals = new Map<string, string>();
+  private activeFailedSkillRemovals = new Map<string, { contentHash: string; kind: 'remove' | 'overwrite' }>();
   private activeExcludedSkillRemovals = new Set<string>();
   private activeFailedSkillBaselineIds = new Set<string>();
   private activePendingMemoryCommit: PendingMemoryCommit | null = null;
@@ -861,14 +862,15 @@ export class SettingsSyncService {
           ? raw.pendingSkillRemovals
             .map((entry): PendingSkillRemoval | null => {
               if (entry && typeof entry === 'object') {
-                const rec = entry as { id?: unknown; contentHash?: unknown };
+                const rec = entry as { id?: unknown; contentHash?: unknown; kind?: unknown };
                 if (
                   typeof rec.id === 'string'
                   && SKILL_NAME.test(rec.id)
                   && typeof rec.contentHash === 'string'
                   && /^[0-9a-f]{64}$/.test(rec.contentHash)
                 ) {
-                  return { id: rec.id, contentHash: rec.contentHash };
+                  const kind = rec.kind === 'overwrite' ? 'overwrite' : 'remove';
+                  return { id: rec.id, contentHash: rec.contentHash, kind };
                 }
               }
               return null;
@@ -1113,14 +1115,17 @@ export class SettingsSyncService {
     }
   }
 
-  private applyLocalMemory(text: string): boolean {
+  private applyLocalMemory(text: string, expectedLocalText?: string): 'written' | 'unchanged' | 'intervening' {
     const file = this.personalMemoryPath();
-    if (!file) return false;
+    if (!file) return 'unchanged';
     const current = this.readLocalMemory();
     if (!current.ok) {
       throw new Error(current.error);
     }
-    if (current.value === text) return false;
+    if (expectedLocalText !== undefined && current.value !== expectedLocalText) {
+      return 'intervening';
+    }
+    if (current.value === text) return 'unchanged';
     fs.mkdirSync(path.dirname(file), { recursive: true });
     let target = file;
     try { target = fs.realpathSync(file); } catch { /* New personal memory file. */ }
@@ -1133,7 +1138,7 @@ export class SettingsSyncService {
     } finally {
       fs.rmSync(temporary, { force: true });
     }
-    return true;
+    return 'written';
   }
 
   private tryApplyLocalMemory(
@@ -1141,11 +1146,11 @@ export class SettingsSyncService {
     warnings?: string[],
     skippedScopes?: Set<SnapshotScopeKey>,
     originalLocalText?: string,
-  ): boolean {
+  ): 'written' | 'unchanged' | 'intervening' | 'failed' {
     try {
-      const changed = this.applyLocalMemory(text);
+      const outcome = this.applyLocalMemory(text, originalLocalText);
       this.activePendingMemoryCommit = null;
-      return changed;
+      return outcome;
     } catch (error) {
       const msg = error instanceof Error && error.message ? error.message : 'Could not read personal memory for sync.';
       warnings?.push(msg);
@@ -1156,7 +1161,7 @@ export class SettingsSyncService {
           localHash: skillContentHash(originalLocalText),
         };
       }
-      return false;
+      return 'failed';
     }
   }
 
@@ -1269,11 +1274,15 @@ export class SettingsSyncService {
           continue;
         }
         if (recreatedInRemote) {
-          // Peer recreated this skill ID in cloud while local disk still holds the obsolete
-          // failed-to-delete copy: keep it excluded so the merge adopts the peer's recreated
-          // content and overwrites disk (clearing the pending entry once written).
+          // Peer has this skill ID in cloud while local disk still holds the obsolete
+          // failed-to-delete or failed-to-overwrite copy: keep it excluded so the merge adopts
+          // the peer's content and overwrites disk (clearing the pending entry once written).
           keepEntry = true;
           excludeId = true;
+          continue;
+        }
+        if (entry.kind === 'overwrite') {
+          // Failed overwrites must NEVER unlink a local file when the skill is absent from cloud.
           continue;
         }
         try {
@@ -1309,7 +1318,7 @@ export class SettingsSyncService {
     warnings?: string[],
     skippedScopes?: Set<SnapshotScopeKey>,
     outcome?: { writeFailed?: boolean; enumerationFailed?: boolean; preservedIntervening?: boolean },
-    expectedRemovalContents?: Readonly<Record<string, string>>,
+    preflightLocalSkills?: Readonly<Record<string, string>>,
   ): boolean {
     const library = this.getSkillLibrary();
     if (!library) return false;
@@ -1342,19 +1351,40 @@ export class SettingsSyncService {
       }
       if (existingReadError) {
         // Never treat an unreadable existing file as absent (could overwrite user edits).
+        // If we have a verified preflight copy, record an overwrite fingerprint so recovery
+        // installs cloud content when unchanged while preserving any later user edit.
         writeFailed = true;
         this.activeFailedSkillBaselineIds.add(id);
+        if (preflightLocalSkills && Object.prototype.hasOwnProperty.call(preflightLocalSkills, id)) {
+          this.activeFailedSkillRemovals.set(id, {
+            contentHash: skillContentHash(preflightLocalSkills[id]!),
+            kind: 'overwrite',
+          });
+          this.activeExcludedSkillRemovals.add(id);
+        }
         continue;
       }
-      // If `id` was an excluded pending-removal target (e.g. peer recreated it in cloud),
-      // revalidate its fingerprint right before overwriting disk so an intervening local edit
-      // made while the sync was in flight is preserved rather than overwritten.
-      const pendingHash = this.activeFailedSkillRemovals.get(id);
-      if (pendingHash && existingContent !== null && skillContentHash(existingContent) !== pendingHash) {
-        this.activeFailedSkillRemovals.delete(id);
-        this.activeExcludedSkillRemovals.delete(id);
-        if (outcome) outcome.preservedIntervening = true;
-        continue;
+      // If `id` was an excluded pending-removal/overwrite target, revalidate its fingerprint
+      // right before overwriting disk so an intervening local edit is preserved.
+      const pendingEntry = this.activeFailedSkillRemovals.get(id);
+      if (pendingEntry) {
+        if (existingContent !== null && skillContentHash(existingContent) !== pendingEntry.contentHash) {
+          this.activeFailedSkillRemovals.delete(id);
+          this.activeExcludedSkillRemovals.delete(id);
+          if (outcome) outcome.preservedIntervening = true;
+          continue;
+        }
+      } else if (preflightLocalSkills !== undefined) {
+        // Verify final disk content still matches the preflight snapshot (including expected
+        // absence) so a user edit or newly created skill between preflight and commit is never
+        // overwritten.
+        const preflightContent = Object.prototype.hasOwnProperty.call(preflightLocalSkills, id)
+          ? preflightLocalSkills[id]!
+          : null;
+        if (existingContent !== preflightContent) {
+          if (outcome) outcome.preservedIntervening = true;
+          continue;
+        }
       }
       if (existingContent === content) {
         // Content already matches cloud (e.g. peer recreated skill with identical text).
@@ -1380,10 +1410,12 @@ export class SettingsSyncService {
         writeFailed = true;
         this.activeFailedSkillBaselineIds.add(id);
         if (existingContent !== null) {
-          // Record the unchanged local file's fingerprint independently of `replaceAll` (covering
-          // initial Merge, deferred commits, and replace-local) so retry installs the accepted
-          // cloud copy when unchanged while preserving any subsequent user edit.
-          this.activeFailedSkillRemovals.set(id, skillContentHash(existingContent));
+          // Record the unchanged local file's overwrite fingerprint independently of `replaceAll`
+          // so retry installs the accepted cloud copy when unchanged while preserving user edits.
+          this.activeFailedSkillRemovals.set(id, {
+            contentHash: skillContentHash(existingContent),
+            kind: 'overwrite',
+          });
           this.activeExcludedSkillRemovals.add(id);
         }
       }
@@ -1400,18 +1432,31 @@ export class SettingsSyncService {
         let failedContentHash: string | null = null;
         for (const match of existingMatches) {
           if (!isSafeRegularPath(match.file, root)) continue;
+          if (preflightLocalSkills !== undefined && !Object.prototype.hasOwnProperty.call(preflightLocalSkills, oldId)) {
+            // Skill appeared on disk after preflight enumeration: preserve it instead of deleting!
+            if (outcome) outcome.preservedIntervening = true;
+            continue;
+          }
           let contentHash: string | null = null;
           try {
             contentHash = skillContentHash(fs.readFileSync(match.file, 'utf8'));
           } catch (error) {
             if ((error as NodeJS.ErrnoException)?.code === 'ENOENT') continue;
             // Non-ENOENT read error (e.g. EACCES): NEVER fall through to unlinkSync on an
-            // unreadable file. Mark the scope/ID failed so it retries safely once readable.
+            // unreadable file. Record verified preflight fingerprint if available so recovery
+            // removes the obsolete file instead of resurrecting it in cloud.
             writeFailed = true;
             this.activeFailedSkillBaselineIds.add(oldId);
+            if (preflightLocalSkills && Object.prototype.hasOwnProperty.call(preflightLocalSkills, oldId)) {
+              this.activeFailedSkillRemovals.set(oldId, {
+                contentHash: skillContentHash(preflightLocalSkills[oldId]!),
+                kind: 'remove',
+              });
+              this.activeExcludedSkillRemovals.add(oldId);
+            }
             continue;
           }
-          const expectedContent = expectedRemovalContents?.[oldId];
+          const expectedContent = preflightLocalSkills?.[oldId];
           if (expectedContent !== undefined && contentHash !== skillContentHash(expectedContent)) {
             if (outcome) outcome.preservedIntervening = true;
             continue;
@@ -1435,7 +1480,10 @@ export class SettingsSyncService {
           }
         }
         if (failedContentHash) {
-          this.activeFailedSkillRemovals.set(oldId, failedContentHash);
+          this.activeFailedSkillRemovals.set(oldId, {
+            contentHash: failedContentHash,
+            kind: 'remove',
+          });
           this.activeExcludedSkillRemovals.add(oldId);
         }
       }
@@ -2032,8 +2080,13 @@ export class SettingsSyncService {
         skippedScopes.add('memory');
       } else if (currentMemory.value !== prePutLocal.memory.value) {
         hasInterveningLocalEdits = true;
-      } else if (this.tryApplyLocalMemory(accepted.memory, warnings, skippedScopes, prePutLocal.memory.value)) {
-        serverChanged = true;
+      } else {
+        const memOutcome = this.tryApplyLocalMemory(accepted.memory, warnings, skippedScopes, prePutLocal.memory.value);
+        if (memOutcome === 'written') {
+          serverChanged = true;
+        } else if (memOutcome === 'intervening') {
+          hasInterveningLocalEdits = true;
+        }
       }
     }
 
@@ -2095,8 +2148,9 @@ export class SettingsSyncService {
     skippedScopes?: Set<SnapshotScopeKey>,
     excludedScopes?: ReadonlySet<SnapshotScopeKey>,
     partialWriteScopes?: Set<SnapshotScopeKey>,
-  ): { appliedClientSettings: Record<string, string | null> | null; serverChanged: boolean; syncedSkillIds: string[] } {
+  ): { appliedClientSettings: Record<string, string | null> | null; serverChanged: boolean; syncedSkillIds: string[]; preservedIntervening: boolean } {
     let serverChanged = false;
+    let preservedIntervening = false;
     const appliedClient: Record<string, string | null> = {};
     let hasClientUpdates = false;
 
@@ -2127,7 +2181,23 @@ export class SettingsSyncService {
       }
     }
     if (scopes.memory && !excludedScopes?.has('memory') && typeof remotePayload.memory === 'string') {
-      if (this.tryApplyLocalMemory(remotePayload.memory, warnings, skippedScopes)) serverChanged = true;
+      const localMem = this.readLocalMemory();
+      if (!localMem.ok) {
+        warnings?.push(localMem.error);
+        skippedScopes?.add('memory');
+      } else {
+        const memOutcome = this.tryApplyLocalMemory(remotePayload.memory, warnings, skippedScopes, localMem.value);
+        if (memOutcome === 'written') {
+          serverChanged = true;
+        } else if (memOutcome === 'intervening') {
+          preservedIntervening = true;
+        } else if (memOutcome === 'failed') {
+          // Local memory was readable and its pre-write fingerprint is stored in pendingMemoryCommit;
+          // route retry to reconciliation so unchanged local memory gets replaced while any later
+          // user edit is preserved instead of overwritten by full replacement.
+          partialWriteScopes?.add('memory');
+        }
+      }
     }
     let syncedSkillIds = previouslySyncedSkillIds;
     if (scopes.skills && !excludedScopes?.has('skills') && remotePayload.skills) {
@@ -2144,6 +2214,9 @@ export class SettingsSyncService {
         if (this.applyLocalUserSkills(checkedSkills.value, previouslySyncedSkillIds, allowSkillRemoval, replaceAllSkills, warnings, skippedScopes, skillOutcome, localCheck.value)) {
           serverChanged = true;
         }
+        if (skillOutcome.preservedIntervening) {
+          preservedIntervening = true;
+        }
         if (skillOutcome.writeFailed && !skillOutcome.enumerationFailed) {
           // Enumeration and removal pass already ran (individual failed unlinks and overwrites
           // are fingerprinted in pendingSkillRemovals); route retry to reconciliation rather than
@@ -2158,6 +2231,7 @@ export class SettingsSyncService {
       appliedClientSettings: hasClientUpdates ? appliedClient : null,
       serverChanged,
       syncedSkillIds,
+      preservedIntervening,
     };
   }
 
@@ -2182,11 +2256,13 @@ export class SettingsSyncService {
     serverChanged: boolean;
     syncedSkillIds: string[];
     removedSkillIds: string[];
+    preservedIntervening: boolean;
   } {
     const next: CloudSettingsSyncPayload = { ...remote, schemaVersion: 1 };
     const appliedClient: Record<string, string | null> = {};
     let hasClientUpdates = false;
     let serverChanged = false;
+    let preservedIntervening = false;
 
     if (scopes.preferences && !excludedScopes?.has('preferences')) {
       const remoteClient = remote.preferences?.client ?? {};
@@ -2293,10 +2369,19 @@ export class SettingsSyncService {
         skippedScopes?.add('memory');
       } else {
         const localMemory = localMemoryRes.value;
-        if (localMemory && remoteMemory && localMemory !== remoteMemory) {
+        const origMemory = interveningOrigin?.memory.ok ? interveningOrigin.memory.value : undefined;
+        if (origMemory !== undefined && origMemory !== '' && localMemory === '') {
+          // Explicit intervening local memory deletion during Attempt 1 POST: preserve `''`
+          // instead of falling back to `remoteMemory || localMemory` and resurrecting deleted text.
+          next.memory = '';
+        } else if (localMemory && remoteMemory && localMemory !== remoteMemory) {
           const combined = `${remoteMemory.trimEnd()}\n\n${localMemory.trimStart()}`;
           if (Buffer.byteLength(combined, 'utf8') <= MAX_MEMORY_BYTES) {
-            if (commitLocal && this.tryApplyLocalMemory(combined, warnings, skippedScopes, localMemory)) serverChanged = true;
+            if (commitLocal) {
+              const memOutcome = this.tryApplyLocalMemory(combined, warnings, skippedScopes, localMemory);
+              if (memOutcome === 'written') serverChanged = true;
+              else if (memOutcome === 'intervening') preservedIntervening = true;
+            }
             next.memory = combined;
           } else {
             warnings?.push('Personal memory exceeds the sync size limit.');
@@ -2304,8 +2389,10 @@ export class SettingsSyncService {
           }
         } else {
           const mergedMemory = remoteMemory || localMemory;
-          if (commitLocal && this.tryApplyLocalMemory(mergedMemory, warnings, skippedScopes, localMemory)) {
-            serverChanged = true;
+          if (commitLocal) {
+            const memOutcome = this.tryApplyLocalMemory(mergedMemory, warnings, skippedScopes, localMemory);
+            if (memOutcome === 'written') serverChanged = true;
+            else if (memOutcome === 'intervening') preservedIntervening = true;
           }
           next.memory = mergedMemory;
         }
@@ -2346,6 +2433,9 @@ export class SettingsSyncService {
           if (commitLocal && this.applyLocalUserSkills(checkedSkills.value, [], false, false, warnings, skippedScopes, skillOutcome, localSkillsRes.value)) {
             serverChanged = true;
           }
+          if (skillOutcome.preservedIntervening) {
+            preservedIntervening = true;
+          }
           if (skillOutcome.writeFailed && !skillOutcome.enumerationFailed) {
             partialWriteScopes?.add('skills');
           }
@@ -2361,6 +2451,7 @@ export class SettingsSyncService {
       serverChanged,
       syncedSkillIds,
       removedSkillIds: [],
+      preservedIntervening,
     };
   }
 
@@ -2392,11 +2483,13 @@ export class SettingsSyncService {
     serverChanged: boolean;
     syncedSkillIds: string[];
     removedSkillIds: string[];
+    preservedIntervening: boolean;
   } {
     const next: CloudSettingsSyncPayload = { ...remote, schemaVersion: 1 };
     const appliedClient: Record<string, string | null> = {};
     let hasClientUpdates = false;
     let serverChanged = false;
+    let preservedIntervening = false;
     const removedSkillIds: string[] = [];
 
     const replaceLocalScopes = pendingReplaceLocalScopes ?? new Set<SnapshotScopeKey>();
@@ -2422,6 +2515,7 @@ export class SettingsSyncService {
           partialWriteScopes,
         );
         if (applied.serverChanged) serverChanged = true;
+        if (applied.preservedIntervening) preservedIntervening = true;
         if (applied.appliedClientSettings) {
           Object.assign(appliedClient, applied.appliedClientSettings);
           hasClientUpdates = true;
@@ -2527,8 +2621,9 @@ export class SettingsSyncService {
         skills: scopes.skills && initScopes.has('skills') && !replaceLocalScopes.has('skills') && !excludedScopes?.has('skills'),
         statistics: false,
       };
-      const initResult = this.mergeInitialPayload(remote, singleInitScopes, clientSettings, warnings, skippedScopes, excludedScopes, commitLocal, interveningOrigin);
+      const initResult = this.mergeInitialPayload(remote, singleInitScopes, clientSettings, warnings, skippedScopes, excludedScopes, commitLocal, interveningOrigin, partialWriteScopes);
       if (initResult.serverChanged) serverChanged = true;
+      if (initResult.preservedIntervening) preservedIntervening = true;
       if (initResult.appliedClientSettings) {
         Object.assign(appliedClient, initResult.appliedClientSettings);
         hasClientUpdates = true;
@@ -2687,7 +2782,11 @@ export class SettingsSyncService {
         if (l !== b) {
           next.memory = l;
         } else if (r !== b) {
-          if (commitLocal && this.tryApplyLocalMemory(r, warnings, skippedScopes, l)) serverChanged = true;
+          if (commitLocal) {
+            const memOutcome = this.tryApplyLocalMemory(r, warnings, skippedScopes, l);
+            if (memOutcome === 'written') serverChanged = true;
+            else if (memOutcome === 'intervening') preservedIntervening = true;
+          }
           next.memory = r;
         } else {
           next.memory = l;
@@ -2755,6 +2854,9 @@ export class SettingsSyncService {
             if (commitLocal && this.applyLocalUserSkills(checkedSkills.value, removedByRemote, removedByRemote.length > 0, false, warnings, skippedScopes, skillOutcome, localSkills)) {
               serverChanged = true;
             }
+            if (skillOutcome.preservedIntervening) {
+              preservedIntervening = true;
+            }
             if (skillOutcome.writeFailed && !skillOutcome.enumerationFailed) {
               partialWriteScopes?.add('skills');
             }
@@ -2771,6 +2873,7 @@ export class SettingsSyncService {
       serverChanged,
       syncedSkillIds,
       removedSkillIds,
+      preservedIntervening,
     };
   }
 
@@ -2935,7 +3038,7 @@ export class SettingsSyncService {
       // Track the most recently committed settings cursor so a subsequent failure never rolls back
       // an already-applied settings baseline.
       let persistedSettingsFile: StoredSyncFile | null = null;
-      this.activeFailedSkillRemovals = new Map<string, string>();
+      this.activeFailedSkillRemovals = new Map<string, { contentHash: string; kind: 'remove' | 'overwrite' }>();
       this.activeExcludedSkillRemovals = new Set<string>();
       this.activeFailedSkillBaselineIds = new Set<string>();
       this.activePendingMemoryCommit = null;
@@ -3052,30 +3155,8 @@ export class SettingsSyncService {
         }
         const expectedClearGeneration = file.version > 0 && !activate ? file.clearGeneration : remoteClearGen;
 
-        // Retry ONLY unchanged obsolete skill files whose previous local deletion failed
-        // (verified by contentHash). Edited/recreated local files are preserved for reconciliation,
-        // peer-recreated IDs stay excluded until cloud overwrites disk, and unreadable directories
-        // retain all pending entries until readable again.
-        let pendingRemovalChanged = false;
-        if (file.scopes.skills && file.pendingSkillRemovals.length > 0 && strategy !== 'replace-cloud') {
-          const remoteSkillsObj = remotePayload.skills ?? {};
-          const retried = this.retryPendingSkillRemovals(file.pendingSkillRemovals, remoteSkillsObj, warnings);
-          pendingRemovalChanged = retried.changed;
-          for (const entry of retried.remaining) {
-            this.activeFailedSkillRemovals.set(entry.id, entry.contentHash);
-          }
-          for (const id of retried.excludedIds) {
-            this.activeExcludedSkillRemovals.add(id);
-          }
-        }
-        const nextPendingSkillRemovals = (): PendingSkillRemoval[] =>
-          [...this.activeFailedSkillRemovals.entries()]
-            .sort(([a], [b]) => a.localeCompare(b))
-            .map(([id, contentHash]) => ({ id, contentHash }));
-
-        // Track incoming cloud scopes that failed validation before sanitization so we never
-        // replace/delete local state or overwrite the rejected cloud scope on unrelated writes
-        // (unless the user explicitly chose `replace-cloud` to overwrite cloud with local state).
+        // Track incoming cloud scopes that failed validation before sanitization BEFORE retrying
+        // pending skill removals so a rejected cloud skills scope never triggers local unlinks!
         const rejectedRemoteScopes = new Set<SnapshotScopeKey>();
         if (strategy !== 'replace-cloud') {
           for (const [scope, error] of inspectedRemote.rejected) {
@@ -3086,6 +3167,33 @@ export class SettingsSyncService {
             }
           }
         }
+
+        // Retry ONLY unchanged obsolete skill files whose previous local deletion failed
+        // (verified by contentHash + kind). When the remote skills scope is rejected, retain all
+        // pending entries untouched without deleting any local files.
+        let pendingRemovalChanged = false;
+        if (file.scopes.skills && file.pendingSkillRemovals.length > 0 && strategy !== 'replace-cloud') {
+          if (rejectedRemoteScopes.has('skills')) {
+            for (const entry of file.pendingSkillRemovals) {
+              this.activeFailedSkillRemovals.set(entry.id, { contentHash: entry.contentHash, kind: entry.kind });
+              this.activeExcludedSkillRemovals.add(entry.id);
+            }
+          } else {
+            const remoteSkillsObj = remotePayload.skills ?? {};
+            const retried = this.retryPendingSkillRemovals(file.pendingSkillRemovals, remoteSkillsObj, warnings);
+            pendingRemovalChanged = retried.changed;
+            for (const entry of retried.remaining) {
+              this.activeFailedSkillRemovals.set(entry.id, { contentHash: entry.contentHash, kind: entry.kind });
+            }
+            for (const id of retried.excludedIds) {
+              this.activeExcludedSkillRemovals.add(id);
+            }
+          }
+        }
+        const nextPendingSkillRemovals = (): PendingSkillRemoval[] =>
+          [...this.activeFailedSkillRemovals.entries()]
+            .sort(([a], [b]) => a.localeCompare(b))
+            .map(([id, entry]) => ({ id, contentHash: entry.contentHash, kind: entry.kind }));
 
         const pendingInitSet = new Set<SnapshotScopeKey>(
           file.pendingScopeInit.filter(key => file.scopes[key]),
@@ -3098,9 +3206,13 @@ export class SettingsSyncService {
         );
         // Retry a previously cloud-accepted memory commit whose local disk write failed, so
         // retries install the accepted merged text directly instead of re-running initial merge
-        // and duplicating content on disk/cloud.
-        if (file.scopes.memory && file.pendingMemoryCommit && strategy === 'merge') {
+        // and duplicating content on disk/cloud. If remote memory has since advanced beyond
+        // `pendingMem.targetText`, retain `'memory'` in `pendingReconcileSet` so 3-way merge
+        // adopts the newer cloud edit instead of pushing the older target on an equal-version sync.
+        if (file.scopes.memory && file.pendingMemoryCommit && strategy === 'merge' && !rejectedRemoteScopes.has('memory')) {
           const pendingMem = file.pendingMemoryCommit;
+          const remoteDiffersFromTarget =
+            typeof remotePayload.memory === 'string' && remotePayload.memory !== pendingMem.targetText;
           const curMem = this.readLocalMemory();
           if (!curMem.ok) {
             warnings.push(curMem.error);
@@ -3109,7 +3221,12 @@ export class SettingsSyncService {
             this.activePendingMemoryCommit = { ...pendingMem };
           } else if (curMem.value === pendingMem.targetText) {
             pendingInitSet.delete('memory');
-            pendingReconcileSet.delete('memory');
+            pendingReplaceLocalSet.delete('memory');
+            if (remoteDiffersFromTarget) {
+              pendingReconcileSet.add('memory');
+            } else {
+              pendingReconcileSet.delete('memory');
+            }
             file = {
               ...file,
               lastSyncedPayload: { ...(file.lastSyncedPayload ?? { schemaVersion: 1 }), memory: pendingMem.targetText },
@@ -3117,14 +3234,24 @@ export class SettingsSyncService {
             };
           } else if (skillContentHash(curMem.value) === pendingMem.localHash) {
             try {
-              if (this.applyLocalMemory(pendingMem.targetText)) pendingRemovalChanged = true;
-              pendingInitSet.delete('memory');
-              pendingReconcileSet.delete('memory');
-              file = {
-                ...file,
-                lastSyncedPayload: { ...(file.lastSyncedPayload ?? { schemaVersion: 1 }), memory: pendingMem.targetText },
-                pendingMemoryCommit: null,
-              };
+              const outcome = this.applyLocalMemory(pendingMem.targetText, curMem.value);
+              if (outcome === 'written') pendingRemovalChanged = true;
+              if (outcome === 'intervening') {
+                file = { ...file, pendingMemoryCommit: null };
+              } else {
+                pendingInitSet.delete('memory');
+                pendingReplaceLocalSet.delete('memory');
+                if (remoteDiffersFromTarget) {
+                  pendingReconcileSet.add('memory');
+                } else {
+                  pendingReconcileSet.delete('memory');
+                }
+                file = {
+                  ...file,
+                  lastSyncedPayload: { ...(file.lastSyncedPayload ?? { schemaVersion: 1 }), memory: pendingMem.targetText },
+                  pendingMemoryCommit: null,
+                };
+              }
             } catch (error) {
               const msg = error instanceof Error && error.message ? error.message : 'Could not read personal memory for sync.';
               warnings.push(msg);
@@ -3137,6 +3264,8 @@ export class SettingsSyncService {
             // normal reconciliation merge their new edit.
             file = { ...file, pendingMemoryCommit: null };
           }
+        } else if (file.scopes.memory && file.pendingMemoryCommit && rejectedRemoteScopes.has('memory')) {
+          this.activePendingMemoryCommit = { ...file.pendingMemoryCommit };
         }
         const partialWriteScopes = new Set<SnapshotScopeKey>();
         const computeNextBaseline = (acceptedPayload: CloudSettingsSyncPayload) =>
@@ -3300,6 +3429,7 @@ export class SettingsSyncService {
             appliedClientSettings: applied.appliedClientSettings,
             syncedClientBaseline: extractClientBaseline(nextBaseline, file.scopes),
             serverChanged: applied.serverChanged || pendingRemovalChanged || activity.importedCount > 0,
+            ...(applied.preservedIntervening ? { hasPendingLocalChanges: true } : {}),
           };
         }
 
@@ -3393,6 +3523,7 @@ export class SettingsSyncService {
               state = persistSettings({ ...settingsFile, activityLastSeq: activity.activityLastSeq }, activate);
             }
             const hasPendingLocalChanges =
+              merged.preservedIntervening ||
               canonicalStringify(merged.mergedPayload) !== canonicalStringify(remotePayload) ||
               (!activityError && hasPendingActivity());
             return {
@@ -3524,6 +3655,7 @@ export class SettingsSyncService {
               clientUninitialized,
               input.clientBaseline,
               pendingReplaceLocalSet,
+              input.expectedUserId,
             );
             if (!pushed || isStale()) return staleNoop();
             if (this.isSignOutLocked?.()) {
@@ -3753,6 +3885,7 @@ export class SettingsSyncService {
           clientUninitialized,
           input.clientBaseline,
           pendingReplaceLocalSet,
+          input.expectedUserId,
         );
         if (!pushed || isStale()) return staleNoop();
         if (this.isSignOutLocked?.()) {
@@ -3860,6 +3993,7 @@ export class SettingsSyncService {
     clientUninitialized = false,
     clientBaseline?: Record<string, string | null>,
     pendingReplaceLocalScopes?: ReadonlySet<SnapshotScopeKey>,
+    expectedUserId?: string,
   ): Promise<{
     version: number;
     clearGeneration: number;
@@ -3880,6 +4014,16 @@ export class SettingsSyncService {
       payload,
     });
     if (isStale()) return null;
+    if (this.isSignOutLocked?.()) {
+      throw Object.assign(new Error('Sign-out is in progress. Try again in a moment.'), {
+        statusCode: 409,
+        bypassStaleCheck: true,
+      });
+    }
+    this.assertSyncAccountAllowed?.(accountId, {
+      expectedUserId,
+      strictActiveSync: true,
+    });
     if (first.ok) {
       return {
         ...first,
@@ -3986,7 +4130,17 @@ export class SettingsSyncService {
     } else {
       merged = this.buildPayloadForPush(latestRemotePayload, scopes, clientSettings, false, warnings, skippedScopes, excludedScopes);
     }
-    if (isStale() || this.isSignOutLocked?.()) return null;
+    if (isStale()) return null;
+    if (this.isSignOutLocked?.()) {
+      throw Object.assign(new Error('Sign-out is in progress. Try again in a moment.'), {
+        statusCode: 409,
+        bypassStaleCheck: true,
+      });
+    }
+    this.assertSyncAccountAllowed?.(accountId, {
+      expectedUserId,
+      strictActiveSync: true,
+    });
     const second = await this.pushCloudSnapshot(clerkToken, {
       expectedVersion: first.conflict.version,
       updatedByDevice: deviceLabel,

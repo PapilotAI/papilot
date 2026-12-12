@@ -51,6 +51,8 @@ export interface ClientSyncNowResponse {
 }
 
 const CLIENT_SYNC_BASELINE_KEY = 'papilot:connect:sync-client-baseline';
+let clientSyncEpoch = 0;
+let lastBaselineAccountId: string | null = null;
 
 interface StoredClientBaseline {
   accountId: string;
@@ -94,12 +96,18 @@ function readStoredClientBaseline(accountId: string): StoredClientBaseline | nul
 }
 
 function writeStoredClientBaseline(record: StoredClientBaseline): void {
+  if (lastBaselineAccountId !== null && lastBaselineAccountId !== record.accountId) {
+    clientSyncEpoch += 1;
+  }
+  lastBaselineAccountId = record.accountId;
   withoutBrowserStorageNotify(() => {
     browserStorage.setItem(CLIENT_SYNC_BASELINE_KEY, JSON.stringify(record));
   });
 }
 
 export function clearClientSyncBaseline(): void {
+  clientSyncEpoch += 1;
+  lastBaselineAccountId = null;
   withoutBrowserStorageNotify(() => {
     browserStorage.removeItem(CLIENT_SYNC_BASELINE_KEY);
     browserStorage.removeItem('papilot:connect:sync-client-init');
@@ -210,6 +218,7 @@ export async function runSettingsSync({
 }): Promise<ClientSyncNowResponse> {
   const clientSettings = readLocalClientSettings();
   const accountKey = accountId || decodeJwtSubject(clerkToken) || 'default';
+  const startEpoch = clientSyncEpoch;
   // Preserve browser initialization semantics during merge activation so re-enabling sync
   // from a fresh browser hydrates cloud preferences instead of replacing them with nulls.
   const storedBaseline = strategy !== 'replace-cloud' ? readStoredClientBaseline(accountKey) : null;
@@ -225,7 +234,9 @@ export async function runSettingsSync({
     ...(clientUninitialized ? { clientUninitialized: true } : {}),
     clientSettings,
   });
-  if (isCurrent && !isCurrent()) {
+  const epochChanged = clientSyncEpoch !== startEpoch;
+  const ownerChanged = lastBaselineAccountId !== null && lastBaselineAccountId !== accountKey;
+  if ((isCurrent && !isCurrent()) || epochChanged || ownerChanged) {
     return {
       ...result,
       action: 'noop',
@@ -281,11 +292,8 @@ export function SettingsSyncAgent({
   onChanged: () => Promise<void>;
 }) {
   const auth = useConnectAuth();
-  const lastPullAt = useRef(0);
   const lastSyncRevision = useRef<number | null>(null);
   const pushTimer = useRef<number | null>(null);
-  const inFlight = useRef(false);
-  const pendingPush = useRef(false);
   const schedulePushRef = useRef<(() => void) | null>(null);
   const latestRef = useRef({ api, auth, onChanged, connect });
   latestRef.current = { api, auth, onChanged, connect };
@@ -310,18 +318,23 @@ export function SettingsSyncAgent({
       }
       return;
     }
+    // Scope in-flight state, queued pushes, and focus pull throttling strictly to this active
+    // account generation so an old cancelled request can never suppress the next account's pull.
     let cancelled = false;
+    let inFlight = false;
+    let pendingPush = false;
+    let lastPullAt = 0;
 
     const triggerSync = async (mode: 'pull' | 'push') => {
       const current = latestRef.current;
       if (cancelled || !current.connect?.sync?.enabled || current.connect.activeRemote) return;
       if (typeof navigator !== 'undefined' && !navigator.onLine) return;
-      if (inFlight.current) {
-        if (mode === 'push') pendingPush.current = true;
+      if (inFlight) {
+        if (mode === 'push') pendingPush = true;
         return;
       }
-      inFlight.current = true;
-      if (mode === 'pull') lastPullAt.current = Date.now();
+      inFlight = true;
+      if (mode === 'pull') lastPullAt = Date.now();
       try {
         const initiatingUserId = current.auth.user?.id ?? null;
         const isCurrent = () =>
@@ -341,7 +354,7 @@ export function SettingsSyncAgent({
         });
         if (!isCurrent()) return;
         if (result.hadInterveningClientEdits || (mode === 'pull' && result.hasPendingLocalChanges)) {
-          pendingPush.current = true;
+          pendingPush = true;
         }
         if (result.serverChanged || result.action !== 'noop') {
           void current.onChanged();
@@ -349,9 +362,9 @@ export function SettingsSyncAgent({
       } catch {
         // Background sync errors are recorded in sync.lastError on the server.
       } finally {
-        inFlight.current = false;
-        if (!cancelled && pendingPush.current) {
-          pendingPush.current = false;
+        inFlight = false;
+        if (!cancelled && pendingPush) {
+          pendingPush = false;
           void triggerSync('push');
         }
       }
@@ -372,7 +385,7 @@ export function SettingsSyncAgent({
     // Pull on window focus (throttled).
     const onFocus = () => {
       if (document.visibilityState === 'hidden') return;
-      if (Date.now() - lastPullAt.current < FOCUS_PULL_MIN_INTERVAL_MS) return;
+      if (Date.now() - lastPullAt < FOCUS_PULL_MIN_INTERVAL_MS) return;
       void triggerSync('pull');
     };
     window.addEventListener('focus', onFocus);
@@ -400,7 +413,7 @@ export function SettingsSyncAgent({
 
     return () => {
       cancelled = true;
-      pendingPush.current = false;
+      pendingPush = false;
       schedulePushRef.current = null;
       if (pushTimer.current !== null) {
         window.clearTimeout(pushTimer.current);

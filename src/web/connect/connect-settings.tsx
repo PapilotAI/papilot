@@ -186,6 +186,9 @@ export function ConnectSettings({
     setBusy((cur) => (cur === 'sync' ? '' : cur));
     setConfirmClearSync(false);
     setConfirmRemoveId('');
+    return () => {
+      syncPreviewSeqRef.current += 1;
+    };
   }, [auth.user?.id]);
 
   async function handleSignOut(fromPendingBanner = false) {
