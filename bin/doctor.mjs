@@ -2,6 +2,7 @@ import { piExecutable, PI_MIN_VERSION, supportedPi } from './pi-cli.mjs';
 import { ZCODE_MIN_VERSION, zcodeLaunch, zcodeVersion } from './zcode-cli.mjs';
 import { agentPath, findExecutable, killTree, spawnCommand } from './agent-paths.mjs';
 import { codexInstallations } from './codex-lookup.mjs';
+import { agyEnvironment, listAgyModels } from './agy-cli.mjs';
 import { agentSdkFolder, managedInstall } from './installation.mjs';
 // Deliberately uses only Node built-ins: diagnostics must work before npm setup.
 import fs from 'node:fs';
@@ -131,6 +132,7 @@ export async function doctor(args) {
     check(id, result.ok, severity, `${file}${result.ok ? '' : `: ${result.reason}`}`, fix);
     return result.ok ? file : null;
   }
+  const antigravity = agyCheck();
   const [git] = await Promise.all([
     tool('git', ['--version'], 'Install Git and open a new terminal.'),
     tool('latexmk', ['-v'], 'Install a full TeX distribution (MacTeX or TeX Live), and add its binaries to PATH.'),
@@ -219,12 +221,22 @@ export async function doctor(args) {
   }
   async function agyCheck() {
     const file = agentExecutable(process.env.PAPILOT_AGY_BIN || 'agy');
-    if (!file) { check('agent.antigravity', false, 'info', missingAgent('agy', 'PAPILOT_AGY_BIN'), 'Install Antigravity and sign in to agy on this host. If already installed, correct PAPILOT_AGY_BIN or the server PATH, then restart Papilot.'); return false; }
-    const proxy = process.env.PAPILOT_AGY_PROXY;
-    const env = proxy ? { ...process.env, HTTPS_PROXY: proxy, HTTP_PROXY: proxy, https_proxy: proxy, http_proxy: proxy, NO_PROXY: '127.0.0.1,localhost' } : process.env;
-    const result = await command(file, ['models'], { env });
-    const ready = result.ok && result.stdout.split('\n').some(line => /^\S+\t\S/.test(line));
-    check('agent.antigravity', ready, 'warn', `${file}: ${ready ? 'model listing succeeded (no generation tested)' : result.reason || 'no models returned'}.`, 'Sign in to agy and try agy models. If your region requires a proxy, set PAPILOT_AGY_PROXY.');
+    if (!file) { check('agent.antigravity', false, 'info', missingAgent('agy', 'PAPILOT_AGY_BIN'), 'Install the standalone Antigravity CLI and sign in on this host. If already installed, correct PAPILOT_AGY_BIN or the server PATH, then restart Papilot.'); return false; }
+    const env = agyEnvironment();
+    const deadline = performance.now() + 25_000;
+    let detail = 'model listing succeeded (no generation tested)';
+    let ready = false;
+    try {
+      await listAgyModels(async args => {
+        const remaining = deadline - performance.now();
+        if (remaining <= 0) throw new Error('timed out');
+        const result = await command(file, args, { env, timeout: Math.min(20_000, remaining) });
+        if (!result.ok) throw Object.assign(new Error(result.reason), { stderr: result.reason === 'timed out' ? '' : result.stderr });
+        return result.stdout;
+      });
+      ready = true;
+    } catch (error) { detail = error.message; }
+    check('agent.antigravity', ready, 'warn', `${file}: ${detail}`, 'Sign in to agy and try agy models. If your region requires a proxy, set PAPILOT_AGY_PROXY.');
     return ready;
   }
   // ACP agents: the CLI must offer its ACP mode. Login is not checked, so no credential is read.
@@ -285,7 +297,7 @@ export async function doctor(args) {
     check('agent.pi', ready, 'warn', `${file}: ${ready ? 'Pi CLI available; login and generation were not tested' : result.reason || `Pi ${PI_MIN_VERSION} or newer is required`}.`, 'Update Pi, run pi and use /login or configure a provider, then reconnect.');
     return ready;
   }
-  const agents = await Promise.all([piCheck(), codexCheck(), claudeCheck(), cursorCheck(), copilotCheck(), grokCheck(), agyCheck(), kimiCheck(), glmCheck(), zcodeCheck(), deepseekCheck(), qwenCheck(), opencodeCheck(), qoderCheck(), codebuddyCheck(), workbuddyCheck()]);
+  const agents = await Promise.all([piCheck(), codexCheck(), claudeCheck(), cursorCheck(), copilotCheck(), grokCheck(), antigravity, kimiCheck(), glmCheck(), zcodeCheck(), deepseekCheck(), qwenCheck(), opencodeCheck(), qoderCheck(), codebuddyCheck(), workbuddyCheck()]);
   check('agents', agents.some(Boolean), 'warn', agents.some(Boolean) ? 'At least one agent passed its configuration check; live editing was not tested.' : 'No agent passed its configuration check. PDF reading can still be used with a working TeX installation.', 'Configure one agent before starting editing tasks.');
 
   if (repo) {

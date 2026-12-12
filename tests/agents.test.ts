@@ -8,13 +8,14 @@ import path from 'node:path';
 import { AntigravityAgent, ClaudeAgent, GlmAgent, findExecutable, glmEndpoint, groupModels } from '../src/server/agents.ts';
 import { runWorkflowHelper } from '../src/server/collaboration.ts';
 import { CursorAgent, helpersBesideSdk, type CursorSdk } from '../src/server/cursor.ts';
+import { listAgyModels, parseAgyModels } from '../bin/agy-cli.mjs';
 
 const tick = () => new Promise<void>(resolve => setImmediate(resolve));
 const events = (agent: EventEmitter) => { const seen: { method: string; params: any }[] = []; agent.on('notification', message => seen.push(message)); return seen; };
 const completed = (seen: { method: string; params: any }[]) => new Promise<any>(resolve => { const check = setInterval(() => { const done = seen.find(event => event.method === 'turn/completed'); if (done) { clearInterval(check); resolve(done.params.turn); } }, 2); });
 
 test('agy effort variants are grouped into one model with efforts, and the saved model is the default', () => {
-  const listing = 'Fetching available models...\ngemini-4-argon-medium\tGemini 4 Argon (Medium)\ngemini-4-argon-high\tGemini 4 Argon (High)\ngemini-4-argon-low\tGemini 4 Argon (Low)\nclaude-sonnet-4-6\tClaude Sonnet 4.6 (Thinking)\n';
+  const listing = parseAgyModels('Fetching available models...\ngemini-4-argon-medium\tGemini 4 Argon (Medium)\ngemini-4-argon-high\tGemini 4 Argon (High)\ngemini-4-argon-low\tGemini 4 Argon (Low)\nclaude-sonnet-4-6\tClaude Sonnet 4.6 (Thinking)\n');
   assert.deepEqual(groupModels(listing, 'Gemini 4 Argon (High)'), [
     { model: 'gemini-4-argon', displayName: 'Gemini 4 Argon', efforts: ['low', 'medium', 'high'], ids: { medium: 'gemini-4-argon-medium', high: 'gemini-4-argon-high', low: 'gemini-4-argon-low' }, isDefault: true, defaultEffort: 'high' },
     { model: 'claude-sonnet-4-6', displayName: 'Claude Sonnet 4.6 (Thinking)', efforts: [], ids: { '': 'claude-sonnet-4-6' }, isDefault: false, defaultEffort: null },
@@ -49,7 +50,7 @@ test('Antigravity default-model workers launch the requested effort variant', as
       ]]);
       const agent = new AntigravityAgent('fake-agy', path.join(dir, 'conversations.json'), fake.launch as any, 'read-only');
       agent.ready = true; agent.detect = () => true;
-      (agent as any).catalog = groupModels('gemini-4-argon-low\tGemini 4 Argon (Low)\ngemini-4-argon-high\tGemini 4 Argon (High)\n', 'gemini-4-argon-low');
+      (agent as any).catalog = groupModels(parseAgyModels('gemini-4-argon-low\tGemini 4 Argon (Low)\ngemini-4-argon-high\tGemini 4 Argon (High)\n'), 'gemini-4-argon-low');
       assert.equal(await runWorkflowHelper({ agent: 'antigravity', model: null, effort }, 'Check the passage.', new AbortController().signal, undefined, undefined, () => agent), 'Checked.');
       const args = fake.launches[0].args;
       assert.ok(args.includes('--model'), 'resolve the default so its effort is applied');
@@ -90,7 +91,7 @@ test('Antigravity turns run agy in accept-edits mode, stream into items, and res
   const second = [JSON.stringify({ event: 'init', conversation_id: 'conv-1' }), JSON.stringify({ event: 'result', result: { status: 'ERROR', error: 'Quota exceeded' } })];
   const fake = fakeAgy([first, second, []]);
   const agent = new AntigravityAgent('agy', path.join(dir, 'conversations.json'), fake.launch as any);
-  (agent as any).catalog = groupModels('gemini-4-argon-low\tGemini 4 Argon (Low)\ngemini-4-argon-high\tGemini 4 Argon (High)\n');
+  (agent as any).catalog = groupModels(parseAgyModels('gemini-4-argon-low\tGemini 4 Argon (Low)\ngemini-4-argon-high\tGemini 4 Argon (High)\n'));
   agent.ready = true;
   try {
     const seen = events(agent);
@@ -219,7 +220,7 @@ test('Antigravity switches models and efforts on existing conversations without 
     [step(66, 'user_input'), step(91, 'agent_response', 'Edits are ready.'), result],
     [step(92, 'user_input'), step(96, 'agent_response', 'Confirmed.'), result],
   ]);
-  const catalog = groupModels('gemini-4-argon-high\tGemini 4 Argon (High)\ngemini-4-neon-medium\tGemini 4 Neon (Medium)\ngemini-4-neon-high\tGemini 4 Neon (High)\n');
+  const catalog = groupModels(parseAgyModels('gemini-4-argon-high\tGemini 4 Argon (High)\ngemini-4-neon-medium\tGemini 4 Neon (Medium)\ngemini-4-neon-high\tGemini 4 Neon (High)\n'));
   let agent = new AntigravityAgent('agy', file, fake.launch as any);
   (agent as any).catalog = catalog;
   try {
@@ -1104,26 +1105,58 @@ test('Claude task threads get Papilot\'s MCP server and may use its tools; read-
   } finally { agent?.close(); fs.rmSync(dir, { recursive: true, force: true }); }
 });
 
+const agyCatalog = (models: { id: string; label: string }[]) => JSON.stringify({
+  status: 'SUCCESS', command: { name: 'models', data: { models } },
+});
+
+test('Antigravity model discovery retries its internal catalog timeout once and accepts older CLI text output', async () => {
+  const structured = ['--output-format', 'json', 'models'];
+  for (const { error, next } of [
+    { error: 'Error: timed out waiting for available models', next: structured },
+    { error: 'Error: unknown flag: --output-format', next: ['models'] },
+  ]) {
+    const calls: string[][] = [];
+    const models = await listAgyModels(async args => {
+      calls.push(args);
+      if (calls.length === 1) throw new Error(error);
+      return 'gemini-4-neon-high\tGemini 4 Neon (High)\r\n';
+    });
+    assert.deepEqual(calls, [structured, next]);
+    assert.deepEqual(models, [{ id: 'gemini-4-neon-high', label: 'Gemini 4 Neon (High)' }]);
+  }
+  for (const [message, expectedCalls] of [['Sign in to Antigravity.', 1], ['timed out waiting for available models', 2]] as const) {
+    let calls = 0;
+    await assert.rejects(listAgyModels(async () => { calls++; throw new Error(message); }), { message });
+    assert.equal(calls, expectedCalls);
+  }
+});
+
 test('Antigravity refresh reloads available models and resolves newly discovered variants', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'papilot-agy-refresh-'));
-  let listing = 'gemini-4-hydrogen-high\tGemini 4 Hydrogen (High)\n';
+  let listing = agyCatalog([]);
   let listCalls = 0;
   const fake = fakeAgy([[JSON.stringify({ event: 'result', result: { status: 'SUCCESS' } })]]);
   const agent = new AntigravityAgent('agy', path.join(dir, 'conversations.json'), fake.launch as any, undefined, async (_cmd, args) => {
-    assert.deepEqual(args, ['models']);
+    assert.deepEqual(args, ['--output-format', 'json', 'models']);
     listCalls++;
     return listing;
   });
   try {
-    await agent.start();
-    assert.equal(listCalls, 1);
+    await assert.rejects(agent.start(), /returned no models/);
+    assert.equal(agent.ready, false);
+    listing = agyCatalog([{ id: 'gemini-4-hydrogen-high', label: 'Gemini 4 Hydrogen (High)' }]);
+    await Promise.all([agent.start(), agent.start()]);
+    assert.equal(listCalls, 2, 'concurrent starts share the same probe');
     assert.deepEqual((await agent.request('model/list')).data.map((m: any) => m.model), ['gemini-4-hydrogen']);
     await agent.start();
-    assert.equal(listCalls, 1, 'repeated start does not re-probe');
+    assert.equal(listCalls, 2, 'repeated start does not re-probe');
 
-    listing = 'gemini-4-neon-high\tGemini 4 Neon (High)\ngemini-4-neon-medium\tGemini 4 Neon (Medium)\n';
+    listing = agyCatalog([{ id: 'gemini-4-neon-high', label: 'Gemini 4 Neon (High)' }, { id: 'gemini-4-neon-medium', label: 'Gemini 4 Neon (Medium)' }]);
     await agent.refresh();
-    assert.equal(listCalls, 2);
+    assert.equal(listCalls, 3);
+    listing = agyCatalog([]);
+    await assert.rejects(agent.refresh(), /returned no models/);
+    assert.equal(agent.ready, true);
     assert.deepEqual((await agent.request('model/list')).data.map((m: any) => m.model), ['gemini-4-neon']);
 
     const seen = events(agent);

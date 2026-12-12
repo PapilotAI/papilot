@@ -487,11 +487,27 @@ test('doctor marks a timeout before process cleanup reports a plain exit code', 
         probe.emit('close', 1, null);
       }
     `);
-    const timedOut = await f.run(['--json'], { PAPILOT_AGY_BIN: agy });
+    const timedOut = await f.run(['--json'], { PAPILOT_AGY_BIN: agy }, 30_000);
     assert.equal(timedOut.code, 0, timedOut.stdout);
     assert.equal(item(timedOut.report, 'agent.antigravity').ok, false);
     assert.match(item(timedOut.report, 'agent.antigravity').detail, /timed out/);
     assert.equal(fs.readFileSync(killed, 'utf8'), 'SIGKILL', 'the deadline must still clean up the process tree');
+  } finally { f.cleanup(); }
+});
+
+test('doctor checks the AGY structured model catalog with time for a live lookup', async () => {
+  const f = fixture();
+  try {
+    f.baseTools();
+    const agy = f.tool('agy', `
+      if (process.argv.slice(2).join(' ') !== '--output-format json models') process.exit(2);
+      setTimeout(() => console.log(JSON.stringify({
+        status: 'SUCCESS',
+        command: { name: 'models', data: { models: [{ id: 'gemini-4-hydrogen', label: 'Gemini 4 Hydrogen' }] } },
+      })), 5100);
+    `);
+    const report = await f.run(['--json'], { PAPILOT_AGY_BIN: agy });
+    assert.equal(item(report.report, 'agent.antigravity').ok, true);
   } finally { f.cleanup(); }
 });
 
