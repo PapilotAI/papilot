@@ -13,7 +13,7 @@ import { isPreviewStage } from "../previewStages.ts";
 
 const branding = getAppBranding();
 const MOBILE_NAME = `${branding.baseName} mobile`;
-const RUNBOOK_URL = `${branding.urls.repository}/blob/main/docs/operations/05_relay-observability.md#mobile-crashes-and-errors`;
+const RUNBOOK_URL = `${branding.urls.repository}/blob/main/infra/relay/README.md#alerts`;
 
 // A new dataset has none of these fields until a report carries them, and an
 // unknown field fails the whole query, so every one has a default.

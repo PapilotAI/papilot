@@ -166,6 +166,7 @@
   "Could not read the Zotero database. Try again.": "无法读取 Zotero 数据库，请重试。",
   "Could not replace the existing Papilot AppImage.": "无法替换现有的 Papilot AppImage。",
   "Could not replace the existing Papilot application.": "无法替换现有的 Papilot 应用。",
+  "Could not start sign-in.": "无法开始登录。",
   "Create a key with library access": "创建具有文献库访问权限的密钥",
   "Create folder": "创建文件夹",
   "Crop margins": "裁剪页边距",

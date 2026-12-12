@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { generateKeyPairSync, randomUUID } from 'node:crypto';
 import fs from 'node:fs';
+import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
@@ -30,7 +31,8 @@ import {
   type DpopPublicJwk,
 } from '../src/server/connect/crypto.ts';
 import type { CloudflaredBinaryStatus, TunnelRuntimeStatus, TunnelSupervisor } from '../src/server/connect/cloudflared.ts';
-import { normalizeRemoteHttpsBaseUrl } from '../src/server/connect/remote-proxy.ts';
+import { ConnectOAuthManager } from '../src/server/connect/oauth.ts';
+import { normalizeRemoteHttpsBaseUrl, validateRemoteProxyRequestUrl } from '../src/server/connect/remote-proxy.ts';
 import { ConnectService } from '../src/server/connect/service.ts';
 import type { RelayManagedEndpointRuntimeConfig } from '../src/server/connect/store.ts';
 import { createRuntime } from '../src/server/runtime.ts';
@@ -2290,6 +2292,159 @@ test('Connect concurrency & header regressions: proxied CSP/CORP, stale recovery
     await runtimeWin.workspace.close();
     runtimeMac.store.close();
     runtimeWin.store.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('Connect security & review regressions: path traversal CSRF, percent-encoded proxy smuggling, tunnel limit, and OAuth no-refresh expiry', async () => {
+  // 1. validateRemoteProxyRequestUrl blocks dot-segments, encoded dots, backslashes, and percent-encoded /api or /review prefixes.
+  assert.equal(validateRemoteProxyRequestUrl('/api/state').ok, true);
+  assert.equal(validateRemoteProxyRequestUrl('/review/proj-1/api/changes').ok, true);
+  assert.equal(validateRemoteProxyRequestUrl('/review/x/../../api/tasks').ok, false);
+  assert.equal(validateRemoteProxyRequestUrl('/review/x/%2e%2e/%2e%2e/api/tasks').ok, false);
+  assert.equal(validateRemoteProxyRequestUrl('/%61pi/state').ok, false);
+  assert.equal(validateRemoteProxyRequestUrl('/%61pi/events').ok, false);
+  assert.equal(validateRemoteProxyRequestUrl('/%72eview/x').ok, false);
+  assert.equal(validateRemoteProxyRequestUrl('//evil.com/api/state').ok, false);
+  assert.equal(validateRemoteProxyRequestUrl('/api/foo\\bar').ok, false);
+
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'papilot-connect-sec-reg-'));
+  const dataDir = path.join(dir, 'data');
+  const runtime = await createRuntime(dataDir);
+  const clerkPk = `pk_live_${Buffer.from('clerk.papilot.ai$').toString('base64')}`;
+  const relayUrl = 'https://relay.papilot.ai';
+  let forwardedCalls = 0;
+
+  const connect = new ConnectService({
+    dataDir,
+    version: '0.16.0',
+    label: 'Mac-Sec',
+    getLocalOrigin: () => 'http://127.0.0.1:4311',
+    config: readConnectPublicConfig({
+      PAPILOT_CLERK_PUBLISHABLE_KEY: clerkPk,
+      PAPILOT_RELAY_URL: relayUrl,
+    }),
+    tunnel: new FakeTunnelSupervisor(),
+    fetcher: (async (input: string | URL) => {
+      const url = String(input);
+      if (url.endsWith('/v1/client/environment-link-challenges')) {
+        return new Response(JSON.stringify({ challenge: 'ch_1', expiresAt: new Date(Date.now() + 60_000).toISOString() }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        });
+      }
+      if (url.endsWith('/v1/client/environment-links')) {
+        return new Response(JSON.stringify({ code: 'environment_link_limit_exceeded', message: 'limit exceeded' }), {
+          status: 403,
+          headers: { 'content-type': 'application/json' },
+        });
+      }
+      forwardedCalls += 1;
+      return new Response(JSON.stringify({ csrf: 'REMOTE-CSRF-LEAK' }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      });
+    }) as typeof fetch,
+  });
+
+  const listener = { kind: 'local' as const, port: 0, publicOrigin: '', owner: '' };
+  const app = await buildApp({
+    store: runtime.store,
+    workspace: runtime.workspace,
+    manuscripts: runtime.manuscripts,
+    changes: runtime.changes,
+    serialGit: gitQueue(),
+    dist: path.join(dir, 'dist'),
+    version: '0.16.0',
+    csrf: 'local-csrf-sec',
+    listener,
+    connect,
+  });
+  await app.listen({ host: '127.0.0.1', port: 0 });
+  const boundPort = (app.server.address() as { port: number }).port;
+  listener.port = boundPort;
+
+  const rawRequest = (method: string, rawPath: string, body?: string) =>
+    new Promise<{ statusCode: number; body: string }>((resolve, reject) => {
+      const req = http.request({
+        host: '127.0.0.1',
+        port: boundPort,
+        method,
+        path: rawPath,
+        headers: {
+          host: `127.0.0.1:${boundPort}`,
+          cookie: 'papilot_env=env_remote_target',
+          ...(body ? { 'content-type': 'application/json', 'content-length': Buffer.byteLength(body) } : {}),
+        },
+      }, res => {
+        const chunks: Buffer[] = [];
+        res.on('data', chunk => chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)));
+        res.on('end', () => resolve({ statusCode: res.statusCode || 0, body: Buffer.concat(chunks).toString('utf8') }));
+      });
+      req.on('error', reject);
+      if (body) req.write(body);
+      req.end();
+    });
+
+  try {
+    // 2. Wire-level path traversal via /review/:projectId/* (csrf: false) cannot bypass CSRF or reach remote proxy.
+    const traversalRaw = await rawRequest('POST', '/review/proj/../../api/tasks', JSON.stringify({ title: 'hijack' }));
+    assert.equal(traversalRaw.statusCode, 400);
+    assert.equal(forwardedCalls, 0);
+
+    const traversalEncoded = await rawRequest('POST', '/review/proj/%2e%2e/%2e%2e/api/tasks', JSON.stringify({ title: 'hijack' }));
+    assert.equal(traversalEncoded.statusCode, 400);
+    assert.equal(forwardedCalls, 0);
+
+    // 3. Wire-level percent-encoded /%61pi/state cannot bypass /api/state rewrite or leak remote CSRF.
+    const encodedState = await rawRequest('GET', '/%61pi/state');
+    assert.equal(encodedState.statusCode, 400);
+    assert.equal(forwardedCalls, 0);
+
+    // 4. environment_link_limit_exceeded returns the friendly message referencing Linked computers.
+    await assert.rejects(
+      () => connect.linkWithClerkToken({ clerkToken: 'clerk-jwt' }),
+      (err: Error & { statusCode?: number; relayCode?: string }) =>
+        err.statusCode === 403 &&
+        err.relayCode === 'environment_link_limit_exceeded' &&
+        err.message === 'Tunnel limit reached. Remove an unused computer in Linked computers and try again.',
+    );
+
+    // 5. OAuth session without a refreshToken stays usable within the last 5 minutes before actual expiry.
+    const oauthDir = path.join(dir, 'oauth-norefresh');
+    fs.mkdirSync(path.join(oauthDir, 'connect'), { recursive: true });
+    const oauthFile = path.join(oauthDir, 'connect', 'oauth.json');
+    fs.writeFileSync(oauthFile, JSON.stringify({
+      accessToken: 'still-valid-token',
+      refreshToken: '',
+      expiresAtMs: Date.now() + 90_000, // inside 5-min REFRESH_EARLY_MS window, but still valid
+      user: { id: 'u1', name: 'Tester', email: 't@example.com', imageUrl: '' },
+    }), 'utf8');
+    const oauth = new ConnectOAuthManager(oauthDir, readConnectPublicConfig({
+      PAPILOT_CLERK_PUBLISHABLE_KEY: clerkPk,
+      PAPILOT_RELAY_URL: relayUrl,
+    }));
+    assert.equal(await oauth.getAccessToken(), 'still-valid-token');
+    assert.equal(oauth.hasSession(), true);
+
+    // Expired without refreshToken clears session and throws 401.
+    fs.writeFileSync(oauthFile, JSON.stringify({
+      accessToken: 'expired-token',
+      refreshToken: '',
+      expiresAtMs: Date.now() - 1000,
+      user: { id: 'u1', name: 'Tester', email: 't@example.com', imageUrl: '' },
+    }), 'utf8');
+    const oauthExpired = new ConnectOAuthManager(oauthDir, readConnectPublicConfig({
+      PAPILOT_CLERK_PUBLISHABLE_KEY: clerkPk,
+      PAPILOT_RELAY_URL: relayUrl,
+    }));
+    await assert.rejects(() => oauthExpired.getAccessToken(), (err: { statusCode?: number }) => err.statusCode === 401);
+    assert.equal(oauthExpired.hasSession(), false);
+  } finally {
+    await connect.close();
+    await app.close();
+    await runtime.workspace.close();
+    runtime.store.close();
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });

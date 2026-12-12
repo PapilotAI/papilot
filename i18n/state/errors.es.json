@@ -794,6 +794,16 @@
     "textHash": "2991b944d8177e0d7f8d18434d329ba4038aee241fd7911019f126f5094906b5",
     "model": "gemini-4-argon-medium"
   },
+  "Invalid request URL.": {
+    "revision": "d2e86ecb9791a16b5455cd923d2df5e71e4dd07b46625d28c1501e5c3c0b065d",
+    "textHash": "b68873ca5a220f0c710ce1ed513f6b1251f30b9b758cd62297a3d2def58c978a",
+    "model": "curated"
+  },
+  "Invalid request path.": {
+    "revision": "0091cb067734da1f280996c5e99b2d92d09300936e2e25e55fd07055460a4baa",
+    "textHash": "834ae250cc65500c81eace815ececaa580c97dadb892ddf30e39f112808a6aa7",
+    "model": "curated"
+  },
   "Invalid save action.": {
     "revision": "047e67318fd8a70423fd4055dcd23acd0095a953caa06520742bf7a25ae1f6c9",
     "textHash": "e068154ec1dbb2772596227d7c5eadbb15534aac467cd07454e0066635b7da73",
@@ -1183,6 +1193,16 @@
     "revision": "b091c635c9ee01aed648b8080defb47c9db52e61aae7ba5d9ba9b646bec9b463",
     "textHash": "941c06c549efa991d14621072fdfc08770b3eab44c82df1633b38ef252705eac",
     "model": "manual"
+  },
+  "Remote computer address is not allowed.": {
+    "revision": "f4c517a96ecd8e5496cc0b3e90f7ae0698394d48730187d66de0f46bac20f995",
+    "textHash": "a48c590bfddd17a0837b2d3847014ce49b518d8ee4db51c98de68750ce559c5b",
+    "model": "curated"
+  },
+  "Remote computer resolved to a private or loopback address.": {
+    "revision": "0240ec9914577348e6ae29388dfe06bd492c135ba25d738b63e870e2e69bd915",
+    "textHash": "c196c10e4e8694615366a42ad5f1e5964cad27662c4fe046ba8354d9673e17dd",
+    "model": "curated"
   },
   "Remove beyond the end of the document.": {
     "revision": "ad0af54b6fc40209177869cbc525f978da07df571114bc61011acf5a99293779",
@@ -2253,6 +2273,11 @@
     "revision": "fa65e343a71508e3a6a072c087d6631ec08a3ea7e85aa40dc280ccac236fa31f",
     "textHash": "61be831c15f5a413e03ebc77e554917b7616c94e3a823f06d548940b677ddd0e",
     "model": "gpt-6.2-astra"
+  },
+  "Tunnel limit reached. Remove an unused computer in Linked computers and try again.": {
+    "revision": "aa2898979f741566103dadf6a049e6d1f2895141ed1d9c56799282729124d7ed",
+    "textHash": "6dc43a509f924d44e75c6b07e4ab2b099cdb3eff804ac8d4e872a07fc59e970f",
+    "model": "curated"
   },
   "Turn this agent on in Settings → Agents first.": {
     "revision": "e74bdf67fa767ae90c766b9d59b65dcb3dcafb1ea9d749cd598e6de9d834e22e",

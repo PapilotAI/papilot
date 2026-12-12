@@ -63,10 +63,20 @@ function DeviceSignInPanel({
           cancelOnServer(started.flowId);
           return;
         }
-        flowIdRef.current = started.flowId;
-        setFlow(started);
+        let safeVerifyUrl = '';
         try {
-          window.open(started.verificationUriComplete, '_blank', 'noopener,noreferrer');
+          const parsed = new URL(started.verificationUriComplete);
+          if (parsed.protocol === 'https:') safeVerifyUrl = parsed.toString();
+        } catch { /* invalid */ }
+        if (!safeVerifyUrl) {
+          cancelOnServer(started.flowId);
+          throw new Error(t('Could not start sign-in.'));
+        }
+        const safeStarted: DeviceStartResponse = { ...started, verificationUriComplete: safeVerifyUrl };
+        flowIdRef.current = safeStarted.flowId;
+        setFlow(safeStarted);
+        try {
+          window.open(safeVerifyUrl, '_blank', 'noopener,noreferrer');
         } catch {
           // Popup blocked; the explicit link button remains immediately clickable.
         }

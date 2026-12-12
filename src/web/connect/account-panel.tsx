@@ -170,7 +170,7 @@ export function AccountSettingsPage({
       void load(true);
     };
     const onMessage = (event: MessageEvent) => {
-      if (expectedRelayOrigin && event.origin !== expectedRelayOrigin && event.origin !== window.location.origin) {
+      if (!expectedRelayOrigin || (event.origin !== expectedRelayOrigin && event.origin !== window.location.origin)) {
         return;
       }
       const payload = event.data as { type?: string } | null;
@@ -330,12 +330,21 @@ export function AccountSettingsPage({
     try {
       const token = await auth.getRelayToken(connect.clerkJwtTemplate);
       const { url } = await startRelayExternalAccountConnect(connect.relayUrl, token, provider);
+      let parsed: URL;
+      try {
+        parsed = new URL(url);
+      } catch {
+        throw new Error(t('Could not start sign-in.'));
+      }
+      if (parsed.protocol !== 'https:') {
+        throw new Error(t('Could not start sign-in.'));
+      }
       waitingOAuthUntilRef.current = Date.now() + 5 * 60_000;
       if (popup && !popup.closed) {
-        popup.location.href = url;
+        popup.location.href = parsed.toString();
         popup.focus();
       } else {
-        window.open(url, '_blank', 'noopener,noreferrer');
+        window.open(parsed.toString(), '_blank', 'noopener,noreferrer');
       }
       setConnectingProvider(null);
     } catch (e) {

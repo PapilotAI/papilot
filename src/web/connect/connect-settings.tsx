@@ -70,8 +70,8 @@ function formatSyncTime(iso: string): string {
 function tunnelMetaLine(connect: ConnectState, busy: string): string | null {
   if (busy === 'link') return t('Connecting…');
   if (busy === 'unlink') return t('Disconnecting…');
-  if (connect.linkRevoked) return t('Removed from Papilot Connect. Turn on to link again.');
-  if (!connect.linked) return null;
+  if (busy === 'reconnect') return t('Reconnecting…');
+  if (connect.linkRevoked || !connect.linked) return null;
   if (connect.tunnel.state === 'connected') {
     return t('Connected');
   }
@@ -112,7 +112,7 @@ export function ConnectSettings({
   const getRelayTokenRef = useRef(auth.getRelayToken);
   getRelayTokenRef.current = auth.getRelayToken;
 
-  const loadEnvironments = useCallback(async () => {
+  const loadEnvironments = useCallback(async (options?: { silentError?: boolean }) => {
     if (!auth.signedIn || !connect.relayUrl) return;
     const seq = ++envLoadSeqRef.current;
     setEnvLoading(true);
@@ -128,7 +128,7 @@ export function ConnectSettings({
       setEnvLoaded(true);
     } catch (e) {
       if (envLoadSeqRef.current !== seq) return;
-      setError(e instanceof Error ? e.message : String(e));
+      if (!options?.silentError) setError(e instanceof Error ? e.message : String(e));
     } finally {
       if (envLoadSeqRef.current === seq) setEnvLoading(false);
     }
@@ -202,11 +202,14 @@ export function ConnectSettings({
         await api('/connect/unlink', { ...(clerkToken ? { clerkToken } : {}) });
       }
       await onChanged();
-      await loadEnvironments();
+      if (connect.linked === nextEnabled) {
+        await loadEnvironments();
+      }
       window.dispatchEvent(new Event('papilot:connect-environments-changed'));
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
       await onChanged().catch(() => undefined);
+      await loadEnvironments({ silentError: true });
       window.dispatchEvent(new Event('papilot:connect-environments-changed'));
     } finally {
       setBusy('');
@@ -381,11 +384,14 @@ export function ConnectSettings({
   }
 
   const isLinked = connect.linked && !connect.linkRevoked;
-  const isConnected = isLinked && connect.tunnel.state === 'connected' && !busy;
+  const isTunnelBusy = busy === 'link' || busy === 'unlink' || busy === 'reconnect';
+  const isConnected = isLinked && connect.tunnel.state === 'connected' && !isTunnelBusy;
   const hasTunnelFailure = isLinked && (connect.tunnel.state === 'error' || connect.tunnel.state === 'missing');
   const connectMeta = tunnelMetaLine(connect, busy);
+  const safeTunnelLimit = Math.max(1, tunnelLimit);
   const tunnelsUsed = environments.filter(env => env.endpoint.providerKind === 'cloudflare_tunnel').length;
-  const tunnelsFull = tunnelsUsed >= tunnelLimit;
+  const tunnelsFull = tunnelsUsed >= safeTunnelLimit;
+  const tunnelMeterLabel = t('{used}/{limit} tunnels used', { used: tunnelsUsed, limit: safeTunnelLimit });
   const syncTime = syncState.lastSyncedAt ? formatSyncTime(syncState.lastSyncedAt) : '';
   const syncFromOtherDevice = Boolean(syncState.lastSyncedByDevice && syncState.lastSyncedByDevice !== connect.label);
 
@@ -502,6 +508,9 @@ export function ConnectSettings({
                   )}
                 </div>
                 <p id={connectDetailId} className="connect-row-desc">{t('Your other devices can access this computer through Papilot Connect.')}</p>
+                {connect.linkRevoked && !isTunnelBusy && (
+                  <p className="connect-inline-error">{t('Removed from Papilot Connect. Turn on to link again.')}</p>
+                )}
                 {hasTunnelFailure && (
                   <p className="connect-inline-error">{connect.tunnel.error ? errorText(connect.tunnel.error) : t('Could not connect this computer.')}</p>
                 )}
@@ -536,19 +545,20 @@ export function ConnectSettings({
                     id={tunnelUsageLabelId}
                     className={'connect-tunnel-usage-label' + (tunnelsFull ? ' is-full' : '')}
                   >
-                    {t('{used}/{limit} tunnels used', { used: tunnelsUsed, limit: tunnelLimit })}
+                    {tunnelMeterLabel}
                   </span>
                 </div>
                 <div
                   role="meter"
                   aria-labelledby={tunnelUsageLabelId}
                   aria-valuemin={0}
-                  aria-valuemax={tunnelLimit}
-                  aria-valuenow={tunnelsUsed}
+                  aria-valuemax={safeTunnelLimit}
+                  aria-valuenow={Math.min(tunnelsUsed, safeTunnelLimit)}
+                  aria-valuetext={tunnelMeterLabel}
                   className="connect-tunnel-meter"
                 >
-                  {tunnelLimit <= 10 ? (
-                    Array.from({ length: tunnelLimit }, (_, index) => (
+                  {safeTunnelLimit <= 10 ? (
+                    Array.from({ length: safeTunnelLimit }, (_, index) => (
                       <span
                         key={index}
                         aria-hidden="true"
@@ -562,7 +572,7 @@ export function ConnectSettings({
                     <span aria-hidden="true" className="connect-tunnel-track">
                       <span
                         className={'connect-tunnel-fill' + (tunnelsFull ? ' is-full' : '')}
-                        style={{ width: `${Math.min(100, (tunnelsUsed / tunnelLimit) * 100)}%` }}
+                        style={{ width: `${Math.min(100, (tunnelsUsed / safeTunnelLimit) * 100)}%` }}
                       />
                     </span>
                   )}

@@ -455,6 +455,7 @@
   "Could not replace the existing Papilot application.": "既存の Papilot アプリを置き換えられませんでした。",
   "Could not save the change. Check the server connection and try again.": "変更を保存できませんでした。サーバー接続を確認して、もう一度お試しください。",
   "Could not save the compiler. Try again.": "コンパイラの設定を保存できませんでした。もう一度お試しください。",
+  "Could not start sign-in.": "サインインを開始できませんでした。",
   "Could not start the update. Please retry.": "アップデートを開始できませんでした。再試行してください。",
   "Create a Cursor API key in the Cursor dashboard, or configure the Cursor SDK login on this host.": "Cursor ダッシュボードで Cursor API キーを作成するか、このホストで Cursor SDK ログインを設定してください。",
   "Create a GLM Coding Plan or API key with Zhipu or Z.ai.": "Zhipu または Z.ai で GLM Coding Plan または API キーを作成してください。",

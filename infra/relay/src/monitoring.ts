@@ -12,7 +12,7 @@ import { axiomStageDatasetSource, scopeAplQueryToStage } from "./observabilityCo
 
 const branding = getAppBranding();
 const RELAY_NAME = `${branding.connectName} relay`;
-const RUNBOOK_URL = `${branding.urls.repository}/blob/main/docs/operations/05_relay-observability.md#alerts`;
+const RUNBOOK_URL = `${branding.urls.repository}/blob/main/infra/relay/README.md#alerts`;
 
 const LINK_ROUTE = `"/v1/client/environment-links"`;
 const TUNNEL_ROUTES = `"/v1/environments/:environmentId/tunnel", "/v1/environments/:environmentId/tunnel/recovery"`;

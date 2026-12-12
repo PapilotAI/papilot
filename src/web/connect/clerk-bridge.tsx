@@ -31,19 +31,20 @@ export function ClerkAuthBridge({
   onAuthChange: (value: ConnectAuthValue) => void;
 }) {
   const { isLoaded, isSignedIn, getToken, signOut } = useAuth();
-  const { user } = useUser();
+  const { user, isLoaded: userLoaded } = useUser();
   const clerk = useClerk();
   const previousUserId = useRef<string | null>(null);
   const [timedOut, setTimedOut] = useState(false);
+  const fullyLoaded = isLoaded && (!isSignedIn || userLoaded);
 
   useEffect(() => {
-    if (isLoaded) {
+    if (fullyLoaded) {
       setTimedOut(false);
       return;
     }
     const timer = window.setTimeout(() => setTimedOut(true), 10_000);
     return () => window.clearTimeout(timer);
-  }, [isLoaded]);
+  }, [fullyLoaded]);
 
   useEffect(() => {
     const nextId = isSignedIn && user?.id ? user.id : null;
@@ -64,7 +65,7 @@ export function ClerkAuthBridge({
     const href = typeof window !== 'undefined' ? window.location.href : undefined;
     void clerk.redirectToSignIn({
       ...(href ? { signInForceRedirectUrl: href, signUpForceRedirectUrl: href } : {}),
-    });
+    }).catch(() => undefined);
   }, [clerk, isLoaded]);
 
   const handleSignOut = useCallback(async () => {
@@ -78,10 +79,10 @@ export function ClerkAuthBridge({
 
   const value = useMemo<ConnectAuthValue>(() => ({
     configured: true,
-    loaded: isLoaded || timedOut,
-    ...(!isLoaded && timedOut ? { loadError: t('Could not load Papilot Connect sign-in. Check your network and try again.') } : {}),
-    signedIn: Boolean(isLoaded && isSignedIn),
-    user: isSignedIn && user ? {
+    loaded: fullyLoaded || timedOut,
+    ...(!fullyLoaded && timedOut ? { loadError: t('Could not load Papilot Connect sign-in. Check your network and try again.') } : {}),
+    signedIn: Boolean(fullyLoaded && isSignedIn),
+    user: fullyLoaded && isSignedIn && user ? {
       id: user.id,
       name: user.fullName || user.username || user.primaryEmailAddress?.emailAddress || '',
       email: user.primaryEmailAddress?.emailAddress || '',
@@ -92,7 +93,7 @@ export function ClerkAuthBridge({
     renderSignIn: null,
     updateUser: handleUpdateUser,
     signOut: handleSignOut,
-  }), [isLoaded, timedOut, isSignedIn, user, getRelayToken, openSignIn, handleUpdateUser, handleSignOut]);
+  }), [fullyLoaded, timedOut, isSignedIn, user, getRelayToken, openSignIn, handleUpdateUser, handleSignOut]);
 
   useEffect(() => {
     onAuthChange(value);

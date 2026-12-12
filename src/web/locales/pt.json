@@ -455,6 +455,7 @@
   "Could not replace the existing Papilot application.": "Não foi possível substituir o aplicativo Papilot existente.",
   "Could not save the change. Check the server connection and try again.": "Não foi possível salvar a alteração. Verifique a conexão com o servidor e tente novamente.",
   "Could not save the compiler. Try again.": "Não foi possível salvar o compilador. Tente novamente.",
+  "Could not start sign-in.": "Não foi possível iniciar o início de sessão.",
   "Could not start the update. Please retry.": "Não foi possível iniciar a atualização. Tente novamente.",
   "Create a Cursor API key in the Cursor dashboard, or configure the Cursor SDK login on this host.": "Crie uma chave de API do Cursor no painel do Cursor ou configure o login do SDK do Cursor neste host.",
   "Create a GLM Coding Plan or API key with Zhipu or Z.ai.": "Crie um GLM Coding Plan ou uma chave de API com a Zhipu ou Z.ai.",

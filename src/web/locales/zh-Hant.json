@@ -455,6 +455,7 @@
   "Could not replace the existing Papilot application.": "無法取代現有的 Papilot 應用程式。",
   "Could not save the change. Check the server connection and try again.": "無法儲存變更。請檢查伺服器連線並再試一次。",
   "Could not save the compiler. Try again.": "無法儲存編譯器，請再試一次。",
+  "Could not start sign-in.": "無法開始登入。",
   "Could not start the update. Please retry.": "無法啟動更新。請重試。",
   "Create a Cursor API key in the Cursor dashboard, or configure the Cursor SDK login on this host.": "請在 Cursor 控制台中建立 Cursor API 金鑰，或在此主機上設定 Cursor SDK 登入。",
   "Create a GLM Coding Plan or API key with Zhipu or Z.ai.": "請透過 Zhipu 或 Z.ai 建立 GLM Coding Plan 或 API 金鑰。",

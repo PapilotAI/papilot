@@ -133,13 +133,21 @@ async function getRelayDpopToken(
     body: form.toString(),
   });
   const data = await parseRelayResponse<{ access_token: string; expires_in: number }>(response);
+  const expiresInSeconds = Number.isFinite(data.expires_in) ? Math.max(30, data.expires_in) : 60;
   dpopTokenCache.set(cacheKey, {
     relayUrl: base,
     scopeKey: scope,
     accessToken: data.access_token,
-    expiresAtMs: Date.now() + Math.max(30, data.expires_in) * 1000,
+    expiresAtMs: Date.now() + expiresInSeconds * 1000,
   });
   return data.access_token;
+}
+
+function requestTimeoutSignal(ms: number): AbortSignal | undefined {
+  if (typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function') {
+    return AbortSignal.timeout(ms);
+  }
+  return undefined;
 }
 
 export async function getRelayEnvironmentStatus(
@@ -158,6 +166,7 @@ export async function getRelayEnvironmentStatus(
         Authorization: `DPoP ${accessToken}`,
         DPoP: proof,
       },
+      signal: requestTimeoutSignal(30_000),
     });
   };
   let response = await send(false);
@@ -184,6 +193,7 @@ export async function connectRelayEnvironment(
         DPoP: proof,
       },
       body: JSON.stringify({ clientProofKeyThumbprint: thumbprint }),
+      signal: requestTimeoutSignal(30_000),
     });
   };
   let response = await send(false);

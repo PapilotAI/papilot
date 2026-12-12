@@ -370,6 +370,9 @@ export class ConnectOAuthManager {
       return current.accessToken;
     }
     if (!current.refreshToken) {
+      if (current.expiresAtMs > Date.now()) {
+        return current.accessToken;
+      }
       this.clearDisk();
       throw Object.assign(new Error('Your Papilot Connect session expired. Sign in again.'), { statusCode: 401 });
     }

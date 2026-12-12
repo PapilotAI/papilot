@@ -87,7 +87,7 @@
 
 .connect-ghost-danger-btn {
   background: transparent;
-  color: var(--text-3);
+  color: var(--text-2);
 }
 
 .connect-ghost-danger-btn:hover:not(:disabled),
@@ -337,7 +337,7 @@
   border-radius: 7px;
   border: 1px solid color-mix(in srgb, var(--text) 8%, transparent);
   background: transparent;
-  color: var(--text-3);
+  color: var(--text-2);
   font: inherit;
   font-size: 12px;
   line-height: 1;
@@ -1307,6 +1307,8 @@
   }
 
   .connect-account-pill,
+  .connect-subtle-btn,
+  .connect-ghost-danger-btn,
   .connect-clerk-action-btn,
   .connect-clerk-add-button,
   .connect-clerk-more,

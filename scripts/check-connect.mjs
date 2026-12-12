@@ -243,6 +243,9 @@ try {
         }
         return route.fulfill({ json: accountProfile });
       }
+      if (url.pathname === '/v1/client/t3chat-link') {
+        return route.fulfill({ json: { linked: false, maxTunnelsOverride: null } });
+      }
       return route.fulfill({
         json: {
           environments: [
@@ -356,8 +359,7 @@ try {
     await expect(envSwitcher).toContainText('Chen-Mac-mini.local');
     await envSwitcher.click();
     await expect(page.getByRole('menuitemradio', { name: /LAPTOP-462ID7L6/ }).or(page.getByRole('menuitem', { name: /LAPTOP-462ID7L6/ }))).toBeVisible();
-    await page.waitForTimeout(220);
-    await page.screenshot({ path: path.join(screenshotsDir, `connect-env-switcher-${variant.name}.png`) });
+    await page.screenshot({ path: path.join(screenshotsDir, `connect-env-switcher-${variant.name}.png`), animations: 'disabled' });
     await page.keyboard.press('Escape');
     await page.locator('.settings-link').click();
     await page.locator('.settings-dialog').waitFor();
@@ -366,27 +368,31 @@ try {
     await expect(topConnectEntry).toContainText('Chen');
     await expect(topConnectEntry).toContainText('Papilot Connect');
     if (variant.width < 760) {
-      await page.waitForTimeout(250);
       await verifyLayout(page, `connect-settings-browse-${variant.name}`);
-      await page.screenshot({ path: path.join(screenshotsDir, `connect-settings-browse-${variant.name}.png`) });
+      await page.screenshot({ path: path.join(screenshotsDir, `connect-settings-browse-${variant.name}.png`), animations: 'disabled' });
     }
     await topConnectEntry.click();
     await expect(page.getByText('Your other devices can access this computer through Papilot Connect.')).toBeVisible();
     await expect(page.getByText('Connected', { exact: true })).toBeVisible();
     await expect(page.getByText('HTTP2')).toHaveCount(0);
+    const quotaMeter = page.getByRole('meter', { name: '2/3 tunnels used' });
+    await expect(quotaMeter).toBeVisible();
+    await expect(quotaMeter).toHaveAttribute('aria-valuemin', '0');
+    await expect(quotaMeter).toHaveAttribute('aria-valuemax', '3');
+    await expect(quotaMeter).toHaveAttribute('aria-valuenow', '2');
     await expect(page.getByText('Settings Sync')).toBeVisible();
     await expect(page.getByRole('button', { name: 'Clear cloud data' })).toBeVisible();
     await expect(page.getByRole('region', { name: 'Linked computers' }).getByText('LAPTOP-462ID7L6', { exact: true })).toBeVisible();
     await expect(page.getByRole('button', { name: 'Switch', exact: true })).toBeVisible();
     // No raw tunnel URLs cluttering the settings card.
     await expect(page.getByText('https://e-demo-lab.papilot.app')).toHaveCount(0);
-    await page.waitForTimeout(220);
     await verifyLayout(page, `connect-linked-${variant.name}`);
-    await page.screenshot({ path: path.join(screenshotsDir, `connect-linked-${variant.name}.png`) });
+    await page.screenshot({ path: path.join(screenshotsDir, `connect-linked-${variant.name}.png`), animations: 'disabled' });
     const connectToggle = page.getByRole('switch', { name: 'Papilot Connect' });
     await expect(connectToggle).toBeChecked();
     await connectToggle.click();
     await expect(connectToggle).not.toBeChecked();
+    await expect(page.getByRole('meter', { name: '1/3 tunnels used' })).toBeVisible();
     // Clear cloud data -> Confirm clear resets sync to disabled (version 0).
     await page.getByRole('button', { name: 'Clear cloud data' }).click();
     await page.getByRole('button', { name: 'Confirm clear' }).click();
@@ -443,8 +449,7 @@ try {
     // Connect account opens a native floating popover menu (showing GitHub since Google is already connected).
     await page.getByRole('button', { name: 'Connect account' }).click();
     await expect(page.getByRole('menuitem', { name: 'GitHub' })).toBeVisible();
-    await page.waitForTimeout(220);
-    await page.screenshot({ path: path.join(screenshotsDir, `connect-account-connect-provider-${variant.name}.png`) });
+    await page.screenshot({ path: path.join(screenshotsDir, `connect-account-connect-provider-${variant.name}.png`), animations: 'disabled' });
     await page.keyboard.press('Escape');
     await page.getByRole('tab', { name: 'Security' }).click();
     await expect(page.getByText('Active devices')).toBeVisible();

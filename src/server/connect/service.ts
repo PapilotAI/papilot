@@ -22,7 +22,7 @@ import {
 } from './crypto.ts';
 import { CloudflaredSupervisor, type TunnelRuntimeStatus, type TunnelSupervisor } from './cloudflared.ts';
 import { ConnectOAuthManager } from './oauth.ts';
-import { RemoteEnvironmentProxy } from './remote-proxy.ts';
+import { normalizeRemoteHttpsBaseUrl, RemoteEnvironmentProxy } from './remote-proxy.ts';
 import { SettingsSyncService } from './settings-sync.ts';
 import type { ConnectSettingsSyncState } from '../../shared.ts';
 import type { Store } from '../store.ts';
@@ -160,6 +160,14 @@ export class ConnectService {
   private onServerPreferencesChanged: (() => void) | null = null;
   private recoveryInFlight = false;
   private linkGeneration = 0;
+  private closed = false;
+  private linkOpQueue: Promise<void> = Promise.resolve();
+
+  private serializeLinkOp<T>(fn: () => Promise<T>): Promise<T> {
+    const next = this.linkOpQueue.then(fn, fn);
+    this.linkOpQueue = next.then(() => undefined, () => undefined);
+    return next;
+  }
 
   constructor(options: ConnectServiceOptions) {
     this.identity = loadOrCreateEnvironmentIdentity(options.dataDir);
@@ -293,7 +301,7 @@ export class ConnectService {
       try { json = text ? JSON.parse(text) as Record<string, unknown> : null; } catch { /* non-json */ }
       if (!response.ok) {
         if (json?.code === 'environment_link_limit_exceeded') {
-          throw Object.assign(new Error('Tunnel limit reached. Remove an unused computer in Connected computers and try again.'), {
+          throw Object.assign(new Error('Tunnel limit reached. Remove an unused computer in Linked computers and try again.'), {
             statusCode: response.status >= 400 && response.status < 600 ? response.status : 403,
             relayCode: 'environment_link_limit_exceeded',
           });
@@ -317,147 +325,153 @@ export class ConnectService {
     clerkToken: string;
     managedTunnelsEnabled?: boolean;
   }): Promise<ConnectStatusSnapshot> {
-    const relayUrl = normalizeSecureRelayUrl(this.config.relayUrl, { allowHttpLocalhost: true });
-    if (!relayUrl) {
-      throw Object.assign(new Error('Papilot Connect relay URL is not configured.'), { statusCode: 400 });
-    }
-    const clerkToken = input.clerkToken.trim();
-    if (!clerkToken) {
-      throw Object.assign(new Error('Sign in with Papilot Connect before linking this computer.'), { statusCode: 401 });
-    }
-    const managedTunnelsEnabled = input.managedTunnelsEnabled !== false;
-    const local = parseLocalLoopbackOrigin(this.getLocalOrigin());
-    const generation = ++this.linkGeneration;
+    return this.serializeLinkOp(async () => {
+      if (this.closed) return this.status();
+      const relayUrl = normalizeSecureRelayUrl(this.config.relayUrl, { allowHttpLocalhost: true });
+      if (!relayUrl) {
+        throw Object.assign(new Error('Papilot Connect relay URL is not configured.'), { statusCode: 400 });
+      }
+      const clerkToken = input.clerkToken.trim();
+      if (!clerkToken) {
+        throw Object.assign(new Error('Sign in with Papilot Connect before linking this computer.'), { statusCode: 401 });
+      }
+      const managedTunnelsEnabled = input.managedTunnelsEnabled !== false;
+      const local = parseLocalLoopbackOrigin(this.getLocalOrigin());
+      const generation = ++this.linkGeneration;
 
-    const challengeRes = await this.relayPost<{ challenge: string; expiresAt: string }>({
-      url: `${relayUrl}/v1/client/environment-link-challenges`,
-      token: clerkToken,
-      body: {
-        notificationsEnabled: false,
-        liveActivitiesEnabled: false,
-        managedTunnelsEnabled,
-      },
-    });
-    if (!challengeRes.challenge) {
-      throw Object.assign(new Error('Relay did not return a link challenge.'), { statusCode: 502 });
-    }
-    if (this.linkGeneration !== generation) {
-      return this.status();
-    }
-
-    const nowSeconds = Math.floor(Date.now() / 1000);
-    const challengeClaims = decodeRelayJwtUnverified(challengeRes.challenge);
-    const issuedAt = typeof challengeClaims?.iat === 'number' && Number.isSafeInteger(challengeClaims.iat) && challengeClaims.iat > 0
-      ? challengeClaims.iat
-      : nowSeconds;
-    const descriptor = this.buildDescriptor();
-    const proof = signRelayJwt({
-      privateKeyPem: this.identity.privateKeyPem,
-      typ: RELAY_LINK_PROOF_TYP,
-      payload: {
-        iss: `t3-env:${descriptor.environmentId}`,
-        aud: relayUrl,
-        sub: descriptor.environmentId,
-        jti: randomUUID(),
-        iat: issuedAt,
-        exp: issuedAt + 5 * 60,
-        challenge: challengeRes.challenge,
-        descriptor,
-        environmentId: descriptor.environmentId,
-        environmentPublicKey: normalizePem(this.identity.publicKeyPem),
-        endpoint: {
-          httpBaseUrl: local.httpBaseUrl,
-          wsBaseUrl: local.wsBaseUrl,
-          providerKind: managedTunnelsEnabled ? 'cloudflare_tunnel' : 'manual',
+      const challengeRes = await this.relayPost<{ challenge: string; expiresAt: string }>({
+        url: `${relayUrl}/v1/client/environment-link-challenges`,
+        token: clerkToken,
+        body: {
+          notificationsEnabled: false,
+          liveActivitiesEnabled: false,
+          managedTunnelsEnabled,
         },
-        origin: local.origin,
-        scopes: managedTunnelsEnabled ? ['agent_activity_notifications', 'managed_tunnels'] : ['agent_activity_notifications'],
-      },
-    });
+      });
+      if (!challengeRes.challenge) {
+        throw Object.assign(new Error('Relay did not return a link challenge.'), { statusCode: 502 });
+      }
+      if (this.closed || this.linkGeneration !== generation) {
+        return this.status();
+      }
 
-    const linkRes = await this.relayPost<{
-      ok: boolean;
-      cloudUserId: string;
-      environmentId: string;
-      endpoint: RelayManagedEndpoint;
-      endpointRuntime: RelayManagedEndpointRuntimeConfig | null;
-      relayIssuer: string;
-      environmentCredential: string;
-      cloudMintPublicKey: string;
-    }>({
-      url: `${relayUrl}/v1/client/environment-links`,
-      token: clerkToken,
-      body: {
-        proof,
-        notificationsEnabled: false,
-        liveActivitiesEnabled: false,
-        managedTunnelsEnabled,
-      },
-      timeoutMs: 45_000,
-    });
+      const nowSeconds = Math.floor(Date.now() / 1000);
+      const challengeClaims = decodeRelayJwtUnverified(challengeRes.challenge);
+      const issuedAt = typeof challengeClaims?.iat === 'number' && Number.isSafeInteger(challengeClaims.iat) && challengeClaims.iat > 0
+        ? challengeClaims.iat
+        : nowSeconds;
+      const descriptor = this.buildDescriptor();
+      const proof = signRelayJwt({
+        privateKeyPem: this.identity.privateKeyPem,
+        typ: RELAY_LINK_PROOF_TYP,
+        payload: {
+          iss: `t3-env:${descriptor.environmentId}`,
+          aud: relayUrl,
+          sub: descriptor.environmentId,
+          jti: randomUUID(),
+          iat: issuedAt,
+          exp: issuedAt + 5 * 60,
+          challenge: challengeRes.challenge,
+          descriptor,
+          environmentId: descriptor.environmentId,
+          environmentPublicKey: normalizePem(this.identity.publicKeyPem),
+          endpoint: {
+            httpBaseUrl: local.httpBaseUrl,
+            wsBaseUrl: local.wsBaseUrl,
+            providerKind: managedTunnelsEnabled ? 'cloudflare_tunnel' : 'manual',
+          },
+          origin: local.origin,
+          scopes: managedTunnelsEnabled ? ['agent_activity_notifications', 'managed_tunnels'] : ['agent_activity_notifications'],
+        },
+      });
 
-    const cloudUserId = typeof linkRes.cloudUserId === 'string' ? linkRes.cloudUserId.trim() : '';
-    const environmentCredential = typeof linkRes.environmentCredential === 'string' ? linkRes.environmentCredential.trim() : '';
-    const cloudMintPublicKey = typeof linkRes.cloudMintPublicKey === 'string' ? normalizePem(linkRes.cloudMintPublicKey) : '';
-    const endpointHttpUrl = normalizeSecureRelayUrl(linkRes.endpoint?.httpBaseUrl);
-    if (!cloudUserId || !environmentCredential || !cloudMintPublicKey || !endpointHttpUrl) {
-      throw Object.assign(new Error('Relay returned an invalid link response.'), { statusCode: 502 });
-    }
-    let validEd25519 = false;
-    try {
-      validEd25519 = createPublicKey(cloudMintPublicKey).asymmetricKeyType === 'ed25519';
-    } catch {
-      validEd25519 = false;
-    }
-    if (!validEd25519) {
-      throw Object.assign(new Error('Relay returned an invalid signing key.'), { statusCode: 502 });
-    }
+      const linkRes = await this.relayPost<{
+        ok: boolean;
+        cloudUserId: string;
+        environmentId: string;
+        endpoint: RelayManagedEndpoint;
+        endpointRuntime: RelayManagedEndpointRuntimeConfig | null;
+        relayIssuer: string;
+        environmentCredential: string;
+        cloudMintPublicKey: string;
+      }>({
+        url: `${relayUrl}/v1/client/environment-links`,
+        token: clerkToken,
+        body: {
+          proof,
+          notificationsEnabled: false,
+          liveActivitiesEnabled: false,
+          managedTunnelsEnabled,
+        },
+        timeoutMs: 45_000,
+      });
 
-    if (this.linkGeneration !== generation) {
+      const cloudUserId = typeof linkRes.cloudUserId === 'string' ? linkRes.cloudUserId.trim() : '';
+      const environmentCredential = typeof linkRes.environmentCredential === 'string' ? linkRes.environmentCredential.trim() : '';
+      const cloudMintPublicKey = typeof linkRes.cloudMintPublicKey === 'string' ? normalizePem(linkRes.cloudMintPublicKey) : '';
+      const endpointHttpUrl = normalizeRemoteHttpsBaseUrl(linkRes.endpoint?.httpBaseUrl);
+      if (!cloudUserId || !environmentCredential || !cloudMintPublicKey || !endpointHttpUrl) {
+        throw Object.assign(new Error('Relay returned an invalid link response.'), { statusCode: 502 });
+      }
+      let validEd25519 = false;
+      try {
+        validEd25519 = createPublicKey(cloudMintPublicKey).asymmetricKeyType === 'ed25519';
+      } catch {
+        validEd25519 = false;
+      }
+      if (!validEd25519) {
+        throw Object.assign(new Error('Relay returned an invalid signing key.'), { statusCode: 502 });
+      }
+
+      if (this.closed || this.linkGeneration !== generation) {
+        return this.status();
+      }
+
+      const persisted: PersistedConnectLink = {
+        cloudUserId,
+        relayUrl,
+        relayIssuer: normalizeRelayIssuer(linkRes.relayIssuer || relayUrl),
+        environmentCredential,
+        cloudMintPublicKey,
+        endpoint: { ...linkRes.endpoint, httpBaseUrl: endpointHttpUrl },
+        endpointRuntime: linkRes.endpointRuntime,
+        linkedAt: new Date().toISOString(),
+        revoked: false,
+      };
+      this.store.revokeAllSessions();
+      this.store.saveLink(persisted);
+      await this.tunnel.applyConfig(persisted.endpointRuntime);
+      if (!this.closed && this.linkGeneration === generation && persisted.endpointRuntime?.providerKind === 'cloudflare_tunnel' && persisted.endpointRuntime.tunnelId) {
+        void this.registerManagedTunnelRecovery().catch(() => undefined);
+      }
       return this.status();
-    }
-
-    const persisted: PersistedConnectLink = {
-      cloudUserId,
-      relayUrl,
-      relayIssuer: normalizeRelayIssuer(linkRes.relayIssuer || relayUrl),
-      environmentCredential,
-      cloudMintPublicKey,
-      endpoint: { ...linkRes.endpoint, httpBaseUrl: endpointHttpUrl },
-      endpointRuntime: linkRes.endpointRuntime,
-      linkedAt: new Date().toISOString(),
-      revoked: false,
-    };
-    this.store.revokeAllSessions();
-    this.store.saveLink(persisted);
-    await this.tunnel.applyConfig(persisted.endpointRuntime);
-    if (this.linkGeneration === generation && persisted.endpointRuntime?.providerKind === 'cloudflare_tunnel' && persisted.endpointRuntime.tunnelId) {
-      void this.registerManagedTunnelRecovery().catch(() => undefined);
-    }
-    return this.status();
+    });
   }
 
   /** Unlinks this machine locally (and on the Relay when a Clerk token is available) and revokes all remote sessions. */
   async unlink(options?: { clerkToken?: string }): Promise<ConnectStatusSnapshot> {
     const generation = ++this.linkGeneration;
     const link = this.store.getLink();
-    // Clear link & revoke all remote sessions immediately so no stale session can authenticate
-    // while cloudflared shuts down and a concurrent re-link cannot be wiped out afterward.
+    // Clear link & revoke all remote sessions synchronously so no stale session can authenticate
+    // while cloudflared shuts down or while prior Relay operations drain in the queue.
     this.store.clearLink();
-    await this.tunnel.applyConfig(null);
-    if (this.linkGeneration === generation && link && options?.clerkToken?.trim()) {
-      try {
-        await this.fetcher(`${normalizeRelayIssuer(link.relayUrl)}/v1/client/environment-links/${encodeURIComponent(this.identity.environmentId)}`, {
-          method: 'DELETE',
-          headers: { Authorization: `Bearer ${options.clerkToken.trim()}` },
-          redirect: 'manual',
-          signal: AbortSignal.timeout(15_000),
-        });
-      } catch {
-        // Local unlink and session revocation already succeeded.
+    const stopTunnel = this.tunnel.applyConfig(null);
+    return this.serializeLinkOp(async () => {
+      await stopTunnel;
+      if (!this.closed && this.linkGeneration === generation && link && options?.clerkToken?.trim()) {
+        try {
+          await this.fetcher(`${normalizeRelayIssuer(link.relayUrl)}/v1/client/environment-links/${encodeURIComponent(this.identity.environmentId)}`, {
+            method: 'DELETE',
+            headers: { Authorization: `Bearer ${options.clerkToken.trim()}` },
+            redirect: 'manual',
+            signal: AbortSignal.timeout(15_000),
+          });
+        } catch {
+          // Local unlink and session revocation already succeeded.
+        }
       }
-    }
-    return this.status();
+      return this.status();
+    });
   }
 
   async startOnBoot(): Promise<void> {
@@ -539,10 +553,10 @@ export class ConnectService {
         body: { cloudUserId: link.cloudUserId, origin, proof },
         timeoutMs: 30_000,
       });
-      if (this.linkGeneration !== generation) {
+      if (this.closed || this.linkGeneration !== generation) {
         return this.status();
       }
-      const recoveredHttpUrl = normalizeSecureRelayUrl(recovered.endpoint?.httpBaseUrl);
+      const recoveredHttpUrl = normalizeRemoteHttpsBaseUrl(recovered.endpoint?.httpBaseUrl);
       if (!recoveredHttpUrl) {
         throw Object.assign(new Error('Relay returned an invalid tunnel endpoint.'), { statusCode: 502 });
       }
@@ -807,6 +821,8 @@ export class ConnectService {
   }
 
   async close(): Promise<void> {
+    this.closed = true;
+    this.linkGeneration += 1;
     this.remoteProxy.clearAll();
     await this.tunnel.close();
   }

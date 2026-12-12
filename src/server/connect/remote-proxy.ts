@@ -1,4 +1,7 @@
 import { generateKeyPairSync } from 'node:crypto';
+import { lookup as dnsLookup } from 'node:dns/promises';
+import { Readable } from 'node:stream';
+import type { ReadableStream as NodeWebReadableStream } from 'node:stream/web';
 import type { FastifyReply, FastifyRequest } from 'fastify';
 import ipaddr from 'ipaddr.js';
 import type { ConnectState } from '../../shared.ts';
@@ -71,6 +74,47 @@ export function shouldProxyToRemote(pathname: string): boolean {
   return pathname.startsWith('/api/') || pathname === '/review' || pathname.startsWith('/review/');
 }
 
+/**
+ * Validates that a raw request URL is origin-form and free of dot-segment traversals,
+ * backslashes, or percent-encoded `/api/` / `/review/` prefix smuggling (e.g. `/%61pi/state`
+ * or `/review/x/../../api/tasks`), returning the decoded pathname when safe.
+ */
+export function validateRemoteProxyRequestUrl(
+  rawUrl: string,
+): { ok: true; pathname: string } | { ok: false } {
+  if (!rawUrl || !rawUrl.startsWith('/') || rawUrl.startsWith('//')) return { ok: false };
+  const queryIndex = rawUrl.indexOf('?');
+  const rawPath = queryIndex >= 0 ? rawUrl.slice(0, queryIndex) : rawUrl;
+  if (rawPath.includes('\\') || rawPath.includes('//')) return { ok: false };
+  // Reject raw or percent-encoded dot-segments (`.` / `..`) and encoded slashes (`%2f` / `%5c`).
+  if (/(?:^|\/)(?:\.|%2e){1,2}(?:\/|$)/i.test(rawPath) || /%2f|%5c/i.test(rawPath)) {
+    return { ok: false };
+  }
+  let parsed: URL;
+  try {
+    parsed = new URL(rawUrl, 'http://localhost');
+  } catch {
+    return { ok: false };
+  }
+  if (parsed.origin !== 'http://localhost') return { ok: false };
+  let decodedPathname: string;
+  try {
+    decodedPathname = decodeURIComponent(parsed.pathname);
+  } catch {
+    return { ok: false };
+  }
+  if (decodedPathname.includes('\\') || decodedPathname.includes('//')) return { ok: false };
+  if (/(?:^|\/)\.{1,2}(?:\/|$)/.test(decodedPathname)) return { ok: false };
+  // Reject percent-encoded characters inside the leading `/api` or `/review` segment so
+  // `/%61pi/state` or `/%61pi/events` can never bypass rewrite/SSE handling.
+  const firstSegmentRaw = rawPath.split('/')[1] || '';
+  const firstSegmentDecoded = decodedPathname.split('/')[1] || '';
+  if ((firstSegmentDecoded === 'api' || firstSegmentDecoded === 'review') && firstSegmentRaw.includes('%')) {
+    return { ok: false };
+  }
+  return { ok: true, pathname: decodedPathname };
+}
+
 const FORWARD_REQUEST_HEADERS = [
   'accept',
   'accept-language',
@@ -130,21 +174,74 @@ export function normalizeRemoteHttpsBaseUrl(raw: string | undefined): string | n
   }
 }
 
+const BLOCKED_RESOLVED_IP_RANGES = new Set([
+  'unspecified',
+  'broadcast',
+  'multicast',
+  'linkLocal',
+  'loopback',
+  'carrierGradeNat',
+  'private',
+  'reserved',
+  'uniqueLocal',
+  'ipv4Mapped',
+  'rfc6145',
+  'rfc6052',
+  '6to4',
+  'teredo',
+]);
+
+async function assertPublicRemoteHost(httpBaseUrl: string): Promise<void> {
+  const host = new URL(httpBaseUrl).hostname.toLowerCase().replace(/^\[(.*)\]$/, '$1');
+  if (ipaddr.isValid(host)) {
+    if (ipaddr.process(host).range() !== 'unicast') {
+      throw Object.assign(new Error('Remote computer address is not allowed.'), { statusCode: 400 });
+    }
+    return;
+  }
+  let records: Array<{ address: string }>;
+  try {
+    records = await dnsLookup(host, { all: true, verbatim: true });
+  } catch {
+    return;
+  }
+  for (const record of records) {
+    if (!ipaddr.isValid(record.address)) continue;
+    const range = ipaddr.process(record.address).range();
+    if (BLOCKED_RESOLVED_IP_RANGES.has(range)) {
+      throw Object.assign(new Error('Remote computer resolved to a private or loopback address.'), { statusCode: 400 });
+    }
+  }
+}
+
 async function readRawRequestBody(request: FastifyRequest): Promise<Buffer | undefined> {
   const method = request.method.toUpperCase();
   if (method === 'GET' || method === 'HEAD') return undefined;
+  const contentLengthHeader = request.headers['content-length'];
+  if (typeof contentLengthHeader === 'string' && contentLengthHeader.trim()) {
+    const declaredLength = Number(contentLengthHeader);
+    if (Number.isFinite(declaredLength) && declaredLength > MAX_PROXY_REQUEST_BYTES) {
+      throw Object.assign(new Error('Request body is too large to forward.'), { statusCode: 413 });
+    }
+  }
   const chunks: Buffer[] = [];
   let totalBytes = 0;
+  let exceeded = false;
   for await (const chunk of request.raw) {
     const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
     totalBytes += buf.length;
     if (totalBytes > MAX_PROXY_REQUEST_BYTES) {
-      throw Object.assign(new Error('Request body is too large to forward.'), { statusCode: 413 });
+      exceeded = true;
+      chunks.length = 0;
+      continue;
     }
-    chunks.push(buf);
+    if (!exceeded) chunks.push(buf);
   }
   if (request.raw.aborted) {
     throw Object.assign(new Error('Request aborted before completion.'), { statusCode: 499 });
+  }
+  if (exceeded) {
+    throw Object.assign(new Error('Request body is too large to forward.'), { statusCode: 413 });
   }
   return chunks.length ? Buffer.concat(chunks) : undefined;
 }
@@ -328,25 +425,40 @@ export class RemoteEnvironmentProxy {
     }
 
     // 2. Ask Relay to mint a one-time DPoP-bound bootstrap credential on the remote host.
-    const relayAccessToken = await this.getRelayDpopAccessToken(relayUrl, clerkToken);
+    // Retry once if a cached Relay DPoP token was rejected with 401.
     const connectUrl = `${relayUrl}/v1/environments/${encodeURIComponent(environmentId)}/connect`;
-    const connectProof = this.signDpop('POST', connectUrl, relayAccessToken);
-    const connectRes = await this.fetcher(connectUrl, {
-      method: 'POST',
-      headers: {
-        'content-type': 'application/json',
-        authorization: `DPoP ${relayAccessToken}`,
-        dpop: connectProof,
-      },
-      body: JSON.stringify({ clientProofKeyThumbprint: this.thumbprint }),
-      redirect: 'manual',
-      signal: AbortSignal.timeout(20_000),
-    });
-    const connectData = await connectRes.json().catch(() => ({})) as {
-      credential?: string;
-      message?: string;
-      code?: string;
+    let usedCachedRelayToken = Boolean(
+      this.relayDpopToken &&
+      this.relayDpopToken.relayUrl === relayUrl &&
+      this.relayDpopToken.expiresAtMs > Date.now() + 30_000,
+    );
+    const requestConnectCredential = async () => {
+      const relayAccessToken = await this.getRelayDpopAccessToken(relayUrl, clerkToken);
+      const connectProof = this.signDpop('POST', connectUrl, relayAccessToken);
+      const res = await this.fetcher(connectUrl, {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          authorization: `DPoP ${relayAccessToken}`,
+          dpop: connectProof,
+        },
+        body: JSON.stringify({ clientProofKeyThumbprint: this.thumbprint }),
+        redirect: 'manual',
+        signal: AbortSignal.timeout(20_000),
+      });
+      const data = await res.json().catch(() => ({})) as {
+        credential?: string;
+        message?: string;
+        code?: string;
+      };
+      return { res, data };
     };
+    let { res: connectRes, data: connectData } = await requestConnectCredential();
+    if (connectRes.status === 401 && usedCachedRelayToken) {
+      this.relayDpopToken = null;
+      usedCachedRelayToken = false;
+      ({ res: connectRes, data: connectData } = await requestConnectCredential());
+    }
     if (!connectRes.ok || !connectData.credential) {
       if (connectRes.status === 401) this.relayDpopToken = null;
       if (connectRes.status === 404) this.sessions.delete(environmentId);
@@ -354,6 +466,11 @@ export class RemoteEnvironmentProxy {
         new Error(connectData.message || `Could not connect to ${target.label}. Check that Papilot is running there.`),
         { statusCode: connectRes.status === 401 ? 401 : connectRes.status === 404 ? 404 : 502 },
       );
+    }
+
+    // Verify resolved IP before contacting the remote tunnel endpoint when using live network fetch.
+    if (this.fetcher === fetch) {
+      await assertPublicRemoteHost(httpBaseUrl);
     }
 
     // 3. Exchange the bootstrap credential for a 1-hour DPoP access token on the remote host.
@@ -404,11 +521,10 @@ export class RemoteEnvironmentProxy {
     failedAccessToken?: string,
   ): Promise<RemoteEnvironmentSession> {
     const existing = this.sessions.get(environmentId);
-    if (
-      existing &&
-      existing.expiresAtMs > Date.now() + 30_000 &&
-      (!failedAccessToken || existing.accessToken !== failedAccessToken)
-    ) {
+    if (failedAccessToken && existing?.accessToken === failedAccessToken) {
+      // Evict the known-revoked session immediately so concurrent callers await the refresh.
+      this.sessions.delete(environmentId);
+    } else if (existing && existing.expiresAtMs > Date.now() + 30_000) {
       return existing;
     }
     const inflight = this.connectInFlight.get(environmentId);
@@ -437,29 +553,13 @@ export class RemoteEnvironmentProxy {
       getClerkToken: () => Promise<string>;
     },
   ): Promise<void> {
-    const pathname = new URL(request.url, 'http://localhost').pathname;
+    const validated = validateRemoteProxyRequestUrl(request.url);
+    if (!validated.ok) {
+      reply.code(400).send({ error: 'Invalid request path.' });
+      return;
+    }
+    const pathname = validated.pathname;
     const method = request.method.toUpperCase();
-    const body = await readRawRequestBody(request);
-
-    const doUpstream = async (session: RemoteEnvironmentSession, signal?: AbortSignal): Promise<Response> => {
-      const targetUrl = `${session.httpBaseUrl}${request.url}`;
-      const headers = new Headers();
-      for (const name of FORWARD_REQUEST_HEADERS) {
-        // Avoid 304 on /api/state because local Connect status is merged into the payload.
-        if (name === 'if-none-match' && method === 'GET' && pathname === '/api/state') continue;
-        const value = request.headers[name];
-        if (typeof value === 'string' && value) headers.set(name, value);
-      }
-      headers.set('authorization', `DPoP ${session.accessToken}`);
-      headers.set('dpop', this.signDpop(method, targetUrl, session.accessToken));
-      return this.fetcher(targetUrl, {
-        method,
-        headers,
-        body: body ? new Uint8Array(body) : undefined,
-        redirect: 'manual',
-        signal,
-      });
-    };
 
     let session: RemoteEnvironmentSession;
     try {
@@ -480,6 +580,40 @@ export class RemoteEnvironmentProxy {
       });
       return;
     }
+
+    let body: Buffer | undefined;
+    try {
+      body = await readRawRequestBody(request);
+    } catch (error) {
+      const statusCode = (error as { statusCode?: number })?.statusCode || 400;
+      if (statusCode === 413) reply.header('Connection', 'close');
+      reply.code(statusCode).send({ error: error instanceof Error ? error.message : 'Invalid request body.' });
+      return;
+    }
+
+    const bodyView = body ? new Uint8Array(body.buffer, body.byteOffset, body.byteLength) : undefined;
+    const doUpstream = async (targetSession: RemoteEnvironmentSession, signal?: AbortSignal): Promise<Response> => {
+      if (this.fetcher === fetch) {
+        await assertPublicRemoteHost(targetSession.httpBaseUrl);
+      }
+      const targetUrl = `${targetSession.httpBaseUrl}${request.url}`;
+      const headers = new Headers();
+      for (const name of FORWARD_REQUEST_HEADERS) {
+        // Avoid 304 on /api/state because local Connect status is merged into the payload.
+        if (name === 'if-none-match' && method === 'GET' && pathname === '/api/state') continue;
+        const value = request.headers[name];
+        if (typeof value === 'string' && value) headers.set(name, value);
+      }
+      headers.set('authorization', `DPoP ${targetSession.accessToken}`);
+      headers.set('dpop', this.signDpop(method, targetUrl, targetSession.accessToken));
+      return this.fetcher(targetUrl, {
+        method,
+        headers,
+        body: bodyView as BodyInit | undefined,
+        redirect: 'manual',
+        signal,
+      });
+    };
 
     // Stream SSE events directly when proxying /api/events.
     if (method === 'GET' && pathname === '/api/events') {
@@ -556,17 +690,25 @@ export class RemoteEnvironmentProxy {
       return;
     }
 
-    // Standard HTTP proxy with automatic 1-time 401 token refresh.
+    // Standard HTTP proxy with automatic 1-time 401 token refresh, client-abort propagation,
+    // and streaming response forwarding so large files never buffer unboundedly in memory.
+    const requestController = new AbortController();
+    const onClientClose = () => requestController.abort();
+    reply.raw.once('close', onClientClose);
+    const headersTimer = setTimeout(() => requestController.abort(), 120_000);
+    headersTimer.unref();
     let upstream: Response;
-    const reqTimeout = AbortSignal.timeout(60_000);
     try {
-      upstream = await doUpstream(session, reqTimeout);
+      upstream = await doUpstream(session, requestController.signal);
       if (upstream.status === 401) {
         await upstream.body?.cancel().catch(() => undefined);
         session = await this.ensureSession(context.environmentId, context.getClerkToken, session.accessToken);
-        upstream = await doUpstream(session, AbortSignal.timeout(60_000));
+        upstream = await doUpstream(session, requestController.signal);
       }
     } catch (error) {
+      clearTimeout(headersTimer);
+      reply.raw.off('close', onClientClose);
+      if (reply.raw.destroyed) return;
       const statusCode = (error as { statusCode?: number })?.statusCode;
       if (statusCode === 404) {
         this.clearSession(context.environmentId);
@@ -581,9 +723,11 @@ export class RemoteEnvironmentProxy {
       });
       return;
     }
+    clearTimeout(headersTimer);
 
     // Merge local CSRF + local Connect state into proxied /api/state so settings & mutations stay seamless.
     if (method === 'GET' && pathname === '/api/state') {
+      reply.raw.off('close', onClientClose);
       if (upstream.ok) {
         const remoteState = await upstream.json().catch(() => null) as Record<string, unknown> | null;
         if (remoteState && typeof remoteState === 'object' && !Array.isArray(remoteState)) {
@@ -622,19 +766,28 @@ export class RemoteEnvironmentProxy {
     }
     const location = upstream.headers.get('location');
     if (location) {
-      // Rewrite same-origin remote redirects to stay on the local host without prefix confusion.
+      // Rewrite same-origin remote redirects to stay on the local host without protocol-relative or unsafe schemes.
       try {
         const remoteOrigin = new URL(session.httpBaseUrl).origin;
         const resolved = new URL(location, session.httpBaseUrl);
-        reply.header(
-          'location',
-          resolved.origin === remoteOrigin ? `${resolved.pathname}${resolved.search}${resolved.hash}` || '/' : location,
-        );
+        if (resolved.protocol === 'http:' || resolved.protocol === 'https:') {
+          if (resolved.origin === remoteOrigin) {
+            const safePath = resolved.pathname.replace(/^\/+/, '/');
+            reply.header('location', `${safePath}${resolved.search}${resolved.hash}` || '/');
+          } else {
+            reply.header('location', resolved.toString());
+          }
+        }
       } catch {
-        reply.header('location', location);
+        // Drop unparseable Location headers rather than forwarding raw schemes.
       }
     }
-    const payload = Buffer.from(await upstream.arrayBuffer());
-    reply.send(payload);
+    if (upstream.body && method !== 'HEAD') {
+      const nodeStream = Readable.fromWeb(upstream.body as unknown as NodeWebReadableStream);
+      reply.send(nodeStream);
+      return;
+    }
+    reply.raw.off('close', onClientClose);
+    reply.send();
   }
 }

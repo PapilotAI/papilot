@@ -1,7 +1,7 @@
 import { timingSafeEqual } from 'node:crypto';
 import type { FastifyInstance } from 'fastify';
 import type { ConnectService } from './connect/service.ts';
-import { parseRemoteEnvCookie, shouldProxyToRemote } from './connect/remote-proxy.ts';
+import { parseRemoteEnvCookie, shouldProxyToRemote, validateRemoteProxyRequestUrl } from './connect/remote-proxy.ts';
 import { authorize, isConnectTunnelRequest } from './security.ts';
 
 export interface Listener { kind: 'local'; port: number; publicOrigin: string; owner: string }
@@ -49,7 +49,12 @@ export function guard(app: FastifyInstance, { listener, csrf, connect }: { liste
     if (request.headers['tailscale-funnel-request']) return reply.code(403).send({ error: 'Use your authorized Tailscale account to access Papilot.' });
 
     const method = request.method.toUpperCase();
-    const rawPathname = new URL(request.url, 'http://localhost').pathname;
+    let rawPathname: string;
+    try {
+      rawPathname = new URL(request.url, 'http://localhost').pathname;
+    } catch {
+      return reply.code(400).send({ error: 'Invalid request URL.' });
+    }
     const matchedRoute = request.routeOptions.url;
 
     if (connect && tunnelHost && isConnectTunnelRequest(request.headers, request.raw.socket.remoteAddress, tunnelHost)) {
@@ -73,13 +78,23 @@ export function guard(app: FastifyInstance, { listener, csrf, connect }: { liste
     }
 
     // Enforce CSRF on all mutating routes, plus any 404 that the remote proxy will forward
-    // to another computer, unless the matched route explicitly opted out with `config: { csrf: false }`.
+    // to another computer, unless the matched route explicitly opted out with `config: { csrf: false }`
+    // AND the raw request path cannot traverse out of that route's prefix.
+    const hasRemoteEnvCookie = Boolean(connect && parseRemoteEnvCookie(request.headers.cookie));
+    const validatedProxyUrl = hasRemoteEnvCookie ? validateRemoteProxyRequestUrl(request.url) : null;
+    if (hasRemoteEnvCookie && validatedProxyUrl && !validatedProxyUrl.ok) {
+      return reply.code(400).send({ error: 'Invalid request path.' });
+    }
     let decodedPathname = rawPathname;
     try { decodedPathname = decodeURIComponent(rawPathname); } catch { /* keep raw */ }
-    const isProxiedApiOrReview = Boolean(connect && parseRemoteEnvCookie(request.headers.cookie)) && shouldProxyToRemote(decodedPathname);
+    const isProxiedApiOrReview = hasRemoteEnvCookie && shouldProxyToRemote(decodedPathname);
+    const routeOptedOutCsrf = request.routeOptions.config.csrf === false && (
+      !isProxiedApiOrReview ||
+      (Boolean(validatedProxyUrl?.ok) && (!matchedRoute?.startsWith('/review/') || decodedPathname.startsWith('/review/')))
+    );
     const needsCsrf = (!request.is404 || isProxiedApiOrReview)
       && ['POST', 'PUT', 'PATCH', 'DELETE'].includes(method)
-      && request.routeOptions.config.csrf !== false;
+      && !routeOptedOutCsrf;
     if (needsCsrf && !equals(String(request.headers['x-papilot-token'] || ''), csrf)) {
       return reply.code(403).send({ error: 'This page has expired. Refresh it and try again.' });
     }

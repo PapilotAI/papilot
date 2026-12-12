@@ -414,15 +414,22 @@ export class SettingsSyncService {
       skills: input.scopes?.skills ?? current.scopes.skills,
       statistics: input.scopes?.statistics ?? current.scopes.statistics,
     };
+    const anyScopeChanged =
+      current.scopes.preferences !== nextScopes.preferences ||
+      current.scopes.shortcuts !== nextScopes.shortcuts ||
+      current.scopes.quickNotes !== nextScopes.quickNotes ||
+      current.scopes.memory !== nextScopes.memory ||
+      current.scopes.skills !== nextScopes.skills ||
+      current.scopes.statistics !== nextScopes.statistics;
     const reenabledSnapshotScope =
       (!current.scopes.preferences && nextScopes.preferences) ||
       (!current.scopes.shortcuts && nextScopes.shortcuts) ||
       (!current.scopes.quickNotes && nextScopes.quickNotes) ||
       (!current.scopes.memory && nextScopes.memory) ||
       (!current.scopes.skills && nextScopes.skills);
-    if (reenabledSnapshotScope) {
-      // Invalidate baseline/version so re-enabling a previously disabled scope merges from cloud
-      // instead of overwriting cloud data with unsynced local state.
+    if (reenabledSnapshotScope || anyScopeChanged || input.enabled === false) {
+      // Cancel any in-flight sync so disabling sync or toggling a scope cannot overwrite
+      // local or cloud data with a stale run, and reset baseline on re-enabled scopes.
       this.syncGeneration += 1;
     }
     const next: StoredSyncFile = {

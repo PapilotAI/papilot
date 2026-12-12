@@ -112,7 +112,11 @@ export function resolveCloudflaredBinary(dataDir: string, env: NodeJS.ProcessEnv
   };
 }
 
-export async function installCloudflaredBinary(dataDir: string, fetcher: typeof fetch = fetch): Promise<CloudflaredBinaryStatus> {
+export async function installCloudflaredBinary(
+  dataDir: string,
+  fetcher: typeof fetch = fetch,
+  env: NodeJS.ProcessEnv = process.env,
+): Promise<CloudflaredBinaryStatus> {
   const key = `${process.platform}-${process.arch}`;
   const asset = CLOUDFLARED_RELEASE_ASSETS[key];
   if (!asset) {
@@ -160,7 +164,7 @@ export async function installCloudflaredBinary(dataDir: string, fetcher: typeof 
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
-  return resolveCloudflaredBinary(dataDir);
+  return resolveCloudflaredBinary(dataDir, env);
 }
 
 function isRejectedTunnelOutput(line: string): boolean {
@@ -443,7 +447,7 @@ export class CloudflaredSupervisor implements TunnelSupervisor {
   }
 
   async installBinary(): Promise<CloudflaredBinaryStatus> {
-    const installed = await installCloudflaredBinary(this.dataDir);
+    const installed = await installCloudflaredBinary(this.dataDir, fetch, this.env);
     await this.enqueue(async () => {
       this.cachedBinary = { value: installed, at: Date.now() };
       if (!this.closed && installed.available && this.config && (!this.child || this.child.exitCode !== null)) {

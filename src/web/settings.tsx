@@ -20,7 +20,6 @@ import { AppearanceSettings, type AppearanceSettingsProps } from './appearance-s
 import { ShortcutSettings } from './shortcut-settings.tsx';
 import { QuickNoteSettings } from './quick-note-settings.tsx';
 import { AboutSettings, LicenseSettings } from './about-settings.tsx';
-import info from 'virtual:papilot-info';
 import { DiagnosticsSettings, type DiagnosticsSettingsProps } from './diagnostics-settings.tsx';
 import { ToolRequirement, type RequirementsState } from './system-requirements.tsx';
 import { LatexSettings } from './latex-settings.tsx';

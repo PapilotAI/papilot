@@ -1849,6 +1849,11 @@
     "textHash": "15b833986f352c97d2082272ad1a025262a54f44e9dce3ad9fefabe3a1f2d032",
     "model": "gemini-4-argon-medium"
   },
+  "Could not start sign-in.": {
+    "revision": "9d7b074ff44584f2e34ec8cfcfd5c8298dd1a8d3a62e8725a42af013c96e9723",
+    "textHash": "00efde6b05efdd19e82da5cc1e6f38730bced324c973ad337ce082364c721576",
+    "model": "curated"
+  },
   "Could not start the update. Please retry.": {
     "revision": "a9e0e3f02ebbee8be40effc73c387f1dee675816bd69063571303f8004a11540",
     "textHash": "391797c00521aba1f51f6c3af0c155ca678988d50f3855bb93bfe5cada9d82ce",

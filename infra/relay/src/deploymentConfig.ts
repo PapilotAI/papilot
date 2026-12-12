@@ -103,7 +103,7 @@ export function managedEndpointDigestInput(
 
 export function managedEndpointHostname(stage: string, baseDomain: string, hash: string): string {
   const stageSlug = relayStageSlug(stage);
-  const isProd = stageSlug === MANAGED_ENDPOINT_ZONE_OWNER_STAGE;
+  const isProd = stage === MANAGED_ENDPOINT_ZONE_OWNER_STAGE;
   const prefix = isProd ? PROD_MANAGED_ENDPOINT_HOSTNAME_PREFIX : stageSlug;
   const suffix = isProd
     ? hash.toLowerCase().slice(0, PROD_MANAGED_ENDPOINT_HOSTNAME_HASH_LENGTH)

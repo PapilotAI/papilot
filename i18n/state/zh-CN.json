@@ -544,6 +544,11 @@
     "textHash": "ebf0d798b477e5fcc0f504effc6ca5c033fd2a35956a1b1735ab4f8f1102ede8",
     "model": "gemini-4-argon-medium"
   },
+  "Could not start sign-in.": {
+    "revision": "73f1ce52d6d8716fabd16c2831a549e4291909cd7cc9461f2d0f478cd955ed3b",
+    "textHash": "bb2487585511328e6b481b7082b992e12ff28dd68f1d26744ce64988450945b3",
+    "model": "curated"
+  },
   "Create a key with library access": {
     "revision": "f10d7bcd913778ff9a1260c5d1aa17e45f4bba71b334aa9dc9f8eb8ca1d13388",
     "textHash": "460af7c64065b6113fce86b4815ff02f20cd334a4cad477158191bfdb07cbf4b",

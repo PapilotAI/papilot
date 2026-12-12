@@ -30,8 +30,10 @@ export function ConnectEnvironmentSwitcher({
     }
     let cancelled = false;
     let seq = 0;
+    let lastFetchAt = 0;
     const refreshList = async () => {
       const run = ++seq;
+      lastFetchAt = Date.now();
       try {
         const token = await auth.getRelayToken(connect.clerkJwtTemplate);
         const list = await listRelayEnvironments(connect.relayUrl, token);
@@ -42,12 +44,15 @@ export function ConnectEnvironmentSwitcher({
     };
     void refreshList();
     const onChanged = () => { void refreshList(); };
+    const onFocus = () => {
+      if (Date.now() - lastFetchAt >= 60_000) void refreshList();
+    };
     window.addEventListener('papilot:connect-environments-changed', onChanged);
-    window.addEventListener('focus', onChanged);
+    window.addEventListener('focus', onFocus);
     return () => {
       cancelled = true;
       window.removeEventListener('papilot:connect-environments-changed', onChanged);
-      window.removeEventListener('focus', onChanged);
+      window.removeEventListener('focus', onFocus);
     };
   }, [connect.enabled, connect.remote, connect.linked, connect.relayUrl, connect.clerkJwtTemplate, auth.loaded, auth.signedIn, auth.getRelayToken]);
 
@@ -73,6 +78,24 @@ export function ConnectEnvironmentSwitcher({
     }
   }
 
+  const remoteActions: MenuAction[] = remoteChoices.map(env => ({
+    id: env.environmentId,
+    icon: 'cloud',
+    label: env.label,
+    checked: activeRemote?.environmentId === env.environmentId,
+    disabled: switching,
+    select: activeRemote?.environmentId === env.environmentId ? undefined : () => void switchTo(env.environmentId),
+  }));
+  if (activeRemote && !remoteChoices.some(env => env.environmentId === activeRemote.environmentId)) {
+    remoteActions.unshift({
+      id: activeRemote.environmentId,
+      icon: 'cloud',
+      label: activeRemote.label || activeRemote.environmentId,
+      checked: true,
+      disabled: switching,
+    });
+  }
+
   const actions: MenuAction[] = [
     {
       id: connect.environmentId,
@@ -83,22 +106,15 @@ export function ConnectEnvironmentSwitcher({
       disabled: switching,
       select: activeRemote ? () => void switchTo(null) : undefined,
     },
-    ...remoteChoices.map(env => ({
-      id: env.environmentId,
-      icon: 'cloud',
-      label: env.label,
-      checked: activeRemote?.environmentId === env.environmentId,
-      disabled: switching,
-      select: activeRemote?.environmentId === env.environmentId ? undefined : () => void switchTo(env.environmentId),
-    })),
+    ...remoteActions,
   ];
 
-  const currentLabel = activeRemote ? activeRemote.label : connect.label;
+  const currentLabel = activeRemote ? (activeRemote.label || activeRemote.environmentId) : connect.label;
 
   return (
     <div className={'connect-env-bar' + (activeRemote ? ' is-remote' : '')}>
       <ActionMenu
-        label={t('Switch computer')}
+        label={`${t('Switch computer')}: ${currentLabel}`}
         align="start"
         className="connect-env-switcher"
         actions={actions}

@@ -4,6 +4,7 @@ _site/
 /promo/
 .papilot/
 .env
+.env.local
 .DS_Store
 engine/node_modules
 engine/dist/

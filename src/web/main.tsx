@@ -1221,12 +1221,19 @@ function App() {
     if (isPlayground) return false;
     try {
       if (sessionStorage.getItem('papilot:reopen-connect') === '1') {
-        sessionStorage.removeItem('papilot:reopen-connect');
         return 'connect';
       }
     } catch { /* ignore */ }
     return false;
   });
+  useEffect(() => {
+    if (isPlayground) return;
+    try {
+      if (sessionStorage.getItem('papilot:reopen-connect') === '1') {
+        sessionStorage.removeItem('papilot:reopen-connect');
+      }
+    } catch { /* ignore */ }
+  }, []);
   const [settingsNavSeq, setSettingsNavSeq] = useState(0);
   // These dialogs show in this window; opened from a panel in a window of its
   // own, this one comes forward with them (as the desktop app allows).

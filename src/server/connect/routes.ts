@@ -4,6 +4,7 @@ import {
   formatRemoteEnvCookie,
   parseRemoteEnvCookie,
   shouldProxyToRemote,
+  validateRemoteProxyRequestUrl,
 } from './remote-proxy.ts';
 import {
   CONNECT_SESSION_COOKIE_PLAIN,
@@ -47,20 +48,20 @@ export async function registerConnectRoutes(
   csrf: string,
   getLocalPort: () => number,
 ) {
-  app.addContentTypeParser('application/x-www-form-urlencoded', { parseAs: 'string' }, (_request, body, done) => {
-    try {
-      const params = new URLSearchParams(typeof body === 'string' ? body : body.toString('utf8'));
-      const parsed: Record<string, string> = {};
-      for (const [key, value] of params.entries()) parsed[key] = value;
-      done(null, parsed);
-    } catch (error) {
-      done(error as Error);
-    }
-  });
-
   // Public tunnel endpoints run inside a rate-limited Fastify scope so internet floods
   // cannot exhaust memory or CPU on the host machine.
   await app.register(async publicConnect => {
+    publicConnect.addContentTypeParser('application/x-www-form-urlencoded', { parseAs: 'string' }, (_request, body, done) => {
+      try {
+        const params = new URLSearchParams(typeof body === 'string' ? body : body.toString('utf8'));
+        const parsed: Record<string, string> = {};
+        for (const [key, value] of params.entries()) parsed[key] = value;
+        done(null, parsed);
+      } catch (error) {
+        done(error as Error);
+      }
+    });
+
     await publicConnect.register(rateLimit, {
       max: 60,
       timeWindow: 60_000,
@@ -406,9 +407,12 @@ export async function registerConnectRoutes(
     }
     const envId = parseRemoteEnvCookie(request.headers.cookie);
     if (!envId || envId === connect.identity.environmentId) return;
-    const rawPathname = new URL(request.url, 'http://localhost').pathname;
-    let decodedPathname = rawPathname;
-    try { decodedPathname = decodeURIComponent(rawPathname); } catch { /* keep raw */ }
+    const validated = validateRemoteProxyRequestUrl(request.url);
+    if (!validated.ok) {
+      reply.code(400).send({ error: 'Invalid request path.' });
+      return reply;
+    }
+    const decodedPathname = validated.pathname;
     const matchedRoute = request.routeOptions.url;
     if (!shouldProxyToRemote(decodedPathname) || (matchedRoute && !shouldProxyToRemote(matchedRoute))) return;
     remoteProxiedRequests.add(request);
