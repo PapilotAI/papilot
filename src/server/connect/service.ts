@@ -325,10 +325,15 @@ export class ConnectService {
    * sync cursor for fresh consent, and binds confirmed browser ownership to the new account so
    * delayed requests from the previous account cannot race into the gap.
    */
+  clearConfirmedBrowserAccount(): void {
+    this.confirmedBrowserAccountId = null;
+  }
+
   async confirmAccountTransition(input: {
     clerkToken?: string;
     expectedUserId?: string;
     previousUserId?: string;
+    previousUserIds?: string[];
   }): Promise<{ status: ConnectStatusSnapshot; sync: ReturnType<SettingsSyncService['status']> }> {
     const mismatchError = () => Object.assign(
       new Error('The signed-in Papilot Connect account changed. Refresh and try again.'),
@@ -342,7 +347,16 @@ export class ConnectService {
     }
     const newUserId = sub;
     if (expected && sub !== expected) throw mismatchError();
-    const prevUserId = input.previousUserId?.trim() || '';
+    const allowedPrevIds = new Set<string>();
+    const singlePrev = input.previousUserId?.trim() || '';
+    if (singlePrev) allowedPrevIds.add(singlePrev);
+    if (Array.isArray(input.previousUserIds)) {
+      for (const candidate of input.previousUserIds.slice(0, 8)) {
+        if (typeof candidate === 'string' && candidate.trim()) {
+          allowedPrevIds.add(candidate.trim());
+        }
+      }
+    }
 
     const validatePreconditions = () => {
       if (this.isSignOutInProgress()) {
@@ -355,7 +369,7 @@ export class ConnectService {
       }
       const currentOwner = this.sync.accountId() ?? this.confirmedBrowserAccountId;
       if (currentOwner && currentOwner !== newUserId) {
-        if (!prevUserId || prevUserId !== currentOwner) {
+        if (!allowedPrevIds.has(currentOwner)) {
           throw mismatchError();
         }
       }
@@ -376,7 +390,7 @@ export class ConnectService {
       this.linkGeneration += 1;
       this.clearBootRetryTimer();
       this.remoteProxy.clearAll();
-      this.sync.resetSyncCursor({ preserveBrowserAccount: true });
+      this.sync.resetSyncCursor();
     }
     this.confirmedBrowserAccountId = newUserId;
     return { status: this.status(), sync: this.sync.status() };
@@ -475,9 +489,6 @@ export class ConnectService {
       getMemory: () => this.settingsGetMemory(),
       getSkillLibrary: () => this.settingsSkillLibrary,
       onServerPreferencesChanged: () => this.onServerPreferencesChanged?.(),
-      onResetCursor: () => {
-        this.confirmedBrowserAccountId = null;
-      },
       isSignOutLocked: () => this.isSignOutInProgress(),
       assertSyncAccountAllowed: (accountId, opts) => this.assertSyncAccountAllowed(accountId, opts),
       fetcher: this.fetcher,
@@ -982,6 +993,7 @@ export class ConnectService {
       steps.syncReset = false;
       try {
         this.sync.resetSyncCursor();
+        this.confirmedBrowserAccountId = null;
         steps.syncReset = true;
       } catch (error) {
         cleanupErrors.push(error instanceof Error ? error : new Error(String(error)));
@@ -1022,6 +1034,7 @@ export class ConnectService {
       this.linkGeneration += 1;
       this.sync.invalidateInFlight();
       this.remoteProxy.clearAll();
+      this.confirmedBrowserAccountId = null;
       if (this.sync.status().enabled) {
         try {
           this.sync.resetSyncCursor();

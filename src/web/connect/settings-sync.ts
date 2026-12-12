@@ -57,6 +57,7 @@ let clientSyncEpoch = 0;
 
 export interface PendingAccountTransition {
   previousUserId: string;
+  previousUserIds: string[];
   nextUserId: string;
 }
 
@@ -64,32 +65,89 @@ let pendingAccountTransition: Promise<void> | null = null;
 let pendingTransitionExecutor: {
   nextUserId: string;
   previousUserId: string;
+  previousUserIds: string[];
   run: () => Promise<unknown>;
 } | null = null;
+
+function normalizePreviousUserIds(primary: string, extras?: readonly string[], exclude?: string): string[] {
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const raw of [primary, ...(extras ?? [])]) {
+    const id = typeof raw === 'string' ? raw.trim() : '';
+    if (!id || id === exclude || seen.has(id)) continue;
+    seen.add(id);
+    out.push(id);
+    if (out.length >= 8) break;
+  }
+  return out;
+}
 
 export function readPendingAccountTransition(): PendingAccountTransition | null {
   try {
     const raw = browserStorage.getItem(CLIENT_PENDING_TRANSITION_KEY);
     if (!raw) return null;
     const parsed = JSON.parse(raw) as Partial<PendingAccountTransition>;
-    if (
-      typeof parsed.previousUserId === 'string' && parsed.previousUserId.trim()
-      && typeof parsed.nextUserId === 'string' && parsed.nextUserId.trim()
-      && parsed.previousUserId.trim() !== parsed.nextUserId.trim()
-    ) {
-      return { previousUserId: parsed.previousUserId.trim(), nextUserId: parsed.nextUserId.trim() };
+    const next = typeof parsed.nextUserId === 'string' ? parsed.nextUserId.trim() : '';
+    const primaryPrev = typeof parsed.previousUserId === 'string' ? parsed.previousUserId.trim() : '';
+    const list = normalizePreviousUserIds(
+      primaryPrev,
+      Array.isArray(parsed.previousUserIds) ? parsed.previousUserIds : undefined,
+      next,
+    );
+    if (next && list.length > 0) {
+      return { previousUserId: list[0]!, previousUserIds: list, nextUserId: next };
     }
   } catch { /* ignore */ }
   return null;
 }
 
-export function savePendingAccountTransition(record: PendingAccountTransition): void {
+export function savePendingAccountTransition(record: {
+  previousUserId: string;
+  previousUserIds?: readonly string[];
+  nextUserId: string;
+}): void {
+  const next = record.nextUserId.trim();
+  const list = normalizePreviousUserIds(record.previousUserId, record.previousUserIds, next);
+  if (!next || list.length === 0) return;
   withoutBrowserStorageNotify(() => {
     browserStorage.setItem(CLIENT_PENDING_TRANSITION_KEY, JSON.stringify({
-      previousUserId: record.previousUserId.trim(),
-      nextUserId: record.nextUserId.trim(),
+      previousUserId: list[0]!,
+      previousUserIds: list,
+      nextUserId: next,
     }));
   });
+}
+
+/**
+ * Computes the candidate previous server owners for a browser account transition to `nextId`,
+ * preserving both sides of any unacknowledged prior transition (`previousUserIds` and
+ * `nextUserId`) so returning to A or chaining to C after a lost transition response still
+ * reconciles authoritatively with the server.
+ */
+export function resolveAccountTransitionProvenance(
+  nextId: string | null,
+  fallbackPrevId: string | null,
+): { previousUserId: string; previousUserIds: string[] } | null {
+  const normalizedNext = nextId?.trim() || null;
+  if (!normalizedNext) return null;
+  const pending = readPendingAccountTransition();
+  if (pending) {
+    const candidates = pending.nextUserId === normalizedNext
+      ? normalizePreviousUserIds(pending.previousUserId, pending.previousUserIds, normalizedNext)
+      : normalizePreviousUserIds(
+          pending.previousUserId,
+          [...pending.previousUserIds, pending.nextUserId, ...(fallbackPrevId ? [fallbackPrevId] : [])],
+          normalizedNext,
+        );
+    if (candidates.length > 0) {
+      return { previousUserId: candidates[0]!, previousUserIds: candidates };
+    }
+  }
+  const fallback = fallbackPrevId?.trim() || '';
+  if (fallback && fallback !== normalizedNext) {
+    return { previousUserId: fallback, previousUserIds: [fallback] };
+  }
+  return null;
 }
 
 export function clearPendingAccountTransition(): void {
@@ -101,13 +159,15 @@ export function clearPendingAccountTransition(): void {
 
 export function beginClientAccountTransition(input: {
   previousUserId: string;
+  previousUserIds?: readonly string[];
   nextUserId: string;
   run: () => Promise<unknown>;
 }): Promise<void> {
-  const prev = input.previousUserId.trim();
   const next = input.nextUserId.trim();
-  savePendingAccountTransition({ previousUserId: prev, nextUserId: next });
-  pendingTransitionExecutor = { previousUserId: prev, nextUserId: next, run: input.run };
+  const list = normalizePreviousUserIds(input.previousUserId, input.previousUserIds, next);
+  const prev = list[0] || input.previousUserId.trim();
+  savePendingAccountTransition({ previousUserId: prev, previousUserIds: list, nextUserId: next });
+  pendingTransitionExecutor = { previousUserId: prev, previousUserIds: list, nextUserId: next, run: input.run };
   const tracked = Promise.resolve()
     .then(() => input.run())
     .then(() => {
@@ -272,13 +332,17 @@ function writeStoredClientBaseline(record: StoredClientBaseline): void {
   writeStoredSyncOwner(record.accountId);
 }
 
-export function clearClientSyncBaseline(): void {
+export function clearClientSyncBaseline(opts?: { clearOwner?: boolean }): void {
   clientSyncEpoch += 1;
   withoutBrowserStorageNotify(() => {
     browserStorage.removeItem(CLIENT_SYNC_BASELINE_KEY);
     browserStorage.removeItem('papilot:connect:sync-client-init');
   });
-  writeStoredSyncOwner(null);
+  // Preserve the signed-in browser account owner when disabling sync so a subsequent account
+  // switch across reload still retains provenance; clear owner only on confirmed sign-out.
+  if (opts?.clearOwner) {
+    writeStoredSyncOwner(null);
+  }
 }
 
 export function readLocalClientSettings(): Record<string, string | null> {
@@ -447,16 +511,33 @@ export async function runSettingsSync({
     };
   }
   let hadInterveningClientEdits = false;
-  if (result.appliedClientSettings) {
-    // If a concurrent same-account sync advanced the shared baseline to an intermediate version
-    // while this request was in flight, compare current storage against that intermediate synced
-    // baseline rather than our pre-request snapshot so intermediate sync updates are not mistaken
-    // for user edits (while still preserving genuine edits made after that intermediate sync).
-    const intermediateBaseline =
-      afterBaseline?.accountId === accountKey
-      && (startBaseline?.accountId !== accountKey || afterBaseline.version > startBaseline.version)
-        ? afterBaseline.values
-        : null;
+  // If a concurrent same-account sync advanced the shared baseline to an intermediate version
+  // while this request was in flight, compare current storage against that intermediate synced
+  // baseline AND reconcile keys in `syncedClientBaseline` that reverted back to our pre-request
+  // value (so `appliedClientSettings` omitted them even though storage still holds the v2 value).
+  const intermediateBaseline =
+    afterBaseline?.accountId === accountKey
+    && (startBaseline?.accountId !== accountKey || afterBaseline.version > startBaseline.version)
+      ? afterBaseline.values
+      : null;
+  let effectivePatch: Record<string, string | null> | null = result.appliedClientSettings
+    ? { ...result.appliedClientSettings }
+    : null;
+  if (intermediateBaseline && result.syncedClientBaseline) {
+    for (const [key, value] of Object.entries(result.syncedClientBaseline)) {
+      if (!ALL_SYNCED_CLIENT_KEYS.has(key)) continue;
+      if (effectivePatch && Object.prototype.hasOwnProperty.call(effectivePatch, key)) continue;
+      const interVal = Object.prototype.hasOwnProperty.call(intermediateBaseline, key)
+        ? (intermediateBaseline[key] ?? null)
+        : (clientSettings[key] ?? null);
+      const nextVal = value ?? null;
+      if (interVal !== nextVal) {
+        if (!effectivePatch) effectivePatch = {};
+        effectivePatch[key] = nextVal;
+      }
+    }
+  }
+  if (effectivePatch) {
     const expectedCurrent = intermediateBaseline
       ? Object.fromEntries(
           Object.keys(clientSettings).map(k => [
@@ -467,7 +548,7 @@ export async function runSettingsSync({
           ]),
         )
       : clientSettings;
-    const applied = applyRemoteClientSettings(result.appliedClientSettings, expectedCurrent);
+    const applied = applyRemoteClientSettings(effectivePatch, expectedCurrent);
     hadInterveningClientEdits = applied.skippedDirty;
   }
   if (result.state.enabled && result.state.version > 0 && result.syncedClientBaseline) {
@@ -532,7 +613,7 @@ export function SettingsSyncAgent({
       // Preserve the per-browser baseline during initial startup, remote viewing, or transient
       // auth refresh errors; clear only on confirmed local sign-out or confirmed local sync disable.
       if (shouldClearClientSyncBaseline(connect, auth)) {
-        clearClientSyncBaseline();
+        clearClientSyncBaseline({ clearOwner: !auth.signedIn });
       }
       return;
     }

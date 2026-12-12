@@ -247,7 +247,7 @@ export async function signOutConnectSession({
     }
     clearPendingConnectCleanup();
     clearPendingAccountTransition();
-    clearClientSyncBaseline();
+    clearClientSyncBaseline({ clearOwner: true });
     return { clearedRemoteCookie };
   } catch (error) {
     if (!clearedRemoteCookie) setSwitchingMutationsBlocked('');

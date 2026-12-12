@@ -10837,6 +10837,7 @@ test('Astra Pass 15 regressions: pull-only memory recovery, legacy migrations, s
     // --- 5. Permission-based tests for P1 #1 and P2 #4 ---
     if (process.platform !== 'win32' && typeof process.getuid === 'function' && process.getuid() !== 0) {
       // 5a. P1 #1: Pull-only memory merge fails write -> peer edits cloud to REMOTE-EDIT -> retry push MUST preserve BOTH!
+      connect.clearConfirmedBrowserAccount();
       connect.sync.resetSyncCursor();
       const tokP1a = makeJwt('user_p15_p1a');
       const cP1a = getCloud('user_p15_p1a');
@@ -11299,6 +11300,7 @@ test('Astra Pass 16 regressions: populated-baseline legacy skills, initial-merge
     assert.equal(previewB3.statusCode, 200, 'P1 #3a: B preview must succeed after confirmed A->B transition');
 
     // P1 #3b: A's first activation is still fetching (no cursor yet) when B confirms transition -> A MUST NOT commit!
+    connect.clearConfirmedBrowserAccount();
     connect.sync.resetSyncCursor();
     let releaseAGet!: () => void;
     let aGetStarted!: () => void;
@@ -11331,6 +11333,7 @@ test('Astra Pass 16 regressions: populated-baseline legacy skills, initial-merge
     assert.equal(connect.sync.accountId(), null, 'P1 #3b: In-flight A activation MUST NOT claim cursor after B transition');
 
     // --- 4. P1 #4: Initial-merge quick-notes conflict retry MUST preserve peer notes when user restores presets ---
+    connect.clearConfirmedBrowserAccount();
     connect.sync.resetSyncCursor();
     const tok4 = makeJwt('user_p16_4');
     const c4 = getCloud('user_p16_4');
@@ -11339,13 +11342,15 @@ test('Astra Pass 16 regressions: populated-baseline legacy skills, initial-merge
     const qAdded = { id: 'added', label: 'Added', instruction: 'Added inst', color: 'green', kind: 'comment' };
     c4.version = 1;
     c4.payload = { schemaVersion: 1, preferences: { client: {}, server: {} }, shortcuts: { client: {} }, quickNotes: [qPeer], memory: '', skills: {} };
-    runtime.store.savePreference('quickNotes', [qLocal]);
+    runtime.store.savePreference('quick-notes', [qLocal]);
     let post4Count = 0;
-    onPostHook = (sub) => {
+    let attempt1NoteIds: string[] = [];
+    onPostHook = (sub, body) => {
       if (sub === 'user_p16_4' && post4Count === 0) {
         post4Count += 1;
+        attempt1NoteIds = (((body.payload as { quickNotes?: Array<{ id: string }> })?.quickNotes) ?? []).map(n => n.id);
         // User restores presets locally AND peer adds `added` -> triggers 409!
-        runtime.store.savePreference('quickNotes', undefined);
+        runtime.store.savePreference('quick-notes', undefined);
         c4.version = 2;
         c4.payload = { schemaVersion: 1, preferences: { client: {}, server: {} }, shortcuts: { client: {} }, quickNotes: [qPeer, qAdded], memory: '', skills: {} };
       }
@@ -11358,6 +11363,7 @@ test('Astra Pass 16 regressions: populated-baseline legacy skills, initial-merge
     });
     onPostHook = null;
     assert.equal(res4.statusCode, 200, res4.body);
+    assert.ok(attempt1NoteIds.includes('local'), 'P1 #4: Attempt 1 MUST include the local quick note');
     const finalNotes4 = ((c4.payload as { quickNotes?: Array<{ id: string }> }).quickNotes ?? []).map(n => n.id);
     assert.deepEqual(finalNotes4, ['peer', 'added'], 'P1 #4: Restoring presets during initial 409 MUST preserve peer and added notes');
 
@@ -11530,7 +11536,7 @@ test('Astra Pass 16 regressions: populated-baseline legacy skills, initial-merge
       );
       assert.deepEqual(
         readPendingAccountTransition(),
-        { previousUserId: 'user_orig_A', nextUserId: 'user_next_B' },
+        { previousUserId: 'user_orig_A', previousUserIds: ['user_orig_A'], nextUserId: 'user_next_B' },
         'P2 #8: Failed transition MUST retain previousUserId provenance for retry/reload',
       );
       const retriedOk = await ensureAccountTransitionReady('user_next_B');
@@ -11544,6 +11550,560 @@ test('Astra Pass 16 regressions: populated-baseline legacy skills, initial-merge
   } finally {
     onGetHook = null;
     onPostHook = null;
+    await connect.close();
+    await app.close();
+    await runtime.workspace.close();
+    runtime.store.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('Astra Pass 17 regressions: confirmed ownership across cloud clear, 409 protected-skill revalidation, lost initial-merge POST checkpoint, intervening superseded-memory avoidance, reverted concurrent pull reconciliation, lost transition response recovery, and sync-disable owner preservation', async () => {
+  const { createHash } = await import('node:crypto');
+  const {
+    runSettingsSync,
+    bindClientSyncAccount,
+    clearClientSyncBaseline,
+    readClientSyncOwner,
+    savePendingAccountTransition,
+    resolveAccountTransitionProvenance,
+    clearPendingAccountTransition,
+  } = await import('../src/web/connect/settings-sync.ts');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'papilot-connect-pass17-'));
+  const relayUrl = 'https://relay.papilot.test';
+  const csrf = 'csrf-pass17';
+
+  const cloudByUser = new Map<string, { version: number; clearGeneration: number; payload: Record<string, unknown> | null }>();
+  const getCloud = (sub: string) => {
+    let entry = cloudByUser.get(sub);
+    if (!entry) {
+      entry = { version: 0, clearGeneration: 0, payload: null };
+      cloudByUser.set(sub, entry);
+    }
+    return entry;
+  };
+  const makeJwt = (sub: string) => {
+    const hdr = Buffer.from(JSON.stringify({ alg: 'none', typ: 'JWT' })).toString('base64url');
+    const body = Buffer.from(JSON.stringify({ sub, exp: Math.floor(Date.now() / 1000) + 3600 })).toString('base64url');
+    return `${hdr}.${body}.sig`;
+  };
+  const subFromAuth = (headers: HeadersInit | undefined): string => {
+    const h = new Headers(headers);
+    const tok = (h.get('authorization') || '').replace(/^Bearer\s+/i, '');
+    const parts = tok.split('.');
+    return parts.length === 3 ? (JSON.parse(Buffer.from(parts[1]!, 'base64url').toString('utf8')) as { sub: string }).sub : '';
+  };
+
+  let onPostHook: ((sub: string, body: { expectedVersion?: number; payload?: Record<string, unknown> }) => Promise<Response | void> | Response | void) | null = null;
+  let losePostResponseFor: string | null = null;
+
+  const mockFetch: typeof fetch = async (input, init) => {
+    const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+    const parsed = new URL(url);
+    const method = (init?.method || 'GET').toUpperCase();
+    const sub = subFromAuth(init?.headers);
+    const c = getCloud(sub);
+    if (parsed.pathname === '/v1/client/settings-sync' && method === 'GET') {
+      return new Response(JSON.stringify({
+        version: c.version,
+        clearGeneration: c.clearGeneration,
+        updatedAt: c.version > 0 ? new Date().toISOString() : null,
+        updatedByDevice: c.version > 0 ? 'Peer' : null,
+        payload: c.payload,
+      }), { status: 200, headers: { 'content-type': 'application/json' } });
+    }
+    if (parsed.pathname === '/v1/client/settings-sync' && method === 'DELETE') {
+      c.version += 1;
+      c.clearGeneration += 1;
+      c.payload = null;
+      return new Response(JSON.stringify({ version: c.version, clearGeneration: c.clearGeneration }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      });
+    }
+    if (parsed.pathname === '/v1/client/settings-sync' && method === 'POST') {
+      const body = JSON.parse(String(init?.body || '{}')) as {
+        expectedVersion?: number;
+        payload?: Record<string, unknown>;
+        updatedByDevice?: string;
+      };
+      if (onPostHook) {
+        const custom = await onPostHook(sub, body);
+        if (custom) return custom;
+      }
+      if (body.expectedVersion !== undefined && body.expectedVersion !== c.version) {
+        return new Response(JSON.stringify({
+          error: 'version_conflict',
+          version: c.version,
+          clearGeneration: c.clearGeneration,
+          payload: c.payload,
+          updatedAt: new Date().toISOString(),
+          updatedByDevice: 'Peer',
+        }), { status: 409, headers: { 'content-type': 'application/json' } });
+      }
+      c.version += 1;
+      c.payload = body.payload ?? null;
+      if (losePostResponseFor === sub) {
+        losePostResponseFor = null;
+        throw new Error('simulated lost HTTP response after Relay commit');
+      }
+      return new Response(JSON.stringify({
+        version: c.version,
+        clearGeneration: c.clearGeneration,
+        updatedAt: new Date().toISOString(),
+        updatedByDevice: body.updatedByDevice ?? 'Local',
+      }), { status: 200, headers: { 'content-type': 'application/json' } });
+    }
+    if (parsed.pathname === '/v1/client/activity-sync') {
+      return new Response(JSON.stringify(
+        method === 'GET' ? { events: [], nextSeq: 0, hasMore: false, totalCount: 0 } : { accepted: 0, latestSeq: 0 },
+      ), { status: 200, headers: { 'content-type': 'application/json' } });
+    }
+    return new Response(JSON.stringify({ error: `unexpected ${method} ${url}` }), { status: 404, headers: { 'content-type': 'application/json' } });
+  };
+
+  const dataDir = path.join(dir, 'host');
+  const memDir = path.join(dataDir, 'memory');
+  const skillsDir = path.join(dataDir, 'skills');
+  fs.mkdirSync(memDir, { recursive: true });
+  fs.mkdirSync(skillsDir, { recursive: true });
+  const runtime = await createRuntime(dataDir);
+  const memory = new Memory({ user: memDir });
+  const skillsLib = new SkillLibrary({ builtin: path.join(dataDir, 'builtin'), user: skillsDir });
+  const connect = new ConnectService({
+    dataDir,
+    version: '0.16.0',
+    label: 'Host-P17',
+    getLocalOrigin: () => 'http://127.0.0.1:7724',
+    config: {
+      enabled: true,
+      relayUrl,
+      clerkPublishableKey: 'pk_test_Y2xlcmsuZXhhbXBsZS5jb20k',
+      clerkFrontendApiUrl: '',
+      clerkJwtTemplate: 'papilot-relay',
+      clerkOAuthClientId: '',
+      hostedAppUrl: '',
+    },
+    store: runtime.store,
+    getMemory: () => memory,
+    skillLibrary: skillsLib,
+    fetcher: mockFetch,
+  });
+  const app = await buildApp({
+    store: runtime.store,
+    workspace: runtime.workspace,
+    manuscripts: runtime.manuscripts,
+    changes: runtime.changes,
+    serialGit: gitQueue(),
+    dist: path.join(dataDir, 'dist'),
+    version: '0.16.0',
+    connect,
+    csrf,
+    listener: { kind: 'local', port: 7724, publicOrigin: '', owner: '' },
+  });
+  connect.bindSettingsSources({ store: runtime.store, getMemory: () => memory, skillLibrary: skillsLib });
+
+  const memFile = path.join(memDir, 'memory.md');
+  const syncFilePath = path.join(dataDir, 'connect', 'settings-sync.json');
+  const skFooOld = '---\nname: Foo\ndescription: Old Foo.\n---\nOld foo content.';
+  const skFooPeer = '---\nname: Foo\ndescription: Peer Foo.\n---\nPeer foo content.';
+  const skFooRecreated = '---\nname: Foo\ndescription: Recreated Foo.\n---\nRecreated foo content.';
+  const sha256 = (s: string) => createHash('sha256').update(s, 'utf8').digest('hex');
+
+  try {
+    // --- 1. P1 #1: Clearing cloud sync (locally OR via peer pull) MUST preserve confirmedBrowserAccountId ---
+    const tok1A = makeJwt('user_p17_1A');
+    const tok1B = makeJwt('user_p17_1B');
+    const c1B = getCloud('user_p17_1B');
+    c1B.version = 1;
+    c1B.payload = { schemaVersion: 1, preferences: { client: {}, server: {} }, shortcuts: { client: {} }, memory: 'B-secret', skills: {} };
+    fs.writeFileSync(memFile, 'B-secret', 'utf8');
+    await app.inject({
+      method: 'POST',
+      url: '/api/connect/account/transition',
+      headers: { host: '127.0.0.1:7724', 'x-papilot-token': csrf },
+      payload: { clerkToken: tok1B, expectedUserId: 'user_p17_1B', previousUserId: 'user_p17_1A' },
+    });
+    await app.inject({
+      method: 'POST',
+      url: '/api/connect/sync/now',
+      headers: { host: '127.0.0.1:7724', 'x-papilot-token': csrf },
+      payload: { clerkToken: tok1B, expectedUserId: 'user_p17_1B', mode: 'auto', strategy: 'merge', activate: true },
+    });
+    // Local cloud clear for B:
+    const clearB = await app.inject({
+      method: 'POST',
+      url: '/api/connect/sync/clear',
+      headers: { host: '127.0.0.1:7724', 'x-papilot-token': csrf },
+      payload: { clerkToken: tok1B, expectedUserId: 'user_p17_1B' },
+    });
+    assert.equal(clearB.statusCode, 200, clearB.body);
+    const staleAfterLocalClear = await app.inject({
+      method: 'POST',
+      url: '/api/connect/sync/now',
+      headers: { host: '127.0.0.1:7724', 'x-papilot-token': csrf },
+      payload: { clerkToken: tok1A, expectedUserId: 'user_p17_1A', mode: 'auto', strategy: 'merge', activate: true },
+    });
+    assert.equal(staleAfterLocalClear.statusCode, 409, 'P1 #1: Delayed A activation MUST stay blocked after B clears cloud locally');
+    // Re-activate B, then simulate peer clear during pull:
+    await app.inject({
+      method: 'POST',
+      url: '/api/connect/sync/now',
+      headers: { host: '127.0.0.1:7724', 'x-papilot-token': csrf },
+      payload: { clerkToken: tok1B, expectedUserId: 'user_p17_1B', mode: 'auto', strategy: 'merge', activate: true },
+    });
+    c1B.version += 1;
+    c1B.clearGeneration += 1;
+    c1B.payload = null;
+    await app.inject({
+      method: 'POST',
+      url: '/api/connect/sync/now',
+      headers: { host: '127.0.0.1:7724', 'x-papilot-token': csrf },
+      payload: { clerkToken: tok1B, expectedUserId: 'user_p17_1B', mode: 'pull' },
+    });
+    const staleAfterPeerClear = await app.inject({
+      method: 'POST',
+      url: '/api/connect/sync/now',
+      headers: { host: '127.0.0.1:7724', 'x-papilot-token': csrf },
+      payload: { clerkToken: tok1A, expectedUserId: 'user_p17_1A', mode: 'auto', strategy: 'merge', activate: true },
+    });
+    assert.equal(staleAfterPeerClear.statusCode, 409, 'P1 #1: Delayed A activation MUST stay blocked after B observes peer cloud clear');
+
+    // --- 2. P1 #2: 409 retry revalidates protected skills in BOTH directions ---
+    // 2a: Recreate foo locally during Attempt 1 (409) -> Attempt 2 MUST preserve recreated local foo!
+    connect.clearConfirmedBrowserAccount();
+    connect.sync.resetSyncCursor();
+    const tok2a = makeJwt('user_p17_2a');
+    const c2a = getCloud('user_p17_2a');
+    c2a.version = 2;
+    c2a.payload = { schemaVersion: 1, preferences: { client: {}, server: {} }, shortcuts: { client: {} }, memory: 'm2a', skills: { foo: skFooPeer } };
+    fs.writeFileSync(memFile, 'm2a-dirty', 'utf8');
+    fs.rmSync(path.join(skillsDir, 'foo'), { recursive: true, force: true });
+    fs.writeFileSync(syncFilePath, JSON.stringify({
+      enabled: true,
+      accountId: 'user_p17_2a',
+      clearGeneration: 0,
+      version: 1,
+      lastSyncedAt: new Date().toISOString(),
+      lastSyncedByDevice: 'Peer',
+      lastError: null,
+      scopes: { preferences: true, shortcuts: true, quickNotes: true, memory: true, skills: true, statistics: true },
+      lastSyncedSkillIds: ['foo'],
+      lastSyncedPayload: { schemaVersion: 1, preferences: { client: {}, server: {} }, shortcuts: { client: {} }, memory: 'm2a', skills: { foo: skFooOld } },
+      pendingScopeInit: [],
+      pendingReconcileScopes: ['skills'],
+      pendingReplaceLocalScopes: [],
+      pendingSkillRemovals: [{ id: 'foo', contentHash: sha256(skFooOld) }],
+      pendingDeletedSkills: [],
+      pendingMemoryCommit: null,
+      activityLastSeq: 0,
+    }), 'utf8');
+    (connect.sync as unknown as { fileCache: unknown }).fileCache = null;
+    let p2aCount = 0;
+    onPostHook = (sub) => {
+      if (sub === 'user_p17_2a' && p2aCount === 0) {
+        p2aCount += 1;
+        skillsLib.save('user', 'foo', skFooRecreated, undefined);
+        c2a.version = 3;
+      }
+    };
+    const res2a = await app.inject({
+      method: 'POST',
+      url: '/api/connect/sync/now',
+      headers: { host: '127.0.0.1:7724', 'x-papilot-token': csrf },
+      payload: { clerkToken: tok2a, expectedUserId: 'user_p17_2a', mode: 'push' },
+    });
+    onPostHook = null;
+    assert.equal(res2a.statusCode, 200, res2a.body);
+    assert.equal(fs.readFileSync(path.join(skillsDir, 'foo', 'SKILL.md'), 'utf8'), skFooRecreated, 'P1 #2a: Recreated local foo must survive 409 retry on disk');
+    assert.equal((c2a.payload as { skills?: Record<string, string> }).skills?.foo, skFooRecreated, 'P1 #2a: Recreated local foo must upload to cloud on 409 retry');
+    fs.rmSync(path.join(skillsDir, 'foo'), { recursive: true, force: true });
+
+    // 2b (inverse): Both absent initially; peer recreates foo during Attempt 1 (409) -> Attempt 2 MUST preserve peer foo!
+    connect.clearConfirmedBrowserAccount();
+    connect.sync.resetSyncCursor();
+    const tok2b = makeJwt('user_p17_2b');
+    const c2b = getCloud('user_p17_2b');
+    c2b.version = 2;
+    c2b.payload = { schemaVersion: 1, preferences: { client: {}, server: {} }, shortcuts: { client: {} }, memory: 'm2b', skills: {} };
+    fs.writeFileSync(memFile, 'm2b-dirty', 'utf8');
+    fs.rmSync(path.join(skillsDir, 'foo'), { recursive: true, force: true });
+    fs.writeFileSync(syncFilePath, JSON.stringify({
+      enabled: true,
+      accountId: 'user_p17_2b',
+      clearGeneration: 0,
+      version: 1,
+      lastSyncedAt: new Date().toISOString(),
+      lastSyncedByDevice: 'Peer',
+      lastError: null,
+      scopes: { preferences: true, shortcuts: true, quickNotes: true, memory: true, skills: true, statistics: true },
+      lastSyncedSkillIds: ['foo'],
+      lastSyncedPayload: { schemaVersion: 1, preferences: { client: {}, server: {} }, shortcuts: { client: {} }, memory: 'm2b', skills: { foo: skFooOld } },
+      pendingScopeInit: [],
+      pendingReconcileScopes: ['skills'],
+      pendingReplaceLocalScopes: [],
+      pendingSkillRemovals: [{ id: 'foo', contentHash: sha256(skFooOld) }],
+      pendingDeletedSkills: [],
+      pendingMemoryCommit: null,
+      activityLastSeq: 0,
+    }), 'utf8');
+    (connect.sync as unknown as { fileCache: unknown }).fileCache = null;
+    let p2bCount = 0;
+    onPostHook = (sub) => {
+      if (sub === 'user_p17_2b' && p2bCount === 0) {
+        p2bCount += 1;
+        c2b.version = 3;
+        c2b.payload = { schemaVersion: 1, preferences: { client: {}, server: {} }, shortcuts: { client: {} }, memory: 'm2b', skills: { foo: skFooPeer } };
+      }
+    };
+    const res2b = await app.inject({
+      method: 'POST',
+      url: '/api/connect/sync/now',
+      headers: { host: '127.0.0.1:7724', 'x-papilot-token': csrf },
+      payload: { clerkToken: tok2b, expectedUserId: 'user_p17_2b', mode: 'push' },
+    });
+    onPostHook = null;
+    assert.equal(res2b.statusCode, 200, res2b.body);
+    assert.equal((c2b.payload as { skills?: Record<string, string> }).skills?.foo, skFooPeer, 'P1 #2b: Peer-recreated foo during 409 MUST NOT be deleted from cloud');
+    assert.equal(fs.readFileSync(path.join(skillsDir, 'foo', 'SKILL.md'), 'utf8'), skFooPeer);
+    fs.rmSync(path.join(skillsDir, 'foo'), { recursive: true, force: true });
+
+    // --- 3. P2 #3: Lost initial-merge POST response MUST NOT duplicate LOCAL on retry activation ---
+    connect.clearConfirmedBrowserAccount();
+    connect.sync.resetSyncCursor();
+    const tok3 = makeJwt('user_p17_3');
+    const c3 = getCloud('user_p17_3');
+    c3.version = 1;
+    c3.payload = { schemaVersion: 1, preferences: { client: {}, server: {} }, shortcuts: { client: {} }, memory: 'REMOTE', skills: {} };
+    fs.writeFileSync(memFile, 'LOCAL', 'utf8');
+    losePostResponseFor = 'user_p17_3';
+    const lostPost3 = await app.inject({
+      method: 'POST',
+      url: '/api/connect/sync/now',
+      headers: { host: '127.0.0.1:7724', 'x-papilot-token': csrf },
+      payload: { clerkToken: tok3, expectedUserId: 'user_p17_3', mode: 'auto', strategy: 'merge', activate: true },
+    });
+    assert.notEqual(lostPost3.statusCode, 200, 'Simulated lost POST response must error');
+    assert.equal((c3.payload as { memory?: string }).memory, 'REMOTE\n\nLOCAL', 'Cloud already committed REMOTE\\n\\nLOCAL');
+    const retryAct3 = await app.inject({
+      method: 'POST',
+      url: '/api/connect/sync/now',
+      headers: { host: '127.0.0.1:7724', 'x-papilot-token': csrf },
+      payload: { clerkToken: tok3, expectedUserId: 'user_p17_3', mode: 'auto', strategy: 'merge', activate: true },
+    });
+    assert.equal(retryAct3.statusCode, 200, retryAct3.body);
+    assert.equal(fs.readFileSync(memFile, 'utf8'), 'REMOTE\n\nLOCAL', 'P2 #3: Retry after lost POST must NOT duplicate LOCAL on disk');
+    assert.equal((c3.payload as { memory?: string }).memory, 'REMOTE\n\nLOCAL', 'P2 #3: Retry after lost POST must NOT duplicate LOCAL in cloud');
+
+    // --- 4. P2 #4a: Shared initial memory edited during POST MUST NOT resurrect superseded text ---
+    connect.clearConfirmedBrowserAccount();
+    connect.sync.resetSyncCursor();
+    const tok4a = makeJwt('user_p17_4a');
+    const c4a = getCloud('user_p17_4a');
+    c4a.version = 1;
+    c4a.payload = { schemaVersion: 1, preferences: { client: {}, server: {} }, shortcuts: { client: {} }, memory: 'Use old API', skills: {} };
+    fs.writeFileSync(memFile, 'Use old API', 'utf8');
+    onPostHook = (sub) => {
+      if (sub === 'user_p17_4a') {
+        onPostHook = null;
+        fs.writeFileSync(memFile, 'Use new API', 'utf8');
+      }
+    };
+    const res4a = await app.inject({
+      method: 'POST',
+      url: '/api/connect/sync/now',
+      headers: { host: '127.0.0.1:7724', 'x-papilot-token': csrf },
+      payload: {
+        clerkToken: tok4a,
+        expectedUserId: 'user_p17_4a',
+        mode: 'auto',
+        strategy: 'merge',
+        activate: true,
+        clientSettings: { 'papilot:theme': 'dark' },
+      },
+    });
+    assert.equal(res4a.statusCode, 200, res4a.body);
+    assert.equal(fs.readFileSync(memFile, 'utf8'), 'Use new API', 'P2 #4a: Intervening edit of shared initial memory MUST NOT prepend superseded Use old API');
+    const push4a = await app.inject({
+      method: 'POST',
+      url: '/api/connect/sync/now',
+      headers: { host: '127.0.0.1:7724', 'x-papilot-token': csrf },
+      payload: { clerkToken: tok4a, expectedUserId: 'user_p17_4a', mode: 'push' },
+    });
+    assert.equal(push4a.statusCode, 200, push4a.body);
+    assert.equal((c4a.payload as { memory?: string }).memory, 'Use new API', 'P2 #4a: Follow-up push must store Use new API without Use old API');
+
+    // --- 5. P2 #4b: Failed disk write of intervening-edit remerge MUST NOT resurrect superseded LOCAL ---
+    if (process.platform !== 'win32' && typeof process.getuid === 'function' && process.getuid() !== 0) {
+      connect.clearConfirmedBrowserAccount();
+      connect.sync.resetSyncCursor();
+      const tok4b = makeJwt('user_p17_4b');
+      const c4b = getCloud('user_p17_4b');
+      c4b.version = 1;
+      c4b.payload = { schemaVersion: 1, preferences: { client: {}, server: {} }, shortcuts: { client: {} }, memory: 'NEW_REMOTE', skills: {} };
+      fs.writeFileSync(memFile, 'LOCAL', 'utf8');
+      onPostHook = (sub) => {
+        if (sub === 'user_p17_4b') {
+          onPostHook = null;
+          fs.writeFileSync(memFile, 'LOCAL-EDIT', 'utf8');
+          // Make directory unwritable so writing `NEW_REMOTE\n\nLOCAL-EDIT` fails once!
+          fs.chmodSync(memDir, 0o500);
+        }
+      };
+      try {
+        await app.inject({
+          method: 'POST',
+          url: '/api/connect/sync/now',
+          headers: { host: '127.0.0.1:7724', 'x-papilot-token': csrf },
+          payload: { clerkToken: tok4b, expectedUserId: 'user_p17_4b', mode: 'auto', strategy: 'merge', activate: true },
+        });
+      } finally {
+        fs.chmodSync(memDir, 0o700);
+      }
+      const recover4b = await app.inject({
+        method: 'POST',
+        url: '/api/connect/sync/now',
+        headers: { host: '127.0.0.1:7724', 'x-papilot-token': csrf },
+        payload: { clerkToken: tok4b, expectedUserId: 'user_p17_4b', mode: 'push' },
+      });
+      assert.equal(recover4b.statusCode, 200, recover4b.body);
+      assert.equal(fs.readFileSync(memFile, 'utf8'), 'NEW_REMOTE\n\nLOCAL-EDIT', 'P2 #4b: Recovery must NOT resurrect superseded LOCAL on disk');
+      assert.equal((c4b.payload as { memory?: string }).memory, 'NEW_REMOTE\n\nLOCAL-EDIT', 'P2 #4b: Recovery must NOT resurrect superseded LOCAL in cloud');
+    }
+
+    // --- 6. P2 #5, #6, #7: Concurrent revert pull, lost transition response return/chain, and sync-disable owner preservation ---
+    const memStorage = new Map<string, string>();
+    const prevStorage = (globalThis as { localStorage?: unknown }).localStorage;
+    (globalThis as { localStorage?: unknown }).localStorage = {
+      getItem: (k: string) => memStorage.get(k) ?? null,
+      setItem: (k: string, v: string) => { memStorage.set(k, v); },
+      removeItem: (k: string) => { memStorage.delete(k); },
+      clear: () => { memStorage.clear(); },
+      get length() { return memStorage.size; },
+      key: (i: number) => [...memStorage.keys()][i] ?? null,
+    };
+    try {
+      // P2 #5: Pull 1 applies v2 ('fr'), Pull 2 receives v3 ('en') with appliedClientSettings: null -> MUST revert storage to 'en'!
+      bindClientSyncAccount('user_p17_5');
+      memStorage.set('papilot:language', 'en');
+      memStorage.set('papilot:connect:sync-client-baseline', JSON.stringify({
+        accountId: 'user_p17_5',
+        version: 1,
+        values: { 'papilot:language': 'en' },
+      }));
+      let releasePull2!: () => void;
+      const pull2Gate = new Promise<void>(resolve => { releasePull2 = resolve; });
+      const pull1 = runSettingsSync({
+        api: (async () => ({
+          action: 'pulled',
+          state: {
+            enabled: true,
+            version: 2,
+            lastSyncedAt: '2026-01-01T00:00:00Z',
+            lastSyncedByDevice: 'peer',
+            lastError: null,
+            scopes: { preferences: true, shortcuts: true, quickNotes: true, memory: true, skills: true, statistics: true },
+          },
+          appliedClientSettings: { 'papilot:language': 'fr' },
+          syncedClientBaseline: { 'papilot:language': 'fr' },
+          serverChanged: false,
+        })) as never,
+        accountId: 'user_p17_5',
+        mode: 'pull',
+      });
+      const pull2 = runSettingsSync({
+        api: (async () => {
+          await pull2Gate;
+          return {
+            action: 'pulled',
+            state: {
+              enabled: true,
+              version: 3,
+              lastSyncedAt: '2026-01-01T00:00:01Z',
+              lastSyncedByDevice: 'peer',
+              lastError: null,
+              scopes: { preferences: true, shortcuts: true, quickNotes: true, memory: true, skills: true, statistics: true },
+            },
+            appliedClientSettings: null,
+            syncedClientBaseline: { 'papilot:language': 'en' },
+            serverChanged: false,
+          };
+        }) as never,
+        accountId: 'user_p17_5',
+        mode: 'pull',
+      });
+      await pull1;
+      assert.equal(memStorage.get('papilot:language'), 'fr');
+      releasePull2();
+      const resPull2 = await pull2;
+      assert.equal(memStorage.get('papilot:language'), 'en', 'P2 #5: Reverted v3 en MUST overwrite intermediate v2 fr even when appliedClientSettings is null');
+      assert.equal(resPull2.hadInterveningClientEdits, false);
+
+      // P2 #7: Disabling sync preserves browser owner while clearing baseline; sign-out clears owner!
+      bindClientSyncAccount('user_p17_7A');
+      clearClientSyncBaseline();
+      assert.equal(readClientSyncOwner(), 'user_p17_7A', 'P2 #7: Disabling sync MUST preserve signed-in browser owner');
+      clearClientSyncBaseline({ clearOwner: true });
+      assert.equal(readClientSyncOwner(), null, 'P2 #7: Confirmed sign-out must clear browser owner');
+
+      // P2 #6: Lost transition response A -> B leaves server owning B; both returning to A AND chaining to C succeed cleanly!
+      connect.clearConfirmedBrowserAccount();
+      connect.sync.resetSyncCursor();
+      const tok6A = makeJwt('user_p17_6A');
+      const tok6B = makeJwt('user_p17_6B');
+      const tok6C = makeJwt('user_p17_6C');
+      // Server commits A -> B, browser simulates lost response by retaining pending { A -> B }.
+      await app.inject({
+        method: 'POST',
+        url: '/api/connect/account/transition',
+        headers: { host: '127.0.0.1:7724', 'x-papilot-token': csrf },
+        payload: { clerkToken: tok6B, expectedUserId: 'user_p17_6B', previousUserId: 'user_p17_6A' },
+      });
+      savePendingAccountTransition({ previousUserId: 'user_p17_6A', nextUserId: 'user_p17_6B' });
+      // Case 6a: User returns to A -> resolves candidate ['user_p17_6B'] and reconciles server back to A!
+      const provReturnA = resolveAccountTransitionProvenance('user_p17_6A', 'user_p17_6B');
+      assert.ok(provReturnA && provReturnA.previousUserIds.includes('user_p17_6B'));
+      const resReturnA = await app.inject({
+        method: 'POST',
+        url: '/api/connect/account/transition',
+        headers: { host: '127.0.0.1:7724', 'x-papilot-token': csrf },
+        payload: {
+          clerkToken: tok6A,
+          expectedUserId: 'user_p17_6A',
+          previousUserId: provReturnA.previousUserId,
+          previousUserIds: provReturnA.previousUserIds,
+        },
+      });
+      assert.equal(resReturnA.statusCode, 200, `P2 #6a: Returning to A after lost A->B response must succeed: ${resReturnA.body}`);
+      // Case 6b: Server commits A -> B again, response lost, user chains to C -> resolves ['user_p17_6A', 'user_p17_6B'] and succeeds!
+      await app.inject({
+        method: 'POST',
+        url: '/api/connect/account/transition',
+        headers: { host: '127.0.0.1:7724', 'x-papilot-token': csrf },
+        payload: { clerkToken: tok6B, expectedUserId: 'user_p17_6B', previousUserId: 'user_p17_6A' },
+      });
+      savePendingAccountTransition({ previousUserId: 'user_p17_6A', nextUserId: 'user_p17_6B' });
+      const provChainC = resolveAccountTransitionProvenance('user_p17_6C', 'user_p17_6B');
+      assert.ok(provChainC && provChainC.previousUserIds.includes('user_p17_6A') && provChainC.previousUserIds.includes('user_p17_6B'));
+      const resChainC = await app.inject({
+        method: 'POST',
+        url: '/api/connect/account/transition',
+        headers: { host: '127.0.0.1:7724', 'x-papilot-token': csrf },
+        payload: {
+          clerkToken: tok6C,
+          expectedUserId: 'user_p17_6C',
+          previousUserId: provChainC.previousUserId,
+          previousUserIds: provChainC.previousUserIds,
+        },
+      });
+      assert.equal(resChainC.statusCode, 200, `P2 #6b: Chaining to C after lost A->B response must succeed: ${resChainC.body}`);
+      clearPendingAccountTransition();
+    } finally {
+      (globalThis as { localStorage?: unknown }).localStorage = prevStorage;
+    }
+  } finally {
+    onPostHook = null;
+    losePostResponseFor = null;
     await connect.close();
     await app.close();
     await runtime.workspace.close();

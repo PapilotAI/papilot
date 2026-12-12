@@ -480,11 +480,16 @@ export async function registerConnectRoutes(
       clerkToken?: string;
       expectedUserId?: string;
       previousUserId?: string;
+      previousUserIds?: unknown;
     };
+    const previousUserIds = Array.isArray(body.previousUserIds)
+      ? body.previousUserIds.filter((id): id is string => typeof id === 'string' && Boolean(id.trim())).map(id => id.trim())
+      : undefined;
     return await connect.confirmAccountTransition({
       clerkToken: typeof body.clerkToken === 'string' ? body.clerkToken.trim() : undefined,
       expectedUserId: typeof body.expectedUserId === 'string' ? body.expectedUserId.trim() : undefined,
       previousUserId: typeof body.previousUserId === 'string' ? body.previousUserId.trim() : undefined,
+      ...(previousUserIds && previousUserIds.length > 0 ? { previousUserIds } : {}),
     });
   });
 

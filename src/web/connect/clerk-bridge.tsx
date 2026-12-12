@@ -5,9 +5,8 @@ import type { ConnectApiFn, ConnectAuthValue } from './provider.tsx';
 import {
   beginClientAccountTransition,
   bindClientSyncAccount,
-  clearPendingAccountTransition,
   readClientSyncOwner,
-  readPendingAccountTransition,
+  resolveAccountTransitionProvenance,
   savePendingAccountTransition,
 } from './settings-sync.ts';
 
@@ -61,23 +60,17 @@ export function ClerkAuthBridge({
   useEffect(() => {
     if (!fullyLoaded) return;
     const nextId = isSignedIn && user?.id ? user.id : null;
-    const pending = readPendingAccountTransition();
-    let prevId: string | null = null;
-    if (nextId && pending) {
-      if (pending.previousUserId === nextId) {
-        // User returned to the original server-owned account; pending transition is no longer needed.
-        clearPendingAccountTransition();
-      } else {
-        // Retain original server-owner provenance across reloads, transient failures, or chained switches.
-        prevId = pending.previousUserId;
-      }
-    } else {
-      prevId = previousUserId.current ?? readClientSyncOwner();
-    }
-    if (prevId && prevId !== nextId) {
-      if (api && nextId) {
-        // Persist transition provenance BEFORE updating browser sync owner so reload/retry never loses it.
-        savePendingAccountTransition({ previousUserId: prevId, nextUserId: nextId });
+    const fallbackPrevId = previousUserId.current ?? readClientSyncOwner();
+    const provenance = resolveAccountTransitionProvenance(nextId, fallbackPrevId);
+    if (provenance && nextId) {
+      if (api) {
+        // Persist transition provenance (including uncertain prior targets) BEFORE updating
+        // browser sync owner so reloads, returns, or chained switches never lose provenance.
+        savePendingAccountTransition({
+          previousUserId: provenance.previousUserId,
+          previousUserIds: provenance.previousUserIds,
+          nextUserId: nextId,
+        });
         const runTransition = async () => {
           const token = await getToken({
             ...(clerkJwtTemplate ? { template: clerkJwtTemplate } : {}),
@@ -89,13 +82,15 @@ export function ClerkAuthBridge({
           await api('/connect/account/transition', {
             clerkToken: token,
             expectedUserId: nextId,
-            previousUserId: prevId,
+            previousUserId: provenance.previousUserId,
+            previousUserIds: provenance.previousUserIds,
           });
         };
         bindClientSyncAccount(nextId);
         onSignOut();
         void beginClientAccountTransition({
-          previousUserId: prevId,
+          previousUserId: provenance.previousUserId,
+          previousUserIds: provenance.previousUserIds,
           nextUserId: nextId,
           run: runTransition,
         }).catch(() => undefined);
@@ -103,6 +98,9 @@ export function ClerkAuthBridge({
         bindClientSyncAccount(nextId);
         onSignOut();
       }
+    } else if (fallbackPrevId && !nextId) {
+      bindClientSyncAccount(null);
+      onSignOut();
     } else if (nextId) {
       bindClientSyncAccount(nextId);
     }

@@ -124,6 +124,8 @@ interface PendingMemoryCommit {
   localHash: string;
   provenance: 'cloud-accepted' | 'local-merge' | 'ambiguous';
   baselineText?: string;
+  remoteContribution?: string;
+  accountId?: string;
 }
 
 function skillContentHash(content: string): string {
@@ -189,7 +191,6 @@ export interface SettingsSyncServiceOptions {
   getMemory: () => Memory | null;
   getSkillLibrary: () => SkillLibrary | null;
   onServerPreferencesChanged?: () => void;
-  onResetCursor?: () => void;
   isSignOutLocked?: () => boolean;
   assertSyncAccountAllowed?: (accountId: string, opts?: { expectedUserId?: string; strictActiveSync?: boolean }) => void;
   fetcher?: typeof fetch;
@@ -783,7 +784,6 @@ export class SettingsSyncService {
   private readonly getMemory: () => Memory | null;
   private readonly getSkillLibrary: () => SkillLibrary | null;
   private readonly onServerPreferencesChanged?: () => void;
-  private readonly onResetCursor?: () => void;
   private readonly isSignOutLocked?: () => boolean;
   private readonly assertSyncAccountAllowed?: (accountId: string, opts?: { expectedUserId?: string; strictActiveSync?: boolean }) => void;
   private readonly fetcher: typeof fetch;
@@ -808,7 +808,6 @@ export class SettingsSyncService {
     this.getMemory = options.getMemory;
     this.getSkillLibrary = options.getSkillLibrary;
     this.onServerPreferencesChanged = options.onServerPreferencesChanged;
-    this.onResetCursor = options.onResetCursor;
     this.isSignOutLocked = options.isSignOutLocked;
     this.assertSyncAccountAllowed = options.assertSyncAccountAllowed;
     this.fetcher = options.fetcher ?? fetch;
@@ -914,6 +913,8 @@ export class SettingsSyncService {
             provenance?: unknown;
             cloudAccepted?: unknown;
             baselineText?: unknown;
+            remoteContribution?: unknown;
+            accountId?: unknown;
           } | null | undefined;
           if (
             !rec
@@ -940,6 +941,8 @@ export class SettingsSyncService {
             localHash: rec.localHash,
             provenance,
             ...(typeof rec.baselineText === 'string' ? { baselineText: rec.baselineText } : {}),
+            ...(typeof rec.remoteContribution === 'string' ? { remoteContribution: rec.remoteContribution } : {}),
+            ...(typeof rec.accountId === 'string' && rec.accountId.trim() ? { accountId: rec.accountId.trim() } : {}),
           };
         })(),
         activityLastSeq: typeof raw.activityLastSeq === 'number' && Number.isInteger(raw.activityLastSeq) && raw.activityLastSeq >= 0
@@ -1080,11 +1083,8 @@ export class SettingsSyncService {
     this.syncGeneration += 1;
   }
 
-  resetSyncCursor(opts?: { preserveBrowserAccount?: boolean }): ConnectSettingsSyncState {
+  resetSyncCursor(): ConnectSettingsSyncState {
     this.syncGeneration += 1;
-    if (!opts?.preserveBrowserAccount) {
-      this.onResetCursor?.();
-    }
     const current = this.loadFile();
     this.getStore()?.clearImportedActivity();
     return this.saveFile({
@@ -1207,7 +1207,12 @@ export class SettingsSyncService {
     warnings?: string[],
     skippedScopes?: Set<SnapshotScopeKey>,
     originalLocalText?: string,
-    options?: { provenance?: 'cloud-accepted' | 'local-merge'; baselineText?: string },
+    options?: {
+      provenance?: 'cloud-accepted' | 'local-merge';
+      baselineText?: string;
+      remoteContribution?: string;
+      accountId?: string;
+    },
   ): 'written' | 'unchanged' | 'intervening' | 'failed' {
     try {
       const outcome = this.applyLocalMemory(text, originalLocalText);
@@ -1223,6 +1228,8 @@ export class SettingsSyncService {
           localHash: skillContentHash(originalLocalText),
           provenance: options?.provenance ?? 'cloud-accepted',
           ...(options?.baselineText !== undefined ? { baselineText: options.baselineText } : {}),
+          ...(options?.remoteContribution !== undefined ? { remoteContribution: options.remoteContribution } : {}),
+          ...(options?.accountId ? { accountId: options.accountId } : {}),
         };
       }
       return 'failed';
@@ -2219,15 +2226,21 @@ export class SettingsSyncService {
         warnings?.push(prePutLocal.memory.error);
         skippedScopes.add('memory');
       } else if (currentMemory.value !== prePutLocal.memory.value) {
-        if (
+        const hadIndependentRemoteContribution = Boolean(
           initialMergeRemoteMemory
+          && prePutLocal.memory.value !== initialMergeRemoteMemory
+          && !prePutLocal.memory.value.includes(initialMergeRemoteMemory),
+        );
+        if (
+          hadIndependentRemoteContribution
+          && initialMergeRemoteMemory
           && currentMemory.value !== ''
           && currentMemory.value !== initialMergeRemoteMemory
           && !currentMemory.value.includes(initialMergeRemoteMemory)
         ) {
-          // Initial merge had not yet committed the remote contribution to disk when the user
-          // edited local memory: reconcile the intervening edit with the remote contribution so
-          // the follow-up push preserves both instead of overwriting cloud text.
+          // Initial merge introduced an independent remote contribution that was not yet on disk
+          // when the user edited local memory: reconcile the intervening edit with that remote
+          // contribution so the follow-up push preserves both without resurrecting superseded text.
           const remerged = `${initialMergeRemoteMemory}\n\n${currentMemory.value}`;
           if (Buffer.byteLength(remerged, 'utf8') > MAX_MEMORY_BYTES) {
             warnings?.push('Personal memory exceeds the sync size limit.');
@@ -2237,6 +2250,7 @@ export class SettingsSyncService {
             const memOutcome = this.tryApplyLocalMemory(remerged, warnings, skippedScopes, currentMemory.value, {
               provenance: 'local-merge',
               baselineText: accepted.memory,
+              remoteContribution: initialMergeRemoteMemory,
             });
             if (memOutcome === 'written') {
               serverChanged = true;
@@ -2252,12 +2266,17 @@ export class SettingsSyncService {
           hasInterveningLocalEdits = true;
         }
       } else {
+        const hadIndependentRemoteContribution = Boolean(
+          initialMergeRemoteMemory
+          && prePutLocal.memory.value !== initialMergeRemoteMemory
+          && !prePutLocal.memory.value.includes(initialMergeRemoteMemory),
+        );
         const memOutcome = this.tryApplyLocalMemory(accepted.memory, warnings, skippedScopes, prePutLocal.memory.value, { provenance: 'cloud-accepted' });
         if (memOutcome === 'written') {
           serverChanged = true;
         } else if (memOutcome === 'intervening') {
           hasInterveningLocalEdits = true;
-          if (initialMergeRemoteMemory) {
+          if (hadIndependentRemoteContribution && initialMergeRemoteMemory) {
             const afterMem = this.readLocalMemory();
             if (!afterMem.ok || (afterMem.value !== '' && afterMem.value !== initialMergeRemoteMemory && !afterMem.value.includes(initialMergeRemoteMemory))) {
               skippedScopes.add('memory');
@@ -3238,8 +3257,10 @@ export class SettingsSyncService {
         };
       }
       // Track the most recently committed settings cursor so a subsequent failure never rolls back
-      // an already-applied settings baseline.
+      // an already-applied settings baseline, plus any in-flight initial-merge memory target so a
+      // lost POST response never causes duplication on retry.
       let persistedSettingsFile: StoredSyncFile | null = null;
+      let attemptedMemoryCommit: PendingMemoryCommit | null = null;
       this.activeFailedSkillRemovals = new Map<string, { contentHash: string; kind: 'remove' | 'overwrite' | 'ambiguous' }>();
       this.activeDeferredProtectedSkillRemovals = new Map<string, { contentHash: string; kind: 'remove' | 'overwrite' | 'ambiguous' }>();
       this.activeExcludedSkillRemovals = new Set<string>();
@@ -3464,7 +3485,13 @@ export class SettingsSyncService {
         //   a stale combined target before reconciliation; preserve explicit local clears, or
         //   route to `pendingInitSet` so `mergeInitialPayload` recomputes against latest cloud +
         //   latest local without losing either peer edits or local text!
-        if (file.scopes.memory && file.pendingMemoryCommit && strategy === 'merge' && !rejectedRemoteScopes.has('memory')) {
+        if (
+          file.scopes.memory
+          && file.pendingMemoryCommit
+          && (!file.pendingMemoryCommit.accountId || file.pendingMemoryCommit.accountId === accountId)
+          && strategy === 'merge'
+          && !rejectedRemoteScopes.has('memory')
+        ) {
           const pendingMem = file.pendingMemoryCommit;
           const remoteMatchesTarget =
             typeof remotePayload.memory === 'string' && remotePayload.memory === pendingMem.targetText;
@@ -3521,6 +3548,55 @@ export class SettingsSyncService {
                 lastSyncedPayload: { ...(file.lastSyncedPayload ?? { schemaVersion: 1 }), memory: anchor },
                 pendingMemoryCommit: null,
               };
+            } else if (
+              pendingMem.remoteContribution
+              && pendingMem.baselineText !== undefined
+              && remotePayload.memory === pendingMem.baselineText
+            ) {
+              // Recovery after a failed disk write of an intervening-edit remerge where cloud
+              // still holds the accepted pre-edit merge (`baselineText`): preserve the original
+              // independent remote contribution alongside the current local edit without
+              // resurrecting superseded text from `baselineText`.
+              const desiredText =
+                curMem.value === pendingMem.targetText
+                  ? pendingMem.targetText
+                  : skillContentHash(curMem.value) === pendingMem.localHash
+                    ? pendingMem.targetText
+                    : curMem.value.includes(pendingMem.remoteContribution)
+                      ? curMem.value
+                      : `${pendingMem.remoteContribution}\n\n${curMem.value}`;
+              if (Buffer.byteLength(desiredText, 'utf8') > MAX_MEMORY_BYTES) {
+                warnings.push('Personal memory exceeds the sync size limit.');
+                skippedScopes.add('memory');
+                rejectedRemoteScopes.add('memory');
+                this.activePendingMemoryCommit = { ...pendingMem };
+              } else {
+                const memOutcome = desiredText === curMem.value
+                  ? 'unchanged'
+                  : this.tryApplyLocalMemory(desiredText, warnings, skippedScopes, curMem.value, {
+                      provenance: 'local-merge',
+                      baselineText: pendingMem.baselineText,
+                      remoteContribution: pendingMem.remoteContribution,
+                      ...(pendingMem.accountId ? { accountId: pendingMem.accountId } : {}),
+                    });
+                if (memOutcome === 'written') pendingRemovalChanged = true;
+                if (memOutcome === 'failed') {
+                  rejectedRemoteScopes.add('memory');
+                } else if (memOutcome === 'intervening') {
+                  skippedScopes.add('memory');
+                  rejectedRemoteScopes.add('memory');
+                  this.activePendingMemoryCommit = { ...pendingMem };
+                } else {
+                  pendingInitSet.delete('memory');
+                  pendingReplaceLocalSet.delete('memory');
+                  pendingReconcileSet.add('memory');
+                  file = {
+                    ...file,
+                    lastSyncedPayload: { ...(file.lastSyncedPayload ?? { schemaVersion: 1 }), memory: pendingMem.baselineText },
+                    pendingMemoryCommit: null,
+                  };
+                }
+              }
             } else if (
               curMem.value === pendingMem.targetText
               && pendingMem.baselineText !== undefined
@@ -3600,6 +3676,14 @@ export class SettingsSyncService {
           [...skippedScopes].filter(key => file.scopes[key] && !isReplaceLocalScope(key) && !partialWriteScopes.has(key) && (pendingInitSet.has(key) || !file.lastSyncedPayload));
         const nextPendingReconcile = () =>
           [...skippedScopes].filter(key => file.scopes[key] && (partialWriteScopes.has(key) || (!isReplaceLocalScope(key) && !(pendingInitSet.has(key) || !file.lastSyncedPayload))));
+        const recordAttemptedMemoryCommit = (commit: PendingMemoryCommit | null) => {
+          attemptedMemoryCommit = commit;
+          if (commit && persistedSettingsFile === null) {
+            try {
+              this.saveFile({ ...rawFile, pendingMemoryCommit: commit }, true);
+            } catch { /* Best-effort pre-POST checkpoint; catch block also persists on throw. */ }
+          }
+        };
         const hasPendingActivity = () => {
           const store = this.getStore();
           if (!file.scopes.statistics || !store) return false;
@@ -3621,7 +3705,7 @@ export class SettingsSyncService {
           return this.saveFile(nextFile, true, enable);
         };
         const abortOnCloudClear = (): SyncNowResult => {
-          const resetState = this.resetSyncCursor({ preserveBrowserAccount: true });
+          const resetState = this.resetSyncCursor();
           if (activate) {
             throw Object.assign(
               new Error('Settings changed on another device while syncing. Try again.'),
@@ -3961,6 +4045,8 @@ export class SettingsSyncService {
               input.clientBaseline,
               pendingReplaceLocalSet,
               input.expectedUserId,
+              file.pendingSkillRemovals,
+              recordAttemptedMemoryCommit,
             );
             if (!pushed || isStale()) return staleNoop();
             if (this.isSignOutLocked?.()) {
@@ -4198,6 +4284,8 @@ export class SettingsSyncService {
           input.clientBaseline,
           pendingReplaceLocalSet,
           input.expectedUserId,
+          file.pendingSkillRemovals,
+          recordAttemptedMemoryCommit,
         );
         if (!pushed || isStale()) return staleNoop();
         if (this.isSignOutLocked?.()) {
@@ -4278,12 +4366,19 @@ export class SettingsSyncService {
         if (isStale()) return staleNoop();
         const message = error instanceof Error ? error.message : String(error);
         const baseForError = persistedSettingsFile ?? rawFile;
-        this.saveFile({ ...baseForError, lastError: message }, true);
+        this.saveFile({
+          ...baseForError,
+          ...(persistedSettingsFile === null && attemptedMemoryCommit ? { pendingMemoryCommit: attemptedMemoryCommit } : {}),
+          lastError: message,
+        }, true);
         throw error;
       } finally {
         this.activeFailedSkillRemovals.clear();
+        this.activeDeferredProtectedSkillRemovals.clear();
         this.activeExcludedSkillRemovals.clear();
         this.activeDeletedOverwriteSkillIds.clear();
+        this.activePreserveRemoteSkillIds.clear();
+        this.activePreserveLocalSkillIds.clear();
         this.activeFailedSkillBaselineIds.clear();
         this.activePendingMemoryCommit = null;
       }
@@ -4311,6 +4406,8 @@ export class SettingsSyncService {
     clientBaseline?: Record<string, string | null>,
     pendingReplaceLocalScopes?: ReadonlySet<SnapshotScopeKey>,
     expectedUserId?: string,
+    originalPendingSkillRemovals?: readonly PendingSkillRemoval[],
+    onAttemptMemoryCommit?: (commit: PendingMemoryCommit | null) => void,
   ): Promise<{
     version: number;
     clearGeneration: number;
@@ -4330,6 +4427,29 @@ export class SettingsSyncService {
       remote.payload && typeof (remote.payload as { memory?: unknown }).memory === 'string'
         ? ((remote.payload as { memory: string }).memory)
         : '';
+    const checkpointMemoryAttempt = (
+      attemptedPayload: CloudSettingsSyncPayload,
+      localSnap: LocalDiskSnapshot,
+      remoteMem: string,
+    ) => {
+      if (
+        preserveRemoteIfLocalEmpty
+        && scopes.memory
+        && (!basePayload || pendingInitScopes.has('memory'))
+        && typeof attemptedPayload.memory === 'string'
+        && localSnap.memory.ok
+        && attemptedPayload.memory !== localSnap.memory.value
+      ) {
+        onAttemptMemoryCommit?.({
+          targetText: attemptedPayload.memory,
+          localHash: skillContentHash(localSnap.memory.value),
+          provenance: 'local-merge',
+          baselineText: remoteMem,
+          accountId,
+        });
+      }
+    };
+    checkpointMemoryAttempt(payload, prePutLocal, initialRemoteMemory);
     const first = await this.pushCloudSnapshot(clerkToken, {
       expectedVersion: remote.version,
       updatedByDevice: deviceLabel,
@@ -4416,6 +4536,30 @@ export class SettingsSyncService {
         }
       }
     }
+    if (originalPendingSkillRemovals && originalPendingSkillRemovals.length > 0 && preRetryLocal.skills.ok) {
+      const latestRemoteSkills = latestRemotePayload.skills ?? {};
+      for (const entry of originalPendingSkillRemovals) {
+        if (!SKILL_NAME.test(entry.id)) continue;
+        const localVal = preRetryLocal.skills.value[entry.id];
+        const remoteHas = Object.prototype.hasOwnProperty.call(latestRemoteSkills, entry.id);
+        this.activePreserveRemoteSkillIds.delete(entry.id);
+        this.activePreserveLocalSkillIds.delete(entry.id);
+        this.activeExcludedSkillRemovals.delete(entry.id);
+        if (localVal !== undefined) {
+          if (skillContentHash(localVal) !== entry.contentHash) {
+            // User recreated or edited this skill locally during Attempt 1: local edit wins.
+            this.activeDeletedOverwriteSkillIds.delete(entry.id);
+          } else if (remoteHas) {
+            this.activeExcludedSkillRemovals.add(entry.id);
+          } else if (entry.kind !== 'remove') {
+            this.activePreserveLocalSkillIds.add(entry.id);
+          }
+        } else if (entry.kind === 'ambiguous' && remoteHas) {
+          // Local copy is absent and peer has/recreated this skill: never turn absence into deletion.
+          this.activePreserveRemoteSkillIds.add(entry.id);
+        }
+      }
+    }
     let merged: CloudSettingsSyncPayload;
     let appliedClientSettings: Record<string, string | null> | null = null;
     let retryRemovedSkillIds: string[] = [];
@@ -4471,6 +4615,8 @@ export class SettingsSyncService {
       expectedUserId,
       strictActiveSync: true,
     });
+    const retryRemoteMemory = typeof latestRemotePayload.memory === 'string' ? latestRemotePayload.memory : '';
+    checkpointMemoryAttempt(merged, preRetryLocal, retryRemoteMemory);
     const second = await this.pushCloudSnapshot(clerkToken, {
       expectedVersion: first.conflict.version,
       updatedByDevice: deviceLabel,
