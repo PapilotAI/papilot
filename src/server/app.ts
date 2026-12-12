@@ -43,7 +43,7 @@ import { registerSkillRoutes } from './skill-routes.ts';
 import { SkillLibrary } from './skill-library.ts';
 import { registerMemoryRoutes } from './memory-routes.ts';
 import { type Listener, equals, getTunnelSession, guard } from './access.ts';
-import { isTaskReviewNote, isAgentId, isMarkKind, validateQuickNotes, type AgentId, type Annotation, type EvidenceMark, type LibraryReport, type AnnotationBatch, type AnnotationBatchResult, type NoteReturnState, type NoteSummary, type QuickNote, type SourceFile, type Task } from '../shared.ts';
+import { isTaskReviewNote, isAgentId, isMarkKind, PRESET_QUICK_NOTES, QUICK_NOTE_LIMIT, validateQuickNotes, type AgentId, type Annotation, type EvidenceMark, type LibraryReport, type AnnotationBatch, type AnnotationBatchResult, type NoteReturnState, type NoteSummary, type QuickNote, type SourceFile, type Task } from '../shared.ts';
 import type { SourceFileRead } from '../../engine/src/types.ts';
 import { parseGroupInstructions } from '../note-groups.ts';
 import { noteOptionContext, noteOptionsKey, replacesProposal } from './note-options.ts';
@@ -135,6 +135,62 @@ function readQuickNotes(value: unknown): QuickNote[] {
   const valid = validateQuickNotes(value);
   if (!valid) throw new Error('Invalid quick notes.');
   return valid;
+}
+
+const DEFAULT_PRESET_QUICK_NOTES: QuickNote[] = PRESET_QUICK_NOTES.map(id => ({ id }));
+function isDefaultPresetQuickNotes(notes: QuickNote[]): boolean {
+  return notes.length === DEFAULT_PRESET_QUICK_NOTES.length
+    && notes.every((note, index) => note.id === DEFAULT_PRESET_QUICK_NOTES[index]!.id && !note.label && !note.instruction && !note.icon);
+}
+
+function mergeConcurrentQuickNotes(
+  base: QuickNote[] | undefined,
+  local: QuickNote[] | undefined,
+  current: QuickNote[] | undefined,
+): { ok: true; value: QuickNote[] | undefined } | { ok: false; error: string } {
+  const bList = base ?? DEFAULT_PRESET_QUICK_NOTES;
+  const lList = local ?? DEFAULT_PRESET_QUICK_NOTES;
+  const rList = current ?? DEFAULT_PRESET_QUICK_NOTES;
+  const baseMap = new Map(bList.map(item => [item.id, item]));
+  const localMap = new Map(lList.map(item => [item.id, item]));
+  const remoteMap = new Map(rList.map(item => [item.id, item]));
+  const sameOrder = (a: string[], b: string[]) => a.length === b.length && a.every((id, idx) => id === b[idx]);
+  const bIds = bList.map(item => item.id);
+  const lIds = lList.map(item => item.id);
+  const rIds = rList.map(item => item.id);
+  const localReordered = !sameOrder(lIds.filter(id => baseMap.has(id)), bIds.filter(id => localMap.has(id)));
+  const remoteReordered = !sameOrder(rIds.filter(id => baseMap.has(id)), bIds.filter(id => remoteMap.has(id)));
+  const orderedIds: string[] = [];
+  const seen = new Set<string>();
+  const sources = localReordered && !remoteReordered ? [lList, rList, bList] : [rList, lList, bList];
+  for (const list of sources) {
+    for (const item of list) {
+      if (!seen.has(item.id)) {
+        seen.add(item.id);
+        orderedIds.push(item.id);
+      }
+    }
+  }
+  const out: QuickNote[] = [];
+  for (const id of orderedIds) {
+    const b = baseMap.get(id);
+    const l = localMap.get(id);
+    const r = remoteMap.get(id);
+    const sameLB = JSON.stringify(l ?? null) === JSON.stringify(b ?? null);
+    const sameRB = JSON.stringify(r ?? null) === JSON.stringify(b ?? null);
+    if (!sameLB) {
+      if (l !== undefined) out.push(l);
+    } else if (!sameRB) {
+      if (r !== undefined) out.push(r);
+    } else if (l !== undefined) {
+      out.push(l);
+    }
+  }
+  if (out.length > QUICK_NOTE_LIMIT) {
+    return { ok: false, error: 'Quick notes exceed the sync limit.' };
+  }
+  const finalList = out.length > 0 ? out : (lList.length > 0 ? lList : rList);
+  return { ok: true, value: isDefaultPresetQuickNotes(finalList) ? undefined : finalList };
 }
 
 export interface AppOptions {
@@ -464,9 +520,20 @@ export async function buildApp(options: AppOptions) {
   });
   // Quick notes for the magic pen. None saved means the presets.
   app.get('/api/quick-notes', () => ({ quickNotes: store.preference<QuickNote[]>('quick-notes') || null }));
-  app.post('/api/quick-notes', request => {
-    const value = (request.body as any)?.quickNotes;
-    const quickNotes = value === null ? undefined : readQuickNotes(value);
+  app.post('/api/quick-notes', (request, reply) => {
+    const body = (request.body as Record<string, unknown> | undefined) || {};
+    const value = body.quickNotes;
+    let quickNotes = value === null ? undefined : readQuickNotes(value);
+    if (Object.prototype.hasOwnProperty.call(body, 'baseQuickNotes')) {
+      const base = body.baseQuickNotes === null ? undefined : readQuickNotes(body.baseQuickNotes);
+      const storedCurrent = store.preference<QuickNote[]>('quick-notes');
+      const current = storedCurrent ? (validateQuickNotes(storedCurrent) ?? storedCurrent) : undefined;
+      if (JSON.stringify(current ?? null) !== JSON.stringify(base ?? null)) {
+        const merged = mergeConcurrentQuickNotes(base, quickNotes, current);
+        if (!merged.ok) return reply.code(409).send({ error: merged.error });
+        quickNotes = merged.value;
+      }
+    }
     store.savePreference('quick-notes', quickNotes);
     return { quickNotes: quickNotes || null };
   });

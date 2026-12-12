@@ -1,6 +1,6 @@
 import { useMemo, useSyncExternalStore } from 'react';
 import { PRESET_QUICK_NOTES, QUICK_NOTE_LIMIT, type QuickNote } from '../shared.ts';
-import { browserStorage } from './storage.ts';
+import { browserStorage, storageKey } from './storage.ts';
 import { t, useLanguage } from './i18n.ts';
 
 // Quick notes for the magic pen: a short name for the wheel and the mark, and
@@ -56,8 +56,8 @@ function stored(stamps: Stamp[]): QuickNote[] | null {
 // again whenever the window regains focus after that.
 type Api = <T>(route: string, body?: unknown) => Promise<T>;
 const CACHE = 'papilot:quick-notes';
-// Each save or sign-out starts a new version; a load begun before it is stale.
-let request: Api | null = null, loaded = false, loading: Promise<void> | null = null, version = 0;
+// Each save, forced refresh, or sign-out starts a new version; an older load is stale.
+let request: Api | null = null, loaded = false, loading: Promise<void> | null = null, version = 0, saving = 0, pendingRefresh = false;
 let saved = cached();
 const listeners = new Set<() => void>();
 function cached(): QuickNote[] | null {
@@ -69,17 +69,54 @@ function apply(value: QuickNote[] | null) {
   listeners.forEach(listener => listener());
 }
 export function connectStamps(api: Api) { request = api; }
-export function loadStamps() {
-  if (!request || loading) return;
-  const asked = version;
-  loading = request<{ quickNotes: QuickNote[] | null }>('/quick-notes').then(value => { if (asked === version) apply(value.quickNotes); }, () => {}).finally(() => { loading = null; });
+export function loadStamps(force = false): Promise<void> {
+  if (!request) return Promise.resolve();
+  if (saving > 0) {
+    if (force) pendingRefresh = true;
+    return Promise.resolve();
+  }
+  if (loading && !force) return loading;
+  const asked = force ? ++version : version;
+  const req = request<{ quickNotes: QuickNote[] | null }>('/quick-notes')
+    .then(value => { if (asked === version) apply(value.quickNotes); }, () => {})
+    .finally(() => { if (loading === req) loading = null; });
+  loading = req;
+  return req;
 }
-if (typeof window !== 'undefined') window.addEventListener('focus', () => { if (loaded) loadStamps(); });
+export function refreshStamps(): Promise<void> {
+  return loadStamps(true);
+}
+if (typeof window !== 'undefined') {
+  window.addEventListener('focus', () => { if (loaded) void loadStamps(); });
+  window.addEventListener('storage', event => {
+    if (event.key !== null && event.key !== storageKey(CACHE)) return;
+    version++;
+    saved = cached();
+    loaded = true;
+    listeners.forEach(listener => listener());
+  });
+}
 export async function saveStamps(stamps: Stamp[]) {
   if (!request) throw new Error(t('Request failed. Please try again.'));
+  const baseQuickNotes = loaded ? saved : undefined;
   version++;
-  try { apply((await request<{ quickNotes: QuickNote[] | null }>('/quick-notes', { quickNotes: stored(stamps) })).quickNotes); }
-  finally { version++; }
+  saving++;
+  try {
+    const payload = loaded
+      ? { quickNotes: stored(stamps), baseQuickNotes }
+      : { quickNotes: stored(stamps) };
+    apply((await request<{ quickNotes: QuickNote[] | null }>('/quick-notes', payload)).quickNotes);
+  } catch (error) {
+    pendingRefresh = true;
+    throw error;
+  } finally {
+    version++;
+    saving--;
+    if (saving === 0 && pendingRefresh) {
+      pendingRefresh = false;
+      void loadStamps(true);
+    }
+  }
 }
 export function useStamps() {
   const value = useSyncExternalStore(listener => { listeners.add(listener); return () => { listeners.delete(listener); }; }, () => saved);
