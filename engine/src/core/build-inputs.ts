@@ -28,7 +28,30 @@ function remember<T>(cache: Map<string, Promise<T>>, key: string, create: () => 
   return pending;
 }
 
-const references = new Map<string, Promise<string[]>>();
+// Skip balanced prose arguments in the generic filename scan. Explicit
+// graphics inside captions are handled separately on the original source.
+function withoutProse(source: string) {
+  const commands = /\\(caption|footnote|texttt|path|url|href|bibliography)\*?(?:\s*\[[^\]]*\])?\s*(?=\{)/g;
+  let result = "", start = 0;
+  for (let match; (match = commands.exec(source));) {
+    result += source.slice(start, match.index) + " ";
+    let end = commands.lastIndex;
+    for (let remaining = match[1] === "href" ? 2 : 1; remaining; remaining--) {
+      while (/\s/.test(source[end] ?? "")) end++;
+      if (source[end] !== "{") break;
+      let depth = 1;
+      while (++end < source.length && depth) {
+        if (source[end] === "\\") end++;
+        else if (source[end] === "{") depth++;
+        else if (source[end] === "}") depth--;
+      }
+    }
+    start = commands.lastIndex = end;
+  }
+  return result + source.slice(start);
+}
+
+const references = new Map<string, ReturnType<typeof candidates>>();
 const augmented = new Map<string, Promise<string>>();
 const blobs = new Map<string, Promise<string | null>>();
 
@@ -80,15 +103,14 @@ async function candidates(repo: Repo, rev: string, project: Project) {
           if (folder) extraDirs.add(folder);
         }
       }
-      // Exclude literal prose and link targets while retaining nested graphics commands.
-      const assets = source.replace(/\\(?:caption|footnote|texttt|path|url|href|bibliography)\*?(?:\s*\[[^\]]*\])?\s*\{[^{}]*\}(?:\s*\{[^{}]*\})?/g, "");
+      const assets = withoutProse(source);
       for (const match of assets.matchAll(/\{([^{}\\\r\n]+)\}/g)) {
         const name = match[1].trim();
         if (assetSuffixes.has(path.posix.extname(name).toLowerCase())) pendingAssets.push({ name, dirs });
       }
       for (const match of source.matchAll(graphics)) {
         const name = match[1].trim();
-        if (!figures.includes(path.posix.extname(name).toLowerCase())) pendingAssets.push({ name, dirs, inferFigure: true });
+        pendingAssets.push({ name, dirs, inferFigure: !figures.includes(path.posix.extname(name).toLowerCase()) });
       }
       for (const match of source.matchAll(bibPaths)) for (const value of match[1].split(",")) {
         const name = value.trim();
@@ -107,7 +129,7 @@ async function candidates(repo: Repo, rev: string, project: Project) {
     if (inferFigure && paths.some(file => names.has(pathKey(file)))) continue;
     for (const file of paths) if (canAdd(file)) seenAssets.set(pathKey(file), file);
   }
-  return [...seenAssets.values()].sort();
+  return { paths: [...seenAssets.values()].sort(), pathKey };
 }
 
 const stampOf = (info: BigIntStats) => [info.dev, info.ino, info.size, info.mtimeNs, info.ctimeNs].join(":");
@@ -199,7 +221,11 @@ async function compose(repo: Repo, parent: string | null, objects: Record<string
 export async function freezeBuildInputs(project: Project, repo: Repo, revisions: string[]) {
   if (project.format !== "latex") return undefined;
   const lists = await Promise.all([...new Set(revisions)].map(async rev => pathsOf(project, repo, await stableRevision(repo, rev))));
-  const paths = [...new Set(lists.flat())];
+  const unique = new Map<string, string>();
+  for (const { paths, pathKey } of lists) for (const file of paths) {
+    if (!unique.has(pathKey(file))) unique.set(pathKey(file), file);
+  }
+  const paths = [...unique.values()];
   if (!paths.length) return undefined;
   const assets = await assetObjects(repo, paths);
   return compose(repo, null, assets, () => assetObjects(repo, paths));
@@ -209,12 +235,16 @@ export async function freezeBuildInputs(project: Project, repo: Repo, revisions:
  *  the author's index or branches. New builds rehash only changed assets. */
 export async function buildInputTree(project: Project, repo: Repo, revision: string, frozen?: string) {
   if (project.format !== "latex") return revision;
-  const rev = await stableRevision(repo, revision), paths = await pathsOf(project, repo, rev);
+  const rev = await stableRevision(repo, revision), { paths, pathKey } = await pathsOf(project, repo, rev);
   if (!paths.length) return rev;
   let assets: Record<string, string>;
   if (frozen) {
-    const wanted = new Set(paths);
-    assets = Object.fromEntries((await repo.entriesAsync(frozen, project.source_dir)).filter(entry => wanted.has(entry.file)).map(entry => [entry.file, entry.oid]));
+    const frozenEntries = await repo.entriesAsync(frozen, project.source_dir);
+    const byName = new Map(frozenEntries.map(entry => [pathKey(entry.file), entry.oid]));
+    assets = Object.fromEntries(paths.flatMap(file => {
+      const oid = byName.get(pathKey(file));
+      return oid ? [[file, oid]] : [];
+    }));
   } else assets = await assetObjects(repo, paths);
   return await compose(repo, rev, assets, frozen ? undefined : () => assetObjects(repo, paths)) ?? rev;
 }

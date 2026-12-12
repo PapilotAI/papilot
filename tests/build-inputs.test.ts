@@ -103,14 +103,29 @@ test('recognizes dotted names, lists and root graphics paths without treating pr
 \includegraphics{output/fig0.5}
 \bibliography{../../output/refs.2026, ../../output/a.bib, ../../output/b.bib}
 \texttt{../../output/data.csv}
+\caption{See \emph{../../output/data.csv} and \includegraphics{../../output/nested.pdf}}
 \href{../../output/private.pdf}{../../output/label.pdf}
 \caption{../../output/xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx.pdf}
 \panelimage{../../output/yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy.pdf}`);
-  const expected = ['output/a.bib', 'output/b.bib', 'output/fig0.5.pdf', 'output/refs.2026.bib'];
+  const expected = ['output/a.bib', 'output/b.bib', 'output/fig0.5.pdf', 'output/nested.pdf', 'output/refs.2026.bib'];
   for (const file of [...expected, 'output/data.csv', 'output/private.pdf', 'output/label.pdf']) f.write(file, file);
   const tree = await buildInputTree(f.project, f.repo, f.tree);
   assert.deepEqual(f.repo.files(tree, 'output').sort(), expected);
   assert.equal((await f.repo.ignoredFiles([])).size, 0);
+});
+
+test('a case-only edit reuses one frozen object under each revision’s spelling', async t => {
+  const f = fixture(t, '\\includegraphics{../../output/Fig.pdf}');
+  f.repo.run(['config', 'core.ignorecase', 'true']);
+  f.write('output/Fig.pdf', 'same');
+  f.write(main, '\\includegraphics{../../output/fig.pdf}');
+  f.repo.run(['add', main]);
+  const after = f.repo.text(['write-tree']);
+  const frozen = await freezeBuildInputs(f.project, f.repo, [f.tree, after]);
+  assert.ok(frozen);
+  assert.deepEqual(f.repo.files(frozen, 'output'), ['output/Fig.pdf']);
+  const tree = await buildInputTree(f.project, f.repo, after, frozen);
+  assert.deepEqual(f.repo.files(tree, 'output'), ['output/fig.pdf']);
 });
 
 const hasTex = (() => {
