@@ -276,11 +276,11 @@ test("side by side shows both versions' whole pages, paired with a blank page, a
       await expect(decisions.getByRole("button", { name, exact: true })).toBeVisible();
     // A host that takes the comment over finds no change card in this view,
     // so the event names the whole change's place and text itself.
-    const commented = page.evaluate(() => new Promise<unknown>((resolve) => window.addEventListener("papilot:review:comment", (event) => {
-      event.preventDefault(); resolve((event as CustomEvent).detail);
-    }, { once: true })));
+    await page.evaluate(() => window.addEventListener("papilot:review:comment", (event) => {
+      event.preventDefault(); (window as unknown as { commented: unknown }).commented = (event as CustomEvent).detail;
+    }, { once: true }));
     await decisions.getByRole("button", { name: "Comment", exact: true }).click();
-    expect(await commented).toMatchObject({ stop: 0, whole: { where: expect.stringMatching(/^After · /), quote: expect.stringMatching(/\S/) } });
+    expect(await page.evaluate(() => (window as unknown as { commented: unknown }).commented)).toMatchObject({ stop: 0, whole: { where: expect.stringMatching(/^After · /), quote: expect.stringMatching(/\S/) } });
     await page.screenshot({ path: ".cache/browser-compare-pages.png" });
     await bar.click();
     await expect(page.locator(".compare-mark.current")).toHaveCount(0);

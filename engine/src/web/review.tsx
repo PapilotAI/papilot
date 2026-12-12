@@ -913,11 +913,13 @@ export function ReviewApp({
     const scoped = focused !== undefined || changes.length !== stops[current]?.units.length;
     const found = (ids: string[]) => ids.map(id => units.get(id)!).filter(Boolean);
     // The whole change's place and text, for a host whose view has no change
-    // card to read them from, such as the side-by-side pages. Without known
-    // units the host falls back to the change number.
-    const whole = found(stops[current]?.units ?? changes);
+    // card to read them from, such as the side-by-side pages. Like the card,
+    // it quotes the revised text unless the change only deletes. Unless every
+    // unit is known, the host falls back to the change number.
+    const ids = stops[current]?.units ?? changes, all = found(ids), revised = all.filter(unit => unit.new_text);
     const event = new CustomEvent('papilot:review:comment', { cancelable: true, detail: {
-      round: detail?.round, stop: current, changes, whole: whole.length ? commentScope(whole) : undefined,
+      round: detail?.round, stop: current, changes,
+      whole: all.length && all.length === ids.length ? commentScope(revised.length ? revised : all) : undefined,
       ...(scoped ? { scope: commentScope(found(changes)) } : {}),
     } });
     if (!window.dispatchEvent(event)) return;

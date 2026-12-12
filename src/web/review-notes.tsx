@@ -306,10 +306,13 @@ export function ReviewNotes({ doc, task, onComment, railSlot }: { railSlot: HTML
   const jumped = useRef<unknown>(null);
   useEffect(() => {
     const focus = draft.reveal; if (!focus || !doc || jumped.current === focus) return;
-    const layer = layers.find(layer => layer.key === focus.note.strip);
-    if (layer) {
-      layer.strip.scrollIntoView({ block: 'center' });
-      layer.strip.animate([{ outline: '2px solid var(--primary)' }, { outline: '2px solid transparent' }], { duration: 1500 });
+    // A comment on a whole change made without its card (side by side) has
+    // no strip: it shows its change wherever the current view places it.
+    const target = layers.find(layer => layer.key === focus.note.strip)?.strip
+      ?? (!focus.note.strip && focus.note.stop !== undefined ? doc.querySelector<HTMLElement>(`[data-stop="${focus.note.stop}"]`) : null);
+    if (target) {
+      target.scrollIntoView({ block: 'center' });
+      target.animate([{ outline: '2px solid var(--primary)' }, { outline: '2px solid transparent' }], { duration: 1500 });
       jumped.current = focus;
     }
   }, [draft.reveal, layers, doc]);
