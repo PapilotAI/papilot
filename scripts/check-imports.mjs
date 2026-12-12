@@ -26,7 +26,7 @@ await server.listen({ host: '127.0.0.1', port: 0 });
 try {
   const context = await browser.newContext({ locale: 'en-US', viewport: { width: 1280, height: 850 } });
   // A browser on this computer gets the system picker; other devices browse in the page.
-  let picker = { unavailable: true }, releasePicker = () => undefined, holdListing = false, releaseListing = () => undefined;
+  let picker = { unavailable: true }, releasePicker = () => undefined, holdListing = false, releaseListing = () => undefined, listingHeld = () => undefined;
   const mockApi = async route => {
     const url = new URL(route.request().url()), method = route.request().method();
     if (url.pathname.startsWith('/api/imports')) {
@@ -53,10 +53,10 @@ try {
       // Folders on the computer running Papilot; unknown paths open the nearest listed folder.
       const tree = { '/': ['papers', 'Users'], '/Users': ['you'], '/Users/you': ['Downloads', 'papers'], '/Users/you/papers': ['large-local-paper', 'thesis'], '/Users/you/papers/large-local-paper': [], '/Users/you/papers/thesis': [], '/Users/you/Downloads': [], '/papers': ['large-local-paper'], '/papers/large-local-paper': [] };
       const body = route.request().postDataJSON(); requests.push({ route: url.pathname, body });
-      if (holdListing) await new Promise(resolve => { releaseListing = resolve; });
+      if (holdListing) await new Promise(resolve => { releaseListing = resolve; listingHeld(); });
       let current = body.path?.trim().replace(/(.)\/$/, '$1') || '/Users/you';
       while (!tree[current]) current = current.slice(0, current.lastIndexOf('/')) || '/';
-      return route.fulfill({ json: { path: current, parent: current === '/' ? null : current.slice(0, current.lastIndexOf('/')) || '/', folders: tree[current].map(name => ({ name, path: (current === '/' ? '' : current) + '/' + name })) } });
+      return route.fulfill({ json: { path: current, parent: current === '/' ? null : current.slice(0, current.lastIndexOf('/')) || '/', folders: tree[current].map(name => ({ name, path: (current === '/' ? '' : current) + '/' + name })) } }).catch(() => undefined);
     }
     if (url.pathname === '/api/runtime/requirements') return route.fulfill({ json: readyRequirements });
     if (url.pathname === '/api/state') return route.fulfill({ json: state });
@@ -81,6 +81,23 @@ try {
   // A browser can type the folder path or browse for it.
   assert.equal(await dialog.getByRole('textbox', { name: 'Folder path', exact: true }).isVisible(), true);
   assert.equal(await dialog.getByRole('button', { name: 'Browse…', exact: true }).isVisible(), true);
+  const dragField = dialog.getByRole('textbox', { name: 'Folder path', exact: true });
+  await dragField.fill('/Users/you/papers/large-local-paper');
+  await dialog.locator('.modal').evaluate(element => Promise.all(element.getAnimations().map(animation => animation.finished)));
+  const fieldBounds = await dragField.boundingBox(), modalBounds = await dialog.locator('.modal').boundingBox();
+  const y = fieldBounds.y + fieldBounds.height / 2, outside = modalBounds.x - 15;
+  await page.mouse.move(fieldBounds.x + 130, y);
+  await page.mouse.down();
+  await page.mouse.move(fieldBounds.x + 20, y, { steps: 5 });
+  assert.ok(await dragField.evaluate(field => field.selectionEnd > field.selectionStart), 'The drag selects text before crossing the edge');
+  await page.mouse.move(outside, y, { steps: 10 });
+  await page.mouse.up();
+  assert.equal(await dialog.isVisible(), true, 'A selection starting in the dialog does not dismiss it upon release outside');
+  assert.equal(await dragField.inputValue(), '/Users/you/papers/large-local-paper');
+  await page.mouse.click(outside, y);
+  await dialog.waitFor({ state: 'hidden' });
+  await page.getByRole('button', { name: 'Import or open', exact: true }).first().click();
+  await dialog.waitFor();
   const [folderButton, zipButton] = await dialog.locator('.import-options button').evaluateAll(buttons => buttons.map(button => { const rect = button.getBoundingClientRect(); return { y: rect.y, height: rect.height }; }));
   assert.ok(Math.abs(folderButton.y - zipButton.y) < 1); assert.ok(folderButton.height <= 32 && zipButton.height <= 32);
   await dialog.screenshot({ animations: 'disabled', path: 'test-results/import-start.png' });
@@ -209,13 +226,24 @@ try {
   assert.equal(await page.getByRole('dialog', { name: 'New document' }).isVisible(), true);
   await page.waitForFunction(() => document.activeElement?.getAttribute('name') === 'path');
   // A path typed while the list loads is kept, and the field keeps focus.
-  holdListing = true; await field.fill(''); await browse.click();
-  await page.getByText('Loading folders…', { exact: true }).waitFor();
-  await field.fill('/papers/typed-during-listing');
-  holdListing = false; releaseListing();
-  await page.getByRole('list', { name: '/Users/you' }).waitFor();
+  holdListing = true; await field.fill('');
+  const pendingListing = new Promise(resolve => { listingHeld = resolve; });
+  try {
+    await browse.click();
+    await pendingListing;
+    await page.getByText('Loading folders…', { exact: true }).waitFor();
+    holdListing = false;
+    await field.fill('/papers/typed-during-listing');
+    await page.getByRole('list', { name: '/papers', exact: true }).waitFor();
+  } finally { holdListing = false; releaseListing(); }
+  await page.getByRole('list', { name: '/papers', exact: true }).waitFor();
   assert.equal(await field.inputValue(), '/papers/typed-during-listing');
   assert.equal(await field.evaluate(element => element === document.activeElement), true);
+  await field.fill('/Users/you/papers');
+  await page.getByRole('list', { name: '/Users/you/papers', exact: true }).getByRole('button', { name: 'thesis', exact: true }).waitFor();
+  assert.equal(await field.evaluate(element => element === document.activeElement), true);
+  await field.fill('/papers/typed-during-listing');
+  await page.getByRole('list', { name: '/papers', exact: true }).waitFor();
   await page.getByRole('button', { name: 'Cancel', exact: true }).click();
   await page.getByText('Folders on the computer running Papilot', { exact: true }).waitFor({ state: 'detached' });
   await browse.click();
