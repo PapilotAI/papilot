@@ -168,7 +168,13 @@ export class ConnectService {
   private bootRetryTimer: NodeJS.Timeout | null = null;
   private closed = false;
   private linkOpQueue: Promise<void> = Promise.resolve();
-  private pendingRelayUnlink: { relayUrl: string; error: Error | null } | null = null;
+  private signOutLockCount = 0;
+  private pendingRelayUnlink: {
+    relayUrl: string;
+    cloudUserId: string | null;
+    environmentId: string;
+    error: Error | null;
+  } | null = null;
   private readonly remoteAuthFlows = new Map<string, {
     flowId: string;
     deviceCode: string;
@@ -410,11 +416,14 @@ export class ConnectService {
     clerkToken: string;
     managedTunnelsEnabled?: boolean;
   }): Promise<ConnectStatusSnapshot> {
+    if (this.signOutLockCount > 0) {
+      throw Object.assign(new Error('Sign-out is in progress. Try again in a moment.'), { statusCode: 409 });
+    }
     // Capture generation synchronously BEFORE queueing so any subsequent unlink / sign-out /
     // newer link invalidates this queued operation before it even starts.
     const generation = ++this.linkGeneration;
     return this.serializeLinkOp(async () => {
-      if (this.closed || this.linkGeneration !== generation) return this.status();
+      if (this.closed || this.signOutLockCount > 0 || this.linkGeneration !== generation) return this.status();
       const relayUrl = normalizeSecureRelayUrl(this.config.relayUrl, { allowHttpLocalhost: true });
       if (!relayUrl) {
         throw Object.assign(new Error('Papilot Connect relay URL is not configured.'), { statusCode: 400 });
@@ -510,12 +519,17 @@ export class ConnectService {
         throw Object.assign(new Error('Relay returned an invalid signing key.'), { statusCode: 502 });
       }
 
-      if (this.closed || this.linkGeneration !== generation) {
+      if (this.closed || this.signOutLockCount > 0 || this.linkGeneration !== generation) {
         // Reconcile the newly provisioned Relay environment inside this serialized operation
         // before any queued unlink or replacement link runs so tunnel quota is never orphaned.
         const deleted = await this.deleteRelayEnvironmentLink(relayUrl, clerkToken);
         if (!deleted.ok) {
-          this.pendingRelayUnlink = { relayUrl, error: deleted.error };
+          this.pendingRelayUnlink = {
+            relayUrl,
+            cloudUserId,
+            environmentId: this.identity.environmentId,
+            error: deleted.error,
+          };
           throw deleted.error;
         }
         this.pendingRelayUnlink = null;
@@ -566,13 +580,21 @@ export class ConnectService {
       let relayCleanupError: Error | null = null;
       const pending = this.pendingRelayUnlink;
       const relayUrlToClean = link?.relayUrl ?? pending?.relayUrl ?? null;
+      const cloudUserId = link?.cloudUserId ?? pending?.cloudUserId ?? null;
       if (!this.closed && this.linkGeneration === generation && relayUrlToClean) {
         if (options?.clerkToken?.trim()) {
           const deleted = await this.deleteRelayEnvironmentLink(relayUrlToClean, options.clerkToken.trim());
           if (deleted.ok) {
             this.pendingRelayUnlink = null;
-          } else if (pending) {
-            this.pendingRelayUnlink = { relayUrl: relayUrlToClean, error: deleted.error };
+          } else {
+            // Retain and surface EVERY failed Relay unlink (both ordinary and superseded) so
+            // orphaned Relay allocations are never silently discarded.
+            this.pendingRelayUnlink = {
+              relayUrl: relayUrlToClean,
+              cloudUserId,
+              environmentId: this.identity.environmentId,
+              error: deleted.error,
+            };
             relayCleanupError = deleted.error;
           }
         } else if (pending?.error) {
@@ -583,6 +605,45 @@ export class ConnectService {
       if (relayCleanupError) throw relayCleanupError;
       return this.status();
     });
+  }
+
+  /**
+   * Authoritative local OAuth sign-out teardown: establishes a synchronous sign-out lock before
+   * awaiting any cleanup so concurrent link requests cannot complete during or after sign-out,
+   * isolates every revocation step, and aggregates any cleanup failures.
+   */
+  async signOutLocalSession(options?: { clerkToken?: string }): Promise<void> {
+    this.signOutLockCount += 1;
+    this.linkGeneration += 1;
+    this.clearBootRetryTimer();
+    const cleanupErrors: Error[] = [];
+    try {
+      try {
+        await this.unlink({ ...(options?.clerkToken ? { clerkToken: options.clerkToken } : {}) });
+      } catch (error) {
+        cleanupErrors.push(error instanceof Error ? error : new Error(String(error)));
+      }
+      try {
+        this.remoteProxy.clearAll();
+      } catch (error) {
+        cleanupErrors.push(error instanceof Error ? error : new Error(String(error)));
+      }
+      try {
+        this.sync.resetSyncCursor();
+      } catch (error) {
+        cleanupErrors.push(error instanceof Error ? error : new Error(String(error)));
+      }
+      try {
+        await this.oauth.signOut({ skipHooks: true });
+      } catch (error) {
+        cleanupErrors.push(error instanceof Error ? error : new Error(String(error)));
+      }
+    } finally {
+      this.signOutLockCount = Math.max(0, this.signOutLockCount - 1);
+    }
+    if (cleanupErrors.length > 0) {
+      throw Object.assign(new Error(cleanupErrors.map(e => e.message).join(' ')), { statusCode: 500 });
+    }
   }
 
   async startOnBoot(): Promise<void> {
@@ -676,8 +737,14 @@ export class ConnectService {
     } catch (error) {
       if (this.linkGeneration !== generation) return 'not_linked';
       if ((error as { statusCode?: number })?.statusCode === 401) {
-        this.store.markLinkRevoked();
+        let revokePersistError: unknown = null;
+        try {
+          this.store.markLinkRevoked();
+        } catch (persistErr) {
+          revokePersistError = persistErr;
+        }
         await this.tunnel.applyConfig(null);
+        if (revokePersistError) throw revokePersistError;
         return 'revoked';
       }
       throw error;
@@ -721,8 +788,14 @@ export class ConnectService {
       return this.status();
     } catch (error) {
       if (this.linkGeneration === generation && (error as { statusCode?: number })?.statusCode === 401) {
-        this.store.markLinkRevoked();
+        let revokePersistError: unknown = null;
+        try {
+          this.store.markLinkRevoked();
+        } catch (persistErr) {
+          revokePersistError = persistErr;
+        }
         await this.tunnel.applyConfig(null);
+        if (revokePersistError) throw revokePersistError;
       }
       throw error;
     } finally {

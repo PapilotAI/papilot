@@ -43,12 +43,19 @@ export interface ClientSyncNowResponse {
   action: 'pulled' | 'pushed' | 'merged' | 'noop';
   state: ConnectSettingsSyncState;
   appliedClientSettings: Record<string, string | null> | null;
+  syncedClientBaseline?: Record<string, string | null> | null;
   serverChanged: boolean;
   hasPendingLocalChanges?: boolean;
   hadInterveningClientEdits?: boolean;
 }
 
-const CLIENT_SYNC_INIT_KEY = 'papilot:connect:sync-client-init';
+const CLIENT_SYNC_BASELINE_KEY = 'papilot:connect:sync-client-baseline';
+
+interface StoredClientBaseline {
+  accountId: string;
+  version: number;
+  values: Record<string, string | null>;
+}
 
 function decodeJwtSubject(token: string | undefined): string {
   if (!token) return '';
@@ -63,9 +70,38 @@ function decodeJwtSubject(token: string | undefined): string {
   }
 }
 
+function readStoredClientBaseline(accountId: string): StoredClientBaseline | null {
+  try {
+    const raw = browserStorage.getItem(CLIENT_SYNC_BASELINE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<StoredClientBaseline>;
+    if (
+      typeof parsed.accountId === 'string'
+      && parsed.accountId === accountId
+      && typeof parsed.version === 'number'
+      && parsed.values
+      && typeof parsed.values === 'object'
+    ) {
+      return {
+        accountId: parsed.accountId,
+        version: parsed.version,
+        values: parsed.values as Record<string, string | null>,
+      };
+    }
+  } catch { /* ignore */ }
+  return null;
+}
+
+function writeStoredClientBaseline(record: StoredClientBaseline): void {
+  withoutBrowserStorageNotify(() => {
+    browserStorage.setItem(CLIENT_SYNC_BASELINE_KEY, JSON.stringify(record));
+  });
+}
+
 export function clearClientSyncBaseline(): void {
   withoutBrowserStorageNotify(() => {
-    browserStorage.removeItem(CLIENT_SYNC_INIT_KEY);
+    browserStorage.removeItem(CLIENT_SYNC_BASELINE_KEY);
+    browserStorage.removeItem('papilot:connect:sync-client-init');
   });
 }
 
@@ -149,25 +185,28 @@ export async function clearCloudSync({
 export async function runSettingsSync({
   api,
   clerkToken,
+  accountId,
   mode,
   strategy,
   activate,
 }: {
   api: SyncApiCaller;
   clerkToken?: string;
+  accountId?: string;
   mode: 'auto' | 'pull' | 'push';
   strategy?: ClientSyncStrategy;
   activate?: boolean;
 }): Promise<ClientSyncNowResponse> {
   const clientSettings = readLocalClientSettings();
-  const subject = decodeJwtSubject(clerkToken);
-  const expectedInitMarker = subject ? `v1:${subject}` : 'v1';
-  const clientUninitialized = !activate && browserStorage.getItem(CLIENT_SYNC_INIT_KEY) !== expectedInitMarker;
+  const accountKey = accountId || decodeJwtSubject(clerkToken) || 'default';
+  const storedBaseline = !activate ? readStoredClientBaseline(accountKey) : null;
+  const clientUninitialized = !activate && !storedBaseline;
   const result = await api<ClientSyncNowResponse>('/connect/sync/now', {
     ...(clerkToken ? { clerkToken } : {}),
     mode,
     ...(strategy ? { strategy } : {}),
     ...(activate ? { activate: true } : {}),
+    ...(storedBaseline ? { clientBaseline: storedBaseline.values } : {}),
     ...(clientUninitialized ? { clientUninitialized: true } : {}),
     clientSettings,
   });
@@ -176,9 +215,11 @@ export async function runSettingsSync({
     const applied = applyRemoteClientSettings(result.appliedClientSettings, clientSettings);
     hadInterveningClientEdits = applied.skippedDirty;
   }
-  if (result.state.enabled && result.state.version > 0) {
-    withoutBrowserStorageNotify(() => {
-      browserStorage.setItem(CLIENT_SYNC_INIT_KEY, expectedInitMarker);
+  if (result.state.enabled && result.state.version > 0 && result.syncedClientBaseline) {
+    writeStoredClientBaseline({
+      accountId: accountKey,
+      version: result.state.version,
+      values: result.syncedClientBaseline,
     });
   } else if (!result.state.enabled) {
     clearClientSyncBaseline();
@@ -221,7 +262,17 @@ export function SettingsSyncAgent({
   useEffect(() => {
     if (!active) {
       lastSyncRevision.current = null;
-      if (auth.loaded && (!auth.signedIn || !connect?.sync?.enabled)) {
+      // Preserve the per-browser baseline during initial startup (or while viewing a remote
+      // environment) before local Connect config and auth have resolved; clear only on confirmed
+      // local sign-out or confirmed local sync disable.
+      if (
+        connect?.enabled
+        && !connect.remote
+        && !connect.activeRemote
+        && auth.configured
+        && auth.loaded
+        && (!auth.signedIn || connect.sync?.enabled === false)
+      ) {
         clearClientSyncBaseline();
       }
       return;
@@ -239,9 +290,14 @@ export function SettingsSyncAgent({
       inFlight.current = true;
       if (mode === 'pull') lastPullAt.current = Date.now();
       try {
-        const clerkToken = await current.auth.getRelayToken(current.connect.clerkJwtTemplate).catch(() => null);
+        const clerkToken = await current.auth.getRelayToken(current.connect.clerkJwtTemplate, current.auth.user?.id).catch(() => null);
         if (!clerkToken || cancelled) return;
-        const result = await runSettingsSync({ api: current.api, clerkToken, mode });
+        const result = await runSettingsSync({
+          api: current.api,
+          clerkToken,
+          accountId: current.auth.user?.id,
+          mode,
+        });
         if (!cancelled && (result.hadInterveningClientEdits || (mode === 'pull' && result.hasPendingLocalChanges))) {
           pendingPush.current = true;
         }

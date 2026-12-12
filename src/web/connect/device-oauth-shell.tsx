@@ -228,22 +228,37 @@ export default function DeviceOAuthShell({
 }) {
   const [loaded, setLoaded] = useState(false);
   const [user, setUser] = useState<ConnectAccountUser | null>(null);
+  const userRef = useRef<ConnectAccountUser | null>(null);
+  userRef.current = user;
+
+  const refreshSession = useCallback(async () => {
+    try {
+      const res = await api<SessionResponse>('/connect/oauth/session');
+      const nextUser = res.signedIn ? res.user : null;
+      if (userRef.current?.id && userRef.current.id !== nextUser?.id) {
+        onSignOut();
+      }
+      setUser(nextUser);
+      setLoaded(true);
+    } catch {
+      setUser(null);
+      setLoaded(true);
+    }
+  }, [api, onSignOut]);
 
   useEffect(() => {
-    let active = true;
-    void api<SessionResponse>('/connect/oauth/session')
-      .then(res => {
-        if (!active) return;
-        setUser(res.signedIn ? res.user : null);
-        setLoaded(true);
-      })
-      .catch(() => {
-        if (!active) return;
-        setUser(null);
-        setLoaded(true);
-      });
-    return () => { active = false; };
-  }, [api]);
+    void refreshSession();
+    const onFocus = () => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+      void refreshSession();
+    };
+    window.addEventListener('focus', onFocus);
+    document.addEventListener('visibilitychange', onFocus);
+    return () => {
+      window.removeEventListener('focus', onFocus);
+      document.removeEventListener('visibilitychange', onFocus);
+    };
+  }, [refreshSession]);
 
   const handleAuthorized = useCallback((nextUser: ConnectAccountUser) => {
     onSignOut();
@@ -251,17 +266,33 @@ export default function DeviceOAuthShell({
     setLoaded(true);
   }, [onSignOut]);
 
-  const getRelayToken = useCallback(async () => {
-    const res = await api<{ token: string }>('/connect/oauth/token', {});
-    if (!res.token) throw new Error(t('Sign in with Papilot Connect first.'));
-    return res.token;
-  }, [api]);
+  const getRelayToken = useCallback(async (_template: string, expectedUserId?: string) => {
+    const targetUserId = expectedUserId ?? userRef.current?.id;
+    try {
+      const res = await api<{ token: string }>('/connect/oauth/token', {
+        ...(targetUserId ? { expectedUserId: targetUserId } : {}),
+      });
+      if (!res.token) throw new Error(t('Sign in with Papilot Connect first.'));
+      return res.token;
+    } catch (error) {
+      if ((error as { status?: number })?.status === 409) {
+        void refreshSession();
+      }
+      throw error;
+    }
+  }, [api, refreshSession]);
 
   const signOut = useCallback(async () => {
     onSignOut();
-    await api('/connect/oauth/sign-out', {});
-    setUser(null);
-  }, [api, onSignOut]);
+    try {
+      await api('/connect/oauth/sign-out', {});
+      setUser(null);
+    } catch (error) {
+      // Refresh session so UI reflects whether oauth.json was already removed before another step failed.
+      await refreshSession().catch(() => undefined);
+      throw error;
+    }
+  }, [api, onSignOut, refreshSession]);
 
   const updateUser = useCallback(async (patch: Partial<ConnectAccountUser>) => {
     setUser(prev => (prev ? { ...prev, ...patch } : prev));

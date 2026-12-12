@@ -782,5 +782,6 @@
   "{title} · Review": "{title} · 审阅",
   "{tokens} of {window} tokens": "{tokens} / {window} 个 token",
   "{used}/{limit} tunnels used": "已使用 {used}/{limit} 条隧道",
-  "§{number} {title}": "§{number} {title}"
+  "§{number} {title}": "§{number} {title}",
+  "The signed-in Papilot Connect account changed. Refresh and try again.": "已登录的 Papilot Connect 账号已变更。请刷新后重试。"
 }

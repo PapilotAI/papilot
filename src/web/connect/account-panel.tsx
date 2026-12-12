@@ -148,9 +148,13 @@ export function AccountSettingsPage({
     } finally {
       if (!silent && loadSeqRef.current === seq) setLoading(false);
     }
-  }, [auth.signedIn, connect.relayUrl, connect.clerkJwtTemplate]);
+  }, [auth.signedIn, auth.user?.id, connect.relayUrl, connect.clerkJwtTemplate]);
 
   useEffect(() => {
+    setConfirmDelete(false);
+    setAddingEmail(false);
+    setVerifyingEmail(null);
+    setEditingProfile(false);
     if (auth.loaded && !auth.signedIn) {
       onBackRef.current();
       return;
@@ -159,7 +163,7 @@ export function AccountSettingsPage({
       void load();
     }
     return () => { loadSeqRef.current += 1; };
-  }, [auth.loaded, auth.signedIn, load]);
+  }, [auth.loaded, auth.signedIn, auth.user?.id, load]);
 
   useEffect(() => {
     let expectedRelayOrigin = '';
@@ -211,7 +215,7 @@ export function AccountSettingsPage({
     setError('');
     setNotice('');
     try {
-      const token = await auth.getRelayToken(connect.clerkJwtTemplate);
+      const token = await auth.getRelayToken(connect.clerkJwtTemplate, profile?.id || auth.user?.id);
       const updated = await updateRelayAccountProfile(connect.relayUrl, token, {
         firstName: firstName.trim(),
         lastName: lastName.trim(),
@@ -236,7 +240,7 @@ export function AccountSettingsPage({
     setError('');
     setNotice('');
     try {
-      const token = await auth.getRelayToken(connect.clerkJwtTemplate);
+      const token = await auth.getRelayToken(connect.clerkJwtTemplate, profile?.id || auth.user?.id);
       const result = await addRelayAccountEmail(connect.relayUrl, token, trimmed);
       setProfile(result.profile);
       setAddingEmail(false);
@@ -257,7 +261,7 @@ export function AccountSettingsPage({
     setError('');
     setNotice('');
     try {
-      const token = await auth.getRelayToken(connect.clerkJwtTemplate);
+      const token = await auth.getRelayToken(connect.clerkJwtTemplate, profile?.id || auth.user?.id);
       const updated = await verifyRelayAccountEmail(
         connect.relayUrl,
         token,
@@ -280,7 +284,7 @@ export function AccountSettingsPage({
     setError('');
     setNotice('');
     try {
-      const token = await auth.getRelayToken(connect.clerkJwtTemplate);
+      const token = await auth.getRelayToken(connect.clerkJwtTemplate, profile?.id || auth.user?.id);
       await resendRelayAccountEmailCode(connect.relayUrl, token, emailId);
       setNotice(t('Verification code sent.'));
     } catch (e) {
@@ -296,7 +300,7 @@ export function AccountSettingsPage({
     setError('');
     setNotice('');
     try {
-      const token = await auth.getRelayToken(connect.clerkJwtTemplate);
+      const token = await auth.getRelayToken(connect.clerkJwtTemplate, profile?.id || auth.user?.id);
       const updated = await setPrimaryRelayAccountEmail(connect.relayUrl, token, emailId);
       setProfile(updated);
       await syncUserCache(updated);
@@ -313,7 +317,7 @@ export function AccountSettingsPage({
     setError('');
     setNotice('');
     try {
-      const token = await auth.getRelayToken(connect.clerkJwtTemplate);
+      const token = await auth.getRelayToken(connect.clerkJwtTemplate, profile?.id || auth.user?.id);
       const updated = await deleteRelayAccountEmail(connect.relayUrl, token, emailId);
       setProfile(updated);
       if (verifyingEmail?.id === emailId) {
@@ -334,7 +338,7 @@ export function AccountSettingsPage({
     setNotice('');
     const popup = window.open('about:blank', 'papilot-account-oauth', 'popup,width=520,height=680');
     try {
-      const token = await auth.getRelayToken(connect.clerkJwtTemplate);
+      const token = await auth.getRelayToken(connect.clerkJwtTemplate, profile?.id || auth.user?.id);
       const { url } = await startRelayExternalAccountConnect(connect.relayUrl, token, provider);
       let parsed: URL;
       try {
@@ -367,7 +371,7 @@ export function AccountSettingsPage({
     setError('');
     setNotice('');
     try {
-      const token = await auth.getRelayToken(connect.clerkJwtTemplate);
+      const token = await auth.getRelayToken(connect.clerkJwtTemplate, profile?.id || auth.user?.id);
       const updated = await disconnectRelayExternalAccount(connect.relayUrl, token, externalAccountId);
       setProfile(updated);
     } catch (e) {
@@ -407,15 +411,40 @@ export function AccountSettingsPage({
     setDeleting(true);
     setError('');
     let clearedRemoteCookie = false;
+    const expectedAccountId = profile?.id || auth.user?.id || null;
     try {
-      // Only issue remote account deletion if a prior attempt has not already completed it.
+      // Only resume an already-completed remote deletion when it belongs to THIS exact account
+      // and environment; never reuse another account's pending cleanup record.
       const existingPending = readPendingConnectCleanup();
-      if (existingPending?.reason !== 'delete-account') {
-        const token = await auth.getRelayToken(connect.clerkJwtTemplate);
+      const matchesCurrentDeletion = Boolean(
+        existingPending
+        && existingPending.reason === 'delete-account'
+        && existingPending.steps.relayDeleted === true
+        && expectedAccountId
+        && existingPending.accountId === expectedAccountId
+        && existingPending.environmentId === connect.environmentId,
+      );
+      let initialSteps: Record<string, boolean> = matchesCurrentDeletion ? { ...existingPending!.steps } : {};
+      if (!matchesCurrentDeletion) {
+        const token = await auth.getRelayToken(connect.clerkJwtTemplate, expectedAccountId ?? undefined);
         await deleteRelayAccount(connect.relayUrl, token);
-        savePendingConnectCleanup({ reason: 'delete-account', message: '' });
+        initialSteps = { relayDeleted: true };
+        savePendingConnectCleanup({
+          reason: 'delete-account',
+          accountId: expectedAccountId,
+          environmentId: connect.environmentId,
+          message: '',
+          steps: initialSteps,
+        });
       }
-      const result = await signOutConnectSession({ connect, api, auth, reason: 'delete-account' });
+      const result = await signOutConnectSession({
+        connect,
+        api,
+        auth,
+        reason: 'delete-account',
+        accountId: expectedAccountId,
+        initialSteps,
+      });
       clearedRemoteCookie = result.clearedRemoteCookie;
       clearPendingConnectCleanup();
       if (!clearedRemoteCookie) {

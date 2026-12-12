@@ -640,5 +640,7 @@
   "npm is unavailable to Papilot.": "Papilot 无法使用 npm。",
   "too large": "过大",
   "unsupported index": "不支持的索引",
-  "“{file}” contains null bytes. Check its encoding and contents in a text editor.": "“{file}”含有空字节。请用文本编辑器检查文件的编码和内容。"
+  "“{file}” contains null bytes. Check its encoding and contents in a text editor.": "“{file}”含有空字节。请用文本编辑器检查文件的编码和内容。",
+  "The signed-in Papilot Connect account changed. Refresh and try again.": "已登录的 Papilot Connect 账号已变更。请刷新后重试。",
+  "Sign-out is in progress. Try again in a moment.": "正在退出登录，请稍后再试。"
 }

@@ -640,5 +640,7 @@
   "npm is unavailable to Papilot.": "Papilot에서 npm을 사용할 수 없습니다.",
   "too large": "너무 큼",
   "unsupported index": "지원되지 않는 인덱스",
-  "“{file}” contains null bytes. Check its encoding and contents in a text editor.": "“{file}” 파일에 널 바이트가 있습니다. 텍스트 편집기에서 파일의 인코딩과 내용을 확인하세요."
+  "“{file}” contains null bytes. Check its encoding and contents in a text editor.": "“{file}” 파일에 널 바이트가 있습니다. 텍스트 편집기에서 파일의 인코딩과 내용을 확인하세요.",
+  "The signed-in Papilot Connect account changed. Refresh and try again.": "로그인된 Papilot Connect 계정이 변경되었습니다. 새로고침한 후 다시 시도해 주세요.",
+  "Sign-out is in progress. Try again in a moment.": "로그아웃하는 중입니다. 잠시 후 다시 시도해 주세요."
 }

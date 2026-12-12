@@ -17,7 +17,7 @@ export interface ConnectAuthValue {
   loadError?: string;
   signedIn: boolean;
   user: ConnectAccountUser | null;
-  getRelayToken: (template: string) => Promise<string>;
+  getRelayToken: (template: string, expectedUserId?: string) => Promise<string>;
   openSignIn: () => void;
   renderSignIn: (() => ReactNode) | null;
   updateUser?: (patch: Partial<ConnectAccountUser>) => Promise<void> | void;

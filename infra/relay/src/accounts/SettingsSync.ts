@@ -181,11 +181,11 @@ const make = Effect.gen(function* () {
       const cleared = isClearedSettingsPayload(existing?.payloadJson);
       const clearGeneration = readSettingsClearGeneration(existing?.payloadJson);
 
-      if (
-        expectedVersion !== undefined &&
-        expectedVersion !== null &&
-        expectedVersion !== currentVersion
-      ) {
+      // Treat omitted or null expectedVersion as 0 so legacy/unconditional requests can never
+      // overwrite an existing snapshot or a newer clear tombstone.
+      const effectiveExpectedVersion =
+        expectedVersion !== undefined && expectedVersion !== null ? expectedVersion : 0;
+      if (effectiveExpectedVersion !== currentVersion) {
         return yield* new SettingsSyncConflict({
           version: currentVersion,
           clearGeneration,

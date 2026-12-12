@@ -2181,5 +2181,6 @@
   "{words} words · {chars} chars": "{words}단어 · {chars}자",
   "§{number} {title}": "§{number} {title}",
   "−{n} line": "−{n}줄",
-  "−{n} lines": "−{n}줄"
+  "−{n} lines": "−{n}줄",
+  "The signed-in Papilot Connect account changed. Refresh and try again.": "로그인된 Papilot Connect 계정이 변경되었습니다. 새로고침한 후 다시 시도해 주세요."
 }

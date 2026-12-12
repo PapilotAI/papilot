@@ -5,8 +5,8 @@ import { initialsFor } from '../host-account-menu.tsx';
 import { errorText, locale, t, tn } from '../i18n.ts';
 import { Icon } from '../icons.tsx';
 import { PapilotMark } from '../papilot-mark.tsx';
-import { browserStorage, setActiveRemoteScope } from '../storage.ts';
-import { canUseBrowserClerk, useConnectAuth, type ConnectAuthValue } from './provider.tsx';
+import { setActiveRemoteScope } from '../storage.ts';
+import { canUseBrowserClerk, useConnectAuth } from './provider.tsx';
 import {
   DEFAULT_MANAGED_TUNNEL_LIMIT,
   getRelayTunnelLimit,
@@ -15,7 +15,15 @@ import {
   type RelayEnvironmentRecord,
 } from './relay-client.ts';
 import {
-  clearClientSyncBaseline,
+  clearPendingConnectCleanup,
+  pendingCleanupAppliesTo,
+  readPendingConnectCleanup,
+  savePendingConnectCleanup,
+  signOutConnectSession,
+  type ConnectApi,
+  type PendingConnectCleanup,
+} from './session-cleanup.ts';
+import {
   clearCloudSync,
   previewCloudSync,
   runSettingsSync,
@@ -23,107 +31,15 @@ import {
   type CloudSyncPreview,
 } from './settings-sync.ts';
 
-export type ConnectApi = <T = any>(route: string, body?: unknown) => Promise<T>;
-
-const PENDING_CLEANUP_KEY = 'papilot:connect:pending-cleanup';
-
-export interface PendingConnectCleanup {
-  reason: 'signout' | 'delete-account';
-  message: string;
-}
-
-export function readPendingConnectCleanup(): PendingConnectCleanup | null {
-  try {
-    const raw = browserStorage.getItem(PENDING_CLEANUP_KEY);
-    if (!raw) return null;
-    const parsed = JSON.parse(raw) as Partial<PendingConnectCleanup>;
-    if ((parsed.reason === 'signout' || parsed.reason === 'delete-account') && typeof parsed.message === 'string') {
-      return { reason: parsed.reason, message: parsed.message };
-    }
-  } catch { /* ignore */ }
-  return null;
-}
-
-export function savePendingConnectCleanup(record: PendingConnectCleanup): void {
-  try { browserStorage.setItem(PENDING_CLEANUP_KEY, JSON.stringify(record)); } catch { /* ignore */ }
-}
-
-export function clearPendingConnectCleanup(): void {
-  try { browserStorage.removeItem(PENDING_CLEANUP_KEY); } catch { /* ignore */ }
-}
-
-/**
- * Shared sign-out teardown used by both Connect Settings and Account → Security.
- * Always disables sync, unlinks this computer (cancelling any in-flight link and revoking
- * inbound tunnel sessions), clears any active remote proxy selection, and signs out of auth.
- * Persists a retryable cleanup record if any step fails so errors survive reload or panel exit.
- */
-export async function signOutConnectSession({
-  connect,
-  api,
-  auth,
-  reason = 'signout',
-}: {
-  connect: ConnectState;
-  api?: ConnectApi;
-  auth: Pick<ConnectAuthValue, 'signedIn' | 'getRelayToken' | 'signOut'>;
-  reason?: 'signout' | 'delete-account';
-}): Promise<{ clearedRemoteCookie: boolean }> {
-  let clearedRemoteCookie = false;
-  try {
-    if (connect.remote) {
-      const res = await fetch('/api/connect/logout', { method: 'POST', credentials: 'same-origin' });
-      if (!res.ok) {
-        const body = await res.json().catch(() => ({})) as { error?: string };
-        throw new Error(body.error || t('Request failed. Please try again.'));
-      }
-      clearedRemoteCookie = true;
-    } else if (api) {
-      // Run every local teardown step so in-memory sessions are revoked immediately, but surface
-      // any failure before completing auth.signOut() so the user keeps a retryable recovery state.
-      const cleanupErrors: Error[] = [];
-      try {
-        await api('/connect/sync/config', { enabled: false, reset: true });
-      } catch (error) {
-        cleanupErrors.push(error instanceof Error ? error : new Error(String(error)));
-      }
-      const clerkToken = auth.signedIn
-        ? await auth.getRelayToken(connect.clerkJwtTemplate).catch(() => undefined)
-        : undefined;
-      try {
-        await api('/connect/unlink', { ...(clerkToken ? { clerkToken } : {}) });
-      } catch (error) {
-        cleanupErrors.push(error instanceof Error ? error : new Error(String(error)));
-      }
-      // Always clear cached server-side outbound proxy sessions on local sign-out even when the
-      // current view is already local; only reload if switching back from an active remote view.
-      if (connect.activeRemote) {
-        setSwitchingMutationsBlocked(t('Switching computers…'));
-      }
-      try {
-        await api('/connect/remote/switch', { environmentId: null, clearCache: true });
-        if (connect.activeRemote) clearedRemoteCookie = true;
-      } catch (error) {
-        if (connect.activeRemote) setSwitchingMutationsBlocked('');
-        cleanupErrors.push(error instanceof Error ? error : new Error(String(error)));
-      }
-      if (cleanupErrors.length > 0) {
-        throw cleanupErrors[0]!;
-      }
-    }
-    if (auth.signedIn) {
-      await auth.signOut();
-    }
-    clearPendingConnectCleanup();
-    clearClientSyncBaseline();
-    return { clearedRemoteCookie };
-  } catch (error) {
-    if (!clearedRemoteCookie) setSwitchingMutationsBlocked('');
-    const err = error instanceof Error ? error : new Error(String(error));
-    savePendingConnectCleanup({ reason, message: err.message });
-    throw Object.assign(err, { clearedRemoteCookie });
-  }
-}
+export {
+  clearPendingConnectCleanup,
+  pendingCleanupAppliesTo,
+  readPendingConnectCleanup,
+  savePendingConnectCleanup,
+  signOutConnectSession,
+  type ConnectApi,
+  type PendingConnectCleanup,
+};
 
 const DEFAULT_SYNC_SCOPES: ConnectSettingsSyncScopes = {
   preferences: true,
@@ -258,12 +174,37 @@ export function ConnectSettings({
     return () => { envLoadSeqRef.current += 1; };
   }, [auth.signedIn, connect.enabled, connect.linked, loadEnvironments]);
 
-  async function handleSignOut() {
+  useEffect(() => {
+    setPendingEnablePreview(null);
+    setConfirmClearSync(false);
+    setConfirmRemoveId('');
+  }, [auth.user?.id]);
+
+  async function handleSignOut(fromPendingBanner = false) {
     setBusy('signout');
     setError('');
     let clearedRemoteCookie = false;
+    const matchingPending =
+      pendingCleanup
+      && pendingCleanup.environmentId === connect.environmentId
+      && (!auth.signedIn || !pendingCleanup.accountId || pendingCleanup.accountId === auth.user?.id)
+        ? pendingCleanup
+        : null;
     try {
-      const result = await signOutConnectSession({ connect, api, auth, reason: pendingCleanup?.reason ?? 'signout' });
+      if (fromPendingBanner && pendingCleanup && auth.signedIn && pendingCleanup.accountId && pendingCleanup.accountId !== auth.user?.id) {
+        // Never apply a previous account's failed sign-out/unlink to a newly signed-in account.
+        clearPendingConnectCleanup();
+        setPendingCleanup(null);
+        return;
+      }
+      const result = await signOutConnectSession({
+        connect,
+        api,
+        auth,
+        reason: matchingPending?.reason ?? 'signout',
+        accountId: matchingPending?.accountId ?? auth.user?.id ?? null,
+        initialSteps: matchingPending?.steps,
+      });
       clearedRemoteCookie = result.clearedRemoteCookie;
       setPendingCleanup(null);
     } catch (e) {
@@ -287,14 +228,14 @@ export function ConnectSettings({
     setError('');
     try {
       if (nextEnabled) {
-        const clerkToken = await auth.getRelayToken(connect.clerkJwtTemplate);
+        const clerkToken = await auth.getRelayToken(connect.clerkJwtTemplate, auth.user?.id);
         const linked = await api<ConnectState>('/connect/link', { clerkToken, managedTunnelsEnabled: true });
         if (linked?.tunnel?.cloudflared && !linked.tunnel.cloudflared.available && linked.tunnel.cloudflared.supported) {
           await api('/connect/install-cloudflared', {});
         }
       } else {
         const clerkToken = auth.signedIn
-          ? await auth.getRelayToken(connect.clerkJwtTemplate).catch(() => undefined)
+          ? await auth.getRelayToken(connect.clerkJwtTemplate, auth.user?.id).catch(() => undefined)
           : undefined;
         await api('/connect/unlink', { ...(clerkToken ? { clerkToken } : {}) });
       }
@@ -341,7 +282,7 @@ export function ConnectSettings({
         await onChanged();
         return;
       }
-      const clerkToken = await auth.getRelayToken(connect.clerkJwtTemplate);
+      const clerkToken = await auth.getRelayToken(connect.clerkJwtTemplate, auth.user?.id);
       if (syncState.version === 0) {
         const preview = await previewCloudSync({ api, clerkToken });
         if (preview.hasCloudData) {
@@ -349,7 +290,7 @@ export function ConnectSettings({
           return;
         }
       }
-      await runSettingsSync({ api, clerkToken, mode: 'auto', strategy: 'merge', activate: true });
+      await runSettingsSync({ api, clerkToken, accountId: auth.user?.id, mode: 'auto', strategy: 'merge', activate: true });
       await onChanged();
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
@@ -363,8 +304,8 @@ export function ConnectSettings({
     setBusy('sync');
     setError('');
     try {
-      const clerkToken = await auth.getRelayToken(connect.clerkJwtTemplate);
-      await runSettingsSync({ api, clerkToken, mode: 'auto', strategy, activate: true });
+      const clerkToken = await auth.getRelayToken(connect.clerkJwtTemplate, auth.user?.id);
+      await runSettingsSync({ api, clerkToken, accountId: auth.user?.id, mode: 'auto', strategy, activate: true });
       setPendingEnablePreview(null);
       await onChanged();
     } catch (e) {
@@ -379,7 +320,7 @@ export function ConnectSettings({
     setBusy('clear-sync');
     setError('');
     try {
-      const clerkToken = await auth.getRelayToken(connect.clerkJwtTemplate);
+      const clerkToken = await auth.getRelayToken(connect.clerkJwtTemplate, auth.user?.id);
       await clearCloudSync({ api, clerkToken });
       setConfirmClearSync(false);
       setPendingEnablePreview(null);
@@ -397,8 +338,8 @@ export function ConnectSettings({
     try {
       await api('/connect/sync/config', { scopes: { [scope]: checked } });
       if (syncState.enabled && checked) {
-        const clerkToken = await auth.getRelayToken(connect.clerkJwtTemplate);
-        await runSettingsSync({ api, clerkToken, mode: 'auto' });
+        const clerkToken = await auth.getRelayToken(connect.clerkJwtTemplate, auth.user?.id);
+        await runSettingsSync({ api, clerkToken, accountId: auth.user?.id, mode: 'auto' });
       }
       await onChanged();
     } catch (e) {
@@ -413,8 +354,8 @@ export function ConnectSettings({
     setBusy('sync');
     setError('');
     try {
-      const clerkToken = await auth.getRelayToken(connect.clerkJwtTemplate);
-      await runSettingsSync({ api, clerkToken, mode: 'auto' });
+      const clerkToken = await auth.getRelayToken(connect.clerkJwtTemplate, auth.user?.id);
+      await runSettingsSync({ api, clerkToken, accountId: auth.user?.id, mode: 'auto' });
       await onChanged();
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
@@ -430,7 +371,7 @@ export function ConnectSettings({
     setSwitchingMutationsBlocked(t('Switching computers…'));
     try {
       const clerkToken = environmentId && auth.signedIn
-        ? await auth.getRelayToken(connect.clerkJwtTemplate).catch(() => '')
+        ? await auth.getRelayToken(connect.clerkJwtTemplate, auth.user?.id).catch(() => '')
         : '';
       await api('/connect/remote/switch', { environmentId, ...(clerkToken ? { clerkToken } : {}) });
       setActiveRemoteScope(environmentId);
@@ -446,7 +387,7 @@ export function ConnectSettings({
     setBusy(`remove:${environmentId}`);
     setError('');
     try {
-      const clerkToken = await auth.getRelayToken(connect.clerkJwtTemplate);
+      const clerkToken = await auth.getRelayToken(connect.clerkJwtTemplate, auth.user?.id);
       if (!connect.remote && environmentId === connect.environmentId) {
         await api('/connect/unlink', { clerkToken });
         await onChanged();
@@ -515,9 +456,16 @@ export function ConnectSettings({
     { key: 'statistics', label: t('Statistics') },
   ];
 
+  const showPendingCleanupBanner = pendingCleanupAppliesTo(
+    pendingCleanup,
+    connect.environmentId,
+    auth.signedIn,
+    auth.user?.id,
+  );
+
   return (
     <div className="connect-settings-page">
-      {pendingCleanup ? (
+      {showPendingCleanupBanner && pendingCleanup ? (
         <div className="connect-banner is-error" role="alert">
           <Icon name="alert" size={15} />
           <span>{pendingCleanup.message || error || t('Request failed. Please try again.')}</span>
@@ -525,7 +473,7 @@ export function ConnectSettings({
             type="button"
             className="button ghost compact"
             disabled={Boolean(busy)}
-            onClick={() => void handleSignOut()}
+            onClick={() => void handleSignOut(true)}
           >
             {t('Try again')}
           </button>

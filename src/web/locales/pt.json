@@ -2181,5 +2181,6 @@
   "{words} words · {chars} chars": "{words} palavras · {chars} caracteres",
   "§{number} {title}": "§{number} {title}",
   "−{n} line": "−{n} linha",
-  "−{n} lines": "−{n} linhas"
+  "−{n} lines": "−{n} linhas",
+  "The signed-in Papilot Connect account changed. Refresh and try again.": "A conta do Papilot Connect conectada foi alterada. Atualize e tente novamente."
 }

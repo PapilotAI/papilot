@@ -2181,5 +2181,6 @@
   "{words} words · {chars} chars": "{words} ord · {chars} tecken",
   "§{number} {title}": "§{number} {title}",
   "−{n} line": "−{n} rad",
-  "−{n} lines": "−{n} rader"
+  "−{n} lines": "−{n} rader",
+  "The signed-in Papilot Connect account changed. Refresh and try again.": "Det inloggade Papilot Connect-kontot har ändrats. Uppdatera och försök igen."
 }

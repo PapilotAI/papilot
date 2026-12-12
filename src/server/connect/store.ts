@@ -122,9 +122,15 @@ export class ConnectStore {
   }
 
   markLinkRevoked(): void {
-    if (!this.linkCache) return;
-    this.saveLink({ ...this.linkCache, revoked: true });
+    // Revoke in-memory link state and all active sessions BEFORE persisting to disk so a
+    // persistence error can never leave tunnel sessions valid.
+    if (this.linkCache) {
+      this.linkCache = { ...this.linkCache, revoked: true };
+    }
     this.revokeAllSessions();
+    if (this.linkCache) {
+      this.saveLink(this.linkCache);
+    }
   }
 
   clearLink(): void {

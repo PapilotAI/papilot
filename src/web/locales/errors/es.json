@@ -640,5 +640,7 @@
   "npm is unavailable to Papilot.": "npm no está disponible para Papilot.",
   "too large": "demasiado grande",
   "unsupported index": "índice no compatible",
-  "“{file}” contains null bytes. Check its encoding and contents in a text editor.": "«{file}» contiene bytes nulos. Comprueba su codificación y su contenido en un editor de texto."
+  "“{file}” contains null bytes. Check its encoding and contents in a text editor.": "«{file}» contiene bytes nulos. Comprueba su codificación y su contenido en un editor de texto.",
+  "The signed-in Papilot Connect account changed. Refresh and try again.": "La cuenta de Papilot Connect con sesión iniciada ha cambiado. Actualiza y vuelve a intentarlo.",
+  "Sign-out is in progress. Try again in a moment.": "Se está cerrando la sesión. Vuelve a intentarlo en un momento."
 }

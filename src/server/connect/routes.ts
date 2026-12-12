@@ -299,7 +299,23 @@ export async function registerConnectRoutes(
   app.post('/api/connect/oauth/token', async (request, reply) => {
     assertLocalRequest(request);
     reply.header('Cache-Control', 'no-store').header('Pragma', 'no-cache');
+    const body = (request.body || {}) as { expectedUserId?: string };
+    const expectedUserId = typeof body.expectedUserId === 'string' ? body.expectedUserId.trim() : '';
+    const sessionUserId = connect.oauth.getSession().user?.id ?? null;
+    if (expectedUserId && sessionUserId !== expectedUserId) {
+      throw Object.assign(
+        new Error('The signed-in Papilot Connect account changed. Refresh and try again.'),
+        { statusCode: 409 },
+      );
+    }
     const token = await connect.oauth.getAccessToken();
+    const afterUserId = connect.oauth.getSession().user?.id ?? null;
+    if (expectedUserId && afterUserId !== expectedUserId) {
+      throw Object.assign(
+        new Error('The signed-in Papilot Connect account changed. Refresh and try again.'),
+        { statusCode: 409 },
+      );
+    }
     return { token };
   });
 
@@ -310,32 +326,7 @@ export async function registerConnectRoutes(
     const clerkToken = activeLink && connect.oauth.hasSession()
       ? await connect.oauth.getAccessToken().catch(() => undefined)
       : undefined;
-    // Always isolate and run every local revocation step so a failure in one (e.g. sync cursor
-    // write error) can never block unlinking or removing saved OAuth credentials.
-    const cleanupErrors: Error[] = [];
-    try {
-      await connect.unlink({ ...(clerkToken ? { clerkToken } : {}) });
-    } catch (error) {
-      cleanupErrors.push(error instanceof Error ? error : new Error(String(error)));
-    }
-    try {
-      connect.remoteProxy.clearAll();
-    } catch (error) {
-      cleanupErrors.push(error instanceof Error ? error : new Error(String(error)));
-    }
-    try {
-      connect.sync.resetSyncCursor();
-    } catch (error) {
-      cleanupErrors.push(error instanceof Error ? error : new Error(String(error)));
-    }
-    try {
-      await connect.oauth.signOut({ skipHooks: true });
-    } catch (error) {
-      cleanupErrors.push(error instanceof Error ? error : new Error(String(error)));
-    }
-    if (cleanupErrors.length > 0) {
-      throw Object.assign(new Error(cleanupErrors.map(e => e.message).join(' ')), { statusCode: 500 });
-    }
+    await connect.signOutLocalSession({ ...(clerkToken ? { clerkToken } : {}) });
     return { ok: true };
   });
 
@@ -436,6 +427,7 @@ export async function registerConnectRoutes(
       strategy?: 'merge' | 'replace-local' | 'replace-cloud';
       activate?: boolean;
       clientSettings?: Record<string, string | null>;
+      clientBaseline?: Record<string, string | null>;
       clientUninitialized?: boolean;
     };
     let clerkToken = typeof body.clerkToken === 'string' ? body.clerkToken.trim() : '';
@@ -450,6 +442,7 @@ export async function registerConnectRoutes(
       strategy,
       activate: body.activate === true,
       clientSettings: body.clientSettings && typeof body.clientSettings === 'object' ? body.clientSettings : undefined,
+      clientBaseline: body.clientBaseline && typeof body.clientBaseline === 'object' ? body.clientBaseline : undefined,
       clientUninitialized: body.clientUninitialized === true,
     });
   });

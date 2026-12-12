@@ -640,5 +640,7 @@
   "npm is unavailable to Papilot.": "npm är inte tillgängligt för Papilot.",
   "too large": "för stor",
   "unsupported index": "indexet stöds inte",
-  "“{file}” contains null bytes. Check its encoding and contents in a text editor.": "”{file}” innehåller nollbyte. Kontrollera kodningen och innehållet i en textredigerare."
+  "“{file}” contains null bytes. Check its encoding and contents in a text editor.": "”{file}” innehåller nollbyte. Kontrollera kodningen och innehållet i en textredigerare.",
+  "The signed-in Papilot Connect account changed. Refresh and try again.": "Det inloggade Papilot Connect-kontot har ändrats. Uppdatera och försök igen.",
+  "Sign-out is in progress. Try again in a moment.": "Utloggning pågår. Försök igen om en stund."
 }

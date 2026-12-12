@@ -640,5 +640,7 @@
   "npm is unavailable to Papilot.": "Papilot から npm を利用できません。",
   "too large": "サイズが大きすぎます",
   "unsupported index": "サポートされていないインデックスです",
-  "“{file}” contains null bytes. Check its encoding and contents in a text editor.": "「{file}」にヌルバイトが含まれています。テキストエディターで文字コードと内容を確認してください。"
+  "“{file}” contains null bytes. Check its encoding and contents in a text editor.": "「{file}」にヌルバイトが含まれています。テキストエディターで文字コードと内容を確認してください。",
+  "The signed-in Papilot Connect account changed. Refresh and try again.": "サインイン中の Papilot Connect アカウントが変更されました。更新してからもう一度お試しください。",
+  "Sign-out is in progress. Try again in a moment.": "サインアウト処理中です。しばらくしてからもう一度お試しください。"
 }
