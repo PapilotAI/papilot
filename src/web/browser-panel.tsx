@@ -2,7 +2,8 @@ import './browser-panel.css';
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type FormEvent, type KeyboardEvent as ReactKeyboardEvent } from 'react';
 import { Icon } from './icons.tsx';
 import { t } from './i18n.ts';
-import type { BrowserTabAction, BrowserTabState } from '../../desktop/browser/types.ts';
+import type { BrowserDownloadRecord, BrowserTabAction, BrowserTabState } from '../../desktop/browser/types.ts';
+import type { BrowserActivityKey, BrowserControlTabState, BrowserPendingDialog } from '../../desktop/browser/protocol.ts';
 
 const ACADEMIC_SHORTCUTS = [
   { name: 'Google Scholar', host: 'scholar.google.com', url: 'https://scholar.google.com/' },
@@ -32,36 +33,96 @@ export function browserTabLabel(tab: BrowserTabState): string {
   return t('New tab');
 }
 
+export type BrowserPdfImportState =
+  | { status: 'idle' }
+  | { status: 'importing' }
+  | { status: 'added' }
+  | { status: 'unmatched' }
+  | { status: 'error'; message: string };
+
+function activityLabel(activity: BrowserActivityKey | undefined): string {
+  switch (activity) {
+    case 'navigating': return t('Navigating…');
+    case 'loading': return t('Loading page…');
+    case 'reading': return t('Reading page…');
+    case 'waiting': return t('Waiting for page…');
+    case 'clicking': return t('Clicking…');
+    case 'typing': return t('Typing…');
+    case 'updating_form': return t('Updating form…');
+    case 'pressing_keys': return t('Pressing keys…');
+    case 'scrolling': return t('Scrolling…');
+    case 'handling_dialog': return t('Handling dialog…');
+    case 'browsing': return t('Browsing…');
+    default: return '';
+  }
+}
+
+function cleanIpcError(error: unknown): string {
+  const raw = error instanceof Error ? error.message : String(error);
+  return raw.replace(/^Error invoking remote method '[^']+':\s*(?:Error:\s*)?/i, '').trim() || raw;
+}
+
 export function BrowserTabView({
   projectId,
   tab,
   visible,
   onNewTab,
+  control,
+  dialogs = [],
+  recentPdf,
+  pdfImportState,
+  onTakeOver,
+  onRespondDialog,
+  onImportPdf,
+  onShowDownload,
+  onDismissDownload,
+  onOpenLibrary,
 }: {
   projectId: string;
   tab: BrowserTabState;
   visible: boolean;
   onNewTab: () => void;
+  control?: BrowserControlTabState;
+  dialogs?: BrowserPendingDialog[];
+  recentPdf?: BrowserDownloadRecord;
+  pdfImportState?: BrowserPdfImportState;
+  onTakeOver?: () => void;
+  onRespondDialog?: (dialogId: string, accept: boolean, text?: string) => void;
+  onImportPdf?: (download: BrowserDownloadRecord) => void;
+  onShowDownload?: (download: BrowserDownloadRecord) => void;
+  onDismissDownload?: (downloadId: string) => void;
+  onOpenLibrary?: () => void;
 }) {
   const api = window.papilotDesktop?.browser;
   const addressId = useId();
+  const promptInputId = useId();
   const [address, setAddress] = useState(tab.url);
   const [editingAddress, setEditingAddress] = useState(false);
   const [navError, setNavError] = useState('');
   const [toolbarIndex, setToolbarIndex] = useState(0);
+  const [poppedOut, setPoppedOut] = useState(false);
+  const activeDialog = dialogs[0];
+  const [promptValue, setPromptValue] = useState(activeDialog?.defaultValue ?? '');
 
   const viewportRef = useRef<HTMLDivElement>(null);
   const navRefs = useRef<Array<HTMLButtonElement | null>>([]);
   const lastLayoutKey = useRef('');
+  const syncRaf = useRef<number | null>(null);
 
   useEffect(() => {
     if (!editingAddress) setAddress(tab.url);
   }, [tab.tabId, tab.url, editingAddress]);
 
+  useEffect(() => {
+    setPromptValue(activeDialog?.defaultValue ?? '');
+  }, [activeDialog?.dialogId, activeDialog?.defaultValue]);
+
   const syncLayout = useCallback(() => {
     if (!api) return;
     const viewport = viewportRef.current;
     const hasPage = Boolean(tab.url);
+    const isPopped = Boolean(viewport && viewport.isConnected && viewport.ownerDocument !== document);
+    setPoppedOut(current => current === isPopped ? current : isPopped);
     const inMainWindow = Boolean(viewport && viewport.isConnected && viewport.ownerDocument === document);
     const occluded = isDocumentOccluded(viewport);
     const rect = inMainWindow && visible && hasPage && !occluded ? viewport!.getBoundingClientRect() : null;
@@ -84,27 +145,38 @@ export function BrowserTabView({
   useLayoutEffect(() => {
     syncLayout();
     const viewport = viewportRef.current;
-    if (!api || !viewport) return;
-    const resizeObserver = new ResizeObserver(syncLayout);
+    if (!api || !viewport || !visible || !tab.url) return;
+    const scheduleSync = () => {
+      if (syncRaf.current !== null) return;
+      syncRaf.current = requestAnimationFrame(() => {
+        syncRaf.current = null;
+        syncLayout();
+      });
+    };
+    const resizeObserver = new ResizeObserver(scheduleSync);
     resizeObserver.observe(viewport);
-    const mutationObserver = new MutationObserver(syncLayout);
+    const mutationObserver = new MutationObserver(scheduleSync);
     mutationObserver.observe(document.documentElement, {
       subtree: true,
       childList: true,
       attributes: true,
       attributeFilter: ['open', 'class', 'hidden', 'inert', 'style'],
     });
-    window.addEventListener('resize', syncLayout);
-    document.addEventListener('toggle', syncLayout, true);
-    document.addEventListener('scroll', syncLayout, true);
+    window.addEventListener('resize', scheduleSync);
+    document.addEventListener('toggle', scheduleSync, true);
+    document.addEventListener('scroll', scheduleSync, true);
     return () => {
+      if (syncRaf.current !== null) {
+        cancelAnimationFrame(syncRaf.current);
+        syncRaf.current = null;
+      }
       resizeObserver.disconnect();
       mutationObserver.disconnect();
-      window.removeEventListener('resize', syncLayout);
-      document.removeEventListener('toggle', syncLayout, true);
-      document.removeEventListener('scroll', syncLayout, true);
+      window.removeEventListener('resize', scheduleSync);
+      document.removeEventListener('toggle', scheduleSync, true);
+      document.removeEventListener('scroll', scheduleSync, true);
     };
-  }, [api, syncLayout]);
+  }, [api, syncLayout, tab.url, visible]);
 
   // Park only this tab's view in the hidden background window when unmounted.
   useEffect(() => () => {
@@ -126,7 +198,7 @@ export function BrowserTabView({
     try {
       await api.navigate(projectId, tab.tabId, target);
     } catch (error) {
-      setNavError(error instanceof Error ? error.message : String(error));
+      setNavError(cleanIpcError(error));
     }
   };
 
@@ -164,7 +236,8 @@ export function BrowserTabView({
   const canGoForward = Boolean(tab.canGoForward);
   const loading = Boolean(tab.loading);
   const errorText = navError || tab.error || '';
-  const poppedOut = Boolean(viewportRef.current && viewportRef.current.ownerDocument !== document);
+  const importStatus = pdfImportState ?? { status: 'idle' as const };
+  const controlDetail = activityLabel(control?.activity);
 
   return (
     <div className="browser-panel">
@@ -250,6 +323,116 @@ export function BrowserTabView({
           <Icon name="plus" size={15}/>
         </button>
       </div>
+
+      {control && (
+        <div className="browser-banner browser-banner-control" role="status">
+          <span className="browser-control-dot" aria-hidden="true"/>
+          <span className="browser-banner-text">
+            <strong>{t('Papilot Writer is browsing')}</strong>
+            {controlDetail ? <span className="browser-banner-detail">{controlDetail}</span> : null}
+          </span>
+          {onTakeOver && (
+            <button type="button" className="button secondary compact browser-banner-btn" onClick={onTakeOver}>
+              {t('Take over')}
+            </button>
+          )}
+        </div>
+      )}
+
+      {activeDialog && onRespondDialog && (
+        <div className="browser-banner browser-banner-dialog" role="region" aria-label={t('Page dialog')}>
+          <div className="browser-dialog-main">
+            <span className="browser-dialog-origin">{activeDialog.origin || t('Page dialog')}</span>
+            {activeDialog.message && <span className="browser-dialog-message">{activeDialog.message}</span>}
+            {activeDialog.kind === 'prompt' && (
+              <>
+                <label htmlFor={promptInputId} className="sr-only">{t('Prompt response')}</label>
+                <input
+                  id={promptInputId}
+                  type="text"
+                  className="browser-dialog-input"
+                  value={promptValue}
+                  onChange={event => setPromptValue(event.target.value)}
+                  onKeyDown={event => {
+                    if (event.key === 'Enter') {
+                      event.preventDefault();
+                      onRespondDialog(activeDialog.dialogId, true, promptValue);
+                    } else if (event.key === 'Escape') {
+                      event.preventDefault();
+                      onRespondDialog(activeDialog.dialogId, false);
+                    }
+                  }}
+                />
+              </>
+            )}
+          </div>
+          <div className="browser-banner-actions">
+            {activeDialog.kind !== 'alert' && (
+              <button
+                type="button"
+                className="button ghost compact browser-banner-btn"
+                onClick={() => onRespondDialog(activeDialog.dialogId, false)}
+              >
+                {t('Cancel')}
+              </button>
+            )}
+            <button
+              type="button"
+              className="button primary compact browser-banner-btn"
+              onClick={() => onRespondDialog(activeDialog.dialogId, true, activeDialog.kind === 'prompt' ? promptValue : undefined)}
+            >
+              {t('OK')}
+            </button>
+          </div>
+        </div>
+      )}
+
+      {recentPdf && (
+        <div className="browser-banner browser-banner-download" role="status">
+          <Icon name="pdf" size={14}/>
+          <span className="browser-banner-text">
+            <span className="browser-download-name" title={recentPdf.filename}>
+              {t('Downloaded {name}', { name: recentPdf.filename })}
+            </span>
+            {importStatus.status === 'added' && <span className="browser-banner-ok">{t('Added to Library')}</span>}
+            {importStatus.status === 'unmatched' && <span className="browser-banner-detail">{t('No matching bibliography entry')}</span>}
+            {importStatus.status === 'error' && <span className="browser-banner-error-inline">{importStatus.message}</span>}
+          </span>
+          <div className="browser-banner-actions">
+            {onImportPdf && importStatus.status !== 'added' && (
+              <button
+                type="button"
+                className="button secondary compact browser-banner-btn"
+                disabled={importStatus.status === 'importing'}
+                onClick={() => onImportPdf(recentPdf)}
+              >
+                {importStatus.status === 'importing' ? t('Adding…') : t('Add to Library')}
+              </button>
+            )}
+            {importStatus.status === 'unmatched' && onOpenLibrary && (
+              <button type="button" className="button ghost compact browser-banner-btn" onClick={onOpenLibrary}>
+                {t('Open Library')}
+              </button>
+            )}
+            {onShowDownload && (
+              <button type="button" className="button ghost compact browser-banner-btn" onClick={() => onShowDownload(recentPdf)}>
+                {t('Show in folder')}
+              </button>
+            )}
+            {onDismissDownload && (
+              <button
+                type="button"
+                className="browser-nav-btn browser-banner-close"
+                aria-label={t('Dismiss')}
+                title={t('Dismiss')}
+                onClick={() => onDismissDownload(recentPdf.id)}
+              >
+                <Icon name="close" size={13}/>
+              </button>
+            )}
+          </div>
+        </div>
+      )}
 
       {errorText && (
         <div className="browser-error" role="alert">

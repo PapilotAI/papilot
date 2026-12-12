@@ -92,6 +92,129 @@
   border-color: var(--accent);
 }
 
+.browser-banner {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 6px 10px;
+  border-block-end: 1px solid var(--line);
+  font-size: 12px;
+  background: var(--bg-subtle);
+  color: var(--text);
+}
+
+.browser-banner-control {
+  background: var(--accent-soft, color-mix(in srgb, var(--accent) 10%, var(--bg)));
+  border-block-end-color: color-mix(in srgb, var(--accent) 28%, var(--line));
+}
+
+.browser-control-dot {
+  inline-size: 8px;
+  block-size: 8px;
+  border-radius: 50%;
+  background: var(--accent);
+  flex: none;
+  animation: browser-control-pulse 1.5s ease-in-out infinite;
+}
+
+@keyframes browser-control-pulse {
+  0%, 100% { opacity: 1; transform: scale(1); }
+  50% { opacity: 0.45; transform: scale(0.85); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .browser-control-dot {
+    animation: none;
+  }
+}
+
+.browser-banner-text {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 6px;
+  flex: 1 1 140px;
+  min-inline-size: 0;
+}
+
+.browser-banner-detail {
+  color: var(--text-2);
+}
+
+.browser-banner-ok {
+  color: var(--ok, var(--green, #16a34a));
+  font-weight: 500;
+}
+
+.browser-banner-error-inline {
+  color: var(--red);
+}
+
+.browser-download-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-inline-size: 260px;
+  font-weight: 500;
+}
+
+.browser-banner-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+}
+
+.browser-banner-btn {
+  min-block-size: 24px;
+  padding-inline: 8px;
+  font-size: 12px;
+}
+
+.browser-banner-close {
+  min-inline-size: 24px;
+  min-block-size: 24px;
+}
+
+.browser-banner-dialog {
+  background: var(--bg-subtle);
+}
+
+.browser-dialog-main {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  flex: 1 1 180px;
+  min-inline-size: 0;
+}
+
+.browser-dialog-origin {
+  font-size: 11px;
+  color: var(--text-2);
+}
+
+.browser-dialog-message {
+  word-break: break-word;
+}
+
+.browser-dialog-input {
+  inline-size: 100%;
+  min-block-size: 26px;
+  padding: 3px 8px;
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  background: var(--bg);
+  color: var(--text);
+  font: inherit;
+  font-size: 12px;
+}
+
+.browser-dialog-input:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -1px;
+}
+
 .browser-error {
   display: flex;
   align-items: center;
@@ -99,7 +222,7 @@
   padding: 6px 10px;
   border-block-end: 1px solid var(--red-line);
   background: var(--red-soft);
-  color: var(--danger);
+  color: var(--red);
   font-size: 12px;
 }
 

@@ -97,8 +97,9 @@ import { dispatchRegisteredChangesUndo, dispatchRegisteredReviewUndo, useUndoRou
 import { NOTE_RETURN_HISTORY, NoteResultsProvider } from './note-results.tsx';
 import { PanelGroups, usePanelLayout, type PanelTab } from './panel-groups.tsx';
 import { browserTab, browserTabId, chatTab, chatTask, frontTab, groupOf, NEW_TASK, openTab, SOURCE, TASK_SOURCE } from './panel-layout.ts';
-import { BrowserTabView, browserTabLabel } from './browser-panel.tsx';
-import type { ProjectBrowserSnapshot } from '../../desktop/browser/types.ts';
+import { BrowserTabView, browserTabLabel, type BrowserPdfImportState } from './browser-panel.tsx';
+import type { BrowserDownloadRecord, ProjectBrowserSnapshot } from '../../desktop/browser/types.ts';
+import type { BrowserControlSnapshot, BrowserPendingDialog } from '../../desktop/browser/protocol.ts';
 import { POPOUT_VISIBILITY, focusedDocument, popoutFocused, popoutVisible } from './popout-window.ts';
 import { RepositoryFilesMenu } from './repository-files.tsx';
 import { OverleafLinkDialog, OverleafPanel, OverleafRow } from './overleaf.tsx';
@@ -1188,6 +1189,10 @@ function App() {
   const panels = usePanelLayout();
   const desktopBrowser = Boolean(window.papilotDesktop?.browser);
   const [browserSnapshot, setBrowserSnapshot] = useState<ProjectBrowserSnapshot | null>(null);
+  const [browserControl, setBrowserControl] = useState<BrowserControlSnapshot | null>(null);
+  const [browserDialogs, setBrowserDialogs] = useState<BrowserPendingDialog[]>([]);
+  const [browserPdfs, setBrowserPdfs] = useState<Record<string, BrowserDownloadRecord>>({});
+  const [browserPdfImports, setBrowserPdfImports] = useState<Record<string, BrowserPdfImportState>>({});
   const knownBrowserTabs = useRef<{ projectId: string; ids: Set<string> }>({ projectId: '', ids: new Set() });
   const panelsRef = useRef(panels);
   panelsRef.current = panels;
@@ -2438,11 +2443,26 @@ function App() {
   // The tabs there are now, as the panels list them (panelTabs): New task,
   // each source while its editor is open, and this paper's tasks' chats.
   const activeProjectId = project?.id ?? null;
+  const activeProjectIdRef = useRef(activeProjectId);
+  activeProjectIdRef.current = activeProjectId;
+  const lastFocusedBrowserTab = useRef<{ projectId: string | null; tabId: string | null }>({ projectId: null, tabId: null });
+  const [brokenFavicons, setBrokenFavicons] = useState<Record<string, boolean>>({});
   useEffect(() => {
     const api = window.papilotDesktop?.browser;
-    if (!api || !activeProjectId) { setBrowserSnapshot(null); return; }
+    if (!api || !activeProjectId) {
+      setBrowserSnapshot(null);
+      setBrowserControl(null);
+      setBrowserDialogs([]);
+      setBrowserPdfs({});
+      setBrowserPdfImports({});
+      return;
+    }
     let alive = true;
     knownBrowserTabs.current = { projectId: activeProjectId, ids: new Set() };
+    setBrowserControl(null);
+    setBrowserDialogs([]);
+    setBrowserPdfs({});
+    setBrowserPdfImports({});
     const syncTabs = (next: ProjectBrowserSnapshot, initial: boolean) => {
       if (!alive || next.projectId !== activeProjectId) return;
       setBrowserSnapshot(next);
@@ -2468,14 +2488,45 @@ function App() {
       }
     };
     void api.list(activeProjectId).then(snap => syncTabs(snap, true)).catch(() => {});
-    const unsub = api.onState(next => syncTabs(next, false));
-    return () => { alive = false; unsub(); };
+    void api.controlState(activeProjectId).then(snap => { if (alive && snap.projectId === activeProjectId) setBrowserControl(snap); }).catch(() => {});
+    void api.dialogs(activeProjectId).then(list => { if (alive) setBrowserDialogs(list); }).catch(() => {});
+    const unsubState = api.onState(next => syncTabs(next, false));
+    const unsubControl = api.onControl(snap => {
+      if (alive && snap.projectId === activeProjectId) setBrowserControl(snap);
+    });
+    const unsubDialogs = api.onDialogs(payload => {
+      if (alive && payload.projectId === activeProjectId) setBrowserDialogs(payload.dialogs);
+    });
+    const unsubReveal = api.onRevealTab(payload => {
+      if (!alive || payload.projectId !== activeProjectId) return;
+      setPage(current => current === 'manuscript' ? current : 'manuscript');
+      panelsRef.current.setHidden(false);
+      panelsRef.current.reveal(browserTab(payload.tabId));
+    });
+    const unsubDownload = api.onDownload(record => {
+      if (!alive || record.projectId !== activeProjectId || record.status !== 'completed' || !record.tabId) return;
+      const isPdf = record.mimeType.toLowerCase().includes('pdf') || record.filename.toLowerCase().endsWith('.pdf');
+      if (!isPdf) return;
+      setBrowserPdfs(current => ({ ...current, [record.tabId!]: record }));
+    });
+    return () => {
+      alive = false;
+      unsubState();
+      unsubControl();
+      unsubDialogs();
+      unsubReveal();
+      unsubDownload();
+    };
   }, [activeProjectId]);
   const currentBrowserTabs = project && browserSnapshot?.projectId === project.id ? browserSnapshot.tabs : [];
-  // Keep Electron's persisted activeTabId in sync when the author focuses a
-  // top-level browser tab in the workspace strip.
+  // Keep Electron's persisted activeTabId in sync only when the author focuses
+  // a different top-level browser tab in the workspace strip (never revert an
+  // agent's activate_tab / switch_tab update on incoming snapshots).
   const focusedBrowserTabId = browserTabId(panels.active);
   useEffect(() => {
+    const prev = lastFocusedBrowserTab.current;
+    if (prev.projectId === activeProjectId && prev.tabId === focusedBrowserTabId) return;
+    lastFocusedBrowserTab.current = { projectId: activeProjectId, tabId: focusedBrowserTabId };
     const api = window.papilotDesktop?.browser;
     if (!api || !activeProjectId || !focusedBrowserTabId) return;
     if (browserSnapshot?.projectId !== activeProjectId || browserSnapshot.activeTabId === focusedBrowserTabId) return;
@@ -2917,12 +2968,45 @@ function App() {
     return narrow || !panels.filled || panels.filled === group.id;
   };
   const anyBrowserVisible = currentBrowserTabs.some(item => isBrowserTabVisible(item.tabId));
-  const openNewBrowserTab = async () => {
-    const api = window.papilotDesktop?.browser;
-    if (!project || !api) return;
-    const created = await api.createTab(project.id);
-    if (knownBrowserTabs.current.projectId === project.id) knownBrowserTabs.current.ids.add(created.tabId);
-    panels.reveal(browserTab(created.tabId));
+  const openNewBrowserTab = async (url?: string) => {
+    const browserApi = window.papilotDesktop?.browser;
+    const targetProjectId = activeProjectIdRef.current;
+    if (!targetProjectId || !browserApi) return;
+    if (url && page !== 'manuscript') setPage('manuscript');
+    panelsRef.current.setHidden(false);
+    try {
+      const created = await browserApi.createTab(targetProjectId, url ? { url } : undefined);
+      if (activeProjectIdRef.current !== targetProjectId) return;
+      if (knownBrowserTabs.current.projectId === targetProjectId) knownBrowserTabs.current.ids.add(created.tabId);
+      panelsRef.current.reveal(browserTab(created.tabId));
+    } catch (error) {
+      reportError(error);
+    }
+  };
+  const importBrowserPdf = async (download: BrowserDownloadRecord) => {
+    const browserApi = window.papilotDesktop?.browser;
+    if (!project || !browserApi) return;
+    setBrowserPdfImports(current => ({ ...current, [download.id]: { status: 'importing' } }));
+    try {
+      const payload = await browserApi.readDownload(project.id, download.id);
+      if (!payload) {
+        setBrowserPdfImports(current => ({ ...current, [download.id]: { status: 'error', message: t('Downloaded file is no longer available.') } }));
+        return;
+      }
+      const bytes = new Uint8Array(payload.data);
+      const file = new File([bytes], payload.filename, { type: 'application/pdf' });
+      const added = await api<{ entry: string | null }>(`/projects/${project.id}/library/pdf`, file);
+      library.refresh();
+      setBrowserPdfImports(current => ({
+        ...current,
+        [download.id]: added.entry ? { status: 'added' } : { status: 'unmatched' },
+      }));
+    } catch (error) {
+      setBrowserPdfImports(current => ({
+        ...current,
+        [download.id]: { status: 'error', message: errorText(error instanceof Error ? error.message : String(error)) },
+      }));
+    }
   };
   const panelTabs: PanelTab[] = panelsShown && project ? [
     { id: NEW_TASK, label: t('New task'), icon: 'compose', pinned: true, keep: true, attributes: { 'data-task-home': '' },
@@ -2933,16 +3017,55 @@ function App() {
     ...currentBrowserTabs.map(item => {
       const id = browserTab(item.tabId);
       const label = browserTabLabel(item);
+      const tabControl = browserControl?.projectId === project.id ? browserControl.tabs.find(c => c.tabId === item.tabId) : undefined;
+      const tabDialogs = browserDialogs.filter(d => d.tabId === item.tabId);
+      const recentPdf = browserPdfs[item.tabId];
       return {
         id,
         label,
         title: item.url ? `${label}\n${item.url}` : label,
-        icon: item.favicon ? <img className="panel-tab-favicon" src={item.favicon} alt=""/> : 'globe',
+        icon: item.favicon && !brokenFavicons[item.favicon]
+          ? <img
+              className="panel-tab-favicon"
+              src={item.favicon}
+              alt=""
+              referrerPolicy="no-referrer"
+              onError={() => setBrokenFavicons(current => current[item.favicon!] ? current : { ...current, [item.favicon!]: true })}
+            />
+          : 'globe',
+        badge: tabDialogs.length > 0
+          ? <i className="attention-dot" aria-label={t('Page dialog waiting')}/>
+          : tabControl
+            ? <span className="panel-tab-working" aria-label={t('Papilot Writer is browsing')}/>
+            : undefined,
         onClose: () => {
           panels.close(id);
           void window.papilotDesktop?.browser?.closeTab(project.id, item.tabId);
         },
-        content: <BrowserTabView key={item.tabId} projectId={project.id} tab={item} visible={isBrowserTabVisible(item.tabId)} onNewTab={() => void openNewBrowserTab()}/>,
+        content: <BrowserTabView
+          key={item.tabId}
+          projectId={project.id}
+          tab={item}
+          visible={isBrowserTabVisible(item.tabId)}
+          onNewTab={() => void openNewBrowserTab()}
+          control={tabControl}
+          dialogs={tabDialogs}
+          recentPdf={recentPdf}
+          pdfImportState={recentPdf ? browserPdfImports[recentPdf.id] : undefined}
+          onTakeOver={() => void window.papilotDesktop?.browser?.takeOver(project.id, item.tabId)}
+          onRespondDialog={(dialogId, accept, text) => void window.papilotDesktop?.browser?.respondDialog(project.id, dialogId, accept, text)}
+          onImportPdf={record => void importBrowserPdf(record)}
+          onShowDownload={record => void window.papilotDesktop?.browser?.showDownload(project.id, record.id)}
+          onDismissDownload={downloadId => {
+            setBrowserPdfs(current => {
+              if (current[item.tabId]?.id !== downloadId) return current;
+              const next = { ...current };
+              delete next[item.tabId];
+              return next;
+            });
+          }}
+          onOpenLibrary={() => { setSelected(''); setPage('library'); }}
+        />,
       };
     }),
     ...openChats.map(item => ({ id: chatTab(item.id), label: item.title, title: item.title, icon: 'chat', onClose: () => panels.close(chatTab(item.id)), 
@@ -3111,7 +3234,7 @@ function App() {
       })} onChangeResolver={state?.host && state?.allowedAgents?.length === 1 ? undefined : () => setSettings('git-conflicts')} messageWriter={commitWriter} tasks={state?.tasks.filter(task => task.projectId === project.id) || []} onOpenTask={id => { setSelected(id); setSidebar(false); }}/>
       : libraryOpen && project ? <section className="library-page" aria-label={t('Library')}>
           <header className="library-page-head"><h2>{t('Library')}</h2><span>{project.name}</span></header>
-          <LibraryPanel key={project.id} projectId={project.id} place={'library:' + project.id} data={library} onInvestigate={draftInvestigation} onCheck={isPlayground ? undefined : () => void startCheck()} focus={libraryFocus} onFocused={() => setLibraryFocus(null)} onShowInPaper={use => { setEvidenceFocus({ id: use.sentenceId, at: Date.now() }); setSelected(''); setPage('manuscript'); }}/>
+          <LibraryPanel key={project.id} projectId={project.id} place={'library:' + project.id} data={library} onInvestigate={draftInvestigation} onCheck={isPlayground ? undefined : () => void startCheck()} focus={libraryFocus} onFocused={() => setLibraryFocus(null)} onShowInPaper={use => { setEvidenceFocus({ id: use.sentenceId, at: Date.now() }); setSelected(''); setPage('manuscript'); }} onOpenInBrowser={desktopBrowser ? url => void openNewBrowserTab(url) : undefined}/>
         </section>
       : !state ? <div className="home"><div className="home-inner"><div className="home-mark"><span className="spinner"/></div><h1>{t('Opening your workspace')}</h1><p className="home-copy" role="status">{remoteOffline ? (remoteOffline.label ? t('Could not reach {label}.', { label: remoteOffline.label }) : t('Could not reach this computer.')) : (connectionError || t('Connecting to your documents and tasks…'))}</p>{(connectionError || remoteOffline) && <div className="home-paper-actions">{remoteOffline && <button className="button primary" onClick={() => void switchToLocalComputer()}>{t('Back to this computer')}</button>}<button className="button secondary" onClick={() => void refresh(true)}>{t('Retry connection')}</button></div>}</div></div>
       : <WelcomeHome hosted={Boolean(state.host)} isPlayground={isPlayground} gitAvailable={gitAvailable} overleafSync={Boolean(overleafSync)} connect={state.connect} onCreatePaper={createProject} onBrowseTemplates={browseTemplates} onImportPaper={importProject} onTryExample={tryExample} onOpenConnect={openConnect} onSyncOverleaf={syncOverleaf}/>}

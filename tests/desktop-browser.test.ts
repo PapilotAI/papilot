@@ -13,7 +13,10 @@ import {
 import { isAllowedBrowserUrl, isRestorableBrowserUrl, normalizeBrowserAddress } from '../desktop/browser/url.ts';
 import { chromeVersionFromUserAgent, rewriteBrowserHeaders, stripElectronUserAgent } from '../desktop/browser/user-agent.ts';
 import { BrowserDownloadStore, BrowserSessionStore } from '../desktop/browser/store.ts';
-import { reserveDownloadPath } from '../desktop/browser/downloads.ts';
+import { readSafeDownloadPdf, reserveDownloadPath, resolveSafeDownloadPath } from '../desktop/browser/downloads.ts';
+import { BrowserProtocolError, validateBrowserOperation } from '../desktop/browser/protocol.ts';
+import { BrowserControlTracker } from '../desktop/browser/control.ts';
+import { BrowserDialogStore } from '../desktop/browser/dialog-store.ts';
 
 test('URL validation and normalization allows HTTP(S) and blocks unsafe schemes', () => {
   assert.equal(isAllowedBrowserUrl('https://arxiv.org/abs/2401.00001'), true);
@@ -176,4 +179,186 @@ test('reserveDownloadPath creates unique files and only releases empty reserved 
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test('validateBrowserOperation accepts valid unified requests and returns self-correcting errors', () => {
+  assert.deepEqual(validateBrowserOperation({ operation: 'get_state' }), { operation: 'get_state' });
+  assert.deepEqual(validateBrowserOperation({ operation: 'create_tab', url: 'https://arxiv.org/', background: true }), {
+    operation: 'create_tab',
+    url: 'https://arxiv.org/',
+    background: true,
+  });
+  assert.deepEqual(validateBrowserOperation({ operation: 'element_click', snapshotId: 'el-1', ref: 'e3', clickCount: 2 }), {
+    operation: 'element_click',
+    snapshotId: 'el-1',
+    ref: 'e3',
+    clickCount: 2,
+  });
+  assert.deepEqual(validateBrowserOperation({ operation: 'wait_for', kind: 'text', text: 'Abstract' }), {
+    operation: 'wait_for',
+    kind: 'text',
+    text: 'Abstract',
+    match: 'contains',
+    state: 'present',
+  });
+  assert.deepEqual(validateBrowserOperation({ operation: 'dialog_respond', dialogId: 'dlg-1', accept: true, text: 'hello' }), {
+    operation: 'dialog_respond',
+    dialogId: 'dlg-1',
+    accept: true,
+    text: 'hello',
+  });
+
+  // Missing/unknown operation lists valid operations.
+  assert.throws(
+    () => validateBrowserOperation({ operation: 'bogus_op' }),
+    (err: unknown) => err instanceof BrowserProtocolError && err.code === 'INVALID_REQUEST' && /Valid operations:/.test(err.message),
+  );
+  // Unexpected fields name the valid signature.
+  assert.throws(
+    () => validateBrowserOperation({ operation: 'get_state', protocol: 'v1' }),
+    (err: unknown) => err instanceof BrowserProtocolError && /Unexpected parameter\(s\) for "get_state": protocol/.test(err.message),
+  );
+  // Missing required field provides self-correcting usage hint.
+  assert.throws(
+    () => validateBrowserOperation({ operation: 'navigate' }),
+    (err: unknown) => err instanceof BrowserProtocolError && /Missing or invalid "url"/.test(err.message) && /Expected: \{ operation: "navigate"/.test(err.message),
+  );
+  // Element scope text_snapshot requires snapshotId + ref.
+  assert.throws(
+    () => validateBrowserOperation({ operation: 'text_snapshot', scope: 'element' }),
+    (err: unknown) => err instanceof BrowserProtocolError && /requires both "snapshotId" and "ref"/.test(err.message),
+  );
+  // Invalid tabId rejected.
+  assert.throws(
+    () => validateBrowserOperation({ operation: 'switch_tab', tabId: '__proto__' }),
+    (err: unknown) => err instanceof BrowserProtocolError && /tabId/.test(err.message),
+  );
+  // Malicious/non-canonical element ref rejected to prevent JS injection.
+  assert.throws(
+    () => validateBrowserOperation({ operation: 'element_click', snapshotId: 'el-1', ref: "'+document.cookie+'" }),
+    (err: unknown) => err instanceof BrowserProtocolError && /ref/.test(err.message),
+  );
+});
+
+test('readSafeDownloadPdf and resolveSafeDownloadPath block symlinks, traversal, and non-PDF payloads', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'papilot-safe-dl-'));
+  const downloadsDir = path.join(root, 'downloads');
+  const outsideFile = path.join(root, 'secret.pdf');
+  fs.mkdirSync(downloadsDir, { recursive: true });
+  fs.writeFileSync(outsideFile, '%PDF-1.7\nsecret\n');
+  try {
+    const validPdf = path.join(downloadsDir, 'paper.pdf');
+    fs.writeFileSync(validPdf, '%PDF-1.7\nhello\n%%EOF\n');
+    const notPdf = path.join(downloadsDir, 'fake.pdf');
+    fs.writeFileSync(notPdf, '<html>not a pdf</html>');
+    const symlinkPdf = path.join(downloadsDir, 'link.pdf');
+    fs.symlinkSync(outsideFile, symlinkPdf);
+
+    assert.equal(resolveSafeDownloadPath(downloadsDir, validPdf), fs.realpathSync(validPdf));
+    assert.equal(resolveSafeDownloadPath(downloadsDir, outsideFile), null);
+    assert.equal(resolveSafeDownloadPath(downloadsDir, symlinkPdf), null);
+    assert.equal(resolveSafeDownloadPath(downloadsDir, 'relative/paper.pdf'), null);
+
+    const bytes = readSafeDownloadPdf(downloadsDir, validPdf, 1024 * 1024);
+    assert.ok(bytes && Buffer.from(bytes).toString('utf8').startsWith('%PDF-1.7'));
+    assert.equal(readSafeDownloadPdf(downloadsDir, notPdf, 1024 * 1024), null);
+    assert.equal(readSafeDownloadPdf(downloadsDir, symlinkPdf, 1024 * 1024), null);
+    assert.equal(readSafeDownloadPdf(downloadsDir, outsideFile, 1024 * 1024), null);
+    assert.equal(readSafeDownloadPdf(downloadsDir, validPdf, 5), null);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('BrowserControlTracker enforces instant user takeover and releases cleanly per turn', () => {
+  const tracker = new BrowserControlTracker();
+  const snapshots: Array<{ projectId: string; count: number; activity?: string }> = [];
+  tracker.onChange(snap => {
+    snapshots.push({ projectId: snap.projectId, count: snap.tabs.length, activity: snap.tabs[0]?.activity });
+  });
+
+  tracker.beginOperation('proj-a', 'tab-1', 'turn-1', 'navigating');
+  assert.equal(tracker.isTabControlled('tab-1'), true);
+  assert.equal(tracker.snapshot('proj-a').tabs.length, 1);
+  assert.equal(tracker.snapshot('proj-a').tabs[0]?.activity, 'navigating');
+
+  tracker.finishOperation('tab-1', 'turn-1');
+  assert.equal(tracker.isTabControlled('tab-1'), true);
+  assert.equal(tracker.snapshot('proj-a').tabs[0]?.activity, 'browsing');
+
+  // Concurrent second turn touching the same tab is also blocked on Take Over.
+  tracker.beginOperation('proj-a', 'tab-1', 'turn-concurrent', 'reading');
+  assert.equal(tracker.takeOver('proj-a', 'tab-1'), true);
+  assert.equal(tracker.isTabControlled('tab-1'), false);
+  assert.equal(tracker.isTurnTakenOver('turn-1'), true);
+  assert.equal(tracker.isTurnTakenOver('turn-concurrent'), true);
+  assert.equal(tracker.snapshot('proj-a').tabs.length, 0);
+  assert.throws(
+    () => tracker.beginOperation('proj-a', 'tab-1', 'turn-1', 'clicking'),
+    (err: unknown) => err instanceof BrowserProtocolError && err.code === 'BROWSER_USER_TAKEOVER',
+  );
+
+  // A new turn can control the tab again, and releasing turn-1 clears its takeover marker.
+  tracker.releaseTurn('turn-1');
+  tracker.releaseTurn('turn-concurrent');
+  assert.equal(tracker.isTurnTakenOver('turn-1'), false);
+  tracker.beginOperation('proj-a', 'tab-1', 'turn-2', 'reading');
+  assert.equal(tracker.isTabControlled('tab-1'), true);
+
+  // Closing the tab releases control.
+  tracker.handleTabClosed('tab-1');
+  assert.equal(tracker.isTabControlled('tab-1'), false);
+  assert.ok(snapshots.length >= 4);
+});
+
+test('BrowserDialogStore queues non-blocking dialogs, answers prompts, and drains notices', async () => {
+  const store = new BrowserDialogStore();
+  let received: { accept: boolean; text?: string } | null | undefined;
+
+  const dlg = store.open({
+    projectId: 'proj-a',
+    tabId: 'tab-1',
+    kind: 'prompt',
+    origin: 'https://openreview.net',
+    message: 'Enter verification code',
+    defaultValue: '0000',
+    timeoutMs: 60_000,
+    onRespond: answer => { received = answer; },
+  });
+
+  assert.equal(store.hasBlocking('tab-1'), true);
+  assert.equal(store.list('proj-a').length, 1);
+  assert.equal(store.list('proj-b').length, 0);
+
+  // Wrong project cannot answer another project's dialog.
+  assert.equal(await store.respond('proj-b', dlg.dialogId, { accept: true, text: '1234' }), null);
+  assert.equal(store.list('proj-a').length, 1);
+
+  // Correct project answers cleanly.
+  const answered = await store.respond('proj-a', dlg.dialogId, { accept: true, text: '4242' });
+  assert.equal(answered?.dialogId, dlg.dialogId);
+  assert.deepEqual(received, { accept: true, text: '4242' });
+  assert.equal(store.hasBlocking('tab-1'), false);
+  assert.equal(store.list('proj-a').length, 0);
+
+  // Discarding a tab cancels open dialogs cleanly; beforeunload counts as blocking.
+  let cancelled: unknown = 'unset';
+  store.open({
+    projectId: 'proj-a',
+    tabId: 'tab-2',
+    kind: 'beforeunload',
+    origin: 'https://arxiv.org',
+    message: 'Leave?',
+    onRespond: answer => { cancelled = answer; },
+  });
+  assert.equal(store.hasBlocking('tab-2'), true);
+  store.discardForTab('tab-2');
+  assert.equal(cancelled, null);
+  assert.equal(store.hasBlocking('tab-2'), false);
+
+  // Notices drain once per project.
+  store.pushNotice('proj-a', 'File picker cancelled.');
+  assert.deepEqual(store.drainNotices('proj-a'), ['File picker cancelled.']);
+  assert.deepEqual(store.drainNotices('proj-a'), []);
+  store.dispose();
 });

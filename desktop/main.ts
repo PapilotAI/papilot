@@ -12,7 +12,7 @@ import { overleafSignIn } from './overleaf-sign-in.js';
 import { typelessControl } from './typeless-control.js';
 import { detectWindowButtons, windowButtonsArgument, type WindowButtons } from './window-buttons.js';
 import { isPopout, isZoom, popoutBounds, popoutPlaces, slimPopout, trafficLights } from './popout-windows.js';
-import { asBrowserBounds, BrowserManager, isValidBrowserKey, type BrowserTabAction } from './browser/index.js';
+import { asBrowserBounds, BrowserAutomation, BrowserBridgeServer, BrowserManager, isValidBrowserKey, readSafeDownloadPdf, resolveSafeDownloadPath, type BrowserTabAction } from './browser/index.js';
 
 const nix = process.env.PAPILOT_INSTALL_METHOD === 'nix';
 const packageUpdates = process.env.PAPILOT_DESKTOP_PACKAGE_UPDATES === '1' ||
@@ -23,6 +23,8 @@ if (process.platform === 'win32') app.setAppUserModelId('ai.papilot.desktop');
 if (process.env.PAPILOT_DESKTOP_DATA) app.setPath('userData', path.resolve(process.env.PAPILOT_DESKTOP_DATA));
 let window: BrowserWindow | null = null;
 let browser: BrowserManager | null = null;
+let browserAutomation: BrowserAutomation | null = null;
+let browserBridge: BrowserBridgeServer | null = null;
 let backend: ReturnType<typeof startBackend> | Awaited<ReturnType<typeof startWsl>> | undefined;
 let environment: Environment = { kind: 'native' };
 let quitting = false, stopping = false, stopped = false, switching = false, origin = '';
@@ -168,6 +170,10 @@ else {
   app.on('window-all-closed', () => { if (process.platform !== 'darwin') app.quit(); });
   app.on('before-quit', event => {
     quitting = true;
+    browserBridge?.close();
+    browserBridge = null;
+    browserAutomation?.dispose();
+    browserAutomation = null;
     browser?.dispose();
     browser = null;
     notifications.close();
@@ -274,6 +280,33 @@ else {
         }
       },
     });
+    browserAutomation = new BrowserAutomation({
+      manager: browser,
+      onControlChange: snapshot => {
+        if (window && !window.isDestroyed() && !window.webContents.isDestroyed()) {
+          window.webContents.send('papilot:browser:control', snapshot);
+        }
+      },
+      onDialogsChange: (projectId, dialogs) => {
+        if (window && !window.isDestroyed() && !window.webContents.isDestroyed()) {
+          window.webContents.send('papilot:browser:dialogs', { projectId, dialogs });
+        }
+      },
+      onRevealTab: (projectId, tabId) => {
+        if (window && !window.isDestroyed() && !window.webContents.isDestroyed()) {
+          window.webContents.send('papilot:browser:reveal-tab', { projectId, tabId });
+        }
+      },
+    });
+    let bridgeEndpoint: { url: string; token: string } | null = null;
+    if (environment.kind === 'native') {
+      browserBridge = new BrowserBridgeServer({
+        run: (projectId, turnId, request, signal) => browserAutomation!.run(projectId, turnId, request, signal),
+        releaseTurn: turnId => browserAutomation!.releaseTurn(turnId),
+      });
+      bridgeEndpoint = await browserBridge.start();
+    }
+    const MAX_LIBRARY_IMPORT_BYTES = 100 * 1024 * 1024;
     const VALID_BROWSER_ACTIONS = new Set<BrowserTabAction>(['back', 'forward', 'reload', 'stop']);
     ipcMain.handle('papilot:browser:list', (event, projectId: unknown) => {
       if (!appPage(event) || !browser || !isValidBrowserKey(projectId)) return { projectId: '', tabs: [], activeTabId: null };
@@ -322,6 +355,43 @@ else {
     ipcMain.handle('papilot:browser:downloads', (event, projectId: unknown) => {
       if (!appPage(event) || !browser) return [];
       return browser.listDownloads(isValidBrowserKey(projectId) ? projectId : undefined);
+    });
+    ipcMain.handle('papilot:browser:control-state', (event, projectId: unknown) => {
+      if (!appPage(event) || !browserAutomation || !isValidBrowserKey(projectId)) return { projectId: '', tabs: [] };
+      return browserAutomation.getControlSnapshot(projectId);
+    });
+    ipcMain.handle('papilot:browser:take-over', (event, projectId: unknown, tabId: unknown) => {
+      if (!appPage(event) || !browserAutomation || !isValidBrowserKey(projectId)) return { projectId: '', tabs: [] };
+      return browserAutomation.takeOver(projectId, isValidBrowserKey(tabId) ? tabId : undefined);
+    });
+    ipcMain.handle('papilot:browser:dialogs', (event, projectId: unknown) => {
+      if (!appPage(event) || !browserAutomation || !isValidBrowserKey(projectId)) return [];
+      return browserAutomation.getDialogs(projectId);
+    });
+    ipcMain.handle('papilot:browser:dialog-respond', async (event, projectId: unknown, dialogId: unknown, accept: unknown, text: unknown) => {
+      if (!appPage(event) || !browserAutomation || !isValidBrowserKey(projectId) || typeof dialogId !== 'string' || typeof accept !== 'boolean') {
+        return false;
+      }
+      return browserAutomation.respondDialog(projectId, dialogId, accept, typeof text === 'string' ? text : undefined);
+    });
+    ipcMain.handle('papilot:browser:show-download', (event, projectId: unknown, downloadId: unknown) => {
+      if (!appPage(event) || !browser || !isValidBrowserKey(projectId) || !isValidBrowserKey(downloadId)) return false;
+      const record = browser.getDownload(projectId, downloadId);
+      if (!record || record.status !== 'completed') return false;
+      const safePath = resolveSafeDownloadPath(app.getPath('downloads'), record.savePath);
+      if (!safePath) return false;
+      shell.showItemInFolder(safePath);
+      return true;
+    });
+    ipcMain.handle('papilot:browser:read-download', (event, projectId: unknown, downloadId: unknown) => {
+      if (!appPage(event) || !browser || !isValidBrowserKey(projectId) || !isValidBrowserKey(downloadId)) return null;
+      const record = browser.getDownload(projectId, downloadId);
+      if (!record || record.status !== 'completed') return null;
+      const isPdf = record.mimeType.toLowerCase().includes('pdf') || record.filename.toLowerCase().endsWith('.pdf') || Boolean(record.savePath?.toLowerCase().endsWith('.pdf'));
+      if (!isPdf) return null;
+      const bytes = readSafeDownloadPdf(app.getPath('downloads'), record.savePath, MAX_LIBRARY_IMPORT_BYTES);
+      if (!bytes) return null;
+      return { filename: record.filename || path.basename(record.savePath || 'download.pdf'), data: bytes };
     });
     ipcMain.on('papilot:window', (event, action: unknown) => {
       if (!window || event.sender !== window.webContents || event.senderFrame !== window.webContents.mainFrame) return;
@@ -413,6 +483,10 @@ else {
         env.PAPILOT_DESKTOP_ASSET_KEY = installerAssetKey;
       }
       if (directAssetKey) env.PAPILOT_DESKTOP_DIRECT_ASSET_KEY = directAssetKey;
+      if (bridgeEndpoint?.url && bridgeEndpoint.token) {
+        env.PAPILOT_BROWSER_BRIDGE_URL = bridgeEndpoint.url;
+        env.PAPILOT_BROWSER_BRIDGE_TOKEN = bridgeEndpoint.token;
+      }
       return env;
     };
     session.defaultSession.setPermissionRequestHandler((_contents, _permission, callback) => callback(false));

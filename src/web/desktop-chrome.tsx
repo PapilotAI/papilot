@@ -12,6 +12,10 @@ import type {
   CreateTabOptions,
   ProjectBrowserSnapshot,
 } from '../../desktop/browser/types.ts';
+import type {
+  BrowserControlSnapshot,
+  BrowserPendingDialog,
+} from '../../desktop/browser/protocol.ts';
 
 declare global {
   interface Window {
@@ -41,8 +45,17 @@ declare global {
         action(projectId: string, tabId: string, action: BrowserTabAction): Promise<BrowserTabState>;
         setLayout(layout: BrowserPanelLayout): Promise<void>;
         downloads(projectId?: string): Promise<BrowserDownloadRecord[]>;
+        controlState(projectId: string): Promise<BrowserControlSnapshot>;
+        takeOver(projectId: string, tabId?: string): Promise<BrowserControlSnapshot>;
+        dialogs(projectId: string): Promise<BrowserPendingDialog[]>;
+        respondDialog(projectId: string, dialogId: string, accept: boolean, text?: string): Promise<boolean>;
+        showDownload(projectId: string, downloadId: string): Promise<boolean>;
+        readDownload(projectId: string, downloadId: string): Promise<{ filename: string; data: Uint8Array } | null>;
         onState(listener: (snapshot: ProjectBrowserSnapshot) => void): () => void;
         onDownload(listener: (record: BrowserDownloadRecord) => void): () => void;
+        onControl(listener: (snapshot: BrowserControlSnapshot) => void): () => void;
+        onDialogs(listener: (payload: { projectId: string; dialogs: BrowserPendingDialog[] }) => void): () => void;
+        onRevealTab(listener: (payload: { projectId: string; tabId: string }) => void): () => void;
       };
     };
   }

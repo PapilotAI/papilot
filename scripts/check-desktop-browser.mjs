@@ -194,6 +194,16 @@ export async function checkDesktopBrowser(application, page, dataDir, screenshot
   assert.equal(completed.projectId, projectB);
   assert.equal(completed.tabId, dlTab.tabId);
   assert.match(fs.readFileSync(completed.savePath, 'utf8'), /^%PDF-1\.7/);
+  const pdfPayload = await page.evaluate(
+    ({ projectId, id }) => window.papilotDesktop.browser.readDownload(projectId, id),
+    { projectId: projectB, id: completed.id },
+  );
+  assert.ok(pdfPayload && pdfPayload.data && pdfPayload.data.length > 10, 'readDownload returns PDF bytes for owning project');
+  const crossPdf = await page.evaluate(
+    ({ projectId, id }) => window.papilotDesktop.browser.readDownload(projectId, id),
+    { projectId: projectA, id: completed.id },
+  );
+  assert.equal(crossPdf, null, 'readDownload rejects cross-project download IDs');
   await page.evaluate(({ projectId, tabId }) => window.papilotDesktop.browser.closeTab(projectId, tabId), { projectId: projectB, tabId: dlTab.tabId });
 
   return { fixture, projectA, projectB, tabAId: tabA.tabId, tabBId: tabB.tabId };

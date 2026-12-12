@@ -11,6 +11,7 @@ import {
   type WebContents,
 } from 'electron';
 import { attachDownloadHandler } from './downloads.js';
+import { BrowserProtocolError } from './protocol.js';
 import { BrowserDownloadStore, BrowserSessionStore } from './store.js';
 import {
   asBrowserFavicon,
@@ -68,6 +69,16 @@ export interface BrowserManagerOptions {
   onDownloadChange?: (record: BrowserDownloadRecord) => void;
 }
 
+export interface BrowserTabLiveInfo {
+  tabId: string;
+  projectId: string;
+  webContents: WebContents;
+  generation: number;
+  committed: boolean;
+  url: string;
+  title: string;
+}
+
 const ALLOWED_PERMISSIONS = new Set(['clipboard-sanitized-write', 'fullscreen']);
 const configuredSessions = new WeakSet<object>();
 
@@ -79,6 +90,8 @@ export class BrowserManager {
   private readonly popups = new Set<BrowserWindow>();
   private readonly popupOwners = new WeakMap<BrowserWindow, { projectId: string; tabId: string }>();
   private readonly frameHolds = new WeakMap<WebContents, number>();
+  private readonly webContentsListeners = new Set<(info: { projectId: string; tabId: string; contents: WebContents }) => void>();
+  private readonly tabClosedListeners = new Set<(info: { projectId: string; tabId: string }) => void>();
 
   private hostWindow: BrowserWindow | null = null;
   private detachHostListeners: (() => void) | null = null;
@@ -205,8 +218,6 @@ export class BrowserManager {
   private parkView(entry: TabEntry): void {
     const view = this.liveView(entry);
     if (!view || this.disposed) return;
-    this.detachHostListeners?.();
-    this.detachHostListeners = null;
     const host = this.liveHost();
     if (host && host.contentView.children.includes(view)) {
       const wasFocused = view.webContents.isFocused();
@@ -390,6 +401,9 @@ export class BrowserManager {
     contents.setZoomFactor(entry.state.zoomFactor);
 
     this.attachWebContentsHandlers(entry, contents, browserSession, cleanUa);
+    for (const listener of [...this.webContentsListeners]) {
+      try { listener({ projectId: entry.projectId, tabId: entry.tabId, contents }); } catch { /* ignore */ }
+    }
     this.parkView(entry);
 
     if (!skipRestore && !entry.hasNavigated && entry.restoreUrl && isAllowedBrowserUrl(entry.restoreUrl)) {
@@ -444,6 +458,11 @@ export class BrowserManager {
       const popupContents = child.webContents;
       popupContents.setUserAgent(cleanUa);
       popupContents.on('will-attach-webview', event => event.preventDefault());
+      popupContents.setWindowOpenHandler(({ url: nestedUrl, disposition }) => {
+        if (!isAllowedBrowserUrl(nestedUrl)) return { action: 'deny' };
+        void this.createTab(entry.projectId, { url: nestedUrl, background: disposition === 'background-tab' }).catch(() => {});
+        return { action: 'deny' };
+      });
       popupContents.on('will-navigate', (event, url) => {
         if (!isAllowedBrowserUrl(url)) event.preventDefault();
       });
@@ -483,7 +502,7 @@ export class BrowserManager {
       entry.committedGeneration = Math.max(entry.committedGeneration, entry.generation);
       if (isAllowedBrowserUrl(url)) {
         entry.restoreUrl = url;
-        entry.state = { ...entry.state, url, error: undefined };
+        entry.state = { ...entry.state, url, favicon: undefined, error: undefined };
       }
       syncHistoryFlags();
       this.persistTabPage(entry);
@@ -524,6 +543,7 @@ export class BrowserManager {
     });
 
     contents.on('did-stop-loading', () => {
+      entry.completeGeneration = Math.max(entry.completeGeneration, entry.generation);
       const url = contents.getURL();
       const title = contents.getTitle().slice(0, BROWSER_TITLE_MAX);
       entry.state = {
@@ -534,6 +554,7 @@ export class BrowserManager {
       };
       syncHistoryFlags();
       this.persistTabPage(entry);
+      this.settleLoadWaiters(entry);
       this.emitProjectState(entry.projectId);
     });
 
@@ -616,18 +637,28 @@ export class BrowserManager {
     }
   }
 
-  private async loadUrlIntoEntry(entry: TabEntry, url: string): Promise<BrowserTabState> {
+  private async loadUrlIntoEntry(entry: TabEntry, url: string, signal?: AbortSignal): Promise<BrowserTabState> {
     const view = this.ensureView(entry, true);
+    if (signal?.aborted) {
+      throw new BrowserProtocolError('OPERATION_ABORTED', 'Browser navigation was aborted.');
+    }
     entry.hasNavigated = true;
     entry.restoreUrl = url;
-    entry.state = { ...entry.state, url, error: undefined, loading: true };
+    entry.state = { ...entry.state, url, favicon: undefined, error: undefined, loading: true };
     this.persistTabPage(entry);
     this.emitProjectState(entry.projectId);
+    const onAbort = () => {
+      if (!view.webContents.isDestroyed()) view.webContents.stop();
+    };
+    signal?.addEventListener('abort', onAbort, { once: true });
     try {
       await view.webContents.loadURL(url);
     } catch (error) {
-      // Electron rejects loadURL with ERR_ABORTED (-3) on redirects or downloads.
+      // Electron rejects loadURL with ERR_ABORTED (-3) on redirects, downloads, or stop().
       const code = (error as { code?: string; errno?: number } | null)?.errno;
+      if (signal?.aborted) {
+        throw new BrowserProtocolError('OPERATION_ABORTED', 'Browser navigation was aborted.');
+      }
       if (code !== -3) {
         entry.state = {
           ...entry.state,
@@ -636,6 +667,8 @@ export class BrowserManager {
         };
         this.emitProjectState(entry.projectId);
       }
+    } finally {
+      signal?.removeEventListener('abort', onAbort);
     }
     return { ...entry.state };
   }
@@ -752,9 +785,7 @@ export class BrowserManager {
 
     const view = this.liveView(entry);
     if (view) {
-      this.detachHostListeners?.();
-    this.detachHostListeners = null;
-    const host = this.liveHost();
+      const host = this.liveHost();
       if (host && host.contentView.children.includes(view)) host.contentView.removeChildView(view);
       if (this.backgroundWindow && !this.backgroundWindow.isDestroyed() && this.backgroundWindow.contentView.children.includes(view)) {
         this.backgroundWindow.contentView.removeChildView(view);
@@ -766,15 +797,23 @@ export class BrowserManager {
 
     this.sessionStore.deleteTab(projectId, tabId);
     this.tabLayouts.delete(tabId);
+    for (const listener of [...this.tabClosedListeners]) {
+      try { listener({ projectId, tabId }); } catch { /* ignore */ }
+    }
     this.applyLayout();
     this.emitProjectState(projectId);
     return this.listProject(projectId);
   }
 
-  async navigate(projectId: string, tabId: string, address: string): Promise<BrowserTabState> {
+  async navigate(projectId: string, tabId: string, address: string, signal?: AbortSignal): Promise<BrowserTabState> {
     const entry = this.requireProjectEntry(projectId, tabId);
-    const url = normalizeBrowserAddress(address);
-    return this.loadUrlIntoEntry(entry, url);
+    let url: string;
+    try {
+      url = normalizeBrowserAddress(address);
+    } catch (error) {
+      throw new BrowserProtocolError('INVALID_REQUEST', error instanceof Error ? error.message : String(error));
+    }
+    return this.loadUrlIntoEntry(entry, url, signal);
   }
 
   tabAction(projectId: string, tabId: string, action: BrowserTabAction): BrowserTabState {
@@ -808,24 +847,24 @@ export class BrowserManager {
       : state === 'dom_ready'
         ? entry.domReadyGeneration >= targetGeneration
         : entry.completeGeneration >= targetGeneration;
-    if (already && !entry.state.loading) {
+    if (already && (state !== 'complete' || !entry.state.loading)) {
       return Promise.resolve({ ...entry.state });
     }
 
     return new Promise((resolve, reject) => {
       if (signal?.aborted) {
-        reject(new Error('Wait cancelled.'));
+        reject(new BrowserProtocolError('OPERATION_ABORTED', 'Wait cancelled.'));
         return;
       }
       const onAbort = () => {
         entry.waiters.delete(waiter);
         clearTimeout(waiter.timer);
-        reject(new Error('Wait cancelled.'));
+        reject(new BrowserProtocolError('OPERATION_ABORTED', 'Wait cancelled.'));
       };
       const timer = setTimeout(() => {
         entry.waiters.delete(waiter);
         waiter.cleanupAbort();
-        reject(new Error(`Timed out waiting for page load (${state}).`));
+        reject(new BrowserProtocolError('WAIT_TIMEOUT', `Timed out waiting for page load (${state}).`));
       }, Math.max(100, Math.min(120_000, timeoutMs)));
       const waiter: LoadWaiter = {
         state,
@@ -848,6 +887,41 @@ export class BrowserManager {
   getTabWebContents(projectId: string, tabId: string): WebContents {
     const entry = this.requireProjectEntry(projectId, tabId);
     return this.ensureView(entry).webContents;
+  }
+
+  getTabLiveInfo(projectId: string, tabId: string): BrowserTabLiveInfo {
+    const entry = this.requireProjectEntry(projectId, tabId);
+    const contents = this.ensureView(entry).webContents;
+    return {
+      tabId: entry.tabId,
+      projectId: entry.projectId,
+      webContents: contents,
+      generation: entry.generation,
+      committed: entry.committedGeneration >= entry.generation && entry.generation > 0,
+      url: entry.state.url,
+      title: entry.state.title,
+    };
+  }
+
+  onWebContentsCreated(listener: (info: { projectId: string; tabId: string; contents: WebContents }) => void): () => void {
+    this.webContentsListeners.add(listener);
+    for (const entry of this.entries.values()) {
+      const view = this.liveView(entry);
+      if (view) {
+        try { listener({ projectId: entry.projectId, tabId: entry.tabId, contents: view.webContents }); } catch { /* ignore */ }
+      }
+    }
+    return () => { this.webContentsListeners.delete(listener); };
+  }
+
+  onTabClosed(listener: (info: { projectId: string; tabId: string }) => void): () => void {
+    this.tabClosedListeners.add(listener);
+    return () => { this.tabClosedListeners.delete(listener); };
+  }
+
+  getDownload(projectId: string, downloadId: string): BrowserDownloadRecord | null {
+    if (!isValidBrowserKey(projectId) || !isValidBrowserKey(downloadId)) return null;
+    return this.downloadStore.list(projectId).find(item => item.id === downloadId) ?? null;
   }
 
   /**

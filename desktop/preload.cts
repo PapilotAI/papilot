@@ -89,6 +89,15 @@ contextBridge.exposeInMainWorld('papilotDesktop', {
     setLayout: (layout: { projectId: string | null; tabId: string | null; visible: boolean; occluded?: boolean; bounds: { x: number; y: number; width: number; height: number } }) =>
       ipcRenderer.invoke('papilot:browser:set-layout', layout),
     downloads: (projectId?: string) => ipcRenderer.invoke('papilot:browser:downloads', projectId),
+    controlState: (projectId: string) => ipcRenderer.invoke('papilot:browser:control-state', projectId),
+    takeOver: (projectId: string, tabId?: string) => ipcRenderer.invoke('papilot:browser:take-over', projectId, tabId),
+    dialogs: (projectId: string) => ipcRenderer.invoke('papilot:browser:dialogs', projectId),
+    respondDialog: (projectId: string, dialogId: string, accept: boolean, text?: string) =>
+      ipcRenderer.invoke('papilot:browser:dialog-respond', projectId, dialogId, accept, text),
+    showDownload: (projectId: string, downloadId: string) =>
+      ipcRenderer.invoke('papilot:browser:show-download', projectId, downloadId),
+    readDownload: (projectId: string, downloadId: string) =>
+      ipcRenderer.invoke('papilot:browser:read-download', projectId, downloadId),
     onState: (listener: (snapshot: unknown) => void) => {
       const receive = (_event: IpcRendererEvent, snapshot: unknown) => listener(snapshot);
       ipcRenderer.on('papilot:browser:state', receive);
@@ -98,6 +107,21 @@ contextBridge.exposeInMainWorld('papilotDesktop', {
       const receive = (_event: IpcRendererEvent, record: unknown) => listener(record);
       ipcRenderer.on('papilot:browser:download', receive);
       return () => { ipcRenderer.off('papilot:browser:download', receive); };
+    },
+    onControl: (listener: (snapshot: unknown) => void) => {
+      const receive = (_event: IpcRendererEvent, snapshot: unknown) => listener(snapshot);
+      ipcRenderer.on('papilot:browser:control', receive);
+      return () => { ipcRenderer.off('papilot:browser:control', receive); };
+    },
+    onDialogs: (listener: (payload: unknown) => void) => {
+      const receive = (_event: IpcRendererEvent, payload: unknown) => listener(payload);
+      ipcRenderer.on('papilot:browser:dialogs', receive);
+      return () => { ipcRenderer.off('papilot:browser:dialogs', receive); };
+    },
+    onRevealTab: (listener: (payload: unknown) => void) => {
+      const receive = (_event: IpcRendererEvent, payload: unknown) => listener(payload);
+      ipcRenderer.on('papilot:browser:reveal-tab', receive);
+      return () => { ipcRenderer.off('papilot:browser:reveal-tab', receive); };
     },
   },
 });

@@ -58,6 +58,67 @@ export function reserveDownloadPath(directory: string, rawFilename: string): Res
   return { savePath: destination, release };
 }
 
+const PDF_MAGIC = Buffer.from('%PDF-');
+
+/**
+ * Resolves a tracked download path only if it is a real regular file (not a
+ * symlink) located strictly inside the resolved downloads directory.
+ */
+export function resolveSafeDownloadPath(downloadsDir: string, savePath: string | null | undefined): string | null {
+  if (typeof savePath !== 'string' || !path.isAbsolute(savePath)) return null;
+  try {
+    const root = fs.realpathSync(downloadsDir);
+    const lstat = fs.lstatSync(savePath);
+    if (!lstat.isFile() || lstat.isSymbolicLink()) return null;
+    const real = fs.realpathSync(savePath);
+    const rel = path.relative(root, real);
+    if (!rel || rel.startsWith('..') || path.isAbsolute(rel)) return null;
+    return real;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Reads a completed downloaded PDF safely without symlink traversal or TOCTOU
+ * size races, verifying the file resides in `downloadsDir` and begins with a
+ * valid `%PDF-` header.
+ */
+export function readSafeDownloadPdf(
+  downloadsDir: string,
+  savePath: string | null | undefined,
+  maxBytes: number,
+): Uint8Array | null {
+  const safePath = resolveSafeDownloadPath(downloadsDir, savePath);
+  if (!safePath) return null;
+  const flags = fs.constants.O_RDONLY | (typeof fs.constants.O_NOFOLLOW === 'number' ? fs.constants.O_NOFOLLOW : 0);
+  let fd: number | null = null;
+  try {
+    fd = fs.openSync(safePath, flags);
+    const stat = fs.fstatSync(fd);
+    if (!stat.isFile() || stat.size <= 0 || stat.size > maxBytes) return null;
+    const buffer = Buffer.allocUnsafe(stat.size);
+    let offset = 0;
+    while (offset < stat.size) {
+      const read = fs.readSync(fd, buffer, offset, stat.size - offset, offset);
+      if (read === 0) break;
+      offset += read;
+    }
+    if (offset < PDF_MAGIC.length) return null;
+    const slice = offset === stat.size ? buffer : buffer.subarray(0, offset);
+    // Standard PDF files begin with `%PDF-` within the first 1024 bytes.
+    const head = slice.subarray(0, Math.min(slice.length, 1024));
+    if (head.indexOf(PDF_MAGIC) < 0) return null;
+    return new Uint8Array(slice.buffer, slice.byteOffset, slice.byteLength);
+  } catch {
+    return null;
+  } finally {
+    if (fd !== null) {
+      try { fs.closeSync(fd); } catch { /* ignore */ }
+    }
+  }
+}
+
 export interface DownloadHandlerOptions {
   downloadsDir: () => string;
   store: BrowserDownloadStore;
