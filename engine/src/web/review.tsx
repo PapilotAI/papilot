@@ -911,7 +911,10 @@ export function ReviewApp({
     )
       return;
     const scoped = focused !== undefined || changes.length !== stops[current]?.units.length;
-    const scope = (ids: string[]) => commentScope(ids.map(id => units.get(id)!).filter(Boolean));
+    const scope = (ids: string[]) => {
+      const found = ids.map(id => units.get(id)!).filter(Boolean);
+      return found.length ? commentScope(found) : undefined;
+    };
     // The whole change's place and text, for a host whose view has no change
     // card to read them from, such as the side-by-side pages.
     const event = new CustomEvent('papilot:review:comment', { cancelable: true, detail: {
