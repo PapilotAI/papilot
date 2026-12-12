@@ -96,7 +96,8 @@ import { UsageSummary, type RefreshUsage } from './usage.tsx';
 import { dispatchRegisteredChangesUndo, dispatchRegisteredReviewUndo, useUndoRouter, type UndoDirection, type UndoResult } from './undo-router.ts';
 import { NOTE_RETURN_HISTORY, NoteResultsProvider } from './note-results.tsx';
 import { PanelGroups, usePanelLayout, type PanelTab } from './panel-groups.tsx';
-import { chatTab, chatTask, frontTab, groupOf, NEW_TASK, openTab, SOURCE, TASK_SOURCE } from './panel-layout.ts';
+import { BROWSER, chatTab, chatTask, frontTab, groupOf, NEW_TASK, openTab, SOURCE, TASK_SOURCE } from './panel-layout.ts';
+import { BrowserPanel } from './browser-panel.tsx';
 import { POPOUT_VISIBILITY, focusedDocument, popoutFocused, popoutVisible } from './popout-window.ts';
 import { RepositoryFilesMenu } from './repository-files.tsx';
 import { OverleafLinkDialog, OverleafPanel, OverleafRow } from './overleaf.tsx';
@@ -1184,6 +1185,8 @@ function App() {
   // lasts until Papilot is closed, so one switch never changes the default.
   // The side panels: New task, the source editors and chats, as tab groups.
   const panels = usePanelLayout();
+  const desktopBrowser = Boolean(window.papilotDesktop?.browser);
+  const [browserOpen, setBrowserOpen] = useState(() => desktopBrowser && Boolean(groupOf(panels.layout, BROWSER)));
   const narrow = useMedia('(max-width: 900px)'), mobile = useMedia('(max-width: 680px)');
   const [mobileTab, setMobileTab] = useState('review');
   const layoutTransition = useRef<ViewTransition | null>(null);
@@ -2430,6 +2433,7 @@ function App() {
     if (tab === NEW_TASK) return true;
     if (tab === SOURCE) return Boolean(manuscriptSource.tab && manuscriptSource.panel);
     if (tab === TASK_SOURCE) return Boolean(task && taskSource.tab && taskSource.panel);
+    if (tab === BROWSER) return desktopBrowser && browserOpen;
     const id = chatTask(tab), item = id ? state?.tasks.find(other => other.id === id) : undefined;
     return Boolean(item && project && item.projectId === project.id && item.mode !== 'citations');
   };
@@ -2852,12 +2856,24 @@ function App() {
   const sourceTab = (edit: typeof manuscriptSource, id: string, title?: string): PanelTab[] => edit.tab && edit.panel ? [{
     id, label: edit.tab.name, title: title || edit.tab.file || t('Edit source'), icon: 'toolSource', dirty: edit.tab.dirty || edit.tab.saving, onClose: edit.close, keep: true, popOut: edit.popOut, content: edit.panel,
   }] : [];
+  const browserGroup = groupOf(panels.layout, BROWSER);
+  const browserVisible = Boolean(
+    desktopBrowser && browserOpen && panelsShown && !mobile && browserGroup && inFront(BROWSER)
+    && !panels.popouts[browserGroup.id]
+    && !panels.hidden
+    && (narrow || !panels.filled || panels.filled === browserGroup.id)
+  );
   const panelTabs: PanelTab[] = panelsShown && project ? [
     { id: NEW_TASK, label: t('New task'), icon: 'compose', pinned: true, keep: true, attributes: { 'data-task-home': '' },
       badge: noteSelection.selected.length > 0 ? <span className="count" aria-hidden="true">{noteSelection.selected.length}</span> : undefined,
       content: newTaskPanel(<TaskNotes key={project.id} cards={taskCards} controller={taskNotes} notes={shownManuscript?.annotations || []} currentKey={shownManuscript?.build.key} actions={noteActions} onShow={showManuscriptNote}/>) },
     ...sourceTab(manuscriptSource, SOURCE),
     ...task ? sourceTab(taskSource, TASK_SOURCE, taskSource.tab ? `${taskSource.tab.file} · ${task.title}` : undefined) : [],
+    ...desktopBrowser && browserOpen ? [{
+      id: BROWSER, label: t('Browser'), icon: 'globe', keep: true,
+      onClose: () => { setBrowserOpen(false); panels.close(BROWSER); },
+      content: <BrowserPanel projectId={project.id} visible={browserVisible}/>,
+    }] : [],
     ...openChats.map(item => ({ id: chatTab(item.id), label: item.title, title: item.title, icon: 'chat', onClose: () => panels.close(chatTab(item.id)), 
       badge: requestsByTask.has(item.id) || item.status === 'waiting_input' ? <i className="attention-dot" role="img" aria-label={t('Needs your reply')}/>
         : item.status === 'queued' || (item.status === 'building' && activeReviewJob(item)?.status === 'queued') ? <span className="panel-tab-queued" role="img" aria-label={t('Queued')}/>
@@ -2868,6 +2884,11 @@ function App() {
   // Beside the page's own tools: hiding the panels, and bringing their
   // windows forward.
   const panelControls = !mobile && panelsShown && <>
+    {desktopBrowser && <button type="button" className="icon-button panel-toggle" aria-label={t('Browser')} title={t('Browser')} aria-pressed={browserVisible}
+      onClick={() => {
+        if (browserVisible) { setBrowserOpen(false); panels.close(BROWSER); }
+        else { setBrowserOpen(true); panels.reveal(BROWSER); }
+      }}><Icon name="globe" size={18}/></button>}
     {Object.keys(panels.popouts).length > 0 && <button type="button" className="icon-button panel-toggle" aria-label={t('Show panel window')} title={t('Show panel window')} onClick={panels.showWindows}><Icon name="external" size={18}/></button>}
     <button type="button" className="icon-button panel-toggle" data-panel-toggle aria-label={panels.hidden ? t('Show panels') : t('Hide panels')} title={panels.hidden ? t('Show panels') : t('Hide panels')} aria-expanded={!panels.hidden}
       onClick={() => panels.setHidden(!panels.hidden)}><Icon name={panels.hidden ? 'panelExpand' : 'panelCollapse'} size={18}/></button>

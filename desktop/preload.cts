@@ -74,6 +74,32 @@ contextBridge.exposeInMainWorld('papilotDesktop', {
     ipcRenderer.on('papilot:open-folder', receive);
     return () => { ipcRenderer.off('papilot:open-folder', receive); };
   },
+  browser: {
+    list: (projectId: string) => ipcRenderer.invoke('papilot:browser:list', projectId),
+    createTab: (projectId: string, options?: { url?: string; background?: boolean }) =>
+      ipcRenderer.invoke('papilot:browser:create-tab', projectId, options),
+    selectTab: (projectId: string, tabId: string) =>
+      ipcRenderer.invoke('papilot:browser:select-tab', projectId, tabId),
+    closeTab: (projectId: string, tabId: string) =>
+      ipcRenderer.invoke('papilot:browser:close-tab', projectId, tabId),
+    navigate: (projectId: string, tabId: string, address: string) =>
+      ipcRenderer.invoke('papilot:browser:navigate', projectId, tabId, address),
+    action: (projectId: string, tabId: string, action: 'back' | 'forward' | 'reload' | 'stop') =>
+      ipcRenderer.invoke('papilot:browser:action', projectId, tabId, action),
+    setLayout: (layout: { projectId: string | null; tabId: string | null; visible: boolean; occluded?: boolean; bounds: { x: number; y: number; width: number; height: number } }) =>
+      ipcRenderer.invoke('papilot:browser:set-layout', layout),
+    downloads: (projectId?: string) => ipcRenderer.invoke('papilot:browser:downloads', projectId),
+    onState: (listener: (snapshot: unknown) => void) => {
+      const receive = (_event: IpcRendererEvent, snapshot: unknown) => listener(snapshot);
+      ipcRenderer.on('papilot:browser:state', receive);
+      return () => { ipcRenderer.off('papilot:browser:state', receive); };
+    },
+    onDownload: (listener: (record: unknown) => void) => {
+      const receive = (_event: IpcRendererEvent, record: unknown) => listener(record);
+      ipcRenderer.on('papilot:browser:download', receive);
+      return () => { ipcRenderer.off('papilot:browser:download', receive); };
+    },
+  },
 });
 
 // Apply the saved interface size before the page first paints, so the window

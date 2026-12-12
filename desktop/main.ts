@@ -12,6 +12,7 @@ import { overleafSignIn } from './overleaf-sign-in.js';
 import { typelessControl } from './typeless-control.js';
 import { detectWindowButtons, windowButtonsArgument, type WindowButtons } from './window-buttons.js';
 import { isPopout, isZoom, popoutBounds, popoutPlaces, slimPopout, trafficLights } from './popout-windows.js';
+import { asBrowserBounds, BrowserManager, isValidBrowserKey, type BrowserTabAction } from './browser/index.js';
 
 const nix = process.env.PAPILOT_INSTALL_METHOD === 'nix';
 const packageUpdates = process.env.PAPILOT_DESKTOP_PACKAGE_UPDATES === '1' ||
@@ -21,6 +22,7 @@ app.setName('Papilot');
 if (process.platform === 'win32') app.setAppUserModelId('ai.papilot.desktop');
 if (process.env.PAPILOT_DESKTOP_DATA) app.setPath('userData', path.resolve(process.env.PAPILOT_DESKTOP_DATA));
 let window: BrowserWindow | null = null;
+let browser: BrowserManager | null = null;
 let backend: ReturnType<typeof startBackend> | Awaited<ReturnType<typeof startWsl>> | undefined;
 let environment: Environment = { kind: 'native' };
 let quitting = false, stopping = false, stopped = false, switching = false, origin = '';
@@ -143,7 +145,13 @@ function showWindow() {
     if (process.platform === 'darwin' && !quitting) { event.preventDefault(); window?.hide(); }
   });
   // Destroying skips a pop-out's close event, so its place is saved first.
-  window.on('closed', () => { window = null; for (const [child, remember] of popouts) { remember(); child.destroy(); } });
+  window.on('closed', () => {
+    const closedWindow = window;
+    window = null;
+    if (closedWindow) browser?.detachHost(closedWindow);
+    for (const [child, remember] of popouts) { remember(); child.destroy(); }
+  });
+  browser?.attachHost(window);
   window.once('ready-to-show', () => window?.show());
   void window.loadURL(origin).catch(error => { if (!quitting) dialog.showErrorBox('Could not open Papilot', String(error)); });
 }
@@ -160,6 +168,8 @@ else {
   app.on('window-all-closed', () => { if (process.platform !== 'darwin') app.quit(); });
   app.on('before-quit', event => {
     quitting = true;
+    browser?.dispose();
+    browser = null;
     notifications.close();
     if (stopped || !backend) return;
     event.preventDefault();
@@ -248,6 +258,70 @@ else {
     ipcMain.on('papilot:zoomed', (event, factor: unknown) => {
       if (!window || event.sender !== window.webContents || event.senderFrame !== window.webContents.mainFrame || !isZoom(factor)) return;
       for (const child of popouts.keys()) if (!child.isDestroyed()) { child.webContents.setZoomFactor(factor); if (slimPopouts.has(child)) child.setWindowButtonPosition(trafficLights(factor)); }
+      browser?.syncHostZoom();
+    });
+    browser = new BrowserManager({
+      userDataDir: data,
+      downloadsDir: () => app.getPath('downloads'),
+      onProjectStateChange: snapshot => {
+        if (window && !window.isDestroyed() && !window.webContents.isDestroyed()) {
+          window.webContents.send('papilot:browser:state', snapshot);
+        }
+      },
+      onDownloadChange: record => {
+        if (window && !window.isDestroyed() && !window.webContents.isDestroyed()) {
+          window.webContents.send('papilot:browser:download', record);
+        }
+      },
+    });
+    const VALID_BROWSER_ACTIONS = new Set<BrowserTabAction>(['back', 'forward', 'reload', 'stop']);
+    ipcMain.handle('papilot:browser:list', (event, projectId: unknown) => {
+      if (!appPage(event) || !browser || !isValidBrowserKey(projectId)) return { projectId: '', tabs: [], activeTabId: null };
+      return browser.listProject(projectId);
+    });
+    ipcMain.handle('papilot:browser:create-tab', async (event, projectId: unknown, options: unknown) => {
+      if (!appPage(event) || !browser || !isValidBrowserKey(projectId)) throw new Error('Invalid browser request.');
+      const raw = options && typeof options === 'object' ? options as Record<string, unknown> : {};
+      return browser.createTab(projectId, {
+        ...(typeof raw.url === 'string' ? { url: raw.url } : {}),
+        ...(typeof raw.background === 'boolean' ? { background: raw.background } : {}),
+      });
+    });
+    ipcMain.handle('papilot:browser:select-tab', (event, projectId: unknown, tabId: unknown) => {
+      if (!appPage(event) || !browser || !isValidBrowserKey(projectId) || !isValidBrowserKey(tabId)) throw new Error('Invalid browser request.');
+      return browser.selectTab(projectId, tabId);
+    });
+    ipcMain.handle('papilot:browser:close-tab', (event, projectId: unknown, tabId: unknown) => {
+      if (!appPage(event) || !browser || !isValidBrowserKey(projectId) || !isValidBrowserKey(tabId)) throw new Error('Invalid browser request.');
+      return browser.closeTab(projectId, tabId);
+    });
+    ipcMain.handle('papilot:browser:navigate', async (event, projectId: unknown, tabId: unknown, address: unknown) => {
+      if (!appPage(event) || !browser || !isValidBrowserKey(projectId) || !isValidBrowserKey(tabId) || typeof address !== 'string') {
+        throw new Error('Invalid browser request.');
+      }
+      return browser.navigate(projectId, tabId, address);
+    });
+    ipcMain.handle('papilot:browser:action', (event, projectId: unknown, tabId: unknown, action: unknown) => {
+      if (!appPage(event) || !browser || !isValidBrowserKey(projectId) || !isValidBrowserKey(tabId) || !VALID_BROWSER_ACTIONS.has(action as BrowserTabAction)) {
+        throw new Error('Invalid browser request.');
+      }
+      return browser.tabAction(projectId, tabId, action as BrowserTabAction);
+    });
+    ipcMain.handle('papilot:browser:set-layout', (event, rawLayout: unknown) => {
+      if (!appPage(event) || !browser || !rawLayout || typeof rawLayout !== 'object') return;
+      const raw = rawLayout as Record<string, unknown>;
+      const bounds = asBrowserBounds(raw.bounds) ?? { x: 0, y: 0, width: 0, height: 0 };
+      browser.setPanelLayout({
+        projectId: isValidBrowserKey(raw.projectId) ? raw.projectId : null,
+        tabId: isValidBrowserKey(raw.tabId) ? raw.tabId : null,
+        visible: raw.visible === true,
+        occluded: raw.occluded === true,
+        bounds,
+      });
+    });
+    ipcMain.handle('papilot:browser:downloads', (event, projectId: unknown) => {
+      if (!appPage(event) || !browser) return [];
+      return browser.listDownloads(isValidBrowserKey(projectId) ? projectId : undefined);
     });
     ipcMain.on('papilot:window', (event, action: unknown) => {
       if (!window || event.sender !== window.webContents || event.senderFrame !== window.webContents.mainFrame) return;

@@ -4,6 +4,14 @@ import type { ReactNode } from 'react';
 import { t } from './i18n.ts';
 import type { TypelessStatus } from '../../desktop/typeless-control.ts';
 import type { WindowButton, WindowButtons } from '../../desktop/window-buttons.ts';
+import type {
+  BrowserDownloadRecord,
+  BrowserPanelLayout,
+  BrowserTabAction,
+  BrowserTabState,
+  CreateTabOptions,
+  ProjectBrowserSnapshot,
+} from '../../desktop/browser/types.ts';
 
 declare global {
   interface Window {
@@ -24,6 +32,18 @@ declare global {
       setZoom?(factor: number): void;
       onZoom?(listener: (direction: 'in' | 'out' | 'reset') => void): () => void;
       onNavigate?(listener: (direction: 'back' | 'forward') => void): () => void;
+      browser?: {
+        list(projectId: string): Promise<ProjectBrowserSnapshot>;
+        createTab(projectId: string, options?: CreateTabOptions): Promise<BrowserTabState>;
+        selectTab(projectId: string, tabId: string): Promise<ProjectBrowserSnapshot>;
+        closeTab(projectId: string, tabId: string): Promise<ProjectBrowserSnapshot>;
+        navigate(projectId: string, tabId: string, address: string): Promise<BrowserTabState>;
+        action(projectId: string, tabId: string, action: BrowserTabAction): Promise<BrowserTabState>;
+        setLayout(layout: BrowserPanelLayout): Promise<void>;
+        downloads(projectId?: string): Promise<BrowserDownloadRecord[]>;
+        onState(listener: (snapshot: ProjectBrowserSnapshot) => void): () => void;
+        onDownload(listener: (record: BrowserDownloadRecord) => void): () => void;
+      };
     };
   }
 }

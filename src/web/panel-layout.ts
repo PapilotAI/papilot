@@ -25,6 +25,8 @@ export const NEW_TASK = 'new';
 export const SOURCE = 'source';
 /** The open task's source editor. */
 export const TASK_SOURCE = 'task-source';
+/** The desktop app's built-in academic browser (per-document tabs, shared login). */
+export const BROWSER = 'browser';
 export const chatTab = (taskId: string) => 'chat:' + taskId;
 export const chatTask = (tab: string) => tab.startsWith('chat:') ? tab.slice(5) : null;
 
