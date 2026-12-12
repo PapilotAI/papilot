@@ -252,7 +252,7 @@ export async function relocate(file: string, from: string, to: string, encoding?
     let decodedSynctex = false;
     if (isSynctex && codecFn && legacyDecoder && current.some((byte) => byte >= 0x80)) {
       // Resolve legacy Windows SyncTeX encoding (including valid-UTF-8-looking
-      // GBK names such as D0 A1 for U+5C0F) before writing a UTF-8 destination prefix.
+      // GBK names such as D0 A1 = 小) before writing a UTF-8 destination prefix.
       const fromLower = cleanFrom.toLowerCase() + "/";
       const matchInput = (input: string) => {
         const normalized = input.replaceAll("\\", "/");

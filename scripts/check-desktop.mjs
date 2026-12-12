@@ -551,10 +551,14 @@ try {
     await dismissInitialSetup(moved);
     if (process.platform !== 'darwin') {
       await checkWindowsHitRegions(application, moved);
-      const closed = application.waitForEvent('close');
-      await moved.getByRole('button', { name: /^(Close window|关闭窗口)$/ }).click();
-      await closed;
       const movedOrigin = new URL(moved.url()).origin;
+      const closed = application.waitForEvent('close', { timeout: 30000 });
+      const close = moved.getByRole('button', { name: /^(Close window|关闭窗口)$/ });
+      // The window can disappear before Playwright acknowledges the click.
+      await close.click().catch(error => {
+        if (!moved.isClosed() || !String(error).includes('has been closed')) throw error;
+      });
+      await closed;
       await assert.rejects(fetch(`${movedOrigin}/api/health`, { signal: AbortSignal.timeout(5000) }), 'Closing the window stops the backend');
     } else await application.close();
     application = null;
