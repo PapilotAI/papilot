@@ -115,10 +115,16 @@ export function AccountSettingsPage({
   getRelayTokenRef.current = auth.getRelayToken;
   const editingProfileRef = useRef(editingProfile);
   editingProfileRef.current = editingProfile;
+  const activeAccountIdRef = useRef<string | null>(auth.user?.id ?? null);
+  activeAccountIdRef.current = auth.user?.id ?? null;
   const loadSeqRef = useRef(0);
+  const mutationEpochRef = useRef(0);
 
-  const syncUserCache = useCallback(async (updated: RelayAccountProfile) => {
+  const syncUserCache = useCallback(async (updated: RelayAccountProfile, expectedUserId: string | null) => {
+    const targetId = expectedUserId || updated.id || null;
+    if (!targetId || activeAccountIdRef.current !== targetId) return;
     await auth.updateUser?.({
+      id: targetId,
       name: updated.name,
       email: updated.email ?? '',
       imageUrl: updated.imageUrl,
@@ -130,20 +136,21 @@ export function AccountSettingsPage({
       setLoading(false);
       return;
     }
+    const initiatingUserId = auth.user?.id ?? null;
     const seq = ++loadSeqRef.current;
     if (!silent) setLoading(true);
     setError('');
     try {
-      const token = await getRelayTokenRef.current(connect.clerkJwtTemplate);
+      const token = await getRelayTokenRef.current(connect.clerkJwtTemplate, initiatingUserId ?? undefined);
       const data = await getRelayAccountProfile(connect.relayUrl, token);
-      if (loadSeqRef.current !== seq) return;
+      if (loadSeqRef.current !== seq || activeAccountIdRef.current !== initiatingUserId) return;
       setProfile(data);
       if (!editingProfileRef.current) {
         setFirstName(data.firstName ?? '');
         setLastName(data.lastName ?? '');
       }
     } catch (e) {
-      if (loadSeqRef.current !== seq) return;
+      if (loadSeqRef.current !== seq || activeAccountIdRef.current !== initiatingUserId) return;
       setError(e instanceof Error ? e.message : String(e));
     } finally {
       if (!silent && loadSeqRef.current === seq) setLoading(false);
@@ -151,6 +158,18 @@ export function AccountSettingsPage({
   }, [auth.signedIn, auth.user?.id, connect.relayUrl, connect.clerkJwtTemplate]);
 
   useEffect(() => {
+    mutationEpochRef.current += 1;
+    setProfile(null);
+    setFirstName('');
+    setLastName('');
+    setNewEmail('');
+    setVerifyCode('');
+    setError('');
+    setNotice('');
+    setSaving(false);
+    setEmailBusy(false);
+    setConnectingProvider(null);
+    setDisconnectingId(null);
     setConfirmDelete(false);
     setAddingEmail(false);
     setVerifyingEmail(null);
@@ -162,7 +181,10 @@ export function AccountSettingsPage({
     if (auth.loaded && auth.signedIn) {
       void load();
     }
-    return () => { loadSeqRef.current += 1; };
+    return () => {
+      loadSeqRef.current += 1;
+      mutationEpochRef.current += 1;
+    };
   }, [auth.loaded, auth.signedIn, auth.user?.id, load]);
 
   useEffect(() => {
@@ -211,24 +233,29 @@ export function AccountSettingsPage({
   async function handleSaveName(event: FormEvent) {
     event.preventDefault();
     if (!dirty || saving) return;
+    const initiatingUserId = profile?.id || auth.user?.id || null;
+    const epoch = mutationEpochRef.current;
+    const isCurrent = () =>
+      mutationEpochRef.current === epoch && (!initiatingUserId || activeAccountIdRef.current === initiatingUserId);
     setSaving(true);
     setError('');
     setNotice('');
     try {
-      const token = await auth.getRelayToken(connect.clerkJwtTemplate, profile?.id || auth.user?.id);
+      const token = await auth.getRelayToken(connect.clerkJwtTemplate, initiatingUserId ?? undefined);
       const updated = await updateRelayAccountProfile(connect.relayUrl, token, {
         firstName: firstName.trim(),
         lastName: lastName.trim(),
       });
+      if (!isCurrent()) return;
       setProfile(updated);
       setFirstName(updated.firstName ?? '');
       setLastName(updated.lastName ?? '');
       setEditingProfile(false);
-      await syncUserCache(updated);
+      await syncUserCache(updated, initiatingUserId);
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
+      if (isCurrent()) setError(e instanceof Error ? e.message : String(e));
     } finally {
-      setSaving(false);
+      if (mutationEpochRef.current === epoch) setSaving(false);
     }
   }
 
@@ -236,110 +263,142 @@ export function AccountSettingsPage({
     event.preventDefault();
     const trimmed = newEmail.trim();
     if (!trimmed || emailBusy) return;
+    const initiatingUserId = profile?.id || auth.user?.id || null;
+    const epoch = mutationEpochRef.current;
+    const isCurrent = () =>
+      mutationEpochRef.current === epoch && (!initiatingUserId || activeAccountIdRef.current === initiatingUserId);
     setEmailBusy(true);
     setError('');
     setNotice('');
     try {
-      const token = await auth.getRelayToken(connect.clerkJwtTemplate, profile?.id || auth.user?.id);
+      const token = await auth.getRelayToken(connect.clerkJwtTemplate, initiatingUserId ?? undefined);
       const result = await addRelayAccountEmail(connect.relayUrl, token, trimmed);
+      if (!isCurrent()) return;
       setProfile(result.profile);
       setAddingEmail(false);
       setNewEmail('');
       setVerifyingEmail({ id: result.emailId, email: trimmed });
       setVerifyCode('');
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
+      if (isCurrent()) setError(e instanceof Error ? e.message : String(e));
     } finally {
-      setEmailBusy(false);
+      if (mutationEpochRef.current === epoch) setEmailBusy(false);
     }
   }
 
   async function handleVerifyEmail(event: FormEvent) {
     event.preventDefault();
     if (!verifyingEmail || !verifyCode.trim() || emailBusy) return;
+    const initiatingUserId = profile?.id || auth.user?.id || null;
+    const epoch = mutationEpochRef.current;
+    const isCurrent = () =>
+      mutationEpochRef.current === epoch && (!initiatingUserId || activeAccountIdRef.current === initiatingUserId);
     setEmailBusy(true);
     setError('');
     setNotice('');
     try {
-      const token = await auth.getRelayToken(connect.clerkJwtTemplate, profile?.id || auth.user?.id);
+      const token = await auth.getRelayToken(connect.clerkJwtTemplate, initiatingUserId ?? undefined);
       const updated = await verifyRelayAccountEmail(
         connect.relayUrl,
         token,
         verifyingEmail.id,
         verifyCode.trim(),
       );
+      if (!isCurrent()) return;
       setProfile(updated);
       setVerifyingEmail(null);
       setVerifyCode('');
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
+      if (isCurrent()) setError(e instanceof Error ? e.message : String(e));
     } finally {
-      setEmailBusy(false);
+      if (mutationEpochRef.current === epoch) setEmailBusy(false);
     }
   }
 
   async function handleResendEmailCode(emailId: string) {
     if (emailBusy) return;
+    const initiatingUserId = profile?.id || auth.user?.id || null;
+    const epoch = mutationEpochRef.current;
+    const isCurrent = () =>
+      mutationEpochRef.current === epoch && (!initiatingUserId || activeAccountIdRef.current === initiatingUserId);
     setEmailBusy(true);
     setError('');
     setNotice('');
     try {
-      const token = await auth.getRelayToken(connect.clerkJwtTemplate, profile?.id || auth.user?.id);
+      const token = await auth.getRelayToken(connect.clerkJwtTemplate, initiatingUserId ?? undefined);
       await resendRelayAccountEmailCode(connect.relayUrl, token, emailId);
-      setNotice(t('Verification code sent.'));
+      if (isCurrent()) setNotice(t('Verification code sent.'));
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
+      if (isCurrent()) setError(e instanceof Error ? e.message : String(e));
     } finally {
-      setEmailBusy(false);
+      if (mutationEpochRef.current === epoch) setEmailBusy(false);
     }
   }
 
   async function handleSetPrimaryEmail(emailId: string) {
     if (emailBusy) return;
+    const initiatingUserId = profile?.id || auth.user?.id || null;
+    const epoch = mutationEpochRef.current;
+    const isCurrent = () =>
+      mutationEpochRef.current === epoch && (!initiatingUserId || activeAccountIdRef.current === initiatingUserId);
     setEmailBusy(true);
     setError('');
     setNotice('');
     try {
-      const token = await auth.getRelayToken(connect.clerkJwtTemplate, profile?.id || auth.user?.id);
+      const token = await auth.getRelayToken(connect.clerkJwtTemplate, initiatingUserId ?? undefined);
       const updated = await setPrimaryRelayAccountEmail(connect.relayUrl, token, emailId);
+      if (!isCurrent()) return;
       setProfile(updated);
-      await syncUserCache(updated);
+      await syncUserCache(updated, initiatingUserId);
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
+      if (isCurrent()) setError(e instanceof Error ? e.message : String(e));
     } finally {
-      setEmailBusy(false);
+      if (mutationEpochRef.current === epoch) setEmailBusy(false);
     }
   }
 
   async function handleDeleteEmail(emailId: string) {
     if (emailBusy) return;
+    const initiatingUserId = profile?.id || auth.user?.id || null;
+    const epoch = mutationEpochRef.current;
+    const isCurrent = () =>
+      mutationEpochRef.current === epoch && (!initiatingUserId || activeAccountIdRef.current === initiatingUserId);
     setEmailBusy(true);
     setError('');
     setNotice('');
     try {
-      const token = await auth.getRelayToken(connect.clerkJwtTemplate, profile?.id || auth.user?.id);
+      const token = await auth.getRelayToken(connect.clerkJwtTemplate, initiatingUserId ?? undefined);
       const updated = await deleteRelayAccountEmail(connect.relayUrl, token, emailId);
+      if (!isCurrent()) return;
       setProfile(updated);
       if (verifyingEmail?.id === emailId) {
         setVerifyingEmail(null);
         setVerifyCode('');
       }
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
+      if (isCurrent()) setError(e instanceof Error ? e.message : String(e));
     } finally {
-      setEmailBusy(false);
+      if (mutationEpochRef.current === epoch) setEmailBusy(false);
     }
   }
 
   async function handleStartConnectProvider(provider: OAuthProvider) {
     if (connectingProvider) return;
+    const initiatingUserId = profile?.id || auth.user?.id || null;
+    const epoch = mutationEpochRef.current;
+    const isCurrent = () =>
+      mutationEpochRef.current === epoch && (!initiatingUserId || activeAccountIdRef.current === initiatingUserId);
     setConnectingProvider(provider);
     setError('');
     setNotice('');
     const popup = window.open('about:blank', 'papilot-account-oauth', 'popup,width=520,height=680');
     try {
-      const token = await auth.getRelayToken(connect.clerkJwtTemplate, profile?.id || auth.user?.id);
+      const token = await auth.getRelayToken(connect.clerkJwtTemplate, initiatingUserId ?? undefined);
       const { url } = await startRelayExternalAccountConnect(connect.relayUrl, token, provider);
+      if (!isCurrent()) {
+        if (popup && !popup.closed) popup.close();
+        return;
+      }
       let parsed: URL;
       try {
         parsed = new URL(url);
@@ -359,25 +418,32 @@ export function AccountSettingsPage({
       setConnectingProvider(null);
     } catch (e) {
       if (popup && !popup.closed) popup.close();
-      waitingOAuthUntilRef.current = 0;
-      setConnectingProvider(null);
-      setError(e instanceof Error ? e.message : String(e));
+      if (isCurrent()) {
+        waitingOAuthUntilRef.current = 0;
+        setConnectingProvider(null);
+        setError(e instanceof Error ? e.message : String(e));
+      }
     }
   }
 
   async function handleDisconnectProvider(externalAccountId: string) {
     if (disconnectingId) return;
+    const initiatingUserId = profile?.id || auth.user?.id || null;
+    const epoch = mutationEpochRef.current;
+    const isCurrent = () =>
+      mutationEpochRef.current === epoch && (!initiatingUserId || activeAccountIdRef.current === initiatingUserId);
     setDisconnectingId(externalAccountId);
     setError('');
     setNotice('');
     try {
-      const token = await auth.getRelayToken(connect.clerkJwtTemplate, profile?.id || auth.user?.id);
+      const token = await auth.getRelayToken(connect.clerkJwtTemplate, initiatingUserId ?? undefined);
       const updated = await disconnectRelayExternalAccount(connect.relayUrl, token, externalAccountId);
+      if (!isCurrent()) return;
       setProfile(updated);
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
+      if (isCurrent()) setError(e instanceof Error ? e.message : String(e));
     } finally {
-      setDisconnectingId(null);
+      if (mutationEpochRef.current === epoch) setDisconnectingId(null);
     }
   }
 

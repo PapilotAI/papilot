@@ -56,13 +56,24 @@ const CLIENT_PENDING_TRANSITION_KEY = 'papilot:connect:sync-pending-transition';
 let clientSyncEpoch = 0;
 
 export interface PendingAccountTransition {
+  attemptId?: string;
   previousUserId: string;
   previousUserIds: string[];
   nextUserId: string;
 }
 
+let transitionAttemptSeq = 0;
+function createTransitionAttemptId(): string {
+  transitionAttemptSeq += 1;
+  const rand = typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+    ? crypto.randomUUID()
+    : `${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+  return `${transitionAttemptSeq}:${rand}`;
+}
+
 let pendingAccountTransition: Promise<void> | null = null;
 let pendingTransitionExecutor: {
+  attemptId: string;
   nextUserId: string;
   previousUserId: string;
   previousUserIds: string[];
@@ -94,28 +105,40 @@ export function readPendingAccountTransition(): PendingAccountTransition | null 
       Array.isArray(parsed.previousUserIds) ? parsed.previousUserIds : undefined,
       next,
     );
+    const attemptId = typeof parsed.attemptId === 'string' && parsed.attemptId.trim()
+      ? parsed.attemptId.trim()
+      : undefined;
     if (next && list.length > 0) {
-      return { previousUserId: list[0]!, previousUserIds: list, nextUserId: next };
+      return {
+        ...(attemptId ? { attemptId } : {}),
+        previousUserId: list[0]!,
+        previousUserIds: list,
+        nextUserId: next,
+      };
     }
   } catch { /* ignore */ }
   return null;
 }
 
 export function savePendingAccountTransition(record: {
+  attemptId?: string;
   previousUserId: string;
   previousUserIds?: readonly string[];
   nextUserId: string;
-}): void {
+}): string {
   const next = record.nextUserId.trim();
   const list = normalizePreviousUserIds(record.previousUserId, record.previousUserIds, next);
-  if (!next || list.length === 0) return;
+  const attemptId = record.attemptId?.trim() || createTransitionAttemptId();
+  if (!next || list.length === 0) return attemptId;
   withoutBrowserStorageNotify(() => {
     browserStorage.setItem(CLIENT_PENDING_TRANSITION_KEY, JSON.stringify({
+      attemptId,
       previousUserId: list[0]!,
       previousUserIds: list,
       nextUserId: next,
     }));
   });
+  return attemptId;
 }
 
 /**
@@ -166,14 +189,19 @@ export function beginClientAccountTransition(input: {
   const next = input.nextUserId.trim();
   const list = normalizePreviousUserIds(input.previousUserId, input.previousUserIds, next);
   const prev = list[0] || input.previousUserId.trim();
-  savePendingAccountTransition({ previousUserId: prev, previousUserIds: list, nextUserId: next });
-  pendingTransitionExecutor = { previousUserId: prev, previousUserIds: list, nextUserId: next, run: input.run };
+  const attemptId = savePendingAccountTransition({ previousUserId: prev, previousUserIds: list, nextUserId: next });
+  pendingTransitionExecutor = { attemptId, previousUserId: prev, previousUserIds: list, nextUserId: next, run: input.run };
   const tracked = Promise.resolve()
     .then(() => input.run())
     .then(() => {
       const current = readPendingAccountTransition();
-      if (current && current.previousUserId === prev && current.nextUserId === next) {
-        clearPendingAccountTransition();
+      if (current && current.attemptId === attemptId) {
+        if (pendingTransitionExecutor?.attemptId === attemptId) {
+          pendingTransitionExecutor = null;
+        }
+        withoutBrowserStorageNotify(() => {
+          browserStorage.removeItem(CLIENT_PENDING_TRANSITION_KEY);
+        });
       }
     })
     .finally(() => {
@@ -195,6 +223,7 @@ export async function ensureAccountTransitionReady(accountId?: string): Promise<
   if (accountId && pending.nextUserId !== accountId) return false;
   if (
     pendingTransitionExecutor
+    && (!pending.attemptId || pendingTransitionExecutor.attemptId === pending.attemptId)
     && pendingTransitionExecutor.previousUserId === pending.previousUserId
     && pendingTransitionExecutor.nextUserId === pending.nextUserId
   ) {

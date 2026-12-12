@@ -186,8 +186,15 @@ export class ConnectOAuthManager {
     }
   }
 
-  updateCachedUser(patch: Partial<ConnectOAuthUser>): ConnectOAuthUser | null {
+  updateCachedUser(patch: Partial<ConnectOAuthUser>, expectedUserId?: string): ConnectOAuthUser | null {
     if (!this.account) return null;
+    const expected = expectedUserId?.trim() || '';
+    if (expected && this.account.user.id !== expected) {
+      throw Object.assign(
+        new Error('The signed-in Papilot Connect account changed. Refresh and try again.'),
+        { statusCode: 409 },
+      );
+    }
     const nextUser: ConnectOAuthUser = {
       id: this.account.user.id,
       name: typeof patch.name === 'string' ? patch.name.trim().slice(0, 128) : this.account.user.name,

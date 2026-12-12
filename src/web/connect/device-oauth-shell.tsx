@@ -311,13 +311,25 @@ export default function DeviceOAuthShell({
     }
   }, [api, onSignOut, refreshSession]);
 
+  const activeUserIdRef = useRef<string | null>(user?.id ?? null);
+  activeUserIdRef.current = user?.id ?? null;
+
   const updateUser = useCallback(async (patch: Partial<ConnectAccountUser>) => {
-    setUser(prev => (prev ? { ...prev, ...patch } : prev));
+    const expectedUserId = patch.id?.trim() || activeUserIdRef.current || '';
+    if (!expectedUserId || (activeUserIdRef.current && activeUserIdRef.current !== expectedUserId)) {
+      return;
+    }
+    setUser(prev => (prev && prev.id === expectedUserId ? { ...prev, ...patch, id: prev.id } : prev));
     try {
-      const res = await api<{ user: ConnectAccountUser | null }>('/connect/oauth/user', patch);
-      if (res?.user) setUser(res.user);
+      const res = await api<{ user: ConnectAccountUser | null }>('/connect/oauth/user', {
+        ...patch,
+        expectedUserId,
+      });
+      if (res?.user && activeUserIdRef.current === res.user.id) {
+        setUser(res.user);
+      }
     } catch {
-      // Keep optimistic state if disk cache update fails.
+      // Keep optimistic state if disk cache update fails (or ignore 409 after account switch).
     }
   }, [api]);
 
