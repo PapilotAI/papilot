@@ -383,6 +383,7 @@ export async function registerConnectRoutes(
       checkSync: true,
       clerkToken: clerkToken || undefined,
     });
+    remoteSwitchGeneration += 1;
     if (!clerkToken && body.includeOAuth && connect.oauth.hasSession()) {
       const sessionUserId = connect.oauth.getSession().user?.id ?? null;
       const needsRelayToken = Boolean(connect.store.getLink() || connect.hasPendingRelayUnlinkFor(sessionUserId));
@@ -393,7 +394,6 @@ export async function registerConnectRoutes(
     if (expectedUserId && clerkToken) {
       connect.assertExpectedAccount(expectedUserId, { clerkToken, checkOAuth: true });
     }
-    remoteSwitchGeneration += 1;
     reply.header('Set-Cookie', formatRemoteEnvCookie(null));
     return connect.beginSignOutSession({
       ...(clerkToken ? { clerkToken } : {}),
@@ -611,6 +611,10 @@ export async function registerConnectRoutes(
   app.post('/api/connect/remote/switch', async (request, reply) => {
     assertLocalRequest(request);
     reply.header('Cache-Control', 'no-store').header('Pragma', 'no-cache');
+    // Allocate a switch generation immediately after local-request validation so ANY newer
+    // switch attempt — even one that later fails account/lock checks — supersedes older in-flight
+    // switches and prevents them from emitting a stale Set-Cookie header.
+    const switchGen = ++remoteSwitchGeneration;
     const body = (request.body || {}) as {
       environmentId?: string | null;
       clerkToken?: string;
@@ -619,7 +623,6 @@ export async function registerConnectRoutes(
     };
     const envId = typeof body.environmentId === 'string' ? body.environmentId.trim() : '';
     if (!envId || envId === connect.identity.environmentId) {
-      remoteSwitchGeneration += 1;
       reply.header('Set-Cookie', formatRemoteEnvCookie(null));
       if (body.clearCache) connect.remoteProxy.clearAll();
       return { activeRemote: null };
@@ -630,15 +633,29 @@ export async function registerConnectRoutes(
     const expectedUserId = typeof body.expectedUserId === 'string' ? body.expectedUserId.trim() : '';
     let clerkToken = typeof body.clerkToken === 'string' ? body.clerkToken.trim() : '';
     connect.assertTokenMatchesActiveOwners(clerkToken || undefined, expectedUserId || undefined);
-    const switchGen = ++remoteSwitchGeneration;
     if (!clerkToken && connect.oauth.hasSession()) {
-      clerkToken = await connect.oauth.getAccessToken();
+      try {
+        clerkToken = await connect.oauth.getAccessToken();
+      } catch (error) {
+        if (remoteSwitchGeneration !== switchGen) {
+          return reply.code(409).send({ superseded: true });
+        }
+        throw error;
+      }
       if (remoteSwitchGeneration !== switchGen) {
         return reply.code(409).send({ superseded: true });
       }
       connect.assertTokenMatchesActiveOwners(clerkToken, expectedUserId || undefined);
     }
-    const activeRemote = await connect.remoteProxy.connect(envId, clerkToken);
+    let activeRemote: Awaited<ReturnType<typeof connect.remoteProxy.connect>>;
+    try {
+      activeRemote = await connect.remoteProxy.connect(envId, clerkToken);
+    } catch (error) {
+      if (remoteSwitchGeneration !== switchGen) {
+        return reply.code(409).send({ superseded: true });
+      }
+      throw error;
+    }
     if (remoteSwitchGeneration !== switchGen) {
       return reply.code(409).send({ superseded: true });
     }
@@ -650,6 +667,9 @@ export async function registerConnectRoutes(
       connect.assertTokenMatchesActiveOwners(clerkToken, expectedUserId || undefined);
     } catch (error) {
       connect.remoteProxy.clearSession(envId);
+      if (remoteSwitchGeneration !== switchGen) {
+        return reply.code(409).send({ superseded: true });
+      }
       throw error;
     }
     if (remoteSwitchGeneration !== switchGen) {
