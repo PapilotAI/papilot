@@ -19,7 +19,8 @@ const snapshot = { version: 'test', csrf: 'fixture', projects: [{ id: 'paper', n
 const git = { branch: 'main', files: [] };
 const build = { status: 'building', pages: [[612, 792], [612, 792]], current: false };
 const annotations = [];
-let posts = 0, reads = 0, releaseBuild, heldBuild, failRequest = false, holdRead = false, releaseRead;
+let posts = 0, reads = 0, releaseBuild, heldBuild, failRequest = false, holdRead = false, releaseRead, nextBuildId;
+const stops = [];
 function holdNextBuild() { heldBuild = new Promise(resolve => { releaseBuild = resolve; }); }
 await page.route('**/api/**', async route => {
   const url = new URL(route.request().url()), json = value => route.fulfill({ json: value });
@@ -34,12 +35,18 @@ await page.route('**/api/**', async route => {
   if (url.pathname.endsWith('/items')) return json({ items: [] });
   if (url.pathname.endsWith('/note-results')) return json({ notes: [] });
   if (url.pathname.endsWith('/git')) return json(git);
+  if (url.pathname.endsWith('/manuscript/stop')) {
+    stops.push(route.request().postDataJSON());
+    assert.deepEqual(stops.at(-1), { buildId: build.buildId });
+    Object.assign(build, { status: 'stopped', buildId: undefined, current: false });
+    return json({ git, build, annotations });
+  }
   if (url.pathname.endsWith('/manuscript')) {
     if (route.request().method() === 'POST') {
       posts++;
       if (heldBuild) { const hold = heldBuild; heldBuild = null; await hold; }
       if (failRequest) return route.fulfill({ status: 503, json: { error: 'Host unavailable.' } });
-      Object.assign(build, { status: 'building', current: false, error: undefined });
+      Object.assign(build, { status: 'building', buildId: nextBuildId, current: false, error: undefined });
     } else {
       reads++;
       if (holdRead) {
@@ -161,6 +168,28 @@ try {
   await check(compile, 'rgb(143, 143, 143)');
   await expect(compile).toHaveAttribute('title', /status unavailable/);
   failRequest = false; await compile.click();
+  await check(compile, blue, true);
+  Object.assign(build, { status: 'ready', current: true });
+  await page.clock.runFor(1600);
+  await check(compile, green);
+
+  // A real backend identifies the build, which turns the same icon into Stop.
+  nextBuildId = 'cancellable-build';
+  await compile.click();
+  const stop = page.getByRole('button', { name: 'Stop', exact: true }).and(page.locator('.compile-button'));
+  await expect(stop).toBeEnabled();
+  await expect(stop).toHaveCSS('color', red);
+  await expect(stop.locator('svg')).toBeVisible();
+  await page.locator('.pdf-toolbar').screenshot({ path: 'test-results/compile-stop.png' });
+  await stop.press('Enter');
+  await check(compile, 'rgb(143, 143, 143)');
+  await expect(compile).toHaveAttribute('title', /Stopped/);
+  await expect(page.locator('.pdfViewer .page').first()).toBeVisible();
+  await page.clock.runFor(5500);
+  assert.deepEqual(stops, [{ buildId: 'cancellable-build' }]);
+  await expect(compile).toHaveAttribute('data-state', 'stopped');
+  nextBuildId = undefined;
+  await compile.click();
   await check(compile, blue, true);
   Object.assign(build, { status: 'ready', current: true });
   await page.clock.runFor(1600);

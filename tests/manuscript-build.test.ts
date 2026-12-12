@@ -26,7 +26,7 @@ test('switching to another document stops the speculative build of the one befor
     const git = (...args: string[]) => execFileSync('git', args, { cwd: root });
     git('init', '-q'); git('-c', 'user.name=Test', '-c', 'user.email=test@localhost', 'add', '.'); git('-c', 'user.name=Test', '-c', 'user.email=test@localhost', 'commit', '-qm', 'Paper');
     const speculating = new AbortController();
-    (manuscripts as unknown as { speculation: Map<string, AbortController> }).speculation.set('paper', speculating);
+    (manuscripts as unknown as { speculation: Map<string, Set<{ controller: AbortController }>> }).speculation.set('paper', new Set([{ controller: speculating }]));
     await manuscripts.documentChanged('paper', root, 'letter/response.tex');
     assert.equal(speculating.signal.aborted, true);
   } finally {
