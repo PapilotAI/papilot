@@ -2668,10 +2668,18 @@ export class SettingsSyncService {
         ) {
           // Local and remote originally shared `sharedMemoryBaseline`, local remained unchanged,
           // and a peer modified or cleared cloud memory during Attempt 1: adopt the peer's latest
-          // memory (including explicit `''` clear) without resurrecting `sharedMemoryBaseline`.
+          // memory (including explicit `''` clear) as the accepted payload, while extracting ONLY
+          // boundary-aligned peer additions as `memoryIndependentRemote` so an intervening local
+          // replacement during Attempt 2 never resurrects superseded `sharedMemoryBaseline`.
           next.memory = remoteMemory;
           if (remoteMemory) {
-            memoryIndependentRemote = remoteMemory;
+            const baseMatch = findMemoryBlockMatch(remoteMemory, sharedMemoryBaseline);
+            const peerAdditions = baseMatch
+              ? [baseMatch.prefix, baseMatch.suffix].filter(Boolean).join('\n\n')
+              : remoteMemory;
+            if (peerAdditions) {
+              memoryIndependentRemote = peerAdditions;
+            }
           }
         } else if (
           origMemory !== undefined
@@ -2704,21 +2712,34 @@ export class SettingsSyncService {
           const combined = effectiveRemote ? `${effectiveRemote.trimEnd()}\n\n${localMemory.trimStart()}` : localMemory;
           if (Buffer.byteLength(combined, 'utf8') <= MAX_MEMORY_BYTES) {
             if (effectiveRemote) memoryIndependentRemote = effectiveRemote;
+            memoryReplacedSharedBaseline = true;
             next.memory = combined;
           } else {
             warnings?.push('Personal memory exceeds the sync size limit.');
             skippedScopes?.add('memory');
           }
         } else if (localMemory && remoteMemory && localMemory !== remoteMemory) {
-          const combined = `${remoteMemory.trimEnd()}\n\n${localMemory.trimStart()}`;
+          const localContainsRemote = containsMemoryBlock(localMemory, remoteMemory);
+          const remoteContainsLocal = !localContainsRemote && containsMemoryBlock(remoteMemory, localMemory);
+          const combined = localContainsRemote
+            ? localMemory
+            : remoteContainsLocal
+              ? remoteMemory
+              : `${remoteMemory.trimEnd()}\n\n${localMemory.trimStart()}`;
           if (Buffer.byteLength(combined, 'utf8') <= MAX_MEMORY_BYTES) {
-            if (!containsMemoryBlock(localMemory, remoteMemory)) {
+            if (remoteContainsLocal) {
+              const localMatch = findMemoryBlockMatch(remoteMemory, localMemory);
+              const peerAdditions = localMatch
+                ? [localMatch.prefix, localMatch.suffix].filter(Boolean).join('\n\n')
+                : remoteMemory;
+              if (peerAdditions) memoryIndependentRemote = peerAdditions;
+            } else if (!localContainsRemote) {
               memoryIndependentRemote = remoteMemory;
             }
             if (commitLocal) {
               const memOutcome = this.tryApplyLocalMemory(combined, warnings, skippedScopes, localMemory, {
-                provenance: 'local-merge',
-                baselineText: remoteMemory,
+                provenance: combined === remoteMemory ? 'cloud-accepted' : 'local-merge',
+                ...(combined !== remoteMemory ? { baselineText: remoteMemory } : {}),
                 ...(memoryIndependentRemote ? { remoteContribution: memoryIndependentRemote } : {}),
               });
               if (memOutcome === 'written') serverChanged = true;
@@ -2739,6 +2760,9 @@ export class SettingsSyncService {
           }
         } else {
           const mergedMemory = remoteMemory || localMemory;
+          if (sharedMemoryBaseline !== undefined && localMemory !== sharedMemoryBaseline) {
+            memoryReplacedSharedBaseline = true;
+          }
           if (remoteMemory && !localMemory) {
             memoryIndependentRemote = remoteMemory;
           }
@@ -3793,14 +3817,11 @@ export class SettingsSyncService {
               pendingReplaceLocalSet.delete('memory');
               pendingReconcileSet.add('memory');
               anchorMemoryBaseline(sharedBase);
-            } else if (currentRemote === pendingMem.targetText) {
-              pendingInitSet.delete('memory');
-              pendingReplaceLocalSet.delete('memory');
-              pendingReconcileSet.add('memory');
-              anchorMemoryBaseline(pendingMem.targetText);
             } else if (curMem.value === sharedBase) {
               // Local stayed unchanged at `sharedBase` while peer modified or cleared cloud:
-              // anchor to `sharedBase` so three-way merge adopts `currentRemote` (including `''`).
+              // anchor to `sharedBase` BEFORE checking `currentRemote === pendingMem.targetText`
+              // so a failed peer-derived retry adopts `currentRemote` (including `''`) instead of
+              // mistaking unchanged local `sharedBase` for a local edit!
               pendingInitSet.delete('memory');
               pendingReplaceLocalSet.delete('memory');
               pendingReconcileSet.add('memory');
@@ -3817,22 +3838,37 @@ export class SettingsSyncService {
               pendingReplaceLocalSet.delete('memory');
               pendingReconcileSet.add('memory');
               anchorMemoryBaseline('');
+            } else if (
+              currentRemote === pendingMem.targetText
+              && (!pendingMem.remoteContribution || containsMemoryBlock(curMem.value, pendingMem.remoteContribution))
+            ) {
+              // Attempt succeeded on cloud with a pure local replacement (or local already contains
+              // any peer contribution from that attempt): anchor to `targetText`.
+              pendingInitSet.delete('memory');
+              pendingReplaceLocalSet.delete('memory');
+              pendingReconcileSet.add('memory');
+              anchorMemoryBaseline(pendingMem.targetText);
             } else {
-              // Both local and peer modified `sharedBase`: extract boundary-aligned peer additions
-              // when cloud still incorporates `sharedBase` (or `targetText`), otherwise preserve
-              // the independent peer replacement intact without substring mangling.
+              // Both local and peer modified `sharedBase` (or the prior attempt carried a peer
+              // contribution not yet incorporated on disk): extract boundary-aligned peer additions
+              // when cloud incorporates `sharedBase` or `targetText`, otherwise preserve the
+              // independent peer replacement intact without substring mangling.
               const sharedMatch = findMemoryBlockMatch(currentRemote, sharedBase);
               const targetMatch =
                 !sharedMatch && pendingMem.targetText !== '' && pendingMem.targetText !== sharedBase
                   ? findMemoryBlockMatch(currentRemote, pendingMem.targetText)
                   : null;
-              const matched = sharedMatch ?? targetMatch;
-              const effectiveRemote = matched
-                ? [matched.prefix, matched.suffix]
+              const effectiveRemote = sharedMatch
+                ? [sharedMatch.prefix, sharedMatch.suffix]
                     .filter(Boolean)
                     .filter(part => !containsMemoryBlock(curMem.value, part))
                     .join('\n\n')
-                : (!containsMemoryBlock(curMem.value, currentRemote) ? currentRemote : '');
+                : targetMatch
+                  ? [targetMatch.prefix, pendingMem.remoteContribution?.trim() || '', targetMatch.suffix]
+                      .filter(Boolean)
+                      .filter(part => !containsMemoryBlock(curMem.value, part))
+                      .join('\n\n')
+                  : (!containsMemoryBlock(curMem.value, currentRemote) ? currentRemote : '');
               if (effectiveRemote) {
                 reconcileLocalEditWithRemote(effectiveRemote, currentRemote);
               } else {

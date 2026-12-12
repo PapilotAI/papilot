@@ -10,11 +10,12 @@ import {
   readLastServerSyncOwner,
 } from './settings-sync.ts';
 
-export type ConnectApi = <T = any>(route: string, body?: unknown) => Promise<T>;
+export type ConnectApi = <T = any>(route: string, body?: unknown, signal?: AbortSignal) => Promise<T>;
 
 const PENDING_CLEANUP_KEY = 'papilot:connect:pending-cleanup';
 const PENDING_CLEANUP_EVENT = 'papilot:connect-pending-cleanup-changed';
 let activeConnectSwitchSeq = 0;
+let activeConnectSwitchAbort: AbortController | null = null;
 
 function notifyPendingCleanupChanged(): void {
   try {
@@ -33,12 +34,16 @@ export function onPendingConnectCleanupChange(listener: () => void): () => void 
 }
 
 /**
- * Coordinates environment switches across all UI entry points (sidebar switcher and Connect settings)
- * so an older in-flight switch is superseded when a newer switch or sign-out begins.
+ * Coordinates environment switches across all UI entry points (sidebar switcher, Connect settings,
+ * active-environment removal, offline recovery, and sign-out) by aborting superseded switch
+ * requests and advancing a shared sequence number.
  */
-export function beginConnectSwitch(): number {
+export function beginConnectSwitch(): { switchId: number; signal: AbortSignal } {
   activeConnectSwitchSeq += 1;
-  return activeConnectSwitchSeq;
+  activeConnectSwitchAbort?.abort();
+  const controller = new AbortController();
+  activeConnectSwitchAbort = controller;
+  return { switchId: activeConnectSwitchSeq, signal: controller.signal };
 }
 
 export function isCurrentConnectSwitch(switchId: number): boolean {

@@ -577,7 +577,7 @@ export function ConnectSettings({
   async function switchToEnvironment(environmentId: string | null) {
     const initiatingUserId = auth.user?.id ?? null;
     const opGen = ownerOpGenRef.current;
-    const switchId = beginConnectSwitch();
+    const { switchId, signal } = beginConnectSwitch();
     const isCurrentSwitch = () =>
       isCurrentConnectSwitch(switchId)
       && ownerOpGenRef.current === opGen
@@ -602,7 +602,7 @@ export function ConnectSettings({
         environmentId,
         ...(clerkToken ? { clerkToken } : {}),
         ...(environmentId && initiatingUserId ? { expectedUserId: initiatingUserId } : {}),
-      });
+      }, signal);
       if (!isCurrentSwitch()) {
         setSwitchingMutationsBlocked('', blockToken);
         return;
@@ -638,7 +638,16 @@ export function ConnectSettings({
         await unlinkRelayEnvironment(connect.relayUrl, clerkToken, environmentId);
         if (!isSameUser()) return;
         if (connect.activeRemote?.environmentId === environmentId) {
-          await api('/connect/remote/switch', { environmentId: null }).catch(() => undefined);
+          const { switchId, signal } = beginConnectSwitch();
+          const blockToken = setSwitchingMutationsBlocked(t('Switching computers…'));
+          try {
+            await api('/connect/remote/switch', { environmentId: null }, signal).catch(() => undefined);
+          } finally {
+            if (!isCurrentConnectSwitch(switchId)) {
+              setSwitchingMutationsBlocked('', blockToken);
+            }
+          }
+          if (!isCurrentConnectSwitch(switchId)) return;
           setActiveRemoteScope(null);
           window.location.reload();
           return;

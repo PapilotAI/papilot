@@ -81,7 +81,7 @@ export function ConnectEnvironmentSwitcher({
     const initiatingUserId = activeAccountId;
     const opGen = switchOpGenRef.current;
     const localSeq = ++localSwitchSeqRef.current;
-    const switchId = beginConnectSwitch();
+    const { switchId, signal } = beginConnectSwitch();
     const isCurrentSwitch = () =>
       isCurrentConnectSwitch(switchId)
       && switchOpGenRef.current === opGen
@@ -106,7 +106,7 @@ export function ConnectEnvironmentSwitcher({
         environmentId,
         ...(clerkToken ? { clerkToken } : {}),
         ...(environmentId && initiatingUserId ? { expectedUserId: initiatingUserId } : {}),
-      });
+      }, signal);
       if (!isCurrentSwitch()) {
         setSwitchingMutationsBlocked('', blockToken);
         if (localSwitchSeqRef.current === localSeq && switchOpGenRef.current === opGen) setSwitching(false);

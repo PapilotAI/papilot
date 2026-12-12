@@ -44,6 +44,7 @@ import { PaperDialog } from './paper-dialog.tsx';
 import { HostAccountMenu } from './host-account-menu.tsx';
 import { ConnectAuthProvider } from './connect/provider.tsx';
 import { ConnectEnvironmentSwitcher } from './connect/env-switcher.tsx';
+import { beginConnectSwitch, isCurrentConnectSwitch } from './connect/session-cleanup.ts';
 import { SettingsSyncAgent } from './connect/settings-sync.ts';
 import { ConnectSignInGate, type ConnectSessionBootstrap } from './connect/sign-in-gate.tsx';
 import { NewPaperDialog } from './new-paper-dialog.tsx';
@@ -1084,7 +1085,8 @@ function App() {
   const remoteOfflineRef = useRef<{ label: string; csrf: string; environmentId: string } | null>(null);
   remoteOfflineRef.current = remoteOffline;
   const switchToLocalComputer = useCallback(async () => {
-    setSwitchingMutationsBlocked(t('Switching computers…'));
+    const { switchId, signal } = beginConnectSwitch();
+    const blockToken = setSwitchingMutationsBlocked(t('Switching computers…'));
     const recovery = remoteOfflineRef.current;
     try {
       await requestApiWithCredentials(
@@ -1092,9 +1094,14 @@ function App() {
         recovery?.csrf || token,
         recovery?.environmentId || getActiveEnvironmentId(),
         { environmentId: null },
+        signal,
       );
     } catch {
       /* Reload clears stale UI state even if the switch call failed. */
+    }
+    if (!isCurrentConnectSwitch(switchId)) {
+      setSwitchingMutationsBlocked('', blockToken);
+      return;
     }
     setActiveRemoteScope(null);
     window.location.reload();
