@@ -333,7 +333,13 @@ try {
         if (body.mode === 'pull') {
           return route.fulfill({ json: { action: 'noop', state: sync, appliedClientSettings: null, serverChanged: false } });
         }
-        sync = { ...sync, version: sync.version + 1, lastSyncedAt: '2026-12-12T00:10:00.000Z', lastSyncedByDevice: 'Chen-Mac-mini.local' };
+        sync = {
+          ...sync,
+          ...(body.activate ? { enabled: true } : {}),
+          version: sync.version + 1,
+          lastSyncedAt: '2026-12-12T00:10:00.000Z',
+          lastSyncedByDevice: 'Chen-Mac-mini.local',
+        };
         return route.fulfill({ json: { action: 'pushed', state: sync, appliedClientSettings: null, serverChanged: false } });
       }
       if (pathname === '/api/connect/remote/switch') {
@@ -397,6 +403,13 @@ try {
     await page.getByRole('button', { name: 'Clear cloud data' }).click();
     await page.getByRole('button', { name: 'Confirm clear' }).click();
     const syncToggle = page.getByRole('switch', { name: 'Settings Sync' });
+    await expect(syncToggle).not.toBeChecked();
+    // Scope chips stay visible BEFORE enabling sync so sensitive scopes can be excluded prior to first upload.
+    const memoryChip = page.getByRole('group', { name: 'Synced items' }).getByRole('button', { name: 'Memory', exact: true });
+    await expect(memoryChip).toBeVisible();
+    await expect(memoryChip).toHaveAttribute('aria-pressed', 'true');
+    await memoryChip.click();
+    await expect(memoryChip).toHaveAttribute('aria-pressed', 'false');
     await expect(syncToggle).not.toBeChecked();
     // Turning sync back on when cloud data exists opens the first-sync choice bar.
     await syncToggle.click();

@@ -1,5 +1,6 @@
-import { generateKeyPairSync } from 'node:crypto';
+import { createHmac, generateKeyPairSync } from 'node:crypto';
 import { lookup as dnsLookup } from 'node:dns/promises';
+import https from 'node:https';
 import { Readable } from 'node:stream';
 import type { ReadableStream as NodeWebReadableStream } from 'node:stream/web';
 import type { FastifyReply, FastifyRequest } from 'fastify';
@@ -35,10 +36,26 @@ interface CachedRelayDpopToken {
   expiresAtMs: number;
 }
 
+export interface ValidatedRemoteAddress {
+  address: string;
+  family: 4 | 6;
+}
+
 export interface RemoteProxyOptions {
   getRelayUrl: () => string;
   getLocalEnvironmentId: () => string;
   fetcher?: typeof fetch;
+  dnsLookup?: typeof dnsLookup;
+  pinnedFetch?: (
+    targetUrl: string,
+    init: { method: string; headers: Headers; body?: Uint8Array; signal?: AbortSignal },
+    addresses: readonly ValidatedRemoteAddress[],
+  ) => Promise<Response>;
+}
+
+/** Derives an environment-scoped CSRF token so a stale tab's token cannot mutate another computer. */
+export function deriveRemoteCsrf(localCsrf: string, environmentId: string): string {
+  return createHmac('sha256', localCsrf).update(`papilot-env:${environmentId}`).digest('hex');
 }
 
 export function parseRemoteEnvCookie(cookieHeader: string | string[] | undefined): string | null {
@@ -191,27 +208,130 @@ const BLOCKED_RESOLVED_IP_RANGES = new Set([
   'teredo',
 ]);
 
-async function assertPublicRemoteHost(httpBaseUrl: string): Promise<void> {
+function hasExplicitOutboundProxy(): boolean {
+  if (process.env.NODE_USE_ENV_PROXY !== '1') return false;
+  return Boolean(
+    (process.env.HTTPS_PROXY || process.env.https_proxy || process.env.HTTP_PROXY || process.env.http_proxy || '').trim(),
+  );
+}
+
+export async function resolvePublicRemoteAddresses(
+  httpBaseUrl: string,
+  lookupFn: typeof dnsLookup = dnsLookup,
+): Promise<ValidatedRemoteAddress[]> {
   const host = new URL(httpBaseUrl).hostname.toLowerCase().replace(/^\[(.*)\]$/, '$1');
   if (ipaddr.isValid(host)) {
     if (ipaddr.process(host).range() !== 'unicast') {
       throw Object.assign(new Error('Remote computer address is not allowed.'), { statusCode: 400 });
     }
-    return;
+    return [{ address: host, family: host.includes(':') ? 6 : 4 }];
   }
-  let records: Array<{ address: string }>;
+  let records: Array<{ address: string; family?: number }>;
   try {
-    records = await dnsLookup(host, { all: true, verbatim: true });
+    records = await lookupFn(host, { all: true, verbatim: true });
   } catch {
-    return;
+    throw Object.assign(new Error('Could not resolve remote computer address.'), { statusCode: 502 });
   }
+  const validated: ValidatedRemoteAddress[] = [];
   for (const record of records) {
     if (!ipaddr.isValid(record.address)) continue;
     const range = ipaddr.process(record.address).range();
     if (BLOCKED_RESOLVED_IP_RANGES.has(range)) {
       throw Object.assign(new Error('Remote computer resolved to a private or loopback address.'), { statusCode: 400 });
     }
+    const family: 4 | 6 = record.family === 6 || record.address.includes(':') ? 6 : 4;
+    validated.push({ address: record.address, family });
   }
+  if (validated.length === 0) {
+    throw Object.assign(new Error('Could not resolve remote computer address.'), { statusCode: 502 });
+  }
+  return validated;
+}
+
+const BODY_FORBIDDEN_STATUSES = new Set([101, 204, 205, 304]);
+
+export function fetchPinnedHttps(
+  targetUrl: string,
+  init: { method: string; headers: Headers; body?: Uint8Array; signal?: AbortSignal },
+  addresses: readonly ValidatedRemoteAddress[],
+): Promise<Response> {
+  const parsed = new URL(targetUrl);
+  if (parsed.protocol !== 'https:') {
+    return Promise.reject(Object.assign(new Error('Remote computer address is not allowed.'), { statusCode: 400 }));
+  }
+  return new Promise<Response>((resolve, reject) => {
+    if (init.signal?.aborted) {
+      reject(init.signal.reason ?? new DOMException('The operation was aborted.', 'AbortError'));
+      return;
+    }
+    const outHeaders: Record<string, string> = {};
+    init.headers.forEach((value, key) => {
+      outHeaders[key] = value;
+    });
+    outHeaders.host = parsed.host;
+
+    const req = https.request(
+      {
+        protocol: 'https:',
+        hostname: parsed.hostname,
+        port: parsed.port ? Number(parsed.port) : 443,
+        path: `${parsed.pathname}${parsed.search}`,
+        method: init.method,
+        headers: outHeaders,
+        servername: parsed.hostname,
+        lookup: ((_hostname: string, options: unknown, callback?: unknown) => {
+          const cb = (typeof options === 'function' ? options : callback) as (...args: unknown[]) => void;
+          const opts = typeof options === 'object' && options !== null ? (options as { all?: boolean; family?: number }) : {};
+          const matching = opts.family ? addresses.filter(a => a.family === opts.family) : addresses;
+          const chosen = matching.length > 0 ? matching : addresses;
+          if (opts.all) {
+            cb(null, chosen.map(a => ({ address: a.address, family: a.family })));
+          } else {
+            cb(null, chosen[0]!.address, chosen[0]!.family);
+          }
+        }) as never,
+      },
+      res => {
+        if (init.signal) init.signal.removeEventListener('abort', onAbort);
+        const status = res.statusCode ?? 502;
+        const responseHeaders = new Headers();
+        for (const [key, value] of Object.entries(res.headers)) {
+          if (value === undefined) continue;
+          if (Array.isArray(value)) {
+            for (const item of value) responseHeaders.append(key, item);
+          } else {
+            responseHeaders.append(key, value);
+          }
+        }
+        if (init.method.toUpperCase() === 'HEAD' || BODY_FORBIDDEN_STATUSES.has(status)) {
+          res.resume();
+          resolve(new Response(null, { status, statusText: res.statusMessage ?? '', headers: responseHeaders }));
+          return;
+        }
+        if (init.signal) {
+          init.signal.addEventListener('abort', () => res.destroy(), { once: true });
+        }
+        const webStream = Readable.toWeb(res) as unknown as ReadableStream;
+        resolve(new Response(webStream, { status, statusText: res.statusMessage ?? '', headers: responseHeaders }));
+      },
+    );
+
+    const onAbort = () => {
+      req.destroy(init.signal?.reason instanceof Error ? init.signal.reason : new DOMException('The operation was aborted.', 'AbortError'));
+    };
+    if (init.signal) init.signal.addEventListener('abort', onAbort, { once: true });
+
+    req.on('error', err => {
+      if (init.signal) init.signal.removeEventListener('abort', onAbort);
+      reject(err);
+    });
+
+    if (init.body && init.body.byteLength > 0) {
+      req.end(Buffer.from(init.body.buffer, init.body.byteOffset, init.body.byteLength));
+    } else {
+      req.end();
+    }
+  });
 }
 
 async function readRawRequestBody(request: FastifyRequest): Promise<Buffer | undefined> {
@@ -250,6 +370,8 @@ export class RemoteEnvironmentProxy {
   private readonly getRelayUrl: () => string;
   private readonly getLocalEnvironmentId: () => string;
   private readonly fetcher: typeof fetch;
+  private readonly dnsLookupFn: typeof dnsLookup;
+  private readonly pinnedFetchFn: NonNullable<RemoteProxyOptions['pinnedFetch']>;
   private readonly privateKeyPem: string;
   private readonly publicJwk: DpopPublicJwk;
   private readonly thumbprint: string;
@@ -265,6 +387,8 @@ export class RemoteEnvironmentProxy {
     this.getRelayUrl = options.getRelayUrl;
     this.getLocalEnvironmentId = options.getLocalEnvironmentId;
     this.fetcher = options.fetcher ?? fetch;
+    this.dnsLookupFn = options.dnsLookup ?? dnsLookup;
+    this.pinnedFetchFn = options.pinnedFetch ?? fetchPinnedHttps;
     const { privateKey, publicKey } = generateKeyPairSync('ec', { namedCurve: 'P-256' });
     this.privateKeyPem = privateKey.export({ type: 'pkcs8', format: 'pem' }).toString();
     const rawJwk = publicKey.export({ format: 'jwk' }) as Record<string, unknown>;
@@ -391,9 +515,43 @@ export class RemoteEnvironmentProxy {
     }
   }
 
-  private async establishSession(environmentId: string, clerkToken: string): Promise<RemoteEnvironmentSession> {
-    const gen = this.generation;
-    const envGen = this.envGenerations.get(environmentId) ?? 0;
+  private async fetchRemoteEndpoint(
+    targetUrl: string,
+    init: { method: string; headers: Headers; body?: Uint8Array; signal?: AbortSignal },
+  ): Promise<Response> {
+    if (this.fetcher !== fetch) {
+      return this.fetcher(targetUrl, {
+        method: init.method,
+        headers: init.headers,
+        body: init.body as BodyInit | undefined,
+        redirect: 'manual',
+        signal: init.signal,
+      });
+    }
+    if (hasExplicitOutboundProxy()) {
+      return this.fetcher(targetUrl, {
+        method: init.method,
+        headers: init.headers,
+        body: init.body as BodyInit | undefined,
+        redirect: 'manual',
+        signal: init.signal,
+      });
+    }
+    const addresses = await resolvePublicRemoteAddresses(targetUrl, this.dnsLookupFn);
+    return this.pinnedFetchFn(targetUrl, init, addresses);
+  }
+
+  private async establishSession(
+    environmentId: string,
+    clerkToken: string,
+    expectedGen = this.generation,
+    expectedEnvGen = this.envGenerations.get(environmentId) ?? 0,
+  ): Promise<RemoteEnvironmentSession> {
+    const gen = expectedGen;
+    const envGen = expectedEnvGen;
+    if (this.generation !== gen || (this.envGenerations.get(environmentId) ?? 0) !== envGen) {
+      throw Object.assign(new Error('Sign in to Papilot Connect first.'), { statusCode: 401 });
+    }
     const relayUrl = normalizeRelayIssuer(this.getRelayUrl());
     if (!relayUrl) {
       throw Object.assign(new Error('Papilot Connect relay URL is not configured.'), { statusCode: 400 });
@@ -468,25 +626,24 @@ export class RemoteEnvironmentProxy {
       );
     }
 
-    // Verify resolved IP before contacting the remote tunnel endpoint when using live network fetch.
-    if (this.fetcher === fetch) {
-      await assertPublicRemoteHost(httpBaseUrl);
-    }
-
-    // 3. Exchange the bootstrap credential for a 1-hour DPoP access token on the remote host.
+    // 3. Exchange the bootstrap credential for a 1-hour DPoP access token on the remote host
+    // (pinning direct connections to the DNS-validated public IP addresses).
     const oauthUrl = `${httpBaseUrl}/oauth/token`;
     const oauthProof = this.signDpop('POST', oauthUrl);
-    const oauthRes = await this.fetcher(oauthUrl, {
-      method: 'POST',
-      headers: {
-        'content-type': 'application/x-www-form-urlencoded',
-        dpop: oauthProof,
-      },
-      body: new URLSearchParams({
+    const oauthHeaders = new Headers({
+      'content-type': 'application/x-www-form-urlencoded',
+      dpop: oauthProof,
+    });
+    const oauthBody = new TextEncoder().encode(
+      new URLSearchParams({
         grant_type: 'urn:ietf:params:oauth:grant-type:token-exchange',
         subject_token: connectData.credential,
       }).toString(),
-      redirect: 'manual',
+    );
+    const oauthRes = await this.fetchRemoteEndpoint(oauthUrl, {
+      method: 'POST',
+      headers: oauthHeaders,
+      body: oauthBody,
       signal: AbortSignal.timeout(20_000),
     });
     const oauthData = await oauthRes.json().catch(() => ({})) as {
@@ -519,7 +676,14 @@ export class RemoteEnvironmentProxy {
     environmentId: string,
     getClerkToken: () => Promise<string>,
     failedAccessToken?: string,
+    expectedGen?: number,
+    expectedEnvGen?: number,
   ): Promise<RemoteEnvironmentSession> {
+    const gen = expectedGen ?? this.generation;
+    const envGen = expectedEnvGen ?? (this.envGenerations.get(environmentId) ?? 0);
+    if (this.generation !== gen || (this.envGenerations.get(environmentId) ?? 0) !== envGen) {
+      throw Object.assign(new Error('Sign in to Papilot Connect first.'), { statusCode: 401 });
+    }
     const existing = this.sessions.get(environmentId);
     if (failedAccessToken && existing?.accessToken === failedAccessToken) {
       // Evict the known-revoked session immediately so concurrent callers await the refresh.
@@ -531,7 +695,10 @@ export class RemoteEnvironmentProxy {
     if (inflight) return inflight;
     const task = (async () => {
       const clerkToken = await getClerkToken();
-      return this.establishSession(environmentId, clerkToken);
+      if (this.generation !== gen || (this.envGenerations.get(environmentId) ?? 0) !== envGen) {
+        throw Object.assign(new Error('Sign in to Papilot Connect first.'), { statusCode: 401 });
+      }
+      return this.establishSession(environmentId, clerkToken, gen, envGen);
     })();
     this.connectInFlight.set(environmentId, task);
     try {
@@ -560,10 +727,13 @@ export class RemoteEnvironmentProxy {
     }
     const pathname = validated.pathname;
     const method = request.method.toUpperCase();
+    const forwardGen = this.generation;
+    const forwardEnvGen = this.envGenerations.get(context.environmentId) ?? 0;
+    const scopedCsrf = deriveRemoteCsrf(context.localCsrf, context.environmentId);
 
     let session: RemoteEnvironmentSession;
     try {
-      session = await this.ensureSession(context.environmentId, context.getClerkToken);
+      session = await this.ensureSession(context.environmentId, context.getClerkToken, undefined, forwardGen, forwardEnvGen);
     } catch (error) {
       const statusCode = (error as { statusCode?: number })?.statusCode;
       if (statusCode === 404) {
@@ -575,7 +745,7 @@ export class RemoteEnvironmentProxy {
       reply.code(502).send({
         error: message,
         remoteEnvironmentOffline: true,
-        csrf: context.localCsrf,
+        csrf: scopedCsrf,
         activeRemote: cached ? { environmentId: cached.environmentId, label: cached.label } : { environmentId: context.environmentId, label: '' },
       });
       return;
@@ -593,9 +763,6 @@ export class RemoteEnvironmentProxy {
 
     const bodyView = body ? new Uint8Array(body.buffer, body.byteOffset, body.byteLength) : undefined;
     const doUpstream = async (targetSession: RemoteEnvironmentSession, signal?: AbortSignal): Promise<Response> => {
-      if (this.fetcher === fetch) {
-        await assertPublicRemoteHost(targetSession.httpBaseUrl);
-      }
       const targetUrl = `${targetSession.httpBaseUrl}${request.url}`;
       const headers = new Headers();
       for (const name of FORWARD_REQUEST_HEADERS) {
@@ -606,11 +773,10 @@ export class RemoteEnvironmentProxy {
       }
       headers.set('authorization', `DPoP ${targetSession.accessToken}`);
       headers.set('dpop', this.signDpop(method, targetUrl, targetSession.accessToken));
-      return this.fetcher(targetUrl, {
+      return this.fetchRemoteEndpoint(targetUrl, {
         method,
         headers,
-        body: bodyView as BodyInit | undefined,
-        redirect: 'manual',
+        body: bodyView,
         signal,
       });
     };
@@ -629,7 +795,7 @@ export class RemoteEnvironmentProxy {
         upstream = await doUpstream(session, controller.signal);
         if (upstream.status === 401) {
           await upstream.body?.cancel().catch(() => undefined);
-          session = await this.ensureSession(context.environmentId, context.getClerkToken, session.accessToken);
+          session = await this.ensureSession(context.environmentId, context.getClerkToken, session.accessToken, forwardGen, forwardEnvGen);
           upstream = await doUpstream(session, controller.signal);
         }
       } catch (error) {
@@ -640,7 +806,7 @@ export class RemoteEnvironmentProxy {
           reply.header('Set-Cookie', formatRemoteEnvCookie(null));
         }
         if (!reply.raw.destroyed) {
-          reply.code(502).send({ error: `Could not reach ${session.label}.`, remoteEnvironmentOffline: true, csrf: context.localCsrf });
+          reply.code(502).send({ error: `Could not reach ${session.label}.`, remoteEnvironmentOffline: true, csrf: scopedCsrf });
         }
         return;
       }
@@ -702,7 +868,7 @@ export class RemoteEnvironmentProxy {
       upstream = await doUpstream(session, requestController.signal);
       if (upstream.status === 401) {
         await upstream.body?.cancel().catch(() => undefined);
-        session = await this.ensureSession(context.environmentId, context.getClerkToken, session.accessToken);
+        session = await this.ensureSession(context.environmentId, context.getClerkToken, session.accessToken, forwardGen, forwardEnvGen);
         upstream = await doUpstream(session, requestController.signal);
       }
     } catch (error) {
@@ -718,14 +884,14 @@ export class RemoteEnvironmentProxy {
       reply.code(502).send({
         error: message,
         remoteEnvironmentOffline: true,
-        csrf: context.localCsrf,
+        csrf: scopedCsrf,
         activeRemote: { environmentId: session.environmentId, label: session.label },
       });
       return;
     }
     clearTimeout(headersTimer);
 
-    // Merge local CSRF + local Connect state into proxied /api/state so settings & mutations stay seamless.
+    // Merge environment-scoped CSRF + local Connect state into proxied /api/state so mutations stay bound to this computer.
     if (method === 'GET' && pathname === '/api/state') {
       reply.raw.off('close', onClientClose);
       if (upstream.ok) {
@@ -734,7 +900,7 @@ export class RemoteEnvironmentProxy {
           const localConnect = context.getLocalConnectState();
           reply.code(200).send({
             ...remoteState,
-            csrf: context.localCsrf,
+            csrf: scopedCsrf,
             connect: {
               ...localConnect,
               activeRemote: {
@@ -749,11 +915,11 @@ export class RemoteEnvironmentProxy {
         await upstream.body?.cancel().catch(() => undefined);
       }
       // Cloudflare Tunnel returns HTML 502/530 (or non-JSON 5xx) when the remote machine is offline.
-      // Always respond with structured JSON + local CSRF so the user can return to this computer.
+      // Always respond with structured JSON + environment-scoped CSRF so the user can return to this computer.
       reply.code(502).send({
         error: `Could not reach ${session.label}.`,
         remoteEnvironmentOffline: true,
-        csrf: context.localCsrf,
+        csrf: scopedCsrf,
         activeRemote: { environmentId: session.environmentId, label: session.label },
       });
       return;

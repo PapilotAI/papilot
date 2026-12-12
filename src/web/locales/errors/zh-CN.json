@@ -628,5 +628,12 @@
   "npm is unavailable to Papilot.": "Papilot 无法使用 npm。",
   "too large": "过大",
   "unsupported index": "不支持的索引",
-  "“{file}” contains null bytes. Check its encoding and contents in a text editor.": "“{file}”含有空字节。请用文本编辑器检查文件的编码和内容。"
+  "“{file}” contains null bytes. Check its encoding and contents in a text editor.": "“{file}”含有空字节。请用文本编辑器检查文件的编码和内容。",
+  "Another tab switched computers. Refresh this page before making changes.": "另一个标签页已切换电脑，请刷新当前页面后再进行更改。",
+  "Could not resolve remote computer address.": "无法解析远程电脑地址。",
+  "Personal memory exceeds the sync size limit.": "个人记忆超出同步大小限制。",
+  "Could not read personal memory for sync.": "无法读取用于同步的个人记忆。",
+  "Could not read all personal skills for sync.": "无法读取全部用于同步的个人技能。",
+  "Personal skills exceed the sync count limit.": "个人技能超出同步数量限制。",
+  "Personal skills exceed the sync size limit.": "个人技能超出同步大小限制。"
 }

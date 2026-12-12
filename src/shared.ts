@@ -561,6 +561,7 @@ export interface ConnectState {
   activeSessions: number;
   tunnel: ConnectTunnelInfo;
   sync?: ConnectSettingsSyncState;
+  syncRevision?: number;
   remote?: boolean;
   activeRemote?: { environmentId: string; label: string } | null;
 }

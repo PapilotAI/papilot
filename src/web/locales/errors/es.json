@@ -628,5 +628,12 @@
   "npm is unavailable to Papilot.": "npm no está disponible para Papilot.",
   "too large": "demasiado grande",
   "unsupported index": "índice no compatible",
-  "“{file}” contains null bytes. Check its encoding and contents in a text editor.": "«{file}» contiene bytes nulos. Comprueba su codificación y su contenido en un editor de texto."
+  "“{file}” contains null bytes. Check its encoding and contents in a text editor.": "«{file}» contiene bytes nulos. Comprueba su codificación y su contenido en un editor de texto.",
+  "Another tab switched computers. Refresh this page before making changes.": "Otra pestaña cambió de computadora. Actualiza esta página antes de hacer cambios.",
+  "Could not resolve remote computer address.": "No se pudo resolver la dirección de la computadora remota.",
+  "Personal memory exceeds the sync size limit.": "La memoria personal supera el límite de tamaño de sincronización.",
+  "Could not read personal memory for sync.": "No se pudo leer la memoria personal para la sincronización.",
+  "Could not read all personal skills for sync.": "No se pudieron leer todas las habilidades personales para la sincronización.",
+  "Personal skills exceed the sync count limit.": "Las habilidades personales superan el límite de cantidad de sincronización.",
+  "Personal skills exceed the sync size limit.": "Las habilidades personales superan el límite de tamaño de sincronización."
 }

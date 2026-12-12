@@ -95,6 +95,7 @@ import * as ManagedEndpointAllocations from "../environments/ManagedEndpointAllo
 import * as EnvironmentPublishSignatures from "../environments/EnvironmentPublishSignatures.ts";
 import * as MobileRegistrations from "../agentActivity/MobileRegistrations.ts";
 import * as ActivitySync from "../accounts/ActivitySync.ts";
+import * as AccountDeletion from "../accounts/AccountDeletion.ts";
 import * as SettingsSync from "../accounts/SettingsSync.ts";
 import * as T3ChatAccounts from "../t3chat/T3ChatAccounts.ts";
 import { withSpanAttributes } from "../observability.ts";
@@ -1125,6 +1126,7 @@ export const layerClientApi = HttpApiBuilder.group(
     const hostRequests = yield* HostRequests.HostRequests;
     const settingsSync = yield* SettingsSync.SettingsSync;
     const activitySync = yield* ActivitySync.ActivitySync;
+    const accountDeletion = yield* AccountDeletion.AccountDeletion;
     return handlers
       .handle(
         "listHostRequests",
@@ -1530,8 +1532,16 @@ export const layerClientApi = HttpApiBuilder.group(
         Effect.fn("relay.api.client.deleteAccount")(function* () {
           yield* appendRelayCredentialResponseHeaders;
           const { userId } = yield* RelayClientPrincipal;
+          const notifyEmail = yield* fetchClerkAccountPrimaryEmail(config, userId).pipe(
+            Effect.orElseSucceed(() => undefined),
+          );
           yield* deleteClerkAccount(config, userId).pipe(
             Effect.catch(() => relayInternalErrorResponse("upstream_unavailable")),
+          );
+          // Durably enqueue idempotent Relay cleanup immediately instead of relying solely on
+          // Clerk's `user.deleted` webhook delivery (the webhook remains a recovery path).
+          yield* accountDeletion.request({ userId, notifyEmail }).pipe(
+            Effect.catch(() => relayInternalErrorResponse("internal_error")),
           );
           return { ok: true };
         }, mapRelayCommonApiErrors("not_authorized")),
@@ -2255,6 +2265,12 @@ function verifyClerkOAuthBearerToken(
 ) {
   return Effect.tryPromise({
     try: async () => {
+      const allowedClientIds = (config.clerkAllowedOAuthClientIds ?? [])
+        .map((id) => id.trim())
+        .filter((id) => id.length > 0);
+      if (allowedClientIds.length === 0) {
+        throw new Error("Clerk OAuth client allowlist is not configured.");
+      }
       const client = createClerkClient({
         secretKey: Redacted.value(config.clerkSecretKey),
         publishableKey: config.clerkPublishableKey,
@@ -2268,6 +2284,17 @@ function verifyClerkOAuthBearerToken(
       const auth = state.toAuth();
       if (!state.isAuthenticated || !auth.userId) {
         throw new Error("Clerk OAuth token is not authenticated.");
+      }
+      if (typeof auth.clientId !== "string" || !allowedClientIds.includes(auth.clientId)) {
+        throw new Error("Clerk OAuth token client is not allowed.");
+      }
+      const tokenScopes = Array.isArray(auth.scopes) ? auth.scopes : [];
+      if (
+        !RelayConfiguration.REQUIRED_CLERK_OAUTH_SCOPES.every((scope) =>
+          tokenScopes.includes(scope),
+        )
+      ) {
+        throw new Error("Clerk OAuth token is missing required scopes.");
       }
       return { sub: auth.userId };
     },
@@ -2882,6 +2909,26 @@ function disconnectClerkExternalAccount(
     },
     catch: (cause) =>
       isClerkAccountActionRejected(cause) ? cause : new ClerkAccountOperationFailed({ cause }),
+  });
+}
+
+function fetchClerkAccountPrimaryEmail(
+  config: RelayConfiguration.RelayConfiguration["Service"],
+  userId: string,
+) {
+  return Effect.tryPromise({
+    try: async () => {
+      const client = createClerkClient({
+        secretKey: Redacted.value(config.clerkSecretKey),
+        publishableKey: config.clerkPublishableKey,
+      });
+      const user = await client.users.getUser(userId);
+      const primary =
+        user.emailAddresses.find((entry) => entry.id === user.primaryEmailAddressId) ??
+        user.emailAddresses[0];
+      return primary?.emailAddress || undefined;
+    },
+    catch: (cause) => new ClerkAccountOperationFailed({ cause }),
   });
 }
 

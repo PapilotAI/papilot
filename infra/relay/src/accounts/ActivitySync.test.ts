@@ -3,8 +3,24 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as TestClock from "effect/testing/TestClock";
 
+import * as RelayDb from "../db.ts";
 import { makePgliteRelayDb } from "../persistence/pgliteTestDb.ts";
 import * as ActivitySync from "./ActivitySync.ts";
+
+const makeTestLayer = (dbLayer: Layer.Layer<RelayDb.RelayDb>, onTransaction?: () => void) =>
+  ActivitySync.layer.pipe(
+    Layer.provide(
+      Layer.mergeAll(
+        dbLayer,
+        Layer.succeed(RelayDb.RelayTransactions, {
+          withTransaction: (effect) => {
+            onTransaction?.();
+            return effect;
+          },
+        }),
+      ),
+    ),
+  );
 
 describe("ActivitySync", () => {
   it.effect(
@@ -12,9 +28,10 @@ describe("ActivitySync", () => {
     () =>
       Effect.gen(function* () {
         yield* TestClock.setTime(Date.parse("2026-12-12T00:00:00.000Z"));
+        let txCount = 0;
         const { layer } = yield* makePgliteRelayDb;
         const sync = yield* Effect.service(ActivitySync.ActivitySync).pipe(
-          Effect.provide(ActivitySync.layer.pipe(Layer.provide(layer))),
+          Effect.provide(makeTestLayer(layer, () => { txCount += 1; })),
         );
 
         const initial = yield* sync.pull({ userId: "user-1", afterSeq: 0, limit: 10 });
@@ -129,6 +146,8 @@ describe("ActivitySync", () => {
         const afterClear2 = yield* sync.pull({ userId: "user-2", afterSeq: 0, limit: 10 });
         expect(afterClear1.totalCount).toBe(0);
         expect(afterClear2.totalCount).toBe(1);
+        // 4 pushes + 1 clear must each run inside a transaction with advisory lock.
+        expect(txCount).toBe(5);
       }),
   );
 
@@ -136,7 +155,7 @@ describe("ActivitySync", () => {
     Effect.gen(function* () {
       const { layer } = yield* makePgliteRelayDb;
       const sync = yield* Effect.service(ActivitySync.ActivitySync).pipe(
-        Effect.provide(ActivitySync.layer.pipe(Layer.provide(layer))),
+        Effect.provide(makeTestLayer(layer)),
       );
       const oversized = Array.from(
         { length: ActivitySync.MAX_ACTIVITY_SYNC_BATCH + 1 },

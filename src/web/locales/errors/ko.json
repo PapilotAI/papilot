@@ -628,5 +628,12 @@
   "npm is unavailable to Papilot.": "Papilot에서 npm을 사용할 수 없습니다.",
   "too large": "너무 큼",
   "unsupported index": "지원되지 않는 인덱스",
-  "“{file}” contains null bytes. Check its encoding and contents in a text editor.": "“{file}” 파일에 널 바이트가 있습니다. 텍스트 편집기에서 파일의 인코딩과 내용을 확인하세요."
+  "“{file}” contains null bytes. Check its encoding and contents in a text editor.": "“{file}” 파일에 널 바이트가 있습니다. 텍스트 편집기에서 파일의 인코딩과 내용을 확인하세요.",
+  "Another tab switched computers. Refresh this page before making changes.": "다른 탭에서 컴퓨터를 전환했습니다. 변경하기 전에 이 페이지를 새로 고치세요.",
+  "Could not resolve remote computer address.": "원격 컴퓨터 주소를 확인할 수 없습니다.",
+  "Personal memory exceeds the sync size limit.": "개인 메모리가 동기화 크기 제한을 초과했습니다.",
+  "Could not read personal memory for sync.": "동기화할 개인 메모리를 읽을 수 없습니다.",
+  "Could not read all personal skills for sync.": "동기화할 모든 개인 스킬을 읽을 수 없습니다.",
+  "Personal skills exceed the sync count limit.": "개인 스킬이 동기화 개수 제한을 초과했습니다.",
+  "Personal skills exceed the sync size limit.": "개인 스킬이 동기화 크기 제한을 초과했습니다."
 }

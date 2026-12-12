@@ -32,9 +32,15 @@ import {
 } from '../src/server/connect/crypto.ts';
 import type { CloudflaredBinaryStatus, TunnelRuntimeStatus, TunnelSupervisor } from '../src/server/connect/cloudflared.ts';
 import { ConnectOAuthManager } from '../src/server/connect/oauth.ts';
-import { normalizeRemoteHttpsBaseUrl, validateRemoteProxyRequestUrl } from '../src/server/connect/remote-proxy.ts';
+import {
+  deriveRemoteCsrf,
+  normalizeRemoteHttpsBaseUrl,
+  RemoteEnvironmentProxy,
+  resolvePublicRemoteAddresses,
+  validateRemoteProxyRequestUrl,
+} from '../src/server/connect/remote-proxy.ts';
 import { ConnectService } from '../src/server/connect/service.ts';
-import type { RelayManagedEndpointRuntimeConfig } from '../src/server/connect/store.ts';
+import { ConnectStore, type RelayManagedEndpointRuntimeConfig } from '../src/server/connect/store.ts';
 import { createRuntime } from '../src/server/runtime.ts';
 import { authorize, isLocalRequest } from '../src/server/security.ts';
 
@@ -1700,7 +1706,8 @@ test('In-window remote environment proxy switches between local Mac and remote W
     assert.match(setCookie, /HttpOnly/i);
     const cookiePair = setCookie.split(';')[0]!;
 
-    // 3. /api/state with papilot_env proxies to Windows Paper while injecting local CSRF + activeRemote.
+    // 3. /api/state with papilot_env proxies to Windows Paper while injecting environment-scoped CSRF + activeRemote.
+    const expectedWinCsrf = deriveRemoteCsrf(macCsrf, connectWin.identity.environmentId);
     const proxiedState = await appMac.inject({
       method: 'GET',
       url: '/api/state',
@@ -1709,22 +1716,68 @@ test('In-window remote environment proxy switches between local Mac and remote W
     assert.equal(proxiedState.statusCode, 200);
     const proxiedJson = proxiedState.json();
     assert.deepEqual(proxiedJson.projects.map((p: { name: string }) => p.name), ['Windows Paper']);
-    assert.equal(proxiedJson.csrf, macCsrf);
+    assert.equal(proxiedJson.csrf, expectedWinCsrf);
     assert.equal(proxiedJson.connect.label, 'Mac Studio');
     assert.deepEqual(proxiedJson.connect.activeRemote, {
       environmentId: connectWin.identity.environmentId,
       label: 'Windows Workstation',
     });
 
-    // 4. POST mutation forwards over DPoP (validated by local CSRF) and modifies Windows store.
-    const renameRes = await appMac.inject({
+    // 3b. Cross-tab environment binding: a stale tab holding Mac's local CSRF or local X-Papilot-Env
+    // is rejected with 409 BEFORE forwarding to remote Windows.
+    const staleLocalMutation = await appMac.inject({
       method: 'POST',
       url: '/api/projects/p_win/rename',
       headers: { host: '127.0.0.1:7291', cookie: cookiePair, 'x-papilot-token': macCsrf },
+      payload: { name: 'Should Not Rename' },
+    });
+    assert.equal(staleLocalMutation.statusCode, 409);
+    assert.equal(staleLocalMutation.json().environmentMismatch, true);
+    assert.equal(runtimeWin.store.project('p_win').name, 'Windows Paper');
+
+    const staleHeaderMutation = await appMac.inject({
+      method: 'POST',
+      url: '/api/projects/p_win/rename',
+      headers: {
+        host: '127.0.0.1:7291',
+        cookie: cookiePair,
+        'x-papilot-token': expectedWinCsrf,
+        'x-papilot-env': connectMac.identity.environmentId,
+      },
+      payload: { name: 'Should Not Rename Either' },
+    });
+    assert.equal(staleHeaderMutation.statusCode, 409);
+    assert.equal(runtimeWin.store.project('p_win').name, 'Windows Paper');
+
+    // 4. POST mutation with Windows's environment-bound CSRF forwards over DPoP and modifies Windows store.
+    const renameRes = await appMac.inject({
+      method: 'POST',
+      url: '/api/projects/p_win/rename',
+      headers: {
+        host: '127.0.0.1:7291',
+        cookie: cookiePair,
+        'x-papilot-token': expectedWinCsrf,
+        'x-papilot-env': connectWin.identity.environmentId,
+      },
       payload: { name: 'Windows Paper Renamed' },
     });
     assert.equal(renameRes.statusCode, 200);
     assert.equal(runtimeWin.store.project('p_win').name, 'Windows Paper Renamed');
+    assert.equal(runtimeMac.store.project('p_mac').name, 'Mac Paper');
+
+    // 4c. Cookie expiry / switch back to local: a stale tab holding Windows's CSRF/env cannot mutate local Mac!
+    const staleRemoteOnLocal = await appMac.inject({
+      method: 'POST',
+      url: '/api/projects/p_mac/rename',
+      headers: {
+        host: '127.0.0.1:7291',
+        'x-papilot-token': expectedWinCsrf,
+        'x-papilot-env': connectWin.identity.environmentId,
+      },
+      payload: { name: 'Hijacked Mac' },
+    });
+    assert.equal(staleRemoteOnLocal.statusCode, 409);
+    assert.equal(staleRemoteOnLocal.json().environmentMismatch, true);
     assert.equal(runtimeMac.store.project('p_mac').name, 'Mac Paper');
 
     // 4b. Proxied review mutation preserves x-review-token header to remote Windows.
@@ -1745,7 +1798,7 @@ test('In-window remote environment proxy switches between local Mac and remote W
     assert.equal(localConnectStatus.statusCode, 200);
     assert.equal(localConnectStatus.json().label, 'Mac Studio');
 
-    // 6. If remote Windows goes offline (network failure OR Cloudflare HTML 530), /api/state returns 502 JSON + local CSRF.
+    // 6. If remote Windows goes offline (network failure OR Cloudflare HTML 530), /api/state returns 502 JSON + scoped CSRF.
     winOffline = 'html530';
     const html530State = await appMac.inject({
       method: 'GET',
@@ -1754,7 +1807,7 @@ test('In-window remote environment proxy switches between local Mac and remote W
     });
     assert.equal(html530State.statusCode, 502);
     assert.equal(html530State.json().remoteEnvironmentOffline, true);
-    assert.equal(html530State.json().csrf, macCsrf);
+    assert.equal(html530State.json().csrf, expectedWinCsrf);
     assert.equal(html530State.json().activeRemote.label, 'Windows Workstation');
 
     winOffline = 'network';
@@ -1765,14 +1818,14 @@ test('In-window remote environment proxy switches between local Mac and remote W
     });
     assert.equal(offlineState.statusCode, 502);
     assert.equal(offlineState.json().remoteEnvironmentOffline, true);
-    assert.equal(offlineState.json().csrf, macCsrf);
+    assert.equal(offlineState.json().csrf, expectedWinCsrf);
     assert.equal(offlineState.json().activeRemote.label, 'Windows Workstation');
 
-    // 7. Switching back to this computer clears papilot_env cookie.
+    // 7. Switching back to this computer works with the displayed remote tab's scoped CSRF and clears papilot_env cookie.
     const switchBackRes = await appMac.inject({
       method: 'POST',
       url: '/api/connect/remote/switch',
-      headers: { host: '127.0.0.1:7291', 'x-papilot-token': macCsrf },
+      headers: { host: '127.0.0.1:7291', cookie: cookiePair, 'x-papilot-token': expectedWinCsrf },
       payload: { environmentId: null },
     });
     assert.equal(switchBackRes.statusCode, 200);
@@ -2445,6 +2498,690 @@ test('Connect security & review regressions: path traversal CSRF, percent-encode
     await app.close();
     await runtime.workspace.close();
     runtime.store.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('Astra Pass 1 regressions: boot port reconciliation, replay capacity fail-closed, session clear race, DNS pinning, and tunnel SSE revocation', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'papilot-connect-astra1-'));
+  const relayKeys = generateEd25519Pem();
+  const relayUrl = 'https://relay-staging.papilot.ai';
+  const clerkPk = `pk_test_${Buffer.from('clerk.example.test$').toString('base64')}`;
+
+  // 1. Replay protection never evicts unexpired markers and fails closed at capacity.
+  const smallStore = new ConnectStore(path.join(dir, 'replay'), { maxReplayEntries: 3 });
+  const t0 = 1_700_000_000_000;
+  assert.equal(smallStore.consumeReplayKeys(['k1'], t0), true);
+  assert.equal(smallStore.consumeReplayKeys(['k2'], t0 + 100), true);
+  assert.equal(smallStore.consumeReplayKeys(['k3'], t0 + 200), true);
+  // Capacity full with live entries: new key must fail closed AND oldest live key 'k1' must still be rejected!
+  assert.equal(smallStore.consumeReplayKeys(['k4'], t0 + 300), false);
+  assert.equal(smallStore.consumeReplayKeys(['k1'], t0 + 400), false);
+  // After TTL expires, expired entries are pruned and new keys succeed again.
+  assert.equal(smallStore.consumeReplayKeys(['k4'], t0 + 12 * 60 * 1000), true);
+
+  // 2. startOnBoot() skips when Connect is disabled, reconciles port BEFORE starting cloudflared,
+  // and keeps cloudflared stopped when reconciliation fails.
+  const bootDir = path.join(dir, 'boot');
+  const bootStore = new ConnectStore(bootDir);
+  bootStore.saveLink({
+    cloudUserId: 'user_boot',
+    relayUrl,
+    relayIssuer: relayUrl,
+    environmentCredential: 'env_cred_boot',
+    cloudMintPublicKey: relayKeys.publicKeyPem,
+    endpoint: {
+      httpBaseUrl: 'https://relay-boot01234567.papilot.app',
+      wsBaseUrl: 'wss://relay-boot01234567.papilot.app',
+      providerKind: 'cloudflare_tunnel',
+    },
+    endpointRuntime: {
+      providerKind: 'cloudflare_tunnel',
+      connectorToken: 'tok_boot',
+      tunnelId: 'tun_boot',
+      tunnelName: 'relay-boot01234567',
+    },
+    originPort: 4319,
+    linkedAt: new Date().toISOString(),
+    revoked: false,
+  });
+
+  const events: string[] = [];
+  const disabledTunnel = new FakeTunnelSupervisor();
+  const origDisabledApply = disabledTunnel.applyConfig.bind(disabledTunnel);
+  disabledTunnel.applyConfig = async (cfg) => {
+    events.push(`disabled-apply:${cfg ? cfg.tunnelId : 'null'}`);
+    return origDisabledApply(cfg);
+  };
+  const disabledService = new ConnectService({
+    dataDir: bootDir,
+    version: '0.16.0',
+    config: readConnectPublicConfig({}), // disabled
+    getLocalOrigin: () => 'http://127.0.0.1:51234',
+    tunnel: disabledTunnel,
+    fetcher: async () => {
+      events.push('disabled-fetch');
+      return new Response('{}', { status: 200 });
+    },
+  });
+  await disabledService.startOnBoot();
+  assert.deepEqual(events, [], 'Disabled Connect must not start cloudflared or call Relay on boot');
+  await disabledService.close();
+
+  // Failing reconciliation on a new port must keep cloudflared stopped (never start against stale port).
+  let reconcileShouldFail = true;
+  const failingTunnel = new FakeTunnelSupervisor();
+  const applyCalls: Array<string | null> = [];
+  const origFailApply = failingTunnel.applyConfig.bind(failingTunnel);
+  failingTunnel.applyConfig = async (cfg) => {
+    applyCalls.push(cfg ? cfg.tunnelId ?? 'configured' : null);
+    return origFailApply(cfg);
+  };
+  let reconciledPort: number | null = null;
+  const bootService = new ConnectService({
+    dataDir: bootDir,
+    version: '0.16.0',
+    config: readConnectPublicConfig({ PAPILOT_CLERK_PUBLISHABLE_KEY: clerkPk, PAPILOT_RELAY_URL: relayUrl }),
+    getLocalOrigin: () => 'http://127.0.0.1:54321',
+    tunnel: failingTunnel,
+    fetcher: async (_input, init) => {
+      const body = JSON.parse(String(init?.body || '{}')) as { origin?: { localHttpPort?: number } };
+      reconciledPort = body.origin?.localHttpPort ?? null;
+      if (reconcileShouldFail) {
+        return new Response(JSON.stringify({ code: 'upstream_unavailable' }), { status: 503 });
+      }
+      return new Response(JSON.stringify({ status: 'ready' }), { status: 200 });
+    },
+  });
+  await bootService.startOnBoot();
+  assert.equal(reconciledPort, 54321);
+  assert.equal(failingTunnel.activeConfig, null, 'Tunnel must remain stopped when boot port reconciliation fails');
+  assert.ok(!applyCalls.includes('tun_boot'), 'Tunnel must never start before port reconciliation succeeds');
+
+  // Once Relay reconciliation succeeds, startOnBoot() starts cloudflared AFTER registering port 54321.
+  reconcileShouldFail = false;
+  applyCalls.length = 0;
+  await bootService.startOnBoot();
+  const activeAfterBoot = failingTunnel.activeConfig as RelayManagedEndpointRuntimeConfig | null;
+  assert.equal(activeAfterBoot?.tunnelId, 'tun_boot');
+  assert.equal(bootService.store.getLink()?.originPort, 54321);
+  await bootService.close();
+
+  // 3. DNS validation fails closed on DNS errors and private IPs, and pins direct requests to validated IPs.
+  await assert.rejects(
+    () => resolvePublicRemoteAddresses('https://relay-abc123456789.papilot.app', async () => {
+      throw Object.assign(new Error('ENOTFOUND'), { code: 'ENOTFOUND' });
+    }),
+    (err: { statusCode?: number }) => err.statusCode === 502,
+  );
+  await assert.rejects(
+    () => resolvePublicRemoteAddresses('https://relay-abc123456789.papilot.app', async () => [
+      { address: '127.0.0.1', family: 4 },
+    ] as never),
+    (err: { statusCode?: number }) => err.statusCode === 400,
+  );
+  const validatedAddrs = await resolvePublicRemoteAddresses('https://relay-abc123456789.papilot.app', async () => [
+    { address: '104.21.1.2', family: 4 },
+  ] as never);
+  assert.deepEqual(validatedAddrs, [{ address: '104.21.1.2', family: 4 }]);
+
+  // 4. Clearing remote sessions while getClerkToken() is awaited must prevent stale refresh from caching a session.
+  let resolveToken!: (value: string) => void;
+  const deferredToken = new Promise<string>(resolve => { resolveToken = resolve; });
+  let relayFetchCalls = 0;
+  const proxy = new RemoteEnvironmentProxy({
+    getRelayUrl: () => relayUrl,
+    getLocalEnvironmentId: () => 'env_local',
+    fetcher: async () => {
+      relayFetchCalls += 1;
+      return new Response(JSON.stringify({ environments: [] }), { status: 200 });
+    },
+  });
+  const fakeReq = {
+    url: '/api/state',
+    method: 'GET',
+    headers: {},
+    raw: { aborted: false, [Symbol.asyncIterator]: async function* () {} },
+  } as never;
+  let replyStatus = 0;
+  const fakeReply = {
+    code(code: number) { replyStatus = code; return this; },
+    header() { return this; },
+    send() { return this; },
+    raw: { destroyed: false, once() {}, off() {}, end() {} },
+  } as never;
+  const forwardPromise = proxy.forward(fakeReq, fakeReply, {
+    environmentId: 'env_remote',
+    localCsrf: 'local_csrf',
+    getLocalConnectState: () => ({}) as never,
+    getClerkToken: () => deferredToken,
+  });
+  // Clear all sessions while getClerkToken is still pending!
+  proxy.clearAll();
+  resolveToken('stale_clerk_token');
+  await forwardPromise;
+  assert.equal(replyStatus, 502);
+  assert.equal(relayFetchCalls, 0, 'Stale refresh must abort immediately after clearAll() before contacting Relay');
+  assert.equal(proxy.getActiveInfo('env_remote'), null);
+
+  // 5. Revoking a tunnel session immediately closes an open tunnel /api/events SSE stream.
+  const sseDir = path.join(dir, 'sse');
+  const runtime = await createRuntime(sseDir);
+  const sseTunnel = new FakeTunnelSupervisor();
+  const sseConnect = new ConnectService({
+    dataDir: sseDir,
+    version: '0.16.0',
+    config: readConnectPublicConfig({ PAPILOT_CLERK_PUBLISHABLE_KEY: clerkPk, PAPILOT_RELAY_URL: relayUrl }),
+    getLocalOrigin: () => 'http://127.0.0.1:0',
+    tunnel: sseTunnel,
+    store: runtime.store,
+  });
+  sseConnect.store.saveLink({
+    cloudUserId: 'user_sse',
+    relayUrl,
+    relayIssuer: relayUrl,
+    environmentCredential: 'env_cred_sse',
+    cloudMintPublicKey: relayKeys.publicKeyPem,
+    endpoint: {
+      httpBaseUrl: 'https://relay-sse012345678.papilot.app',
+      wsBaseUrl: 'wss://relay-sse012345678.papilot.app',
+      providerKind: 'cloudflare_tunnel',
+    },
+    endpointRuntime: null,
+    linkedAt: new Date().toISOString(),
+    revoked: false,
+  });
+  const sseListener = { kind: 'local' as const, port: 0, publicOrigin: '', owner: '' };
+  const app = await buildApp({
+    store: runtime.store,
+    workspace: runtime.workspace,
+    manuscripts: runtime.manuscripts,
+    changes: runtime.changes,
+    serialGit: gitQueue(),
+    dist: path.join(dir, 'dist'),
+    version: '0.16.0',
+    connect: sseConnect,
+    csrf: 'csrf_sse',
+    listener: sseListener,
+  });
+  try {
+    const address = await app.listen({ host: '127.0.0.1', port: 0 });
+    const port = Number(new URL(address).port);
+    sseListener.port = port;
+    const { token: sessionToken } = sseConnect.store.createSession({
+      kind: 'cookie',
+      proofKeyThumbprint: 'jkt_sse',
+      cloudUserId: 'user_sse',
+    });
+
+    const streamEnded = new Promise<void>((resolve, reject) => {
+      const req = http.request({
+        host: '127.0.0.1',
+        port,
+        path: '/api/events',
+        method: 'GET',
+        headers: {
+          host: 'relay-sse012345678.papilot.app',
+          cookie: `__Host-papilot_connect=${encodeURIComponent(sessionToken)}`,
+        },
+      }, res => {
+        if (res.statusCode !== 200) {
+          reject(new Error(`Expected 200 for tunnel SSE, got ${res.statusCode}`));
+          return;
+        }
+        let revoked = false;
+        res.on('data', () => {
+          if (!revoked) {
+            revoked = true;
+            sseConnect.store.revokeSessionByToken(sessionToken);
+          }
+        });
+        res.on('end', () => resolve());
+        res.on('close', () => resolve());
+      });
+      req.on('error', reject);
+      req.end();
+    });
+    await Promise.race([
+      streamEnded,
+      new Promise<never>((_, reject) => setTimeout(() => reject(new Error('Tunnel SSE stream did not close on revocation')), 3000)),
+    ]);
+  } finally {
+    await sseConnect.close();
+    await app.close();
+    await runtime.workspace.close();
+    runtime.store.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('Astra Pass 1 sync regressions: pull 3-way merge, initial merge preserves local, disabled sync rejects push, cross-account isolation, partial read safety, clearActivity propagation, and syncRevision', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'papilot-sync-astra1-'));
+  const dirA = path.join(dir, 'dev-a');
+  const dirB = path.join(dir, 'dev-b');
+  const relayUrl = 'https://relay-staging.papilot.ai';
+  const clerkPk = `pk_test_${Buffer.from('clerk.example.test$').toString('base64')}`;
+  const csrf = 'csrf_sync_astra1';
+
+  const makeJwt = (sub: string) => {
+    const header = Buffer.from(JSON.stringify({ alg: 'none' })).toString('base64url');
+    const payload = Buffer.from(JSON.stringify({ sub })).toString('base64url');
+    return `${header}.${payload}.sig`;
+  };
+  const tokenAccountA = makeJwt('user_account_A');
+  const tokenAccountB = makeJwt('user_account_B');
+
+  // Per-account in-memory mock Relay storage
+  const cloudByAccount = new Map<string, {
+    version: number;
+    payload: Record<string, unknown> | null;
+    updatedAt: string | null;
+    updatedByDevice: string | null;
+    activitySeq: number;
+    activity: Map<string, Record<string, unknown> & { seq: number; key: string }>;
+  }>();
+  const getAccountCloud = (authHeader: string) => {
+    const token = authHeader.replace(/^Bearer\s+/i, '').trim();
+    const parts = token.split('.');
+    const sub = parts.length === 3 ? (JSON.parse(Buffer.from(parts[1]!, 'base64url').toString('utf8')) as { sub: string }).sub : token;
+    let bucket = cloudByAccount.get(sub);
+    if (!bucket) {
+      bucket = { version: 0, payload: null, updatedAt: null, updatedByDevice: null, activitySeq: 0, activity: new Map() };
+      cloudByAccount.set(sub, bucket);
+    }
+    return bucket;
+  };
+  let settingsPutCount = 0;
+
+  const mockFetcher: typeof fetch = async (input, init) => {
+    const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+    const method = (init?.method || 'GET').toUpperCase();
+    const auth = new Headers(init?.headers).get('authorization') || '';
+    const bucket = getAccountCloud(auth);
+
+    if (url.endsWith('/v1/client/settings-sync') && method === 'GET') {
+      return new Response(JSON.stringify({
+        version: bucket.version,
+        payload: bucket.payload,
+        updatedAt: bucket.updatedAt,
+        updatedByDevice: bucket.updatedByDevice,
+      }), { status: 200, headers: { 'content-type': 'application/json' } });
+    }
+    if (url.endsWith('/v1/client/settings-sync') && method === 'POST') {
+      settingsPutCount += 1;
+      const body = JSON.parse(String(init?.body || '{}')) as {
+        expectedVersion?: number;
+        updatedByDevice?: string;
+        payload: Record<string, unknown>;
+      };
+      if (body.expectedVersion !== undefined && body.expectedVersion !== bucket.version) {
+        return new Response(JSON.stringify({
+          version: bucket.version,
+          payload: bucket.payload,
+          updatedAt: bucket.updatedAt,
+          updatedByDevice: bucket.updatedByDevice,
+        }), { status: 409, headers: { 'content-type': 'application/json' } });
+      }
+      bucket.version += 1;
+      bucket.payload = body.payload;
+      bucket.updatedAt = new Date().toISOString();
+      bucket.updatedByDevice = body.updatedByDevice ?? null;
+      return new Response(JSON.stringify({
+        version: bucket.version,
+        updatedAt: bucket.updatedAt,
+        updatedByDevice: bucket.updatedByDevice,
+      }), { status: 200, headers: { 'content-type': 'application/json' } });
+    }
+    if (url.includes('/v1/client/activity-sync') && method === 'GET') {
+      const afterSeq = Number(new URL(url).searchParams.get('afterSeq') || '0');
+      const rows = [...bucket.activity.values()].filter(r => r.seq > afterSeq).sort((a, b) => a.seq - b.seq);
+      const nextSeq = rows.length ? rows[rows.length - 1]!.seq : afterSeq;
+      return new Response(JSON.stringify({ events: rows, nextSeq, hasMore: false, totalCount: bucket.activity.size }), {
+        status: 200, headers: { 'content-type': 'application/json' },
+      });
+    }
+    if (url.endsWith('/v1/client/activity-sync') && method === 'POST') {
+      const body = JSON.parse(String(init?.body || '{}')) as { events?: Array<Record<string, unknown> & { key: string }> };
+      for (const ev of body.events ?? []) {
+        bucket.activitySeq += 1;
+        bucket.activity.set(ev.key, { ...ev, seq: bucket.activitySeq });
+      }
+      return new Response(JSON.stringify({ accepted: (body.events ?? []).length, latestSeq: bucket.activitySeq }), {
+        status: 200, headers: { 'content-type': 'application/json' },
+      });
+    }
+    return new Response(JSON.stringify({ error: 'unexpected' }), { status: 404 });
+  };
+
+  const runtimeA = await createRuntime(dirA);
+  const runtimeB = await createRuntime(dirB);
+  const memDirA = path.join(dirA, 'memory-user');
+  const memDirB = path.join(dirB, 'memory-user');
+  const skillsDirA = path.join(dirA, 'skills-user');
+  const skillsDirB = path.join(dirB, 'skills-user');
+  fs.mkdirSync(memDirA, { recursive: true });
+  fs.mkdirSync(memDirB, { recursive: true });
+  fs.mkdirSync(skillsDirA, { recursive: true });
+  fs.mkdirSync(skillsDirB, { recursive: true });
+
+  const memoryA = new Memory({ user: memDirA, file: 'memory.md' });
+  const memoryB = new Memory({ user: memDirB, file: 'memory.md' });
+  const skillsA = new SkillLibrary({ builtin: path.join(dirA, 'b'), user: skillsDirA });
+  const skillsB = new SkillLibrary({ builtin: path.join(dirB, 'b'), user: skillsDirB });
+
+  const connectA = new ConnectService({
+    dataDir: dirA,
+    version: '0.16.0',
+    label: 'Mac A',
+    config: readConnectPublicConfig({ PAPILOT_CLERK_PUBLISHABLE_KEY: clerkPk, PAPILOT_RELAY_URL: relayUrl }),
+    getLocalOrigin: () => 'http://127.0.0.1:7301',
+    fetcher: mockFetcher,
+    tunnel: new FakeTunnelSupervisor(),
+    store: runtimeA.store,
+    getMemory: () => memoryA,
+    skillLibrary: skillsA,
+  });
+  const connectB = new ConnectService({
+    dataDir: dirB,
+    version: '0.16.0',
+    label: 'Win B',
+    config: readConnectPublicConfig({ PAPILOT_CLERK_PUBLISHABLE_KEY: clerkPk, PAPILOT_RELAY_URL: relayUrl }),
+    getLocalOrigin: () => 'http://127.0.0.1:7302',
+    fetcher: mockFetcher,
+    tunnel: new FakeTunnelSupervisor(),
+    store: runtimeB.store,
+    getMemory: () => memoryB,
+    skillLibrary: skillsB,
+  });
+
+  const appA = await buildApp({
+    store: runtimeA.store,
+    workspace: runtimeA.workspace,
+    manuscripts: runtimeA.manuscripts,
+    changes: runtimeA.changes,
+    serialGit: gitQueue(),
+    dist: path.join(dirA, 'dist'),
+    version: '0.16.0',
+    connect: connectA,
+    csrf,
+    listener: { kind: 'local', port: 7301, publicOrigin: '', owner: '' },
+  });
+  const appB = await buildApp({
+    store: runtimeB.store,
+    workspace: runtimeB.workspace,
+    manuscripts: runtimeB.manuscripts,
+    changes: runtimeB.changes,
+    serialGit: gitQueue(),
+    dist: path.join(dirB, 'dist'),
+    version: '0.16.0',
+    connect: connectB,
+    csrf,
+    listener: { kind: 'local', port: 7302, publicOrigin: '', owner: '' },
+  });
+  connectA.bindSettingsSources({ store: runtimeA.store, getMemory: () => memoryA, skillLibrary: skillsA });
+  connectB.bindSettingsSources({ store: runtimeB.store, getMemory: () => memoryB, skillLibrary: skillsB });
+
+  try {
+    // 1. P1 #5: Background push while sync is disabled MUST be a no-op (zero Relay PUTs).
+    const disabledPush = await appA.inject({
+      method: 'POST',
+      url: '/api/connect/sync/now',
+      headers: { host: '127.0.0.1:7301', 'x-papilot-token': csrf },
+      payload: { clerkToken: tokenAccountA, mode: 'push', clientSettings: { 'papilot:theme': 'dark' } },
+    });
+    assert.equal(disabledPush.statusCode, 200);
+    assert.equal(disabledPush.json().action, 'noop');
+    assert.equal(disabledPush.json().state.enabled, false);
+    assert.equal(settingsPutCount, 0);
+
+    // 2. Explicit activation enables sync and pushes Device A's baseline.
+    runtimeA.store.savePreference('quick-notes', [{ id: 'qn-a', label: 'Note A', text: 'From A' }]);
+    fs.writeFileSync(path.join(memDirA, 'memory.md'), 'Memory from A.', 'utf8');
+    skillsA.save('user', 'skill-a', '---\nname: Skill A\ndescription: A.\n---\nBody A.', undefined);
+    const activateA = await appA.inject({
+      method: 'POST',
+      url: '/api/connect/sync/now',
+      headers: { host: '127.0.0.1:7301', 'x-papilot-token': csrf },
+      payload: {
+        clerkToken: tokenAccountA,
+        mode: 'auto',
+        strategy: 'merge',
+        activate: true,
+        clientSettings: { 'papilot:theme': 'light', 'papilot:language': 'en' },
+      },
+    });
+    assert.equal(activateA.statusCode, 200);
+    assert.equal(activateA.json().state.enabled, true);
+    assert.equal(activateA.json().state.version, 1);
+
+    // 3. P1 #4 (initial merge): Device B has local-only pref, quick note, memory, and skill before enabling Merge.
+    runtimeB.store.savePreference('quick-notes', [{ id: 'qn-b', label: 'Note B', text: 'From B' }]);
+    fs.writeFileSync(path.join(memDirB, 'memory.md'), 'Memory from B.', 'utf8');
+    skillsB.save('user', 'skill-b', '---\nname: Skill B\ndescription: B.\n---\nBody B.', undefined);
+    const activateB = await appB.inject({
+      method: 'POST',
+      url: '/api/connect/sync/now',
+      headers: { host: '127.0.0.1:7302', 'x-papilot-token': csrf },
+      payload: {
+        clerkToken: tokenAccountA,
+        mode: 'auto',
+        strategy: 'merge',
+        activate: true,
+        clientSettings: { 'papilot:agent': 'codex', 'papilot:theme': null, 'papilot:language': null },
+      },
+    });
+    assert.equal(activateB.statusCode, 200);
+    assert.equal(activateB.json().action, 'merged');
+    // Both Device A and Device B's quick notes, memory, skills, and local-only client pref survive!
+    const mergedNotesB = runtimeB.store.preference<Array<{ id: string }>>('quick-notes') ?? [];
+    assert.deepEqual(mergedNotesB.map(n => n.id).sort(), ['qn-a', 'qn-b']);
+    const mergedMemB = fs.readFileSync(path.join(memDirB, 'memory.md'), 'utf8');
+    assert.ok(mergedMemB.includes('Memory from A.') && mergedMemB.includes('Memory from B.'));
+    assert.deepEqual(skillsB.list().skills.filter(s => s.source === 'user').map(s => s.id).sort(), ['skill-a', 'skill-b']);
+    const cloudAfterMerge = cloudByAccount.get('user_account_A')!.payload as { preferences?: { client?: Record<string, string> } };
+    assert.equal(cloudAfterMerge.preferences?.client?.['papilot:agent'], 'codex');
+    assert.equal(cloudAfterMerge.preferences?.client?.['papilot:theme'], 'light');
+
+    // Sync Device A up to v2 so both share baseline v2.
+    await appA.inject({
+      method: 'POST',
+      url: '/api/connect/sync/now',
+      headers: { host: '127.0.0.1:7301', 'x-papilot-token': csrf },
+      payload: { clerkToken: tokenAccountA, mode: 'pull', clientSettings: { 'papilot:theme': 'light', 'papilot:language': 'en' } },
+    });
+
+    // 4. P1 #4 (automatic pull 3-way merge): Device A edits quickNotes locally (unsynced),
+    // while Device B edits theme -> 'dark' and pushes v3. Device A's focus pull MUST NOT wipe quickNotes!
+    runtimeA.store.savePreference('quick-notes', [{ id: 'qn-local-dirty', label: 'Dirty', text: 'Keep me!' }]);
+    await appB.inject({
+      method: 'POST',
+      url: '/api/connect/sync/now',
+      headers: { host: '127.0.0.1:7302', 'x-papilot-token': csrf },
+      payload: {
+        clerkToken: tokenAccountA,
+        mode: 'push',
+        clientSettings: { 'papilot:agent': 'codex', 'papilot:theme': 'dark', 'papilot:language': 'en' },
+      },
+    });
+    const focusPullA = await appA.inject({
+      method: 'POST',
+      url: '/api/connect/sync/now',
+      headers: { host: '127.0.0.1:7301', 'x-papilot-token': csrf },
+      payload: {
+        clerkToken: tokenAccountA,
+        mode: 'pull',
+        clientSettings: { 'papilot:agent': 'codex', 'papilot:theme': 'light', 'papilot:language': 'en' },
+      },
+    });
+    assert.equal(focusPullA.statusCode, 200);
+    assert.equal(focusPullA.json().appliedClientSettings?.['papilot:theme'], 'dark');
+    assert.equal(focusPullA.json().hasPendingLocalChanges, true);
+    assert.deepEqual(
+      runtimeA.store.preference<Array<{ id: string }>>('quick-notes')?.map(n => n.id),
+      ['qn-local-dirty'],
+      'Automatic pull must preserve unsynced local quickNotes edit',
+    );
+
+    // 5. P2 #11 (partial/oversized read safety): oversized memory.md must NOT overwrite cloud with empty string!
+    const cloudMemBefore = (cloudByAccount.get('user_account_A')!.payload as { memory?: string }).memory;
+    fs.writeFileSync(path.join(memDirA, 'memory.md'), 'X'.repeat(300_000), 'utf8'); // > 256 KiB limit
+    const pushOversizedA = await appA.inject({
+      method: 'POST',
+      url: '/api/connect/sync/now',
+      headers: { host: '127.0.0.1:7301', 'x-papilot-token': csrf },
+      payload: {
+        clerkToken: tokenAccountA,
+        mode: 'push',
+        clientSettings: { 'papilot:agent': 'codex', 'papilot:theme': 'dark', 'papilot:language': 'en' },
+      },
+    });
+    assert.equal(pushOversizedA.statusCode, 200);
+    assert.equal((cloudByAccount.get('user_account_A')!.payload as { memory?: string }).memory, cloudMemBefore, 'Oversized memory must not erase cloud memory');
+    assert.match(String(pushOversizedA.json().state.lastError || ''), /memory/i);
+    // Restore valid memory for subsequent checks.
+    fs.writeFileSync(path.join(memDirA, 'memory.md'), cloudMemBefore || 'Memory from A.', 'utf8');
+
+    // 6. P2 #12 (clearActivity propagation): clearing a synced acceptance propagates to Relay & Device B
+    // without phantom undos and is NOT resurrected on subsequent pulls.
+    const nowMs = Date.now();
+    runtimeA.store.recordActivity({
+      key: 'decision:changes:p1:base:sig1',
+      at: nowMs,
+      kind: 'review_decision',
+      projectId: 'p1',
+      data: { action: 'accept', count: 1, source: 'changes', projectName: 'Paper 1' },
+    }, true);
+    await appA.inject({
+      method: 'POST',
+      url: '/api/connect/sync/now',
+      headers: { host: '127.0.0.1:7301', 'x-papilot-token': csrf },
+      payload: { clerkToken: tokenAccountA, mode: 'push' },
+    });
+    await appB.inject({
+      method: 'POST',
+      url: '/api/connect/sync/now',
+      headers: { host: '127.0.0.1:7302', 'x-papilot-token': csrf },
+      payload: { clerkToken: tokenAccountA, mode: 'pull' },
+    });
+    assert.equal(buildActivityReport(runtimeB.store, { tz: 'UTC', range: '7d', now: nowMs + 1000 }).totals.accepted, 1);
+
+    // Unstage on Device A -> clearActivity creates tombstone -> syncs to Device B!
+    const cleared = runtimeA.store.clearActivity('decision:changes:p1:base:sig1', nowMs + 500);
+    assert.ok(cleared);
+    assert.equal(runtimeA.store.activityEvent('decision:changes:p1:base:sig1'), null);
+    await appA.inject({
+      method: 'POST',
+      url: '/api/connect/sync/now',
+      headers: { host: '127.0.0.1:7301', 'x-papilot-token': csrf },
+      payload: { clerkToken: tokenAccountA, mode: 'push' },
+    });
+    await appB.inject({
+      method: 'POST',
+      url: '/api/connect/sync/now',
+      headers: { host: '127.0.0.1:7302', 'x-papilot-token': csrf },
+      payload: { clerkToken: tokenAccountA, mode: 'pull' },
+    });
+    const reportBAfterClear = buildActivityReport(runtimeB.store, { tz: 'UTC', range: '7d', now: nowMs + 2000 });
+    assert.equal(reportBAfterClear.totals.accepted, 0, 'Cleared acceptance must be removed on Device B');
+    assert.equal(reportBAfterClear.totals.undone, 0, 'Cleared acceptance must not create phantom undos');
+    // Pull again on Device A to verify it is never resurrected.
+    await appA.inject({
+      method: 'POST',
+      url: '/api/connect/sync/now',
+      headers: { host: '127.0.0.1:7301', 'x-papilot-token': csrf },
+      payload: { clerkToken: tokenAccountA, mode: 'pull' },
+    });
+    assert.equal(runtimeA.store.activityEvent('decision:changes:p1:base:sig1'), null);
+
+    // 7. P1 #7 (cross-account imported activity isolation):
+    // Device B imported Account A's activity (`usage:secret-a`). After signing out and signing into
+    // Account B, Account A's imported activity MUST NOT be uploaded to Account B!
+    runtimeA.store.recordActivity({
+      key: 'usage:secret-a',
+      at: nowMs + 100,
+      kind: 'token_usage',
+      projectId: 'proj-secret-a',
+      agent: 'codex',
+      model: 'gpt-5.4',
+      data: { projectName: 'Secret Account A Paper', tokens: { input: 500, cached: 0, cacheWrite: 0, output: 100, reasoning: 0, total: 600 } },
+    });
+    await appA.inject({
+      method: 'POST',
+      url: '/api/connect/sync/now',
+      headers: { host: '127.0.0.1:7301', 'x-papilot-token': csrf },
+      payload: { clerkToken: tokenAccountA, mode: 'push' },
+    });
+    await appB.inject({
+      method: 'POST',
+      url: '/api/connect/sync/now',
+      headers: { host: '127.0.0.1:7302', 'x-papilot-token': csrf },
+      payload: { clerkToken: tokenAccountA, mode: 'pull' },
+    });
+    assert.ok(runtimeB.store.activityEvent('usage:secret-a'), 'Device B imported Account A activity');
+    // Device B also has its own local activity.
+    runtimeB.store.recordActivity({
+      key: 'usage:local-b',
+      at: nowMs + 200,
+      kind: 'token_usage',
+      projectId: 'proj-local-b',
+      agent: 'codex',
+      model: 'gpt-5.4',
+      data: { projectName: 'Local B Paper', tokens: { input: 100, cached: 0, cacheWrite: 0, output: 50, reasoning: 0, total: 150 } },
+    });
+    // Sign out of Account A on Device B, then enable sync under Account B.
+    connectB.sync.resetSyncCursor();
+    assert.equal(runtimeB.store.activityEvent('usage:secret-a'), null, 'Sign-out must remove Account A imported activity');
+    assert.ok(runtimeB.store.activityEvent('usage:local-b'), 'Sign-out must keep locally authored activity');
+    await appB.inject({
+      method: 'POST',
+      url: '/api/connect/sync/now',
+      headers: { host: '127.0.0.1:7302', 'x-papilot-token': csrf },
+      payload: { clerkToken: tokenAccountB, mode: 'auto', strategy: 'merge', activate: true },
+    });
+    const accountBActivityKeys = [...(cloudByAccount.get('user_account_B')?.activity.keys() ?? [])];
+    assert.ok(accountBActivityKeys.includes('usage:local-b'), 'Local activity uploads to Account B');
+    assert.ok(!accountBActivityKeys.includes('usage:secret-a'), 'Account A imported activity must NEVER upload to Account B');
+
+    // 8. P2 #8 (polled syncRevision): both synced server writes AND local activity writes increment connect.syncRevision.
+    const stateBefore = (await appA.inject({
+      method: 'GET',
+      url: '/api/state',
+      headers: { host: '127.0.0.1:7301' },
+    })).json();
+    const rev0 = stateBefore.connect.syncRevision as number;
+    await appA.inject({
+      method: 'POST',
+      url: '/api/indirect-changes',
+      headers: { host: '127.0.0.1:7301', 'x-papilot-token': csrf },
+      payload: { indirectChanges: true },
+    });
+    const rev1 = (await appA.inject({
+      method: 'GET',
+      url: '/api/state',
+      headers: { host: '127.0.0.1:7301' },
+    })).json().connect.syncRevision as number;
+    assert.ok(rev1 > rev0, 'Synced server preference write must increment connect.syncRevision');
+    runtimeA.store.recordActivity({
+      key: 'usage:rev-bump',
+      at: nowMs + 300,
+      kind: 'token_usage',
+      data: { tokens: { input: 10, cached: 0, cacheWrite: 0, output: 10, reasoning: 0, total: 20 } },
+    });
+    const rev2 = (await appA.inject({
+      method: 'GET',
+      url: '/api/state',
+      headers: { host: '127.0.0.1:7301' },
+    })).json().connect.syncRevision as number;
+    assert.ok(rev2 > rev1, 'Local activity write must increment connect.syncRevision');
+  } finally {
+    await connectA.close();
+    await connectB.close();
+    await appA.close();
+    await appB.close();
+    await runtimeA.workspace.close();
+    await runtimeB.workspace.close();
+    runtimeA.store.close();
+    runtimeB.store.close();
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });

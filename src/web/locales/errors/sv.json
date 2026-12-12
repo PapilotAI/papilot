@@ -628,5 +628,12 @@
   "npm is unavailable to Papilot.": "npm är inte tillgängligt för Papilot.",
   "too large": "för stor",
   "unsupported index": "indexet stöds inte",
-  "“{file}” contains null bytes. Check its encoding and contents in a text editor.": "”{file}” innehåller nollbyte. Kontrollera kodningen och innehållet i en textredigerare."
+  "“{file}” contains null bytes. Check its encoding and contents in a text editor.": "”{file}” innehåller nollbyte. Kontrollera kodningen och innehållet i en textredigerare.",
+  "Another tab switched computers. Refresh this page before making changes.": "En annan flik har bytt dator. Uppdatera den här sidan innan du gör ändringar.",
+  "Could not resolve remote computer address.": "Det gick inte att slå upp fjärrdatorns adress.",
+  "Personal memory exceeds the sync size limit.": "Personligt minne överskrider storleksgränsen för synkronisering.",
+  "Could not read personal memory for sync.": "Det gick inte att läsa personligt minne för synkronisering.",
+  "Could not read all personal skills for sync.": "Det gick inte att läsa alla personliga färdigheter för synkronisering.",
+  "Personal skills exceed the sync count limit.": "Personliga färdigheter överskrider antalsgränsen för synkronisering.",
+  "Personal skills exceed the sync size limit.": "Personliga färdigheter överskrider storleksgränsen för synkronisering."
 }

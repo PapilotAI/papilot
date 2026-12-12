@@ -69,6 +69,7 @@ export interface ConnectStatusSnapshot {
   activeSessions: number;
   tunnel: TunnelRuntimeStatus;
   sync: ConnectSettingsSyncState;
+  syncRevision: number;
 }
 
 export interface ConnectServiceOptions {
@@ -160,8 +161,17 @@ export class ConnectService {
   private onServerPreferencesChanged: (() => void) | null = null;
   private recoveryInFlight = false;
   private linkGeneration = 0;
+  private syncRevision = 0;
+  private bootRetryTimer: NodeJS.Timeout | null = null;
   private closed = false;
   private linkOpQueue: Promise<void> = Promise.resolve();
+
+  private clearBootRetryTimer(): void {
+    if (this.bootRetryTimer) {
+      clearTimeout(this.bootRetryTimer);
+      this.bootRetryTimer = null;
+    }
+  }
 
   private serializeLinkOp<T>(fn: () => Promise<T>): Promise<T> {
     const next = this.linkOpQueue.then(fn, fn);
@@ -185,6 +195,7 @@ export class ConnectService {
       dataDir: options.dataDir,
       getRelayUrl: () => this.config.relayUrl,
       getDeviceLabel: () => this.label,
+      getCloudUserId: () => this.oauth.getSession().user?.id || this.store.getLink()?.cloudUserId || null,
       getStore: () => this.settingsStore,
       getMemory: () => this.settingsGetMemory(),
       getSkillLibrary: () => this.settingsSkillLibrary,
@@ -253,6 +264,14 @@ export class ConnectService {
     };
   }
 
+  bumpSyncRevision(): void {
+    this.syncRevision += 1;
+  }
+
+  onSessionRevoked(listener: (sessionId: string | null) => void): () => void {
+    return this.store.onSessionRevoked(listener);
+  }
+
   status(): ConnectStatusSnapshot {
     const link = this.store.getLink();
     const hostname = this.tunnelHostname();
@@ -273,6 +292,7 @@ export class ConnectService {
       activeSessions: this.store.activeSessionCount(),
       tunnel: this.tunnel.status(),
       sync: this.sync.status(),
+      syncRevision: this.syncRevision,
     };
   }
 
@@ -435,9 +455,11 @@ export class ConnectService {
         cloudMintPublicKey,
         endpoint: { ...linkRes.endpoint, httpBaseUrl: endpointHttpUrl },
         endpointRuntime: linkRes.endpointRuntime,
+        originPort: local.origin.localHttpPort,
         linkedAt: new Date().toISOString(),
         revoked: false,
       };
+      this.clearBootRetryTimer();
       this.store.revokeAllSessions();
       this.store.saveLink(persisted);
       await this.tunnel.applyConfig(persisted.endpointRuntime);
@@ -451,6 +473,7 @@ export class ConnectService {
   /** Unlinks this machine locally (and on the Relay when a Clerk token is available) and revokes all remote sessions. */
   async unlink(options?: { clerkToken?: string }): Promise<ConnectStatusSnapshot> {
     const generation = ++this.linkGeneration;
+    this.clearBootRetryTimer();
     const link = this.store.getLink();
     // Clear link & revoke all remote sessions synchronously so no stale session can authenticate
     // while cloudflared shuts down or while prior Relay operations drain in the queue.
@@ -475,17 +498,48 @@ export class ConnectService {
   }
 
   async startOnBoot(): Promise<void> {
+    if (!this.config.enabled || this.closed) return;
     const link = this.store.getLink();
     if (!link || link.revoked || !link.endpointRuntime || link.endpointRuntime.providerKind !== 'cloudflare_tunnel') {
       return;
     }
-    const generation = this.linkGeneration;
-    await this.tunnel.applyConfig(link.endpointRuntime);
-    if (this.linkGeneration !== generation) return;
-    const status = await this.registerManagedTunnelRecovery().catch(() => null);
-    if (this.linkGeneration !== generation) return;
-    if (status === 'recovery_required') {
-      await this.recoverManagedTunnel().catch(() => undefined);
+    await this.reconcileTunnelOnBoot(this.linkGeneration, 0);
+  }
+
+  private async reconcileTunnelOnBoot(generation: number, attempt: number): Promise<void> {
+    this.clearBootRetryTimer();
+    if (!this.config.enabled || this.closed || this.linkGeneration !== generation) return;
+    const link = this.store.getLink();
+    if (!link || link.revoked || !link.endpointRuntime || link.endpointRuntime.providerKind !== 'cloudflare_tunnel') {
+      return;
+    }
+    // Always reconcile the current loopback port with Relay BEFORE starting cloudflared so
+    // an OS-reassigned desktop port can never expose an unrelated process on the previous port.
+    try {
+      const status = await this.registerManagedTunnelRecovery();
+      if (this.closed || this.linkGeneration !== generation) return;
+      if (status === 'ready') {
+        const latest = this.store.getLink();
+        if (latest && !latest.revoked && latest.endpointRuntime?.providerKind === 'cloudflare_tunnel') {
+          await this.tunnel.applyConfig(latest.endpointRuntime);
+        }
+        return;
+      }
+      if (status === 'recovery_required') {
+        await this.recoverManagedTunnel();
+        return;
+      }
+      await this.tunnel.applyConfig(null);
+    } catch {
+      if (this.closed || this.linkGeneration !== generation) return;
+      // Keep the connector stopped while origin reconciliation fails, and retry with backoff.
+      await this.tunnel.applyConfig(null).catch(() => undefined);
+      const delayMs = Math.min(60_000, 5_000 * 2 ** Math.min(attempt, 4));
+      this.bootRetryTimer = setTimeout(() => {
+        this.bootRetryTimer = null;
+        void this.reconcileTunnelOnBoot(generation, attempt + 1);
+      }, delayMs);
+      this.bootRetryTimer.unref();
     }
   }
 
@@ -524,6 +578,12 @@ export class ConnectService {
         body: { cloudUserId: link.cloudUserId, tunnelId: link.endpointRuntime.tunnelId, origin, proof },
       });
       if (this.linkGeneration !== generation) return 'not_linked';
+      if (response.status === 'ready') {
+        const latest = this.store.getLink();
+        if (latest && !latest.revoked && latest.originPort !== origin.localHttpPort) {
+          this.store.saveLink({ ...latest, originPort: origin.localHttpPort });
+        }
+      }
       return response.status;
     } catch (error) {
       if (this.linkGeneration !== generation) return 'not_linked';
@@ -564,8 +624,10 @@ export class ConnectService {
         ...link,
         endpoint: { ...recovered.endpoint, httpBaseUrl: recoveredHttpUrl },
         endpointRuntime: recovered.endpointRuntime,
+        originPort: origin.localHttpPort,
         revoked: false,
       };
+      this.clearBootRetryTimer();
       this.store.saveLink(updated);
       await this.tunnel.applyConfig(updated.endpointRuntime);
       return this.status();
@@ -823,6 +885,7 @@ export class ConnectService {
   async close(): Promise<void> {
     this.closed = true;
     this.linkGeneration += 1;
+    this.clearBootRetryTimer();
     this.remoteProxy.clearAll();
     await this.tunnel.close();
   }

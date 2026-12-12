@@ -1427,11 +1427,13 @@ function App() {
       void poll();
     }
     start();
+    const onEnvironmentMismatch = () => { void refresh(); };
     document.addEventListener('visibilitychange', start); document.addEventListener(POPOUT_VISIBILITY, start);
     window.addEventListener('online', start);
     window.addEventListener('offline', start);
+    window.addEventListener('papilot:environment-mismatch', onEnvironmentMismatch);
     const unsubscribe = subscribeNotifications(start);
-    return () => { generation++; clearTimeout(timer); events?.close(); snapshotRequest.cancel(); timelineRequest.cancel(); unsubscribe(); document.removeEventListener('visibilitychange', start); document.removeEventListener(POPOUT_VISIBILITY, start); window.removeEventListener('online', start); window.removeEventListener('offline', start); };
+    return () => { generation++; clearTimeout(timer); events?.close(); snapshotRequest.cancel(); timelineRequest.cancel(); unsubscribe(); document.removeEventListener('visibilitychange', start); document.removeEventListener(POPOUT_VISIBILITY, start); window.removeEventListener('online', start); window.removeEventListener('offline', start); window.removeEventListener('papilot:environment-mismatch', onEnvironmentMismatch); };
   }, [refresh, snapshotRequest, timelineRequest, connectGated]);
   useEffect(() => {
     browserStorage.setItem('papilot:task', selected);

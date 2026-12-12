@@ -45,6 +45,7 @@ import * as ManagedEndpointProvider from "../environments/ManagedEndpointProvide
 import * as HostRequests from "../environments/HostRequests.ts";
 import * as ManagedTunnelLimits from "../environments/ManagedTunnelLimits.ts";
 import * as ActivitySync from "../accounts/ActivitySync.ts";
+import * as AccountDeletion from "../accounts/AccountDeletion.ts";
 import * as SettingsSync from "../accounts/SettingsSync.ts";
 import * as T3ChatAccounts from "../t3chat/T3ChatAccounts.ts";
 
@@ -65,6 +66,7 @@ const relaySettings: RelayConfiguration.RelayConfiguration["Service"] = {
   clerkSecretKey: Redacted.make("clerk-secret-key"),
   clerkPublishableKey: "pk_test_test",
   clerkJwtAudience: "t3-code-relay",
+  clerkAllowedOAuthClientIds: ["client_papilot_cli"],
   apnsDeliveryJobSigningSecret: Redacted.make("apns-delivery-secret"),
   cloudMintPrivateKey: Redacted.make("cloud-mint-private-key"),
   cloudMintPublicKey: "cloud-mint-public-key",
@@ -127,6 +129,7 @@ describe("device listing compatibility", () => {
           Layer.mock(HostRequests.HostRequests, {}),
           Layer.mock(SettingsSync.SettingsSync, {}),
           Layer.mock(ActivitySync.ActivitySync, {}),
+          Layer.mock(AccountDeletion.AccountDeletion, {}),
         ),
       ),
       Layer.provideMerge(
@@ -212,6 +215,7 @@ describe("Cloudflare rate-limit retry hint", () => {
           Layer.mock(HostRequests.HostRequests, {}),
           Layer.mock(SettingsSync.SettingsSync, {}),
           Layer.mock(ActivitySync.ActivitySync, {}),
+          Layer.mock(AccountDeletion.AccountDeletion, {}),
         ),
       ),
       Layer.provideMerge(
@@ -299,13 +303,17 @@ describe("relay client authentication", () => {
     ),
   );
 
-  it.effect("falls back to Clerk OAuth token verification for the headless CLI", () =>
+  it.effect("falls back to Clerk OAuth token verification for an allowlisted client with required scopes", () =>
     Effect.gen(function* () {
       vi.mocked(verifyToken).mockRejectedValue(new Error("not a session JWT"));
       vi.mocked(createClerkClient).mockReturnValue({
         authenticateRequest: vi.fn().mockResolvedValue({
           isAuthenticated: true,
-          toAuth: () => ({ userId: "user_oauth" }),
+          toAuth: () => ({
+            userId: "user_oauth",
+            clientId: "client_papilot_cli",
+            scopes: ["openid", "profile", "email", "offline_access"],
+          }),
         }),
       } as never);
 
@@ -321,6 +329,172 @@ describe("relay client authentication", () => {
       Effect.ensuring(
         Effect.sync(() => {
           vi.mocked(verifyToken).mockReset();
+          vi.mocked(createClerkClient).mockReset();
+        }),
+      ),
+    ),
+  );
+
+  it.effect("rejects Clerk OAuth tokens issued to an unlisted OAuth client", () =>
+    Effect.gen(function* () {
+      vi.mocked(verifyToken).mockRejectedValue(new Error("not a session JWT"));
+      vi.mocked(createClerkClient).mockReturnValue({
+        authenticateRequest: vi.fn().mockResolvedValue({
+          isAuthenticated: true,
+          toAuth: () => ({
+            userId: "user_oauth",
+            clientId: "client_other_app",
+            scopes: ["openid", "profile", "email"],
+          }),
+        }),
+      } as never);
+
+      const err = yield* Effect.flip(verifyRelayClientBearerToken(relaySettings, "oauth-token"));
+      expect(String(err.cause)).toContain("client is not allowed");
+    }).pipe(
+      Effect.ensuring(
+        Effect.sync(() => {
+          vi.mocked(verifyToken).mockReset();
+          vi.mocked(createClerkClient).mockReset();
+        }),
+      ),
+    ),
+  );
+
+  it.effect("rejects Clerk OAuth tokens missing required scopes", () =>
+    Effect.gen(function* () {
+      vi.mocked(verifyToken).mockRejectedValue(new Error("not a session JWT"));
+      vi.mocked(createClerkClient).mockReturnValue({
+        authenticateRequest: vi.fn().mockResolvedValue({
+          isAuthenticated: true,
+          toAuth: () => ({
+            userId: "user_oauth",
+            clientId: "client_papilot_cli",
+            scopes: ["openid"],
+          }),
+        }),
+      } as never);
+
+      const err = yield* Effect.flip(verifyRelayClientBearerToken(relaySettings, "oauth-token"));
+      expect(String(err.cause)).toContain("missing required scopes");
+    }).pipe(
+      Effect.ensuring(
+        Effect.sync(() => {
+          vi.mocked(verifyToken).mockReset();
+          vi.mocked(createClerkClient).mockReset();
+        }),
+      ),
+    ),
+  );
+
+  it.effect("fails closed for Clerk OAuth tokens when no OAuth client allowlist is configured", () =>
+    Effect.gen(function* () {
+      vi.mocked(verifyToken).mockRejectedValue(new Error("not a session JWT"));
+      const err = yield* Effect.flip(
+        verifyRelayClientBearerToken(
+          { ...relaySettings, clerkAllowedOAuthClientIds: [] },
+          "oauth-token",
+        ),
+      );
+      expect(String(err.cause)).toContain("allowlist is not configured");
+      expect(createClerkClient).not.toHaveBeenCalled();
+    }).pipe(
+      Effect.ensuring(
+        Effect.sync(() => {
+          vi.mocked(verifyToken).mockReset();
+          vi.mocked(createClerkClient).mockReset();
+        }),
+      ),
+    ),
+  );
+
+  it.effect("durably enqueues Relay account cleanup during DELETE /v1/client/account", () =>
+    Effect.gen(function* () {
+      const requested: Array<{ readonly userId: string; readonly notifyEmail?: string | undefined }> =
+        [];
+      const deleteUser = vi.fn().mockResolvedValue({});
+      vi.mocked(createClerkClient).mockReturnValue({
+        users: {
+          getUser: vi.fn().mockResolvedValue({
+            id: "user-del-1",
+            primaryEmailAddressId: "email-1",
+            emailAddresses: [{ id: "email-1", emailAddress: "user@example.test" }],
+          }),
+          deleteUser,
+        },
+      } as never);
+
+      const layerHandlers = RelayHttpApi.layerClientApi.pipe(
+        HttpRouter.provideRequest(
+          Layer.mergeAll(
+            Layer.mock(EnvironmentCredentials.EnvironmentCredentials, {}),
+            Layer.mock(EnvironmentLinks.EnvironmentLinks, {}),
+            Layer.mock(ManagedEndpointProvider.ManagedEndpointProvider, {}),
+            Layer.mock(RelayDb.RelayTransactions, {}),
+            Layer.mock(HookInbox.HookInbox, {}),
+          ),
+        ),
+        Layer.provide(
+          Layer.mergeAll(
+            Layer.succeed(RelayConfiguration.RelayConfiguration, relaySettings),
+            NodeCryptoLayer.layer,
+            Layer.mock(RelayTokens.RelayTokens, { resolveDpopAccessTokenScopes: () => null }),
+            Layer.mock(EnvironmentLinker.EnvironmentLinker, {}),
+            Layer.mock(EnvironmentLinks.EnvironmentLinks, {}),
+            Layer.mock(ManagedEndpointProvider.ManagedEndpointProvider, {}),
+            Layer.mock(Devices.Devices, {}),
+            Layer.mock(T3ChatAccounts.T3ChatAccounts, { available: false }),
+            Layer.mock(ManagedTunnelLimits.ManagedTunnelLimits, {}),
+            Layer.mock(HostRequests.HostRequests, {}),
+            Layer.mock(SettingsSync.SettingsSync, {}),
+            Layer.mock(ActivitySync.ActivitySync, {}),
+            Layer.mock(AccountDeletion.AccountDeletion, {
+              request: (input) =>
+                Effect.sync(() => {
+                  requested.push(input);
+                }),
+            }),
+          ),
+        ),
+        Layer.provideMerge(
+          Layer.succeed(RelayClientAuth, {
+            clientBearer: (effect) =>
+              Effect.provideService(effect, RelayClientPrincipal, {
+                userId: "user-del-1",
+                token: "test-token",
+              }),
+          }),
+        ),
+      );
+
+      const app = yield* Effect.acquireRelease(
+        Effect.sync(() =>
+          HttpRouter.toWebHandler(
+            HttpApiBuilder.layer(HttpApi.make("RelayApi").add(RelayApi.groups.client)).pipe(
+              Layer.provide(layerHandlers),
+              Layer.provide(HttpServer.layerServices),
+            ),
+            { disableLogger: true },
+          ),
+        ),
+        (built) => Effect.promise(() => built.dispose()),
+      );
+
+      const response = yield* Effect.promise(() =>
+        app.handler(
+          new Request("https://relay.example.test/v1/client/account", {
+            method: "DELETE",
+            headers: { authorization: "Bearer test-token" },
+          }),
+        ),
+      );
+      expect(response.status).toBe(200);
+      expect(deleteUser).toHaveBeenCalledWith("user-del-1");
+      expect(requested).toEqual([{ userId: "user-del-1", notifyEmail: "user@example.test" }]);
+    }).pipe(
+      Effect.scoped,
+      Effect.ensuring(
+        Effect.sync(() => {
           vi.mocked(createClerkClient).mockReset();
         }),
       ),

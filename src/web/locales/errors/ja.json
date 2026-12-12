@@ -628,5 +628,12 @@
   "npm is unavailable to Papilot.": "Papilot から npm を利用できません。",
   "too large": "サイズが大きすぎます",
   "unsupported index": "サポートされていないインデックスです",
-  "“{file}” contains null bytes. Check its encoding and contents in a text editor.": "「{file}」にヌルバイトが含まれています。テキストエディターで文字コードと内容を確認してください。"
+  "“{file}” contains null bytes. Check its encoding and contents in a text editor.": "「{file}」にヌルバイトが含まれています。テキストエディターで文字コードと内容を確認してください。",
+  "Another tab switched computers. Refresh this page before making changes.": "別のタブでコンピュータが切り替えられました。変更する前にこのページを更新してください。",
+  "Could not resolve remote computer address.": "リモートコンピュータのアドレスを解決できませんでした。",
+  "Personal memory exceeds the sync size limit.": "個人メモリが同期サイズの上限を超えています。",
+  "Could not read personal memory for sync.": "同期用の個人メモリを読み取れませんでした。",
+  "Could not read all personal skills for sync.": "同期用のすべての個人スキルを読み取れませんでした。",
+  "Personal skills exceed the sync count limit.": "個人スキルが同期件数の上限を超えています。",
+  "Personal skills exceed the sync size limit.": "個人スキルが同期サイズの上限を超えています。"
 }

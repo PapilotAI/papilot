@@ -2468,5 +2468,40 @@
     "revision": "33569e953276fc53a122d8e37c37fe3f92e00693a3c32c4e3b9e326f81dbd1b3",
     "textHash": "02e1c405cb378e3ad6c83d633465c4e19199cc8829bc0594d51847226202d142",
     "model": "codex-manual"
+  },
+  "Another tab switched computers. Refresh this page before making changes.": {
+    "revision": "fb1f5a071a23682f0bd9729eb0249ff5afd6b3797d665ff24651bde929976411",
+    "textHash": "8ee35bf7adc87e968d68855575e899d13bcb435ba248177408e983da83eee526",
+    "model": "manual"
+  },
+  "Could not resolve remote computer address.": {
+    "revision": "abc992905efbd1ef4d4dfbe996ffd99cc4d4c8cf34beb2ca3aed9290a2006553",
+    "textHash": "500e1c989db4d95e4163695ed27be3ca11aca4aae5ea36e1770edaeaf047ac3e",
+    "model": "manual"
+  },
+  "Personal memory exceeds the sync size limit.": {
+    "revision": "91babab463e482286fb96666796d77bf2b1ae95e52c0f16c93f6493e8f2bf1e4",
+    "textHash": "33343b9f6d0c1d4e7a50f7ad9657cd7f3c92b975d55bf2f8eea4deb2a77b9308",
+    "model": "manual"
+  },
+  "Could not read personal memory for sync.": {
+    "revision": "484a3a4fe67186d5f7f6ab5ea7270cb1c9d502d8d2b64e0c8a29e6dbfcb48fc0",
+    "textHash": "cf79a9f4890b4bd476b73719e2b5f39369525a34f18b95b836285ff5b61dc52e",
+    "model": "manual"
+  },
+  "Could not read all personal skills for sync.": {
+    "revision": "72d5423acc06ad3ddec31de33219f473b1778f18fd1b7308769ae0b4df1051c2",
+    "textHash": "6773abf0290e3223b766f03dcea9fb7db6ec41d39a75225f6d427f504ebcf690",
+    "model": "manual"
+  },
+  "Personal skills exceed the sync count limit.": {
+    "revision": "a34ce7262a83acf4eca1becb1af936c320b52b4e16efe2a7283372ecf07767a2",
+    "textHash": "e203469a36624df8b466c64717afb30f8345292db906ec17fefcd4ae46ab7ea5",
+    "model": "manual"
+  },
+  "Personal skills exceed the sync size limit.": {
+    "revision": "d8a3713de5889d5fde6ddb18a39bad546dfaf9534e36e319a67bafd3bb04be93",
+    "textHash": "38519f0d96398ff63ec35b75e9b2e1f9d96f7b1fa4f32acdb3521edcd99a3809",
+    "model": "manual"
   }
 }

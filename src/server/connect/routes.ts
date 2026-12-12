@@ -350,6 +350,7 @@ export async function registerConnectRoutes(
       clerkToken?: string;
       mode?: 'auto' | 'pull' | 'push';
       strategy?: 'merge' | 'replace-local' | 'replace-cloud';
+      activate?: boolean;
       clientSettings?: Record<string, string | null>;
     };
     let clerkToken = typeof body.clerkToken === 'string' ? body.clerkToken.trim() : '';
@@ -362,6 +363,7 @@ export async function registerConnectRoutes(
       clerkToken,
       mode,
       strategy,
+      activate: body.activate === true,
       clientSettings: body.clientSettings && typeof body.clientSettings === 'object' ? body.clientSettings : undefined,
     });
   });

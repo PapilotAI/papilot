@@ -24,6 +24,7 @@ export interface PersistedConnectLink {
   cloudMintPublicKey: string;
   endpoint: RelayManagedEndpoint;
   endpointRuntime: RelayManagedEndpointRuntimeConfig | null;
+  originPort?: number;
   linkedAt: string;
   revoked?: boolean;
 }
@@ -49,18 +50,38 @@ export interface ConnectSessionRecord {
 export const CONNECT_BOOTSTRAP_TTL_MS = 60 * 1000;
 export const CONNECT_SESSION_TTL_MS = 60 * 60 * 1000; // 1 hour, non-renewable (T3 Connect invariant)
 const REPLAY_GUARD_TTL_MS = 11 * 60 * 1000; // Strictly > 2 * DPOP_MAX_CLOCK_SKEW_SECONDS (10 min)
-const MAX_REPLAY_ENTRIES = 10_000;
+export const MAX_REPLAY_ENTRIES = 10_000;
 
 export class ConnectStore {
   private readonly linkFilePath: string;
+  private readonly maxReplayEntries: number;
   private linkCache: PersistedConnectLink | null;
   private readonly replayMarkers = new Map<string, number>();
   private readonly bootstrapCredentials = new Map<string, ConnectBootstrapCredential>();
   private readonly sessions = new Map<string, ConnectSessionRecord>();
+  private readonly revocationListeners = new Set<(sessionId: string | null) => void>();
 
-  constructor(private readonly dataDir: string) {
+  constructor(private readonly dataDir: string, options?: { maxReplayEntries?: number }) {
     this.linkFilePath = path.join(dataDir, 'connect', 'link.json');
+    this.maxReplayEntries = Math.max(1, options?.maxReplayEntries ?? MAX_REPLAY_ENTRIES);
     this.linkCache = this.readLinkFromDisk();
+  }
+
+  onSessionRevoked(listener: (sessionId: string | null) => void): () => void {
+    this.revocationListeners.add(listener);
+    return () => {
+      this.revocationListeners.delete(listener);
+    };
+  }
+
+  private notifySessionRevoked(sessionId: string | null): void {
+    for (const listener of this.revocationListeners) {
+      try {
+        listener(sessionId);
+      } catch {
+        // Ignore listener cleanup errors.
+      }
+    }
   }
 
   private readLinkFromDisk(): PersistedConnectLink | null {
@@ -116,30 +137,31 @@ export class ConnectStore {
     this.revokeAllSessions();
   }
 
-  /** Atomically consumes a set of replay keys; returns false if any key was already seen. */
+  /** Atomically consumes a set of replay keys; returns false if any key was already seen or capacity is exhausted. */
   consumeReplayKeys(keys: readonly string[], nowMs = Date.now()): boolean {
-    this.pruneReplayMarkers(nowMs);
-    for (const key of keys) {
+    const uniqueKeys = [...new Set(keys)];
+    if (
+      this.replayMarkers.size >= this.maxReplayEntries / 2 ||
+      this.replayMarkers.size + uniqueKeys.length > this.maxReplayEntries
+    ) {
+      this.pruneExpiredReplayMarkers(nowMs);
+    }
+    for (const key of uniqueKeys) {
       const existing = this.replayMarkers.get(key);
       if (existing !== undefined && existing > nowMs) return false;
     }
+    // Retain every live marker until expiration; fail closed when unexpired capacity is exhausted.
+    if (this.replayMarkers.size + uniqueKeys.length > this.maxReplayEntries) {
+      return false;
+    }
     const expiresAt = nowMs + REPLAY_GUARD_TTL_MS;
-    for (const key of keys) this.replayMarkers.set(key, expiresAt);
+    for (const key of uniqueKeys) this.replayMarkers.set(key, expiresAt);
     return true;
   }
 
-  private pruneReplayMarkers(nowMs: number): void {
-    if (this.replayMarkers.size < MAX_REPLAY_ENTRIES / 2) return;
+  private pruneExpiredReplayMarkers(nowMs: number): void {
     for (const [key, exp] of this.replayMarkers) {
       if (exp <= nowMs) this.replayMarkers.delete(key);
-    }
-    if (this.replayMarkers.size > MAX_REPLAY_ENTRIES) {
-      const overflow = this.replayMarkers.size - MAX_REPLAY_ENTRIES;
-      let removed = 0;
-      for (const key of this.replayMarkers.keys()) {
-        this.replayMarkers.delete(key);
-        if (++removed >= overflow) break;
-      }
     }
   }
 
@@ -233,13 +255,19 @@ export class ConnectStore {
   }
 
   revokeSessionByToken(token: string): boolean {
-    return this.sessions.delete(sha256Hex(token));
+    const tokenHash = sha256Hex(token);
+    const existing = this.sessions.get(tokenHash);
+    if (!existing) return false;
+    this.sessions.delete(tokenHash);
+    this.notifySessionRevoked(existing.id);
+    return true;
   }
 
   revokeAllSessions(): number {
     const count = this.sessions.size;
     this.sessions.clear();
     this.bootstrapCredentials.clear();
+    this.notifySessionRevoked(null);
     return count;
   }
 

@@ -46,6 +46,20 @@ const decodePositiveInt = Schema.decodeUnknownEffect(
   Schema.NumberFromString.pipe(Schema.check(Schema.isInt(), Schema.isGreaterThan(0))),
 );
 
+export const REQUIRED_CLERK_OAUTH_SCOPES = ["openid", "profile", "email"] as const;
+
+export const clerkAllowedOAuthClientIdsConfig = Config.String(
+  "CLERK_ALLOWED_OAUTH_CLIENT_IDS",
+).pipe(
+  Config.withDefault(""),
+  Config.map((raw) =>
+    raw
+      .split(",")
+      .map((entry) => entry.trim())
+      .filter((entry) => entry.length > 0),
+  ),
+);
+
 export const managedEndpointCleanupConcurrencyConfig = Config.String(
   RELAY_TUNNEL_CLEANUP_CONCURRENCY,
 ).pipe(
@@ -89,7 +103,9 @@ export class RelayConfiguration extends Context.Service<
     readonly clerkSecretKey: Redacted.Redacted<string>;
     readonly clerkPublishableKey: string;
     readonly clerkJwtAudience: string;
-    /** Verifies Clerk `user.deleted` webhooks; unset leaves the webhook route disabled. */
+    /** Explicit OAuth client ID allowlist for Clerk OAuth bearer fallback; empty disables OAuth fallback. */
+    readonly clerkAllowedOAuthClientIds?: ReadonlyArray<string>;
+    /** Verifies Clerk `user.deleted` webhooks; required in production as account-deletion recovery. */
     readonly clerkWebhookSigningSecret?: Redacted.Redacted<string>;
     readonly apnsDeliveryJobSigningSecret: Redacted.Redacted<string>;
     readonly cloudMintPrivateKey: Redacted.Redacted<string>;

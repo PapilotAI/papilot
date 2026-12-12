@@ -252,8 +252,7 @@ export function ConnectSettings({
           return;
         }
       }
-      await runSettingsSync({ api, clerkToken, mode: 'auto', strategy: 'merge' });
-      await api('/connect/sync/config', { enabled: true });
+      await runSettingsSync({ api, clerkToken, mode: 'auto', strategy: 'merge', activate: true });
       await onChanged();
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
@@ -268,8 +267,7 @@ export function ConnectSettings({
     setError('');
     try {
       const clerkToken = await auth.getRelayToken(connect.clerkJwtTemplate);
-      await runSettingsSync({ api, clerkToken, mode: 'auto', strategy });
-      await api('/connect/sync/config', { enabled: true });
+      await runSettingsSync({ api, clerkToken, mode: 'auto', strategy, activate: true });
       setPendingEnablePreview(null);
       await onChanged();
     } catch (e) {
@@ -623,70 +621,71 @@ export function ConnectSettings({
                 />
               </div>
 
-              {pendingEnablePreview && !syncState.enabled && (
-                <div className="connect-sync-choice" role="region" aria-label={t('Choose initial sync strategy')}>
-                  <p className="connect-sync-choice-text">
-                    {pendingEnablePreview.updatedByDevice
-                      ? t('Cloud settings from {device} were found. Choose how to start syncing:', { device: pendingEnablePreview.updatedByDevice })
-                      : t('Existing cloud settings were found. Choose how to start syncing:')}
-                  </p>
-                  <div className="connect-row-actions">
-                    <button
-                      type="button"
-                      className="button primary compact"
-                      disabled={Boolean(busy)}
-                      onClick={() => void confirmEnableSync('merge')}
-                    >
-                      {t('Merge')}
-                    </button>
-                    <button
-                      type="button"
-                      className="button secondary compact"
-                      disabled={Boolean(busy)}
-                      onClick={() => void confirmEnableSync('replace-local')}
-                    >
-                      {t('Use cloud')}
-                    </button>
-                    <button
-                      type="button"
-                      className="button secondary compact"
-                      disabled={Boolean(busy)}
-                      onClick={() => void confirmEnableSync('replace-cloud')}
-                    >
-                      {t('Use local')}
-                    </button>
-                    <button
-                      type="button"
-                      className="button ghost compact"
-                      disabled={Boolean(busy)}
-                      onClick={() => setPendingEnablePreview(null)}
-                    >
-                      {t('Cancel')}
-                    </button>
-                  </div>
+              <div className="connect-sync-controls">
+                <div className="connect-scope-row" role="group" aria-label={t('Synced items')}>
+                  {scopeOptions.map(option => {
+                    const checked = syncState.scopes[option.key];
+                    return (
+                      <button
+                        key={option.key}
+                        type="button"
+                        aria-pressed={checked}
+                        className={'connect-scope-chip' + (checked ? ' is-active' : '')}
+                        disabled={Boolean(busy)}
+                        onClick={() => void toggleSyncScope(option.key, !checked)}
+                      >
+                        {checked && <Icon name="check" size={11} />}
+                        <span>{option.label}</span>
+                      </button>
+                    );
+                  })}
                 </div>
-              )}
 
-              {syncState.enabled && (
-                <div className="connect-sync-controls">
-                  <div className="connect-scope-row" role="group" aria-label={t('Synced items')}>
-                    {scopeOptions.map(option => {
-                      const checked = syncState.scopes[option.key];
-                      return (
-                        <button
-                          key={option.key}
-                          type="button"
-                          aria-pressed={checked}
-                          className={'connect-scope-chip' + (checked ? ' is-active' : '')}
-                          disabled={Boolean(busy)}
-                          onClick={() => void toggleSyncScope(option.key, !checked)}
-                        >
-                          {checked && <Icon name="check" size={11} />}
-                          <span>{option.label}</span>
-                        </button>
-                      );
-                    })}
+                {pendingEnablePreview && !syncState.enabled && (
+                  <div className="connect-sync-choice" role="region" aria-label={t('Choose initial sync strategy')}>
+                    <p className="connect-sync-choice-text">
+                      {pendingEnablePreview.updatedByDevice
+                        ? t('Cloud settings from {device} were found. Choose how to start syncing:', { device: pendingEnablePreview.updatedByDevice })
+                        : t('Existing cloud settings were found. Choose how to start syncing:')}
+                    </p>
+                    <div className="connect-row-actions">
+                      <button
+                        type="button"
+                        className="button primary compact"
+                        disabled={Boolean(busy)}
+                        onClick={() => void confirmEnableSync('merge')}
+                      >
+                        {t('Merge')}
+                      </button>
+                      <button
+                        type="button"
+                        className="button secondary compact"
+                        disabled={Boolean(busy)}
+                        onClick={() => void confirmEnableSync('replace-local')}
+                      >
+                        {t('Use cloud')}
+                      </button>
+                      <button
+                        type="button"
+                        className="button secondary compact"
+                        disabled={Boolean(busy)}
+                        onClick={() => void confirmEnableSync('replace-cloud')}
+                      >
+                        {t('Use local')}
+                      </button>
+                      <button
+                        type="button"
+                        className="button ghost compact"
+                        disabled={Boolean(busy)}
+                        onClick={() => setPendingEnablePreview(null)}
+                      >
+                        {t('Cancel')}
+                      </button>
+                    </div>
                   </div>
+                )}
+
+                {syncState.enabled && (
                   <div className="connect-sync-footer">
                     <button
                       type="button"
@@ -729,8 +728,8 @@ export function ConnectSettings({
                       )
                     )}
                   </div>
-                </div>
-              )}
+                )}
+              </div>
             </div>
           )}
         </section>

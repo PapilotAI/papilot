@@ -44,6 +44,7 @@ export interface ClientSyncNowResponse {
   state: ConnectSettingsSyncState;
   appliedClientSettings: Record<string, string | null> | null;
   serverChanged: boolean;
+  hasPendingLocalChanges?: boolean;
 }
 
 export function readLocalClientSettings(): Record<string, string | null> {
@@ -115,17 +116,20 @@ export async function runSettingsSync({
   clerkToken,
   mode,
   strategy,
+  activate,
 }: {
   api: SyncApiCaller;
   clerkToken?: string;
   mode: 'auto' | 'pull' | 'push';
   strategy?: ClientSyncStrategy;
+  activate?: boolean;
 }): Promise<ClientSyncNowResponse> {
   const clientSettings = readLocalClientSettings();
   const result = await api<ClientSyncNowResponse>('/connect/sync/now', {
     ...(clerkToken ? { clerkToken } : {}),
     mode,
     ...(strategy ? { strategy } : {}),
+    ...(activate ? { activate: true } : {}),
     clientSettings,
   });
   if (result.appliedClientSettings) {
@@ -148,9 +152,11 @@ export function SettingsSyncAgent({
 }) {
   const auth = useConnectAuth();
   const lastPullAt = useRef(0);
+  const lastSyncRevision = useRef<number | null>(null);
   const pushTimer = useRef<number | null>(null);
   const inFlight = useRef(false);
   const pendingPush = useRef(false);
+  const schedulePushRef = useRef<(() => void) | null>(null);
   const latestRef = useRef({ api, auth, onChanged, connect });
   latestRef.current = { api, auth, onChanged, connect };
 
@@ -162,9 +168,13 @@ export function SettingsSyncAgent({
     auth.loaded &&
     auth.signedIn,
   );
+  const syncRevision = connect?.syncRevision ?? 0;
 
   useEffect(() => {
-    if (!active) return;
+    if (!active) {
+      lastSyncRevision.current = null;
+      return;
+    }
     let cancelled = false;
 
     const triggerSync = async (mode: 'pull' | 'push') => {
@@ -181,6 +191,9 @@ export function SettingsSyncAgent({
         const clerkToken = await current.auth.getRelayToken(current.connect.clerkJwtTemplate).catch(() => null);
         if (!clerkToken || cancelled) return;
         const result = await runSettingsSync({ api: current.api, clerkToken, mode });
+        if (!cancelled && mode === 'pull' && result.hasPendingLocalChanges) {
+          pendingPush.current = true;
+        }
         if (!cancelled && (result.serverChanged || result.action !== 'noop')) {
           void current.onChanged();
         }
@@ -202,6 +215,7 @@ export function SettingsSyncAgent({
         void triggerSync('push');
       }, PUSH_DEBOUNCE_MS);
     };
+    schedulePushRef.current = schedulePush;
 
     // Initial background pull on startup / sign-in.
     void triggerSync('pull');
@@ -232,6 +246,7 @@ export function SettingsSyncAgent({
     return () => {
       cancelled = true;
       pendingPush.current = false;
+      schedulePushRef.current = null;
       if (pushTimer.current !== null) {
         window.clearTimeout(pushTimer.current);
         pushTimer.current = null;
@@ -242,6 +257,23 @@ export function SettingsSyncAgent({
       offStorage();
     };
   }, [active]);
+
+  // Also observe server-side synced writes (preferences, notes, memory, skills, activity)
+  // via the polled `connect.syncRevision` counter so HTTP/1 desktop sessions without SSE still sync.
+  useEffect(() => {
+    if (!active) return;
+    if (lastSyncRevision.current === null) {
+      lastSyncRevision.current = syncRevision;
+      return;
+    }
+    if (syncRevision > lastSyncRevision.current) {
+      lastSyncRevision.current = syncRevision;
+      const scopes = latestRef.current.connect?.sync?.scopes;
+      if (scopes?.preferences || scopes?.quickNotes || scopes?.memory || scopes?.skills || scopes?.statistics) {
+        schedulePushRef.current?.();
+      }
+    }
+  }, [active, syncRevision]);
 
   return null;
 }

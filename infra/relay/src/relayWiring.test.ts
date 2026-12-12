@@ -1057,6 +1057,7 @@ describe("Papilot relay workflow deploy guards, CI-only gate, resource-TYPE clas
     AXIOM_TOKEN: "atok",
     CLERK_PUBLISHABLE_KEY: "clerk-publishable-fixture",
     CLERK_SECRET_KEY: "clerk-secret-fixture",
+    CLERK_WEBHOOK_SIGNING_SECRET: "whsec_test_fixture",
     RELAY_API_ZONE_NAME: "papilot.ai",
     RELAY_TUNNEL_ZONE_NAME: "papilot.app",
     CLERK_JWT_AUDIENCE: "papilot-relay",

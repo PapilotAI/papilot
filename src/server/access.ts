@@ -1,8 +1,15 @@
 import { timingSafeEqual } from 'node:crypto';
-import type { FastifyInstance } from 'fastify';
+import type { FastifyInstance, FastifyRequest } from 'fastify';
 import type { ConnectService } from './connect/service.ts';
-import { parseRemoteEnvCookie, shouldProxyToRemote, validateRemoteProxyRequestUrl } from './connect/remote-proxy.ts';
+import type { ConnectSessionRecord } from './connect/store.ts';
+import { deriveRemoteCsrf, parseRemoteEnvCookie, shouldProxyToRemote, validateRemoteProxyRequestUrl } from './connect/remote-proxy.ts';
 import { authorize, isConnectTunnelRequest } from './security.ts';
+
+const tunnelSessions = new WeakMap<FastifyRequest, ConnectSessionRecord>();
+
+export function getTunnelSession(request: FastifyRequest): ConnectSessionRecord | null {
+  return tunnelSessions.get(request) ?? null;
+}
 
 export interface Listener { kind: 'local'; port: number; publicOrigin: string; owner: string }
 
@@ -70,6 +77,7 @@ export function guard(app: FastifyInstance, { listener, csrf, connect }: { liste
         }
         return reply.code(401).send({ error: 'Sign in with Papilot Connect to access this workspace.', connectAuthRequired: true });
       }
+      tunnelSessions.set(request, session);
       // Browser cookie sessions still enforce CSRF on mutating routes; DPoP sessions are cryptographically bound per request.
       if (session.kind === 'cookie' && !request.is404 && ['POST', 'PUT', 'PATCH', 'DELETE'].includes(method) && request.routeOptions.config.csrf !== false && !equals(String(request.headers['x-papilot-token'] || ''), csrf)) {
         return reply.code(403).send({ error: 'This page has expired. Refresh it and try again.' });
@@ -77,26 +85,61 @@ export function guard(app: FastifyInstance, { listener, csrf, connect }: { liste
       return;
     }
 
-    // Enforce CSRF on all mutating routes, plus any 404 that the remote proxy will forward
+    // Enforce environment-bound CSRF on all mutating routes, plus any 404 that the remote proxy will forward
     // to another computer, unless the matched route explicitly opted out with `config: { csrf: false }`
     // AND the raw request path cannot traverse out of that route's prefix.
-    const hasRemoteEnvCookie = Boolean(connect && parseRemoteEnvCookie(request.headers.cookie));
-    const validatedProxyUrl = hasRemoteEnvCookie ? validateRemoteProxyRequestUrl(request.url) : null;
-    if (hasRemoteEnvCookie && validatedProxyUrl && !validatedProxyUrl.ok) {
+    const cookieEnvId = connect ? parseRemoteEnvCookie(request.headers.cookie) : null;
+    const isRemoteActive = Boolean(connect && cookieEnvId && cookieEnvId !== connect.identity.environmentId);
+    const activeEnvId = isRemoteActive ? cookieEnvId! : (connect?.identity.environmentId || '');
+    const validatedProxyUrl = isRemoteActive ? validateRemoteProxyRequestUrl(request.url) : null;
+    if (isRemoteActive && validatedProxyUrl && !validatedProxyUrl.ok) {
       return reply.code(400).send({ error: 'Invalid request path.' });
     }
     let decodedPathname = rawPathname;
     try { decodedPathname = decodeURIComponent(rawPathname); } catch { /* keep raw */ }
-    const isProxiedApiOrReview = hasRemoteEnvCookie && shouldProxyToRemote(decodedPathname);
+    const isWorkspaceRoute = shouldProxyToRemote(decodedPathname);
+    const isProxiedApiOrReview = isRemoteActive && isWorkspaceRoute;
+    const isMutating = ['POST', 'PUT', 'PATCH', 'DELETE'].includes(method);
     const routeOptedOutCsrf = request.routeOptions.config.csrf === false && (
       !isProxiedApiOrReview ||
       (Boolean(validatedProxyUrl?.ok) && (!matchedRoute?.startsWith('/review/') || decodedPathname.startsWith('/review/')))
     );
     const needsCsrf = (!request.is404 || isProxiedApiOrReview)
-      && ['POST', 'PUT', 'PATCH', 'DELETE'].includes(method)
+      && isMutating
       && !routeOptedOutCsrf;
-    if (needsCsrf && !equals(String(request.headers['x-papilot-token'] || ''), csrf)) {
-      return reply.code(403).send({ error: 'This page has expired. Refresh it and try again.' });
+
+    const headerEnvId = typeof request.headers['x-papilot-env'] === 'string' ? request.headers['x-papilot-env'].trim() : '';
+    if (connect && isMutating && isWorkspaceRoute && headerEnvId && headerEnvId !== activeEnvId) {
+      return reply.code(409).send({
+        error: 'Another tab switched computers. Refresh this page before making changes.',
+        environmentMismatch: true,
+      });
+    }
+
+    if (needsCsrf) {
+      const sentToken = String(request.headers['x-papilot-token'] || '');
+      if (connect && isWorkspaceRoute) {
+        const expectedToken = isRemoteActive ? deriveRemoteCsrf(csrf, activeEnvId) : csrf;
+        if (!equals(sentToken, expectedToken)) {
+          const matchesStaleEnv =
+            (isRemoteActive && equals(sentToken, csrf)) ||
+            (Boolean(headerEnvId) && headerEnvId !== activeEnvId && equals(sentToken, deriveRemoteCsrf(csrf, headerEnvId)));
+          if (matchesStaleEnv) {
+            return reply.code(409).send({
+              error: 'Another tab switched computers. Refresh this page before making changes.',
+              environmentMismatch: true,
+            });
+          }
+          return reply.code(403).send({ error: 'This page has expired. Refresh it and try again.' });
+        }
+      } else {
+        const validLocal = equals(sentToken, csrf);
+        const validActiveRemote = Boolean(isRemoteActive && equals(sentToken, deriveRemoteCsrf(csrf, activeEnvId)));
+        const validStaleRemote = Boolean(connect && headerEnvId && equals(sentToken, deriveRemoteCsrf(csrf, headerEnvId)));
+        if (!validLocal && !validActiveRemote && !validStaleRemote) {
+          return reply.code(403).send({ error: 'This page has expired. Refresh it and try again.' });
+        }
+      }
     }
   });
 }

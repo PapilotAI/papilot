@@ -42,7 +42,7 @@ import { documentFormat } from './paper-format.ts';
 import { registerSkillRoutes } from './skill-routes.ts';
 import { SkillLibrary } from './skill-library.ts';
 import { registerMemoryRoutes } from './memory-routes.ts';
-import { type Listener, equals, guard } from './access.ts';
+import { type Listener, equals, getTunnelSession, guard } from './access.ts';
 import { isTaskReviewNote, isAgentId, isMarkKind, PRESET_QUICK_NOTES, QUICK_NOTE_LIMIT, type AgentId, type Annotation, type EvidenceMark, type LibraryReport, type AnnotationBatch, type AnnotationBatchResult, type NoteReturnState, type NoteSummary, type QuickNote, type SourceFile, type Task } from '../shared.ts';
 import type { SourceFileRead } from '../../engine/src/types.ts';
 import { parseGroupInstructions } from '../note-groups.ts';
@@ -584,15 +584,27 @@ export async function buildApp(options: AppOptions) {
   const eventStreams = new Set<ServerResponse>();
   app.addHook('preClose', async () => { for (const stream of eventStreams) stream.end(); });
   const SYNCED_SERVER_WRITES = /^\/api\/(?:quick-notes|quick-model|agent-settings|note-alternatives|indirect-changes|preferences\/|memory|skills|agents\/|collaboration|chatgpt-pro|tasks\/:id\/memory\/:suggestion)/;
+  const notifySettingsSyncDirty = () => {
+    options.connect?.bumpSyncRevision();
+    for (const stream of eventStreams) {
+      try { stream.write('event: settings-sync\ndata: {}\n\n'); } catch { /* Closed stream. */ }
+    }
+  };
+  if (options.connect) {
+    store.on('activity-change', notifySettingsSyncDirty);
+    app.addHook('preClose', async () => { store.off('activity-change', notifySettingsSyncDirty); });
+  }
   app.addHook('onResponse', async (request, reply) => {
     if (isRemoteProxiedRequest(request)) return;
     if (!options.connect || !['POST', 'PUT', 'PATCH', 'DELETE'].includes(request.method) || reply.statusCode >= 400) return;
     if (!SYNCED_SERVER_WRITES.test(request.routeOptions.url || '')) return;
-    for (const stream of eventStreams) {
-      try { stream.write('event: settings-sync\ndata: {}\n\n'); } catch { /* Closed stream. */ }
-    }
+    notifySettingsSyncDirty();
   });
   app.get('/api/events', (request, reply) => {
+    const tunnelSession = getTunnelSession(request);
+    if (tunnelSession && tunnelSession.expiresAtMs <= Date.now()) {
+      return reply.code(401).send({ error: 'Sign in with Papilot Connect to access this workspace.', connectAuthRequired: true });
+    }
     reply.hijack();
     eventStreams.add(reply.raw);
     reply.raw.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache, no-transform', Connection: 'keep-alive', 'X-Accel-Buffering': 'no' });
@@ -613,8 +625,23 @@ export async function buildApp(options: AppOptions) {
     overleaf.on('presence', presence);
     manuscripts.on('change', paper);
     const heartbeat = setInterval(() => reply.raw.write(': heartbeat\n\n'), 15000);
+    let sessionExpiryTimer: NodeJS.Timeout | undefined;
+    let offSessionRevoked: (() => void) | undefined;
+    if (tunnelSession && options.connect) {
+      const endForRevocation = () => {
+        if (!reply.raw.destroyed) reply.raw.end();
+      };
+      offSessionRevoked = options.connect.onSessionRevoked(revokedId => {
+        if (revokedId === null || revokedId === tunnelSession.id) endForRevocation();
+      });
+      const remainingMs = Math.max(0, tunnelSession.expiresAtMs - Date.now());
+      sessionExpiryTimer = setTimeout(endForRevocation, remainingMs);
+      sessionExpiryTimer.unref();
+    }
     reply.raw.once('close', () => {
       eventStreams.delete(reply.raw);
+      offSessionRevoked?.();
+      if (sessionExpiryTimer) clearTimeout(sessionExpiryTimer);
       clearInterval(heartbeat); if (timer) clearTimeout(timer); if (paperTimer) clearTimeout(paperTimer); if (presenceTimer) clearTimeout(presenceTimer); workspace.off('change', change); overleaf.off('change', change); overleaf.off('presence', presence); manuscripts.off('change', paper);
     });
   });

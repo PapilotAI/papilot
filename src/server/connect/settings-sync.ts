@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import type { ConnectSettingsSyncScopes, ConnectSettingsSyncState } from '../../shared.ts';
 import type { ActivityEventKind, ActivityEventRow } from '../activity.ts';
 import type { Store } from '../store.ts';
@@ -104,10 +104,13 @@ export interface CloudSettingsSyncPayload {
 }
 
 interface StoredSyncFile extends ConnectSettingsSyncState {
+  accountId: string | null;
   lastSyncedSkillIds: string[];
   lastSyncedPayload: CloudSettingsSyncPayload | null;
   activityLastSeq: number;
 }
+
+type LocalReadResult<T> = { ok: true; value: T } | { ok: false; error: string };
 
 export interface RelaySettingsSyncSnapshot {
   version: number;
@@ -130,12 +133,14 @@ export interface SyncNowResult {
   state: ConnectSettingsSyncState;
   appliedClientSettings: Record<string, string | null> | null;
   serverChanged: boolean;
+  hasPendingLocalChanges?: boolean;
 }
 
 export interface SettingsSyncServiceOptions {
   dataDir: string;
   getRelayUrl: () => string;
   getDeviceLabel: () => string;
+  getCloudUserId?: () => string | null;
   getStore: () => Store | null;
   getMemory: () => Memory | null;
   getSkillLibrary: () => SkillLibrary | null;
@@ -157,6 +162,7 @@ export function defaultSyncScopes(): ConnectSettingsSyncScopes {
 function defaultStoredSync(): StoredSyncFile {
   return {
     enabled: false,
+    accountId: null,
     scopes: defaultSyncScopes(),
     version: 0,
     lastSyncedAt: null,
@@ -166,6 +172,47 @@ function defaultStoredSync(): StoredSyncFile {
     lastSyncedPayload: null,
     activityLastSeq: 0,
   };
+}
+
+function decodeJwtSubUnverified(token: string): string | null {
+  const parts = token.split('.');
+  if (parts.length !== 3) return null;
+  try {
+    const json = Buffer.from(parts[1]!, 'base64url').toString('utf8');
+    const parsed = JSON.parse(json) as { sub?: unknown };
+    return typeof parsed.sub === 'string' && parsed.sub.trim() ? parsed.sub.trim() : null;
+  } catch {
+    return null;
+  }
+}
+
+function mergeInitialQuickNotes(local: unknown, remote: unknown): unknown {
+  const hasLocal = local !== undefined && local !== null && (!Array.isArray(local) || local.length > 0);
+  const hasRemote = remote !== undefined && remote !== null && (!Array.isArray(remote) || remote.length > 0);
+  if (!hasLocal) return hasRemote ? remote : null;
+  if (!hasRemote) return local;
+  if (Array.isArray(local) && Array.isArray(remote)) {
+    const seen = new Set<string>();
+    const out: unknown[] = [];
+    for (const item of remote) {
+      const id = item && typeof item === 'object' && typeof (item as { id?: unknown }).id === 'string'
+        ? `id:${(item as { id: string }).id}`
+        : `raw:${canonicalStringify(item)}`;
+      if (seen.has(id)) continue;
+      seen.add(id);
+      out.push(item);
+    }
+    for (const item of local) {
+      const id = item && typeof item === 'object' && typeof (item as { id?: unknown }).id === 'string'
+        ? `id:${(item as { id: string }).id}`
+        : `raw:${canonicalStringify(item)}`;
+      if (seen.has(id)) continue;
+      seen.add(id);
+      out.push(item);
+    }
+    return out;
+  }
+  return remote;
 }
 
 function atomicWriteJson(filePath: string, data: unknown) {
@@ -298,6 +345,7 @@ export class SettingsSyncService {
   private readonly filePath: string;
   private readonly getRelayUrl: () => string;
   private readonly getDeviceLabel: () => string;
+  private readonly getCloudUserId?: () => string | null;
   private readonly getStore: () => Store | null;
   private readonly getMemory: () => Memory | null;
   private readonly getSkillLibrary: () => SkillLibrary | null;
@@ -311,11 +359,20 @@ export class SettingsSyncService {
     this.filePath = path.join(options.dataDir, 'connect', 'settings-sync.json');
     this.getRelayUrl = options.getRelayUrl;
     this.getDeviceLabel = options.getDeviceLabel;
+    this.getCloudUserId = options.getCloudUserId;
     this.getStore = options.getStore;
     this.getMemory = options.getMemory;
     this.getSkillLibrary = options.getSkillLibrary;
     this.onServerPreferencesChanged = options.onServerPreferencesChanged;
     this.fetcher = options.fetcher ?? fetch;
+  }
+
+  private resolveAccountId(clerkToken: string): string {
+    const jwtSub = decodeJwtSubUnverified(clerkToken);
+    if (jwtSub) return jwtSub;
+    const fromSession = this.getCloudUserId?.()?.trim();
+    if (fromSession) return fromSession;
+    return `tok:${createHash('sha256').update(clerkToken).digest('hex').slice(0, 24)}`;
   }
 
   private serial<T>(work: () => Promise<T>): Promise<T> {
@@ -337,6 +394,7 @@ export class SettingsSyncService {
       const defaults = defaultStoredSync();
       const loaded: StoredSyncFile = {
         enabled: Boolean(raw.enabled),
+        accountId: typeof raw.accountId === 'string' && raw.accountId.trim() ? raw.accountId.trim() : null,
         scopes: {
           preferences: raw.scopes?.preferences ?? defaults.scopes.preferences,
           shortcuts: raw.scopes?.shortcuts ?? defaults.scopes.shortcuts,
@@ -372,11 +430,11 @@ export class SettingsSyncService {
     }
   }
 
-  private saveFile(next: StoredSyncFile, preserveLatestConfig = false): ConnectSettingsSyncState {
+  private saveFile(next: StoredSyncFile, preserveLatestConfig = false, forceEnable = false): ConnectSettingsSyncState {
     const latest = preserveLatestConfig && this.fileCache ? this.fileCache : null;
     const merged: StoredSyncFile = latest
-      ? { ...next, enabled: latest.enabled, scopes: { ...latest.scopes } }
-      : next;
+      ? { ...next, enabled: forceEnable ? true : latest.enabled, scopes: { ...latest.scopes } }
+      : { ...next, ...(forceEnable ? { enabled: true } : {}) };
     atomicWriteJson(this.filePath, merged);
     this.fileCache = {
       ...merged,
@@ -449,10 +507,11 @@ export class SettingsSyncService {
   resetSyncCursor(): ConnectSettingsSyncState {
     this.syncGeneration += 1;
     const current = this.loadFile();
-    this.getStore()?.clearActivitySyncLedger();
+    this.getStore()?.clearImportedActivity();
     return this.saveFile({
       ...current,
       enabled: false,
+      accountId: null,
       version: 0,
       lastSyncedAt: null,
       lastSyncedByDevice: null,
@@ -513,14 +572,21 @@ export class SettingsSyncService {
     return path.join(memory.roots.user, memory.roots.file || 'memory.md');
   }
 
-  private readLocalMemory(): string {
+  private readLocalMemory(): LocalReadResult<string> {
     const file = this.personalMemoryPath();
-    if (!file) return '';
+    if (!file) return { ok: true, value: '' };
     try {
       const text = fs.readFileSync(file, 'utf8');
-      return sanitizeMemoryText(text) ?? '';
-    } catch {
-      return '';
+      const sanitized = sanitizeMemoryText(text);
+      if (sanitized === undefined) {
+        return { ok: false, error: 'Personal memory exceeds the sync size limit.' };
+      }
+      return { ok: true, value: sanitized };
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException)?.code === 'ENOENT') {
+        return { ok: true, value: '' };
+      }
+      return { ok: false, error: 'Could not read personal memory for sync.' };
     }
   }
 
@@ -528,7 +594,7 @@ export class SettingsSyncService {
     const file = this.personalMemoryPath();
     if (!file) return false;
     const current = this.readLocalMemory();
-    if (current === text) return false;
+    if (current.ok && current.value === text) return false;
     fs.mkdirSync(path.dirname(file), { recursive: true });
     let target = file;
     try { target = fs.realpathSync(file); } catch { /* New personal memory file. */ }
@@ -544,31 +610,39 @@ export class SettingsSyncService {
     return true;
   }
 
-  private readLocalUserSkills(): Record<string, string> {
+  private readLocalUserSkills(): LocalReadResult<Record<string, string>> {
     const library = this.getSkillLibrary();
-    if (!library) return {};
+    if (!library) return { ok: true, value: {} };
     const root = library.roots.user;
     const out: Record<string, string> = {};
     let count = 0;
     let totalBytes = 0;
     for (const { id, file } of skillFiles(root)) {
-      if (count >= MAX_SKILL_COUNT) break;
       if (!SKILL_NAME.test(id)) continue;
-      if (!isSafeRegularPath(file, root)) continue;
-      try {
-        const content = fs.readFileSync(file, 'utf8');
-        if (!content.trim() || content.includes('\0')) continue;
-        if (!parseSkill(content, id, 'user')) continue;
-        const bytes = Buffer.byteLength(content, 'utf8');
-        if (totalBytes + bytes > MAX_SKILLS_TOTAL_BYTES) continue;
-        out[id] = content;
-        count += 1;
-        totalBytes += bytes;
-      } catch {
-        // Ignore unreadable or broken skills.
+      if (!isSafeRegularPath(file, root)) {
+        return { ok: false, error: 'Could not read all personal skills for sync.' };
       }
+      let content: string;
+      try {
+        content = fs.readFileSync(file, 'utf8');
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException)?.code === 'ENOENT') continue;
+        return { ok: false, error: 'Could not read all personal skills for sync.' };
+      }
+      if (!content.trim() || content.includes('\0')) continue;
+      if (!parseSkill(content, id, 'user')) continue;
+      if (count >= MAX_SKILL_COUNT) {
+        return { ok: false, error: 'Personal skills exceed the sync count limit.' };
+      }
+      const bytes = Buffer.byteLength(content, 'utf8');
+      if (totalBytes + bytes > MAX_SKILLS_TOTAL_BYTES) {
+        return { ok: false, error: 'Personal skills exceed the sync size limit.' };
+      }
+      out[id] = content;
+      count += 1;
+      totalBytes += bytes;
     }
-    return out;
+    return { ok: true, value: out };
   }
 
   private applyLocalUserSkills(
@@ -716,6 +790,7 @@ export class SettingsSyncService {
     scopes: ConnectSettingsSyncScopes,
     clientSettings: Record<string, string | null> | undefined,
     preserveRemoteIfLocalEmpty: boolean,
+    warnings?: string[],
   ): CloudSettingsSyncPayload {
     const next: CloudSettingsSyncPayload = { ...baseRemote, schemaVersion: 1 };
 
@@ -742,16 +817,22 @@ export class SettingsSyncService {
       }
     }
     if (scopes.memory) {
-      const localMemory = this.readLocalMemory();
-      if (localMemory || !preserveRemoteIfLocalEmpty || !baseRemote.memory) {
-        next.memory = localMemory;
+      const localMemoryRes = this.readLocalMemory();
+      if (!localMemoryRes.ok) {
+        warnings?.push(localMemoryRes.error);
+      } else if (localMemoryRes.value || !preserveRemoteIfLocalEmpty || !baseRemote.memory) {
+        next.memory = localMemoryRes.value;
       }
     }
     if (scopes.skills) {
-      const localSkills = this.readLocalUserSkills();
-      next.skills = preserveRemoteIfLocalEmpty && baseRemote.skills
-        ? { ...baseRemote.skills, ...localSkills }
-        : localSkills;
+      const localSkillsRes = this.readLocalUserSkills();
+      if (!localSkillsRes.ok) {
+        warnings?.push(localSkillsRes.error);
+      } else {
+        next.skills = preserveRemoteIfLocalEmpty && baseRemote.skills
+          ? { ...baseRemote.skills, ...localSkillsRes.value }
+          : localSkillsRes.value;
+      }
     }
 
     return next;
@@ -877,6 +958,7 @@ export class SettingsSyncService {
   private async syncActivityIncremental(
     clerkToken: string,
     file: StoredSyncFile,
+    accountId: string,
     pushLocal: boolean,
     isStale: () => boolean,
   ): Promise<{ activityLastSeq: number; importedCount: number; pushedCount: number }> {
@@ -922,7 +1004,7 @@ export class SettingsSyncService {
             data,
           });
         }
-        importedCount += store.importSyncedActivityEvents(rows, fp);
+        importedCount += store.importSyncedActivityEvents(rows, fp, accountId);
       }
       if (page.nextSeq <= cursor) break;
       cursor = page.nextSeq;
@@ -938,7 +1020,7 @@ export class SettingsSyncService {
       const projectNames = new Map<string, string>(
         store.projects().map(project => [project.id, project.name]),
       );
-      const unsynced = store.unsyncedActivityEvents(fp);
+      const unsynced = store.unsyncedActivityEvents(fp, accountId);
       for (let i = 0; i < unsynced.length; i += ACTIVITY_SYNC_BATCH_SIZE) {
         if (isStale()) break;
         const slice = unsynced.slice(i, i + ACTIVITY_SYNC_BATCH_SIZE);
@@ -961,7 +1043,7 @@ export class SettingsSyncService {
         });
         const res = await this.pushCloudActivityBatch(clerkToken, batch);
         if (!res || isStale()) break;
-        store.markActivitySynced(slice.map(({ event, fingerprint }) => ({ key: event.key, fingerprint })), fp);
+        store.markActivitySynced(slice.map(({ event, fingerprint }) => ({ key: event.key, fingerprint })), fp, accountId);
         pushedCount += res.accepted;
       }
     }
@@ -1071,6 +1153,144 @@ export class SettingsSyncService {
   }
 
   /**
+   * Collects local state FIRST and merges it non-destructively with `remote` for a first-time
+   * "Merge" sync (no prior baseline): local-only keys, notes, memory, and skills are preserved
+   * alongside cloud data rather than overwritten before collection.
+   */
+  private mergeInitialPayload(
+    remote: CloudSettingsSyncPayload,
+    scopes: ConnectSettingsSyncScopes,
+    clientSettings: Record<string, string | null> | undefined,
+    warnings?: string[],
+  ): {
+    mergedPayload: CloudSettingsSyncPayload;
+    appliedClientSettings: Record<string, string | null> | null;
+    serverChanged: boolean;
+    syncedSkillIds: string[];
+  } {
+    const next: CloudSettingsSyncPayload = { ...remote, schemaVersion: 1 };
+    const appliedClient: Record<string, string | null> = {};
+    let hasClientUpdates = false;
+    let serverChanged = false;
+
+    if (scopes.preferences) {
+      const remoteClient = remote.preferences?.client ?? {};
+      const localClient = clientSettings ? sanitizeClientMap(clientSettings, CLIENT_PREFERENCE_SET) : {};
+      const mergedClient: Record<string, string | null> = {};
+      for (const key of SYNCED_CLIENT_PREFERENCE_KEYS) {
+        const r = remoteClient[key] ?? null;
+        const l = localClient[key] ?? null;
+        if (r !== null) {
+          mergedClient[key] = r;
+          if (l !== r) {
+            appliedClient[key] = r;
+            hasClientUpdates = true;
+          }
+        } else if (l !== null) {
+          mergedClient[key] = l;
+        }
+      }
+
+      const remoteServer = remote.preferences?.server ?? {};
+      const localServer = this.readLocalServerPreferences();
+      const mergedServer: Record<string, unknown> = {};
+      const store = this.getStore();
+      let serverPrefChanged = false;
+      for (const key of SYNCED_SERVER_PREFERENCE_KEYS) {
+        const hasR = Object.prototype.hasOwnProperty.call(remoteServer, key) && remoteServer[key] !== undefined;
+        const hasL = Object.prototype.hasOwnProperty.call(localServer, key) && localServer[key] !== undefined;
+        if (hasR) {
+          mergedServer[key] = remoteServer[key];
+          if (store && canonicalStringify(localServer[key]) !== canonicalStringify(remoteServer[key])) {
+            store.savePreference(key, remoteServer[key]);
+            serverPrefChanged = true;
+          }
+        } else if (hasL) {
+          mergedServer[key] = localServer[key];
+        }
+      }
+      if (serverPrefChanged) {
+        serverChanged = true;
+        this.onServerPreferencesChanged?.();
+      }
+      next.preferences = { client: mergedClient, server: mergedServer };
+    }
+
+    if (scopes.shortcuts) {
+      const remoteClient = remote.shortcuts?.client ?? {};
+      const localClient = clientSettings ? sanitizeClientMap(clientSettings, CLIENT_SHORTCUT_SET) : {};
+      const mergedClient: Record<string, string | null> = {};
+      for (const key of SYNCED_CLIENT_SHORTCUT_KEYS) {
+        const r = remoteClient[key] ?? null;
+        const l = localClient[key] ?? null;
+        if (r !== null) {
+          mergedClient[key] = r;
+          if (l !== r) {
+            appliedClient[key] = r;
+            hasClientUpdates = true;
+          }
+        } else if (l !== null) {
+          mergedClient[key] = l;
+        }
+      }
+      next.shortcuts = { client: mergedClient };
+    }
+
+    if (scopes.quickNotes) {
+      const localQuickNotes = this.readLocalQuickNotes();
+      const mergedNotes = mergeInitialQuickNotes(localQuickNotes, remote.quickNotes);
+      if (this.applyLocalQuickNotes(mergedNotes)) serverChanged = true;
+      next.quickNotes = mergedNotes;
+    }
+
+    if (scopes.memory) {
+      const localMemoryRes = this.readLocalMemory();
+      const remoteMemory = typeof remote.memory === 'string' ? remote.memory : '';
+      if (!localMemoryRes.ok) {
+        warnings?.push(localMemoryRes.error);
+      } else {
+        const localMemory = localMemoryRes.value;
+        let mergedMemory = remoteMemory || localMemory;
+        if (localMemory && remoteMemory && localMemory !== remoteMemory) {
+          const combined = `${remoteMemory.trimEnd()}\n\n${localMemory.trimStart()}`;
+          if (Buffer.byteLength(combined, 'utf8') <= MAX_MEMORY_BYTES) {
+            mergedMemory = combined;
+          } else {
+            warnings?.push('Personal memory exceeds the sync size limit.');
+          }
+        }
+        if (mergedMemory !== localMemory && this.applyLocalMemory(mergedMemory)) {
+          serverChanged = true;
+        }
+        next.memory = mergedMemory;
+      }
+    }
+
+    let syncedSkillIds = Object.keys(remote.skills ?? {}).sort();
+    if (scopes.skills) {
+      const localSkillsRes = this.readLocalUserSkills();
+      if (!localSkillsRes.ok) {
+        warnings?.push(localSkillsRes.error);
+      } else {
+        const remoteSkills = remote.skills ?? {};
+        const mergedSkills: Record<string, string> = { ...localSkillsRes.value, ...remoteSkills };
+        if (this.applyLocalUserSkills(mergedSkills, [], false)) {
+          serverChanged = true;
+        }
+        next.skills = mergedSkills;
+        syncedSkillIds = Object.keys(mergedSkills).sort();
+      }
+    }
+
+    return {
+      mergedPayload: next,
+      appliedClientSettings: hasClientUpdates ? appliedClient : null,
+      serverChanged,
+      syncedSkillIds,
+    };
+  }
+
+  /**
    * Performs a per-key 3-way merge of local state against `base` (last synced snapshot)
    * and `remote` (newer cloud snapshot):
    * - Keys modified locally since `base` win locally and are pushed to cloud.
@@ -1082,6 +1302,7 @@ export class SettingsSyncService {
     scopes: ConnectSettingsSyncScopes,
     clientSettings: Record<string, string | null> | undefined,
     allowSkillRemoval: boolean,
+    warnings?: string[],
   ): {
     mergedPayload: CloudSettingsSyncPayload;
     appliedClientSettings: Record<string, string | null> | null;
@@ -1193,54 +1414,64 @@ export class SettingsSyncService {
 
     if (scopes.memory) {
       const b = typeof base.memory === 'string' ? base.memory : '';
-      const l = this.readLocalMemory();
+      const localMemoryRes = this.readLocalMemory();
       const r = typeof remote.memory === 'string' ? remote.memory : b;
-      if (l !== b) {
-        next.memory = l;
-      } else if (r !== b) {
-        if (this.applyLocalMemory(r)) serverChanged = true;
-        next.memory = r;
+      if (!localMemoryRes.ok) {
+        warnings?.push(localMemoryRes.error);
       } else {
-        next.memory = l;
+        const l = localMemoryRes.value;
+        if (l !== b) {
+          next.memory = l;
+        } else if (r !== b) {
+          if (this.applyLocalMemory(r)) serverChanged = true;
+          next.memory = r;
+        } else {
+          next.memory = l;
+        }
       }
     }
 
     let syncedSkillIds = Object.keys(remote.skills ?? base.skills ?? {}).sort();
     if (scopes.skills) {
       const baseSkills = base.skills ?? {};
-      const localSkills = this.readLocalUserSkills();
-      const hasRemoteSkills = Boolean(remote.skills);
-      const remoteSkills = hasRemoteSkills ? (remote.skills ?? {}) : baseSkills;
-      const mergedSkills: Record<string, string> = {};
-      const removedByRemote: string[] = [];
-      const allIds = new Set([
-        ...Object.keys(baseSkills),
-        ...Object.keys(localSkills),
-        ...Object.keys(remoteSkills),
-      ]);
-      for (const id of allIds) {
-        const b = baseSkills[id];
-        const l = localSkills[id];
-        const r = remoteSkills[id];
-        if (l !== b) {
-          if (l !== undefined) mergedSkills[id] = l;
-        } else if (r !== b) {
-          if (r !== undefined) {
-            mergedSkills[id] = r;
-          } else if (allowSkillRemoval) {
-            removedByRemote.push(id);
+      const localSkillsRes = this.readLocalUserSkills();
+      if (!localSkillsRes.ok) {
+        warnings?.push(localSkillsRes.error);
+      } else {
+        const localSkills = localSkillsRes.value;
+        const hasRemoteSkills = Boolean(remote.skills);
+        const remoteSkills = hasRemoteSkills ? (remote.skills ?? {}) : baseSkills;
+        const mergedSkills: Record<string, string> = {};
+        const removedByRemote: string[] = [];
+        const allIds = new Set([
+          ...Object.keys(baseSkills),
+          ...Object.keys(localSkills),
+          ...Object.keys(remoteSkills),
+        ]);
+        for (const id of allIds) {
+          const b = baseSkills[id];
+          const l = localSkills[id];
+          const r = remoteSkills[id];
+          if (l !== b) {
+            if (l !== undefined) mergedSkills[id] = l;
+          } else if (r !== b) {
+            if (r !== undefined) {
+              mergedSkills[id] = r;
+            } else if (allowSkillRemoval) {
+              removedByRemote.push(id);
+            } else if (l !== undefined) {
+              mergedSkills[id] = l;
+            }
           } else if (l !== undefined) {
             mergedSkills[id] = l;
           }
-        } else if (l !== undefined) {
-          mergedSkills[id] = l;
         }
+        if (this.applyLocalUserSkills(mergedSkills, removedByRemote, removedByRemote.length > 0)) {
+          serverChanged = true;
+        }
+        next.skills = mergedSkills;
+        syncedSkillIds = Object.keys(mergedSkills).sort();
       }
-      if (this.applyLocalUserSkills(mergedSkills, removedByRemote, removedByRemote.length > 0)) {
-        serverChanged = true;
-      }
-      next.skills = mergedSkills;
-      syncedSkillIds = Object.keys(mergedSkills).sort();
     }
 
     return {
@@ -1255,6 +1486,7 @@ export class SettingsSyncService {
     clerkToken: string;
     mode: 'auto' | 'pull' | 'push';
     strategy?: SyncStrategy;
+    activate?: boolean;
     clientSettings?: Record<string, string | null>;
   }): Promise<SyncNowResult> {
     const generation = this.syncGeneration;
@@ -1268,23 +1500,51 @@ export class SettingsSyncService {
     return this.serial(async () => {
       if (isStale()) return staleNoop();
       const rawFile = this.loadFile();
-      if (input.mode === 'pull' && !rawFile.enabled) {
+      // Reject all background pulls and pushes while sync is disabled; only an explicit
+      // user-initiated `activate: true` call may perform initial sync and enable sync.
+      if (!rawFile.enabled && !input.activate) {
         return { action: 'noop', state: this.toPublicState(rawFile), appliedClientSettings: null, serverChanged: false };
       }
       if (!input.clerkToken) {
         throw Object.assign(new Error('Sign in to Papilot Connect to sync settings.'), { statusCode: 401 });
       }
+      const activate = input.activate === true;
+      const accountId = this.resolveAccountId(input.clerkToken);
+      const warnings: string[] = [];
+      const formatWarnings = () => {
+        const unique = [...new Set(warnings.filter(Boolean))];
+        return unique.length > 0 ? unique.join(' ') : null;
+      };
       try {
         const remote = await this.fetchCloudSnapshot(input.clerkToken);
         if (isStale()) return staleNoop();
         const remotePayload = sanitizeCloudPayload(remote.payload);
         const strategy: SyncStrategy = input.strategy ?? 'merge';
 
+        let file = rawFile;
+        // Partition sync state and imported activity strictly by account so switching accounts
+        // on the same machine never uploads another account's imported rows or reuses its cursor.
+        if (file.accountId && file.accountId !== accountId) {
+          this.getStore()?.clearImportedActivity(accountId);
+          file = {
+            ...file,
+            accountId,
+            version: 0,
+            lastSyncedSkillIds: [],
+            lastSyncedPayload: null,
+            activityLastSeq: 0,
+          };
+        } else {
+          this.getStore()?.clearImportedActivity(accountId);
+          if (!file.accountId) {
+            file = { ...file, accountId };
+          }
+        }
+
         // If another device cleared cloud data (version dropped to 0 or below our cursor),
         // reset our local version, baseline payload, and activity sync ledger/cursor before proceeding.
-        let file = rawFile;
         if (file.version > 0 && (remote.version === 0 || remote.version < file.version)) {
-          this.getStore()?.clearActivitySyncLedger();
+          this.getStore()?.clearActivitySyncLedger(accountId);
           file = {
             ...file,
             version: 0,
@@ -1305,18 +1565,19 @@ export class SettingsSyncService {
               true,
             )
             : { appliedClientSettings: null, serverChanged: false, syncedSkillIds: file.lastSyncedSkillIds };
-          const activity = await this.syncActivityIncremental(input.clerkToken, file, false, isStale);
+          const activity = await this.syncActivityIncremental(input.clerkToken, file, accountId, false, isStale);
           if (isStale()) return staleNoop();
           const state = this.saveFile({
             ...file,
+            accountId,
             version: remote.version,
             lastSyncedAt: remote.updatedAt ?? new Date().toISOString(),
             lastSyncedByDevice: remote.updatedByDevice,
-            lastError: null,
+            lastError: formatWarnings(),
             lastSyncedSkillIds: applied.syncedSkillIds,
             lastSyncedPayload: remote.version > 0 && remote.payload ? remotePayload : null,
             activityLastSeq: activity.activityLastSeq,
-          }, true);
+          }, true, activate);
           return {
             action: (remote.version > 0 && remote.payload) || activity.importedCount > 0 ? 'pulled' : 'noop',
             state,
@@ -1325,20 +1586,22 @@ export class SettingsSyncService {
           };
         }
 
-        // PULL-ONLY MODE (startup / window focus)
+        // PULL-ONLY MODE (startup / window focus): always preserve unsynced local edits via
+        // baseline-aware 3-way merge instead of overwriting dirty local values with remote.
         if (input.mode === 'pull') {
-          const activity = await this.syncActivityIncremental(input.clerkToken, file, false, isStale);
+          const activity = await this.syncActivityIncremental(input.clerkToken, file, accountId, false, isStale);
           if (isStale()) return staleNoop();
           if (remote.version === 0 || !remote.payload) {
             const state = this.saveFile({
               ...file,
+              accountId,
               version: 0,
               lastSyncedSkillIds: [],
               lastSyncedPayload: null,
-              lastError: null,
+              lastError: formatWarnings(),
               activityLastSeq: activity.activityLastSeq,
               ...(activity.importedCount > 0 ? { lastSyncedAt: new Date().toISOString() } : {}),
-            }, true);
+            }, true, activate);
             return {
               action: activity.importedCount > 0 ? 'pulled' : 'noop',
               state,
@@ -1347,35 +1610,45 @@ export class SettingsSyncService {
             };
           }
           if (remote.version !== file.version || file.version === 0) {
-            const applied = this.applyRemotePayload(
-              remotePayload,
-              file.scopes,
-              file.lastSyncedSkillIds,
-              file.version > 0 && remote.version > file.version,
-            );
+            const allowSkillRemoval = file.version > 0 && remote.version > file.version;
+            const merged = file.version > 0 && file.lastSyncedPayload
+              ? this.applyAndMergeThreeWay(
+                file.lastSyncedPayload,
+                remotePayload,
+                file.scopes,
+                input.clientSettings,
+                allowSkillRemoval,
+                warnings,
+              )
+              : this.mergeInitialPayload(remotePayload, file.scopes, input.clientSettings, warnings);
+            const hasPendingLocalChanges =
+              canonicalStringify(merged.mergedPayload) !== canonicalStringify(remotePayload);
             const state = this.saveFile({
               ...file,
+              accountId,
               version: remote.version,
               lastSyncedAt: remote.updatedAt ?? new Date().toISOString(),
               lastSyncedByDevice: remote.updatedByDevice,
-              lastError: null,
-              lastSyncedSkillIds: applied.syncedSkillIds,
+              lastError: formatWarnings(),
+              lastSyncedSkillIds: merged.syncedSkillIds,
               lastSyncedPayload: remotePayload,
               activityLastSeq: activity.activityLastSeq,
-            }, true);
+            }, true, activate);
             return {
               action: 'pulled',
               state,
-              appliedClientSettings: applied.appliedClientSettings,
-              serverChanged: applied.serverChanged || activity.importedCount > 0,
+              appliedClientSettings: merged.appliedClientSettings,
+              serverChanged: merged.serverChanged || activity.importedCount > 0,
+              hasPendingLocalChanges,
             };
           }
           const state = this.saveFile({
             ...file,
-            lastError: null,
+            accountId,
+            lastError: formatWarnings(),
             activityLastSeq: activity.activityLastSeq,
             ...(activity.importedCount > 0 ? { lastSyncedAt: new Date().toISOString() } : {}),
-          }, true);
+          }, true, activate);
           return {
             action: activity.importedCount > 0 ? 'pulled' : 'noop',
             state,
@@ -1395,7 +1668,7 @@ export class SettingsSyncService {
         ) {
           const isInitialDevice = file.version === 0;
           const allowSkillRemoval = !isInitialDevice && remote.version > file.version;
-          const activity = await this.syncActivityIncremental(input.clerkToken, file, true, isStale);
+          const activity = await this.syncActivityIncremental(input.clerkToken, file, accountId, true, isStale);
           if (isStale()) return staleNoop();
 
           let mergedPayload: CloudSettingsSyncPayload;
@@ -1413,6 +1686,7 @@ export class SettingsSyncService {
               file.scopes,
               input.clientSettings,
               allowSkillRemoval,
+              warnings,
             );
             mergedPayload = merged.mergedPayload;
             appliedClientSettings = merged.appliedClientSettings;
@@ -1424,25 +1698,22 @@ export class SettingsSyncService {
               ? { ...(input.clientSettings ?? {}), ...merged.appliedClientSettings }
               : input.clientSettings;
           } else {
-            const applied = this.applyRemotePayload(
+            // Initial merge: collect local values BEFORE applying cloud so local-only settings,
+            // quick notes, personal memory, and skills are preserved and uploaded to cloud.
+            const merged = this.mergeInitialPayload(
               remotePayload,
               file.scopes,
-              file.lastSyncedSkillIds,
-              allowSkillRemoval,
+              input.clientSettings,
+              warnings,
             );
-            appliedClientSettings = applied.appliedClientSettings;
-            serverChanged = applied.serverChanged;
-            syncedSkillIds = applied.syncedSkillIds;
-            pushBasePayload = null;
-            pushClientSettings = applied.appliedClientSettings
-              ? { ...(input.clientSettings ?? {}), ...applied.appliedClientSettings }
+            mergedPayload = merged.mergedPayload;
+            appliedClientSettings = merged.appliedClientSettings;
+            serverChanged = merged.serverChanged;
+            syncedSkillIds = merged.syncedSkillIds;
+            pushBasePayload = remotePayload;
+            pushClientSettings = merged.appliedClientSettings
+              ? { ...(input.clientSettings ?? {}), ...merged.appliedClientSettings }
               : input.clientSettings;
-            mergedPayload = this.buildPayloadForPush(
-              remotePayload,
-              file.scopes,
-              pushClientSettings,
-              true,
-            );
           }
 
           if (canonicalStringify(mergedPayload) !== canonicalStringify(remotePayload)) {
@@ -1455,6 +1726,8 @@ export class SettingsSyncService {
               true,
               syncedSkillIds,
               pushBasePayload,
+              accountId,
+              warnings,
               isStale,
             );
             if (!pushed || isStale()) return staleNoop();
@@ -1463,14 +1736,15 @@ export class SettingsSyncService {
               : appliedClientSettings;
             const state = this.saveFile({
               ...file,
+              accountId,
               version: pushed.version,
               lastSyncedAt: pushed.updatedAt,
               lastSyncedByDevice: pushed.updatedByDevice,
-              lastError: null,
+              lastError: formatWarnings(),
               lastSyncedSkillIds: file.scopes.skills ? Object.keys(pushed.payload.skills ?? {}).sort() : file.lastSyncedSkillIds,
               lastSyncedPayload: pushed.payload,
               activityLastSeq: pushed.cloudCleared ? 0 : activity.activityLastSeq,
-            }, true);
+            }, true, activate);
             return {
               action: 'merged',
               state,
@@ -1480,14 +1754,15 @@ export class SettingsSyncService {
           }
           const state = this.saveFile({
             ...file,
+            accountId,
             version: remote.version,
             lastSyncedAt: activity.pushedCount > 0 ? new Date().toISOString() : (remote.updatedAt ?? new Date().toISOString()),
             lastSyncedByDevice: activity.pushedCount > 0 ? this.getDeviceLabel() : remote.updatedByDevice,
-            lastError: null,
+            lastError: formatWarnings(),
             lastSyncedSkillIds: file.scopes.skills ? syncedSkillIds : file.lastSyncedSkillIds,
             lastSyncedPayload: remotePayload,
             activityLastSeq: activity.activityLastSeq,
-          }, true);
+          }, true, activate);
           return {
             action: activity.pushedCount > 0 ? 'merged' : 'pulled',
             state,
@@ -1497,21 +1772,22 @@ export class SettingsSyncService {
         }
 
         // PUSH MODE (or AUTO when cloud is empty or at our version)
-        const activity = await this.syncActivityIncremental(input.clerkToken, file, true, isStale);
+        const activity = await this.syncActivityIncremental(input.clerkToken, file, accountId, true, isStale);
         if (isStale()) return staleNoop();
-        const nextPayload = this.buildPayloadForPush(remotePayload, file.scopes, input.clientSettings, false);
+        const nextPayload = this.buildPayloadForPush(remotePayload, file.scopes, input.clientSettings, false, warnings);
         if (remote.version > 0 && canonicalStringify(nextPayload) === canonicalStringify(remotePayload)) {
           const activityChanged = activity.importedCount > 0 || activity.pushedCount > 0;
           const state = this.saveFile({
             ...file,
+            accountId,
             version: remote.version,
             lastSyncedAt: activityChanged ? new Date().toISOString() : (remote.updatedAt ?? new Date().toISOString()),
             lastSyncedByDevice: activity.pushedCount > 0 ? this.getDeviceLabel() : remote.updatedByDevice,
-            lastError: null,
+            lastError: formatWarnings(),
             lastSyncedSkillIds: file.scopes.skills ? Object.keys(nextPayload.skills ?? {}).sort() : file.lastSyncedSkillIds,
             lastSyncedPayload: nextPayload,
             activityLastSeq: activity.activityLastSeq,
-          }, true);
+          }, true, activate);
           return {
             action: activity.importedCount > 0 && activity.pushedCount > 0
               ? 'merged'
@@ -1535,19 +1811,22 @@ export class SettingsSyncService {
           strategy !== 'replace-cloud',
           file.lastSyncedSkillIds,
           strategy !== 'replace-cloud' ? file.lastSyncedPayload : null,
+          accountId,
+          warnings,
           isStale,
         );
         if (!pushed || isStale()) return staleNoop();
         const state = this.saveFile({
           ...file,
+          accountId,
           version: pushed.version,
           lastSyncedAt: pushed.updatedAt,
           lastSyncedByDevice: pushed.updatedByDevice,
-          lastError: null,
+          lastError: formatWarnings(),
           lastSyncedSkillIds: file.scopes.skills ? Object.keys(pushed.payload.skills ?? {}).sort() : file.lastSyncedSkillIds,
           lastSyncedPayload: pushed.payload,
           activityLastSeq: pushed.cloudCleared ? 0 : activity.activityLastSeq,
-        }, true);
+        }, true, activate);
         return {
           action: activity.importedCount > 0 || pushed.serverChanged || Boolean(pushed.appliedClientSettings) ? 'merged' : 'pushed',
           state,
@@ -1572,6 +1851,8 @@ export class SettingsSyncService {
     preserveRemoteIfLocalEmpty: boolean,
     lastSyncedSkillIds: string[],
     basePayload: CloudSettingsSyncPayload | null,
+    accountId: string,
+    warnings: string[],
     isStale: () => boolean,
   ): Promise<{
     version: number;
@@ -1603,28 +1884,25 @@ export class SettingsSyncService {
       !first.conflict.payload ||
       (remote.version > 0 && first.conflict.version < remote.version);
     if (cloudCleared) {
-      this.getStore()?.clearActivitySyncLedger();
+      this.getStore()?.clearActivitySyncLedger(accountId);
     }
     if (first.conflict.version === 0 || !first.conflict.payload) {
       // Another device cleared cloud data while our push was in flight: preserve all local state
       // instead of merging against an empty remote snapshot.
-      merged = this.buildPayloadForPush(latestRemotePayload, scopes, clientSettings, false);
+      merged = this.buildPayloadForPush(latestRemotePayload, scopes, clientSettings, false, warnings);
     } else if (preserveRemoteIfLocalEmpty && basePayload) {
       const allowSkillRemoval = first.conflict.version > remote.version;
-      const threeWay = this.applyAndMergeThreeWay(basePayload, latestRemotePayload, scopes, clientSettings, allowSkillRemoval);
+      const threeWay = this.applyAndMergeThreeWay(basePayload, latestRemotePayload, scopes, clientSettings, allowSkillRemoval, warnings);
       merged = threeWay.mergedPayload;
       appliedClientSettings = threeWay.appliedClientSettings;
       serverChanged = threeWay.serverChanged;
     } else if (preserveRemoteIfLocalEmpty) {
-      const applied = this.applyRemotePayload(latestRemotePayload, scopes, lastSyncedSkillIds, false);
-      appliedClientSettings = applied.appliedClientSettings;
-      serverChanged = applied.serverChanged;
-      const nextClientSettings = applied.appliedClientSettings
-        ? { ...(clientSettings ?? {}), ...applied.appliedClientSettings }
-        : clientSettings;
-      merged = this.buildPayloadForPush(latestRemotePayload, scopes, nextClientSettings, true);
+      const initial = this.mergeInitialPayload(latestRemotePayload, scopes, clientSettings, warnings);
+      merged = initial.mergedPayload;
+      appliedClientSettings = initial.appliedClientSettings;
+      serverChanged = initial.serverChanged;
     } else {
-      merged = this.buildPayloadForPush(latestRemotePayload, scopes, clientSettings, false);
+      merged = this.buildPayloadForPush(latestRemotePayload, scopes, clientSettings, false, warnings);
     }
     if (isStale()) return null;
     const second = await this.pushCloudSnapshot(clerkToken, {

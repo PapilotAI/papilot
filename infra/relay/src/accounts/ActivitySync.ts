@@ -68,6 +68,7 @@ function trimOptional(value: string | null | undefined, maxLen: number): string 
 
 const make = Effect.gen(function* () {
   const db = yield* RelayDb.RelayDb;
+  const transactions = yield* RelayDb.RelayTransactions;
 
   const pull: ActivitySync["Service"]["pull"] = Effect.fn("relay.activity_sync.pull")(
     function* ({ userId, afterSeq, limit }) {
@@ -179,7 +180,12 @@ const make = Effect.gen(function* () {
       updatedAt: now,
     }));
 
-    return yield* Effect.gen(function* () {
+    const write = Effect.gen(function* () {
+      // Serialize per-user sequence allocation and clears so concurrent transactions
+      // commit in strictly monotonic `seq` order and cursor-based pulls never skip events.
+      yield* db.execute(
+        sql`select pg_advisory_xact_lock(hashtextextended(${`activity-sync:${userId}`}, 0))`,
+      );
       if (values.length > 0) {
         yield* db
           .insert(relayUserActivityEvents)
@@ -218,14 +224,24 @@ const make = Effect.gen(function* () {
         accepted: values.length,
         latestSeq: Number(maxRows[0]?.maxSeq ?? 0),
       };
-    }).pipe(
-      Effect.mapError((cause) => new ActivitySyncPersistenceError({ operation: "push", cause })),
-    );
+    });
+
+    return yield* transactions
+      .withTransaction(write)
+      .pipe(
+        Effect.mapError((cause) => new ActivitySyncPersistenceError({ operation: "push", cause })),
+      );
   });
 
   const clear: ActivitySync["Service"]["clear"] = Effect.fn("relay.activity_sync.clear")(
     function* ({ userId }) {
-      yield* db.delete(relayUserActivityEvents).where(eq(relayUserActivityEvents.userId, userId));
+      const clearTx = Effect.gen(function* () {
+        yield* db.execute(
+          sql`select pg_advisory_xact_lock(hashtextextended(${`activity-sync:${userId}`}, 0))`,
+        );
+        yield* db.delete(relayUserActivityEvents).where(eq(relayUserActivityEvents.userId, userId));
+      });
+      yield* transactions.withTransaction(clearTx);
     },
     Effect.mapError((cause) => new ActivitySyncPersistenceError({ operation: "clear", cause })),
   );
