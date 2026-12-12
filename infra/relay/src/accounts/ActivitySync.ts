@@ -199,18 +199,22 @@ const make = Effect.gen(function* () {
       yield* db.execute(
         sql`select pg_advisory_xact_lock(hashtextextended(${`user-sync:${userId}`}, 0))`,
       );
-      if (expectedClearGeneration !== undefined && expectedClearGeneration !== null) {
-        const settingsRows = yield* db
-          .select({ payloadJson: relayUserSettingsSync.payloadJson })
-          .from(relayUserSettingsSync)
-          .where(eq(relayUserSettingsSync.userId, userId))
-          .limit(1);
-        const settingsPayload = settingsRows[0]?.payloadJson;
-        const currentClearGen = readSettingsClearGeneration(settingsPayload);
-        const cleared = isClearedSettingsPayload(settingsPayload);
-        if (cleared || expectedClearGeneration !== currentClearGen) {
-          return yield* new ActivitySyncConflict({ clearGeneration: currentClearGen, cleared });
-        }
+      // Always enforce the clear tombstone / generation boundary inside the transaction,
+      // including legacy clients that omit expectedClearGeneration once any clear has occurred.
+      const settingsRows = yield* db
+        .select({ payloadJson: relayUserSettingsSync.payloadJson })
+        .from(relayUserSettingsSync)
+        .where(eq(relayUserSettingsSync.userId, userId))
+        .limit(1);
+      const settingsPayload = settingsRows[0]?.payloadJson;
+      const currentClearGen = readSettingsClearGeneration(settingsPayload);
+      const cleared = isClearedSettingsPayload(settingsPayload);
+      const expectedGen =
+        expectedClearGeneration !== undefined && expectedClearGeneration !== null
+          ? expectedClearGeneration
+          : 0;
+      if (cleared || expectedGen !== currentClearGen) {
+        return yield* new ActivitySyncConflict({ clearGeneration: currentClearGen, cleared });
       }
       if (values.length > 0) {
         yield* db

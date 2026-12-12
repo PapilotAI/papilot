@@ -133,6 +133,7 @@
   "Could not read personal memory for sync.": "无法读取用于同步的个人记忆。",
   "Could not read the LaTeX installation.": "无法读取 LaTeX 安装信息。",
   "Could not read “{file}” as UTF-8. Check its encoding in a text editor, then save a UTF-8 copy.": "无法按 UTF-8 读取“{file}”。请用文本编辑器确认文件编码，再另存一份 UTF-8 副本。",
+  "Could not remove saved Papilot Connect credentials.": "无法删除已保存的 Papilot Connect 凭据。",
   "Could not resolve remote computer address.": "无法解析远程电脑地址。",
   "Could not restart the background service.": "无法重启后台服务。",
   "Could not start sign-in: invalid verification URL.": "无法开始登录：验证链接无效。",

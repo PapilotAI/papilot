@@ -129,12 +129,17 @@ export class ConnectStore {
 
   clearLink(): void {
     this.linkCache = null;
+    this.revokeAllSessions();
     try {
       fs.rmSync(this.linkFilePath, { force: true });
-    } catch {
-      // Ignore missing file.
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException)?.code !== 'ENOENT') {
+        throw Object.assign(new Error('Could not remove saved Papilot Connect credentials.'), {
+          statusCode: 500,
+          cause: error,
+        });
+      }
     }
-    this.revokeAllSessions();
   }
 
   /** Atomically consumes a set of replay keys; returns false if any key was already seen or capacity is exhausted. */

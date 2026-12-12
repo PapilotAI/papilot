@@ -310,12 +310,24 @@ export async function registerConnectRoutes(
     const clerkToken = activeLink && connect.oauth.hasSession()
       ? await connect.oauth.getAccessToken().catch(() => undefined)
       : undefined;
-    // Always unlink unconditionally so both persisted links AND any in-flight link operation
-    // are invalidated and all inbound/outbound sessions are revoked on sign-out.
-    await connect.unlink({ ...(clerkToken ? { clerkToken } : {}) });
+    // Always run all local revocation steps so in-memory access ends immediately even if one
+    // persistent credential file fails to unlink, then surface any cleanup error to the caller.
+    const cleanupErrors: Error[] = [];
+    try {
+      await connect.unlink({ ...(clerkToken ? { clerkToken } : {}) });
+    } catch (error) {
+      cleanupErrors.push(error instanceof Error ? error : new Error(String(error)));
+    }
     connect.remoteProxy.clearAll();
     connect.sync.resetSyncCursor();
-    await connect.oauth.signOut();
+    try {
+      await connect.oauth.signOut();
+    } catch (error) {
+      cleanupErrors.push(error instanceof Error ? error : new Error(String(error)));
+    }
+    if (cleanupErrors.length > 0) {
+      throw Object.assign(new Error(cleanupErrors.map(e => e.message).join(' ')), { statusCode: 500 });
+    }
     return { ok: true };
   });
 

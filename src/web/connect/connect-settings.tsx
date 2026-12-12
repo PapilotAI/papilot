@@ -41,21 +41,44 @@ export async function signOutConnectSession({
   let clearedRemoteCookie = false;
   try {
     if (connect.remote) {
-      await fetch('/api/connect/logout', { method: 'POST', credentials: 'same-origin' }).catch(() => undefined);
+      const res = await fetch('/api/connect/logout', { method: 'POST', credentials: 'same-origin' });
+      if (!res.ok) {
+        const body = await res.json().catch(() => ({})) as { error?: string };
+        throw new Error(body.error || t('Request failed. Please try again.'));
+      }
       clearedRemoteCookie = true;
     } else if (api) {
-      await api('/connect/sync/config', { enabled: false, reset: true }).catch(() => undefined);
+      // Run every local teardown step so in-memory sessions are revoked immediately, but surface
+      // any failure before completing auth.signOut() so the user keeps a retryable recovery state.
+      const cleanupErrors: Error[] = [];
+      try {
+        await api('/connect/sync/config', { enabled: false, reset: true });
+      } catch (error) {
+        cleanupErrors.push(error instanceof Error ? error : new Error(String(error)));
+      }
       const clerkToken = auth.signedIn
         ? await auth.getRelayToken(connect.clerkJwtTemplate).catch(() => undefined)
         : undefined;
-      await api('/connect/unlink', { ...(clerkToken ? { clerkToken } : {}) }).catch(() => undefined);
+      try {
+        await api('/connect/unlink', { ...(clerkToken ? { clerkToken } : {}) });
+      } catch (error) {
+        cleanupErrors.push(error instanceof Error ? error : new Error(String(error)));
+      }
       // Always clear cached server-side outbound proxy sessions on local sign-out even when the
       // current view is already local; only reload if switching back from an active remote view.
       if (connect.activeRemote) {
         setSwitchingMutationsBlocked(t('Switching computers…'));
-        clearedRemoteCookie = true;
       }
-      await api('/connect/remote/switch', { environmentId: null, clearCache: true }).catch(() => undefined);
+      try {
+        await api('/connect/remote/switch', { environmentId: null, clearCache: true });
+        if (connect.activeRemote) clearedRemoteCookie = true;
+      } catch (error) {
+        if (connect.activeRemote) setSwitchingMutationsBlocked('');
+        cleanupErrors.push(error instanceof Error ? error : new Error(String(error)));
+      }
+      if (cleanupErrors.length > 0) {
+        throw cleanupErrors[0]!;
+      }
     }
     await auth.signOut();
     return { clearedRemoteCookie };

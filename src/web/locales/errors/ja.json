@@ -133,6 +133,7 @@
   "Could not read personal memory for sync.": "同期用の個人メモリを読み取れませんでした。",
   "Could not read the LaTeX installation.": "LaTeX のインストール情報を読み取れませんでした。",
   "Could not read “{file}” as UTF-8. Check its encoding in a text editor, then save a UTF-8 copy.": "「{file}」を UTF-8 として読み込めませんでした。テキストエディターで文字コードを確認してから、UTF-8 のコピーを保存してください。",
+  "Could not remove saved Papilot Connect credentials.": "保存済みの Papilot Connect 認証情報を削除できませんでした。",
   "Could not resolve remote computer address.": "リモートコンピュータのアドレスを解決できませんでした。",
   "Could not restart the background service.": "バックグラウンドサービスを再起動できませんでした。",
   "Could not start sign-in: invalid verification URL.": "サインインを開始できませんでした：確認 URL が無効です。",

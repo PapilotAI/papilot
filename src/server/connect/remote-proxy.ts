@@ -904,7 +904,11 @@ export class RemoteEnvironmentProxy {
     const untrackRequest = this.trackController(context.environmentId, requestController);
     const onClientClose = () => requestController.abort();
     reply.raw.once('close', onClientClose);
-    const headersTimer = setTimeout(() => requestController.abort(), 120_000);
+    let requestTimedOut = false;
+    const headersTimer = setTimeout(() => {
+      requestTimedOut = true;
+      requestController.abort();
+    }, 120_000);
     headersTimer.unref();
     let upstream: Response;
     try {
@@ -937,42 +941,73 @@ export class RemoteEnvironmentProxy {
       });
       return;
     }
-    clearTimeout(headersTimer);
-    reply.raw.once('close', untrackRequest);
 
     // Merge environment-scoped CSRF + local Connect state into proxied /api/state so mutations stay bound to this computer.
+    // Keep the request tracked and timed through body consumption and recheck generations before sending.
     if (method === 'GET' && pathname === '/api/state') {
-      untrackRequest();
-      reply.raw.off('close', onClientClose);
-      if (upstream.ok) {
-        const remoteState = await upstream.json().catch(() => null) as Record<string, unknown> | null;
-        if (
-          remoteState
-          && typeof remoteState === 'object'
-          && !Array.isArray(remoteState)
-          && Array.isArray(remoteState.projects)
-          && Array.isArray(remoteState.tasks)
-          && Array.isArray(remoteState.requests)
-          && remoteState.runtime
-          && typeof remoteState.runtime === 'object'
-          && !Array.isArray(remoteState.runtime)
-        ) {
-          const localConnect = context.getLocalConnectState();
-          reply.code(200).send({
-            ...remoteState,
-            csrf: scopedCsrf,
-            connect: {
-              ...localConnect,
-              activeRemote: {
-                environmentId: session.environmentId,
-                label: session.label,
-              },
-            },
+      let remoteState: Record<string, unknown> | null = null;
+      try {
+        if (upstream.ok) {
+          remoteState = await new Promise<Record<string, unknown> | null>((resolve) => {
+            if (requestController.signal.aborted) {
+              void upstream.body?.cancel().catch(() => undefined);
+              resolve(null);
+              return;
+            }
+            const onAbort = () => {
+              void upstream.body?.cancel().catch(() => undefined);
+              resolve(null);
+            };
+            requestController.signal.addEventListener('abort', onAbort, { once: true });
+            upstream.json()
+              .then((parsed) => resolve(parsed as Record<string, unknown> | null))
+              .catch(() => resolve(null))
+              .finally(() => {
+                requestController.signal.removeEventListener('abort', onAbort);
+              });
           });
-          return;
+        } else {
+          await upstream.body?.cancel().catch(() => undefined);
         }
-      } else {
-        await upstream.body?.cancel().catch(() => undefined);
+      } finally {
+        clearTimeout(headersTimer);
+        untrackRequest();
+        reply.raw.off('close', onClientClose);
+      }
+      if (reply.raw.destroyed) return;
+      if (
+        this.generation !== forwardGen
+        || (this.envGenerations.get(context.environmentId) ?? 0) !== forwardEnvGen
+      ) {
+        reply.code(401).send({ error: 'Sign in to Papilot Connect first.' });
+        return;
+      }
+      if (
+        !requestTimedOut
+        && !requestController.signal.aborted
+        && remoteState
+        && typeof remoteState === 'object'
+        && !Array.isArray(remoteState)
+        && Array.isArray(remoteState.projects)
+        && Array.isArray(remoteState.tasks)
+        && Array.isArray(remoteState.requests)
+        && remoteState.runtime
+        && typeof remoteState.runtime === 'object'
+        && !Array.isArray(remoteState.runtime)
+      ) {
+        const localConnect = context.getLocalConnectState();
+        reply.code(200).send({
+          ...remoteState,
+          csrf: scopedCsrf,
+          connect: {
+            ...localConnect,
+            activeRemote: {
+              environmentId: session.environmentId,
+              label: session.label,
+            },
+          },
+        });
+        return;
       }
       // Cloudflare Tunnel returns HTML 502/530 (or non-JSON 5xx) when the remote machine is offline.
       // Always respond with structured JSON + environment-scoped CSRF so the user can return to this computer.
@@ -984,6 +1019,9 @@ export class RemoteEnvironmentProxy {
       });
       return;
     }
+
+    clearTimeout(headersTimer);
+    reply.raw.once('close', untrackRequest);
 
     reply.code(upstream.status);
     for (const name of FORWARD_RESPONSE_HEADERS) {

@@ -150,12 +150,17 @@ export class ConnectOAuthManager {
     this.authGeneration += 1;
     this.account = null;
     this.refreshInFlight = null;
+    this.hooks?.onSessionCleared?.();
     try {
       fs.rmSync(this.filePath, { force: true });
-    } catch {
-      // Ignore missing file.
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException)?.code !== 'ENOENT') {
+        throw Object.assign(new Error('Could not remove saved Papilot Connect credentials.'), {
+          statusCode: 500,
+          cause: error,
+        });
+      }
     }
-    this.hooks?.onSessionCleared?.();
   }
 
   updateCachedUser(patch: Partial<ConnectOAuthUser>): ConnectOAuthUser | null {
@@ -437,27 +442,35 @@ export class ConnectOAuthManager {
 
   async signOut(): Promise<void> {
     const current = this.account;
-    this.clearDisk();
     this.pendingFlows.clear();
     this.pollInFlight.clear();
-    if (!current || !this.config.clerkFrontendApiUrl || !this.config.clerkOAuthClientId) return;
-    const frontendApiUrl = this.config.clerkFrontendApiUrl.replace(/\/+$/, '');
-    const tokenToRevoke = current.refreshToken || current.accessToken;
-    if (!tokenToRevoke) return;
+    let clearError: unknown = null;
     try {
-      const body = new URLSearchParams({
-        token: tokenToRevoke,
-        client_id: this.config.clerkOAuthClientId,
-      });
-      await this.fetcher(`${frontendApiUrl}/oauth/token/revoke`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-        body: body.toString(),
-        redirect: 'manual',
-        signal: AbortSignal.timeout(10_000),
-      });
-    } catch {
-      // Local credentials are already cleared.
+      this.clearDisk();
+    } catch (error) {
+      clearError = error;
     }
+    if (current && this.config.clerkFrontendApiUrl && this.config.clerkOAuthClientId) {
+      const frontendApiUrl = this.config.clerkFrontendApiUrl.replace(/\/+$/, '');
+      const tokenToRevoke = current.refreshToken || current.accessToken;
+      if (tokenToRevoke) {
+        try {
+          const body = new URLSearchParams({
+            token: tokenToRevoke,
+            client_id: this.config.clerkOAuthClientId,
+          });
+          await this.fetcher(`${frontendApiUrl}/oauth/token/revoke`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+            body: body.toString(),
+            redirect: 'manual',
+            signal: AbortSignal.timeout(10_000),
+          });
+        } catch {
+          // Best-effort remote OAuth revocation; local credentials are already revoked in memory.
+        }
+      }
+    }
+    if (clearError) throw clearError;
   }
 }

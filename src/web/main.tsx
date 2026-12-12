@@ -1344,12 +1344,15 @@ function App() {
           const guardValue = nextScope ?? '__local__';
           try {
             if (sessionStorage.getItem(guardKey) !== guardValue) {
-              setSwitchingMutationsBlocked(t('Switching computers…'));
               sessionStorage.setItem(guardKey, guardValue);
+              setSwitchingMutationsBlocked(t('Switching computers…'));
               window.location.reload();
               return;
             }
-          } catch { /* Proceed without reload if sessionStorage is blocked. */ }
+          } catch {
+            setSwitchingMutationsBlocked('');
+            /* Proceed without reload if sessionStorage or reload is blocked. */
+          }
         } else {
           try { sessionStorage.removeItem('papilot:scope-reloaded'); } catch { /* ignore */ }
         }

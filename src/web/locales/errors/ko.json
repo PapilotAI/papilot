@@ -133,6 +133,7 @@
   "Could not read personal memory for sync.": "동기화할 개인 메모리를 읽을 수 없습니다.",
   "Could not read the LaTeX installation.": "LaTeX 설치 정보를 읽을 수 없습니다.",
   "Could not read “{file}” as UTF-8. Check its encoding in a text editor, then save a UTF-8 copy.": "“{file}” 파일을 UTF-8로 읽을 수 없습니다. 텍스트 편집기에서 인코딩을 확인한 다음 UTF-8로 사본을 저장하세요.",
+  "Could not remove saved Papilot Connect credentials.": "저장된 Papilot Connect 자격 증명을 제거할 수 없습니다.",
   "Could not resolve remote computer address.": "원격 컴퓨터 주소를 확인할 수 없습니다.",
   "Could not restart the background service.": "백그라운드 서비스를 재시작할 수 없습니다.",
   "Could not start sign-in: invalid verification URL.": "로그인을 시작할 수 없습니다: 확인 URL이 잘못되었습니다.",

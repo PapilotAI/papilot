@@ -477,6 +477,18 @@ export class ConnectService {
       }
 
       if (this.closed || this.linkGeneration !== generation) {
+        // Reconcile the newly provisioned Relay environment inside this serialized operation
+        // before any queued unlink or replacement link runs so tunnel quota is never orphaned.
+        try {
+          await this.fetcher(`${normalizeRelayIssuer(relayUrl)}/v1/client/environment-links/${encodeURIComponent(this.identity.environmentId)}`, {
+            method: 'DELETE',
+            headers: { Authorization: `Bearer ${clerkToken}` },
+            redirect: 'manual',
+            signal: AbortSignal.timeout(15_000),
+          });
+        } catch {
+          // Best-effort Relay cleanup for superseded provisioning.
+        }
         return this.status();
       }
 
@@ -510,7 +522,13 @@ export class ConnectService {
     const link = this.store.getLink();
     // Clear link & revoke all remote sessions synchronously so no stale session can authenticate
     // while cloudflared shuts down or while prior Relay operations drain in the queue.
-    this.store.clearLink();
+    // Still stop the tunnel and reconcile Relay before surfacing any persistent disk removal error.
+    let clearError: unknown = null;
+    try {
+      this.store.clearLink();
+    } catch (error) {
+      clearError = error;
+    }
     const stopTunnel = this.tunnel.applyConfig(null);
     return this.serializeLinkOp(async () => {
       await stopTunnel;
@@ -526,6 +544,7 @@ export class ConnectService {
           // Local unlink and session revocation already succeeded.
         }
       }
+      if (clearError) throw clearError;
       return this.status();
     });
   }

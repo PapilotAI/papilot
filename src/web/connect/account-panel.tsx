@@ -403,16 +403,32 @@ export function AccountSettingsPage({
     try {
       const token = await auth.getRelayToken(connect.clerkJwtTemplate);
       await deleteRelayAccount(connect.relayUrl, token);
+      const cleanupErrors: Error[] = [];
+      let clearedRemoteCookie = false;
       if (connect.remote) {
-        await fetch('/api/connect/logout', { method: 'POST', credentials: 'same-origin' }).catch(() => undefined);
+        try {
+          const res = await fetch('/api/connect/logout', { method: 'POST', credentials: 'same-origin' });
+          if (!res.ok) throw new Error(t('Request failed. Please try again.'));
+          clearedRemoteCookie = true;
+        } catch (err) {
+          cleanupErrors.push(err instanceof Error ? err : new Error(String(err)));
+        }
       } else if (api) {
-        await api('/connect/sync/config', { enabled: false, reset: true }).catch(() => undefined);
-        await api('/connect/unlink', {}).catch(() => undefined);
-        await api('/connect/remote/switch', { environmentId: null, clearCache: true }).catch(() => undefined);
+        try { await api('/connect/sync/config', { enabled: false, reset: true }); } catch (err) { cleanupErrors.push(err instanceof Error ? err : new Error(String(err))); }
+        try { await api('/connect/unlink', {}); } catch (err) { cleanupErrors.push(err instanceof Error ? err : new Error(String(err))); }
+        try {
+          await api('/connect/remote/switch', { environmentId: null, clearCache: true });
+          if (connect.activeRemote) clearedRemoteCookie = true;
+        } catch (err) {
+          cleanupErrors.push(err instanceof Error ? err : new Error(String(err)));
+        }
       }
-      await auth.signOut().catch(() => undefined);
+      try { await auth.signOut(); } catch (err) { cleanupErrors.push(err instanceof Error ? err : new Error(String(err))); }
       await onChanged().catch(() => undefined);
-      if (connect.remote || connect.activeRemote) {
+      if (cleanupErrors.length > 0) {
+        throw cleanupErrors[0]!;
+      }
+      if (clearedRemoteCookie) {
         setActiveRemoteScope(null);
         window.location.reload();
       } else onBackRef.current();

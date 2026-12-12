@@ -133,6 +133,7 @@
   "Could not read personal memory for sync.": "Det gick inte att läsa personligt minne för synkronisering.",
   "Could not read the LaTeX installation.": "Det gick inte att läsa LaTeX-installationen.",
   "Could not read “{file}” as UTF-8. Check its encoding in a text editor, then save a UTF-8 copy.": "Det gick inte att läsa ”{file}” som UTF-8. Kontrollera kodningen i en textredigerare och spara sedan en kopia i UTF-8.",
+  "Could not remove saved Papilot Connect credentials.": "Det gick inte att ta bort sparade Papilot Connect-inloggningsuppgifter.",
   "Could not resolve remote computer address.": "Det gick inte att slå upp fjärrdatorns adress.",
   "Could not restart the background service.": "Det gick inte att starta om bakgrundstjänsten.",
   "Could not start sign-in: invalid verification URL.": "Det gick inte att starta inloggningen: ogiltig verifierings-URL.",

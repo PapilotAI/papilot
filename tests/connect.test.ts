@@ -983,6 +983,7 @@ test('Settings Sync pushes, pulls, merges across two devices, strips secrets, an
       cloudPayload = null;
       cloudUpdatedAt = null;
       cloudUpdatedByDevice = null;
+      cloudActivityEvents.clear();
       return new Response(JSON.stringify({ ok: true }), { status: 200 });
     }
     return new Response(JSON.stringify({ error: 'unexpected' }), { status: 404 });
@@ -4378,6 +4379,7 @@ test('Astra Pass 3 regressions: production DNS pinning, in-flight link sign-out 
       if (method === 'DELETE') {
         cloudVersion += 1;
         cloudPayload = null;
+        cloudActivity.length = 0;
         return new Response(JSON.stringify({ ok: true }), { status: 200, headers: { 'content-type': 'application/json' } });
       }
     }
@@ -5043,6 +5045,485 @@ test('Astra Pass 4 regressions: queued link cancellation, clear-generation activ
     await runtimeProxy.workspace.close();
     runtimeA.store.close();
     runtimeB.store.close();
+    runtimeProxy.store.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('Astra Pass 5 regressions: clear-generation recreation boundary, atomic clear, intervening local edits, raw rejected scopes, pendingScopeInit retry dedup, discarded browser patch, persistent credential error surfacing, delayed state body revocation, and superseded Relay link cleanup', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'papilot-astra5-'));
+  const dirA = path.join(dir, 'a');
+  const dirB = path.join(dir, 'b');
+  const dirC = path.join(dir, 'c');
+  const dirLink = path.join(dir, 'link');
+  const dirErr = path.join(dir, 'err');
+  const dirProxy = path.join(dir, 'proxy');
+  const memDirA = path.join(dirA, 'memory');
+  const memDirB = path.join(dirB, 'memory');
+  const memDirC = path.join(dirC, 'memory');
+  const skillsDirA = path.join(dirA, 'skills');
+  const skillsDirB = path.join(dirB, 'skills');
+  const skillsDirC = path.join(dirC, 'skills');
+  for (const d of [dirA, dirB, dirC, dirLink, dirErr, dirProxy, memDirA, memDirB, memDirC, skillsDirA, skillsDirB, skillsDirC]) {
+    fs.mkdirSync(d, { recursive: true });
+  }
+  const memoryA = new Memory({ user: memDirA });
+  const memoryB = new Memory({ user: memDirB });
+  const memoryC = new Memory({ user: memDirC });
+  const skillsA = new SkillLibrary({ builtin: path.join(dirA, 'builtin'), user: skillsDirA });
+  const skillsB = new SkillLibrary({ builtin: path.join(dirB, 'builtin'), user: skillsDirB });
+  const skillsC = new SkillLibrary({ builtin: path.join(dirC, 'builtin'), user: skillsDirC });
+  const runtimeA = await createRuntime(dirA);
+  const runtimeB = await createRuntime(dirB);
+  const runtimeC = await createRuntime(dirC);
+  const runtimeErr = await createRuntime(dirErr);
+  const runtimeProxy = await createRuntime(dirProxy);
+  const relayUrl = 'https://relay.example.test';
+  const csrf = 'csrf_astra5';
+  const fakeJwt = (sub: string) =>
+    `${Buffer.from(JSON.stringify({ alg: 'RS256' })).toString('base64url')}.${Buffer.from(JSON.stringify({ sub })).toString('base64url')}.sig`;
+  const token = fakeJwt('user_pass5');
+  const relayKeys = generateKeyPairSync('ed25519');
+  const relayPubPem = relayKeys.publicKey.export({ type: 'spki', format: 'pem' }).toString();
+
+  // --- Shared sync mock with atomic clear + clearGeneration enforcement ---
+  let cloudVersion = 0;
+  let cloudClearGen = 0;
+  let cloudPayload: Record<string, unknown> | null = null;
+  const cloudActivity: Array<{
+    seq: number;
+    key: string;
+    at: number;
+    kind: string;
+    projectId: string | null;
+    projectName: string | null;
+    taskId: string | null;
+    agent: string | null;
+    model: string | null;
+    undoneAt: number | null;
+    data: Record<string, unknown>;
+  }> = [];
+  let activityDeleteCount = 0;
+  let settingsDeleteCount = 0;
+  let onBeforePut: (() => void) | null = null;
+
+  const mockSyncFetcher: typeof fetch = async (input, init) => {
+    const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+    const parsed = new URL(url);
+    const method = (init?.method || 'GET').toUpperCase();
+    if (parsed.pathname === '/v1/client/settings-sync') {
+      if (method === 'GET') {
+        return new Response(JSON.stringify({
+          version: cloudVersion,
+          clearGeneration: cloudClearGen,
+          payload: cloudPayload,
+          updatedAt: cloudPayload ? new Date().toISOString() : null,
+          updatedByDevice: 'Device A',
+        }), { status: 200, headers: { 'content-type': 'application/json' } });
+      }
+      if (method === 'PUT' || method === 'POST') {
+        if (onBeforePut) {
+          const hook = onBeforePut;
+          onBeforePut = null;
+          hook();
+        }
+        const body = JSON.parse(String(init?.body || '{}')) as { expectedVersion?: number; payload: Record<string, unknown> };
+        const allowed = body.expectedVersion === undefined || body.expectedVersion === cloudVersion || (!cloudPayload && body.expectedVersion === 0);
+        if (!allowed) {
+          return new Response(JSON.stringify({
+            version: cloudVersion,
+            clearGeneration: cloudClearGen,
+            payload: cloudPayload,
+            updatedAt: cloudPayload ? new Date().toISOString() : null,
+            updatedByDevice: 'Device A',
+          }), { status: 409, headers: { 'content-type': 'application/json' } });
+        }
+        cloudVersion += 1;
+        cloudPayload = body.payload;
+        return new Response(JSON.stringify({
+          version: cloudVersion,
+          clearGeneration: cloudClearGen,
+          payload: cloudPayload,
+          updatedAt: new Date().toISOString(),
+          updatedByDevice: 'Device',
+        }), { status: 200, headers: { 'content-type': 'application/json' } });
+      }
+      if (method === 'DELETE') {
+        settingsDeleteCount += 1;
+        cloudVersion += 1;
+        cloudClearGen += 1;
+        cloudPayload = null;
+        cloudActivity.length = 0;
+        return new Response(JSON.stringify({ ok: true }), { status: 200, headers: { 'content-type': 'application/json' } });
+      }
+    }
+    if (parsed.pathname === '/v1/client/activity-sync') {
+      if (method === 'GET') {
+        const afterSeq = Number(parsed.searchParams.get('afterSeq') || '0');
+        const events = cloudActivity.filter(e => e.seq > afterSeq);
+        const nextSeq = events.length > 0 ? events.at(-1)!.seq : afterSeq;
+        return new Response(JSON.stringify({ events, nextSeq, totalCount: cloudActivity.length, hasMore: false }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        });
+      }
+      if (method === 'POST') {
+        const body = JSON.parse(String(init?.body || '{}')) as {
+          expectedClearGeneration?: number;
+          events: Array<Omit<(typeof cloudActivity)[number], 'seq'>>;
+        };
+        const expected = body.expectedClearGeneration ?? 0;
+        if (cloudPayload === null || expected !== cloudClearGen) {
+          return new Response(JSON.stringify({ message: 'Cleared', clearGeneration: cloudClearGen }), {
+            status: 409,
+            headers: { 'content-type': 'application/json' },
+          });
+        }
+        for (const ev of body.events) {
+          cloudActivity.push({ ...ev, seq: cloudActivity.length + 1 });
+        }
+        return new Response(JSON.stringify({ accepted: body.events.length, latestSeq: cloudActivity.length }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        });
+      }
+      if (method === 'DELETE') {
+        activityDeleteCount += 1;
+        cloudActivity.length = 0;
+        return new Response(JSON.stringify({ ok: true }), { status: 200, headers: { 'content-type': 'application/json' } });
+      }
+    }
+    throw new Error(`Unexpected Pass 5 sync fetch: ${method} ${url}`);
+  };
+
+  const makeSyncConnect = (d: string, label: string, port: number) => new ConnectService({
+    dataDir: d,
+    version: '0.16.0',
+    label,
+    config: { enabled: true, clerkPublishableKey: 'pk_test_p5', clerkJwtTemplate: 'papilot-relay', clerkFrontendApiUrl: '', clerkOAuthClientId: '', relayUrl, hostedAppUrl: '' },
+    getLocalOrigin: () => `http://127.0.0.1:${port}`,
+    tunnel: new FakeTunnelSupervisor(),
+    fetcher: mockSyncFetcher,
+  });
+
+  // --- Superseded POST /v1/client/environment-links Relay cleanup (P2 #10) ---
+  let linkPostStartedResolve!: () => void;
+  const linkPostStarted = new Promise<void>(resolve => { linkPostStartedResolve = resolve; });
+  let unblockLinkPost!: () => void;
+  const linkPostGate = new Promise<void>(resolve => { unblockLinkPost = resolve; });
+  const deletedEnvIds: string[] = [];
+  const linkConnect = new ConnectService({
+    dataDir: dirLink,
+    version: '0.16.0',
+    label: 'Orphan Race Mac',
+    config: { enabled: true, clerkPublishableKey: 'pk_test_p5', clerkJwtTemplate: 'papilot-relay', clerkFrontendApiUrl: '', clerkOAuthClientId: '', relayUrl, hostedAppUrl: '' },
+    getLocalOrigin: () => 'http://127.0.0.1:7360',
+    tunnel: new FakeTunnelSupervisor(),
+    fetcher: async (input, init) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      const parsed = new URL(url);
+      const method = (init?.method || 'GET').toUpperCase();
+      if (parsed.pathname === '/v1/client/environment-link-challenges') {
+        return new Response(JSON.stringify({ challenge: 'chal_p5', expiresAt: new Date(Date.now() + 60_000).toISOString() }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        });
+      }
+      if (parsed.pathname === '/v1/client/environment-links' && method === 'POST') {
+        linkPostStartedResolve();
+        await linkPostGate;
+        return new Response(JSON.stringify({
+          ok: true,
+          cloudUserId: 'user_pass5',
+          environmentId: linkConnect.identity.environmentId,
+          endpoint: { httpBaseUrl: 'https://relay-orphan.papilot.app', wsBaseUrl: 'wss://relay-orphan.papilot.app', providerKind: 'cloudflare_tunnel' },
+          endpointRuntime: null,
+          relayIssuer: relayUrl,
+          environmentCredential: 'env_cred_orphan',
+          cloudMintPublicKey: relayPubPem,
+        }), { status: 200, headers: { 'content-type': 'application/json' } });
+      }
+      if (parsed.pathname.startsWith('/v1/client/environment-links/') && method === 'DELETE') {
+        deletedEnvIds.push(decodeURIComponent(parsed.pathname.split('/').pop() || ''));
+        return new Response(JSON.stringify({ ok: true }), { status: 200, headers: { 'content-type': 'application/json' } });
+      }
+      throw new Error(`Unexpected link cleanup fetch: ${method} ${url}`);
+    },
+  });
+
+  // --- Delayed /api/state body aborted on clearAll() (P2 #9) ---
+  let stateHeadersSentResolve!: () => void;
+  const stateHeadersSent = new Promise<void>(resolve => { stateHeadersSentResolve = resolve; });
+  let releaseDelayedStateBody!: () => void;
+  const delayedStateBodyGate = new Promise<void>(resolve => { releaseDelayedStateBody = resolve; });
+  const proxyConnect = new ConnectService({
+    dataDir: dirProxy,
+    version: '0.16.0',
+    label: 'Local Host',
+    config: { enabled: true, clerkPublishableKey: 'pk_test_p5', clerkJwtTemplate: 'papilot-relay', clerkFrontendApiUrl: '', clerkOAuthClientId: '', relayUrl, hostedAppUrl: '' },
+    getLocalOrigin: () => 'http://127.0.0.1:7365',
+    tunnel: new FakeTunnelSupervisor(),
+    fetcher: async (input) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      const parsed = new URL(url);
+      if (parsed.pathname === '/v1/environments') {
+        return new Response(JSON.stringify({
+          environments: [{
+            environmentId: 'env_slow_body',
+            label: 'Slow Remote',
+            linkedAt: new Date().toISOString(),
+            endpoint: { httpBaseUrl: 'https://relay-slow.papilot.app', wsBaseUrl: 'wss://relay-slow.papilot.app', providerKind: 'cloudflare_tunnel' },
+          }],
+        }), { status: 200, headers: { 'content-type': 'application/json' } });
+      }
+      if (parsed.pathname === '/v1/client/dpop-token') {
+        return new Response(JSON.stringify({ access_token: 'relay_dpop_slow', token_type: 'DPoP', expires_in: 300 }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        });
+      }
+      if (parsed.pathname === '/v1/environments/env_slow_body/connect') {
+        return new Response(JSON.stringify({ credential: 'cred_slow' }), { status: 200, headers: { 'content-type': 'application/json' } });
+      }
+      if (parsed.hostname === 'relay-slow.papilot.app' && parsed.pathname === '/oauth/token') {
+        return new Response(JSON.stringify({ access_token: 'remote_slow_tok', token_type: 'DPoP', expires_in: 3600 }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        });
+      }
+      if (parsed.hostname === 'relay-slow.papilot.app' && parsed.pathname === '/api/state') {
+        const stream = new ReadableStream({
+          async start(controller) {
+            stateHeadersSentResolve();
+            await delayedStateBodyGate;
+            controller.enqueue(new TextEncoder().encode(JSON.stringify({
+              csrf: 'stale_remote_csrf',
+              projects: [],
+              tasks: [],
+              requests: [],
+              runtime: { version: '0.16.0' },
+            })));
+            controller.close();
+          },
+        });
+        return new Response(stream, { status: 200, headers: { 'content-type': 'application/json' } });
+      }
+      throw new Error(`Unexpected slow proxy fetch: ${url}`);
+    },
+  });
+
+  const errConnect = new ConnectService({
+    dataDir: dirErr,
+    version: '0.16.0',
+    label: 'Err Box',
+    config: { enabled: true, clerkPublishableKey: 'pk_test_p5', clerkJwtTemplate: 'papilot-relay', clerkFrontendApiUrl: '', clerkOAuthClientId: '', relayUrl, hostedAppUrl: '' },
+    getLocalOrigin: () => 'http://127.0.0.1:7364',
+    tunnel: new FakeTunnelSupervisor(),
+    fetcher: async () => new Response(JSON.stringify({ ok: true }), { status: 200 }),
+  });
+
+  const connectA = makeSyncConnect(dirA, 'Device A', 7361);
+  const connectB = makeSyncConnect(dirB, 'Device B', 7362);
+  const connectC = makeSyncConnect(dirC, 'Device C', 7363);
+  const appA = await buildApp({ store: runtimeA.store, workspace: runtimeA.workspace, manuscripts: runtimeA.manuscripts, changes: runtimeA.changes, serialGit: gitQueue(), dist: path.join(dirA, 'dist'), version: '0.16.0', connect: connectA, csrf, listener: { kind: 'local', port: 7361, publicOrigin: '', owner: '' } });
+  const appB = await buildApp({ store: runtimeB.store, workspace: runtimeB.workspace, manuscripts: runtimeB.manuscripts, changes: runtimeB.changes, serialGit: gitQueue(), dist: path.join(dirB, 'dist'), version: '0.16.0', connect: connectB, csrf, listener: { kind: 'local', port: 7362, publicOrigin: '', owner: '' } });
+  const appC = await buildApp({ store: runtimeC.store, workspace: runtimeC.workspace, manuscripts: runtimeC.manuscripts, changes: runtimeC.changes, serialGit: gitQueue(), dist: path.join(dirC, 'dist'), version: '0.16.0', connect: connectC, csrf, listener: { kind: 'local', port: 7363, publicOrigin: '', owner: '' } });
+  const appErr = await buildApp({ store: runtimeErr.store, workspace: runtimeErr.workspace, manuscripts: runtimeErr.manuscripts, changes: runtimeErr.changes, serialGit: gitQueue(), dist: path.join(dirErr, 'dist'), version: '0.16.0', connect: errConnect, csrf, listener: { kind: 'local', port: 7364, publicOrigin: '', owner: '' } });
+  const appProxy = await buildApp({ store: runtimeProxy.store, workspace: runtimeProxy.workspace, manuscripts: runtimeProxy.manuscripts, changes: runtimeProxy.changes, serialGit: gitQueue(), dist: path.join(dirProxy, 'dist'), version: '0.16.0', connect: proxyConnect, csrf, listener: { kind: 'local', port: 7365, publicOrigin: '', owner: '' } });
+  connectA.bindSettingsSources({ store: runtimeA.store, getMemory: () => memoryA, skillLibrary: skillsA });
+  connectB.bindSettingsSources({ store: runtimeB.store, getMemory: () => memoryB, skillLibrary: skillsB });
+  connectC.bindSettingsSources({ store: runtimeC.store, getMemory: () => memoryC, skillLibrary: skillsC });
+
+  try {
+    // --- 1. P1 #1 & P1 #2: Clear followed by recreation STILL triggers sync boundary on stale peer + single atomic DELETE ---
+    fs.writeFileSync(path.join(memDirA, 'memory.md'), 'initial A', 'utf8');
+    await appA.inject({ method: 'POST', url: '/api/connect/sync/now', headers: { host: '127.0.0.1:7361', 'x-papilot-token': csrf }, payload: { clerkToken: token, mode: 'auto', strategy: 'merge', activate: true, clientSettings: { 'papilot:theme': 'dark' } } });
+    await appB.inject({ method: 'POST', url: '/api/connect/sync/now', headers: { host: '127.0.0.1:7362', 'x-papilot-token': csrf }, payload: { clerkToken: token, mode: 'auto', strategy: 'merge', activate: true, clientSettings: { 'papilot:theme': 'dark' } } });
+    // Device B edits locally & records unsynced local activity while offline.
+    fs.writeFileSync(path.join(memDirB, 'memory.md'), 'stale pre-clear B', 'utf8');
+    runtimeB.store.recordActivity({ key: 'task:stale-b-1', at: Date.now(), kind: 'task_started', projectId: 'p1', data: { projectName: 'Old Paper' } });
+    // Device A clears cloud (SINGLE atomic DELETE — no separate /activity-sync DELETE!) and recreates fresh settings at clearGen=1!
+    const clearRes = await appA.inject({ method: 'POST', url: '/api/connect/sync/clear', headers: { host: '127.0.0.1:7361', 'x-papilot-token': csrf }, payload: { clerkToken: token } });
+    assert.equal(clearRes.statusCode, 200);
+    assert.equal(settingsDeleteCount, 1, 'clearCloud must issue one atomic settings-sync DELETE');
+    assert.equal(activityDeleteCount, 0, 'clearCloud must NOT issue a separate non-atomic activity-sync DELETE');
+    fs.writeFileSync(path.join(memDirA, 'memory.md'), 'fresh post-clear A', 'utf8');
+    await appA.inject({ method: 'POST', url: '/api/connect/sync/now', headers: { host: '127.0.0.1:7361', 'x-papilot-token': csrf }, payload: { clerkToken: token, mode: 'auto', strategy: 'merge', activate: true, clientSettings: { 'papilot:theme': 'light' } } });
+    assert.equal(cloudClearGen, 1);
+    assert.equal(cloudVersion, 3);
+    // Stale Device B (still at version 1, clearGeneration 0) tries to push -> MUST disable sync without uploading old memory or activity!
+    const stalePushB = await appB.inject({ method: 'POST', url: '/api/connect/sync/now', headers: { host: '127.0.0.1:7362', 'x-papilot-token': csrf }, payload: { clerkToken: token, mode: 'push', clientSettings: { 'papilot:theme': 'dark' } } });
+    assert.equal(stalePushB.statusCode, 200, stalePushB.body);
+    assert.equal(stalePushB.json().action, 'noop');
+    assert.equal(stalePushB.json().state.enabled, false, 'Stale peer must disable sync when clearGeneration advanced even after recreation');
+    assert.equal((cloudPayload as { memory?: string } | null)?.memory, 'fresh post-clear A');
+    assert.equal(cloudActivity.length, 0, 'Stale peer must NOT upload pre-clear activity after recreation');
+
+    // --- 2. P1 #3 & P2 #7: Initial merge 409 retry preserves intervening local edit AND discards superseded Attempt 1 browser patch ---
+    fs.writeFileSync(path.join(memDirA, 'memory.md'), 'cloud', 'utf8');
+    await appA.inject({ method: 'POST', url: '/api/connect/sync/now', headers: { host: '127.0.0.1:7361', 'x-papilot-token': csrf }, payload: { clerkToken: token, mode: 'push', clientSettings: { 'papilot:theme': 'dark' } } });
+    fs.writeFileSync(path.join(memDirC, 'memory.md'), 'local', 'utf8');
+    onBeforePut = () => {
+      // Intervening local edit while Attempt 1 PUT is in flight + remote changes memory to `new-cloud` AND theme back to `light`!
+      fs.writeFileSync(path.join(memDirC, 'memory.md'), 'intervening edit', 'utf8');
+      cloudVersion += 1;
+      cloudPayload = {
+        schemaVersion: 1,
+        preferences: { client: { 'papilot:theme': 'light' }, server: {} },
+        shortcuts: { client: {} },
+        memory: 'new-cloud',
+        skills: {},
+      };
+    };
+    const mergeInterveningC = await appC.inject({
+      method: 'POST',
+      url: '/api/connect/sync/now',
+      headers: { host: '127.0.0.1:7363', 'x-papilot-token': csrf },
+      payload: { clerkToken: token, mode: 'auto', strategy: 'merge', activate: true, clientSettings: { 'papilot:theme': 'light' } },
+    });
+    assert.equal(mergeInterveningC.statusCode, 200, mergeInterveningC.body);
+    assert.equal(fs.readFileSync(path.join(memDirC, 'memory.md'), 'utf8'), 'new-cloud\n\nintervening edit', 'Intervening local edit during Attempt 1 PUT must survive 409 retry');
+    assert.equal((cloudPayload as { memory?: string } | null)?.memory, 'new-cloud\n\nintervening edit');
+    assert.equal(mergeInterveningC.json().appliedClientSettings, null, 'Superseded Attempt 1 browser patch (dark) must be discarded when Attempt 2 matches light');
+
+    // --- 3. P2 #6: pendingScopeInit=['memory'] 409 retry does NOT duplicate memory ---
+    await appC.inject({ method: 'POST', url: '/api/connect/sync/config', headers: { host: '127.0.0.1:7363', 'x-papilot-token': csrf }, payload: { scopes: { memory: false } } });
+    fs.writeFileSync(path.join(memDirA, 'memory.md'), 'cloud-re', 'utf8');
+    await appA.inject({ method: 'POST', url: '/api/connect/sync/now', headers: { host: '127.0.0.1:7361', 'x-papilot-token': csrf }, payload: { clerkToken: token, mode: 'push', clientSettings: { 'papilot:theme': 'light' } } });
+    fs.writeFileSync(path.join(memDirC, 'memory.md'), 'local-re', 'utf8');
+    await appC.inject({ method: 'POST', url: '/api/connect/sync/config', headers: { host: '127.0.0.1:7363', 'x-papilot-token': csrf }, payload: { scopes: { memory: true } } });
+    onBeforePut = () => {
+      cloudVersion += 1;
+      cloudPayload = {
+        ...(cloudPayload ?? {}),
+        preferences: { client: { 'papilot:theme': 'light', 'papilot:language': 'ja' }, server: {} },
+      };
+    };
+    const reenable409C = await appC.inject({
+      method: 'POST',
+      url: '/api/connect/sync/now',
+      headers: { host: '127.0.0.1:7363', 'x-papilot-token': csrf },
+      payload: { clerkToken: token, mode: 'auto', clientSettings: { 'papilot:theme': 'light' } },
+    });
+    assert.equal(reenable409C.statusCode, 200, reenable409C.body);
+    assert.equal(fs.readFileSync(path.join(memDirC, 'memory.md'), 'utf8'), 'cloud-re\n\nlocal-re', 'pendingScopeInit 409 retry must merge memory ONCE without duplication');
+    assert.equal((cloudPayload as { memory?: string } | null)?.memory, 'cloud-re\n\nlocal-re');
+
+    // --- 4. P1 #4: Rejected raw cloud collections (33 notes, empty [], invalid skill entry, >128KiB memory) preserved without destructive replacement ---
+    const thirtyThreeNotes = Array.from({ length: 33 }, (_, i) => ({ id: `n33-${i}`, label: `N${i}`, instruction: `Do ${i}` }));
+    const hugeCloudMem = 'M'.repeat(130 * 1024);
+    const badCloudSkills = { 'bad-skill': 'abc\0def' };
+    cloudVersion += 1;
+    cloudPayload = {
+      schemaVersion: 1,
+      preferences: { client: { 'papilot:theme': 'dark' }, server: {} },
+      shortcuts: { client: {} },
+      quickNotes: thirtyThreeNotes,
+      memory: hugeCloudMem,
+      skills: badCloudSkills,
+    };
+    const oneLocalNote = [{ id: 'local-1', label: 'Local 1', instruction: 'Keep local 1' }];
+    runtimeB.store.savePreference('quick-notes', oneLocalNote);
+    fs.writeFileSync(path.join(memDirB, 'memory.md'), 'small local mem', 'utf8');
+    skillsB.save('user', 'keep-valid-local', '---\nname: Keep Valid\ndescription: Must survive.\n---\nKeep.', undefined);
+    await appB.inject({ method: 'POST', url: '/api/connect/sync/config', headers: { host: '127.0.0.1:7362', 'x-papilot-token': csrf }, payload: { scopes: { statistics: false } } });
+    const useCloudRejected = await appB.inject({
+      method: 'POST',
+      url: '/api/connect/sync/now',
+      headers: { host: '127.0.0.1:7362', 'x-papilot-token': csrf },
+      payload: { clerkToken: token, mode: 'auto', strategy: 'replace-local', activate: true, clientSettings: { 'papilot:theme': 'light' } },
+    });
+    assert.equal(useCloudRejected.statusCode, 200, useCloudRejected.body);
+    const errText = String(useCloudRejected.json().state.lastError || '');
+    assert.ok(errText.includes('Quick notes exceed the sync limit.'), errText);
+    assert.ok(errText.includes('Personal memory exceeds the sync size limit.'), errText);
+    assert.ok(errText.includes('Could not read all personal skills for sync.'), errText);
+    assert.ok(skillsB.read('user', 'keep-valid-local').content.includes('Keep.'), 'Invalid cloud skills map must NEVER delete valid local skills');
+    assert.deepEqual(runtimeB.store.preference('quick-notes'), oneLocalNote);
+    assert.equal(fs.readFileSync(path.join(memDirB, 'memory.md'), 'utf8'), 'small local mem');
+    // Follow-up pull reports hasPendingLocalChanges: false and unrelated push preserves ALL 3 rejected raw cloud values!
+    const pullAfterRejected = await appB.inject({ method: 'POST', url: '/api/connect/sync/now', headers: { host: '127.0.0.1:7362', 'x-papilot-token': csrf }, payload: { clerkToken: token, mode: 'pull', clientSettings: { 'papilot:theme': 'dark' } } });
+    assert.equal(pullAfterRejected.json().hasPendingLocalChanges, false);
+    await appB.inject({ method: 'POST', url: '/api/connect/sync/now', headers: { host: '127.0.0.1:7362', 'x-papilot-token': csrf }, payload: { clerkToken: token, mode: 'push', clientSettings: { 'papilot:theme': 'light' } } });
+    const rawCloudAfter = cloudPayload as { quickNotes?: unknown[]; memory?: string; skills?: Record<string, string> };
+    assert.equal((rawCloudAfter.quickNotes ?? []).length, 33, '33 cloud quick notes must survive unrelated push');
+    assert.equal(rawCloudAfter.memory, hugeCloudMem, 'Oversized cloud memory must survive unrelated push');
+    assert.deepEqual(rawCloudAfter.skills, badCloudSkills, 'Invalid cloud skills map must survive unrelated push');
+    // Empty array `quickNotes: []` is also rejected and NOT treated as absent on follow-up pull/push!
+    cloudVersion += 1;
+    cloudPayload = { ...rawCloudAfter, quickNotes: [] };
+    const pullEmptyArr = await appB.inject({ method: 'POST', url: '/api/connect/sync/now', headers: { host: '127.0.0.1:7362', 'x-papilot-token': csrf }, payload: { clerkToken: token, mode: 'pull', clientSettings: { 'papilot:theme': 'light' } } });
+    assert.equal(pullEmptyArr.json().hasPendingLocalChanges, false, 'Empty quickNotes array must be rejected, not treated as absent');
+    assert.ok(String(pullEmptyArr.json().state.lastError || '').includes('Quick notes exceed the sync limit.'));
+
+    // --- 5. P1 #5: Persistent credential file deletion error surfaces HTTP 500 while revoking in-memory access ---
+    const connectDirErr = path.join(dirErr, 'connect');
+    fs.mkdirSync(connectDirErr, { recursive: true });
+    // Create a non-empty directory at link.json so fs.rmSync(link.json, { force: true }) throws EISDIR/ENOTEMPTY!
+    const stuckLinkDir = path.join(connectDirErr, 'link.json');
+    fs.mkdirSync(stuckLinkDir, { recursive: true });
+    fs.writeFileSync(path.join(stuckLinkDir, 'blocker'), 'x', 'utf8');
+    const unlinkFailRes = await appErr.inject({
+      method: 'POST',
+      url: '/api/connect/unlink',
+      headers: { host: '127.0.0.1:7364', 'x-papilot-token': csrf },
+      payload: {},
+    });
+    assert.equal(unlinkFailRes.statusCode, 500, 'unlink must surface persistent credential deletion failure instead of silent 200');
+    assert.equal(errConnect.status().linked, false, 'In-memory link state must still be cleared immediately');
+    fs.rmSync(stuckLinkDir, { recursive: true, force: true });
+
+    // --- 6. P2 #9: Delayed /api/state upstream body rejected with 401 when clearAll() runs mid-body ---
+    const switchedSlow = await appProxy.inject({
+      method: 'POST',
+      url: '/api/connect/remote/switch',
+      headers: { host: '127.0.0.1:7365', 'x-papilot-token': csrf },
+      payload: { environmentId: 'env_slow_body', clerkToken: token },
+    });
+    assert.equal(switchedSlow.statusCode, 200, switchedSlow.body);
+    const slowCookie = Array.isArray(switchedSlow.headers['set-cookie'])
+      ? switchedSlow.headers['set-cookie'].map(c => c.split(';')[0]).join('; ')
+      : String(switchedSlow.headers['set-cookie'] || '').split(';')[0];
+    const slowStatePromise = appProxy.inject({
+      method: 'GET',
+      url: '/api/state',
+      headers: { host: '127.0.0.1:7365', cookie: slowCookie },
+    });
+    await stateHeadersSent;
+    proxyConnect.remoteProxy.clearAll();
+    releaseDelayedStateBody();
+    const slowStateRes = await slowStatePromise;
+    assert.equal(slowStateRes.statusCode, 401, `Delayed /api/state body must NOT return 200 after clearAll() (got ${slowStateRes.statusCode}: ${slowStateRes.body})`);
+
+    // --- 7. P2 #10: Superseded environment-link POST reconciles orphaned Relay link via DELETE ---
+    const orphanLinkPromise = linkConnect.linkWithClerkToken({ clerkToken: token });
+    await linkPostStarted;
+    const orphanUnlinkPromise = linkConnect.unlink({ clerkToken: token });
+    unblockLinkPost();
+    await Promise.all([orphanLinkPromise, orphanUnlinkPromise]);
+    assert.equal(linkConnect.status().linked, false);
+    assert.deepEqual(deletedEnvIds, [linkConnect.identity.environmentId], 'Superseded environment-link POST must DELETE its orphaned Relay environment');
+  } finally {
+    await linkConnect.close();
+    await errConnect.close();
+    await connectA.close();
+    await connectB.close();
+    await connectC.close();
+    await proxyConnect.close();
+    await appA.close();
+    await appB.close();
+    await appC.close();
+    await appErr.close();
+    await appProxy.close();
+    await runtimeA.workspace.close();
+    await runtimeB.workspace.close();
+    await runtimeC.workspace.close();
+    await runtimeErr.workspace.close();
+    await runtimeProxy.workspace.close();
+    runtimeA.store.close();
+    runtimeB.store.close();
+    runtimeC.store.close();
+    runtimeErr.store.close();
     runtimeProxy.store.close();
     fs.rmSync(dir, { recursive: true, force: true });
   }

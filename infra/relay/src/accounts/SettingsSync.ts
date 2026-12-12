@@ -6,7 +6,7 @@ import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
 
 import * as RelayDb from "../db.ts";
-import { relayUserSettingsSync } from "../persistence/schema.ts";
+import { relayUserActivityEvents, relayUserSettingsSync } from "../persistence/schema.ts";
 
 export const MAX_SETTINGS_SYNC_BYTES = 512 * 1024; // 512 KiB
 
@@ -275,6 +275,9 @@ const make = Effect.gen(function* () {
               updatedAt: now,
             },
           });
+        // Atomically delete synced activity events in the same transaction under the shared
+        // per-user advisory lock so settings and activity clearing can never split or race.
+        yield* db.delete(relayUserActivityEvents).where(eq(relayUserActivityEvents.userId, userId));
       });
       yield* transactions.withTransaction(clearTx);
     },

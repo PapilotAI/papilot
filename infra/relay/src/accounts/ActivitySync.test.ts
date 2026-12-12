@@ -197,8 +197,9 @@ describe("ActivitySync", () => {
         });
         expect(okPush.accepted).toBe(1);
 
+        // Single atomic SettingsSync.clear clears settings AND deletes activity in one transaction.
         yield* settingsSync.clear({ userId: "user-1" });
-        yield* activitySync.clear({ userId: "user-1" });
+        expect((yield* activitySync.pull({ userId: "user-1", afterSeq: 0, limit: 10 })).totalCount).toBe(0);
 
         const conflictCleared = yield* Effect.flip(
           activitySync.push({
@@ -212,6 +213,14 @@ describe("ActivitySync", () => {
           expect(conflictCleared.clearGeneration).toBe(1);
           expect(conflictCleared.cleared).toBe(true);
         }
+        // Legacy request omitting expectedClearGeneration is also rejected while cleared.
+        const conflictLegacyCleared = yield* Effect.flip(
+          activitySync.push({
+            userId: "user-1",
+            events: [{ key: "usage:legacy-1", at: 1700000002500, kind: "token_usage", data: { total: 25 } }],
+          }),
+        );
+        expect(conflictLegacyCleared._tag).toBe("ActivitySyncConflict");
         expect((yield* activitySync.pull({ userId: "user-1", afterSeq: 0, limit: 10 })).totalCount).toBe(0);
 
         yield* settingsSync.put({ userId: "user-1", expectedVersion: 0, payload: { v: 2 } });
@@ -227,6 +236,14 @@ describe("ActivitySync", () => {
           expect(conflictRecreated.clearGeneration).toBe(1);
           expect(conflictRecreated.cleared).toBe(false);
         }
+        // Legacy request omitting expectedClearGeneration is still rejected after clear + recreation.
+        const conflictLegacyRecreated = yield* Effect.flip(
+          activitySync.push({
+            userId: "user-1",
+            events: [{ key: "usage:legacy-2", at: 1700000003500, kind: "token_usage", data: { total: 35 } }],
+          }),
+        );
+        expect(conflictLegacyRecreated._tag).toBe("ActivitySyncConflict");
         expect((yield* activitySync.pull({ userId: "user-1", afterSeq: 0, limit: 10 })).totalCount).toBe(0);
 
         const freshPush = yield* activitySync.push({
