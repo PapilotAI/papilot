@@ -33,6 +33,8 @@ buildNpmPackage {
       ../skills
       ../desktop
       ../tests
+      ../site/worker.mjs
+      ../site/worker.d.mts
       ../public
       ../examples
       ../engine/src
