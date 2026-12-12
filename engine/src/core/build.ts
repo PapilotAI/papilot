@@ -14,6 +14,8 @@ import { Lease } from "./pool.ts";
 import { progressReader, writtenPages } from "./progress.ts";
 import { unwrapLog } from "./tex-log.ts";
 import { sourceInputKey, sourceInputs, structuralSource } from "./tex-source.ts";
+import { buildInputTree } from "./build-inputs.ts";
+export { buildInputTree, freezeBuildInputs } from "./build-inputs.ts";
 import { windowsEncoding, windowsSynctex } from "../render/synctex.ts";
 import type { BuildInfo, BuildProgress } from "../types.ts";
 
@@ -535,6 +537,7 @@ export class Builder {
   constructor(
     public project: Project,
     public repo: Repo,
+    private localInputs: boolean | string = false,
   ) {
     this.cache = path.join(project.state, "cache/builds");
   }
@@ -650,6 +653,9 @@ export class Builder {
     }
     return this.build(rev, ["full"], null, options);
   }
+  sourceRevision(rev: string) {
+    return this.localInputs ? buildInputTree(this.project, this.repo, rev, typeof this.localInputs === "string" ? this.localInputs : undefined) : Promise.resolve(rev);
+  }
   /** What identifies the build of `rev`: its cache key, and the tree and
    *  date that it compiles. */
   async resolve(rev: string, targets: string[], seed: BuildInfo | null, options: { date?: ReturnType<typeof buildDate>; pastErrors?: boolean } = {}) {
@@ -672,7 +678,8 @@ export class Builder {
           : p.compiler === "phitex" ? PHITEX_MISSING : `${p.engine} was not found. Install TeX Live (or MacTeX) with latexmk.`,
       );
     }
-    const tree = await this.repo.treeIdAsync(rev, p.source_dir),
+    const sourceRevision = await this.sourceRevision(rev),
+      tree = await this.repo.treeIdAsync(sourceRevision, p.source_dir),
       date = options.date ?? buildDate(),
       // Ordinary previews do not expire each day. Comparisons need one date
       // for both sides, including a previously cached chapter baseline.
@@ -697,7 +704,7 @@ export class Builder {
           ...(options.pastErrors ? ["past errors"] : []),
         ]),
       ).slice(0, 32);
-    return { partial, tree, date, dated, context, cacheKey, perlEnv };
+    return { partial, tree, date, dated, context, cacheKey, perlEnv, sourceRevision };
   }
   /** The completed build of `rev`, if there is one, without compiling. */
   async cached(rev: string, targets: string[], seed: BuildInfo | null, options: { date?: ReturnType<typeof buildDate>; pastErrors?: boolean } = {}) {
@@ -733,7 +740,7 @@ export class Builder {
   ): Promise<BuildInfo> {
     const p = this.project,
       priority = options.priority ?? "normal",
-      { partial, tree, date, dated, context, cacheKey, perlEnv } = await this.resolve(rev, targets, seed, options),
+      { partial, tree, date, dated, context, cacheKey, perlEnv, sourceRevision } = await this.resolve(rev, targets, seed, options),
       compileOptions = { ...options, perlEnv },
       // Manual recompilation gets a fresh output directory. Other previews
       // and review rounds may still be reading the previous cached PDF.
@@ -799,13 +806,13 @@ export class Builder {
               if (recovered) return recovered;
               const recovery = hash(JSON.stringify([cacheKey, randomUUID()])).slice(0, 32);
               return withLock(path.join(this.cache, recovery + ".lock"), () =>
-                this.compileOnce(rev, tree, recovery, cacheKey, context, targets, seed, date, dated, partial, { ...compileOptions, force: true }, key, stop.signal));
+                this.compileOnce(sourceRevision, tree, recovery, cacheKey, context, targets, seed, date, dated, partial, { ...compileOptions, force: true }, key, stop.signal));
             });
           }
         }
         return (await this.finished(folder)) ??
           withLock(path.join(this.cache, key + ".lock"), async () =>
-            (await this.finished(folder)) ?? this.compileOnce(rev, tree, key, cacheKey, context, targets, seed, date, dated, partial, compileOptions, key, stop.signal),
+            (await this.finished(folder)) ?? this.compileOnce(sourceRevision, tree, key, cacheKey, context, targets, seed, date, dated, partial, compileOptions, key, stop.signal),
           );
       })();
       building.set(key, attempt);

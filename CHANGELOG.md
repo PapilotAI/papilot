@@ -23,6 +23,7 @@ Notable changes to Papilot, newest first. The format follows [Keep a Changelog](
 
 ### Fixed
 
+- Include referenced generated figures and data in LaTeX snapshots when Git ignores them. Working previews follow updated inputs, and task comparisons freeze a shared copy for both sides.
 - Link papers to Overleaf servers that refuse overlapping document joins with `joinLeaveEpoch mismatch`. Papilot still opens several documents at once, and on such a server opens the rest one at a time. ([#421](https://github.com/PapilotAI/papilot/issues/421))
 
 ## [0.16.0] - 2026-12-10
