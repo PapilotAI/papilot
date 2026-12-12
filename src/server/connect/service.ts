@@ -262,7 +262,7 @@ export class ConnectService {
   ): void {
     const mismatchError = () => Object.assign(
       new Error('The signed-in Papilot Connect account changed. Refresh and try again.'),
-      { statusCode: 409 },
+      { statusCode: 409, bypassStaleCheck: true },
     );
     const expected = opts?.expectedUserId?.trim() || '';
     if (expected && accountId && accountId !== expected) throw mismatchError();
@@ -584,6 +584,9 @@ export class ConnectService {
       if (this.closed || this.linkGeneration !== generation) {
         return this.status();
       }
+      // Recheck active owners after awaiting challenge and BEFORE provisioning on Relay so
+      // an account change during challenge never creates an unnecessary Relay link allocation.
+      this.assertTokenMatchesActiveOwners(clerkToken, input.expectedUserId);
 
       const nowSeconds = Math.floor(Date.now() / 1000);
       const challengeClaims = decodeRelayJwtUnverified(challengeRes.challenge);

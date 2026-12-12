@@ -336,6 +336,7 @@ export function ConnectSettings({
         mode: 'auto',
         strategy: 'merge',
         activate: true,
+        isCurrent: () => syncPreviewSeqRef.current === previewSeq && activeUserIdRef.current === initiatingUserId,
       });
       if (syncPreviewSeqRef.current !== previewSeq || activeUserIdRef.current !== initiatingUserId) {
         return;
@@ -380,6 +381,7 @@ export function ConnectSettings({
         mode: 'auto',
         strategy,
         activate: true,
+        isCurrent: () => syncPreviewSeqRef.current === previewSeq && activeUserIdRef.current === currentUserId,
       });
       if (syncPreviewSeqRef.current === previewSeq && activeUserIdRef.current === currentUserId) {
         setPendingEnablePreview(null);
@@ -417,38 +419,63 @@ export function ConnectSettings({
   }
 
   async function toggleSyncScope(scope: keyof ConnectSettingsSyncScopes, checked: boolean) {
+    const initiatingUserId = auth.user?.id ?? null;
+    const syncSeq = ++syncPreviewSeqRef.current;
+    const isCurrent = () => syncPreviewSeqRef.current === syncSeq && activeUserIdRef.current === initiatingUserId;
     setBusy('sync');
     setError('');
     try {
       await api('/connect/sync/config', {
         scopes: { [scope]: checked },
-        ...(auth.user?.id ? { expectedUserId: auth.user.id } : {}),
+        ...(initiatingUserId ? { expectedUserId: initiatingUserId } : {}),
       });
+      if (!isCurrent()) return;
       if (syncState.enabled && checked) {
-        const clerkToken = await auth.getRelayToken(connect.clerkJwtTemplate, auth.user?.id);
-        await runSettingsSync({ api, clerkToken, accountId: auth.user?.id, mode: 'auto' });
+        const clerkToken = await auth.getRelayToken(connect.clerkJwtTemplate, initiatingUserId ?? undefined);
+        if (!isCurrent()) return;
+        await runSettingsSync({
+          api,
+          clerkToken,
+          accountId: initiatingUserId ?? undefined,
+          mode: 'auto',
+          isCurrent,
+        });
       }
-      await onChanged();
+      if (isCurrent()) await onChanged();
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
-      await onChanged().catch(() => undefined);
+      if (isCurrent()) {
+        setError(e instanceof Error ? e.message : String(e));
+        await onChanged().catch(() => undefined);
+      }
     } finally {
-      setBusy('');
+      if (syncPreviewSeqRef.current === syncSeq) setBusy('');
     }
   }
 
   async function triggerManualSync() {
+    const initiatingUserId = auth.user?.id ?? null;
+    const syncSeq = ++syncPreviewSeqRef.current;
+    const isCurrent = () => syncPreviewSeqRef.current === syncSeq && activeUserIdRef.current === initiatingUserId;
     setBusy('sync');
     setError('');
     try {
-      const clerkToken = await auth.getRelayToken(connect.clerkJwtTemplate, auth.user?.id);
-      await runSettingsSync({ api, clerkToken, accountId: auth.user?.id, mode: 'auto' });
-      await onChanged();
+      const clerkToken = await auth.getRelayToken(connect.clerkJwtTemplate, initiatingUserId ?? undefined);
+      if (!isCurrent()) return;
+      await runSettingsSync({
+        api,
+        clerkToken,
+        accountId: initiatingUserId ?? undefined,
+        mode: 'auto',
+        isCurrent,
+      });
+      if (isCurrent()) await onChanged();
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
-      await onChanged().catch(() => undefined);
+      if (isCurrent()) {
+        setError(e instanceof Error ? e.message : String(e));
+        await onChanged().catch(() => undefined);
+      }
     } finally {
-      setBusy('');
+      if (syncPreviewSeqRef.current === syncSeq) setBusy('');
     }
   }
 

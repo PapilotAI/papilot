@@ -197,6 +197,7 @@ export async function runSettingsSync({
   mode,
   strategy,
   activate,
+  isCurrent,
 }: {
   api: SyncApiCaller;
   clerkToken?: string;
@@ -205,6 +206,7 @@ export async function runSettingsSync({
   mode: 'auto' | 'pull' | 'push';
   strategy?: ClientSyncStrategy;
   activate?: boolean;
+  isCurrent?: () => boolean;
 }): Promise<ClientSyncNowResponse> {
   const clientSettings = readLocalClientSettings();
   const accountKey = accountId || decodeJwtSubject(clerkToken) || 'default';
@@ -223,6 +225,17 @@ export async function runSettingsSync({
     ...(clientUninitialized ? { clientUninitialized: true } : {}),
     clientSettings,
   });
+  if (isCurrent && !isCurrent()) {
+    return {
+      ...result,
+      action: 'noop',
+      appliedClientSettings: null,
+      syncedClientBaseline: null,
+      serverChanged: false,
+      hasPendingLocalChanges: false,
+      hadInterveningClientEdits: false,
+    };
+  }
   let hadInterveningClientEdits = false;
   if (result.appliedClientSettings) {
     const applied = applyRemoteClientSettings(result.appliedClientSettings, clientSettings);
@@ -310,18 +323,27 @@ export function SettingsSyncAgent({
       inFlight.current = true;
       if (mode === 'pull') lastPullAt.current = Date.now();
       try {
-        const clerkToken = await current.auth.getRelayToken(current.connect.clerkJwtTemplate, current.auth.user?.id).catch(() => null);
-        if (!clerkToken || cancelled) return;
+        const initiatingUserId = current.auth.user?.id ?? null;
+        const isCurrent = () =>
+          !cancelled
+          && latestRef.current.auth.signedIn
+          && (latestRef.current.auth.user?.id ?? null) === initiatingUserId
+          && Boolean(latestRef.current.connect?.sync?.enabled)
+          && !latestRef.current.connect?.activeRemote;
+        const clerkToken = await current.auth.getRelayToken(current.connect.clerkJwtTemplate, initiatingUserId ?? undefined).catch(() => null);
+        if (!clerkToken || !isCurrent()) return;
         const result = await runSettingsSync({
           api: current.api,
           clerkToken,
-          accountId: current.auth.user?.id,
+          accountId: initiatingUserId ?? undefined,
           mode,
+          isCurrent,
         });
-        if (!cancelled && (result.hadInterveningClientEdits || (mode === 'pull' && result.hasPendingLocalChanges))) {
+        if (!isCurrent()) return;
+        if (result.hadInterveningClientEdits || (mode === 'pull' && result.hasPendingLocalChanges)) {
           pendingPush.current = true;
         }
-        if (!cancelled && (result.serverChanged || result.action !== 'noop')) {
+        if (result.serverChanged || result.action !== 'noop') {
           void current.onChanged();
         }
       } catch {
@@ -390,7 +412,7 @@ export function SettingsSyncAgent({
       window.removeEventListener('papilot:settings-sync-dirty', onServerDirty);
       offStorage();
     };
-  }, [active]);
+  }, [active, auth.user?.id]);
 
   // Also observe server-side synced writes (preferences, notes, memory, skills, activity)
   // via the polled `connect.syncRevision` counter so HTTP/1 desktop sessions without SSE still sync.
