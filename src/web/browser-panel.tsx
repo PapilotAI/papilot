@@ -2,7 +2,7 @@ import './browser-panel.css';
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type FormEvent, type KeyboardEvent as ReactKeyboardEvent } from 'react';
 import { Icon } from './icons.tsx';
 import { t } from './i18n.ts';
-import type { BrowserTabAction, BrowserTabState, ProjectBrowserSnapshot } from '../../desktop/browser/types.ts';
+import type { BrowserTabAction, BrowserTabState } from '../../desktop/browser/types.ts';
 
 const ACADEMIC_SHORTCUTS = [
   { name: 'Google Scholar', host: 'scholar.google.com', url: 'https://scholar.google.com/' },
@@ -24,7 +24,7 @@ function isDocumentOccluded(viewport: HTMLElement | null): boolean {
   return false;
 }
 
-function tabLabel(tab: BrowserTabState): string {
+export function browserTabLabel(tab: BrowserTabState): string {
   if (tab.title) return tab.title;
   if (tab.url) {
     try { return new URL(tab.url).hostname; } catch { return tab.url; }
@@ -32,61 +32,36 @@ function tabLabel(tab: BrowserTabState): string {
   return t('New tab');
 }
 
-export function BrowserPanel({ projectId, visible }: { projectId: string; visible: boolean }) {
+export function BrowserTabView({
+  projectId,
+  tab,
+  visible,
+  onNewTab,
+}: {
+  projectId: string;
+  tab: BrowserTabState;
+  visible: boolean;
+  onNewTab: () => void;
+}) {
   const api = window.papilotDesktop?.browser;
   const addressId = useId();
-  const [snapshot, setSnapshot] = useState<ProjectBrowserSnapshot>({ projectId, tabs: [], activeTabId: null });
-  const [address, setAddress] = useState('');
+  const [address, setAddress] = useState(tab.url);
   const [editingAddress, setEditingAddress] = useState(false);
   const [navError, setNavError] = useState('');
   const [toolbarIndex, setToolbarIndex] = useState(0);
 
   const viewportRef = useRef<HTMLDivElement>(null);
-  const tabRefs = useRef(new Map<string, HTMLButtonElement>());
   const navRefs = useRef<Array<HTMLButtonElement | null>>([]);
   const lastLayoutKey = useRef('');
 
-  const currentTabs = snapshot.projectId === projectId ? snapshot.tabs : [];
-  const activeTab = snapshot.projectId === projectId
-    ? (currentTabs.find(tab => tab.tabId === snapshot.activeTabId) ?? currentTabs[0] ?? null)
-    : null;
-  const activeTabId = activeTab?.tabId ?? null;
-  const activeUrl = activeTab?.url ?? '';
-
-  // Load and subscribe to this project's isolated tab state.
   useEffect(() => {
-    if (!api) return;
-    let alive = true;
-    setNavError('');
-    setEditingAddress(false);
-    void api.list(projectId).then(next => {
-      if (alive) setSnapshot(next);
-    }).catch(() => {});
-    const unsub = api.onState(next => {
-      if (alive && next.projectId === projectId) setSnapshot(next);
-    });
-    return () => {
-      alive = false;
-      unsub();
-    };
-  }, [api, projectId]);
+    if (!editingAddress) setAddress(tab.url);
+  }, [tab.tabId, tab.url, editingAddress]);
 
-  // Keep address bar aligned with the active tab unless the user is typing.
-  useEffect(() => {
-    if (!editingAddress) setAddress(activeUrl);
-  }, [activeTabId, activeUrl, editingAddress]);
-
-  // Keep the selected webpage tab scrolled into view when selection changes.
-  useEffect(() => {
-    if (!activeTabId) return;
-    tabRefs.current.get(activeTabId)?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
-  }, [activeTabId]);
-
-  // Synchronize native WebContentsView geometry, visibility, and occlusion.
   const syncLayout = useCallback(() => {
     if (!api) return;
     const viewport = viewportRef.current;
-    const hasPage = Boolean(activeTab && activeTab.url);
+    const hasPage = Boolean(tab.url);
     const inMainWindow = Boolean(viewport && viewport.isConnected && viewport.ownerDocument === document);
     const occluded = isDocumentOccluded(viewport);
     const rect = inMainWindow && visible && hasPage && !occluded ? viewport!.getBoundingClientRect() : null;
@@ -94,17 +69,17 @@ export function BrowserPanel({ projectId, visible }: { projectId: string; visibl
       ? { x: Math.round(rect.left), y: Math.round(rect.top), width: Math.round(rect.width), height: Math.round(rect.height) }
       : { x: 0, y: 0, width: 0, height: 0 };
     const shouldShow = Boolean(visible && hasPage && inMainWindow && !occluded && bounds.width > 0 && bounds.height > 0);
-    const key = `${projectId}|${activeTabId ?? ''}|${shouldShow}|${occluded}|${bounds.x},${bounds.y},${bounds.width},${bounds.height}`;
+    const key = `${projectId}|${tab.tabId}|${shouldShow}|${occluded}|${bounds.x},${bounds.y},${bounds.width},${bounds.height}`;
     if (key === lastLayoutKey.current) return;
     lastLayoutKey.current = key;
     void api.setLayout({
       projectId,
-      tabId: activeTabId,
+      tabId: tab.tabId,
       visible: shouldShow,
       occluded,
       bounds,
     });
-  }, [api, projectId, activeTab, activeTabId, visible]);
+  }, [api, projectId, tab.tabId, tab.url, visible]);
 
   useLayoutEffect(() => {
     syncLayout();
@@ -119,40 +94,37 @@ export function BrowserPanel({ projectId, visible }: { projectId: string; visibl
       attributes: true,
       attributeFilter: ['open', 'class', 'hidden', 'inert', 'style'],
     });
-    const onToggle = () => syncLayout();
     window.addEventListener('resize', syncLayout);
-    document.addEventListener('toggle', onToggle, true);
+    document.addEventListener('toggle', syncLayout, true);
+    document.addEventListener('scroll', syncLayout, true);
     return () => {
       resizeObserver.disconnect();
       mutationObserver.disconnect();
       window.removeEventListener('resize', syncLayout);
-      document.removeEventListener('toggle', onToggle, true);
+      document.removeEventListener('toggle', syncLayout, true);
+      document.removeEventListener('scroll', syncLayout, true);
     };
   }, [api, syncLayout]);
 
-  // Park the view in background when leaving the panel or unmounting.
+  // Park only this tab's view in the hidden background window when unmounted.
   useEffect(() => () => {
     lastLayoutKey.current = '';
     if (!api) return;
     void api.setLayout({
       projectId,
-      tabId: null,
+      tabId: tab.tabId,
       visible: false,
       occluded: false,
       bounds: { x: 0, y: 0, width: 0, height: 0 },
     });
-  }, [api, projectId]);
+  }, [api, projectId, tab.tabId]);
 
-  const openUrl = async (target: string) => {
+  const navigateTo = async (target: string) => {
     if (!api) return;
     setNavError('');
     setEditingAddress(false);
     try {
-      if (!activeTab) {
-        await api.createTab(projectId, { url: target });
-      } else {
-        await api.navigate(projectId, activeTab.tabId, target);
-      }
+      await api.navigate(projectId, tab.tabId, target);
     } catch (error) {
       setNavError(error instanceof Error ? error.message : String(error));
     }
@@ -161,28 +133,13 @@ export function BrowserPanel({ projectId, visible }: { projectId: string; visibl
   const handleSubmit = (event: FormEvent) => {
     event.preventDefault();
     if (!address.trim()) return;
-    void openUrl(address);
+    void navigateTo(address);
   };
 
   const handleAction = (action: BrowserTabAction, disabled: boolean) => {
-    if (disabled || !api || !activeTab) return;
+    if (disabled || !api) return;
     setNavError('');
-    void api.action(projectId, activeTab.tabId, action);
-  };
-
-  const handleTablistKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
-    if (!currentTabs.length || !api) return;
-    const index = currentTabs.findIndex(tab => tab.tabId === activeTabId);
-    const next = event.key === 'ArrowRight' ? (index + 1) % currentTabs.length
-      : event.key === 'ArrowLeft' ? (index - 1 + currentTabs.length) % currentTabs.length
-      : event.key === 'Home' ? 0
-      : event.key === 'End' ? currentTabs.length - 1
-      : -1;
-    if (next < 0) return;
-    event.preventDefault();
-    const chosen = currentTabs[next]!;
-    void api.selectTab(projectId, chosen.tabId);
-    tabRefs.current.get(chosen.tabId)?.focus();
+    void api.action(projectId, tab.tabId, action);
   };
 
   const handleToolbarKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
@@ -203,71 +160,14 @@ export function BrowserPanel({ projectId, visible }: { projectId: string; visibl
 
   if (!api) return null;
 
-  const canGoBack = Boolean(activeTab?.canGoBack);
-  const canGoForward = Boolean(activeTab?.canGoForward);
-  const loading = Boolean(activeTab?.loading);
-  const errorText = navError || activeTab?.error || '';
+  const canGoBack = Boolean(tab.canGoBack);
+  const canGoForward = Boolean(tab.canGoForward);
+  const loading = Boolean(tab.loading);
+  const errorText = navError || tab.error || '';
   const poppedOut = Boolean(viewportRef.current && viewportRef.current.ownerDocument !== document);
 
   return (
     <div className="browser-panel">
-      <div className="browser-tabbar">
-        <div
-          className="browser-tablist"
-          role="tablist"
-          aria-label={t('Browser tabs')}
-          onKeyDown={handleTablistKeyDown}
-        >
-          {currentTabs.map(tab => {
-            const selected = tab.tabId === activeTabId;
-            const label = tabLabel(tab);
-            return (
-              <div key={tab.tabId} className="browser-tab-item" data-selected={selected || undefined}>
-                <button
-                  ref={el => { if (el) tabRefs.current.set(tab.tabId, el); else tabRefs.current.delete(tab.tabId); }}
-                  type="button"
-                  role="tab"
-                  aria-selected={selected}
-                  tabIndex={selected ? 0 : -1}
-                  className="browser-tab-btn"
-                  title={tab.url ? `${label}\n${tab.url}` : label}
-                  onClick={() => void api.selectTab(projectId, tab.tabId)}
-                  onAuxClick={event => {
-                    if (event.button === 1) {
-                      event.preventDefault();
-                      void api.closeTab(projectId, tab.tabId);
-                    }
-                  }}
-                >
-                  {tab.favicon
-                    ? <img className="browser-tab-favicon" src={tab.favicon} alt=""/>
-                    : <Icon name="globe" size={13}/>}
-                  <span className="browser-tab-title">{label}</span>
-                </button>
-                <button
-                  type="button"
-                  className="browser-tab-close"
-                  aria-label={t('Close tab: {title}', { title: label })}
-                  title={t('Close tab')}
-                  onClick={() => void api.closeTab(projectId, tab.tabId)}
-                >
-                  <Icon name="close" size={12}/>
-                </button>
-              </div>
-            );
-          })}
-        </div>
-        <button
-          type="button"
-          className="browser-new-tab"
-          aria-label={t('New browser tab')}
-          title={t('New browser tab')}
-          onClick={() => void api.createTab(projectId)}
-        >
-          <Icon name="plus" size={15}/>
-        </button>
-      </div>
-
       <div className="browser-toolbar" role="toolbar" aria-label={t('Browser navigation')} onKeyDown={handleToolbarKeyDown}>
         <div className="browser-nav-group" role="group" aria-label={t('Page navigation')}>
           <button
@@ -302,10 +202,10 @@ export function BrowserPanel({ projectId, visible }: { projectId: string; visibl
             className="browser-nav-btn"
             aria-label={loading ? t('Stop loading') : t('Reload page')}
             title={loading ? t('Stop loading') : t('Reload page')}
-            aria-disabled={!activeTab || !activeTab.url || undefined}
+            aria-disabled={!tab.url || undefined}
             tabIndex={toolbarIndex === 2 ? 0 : -1}
             onFocus={() => setToolbarIndex(2)}
-            onClick={() => handleAction(loading ? 'stop' : 'reload', !activeTab || !activeTab.url)}
+            onClick={() => handleAction(loading ? 'stop' : 'reload', !tab.url)}
           >
             <Icon name={loading ? 'stop' : 'refresh'} size={14}/>
           </button>
@@ -329,13 +229,26 @@ export function BrowserPanel({ projectId, visible }: { projectId: string; visibl
             onChange={event => setAddress(event.target.value)}
             onKeyDown={event => {
               if (event.key === 'Escape') {
-                setAddress(activeUrl);
+                setAddress(tab.url);
                 setEditingAddress(false);
                 event.currentTarget.blur();
               }
             }}
           />
         </form>
+
+        <button
+          ref={el => { navRefs.current[3] = el; }}
+          type="button"
+          className="browser-nav-btn"
+          aria-label={t('New browser tab')}
+          title={t('New browser tab')}
+          tabIndex={toolbarIndex === 3 ? 0 : -1}
+          onFocus={() => setToolbarIndex(3)}
+          onClick={onNewTab}
+        >
+          <Icon name="plus" size={15}/>
+        </button>
       </div>
 
       {errorText && (
@@ -351,14 +264,14 @@ export function BrowserPanel({ projectId, visible }: { projectId: string; visibl
             <h2>{t('Browser stays in the main window')}</h2>
             <p>{t('Move this panel back into the main window to display the live webpage.')}</p>
           </div>
-        ) : !activeTab || !activeTab.url ? (
+        ) : !tab.url ? (
           <div className="browser-start">
             <h2>{t('Built-in Browser')}</h2>
             <p>{t('Sign in to university portals and academic publishers once across all documents. Tabs belong to this document and stay active in the background when hidden.')}</p>
             <ul className="browser-shortcuts" aria-label={t('Academic shortcuts')}>
               {ACADEMIC_SHORTCUTS.map(site => (
                 <li key={site.url}>
-                  <button type="button" className="browser-shortcut" onClick={() => void openUrl(site.url)}>
+                  <button type="button" className="browser-shortcut" onClick={() => void navigateTo(site.url)}>
                     <span className="browser-shortcut-name">{site.name}</span>
                     <span className="browser-shortcut-host">{site.host}</span>
                   </button>

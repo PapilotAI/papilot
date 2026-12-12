@@ -85,13 +85,8 @@ export class BrowserManager {
   private backgroundWindow: BaseWindow | null = null;
   private disposed = false;
 
-  private layout: BrowserPanelLayout = {
-    projectId: null,
-    tabId: null,
-    visible: false,
-    occluded: false,
-    bounds: { x: 0, y: 0, width: 0, height: 0 },
-  };
+  // Per-tab mounted layout, allowing multiple split browser tabs side-by-side.
+  private readonly tabLayouts = new Map<string, { projectId: string; visible: boolean; occluded: boolean; bounds: BrowserBounds }>();
 
   constructor(private readonly options: BrowserManagerOptions) {
     this.sessionStore = new BrowserSessionStore(path.join(options.userDataDir, 'browser-sessions.json'));
@@ -298,63 +293,62 @@ export class BrowserManager {
   }
 
   setPanelLayout(next: BrowserPanelLayout): void {
-    this.layout = {
-      projectId: isValidBrowserKey(next.projectId) ? next.projectId : null,
-      tabId: isValidBrowserKey(next.tabId) ? next.tabId : null,
-      visible: Boolean(next.visible),
-      occluded: Boolean(next.occluded),
-      bounds: { ...next.bounds },
-    };
+    const projectId = isValidBrowserKey(next.projectId) ? next.projectId : null;
+    const tabId = isValidBrowserKey(next.tabId) ? next.tabId : null;
+    const visible = Boolean(next.visible);
+    const occluded = Boolean(next.occluded);
+
+    if (tabId) {
+      if (visible && projectId) {
+        this.tabLayouts.set(tabId, { projectId, visible: true, occluded, bounds: { ...next.bounds } });
+      } else {
+        this.tabLayouts.delete(tabId);
+      }
+    } else if (!visible) {
+      if (projectId) {
+        for (const [id, layout] of [...this.tabLayouts.entries()]) {
+          if (layout.projectId === projectId) this.tabLayouts.delete(id);
+        }
+      } else {
+        this.tabLayouts.clear();
+      }
+    }
     this.applyLayout();
   }
 
   private applyLayout(): void {
     if (this.disposed) return;
-    this.detachHostListeners?.();
-    this.detachHostListeners = null;
     const host = this.liveHost();
-    let target: TabEntry | null = null;
-
-    if (
-      host &&
-      host.isVisible() &&
-      !host.isMinimized() &&
-      this.layout.visible &&
-      !this.layout.occluded &&
-      this.layout.bounds.width > 0 &&
-      this.layout.bounds.height > 0 &&
-      this.layout.projectId
-    ) {
-      const project = this.projects.get(this.layout.projectId);
-      if (project) {
-        const chosenId = (this.layout.tabId && project.tabIds.includes(this.layout.tabId))
-          ? this.layout.tabId
-          : project.activeTabId;
-        if (chosenId) {
-          target = this.entries.get(chosenId) ?? null;
-        }
-      }
-    }
-
+    const hostReady = Boolean(host && host.isVisible() && !host.isMinimized());
     const changedProjects = new Set<string>();
 
     for (const entry of this.entries.values()) {
-      if (entry === target) continue;
-      const view = this.liveView(entry);
-      const onHost = Boolean(view && host && host.contentView.children.includes(view));
-      if (onHost) this.parkView(entry);
-      if (entry.state.visible) {
-        entry.state = { ...entry.state, visible: false };
-        changedProjects.add(entry.projectId);
-      }
-    }
+      const requested = this.tabLayouts.get(entry.tabId);
+      const shouldShow = Boolean(
+        hostReady &&
+        requested &&
+        requested.projectId === entry.projectId &&
+        requested.visible &&
+        !requested.occluded &&
+        requested.bounds.width > 0 &&
+        requested.bounds.height > 0,
+      );
 
-    if (target && host) {
-      this.ensureView(target);
-      this.mountOnHost(host, target, this.layout.bounds);
-      if (!target.state.visible) {
-        target.state = { ...target.state, visible: true };
-        changedProjects.add(target.projectId);
+      if (shouldShow && host && requested) {
+        this.ensureView(entry);
+        this.mountOnHost(host, entry, requested.bounds);
+        if (!entry.state.visible) {
+          entry.state = { ...entry.state, visible: true };
+          changedProjects.add(entry.projectId);
+        }
+      } else {
+        const view = this.liveView(entry);
+        const onHost = Boolean(view && host && host.contentView.children.includes(view));
+        if (onHost) this.parkView(entry);
+        if (entry.state.visible) {
+          entry.state = { ...entry.state, visible: false };
+          changedProjects.add(entry.projectId);
+        }
       }
     }
 
@@ -688,8 +682,8 @@ export class BrowserManager {
       restoreUrl: targetUrl,
       hasNavigated: false,
       lastViewport: {
-        width: Math.max(320, this.layout.bounds.width || BROWSER_DEFAULT_WIDTH),
-        height: Math.max(200, this.layout.bounds.height || BROWSER_DEFAULT_HEIGHT),
+        width: BROWSER_DEFAULT_WIDTH,
+        height: BROWSER_DEFAULT_HEIGHT,
       },
       state: {
         tabId,
@@ -735,9 +729,6 @@ export class BrowserManager {
     const project = this.projects.get(projectId)!;
     project.activeTabId = entry.tabId;
     this.persistProject(projectId);
-    if (this.layout.projectId === projectId) {
-      this.layout = { ...this.layout, tabId: entry.tabId };
-    }
     this.ensureView(entry);
     this.applyLayout();
     this.emitProjectState(projectId);
@@ -774,9 +765,7 @@ export class BrowserManager {
     }
 
     this.sessionStore.deleteTab(projectId, tabId);
-    if (this.layout.projectId === projectId && this.layout.tabId === tabId) {
-      this.layout = { ...this.layout, tabId: project.activeTabId };
-    }
+    this.tabLayouts.delete(tabId);
     this.applyLayout();
     this.emitProjectState(projectId);
     return this.listProject(projectId);
@@ -915,6 +904,7 @@ export class BrowserManager {
         if (!view.webContents.isDestroyed()) view.webContents.close({ waitForBeforeUnload: false });
       }
     }
+    this.tabLayouts.clear();
     this.entries.clear();
     this.projects.clear();
 
