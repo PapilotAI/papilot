@@ -649,7 +649,7 @@
   "Enable collaboration mode": "Aktivera samarbetsläge",
   "Enable shortcut: {action}": "Aktivera genväg: {action}",
   "Ended chore mode": "Avslutade sysslomläget",
-  "Enter URL or search academic sites…": "Ange URL eller sök akademiska sidor…",
+  "Enter URL, DOI, arXiv ID, or search…": "Ange URL, DOI, arXiv-ID eller sök…",
   "Enter manually": "Ange manuellt",
   "Enter the verification code sent to {email}.": "Ange verifieringskoden som skickades till {email}.",
   "Environment": "Miljö",

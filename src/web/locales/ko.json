@@ -649,7 +649,7 @@
   "Enable collaboration mode": "협업 모드 활성화",
   "Enable shortcut: {action}": "단축키 활성화: {action}",
   "Ended chore mode": "잡무 모드를 종료했습니다",
-  "Enter URL or search academic sites…": "URL을 입력하거나 학술 사이트 검색…",
+  "Enter URL, DOI, arXiv ID, or search…": "URL, DOI, arXiv ID 또는 검색어 입력…",
   "Enter manually": "직접 입력",
   "Enter the verification code sent to {email}.": "{email}(으)로 전송된 인증 코드를 입력하세요.",
   "Environment": "실행 환경",

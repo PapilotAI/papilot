@@ -13,6 +13,7 @@ export const BROWSER_OPERATIONS = [
   'reload',
   'wait_for_load',
   'get_downloads',
+  'academic_snapshot',
   'text_snapshot',
   'elements_snapshot',
   'visual_snapshot',
@@ -171,6 +172,16 @@ export type BrowserOperationRequest =
   | { operation: 'wait_for_load'; tabId?: string; state?: BrowserLoadState; timeoutMs?: number }
   | { operation: 'get_downloads'; limit?: number }
   | {
+      operation: 'academic_snapshot';
+      tabId?: string;
+      includeFullText?: boolean;
+      includeReviews?: boolean;
+      includeReferences?: boolean;
+      sectionQuery?: string;
+      maxResults?: number;
+      maxChars?: number;
+    }
+  | {
       operation: 'text_snapshot';
       tabId?: string;
       scope?: 'viewport' | 'document' | 'element';
@@ -302,6 +313,10 @@ const OPERATION_SPECS: Record<BrowserOperationName, OperationSpec> = {
   reload: { allowed: ['operation', 'tabId'], usage: '{ operation: "reload", tabId?: string }' },
   wait_for_load: { allowed: ['operation', 'tabId', 'state', 'timeoutMs'], usage: '{ operation: "wait_for_load", tabId?: string, state?: "committed" | "dom_ready" | "complete", timeoutMs?: number }' },
   get_downloads: { allowed: ['operation', 'limit'], usage: '{ operation: "get_downloads", limit?: number }' },
+  academic_snapshot: {
+    allowed: ['operation', 'tabId', 'includeFullText', 'includeReviews', 'includeReferences', 'sectionQuery', 'maxResults', 'maxChars'],
+    usage: '{ operation: "academic_snapshot", tabId?: string, includeFullText?: boolean, includeReviews?: boolean, includeReferences?: boolean, sectionQuery?: string, maxResults?: number, maxChars?: number }',
+  },
   text_snapshot: {
     allowed: ['operation', 'tabId', 'scope', 'snapshotId', 'ref', 'cursor', 'maxChars'],
     usage: '{ operation: "text_snapshot", tabId?: string, scope?: "viewport" | "document" | "element", snapshotId?: string, ref?: string, cursor?: string, maxChars?: number }',
@@ -527,6 +542,17 @@ export function validateBrowserOperation(input: unknown): BrowserOperationReques
         operation,
         ...(raw.limit !== undefined ? { limit: Math.round(asFiniteNumber(raw.limit, 'limit', spec.usage, 1, 100)) } : {}),
       };
+    case 'academic_snapshot':
+      return {
+        operation,
+        ...(raw.tabId !== undefined ? { tabId: asOptionalTabId(raw.tabId, spec.usage) } : {}),
+        ...(raw.includeFullText !== undefined ? { includeFullText: asOptionalBoolean(raw.includeFullText, 'includeFullText', spec.usage) } : {}),
+        ...(raw.includeReviews !== undefined ? { includeReviews: asOptionalBoolean(raw.includeReviews, 'includeReviews', spec.usage) } : {}),
+        ...(raw.includeReferences !== undefined ? { includeReferences: asOptionalBoolean(raw.includeReferences, 'includeReferences', spec.usage) } : {}),
+        ...(raw.sectionQuery !== undefined ? { sectionQuery: asOptionalString(raw.sectionQuery, 'sectionQuery', spec.usage, 200) } : {}),
+        ...(raw.maxResults !== undefined ? { maxResults: Math.round(asFiniteNumber(raw.maxResults, 'maxResults', spec.usage, 1, 40)) } : {}),
+        ...(raw.maxChars !== undefined ? { maxChars: Math.round(asFiniteNumber(raw.maxChars, 'maxChars', spec.usage, 500, 32_000)) } : {}),
+      };
     case 'text_snapshot': {
       const scope = raw.scope;
       if (scope !== undefined && scope !== 'viewport' && scope !== 'document' && scope !== 'element') {
@@ -748,6 +774,7 @@ export function activityKeyForOperation(request: BrowserOperationRequest): Brows
     case 'reload':
     case 'wait_for_load':
       return 'loading';
+    case 'academic_snapshot':
     case 'text_snapshot':
     case 'elements_snapshot':
     case 'visual_snapshot':

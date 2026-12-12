@@ -252,7 +252,7 @@
   "Enable VS Code Git support to use Papilot.": "请启用 VS Code 的 Git 支持以使用 Papilot。",
   "Enable collaboration mode": "启用协作模式",
   "Ended chore mode": "退出了杂务模式",
-  "Enter URL or search academic sites…": "输入网址或搜索学术网站…",
+  "Enter URL, DOI, arXiv ID, or search…": "输入网址、DOI、arXiv ID 或搜索…",
   "Enter manually": "手动输入",
   "Enter the verification code sent to {email}.": "请输入发送至 {email} 的验证码。",
   "Every cited work has a PDF.": "所有引用的文献均有 PDF。",

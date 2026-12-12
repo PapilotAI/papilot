@@ -649,7 +649,7 @@
   "Enable collaboration mode": "啟用協作模式",
   "Enable shortcut: {action}": "啟用捷徑：{action}",
   "Ended chore mode": "結束了雜務模式",
-  "Enter URL or search academic sites…": "輸入網址或搜尋學術網站…",
+  "Enter URL, DOI, arXiv ID, or search…": "輸入網址、DOI、arXiv ID 或搜尋…",
   "Enter manually": "手動輸入",
   "Enter the verification code sent to {email}.": "請輸入傳送至 {email} 的驗證碼。",
   "Environment": "執行環境",

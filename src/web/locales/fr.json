@@ -649,7 +649,7 @@
   "Enable collaboration mode": "Activer le mode collaboratif",
   "Enable shortcut: {action}": "Activer le raccourci : {action}",
   "Ended chore mode": "A quitté le mode tâches",
-  "Enter URL or search academic sites…": "Saisir une URL ou rechercher…",
+  "Enter URL, DOI, arXiv ID, or search…": "Saisir une URL, un DOI, un ID arXiv ou rechercher…",
   "Enter manually": "Saisir manuellement",
   "Enter the verification code sent to {email}.": "Saisissez le code de vérification envoyé à {email}.",
   "Environment": "Environnement",

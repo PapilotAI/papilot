@@ -649,7 +649,7 @@
   "Enable collaboration mode": "Kooperationsmodus aktivieren",
   "Enable shortcut: {action}": "Tastenkürzel aktivieren: {action}",
   "Ended chore mode": "Aufräummodus beendet",
-  "Enter URL or search academic sites…": "URL eingeben oder nach Literatur suchen…",
+  "Enter URL, DOI, arXiv ID, or search…": "URL, DOI, arXiv-ID oder Suche eingeben…",
   "Enter manually": "Manuell eingeben",
   "Enter the verification code sent to {email}.": "Gib den Bestätigungscode ein, der an {email} gesendet wurde.",
   "Environment": "Laufzeitumgebung",
