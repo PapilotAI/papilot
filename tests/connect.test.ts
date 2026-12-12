@@ -3556,7 +3556,8 @@ test('Astra Pass 2 account, tunnel ownership, remote browser OAuth, and proxy re
     await assert.rejects(() => connect.oauth.getAccessToken());
     assert.equal(connect.sync.status().enabled, false, 'Permanent OAuth expiry must disable sync consent');
 
-    // Re-enable sync under A and test direct account mismatch without activate: must disable sync and NOT upload to B!
+    // Re-enable sync under A (browser-Clerk mode, no OAuth session) and test direct account mismatch:
+    // a stale pull/push from B MUST return 409 without resetting A's active sync or uploading to B!
     await app.inject({
       method: 'POST',
       url: '/api/connect/sync/now',
@@ -3569,16 +3570,15 @@ test('Astra Pass 2 account, tunnel ownership, remote browser OAuth, and proxy re
       headers: { host: '127.0.0.1:7311', 'x-papilot-token': csrf },
       payload: { clerkToken: tokenAccountB, mode: 'pull' },
     });
-    assert.equal(autoPullAsB.statusCode, 200);
-    assert.equal(autoPullAsB.json().action, 'noop');
-    assert.equal(autoPullAsB.json().state.enabled, false, 'Account mismatch without explicit activation must disable sync');
+    assert.equal(autoPullAsB.statusCode, 409, 'Stale browser pull for another account must be rejected 409');
+    assert.equal(connect.sync.status().enabled, true, 'Stale browser pull must not reset active account sync');
     const autoPushAsB = await app.inject({
       method: 'POST',
       url: '/api/connect/sync/now',
       headers: { host: '127.0.0.1:7311', 'x-papilot-token': csrf },
       payload: { clerkToken: tokenAccountB, mode: 'push' },
     });
-    assert.equal(autoPushAsB.json().action, 'noop');
+    assert.equal(autoPushAsB.statusCode, 409);
     assert.equal((uploadedByAccount.get('user_B') as { payload?: { memory?: string } })?.payload?.memory, 'B-only cloud memory');
 
     // Also verify signing into Account B via Device OAuth when Account A's link was active unlinks Account A!
@@ -7881,8 +7881,27 @@ test('Astra Pass 9 regressions: stale sync 409 guards, sign-out hold blocking re
       assert.ok((rlCloud.payload as { skills?: Record<string, string> }).skills?.['newly-created-skill'], 'Newly created local skill MUST sync cleanly to cloud');
     }
 
-    // --- 8. Pass 10: Browser Clerk mode (no OAuth, no link) rejects delayed activation from A while B is synced ---
-    // appRL has NO OAuth session and NO active link, and sync is enabled for user_RL!
+    // --- 8. Pass 10 (P2 #9): Browser Clerk mode (no OAuth, no link) rejects delayed activation/preview from A
+    // while B is synced — establish user_RL unconditionally so Windows/root CI exercises this check too. ---
+    if (!connectRL.sync.status().enabled) {
+      const rlCloud = getCloud('user_RL');
+      rlCloud.version = 1;
+      rlCloud.clearGeneration = 0;
+      rlCloud.payload = {
+        schemaVersion: 1,
+        preferences: { client: {}, server: {} },
+        shortcuts: { client: {} },
+        memory: 'cloud-rl',
+        skills: {},
+      };
+      const initRL = await appRL.inject({
+        method: 'POST',
+        url: '/api/connect/sync/now',
+        headers: { host: '127.0.0.1:7674', 'x-papilot-token': csrf },
+        payload: { clerkToken: makeJwt('user_RL'), mode: 'auto', strategy: 'merge', activate: true },
+      });
+      assert.equal(initRL.statusCode, 200, initRL.body);
+    }
     const delayedBrowserActA = await appRL.inject({
       method: 'POST',
       url: '/api/connect/sync/now',
@@ -7913,6 +7932,545 @@ test('Astra Pass 9 regressions: stale sync 409 guards, sign-out hold blocking re
     runtimeMain.store.close();
     runtimeOAuth503.store.close();
     runtimeRL.store.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('Astra Pass 10 regressions: browser pull guard, remote switch ownership, in-flight sign-out invalidation, fingerprinted skill retries, live Clerk sign-out, and stale preview preservation', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'papilot-connect-p10-'));
+  const relayUrl = 'https://relay-p10.papilot.test';
+  const csrf = 'csrf_p10';
+  const makeJwt = (sub: string) =>
+    `${Buffer.from(JSON.stringify({ alg: 'none', typ: 'JWT' })).toString('base64url')}.${Buffer.from(JSON.stringify({ sub })).toString('base64url')}.sig`;
+  const decodeSub = (authHeader: string): string => {
+    const token = authHeader.replace(/^Bearer\s+/i, '').trim();
+    const parts = token.split('.');
+    return parts.length === 3 ? String((JSON.parse(Buffer.from(parts[1]!, 'base64url').toString('utf8')) as { sub?: string }).sub || '') : 'unknown';
+  };
+  const tokenA = makeJwt('user_A');
+  const tokenB = makeJwt('user_B');
+
+  interface CloudState {
+    version: number;
+    clearGeneration: number;
+    payload: Record<string, unknown> | null;
+    activity: Array<Record<string, unknown>>;
+  }
+  const clouds = new Map<string, CloudState>();
+  const getCloud = (sub: string): CloudState => {
+    let entry = clouds.get(sub);
+    if (!entry) {
+      entry = { version: 0, clearGeneration: 0, payload: null, activity: [] };
+      clouds.set(sub, entry);
+    }
+    return entry;
+  };
+
+  let blockSettingsGet = false;
+  let settingsGetStarted!: () => void;
+  let settingsGetStartedPromise = new Promise<void>(resolve => { settingsGetStarted = resolve; });
+  let releaseSettingsGet!: () => void;
+  let releaseSettingsGetPromise = new Promise<void>(resolve => { releaseSettingsGet = resolve; });
+
+  let blockActivityPull = false;
+  let activityPullStarted!: () => void;
+  let activityPullStartedPromise = new Promise<void>(resolve => { activityPullStarted = resolve; });
+  let releaseActivityPull!: () => void;
+  let releaseActivityPullPromise = new Promise<void>(resolve => { releaseActivityPull = resolve; });
+  let activityPushCount = 0;
+
+  let blockRelayDelete = false;
+  let relayDeleteStarted!: () => void;
+  let relayDeleteStartedPromise = new Promise<void>(resolve => { relayDeleteStarted = resolve; });
+  let releaseRelayDelete!: () => void;
+  let releaseRelayDeletePromise = new Promise<void>(resolve => { releaseRelayDelete = resolve; });
+
+  let remoteProxyFetchCalls = 0;
+
+  const mockFetch: typeof fetch = async (input, init) => {
+    const url = String(input);
+    const method = (init?.method || 'GET').toUpperCase();
+    const headers = new Headers(init?.headers);
+    const sub = decodeSub(headers.get('authorization') || '');
+    if (url.endsWith('/v1/client/settings-sync') && method === 'GET') {
+      if (blockSettingsGet) {
+        blockSettingsGet = false;
+        settingsGetStarted();
+        await releaseSettingsGetPromise;
+      }
+      const c = getCloud(sub);
+      return new Response(JSON.stringify({
+        version: c.version,
+        clearGeneration: c.clearGeneration,
+        payload: c.payload,
+        updatedAt: c.version > 0 ? new Date().toISOString() : null,
+        updatedByDevice: c.version > 0 ? 'Peer' : null,
+      }), { status: 200, headers: { 'content-type': 'application/json' } });
+    }
+    if (url.endsWith('/v1/client/settings-sync') && method === 'POST') {
+      const c = getCloud(sub);
+      const body = JSON.parse(String(init?.body || '{}')) as { expectedVersion: number; payload: Record<string, unknown>; updatedByDevice?: string };
+      if (body.expectedVersion !== c.version) {
+        return new Response(JSON.stringify({
+          version: c.version,
+          clearGeneration: c.clearGeneration,
+          payload: c.payload,
+          updatedAt: new Date().toISOString(),
+          updatedByDevice: 'Peer',
+        }), { status: 409, headers: { 'content-type': 'application/json' } });
+      }
+      c.version += 1;
+      c.payload = body.payload;
+      return new Response(JSON.stringify({
+        version: c.version,
+        clearGeneration: c.clearGeneration,
+        updatedAt: new Date().toISOString(),
+        updatedByDevice: body.updatedByDevice ?? 'Local',
+      }), { status: 200, headers: { 'content-type': 'application/json' } });
+    }
+    if (url.includes('/v1/client/activity-sync') && method === 'GET') {
+      if (blockActivityPull) {
+        blockActivityPull = false;
+        activityPullStarted();
+        await releaseActivityPullPromise;
+      }
+      return new Response(JSON.stringify({
+        events: [],
+        nextSeq: 0,
+        hasMore: false,
+        totalCount: 0,
+      }), { status: 200, headers: { 'content-type': 'application/json' } });
+    }
+    if (url.includes('/v1/client/activity-sync') && method === 'POST') {
+      activityPushCount += 1;
+      return new Response(JSON.stringify({ accepted: 1, latestSeq: activityPushCount }), { status: 200, headers: { 'content-type': 'application/json' } });
+    }
+    if (url.includes('/v1/client/environment-links/') && method === 'DELETE') {
+      if (blockRelayDelete) {
+        blockRelayDelete = false;
+        relayDeleteStarted();
+        await releaseRelayDeletePromise;
+      }
+      return new Response(JSON.stringify({ ok: true }), { status: 200, headers: { 'content-type': 'application/json' } });
+    }
+    if (url.endsWith('/v1/client/dpop-token')) {
+      remoteProxyFetchCalls += 1;
+      return new Response(JSON.stringify({ access_token: 'dpop_tok', expires_in: 300 }), { status: 200, headers: { 'content-type': 'application/json' } });
+    }
+    return new Response(JSON.stringify({ error: `unexpected ${method} ${url}` }), { status: 404, headers: { 'content-type': 'application/json' } });
+  };
+
+  const makeHost = async (name: string, port: number) => {
+    const dataDir = path.join(dir, name);
+    const memDir = path.join(dataDir, 'memory');
+    const skillsDir = path.join(dataDir, 'skills');
+    fs.mkdirSync(memDir, { recursive: true });
+    fs.mkdirSync(skillsDir, { recursive: true });
+    const runtime = await createRuntime(dataDir);
+    const memory = new Memory({ user: memDir });
+    const skillsLib = new SkillLibrary({ builtin: path.join(dataDir, 'builtin'), user: skillsDir });
+    const connect = new ConnectService({
+      dataDir,
+      version: '0.16.0',
+      label: `Host-${name}`,
+      getLocalOrigin: () => `http://127.0.0.1:${port}`,
+      config: {
+        enabled: true,
+        relayUrl,
+        clerkPublishableKey: 'pk_test_Y2xlcmsuZXhhbXBsZS5jb20k',
+        clerkFrontendApiUrl: '',
+        clerkJwtTemplate: 'papilot-relay',
+        clerkOAuthClientId: '',
+        hostedAppUrl: '',
+      },
+      store: runtime.store,
+      getMemory: () => memory,
+      skillLibrary: skillsLib,
+      fetcher: mockFetch,
+    });
+    const app = await buildApp({
+      store: runtime.store,
+      workspace: runtime.workspace,
+      manuscripts: runtime.manuscripts,
+      changes: runtime.changes,
+      serialGit: gitQueue(),
+      dist: path.join(dataDir, 'dist'),
+      version: '0.16.0',
+      connect,
+      csrf,
+      listener: { kind: 'local', port, publicOrigin: '', owner: '' },
+    });
+    connect.bindSettingsSources({
+      store: runtime.store,
+      getMemory: () => memory,
+      skillLibrary: skillsLib,
+    });
+    return { dataDir, memDir, skillsDir, runtime, memory, skillsLib, connect, app, port };
+  };
+
+  const host1 = await makeHost('h1', 7681);
+  const host2 = await makeHost('h2', 7682);
+  const host3 = await makeHost('h3', 7683);
+
+  try {
+    // --- 1. P1 #1: Stale browser pull MUST NOT defeat the active sync account guard ---
+    host1.skillsLib.save('user', 'b-secret', '---\nname: BSecret\ndescription: Private to B.\n---\nSecret B skill.', undefined);
+    const actB = await host1.app.inject({
+      method: 'POST',
+      url: '/api/connect/sync/now',
+      headers: { host: '127.0.0.1:7681', 'x-papilot-token': csrf },
+      payload: { clerkToken: tokenB, expectedUserId: 'user_B', mode: 'auto', activate: true },
+    });
+    assert.equal(actB.statusCode, 200, actB.body);
+    assert.equal(host1.connect.sync.status().enabled, true);
+    const stalePullA = await host1.app.inject({
+      method: 'POST',
+      url: '/api/connect/sync/now',
+      headers: { host: '127.0.0.1:7681', 'x-papilot-token': csrf },
+      payload: { clerkToken: tokenA, expectedUserId: 'user_A', mode: 'pull' },
+    });
+    assert.equal(stalePullA.statusCode, 409, 'Stale browser pull from A while B is synced MUST return 409');
+    assert.equal(host1.connect.sync.status().enabled, true, 'B active sync cursor MUST remain intact after stale pull from A');
+    assert.equal(host1.connect.sync.accountId(), 'user_B');
+    const staleActA = await host1.app.inject({
+      method: 'POST',
+      url: '/api/connect/sync/now',
+      headers: { host: '127.0.0.1:7681', 'x-papilot-token': csrf },
+      payload: { clerkToken: tokenA, expectedUserId: 'user_A', mode: 'auto', activate: true },
+    });
+    assert.equal(staleActA.statusCode, 409, 'Subsequent stale activation from A MUST STILL return 409');
+    assert.equal(getCloud('user_A').payload, null, 'B personal skills MUST NEVER be uploaded to A');
+
+    // --- 2. P1 #2: Remote switch validates active link and sync owners in browser Clerk mode ---
+    host1.connect.store.saveLink({
+      cloudUserId: 'user_B',
+      relayUrl,
+      relayIssuer: relayUrl,
+      cloudMintPublicKey: 'pk',
+      environmentCredential: 'cred_B',
+      endpoint: { httpBaseUrl: 'https://b.papilot.test', wsBaseUrl: 'wss://b.papilot.test', providerKind: 'cloudflare_tunnel' },
+      endpointRuntime: null,
+      linkedAt: new Date().toISOString(),
+    });
+    const staleSwitchA = await host1.app.inject({
+      method: 'POST',
+      url: '/api/connect/remote/switch',
+      headers: { host: '127.0.0.1:7681', 'x-papilot-token': csrf },
+      payload: { environmentId: 'env_peer_A', clerkToken: tokenA, expectedUserId: 'user_A' },
+    });
+    assert.equal(staleSwitchA.statusCode, 409, 'Remote switch for A while B owns link/sync MUST return 409');
+    assert.equal(staleSwitchA.headers['set-cookie'], undefined, 'Rejected remote switch MUST NOT set remote cookie');
+    assert.equal(remoteProxyFetchCalls, 0, 'Rejected remote switch MUST NOT contact Relay');
+
+    // --- 3. P1 #3a: In-flight activation GET invalidated synchronously on sign-out retry even with syncReset=true & empty cursor ---
+    blockSettingsGet = true;
+    const inflightAct = host2.app.inject({
+      method: 'POST',
+      url: '/api/connect/sync/now',
+      headers: { host: '127.0.0.1:7682', 'x-papilot-token': csrf },
+      payload: { clerkToken: tokenA, expectedUserId: 'user_A', mode: 'auto', activate: true },
+    });
+    await settingsGetStartedPromise;
+    const retrySignOut = await host2.app.inject({
+      method: 'POST',
+      url: '/api/connect/sign-out',
+      headers: { host: '127.0.0.1:7682', 'x-papilot-token': csrf },
+      payload: { phase: 'begin', includeOAuth: false, expectedUserId: 'user_A', steps: { syncReset: true, unlinked: true, proxyCleared: true } },
+    });
+    assert.equal(retrySignOut.statusCode, 200, retrySignOut.body);
+    const completeRetry = await host2.app.inject({
+      method: 'POST',
+      url: '/api/connect/sign-out',
+      headers: { host: '127.0.0.1:7682', 'x-papilot-token': csrf },
+      payload: { phase: 'complete', lockId: retrySignOut.json().lockId },
+    });
+    assert.equal(completeRetry.statusCode, 200);
+    releaseSettingsGet();
+    const actAfterSignOut = await inflightAct;
+    assert.equal(actAfterSignOut.statusCode, 200);
+    assert.equal(actAfterSignOut.json().action, 'noop', 'In-flight activation must turn into noop after sign-out hold');
+    assert.equal(host2.connect.sync.status().enabled, false, 'Sync MUST stay disabled after sign-out');
+    assert.equal(getCloud('user_A').payload, null, 'Invalidated activation MUST NOT upload to cloud');
+
+    // --- 4. P1 #3b: In-flight activity sync stops immediately when sign-out begins (even while unlink awaits Relay) ---
+    host2.connect.store.saveLink({
+      cloudUserId: 'user_act',
+      relayUrl,
+      relayIssuer: relayUrl,
+      cloudMintPublicKey: 'pk',
+      environmentCredential: 'cred_act',
+      endpoint: { httpBaseUrl: 'https://act.papilot.test', wsBaseUrl: 'wss://act.papilot.test', providerKind: 'cloudflare_tunnel' },
+      endpointRuntime: null,
+      linkedAt: new Date().toISOString(),
+    });
+    host2.runtime.store.recordActivity({
+      key: 'act-event-1',
+      at: Date.now(),
+      kind: 'task_started',
+      projectId: null,
+      taskId: null,
+      agent: null,
+      model: null,
+      data: { ok: true },
+    });
+    blockActivityPull = true;
+    const tokenAct = makeJwt('user_act');
+    const actSyncWithActivity = host2.app.inject({
+      method: 'POST',
+      url: '/api/connect/sync/now',
+      headers: { host: '127.0.0.1:7682', 'x-papilot-token': csrf },
+      payload: { clerkToken: tokenAct, expectedUserId: 'user_act', mode: 'auto', activate: true },
+    });
+    await activityPullStartedPromise;
+    blockRelayDelete = true;
+    const signOutBlockedUnlink = host2.app.inject({
+      method: 'POST',
+      url: '/api/connect/sign-out',
+      headers: { host: '127.0.0.1:7682', 'x-papilot-token': csrf },
+      payload: { phase: 'begin', includeOAuth: false, clerkToken: tokenAct, expectedUserId: 'user_act', steps: {} },
+    });
+    await relayDeleteStartedPromise;
+    releaseActivityPull();
+    const actSyncRes = await actSyncWithActivity;
+    assert.equal(actSyncRes.statusCode, 200);
+    assert.equal(activityPushCount, 0, 'In-flight activity push MUST stop immediately once sign-out begins');
+    releaseRelayDelete();
+    const signOutBlockedRes = await signOutBlockedUnlink;
+    assert.equal(signOutBlockedRes.statusCode, 200);
+    await host2.app.inject({
+      method: 'POST',
+      url: '/api/connect/sign-out',
+      headers: { host: '127.0.0.1:7682', 'x-papilot-token': csrf },
+      payload: { phase: 'complete', lockId: signOutBlockedRes.json().lockId },
+    });
+
+    // --- 5. P1 #6: Clerk cleanup revalidates live auth.signedIn even when cached authSignedOut=true ---
+    const { signOutConnectSession } = await import('../src/web/connect/session-cleanup.ts');
+    let clerkSignOutCalls = 0;
+    const prevStorage = (globalThis as { localStorage?: Storage }).localStorage;
+    const memStorage = new Map<string, string>();
+    (globalThis as { localStorage?: unknown }).localStorage = {
+      getItem: (k: string) => memStorage.get(k) ?? null,
+      setItem: (k: string, v: string) => { memStorage.set(k, v); },
+      removeItem: (k: string) => { memStorage.delete(k); },
+    };
+    try {
+      await signOutConnectSession({
+        connect: {
+          ...host2.connect.status(),
+          remote: false,
+        },
+        api: async <T,>(_url: string, body?: unknown) => {
+          const b = (body || {}) as { phase?: string };
+          if (b.phase === 'begin') {
+            return { ok: true, lockId: 'lock_1', steps: { unlinked: true, proxyCleared: true, syncReset: true } } as unknown as T;
+          }
+          return { ok: true } as unknown as T;
+        },
+        auth: {
+          signedIn: true,
+          user: { id: 'user_A', name: 'Alice', email: 'a@example.com', imageUrl: '' },
+          getRelayToken: async () => tokenA,
+          signOut: async () => { clerkSignOutCalls += 1; },
+        },
+        accountId: 'user_A',
+        initialSteps: { authSignedOut: true, unlinked: false, proxyCleared: true, syncReset: true },
+      });
+      assert.equal(clerkSignOutCalls, 1, 'Clerk cleanup MUST call auth.signOut() whenever live auth.signedIn is true');
+    } finally {
+      (globalThis as { localStorage?: unknown }).localStorage = prevStorage;
+    }
+
+    // --- 6. P2 #8: Stale preview confirmation MUST NOT disable/reset a newer valid sync cursor ---
+    const tokenPreview = makeJwt('user_prev');
+    const cPrev = getCloud('user_prev');
+    cPrev.version = 1;
+    cPrev.clearGeneration = 0;
+    cPrev.payload = { schemaVersion: 1, memory: 'gen0-cloud', preferences: { client: {}, server: {} }, shortcuts: { client: {} }, skills: {} };
+    const prev0 = await host2.app.inject({
+      method: 'POST',
+      url: '/api/connect/sync/preview',
+      headers: { host: '127.0.0.1:7682', 'x-papilot-token': csrf },
+      payload: { clerkToken: tokenPreview, expectedUserId: 'user_prev' },
+    });
+    assert.equal(prev0.json().clearGeneration, 0);
+    // Cloud is cleared & recreated at clearGeneration = 1, and Tab B activates at gen 1!
+    cPrev.clearGeneration = 1;
+    cPrev.version = 3;
+    cPrev.payload = { schemaVersion: 1, memory: 'gen1-cloud', preferences: { client: {}, server: {} }, shortcuts: { client: {} }, skills: {} };
+    const tabBAct = await host2.app.inject({
+      method: 'POST',
+      url: '/api/connect/sync/now',
+      headers: { host: '127.0.0.1:7682', 'x-papilot-token': csrf },
+      payload: { clerkToken: tokenPreview, expectedUserId: 'user_prev', expectedClearGeneration: 1, mode: 'auto', strategy: 'merge', activate: true },
+    });
+    assert.equal(tabBAct.statusCode, 200, tabBAct.body);
+    assert.equal(host2.connect.sync.status().enabled, true);
+    // Tab A confirms its stale gen 0 preview -> MUST return 409 WITHOUT disabling Tab B's gen 1 sync!
+    const tabAStale = await host2.app.inject({
+      method: 'POST',
+      url: '/api/connect/sync/now',
+      headers: { host: '127.0.0.1:7682', 'x-papilot-token': csrf },
+      payload: { clerkToken: tokenPreview, expectedUserId: 'user_prev', expectedClearGeneration: 0, mode: 'auto', strategy: 'merge', activate: true },
+    });
+    assert.equal(tabAStale.statusCode, 409, 'Stale preview confirmation must return 409');
+    assert.equal(host2.connect.sync.status().enabled, true, 'Stale preview 409 MUST NOT disable Tab B active gen-1 sync');
+    assert.equal(host2.connect.sync.status().version, tabBAct.json().state.version, 'Tab B cursor version MUST stay intact');
+
+    // --- 7. P1 #4, P1 #5, P2 #7: Fingerprinted skill deletion retries, peer-recreated skills, unreadable dir retention, and initial unreadable replace-local ---
+    if (process.platform !== 'win32' && typeof process.getuid === 'function' && process.getuid() !== 0) {
+      const tokenSk = makeJwt('user_skills_p10');
+      const cSk = getCloud('user_skills_p10');
+      const v1Draft = '---\nname: Draft\ndescription: Draft v1.\n---\nOld draft content.';
+      const v1Recreated = '---\nname: Recreated\ndescription: Recreated v1.\n---\nOld recreated content.';
+      const v1Keep = '---\nname: Keep\ndescription: Keep.\n---\nKeep me.';
+      const v1Drop = '---\nname: Drop\ndescription: Drop.\n---\nDrop me.';
+      cSk.version = 1;
+      cSk.clearGeneration = 0;
+      cSk.payload = {
+        schemaVersion: 1,
+        preferences: { client: {}, server: {} },
+        shortcuts: { client: {} },
+        memory: 'm',
+        skills: { draft: v1Draft, recreated: v1Recreated, keep: v1Keep, drop: v1Drop },
+      };
+      const initSk = await host3.app.inject({
+        method: 'POST',
+        url: '/api/connect/sync/now',
+        headers: { host: '127.0.0.1:7683', 'x-papilot-token': csrf },
+        payload: { clerkToken: tokenSk, expectedUserId: 'user_skills_p10', mode: 'auto', strategy: 'replace-local', activate: true },
+      });
+      assert.equal(initSk.statusCode, 200, initSk.body);
+
+      // Peer deletes draft, recreated, and drop in v2 while local dirs are read-only (0500) -> all 3 enter pendingSkillRemovals with fingerprints.
+      cSk.version = 2;
+      cSk.payload = {
+        schemaVersion: 1,
+        preferences: { client: {}, server: {} },
+        shortcuts: { client: {} },
+        memory: 'm',
+        skills: { keep: v1Keep },
+      };
+      const draftDir = path.join(host3.skillsDir, 'draft');
+      const recreatedDir = path.join(host3.skillsDir, 'recreated');
+      const dropDir = path.join(host3.skillsDir, 'drop');
+      fs.chmodSync(draftDir, 0o500);
+      fs.chmodSync(recreatedDir, 0o500);
+      fs.chmodSync(dropDir, 0o500);
+      try {
+        const pullDelFail = await host3.app.inject({
+          method: 'POST',
+          url: '/api/connect/sync/now',
+          headers: { host: '127.0.0.1:7683', 'x-papilot-token': csrf },
+          payload: { clerkToken: tokenSk, expectedUserId: 'user_skills_p10', mode: 'pull' },
+        });
+        assert.equal(pullDelFail.statusCode, 200, pullDelFail.body);
+        assert.ok(pullDelFail.json().state.lastError);
+      } finally {
+        fs.chmodSync(draftDir, 0o700);
+        fs.chmodSync(recreatedDir, 0o700);
+        fs.chmodSync(dropDir, 0o700);
+      }
+
+      // P2 #7a: Make entire skillsDir unreadable (0000) during a retry sync -> MUST NOT discard pendingSkillRemovals!
+      fs.chmodSync(host3.skillsDir, 0o000);
+      try {
+        const unreadableRetry = await host3.app.inject({
+          method: 'POST',
+          url: '/api/connect/sync/now',
+          headers: { host: '127.0.0.1:7683', 'x-papilot-token': csrf },
+          payload: { clerkToken: tokenSk, expectedUserId: 'user_skills_p10', mode: 'pull' },
+        });
+        assert.equal(unreadableRetry.statusCode, 200, unreadableRetry.body);
+        assert.ok(unreadableRetry.json().state.lastError);
+      } finally {
+        fs.chmodSync(host3.skillsDir, 0o700);
+      }
+
+      // P1 #4: User edits `draft` locally with NEW content -> MUST be preserved & synced, NEVER deleted!
+      const v2DraftEdited = '---\nname: Draft\ndescription: User edited.\n---\nBrand new local edit.';
+      fs.writeFileSync(path.join(draftDir, 'SKILL.md'), v2DraftEdited, 'utf8');
+
+      // P1 #5: Peer recreates `recreated` in cloud v3 with NEW content while local still holds obsolete `v1Recreated`!
+      const v3RecreatedPeer = '---\nname: Recreated\ndescription: Peer recreated.\n---\nFresh peer replacement.';
+      cSk.version = 3;
+      cSk.payload = {
+        schemaVersion: 1,
+        preferences: { client: {}, server: {} },
+        shortcuts: { client: {} },
+        memory: 'm',
+        skills: { keep: v1Keep, recreated: v3RecreatedPeer },
+      };
+
+      // Now run auto sync after directory is readable again:
+      // - `drop` (still obsolete v1Drop) MUST be deleted locally and NOT uploaded!
+      // - `draft` (edited locally) MUST survive locally AND upload `v2DraftEdited` to cloud!
+      // - `recreated` (obsolete locally, recreated in cloud) MUST be overwritten locally with `v3RecreatedPeer` and cloud MUST keep `v3RecreatedPeer`!
+      const afterAll = await host3.app.inject({
+        method: 'POST',
+        url: '/api/connect/sync/now',
+        headers: { host: '127.0.0.1:7683', 'x-papilot-token': csrf },
+        payload: { clerkToken: tokenSk, expectedUserId: 'user_skills_p10', mode: 'auto' },
+      });
+      assert.equal(afterAll.statusCode, 200, afterAll.body);
+      const finalCloudSkills = (cSk.payload as { skills?: Record<string, string> }).skills ?? {};
+      assert.equal(fs.existsSync(path.join(dropDir, 'SKILL.md')), false, 'P2 #7a: Unchanged pending deletion MUST survive unreadable dir and delete once readable');
+      assert.equal(finalCloudSkills.drop, undefined, 'P2 #7a: Deleted pending skill MUST NOT be uploaded');
+      assert.equal(fs.readFileSync(path.join(draftDir, 'SKILL.md'), 'utf8'), v2DraftEdited, 'P1 #4: Edited local skill MUST NOT be deleted by pending removal retry');
+      assert.equal(finalCloudSkills.draft, v2DraftEdited, 'P1 #4: Edited local skill MUST reconcile to cloud');
+      assert.equal(fs.readFileSync(path.join(recreatedDir, 'SKILL.md'), 'utf8'), v3RecreatedPeer, 'P1 #5: Peer-recreated cloud skill MUST overwrite obsolete local copy');
+      assert.equal(finalCloudSkills.recreated, v3RecreatedPeer, 'P1 #5: Obsolete local copy MUST NOT overwrite peer-recreated cloud skill');
+
+      // P2 #7b: Initial unreadable replace-local retains replacement intent and removes local-only skill once readable!
+      host3.connect.sync.resetSyncCursor();
+      const tokenRL2 = makeJwt('user_rl_unreadable');
+      const cRL2 = getCloud('user_rl_unreadable');
+      cRL2.version = 1;
+      cRL2.clearGeneration = 0;
+      cRL2.payload = {
+        schemaVersion: 1,
+        preferences: { client: {}, server: {} },
+        shortcuts: { client: {} },
+        memory: 'rl-cloud',
+        skills: { keep: v1Keep },
+      };
+      host3.skillsLib.save('user', 'local-extra', '---\nname: LocalExtra\ndescription: Extra.\n---\nShould be replaced.', undefined);
+      fs.chmodSync(host3.skillsDir, 0o000);
+      try {
+        const initRLUnreadable = await host3.app.inject({
+          method: 'POST',
+          url: '/api/connect/sync/now',
+          headers: { host: '127.0.0.1:7683', 'x-papilot-token': csrf },
+          payload: { clerkToken: tokenRL2, expectedUserId: 'user_rl_unreadable', mode: 'auto', strategy: 'replace-local', activate: true },
+        });
+        assert.equal(initRLUnreadable.statusCode, 200, initRLUnreadable.body);
+        assert.ok(initRLUnreadable.json().state.lastError);
+      } finally {
+        fs.chmodSync(host3.skillsDir, 0o700);
+      }
+      const afterRLReadable = await host3.app.inject({
+        method: 'POST',
+        url: '/api/connect/sync/now',
+        headers: { host: '127.0.0.1:7683', 'x-papilot-token': csrf },
+        payload: { clerkToken: tokenRL2, expectedUserId: 'user_rl_unreadable', mode: 'pull' },
+      });
+      assert.equal(afterRLReadable.statusCode, 200, afterRLReadable.body);
+      assert.equal(fs.existsSync(path.join(host3.skillsDir, 'local-extra', 'SKILL.md')), false, 'P2 #7b: Deferred replace-local MUST delete local-only skill once skills dir becomes readable');
+      assert.equal(fs.existsSync(path.join(host3.skillsDir, 'draft', 'SKILL.md')), false, 'P2 #7b: Deferred replace-local MUST complete full cloud replacement');
+    }
+  } finally {
+    await host1.connect.close();
+    await host2.connect.close();
+    await host3.connect.close();
+    await host1.app.close();
+    await host2.app.close();
+    await host3.app.close();
+    await host1.runtime.workspace.close();
+    await host2.runtime.workspace.close();
+    await host3.runtime.workspace.close();
+    host1.runtime.store.close();
+    host2.runtime.store.close();
+    host3.runtime.store.close();
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });

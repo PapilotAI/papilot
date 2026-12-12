@@ -599,15 +599,21 @@ export async function registerConnectRoutes(
     }
     const expectedUserId = typeof body.expectedUserId === 'string' ? body.expectedUserId.trim() : '';
     let clerkToken = typeof body.clerkToken === 'string' ? body.clerkToken.trim() : '';
-    connect.assertTokenMatchesActiveSession(clerkToken || undefined, expectedUserId || undefined);
+    connect.assertTokenMatchesActiveOwners(clerkToken || undefined, expectedUserId || undefined);
     if (!clerkToken && connect.oauth.hasSession()) {
       clerkToken = await connect.oauth.getAccessToken();
-      connect.assertTokenMatchesActiveSession(clerkToken, expectedUserId || undefined);
+      connect.assertTokenMatchesActiveOwners(clerkToken, expectedUserId || undefined);
     }
     const activeRemote = await connect.remoteProxy.connect(envId, clerkToken);
-    if (connect.isSignOutLocked()) {
-      connect.remoteProxy.clearAll();
-      throw Object.assign(new Error('Sign-out is in progress. Try again in a moment.'), { statusCode: 409 });
+    try {
+      if (connect.isSignOutLocked()) {
+        connect.remoteProxy.clearAll();
+        throw Object.assign(new Error('Sign-out is in progress. Try again in a moment.'), { statusCode: 409 });
+      }
+      connect.assertTokenMatchesActiveOwners(clerkToken, expectedUserId || undefined);
+    } catch (error) {
+      connect.remoteProxy.clearSession(envId);
+      throw error;
     }
     reply.header('Set-Cookie', formatRemoteEnvCookie(activeRemote.environmentId));
     return { activeRemote };

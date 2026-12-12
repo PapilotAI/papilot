@@ -235,6 +235,16 @@ export class ConnectService {
     }
   }
 
+  assertTokenMatchesActiveOwners(clerkToken: string | undefined, expectedUserId?: string): void {
+    this.assertTokenMatchesActiveSession(clerkToken, expectedUserId);
+    const sub = this.decodeJwtSubUnverified(clerkToken) || expectedUserId?.trim() || '';
+    if (!sub) return;
+    this.assertSyncAccountAllowed(sub, {
+      expectedUserId,
+      strictActiveSync: true,
+    });
+  }
+
   assertSyncAccountAllowed(
     accountId: string,
     opts?: { expectedUserId?: string; strictActiveSync?: boolean },
@@ -252,13 +262,12 @@ export class ConnectService {
       throw mismatchError();
     }
     if (opts?.strictActiveSync) {
-      const syncStatus = this.sync.status();
       const syncAccountId = this.sync.accountId();
       if (
         syncAccountId
         && accountId
         && syncAccountId !== accountId
-        && (syncStatus.enabled || !activeOAuthId)
+        && !activeOAuthId
       ) {
         throw mismatchError();
       }
@@ -787,6 +796,11 @@ export class ConnectService {
     this.signOutHolds.set(lockId, timer);
     this.linkGeneration += 1;
     this.clearBootRetryTimer();
+    // Synchronously invalidate all in-flight syncs (including pending activations and activity
+    // uploads) and outbound remote sessions BEFORE awaiting unlink so nothing can commit during
+    // or after sign-out.
+    this.sync.invalidateInFlight();
+    this.remoteProxy.clearAll();
 
     const expectedUser = options?.expectedUserId?.trim() || this.oauth.getSession().user?.id || this.decodeJwtSubUnverified(options?.clerkToken) || null;
     const steps = {
@@ -870,6 +884,7 @@ export class ConnectService {
     if (timer) {
       // Re-enforce teardown invariants while the hold is still active before releasing it.
       this.linkGeneration += 1;
+      this.sync.invalidateInFlight();
       this.remoteProxy.clearAll();
       if (this.sync.status().enabled) {
         try {

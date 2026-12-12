@@ -122,7 +122,8 @@ export async function signOutConnectSession({
       } catch (error) {
         cleanupErrors.push(error instanceof Error ? error : new Error(String(error)));
       }
-      if (auth.signedIn && !steps.authSignedOut) {
+      if (auth.signedIn) {
+        steps.authSignedOut = false;
         try {
           await auth.signOut(resolvedAccountId ?? undefined);
           steps.authSignedOut = true;
@@ -134,7 +135,7 @@ export async function signOutConnectSession({
       // For local device OAuth, always invoke the authoritative server OAuth sign-out endpoint
       // whenever credential removal or server cleanup remains unfinished — even if a previous
       // failed disk removal already cleared in-memory `auth.signedIn`.
-      const needsServerSignOut = !steps.authSignedOut || !steps.syncReset || !steps.unlinked || !steps.proxyCleared;
+      const needsServerSignOut = auth.signedIn || !steps.authSignedOut || !steps.syncReset || !steps.unlinked || !steps.proxyCleared;
       if (needsServerSignOut) {
         if (connect.activeRemote) {
           setSwitchingMutationsBlocked(t('Switching computers…'));
@@ -223,8 +224,10 @@ export async function signOutConnectSession({
           }
         }
         // Always attempt Clerk sign-out while the server sign-out hold (`lockId`) is active
-        // so another tab cannot relink this computer before browser Clerk finishes signing out.
-        if (auth.signedIn && !steps.authSignedOut) {
+        // whenever live `auth.signedIn` is true (ignoring any stale cached `authSignedOut`
+        // flag from an earlier attempt before the user signed back in).
+        if (auth.signedIn) {
+          steps.authSignedOut = false;
           try {
             await auth.signOut(resolvedAccountId ?? undefined);
             steps.authSignedOut = true;

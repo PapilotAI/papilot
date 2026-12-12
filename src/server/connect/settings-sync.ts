@@ -7,7 +7,7 @@ import type { Store } from '../store.ts';
 import type { Memory } from '../memory.ts';
 import { CHATGPT_PRO_ENABLED } from '../manual-agent.ts';
 import { SkillLibrary } from '../skill-library.ts';
-import { parseSkill, skillFiles, SKILL_NAME } from '../skills.ts';
+import { parseSkill, SKILL_NAME } from '../skills.ts';
 
 export const SYNCED_CLIENT_PREFERENCE_KEYS = [
   'papilot:language',
@@ -113,6 +113,15 @@ const SNAPSHOT_SCOPE_KEYS: readonly SnapshotScopeKey[] = [
   'skills',
 ];
 
+interface PendingSkillRemoval {
+  id: string;
+  contentHash: string;
+}
+
+function skillContentHash(content: string): string {
+  return createHash('sha256').update(content, 'utf8').digest('hex');
+}
+
 interface StoredSyncFile extends ConnectSettingsSyncState {
   accountId: string | null;
   clearGeneration: number;
@@ -121,7 +130,7 @@ interface StoredSyncFile extends ConnectSettingsSyncState {
   pendingScopeInit: SnapshotScopeKey[];
   pendingReconcileScopes: SnapshotScopeKey[];
   pendingReplaceLocalScopes: SnapshotScopeKey[];
-  pendingSkillRemovals: string[];
+  pendingSkillRemovals: PendingSkillRemoval[];
   activityLastSeq: number;
 }
 
@@ -733,7 +742,7 @@ export class SettingsSyncService {
   private queue: Promise<unknown> = Promise.resolve();
   private fileCache: StoredSyncFile | null = null;
   private syncGeneration = 0;
-  private activeFailedSkillRemovals = new Set<string>();
+  private activeFailedSkillRemovals = new Map<string, string>();
   private activeExcludedSkillRemovals = new Set<string>();
 
   constructor(options: SettingsSyncServiceOptions) {
@@ -773,7 +782,7 @@ export class SettingsSyncService {
         pendingScopeInit: [...this.fileCache.pendingScopeInit],
         pendingReconcileScopes: [...this.fileCache.pendingReconcileScopes],
         pendingReplaceLocalScopes: [...this.fileCache.pendingReplaceLocalScopes],
-        pendingSkillRemovals: [...this.fileCache.pendingSkillRemovals],
+        pendingSkillRemovals: this.fileCache.pendingSkillRemovals.map(entry => ({ ...entry })),
       };
     }
     try {
@@ -813,7 +822,22 @@ export class SettingsSyncService {
           ? raw.pendingReplaceLocalScopes.filter((k): k is SnapshotScopeKey => SNAPSHOT_SCOPE_KEYS.includes(k as SnapshotScopeKey))
           : [],
         pendingSkillRemovals: Array.isArray(raw.pendingSkillRemovals)
-          ? raw.pendingSkillRemovals.filter((id): id is string => typeof id === 'string' && SKILL_NAME.test(id))
+          ? raw.pendingSkillRemovals
+            .map((entry): PendingSkillRemoval | null => {
+              if (entry && typeof entry === 'object') {
+                const rec = entry as { id?: unknown; contentHash?: unknown };
+                if (
+                  typeof rec.id === 'string'
+                  && SKILL_NAME.test(rec.id)
+                  && typeof rec.contentHash === 'string'
+                  && /^[0-9a-f]{64}$/.test(rec.contentHash)
+                ) {
+                  return { id: rec.id, contentHash: rec.contentHash };
+                }
+              }
+              return null;
+            })
+            .filter((entry): entry is PendingSkillRemoval => entry !== null)
           : [],
         activityLastSeq: typeof raw.activityLastSeq === 'number' && Number.isInteger(raw.activityLastSeq) && raw.activityLastSeq >= 0
           ? raw.activityLastSeq
@@ -827,7 +851,7 @@ export class SettingsSyncService {
         pendingScopeInit: [...loaded.pendingScopeInit],
         pendingReconcileScopes: [...loaded.pendingReconcileScopes],
         pendingReplaceLocalScopes: [...loaded.pendingReplaceLocalScopes],
-        pendingSkillRemovals: [...loaded.pendingSkillRemovals],
+        pendingSkillRemovals: loaded.pendingSkillRemovals.map(entry => ({ ...entry })),
       };
     } catch {
       const defaults = defaultStoredSync();
@@ -857,7 +881,7 @@ export class SettingsSyncService {
       pendingScopeInit: [...merged.pendingScopeInit],
       pendingReconcileScopes: [...merged.pendingReconcileScopes],
       pendingReplaceLocalScopes: [...merged.pendingReplaceLocalScopes],
-      pendingSkillRemovals: [...merged.pendingSkillRemovals],
+      pendingSkillRemovals: merged.pendingSkillRemovals.map(entry => ({ ...entry })),
     };
     return this.toPublicState(merged);
   }
@@ -939,6 +963,10 @@ export class SettingsSyncService {
       lastError: input.enabled === false ? null : current.lastError,
     };
     return this.saveFile(next);
+  }
+
+  invalidateInFlight(): void {
+    this.syncGeneration += 1;
   }
 
   resetSyncCursor(): ConnectSettingsSyncState {
@@ -1106,20 +1134,68 @@ export class SettingsSyncService {
   }
 
   private retryPendingSkillRemovals(
-    pendingIds: readonly string[],
+    pending: readonly PendingSkillRemoval[],
+    remoteSkillsObj: Record<string, string>,
     warnings?: string[],
-  ): { changed: boolean; remaining: string[] } {
+  ): { changed: boolean; remaining: PendingSkillRemoval[]; excludedIds: string[] } {
     const library = this.getSkillLibrary();
-    if (!library || pendingIds.length === 0) return { changed: false, remaining: [] };
+    if (!library || pending.length === 0) return { changed: false, remaining: [], excludedIds: [] };
     const root = library.roots.user;
+    const enumerated = enumerateUserSkillFilesStrict(root);
+    if (!enumerated.ok) {
+      // Directory enumeration failed (e.g. unreadable directory): never discard pending
+      // removals — retain all entries and exclude them until the directory is readable again.
+      warnings?.push(enumerated.error);
+      return {
+        changed: false,
+        remaining: pending.map(entry => ({ ...entry })),
+        excludedIds: pending.map(entry => entry.id),
+      };
+    }
     let changed = false;
-    const remaining: string[] = [];
-    for (const oldId of pendingIds) {
-      if (!SKILL_NAME.test(oldId)) continue;
-      const existingMatches = skillFiles(root).filter(entry => entry.id === oldId && fs.existsSync(entry.file));
-      let failed = false;
+    let unlinkFailed = false;
+    const remaining: PendingSkillRemoval[] = [];
+    const excludedIds: string[] = [];
+    for (const entry of pending) {
+      if (!SKILL_NAME.test(entry.id)) continue;
+      const existingMatches = enumerated.value.filter(item => item.id === entry.id);
+      if (existingMatches.length === 0) {
+        // Verified absent from a readable directory.
+        continue;
+      }
+      const recreatedInRemote = Object.prototype.hasOwnProperty.call(remoteSkillsObj, entry.id);
+      let keepEntry = false;
+      let excludeId = false;
       for (const match of existingMatches) {
-        if (!isSafeRegularPath(match.file, root)) continue;
+        if (!isSafeRegularPath(match.file, root)) {
+          keepEntry = true;
+          excludeId = true;
+          continue;
+        }
+        let currentContent: string;
+        try {
+          currentContent = fs.readFileSync(match.file, 'utf8');
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException)?.code === 'ENOENT') continue;
+          // Unreadable file: retain pending removal and keep it excluded until verified.
+          keepEntry = true;
+          excludeId = true;
+          unlinkFailed = true;
+          continue;
+        }
+        if (skillContentHash(currentContent) !== entry.contentHash) {
+          // User edited or recreated this skill with new content: never delete it, and let
+          // normal reconciliation sync the updated local file.
+          continue;
+        }
+        if (recreatedInRemote) {
+          // Peer recreated this skill ID in cloud while local disk still holds the obsolete
+          // failed-to-delete copy: keep it excluded so the merge adopts the peer's recreated
+          // content and overwrites disk (clearing the pending entry once written).
+          keepEntry = true;
+          excludeId = true;
+          continue;
+        }
         try {
           fs.unlinkSync(match.file);
           changed = true;
@@ -1130,18 +1206,19 @@ export class SettingsSyncService {
           }
         } catch (error) {
           if ((error as NodeJS.ErrnoException)?.code !== 'ENOENT') {
-            failed = true;
+            keepEntry = true;
+            excludeId = true;
+            unlinkFailed = true;
           }
         }
       }
-      if (failed) {
-        remaining.push(oldId);
-      }
+      if (keepEntry) remaining.push({ ...entry });
+      if (excludeId) excludedIds.push(entry.id);
     }
-    if (remaining.length > 0) {
+    if (unlinkFailed) {
       warnings?.push('Could not update all personal skills for sync.');
     }
-    return { changed, remaining };
+    return { changed, remaining, excludedIds };
   }
 
   private applyLocalUserSkills(
@@ -1150,47 +1227,76 @@ export class SettingsSyncService {
     allowRemoval: boolean,
     replaceAll = false,
     warnings?: string[],
-    _skippedScopes?: Set<SnapshotScopeKey>,
+    skippedScopes?: Set<SnapshotScopeKey>,
   ): boolean {
     const library = this.getSkillLibrary();
     if (!library) return false;
     const root = library.roots.user;
+    const enumerated = enumerateUserSkillFilesStrict(root);
+    if (!enumerated.ok) {
+      warnings?.push(enumerated.error);
+      skippedScopes?.add('skills');
+      return false;
+    }
     let changed = false;
+    let writeFailed = false;
     const failedIds: string[] = [];
 
     for (const [id, content] of Object.entries(incoming)) {
       if (!SKILL_NAME.test(id)) continue;
       if (!parseSkill(content, id, 'user')) continue;
-      const existingMatches = skillFiles(root).filter(entry => entry.id === id && fs.existsSync(entry.file));
+      const existingMatches = enumerated.value.filter(entry => entry.id === id);
       const target = existingMatches[0]?.file || path.join(root, id, 'SKILL.md');
       if (!isSafeRegularPath(target, root)) continue;
       let existingContent: string | null = null;
       try { existingContent = fs.readFileSync(target, 'utf8'); } catch { /* New skill. */ }
-      if (existingContent === content) continue;
-      fs.mkdirSync(path.dirname(target), { recursive: true });
-      const temporary = path.join(path.dirname(target), `.skill-sync-${randomUUID()}.tmp`);
-      let mode = 0o600;
-      try { mode = fs.statSync(target).mode & 0o777; } catch { /* New file. */ }
-      try {
-        fs.writeFileSync(temporary, content, { flag: 'wx', mode });
-        fs.renameSync(temporary, target);
-      } finally {
-        fs.rmSync(temporary, { force: true });
+      if (existingContent === content) {
+        // Content already matches cloud (e.g. peer recreated skill with identical text).
+        this.activeFailedSkillRemovals.delete(id);
+        continue;
       }
-      changed = true;
+      try {
+        fs.mkdirSync(path.dirname(target), { recursive: true });
+        const temporary = path.join(path.dirname(target), `.skill-sync-${randomUUID()}.tmp`);
+        let mode = 0o600;
+        try { mode = fs.statSync(target).mode & 0o777; } catch { /* New file. */ }
+        try {
+          fs.writeFileSync(temporary, content, { flag: 'wx', mode });
+          fs.renameSync(temporary, target);
+        } finally {
+          fs.rmSync(temporary, { force: true });
+        }
+        changed = true;
+        // Overwriting an obsolete failed-to-delete skill with peer's recreated content clears its
+        // pending removal entry so subsequent syncs treat it as a normal synced skill.
+        this.activeFailedSkillRemovals.delete(id);
+      } catch {
+        writeFailed = true;
+      }
+    }
+
+    if (writeFailed) {
+      warnings?.push('Could not update all personal skills for sync.');
+      skippedScopes?.add('skills');
     }
 
     if (allowRemoval || replaceAll) {
       const incomingSet = new Set(Object.keys(incoming));
       const removalIds = replaceAll
-        ? [...new Set(skillFiles(root).map(entry => entry.id).filter(id => SKILL_NAME.test(id)))]
+        ? [...new Set(enumerated.value.map(entry => entry.id).filter(id => SKILL_NAME.test(id)))]
         : previouslySyncedIds;
       for (const oldId of removalIds) {
         if (incomingSet.has(oldId)) continue;
-        const existingMatches = skillFiles(root).filter(entry => entry.id === oldId && fs.existsSync(entry.file));
-        let idFailed = false;
+        const existingMatches = enumerated.value.filter(entry => entry.id === oldId);
+        let failedContentHash: string | null = null;
         for (const match of existingMatches) {
           if (!isSafeRegularPath(match.file, root)) continue;
+          let contentHash: string | null = null;
+          try {
+            contentHash = skillContentHash(fs.readFileSync(match.file, 'utf8'));
+          } catch (error) {
+            if ((error as NodeJS.ErrnoException)?.code === 'ENOENT') continue;
+          }
           try {
             fs.unlinkSync(match.file);
             changed = true;
@@ -1200,23 +1306,23 @@ export class SettingsSyncService {
               } catch { /* Non-empty or already removed directory. */ }
             }
           } catch (error) {
-            // Ignore only ENOENT (already removed). Record the exact skill ID in
-            // pendingSkillRemovals so future syncs retry deleting ONLY that ID (never touching
-            // newly created local skills) and exclude it from uploads until deleted.
+            // Ignore only ENOENT (already removed). Record the exact skill ID + content hash
+            // in pendingSkillRemovals so future retries delete ONLY an unchanged obsolete file
+            // and never touch newly edited or recreated local skills.
             if ((error as NodeJS.ErrnoException)?.code !== 'ENOENT') {
-              idFailed = true;
+              failedContentHash = contentHash ?? failedContentHash;
+              if (!failedIds.includes(oldId)) failedIds.push(oldId);
             }
           }
         }
-        if (idFailed) {
-          failedIds.push(oldId);
-          this.activeFailedSkillRemovals.add(oldId);
+        if (failedContentHash) {
+          this.activeFailedSkillRemovals.set(oldId, failedContentHash);
           this.activeExcludedSkillRemovals.add(oldId);
         }
       }
     }
 
-    if (failedIds.length > 0) {
+    if (failedIds.length > 0 && !writeFailed) {
       warnings?.push('Could not update all personal skills for sync.');
     }
 
@@ -1540,10 +1646,11 @@ export class SettingsSyncService {
     let cursor = file.activityLastSeq;
     let importedCount = 0;
     const MAX_ACTIVITY_PAGES = 200;
+    const isCancelled = () => isStale() || Boolean(this.isSignOutLocked?.());
     for (let pageIndex = 0; pageIndex < MAX_ACTIVITY_PAGES; pageIndex += 1) {
-      if (isStale()) return { activityLastSeq: cursor, importedCount, pushedCount: 0, cloudCleared: false };
+      if (isCancelled()) return { activityLastSeq: cursor, importedCount, pushedCount: 0, cloudCleared: false };
       const page = await this.pullCloudActivityPage(clerkToken, cursor, ACTIVITY_SYNC_BATCH_SIZE);
-      if (!page || isStale()) {
+      if (!page || isCancelled()) {
         return { activityLastSeq: cursor, importedCount, pushedCount: 0, cloudCleared: false };
       }
       if (page.events.length > 0) {
@@ -1584,10 +1691,10 @@ export class SettingsSyncService {
     // between our last pull and this push; leaving `cursor` at the last pulled `nextSeq` ensures
     // those concurrent events are picked up on the next pull while our own events deduplicate cleanly.
     let pushedCount = 0;
-    if (pushLocal && !isStale()) {
+    if (pushLocal && !isCancelled()) {
       const unsynced = store.unsyncedActivityEvents(fp, accountId);
       for (let i = 0; i < unsynced.length; i += ACTIVITY_SYNC_BATCH_SIZE) {
-        if (isStale()) break;
+        if (isCancelled()) break;
         const slice = unsynced.slice(i, i + ACTIVITY_SYNC_BATCH_SIZE);
         const batch = slice.map(({ event }) => {
           const projectName =
@@ -1607,7 +1714,7 @@ export class SettingsSyncService {
           };
         });
         const res = await this.pushCloudActivityBatch(clerkToken, batch, expectedClearGeneration);
-        if (!res || isStale()) break;
+        if (!res || isCancelled()) break;
         if (res.conflict) {
           return { activityLastSeq: cursor, importedCount, pushedCount, cloudCleared: true };
         }
@@ -2137,8 +2244,8 @@ export class SettingsSyncService {
           remote,
           singleReplaceScopes,
           [],
-          false,
-          false,
+          true,
+          true,
           warnings,
           skippedScopes,
           excludedScopes,
@@ -2149,8 +2256,8 @@ export class SettingsSyncService {
           hasClientUpdates = true;
         }
       } else {
-        // Deferred commit (auto/push): retain cloud replacement values without deleting newly
-        // created local skills (explicit failed skill deletions are tracked in pendingSkillRemovals).
+        // Deferred commit (auto/push): retain full cloud replacement intent once the skipped
+        // scope becomes valid/readable, scheduling local-only skills for removal on commit.
         if (singleReplaceScopes.preferences && remote.preferences) {
           for (const [key, value] of Object.entries(remote.preferences.client)) {
             appliedClient[key] = value;
@@ -2180,6 +2287,11 @@ export class SettingsSyncService {
             skippedScopes?.add('skills');
           } else {
             next.skills = checkedSkills.value;
+            for (const id of Object.keys(localCheck.value)) {
+              if (!Object.prototype.hasOwnProperty.call(checkedSkills.value, id)) {
+                removedSkillIds.push(id);
+              }
+            }
           }
         }
       }
@@ -2561,12 +2673,12 @@ export class SettingsSyncService {
       const activate = input.activate === true;
       const clientUninitialized = input.clientUninitialized === true;
       const accountId = this.resolveAccountId(input.clerkToken);
-      // Validate against active OAuth identity, active link owner, active sync account (for
-      // activations), and caller's expectedUserId BEFORE resetting any cursor or touching Relay
-      // so stale requests from a previous account can never disable active sync or upload data.
+      // Validate against active OAuth identity, active link owner, active sync owner (always
+      // strict in browser mode so a stale tab's background pull can never reset another account's
+      // active cursor), and caller's expectedUserId BEFORE changing local state or touching Relay.
       this.assertSyncAccountAllowed?.(accountId, {
         expectedUserId: input.expectedUserId,
-        strictActiveSync: activate,
+        strictActiveSync: true,
       });
       const warnings: string[] = [];
       const skippedScopes = new Set<SnapshotScopeKey>();
@@ -2590,7 +2702,7 @@ export class SettingsSyncService {
       // Track the most recently committed settings cursor so a subsequent failure never rolls back
       // an already-applied settings baseline.
       let persistedSettingsFile: StoredSyncFile | null = null;
-      this.activeFailedSkillRemovals = new Set<string>();
+      this.activeFailedSkillRemovals = new Map<string, string>();
       this.activeExcludedSkillRemovals = new Set<string>();
       try {
         const remote = await this.fetchCloudSnapshot(input.clerkToken);
@@ -2603,7 +2715,7 @@ export class SettingsSyncService {
         }
         this.assertSyncAccountAllowed?.(accountId, {
           expectedUserId: input.expectedUserId,
-          strictActiveSync: activate,
+          strictActiveSync: true,
         });
         const strategy: SyncStrategy = input.strategy ?? 'merge';
         const inspectedRemote = inspectCloudPayload(remote.payload);
@@ -2634,13 +2746,19 @@ export class SettingsSyncService {
         }
 
         // If another device cleared cloud data between preview and confirmation (advancing
-        // `clearGeneration`), require renewed user confirmation instead of reversing the clear.
+        // `clearGeneration`), require renewed user confirmation instead of reversing the clear —
+        // without resetting a cursor that another tab already validly synchronized at `remoteClearGen`.
         if (
           typeof input.expectedClearGeneration === 'number'
           && Number.isInteger(input.expectedClearGeneration)
           && remoteClearGen !== input.expectedClearGeneration
         ) {
-          const resetState = this.resetSyncCursor();
+          const alreadySyncedAtRemoteGen =
+            rawFile.enabled
+            && rawFile.version > 0
+            && rawFile.accountId === accountId
+            && rawFile.clearGeneration === remoteClearGen;
+          const nextState = alreadySyncedAtRemoteGen ? this.toPublicState(rawFile) : this.resetSyncCursor();
           if (activate) {
             throw Object.assign(
               new Error('Settings changed on another device while syncing. Try again.'),
@@ -2649,7 +2767,7 @@ export class SettingsSyncService {
           }
           return {
             action: 'noop',
-            state: resetState,
+            state: nextState,
             appliedClientSettings: null,
             syncedClientBaseline: null,
             serverChanged: false,
@@ -2691,23 +2809,26 @@ export class SettingsSyncService {
         }
         const expectedClearGeneration = file.version > 0 && !activate ? file.clearGeneration : remoteClearGen;
 
-        // Retry ONLY the exact skill IDs whose previous local deletion failed (non-ENOENT),
-        // skipping any ID that cloud has since recreated. Newly created local skills are never
-        // touched; still-failing IDs stay excluded from reads/uploads until deleted.
+        // Retry ONLY unchanged obsolete skill files whose previous local deletion failed
+        // (verified by contentHash). Edited/recreated local files are preserved for reconciliation,
+        // peer-recreated IDs stay excluded until cloud overwrites disk, and unreadable directories
+        // retain all pending entries until readable again.
         let pendingRemovalChanged = false;
         if (file.scopes.skills && file.pendingSkillRemovals.length > 0 && strategy !== 'replace-cloud') {
           const remoteSkillsObj = remotePayload.skills ?? {};
-          const idsToRetry = file.pendingSkillRemovals.filter(
-            id => !Object.prototype.hasOwnProperty.call(remoteSkillsObj, id),
-          );
-          const retried = this.retryPendingSkillRemovals(idsToRetry, warnings);
+          const retried = this.retryPendingSkillRemovals(file.pendingSkillRemovals, remoteSkillsObj, warnings);
           pendingRemovalChanged = retried.changed;
-          for (const id of retried.remaining) {
-            this.activeFailedSkillRemovals.add(id);
+          for (const entry of retried.remaining) {
+            this.activeFailedSkillRemovals.set(entry.id, entry.contentHash);
+          }
+          for (const id of retried.excludedIds) {
             this.activeExcludedSkillRemovals.add(id);
           }
         }
-        const nextPendingSkillRemovals = () => [...this.activeFailedSkillRemovals].sort();
+        const nextPendingSkillRemovals = (): PendingSkillRemoval[] =>
+          [...this.activeFailedSkillRemovals.entries()]
+            .sort(([a], [b]) => a.localeCompare(b))
+            .map(([id, contentHash]) => ({ id, contentHash }));
 
         // Track incoming cloud scopes that failed validation before sanitization so we never
         // replace/delete local state or overwrite the rejected cloud scope on unrelated writes
