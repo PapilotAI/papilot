@@ -15,7 +15,7 @@ export type ReviewComment = { round: number; stop: number; changes?: string[]; s
 // (the side-by-side pages show none), the place and text come from the event.
 export function reviewCommentMark(card: { base: ReviewMark; quote: string } | null, detail: ReviewComment): ReviewMark {
   const base = card?.base ?? { strip: '', round: detail.round, where: `Round ${detail.round} · ${detail.whole?.where || `Change ${detail.stop + 1}`}`, rects: [], region: false, quote: '' };
-  const wholeQuote = card?.quote || detail.whole?.quote || '';
+  const wholeQuote = card ? card.quote : detail.whole?.quote || '';
   return detail.scope ? {
     ...base, whole: false, stop: detail.stop, changes: detail.changes,
     where: `Round ${detail.round} · ${detail.scope.where} · Source changes: ${detail.changes?.join(', ') || ''}`,

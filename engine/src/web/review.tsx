@@ -911,15 +911,14 @@ export function ReviewApp({
     )
       return;
     const scoped = focused !== undefined || changes.length !== stops[current]?.units.length;
-    const scope = (ids: string[]) => {
-      const found = ids.map(id => units.get(id)!).filter(Boolean);
-      return found.length ? commentScope(found) : undefined;
-    };
+    const found = (ids: string[]) => ids.map(id => units.get(id)!).filter(Boolean);
     // The whole change's place and text, for a host whose view has no change
-    // card to read them from, such as the side-by-side pages.
+    // card to read them from, such as the side-by-side pages. Without known
+    // units the host falls back to the change number.
+    const whole = found(stops[current]?.units ?? changes);
     const event = new CustomEvent('papilot:review:comment', { cancelable: true, detail: {
-      round: detail?.round, stop: current, changes, whole: scope(stops[current]?.units ?? changes),
-      ...(scoped ? { scope: scope(changes) } : {}),
+      round: detail?.round, stop: current, changes, whole: whole.length ? commentScope(whole) : undefined,
+      ...(scoped ? { scope: commentScope(found(changes)) } : {}),
     } });
     if (!window.dispatchEvent(event)) return;
     const key = `papilot:review:${task}:draft:${detail?.round}:${changes.join(",")}`;
