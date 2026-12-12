@@ -52,6 +52,7 @@ export interface ClientSyncNowResponse {
 
 const CLIENT_SYNC_BASELINE_KEY = 'papilot:connect:sync-client-baseline';
 const CLIENT_SYNC_OWNER_KEY = 'papilot:connect:sync-client-owner';
+const CLIENT_LAST_SERVER_OWNER_KEY = 'papilot:connect:sync-last-server-owner';
 const CLIENT_PENDING_TRANSITION_KEY = 'papilot:connect:sync-pending-transition';
 let clientSyncEpoch = 0;
 
@@ -315,12 +316,37 @@ export function readClientSyncOwner(): string | null {
   return readStoredSyncOwner()?.accountId ?? null;
 }
 
+export function readLastServerSyncOwner(): string | null {
+  try {
+    const raw = browserStorage.getItem(CLIENT_LAST_SERVER_OWNER_KEY);
+    return raw && raw.trim() ? raw.trim() : null;
+  } catch {
+    return null;
+  }
+}
+
+function writeLastServerSyncOwner(accountId: string | null): void {
+  withoutBrowserStorageNotify(() => {
+    if (accountId && accountId.trim()) {
+      browserStorage.setItem(CLIENT_LAST_SERVER_OWNER_KEY, accountId.trim());
+    } else {
+      browserStorage.removeItem(CLIENT_LAST_SERVER_OWNER_KEY);
+    }
+  });
+}
+
 function writeStoredSyncOwner(accountId: string | null): void {
   const prev = readStoredSyncOwner();
   const nextEpoch = (prev?.epoch ?? 0) + 1;
   withoutBrowserStorageNotify(() => {
     browserStorage.setItem(CLIENT_SYNC_OWNER_KEY, JSON.stringify({ accountId, epoch: nextEpoch }));
   });
+  // Record the last non-null signed-in owner separately so an externally expired browser session
+  // (which clears active owner to `null` without authoritative server teardown) still retains
+  // server-owner provenance when the next account signs in.
+  if (accountId && accountId.trim()) {
+    writeLastServerSyncOwner(accountId);
+  }
 }
 
 /**
@@ -361,16 +387,20 @@ function writeStoredClientBaseline(record: StoredClientBaseline): void {
   writeStoredSyncOwner(record.accountId);
 }
 
-export function clearClientSyncBaseline(opts?: { clearOwner?: boolean }): void {
+export function clearClientSyncBaseline(opts?: { clearOwner?: boolean; clearLastServerOwner?: boolean }): void {
   clientSyncEpoch += 1;
   withoutBrowserStorageNotify(() => {
     browserStorage.removeItem(CLIENT_SYNC_BASELINE_KEY);
     browserStorage.removeItem('papilot:connect:sync-client-init');
   });
   // Preserve the signed-in browser account owner when disabling sync so a subsequent account
-  // switch across reload still retains provenance; clear owner only on confirmed sign-out.
+  // switch across reload still retains provenance; clear owner on sign-out, and clear the
+  // last server owner ONLY after authoritative server teardown completes.
   if (opts?.clearOwner) {
     writeStoredSyncOwner(null);
+  }
+  if (opts?.clearLastServerOwner) {
+    writeLastServerSyncOwner(null);
   }
 }
 

@@ -138,9 +138,12 @@ export function ConnectSettings({
 
   const lastEnvOwnerRef = useRef<string | null>(null);
 
-  const loadEnvironments = useCallback(async (options?: { silentError?: boolean }) => {
+  const loadEnvironments = useCallback(async (options?: { silentError?: boolean; expectedUserId?: string }) => {
     if (!auth.signedIn || !connect.relayUrl) return;
-    const initiatingUserId = auth.user?.id ?? null;
+    const initiatingUserId = options?.expectedUserId ?? (auth.user?.id ?? null);
+    if (initiatingUserId && activeUserIdRef.current && activeUserIdRef.current !== initiatingUserId) {
+      return;
+    }
     const seq = ++envLoadSeqRef.current;
     setEnvLoading(true);
     try {
@@ -263,16 +266,20 @@ export function ConnectSettings({
   }
 
   async function toggleThisComputer(nextEnabled: boolean, options?: { allowOtherAccount?: boolean }) {
+    const initiatingUserId = auth.user?.id ?? null;
+    const isSameUser = () => !initiatingUserId || activeUserIdRef.current === initiatingUserId;
     setBusy(nextEnabled ? 'link' : 'unlink');
     setError('');
     try {
       if (nextEnabled) {
-        const clerkToken = await auth.getRelayToken(connect.clerkJwtTemplate, auth.user?.id);
+        const clerkToken = await auth.getRelayToken(connect.clerkJwtTemplate, initiatingUserId ?? undefined);
+        if (!isSameUser()) return;
         const linked = await api<ConnectState>('/connect/link', {
           clerkToken,
           managedTunnelsEnabled: true,
-          ...(auth.user?.id ? { expectedUserId: auth.user.id } : {}),
+          ...(initiatingUserId ? { expectedUserId: initiatingUserId } : {}),
         });
+        if (!isSameUser()) return;
         if (linked?.tunnel?.cloudflared && !linked.tunnel.cloudflared.available && linked.tunnel.cloudflared.supported) {
           await api('/connect/install-cloudflared', {});
         }
@@ -281,7 +288,7 @@ export function ConnectSettings({
           ...(connect.cloudUserId ? { expectedUserId: connect.cloudUserId } : {}),
         });
       } else {
-        const expectedUserId = auth.user?.id;
+        const expectedUserId = initiatingUserId ?? undefined;
         let clerkToken: string | undefined;
         if (auth.signedIn) {
           try {
@@ -290,23 +297,32 @@ export function ConnectSettings({
             if (isAccountChangedError(tokenErr)) throw tokenErr;
           }
         }
+        if (!isSameUser()) return;
         await api('/connect/unlink', {
           ...(clerkToken ? { clerkToken } : {}),
           ...(expectedUserId ? { expectedUserId } : {}),
         });
       }
+      if (!isSameUser()) return;
       await onChanged();
+      if (!isSameUser()) return;
       if (connect.linked === nextEnabled) {
-        await loadEnvironments();
+        await loadEnvironments({ expectedUserId: initiatingUserId ?? undefined });
       }
-      window.dispatchEvent(new Event('papilot:connect-environments-changed'));
+      if (isSameUser()) {
+        window.dispatchEvent(new Event('papilot:connect-environments-changed'));
+      }
     } catch (e) {
+      if (!isSameUser()) return;
       setError(e instanceof Error ? e.message : String(e));
       await onChanged().catch(() => undefined);
-      await loadEnvironments({ silentError: true });
-      window.dispatchEvent(new Event('papilot:connect-environments-changed'));
+      if (!isSameUser()) return;
+      await loadEnvironments({ silentError: true, expectedUserId: initiatingUserId ?? undefined });
+      if (isSameUser()) {
+        window.dispatchEvent(new Event('papilot:connect-environments-changed'));
+      }
     } finally {
-      setBusy('');
+      if (isSameUser()) setBusy('');
     }
   }
 
@@ -542,18 +558,23 @@ export function ConnectSettings({
   }
 
   async function removeRemoteEnvironment(environmentId: string) {
+    const initiatingUserId = auth.user?.id ?? null;
+    const isSameUser = () => !initiatingUserId || activeUserIdRef.current === initiatingUserId;
     setBusy(`remove:${environmentId}`);
     setError('');
     try {
-      const clerkToken = await auth.getRelayToken(connect.clerkJwtTemplate, auth.user?.id);
+      const clerkToken = await auth.getRelayToken(connect.clerkJwtTemplate, initiatingUserId ?? undefined);
+      if (!isSameUser()) return;
       if (!connect.remote && environmentId === connect.environmentId) {
         await api('/connect/unlink', {
           clerkToken,
-          ...(auth.user?.id ? { expectedUserId: auth.user.id } : {}),
+          ...(initiatingUserId ? { expectedUserId: initiatingUserId } : {}),
         });
+        if (!isSameUser()) return;
         await onChanged();
       } else {
         await unlinkRelayEnvironment(connect.relayUrl, clerkToken, environmentId);
+        if (!isSameUser()) return;
         if (connect.activeRemote?.environmentId === environmentId) {
           await api('/connect/remote/switch', { environmentId: null }).catch(() => undefined);
           setActiveRemoteScope(null);
@@ -561,13 +582,16 @@ export function ConnectSettings({
           return;
         }
       }
+      if (!isSameUser()) return;
       setConfirmRemoveId('');
-      await loadEnvironments();
-      window.dispatchEvent(new Event('papilot:connect-environments-changed'));
+      await loadEnvironments({ expectedUserId: initiatingUserId ?? undefined });
+      if (isSameUser()) {
+        window.dispatchEvent(new Event('papilot:connect-environments-changed'));
+      }
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
+      if (isSameUser()) setError(e instanceof Error ? e.message : String(e));
     } finally {
-      setBusy('');
+      if (isSameUser()) setBusy('');
     }
   }
 

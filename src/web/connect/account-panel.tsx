@@ -512,13 +512,17 @@ export function AccountSettingsPage({
         if (!isCurrent()) return;
         await deleteRelayAccount(connect.relayUrl, token);
         initialSteps = { relayDeleted: true };
-        savePendingConnectCleanup({
-          reason: 'delete-account',
-          accountId: expectedAccountId,
-          environmentId: connect.environmentId,
-          message: '',
-          steps: initialSteps,
-        });
+        const latestPending = readPendingConnectCleanup();
+        if (!latestPending || !latestPending.accountId || latestPending.accountId === expectedAccountId) {
+          savePendingConnectCleanup({
+            reason: 'delete-account',
+            accountId: expectedAccountId,
+            environmentId: connect.environmentId,
+            message: '',
+            steps: initialSteps,
+          });
+        }
+        if (!isCurrent()) return;
       }
       const result = await signOutConnectSession({
         connect,
@@ -529,7 +533,9 @@ export function AccountSettingsPage({
         initialSteps,
       });
       clearedRemoteCookie = result.clearedRemoteCookie;
-      clearPendingConnectCleanup();
+      if (isCurrent()) {
+        clearPendingConnectCleanup();
+      }
       if (!clearedRemoteCookie && isCurrent()) {
         await onChanged().catch(() => undefined);
         if (isCurrent()) onBackRef.current();

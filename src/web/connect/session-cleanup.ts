@@ -3,7 +3,7 @@ import { setSwitchingMutationsBlocked } from '../api.ts';
 import { t } from '../i18n.ts';
 import { browserStorage } from '../storage.ts';
 import { canUseBrowserClerk, type ConnectAuthValue } from './provider.tsx';
-import { clearClientSyncBaseline, clearPendingAccountTransition } from './settings-sync.ts';
+import { clearClientSyncBaseline, clearPendingAccountTransition, readClientSyncOwner } from './settings-sync.ts';
 
 export type ConnectApi = <T = any>(route: string, body?: unknown) => Promise<T>;
 
@@ -123,6 +123,12 @@ export async function signOutConnectSession({
         cleanupErrors.push(error instanceof Error ? error : new Error(String(error)));
       }
       if (auth.signedIn) {
+        if (resolvedAccountId && auth.user?.id && auth.user.id !== resolvedAccountId) {
+          throw Object.assign(
+            new Error(t('The signed-in Papilot Connect account changed. Refresh and try again.')),
+            { status: 409 },
+          );
+        }
         steps.authSignedOut = false;
         try {
           await auth.signOut(resolvedAccountId ?? undefined);
@@ -227,6 +233,12 @@ export async function signOutConnectSession({
         // whenever live `auth.signedIn` is true (ignoring any stale cached `authSignedOut`
         // flag from an earlier attempt before the user signed back in).
         if (auth.signedIn) {
+          if (resolvedAccountId && auth.user?.id && auth.user.id !== resolvedAccountId) {
+            throw Object.assign(
+              new Error(t('The signed-in Papilot Connect account changed. Refresh and try again.')),
+              { status: 409 },
+            );
+          }
           steps.authSignedOut = false;
           try {
             await auth.signOut(resolvedAccountId ?? undefined);
@@ -245,9 +257,21 @@ export async function signOutConnectSession({
     if (cleanupErrors.length > 0) {
       throw cleanupErrors[0]!;
     }
-    clearPendingConnectCleanup();
-    clearPendingAccountTransition();
-    clearClientSyncBaseline({ clearOwner: true });
+    const currentBrowserOwner = readClientSyncOwner();
+    const sameAccountActive =
+      !resolvedAccountId
+      || (
+        (!currentBrowserOwner || currentBrowserOwner === resolvedAccountId)
+        && (!auth.user?.id || auth.user.id === resolvedAccountId)
+      );
+    if (sameAccountActive) {
+      const pending = readPendingConnectCleanup();
+      if (!pending || !resolvedAccountId || !pending.accountId || pending.accountId === resolvedAccountId) {
+        clearPendingConnectCleanup();
+      }
+      clearPendingAccountTransition();
+      clearClientSyncBaseline({ clearOwner: true, clearLastServerOwner: true });
+    }
     return { clearedRemoteCookie };
   } catch (error) {
     if (!clearedRemoteCookie) setSwitchingMutationsBlocked('');

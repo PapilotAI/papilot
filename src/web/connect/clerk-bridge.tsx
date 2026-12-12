@@ -6,6 +6,7 @@ import {
   beginClientAccountTransition,
   bindClientSyncAccount,
   readClientSyncOwner,
+  readLastServerSyncOwner,
   resolveAccountTransitionProvenance,
   savePendingAccountTransition,
 } from './settings-sync.ts';
@@ -45,6 +46,8 @@ export function ClerkAuthBridge({
   const { user, isLoaded: userLoaded } = useUser();
   const clerk = useClerk();
   const previousUserId = useRef<string | null>(null);
+  const activeUserIdRef = useRef<string | null>(isSignedIn && user?.id ? user.id : null);
+  activeUserIdRef.current = isSignedIn && user?.id ? user.id : null;
   const [timedOut, setTimedOut] = useState(false);
   const fullyLoaded = isLoaded && (!isSignedIn || userLoaded);
 
@@ -60,7 +63,7 @@ export function ClerkAuthBridge({
   useEffect(() => {
     if (!fullyLoaded) return;
     const nextId = isSignedIn && user?.id ? user.id : null;
-    const fallbackPrevId = previousUserId.current ?? readClientSyncOwner();
+    const fallbackPrevId = previousUserId.current ?? readClientSyncOwner() ?? readLastServerSyncOwner();
     const provenance = resolveAccountTransitionProvenance(nextId, fallbackPrevId);
     if (provenance && nextId) {
       if (api) {
@@ -144,7 +147,13 @@ export function ClerkAuthBridge({
     }).catch(() => undefined);
   }, [clerk, isLoaded]);
 
-  const handleSignOut = useCallback(async () => {
+  const handleSignOut = useCallback(async (expectedUserId?: string) => {
+    if (expectedUserId && activeUserIdRef.current && activeUserIdRef.current !== expectedUserId) {
+      throw Object.assign(
+        new Error(t('The signed-in Papilot Connect account changed. Refresh and try again.')),
+        { status: 409 },
+      );
+    }
     onSignOut();
     await signOut();
   }, [onSignOut, signOut]);

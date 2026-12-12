@@ -299,18 +299,30 @@ export default function DeviceOAuthShell({
   }, [api, refreshSession]);
 
   const signOut = useCallback(async (expectedUserId?: string) => {
-    sessionReqGenRef.current += 1;
-    const targetUserId = expectedUserId ?? userRef.current?.id;
+    const signOutGen = ++sessionReqGenRef.current;
+    const targetUserId = expectedUserId ?? userRef.current?.id ?? null;
     try {
       await api('/connect/oauth/sign-out', {
         ...(targetUserId ? { expectedUserId: targetUserId } : {}),
       });
+      if (
+        sessionReqGenRef.current !== signOutGen
+        || (targetUserId && userRef.current?.id && userRef.current.id !== targetUserId)
+      ) {
+        // A newer refresh or sign-in superseded this sign-out while it was in flight; never clear
+        // the newer account — reconcile with authoritative server state instead.
+        void refreshSession();
+        return;
+      }
       sessionReqGenRef.current += 1;
       onSignOut();
       setLoadError(undefined);
       setUser(null);
     } catch (error) {
-      if ((error as { status?: number })?.status !== 409) {
+      const stillCurrent =
+        sessionReqGenRef.current === signOutGen
+        && (!targetUserId || !userRef.current?.id || userRef.current.id === targetUserId);
+      if (stillCurrent && (error as { status?: number })?.status !== 409) {
         onSignOut();
       }
       // Refresh session so UI reflects the actual active account or whether oauth.json was cleared.
