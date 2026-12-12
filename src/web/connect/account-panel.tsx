@@ -153,12 +153,13 @@ export function AccountSettingsPage({
       if (loadSeqRef.current !== seq || activeAccountIdRef.current !== initiatingUserId) return;
       setError(e instanceof Error ? e.message : String(e));
     } finally {
-      if (!silent && loadSeqRef.current === seq) setLoading(false);
+      if (loadSeqRef.current === seq) setLoading(false);
     }
   }, [auth.signedIn, auth.user?.id, connect.relayUrl, connect.clerkJwtTemplate]);
 
   useEffect(() => {
     mutationEpochRef.current += 1;
+    waitingOAuthUntilRef.current = 0;
     setProfile(null);
     setFirstName('');
     setLastName('');
@@ -168,6 +169,8 @@ export function AccountSettingsPage({
     setNotice('');
     setSaving(false);
     setEmailBusy(false);
+    setSigningOut(false);
+    setDeleting(false);
     setConnectingProvider(null);
     setDisconnectingId(null);
     setConfirmDelete(false);
@@ -449,35 +452,48 @@ export function AccountSettingsPage({
 
   async function handleSignOut() {
     if (signingOut) return;
+    const initiatingUserId = profile?.id || auth.user?.id || null;
+    const epoch = mutationEpochRef.current;
+    const isCurrent = () =>
+      mutationEpochRef.current === epoch && (!initiatingUserId || activeAccountIdRef.current === initiatingUserId);
     setSigningOut(true);
     setError('');
     let clearedRemoteCookie = false;
     try {
-      const result = await signOutConnectSession({ connect, api, auth });
+      const result = await signOutConnectSession({ connect, api, auth, accountId: initiatingUserId });
       clearedRemoteCookie = result.clearedRemoteCookie;
-      if (!clearedRemoteCookie) {
+      if (!clearedRemoteCookie && isCurrent()) {
         if (!connect.remote) await onChanged().catch(() => undefined);
-        onBackRef.current();
+        if (isCurrent()) onBackRef.current();
       }
     } catch (e) {
       clearedRemoteCookie = Boolean((e as { clearedRemoteCookie?: boolean })?.clearedRemoteCookie);
-      if (!connect.remote && !clearedRemoteCookie) await onChanged().catch(() => undefined);
-      setError(e instanceof Error ? e.message : String(e));
-      setSigningOut(false);
+      if (isCurrent()) {
+        if (!connect.remote && !clearedRemoteCookie) await onChanged().catch(() => undefined);
+        if (isCurrent()) {
+          setError(e instanceof Error ? e.message : String(e));
+          setSigningOut(false);
+        }
+      }
     } finally {
       if (clearedRemoteCookie) {
         setActiveRemoteScope(null);
         window.location.reload();
+      } else if (mutationEpochRef.current === epoch) {
+        setSigningOut(false);
       }
     }
   }
 
   async function handleDeleteAccount() {
     if (deleting) return;
+    const expectedAccountId = profile?.id || auth.user?.id || null;
+    const epoch = mutationEpochRef.current;
+    const isCurrent = () =>
+      mutationEpochRef.current === epoch && (!expectedAccountId || activeAccountIdRef.current === expectedAccountId);
     setDeleting(true);
     setError('');
     let clearedRemoteCookie = false;
-    const expectedAccountId = profile?.id || auth.user?.id || null;
     try {
       // Only resume an already-completed remote deletion when it belongs to THIS exact account
       // and environment; never reuse another account's pending cleanup record.
@@ -493,6 +509,7 @@ export function AccountSettingsPage({
       let initialSteps: Record<string, boolean> = matchesCurrentDeletion ? { ...existingPending!.steps } : {};
       if (!matchesCurrentDeletion) {
         const token = await auth.getRelayToken(connect.clerkJwtTemplate, expectedAccountId ?? undefined);
+        if (!isCurrent()) return;
         await deleteRelayAccount(connect.relayUrl, token);
         initialSteps = { relayDeleted: true };
         savePendingConnectCleanup({
@@ -513,20 +530,22 @@ export function AccountSettingsPage({
       });
       clearedRemoteCookie = result.clearedRemoteCookie;
       clearPendingConnectCleanup();
-      if (!clearedRemoteCookie) {
+      if (!clearedRemoteCookie && isCurrent()) {
         await onChanged().catch(() => undefined);
-        onBackRef.current();
+        if (isCurrent()) onBackRef.current();
       }
     } catch (e) {
       clearedRemoteCookie = Boolean((e as { clearedRemoteCookie?: boolean })?.clearedRemoteCookie);
-      if (!connect.remote && !clearedRemoteCookie) await onChanged().catch(() => undefined);
-      setError(e instanceof Error ? e.message : String(e));
+      if (isCurrent()) {
+        if (!connect.remote && !clearedRemoteCookie) await onChanged().catch(() => undefined);
+        if (isCurrent()) setError(e instanceof Error ? e.message : String(e));
+      }
     } finally {
       if (clearedRemoteCookie) {
         setActiveRemoteScope(null);
         window.location.reload();
       }
-      setDeleting(false);
+      if (mutationEpochRef.current === epoch) setDeleting(false);
     }
   }
 

@@ -186,10 +186,13 @@ export class ConnectOAuthManager {
     }
   }
 
-  updateCachedUser(patch: Partial<ConnectOAuthUser>, expectedUserId?: string): ConnectOAuthUser | null {
+  updateCachedUser(patch: Partial<ConnectOAuthUser>, expectedUserId: string): ConnectOAuthUser | null {
+    const expected = expectedUserId.trim();
+    if (!expected) {
+      throw Object.assign(new Error('Sign in to Papilot Connect first.'), { statusCode: 400 });
+    }
     if (!this.account) return null;
-    const expected = expectedUserId?.trim() || '';
-    if (expected && this.account.user.id !== expected) {
+    if (this.account.user.id !== expected) {
       throw Object.assign(
         new Error('The signed-in Papilot Connect account changed. Refresh and try again.'),
         { statusCode: 409 },

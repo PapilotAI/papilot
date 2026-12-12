@@ -232,10 +232,13 @@ export default function DeviceOAuthShell({
   const [user, setUser] = useState<ConnectAccountUser | null>(null);
   const userRef = useRef<ConnectAccountUser | null>(null);
   userRef.current = user;
+  const sessionReqGenRef = useRef(0);
 
   const refreshSession = useCallback(async () => {
+    const gen = ++sessionReqGenRef.current;
     try {
       const res = await api<SessionResponse>('/connect/oauth/session');
+      if (sessionReqGenRef.current !== gen) return;
       const nextUser = res.signedIn ? res.user : null;
       if (userRef.current?.id && userRef.current.id !== nextUser?.id) {
         bindClientSyncAccount(nextUser?.id ?? null);
@@ -247,6 +250,7 @@ export default function DeviceOAuthShell({
       setUser(nextUser);
       setLoaded(true);
     } catch (error) {
+      if (sessionReqGenRef.current !== gen) return;
       // Preserve any known signed-in user and mark `loadError` so transient server hiccups
       // on focus/visibility refresh never look like a confirmed sign-out or wipe sync baselines.
       setLoadError(error instanceof Error ? error.message : String(error));
@@ -263,12 +267,14 @@ export default function DeviceOAuthShell({
     window.addEventListener('focus', onFocus);
     document.addEventListener('visibilitychange', onFocus);
     return () => {
+      sessionReqGenRef.current += 1;
       window.removeEventListener('focus', onFocus);
       document.removeEventListener('visibilitychange', onFocus);
     };
   }, [refreshSession]);
 
   const handleAuthorized = useCallback((nextUser: ConnectAccountUser) => {
+    sessionReqGenRef.current += 1;
     bindClientSyncAccount(nextUser.id);
     onSignOut();
     setLoadError(undefined);
@@ -293,11 +299,13 @@ export default function DeviceOAuthShell({
   }, [api, refreshSession]);
 
   const signOut = useCallback(async (expectedUserId?: string) => {
+    sessionReqGenRef.current += 1;
     const targetUserId = expectedUserId ?? userRef.current?.id;
     try {
       await api('/connect/oauth/sign-out', {
         ...(targetUserId ? { expectedUserId: targetUserId } : {}),
       });
+      sessionReqGenRef.current += 1;
       onSignOut();
       setLoadError(undefined);
       setUser(null);

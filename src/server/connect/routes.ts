@@ -402,11 +402,8 @@ export async function registerConnectRoutes(
   app.post('/api/connect/oauth/user', async (request, reply) => {
     assertLocalRequest(request);
     reply.header('Cache-Control', 'no-store').header('Pragma', 'no-cache');
-    const body = (request.body || {}) as { expectedUserId?: string; id?: string; name?: string; email?: string; imageUrl?: string };
-    const expectedUserId =
-      (typeof body.expectedUserId === 'string' && body.expectedUserId.trim())
-      || (typeof body.id === 'string' && body.id.trim())
-      || '';
+    const body = (request.body || {}) as { expectedUserId?: string; name?: string; email?: string; imageUrl?: string };
+    const expectedUserId = typeof body.expectedUserId === 'string' ? body.expectedUserId.trim() : '';
     if (!expectedUserId) {
       throw Object.assign(new Error('Sign in to Papilot Connect first.'), { statusCode: 400 });
     }

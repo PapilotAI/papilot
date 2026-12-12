@@ -12562,3 +12562,338 @@ test('Astra Pass 18 regressions: unfiltered 409 excluded-skill revalidation, ski
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('Astra Pass 19 regressions: 409 failed-deletion non-resurrection, acknowledged initial-merge failed-write remote preservation, lost first empty-cloud upload recovery, simultaneous peer-append + local-replace recovery, and strict expectedUserId cache guard', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'papilot-connect-pass19-'));
+  const relayUrl = 'https://relay.papilot.test';
+  const csrf = 'csrf-pass19';
+
+  const cloudByUser = new Map<string, { version: number; clearGeneration: number; payload: Record<string, unknown> | null }>();
+  const getCloud = (sub: string) => {
+    let entry = cloudByUser.get(sub);
+    if (!entry) {
+      entry = { version: 0, clearGeneration: 0, payload: null };
+      cloudByUser.set(sub, entry);
+    }
+    return entry;
+  };
+  const makeJwt = (sub: string) => {
+    const hdr = Buffer.from(JSON.stringify({ alg: 'none', typ: 'JWT' })).toString('base64url');
+    const body = Buffer.from(JSON.stringify({ sub, exp: Math.floor(Date.now() / 1000) + 3600 })).toString('base64url');
+    return `${hdr}.${body}.sig`;
+  };
+  const subFromAuth = (headers: HeadersInit | undefined): string => {
+    const h = new Headers(headers);
+    const tok = (h.get('authorization') || '').replace(/^Bearer\s+/i, '');
+    const parts = tok.split('.');
+    return parts.length === 3 ? (JSON.parse(Buffer.from(parts[1]!, 'base64url').toString('utf8')) as { sub: string }).sub : '';
+  };
+
+  let onPostHook: ((sub: string, body: { expectedVersion?: number; payload?: Record<string, unknown> }) => Promise<Response | void> | Response | void) | null = null;
+  let losePostResponseFor: string | null = null;
+
+  const mockFetch: typeof fetch = async (input, init) => {
+    const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+    const parsed = new URL(url);
+    const method = (init?.method || 'GET').toUpperCase();
+    const sub = subFromAuth(init?.headers);
+    const c = getCloud(sub);
+    if (parsed.pathname === '/v1/client/settings-sync' && method === 'GET') {
+      return new Response(JSON.stringify({
+        version: c.version,
+        clearGeneration: c.clearGeneration,
+        updatedAt: c.version > 0 ? new Date().toISOString() : null,
+        updatedByDevice: c.version > 0 ? 'Peer' : null,
+        payload: c.payload,
+      }), { status: 200, headers: { 'content-type': 'application/json' } });
+    }
+    if (parsed.pathname === '/v1/client/settings-sync' && method === 'POST') {
+      const body = JSON.parse(String(init?.body || '{}')) as {
+        expectedVersion?: number;
+        payload?: Record<string, unknown>;
+        updatedByDevice?: string;
+      };
+      if (onPostHook) {
+        const custom = await onPostHook(sub, body);
+        if (custom) return custom;
+      }
+      if (body.expectedVersion !== undefined && body.expectedVersion !== c.version) {
+        return new Response(JSON.stringify({
+          error: 'version_conflict',
+          version: c.version,
+          clearGeneration: c.clearGeneration,
+          payload: c.payload,
+          updatedAt: new Date().toISOString(),
+          updatedByDevice: 'Peer',
+        }), { status: 409, headers: { 'content-type': 'application/json' } });
+      }
+      c.version += 1;
+      c.payload = body.payload ?? null;
+      if (losePostResponseFor === sub) {
+        losePostResponseFor = null;
+        throw new Error('simulated lost HTTP response after Relay commit');
+      }
+      return new Response(JSON.stringify({
+        version: c.version,
+        clearGeneration: c.clearGeneration,
+        updatedAt: new Date().toISOString(),
+        updatedByDevice: body.updatedByDevice ?? 'Local',
+      }), { status: 200, headers: { 'content-type': 'application/json' } });
+    }
+    if (parsed.pathname === '/v1/client/activity-sync') {
+      return new Response(JSON.stringify(
+        method === 'GET' ? { events: [], nextSeq: 0, hasMore: false, totalCount: 0 } : { accepted: 0, latestSeq: 0 },
+      ), { status: 200, headers: { 'content-type': 'application/json' } });
+    }
+    return new Response(JSON.stringify({ error: `unexpected ${method} ${url}` }), { status: 404, headers: { 'content-type': 'application/json' } });
+  };
+
+  const dataDir = path.join(dir, 'host');
+  const memDir = path.join(dataDir, 'memory');
+  const skillsDir = path.join(dataDir, 'skills');
+  fs.mkdirSync(memDir, { recursive: true });
+  fs.mkdirSync(skillsDir, { recursive: true });
+  const runtime = await createRuntime(dataDir);
+  const memory = new Memory({ user: memDir });
+  const skillsLib = new SkillLibrary({ builtin: path.join(dataDir, 'builtin'), user: skillsDir });
+  const connect = new ConnectService({
+    dataDir,
+    version: '0.16.0',
+    label: 'Host-P19',
+    getLocalOrigin: () => 'http://127.0.0.1:7726',
+    config: {
+      enabled: true,
+      relayUrl,
+      clerkPublishableKey: 'pk_test_Y2xlcmsuZXhhbXBsZS5jb20k',
+      clerkFrontendApiUrl: '',
+      clerkJwtTemplate: 'papilot-relay',
+      clerkOAuthClientId: '',
+      hostedAppUrl: '',
+    },
+    store: runtime.store,
+    getMemory: () => memory,
+    skillLibrary: skillsLib,
+    fetcher: mockFetch,
+  });
+  const app = await buildApp({
+    store: runtime.store,
+    workspace: runtime.workspace,
+    manuscripts: runtime.manuscripts,
+    changes: runtime.changes,
+    serialGit: gitQueue(),
+    dist: path.join(dataDir, 'dist'),
+    version: '0.16.0',
+    connect,
+    csrf,
+    listener: { kind: 'local', port: 7726, publicOrigin: '', owner: '' },
+  });
+  connect.bindSettingsSources({ store: runtime.store, getMemory: () => memory, skillLibrary: skillsLib });
+
+  const memFile = path.join(memDir, 'memory.md');
+  const syncFilePath = path.join(dataDir, 'connect', 'settings-sync.json');
+  const skFooObsolete = '---\nname: Foo\ndescription: Obsolete Foo.\n---\nObsolete foo content.';
+
+  try {
+    // --- 1. P1 #1 & P1 #2 (permission-based) ---
+    if (process.platform !== 'win32' && typeof process.getuid === 'function' && process.getuid() !== 0) {
+      // 1a. P1 #1: Failed skill deletion (EACCES) MUST NOT be resurrected during a 409 retry!
+      connect.clearConfirmedBrowserAccount();
+      connect.sync.resetSyncCursor();
+      const tok1 = makeJwt('user_p19_1');
+      const c1 = getCloud('user_p19_1');
+      c1.version = 1;
+      c1.payload = { schemaVersion: 1, preferences: { client: {}, server: {} }, shortcuts: { client: {} }, memory: 'm1', skills: {} };
+      fs.writeFileSync(memFile, 'm1', 'utf8');
+      const fooDir = path.join(skillsDir, 'foo');
+      fs.rmSync(fooDir, { recursive: true, force: true });
+      skillsLib.save('user', 'foo', skFooObsolete, undefined);
+      fs.chmodSync(fooDir, 0o500);
+      try {
+        await app.inject({
+          method: 'POST',
+          url: '/api/connect/sync/now',
+          headers: { host: '127.0.0.1:7726', 'x-papilot-token': csrf },
+          payload: { clerkToken: tok1, expectedUserId: 'user_p19_1', mode: 'auto', strategy: 'replace-local', activate: true },
+        });
+        // Keep fooDir 0500 (still undeletable), edit unrelated memory, push, and trigger a 409!
+        fs.writeFileSync(memFile, 'm1-edited', 'utf8');
+        let p1Count = 0;
+        onPostHook = (sub) => {
+          if (sub === 'user_p19_1' && p1Count === 0) {
+            p1Count += 1;
+            c1.version = 2;
+            c1.payload = {
+              schemaVersion: 1,
+              preferences: { client: { 'papilot:theme': 'dark' }, server: {} },
+              shortcuts: { client: {} },
+              memory: 'm1',
+              skills: {},
+            };
+          }
+        };
+        const res1 = await app.inject({
+          method: 'POST',
+          url: '/api/connect/sync/now',
+          headers: { host: '127.0.0.1:7726', 'x-papilot-token': csrf },
+          payload: { clerkToken: tok1, expectedUserId: 'user_p19_1', mode: 'push' },
+        });
+        onPostHook = null;
+        assert.equal(res1.statusCode, 200, res1.body);
+        assert.deepEqual((c1.payload as { skills?: Record<string, string> }).skills, {}, 'P1 #1: 409 retry MUST NOT resurrect undeletable obsolete skill into cloud');
+        const savedAfter1 = JSON.parse(fs.readFileSync(syncFilePath, 'utf8')) as { pendingSkillRemovals?: Array<{ id: string; kind: string }> };
+        assert.ok(savedAfter1.pendingSkillRemovals?.some(e => e.id === 'foo' && e.kind === 'remove'), 'P1 #1: Pending removal record must survive 409 retry until unlink succeeds');
+      } finally {
+        fs.chmodSync(fooDir, 0o700);
+        fs.rmSync(fooDir, { recursive: true, force: true });
+      }
+
+      // 1b. P1 #2: Acknowledged initial merge + failed disk write -> user writes REVISED -> push MUST preserve REMOTE!
+      connect.clearConfirmedBrowserAccount();
+      connect.sync.resetSyncCursor();
+      const tok2 = makeJwt('user_p19_2');
+      const c2 = getCloud('user_p19_2');
+      c2.version = 1;
+      c2.payload = { schemaVersion: 1, preferences: { client: {}, server: {} }, shortcuts: { client: {} }, memory: 'REMOTE', skills: {} };
+      fs.writeFileSync(memFile, 'LOCAL', 'utf8');
+      onPostHook = (sub) => {
+        if (sub === 'user_p19_2') {
+          onPostHook = null;
+          // Relay accepts REMOTE\n\nLOCAL, then local disk commit fails (EACCES)!
+          fs.chmodSync(memDir, 0o500);
+        }
+      };
+      try {
+        await app.inject({
+          method: 'POST',
+          url: '/api/connect/sync/now',
+          headers: { host: '127.0.0.1:7726', 'x-papilot-token': csrf },
+          payload: { clerkToken: tok2, expectedUserId: 'user_p19_2', mode: 'auto', strategy: 'merge', activate: true },
+        });
+      } finally {
+        fs.chmodSync(memDir, 0o700);
+      }
+      assert.equal((c2.payload as { memory?: string }).memory, 'REMOTE\n\nLOCAL');
+      // Restore writability, replace disk with REVISED, then push!
+      fs.writeFileSync(memFile, 'REVISED', 'utf8');
+      const res2 = await app.inject({
+        method: 'POST',
+        url: '/api/connect/sync/now',
+        headers: { host: '127.0.0.1:7726', 'x-papilot-token': csrf },
+        payload: { clerkToken: tok2, expectedUserId: 'user_p19_2', mode: 'push' },
+      });
+      assert.equal(res2.statusCode, 200, res2.body);
+      assert.equal(fs.readFileSync(memFile, 'utf8'), 'REMOTE\n\nREVISED', 'P1 #2: Failed disk write recovery must preserve unseen REMOTE alongside REVISED on disk');
+      assert.equal((c2.payload as { memory?: string }).memory, 'REMOTE\n\nREVISED', 'P1 #2: Failed disk write recovery must upload REMOTE\\n\\nREVISED to cloud');
+    }
+
+    // --- 2. P2 #3: Lost first upload to empty cloud MUST honor subsequent local clear AND local replacement ---
+    // 2a: Clear to '' after lost first upload -> '' on disk & cloud (not restored LOCAL!)
+    connect.clearConfirmedBrowserAccount();
+    connect.sync.resetSyncCursor();
+    const tok3a = makeJwt('user_p19_3a');
+    const c3a = getCloud('user_p19_3a');
+    fs.writeFileSync(memFile, 'LOCAL', 'utf8');
+    losePostResponseFor = 'user_p19_3a';
+    await app.inject({
+      method: 'POST',
+      url: '/api/connect/sync/now',
+      headers: { host: '127.0.0.1:7726', 'x-papilot-token': csrf },
+      payload: { clerkToken: tok3a, expectedUserId: 'user_p19_3a', mode: 'auto', strategy: 'merge', activate: true },
+    });
+    assert.equal((c3a.payload as { memory?: string }).memory, 'LOCAL');
+    fs.writeFileSync(memFile, '', 'utf8');
+    const retry3a = await app.inject({
+      method: 'POST',
+      url: '/api/connect/sync/now',
+      headers: { host: '127.0.0.1:7726', 'x-papilot-token': csrf },
+      payload: { clerkToken: tok3a, expectedUserId: 'user_p19_3a', mode: 'auto', strategy: 'merge', activate: true },
+    });
+    assert.equal(retry3a.statusCode, 200, retry3a.body);
+    assert.equal(fs.readFileSync(memFile, 'utf8'), '', 'P2 #3a: Clearing memory after lost first empty-cloud upload must stay empty on disk');
+    assert.equal((c3a.payload as { memory?: string }).memory, '', 'P2 #3a: Clearing memory after lost first empty-cloud upload must clear cloud');
+
+    // 2b: Replace with REVISED after lost first upload -> REVISED (not LOCAL\n\nREVISED!)
+    connect.clearConfirmedBrowserAccount();
+    connect.sync.resetSyncCursor();
+    const tok3b = makeJwt('user_p19_3b');
+    const c3b = getCloud('user_p19_3b');
+    fs.writeFileSync(memFile, 'LOCAL', 'utf8');
+    losePostResponseFor = 'user_p19_3b';
+    await app.inject({
+      method: 'POST',
+      url: '/api/connect/sync/now',
+      headers: { host: '127.0.0.1:7726', 'x-papilot-token': csrf },
+      payload: { clerkToken: tok3b, expectedUserId: 'user_p19_3b', mode: 'auto', strategy: 'merge', activate: true },
+    });
+    fs.writeFileSync(memFile, 'REVISED', 'utf8');
+    const retry3b = await app.inject({
+      method: 'POST',
+      url: '/api/connect/sync/now',
+      headers: { host: '127.0.0.1:7726', 'x-papilot-token': csrf },
+      payload: { clerkToken: tok3b, expectedUserId: 'user_p19_3b', mode: 'auto', strategy: 'merge', activate: true },
+    });
+    assert.equal(retry3b.statusCode, 200, retry3b.body);
+    assert.equal(fs.readFileSync(memFile, 'utf8'), 'REVISED', 'P2 #3b: Replacing memory after lost first empty-cloud upload must NOT resurrect LOCAL');
+    assert.equal((c3b.payload as { memory?: string }).memory, 'REVISED');
+
+    // --- 3. P2 #4: Simultaneous peer append (PEER) + local replacement (REVISED) after lost POST -> REMOTE\n\nPEER\n\nREVISED ---
+    connect.clearConfirmedBrowserAccount();
+    connect.sync.resetSyncCursor();
+    const tok4 = makeJwt('user_p19_4');
+    const c4 = getCloud('user_p19_4');
+    c4.version = 1;
+    c4.payload = { schemaVersion: 1, preferences: { client: {}, server: {} }, shortcuts: { client: {} }, memory: 'REMOTE', skills: {} };
+    fs.writeFileSync(memFile, 'LOCAL', 'utf8');
+    losePostResponseFor = 'user_p19_4';
+    await app.inject({
+      method: 'POST',
+      url: '/api/connect/sync/now',
+      headers: { host: '127.0.0.1:7726', 'x-papilot-token': csrf },
+      payload: { clerkToken: tok4, expectedUserId: 'user_p19_4', mode: 'auto', strategy: 'merge', activate: true },
+    });
+    // Peer appends PEER to cloud AND user replaces disk with REVISED!
+    c4.version += 1;
+    c4.payload = { schemaVersion: 1, preferences: { client: {}, server: {} }, shortcuts: { client: {} }, memory: 'REMOTE\n\nLOCAL\n\nPEER', skills: {} };
+    fs.writeFileSync(memFile, 'REVISED', 'utf8');
+    const retry4 = await app.inject({
+      method: 'POST',
+      url: '/api/connect/sync/now',
+      headers: { host: '127.0.0.1:7726', 'x-papilot-token': csrf },
+      payload: { clerkToken: tok4, expectedUserId: 'user_p19_4', mode: 'auto', strategy: 'merge', activate: true },
+    });
+    assert.equal(retry4.statusCode, 200, retry4.body);
+    assert.equal(fs.readFileSync(memFile, 'utf8'), 'REMOTE\n\nPEER\n\nREVISED', 'P2 #4: Simultaneous peer append + local replacement must drop superseded LOCAL on disk');
+    assert.equal((c4.payload as { memory?: string }).memory, 'REMOTE\n\nPEER\n\nREVISED', 'P2 #4: Simultaneous peer append + local replacement must upload REMOTE\\n\\nPEER\\n\\nREVISED');
+
+    // --- 4. Strict expectedUserId-only requirement on /api/connect/oauth/user & updateCachedUser ---
+    (connect.oauth as unknown as {
+      account: {
+        accessToken: string;
+        refreshToken: string;
+        expiresAt: number;
+        user: { id: string; name: string; email: string; imageUrl: string };
+      } | null;
+    }).account = {
+      accessToken: 'tok-b',
+      refreshToken: 'ref-b',
+      expiresAt: Date.now() + 3600_000,
+      user: { id: 'user_B', name: 'Account B', email: 'b@example.com', imageUrl: '' },
+    };
+    const bareIdOnly = await app.inject({
+      method: 'POST',
+      url: '/api/connect/oauth/user',
+      headers: { host: '127.0.0.1:7726', 'x-papilot-token': csrf },
+      payload: { id: 'user_B', name: 'Should Reject' },
+    });
+    assert.equal(bareIdOnly.statusCode, 400, 'Pass 19: /connect/oauth/user must require expectedUserId (not bare id)');
+    assert.throws(() => connect.oauth.updateCachedUser({ name: 'X' }, ''), /Sign in/);
+  } finally {
+    onPostHook = null;
+    losePostResponseFor = null;
+    await connect.close();
+    await app.close();
+    await runtime.workspace.close();
+    runtime.store.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

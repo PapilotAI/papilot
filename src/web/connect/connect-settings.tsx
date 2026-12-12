@@ -136,27 +136,30 @@ export function ConnectSettings({
   const getRelayTokenRef = useRef(auth.getRelayToken);
   getRelayTokenRef.current = auth.getRelayToken;
 
+  const lastEnvOwnerRef = useRef<string | null>(null);
+
   const loadEnvironments = useCallback(async (options?: { silentError?: boolean }) => {
     if (!auth.signedIn || !connect.relayUrl) return;
+    const initiatingUserId = auth.user?.id ?? null;
     const seq = ++envLoadSeqRef.current;
     setEnvLoading(true);
     try {
-      const clerkToken = await getRelayTokenRef.current(connect.clerkJwtTemplate);
+      const clerkToken = await getRelayTokenRef.current(connect.clerkJwtTemplate, initiatingUserId ?? undefined);
       const [list, limit] = await Promise.all([
         listRelayEnvironments(connect.relayUrl, clerkToken),
         getRelayTunnelLimit(connect.relayUrl, clerkToken),
       ]);
-      if (envLoadSeqRef.current !== seq) return;
+      if (envLoadSeqRef.current !== seq || activeUserIdRef.current !== initiatingUserId) return;
       setEnvironments(list);
       setTunnelLimit(limit);
       setEnvLoaded(true);
     } catch (e) {
-      if (envLoadSeqRef.current !== seq) return;
+      if (envLoadSeqRef.current !== seq || activeUserIdRef.current !== initiatingUserId) return;
       if (!options?.silentError) setError(e instanceof Error ? e.message : String(e));
     } finally {
       if (envLoadSeqRef.current === seq) setEnvLoading(false);
     }
-  }, [auth.signedIn, connect.relayUrl, connect.clerkJwtTemplate]);
+  }, [auth.signedIn, auth.user?.id, connect.relayUrl, connect.clerkJwtTemplate]);
 
   useEffect(() => {
     if (auth.signedIn) {
@@ -166,6 +169,13 @@ export function ConnectSettings({
   }, [auth.signedIn]);
 
   useEffect(() => {
+    const currentOwner = auth.signedIn ? (auth.user?.id ?? null) : null;
+    if (lastEnvOwnerRef.current !== currentOwner) {
+      lastEnvOwnerRef.current = currentOwner;
+      setEnvironments([]);
+      setEnvLoaded(false);
+      setTunnelLimit(DEFAULT_MANAGED_TUNNEL_LIMIT);
+    }
     if (auth.signedIn && connect.enabled) {
       void loadEnvironments();
     } else {

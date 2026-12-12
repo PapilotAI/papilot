@@ -25,9 +25,11 @@ export function ConnectEnvironmentSwitcher({
 
   const activeRemote = connect.activeRemote ?? null;
 
+  const activeAccountId = auth.user?.id ?? null;
+
   useEffect(() => {
+    setEnvironments([]);
     if (!connect.enabled || connect.remote || !auth.loaded || !auth.signedIn || !connect.relayUrl) {
-      setEnvironments([]);
       return;
     }
     let cancelled = false;
@@ -37,7 +39,7 @@ export function ConnectEnvironmentSwitcher({
       const run = ++seq;
       lastFetchAt = Date.now();
       try {
-        const token = await auth.getRelayToken(connect.clerkJwtTemplate);
+        const token = await auth.getRelayToken(connect.clerkJwtTemplate, activeAccountId ?? undefined);
         const list = await listRelayEnvironments(connect.relayUrl, token);
         if (!cancelled && run === seq) setEnvironments(list);
       } catch {
@@ -56,7 +58,7 @@ export function ConnectEnvironmentSwitcher({
       window.removeEventListener('papilot:connect-environments-changed', onChanged);
       window.removeEventListener('focus', onFocus);
     };
-  }, [connect.enabled, connect.remote, connect.linked, connect.relayUrl, connect.clerkJwtTemplate, auth.loaded, auth.signedIn, auth.getRelayToken]);
+  }, [connect.enabled, connect.remote, connect.linked, connect.relayUrl, connect.clerkJwtTemplate, auth.loaded, auth.signedIn, activeAccountId, auth.getRelayToken]);
 
   if (!connect.enabled || connect.remote) return null;
   const remoteChoices = environments.filter(
