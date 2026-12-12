@@ -3,6 +3,7 @@ import { errorText, t } from './i18n.ts';
 let activeEnvironmentId = '';
 let offlineMutationsBlockedReason = '';
 let switchingMutationsBlockedReason = '';
+let switchingMutationsBlockToken = 0;
 
 export function getActiveEnvironmentId(): string {
   return activeEnvironmentId;
@@ -16,8 +17,16 @@ export function setOfflineMutationsBlocked(reason: string): void {
   offlineMutationsBlockedReason = reason;
 }
 
-export function setSwitchingMutationsBlocked(reason: string): void {
-  switchingMutationsBlockedReason = reason;
+export function setSwitchingMutationsBlocked(reason: string, ownerToken?: number): number {
+  if (reason) {
+    switchingMutationsBlockToken += 1;
+    switchingMutationsBlockedReason = reason;
+    return switchingMutationsBlockToken;
+  }
+  if (ownerToken === undefined || ownerToken === switchingMutationsBlockToken) {
+    switchingMutationsBlockedReason = '';
+  }
+  return switchingMutationsBlockToken;
 }
 
 async function parseResponseJson(response: Response): Promise<any> {

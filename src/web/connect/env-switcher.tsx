@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { ConnectState } from '../../shared.ts';
 import { setSwitchingMutationsBlocked } from '../api.ts';
 import { ActionMenu, type MenuAction } from '../action-menu.tsx';
@@ -22,10 +22,19 @@ export function ConnectEnvironmentSwitcher({
   const auth = useConnectAuth();
   const [environments, setEnvironments] = useState<RelayEnvironmentRecord[]>([]);
   const [switching, setSwitching] = useState(false);
+  const switchOpGenRef = useRef(0);
 
   const activeRemote = connect.activeRemote ?? null;
 
   const activeAccountId = auth.user?.id ?? null;
+  const activeAccountRef = useRef<string | null>(activeAccountId);
+  activeAccountRef.current = activeAccountId;
+
+  useEffect(() => {
+    switchOpGenRef.current += 1;
+    setSwitching(false);
+    return () => { switchOpGenRef.current += 1; };
+  }, [activeAccountId, connect.remote]);
 
   useEffect(() => {
     setEnvironments([]);
@@ -68,28 +77,41 @@ export function ConnectEnvironmentSwitcher({
 
   async function switchTo(environmentId: string | null) {
     if (switching) return;
+    const initiatingUserId = activeAccountId;
+    const opGen = switchOpGenRef.current;
+    const isSameUser = () => switchOpGenRef.current === opGen && (!initiatingUserId || activeAccountRef.current === initiatingUserId);
     setSwitching(true);
-    setSwitchingMutationsBlocked(t('Switching computers…'));
+    const blockToken = setSwitchingMutationsBlocked(t('Switching computers…'));
     try {
       let clerkToken = '';
       if (environmentId && auth.signedIn) {
         try {
-          clerkToken = await auth.getRelayToken(connect.clerkJwtTemplate, auth.user?.id);
+          clerkToken = await auth.getRelayToken(connect.clerkJwtTemplate, initiatingUserId ?? undefined);
         } catch (tokenErr) {
           if (isAccountChangedError(tokenErr)) throw tokenErr;
         }
       }
+      if (!isSameUser()) {
+        setSwitchingMutationsBlocked('', blockToken);
+        return;
+      }
       await api('/connect/remote/switch', {
         environmentId,
         ...(clerkToken ? { clerkToken } : {}),
-        ...(environmentId && auth.user?.id ? { expectedUserId: auth.user.id } : {}),
+        ...(environmentId && initiatingUserId ? { expectedUserId: initiatingUserId } : {}),
       });
+      if (!isSameUser()) {
+        setSwitchingMutationsBlocked('', blockToken);
+        return;
+      }
       setActiveRemoteScope(environmentId);
       window.location.reload();
     } catch (error) {
-      setSwitchingMutationsBlocked('');
-      setSwitching(false);
-      onError?.(error);
+      setSwitchingMutationsBlocked('', blockToken);
+      if (isSameUser()) {
+        setSwitching(false);
+        onError?.(error);
+      }
     }
   }
 

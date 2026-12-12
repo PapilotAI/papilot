@@ -28,6 +28,8 @@ import {
   clearCloudSync,
   ensureAccountTransitionReady,
   previewCloudSync,
+  readClientSyncOwner,
+  readLastServerSyncOwner,
   runSettingsSync,
   type ClientSyncStrategy,
   type CloudSyncPreview,
@@ -189,6 +191,7 @@ export function ConnectSettings({
       syncPreviewSeqRef.current += 1;
       ownerOpGenRef.current += 1;
       setPendingEnablePreview(null);
+      setPendingCleanup(readPendingConnectCleanup());
       setBusy('');
       setConfirmClearSync(false);
       setConfirmRemoveId('');
@@ -203,6 +206,7 @@ export function ConnectSettings({
     syncPreviewSeqRef.current += 1;
     ownerOpGenRef.current += 1;
     setPendingEnablePreview(null);
+    setPendingCleanup(readPendingConnectCleanup());
     setBusy('');
     setConfirmClearSync(false);
     setConfirmRemoveId('');
@@ -237,6 +241,13 @@ export function ConnectSettings({
       && (!auth.signedIn || !pendingCleanup.accountId || pendingCleanup.accountId === auth.user?.id)
         ? pendingCleanup
         : null;
+    const initiatingAccountId = matchingPending?.accountId ?? auth.user?.id ?? null;
+    const canReportOutcome = () => {
+      if (ownerOpGenRef.current === opGen) return true;
+      if (activeUserIdRef.current !== null) return false;
+      const liveOwner = readClientSyncOwner() ?? readLastServerSyncOwner();
+      return !initiatingAccountId || !liveOwner || liveOwner === initiatingAccountId;
+    };
     try {
       if (fromPendingBanner && pendingCleanup && auth.signedIn && pendingCleanup.accountId && pendingCleanup.accountId !== auth.user?.id) {
         // Never apply a previous account's failed sign-out/unlink to a newly signed-in account.
@@ -249,16 +260,16 @@ export function ConnectSettings({
         api,
         auth,
         reason: matchingPending?.reason ?? 'signout',
-        accountId: matchingPending?.accountId ?? auth.user?.id ?? null,
+        accountId: initiatingAccountId,
         initialSteps: matchingPending?.steps,
       });
       clearedRemoteCookie = result.clearedRemoteCookie;
-      if (ownerOpGenRef.current === opGen) {
-        setPendingCleanup(null);
+      if (canReportOutcome()) {
+        setPendingCleanup(readPendingConnectCleanup());
       }
     } catch (e) {
       clearedRemoteCookie = Boolean((e as { clearedRemoteCookie?: boolean })?.clearedRemoteCookie);
-      if (ownerOpGenRef.current === opGen) {
+      if (canReportOutcome()) {
         setPendingCleanup(readPendingConnectCleanup());
         setError(e instanceof Error ? e.message : String(e));
       }
@@ -268,7 +279,7 @@ export function ConnectSettings({
         setActiveRemoteScope(null);
         window.location.reload();
       } else {
-        if (!connect.remote && ownerOpGenRef.current === opGen) await onChanged().catch(() => undefined);
+        if (!connect.remote && canReportOutcome()) await onChanged().catch(() => undefined);
         if (ownerOpGenRef.current === opGen) setBusy('');
       }
     }
@@ -547,29 +558,42 @@ export function ConnectSettings({
   }
 
   async function switchToEnvironment(environmentId: string | null) {
+    const initiatingUserId = auth.user?.id ?? null;
+    const opGen = ownerOpGenRef.current;
+    const isSameUser = () => ownerOpGenRef.current === opGen && (!initiatingUserId || activeUserIdRef.current === initiatingUserId);
     setBusy(environmentId ? `switch:${environmentId}` : 'switch:local');
     setError('');
-    setSwitchingMutationsBlocked(t('Switching computers…'));
+    const blockToken = setSwitchingMutationsBlocked(t('Switching computers…'));
     try {
       let clerkToken = '';
       if (environmentId && auth.signedIn) {
         try {
-          clerkToken = await auth.getRelayToken(connect.clerkJwtTemplate, auth.user?.id);
+          clerkToken = await auth.getRelayToken(connect.clerkJwtTemplate, initiatingUserId ?? undefined);
         } catch (tokenErr) {
           if (isAccountChangedError(tokenErr)) throw tokenErr;
         }
       }
+      if (!isSameUser()) {
+        setSwitchingMutationsBlocked('', blockToken);
+        return;
+      }
       await api('/connect/remote/switch', {
         environmentId,
         ...(clerkToken ? { clerkToken } : {}),
-        ...(environmentId && auth.user?.id ? { expectedUserId: auth.user.id } : {}),
+        ...(environmentId && initiatingUserId ? { expectedUserId: initiatingUserId } : {}),
       });
+      if (!isSameUser()) {
+        setSwitchingMutationsBlocked('', blockToken);
+        return;
+      }
       setActiveRemoteScope(environmentId);
       window.location.reload();
     } catch (e) {
-      setSwitchingMutationsBlocked('');
-      setError(e instanceof Error ? e.message : String(e));
-      setBusy('');
+      setSwitchingMutationsBlocked('', blockToken);
+      if (isSameUser()) {
+        setError(e instanceof Error ? e.message : String(e));
+        setBusy('');
+      }
     }
   }
 

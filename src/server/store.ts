@@ -105,10 +105,22 @@ export class Store extends EventEmitter {
     return row ? JSON.parse(row.data) as Task : undefined;
   }
   projectByPath(p: string) { return this.projects().find(project => project.path === p); }
-  saveProject(p: Project) { this.db.prepare('INSERT INTO projects VALUES(?,?,?) ON CONFLICT(id) DO UPDATE SET path=excluded.path,data=excluded.data').run(p.id, p.path, JSON.stringify(p)); this.emit('change'); }
+  saveProject(p: Project) {
+    const prev = this.db.prepare('SELECT data FROM projects WHERE id=?').get(p.id) as { data: string } | undefined;
+    const prevName = prev ? (JSON.parse(prev.data) as Project).name : undefined;
+    this.db.prepare('INSERT INTO projects VALUES(?,?,?) ON CONFLICT(id) DO UPDATE SET path=excluded.path,data=excluded.data').run(p.id, p.path, JSON.stringify(p));
+    if (prevName !== undefined && prevName !== p.name) {
+      const invalidated = this.db.prepare(
+        'DELETE FROM activity_sync_ledger WHERE key IN (SELECT key FROM activity_events WHERE project_id=? AND source_account_id IS NULL)',
+      ).run(p.id).changes;
+      if (invalidated > 0) this.emit('activity-change');
+    }
+    this.emit('change');
+  }
   removeProject(id: string) {
     this.project(id);
     const tasks = (this.db.prepare('SELECT id FROM tasks WHERE project_id=?').all(id) as { id: string }[]).map(row => row.id);
+    let invalidatedActivity = 0;
     this.transaction(() => {
       // Only Papilot records are removed. Never finish review tasks or touch their files.
       this.db.prepare('INSERT OR IGNORE INTO deleted_tasks SELECT id, ? FROM tasks WHERE project_id=?').run(Date.now(), id);
@@ -118,9 +130,13 @@ export class Store extends EventEmitter {
       const clearPrefix = `annotation-clear:${id}:`;
       this.db.prepare('DELETE FROM settings WHERE substr(key,1,?)=?').run(clearPrefix.length, clearPrefix);
       for (const table of ['tasks', 'annotations', 'anchor_sources']) this.db.prepare(`DELETE FROM ${table} WHERE project_id=?`).run(id);
+      invalidatedActivity = Number(this.db.prepare(
+        'DELETE FROM activity_sync_ledger WHERE key IN (SELECT key FROM activity_events WHERE project_id=? AND source_account_id IS NULL)',
+      ).run(id).changes);
       this.db.prepare('DELETE FROM projects WHERE id=?').run(id);
     });
     for (const task of tasks) this.itemRevisions.delete(task);
+    if (invalidatedActivity > 0) this.emit('activity-change');
     this.emit('change');
   }
   // What the author wrote and decided in a paper's other tasks, newest first (see memory-learning.ts).
@@ -328,17 +344,25 @@ export class Store extends EventEmitter {
   ): Array<{ event: ActivityEventRow; fingerprint: string }> {
     // Only locally authored events (source_account_id IS NULL) are eligible for upload;
     // rows imported from another account are never uploaded into the current account.
+    // Compare stored ledger fingerprints against the freshly calculated fingerprint so
+    // metadata changes (e.g. project renames) always match `importSyncedActivityEvents`'s
+    // dirty check and stay eligible for upload.
     const rows = this.db.prepare(
-      `SELECT e.key, e.at, e.kind, e.project_id, e.task_id, e.agent, e.model, e.undone_at, e.data
+      `SELECT e.key, e.at, e.kind, e.project_id, e.task_id, e.agent, e.model, e.undone_at, e.data, l.fingerprint AS synced_fingerprint
        FROM activity_events e
        LEFT JOIN activity_sync_ledger l ON l.account_id = ? AND l.key = e.key
-       WHERE e.source_account_id IS NULL AND l.key IS NULL
+       WHERE e.source_account_id IS NULL
        ORDER BY e.at ASC, e.rowid ASC`,
-    ).all(accountId) as ActivityRow[];
-    return rows.map(row => {
+    ).all(accountId) as (ActivityRow & { synced_fingerprint: string | null })[];
+    const unsynced: Array<{ event: ActivityEventRow; fingerprint: string }> = [];
+    for (const row of rows) {
       const event = activityEventRow(row);
-      return { event, fingerprint: fingerprintOf(event) };
-    });
+      const fingerprint = fingerprintOf(event);
+      if (row.synced_fingerprint === null || row.synced_fingerprint !== fingerprint) {
+        unsynced.push({ event, fingerprint });
+      }
+    }
+    return unsynced;
   }
   markActivitySynced(
     entries: ReadonlyArray<{ key: string; fingerprint: string }>,
@@ -362,7 +386,7 @@ export class Store extends EventEmitter {
   }
   importSyncedActivityEvents(
     events: ReadonlyArray<ActivityEventRow>,
-    fingerprintOf: (event: ActivityEventRow) => string,
+    fingerprintOf: (event: ActivityEventRow, source?: 'local' | 'remote') => string,
     accountId = '',
   ): number {
     if (!events.length) return 0;
@@ -392,11 +416,11 @@ export class Store extends EventEmitter {
       for (const incoming of events) {
         const existingRow = selectExisting.get(incoming.key) as (ActivityRow & { source_account_id: string | null }) | undefined;
         const existing = existingRow ? activityEventRow(existingRow) : null;
-        const nextFingerprint = fingerprintOf(incoming);
-        const existingFingerprint = existing ? fingerprintOf(existing) : null;
+        const nextFingerprint = fingerprintOf(incoming, 'remote');
+        const existingFingerprint = existing ? fingerprintOf(existing, 'local') : null;
         if (existing) {
           const ledgerRow = selectLedger.get(accountId, incoming.key) as { fingerprint: string } | undefined;
-          const localDirty = !ledgerRow || ledgerRow.fingerprint !== existingFingerprint;
+          const localDirty = existingRow?.source_account_id === null && (!ledgerRow || ledgerRow.fingerprint !== existingFingerprint);
           // Never overwrite an unsynced local modification/undo/clear with an older cloud copy;
           // keep the row dirty so the push step uploads the newer local state.
           if (localDirty && existingFingerprint !== nextFingerprint) {

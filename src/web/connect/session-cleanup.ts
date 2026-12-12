@@ -109,13 +109,29 @@ export async function signOutConnectSession({
   initialSteps?: PendingConnectCleanup['steps'];
 }): Promise<{ clearedRemoteCookie: boolean }> {
   let clearedRemoteCookie = false;
+  let switchingBlockToken: number | undefined;
   const resolvedAccountId = accountId ?? auth.user?.id ?? null;
-  const initialBrowserOwner = readClientSyncOwner();
   const steps: PendingConnectCleanup['steps'] = { ...(initialSteps ?? {}) };
   const cleanupErrors: Error[] = [];
   const isDeviceOAuth = !connect.remote && !canUseBrowserClerk(connect.clerkPublishableKey);
+  const assertNotTakenOverByOtherAccount = () => {
+    const currentBrowserOwner = readClientSyncOwner();
+    if (
+      resolvedAccountId
+      && (
+        (auth.user?.id && auth.user.id !== resolvedAccountId)
+        || (currentBrowserOwner && currentBrowserOwner !== resolvedAccountId)
+      )
+    ) {
+      throw Object.assign(
+        new Error(t('The signed-in Papilot Connect account changed. Refresh and try again.')),
+        { status: 409 },
+      );
+    }
+  };
 
   try {
+    assertNotTakenOverByOtherAccount();
     if (connect.remote) {
       try {
         const res = await fetch('/api/connect/logout', { method: 'POST', credentials: 'same-origin' });
@@ -129,19 +145,7 @@ export async function signOutConnectSession({
         cleanupErrors.push(error instanceof Error ? error : new Error(String(error)));
       }
       if (auth.signedIn) {
-        const currentBrowserOwner = readClientSyncOwner();
-        if (
-          resolvedAccountId
-          && (
-            (auth.user?.id && auth.user.id !== resolvedAccountId)
-            || (currentBrowserOwner && currentBrowserOwner !== initialBrowserOwner && currentBrowserOwner !== resolvedAccountId)
-          )
-        ) {
-          throw Object.assign(
-            new Error(t('The signed-in Papilot Connect account changed. Refresh and try again.')),
-            { status: 409 },
-          );
-        }
+        assertNotTakenOverByOtherAccount();
         steps.authSignedOut = false;
         try {
           await auth.signOut(resolvedAccountId ?? undefined);
@@ -157,7 +161,7 @@ export async function signOutConnectSession({
       const needsServerSignOut = auth.signedIn || !steps.authSignedOut || !steps.syncReset || !steps.unlinked || !steps.proxyCleared;
       if (needsServerSignOut) {
         if (connect.activeRemote) {
-          setSwitchingMutationsBlocked(t('Switching computers…'));
+          switchingBlockToken = setSwitchingMutationsBlocked(t('Switching computers…'));
         }
         try {
           if (auth.signedIn) {
@@ -185,7 +189,10 @@ export async function signOutConnectSession({
               steps.proxyCleared = true;
               clearedRemoteCookie = true;
             } catch (switchErr) {
-              setSwitchingMutationsBlocked('');
+              if (switchingBlockToken !== undefined) {
+                setSwitchingMutationsBlocked('', switchingBlockToken);
+                switchingBlockToken = undefined;
+              }
               cleanupErrors.push(switchErr instanceof Error ? switchErr : new Error(String(switchErr)));
             }
           }
@@ -206,7 +213,7 @@ export async function signOutConnectSession({
       try {
         if (api) {
           if (connect.activeRemote && !steps.proxyCleared) {
-            setSwitchingMutationsBlocked(t('Switching computers…'));
+            switchingBlockToken = setSwitchingMutationsBlocked(t('Switching computers…'));
           }
           try {
             const res = await api<BeginSignOutResponse>('/connect/sign-out', {
@@ -236,8 +243,9 @@ export async function signOutConnectSession({
             if (isAccountChangedError(error)) {
               throw error;
             }
-            if (connect.activeRemote && !clearedRemoteCookie) {
-              setSwitchingMutationsBlocked('');
+            if (connect.activeRemote && !clearedRemoteCookie && switchingBlockToken !== undefined) {
+              setSwitchingMutationsBlocked('', switchingBlockToken);
+              switchingBlockToken = undefined;
             }
             cleanupErrors.push(error instanceof Error ? error : new Error(String(error)));
           }
@@ -246,19 +254,7 @@ export async function signOutConnectSession({
         // whenever live `auth.signedIn` is true (ignoring any stale cached `authSignedOut`
         // flag from an earlier attempt before the user signed back in).
         if (auth.signedIn) {
-          const currentBrowserOwner = readClientSyncOwner();
-          if (
-            resolvedAccountId
-            && (
-              (auth.user?.id && auth.user.id !== resolvedAccountId)
-              || (currentBrowserOwner && currentBrowserOwner !== initialBrowserOwner && currentBrowserOwner !== resolvedAccountId)
-            )
-          ) {
-            throw Object.assign(
-              new Error(t('The signed-in Papilot Connect account changed. Refresh and try again.')),
-              { status: 409 },
-            );
-          }
+          assertNotTakenOverByOtherAccount();
           steps.authSignedOut = false;
           try {
             await auth.signOut(resolvedAccountId ?? undefined);
@@ -296,7 +292,10 @@ export async function signOutConnectSession({
     }
     return { clearedRemoteCookie };
   } catch (error) {
-    if (!clearedRemoteCookie) setSwitchingMutationsBlocked('');
+    if (!clearedRemoteCookie && switchingBlockToken !== undefined) {
+      setSwitchingMutationsBlocked('', switchingBlockToken);
+      switchingBlockToken = undefined;
+    }
     const err = error instanceof Error ? error : new Error(String(error));
     const currentBrowserOwner = readClientSyncOwner();
     const lastServerOwner = readLastServerSyncOwner();

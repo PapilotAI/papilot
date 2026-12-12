@@ -1,12 +1,12 @@
 import { useCallback, useEffect, useId, useRef, useState, type FormEvent } from 'react';
 import type { ConnectState } from '../../shared.ts';
 import {
-  clearPendingConnectCleanup,
   readPendingConnectCleanup,
   savePendingConnectCleanup,
   signOutConnectSession,
   type ConnectApi,
 } from './connect-settings.tsx';
+import { readClientSyncOwner, readLastServerSyncOwner } from './settings-sync.ts';
 import { ActionMenu, type MenuAction } from '../action-menu.tsx';
 import { initialsFor } from '../host-account-menu.tsx';
 import { t, tn } from '../i18n.ts';
@@ -513,7 +513,9 @@ export function AccountSettingsPage({
         await deleteRelayAccount(connect.relayUrl, token);
         initialSteps = { relayDeleted: true };
         const latestPending = readPendingConnectCleanup();
-        if (!latestPending || !latestPending.accountId || latestPending.accountId === expectedAccountId) {
+        const currentOwner = readClientSyncOwner() ?? readLastServerSyncOwner();
+        const otherAccountActive = Boolean(expectedAccountId && currentOwner && currentOwner !== expectedAccountId);
+        if (!otherAccountActive && (!latestPending || !latestPending.accountId || latestPending.accountId === expectedAccountId)) {
           savePendingConnectCleanup({
             reason: 'delete-account',
             accountId: expectedAccountId,
@@ -533,9 +535,6 @@ export function AccountSettingsPage({
         initialSteps,
       });
       clearedRemoteCookie = result.clearedRemoteCookie;
-      if (isCurrent()) {
-        clearPendingConnectCleanup();
-      }
       if (!clearedRemoteCookie && isCurrent()) {
         await onChanged().catch(() => undefined);
         if (isCurrent()) onBackRef.current();
