@@ -513,7 +513,59 @@ export interface HostChrome {
   logoutUrl?: string;
   user?: HostUser;
 }
-export interface Snapshot { projects: Project[]; manuscriptNoteCounts?: Record<string, number>; tasks: Task[]; pinnedTaskIds?: string[]; requests: PendingRequest[]; runtime: RuntimeStatus; runtimes?: Partial<Record<AgentId, RuntimeStatus>>; allowedAgents?: AgentId[]; singlePaper?: true; host?: HostChrome; version: string; gitAvailable?: boolean; overleaf?: OverleafState }
+export interface ConnectTunnelInfo {
+  state: 'disabled' | 'missing' | 'starting' | 'connected' | 'error';
+  pid: number | null;
+  protocol: string | null;
+  readyConnections: number;
+  tunnelId: string | null;
+  tunnelName: string | null;
+  error: string | null;
+  cloudflared:
+    | { available: true; executablePath: string; source: 'override' | 'managed' | 'path'; version: string | null }
+    | { available: false; supported: boolean; reason: string };
+}
+
+export interface ConnectSettingsSyncScopes {
+  preferences: boolean;
+  shortcuts: boolean;
+  quickNotes: boolean;
+  memory: boolean;
+  skills: boolean;
+  statistics: boolean;
+}
+
+export interface ConnectSettingsSyncState {
+  enabled: boolean;
+  scopes: ConnectSettingsSyncScopes;
+  version: number;
+  lastSyncedAt: string | null;
+  lastSyncedByDevice: string | null;
+  lastError: string | null;
+}
+
+export interface ConnectState {
+  enabled: boolean;
+  environmentId: string;
+  label: string;
+  clerkPublishableKey: string;
+  clerkJwtTemplate: string;
+  relayUrl: string;
+  hostedAppUrl: string;
+  linked: boolean;
+  linkRevoked: boolean;
+  cloudUserId: string | null;
+  linkedAt: string | null;
+  tunnelUrl: string | null;
+  tunnelHostname: string | null;
+  activeSessions: number;
+  tunnel: ConnectTunnelInfo;
+  sync?: ConnectSettingsSyncState;
+  remote?: boolean;
+  activeRemote?: { environmentId: string; label: string } | null;
+}
+
+export interface Snapshot { projects: Project[]; manuscriptNoteCounts?: Record<string, number>; tasks: Task[]; pinnedTaskIds?: string[]; requests: PendingRequest[]; runtime: RuntimeStatus; runtimes?: Partial<Record<AgentId, RuntimeStatus>>; allowedAgents?: AgentId[]; singlePaper?: true; host?: HostChrome; connect?: ConnectState; version: string; gitAvailable?: boolean; overleaf?: OverleafState }
 // Live synchronization of a paper folder with an Overleaf project. A conflict
 // is a passage (or whole file) both sides changed while Papilot was away:
 // Overleaf's version stayed, and the author's can be put back.

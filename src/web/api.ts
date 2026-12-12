@@ -12,7 +12,7 @@ export async function requestApi<T = any>(route: string, token: string, body?: u
     signal,
     ...(priority ? { priority } : {}),
   });
-  const value = await response.json();
+  const value = await response.json().catch(() => ({}));
   // An Overleaf request that needs a sign-in names the server to sign in to.
   if (!response.ok) throw Object.assign(new Error(value.error ? errorText(value.error, value.errorValues) : t('Request failed. Please try again.')), { status: response.status }, typeof value.signIn === 'string' ? { signIn: value.signIn } : {});
   return value;
@@ -23,7 +23,18 @@ export async function requestApi<T = any>(route: string, token: string, body?: u
 export async function requestState<T>(token: string, tag: string, signal?: AbortSignal): Promise<{ value: T | null; tag: string }> {
   const response = await fetch('/api/state', { headers: { 'X-Papilot-Token': token, ...(tag ? { 'If-None-Match': tag } : {}) }, cache: 'no-store', signal });
   if (response.status === 304) return { value: null, tag };
-  const value = await response.json();
-  if (!response.ok) throw new Error(value.error ? errorText(value.error) : t('Request failed. Please try again.'));
+  const value = await response.json().catch(() => ({}));
+  if (!response.ok) {
+    throw Object.assign(
+      new Error(value.error ? errorText(value.error) : t('Request failed. Please try again.')),
+      {
+        status: response.status,
+        ...(value.connectAuthRequired ? { connectAuthRequired: true } : {}),
+        ...(value.remoteEnvironmentOffline ? { remoteEnvironmentOffline: true } : {}),
+        ...(typeof value.csrf === 'string' && value.csrf ? { csrf: value.csrf } : {}),
+        ...(value.activeRemote && typeof value.activeRemote === 'object' ? { activeRemote: value.activeRemote } : {}),
+      },
+    );
+  }
   return { value, tag: response.headers.get('ETag') || '' };
 }

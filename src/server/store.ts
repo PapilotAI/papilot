@@ -37,6 +37,7 @@ export class Store extends EventEmitter {
       CREATE TABLE IF NOT EXISTS activity_events(key TEXT PRIMARY KEY, at INTEGER NOT NULL, kind TEXT NOT NULL, project_id TEXT, task_id TEXT, agent TEXT, model TEXT, undone_at INTEGER, data TEXT NOT NULL);
       CREATE INDEX IF NOT EXISTS activity_events_at ON activity_events(at);
       CREATE INDEX IF NOT EXISTS activity_events_project ON activity_events(project_id, at);
+      CREATE TABLE IF NOT EXISTS activity_sync_ledger(key TEXT PRIMARY KEY, fingerprint TEXT NOT NULL);
       CREATE INDEX IF NOT EXISTS task_items ON items(task_id,created);
       CREATE INDEX IF NOT EXISTS task_runs ON runs(task_id,status);
       CREATE INDEX IF NOT EXISTS task_threads ON tasks(json_extract(data,'$.threadId'));`);
@@ -258,7 +259,7 @@ export class Store extends EventEmitter {
            undone_at=NULL,
            data=excluded.data`
       : 'INSERT OR IGNORE INTO activity_events VALUES(?,?,?,?,?,?,?,NULL,?)';
-    this.db.prepare(sql).run(
+    const result = this.db.prepare(sql).run(
       event.key,
       Math.round(event.at),
       event.kind,
@@ -268,14 +269,22 @@ export class Store extends EventEmitter {
       event.model ?? null,
       JSON.stringify(event.data),
     );
+    if (upsert && result.changes > 0) {
+      this.db.prepare('DELETE FROM activity_sync_ledger WHERE key=?').run(event.key);
+    }
   }
   undoActivity(key: string, undoneAt = Date.now()) {
-    return this.db.prepare('UPDATE activity_events SET undone_at=? WHERE key=? AND undone_at IS NULL').run(Math.round(undoneAt), key).changes > 0;
+    const changed = this.db.prepare('UPDATE activity_events SET undone_at=? WHERE key=? AND undone_at IS NULL').run(Math.round(undoneAt), key).changes > 0;
+    if (changed) {
+      this.db.prepare('DELETE FROM activity_sync_ledger WHERE key=?').run(key);
+    }
+    return changed;
   }
   // Removes an event and returns it, so a reversible action can put it back.
   clearActivity(key: string): ActivityEventRow | null {
     const event = this.activityEvent(key);
     this.db.prepare('DELETE FROM activity_events WHERE key=?').run(key);
+    this.db.prepare('DELETE FROM activity_sync_ledger WHERE key=?').run(key);
     return event;
   }
   activityEvent(key: string): ActivityEventRow | null {
@@ -287,6 +296,98 @@ export class Store extends EventEmitter {
       ? this.db.prepare(`${ACTIVITY_COLUMNS} WHERE project_id=? ORDER BY at ASC, rowid ASC`).all(projectId)
       : this.db.prepare(`${ACTIVITY_COLUMNS} ORDER BY at ASC, rowid ASC`).all()) as ActivityRow[];
     return rows.map(activityEventRow);
+  }
+  unsyncedActivityEvents(fingerprintOf: (event: ActivityEventRow) => string): Array<{ event: ActivityEventRow; fingerprint: string }> {
+    const rows = this.db.prepare(
+      `SELECT e.key, e.at, e.kind, e.project_id, e.task_id, e.agent, e.model, e.undone_at, e.data
+       FROM activity_events e
+       LEFT JOIN activity_sync_ledger l ON l.key = e.key
+       WHERE l.key IS NULL
+       ORDER BY e.at ASC, e.rowid ASC`,
+    ).all() as ActivityRow[];
+    return rows.map(row => {
+      const event = activityEventRow(row);
+      return { event, fingerprint: fingerprintOf(event) };
+    });
+  }
+  markActivitySynced(
+    entries: ReadonlyArray<{ key: string; fingerprint: string }>,
+    fingerprintOf: (event: ActivityEventRow) => string,
+  ) {
+    if (!entries.length) return;
+    this.transaction(() => {
+      const selectExisting = this.db.prepare(`${ACTIVITY_COLUMNS} WHERE key=?`);
+      const upsertLedger = this.db.prepare('INSERT INTO activity_sync_ledger(key, fingerprint) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET fingerprint=excluded.fingerprint');
+      for (const entry of entries) {
+        const currentRow = selectExisting.get(entry.key) as ActivityRow | undefined;
+        if (!currentRow) continue;
+        const currentFingerprint = fingerprintOf(activityEventRow(currentRow));
+        if (currentFingerprint !== entry.fingerprint) continue;
+        upsertLedger.run(entry.key, entry.fingerprint);
+      }
+    });
+  }
+  importSyncedActivityEvents(
+    events: ReadonlyArray<ActivityEventRow>,
+    fingerprintOf: (event: ActivityEventRow) => string,
+  ): number {
+    if (!events.length) return 0;
+    let changed = 0;
+    this.transaction(() => {
+      const selectExisting = this.db.prepare(`${ACTIVITY_COLUMNS} WHERE key=?`);
+      const selectLedger = this.db.prepare('SELECT fingerprint FROM activity_sync_ledger WHERE key=?');
+      const upsertEvent = this.db.prepare(
+        `INSERT INTO activity_events VALUES(?,?,?,?,?,?,?,?,?)
+         ON CONFLICT(key) DO UPDATE SET
+           at=excluded.at,
+           kind=excluded.kind,
+           project_id=COALESCE(excluded.project_id, activity_events.project_id),
+           task_id=COALESCE(excluded.task_id, activity_events.task_id),
+           agent=COALESCE(excluded.agent, activity_events.agent),
+           model=COALESCE(excluded.model, activity_events.model),
+           undone_at=excluded.undone_at,
+           data=excluded.data`,
+      );
+      const upsertLedger = this.db.prepare(
+        'INSERT INTO activity_sync_ledger(key, fingerprint) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET fingerprint=excluded.fingerprint',
+      );
+      for (const incoming of events) {
+        const existingRow = selectExisting.get(incoming.key) as ActivityRow | undefined;
+        const existing = existingRow ? activityEventRow(existingRow) : null;
+        const nextFingerprint = fingerprintOf(incoming);
+        const existingFingerprint = existing ? fingerprintOf(existing) : null;
+        if (existing) {
+          const ledgerRow = selectLedger.get(incoming.key) as { fingerprint: string } | undefined;
+          const localDirty = !ledgerRow || ledgerRow.fingerprint !== existingFingerprint;
+          // Never overwrite an unsynced local modification/undo with an older cloud copy;
+          // keep the row dirty so the push step uploads the newer local state.
+          if (localDirty && existingFingerprint !== nextFingerprint) {
+            continue;
+          }
+        }
+        if (existingFingerprint !== nextFingerprint) {
+          upsertEvent.run(
+            incoming.key,
+            Math.round(incoming.at),
+            incoming.kind,
+            incoming.projectId ?? null,
+            incoming.taskId ?? null,
+            incoming.agent ?? null,
+            incoming.model ?? null,
+            incoming.undoneAt === null ? null : Math.round(incoming.undoneAt),
+            JSON.stringify(incoming.data),
+          );
+          changed++;
+        }
+        const effectiveRow = selectExisting.get(incoming.key) as ActivityRow | undefined;
+        const effectiveFingerprint = effectiveRow ? fingerprintOf(activityEventRow(effectiveRow)) : nextFingerprint;
+        upsertLedger.run(incoming.key, effectiveFingerprint);
+      }
+    });
+    return changed;
+  }
+  clearActivitySyncLedger() {
+    this.db.exec('DELETE FROM activity_sync_ledger');
   }
   close() { this.db.close(); }
 }
