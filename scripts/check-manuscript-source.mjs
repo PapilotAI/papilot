@@ -428,6 +428,65 @@ try {
   await expect(panel.locator('.cm-change-bar'), 'nothing differs from the new commit').toHaveCount(0, { timeout: 20000 });
   await expect(panel.locator('.cm-change-ruler > *'), 'nor along the scrollbar').toHaveCount(0);
 
+  // Immediate reload within the 400ms typing debounce flushes the draft on pagehide.
+  await page.emulateMedia({ colorScheme: 'light' });
+  await page.getByRole('button', { name: 'PDF', exact: true }).click();
+  await expect(word('herons')).toBeVisible({ timeout: 60000 });
+  await field.click();
+  await page.keyboard.press('ControlOrMeta+End');
+  await page.keyboard.insertText(' ImmediateDraft.');
+  await page.reload();
+  await expect(word('herons')).toBeVisible({ timeout: 60000 });
+  await fileMenu.click();
+  if (await files.getByRole('button', { name: 'intro.tex', exact: true }).count() === 0) await sections.click();
+  await files.getByRole('button', { name: 'intro.tex', exact: true }).click();
+  await expect.poll(text).toMatch(/ImmediateDraft\.$/);
+  await field.press('ControlOrMeta+z');
+  await expect.poll(text).toBe(fs.readFileSync(intro, 'utf8'));
+  await close.click();
+
+  // A >1MB source file keeps its unsaved draft across page switches (e.g. Library)
+  // in memory without overflowing localStorage.
+  const largeFile = path.join(root, 'large.tex');
+  fs.writeFileSync(largeFile, '% large header\n' + ('% ' + 'x'.repeat(100) + '\n').repeat(10_500));
+  await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+  await fileMenu.click();
+  await files.getByRole('button', { name: 'large.tex', exact: true }).click();
+  await expect(panel.locator('.cm-line').first()).toContainText('% large header');
+  await field.click();
+  await page.keyboard.press('ControlOrMeta+Home');
+  await page.keyboard.insertText('LARGE_SESSION_DRAFT ');
+  await expect(panel.locator('.cm-line').first()).toContainText('LARGE_SESSION_DRAFT % large header');
+  await page.locator('.sidebar .library-link').click();
+  await expect(page.locator('.library-page')).toBeVisible();
+  await page.locator('.sidebar .manuscript-link').click();
+  await expect(panel.locator('.cm-line').first()).toContainText('LARGE_SESSION_DRAFT % large header');
+  await close.click();
+  fs.rmSync(largeFile, { force: true });
+
+  // Saving a manuscript source file while viewing a task still polls compilation
+  // to completion and surfaces build errors without waiting for SSE.
+  const sampleTask = engine.tasks.create('source-check-task', 'Source check task');
+  store.saveTask({ id: 'source-check-task', projectId: 'paper', name: sampleTask.name, title: 'Source check task', instructions: '', worktree: sampleTask.worktree, threadId: null, turnId: null, model: null, status: 'idle', createdAt: 1, updatedAt: 1, feedbackCursor: 0, error: null, review: null });
+  await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+  await fileMenu.click();
+  if (await files.getByRole('button', { name: 'intro.tex', exact: true }).count() === 0) await sections.click();
+  await files.getByRole('button', { name: 'intro.tex', exact: true }).click();
+  await expect(panel.locator('.cm-content')).toContainText('Herons wade');
+  await page.locator('#task-sidebar .task-link', { hasText: 'Source check task' }).click();
+  await tabs.getByRole('tab', { name: 'intro.tex' }).click();
+  const cleanIntro = fs.readFileSync(intro, 'utf8');
+  await setText(cleanIntro.replace('Herons wade in the shallows.', 'Herons \\input{missing-from-task-view}.'));
+  await field.press('ControlOrMeta+s');
+  await expect(panel.locator('.source-panel-problems')).toBeVisible({ timeout: 60000 });
+  await shot('task-page-compile-error');
+  await watchFlashes();
+  await setText(cleanIntro);
+  await field.press('ControlOrMeta+s');
+  await expect(panel.locator('.source-panel-problems')).toHaveCount(0, { timeout: 60000 });
+  await expect.poll(flashed, { timeout: 60000, message: 'recovered save flashes lines from the task view' }).toContain('Herons wade in the shallows.');
+  await compiled();
+
   assert.deepEqual(errors, []);
   console.log('PASS: the source tool opens the clicked passage in an editor that marks its changes since the last commit, saves without an agent, flashes the saved lines in the new PDF and the editor, reports encoding and compile errors, refuses stale saves, keeps drafts, and follows the Changes view both ways');
 } catch (error) {

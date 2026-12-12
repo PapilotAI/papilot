@@ -129,24 +129,59 @@ try {
   await page.emulateMedia({ colorScheme: 'light' });
   await expect.poll(background).toBe('rgb(255, 255, 255)');
 
-  // Moving it back keeps the editor and its history.
+  // Moving the main window to Library or Version Management keeps the popped-out
+  // editor alive with its live CodeMirror instance and undo history.
+  await page.locator('.sidebar .library-link').click();
+  await expect(page.locator('.library-page')).toBeVisible();
+  assert.equal(popup.isClosed(), false);
+  await expect(outField).toContainText('Herons wade.');
+  await page.locator('.sidebar .git-link').click();
+  await expect(page.getByRole('region', { name: 'Version Management', exact: true })).toBeVisible();
+  assert.equal(popup.isClosed(), false);
+  await outField.click();
+  await popup.keyboard.press('ControlOrMeta+End');
+  await popup.keyboard.insertText(' Terns wheel.');
+  await expect(outField).toContainText('Terns wheel.');
+  await popup.keyboard.press('ControlOrMeta+z');
+  await expect(outField).not.toContainText('Terns wheel.');
+  await popup.keyboard.press('ControlOrMeta+Shift+z');
+  await expect(outField).toContainText('Terns wheel.');
+  await popup.screenshot({ path: 'test-results/source-popout-window-on-git.png' });
+  await page.screenshot({ path: 'test-results/source-popout-main-on-git.png' });
+
+  // Moving it back from Version Management returns the main window to the
+  // manuscript source tab and keeps the editor and its history.
   await popup.locator('.popout-source-header').getByRole('button', { name: 'Move back to the main window' }).click();
   await expect.poll(() => popup.isClosed()).toBe(true);
   await expect(away).toHaveCount(0);
-  await expect(field).toContainText('Herons wade.');
+  await expect(field).toContainText('Terns wheel.');
   await expect(field).toBeFocused();
+  await page.keyboard.press('ControlOrMeta+z');
+  await expect(field).not.toContainText('Terns wheel.');
+  await expect(field).toContainText('Herons wade.');
   await page.keyboard.insertText(' Egrets.');
   await page.keyboard.press('ControlOrMeta+z');
   await expect(field).not.toContainText('Egrets.');
   await expect(field).toContainText('Herons wade.');
 
-  // Closing the window from its frame brings the editor back too.
+  // Closing the window from its frame while the main window is on Library
+  // keeps the unsaved draft when returning to the manuscript.
   [popup] = await Promise.all([page.waitForEvent('popup'), popOut.click()]);
   watch(popup);
-  await expect(popup.getByRole('textbox', { name: 'Edit source' })).toContainText('Herons wade.');
+  const popField = popup.getByRole('textbox', { name: 'Edit source' });
+  await expect(popField).toContainText('Herons wade.');
+  await page.locator('.sidebar .library-link').click();
+  await expect(page.locator('.library-page')).toBeVisible();
+  await popField.click();
+  await popup.keyboard.press('ControlOrMeta+End');
+  await popup.keyboard.insertText(' Gulls soar.');
   await popup.close();
+  await page.locator('.sidebar .manuscript-link').click();
   await expect(away).toHaveCount(0);
-  await expect(field).toContainText('Herons wade.');
+  await expect(field).toContainText('Gulls soar.');
+  await field.focus();
+  await page.keyboard.press('ControlOrMeta+z');
+  await expect(field).not.toContainText('Gulls soar.');
   assert.equal(await lines(field), 'A paragraph about pelicans.\nPelicans glide over the water. Herons wade.\n');
 
   // A phone has no windows to spare.

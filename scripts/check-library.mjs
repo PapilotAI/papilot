@@ -39,13 +39,21 @@ const report = {
 };
 let zotero = { local: { chosen: null, state: 'ready', dataDir: '/Users/researcher/Zotero', items: 1204, withPdf: 873, citationKeys: 1204 }, account: null, use: true };
 const account = { username: 'researcher', libraries: [{ name: null, items: 310, withPdf: 288, citationKeys: 12 }, { name: 'Lab', items: 40, withPdf: 31, citationKeys: 0 }], syncing: false, synced: Date.UTC(2026, 10, 23, 9, 30), problem: null };
+const reportB = {
+  bibs: ['refs.bib'], absent: [], missing: [], duplicates: [], similar: [], all_cited: false, checks: {}, pending: 0, confirmed: {}, uncited: 0, suggestions: [],
+  entries: [entry('lamport', 'LaTeX: A Document Preparation System', 'Leslie Lamport')],
+  library: { pending: 0, entries: { 'refs.bib#lamport': { pdf: { hash, source: 'author', pages: 1, text: 'ready' }, find: null, landing: null } } },
+  citations: [],
+};
+let forgetGate = null, releaseForget = null, forgetShouldFail = false;
 const checks = [], shows = [], searches = [], uploads = [], removals = [], forgotten = [], errors = [], keys = [], switched = [], looks = [], located = [];
 let quickModel = { agent: 'deepseek', model: 'deepseek/deepseek-v4.1-flash-ultrafast', effort: null };
 fs.mkdirSync('test-results', { recursive: true });
 try {
   const context = await browser.newContext({ locale: 'en-US', viewport: { width: 1280, height: 800 } });
-  await context.route('**/api/**', route => {
+  await context.route('**/api/**', async route => {
     const request = route.request(), url = new URL(request.url());
+    if (url.pathname === '/api/projects/paper-b/library') return route.fulfill({ json: reportB });
     if (url.pathname === '/api/projects/paper/library') { looks.push(url.search); return route.fulfill({ json: report }); }
     if (url.pathname === '/api/projects/paper/library/pdf' && request.method() === 'POST') {
       const target = url.searchParams.get('entry');
@@ -63,6 +71,8 @@ try {
     if (url.pathname === '/api/projects/paper/citations/forget' && request.method() === 'POST') {
       const { id, key } = request.postDataJSON();
       forgotten.push([id, key]);
+      if (forgetGate) await forgetGate;
+      if (forgetShouldFail) return route.fulfill({ status: 400, json: { error: 'Paper A forget failed' } });
       delete report.citations.find(sentence => sentence.id === id).findings[key];
       return route.fulfill({ json: report });
     }
@@ -85,7 +95,7 @@ try {
       state.tasks = state.tasks.map(task => ({ ...task, citationCheck: { ...task.citationCheck, show: request.postDataJSON().show } }));
       return route.fulfill({ json: state.tasks[0] });
     }
-    if (url.pathname.startsWith('/api/projects/paper/library/pdfs/')) return route.fulfill({ contentType: 'application/pdf', body: fs.readFileSync('tests/fixtures/outline.pdf') });
+    if (/^\/api\/projects\/[^/]+\/library\/pdfs\//.test(url.pathname)) return route.fulfill({ contentType: 'application/pdf', body: fs.readFileSync('tests/fixtures/outline.pdf') });
     if (url.pathname === '/api/library/zotero') return route.fulfill({ json: zotero });
     if (url.pathname === '/api/library/zotero/account' && request.method() === 'POST') {
       const { key } = request.postDataJSON();
@@ -349,8 +359,42 @@ try {
   await page.getByRole('button', { name: 'Check citations', exact: true }).click();
   await page.getByRole('alert').getByText('The selected agent does not support read-only tasks. Select another agent.', { exact: true }).waitFor();
   assert.equal(checks.length, checksBefore);
+  // Switching papers while a library mutation is in flight must not leak
+  // the previous paper's error or report into the newly selected paper.
+  state.projects = [
+    { id: 'paper', name: 'Fixture paper', path: '/papers/fixture', createdAt: 1 },
+    { id: 'paper-b', name: 'Second paper', path: '/papers/second', createdAt: 2 },
+  ];
+  for (const shouldFail of [true, false]) {
+    report.citations[0].findings.knuth = supported;
+    forgetShouldFail = shouldFail;
+    await page.evaluate(() => localStorage.setItem('papilot:project', 'paper'));
+    await page.reload();
+    await openLibrary();
+    await page.getByRole('tab', { name: /^All/ }).click();
+    await page.getByRole('button', { name: /^Knuth & Kovács 1990/ }).click();
+    const staleClaim = claims.filter({ hasText: 'TeX breaks paragraphs into lines optimally' });
+    if (await staleClaim.locator('details').getAttribute('open') === null) await staleClaim.locator('summary').click();
+    forgetGate = new Promise(resolve => { releaseForget = resolve; });
+    const forgetReq = page.waitForRequest(req => new URL(req.url()).pathname === '/api/projects/paper/citations/forget');
+    const forgetRes = page.waitForResponse(res => new URL(res.url()).pathname === '/api/projects/paper/citations/forget');
+    await staleClaim.getByRole('button', { name: 'Dismiss', exact: true }).click();
+    await forgetReq;
+    await page.getByRole('button', { name: 'Document: Fixture paper' }).click();
+    await page.getByRole('menuitemradio', { name: 'Second paper', exact: true }).click();
+    await openLibrary();
+    await panel.getByRole('heading', { name: '1 cited work', exact: true }).waitFor();
+    forgetGate = null;
+    releaseForget();
+    await (await forgetRes).finished();
+    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    await panel.getByRole('heading', { name: '1 cited work', exact: true }).waitFor();
+    assert.equal(await panel.getByRole('alert').count(), 0, 'stale error from previous paper must not appear on second paper');
+    assert.equal(await panel.locator('.inline-error').count(), 0, 'stale inline error must not appear on second paper');
+  }
   assert.deepEqual(errors, []);
 } finally {
+  releaseForget?.();
   await browser.close();
   await server.close();
 }

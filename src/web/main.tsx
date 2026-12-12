@@ -1139,6 +1139,7 @@ function App() {
   // else the default model; its page offers another model to check again.
   const startCheck = async () => {
     if (!project) return;
+    const target = project.id;
     const id = crypto.randomUUID?.() || Array.from(crypto.getRandomValues(new Uint8Array(16)), byte => byte.toString(16).padStart(2, '0')).join('');
     const quick = await api<{ choice: ModelChoice | null }>('/quick-model').then(result => result.choice, () => null);
     const fallback = readOnlyChoice(defaultSelection.agent);
@@ -1146,8 +1147,9 @@ function App() {
     const runtime = choice && runtimes[choice.agent];
     if (runtime?.supportsReadOnlyTasks === false) throw new Error(errorText('The selected agent does not support read-only tasks. Select another agent.'));
     if (!choice || runtime?.hidden || runtime?.installed === false || (runtime?.connected && !runtime.authenticated)) throw new Error(errorText(noReadOnlyAgent));
-    await api('/citation-checks', { id, projectId: project.id, agent: choice.agent, model: choice.model, effort: choice.effort, title: t('Check citations') });
-    await refresh(true); setSelected(id); setSidebar(false);
+    await api('/citation-checks', { id, projectId: target, agent: choice.agent, model: choice.model, effort: choice.effort, title: t('Check citations') });
+    await refresh(true);
+    if (currentProjectRef.current === target) { setSelected(id); setSidebar(false); }
   };
   // Without a task, the main area shows the manuscript or a tool from the
   // sidebar's Tools menu, such as the reference check.
@@ -1372,6 +1374,7 @@ function App() {
   if (task && !composers.current.has(task.id)) composers.current.set(task.id, new ComposerDraft('papilot:draft:' + task.id, browserStorage, uuid));
   const fullPdfUrl = task?.status !== 'deleting' && task?.review?.round ? pdfAsset(`/api/tasks/${task.id}/pdf?round=${task.review.round}`) : '';
   const project = state?.projects.find(p => p.id === (task?.projectId || projectId)) || state?.projects[0];
+  const currentProjectRef = useRef(project?.id); currentProjectRef.current = project?.id;
   // Keep the last visited conversation for this paper when navigation clears
   // selected. Resolve its live agent from the snapshot, never another paper's.
   const commitContextKey = project ? `papilot:commit-context:${project.id}:${project.path}` : '';
@@ -1388,7 +1391,7 @@ function App() {
     setProjectId(id);
     browserStorage.setItem('papilot:project', id);
   }, [project?.id, Boolean(state)]);
-  useEffect(() => { setTaskSearch(''); setShowArchived(false); }, [project?.id]);
+  useEffect(() => { setTaskSearch(''); setShowArchived(false); setCreateError(''); }, [project?.id]);
   useEffect(() => { if (task && !bulkTarget) setShowArchived(Boolean(task.archivedAt)); }, [task?.id, Boolean(task?.archivedAt)]);
   const requirements = useSystemRequirements(!isPlayground && Boolean(state) && !state?.host && online, loadRequirements);
   const setupPrompted = useRef(false);
@@ -1549,7 +1552,7 @@ function App() {
   }
   async function createTask() {
     if (missingAgent) return;
-    const text = newDraft.trim(), target = project?.id || projectId, skill = newSkill;
+    const submittedDraft = newDraft, text = submittedDraft.trim(), target = project?.id || projectId, skill = newSkill;
     const reviewing = skill?.output === 'annotations';
     const attached = reviewing ? [] : noteSelection.selected, files = reviewing ? [] : newFiles.draft.getSnapshot().files;
     const groupInstructions = groupDrafts.forNotes(attached);
@@ -1573,7 +1576,10 @@ function App() {
       // TaskFlight portals into this window, so skip it when the composer is in a pop-out.
       const source = input && input.ownerDocument === document ? input.getBoundingClientRect() : undefined;
       browserStorage.removeItem('papilot:new-task-request');
-      newFiles.draft.clear(files); setNewDraft(''); setNewSkill(null); setTaskSearch(''); setShowArchived(false);
+      newFiles.draft.clear(files);
+      const sameProject = currentProjectRef.current === target;
+      setNewDraft(current => sameProject || current === submittedDraft ? '' : current);
+      if (sameProject) { setNewSkill(null); setTaskSearch(''); setShowArchived(false); }
       // Add the confirmed task without moving the author away from their draft.
       // Cancel older snapshots before inserting it, so they cannot erase the row.
       snapshotRequest.cancel();
@@ -1581,17 +1587,21 @@ function App() {
         const next = { ...snapshotRef.current, tasks: [...snapshotRef.current.tasks.filter(task => task.id !== created.id), created] };
         snapshotRef.current = next; snapshotText.current = ''; setState(next);
       }
-      setAddedTask(null);
-      // Its chat opens beside New task, to follow the answer.
-      if (!mobile) panels.reveal(chatTab(created.id));
-      if (source?.width) setFlyingTask({ id: created.id, title: created.title, source });
-      else setAddedTask({ id: created.id, title: created.title });
-      ++manuscriptRequest.current;
+      if (sameProject) {
+        setAddedTask(null);
+        // Its chat opens beside New task, to follow the answer.
+        if (!mobile) panels.reveal(chatTab(created.id));
+        if (source?.width) setFlyingTask({ id: created.id, title: created.title, source });
+        else setAddedTask({ id: created.id, title: created.title });
+      }
+      if (sameProject) ++manuscriptRequest.current;
       setManuscript(current => current.projectId === target && current.data ? { ...current, data: { ...current.data, annotations: (current.data.annotations || []).filter(note => !submittedNotes.has(note.id)), inFlightMarks: [...(current.data.inFlightMarks || []).filter(mark => !submittedNotes.has(mark.note.id)), ...attached.map(note => ({ note: { ...note, taskId: created.id }, taskId: created.id, title: created.title, status: created.status }))] } } : current);
-      if (!reviewing) { noteSelection.reset(target); taskCards.forget(); }
+      if (!reviewing) { noteSelection.reset(target); if (sameProject) taskCards.forget(); }
       groupDrafts.sent(target, attached, notes);
-      setActiveNote(id => submittedNotes.has(id) ? '' : id);
-      setNoteGroup(null);
+      if (sameProject) {
+        setActiveNote(id => submittedNotes.has(id) ? '' : id);
+        setNoteGroup(null);
+      }
       // A later Undo may restore a deleted annotation, but its inclusion belonged
       // to the submitted draft. It must not attach itself to the next task.
       for (const direction of ['undo', 'redo'] as const) history[direction] = history[direction]
@@ -1601,7 +1611,7 @@ function App() {
       historyChanged();
       // Focus stays with the composer, or, where the task's chat came forward
       // over it, goes to the chat's tab.
-      if (restoreFocus && input?.isConnected && (input.ownerDocument.activeElement === input.ownerDocument.body || input.closest('form')?.contains(input.ownerDocument.activeElement))) {
+      if (sameProject && restoreFocus && input?.isConnected && (input.ownerDocument.activeElement === input.ownerDocument.body || input.closest('form')?.contains(input.ownerDocument.activeElement))) {
         if (mobile) input.focus({ preventScroll: true });
         // Focus goes to the reply box of the task's chat, which came forward
         // over the composer, once it shows.
@@ -1622,9 +1632,9 @@ function App() {
       }
       // Reload pending notes from the server: a retry may have returned an
       // earlier successful task, while newer notes still belong to the draft.
-      if (notes.length) void loadManuscript(target);
+      if (sameProject && notes.length) void loadManuscript(target);
       await refresh(true);
-    } catch (e) { setCreateError(e instanceof Error ? e.message : String(e)); } finally { setCreating(false); }
+    } catch (e) { if (currentProjectRef.current === target) setCreateError(e instanceof Error ? e.message : String(e)); } finally { setCreating(false); }
   }
   async function action(route: string, body: Record<string, unknown> = {}, refreshAfter = true) {
     const key = route.startsWith('/tasks/') ? route.split('/').slice(0, 3).join('/') : route;
@@ -1680,10 +1690,10 @@ function App() {
     if (addedTask && sidebarShown) sidebarRef.current?.querySelector('.task-list')?.scrollTo({ top: 0 });
   }, [addedTask, sidebarShown]);
   function taskDeleted(id: string) {
-    const removed = snapshotRef.current?.tasks.find(t => t.id === id); if (removed) setProjectId(removed.projectId);
+    const removed = snapshotRef.current?.tasks.find(t => t.id === id);
     browserStorage.removeItem('papilot:draft:' + id); composers.current.delete(id); timelineCache.current.delete(id);
     setDeleteTarget(null);
-    if (selectedRef.current === id) setSelected('');
+    if (selectedRef.current === id) { if (removed) setProjectId(removed.projectId); setSelected(''); }
     snapshotText.current = '';
     setState(previous => previous ? { ...previous, tasks: previous.tasks.filter(t => t.id !== id), pinnedTaskIds: previous.pinnedTaskIds?.filter(taskId => taskId !== id), requests: previous.requests.filter(r => r.taskId !== id) } : previous);
     void refresh(true);
@@ -1756,7 +1766,9 @@ function App() {
   }
   async function openGit() {
     if (!gitAvailable) return;
+    const request = ++switchRequest.current, context = switchContext.current;
     if (!await saveManuscriptNotes()) return;
+    if (request !== switchRequest.current || context !== switchContext.current) return;
     if (snapshotRef.current?.gitAvailable === false) return;
     if (mobile && project) savePlace('git-view:' + project.id, 'changes');
     setSelected(''); setPage('git'); setRegion(false); setSidebar(false);
@@ -1768,9 +1780,9 @@ function App() {
     if (rebuild) { manuscriptBuildRequests.current.add(projectId); setPendingManuscriptBuilds(new Set(manuscriptBuildRequests.current)); }
     try {
       const data = await api<Manuscript>(`/projects/${projectId}/manuscript`, rebuild ? {} : undefined);
-      if (request !== manuscriptRequest.current) return;
+      if (request !== manuscriptRequest.current || currentProjectRef.current !== projectId) return;
       setManuscript({ projectId, data, error: '', read: request }); setGit({ projectId, status: data.git });
-    } catch (e) { if (request === manuscriptRequest.current) setManuscript(current => ({ projectId, data: current.projectId === projectId ? current.data : null, read: current.projectId === projectId ? current.read : undefined, error: e instanceof Error ? e.message : String(e) })); }
+    } catch (e) { if (request === manuscriptRequest.current && currentProjectRef.current === projectId) setManuscript(current => ({ projectId, data: current.projectId === projectId ? current.data : null, read: current.projectId === projectId ? current.read : undefined, error: e instanceof Error ? e.message : String(e) })); }
     finally { if (rebuild) { manuscriptBuildRequests.current.delete(projectId); setPendingManuscriptBuilds(new Set(manuscriptBuildRequests.current)); } }
   }, []);
   const observeComparison = useCallback((id: string) => {
@@ -1778,28 +1790,6 @@ function App() {
     void loadManuscript(id);
     return lastRequest;
   }, [loadManuscript]);
-  const needsManuscript = manuscriptOpen || Boolean(comparing) || Boolean(task && (task.mode !== 'review' || task.preparation));
-  const manuscriptBuilding = manuscript.projectId === project?.id && manuscript.data?.build.status === 'building';
-  useEffect(() => {
-    if (!needsManuscript || !project) return;
-    void loadManuscript(project.id);
-    const focus = () => void loadManuscript(project.id);
-    window.addEventListener('focus', focus);
-    window.addEventListener('papilot:manuscript', focus);
-    return () => { ++manuscriptRequest.current; window.removeEventListener('focus', focus); window.removeEventListener('papilot:manuscript', focus); };
-  }, [needsManuscript, project?.id, project?.path, loadManuscript]);
-  // Starting a compile switches to fast polling immediately, including a
-  // manual retry made between the regular working-tree refreshes.
-  useEffect(() => {
-    if ((!manuscriptOpen && !comparing && !manuscriptBuilding) || !needsManuscript || !project) return;
-    // Papilot compiles after its own writes and tells the view; this notices
-    // edits saved by another editor.
-    const delay = manuscriptBuilding ? 1500 : 5000;
-    let stopped = false, timer: ReturnType<typeof setTimeout>;
-    const tick = async () => { await loadManuscript(project.id); if (!stopped) timer = setTimeout(() => void tick(), delay); };
-    timer = setTimeout(() => void tick(), delay);
-    return () => { stopped = true; clearTimeout(timer); };
-  }, [manuscriptOpen, comparing, needsManuscript, project?.id, manuscriptBuilding, loadManuscript]);
   // Accepting a change updates the working tree, so the status reloads with
   // the tasks' reviews as well as every 20 seconds.
   const reviewKey = (state?.tasks || []).filter(t => t.projectId === project?.id).map(t => `${t.review?.files?.join()}:${t.review?.counts?.accepted}`).join('|');
@@ -1849,7 +1839,10 @@ function App() {
     setNewDraft(draft => draft.trim() ? `${draft.trimEnd()}\n\n${request}` : request);
     setTimeout(() => newTaskInput.current?.focus(), 0);
   }
-  const updateGit = (projectId: string, status: GitStatus) => { setGit({ projectId, status }); setManuscript(current => current.projectId === projectId && current.data ? { ...current, data: { ...current.data, git: status } } : current); };
+  const updateGit = (projectId: string, status: GitStatus) => {
+    if (currentProjectRef.current === projectId) setGit({ projectId, status });
+    setManuscript(current => current.projectId === projectId && current.data ? { ...current, data: { ...current.data, git: status } } : current);
+  };
   const manuscriptData = manuscript.projectId === project?.id ? manuscript : { data: null, error: '' };
   const [openFile, setOpenFile] = useState<{ file: string; line?: number } | null>(null), [editingFile, setEditingFile] = useState<string | null>(null);
   function openRepositoryFile(file: string, line?: number) {
@@ -2178,6 +2171,7 @@ function App() {
   // The viewer sees a new round first, and a reject that returned text.
   const taskVersion = `${task?.review?.round}:${taskChanges?.round}:${taskChanges?.changes.filter(change => change.confirmed === 'rejected').map(change => change.id).join(',')}`;
   const taskSource = useSourceEdit({ api, projectId: task?.projectId ?? '', taskId: task?.id, version: taskVersion,
+    onDockBack: () => { if (!mobile) panels.reveal(TASK_SOURCE); },
     onTaskSaved: (next, file, line) => taskReview.current?.saved(next, file, line),
     onLine: (file, line) => taskReview.current?.select(file, line),
     review: { changes: taskChanges, decide: (changes, action) => { if (taskChanges) taskReview.current?.decide(taskChanges.round, changes, action); } } });
@@ -2195,6 +2189,12 @@ function App() {
   const liveMarkdownFile = shownManuscript?.build.document && isMarkdown(shownManuscript.build.document) ? shownManuscript.build.document : undefined;
   const liveTypstDoc = Boolean(shownManuscript?.build.document && isTypst(shownManuscript.build.document));
   const manuscriptSource = useSourceEdit({ api, projectId: project?.id ?? '', build: shownManuscript?.build, head: shownManuscript?.git?.head?.hash ?? null, pdf: manuscriptPdf, liveFile: liveMarkdownFile, liveAll: liveTypstDoc,
+    onDockBack: () => {
+      if (task?.mode === 'citations' || (!task && !manuscriptOpen)) {
+        setSelected(''); setPage('manuscript');
+      }
+      showManuscriptPanel('source');
+    },
     onProblems: () => {
       if (manuscriptProblems.current) { manuscriptProblems.current.open(); return; }
       // The tab stays while a task is open; the problems sit beside the
@@ -2209,6 +2209,30 @@ function App() {
       if (manuscriptMode.current === 'changes') manuscriptReview.current?.select(file, line);
       else if (file === liveMarkdownFile) manuscriptDoc.current?.revealLine(line);
     } });
+  const sourceBuilding = manuscriptSource.building;
+  const needsManuscript = manuscriptOpen || Boolean(comparing) || sourceBuilding || Boolean(task && (task.mode !== 'review' || task.preparation));
+  const manuscriptBuilding = sourceBuilding || (manuscript.projectId === project?.id && manuscript.data?.build.status === 'building');
+  useEffect(() => {
+    if (!needsManuscript || !project) return;
+    void loadManuscript(project.id);
+    const focus = () => void loadManuscript(project.id);
+    window.addEventListener('focus', focus);
+    window.addEventListener('papilot:manuscript', focus);
+    return () => { ++manuscriptRequest.current; window.removeEventListener('focus', focus); window.removeEventListener('papilot:manuscript', focus); };
+  }, [needsManuscript, project?.id, project?.path, loadManuscript]);
+  // Starting a compile switches to fast polling immediately, including a
+  // manual retry made between the regular working-tree refreshes or a source
+  // save made from a task or pop-out window.
+  useEffect(() => {
+    if ((!manuscriptOpen && !comparing && !manuscriptBuilding) || !needsManuscript || !project) return;
+    // Papilot compiles after its own writes and tells the view; this notices
+    // edits saved by another editor.
+    const delay = manuscriptBuilding ? 1500 : 5000;
+    let stopped = false, timer: ReturnType<typeof setTimeout>;
+    const tick = async () => { await loadManuscript(project.id); if (!stopped) timer = setTimeout(() => void tick(), delay); };
+    timer = setTimeout(() => void tick(), delay);
+    return () => { stopped = true; clearTimeout(timer); };
+  }, [manuscriptOpen, comparing, needsManuscript, project?.id, manuscriptBuilding, loadManuscript]);
   // The tabs there are now, as the panels list them (panelTabs): New task,
   // each source while its editor is open, and this paper's tasks' chats.
   const tabOpen = (tab: string) => {
@@ -2220,9 +2244,10 @@ function App() {
   };
   // New task comes forward for the next request, as notes join it or the
   // author returns to the manuscript, over a chat but never over a source
-  // being edited.
+  // being edited (including one just opened in this commit).
   const newTaskOverChat = () => {
-    const group = groupOf(panels.layout, NEW_TASK), front = group && frontTab(group, tabOpen);
+    const group = groupOf(panels.currentLayout(), NEW_TASK);
+    const front = group && frontTab(group, tab => tab === SOURCE ? Boolean(openFile) || tabOpen(SOURCE) : tabOpen(tab));
     if (front && chatTask(front) !== null) panels.reveal(NEW_TASK, { show: false });
   };
   // A narrow window's one panel shows the tab last brought forward, whatever
@@ -2261,10 +2286,10 @@ function App() {
   useEffect(() => {
     const chat = task && task.mode !== 'citations' ? chatTab(task.id) : null;
     if (chat) panels.reveal(chat, { show: false });
-    else if (!task && leftTask.current) newTaskOverChat();
+    else if (!task && leftTask.current && !openFile) newTaskOverChat();
     // A group filling the window keeps doing so only while it holds the open
     // task's chat; the manuscript, or another task's review, comes back.
-    if (panels.filled && (!chat || groupOf(openTab(panels.layout, chat), chat)?.id !== panels.filled)) panels.setFilled(null);
+    if (panels.filled && (!chat || groupOf(openTab(panels.currentLayout(), chat), chat)?.id !== panels.filled)) panels.setFilled(null);
     leftTask.current = task?.id;
   }, [task?.id]);
   // A phone's Chat view shows the open task's chat, even one closed in a
@@ -2772,6 +2797,8 @@ function App() {
       setProjectId(paper.id); setSelected(''); setPage('manuscript'); setManuscriptView('pdf'); setModal(null); setSidebar(false);
     }}/>}
 
+    {manuscriptSource.portal}
+    {taskSource.portal}
   </div></NoteResultsProvider>;
 }
 
