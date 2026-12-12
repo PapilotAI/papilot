@@ -387,10 +387,13 @@ test('Windows .git guard blocks trailing-dot/space aliases and 8.3 short names o
     // When the volume assigns an 8.3 short name (e.g. GIT~1) to `.git`, native realPath expansion blocks it everywhere.
     let shortName = '';
     try {
-      const shortPath = execFileSync('cmd.exe', ['/d', '/c', 'for %I in (".git") do @echo %~sI'], { cwd: repo, encoding: 'utf8' }).trim();
-      shortName = path.basename(shortPath);
+      shortName = execFileSync(
+        'powershell.exe',
+        ['-NoProfile', '-NonInteractive', '-Command', '(New-Object -ComObject Scripting.FileSystemObject).GetFolder($env:PAPILOT_GIT_DIR).ShortName'],
+        { cwd: repo, env: { ...process.env, PAPILOT_GIT_DIR: path.join(repo, '.git') }, encoding: 'utf8' },
+      ).trim();
     } catch { shortName = ''; }
-    if (shortName && shortName.toLowerCase() !== '.git') {
+    if (shortName && shortName.toLowerCase() !== '.git' && fs.existsSync(path.join(repo, shortName))) {
       assert.throws(() => safeProjectPath(repo, shortName), /\.git/);
       assert.throws(() => safeProjectPath(repo, `${shortName}/config`), /\.git/);
       assert.throws(() => safeProjectPath(repo, shortName, { leafEntry: true }), /\.git/);
