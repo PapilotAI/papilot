@@ -331,8 +331,9 @@ export async function registerConnectRoutes(
     reply.header('Set-Cookie', formatRemoteEnvCookie(null));
     const activeLink = connect.store.getLink();
     const sessionUserId = connect.oauth.getSession().user?.id ?? null;
+    const needsRelayToken = Boolean(activeLink || connect.hasPendingRelayUnlinkFor(sessionUserId));
     const canUseOAuthToken = Boolean(
-      activeLink
+      needsRelayToken
       && connect.oauth.hasSession()
       && (!expectedUserId || sessionUserId === expectedUserId),
     );
@@ -379,9 +380,10 @@ export async function registerConnectRoutes(
       checkSync: true,
       clerkToken: clerkToken || undefined,
     });
-    if (!clerkToken && body.includeOAuth && connect.store.getLink() && connect.oauth.hasSession()) {
+    if (!clerkToken && body.includeOAuth && connect.oauth.hasSession()) {
       const sessionUserId = connect.oauth.getSession().user?.id ?? null;
-      if (!expectedUserId || sessionUserId === expectedUserId) {
+      const needsRelayToken = Boolean(connect.store.getLink() || connect.hasPendingRelayUnlinkFor(sessionUserId));
+      if (needsRelayToken && (!expectedUserId || sessionUserId === expectedUserId)) {
         clerkToken = await connect.oauth.getAccessToken().catch(() => '');
       }
     }
@@ -440,7 +442,10 @@ export async function registerConnectRoutes(
     if (!clerkToken && connect.oauth.hasSession()) {
       const sessionUserId = connect.oauth.getSession().user?.id ?? null;
       const activeLinkUserId = connect.store.getLink()?.cloudUserId ?? null;
-      if ((!expectedUserId || sessionUserId === expectedUserId) && (!activeLinkUserId || sessionUserId === activeLinkUserId)) {
+      const canReuse = (!expectedUserId || sessionUserId === expectedUserId)
+        && (!activeLinkUserId || sessionUserId === activeLinkUserId)
+        && (Boolean(activeLinkUserId) || connect.hasPendingRelayUnlinkFor(sessionUserId));
+      if (canReuse) {
         clerkToken = await connect.oauth.getAccessToken().catch(() => '');
       }
     }
@@ -485,6 +490,9 @@ export async function registerConnectRoutes(
       scopes?: Partial<Record<'preferences' | 'shortcuts' | 'quickNotes' | 'memory' | 'skills' | 'statistics', boolean>>;
     };
     const expectedUserId = typeof body.expectedUserId === 'string' ? body.expectedUserId.trim() : '';
+    if (body.enabled === true && connect.isSignOutLocked()) {
+      throw Object.assign(new Error('Sign-out is in progress. Try again in a moment.'), { statusCode: 409 });
+    }
     if (expectedUserId) {
       connect.assertExpectedAccount(expectedUserId, { checkSync: true, checkOAuth: true });
     }
@@ -500,12 +508,17 @@ export async function registerConnectRoutes(
   app.post('/api/connect/sync/preview', async (request, reply) => {
     assertLocalRequest(request);
     reply.header('Cache-Control', 'no-store').header('Pragma', 'no-cache');
-    const body = (request.body || {}) as { clerkToken?: string };
+    const body = (request.body || {}) as { clerkToken?: string; expectedUserId?: string };
+    const expectedUserId = typeof body.expectedUserId === 'string' ? body.expectedUserId.trim() : '';
     let clerkToken = typeof body.clerkToken === 'string' ? body.clerkToken.trim() : '';
+    connect.assertTokenMatchesActiveSession(clerkToken || undefined, expectedUserId || undefined);
     if (!clerkToken && connect.oauth.hasSession()) {
       clerkToken = await connect.oauth.getAccessToken();
+      connect.assertTokenMatchesActiveSession(clerkToken, expectedUserId || undefined);
     }
-    return connect.sync.previewCloud(clerkToken);
+    return connect.sync.previewCloud(clerkToken, {
+      ...(expectedUserId ? { expectedUserId } : {}),
+    });
   });
 
   app.post('/api/connect/sync/now', async (request, reply) => {
@@ -513,6 +526,8 @@ export async function registerConnectRoutes(
     reply.header('Cache-Control', 'no-store').header('Pragma', 'no-cache');
     const body = (request.body || {}) as {
       clerkToken?: string;
+      expectedUserId?: string;
+      expectedClearGeneration?: number;
       mode?: 'auto' | 'pull' | 'push';
       strategy?: 'merge' | 'replace-local' | 'replace-cloud';
       activate?: boolean;
@@ -520,14 +535,24 @@ export async function registerConnectRoutes(
       clientBaseline?: Record<string, string | null>;
       clientUninitialized?: boolean;
     };
+    if (connect.isSignOutLocked()) {
+      throw Object.assign(new Error('Sign-out is in progress. Try again in a moment.'), { statusCode: 409 });
+    }
+    const expectedUserId = typeof body.expectedUserId === 'string' ? body.expectedUserId.trim() : '';
     let clerkToken = typeof body.clerkToken === 'string' ? body.clerkToken.trim() : '';
+    connect.assertTokenMatchesActiveSession(clerkToken || undefined, expectedUserId || undefined);
     if (!clerkToken && connect.oauth.hasSession()) {
       clerkToken = await connect.oauth.getAccessToken();
+      connect.assertTokenMatchesActiveSession(clerkToken, expectedUserId || undefined);
     }
     const mode = body.mode === 'pull' || body.mode === 'push' ? body.mode : 'auto';
     const strategy = body.strategy === 'replace-local' || body.strategy === 'replace-cloud' ? body.strategy : 'merge';
     return connect.sync.syncNow({
       clerkToken,
+      ...(expectedUserId ? { expectedUserId } : {}),
+      ...(typeof body.expectedClearGeneration === 'number' && Number.isInteger(body.expectedClearGeneration) && body.expectedClearGeneration >= 0
+        ? { expectedClearGeneration: body.expectedClearGeneration }
+        : {}),
       mode,
       strategy,
       activate: body.activate === true,
@@ -540,30 +565,50 @@ export async function registerConnectRoutes(
   app.post('/api/connect/sync/clear', async (request, reply) => {
     assertLocalRequest(request);
     reply.header('Cache-Control', 'no-store').header('Pragma', 'no-cache');
-    const body = (request.body || {}) as { clerkToken?: string };
+    const body = (request.body || {}) as { clerkToken?: string; expectedUserId?: string };
+    const expectedUserId = typeof body.expectedUserId === 'string' ? body.expectedUserId.trim() : '';
     let clerkToken = typeof body.clerkToken === 'string' ? body.clerkToken.trim() : '';
+    connect.assertTokenMatchesActiveSession(clerkToken || undefined, expectedUserId || undefined);
     if (!clerkToken && connect.oauth.hasSession()) {
       clerkToken = await connect.oauth.getAccessToken();
+      connect.assertTokenMatchesActiveSession(clerkToken, expectedUserId || undefined);
     }
-    return connect.sync.clearCloud(clerkToken);
+    return connect.sync.clearCloud(clerkToken, {
+      ...(expectedUserId ? { expectedUserId } : {}),
+    });
   });
 
   // In-window remote environment switcher (local-only, never exposed over tunnel).
   app.post('/api/connect/remote/switch', async (request, reply) => {
     assertLocalRequest(request);
     reply.header('Cache-Control', 'no-store').header('Pragma', 'no-cache');
-    const body = (request.body || {}) as { environmentId?: string | null; clerkToken?: string; clearCache?: boolean };
+    const body = (request.body || {}) as {
+      environmentId?: string | null;
+      clerkToken?: string;
+      expectedUserId?: string;
+      clearCache?: boolean;
+    };
     const envId = typeof body.environmentId === 'string' ? body.environmentId.trim() : '';
     if (!envId || envId === connect.identity.environmentId) {
       reply.header('Set-Cookie', formatRemoteEnvCookie(null));
       if (body.clearCache) connect.remoteProxy.clearAll();
       return { activeRemote: null };
     }
+    if (connect.isSignOutLocked()) {
+      throw Object.assign(new Error('Sign-out is in progress. Try again in a moment.'), { statusCode: 409 });
+    }
+    const expectedUserId = typeof body.expectedUserId === 'string' ? body.expectedUserId.trim() : '';
     let clerkToken = typeof body.clerkToken === 'string' ? body.clerkToken.trim() : '';
+    connect.assertTokenMatchesActiveSession(clerkToken || undefined, expectedUserId || undefined);
     if (!clerkToken && connect.oauth.hasSession()) {
       clerkToken = await connect.oauth.getAccessToken();
+      connect.assertTokenMatchesActiveSession(clerkToken, expectedUserId || undefined);
     }
     const activeRemote = await connect.remoteProxy.connect(envId, clerkToken);
+    if (connect.isSignOutLocked()) {
+      connect.remoteProxy.clearAll();
+      throw Object.assign(new Error('Sign-out is in progress. Try again in a moment.'), { statusCode: 409 });
+    }
     reply.header('Set-Cookie', formatRemoteEnvCookie(activeRemote.environmentId));
     return { activeRemote };
   });

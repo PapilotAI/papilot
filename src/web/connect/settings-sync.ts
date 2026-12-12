@@ -35,6 +35,7 @@ export type ClientSyncStrategy = 'merge' | 'replace-local' | 'replace-cloud';
 export interface CloudSyncPreview {
   hasCloudData: boolean;
   version: number;
+  clearGeneration: number;
   updatedAt: string | null;
   updatedByDevice: string | null;
 }
@@ -161,24 +162,30 @@ export type SyncApiCaller = <T = any>(route: string, body?: unknown) => Promise<
 export async function previewCloudSync({
   api,
   clerkToken,
+  expectedUserId,
 }: {
   api: SyncApiCaller;
   clerkToken?: string;
+  expectedUserId?: string;
 }): Promise<CloudSyncPreview> {
   return api<CloudSyncPreview>('/connect/sync/preview', {
     ...(clerkToken ? { clerkToken } : {}),
+    ...(expectedUserId ? { expectedUserId } : {}),
   });
 }
 
 export async function clearCloudSync({
   api,
   clerkToken,
+  expectedUserId,
 }: {
   api: SyncApiCaller;
   clerkToken?: string;
+  expectedUserId?: string;
 }): Promise<ConnectSettingsSyncState> {
   return api<ConnectSettingsSyncState>('/connect/sync/clear', {
     ...(clerkToken ? { clerkToken } : {}),
+    ...(expectedUserId ? { expectedUserId } : {}),
   });
 }
 
@@ -186,6 +193,7 @@ export async function runSettingsSync({
   api,
   clerkToken,
   accountId,
+  expectedClearGeneration,
   mode,
   strategy,
   activate,
@@ -193,6 +201,7 @@ export async function runSettingsSync({
   api: SyncApiCaller;
   clerkToken?: string;
   accountId?: string;
+  expectedClearGeneration?: number;
   mode: 'auto' | 'pull' | 'push';
   strategy?: ClientSyncStrategy;
   activate?: boolean;
@@ -205,6 +214,8 @@ export async function runSettingsSync({
   const clientUninitialized = strategy !== 'replace-cloud' && !storedBaseline;
   const result = await api<ClientSyncNowResponse>('/connect/sync/now', {
     ...(clerkToken ? { clerkToken } : {}),
+    ...(accountId ? { expectedUserId: accountId } : {}),
+    ...(typeof expectedClearGeneration === 'number' ? { expectedClearGeneration } : {}),
     mode,
     ...(strategy ? { strategy } : {}),
     ...(activate ? { activate: true } : {}),

@@ -7,6 +7,7 @@ import { Icon } from '../icons.tsx';
 import { setActiveRemoteScope } from '../storage.ts';
 import { useConnectAuth } from './provider.tsx';
 import { listRelayEnvironments, type RelayEnvironmentRecord } from './relay-client.ts';
+import { isAccountChangedError } from './session-cleanup.ts';
 import type { ConnectApi } from './connect-settings.tsx';
 
 export function ConnectEnvironmentSwitcher({
@@ -68,10 +69,19 @@ export function ConnectEnvironmentSwitcher({
     setSwitching(true);
     setSwitchingMutationsBlocked(t('Switching computers…'));
     try {
-      const clerkToken = environmentId && auth.signedIn
-        ? await auth.getRelayToken(connect.clerkJwtTemplate).catch(() => '')
-        : '';
-      await api('/connect/remote/switch', { environmentId, ...(clerkToken ? { clerkToken } : {}) });
+      let clerkToken = '';
+      if (environmentId && auth.signedIn) {
+        try {
+          clerkToken = await auth.getRelayToken(connect.clerkJwtTemplate, auth.user?.id);
+        } catch (tokenErr) {
+          if (isAccountChangedError(tokenErr)) throw tokenErr;
+        }
+      }
+      await api('/connect/remote/switch', {
+        environmentId,
+        ...(clerkToken ? { clerkToken } : {}),
+        ...(environmentId && auth.user?.id ? { expectedUserId: auth.user.id } : {}),
+      });
       setActiveRemoteScope(environmentId);
       window.location.reload();
     } catch (error) {

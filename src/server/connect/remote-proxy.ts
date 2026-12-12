@@ -48,6 +48,7 @@ export interface ValidatedRemoteAddress {
 export interface RemoteProxyOptions {
   getRelayUrl: () => string;
   getLocalEnvironmentId: () => string;
+  isSignOutLocked?: () => boolean;
   fetcher?: typeof fetch;
   dnsLookup?: typeof dnsLookup;
   pinnedFetch?: (
@@ -377,6 +378,7 @@ async function readRawRequestBody(request: FastifyRequest): Promise<Buffer | und
 export class RemoteEnvironmentProxy {
   private readonly getRelayUrl: () => string;
   private readonly getLocalEnvironmentId: () => string;
+  private readonly isSignOutLocked?: () => boolean;
   private readonly fetcher: typeof fetch;
   private readonly dnsLookupFn: typeof dnsLookup;
   private readonly pinnedFetchFn: NonNullable<RemoteProxyOptions['pinnedFetch']>;
@@ -395,6 +397,7 @@ export class RemoteEnvironmentProxy {
   constructor(options: RemoteProxyOptions) {
     this.getRelayUrl = options.getRelayUrl;
     this.getLocalEnvironmentId = options.getLocalEnvironmentId;
+    this.isSignOutLocked = options.isSignOutLocked;
     this.fetcher = options.fetcher ?? fetch;
     this.dnsLookupFn = options.dnsLookup ?? dnsLookup;
     this.pinnedFetchFn = options.pinnedFetch ?? fetchPinnedHttps;
@@ -534,6 +537,9 @@ export class RemoteEnvironmentProxy {
   }
 
   async connect(environmentId: string, clerkToken: string): Promise<ActiveRemoteInfo> {
+    if (this.isSignOutLocked?.()) {
+      throw Object.assign(new Error('Sign-out is in progress. Try again in a moment.'), { statusCode: 409 });
+    }
     const inflight = this.connectInFlight.get(environmentId);
     if (inflight) {
       const existing = await inflight;
@@ -693,6 +699,9 @@ export class RemoteEnvironmentProxy {
       accessToken: oauthData.access_token,
       expiresAtMs: Date.now() + Math.max(60, Number(oauthData.expires_in) || 3600) * 1000,
     };
+    if (this.isSignOutLocked?.()) {
+      throw Object.assign(new Error('Sign-out is in progress. Try again in a moment.'), { statusCode: 409 });
+    }
     if (this.generation !== gen || (this.envGenerations.get(environmentId) ?? 0) !== envGen) {
       throw Object.assign(new Error('Sign in to Papilot Connect first.'), { statusCode: 401 });
     }

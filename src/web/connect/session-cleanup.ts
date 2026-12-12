@@ -173,7 +173,7 @@ export async function signOutConnectSession({
       }
     } else {
       let clerkToken: string | undefined;
-      if (auth.signedIn && !steps.unlinked) {
+      if (auth.signedIn) {
         try {
           clerkToken = await auth.getRelayToken(connect.clerkJwtTemplate, resolvedAccountId ?? undefined);
         } catch (error) {

@@ -304,14 +304,24 @@ export function ConnectSettings({
         return;
       }
       const clerkToken = await auth.getRelayToken(connect.clerkJwtTemplate, auth.user?.id);
+      let expectedClearGeneration: number | undefined;
       if (syncState.version === 0) {
-        const preview = await previewCloudSync({ api, clerkToken });
+        const preview = await previewCloudSync({ api, clerkToken, expectedUserId: auth.user?.id });
+        expectedClearGeneration = preview.clearGeneration;
         if (preview.hasCloudData) {
           setPendingEnablePreview(preview);
           return;
         }
       }
-      await runSettingsSync({ api, clerkToken, accountId: auth.user?.id, mode: 'auto', strategy: 'merge', activate: true });
+      await runSettingsSync({
+        api,
+        clerkToken,
+        accountId: auth.user?.id,
+        ...(typeof expectedClearGeneration === 'number' ? { expectedClearGeneration } : {}),
+        mode: 'auto',
+        strategy: 'merge',
+        activate: true,
+      });
       await onChanged();
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
@@ -326,10 +336,23 @@ export function ConnectSettings({
     setError('');
     try {
       const clerkToken = await auth.getRelayToken(connect.clerkJwtTemplate, auth.user?.id);
-      await runSettingsSync({ api, clerkToken, accountId: auth.user?.id, mode: 'auto', strategy, activate: true });
+      await runSettingsSync({
+        api,
+        clerkToken,
+        accountId: auth.user?.id,
+        ...(typeof pendingEnablePreview?.clearGeneration === 'number'
+          ? { expectedClearGeneration: pendingEnablePreview.clearGeneration }
+          : {}),
+        mode: 'auto',
+        strategy,
+        activate: true,
+      });
       setPendingEnablePreview(null);
       await onChanged();
     } catch (e) {
+      if (isAccountChangedError(e)) {
+        setPendingEnablePreview(null);
+      }
       setError(e instanceof Error ? e.message : String(e));
       await onChanged().catch(() => undefined);
     } finally {
@@ -342,7 +365,7 @@ export function ConnectSettings({
     setError('');
     try {
       const clerkToken = await auth.getRelayToken(connect.clerkJwtTemplate, auth.user?.id);
-      await clearCloudSync({ api, clerkToken });
+      await clearCloudSync({ api, clerkToken, expectedUserId: auth.user?.id });
       setConfirmClearSync(false);
       setPendingEnablePreview(null);
       await onChanged();
@@ -402,7 +425,11 @@ export function ConnectSettings({
           if (isAccountChangedError(tokenErr)) throw tokenErr;
         }
       }
-      await api('/connect/remote/switch', { environmentId, ...(clerkToken ? { clerkToken } : {}) });
+      await api('/connect/remote/switch', {
+        environmentId,
+        ...(clerkToken ? { clerkToken } : {}),
+        ...(environmentId && auth.user?.id ? { expectedUserId: auth.user.id } : {}),
+      });
       setActiveRemoteScope(environmentId);
       window.location.reload();
     } catch (e) {
