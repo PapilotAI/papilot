@@ -919,7 +919,7 @@ export function ReviewApp({
     const ids = stops[current]?.units ?? changes, all = found(ids), revised = all.filter(unit => unit.new_text);
     const event = new CustomEvent('papilot:review:comment', { cancelable: true, detail: {
       round: detail?.round, stop: current, changes,
-      whole: all.length && all.length === ids.length ? commentScope(revised.length ? revised : all) : undefined,
+      whole: all.length > 0 && all.length === ids.length ? commentScope(revised.length ? revised : all) : undefined,
       ...(scoped ? { scope: commentScope(found(changes)) } : {}),
     } });
     if (!window.dispatchEvent(event)) return;
