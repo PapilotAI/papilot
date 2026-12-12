@@ -43,7 +43,7 @@ import { registerSkillRoutes } from './skill-routes.ts';
 import { SkillLibrary } from './skill-library.ts';
 import { registerMemoryRoutes } from './memory-routes.ts';
 import { type Listener, equals, getTunnelSession, guard } from './access.ts';
-import { isTaskReviewNote, isAgentId, isMarkKind, PRESET_QUICK_NOTES, QUICK_NOTE_LIMIT, type AgentId, type Annotation, type EvidenceMark, type LibraryReport, type AnnotationBatch, type AnnotationBatchResult, type NoteReturnState, type NoteSummary, type QuickNote, type SourceFile, type Task } from '../shared.ts';
+import { isTaskReviewNote, isAgentId, isMarkKind, validateQuickNotes, type AgentId, type Annotation, type EvidenceMark, type LibraryReport, type AnnotationBatch, type AnnotationBatchResult, type NoteReturnState, type NoteSummary, type QuickNote, type SourceFile, type Task } from '../shared.ts';
 import type { SourceFileRead } from '../../engine/src/types.ts';
 import { parseGroupInstructions } from '../note-groups.ts';
 import { noteOptionContext, noteOptionsKey, replacesProposal } from './note-options.ts';
@@ -132,24 +132,9 @@ function notePaper(value: unknown, rounds: number): NonNullable<NoteSummary['pap
   return { page: paper.page as number, rects, ...(paper.round ? { round: paper.round as number } : paper.key ? { key: paper.key as string } : paper.build ? { build: paper.build as string } : {}) };
 }
 function readQuickNotes(value: unknown): QuickNote[] {
-  const invalid = () => new Error('Invalid quick notes.');
-  if (!Array.isArray(value) || !value.length || value.length > QUICK_NOTE_LIMIT) throw invalid();
-  const ids = new Set<string>();
-  return value.map(entry => {
-    const { id, label, instruction, icon } = (entry && typeof entry === 'object' ? entry : {}) as Record<string, unknown>;
-    if (typeof id !== 'string' || !/^[a-z0-9-]{1,40}$/.test(id) || ids.has(id)) throw invalid();
-    ids.add(id);
-    const text = (field: unknown, max?: number) => {
-      if (field === undefined) return undefined;
-      const clean = typeof field === 'string' ? field.trim() : '';
-      if (!clean || (max !== undefined && clean.length > max)) throw invalid();
-      return clean;
-    };
-    const name = text(label, 40)?.replace(/[·\s]+/g, ' '), said = text(instruction);
-    if ((!name || !said) && !PRESET_QUICK_NOTES.includes(id)) throw invalid();
-    if (icon !== undefined && (typeof icon !== 'string' || !/^[a-zA-Z]{1,40}$/.test(icon))) throw invalid();
-    return { id, ...(name ? { label: name } : {}), ...(said ? { instruction: said } : {}), ...(icon ? { icon } : {}) };
-  });
+  const valid = validateQuickNotes(value);
+  if (!valid) throw new Error('Invalid quick notes.');
+  return valid;
 }
 
 export interface AppOptions {

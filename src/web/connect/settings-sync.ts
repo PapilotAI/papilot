@@ -45,6 +45,7 @@ export interface ClientSyncNowResponse {
   appliedClientSettings: Record<string, string | null> | null;
   serverChanged: boolean;
   hasPendingLocalChanges?: boolean;
+  hadInterveningClientEdits?: boolean;
 }
 
 export function readLocalClientSettings(): Record<string, string | null> {
@@ -55,13 +56,26 @@ export function readLocalClientSettings(): Record<string, string | null> {
   return result;
 }
 
-export function applyRemoteClientSettings(incoming: Record<string, string | null> | null | undefined): boolean {
-  if (!incoming) return false;
+export function applyRemoteClientSettings(
+  incoming: Record<string, string | null> | null | undefined,
+  expectedCurrent?: Record<string, string | null>,
+): { changed: boolean; skippedDirty: boolean } {
+  if (!incoming) return { changed: false, skippedDirty: false };
   const changedKeys: string[] = [];
+  let skippedDirty = false;
   withoutBrowserStorageNotify(() => {
     for (const [key, value] of Object.entries(incoming)) {
       if (!ALL_SYNCED_CLIENT_KEYS.has(key)) continue;
       const current = browserStorage.getItem(key);
+      if (
+        expectedCurrent
+        && Object.prototype.hasOwnProperty.call(expectedCurrent, key)
+        && current !== expectedCurrent[key]
+      ) {
+        // The user changed this preference while the sync request was in flight; preserve it.
+        skippedDirty = true;
+        continue;
+      }
       if (value === null) {
         if (current !== null) {
           browserStorage.removeItem(key);
@@ -82,7 +96,7 @@ export function applyRemoteClientSettings(incoming: Record<string, string | null
       }
     }
   }
-  return changedKeys.length > 0;
+  return { changed: changedKeys.length > 0, skippedDirty };
 }
 
 export type SyncApiCaller = <T = any>(route: string, body?: unknown) => Promise<T>;
@@ -132,10 +146,12 @@ export async function runSettingsSync({
     ...(activate ? { activate: true } : {}),
     clientSettings,
   });
+  let hadInterveningClientEdits = false;
   if (result.appliedClientSettings) {
-    applyRemoteClientSettings(result.appliedClientSettings);
+    const applied = applyRemoteClientSettings(result.appliedClientSettings, clientSettings);
+    hadInterveningClientEdits = applied.skippedDirty;
   }
-  return result;
+  return { ...result, hadInterveningClientEdits };
 }
 
 const FOCUS_PULL_MIN_INTERVAL_MS = 60_000;
@@ -191,7 +207,7 @@ export function SettingsSyncAgent({
         const clerkToken = await current.auth.getRelayToken(current.connect.clerkJwtTemplate).catch(() => null);
         if (!clerkToken || cancelled) return;
         const result = await runSettingsSync({ api: current.api, clerkToken, mode });
-        if (!cancelled && mode === 'pull' && result.hasPendingLocalChanges) {
+        if (!cancelled && (result.hadInterveningClientEdits || (mode === 'pull' && result.hasPendingLocalChanges))) {
           pendingPush.current = true;
         }
         if (!cancelled && (result.serverChanged || result.action !== 'noop')) {
@@ -229,6 +245,12 @@ export function SettingsSyncAgent({
     window.addEventListener('focus', onFocus);
     document.addEventListener('visibilitychange', onFocus);
 
+    // Pull (and push any offline local changes) immediately when network connectivity returns.
+    const onOnline = () => {
+      void triggerSync('pull');
+    };
+    window.addEventListener('online', onOnline);
+
     // Push on local client preference/shortcut writes (only for enabled scopes).
     const offStorage = onBrowserStorageWrite(key => {
       const scopes = latestRef.current.connect?.sync?.scopes;
@@ -253,6 +275,7 @@ export function SettingsSyncAgent({
       }
       window.removeEventListener('focus', onFocus);
       document.removeEventListener('visibilitychange', onFocus);
+      window.removeEventListener('online', onOnline);
       window.removeEventListener('papilot:settings-sync-dirty', onServerDirty);
       offStorage();
     };

@@ -1,10 +1,14 @@
 import { createHmac, generateKeyPairSync } from 'node:crypto';
 import { lookup as dnsLookup } from 'node:dns/promises';
 import https from 'node:https';
+import { isIP } from 'node:net';
 import { Readable } from 'node:stream';
 import type { ReadableStream as NodeWebReadableStream } from 'node:stream/web';
+import { checkServerIdentity } from 'node:tls';
 import type { FastifyReply, FastifyRequest } from 'fastify';
+import { HttpsProxyAgent } from 'https-proxy-agent';
 import ipaddr from 'ipaddr.js';
+import { getProxyForUrl } from 'proxy-from-env';
 import type { ConnectState } from '../../shared.ts';
 import {
   computeDpopJwkThumbprint,
@@ -50,6 +54,7 @@ export interface RemoteProxyOptions {
     targetUrl: string,
     init: { method: string; headers: Headers; body?: Uint8Array; signal?: AbortSignal },
     addresses: readonly ValidatedRemoteAddress[],
+    proxyUrl?: string,
   ) => Promise<Response>;
 }
 
@@ -208,13 +213,6 @@ const BLOCKED_RESOLVED_IP_RANGES = new Set([
   'teredo',
 ]);
 
-function hasExplicitOutboundProxy(): boolean {
-  if (process.env.NODE_USE_ENV_PROXY !== '1') return false;
-  return Boolean(
-    (process.env.HTTPS_PROXY || process.env.https_proxy || process.env.HTTP_PROXY || process.env.http_proxy || '').trim(),
-  );
-}
-
 export async function resolvePublicRemoteAddresses(
   httpBaseUrl: string,
   lookupFn: typeof dnsLookup = dnsLookup,
@@ -254,9 +252,13 @@ export function fetchPinnedHttps(
   targetUrl: string,
   init: { method: string; headers: Headers; body?: Uint8Array; signal?: AbortSignal },
   addresses: readonly ValidatedRemoteAddress[],
+  proxyUrl?: string,
 ): Promise<Response> {
   const parsed = new URL(targetUrl);
   if (parsed.protocol !== 'https:') {
+    return Promise.reject(Object.assign(new Error('Remote computer address is not allowed.'), { statusCode: 400 }));
+  }
+  if (proxyUrl && !/^https?:\/\//i.test(proxyUrl)) {
     return Promise.reject(Object.assign(new Error('Remote computer address is not allowed.'), { statusCode: 400 }));
   }
   return new Promise<Response>((resolve, reject) => {
@@ -270,15 +272,21 @@ export function fetchPinnedHttps(
     });
     outHeaders.host = parsed.host;
 
+    const cleanHost = parsed.hostname.replace(/^\[|\]$/g, '');
+    const agent = proxyUrl ? new HttpsProxyAgent(proxyUrl, { signal: init.signal }) : false;
     const req = https.request(
       {
         protocol: 'https:',
-        hostname: parsed.hostname,
+        // When routing through an HTTP(S) proxy, CONNECT targets the validated IP so
+        // the proxy cannot re-resolve to a private address; SNI, cert verification, and Host retain the hostname.
+        hostname: proxyUrl ? addresses[0]!.address : parsed.hostname,
         port: parsed.port ? Number(parsed.port) : 443,
         path: `${parsed.pathname}${parsed.search}`,
         method: init.method,
         headers: outHeaders,
-        servername: parsed.hostname,
+        servername: isIP(cleanHost) ? '' : cleanHost,
+        ...(proxyUrl ? { checkServerIdentity: (_name: string, cert: Parameters<typeof checkServerIdentity>[1]) => checkServerIdentity(cleanHost, cert) } : {}),
+        agent,
         lookup: ((_hostname: string, options: unknown, callback?: unknown) => {
           const cb = (typeof options === 'function' ? options : callback) as (...args: unknown[]) => void;
           const opts = typeof options === 'object' && options !== null ? (options as { all?: boolean; family?: number }) : {};
@@ -372,11 +380,12 @@ export class RemoteEnvironmentProxy {
   private readonly fetcher: typeof fetch;
   private readonly dnsLookupFn: typeof dnsLookup;
   private readonly pinnedFetchFn: NonNullable<RemoteProxyOptions['pinnedFetch']>;
+  private readonly useCustomEndpointFetcher: boolean;
   private readonly privateKeyPem: string;
   private readonly publicJwk: DpopPublicJwk;
   private readonly thumbprint: string;
   private readonly sessions = new Map<string, RemoteEnvironmentSession>();
-  private readonly activeStreams = new Set<AbortController>();
+  private readonly activeControllers = new Map<string, Set<AbortController>>();
   private readonly connectInFlight = new Map<string, Promise<RemoteEnvironmentSession>>();
   private readonly envGenerations = new Map<string, number>();
   private readonly relayTokenInFlight = new Map<string, Promise<string>>();
@@ -389,6 +398,7 @@ export class RemoteEnvironmentProxy {
     this.fetcher = options.fetcher ?? fetch;
     this.dnsLookupFn = options.dnsLookup ?? dnsLookup;
     this.pinnedFetchFn = options.pinnedFetch ?? fetchPinnedHttps;
+    this.useCustomEndpointFetcher = Boolean(options.fetcher && !options.pinnedFetch && !options.dnsLookup);
     const { privateKey, publicKey } = generateKeyPairSync('ec', { namedCurve: 'P-256' });
     this.privateKeyPem = privateKey.export({ type: 'pkcs8', format: 'pem' }).toString();
     const rawJwk = publicKey.export({ format: 'jwk' }) as Record<string, unknown>;
@@ -407,10 +417,30 @@ export class RemoteEnvironmentProxy {
     return session ? { environmentId: session.environmentId, label: session.label } : null;
   }
 
+  private trackController(environmentId: string, controller: AbortController): () => void {
+    let set = this.activeControllers.get(environmentId);
+    if (!set) {
+      set = new Set();
+      this.activeControllers.set(environmentId, set);
+    }
+    set.add(controller);
+    return () => {
+      set?.delete(controller);
+      if (set && set.size === 0) this.activeControllers.delete(environmentId);
+    };
+  }
+
   clearSession(environmentId: string) {
     this.envGenerations.set(environmentId, (this.envGenerations.get(environmentId) ?? 0) + 1);
     this.sessions.delete(environmentId);
     this.connectInFlight.delete(environmentId);
+    const set = this.activeControllers.get(environmentId);
+    if (set) {
+      for (const controller of set) {
+        try { controller.abort(); } catch { /* ignore */ }
+      }
+      this.activeControllers.delete(environmentId);
+    }
   }
 
   clearAll() {
@@ -420,10 +450,12 @@ export class RemoteEnvironmentProxy {
     this.envGenerations.clear();
     this.relayDpopToken = null;
     this.relayTokenInFlight.clear();
-    for (const controller of this.activeStreams) {
-      try { controller.abort(); } catch { /* ignore */ }
+    for (const set of this.activeControllers.values()) {
+      for (const controller of set) {
+        try { controller.abort(); } catch { /* ignore */ }
+      }
     }
-    this.activeStreams.clear();
+    this.activeControllers.clear();
   }
 
   private signDpop(method: string, url: string, accessToken?: string): string {
@@ -519,7 +551,7 @@ export class RemoteEnvironmentProxy {
     targetUrl: string,
     init: { method: string; headers: Headers; body?: Uint8Array; signal?: AbortSignal },
   ): Promise<Response> {
-    if (this.fetcher !== fetch) {
+    if (this.useCustomEndpointFetcher) {
       return this.fetcher(targetUrl, {
         method: init.method,
         headers: init.headers,
@@ -528,17 +560,9 @@ export class RemoteEnvironmentProxy {
         signal: init.signal,
       });
     }
-    if (hasExplicitOutboundProxy()) {
-      return this.fetcher(targetUrl, {
-        method: init.method,
-        headers: init.headers,
-        body: init.body as BodyInit | undefined,
-        redirect: 'manual',
-        signal: init.signal,
-      });
-    }
+    const proxyUrl = getProxyForUrl(targetUrl) || undefined;
     const addresses = await resolvePublicRemoteAddresses(targetUrl, this.dnsLookupFn);
-    return this.pinnedFetchFn(targetUrl, init, addresses);
+    return this.pinnedFetchFn(targetUrl, init, addresses, proxyUrl);
   }
 
   private async establishSession(
@@ -761,8 +785,22 @@ export class RemoteEnvironmentProxy {
       return;
     }
 
+    const assertGenerationCurrent = () => {
+      if (this.generation !== forwardGen || (this.envGenerations.get(context.environmentId) ?? 0) !== forwardEnvGen) {
+        throw Object.assign(new Error('Sign in to Papilot Connect first.'), { statusCode: 401 });
+      }
+    };
+
+    try {
+      assertGenerationCurrent();
+    } catch (error) {
+      reply.code(401).send({ error: error instanceof Error ? error.message : 'Sign in to Papilot Connect first.' });
+      return;
+    }
+
     const bodyView = body ? new Uint8Array(body.buffer, body.byteOffset, body.byteLength) : undefined;
     const doUpstream = async (targetSession: RemoteEnvironmentSession, signal?: AbortSignal): Promise<Response> => {
+      assertGenerationCurrent();
       const targetUrl = `${targetSession.httpBaseUrl}${request.url}`;
       const headers = new Headers();
       for (const name of FORWARD_REQUEST_HEADERS) {
@@ -784,7 +822,7 @@ export class RemoteEnvironmentProxy {
     // Stream SSE events directly when proxying /api/events.
     if (method === 'GET' && pathname === '/api/events') {
       const controller = new AbortController();
-      this.activeStreams.add(controller);
+      const untrack = this.trackController(context.environmentId, controller);
       // In Node 16+, IncomingMessage 'close' fires as soon as the GET request body ends;
       // listen on ServerResponse 'close' so we abort upstream only when the client disconnects.
       reply.raw.once('close', () => controller.abort());
@@ -800,7 +838,7 @@ export class RemoteEnvironmentProxy {
         }
       } catch (error) {
         clearTimeout(connectTimer);
-        this.activeStreams.delete(controller);
+        untrack();
         if ((error as { statusCode?: number })?.statusCode === 404) {
           this.clearSession(context.environmentId);
           reply.header('Set-Cookie', formatRemoteEnvCookie(null));
@@ -813,7 +851,7 @@ export class RemoteEnvironmentProxy {
       clearTimeout(connectTimer);
       if (!upstream.ok || !upstream.body) {
         await upstream.body?.cancel().catch(() => undefined);
-        this.activeStreams.delete(controller);
+        untrack();
         if (!reply.raw.destroyed) {
           reply.code(upstream.status || 502).send({ error: `Could not stream events from ${session.label}.` });
         }
@@ -821,7 +859,7 @@ export class RemoteEnvironmentProxy {
       }
       if (reply.raw.destroyed) {
         await upstream.body.cancel().catch(() => undefined);
-        this.activeStreams.delete(controller);
+        untrack();
         return;
       }
       let reader: ReadableStreamDefaultReader<Uint8Array> | null = null;
@@ -844,7 +882,7 @@ export class RemoteEnvironmentProxy {
       } catch {
         /* client disconnected or upstream closed */
       } finally {
-        this.activeStreams.delete(controller);
+        untrack();
         if (reader) {
           await reader.cancel().catch(() => undefined);
           reader.releaseLock();
@@ -859,6 +897,7 @@ export class RemoteEnvironmentProxy {
     // Standard HTTP proxy with automatic 1-time 401 token refresh, client-abort propagation,
     // and streaming response forwarding so large files never buffer unboundedly in memory.
     const requestController = new AbortController();
+    const untrackRequest = this.trackController(context.environmentId, requestController);
     const onClientClose = () => requestController.abort();
     reply.raw.once('close', onClientClose);
     const headersTimer = setTimeout(() => requestController.abort(), 120_000);
@@ -873,12 +912,17 @@ export class RemoteEnvironmentProxy {
       }
     } catch (error) {
       clearTimeout(headersTimer);
+      untrackRequest();
       reply.raw.off('close', onClientClose);
       if (reply.raw.destroyed) return;
       const statusCode = (error as { statusCode?: number })?.statusCode;
       if (statusCode === 404) {
         this.clearSession(context.environmentId);
         reply.header('Set-Cookie', formatRemoteEnvCookie(null));
+      }
+      if (statusCode === 401) {
+        reply.code(401).send({ error: error instanceof Error ? error.message : 'Sign in to Papilot Connect first.' });
+        return;
       }
       const message = error instanceof Error ? error.message : `Could not reach ${session.label}.`;
       reply.code(502).send({
@@ -890,9 +934,11 @@ export class RemoteEnvironmentProxy {
       return;
     }
     clearTimeout(headersTimer);
+    reply.raw.once('close', untrackRequest);
 
     // Merge environment-scoped CSRF + local Connect state into proxied /api/state so mutations stay bound to this computer.
     if (method === 'GET' && pathname === '/api/state') {
+      untrackRequest();
       reply.raw.off('close', onClientClose);
       if (upstream.ok) {
         const remoteState = await upstream.json().catch(() => null) as Record<string, unknown> | null;
@@ -953,6 +999,7 @@ export class RemoteEnvironmentProxy {
       reply.send(nodeStream);
       return;
     }
+    untrackRequest();
     reply.raw.off('close', onClientClose);
     reply.send();
   }

@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
-import type { ConnectSettingsSyncScopes, ConnectSettingsSyncState } from '../../shared.ts';
+import { QUICK_NOTE_LIMIT, validateQuickNotes, type ConnectSettingsSyncScopes, type ConnectSettingsSyncState } from '../../shared.ts';
 import type { ActivityEventKind, ActivityEventRow } from '../activity.ts';
 import type { Store } from '../store.ts';
 import type { Memory } from '../memory.ts';
@@ -103,10 +103,21 @@ export interface CloudSettingsSyncPayload {
   skills?: Record<string, string>;
 }
 
+type SnapshotScopeKey = 'preferences' | 'shortcuts' | 'quickNotes' | 'memory' | 'skills';
+
+const SNAPSHOT_SCOPE_KEYS: readonly SnapshotScopeKey[] = [
+  'preferences',
+  'shortcuts',
+  'quickNotes',
+  'memory',
+  'skills',
+];
+
 interface StoredSyncFile extends ConnectSettingsSyncState {
   accountId: string | null;
   lastSyncedSkillIds: string[];
   lastSyncedPayload: CloudSettingsSyncPayload | null;
+  pendingScopeInit: SnapshotScopeKey[];
   activityLastSeq: number;
 }
 
@@ -170,6 +181,7 @@ function defaultStoredSync(): StoredSyncFile {
     lastError: null,
     lastSyncedSkillIds: [],
     lastSyncedPayload: null,
+    pendingScopeInit: [],
     activityLastSeq: 0,
   };
 }
@@ -186,33 +198,190 @@ function decodeJwtSubUnverified(token: string): string | null {
   }
 }
 
-function mergeInitialQuickNotes(local: unknown, remote: unknown): unknown {
+function mergeInitialQuickNotes(local: unknown, remote: unknown): LocalReadResult<unknown> {
   const hasLocal = local !== undefined && local !== null && (!Array.isArray(local) || local.length > 0);
   const hasRemote = remote !== undefined && remote !== null && (!Array.isArray(remote) || remote.length > 0);
-  if (!hasLocal) return hasRemote ? remote : null;
-  if (!hasRemote) return local;
-  if (Array.isArray(local) && Array.isArray(remote)) {
-    const seen = new Set<string>();
-    const out: unknown[] = [];
-    for (const item of remote) {
-      const id = item && typeof item === 'object' && typeof (item as { id?: unknown }).id === 'string'
-        ? `id:${(item as { id: string }).id}`
-        : `raw:${canonicalStringify(item)}`;
-      if (seen.has(id)) continue;
-      seen.add(id);
-      out.push(item);
-    }
-    for (const item of local) {
-      const id = item && typeof item === 'object' && typeof (item as { id?: unknown }).id === 'string'
-        ? `id:${(item as { id: string }).id}`
-        : `raw:${canonicalStringify(item)}`;
-      if (seen.has(id)) continue;
-      seen.add(id);
-      out.push(item);
-    }
-    return out;
+  if (!hasLocal) {
+    if (!hasRemote) return { ok: true, value: null };
+    const validRemote = validateQuickNotes(remote);
+    if (!validRemote) return { ok: false, error: 'Quick notes exceed the sync limit.' };
+    return { ok: true, value: validRemote };
   }
-  return remote;
+  if (!hasRemote) {
+    const validLocal = validateQuickNotes(local);
+    if (!validLocal) return { ok: false, error: 'Quick notes exceed the sync limit.' };
+    return { ok: true, value: validLocal };
+  }
+  const validLocal = validateQuickNotes(local);
+  const validRemote = validateQuickNotes(remote);
+  if (!validLocal || !validRemote) {
+    return { ok: false, error: 'Quick notes exceed the sync limit.' };
+  }
+  const seen = new Set<string>();
+  const out = [...validRemote];
+  for (const item of validRemote) seen.add(item.id);
+  for (const item of validLocal) {
+    if (seen.has(item.id)) continue;
+    seen.add(item.id);
+    out.push(item);
+  }
+  if (out.length > QUICK_NOTE_LIMIT) {
+    return { ok: false, error: 'Quick notes exceed the sync limit.' };
+  }
+  return { ok: true, value: out };
+}
+
+function preserveSkippedScopeBaselines(
+  nextBaseline: CloudSettingsSyncPayload,
+  previousBaseline: CloudSettingsSyncPayload | null,
+  skippedScopes: ReadonlySet<SnapshotScopeKey>,
+): CloudSettingsSyncPayload {
+  if (skippedScopes.size === 0) return nextBaseline;
+  const out: CloudSettingsSyncPayload = { ...nextBaseline };
+  const outRecord = out as unknown as Record<string, unknown>;
+  const prevRecord = previousBaseline as unknown as Record<string, unknown> | null;
+  for (const scope of skippedScopes) {
+    if (prevRecord && Object.prototype.hasOwnProperty.call(prevRecord, scope)) {
+      outRecord[scope] = prevRecord[scope];
+    } else {
+      delete outRecord[scope];
+    }
+  }
+  return out;
+}
+
+function sanitizeActivityDataForSync(
+  kind: ActivityEventKind,
+  raw: Record<string, unknown> | null | undefined,
+  projectName: string | null,
+): Record<string, unknown> {
+  const data = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
+  const out: Record<string, unknown> = {};
+  if (projectName) out.projectName = projectName;
+  if (data.cleared === true) out.cleared = true;
+
+  switch (kind) {
+    case 'task_started': {
+      out.mode = data.mode === 'review' ? 'review' : 'edit';
+      // Deliberately omit `title` / prompt-derived text from cloud statistics sync.
+      break;
+    }
+    case 'agent_turn': {
+      if (typeof data.role === 'string' && ['edit', 'review', 'worker', 'helper'].includes(data.role)) {
+        out.role = data.role;
+      }
+      if (typeof data.status === 'string' && data.status.trim()) {
+        out.status = data.status.trim().slice(0, 32);
+      }
+      if (typeof data.finishedAt === 'number' && Number.isFinite(data.finishedAt)) {
+        out.finishedAt = Math.round(data.finishedAt);
+      }
+      break;
+    }
+    case 'token_usage': {
+      const tokens = data.tokens && typeof data.tokens === 'object' && !Array.isArray(data.tokens)
+        ? (data.tokens as Record<string, unknown>)
+        : {};
+      const num = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) && v >= 0 ? Math.round(v) : 0);
+      out.tokens = {
+        input: num(tokens.input),
+        cached: num(tokens.cached),
+        cacheWrite: num(tokens.cacheWrite),
+        output: num(tokens.output),
+        reasoning: num(tokens.reasoning),
+        total: num(tokens.total),
+      };
+      if (typeof data.costUsd === 'number' && Number.isFinite(data.costUsd) && data.costUsd >= 0) {
+        out.costUsd = data.costUsd;
+      }
+      if (data.costSource === 'reported' || data.costSource === 'estimated' || data.costSource === 'unknown') {
+        out.costSource = data.costSource;
+      }
+      break;
+    }
+    case 'review_decision': {
+      if (data.action === 'accept' || data.action === 'reject' || data.action === 'comment') {
+        out.action = data.action;
+      }
+      if (typeof data.count === 'number' && Number.isFinite(data.count) && data.count > 0) {
+        out.count = Math.round(data.count);
+      }
+      if (typeof data.source === 'string' && data.source.trim()) {
+        out.source = data.source.trim().slice(0, 32);
+      }
+      // Deliberately omit `restores` nested event payloads.
+      break;
+    }
+    case 'annotation_created': {
+      if (typeof data.source === 'string' && data.source.trim()) {
+        out.source = data.source.trim().slice(0, 32);
+      }
+      break;
+    }
+    case 'annotations_sent': {
+      if (typeof data.count === 'number' && Number.isFinite(data.count) && data.count > 0) {
+        out.count = Math.round(data.count);
+      }
+      break;
+    }
+    case 'task_delivered': {
+      if (typeof data.mode === 'string' && data.mode.trim()) {
+        out.mode = data.mode.trim().slice(0, 32);
+      }
+      break;
+    }
+    case 'git_commit':
+      break;
+  }
+  return out;
+}
+
+function enumerateUserSkillFilesStrict(
+  root: string,
+): LocalReadResult<Array<{ id: string; file: string; folder?: string }>> {
+  let rootStat: fs.Stats;
+  try {
+    rootStat = fs.lstatSync(root);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException)?.code === 'ENOENT') {
+      return { ok: true, value: [] };
+    }
+    return { ok: false, error: 'Could not read all personal skills for sync.' };
+  }
+  if (rootStat.isSymbolicLink() || !rootStat.isDirectory()) {
+    return { ok: false, error: 'Could not read all personal skills for sync.' };
+  }
+  let entries: fs.Dirent[];
+  try {
+    entries = fs.readdirSync(root, { withFileTypes: true });
+  } catch {
+    return { ok: false, error: 'Could not read all personal skills for sync.' };
+  }
+  const results: Array<{ id: string; file: string; folder?: string }> = [];
+  for (const entry of entries.sort((a, b) => a.name.localeCompare(b.name))) {
+    const id = entry.name.replace(/\.md$/i, '').toLowerCase();
+    if (!SKILL_NAME.test(id)) continue;
+    const fullPath = path.join(root, entry.name);
+    if (entry.isSymbolicLink()) {
+      return { ok: false, error: 'Could not read all personal skills for sync.' };
+    }
+    if (entry.isDirectory()) {
+      const skillMd = path.join(fullPath, 'SKILL.md');
+      try {
+        const st = fs.lstatSync(skillMd);
+        if (st.isSymbolicLink() || !st.isFile()) {
+          return { ok: false, error: 'Could not read all personal skills for sync.' };
+        }
+        results.push({ id, file: skillMd, folder: fullPath });
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException)?.code === 'ENOENT') continue;
+        return { ok: false, error: 'Could not read all personal skills for sync.' };
+      }
+    } else if (entry.isFile() && /\.md$/i.test(entry.name)) {
+      results.push({ id, file: fullPath });
+    }
+  }
+  return { ok: true, value: results };
 }
 
 function atomicWriteJson(filePath: string, data: unknown) {
@@ -387,6 +556,7 @@ export class SettingsSyncService {
         ...this.fileCache,
         scopes: { ...this.fileCache.scopes },
         lastSyncedSkillIds: [...this.fileCache.lastSyncedSkillIds],
+        pendingScopeInit: [...this.fileCache.pendingScopeInit],
       };
     }
     try {
@@ -413,6 +583,9 @@ export class SettingsSyncService {
         lastSyncedPayload: raw.lastSyncedPayload && typeof raw.lastSyncedPayload === 'object'
           ? sanitizeCloudPayload(raw.lastSyncedPayload)
           : null,
+        pendingScopeInit: Array.isArray(raw.pendingScopeInit)
+          ? raw.pendingScopeInit.filter((k): k is SnapshotScopeKey => SNAPSHOT_SCOPE_KEYS.includes(k as SnapshotScopeKey))
+          : [],
         activityLastSeq: typeof raw.activityLastSeq === 'number' && Number.isInteger(raw.activityLastSeq) && raw.activityLastSeq >= 0
           ? raw.activityLastSeq
           : 0,
@@ -422,11 +595,12 @@ export class SettingsSyncService {
         ...loaded,
         scopes: { ...loaded.scopes },
         lastSyncedSkillIds: [...loaded.lastSyncedSkillIds],
+        pendingScopeInit: [...loaded.pendingScopeInit],
       };
     } catch {
       const defaults = defaultStoredSync();
       this.fileCache = defaults;
-      return { ...defaults, scopes: { ...defaults.scopes }, lastSyncedSkillIds: [] };
+      return { ...defaults, scopes: { ...defaults.scopes }, lastSyncedSkillIds: [], pendingScopeInit: [] };
     }
   }
 
@@ -440,6 +614,7 @@ export class SettingsSyncService {
       ...merged,
       scopes: { ...merged.scopes },
       lastSyncedSkillIds: [...merged.lastSyncedSkillIds],
+      pendingScopeInit: [...merged.pendingScopeInit],
     };
     return this.toPublicState(merged);
   }
@@ -479,26 +654,30 @@ export class SettingsSyncService {
       current.scopes.memory !== nextScopes.memory ||
       current.scopes.skills !== nextScopes.skills ||
       current.scopes.statistics !== nextScopes.statistics;
-    const reenabledSnapshotScope =
-      (!current.scopes.preferences && nextScopes.preferences) ||
-      (!current.scopes.shortcuts && nextScopes.shortcuts) ||
-      (!current.scopes.quickNotes && nextScopes.quickNotes) ||
-      (!current.scopes.memory && nextScopes.memory) ||
-      (!current.scopes.skills && nextScopes.skills);
-    if (reenabledSnapshotScope || anyScopeChanged || input.enabled === false) {
+    const reenabledScopes: SnapshotScopeKey[] = [];
+    for (const key of SNAPSHOT_SCOPE_KEYS) {
+      if (!current.scopes[key] && nextScopes[key]) reenabledScopes.push(key);
+    }
+    if (reenabledScopes.length > 0 || anyScopeChanged || input.enabled === false) {
       // Cancel any in-flight sync so disabling sync or toggling a scope cannot overwrite
-      // local or cloud data with a stale run, and reset baseline on re-enabled scopes.
+      // local or cloud data with a stale run.
       this.syncGeneration += 1;
+    }
+    let nextBaseline = current.lastSyncedPayload ? { ...current.lastSyncedPayload } : null;
+    const pendingInitSet = new Set<SnapshotScopeKey>(
+      current.pendingScopeInit.filter(key => nextScopes[key]),
+    );
+    for (const key of reenabledScopes) {
+      pendingInitSet.add(key);
+      if (nextBaseline) delete (nextBaseline as Record<string, unknown>)[key];
     }
     const next: StoredSyncFile = {
       ...current,
       enabled: input.enabled ?? current.enabled,
       scopes: nextScopes,
-      ...(reenabledSnapshotScope ? {
-        version: 0,
-        lastSyncedPayload: null,
-        ...(!current.scopes.skills && nextScopes.skills ? { lastSyncedSkillIds: [] } : {}),
-      } : {}),
+      lastSyncedPayload: nextBaseline,
+      pendingScopeInit: [...pendingInitSet],
+      ...(!current.scopes.skills && nextScopes.skills ? { lastSyncedSkillIds: [] } : {}),
       lastError: input.enabled === false ? null : current.lastError,
     };
     return this.saveFile(next);
@@ -518,6 +697,7 @@ export class SettingsSyncService {
       lastError: null,
       lastSyncedSkillIds: [],
       lastSyncedPayload: null,
+      pendingScopeInit: [],
       activityLastSeq: 0,
     });
   }
@@ -614,10 +794,12 @@ export class SettingsSyncService {
     const library = this.getSkillLibrary();
     if (!library) return { ok: true, value: {} };
     const root = library.roots.user;
+    const enumerated = enumerateUserSkillFilesStrict(root);
+    if (!enumerated.ok) return enumerated;
     const out: Record<string, string> = {};
     let count = 0;
     let totalBytes = 0;
-    for (const { id, file } of skillFiles(root)) {
+    for (const { id, file } of enumerated.value) {
       if (!SKILL_NAME.test(id)) continue;
       if (!isSafeRegularPath(file, root)) {
         return { ok: false, error: 'Could not read all personal skills for sync.' };
@@ -791,6 +973,7 @@ export class SettingsSyncService {
     clientSettings: Record<string, string | null> | undefined,
     preserveRemoteIfLocalEmpty: boolean,
     warnings?: string[],
+    skippedScopes?: Set<SnapshotScopeKey>,
   ): CloudSettingsSyncPayload {
     const next: CloudSettingsSyncPayload = { ...baseRemote, schemaVersion: 1 };
 
@@ -811,7 +994,13 @@ export class SettingsSyncService {
     if (scopes.quickNotes) {
       const localQuickNotes = this.readLocalQuickNotes();
       if (localQuickNotes !== undefined) {
-        next.quickNotes = localQuickNotes;
+        const valid = validateQuickNotes(localQuickNotes);
+        if (!valid) {
+          warnings?.push('Quick notes exceed the sync limit.');
+          skippedScopes?.add('quickNotes');
+        } else {
+          next.quickNotes = valid;
+        }
       } else if (!preserveRemoteIfLocalEmpty) {
         next.quickNotes = null;
       }
@@ -820,6 +1009,7 @@ export class SettingsSyncService {
       const localMemoryRes = this.readLocalMemory();
       if (!localMemoryRes.ok) {
         warnings?.push(localMemoryRes.error);
+        skippedScopes?.add('memory');
       } else if (localMemoryRes.value || !preserveRemoteIfLocalEmpty || !baseRemote.memory) {
         next.memory = localMemoryRes.value;
       }
@@ -828,6 +1018,7 @@ export class SettingsSyncService {
       const localSkillsRes = this.readLocalUserSkills();
       if (!localSkillsRes.ok) {
         warnings?.push(localSkillsRes.error);
+        skippedScopes?.add('skills');
       } else {
         next.skills = preserveRemoteIfLocalEmpty && baseRemote.skills
           ? { ...baseRemote.skills, ...localSkillsRes.value }
@@ -1038,7 +1229,7 @@ export class SettingsSyncService {
             agent: event.agent ?? null,
             model: event.model ?? null,
             undoneAt: event.undoneAt ?? null,
-            data: event.data && typeof event.data === 'object' ? event.data : {},
+            data: sanitizeActivityDataForSync(event.kind, event.data, projectName ?? null),
           };
         });
         const res = await this.pushCloudActivityBatch(clerkToken, batch);
@@ -1162,6 +1353,7 @@ export class SettingsSyncService {
     scopes: ConnectSettingsSyncScopes,
     clientSettings: Record<string, string | null> | undefined,
     warnings?: string[],
+    skippedScopes?: Set<SnapshotScopeKey>,
   ): {
     mergedPayload: CloudSettingsSyncPayload;
     appliedClientSettings: Record<string, string | null> | null;
@@ -1238,9 +1430,14 @@ export class SettingsSyncService {
 
     if (scopes.quickNotes) {
       const localQuickNotes = this.readLocalQuickNotes();
-      const mergedNotes = mergeInitialQuickNotes(localQuickNotes, remote.quickNotes);
-      if (this.applyLocalQuickNotes(mergedNotes)) serverChanged = true;
-      next.quickNotes = mergedNotes;
+      const mergedNotesRes = mergeInitialQuickNotes(localQuickNotes, remote.quickNotes);
+      if (!mergedNotesRes.ok) {
+        warnings?.push(mergedNotesRes.error);
+        skippedScopes?.add('quickNotes');
+      } else {
+        if (this.applyLocalQuickNotes(mergedNotesRes.value)) serverChanged = true;
+        next.quickNotes = mergedNotesRes.value;
+      }
     }
 
     if (scopes.memory) {
@@ -1248,21 +1445,25 @@ export class SettingsSyncService {
       const remoteMemory = typeof remote.memory === 'string' ? remote.memory : '';
       if (!localMemoryRes.ok) {
         warnings?.push(localMemoryRes.error);
+        skippedScopes?.add('memory');
       } else {
         const localMemory = localMemoryRes.value;
-        let mergedMemory = remoteMemory || localMemory;
         if (localMemory && remoteMemory && localMemory !== remoteMemory) {
           const combined = `${remoteMemory.trimEnd()}\n\n${localMemory.trimStart()}`;
           if (Buffer.byteLength(combined, 'utf8') <= MAX_MEMORY_BYTES) {
-            mergedMemory = combined;
+            if (this.applyLocalMemory(combined)) serverChanged = true;
+            next.memory = combined;
           } else {
             warnings?.push('Personal memory exceeds the sync size limit.');
+            skippedScopes?.add('memory');
           }
+        } else {
+          const mergedMemory = remoteMemory || localMemory;
+          if (mergedMemory !== localMemory && this.applyLocalMemory(mergedMemory)) {
+            serverChanged = true;
+          }
+          next.memory = mergedMemory;
         }
-        if (mergedMemory !== localMemory && this.applyLocalMemory(mergedMemory)) {
-          serverChanged = true;
-        }
-        next.memory = mergedMemory;
       }
     }
 
@@ -1271,6 +1472,7 @@ export class SettingsSyncService {
       const localSkillsRes = this.readLocalUserSkills();
       if (!localSkillsRes.ok) {
         warnings?.push(localSkillsRes.error);
+        skippedScopes?.add('skills');
       } else {
         const remoteSkills = remote.skills ?? {};
         const mergedSkills: Record<string, string> = { ...localSkillsRes.value, ...remoteSkills };
@@ -1303,6 +1505,8 @@ export class SettingsSyncService {
     clientSettings: Record<string, string | null> | undefined,
     allowSkillRemoval: boolean,
     warnings?: string[],
+    skippedScopes?: Set<SnapshotScopeKey>,
+    pendingInitScopes?: ReadonlySet<SnapshotScopeKey>,
   ): {
     mergedPayload: CloudSettingsSyncPayload;
     appliedClientSettings: Record<string, string | null> | null;
@@ -1314,7 +1518,30 @@ export class SettingsSyncService {
     let hasClientUpdates = false;
     let serverChanged = false;
 
-    if (scopes.preferences) {
+    const initScopes = pendingInitScopes ?? new Set<SnapshotScopeKey>();
+    if (initScopes.size > 0) {
+      const singleInitScopes: ConnectSettingsSyncScopes = {
+        preferences: scopes.preferences && initScopes.has('preferences'),
+        shortcuts: scopes.shortcuts && initScopes.has('shortcuts'),
+        quickNotes: scopes.quickNotes && initScopes.has('quickNotes'),
+        memory: scopes.memory && initScopes.has('memory'),
+        skills: scopes.skills && initScopes.has('skills'),
+        statistics: false,
+      };
+      const initResult = this.mergeInitialPayload(remote, singleInitScopes, clientSettings, warnings, skippedScopes);
+      if (initResult.serverChanged) serverChanged = true;
+      if (initResult.appliedClientSettings) {
+        Object.assign(appliedClient, initResult.appliedClientSettings);
+        hasClientUpdates = true;
+      }
+      if (singleInitScopes.preferences) next.preferences = initResult.mergedPayload.preferences;
+      if (singleInitScopes.shortcuts) next.shortcuts = initResult.mergedPayload.shortcuts;
+      if (singleInitScopes.quickNotes) next.quickNotes = initResult.mergedPayload.quickNotes;
+      if (singleInitScopes.memory) next.memory = initResult.mergedPayload.memory;
+      if (singleInitScopes.skills) next.skills = initResult.mergedPayload.skills;
+    }
+
+    if (scopes.preferences && !initScopes.has('preferences')) {
       const baseClient = base.preferences?.client ?? {};
       const hasRemotePrefs = Boolean(remote.preferences);
       const remoteClient = hasRemotePrefs ? (remote.preferences?.client ?? {}) : baseClient;
@@ -1369,7 +1596,7 @@ export class SettingsSyncService {
       next.preferences = { client: mergedClient, server: mergedServer };
     }
 
-    if (scopes.shortcuts) {
+    if (scopes.shortcuts && !initScopes.has('shortcuts')) {
       const baseClient = base.shortcuts?.client ?? {};
       const hasRemoteShortcuts = Boolean(remote.shortcuts);
       const remoteClient = hasRemoteShortcuts ? (remote.shortcuts?.client ?? {}) : baseClient;
@@ -1397,27 +1624,49 @@ export class SettingsSyncService {
       next.shortcuts = { client: mergedClient };
     }
 
-    if (scopes.quickNotes) {
+    if (scopes.quickNotes && !initScopes.has('quickNotes')) {
       const b = base.quickNotes === null ? undefined : base.quickNotes;
       const l = this.readLocalQuickNotes();
       const hasRemote = Object.prototype.hasOwnProperty.call(remote, 'quickNotes');
       const r = hasRemote ? (remote.quickNotes === null ? undefined : remote.quickNotes) : b;
       if (canonicalStringify(l) !== canonicalStringify(b)) {
-        next.quickNotes = l === undefined ? null : l;
+        if (l === undefined) {
+          next.quickNotes = null;
+        } else {
+          const validLocal = validateQuickNotes(l);
+          if (!validLocal) {
+            warnings?.push('Quick notes exceed the sync limit.');
+            skippedScopes?.add('quickNotes');
+          } else {
+            next.quickNotes = validLocal;
+          }
+        }
       } else if (hasRemote && canonicalStringify(r) !== canonicalStringify(b)) {
-        if (this.applyLocalQuickNotes(r === undefined ? null : r)) serverChanged = true;
-        next.quickNotes = r === undefined ? null : r;
+        if (r === undefined) {
+          if (this.applyLocalQuickNotes(null)) serverChanged = true;
+          next.quickNotes = null;
+        } else {
+          const validRemote = validateQuickNotes(r);
+          if (!validRemote) {
+            warnings?.push('Quick notes exceed the sync limit.');
+            skippedScopes?.add('quickNotes');
+          } else {
+            if (this.applyLocalQuickNotes(validRemote)) serverChanged = true;
+            next.quickNotes = validRemote;
+          }
+        }
       } else {
         next.quickNotes = l === undefined ? null : l;
       }
     }
 
-    if (scopes.memory) {
+    if (scopes.memory && !initScopes.has('memory')) {
       const b = typeof base.memory === 'string' ? base.memory : '';
       const localMemoryRes = this.readLocalMemory();
       const r = typeof remote.memory === 'string' ? remote.memory : b;
       if (!localMemoryRes.ok) {
         warnings?.push(localMemoryRes.error);
+        skippedScopes?.add('memory');
       } else {
         const l = localMemoryRes.value;
         if (l !== b) {
@@ -1431,12 +1680,13 @@ export class SettingsSyncService {
       }
     }
 
-    let syncedSkillIds = Object.keys(remote.skills ?? base.skills ?? {}).sort();
-    if (scopes.skills) {
+    let syncedSkillIds = Object.keys(next.skills ?? remote.skills ?? base.skills ?? {}).sort();
+    if (scopes.skills && !initScopes.has('skills')) {
       const baseSkills = base.skills ?? {};
       const localSkillsRes = this.readLocalUserSkills();
       if (!localSkillsRes.ok) {
         warnings?.push(localSkillsRes.error);
+        skippedScopes?.add('skills');
       } else {
         const localSkills = localSkillsRes.value;
         const hasRemoteSkills = Boolean(remote.skills);
@@ -1511,10 +1761,23 @@ export class SettingsSyncService {
       const activate = input.activate === true;
       const accountId = this.resolveAccountId(input.clerkToken);
       const warnings: string[] = [];
+      const skippedScopes = new Set<SnapshotScopeKey>();
       const formatWarnings = () => {
         const unique = [...new Set(warnings.filter(Boolean))];
         return unique.length > 0 ? unique.join(' ') : null;
       };
+      // Bind sync consent strictly to the account: if a different account is now signed in
+      // and this is not an explicit user activation, disable sync and clear previous account state
+      // immediately before reading or uploading anything.
+      if (rawFile.accountId && rawFile.accountId !== accountId && !activate) {
+        const resetState = this.resetSyncCursor();
+        return {
+          action: 'noop',
+          state: resetState,
+          appliedClientSettings: null,
+          serverChanged: false,
+        };
+      }
       try {
         const remote = await this.fetchCloudSnapshot(input.clerkToken);
         if (isStale()) return staleNoop();
@@ -1522,8 +1785,6 @@ export class SettingsSyncService {
         const strategy: SyncStrategy = input.strategy ?? 'merge';
 
         let file = rawFile;
-        // Partition sync state and imported activity strictly by account so switching accounts
-        // on the same machine never uploads another account's imported rows or reuses its cursor.
         if (file.accountId && file.accountId !== accountId) {
           this.getStore()?.clearImportedActivity(accountId);
           file = {
@@ -1532,6 +1793,7 @@ export class SettingsSyncService {
             version: 0,
             lastSyncedSkillIds: [],
             lastSyncedPayload: null,
+            pendingScopeInit: [],
             activityLastSeq: 0,
           };
         } else {
@@ -1541,18 +1803,32 @@ export class SettingsSyncService {
           }
         }
 
-        // If another device cleared cloud data (version dropped to 0 or below our cursor),
-        // reset our local version, baseline payload, and activity sync ledger/cursor before proceeding.
-        if (file.version > 0 && (remote.version === 0 || remote.version < file.version)) {
+        // If another device cleared cloud data (`remote.payload === null`, even with a
+        // monotonically advanced version number, or version dropped below our cursor),
+        // reset our local baseline payload and activity sync ledger/cursor before proceeding.
+        const cloudIsCleared = !remote.payload;
+        if (file.version > 0 && (cloudIsCleared || remote.version < file.version)) {
           this.getStore()?.clearActivitySyncLedger(accountId);
           file = {
             ...file,
             version: 0,
             lastSyncedSkillIds: [],
             lastSyncedPayload: null,
+            pendingScopeInit: [],
             activityLastSeq: 0,
           };
         }
+
+        const pendingInitSet = new Set<SnapshotScopeKey>(
+          file.pendingScopeInit.filter(key => file.scopes[key]),
+        );
+        const nextPendingInit = () =>
+          [...skippedScopes].filter(key => file.scopes[key] && (pendingInitSet.has(key) || !file.lastSyncedPayload));
+        const hasPendingActivity = () => {
+          const store = this.getStore();
+          if (!file.scopes.statistics || !store) return false;
+          return store.unsyncedActivityEvents(ev => this.activityEventFingerprint(ev), accountId).length > 0;
+        };
 
         // REPLACE-LOCAL STRATEGY ("Use cloud"): apply cloud snapshot over local and stop.
         if (strategy === 'replace-local') {
@@ -1570,12 +1846,13 @@ export class SettingsSyncService {
           const state = this.saveFile({
             ...file,
             accountId,
-            version: remote.version,
+            version: remote.payload ? remote.version : 0,
             lastSyncedAt: remote.updatedAt ?? new Date().toISOString(),
             lastSyncedByDevice: remote.updatedByDevice,
             lastError: formatWarnings(),
             lastSyncedSkillIds: applied.syncedSkillIds,
             lastSyncedPayload: remote.version > 0 && remote.payload ? remotePayload : null,
+            pendingScopeInit: [],
             activityLastSeq: activity.activityLastSeq,
           }, true, activate);
           return {
@@ -1587,7 +1864,7 @@ export class SettingsSyncService {
         }
 
         // PULL-ONLY MODE (startup / window focus): always preserve unsynced local edits via
-        // baseline-aware 3-way merge instead of overwriting dirty local values with remote.
+        // baseline-aware 3-way merge and detect unsynced local settings/activity even on equal version.
         if (input.mode === 'pull') {
           const activity = await this.syncActivityIncremental(input.clerkToken, file, accountId, false, isStale);
           if (isStale()) return staleNoop();
@@ -1598,6 +1875,7 @@ export class SettingsSyncService {
               version: 0,
               lastSyncedSkillIds: [],
               lastSyncedPayload: null,
+              pendingScopeInit: [],
               lastError: formatWarnings(),
               activityLastSeq: activity.activityLastSeq,
               ...(activity.importedCount > 0 ? { lastSyncedAt: new Date().toISOString() } : {}),
@@ -1607,9 +1885,10 @@ export class SettingsSyncService {
               state,
               appliedClientSettings: null,
               serverChanged: activity.importedCount > 0,
+              hasPendingLocalChanges: hasPendingActivity(),
             };
           }
-          if (remote.version !== file.version || file.version === 0) {
+          if (remote.version !== file.version || file.version === 0 || pendingInitSet.size > 0) {
             const allowSkillRemoval = file.version > 0 && remote.version > file.version;
             const merged = file.version > 0 && file.lastSyncedPayload
               ? this.applyAndMergeThreeWay(
@@ -1619,10 +1898,14 @@ export class SettingsSyncService {
                 input.clientSettings,
                 allowSkillRemoval,
                 warnings,
+                skippedScopes,
+                pendingInitSet,
               )
-              : this.mergeInitialPayload(remotePayload, file.scopes, input.clientSettings, warnings);
+              : this.mergeInitialPayload(remotePayload, file.scopes, input.clientSettings, warnings, skippedScopes);
             const hasPendingLocalChanges =
-              canonicalStringify(merged.mergedPayload) !== canonicalStringify(remotePayload);
+              canonicalStringify(merged.mergedPayload) !== canonicalStringify(remotePayload) ||
+              hasPendingActivity();
+            const nextBaseline = preserveSkippedScopeBaselines(remotePayload, file.lastSyncedPayload, skippedScopes);
             const state = this.saveFile({
               ...file,
               accountId,
@@ -1630,8 +1913,9 @@ export class SettingsSyncService {
               lastSyncedAt: remote.updatedAt ?? new Date().toISOString(),
               lastSyncedByDevice: remote.updatedByDevice,
               lastError: formatWarnings(),
-              lastSyncedSkillIds: merged.syncedSkillIds,
-              lastSyncedPayload: remotePayload,
+              lastSyncedSkillIds: skippedScopes.has('skills') ? file.lastSyncedSkillIds : merged.syncedSkillIds,
+              lastSyncedPayload: nextBaseline,
+              pendingScopeInit: nextPendingInit(),
               activityLastSeq: activity.activityLastSeq,
             }, true, activate);
             return {
@@ -1642,6 +1926,11 @@ export class SettingsSyncService {
               hasPendingLocalChanges,
             };
           }
+          // Equal-version pull: detect local edits made offline or before exit so caller pushes them.
+          const baseline = file.lastSyncedPayload ?? remotePayload;
+          const localSnapshot = this.buildPayloadForPush(baseline, file.scopes, input.clientSettings, false, warnings, skippedScopes);
+          const hasLocalSettingsDrift = canonicalStringify(localSnapshot) !== canonicalStringify(baseline);
+          const hasPendingLocalChanges = hasLocalSettingsDrift || hasPendingActivity();
           const state = this.saveFile({
             ...file,
             accountId,
@@ -1654,16 +1943,17 @@ export class SettingsSyncService {
             state,
             appliedClientSettings: null,
             serverChanged: activity.importedCount > 0,
+            hasPendingLocalChanges,
           };
         }
 
-        // AUTO / PUSH MODE when cloud differs from our cursor (and strategy !== 'replace-cloud'):
-        // pull & merge first so unseen changes from another device are never silently overwritten!
+        // AUTO / PUSH MODE when cloud differs from our cursor OR a scope was re-enabled
+        // (and strategy !== 'replace-cloud'): pull & merge first so unseen changes survive!
         if (
           (input.mode === 'auto' || input.mode === 'push') &&
           strategy !== 'replace-cloud' &&
           remote.version > 0 &&
-          remote.version !== file.version &&
+          (remote.version !== file.version || pendingInitSet.size > 0) &&
           remote.payload
         ) {
           const isInitialDevice = file.version === 0;
@@ -1679,7 +1969,6 @@ export class SettingsSyncService {
           let pushClientSettings = input.clientSettings;
 
           if (!isInitialDevice && file.lastSyncedPayload) {
-            // True 3-way merge against our last synced baseline so local edits and remote edits both survive.
             const merged = this.applyAndMergeThreeWay(
               file.lastSyncedPayload,
               remotePayload,
@@ -1687,30 +1976,30 @@ export class SettingsSyncService {
               input.clientSettings,
               allowSkillRemoval,
               warnings,
+              skippedScopes,
+              pendingInitSet,
             );
             mergedPayload = merged.mergedPayload;
             appliedClientSettings = merged.appliedClientSettings;
             serverChanged = merged.serverChanged;
             syncedSkillIds = merged.syncedSkillIds;
-            // After applying remotePayload into local state, remotePayload is now the common ancestor for any 409 retry.
-            pushBasePayload = remotePayload;
+            pushBasePayload = preserveSkippedScopeBaselines(remotePayload, file.lastSyncedPayload, skippedScopes);
             pushClientSettings = merged.appliedClientSettings
               ? { ...(input.clientSettings ?? {}), ...merged.appliedClientSettings }
               : input.clientSettings;
           } else {
-            // Initial merge: collect local values BEFORE applying cloud so local-only settings,
-            // quick notes, personal memory, and skills are preserved and uploaded to cloud.
             const merged = this.mergeInitialPayload(
               remotePayload,
               file.scopes,
               input.clientSettings,
               warnings,
+              skippedScopes,
             );
             mergedPayload = merged.mergedPayload;
             appliedClientSettings = merged.appliedClientSettings;
             serverChanged = merged.serverChanged;
             syncedSkillIds = merged.syncedSkillIds;
-            pushBasePayload = remotePayload;
+            pushBasePayload = preserveSkippedScopeBaselines(remotePayload, file.lastSyncedPayload, skippedScopes);
             pushClientSettings = merged.appliedClientSettings
               ? { ...(input.clientSettings ?? {}), ...merged.appliedClientSettings }
               : input.clientSettings;
@@ -1728,12 +2017,15 @@ export class SettingsSyncService {
               pushBasePayload,
               accountId,
               warnings,
+              skippedScopes,
+              pendingInitSet,
               isStale,
             );
             if (!pushed || isStale()) return staleNoop();
             const finalAppliedClientSettings = pushed.appliedClientSettings
               ? { ...(appliedClientSettings ?? {}), ...pushed.appliedClientSettings }
               : appliedClientSettings;
+            const nextBaseline = preserveSkippedScopeBaselines(pushed.payload, file.lastSyncedPayload, skippedScopes);
             const state = this.saveFile({
               ...file,
               accountId,
@@ -1741,8 +2033,11 @@ export class SettingsSyncService {
               lastSyncedAt: pushed.updatedAt,
               lastSyncedByDevice: pushed.updatedByDevice,
               lastError: formatWarnings(),
-              lastSyncedSkillIds: file.scopes.skills ? Object.keys(pushed.payload.skills ?? {}).sort() : file.lastSyncedSkillIds,
-              lastSyncedPayload: pushed.payload,
+              lastSyncedSkillIds: file.scopes.skills && !skippedScopes.has('skills')
+                ? Object.keys(pushed.payload.skills ?? {}).sort()
+                : file.lastSyncedSkillIds,
+              lastSyncedPayload: nextBaseline,
+              pendingScopeInit: nextPendingInit(),
               activityLastSeq: pushed.cloudCleared ? 0 : activity.activityLastSeq,
             }, true, activate);
             return {
@@ -1752,6 +2047,7 @@ export class SettingsSyncService {
               serverChanged: serverChanged || pushed.serverChanged || activity.importedCount > 0,
             };
           }
+          const nextBaseline = preserveSkippedScopeBaselines(remotePayload, file.lastSyncedPayload, skippedScopes);
           const state = this.saveFile({
             ...file,
             accountId,
@@ -1759,8 +2055,9 @@ export class SettingsSyncService {
             lastSyncedAt: activity.pushedCount > 0 ? new Date().toISOString() : (remote.updatedAt ?? new Date().toISOString()),
             lastSyncedByDevice: activity.pushedCount > 0 ? this.getDeviceLabel() : remote.updatedByDevice,
             lastError: formatWarnings(),
-            lastSyncedSkillIds: file.scopes.skills ? syncedSkillIds : file.lastSyncedSkillIds,
-            lastSyncedPayload: remotePayload,
+            lastSyncedSkillIds: file.scopes.skills && !skippedScopes.has('skills') ? syncedSkillIds : file.lastSyncedSkillIds,
+            lastSyncedPayload: nextBaseline,
+            pendingScopeInit: nextPendingInit(),
             activityLastSeq: activity.activityLastSeq,
           }, true, activate);
           return {
@@ -1771,12 +2068,13 @@ export class SettingsSyncService {
           };
         }
 
-        // PUSH MODE (or AUTO when cloud is empty or at our version)
+        // PUSH MODE (or AUTO when cloud is empty/cleared or at our version)
         const activity = await this.syncActivityIncremental(input.clerkToken, file, accountId, true, isStale);
         if (isStale()) return staleNoop();
-        const nextPayload = this.buildPayloadForPush(remotePayload, file.scopes, input.clientSettings, false, warnings);
-        if (remote.version > 0 && canonicalStringify(nextPayload) === canonicalStringify(remotePayload)) {
+        const nextPayload = this.buildPayloadForPush(remotePayload, file.scopes, input.clientSettings, false, warnings, skippedScopes);
+        if (remote.version > 0 && remote.payload && canonicalStringify(nextPayload) === canonicalStringify(remotePayload)) {
           const activityChanged = activity.importedCount > 0 || activity.pushedCount > 0;
+          const nextBaseline = preserveSkippedScopeBaselines(nextPayload, file.lastSyncedPayload, skippedScopes);
           const state = this.saveFile({
             ...file,
             accountId,
@@ -1784,8 +2082,11 @@ export class SettingsSyncService {
             lastSyncedAt: activityChanged ? new Date().toISOString() : (remote.updatedAt ?? new Date().toISOString()),
             lastSyncedByDevice: activity.pushedCount > 0 ? this.getDeviceLabel() : remote.updatedByDevice,
             lastError: formatWarnings(),
-            lastSyncedSkillIds: file.scopes.skills ? Object.keys(nextPayload.skills ?? {}).sort() : file.lastSyncedSkillIds,
-            lastSyncedPayload: nextPayload,
+            lastSyncedSkillIds: file.scopes.skills && !skippedScopes.has('skills')
+              ? Object.keys(nextPayload.skills ?? {}).sort()
+              : file.lastSyncedSkillIds,
+            lastSyncedPayload: nextBaseline,
+            pendingScopeInit: nextPendingInit(),
             activityLastSeq: activity.activityLastSeq,
           }, true, activate);
           return {
@@ -1813,9 +2114,12 @@ export class SettingsSyncService {
           strategy !== 'replace-cloud' ? file.lastSyncedPayload : null,
           accountId,
           warnings,
+          skippedScopes,
+          pendingInitSet,
           isStale,
         );
         if (!pushed || isStale()) return staleNoop();
+        const nextBaseline = preserveSkippedScopeBaselines(pushed.payload, file.lastSyncedPayload, skippedScopes);
         const state = this.saveFile({
           ...file,
           accountId,
@@ -1823,8 +2127,11 @@ export class SettingsSyncService {
           lastSyncedAt: pushed.updatedAt,
           lastSyncedByDevice: pushed.updatedByDevice,
           lastError: formatWarnings(),
-          lastSyncedSkillIds: file.scopes.skills ? Object.keys(pushed.payload.skills ?? {}).sort() : file.lastSyncedSkillIds,
-          lastSyncedPayload: pushed.payload,
+          lastSyncedSkillIds: file.scopes.skills && !skippedScopes.has('skills')
+            ? Object.keys(pushed.payload.skills ?? {}).sort()
+            : file.lastSyncedSkillIds,
+          lastSyncedPayload: nextBaseline,
+          pendingScopeInit: nextPendingInit(),
           activityLastSeq: pushed.cloudCleared ? 0 : activity.activityLastSeq,
         }, true, activate);
         return {
@@ -1853,6 +2160,8 @@ export class SettingsSyncService {
     basePayload: CloudSettingsSyncPayload | null,
     accountId: string,
     warnings: string[],
+    skippedScopes: Set<SnapshotScopeKey>,
+    pendingInitScopes: ReadonlySet<SnapshotScopeKey>,
     isStale: () => boolean,
   ): Promise<{
     version: number;
@@ -1887,22 +2196,29 @@ export class SettingsSyncService {
       this.getStore()?.clearActivitySyncLedger(accountId);
     }
     if (first.conflict.version === 0 || !first.conflict.payload) {
-      // Another device cleared cloud data while our push was in flight: preserve all local state
-      // instead of merging against an empty remote snapshot.
-      merged = this.buildPayloadForPush(latestRemotePayload, scopes, clientSettings, false, warnings);
+      merged = this.buildPayloadForPush(latestRemotePayload, scopes, clientSettings, false, warnings, skippedScopes);
     } else if (preserveRemoteIfLocalEmpty && basePayload) {
       const allowSkillRemoval = first.conflict.version > remote.version;
-      const threeWay = this.applyAndMergeThreeWay(basePayload, latestRemotePayload, scopes, clientSettings, allowSkillRemoval, warnings);
+      const threeWay = this.applyAndMergeThreeWay(
+        basePayload,
+        latestRemotePayload,
+        scopes,
+        clientSettings,
+        allowSkillRemoval,
+        warnings,
+        skippedScopes,
+        pendingInitScopes,
+      );
       merged = threeWay.mergedPayload;
       appliedClientSettings = threeWay.appliedClientSettings;
       serverChanged = threeWay.serverChanged;
     } else if (preserveRemoteIfLocalEmpty) {
-      const initial = this.mergeInitialPayload(latestRemotePayload, scopes, clientSettings, warnings);
+      const initial = this.mergeInitialPayload(latestRemotePayload, scopes, clientSettings, warnings, skippedScopes);
       merged = initial.mergedPayload;
       appliedClientSettings = initial.appliedClientSettings;
       serverChanged = initial.serverChanged;
     } else {
-      merged = this.buildPayloadForPush(latestRemotePayload, scopes, clientSettings, false, warnings);
+      merged = this.buildPayloadForPush(latestRemotePayload, scopes, clientSettings, false, warnings, skippedScopes);
     }
     if (isStale()) return null;
     const second = await this.pushCloudSnapshot(clerkToken, {

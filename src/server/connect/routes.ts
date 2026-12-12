@@ -107,8 +107,65 @@ export async function registerConnectRoutes(
         clerkPublishableKey: status.clerkPublishableKey,
         clerkJwtTemplate: status.clerkJwtTemplate,
         relayUrl: status.relayUrl,
+        remoteOAuthAvailable: status.remoteOAuthAvailable,
         expiresAt: session ? new Date(session.expiresAtMs).toISOString() : null,
       };
+    });
+
+    // DPoP-bound RFC 8628 Device Flow for browsers visiting production `*.papilot.app` tunnel URLs.
+    publicConnect.post('/api/connect/remote-auth/start', { config: { csrf: false }, bodyLimit: PUBLIC_CONNECT_BODY_LIMIT }, async (request, reply) => {
+      reply.header('Cache-Control', 'no-store').header('Pragma', 'no-cache');
+      const tunnelHost = connect.tunnelHostname();
+      const fullUrl = externalRequestUrl(request, tunnelHost);
+      try {
+        return await connect.startRemoteBrowserAuth({
+          dpopProof: typeof request.headers.dpop === 'string' ? request.headers.dpop : undefined,
+          method: request.method,
+          url: fullUrl,
+        });
+      } catch (error) {
+        const err = error as Error & { statusCode?: number; dpopFailureReason?: string };
+        if (err.dpopFailureReason) reply.header('WWW-Authenticate', 'DPoP');
+        return reply.code(err.statusCode || 401).send({ error: err.message });
+      }
+    });
+
+    publicConnect.post('/api/connect/remote-auth/poll', { config: { csrf: false }, bodyLimit: PUBLIC_CONNECT_BODY_LIMIT }, async (request, reply) => {
+      reply.header('Cache-Control', 'no-store').header('Pragma', 'no-cache');
+      const body = (request.body || {}) as { flowId?: string };
+      const flowId = typeof body.flowId === 'string' ? body.flowId.trim() : '';
+      if (!flowId) return reply.code(400).send({ error: 'Missing device authorization flow ID.' });
+      const tunnelHost = connect.tunnelHostname();
+      const fullUrl = externalRequestUrl(request, tunnelHost);
+      try {
+        return await connect.pollRemoteBrowserAuth({
+          flowId,
+          dpopProof: typeof request.headers.dpop === 'string' ? request.headers.dpop : undefined,
+          method: request.method,
+          url: fullUrl,
+        });
+      } catch (error) {
+        const err = error as Error & { statusCode?: number; dpopFailureReason?: string };
+        if (err.dpopFailureReason) reply.header('WWW-Authenticate', 'DPoP');
+        return reply.code(err.statusCode || 401).send({ error: err.message });
+      }
+    });
+
+    publicConnect.post('/api/connect/remote-auth/cancel', { config: { csrf: false }, bodyLimit: PUBLIC_CONNECT_BODY_LIMIT }, async (request, reply) => {
+      reply.header('Cache-Control', 'no-store').header('Pragma', 'no-cache');
+      const body = (request.body || {}) as { flowId?: string };
+      const flowId = typeof body.flowId === 'string' ? body.flowId.trim() : '';
+      if (flowId) {
+        const tunnelHost = connect.tunnelHostname();
+        const fullUrl = externalRequestUrl(request, tunnelHost);
+        connect.cancelRemoteBrowserAuth({
+          flowId,
+          dpopProof: typeof request.headers.dpop === 'string' ? request.headers.dpop : undefined,
+          method: request.method,
+          url: fullUrl,
+        });
+      }
+      return { ok: true };
     });
 
     // Redeems a one-time DPoP-bound bootstrap credential into a 1-hour HttpOnly browser session cookie.
@@ -249,6 +306,14 @@ export async function registerConnectRoutes(
   app.post('/api/connect/oauth/sign-out', async (request, reply) => {
     assertLocalRequest(request);
     reply.header('Set-Cookie', formatRemoteEnvCookie(null));
+    const activeLink = connect.store.getLink();
+    const clerkToken = activeLink && connect.oauth.hasSession()
+      ? await connect.oauth.getAccessToken().catch(() => undefined)
+      : undefined;
+    // Stop any active inbound tunnel and revoke all inbound/outbound sessions on sign-out.
+    if (activeLink) {
+      await connect.unlink({ ...(clerkToken ? { clerkToken } : {}) });
+    }
     connect.remoteProxy.clearAll();
     connect.sync.resetSyncCursor();
     await connect.oauth.signOut();

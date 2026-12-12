@@ -29,6 +29,10 @@
     "textHash": "181afddcb5d974e40944b0dbf00d21c546cff949e56025760c7a530506adb35c",
     "model": "curated"
   },
+  "Active remote link": {
+    "source": "4f8539d322934fe6ffd1ac6480cf62559de69e70bdcac7fbb85e9c6dc4d43e60",
+    "translation": "9913e0cabe9c9f44935f2a6f6382eb27051182238b83eca52e58164d950904ca"
+  },
   "Add PDF": {
     "revision": "0b88621b365ba6268b1f9bd9f9ff813056d629c4872475c8960c30fa9bfcbf0b",
     "textHash": "5b62b44860a6ee5cbd2c075724b6965e4a844ee41b33d289538b4e28e4826a94",
@@ -203,6 +207,10 @@
     "revision": "ad3cd6139bf9a7d75fa71b55a81bc410b4c98aa8a5a129f862be0d6729e504f6",
     "textHash": "e5ec19adfc709631cf6e2e68a21ec2a0d481853e1feaf14a9bbf6a95f665871b",
     "model": "codex"
+  },
+  "Browser sign-in is not configured on this computer.": {
+    "source": "7fe7178af0697f9899a4df1750fdffc6b3e7f94ce66f0153023fd2c5db27929c",
+    "translation": "4a0b0e94e81d689dca3c3f108570d3070f7d0d37979ca2edcad919dbf99df771"
   },
   "Browse…": {
     "revision": "bee9b9c5b3a873ac956296f861254b955f8cd8905b60ea8471021cb27195d612",
@@ -545,9 +553,8 @@
     "model": "gemini-4-argon-medium"
   },
   "Could not start sign-in.": {
-    "revision": "73f1ce52d6d8716fabd16c2831a549e4291909cd7cc9461f2d0f478cd955ed3b",
-    "textHash": "bb2487585511328e6b481b7082b992e12ff28dd68f1d26744ce64988450945b3",
-    "model": "curated"
+    "source": "3738144fe0426e94a0dce3ceb8d67a226ca5213f787b5deb614dcc41c2321fdb",
+    "translation": "bb2487585511328e6b481b7082b992e12ff28dd68f1d26744ce64988450945b3"
   },
   "Create a key with library access": {
     "revision": "f10d7bcd913778ff9a1260c5d1aa17e45f4bba71b334aa9dc9f8eb8ca1d13388",
@@ -633,6 +640,10 @@
     "revision": "adf5aa9c35549780f810620e70efa0268cb3d91b3c43d413e26f5bd4651b1158",
     "textHash": "a33f3804768e68eeb00fb5e9d5a17b810fce12463cdbb49c6448091695e49171",
     "model": "gemini-4-argon-medium"
+  },
+  "Disconnect this computer": {
+    "source": "bc204e354836a5ab4528e34677ba7639f00cbf8e06894c0214b8b48242cbcd04",
+    "translation": "3c357d23eb0749de2912bbececb4c670db039bcefe44771ccaa08e3d88ffda4c"
   },
   "Dismiss": {
     "revision": "e3658759c5b56f447518aef74559c22c2e53c00b57d6bdd72f200b85f29a64e0",
@@ -1694,6 +1705,10 @@
     "textHash": "7d5a290e608f774a329cb485eca6a0e677b76bc34682df12d27370db5f2dc757",
     "model": "manual"
   },
+  "Signed in to this remote workspace.": {
+    "source": "c1fb23bd6e520c24348f8d4deef44ee4f2ba0534af3d8546766efe007791cba3",
+    "translation": "8d138835e62d3f809118e686655f09f4be64f7cea6b7a9d37dc7c11b27cc5add"
+  },
   "Signed out": {
     "revision": "536963ef038e9c9764e2a23f12e6b3f6f0b176cbc69e9f0270e420bc29d6b2e7",
     "textHash": "d0b8f27a7116688bf3ebdcf69bcf7c8302672b8e2d16fb387f56f9d35334270d",
@@ -1758,6 +1773,10 @@
     "revision": "209e2a9422a00816bd969f8ff655f0bc490d4b91efdda8fe2a2c640119147ec8",
     "textHash": "3328125f8a4d64705c1badcd66f146ff56bcba9e47af59695e745c1dd0fd41b1",
     "model": "gemini-4-argon-medium"
+  },
+  "Switching computers…": {
+    "source": "d9a6396971c50b3760cb361e70b8baaf86d8e2b4c8a4ea5607d008a37628d2df",
+    "translation": "4d6f5ff39dc9238ab64b72809d866ac31c26a2293c28d878c8f43aade3896aab"
   },
   "Switching…": {
     "revision": "149910b4e8a295364771547d1881e7716815351da3e9b3df7c3406c63363db52",
@@ -1864,6 +1883,10 @@
     "textHash": "bdf0678a852be1d9f8b2c80caf98535beab0de00ed04c5707df7a8fe55d6e326",
     "model": "Gemini 4 Carbon (Medium)"
   },
+  "The server returned an invalid response. Please try again.": {
+    "source": "a0b5c111dfd8d88f468552984f6748ce24c5eb08e5b3f5fa6fddb14fc3765f95",
+    "translation": "f70f530f2c52a12f35509d04d41f4fbd37ea65d0c976ceea69a57331e4a369a7"
+  },
   "The task needs conflict resolution before it can be applied. See the conversation.": {
     "revision": "571b6d59071f40d5c68b540490e287bec6748cf23b4df09cda4c50df9ca7a8d3",
     "textHash": "f92e019041263d8feb1f0078956c943a33d1eca8b705264231563b9dea0827ca",
@@ -1883,6 +1906,14 @@
     "revision": "91fd59bb787c67a65376e48292821b5b22a5bfbd51d8d73b56c6f0b2f538276f",
     "textHash": "d30d5b47c2edd0532383346c5388d9e1e59ba928d392251bfb259076aeaa36b6",
     "model": "codex"
+  },
+  "This computer is currently linked to another Papilot Connect account.": {
+    "source": "ea48b5d024eeaad64ff21fd09f054171c438cc045917d0f1dc32450b285759c2",
+    "translation": "244a81ab9d0f9ad80b33c42ba4fb6ce1ee58b29f9222cfaa6792cf70ca11b43d"
+  },
+  "This computer is still linked to Papilot Connect.": {
+    "source": "7e65a7b92cf6748c5dae1adbabd9a436da40b6b5bd13a42c3ce844c93c8548ac",
+    "translation": "f66cef6aa2b615e68ee1b1d13519acbda9ac1c75573db23f19537eb5e2464f58"
   },
   "This prompt points ChatGPT Pro to your synced GitHub repo for full-manuscript context. Copy it into ChatGPT Pro, then paste its reply below.": {
     "revision": "252eca20d6ccbfcb9cc11cfee8c617e4b9ebc87fa4f056c48d1755a11c194318",

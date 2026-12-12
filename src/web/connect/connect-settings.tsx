@@ -1,11 +1,12 @@
 import { useCallback, useEffect, useId, useRef, useState } from 'react';
 import type { ConnectSettingsSyncScopes, ConnectSettingsSyncState, ConnectState } from '../../shared.ts';
+import { setWorkspaceMutationsBlocked } from '../api.ts';
 import { initialsFor } from '../host-account-menu.tsx';
 import { errorText, locale, t, tn } from '../i18n.ts';
 import { Icon } from '../icons.tsx';
 import { PapilotMark } from '../papilot-mark.tsx';
 import { setActiveRemoteScope } from '../storage.ts';
-import { useConnectAuth } from './provider.tsx';
+import { canUseBrowserClerk, useConnectAuth } from './provider.tsx';
 import {
   DEFAULT_MANAGED_TUNNEL_LIMIT,
   getRelayTunnelLimit,
@@ -67,11 +68,11 @@ function formatSyncTime(iso: string): string {
   }
 }
 
-function tunnelMetaLine(connect: ConnectState, busy: string): string | null {
+function tunnelMetaLine(connect: ConnectState, busy: string, isLinked: boolean): string | null {
   if (busy === 'link') return t('Connecting…');
   if (busy === 'unlink') return t('Disconnecting…');
   if (busy === 'reconnect') return t('Reconnecting…');
-  if (connect.linkRevoked || !connect.linked) return null;
+  if (!isLinked) return null;
   if (connect.tunnel.state === 'connected') {
     return t('Connected');
   }
@@ -165,13 +166,21 @@ export function ConnectSettings({
         clearedRemoteCookie = true;
       } else {
         await api('/connect/sync/config', { enabled: false, reset: true }).catch(() => undefined);
+        if (connect.linked && !connect.linkRevoked) {
+          const clerkToken = auth.signedIn
+            ? await auth.getRelayToken(connect.clerkJwtTemplate).catch(() => undefined)
+            : undefined;
+          await api('/connect/unlink', { ...(clerkToken ? { clerkToken } : {}) }).catch(() => undefined);
+        }
         if (connect.activeRemote) {
+          setWorkspaceMutationsBlocked(t('Switching computers…'));
           await api('/connect/remote/switch', { environmentId: null, clearCache: true }).catch(() => undefined);
           clearedRemoteCookie = true;
         }
       }
       await auth.signOut();
     } catch (e) {
+      setWorkspaceMutationsBlocked('');
       setError(e instanceof Error ? e.message : String(e));
     } finally {
       if (clearedRemoteCookie) {
@@ -330,6 +339,7 @@ export function ConnectSettings({
   async function switchToEnvironment(environmentId: string | null) {
     setBusy(environmentId ? `switch:${environmentId}` : 'switch:local');
     setError('');
+    setWorkspaceMutationsBlocked(t('Switching computers…'));
     try {
       const clerkToken = environmentId && auth.signedIn
         ? await auth.getRelayToken(connect.clerkJwtTemplate).catch(() => '')
@@ -338,6 +348,7 @@ export function ConnectSettings({
       setActiveRemoteScope(environmentId);
       window.location.reload();
     } catch (e) {
+      setWorkspaceMutationsBlocked('');
       setError(e instanceof Error ? e.message : String(e));
       setBusy('');
     }
@@ -381,11 +392,25 @@ export function ConnectSettings({
     );
   }
 
-  const isLinked = connect.linked && !connect.linkRevoked;
+  const remoteDeviceSession = Boolean(connect.remote && !canUseBrowserClerk(connect.clerkPublishableKey));
+  const linkedToCurrentUser = Boolean(
+    connect.linked
+    && !connect.linkRevoked
+    && auth.signedIn
+    && auth.user?.id
+    && connect.cloudUserId === auth.user.id,
+  );
+  const linkedToOtherAccount = Boolean(
+    !connect.remote
+    && connect.linked
+    && !connect.linkRevoked
+    && (!auth.signedIn || !auth.user?.id || connect.cloudUserId !== auth.user.id),
+  );
+  const isLinked = linkedToCurrentUser;
   const isTunnelBusy = busy === 'link' || busy === 'unlink' || busy === 'reconnect';
   const isConnected = isLinked && connect.tunnel.state === 'connected' && !isTunnelBusy;
   const hasTunnelFailure = isLinked && (connect.tunnel.state === 'error' || connect.tunnel.state === 'missing');
-  const connectMeta = tunnelMetaLine(connect, busy);
+  const connectMeta = tunnelMetaLine(connect, busy, isLinked);
   const safeTunnelLimit = Math.max(1, tunnelLimit);
   const tunnelsUsed = environments.filter(env => env.endpoint.providerKind === 'cloudflare_tunnel').length;
   const tunnelsFull = tunnelsUsed >= safeTunnelLimit;
@@ -412,7 +437,22 @@ export function ConnectSettings({
       )}
 
       <section className="connect-section connect-account-section" aria-label={t('Account')}>
-        {!auth.loaded ? (
+        {remoteDeviceSession ? (
+          <div className="connect-account-row">
+            <div className="connect-account-profile">
+              <span className="settings-account-avatar connect-settings-avatar-fallback" aria-hidden="true">
+                <Icon name="cloud" size={16} />
+              </span>
+              <div className="connect-account-identity">
+                <strong>{connect.label || t('Papilot Connect')}</strong>
+                <p>{t('Signed in to this remote workspace.')}</p>
+              </div>
+            </div>
+            <div className="connect-row-actions">
+              <button type="button" className="connect-ghost-danger-btn" disabled={Boolean(busy)} onClick={() => void handleSignOut()}>{t('Sign out')}</button>
+            </div>
+          </div>
+        ) : !auth.loaded ? (
           <div className="connect-loading-row"><span className="spinner" /><span>{t('Checking account status…')}</span></div>
         ) : auth.signedIn && auth.user ? (
           <div className="connect-account-row">
@@ -490,6 +530,41 @@ export function ConnectSettings({
           </div>
         )}
       </section>
+
+      {linkedToOtherAccount && (
+        <section className="connect-group" aria-label={t('Active remote link')}>
+          <div className="connect-group-row">
+            <div className="connect-group-row-main">
+              <div className="connect-group-row-text">
+                <div className="connect-row-heading">
+                  <span className="connect-row-title">{t('Papilot Connect')}</span>
+                  {connect.tunnel.state === 'connected' && (
+                    <span className="connect-status-pill is-connected">
+                      <span className="connect-dot is-online" aria-hidden="true" />
+                      <span>{t('Connected')}</span>
+                    </span>
+                  )}
+                </div>
+                <p className="connect-row-desc">
+                  {auth.signedIn
+                    ? t('This computer is currently linked to another Papilot Connect account.')
+                    : t('This computer is still linked to Papilot Connect.')}
+                </p>
+              </div>
+              <div className="connect-row-actions">
+                <button
+                  type="button"
+                  className="connect-ghost-danger-btn"
+                  disabled={Boolean(busy)}
+                  onClick={() => void toggleThisComputer(false)}
+                >
+                  {busy === 'unlink' ? t('Disconnecting…') : t('Disconnect this computer')}
+                </button>
+              </div>
+            </div>
+          </div>
+        </section>
+      )}
 
       {auth.signedIn && !connect.remote && (
         <section className="connect-group" aria-label={t('This computer')}>

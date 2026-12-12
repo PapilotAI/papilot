@@ -29,6 +29,9 @@ const PUBLIC_CONNECT_TUNNEL_ROUTES = new Set([
   'GET /api/connect/session',
   'POST /api/connect/session',
   'POST /api/connect/logout',
+  'POST /api/connect/remote-auth/start',
+  'POST /api/connect/remote-auth/poll',
+  'POST /api/connect/remote-auth/cancel',
   'POST /oauth/token',
 ]);
 

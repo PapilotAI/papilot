@@ -366,3 +366,56 @@ export async function redeemTunnelSession(credential: string): Promise<{ authent
   }
   return { authenticated: true, expiresAt: data.expiresAt || '', csrf: data.csrf || '' };
 }
+
+export interface RemoteBrowserAuthStartResult {
+  flowId: string;
+  userCode: string;
+  verificationUri: string;
+  verificationUriComplete: string;
+  expiresAt: string;
+  intervalSeconds: number;
+}
+
+export type RemoteBrowserAuthPollResult =
+  | { status: 'pending'; intervalSeconds: number }
+  | { status: 'authorized'; credential: string; expiresAt: string }
+  | { status: 'expired' | 'denied'; error: string };
+
+async function postRemoteBrowserAuth<T>(path: string, body: Record<string, unknown>): Promise<T> {
+  const url = `${window.location.origin}${path}`;
+  const proof = await createDpopProof({ method: 'POST', url });
+  const response = await fetch(path, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      DPoP: proof,
+    },
+    body: JSON.stringify(body),
+    credentials: 'same-origin',
+  });
+  const text = await response.text();
+  let data: Record<string, unknown> = {};
+  try { data = text ? JSON.parse(text) as Record<string, unknown> : {}; } catch { /* handled below */ }
+  if (!response.ok) {
+    const message = typeof data.error === 'string' && data.error.trim()
+      ? errorText(data.error)
+      : t('Request failed. Please try again.');
+    throw Object.assign(new Error(message), { status: response.status });
+  }
+  if (!text.trim() || !data || typeof data !== 'object') {
+    throw new Error(t('The server returned an invalid response. Please try again.'));
+  }
+  return data as T;
+}
+
+export async function startRemoteBrowserAuth(): Promise<RemoteBrowserAuthStartResult> {
+  return postRemoteBrowserAuth<RemoteBrowserAuthStartResult>('/api/connect/remote-auth/start', {});
+}
+
+export async function pollRemoteBrowserAuth(flowId: string): Promise<RemoteBrowserAuthPollResult> {
+  return postRemoteBrowserAuth<RemoteBrowserAuthPollResult>('/api/connect/remote-auth/poll', { flowId });
+}
+
+export async function cancelRemoteBrowserAuth(flowId: string): Promise<void> {
+  await postRemoteBrowserAuth<{ ok: boolean }>('/api/connect/remote-auth/cancel', { flowId }).catch(() => undefined);
+}

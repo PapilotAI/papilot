@@ -1,6 +1,7 @@
 import { errorText, t } from './i18n.ts';
 
 let activeEnvironmentId = '';
+let workspaceMutationsBlockedReason = '';
 
 export function getActiveEnvironmentId(): string {
   return activeEnvironmentId;
@@ -10,23 +11,53 @@ export function setActiveEnvironmentId(environmentId: string): void {
   activeEnvironmentId = environmentId;
 }
 
-// Long operations wait for the server. The caller may cancel a request when
-// its view closes or a newer selection replaces it.
-export async function requestApi<T = any>(route: string, token: string, body?: unknown, signal?: AbortSignal, priority?: RequestPriority): Promise<T> {
+export function setWorkspaceMutationsBlocked(reason: string): void {
+  workspaceMutationsBlockedReason = reason;
+}
+
+async function parseResponseJson(response: Response): Promise<any> {
+  const text = await response.text();
+  if (!response.ok) {
+    if (!text.trim()) return {};
+    try {
+      return JSON.parse(text);
+    } catch {
+      return {};
+    }
+  }
+  if (!text.trim()) {
+    if (response.status === 204 || response.headers.get('Content-Length') === '0') return {};
+    throw new Error(t('The server returned an invalid response. Please try again.'));
+  }
+  try {
+    return JSON.parse(text);
+  } catch {
+    throw new Error(t('The server returned an invalid response. Please try again.'));
+  }
+}
+
+async function sendApiRequest<T = any>(
+  route: string,
+  token: string,
+  environmentId: string,
+  body?: unknown,
+  signal?: AbortSignal,
+  priority?: RequestPriority,
+): Promise<T> {
   const file = body instanceof File, form = body instanceof FormData;
   const response = await fetch('/api' + route, {
     method: body === undefined ? 'GET' : 'POST',
     headers: {
       ...(!form ? { 'Content-Type': file ? 'application/octet-stream' : 'application/json' } : {}),
       'X-Papilot-Token': token,
-      ...(body !== undefined && activeEnvironmentId ? { 'X-Papilot-Env': activeEnvironmentId } : {}),
+      ...(body !== undefined && environmentId ? { 'X-Papilot-Env': environmentId } : {}),
       ...(file ? { 'X-Papilot-Filename': encodeURIComponent(body.name) } : {}),
     },
     ...(body === undefined ? {} : { body: file || form ? body : JSON.stringify(body) }),
     signal,
     ...(priority ? { priority } : {}),
   });
-  const value = await response.json().catch(() => ({}));
+  const value = await parseResponseJson(response);
   // An Overleaf request that needs a sign-in names the server to sign in to.
   if (!response.ok) {
     if (response.status === 409 && value.environmentMismatch && typeof window !== 'undefined') {
@@ -42,16 +73,36 @@ export async function requestApi<T = any>(route: string, token: string, body?: u
   return value;
 }
 
+// Long operations wait for the server. The caller may cancel a request when
+// its view closes or a newer selection replaces it.
+export async function requestApi<T = any>(route: string, token: string, body?: unknown, signal?: AbortSignal, priority?: RequestPriority): Promise<T> {
+  if (body !== undefined && workspaceMutationsBlockedReason && !route.startsWith('/connect/')) {
+    throw new Error(workspaceMutationsBlockedReason);
+  }
+  return sendApiRequest<T>(route, token, activeEnvironmentId, body, signal, priority);
+}
+
+// Used exclusively by offline-recovery actions (e.g. switching back to the local computer)
+// without mutating the active workspace's committed CSRF token or environment ID.
+export async function requestApiWithCredentials<T = any>(
+  route: string,
+  token: string,
+  environmentId: string,
+  body?: unknown,
+  signal?: AbortSignal,
+): Promise<T> {
+  return sendApiRequest<T>(route, token, environmentId, body, signal);
+}
+
 // The state the app polls. Sending the tag of the state it shows lets the
 // server answer an unchanged one with an empty 304, returned here as null.
+// Never mutates global CSRF/environment credentials here; the caller commits them
+// atomically only when accepting the returned workspace snapshot.
 export async function requestState<T>(token: string, tag: string, signal?: AbortSignal): Promise<{ value: T | null; tag: string }> {
   const response = await fetch('/api/state', { headers: { 'X-Papilot-Token': token, ...(tag ? { 'If-None-Match': tag } : {}) }, cache: 'no-store', signal });
   if (response.status === 304) return { value: null, tag };
-  const value = await response.json().catch(() => ({}));
+  const value = await parseResponseJson(response);
   if (!response.ok) {
-    if (value.activeRemote && typeof value.activeRemote.environmentId === 'string') {
-      activeEnvironmentId = value.activeRemote.environmentId;
-    }
     throw Object.assign(
       new Error(value.error ? errorText(value.error) : t('Request failed. Please try again.')),
       {
@@ -63,9 +114,8 @@ export async function requestState<T>(token: string, tag: string, signal?: Abort
       },
     );
   }
-  const connect = (value as { connect?: { environmentId?: string; activeRemote?: { environmentId?: string } | null } })?.connect;
-  if (connect) {
-    activeEnvironmentId = connect.activeRemote?.environmentId || connect.environmentId || '';
+  if (!value || typeof value !== 'object' || typeof value.csrf !== 'string' || !Array.isArray(value.projects) || !Array.isArray(value.tasks)) {
+    throw new Error(t('The server returned an invalid response. Please try again.'));
   }
-  return { value, tag: response.headers.get('ETag') || '' };
+  return { value: value as T, tag: response.headers.get('ETag') || '' };
 }

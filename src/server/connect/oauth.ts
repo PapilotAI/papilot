@@ -82,6 +82,11 @@ function extractUserFromClaims(claims: Record<string, unknown> | null): ConnectO
   return { id: claims.sub.trim(), name, email, imageUrl };
 }
 
+export interface ConnectOAuthHooks {
+  onSessionCleared?: () => void;
+  onAccountSignedIn?: (user: ConnectOAuthUser, previousUserId: string | null) => void;
+}
+
 export class ConnectOAuthManager {
   private readonly filePath: string;
   private account: PersistedOAuthAccount | null;
@@ -94,6 +99,7 @@ export class ConnectOAuthManager {
     dataDir: string,
     private readonly config: ConnectPublicConfig,
     private readonly fetcher: typeof fetch = fetch,
+    private readonly hooks?: ConnectOAuthHooks,
   ) {
     this.filePath = path.join(dataDir, 'connect', 'oauth.json');
     this.account = this.readFromDisk();
@@ -149,6 +155,7 @@ export class ConnectOAuthManager {
     } catch {
       // Ignore missing file.
     }
+    this.hooks?.onSessionCleared?.();
   }
 
   updateCachedUser(patch: Partial<ConnectOAuthUser>): ConnectOAuthUser | null {
@@ -349,6 +356,7 @@ export class ConnectOAuthManager {
       return { status: 'denied', error: 'Sign-in was cancelled.' };
     }
     const expiresInSeconds = typeof payload.expires_in === 'number' && payload.expires_in > 0 ? payload.expires_in : 3600;
+    const previousUserId = this.account?.user.id ?? null;
     // Invalidate any stale token refresh belonging to a previous account before saving the new sign-in.
     this.authGeneration += 1;
     this.refreshInFlight = null;
@@ -358,6 +366,7 @@ export class ConnectOAuthManager {
       expiresAtMs: Date.now() + expiresInSeconds * 1000,
       user,
     });
+    this.hooks?.onAccountSignedIn?.(user, previousUserId);
     return { status: 'authorized', user };
   }
 

@@ -184,6 +184,10 @@
     "textHash": "4937d585f90231932c45f84756f034c8bfb5ecc848c6b6926d73fb8b0fdd53ba",
     "model": "manual"
   },
+  "Active remote link": {
+    "source": "7c7145c8d429531036faee63a5571740b76565edf44c7945749be798d3a9f31f",
+    "translation": "0793316be4f3e39e1bce20cc7f6557ccf0ded54681db41c5ae0183d56557d9d7"
+  },
   "Active team": {
     "revision": "4c926747e7d6040e6c8b8dea3ade10881483b1a2724a9da9b8a4cac9ff069160",
     "textHash": "4b558c52c727d6d0428030e685863ad2afc927d2bb893b92044f3c200f506d7d",
@@ -768,6 +772,10 @@
     "revision": "680d5988cd74005e477a8b441c820de1bc0801ccfe6cdcc5aafdc53c07e36197",
     "textHash": "f836e656713718209853d499865c21e500a84dda3eefaba2ca6727758a4f97f1",
     "model": "gemini-4-argon-medium"
+  },
+  "Browser sign-in is not configured on this computer.": {
+    "source": "9b5e93b95e60483a60c9b5cfd17454bf8b87b919f0694ac520ecfad31851f576",
+    "translation": "79d74dc2c9aaf554c7fe98c3dbff58c03ffaa5648e6686dc91c92d54ec72b24d"
   },
   "Browsers show notifications only on HTTPS or localhost. Open Papilot at a secure address to use them.": {
     "revision": "190d42fc07ce539722bc95ae5433d595022b3b32558b3f8d5ad42eefdfa414f4",
@@ -1655,9 +1663,8 @@
     "model": "codex"
   },
   "Copied": {
-    "revision": "ced9a1aca4387ed5addcb4ed63388eeaf8e819cc3c15c283cfc114762f53ffb8",
-    "textHash": "d8dd878fb14359e92321bc2d90c8ce87a2f471c2a8e597b2da534e8134233754",
-    "model": "gemini-4-argon-medium"
+    "source": "299dd3d455f9747a7c876009254a8f276760f0676eea746a3b7a0c3ecdc5376c",
+    "translation": "d8dd878fb14359e92321bc2d90c8ce87a2f471c2a8e597b2da534e8134233754"
   },
   "Copied path": {
     "revision": "41be7efaa4ed56a49b59887c62cf45894ebf912ab75c16da9b1724ee2c9454da",
@@ -1665,9 +1672,8 @@
     "model": "gemini-4-argon-medium"
   },
   "Copy": {
-    "revision": "f469be46c3107dc3aa58da6fee0143b54e40939e54f5e6bfc4a379b8061252fb",
-    "textHash": "39dcf1cbeb5adbd084a1c71d75bca9e6e0c2376d933b674b1049e631ee1fd98f",
-    "model": "gemini-4-argon-medium"
+    "source": "32e998460edd1aa1d875bd4b1a1f0f9411b108516ea5b30adf0c14778ba7902b",
+    "translation": "39dcf1cbeb5adbd084a1c71d75bca9e6e0c2376d933b674b1049e631ee1fd98f"
   },
   "Copy and edit": {
     "revision": "7bf06140070bd9e884238efce419503f87b7ef8c5d70551a22e57bac4eb8220a",
@@ -1850,9 +1856,8 @@
     "model": "gemini-4-argon-medium"
   },
   "Could not start sign-in.": {
-    "revision": "8eb18683906f296feae024cc2b2219a6fd1def37aa234fc02cc31f6818c9765e",
-    "textHash": "ee9952e7d5d9e5b13807fbb4a586200c73ebea4f7c20ff438b44af8359ac86ff",
-    "model": "curated"
+    "source": "bacf6b7ea70ed2adfa807722949ec597fbcf1c38e0a5b91b11e5efad776822c3",
+    "translation": "ee9952e7d5d9e5b13807fbb4a586200c73ebea4f7c20ff438b44af8359ac86ff"
   },
   "Could not start the update. Please retry.": {
     "revision": "f4db52225e80249b5044a3d76c31b83c7daf6aa2bad27002db3618d6d65ff7ba",
@@ -2248,6 +2253,10 @@
     "revision": "c1b51a33d266ec4fbc7340b20640c59957133b639987a91ebd95cf4fc5606288",
     "textHash": "89130f77b7fa436bc6c92c51abee97167f5bb03c0dc42ec012126e58ca1d83f5",
     "model": "gemini-4-argon-medium"
+  },
+  "Disconnect this computer": {
+    "source": "867e1e9df57806858b622cfb174f0001b4d6c92981db08dfd4189270436941f0",
+    "translation": "6b70f3d3eba7f566b3a8220b7e66d4e35ec71c4d23fa683debf20632c11271f3"
   },
   "Dismiss": {
     "revision": "8828195d354c2a974f6cbeddc71274d2c0ee1c9f3218f012234f2eacbd4dc199",
@@ -5355,9 +5364,8 @@
     "model": "gemini-4-argon-medium"
   },
   "Request failed. Please try again.": {
-    "revision": "daa81e42aa09de6cd37047cac3d46a93fa47e75c6b40f70e17bf60a1a12b4ccc",
-    "textHash": "94733f294d13e7a2438b871ce5373382eb5192b7ac8b27bd0606c85cb3b9cda3",
-    "model": "gemini-4-argon-medium"
+    "source": "91fb27cf65e5192846016f58680e43c4541bddc3ff28df7e37fff37183d0b548",
+    "translation": "94733f294d13e7a2438b871ce5373382eb5192b7ac8b27bd0606c85cb3b9cda3"
   },
   "Resend code": {
     "revision": "6c10c71c1d04f48dc800f542b155370f53a40750d28b149f392a37444a7a3012",
@@ -6209,6 +6217,10 @@
     "textHash": "573996d8d40e6d626e09ee1da1f3a66ab9ac242a13f49fc83e78fc60b4ec7274",
     "model": "gemini-4-argon-medium"
   },
+  "Signed in to this remote workspace.": {
+    "source": "7b62ca01809a0b4f2ca0c91a4febd517e81ccd1406eeb380327a4d29a5501fc5",
+    "translation": "128ff0a329ca19c50571a7c084511103a74ae7bd67b45583a14f84b4e6feb1ba"
+  },
   "Signed out": {
     "revision": "3fca7c4af62695e1c4e4a480ad4aaa79f8d6b494972c1cc23307d4f1f5d05181",
     "textHash": "a70f638306d16b74979e69f0f0ae0565dd6992e97f7e701aa5f441b0c66b57e0",
@@ -6493,6 +6505,10 @@
     "revision": "c1a7ee360e3cce6d0f56ff19b24df423e4c6f6b7f17456057c0b3a521d0fe250",
     "textHash": "e8cc9c1939fcb54b37d8c1f402fdf91e0f128b95954ad7fd34213f60f712c3a4",
     "model": "gemini-4-argon-medium"
+  },
+  "Switching computers…": {
+    "source": "f63f2db6d0cd77937a829b9f95a1068e234c4d8336f08b1c5f1e933913db876c",
+    "translation": "c14283aa1d1fd2f6c44381f9df4738c15646dd7bb785db0c6a68487f7bef7ec2"
   },
   "Switching…": {
     "revision": "6f3c2c7c57c88e78ddefc35b352182047d1cff1cf6be26681a9f1f9e5e0c5afe",
@@ -6779,6 +6795,10 @@
     "textHash": "8ac85f6141ed4a513c47f34073d92ee00109aed1036e63e9e06218b5ed501b0c",
     "model": "Gemini 4 Carbon (Medium)"
   },
+  "The server returned an invalid response. Please try again.": {
+    "source": "8c14e8992b331189ed72a68a3ab4343d8bcc8bb8e7c1fbfba88588d5c54e1de2",
+    "translation": "7955bf622fcf99c0cfbf6b36609ffc4684663279d7459aff1e921ed13f1ccb78"
+  },
   "The skill must contain instructions.": {
     "revision": "afdb977e701234089169a79f4383bc1c454fb54209fb7c480b0469215bea6140",
     "textHash": "0f371bc756b250bb4e119f8115f938a10d59803eda834f30991946a67a84d031",
@@ -6868,6 +6888,14 @@
     "revision": "a8b7ca00dcc35c4c402ac15642683e2417d32a7761de641e4a30f17abfd38be5",
     "textHash": "b2c60e30126fcd0a26415a95c530840284dd9bd62f4142cbcc2aa812357ca5bc",
     "model": "gemini-4-argon-medium"
+  },
+  "This computer is currently linked to another Papilot Connect account.": {
+    "source": "e7bd2f9777875fd8f7fab2c5b530c642b9ea22241e5a79c5a518fb67887cc6ee",
+    "translation": "432d94ba26f5f3a648362e4818f5226876c87e5b88598ec024790f48599bbba6"
+  },
+  "This computer is still linked to Papilot Connect.": {
+    "source": "a652f5b6b922b5d2b99de120da001eb18c7f456a9442c18e5727449b2b59d26d",
+    "translation": "17307b003e6b3c55829ca770692b679693daa8d46dbedad93cf929cf7aed2509"
   },
   "This document": {
     "revision": "d8a2550755c6afe0bc14c349a287a20d849086c8d59e0188b073e9c255a8ca2d",

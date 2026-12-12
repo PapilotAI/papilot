@@ -1,9 +1,16 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { t } from '../i18n.ts';
+import { errorText, t } from '../i18n.ts';
 import { Icon } from '../icons.tsx';
 import { PapilotMark } from '../papilot-mark.tsx';
-import { useConnectAuth } from './provider.tsx';
-import { connectRelayEnvironment, redeemTunnelSession } from './relay-client.ts';
+import { canUseBrowserClerk, useConnectAuth } from './provider.tsx';
+import {
+  cancelRemoteBrowserAuth,
+  connectRelayEnvironment,
+  pollRemoteBrowserAuth,
+  redeemTunnelSession,
+  startRemoteBrowserAuth,
+  type RemoteBrowserAuthStartResult,
+} from './relay-client.ts';
 
 export interface ConnectSessionBootstrap {
   authenticated: boolean;
@@ -14,7 +21,209 @@ export interface ConnectSessionBootstrap {
   clerkPublishableKey: string;
   clerkJwtTemplate: string;
   relayUrl: string;
+  remoteOAuthAvailable?: boolean;
   expiresAt: string | null;
+}
+
+function RemoteBrowserDeviceSignIn({ onAuthenticated }: { onAuthenticated: () => void }) {
+  const [flow, setFlow] = useState<RemoteBrowserAuthStartResult | null>(null);
+  const [redeeming, setRedeeming] = useState(false);
+  const [error, setError] = useState('');
+  const [copied, setCopied] = useState(false);
+  const [attempt, setAttempt] = useState(0);
+  const flowIdRef = useRef('');
+  const copyTimerRef = useRef<number | null>(null);
+  const onAuthenticatedRef = useRef(onAuthenticated);
+  onAuthenticatedRef.current = onAuthenticated;
+
+  useEffect(() => () => {
+    if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current);
+  }, []);
+
+  useEffect(() => {
+    let cancelled = false;
+    let pollTimer: ReturnType<typeof setTimeout> | null = null;
+    setFlow(null);
+    setRedeeming(false);
+    setError('');
+    flowIdRef.current = '';
+
+    const cancelOnServer = (id: string) => {
+      if (!id) return;
+      void cancelRemoteBrowserAuth(id);
+    };
+
+    const start = async () => {
+      try {
+        const started = await startRemoteBrowserAuth();
+        if (cancelled) {
+          cancelOnServer(started.flowId);
+          return;
+        }
+        let safeVerifyUrl = '';
+        try {
+          const parsed = new URL(started.verificationUriComplete);
+          if (parsed.protocol === 'https:') safeVerifyUrl = parsed.toString();
+        } catch { /* invalid */ }
+        if (!safeVerifyUrl) {
+          cancelOnServer(started.flowId);
+          throw new Error(t('Could not start sign-in.'));
+        }
+        const safeStarted: RemoteBrowserAuthStartResult = { ...started, verificationUriComplete: safeVerifyUrl };
+        flowIdRef.current = safeStarted.flowId;
+        setFlow(safeStarted);
+        try {
+          window.open(safeVerifyUrl, '_blank', 'noopener,noreferrer');
+        } catch {
+          // Popup blocked; explicit link button remains clickable.
+        }
+
+        const schedulePoll = (delaySeconds: number) => {
+          if (cancelled) return;
+          pollTimer = setTimeout(async () => {
+            if (cancelled) return;
+            try {
+              const res = await pollRemoteBrowserAuth(safeStarted.flowId);
+              if (cancelled) return;
+              if (res.status === 'authorized') {
+                flowIdRef.current = '';
+                setError('');
+                setRedeeming(true);
+                await redeemTunnelSession(res.credential);
+                if (cancelled) return;
+                onAuthenticatedRef.current();
+                return;
+              }
+              if (res.status === 'pending') {
+                setError('');
+                schedulePoll(Math.max(1, res.intervalSeconds || safeStarted.intervalSeconds));
+                return;
+              }
+              flowIdRef.current = '';
+              setRedeeming(false);
+              setError(res.error ? errorText(res.error) : t('Sign-in expired. Try again.'));
+            } catch (err) {
+              if (cancelled) return;
+              setRedeeming(false);
+              const status = (err as { status?: number })?.status;
+              if (err instanceof Error && err.message) setError(err.message);
+              if (typeof status === 'number' && status >= 400 && status < 500) {
+                flowIdRef.current = '';
+                return;
+              }
+              schedulePoll(Math.max(3, safeStarted.intervalSeconds));
+            }
+          }, Math.max(1, delaySeconds) * 1000);
+        };
+
+        schedulePoll(safeStarted.intervalSeconds);
+      } catch (err) {
+        if (!cancelled) {
+          setRedeeming(false);
+          setError(err instanceof Error ? err.message : String(err));
+        }
+      }
+    };
+
+    void start();
+    return () => {
+      cancelled = true;
+      if (pollTimer) clearTimeout(pollTimer);
+      cancelOnServer(flowIdRef.current);
+      flowIdRef.current = '';
+    };
+  }, [attempt]);
+
+  const copyCode = async () => {
+    if (!flow) return;
+    try {
+      await navigator.clipboard.writeText(flow.userCode);
+      setCopied(true);
+      if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current);
+      copyTimerRef.current = window.setTimeout(() => {
+        copyTimerRef.current = null;
+        setCopied(false);
+      }, 1800);
+    } catch {
+      // Ignore clipboard permission denial.
+    }
+  };
+
+  if (redeeming) {
+    return (
+      <div className="connect-gate-status" role="status">
+        <span className="spinner" />
+        <span>{t('Verifying access with Papilot Connect…')}</span>
+      </div>
+    );
+  }
+
+  if (error && !flow) {
+    return (
+      <div className="connect-gate-error-box">
+        <div className="connect-banner is-error" role="alert">
+          <Icon name="alert" size={15} />
+          <span>{error}</span>
+        </div>
+        <div className="connect-gate-actions">
+          <button type="button" className="button primary" onClick={() => setAttempt(n => n + 1)}>
+            {t('Try again')}
+          </button>
+        </div>
+      </div>
+    );
+  }
+
+  if (!flow) {
+    return (
+      <div className="connect-gate-status" role="status">
+        <span className="spinner" />
+        <span>{t('Preparing sign-in…')}</span>
+      </div>
+    );
+  }
+
+  let verifyHost = 'accounts.papilot.ai';
+  try {
+    verifyHost = new URL(flow.verificationUri).host;
+  } catch {
+    // Keep default label.
+  }
+
+  return (
+    <div className="connect-device-card">
+      <p className="connect-device-hint">
+        {t('Confirm this code on {host} to sign in.', { host: verifyHost })}
+      </p>
+      <div className="connect-device-code-row">
+        <code className="connect-device-code" aria-label={t('Verification code')}>{flow.userCode}</code>
+        <button type="button" className="button secondary compact" onClick={() => void copyCode()}>
+          {copied ? t('Copied') : t('Copy')}
+        </button>
+      </div>
+      <div className="connect-device-actions">
+        <a
+          className="button primary compact"
+          href={flow.verificationUriComplete}
+          target="_blank"
+          rel="noopener noreferrer"
+        >
+          {t('Open {host}', { host: verifyHost })}
+        </a>
+        {error ? (
+          <button type="button" className="button secondary compact" onClick={() => setAttempt(n => n + 1)}>
+            {t('Try again')}
+          </button>
+        ) : (
+          <span className="connect-loading-row" role="status">
+            <span className="spinner" />
+            <span>{t('Waiting for confirmation…')}</span>
+          </span>
+        )}
+      </div>
+      {error && <p className="connect-inline-error" role="alert">{error}</p>}
+    </div>
+  );
 }
 
 /**
@@ -29,6 +238,7 @@ export function ConnectSignInGate({
   onAuthenticated: () => void;
 }) {
   const auth = useConnectAuth();
+  const useRemoteDeviceOAuth = bootstrap.remote && !canUseBrowserClerk(bootstrap.clerkPublishableKey);
   const [phase, setPhase] = useState<'idle' | 'connecting' | 'error'>('idle');
   const [error, setError] = useState('');
   const [showSignIn, setShowSignIn] = useState(false);
@@ -42,7 +252,7 @@ export function ConnectSignInGate({
   useEffect(() => () => { attemptGenRef.current += 1; }, []);
 
   const establishSession = useCallback(async () => {
-    if (!auth.signedIn || !bootstrap.relayUrl || !bootstrap.environmentId) return;
+    if (useRemoteDeviceOAuth || !auth.signedIn || !bootstrap.relayUrl || !bootstrap.environmentId) return;
     const gen = ++attemptGenRef.current;
     setPhase('connecting');
     setError('');
@@ -57,10 +267,10 @@ export function ConnectSignInGate({
       setPhase('error');
       setError(e instanceof Error ? e.message : String(e));
     }
-  }, [auth.signedIn, bootstrap.relayUrl, bootstrap.clerkJwtTemplate, bootstrap.environmentId]);
+  }, [useRemoteDeviceOAuth, auth.signedIn, bootstrap.relayUrl, bootstrap.clerkJwtTemplate, bootstrap.environmentId]);
 
   useEffect(() => {
-    if (!auth.loaded || !auth.signedIn || !auth.user?.id) {
+    if (useRemoteDeviceOAuth || !auth.loaded || !auth.signedIn || !auth.user?.id) {
       attemptedForUser.current = '';
       return;
     }
@@ -68,7 +278,7 @@ export function ConnectSignInGate({
     if (attemptedForUser.current === attemptKey) return;
     attemptedForUser.current = attemptKey;
     void establishSession();
-  }, [auth.loaded, auth.signedIn, auth.user?.id, bootstrap.environmentId, establishSession]);
+  }, [useRemoteDeviceOAuth, auth.loaded, auth.signedIn, auth.user?.id, bootstrap.environmentId, establishSession]);
 
   return (
     <main className="connect-gate">
@@ -79,7 +289,28 @@ export function ConnectSignInGate({
           <p>{t('Sign in with Papilot Connect to open this remote workspace.')}</p>
         </div>
 
-        {!auth.loaded ? (
+        {useRemoteDeviceOAuth ? (
+          !bootstrap.remoteOAuthAvailable ? (
+            <div className="connect-gate-error-box">
+              <div className="connect-banner is-error" role="alert">
+                <Icon name="alert" size={15} />
+                <span>{t('Browser sign-in is not configured on this computer.')}</span>
+              </div>
+            </div>
+          ) : showSignIn ? (
+            <RemoteBrowserDeviceSignIn onAuthenticated={onAuthenticated} />
+          ) : (
+            <div className="connect-gate-actions">
+              <button
+                type="button"
+                className="button primary"
+                onClick={() => setShowSignIn(true)}
+              >
+                {t('Sign in with Papilot Connect')}
+              </button>
+            </div>
+          )
+        ) : !auth.loaded ? (
           <div className="connect-gate-status" role="status">
             <span className="spinner" />
             <span>{t('Loading Papilot Connect…')}</span>

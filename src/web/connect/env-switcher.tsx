@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import type { ConnectState } from '../../shared.ts';
+import { setWorkspaceMutationsBlocked } from '../api.ts';
 import { ActionMenu, type MenuAction } from '../action-menu.tsx';
 import { t } from '../i18n.ts';
 import { Icon } from '../icons.tsx';
@@ -65,6 +66,7 @@ export function ConnectEnvironmentSwitcher({
   async function switchTo(environmentId: string | null) {
     if (switching) return;
     setSwitching(true);
+    setWorkspaceMutationsBlocked(t('Switching computers…'));
     try {
       const clerkToken = environmentId && auth.signedIn
         ? await auth.getRelayToken(connect.clerkJwtTemplate).catch(() => '')
@@ -73,6 +75,7 @@ export function ConnectEnvironmentSwitcher({
       setActiveRemoteScope(environmentId);
       window.location.reload();
     } catch (error) {
+      setWorkspaceMutationsBlocked('');
       setSwitching(false);
       onError?.(error);
     }

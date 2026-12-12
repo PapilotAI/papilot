@@ -1,7 +1,7 @@
 import { createConversation, agentName, workingAgentName, ACTIVE, preparingLabel, touch } from './conversation.tsx';
 import '../../engine/src/web/legacy-storage.ts';
 import { TaskDocument } from './task-document.tsx';
-import { requestApi, requestState } from './api.ts';
+import { getActiveEnvironmentId, requestApi, requestApiWithCredentials, requestState, setActiveEnvironmentId, setWorkspaceMutationsBlocked } from './api.ts';
 import { agentLabel, agentsSettled, canReviewWith, chosenAgent, defaultOfferedModel, noAgent, offeredAgents, shownModels } from './agent-choice.ts';
 import { isPlayground, pdfAsset, wordAsset, requestPlaygroundDownload } from './playground-mode.ts';
 import { annotationGroupState, canonicalGroup, groupsWithoutInstructions, noteGroups, type NoteGroup } from '../note-groups.ts';
@@ -1080,10 +1080,19 @@ function App() {
   const [connectGate, setConnectGate] = useState<ConnectSessionBootstrap | null>(null);
   const connectGateRef = useRef<ConnectSessionBootstrap | null>(null);
   connectGateRef.current = connectGate;
-  const [remoteOffline, setRemoteOffline] = useState<{ label: string } | null>(null);
+  const [remoteOffline, setRemoteOffline] = useState<{ label: string; csrf: string; environmentId: string } | null>(null);
+  const remoteOfflineRef = useRef<{ label: string; csrf: string; environmentId: string } | null>(null);
+  remoteOfflineRef.current = remoteOffline;
   const switchToLocalComputer = useCallback(async () => {
+    setWorkspaceMutationsBlocked(t('Switching computers…'));
+    const recovery = remoteOfflineRef.current;
     try {
-      await api('/connect/remote/switch', { environmentId: null });
+      await requestApiWithCredentials(
+        '/connect/remote/switch',
+        recovery?.csrf || token,
+        recovery?.environmentId || getActiveEnvironmentId(),
+        { environmentId: null },
+      );
     } catch {
       /* Reload clears stale UI state even if the switch call failed. */
     }
@@ -1325,11 +1334,12 @@ function App() {
         : requestState<Snapshot & { csrf: string }>(token, snapshotRef.current && /^(W\/)?"/.test(snapshotText.current) ? snapshotText.current : '', signal);
       await snapshotRequest.run('state', load, ({ value: next, tag }) => {
         // Most polls find nothing new; an identical snapshot leaves the app as it is.
-        if (!next) { setOnline(true); setConnectionError(''); setRemoteOffline(null); return; }
+        if (!next) { setWorkspaceMutationsBlocked(''); setOnline(true); setConnectionError(''); setRemoteOffline(null); return; }
         const text = tag || JSON.stringify(next);
-        if (text === snapshotText.current && snapshotRef.current) { setOnline(true); setConnectionError(''); setRemoteOffline(null); return; }
+        if (text === snapshotText.current && snapshotRef.current) { setWorkspaceMutationsBlocked(''); setOnline(true); setConnectionError(''); setRemoteOffline(null); return; }
         const nextScope = next.connect?.activeRemote?.environmentId ?? null;
         if (!isPlayground && nextScope !== getActiveRemoteScope()) {
+          setWorkspaceMutationsBlocked(t('Switching computers…'));
           setActiveRemoteScope(nextScope);
           const guardKey = 'papilot:scope-reloaded';
           const guardValue = nextScope ?? '__local__';
@@ -1347,7 +1357,11 @@ function App() {
         const selection = selectedRef.current, previous = snapshotRef.current;
         const removed = previous?.tasks.find(t => t.id === selection && !next.tasks.some(nextTask => nextTask.id === selection));
         if (removed) setProjectId(removed.projectId);
-        token = next.csrf; snapshotRef.current = next; setState(next); setConnectGate(null); setRemoteOffline(null); setOnline(true); setConnectionError('');
+        // Commit CSRF token and active environment ID atomically with the accepted workspace snapshot.
+        token = next.csrf;
+        setActiveEnvironmentId(next.connect?.activeRemote?.environmentId || next.connect?.environmentId || '');
+        setWorkspaceMutationsBlocked('');
+        snapshotRef.current = next; setState(next); setConnectGate(null); setRemoteOffline(null); setOnline(true); setConnectionError('');
         // Tell the author what changed while they were in another tab or app.
         if (previous && notifying() && (document.hidden || !document.hasFocus()) && !popoutFocused()) for (const alert of taskAlerts(previous, next, notificationState().events)) void notify(alert, id => { setSelected(id); setSidebar(false); setSettings(false); });
         for (const id of composers.current.keys()) if (!next.tasks.some(t => t.id === id)) { composers.current.delete(id); timelineCache.current.delete(id); browserStorage.removeItem('papilot:draft:' + id); }
@@ -1361,10 +1375,15 @@ function App() {
       const selection = selectedRef.current;
       if (!(document.hidden && !popoutVisible()) && selection && snapshotRef.current?.tasks.some(t => t.id === selection)) await refreshTimeline(selection);
     } catch (e) {
-      const err = e as { connectAuthRequired?: boolean; remoteEnvironmentOffline?: boolean; csrf?: string; activeRemote?: { label?: string } };
-      if (err?.csrf) token = err.csrf;
+      const err = e as { connectAuthRequired?: boolean; remoteEnvironmentOffline?: boolean; csrf?: string; activeRemote?: { environmentId?: string; label?: string } };
       if (err?.remoteEnvironmentOffline) {
-        setRemoteOffline({ label: err.activeRemote?.label || '' });
+        const label = err.activeRemote?.label || '';
+        setWorkspaceMutationsBlocked(label ? t('Could not reach {label}.', { label }) : t('Could not reach this computer.'));
+        setRemoteOffline({
+          label,
+          csrf: typeof err.csrf === 'string' ? err.csrf : '',
+          environmentId: typeof err.activeRemote?.environmentId === 'string' ? err.activeRemote.environmentId : '',
+        });
       } else {
         setRemoteOffline(null);
       }

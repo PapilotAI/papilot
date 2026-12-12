@@ -114,7 +114,8 @@ export function ConnectAuthProvider({
   const key = publishableKey.trim();
   const browserClerkAllowed = useMemo(() => canUseBrowserClerk(key), [key]);
   const useDeviceOAuth = Boolean(key && !remote && !browserClerkAllowed && api);
-  const shellKey = key ? `${key}:${useDeviceOAuth ? 'oauth' : 'clerk'}` : '';
+  const useBrowserClerk = Boolean(key && browserClerkAllowed);
+  const shellKey = useDeviceOAuth ? `${key}:oauth` : useBrowserClerk ? `${key}:clerk` : '';
   const [shellState, setShellState] = useState<{ key: string; value: ConnectAuthValue } | null>(null);
   const [shellFailedKey, setShellFailedKey] = useState('');
 
@@ -131,7 +132,13 @@ export function ConnectAuthProvider({
   }, [shellKey]);
 
   const effectiveValue = useMemo<ConnectAuthValue>(() => {
-    if (!shellKey) return DEFAULT_VALUE;
+    if (!key) return DEFAULT_VALUE;
+    if (!shellKey) {
+      // Production tunnel origins (e.g. https://relay-*.papilot.app) cannot run Clerk's
+      // primary-domain browser SDK directly; authentication uses the DPoP-bound remote OAuth
+      // device flow on ConnectSignInGate instead.
+      return { ...DEFAULT_VALUE, configured: true, loaded: true };
+    }
     if (shellFailedKey === shellKey) {
       return {
         ...DEFAULT_VALUE,
@@ -142,7 +149,7 @@ export function ConnectAuthProvider({
     }
     if (shellState && shellState.key === shellKey) return shellState.value;
     return { ...DEFAULT_VALUE, configured: true, loaded: false };
-  }, [shellKey, shellFailedKey, shellState]);
+  }, [key, shellKey, shellFailedKey, shellState]);
 
   return (
     <>

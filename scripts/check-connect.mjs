@@ -482,7 +482,8 @@ try {
     await context.close();
   }
 
-  // 2. Remote tunnel sign-in gate (401 connectAuthRequired -> /api/connect/session) on desktop & mobile.
+  // 2. Remote tunnel sign-in gate with production pk_live_* key (`clerk.papilot.ai` on non-papilot.ai origin):
+  // completes DPoP-bound RFC 8628 remote browser OAuth flow -> redeems session -> loads remote workspace.
   for (const variant of [
     { name: 'desktop-dark', width: 1280, height: 800, theme: 'dark' },
     { name: 'mobile-light', width: 390, height: 844, theme: 'light' },
@@ -490,34 +491,123 @@ try {
     const context = await browser.newContext({ viewport: { width: variant.width, height: variant.height } });
     await context.addInitScript(theme => {
       localStorage.setItem('papilot:language', 'en');
+      localStorage.setItem('papilot:setup-seen', '1');
       localStorage.setItem('papilot:theme', theme);
+      // Avoid opening real browser tabs during headless check.
+      window.open = () => null;
     }, variant.theme);
+
+    let remoteAuthenticated = false;
+    let sawStartDpop = false;
+    let sawPollDpop = false;
+    let sawRedeemDpop = false;
+    let clerkExternalRequests = 0;
+
+    await context.route('https://clerk.papilot.ai/**', route => {
+      clerkExternalRequests += 1;
+      return route.abort();
+    });
 
     await context.route('**/api/**', route => {
       const pathname = new URL(route.request().url()).pathname;
+      const method = route.request().method();
+      const dpopHeader = route.request().headers()['dpop'] || '';
       if (pathname === '/api/state') {
-        return route.fulfill({
-          status: 401,
-          json: { error: 'Sign in with Papilot Connect to access this workspace.', connectAuthRequired: true },
-        });
-      }
-      if (pathname === '/api/connect/session') {
+        if (!remoteAuthenticated) {
+          return route.fulfill({
+            status: 401,
+            json: { error: 'Sign in with Papilot Connect to access this workspace.', connectAuthRequired: true },
+          });
+        }
         return route.fulfill({
           json: {
-            authenticated: false,
+            version: '0.16.0',
+            csrf: 'remote-csrf',
+            projects: [],
+            tasks: [],
+            requests: [],
+            runtime,
+            connect: {
+              enabled: true,
+              environmentId: 'env_1234567890abcdef1234567890abcdef',
+              label: 'Lab MacBook',
+              clerkPublishableKey: 'pk_live_Y2xlcmsucGFwaWxvdC5haSQ',
+              clerkJwtTemplate: 't3-relay',
+              relayUrl: 'https://relay.papilot.app',
+              hostedAppUrl: '',
+              linked: true,
+              linkRevoked: false,
+              cloudUserId: 'user_demo',
+              linkedAt: '2026-12-11T10:00:00.000Z',
+              tunnelUrl: 'https://relay-374165446130.papilot.app',
+              tunnelHostname: 'relay-374165446130.papilot.app',
+              activeSessions: 1,
+              tunnel: {
+                state: 'connected',
+                pid: 4242,
+                protocol: 'http2',
+                readyConnections: 4,
+                tunnelId: 'tun_demo',
+                tunnelName: 'papilot-env_1234',
+                error: null,
+                cloudflared: { available: true, executablePath: '/usr/local/bin/cloudflared', source: 'path', version: '2026.10.4' },
+              },
+              remote: true,
+            },
+          },
+        });
+      }
+      if (pathname === '/api/connect/session' && method === 'GET') {
+        return route.fulfill({
+          json: {
+            authenticated: remoteAuthenticated,
             remote: true,
             enabled: true,
             environmentId: 'env_1234567890abcdef1234567890abcdef',
             label: 'Lab MacBook',
-            // Keep publishableKey empty in offline Playwright check so no external Clerk CDN call occurs.
-            clerkPublishableKey: '',
-            clerkJwtTemplate: 'papilot-relay',
-            relayUrl: 'https://relay-staging.papilot.ai',
+            clerkPublishableKey: 'pk_live_Y2xlcmsucGFwaWxvdC5haSQ',
+            clerkJwtTemplate: 't3-relay',
+            relayUrl: 'https://relay.papilot.app',
+            remoteOAuthAvailable: true,
             expiresAt: null,
           },
         });
       }
-      if (pathname === '/api/events') return route.fulfill({ status: 401, json: { error: 'Unauthorized' } });
+      if (pathname === '/api/connect/remote-auth/start' && method === 'POST') {
+        sawStartDpop = dpopHeader.split('.').length === 3;
+        return route.fulfill({
+          json: {
+            flowId: 'flow_remote_demo',
+            userCode: 'ABCD-5678',
+            verificationUri: 'https://accounts.papilot.ai/device',
+            verificationUriComplete: 'https://accounts.papilot.ai/device?user_code=ABCD-5678',
+            expiresAt: new Date(Date.now() + 300_000).toISOString(),
+            intervalSeconds: 1,
+          },
+        });
+      }
+      if (pathname === '/api/connect/remote-auth/poll' && method === 'POST') {
+        sawPollDpop = dpopHeader.split('.').length === 3;
+        return route.fulfill({
+          json: {
+            status: 'authorized',
+            credential: 'cred_remote_demo',
+            expiresAt: new Date(Date.now() + 60_000).toISOString(),
+          },
+        });
+      }
+      if (pathname === '/api/connect/session' && method === 'POST') {
+        sawRedeemDpop = dpopHeader.split('.').length === 3;
+        remoteAuthenticated = true;
+        return route.fulfill({
+          json: { authenticated: true, expiresAt: new Date(Date.now() + 3600_000).toISOString(), csrf: 'remote-csrf' },
+        });
+      }
+      if (pathname === '/api/events') {
+        return remoteAuthenticated
+          ? route.fulfill({ contentType: 'text/event-stream', body: ': fixture\n\n' })
+          : route.fulfill({ status: 401, json: { error: 'Unauthorized' } });
+      }
       return route.fulfill({ json: {} });
     });
 
@@ -527,9 +617,18 @@ try {
     await page.goto(origin);
     await expect(page.locator('.connect-gate')).toBeVisible();
     await expect(page.locator('#connect-gate-title')).toHaveText('Lab MacBook');
-    await expect(page.getByRole('button', { name: 'Sign in with Papilot Connect' })).toBeVisible();
+    const signInBtn = page.getByRole('button', { name: 'Sign in with Papilot Connect' });
+    await expect(signInBtn).toBeVisible();
     await verifyLayout(page, `connect-gate-${variant.name}`);
     await page.screenshot({ path: path.join(screenshotsDir, `connect-gate-${variant.name}.png`) });
+    // Complete DPoP-bound remote browser sign-in flow and verify workspace loads cleanly.
+    await signInBtn.click();
+    await expect(page.locator('.connect-gate')).toHaveCount(0);
+    await expect(page.locator('.app-shell')).toBeVisible();
+    assert.equal(clerkExternalRequests, 0, 'Production remote gate must never load incompatible clerk.papilot.ai browser JS');
+    assert.equal(sawStartDpop, true, 'Remote auth start must send browser DPoP proof');
+    assert.equal(sawPollDpop, true, 'Remote auth poll must send browser DPoP proof');
+    assert.equal(sawRedeemDpop, true, 'Tunnel session redeem must send browser DPoP proof');
     assert.deepEqual(errors, [], `Page errors on gate ${variant.name}: ${errors.join('; ')}`);
     await context.close();
   }
@@ -573,6 +672,7 @@ try {
         switchRequest = {
           body: route.request().postDataJSON(),
           csrf: route.request().headers()['x-papilot-token'],
+          env: route.request().headers()['x-papilot-env'],
         };
         offline = false;
         return route.fulfill({ json: { activeRemote: null } });
@@ -591,7 +691,7 @@ try {
     await page.screenshot({ path: path.join(screenshotsDir, 'connect-offline-recovery.png') });
     await backBtn.click();
     await expect(backBtn).toHaveCount(0);
-    assert.deepEqual(switchRequest, { body: { environmentId: null }, csrf: 'fixture-csrf' });
+    assert.deepEqual(switchRequest, { body: { environmentId: null }, csrf: 'fixture-csrf', env: 'env_windows_demo' });
     assert.deepEqual(errors, [], `Page errors on offline recovery: ${errors.join('; ')}`);
     await context.close();
   }

@@ -1,8 +1,9 @@
-import { createPublicKey, randomUUID } from 'node:crypto';
+import { createPublicKey, generateKeyPairSync, randomUUID } from 'node:crypto';
 import type { IncomingHttpHeaders } from 'node:http';
 import os from 'node:os';
 import { normalizeSecureRelayUrl, readConnectPublicConfig, type ConnectPublicConfig } from './config.ts';
 import {
+  computeDpopJwkThumbprint,
   decodeRelayJwtUnverified,
   hasBoundedCloudProofLifetime,
   loadOrCreateEnvironmentIdentity,
@@ -15,9 +16,11 @@ import {
   RELAY_MINT_REQUEST_TYP,
   RELAY_MINT_RESPONSE_TYP,
   sha256Hex,
+  signDpopProof,
   signRelayJwt,
   verifyDpopProof,
   verifyRelayJwt,
+  type DpopPublicJwk,
   type EnvironmentIdentity,
 } from './crypto.ts';
 import { CloudflaredSupervisor, type TunnelRuntimeStatus, type TunnelSupervisor } from './cloudflared.ts';
@@ -165,6 +168,13 @@ export class ConnectService {
   private bootRetryTimer: NodeJS.Timeout | null = null;
   private closed = false;
   private linkOpQueue: Promise<void> = Promise.resolve();
+  private readonly remoteAuthFlows = new Map<string, {
+    flowId: string;
+    deviceCode: string;
+    browserThumbprint: string;
+    expiresAtMs: number;
+    intervalSeconds: number;
+  }>();
 
   private clearBootRetryTimer(): void {
     if (this.bootRetryTimer) {
@@ -190,7 +200,23 @@ export class ConnectService {
     this.settingsStore = options.store ?? null;
     this.settingsGetMemory = options.getMemory ?? (() => null);
     this.settingsSkillLibrary = options.skillLibrary ?? null;
-    this.oauth = new ConnectOAuthManager(options.dataDir, this.config, this.fetcher);
+    this.oauth = new ConnectOAuthManager(options.dataDir, this.config, this.fetcher, {
+      onSessionCleared: () => {
+        this.remoteProxy.clearAll();
+        this.sync.resetSyncCursor();
+      },
+      onAccountSignedIn: (user, previousUserId) => {
+        if (previousUserId && previousUserId !== user.id) {
+          this.remoteProxy.clearAll();
+          this.sync.resetSyncCursor();
+        }
+        const activeLink = this.store.getLink();
+        if (activeLink && activeLink.cloudUserId !== user.id) {
+          // Never retain another account's inbound tunnel or sessions after switching accounts.
+          void this.unlink().catch(() => undefined);
+        }
+      },
+    });
     this.sync = new SettingsSyncService({
       dataDir: options.dataDir,
       getRelayUrl: () => this.config.relayUrl,
@@ -261,6 +287,7 @@ export class ConnectService {
       clerkPublishableKey: this.config.clerkPublishableKey,
       clerkJwtTemplate: this.config.clerkJwtTemplate,
       relayUrl: link?.relayUrl || this.config.relayUrl,
+      remoteOAuthAvailable: Boolean(this.config.clerkFrontendApiUrl && this.config.clerkOAuthClientId),
     };
   }
 
@@ -882,10 +909,293 @@ export class ConnectService {
     return this.store.revokeAllSessions();
   }
 
+  private pruneRemoteAuthFlows(nowMs = Date.now()): void {
+    for (const [id, flow] of this.remoteAuthFlows) {
+      if (flow.expiresAtMs <= nowMs) this.remoteAuthFlows.delete(id);
+    }
+    while (this.remoteAuthFlows.size >= 32) {
+      const oldest = this.remoteAuthFlows.keys().next().value;
+      if (!oldest) break;
+      this.remoteAuthFlows.delete(oldest);
+    }
+  }
+
+  /**
+   * Starts a DPoP-bound RFC 8628 Clerk OAuth Device Flow for browsers visiting a remote
+   * tunnel origin (e.g. `https://relay-*.papilot.app`) where production `clerk.papilot.ai`
+   * browser JS cannot run directly. Ephemeral in memory only; never persisted to host disk.
+   */
+  async startRemoteBrowserAuth(input: {
+    dpopProof: string | undefined;
+    method: string;
+    url: string;
+  }): Promise<{
+    flowId: string;
+    userCode: string;
+    verificationUri: string;
+    verificationUriComplete: string;
+    expiresAt: string;
+    intervalSeconds: number;
+  }> {
+    const link = this.store.getLink();
+    if (!link || link.revoked) {
+      throw Object.assign(new Error('Environment is not linked to Papilot Connect.'), { statusCode: 401 });
+    }
+    const frontendApiUrl = this.config.clerkFrontendApiUrl.replace(/\/+$/, '');
+    const clientId = this.config.clerkOAuthClientId.trim();
+    if (!frontendApiUrl || !clientId) {
+      throw Object.assign(new Error('Papilot Connect OAuth is not configured. Set PAPILOT_CLERK_OAUTH_CLIENT_ID in .env.'), { statusCode: 400 });
+    }
+    const nowMs = Date.now();
+    const dpop = verifyDpopProof({
+      proof: input.dpopProof,
+      method: input.method,
+      url: input.url,
+      nowEpochSeconds: Math.floor(nowMs / 1000),
+    });
+    if (!dpop.ok) {
+      throw Object.assign(new Error(dpop.reason), { statusCode: 401, dpopFailureReason: dpop.code });
+    }
+    const replayKey = `remote-auth-dpop:${sha256Hex(`${dpop.thumbprint}:${dpop.jti}`)}`;
+    if (!this.store.consumeReplayKeys([replayKey], nowMs)) {
+      throw Object.assign(new Error('DPoP proof replayed.'), { statusCode: 401, dpopFailureReason: 'replay' });
+    }
+
+    this.pruneRemoteAuthFlows(nowMs);
+    const body = new URLSearchParams({
+      client_id: clientId,
+      scope: 'openid profile email',
+    });
+    const res = await this.fetcher(`${frontendApiUrl}/oauth/device_authorization`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: body.toString(),
+      redirect: 'manual',
+      signal: AbortSignal.timeout(15_000),
+    });
+    const payload = (await res.json().catch(() => ({}))) as {
+      device_code?: string;
+      user_code?: string;
+      verification_uri?: string;
+      verification_uri_complete?: string;
+      expires_in?: number;
+      interval?: number;
+      error_description?: string;
+    };
+    if (!res.ok || !payload.device_code || !payload.user_code || !payload.verification_uri) {
+      throw Object.assign(new Error(payload.error_description || `Could not start sign-in (HTTP ${res.status}).`), { statusCode: 502 });
+    }
+    const flowId = randomUUID();
+    const expiresInSeconds = typeof payload.expires_in === 'number' && payload.expires_in > 0 ? payload.expires_in : 600;
+    const intervalSeconds = typeof payload.interval === 'number' && payload.interval > 0 ? payload.interval : 5;
+    const expiresAtMs = Date.now() + expiresInSeconds * 1000;
+    this.remoteAuthFlows.set(flowId, {
+      flowId,
+      deviceCode: payload.device_code,
+      browserThumbprint: dpop.thumbprint,
+      expiresAtMs,
+      intervalSeconds,
+    });
+    return {
+      flowId,
+      userCode: payload.user_code,
+      verificationUri: payload.verification_uri,
+      verificationUriComplete: payload.verification_uri_complete || payload.verification_uri,
+      expiresAt: new Date(expiresAtMs).toISOString(),
+      intervalSeconds,
+    };
+  }
+
+  /**
+   * Polls a DPoP-bound remote browser device flow; once approved by the user, exchanges the
+   * ephemeral Clerk OAuth token with Relay (verifying account ownership of this environment)
+   * to obtain a one-time bootstrap credential bound to the browser's DPoP thumbprint.
+   */
+  async pollRemoteBrowserAuth(input: {
+    flowId: string;
+    dpopProof: string | undefined;
+    method: string;
+    url: string;
+  }): Promise<
+    | { status: 'pending'; intervalSeconds: number }
+    | { status: 'authorized'; credential: string; expiresAt: string }
+    | { status: 'expired' | 'denied'; error: string }
+  > {
+    const link = this.store.getLink();
+    if (!link || link.revoked) {
+      throw Object.assign(new Error('Environment is not linked to Papilot Connect.'), { statusCode: 401 });
+    }
+    const frontendApiUrl = this.config.clerkFrontendApiUrl.replace(/\/+$/, '');
+    const clientId = this.config.clerkOAuthClientId.trim();
+    if (!frontendApiUrl || !clientId) {
+      throw Object.assign(new Error('Papilot Connect OAuth is not configured. Set PAPILOT_CLERK_OAUTH_CLIENT_ID in .env.'), { statusCode: 400 });
+    }
+    const nowMs = Date.now();
+    this.pruneRemoteAuthFlows(nowMs);
+    const flow = this.remoteAuthFlows.get(input.flowId);
+    if (!flow) {
+      return { status: 'expired', error: 'Sign-in code expired. Start again.' };
+    }
+    const dpop = verifyDpopProof({
+      proof: input.dpopProof,
+      method: input.method,
+      url: input.url,
+      nowEpochSeconds: Math.floor(nowMs / 1000),
+      expectedThumbprint: flow.browserThumbprint,
+    });
+    if (!dpop.ok) {
+      throw Object.assign(new Error(dpop.reason), { statusCode: 401, dpopFailureReason: dpop.code });
+    }
+    const replayKey = `remote-auth-dpop:${sha256Hex(`${dpop.thumbprint}:${dpop.jti}`)}`;
+    if (!this.store.consumeReplayKeys([replayKey], nowMs)) {
+      throw Object.assign(new Error('DPoP proof replayed.'), { statusCode: 401, dpopFailureReason: 'replay' });
+    }
+    if (flow.expiresAtMs <= nowMs) {
+      this.remoteAuthFlows.delete(input.flowId);
+      return { status: 'expired', error: 'Sign-in code expired. Start again.' };
+    }
+
+    const tokenBody = new URLSearchParams({
+      grant_type: 'urn:ietf:params:oauth:grant-type:device_code',
+      device_code: flow.deviceCode,
+      client_id: clientId,
+    });
+    const tokenRes = await this.fetcher(`${frontendApiUrl}/oauth/token`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: tokenBody.toString(),
+      redirect: 'manual',
+      signal: AbortSignal.timeout(15_000),
+    });
+    const tokenData = (await tokenRes.json().catch(() => ({}))) as {
+      access_token?: string;
+      error?: string;
+      error_description?: string;
+    };
+    if (!tokenRes.ok) {
+      if (tokenData.error === 'authorization_pending') {
+        return { status: 'pending', intervalSeconds: flow.intervalSeconds };
+      }
+      if (tokenData.error === 'slow_down') {
+        flow.intervalSeconds = Math.min(30, flow.intervalSeconds + 5);
+        return { status: 'pending', intervalSeconds: flow.intervalSeconds };
+      }
+      this.remoteAuthFlows.delete(input.flowId);
+      if (tokenData.error === 'access_denied') {
+        return { status: 'denied', error: 'Sign-in was cancelled.' };
+      }
+      return { status: 'expired', error: tokenData.error_description || 'Sign-in code expired. Start again.' };
+    }
+    if (!tokenData.access_token) {
+      this.remoteAuthFlows.delete(input.flowId);
+      return { status: 'expired', error: 'Clerk did not return an access token.' };
+    }
+    // Consume the flow immediately so it cannot be replayed.
+    this.remoteAuthFlows.delete(input.flowId);
+
+    // Ask Relay to verify the signed-in user owns this environment and mint a one-time
+    // bootstrap credential bound to the browser's DPoP key thumbprint.
+    const relayBase = normalizeRelayIssuer(link.relayUrl || this.config.relayUrl);
+    const { privateKey, publicKey } = generateKeyPairSync('ec', { namedCurve: 'P-256' });
+    const ephemeralPrivPem = privateKey.export({ type: 'pkcs8', format: 'pem' }).toString();
+    const rawJwk = publicKey.export({ format: 'jwk' }) as Record<string, unknown>;
+    const ephemeralPubJwk: DpopPublicJwk = {
+      kty: 'EC',
+      crv: 'P-256',
+      x: String(rawJwk.x || ''),
+      y: String(rawJwk.y || ''),
+    };
+    computeDpopJwkThumbprint(ephemeralPubJwk);
+
+    const dpopTokenUrl = `${relayBase}/v1/client/dpop-token`;
+    const dpopTokenProof = signDpopProof({
+      privateKeyPem: ephemeralPrivPem,
+      publicJwk: ephemeralPubJwk,
+      method: 'POST',
+      url: dpopTokenUrl,
+    });
+    const exchangeForm = new URLSearchParams({
+      grant_type: 'urn:ietf:params:oauth:grant-type:token-exchange',
+      subject_token: tokenData.access_token,
+      subject_token_type: 'urn:ietf:params:oauth:token-type:jwt',
+      requested_token_type: 'urn:ietf:params:oauth:token-type:access_token',
+      resource: relayBase,
+      scope: 'environment:connect',
+      client_id: 't3-web',
+    });
+    const exchangeRes = await this.fetcher(dpopTokenUrl, {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/x-www-form-urlencoded',
+        dpop: dpopTokenProof,
+      },
+      body: exchangeForm.toString(),
+      redirect: 'manual',
+      signal: AbortSignal.timeout(20_000),
+    });
+    const exchangeData = (await exchangeRes.json().catch(() => ({}))) as { access_token?: string; message?: string };
+    if (!exchangeRes.ok || !exchangeData.access_token) {
+      return { status: 'denied', error: exchangeData.message || 'Sign-in could not be verified with Papilot Connect.' };
+    }
+
+    const connectUrl = `${relayBase}/v1/environments/${encodeURIComponent(this.identity.environmentId)}/connect`;
+    const connectProof = signDpopProof({
+      privateKeyPem: ephemeralPrivPem,
+      publicJwk: ephemeralPubJwk,
+      method: 'POST',
+      url: connectUrl,
+      accessToken: exchangeData.access_token,
+    });
+    const connectRes = await this.fetcher(connectUrl, {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        authorization: `DPoP ${exchangeData.access_token}`,
+        dpop: connectProof,
+      },
+      body: JSON.stringify({ clientProofKeyThumbprint: flow.browserThumbprint }),
+      redirect: 'manual',
+      signal: AbortSignal.timeout(20_000),
+    });
+    const connectData = (await connectRes.json().catch(() => ({}))) as { credential?: string; expiresAt?: string; message?: string };
+    if (!connectRes.ok || !connectData.credential) {
+      return {
+        status: 'denied',
+        error: connectData.message || 'This account does not have access to this computer.',
+      };
+    }
+    return {
+      status: 'authorized',
+      credential: connectData.credential,
+      expiresAt: connectData.expiresAt || new Date(Date.now() + 60_000).toISOString(),
+    };
+  }
+
+  cancelRemoteBrowserAuth(input: {
+    flowId: string;
+    dpopProof: string | undefined;
+    method: string;
+    url: string;
+  }): void {
+    const flow = this.remoteAuthFlows.get(input.flowId);
+    if (!flow) return;
+    const dpop = verifyDpopProof({
+      proof: input.dpopProof,
+      method: input.method,
+      url: input.url,
+      nowEpochSeconds: Math.floor(Date.now() / 1000),
+      expectedThumbprint: flow.browserThumbprint,
+    });
+    if (dpop.ok) {
+      this.remoteAuthFlows.delete(input.flowId);
+    }
+  }
+
   async close(): Promise<void> {
     this.closed = true;
     this.linkGeneration += 1;
     this.clearBootRetryTimer();
+    this.remoteAuthFlows.clear();
     this.remoteProxy.clearAll();
     await this.tunnel.close();
   }

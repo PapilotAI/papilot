@@ -96,14 +96,39 @@ describe("SettingsSync", () => {
       );
       expect(oversized._tag).toBe("SettingsSyncTooLarge");
 
-      // Clear deletes cloud snapshot and resets version to 0
+      // Clear removes cloud payload while monotonically advancing version so recreating
+      // data never collides with a stale device's pre-clear version number.
       yield* sync.clear({ userId: "user-1" });
       expect(yield* sync.get({ userId: "user-1" })).toEqual({
-        version: 0,
+        version: 3,
         payload: null,
         updatedAt: null,
         updatedByDevice: null,
       });
+
+      // Recreating after clear advances to v4 (never reuses v1 or v2).
+      const recreated = yield* sync.put({
+        userId: "user-1",
+        expectedVersion: 3,
+        updatedByDevice: "Windows-Laptop",
+        payload: { preferences: { theme: "sepia" } },
+      });
+      expect(recreated.version).toBe(4);
+
+      // A stale device still holding pre-clear v2 gets a 409 conflict instead of overwriting v4.
+      const staleAfterRecreate = yield* Effect.flip(
+        sync.put({
+          userId: "user-1",
+          expectedVersion: 2,
+          updatedByDevice: "MacBook-Pro",
+          payload: { preferences: { theme: "dark" } },
+        }),
+      );
+      expect(staleAfterRecreate._tag).toBe("SettingsSyncConflict");
+      if (staleAfterRecreate._tag === "SettingsSyncConflict") {
+        expect(staleAfterRecreate.version).toBe(4);
+        expect(staleAfterRecreate.payload).toEqual({ preferences: { theme: "sepia" } });
+      }
     }),
   );
 });

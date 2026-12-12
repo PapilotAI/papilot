@@ -76,6 +76,12 @@ function normalizeDeviceLabel(value: string | undefined): string | null {
   return trimmed ? trimmed.slice(0, 128) : null;
 }
 
+const CLEARED_SENTINEL_KEY = "__papilotCleared";
+
+function isClearedPayload(payload: Record<string, unknown> | null | undefined): boolean {
+  return Boolean(payload && payload[CLEARED_SENTINEL_KEY] === true);
+}
+
 const make = Effect.gen(function* () {
   const db = yield* RelayDb.RelayDb;
   const transactions = yield* RelayDb.RelayTransactions;
@@ -101,6 +107,14 @@ const make = Effect.gen(function* () {
           updatedByDevice: null,
         };
       }
+      if (isClearedPayload(row.payloadJson)) {
+        return {
+          version: row.version,
+          payload: null,
+          updatedAt: null,
+          updatedByDevice: null,
+        };
+      }
       return {
         version: row.version,
         payload: row.payloadJson,
@@ -117,7 +131,9 @@ const make = Effect.gen(function* () {
     updatedByDevice,
     payload,
   }) {
-    const serialized = yield* encodeSettingsSyncJson(payload).pipe(
+    const cleanPayload = { ...payload };
+    delete cleanPayload[CLEARED_SENTINEL_KEY];
+    const serialized = yield* encodeSettingsSyncJson(cleanPayload).pipe(
       Effect.mapError((cause) => new SettingsSyncPersistenceError({ operation: "put", cause })),
     );
     const byteLength = new TextEncoder().encode(serialized).byteLength;
@@ -143,17 +159,19 @@ const make = Effect.gen(function* () {
         .limit(1);
       const existing = existingRows[0];
       const currentVersion = existing?.version ?? 0;
+      const cleared = isClearedPayload(existing?.payloadJson);
 
       if (
         expectedVersion !== undefined &&
         expectedVersion !== null &&
-        expectedVersion !== currentVersion
+        expectedVersion !== currentVersion &&
+        !(cleared && expectedVersion === 0)
       ) {
         return yield* new SettingsSyncConflict({
           version: currentVersion,
-          payload: existing?.payloadJson ?? null,
-          updatedAt: existing?.updatedAt ?? null,
-          updatedByDevice: existing?.updatedByDevice ?? null,
+          payload: cleared ? null : (existing?.payloadJson ?? null),
+          updatedAt: cleared ? null : (existing?.updatedAt ?? null),
+          updatedByDevice: cleared ? null : (existing?.updatedByDevice ?? null),
         });
       }
 
@@ -163,7 +181,7 @@ const make = Effect.gen(function* () {
         .values({
           userId,
           version: nextVersion,
-          payloadJson: payload,
+          payloadJson: cleanPayload,
           updatedByDevice: deviceLabel,
           updatedAt: now,
         })
@@ -171,7 +189,7 @@ const make = Effect.gen(function* () {
           target: relayUserSettingsSync.userId,
           set: {
             version: nextVersion,
-            payloadJson: payload,
+            payloadJson: cleanPayload,
             updatedByDevice: deviceLabel,
             updatedAt: now,
           },
@@ -197,7 +215,31 @@ const make = Effect.gen(function* () {
 
   const clear: SettingsSync["Service"]["clear"] = Effect.fn("relay.settings_sync.clear")(
     function* ({ userId }) {
-      yield* db.delete(relayUserSettingsSync).where(eq(relayUserSettingsSync.userId, userId));
+      const now = DateTime.formatIso(yield* DateTime.now);
+      const clearTx = Effect.gen(function* () {
+        yield* db.execute(
+          sql`select pg_advisory_xact_lock(hashtextextended(${`settings-sync:${userId}`}, 0))`,
+        );
+        const existingRows = yield* db
+          .select({ version: relayUserSettingsSync.version })
+          .from(relayUserSettingsSync)
+          .where(eq(relayUserSettingsSync.userId, userId))
+          .limit(1);
+        const existing = existingRows[0];
+        if (!existing) return;
+        // Advance version monotonically on clear so a subsequent write never reuses
+        // a version number held by a stale device before the clear.
+        yield* db
+          .update(relayUserSettingsSync)
+          .set({
+            version: existing.version + 1,
+            payloadJson: { [CLEARED_SENTINEL_KEY]: true },
+            updatedByDevice: null,
+            updatedAt: now,
+          })
+          .where(eq(relayUserSettingsSync.userId, userId));
+      });
+      yield* transactions.withTransaction(clearTx);
     },
     Effect.mapError((cause) => new SettingsSyncPersistenceError({ operation: "clear", cause })),
   );
