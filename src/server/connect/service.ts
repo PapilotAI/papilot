@@ -243,6 +243,17 @@ export class ConnectService {
       expectedUserId,
       strictActiveSync: true,
     });
+    // Independently enforce enabled sync ownership even when OAuth is active (e.g. a mixed
+    // host state where another account still owns an enabled sync cursor), while preserving
+    // OAuth's intended cursor-rebinding behavior inside settings sync itself.
+    const syncStatus = this.sync.status();
+    const syncAccountId = this.sync.accountId();
+    if (syncStatus.enabled && syncAccountId && syncAccountId !== sub) {
+      throw Object.assign(
+        new Error('The signed-in Papilot Connect account changed. Refresh and try again.'),
+        { statusCode: 409 },
+      );
+    }
   }
 
   assertSyncAccountAllowed(
@@ -337,7 +348,8 @@ export class ConnectService {
         if (activeLink && activeLink.cloudUserId !== user.id) {
           void this.unlink().catch(() => undefined);
         }
-        if (previousUserId && previousUserId !== user.id) {
+        const syncAccountId = this.sync.accountId();
+        if ((previousUserId && previousUserId !== user.id) || (syncAccountId && syncAccountId !== user.id)) {
           this.linkGeneration += 1;
           this.clearBootRetryTimer();
           this.remoteProxy.clearAll();
@@ -539,7 +551,7 @@ export class ConnectService {
     if (this.isSignOutInProgress()) {
       throw Object.assign(new Error('Sign-out is in progress. Try again in a moment.'), { statusCode: 409 });
     }
-    this.assertExpectedAccount(input.expectedUserId, { checkOAuth: true, clerkToken: input.clerkToken });
+    this.assertTokenMatchesActiveOwners(input.clerkToken, input.expectedUserId);
     // Capture generation synchronously BEFORE queueing so any subsequent unlink / sign-out /
     // newer link invalidates this queued operation before it even starts.
     const generation = ++this.linkGeneration;
@@ -553,6 +565,7 @@ export class ConnectService {
       if (!clerkToken) {
         throw Object.assign(new Error('Sign in with Papilot Connect before linking this computer.'), { statusCode: 401 });
       }
+      this.assertTokenMatchesActiveOwners(clerkToken, input.expectedUserId);
       const managedTunnelsEnabled = input.managedTunnelsEnabled !== false;
       const local = parseLocalLoopbackOrigin(this.getLocalOrigin());
 
@@ -640,7 +653,15 @@ export class ConnectService {
         throw Object.assign(new Error('Relay returned an invalid signing key.'), { statusCode: 502 });
       }
 
-      if (this.closed || this.isSignOutInProgress() || this.linkGeneration !== generation) {
+      let ownerMismatchError: Error | null = null;
+      try {
+        this.assertTokenMatchesActiveOwners(clerkToken, input.expectedUserId);
+        this.assertTokenMatchesActiveOwners(clerkToken, cloudUserId);
+      } catch (error) {
+        ownerMismatchError = error instanceof Error ? error : new Error(String(error));
+      }
+
+      if (this.closed || this.isSignOutInProgress() || this.linkGeneration !== generation || ownerMismatchError) {
         // Reconcile the newly provisioned Relay environment inside this serialized operation
         // before any queued unlink or replacement link runs so tunnel quota is never orphaned.
         const deleted = await this.deleteRelayEnvironmentLink(relayUrl, clerkToken);
@@ -651,9 +672,10 @@ export class ConnectService {
             environmentId: this.identity.environmentId,
             error: deleted.error,
           });
-          throw deleted.error;
+          throw ownerMismatchError ?? deleted.error;
         }
         this.pendingRelayUnlinks.delete(cloudUserId);
+        if (ownerMismatchError) throw ownerMismatchError;
         return this.status();
       }
 

@@ -2313,7 +2313,7 @@ test('Connect concurrency & header regressions: proxied CSP/CORP, stale recovery
 
     // Verify 2: Stale 401 from old recovery does NOT revoke newer link.
     connectRace.store.saveLink({
-      cloudUserId: 'user_old_race',
+      cloudUserId: 'user_new_race',
       relayUrl,
       relayIssuer: relayUrl,
       cloudMintPublicKey: relayKeys.publicKeyPem,
@@ -6191,7 +6191,7 @@ test('Astra Pass 7 regressions: expectedUserId 409, sign-out lock vs link, faile
       signoutLinkPostCount += 1;
       return new Response(JSON.stringify({
         ok: true,
-        cloudUserId: 'user_signout_lock',
+        cloudUserId: 'user_B_active',
         environmentId: connectSignout.identity.environmentId,
         endpoint: { httpBaseUrl: 'https://relay-signout.papilot.app', wsBaseUrl: 'wss://relay-signout.papilot.app', providerKind: 'cloudflare_tunnel' },
         endpointRuntime: { providerKind: 'cloudflare_tunnel', tunnelId: 'tun-signout', tunnelName: 'papilot', tunnelToken: 'tok-signout', originUrl: 'http://127.0.0.1:7473' },
@@ -6327,7 +6327,7 @@ test('Astra Pass 7 regressions: expectedUserId 409, sign-out lock vs link, faile
     assert.equal(matchedTokenRes.json().token, makeJwt('user_B_active'));
 
     // --- 2. P1 #3: Link started while /api/connect/oauth/sign-out awaits tunnel shutdown is rejected (409) ---
-    await connectSignout.linkWithClerkToken({ clerkToken: makeJwt('user_signout_lock') });
+    await connectSignout.linkWithClerkToken({ clerkToken: makeJwt('user_B_active') });
     assert.equal(connectSignout.status().linked, true);
     blockNextStop = true;
     const signoutInFlight = appSignout.inject({
@@ -6342,7 +6342,7 @@ test('Astra Pass 7 regressions: expectedUserId 409, sign-out lock vs link, faile
       method: 'POST',
       url: '/api/connect/link',
       headers: { host: '127.0.0.1:7473', 'x-papilot-token': csrf },
-      payload: { clerkToken: makeJwt('user_signout_lock') },
+      payload: { clerkToken: makeJwt('user_B_active') },
     });
     assert.equal(concurrentLinkRes.statusCode, 409, `Concurrent link during sign-out must be rejected with 409 (got ${concurrentLinkRes.statusCode}: ${concurrentLinkRes.body})`);
     assert.equal(signoutLinkPostCount, postCountBefore, 'Rejected concurrent link must NOT call Relay');
@@ -7449,6 +7449,7 @@ test('Astra Pass 9 regressions: stale sync 409 guards, sign-out hold blocking re
   let recoveryAStarted!: () => void;
   let recoveryAStartedPromise = new Promise<void>(resolve => { recoveryAStarted = resolve; });
   let releaseRecoveryA!: () => void;
+  let replaceLinkSeq = 0;
   const connectReplace = new ConnectService({
     dataDir: dirReplace,
     version: '0.16.0',
@@ -7469,14 +7470,15 @@ test('Astra Pass 9 regressions: stale sync 409 guards, sign-out hold blocking re
           linkBStarted();
           await new Promise<void>(resolve => { releaseLinkB = resolve; });
         }
+        replaceLinkSeq += 1;
         return new Response(JSON.stringify({
           ok: true,
           cloudUserId: sub,
           environmentId: connectReplace.identity.environmentId,
-          endpoint: { httpBaseUrl: `https://relay-${sub}.papilot.app`, wsBaseUrl: `wss://relay-${sub}.papilot.app`, providerKind: 'cloudflare_tunnel' },
-          endpointRuntime: { providerKind: 'cloudflare_tunnel', tunnelId: `tun-${sub}`, tunnelName: 'p', tunnelToken: `tok-${sub}`, originUrl: 'http://127.0.0.1:7672' },
+          endpoint: { httpBaseUrl: `https://relay-${sub}-${replaceLinkSeq}.papilot.app`, wsBaseUrl: `wss://relay-${sub}-${replaceLinkSeq}.papilot.app`, providerKind: 'cloudflare_tunnel' },
+          endpointRuntime: { providerKind: 'cloudflare_tunnel', tunnelId: `tun-${sub}-${replaceLinkSeq}`, tunnelName: 'p', tunnelToken: `tok-${sub}-${replaceLinkSeq}`, originUrl: 'http://127.0.0.1:7672' },
           relayIssuer: relayUrl,
-          environmentCredential: `cred-${sub}-${Math.random()}`,
+          environmentCredential: `cred-${sub}-${replaceLinkSeq}`,
           cloudMintPublicKey: relayKeys.publicKeyPem,
         }), { status: 200, headers: { 'content-type': 'application/json' } });
       }
@@ -7794,29 +7796,29 @@ test('Astra Pass 9 regressions: stale sync 409 guards, sign-out hold blocking re
     assert.equal(oauth503DeleteCalls, 2, 'Account A retry MUST obtain token and issue Relay DELETE even without active link');
     assert.equal(connectOAuth503.hasPendingRelayUnlinkFor('user_A'), false);
 
-    // --- 6. P2 #6: Old recovery against Link A cannot overwrite OR revoke replacement Link B ---
-    // Case 6a: Old recovery resolves with 200 after Link B commits
+    // --- 6. P2 #6: Old recovery against Link 1 cannot overwrite OR revoke replacement Link 2 ---
+    // Case 6a: Old recovery resolves with 200 after replacement Link 2 commits
     await connectReplace.linkWithClerkToken({ clerkToken: tokenA });
     blockLinkB = true;
-    const linkBPromise = connectReplace.linkWithClerkToken({ clerkToken: tokenB });
+    const linkBPromise = connectReplace.linkWithClerkToken({ clerkToken: tokenA });
     await linkBStartedPromise;
-    // Start recovery while Link B is awaiting Relay (Link A is still on disk, same generation!)
+    // Start recovery while Link 2 is awaiting Relay (Link 1 is still on disk, same generation!)
     recoveryResolveMode = '200';
     const staleRec200 = connectReplace.recoverManagedTunnel();
     await recoveryAStartedPromise;
-    // Let Link B commit!
+    // Let Link 2 commit!
     releaseLinkB();
     await linkBPromise;
-    assert.equal(connectReplace.status().cloudUserId, 'user_B');
-    assert.equal(connectReplace.status().tunnelUrl, 'https://relay-user_b.papilot.app');
+    assert.equal(connectReplace.status().cloudUserId, 'user_A');
+    assert.equal(connectReplace.status().tunnelUrl, 'https://relay-user_a-2.papilot.app');
     const appliedAfterB = replaceSup.applied.length;
-    // Now resolve stale recovery from A with 200!
+    // Now resolve stale recovery from Link 1 with 200!
     releaseRecoveryA();
     await staleRec200;
-    assert.equal(connectReplace.status().tunnelUrl, 'https://relay-user_b.papilot.app', 'Stale recovery 200 from A MUST NOT overwrite Link B tunnel');
-    assert.equal(replaceSup.applied.length, appliedAfterB, 'Stale recovery 200 from A MUST NOT restart tunnel with A config');
+    assert.equal(connectReplace.status().tunnelUrl, 'https://relay-user_a-2.papilot.app', 'Stale recovery 200 from previous link MUST NOT overwrite replacement link tunnel');
+    assert.equal(replaceSup.applied.length, appliedAfterB, 'Stale recovery 200 from previous link MUST NOT restart tunnel with stale config');
 
-    // Case 6b: Old recovery resolves with 401 after Link B2 commits -> MUST NOT revoke Link B2!
+    // Case 6b: Old recovery resolves with 401 after Link 3 commits -> MUST NOT revoke Link 3!
     linkBStartedPromise = new Promise<void>(resolve => { linkBStarted = resolve; });
     recoveryAStartedPromise = new Promise<void>(resolve => { recoveryAStarted = resolve; });
     blockLinkB = true;
@@ -7828,6 +7830,7 @@ test('Astra Pass 9 regressions: stale sync 409 guards, sign-out hold blocking re
     releaseLinkB();
     await linkB2Promise;
     assert.equal(connectReplace.status().cloudUserId, 'user_A');
+    assert.equal(connectReplace.status().tunnelUrl, 'https://relay-user_a-3.papilot.app');
     assert.equal(connectReplace.status().linkRevoked, false);
     releaseRecoveryA();
     await assert.rejects(staleRec401, /revoked|401/i);
@@ -8471,6 +8474,568 @@ test('Astra Pass 10 regressions: browser pull guard, remote switch ownership, in
     host1.runtime.store.close();
     host2.runtime.store.close();
     host3.runtime.store.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('Astra Pass 11 regressions: intervening pending skill edits, unreadable disk commit preservation, partial replace-local retries, browser link ownership, OAuth mixed-state switch, and clear-gen imported activity cleanup', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'papilot-connect-p11-'));
+  const relayUrl = 'https://relay-p11.papilot.test';
+  const csrf = 'csrf_p11';
+  const relayKeys = generateEd25519Pem();
+  const makeJwt = (sub: string) =>
+    `${Buffer.from(JSON.stringify({ alg: 'none', typ: 'JWT' })).toString('base64url')}.${Buffer.from(JSON.stringify({ sub })).toString('base64url')}.sig`;
+  const decodeSub = (authHeader: string): string => {
+    const token = authHeader.replace(/^Bearer\s+/i, '').trim();
+    const parts = token.split('.');
+    return parts.length === 3 ? String((JSON.parse(Buffer.from(parts[1]!, 'base64url').toString('utf8')) as { sub?: string }).sub || '') : 'unknown';
+  };
+  const tokenA = makeJwt('user_A');
+  const tokenB = makeJwt('user_B');
+
+  interface CloudState {
+    version: number;
+    clearGeneration: number;
+    payload: Record<string, unknown> | null;
+    activity: Array<{
+      seq: number;
+      key: string;
+      at: number;
+      kind: string;
+      projectId: string | null;
+      projectName: string | null;
+      taskId: string | null;
+      agent: string | null;
+      model: string | null;
+      undoneAt: number | null;
+      data: Record<string, unknown>;
+      sourceDevice: string | null;
+      updatedAt: string;
+    }>;
+  }
+  const clouds = new Map<string, CloudState>();
+  const getCloud = (sub: string): CloudState => {
+    let entry = clouds.get(sub);
+    if (!entry) {
+      entry = { version: 0, clearGeneration: 0, payload: null, activity: [] };
+      clouds.set(sub, entry);
+    }
+    return entry;
+  };
+
+  let onSettingsPost: (() => Promise<void> | void) | null = null;
+  let blockLinkProvision = false;
+  let linkProvisionStarted!: () => void;
+  let linkProvisionStartedPromise = new Promise<void>(resolve => { linkProvisionStarted = resolve; });
+  let releaseLinkProvision!: () => void;
+  let linkProvisionCalls = 0;
+  let linkDeleteCalls = 0;
+  let remoteDpopCalls = 0;
+
+  const makeSupervisor = (): TunnelSupervisor => {
+    const cloudflared: CloudflaredBinaryStatus = { available: true, executablePath: '/bin/cloudflared', version: '2026.1.0', source: 'path' };
+    let status: TunnelRuntimeStatus = { state: 'disabled', pid: null, protocol: null, readyConnections: 0, tunnelId: null, tunnelName: null, error: null, cloudflared };
+    return {
+      status: () => status,
+      installBinary: async () => cloudflared,
+      applyConfig: async (cfg) => {
+        status = cfg
+          ? { state: 'connected', pid: 211, protocol: 'http2', readyConnections: 4, tunnelId: cfg.tunnelId ?? null, tunnelName: 'p', error: null, cloudflared }
+          : { state: 'disabled', pid: null, protocol: null, readyConnections: 0, tunnelId: null, tunnelName: null, error: null, cloudflared };
+        return status;
+      },
+      close: async () => {
+        status = { state: 'disabled', pid: null, protocol: null, readyConnections: 0, tunnelId: null, tunnelName: null, error: null, cloudflared };
+      },
+    };
+  };
+
+  const mockFetch: typeof fetch = async (input, init) => {
+    const url = String(input);
+    const parsed = new URL(url);
+    const method = (init?.method || 'GET').toUpperCase();
+    const headers = new Headers(init?.headers);
+    const sub = decodeSub(headers.get('authorization') || '');
+
+    if (parsed.pathname === '/v1/client/settings-sync' && method === 'GET') {
+      const c = getCloud(sub);
+      return new Response(JSON.stringify({
+        version: c.version,
+        clearGeneration: c.clearGeneration,
+        payload: c.payload,
+        updatedAt: c.version > 0 ? new Date().toISOString() : null,
+        updatedByDevice: c.version > 0 ? 'Peer' : null,
+      }), { status: 200, headers: { 'content-type': 'application/json' } });
+    }
+    if (parsed.pathname === '/v1/client/settings-sync' && method === 'POST') {
+      if (onSettingsPost) {
+        const hook = onSettingsPost;
+        onSettingsPost = null;
+        await hook();
+      }
+      const c = getCloud(sub);
+      const body = JSON.parse(String(init?.body || '{}')) as { expectedVersion: number; payload: Record<string, unknown>; updatedByDevice?: string };
+      if (body.expectedVersion !== c.version) {
+        return new Response(JSON.stringify({
+          version: c.version,
+          clearGeneration: c.clearGeneration,
+          payload: c.payload,
+          updatedAt: new Date().toISOString(),
+          updatedByDevice: 'Peer',
+        }), { status: 409, headers: { 'content-type': 'application/json' } });
+      }
+      c.version += 1;
+      c.payload = body.payload;
+      return new Response(JSON.stringify({
+        version: c.version,
+        clearGeneration: c.clearGeneration,
+        updatedAt: new Date().toISOString(),
+        updatedByDevice: body.updatedByDevice ?? 'Local',
+      }), { status: 200, headers: { 'content-type': 'application/json' } });
+    }
+    if (parsed.pathname === '/v1/client/activity-sync' && method === 'GET') {
+      const c = getCloud(sub);
+      const since = Number(parsed.searchParams.get('since') || '0');
+      const events = c.activity.filter(ev => ev.seq > since);
+      const nextSeq = events.length > 0 ? events[events.length - 1]!.seq : since;
+      return new Response(JSON.stringify({
+        events,
+        nextSeq,
+        hasMore: false,
+        totalCount: c.activity.length,
+      }), { status: 200, headers: { 'content-type': 'application/json' } });
+    }
+    if (parsed.pathname === '/v1/client/activity-sync' && method === 'POST') {
+      const c = getCloud(sub);
+      const body = JSON.parse(String(init?.body || '{}')) as { events?: Array<Record<string, unknown>> };
+      const incoming = body.events ?? [];
+      return new Response(JSON.stringify({ accepted: incoming.length, latestSeq: c.activity.length }), { status: 200, headers: { 'content-type': 'application/json' } });
+    }
+    if (parsed.pathname === '/v1/client/environment-link-challenges' && method === 'POST') {
+      linkProvisionCalls += 1;
+      return new Response(JSON.stringify({ challenge: `c-p11-${sub}`, expiresAt: new Date(Date.now() + 60_000).toISOString() }), { status: 200, headers: { 'content-type': 'application/json' } });
+    }
+    if (parsed.pathname === '/v1/client/environment-links' && method === 'POST') {
+      if (blockLinkProvision) {
+        blockLinkProvision = false;
+        linkProvisionStarted();
+        await new Promise<void>(resolve => { releaseLinkProvision = resolve; });
+      }
+      return new Response(JSON.stringify({
+        ok: true,
+        cloudUserId: sub,
+        environmentId: 'env-p11',
+        endpoint: { httpBaseUrl: `https://relay-${sub}.papilot.app`, wsBaseUrl: `wss://relay-${sub}.papilot.app`, providerKind: 'cloudflare_tunnel' },
+        endpointRuntime: { providerKind: 'cloudflare_tunnel', tunnelId: `tun-${sub}`, tunnelName: 'p', tunnelToken: `tok-${sub}`, originUrl: 'http://127.0.0.1:7691' },
+        relayIssuer: relayUrl,
+        environmentCredential: `cred-${sub}`,
+        cloudMintPublicKey: relayKeys.publicKeyPem,
+      }), { status: 200, headers: { 'content-type': 'application/json' } });
+    }
+    if (parsed.pathname.startsWith('/v1/client/environment-links/') && method === 'DELETE') {
+      linkDeleteCalls += 1;
+      return new Response(JSON.stringify({ ok: true }), { status: 200, headers: { 'content-type': 'application/json' } });
+    }
+    if (parsed.pathname.endsWith('/tunnel/recovery')) {
+      return new Response(JSON.stringify({ status: 'ready' }), { status: 200, headers: { 'content-type': 'application/json' } });
+    }
+    if (parsed.pathname === '/v1/client/dpop-token') {
+      remoteDpopCalls += 1;
+      return new Response(JSON.stringify({ access_token: 'dpop', expires_in: 300 }), { status: 200, headers: { 'content-type': 'application/json' } });
+    }
+    return new Response(JSON.stringify({ error: `unexpected ${method} ${url}` }), { status: 404, headers: { 'content-type': 'application/json' } });
+  };
+
+  const makeHost = async (name: string, port: number) => {
+    const dataDir = path.join(dir, name);
+    const memDir = path.join(dataDir, 'memory');
+    const skillsDir = path.join(dataDir, 'skills');
+    fs.mkdirSync(memDir, { recursive: true });
+    fs.mkdirSync(skillsDir, { recursive: true });
+    const runtime = await createRuntime(dataDir);
+    const memory = new Memory({ user: memDir });
+    const skillsLib = new SkillLibrary({ builtin: path.join(dataDir, 'builtin'), user: skillsDir });
+    const connect = new ConnectService({
+      dataDir,
+      version: '0.16.0',
+      label: `Host-${name}`,
+      getLocalOrigin: () => `http://127.0.0.1:${port}`,
+      config: {
+        enabled: true,
+        relayUrl,
+        clerkPublishableKey: 'pk_test_Y2xlcmsuZXhhbXBsZS5jb20k',
+        clerkFrontendApiUrl: '',
+        clerkJwtTemplate: 'papilot-relay',
+        clerkOAuthClientId: '',
+        hostedAppUrl: '',
+      },
+      tunnel: makeSupervisor(),
+      store: runtime.store,
+      getMemory: () => memory,
+      skillLibrary: skillsLib,
+      fetcher: mockFetch,
+    });
+    const app = await buildApp({
+      store: runtime.store,
+      workspace: runtime.workspace,
+      manuscripts: runtime.manuscripts,
+      changes: runtime.changes,
+      serialGit: gitQueue(),
+      dist: path.join(dataDir, 'dist'),
+      version: '0.16.0',
+      connect,
+      csrf,
+      listener: { kind: 'local', port, publicOrigin: '', owner: '' },
+    });
+    connect.bindSettingsSources({ store: runtime.store, getMemory: () => memory, skillLibrary: skillsLib });
+    return { dataDir, memDir, skillsDir, runtime, memory, skillsLib, connect, app, port };
+  };
+
+  const hOwner = await makeHost('owner', 7691);
+  const hMixed = await makeHost('mixed', 7692);
+  const hAct = await makeHost('act', 7693);
+  const hDisk = await makeHost('disk', 7694);
+
+  try {
+    // --- 1. P1 #4: Browser linking validates active sync ownership before provisioning AND before persisting ---
+    const actB = await hOwner.app.inject({
+      method: 'POST',
+      url: '/api/connect/sync/now',
+      headers: { host: '127.0.0.1:7691', 'x-papilot-token': csrf },
+      payload: { clerkToken: tokenB, expectedUserId: 'user_B', mode: 'auto', activate: true },
+    });
+    assert.equal(actB.statusCode, 200, actB.body);
+    const linkABlocked = await hOwner.app.inject({
+      method: 'POST',
+      url: '/api/connect/link',
+      headers: { host: '127.0.0.1:7691', 'x-papilot-token': csrf },
+      payload: { clerkToken: tokenA, expectedUserId: 'user_A', managedTunnelsEnabled: true },
+    });
+    assert.equal(linkABlocked.statusCode, 409, 'Linking as A while B owns browser sync MUST return 409');
+    assert.equal(linkProvisionCalls, 0, 'Conflicting browser link MUST NOT contact Relay');
+    assert.equal(hOwner.connect.store.getLink(), null);
+
+    // Mid-flight race: reset sync, start linking as A, activate sync as B while A awaits Relay -> A must DELETE provisioned link & reject 409!
+    hOwner.connect.sync.resetSyncCursor();
+    blockLinkProvision = true;
+    const inflightLinkA = hOwner.app.inject({
+      method: 'POST',
+      url: '/api/connect/link',
+      headers: { host: '127.0.0.1:7691', 'x-papilot-token': csrf },
+      payload: { clerkToken: tokenA, expectedUserId: 'user_A', managedTunnelsEnabled: true },
+    });
+    await linkProvisionStartedPromise;
+    const concurrentActB = await hOwner.app.inject({
+      method: 'POST',
+      url: '/api/connect/sync/now',
+      headers: { host: '127.0.0.1:7691', 'x-papilot-token': csrf },
+      payload: { clerkToken: tokenB, expectedUserId: 'user_B', mode: 'auto', activate: true },
+    });
+    assert.equal(concurrentActB.statusCode, 200);
+    releaseLinkProvision();
+    const linkARaceRes = await inflightLinkA;
+    assert.equal(linkARaceRes.statusCode, 409, 'In-flight link for A MUST fail 409 when B activated sync mid-flight');
+    assert.equal(linkDeleteCalls, 1, 'Rejected in-flight link MUST reconcile its provisioned Relay environment via DELETE');
+    assert.equal(hOwner.connect.store.getLink(), null, 'Conflicting link MUST NOT be persisted');
+
+    // --- 2. P2 #5: Remote switch enforces enabled sync owner even when OAuth is active ---
+    const actBMixed = await hMixed.app.inject({
+      method: 'POST',
+      url: '/api/connect/sync/now',
+      headers: { host: '127.0.0.1:7692', 'x-papilot-token': csrf },
+      payload: { clerkToken: tokenB, expectedUserId: 'user_B', mode: 'auto', activate: true },
+    });
+    assert.equal(actBMixed.statusCode, 200);
+    // Simulate mixed state: active OAuth A on disk while enabled sync still belongs to B.
+    (hMixed.connect.oauth as unknown as { account: unknown }).account = {
+      accessToken: tokenA,
+      refreshToken: 'ref_A',
+      expiresAtMs: Date.now() + 3600_000,
+      user: { id: 'user_A', name: 'A', email: 'a@example.com', imageUrl: '' },
+    };
+    const mixedSwitch = await hMixed.app.inject({
+      method: 'POST',
+      url: '/api/connect/remote/switch',
+      headers: { host: '127.0.0.1:7692', 'x-papilot-token': csrf },
+      payload: { environmentId: 'env_peer_A', clerkToken: tokenA, expectedUserId: 'user_A' },
+    });
+    assert.equal(mixedSwitch.statusCode, 409, 'Remote switch for OAuth A MUST return 409 while B owns enabled sync');
+    assert.equal(mixedSwitch.headers['set-cookie'], undefined);
+    assert.equal(remoteDpopCalls, 0);
+
+    // --- 3. P2 #6: Reactivation after cloud clear removes obsolete imported activity while preserving local events ---
+    const tokenAct = makeJwt('user_act_p11');
+    const cAct = getCloud('user_act_p11');
+    cAct.version = 1;
+    cAct.clearGeneration = 0;
+    cAct.payload = { schemaVersion: 1, memory: 'gen0', preferences: { client: {}, server: {} }, shortcuts: { client: {} }, skills: {} };
+    cAct.activity = [
+      { seq: 1, key: 'imp-1', at: 1_700_000_001_000, kind: 'task_started', projectId: null, projectName: null, taskId: null, agent: 'codex', model: 'm1', undoneAt: null, data: { note: 'v0' }, sourceDevice: 'Peer', updatedAt: new Date().toISOString() },
+      { seq: 2, key: 'imp-2', at: 1_700_000_002_000, kind: 'task_started', projectId: null, projectName: null, taskId: null, agent: 'codex', model: 'm1', undoneAt: null, data: { note: 'to-delete' }, sourceDevice: 'Peer', updatedAt: new Date().toISOString() },
+    ];
+    hAct.runtime.store.recordActivity({
+      key: 'local-own-1',
+      at: 1_700_000_003_000,
+      kind: 'task_started',
+      projectId: null,
+      taskId: null,
+      agent: 'codex',
+      model: 'm1',
+      data: { note: 'local-authored' },
+    });
+    const actInit = await hAct.app.inject({
+      method: 'POST',
+      url: '/api/connect/sync/now',
+      headers: { host: '127.0.0.1:7693', 'x-papilot-token': csrf },
+      payload: { clerkToken: tokenAct, expectedUserId: 'user_act_p11', mode: 'auto', activate: true },
+    });
+    assert.equal(actInit.statusCode, 200, actInit.body);
+    assert.equal(hAct.runtime.store.activityEvents().map(e => e.key).sort().join(','), 'imp-1,imp-2,local-own-1');
+
+    // Disable sync locally, then peer clears & recreates cloud at clearGeneration=1 with imp-1 modified and imp-2 removed!
+    hAct.connect.sync.updateConfig({ enabled: false });
+    cAct.version = 3;
+    cAct.clearGeneration = 1;
+    cAct.payload = { schemaVersion: 1, memory: 'gen1', preferences: { client: {}, server: {} }, shortcuts: { client: {} }, skills: {} };
+    cAct.activity = [
+      { seq: 1, key: 'imp-1', at: 1_700_000_001_000, kind: 'task_started', projectId: null, projectName: null, taskId: null, agent: 'codex', model: 'm2-updated', undoneAt: null, data: { note: 'v1-updated' }, sourceDevice: 'Peer', updatedAt: new Date().toISOString() },
+    ];
+    const reactivate = await hAct.app.inject({
+      method: 'POST',
+      url: '/api/connect/sync/now',
+      headers: { host: '127.0.0.1:7693', 'x-papilot-token': csrf },
+      payload: { clerkToken: tokenAct, expectedUserId: 'user_act_p11', expectedClearGeneration: 1, mode: 'auto', strategy: 'merge', activate: true },
+    });
+    assert.equal(reactivate.statusCode, 200, reactivate.body);
+    const afterEvents = hAct.runtime.store.activityEvents();
+    const byKey = new Map(afterEvents.map(e => [e.key, e]));
+    assert.equal(byKey.has('imp-2'), false, 'P2 #6: Obsolete pre-clear imported activity row MUST be cleared on reactivation');
+    assert.equal(byKey.get('imp-1')?.model, 'm2-updated', 'P2 #6: Modified post-clear imported row MUST update cleanly');
+    assert.equal(byKey.has('local-own-1'), true, 'P2 #6: Locally authored activity row MUST be preserved');
+
+    // --- 4. P1 #1, P1 #2, P1 #3: Disk permission & intervening edit regressions ---
+    if (process.platform !== 'win32' && typeof process.getuid === 'function' && process.getuid() !== 0) {
+      const tokenD = makeJwt('user_disk_p11');
+      const cD = getCloud('user_disk_p11');
+      const skOld = '---\nname: Rec\ndescription: Old.\n---\nOld content.';
+      const skPeer = '---\nname: Rec\ndescription: Peer.\n---\nPeer replacement.';
+      const skUserEdit = '---\nname: Rec\ndescription: UserEdit.\n---\nIntervening local edit.';
+      const skKeep = '---\nname: Keep\ndescription: Keep.\n---\nKeep v1.';
+      const skKeepV2 = '---\nname: Keep\ndescription: Keep.\n---\nKeep v2 from peer.';
+
+      // 4a. P1 #1a: Peer-recreated pending skill edited during an unrelated settings upload MUST NOT be overwritten!
+      cD.version = 1;
+      cD.clearGeneration = 0;
+      cD.payload = {
+        schemaVersion: 1,
+        preferences: { client: {}, server: {} },
+        shortcuts: { client: {} },
+        memory: 'mem-1',
+        skills: { rec: skOld, keep: skKeep },
+      };
+      await hDisk.app.inject({
+        method: 'POST',
+        url: '/api/connect/sync/now',
+        headers: { host: '127.0.0.1:7694', 'x-papilot-token': csrf },
+        payload: { clerkToken: tokenD, expectedUserId: 'user_disk_p11', mode: 'auto', strategy: 'replace-local', activate: true },
+      });
+      // Peer deletes `rec` in v2 while local `rec` dir is read-only -> enters pendingSkillRemovals.
+      cD.version = 2;
+      cD.payload = {
+        schemaVersion: 1,
+        preferences: { client: {}, server: {} },
+        shortcuts: { client: {} },
+        memory: 'mem-1',
+        skills: { keep: skKeep },
+      };
+      const recDir = path.join(hDisk.skillsDir, 'rec');
+      fs.chmodSync(recDir, 0o500);
+      try {
+        await hDisk.app.inject({
+          method: 'POST',
+          url: '/api/connect/sync/now',
+          headers: { host: '127.0.0.1:7694', 'x-papilot-token': csrf },
+          payload: { clerkToken: tokenD, expectedUserId: 'user_disk_p11', mode: 'pull' },
+        });
+      } finally {
+        fs.chmodSync(recDir, 0o700);
+      }
+      // Peer recreates `rec` in v3, while local memory ALSO changes so auto-sync triggers a POST upload.
+      // During the POST upload, the user edits `rec/SKILL.md` to `skUserEdit`!
+      cD.version = 3;
+      cD.payload = {
+        schemaVersion: 1,
+        preferences: { client: {}, server: {} },
+        shortcuts: { client: {} },
+        memory: 'mem-1',
+        skills: { keep: skKeep, rec: skPeer },
+      };
+      fs.writeFileSync(path.join(hDisk.memDir, 'memory.md'), 'mem-local-change', 'utf8');
+      onSettingsPost = () => {
+        fs.writeFileSync(path.join(recDir, 'SKILL.md'), skUserEdit, 'utf8');
+      };
+      const duringEditSync = await hDisk.app.inject({
+        method: 'POST',
+        url: '/api/connect/sync/now',
+        headers: { host: '127.0.0.1:7694', 'x-papilot-token': csrf },
+        payload: { clerkToken: tokenD, expectedUserId: 'user_disk_p11', mode: 'auto' },
+      });
+      assert.equal(duringEditSync.statusCode, 200, duringEditSync.body);
+      assert.equal(fs.readFileSync(path.join(recDir, 'SKILL.md'), 'utf8'), skUserEdit, 'P1 #1a: Intervening local edit to pending peer-recreated skill MUST survive');
+      assert.equal(duringEditSync.json().hasPendingLocalChanges, true, 'P1 #1a: Preserved intervening edit must schedule reconciliation');
+      // Follow-up sync pushes the user's edit cleanly to cloud.
+      await hDisk.app.inject({
+        method: 'POST',
+        url: '/api/connect/sync/now',
+        headers: { host: '127.0.0.1:7694', 'x-papilot-token': csrf },
+        payload: { clerkToken: tokenD, expectedUserId: 'user_disk_p11', mode: 'auto' },
+      });
+      assert.equal((cD.payload as { skills?: Record<string, string> }).skills?.rec, skUserEdit);
+
+      // 4b. P1 #1b: Unreadable pending file (file 0000 while parent dir 0700) MUST NOT be overwritten!
+      const curVer = cD.version;
+      cD.version = curVer + 1;
+      cD.payload = { ...(cD.payload as Record<string, unknown>), skills: { keep: skKeep } };
+      fs.chmodSync(recDir, 0o500);
+      try {
+        await hDisk.app.inject({
+          method: 'POST',
+          url: '/api/connect/sync/now',
+          headers: { host: '127.0.0.1:7694', 'x-papilot-token': csrf },
+          payload: { clerkToken: tokenD, expectedUserId: 'user_disk_p11', mode: 'pull' },
+        });
+      } finally {
+        fs.chmodSync(recDir, 0o700);
+      }
+      // Peer recreates `rec`, while `rec/SKILL.md` is chmod 0000 (unreadable) with writable parent dir `rec/` (0700).
+      cD.version += 1;
+      cD.payload = { ...(cD.payload as Record<string, unknown>), skills: { keep: skKeep, rec: skPeer } };
+      const recFile = path.join(recDir, 'SKILL.md');
+      fs.chmodSync(recFile, 0o000);
+      try {
+        const unreadablePendingRes = await hDisk.app.inject({
+          method: 'POST',
+          url: '/api/connect/sync/now',
+          headers: { host: '127.0.0.1:7694', 'x-papilot-token': csrf },
+          payload: { clerkToken: tokenD, expectedUserId: 'user_disk_p11', mode: 'pull' },
+        });
+        assert.equal(unreadablePendingRes.statusCode, 200);
+        assert.ok(unreadablePendingRes.json().state.lastError, 'P1 #1b: Unreadable pending file must record warning');
+      } finally {
+        fs.chmodSync(recFile, 0o600);
+      }
+      assert.equal(fs.readFileSync(recFile, 'utf8'), skUserEdit, 'P1 #1b: Unreadable pending file MUST NOT be overwritten while unreadable');
+
+      // 4c. P1 #2: Temporary unreadable skills dir right before commitAcceptedMergeToDisk MUST NOT advance baseline and overwrite peer skill on recovery!
+      await hDisk.app.inject({
+        method: 'POST',
+        url: '/api/connect/sync/now',
+        headers: { host: '127.0.0.1:7694', 'x-papilot-token': csrf },
+        payload: { clerkToken: tokenD, expectedUserId: 'user_disk_p11', mode: 'pull' },
+      });
+      cD.version += 1;
+      cD.payload = { ...(cD.payload as Record<string, unknown>), skills: { keep: skKeepV2, rec: skPeer } };
+      fs.writeFileSync(path.join(hDisk.memDir, 'memory.md'), 'mem-p1-2-edit', 'utf8');
+      onSettingsPost = () => {
+        fs.chmodSync(hDisk.skillsDir, 0o000);
+      };
+      try {
+        const commitUnreadableRes = await hDisk.app.inject({
+          method: 'POST',
+          url: '/api/connect/sync/now',
+          headers: { host: '127.0.0.1:7694', 'x-papilot-token': csrf },
+          payload: { clerkToken: tokenD, expectedUserId: 'user_disk_p11', mode: 'auto' },
+        });
+        assert.equal(commitUnreadableRes.statusCode, 200);
+        assert.ok(commitUnreadableRes.json().state.lastError, 'P1 #2: Unreadable disk commit must record warning');
+      } finally {
+        fs.chmodSync(hDisk.skillsDir, 0o700);
+      }
+      // Once skillsDir is readable again, next equal-version auto sync MUST adopt `skKeepV2` (NOT overwrite cloud with obsolete `skKeep`)!
+      const recoverP12 = await hDisk.app.inject({
+        method: 'POST',
+        url: '/api/connect/sync/now',
+        headers: { host: '127.0.0.1:7694', 'x-papilot-token': csrf },
+        payload: { clerkToken: tokenD, expectedUserId: 'user_disk_p11', mode: 'auto' },
+      });
+      assert.equal(recoverP12.statusCode, 200, recoverP12.body);
+      assert.equal(fs.readFileSync(path.join(hDisk.skillsDir, 'keep', 'SKILL.md'), 'utf8'), skKeepV2, 'P1 #2: Peer skill update MUST be applied locally once readability returns');
+      assert.equal((cD.payload as { skills?: Record<string, string> }).skills?.keep, skKeepV2, 'P1 #2: Obsolete local skill MUST NOT overwrite peer update in cloud');
+
+      // 4d. P1 #3: Partial write + deletion failure during replace-local ("Use cloud") MUST preserve newly created AND edited local skills on retry!
+      hDisk.connect.sync.resetSyncCursor();
+      const tokenP3 = makeJwt('user_p11_p3');
+      const cP3 = getCloud('user_p11_p3');
+      const skBlockedCloud = '---\nname: Blocked\ndescription: Blocked.\n---\nCloud blocked skill.';
+      const skGoodCloud = '---\nname: Good\ndescription: Good.\n---\nCloud good skill.';
+      const skStuckOrig = '---\nname: Stuck\ndescription: Stuck.\n---\nStuck original.';
+      const skStuckEdited = '---\nname: Stuck\ndescription: Stuck edited.\n---\nUser edited stuck skill.';
+      const skBrandNew = '---\nname: BrandNew\ndescription: Brand new.\n---\nCreated after partial replace.';
+      // Clean skillsDir and set up `blocked/` (read-only so write fails) and `stuck/` (read-only so unlink fails).
+      fs.rmSync(hDisk.skillsDir, { recursive: true, force: true });
+      fs.mkdirSync(path.join(hDisk.skillsDir, 'blocked'), { recursive: true });
+      fs.mkdirSync(path.join(hDisk.skillsDir, 'stuck'), { recursive: true });
+      fs.writeFileSync(path.join(hDisk.skillsDir, 'stuck', 'SKILL.md'), skStuckOrig, 'utf8');
+      cP3.version = 1;
+      cP3.clearGeneration = 0;
+      cP3.payload = {
+        schemaVersion: 1,
+        preferences: { client: {}, server: {} },
+        shortcuts: { client: {} },
+        memory: 'p3-cloud',
+        skills: { good: skGoodCloud, blocked: skBlockedCloud },
+      };
+      const blockedDir = path.join(hDisk.skillsDir, 'blocked');
+      const stuckDir = path.join(hDisk.skillsDir, 'stuck');
+      fs.chmodSync(blockedDir, 0o500);
+      fs.chmodSync(stuckDir, 0o500);
+      try {
+        const partialRL = await hDisk.app.inject({
+          method: 'POST',
+          url: '/api/connect/sync/now',
+          headers: { host: '127.0.0.1:7694', 'x-papilot-token': csrf },
+          payload: { clerkToken: tokenP3, expectedUserId: 'user_p11_p3', mode: 'auto', strategy: 'replace-local', activate: true },
+        });
+        assert.equal(partialRL.statusCode, 200, partialRL.body);
+        assert.ok(partialRL.json().state.lastError);
+      } finally {
+        fs.chmodSync(blockedDir, 0o700);
+        fs.chmodSync(stuckDir, 0o700);
+      }
+      // User creates `brandnew` AND edits `stuck` before retry!
+      hDisk.skillsLib.save('user', 'brandnew', skBrandNew, undefined);
+      fs.writeFileSync(path.join(stuckDir, 'SKILL.md'), skStuckEdited, 'utf8');
+      const retryP3 = await hDisk.app.inject({
+        method: 'POST',
+        url: '/api/connect/sync/now',
+        headers: { host: '127.0.0.1:7694', 'x-papilot-token': csrf },
+        payload: { clerkToken: tokenP3, expectedUserId: 'user_p11_p3', mode: 'auto' },
+      });
+      assert.equal(retryP3.statusCode, 200, retryP3.body);
+      assert.equal(fs.readFileSync(path.join(blockedDir, 'SKILL.md'), 'utf8'), skBlockedCloud, 'P1 #3: Previously failed incoming skill MUST be written on retry');
+      assert.equal(fs.readFileSync(path.join(hDisk.skillsDir, 'brandnew', 'SKILL.md'), 'utf8'), skBrandNew, 'P1 #3: Brand-new local skill MUST NOT be deleted on partial replace-local retry');
+      assert.equal(fs.readFileSync(path.join(stuckDir, 'SKILL.md'), 'utf8'), skStuckEdited, 'P1 #3: Edited fingerprinted skill MUST NOT be deleted on partial replace-local retry');
+      const p3CloudSkills = (cP3.payload as { skills?: Record<string, string> }).skills ?? {};
+      assert.equal(p3CloudSkills.brandnew, skBrandNew);
+      assert.equal(p3CloudSkills.stuck, skStuckEdited);
+    }
+  } finally {
+    await hOwner.connect.close();
+    await hMixed.connect.close();
+    await hAct.connect.close();
+    await hDisk.connect.close();
+    await hOwner.app.close();
+    await hMixed.app.close();
+    await hAct.app.close();
+    await hDisk.app.close();
+    await hOwner.runtime.workspace.close();
+    await hMixed.runtime.workspace.close();
+    await hAct.runtime.workspace.close();
+    await hDisk.runtime.workspace.close();
+    hOwner.runtime.store.close();
+    hMixed.runtime.store.close();
+    hAct.runtime.store.close();
+    hDisk.runtime.store.close();
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });

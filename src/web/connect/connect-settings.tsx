@@ -124,11 +124,14 @@ export function ConnectSettings({
   const [tunnelLimit, setTunnelLimit] = useState<number>(DEFAULT_MANAGED_TUNNEL_LIMIT);
   const [confirmRemoveId, setConfirmRemoveId] = useState<string>('');
   const [confirmClearSync, setConfirmClearSync] = useState(false);
-  const [pendingEnablePreview, setPendingEnablePreview] = useState<CloudSyncPreview | null>(null);
+  const [pendingEnablePreview, setPendingEnablePreview] = useState<(CloudSyncPreview & { accountId: string | null }) | null>(null);
   const [showSignIn, setShowSignIn] = useState(false);
 
   const syncState: ConnectSettingsSyncState = connect.sync ?? DEFAULT_SYNC_STATE;
   const envLoadSeqRef = useRef(0);
+  const syncPreviewSeqRef = useRef(0);
+  const activeUserIdRef = useRef<string | null>(auth.user?.id ?? null);
+  activeUserIdRef.current = auth.user?.id ?? null;
   const getRelayTokenRef = useRef(auth.getRelayToken);
   getRelayTokenRef.current = auth.getRelayToken;
 
@@ -168,15 +171,19 @@ export function ConnectSettings({
       setEnvironments([]);
       setEnvLoaded(false);
       setTunnelLimit(DEFAULT_MANAGED_TUNNEL_LIMIT);
+      syncPreviewSeqRef.current += 1;
       setPendingEnablePreview(null);
+      setBusy((cur) => (cur === 'sync' ? '' : cur));
       setConfirmClearSync(false);
       setConfirmRemoveId('');
     }
     return () => { envLoadSeqRef.current += 1; };
-  }, [auth.signedIn, connect.enabled, connect.linked, loadEnvironments]);
+  }, [auth.signedIn, auth.user?.id, connect.enabled, connect.linked, loadEnvironments]);
 
   useEffect(() => {
+    syncPreviewSeqRef.current += 1;
     setPendingEnablePreview(null);
+    setBusy((cur) => (cur === 'sync' ? '' : cur));
     setConfirmClearSync(false);
     setConfirmRemoveId('');
   }, [auth.user?.id]);
@@ -290,6 +297,8 @@ export function ConnectSettings({
   }
 
   async function toggleSettingsSync(nextEnabled: boolean) {
+    const initiatingUserId = auth.user?.id ?? null;
+    const previewSeq = ++syncPreviewSeqRef.current;
     setBusy('sync');
     setError('');
     setConfirmClearSync(false);
@@ -298,65 +307,96 @@ export function ConnectSettings({
         setPendingEnablePreview(null);
         await api('/connect/sync/config', {
           enabled: false,
-          ...(auth.user?.id ? { expectedUserId: auth.user.id } : {}),
+          ...(initiatingUserId ? { expectedUserId: initiatingUserId } : {}),
         });
         await onChanged();
         return;
       }
-      const clerkToken = await auth.getRelayToken(connect.clerkJwtTemplate, auth.user?.id);
+      const clerkToken = await auth.getRelayToken(connect.clerkJwtTemplate, initiatingUserId ?? undefined);
+      if (syncPreviewSeqRef.current !== previewSeq || activeUserIdRef.current !== initiatingUserId) {
+        return;
+      }
       let expectedClearGeneration: number | undefined;
       if (syncState.version === 0) {
-        const preview = await previewCloudSync({ api, clerkToken, expectedUserId: auth.user?.id });
+        const preview = await previewCloudSync({ api, clerkToken, expectedUserId: initiatingUserId ?? undefined });
+        if (syncPreviewSeqRef.current !== previewSeq || activeUserIdRef.current !== initiatingUserId) {
+          return;
+        }
         expectedClearGeneration = preview.clearGeneration;
         if (preview.hasCloudData) {
-          setPendingEnablePreview(preview);
+          setPendingEnablePreview({ ...preview, accountId: initiatingUserId });
           return;
         }
       }
       await runSettingsSync({
         api,
         clerkToken,
-        accountId: auth.user?.id,
+        accountId: initiatingUserId ?? undefined,
         ...(typeof expectedClearGeneration === 'number' ? { expectedClearGeneration } : {}),
         mode: 'auto',
         strategy: 'merge',
         activate: true,
       });
+      if (syncPreviewSeqRef.current !== previewSeq || activeUserIdRef.current !== initiatingUserId) {
+        return;
+      }
       await onChanged();
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
-      await onChanged().catch(() => undefined);
+      if (syncPreviewSeqRef.current === previewSeq && activeUserIdRef.current === initiatingUserId) {
+        setError(e instanceof Error ? e.message : String(e));
+        await onChanged().catch(() => undefined);
+      }
     } finally {
-      setBusy('');
+      if (syncPreviewSeqRef.current === previewSeq) {
+        setBusy('');
+      }
     }
   }
 
   async function confirmEnableSync(strategy: ClientSyncStrategy) {
+    const currentUserId = auth.user?.id ?? null;
+    const preview = pendingEnablePreview;
+    if (!preview || (preview.accountId && preview.accountId !== currentUserId)) {
+      syncPreviewSeqRef.current += 1;
+      setPendingEnablePreview(null);
+      setError(t('The signed-in Papilot Connect account changed. Refresh and try again.'));
+      return;
+    }
+    const previewSeq = ++syncPreviewSeqRef.current;
     setBusy('sync');
     setError('');
     try {
-      const clerkToken = await auth.getRelayToken(connect.clerkJwtTemplate, auth.user?.id);
+      const clerkToken = await auth.getRelayToken(connect.clerkJwtTemplate, currentUserId ?? undefined);
+      if (syncPreviewSeqRef.current !== previewSeq || activeUserIdRef.current !== currentUserId) {
+        return;
+      }
       await runSettingsSync({
         api,
         clerkToken,
-        accountId: auth.user?.id,
-        ...(typeof pendingEnablePreview?.clearGeneration === 'number'
-          ? { expectedClearGeneration: pendingEnablePreview.clearGeneration }
+        accountId: currentUserId ?? undefined,
+        ...(typeof preview.clearGeneration === 'number'
+          ? { expectedClearGeneration: preview.clearGeneration }
           : {}),
         mode: 'auto',
         strategy,
         activate: true,
       });
-      setPendingEnablePreview(null);
-      await onChanged();
-    } catch (e) {
-      if (isAccountChangedError(e)) {
+      if (syncPreviewSeqRef.current === previewSeq && activeUserIdRef.current === currentUserId) {
         setPendingEnablePreview(null);
+        await onChanged();
       }
-      setError(e instanceof Error ? e.message : String(e));
-      await onChanged().catch(() => undefined);
+    } catch (e) {
+      if (syncPreviewSeqRef.current === previewSeq && activeUserIdRef.current === currentUserId) {
+        if (isAccountChangedError(e)) {
+          setPendingEnablePreview(null);
+        }
+        setError(e instanceof Error ? e.message : String(e));
+        await onChanged().catch(() => undefined);
+      }
     } finally {
-      setBusy('');
+      if (syncPreviewSeqRef.current === previewSeq) {
+        setBusy('');
+      }
     }
   }
 
