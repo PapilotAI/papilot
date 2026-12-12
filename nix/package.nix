@@ -103,6 +103,12 @@ buildNpmPackage {
     # with a glibc interpreter or shipped as an unusable alternate runtime.
     ${lib.optionalString stdenv.hostPlatform.isLinux ''
       rm -rf "$out/lib/node_modules/papilot/nix-agent-runtime/node_modules/@anthropic-ai/"*-musl
+      # Koffi ships BSD and musl binaries alongside the glibc build. Only
+      # the native module can be loaded or patched for this Linux host.
+      koffi="$out/lib/node_modules/papilot/node_modules/koffi/build/koffi"
+      native=linux_${if stdenv.hostPlatform.isAarch64 then "arm64" else "x64"}
+      test -f "$koffi/$native/koffi.node"
+      find "$koffi" -mindepth 1 -maxdepth 1 -type d ! -name "$native" -exec rm -r -- {} +
     ''}
     mkdir -p "$out/lib/node_modules/papilot/.desktop"
     cp -r .desktop/app "$out/lib/node_modules/papilot/.desktop/"
