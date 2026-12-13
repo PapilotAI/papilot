@@ -433,6 +433,15 @@ function readInflightActivations(now = Date.now()): InflightActivationEntry[] {
   return active;
 }
 
+function hasPendingDeferredDisable(accountId: string): boolean {
+  return readInflightActivations().some(
+    entry =>
+      entry.accountId === accountId
+      && entry.deferredDisable
+      && isDeferredDisableStillValid(accountId, entry.deferredDisable),
+  );
+}
+
 function registerInflightActivation(accountId: string, gen: number): string {
   const id = createTransitionAttemptId();
   const entries = readInflightActivations();
@@ -748,6 +757,9 @@ export async function runSettingsSync({
   if (hasPendingTransitionFor(accountId || decodeJwtSubject(clerkToken) || undefined)) {
     await ensureAccountTransitionReady(accountId || decodeJwtSubject(clerkToken) || undefined);
   }
+  // Prune any expired in-flight activations (and flush their deferred disables) BEFORE
+  // capturing this request's epoch/baseline/clearGen guards so cleanup cannot supersede us.
+  readInflightActivations();
   const clientSettings = readLocalClientSettings();
   const startEpoch = clientSyncEpoch;
   const startOwner = readStoredSyncOwner();
@@ -791,6 +803,8 @@ export async function runSettingsSync({
   if (activationId) {
     unregisterInflightActivation(activationId);
     activationId = null;
+  } else {
+    readInflightActivations();
   }
   const afterOwner = readStoredSyncOwner();
   const afterBaseline = readAnyStoredClientBaseline();
@@ -832,13 +846,18 @@ export async function runSettingsSync({
     && !baselineWriteAdvanced
     && !ownerEpochAdvanced
     && markDeferredDisableOnInflightActivations(accountKey);
+  const blockedByDeferredDisable =
+    result.state.enabled && !activate && hasPendingDeferredDisable(accountKey);
   const sameAccountSuperseded =
     result.state.enabled
       ? Boolean(
-          afterBaseline?.accountId === accountKey
-          && (
-            afterBaseline.version > result.state.version
-            || (afterBaseline.version === result.state.version && baselineWriteAdvanced)
+          blockedByDeferredDisable
+          || (
+            afterBaseline?.accountId === accountKey
+            && (
+              afterBaseline.version > result.state.version
+              || (afterBaseline.version === result.state.version && baselineWriteAdvanced)
+            )
           ),
         )
       : (baselineWriteAdvanced || ownerEpochAdvanced || activationGenAdvanced || deferredToInflightActivation);

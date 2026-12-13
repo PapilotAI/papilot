@@ -598,14 +598,29 @@ function mergeAlignedTokenRuns(
 ): MemoryToken[] {
   if (remoteRun.length === 0) return [...localRun];
   if (localRun.length === 0) return [...remoteRun];
+  // Keep any leading `# Papilot memory` document header at the very top regardless of
+  // whether the bodies overlap partially or are completely disjoint.
+  const localHasHeader = Boolean(localRun[0]?.isStandardHeader);
+  const remoteHasHeader = Boolean(remoteRun[0]?.isStandardHeader);
+  if (localHasHeader !== remoteHasHeader) {
+    const headerTok = remoteHasHeader ? remoteRun[0]! : localRun[0]!;
+    const localBody = localHasHeader ? localRun.slice(1) : localRun;
+    const remoteBody = remoteHasHeader ? remoteRun.slice(1) : remoteRun;
+    const mergedBody = mergeAlignedTokenRuns(localBody, remoteBody, separateDisjointBlocks, inheritedStack);
+    if (mergedBody.length === 0) return [headerTok];
+    const firstBody = mergedBody[0]!.hadLeadingBlank
+      ? mergedBody[0]!
+      : { ...mergedBody[0]!, hadLeadingBlank: true };
+    return [headerTok, firstBody, ...mergedBody.slice(1)];
+  }
   const pairs = computeLineLcsPairs(
     localRun.map(t => t.key),
     remoteRun.map(t => t.key),
   );
   if (pairs.length === 0 && separateDisjointBlocks) {
-    // Structural ordering for disjoint initial merges: keep any standard document header at
-    // the top, emit unheaded/global rules before headed sections so global local rules never
-    // move under remote headings, and preserve blank-line separation between disjoint blocks.
+    // Structural ordering for disjoint initial merges: emit unheaded/global rules before
+    // headed sections so global local rules never move under remote headings, and preserve
+    // blank-line separation between disjoint blocks.
     const appendSeparated = (target: MemoryToken[], block: readonly MemoryToken[]) => {
       if (block.length === 0) return;
       if (target.length === 0) {
@@ -619,21 +634,13 @@ function mergeAlignedTokenRuns(
       const bothBullets = !prev.isStandardHeader && !next.headingId && MEMORY_BULLET_RE.test(lastPrevLine) && MEMORY_BULLET_RE.test(firstNextLine);
       target.push(bothBullets ? next : { ...next, hadLeadingBlank: true }, ...block.slice(1));
     };
-    const headerTok = remoteRun[0]?.isStandardHeader
-      ? remoteRun[0]
-      : localRun[0]?.isStandardHeader
-        ? localRun[0]
-        : null;
-    const remoteBody = remoteRun[0]?.isStandardHeader ? remoteRun.slice(1) : remoteRun;
-    const localBody = localRun[0]?.isStandardHeader ? localRun.slice(1) : localRun;
-    const rHeadingIdx = remoteBody.findIndex(t => t.headingId !== null);
-    const lHeadingIdx = localBody.findIndex(t => t.headingId !== null);
-    const remoteGlobal = rHeadingIdx < 0 ? remoteBody : remoteBody.slice(0, rHeadingIdx);
-    const remoteSections = rHeadingIdx < 0 ? [] : remoteBody.slice(rHeadingIdx);
-    const localGlobal = lHeadingIdx < 0 ? localBody : localBody.slice(0, lHeadingIdx);
-    const localSections = lHeadingIdx < 0 ? [] : localBody.slice(lHeadingIdx);
+    const rHeadingIdx = remoteRun.findIndex(t => t.headingId !== null);
+    const lHeadingIdx = localRun.findIndex(t => t.headingId !== null);
+    const remoteGlobal = rHeadingIdx < 0 ? remoteRun : remoteRun.slice(0, rHeadingIdx);
+    const remoteSections = rHeadingIdx < 0 ? [] : remoteRun.slice(rHeadingIdx);
+    const localGlobal = lHeadingIdx < 0 ? localRun : localRun.slice(0, lHeadingIdx);
+    const localSections = lHeadingIdx < 0 ? [] : localRun.slice(lHeadingIdx);
     const merged: MemoryToken[] = [];
-    if (headerTok) merged.push(headerTok);
     appendSeparated(merged, remoteGlobal);
     appendSeparated(merged, localGlobal);
     appendSeparated(merged, remoteSections);
@@ -783,6 +790,7 @@ function resolveConflictCluster(
   cEnd: number,
   lCluster: readonly TaggedClusterToken[],
   rCluster: readonly TaggedClusterToken[],
+  outerInherited: readonly string[],
 ): MemoryToken[] {
   const keptLocalHeadings = new Set<string>();
   for (const item of lCluster) {
@@ -797,6 +805,28 @@ function resolveConflictCluster(
     lCluster.map((x, idx) => x.token ? x.token.key : `__DEL_L_${idx}__`),
     rCluster.map((x, idx) => x.token ? x.token.key : `__DEL_R_${idx}__`),
   );
+  const localInsertsRequireDroppedBaseHeading = (
+    lGap: readonly TaggedClusterToken[],
+    rKeep: readonly MemoryToken[],
+  ): boolean => {
+    const rKeptHeadings = new Set<string>();
+    for (const tok of rKeep) {
+      if (tok.headingId) rKeptHeadings.add(tok.headingId);
+    }
+    const droppedBaseHeadings = new Set<string>();
+    for (const item of lGap) {
+      if (item.source === 'base' && item.token?.headingId && !rKeptHeadings.has(item.token.headingId)) {
+        droppedBaseHeadings.add(item.token.headingId);
+      }
+    }
+    if (droppedBaseHeadings.size === 0) return false;
+    return lGap.some(
+      item =>
+        item.token !== null
+        && item.source !== 'base'
+        && item.token.headingStack.some(h => droppedBaseHeadings.has(h)),
+    );
+  };
   const out: MemoryToken[] = [];
   for (let k = 0; k <= pairs.length; k++) {
     const lFrom = k === 0 ? 0 : pairs[k - 1]!.l + 1;
@@ -819,32 +849,40 @@ function resolveConflictCluster(
         }
       }
     } else if (rGap.length === 0 && lGap.length > 0) {
-      // If local left these base tokens untouched (no edits and no deletions) and remote deleted
-      // them, honor remote's deletion; otherwise keep local's non-null tokens.
-      if (!lGap.every(x => x.source === 'base')) {
+      const localTouchedBase = lGap.some(x => x.source === 'replace' || x.source === 'delete');
+      if (!localTouchedBase && !localInsertsRequireDroppedBaseHeading(lGap, [])) {
+        // Remote deleted untouched `'base'` tokens in this sub-gap: honor remote's deletion
+        // while still keeping local's independent pure insertions.
+        for (const item of lGap) {
+          if (item.token && item.source !== 'base') out.push(item.token);
+        }
+      } else {
         for (const item of lGap) {
           if (item.token) out.push(item.token);
         }
       }
     } else if (lGap.length > 0 && rGap.length > 0) {
       const localTouchedBase = lGap.some(x => x.source === 'replace' || x.source === 'delete');
-      if (!localTouchedBase) {
+      const rKeep = rGap.flatMap(x =>
+        x.token
+        && x.source !== 'base'
+        && !x.token.headingStack.some(h => removedHeadings.has(h))
+          ? [x.token]
+          : [],
+      );
+      if (!localTouchedBase && !localInsertsRequireDroppedBaseHeading(lGap, rKeep)) {
         // Local neither edited nor deleted any base token in this sub-gap (it only holds
-        // untouched `'base'` tokens and/or pure insertions). Adopt remote's non-base changes
-        // while keeping local's pure insertions in positional order around the base span.
+        // untouched `'base'` tokens and/or pure insertions that do not depend on a base heading
+        // deleted by remote). Adopt remote's non-base changes while keeping local's pure
+        // insertions in positional and heading-aware order around the base span.
         const firstBaseIdx = lGap.findIndex(x => x.source === 'base');
         const lLeading = (firstBaseIdx < 0 ? lGap : lGap.slice(0, firstBaseIdx))
           .flatMap(x => x.token && x.source !== 'base' ? [x.token] : []);
         const lTrailing = (firstBaseIdx < 0 ? [] : lGap.slice(firstBaseIdx + 1))
           .flatMap(x => x.token && x.source !== 'base' ? [x.token] : []);
-        const rKeep = rGap.flatMap(x =>
-          x.token
-          && x.source !== 'base'
-          && !x.token.headingStack.some(h => removedHeadings.has(h))
-            ? [x.token]
-            : [],
-        );
-        const inherited = effectiveHeadingStackAfter(out[out.length - 1]);
+        const inherited = out.length > 0
+          ? effectiveHeadingStackAfter(out[out.length - 1])
+          : outerInherited;
         if (lLeading.length > 0 && rKeep.length > 0 && lLeading.some(t => t.headingId !== null)) {
           emitOrderedByInheritedDepth(out, lLeading, rKeep, inherited);
           out.push(...lTrailing);
@@ -1037,7 +1075,8 @@ function mergeMemoryThreeWay(base: string, local: string, remote: string): strin
           ),
         );
       } else {
-        out.push(...resolveConflictCluster(baseUnits, cStart, cEnd, lCluster, rCluster));
+        const outerInherited = effectiveHeadingStackAfter(out[out.length - 1]);
+        out.push(...resolveConflictCluster(baseUnits, cStart, cEnd, lCluster, rCluster, outerInherited));
       }
       bi = cEnd;
     }
@@ -3796,6 +3835,9 @@ export class SettingsSyncService {
           } else if (!localCheck.ok) {
             warnings?.push(localCheck.error);
             skippedScopes?.add('skills');
+          } else if (interveningOrigin && !interveningOrigin.skills.ok) {
+            warnings?.push(interveningOrigin.skills.error);
+            skippedScopes?.add('skills');
           } else {
             const originSkills = interveningOrigin?.skills.ok ? interveningOrigin.skills.value : null;
             if (originSkills) {
@@ -4532,8 +4574,8 @@ export class SettingsSyncService {
           }
         }
         const partialWriteScopes = new Set<SnapshotScopeKey>();
-        const computeNextBaseline = (acceptedPayload: CloudSettingsSyncPayload) =>
-          preserveSkippedScopeBaselines(
+        const computeNextBaseline = (acceptedPayload: CloudSettingsSyncPayload) => {
+          const nextBase = preserveSkippedScopeBaselines(
             acceptedPayload,
             file.lastSyncedPayload,
             skippedScopes,
@@ -4544,6 +4586,11 @@ export class SettingsSyncService {
                 }
               : undefined,
           );
+          if (skippedScopes.has('memory') && this.activeDiscoveredSharedMemoryBaseline !== null) {
+            nextBase.memory = this.activeDiscoveredSharedMemoryBaseline;
+          }
+          return nextBase;
+        };
         const computeLastSyncedSkillIds = (nextBaseline: CloudSettingsSyncPayload, fallbackIds: string[]) =>
           file.scopes.skills
             ? (
@@ -4559,7 +4606,7 @@ export class SettingsSyncService {
         const nextDisabledMemoryBaseline = (): string | null =>
           file.scopes.memory && !nextPendingInit().includes('memory')
             ? null
-            : (this.activeDiscoveredSharedMemoryBaseline ?? file.disabledMemoryBaseline ?? null);
+            : (file.disabledMemoryBaseline ?? null);
         const activeSharedMemoryBaseline =
           file.scopes.memory && pendingInitSet.has('memory') && typeof file.disabledMemoryBaseline === 'string' && file.disabledMemoryBaseline !== ''
             ? file.disabledMemoryBaseline
@@ -4569,10 +4616,12 @@ export class SettingsSyncService {
           strategy === 'replace-local' || pendingReplaceLocalSet.has(key);
         const nextPendingReplaceLocal = () =>
           [...skippedScopes].filter(key => file.scopes[key] && isReplaceLocalScope(key) && !partialWriteScopes.has(key));
+        const hasEstablishedMemoryBaseline = (key: SnapshotScopeKey) =>
+          key === 'memory' && this.activeDiscoveredSharedMemoryBaseline !== null;
         const nextPendingInit = () =>
-          [...skippedScopes].filter(key => file.scopes[key] && !isReplaceLocalScope(key) && !partialWriteScopes.has(key) && (pendingInitSet.has(key) || !file.lastSyncedPayload));
+          [...skippedScopes].filter(key => file.scopes[key] && !isReplaceLocalScope(key) && !partialWriteScopes.has(key) && !hasEstablishedMemoryBaseline(key) && (pendingInitSet.has(key) || !file.lastSyncedPayload));
         const nextPendingReconcile = () =>
-          [...skippedScopes].filter(key => file.scopes[key] && (partialWriteScopes.has(key) || (!isReplaceLocalScope(key) && !(pendingInitSet.has(key) || !file.lastSyncedPayload))));
+          [...skippedScopes].filter(key => file.scopes[key] && (partialWriteScopes.has(key) || hasEstablishedMemoryBaseline(key) || (!isReplaceLocalScope(key) && !(pendingInitSet.has(key) || !file.lastSyncedPayload))));
         const hasPendingActivity = () => {
           const store = this.getStore();
           if (!file.scopes.statistics || !store) return false;
