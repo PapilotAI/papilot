@@ -82,12 +82,14 @@ export function migrateLayout(place: string | null, width: string | null, collap
 }
 
 /** Each tab in one group, no empty groups, every group showing one of its
- *  tabs, and New task somewhere. */
+ *  tabs, at most one preview tab across the layout, and New task somewhere. */
 export function normalize(layout: Layout): Layout {
   const seen = new Set<string>();
+  let hasPreview = false;
   let groups = layout.groups.map(group => {
     const tabs = group.tabs.filter(tab => !seen.has(tab) && Boolean(seen.add(tab)));
-    const preview = group.preview && group.preview !== NEW_TASK && tabs.includes(group.preview) ? group.preview : undefined;
+    const preview = !hasPreview && group.preview && group.preview !== NEW_TASK && tabs.includes(group.preview) ? group.preview : undefined;
+    if (preview) hasPreview = true;
     const { preview: _, ...rest } = group;
     return { ...rest, tabs, selected: tabs.includes(group.selected) ? group.selected : tabs[tabs.length - 1], ...preview ? { preview } : {} };
   }).filter(group => group.tabs.length);
@@ -113,11 +115,12 @@ export function frontTab(group: Group, open: (tab: string) => boolean): string |
 
 /** A tab in front, added first if it has no group: a chat joins the other
  *  chats, any other tab the group with New task. Added behind, it leaves its
- *  group's tab in front. A preview tab reuses an existing preview slot in its
- *  group instead of appending another tab, until promoted with `keepTab`. */
-export function openTab(layout: Layout, tab: string, options: boolean | { front?: boolean; preview?: boolean } = true): Layout {
+ *  group's tab in front. A preview tab reuses an existing visible preview slot
+ *  instead of appending another tab, until promoted with `keepTab`. */
+export function openTab(layout: Layout, tab: string, options: boolean | { front?: boolean; preview?: boolean; visible?: (tab: string) => boolean } = true): Layout {
   const front = typeof options === 'boolean' ? options : options.front ?? true;
   const preview = typeof options === 'boolean' ? false : Boolean(options.preview) && tab !== NEW_TASK;
+  const visible = typeof options === 'boolean' ? () => true : options.visible ?? (() => true);
   const held = groupOf(layout, tab);
   if (held) {
     const promote = !preview && held.preview === tab;
@@ -131,16 +134,21 @@ export function openTab(layout: Layout, tab: string, options: boolean | { front?
       }),
     };
   }
+  // Drop any preview tab hidden in another document so it never hijacks placement
+  // or violates the single-preview invariant.
+  const base = preview && layout.groups.some(group => group.preview && !visible(group.preview))
+    ? normalize({ ...layout, groups: layout.groups.map(group => group.preview && !visible(group.preview) ? without(group, group.preview) : group) })
+    : layout;
   const chat = chatTask(tab) !== null;
-  const home = (preview && chat && layout.groups.find(group => group.preview && chatTask(group.preview) !== null))
-    || (preview && layout.groups.find(group => Boolean(group.preview)))
-    || (chat && layout.groups.find(group => group.tabs.some(other => chatTask(other) !== null)))
-    || groupOf(layout, NEW_TASK)
-    || layout.groups[0];
-  if (!home) return normalize({ ...layout, groups: [{ id: nextId(layout), dock: 'right', tabs: [tab], selected: tab, ...preview ? { preview: tab } : {} }] });
+  const home = (preview && chat && base.groups.find(group => group.preview && visible(group.preview) && chatTask(group.preview) !== null))
+    || (preview && base.groups.find(group => Boolean(group.preview && visible(group.preview))))
+    || (chat && base.groups.find(group => group.tabs.some(other => visible(other) && chatTask(other) !== null)))
+    || groupOf(base, NEW_TASK)
+    || base.groups[0];
+  if (!home) return normalize({ ...base, groups: [{ id: nextId(base), dock: 'right', tabs: [tab], selected: tab, ...preview ? { preview: tab } : {} }] });
   return {
-    ...layout,
-    groups: layout.groups.map(group => {
+    ...base,
+    groups: base.groups.map(group => {
       if (group !== home) return group;
       if (preview && group.preview && group.tabs.includes(group.preview)) {
         const replacing = group.preview;

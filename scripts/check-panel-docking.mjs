@@ -302,6 +302,14 @@ try {
   // Reopen ask-1 as preview, promote via the tab context menu, then open ask-2 as preview beside it.
   await page.locator('.task-row', { hasText: 'Explain each section' }).locator('.task-link').click();
   await expect(page.locator('[data-tab="chat:ask-1"]')).toHaveAttribute('data-preview');
+  // Right-clicking another tab while the tab menu is open switches menus cleanly (no pointerup dismissal).
+  await tab('source').click({ button: 'right' });
+  await expect(page.getByRole('menuitem', { name: 'Close other tabs', exact: true })).toBeVisible();
+  await tab('chat:ask-1').click({ button: 'right' });
+  await expect(page.getByRole('menuitem', { name: 'Keep open', exact: true })).toBeVisible();
+  // Keyboard Escape closes the tab menu and restores focus to the opener tab.
+  await page.keyboard.press('Escape');
+  await expect(tab('chat:ask-1')).toBeFocused();
   await tab('chat:ask-1').click({ button: 'right' });
   await page.getByRole('menuitem', { name: 'Keep open', exact: true }).click();
   await expect(page.locator('[data-tab="chat:ask-1"]')).not.toHaveAttribute('data-preview');
@@ -359,7 +367,16 @@ try {
   await expect(page.locator('.panel-group:has([data-tab="chat:ask-2"])')).toHaveAttribute('data-dock', 'bottom');
   await expect.poll(() => tabs(home), { message: 'the source tab waits, unseen, for the editor to open again' }).toEqual(['new*']);
   await choose(page.locator('.panel-group:has([data-tab="chat:ask-2"])'), 'Merge with another group');
-  // A tab's context menu closes other closable tabs while keeping New task.
+  // Unpromoted preview tabs do not persist across a reload, while kept tabs do.
+  await page.locator('.task-row', { hasText: 'Explain each section' }).locator('.task-link').click();
+  await expect(page.locator('[data-tab="chat:ask-1"]')).toHaveAttribute('data-preview');
+  await expect.poll(() => tabs(home)).toEqual(['new', 'chat:ask-2', 'chat:ask-1*']);
+  await page.getByRole('button', { name: /^Manuscript/ }).first().click();
+  await expect(words).toBeVisible();
+  await page.reload();
+  await expect(words).toBeVisible({ timeout: 60000 });
+  await expect.poll(() => tabs(home), { message: 'preview tab is stripped across reload' }).toEqual(['new*', 'chat:ask-2']);
+  // A tab's context menu closes other closable tabs and restores focus to the kept tab.
   await page.locator('.task-row', { hasText: 'Explain each section' }).locator('.task-link').click();
   await expect.poll(() => tabs(home)).toEqual(['new', 'chat:ask-2', 'chat:ask-1*']);
   await page.getByRole('button', { name: /^Manuscript/ }).first().click();
@@ -367,6 +384,15 @@ try {
   await tab('chat:ask-2').click({ button: 'right' });
   await page.getByRole('menuitem', { name: 'Close other tabs', exact: true }).click();
   await expect.poll(() => tabs(home)).toEqual(['new', 'chat:ask-2*']);
+  await expect(tab('chat:ask-2')).toBeFocused();
+  // Context-menu Close restores focus to the remaining neighbour tab.
+  await page.locator('.task-row', { hasText: 'Explain each section' }).locator('.task-link').click();
+  await page.getByRole('button', { name: /^Manuscript/ }).first().click();
+  await expect(words).toBeVisible();
+  await tab('chat:ask-1').click({ button: 'right' });
+  await page.getByRole('menuitem', { name: 'Close', exact: true }).click();
+  await expect.poll(() => tabs(home)).toEqual(['new*', 'chat:ask-2']);
+  await expect(tab('new')).toBeFocused();
 
   // With a note in the task: My notes opens beside a floating group, not
   // over it, and at the bottom the task's notes sit beside the composer.

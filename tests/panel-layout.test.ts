@@ -212,4 +212,57 @@ test('stripPreviews drops temporary preview tabs before saving while keeping pro
   }));
   assert.equal(parsed?.groups[0].preview, 'chat:a');
   assert.equal(parsed?.groups[1].preview, undefined);
+
+  // parseLayout / normalize enforce at most one preview across groups and reject NEW_TASK as preview.
+  const multi = parseLayout(JSON.stringify({
+    groups: [
+      { id: 'g1', dock: 'right', tabs: ['new', 'chat:a'], selected: 'chat:a', preview: 'new' },
+      { id: 'g2', dock: 'left', tabs: ['chat:b'], selected: 'chat:b', preview: 'chat:b' },
+      { id: 'g3', dock: 'bottom', tabs: ['chat:c'], selected: 'chat:c', preview: 'chat:c' },
+    ],
+    sizes: {},
+  }));
+  assert.equal(multi?.groups[0].preview, undefined);
+  assert.equal(multi?.groups[1].preview, 'chat:b');
+  assert.equal(multi?.groups[2].preview, undefined, 'only one preview survives across groups');
+
+  // stripPreviews drops a second group when its sole tab was a preview.
+  const solePreviewGroup: Layout = {
+    groups: [
+      { id: 'g1', dock: 'right', tabs: [NEW_TASK], selected: NEW_TASK },
+      { id: 'g2', dock: 'left', tabs: [chatTab('b')], selected: chatTab('b'), preview: chatTab('b') },
+    ],
+    sizes: {},
+  };
+  assert.deepEqual(tabs(stripPreviews(solePreviewGroup)), ['right:new>new']);
+});
+
+test('preview invariants hold across multi-paper visibility, background opens, close, retain, and merge', () => {
+  // Hidden preview tab from Paper 1 in a left group never hijacks Paper 2's placement.
+  const paper1: Layout = {
+    groups: [
+      { id: 'g1', dock: 'right', tabs: [NEW_TASK], selected: NEW_TASK },
+      { id: 'g2', dock: 'left', tabs: [chatTab('p1-kept'), chatTab('p1-prev')], selected: chatTab('p1-prev'), preview: chatTab('p1-prev') },
+    ],
+    sizes: {},
+  };
+  const paper2Visible = (tab: string) => tab === NEW_TASK || tab.startsWith('chat:p2');
+  const opened = openTab(paper1, chatTab('p2-a'), { preview: true, visible: paper2Visible });
+  assert.deepEqual(tabs(opened), ['right:new,chat:p2-a>chat:p2-a', 'left:chat:p1-kept>chat:p1-kept']);
+  assert.equal(isPreview(opened, chatTab('p2-a')), true);
+  assert.equal(isPreview(opened, chatTab('p1-prev')), false);
+
+  // NEW_TASK can never become a preview tab; background preview replacement preserves selection when unselected.
+  let layout = openTab(defaultLayout(), NEW_TASK, { preview: true });
+  assert.equal(isPreview(layout, NEW_TASK), false);
+  layout = openTab(openTab(defaultLayout(), chatTab('a'), { preview: true }), SOURCE);
+  assert.deepEqual(tabs(openTab(layout, chatTab('b'), { front: false, preview: true })), ['right:new,chat:b,source>source']);
+  assert.equal(isPreview(openTab(layout, chatTab('b'), { front: false, preview: true }), chatTab('b')), true);
+
+  // closeTab, retainTabs, and mergeGroup clear or preserve preview cleanly.
+  assert.equal(closeTab(layout, chatTab('a')).groups[0].preview, undefined);
+  assert.equal(retainTabs(layout, tab => tab !== chatTab('a')).groups[0].preview, undefined);
+  const split = detachTab(layout, SOURCE, { dock: 'left' });
+  const merged = mergeGroup(split, split.groups[1].id, split.groups[0].id);
+  assert.equal(merged.groups[0].preview, chatTab('a'));
 });
