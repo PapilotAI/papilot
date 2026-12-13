@@ -1,8 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  chatTab, closeTab, frontTab, defaultLayout, detachTab, dockGroup, dropZone, fitFloat, groupZone, mergeGroup, migrateLayout, moveTab, select,
-  NEW_TASK, openTab, parseLayout, resizeFloat, retainTabs, SOURCE, tabIndex, TASK_SOURCE, type Layout,
+  chatTab, closeTab, frontTab, defaultLayout, detachTab, dockGroup, dropZone, fitFloat, groupZone, isPreview, keepTab, mergeGroup, migrateLayout, moveTab, select,
+  NEW_TASK, openTab, parseLayout, resizeFloat, retainTabs, SOURCE, stripPreviews, tabIndex, TASK_SOURCE, type Layout,
 } from '../src/web/panel-layout.ts';
 
 const area = { width: 1000, height: 800 };
@@ -150,4 +150,66 @@ test('a group shows its tab in front while open, else its nearest open neighbour
   assert.equal(frontTab(group, tab => tab !== TASK_SOURCE), chatTab('a'), 'a closed editor leaves the tab before it in front');
   assert.equal(frontTab(group, tab => tab === chatTab('b')), chatTab('b'));
   assert.equal(frontTab(group, () => false), undefined);
+});
+
+test('preview tabs reuse one slot until kept, moved, or detached', () => {
+  let layout = openTab(defaultLayout(), chatTab('a'), { preview: true });
+  assert.deepEqual(tabs(layout), ['right:new,chat:a>chat:a']);
+  assert.equal(isPreview(layout, chatTab('a')), true);
+
+  layout = openTab(layout, SOURCE);
+  assert.deepEqual(tabs(layout), ['right:new,chat:a,source>source']);
+  assert.equal(isPreview(layout, chatTab('a')), true);
+  assert.equal(isPreview(layout, SOURCE), false);
+
+  layout = openTab(layout, chatTab('b'), { preview: true });
+  assert.deepEqual(tabs(layout), ['right:new,chat:b,source>chat:b']);
+  assert.equal(isPreview(layout, chatTab('b')), true);
+
+  layout = keepTab(layout, chatTab('b'));
+  assert.equal(isPreview(layout, chatTab('b')), false);
+  assert.equal(keepTab(layout, chatTab('b')), layout, 'already kept returns the same layout');
+
+  layout = openTab(layout, chatTab('c'), { preview: true });
+  assert.deepEqual(tabs(layout), ['right:new,chat:b,source,chat:c>chat:c']);
+  assert.equal(isPreview(layout, chatTab('c')), true);
+
+  layout = openTab(layout, chatTab('b'), { preview: true });
+  assert.deepEqual(tabs(layout), ['right:new,chat:b,source,chat:c>chat:b']);
+  assert.equal(isPreview(layout, chatTab('b')), false);
+  assert.equal(isPreview(layout, chatTab('c')), true);
+
+  const reordered = moveTab(layout, chatTab('c'), layout.groups[0].id, 1);
+  assert.equal(isPreview(reordered, chatTab('c')), false);
+  assert.deepEqual(tabs(reordered), ['right:new,chat:c,chat:b,source>chat:c']);
+
+  const detached = detachTab(layout, chatTab('c'), { dock: 'left' });
+  assert.equal(isPreview(detached, chatTab('c')), false);
+  assert.deepEqual(tabs(detached), ['right:new,chat:b,source>chat:b', 'left:chat:c>chat:c']);
+
+  const promoted = openTab(layout, chatTab('c'));
+  assert.equal(isPreview(promoted, chatTab('c')), false);
+  assert.deepEqual(tabs(promoted), ['right:new,chat:b,source,chat:c>chat:c']);
+});
+
+test('stripPreviews drops temporary preview tabs before saving while keeping promoted tabs', () => {
+  let layout = openTab(defaultLayout(), chatTab('a'), { preview: true });
+  layout = keepTab(layout, chatTab('a'));
+  layout = openTab(layout, chatTab('b'), { preview: true });
+  assert.deepEqual(tabs(stripPreviews(layout)), ['right:new,chat:a>chat:a']);
+  const kept = keepTab(layout, chatTab('b'));
+  assert.equal(stripPreviews(kept), kept);
+
+  const onlyPreview = openTab(defaultLayout(), chatTab('a'), { preview: true });
+  assert.deepEqual(tabs(stripPreviews(onlyPreview)), ['right:new>new']);
+
+  const parsed = parseLayout(JSON.stringify({
+    groups: [
+      { id: 'g1', dock: 'right', tabs: ['new', 'chat:a'], selected: 'chat:a', preview: 'chat:a' },
+      { id: 'g2', dock: 'left', tabs: ['chat:b'], selected: 'chat:b', preview: 'gone' },
+    ],
+    sizes: {},
+  }));
+  assert.equal(parsed?.groups[0].preview, 'chat:a');
+  assert.equal(parsed?.groups[1].preview, undefined);
 });
