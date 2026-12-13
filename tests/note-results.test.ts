@@ -287,3 +287,386 @@ test('a rendered round is read once for a burst of note requests; one still rend
   await readRound(client as any, { name: 'reuse' }, 2);
   assert.equal(reads, 4, 'Each round is its own read');
 });
+
+test('agent-declared links associate cross-file edits, adjacent insertions, same-line other clauses, and deletions', async () => {
+  const introBefore = 'In this section, we evaluate our method on three benchmarks.\n';
+  const introAfter = 'In this section, we evaluate our method on four benchmarks including ImageNet.\nWe also include an ablation study in the appendix.\n';
+  const bibBefore = '@article{old2024, title={Old}}\n';
+  const bibAfter = '@article{smith2026, title={New Benchmark}}\n';
+  const delBefore = 'Keep this sentence. Remove this redundant clause.\n';
+  const delAfter = 'Keep this sentence.\n';
+
+  const repo = {
+    changedFiles: () => ['intro.tex', 'refs.bib', 'discussion.tex'],
+    blobs: (rev: string) => ({
+      'intro.tex': Buffer.from(rev === 'old' ? introBefore : introAfter),
+      'refs.bib': Buffer.from(rev === 'old' ? bibBefore : bibAfter),
+      'discussion.tex': Buffer.from(rev === 'old' ? delBefore : delAfter),
+    }),
+  } as unknown as Parameters<typeof diffUnits>[0];
+  const rawUnits = diffUnits(repo, 'old', 'new');
+  const texts: Record<string, string> = { 'intro.tex': introBefore, 'refs.bib': bibBefore, 'discussion.tex': delBefore };
+  const units = rawUnits.map(unit => ({ ...unit, old_context: { text: texts[unit.file], start: 0 } }));
+  const round: NoteRound = {
+    round: 1,
+    units,
+    sections: [],
+    loose: units.map(unit => ({ kind: 'change', units: [unit.id] })),
+  };
+
+  // Note 1 highlights "our method" (untouched characters!) and asks to mention ImageNet, add a paragraph, and fix refs.bib.
+  const note1: NoteSummary = { id: 'n1', where: 'Page 1 · intro.tex line 1', quote: 'our method', comment: 'Add ImageNet, mention ablation, and update refs.bib.', anchor: { sources: [{ file: 'intro.tex', lines: [1, 1] }] } };
+  // Without agent links, none of those edits touch the characters of "our method".
+  assert.deepEqual(matchNoteChanges(note1, round, {}), []);
+
+  // With agent-declared links, every declared edit across intro.tex and refs.bib associates cleanly.
+  const linked1 = matchNoteChanges(note1, round, {}, undefined, [
+    { file: 'intro.tex', text: 'we evaluate our method on four benchmarks including ImageNet' },
+    { file: 'intro.tex', text: 'ablation study in the appendix' },
+    { file: 'refs.bib', text: 'smith2026' },
+    { file: 'nonexistent.tex', text: 'hallucinated edit' },
+  ]);
+  const matchedFiles = [...new Set(linked1.flatMap(change => change.units).map(id => units.find(u => u.id === id)!.file))].sort();
+  assert.deepEqual(matchedFiles, ['intro.tex', 'refs.bib']);
+  assert.ok(linked1.every(change => change.match === 'agent'));
+
+  // Note 2 is a pure deletion declared with `removed`.
+  const note2: NoteSummary = { id: 'n2', where: 'Page 2 · discussion.tex line 1', quote: 'Keep this sentence.', comment: 'Delete the second sentence.', anchor: { sources: [{ file: 'discussion.tex', lines: [1, 1] }] } };
+  const linked2 = matchNoteChanges(note2, round, {}, undefined, [
+    { file: 'discussion.tex', removed: 'Remove this redundant clause.' },
+  ]);
+  assert.equal(linked2.length, 1);
+  assert.equal(units.find(u => u.id === linked2[0].units[0])?.file, 'discussion.tex');
+
+  // Verify taskNoteResults picks up both run.noteLinks and run.noteOptions fallback.
+  const task = { id: 't-agent', name: 'p-agent', status: 'reviewing', review: { round: 1 } } as Task;
+  const run = {
+    id: 'run-agent',
+    taskId: task.id,
+    requestKey: 'req-agent',
+    prompt: '',
+    status: 'completed',
+    createdAt: 1,
+    finishedAt: 2,
+    reviewRound: 1,
+    noteLinks: [{ note: 1, edits: [{ file: 'refs.bib', text: 'smith2026' }] }],
+    noteOptions: [{ note: 2, current: { label: 'Main', reason: 'Direct.' }, options: [{ label: 'Alt', reason: 'Other.', edits: [{ file: 'intro.tex', find: 'ablation study in the appendix', replace: 'ablation study' }] }] }],
+  } as Run;
+  const items: TimelineItem[] = [{ id: run.id, taskId: task.id, type: 'user', text: '', createdAt: 1, meta: { notes: [note1, note2] } }];
+  const client = { url: 'agent-links-test', get: async (route: string) => route.includes('/rounds/') ? round : { decisions: {} } } as unknown as ReviewClient;
+  const results = await taskNoteResults(task, items, [run], client);
+  assert.equal(results[0].state, 'matched');
+  assert.equal(units.find(u => u.id === results[0].changes[0].units[0])?.file, 'refs.bib');
+  assert.equal(results[1].state, 'matched');
+  assert.equal(units.find(u => u.id === results[1].changes[0].units[0])?.file, 'intro.tex');
+});
+
+test('quoteSource handles LaTeX spacing, cross-references, color wrappers, Markdown links/percentages, and Typst syntax', () => {
+  const check = (file: string, before: string, after: string, renderedBefore: string, quote: string) => {
+    const repo = { changedFiles: () => [file], blobs: (rev: string) => ({ [file]: Buffer.from(rev === 'old' ? before : after) }) } as unknown as Parameters<typeof diffUnits>[0];
+    const units = diffUnits(repo, 'old', 'new').map(unit => ({ ...unit, old_context: { text: before, start: 0 } }));
+    const round: NoteRound = {
+      round: 1,
+      units,
+      sections: [],
+      loose: [{ kind: 'change', units: units.map(u => u.id), before: [{ text: [{ text: renderedBefore }] }] }],
+    };
+    const annotation: NoteSummary = { where: `${file} line 1`, quote, comment: 'Revise.' };
+    return matchNoteChanges(annotation, round, {}).flatMap(change => change.units);
+  };
+
+  // LaTeX escaped space (`Fig.\ 1`) and thin space (`10\,ms`)
+  assert.equal(
+    check('main.tex', 'See Fig.\\ 1 for 10\\,ms fast latency.\n', 'See Fig.\\ 1 for 10\\,ms low latency.\n', 'See Fig. 1 for 10 ms fast latency.', 'See Fig. 1 for 10 ms fast latency.').length,
+    1,
+  );
+  // LaTeX cross-reference (`\ref{tab:1}`) and `\textcolor{red}{...}`
+  assert.equal(
+    check('main.tex', 'As shown in Table~\\ref{tab:1}, our \\textcolor{red}{fast} model converges.\n', 'As shown in Table~\\ref{tab:1}, our \\textcolor{red}{efficient} model converges.\n', 'As shown in Table 1, our fast model converges.', 'As shown in Table 1, our fast model converges.').length,
+    1,
+  );
+  // Markdown link + percent sign (must not treat `%` as LaTeX comment!)
+  assert.equal(
+    check('paper.md', 'The [fast](https://example.org/speed) model reaches 95% accuracy on tests.\n', 'The [fast](https://example.org/speed) model reaches 96% accuracy on tests.\n', 'The fast model reaches 95% accuracy on tests.', 'The fast model reaches 95% accuracy on tests.').length,
+    1,
+  );
+  // Typst formatting, link, citation, and percent sign
+  assert.equal(
+    check('paper.typ', 'The #emph[fast] method @smith reaches 95% accuracy.\n', 'The #emph[fast] method @smith reaches 96% accuracy.\n', 'The fast method [1] reaches 95% accuracy.', 'The fast method [1] reaches 95% accuracy.').length,
+    1,
+  );
+});
+
+test('taskNoteResults carries pending note links forward into later review rounds by unique hash', async () => {
+  const task = { id: 'carry-task', name: 'p-carry', status: 'reviewing', review: { round: 2 } } as Task;
+  const run = { id: 'run-1', taskId: task.id, requestKey: 'r1', prompt: '', status: 'completed', createdAt: 1, finishedAt: 2, reviewRound: 1 } as Run;
+  const item: TimelineItem = { id: run.id, taskId: task.id, type: 'user', text: '', createdAt: 1, meta: { notes: [note] } };
+  const round1: NoteRound = {
+    round: 1,
+    units: [
+      { ...detail.units[0], id: 'c1', hash: 'hash-accepted' },
+      { ...detail.units[1], id: 'c2', hash: 'hash-carried' },
+    ],
+    sections: [],
+    loose: [{ kind: 'change', units: ['c1'] }, { kind: 'change', units: ['c2'] }],
+  };
+  const round2: NoteRound = {
+    round: 2,
+    units: [
+      { ...detail.units[1], id: 'c9', hash: 'hash-carried' },
+      { ...detail.units[3], id: 'c10', hash: 'hash-new-edit' },
+    ],
+    sections: [],
+    loose: [{ kind: 'change', units: ['c9'] }, { kind: 'change', units: ['c10'] }],
+  };
+  const client = {
+    url: 'carry-forward-test',
+    get: async (route: string) => {
+      if (route.endsWith('/rounds/1')) return round1;
+      if (route.endsWith('/rounds/2')) return round2;
+      if (route.endsWith('round=1')) return { decisions: { c1: 'accepted', c2: 'pending' } };
+      return { decisions: { c9: 'pending', c10: 'pending' } };
+    },
+  } as unknown as ReviewClient;
+  const [result] = await taskNoteResults(task, [item], [run], client);
+  assert.equal(result.round, 2);
+  assert.equal(result.state, 'matched');
+  assert.deepEqual(
+    result.changes.map(change => [change.round, change.stop, change.units, change.state]),
+    [
+      [2, 0, ['c9'], 'pending'],
+      [1, 0, ['c1'], 'accepted'],
+    ],
+  );
+});
+
+test('declared-link matching avoids short-token blasts, zero-width bleed, option cross-contamination, and supports multi-unit sentences', async () => {
+  const before = 'The model is fast and the estimates are stable. Delete me.\n';
+  const after = 'The model is efficient and the estimates are robust.\n';
+  const repo = { changedFiles: () => ['main.tex'], blobs: (rev: string) => ({ 'main.tex': Buffer.from(rev === 'old' ? before : after) }) } as unknown as Parameters<typeof diffUnits>[0];
+  const units = diffUnits(repo, 'old', 'new').map(unit => ({ ...unit, old_context: { text: before, start: 0 } }));
+  const round: NoteRound = {
+    round: 1,
+    units,
+    sections: [],
+    loose: [{ kind: 'change', units: units.map(u => u.id), before: [{ text: [{ text: before }] }] }],
+  };
+
+  // Multi-unit revised sentence matches both replacement units, NOT the trailing pure deletion!
+  const multi = matchNoteChanges({ where: 'main.tex line 1', quote: 'unrelated', comment: 'Rewrite.' }, round, {}, undefined, [
+    { file: 'main.tex', text: 'The model is efficient and the estimates are robust.' },
+  ]);
+  assert.equal(multi.length, 1);
+  assert.equal(multi[0].units.length, 2, 'matches both replacement units without bleeding into the adjacent deletion');
+  assert.ok(multi[0].units.every(id => Boolean(units.find(u => u.id === id)?.new_text)));
+
+  // Ambiguous short token ("t" appears in both "efficient" and "robust") must not blast every unit.
+  assert.deepEqual(matchNoteChanges({ where: 'main.tex line 1', quote: 'unrelated', comment: 'Short.' }, round, {}, undefined, [
+    { file: 'main.tex', text: 't' },
+  ]), []);
+
+  // Padded noteOptions on Note 1 must not cross-contaminate Note 2's edit when Note 1 already matched heuristically.
+  const task = { id: 'no-bleed', name: 'p-no-bleed', status: 'reviewing', review: { round: 1 } } as Task;
+  const run = {
+    id: 'run-bleed',
+    taskId: task.id,
+    requestKey: 'req-bleed',
+    prompt: '',
+    status: 'completed',
+    createdAt: 1,
+    finishedAt: 2,
+    reviewRound: 1,
+    noteOptions: [{
+      note: 1,
+      current: { label: 'Main', reason: 'Direct.' },
+      options: [{
+        label: 'Alt',
+        reason: 'Other.',
+        edits: [{ file: 'main.tex', find: 'The model is efficient and the estimates are robust.', replace: 'The model is quick and the estimates are robust.' }],
+      }],
+    }],
+  } as Run;
+  const items: TimelineItem[] = [{
+    id: run.id,
+    taskId: task.id,
+    type: 'user',
+    text: '',
+    createdAt: 1,
+    meta: { notes: [{ where: 'main.tex line 1', quote: 'The model is fast', comment: 'Improve speed.' }] },
+  }];
+  const client = { url: 'no-bleed-test', get: async (route: string) => route.includes('/rounds/') ? round : { decisions: {} } } as unknown as ReviewClient;
+  const [res] = await taskNoteResults(task, items, [run], client);
+  assert.deepEqual(res.changes.flatMap(c => c.units), [units[0].id]);
+});
+
+test('3-round carry-forward preserves Round-2 acceptance without reverting to Round 1 and carries formatting companions', async () => {
+  const task = { id: 'carry3', name: 'p-carry3', status: 'reviewing', review: { round: 3 } } as Task;
+  const run = { id: 'r1', taskId: task.id, requestKey: 'r1', prompt: '', status: 'completed', createdAt: 1, finishedAt: 2, reviewRound: 1 } as Run;
+  const item: TimelineItem = { id: run.id, taskId: task.id, type: 'user', text: '', createdAt: 1, meta: { notes: [{ ...note, quote: 'The original technical sentence.' }] } };
+  const r1: NoteRound = {
+    round: 1,
+    units: [
+      { ...detail.units[0], id: 'c1', hash: 'h-main' },
+      { ...detail.units[0], id: 'c1-fmt', old_text: '\n', new_text: ' ', formattingFor: 'c1', hash: 'dup-space' },
+    ],
+    sections: [],
+    loose: [{ kind: 'change', units: ['c1', 'c1-fmt'] }],
+  };
+  const r2: NoteRound = {
+    round: 2,
+    units: [
+      { ...detail.units[0], id: 'c5', hash: 'h-main' },
+      { ...detail.units[0], id: 'c5-fmt', old_text: '\n', new_text: ' ', formattingFor: 'c5', hash: 'dup-space' },
+      { ...detail.units[3], id: 'c6', hash: 'dup-space' },
+    ],
+    sections: [],
+    loose: [{ kind: 'change', units: ['c5', 'c5-fmt'] }, { kind: 'change', units: ['c6'] }],
+  };
+  const r3: NoteRound = {
+    round: 3,
+    units: [{ ...detail.units[3], id: 'c8', hash: 'h-other' }],
+    sections: [],
+    loose: [{ kind: 'change', units: ['c8'] }],
+  };
+  const client = {
+    url: 'carry3-test',
+    get: async (route: string) => {
+      if (route.endsWith('/rounds/1')) return r1;
+      if (route.endsWith('/rounds/2')) return r2;
+      if (route.endsWith('/rounds/3')) return r3;
+      if (route.endsWith('round=1')) return { decisions: { c1: 'pending', 'c1-fmt': 'pending' } };
+      if (route.endsWith('round=2')) return { decisions: { c5: 'accepted', 'c5-fmt': 'accepted', c6: 'pending' } };
+      return { decisions: { c8: 'pending' } };
+    },
+  } as unknown as ReviewClient;
+  const [result] = await taskNoteResults(task, [item], [run], client);
+  assert.equal(result.round, 2, 'accepted in Round 2 must not revert to Round 1 when Round 3 arrives');
+  assert.deepEqual(
+    result.changes.map(c => [c.round, c.units, c.state]),
+    [[2, ['c5', 'c5-fmt'], 'accepted']],
+  );
+});
+
+test('notesForRejection handles earlier-round rejections after carry-forward, and carry-forward never teleports across ambiguous rounds', async () => {
+  const task = { id: 'rej-carry', name: 'p-rej-carry', status: 'reviewing', review: { round: 2 } } as Task;
+  const run = { id: 'r1', taskId: task.id, requestKey: 'r1', prompt: '', status: 'completed', createdAt: 1, finishedAt: 2, reviewRound: 1 } as Run;
+  const item: TimelineItem = { id: run.id, taskId: task.id, type: 'user', text: '', createdAt: 1, meta: { notes: [note] } };
+  const r1: NoteRound = { round: 1, units: [{ ...detail.units[0], id: 'c1', hash: 'h-carried' }], sections: [], loose: [{ kind: 'change', units: ['c1'] }] };
+  const r2: NoteRound = { round: 2, units: [{ ...detail.units[0], id: 'c9', hash: 'h-carried' }], sections: [], loose: [{ kind: 'change', units: ['c9'] }] };
+  const client = {
+    url: 'rej-carry-test',
+    get: async (route: string) => {
+      if (route.endsWith('/rounds/1')) return r1;
+      if (route.endsWith('/rounds/2')) return r2;
+      return { decisions: route.endsWith('=1') ? { c1: 'pending' } : { c9: 'pending' } };
+    },
+  } as unknown as ReviewClient;
+  const notes = await taskNoteResults(task, [item], [run], client);
+  assert.equal(notes[0].round, 2);
+  // Rejecting c1 from Round 1's view (both with and without key) still finds the carried note.
+  assert.deepEqual(await notesForRejection(task, client, notes, 1, ['c1']), notes);
+  assert.deepEqual(await notesForRejection(task, client, notes, 1, ['c1'], notes[0].key), notes);
+
+  // Ambiguous duplicate hash in Round 2 must terminate carry-forward so Round 3 cannot hijack the note.
+  const task3 = { id: 'no-teleport', name: 'p-no-teleport', status: 'reviewing', review: { round: 3 } } as Task;
+  const r2Dup: NoteRound = {
+    round: 2,
+    units: [
+      { ...detail.units[0], id: 'c1_r2', hash: 'h-carried' },
+      { ...detail.units[3], id: 'c2_r2', hash: 'h-carried' },
+    ],
+    sections: [],
+    loose: [{ kind: 'change', units: ['c1_r2'] }, { kind: 'change', units: ['c2_r2'] }],
+  };
+  const r3Unrelated: NoteRound = {
+    round: 3,
+    units: [{ ...detail.units[3], id: 'c2_r3', hash: 'h-carried' }],
+    sections: [],
+    loose: [{ kind: 'change', units: ['c2_r3'] }],
+  };
+  const client3 = {
+    url: 'no-teleport-test',
+    get: async (route: string) => {
+      if (route.endsWith('/rounds/1')) return r1;
+      if (route.endsWith('/rounds/2')) return r2Dup;
+      if (route.endsWith('/rounds/3')) return r3Unrelated;
+      return { decisions: { c1: 'pending', c1_r2: 'accepted', c2_r2: 'pending', c2_r3: 'pending' } };
+    },
+  } as unknown as ReviewClient;
+  const [noTeleport] = await taskNoteResults(task3, [item], [run], client3);
+  assert.equal(noTeleport.round, 1, 'ambiguous intermediate round must not teleport note onto unrelated Round 3 unit');
+  // notesForRejection must likewise refuse to teleport across the ambiguous Round 2 onto Round 3.
+  assert.deepEqual(await notesForRejection(task3, client3, [noTeleport], 3, ['c2_r3']), []);
+  await assert.rejects(() => notesForRejection(task3, client3, [noTeleport], 3, ['c2_r3'], noTeleport.key));
+
+  // An unplaced unit already decided in an intermediate round must also stop carry-forward.
+  const taskUnplaced = { id: 'no-unplaced-hijack', name: 'p-no-unplaced', status: 'reviewing', review: { round: 3 } } as Task;
+  const r2UnplacedAccepted = {
+    round: 2,
+    rendering: 'rendering',
+    units: [{ ...detail.units[0], id: 'c1_r2', hash: 'h-carried' }],
+    sections: [],
+    loose: [],
+  } as unknown as NoteRound;
+  const clientUnplaced = {
+    url: 'no-unplaced-test',
+    get: async (route: string) => {
+      if (route.endsWith('/rounds/1')) return r1;
+      if (route.endsWith('/rounds/2')) return r2UnplacedAccepted;
+      if (route.endsWith('/rounds/3')) return r3Unrelated;
+      return { decisions: { c1: 'pending', c1_r2: 'accepted', c2_r3: 'pending' } };
+    },
+  } as unknown as ReviewClient;
+  const [noUnplacedHijack] = await taskNoteResults(taskUnplaced, [item], [run], clientUnplaced);
+  assert.equal(noUnplacedHijack.round, 1, 'an already-accepted unplaced intermediate unit must not carry forward to Round 3');
+});
+
+test('quoteSource handles Markdown currency, math without PDF strips, code spans, escapes, and Typst URLs/comments/commands', () => {
+  const checkNoPdf = (file: string, before: string, after: string, quote: string) => {
+    const repo = { changedFiles: () => [file], blobs: (rev: string) => ({ [file]: Buffer.from(rev === 'old' ? before : after) }) } as unknown as Parameters<typeof diffUnits>[0];
+    const units = diffUnits(repo, 'old', 'new').map(unit => ({ ...unit, old_context: { text: before, start: 0 } }));
+    const round: NoteRound = { round: 1, units, sections: [], loose: [{ kind: 'change', units: units.map(u => u.id), before: [] }] };
+    return matchNoteChanges({ where: `${file} line 1`, quote, comment: 'Revise.' }, round, {}).flatMap(c => c.units);
+  };
+
+  // Markdown currency ($5 to $10) without PDF strips
+  assert.equal(checkNoPdf('paper.md', 'The cost dropped from $5 to $10 for the fast model.\n', 'The cost dropped from $5 to $10 for the efficient model.\n', 'The cost dropped from $5 to $10 for the fast model.').length, 1);
+  // Markdown inline math ($x = 1$) without PDF strips
+  assert.equal(checkNoPdf('paper.md', 'For $x = 1$, the fast model converges.\n', 'For $x = 1$, the efficient model converges.\n', 'For x = 1, the fast model converges.').length, 1);
+  // Markdown inline code span containing [a](b) and $ signs
+  assert.equal(checkNoPdf('paper.md', 'Run `[a](b)` with the fast flag.\n', 'Run `[a](b)` with the efficient flag.\n', 'Run [a](b) with the fast flag.').length, 1);
+  // Typst URL (https://...) must not be truncated as // comment, and #h(...) spacing is skipped cleanly
+  assert.equal(checkNoPdf('paper.typ', 'Visit https://example.com for 10#h(0.2em)ms fast latency.\n', 'Visit https://example.com for 10#h(0.2em)ms low latency.\n', 'Visit https://example.com for 10 ms fast latency.').length, 1);
+  // Typst parenthesized calls without [...] must not leak command names or kwargs into prose
+  assert.equal(checkNoPdf('paper.typ', 'The link points to #link("https://example.com") today.\n', 'The reference points to #link("https://example.com") today.\n', 'link').length, 1);
+  assert.equal(checkNoPdf('paper.typ', 'Our #text(fill: red, "fast") model is red.\n', 'Our #text(fill: red, "fast") model is blue.\n', 'red').length, 1);
+});
+
+test('matchDeclaredEdits intersects text+removed and prevents .bib reverse-containment theft', () => {
+  const before = 'The model is good.\nAnother model is okay.\n';
+  const after = 'The transformer architecture is good.\nAnother baseline method is okay.\n';
+  const repo = { changedFiles: () => ['main.tex'], blobs: (rev: string) => ({ 'main.tex': Buffer.from(rev === 'old' ? before : after) }) } as unknown as Parameters<typeof diffUnits>[0];
+  const units = diffUnits(repo, 'old', 'new').map(u => ({ ...u, old_context: { text: before, start: 0 } }));
+  const round: NoteRound = { round: 1, units, sections: [], loose: units.map(u => ({ kind: 'change', units: [u.id] })) };
+
+  // Both text and removed provided: intersects so only the first unit matches (not both!).
+  const matched = matchNoteChanges({ where: 'main.tex line 99', quote: 'unrelated', comment: 'Fix.' }, round, {}, undefined, [
+    { file: 'main.tex', removed: 'model', text: 'transformer architecture' },
+  ]);
+  assert.deepEqual(matched.flatMap(c => c.units), [units[0].id]);
+
+  // Context-less .bib units: direct match on full new entry must not steal an unrelated 1-line year edit.
+  const bibRound: NoteRound = {
+    round: 1,
+    units: [
+      { id: 'b1', file: 'refs.bib', old_start: 2, old_end: 2, old_text: '  year = {2025},\n', new_text: '  year = {2026},\n' },
+      { id: 'b2', file: 'refs.bib', old_start: 10, old_end: 10, old_text: '', new_text: '@article{smith2026,\n  title = {New},\n  year = {2026},\n}\n' },
+    ],
+    sections: [],
+    loose: [{ kind: 'change', units: ['b1'] }, { kind: 'change', units: ['b2'] }],
+  };
+  const bibMatch = matchNoteChanges({ where: 'main.tex line 1', quote: 'unrelated', comment: 'Add ref.' }, bibRound, {}, undefined, [
+    { file: 'refs.bib', text: '@article{smith2026,\n  title = {New},\n  year = {2026},\n}' },
+  ]);
+  assert.deepEqual(bibMatch.flatMap(c => c.units), ['b2']);
+});

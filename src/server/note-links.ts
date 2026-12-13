@@ -1,0 +1,227 @@
+import type { DeclaredNoteLink, DeclaredNoteLinkEdit, PreparedNoteOptions } from '../shared.ts';
+import { textEdits } from '../../engine/src/core/text-edits.ts';
+import { noteOptionsSummary } from './prepared-note-options.ts';
+
+const language = 'papilot-note-links';
+
+export function noteLinksInstructions() {
+  return `After your normal concise summary, append one fenced block whose language is ${language}, mapping each numbered note you edited the manuscript for (1-based) to the edits you made for it, in this JSON shape:
+{"links":[{"note":1,"edits":[{"file":"relative/path.tex","text":"distinctive substring of your new or inserted text"}]}]}
+For a pure deletion, use {"file":"relative/path.tex","removed":"distinctive substring removed from the original file"} instead of text. Include every edited note, especially edits in a different line, paragraph, or file from the marked passage. Omit notes answered in chat without editing the manuscript. Use repository-relative paths with forward slashes. This block is application metadata hidden from the author.`;
+}
+
+const fenceLine = /^ {0,3}(`{3,}|~{3,})([^\r\n]*)/;
+
+function normalizeFilePath(value: unknown): string | null {
+  if (typeof value !== 'string') return null;
+  const normalized = value.trim().replace(/\\/g, '/').replace(/^(?:\.\/)+/, '');
+  if (!normalized || normalized.length > 500 || normalized.includes('\0') || normalized.startsWith('/')) return null;
+  if (normalized.split('/').some(part => !part || part === '.' || part === '..')) return null;
+  return normalized;
+}
+
+function validSnippet(value: unknown): string | undefined {
+  if (typeof value !== 'string') return undefined;
+  if (!value.trim() || value.length > 20000 || value.includes('\0')) return undefined;
+  return value;
+}
+
+function validEdit(edit: any): DeclaredNoteLinkEdit | null {
+  const file = normalizeFilePath(edit?.file);
+  if (!file) return null;
+  const text = validSnippet(edit?.text);
+  const removed = validSnippet(edit?.removed);
+  if (!text && !removed) return null;
+  return { file, ...(text ? { text } : {}), ...(removed ? { removed } : {}) };
+}
+
+function linksObject(text: string) {
+  try {
+    const value = JSON.parse(text);
+    return Object.keys(value).length === 1 && Array.isArray(value.links) && value.links.every((entry: any) =>
+      Number.isInteger(entry?.note) && Array.isArray(entry.edits)
+      && entry.edits.every((edit: any) => typeof edit?.file === 'string' && (typeof edit?.text === 'string' || typeof edit?.removed === 'string')));
+  } catch { return false; }
+}
+
+function objectEnd(text: string, start: number) {
+  let depth = 0, quoted = false;
+  for (let i = start; i < text.length; i++) {
+    const char = text[i];
+    if (quoted && char === '\\') i++;
+    else if (char === '"') quoted = !quoted;
+    else if (!quoted && (char === '{' || char === '[')) depth++;
+    else if (!quoted && (char === '}' || char === ']') && --depth === 0) return i + 1;
+  }
+  return -1;
+}
+
+function unmarkedLinks(text: string, streaming: boolean) {
+  let summary = '', cursor = 0, hidden = false;
+  const payloads: string[] = [];
+  const objects = /^[ \t]*[[{]/gm;
+  for (let match; (match = objects.exec(text));) {
+    const start = objects.lastIndex - 1;
+    const tail = text.slice(start);
+    const prefix = tail.slice(0, 80).replace(/\s/g, '');
+    const possible = /^\{\s*"links"\s*:/.test(tail) || (streaming && '{"links":'.startsWith(prefix));
+    if (!possible && !/^\{\s*["}]|^\[\s*(?:["{[\]0-9-]|true|false|null)/.test(tail)) continue;
+    const end = objectEnd(text, start);
+    if (!possible) {
+      if (end === -1) continue;
+      objects.lastIndex = end;
+      continue;
+    }
+    const candidate = end === -1 ? tail : text.slice(start, end);
+    if (end === -1 ? streaming || /^\{\s*"links"\s*:\s*\[\s*\{\s*"note"\s*:\s*\d+[\s\S]*?"edits"\s*:\s*\[/.test(candidate) : linksObject(candidate)) {
+      hidden = true;
+      summary += text.slice(cursor, match.index);
+      cursor = end === -1 ? text.length : end;
+      if (end !== -1) payloads.push(candidate);
+    }
+    if (end === -1) break;
+    objects.lastIndex = end;
+  }
+  return { summary: hidden ? (summary + text.slice(cursor)) : text, payloads, hidden };
+}
+
+function scanNoteLinks(text: string, streaming: boolean) {
+  if (!/[`~{]/.test(text)) return { summary: text, payloads: [] as string[] };
+  let summary = '', hidden = false, plain = '';
+  const payloads: string[] = [];
+  let fence: { delimiter: string; lang: string; opener: string; body: string } | undefined;
+  const flushPlain = (live: boolean) => {
+    const result = unmarkedLinks(plain, live);
+    summary += result.summary; payloads.push(...result.payloads); hidden ||= result.hidden; plain = '';
+  };
+  const close = (closing: string) => {
+    if (!fence) return;
+    const { lang, opener, body } = fence;
+    if (lang === language) { hidden = true; if (closing || !streaming) payloads.push(body); }
+    else if (lang.toLowerCase() === 'json' || !lang) {
+      const candidate = !closing && streaming ? body.replace(/(?:^|\n) {0,3}[`~]{1,2}$/, '') : body;
+      const result = unmarkedLinks(candidate, !closing && streaming);
+      if (result.hidden && !result.summary.trim()) { hidden = true; payloads.push(...result.payloads); }
+      else if (!closing && streaming && !candidate.trim()) hidden = true;
+      else summary += opener + body + closing;
+    } else summary += opener + body + closing;
+    fence = undefined;
+  };
+  for (const line of text.match(/[^\n]*\n|[^\n]+$/g) || []) {
+    const content = line.replace(/\r?\n$/, ''), opening = content.match(fenceLine);
+    if (fence) {
+      if (opening && opening[1][0] === fence.delimiter[0] && opening[1].length >= fence.delimiter.length && !opening[2].trim()) close(line);
+      else fence.body += line;
+      continue;
+    }
+    const partial = streaming && !line.endsWith('\n') && content.match(/^ {0,3}(?:`+|~+)[ \t]*([a-z-]*)$/i);
+    if (partial && (language.startsWith(partial[1]) || 'json'.startsWith(partial[1].toLowerCase()))) { hidden = true; continue; }
+    if (opening && (opening[1][0] === '~' || !opening[2].includes('`'))) {
+      flushPlain(false);
+      fence = { delimiter: opening[1], lang: opening[2].trim().split(/[ \t]+/, 1)[0], opener: line, body: '' };
+    } else plain += line;
+  }
+  if (fence) close('');
+  else flushPlain(streaming);
+  return { summary: hidden ? summary.trimEnd() : summary, payloads };
+}
+
+export function noteLinksSummary(text: string, streaming = false) {
+  return scanNoteLinks(text, streaming).summary;
+}
+
+/** Hide all Papilot application metadata blocks (note options and note links) from assistant chat text. */
+export function assistantSummary(text: string, streaming = false) {
+  return noteLinksSummary(noteOptionsSummary(text, streaming), streaming);
+}
+
+export function mergeDeclaredNoteLinks(...groups: DeclaredNoteLink[][]): DeclaredNoteLink[] {
+  const byNote = new Map<number, { edits: DeclaredNoteLinkEdit[]; seen: Set<string> }>();
+  for (const group of groups) {
+    for (const entry of group) {
+      let bucket = byNote.get(entry.note);
+      if (!bucket) { bucket = { edits: [], seen: new Set() }; byNote.set(entry.note, bucket); }
+      for (const edit of entry.edits) {
+        if (bucket.edits.length >= 64) break;
+        const key = JSON.stringify([edit.file, edit.text ?? '', edit.removed ?? '']);
+        if (bucket.seen.has(key)) continue;
+        bucket.seen.add(key);
+        bucket.edits.push(edit);
+      }
+    }
+  }
+  return [...byNote.entries()].sort((a, b) => a[0] - b[0]).map(([note, { edits }]) => ({ note, edits }));
+}
+
+export function readDeclaredNoteLinks(text: string, count: number): DeclaredNoteLink[] {
+  if (count <= 0 || text.length > 1024 * 1024) return [];
+  const { payloads } = scanNoteLinks(text, false);
+  const parsed: DeclaredNoteLink[] = [];
+  for (const payload of payloads) {
+    let value: any;
+    try { value = JSON.parse(payload); } catch { continue; }
+    if (!Array.isArray(value?.links)) continue;
+    for (const entry of value.links) {
+      if (!Number.isInteger(entry?.note) || entry.note < 1 || entry.note > count || !Array.isArray(entry.edits)) continue;
+      const edits = entry.edits.slice(0, 64).map(validEdit).filter((edit: DeclaredNoteLinkEdit | null): edit is DeclaredNoteLinkEdit => edit !== null);
+      if (edits.length) parsed.push({ note: entry.note, edits });
+    }
+  }
+  return mergeDeclaredNoteLinks(parsed);
+}
+
+function narrowWindow(source: string, at: number, radius = 12): string {
+  let lo = Math.max(0, at - radius), hi = Math.min(source.length, at + radius);
+  while (lo > 0 && /[\p{L}\p{N}_]/u.test(source[lo - 1])) lo--;
+  while (hi < source.length && /[\p{L}\p{N}_]/u.test(source[hi])) hi++;
+  return source.slice(lo, hi).trim();
+}
+
+/** Extract narrow fallback edit anchors from prepared note options, using only the varied spans of `find` vs `replace` (or a tight local window for pure insertions) so surrounding disambiguation context cannot cross-contaminate neighboring notes. */
+export function declaredLinksFromOptions(options: PreparedNoteOptions[] | undefined): DeclaredNoteLink[] {
+  if (!options?.length) return [];
+  const links: DeclaredNoteLink[] = [];
+  for (const entry of options) {
+    if (!Number.isInteger(entry?.note) || entry.note < 1) continue;
+    const edits: DeclaredNoteLinkEdit[] = [];
+    for (const option of entry.options || []) {
+      for (const edit of option.edits || []) {
+        const snippets: string[] = [];
+        if (typeof edit.find === 'string' && typeof edit.replace === 'string') {
+          for (const [, a, b] of textEdits(edit.find, edit.replace)) {
+            const varied = edit.find.slice(a, b).trim();
+            if (varied) snippets.push(varied);
+            else {
+              const local = narrowWindow(edit.find, a);
+              if (local) snippets.push(local);
+            }
+          }
+        }
+        if (!snippets.length && typeof edit.find === 'string') snippets.push(edit.find);
+        for (const snippet of snippets) {
+          const clean = validEdit({ file: edit.file, text: snippet });
+          if (clean) edits.push(clean);
+        }
+      }
+    }
+    if (edits.length) links.push({ note: entry.note, edits });
+  }
+  return mergeDeclaredNoteLinks(links);
+}
+
+/** Derive declared links directly from a single-note worker's exact file diff (used by Collaboration mode assign/race clusters). */
+export function declaredLinksFromDiff(note: number, base: Record<string, string>, updated: Record<string, string>): DeclaredNoteLink[] {
+  if (!Number.isInteger(note) || note < 1) return [];
+  const edits: DeclaredNoteLinkEdit[] = [];
+  for (const [file, next] of Object.entries(updated)) {
+    const prev = base[file] ?? '';
+    if (prev === next) continue;
+    for (const [, a, b, x, y] of textEdits(prev, next)) {
+      const added = next.slice(x, y).trim();
+      const removed = prev.slice(a, b).trim();
+      const clean = validEdit({ file, ...(added ? { text: added } : {}), ...(removed ? { removed } : {}) });
+      if (clean) edits.push(clean);
+    }
+  }
+  return edits.length ? mergeDeclaredNoteLinks([{ note, edits }]) : [];
+}

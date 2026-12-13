@@ -1,0 +1,221 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { EventEmitter } from 'node:events';
+import { Store } from '../src/server/store.ts';
+import { Workspace } from '../src/server/workspace.ts';
+import { Codex } from '../src/server/codex.ts';
+import type { ReviewClient } from '../src/server/review.ts';
+import {
+  assistantSummary,
+  declaredLinksFromDiff,
+  declaredLinksFromOptions,
+  mergeDeclaredNoteLinks,
+  noteLinksInstructions,
+  noteLinksSummary,
+  readDeclaredNoteLinks,
+} from '../src/server/note-links.ts';
+
+test('noteLinksInstructions describes the papilot-note-links block clearly', () => {
+  const prompt = noteLinksInstructions();
+  assert.match(prompt, /papilot-note-links/);
+  assert.match(prompt, /"links"/);
+  assert.match(prompt, /"removed"/);
+});
+
+test('noteLinksSummary and assistantSummary strip fenced, json, unmarked, and streaming metadata blocks', () => {
+  const fenced = 'Updated the table and bibliography.\n\n```papilot-note-links\n{"links":[{"note":1,"edits":[{"file":"tables/results.tex","text":"ImageNet"}]}]}\n```';
+  assert.equal(noteLinksSummary(fenced), 'Updated the table and bibliography.');
+
+  const both = 'Done.\n\n```papilot-note-options\n{"notes":[{"note":1,"current":{"label":"Concise","reason":"Direct."},"options":[{"label":"Fuller","reason":"Adds context.","edits":[{"file":"main.tex","find":"efficient","replace":"highly efficient"}]}]}]}\n```\n\n```papilot-note-links\n{"links":[{"note":1,"edits":[{"file":"main.tex","text":"efficient"}]}]}\n```';
+  assert.equal(assistantSummary(both), 'Done.');
+
+  const jsonFenced = 'Revised.\n\n```json\n{"links":[{"note":1,"edits":[{"file":"refs.bib","text":"@article{smith2026"}]}]}\n```';
+  assert.equal(noteLinksSummary(jsonFenced), 'Revised.');
+
+  const unmarked = 'Revised.\n\n{"links":[{"note":1,"edits":[{"file":"refs.bib","text":"@article{smith2026"}]}]}';
+  assert.equal(noteLinksSummary(unmarked), 'Revised.');
+
+  const emptyLinks = 'Answered in chat.\n\n{"links":[]}';
+  assert.equal(noteLinksSummary(emptyLinks), 'Answered in chat.');
+
+  // Unclosed fence at EOF is still stripped AND parsed on finalized replies.
+  const unclosed = 'Updated.\n\n```papilot-note-links\n{"links":[{"note":1,"edits":[{"file":"main.tex","text":"updated"}]}]}\n';
+  assert.equal(noteLinksSummary(unclosed, false), 'Updated.');
+  assert.deepEqual(readDeclaredNoteLinks(unclosed, 1), [{ note: 1, edits: [{ file: 'main.tex', text: 'updated' }] }]);
+
+  // An unclosed math interval line like [0, 1) must not abort scanning later unmarked links.
+  const withInterval = 'The bound holds on\n[0, 1) for all runs.\n\n{"links":[{"note":1,"edits":[{"file":"main.tex","text":"all runs"}]}]}';
+  assert.equal(noteLinksSummary(withInterval), 'The bound holds on\n[0, 1) for all runs.');
+  assert.deepEqual(readDeclaredNoteLinks(withInterval, 1), [{ note: 1, edits: [{ file: 'main.tex', text: 'all runs' }] }]);
+
+  const ordinaryJson = 'Example output:\n\n```json\n{"accuracy":0.95,"dataset":"ImageNet"}\n```';
+  assert.equal(noteLinksSummary(ordinaryJson), ordinaryJson, 'ordinary JSON must stay visible');
+
+  // Partial fences while streaming must not flicker into the chat.
+  assert.equal(assistantSummary('Revised.\n\n```papilot-note-l', true), 'Revised.');
+  assert.equal(assistantSummary('Revised.\n\n```papilot-note-links\n{"links":[{"note":1', true), 'Revised.');
+  assert.equal(assistantSummary('Revised.\n\n{"links":[{"note":1', true), 'Revised.');
+});
+
+test('readDeclaredNoteLinks validates, normalizes, and merges edits across blocks', () => {
+  const text = [
+    'Summary.',
+    '```papilot-note-links',
+    JSON.stringify({
+      links: [
+        {
+          note: 1,
+          edits: [
+            { file: './sections\\method.tex', text: 'four datasets including ImageNet' },
+            { file: 'sections/method.tex', text: 'four datasets including ImageNet' },
+            { file: '../escape.tex', text: 'should be ignored' },
+            { file: 'refs.bib', removed: 'old_key' },
+          ],
+        },
+        { note: 99, edits: [{ file: 'main.tex', text: 'out of range' }] },
+        { note: 2, edits: [{ file: 'main.tex', text: '   ' }] },
+      ],
+    }),
+    '```',
+    '```papilot-note-links',
+    JSON.stringify({
+      links: [
+        { note: 1, edits: [{ file: 'tables/main.tex', text: '96.2\\%' }] },
+      ],
+    }),
+    '```',
+  ].join('\n');
+
+  assert.deepEqual(readDeclaredNoteLinks(text, 2), [
+    {
+      note: 1,
+      edits: [
+        { file: 'sections/method.tex', text: 'four datasets including ImageNet' },
+        { file: 'refs.bib', removed: 'old_key' },
+        { file: 'tables/main.tex', text: '96.2\\%' },
+      ],
+    },
+  ]);
+
+  assert.deepEqual(readDeclaredNoteLinks('No block here.', 3), []);
+  assert.deepEqual(mergeDeclaredNoteLinks(
+    [{ note: 2, edits: [{ file: 'b.tex', text: 'two' }] }],
+    [{ note: 1, edits: [{ file: 'a.tex', text: 'one' }] }],
+  ), [
+    { note: 1, edits: [{ file: 'a.tex', text: 'one' }] },
+    { note: 2, edits: [{ file: 'b.tex', text: 'two' }] },
+  ]);
+});
+
+test('declaredLinksFromOptions extracts narrow varied spans without leaking surrounding context', () => {
+  const links = declaredLinksFromOptions([
+    {
+      note: 2,
+      current: { label: 'Main', reason: 'Direct.' },
+      options: [
+        {
+          label: 'Alt',
+          reason: 'Shorter.',
+          edits: [{ file: './paper/intro.tex', find: 'The model is highly efficient and the estimates are robust.', replace: 'The model is fast and the estimates are robust.' }],
+        },
+      ],
+    },
+  ]);
+  assert.deepEqual(links, [{ note: 2, edits: [{ file: 'paper/intro.tex', text: 'highly efficient' }] }]);
+
+  // Pure-insertion alternative extracts a narrow window around the insertion point, not the whole sentence.
+  const insertionLinks = declaredLinksFromOptions([
+    {
+      note: 1,
+      current: { label: 'Main', reason: 'Direct.' },
+      options: [
+        {
+          label: 'Fuller',
+          reason: 'Clarifies.',
+          edits: [{ file: 'main.tex', find: 'The model is efficient and the estimates in Table 2 are completely robust across seeds.', replace: 'The model is highly efficient and the estimates in Table 2 are completely robust across seeds.' }],
+        },
+      ],
+    },
+  ]);
+  assert.equal(insertionLinks.length, 1);
+  assert.ok(insertionLinks[0].edits[0].text!.includes('efficient'));
+  assert.ok(!insertionLinks[0].edits[0].text!.includes('robust'), 'must not leak neighboring edits into the anchor');
+
+  // declaredLinksFromDiff extracts exact changed spans for single-note collaboration clusters.
+  assert.deepEqual(
+    declaredLinksFromDiff(1, { 'main.tex': 'Old wording.' }, { 'main.tex': 'New wording.' }),
+    [{ note: 1, edits: [{ file: 'main.tex', text: 'New', removed: 'Old' }] }],
+  );
+});
+
+test('workspace keeps run.prompt clean, appends note-link instructions on dispatch, hides the block from chat, and saves declared links', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'papilot-note-links-'));
+  const store = new Store(path.join(dir, 'state.sqlite'));
+  const sentPrompts: string[] = [];
+  const codex = Object.assign(new EventEmitter(), {
+    ready: true,
+    request: async (method: string, params: any) => {
+      if (method === 'thread/resume' || method === 'thread/start') return { thread: { id: 'thread-1' } };
+      if (method === 'turn/start') {
+        sentPrompts.push(params.input?.[0]?.text || '');
+        return { turn: { id: 'turn-1' } };
+      }
+      return {};
+    },
+  }) as unknown as Codex;
+  const workspace = new Workspace(store, codex, async () => ({ url: 'http://127.0.0.1:0', get: async () => ({}), post: async () => ({}) }) as unknown as ReviewClient);
+  try {
+    store.saveProject({ id: 'p1', name: 'Paper', path: dir, createdAt: 1 });
+    store.saveTask({
+      id: 't1', projectId: 'p1', name: 'p-t1', title: 'Revise', instructions: '', worktree: dir,
+      threadId: 'thread-1', turnId: null, agent: 'codex', model: null, effort: null, status: 'idle',
+      createdAt: 1, updatedAt: 1, feedbackCursor: 0, error: null, review: null,
+    });
+    const notes = [{ where: 'Page 1 · intro.tex line 1', quote: 'our method', comment: 'Add citation in refs.bib.' }];
+    (codex as any).ready = false;
+    const run = await workspace.enqueue('t1', 'Please fix this.', 'req-links', false, { reviewNotes: notes });
+    assert.equal(run.noteLinksRequested, true);
+    assert.doesNotMatch(run.prompt, /papilot-note-links/, 'persisted run.prompt must stay free of transport instructions');
+
+    // Plain message without notes must not request note links.
+    store.saveRun({ ...run, status: 'completed' });
+    const plain = await workspace.enqueue('t1', 'Explain the method.', 'req-plain', false);
+    assert.equal(plain.noteLinksRequested, undefined);
+    assert.doesNotMatch(plain.prompt, /papilot-note-links/);
+
+    // Verify startRun appends noteLinksInstructions to the dispatched prompt.
+    (codex as any).ready = true;
+    store.saveRun({ ...run, status: 'queued' });
+    (workspace as any).active.set('t1', run);
+    await (workspace as any).startRun(run);
+    assert.equal(sentPrompts.length, 1);
+    assert.match(sentPrompts[0], /papilot-note-links/);
+
+    // Simulate streaming and completing the turn for `run`.
+    (workspace as any).active.set('t1', run);
+    store.updateTask('t1', { status: 'running', turnId: 'turn-1' });
+    const links = [{ note: 1, edits: [{ file: 'refs.bib', text: '@article{smith2026' }] }];
+    const reply = 'Added the missing reference.\n\n```papilot-note-links\n' + JSON.stringify({ links }) + '\n```';
+    const params = { threadId: 'thread-1', turnId: 'turn-1', itemId: 'msg-1' };
+    await (workspace as any).notification({ method: 'item/agentMessage/delta', params: { ...params, delta: reply.slice(0, 40) } });
+    await (workspace as any).notification({ method: 'item/agentMessage/delta', params: { ...params, delta: reply.slice(40) } });
+    (workspace as any).flush();
+    assert.equal(store.items('t1').find(item => item.type === 'assistant')?.text, 'Added the missing reference.');
+    await (workspace as any).notification({ method: 'item/completed', params: { ...params, item: { id: 'msg-1', type: 'agentMessage', text: reply } } });
+    let publishedLinks: unknown;
+    workspace.publish = async (_id, submitted) => { publishedLinks = submitted?.noteLinks; };
+    await (workspace as any).notification({ method: 'turn/completed', params: { threadId: 'thread-1', turn: { id: 'turn-1', status: 'completed' } } });
+    assert.deepEqual(publishedLinks, links);
+    assert.deepEqual(store.runByKey('req-links')?.noteLinks, links);
+    const assistant = store.items('t1').find(item => item.type === 'assistant')!;
+    assert.equal(assistant.text, 'Added the missing reference.');
+    assert.equal(assistant.rawText, reply);
+  } finally {
+    await workspace.close();
+    store.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

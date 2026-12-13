@@ -109,7 +109,8 @@ export async function noteOptionContext(store: Store, task: Task, key: string, c
   };
   const cacheKey = noteOptionsKey(task.id, key, note.round);
   let cached = store.preference<NoteOptions>(cacheKey);
-  const origin = store.runs().find(run => run.id === note.itemId)?.noteRounds?.[note.index];
+  const run = store.runs().find(run => run.id === note.itemId);
+  const origin = run?.noteRounds?.[note.index] ?? (run?.reviewRound && run.reviewRound < note.round ? run.reviewRound : undefined);
   if (!cached && origin) for (let number = note.round - 1; number >= origin; number--) {
     const previous = store.preference<NoteOptions>(noteOptionsKey(task.id, key, number));
     if (!previous) continue;

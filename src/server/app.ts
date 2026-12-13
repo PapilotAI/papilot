@@ -48,7 +48,7 @@ import type { SourceFileRead } from '../../engine/src/types.ts';
 import { parseGroupInstructions } from '../note-groups.ts';
 import { noteOptionContext, noteOptionsKey, replacesProposal } from './note-options.ts';
 import { notesForRejection, taskNoteResults } from './note-results.ts';
-import { noteOptionsSummary } from './prepared-note-options.ts';
+import { assistantSummary } from './note-links.ts';
 import type { Updates } from './updates.ts';
 import { Diagnostics } from './diagnostics.ts';
 import { attachmentIds } from './attachments.ts';
@@ -881,7 +881,7 @@ export async function buildApp(options: AppOptions) {
     const result = store.itemsSince(request.params.id, typeof request.query.since === 'string' ? request.query.since : undefined);
     return { ...result, items: result.items.map(({ rawText: _, ...item }) =>
       item.type === 'assistant' || item.type === 'reviewOutput'
-        ? { ...item, text: noteOptionsSummary(item.text, item.status === 'inProgress') }
+        ? { ...item, text: assistantSummary(item.text, item.status === 'inProgress') }
         : item) };
   });
   const returnedAnnotationId = (task: string, note: string) => 'returned-' + createHash('sha256').update(JSON.stringify([task, note])).digest('hex').slice(0, 40);

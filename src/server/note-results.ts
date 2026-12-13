@@ -1,5 +1,6 @@
-import type { NoteChange, NoteResult, NoteSummary, Run, Task, TimelineItem } from '../shared.ts';
+import type { DeclaredNoteLinkEdit, NoteChange, NoteResult, NoteSummary, Run, Task, TimelineItem } from '../shared.ts';
 import { noteAnchor, readNotesInstructions } from '../notes.ts';
+import { declaredLinksFromOptions } from './note-links.ts';
 import { taskRoute, type ReviewClient } from './review.ts';
 import type { Op } from '../../engine/src/types.ts';
 
@@ -39,12 +40,18 @@ const renderedQuote = (strips: NoteStrip[] | undefined, quote: string) => normal
 const GENERATED = '\x01';
 const normalize = (text: string) => text.normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{N}]/gu, '');
 
+const MARKDOWN_FILE = /\.(?:md|markdown)$/i;
+const TYPST_FILE = /\.typ$/i;
+
 // Project printable arguments to source offsets. Unknown commands and their
-// arguments remain boundaries. Citations and inline math can only stand for
-// generated text when the actual PDF and a source location corroborate it.
-function quoteSource(text: string, start: number, literalMath = false): { normalized: string; letters: number[]; ends: number[]; hasMath: boolean } {
+// arguments remain boundaries. Citations, cross-references and inline math
+// can only stand for generated text when the actual PDF and a source location
+// corroborate it.
+function quoteSource(text: string, start: number, literalMath = false, file = ''): { normalized: string; letters: number[]; ends: number[]; hasMath: boolean } {
   const letters: number[] = [];
   const ends: number[] = [];
+  const markdown = MARKDOWN_FILE.test(file);
+  const typst = TYPST_FILE.test(file);
   let normalized = '', hasMath = false;
   const marker = (value: string, offset: number) => {
     normalized += value;
@@ -53,7 +60,7 @@ function quoteSource(text: string, start: number, literalMath = false): { normal
   };
   const nextGroup = (offset: number) => offset + (text.slice(offset).match(/^\s*/)?.[0].length || 0);
   const groupEnd = (offset: number) => {
-    const open = text[offset], close = open === '{' ? '}' : ']';
+    const open = text[offset], close = open === '{' ? '}' : open === '(' ? ')' : ']';
     let depth = 1, i = offset + 1;
     for (; i < text.length; i++) {
       if (text[i] === '\\') { i++; continue; }
@@ -62,15 +69,113 @@ function quoteSource(text: string, start: number, literalMath = false): { normal
     }
     return text.length;
   };
+  const appendNormalized = (value: string, from: number, spanLength: number) => {
+    const part = normalize(value);
+    normalized += part;
+    for (let j = 0; j < part.length; j++) {
+      letters.push(start + from);
+      ends.push(start + from + spanLength);
+    }
+  };
   for (let i = 0; i < text.length;) {
-    if (text[i] === '%') { marker('\0', i); const end = text.indexOf('\n', i); i = end < 0 ? text.length : end + 1; continue; }
-    const math = text[i] === '$' && text[i - 1] !== '$' ? text.slice(i).match(/^\$(?!\$)(?:\\[^\n]|[^$\\\n])+\$/)?.[0]
-      : text.startsWith('\\(', i) ? text.slice(i).match(/^\\\((?:\\(?!\))[^\n]|[^\\\n])*\\\)/)?.[0] : undefined;
+    if (!markdown && !typst && text[i] === '%') { marker('\0', i); const end = text.indexOf('\n', i); i = end < 0 ? text.length : end + 1; continue; }
+    if ((markdown || typst) && text[i] === '`') {
+      const fence = text.slice(i).match(/^`+/)![0];
+      const close = text.indexOf(fence, i + fence.length);
+      if (close > i) {
+        const end = close + fence.length;
+        for (let k = i + fence.length; k < close;) {
+          const ch = String.fromCodePoint(text.codePointAt(k)!);
+          appendNormalized(ch, k, ch.length);
+          k += ch.length;
+        }
+        i = end;
+        continue;
+      }
+    }
+    if ((markdown || typst) && text[i] === '\\' && i + 1 < text.length && text[i + 1] !== '\n') {
+      const escaped = String.fromCodePoint(text.codePointAt(i + 1)!);
+      appendNormalized(escaped, i, 1 + escaped.length);
+      i += 1 + escaped.length;
+      continue;
+    }
+    if (typst && text.startsWith('//', i) && text[i - 1] !== ':') { marker('\0', i); const end = text.indexOf('\n', i); i = end < 0 ? text.length : end + 1; continue; }
+    if (typst && text.startsWith('/*', i)) { marker('\0', i); const end = text.indexOf('*/', i + 2); i = end < 0 ? text.length : end + 2; continue; }
+    if (markdown && (text[i] === '[' || (text[i] === '!' && text[i + 1] === '['))) {
+      const open = text[i] === '!' ? i + 1 : i;
+      const close = groupEnd(open);
+      if (close <= text.length && text[close - 1] === ']' && text[close] === '(') {
+        const urlEnd = groupEnd(close);
+        if (urlEnd <= text.length && text[urlEnd - 1] === ')') {
+          const inner = quoteSource(text.slice(open + 1, close - 1), start + open + 1, literalMath, file);
+          normalized += inner.normalized;
+          for (let offset = 0; offset < inner.letters.length; offset++) {
+            letters.push(inner.letters[offset]);
+            ends.push(inner.ends[offset]);
+          }
+          hasMath ||= inner.hasMath;
+          i = urlEnd;
+          continue;
+        }
+      }
+    }
+    if (typst && text[i] === '@' && (i === 0 || !/[\p{L}\p{N}_]/u.test(text[i - 1]))) {
+      const ref = text.slice(i).match(/^@[A-Za-z0-9_.:-]+/)?.[0];
+      if (ref) {
+        marker(GENERATED, i);
+        i += ref.length;
+        ends[ends.length - 1] = start + i;
+        continue;
+      }
+    }
+    if (typst && text[i] === '#') {
+      const cmd = text.slice(i).match(/^#([a-zA-Z_][a-zA-Z0-9_-]*)/);
+      if (cmd) {
+        const offset = i, name = cmd[1];
+        let cursor = i + cmd[0].length;
+        if (/^(?:h|v)$/.test(name) && text[cursor] === '(') {
+          i = groupEnd(cursor);
+          continue;
+        }
+        if (/^(?:emph|strong|underline|smallcaps|highlight|strike|sub|super|text|link|heading|caption|footnote)$/.test(name)) {
+          const body = text[cursor] === '(' ? groupEnd(cursor) : cursor;
+          if (text[body] === '[') {
+            const close = groupEnd(body);
+            const innerEnd = text[close - 1] === ']' ? close - 1 : close;
+            const inner = quoteSource(text.slice(body + 1, innerEnd), start + body + 1, literalMath, file);
+            normalized += inner.normalized;
+            for (let k = 0; k < inner.letters.length; k++) {
+              letters.push(inner.letters[k]);
+              ends.push(inner.ends[k]);
+            }
+            hasMath ||= inner.hasMath;
+            i = close;
+            continue;
+          }
+        }
+        if (/^(?:cite|ref)$/.test(name) && text[cursor] === '(') {
+          marker(GENERATED, offset);
+          i = groupEnd(cursor);
+          ends[ends.length - 1] = start + i;
+          continue;
+        }
+        if (text[cursor] === '(' || text[cursor] === '[') {
+          marker('\0', offset);
+          while (text[cursor] === '(' || text[cursor] === '[') cursor = groupEnd(cursor);
+          i = cursor;
+          ends[ends.length - 1] = start + i;
+          continue;
+        }
+      }
+    }
+    const math = text[i] === '$' && text[i - 1] !== '$'
+      ? text.slice(i).match(markdown ? /^\$(?!\$|\s)(?:\\[^\n]|[^$\\\n])+(?<!\s)\$(?!\d)/ : /^\$(?!\$)(?:\\[^\n]|[^$\\\n])+\$/)?.[0]
+      : !markdown && !typst && text.startsWith('\\(', i) ? text.slice(i).match(/^\\\((?:\\(?!\))[^\n]|[^\\\n])*\\\)/)?.[0] : undefined;
     if (math) {
       hasMath = true;
       if (literalMath) {
         const delimiter = text[i] === '$' ? 1 : 2;
-        const expression = quoteSource(math.slice(delimiter, -delimiter), start + i + delimiter, true);
+        const expression = quoteSource(math.slice(delimiter, -delimiter), start + i + delimiter, true, file);
         normalized += expression.normalized;
         for (let offset = 0; offset < expression.letters.length; offset++) {
           letters.push(expression.letters[offset]);
@@ -83,34 +188,38 @@ function quoteSource(text: string, start: number, literalMath = false): { normal
       i += math.length;
       continue;
     }
-    if (text[i] === '\\') {
+    if (!markdown && !typst && text[i] === '\\') {
       const offset = i, command = text.slice(i).match(/^\\(?:[a-zA-Z@]+\*?|[^])/u)?.[0] || '\\';
       i += command.length;
-      if (/^\\[%&#_$^~{}]$/.test(command)) continue;
-      if (/^\\(?:emph|textbf|textit|textrm|textsf|texttt|textsc|textsl|textup|textnormal|underline|mbox)$/.test(command) && text[nextGroup(i)] === '{') continue;
-      if (/^\\(?:part|chapter|section|subsection|subsubsection|paragraph|subparagraph|title|caption|href)\*?$/.test(command)) {
+      if (/^\\[%&#_$^~{} ,;:!\-\\]$/.test(command)) {
+        if (command === '\\\\' && text[nextGroup(i)] === '[') i = groupEnd(nextGroup(i));
+        continue;
+      }
+      if (/^\\(?:emph|textbf|textit|textrm|textsf|texttt|textsc|textsl|textup|textnormal|underline|mbox|hl|sout|uline|uwave|url|nolinkurl|text|mathrm|mathbf|mathit|mathsf|mathtt|mathcal|mathbb|mathfrak|mathscr|boldsymbol|bm|operatorname|footnote)$/.test(command) && text[nextGroup(i)] === '{') continue;
+      if (/^\\(?:part|chapter|section|subsection|subsubsection|paragraph|subparagraph|title|caption|href|textcolor|colorbox)\*?$/.test(command)) {
         let arg = nextGroup(i);
         if (text[arg] === '[') arg = nextGroup(groupEnd(arg));
-        if (command === '\\href' && text[arg] === '{') arg = nextGroup(groupEnd(arg));
+        if (/^\\(?:href|textcolor|colorbox)$/.test(command) && text[arg] === '{') arg = nextGroup(groupEnd(arg));
         if (text[arg] === '{') { i = arg + 1; continue; }
       }
-      const generated = /^\\(?:cite|citep|citet|parencite|textcite|autocite)\*?$/.test(command);
+      const generated = /^\\(?:cite|citep|citet|parencite|textcite|autocite|footcite|fullcite|nocite|citeauthor|citeyear|citealp|citealt|ref|eqref|pageref|autoref|nameref|cref|Cref|vref|Vref|fref|Fref|SI|qty|num|ang|unit)\*?$/.test(command);
+      const twoArgGenerated = /^\\(?:SI|qty)$/.test(command);
       marker(generated ? GENERATED : '\0', offset);
+      let braces = 0;
       for (;;) {
         const next = nextGroup(i);
         if (text[next] !== '{' && text[next] !== '[') break;
         i = groupEnd(next);
-        if (generated && text[next] === '{') break;
+        if (text[next] === '{') {
+          braces++;
+          if (generated && braces >= (twoArgGenerated ? 2 : 1)) break;
+        }
       }
       ends[ends.length - 1] = start + i;
       continue;
     }
-    const char = String.fromCodePoint(text.codePointAt(i)!), part = normalize(char);
-    normalized += part;
-    for (let j = 0; j < part.length; j++) {
-      letters.push(start + i);
-      ends.push(start + i + char.length);
-    }
+    const char = String.fromCodePoint(text.codePointAt(i)!);
+    appendNormalized(char, i, char.length);
     i += char.length;
   }
   return { normalized, letters, ends, hasMath };
@@ -169,10 +278,10 @@ function sourceQuote(note: NoteSummary, unit: NoteUnit, proposed: boolean, inPdf
   if (!unit.text_ops?.length || !context || !note.quote.trim()) return undefined;
   const quote = normalize(note.quote);
   if (!quote) return null;
-  const { text, start } = context, source = quoteSource(text, start);
+  const { text, start } = context, source = quoteSource(text, start, false, unit.file);
   // Simple mathematics can reproduce the PDF selection literally, down to
   // an individual operand. Opaque commands still cannot supply a match.
-  const { normalized, letters, ends } = inPdf && source.hasMath ? quoteSource(text, start, true) : source;
+  const { normalized, letters, ends } = (inPdf || MARKDOWN_FILE.test(unit.file)) && source.hasMath ? quoteSource(text, start, true, unit.file) : source;
   let occurrences: QuoteRange[] = [];
   for (let at = normalized.indexOf(quote); at >= 0; at = normalized.indexOf(quote, at + 1)) {
     occurrences.push({ low: letters[at], high: ends[at + quote.length - 1] });
@@ -197,7 +306,160 @@ function sourceQuote(note: NoteSummary, unit: NoteUnit, proposed: boolean, inPdf
 const touchesQuote = ({ low, high }: QuoteRange, a: number, b: number) =>
   a === b ? low <= a && a <= high : a < high && b > low;
 
-export function matchNoteChanges(note: NoteSummary, detail: NoteRound, decisions: Record<string, string>, continued?: Set<string>): NoteChange[] {
+function normalizedIndex(text: string) {
+  let normalized = '';
+  const starts: number[] = [], ends: number[] = [];
+  for (let i = 0; i < text.length;) {
+    const char = String.fromCodePoint(text.codePointAt(i)!), part = normalize(char);
+    normalized += part;
+    for (let j = 0; j < part.length; j++) {
+      starts.push(i);
+      ends.push(i + char.length);
+    }
+    i += char.length;
+  }
+  return { normalized, starts, ends };
+}
+
+function unitProposedContext(unit: NoteUnit, fileUnits: NoteUnit[] = [unit]): { text: string; span: [number, number] } | null {
+  if (unit.new_context && unit.text_ops?.length) {
+    const first = unit.text_ops[0][3] - unit.new_context.start;
+    const last = unit.text_ops.at(-1)![4] - unit.new_context.start;
+    if (first >= 0 && last > first && last <= unit.new_context.text.length) return { text: unit.new_context.text, span: [first, last] };
+  }
+  if (!unit.old_context || !unit.text_ops?.length || unit.truncated || !unit.new_text) return null;
+  const { text: base, start } = unit.old_context, end = start + base.length;
+  const spans = fileUnits
+    .filter(other => other.text_ops?.length && !other.truncated)
+    .map(other => ({ id: other.id, a: other.text_ops![0][1], b: other.text_ops!.at(-1)![2], text: other.new_text }))
+    .filter(item => item.a >= start && item.b >= item.a && item.b <= end)
+    .sort((p, q) => p.a - q.a || p.b - q.b);
+  const nonOverlapping: typeof spans = [];
+  for (const item of spans) {
+    const prev = nonOverlapping.at(-1);
+    if (prev && item.a < prev.b) {
+      if (item.id === unit.id) return null;
+      continue;
+    }
+    nonOverlapping.push(item);
+  }
+  let proposed = '', cursor = start, target: [number, number] | null = null;
+  for (const item of nonOverlapping) {
+    proposed += base.slice(cursor - start, item.a - start);
+    const low = proposed.length;
+    proposed += item.text;
+    const high = proposed.length;
+    if (item.id === unit.id) target = [low, high];
+    cursor = item.b;
+  }
+  proposed += base.slice(cursor - start);
+  return target && target[1] > target[0] ? { text: proposed, span: target } : null;
+}
+
+function unitOriginalContext(unit: NoteUnit): { text: string; span: [number, number] } | null {
+  if (!unit.old_context || !unit.text_ops?.length || !unit.old_text) return null;
+  const first = unit.text_ops[0][1] - unit.old_context.start;
+  const last = unit.text_ops.at(-1)![2] - unit.old_context.start;
+  if (first >= 0 && last > first && last <= unit.old_context.text.length) return { text: unit.old_context.text, span: [first, last] };
+  return null;
+}
+
+function snippetOverlapsSpan(haystack: string, span: [number, number], needle: string, fuzzy: boolean): boolean {
+  const [low, high] = span;
+  if (low >= high) return false;
+  const overlaps = (start: number, end: number) => start < high && end > low;
+  if (!fuzzy) {
+    for (let at = haystack.indexOf(needle); at >= 0; at = haystack.indexOf(needle, at + 1)) {
+      if (overlaps(at, at + needle.length)) return true;
+    }
+    return false;
+  }
+  const norm = normalize(needle);
+  if (norm.length < 4) return false;
+  const indexed = normalizedIndex(haystack);
+  for (let at = indexed.normalized.indexOf(norm); at >= 0; at = indexed.normalized.indexOf(norm, at + 1)) {
+    if (overlaps(indexed.starts[at], indexed.ends[at + norm.length - 1])) return true;
+  }
+  return false;
+}
+
+function matchSnippetInUnits(units: NoteUnit[], snippet: string, side: 'new' | 'old'): string[] {
+  const trimmed = snippet.trim();
+  if (!trimmed) return [];
+  const norm = normalize(trimmed);
+  const direct = (unit: NoteUnit) => side === 'new' ? unit.new_text : unit.old_text;
+  const candidates = units.filter(unit => Boolean(direct(unit)));
+  if (!candidates.length) return [];
+  const contextOf = (unit: NoteUnit) => side === 'new' ? unitProposedContext(unit, units) : unitOriginalContext(unit);
+  const exactDirect = candidates.filter(unit => {
+    const body = direct(unit);
+    if (body.includes(trimmed)) return true;
+    const context = contextOf(unit);
+    return Boolean(context && snippetOverlapsSpan(context.text, context.span, trimmed, false));
+  }).map(unit => unit.id);
+  if (exactDirect.length) {
+    // Short tokens (e.g. "2", "96") only link when they uniquely identify one change in the file.
+    if (norm.length >= 4 || exactDirect.length === 1) return exactDirect;
+    return [];
+  }
+  // Only fall back to reverse containment for context-less units (e.g. .bib) when no direct match exists.
+  const exactReverse = candidates.filter(unit => {
+    const body = direct(unit).trim();
+    return body.length >= 6 && !contextOf(unit) && trimmed.includes(body);
+  }).map(unit => unit.id);
+  if (exactReverse.length && (norm.length >= 4 || exactReverse.length === 1)) return exactReverse;
+  if (norm.length < 4) return [];
+  const normDirect = candidates.filter(unit => {
+    const body = normalize(direct(unit));
+    if (body.includes(norm)) return true;
+    const context = contextOf(unit);
+    return Boolean(context && snippetOverlapsSpan(context.text, context.span, trimmed, true));
+  }).map(unit => unit.id);
+  if (normDirect.length) return normDirect;
+  return candidates.filter(unit => {
+    const body = normalize(direct(unit));
+    return body.length >= 8 && !contextOf(unit) && norm.includes(body);
+  }).map(unit => unit.id);
+}
+
+export function matchDeclaredEdits(edits: DeclaredNoteLinkEdit[] | undefined, detail: NoteRound): Set<string> {
+  const matched = new Set<string>();
+  if (!edits?.length) return matched;
+  const changed = detail.units.filter(unit => unit.old_text !== unit.new_text);
+  for (const edit of edits) {
+    const inFile = changed.filter(unit => unit.file === edit.file);
+    if (!inFile.length) continue;
+    const byNew = edit.text ? matchSnippetInUnits(inFile, edit.text, 'new') : [];
+    const byOld = edit.removed ? matchSnippetInUnits(inFile, edit.removed, 'old') : [];
+    let picked: string[];
+    if (byNew.length && byOld.length) {
+      const oldSet = new Set(byOld);
+      const both = byNew.filter(id => oldSet.has(id));
+      picked = both.length ? both : byNew;
+    } else {
+      picked = byNew.length ? byNew : byOld;
+    }
+    for (const id of picked) matched.add(id);
+  }
+  for (const unit of changed) {
+    if (unit.formattingFor && matched.has(unit.formattingFor)) matched.add(unit.id);
+  }
+  return matched;
+}
+
+const unitState = (ids: string[], decisions: Record<string, string>): NoteChange['state'] => {
+  const states = new Set(ids.map(id => decisions[id] || 'pending'));
+  const state = states.size === 1 ? [...states][0] : 'mixed';
+  return (['accepted', 'rejected', 'commented', 'mixed'].includes(state) ? state : 'pending') as NoteChange['state'];
+};
+
+const uniqueHashes = (detail: NoteRound) => {
+  const hashes = new Map<string, string | null>();
+  for (const { id, hash } of detail.units) if (hash) hashes.set(hash, hashes.has(hash) ? null : id);
+  return hashes;
+};
+
+export function matchNoteChanges(note: NoteSummary, detail: NoteRound, decisions: Record<string, string>, continued?: Set<string>, declaredEdits?: DeclaredNoteLinkEdit[]): NoteChange[] {
   const anchor = noteAnchor(note), quote = normalize(note.quote);
   const units = new Map(detail.units.map(unit => [unit.id, unit]));
   const blocks = changeBlocks(detail);
@@ -224,14 +486,33 @@ export function matchNoteChanges(note: NoteSummary, detail: NoteRound, decisions
     const matchedIds = new Set(matched.map(unit => unit.id));
     matched.push(...known.filter(unit => unit.formattingFor && matchedIds.has(unit.formattingFor) && !matchedIds.has(unit.id)));
     if (!matched.length) return [];
-    const states = new Set(matched.map(unit => decisions[unit.id] || 'pending'));
-    const state = states.size === 1 ? [...states][0] : 'mixed';
-    return [{ round: detail.round, stop, units: matched.map(unit => unit.id), state: (['accepted', 'rejected', 'commented', 'mixed'].includes(state) ? state : 'pending') as NoteChange['state'], match: continued || source.length || region.length ? 'source' : 'quote' }];
+    const ids = matched.map(unit => unit.id);
+    return [{ round: detail.round, stop, units: ids, state: unitState(ids, decisions), match: continued || source.length || region.length ? 'source' : 'quote' }];
   });
   // A short word needs a unique location. This also covers titles and macros:
   // SyncTeX may point at their use while the changed definition lives elsewhere.
-  return ambiguousSource || matches.some(match => match.match === 'source') || (quote.length < 8 && matches.filter(match => match.match === 'quote').length > 1)
+  const heuristic = ambiguousSource || matches.some(match => match.match === 'source') || (quote.length < 8 && matches.filter(match => match.match === 'quote').length > 1)
     ? matches.filter(match => match.match === 'source') : matches;
+  if (!declaredEdits?.length) return heuristic;
+  const declaredIds = matchDeclaredEdits(declaredEdits, detail);
+  if (!declaredIds.size) return heuristic;
+  const byStop = new Map(heuristic.map(change => [change.stop, change]));
+  const combined: NoteChange[] = [];
+  blocks.forEach((block, stop) => {
+    const existing = byStop.get(stop);
+    const knownIds = (block.units || []).filter(id => units.has(id) && units.get(id)!.old_text !== units.get(id)!.new_text);
+    const declaredInBlock = knownIds.filter(id => declaredIds.has(id));
+    if (!existing && !declaredInBlock.length) return;
+    const merged = existing ? [...new Set([...existing.units, ...declaredInBlock])] : declaredInBlock;
+    combined.push({
+      round: detail.round,
+      stop,
+      units: merged,
+      state: unitState(merged, decisions),
+      match: existing ? existing.match : 'agent',
+    });
+  });
+  return combined;
 }
 
 export function sameFragment(previous: NoteRound['units'][number], next: NoteRound['units'][number], sameBase = false) {
@@ -345,8 +626,15 @@ export async function taskNoteResults(task: Task, items: TimelineItem[], runs: R
       const previous = await readRound(client, task, anchor.round, origin);
       continued = continuedProposal(result.note, previous, detail);
     }
-    result.changes = matchNoteChanges(result.note, detail, decisions, continued);
-    const run = byId.get(result.itemId), latest = run?.reviewRound || origin;
+    const run = byId.get(result.itemId);
+    const explicitEdits = run?.noteLinks?.find(entry => entry.note === result.index + 1)?.edits;
+    result.changes = matchNoteChanges(result.note, detail, decisions, continued, explicitEdits);
+    // Only fall back to prepared note option anchors when neither heuristics nor explicit links matched.
+    if (!result.changes.length && run?.noteOptions?.length) {
+      const optionEdits = declaredLinksFromOptions(run.noteOptions).find(entry => entry.note === result.index + 1)?.edits;
+      if (optionEdits?.length) result.changes = matchNoteChanges(result.note, detail, decisions, continued, optionEdits);
+    }
+    const latest = run?.reviewRound || origin;
     if (run?.noteRounds?.[result.index] && latest > origin) {
       // Options revise the proposal, while accepted/rejected fragments keep
       // their original decisions. Follow remaining exact fragments through
@@ -376,6 +664,87 @@ export async function taskNoteResults(task: Task, items: TimelineItem[], runs: R
       }
       result.round = result.changes[0]?.round || origin;
     }
+    // Follow pending changes that the review engine carried forward into later
+    // rounds (e.g. after a follow-up turn or manual source save) step by step
+    // by unique content hash so their note links stay visible in Review and
+    // never revert after an intermediate-round decision.
+    const currentRound = task.review?.round || 0;
+    const latestOrigin = result.round;
+    if (latestOrigin && currentRound > latestOrigin && result.changes.some(change => change.round === latestOrigin && (change.state === 'pending' || change.state === 'mixed'))) {
+      const originData = await read(latestOrigin);
+      const originByHash = uniqueHashes(originData.detail);
+      const uniqueHashOf = new Map<string, string>();
+      for (const [hash, id] of originByHash) if (id) uniqueHashOf.set(id, hash);
+      const originUnits = new Map(originData.detail.units.map(u => [u.id, u]));
+      const originIds = new Set(result.changes.filter(change => change.round === latestOrigin).flatMap(change => change.units));
+      const tracked = [...originIds]
+        .filter(id => !(originUnits.get(id)?.formattingFor && originIds.has(originUnits.get(id)!.formattingFor!)))
+        .map(id => ({
+          id,
+          round: latestOrigin,
+          state: originData.decisions[id] || 'pending',
+          hash: uniqueHashOf.get(id) ?? null,
+          match: result.changes.find(c => c.round === latestOrigin && c.units.includes(id))?.match ?? 'source',
+        }));
+      if (tracked.some(item => item.state === 'pending' && item.hash)) {
+        let advanced = false;
+        for (let number = latestOrigin + 1; number <= currentRound && tracked.some(item => item.state === 'pending' && item.hash); number++) {
+          let next: { detail: NoteRound; decisions: Record<string, string> };
+          try { next = await read(number); } catch { break; }
+          const nextByHash = uniqueHashes(next.detail);
+          const nextPlaced = new Set(changeBlocks(next.detail).flatMap(block => block.units || []));
+          const settled = !(next.detail as { rendering?: string }).rendering;
+          for (const item of tracked) {
+            if (item.state !== 'pending' || !item.hash) continue;
+            if (!nextByHash.has(item.hash)) {
+              // Once a finished round no longer carries this edit, stop tracking
+              // so a later unrelated edit with the same hash cannot hijack the note.
+              if (settled) item.hash = null;
+              continue;
+            }
+            const targetId = nextByHash.get(item.hash);
+            if (!targetId) {
+              // Ambiguous duplicate hash in this round terminates carry-forward.
+              item.hash = null;
+              continue;
+            }
+            const decision = next.decisions[targetId] || 'pending';
+            if (!nextPlaced.has(targetId)) {
+              // Once a unit is already decided or absent from a finished round's
+              // layout, stop tracking so later rounds cannot hijack the note.
+              if (decision !== 'pending' || settled) item.hash = null;
+              continue;
+            }
+            item.id = targetId;
+            item.round = number;
+            item.state = decision;
+            advanced = true;
+          }
+        }
+        if (advanced) {
+          const older = result.changes.filter(change => change.round !== latestOrigin);
+          const rebuilt: NoteChange[] = [];
+          for (const number of [...new Set(tracked.map(item => item.round))].sort((a, b) => b - a)) {
+            const shown = await read(number), blocks = changeBlocks(shown.detail);
+            const roundIds = new Set(tracked.filter(item => item.round === number).map(item => item.id));
+            // Keep verified formatting companions attached to their parent unit.
+            for (const unit of shown.detail.units) {
+              if (unit.formattingFor && roundIds.has(unit.formattingFor)) roundIds.add(unit.id);
+            }
+            blocks.forEach((block, stop) => {
+              const members = (block.units || []).filter(id => roundIds.has(id));
+              if (!members.length) return;
+              const match = tracked.find(item => item.round === number && members.includes(item.id))?.match ?? 'source';
+              rebuilt.push({ round: number, stop, units: members, state: unitState(members, shown.decisions), match });
+            });
+          }
+          if (rebuilt.length) {
+            result.changes = [...rebuilt, ...older];
+            result.round = result.changes[0].round;
+          }
+        }
+      }
+    }
     result.state = result.changes.length ? 'matched' : 'unmatched';
   }));
   return results;
@@ -385,29 +754,72 @@ export async function taskNoteResults(task: Task, items: TimelineItem[], runs: R
 // forward, its version hash identifies the same text and surrounding context.
 export async function notesForRejection(task: Task, client: ReviewClient, notes: NoteResult[], round: number, changes: string[], key?: string) {
   const rejected = new Set(changes);
+  const roundCache = new Map<number, Promise<{ byHash: Map<string, string | null>; decisions: Record<string, string> }>>();
+  const loadRound = (number: number) => {
+    let pending = roundCache.get(number);
+    if (!pending) {
+      pending = Promise.all([
+        readRound(client, task, number),
+        client.get<{ decisions: Record<string, string> }>(`${taskRoute(task.name)}/state?round=${number}`),
+      ]).then(([detail, state]) => ({ byHash: uniqueHashes(detail), decisions: state.decisions || {} }));
+      roundCache.set(number, pending);
+    }
+    return pending;
+  };
+  const continuousPendingHash = async (hash: string, fromRound: number, toRound: number): Promise<boolean> => {
+    const low = Math.min(fromRound, toRound), high = Math.max(fromRound, toRound);
+    for (let step = low + 1; step < high; step++) {
+      let mid: { byHash: Map<string, string | null>; decisions: Record<string, string> };
+      try { mid = await loadRound(step); } catch { return false; }
+      const midId = mid.byHash.get(hash);
+      if (!midId || (mid.decisions[midId] || 'pending') !== 'pending') return false;
+    }
+    return true;
+  };
   if (key) {
     const note = notes.find(note => note.key === key);
-    const units = new Set(note?.changes.filter(change => change.round === round).flatMap(change => change.units));
-    if (!note || !rejected.size || changes.some(id => !units.has(id))) throw new Error('The review changed. Reload the options.');
-    return [note];
+    if (!note || !rejected.size) throw new Error('The review changed. Reload the options.');
+    const direct = new Set(note.changes.filter(change => change.round === round).flatMap(change => change.units));
+    if (changes.every(id => direct.has(id))) return [note];
+    // A pending note carried forward to a later round can still be rejected from an earlier round's view.
+    const otherRounds = [...new Set(note.changes.filter(change => change.round !== round && ['pending', 'mixed'].includes(change.state)).map(change => change.round))];
+    if (otherRounds.length) {
+      const roundData = await loadRound(round);
+      const hashOf = new Map<string, string>();
+      for (const [hash, id] of roundData.byHash) if (id) hashOf.set(id, hash);
+      const matched = new Set<string>(changes.filter(id => direct.has(id)));
+      await Promise.all(otherRounds.map(async number => {
+        const otherData = await loadRound(number);
+        const noteUnits = new Set(note.changes.filter(change => change.round === number).flatMap(change => change.units));
+        for (const id of changes) {
+          if (matched.has(id) || (roundData.decisions[id] && roundData.decisions[id] !== 'pending')) continue;
+          const hash = hashOf.get(id);
+          const mapped = hash ? otherData.byHash.get(hash) : null;
+          if (mapped && hash && noteUnits.has(mapped) && (otherData.decisions[mapped] || 'pending') === 'pending' && await continuousPendingHash(hash, round, number)) {
+            matched.add(id);
+          }
+        }
+      }));
+      if (changes.every(id => matched.has(id))) return [note];
+    }
+    throw new Error('The review changed. Reload the options.');
   }
   const originals = notes.filter(note => note.note.id && !note.note.anchor?.round);
   const linked = new Set(originals.filter(note => note.changes.some(change => change.round === round && change.units.some(id => rejected.has(id)))));
   const historical = originals.filter(note => !linked.has(note));
-  const earlier = new Set(historical.flatMap(note => note.changes.filter(change => change.round < round && ['pending', 'mixed'].includes(change.state)).map(change => change.round)));
-  if (earlier.size && rejected.size) {
-    const uniqueHashes = (detail: NoteRound) => {
-      const hashes = new Map<string, string | null>();
-      for (const { id, hash } of detail.units) if (hash) hashes.set(hash, hashes.has(hash) ? null : id);
-      return hashes;
-    };
+  const otherRounds = new Set(historical.flatMap(note => note.changes.filter(change => change.round !== round && ['pending', 'mixed'].includes(change.state)).map(change => change.round)));
+  if (otherRounds.size && rejected.size) {
     const target = uniqueHashes(await readRound(client, task, round));
     const hashes = [...target].filter(([, id]) => id && rejected.has(id)).map(([hash]) => hash);
-    await Promise.all([...earlier].map(async number => {
-      const [origin, state] = await Promise.all([readRound(client, task, number),
-        client.get<{ decisions: Record<string, string> }>(`${taskRoute(task.name)}/state?round=${number}`)]);
-      const byHash = uniqueHashes(origin);
-      const ids = new Set(hashes.map(hash => byHash.get(hash)).filter(id => id && state.decisions[id] === 'pending'));
+    await Promise.all([...otherRounds].map(async number => {
+      const originData = await loadRound(number);
+      const ids = new Set<string>();
+      for (const hash of hashes) {
+        const id = originData.byHash.get(hash);
+        if (id && (originData.decisions[id] || 'pending') === 'pending' && await continuousPendingHash(hash, round, number)) {
+          ids.add(id);
+        }
+      }
       for (const note of historical) if (note.changes.some(change => change.round === number && change.units.some(id => ids.has(id)))) linked.add(note);
     }));
   }
