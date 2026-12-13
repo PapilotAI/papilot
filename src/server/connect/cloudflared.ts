@@ -1,4 +1,4 @@
-import { spawnSync, type ChildProcess } from 'node:child_process';
+import { spawn, type ChildProcess, type SpawnSyncOptions } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { findExecutables, killTree, spawnCommand, spawnSyncCommand } from '../../../bin/agent-paths.mjs';
@@ -61,15 +61,23 @@ function inspectBinary(
     }
   }
   try {
-    const out = spawnSyncCommand(executablePath, ['--version'], {
+    // Node's spawnSync supports POSIX detached process groups even though @types/node omits it.
+    const probeOptions: SpawnSyncOptions & { detached?: boolean } = {
       encoding: 'utf8',
       timeout: probeTimeoutMs,
       killSignal: 'SIGKILL',
       maxBuffer: 64 * 1024,
       stdio: ['ignore', 'pipe', 'pipe'],
+      detached: process.platform !== 'win32',
       windowsHide: true,
       env,
-    });
+    };
+    const out = spawnSyncCommand(executablePath, ['--version'], probeOptions);
+    if (out.pid && process.platform !== 'win32') {
+      signalPosixProcessGroup(out.pid, 'SIGKILL');
+    } else if (out.pid && process.platform === 'win32' && (out.error || out.signal)) {
+      try { killTree(out.pid, 'SIGKILL'); } catch { /* ignore */ }
+    }
     if (out.error) {
       return { usable: false, reason: out.error.message };
     }
@@ -205,60 +213,45 @@ function isQuicRegistrationFailure(line: string): boolean {
 const QUIC_STARTUP_FALLBACK_MS = 12_000;
 const DEFAULT_STOP_GRACE_MS = 4_000;
 
-function isProcessAlive(pid: number): boolean {
+// Runs the POSIX connector inside its own detached process group so shutdown keeps
+// ownership of any reparented descendants, while an EOF watcher on fd 3 (the backend
+// stdin pipe) SIGKILLs the entire process group if the backend dies or is SIGKILLed.
+const POSIX_TUNNEL_GUARD_SCRIPT = [
+  'exec 3<&0 0</dev/null',
+  '(',
+  '  stopped=0',
+  '  trap \'stopped=1; exit 0\' TERM INT',
+  '  while IFS= read -r _ <&3; do :; done',
+  '  [ "$stopped" = 0 ] && kill -KILL -- "-$$" 2>/dev/null',
+  ') >/dev/null 2>&1 &',
+  'watcher=$!',
+  'exec 3<&-',
+  '"$@" &',
+  'child=$!',
+  'trap \'\' TERM INT',
+  'wait "$child"',
+  'status=$?',
+  'kill -KILL "$watcher" 2>/dev/null',
+  'wait "$watcher" 2>/dev/null',
+  'exit "$status"',
+].join('\n');
+
+function isProcessGroupAlive(pgid: number): boolean {
+  if (!Number.isInteger(pgid) || pgid <= 0) return false;
   try {
-    process.kill(pid, 0);
+    process.kill(-pgid, 0);
     return true;
   } catch (error) {
     return (error as NodeJS.ErrnoException)?.code === 'EPERM';
   }
 }
 
-function collectPosixDescendants(rootPids: Iterable<number>): number[] {
-  if (process.platform === 'win32') return [];
-  const seeds = new Set<number>();
-  for (const pid of rootPids) {
-    if (Number.isInteger(pid) && pid > 0) seeds.add(pid);
-  }
-  if (seeds.size === 0) return [];
+function signalPosixProcessGroup(pgid: number, signal: NodeJS.Signals): void {
+  if (!Number.isInteger(pgid) || pgid <= 0 || pgid === process.pid) return;
   try {
-    const out = spawnSync('ps', ['-eo', 'pid=,ppid='], { encoding: 'utf8', timeout: 3000, killSignal: 'SIGKILL' });
-    if (out.status !== 0 || !out.stdout) return [];
-    const childrenByParent = new Map<number, number[]>();
-    for (const line of out.stdout.split(/\r?\n/)) {
-      const match = /^\s*(\d+)\s+(\d+)\s*$/.exec(line);
-      if (!match) continue;
-      const pid = Number(match[1]);
-      const ppid = Number(match[2]);
-      if (!Number.isInteger(pid) || !Number.isInteger(ppid)) continue;
-      const list = childrenByParent.get(ppid);
-      if (list) list.push(pid);
-      else childrenByParent.set(ppid, [pid]);
-    }
-    const found = new Set<number>();
-    const queue = [...seeds];
-    while (queue.length > 0) {
-      const current = queue.shift()!;
-      for (const childPid of childrenByParent.get(current) ?? []) {
-        if (childPid === process.pid || seeds.has(childPid) || found.has(childPid)) continue;
-        found.add(childPid);
-        queue.push(childPid);
-      }
-    }
-    return [...found];
+    process.kill(-pgid, signal);
   } catch {
-    return [];
-  }
-}
-
-function signalPosixPids(pids: Iterable<number>, signal: NodeJS.Signals): void {
-  for (const pid of pids) {
-    if (!Number.isInteger(pid) || pid <= 0 || pid === process.pid) continue;
-    try {
-      process.kill(pid, signal);
-    } catch {
-      // Already exited.
-    }
+    // Process group already gone.
   }
 }
 
@@ -341,8 +334,11 @@ export class CloudflaredSupervisor implements TunnelSupervisor {
     this.protocol = null;
     if (!child) return;
     const isChildExited = () => child.exitCode !== null || child.signalCode !== null;
-    if (isChildExited()) return;
     const rootPid = child.pid ?? 0;
+    if (isChildExited() && (process.platform === 'win32' || !isProcessGroupAlive(rootPid))) {
+      child.stdin?.destroy();
+      return;
+    }
 
     if (process.platform === 'win32') {
       await new Promise<void>(resolve => {
@@ -375,86 +371,43 @@ export class CloudflaredSupervisor implements TunnelSupervisor {
       return;
     }
 
-    // On POSIX, keep connectors in the backend's process group (non-detached) so forced
-    // backend termination kills them cleanly, while tracking any wrapper descendants here
-    // and retaining SIGKILL escalation even if the wrapper exits or restarts workers.
-    const tracked = new Set<number>();
-    if (rootPid > 0) {
-      for (const descendant of collectPosixDescendants([rootPid])) tracked.add(descendant);
-      tracked.add(rootPid);
-    }
-    const scanDescendants = (): { surviving: number[]; added: number[] } => {
-      const surviving: number[] = [];
-      const seeds: number[] = [];
-      if (!isChildExited() && rootPid > 0) seeds.push(rootPid);
-      for (const pid of [...tracked]) {
-        if (pid === rootPid) continue;
-        if (isProcessAlive(pid)) {
-          surviving.push(pid);
-          seeds.push(pid);
-        } else {
-          tracked.delete(pid);
-        }
+    // On POSIX, connectors run in a dedicated detached process group guarded by a
+    // pipe-EOF watchdog, so forced backend SIGKILL terminates the entire group AND
+    // graceful shutdown here keeps ownership of any reparented replacement workers.
+    try {
+      if (rootPid > 0) {
+        signalPosixProcessGroup(rootPid, 'SIGTERM');
+      } else if (!isChildExited()) {
+        try { child.kill('SIGTERM'); } catch { /* ignore */ }
       }
-      const added: number[] = [];
-      if (seeds.length > 0) {
-        for (const extra of collectPosixDescendants(seeds)) {
-          if (extra === rootPid || tracked.has(extra)) continue;
-          tracked.add(extra);
-          surviving.push(extra);
-          added.push(extra);
+
+      let signaledPostExit = false;
+      const deadline = Date.now() + this.stopGraceMs;
+      while (Date.now() < deadline) {
+        const groupAlive = rootPid > 0 && isProcessGroupAlive(rootPid);
+        if (isChildExited() && !groupAlive) return;
+        if (isChildExited() && groupAlive && !signaledPostExit) {
+          signaledPostExit = true;
+          signalPosixProcessGroup(rootPid, 'SIGTERM');
         }
-      }
-      return { surviving, added };
-    };
-
-    if (tracked.size > 0) {
-      signalPosixPids(tracked, 'SIGTERM');
-    } else if (!isChildExited()) {
-      try { child.kill('SIGTERM'); } catch { /* ignore */ }
-    }
-
-    const deadline = Date.now() + this.stopGraceMs;
-    while (Date.now() < deadline) {
-      const { surviving, added } = scanDescendants();
-      if (added.length > 0) signalPosixPids(added, 'SIGTERM');
-      if (isChildExited() && surviving.length === 0) return;
-      await new Promise(resolve => setTimeout(resolve, 40));
-    }
-
-    const initial = scanDescendants();
-    const toKill = new Set<number>(initial.surviving);
-    if (!isChildExited() && rootPid > 0) toKill.add(rootPid);
-    if (toKill.size > 0) {
-      const frozen = new Set<number>();
-      try {
-        // Pause surviving wrapper/descendant processes before the final tree scan so a
-        // SIGTERM-ignoring supervisor cannot fork a replacement worker between ps and SIGKILL.
-        for (let round = 0; round < 5; round += 1) {
-          const toFreeze: number[] = [];
-          for (const pid of toKill) {
-            if (!frozen.has(pid)) {
-              frozen.add(pid);
-              toFreeze.push(pid);
-            }
-          }
-          if (toFreeze.length > 0) signalPosixPids(toFreeze, 'SIGSTOP');
-          const afterFreeze = scanDescendants();
-          for (const pid of afterFreeze.surviving) toKill.add(pid);
-          if (afterFreeze.added.length === 0) break;
-        }
-      } finally {
-        signalPosixPids(toKill, 'SIGKILL');
-      }
-      const killDeadline = Date.now() + 1_000;
-      while (Date.now() < killDeadline) {
-        const postKill = scanDescendants();
-        if (postKill.added.length > 0) signalPosixPids(postKill.added, 'SIGKILL');
-        if (isChildExited() && postKill.surviving.length === 0) return;
         await new Promise(resolve => setTimeout(resolve, 25));
       }
-    } else if (!isChildExited()) {
-      try { child.kill('SIGKILL'); } catch { /* ignore */ }
+
+      if (rootPid > 0 && (isProcessGroupAlive(rootPid) || !isChildExited())) {
+        signalPosixProcessGroup(rootPid, 'SIGKILL');
+        if (!isChildExited()) {
+          try { child.kill('SIGKILL'); } catch { /* ignore */ }
+        }
+        const killDeadline = Date.now() + 1_000;
+        while (Date.now() < killDeadline) {
+          if (isChildExited() && !isProcessGroupAlive(rootPid)) return;
+          await new Promise(resolve => setTimeout(resolve, 25));
+        }
+      } else if (!isChildExited()) {
+        try { child.kill('SIGKILL'); } catch { /* ignore */ }
+      }
+    } finally {
+      child.stdin?.destroy();
     }
   }
 
@@ -519,16 +472,23 @@ export class CloudflaredSupervisor implements TunnelSupervisor {
 
     let child: ChildProcess;
     try {
-      child = spawnCommand(binary.executablePath, args, {
-        env,
-        stdio: ['ignore', 'pipe', 'pipe'],
-        windowsHide: true,
-      });
+      child = process.platform === 'win32'
+        ? spawnCommand(binary.executablePath, args, {
+            env,
+            stdio: ['ignore', 'pipe', 'pipe'],
+            windowsHide: true,
+          })
+        : spawn('/bin/sh', ['-c', POSIX_TUNNEL_GUARD_SCRIPT, 'papilot-cloudflared', binary.executablePath, ...args], {
+            env,
+            detached: true,
+            stdio: ['pipe', 'pipe', 'pipe'],
+          });
     } catch (error) {
       this.state = 'error';
       this.lastError = error instanceof Error ? error.message : String(error);
       return;
     }
+    child.stdin?.on('error', () => {});
     this.child = child;
     const startedAt = Date.now();
     if (!this.useHttp2Fallback && !process.env.TUNNEL_TRANSPORT_PROTOCOL) {
@@ -584,6 +544,7 @@ export class CloudflaredSupervisor implements TunnelSupervisor {
     child.stdout?.on('data', createLineHandler());
     child.stderr?.on('data', createLineHandler());
     child.on('error', error => {
+      child.stdin?.destroy();
       if (this.child !== child) return;
       this.clearRestartTimer();
       this.child = null;
@@ -594,6 +555,10 @@ export class CloudflaredSupervisor implements TunnelSupervisor {
       if (this.child !== child) return;
       this.child = null;
       this.readyConnections = 0;
+      if (process.platform !== 'win32' && child.pid) {
+        signalPosixProcessGroup(child.pid, 'SIGKILL');
+      }
+      child.stdin?.destroy();
       if (this.closed || !this.config) return;
       const uptime = Date.now() - startedAt;
       if (uptime > 30_000) this.restartDelayMs = 1500;

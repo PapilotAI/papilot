@@ -89,7 +89,7 @@ async function waitForProcessExit(pid: number, timeoutMs = 5000): Promise<boolea
   return false;
 }
 
-test('resolveCloudflaredBinary prioritizes override > managed > bundled > PATH and skips unusable implicit candidates', t => {
+test('resolveCloudflaredBinary prioritizes override > managed > bundled > PATH and skips unusable implicit candidates', async t => {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'papilot-cf-resolve-'));
   t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
 
@@ -208,50 +208,76 @@ test('resolveCloudflaredBinary prioritizes override > managed > bundled > PATH a
     assert.equal(fromOverride.version, '2026.9.1');
   }
 
-  // 9 (POSIX). SIGTERM-ignoring version probes are killed with SIGKILL at probeTimeoutMs
-  //            instead of blocking resolution indefinitely.
+  // 9 (POSIX). SIGTERM-ignoring version probes (including non-exec wrappers that spawn child
+  //            processes) are killed with SIGKILL at probeTimeoutMs with no leaked probe children.
   if (process.platform !== 'win32') {
     const emptyDataDir = path.join(tmp, 'data-empty-probe');
+    const probeChildPidFile = path.join(tmp, 'probe-child.pid');
     const hangingBin = path.join(tmp, 'hanging-cloudflared');
     fs.writeFileSync(
       hangingBin,
-      `#!/bin/sh\ntrap '' TERM\nexec "${process.execPath}" -e "process.on('SIGTERM', () => {}); setTimeout(() => {}, 30000);"\n`,
+      `#!/bin/sh\ntrap '' TERM\n"${process.execPath}" -e "setTimeout(() => {}, 20000);" &\necho "$!" > ${JSON.stringify(probeChildPidFile)}\nwait "$!"\n`,
       { mode: 0o755 },
     );
     fs.chmodSync(hangingBin, 0o755);
 
-    const startBundled = Date.now();
-    const fallbackAfterHang = resolveCloudflaredBinary(
-      emptyDataDir,
-      {
-        PATH: fallbackPathDir,
-        PAPILOT_BUNDLED_CLOUDFLARED_PATH: hangingBin,
-      },
-      { probeTimeoutMs: 250 },
-    );
-    const bundledElapsed = Date.now() - startBundled;
-    assert.ok(bundledElapsed < 2500, `SIGTERM-ignoring bundled probe must time out promptly, took ${bundledElapsed}ms`);
-    assert.equal(fallbackAfterHang.available, true);
-    if (fallbackAfterHang.available) {
-      assert.equal(fallbackAfterHang.source, 'path');
-      assert.equal(normalizeTestPath(fallbackAfterHang.executablePath), normalizeTestPath(fallbackPathBin));
-    }
+    let bundledProbeChildPid = 0;
+    let overrideProbeChildPid = 0;
+    try {
+      const startBundled = Date.now();
+      const fallbackAfterHang = resolveCloudflaredBinary(
+        emptyDataDir,
+        {
+          PATH: fallbackPathDir,
+          PAPILOT_BUNDLED_CLOUDFLARED_PATH: hangingBin,
+        },
+        { probeTimeoutMs: 1200 },
+      );
+      const bundledElapsed = Date.now() - startBundled;
+      assert.ok(bundledElapsed < 4500, `SIGTERM-ignoring bundled probe must time out promptly, took ${bundledElapsed}ms`);
+      assert.equal(fallbackAfterHang.available, true);
+      if (fallbackAfterHang.available) {
+        assert.equal(fallbackAfterHang.source, 'path');
+        assert.equal(normalizeTestPath(fallbackAfterHang.executablePath), normalizeTestPath(fallbackPathBin));
+      }
+      bundledProbeChildPid = fs.existsSync(probeChildPidFile) ? Number(fs.readFileSync(probeChildPidFile, 'utf8').trim()) : 0;
+      assert.ok(bundledProbeChildPid > 0, 'Non-exec probe wrapper should have launched a child process');
+      assert.equal(
+        await waitForProcessExit(bundledProbeChildPid, 2000),
+        true,
+        `Timed-out probe child ${bundledProbeChildPid} must be terminated rather than leaked under PID 1`,
+      );
 
-    const startOverride = Date.now();
-    const overrideAfterHang = resolveCloudflaredBinary(
-      emptyDataDir,
-      {
-        PATH: fallbackPathDir,
-        PAPILOT_CLOUDFLARED_PATH: hangingBin,
-      },
-      { probeTimeoutMs: 250 },
-    );
-    const overrideElapsed = Date.now() - startOverride;
-    assert.ok(overrideElapsed < 2500, `SIGTERM-ignoring override probe must time out promptly, took ${overrideElapsed}ms`);
-    assert.equal(overrideAfterHang.available, false);
-    if (!overrideAfterHang.available) {
-      assert.equal(overrideAfterHang.supported, false);
-      assert.match(overrideAfterHang.reason, /PAPILOT_CLOUDFLARED_PATH is not usable/i);
+      fs.rmSync(probeChildPidFile, { force: true });
+      const startOverride = Date.now();
+      const overrideAfterHang = resolveCloudflaredBinary(
+        emptyDataDir,
+        {
+          PATH: fallbackPathDir,
+          PAPILOT_CLOUDFLARED_PATH: hangingBin,
+        },
+        { probeTimeoutMs: 1200 },
+      );
+      const overrideElapsed = Date.now() - startOverride;
+      assert.ok(overrideElapsed < 4500, `SIGTERM-ignoring override probe must time out promptly, took ${overrideElapsed}ms`);
+      assert.equal(overrideAfterHang.available, false);
+      if (!overrideAfterHang.available) {
+        assert.equal(overrideAfterHang.supported, false);
+        assert.match(overrideAfterHang.reason, /PAPILOT_CLOUDFLARED_PATH is not usable/i);
+      }
+      overrideProbeChildPid = fs.existsSync(probeChildPidFile) ? Number(fs.readFileSync(probeChildPidFile, 'utf8').trim()) : 0;
+      assert.ok(overrideProbeChildPid > 0, 'Override non-exec probe wrapper should have launched a child process');
+      assert.equal(
+        await waitForProcessExit(overrideProbeChildPid, 2000),
+        true,
+        `Timed-out override probe child ${overrideProbeChildPid} must be terminated rather than leaked`,
+      );
+    } finally {
+      for (const pid of [bundledProbeChildPid, overrideProbeChildPid]) {
+        if (pid > 0) {
+          try { process.kill(pid, 'SIGKILL'); } catch { /* already dead */ }
+        }
+      }
     }
   }
 });
@@ -677,8 +703,68 @@ test('CloudflaredSupervisor terminates wrapper descendants, escalates SIGTERM-ig
     }
   }
 
-  // 4 (POSIX). Forced desktop backend termination (terminateTree(backend, 'SIGKILL')) kills both
-  //            the backend AND its non-detached connector in the same process group.
+  // 4 (POSIX). Wrapper whose SIGTERM handler starts a replacement worker and exits immediately:
+  //            even though the replacement worker is reparented to PID 1, stopChild() retains
+  //            process-group ownership and SIGKILLs it before applyConfig(null) returns disabled.
+  if (process.platform !== 'win32') {
+    const dataDir = path.join(tmp, 'data-respawn-exit');
+    const initialPidFile = path.join(tmp, 'initial-worker.pid');
+    const replacementPidFile = path.join(tmp, 'replacement-worker.pid');
+    const initialWorkerScript = path.join(tmp, 'initial-worker.mjs');
+    const replacementWorkerScript = path.join(tmp, 'replacement-worker.mjs');
+    fs.writeFileSync(
+      initialWorkerScript,
+      `import fs from 'node:fs';\nfs.writeFileSync(${JSON.stringify(initialPidFile)}, String(process.pid));\nconsole.log('Registered tunnel connection protocol=http2');\nsetInterval(() => {}, 60_000);\n`,
+    );
+    fs.writeFileSync(
+      replacementWorkerScript,
+      `import fs from 'node:fs';\nprocess.on('SIGTERM', () => {});\nfs.writeFileSync(${JSON.stringify(replacementPidFile)}, String(process.pid));\nsetInterval(() => {}, 60_000);\n`,
+    );
+    const wrapperPath = path.join(tmp, 'respawn-and-exit-cloudflared');
+    fs.writeFileSync(
+      wrapperPath,
+      `#!/bin/sh\nif [ "$1" = "--version" ]; then\n  echo "cloudflared version ${CLOUDFLARED_VERSION}"\n  exit 0\nfi\ntrap 'trap "" TERM; "${process.execPath}" "${replacementWorkerScript}" & exit 0' TERM\n"${process.execPath}" "${initialWorkerScript}" &\nwait\n`,
+      { mode: 0o755 },
+    );
+
+    const supervisor = new CloudflaredSupervisor(dataDir, {
+      env: { ...process.env, PAPILOT_CLOUDFLARED_PATH: wrapperPath },
+      stopGraceMs: 400,
+    });
+    let initialPid = 0;
+    let replacementPid = 0;
+    try {
+      const started = await supervisor.applyConfig({
+        providerKind: 'cloudflare_tunnel',
+        connectorToken: 'test-token',
+        tunnelId: 'tun_respawn_exit',
+        tunnelName: 'respawn-exit-test',
+      });
+      assert.ok(started.state === 'starting' || started.state === 'connected');
+      initialPid = await waitForPidFile(initialPidFile);
+      assert.ok(initialPid > 0, 'Initial worker must start before shutdown');
+      const stopped = await supervisor.applyConfig(null);
+      assert.equal(stopped.state, 'disabled');
+      replacementPid = fs.existsSync(replacementPidFile) ? Number(fs.readFileSync(replacementPidFile, 'utf8').trim()) : 0;
+      assert.ok(replacementPid > 0, 'Wrapper SIGTERM handler must have spawned a replacement worker before exiting');
+      assert.equal(await waitForProcessExit(initialPid, 2000), true, `Initial worker ${initialPid} must be terminated`);
+      assert.equal(
+        await waitForProcessExit(replacementPid, 2000),
+        true,
+        `Reparented replacement worker ${replacementPid} must not escape shutdown`,
+      );
+    } finally {
+      await supervisor.close();
+      for (const pid of [initialPid, replacementPid]) {
+        if (pid > 0) {
+          try { process.kill(pid, 'SIGKILL'); } catch { /* already dead */ }
+        }
+      }
+    }
+  }
+
+  // 5 (POSIX). Forced desktop backend termination (terminateTree(backend, 'SIGKILL')) kills both
+  //            the backend AND its detached guarded connector process group.
   if (process.platform !== 'win32') {
     const dataDir = path.join(tmp, 'data-forced');
     const pidFile = path.join(tmp, 'connector.pid');
