@@ -5,7 +5,7 @@ import path from 'node:path';
 import os from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
-import { devRevision, readJson, releaseVersion, writeJson } from '../../bin/installation.mjs';
+import { activeInstallation, devRevision, readJson, releaseVersion, writeJson } from '../../bin/installation.mjs';
 import { importLoader } from '../../bin/agent-paths.mjs';
 import { SYSTEMD_UNIT_NAME } from './service-systemd.ts';
 import { health, loaderFor, sleep } from './update-install.ts';
@@ -110,8 +110,8 @@ export async function restartRelease(
     if ((previous.phase === 'pending' || previous.phase === 'starting') && previous.id && previous.id !== job.id && previous.pid && alive(previous.pid)) {
       return;
     }
-    const previousRootExists = typeof previous.root === 'string' && previous.root.length > 0 && fs.existsSync(previous.root);
-    if (previous.phase === 'active' && previous.version && previous.version !== job.previousVersion && (!previous.root || previousRootExists)) {
+    const previousStillActive = !previous.root || activeInstallation(job.previousRoot, job.data) === previous.root;
+    if (previous.phase === 'active' && previous.version && previous.version !== job.previousVersion && previousStillActive) {
       return;
     }
   }

@@ -114,11 +114,17 @@ export function readPendingUnlinksStrict(
   }
   try {
     const parsed = JSON.parse(raw) as unknown;
+    if (!parsed || typeof parsed !== 'object') {
+      return { ok: false, reason: 'pending-unlink.json must contain a JSON array of cleanup records.' };
+    }
     const rawList = Array.isArray(parsed) ? parsed : [parsed];
     const dedup = new Map<string, PendingRelayUnlinkRecord>();
     for (const item of rawList) {
       const rec = parsePendingRecord(item);
-      if (rec) dedup.set(pendingKey(rec.environmentId, rec.relayUrl, rec.cloudUserId), rec);
+      if (!rec) {
+        return { ok: false, reason: 'pending-unlink.json contains a malformed cleanup record.' };
+      }
+      dedup.set(pendingKey(rec.environmentId, rec.relayUrl, rec.cloudUserId), rec);
     }
     return { ok: true, records: [...dedup.values()] };
   } catch (error) {
@@ -147,15 +153,26 @@ export function writePendingUnlinks(dataDir: string, records: PendingRelayUnlink
   }
 }
 
-export function upsertPendingUnlink(dataDir: string, record: PendingRelayUnlinkRecord): void {
-  const existing = readPendingUnlinksStrict(dataDir);
-  if (!existing.ok) {
-    throw new ConnectFilesystemError(`Could not read pending-unlink.json (${existing.reason}); refusing to overwrite existing cleanup records.`);
+export function upsertPendingUnlink(
+  dataDir: string,
+  record: PendingRelayUnlinkRecord,
+  options?: { baseRecords?: PendingRelayUnlinkRecord[] },
+): PendingRelayUnlinkRecord[] {
+  let base: PendingRelayUnlinkRecord[];
+  if (options?.baseRecords) {
+    base = options.baseRecords;
+  } else {
+    const existing = readPendingUnlinksStrict(dataDir);
+    if (!existing.ok) {
+      throw new ConnectFilesystemError(`Could not read pending-unlink.json (${existing.reason}); refusing to overwrite existing cleanup records.`);
+    }
+    base = existing.records;
   }
   const key = pendingKey(record.environmentId, record.relayUrl, record.cloudUserId);
-  const next = existing.records.filter(item => pendingKey(item.environmentId, item.relayUrl, item.cloudUserId) !== key);
+  const next = base.filter(item => pendingKey(item.environmentId, item.relayUrl, item.cloudUserId) !== key);
   next.push(record);
   writePendingUnlinks(dataDir, next);
+  return next;
 }
 
 export function removePendingUnlink(
@@ -163,14 +180,21 @@ export function removePendingUnlink(
   environmentId: string,
   relayUrl: string,
   cloudUserId: string | null,
-): void {
-  const existing = readPendingUnlinksStrict(dataDir);
-  if (!existing.ok) {
-    throw new ConnectFilesystemError(`Could not read pending-unlink.json (${existing.reason}); refusing to modify cleanup records.`);
+  options?: { baseRecords?: PendingRelayUnlinkRecord[] },
+): PendingRelayUnlinkRecord[] {
+  let base: PendingRelayUnlinkRecord[];
+  if (options?.baseRecords) {
+    base = options.baseRecords;
+  } else {
+    const existing = readPendingUnlinksStrict(dataDir);
+    if (!existing.ok) {
+      throw new ConnectFilesystemError(`Could not read pending-unlink.json (${existing.reason}); refusing to modify cleanup records.`);
+    }
+    base = existing.records;
   }
-  if (existing.records.length === 0) return;
+  if (base.length === 0) return base;
   const targetRelay = normalizeRelayKey(relayUrl);
-  const next = existing.records.filter(item => {
+  const next = base.filter(item => {
     if (item.environmentId !== environmentId) return true;
     if (normalizeRelayKey(item.relayUrl) !== targetRelay) return true;
     if (cloudUserId && item.cloudUserId) return item.cloudUserId !== cloudUserId;
@@ -178,6 +202,7 @@ export function removePendingUnlink(
     return true;
   });
   writePendingUnlinks(dataDir, next);
+  return next;
 }
 
 /**

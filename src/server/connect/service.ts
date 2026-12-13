@@ -877,8 +877,12 @@ export class ConnectService {
               reason: deleted.error.message,
               recordedAt: new Date().toISOString(),
             });
-          } catch {
-            // Surface the original local persistence failure below.
+          } catch (pendingError) {
+            const saveMsg = saveError instanceof Error ? saveError.message : String(saveError);
+            const pendingMsg = pendingError instanceof Error ? pendingError.message : String(pendingError);
+            throw new ConnectFilesystemError(
+              `${saveMsg} Remote Relay cleanup also failed (${deleted.error.message}) and could not be recorded to pending-unlink.json (${pendingMsg}); remove environment ${this.identity.environmentId} manually in Papilot Connect.`,
+            );
           }
         }
         throw saveError;
