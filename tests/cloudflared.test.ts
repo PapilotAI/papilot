@@ -279,6 +279,60 @@ test('resolveCloudflaredBinary prioritizes override > managed > bundled > PATH a
         }
       }
     }
+
+    // 10 (POSIX). Forced backend SIGKILL during a hanging version probe immediately kills
+    //             both the detached probe wrapper AND its child worker under /bin/sh and /bin/dash.
+    const probeShells = ['/bin/sh', ...(fs.existsSync('/bin/dash') ? ['/bin/dash'] : [])];
+    const cloudflaredUrl = pathToFileURL(path.join(REPO_ROOT, 'src', 'server', 'connect', 'cloudflared.ts')).href;
+    for (const posixShell of probeShells) {
+      const shellTag = path.basename(posixShell);
+      const probeDataDir = path.join(tmp, `data-probe-kill-${shellTag}`);
+      const probeWrapperPidFile = path.join(tmp, `probe-kill-wrap-${shellTag}.pid`);
+      const probeWorkerPidFile = path.join(tmp, `probe-kill-worker-${shellTag}.pid`);
+      const probeBin = path.join(tmp, `probe-kill-bin-${shellTag}`);
+      fs.writeFileSync(
+        probeBin,
+        `#!/bin/sh\ntrap '' TERM\necho "$$" > ${JSON.stringify(probeWrapperPidFile)}\n"${process.execPath}" -e "process.on('SIGTERM', () => {}); setTimeout(() => {}, 30000);" &\necho "$!" > ${JSON.stringify(probeWorkerPidFile)}\nwait "$!"\n`,
+        { mode: 0o755 },
+      );
+      fs.chmodSync(probeBin, 0o755);
+
+      const backend = spawn(
+        process.execPath,
+        [
+          '--import', 'tsx',
+          '-e',
+          `import { resolveCloudflaredBinary } from ${JSON.stringify(cloudflaredUrl)};
+           resolveCloudflaredBinary(${JSON.stringify(probeDataDir)}, { PAPILOT_CLOUDFLARED_PATH: ${JSON.stringify(probeBin)} }, { probeTimeoutMs: 10000, posixShell: ${JSON.stringify(posixShell)} });`,
+        ],
+        { detached: true, stdio: 'ignore' },
+      );
+      let probeWrapperPid = 0;
+      let probeWorkerPid = 0;
+      try {
+        probeWrapperPid = await waitForPidFile(probeWrapperPidFile);
+        probeWorkerPid = await waitForPidFile(probeWorkerPidFile);
+        assert.ok(probeWrapperPid > 0 && probeWorkerPid > 0, `Hanging probe (${shellTag}) must start wrapper and worker`);
+        terminateTree(backend, 'SIGKILL');
+        assert.equal(
+          await waitForProcessExit(probeWrapperPid, 3000),
+          true,
+          `Detached probe wrapper ${probeWrapperPid} (${shellTag}) must die immediately on forced backend SIGKILL`,
+        );
+        assert.equal(
+          await waitForProcessExit(probeWorkerPid, 3000),
+          true,
+          `Detached probe worker ${probeWorkerPid} (${shellTag}) must die immediately on forced backend SIGKILL`,
+        );
+      } finally {
+        try { terminateTree(backend, 'SIGKILL'); } catch { /* ignore */ }
+        for (const pid of [probeWrapperPid, probeWorkerPid]) {
+          if (pid > 0) {
+            try { process.kill(pid, 'SIGKILL'); } catch { /* ignore */ }
+          }
+        }
+      }
+    }
   }
 });
 
@@ -1115,20 +1169,22 @@ test('CloudflaredSupervisor terminates wrapper descendants, escalates SIGTERM-ig
       }
     }
 
-    // 5g. Watchdog spawn error (nonexistent posixShell -> ENOENT) terminates the connector
-    //     and reports an error instead of leaving an unsupervised connected tunnel.
+    // 5g. Watchdog spawn error (connector watchdog shell disappears right after probe -> ENOENT)
+    //     terminates the connector and reports an error instead of leaving an unsupervised tunnel.
     {
       const dataDir = path.join(tmp, 'data-watchdog-enoent');
       const pidFile = path.join(tmp, 'watchdog-enoent-conn.pid');
+      const ephemeralShell = path.join(tmp, 'ephemeral-posix-shell');
+      fs.symlinkSync('/bin/sh', ephemeralShell);
       const connectorPath = path.join(tmp, 'watchdog-enoent-cloudflared');
       fs.writeFileSync(
         connectorPath,
-        `#!/bin/sh\nif [ "$1" = "--version" ]; then\n  echo "cloudflared version ${CLOUDFLARED_VERSION}"\n  exit 0\nfi\necho "$$" > ${JSON.stringify(pidFile)}\nexec "${process.execPath}" -e "console.log('Registered tunnel connection protocol=http2'); process.on('SIGTERM', () => {}); setInterval(() => {}, 60000);"\n`,
+        `#!/bin/sh\nif [ "$1" = "--version" ]; then\n  rm -f ${JSON.stringify(ephemeralShell)}\n  echo "cloudflared version ${CLOUDFLARED_VERSION}"\n  exit 0\nfi\necho "$$" > ${JSON.stringify(pidFile)}\nexec "${process.execPath}" -e "console.log('Registered tunnel connection protocol=http2'); process.on('SIGTERM', () => {}); setInterval(() => {}, 60000);"\n`,
         { mode: 0o755 },
       );
       const supervisor = new CloudflaredSupervisor(dataDir, {
         env: { ...process.env, PAPILOT_CLOUDFLARED_PATH: connectorPath },
-        posixShell: path.join(tmp, 'no-such-posix-shell'),
+        posixShell: ephemeralShell,
       });
       let connectorPid = 0;
       try {

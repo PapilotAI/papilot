@@ -1,4 +1,4 @@
-import { spawn, type ChildProcess, type SpawnSyncOptions } from 'node:child_process';
+import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { findExecutables, killTree, spawnCommand, spawnSyncCommand } from '../../../bin/agent-paths.mjs';
@@ -37,11 +37,135 @@ export interface TunnelSupervisor {
 const VERSION_PATTERN = /\b(\d{4}\.\d{1,2}\.\d+)\b/;
 const PROTOCOL_PATTERN = /\bprotocol=(quic|http2)\b/i;
 const DEFAULT_PROBE_TIMEOUT_MS = 5_000;
+const PROBE_MAX_OUTPUT_BYTES = 64 * 1024;
+
+// Runs in its own detached process group separate from the target so it stays alive
+// across graceful shutdown, wrapper exit, and blocked backend event loops, and SIGKILLs
+// the target's process group immediately if its owner dies (closing stdin fd 0).
+const POSIX_WATCHDOG_SCRIPT = [
+  'trap \'\' TERM INT',
+  'while IFS= read -r _ <&0; do :; done',
+  'kill -KILL "-$1" 2>/dev/null',
+].join('\n');
+
+// Synchronous POSIX probe helper: stays in the backend's process group (non-detached)
+// while running the probed binary in its own detached process group guarded by the
+// independent POSIX watchdog. That guarantees probe descendants are killed both on
+// probe timeout AND immediately if the backend is forcefully SIGKILLed mid-probe.
+const POSIX_PROBE_HELPER_SCRIPT = `
+const { spawn } = require('node:child_process');
+const fs = require('node:fs');
+
+const cfg = JSON.parse(fs.readFileSync(0, 'utf8'));
+const maxBytes = cfg.maxBytes || 65536;
+const chunks = [];
+let totalBytes = 0;
+let settled = false;
+let watchdog = null;
+let watchdogStopped = false;
+let timer = null;
+let probe = null;
+
+function killGroup(pid) {
+  if (!pid || pid <= 0 || pid === process.pid) return;
+  try { process.kill(-pid, 'SIGKILL'); } catch {}
+}
+
+function stopWatchdog() {
+  if (!watchdog || watchdogStopped) return;
+  watchdogStopped = true;
+  try {
+    if (watchdog.exitCode === null && watchdog.signalCode === null) {
+      watchdog.kill('SIGKILL');
+    }
+  } catch {}
+  try { watchdog.stdin?.destroy(); } catch {}
+}
+
+function finish(result) {
+  if (settled) return;
+  settled = true;
+  if (timer) clearTimeout(timer);
+  if (probe?.pid) killGroup(probe.pid);
+  stopWatchdog();
+  process.stdout.write(JSON.stringify(result));
+  process.exit(0);
+}
+
+try {
+  probe = spawn(cfg.executablePath, cfg.args, {
+    env: cfg.env,
+    detached: true,
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+} catch (error) {
+  finish({ error: error instanceof Error ? error.message : String(error) });
+}
+
+if (probe.pid) {
+  try {
+    watchdog = spawn(cfg.posixShell, ['-c', cfg.watchdogScript, 'papilot-cloudflared-probe-watchdog', String(probe.pid)], {
+      env: { PATH: '' },
+      detached: true,
+      stdio: ['pipe', 'ignore', 'ignore'],
+    });
+    watchdog.stdin?.on('error', () => {});
+    watchdog.on('error', error => {
+      if (watchdogStopped) return;
+      watchdogStopped = true;
+      finish({ error: 'Failed to start probe watchdog: ' + error.message });
+    });
+    watchdog.on('exit', () => {
+      if (watchdogStopped) return;
+      watchdogStopped = true;
+      finish({ error: 'Probe watchdog exited unexpectedly' });
+    });
+    watchdog.unref();
+  } catch (error) {
+    finish({ error: 'Failed to start probe watchdog: ' + (error instanceof Error ? error.message : String(error)) });
+  }
+}
+
+const onData = chunk => {
+  if (settled) return;
+  totalBytes += chunk.length;
+  if (totalBytes > maxBytes) {
+    finish({ error: 'maxBuffer length exceeded' });
+    return;
+  }
+  chunks.push(chunk);
+};
+probe.stdout?.on('data', onData);
+probe.stderr?.on('data', onData);
+
+timer = setTimeout(() => {
+  finish({ error: 'spawnSync ' + cfg.executablePath + ' ETIMEDOUT' });
+}, cfg.timeoutMs);
+
+let exitInfo = null;
+probe.on('error', error => {
+  finish({ error: error.message });
+});
+probe.on('exit', (status, signal) => {
+  exitInfo = { status, signal };
+  // Kill any background children left behind in the probe's process group so stdio closes promptly.
+  if (probe.pid) killGroup(probe.pid);
+});
+probe.on('close', (status, signal) => {
+  const info = exitInfo || { status, signal };
+  finish({
+    status: info.status,
+    signal: info.signal,
+    output: Buffer.concat(chunks).toString('utf8'),
+  });
+});
+`;
 
 function inspectBinary(
   executablePath: string,
   env: NodeJS.ProcessEnv = process.env,
   probeTimeoutMs = DEFAULT_PROBE_TIMEOUT_MS,
+  posixShell = '/bin/sh',
 ): { usable: true; version: string | null } | { usable: false; reason: string } {
   let stat: fs.Stats;
   try {
@@ -59,23 +183,62 @@ function inspectBinary(
     } catch {
       return { usable: false, reason: 'is not executable' };
     }
+    try {
+      const helperEnv: NodeJS.ProcessEnv = {
+        ...(process.env.ELECTRON_RUN_AS_NODE ? { ELECTRON_RUN_AS_NODE: process.env.ELECTRON_RUN_AS_NODE } : {}),
+        ...(process.versions.electron ? { ELECTRON_RUN_AS_NODE: '1' } : {}),
+      };
+      const out = spawnSync(process.execPath, ['-e', POSIX_PROBE_HELPER_SCRIPT], {
+        encoding: 'utf8',
+        input: JSON.stringify({
+          executablePath,
+          args: ['--version'],
+          env,
+          timeoutMs: probeTimeoutMs,
+          maxBytes: PROBE_MAX_OUTPUT_BYTES,
+          posixShell,
+          watchdogScript: POSIX_WATCHDOG_SCRIPT,
+        }),
+        timeout: probeTimeoutMs + 2_000,
+        killSignal: 'SIGKILL',
+        maxBuffer: PROBE_MAX_OUTPUT_BYTES * 2,
+        stdio: ['pipe', 'pipe', 'pipe'],
+        env: helperEnv,
+      });
+      if (out.error) {
+        return { usable: false, reason: out.error.message };
+      }
+      if (out.status !== 0 || !out.stdout) {
+        return { usable: false, reason: `probe helper exited with status ${out.status ?? out.signal ?? 'unknown'}` };
+      }
+      const parsed = JSON.parse(out.stdout) as {
+        status?: number | null;
+        signal?: string | null;
+        error?: string;
+        output?: string;
+      };
+      if (parsed.error) {
+        return { usable: false, reason: parsed.error };
+      }
+      if (parsed.status !== 0) {
+        return { usable: false, reason: `exited with status ${parsed.status ?? parsed.signal ?? 'unknown'}` };
+      }
+      return { usable: true, version: VERSION_PATTERN.exec(parsed.output || '')?.[1] ?? null };
+    } catch (error) {
+      return { usable: false, reason: error instanceof Error ? error.message : String(error) };
+    }
   }
   try {
-    // Node's spawnSync supports POSIX detached process groups even though @types/node omits it.
-    const probeOptions: SpawnSyncOptions & { detached?: boolean } = {
+    const out = spawnSyncCommand(executablePath, ['--version'], {
       encoding: 'utf8',
       timeout: probeTimeoutMs,
       killSignal: 'SIGKILL',
-      maxBuffer: 64 * 1024,
+      maxBuffer: PROBE_MAX_OUTPUT_BYTES,
       stdio: ['ignore', 'pipe', 'pipe'],
-      detached: process.platform !== 'win32',
       windowsHide: true,
       env,
-    };
-    const out = spawnSyncCommand(executablePath, ['--version'], probeOptions);
-    if (out.pid && process.platform !== 'win32') {
-      signalPosixProcessGroup(out.pid, 'SIGKILL');
-    } else if (out.pid && process.platform === 'win32' && (out.error || out.signal)) {
+    });
+    if (out.pid && (out.error || out.signal)) {
       try { killTree(out.pid, 'SIGKILL'); } catch { /* ignore */ }
     }
     if (out.error) {
@@ -104,12 +267,13 @@ function canonicalBinaryKey(filePath: string): string {
 export function resolveCloudflaredBinary(
   dataDir: string,
   env: NodeJS.ProcessEnv = process.env,
-  options?: { probeTimeoutMs?: number },
+  options?: { probeTimeoutMs?: number; posixShell?: string },
 ): CloudflaredBinaryStatus {
   const probeTimeoutMs = Math.max(50, options?.probeTimeoutMs ?? DEFAULT_PROBE_TIMEOUT_MS);
+  const posixShell = options?.posixShell || '/bin/sh';
   const override = env.PAPILOT_CLOUDFLARED_PATH?.trim();
   if (override) {
-    const check = inspectBinary(override, env, probeTimeoutMs);
+    const check = inspectBinary(override, env, probeTimeoutMs, posixShell);
     if (check.usable) {
       return { available: true, executablePath: override, source: 'override', version: check.version };
     }
@@ -123,7 +287,7 @@ export function resolveCloudflaredBinary(
   }
   const rejected = new Set<string>();
   const managedPath = path.join(dataDir, 'connect', 'bin', cloudflaredBinaryName());
-  const managedCheck = inspectBinary(managedPath, env, probeTimeoutMs);
+  const managedCheck = inspectBinary(managedPath, env, probeTimeoutMs, posixShell);
   if (managedCheck.usable) {
     return { available: true, executablePath: managedPath, source: 'managed', version: managedCheck.version };
   }
@@ -131,7 +295,7 @@ export function resolveCloudflaredBinary(
 
   const bundled = env.PAPILOT_BUNDLED_CLOUDFLARED_PATH?.trim();
   if (bundled) {
-    const bundledCheck = inspectBinary(bundled, env, probeTimeoutMs);
+    const bundledCheck = inspectBinary(bundled, env, probeTimeoutMs, posixShell);
     if (bundledCheck.usable) {
       return { available: true, executablePath: bundled, source: 'bundled', version: bundledCheck.version };
     }
@@ -141,7 +305,7 @@ export function resolveCloudflaredBinary(
   for (const candidate of findExecutables('cloudflared', env)) {
     const key = canonicalBinaryKey(candidate);
     if (rejected.has(key)) continue;
-    const pathCheck = inspectBinary(candidate, env, probeTimeoutMs);
+    const pathCheck = inspectBinary(candidate, env, probeTimeoutMs, posixShell);
     if (pathCheck.usable) {
       return { available: true, executablePath: candidate, source: 'path', version: pathCheck.version };
     }
@@ -213,15 +377,6 @@ function isQuicRegistrationFailure(line: string): boolean {
 const QUIC_STARTUP_FALLBACK_MS = 12_000;
 const DEFAULT_STOP_GRACE_MS = 4_000;
 
-// Runs in its own detached process group separate from the connector so it stays alive
-// across graceful shutdown, wrapper exit, and blocked backend event loops, and SIGKILLs
-// the connector's process group immediately if the backend dies (closing stdin fd 0).
-const POSIX_WATCHDOG_SCRIPT = [
-  'trap \'\' TERM INT',
-  'while IFS= read -r _ <&0; do :; done',
-  'kill -KILL "-$1" 2>/dev/null',
-].join('\n');
-
 function isProcessGroupAlive(pgid: number): boolean {
   if (!Number.isInteger(pgid) || pgid <= 0) return false;
   try {
@@ -291,7 +446,7 @@ export class CloudflaredSupervisor implements TunnelSupervisor {
     if (!forceRefresh && this.cachedBinary && now - this.cachedBinary.at < 30_000) {
       return this.cachedBinary.value;
     }
-    const value = resolveCloudflaredBinary(this.dataDir, this.env ?? process.env);
+    const value = resolveCloudflaredBinary(this.dataDir, this.env ?? process.env, { posixShell: this.posixShell });
     this.cachedBinary = { value, at: now };
     return value;
   }
