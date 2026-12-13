@@ -1174,12 +1174,18 @@ test('CloudflaredSupervisor terminates wrapper descendants, escalates SIGTERM-ig
     {
       const dataDir = path.join(tmp, 'data-watchdog-enoent');
       const pidFile = path.join(tmp, 'watchdog-enoent-conn.pid');
+      const probeWatchdogReadyFlag = path.join(tmp, 'watchdog-enoent-probe-ready.flag');
       const ephemeralShell = path.join(tmp, 'ephemeral-posix-shell');
-      fs.symlinkSync('/bin/sh', ephemeralShell);
+      fs.writeFileSync(
+        ephemeralShell,
+        `#!/bin/sh\n"${process.execPath}" -e "const fs = require('node:fs'); fs.rmSync(process.argv[1], { force: true }); fs.writeFileSync(process.argv[2], '1');" "$0" ${JSON.stringify(probeWatchdogReadyFlag)}\nexec /bin/sh "$@"\n`,
+        { mode: 0o755 },
+      );
+      fs.chmodSync(ephemeralShell, 0o755);
       const connectorPath = path.join(tmp, 'watchdog-enoent-cloudflared');
       fs.writeFileSync(
         connectorPath,
-        `#!/bin/sh\nif [ "$1" = "--version" ]; then\n  rm -f ${JSON.stringify(ephemeralShell)}\n  echo "cloudflared version ${CLOUDFLARED_VERSION}"\n  exit 0\nfi\necho "$$" > ${JSON.stringify(pidFile)}\nexec "${process.execPath}" -e "console.log('Registered tunnel connection protocol=http2'); process.on('SIGTERM', () => {}); setInterval(() => {}, 60000);"\n`,
+        `#!/bin/sh\nif [ "$1" = "--version" ]; then\n  while [ ! -f ${JSON.stringify(probeWatchdogReadyFlag)} ]; do :; done\n  echo "cloudflared version ${CLOUDFLARED_VERSION}"\n  exit 0\nfi\necho "$$" > ${JSON.stringify(pidFile)}\nexec "${process.execPath}" -e "console.log('Registered tunnel connection protocol=http2'); process.on('SIGTERM', () => {}); setInterval(() => {}, 60000);"\n`,
         { mode: 0o755 },
       );
       const supervisor = new CloudflaredSupervisor(dataDir, {
