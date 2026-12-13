@@ -108,6 +108,36 @@ const headless = isHeadlessEnvironment(process.env);
 if (headless && process.env.PAPILOT_HEADLESS !== '1') {
   process.env.PAPILOT_HEADLESS = '1';
 }
+const serverRuntimeFile = path.join(DATA, 'server.json');
+const writeServerRuntimeFile = (port: number, environmentId: string | null) => {
+  if (process.env.PAPILOT_UPDATE_PROBE) return;
+  const tmp = `${serverRuntimeFile}.${randomUUID()}.tmp`;
+  try {
+    fs.mkdirSync(DATA, { recursive: true, mode: 0o700 });
+    fs.writeFileSync(tmp, JSON.stringify({
+      pid: process.pid,
+      port,
+      environmentId,
+      startedAt: new Date().toISOString(),
+    }, null, 2) + '\n', { mode: 0o600 });
+    fs.renameSync(tmp, serverRuntimeFile);
+  } catch {
+    // Non-fatal runtime metadata.
+  } finally {
+    fs.rmSync(tmp, { force: true });
+  }
+};
+const clearServerRuntimeFile = () => {
+  try {
+    const existing = JSON.parse(fs.readFileSync(serverRuntimeFile, 'utf8')) as { pid?: unknown };
+    if (existing?.pid === process.pid) fs.rmSync(serverRuntimeFile, { force: true });
+  } catch {
+    // Already removed or replaced by another process.
+  }
+};
+// Record live server ownership before ConnectService reads Connect files so offline CLI
+// mutations cannot race with server startup.
+writeServerRuntimeFile(PORT, null);
 const connectEnv = readEnvWithFilesAndData(ROOT, DATA, process.env);
 const connect = !hostChrome && !singlePaperPath
   ? new ConnectService({
@@ -132,35 +162,7 @@ const localUrl = await app.listen({ host: '127.0.0.1', port: PORT }).catch(error
 });
 // Desktop requests an OS-assigned port. Keep Host/Origin checks exact after bind.
 localListener.port = Number(new URL(localUrl).port);
-
-const serverRuntimeFile = path.join(DATA, 'server.json');
-const writeServerRuntimeFile = () => {
-  if (process.env.PAPILOT_UPDATE_PROBE) return;
-  const tmp = `${serverRuntimeFile}.${randomUUID()}.tmp`;
-  try {
-    fs.mkdirSync(DATA, { recursive: true, mode: 0o700 });
-    fs.writeFileSync(tmp, JSON.stringify({
-      pid: process.pid,
-      port: localListener.port,
-      environmentId: connect?.identity.environmentId ?? null,
-      startedAt: new Date().toISOString(),
-    }, null, 2) + '\n', { mode: 0o600 });
-    fs.renameSync(tmp, serverRuntimeFile);
-  } catch {
-    // Non-fatal runtime metadata.
-  } finally {
-    fs.rmSync(tmp, { force: true });
-  }
-};
-const clearServerRuntimeFile = () => {
-  try {
-    const existing = JSON.parse(fs.readFileSync(serverRuntimeFile, 'utf8')) as { pid?: unknown };
-    if (existing?.pid === process.pid) fs.rmSync(serverRuntimeFile, { force: true });
-  } catch {
-    // Already removed or replaced by another process.
-  }
-};
-writeServerRuntimeFile();
+writeServerRuntimeFile(localListener.port, connect?.identity.environmentId ?? null);
 
 store.recover();
 console.log(`Papilot is running at ${localUrl}${PUBLIC_ORIGIN ? `\nRemote: ${PUBLIC_ORIGIN}` : ''}`);

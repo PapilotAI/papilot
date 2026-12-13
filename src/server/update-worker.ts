@@ -99,15 +99,15 @@ export async function restartRelease(
   const existingLock = readJson(lock);
   if (job.requireLock) {
     if (!existingLock || (existingLock.pid !== job.parent && existingLock.pid !== process.pid)) return;
-    if (existingLock.jobId && existingLock.jobId !== job.id) return;
+    if (existingLock.jobId !== job.id) return;
   } else if (existingLock?.pid && existingLock.pid !== job.parent && existingLock.pid !== process.pid && alive(existingLock.pid)) {
+    return;
+  }
+  if (job.expectedPreviousId !== undefined && (previous?.id ?? null) !== job.expectedPreviousId) {
     return;
   }
   if (previous) {
     if ((previous.phase === 'pending' || previous.phase === 'starting') && previous.id && previous.id !== job.id && previous.pid && alive(previous.pid)) {
-      return;
-    }
-    if (job.expectedPreviousId !== undefined && (previous.id ?? null) !== job.expectedPreviousId) {
       return;
     }
     if (previous.phase === 'active' && previous.version && previous.version !== job.previousVersion) {
@@ -124,18 +124,19 @@ export async function restartRelease(
     ready();
     // Under systemd (Restart=always), explicitly stop the unit so systemd sends SIGTERM
     // cleanly without immediately auto-restarting papilot.service while we back up SQLite.
-    if (serviceManager === 'systemd') {
-      if (!stopManagedService()) throw new Error('Papilot did not finish shutting down.');
-    }
+    const systemdStopOk = serviceManager === 'systemd' ? stopManagedService() : true;
     for (let i = 0; i < 150 && alive(job.parent); i++) await sleep(100);
     if (alive(job.parent)) throw new Error('Papilot did not finish shutting down.');
     parentStopped = true;
+    if (!systemdStopOk) throw new Error('Papilot did not finish shutting down.');
     if (serviceManager === 'launchd') stopManagedService();
     if (fs.existsSync(database)) {
-      fs.copyFileSync(database, backup); backedUp = true;
-      // Forced shutdown may leave committed SQLite pages in the WAL.
+      fs.copyFileSync(database, backup);
+      // Forced shutdown may leave committed SQLite pages in the WAL; only mark backup complete
+      // after all required files have been copied cleanly.
       if (fs.existsSync(database + '-wal')) fs.copyFileSync(database + '-wal', backup + '-wal');
       else fs.rmSync(backup + '-wal', { force: true });
+      backedUp = true;
     }
     writeJson(activeFile, { root: job.root, version: job.version, channel: job.channel, id: job.id, phase: 'starting', pid: process.pid, previous });
     // Mark attempted launch BEFORE invoking start so a timed-out or ambiguous service start

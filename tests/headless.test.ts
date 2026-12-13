@@ -804,6 +804,189 @@ test('papilot connect CLI handles pre-abort, mid-profile abort, Relay 503 pendin
     assert.doesNotMatch(out.join('\n'), /Removed local/i);
     assert.match(err.join('\n'), /Could not remove local/i);
   }
+
+  // 8. Overlapping concurrent CLI logins are rejected by cli.lock, and server startup during
+  //    device authorization aborts login cleanly before mutating account state.
+  {
+    const raceDir = makeTempDir('papilot-cli-race-');
+    t.after(() => fs.rmSync(raceDir, { recursive: true, force: true }));
+    let releaseFirst!: () => void;
+    const gate = new Promise<void>(resolve => { releaseFirst = resolve; });
+    let firstEnteredSleep!: () => void;
+    const entered = new Promise<void>(resolve => { firstEnteredSleep = resolve; });
+    const mock1 = makeMockCloudAndRelay({
+      user: { sub: 'user_R1', name: 'R1', email: 'r1@example.com' },
+      pollSequence: [{ status: 200, body: { access_token: makeFakeJwt('user_R1'), refresh_token: 'rt_r1', expires_in: 3600 } }],
+    });
+    const firstRun = runConnectCli(['login', '--no-link'], {
+      root,
+      dataDir: raceDir,
+      env: {},
+      fetcher: mock1.fetcher,
+      checkServerRunning: async () => false,
+      sleep: async () => {
+        firstEnteredSleep();
+        await gate;
+        return true;
+      },
+      stdout: () => {},
+      stderr: () => {},
+    });
+    await entered;
+    const secondErr: string[] = [];
+    const secondCode = await runConnectCli(['login', '--no-link'], {
+      root,
+      dataDir: raceDir,
+      env: {},
+      fetcher: mock1.fetcher,
+      checkServerRunning: async () => false,
+      sleep: async () => true,
+      stdout: () => {},
+      stderr: l => secondErr.push(l),
+    });
+    assert.equal(secondCode, 1);
+    assert.match(secondErr.join('\n'), /already running/i);
+    releaseFirst();
+    assert.equal(await firstRun, 0);
+
+    // Server appearing during device authorization aborts login cleanly without overwriting oauth.json.
+    let serverStarted = false;
+    const mock2 = makeMockCloudAndRelay({
+      user: { sub: 'user_R2', name: 'R2', email: 'r2@example.com' },
+      pollSequence: [{ status: 200, body: { access_token: makeFakeJwt('user_R2'), refresh_token: 'rt_r2', expires_in: 3600 } }],
+    });
+    const serverRaceErr: string[] = [];
+    const serverRaceCode = await runConnectCli(['login', '--no-link'], {
+      root,
+      dataDir: raceDir,
+      env: {},
+      fetcher: mock2.fetcher,
+      checkServerRunning: async () => serverStarted,
+      sleep: async () => {
+        serverStarted = true;
+        return true;
+      },
+      stdout: () => {},
+      stderr: l => serverRaceErr.push(l),
+    });
+    assert.equal(serverRaceCode, 1);
+    assert.match(serverRaceErr.join('\n'), /currently running for this data folder/i);
+    const savedOAuth = JSON.parse(fs.readFileSync(path.join(raceDir, 'connect', 'oauth.json'), 'utf8')) as { user: { id: string } };
+    assert.equal(savedOAuth.user.id, 'user_R1');
+  }
+
+  // 9. Combined logout failure (Relay 503 + oauth.json EPERM) still persists pending Relay cleanup,
+  //    unreadable config.json fails logout loudly, and missing/corrupt identity.json never sends a bogus DELETE.
+  {
+    const comboDir = makeTempDir('papilot-cli-combo-');
+    t.after(() => fs.rmSync(comboDir, { recursive: true, force: true }));
+    const m = makeMockCloudAndRelay({
+      user: { sub: 'user_combo', name: 'Combo', email: 'combo@example.com' },
+      pollSequence: [{ status: 200, body: { access_token: makeFakeJwt('user_combo'), refresh_token: 'rt_combo', expires_in: 3600 } }],
+    });
+    assert.equal(await runConnectCli(['login', '--label', 'box-combo'], {
+      root,
+      dataDir: comboDir,
+      env: {},
+      fetcher: m.fetcher,
+      sleep: async () => true,
+      resolveCloudflared: okCloudflared,
+      checkServerRunning: async () => false,
+      stdout: () => {},
+      stderr: () => {},
+    }), 0);
+    const oauthFile = path.join(comboDir, 'connect', 'oauth.json');
+    const origRm = fs.rmSync;
+    const rmMock = t.mock.method(fs, 'rmSync', ((target: fs.PathLike, opts?: fs.RmOptions) => {
+      if (String(target) === oauthFile) {
+        throw Object.assign(new Error('EPERM oauth'), { code: 'EPERM' });
+      }
+      return origRm(target, opts);
+    }) as typeof fs.rmSync);
+    const failDeleteFetcher: typeof fetch = async (input, init) => {
+      const method = (init?.method || 'GET').toUpperCase();
+      if (method === 'DELETE') return new Response('{}', { status: 503 });
+      return m.fetcher(input, init);
+    };
+    const comboCode = await runConnectCli(['logout'], {
+      root,
+      dataDir: comboDir,
+      env: {},
+      fetcher: failDeleteFetcher,
+      resolveCloudflared: okCloudflared,
+      checkServerRunning: async () => false,
+      stdout: () => {},
+      stderr: () => {},
+    });
+    rmMock.mock.restore();
+    assert.equal(comboCode, 1);
+    assert.equal(fs.existsSync(path.join(comboDir, 'connect', 'pending-unlink.json')), true, 'Pending Relay cleanup must survive combined local + Relay failure');
+
+    // Unreadable config.json fails logout loudly instead of silently returning 0.
+    const cfgDir = makeTempDir('papilot-cli-cfg-err-');
+    t.after(() => fs.rmSync(cfgDir, { recursive: true, force: true }));
+    writePersistedConnectConfig(cfgDir, { enabled: true, label: 'locked-cfg' });
+    const cfgPath = connectConfigPath(cfgDir);
+    const origRead = fs.readFileSync;
+    const readMock = t.mock.method(fs, 'readFileSync', ((target: fs.PathOrFileDescriptor, opts?: unknown) => {
+      if (String(target) === cfgPath) {
+        throw Object.assign(new Error('EACCES config.json'), { code: 'EACCES' });
+      }
+      return (origRead as (...args: unknown[]) => unknown)(target, opts);
+    }) as typeof fs.readFileSync);
+    const cfgErr: string[] = [];
+    const cfgCode = await runConnectCli(['logout'], {
+      root,
+      dataDir: cfgDir,
+      env: {},
+      resolveCloudflared: okCloudflared,
+      checkServerRunning: async () => false,
+      stdout: () => {},
+      stderr: l => cfgErr.push(l),
+    });
+    readMock.mock.restore();
+    assert.equal(cfgCode, 1);
+    assert.match(cfgErr.join('\n'), /config\.json/);
+
+    // Missing identity.json with an active link.json never regenerates a fake identity or sends DELETE.
+    const noIdDir = makeTempDir('papilot-cli-noid-');
+    t.after(() => fs.rmSync(noIdDir, { recursive: true, force: true }));
+    const mNoId = makeMockCloudAndRelay({
+      user: { sub: 'user_noid', name: 'NoId', email: 'noid@example.com' },
+      pollSequence: [{ status: 200, body: { access_token: makeFakeJwt('user_noid'), refresh_token: 'rt_noid', expires_in: 3600 } }],
+    });
+    assert.equal(await runConnectCli(['login', '--label', 'box-noid'], {
+      root,
+      dataDir: noIdDir,
+      env: {},
+      fetcher: mNoId.fetcher,
+      sleep: async () => true,
+      resolveCloudflared: okCloudflared,
+      checkServerRunning: async () => false,
+      stdout: () => {},
+      stderr: () => {},
+    }), 0);
+    fs.rmSync(path.join(noIdDir, 'connect', 'identity.json'));
+    let deleteCalled = false;
+    const noIdErr: string[] = [];
+    const noIdCode = await runConnectCli(['unlink'], {
+      root,
+      dataDir: noIdDir,
+      env: {},
+      fetcher: async (input, init) => {
+        if ((init?.method || 'GET').toUpperCase() === 'DELETE') deleteCalled = true;
+        return mNoId.fetcher(input, init);
+      },
+      resolveCloudflared: okCloudflared,
+      checkServerRunning: async () => false,
+      stdout: () => {},
+      stderr: l => noIdErr.push(l),
+    });
+    assert.equal(noIdCode, 1);
+    assert.equal(deleteCalled, false, 'Must not send DELETE to a regenerated replacement environment ID');
+    assert.equal(fs.existsSync(path.join(noIdDir, 'connect', 'identity.json')), false, 'Must not regenerate identity.json on unlink');
+    assert.match(noIdErr.join('\n'), /identity\.json is missing/i);
+  }
 });
 
 test('systemd unit and env file rendering/parsing handle spaces, quotes, $, and % specifiers', () => {
@@ -1097,6 +1280,119 @@ test('update-worker restarts and rolls back Linux systemd user services cleanly'
     assert.deepEqual(commands, []);
     const activeAfter = JSON.parse(fs.readFileSync(path.join(dataDir, 'updates', 'active.json'), 'utf8')) as { version: string };
     assert.equal(activeAfter.version, '0.18.0');
+  }
+
+  // 7. Incomplete WAL backup leaves original DB & WAL untouched, missing jobId / missing active.json
+  //    rejected, and ambiguous initial systemd stop still restarts service when parent exited.
+  {
+    fs.rmSync(path.join(dataDir, 'updates', 'active.json'), { force: true });
+    fs.writeFileSync(path.join(dataDir, 'papilot.sqlite'), 'db-main');
+    fs.writeFileSync(path.join(dataDir, 'papilot.sqlite-wal'), 'committed-wal-row');
+    const origCopy = fs.copyFileSync;
+    const copyMock = t.mock.method(fs, 'copyFileSync', ((src: fs.PathLike, dest: fs.PathLike, mode?: number) => {
+      if (String(src).endsWith('-wal')) throw Object.assign(new Error('ENOSPC wal copy'), { code: 'ENOSPC' });
+      return origCopy(src, dest, mode);
+    }) as typeof fs.copyFileSync);
+    let parentAlive = true;
+    await restartRelease({
+      id: 'upd-wal-fail-7',
+      root: releaseRoot,
+      version: '0.17.0',
+      previousRoot: prevRoot,
+      previousVersion: '0.16.0',
+      data: dataDir,
+      port: 7274,
+      parent: 999999,
+      service: true,
+      serviceManager: 'systemd',
+    }, () => {}, 1, {
+      isAlive: () => parentAlive,
+      runCommand: (cmd, args) => {
+        if (cmd === 'systemctl' && args.includes('stop')) parentAlive = false;
+        return { status: 0 };
+      },
+      checkHealth: async () => false,
+    });
+    copyMock.mock.restore();
+    assert.equal(fs.readFileSync(path.join(dataDir, 'papilot.sqlite-wal'), 'utf8'), 'committed-wal-row', 'Original WAL must remain intact when backup fails');
+
+    // Missing jobId in install.lock when requireLock is true -> abort cleanly.
+    const jobFile7 = path.join(dataDir, 'updates', 'restart-nojobid.json');
+    fs.writeFileSync(jobFile7, JSON.stringify({ id: 'upd-nojobid' }));
+    fs.writeFileSync(path.join(dataDir, 'updates', 'install.lock'), JSON.stringify({ pid: 999999 }));
+    const cmdsNoJobId: string[] = [];
+    await restartRelease({
+      id: 'upd-nojobid',
+      root: releaseRoot,
+      version: '0.17.0',
+      previousRoot: prevRoot,
+      previousVersion: '0.16.0',
+      data: dataDir,
+      port: 7274,
+      parent: 999999,
+      service: true,
+      serviceManager: 'systemd',
+      jobFile: jobFile7,
+      requireLock: true,
+    }, () => {}, 1, {
+      isAlive: () => true,
+      runCommand: (cmd, args) => { cmdsNoJobId.push(`${cmd} ${args.join(' ')}`); return { status: 0 }; },
+      checkHealth: async () => true,
+    });
+    assert.deepEqual(cmdsNoJobId, []);
+    fs.rmSync(path.join(dataDir, 'updates', 'install.lock'), { force: true });
+
+    // expectedPreviousId mismatch when active.json is missing -> abort cleanly.
+    const cmdsMissingPrev: string[] = [];
+    await restartRelease({
+      id: 'upd-missing-prev',
+      root: releaseRoot,
+      version: '0.17.0',
+      previousRoot: prevRoot,
+      previousVersion: '0.16.0',
+      expectedPreviousId: 'expected-prev-id',
+      data: dataDir,
+      port: 7274,
+      parent: 999999,
+      service: true,
+      serviceManager: 'systemd',
+    }, () => {}, 1, {
+      isAlive: () => true,
+      runCommand: (cmd, args) => { cmdsMissingPrev.push(`${cmd} ${args.join(' ')}`); return { status: 0 }; },
+      checkHealth: async () => true,
+    });
+    assert.deepEqual(cmdsMissingPrev, []);
+
+    // Ambiguous initial systemd stop (timed out after parent actually exited) must restart service on rollback.
+    let parentAliveAmb = true;
+    const cmdsAmb: string[] = [];
+    await restartRelease({
+      id: 'upd-amb-stop',
+      root: releaseRoot,
+      version: '0.17.0',
+      previousRoot: prevRoot,
+      previousVersion: '0.16.0',
+      data: dataDir,
+      port: 7274,
+      parent: 999999,
+      service: true,
+      serviceManager: 'systemd',
+    }, () => {}, 1, {
+      isAlive: () => parentAliveAmb,
+      runCommand: (cmd, args) => {
+        cmdsAmb.push(`${cmd} ${args.join(' ')}`);
+        if (cmd === 'systemctl' && args.includes('stop')) {
+          parentAliveAmb = false;
+          return { status: null };
+        }
+        return { status: 0 };
+      },
+      checkHealth: async () => true,
+    });
+    assert.deepEqual(cmdsAmb, [
+      `systemctl --user stop ${SYSTEMD_UNIT_NAME}`,
+      `systemctl --user start ${SYSTEMD_UNIT_NAME}`,
+    ]);
   }
 });
 
