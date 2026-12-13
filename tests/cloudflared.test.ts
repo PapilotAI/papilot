@@ -1,10 +1,12 @@
 import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
 import { EventEmitter } from 'node:events';
 import fs from 'node:fs';
 import https from 'node:https';
 import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import test from 'node:test';
 import {
   CLOUDFLARED_RELEASE_ASSETS,
@@ -14,7 +16,10 @@ import {
   downloadCloudflaredAsset,
   resolveHttpsProxyForUrl,
 } from '../bin/cloudflared-assets.mjs';
+import { terminateTree } from '../desktop/platform.mjs';
 import { CloudflaredSupervisor, installCloudflaredBinary, resolveCloudflaredBinary } from '../src/server/connect/cloudflared.ts';
+
+const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
 function normalizeTestPath(filePath: string): string {
   const resolved = path.resolve(filePath);
@@ -46,10 +51,8 @@ function writeManagedCandidate(dataDir: string, options: { version?: string; exi
   }
   if (process.platform === 'win32') {
     if (options.executable === false) {
-      // Non-PE placeholder fails execution on Windows.
       fs.writeFileSync(managedPath, 'not-a-valid-pe-binary');
     } else {
-      // Copy node.exe as a genuine runnable PE binary (exits 0 on --version with non-cloudflared text).
       fs.copyFileSync(process.execPath, managedPath);
     }
     return managedPath;
@@ -59,6 +62,31 @@ function writeManagedCandidate(dataDir: string, options: { version?: string; exi
   fs.writeFileSync(managedPath, `#!/bin/sh\necho "cloudflared version ${version}"\nexit ${exitCode}\n`, { mode: options.executable === false ? 0o644 : 0o755 });
   fs.chmodSync(managedPath, options.executable === false ? 0o644 : 0o755);
   return managedPath;
+}
+
+async function waitForPidFile(pidFile: string, timeoutMs = 8000): Promise<number> {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (fs.existsSync(pidFile)) {
+      const parsed = Number(fs.readFileSync(pidFile, 'utf8').trim());
+      if (Number.isInteger(parsed) && parsed > 0) return parsed;
+    }
+    await new Promise(resolve => setTimeout(resolve, 50));
+  }
+  return 0;
+}
+
+async function waitForProcessExit(pid: number, timeoutMs = 5000): Promise<boolean> {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    try {
+      process.kill(pid, 0);
+      await new Promise(resolve => setTimeout(resolve, 50));
+    } catch {
+      return true;
+    }
+  }
+  return false;
 }
 
 test('resolveCloudflaredBinary prioritizes override > managed > bundled > PATH and skips unusable implicit candidates', t => {
@@ -92,8 +120,8 @@ test('resolveCloudflaredBinary prioritizes override > managed > bundled > PATH a
   const nonExecBundled = makeFakeCloudflared(path.join(tmp, 'nonexec-bundled'), { executable: false });
   const unusableCandidates = [
     path.join(tmp, 'does-not-exist'),
-    bundledDir, // directory
-    brokenPathBin, // failing binary ALSO sitting ahead of fallback on PATH
+    bundledDir,
+    brokenPathBin,
     ...(process.platform !== 'win32' ? [nonExecBundled] : []),
   ];
   for (const candidate of unusableCandidates) {
@@ -208,7 +236,7 @@ test('resolveHttpsProxyForUrl handles HTTPS_PROXY, ALL_PROXY, IPv6, bracketed po
   assert.equal(resolveHttpsProxyForUrl('https://githubusercontent.com/file', { HTTPS_PROXY: proxy, NO_PROXY: '*.githubusercontent.com' }), proxy);
 });
 
-test('downloadCloudflaredAsset and installCloudflaredBinary handle malformed redirects, limits, proxy timeouts, per-hop direct/proxy selection, and checksums', async t => {
+test('downloadCloudflaredAsset and installCloudflaredBinary enforce redirects, streaming limits, response destruction, proxy timeouts, and single proxy authority', async t => {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'papilot-cf-dl-'));
   t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
   const cacheDir = path.join(tmp, 'cache');
@@ -248,16 +276,22 @@ test('downloadCloudflaredAsset and installCloudflaredBinary handle malformed red
     /Could not download cloudflared: invalid download redirect\./,
   );
 
-  // 3. Malformed Location redirect inside node:https callback rejects cleanly (never throws uncaught).
-  {
+  // 3. Malformed Location redirect and non-success 503 inside node:https destroy response & request immediately (never drain with resume()).
+  for (const scenario of [
+    { statusCode: 302, headers: { location: 'http://[::1' }, expectedCode: 'CLOUDFLARED_INVALID_REDIRECT' },
+    { statusCode: 503, headers: {}, expectedCode: 'CLOUDFLARED_HTTP_ERROR' },
+  ]) {
+    let reqDestroyed = false;
+    let resDestroyed = false;
+    let resResumed = false;
     const httpsGetSpy = t.mock.method(https, 'get', ((_url: unknown, _opts: unknown, cb?: (res: EventEmitter) => void) => {
-      const req = Object.assign(new EventEmitter(), { destroy() {} });
+      const req = Object.assign(new EventEmitter(), { destroy() { reqDestroyed = true; } });
       queueMicrotask(() => {
         const res = Object.assign(new EventEmitter(), {
-          statusCode: 302,
-          headers: { location: 'http://[::1' },
-          resume() {},
-          destroy() {},
+          statusCode: scenario.statusCode,
+          headers: scenario.headers,
+          resume() { resResumed = true; },
+          destroy() { resDestroyed = true; },
         });
         cb?.(res);
       });
@@ -270,8 +304,11 @@ test('downloadCloudflaredAsset and installCloudflaredBinary handle malformed red
           arch: 'x64',
           env: { HTTPS_PROXY: 'http://127.0.0.1:6152' },
         }),
-        err => (err as { code?: string })?.code === 'CLOUDFLARED_INVALID_REDIRECT',
+        err => (err as { code?: string })?.code === scenario.expectedCode,
       );
+      assert.equal(resDestroyed, true, `Status ${scenario.statusCode} must destroy response immediately`);
+      assert.equal(reqDestroyed, true, `Status ${scenario.statusCode} must destroy request immediately`);
+      assert.equal(resResumed, false, `Status ${scenario.statusCode} must not drain response body with resume()`);
     } finally {
       httpsGetSpy.mock.restore();
     }
@@ -340,8 +377,43 @@ test('downloadCloudflaredAsset and installCloudflaredBinary handle malformed red
     }
   }
 
-  // 7. Single proxy authority: with NODE_USE_ENV_PROXY=1 and NO_PROXY=github.com, hop 1 uses
-  //    direct node:https (agent === undefined, never native fetch) and hop 2 routes through HTTPS_PROXY.
+  // 7. Real subprocess check with NODE_USE_ENV_PROXY=1: agent:false ensures Node's globalAgent
+  //    never overrides our NO_PROXY=example.invalid direct decision for sub.example.invalid.
+  {
+    let proxyHits = 0;
+    const proxyServer = net.createServer(socket => {
+      proxyHits += 1;
+      socket.destroy();
+    });
+    await new Promise<void>(resolve => proxyServer.listen(0, '127.0.0.1', () => resolve()));
+    const addr = proxyServer.address() as net.AddressInfo;
+    const assetsModuleUrl = pathToFileURL(path.join(REPO_ROOT, 'bin', 'cloudflared-assets.mjs')).href;
+    try {
+      const child = spawn(
+        process.execPath,
+        [
+          '-e',
+          `import(${JSON.stringify(assetsModuleUrl)}).then(m => m.downloadHttpsAssetWithLimits({ initialUrl: 'https://release-assets.example.invalid/test', env: process.env, timeoutMs: 1500, maxBytes: 1024 })).then(() => process.exit(2)).catch(() => process.exit(0));`,
+        ],
+        {
+          env: {
+            ...process.env,
+            NODE_USE_ENV_PROXY: '1',
+            HTTPS_PROXY: `http://127.0.0.1:${addr.port}`,
+            NO_PROXY: 'example.invalid',
+          },
+          stdio: 'ignore',
+        },
+      );
+      const exitCode = await new Promise<number | null>(resolve => child.once('exit', code => resolve(code)));
+      assert.equal(exitCode, 0, 'Subprocess direct HTTPS request to .invalid host should reject directly');
+      assert.equal(proxyHits, 0, 'Direct transport with agent:false must never route through NODE_USE_ENV_PROXY globalAgent');
+    } finally {
+      await new Promise<void>(resolve => proxyServer.close(() => resolve()));
+    }
+  }
+
+  // 8. Per-hop proxy selection: NO_PROXY=github.com uses agent:false on hop 1 and routes hop 2 through HTTPS_PROXY.
   {
     let seenConnectTarget = '';
     let hop1Agent: unknown = 'unset';
@@ -386,7 +458,7 @@ test('downloadCloudflaredAsset and installCloudflaredBinary handle malformed red
           timeoutMs: 2000,
         }),
       );
-      assert.equal(hop1Agent, undefined, 'Direct hop must use direct node:https without a proxy agent');
+      assert.equal(hop1Agent, false, 'Direct hop must explicitly pass agent:false');
       assert.match(seenConnectTarget, /^CONNECT release-assets\.githubusercontent\.com:443 HTTP\/1\./);
     } finally {
       httpsGetSpy.mock.restore();
@@ -395,76 +467,138 @@ test('downloadCloudflaredAsset and installCloudflaredBinary handle malformed red
   }
 });
 
-test('CloudflaredSupervisor.close terminates wrapper descendant processes cleanly', async t => {
+test('CloudflaredSupervisor terminates wrapper descendants, escalates SIGTERM-ignoring workers, and dies on forced backend SIGKILL', async t => {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'papilot-cf-tree-'));
   t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
 
-  const dataDir = path.join(tmp, 'data');
-  const pidFile = path.join(tmp, 'child.pid');
-  const workerScript = path.join(tmp, 'worker.mjs');
-  fs.writeFileSync(
-    workerScript,
-    `import fs from 'node:fs';\nfs.writeFileSync(${JSON.stringify(pidFile)}, String(process.pid));\nconsole.log('Registered tunnel connection protocol=http2');\nsetInterval(() => {}, 60_000);\n`,
-  );
+  // 1. Wrapper descendant cleanup on close() (cross-platform, including Windows %~1 quoted-arg handling).
+  {
+    const dataDir = path.join(tmp, 'data-basic');
+    const pidFile = path.join(tmp, 'child.pid');
+    const workerScript = path.join(tmp, 'worker.mjs');
+    fs.writeFileSync(
+      workerScript,
+      `import fs from 'node:fs';\nfs.writeFileSync(${JSON.stringify(pidFile)}, String(process.pid));\nconsole.log('Registered tunnel connection protocol=http2');\nsetInterval(() => {}, 60_000);\n`,
+    );
 
-  let wrapperPath: string;
-  if (process.platform === 'win32') {
-    wrapperPath = path.join(tmp, 'cloudflared.cmd');
-    fs.writeFileSync(
-      wrapperPath,
-      `@echo off\r\nif "%1"=="--version" (\r\n  echo cloudflared version ${CLOUDFLARED_VERSION}\r\n  exit /b 0\r\n)\r\n"${process.execPath}" "${workerScript}"\r\n`,
-    );
-  } else {
-    wrapperPath = path.join(tmp, 'cloudflared');
-    fs.writeFileSync(
-      wrapperPath,
-      `#!/bin/sh\nif [ "$1" = "--version" ]; then\n  echo "cloudflared version ${CLOUDFLARED_VERSION}"\n  exit 0\nfi\n"${process.execPath}" "${workerScript}" &\nwait\n`,
-      { mode: 0o755 },
-    );
+    let wrapperPath: string;
+    if (process.platform === 'win32') {
+      wrapperPath = path.join(tmp, 'cloudflared.cmd');
+      fs.writeFileSync(
+        wrapperPath,
+        `@echo off\r\nif "%~1"=="--version" (\r\n  echo cloudflared version ${CLOUDFLARED_VERSION}\r\n  exit /b 0\r\n)\r\n"${process.execPath}" "${workerScript}"\r\n`,
+      );
+    } else {
+      wrapperPath = path.join(tmp, 'cloudflared');
+      fs.writeFileSync(
+        wrapperPath,
+        `#!/bin/sh\nif [ "$1" = "--version" ]; then\n  echo "cloudflared version ${CLOUDFLARED_VERSION}"\n  exit 0\nfi\n"${process.execPath}" "${workerScript}" &\nwait\n`,
+        { mode: 0o755 },
+      );
+    }
+
+    const supervisor = new CloudflaredSupervisor(dataDir, {
+      env: { ...process.env, PAPILOT_CLOUDFLARED_PATH: wrapperPath },
+      stopGraceMs: 300,
+    });
+    let descendantPid = 0;
+    try {
+      const status = await supervisor.applyConfig({
+        providerKind: 'cloudflare_tunnel',
+        connectorToken: 'test-token',
+        tunnelId: 'tun_tree',
+        tunnelName: 'tree-test',
+      });
+      assert.ok(status.state === 'starting' || status.state === 'connected', `Expected connector to start, got ${JSON.stringify(status)}`);
+      descendantPid = await waitForPidFile(pidFile);
+      assert.ok(descendantPid > 0, 'Wrapper must start descendant node process');
+      await supervisor.close();
+      assert.equal(await waitForProcessExit(descendantPid), true, `Descendant process ${descendantPid} must be terminated on close()`);
+    } finally {
+      await supervisor.close();
+      if (descendantPid > 0) {
+        try { process.kill(descendantPid, 'SIGKILL'); } catch { /* already dead */ }
+      }
+    }
   }
 
-  const supervisor = new CloudflaredSupervisor(dataDir, {
-    env: { ...process.env, PAPILOT_CLOUDFLARED_PATH: wrapperPath },
-  });
-  let descendantPid = 0;
-  try {
-    await supervisor.applyConfig({
-      providerKind: 'cloudflare_tunnel',
-      connectorToken: 'test-token',
-      tunnelId: 'tun_tree',
-      tunnelName: 'tree-test',
-    });
-    const deadline = Date.now() + 8000;
-    while (Date.now() < deadline) {
-      if (fs.existsSync(pidFile)) {
-        const parsed = Number(fs.readFileSync(pidFile, 'utf8').trim());
-        if (Number.isInteger(parsed) && parsed > 0) {
-          descendantPid = parsed;
-          break;
-        }
-      }
-      await new Promise(resolve => setTimeout(resolve, 50));
-    }
-    assert.ok(descendantPid > 0, 'Wrapper must start descendant node process');
-    await supervisor.close();
+  // 2 (POSIX). Shell wrapper exits immediately on SIGTERM while worker ignores SIGTERM:
+  //            stopChild() must keep the escalation timer alive and SIGKILL the surviving worker.
+  if (process.platform !== 'win32') {
+    const dataDir = path.join(tmp, 'data-stubborn');
+    const pidFile = path.join(tmp, 'stubborn.pid');
+    const workerScript = path.join(tmp, 'stubborn-worker.mjs');
+    fs.writeFileSync(
+      workerScript,
+      `import fs from 'node:fs';\nprocess.on('SIGTERM', () => {});\nfs.writeFileSync(${JSON.stringify(pidFile)}, String(process.pid));\nconsole.log('Registered tunnel connection protocol=http2');\nsetInterval(() => {}, 60_000);\n`,
+    );
+    const wrapperPath = path.join(tmp, 'stubborn-cloudflared');
+    fs.writeFileSync(
+      wrapperPath,
+      `#!/bin/sh\nif [ "$1" = "--version" ]; then\n  echo "cloudflared version ${CLOUDFLARED_VERSION}"\n  exit 0\nfi\ntrap 'exit 0' TERM\n"${process.execPath}" "${workerScript}" &\nwait\n`,
+      { mode: 0o755 },
+    );
 
-    // Wait briefly for OS process table cleanup and verify the descendant is no longer alive.
-    let alive = true;
-    const stopDeadline = Date.now() + 5000;
-    while (Date.now() < stopDeadline) {
-      try {
-        process.kill(descendantPid, 0);
-        await new Promise(resolve => setTimeout(resolve, 50));
-      } catch {
-        alive = false;
-        break;
+    const supervisor = new CloudflaredSupervisor(dataDir, {
+      env: { ...process.env, PAPILOT_CLOUDFLARED_PATH: wrapperPath },
+      stopGraceMs: 250,
+    });
+    let workerPid = 0;
+    try {
+      const status = await supervisor.applyConfig({
+        providerKind: 'cloudflare_tunnel',
+        connectorToken: 'test-token',
+        tunnelId: 'tun_stubborn',
+        tunnelName: 'stubborn-test',
+      });
+      assert.ok(status.state === 'starting' || status.state === 'connected');
+      workerPid = await waitForPidFile(pidFile);
+      assert.ok(workerPid > 0);
+      await supervisor.close();
+      assert.equal(await waitForProcessExit(workerPid, 2000), true, 'SIGTERM-ignoring worker must be escalated to SIGKILL even after wrapper exits');
+    } finally {
+      await supervisor.close();
+      if (workerPid > 0) {
+        try { process.kill(workerPid, 'SIGKILL'); } catch { /* already dead */ }
       }
     }
-    assert.equal(alive, false, `Descendant process ${descendantPid} must be terminated on close()`);
-  } finally {
-    await supervisor.close();
-    if (descendantPid > 0) {
-      try { process.kill(descendantPid, 'SIGKILL'); } catch { /* already dead */ }
+  }
+
+  // 3 (POSIX). Forced desktop backend termination (terminateTree(backend, 'SIGKILL')) kills both
+  //            the backend AND its non-detached connector in the same process group.
+  if (process.platform !== 'win32') {
+    const dataDir = path.join(tmp, 'data-forced');
+    const pidFile = path.join(tmp, 'connector.pid');
+    const connectorPath = path.join(tmp, 'standin-cloudflared');
+    fs.writeFileSync(
+      connectorPath,
+      `#!/bin/sh\nif [ "$1" = "--version" ]; then\n  echo "cloudflared version ${CLOUDFLARED_VERSION}"\n  exit 0\nfi\necho $$ > ${JSON.stringify(pidFile)}\nexec sleep 60\n`,
+      { mode: 0o755 },
+    );
+    const supervisorUrl = pathToFileURL(path.join(REPO_ROOT, 'src', 'server', 'connect', 'cloudflared.ts')).href;
+    const backend = spawn(
+      process.execPath,
+      [
+        '--import', 'tsx',
+        '-e',
+        `import { CloudflaredSupervisor } from ${JSON.stringify(supervisorUrl)};
+         const sup = new CloudflaredSupervisor(${JSON.stringify(dataDir)}, { env: { ...process.env, PAPILOT_CLOUDFLARED_PATH: ${JSON.stringify(connectorPath)} } });
+         await sup.applyConfig({ providerKind: 'cloudflare_tunnel', connectorToken: 'tok', tunnelId: 't1', tunnelName: 'n1' });
+         setInterval(() => {}, 60_000);`,
+      ],
+      { detached: true, stdio: 'ignore' },
+    );
+    let connectorPid = 0;
+    try {
+      connectorPid = await waitForPidFile(pidFile);
+      assert.ok(connectorPid > 0, 'Detached backend must launch stand-in connector');
+      terminateTree(backend, 'SIGKILL');
+      assert.equal(await waitForProcessExit(connectorPid, 3000), true, 'Connector must die with its backend process group on forced SIGKILL');
+    } finally {
+      try { terminateTree(backend, 'SIGKILL'); } catch { /* ignore */ }
+      if (connectorPid > 0) {
+        try { process.kill(connectorPid, 'SIGKILL'); } catch { /* ignore */ }
+      }
     }
   }
 });

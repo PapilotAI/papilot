@@ -1,4 +1,4 @@
-import type { ChildProcess } from 'node:child_process';
+import { spawnSync, type ChildProcess } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { findExecutables, killTree, spawnCommand, spawnSyncCommand } from '../../../bin/agent-paths.mjs';
@@ -185,6 +185,64 @@ function isQuicRegistrationFailure(line: string): boolean {
 }
 
 const QUIC_STARTUP_FALLBACK_MS = 12_000;
+const DEFAULT_STOP_GRACE_MS = 4_000;
+
+function isProcessAlive(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException)?.code === 'EPERM';
+  }
+}
+
+function collectPosixDescendants(rootPids: Iterable<number>): number[] {
+  if (process.platform === 'win32') return [];
+  const seeds = new Set<number>();
+  for (const pid of rootPids) {
+    if (Number.isInteger(pid) && pid > 0) seeds.add(pid);
+  }
+  if (seeds.size === 0) return [];
+  try {
+    const out = spawnSync('ps', ['-eo', 'pid=,ppid='], { encoding: 'utf8', timeout: 3000 });
+    if (out.status !== 0 || !out.stdout) return [];
+    const childrenByParent = new Map<number, number[]>();
+    for (const line of out.stdout.split(/\r?\n/)) {
+      const match = /^\s*(\d+)\s+(\d+)\s*$/.exec(line);
+      if (!match) continue;
+      const pid = Number(match[1]);
+      const ppid = Number(match[2]);
+      if (!Number.isInteger(pid) || !Number.isInteger(ppid)) continue;
+      const list = childrenByParent.get(ppid);
+      if (list) list.push(pid);
+      else childrenByParent.set(ppid, [pid]);
+    }
+    const found = new Set<number>();
+    const queue = [...seeds];
+    while (queue.length > 0) {
+      const current = queue.shift()!;
+      for (const childPid of childrenByParent.get(current) ?? []) {
+        if (childPid === process.pid || seeds.has(childPid) || found.has(childPid)) continue;
+        found.add(childPid);
+        queue.push(childPid);
+      }
+    }
+    return [...found];
+  } catch {
+    return [];
+  }
+}
+
+function signalPosixPids(pids: Iterable<number>, signal: NodeJS.Signals): void {
+  for (const pid of pids) {
+    if (!Number.isInteger(pid) || pid <= 0 || pid === process.pid) continue;
+    try {
+      process.kill(pid, signal);
+    } catch {
+      // Already exited.
+    }
+  }
+}
 
 export class CloudflaredSupervisor implements TunnelSupervisor {
   private child: ChildProcess | null = null;
@@ -203,6 +261,7 @@ export class CloudflaredSupervisor implements TunnelSupervisor {
   private closed = false;
   private onRecoveryNeeded?: (config: RelayManagedEndpointRuntimeConfig) => void;
   private readonly env?: Record<string, string | undefined>;
+  private readonly stopGraceMs: number;
   private cachedBinary: { value: CloudflaredBinaryStatus; at: number } | null = null;
   private lifecycleQueue: Promise<unknown> = Promise.resolve();
 
@@ -211,10 +270,12 @@ export class CloudflaredSupervisor implements TunnelSupervisor {
     options?: {
       env?: Record<string, string | undefined>;
       onRecoveryNeeded?: (config: RelayManagedEndpointRuntimeConfig) => void;
+      stopGraceMs?: number;
     },
   ) {
     this.env = options?.env;
     this.onRecoveryNeeded = options?.onRecoveryNeeded;
+    this.stopGraceMs = Math.max(50, options?.stopGraceMs ?? DEFAULT_STOP_GRACE_MS);
   }
 
   private enqueue<T>(work: () => Promise<T>): Promise<T> {
@@ -260,34 +321,90 @@ export class CloudflaredSupervisor implements TunnelSupervisor {
     this.child = null;
     this.readyConnections = 0;
     this.protocol = null;
-    if (!child || child.exitCode !== null) return;
-    await new Promise<void>(resolve => {
-      let settled = false;
-      const done = () => {
-        if (settled) return;
-        settled = true;
-        resolve();
-      };
-      const killer = setTimeout(() => {
+    if (!child) return;
+    const isChildExited = () => child.exitCode !== null || child.signalCode !== null;
+    if (isChildExited()) return;
+    const rootPid = child.pid ?? 0;
+
+    if (process.platform === 'win32') {
+      await new Promise<void>(resolve => {
+        let settled = false;
+        const done = () => {
+          if (settled) return;
+          settled = true;
+          resolve();
+        };
+        const killer = setTimeout(() => {
+          try {
+            if (rootPid) killTree(rootPid, 'SIGKILL');
+            else child.kill('SIGKILL');
+          } catch { /* ignore */ }
+          done();
+        }, this.stopGraceMs);
+        killer.unref();
+        child.once('exit', () => {
+          clearTimeout(killer);
+          done();
+        });
         try {
-          if (child.pid) killTree(child.pid, 'SIGKILL');
-          else child.kill('SIGKILL');
-        } catch { /* ignore */ }
-        done();
-      }, 4000);
-      killer.unref();
-      child.once('exit', () => {
-        clearTimeout(killer);
-        done();
+          if (rootPid) killTree(rootPid, 'SIGTERM');
+          else child.kill('SIGTERM');
+        } catch {
+          clearTimeout(killer);
+          done();
+        }
       });
-      try {
-        if (child.pid) killTree(child.pid, 'SIGTERM');
-        else child.kill('SIGTERM');
-      } catch {
-        clearTimeout(killer);
-        done();
+      return;
+    }
+
+    // On POSIX, keep connectors in the backend's process group (non-detached) so forced
+    // backend termination kills them cleanly, while tracking any wrapper descendants here
+    // and retaining SIGKILL escalation even if the wrapper exits before its children do.
+    const tracked = new Set<number>();
+    if (rootPid > 0) {
+      for (const descendant of collectPosixDescendants([rootPid])) tracked.add(descendant);
+      tracked.add(rootPid);
+    }
+    const livingDescendants = (): number[] => {
+      const surviving: number[] = [];
+      for (const pid of tracked) {
+        if (pid === rootPid) continue;
+        if (isProcessAlive(pid)) surviving.push(pid);
       }
-    });
+      if (surviving.length > 0) {
+        for (const extra of collectPosixDescendants(surviving)) {
+          if (!tracked.has(extra)) {
+            tracked.add(extra);
+            surviving.push(extra);
+          }
+        }
+      }
+      return surviving;
+    };
+
+    if (tracked.size > 0) {
+      signalPosixPids(tracked, 'SIGTERM');
+    } else if (!isChildExited()) {
+      try { child.kill('SIGTERM'); } catch { /* ignore */ }
+    }
+
+    const deadline = Date.now() + this.stopGraceMs;
+    while (Date.now() < deadline) {
+      const aliveDesc = livingDescendants();
+      if (isChildExited() && aliveDesc.length === 0) return;
+      await new Promise(resolve => setTimeout(resolve, 40));
+    }
+
+    const remaining = new Set<number>(livingDescendants());
+    if (!isChildExited() && rootPid > 0) remaining.add(rootPid);
+    if (remaining.size > 0) {
+      signalPosixPids(remaining, 'SIGKILL');
+      const killDeadline = Date.now() + 1_000;
+      while (Date.now() < killDeadline) {
+        if (isChildExited() && livingDescendants().length === 0) return;
+        await new Promise(resolve => setTimeout(resolve, 25));
+      }
+    }
   }
 
   async applyConfig(config: RelayManagedEndpointRuntimeConfig | null): Promise<TunnelRuntimeStatus> {
@@ -355,7 +472,6 @@ export class CloudflaredSupervisor implements TunnelSupervisor {
         env,
         stdio: ['ignore', 'pipe', 'pipe'],
         windowsHide: true,
-        detached: process.platform !== 'win32',
       });
     } catch (error) {
       this.state = 'error';

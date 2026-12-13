@@ -155,7 +155,7 @@ function parseRedirectUrl(location, currentUrl) {
 }
 
 async function fetchHopViaHttps({ currentUrl, proxy, signal, maxBytes }) {
-  const agent = proxy ? new HttpsProxyAgent(proxy, { signal }) : undefined;
+  const agent = proxy ? new HttpsProxyAgent(proxy, { signal }) : false;
   try {
     return await new Promise((resolve, reject) => {
       let settled = false;
@@ -175,7 +175,8 @@ async function fetchHopViaHttps({ currentUrl, proxy, signal, maxBytes }) {
         const status = res.statusCode ?? 0;
         const location = res.headers.location;
         if (status >= 300 && status < 400 && location) {
-          res.resume();
+          res.destroy();
+          req.destroy();
           try {
             finish(resolve, { redirect: parseRedirectUrl(location, currentUrl) });
           } catch (error) {
@@ -184,7 +185,8 @@ async function fetchHopViaHttps({ currentUrl, proxy, signal, maxBytes }) {
           return;
         }
         if (status < 200 || status >= 300) {
-          res.resume();
+          res.destroy();
+          req.destroy();
           finish(reject, codedError('CLOUDFLARED_HTTP_ERROR', `Could not download cloudflared (${status}).`, { status }));
           return;
         }
@@ -217,7 +219,7 @@ async function fetchHopViaHttps({ currentUrl, proxy, signal, maxBytes }) {
           : codedError('CLOUDFLARED_DOWNLOAD_TIMEOUT', 'Downloading cloudflared timed out. Check your connection or proxy settings and try again.');
         try { activeRes?.destroy(reason); } catch { /* ignore */ }
         try { req.destroy(reason); } catch { /* ignore */ }
-        try { agent?.destroy(); } catch { /* ignore */ }
+        try { if (agent) agent.destroy(); } catch { /* ignore */ }
         finish(reject, reason);
       };
       if (signal.aborted) {
@@ -230,7 +232,7 @@ async function fetchHopViaHttps({ currentUrl, proxy, signal, maxBytes }) {
       });
     });
   } finally {
-    try { agent?.destroy(); } catch { /* ignore */ }
+    try { if (agent) agent.destroy(); } catch { /* ignore */ }
   }
 }
 
@@ -294,7 +296,13 @@ async function fetchHopViaFetch({ currentUrl, activeFetch, signal, maxBytes }) {
   return { bytes };
 }
 
-async function downloadHttpsAssetWithLimits({ initialUrl, env, fetcher, timeoutMs, maxBytes }) {
+export async function downloadHttpsAssetWithLimits({
+  initialUrl,
+  env = process.env,
+  fetcher,
+  timeoutMs = DEFAULT_CLOUDFLARED_TIMEOUT_MS,
+  maxBytes = DEFAULT_CLOUDFLARED_MAX_BYTES,
+}) {
   let currentUrl = new URL(initialUrl);
   const controller = new AbortController();
   const timeoutError = codedError(

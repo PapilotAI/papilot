@@ -15,6 +15,14 @@ export declare function cloudflaredBinaryName(platform?: NodeJS.Platform): strin
 export declare function cloudflaredAssetFor(platform?: NodeJS.Platform, arch?: string): CloudflaredReleaseAsset | null;
 export declare function resolveHttpsProxyForUrl(targetUrl: string, env?: NodeJS.ProcessEnv): string;
 
+export declare function downloadHttpsAssetWithLimits(options: {
+  initialUrl: string;
+  env?: NodeJS.ProcessEnv;
+  fetcher?: typeof fetch;
+  timeoutMs?: number;
+  maxBytes?: number;
+}): Promise<Buffer>;
+
 export declare function downloadCloudflaredAsset(options?: {
   platform?: NodeJS.Platform;
   arch?: string;
