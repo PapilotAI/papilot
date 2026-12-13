@@ -41,7 +41,7 @@ export function resolveStamps(saved: QuickNote[] | null): Stamp[] {
   }).filter(stamp => stamp.label && stamp.instruction);
 }
 export const samePresets = (stamps: Stamp[]) => JSON.stringify(stamps) === JSON.stringify(presetStamps());
-function stored(stamps: Stamp[]): QuickNote[] | null {
+export function storedStamps(stamps: Stamp[]): QuickNote[] | null {
   if (samePresets(stamps)) return null;
   const presets = presetStamps();
   return stamps.map(stamp => {
@@ -86,26 +86,33 @@ export function loadStamps(force = false): Promise<void> {
 export function refreshStamps(): Promise<void> {
   return loadStamps(true);
 }
+export function handleStampsStorageEvent(key: string | null) {
+  if (key !== null && key !== storageKey(CACHE)) return;
+  version++;
+  saved = cached();
+  loaded = true;
+  listeners.forEach(listener => listener());
+}
 if (typeof window !== 'undefined') {
   window.addEventListener('focus', () => { if (loaded) void loadStamps(); });
-  window.addEventListener('storage', event => {
-    if (event.key !== null && event.key !== storageKey(CACHE)) return;
-    version++;
-    saved = cached();
-    loaded = true;
-    listeners.forEach(listener => listener());
-  });
+  window.addEventListener('storage', event => handleStampsStorageEvent(event.key));
 }
-export async function saveStamps(stamps: Stamp[]) {
+export async function saveStamps(stamps: Stamp[], baseQuickNotes?: QuickNote[] | null): Promise<QuickNote[] | null> {
   if (!request) throw new Error(t('Request failed. Please try again.'));
-  const baseQuickNotes = loaded ? saved : undefined;
-  version++;
+  const base = baseQuickNotes !== undefined ? baseQuickNotes : saved;
+  const saveVersion = ++version;
   saving++;
   try {
-    const payload = loaded
-      ? { quickNotes: stored(stamps), baseQuickNotes }
-      : { quickNotes: stored(stamps) };
-    apply((await request<{ quickNotes: QuickNote[] | null }>('/quick-notes', payload)).quickNotes);
+    const response = await request<{ quickNotes: QuickNote[] | null }>('/quick-notes', {
+      quickNotes: storedStamps(stamps),
+      baseQuickNotes: base,
+    });
+    if (saveVersion === version) {
+      apply(response.quickNotes);
+    } else {
+      pendingRefresh = true;
+    }
+    return response.quickNotes;
   } catch (error) {
     pendingRefresh = true;
     throw error;

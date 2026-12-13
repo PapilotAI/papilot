@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
-import { QUICK_NOTE_LIMIT, validateQuickNotes, type ConnectSettingsSyncScopes, type ConnectSettingsSyncState } from '../../shared.ts';
+import { PRESET_QUICK_NOTES, QUICK_NOTE_LIMIT, validateQuickNotes, type ConnectSettingsSyncScopes, type ConnectSettingsSyncState, type QuickNote } from '../../shared.ts';
 import type { ActivityEventKind, ActivityEventRow } from '../activity.ts';
 import type { Store } from '../store.ts';
 import type { Memory } from '../memory.ts';
@@ -351,6 +351,13 @@ function mergeInitialQuickNotes(
   return { ok: true, value: out.length > 0 ? out : null };
 }
 
+const DEFAULT_PRESET_QUICK_NOTES: QuickNote[] = PRESET_QUICK_NOTES.map(id => ({ id }));
+
+function isDefaultPresetQuickNotes(notes: QuickNote[]): boolean {
+  return notes.length === DEFAULT_PRESET_QUICK_NOTES.length
+    && notes.every((note, index) => note.id === DEFAULT_PRESET_QUICK_NOTES[index]!.id && !note.label && !note.instruction && !note.icon);
+}
+
 /**
  * Three-way merges quick notes by stable note ID so independent additions and edits on two
  * devices combine cleanly, deletions propagate, and >QUICK_NOTE_LIMIT merges fail safely.
@@ -365,15 +372,15 @@ function mergeThreeWayQuickNotes(
   const lRaw = local === null ? undefined : local;
   const rRaw = hasRemote ? (remote === null ? undefined : remote) : bRaw;
 
-  const validRemote = rRaw === undefined ? [] : validateQuickNotes(rRaw);
+  const validRemote = rRaw === undefined ? DEFAULT_PRESET_QUICK_NOTES : validateQuickNotes(rRaw);
   if (rRaw !== undefined && !validRemote) {
     return { ok: false, error: 'Quick notes exceed the sync limit.' };
   }
-  const validLocal = lRaw === undefined ? [] : validateQuickNotes(lRaw);
+  const validLocal = lRaw === undefined ? DEFAULT_PRESET_QUICK_NOTES : validateQuickNotes(lRaw);
   if (lRaw !== undefined && !validLocal) {
     return { ok: false, error: 'Quick notes exceed the sync limit.' };
   }
-  const validBase = bRaw === undefined ? [] : (validateQuickNotes(bRaw) ?? []);
+  const validBase = bRaw === undefined ? DEFAULT_PRESET_QUICK_NOTES : (validateQuickNotes(bRaw) ?? DEFAULT_PRESET_QUICK_NOTES);
 
   const baseMap = new Map(validBase.map(item => [item.id, item]));
   const localMap = new Map((validLocal ?? []).map(item => [item.id, item]));
@@ -423,7 +430,7 @@ function mergeThreeWayQuickNotes(
   if (out.length > QUICK_NOTE_LIMIT) {
     return { ok: false, error: 'Quick notes exceed the sync limit.' };
   }
-  return { ok: true, value: out.length > 0 ? out : null };
+  return { ok: true, value: out.length > 0 && !isDefaultPresetQuickNotes(out) ? out : null };
 }
 
 function extractClientBaseline(
@@ -3303,41 +3310,78 @@ export class SettingsSyncService {
             && b === recoveredMemoryReconcile.anchorMemory
             && r !== b
             && l !== ''
-            && r !== ''
             && l !== r
           ) {
             // Recovery 409 conflict after `reconcileLocalEditWithRemote()` installed the prior
-            // peer contribution onto disk: extract ONLY newly added peer blocks relative to the
-            // anchored remote (`b`) or original shared baseline so newer peer additions (e.g.
-            // `EXTRA`) are preserved without duplicating already-installed peer text or
-            // resurrecting superseded shared text.
-            const anchorMatch = b ? findMemoryBlockMatch(r, b) : null;
-            if (anchorMatch) {
-              const newPrefix = anchorMatch.prefix && !containsMemoryBlock(l, anchorMatch.prefix) ? anchorMatch.prefix : '';
-              const newSuffix = anchorMatch.suffix && !containsMemoryBlock(l, anchorMatch.suffix) ? anchorMatch.suffix : '';
-              const effectiveNewRemote = [newPrefix, newSuffix].filter(Boolean).join('\n\n');
-              const combined = effectiveNewRemote
-                ? (l === recoveredMemoryReconcile.reconciledText && recoveredMemoryReconcile.installedRemote && recoveredMemoryReconcile.localBeforeReconcile
-                  ? [newPrefix, recoveredMemoryReconcile.installedRemote, newSuffix, recoveredMemoryReconcile.localBeforeReconcile].filter(Boolean).join('\n\n')
-                  : `${effectiveNewRemote.trimEnd()}\n\n${l.trimStart()}`)
-                : l;
+            // peer contribution onto disk:
+            // - If disk is still at `reconciledText` (no user edit during recovery POST),
+            //   recompute cleanly from `localBeforeReconcile` and the latest peer contribution
+            //   so peer removals, replacements, clears, and insertions (e.g. `OLD|EXTRA|PEER`)
+            //   never resurrect removed peer text or duplicate already-installed blocks.
+            // - If the user edited disk during recovery POST, extract only newly added peer
+            //   blocks not already present in `l`, avoiding duplication of installed peer text.
+            const sharedBase = recoveredMemoryReconcile.sharedBase;
+            const installedRemote = recoveredMemoryReconcile.installedRemote;
+            if (l === recoveredMemoryReconcile.reconciledText && recoveredMemoryReconcile.localBeforeReconcile) {
+              const baseLocal = recoveredMemoryReconcile.localBeforeReconcile;
+              let latestPeer = '';
+              if (r !== '') {
+                if (sharedBase !== undefined) {
+                  const sharedMatch = sharedBase ? findMemoryBlockMatch(r, sharedBase) : null;
+                  latestPeer = sharedMatch
+                    ? [sharedMatch.prefix, sharedMatch.suffix].filter(Boolean).join('\n\n')
+                    : r;
+                } else {
+                  const anchorMatch = b ? findMemoryBlockMatch(r, b) : null;
+                  latestPeer = anchorMatch
+                    ? [anchorMatch.prefix, installedRemote, anchorMatch.suffix].filter(Boolean).join('\n\n')
+                    : r;
+                }
+              }
+              const filteredPeer = latestPeer && !containsMemoryBlock(baseLocal, latestPeer) ? latestPeer : '';
+              const combined = filteredPeer ? `${filteredPeer.trimEnd()}\n\n${baseLocal.trimStart()}` : baseLocal;
               if (Buffer.byteLength(combined, 'utf8') <= MAX_MEMORY_BYTES) {
-                if (effectiveNewRemote) memoryIndependentRemote = effectiveNewRemote;
+                if (filteredPeer) {
+                  const installedMatch = installedRemote ? findMemoryBlockMatch(filteredPeer, installedRemote) : null;
+                  const unseenRemote = installedMatch
+                    ? [installedMatch.prefix, installedMatch.suffix]
+                        .filter(Boolean)
+                        .filter(part => !containsMemoryBlock(l, part))
+                        .join('\n\n')
+                    : (!containsMemoryBlock(l, filteredPeer) ? filteredPeer : '');
+                  if (unseenRemote) memoryIndependentRemote = unseenRemote;
+                }
                 next.memory = combined;
               } else {
                 warnings?.push('Personal memory exceeds the sync size limit.');
                 skippedScopes?.add('memory');
               }
+            } else if (r === '' || (sharedBase !== undefined && r === sharedBase)) {
+              next.memory = l;
             } else {
-              const sharedMatch = recoveredMemoryReconcile.sharedBase
-                ? findMemoryBlockMatch(r, recoveredMemoryReconcile.sharedBase)
-                : null;
-              const effectiveNewRemote = sharedMatch
-                ? [sharedMatch.prefix, sharedMatch.suffix]
-                    .filter(Boolean)
-                    .filter(part => !containsMemoryBlock(l, part))
-                    .join('\n\n')
-                : (!containsMemoryBlock(l, r) ? r : '');
+              const anchorMatch = b ? findMemoryBlockMatch(r, b) : null;
+              let effectiveNewRemote = '';
+              if (anchorMatch) {
+                effectiveNewRemote = [anchorMatch.prefix, anchorMatch.suffix]
+                  .filter(Boolean)
+                  .filter(part => !containsMemoryBlock(l, part))
+                  .join('\n\n');
+              } else {
+                const sharedMatch = sharedBase ? findMemoryBlockMatch(r, sharedBase) : null;
+                const peerText = sharedMatch
+                  ? [sharedMatch.prefix, sharedMatch.suffix].filter(Boolean).join('\n\n')
+                  : r;
+                const installedMatch =
+                  installedRemote && containsMemoryBlock(l, installedRemote)
+                    ? findMemoryBlockMatch(peerText, installedRemote)
+                    : null;
+                effectiveNewRemote = installedMatch
+                  ? [installedMatch.prefix, installedMatch.suffix]
+                      .filter(Boolean)
+                      .filter(part => !containsMemoryBlock(l, part))
+                      .join('\n\n')
+                  : (peerText && !containsMemoryBlock(l, peerText) ? peerText : '');
+              }
               const combined = effectiveNewRemote ? `${effectiveNewRemote.trimEnd()}\n\n${l.trimStart()}` : l;
               if (Buffer.byteLength(combined, 'utf8') <= MAX_MEMORY_BYTES) {
                 if (effectiveNewRemote) memoryIndependentRemote = effectiveNewRemote;
@@ -3348,24 +3392,42 @@ export class SettingsSyncService {
               }
             }
           } else if (sharedMemoryBaseline !== undefined && b === sharedMemoryBaseline && r !== b && l !== '' && r !== '' && l !== r) {
-            // Recovery 409 conflict: local replaced the recovered shared baseline while cloud
-            // simultaneously gained peer changes (`r`): strip superseded `sharedMemoryBaseline`
-            // from peer additions when boundary-aligned so peer additions are never dropped!
-            const baseMatch = findMemoryBlockMatch(r, sharedMemoryBaseline);
-            const effectiveRemote = baseMatch
-              ? [baseMatch.prefix, baseMatch.suffix]
-                  .filter(Boolean)
-                  .filter(part => !containsMemoryBlock(l, part))
-                  .join('\n\n')
-              : (!containsMemoryBlock(l, r) ? r : '');
-            const combined = effectiveRemote ? `${effectiveRemote.trimEnd()}\n\n${l.trimStart()}` : l;
-            if (Buffer.byteLength(combined, 'utf8') <= MAX_MEMORY_BYTES) {
-              if (effectiveRemote) memoryIndependentRemote = effectiveRemote;
-              memoryReplacedSharedBaseline = true;
-              next.memory = combined;
+            // Established/recovered shared-baseline 409 conflict: local replaced or edited the
+            // shared baseline while cloud holds peer changes (`r`): handle whole-value containment
+            // without duplicating local blocks, or strip superseded `sharedMemoryBaseline` from
+            // peer additions when boundary-aligned so peer replacements/additions are never dropped.
+            if (
+              containsMemoryBlock(r, l)
+              && (sharedMemoryBaseline === '' || containsMemoryBlock(l, sharedMemoryBaseline) || !containsMemoryBlock(r, sharedMemoryBaseline))
+            ) {
+              if (Buffer.byteLength(r, 'utf8') <= MAX_MEMORY_BYTES) {
+                const localMatch = findMemoryBlockMatch(r, l);
+                const peerAdditions = localMatch
+                  ? [localMatch.prefix, localMatch.suffix].filter(Boolean).join('\n\n')
+                  : r;
+                if (peerAdditions) memoryIndependentRemote = peerAdditions;
+                next.memory = r;
+              } else {
+                warnings?.push('Personal memory exceeds the sync size limit.');
+                skippedScopes?.add('memory');
+              }
             } else {
-              warnings?.push('Personal memory exceeds the sync size limit.');
-              skippedScopes?.add('memory');
+              const baseMatch = sharedMemoryBaseline ? findMemoryBlockMatch(r, sharedMemoryBaseline) : null;
+              const effectiveRemote = baseMatch
+                ? [baseMatch.prefix, baseMatch.suffix]
+                    .filter(Boolean)
+                    .filter(part => !containsMemoryBlock(l, part))
+                    .join('\n\n')
+                : (!containsMemoryBlock(l, r) ? r : '');
+              const combined = effectiveRemote ? `${effectiveRemote.trimEnd()}\n\n${l.trimStart()}` : l;
+              if (Buffer.byteLength(combined, 'utf8') <= MAX_MEMORY_BYTES) {
+                if (effectiveRemote) memoryIndependentRemote = effectiveRemote;
+                memoryReplacedSharedBaseline = true;
+                next.memory = combined;
+              } else {
+                warnings?.push('Personal memory exceeds the sync size limit.');
+                skippedScopes?.add('memory');
+              }
             }
           } else {
             if (sharedMemoryBaseline !== undefined && b === sharedMemoryBaseline) {
@@ -5151,6 +5213,17 @@ export class SettingsSyncService {
       && basePayload
       && basePayload.memory === initialSharedMemoryBaseline,
     );
+    const establishedSharedBase =
+      basePayload
+      && !pendingInitScopes.has('memory')
+      && typeof basePayload.memory === 'string'
+      && prePutLocal.memory.ok
+      && prePutLocal.memory.value === basePayload.memory
+        ? basePayload.memory
+        : undefined;
+    const isEstablishedSharedAdoption = Boolean(
+      establishedSharedBase !== undefined && attempt1IndependentRemote,
+    );
     const initialSharedBaselineMatchesRemote = Boolean(
       initialSharedMemoryBaseline
       && (
@@ -5170,18 +5243,24 @@ export class SettingsSyncService {
           )
         : undefined;
     const origSharedMemory =
-      preAttemptDirectShared
-      && (!initialSharedBaselineMatchesRemote
-        || preAttemptDirectShared.trim().length >= (initialSharedMemoryBaseline?.trim().length ?? 0))
-        ? preAttemptDirectShared
-        : (initialSharedBaselineMatchesRemote ? initialSharedMemoryBaseline : undefined);
+      establishedSharedBase !== undefined
+        ? establishedSharedBase
+        : preAttemptDirectShared
+          && (!initialSharedBaselineMatchesRemote
+            || preAttemptDirectShared.trim().length >= (initialSharedMemoryBaseline?.trim().length ?? 0))
+          ? preAttemptDirectShared
+          : (initialSharedBaselineMatchesRemote ? initialSharedMemoryBaseline : undefined);
     checkpointMemoryAttempt(
       payload,
       prePutLocal,
-      isRecoveredSharedBaseline ? initialSharedMemoryBaseline! : initialRemoteMemory,
+      isRecoveredSharedBaseline
+        ? initialSharedMemoryBaseline!
+        : isEstablishedSharedAdoption
+          ? establishedSharedBase!
+          : initialRemoteMemory,
       attempt1IndependentRemote,
       undefined,
-      isRecoveredSharedBaseline,
+      isRecoveredSharedBaseline || isEstablishedSharedAdoption,
     );
     const first = await this.pushCloudSnapshot(clerkToken, {
       expectedVersion: remote.version,

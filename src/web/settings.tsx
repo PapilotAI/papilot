@@ -6,7 +6,7 @@ import { ChipSelect } from './chip-select.tsx';
 import { keepDialogFocus } from './focus.ts';
 import { LANGUAGES, browserLanguage, errorText, setLanguage, t, useLanguage, type LanguageChoice } from './i18n.ts';
 import { NotificationSettings } from './notification-settings.tsx';
-import { browserStorage } from './storage.ts';
+import { browserStorage, storageKey } from './storage.ts';
 import { loadIndirectChanges, saveIndirectChanges, useIndirectChanges } from './effect-preferences.ts';
 import { loadNoteAlternatives } from './note-option-preferences.ts';
 import { NoteOptionSettings } from './note-option-settings.tsx';
@@ -70,6 +70,14 @@ export function SettingsDialog({ theme, onTheme, resolved, appearance, onAppeara
   const [environment, setEnvironment] = useState('');
   useEffect(() => { if (window.papilotDesktop?.platform === 'win32') void window.papilotDesktop.environment?.().then(setEnvironment); }, []);
   const [checkReferences, setCheckReferences] = useState(() => browserStorage.getItem(REFERENCE_CHECKS) !== 'off');
+  useEffect(() => {
+    const syncReferences = (event: StorageEvent) => {
+      if (event.key !== null && event.key !== storageKey(REFERENCE_CHECKS)) return;
+      setCheckReferences(browserStorage.getItem(REFERENCE_CHECKS) !== 'off');
+    };
+    window.addEventListener('storage', syncReferences);
+    return () => window.removeEventListener('storage', syncReferences);
+  }, []);
   useEffect(() => {
     const opener = document.activeElement as HTMLElement | null;
     const element = dialog.current!;

@@ -25,7 +25,7 @@ import { ComposerDraft, sendsMessage, taskTitle, pendingReviewFeedback } from '.
 import { useAttachmentDraft } from './attachments.tsx';
 import type { Attachment, CollaborationSettings as CollaborationSettingsState, NoteResult, NoteReturnReceipt, NoteReturnState, RemovedNoteReturn } from '../shared.ts';
 import { ReadRequest, canStreamUpdates, mergeTimeline } from './refresh.ts';
-import { browserStorage, getActiveRemoteScope, setActiveRemoteScope } from './storage.ts';
+import { browserStorage, getActiveRemoteScope, setActiveRemoteScope, storageKey } from './storage.ts';
 import { requestId } from './request-id.ts';
 import { readPlace, savePlace } from './places.ts';
 import { ModeSwitch, type PdfMode } from './mode-switch.tsx';
@@ -699,6 +699,14 @@ function NotesPanel({ notes, sections = [], pageLayouts, currentKey, active, act
   const [clearTarget, setClearTarget] = useState<AnnotationBatch | null>(null);
   const [sortMode, setSortMode] = useState<NoteSortMode>(readNoteSort);
   const [sortAnnouncement, setSortAnnouncement] = useState('');
+  useEffect(() => {
+    const syncSort = (event: StorageEvent) => {
+      if (event.key !== null && event.key !== storageKey(NOTE_SORT_STORAGE)) return;
+      setSortMode(readNoteSort());
+    };
+    window.addEventListener('storage', syncSort);
+    return () => window.removeEventListener('storage', syncSort);
+  }, []);
   useSaveNotesOnLeave(cards.saveAll);
   const { editing, errors } = cards, locked = cards.busy || actions.sending;
   useEffect(() => { if (active) list.current?.querySelector(`[data-note="${active}"]`)?.scrollIntoView({ block: 'nearest' }); }, [active]);
