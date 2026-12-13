@@ -213,31 +213,13 @@ function isQuicRegistrationFailure(line: string): boolean {
 const QUIC_STARTUP_FALLBACK_MS = 12_000;
 const DEFAULT_STOP_GRACE_MS = 4_000;
 
-// Runs the POSIX connector inside its own detached process group so shutdown keeps
-// ownership of any reparented descendants, while an EOF watcher on fd 3 (the backend
-// stdin pipe) SIGKILLs the entire process group if the backend dies or is SIGKILLed.
-const POSIX_TUNNEL_GUARD_SCRIPT = [
-  'exec 3<&0 0</dev/null',
-  '(',
-  '  trap \'\' TERM INT',
-  '  while IFS= read -r _ <&3; do :; done',
-  '  kill -KILL "-$$" 2>/dev/null',
-  ') >/dev/null 2>&1 &',
-  'watcher=$!',
-  'exec 3<&-',
-  '"$@" &',
-  'child=$!',
-  'got_term=0',
-  'trap \'got_term=1\' TERM INT',
-  'while :; do',
-  '  wait "$child"',
-  '  status=$?',
-  '  kill -0 "$child" 2>/dev/null || break',
-  'done',
-  '[ "$got_term" = 1 ] && kill -KILL "-$$" 2>/dev/null',
-  'kill -KILL "$watcher" 2>/dev/null',
-  'wait "$watcher" 2>/dev/null',
-  'exit "$status"',
+// Runs in its own detached process group separate from the connector so it stays alive
+// across graceful shutdown, wrapper exit, and blocked backend event loops, and SIGKILLs
+// the connector's process group immediately if the backend dies (closing stdin fd 0).
+const POSIX_WATCHDOG_SCRIPT = [
+  'trap \'\' TERM INT',
+  'while IFS= read -r _ <&0; do :; done',
+  'kill -KILL "-$1" 2>/dev/null',
 ].join('\n');
 
 function isProcessGroupAlive(pgid: number): boolean {
@@ -261,6 +243,7 @@ function signalPosixProcessGroup(pgid: number, signal: NodeJS.Signals): void {
 
 export class CloudflaredSupervisor implements TunnelSupervisor {
   private child: ChildProcess | null = null;
+  private watchdog: ChildProcess | null = null;
   private config: RelayManagedEndpointRuntimeConfig | null = null;
   private configKey = '';
   private state: TunnelRuntimeStatus['state'] = 'disabled';
@@ -333,17 +316,33 @@ export class CloudflaredSupervisor implements TunnelSupervisor {
     });
   }
 
+  private stopWatchdog(watchdog: ChildProcess | null): void {
+    if (!watchdog) return;
+    if (this.watchdog === watchdog) this.watchdog = null;
+    try {
+      if (watchdog.exitCode === null && watchdog.signalCode === null) {
+        watchdog.kill('SIGKILL');
+      }
+    } catch { /* already exited */ }
+    watchdog.stdin?.destroy();
+  }
+
   private async stopChild(): Promise<void> {
     this.clearRestartTimer();
     const child = this.child;
+    const watchdog = this.watchdog;
     this.child = null;
+    this.watchdog = null;
     this.readyConnections = 0;
     this.protocol = null;
-    if (!child) return;
+    if (!child) {
+      this.stopWatchdog(watchdog);
+      return;
+    }
     const isChildExited = () => child.exitCode !== null || child.signalCode !== null;
     const rootPid = child.pid ?? 0;
     if (isChildExited() && (process.platform === 'win32' || !isProcessGroupAlive(rootPid))) {
-      child.stdin?.destroy();
+      this.stopWatchdog(watchdog);
       return;
     }
 
@@ -378,9 +377,9 @@ export class CloudflaredSupervisor implements TunnelSupervisor {
       return;
     }
 
-    // On POSIX, connectors run in a dedicated detached process group guarded by a
-    // pipe-EOF watchdog, so forced backend SIGKILL terminates the entire group AND
-    // graceful shutdown here keeps ownership of any reparented replacement workers.
+    // On POSIX, the connector runs in its own detached process group while an independent
+    // detached watchdog monitors the backend stdin pipe. Keep the watchdog alive until the
+    // entire connector process group is gone so forced backend SIGKILL always cleans up.
     try {
       if (rootPid > 0) {
         signalPosixProcessGroup(rootPid, 'SIGTERM');
@@ -388,15 +387,10 @@ export class CloudflaredSupervisor implements TunnelSupervisor {
         try { child.kill('SIGTERM'); } catch { /* ignore */ }
       }
 
-      let signaledPostExit = false;
       const deadline = Date.now() + this.stopGraceMs;
       while (Date.now() < deadline) {
         const groupAlive = rootPid > 0 && isProcessGroupAlive(rootPid);
         if (isChildExited() && !groupAlive) return;
-        if (isChildExited() && groupAlive && !signaledPostExit) {
-          signaledPostExit = true;
-          signalPosixProcessGroup(rootPid, 'SIGTERM');
-        }
         await new Promise(resolve => setTimeout(resolve, 25));
       }
 
@@ -414,7 +408,7 @@ export class CloudflaredSupervisor implements TunnelSupervisor {
         try { child.kill('SIGKILL'); } catch { /* ignore */ }
       }
     } finally {
-      child.stdin?.destroy();
+      this.stopWatchdog(watchdog);
     }
   }
 
@@ -479,24 +473,37 @@ export class CloudflaredSupervisor implements TunnelSupervisor {
 
     let child: ChildProcess;
     try {
-      child = process.platform === 'win32'
-        ? spawnCommand(binary.executablePath, args, {
-            env,
-            stdio: ['ignore', 'pipe', 'pipe'],
-            windowsHide: true,
-          })
-        : spawn(this.posixShell, ['-c', POSIX_TUNNEL_GUARD_SCRIPT, 'papilot-cloudflared', binary.executablePath, ...args], {
-            env,
-            detached: true,
-            stdio: ['pipe', 'pipe', 'pipe'],
-          });
+      child = spawnCommand(binary.executablePath, args, {
+        env,
+        detached: process.platform !== 'win32',
+        stdio: ['ignore', 'pipe', 'pipe'],
+        windowsHide: true,
+      });
     } catch (error) {
       this.state = 'error';
       this.lastError = error instanceof Error ? error.message : String(error);
       return;
     }
-    child.stdin?.on('error', () => {});
+    let watchdog: ChildProcess | null = null;
+    if (process.platform !== 'win32' && child.pid) {
+      try {
+        watchdog = spawn(this.posixShell, ['-c', POSIX_WATCHDOG_SCRIPT, 'papilot-cloudflared-watchdog', String(child.pid)], {
+          env: { PATH: '' },
+          detached: true,
+          stdio: ['pipe', 'ignore', 'ignore'],
+        });
+        watchdog.stdin?.on('error', () => {});
+        watchdog.on('error', () => {});
+        watchdog.unref();
+      } catch (error) {
+        signalPosixProcessGroup(child.pid, 'SIGKILL');
+        this.state = 'error';
+        this.lastError = error instanceof Error ? error.message : String(error);
+        return;
+      }
+    }
     this.child = child;
+    this.watchdog = watchdog;
     const startedAt = Date.now();
     if (!this.useHttp2Fallback && !process.env.TUNNEL_TRANSPORT_PROTOCOL) {
       this.quicFallbackTimer = setTimeout(() => {
@@ -551,7 +558,7 @@ export class CloudflaredSupervisor implements TunnelSupervisor {
     child.stdout?.on('data', createLineHandler());
     child.stderr?.on('data', createLineHandler());
     child.on('error', error => {
-      child.stdin?.destroy();
+      this.stopWatchdog(watchdog);
       if (this.child !== child) return;
       this.clearRestartTimer();
       this.child = null;
@@ -565,7 +572,7 @@ export class CloudflaredSupervisor implements TunnelSupervisor {
       if (process.platform !== 'win32' && child.pid) {
         signalPosixProcessGroup(child.pid, 'SIGKILL');
       }
-      child.stdin?.destroy();
+      this.stopWatchdog(watchdog);
       if (this.closed || !this.config) return;
       const uptime = Date.now() - startedAt;
       if (uptime > 30_000) this.restartDelayMs = 1500;
