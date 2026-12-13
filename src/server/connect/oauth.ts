@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import type { ConnectPublicConfig } from './config.ts';
+import { ConnectFilesystemError } from './pending-unlink.ts';
 
 const DEVICE_CODE_GRANT_TYPE = 'urn:ietf:params:oauth:grant-type:device_code';
 const OAUTH_SCOPES = 'openid profile email offline_access';
@@ -426,7 +427,22 @@ export class ConnectOAuthManager {
     const previousUserId = previousAccount?.user.id ?? null;
     const previousAuthGeneration = this.authGeneration;
     let persisted = false;
+    let backupPath: string | null = null;
     const persistOAuth = () => {
+      // Preserve the previous oauth.json inode via hardlink before replacement so rollback on
+      // a subsequent SQLite COMMIT failure can restore atomically without allocating new blocks.
+      if (this.hooks?.commitAccountPersist && previousAccount && fs.existsSync(this.filePath)) {
+        const candidateBackup = `${this.filePath}.${randomUUID()}.bak`;
+        try {
+          fs.linkSync(this.filePath, candidateBackup);
+        } catch {
+          fs.copyFileSync(this.filePath, candidateBackup);
+          if (process.platform !== 'win32') {
+            try { fs.chmodSync(candidateBackup, 0o600); } catch { /* ignore */ }
+          }
+        }
+        backupPath = candidateBackup;
+      }
       // Invalidate any stale token refresh belonging to a previous account before saving the new sign-in.
       this.authGeneration += 1;
       this.refreshInFlight = null;
@@ -443,22 +459,45 @@ export class ConnectOAuthManager {
         this.hooks.commitAccountPersist(user, persistOAuth);
       } catch (error) {
         if (persisted) {
-          this.authGeneration = previousAuthGeneration;
+          const commitMsg = error instanceof Error ? error.message : String(error);
           if (previousAccount) {
             try {
-              this.saveToDisk(previousAccount);
-            } catch {
-              // Surface the original commit failure below.
+              if (backupPath && fs.existsSync(backupPath)) {
+                fs.renameSync(backupPath, this.filePath);
+                backupPath = null;
+                this.pendingDiskClearAccountId = null;
+                this.account = previousAccount;
+              } else {
+                this.saveToDisk(previousAccount);
+              }
+              this.authGeneration = previousAuthGeneration;
+            } catch (restoreError) {
+              const restoreMsg = restoreError instanceof Error ? restoreError.message : String(restoreError);
+              throw new ConnectFilesystemError(
+                `${commitMsg} Could not restore previous Papilot Connect credentials (${restoreMsg}); run \`papilot connect logout\` before continuing.`,
+              );
             }
           } else {
             try {
-              this.clearDisk();
-            } catch {
-              // Surface the original commit failure below.
+              this.clearDisk({ skipHooks: true });
+              this.authGeneration = previousAuthGeneration;
+            } catch (restoreError) {
+              const restoreMsg = restoreError instanceof Error ? restoreError.message : String(restoreError);
+              throw new ConnectFilesystemError(
+                `${commitMsg} Could not remove uncommitted Papilot Connect credentials (${restoreMsg}); run \`papilot connect logout\` before continuing.`,
+              );
             }
           }
         }
         throw error;
+      } finally {
+        if (backupPath) {
+          try {
+            fs.rmSync(backupPath, { force: true });
+          } catch {
+            // Best-effort temporary backup cleanup.
+          }
+        }
       }
     } else {
       persistOAuth();

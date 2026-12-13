@@ -3196,7 +3196,10 @@ test('connect Pass 12 regressions: SQLite COMMIT failure OAuth rollback, selecti
     version: '2026.2.0',
   });
 
-  // 1 (P1). SQLite COMMIT failure AFTER persistOAuth() restores Account A's oauth.json and WAL state.
+  // 1 (P1 + Pass 13 P1/P2). SQLite COMMIT failure strictly AFTER Account B is persisted to oauth.json:
+  //   a) Hardlink backup restores Account A cleanly even if fs.writeFileSync throws ENOSPC during rollback.
+  //   b) Restoration renameSync failure explicitly surfaces the unrecovered credentials error.
+  //   c) Signed-out rollback calls clearDisk({ skipHooks: true }) without wiping imported activity.
   {
     const dataDir = makeTempDir('papilot-pass12-commit-fail-');
     t.after(() => fs.rmSync(dataDir, { recursive: true, force: true }));
@@ -3217,6 +3220,7 @@ test('connect Pass 12 regressions: SQLite COMMIT failure OAuth rollback, selecti
     }), 0);
 
     const dbPath = path.join(dataDir, 'papilot.sqlite');
+    const oauthPath = path.join(dataDir, 'connect', 'oauth.json');
     const seed = new Store(dbPath);
     seed.importSyncedActivityEvents(
       [{ key: 'cloud_p12_A', at: Date.now(), kind: 'task_started', projectId: 'proj_A', taskId: null, agent: null, model: null, undoneAt: null, data: { projectName: 'A12 Secret' } }],
@@ -3225,11 +3229,30 @@ test('connect Pass 12 regressions: SQLite COMMIT failure OAuth rollback, selecti
     );
     seed.close();
 
-    // Inject a COMMIT failure specifically AFTER persistOAuth() has already written oauth.json.
+    // 1a. Arm COMMIT failure ONLY AFTER Account B has been written to oauth.json, and fail all
+    //     subsequent fs.writeFileSync calls with ENOSPC to prove hardlink restoration needs no new blocks.
+    let bPersistedToOAuth = false;
+    let commitInjected = false;
+    const origRename = fs.renameSync;
+    const origWrite = fs.writeFileSync;
     const origExec = DatabaseSync.prototype.exec;
+    const renameObs = t.mock.method(fs, 'renameSync', ((from: fs.PathLike, to: fs.PathLike) => {
+      origRename(from, to);
+      if (String(to) === oauthPath && !bPersistedToOAuth) {
+        const cur = JSON.parse(fs.readFileSync(oauthPath, 'utf8')) as { user?: { id?: string } };
+        if (cur.user?.id === 'user_p12_B') bPersistedToOAuth = true;
+      }
+    }) as typeof fs.renameSync);
+    const writeEnospcAfterB = t.mock.method(fs, 'writeFileSync', ((target: fs.PathOrFileDescriptor, data: string | NodeJS.ArrayBufferView, opts?: fs.WriteFileOptions) => {
+      if (bPersistedToOAuth && String(target).startsWith(oauthPath)) {
+        throw Object.assign(new Error('ENOSPC during oauth restore'), { code: 'ENOSPC' });
+      }
+      return origWrite(target, data, opts);
+    }) as typeof fs.writeFileSync);
     const commitFailSpy = t.mock.method(DatabaseSync.prototype, 'exec', function (this: DatabaseSync, sql: string) {
-      if (sql.trim().toUpperCase() === 'COMMIT') {
-        throw new Error('SQLITE_CONSTRAINT: deferred constraint failed on COMMIT');
+      if (bPersistedToOAuth && !commitInjected && sql.trim().toUpperCase() === 'COMMIT') {
+        commitInjected = true;
+        throw new Error('SQLITE_FULL: database or disk is full on COMMIT');
       }
       return origExec.call(this, sql);
     });
@@ -3249,15 +3272,113 @@ test('connect Pass 12 regressions: SQLite COMMIT failure OAuth rollback, selecti
       stdout: () => {},
       stderr: () => {},
     });
+    renameObs.mock.restore();
+    writeEnospcAfterB.mock.restore();
     commitFailSpy.mock.restore();
 
+    assert.equal(bPersistedToOAuth, true, 'Test must reach Account B OAuth persistence before failing COMMIT');
+    assert.equal(commitInjected, true, 'Test must inject COMMIT failure after Account B persistence');
     assert.equal(code, 1);
-    const oauthAfter = JSON.parse(fs.readFileSync(path.join(dataDir, 'connect', 'oauth.json'), 'utf8')) as { user?: { id?: string } };
-    assert.equal(oauthAfter.user?.id, 'user_p12_A', 'COMMIT failure after persistOAuth must restore Account A in oauth.json');
+    const oauthAfter = JSON.parse(fs.readFileSync(oauthPath, 'utf8')) as { user?: { id?: string } };
+    assert.equal(oauthAfter.user?.id, 'user_p12_A', 'Hardlink backup must restore Account A even under ENOSPC');
     assert.equal(fs.existsSync(path.join(dataDir, 'connect', 'pending-unlink.json')), false, 'WAL pending-unlink must roll back cleanly');
     const verifyStore = new Store(dbPath);
     assert.equal(verifyStore.activityEvents().some(e => e.key === 'cloud_p12_A'), true, 'Account A imported activity must stay intact');
     verifyStore.close();
+
+    // 1b. If rollback restoration renameSync ALSO throws EPERM, the error is surfaced explicitly (never swallowed).
+    let bPersisted1b = false;
+    let commitInjected1b = false;
+    const renameFailRestore = t.mock.method(fs, 'renameSync', ((from: fs.PathLike, to: fs.PathLike) => {
+      if (String(to) === oauthPath && commitInjected1b) {
+        throw Object.assign(new Error('EPERM restore rename'), { code: 'EPERM' });
+      }
+      origRename(from, to);
+      if (String(to) === oauthPath && !bPersisted1b) {
+        const cur = JSON.parse(fs.readFileSync(oauthPath, 'utf8')) as { user?: { id?: string } };
+        if (cur.user?.id === 'user_p12_B') bPersisted1b = true;
+      }
+    }) as typeof fs.renameSync);
+    const commitFail1b = t.mock.method(DatabaseSync.prototype, 'exec', function (this: DatabaseSync, sql: string) {
+      if (bPersisted1b && !commitInjected1b && sql.trim().toUpperCase() === 'COMMIT') {
+        commitInjected1b = true;
+        throw new Error('SQLITE_FULL: commit failed');
+      }
+      return origExec.call(this, sql);
+    });
+    const mockB1b = makeMockCloudAndRelay({
+      user: { sub: 'user_p12_B', name: 'B12', email: 'b12@example.com' },
+      pollSequence: [{ status: 200, body: { access_token: makeFakeJwt('user_p12_B'), refresh_token: 'rt_b12', expires_in: 3600 } }],
+    });
+    const err1b: string[] = [];
+    const code1b = await runConnectCli(['login', '--label', 'p12-box'], {
+      root,
+      dataDir,
+      env: {},
+      fetcher: mockB1b.fetcher,
+      sleep: async () => true,
+      resolveCloudflared: okCloudflared,
+      checkServerRunning: async () => false,
+      stdout: () => {},
+      stderr: l => err1b.push(l),
+    });
+    renameFailRestore.mock.restore();
+    commitFail1b.mock.restore();
+    assert.equal(code1b, 1);
+    assert.match(err1b.join('\n'), /Could not restore previous Papilot Connect credentials/i);
+
+    // 1c. Signed-out login encountering one-shot COMMIT failure removes oauth.json WITHOUT triggering
+    //     onSessionCleared hooks (so pre-existing imported activity stays intact in papilot.sqlite).
+    const signedOutDir = makeTempDir('papilot-pass13-signedout-rollback-');
+    t.after(() => fs.rmSync(signedOutDir, { recursive: true, force: true }));
+    const soDbPath = path.join(signedOutDir, 'papilot.sqlite');
+    const soOAuthPath = path.join(signedOutDir, 'connect', 'oauth.json');
+    const soSeed = new Store(soDbPath);
+    soSeed.importSyncedActivityEvents(
+      [{ key: 'cloud_prev_keep', at: Date.now(), kind: 'task_started', projectId: 'proj_prev', taskId: null, agent: null, model: null, undoneAt: null, data: { projectName: 'Prev Keep' } }],
+      ev => `${ev.key}:${ev.at}`,
+      'user_prev',
+    );
+    soSeed.close();
+
+    let soPersisted = false;
+    let soCommitInjected = false;
+    const soRenameObs = t.mock.method(fs, 'renameSync', ((from: fs.PathLike, to: fs.PathLike) => {
+      origRename(from, to);
+      if (String(to) === soOAuthPath) soPersisted = true;
+    }) as typeof fs.renameSync);
+    const soCommitFail = t.mock.method(DatabaseSync.prototype, 'exec', function (this: DatabaseSync, sql: string) {
+      if (soPersisted && !soCommitInjected && sql.trim().toUpperCase() === 'COMMIT') {
+        soCommitInjected = true;
+        throw new Error('SQLITE_CONSTRAINT: one-shot commit failure');
+      }
+      return origExec.call(this, sql);
+    });
+    const mockSo = makeMockCloudAndRelay({
+      user: { sub: 'user_p13_new', name: 'New', email: 'new@example.com' },
+      pollSequence: [{ status: 200, body: { access_token: makeFakeJwt('user_p13_new'), refresh_token: 'rt_new', expires_in: 3600 } }],
+    });
+    const soCode = await runConnectCli(['login', '--label', 'so-box'], {
+      root,
+      dataDir: signedOutDir,
+      env: {},
+      fetcher: mockSo.fetcher,
+      sleep: async () => true,
+      resolveCloudflared: okCloudflared,
+      checkServerRunning: async () => false,
+      stdout: () => {},
+      stderr: () => {},
+    });
+    soRenameObs.mock.restore();
+    soCommitFail.mock.restore();
+
+    assert.equal(soPersisted, true);
+    assert.equal(soCommitInjected, true);
+    assert.equal(soCode, 1);
+    assert.equal(fs.existsSync(soOAuthPath), false, 'Uncommitted oauth.json must be removed on signed-out rollback');
+    const soVerify = new Store(soDbPath);
+    assert.equal(soVerify.activityEvents().some(e => e.key === 'cloud_prev_keep'), true, 'Signed-out rollback must skip onSessionCleared hooks and preserve imported activity');
+    soVerify.close();
   }
 
   // 2 (P2 #1). Relay-switch rollback removes ONLY Relay A's tentative entry, preserving Relay B's
