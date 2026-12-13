@@ -1858,7 +1858,6 @@ test('connect Pass 7 regressions: server orphan preservation, kernel SQLite lock
     });
     const held = acquireConnectOwnershipLock(dataDir, { kind: 'server', port: 7274 });
     assert.equal(held.ok, true);
-    t.after(() => { if (held.ok) held.lock.release(); });
 
     const cfgPath = connectConfigPath(dataDir);
     let configReadsWhileLocked = 0;
@@ -1869,16 +1868,21 @@ test('connect Pass 7 regressions: server orphan preservation, kernel SQLite lock
     }) as typeof fs.readFileSync);
 
     const lockErr: string[] = [];
-    const code = await runConnectCli(['link'], {
-      root,
-      dataDir,
-      env: {},
-      resolveCloudflared: okCloudflared,
-      checkServerRunning: async () => false,
-      stdout: () => {},
-      stderr: l => lockErr.push(l),
-    });
-    readSpy.mock.restore();
+    let code = 0;
+    try {
+      code = await runConnectCli(['link'], {
+        root,
+        dataDir,
+        env: {},
+        resolveCloudflared: okCloudflared,
+        checkServerRunning: async () => false,
+        stdout: () => {},
+        stderr: l => lockErr.push(l),
+      });
+    } finally {
+      readSpy.mock.restore();
+      if (held.ok) held.lock.release();
+    }
     assert.equal(code, 1);
     assert.equal(configReadsWhileLocked, 0, 'config.json must not be read before Connect ownership lock is acquired');
     assert.match(lockErr.join('\n'), /currently running/i);
