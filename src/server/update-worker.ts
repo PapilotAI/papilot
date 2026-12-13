@@ -23,6 +23,8 @@ export interface RestartReleaseJob {
   service: boolean;
   serviceManager?: 'launchd' | 'systemd' | null;
   jobFile?: string;
+  requireLock?: boolean;
+  expectedPreviousId?: string | null;
 }
 
 export interface RestartReleaseDeps {
@@ -95,8 +97,23 @@ export async function restartRelease(
   // Guard against delayed or timed-out workers trying to activate after being cancelled or superseded.
   if (job.jobFile && !fs.existsSync(job.jobFile)) return;
   const existingLock = readJson(lock);
-  if (existingLock?.pid && existingLock.pid !== job.parent && existingLock.pid !== process.pid && alive(existingLock.pid)) return;
-  if (previous && (previous.phase === 'pending' || previous.phase === 'starting') && previous.id && previous.id !== job.id && previous.pid && alive(previous.pid)) return;
+  if (job.requireLock) {
+    if (!existingLock || (existingLock.pid !== job.parent && existingLock.pid !== process.pid)) return;
+    if (existingLock.jobId && existingLock.jobId !== job.id) return;
+  } else if (existingLock?.pid && existingLock.pid !== job.parent && existingLock.pid !== process.pid && alive(existingLock.pid)) {
+    return;
+  }
+  if (previous) {
+    if ((previous.phase === 'pending' || previous.phase === 'starting') && previous.id && previous.id !== job.id && previous.pid && alive(previous.pid)) {
+      return;
+    }
+    if (job.expectedPreviousId !== undefined && (previous.id ?? null) !== job.expectedPreviousId) {
+      return;
+    }
+    if (previous.phase === 'active' && previous.version && previous.version !== job.previousVersion) {
+      return;
+    }
+  }
 
   try {
     if (!releaseVersion(job.version) || (job.channel && (job.channel === 'dev') !== Boolean(devRevision(job.version))) || !fs.realpathSync(job.root).startsWith(fs.realpathSync(path.join(folder, 'releases')) + path.sep) || readJson(path.join(job.root, 'package.json'))?.version !== job.version) throw new Error('Invalid update activation.');
@@ -121,8 +138,10 @@ export async function restartRelease(
       else fs.rmSync(backup + '-wal', { force: true });
     }
     writeJson(activeFile, { root: job.root, version: job.version, channel: job.channel, id: job.id, phase: 'starting', pid: process.pid, previous });
-    launch(job.root);
+    // Mark attempted launch BEFORE invoking start so a timed-out or ambiguous service start
+    // still requires confirmed candidate termination before restoring SQLite.
     candidateLaunched = true;
+    launch(job.root);
     for (let i = 0; i < attempts; i++) {
       if (await checkHealth(job.port, job.version, job.id)) {
         writeJson(activeFile, { root: job.root, version: job.version, channel: job.channel, id: job.id, phase: 'active' });

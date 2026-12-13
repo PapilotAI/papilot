@@ -271,7 +271,7 @@ test('papilot connect CLI end-to-end: login, status, link, unlink, logout', asyn
     checkServerRunning: async () => serverRunning,
   });
 
-  // 1. Initial status is disabled and signed out.
+  // 1. Initial status is disabled, signed out, and strictly read-only (does not create identity.json).
   {
     const out: string[] = [];
     const code = await runConnectCli(['status', '--json'], { ...baseDeps(), stdout: l => out.push(l), stderr: () => {} });
@@ -280,6 +280,9 @@ test('papilot connect CLI end-to-end: login, status, link, unlink, logout', asyn
     assert.equal(json.enabled, false);
     assert.equal(json.signedIn, false);
     assert.equal(json.linked, false);
+    assert.equal(json.environmentId, null);
+    assert.equal(json.identityStatus, 'missing');
+    assert.equal(fs.existsSync(path.join(dataDir, 'connect', 'identity.json')), false);
   }
 
   // 2. Login runs device flow (respecting slow_down), persists config, installs cloudflared, and links.
@@ -657,6 +660,150 @@ test('papilot connect CLI handles pre-abort, mid-profile abort, Relay 503 pendin
     assert.equal(code2, 1);
     assert.match(err2.join('\n'), /still pending/i);
   }
+
+  // 5. Status never regenerates a malformed identity.json, and live server.json blocks mutations even if /api/health times out.
+  {
+    const roDir = makeTempDir('papilot-ro-status-');
+    t.after(() => fs.rmSync(roDir, { recursive: true, force: true }));
+    fs.mkdirSync(path.join(roDir, 'connect'), { recursive: true });
+    fs.writeFileSync(path.join(roDir, 'connect', 'identity.json'), '{broken-json');
+    const out: string[] = [];
+    assert.equal(await runConnectCli(['status', '--json'], {
+      root,
+      dataDir: roDir,
+      env: {},
+      resolveCloudflared: okCloudflared,
+      checkServerRunning: async () => false,
+      stdout: l => out.push(l),
+      stderr: () => {},
+    }), 0);
+    const parsed = JSON.parse(out.join('\n')) as { identityStatus: string; environmentId: string | null };
+    assert.equal(parsed.identityStatus, 'invalid');
+    assert.equal(parsed.environmentId, null);
+    assert.equal(fs.readFileSync(path.join(roDir, 'connect', 'identity.json'), 'utf8'), '{broken-json');
+
+    // Write server.json with live current PID while health fetch rejects (timeout).
+    fs.writeFileSync(path.join(roDir, 'server.json'), JSON.stringify({ pid: process.pid, port: 7999, environmentId: null }));
+    const err: string[] = [];
+    assert.equal(await runConnectCli(['logout'], {
+      root,
+      dataDir: roDir,
+      env: {},
+      fetcher: async () => { throw new Error('timed out'); },
+      stdout: () => {},
+      stderr: l => err.push(l),
+    }), 1);
+    assert.match(err.join('\n'), /currently running for this data folder/i);
+  }
+
+  // 6. Per-account pending Relay cleanup: unlinking B does NOT clear A's pending cleanup,
+  //    and switching away from A without a usable token still records A's cleanup obligation.
+  {
+    const multiDir = makeTempDir('papilot-multi-pending-');
+    t.after(() => fs.rmSync(multiDir, { recursive: true, force: true }));
+    const aMock = makeMockCloudAndRelay({
+      user: { sub: 'user_A2', name: 'A2', email: 'a2@example.com' },
+      pollSequence: [{ status: 200, body: { access_token: makeFakeJwt('user_A2'), refresh_token: 'rt_a2', expires_in: 3600 } }],
+    });
+    assert.equal(await runConnectCli(['login', '--label', 'box-a2'], {
+      root,
+      dataDir: multiDir,
+      env: {},
+      fetcher: aMock.fetcher,
+      sleep: async () => true,
+      resolveCloudflared: okCloudflared,
+      checkServerRunning: async () => false,
+      stdout: () => {},
+      stderr: () => {},
+    }), 0);
+    // Remove A2's oauth.json to simulate switching without any usable token for A2.
+    fs.rmSync(path.join(multiDir, 'connect', 'oauth.json'));
+    const bMock = makeMockCloudAndRelay({
+      user: { sub: 'user_B2', name: 'B2', email: 'b2@example.com' },
+      pollSequence: [{ status: 200, body: { access_token: makeFakeJwt('user_B2'), refresh_token: 'rt_b2', expires_in: 3600 } }],
+    });
+    const warnErr: string[] = [];
+    assert.equal(await runConnectCli(['login', '--label', 'box-b2'], {
+      root,
+      dataDir: multiDir,
+      env: {},
+      fetcher: bMock.fetcher,
+      sleep: async () => true,
+      resolveCloudflared: okCloudflared,
+      checkServerRunning: async () => false,
+      stdout: () => {},
+      stderr: l => warnErr.push(l),
+    }), 0);
+    assert.match(warnErr.join('\n'), /no valid token was available/i);
+
+    // Unlink B2 cleanly (HTTP 200): A2's pending cleanup MUST remain preserved!
+    assert.equal(await runConnectCli(['unlink'], {
+      root,
+      dataDir: multiDir,
+      env: {},
+      fetcher: bMock.fetcher,
+      resolveCloudflared: okCloudflared,
+      checkServerRunning: async () => false,
+      stdout: () => {},
+      stderr: () => {},
+    }), 0);
+    const statusOut: string[] = [];
+    await runConnectCli(['status', '--json'], {
+      root,
+      dataDir: multiDir,
+      env: {},
+      resolveCloudflared: okCloudflared,
+      checkServerRunning: async () => false,
+      stdout: l => statusOut.push(l),
+      stderr: () => {},
+    });
+    const st = JSON.parse(statusOut.join('\n')) as { pendingRelayUnlinks: Array<{ cloudUserId: string }> };
+    assert.deepEqual(st.pendingRelayUnlinks.map(x => x.cloudUserId), ['user_A2']);
+  }
+
+  // 7. Local filesystem removal failure is reported honestly (never claims local removal succeeded).
+  {
+    const fsErrDir = makeTempDir('papilot-fserr-');
+    t.after(() => fs.rmSync(fsErrDir, { recursive: true, force: true }));
+    const m = makeMockCloudAndRelay({
+      user: { sub: 'user_fs', name: 'FS', email: 'fs@example.com' },
+      pollSequence: [{ status: 200, body: { access_token: makeFakeJwt('user_fs'), refresh_token: 'rt_fs', expires_in: 3600 } }],
+    });
+    assert.equal(await runConnectCli(['login', '--label', 'box-fs'], {
+      root,
+      dataDir: fsErrDir,
+      env: {},
+      fetcher: m.fetcher,
+      sleep: async () => true,
+      resolveCloudflared: okCloudflared,
+      checkServerRunning: async () => false,
+      stdout: () => {},
+      stderr: () => {},
+    }), 0);
+    const linkFile = path.join(fsErrDir, 'connect', 'link.json');
+    const origRm = fs.rmSync;
+    t.mock.method(fs, 'rmSync', ((target: fs.PathLike, opts?: fs.RmOptions) => {
+      if (String(target) === linkFile) {
+        throw Object.assign(new Error('EPERM simulated'), { code: 'EPERM' });
+      }
+      return origRm(target, opts);
+    }) as typeof fs.rmSync);
+    const out: string[] = [];
+    const err: string[] = [];
+    const code = await runConnectCli(['unlink'], {
+      root,
+      dataDir: fsErrDir,
+      env: {},
+      fetcher: m.fetcher,
+      resolveCloudflared: okCloudflared,
+      checkServerRunning: async () => false,
+      stdout: l => out.push(l),
+      stderr: l => err.push(l),
+    });
+    assert.equal(code, 1);
+    assert.doesNotMatch(out.join('\n'), /Removed local/i);
+    assert.match(err.join('\n'), /Could not remove local/i);
+  }
 });
 
 test('systemd unit and env file rendering/parsing handle spaces, quotes, $, and % specifiers', () => {
@@ -763,6 +910,7 @@ test('update-worker restarts and rolls back Linux systemd user services cleanly'
 
   // 2. Failed health check stops candidate, restores database + previous active.json, and restarts unit.
   {
+    fs.rmSync(path.join(dataDir, 'updates', 'active.json'), { force: true });
     const commands: string[] = [];
     let parentAlive = true;
     fs.writeFileSync(path.join(dataDir, 'papilot.sqlite'), 'before-bad-update');
@@ -803,6 +951,7 @@ test('update-worker restarts and rolls back Linux systemd user services cleanly'
 
   // 3. Rollback must NOT overwrite live SQLite if stopping the candidate fails.
   {
+    fs.rmSync(path.join(dataDir, 'updates', 'active.json'), { force: true });
     let parentAlive = true;
     let stopCalls = 0;
     fs.writeFileSync(path.join(dataDir, 'papilot.sqlite'), 'live-db-before');
@@ -869,6 +1018,85 @@ test('update-worker restarts and rolls back Linux systemd user services cleanly'
     });
     assert.deepEqual(commands, []);
     assert.equal(fs.readFileSync(path.join(dataDir, 'updates', 'active.json'), 'utf8'), beforeActive);
+  }
+
+  // 5. Timed-out/failing `systemctl start` still requires confirmed `stop` before restoring SQLite.
+  {
+    fs.rmSync(path.join(dataDir, 'updates', 'active.json'), { force: true });
+    let parentAlive = true;
+    const commands: string[] = [];
+    let stopCalls = 0;
+    fs.writeFileSync(path.join(dataDir, 'papilot.sqlite'), 'live-db-pre-timeout');
+    await restartRelease({
+      id: 'upd-start-timeout-5',
+      root: releaseRoot,
+      version: '0.17.0',
+      previousRoot: prevRoot,
+      previousVersion: '0.16.0',
+      data: dataDir,
+      port: 7274,
+      parent: 999999,
+      service: true,
+      serviceManager: 'systemd',
+    }, () => {}, 1, {
+      isAlive: () => parentAlive,
+      runCommand: (cmd, args) => {
+        commands.push(`${cmd} ${args.join(' ')}`);
+        if (cmd === 'systemctl' && args.includes('stop')) {
+          stopCalls += 1;
+          if (stopCalls === 1) {
+            parentAlive = false;
+            return { status: 0 };
+          }
+          return { status: 1 };
+        }
+        if (cmd === 'systemctl' && args.includes('start')) {
+          // Simulate timed-out start that nonetheless started candidate writing to DB.
+          fs.writeFileSync(path.join(dataDir, 'papilot.sqlite'), 'candidate-running-after-timeout');
+          return { status: null };
+        }
+        return { status: 0 };
+      },
+      checkHealth: async () => false,
+    });
+    assert.deepEqual(commands, [
+      `systemctl --user stop ${SYSTEMD_UNIT_NAME}`,
+      `systemctl --user start ${SYSTEMD_UNIT_NAME}`,
+      `systemctl --user stop ${SYSTEMD_UNIT_NAME}`,
+    ]);
+    assert.equal(fs.readFileSync(path.join(dataDir, 'papilot.sqlite'), 'utf8'), 'candidate-running-after-timeout');
+    assert.equal(fs.readFileSync(path.join(dataDir, 'updates', 'before-update.sqlite'), 'utf8'), 'live-db-pre-timeout');
+  }
+
+  // 6. Superseded worker (surviving old jobFile, no lock, newer 0.18.0 already active) must NOT activate 0.17.0.
+  {
+    const newerActive = { root: prevRoot, version: '0.18.0', id: 'upd-newer-18', phase: 'active' };
+    fs.writeFileSync(path.join(dataDir, 'updates', 'active.json'), JSON.stringify(newerActive));
+    const oldJobFile = path.join(dataDir, 'updates', 'restart-old-17.json');
+    fs.writeFileSync(oldJobFile, JSON.stringify({ id: 'upd-old-17' }));
+    const commands: string[] = [];
+    await restartRelease({
+      id: 'upd-old-17',
+      root: releaseRoot,
+      version: '0.17.0',
+      previousRoot: prevRoot,
+      previousVersion: '0.16.0',
+      expectedPreviousId: null,
+      data: dataDir,
+      port: 7274,
+      parent: 999999,
+      service: true,
+      serviceManager: 'systemd',
+      jobFile: oldJobFile,
+      requireLock: true,
+    }, () => {}, 1, {
+      isAlive: () => true,
+      runCommand: (cmd, args) => { commands.push(`${cmd} ${args.join(' ')}`); return { status: 0 }; },
+      checkHealth: async () => true,
+    });
+    assert.deepEqual(commands, []);
+    const activeAfter = JSON.parse(fs.readFileSync(path.join(dataDir, 'updates', 'active.json'), 'utf8')) as { version: string };
+    assert.equal(activeAfter.version, '0.18.0');
   }
 });
 

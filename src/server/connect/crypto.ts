@@ -76,27 +76,41 @@ export function sha256Hex(value: string): string {
   return createHash('sha256').update(value, 'utf8').digest('hex');
 }
 
-/** Loads or generates a persistent Ed25519 environment identity stored with 0600 permissions. */
-export function loadOrCreateEnvironmentIdentity(dataDir: string): EnvironmentIdentity {
-  const dir = path.join(dataDir, 'connect');
-  const filePath = path.join(dir, 'identity.json');
-  if (fs.existsSync(filePath)) {
-    try {
-      const parsed = JSON.parse(fs.readFileSync(filePath, 'utf8')) as Partial<EnvironmentIdentity>;
-      if (typeof parsed.environmentId === 'string' && parsed.environmentId.trim() && typeof parsed.privateKeyPem === 'string' && typeof parsed.publicKeyPem === 'string') {
-        // Validate keys parse cleanly.
-        createPrivateKey(normalizePem(parsed.privateKeyPem));
-        createPublicKey(normalizePem(parsed.publicKeyPem));
-        return {
+export type ReadEnvironmentIdentityResult =
+  | { status: 'missing' }
+  | { status: 'invalid' }
+  | { status: 'valid'; identity: EnvironmentIdentity };
+
+/** Reads the persisted Ed25519 environment identity without creating or modifying files on disk. */
+export function readEnvironmentIdentity(dataDir: string): ReadEnvironmentIdentityResult {
+  const filePath = path.join(dataDir, 'connect', 'identity.json');
+  if (!fs.existsSync(filePath)) return { status: 'missing' };
+  try {
+    const parsed = JSON.parse(fs.readFileSync(filePath, 'utf8')) as Partial<EnvironmentIdentity>;
+    if (typeof parsed.environmentId === 'string' && parsed.environmentId.trim() && typeof parsed.privateKeyPem === 'string' && typeof parsed.publicKeyPem === 'string') {
+      createPrivateKey(normalizePem(parsed.privateKeyPem));
+      createPublicKey(normalizePem(parsed.publicKeyPem));
+      return {
+        status: 'valid',
+        identity: {
           environmentId: parsed.environmentId.trim(),
           privateKeyPem: normalizePem(parsed.privateKeyPem),
           publicKeyPem: normalizePem(parsed.publicKeyPem),
-        };
-      }
-    } catch {
-      // Fall through to regenerate corrupted file.
+        },
+      };
     }
+  } catch {
+    // Invalid or unreadable identity file.
   }
+  return { status: 'invalid' };
+}
+
+/** Loads or generates a persistent Ed25519 environment identity stored with 0600 permissions. */
+export function loadOrCreateEnvironmentIdentity(dataDir: string): EnvironmentIdentity {
+  const existing = readEnvironmentIdentity(dataDir);
+  if (existing.status === 'valid') return existing.identity;
+  const dir = path.join(dataDir, 'connect');
+  const filePath = path.join(dir, 'identity.json');
   fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
   const { publicKey, privateKey } = generateKeyPairSync('ed25519');
   const identity: EnvironmentIdentity = {

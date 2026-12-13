@@ -175,10 +175,7 @@ if (process.platform === 'darwin') {
     } catch { /* loginctl is optional */ }
   } else if (action === 'stop') {
     ensureSystemdUser();
-    const res = spawnSync('systemctl', ['--user', 'disable', '--now', SYSTEMD_UNIT_NAME], { stdio: 'inherit' });
-    if (res.status !== 0) {
-      execFileSync('systemctl', ['--user', 'stop', SYSTEMD_UNIT_NAME], { stdio: 'inherit' });
-    }
+    execFileSync('systemctl', ['--user', 'stop', SYSTEMD_UNIT_NAME], { stdio: 'inherit' });
     console.log(`Stopped ${SYSTEMD_UNIT_NAME}.`);
   } else if (action === 'restart') {
     ensureSystemdUser();

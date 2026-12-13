@@ -500,10 +500,13 @@ export class Updates {
   private restart(root: string, version: string) {
     const folder = path.dirname(this.file), id = randomUUID();
     const job = path.join(folder, `restart-${id}.json`);
+    const activeFile = path.join(folder, 'active.json');
+    const expectedPreviousId = readJson(activeFile)?.id ?? null;
     const serviceManager: 'launchd' | 'systemd' | null =
       process.env.PAPILOT_SERVICE_MANAGER === 'systemd'
         ? 'systemd'
         : (process.env.PAPILOT_SERVICE_MANAGER === 'launchd' || process.env.XPC_SERVICE_NAME === 'local.papilot' ? 'launchd' : null);
+    writeJson(this.lock, { pid: process.pid, jobId: id });
     writeJson(job, {
       id,
       root,
@@ -511,12 +514,14 @@ export class Updates {
       channel: this.channel,
       previousRoot: this.options.root,
       previousVersion: this.options.version,
+      expectedPreviousId,
       data: this.options.data,
       port: this.options.port,
       parent: process.pid,
       service: Boolean(serviceManager),
       serviceManager,
       jobFile: job,
+      requireLock: true,
     });
     const workerArgs = ['--import', importLoader(loaderFor(this.options.root)), path.join(this.options.root, 'src/server/update-worker.ts'), job];
     if (serviceManager === 'systemd') {
@@ -533,7 +538,6 @@ export class Updates {
         process.execPath,
         ...workerArgs,
       ], { cwd: this.options.root, env: process.env, stdio: 'ignore' });
-      const activeFile = path.join(folder, 'active.json');
       const statusFile = path.join(folder, 'status.json');
       const cancelTransientWorker = () => {
         fs.rmSync(job, { force: true });
