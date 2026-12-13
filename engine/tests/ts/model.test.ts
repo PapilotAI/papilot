@@ -136,5 +136,6 @@ it("quotes the words a change's crops print, line by line", () => {
   const strip = (text: string[] | undefined) => ({ src: "", clean: "", width: 1, height: 1, page: 0, label: "1", text: text?.map(line) });
   expect(stripQuote([strip(["The NEW wording of", "this  sentence "]), strip(undefined), strip(["continues here."])]))
     .toBe("The NEW wording of this sentence continues here.");
+  expect(stripQuote([strip(["keeps sub-", "typing and a dash -", "here"])])).toBe("keeps sub-typing and a dash - here");
   expect(stripQuote([strip(undefined)])).toBe("");
 });
