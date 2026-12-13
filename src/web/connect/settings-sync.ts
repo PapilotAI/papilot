@@ -554,14 +554,20 @@ export async function runSettingsSync({
         && (startBaseline?.accountId !== accountKey || afterBaseline.version > startBaseline.version)
       )
     );
-  if (
-    (isCurrent && !isCurrent())
-    || epochChanged
-    || ownerChangedToOther
-    || baselineChangedToOther
-    || ownBaselineCleared
-    || sameAccountSuperseded
-  ) {
+  const stillCurrentSameAccount =
+    (!isCurrent || isCurrent())
+    && !epochChanged
+    && !ownerChangedToOther
+    && !baselineChangedToOther
+    && !ownBaselineCleared;
+  if (!stillCurrentSameAccount || sameAccountSuperseded) {
+    if (stillCurrentSameAccount && sameAccountSuperseded && result.serverChanged) {
+      await Promise.all([
+        refreshStamps().catch(() => {}),
+        refreshIndirectChanges().catch(() => {}),
+        refreshNoteAlternatives().catch(() => {}),
+      ]);
+    }
     return {
       ...result,
       action: 'noop',
