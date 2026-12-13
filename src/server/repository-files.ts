@@ -52,6 +52,7 @@ const SKIP_FOLDERS = new Set(['.git', 'node_modules', '.papilot', '__pycache__',
 // like `.git.` or `.git ` must reach safeProjectPath and be rejected.
 const SKIP_UPLOAD = (part: string) => ['.git', '__macosx', '.ds_store'].includes(part.toLowerCase()) || part.startsWith('._');
 const isGitSegment = (part: string) => part.replace(/[. ]+$/, '').toLowerCase() === '.git';
+const isOutside = (rel: string) => rel === '..' || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel);
 
 // Resolves the nearest existing ancestor's real path so symlinks, junctions
 // and Windows 8.3 short names cannot escape root or alias `.git`.
@@ -85,7 +86,7 @@ export function safeProjectPath(
   const realRoot = realPath(root);
   const lexical = path.resolve(realRoot, ...parts);
   const lexicalRel = path.relative(realRoot, lexical);
-  if (!lexicalRel || lexicalRel.startsWith('..') || path.isAbsolute(lexicalRel)) throw new Error('Path must stay inside the paper folder.');
+  if (!lexicalRel || isOutside(lexicalRel)) throw new Error('Path must stay inside the paper folder.');
   // When renaming/deleting a symlink entry itself, its parent directory must stay
   // inside the repo while the symlink leaf may point elsewhere. Non-symlink leaves
   // (e.g. Windows 8.3 short names like GIT~1) must still resolve to their real path.
@@ -96,7 +97,7 @@ export function safeProjectPath(
   const checkParentOnly = leafEntry && Boolean(leafStat?.isSymbolicLink());
   const checked = checkParentOnly ? realAncestor(path.dirname(lexical)) : realAncestor(lexical);
   const rel = path.relative(realRoot, checked);
-  const outside = checkParentOnly ? (rel.startsWith('..') || path.isAbsolute(rel)) : (!rel || rel.startsWith('..') || path.isAbsolute(rel));
+  const outside = checkParentOnly ? isOutside(rel) : (!rel || isOutside(rel));
   if (outside) {
     throw new Error('Path must stay inside the paper folder.');
   }
@@ -274,7 +275,7 @@ export function readRepositoryRawFile(root: string, file: unknown): { abs: strin
     stat = fs.statSync(resolved);
   } catch { throw Object.assign(new Error('This file no longer exists.'), { statusCode: 404 }); }
   const realRoot = realPath(root), resolvedRel = path.relative(realRoot, resolved);
-  if (!resolvedRel || resolvedRel.startsWith('..') || path.isAbsolute(resolvedRel)) {
+  if (!resolvedRel || isOutside(resolvedRel)) {
     throw new Error('Path must stay inside the paper folder.');
   }
   if (resolvedRel.split(path.sep).some(isGitSegment)) {
