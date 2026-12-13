@@ -21,7 +21,7 @@ interface Round { number: number; before: string; after: string; key: string; un
 interface Job { key: string; phase: 'build' | 'render'; status: 'running' | 'failed'; created: number; error?: string; details?: string[]; log?: string }
 interface Snapshot { before: string | null; after: string }
 interface Entry { mode: string; sha: string }
-interface Revert { id: string; files: { path: string; disk: Buffer | null; written: Buffer | null; index: Entry | null; indexAfter: Entry | null }[]; signatures: string[] }
+interface Revert { id: string; files: { path: string; disk: Buffer | null; diskMode: number | null; written: Buffer | null; index: Entry | null; indexAfter: Entry | null }[]; signatures: string[] }
 interface Comparison { rounds: Round[]; job: Job | null; next: number; settingsVersion: number; undo: Revert | null; reverted: Set<string>; snapshot?: { at: number; value: Promise<Snapshot> }; current?: { key: string; units: Unit[] } }
 
 const conflict = (message: string) => Object.assign(new Error(message), { statusCode: 409 });
@@ -84,9 +84,15 @@ function restoreDisk(root: string, file: Revert['files'][number]) {
   const absolute = path.join(root, file.path);
   if (file.disk === null) { fs.rmSync(absolute, { force: true }); return; }
   const current = fs.lstatSync(absolute, { throwIfNoEntry: false });
-  if (current?.isFile() && same(readBytes(absolute), file.disk)) return;
-  fs.mkdirSync(path.dirname(absolute), { recursive: true });
-  fs.writeFileSync(absolute, file.disk);
+  const sameContent = current?.isFile() && same(readBytes(absolute), file.disk);
+  if (!sameContent) {
+    fs.mkdirSync(path.dirname(absolute), { recursive: true });
+    fs.writeFileSync(absolute, file.disk, file.diskMode !== null && process.platform !== 'win32' ? { mode: file.diskMode } : undefined);
+  }
+  if (file.diskMode !== null && process.platform !== 'win32') {
+    const after = sameContent ? current : fs.lstatSync(absolute, { throwIfNoEntry: false });
+    if (after?.isFile() && (after.mode & 0o777) !== file.diskMode) fs.chmodSync(absolute, file.diskMode);
+  }
 }
 function restoreIndex(repo: any, file: Revert['files'][number], checkIndex: boolean) {
   const now = indexEntry(repo, file.path);
@@ -374,17 +380,29 @@ export class Changes {
         if (headMode && headMode !== '100644' && headMode !== '100755') throw new Error(`${file} is not a regular file, so it cannot be reverted here.`);
         const disk = readBytes(absolute);
         if (!same(disk, work[file])) throw conflict(`${file} changed on disk since this comparison. Wait for it to update.`);
-        const before = entry(file);
         const next = head[file] !== null && !whole ? revertUnits(head[file], work[file], part) : null;
         if (head[file] !== null && !whole && next === null) throw conflict(`${file} changed on disk since this comparison. Wait for it to update.`);
-        return { file, part, whole, absolute, disk, before, next };
+        return { file, part, whole, absolute, next };
       });
       const applied: Revert['files'] = [];
       try {
         for (const item of planned) {
-          const record: Revert['files'][number] = { path: item.file, disk: item.disk, written: null, index: item.before, indexAfter: null };
+          // Re-check right before mutating each file so a concurrent edit
+          // during an earlier file's revert is detected and never overwritten.
+          const stat = fs.lstatSync(item.absolute, { throwIfNoEntry: false });
+          if (stat && !stat.isFile()) throw new Error(`${item.file} is not a regular file, so it cannot be reverted here.`);
+          const disk = readBytes(item.absolute);
+          if (!same(disk, work[item.file])) throw conflict(`${item.file} changed on disk since this comparison. Wait for it to update.`);
+          const record: Revert['files'][number] = {
+            path: item.file,
+            disk,
+            diskMode: stat ? stat.mode & 0o777 : null,
+            written: null,
+            index: entry(item.file),
+            indexAfter: null,
+          };
           applied.push(record);
-          if (head[item.file] === null) { fs.rmSync(item.absolute, { force: true }); repo.run(['rm', '--cached', '-q', '--ignore-unmatch', '--', item.file]); }
+          if (head[item.file] === null) { repo.run(['rm', '--cached', '-q', '--ignore-unmatch', '--', item.file]); fs.rmSync(item.absolute, { force: true }); }
           else if (item.whole) repo.run(['checkout', 'HEAD', '--', item.file]);
           else { fs.writeFileSync(item.absolute, item.next!); unstage(item.file, item.part); }
           record.written = readBytes(item.absolute);

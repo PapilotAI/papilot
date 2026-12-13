@@ -238,8 +238,10 @@ it.skipIf(!posix)("propagates BuildError to all concurrent waiters without launc
   const first = builder.build(revisions[0], ["full"], null);
   await until(() => started().length === 1);
   const [key] = started();
-  const second = builder.build(revisions[0], ["full"], null);
-  const third = builder.build(revisions[0], ["full"], null);
+  let attached = 0;
+  const second = builder.build(revisions[0], ["full"], null, { onKey: () => { attached++; } });
+  const third = builder.build(revisions[0], ["full"], null, { onKey: () => { attached++; } });
+  await until(() => attached === 2);
   fs.writeFileSync(path.join(gates, `fail-${key}`), "");
   go(key);
   const results = await Promise.all([
@@ -251,6 +253,47 @@ it.skipIf(!posix)("propagates BuildError to all concurrent waiters without launc
   await sleep(150);
   expect(runs()).toBe(1);
   await slotsFree();
+}, 30000);
+
+it.skipIf(!posix)("scopes in-process build coalescing by cache directory so failures do not propagate across checkouts", async () => {
+  const other = new Fixture();
+  try {
+    const otherBuilder = new Builder(loadProject(other.root), other.repo);
+    const otherRev = other.repo.rev("HEAD");
+    const [resolvedA, resolvedB] = await Promise.all([
+      builder.resolve(revisions[0], ["full"], null),
+      otherBuilder.resolve(otherRev, ["full"], null),
+    ]);
+    expect(resolvedA.cacheKey).toBe(resolvedB.cacheKey);
+    // Warm checkout B's cache so it has a valid cached build for the shared key.
+    go(resolvedB.cacheKey);
+    const cached = await otherBuilder.build(otherRev, ["full"], null);
+    expect(cached.pdf.startsWith(otherBuilder.cache)).toBe(true);
+
+    // Pause checkout A mid-export and then fail it; checkout B must still get its own cached build.
+    let exportStarted!: () => void, failExport!: () => void;
+    const enteredExport = new Promise<void>((resolve) => { exportStarted = resolve; });
+    const exportGate = new Promise<void>((resolve) => { failExport = resolve; });
+    const exportSpy = vi.spyOn(f.repo, "export").mockImplementation(async () => {
+      exportStarted();
+      await exportGate;
+      throw new Error("checkout A export failed");
+    });
+    try {
+      const buildA = builder.build(revisions[0], ["full"], null);
+      await enteredExport;
+      const resultB = await otherBuilder.build(otherRev, ["full"], null);
+      expect(resultB.key).toBe(cached.key);
+      expect(resultB.pdf).toBe(cached.pdf);
+      failExport();
+      await expect(buildA).rejects.toThrow(/checkout A export failed/);
+    } finally {
+      failExport();
+      exportSpy.mockRestore();
+    }
+  } finally {
+    await other.close();
+  }
 }, 30000);
 
 it.skipIf(!posix)("coalesces concurrent waiters retrying a cancelling build and preserves cancellation handles", async () => {

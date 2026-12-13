@@ -292,6 +292,15 @@ async function unmergedConflicts(root: string, output: string): Promise<string[]
       path: parts.slice(10).join(' '),
     });
   }
+  let defaultMerge = 'text';
+  if (entries.length) {
+    try {
+      defaultMerge = (await git(root, ['config', '--get', 'merge.default'])).trim() || 'text';
+    } catch (error) {
+      // Exit code 1 means merge.default is unset; any other error fails closed.
+      if ((error as { code?: unknown }).code !== 1) defaultMerge = '';
+    }
+  }
   const conflicts: string[] = [];
   for (const entry of entries) {
     if ((entry.xy !== 'UU' && entry.xy !== 'AA') || entry.modes.some(mode => !REGULAR_MODES.has(mode))) {
@@ -304,29 +313,32 @@ async function unmergedConflicts(root: string, output: string): Promise<string[]
       conflicts.push(entry.path);
       continue;
     }
-    if (conflictMarkers(root, entry.path)) {
-      conflicts.push(entry.path);
-      continue;
-    }
     if (!entry.h2 || !entry.h3 || entry.h2 === entry.h3) {
       conflicts.push(entry.path);
       continue;
     }
     try {
+      const attrs = (await git(root, ['check-attr', '-z', 'merge', 'binary', 'conflict-marker-size', '--', entry.path])).split('\0');
+      let mergeAttr = 'unspecified', binaryAttr = 'unspecified', markerSize = 7;
+      for (let i = 0; i + 2 < attrs.length; i += 3) {
+        if (attrs[i + 1] === 'merge') mergeAttr = attrs[i + 2];
+        else if (attrs[i + 1] === 'binary') binaryAttr = attrs[i + 2];
+        else if (attrs[i + 1] === 'conflict-marker-size' && /^[1-9]\d*$/.test(attrs[i + 2])) {
+          const parsed = Number(attrs[i + 2]);
+          if (Number.isSafeInteger(parsed)) markerSize = parsed;
+        }
+      }
+      const effectiveMerge = mergeAttr === 'unspecified' ? defaultMerge : mergeAttr === 'set' ? 'text' : mergeAttr;
+      if (binaryAttr === 'set' || effectiveMerge !== 'text' || conflictMarkers(root, entry.path, markerSize)) {
+        conflicts.push(entry.path);
+        continue;
+      }
       const diff23 = await git(root, ['diff', '--numstat', '--no-ext-diff', '--no-textconv', entry.h2, entry.h3]);
       if (diff23.startsWith('-\t-\t')) { conflicts.push(entry.path); continue; }
       if (entry.h1 && !/^0+$/.test(entry.h1) && entry.h1 !== entry.h2) {
         const diff12 = await git(root, ['diff', '--numstat', '--no-ext-diff', '--no-textconv', entry.h1, entry.h2]);
         if (diff12.startsWith('-\t-\t')) { conflicts.push(entry.path); continue; }
       }
-      const attrs = (await git(root, ['check-attr', '-z', 'merge', 'binary', '--', entry.path])).split('\0');
-      let nonTextMerge = false;
-      for (let i = 0; i + 2 < attrs.length; i += 3) {
-        if ((attrs[i + 1] === 'merge' && !['unspecified', 'set', 'text'].includes(attrs[i + 2])) || (attrs[i + 1] === 'binary' && attrs[i + 2] === 'set')) {
-          nonTextMerge = true;
-        }
-      }
-      if (nonTextMerge) conflicts.push(entry.path);
     } catch {
       // Fail closed if Git cannot inspect the unmerged blobs or attributes.
       conflicts.push(entry.path);
@@ -373,7 +385,15 @@ export async function commitSignArgs(root: string) {
     throw new Error(e.stderr?.trim() || e.message || 'Could not read commit.gpgsign.');
   }
 }
-export const conflictMarkers = (root: string, file: string) => /^(?:<{7}|>{7})(?: |\r?$)/m.test(readText(path.join(root, file)));
+export function conflictMarkers(root: string, file: string, size = 7) {
+  const markerSize = Number.isInteger(size) && size > 0 ? size : 7;
+  const left = '<'.repeat(markerSize), right = '>'.repeat(markerSize);
+  for (const raw of readText(path.join(root, file)).split('\n')) {
+    const line = raw.endsWith('\r') ? raw.slice(0, -1) : raw;
+    if ((line.startsWith(left) || line.startsWith(right)) && (line.length === markerSize || line[markerSize] === ' ')) return true;
+  }
+  return false;
+}
 
 // Paths from the browser are matched against the changed files, and Git reads
 // them literally, so a name cannot act as a pathspec pattern.

@@ -522,3 +522,58 @@ test('binary, modify/delete (UD/DU), and non-text-merge conflicts block gitFinis
     assert.equal((await gitStatus(mine)).merging, null);
   } finally { fs.rmSync(base, { recursive: true, force: true }); }
 });
+
+test('merge.default=binary and custom conflict-marker-size block gitFinishMerge until resolved', async () => {
+  const base = fs.mkdtempSync(path.join(os.tmpdir(), 'papilot-merge-attrs-'));
+  const run = (cwd: string, ...args: string[]) => execFileSync('git', args, { cwd, stdio: ['ignore', 'pipe', 'pipe'] }).toString().trim();
+  const remote = path.join(base, 'remote.git'), mine = path.join(base, 'mine'), theirs = path.join(base, 'theirs');
+  const clone = (target: string) => {
+    run(base, 'clone', '-q', remote, target);
+    for (const [key, value] of [['user.name', 'Test'], ['user.email', 'test@localhost'], ['commit.gpgsign', 'false'], ['core.hooksPath', path.join(base, 'no-hooks')], ['pull.ff', 'only']]) run(target, 'config', key, value);
+  };
+  try {
+    run(base, 'init', '-q', '--bare', '-b', 'main', remote);
+    clone(mine);
+    fs.writeFileSync(path.join(mine, '.gitattributes'), 'explicit-text.md merge=text\nwide-markers.md merge=text conflict-marker-size=10\n');
+    fs.writeFileSync(path.join(mine, 'default-bin.txt'), 'base\n');
+    fs.writeFileSync(path.join(mine, 'explicit-text.md'), 'base\n');
+    fs.writeFileSync(path.join(mine, 'wide-markers.md'), 'base\n');
+    run(mine, 'add', '.'); run(mine, 'commit', '-qm', 'Base'); run(mine, 'push', '-q', '-u', 'origin', 'main');
+
+    clone(theirs);
+    fs.writeFileSync(path.join(theirs, 'default-bin.txt'), 'theirs\n');
+    fs.writeFileSync(path.join(theirs, 'explicit-text.md'), 'theirs\n');
+    fs.writeFileSync(path.join(theirs, 'wide-markers.md'), 'theirs\n');
+    run(theirs, 'add', '-A'); run(theirs, 'commit', '-qm', 'Theirs'); run(theirs, 'push', '-q');
+
+    run(mine, 'config', 'merge.default', 'binary');
+    fs.writeFileSync(path.join(mine, 'default-bin.txt'), 'mine\n');
+    fs.writeFileSync(path.join(mine, 'explicit-text.md'), 'mine\n');
+    fs.writeFileSync(path.join(mine, 'wide-markers.md'), 'mine\n');
+    run(mine, 'add', '-A'); run(mine, 'commit', '-qm', 'Mine');
+
+    await gitRemote(mine, 'merge');
+    const wideContent = fs.readFileSync(path.join(mine, 'wide-markers.md'), 'utf8');
+    assert.match(wideContent, /^<{10} /m, 'Git wrote 10-character conflict markers');
+
+    let status = await gitStatus(mine);
+    assert.ok(status.merging, 'merge must remain in progress');
+    assert.deepEqual([...status.merging.conflicts].sort(), ['default-bin.txt', 'explicit-text.md', 'wide-markers.md']);
+    await assert.rejects(gitFinishMerge(mine), /Resolve the conflicts in .*wide-markers\.md.* first/);
+
+    // Removing markers from text files clears them, while merge.default=binary keeps default-bin.txt blocked until staged.
+    fs.writeFileSync(path.join(mine, 'explicit-text.md'), 'resolved text\n');
+    fs.writeFileSync(path.join(mine, 'wide-markers.md'), 'resolved wide\n');
+    status = await gitStatus(mine);
+    assert.deepEqual(status.merging?.conflicts, ['default-bin.txt']);
+    await assert.rejects(gitFinishMerge(mine), /Resolve the conflicts in default-bin\.txt first/);
+
+    // Staging default-bin.txt clears the last conflict and lets gitFinishMerge commit.
+    run(mine, 'add', 'default-bin.txt');
+    status = await gitStatus(mine);
+    assert.deepEqual(status.merging?.conflicts, []);
+    const hash = await gitFinishMerge(mine);
+    assert.equal(run(mine, 'rev-list', '--parents', '-n', '1', hash).split(' ').length, 3);
+    assert.equal((await gitStatus(mine)).merging, null);
+  } finally { fs.rmSync(base, { recursive: true, force: true }); }
+});
