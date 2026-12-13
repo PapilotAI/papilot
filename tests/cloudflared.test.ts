@@ -718,12 +718,12 @@ test('CloudflaredSupervisor terminates wrapper descendants, escalates SIGTERM-ig
     );
     fs.writeFileSync(
       replacementWorkerScript,
-      `import fs from 'node:fs';\nprocess.on('SIGTERM', () => {});\nfs.writeFileSync(${JSON.stringify(replacementPidFile)}, String(process.pid));\nsetInterval(() => {}, 60_000);\n`,
+      `process.on('SIGTERM', () => {});\nsetInterval(() => {}, 60_000);\n`,
     );
     const wrapperPath = path.join(tmp, 'respawn-and-exit-cloudflared');
     fs.writeFileSync(
       wrapperPath,
-      `#!/bin/sh\nif [ "$1" = "--version" ]; then\n  echo "cloudflared version ${CLOUDFLARED_VERSION}"\n  exit 0\nfi\ntrap 'trap "" TERM; "${process.execPath}" "${replacementWorkerScript}" & exit 0' TERM\n"${process.execPath}" "${initialWorkerScript}" &\nwait\n`,
+      `#!/bin/sh\nif [ "$1" = "--version" ]; then\n  echo "cloudflared version ${CLOUDFLARED_VERSION}"\n  exit 0\nfi\ntrap 'trap "" TERM; "${process.execPath}" "${replacementWorkerScript}" & echo "$!" > ${JSON.stringify(replacementPidFile)}; exit 0' TERM\n"${process.execPath}" "${initialWorkerScript}" &\nwait\n`,
       { mode: 0o755 },
     );
 
@@ -764,39 +764,109 @@ test('CloudflaredSupervisor terminates wrapper descendants, escalates SIGTERM-ig
   }
 
   // 5 (POSIX). Forced desktop backend termination (terminateTree(backend, 'SIGKILL')) kills both
-  //            the backend AND its detached guarded connector process group.
+  //            the backend AND its detached guarded connector process group — under both /bin/sh
+  //            and /bin/dash (when installed), and even when SIGKILL arrives mid-graceful-shutdown.
   if (process.platform !== 'win32') {
-    const dataDir = path.join(tmp, 'data-forced');
-    const pidFile = path.join(tmp, 'connector.pid');
-    const connectorPath = path.join(tmp, 'standin-cloudflared');
-    fs.writeFileSync(
-      connectorPath,
-      `#!/bin/sh\nif [ "$1" = "--version" ]; then\n  echo "cloudflared version ${CLOUDFLARED_VERSION}"\n  exit 0\nfi\necho $$ > ${JSON.stringify(pidFile)}\nexec sleep 60\n`,
-      { mode: 0o755 },
-    );
+    const shells = ['/bin/sh', ...(fs.existsSync('/bin/dash') ? ['/bin/dash'] : [])];
     const supervisorUrl = pathToFileURL(path.join(REPO_ROOT, 'src', 'server', 'connect', 'cloudflared.ts')).href;
-    const backend = spawn(
-      process.execPath,
-      [
-        '--import', 'tsx',
-        '-e',
-        `import { CloudflaredSupervisor } from ${JSON.stringify(supervisorUrl)};
-         const sup = new CloudflaredSupervisor(${JSON.stringify(dataDir)}, { env: { ...process.env, PAPILOT_CLOUDFLARED_PATH: ${JSON.stringify(connectorPath)} } });
-         await sup.applyConfig({ providerKind: 'cloudflare_tunnel', connectorToken: 'tok', tunnelId: 't1', tunnelName: 'n1' });
-         setInterval(() => {}, 60_000);`,
-      ],
-      { detached: true, stdio: 'ignore' },
-    );
-    let connectorPid = 0;
-    try {
-      connectorPid = await waitForPidFile(pidFile);
-      assert.ok(connectorPid > 0, 'Detached backend must launch stand-in connector');
-      terminateTree(backend, 'SIGKILL');
-      assert.equal(await waitForProcessExit(connectorPid, 3000), true, 'Connector must die with its backend process group on forced SIGKILL');
-    } finally {
-      try { terminateTree(backend, 'SIGKILL'); } catch { /* ignore */ }
-      if (connectorPid > 0) {
-        try { process.kill(connectorPid, 'SIGKILL'); } catch { /* ignore */ }
+    for (const posixShell of shells) {
+      const shellTag = path.basename(posixShell);
+
+      // 5a. Direct forced backend SIGKILL while connector is running.
+      {
+        const dataDir = path.join(tmp, `data-forced-${shellTag}`);
+        const pidFile = path.join(tmp, `connector-${shellTag}.pid`);
+        const connectorPath = path.join(tmp, `standin-cloudflared-${shellTag}`);
+        fs.writeFileSync(
+          connectorPath,
+          `#!/bin/sh\nif [ "$1" = "--version" ]; then\n  echo "cloudflared version ${CLOUDFLARED_VERSION}"\n  exit 0\nfi\necho $$ > ${JSON.stringify(pidFile)}\nexec "${process.execPath}" -e "process.on('SIGTERM', () => {}); setInterval(() => {}, 60000);"\n`,
+          { mode: 0o755 },
+        );
+        const backend = spawn(
+          process.execPath,
+          [
+            '--import', 'tsx',
+            '-e',
+            `import { CloudflaredSupervisor } from ${JSON.stringify(supervisorUrl)};
+             const sup = new CloudflaredSupervisor(${JSON.stringify(dataDir)}, { env: { ...process.env, PAPILOT_CLOUDFLARED_PATH: ${JSON.stringify(connectorPath)} }, posixShell: ${JSON.stringify(posixShell)} });
+             await sup.applyConfig({ providerKind: 'cloudflare_tunnel', connectorToken: 'tok', tunnelId: 't1', tunnelName: 'n1' });
+             setInterval(() => {}, 60_000);`,
+          ],
+          { detached: true, stdio: 'ignore' },
+        );
+        let connectorPid = 0;
+        try {
+          connectorPid = await waitForPidFile(pidFile);
+          assert.ok(connectorPid > 0, `Detached backend (${shellTag}) must launch stand-in connector`);
+          terminateTree(backend, 'SIGKILL');
+          assert.equal(
+            await waitForProcessExit(connectorPid, 3000),
+            true,
+            `Connector under ${shellTag} must die immediately when backend is SIGKILLed`,
+          );
+        } finally {
+          try { terminateTree(backend, 'SIGKILL'); } catch { /* ignore */ }
+          if (connectorPid > 0) {
+            try { process.kill(connectorPid, 'SIGKILL'); } catch { /* ignore */ }
+          }
+        }
+      }
+
+      // 5b. Forced backend SIGKILL during graceful supervisor.close() while connector ignores SIGTERM.
+      {
+        const dataDir = path.join(tmp, `data-midclose-${shellTag}`);
+        const pidFile = path.join(tmp, `midclose-${shellTag}.pid`);
+        const termFlagFile = path.join(tmp, `midclose-term-${shellTag}.flag`);
+        const workerJs = path.join(tmp, `midclose-worker-${shellTag}.mjs`);
+        fs.writeFileSync(
+          workerJs,
+          `import fs from 'node:fs';\nprocess.on('SIGTERM', () => { fs.writeFileSync(${JSON.stringify(termFlagFile)}, '1'); });\nfs.writeFileSync(${JSON.stringify(pidFile)}, String(process.pid));\nsetInterval(() => {}, 60_000);\n`,
+        );
+        const connectorPath = path.join(tmp, `midclose-cloudflared-${shellTag}`);
+        fs.writeFileSync(
+          connectorPath,
+          `#!/bin/sh\nif [ "$1" = "--version" ]; then\n  echo "cloudflared version ${CLOUDFLARED_VERSION}"\n  exit 0\nfi\nexec "${process.execPath}" "${workerJs}"\n`,
+          { mode: 0o755 },
+        );
+        const backend = spawn(
+          process.execPath,
+          [
+            '--import', 'tsx',
+            '-e',
+            `import { CloudflaredSupervisor } from ${JSON.stringify(supervisorUrl)};
+             const sup = new CloudflaredSupervisor(${JSON.stringify(dataDir)}, {
+               env: { ...process.env, PAPILOT_CLOUDFLARED_PATH: ${JSON.stringify(connectorPath)} },
+               stopGraceMs: 60_000,
+               posixShell: ${JSON.stringify(posixShell)},
+             });
+             await sup.applyConfig({ providerKind: 'cloudflare_tunnel', connectorToken: 'tok', tunnelId: 't2', tunnelName: 'n2' });
+             process.on('SIGUSR1', () => { void sup.close(); });
+             setInterval(() => {}, 60_000);`,
+          ],
+          { detached: true, stdio: 'ignore' },
+        );
+        let connectorPid = 0;
+        try {
+          connectorPid = await waitForPidFile(pidFile);
+          assert.ok(connectorPid > 0, `Mid-close backend (${shellTag}) must launch connector`);
+          if (backend.pid) process.kill(backend.pid, 'SIGUSR1');
+          const flagDeadline = Date.now() + 5000;
+          while (Date.now() < flagDeadline && !fs.existsSync(termFlagFile)) {
+            await new Promise(resolve => setTimeout(resolve, 25));
+          }
+          assert.equal(fs.existsSync(termFlagFile), true, `Connector under ${shellTag} must receive SIGTERM from close() before forced backend SIGKILL`);
+          terminateTree(backend, 'SIGKILL');
+          assert.equal(
+            await waitForProcessExit(connectorPid, 3000),
+            true,
+            `Watchdog under ${shellTag} must stay active through graceful shutdown and SIGKILL connector on backend death`,
+          );
+        } finally {
+          try { terminateTree(backend, 'SIGKILL'); } catch { /* ignore */ }
+          if (connectorPid > 0) {
+            try { process.kill(connectorPid, 'SIGKILL'); } catch { /* ignore */ }
+          }
+        }
       }
     }
   }

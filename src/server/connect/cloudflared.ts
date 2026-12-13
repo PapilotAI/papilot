@@ -219,10 +219,9 @@ const DEFAULT_STOP_GRACE_MS = 4_000;
 const POSIX_TUNNEL_GUARD_SCRIPT = [
   'exec 3<&0 0</dev/null',
   '(',
-  '  stopped=0',
-  '  trap \'stopped=1; exit 0\' TERM INT',
+  '  trap \'\' TERM INT',
   '  while IFS= read -r _ <&3; do :; done',
-  '  [ "$stopped" = 0 ] && kill -KILL -- "-$$" 2>/dev/null',
+  '  kill -KILL "-$$" 2>/dev/null',
   ') >/dev/null 2>&1 &',
   'watcher=$!',
   'exec 3<&-',
@@ -273,6 +272,7 @@ export class CloudflaredSupervisor implements TunnelSupervisor {
   private onRecoveryNeeded?: (config: RelayManagedEndpointRuntimeConfig) => void;
   private readonly env?: Record<string, string | undefined>;
   private readonly stopGraceMs: number;
+  private readonly posixShell: string;
   private cachedBinary: { value: CloudflaredBinaryStatus; at: number } | null = null;
   private lifecycleQueue: Promise<unknown> = Promise.resolve();
 
@@ -282,11 +282,13 @@ export class CloudflaredSupervisor implements TunnelSupervisor {
       env?: Record<string, string | undefined>;
       onRecoveryNeeded?: (config: RelayManagedEndpointRuntimeConfig) => void;
       stopGraceMs?: number;
+      posixShell?: string;
     },
   ) {
     this.env = options?.env;
     this.onRecoveryNeeded = options?.onRecoveryNeeded;
     this.stopGraceMs = Math.max(50, options?.stopGraceMs ?? DEFAULT_STOP_GRACE_MS);
+    this.posixShell = options?.posixShell || '/bin/sh';
   }
 
   private enqueue<T>(work: () => Promise<T>): Promise<T> {
@@ -478,7 +480,7 @@ export class CloudflaredSupervisor implements TunnelSupervisor {
             stdio: ['ignore', 'pipe', 'pipe'],
             windowsHide: true,
           })
-        : spawn('/bin/sh', ['-c', POSIX_TUNNEL_GUARD_SCRIPT, 'papilot-cloudflared', binary.executablePath, ...args], {
+        : spawn(this.posixShell, ['-c', POSIX_TUNNEL_GUARD_SCRIPT, 'papilot-cloudflared', binary.executablePath, ...args], {
             env,
             detached: true,
             stdio: ['pipe', 'pipe', 'pipe'],
