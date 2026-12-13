@@ -56,6 +56,7 @@ export interface ClientSyncNowResponse {
 
 const CLIENT_SYNC_BASELINE_KEY = 'papilot:connect:sync-client-baseline';
 const CLIENT_SYNC_OWNER_KEY = 'papilot:connect:sync-client-owner';
+const CLIENT_SYNC_ACTIVATION_KEY = 'papilot:connect:sync-activation-gen';
 const CLIENT_LAST_SERVER_OWNER_KEY = 'papilot:connect:sync-last-server-owner';
 const CLIENT_PENDING_TRANSITION_KEY = 'papilot:connect:sync-pending-transition';
 let clientSyncEpoch = 0;
@@ -304,6 +305,26 @@ function readStoredClientBaseline(accountId: string): StoredClientBaseline | nul
   return baseline && baseline.accountId === accountId ? baseline : null;
 }
 
+function readActivationGeneration(accountId: string): number {
+  try {
+    const raw = browserStorage.getItem(CLIENT_SYNC_ACTIVATION_KEY);
+    if (!raw) return 0;
+    const parsed = JSON.parse(raw) as { accountId?: unknown; gen?: unknown };
+    if (parsed.accountId === accountId && typeof parsed.gen === 'number' && Number.isFinite(parsed.gen)) {
+      return parsed.gen;
+    }
+  } catch { /* ignore */ }
+  return 0;
+}
+
+function bumpActivationGeneration(accountId: string): number {
+  const next = readActivationGeneration(accountId) + 1;
+  withoutBrowserStorageNotify(() => {
+    browserStorage.setItem(CLIENT_SYNC_ACTIVATION_KEY, JSON.stringify({ accountId, gen: next }));
+  });
+  return next;
+}
+
 function readStoredSyncOwner(): StoredClientSyncOwner | null {
   try {
     const raw = browserStorage.getItem(CLIENT_SYNC_OWNER_KEY);
@@ -529,6 +550,9 @@ export async function runSettingsSync({
   const startEpoch = clientSyncEpoch;
   const startOwner = readStoredSyncOwner();
   const startBaseline = readAnyStoredClientBaseline();
+  const startActivationGen = activate
+    ? bumpActivationGeneration(accountKey)
+    : readActivationGeneration(accountKey);
   // Preserve browser initialization semantics during merge activation so re-enabling sync
   // from a fresh browser hydrates cloud preferences instead of replacing them with nulls.
   const storedBaseline = strategy !== 'replace-cloud' ? readStoredClientBaseline(accountKey) : null;
@@ -546,6 +570,7 @@ export async function runSettingsSync({
   });
   const afterOwner = readStoredSyncOwner();
   const afterBaseline = readAnyStoredClientBaseline();
+  const afterActivationGen = readActivationGeneration(accountKey);
   const epochChanged = clientSyncEpoch !== startEpoch;
   const ownerChangedToOther =
     (afterOwner?.epoch !== startOwner?.epoch || afterOwner?.accountId !== startOwner?.accountId)
@@ -557,6 +582,7 @@ export async function runSettingsSync({
   const ownerEpochAdvanced =
     afterOwner?.accountId === accountKey
     && (startOwner?.accountId !== accountKey || afterOwner.epoch > startOwner.epoch);
+  const activationGenAdvanced = afterActivationGen > startActivationGen;
   const baselineWriteAdvanced =
     afterBaseline?.accountId === accountKey
     && (
@@ -573,7 +599,7 @@ export async function runSettingsSync({
             || (afterBaseline.version === result.state.version && baselineWriteAdvanced)
           ),
         )
-      : (baselineWriteAdvanced || ownerEpochAdvanced);
+      : (baselineWriteAdvanced || ownerEpochAdvanced || activationGenAdvanced);
   const stillCurrentSameAccount =
     (!isCurrent || isCurrent())
     && !epochChanged
