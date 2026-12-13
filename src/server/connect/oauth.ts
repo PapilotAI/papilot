@@ -85,6 +85,7 @@ function extractUserFromClaims(claims: Record<string, unknown> | null): ConnectO
 export interface ConnectOAuthHooks {
   onSessionCleared?: () => void;
   onAccountSignedIn?: (user: ConnectOAuthUser, previousUserId: string | null) => void;
+  beforeAccountPersist?: (user: ConnectOAuthUser) => Promise<void> | void;
 }
 
 export class ConnectOAuthManager {
@@ -401,6 +402,12 @@ export class ConnectOAuthManager {
     }
 
     const user = await this.resolveUserProfile(frontendApiUrl, payload.access_token, payload.id_token);
+    if (!this.pendingFlows.has(flowId) || this.authGeneration !== generation) {
+      return { status: 'denied', error: 'Sign-in was cancelled.' };
+    }
+    if (this.hooks?.beforeAccountPersist) {
+      await this.hooks.beforeAccountPersist(user);
+    }
     if (!this.pendingFlows.delete(flowId) || this.authGeneration !== generation) {
       return { status: 'denied', error: 'Sign-in was cancelled.' };
     }

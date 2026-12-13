@@ -474,8 +474,40 @@ interface CliMutationLock {
   release: () => void;
 }
 
+class ServerRunningConflictError extends Error {
+  constructor(readonly server: DetectedRunningServer) {
+    super();
+  }
+}
+
+function tryAtomicLinkLock(targetPath: string, payload: string): { ok: true } | { ok: false; code?: string } {
+  const tmpPath = `${targetPath}.${randomUUID()}.tmp`;
+  try {
+    fs.writeFileSync(tmpPath, payload, { mode: 0o600 });
+    fs.linkSync(tmpPath, targetPath);
+    return { ok: true };
+  } catch (error) {
+    return { ok: false, code: (error as NodeJS.ErrnoException)?.code };
+  } finally {
+    fs.rmSync(tmpPath, { force: true });
+  }
+}
+
+function readLockHolderPid(lockPath: string): { valid: boolean; pid: number | null; empty: boolean } {
+  try {
+    const raw = fs.readFileSync(lockPath, 'utf8');
+    if (!raw.trim()) return { valid: false, pid: null, empty: true };
+    const existing = JSON.parse(raw) as { pid?: unknown };
+    const pid = typeof existing?.pid === 'number' && Number.isInteger(existing.pid) && existing.pid > 0 ? existing.pid : null;
+    return { valid: pid !== null, pid, empty: false };
+  } catch {
+    return { valid: false, pid: null, empty: false };
+  }
+}
+
 function acquireCliMutationLock(dataDir: string, command: string): CliMutationLock | null {
   const lockPath = path.join(dataDir, 'connect', 'cli.lock');
+  const recoverPath = `${lockPath}.recover`;
   fs.mkdirSync(path.dirname(lockPath), { recursive: true, mode: 0o700 });
   const lockId = randomUUID();
   const payload = JSON.stringify({
@@ -486,13 +518,8 @@ function acquireCliMutationLock(dataDir: string, command: string): CliMutationLo
   }) + '\n';
 
   for (let attempt = 0; attempt < 2; attempt++) {
-    try {
-      const fd = fs.openSync(lockPath, 'wx', 0o600);
-      try {
-        fs.writeFileSync(fd, payload);
-      } finally {
-        fs.closeSync(fd);
-      }
+    const acquired = tryAtomicLinkLock(lockPath, payload);
+    if (acquired.ok) {
       return {
         release: () => {
           try {
@@ -503,19 +530,38 @@ function acquireCliMutationLock(dataDir: string, command: string): CliMutationLo
           }
         },
       };
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException)?.code !== 'EEXIST') throw error;
-      try {
-        const existing = JSON.parse(fs.readFileSync(lockPath, 'utf8')) as { pid?: unknown };
-        const holderPid = typeof existing?.pid === 'number' && Number.isInteger(existing.pid) && existing.pid > 0 ? existing.pid : null;
-        if (holderPid && !isPidAlive(holderPid)) {
-          fs.rmSync(lockPath, { force: true });
-          continue;
+    }
+    if (acquired.code !== 'EEXIST') {
+      throw Object.assign(new Error(), { code: acquired.code });
+    }
+    const holder = readLockHolderPid(lockPath);
+    if (holder.pid && isPidAlive(holder.pid)) {
+      return null;
+    }
+    // Serialize stale-lock recovery through an exclusive recover lock and re-verify inside it
+    // so concurrent recovery can never delete another process's newly acquired live lock.
+    const recoverPayload = JSON.stringify({ pid: process.pid, id: lockId }) + '\n';
+    const recoverLock = tryAtomicLinkLock(recoverPath, recoverPayload);
+    if (!recoverLock.ok) {
+      if (recoverLock.code === 'EEXIST') {
+        const recHolder = readLockHolderPid(recoverPath);
+        if (recHolder.pid && !isPidAlive(recHolder.pid)) {
+          fs.rmSync(recoverPath, { force: true });
         }
-      } catch {
-        // Concurrent creator may still be writing the lock file; treat as held.
       }
       return null;
+    }
+    try {
+      const rechecked = readLockHolderPid(lockPath);
+      if (rechecked.pid && isPidAlive(rechecked.pid)) {
+        return null;
+      }
+      // Remove confirmed dead-PID or empty/corrupt lock file atomically under the recovery mutex.
+      if (rechecked.empty || !rechecked.valid || (rechecked.pid && !isPidAlive(rechecked.pid))) {
+        fs.rmSync(lockPath, { force: true });
+      }
+    } finally {
+      fs.rmSync(recoverPath, { force: true });
     }
   }
   return null;
@@ -774,12 +820,28 @@ export async function runConnectCli(args: string[], deps: ConnectCliDeps = {}): 
         || Boolean(oauth.pendingCredentialRemovalAccountId())
         || fs.existsSync(path.join(effectiveDataDir, 'connect', 'oauth.json'))
       );
+
+      // Record unresolved remote cleanup BEFORE returning on local errors so a combined
+      // missing-identity + local teardown failure never loses the remote cleanup warning on retry.
+      if (wasActiveLink && !linkStillOnDisk && existingLink?.relayUrl) {
+        upsertPendingUnlink(effectiveDataDir, {
+          environmentId: 'unknown',
+          relayUrl: existingLink.relayUrl,
+          cloudUserId: existingLink.cloudUserId ?? null,
+          reason: `identity.json is ${preIdentity.status}`,
+          recordedAt: new Date().toISOString(),
+        });
+      }
+
       if (linkStillOnDisk || oauthStillOnDisk || localLinkError || localOAuthError || optOutError) {
         const remaining: string[] = [];
         if (linkStillOnDisk) remaining.push('link.json');
         if (oauthStillOnDisk) remaining.push('oauth.json');
         if (optOutError) remaining.push('config.json');
         stderr(`Local ${subcommand} did not complete cleanly (${localLinkError || localOAuthError || optOutError || 'filesystem error'}${remaining.length ? `; remaining: ${remaining.join(', ')}` : ''}).`);
+        if (wasActiveLink) {
+          stderr(`Warning: Remote Relay cleanup also could not run because identity.json is ${preIdentity.status}. Remove this computer manually in Papilot Connect to free its tunnel slot.`);
+        }
         return 1;
       }
 
@@ -819,6 +881,18 @@ export async function runConnectCli(args: string[], deps: ConnectCliDeps = {}): 
     getLocalOrigin: () => `http://127.0.0.1:${effectivePort}`,
     fetcher,
     tunnel,
+    beforeOAuthPersist: async () => {
+      const serverNow = await detectRunningServer({
+        dataDir: effectiveDataDir,
+        port: effectivePort,
+        expectedEnvironmentId: connect.identity.environmentId,
+        fetcher,
+        overrideCheck: deps.checkServerRunning,
+      });
+      if (serverNow.running && serverNow.sameDataDir) {
+        throw new ServerRunningConflictError(serverNow);
+      }
+    },
   });
 
   try {
@@ -906,6 +980,11 @@ export async function runConnectCli(args: string[], deps: ConnectCliDeps = {}): 
           try {
             poll = await connect.oauth.pollDeviceAuthorization(flow.flowId);
           } catch (error) {
+            if (error instanceof ServerRunningConflictError) {
+              connect.oauth.cancelDeviceAuthorization(flow.flowId);
+              reportRunningServerConflict(error.server);
+              return 1;
+            }
             if (controller.signal.aborted) {
               stderr('Sign-in cancelled.');
               return 130;
@@ -951,6 +1030,16 @@ export async function runConnectCli(args: string[], deps: ConnectCliDeps = {}): 
       }
 
       if (priorAccount && priorAccount.userId !== authorizedUser.id) {
+        // Ensure the previous account's local link.json is actually removed on disk before reporting
+        // success (onAccountSignedIn fires unlink asynchronously and swallows disk removal errors).
+        let localPrevLinkError: string | null = null;
+        if (fs.existsSync(path.join(effectiveDataDir, 'connect', 'link.json'))) {
+          try {
+            connect.store.clearLink();
+          } catch (error) {
+            localPrevLinkError = formatError(error);
+          }
+        }
         if (priorAccount.token) {
           const deleted = await deleteRelayLinkDirect({
             relayUrl: priorAccount.relayUrl,
@@ -980,6 +1069,10 @@ export async function runConnectCli(args: string[], deps: ConnectCliDeps = {}): 
             recordedAt: new Date().toISOString(),
           });
           stderr('Warning: Previous account link could not be unregistered on Relay automatically because no valid token was available. Remove this computer under the previous account in Papilot Connect to free its tunnel slot.');
+        }
+        if (localPrevLinkError || fs.existsSync(path.join(effectiveDataDir, 'connect', 'link.json'))) {
+          stderr(`Could not remove the previous account's local link from disk (${localPrevLinkError || 'link.json still exists'}). Fix permissions and run \`papilot connect unlink\` before starting Papilot.`);
+          return 1;
         }
       }
 
@@ -1093,20 +1186,30 @@ export async function runConnectCli(args: string[], deps: ConnectCliDeps = {}): 
         return 1;
       }
 
-      if (before.linked && !clerkToken && existingLink?.relayUrl) {
+      const tokenMatchesLinkOwner = Boolean(
+        clerkToken
+        && existingLink
+        && (!existingLink.cloudUserId || (sessionUserId && existingLink.cloudUserId === sessionUserId)),
+      );
+
+      if (before.linked && !tokenMatchesLinkOwner && existingLink?.relayUrl) {
         upsertPendingUnlink(effectiveDataDir, {
           environmentId: connect.identity.environmentId,
           relayUrl: existingLink.relayUrl,
           cloudUserId: existingLink.cloudUserId ?? null,
-          reason: 'No valid Connect token was available during unlink.',
+          reason: clerkToken
+            ? 'Signed-in Connect account did not match the linked account during unlink.'
+            : 'No valid Connect token was available during unlink.',
           recordedAt: new Date().toISOString(),
         });
         stdout('Removed local Papilot Connect link.');
-        stderr('Warning: No valid Connect token was available to unregister this computer on Relay. Remove it in Papilot Connect if it still appears.');
-        return 0;
+        stderr(clerkToken
+          ? 'Warning: The removed local link belonged to another Connect account, so it could not be unregistered on Relay automatically. Remove it under that account in Papilot Connect.'
+          : 'Warning: No valid Connect token was available to unregister this computer on Relay. Remove it in Papilot Connect if it still appears.');
+        return clerkToken ? 1 : 0;
       }
 
-      if (hadLink && clerkToken && existingLink) {
+      if (hadLink && tokenMatchesLinkOwner && existingLink && !connect.hasPendingRelayUnlinkFor(existingLink.cloudUserId ?? null)) {
         removePendingUnlink(effectiveDataDir, connect.identity.environmentId, existingLink.cloudUserId ?? null);
       }
 
@@ -1177,8 +1280,13 @@ export async function runConnectCli(args: string[], deps: ConnectCliDeps = {}): 
     const oauthStillOnDisk = connect.oauth.hasSession()
       || Boolean(connect.oauth.pendingCredentialRemovalAccountId())
       || fs.existsSync(path.join(effectiveDataDir, 'connect', 'oauth.json'));
+    const tokenMatchesLinkOwner = Boolean(
+      clerkToken
+      && existingLink
+      && (!existingLink.cloudUserId || (sessionUserId && existingLink.cloudUserId === sessionUserId)),
+    );
     const relayUnlinkPending = connect.hasPendingRelayUnlinkFor(existingLink?.cloudUserId ?? null)
-      || (wasLinked && !clerkToken);
+      || (wasLinked && !tokenMatchesLinkOwner);
 
     // Persist any outstanding Relay cleanup obligation BEFORE returning on local teardown errors
     // so a combined Relay + local failure never drops the remote cleanup record.
@@ -1187,7 +1295,9 @@ export async function runConnectCli(args: string[], deps: ConnectCliDeps = {}): 
         environmentId: connect.identity.environmentId,
         relayUrl: existingLink.relayUrl,
         cloudUserId: existingLink.cloudUserId ?? null,
-        reason: teardownError || 'No valid Connect token was available during logout.',
+        reason: teardownError || (clerkToken
+          ? 'Signed-in Connect account did not match the linked account during logout.'
+          : 'No valid Connect token was available during logout.'),
         recordedAt: new Date().toISOString(),
       });
     }
@@ -1207,13 +1317,15 @@ export async function runConnectCli(args: string[], deps: ConnectCliDeps = {}): 
       return 1;
     }
 
-    if (wasLinked && !clerkToken && existingLink?.relayUrl) {
+    if (wasLinked && !tokenMatchesLinkOwner && existingLink?.relayUrl) {
       stdout('Signed out locally and disabled persisted Papilot Connect opt-in.');
-      stderr('Warning: No valid Connect token was available to unregister this computer on Relay. Remove it in Papilot Connect if it still appears.');
-      return 0;
+      stderr(clerkToken
+        ? 'Warning: The removed local link belonged to another Connect account, so it could not be unregistered on Relay automatically. Remove it under that account in Papilot Connect.'
+        : 'Warning: No valid Connect token was available to unregister this computer on Relay. Remove it in Papilot Connect if it still appears.');
+      return clerkToken ? 1 : 0;
     }
 
-    if (wasLinked && clerkToken && existingLink) {
+    if (wasLinked && tokenMatchesLinkOwner && existingLink && !connect.hasPendingRelayUnlinkFor(existingLink.cloudUserId ?? null)) {
       removePendingUnlink(effectiveDataDir, connect.identity.environmentId, existingLink.cloudUserId ?? null);
     }
 

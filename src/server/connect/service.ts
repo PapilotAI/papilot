@@ -87,6 +87,7 @@ export interface ConnectServiceOptions {
   store?: Store;
   getMemory?: () => Memory | null;
   skillLibrary?: SkillLibrary;
+  beforeOAuthPersist?: () => Promise<void> | void;
 }
 
 function platformOs(): 'darwin' | 'linux' | 'windows' | 'unknown' {
@@ -450,6 +451,7 @@ export class ConnectService {
     this.settingsGetMemory = options.getMemory ?? (() => null);
     this.settingsSkillLibrary = options.skillLibrary ?? null;
     this.oauth = new ConnectOAuthManager(options.dataDir, this.config, this.fetcher, {
+      ...(options.beforeOAuthPersist ? { beforeAccountPersist: () => options.beforeOAuthPersist!() } : {}),
       onSessionCleared: () => {
         this.accountTransitionGeneration += 1;
         this.linkGeneration += 1;

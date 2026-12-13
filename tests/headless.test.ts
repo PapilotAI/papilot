@@ -987,6 +987,177 @@ test('papilot connect CLI handles pre-abort, mid-profile abort, Relay 503 pendin
     assert.equal(fs.existsSync(path.join(noIdDir, 'connect', 'identity.json')), false, 'Must not regenerate identity.json on unlink');
     assert.match(noIdErr.join('\n'), /identity\.json is missing/i);
   }
+
+  // 10. Server starting during /oauth/userinfo aborts BEFORE writing oauth.json or removing A's link;
+  //     failed account-switch link removal returns 1 and mismatched-owner unlink/logout preserves A's pending cleanup;
+  //     empty cli.lock recovers and missing-identity + oauth EPERM preserves remote warning across retry.
+  {
+    const dir10 = makeTempDir('papilot-cli-pass4-');
+    t.after(() => fs.rmSync(dir10, { recursive: true, force: true }));
+    const mockA10 = makeMockCloudAndRelay({
+      user: { sub: 'user_A10', name: 'A10', email: 'a10@example.com' },
+      pollSequence: [{ status: 200, body: { access_token: makeFakeJwt('user_A10'), refresh_token: 'rt_a10', expires_in: 3600 } }],
+    });
+    assert.equal(await runConnectCli(['login', '--label', 'box-a10'], {
+      root,
+      dataDir: dir10,
+      env: {},
+      fetcher: mockA10.fetcher,
+      sleep: async () => true,
+      resolveCloudflared: okCloudflared,
+      checkServerRunning: async () => false,
+      stdout: () => {},
+      stderr: () => {},
+    }), 0);
+
+    // Server starts mid-/oauth/userinfo: must abort with exit 1 BEFORE overwriting oauth.json or removing A10's link!
+    let serverAliveNow = false;
+    const mockB10 = makeMockCloudAndRelay({
+      user: { sub: 'user_B10', name: 'B10', email: 'b10@example.com' },
+      pollSequence: [{ status: 200, body: { access_token: makeFakeJwt('user_B10'), refresh_token: 'rt_b10', expires_in: 3600 } }],
+    });
+    const midErr: string[] = [];
+    const midCode = await runConnectCli(['login', '--no-link'], {
+      root,
+      dataDir: dir10,
+      env: {},
+      sleep: async () => true,
+      resolveCloudflared: okCloudflared,
+      checkServerRunning: async () => serverAliveNow,
+      fetcher: async (input, init) => {
+        const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+        if (url.endsWith('/oauth/userinfo')) serverAliveNow = true;
+        return mockB10.fetcher(input, init);
+      },
+      stdout: () => {},
+      stderr: l => midErr.push(l),
+    });
+    assert.equal(midCode, 1);
+    assert.match(midErr.join('\n'), /currently running for this data folder/i);
+    const oauthAfterMid = JSON.parse(fs.readFileSync(path.join(dir10, 'connect', 'oauth.json'), 'utf8')) as { user: { id: string } };
+    assert.equal(oauthAfterMid.user.id, 'user_A10', 'Account A10 oauth.json must remain untouched');
+    assert.equal(fs.existsSync(path.join(dir10, 'connect', 'link.json')), true, 'Account A10 link.json must remain untouched');
+
+    // Account switch where local link.json removal fails (EPERM) returns exit 1, and subsequent unlink as B10
+    // preserves A10's pending Relay cleanup instead of clearing it.
+    const linkFile10 = path.join(dir10, 'connect', 'link.json');
+    const origRm10 = fs.rmSync;
+    const rmLinkFail = t.mock.method(fs, 'rmSync', ((target: fs.PathLike, opts?: fs.RmOptions) => {
+      if (String(target) === linkFile10) throw Object.assign(new Error('EPERM link'), { code: 'EPERM' });
+      return origRm10(target, opts);
+    }) as typeof fs.rmSync);
+    const mockB10Retry = makeMockCloudAndRelay({
+      user: { sub: 'user_B10', name: 'B10', email: 'b10@example.com' },
+      pollSequence: [{ status: 200, body: { access_token: makeFakeJwt('user_B10'), refresh_token: 'rt_b10', expires_in: 3600 } }],
+    });
+    const swErr: string[] = [];
+    const swCode = await runConnectCli(['login', '--no-link'], {
+      root,
+      dataDir: dir10,
+      env: {},
+      sleep: async () => true,
+      resolveCloudflared: okCloudflared,
+      checkServerRunning: async () => false,
+      fetcher: async (input, init) => {
+        if ((init?.method || 'GET').toUpperCase() === 'DELETE') return new Response('{}', { status: 503 });
+        return mockB10Retry.fetcher(input, init);
+      },
+      stdout: () => {},
+      stderr: l => swErr.push(l),
+    });
+    rmLinkFail.mock.restore();
+    assert.equal(swCode, 1, 'Account switch with failed local link removal must exit 1');
+    assert.match(swErr.join('\n'), /Could not remove the previous account's local link/i);
+
+    // Now unlink while signed in as B10 with A10's link.json still on disk: must exit 1 and keep A10 pending!
+    let mismatchedDeletes = 0;
+    const mmErr: string[] = [];
+    const mmCode = await runConnectCli(['unlink'], {
+      root,
+      dataDir: dir10,
+      env: {},
+      resolveCloudflared: okCloudflared,
+      checkServerRunning: async () => false,
+      fetcher: async (input, init) => {
+        if ((init?.method || 'GET').toUpperCase() === 'DELETE') mismatchedDeletes += 1;
+        return mockB10Retry.fetcher(input, init);
+      },
+      stdout: () => {},
+      stderr: l => mmErr.push(l),
+    });
+    assert.equal(mmCode, 1);
+    assert.equal(mismatchedDeletes, 0);
+    assert.match(mmErr.join('\n'), /another Connect account/i);
+    const pendingAfter = JSON.parse(fs.readFileSync(path.join(dir10, 'connect', 'pending-unlink.json'), 'utf8')) as Array<{ cloudUserId: string }>;
+    assert.ok(pendingAfter.some(p => p.cloudUserId === 'user_A10'), 'A10 pending Relay cleanup must be preserved');
+
+    // Empty cli.lock (e.g. from a crashed external writer) does not permanently wedge subsequent mutations.
+    fs.writeFileSync(path.join(dir10, 'connect', 'cli.lock'), '');
+    const outUnwedge: string[] = [];
+    assert.equal(await runConnectCli(['logout'], {
+      root,
+      dataDir: dir10,
+      env: {},
+      fetcher: mockB10Retry.fetcher,
+      resolveCloudflared: okCloudflared,
+      checkServerRunning: async () => false,
+      stdout: l => outUnwedge.push(l),
+      stderr: () => {},
+    }), 1); // returns 1 because A10 pending cleanup is still outstanding, NOT because cli.lock was wedged!
+    assert.match(outUnwedge.join('\n'), /Signed out locally/);
+
+    // Missing identity + active link + oauth.json EPERM emits BOTH errors and preserves warning across retry.
+    const noIdComboDir = makeTempDir('papilot-noid-combo-');
+    t.after(() => fs.rmSync(noIdComboDir, { recursive: true, force: true }));
+    const mNoIdC = makeMockCloudAndRelay({
+      user: { sub: 'user_nc', name: 'NC', email: 'nc@example.com' },
+      pollSequence: [{ status: 200, body: { access_token: makeFakeJwt('user_nc'), refresh_token: 'rt_nc', expires_in: 3600 } }],
+    });
+    assert.equal(await runConnectCli(['login', '--label', 'box-nc'], {
+      root,
+      dataDir: noIdComboDir,
+      env: {},
+      fetcher: mNoIdC.fetcher,
+      sleep: async () => true,
+      resolveCloudflared: okCloudflared,
+      checkServerRunning: async () => false,
+      stdout: () => {},
+      stderr: () => {},
+    }), 0);
+    fs.rmSync(path.join(noIdComboDir, 'connect', 'identity.json'));
+    const oauthNc = path.join(noIdComboDir, 'connect', 'oauth.json');
+    const rmOauthFail = t.mock.method(fs, 'rmSync', ((target: fs.PathLike, opts?: fs.RmOptions) => {
+      if (String(target) === oauthNc) throw Object.assign(new Error('EPERM oauth nc'), { code: 'EPERM' });
+      return origRm10(target, opts);
+    }) as typeof fs.rmSync);
+    const ncErr1: string[] = [];
+    assert.equal(await runConnectCli(['logout'], {
+      root,
+      dataDir: noIdComboDir,
+      env: {},
+      fetcher: mNoIdC.fetcher,
+      resolveCloudflared: okCloudflared,
+      checkServerRunning: async () => false,
+      stdout: () => {},
+      stderr: l => ncErr1.push(l),
+    }), 1);
+    rmOauthFail.mock.restore();
+    assert.match(ncErr1.join('\n'), /oauth\.json/);
+    assert.match(ncErr1.join('\n'), /identity\.json is missing/i);
+    // Retry logout after EPERM clears: must STILL warn about unresolved remote link and exit 1!
+    const ncErr2: string[] = [];
+    assert.equal(await runConnectCli(['logout'], {
+      root,
+      dataDir: noIdComboDir,
+      env: {},
+      fetcher: mNoIdC.fetcher,
+      resolveCloudflared: okCloudflared,
+      checkServerRunning: async () => false,
+      stdout: () => {},
+      stderr: l => ncErr2.push(l),
+    }), 1);
+    assert.match(ncErr2.join('\n'), /still pending/i);
+  }
 });
 
 test('systemd unit and env file rendering/parsing handle spaces, quotes, $, and % specifiers', () => {
