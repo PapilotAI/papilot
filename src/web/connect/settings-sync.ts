@@ -548,11 +548,15 @@ export async function runSettingsSync({
   const sameAccountSuperseded =
     afterBaseline?.accountId === accountKey
     && (
-      afterBaseline.version > result.state.version
-      || (
-        afterBaseline.version === result.state.version
-        && (startBaseline?.accountId !== accountKey || afterBaseline.version > startBaseline.version)
-      )
+      result.state.enabled
+        ? (
+            afterBaseline.version > result.state.version
+            || (
+              afterBaseline.version === result.state.version
+              && (startBaseline?.accountId !== accountKey || afterBaseline.version > startBaseline.version)
+            )
+          )
+        : (startBaseline?.accountId !== accountKey || afterBaseline.version > startBaseline.version)
     );
   const stillCurrentSameAccount =
     (!isCurrent || isCurrent())
@@ -731,10 +735,10 @@ export function SettingsSyncAgent({
           isCurrent,
         });
         if (!isCurrent()) return;
-        if (result.hadInterveningClientEdits || (mode === 'pull' && result.hasPendingLocalChanges)) {
+        if (result.state.enabled && (result.hadInterveningClientEdits || (mode === 'pull' && result.hasPendingLocalChanges))) {
           pendingPush = true;
         }
-        if (result.serverChanged || result.action !== 'noop') {
+        if (result.serverChanged || result.action !== 'noop' || !result.state.enabled) {
           void current.onChanged();
         }
       } catch {
