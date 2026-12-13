@@ -464,7 +464,7 @@ export class Store extends EventEmitter {
     });
     return changed;
   }
-  clearImportedActivity(excludeAccountId?: string) {
+  clearImportedActivity(excludeAccountId?: string, afterDelete?: () => void) {
     this.transaction(() => {
       if (excludeAccountId) {
         this.db.prepare('DELETE FROM activity_events WHERE source_account_id IS NOT NULL AND source_account_id != ?').run(excludeAccountId);
@@ -473,6 +473,7 @@ export class Store extends EventEmitter {
         this.db.exec('DELETE FROM activity_events WHERE source_account_id IS NOT NULL');
         this.db.exec('DELETE FROM activity_sync_ledger');
       }
+      afterDelete?.();
     });
   }
   clearActivitySyncLedger(accountId?: string) {

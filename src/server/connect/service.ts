@@ -96,6 +96,7 @@ export interface ConnectServiceOptions {
   getMemory?: () => Memory | null;
   skillLibrary?: SkillLibrary;
   beforeOAuthPersist?: (user: ConnectOAuthUser) => Promise<void> | void;
+  commitOAuthPersist?: (user: ConnectOAuthUser, persistOAuth: () => void) => void;
   preReadIdentity?: ReadEnvironmentIdentityResult;
   preLinkProbe?: LinkFileProbe;
   initialLink?: PersistedConnectLink | null;
@@ -488,6 +489,7 @@ export class ConnectService {
     this.settingsSkillLibrary = options.skillLibrary ?? null;
     this.oauth = new ConnectOAuthManager(options.dataDir, this.config, this.fetcher, {
       ...(options.beforeOAuthPersist ? { beforeAccountPersist: (user) => options.beforeOAuthPersist!(user) } : {}),
+      ...(options.commitOAuthPersist ? { commitAccountPersist: (user, persistOAuth) => options.commitOAuthPersist!(user, persistOAuth) } : {}),
       onSessionCleared: () => {
         this.accountTransitionGeneration += 1;
         this.linkGeneration += 1;
@@ -876,9 +878,11 @@ export class ConnectService {
               this.store.clearLink();
             } catch {
               try {
-                this.store.markLinkRevoked();
+                // clearLink() cleared in-memory linkCache before rmSync threw; persist revoked:true
+                // directly from previousLinkBeforeSave so disk status no longer reports linked:true.
+                this.store.saveLink({ ...previousLinkBeforeSave, revoked: true });
               } catch {
-                // In-memory linkCache is already revoked by markLinkRevoked() before saveLink().
+                // In-memory linkCache remains cleared.
               }
             }
             await this.tunnel.applyConfig(null).catch(() => undefined);

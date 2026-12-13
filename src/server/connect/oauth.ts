@@ -86,6 +86,7 @@ export interface ConnectOAuthHooks {
   onSessionCleared?: () => void;
   onAccountSignedIn?: (user: ConnectOAuthUser, previousUserId: string | null) => void;
   beforeAccountPersist?: (user: ConnectOAuthUser) => Promise<void> | void;
+  commitAccountPersist?: (user: ConnectOAuthUser, persistOAuth: () => void) => void;
 }
 
 export class ConnectOAuthManager {
@@ -418,17 +419,26 @@ export class ConnectOAuthManager {
     if (!this.pendingFlows.delete(flowId) || this.authGeneration !== generation) {
       return { status: 'denied', error: 'Sign-in was cancelled.' };
     }
+    const accessToken = payload.access_token;
+    const refreshToken = payload.refresh_token || '';
     const expiresInSeconds = typeof payload.expires_in === 'number' && payload.expires_in > 0 ? payload.expires_in : 3600;
     const previousUserId = this.account?.user.id ?? null;
-    // Invalidate any stale token refresh belonging to a previous account before saving the new sign-in.
-    this.authGeneration += 1;
-    this.refreshInFlight = null;
-    this.saveToDisk({
-      accessToken: payload.access_token,
-      refreshToken: payload.refresh_token || '',
-      expiresAtMs: Date.now() + expiresInSeconds * 1000,
-      user,
-    });
+    const persistOAuth = () => {
+      // Invalidate any stale token refresh belonging to a previous account before saving the new sign-in.
+      this.authGeneration += 1;
+      this.refreshInFlight = null;
+      this.saveToDisk({
+        accessToken,
+        refreshToken,
+        expiresAtMs: Date.now() + expiresInSeconds * 1000,
+        user,
+      });
+    };
+    if (this.hooks?.commitAccountPersist) {
+      this.hooks.commitAccountPersist(user, persistOAuth);
+    } else {
+      persistOAuth();
+    }
     this.hooks?.onAccountSignedIn?.(user, previousUserId);
     return { status: 'authorized', user };
   }

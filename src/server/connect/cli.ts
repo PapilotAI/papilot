@@ -28,6 +28,7 @@ import {
   readPendingUnlinksStrict,
   removePendingUnlink,
   upsertPendingUnlink,
+  writePendingUnlinks,
   type PendingRelayUnlinkRecord,
 } from './pending-unlink.ts';
 import { ConnectService } from './service.ts';
@@ -788,6 +789,7 @@ export async function runConnectCli(args: string[], deps: ConnectCliDeps = {}): 
       }
     }
 
+    let priorAccount: { userId: string | null; relayUrl: string; token: string | null } | null = null;
     const tunnel = deps.tunnel ?? new DryRunTunnelSupervisor(effectiveDataDir, resolvedEnv, resolveBinary, installBinary, fetcher);
     const service = new ConnectService({
       dataDir: effectiveDataDir,
@@ -802,7 +804,7 @@ export async function runConnectCli(args: string[], deps: ConnectCliDeps = {}): 
       preReadIdentity: preIdentity,
       preLinkProbe: linkProbeForService,
       initialLink: linkProbeForService.status === 'readable' ? linkProbeForService.link : null,
-      beforeOAuthPersist: async (user) => {
+      beforeOAuthPersist: async () => {
         const serverNow = await detectRunningServer({
           dataDir: effectiveDataDir,
           port: effectivePort,
@@ -813,10 +815,52 @@ export async function runConnectCli(args: string[], deps: ConnectCliDeps = {}): 
         if (serverNow.running && serverNow.sameDataDir) {
           throw new ServerRunningConflictError(serverNow);
         }
-        // Purge imported cross-account cloud activity BEFORE persisting the new account to oauth.json
-        // so a SQLite lock or write error never commits an account switch with another account's activity.
-        if (workspaceStore) {
-          workspaceStore.clearImportedActivity(user.id);
+      },
+      commitOAuthPersist: (user, persistOAuth) => {
+        // Runs synchronously ONLY after cancellation checks pass.
+        // 1. Write-ahead persist the previous account's cleanup obligation BEFORE persisting the
+        //    new account (or letting onAccountSignedIn delete the previous link.json).
+        const prevPendingSnapshot = [...pendingRecords];
+        const switched = Boolean(priorAccount && priorAccount.userId !== user.id);
+        if (switched && priorAccount) {
+          pendingRecords = upsertPendingUnlink(effectiveDataDir, preIdentity.status !== 'valid'
+            ? {
+                environmentId: 'unknown',
+                relayUrl: priorAccount.relayUrl,
+                cloudUserId: priorAccount.userId,
+                reason: `identity.json was ${preIdentity.status} during account switch`,
+                recordedAt: new Date().toISOString(),
+                manualOnly: true,
+              }
+            : {
+                environmentId: service.identity.environmentId,
+                relayUrl: priorAccount.relayUrl,
+                cloudUserId: priorAccount.userId,
+                reason: priorAccount.token
+                  ? 'Account switch Relay cleanup in progress.'
+                  : 'No valid token for the previous account was available during account switch.',
+                recordedAt: new Date().toISOString(),
+              }, { baseRecords: pendingRecords });
+        }
+        // 2. Purge cross-account imported activity and persist oauth.json inside a single SQLite
+        //    BEGIN IMMEDIATE transaction: if SQLite is locked, oauth.json is never written; if
+        //    oauth.json persistence fails, SQLite rolls back so Account A's activity stays intact.
+        try {
+          if (workspaceStore) {
+            workspaceStore.clearImportedActivity(user.id, persistOAuth);
+          } else {
+            persistOAuth();
+          }
+        } catch (error) {
+          if (switched) {
+            try {
+              writePendingUnlinks(effectiveDataDir, prevPendingSnapshot);
+              pendingRecords = prevPendingSnapshot;
+            } catch {
+              // Best-effort WAL rollback when commit did not happen.
+            }
+          }
+          throw error;
         }
       },
     });
@@ -825,7 +869,6 @@ export async function runConnectCli(args: string[], deps: ConnectCliDeps = {}): 
       // Snapshot any existing linked account before starting a new sign-in so switching accounts
       // can clean up (or record pending cleanup for) the previous account's Relay link.
       const priorLink = connect.store.getLink();
-      let priorAccount: { userId: string | null; relayUrl: string; token: string | null } | null = null;
       if (priorLink && !priorLink.revoked && priorLink.relayUrl) {
         let token: string | null = null;
         if (connect.oauth.hasSession()) {
@@ -942,31 +985,9 @@ export async function runConnectCli(args: string[], deps: ConnectCliDeps = {}): 
         }
       }
 
-      // Immediately persist the previous account's cleanup obligation right after OAuth persistence
-      // so no subsequent early exit (such as a concurrent server detection) can drop it.
+      // Previous account's cleanup obligation was already write-ahead persisted in commitOAuthPersist
+      // BEFORE oauth.json and automatic unlink ran.
       const switchedAccount = Boolean(priorAccount && priorAccount.userId !== authorizedUser.id);
-      if (switchedAccount && priorAccount) {
-        if (preIdentity.status !== 'valid') {
-          upsertPendingUnlink(effectiveDataDir, {
-            environmentId: 'unknown',
-            relayUrl: priorAccount.relayUrl,
-            cloudUserId: priorAccount.userId,
-            reason: `identity.json was ${preIdentity.status} during account switch`,
-            recordedAt: new Date().toISOString(),
-            manualOnly: true,
-          });
-        } else {
-          upsertPendingUnlink(effectiveDataDir, {
-            environmentId: connect.identity.environmentId,
-            relayUrl: priorAccount.relayUrl,
-            cloudUserId: priorAccount.userId,
-            reason: priorAccount.token
-              ? 'Account switch Relay cleanup in progress.'
-              : 'No valid token for the previous account was available during account switch.',
-            recordedAt: new Date().toISOString(),
-          });
-        }
-      }
 
       const serverAfterAuth = await detectRunningServer({
         dataDir: effectiveDataDir,
@@ -1002,16 +1023,24 @@ export async function runConnectCli(args: string[], deps: ConnectCliDeps = {}): 
             allowHttpLocalhost: deps.allowHttpLocalhost,
           });
           if (!deleted.ok) {
-            upsertPendingUnlink(effectiveDataDir, {
-              environmentId: connect.identity.environmentId,
-              relayUrl: priorAccount.relayUrl,
-              cloudUserId: priorAccount.userId,
-              reason: deleted.reason,
-              recordedAt: new Date().toISOString(),
-            });
+            try {
+              pendingRecords = upsertPendingUnlink(effectiveDataDir, {
+                environmentId: connect.identity.environmentId,
+                relayUrl: priorAccount.relayUrl,
+                cloudUserId: priorAccount.userId,
+                reason: deleted.reason,
+                recordedAt: new Date().toISOString(),
+              }, { baseRecords: pendingRecords });
+            } catch {
+              // Write-ahead pending-unlink record is already durably on disk.
+            }
             stderr(`Warning: Could not remove the previous account's remote link on Relay (${deleted.reason}). Remove this computer in Papilot Connect to free its tunnel slot.`);
           } else {
-            removePendingUnlink(effectiveDataDir, connect.identity.environmentId, priorAccount.relayUrl, priorAccount.userId);
+            try {
+              pendingRecords = removePendingUnlink(effectiveDataDir, connect.identity.environmentId, priorAccount.relayUrl, priorAccount.userId, { baseRecords: pendingRecords });
+            } catch {
+              // Non-fatal: retryable pending cleanup will 404 cleanly.
+            }
           }
         } else {
           stderr('Warning: Previous account link could not be unregistered on Relay automatically because no valid token was available. Remove this computer under the previous account in Papilot Connect to free its tunnel slot.');
@@ -1056,14 +1085,43 @@ export async function runConnectCli(args: string[], deps: ConnectCliDeps = {}): 
         reportRunningServerConflict(serverBeforeLoginLink);
         return 1;
       }
-      // Provision the new Relay FIRST so a failed switch (e.g. Relay B 503) never deletes a still-active
-      // link on Relay A and leaves a stale link.json behind.
-      const linked = await connect.linkWithClerkToken({
-        clerkToken: accessToken,
-        expectedUserId: authorizedUser.id,
-      });
-      removePendingUnlink(effectiveDataDir, connect.identity.environmentId, connect.store.getLink()?.relayUrl || config.relayUrl, linked.cloudUserId);
-      if (!switchedAccount && priorAccount && normalizeRelayKey(priorAccount.relayUrl) !== normalizeRelayKey(config.relayUrl)) {
+      // When switching Relays on the same account, write-ahead persist Relay A's cleanup obligation
+      // BEFORE provisioning Relay B so ENOSPC aborts cleanly before overwriting link.json, while a
+      // failed Relay B provision rolls back the tentative WAL record leaving Relay A untouched.
+      const switchingRelayOnLogin = Boolean(!switchedAccount && priorAccount && normalizeRelayKey(priorAccount.relayUrl) !== normalizeRelayKey(config.relayUrl));
+      const pendingBeforeLoginRelaySwitch = [...pendingRecords];
+      if (switchingRelayOnLogin && priorAccount) {
+        pendingRecords = upsertPendingUnlink(effectiveDataDir, {
+          environmentId: connect.identity.environmentId,
+          relayUrl: priorAccount.relayUrl,
+          cloudUserId: priorAccount.userId,
+          reason: 'Relay switch cleanup in progress.',
+          recordedAt: new Date().toISOString(),
+        }, { baseRecords: pendingRecords });
+      }
+      let linked;
+      try {
+        linked = await connect.linkWithClerkToken({
+          clerkToken: accessToken,
+          expectedUserId: authorizedUser.id,
+        });
+      } catch (error) {
+        if (switchingRelayOnLogin) {
+          try {
+            writePendingUnlinks(effectiveDataDir, pendingBeforeLoginRelaySwitch);
+            pendingRecords = pendingBeforeLoginRelaySwitch;
+          } catch {
+            // Best-effort WAL rollback when Relay B did not overwrite link.json.
+          }
+        }
+        throw error;
+      }
+      try {
+        pendingRecords = removePendingUnlink(effectiveDataDir, connect.identity.environmentId, connect.store.getLink()?.relayUrl || config.relayUrl, linked.cloudUserId, { baseRecords: pendingRecords });
+      } catch {
+        // Non-fatal: Relay B is linked cleanly.
+      }
+      if (switchingRelayOnLogin && priorAccount) {
         const deletedOldRelay = await deleteRelayLinkDirect({
           relayUrl: priorAccount.relayUrl,
           environmentId: connect.identity.environmentId,
@@ -1072,16 +1130,24 @@ export async function runConnectCli(args: string[], deps: ConnectCliDeps = {}): 
           allowHttpLocalhost: deps.allowHttpLocalhost,
         });
         if (!deletedOldRelay.ok) {
-          upsertPendingUnlink(effectiveDataDir, {
-            environmentId: connect.identity.environmentId,
-            relayUrl: priorAccount.relayUrl,
-            cloudUserId: priorAccount.userId,
-            reason: deletedOldRelay.reason,
-            recordedAt: new Date().toISOString(),
-          });
+          try {
+            pendingRecords = upsertPendingUnlink(effectiveDataDir, {
+              environmentId: connect.identity.environmentId,
+              relayUrl: priorAccount.relayUrl,
+              cloudUserId: priorAccount.userId,
+              reason: deletedOldRelay.reason,
+              recordedAt: new Date().toISOString(),
+            }, { baseRecords: pendingRecords });
+          } catch {
+            // Write-ahead pending-unlink record is already durably on disk.
+          }
           stderr(`Warning: Could not remove the previous Relay link at ${priorAccount.relayUrl} (${deletedOldRelay.reason}). Remove it in Papilot Connect or retry \`papilot connect unlink\`.`);
         } else {
-          removePendingUnlink(effectiveDataDir, connect.identity.environmentId, priorAccount.relayUrl, priorAccount.userId);
+          try {
+            pendingRecords = removePendingUnlink(effectiveDataDir, connect.identity.environmentId, priorAccount.relayUrl, priorAccount.userId, { baseRecords: pendingRecords });
+          } catch {
+            // Non-fatal: retryable pending cleanup will 404 cleanly.
+          }
         }
       }
       stdout('');
@@ -1122,42 +1188,73 @@ export async function runConnectCli(args: string[], deps: ConnectCliDeps = {}): 
         reportRunningServerConflict(serverBeforeLink);
         return 1;
       }
-      // Provision the target Relay FIRST so a failed switch leaves the existing link untouched;
-      // only after link.json has switched do we delete (or record pending cleanup for) the old link.
-      const linked = await connect.linkWithClerkToken({
-        clerkToken: accessToken,
-        expectedUserId: session.user.id,
-      });
-      removePendingUnlink(effectiveDataDir, connect.identity.environmentId, connect.store.getLink()?.relayUrl || config.relayUrl, linked.cloudUserId);
-      if (priorLink && !priorLink.revoked && priorLink.relayUrl) {
-        if (priorLink.cloudUserId && priorLink.cloudUserId !== session.user.id) {
-          upsertPendingUnlink(effectiveDataDir, {
-            environmentId: connect.identity.environmentId,
-            relayUrl: priorLink.relayUrl,
-            cloudUserId: priorLink.cloudUserId,
-            reason: 'Replaced existing link with another Connect account.',
-            recordedAt: new Date().toISOString(),
-          });
-          stderr('Warning: Previous account link could not be unregistered on Relay automatically. Remove it under that account in Papilot Connect to free its tunnel slot.');
-        } else if (normalizeRelayKey(priorLink.relayUrl) !== normalizeRelayKey(config.relayUrl)) {
-          const deletedOldRelay = await deleteRelayLinkDirect({
-            relayUrl: priorLink.relayUrl,
-            environmentId: connect.identity.environmentId,
-            token: accessToken,
-            fetcher,
-            allowHttpLocalhost: deps.allowHttpLocalhost,
-          });
-          if (!deletedOldRelay.ok) {
-            upsertPendingUnlink(effectiveDataDir, {
+      // Write-ahead persist any prior link on a different account or different Relay URL BEFORE
+      // provisioning the target Relay so ENOSPC aborts cleanly before overwriting link.json, while
+      // a failed provision rolls back the tentative WAL record leaving the existing link untouched.
+      const priorDiffAccount = Boolean(priorLink && !priorLink.revoked && priorLink.relayUrl && priorLink.cloudUserId && priorLink.cloudUserId !== session.user.id);
+      const priorDiffRelay = Boolean(priorLink && !priorLink.revoked && priorLink.relayUrl && !priorDiffAccount && normalizeRelayKey(priorLink.relayUrl) !== normalizeRelayKey(config.relayUrl));
+      const pendingBeforeLinkSwitch = [...pendingRecords];
+      if ((priorDiffAccount || priorDiffRelay) && priorLink?.relayUrl) {
+        pendingRecords = upsertPendingUnlink(effectiveDataDir, {
+          environmentId: connect.identity.environmentId,
+          relayUrl: priorLink.relayUrl,
+          cloudUserId: priorLink.cloudUserId ?? null,
+          reason: priorDiffAccount
+            ? 'Replaced existing link with another Connect account.'
+            : 'Relay switch cleanup in progress.',
+          recordedAt: new Date().toISOString(),
+        }, { baseRecords: pendingRecords });
+      }
+      let linked;
+      try {
+        linked = await connect.linkWithClerkToken({
+          clerkToken: accessToken,
+          expectedUserId: session.user.id,
+        });
+      } catch (error) {
+        if (priorDiffAccount || priorDiffRelay) {
+          try {
+            writePendingUnlinks(effectiveDataDir, pendingBeforeLinkSwitch);
+            pendingRecords = pendingBeforeLinkSwitch;
+          } catch {
+            // Best-effort WAL rollback when target Relay did not overwrite link.json.
+          }
+        }
+        throw error;
+      }
+      try {
+        pendingRecords = removePendingUnlink(effectiveDataDir, connect.identity.environmentId, connect.store.getLink()?.relayUrl || config.relayUrl, linked.cloudUserId, { baseRecords: pendingRecords });
+      } catch {
+        // Non-fatal: target Relay is linked cleanly.
+      }
+      if (priorDiffAccount && priorLink?.relayUrl) {
+        stderr('Warning: Previous account link could not be unregistered on Relay automatically. Remove it under that account in Papilot Connect to free its tunnel slot.');
+      } else if (priorDiffRelay && priorLink?.relayUrl) {
+        const deletedOldRelay = await deleteRelayLinkDirect({
+          relayUrl: priorLink.relayUrl,
+          environmentId: connect.identity.environmentId,
+          token: accessToken,
+          fetcher,
+          allowHttpLocalhost: deps.allowHttpLocalhost,
+        });
+        if (!deletedOldRelay.ok) {
+          try {
+            pendingRecords = upsertPendingUnlink(effectiveDataDir, {
               environmentId: connect.identity.environmentId,
               relayUrl: priorLink.relayUrl,
               cloudUserId: priorLink.cloudUserId ?? null,
               reason: deletedOldRelay.reason,
               recordedAt: new Date().toISOString(),
-            });
-            stderr(`Warning: Could not remove the previous Relay link at ${priorLink.relayUrl} (${deletedOldRelay.reason}). Remove it in Papilot Connect or retry \`papilot connect unlink\`.`);
-          } else {
-            removePendingUnlink(effectiveDataDir, connect.identity.environmentId, priorLink.relayUrl, priorLink.cloudUserId ?? null);
+            }, { baseRecords: pendingRecords });
+          } catch {
+            // Write-ahead pending-unlink record is already durably on disk.
+          }
+          stderr(`Warning: Could not remove the previous Relay link at ${priorLink.relayUrl} (${deletedOldRelay.reason}). Remove it in Papilot Connect or retry \`papilot connect unlink\`.`);
+        } else {
+          try {
+            pendingRecords = removePendingUnlink(effectiveDataDir, connect.identity.environmentId, priorLink.relayUrl, priorLink.cloudUserId ?? null, { baseRecords: pendingRecords });
+          } catch {
+            // Non-fatal: retryable pending cleanup will 404 cleanly.
           }
         }
       }

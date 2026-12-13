@@ -2882,3 +2882,305 @@ test('connect Pass 10 regressions: pre-persist activity purge, pre-link pending 
     assert.equal(activeAfter.phase, 'active');
   }
 });
+
+
+test('connect Pass 11 regressions: account-switch WAL before OAuth persist, relay-switch WAL durability, same-relay clearLink fallback revocation, and atomic rollback on cancel/save-error/lock', async (t) => {
+  const root = makeTempDir('papilot-pass11-root-');
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const okCloudflared = () => ({
+    available: true as const,
+    source: 'managed' as const,
+    executablePath: '/usr/local/bin/cloudflared',
+    version: '2026.2.0',
+  });
+
+  // 1 (P2 #1). Account switch writes WAL pending-unlink BEFORE persisting B or deleting A's link.json.
+  {
+    const dataDir = makeTempDir('papilot-pass11-acct-wal-');
+    t.after(() => fs.rmSync(dataDir, { recursive: true, force: true }));
+    const mockA = makeMockCloudAndRelay({
+      user: { sub: 'user_p11_A', name: 'A', email: 'a@example.com' },
+      pollSequence: [{ status: 200, body: { access_token: makeFakeJwt('user_p11_A'), refresh_token: 'rt_a', expires_in: 3600 } }],
+    });
+    assert.equal(await runConnectCli(['login', '--label', 'p11-box'], {
+      root,
+      dataDir,
+      env: {},
+      fetcher: mockA.fetcher,
+      sleep: async () => true,
+      resolveCloudflared: okCloudflared,
+      checkServerRunning: async () => false,
+      stdout: () => {},
+      stderr: () => {},
+    }), 0);
+
+    const pendingPrefix = path.join(dataDir, 'connect', 'pending-unlink.json');
+    const origWrite = fs.writeFileSync;
+    const enospcSpy = t.mock.method(fs, 'writeFileSync', ((target: fs.PathOrFileDescriptor, data: string | NodeJS.ArrayBufferView, opts?: fs.WriteFileOptions) => {
+      if (String(target).startsWith(pendingPrefix)) throw Object.assign(new Error('ENOSPC pending-unlink'), { code: 'ENOSPC' });
+      return origWrite(target, data, opts);
+    }) as typeof fs.writeFileSync);
+
+    const mockB = makeMockCloudAndRelay({
+      user: { sub: 'user_p11_B', name: 'B', email: 'b@example.com' },
+      pollSequence: [{ status: 200, body: { access_token: makeFakeJwt('user_p11_B'), refresh_token: 'rt_b', expires_in: 3600 } }],
+    });
+    const code = await runConnectCli(['login', '--label', 'p11-box'], {
+      root,
+      dataDir,
+      env: {},
+      fetcher: mockB.fetcher,
+      sleep: async () => true,
+      resolveCloudflared: okCloudflared,
+      checkServerRunning: async () => false,
+      stdout: () => {},
+      stderr: () => {},
+    });
+    enospcSpy.mock.restore();
+    assert.equal(code, 1);
+    const oauthAfter = JSON.parse(fs.readFileSync(path.join(dataDir, 'connect', 'oauth.json'), 'utf8')) as { user?: { id?: string } };
+    assert.equal(oauthAfter.user?.id, 'user_p11_A', 'Account B must NOT be persisted when WAL pending-unlink fails');
+    assert.equal(fs.existsSync(path.join(dataDir, 'connect', 'link.json')), true, 'Account A link.json must stay intact');
+  }
+
+  // 2 (P2 #2). Relay switch writes WAL pending-unlink BEFORE overwriting link.json, so 503 + ENOSPC
+  //            still leaves Relay A tracked on disk.
+  {
+    const dataDir = makeTempDir('papilot-pass11-relay-wal-');
+    t.after(() => fs.rmSync(dataDir, { recursive: true, force: true }));
+    const relayA = 'https://relay-a.example.com';
+    const relayB = 'https://relay-b.example.com';
+    const mock = makeMockCloudAndRelay({
+      user: { sub: 'user_p11_r', name: 'R', email: 'r@example.com' },
+      pollSequence: [{ status: 200, body: { access_token: makeFakeJwt('user_p11_r'), refresh_token: 'rt_r', expires_in: 3600 } }],
+    });
+    assert.equal(await runConnectCli(['login', '--label', 'r11-box'], {
+      root,
+      dataDir,
+      env: { PAPILOT_RELAY_URL: relayA },
+      fetcher: mock.fetcher,
+      sleep: async () => true,
+      resolveCloudflared: okCloudflared,
+      checkServerRunning: async () => false,
+      stdout: () => {},
+      stderr: () => {},
+    }), 0);
+
+    const pendingPrefix = path.join(dataDir, 'connect', 'pending-unlink.json');
+    let pendingWrites = 0;
+    const origWrite = fs.writeFileSync;
+    const writeSpy = t.mock.method(fs, 'writeFileSync', ((target: fs.PathOrFileDescriptor, data: string | NodeJS.ArrayBufferView, opts?: fs.WriteFileOptions) => {
+      if (String(target).startsWith(pendingPrefix)) {
+        pendingWrites += 1;
+        if (pendingWrites >= 2) throw Object.assign(new Error('ENOSPC'), { code: 'ENOSPC' });
+      }
+      return origWrite(target, data, opts);
+    }) as typeof fs.writeFileSync);
+
+    assert.equal(await runConnectCli(['link', '--label', 'r11-box'], {
+      root,
+      dataDir,
+      env: { PAPILOT_RELAY_URL: relayB },
+      fetcher: async (input, init) => {
+        if ((init?.method || 'GET').toUpperCase() === 'DELETE') return new Response('{}', { status: 503 });
+        return mock.fetcher(input, init);
+      },
+      resolveCloudflared: okCloudflared,
+      checkServerRunning: async () => false,
+      stdout: () => {},
+      stderr: () => {},
+    }), 0);
+    writeSpy.mock.restore();
+
+    const pending = JSON.parse(fs.readFileSync(pendingPrefix, 'utf8')) as Array<{ relayUrl: string }>;
+    assert.equal(pending.length, 1);
+    assert.equal(pending[0]?.relayUrl, relayA, 'Relay A WAL cleanup record must survive 503 + ENOSPC');
+  }
+
+  // 3 (P2 #3). Same-Relay saveLink fail + clearLink rmSync EPERM + successful compensating DELETE
+  //            still persists revoked:true on disk so fresh status reports linked:false.
+  {
+    const dataDir = makeTempDir('papilot-pass11-revoke-fallback-');
+    t.after(() => fs.rmSync(dataDir, { recursive: true, force: true }));
+    const mock = makeMockCloudAndRelay({
+      user: { sub: 'user_p11_rev', name: 'Rev', email: 'rev@example.com' },
+      pollSequence: [{ status: 200, body: { access_token: makeFakeJwt('user_p11_rev'), refresh_token: 'rt_rev', expires_in: 3600 } }],
+    });
+    assert.equal(await runConnectCli(['login', '--label', 'rev-box'], {
+      root,
+      dataDir,
+      env: {},
+      fetcher: mock.fetcher,
+      sleep: async () => true,
+      resolveCloudflared: okCloudflared,
+      checkServerRunning: async () => false,
+      stdout: () => {},
+      stderr: () => {},
+    }), 0);
+
+    const linkPath = path.join(dataDir, 'connect', 'link.json');
+    let linkRenames = 0;
+    const origRename = fs.renameSync;
+    const renameSpy = t.mock.method(fs, 'renameSync', ((from: fs.PathLike, to: fs.PathLike) => {
+      if (String(to) === linkPath) {
+        linkRenames += 1;
+        if (linkRenames === 1) throw Object.assign(new Error('EPERM first saveLink'), { code: 'EPERM' });
+      }
+      return origRename(from, to);
+    }) as typeof fs.renameSync);
+    const origRm = fs.rmSync;
+    const rmSpy = t.mock.method(fs, 'rmSync', ((target: fs.PathLike, opts?: fs.RmOptions) => {
+      if (String(target) === linkPath) throw Object.assign(new Error('EPERM clearLink'), { code: 'EPERM' });
+      return origRm(target, opts);
+    }) as typeof fs.rmSync);
+
+    assert.equal(await runConnectCli(['link', '--label', 'rev-box-2'], {
+      root,
+      dataDir,
+      env: {},
+      fetcher: mock.fetcher,
+      resolveCloudflared: okCloudflared,
+      checkServerRunning: async () => false,
+      stdout: () => {},
+      stderr: () => {},
+    }), 1);
+    renameSpy.mock.restore();
+    rmSpy.mock.restore();
+
+    const statusOut: string[] = [];
+    assert.equal(await runConnectCli(['status', '--json'], {
+      root,
+      dataDir,
+      env: {},
+      resolveCloudflared: okCloudflared,
+      checkServerRunning: async () => false,
+      stdout: l => statusOut.push(l),
+      stderr: () => {},
+    }), 0);
+    const statusJson = JSON.parse(statusOut.join('\n')) as { linked: boolean; linkRevoked: boolean };
+    assert.equal(statusJson.linked, false);
+    assert.equal(statusJson.linkRevoked, true);
+  }
+
+  // 4 (P2 #4). Cancellation during final server probe, OAuth save failure, and mid-userinfo SQLite lock
+  //            all preserve Account A and its imported activity cleanly.
+  {
+    const dataDir = makeTempDir('papilot-pass11-atomic-oauth-');
+    t.after(() => fs.rmSync(dataDir, { recursive: true, force: true }));
+    const mockA = makeMockCloudAndRelay({
+      user: { sub: 'user_p11_atA', name: 'AtA', email: 'ata@example.com' },
+      pollSequence: [{ status: 200, body: { access_token: makeFakeJwt('user_p11_atA'), refresh_token: 'rt_ata', expires_in: 3600 } }],
+    });
+    assert.equal(await runConnectCli(['login', '--label', 'at-box'], {
+      root,
+      dataDir,
+      env: {},
+      fetcher: mockA.fetcher,
+      sleep: async () => true,
+      resolveCloudflared: okCloudflared,
+      checkServerRunning: async () => false,
+      stdout: () => {},
+      stderr: () => {},
+    }), 0);
+
+    const dbPath = path.join(dataDir, 'papilot.sqlite');
+    const seed = new Store(dbPath);
+    seed.importSyncedActivityEvents(
+      [{ key: 'cloud_p11_A', at: Date.now(), kind: 'task_started', projectId: 'proj_A', taskId: null, agent: null, model: null, undoneAt: null, data: { projectName: 'Keep A' } }],
+      ev => `${ev.key}:${ev.at}`,
+      'user_p11_atA',
+    );
+    seed.close();
+
+    // 4a. Cancel during the final server probe (inside beforeOAuthPersist).
+    const ac = new AbortController();
+    let probeCalls = 0;
+    const mockB1 = makeMockCloudAndRelay({
+      user: { sub: 'user_p11_atB', name: 'AtB', email: 'atb@example.com' },
+      pollSequence: [{ status: 200, body: { access_token: makeFakeJwt('user_p11_atB'), refresh_token: 'rt_atb', expires_in: 3600 } }],
+    });
+    const cancelCode = await runConnectCli(['login', '--label', 'at-box'], {
+      root,
+      dataDir,
+      env: {},
+      fetcher: mockB1.fetcher,
+      sleep: async () => true,
+      signal: ac.signal,
+      resolveCloudflared: okCloudflared,
+      checkServerRunning: async () => {
+        probeCalls += 1;
+        if (probeCalls === 3) ac.abort(); // abort inside beforeOAuthPersist
+        return false;
+      },
+      stdout: () => {},
+      stderr: () => {},
+    });
+    assert.equal(cancelCode, 130);
+    const checkCancel = new Store(dbPath);
+    assert.equal(checkCancel.activityEvents().some(e => e.key === 'cloud_p11_A'), true, 'Cancel during server probe must preserve Account A imported activity');
+    checkCancel.close();
+
+    // 4b. Fail oauth.json rename -> SQLite transaction rolls back and preserves Account A imported activity.
+    const oauthPath = path.join(dataDir, 'connect', 'oauth.json');
+    const origRename = fs.renameSync;
+    const oauthFailSpy = t.mock.method(fs, 'renameSync', ((from: fs.PathLike, to: fs.PathLike) => {
+      if (String(to) === oauthPath) throw Object.assign(new Error('EPERM oauth.json'), { code: 'EPERM' });
+      return origRename(from, to);
+    }) as typeof fs.renameSync);
+    const mockB2 = makeMockCloudAndRelay({
+      user: { sub: 'user_p11_atB', name: 'AtB', email: 'atb@example.com' },
+      pollSequence: [{ status: 200, body: { access_token: makeFakeJwt('user_p11_atB'), refresh_token: 'rt_atb', expires_in: 3600 } }],
+    });
+    const saveFailCode = await runConnectCli(['login', '--label', 'at-box'], {
+      root,
+      dataDir,
+      env: {},
+      fetcher: mockB2.fetcher,
+      sleep: async () => true,
+      resolveCloudflared: okCloudflared,
+      checkServerRunning: async () => false,
+      stdout: () => {},
+      stderr: () => {},
+    });
+    oauthFailSpy.mock.restore();
+    assert.equal(saveFailCode, 1);
+    const checkSaveFail = new Store(dbPath);
+    assert.equal(checkSaveFail.activityEvents().some(e => e.key === 'cloud_p11_A'), true, 'Failed oauth.json persist must roll back imported activity deletion');
+    checkSaveFail.close();
+    assert.equal(fs.existsSync(path.join(dataDir, 'connect', 'pending-unlink.json')), false, 'WAL pending-unlink must roll back when oauth.json persist fails');
+
+    // 4c. Acquire SQLite EXCLUSIVE write lock during /oauth/userinfo (after Store is open) -> aborts before oauth.json write.
+    let midBlocker: DatabaseSync | null = null;
+    t.after(() => { try { midBlocker?.exec('ROLLBACK'); midBlocker?.close(); } catch { /* ignore */ } });
+    const mockB3 = makeMockCloudAndRelay({
+      user: { sub: 'user_p11_atB', name: 'AtB', email: 'atb@example.com' },
+      pollSequence: [{ status: 200, body: { access_token: makeFakeJwt('user_p11_atB'), refresh_token: 'rt_atb', expires_in: 3600 } }],
+    });
+    const lockCode = await runConnectCli(['login', '--label', 'at-box'], {
+      root,
+      dataDir,
+      env: {},
+      fetcher: async (input, init) => {
+        const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+        if (url.endsWith('/oauth/userinfo')) {
+          midBlocker = new DatabaseSync(dbPath);
+          midBlocker.exec('BEGIN EXCLUSIVE');
+        }
+        return mockB3.fetcher(input, init);
+      },
+      sleep: async () => true,
+      resolveCloudflared: okCloudflared,
+      checkServerRunning: async () => false,
+      stdout: () => {},
+      stderr: () => {},
+    });
+    if (midBlocker) {
+      (midBlocker as DatabaseSync).exec('ROLLBACK');
+      (midBlocker as DatabaseSync).close();
+      midBlocker = null;
+    }
+    assert.equal(lockCode, 1);
+    const oauthStillA = JSON.parse(fs.readFileSync(oauthPath, 'utf8')) as { user?: { id?: string } };
+    assert.equal(oauthStillA.user?.id, 'user_p11_atA', 'Mid-userinfo SQLite lock must prevent Account B persistence');
+  }
+});
