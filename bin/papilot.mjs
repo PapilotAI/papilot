@@ -97,7 +97,10 @@ async function main() {
 
   // Papilot needs Node 22.22+. When an older Node runs this command, use a newer
   // one from nvm or PATH, preferring LTS releases, without changing the default.
-  const parse = version => version.replace(/^v/, '').split('.').map(Number);
+  const parse = version => {
+    const match = String(version || '').match(/(\d+)\.(\d+)\.(\d+)/);
+    return match ? [Number(match[1]), Number(match[2]), Number(match[3])] : [NaN, NaN, NaN];
+  };
   const supported = version => { const [major, minor] = parse(version); return major > 22 || (major === 22 && minor >= 22); };
   if (!supported(process.versions.node)) {
     const versions = path.join(process.env.NVM_DIR || path.join(os.homedir(), '.nvm'), 'versions/node');
@@ -136,8 +139,13 @@ async function main() {
   function findCodex() {
     if (process.env.PAPILOT_CODEX_BIN) return process.env.PAPILOT_CODEX_BIN;
     const tested = pkg.devDependencies['@openai/codex'];
+    const minimum = parse(tested);
     const version = file => (spawnSyncCommand(file, ['--version'], { encoding: 'utf8' }).stdout || '').match(/\d+\.\d+\.\d+/)?.[0] || '0.0.0';
-    const recent = file => { const [a, b] = [parse(version(file)), parse(tested)]; return (a[0] - b[0] || a[1] - b[1] || a[2] - b[2]) >= 0; };
+    const recent = file => {
+      const a = parse(version(file));
+      if (a.some(Number.isNaN) || minimum.some(Number.isNaN)) return false;
+      return (a[0] - minimum[0] || a[1] - minimum[1] || a[2] - minimum[2]) >= 0;
+    };
     const onPath = findExecutable('codex');
     if (onPath && recent(onPath)) return onPath;
     const prefix = path.join(process.env.PAPILOT_DATA, 'agents');
@@ -161,7 +169,16 @@ async function main() {
     process.exit(codex ? spawnSyncCommand(codex, codexArgs, { stdio: 'inherit' }).status ?? 1 : 1);
   }
   const needsCodex = !connectArgs && (!service || service === 'install');
-  if (needsCodex) process.env.PAPILOT_CODEX_BIN = findCodex() || 'codex';
+  if (needsCodex) {
+    const onPath = process.env.PAPILOT_CODEX_BIN ? null : findExecutable('codex');
+    const codex = findCodex();
+    // Only pin the data-folder copy when an older Codex on PATH would shadow it;
+    // otherwise let runtime lookup, background services, and Refresh discover
+    // newly installed or upgraded binaries dynamically.
+    if (!process.env.PAPILOT_CODEX_BIN && codex && onPath && codex !== onPath) {
+      process.env.PAPILOT_CODEX_BIN = codex;
+    }
+  }
   const { register } = await import('tsx/esm/api');
   register();
   if (connectArgs) {
