@@ -244,6 +244,7 @@ function signalPosixProcessGroup(pgid: number, signal: NodeJS.Signals): void {
 export class CloudflaredSupervisor implements TunnelSupervisor {
   private child: ChildProcess | null = null;
   private watchdog: ChildProcess | null = null;
+  private readonly stoppedWatchdogs = new WeakSet<ChildProcess>();
   private config: RelayManagedEndpointRuntimeConfig | null = null;
   private configKey = '';
   private state: TunnelRuntimeStatus['state'] = 'disabled';
@@ -318,6 +319,7 @@ export class CloudflaredSupervisor implements TunnelSupervisor {
 
   private stopWatchdog(watchdog: ChildProcess | null): void {
     if (!watchdog) return;
+    this.stoppedWatchdogs.add(watchdog);
     if (this.watchdog === watchdog) this.watchdog = null;
     try {
       if (watchdog.exitCode === null && watchdog.signalCode === null) {
@@ -486,19 +488,44 @@ export class CloudflaredSupervisor implements TunnelSupervisor {
     }
     let watchdog: ChildProcess | null = null;
     if (process.platform !== 'win32' && child.pid) {
+      const connectorPid = child.pid;
       try {
-        watchdog = spawn(this.posixShell, ['-c', POSIX_WATCHDOG_SCRIPT, 'papilot-cloudflared-watchdog', String(child.pid)], {
+        watchdog = spawn(this.posixShell, ['-c', POSIX_WATCHDOG_SCRIPT, 'papilot-cloudflared-watchdog', String(connectorPid)], {
           env: { PATH: '' },
           detached: true,
           stdio: ['pipe', 'ignore', 'ignore'],
         });
         watchdog.stdin?.on('error', () => {});
-        watchdog.on('error', () => {});
+        const spawnedWatchdog = watchdog;
+        spawnedWatchdog.on('error', error => {
+          if (this.stoppedWatchdogs.has(spawnedWatchdog)) return;
+          this.stoppedWatchdogs.add(spawnedWatchdog);
+          spawnedWatchdog.stdin?.destroy();
+          if (this.watchdog === spawnedWatchdog) this.watchdog = null;
+          if (this.child === child) {
+            this.clearRestartTimer();
+            this.child = null;
+            this.readyConnections = 0;
+            this.protocol = null;
+            this.state = 'error';
+            this.lastError = `Failed to start tunnel watchdog: ${error.message}`;
+          }
+          signalPosixProcessGroup(connectorPid, 'SIGKILL');
+        });
+        spawnedWatchdog.on('exit', () => {
+          if (this.stoppedWatchdogs.has(spawnedWatchdog)) return;
+          this.stoppedWatchdogs.add(spawnedWatchdog);
+          spawnedWatchdog.stdin?.destroy();
+          if (this.watchdog === spawnedWatchdog) this.watchdog = null;
+          // Never leave a detached connector running without its backend-death watchdog:
+          // terminate the group so child.on('exit') restarts supervision with backoff.
+          signalPosixProcessGroup(connectorPid, 'SIGKILL');
+        });
         watchdog.unref();
       } catch (error) {
-        signalPosixProcessGroup(child.pid, 'SIGKILL');
+        signalPosixProcessGroup(connectorPid, 'SIGKILL');
         this.state = 'error';
-        this.lastError = error instanceof Error ? error.message : String(error);
+        this.lastError = `Failed to start tunnel watchdog: ${error instanceof Error ? error.message : String(error)}`;
         return;
       }
     }

@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { EventEmitter } from 'node:events';
 import fs from 'node:fs';
 import https from 'node:https';
@@ -1051,6 +1051,113 @@ test('CloudflaredSupervisor terminates wrapper descendants, escalates SIGTERM-ig
               try { process.kill(pid, 'SIGKILL'); } catch { /* ignore */ }
             }
           }
+        }
+      }
+
+      // 5f. Watchdog killed independently terminates the connector group immediately rather than
+      //     leaving the connector running without backend-termination protection.
+      {
+        const dataDir = path.join(tmp, `data-watchdog-killed-${shellTag}`);
+        const pidFile = path.join(tmp, `watchdog-killed-conn-${shellTag}.pid`);
+        const connectorPath = path.join(tmp, `watchdog-killed-cloudflared-${shellTag}`);
+        fs.writeFileSync(
+          connectorPath,
+          `#!/bin/sh\nif [ "$1" = "--version" ]; then\n  echo "cloudflared version ${CLOUDFLARED_VERSION}"\n  exit 0\nfi\necho "$$" > ${JSON.stringify(pidFile)}\nexec "${process.execPath}" -e "console.log('Registered tunnel connection protocol=http2'); process.on('SIGTERM', () => {}); setInterval(() => {}, 60000);"\n`,
+          { mode: 0o755 },
+        );
+        const supervisor = new CloudflaredSupervisor(dataDir, {
+          env: { ...process.env, PAPILOT_CLOUDFLARED_PATH: connectorPath },
+          posixShell,
+        });
+        let connectorPid = 0;
+        let watchdogPid = 0;
+        try {
+          await supervisor.applyConfig({
+            providerKind: 'cloudflare_tunnel',
+            connectorToken: 'tok',
+            tunnelId: 't6',
+            tunnelName: 'n6',
+          });
+          connectorPid = await waitForPidFile(pidFile);
+          assert.ok(connectorPid > 0, `Connector (${shellTag}) must start before watchdog kill`);
+          const psDeadline = Date.now() + 3000;
+          while (Date.now() < psDeadline && watchdogPid === 0) {
+            const ps = spawnSync('ps', ['-eo', 'pid=,ppid=,args='], { encoding: 'utf8' });
+            for (const line of (ps.stdout || '').split(/\r?\n/)) {
+              const match = /^\s*(\d+)\s+(\d+)\s+(.*)$/.exec(line);
+              if (!match) continue;
+              const pid = Number(match[1]);
+              const ppid = Number(match[2]);
+              const args = match[3] || '';
+              if (ppid === process.pid && args.includes('papilot-cloudflared-watchdog') && args.includes(String(connectorPid))) {
+                watchdogPid = pid;
+                break;
+              }
+            }
+            if (watchdogPid === 0) await new Promise(resolve => setTimeout(resolve, 25));
+          }
+          assert.ok(watchdogPid > 0, `Must locate independent watchdog process (${shellTag}) for connector ${connectorPid}`);
+          process.kill(watchdogPid, 'SIGKILL');
+          assert.equal(
+            await waitForProcessExit(connectorPid, 3000),
+            true,
+            `Connector ${connectorPid} under ${shellTag} must be terminated immediately when its watchdog exits unexpectedly`,
+          );
+          await supervisor.close();
+        } finally {
+          await supervisor.close();
+          for (const pid of [watchdogPid, connectorPid]) {
+            if (pid > 0) {
+              try { process.kill(pid, 'SIGKILL'); } catch { /* ignore */ }
+            }
+          }
+        }
+      }
+    }
+
+    // 5g. Watchdog spawn error (nonexistent posixShell -> ENOENT) terminates the connector
+    //     and reports an error instead of leaving an unsupervised connected tunnel.
+    {
+      const dataDir = path.join(tmp, 'data-watchdog-enoent');
+      const pidFile = path.join(tmp, 'watchdog-enoent-conn.pid');
+      const connectorPath = path.join(tmp, 'watchdog-enoent-cloudflared');
+      fs.writeFileSync(
+        connectorPath,
+        `#!/bin/sh\nif [ "$1" = "--version" ]; then\n  echo "cloudflared version ${CLOUDFLARED_VERSION}"\n  exit 0\nfi\necho "$$" > ${JSON.stringify(pidFile)}\nexec "${process.execPath}" -e "console.log('Registered tunnel connection protocol=http2'); process.on('SIGTERM', () => {}); setInterval(() => {}, 60000);"\n`,
+        { mode: 0o755 },
+      );
+      const supervisor = new CloudflaredSupervisor(dataDir, {
+        env: { ...process.env, PAPILOT_CLOUDFLARED_PATH: connectorPath },
+        posixShell: path.join(tmp, 'no-such-posix-shell'),
+      });
+      let connectorPid = 0;
+      try {
+        const started = await supervisor.applyConfig({
+          providerKind: 'cloudflare_tunnel',
+          connectorToken: 'tok',
+          tunnelId: 't7',
+          tunnelName: 'n7',
+        });
+        const expectedPid = started.pid ?? 0;
+        const errDeadline = Date.now() + 3000;
+        while (Date.now() < errDeadline && supervisor.status().state !== 'error') {
+          await new Promise(resolve => setTimeout(resolve, 25));
+        }
+        const st = supervisor.status();
+        assert.equal(st.state, 'error', `Watchdog ENOENT must transition supervisor to error, got ${JSON.stringify(st)}`);
+        assert.match(st.error || '', /watchdog/i);
+        connectorPid = fs.existsSync(pidFile) ? Number(fs.readFileSync(pidFile, 'utf8').trim()) : expectedPid;
+        if (connectorPid > 0) {
+          assert.equal(
+            await waitForProcessExit(connectorPid, 2000),
+            true,
+            `Connector ${connectorPid} must be terminated when watchdog fails to start`,
+          );
+        }
+      } finally {
+        await supervisor.close();
+        if (connectorPid > 0) {
+          try { process.kill(connectorPid, 'SIGKILL'); } catch { /* ignore */ }
         }
       }
     }
