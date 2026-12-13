@@ -231,7 +231,8 @@ function tokenizeMemoryUnits(text: string): MemoryToken[] {
         headingStack.pop();
       }
       const parentCtx = headingStack.map(h => h.id);
-      const id = `${level}:${title}`;
+      const parentId = headingStack.length > 0 ? headingStack[headingStack.length - 1]!.id : '';
+      const id = parentId ? `${parentId}\0${level}:${title}` : `${level}:${title}`;
       headingStack.push({ level, id });
       tokens.push({
         lines: [raw],
@@ -602,13 +603,42 @@ function mergeAlignedTokenRuns(
     remoteRun.map(t => t.key),
   );
   if (pairs.length === 0 && separateDisjointBlocks) {
-    const lastRemoteLine = remoteRun[remoteRun.length - 1]!.lines[remoteRun[remoteRun.length - 1]!.lines.length - 1] ?? '';
-    const firstLocalLine = localRun[0]!.lines[0] ?? '';
-    const bothBullets = MEMORY_BULLET_RE.test(lastRemoteLine) && MEMORY_BULLET_RE.test(firstLocalLine);
-    const firstLocal = bothBullets
-      ? localRun[0]!
-      : { ...localRun[0]!, hadLeadingBlank: true };
-    return [...remoteRun, firstLocal, ...localRun.slice(1)];
+    // Structural ordering for disjoint initial merges: keep any standard document header at
+    // the top, emit unheaded/global rules before headed sections so global local rules never
+    // move under remote headings, and preserve blank-line separation between disjoint blocks.
+    const appendSeparated = (target: MemoryToken[], block: readonly MemoryToken[]) => {
+      if (block.length === 0) return;
+      if (target.length === 0) {
+        target.push(...block);
+        return;
+      }
+      const prev = target[target.length - 1]!;
+      const next = block[0]!;
+      const lastPrevLine = prev.lines[prev.lines.length - 1] ?? '';
+      const firstNextLine = next.lines[0] ?? '';
+      const bothBullets = !prev.isStandardHeader && !next.headingId && MEMORY_BULLET_RE.test(lastPrevLine) && MEMORY_BULLET_RE.test(firstNextLine);
+      target.push(bothBullets ? next : { ...next, hadLeadingBlank: true }, ...block.slice(1));
+    };
+    const headerTok = remoteRun[0]?.isStandardHeader
+      ? remoteRun[0]
+      : localRun[0]?.isStandardHeader
+        ? localRun[0]
+        : null;
+    const remoteBody = remoteRun[0]?.isStandardHeader ? remoteRun.slice(1) : remoteRun;
+    const localBody = localRun[0]?.isStandardHeader ? localRun.slice(1) : localRun;
+    const rHeadingIdx = remoteBody.findIndex(t => t.headingId !== null);
+    const lHeadingIdx = localBody.findIndex(t => t.headingId !== null);
+    const remoteGlobal = rHeadingIdx < 0 ? remoteBody : remoteBody.slice(0, rHeadingIdx);
+    const remoteSections = rHeadingIdx < 0 ? [] : remoteBody.slice(rHeadingIdx);
+    const localGlobal = lHeadingIdx < 0 ? localBody : localBody.slice(0, lHeadingIdx);
+    const localSections = lHeadingIdx < 0 ? [] : localBody.slice(lHeadingIdx);
+    const merged: MemoryToken[] = [];
+    if (headerTok) merged.push(headerTok);
+    appendSeparated(merged, remoteGlobal);
+    appendSeparated(merged, localGlobal);
+    appendSeparated(merged, remoteSections);
+    appendSeparated(merged, localSections);
+    return merged;
   }
   const out: MemoryToken[] = [];
   let currentInherited = inheritedStack;
@@ -797,15 +827,32 @@ function resolveConflictCluster(
         }
       }
     } else if (lGap.length > 0 && rGap.length > 0) {
-      // If local did not edit or delete anything in this sub-gap (every entry is untouched
-      // `'base'`), adopt remote's independent change. Otherwise local wins the conflict while
-      // still preserving independent boundary insertions (e.g. a new sibling section) outside
-      // any heading removed by local.
-      if (lGap.every(x => x.source === 'base')) {
-        for (const item of rGap) {
-          if (item.token && !item.token.headingStack.some(h => removedHeadings.has(h))) {
-            out.push(item.token);
-          }
+      const localTouchedBase = lGap.some(x => x.source === 'replace' || x.source === 'delete');
+      if (!localTouchedBase) {
+        // Local neither edited nor deleted any base token in this sub-gap (it only holds
+        // untouched `'base'` tokens and/or pure insertions). Adopt remote's non-base changes
+        // while keeping local's pure insertions in positional order around the base span.
+        const firstBaseIdx = lGap.findIndex(x => x.source === 'base');
+        const lLeading = (firstBaseIdx < 0 ? lGap : lGap.slice(0, firstBaseIdx))
+          .flatMap(x => x.token && x.source !== 'base' ? [x.token] : []);
+        const lTrailing = (firstBaseIdx < 0 ? [] : lGap.slice(firstBaseIdx + 1))
+          .flatMap(x => x.token && x.source !== 'base' ? [x.token] : []);
+        const rKeep = rGap.flatMap(x =>
+          x.token
+          && x.source !== 'base'
+          && !x.token.headingStack.some(h => removedHeadings.has(h))
+            ? [x.token]
+            : [],
+        );
+        const inherited = effectiveHeadingStackAfter(out[out.length - 1]);
+        if (lLeading.length > 0 && rKeep.length > 0 && lLeading.some(t => t.headingId !== null)) {
+          emitOrderedByInheritedDepth(out, lLeading, rKeep, inherited);
+          out.push(...lTrailing);
+        } else if (rKeep.length > 0 && lTrailing.length > 0 && rKeep.some(t => t.headingId !== null)) {
+          out.push(...lLeading);
+          emitOrderedByInheritedDepth(out, rKeep, lTrailing, inherited);
+        } else {
+          out.push(...lLeading, ...rKeep, ...lTrailing);
         }
       } else {
         for (const item of lGap) {
@@ -905,15 +952,18 @@ function mergeMemoryThreeWay(base: string, local: string, remote: string): strin
         re
         && !editsOverlap(le, re, baseUnits)
         && le.bEnd === re.bStart
-        && re.bStart === re.bEnd
+        && (re.bStart === re.bEnd || le.bStart === le.bEnd)
         && re.tokens.length > 0
         && le.tokens.some(t => t.headingId !== null)
+        && (li + 1 >= localEdits.length || !editsOverlap(localEdits[li + 1]!, re, baseUnits))
       ) {
-        // Adjacent replacement ending with a new heading + trailing peer insertion under the
+        // Adjacent edit introducing a new heading + neighboring peer edit/insertion under the
         // pre-heading section: order continuations of the inherited heading before new sections.
-        const inherited = effectiveHeadingStackAfter(baseUnits[le.bEnd - 1]);
+        const inherited = le.bStart < le.bEnd
+          ? effectiveHeadingStackAfter(baseUnits[le.bEnd - 1])
+          : effectiveHeadingStackAfter(out[out.length - 1]);
         emitOrderedByInheritedDepth(out, le.tokens, re.tokens, inherited);
-        bi = le.bEnd;
+        bi = Math.max(le.bEnd, re.bEnd);
         li++;
         ri++;
       } else {
@@ -927,13 +977,16 @@ function mergeMemoryThreeWay(base: string, local: string, remote: string): strin
         le
         && !editsOverlap(le, re, baseUnits)
         && re.bEnd === le.bStart
-        && le.bStart === le.bEnd
+        && (le.bStart === le.bEnd || re.bStart === re.bEnd)
         && le.tokens.length > 0
         && re.tokens.some(t => t.headingId !== null)
+        && (ri + 1 >= remoteEdits.length || !editsOverlap(le, remoteEdits[ri + 1]!, baseUnits))
       ) {
-        const inherited = effectiveHeadingStackAfter(baseUnits[re.bEnd - 1]);
+        const inherited = re.bStart < re.bEnd
+          ? effectiveHeadingStackAfter(baseUnits[re.bEnd - 1])
+          : effectiveHeadingStackAfter(out[out.length - 1]);
         emitOrderedByInheritedDepth(out, re.tokens, le.tokens, inherited);
-        bi = re.bEnd;
+        bi = Math.max(le.bEnd, re.bEnd);
         li++;
         ri++;
       } else {
@@ -3516,6 +3569,7 @@ export class SettingsSyncService {
           && remoteMemory !== preAttemptRemoteMemory
         ) {
           // 409 retry where local and pre-attempt cloud were equal and peer updated/cleared cloud.
+          if (origMemory !== '') this.activeDiscoveredSharedMemoryBaseline = origMemory;
           combined = remoteMemory;
         } else if (
           origMemory !== undefined
@@ -3719,13 +3773,18 @@ export class SettingsSyncService {
             }
           }
         }
-        if (singleReplaceScopes.memory && typeof remote.memory === 'string' && interveningOrigin?.memory.ok) {
-          const currMem = this.readLocalMemory();
-          if (!currMem.ok) {
-            warnings?.push(currMem.error);
+        if (singleReplaceScopes.memory && typeof remote.memory === 'string' && interveningOrigin) {
+          if (!interveningOrigin.memory.ok) {
+            warnings?.push(interveningOrigin.memory.error);
             skippedScopes?.add('memory');
-          } else if (currMem.value !== interveningOrigin.memory.value) {
-            next.memory = currMem.value;
+          } else {
+            const currMem = this.readLocalMemory();
+            if (!currMem.ok) {
+              warnings?.push(currMem.error);
+              skippedScopes?.add('memory');
+            } else if (currMem.value !== interveningOrigin.memory.value) {
+              next.memory = currMem.value;
+            }
           }
         }
         if (singleReplaceScopes.skills && remote.skills) {

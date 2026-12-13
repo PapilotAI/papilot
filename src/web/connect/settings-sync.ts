@@ -343,7 +343,7 @@ interface InflightActivationEntry {
   deferredDisable?: DeferredDisableSnapshot;
 }
 
-function readInflightActivations(now = Date.now()): InflightActivationEntry[] {
+function readRawInflightActivations(): InflightActivationEntry[] {
   try {
     const raw = browserStorage.getItem(CLIENT_SYNC_INFLIGHT_ACTIVATION_KEY);
     if (!raw) return [];
@@ -358,7 +358,6 @@ function readInflightActivations(now = Date.now()): InflightActivationEntry[] {
       && Number.isFinite((entry as InflightActivationEntry).gen)
       && typeof (entry as InflightActivationEntry).startedAt === 'number'
       && Number.isFinite((entry as InflightActivationEntry).startedAt)
-      && now - (entry as InflightActivationEntry).startedAt <= INFLIGHT_ACTIVATION_TTL_MS
     ));
   } catch {
     return [];
@@ -380,15 +379,58 @@ function isDeferredDisableStillValid(accountId: string, d: DeferredDisableSnapsh
   const afterBaselineNow = readAnyStoredClientBaseline();
   const afterClearGenNow = readClearGeneration();
   const baselineUnadvanced =
-    afterBaselineNow?.accountId === accountId
-    && d.baselineVersion !== null
-    && afterBaselineNow.version === d.baselineVersion
-    && (afterBaselineNow.writeSeq ?? 0) === (d.baselineWriteSeq ?? 0);
-  const ownerUnadvanced = !(
-    afterOwnerNow?.accountId === accountId
-    && (d.ownerEpoch === null || afterOwnerNow.epoch > d.ownerEpoch)
-  );
+    d.baselineVersion === null
+      ? afterBaselineNow === null
+      : (
+          afterBaselineNow?.accountId === accountId
+          && afterBaselineNow.version === d.baselineVersion
+          && (afterBaselineNow.writeSeq ?? 0) === (d.baselineWriteSeq ?? 0)
+        );
+  const ownerUnadvanced =
+    (!afterOwnerNow?.accountId || afterOwnerNow.accountId === accountId)
+    && !(
+      afterOwnerNow?.accountId === accountId
+      && (d.ownerEpoch === null || afterOwnerNow.epoch > d.ownerEpoch)
+    );
   return baselineUnadvanced && ownerUnadvanced && afterClearGenNow === d.clearGen;
+}
+
+function flushExpiredDeferredDisables(
+  expired: readonly InflightActivationEntry[],
+  active: readonly InflightActivationEntry[],
+  skipAccountId?: string,
+): void {
+  const activeAccounts = new Set(active.map(e => e.accountId));
+  const flushedAccounts = new Set<string>();
+  for (const entry of expired) {
+    if (!entry.deferredDisable) continue;
+    if (entry.accountId === skipAccountId || activeAccounts.has(entry.accountId) || flushedAccounts.has(entry.accountId)) {
+      continue;
+    }
+    if (isDeferredDisableStillValid(entry.accountId, entry.deferredDisable)) {
+      clearClientSyncBaseline();
+      flushedAccounts.add(entry.accountId);
+    }
+  }
+}
+
+function readInflightActivations(now = Date.now()): InflightActivationEntry[] {
+  const all = readRawInflightActivations();
+  if (all.length === 0) return [];
+  const active: InflightActivationEntry[] = [];
+  const expired: InflightActivationEntry[] = [];
+  for (const entry of all) {
+    if (now - entry.startedAt <= INFLIGHT_ACTIVATION_TTL_MS) {
+      active.push(entry);
+    } else {
+      expired.push(entry);
+    }
+  }
+  if (expired.length > 0) {
+    writeInflightActivations(active);
+    flushExpiredDeferredDisables(expired, active);
+  }
+  return active;
 }
 
 function registerInflightActivation(accountId: string, gen: number): string {
@@ -433,25 +475,31 @@ function markDeferredDisableOnInflightActivations(accountId: string): boolean {
   return matched;
 }
 
-function unregisterInflightActivation(id: string): {
+function unregisterInflightActivation(id: string, now = Date.now()): {
   removed: InflightActivationEntry | null;
   remainingForAccount: number;
 } {
-  const entries = readInflightActivations();
+  const entries = readRawInflightActivations();
   let removed: InflightActivationEntry | null = null;
-  const remaining: InflightActivationEntry[] = [];
+  const activeRemaining: InflightActivationEntry[] = [];
+  const otherExpired: InflightActivationEntry[] = [];
   for (const entry of entries) {
     if (entry.id === id && !removed) {
       removed = entry;
+    } else if (now - entry.startedAt <= INFLIGHT_ACTIVATION_TTL_MS) {
+      activeRemaining.push(entry);
     } else {
-      remaining.push(entry);
+      otherExpired.push(entry);
     }
   }
-  if (removed) {
-    writeInflightActivations(remaining);
+  if (removed || otherExpired.length > 0) {
+    writeInflightActivations(activeRemaining);
+  }
+  if (otherExpired.length > 0) {
+    flushExpiredDeferredDisables(otherExpired, activeRemaining, removed?.accountId);
   }
   const remainingForAccount = removed
-    ? remaining.filter(entry => entry.accountId === removed!.accountId).length
+    ? activeRemaining.filter(entry => entry.accountId === removed!.accountId).length
     : 0;
   return { removed, remainingForAccount };
 }
