@@ -15,7 +15,7 @@ export type ReviewComment = { round: number; stop: number; changes?: string[]; s
 // the same in every view; its place from the change card when one is shown
 // (the side-by-side pages show none), else from the review too.
 export function reviewCommentMark(card: ReviewMark | null, detail: ReviewComment): ReviewMark {
-  const base = card ?? { strip: '', round: detail.round, where: `Round ${detail.round} · ${detail.whole?.where || `Change ${detail.stop + 1}`}`, rects: [], region: false, quote: '' };
+  const base = card ?? { strip: '', round: detail.round, where: [`Round ${detail.round}`, `Change ${detail.stop + 1}`, detail.whole?.where].filter(Boolean).join(' · '), rects: [], region: false, quote: '' };
   const wholeQuote = detail.whole?.quote ?? '';
   return detail.scope ? {
     ...base, whole: false, stop: detail.stop, changes: detail.changes,

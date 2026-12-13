@@ -199,6 +199,6 @@ test('a whole-change comment quotes the same words with or without a change card
   assert.equal(carded.quote, 'bottom-likeness');
   assert.equal(carded.where, mark.where);
   assert.deepEqual({ where: bare.where, quote: bare.quote, whole: bare.whole, stop: bare.stop, round: bare.round },
-    { where: 'Round 2 · After · main.tex:40', quote: 'bottom-likeness', whole: true, stop: 3, round: 2 });
+    { where: 'Round 2 · Change 4 · After · main.tex:40', quote: 'bottom-likeness', whole: true, stop: 3, round: 2 });
   assert.equal(reviewCommentMark(null, { ...detail, whole: { where: '', quote: '' } }).where, 'Round 2 · Change 4');
 });
