@@ -5,6 +5,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
+import { createGzip, crc32, deflateRawSync } from 'node:zlib';
+import tar from 'tar-stream';
 import { PaperCreations } from '../src/server/create-paper.ts';
 import { Universe, templateChoice, universeBase } from '../src/server/universe.ts';
 import type { Project } from '../src/shared.ts';
@@ -128,4 +130,70 @@ test('template choices and the Universe address are validated', () => {
   assert.equal(universeBase(undefined), 'https://papilot.ai/universe/');
   assert.equal(universeBase('http://127.0.0.1:4410/universe'), 'http://127.0.0.1:4410/universe/');
   assert.throws(() => universeBase('http://example.com/universe/'), /https/);
+});
+
+test('Universe template downloads reject LaTeX ZIP bombs and Typst tar.gz bombs without writing a paper folder', async t => {
+  // Build a tiny (~260 KiB) deflated ZIP expanding to 260 MiB (above the 256 MiB in-memory cap).
+  const chunk = Buffer.alloc(65 * 1024 * 1024, 0x41);
+  const deflated = deflateRawSync(chunk, { level: 1 });
+  const chunkCrc = crc32(chunk);
+  const locals: Buffer[] = [], centrals: Buffer[] = [];
+  let offset = 0;
+  for (let i = 0; i < 4; i++) {
+    const filename = Buffer.from(i === 0 ? 'thesis.tex' : `pad-${i}.bin`);
+    const local = Buffer.alloc(30), central = Buffer.alloc(46);
+    local.writeUInt32LE(0x04034b50, 0); local.writeUInt16LE(20, 4); local.writeUInt16LE(8, 8);
+    local.writeUInt32LE(chunkCrc, 14); local.writeUInt32LE(deflated.length, 18); local.writeUInt32LE(chunk.length, 22); local.writeUInt16LE(filename.length, 26);
+    central.writeUInt32LE(0x02014b50, 0); central.writeUInt16LE(0x314, 4); central.writeUInt16LE(20, 6); central.writeUInt16LE(8, 10);
+    central.writeUInt32LE(chunkCrc, 16); central.writeUInt32LE(deflated.length, 20); central.writeUInt32LE(chunk.length, 24); central.writeUInt16LE(filename.length, 28);
+    central.writeUInt32LE((0o100644 << 16) >>> 0, 38); central.writeUInt32LE(offset, 42);
+    locals.push(local, filename, deflated); centrals.push(central, filename);
+    offset += local.length + filename.length + deflated.length;
+  }
+  const dir = Buffer.concat(centrals), end = Buffer.alloc(22);
+  end.writeUInt32LE(0x06054b50, 0); end.writeUInt16LE(4, 8); end.writeUInt16LE(4, 10); end.writeUInt32LE(dir.length, 12); end.writeUInt32LE(offset, 16);
+  const latexBomb = Buffer.concat([...locals, dir, end]);
+
+  // Build a tiny (~260 KiB) Typst .tar.gz expanding to 260 MiB under template/.
+  const pack = tar.pack(), gz = createGzip({ level: 1 }), tgzChunks: Buffer[] = [];
+  const tgzDone = new Promise<Buffer>((resolve, reject) => {
+    gz.on('data', c => tgzChunks.push(c as Buffer)); gz.on('end', () => resolve(Buffer.concat(tgzChunks))); gz.on('error', reject);
+  });
+  pack.pipe(gz);
+  const block = Buffer.alloc(1024 * 1024, 0x41);
+  for (const name of ['template/a.typ', 'template/b.typ']) {
+    const item = pack.entry({ name, size: 130 * 1024 * 1024 });
+    for (let i = 0; i < 130; i++) {
+      if (!item.write(block)) await new Promise<void>(resolve => item.once('drain', resolve));
+    }
+    item.end(Buffer.alloc(0));
+  }
+  pack.finalize();
+  const typstBomb = await tgzDone;
+
+  const TYPST_BASE = 'https://typst.test/preview/';
+  const fetcher = (async (input: string | URL | Request) => {
+    const url = String(input);
+    if (url === BASE + 'v1/index.json') return Response.json({ schema: 1, templates: [entry('bomb', latexBomb)] });
+    if (url === BASE + 'v1/templates/bomb/1.0.0.zip') return new Response(new Uint8Array(latexBomb));
+    if (url === TYPST_BASE + 'index.json') return Response.json([{ name: 'typst-bomb', version: '1.0.0', description: 'Bomb', template: { path: 'template', entrypoint: 'a.typ' } }]);
+    if (url === TYPST_BASE + 'typst-bomb-1.0.0.tar.gz') return new Response(new Uint8Array(typstBomb));
+    return new Response('missing', { status: 404 });
+  }) as typeof fetch;
+
+  const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'papilot-universe-bomb-')));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const parent = path.join(root, 'papers'); fs.mkdirSync(parent);
+  const register = async (folder: string, name: string): Promise<Project> => ({ id: randomUUID(), name, path: folder, createdAt: Date.now() });
+  const creations = new PaperCreations(path.join(root, 'data'), new Universe(BASE, fetcher, Date.now, TYPST_BASE));
+
+  await assert.rejects(
+    creations.create({ id: randomUUID(), name: 'LaTeX Bomb', parent, template: { id: 'bomb', version: '1.0.0' } }, register),
+    /could not be read/,
+  );
+  await assert.rejects(
+    creations.create({ id: randomUUID(), name: 'Typst Bomb', parent, template: { id: 'typst-bomb', version: '1.0.0', format: 'typst' } }, register),
+    /could not be read/,
+  );
+  assert.deepEqual(fs.readdirSync(parent), [], 'No paper folder is created for rejected template bombs');
 });
