@@ -139,7 +139,7 @@ export async function requestState<T>(token: string, tag: string, signal?: Abort
   if (
     !value
     || typeof value !== 'object'
-    || typeof value.csrf !== 'string'
+    || (value.csrf !== undefined && typeof value.csrf !== 'string')
     || !Array.isArray(value.projects)
     || !Array.isArray(value.tasks)
     || !Array.isArray(value.requests)

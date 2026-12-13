@@ -17946,11 +17946,22 @@ test('Astra Pass 36 regressions: ordinary 3-way peer edits, one-sided re-enable 
       await syncReq(sub3e, tok3e, { mode: 'auto', strategy: 'merge', activate: true });
       box3e.version += 1;
       box3e.payload = { ...(box3e.payload ?? {}), memory: 'v2' };
-      fs.chmodSync(memDir, 0o500);
+      const syncAny36 = connect.sync as unknown as {
+        applyLocalMemory: (text: string, expectedLocalText?: string) => 'written' | 'unchanged' | 'intervening';
+      };
+      const origApply36 = syncAny36.applyLocalMemory.bind(connect.sync);
+      let failWrite3e = true;
+      syncAny36.applyLocalMemory = (text, expected) => {
+        if (failWrite3e) {
+          failWrite3e = false;
+          throw Object.assign(new Error('EACCES: write failed'), { code: 'EACCES' });
+        }
+        return origApply36(text, expected);
+      };
       try {
         await syncReq(sub3e, tok3e, { mode: 'pull' });
       } finally {
-        fs.chmodSync(memDir, 0o700);
+        syncAny36.applyLocalMemory = origApply36;
       }
       assert.equal(fs.readFileSync(memFile, 'utf8'), 'v1');
       box3e.version += 1;
@@ -19751,7 +19762,7 @@ test('Astra Pass 40 regressions: unreadable pre-POST Use-cloud skills snapshot, 
         skills: { alpha: skillMd('alpha', 'CLOUD-ALPHA') },
       };
       skillsLib.save('user', 'alpha', skillMd('alpha', 'OLD-ALPHA'), undefined);
-      // Fail initial replace-local skills read so 'skills' enters pendingReplaceLocalScopes
+      // Fail initial replace-local skills read so 'skills' enters pendingReplaceLocalScopes (cross-platform, no chmod)
       let failInitialSkillsRead = true;
       syncAny.readLocalUserSkills = (opts) => {
         if (failInitialSkillsRead) {
@@ -19760,10 +19771,7 @@ test('Astra Pass 40 regressions: unreadable pre-POST Use-cloud skills snapshot, 
         }
         return origReadSkills(opts);
       };
-      // Trigger replace-local with skills unreadable during applyRemotePayload (via unreadable skills dir)
-      const origMode = fs.statSync(skillsDir).mode;
       try {
-        fs.chmodSync(skillsDir, 0o000);
         await app.inject({
           method: 'POST',
           url: '/api/connect/sync/now',
@@ -19771,7 +19779,6 @@ test('Astra Pass 40 regressions: unreadable pre-POST Use-cloud skills snapshot, 
           payload: { clerkToken: tok, expectedUserId: sub, mode: 'auto', strategy: 'replace-local', activate: true },
         });
       } finally {
-        fs.chmodSync(skillsDir, origMode);
         syncAny.readLocalUserSkills = origReadSkills;
       }
       // Next sync: fail captureLocalDiskSnapshot's skills read (call 1), then during POST user edits alpha & creates beta + 409 conflict
