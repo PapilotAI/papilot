@@ -207,6 +207,53 @@ test('resolveCloudflaredBinary prioritizes override > managed > bundled > PATH a
     assert.equal(normalizeTestPath(fromOverride.executablePath), normalizeTestPath(overrideBin));
     assert.equal(fromOverride.version, '2026.9.1');
   }
+
+  // 9 (POSIX). SIGTERM-ignoring version probes are killed with SIGKILL at probeTimeoutMs
+  //            instead of blocking resolution indefinitely.
+  if (process.platform !== 'win32') {
+    const emptyDataDir = path.join(tmp, 'data-empty-probe');
+    const hangingBin = path.join(tmp, 'hanging-cloudflared');
+    fs.writeFileSync(
+      hangingBin,
+      `#!/bin/sh\ntrap '' TERM\nexec "${process.execPath}" -e "process.on('SIGTERM', () => {}); setTimeout(() => {}, 30000);"\n`,
+      { mode: 0o755 },
+    );
+    fs.chmodSync(hangingBin, 0o755);
+
+    const startBundled = Date.now();
+    const fallbackAfterHang = resolveCloudflaredBinary(
+      emptyDataDir,
+      {
+        PATH: fallbackPathDir,
+        PAPILOT_BUNDLED_CLOUDFLARED_PATH: hangingBin,
+      },
+      { probeTimeoutMs: 250 },
+    );
+    const bundledElapsed = Date.now() - startBundled;
+    assert.ok(bundledElapsed < 2500, `SIGTERM-ignoring bundled probe must time out promptly, took ${bundledElapsed}ms`);
+    assert.equal(fallbackAfterHang.available, true);
+    if (fallbackAfterHang.available) {
+      assert.equal(fallbackAfterHang.source, 'path');
+      assert.equal(normalizeTestPath(fallbackAfterHang.executablePath), normalizeTestPath(fallbackPathBin));
+    }
+
+    const startOverride = Date.now();
+    const overrideAfterHang = resolveCloudflaredBinary(
+      emptyDataDir,
+      {
+        PATH: fallbackPathDir,
+        PAPILOT_CLOUDFLARED_PATH: hangingBin,
+      },
+      { probeTimeoutMs: 250 },
+    );
+    const overrideElapsed = Date.now() - startOverride;
+    assert.ok(overrideElapsed < 2500, `SIGTERM-ignoring override probe must time out promptly, took ${overrideElapsed}ms`);
+    assert.equal(overrideAfterHang.available, false);
+    if (!overrideAfterHang.available) {
+      assert.equal(overrideAfterHang.supported, false);
+      assert.match(overrideAfterHang.reason, /PAPILOT_CLOUDFLARED_PATH is not usable/i);
+    }
+  }
 });
 
 test('resolveHttpsProxyForUrl handles HTTPS_PROXY, ALL_PROXY, IPv6, bracketed ports, and wildcard NO_PROXY rules', () => {
@@ -564,7 +611,73 @@ test('CloudflaredSupervisor terminates wrapper descendants, escalates SIGTERM-ig
     }
   }
 
-  // 3 (POSIX). Forced desktop backend termination (terminateTree(backend, 'SIGKILL')) kills both
+  // 3 (POSIX). SIGTERM-ignoring wrapper that restarts its worker on exit:
+  //            stopChild() must track and SIGKILL both the wrapper and every replacement worker.
+  if (process.platform !== 'win32') {
+    const dataDir = path.join(tmp, 'data-respawn');
+    const pidsFile = path.join(tmp, 'respawn-workers.pids');
+    const workerScript = path.join(tmp, 'respawn-worker.mjs');
+    fs.writeFileSync(
+      workerScript,
+      `import fs from 'node:fs';\nfs.appendFileSync(${JSON.stringify(pidsFile)}, String(process.pid) + '\\n');\nconsole.log('Registered tunnel connection protocol=http2');\nsetInterval(() => {}, 60_000);\n`,
+    );
+    const wrapperPath = path.join(tmp, 'respawn-cloudflared');
+    fs.writeFileSync(
+      wrapperPath,
+      `#!/bin/sh\nif [ "$1" = "--version" ]; then\n  echo "cloudflared version ${CLOUDFLARED_VERSION}"\n  exit 0\nfi\ntrap '' TERM\nwhile true; do\n  "${process.execPath}" "${workerScript}" &\n  wait "$!"\ndone\n`,
+      { mode: 0o755 },
+    );
+
+    const readRecordedPids = (): number[] => {
+      if (!fs.existsSync(pidsFile)) return [];
+      return [...new Set(
+        fs.readFileSync(pidsFile, 'utf8')
+          .split(/\r?\n/)
+          .map(line => Number(line.trim()))
+          .filter(pid => Number.isInteger(pid) && pid > 0),
+      )];
+    };
+
+    const supervisor = new CloudflaredSupervisor(dataDir, {
+      env: { ...process.env, PAPILOT_CLOUDFLARED_PATH: wrapperPath },
+      stopGraceMs: 250,
+    });
+    let wrapperPid = 0;
+    try {
+      const status = await supervisor.applyConfig({
+        providerKind: 'cloudflare_tunnel',
+        connectorToken: 'test-token',
+        tunnelId: 'tun_respawn',
+        tunnelName: 'respawn-test',
+      });
+      assert.ok(status.state === 'starting' || status.state === 'connected');
+      wrapperPid = status.pid ?? 0;
+      assert.ok(wrapperPid > 0, 'Wrapper process must have a valid PID');
+      const deadline = Date.now() + 8000;
+      while (Date.now() < deadline && readRecordedPids().length === 0) {
+        await new Promise(resolve => setTimeout(resolve, 50));
+      }
+      assert.ok(readRecordedPids().length >= 1, 'Initial worker must start before shutdown');
+      await supervisor.applyConfig(null);
+      await new Promise(resolve => setTimeout(resolve, 100));
+      const allWorkers = readRecordedPids();
+      assert.ok(allWorkers.length >= 2, `Wrapper should have spawned a replacement worker during shutdown; saw PIDs ${JSON.stringify(allWorkers)}`);
+      assert.equal(await waitForProcessExit(wrapperPid, 2000), true, `SIGTERM-ignoring wrapper ${wrapperPid} must be terminated`);
+      for (const pid of allWorkers) {
+        assert.equal(await waitForProcessExit(pid, 2000), true, `Replacement worker ${pid} must not survive tunnel shutdown`);
+      }
+    } finally {
+      await supervisor.close();
+      if (wrapperPid > 0) {
+        try { process.kill(wrapperPid, 'SIGKILL'); } catch { /* already dead */ }
+      }
+      for (const pid of readRecordedPids()) {
+        try { process.kill(pid, 'SIGKILL'); } catch { /* already dead */ }
+      }
+    }
+  }
+
+  // 4 (POSIX). Forced desktop backend termination (terminateTree(backend, 'SIGKILL')) kills both
   //            the backend AND its non-detached connector in the same process group.
   if (process.platform !== 'win32') {
     const dataDir = path.join(tmp, 'data-forced');
