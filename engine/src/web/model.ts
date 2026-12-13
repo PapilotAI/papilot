@@ -50,11 +50,20 @@ export function nextPending(
 }
 // The words a change's crops print, as their text layers read: what a
 // comment on the whole change quotes, whichever view it was made from.
-// Lines join with a space, except after a hyphen that breaks a word. A crop
-// blanked while a preview shows in its place quotes nothing.
-export function stripQuote(strips: Strip[]) {
-  return strips.filter(strip => strip.src).flatMap(strip => strip.text ?? []).map(line => line.text.replace(/\s+/g, " ").trim()).filter(Boolean)
-    .reduce((quote, line) => !quote ? line : /\p{L}-$/u.test(quote) ? quote + line : `${quote} ${line}`, "");
+// Lines join with a space, except after a hyphen that breaks a word: TeX's
+// own break drops out where the source has the word whole. A crop blanked
+// while a preview shows in its place quotes nothing; when a shown crop has
+// no text layer, nothing is quoted, so the caller can quote the source.
+export function stripQuote(strips: Strip[], source = "") {
+  const shown = strips.filter(strip => strip.src);
+  if (shown.some(strip => !strip.text)) return "";
+  return shown.flatMap(strip => strip.text!).map(line => line.text.replace(/\s+/g, " ").trim()).filter(Boolean)
+    .reduce((quote, line) => {
+      const broken = quote.match(/(\p{L}+)-$/u);
+      if (!broken) return quote ? `${quote} ${line}` : line;
+      const whole = broken[1] + (line.match(/^\p{L}+/u)?.[0] ?? "");
+      return new RegExp(`(?<!\\p{L})${whole}(?!\\p{L})`, "iu").test(source) ? quote.slice(0, -1) + line : quote + line;
+    }, "");
 }
 // The host drafts comments from these exact units, not the merged PDF block.
 export function commentScope(units: (Unit & Partial<VisualUnit>)[]) {

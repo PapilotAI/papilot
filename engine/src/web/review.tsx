@@ -920,7 +920,7 @@ export function ReviewApp({
       source = all.length > 0 && all.length === ids.length ? commentScope(revised.length ? revised : all) : undefined,
       shown = placed[current] && compareChange(placed[current]).block,
       deletes = all.length > 0 && !revised.length,
-      printed = shown ? stripQuote(deletes || !shown.after.length ? shown.before : shown.after) : "";
+      printed = shown ? stripQuote(deletes || !shown.after.length ? shown.before : shown.after, source?.quote) : "";
     const event = new CustomEvent('papilot:review:comment', { cancelable: true, detail: {
       round: detail?.round, stop: current, changes,
       whole: { where: source?.where ?? "", quote: printed || source?.quote || "" },
