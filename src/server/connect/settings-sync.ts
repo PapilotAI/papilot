@@ -284,73 +284,226 @@ function renderMemoryTokens(tokens: readonly MemoryToken[], trailingNewline: boo
   return out.join('\n') + (trailingNewline ? '\n' : '');
 }
 
-function computeLineLcsPairs(a: readonly string[], b: readonly string[]): Array<{ l: number; r: number }> {
-  const m = a.length;
-  const n = b.length;
-  if (m === 0 || n === 0) return [];
-  if (m * n > 250_000) {
-    // O(m + n) indexed ordered alignment fallback for very large single-slot diffs.
-    const positions = new Map<string, number[]>();
-    for (let j = 0; j < n; j++) {
-      const key = b[j]!;
-      let list = positions.get(key);
-      if (!list) {
-        list = [];
-        positions.set(key, list);
-      }
-      list.push(j);
+function computeGreedyLcsPairs(
+  a: readonly string[],
+  b: readonly string[],
+  aOffset: number,
+  bOffset: number,
+): Array<{ l: number; r: number }> {
+  const positions = new Map<string, number[]>();
+  for (let j = 0; j < b.length; j++) {
+    const key = b[j]!;
+    let list = positions.get(key);
+    if (!list) {
+      list = [];
+      positions.set(key, list);
     }
-    const nextPtr = new Map<string, number>();
-    const pairs: Array<{ l: number; r: number }> = [];
-    let rCursor = 0;
-    for (let i = 0; i < m && rCursor < n; i++) {
-      const key = a[i]!;
-      const list = positions.get(key);
-      if (!list) continue;
-      let ptr = nextPtr.get(key) ?? 0;
-      while (ptr < list.length && list[ptr]! < rCursor) ptr++;
-      if (ptr < list.length) {
-        const matchIdx = list[ptr]!;
-        pairs.push({ l: i, r: matchIdx });
-        rCursor = matchIdx + 1;
-        ptr++;
-      }
-      nextPtr.set(key, ptr);
-    }
-    return pairs;
+    list.push(j);
   }
-  const dp = new Int32Array((m + 1) * (n + 1));
-  const stride = n + 1;
-  for (let i = m - 1; i >= 0; i--) {
-    for (let j = n - 1; j >= 0; j--) {
-      if (a[i] === b[j]) {
-        dp[i * stride + j] = dp[(i + 1) * stride + (j + 1)]! + 1;
-      } else {
-        const down = dp[(i + 1) * stride + j]!;
-        const right = dp[i * stride + (j + 1)]!;
-        dp[i * stride + j] = down >= right ? down : right;
-      }
-    }
-  }
+  const nextPtr = new Map<string, number>();
   const pairs: Array<{ l: number; r: number }> = [];
-  let i = 0;
-  let j = 0;
-  while (i < m && j < n) {
-    if (a[i] === b[j]) {
-      pairs.push({ l: i, r: j });
-      i++;
-      j++;
-    } else if (dp[(i + 1) * stride + j]! >= dp[i * stride + (j + 1)]!) {
-      i++;
-    } else {
-      j++;
+  let rCursor = 0;
+  for (let i = 0; i < a.length && rCursor < b.length; i++) {
+    const key = a[i]!;
+    const list = positions.get(key);
+    if (!list) continue;
+    let ptr = nextPtr.get(key) ?? 0;
+    while (ptr < list.length && list[ptr]! < rCursor) ptr++;
+    if (ptr < list.length) {
+      const matchIdx = list[ptr]!;
+      pairs.push({ l: aOffset + i, r: bOffset + matchIdx });
+      rCursor = matchIdx + 1;
+      ptr++;
     }
+    nextPtr.set(key, ptr);
   }
   return pairs;
 }
 
-function tokenKeysEqual(a: readonly MemoryToken[], b: readonly MemoryToken[]): boolean {
-  return a.length === b.length && a.every((tok, idx) => tok.key === b[idx]!.key);
+function computePatienceUniqueAnchors(
+  a: readonly string[],
+  b: readonly string[],
+  aStart: number,
+  aEnd: number,
+  bStart: number,
+  bEnd: number,
+): Array<{ l: number; r: number }> {
+  const aPos = new Map<string, number>();
+  for (let i = aStart; i < aEnd; i++) {
+    const key = a[i]!;
+    aPos.set(key, aPos.has(key) ? -1 : i);
+  }
+  const bPos = new Map<string, number>();
+  for (let j = bStart; j < bEnd; j++) {
+    const key = b[j]!;
+    if ((aPos.get(key) ?? -1) < 0) continue;
+    bPos.set(key, bPos.has(key) ? -1 : j);
+  }
+  const candidates: Array<{ l: number; r: number }> = [];
+  for (let i = aStart; i < aEnd; i++) {
+    const key = a[i]!;
+    const ai = aPos.get(key);
+    if (ai !== i) continue;
+    const bj = bPos.get(key);
+    if (bj !== undefined && bj >= 0) {
+      candidates.push({ l: ai, r: bj });
+    }
+  }
+  if (candidates.length === 0) return [];
+  // O(u log u) Longest Increasing Subsequence over r indices.
+  const tails: number[] = [];
+  const prev = new Int32Array(candidates.length).fill(-1);
+  for (let idx = 0; idx < candidates.length; idx++) {
+    const rVal = candidates[idx]!.r;
+    let lo = 0;
+    let hi = tails.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >>> 1;
+      if (candidates[tails[mid]!]!.r < rVal) {
+        lo = mid + 1;
+      } else {
+        hi = mid;
+      }
+    }
+    if (lo > 0) prev[idx] = tails[lo - 1]!;
+    tails[lo] = idx;
+  }
+  const anchors: Array<{ l: number; r: number }> = [];
+  for (let cur = tails[tails.length - 1]!; cur >= 0; cur = prev[cur]!) {
+    anchors.push(candidates[cur]!);
+  }
+  anchors.reverse();
+  return anchors;
+}
+
+function computeLineLcsPairsRange(
+  a: readonly string[],
+  b: readonly string[],
+  aStart: number,
+  aEnd: number,
+  bStart: number,
+  bEnd: number,
+): Array<{ l: number; r: number }> {
+  const prefixPairs: Array<{ l: number; r: number }> = [];
+  while (aStart < aEnd && bStart < bEnd && a[aStart] === b[bStart]) {
+    prefixPairs.push({ l: aStart, r: bStart });
+    aStart++;
+    bStart++;
+  }
+  const suffixPairs: Array<{ l: number; r: number }> = [];
+  while (aStart < aEnd && bStart < bEnd && a[aEnd - 1] === b[bEnd - 1]) {
+    aEnd--;
+    bEnd--;
+    suffixPairs.push({ l: aEnd, r: bEnd });
+  }
+  suffixPairs.reverse();
+  const m = aEnd - aStart;
+  const n = bEnd - bStart;
+  if (m === 0 || n === 0) {
+    return [...prefixPairs, ...suffixPairs];
+  }
+  let middlePairs: Array<{ l: number; r: number }>;
+  if (m * n <= 250_000) {
+    const dp = new Int32Array((m + 1) * (n + 1));
+    const stride = n + 1;
+    for (let i = m - 1; i >= 0; i--) {
+      for (let j = n - 1; j >= 0; j--) {
+        if (a[aStart + i] === b[bStart + j]) {
+          dp[i * stride + j] = dp[(i + 1) * stride + (j + 1)]! + 1;
+        } else {
+          const down = dp[(i + 1) * stride + j]!;
+          const right = dp[i * stride + (j + 1)]!;
+          dp[i * stride + j] = down >= right ? down : right;
+        }
+      }
+    }
+    middlePairs = [];
+    let i = 0;
+    let j = 0;
+    while (i < m && j < n) {
+      if (a[aStart + i] === b[bStart + j]) {
+        middlePairs.push({ l: aStart + i, r: bStart + j });
+        i++;
+        j++;
+      } else if (dp[(i + 1) * stride + j]! >= dp[i * stride + (j + 1)]!) {
+        i++;
+      } else {
+        j++;
+      }
+    }
+  } else {
+    // Patience unique-anchor decomposition handles arbitrarily large documents accurately
+    // around repeated lines (O(n log n)), recursing into exact DP on small sub-gaps.
+    const anchors = computePatienceUniqueAnchors(a, b, aStart, aEnd, bStart, bEnd);
+    if (anchors.length === 0) {
+      middlePairs = computeGreedyLcsPairs(a.slice(aStart, aEnd), b.slice(bStart, bEnd), aStart, bStart);
+    } else {
+      middlePairs = [];
+      let prevA = aStart;
+      let prevB = bStart;
+      for (const anchor of anchors) {
+        if (prevA < anchor.l && prevB < anchor.r) {
+          middlePairs.push(...computeLineLcsPairsRange(a, b, prevA, anchor.l, prevB, anchor.r));
+        }
+        middlePairs.push(anchor);
+        prevA = anchor.l + 1;
+        prevB = anchor.r + 1;
+      }
+      if (prevA < aEnd && prevB < bEnd) {
+        middlePairs.push(...computeLineLcsPairsRange(a, b, prevA, aEnd, prevB, bEnd));
+      }
+    }
+  }
+  return [...prefixPairs, ...middlePairs, ...suffixPairs];
+}
+
+function computeLineLcsPairs(a: readonly string[], b: readonly string[]): Array<{ l: number; r: number }> {
+  if (a.length === 0 || b.length === 0) return [];
+  return computeLineLcsPairsRange(a, b, 0, a.length, 0, b.length);
+}
+
+function effectiveHeadingStackAfter(tok: MemoryToken | undefined): readonly string[] {
+  if (!tok) return [];
+  return tok.headingId ? [...tok.headingStack, tok.headingId] : tok.headingStack;
+}
+
+function commonHeadingPrefixLength(a: readonly string[], b: readonly string[]): number {
+  const len = Math.min(a.length, b.length);
+  let i = 0;
+  while (i < len && a[i] === b[i]) i++;
+  return i;
+}
+
+function bucketTokensByInheritedDepth(
+  slice: readonly MemoryToken[],
+  inherited: readonly string[],
+): Map<number, MemoryToken[]> {
+  const buckets = new Map<number, MemoryToken[]>();
+  const maxPriority = inherited.length + 1;
+  let curPriority = maxPriority;
+  for (const tok of slice) {
+    const prefix = commonHeadingPrefixLength(tok.headingStack, inherited);
+    const rawPriority =
+      tok.headingId === null && prefix === inherited.length && tok.headingStack.length === inherited.length
+        ? maxPriority
+        : prefix;
+    curPriority = Math.min(curPriority, rawPriority);
+    let list = buckets.get(curPriority);
+    if (!list) {
+      list = [];
+      buckets.set(curPriority, list);
+    }
+    list.push(tok);
+  }
+  return buckets;
+}
+
+function mergeBlankFlags(lTok: MemoryToken, rTok: MemoryToken): MemoryToken {
+  const hadLeadingBlank = lTok.hadLeadingBlank || rTok.hadLeadingBlank;
+  const hadTrailingBlank = lTok.hadTrailingBlank || rTok.hadTrailingBlank;
+  return hadLeadingBlank === lTok.hadLeadingBlank && hadTrailingBlank === lTok.hadTrailingBlank
+    ? lTok
+    : { ...lTok, hadLeadingBlank, hadTrailingBlank };
 }
 
 function hasCommonMemoryToken(a: string, b: string): boolean {
@@ -365,6 +518,7 @@ function mergeAlignedTokenRuns(
   localRun: readonly MemoryToken[],
   remoteRun: readonly MemoryToken[],
   separateDisjointBlocks = false,
+  inheritedStack: readonly string[] = [],
 ): MemoryToken[] {
   if (remoteRun.length === 0) return [...localRun];
   if (localRun.length === 0) return [...remoteRun];
@@ -382,23 +536,32 @@ function mergeAlignedTokenRuns(
     return [...remoteRun, firstLocal, ...localRun.slice(1)];
   }
   const out: MemoryToken[] = [];
+  let currentInherited = inheritedStack;
   for (let k = 0; k <= pairs.length; k++) {
     const lFrom = k === 0 ? 0 : pairs[k - 1]!.l + 1;
     const lTo = k === pairs.length ? localRun.length : pairs[k]!.l;
     const rFrom = k === 0 ? 0 : pairs[k - 1]!.r + 1;
     const rTo = k === pairs.length ? remoteRun.length : pairs[k]!.r;
-    for (let idx = lFrom; idx < lTo; idx++) out.push(localRun[idx]!);
-    for (let idx = rFrom; idx < rTo; idx++) out.push(remoteRun[idx]!);
+    const lSlice = localRun.slice(lFrom, lTo);
+    const rSlice = remoteRun.slice(rFrom, rTo);
+    if (lSlice.length > 0 && rSlice.length > 0) {
+      // Emit continuations of the inherited heading context before new headings/sections so
+      // concurrent insertions never move peer rules under an unrelated new heading.
+      const lBuckets = bucketTokensByInheritedDepth(lSlice, currentInherited);
+      const rBuckets = bucketTokensByInheritedDepth(rSlice, currentInherited);
+      for (let prio = currentInherited.length + 1; prio >= 0; prio--) {
+        const lChunk = lBuckets.get(prio);
+        if (lChunk) out.push(...lChunk);
+        const rChunk = rBuckets.get(prio);
+        if (rChunk) out.push(...rChunk);
+      }
+    } else {
+      out.push(...lSlice, ...rSlice);
+    }
     if (k < pairs.length) {
-      const lTok = localRun[pairs[k]!.l]!;
-      const rTok = remoteRun[pairs[k]!.r]!;
-      const hadLeadingBlank = lTok.hadLeadingBlank || rTok.hadLeadingBlank;
-      const hadTrailingBlank = lTok.hadTrailingBlank || rTok.hadTrailingBlank;
-      out.push(
-        hadLeadingBlank === lTok.hadLeadingBlank && hadTrailingBlank === lTok.hadTrailingBlank
-          ? lTok
-          : { ...lTok, hadLeadingBlank, hadTrailingBlank },
-      );
+      const mergedTok = mergeBlankFlags(localRun[pairs[k]!.l]!, remoteRun[pairs[k]!.r]!);
+      out.push(mergedTok);
+      currentInherited = effectiveHeadingStackAfter(mergedTok);
     }
   }
   return out;
@@ -441,17 +604,38 @@ function insertionDependsOnRemovedHeading(
   return ins.tokens.some(tok => tok.headingStack.some(h => removedHeadings.has(h)));
 }
 
+function boundaryInsertionSharesToken(ins: TokenEdit, span: TokenEdit): boolean {
+  if ((ins.bStart !== span.bStart && ins.bStart !== span.bEnd) || ins.tokens.length === 0 || span.tokens.length === 0) {
+    return false;
+  }
+  const spanKeys = new Set(span.tokens.map(t => t.key));
+  return ins.tokens.some(t => spanKeys.has(t.key));
+}
+
 function editsOverlap(a: TokenEdit, b: TokenEdit, baseUnits: readonly MemoryToken[]): boolean {
   const aInsert = a.bStart === a.bEnd;
   const bInsert = b.bStart === b.bEnd;
   if (aInsert && bInsert) return a.bStart === b.bStart;
   if (aInsert) {
-    return (b.bStart < a.bStart && a.bStart < b.bEnd) || insertionDependsOnRemovedHeading(a, b, baseUnits);
+    return (
+      (b.bStart < a.bStart && a.bStart < b.bEnd)
+      || insertionDependsOnRemovedHeading(a, b, baseUnits)
+      || boundaryInsertionSharesToken(a, b)
+    );
   }
   if (bInsert) {
-    return (a.bStart < b.bStart && b.bStart < a.bEnd) || insertionDependsOnRemovedHeading(b, a, baseUnits);
+    return (
+      (a.bStart < b.bStart && b.bStart < a.bEnd)
+      || insertionDependsOnRemovedHeading(b, a, baseUnits)
+      || boundaryInsertionSharesToken(b, a)
+    );
   }
   return Math.max(a.bStart, b.bStart) < Math.min(a.bEnd, b.bEnd);
+}
+
+interface TaggedClusterToken {
+  token: MemoryToken;
+  source: 'base' | 'replace' | 'insert';
 }
 
 function reconstructClusterSide(
@@ -459,20 +643,89 @@ function reconstructClusterSide(
   cStart: number,
   cEnd: number,
   edits: readonly TokenEdit[],
-): MemoryToken[] {
-  const out: MemoryToken[] = [];
+): TaggedClusterToken[] {
+  const out: TaggedClusterToken[] = [];
   let cur = cStart;
   for (const edit of edits) {
     while (cur < edit.bStart) {
-      out.push(baseUnits[cur]!);
+      out.push({ token: baseUnits[cur]!, source: 'base' });
       cur++;
     }
-    out.push(...edit.tokens);
+    const source: 'replace' | 'insert' = edit.bStart === edit.bEnd ? 'insert' : 'replace';
+    for (const token of edit.tokens) {
+      out.push({ token, source });
+    }
     cur = edit.bEnd;
   }
   while (cur < cEnd) {
-    out.push(baseUnits[cur]!);
+    out.push({ token: baseUnits[cur]!, source: 'base' });
     cur++;
+  }
+  return out;
+}
+
+function resolveConflictCluster(
+  baseUnits: readonly MemoryToken[],
+  cStart: number,
+  cEnd: number,
+  lCluster: readonly TaggedClusterToken[],
+  rCluster: readonly TaggedClusterToken[],
+): MemoryToken[] {
+  const keptLocalHeadings = new Set<string>();
+  for (const item of lCluster) {
+    if (item.token.headingId) keptLocalHeadings.add(item.token.headingId);
+  }
+  const removedHeadings = new Set<string>();
+  for (let i = cStart; i < cEnd; i++) {
+    const h = baseUnits[i]?.headingId;
+    if (h && !keptLocalHeadings.has(h)) removedHeadings.add(h);
+  }
+  const pairs = computeLineLcsPairs(
+    lCluster.map(x => x.token.key),
+    rCluster.map(x => x.token.key),
+  );
+  const out: MemoryToken[] = [];
+  for (let k = 0; k <= pairs.length; k++) {
+    const lFrom = k === 0 ? 0 : pairs[k - 1]!.l + 1;
+    const lTo = k === pairs.length ? lCluster.length : pairs[k]!.l;
+    const rFrom = k === 0 ? 0 : pairs[k - 1]!.r + 1;
+    const rTo = k === pairs.length ? rCluster.length : pairs[k]!.r;
+    const lGap = lCluster.slice(lFrom, lTo);
+    const rGap = rCluster.slice(rFrom, rTo);
+    if (lGap.length === 0 && rGap.length > 0) {
+      // Keep independent peer insertions (e.g., new sibling sections) while dropping
+      // unchanged base tokens deleted by local, conflicting replacements, and lines under
+      // a heading that local explicitly deleted.
+      for (const item of rGap) {
+        if (
+          item.source === 'insert'
+          && !item.token.headingStack.some(h => removedHeadings.has(h))
+        ) {
+          out.push(item.token);
+        }
+      }
+    } else if (rGap.length === 0 && lGap.length > 0) {
+      // If local left these base tokens untouched and remote deleted them, honor deletion.
+      if (!lGap.every(x => x.source === 'base')) {
+        for (const item of lGap) out.push(item.token);
+      }
+    } else if (lGap.length > 0 && rGap.length > 0) {
+      // If local did not edit this sub-region (all tokens came unchanged from base),
+      // adopt remote's independent change (e.g. retrying after a failed disk commit).
+      // Otherwise resolve overlapping conflicts deterministically with local winning.
+      if (lGap.every(x => x.source === 'base')) {
+        for (const item of rGap) {
+          if (!item.token.headingStack.some(h => removedHeadings.has(h))) {
+            out.push(item.token);
+          }
+        }
+      } else {
+        for (const item of lGap) out.push(item.token);
+      }
+    }
+    if (k < pairs.length) {
+      out.push(mergeBlankFlags(lCluster[pairs[k]!.l]!.token, rCluster[pairs[k]!.r]!.token));
+    }
   }
   return out;
 }
@@ -480,9 +733,11 @@ function reconstructClusterSide(
 /**
  * Stateless, fence-atomic 3-way diff3 merge for personal memory:
  * - Preserves non-overlapping edits, additions, and deletions from both devices.
- * - Aligns pure concurrent insertions at the same offset via LCS (deduplicating identical rules
- *   so concurrent `Memory.add()` calls and lost-POST replays are idempotent).
- * - Resolves conflicting edits to the same base region deterministically (local wins).
+ * - Aligns pure concurrent insertions at the same offset via LCS while preserving Markdown
+ *   heading ownership (deduplicating identical rules so concurrent `Memory.add()` calls and
+ *   lost-POST replays are idempotent).
+ * - Resolves conflicting edits to the same base region deterministically (local wins) while
+ *   preserving agreed tokens and non-conflicting sub-regions inside merged clusters.
  */
 function mergeMemoryThreeWay(base: string, local: string, remote: string): string {
   if (local === remote) return local;
@@ -572,10 +827,17 @@ function mergeMemoryThreeWay(base: string, local: string, remote: string): strin
       const lCluster = reconstructClusterSide(baseUnits, cStart, cEnd, localEdits.slice(lStartIdx, li));
       const rCluster = reconstructClusterSide(baseUnits, cStart, cEnd, remoteEdits.slice(rStartIdx, ri));
       if (cStart === cEnd) {
-        out.push(...mergeAlignedTokenRuns(lCluster, rCluster));
+        const inherited = effectiveHeadingStackAfter(out[out.length - 1]);
+        out.push(
+          ...mergeAlignedTokenRuns(
+            lCluster.map(x => x.token),
+            rCluster.map(x => x.token),
+            false,
+            inherited,
+          ),
+        );
       } else {
-        // Identical changes emit once; conflicting changes to the same base region keep local.
-        out.push(...lCluster);
+        out.push(...resolveConflictCluster(baseUnits, cStart, cEnd, lCluster, rCluster));
       }
       bi = cEnd;
     }
@@ -3114,6 +3376,18 @@ export class SettingsSyncService {
         ) {
           // 409 retry where local replaced an originally equal memory while cloud stayed unchanged.
           combined = localMemory;
+        } else if (
+          interveningOrigin
+          && origMemory !== undefined
+          && origMemory !== ''
+          && preAttemptRemoteMemory !== undefined
+          && origMemory === preAttemptRemoteMemory
+          && localMemory !== origMemory
+          && remoteMemory !== origMemory
+        ) {
+          // 409 retry where initial local and cloud started identical and both sides edited
+          // during Attempt 1 POST: use the identical pre-attempt document as diff3 base.
+          combined = mergeMemoryThreeWay(origMemory, localMemory, remoteMemory);
         } else {
           combined = mergeMemoryInitial(localMemory, remoteMemory, sharedMemoryBaseline);
         }
@@ -4024,7 +4298,13 @@ export class SettingsSyncService {
           && !rejectedRemoteScopes.has('memory')
         ) {
           const curMem = this.readLocalMemory();
-          if (curMem.ok && skillContentHash(curMem.value) !== file.pendingReplaceLocalMemoryHash) {
+          if (!curMem.ok) {
+            // Transient read failure during deferred "Use cloud" fingerprint validation:
+            // skip memory for this attempt and retain the fingerprint until readable.
+            warnings.push(curMem.error);
+            skippedScopes.add('memory');
+            rejectedRemoteScopes.add('memory');
+          } else if (skillContentHash(curMem.value) !== file.pendingReplaceLocalMemoryHash) {
             // User explicitly edited or cleared memory after a failed "Use cloud" write:
             // honor the newer user edit instead of overwriting it with the deferred replacement.
             pendingReplaceLocalSet.delete('memory');
@@ -4737,6 +5017,7 @@ export class SettingsSyncService {
           pendingReplaceLocalScopes: nextPendingReplaceLocal(),
           pendingSkillRemovals: nextPendingSkillRemovals(),
           pendingDeletedSkills: nextPendingDeletedSkills(),
+          pendingReplaceLocalMemoryHash: nextPendingReplaceLocalMemoryHash(),
           activityLastSeq: pushed.cloudCleared ? 0 : file.activityLastSeq,
         };
         let state = persistSettings(settingsFile, activate);

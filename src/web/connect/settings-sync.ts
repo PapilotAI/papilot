@@ -328,12 +328,19 @@ function bumpActivationGeneration(accountId: string): number {
   return next;
 }
 
+interface DeferredDisableSnapshot {
+  clearGen: number;
+  baselineVersion: number | null;
+  baselineWriteSeq: number | null;
+  ownerEpoch: number | null;
+}
+
 interface InflightActivationEntry {
   accountId: string;
   id: string;
   gen: number;
   startedAt: number;
-  deferredDisable?: boolean;
+  deferredDisable?: DeferredDisableSnapshot;
 }
 
 function readInflightActivations(now = Date.now()): InflightActivationEntry[] {
@@ -378,11 +385,19 @@ function registerInflightActivation(accountId: string, gen: number): string {
 
 function markDeferredDisableOnInflightActivations(accountId: string): boolean {
   const entries = readInflightActivations();
+  const currentBaseline = readAnyStoredClientBaseline();
+  const currentOwner = readStoredSyncOwner();
+  const snapshot: DeferredDisableSnapshot = {
+    clearGen: readClearGeneration(),
+    baselineVersion: currentBaseline?.accountId === accountId ? currentBaseline.version : null,
+    baselineWriteSeq: currentBaseline?.accountId === accountId ? (currentBaseline.writeSeq ?? 0) : null,
+    ownerEpoch: currentOwner?.accountId === accountId ? currentOwner.epoch : null,
+  };
   let matched = false;
   const updated = entries.map(entry => {
     if (entry.accountId !== accountId) return entry;
     matched = true;
-    return { ...entry, deferredDisable: true };
+    return { ...entry, deferredDisable: snapshot };
   });
   if (matched) {
     writeInflightActivations(updated);
@@ -690,27 +705,20 @@ export async function runSettingsSync({
       const { removed, remainingForAccount } = unregisterInflightActivation(activationId);
       activationId = null;
       if (removed?.deferredDisable && remainingForAccount === 0) {
+        const d = removed.deferredDisable;
         const afterOwnerNow = readStoredSyncOwner();
         const afterBaselineNow = readAnyStoredClientBaseline();
-        const afterActGenNow = readActivationGeneration(accountKey);
         const afterClearGenNow = readClearGeneration();
         const baselineUnadvanced =
           afterBaselineNow?.accountId === accountKey
-          && !(
-            startBaseline?.accountId !== accountKey
-            || afterBaselineNow.version > startBaseline.version
-            || (afterBaselineNow.writeSeq ?? 0) > (startBaseline.writeSeq ?? 0)
-          );
+          && d.baselineVersion !== null
+          && afterBaselineNow.version === d.baselineVersion
+          && (afterBaselineNow.writeSeq ?? 0) === (d.baselineWriteSeq ?? 0);
         const ownerUnadvanced = !(
           afterOwnerNow?.accountId === accountKey
-          && (startOwner?.accountId !== accountKey || afterOwnerNow.epoch > startOwner.epoch)
+          && (d.ownerEpoch === null || afterOwnerNow.epoch > d.ownerEpoch)
         );
-        if (
-          baselineUnadvanced
-          && ownerUnadvanced
-          && afterActGenNow === startActivationGen
-          && afterClearGenNow === startClearGen
-        ) {
+        if (baselineUnadvanced && ownerUnadvanced && afterClearGenNow === d.clearGen) {
           clearClientSyncBaseline();
         }
       }
@@ -745,11 +753,22 @@ export async function runSettingsSync({
       || afterBaseline.version > startBaseline.version
       || (afterBaseline.writeSeq ?? 0) > (startBaseline.writeSeq ?? 0)
     );
-  // If another tab is currently activating sync for this account, defer disabled-response
-  // baseline invalidation until that activation settles (so a pull started during activation
-  // cannot cancel a succeeding reactivation, while a failed activation still clears baseline).
+  const stillCurrentSameAccount =
+    (!isCurrent || isCurrent())
+    && !epochChanged
+    && !clearGenAdvanced
+    && !ownerChangedToOther
+    && !baselineChangedToOther
+    && !ownBaselineCleared;
+  // If another tab is currently activating sync for this account and this disabled pull
+  // itself is still fresh (not already superseded by an explicit clear, baseline write, or
+  // owner advance), defer baseline invalidation until those activations settle.
   const deferredToInflightActivation =
-    !result.state.enabled && markDeferredDisableOnInflightActivations(accountKey);
+    !result.state.enabled
+    && stillCurrentSameAccount
+    && !baselineWriteAdvanced
+    && !ownerEpochAdvanced
+    && markDeferredDisableOnInflightActivations(accountKey);
   const sameAccountSuperseded =
     result.state.enabled
       ? Boolean(
@@ -760,13 +779,6 @@ export async function runSettingsSync({
           ),
         )
       : (baselineWriteAdvanced || ownerEpochAdvanced || activationGenAdvanced || deferredToInflightActivation);
-  const stillCurrentSameAccount =
-    (!isCurrent || isCurrent())
-    && !epochChanged
-    && !clearGenAdvanced
-    && !ownerChangedToOther
-    && !baselineChangedToOther
-    && !ownBaselineCleared;
   if (!stillCurrentSameAccount || sameAccountSuperseded) {
     if (stillCurrentSameAccount && sameAccountSuperseded && result.serverChanged) {
       await Promise.all([
