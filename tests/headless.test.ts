@@ -19,6 +19,7 @@ import {
   writePersistedConnectConfig,
 } from '../src/server/connect/config.ts';
 import { runConnectCli } from '../src/server/connect/cli.ts';
+import { acquireConnectOwnershipLock } from '../src/server/connect/lock.ts';
 import { pickerCommands } from '../src/server/folder-picker.ts';
 import { serviceEnvironment } from '../src/server/service-environment.ts';
 import {
@@ -1091,8 +1092,8 @@ test('papilot connect CLI handles pre-abort, mid-profile abort, Relay 503 pendin
     const pendingAfter = JSON.parse(fs.readFileSync(path.join(dir10, 'connect', 'pending-unlink.json'), 'utf8')) as Array<{ cloudUserId: string }>;
     assert.ok(pendingAfter.some(p => p.cloudUserId === 'user_A10'), 'A10 pending Relay cleanup must be preserved');
 
-    // Empty cli.lock (e.g. from a crashed external writer) does not permanently wedge subsequent mutations.
-    fs.writeFileSync(path.join(dir10, 'connect', 'cli.lock'), '');
+    // Empty owner.lock (e.g. from a crashed external writer) does not permanently wedge subsequent mutations.
+    fs.writeFileSync(path.join(dir10, 'connect', 'owner.lock'), '');
     const outUnwedge: string[] = [];
     assert.equal(await runConnectCli(['logout'], {
       root,
@@ -1103,7 +1104,7 @@ test('papilot connect CLI handles pre-abort, mid-profile abort, Relay 503 pendin
       checkServerRunning: async () => false,
       stdout: l => outUnwedge.push(l),
       stderr: () => {},
-    }), 1); // returns 1 because A10 pending cleanup is still outstanding, NOT because cli.lock was wedged!
+    }), 1); // returns 1 because A10 pending cleanup is still outstanding, NOT because owner.lock was wedged!
     assert.match(outUnwedge.join('\n'), /Signed out locally/);
 
     // Missing identity + active link + oauth.json EPERM emits BOTH errors and preserves warning across retry.
@@ -1157,6 +1158,61 @@ test('papilot connect CLI handles pre-abort, mid-profile abort, Relay 503 pendin
       stderr: l => ncErr2.push(l),
     }), 1);
     assert.match(ncErr2.join('\n'), /still pending/i);
+
+    // After identity regeneration (new login), manualOnly "unknown" pending cleanup is NEVER sent as DELETE .../unknown.
+    let unknownDeleteCalled = false;
+    const mNoIdC2 = makeMockCloudAndRelay({
+      user: { sub: 'user_nc', name: 'NC', email: 'nc@example.com' },
+      pollSequence: [{ status: 200, body: { access_token: makeFakeJwt('user_nc'), refresh_token: 'rt_nc2', expires_in: 3600 } }],
+    });
+    assert.equal(await runConnectCli(['login', '--no-link'], {
+      root,
+      dataDir: noIdComboDir,
+      env: {},
+      sleep: async () => true,
+      resolveCloudflared: okCloudflared,
+      checkServerRunning: async () => false,
+      fetcher: mNoIdC2.fetcher,
+      stdout: () => {},
+      stderr: () => {},
+    }), 0);
+    const retryCode = await runConnectCli(['unlink'], {
+      root,
+      dataDir: noIdComboDir,
+      env: {},
+      resolveCloudflared: okCloudflared,
+      checkServerRunning: async () => false,
+      fetcher: async (input, init) => {
+        const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+        if ((init?.method || 'GET').toUpperCase() === 'DELETE' && url.endsWith('/unknown')) {
+          unknownDeleteCalled = true;
+          return new Response('{}', { status: 404 });
+        }
+        return mNoIdC2.fetcher(input, init);
+      },
+      stdout: () => {},
+      stderr: () => {},
+    });
+    assert.equal(unknownDeleteCalled, false, 'Must never send DELETE .../unknown to Relay');
+    assert.equal(retryCode, 1, 'Manual-only unresolved cleanup must remain pending instead of clearing via 404');
+
+    // Shared owner.lock enforces mutual exclusion between server startup and CLI mutations,
+    // and server appearing during installCloudflared blocks link cleanly.
+    const lockDir = makeTempDir('papilot-owner-lock-');
+    t.after(() => fs.rmSync(lockDir, { recursive: true, force: true }));
+    const srvLock = acquireConnectOwnershipLock(lockDir, { kind: 'server', port: 7274 });
+    assert.equal(srvLock.ok, true);
+    const blockedBySrv = acquireConnectOwnershipLock(lockDir, { kind: 'cli', command: 'logout' });
+    assert.equal(blockedBySrv.ok, false);
+    if (!blockedBySrv.ok) assert.equal(blockedBySrv.holder?.kind, 'server');
+    if (srvLock.ok) srvLock.lock.release();
+
+    const cliHeld = acquireConnectOwnershipLock(lockDir, { kind: 'cli', command: 'login' });
+    assert.equal(cliHeld.ok, true);
+    const blockedSrv = acquireConnectOwnershipLock(lockDir, { kind: 'server', port: 7274 });
+    assert.equal(blockedSrv.ok, false);
+    if (!blockedSrv.ok) assert.equal(blockedSrv.holder?.kind, 'cli');
+    if (cliHeld.ok) cliHeld.lock.release();
   }
 });
 

@@ -19,6 +19,7 @@ import {
   type TunnelSupervisor,
 } from './cloudflared.ts';
 import { readEnvironmentIdentity } from './crypto.ts';
+import { acquireConnectOwnershipLock } from './lock.ts';
 import { ConnectOAuthManager } from './oauth.ts';
 import { ConnectService } from './service.ts';
 import { ConnectStore, type RelayManagedEndpointRuntimeConfig } from './store.ts';
@@ -66,6 +67,7 @@ interface PendingRelayUnlinkRecord {
   cloudUserId: string | null;
   reason: string;
   recordedAt: string;
+  manualOnly?: boolean;
 }
 
 interface DetectedRunningServer {
@@ -254,6 +256,7 @@ function parsePendingRecord(value: unknown): PendingRelayUnlinkRecord | null {
     cloudUserId: typeof parsed.cloudUserId === 'string' && parsed.cloudUserId.trim() ? parsed.cloudUserId.trim() : null,
     reason: typeof parsed.reason === 'string' ? parsed.reason : '',
     recordedAt: typeof parsed.recordedAt === 'string' ? parsed.recordedAt : '',
+    ...(parsed.manualOnly === true || parsed.environmentId === 'unknown' ? { manualOnly: true } : {}),
   };
 }
 
@@ -470,101 +473,10 @@ function disablePersistedConnectOptIn(dataDir: string): { ok: true } | { ok: fal
   }
 }
 
-interface CliMutationLock {
-  release: () => void;
-}
-
 class ServerRunningConflictError extends Error {
   constructor(readonly server: DetectedRunningServer) {
     super();
   }
-}
-
-function tryAtomicLinkLock(targetPath: string, payload: string): { ok: true } | { ok: false; code?: string } {
-  const tmpPath = `${targetPath}.${randomUUID()}.tmp`;
-  try {
-    fs.writeFileSync(tmpPath, payload, { mode: 0o600 });
-    fs.linkSync(tmpPath, targetPath);
-    return { ok: true };
-  } catch (error) {
-    return { ok: false, code: (error as NodeJS.ErrnoException)?.code };
-  } finally {
-    fs.rmSync(tmpPath, { force: true });
-  }
-}
-
-function readLockHolderPid(lockPath: string): { valid: boolean; pid: number | null; empty: boolean } {
-  try {
-    const raw = fs.readFileSync(lockPath, 'utf8');
-    if (!raw.trim()) return { valid: false, pid: null, empty: true };
-    const existing = JSON.parse(raw) as { pid?: unknown };
-    const pid = typeof existing?.pid === 'number' && Number.isInteger(existing.pid) && existing.pid > 0 ? existing.pid : null;
-    return { valid: pid !== null, pid, empty: false };
-  } catch {
-    return { valid: false, pid: null, empty: false };
-  }
-}
-
-function acquireCliMutationLock(dataDir: string, command: string): CliMutationLock | null {
-  const lockPath = path.join(dataDir, 'connect', 'cli.lock');
-  const recoverPath = `${lockPath}.recover`;
-  fs.mkdirSync(path.dirname(lockPath), { recursive: true, mode: 0o700 });
-  const lockId = randomUUID();
-  const payload = JSON.stringify({
-    id: lockId,
-    pid: process.pid,
-    command,
-    acquiredAt: new Date().toISOString(),
-  }) + '\n';
-
-  for (let attempt = 0; attempt < 2; attempt++) {
-    const acquired = tryAtomicLinkLock(lockPath, payload);
-    if (acquired.ok) {
-      return {
-        release: () => {
-          try {
-            const current = JSON.parse(fs.readFileSync(lockPath, 'utf8')) as { id?: unknown };
-            if (current?.id === lockId) fs.rmSync(lockPath, { force: true });
-          } catch {
-            // Already removed or unreadable.
-          }
-        },
-      };
-    }
-    if (acquired.code !== 'EEXIST') {
-      throw Object.assign(new Error(), { code: acquired.code });
-    }
-    const holder = readLockHolderPid(lockPath);
-    if (holder.pid && isPidAlive(holder.pid)) {
-      return null;
-    }
-    // Serialize stale-lock recovery through an exclusive recover lock and re-verify inside it
-    // so concurrent recovery can never delete another process's newly acquired live lock.
-    const recoverPayload = JSON.stringify({ pid: process.pid, id: lockId }) + '\n';
-    const recoverLock = tryAtomicLinkLock(recoverPath, recoverPayload);
-    if (!recoverLock.ok) {
-      if (recoverLock.code === 'EEXIST') {
-        const recHolder = readLockHolderPid(recoverPath);
-        if (recHolder.pid && !isPidAlive(recHolder.pid)) {
-          fs.rmSync(recoverPath, { force: true });
-        }
-      }
-      return null;
-    }
-    try {
-      const rechecked = readLockHolderPid(lockPath);
-      if (rechecked.pid && isPidAlive(rechecked.pid)) {
-        return null;
-      }
-      // Remove confirmed dead-PID or empty/corrupt lock file atomically under the recovery mutex.
-      if (rechecked.empty || !rechecked.valid || (rechecked.pid && !isPidAlive(rechecked.pid))) {
-        fs.rmSync(lockPath, { force: true });
-      }
-    } finally {
-      fs.rmSync(recoverPath, { force: true });
-    }
-  }
-  return null;
 }
 
 function printPostLinkHints(options: {
@@ -774,11 +686,22 @@ export async function runConnectCli(args: string[], deps: ConnectCliDeps = {}): 
     return 1;
   }
 
-  const cliLock = acquireCliMutationLock(effectiveDataDir, subcommand);
-  if (!cliLock) {
-    stderr('Another Papilot Connect command is already running for this data folder. Wait for it to finish and try again.');
+  const lockAttempt = acquireConnectOwnershipLock(effectiveDataDir, { kind: 'cli', command: subcommand, port: effectivePort });
+  if (!lockAttempt.ok) {
+    const holder = lockAttempt.holder;
+    if (holder?.kind === 'server') {
+      reportRunningServerConflict({
+        running: true,
+        sameDataDir: true,
+        port: holder.port ?? effectivePort,
+        pid: holder.pid,
+      });
+    } else {
+      stderr('Another Papilot Connect command is already running for this data folder. Wait for it to finish and try again.');
+    }
     return 1;
   }
+  const cliLock = lockAttempt.lock;
 
   // Handle unlink/logout when identity.json is missing or corrupt WITHOUT regenerating a replacement
   // environment ID (which would send DELETE to the wrong ID and receive a misleading 404).
@@ -830,6 +753,7 @@ export async function runConnectCli(args: string[], deps: ConnectCliDeps = {}): 
           cloudUserId: existingLink.cloudUserId ?? null,
           reason: `identity.json is ${preIdentity.status}`,
           recordedAt: new Date().toISOString(),
+          manualOnly: true,
         });
       }
 
@@ -1017,6 +941,32 @@ export async function runConnectCli(args: string[], deps: ConnectCliDeps = {}): 
         }
       }
 
+      // Immediately persist the previous account's cleanup obligation right after OAuth persistence
+      // so no subsequent early exit (such as a concurrent server detection) can drop it.
+      const switchedAccount = Boolean(priorAccount && priorAccount.userId !== authorizedUser.id);
+      if (switchedAccount && priorAccount) {
+        if (preIdentity.status !== 'valid') {
+          upsertPendingUnlink(effectiveDataDir, {
+            environmentId: 'unknown',
+            relayUrl: priorAccount.relayUrl,
+            cloudUserId: priorAccount.userId,
+            reason: `identity.json was ${preIdentity.status} during account switch`,
+            recordedAt: new Date().toISOString(),
+            manualOnly: true,
+          });
+        } else {
+          upsertPendingUnlink(effectiveDataDir, {
+            environmentId: connect.identity.environmentId,
+            relayUrl: priorAccount.relayUrl,
+            cloudUserId: priorAccount.userId,
+            reason: priorAccount.token
+              ? 'Account switch Relay cleanup in progress.'
+              : 'No valid token for the previous account was available during account switch.',
+            recordedAt: new Date().toISOString(),
+          });
+        }
+      }
+
       const serverAfterAuth = await detectRunningServer({
         dataDir: effectiveDataDir,
         port: effectivePort,
@@ -1029,7 +979,7 @@ export async function runConnectCli(args: string[], deps: ConnectCliDeps = {}): 
         return 1;
       }
 
-      if (priorAccount && priorAccount.userId !== authorizedUser.id) {
+      if (switchedAccount && priorAccount) {
         // Ensure the previous account's local link.json is actually removed on disk before reporting
         // success (onAccountSignedIn fires unlink asynchronously and swallows disk removal errors).
         let localPrevLinkError: string | null = null;
@@ -1040,7 +990,9 @@ export async function runConnectCli(args: string[], deps: ConnectCliDeps = {}): 
             localPrevLinkError = formatError(error);
           }
         }
-        if (priorAccount.token) {
+        if (preIdentity.status !== 'valid') {
+          stderr(`Warning: Previous account link could not be unregistered on Relay automatically because identity.json was ${preIdentity.status}. Remove this computer under the previous account in Papilot Connect to free its tunnel slot.`);
+        } else if (priorAccount.token) {
           const deleted = await deleteRelayLinkDirect({
             relayUrl: priorAccount.relayUrl,
             environmentId: connect.identity.environmentId,
@@ -1061,13 +1013,6 @@ export async function runConnectCli(args: string[], deps: ConnectCliDeps = {}): 
             removePendingUnlink(effectiveDataDir, connect.identity.environmentId, priorAccount.userId);
           }
         } else {
-          upsertPendingUnlink(effectiveDataDir, {
-            environmentId: connect.identity.environmentId,
-            relayUrl: priorAccount.relayUrl,
-            cloudUserId: priorAccount.userId,
-            reason: 'No valid token for the previous account was available during account switch.',
-            recordedAt: new Date().toISOString(),
-          });
           stderr('Warning: Previous account link could not be unregistered on Relay automatically because no valid token was available. Remove this computer under the previous account in Papilot Connect to free its tunnel slot.');
         }
         if (localPrevLinkError || fs.existsSync(path.join(effectiveDataDir, 'connect', 'link.json'))) {
@@ -1099,6 +1044,17 @@ export async function runConnectCli(args: string[], deps: ConnectCliDeps = {}): 
       });
 
       const accessToken = await connect.oauth.getAccessToken();
+      const serverBeforeLoginLink = await detectRunningServer({
+        dataDir: effectiveDataDir,
+        port: effectivePort,
+        expectedEnvironmentId: connect.identity.environmentId,
+        fetcher,
+        overrideCheck: deps.checkServerRunning,
+      });
+      if (serverBeforeLoginLink.running && serverBeforeLoginLink.sameDataDir) {
+        reportRunningServerConflict(serverBeforeLoginLink);
+        return 1;
+      }
       const linked = await connect.linkWithClerkToken({
         clerkToken: accessToken,
         expectedUserId: authorizedUser.id,
@@ -1130,6 +1086,17 @@ export async function runConnectCli(args: string[], deps: ConnectCliDeps = {}): 
         stderr,
       });
       const accessToken = await connect.oauth.getAccessToken();
+      const serverBeforeLink = await detectRunningServer({
+        dataDir: effectiveDataDir,
+        port: effectivePort,
+        expectedEnvironmentId: connect.identity.environmentId,
+        fetcher,
+        overrideCheck: deps.checkServerRunning,
+      });
+      if (serverBeforeLink.running && serverBeforeLink.sameDataDir) {
+        reportRunningServerConflict(serverBeforeLink);
+        return 1;
+      }
       const linked = await connect.linkWithClerkToken({
         clerkToken: accessToken,
         expectedUserId: session.user.id,
@@ -1153,6 +1120,17 @@ export async function runConnectCli(args: string[], deps: ConnectCliDeps = {}): 
         } catch {
           // Proceed with local unlink even if the saved OAuth session expired.
         }
+      }
+      const serverBeforeUnlink = await detectRunningServer({
+        dataDir: effectiveDataDir,
+        port: effectivePort,
+        expectedEnvironmentId: connect.identity.environmentId,
+        fetcher,
+        overrideCheck: deps.checkServerRunning,
+      });
+      if (serverBeforeUnlink.running && serverBeforeUnlink.sameDataDir) {
+        reportRunningServerConflict(serverBeforeUnlink);
+        return 1;
       }
       const existingLink = connect.store.getLink();
       const before = connect.status();
@@ -1214,9 +1192,11 @@ export async function runConnectCli(args: string[], deps: ConnectCliDeps = {}): 
       }
 
       // Retry any pending Relay cleanups belonging to the currently signed-in account.
+      // Never send DELETE for manualOnly / unknown-identity entries (a 404 on "unknown" is not cleanup).
       const remainingPending = readPendingUnlinks(effectiveDataDir);
       let pendingFailures = 0;
       for (const item of remainingPending) {
+        if (item.manualOnly || item.environmentId === 'unknown') continue;
         const tokenMatches = Boolean(clerkToken && (!item.cloudUserId || (sessionUserId && item.cloudUserId === sessionUserId)));
         if (tokenMatches && clerkToken) {
           const retried = await deleteRelayLinkDirect({
@@ -1263,6 +1243,17 @@ export async function runConnectCli(args: string[], deps: ConnectCliDeps = {}): 
       } catch {
         // Proceed with local teardown even if token refresh fails.
       }
+    }
+    const serverBeforeLogout = await detectRunningServer({
+      dataDir: effectiveDataDir,
+      port: effectivePort,
+      expectedEnvironmentId: connect.identity.environmentId,
+      fetcher,
+      overrideCheck: deps.checkServerRunning,
+    });
+    if (serverBeforeLogout.running && serverBeforeLogout.sameDataDir) {
+      reportRunningServerConflict(serverBeforeLogout);
+      return 1;
     }
     const existingLink = connect.store.getLink();
     const wasLinked = connect.status().linked;
@@ -1330,9 +1321,11 @@ export async function runConnectCli(args: string[], deps: ConnectCliDeps = {}): 
     }
 
     // Retry any matching pending Relay cleanups with the token captured before OAuth sign-out.
+    // Never send DELETE for manualOnly / unknown-identity entries.
     const remainingPending = readPendingUnlinks(effectiveDataDir);
     let pendingFailures = 0;
     for (const item of remainingPending) {
+      if (item.manualOnly || item.environmentId === 'unknown') continue;
       const tokenMatches = Boolean(clerkToken && (!item.cloudUserId || (sessionUserId && item.cloudUserId === sessionUserId)));
       if (tokenMatches && clerkToken) {
         const retried = await deleteRelayLinkDirect({

@@ -6,6 +6,7 @@ import { ROOT, DATA, PORT, PUBLIC_ORIGIN, OWNER, VERSION } from './paths.ts';
 import { buildApp, gitQueue } from './app.ts';
 import { readHostChromeConfig } from './host-chrome.ts';
 import { isHeadlessEnvironment, readConnectPublicConfig, readEnvWithFilesAndData } from './connect/config.ts';
+import { acquireConnectOwnershipLock } from './connect/lock.ts';
 import { ConnectService } from './connect/service.ts';
 import { Updates, type DesktopInstallerAsset, type DesktopInstallerBridge } from './updates.ts';
 import { readJson } from '../../bin/installation.mjs';
@@ -135,8 +136,22 @@ const clearServerRuntimeFile = () => {
     // Already removed or replaced by another process.
   }
 };
-// Record live server ownership before ConnectService reads Connect files so offline CLI
-// mutations cannot race with server startup.
+// Acquire shared Connect ownership lock before ConnectService reads Connect files so
+// server startup and offline CLI mutations (`papilot connect login|link|unlink|logout`)
+// never race on the same data folder.
+let connectOwnerLock: { release: () => void } | null = null;
+if (!process.env.PAPILOT_UPDATE_PROBE && !hostChrome && !singlePaperPath) {
+  const lockAttempt = acquireConnectOwnershipLock(DATA, { kind: 'server', port: PORT });
+  if (!lockAttempt.ok) {
+    const holder = lockAttempt.holder;
+    const detail = holder?.kind === 'cli'
+      ? `a \`papilot connect ${holder.command || 'command'}\` process (pid ${holder.pid})`
+      : holder?.pid ? `another Papilot process (pid ${holder.pid})` : 'another Papilot Connect operation';
+    console.error(`Cannot start Papilot: ${detail} currently holds Connect ownership for ${DATA}. Wait for it to finish and try again.`);
+    process.exit(1);
+  }
+  connectOwnerLock = lockAttempt.lock;
+}
 writeServerRuntimeFile(PORT, null);
 const connectEnv = readEnvWithFilesAndData(ROOT, DATA, process.env);
 const connect = !hostChrome && !singlePaperPath
@@ -157,8 +172,16 @@ const app = await buildApp({ ...shared, ...(connect ? { connect } : {}), listene
 const fastStart = Boolean(hostChrome || singlePaperPath || process.env.PAPILOT_FAST_START === '1');
 if (!process.env.PAPILOT_UPDATE_PROBE && !fastStart) await Promise.race([Promise.all([workspace.preload(), manuscripts.warm()]), new Promise(resolve => setTimeout(resolve, 5000).unref())]);
 const localUrl = await app.listen({ host: '127.0.0.1', port: PORT }).catch(error => {
-  if (!desktop || error.code !== 'EADDRINUSE') throw error;
-  return app.listen({ host: '127.0.0.1', port: 0 });
+  if (!desktop || error.code !== 'EADDRINUSE') {
+    clearServerRuntimeFile();
+    connectOwnerLock?.release();
+    throw error;
+  }
+  return app.listen({ host: '127.0.0.1', port: 0 }).catch(inner => {
+    clearServerRuntimeFile();
+    connectOwnerLock?.release();
+    throw inner;
+  });
 });
 // Desktop requests an OS-assigned port. Keep Host/Origin checks exact after bind.
 localListener.port = Number(new URL(localUrl).port);
@@ -183,7 +206,7 @@ if (!process.env.PAPILOT_UPDATE_PROBE) {
 resumeTasks(store, workspace);
 let shuttingDown = false;
 function shutdown() {
-  if (shuttingDown) return; shuttingDown = true; clearServerRuntimeFile(); updates.close();
+  if (shuttingDown) return; shuttingDown = true; clearServerRuntimeFile(); connectOwnerLock?.release(); updates.close();
   const agentsClosed = workspace.close();
   const connectClosed = connect ? connect.close() : Promise.resolve();
   void manuscripts.stop().catch(() => undefined);
