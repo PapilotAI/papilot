@@ -1,54 +1,19 @@
 import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
-import { createHash, randomUUID } from 'node:crypto';
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import { findExecutable } from '../../../bin/agent-paths.mjs';
+import {
+  CLOUDFLARED_RELEASE_ASSETS,
+  CLOUDFLARED_VERSION,
+  cloudflaredBinaryName,
+  installCloudflaredToPath,
+} from '../../../bin/cloudflared-assets.mjs';
 import type { RelayManagedEndpointRuntimeConfig } from './store.ts';
 
-export const CLOUDFLARED_VERSION = '2026.10.4';
-
-interface CloudflaredReleaseAsset {
-  url: string;
-  sha256: string;
-  archive: 'binary' | 'tgz';
-}
-
-const CLOUDFLARED_RELEASE_ASSETS: Partial<Record<string, CloudflaredReleaseAsset>> = {
-  'darwin-arm64': {
-    url: 'https://github.com/cloudflare/cloudflared/releases/download/2026.10.4/cloudflared-darwin-arm64.tgz',
-    sha256: '68b6bc4080ac1330234db2a9002d07f98b000537a1bd531a687b660d4160fa7f',
-    archive: 'tgz',
-  },
-  'darwin-x64': {
-    url: 'https://github.com/cloudflare/cloudflared/releases/download/2026.10.4/cloudflared-darwin-amd64.tgz',
-    sha256: 'f11fbef4207d715892331917dafd437f032cf4b7137ed64dea3008338c1c613d',
-    archive: 'tgz',
-  },
-  'linux-arm64': {
-    url: 'https://github.com/cloudflare/cloudflared/releases/download/2026.10.4/cloudflared-linux-arm64',
-    sha256: '2b7203b4fb0ba28a0c1e12f8855ce2c25f76d266a8d5edafac5540b6812acff6',
-    archive: 'binary',
-  },
-  'linux-x64': {
-    url: 'https://github.com/cloudflare/cloudflared/releases/download/2026.10.4/cloudflared-linux-amd64',
-    sha256: 'ae5e8add7884b0531d66bbca4570d1de491ff6da51e4ebe7eb160cdf241d9e42',
-    archive: 'binary',
-  },
-  'win32-x64': {
-    url: 'https://github.com/cloudflare/cloudflared/releases/download/2026.10.4/cloudflared-windows-amd64.exe',
-    sha256: '411b16d40c8d872243efeb52c550053d00af0a8a97fbb32e730fb8aba429eaa8',
-    archive: 'binary',
-  },
-  'win32-arm64': {
-    url: 'https://github.com/cloudflare/cloudflared/releases/download/2026.10.4/cloudflared-windows-amd64.exe',
-    sha256: '411b16d40c8d872243efeb52c550053d00af0a8a97fbb32e730fb8aba429eaa8',
-    archive: 'binary',
-  },
-};
+export { CLOUDFLARED_VERSION };
 
 export type CloudflaredBinaryStatus =
-  | { available: true; executablePath: string; source: 'override' | 'managed' | 'path'; version: string | null }
+  | { available: true; executablePath: string; source: 'override' | 'managed' | 'bundled' | 'path'; version: string | null }
   | { available: false; supported: boolean; reason: string };
 
 export interface TunnelRuntimeStatus {
@@ -72,10 +37,6 @@ export interface TunnelSupervisor {
 const VERSION_PATTERN = /\b(\d{4}\.\d{1,2}\.\d+)\b/;
 const PROTOCOL_PATTERN = /\bprotocol=(quic|http2)\b/i;
 
-function binaryFileName(platform = process.platform): string {
-  return platform === 'win32' ? 'cloudflared.exe' : 'cloudflared';
-}
-
 function probeVersion(executablePath: string): string | null {
   try {
     const out = spawnSync(executablePath, ['--version'], { encoding: 'utf8', timeout: 5000, windowsHide: true });
@@ -95,9 +56,13 @@ export function resolveCloudflaredBinary(dataDir: string, env: NodeJS.ProcessEnv
     }
     return { available: false, supported: true, reason: `PAPILOT_CLOUDFLARED_PATH does not exist: ${override}` };
   }
-  const managedPath = path.join(dataDir, 'connect', 'bin', binaryFileName());
+  const managedPath = path.join(dataDir, 'connect', 'bin', cloudflaredBinaryName());
   if (fs.existsSync(managedPath)) {
     return { available: true, executablePath: managedPath, source: 'managed', version: probeVersion(managedPath) };
+  }
+  const bundled = env.PAPILOT_BUNDLED_CLOUDFLARED_PATH?.trim();
+  if (bundled && fs.existsSync(bundled)) {
+    return { available: true, executablePath: bundled, source: 'bundled', version: probeVersion(bundled) };
   }
   const onPath = findExecutable('cloudflared');
   if (onPath) {
@@ -117,52 +82,23 @@ export async function installCloudflaredBinary(
   fetcher: typeof fetch = fetch,
   env: NodeJS.ProcessEnv = process.env,
 ): Promise<CloudflaredBinaryStatus> {
-  const key = `${process.platform}-${process.arch}`;
-  const asset = CLOUDFLARED_RELEASE_ASSETS[key];
-  if (!asset) {
-    throw new Error(`No pinned cloudflared release asset for ${key}.`);
-  }
-  const response = await fetcher(asset.url, { redirect: 'follow', signal: AbortSignal.timeout(120_000) });
-  if (!response.ok) {
-    throw new Error(`Could not download cloudflared (${response.status}).`);
-  }
-  const bytes = Buffer.from(await response.arrayBuffer());
-  const actualSha = createHash('sha256').update(bytes).digest('hex');
-  if (actualSha !== asset.sha256) {
-    throw new Error('Downloaded cloudflared checksum did not match the pinned release.');
-  }
-  const binDir = path.join(dataDir, 'connect', 'bin');
-  fs.mkdirSync(binDir, { recursive: true, mode: 0o700 });
-  const targetPath = path.join(binDir, binaryFileName());
-  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'papilot-cloudflared-'));
+  const targetPath = path.join(dataDir, 'connect', 'bin', cloudflaredBinaryName());
   try {
-    let extractedPath: string;
-    if (asset.archive === 'tgz') {
-      const archivePath = path.join(tmpDir, 'cloudflared.tgz');
-      fs.writeFileSync(archivePath, bytes);
-      const extract = spawnSync('tar', ['-xzf', archivePath, '-C', tmpDir], { encoding: 'utf8', timeout: 30_000 });
-      if (extract.status !== 0) {
-        throw new Error(`Could not extract cloudflared archive: ${extract.stderr || extract.stdout || 'tar failed'}`);
-      }
-      extractedPath = path.join(tmpDir, binaryFileName());
-      if (!fs.existsSync(extractedPath)) {
-        throw new Error('Extracted cloudflared archive did not contain the binary.');
-      }
-    } else {
-      extractedPath = path.join(tmpDir, binaryFileName());
-      fs.writeFileSync(extractedPath, bytes);
+    await installCloudflaredToPath({
+      targetPath,
+      dirMode: 0o700,
+      fetcher,
+      env,
+    });
+  } catch (error) {
+    const code = (error as { code?: string } | null)?.code;
+    if (code === 'CLOUDFLARED_CHECKSUM_MISMATCH') {
+      throw new Error('Downloaded cloudflared checksum did not match the pinned release.');
     }
-    if (process.platform !== 'win32') fs.chmodSync(extractedPath, 0o755);
-    const stagingPath = `${targetPath}.${randomUUID()}.tmp`;
-    try {
-      fs.copyFileSync(extractedPath, stagingPath);
-      if (process.platform !== 'win32') fs.chmodSync(stagingPath, 0o755);
-      fs.renameSync(stagingPath, targetPath);
-    } finally {
-      fs.rmSync(stagingPath, { force: true });
+    if (code === 'CLOUDFLARED_ARCHIVE_MISSING_BINARY') {
+      throw new Error('Extracted cloudflared archive did not contain the binary.');
     }
-  } finally {
-    fs.rmSync(tmpDir, { recursive: true, force: true });
+    throw error;
   }
   return resolveCloudflaredBinary(dataDir, env);
 }
