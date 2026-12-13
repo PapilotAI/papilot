@@ -812,7 +812,7 @@ test('papilot connect CLI handles pre-abort, mid-profile abort, Relay 503 pendin
     }), 0);
     const linkFile = path.join(fsErrDir, 'connect', 'link.json');
     const origRm = fs.rmSync;
-    t.mock.method(fs, 'rmSync', ((target: fs.PathLike, opts?: fs.RmOptions) => {
+    const rmSpy = t.mock.method(fs, 'rmSync', ((target: fs.PathLike, opts?: fs.RmOptions) => {
       if (String(target) === linkFile) {
         throw Object.assign(new Error('EPERM simulated'), { code: 'EPERM' });
       }
@@ -820,16 +820,21 @@ test('papilot connect CLI handles pre-abort, mid-profile abort, Relay 503 pendin
     }) as typeof fs.rmSync);
     const out: string[] = [];
     const err: string[] = [];
-    const code = await runConnectCli(['unlink'], {
-      root,
-      dataDir: fsErrDir,
-      env: {},
-      fetcher: m.fetcher,
-      resolveCloudflared: okCloudflared,
-      checkServerRunning: async () => false,
-      stdout: l => out.push(l),
-      stderr: l => err.push(l),
-    });
+    let code = 0;
+    try {
+      code = await runConnectCli(['unlink'], {
+        root,
+        dataDir: fsErrDir,
+        env: {},
+        fetcher: m.fetcher,
+        resolveCloudflared: okCloudflared,
+        checkServerRunning: async () => false,
+        stdout: l => out.push(l),
+        stderr: l => err.push(l),
+      });
+    } finally {
+      rmSpy.mock.restore();
+    }
     assert.equal(code, 1);
     assert.doesNotMatch(out.join('\n'), /Removed local/i);
     assert.match(err.join('\n'), /Could not remove local/i);
@@ -2651,25 +2656,28 @@ test('connect Pass 10 regressions: pre-persist activity purge, pre-link pending 
     // Hold a real SQLite EXCLUSIVE write lock on papilot.sqlite while attempting CLI login as B.
     const blocker = new DatabaseSync(dbPath);
     blocker.exec('BEGIN EXCLUSIVE');
-    t.after(() => { try { blocker.exec('ROLLBACK'); blocker.close(); } catch { /* ignore */ } });
 
     const mockB = makeMockCloudAndRelay({
       user: { sub: 'user_lk_B', name: 'B', email: 'b@example.com' },
       pollSequence: [{ status: 200, body: { access_token: makeFakeJwt('user_lk_B'), refresh_token: 'rt_b', expires_in: 3600 } }],
     });
-    const code = await runConnectCli(['login', '--label', 'lk-box'], {
-      root,
-      dataDir,
-      env: {},
-      fetcher: mockB.fetcher,
-      sleep: async () => true,
-      resolveCloudflared: okCloudflared,
-      checkServerRunning: async () => false,
-      stdout: () => {},
-      stderr: () => {},
-    });
-    blocker.exec('ROLLBACK');
-    blocker.close();
+    let code = 0;
+    try {
+      code = await runConnectCli(['login', '--label', 'lk-box'], {
+        root,
+        dataDir,
+        env: {},
+        fetcher: mockB.fetcher,
+        sleep: async () => true,
+        resolveCloudflared: okCloudflared,
+        checkServerRunning: async () => false,
+        stdout: () => {},
+        stderr: () => {},
+      });
+    } finally {
+      try { blocker.exec('ROLLBACK'); } catch { /* ignore */ }
+      try { blocker.close(); } catch { /* ignore */ }
+    }
     assert.equal(code, 1, 'Locked SQLite must fail login cleanly');
     const persistedOAuth = JSON.parse(fs.readFileSync(path.join(dataDir, 'connect', 'oauth.json'), 'utf8')) as { user?: { id?: string } };
     assert.equal(persistedOAuth.user?.id, 'user_lk_A', 'Account B must NOT be persisted when imported activity purge fails');
