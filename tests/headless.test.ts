@@ -165,7 +165,7 @@ function makeMockCloudAndRelay(options?: {
   return { fetcher, calls, getLinkedLabel: () => linkedDescriptorLabel, tunnelUrl };
 }
 
-test('persisted Connect config honors precedence and default opt-in stays disabled', t => {
+test('persisted Connect config honors precedence, production defaults, and explicit opt-out', t => {
   const root = makeTempDir('papilot-headless-root-');
   const dataDir = makeTempDir('papilot-headless-data-');
   t.after(() => {
@@ -173,12 +173,21 @@ test('persisted Connect config honors precedence and default opt-in stays disabl
     fs.rmSync(dataDir, { recursive: true, force: true });
   });
 
-  // Disabled by default when no env, dotenv, or persisted opt-in exists.
-  assert.equal(readConnectPublicConfig({}).enabled, false);
+  // Defaults to production Clerk + Relay out of the box so local & desktop UI never need .env setup.
+  const prodDefault = readConnectPublicConfig({});
+  assert.equal(prodDefault.enabled, true);
+  assert.equal(prodDefault.clerkPublishableKey, DEFAULT_PROD_CLERK_PUBLISHABLE_KEY);
+  assert.equal(prodDefault.clerkOAuthClientId, DEFAULT_PROD_OAUTH_CLIENT_ID);
+  assert.equal(prodDefault.relayUrl, DEFAULT_PROD_RELAY_URL);
   assert.equal(readPersistedConnectConfig(dataDir), null);
-  assert.equal(resolveConnectConfigForCli(root, dataDir, {}).config.enabled, false);
+  assert.equal(resolveConnectConfigForCli(root, dataDir, {}).config.enabled, true);
 
-  // Explicit CLI opt-in resolves default production Clerk + Relay config.
+  // Explicit opt-out flags disable Connect cleanly.
+  assert.equal(readConnectPublicConfig({ PAPILOT_CONNECT_DISABLED: '1' }).enabled, false);
+  assert.equal(readConnectPublicConfig({ PAPILOT_CONNECT_ENABLED: '0' }).enabled, false);
+  assert.equal(resolveConnectConfigForCli(root, dataDir, { PAPILOT_CONNECT_DISABLED: '1' }, { allowDefaultProd: true }).config.enabled, false);
+
+  // Explicit CLI resolution also returns default production Clerk + Relay config.
   const prod = resolveConnectConfigForCli(root, dataDir, {}, { allowDefaultProd: true });
   assert.equal(prod.config.enabled, true);
   assert.equal(prod.config.clerkPublishableKey, DEFAULT_PROD_CLERK_PUBLISHABLE_KEY);
@@ -276,13 +285,14 @@ test('papilot connect CLI end-to-end: login, status, link, unlink, logout', asyn
     checkServerRunning: async () => serverRunning,
   });
 
-  // 1. Initial status is disabled, signed out, and strictly read-only (does not create identity.json).
+  // 1. Initial status defaults to production Connect config, signed out, and strictly read-only (does not create identity.json).
   {
     const out: string[] = [];
     const code = await runConnectCli(['status', '--json'], { ...baseDeps(), stdout: l => out.push(l), stderr: () => {} });
     assert.equal(code, 0);
     const json = JSON.parse(out.join('\n')) as Record<string, unknown>;
-    assert.equal(json.enabled, false);
+    assert.equal(json.enabled, true);
+    assert.equal(json.relayUrl, DEFAULT_PROD_RELAY_URL);
     assert.equal(json.signedIn, false);
     assert.equal(json.linked, false);
     assert.equal(json.environmentId, null);
@@ -388,9 +398,10 @@ test('papilot connect CLI end-to-end: login, status, link, unlink, logout', asyn
     const statusOut: string[] = [];
     await runConnectCli(['status', '--json'], { ...baseDeps(), stdout: l => statusOut.push(l), stderr: () => {} });
     const json = JSON.parse(statusOut.join('\n')) as { enabled: boolean; signedIn: boolean; linked: boolean };
-    assert.equal(json.enabled, false, 'logout should disable persisted opt-in config');
+    assert.equal(json.enabled, true, 'Connect remains available via production defaults after logout');
     assert.equal(json.signedIn, false);
     assert.equal(json.linked, false);
+    assert.equal(readPersistedConnectConfig(dataDir)?.enabled, false, 'logout clears persisted custom opt-in flag');
     assert.equal(readPersistedConnectConfig(dataDir)?.label, 'lab-gpu-2', 'logout preserves computer label');
   }
 });

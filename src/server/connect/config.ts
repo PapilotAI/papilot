@@ -167,7 +167,7 @@ export function readEnvWithFilesAndData(
   return merged;
 }
 
-/** Resolves Connect config for CLI commands, optionally falling back to production defaults when opting in. */
+/** Resolves Connect config for CLI commands using env > .env.local > .env > persisted config > production defaults. */
 export function resolveConnectConfigForCli(
   root: string,
   dataDir: string,
@@ -175,19 +175,7 @@ export function resolveConnectConfigForCli(
   options?: { allowDefaultProd?: boolean; allowHttpLocalhost?: boolean },
 ): { env: Record<string, string | undefined>; config: ConnectPublicConfig } {
   const env = readEnvWithFilesAndData(root, dataDir, baseEnv);
-  let config = readConnectPublicConfig(env, { allowHttpLocalhost: options?.allowHttpLocalhost });
-  const hasExplicitKey = Boolean((env.PAPILOT_CLERK_PUBLISHABLE_KEY || env.VITE_PAPILOT_CLERK_PUBLISHABLE_KEY || '').trim());
-  // Only fall back to production defaults when no explicit publishable key was configured;
-  // an explicit invalid key should surface as misconfigured rather than being silently ignored.
-  if (!config.enabled && options?.allowDefaultProd && !hasExplicitKey) {
-    const withProd: Record<string, string | undefined> = {
-      ...env,
-      PAPILOT_CLERK_PUBLISHABLE_KEY: DEFAULT_PROD_CLERK_PUBLISHABLE_KEY,
-      PAPILOT_RELAY_URL: env.PAPILOT_RELAY_URL || env.VITE_PAPILOT_RELAY_URL || DEFAULT_PROD_RELAY_URL,
-    };
-    config = readConnectPublicConfig(withProd, { allowHttpLocalhost: options?.allowHttpLocalhost });
-    return { env: withProd, config };
-  }
+  const config = readConnectPublicConfig(env, { allowHttpLocalhost: options?.allowHttpLocalhost });
   return { env, config };
 }
 
@@ -232,18 +220,38 @@ export function clerkFrontendApiFromPublishableKey(publishableKey: string): { ho
   }
 }
 
+function isConnectExplicitlyDisabled(env: Record<string, string | undefined>): boolean {
+  const disabled = (env.PAPILOT_CONNECT_DISABLED || env.VITE_PAPILOT_CONNECT_DISABLED || '').trim().toLowerCase();
+  if (disabled === '1' || disabled === 'true' || disabled === 'yes') return true;
+  const enabled = (env.PAPILOT_CONNECT_ENABLED || env.VITE_PAPILOT_CONNECT_ENABLED || '').trim().toLowerCase();
+  if (enabled === '0' || enabled === 'false' || enabled === 'no') return true;
+  return false;
+}
+
 export function readConnectPublicConfig(env: Record<string, string | undefined> = process.env, options?: { allowHttpLocalhost?: boolean }): ConnectPublicConfig {
-  const publishableKey = (env.PAPILOT_CLERK_PUBLISHABLE_KEY || env.VITE_PAPILOT_CLERK_PUBLISHABLE_KEY || '').trim();
-  const frontendApi = publishableKey ? clerkFrontendApiFromPublishableKey(publishableKey) : null;
+  const clerkJwtTemplate = (env.PAPILOT_CLERK_JWT_TEMPLATE || env.VITE_PAPILOT_CLERK_JWT_TEMPLATE || DEFAULT_CLERK_JWT_TEMPLATE).trim() || DEFAULT_CLERK_JWT_TEMPLATE;
+  const hostedAppUrl = normalizeSecureRelayUrl(env.PAPILOT_HOSTED_APP_URL || env.VITE_PAPILOT_HOSTED_APP_URL || '', options) || '';
+  if (isConnectExplicitlyDisabled(env)) {
+    return {
+      enabled: false,
+      clerkPublishableKey: '',
+      clerkFrontendApiUrl: '',
+      clerkJwtTemplate,
+      clerkOAuthClientId: '',
+      relayUrl: '',
+      hostedAppUrl,
+    };
+  }
+  const explicitKey = (env.PAPILOT_CLERK_PUBLISHABLE_KEY || env.VITE_PAPILOT_CLERK_PUBLISHABLE_KEY || '').trim();
+  const publishableKey = explicitKey || DEFAULT_PROD_CLERK_PUBLISHABLE_KEY;
+  const frontendApi = clerkFrontendApiFromPublishableKey(publishableKey);
   const rawRelay = (env.PAPILOT_RELAY_URL || env.VITE_PAPILOT_RELAY_URL || '').trim();
   const defaultRelay = frontendApi
     ? (publishableKey.startsWith('pk_live_') ? DEFAULT_PROD_RELAY_URL : DEFAULT_STAGING_RELAY_URL)
     : '';
   const relayUrl = normalizeSecureRelayUrl(rawRelay || defaultRelay, options) || '';
-  const clerkJwtTemplate = (env.PAPILOT_CLERK_JWT_TEMPLATE || env.VITE_PAPILOT_CLERK_JWT_TEMPLATE || DEFAULT_CLERK_JWT_TEMPLATE).trim() || DEFAULT_CLERK_JWT_TEMPLATE;
   const defaultOAuthClientId = frontendApi?.hostname === DEFAULT_PROD_CLERK_HOST ? DEFAULT_PROD_OAUTH_CLIENT_ID : '';
   const clerkOAuthClientId = (env.PAPILOT_CLERK_OAUTH_CLIENT_ID || env.VITE_PAPILOT_CLERK_OAUTH_CLIENT_ID || defaultOAuthClientId).trim();
-  const hostedAppUrl = normalizeSecureRelayUrl(env.PAPILOT_HOSTED_APP_URL || env.VITE_PAPILOT_HOSTED_APP_URL || '', options) || '';
   const enabled = Boolean(frontendApi && relayUrl);
   return {
     enabled,
