@@ -1092,8 +1092,12 @@ test('papilot connect CLI handles pre-abort, mid-profile abort, Relay 503 pendin
     const pendingAfter = JSON.parse(fs.readFileSync(path.join(dir10, 'connect', 'pending-unlink.json'), 'utf8')) as Array<{ cloudUserId: string }>;
     assert.ok(pendingAfter.some(p => p.cloudUserId === 'user_A10'), 'A10 pending Relay cleanup must be preserved');
 
-    // Empty owner.lock (e.g. from a crashed external writer) does not permanently wedge subsequent mutations.
-    fs.writeFileSync(path.join(dir10, 'connect', 'owner.lock'), '');
+    // Corrupt/unreadable owner.sqlite fails closed (never breaks exclusivity on indeterminate I/O errors),
+    // while removing it restores normal operation.
+    const corruptOwnerDb = path.join(dir10, 'connect', 'owner.sqlite');
+    fs.writeFileSync(corruptOwnerDb, 'not-a-valid-sqlite-file');
+    assert.equal(acquireConnectOwnershipLock(dir10, { kind: 'cli', command: 'logout' }).ok, false);
+    fs.rmSync(corruptOwnerDb, { force: true });
     const outUnwedge: string[] = [];
     assert.equal(await runConnectCli(['logout'], {
       root,
@@ -1104,8 +1108,55 @@ test('papilot connect CLI handles pre-abort, mid-profile abort, Relay 503 pendin
       checkServerRunning: async () => false,
       stdout: l => outUnwedge.push(l),
       stderr: () => {},
-    }), 1); // returns 1 because A10 pending cleanup is still outstanding, NOT because owner.lock was wedged!
+    }), 1); // returns 1 because A10 pending cleanup is still outstanding
     assert.match(outUnwedge.join('\n'), /Signed out locally/);
+
+    // Denied login when identity.json is missing preserves the orphaned active link as manual-only
+    // pending cleanup BEFORE regenerating identity.json, so subsequent logout still warns & exits 1.
+    const orphanRegenDir = makeTempDir('papilot-orphan-regen-');
+    t.after(() => fs.rmSync(orphanRegenDir, { recursive: true, force: true }));
+    const mOrph = makeMockCloudAndRelay({
+      user: { sub: 'user_orph', name: 'Orph', email: 'orph@example.com' },
+      pollSequence: [{ status: 200, body: { access_token: makeFakeJwt('user_orph'), refresh_token: 'rt_orph', expires_in: 3600 } }],
+    });
+    assert.equal(await runConnectCli(['login', '--label', 'box-orph'], {
+      root,
+      dataDir: orphanRegenDir,
+      env: {},
+      fetcher: mOrph.fetcher,
+      sleep: async () => true,
+      resolveCloudflared: okCloudflared,
+      checkServerRunning: async () => false,
+      stdout: () => {},
+      stderr: () => {},
+    }), 0);
+    fs.rmSync(path.join(orphanRegenDir, 'connect', 'identity.json'));
+    const mDenied = makeMockCloudAndRelay({
+      pollSequence: [{ status: 400, body: { error: 'access_denied' } }],
+    });
+    assert.equal(await runConnectCli(['login'], {
+      root,
+      dataDir: orphanRegenDir,
+      env: {},
+      fetcher: mDenied.fetcher,
+      sleep: async () => true,
+      resolveCloudflared: okCloudflared,
+      checkServerRunning: async () => false,
+      stdout: () => {},
+      stderr: () => {},
+    }), 1);
+    const orphLogoutErr: string[] = [];
+    assert.equal(await runConnectCli(['logout'], {
+      root,
+      dataDir: orphanRegenDir,
+      env: {},
+      fetcher: mOrph.fetcher,
+      resolveCloudflared: okCloudflared,
+      checkServerRunning: async () => false,
+      stdout: () => {},
+      stderr: l => orphLogoutErr.push(l),
+    }), 1);
+    assert.match(orphLogoutErr.join('\n'), /still pending/i);
 
     // Missing identity + active link + oauth.json EPERM emits BOTH errors and preserves warning across retry.
     const noIdComboDir = makeTempDir('papilot-noid-combo-');

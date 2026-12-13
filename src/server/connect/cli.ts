@@ -147,8 +147,8 @@ function isPidAlive(pid: number): boolean {
   try {
     process.kill(pid, 0);
     return true;
-  } catch {
-    return false;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException)?.code === 'EPERM';
   }
 }
 
@@ -671,21 +671,8 @@ export async function runConnectCli(args: string[], deps: ConnectCliDeps = {}): 
     }
   };
 
-  // Check for a live matching server BEFORE creating identity.json or mutating any Connect files.
-  const preIdentity = readEnvironmentIdentity(effectiveDataDir);
-  const preEnvId = preIdentity.status === 'valid' ? preIdentity.identity.environmentId : null;
-  const liveServer = await detectRunningServer({
-    dataDir: effectiveDataDir,
-    port: effectivePort,
-    expectedEnvironmentId: preEnvId,
-    fetcher,
-    overrideCheck: deps.checkServerRunning,
-  });
-  if (liveServer.running && liveServer.sameDataDir) {
-    reportRunningServerConflict(liveServer);
-    return 1;
-  }
-
+  // Acquire the exclusive per-data-directory ownership lock FIRST so no other CLI mutation or
+  // server startup can change identity.json / link.json while we inspect and mutate state.
   const lockAttempt = acquireConnectOwnershipLock(effectiveDataDir, { kind: 'cli', command: subcommand, port: effectivePort });
   if (!lockAttempt.ok) {
     const holder = lockAttempt.holder;
@@ -703,10 +690,25 @@ export async function runConnectCli(args: string[], deps: ConnectCliDeps = {}): 
   }
   const cliLock = lockAttempt.lock;
 
-  // Handle unlink/logout when identity.json is missing or corrupt WITHOUT regenerating a replacement
-  // environment ID (which would send DELETE to the wrong ID and receive a misleading 404).
-  if ((subcommand === 'unlink' || subcommand === 'logout') && preIdentity.status !== 'valid') {
-    try {
+  let connect: ConnectService | null = null;
+  try {
+    const preIdentity = readEnvironmentIdentity(effectiveDataDir);
+    const preEnvId = preIdentity.status === 'valid' ? preIdentity.identity.environmentId : null;
+    const liveServer = await detectRunningServer({
+      dataDir: effectiveDataDir,
+      port: effectivePort,
+      expectedEnvironmentId: preEnvId,
+      fetcher,
+      overrideCheck: deps.checkServerRunning,
+    });
+    if (liveServer.running && liveServer.sameDataDir) {
+      reportRunningServerConflict(liveServer);
+      return 1;
+    }
+
+    // Handle unlink/logout when identity.json is missing or corrupt WITHOUT regenerating a replacement
+    // environment ID (which would send DELETE to the wrong ID and receive a misleading 404).
+    if ((subcommand === 'unlink' || subcommand === 'logout') && preIdentity.status !== 'valid') {
       const store = new ConnectStore(effectiveDataDir);
       const oauth = new ConnectOAuthManager(effectiveDataDir, config, fetcher);
       const existingLink = store.getLink();
@@ -790,36 +792,57 @@ export async function runConnectCli(args: string[], deps: ConnectCliDeps = {}): 
         ? 'Signed out of Papilot Connect and cleared local remote sessions.'
         : (hadLink ? 'Removed local Papilot Connect link.' : 'This computer was not linked.'));
       return 0;
-    } finally {
-      cliLock.release();
     }
-  }
 
-  const tunnel = deps.tunnel ?? new DryRunTunnelSupervisor(effectiveDataDir, resolvedEnv, resolveBinary, installBinary, fetcher);
-  const connect = new ConnectService({
-    dataDir: effectiveDataDir,
-    version,
-    label: effectiveLabel,
-    env: resolvedEnv,
-    config,
-    getLocalOrigin: () => `http://127.0.0.1:${effectivePort}`,
-    fetcher,
-    tunnel,
-    beforeOAuthPersist: async () => {
-      const serverNow = await detectRunningServer({
-        dataDir: effectiveDataDir,
-        port: effectivePort,
-        expectedEnvironmentId: connect.identity.environmentId,
-        fetcher,
-        overrideCheck: deps.checkServerRunning,
-      });
-      if (serverNow.running && serverNow.sameDataDir) {
-        throw new ServerRunningConflictError(serverNow);
+    // Before constructing ConnectService (which creates/regenerates identity.json when missing or
+    // corrupt), preserve any active existing link as a manual-only cleanup obligation and remove
+    // the orphaned link.json so regeneration cannot silently orphan the old Relay link.
+    if (preIdentity.status !== 'valid') {
+      const orphanStore = new ConnectStore(effectiveDataDir);
+      const orphanLink = orphanStore.getLink();
+      if (orphanLink && !orphanLink.revoked && orphanLink.relayUrl) {
+        upsertPendingUnlink(effectiveDataDir, {
+          environmentId: 'unknown',
+          relayUrl: orphanLink.relayUrl,
+          cloudUserId: orphanLink.cloudUserId ?? null,
+          reason: `identity.json was ${preIdentity.status} before identity regeneration`,
+          recordedAt: new Date().toISOString(),
+          manualOnly: true,
+        });
+        try {
+          orphanStore.clearLink();
+        } catch (error) {
+          stderr(`Could not clear orphaned local link before regenerating identity.json (${formatError(error)}).`);
+          return 1;
+        }
+        stderr(`Warning: Existing remote link could not be matched because identity.json was ${preIdentity.status}. Remove the previous entry manually in Papilot Connect to free its tunnel slot.`);
       }
-    },
-  });
+    }
 
-  try {
+    const tunnel = deps.tunnel ?? new DryRunTunnelSupervisor(effectiveDataDir, resolvedEnv, resolveBinary, installBinary, fetcher);
+    const service = new ConnectService({
+      dataDir: effectiveDataDir,
+      version,
+      label: effectiveLabel,
+      env: resolvedEnv,
+      config,
+      getLocalOrigin: () => `http://127.0.0.1:${effectivePort}`,
+      fetcher,
+      tunnel,
+      beforeOAuthPersist: async () => {
+        const serverNow = await detectRunningServer({
+          dataDir: effectiveDataDir,
+          port: effectivePort,
+          expectedEnvironmentId: service.identity.environmentId,
+          fetcher,
+          overrideCheck: deps.checkServerRunning,
+        });
+        if (serverNow.running && serverNow.sameDataDir) {
+          throw new ServerRunningConflictError(serverNow);
+        }
+      },
+    });
+    connect = service;
     if (subcommand === 'login') {
       // Snapshot any existing linked account before starting a new sign-in so switching accounts
       // can clean up (or record pending cleanup for) the previous account's Relay link.
@@ -856,7 +879,7 @@ export async function runConnectCli(args: string[], deps: ConnectCliDeps = {}): 
 
       const controller = new AbortController();
       const cancelFlow = () => {
-        connect.oauth.cancelDeviceAuthorization(flow.flowId);
+        service.oauth.cancelDeviceAuthorization(flow.flowId);
         controller.abort();
       };
       deps.signal?.addEventListener('abort', cancelFlow, { once: true });
@@ -1362,7 +1385,7 @@ export async function runConnectCli(args: string[], deps: ConnectCliDeps = {}): 
     stderr(`Papilot Connect error: ${formatError(error)}`);
     return 1;
   } finally {
-    await connect.close();
+    if (connect) await connect.close();
     cliLock.release();
   }
 }

@@ -328,6 +328,13 @@ export class ConnectOAuthManager {
     this.pollInFlight.delete(flowId);
   }
 
+  invalidateInFlight(): void {
+    this.authGeneration += 1;
+    this.pendingFlows.clear();
+    this.pollInFlight.clear();
+    this.refreshInFlight = null;
+  }
+
   async pollDeviceAuthorization(flowId: string): Promise<DeviceAuthorizationPollResult> {
     const inflight = this.pollInFlight.get(flowId);
     if (inflight) return inflight;

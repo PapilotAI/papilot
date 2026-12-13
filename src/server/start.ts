@@ -206,12 +206,17 @@ if (!process.env.PAPILOT_UPDATE_PROBE) {
 resumeTasks(store, workspace);
 let shuttingDown = false;
 function shutdown() {
-  if (shuttingDown) return; shuttingDown = true; clearServerRuntimeFile(); connectOwnerLock?.release(); updates.close();
+  if (shuttingDown) return; shuttingDown = true; updates.close();
   const agentsClosed = workspace.close();
   const connectClosed = connect ? connect.close() : Promise.resolve();
   void manuscripts.stop().catch(() => undefined);
-  void Promise.allSettled([agentsClosed, connectClosed, app.close()]).then(() => { store.close(); process.exit(0); });
-  setTimeout(() => process.exit(0), RUNTIME_SHUTDOWN_TIMEOUT_MS).unref();
+  const releaseAndExit = () => {
+    clearServerRuntimeFile();
+    connectOwnerLock?.release();
+    process.exit(0);
+  };
+  void Promise.allSettled([agentsClosed, connectClosed, app.close()]).then(() => { store.close(); releaseAndExit(); });
+  setTimeout(() => releaseAndExit(), RUNTIME_SHUTDOWN_TIMEOUT_MS).unref();
 }
 for (const signal of ['SIGINT', 'SIGTERM']) process.on(signal, shutdown);
 if (process.platform !== 'win32') process.on('SIGHUP', shutdown);

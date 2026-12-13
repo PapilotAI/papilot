@@ -1804,6 +1804,8 @@ export class ConnectService {
     this.accountTransitionGeneration += 1;
     this.linkGeneration += 1;
     this.clearBootRetryTimer();
+    this.oauth.invalidateInFlight();
+    this.sync.invalidateInFlight();
     for (const timer of this.signOutHolds.values()) clearTimeout(timer);
     this.signOutHolds.clear();
     this.remoteAuthFlows.clear();
