@@ -703,16 +703,17 @@ export function SettingsSyncAgent({
       bindClientSyncAccount(activeAccountId);
     }
     let cancelled = false;
+    let disabledByServer = false;
     let inFlight = false;
     let pendingPush = false;
     let lastPullAt = 0;
 
     const triggerSync = async (mode: 'pull' | 'push') => {
       const current = latestRef.current;
-      if (cancelled || !current.connect?.sync?.enabled || current.connect.activeRemote) return;
+      if (cancelled || disabledByServer || !current.connect?.sync?.enabled || current.connect.activeRemote) return;
       if (typeof navigator !== 'undefined' && !navigator.onLine) return;
       if (inFlight) {
-        if (mode === 'push') pendingPush = true;
+        if (mode === 'push' && !disabledByServer) pendingPush = true;
         return;
       }
       inFlight = true;
@@ -721,6 +722,7 @@ export function SettingsSyncAgent({
         const initiatingUserId = current.auth.user?.id ?? null;
         const isCurrent = () =>
           !cancelled
+          && !disabledByServer
           && latestRef.current.auth.signedIn
           && (latestRef.current.auth.user?.id ?? null) === initiatingUserId
           && Boolean(latestRef.current.connect?.sync?.enabled)
@@ -735,17 +737,27 @@ export function SettingsSyncAgent({
           isCurrent,
         });
         if (!isCurrent()) return;
-        if (result.state.enabled && (result.hadInterveningClientEdits || (mode === 'pull' && result.hasPendingLocalChanges))) {
+        if (!result.state.enabled) {
+          disabledByServer = true;
+          pendingPush = false;
+          if (pushTimer.current !== null) {
+            window.clearTimeout(pushTimer.current);
+            pushTimer.current = null;
+          }
+          void current.onChanged();
+          return;
+        }
+        if (result.hadInterveningClientEdits || (mode === 'pull' && result.hasPendingLocalChanges)) {
           pendingPush = true;
         }
-        if (result.serverChanged || result.action !== 'noop' || !result.state.enabled) {
+        if (result.serverChanged || result.action !== 'noop') {
           void current.onChanged();
         }
       } catch {
         // Background sync errors are recorded in sync.lastError on the server.
       } finally {
         inFlight = false;
-        if (!cancelled && pendingPush) {
+        if (!cancelled && !disabledByServer && pendingPush) {
           pendingPush = false;
           void triggerSync('push');
         }
@@ -753,10 +765,11 @@ export function SettingsSyncAgent({
     };
 
     const schedulePush = () => {
+      if (cancelled || disabledByServer) return;
       if (pushTimer.current !== null) window.clearTimeout(pushTimer.current);
       pushTimer.current = window.setTimeout(() => {
         pushTimer.current = null;
-        void triggerSync('push');
+        if (!cancelled && !disabledByServer) void triggerSync('push');
       }, PUSH_DEBOUNCE_MS);
     };
     schedulePushRef.current = schedulePush;
