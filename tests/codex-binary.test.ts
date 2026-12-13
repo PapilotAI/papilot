@@ -410,6 +410,20 @@ test('papilot service install does not freeze an auto-detected PAPILOT_CODEX_BIN
     assert.equal(explicit.status, 0, explicit.error?.message || explicit.stdout + explicit.stderr);
     const explicitPlist = fs.readFileSync(plistFile, 'utf8');
     assert.ok(explicitPlist.includes('<key>PAPILOT_CODEX_BIN</key><string>' + installedCodex + '</string>'), 'an explicit PAPILOT_CODEX_BIN is kept');
+
+    // When an older Codex on PATH would shadow the supported data-folder copy, service install pins the data-folder copy so launchd uses it.
+    const oldBin = path.join(root, 'old-bin'), dataShadow = path.join(root, 'data-shadow');
+    fakeCodex(oldBin, '0.1.0');
+    fs.writeFileSync(path.join(oldBin, 'launchctl'), '#!/bin/sh\nif [ "$1" = "print" ]; then exit 1; fi\nexit 0\n', { mode: 0o755 });
+    const dataCopy = fakeCodex(path.join(dataShadow, 'agents/node_modules/.bin'), version);
+    const shadowed = spawnSync(process.execPath, [cli, '--data', dataShadow, 'service', 'install'], {
+      env: env(home, oldBin, '/usr/bin', '/bin'),
+      encoding: 'utf8',
+      timeout: 30000,
+    });
+    assert.equal(shadowed.status, 0, shadowed.error?.message || shadowed.stdout + shadowed.stderr);
+    const shadowedPlist = fs.readFileSync(plistFile, 'utf8');
+    assert.ok(shadowedPlist.includes('<key>PAPILOT_CODEX_BIN</key><string>' + dataCopy + '</string>'), 'service install pins data-folder Codex when an older PATH copy would shadow it');
   } finally { fs.rmSync(root, { recursive: true, force: true }); }
 });
 
@@ -480,10 +494,19 @@ test('foreground papilot only pins PAPILOT_CODEX_BIN when an older Codex on PATH
     // 2. Explicit user PAPILOT_CODEX_BIN -> preserved verbatim.
     assert.equal(run(path.join(root, 'data-explicit'), [recentDir], { PAPILOT_CODEX_BIN: '/explicit/codex' }), '/explicit/codex');
 
-    // 3. Managed install with no Codex on PATH -> do not freeze PAPILOT_CODEX_BIN to 'codex'.
-    const emptyDir = path.join(root, 'empty-bin');
-    fs.mkdirSync(emptyDir, { recursive: true });
-    assert.equal(run(path.join(root, 'data-managed'), [emptyDir], { PAPILOT_INSTALL_METHOD: 'managed' }), null);
+    // 3. Managed install with only an unsupported older Codex on PATH (masking any host Homebrew Codex) -> warns and does not freeze PAPILOT_CODEX_BIN to 'codex'.
+    const managedOldDir = path.join(root, 'managed-old-bin');
+    fakeCodex(managedOldDir, '0.1.0');
+    const managedRes = spawnSync(process.execPath, [path.join(app, 'bin/papilot.mjs'), '--data', path.join(root, 'data-managed')], {
+      env: { ...env(home, managedOldDir), PAPILOT_INSTALL_METHOD: 'managed' },
+      encoding: 'utf8',
+      timeout: 30000,
+    });
+    assert.equal(managedRes.status, 0, managedRes.error?.message || managedRes.stdout + managedRes.stderr);
+    assert.match(managedRes.stderr, /Install a supported Codex separately/, 'managed branch must actually execute instead of falling through to a host Codex');
+    const managedLine = managedRes.stdout.trim().split(/\r?\n/).findLast(l => l.startsWith('{"codexBin":'));
+    assert.ok(managedLine);
+    assert.equal(JSON.parse(managedLine).codexBin, null);
 
     // 4. Older Codex on PATH with a newer copy in data/agents -> pin the data-folder copy so PATH does not shadow it.
     const oldDir = path.join(root, 'old-bin'), dataShadow = path.join(root, 'data-shadow');

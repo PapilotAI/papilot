@@ -4760,5 +4760,22 @@ test('refreshAgent restarts an idle signed-in Codex to load upgraded models, but
     assert.equal(f.workspace.runtimes.codex.connected, false);
     assert.match(f.workspace.runtimes.codex.error || '', /Codex binary missing/);
     (f.codex as any).start = prevStart;
+
+    // If detect() itself rejects outside the start try/catch, agentConnects still clears with no unhandled rejection and later refreshes succeed.
+    let unhandled: unknown = null;
+    const onUnhandled = (reason: unknown) => { unhandled = reason; };
+    process.on('unhandledRejection', onUnhandled);
+    try {
+      f.codex.ready = false;
+      (f.codex as any).detect = async () => { throw new Error('detect exploded'); };
+      await assert.rejects(() => (f.workspace as any).connectAgent('codex', false, true), /detect exploded/);
+      await tick();
+      assert.equal(unhandled, null, 'connectAgent cleanup must not emit an unhandled rejection');
+      (f.codex as any).detect = async () => true;
+      await f.workspace.refreshAgent('codex', false, true);
+      assert.equal(f.workspace.runtimes.codex.connected, true);
+    } finally {
+      process.off('unhandledRejection', onUnhandled);
+    }
   } finally { f.close(); }
 });

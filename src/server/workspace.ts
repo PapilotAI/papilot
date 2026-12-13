@@ -779,11 +779,12 @@ export class Workspace extends EventEmitter {
   private connectAgent(id: AgentId, wake = false, refresh = false): Promise<unknown> {
     const active = this.agentConnects.get(id);
     if (active && (!refresh || active.refresh) && (!wake || active.wake)) return active.promise;
+    const entry: { promise: Promise<unknown>; refresh: boolean; wake: boolean } = { promise: Promise.resolve(), refresh, wake };
     const run = (active ? active.promise.catch(() => undefined) : Promise.resolve())
-      .then(() => this.runConnectAgent(id, wake, refresh));
-    const entry = { promise: run, refresh, wake };
+      .then(() => this.runConnectAgent(id, wake, refresh))
+      .finally(() => { if (this.agentConnects.get(id) === entry) this.agentConnects.delete(id); });
+    entry.promise = run;
     this.agentConnects.set(id, entry);
-    void run.finally(() => { if (this.agentConnects.get(id) === entry) this.agentConnects.delete(id); });
     return run;
   }
   private async runConnectAgent(id: AgentId, wake = false, refresh = false): Promise<unknown> {
@@ -3015,12 +3016,15 @@ ${['antigravity', 'zcode'].includes(runAgent) ? 'Use file tools for manuscript e
       if (this.closing) throw new Error('The server is shutting down.');
       return await this.helperReply(id, agent, name, threadId, resolvedModel, options);
     } finally {
-      if (threadId) {
-        this.codexUsage.forgetThread(threadId);
-        await releaseThread(agent, threadId);
+      try {
+        if (threadId) {
+          this.codexUsage.forgetThread(threadId);
+          await releaseThread(agent, threadId);
+        }
+      } finally {
+        const remaining = (this.activeHelpers.get(id) || 1) - 1;
+        if (remaining > 0) this.activeHelpers.set(id, remaining); else this.activeHelpers.delete(id);
       }
-      const remaining = (this.activeHelpers.get(id) || 1) - 1;
-      if (remaining > 0) this.activeHelpers.set(id, remaining); else this.activeHelpers.delete(id);
     }
   }
   private helperReply(id: AgentId, agent: AgentRuntime, name: string, threadId: string, resolvedModel: string | null, options: { cwd: string; prompt: string; effort?: string | null; serviceTier?: string; timeout?: number; signal?: AbortSignal; onText?: (text: string) => void; what: string; projectId?: string; taskId?: string }) {

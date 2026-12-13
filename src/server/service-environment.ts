@@ -1,4 +1,9 @@
+import fs from 'node:fs';
 import path from 'node:path';
+
+function canonicalPath(directory: string) {
+  try { return fs.realpathSync(directory); } catch { return path.resolve(directory); }
+}
 
 /** launchd has no login shell. Keep the tool choices made by the installer. */
 export function serviceEnvironment(
@@ -11,8 +16,9 @@ export function serviceEnvironment(
   // Keep checkout devDependencies behind host PATH and Homebrew so a newer
   // host Codex or agent binary is never shadowed by package.json copies.
   const checkoutBin = path.resolve(root, 'node_modules/.bin');
+  const canonicalCheckoutBin = canonicalPath(checkoutBin);
   const inheritedEntries = (inherited.PATH || '').split(path.delimiter)
-    .filter(directory => path.isAbsolute(directory) && path.resolve(directory) !== checkoutBin);
+    .filter(directory => path.isAbsolute(directory) && canonicalPath(directory) !== canonicalCheckoutBin);
   const directories = [
     ...toolPath.split(path.delimiter),
     path.dirname(executable),
