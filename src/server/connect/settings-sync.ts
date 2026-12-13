@@ -125,6 +125,8 @@ interface PendingMemoryCommit {
   provenance: 'cloud-accepted' | 'local-merge' | 'ambiguous';
   baselineText?: string;
   remoteContribution?: string;
+  positionalBaseText?: string;
+  positionalRemoteText?: string;
   replacedSharedBaseline?: boolean;
   reconciled?: RecoveredMemoryReconcile;
   clearGeneration?: number;
@@ -200,6 +202,297 @@ function combineRemoteAndLocalMemory(
  * - Deduplicates overlapping blocks in both directions (e.g. `NEW|MINE` vs `MINE` and
  *   `OLD|EXTRA|PEER` vs `PEER|MINE`).
  */
+interface MemoryDocUnit {
+  key: string;
+  contextBefore: string;
+  contextAfter: string;
+  isHeading: boolean;
+  isStandardHeader: boolean;
+  isFence: boolean;
+  lines: string[];
+  startIdx: number;
+  endIdx: number;
+}
+
+function splitMemoryLines(text: string): string[] {
+  return text.replace(/^\uFEFF/, '').replace(/\r\n?/g, '\n').replace(/\n$/, '').split('\n');
+}
+
+function serializeUnitKey(
+  headingStack: readonly string[],
+  kind: 'heading' | 'fence' | 'line',
+  body: string,
+): string {
+  return JSON.stringify([headingStack, kind, body]);
+}
+
+function tokenizeMemoryDocument(
+  lines: string[],
+  initialHeadingStack: Array<{ level: number; text: string }> = [],
+): MemoryDocUnit[] {
+  const units: MemoryDocUnit[] = [];
+  const headingStack = initialHeadingStack.map(h => ({ ...h }));
+  const stackTexts = () => headingStack.map(h => h.text);
+  const stackContext = () => JSON.stringify(stackTexts());
+  let i = 0;
+  while (i < lines.length) {
+    const raw = lines[i]!;
+    if (raw.trim() === '') {
+      i++;
+      continue;
+    }
+    const backtickFence = /^( {0,3})(`{3,})[^`]*$/.exec(raw);
+    const tildeFence = !backtickFence ? /^( {0,3})(~{3,})/.exec(raw) : null;
+    const fenceTokens = backtickFence ? backtickFence[2]! : tildeFence ? tildeFence[2]! : null;
+    if (fenceTokens) {
+      const fenceChar = fenceTokens[0]!;
+      const fenceLen = fenceTokens.length;
+      const startIdx = i;
+      const blockLines: string[] = [raw];
+      const ctx = stackContext();
+      const ctxList = stackTexts();
+      i++;
+      const closeRe = new RegExp(`^ {0,3}${fenceChar}{${fenceLen},}[ \\t]*$`);
+      while (i < lines.length) {
+        const line = lines[i]!;
+        blockLines.push(line);
+        i++;
+        if (closeRe.test(line)) break;
+      }
+      units.push({
+        key: serializeUnitKey(ctxList, 'fence', blockLines.map(l => l.trimEnd()).join('\n')),
+        contextBefore: ctx,
+        contextAfter: ctx,
+        isHeading: false,
+        isStandardHeader: false,
+        isFence: true,
+        lines: blockLines,
+        startIdx,
+        endIdx: i - 1,
+      });
+      continue;
+    }
+    // CommonMark ATX heading: optional closing `#` sequence must be preceded by horizontal whitespace,
+    // so headings like `## C#` stay distinct from `## C`.
+    const headingMatch = /^ {0,3}(#{1,6})[ \t]+(.+?)(?:[ \t]+#+)?[ \t]*$/.exec(raw);
+    if (headingMatch) {
+      const contextBefore = stackContext();
+      const level = headingMatch[1]!.length;
+      const titleText = headingMatch[2]!.trim();
+      while (headingStack.length > 0 && headingStack[headingStack.length - 1]!.level >= level) {
+        headingStack.pop();
+      }
+      headingStack.push({ level, text: `${'#'.repeat(level)} ${titleText}` });
+      const ctxList = stackTexts();
+      const contextAfter = stackContext();
+      const isStandardHeader = level === 1 && titleText === 'Papilot memory' && headingStack.length === 1;
+      units.push({
+        key: serializeUnitKey(ctxList, 'heading', ''),
+        contextBefore,
+        contextAfter,
+        isHeading: true,
+        isStandardHeader,
+        isFence: false,
+        lines: [raw],
+        startIdx: i,
+        endIdx: i,
+      });
+      i++;
+      continue;
+    }
+    const ctx = stackContext();
+    units.push({
+      key: serializeUnitKey(stackTexts(), 'line', raw.trimEnd()),
+      contextBefore: ctx,
+      contextAfter: ctx,
+      isHeading: false,
+      isStandardHeader: false,
+      isFence: false,
+      lines: [raw],
+      startIdx: i,
+      endIdx: i,
+    });
+    i++;
+  }
+  return units;
+}
+
+function matchOrderedUnitIndices(
+  units: readonly MemoryDocUnit[],
+  targetUnits: readonly MemoryDocUnit[],
+): number[] | null {
+  const indices: number[] = [];
+  let cursor = 0;
+  for (const target of targetUnits) {
+    let found = -1;
+    for (let i = cursor; i < units.length; i++) {
+      const candidate = units[i]!;
+      if (candidate.key === target.key || (target.isStandardHeader && candidate.isStandardHeader)) {
+        found = i;
+        break;
+      }
+    }
+    if (found < 0) return null;
+    indices.push(found);
+    cursor = found + 1;
+  }
+  return indices;
+}
+
+function hasOrderedBaseline(text: string, base: string): boolean {
+  if (!base) return true;
+  const baseUnits = tokenizeMemoryDocument(splitMemoryLines(base));
+  if (baseUnits.length === 0) return true;
+  const textUnits = tokenizeMemoryDocument(splitMemoryLines(text));
+  return matchOrderedUnitIndices(textUnits, baseUnits) !== null;
+}
+
+function extractPeerAdditionsFromBaseline(base: string, remote: string): string {
+  if (!remote) return '';
+  if (!base) return remote;
+  const baseUnits = tokenizeMemoryDocument(splitMemoryLines(base));
+  if (baseUnits.length === 0) return remote;
+  const remoteLines = splitMemoryLines(remote);
+  const remoteUnits = tokenizeMemoryDocument(remoteLines);
+  const remotePos = matchOrderedUnitIndices(remoteUnits, baseUnits);
+  if (!remotePos) {
+    const baseMatch = findMemoryBlockMatch(remote, base);
+    return baseMatch ? [baseMatch.prefix, baseMatch.suffix].filter(Boolean).join('\n\n') : remote;
+  }
+  const blocks: string[] = [];
+  for (let slot = 0; slot <= baseUnits.length; slot++) {
+    const start = slot === 0 ? 0 : remoteUnits[remotePos[slot - 1]!]!.endIdx + 1;
+    const end = slot === baseUnits.length ? remoteLines.length : remoteUnits[remotePos[slot]!]!.startIdx;
+    const part = remoteLines.slice(start, end).join('\n').trim();
+    if (part) blocks.push(part);
+  }
+  return blocks.join('\n\n');
+}
+
+function countUnitKeys(units: readonly MemoryDocUnit[]): Map<string, number> {
+  const counts = new Map<string, number>();
+  for (const u of units) {
+    counts.set(u.key, (counts.get(u.key) ?? 0) + 1);
+  }
+  return counts;
+}
+
+function isSerializedUnitKey(entry: string): boolean {
+  if (!entry.startsWith('[')) return false;
+  try {
+    const parsed = JSON.parse(entry) as unknown;
+    return (
+      Array.isArray(parsed)
+      && parsed.length === 3
+      && Array.isArray(parsed[0])
+      && parsed[0].every((h: unknown) => typeof h === 'string')
+      && (parsed[1] === 'heading' || parsed[1] === 'fence' || parsed[1] === 'line')
+      && typeof parsed[2] === 'string'
+    );
+  } catch {
+    return false;
+  }
+}
+
+function normalizeDismissedUnitKeys(entries: readonly string[] | undefined): string[] {
+  if (!entries || entries.length === 0) return [];
+  const out: string[] = [];
+  for (const entry of entries) {
+    if (!entry.trim()) continue;
+    if (isSerializedUnitKey(entry)) {
+      out.push(entry);
+    } else {
+      for (const u of tokenizeMemoryDocument(splitMemoryLines(entry))) {
+        out.push(u.key);
+      }
+    }
+  }
+  return out;
+}
+
+function stripUnitOccurrencesFromText(
+  text: string,
+  countsToStrip: ReadonlyMap<string, number>,
+): string {
+  if (!text || countsToStrip.size === 0) return text;
+  const lines = splitMemoryLines(text);
+  const units = tokenizeMemoryDocument(lines);
+  if (units.length === 0) return text;
+  const remaining = new Map(countsToStrip);
+  const surviving: MemoryDocUnit[] = [];
+  for (const u of units) {
+    const count = remaining.get(u.key) ?? 0;
+    if (count > 0) {
+      remaining.set(u.key, count - 1);
+    } else {
+      surviving.push(u);
+    }
+  }
+  if (surviving.length === units.length) return text;
+  if (surviving.length === 0) return '';
+  const out: string[] = [];
+  for (let i = 0; i < surviving.length; i++) {
+    const u = surviving[i]!;
+    if (i > 0) {
+      const prev = surviving[i - 1]!;
+      const hadBlankBetween = lines.slice(prev.endIdx + 1, u.startIdx).some(l => l.trim() === '');
+      if (hadBlankBetween) out.push('');
+    }
+    out.push(...u.lines);
+  }
+  return out.join('\n') + (text.endsWith('\n') ? '\n' : '');
+}
+
+function computeTentativePeerCounts(reconciled: RecoveredMemoryReconcile): Map<string, number> {
+  const counts = new Map<string, number>();
+  if (!reconciled.installedRemote) return counts;
+  const recCounts = countUnitKeys(tokenizeMemoryDocument(splitMemoryLines(reconciled.reconciledText)));
+  const baseLocalCounts = countUnitKeys(tokenizeMemoryDocument(splitMemoryLines(reconciled.localBeforeReconcile)));
+  for (const [key, recCount] of recCounts) {
+    const added = recCount - (baseLocalCounts.get(key) ?? 0);
+    if (added > 0) counts.set(key, added);
+  }
+  return counts;
+}
+
+function hasUnseenUnitOccurrences(targetText: string, candidateText: string): boolean {
+  if (!candidateText) return false;
+  const candidateCounts = countUnitKeys(tokenizeMemoryDocument(splitMemoryLines(candidateText)));
+  if (candidateCounts.size === 0) return false;
+  const targetCounts = countUnitKeys(tokenizeMemoryDocument(splitMemoryLines(targetText)));
+  for (const [key, count] of candidateCounts) {
+    if (count > (targetCounts.get(key) ?? 0)) return true;
+  }
+  return false;
+}
+
+function hasUnseenPositionalPeerUnits(
+  currentText: string,
+  positionalBaseText: string,
+  positionalRemoteText: string,
+): boolean {
+  const baseCounts = countUnitKeys(tokenizeMemoryDocument(splitMemoryLines(positionalBaseText)));
+  const remoteCounts = countUnitKeys(tokenizeMemoryDocument(splitMemoryLines(positionalRemoteText)));
+  const currentCounts = countUnitKeys(tokenizeMemoryDocument(splitMemoryLines(currentText)));
+  for (const [key, remoteCount] of remoteCounts) {
+    const baseCount = baseCounts.get(key) ?? 0;
+    if (remoteCount > baseCount && (currentCounts.get(key) ?? 0) < remoteCount) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Reconciles a recovery memory snapshot (`reconciled` metadata recorded when
+ * `reconcileLocalEditWithRemote()` wrote tentative peer text onto disk) against the
+ * current disk text (`localText`) and latest cloud text (`remoteText`):
+ * - Uses heading-context-qualified, multiplicity-preserving unit matching so partial peer
+ *   removals, edits, and dismissals consume each occurrence once without touching identical
+ *   rules in unrelated Markdown sections or duplicating surviving peer rules.
+ * - Deduplicates overlapping blocks in both directions (e.g. `NEW|MINE` vs `MINE` and
+ *   `OLD|EXTRA|PEER` vs `PEER|MINE`).
+ */
 function reconcileRecoveredMemoryConflict(
   reconciled: RecoveredMemoryReconcile,
   localText: string,
@@ -207,16 +500,17 @@ function reconcileRecoveredMemoryConflict(
 ): {
   combined: string;
   unseenRemote: string;
+  userLocal: string;
   nextReconciled: RecoveredMemoryReconcile | null;
 } {
   if (localText === '') {
-    return { combined: '', unseenRemote: '', nextReconciled: null };
+    return { combined: '', unseenRemote: '', userLocal: '', nextReconciled: null };
   }
   const incMatch =
     reconciled.reconciledText
     && reconciled.installedRemote !== ''
     && (!reconciled.dismissedRemote || reconciled.dismissedRemote.length === 0)
-    && (reconciled.sharedBase === undefined || !containsMemoryBlock(remoteText, reconciled.sharedBase))
+    && (reconciled.sharedBase === undefined || !hasOrderedBaseline(remoteText, reconciled.sharedBase))
       ? findMemoryBlockMatch(remoteText, reconciled.reconciledText)
       : null;
   if (incMatch) {
@@ -226,6 +520,7 @@ function reconcileRecoveredMemoryConflict(
       return {
         combined: extraRemote ? remoteText : localText,
         unseenRemote: extraRemote,
+        userLocal: reconciled.localBeforeReconcile || localText,
         nextReconciled: null,
       };
     }
@@ -233,47 +528,43 @@ function reconcileRecoveredMemoryConflict(
     return {
       combined,
       unseenRemote: independentRemote,
+      userLocal: localText,
       nextReconciled: null,
     };
   }
 
-  const installedLines = reconciled.installedRemote
-    ? splitMemoryLines(reconciled.installedRemote).map(line => line.trim()).filter(Boolean)
-    : [];
-  const newlyDismissed: string[] = [];
-  if (reconciled.installedRemote && localText !== reconciled.reconciledText) {
-    let survivingInstalledLine = false;
-    for (const line of installedLines) {
-      if (containsMemoryBlock(localText, line)) {
-        survivingInstalledLine = true;
-      } else if (!containsMemoryBlock(reconciled.localBeforeReconcile, line)) {
-        newlyDismissed.push(line);
-      }
-    }
-    if (!survivingInstalledLine && !containsMemoryBlock(localText, reconciled.installedRemote)) {
-      newlyDismissed.unshift(reconciled.installedRemote.trim());
-    }
-  }
-  const userRemovedOrEditedInstalledPeer = newlyDismissed.length > 0;
-  const allDismissed: string[] = [];
-  for (const item of [...(reconciled.dismissedRemote ?? []), ...newlyDismissed]) {
-    const trimmed = item.trim();
-    if (trimmed && !allDismissed.includes(trimmed)) allDismissed.push(trimmed);
-  }
-
+  const newlyDismissedKeys: string[] = [];
+  const stripFromLocalCounts = new Map<string, number>();
   let userLocal = localText;
   if (localText === reconciled.reconciledText && reconciled.localBeforeReconcile) {
     userLocal = reconciled.localBeforeReconcile;
-  } else if (
-    !userRemovedOrEditedInstalledPeer
-    && reconciled.installedRemote
-    && !containsMemoryBlock(reconciled.localBeforeReconcile, reconciled.installedRemote)
-  ) {
-    const installedMatch = findMemoryBlockMatch(localText, reconciled.installedRemote);
-    if (installedMatch) {
-      userLocal = [installedMatch.prefix, installedMatch.suffix].filter(Boolean).join('\n\n');
+  } else if (reconciled.installedRemote) {
+    const recCounts = countUnitKeys(tokenizeMemoryDocument(splitMemoryLines(reconciled.reconciledText)));
+    const baseLocalCounts = countUnitKeys(tokenizeMemoryDocument(splitMemoryLines(reconciled.localBeforeReconcile)));
+    const curLocalCounts = countUnitKeys(tokenizeMemoryDocument(splitMemoryLines(localText)));
+    for (const [key, recCount] of recCounts) {
+      const baseCount = baseLocalCounts.get(key) ?? 0;
+      const addedPeer = Math.max(0, recCount - baseCount);
+      if (addedPeer === 0) continue;
+      const curCount = curLocalCounts.get(key) ?? 0;
+      const dismissedCount = Math.min(addedPeer, Math.max(0, recCount - curCount));
+      const survivingTentative = Math.min(addedPeer - dismissedCount, curCount);
+      for (let d = 0; d < dismissedCount; d++) {
+        newlyDismissedKeys.push(key);
+      }
+      if (survivingTentative > 0) {
+        stripFromLocalCounts.set(key, survivingTentative);
+      }
+    }
+    if (stripFromLocalCounts.size > 0) {
+      userLocal = stripUnitOccurrencesFromText(localText, stripFromLocalCounts);
     }
   }
+
+  const allDismissedKeys = [
+    ...normalizeDismissedUnitKeys(reconciled.dismissedRemote),
+    ...newlyDismissedKeys,
+  ];
 
   let latestPeer = '';
   if (remoteText !== '') {
@@ -304,94 +595,36 @@ function reconcileRecoveredMemoryConflict(
     }
   }
 
-  if (allDismissed.length > 0 && latestPeer) {
-    // Strip any previously installed peer blocks or individual lines the user already saw and
-    // explicitly removed or edited, while preserving genuinely new peer additions or replacements.
-    for (const dismissed of allDismissed) {
-      if (!latestPeer) break;
-      if (latestPeer.trim() === dismissed) {
-        latestPeer = '';
-        break;
-      }
-      const dismissedMatch = findMemoryBlockMatch(latestPeer, dismissed);
-      if (dismissedMatch) {
-        latestPeer = [dismissedMatch.prefix, dismissedMatch.suffix].filter(Boolean).join('\n\n');
-      }
+  if (allDismissedKeys.length > 0 && latestPeer) {
+    // Strip each dismissed peer occurrence AT MOST ONCE within its exact heading context,
+    // preserving identical rules added under other headings or new peer duplicates.
+    const dismissedCounts = new Map<string, number>();
+    for (const key of allDismissedKeys) {
+      dismissedCounts.set(key, (dismissedCounts.get(key) ?? 0) + 1);
     }
+    latestPeer = stripUnitOccurrencesFromText(latestPeer, dismissedCounts);
   }
 
   const { combined, independentRemote } = combineRemoteAndLocalMemory(latestPeer, userLocal);
   let unseenRemote = '';
   if (independentRemote) {
-    const installedMatch =
-      reconciled.installedRemote && containsMemoryBlock(localText, reconciled.installedRemote)
-        ? findMemoryBlockMatch(independentRemote, reconciled.installedRemote)
-        : null;
-    unseenRemote = installedMatch
-      ? [installedMatch.prefix, installedMatch.suffix]
-          .filter(Boolean)
-          .filter(part => !containsMemoryBlock(localText, part))
-          .join('\n\n')
-      : (!containsMemoryBlock(localText, independentRemote) ? independentRemote : '');
+    const localCounts = countUnitKeys(tokenizeMemoryDocument(splitMemoryLines(localText)));
+    unseenRemote = stripUnitOccurrencesFromText(independentRemote, localCounts);
   }
 
   const nextReconciled: RecoveredMemoryReconcile | null =
-    independentRemote || allDismissed.length > 0
+    independentRemote || allDismissedKeys.length > 0
       ? {
           anchorMemory: remoteText,
           ...(reconciled.sharedBase !== undefined ? { sharedBase: reconciled.sharedBase } : {}),
           installedRemote: independentRemote,
-          ...(allDismissed.length > 0 ? { dismissedRemote: allDismissed } : {}),
+          ...(allDismissedKeys.length > 0 ? { dismissedRemote: allDismissedKeys } : {}),
           ...(reconciled.acceptedLocal ? { acceptedLocal: reconciled.acceptedLocal } : {}),
           localBeforeReconcile: userLocal,
           reconciledText: combined,
         }
       : null;
-  return { combined, unseenRemote, nextReconciled };
-}
-
-function splitMemoryLines(text: string): string[] {
-  return text.replace(/^\uFEFF/, '').replace(/\r\n?/g, '\n').replace(/\n$/, '').split('\n');
-}
-
-function matchOrderedLineIndices(lines: string[], targetLines: string[]): number[] | null {
-  const indices: number[] = [];
-  let cursor = 0;
-  for (const target of targetLines) {
-    const normTarget = target.trim();
-    let found = -1;
-    for (let i = cursor; i < lines.length; i++) {
-      if (lines[i]!.trim() === normTarget) {
-        found = i;
-        break;
-      }
-    }
-    if (found < 0) return null;
-    indices.push(found);
-    cursor = found + 1;
-  }
-  return indices;
-}
-
-function extractPeerAdditionsFromBaseline(base: string, remote: string): string {
-  if (!remote) return '';
-  if (!base) return remote;
-  const baseAnchors = splitMemoryLines(base).filter(line => line.trim() !== '');
-  if (baseAnchors.length === 0) return remote;
-  const remoteLines = splitMemoryLines(remote);
-  const remotePos = matchOrderedLineIndices(remoteLines, baseAnchors);
-  if (!remotePos) {
-    const baseMatch = findMemoryBlockMatch(remote, base);
-    return baseMatch ? [baseMatch.prefix, baseMatch.suffix].filter(Boolean).join('\n\n') : remote;
-  }
-  const blocks: string[] = [];
-  for (let slot = 0; slot <= baseAnchors.length; slot++) {
-    const start = slot === 0 ? 0 : remotePos[slot - 1]! + 1;
-    const end = slot === baseAnchors.length ? remoteLines.length : remotePos[slot]!;
-    const part = remoteLines.slice(start, end).join('\n').trim();
-    if (part) blocks.push(part);
-  }
-  return blocks.join('\n\n');
+  return { combined, unseenRemote, userLocal, nextReconciled };
 }
 
 function computeLineLcsPairs(a: readonly string[], b: readonly string[]): Array<{ l: number; r: number }> {
@@ -459,83 +692,13 @@ function computeLineLcsPairs(a: readonly string[], b: readonly string[]): Array<
   return pairs;
 }
 
-interface SlotUnit {
-  key: string;
-  lines: string[];
-  startIdx: number;
-  endIdx: number;
-}
-
-function tokenizeMemorySlotUnits(slice: string[]): SlotUnit[] {
-  const units: SlotUnit[] = [];
-  const headingStack: Array<{ level: number; text: string }> = [];
-  const currentContext = () => headingStack.map(h => h.text).join('\0');
-  let i = 0;
-  while (i < slice.length) {
-    const raw = slice[i]!;
-    const trimmed = raw.trim();
-    if (!trimmed) {
-      i++;
-      continue;
-    }
-    const fenceMatch = /^( {0,3})(`{3,}|~{3,})/.exec(raw);
-    if (fenceMatch) {
-      const fenceChar = fenceMatch[2]![0]!;
-      const fenceLen = fenceMatch[2]!.length;
-      const startIdx = i;
-      const blockLines: string[] = [raw];
-      i++;
-      while (i < slice.length) {
-        const line = slice[i]!;
-        blockLines.push(line);
-        const closeRe = new RegExp(`^ {0,3}${fenceChar}{${fenceLen},}[ \\t]*$`);
-        if (closeRe.test(line)) {
-          i++;
-          break;
-        }
-        i++;
-      }
-      units.push({
-        key: `${currentContext()}\0FENCE\0${blockLines.map(l => l.trimEnd()).join('\n')}`,
-        lines: blockLines,
-        startIdx,
-        endIdx: i - 1,
-      });
-      continue;
-    }
-    const headingMatch = /^ {0,3}(#{1,6})[ \t]+(.+?)[ \t]*#*$/.exec(raw);
-    if (headingMatch) {
-      const level = headingMatch[1]!.length;
-      while (headingStack.length > 0 && headingStack[headingStack.length - 1]!.level >= level) {
-        headingStack.pop();
-      }
-      headingStack.push({ level, text: `${'#'.repeat(level)} ${headingMatch[2]!.trim()}` });
-      units.push({
-        key: `${currentContext()}\0HEADING`,
-        lines: [raw],
-        startIdx: i,
-        endIdx: i,
-      });
-      i++;
-      continue;
-    }
-    units.push({
-      key: `${currentContext()}\0${raw.trimEnd()}`,
-      lines: [raw],
-      startIdx: i,
-      endIdx: i,
-    });
-    i++;
-  }
-  return units;
-}
-
 function mergeAlignedMemorySlot(
   lSlice: string[],
   rSlice: string[],
+  lUnits: MemoryDocUnit[],
+  rUnits: MemoryDocUnit[],
+  inheritedContext: string,
 ): { lines: string[]; addedRemote: string[] } {
-  const lUnits = tokenizeMemorySlotUnits(lSlice);
-  const rUnits = tokenizeMemorySlotUnits(rSlice);
   if (rUnits.length === 0) return { lines: lSlice, addedRemote: [] };
   if (lUnits.length === 0) {
     return {
@@ -550,15 +713,40 @@ function mergeAlignedMemorySlot(
   );
   const out: string[] = [];
   const addedRemote: string[] = [];
-  const pushWithSeparator = (seg: string[], needsLeadingBlank: boolean) => {
-    const trimmedSeg = [...seg];
+  let prevEndedWithFence = false;
+  const pushSegment = (
+    slice: string[],
+    units: MemoryDocUnit[],
+    fromIdx: number,
+    toIdx: number,
+    rawStartLimit: number,
+  ) => {
+    if (fromIdx >= toIdx) return;
+    const firstUnit = units[fromIdx]!;
+    const lastUnit = units[toIdx - 1]!;
+    const segStart = Math.max(rawStartLimit, firstUnit.startIdx);
+    const hasLeadingBlank =
+      firstUnit.startIdx > rawStartLimit && slice[firstUnit.startIdx - 1]!.trim() === '';
+    const needsStructuralBlank =
+      out.length > 0
+      && out[out.length - 1] !== ''
+      && (prevEndedWithFence || firstUnit.isFence || firstUnit.isHeading);
+    const trimmedSeg = slice.slice(segStart, lastUnit.endIdx + 1);
     while (trimmedSeg.length > 0 && trimmedSeg[0]!.trim() === '') trimmedSeg.shift();
     while (trimmedSeg.length > 0 && trimmedSeg[trimmedSeg.length - 1]!.trim() === '') trimmedSeg.pop();
     if (trimmedSeg.length === 0) return;
-    if (needsLeadingBlank && (out.length === 0 || out[out.length - 1] !== '')) {
+    if ((hasLeadingBlank || needsStructuralBlank) && (out.length === 0 || out[out.length - 1] !== '')) {
       out.push('');
     }
     out.push(...trimmedSeg);
+    prevEndedWithFence = lastUnit.isFence;
+  };
+  const findHeadingChangeOffset = (units: MemoryDocUnit[], from: number, to: number, ctx: string): number => {
+    for (let idx = from; idx < to; idx++) {
+      const u = units[idx]!;
+      if (u.isHeading || u.contextAfter !== ctx) return idx;
+    }
+    return to;
   };
 
   for (let k = 0; k <= pairs.length; k++) {
@@ -568,39 +756,50 @@ function mergeAlignedMemorySlot(
     const rUnitTo = k === pairs.length ? rUnits.length : pairs[k]!.r;
 
     const lRawStart = k === 0 ? 0 : lUnits[pairs[k - 1]!.l]!.endIdx + 1;
-    const lRawEnd = k === pairs.length ? lSlice.length : lUnits[pairs[k]!.l]!.startIdx;
     const rRawStart = k === 0 ? 0 : rUnits[pairs[k - 1]!.r]!.endIdx + 1;
-    const rRawEnd = k === pairs.length ? rSlice.length : rUnits[pairs[k]!.r]!.startIdx;
+    const gapContext = k === 0 ? inheritedContext : lUnits[pairs[k - 1]!.l]!.contextAfter;
 
-    const lSeg = lSlice.slice(lRawStart, lRawEnd);
-    const rSeg = rSlice.slice(rRawStart, rRawEnd);
-    const lHasLeadingBlank = lSeg.length > 0 && lSeg[0]!.trim() === '';
-    const rHasLeadingBlank = rSeg.length > 0 && rSeg[0]!.trim() === '';
+    const lSplit = findHeadingChangeOffset(lUnits, lUnitFrom, lUnitTo, gapContext);
+    const rSplit = findHeadingChangeOffset(rUnits, rUnitFrom, rUnitTo, gapContext);
 
-    if (lUnitFrom < lUnitTo) {
-      pushWithSeparator(lSeg, lHasLeadingBlank);
-    }
-    if (rUnitFrom < rUnitTo) {
-      pushWithSeparator(rSeg, rHasLeadingBlank);
+    if (lSplit < lUnitTo && rSplit > rUnitFrom) {
+      // Local introduced a new heading section while remote added rules under the inherited
+      // heading context: emit inherited-context additions first so peer rules stay under
+      // their original heading before the newly introduced local section.
+      pushSegment(lSlice, lUnits, lUnitFrom, lSplit, lRawStart);
+      pushSegment(rSlice, rUnits, rUnitFrom, rSplit, rRawStart);
+      pushSegment(lSlice, lUnits, lSplit, lUnitTo, lSplit === lUnitFrom ? lRawStart : lUnits[lSplit - 1]!.endIdx + 1);
+      pushSegment(rSlice, rUnits, rSplit, rUnitTo, rUnits[rSplit - 1]!.endIdx + 1);
       addedRemote.push(rUnits.slice(rUnitFrom, rUnitTo).flatMap(u => u.lines).join('\n'));
+    } else {
+      if (lUnitFrom < lUnitTo) {
+        pushSegment(lSlice, lUnits, lUnitFrom, lUnitTo, lRawStart);
+      }
+      if (rUnitFrom < rUnitTo) {
+        pushSegment(rSlice, rUnits, rUnitFrom, rUnitTo, rRawStart);
+        addedRemote.push(rUnits.slice(rUnitFrom, rUnitTo).flatMap(u => u.lines).join('\n'));
+      }
     }
 
     if (k < pairs.length) {
-      const lAnchorStart = lUnits[pairs[k]!.l]!.startIdx;
-      const rAnchorStart = rUnits[pairs[k]!.r]!.startIdx;
+      const lAnchor = lUnits[pairs[k]!.l]!;
+      const rAnchor = rUnits[pairs[k]!.r]!;
       const anchorNeedsBlank =
-        (lAnchorStart > 0 && lSlice[lAnchorStart - 1]!.trim() === '')
-        || (rAnchorStart > 0 && rSlice[rAnchorStart - 1]!.trim() === '');
+        (lAnchor.startIdx > 0 && lSlice[lAnchor.startIdx - 1]!.trim() === '')
+        || (rAnchor.startIdx > 0 && rSlice[rAnchor.startIdx - 1]!.trim() === '')
+        || (out.length > 0 && out[out.length - 1] !== '' && (prevEndedWithFence || lAnchor.isFence));
       if (anchorNeedsBlank && (out.length === 0 || out[out.length - 1] !== '')) {
         out.push('');
       }
-      out.push(...lUnits[pairs[k]!.l]!.lines);
+      out.push(...lAnchor.lines);
+      prevEndedWithFence = lAnchor.isFence;
     } else {
       const trailingBlank =
         (lSlice.length > 0 && lSlice[lSlice.length - 1]!.trim() === '')
         || (rSlice.length > 0 && rSlice[rSlice.length - 1]!.trim() === '');
       if (trailingBlank && out.length > 0 && out[out.length - 1] !== '') {
         out.push('');
+        prevEndedWithFence = false;
       }
     }
   }
@@ -610,9 +809,8 @@ function mergeAlignedMemorySlot(
 /**
  * Merges independent additions made on both sides on top of an established shared memory
  * baseline `b` (such as concurrent `Memory.add()` calls on two devices or a pull followed
- * by another peer append), using ordered line-subsequence matching, per-slot LCS alignment,
- * and whole-value containment checks so shared rules, ordering, and repeated Markdown
- * structure are all preserved cleanly.
+ * by another peer append), tokenizing complete documents first so fenced code blocks stay
+ * atomic, heading contexts stay intact, and meaningful indentation is preserved.
  */
 function mergeConcurrentMemoryAdditions(
   base: string,
@@ -621,18 +819,20 @@ function mergeConcurrentMemoryAdditions(
 ): { combined: string; independentRemote: string } | null {
   const localLines = splitMemoryLines(local);
   const remoteLines = splitMemoryLines(remote);
-  let baseAnchors = base !== '' ? splitMemoryLines(base).filter(line => line.trim() !== '') : [];
+  const localUnits = tokenizeMemoryDocument(localLines);
+  const remoteUnits = tokenizeMemoryDocument(remoteLines);
+  let baseUnits = base !== '' ? tokenizeMemoryDocument(splitMemoryLines(base)) : [];
 
   // When starting from empty memory and both sides created standard `# Papilot memory` documents
   // (requiring an EXACT header-line match, never a prefix like `# Papilot memory rules`), use the
-  // shared header line as the single ordered anchor so overlapping rules align cleanly.
+  // canonical header unit as the single ordered anchor so overlapping rules align cleanly.
   const MEMORY_HEADER = '# Papilot memory';
   if (
-    baseAnchors.length === 0
-    && localLines.find(line => line.trim() !== '')?.trim() === MEMORY_HEADER
-    && remoteLines.find(line => line.trim() !== '')?.trim() === MEMORY_HEADER
+    baseUnits.length === 0
+    && localUnits[0]?.isStandardHeader
+    && remoteUnits[0]?.isStandardHeader
   ) {
-    baseAnchors = [MEMORY_HEADER];
+    baseUnits = tokenizeMemoryDocument([MEMORY_HEADER]);
   }
 
   // Check whole-value containment first so overlapping additions like `A|B` vs `A|B|C` never duplicate `B`.
@@ -641,7 +841,7 @@ function mergeConcurrentMemoryAdditions(
   }
   if (containsMemoryBlock(remote, local)) {
     const localRetainsBase =
-      baseAnchors.length === 0 || matchOrderedLineIndices(localLines, baseAnchors) !== null;
+      baseUnits.length === 0 || matchOrderedUnitIndices(localUnits, baseUnits) !== null;
     if (localRetainsBase) {
       const match = findMemoryBlockMatch(remote, local);
       const independentRemote = match
@@ -651,9 +851,9 @@ function mergeConcurrentMemoryAdditions(
     }
   }
 
-  if (baseAnchors.length > 0) {
-    const localPos = matchOrderedLineIndices(localLines, baseAnchors);
-    const remotePos = matchOrderedLineIndices(remoteLines, baseAnchors);
+  if (baseUnits.length > 0) {
+    const localPos = matchOrderedUnitIndices(localUnits, baseUnits);
+    const remotePos = matchOrderedUnitIndices(remoteUnits, baseUnits);
     if (!localPos || !remotePos) {
       return null;
     }
@@ -661,20 +861,42 @@ function mergeConcurrentMemoryAdditions(
     const outLines: string[] = [];
     const addedRemoteBlocks: string[] = [];
 
-    for (let slot = 0; slot <= baseAnchors.length; slot++) {
-      const lStart = slot === 0 ? 0 : localPos[slot - 1]! + 1;
-      const lEnd = slot === baseAnchors.length ? localLines.length : localPos[slot]!;
-      const rStart = slot === 0 ? 0 : remotePos[slot - 1]! + 1;
-      const rEnd = slot === baseAnchors.length ? remoteLines.length : remotePos[slot]!;
+    for (let slot = 0; slot <= baseUnits.length; slot++) {
+      const lUnitStart = slot === 0 ? 0 : localPos[slot - 1]! + 1;
+      const lUnitEnd = slot === baseUnits.length ? localUnits.length : localPos[slot]!;
+      const rUnitStart = slot === 0 ? 0 : remotePos[slot - 1]! + 1;
+      const rUnitEnd = slot === baseUnits.length ? remoteUnits.length : remotePos[slot]!;
+
+      const lStart = slot === 0 ? 0 : localUnits[localPos[slot - 1]!]!.endIdx + 1;
+      const lEnd = slot === baseUnits.length ? localLines.length : localUnits[localPos[slot]!]!.startIdx;
+      const rStart = slot === 0 ? 0 : remoteUnits[remotePos[slot - 1]!]!.endIdx + 1;
+      const rEnd = slot === baseUnits.length ? remoteLines.length : remoteUnits[remotePos[slot]!]!.startIdx;
+
       const lSlice = localLines.slice(lStart, lEnd);
       const rSlice = remoteLines.slice(rStart, rEnd);
+      const lSlotUnits = localUnits.slice(lUnitStart, lUnitEnd).map(u => ({
+        ...u,
+        startIdx: u.startIdx - lStart,
+        endIdx: u.endIdx - lStart,
+      }));
+      const rSlotUnits = remoteUnits.slice(rUnitStart, rUnitEnd).map(u => ({
+        ...u,
+        startIdx: u.startIdx - rStart,
+        endIdx: u.endIdx - rStart,
+      }));
+      const inheritedContext = slot === 0 ? '[]' : baseUnits[slot - 1]!.contextAfter;
 
-      const mergedSlot = mergeAlignedMemorySlot(lSlice, rSlice);
+      const mergedSlot = mergeAlignedMemorySlot(lSlice, rSlice, lSlotUnits, rSlotUnits, inheritedContext);
       outLines.push(...mergedSlot.lines);
       addedRemoteBlocks.push(...mergedSlot.addedRemote);
 
-      if (slot < baseAnchors.length) {
-        outLines.push(baseAnchors[slot]!);
+      if (slot < baseUnits.length) {
+        const anchorUnit = baseUnits[slot]!;
+        if (anchorUnit.isStandardHeader) {
+          outLines.push(MEMORY_HEADER);
+        } else {
+          outLines.push(...localUnits[localPos[slot]!]!.lines);
+        }
       }
     }
 
@@ -1597,6 +1819,8 @@ export class SettingsSyncService {
             cloudAccepted?: unknown;
             baselineText?: unknown;
             remoteContribution?: unknown;
+            positionalBaseText?: unknown;
+            positionalRemoteText?: unknown;
             replacedSharedBaseline?: unknown;
             reconciled?: unknown;
             clearGeneration?: unknown;
@@ -1659,6 +1883,12 @@ export class SettingsSyncService {
             provenance,
             ...(typeof rec.baselineText === 'string' ? { baselineText: rec.baselineText } : {}),
             ...(typeof rec.remoteContribution === 'string' ? { remoteContribution: rec.remoteContribution } : {}),
+            ...(typeof rec.positionalBaseText === 'string' && sanitizeMemoryText(rec.positionalBaseText) !== undefined
+              ? { positionalBaseText: rec.positionalBaseText }
+              : {}),
+            ...(typeof rec.positionalRemoteText === 'string' && sanitizeMemoryText(rec.positionalRemoteText) !== undefined
+              ? { positionalRemoteText: rec.positionalRemoteText }
+              : {}),
             ...(rec.replacedSharedBaseline === true ? { replacedSharedBaseline: true } : {}),
             ...(reconciled ? { reconciled } : {}),
             ...(typeof rec.clearGeneration === 'number' && Number.isInteger(rec.clearGeneration) && rec.clearGeneration >= 0
@@ -1945,6 +2175,8 @@ export class SettingsSyncService {
       provenance?: 'cloud-accepted' | 'local-merge';
       baselineText?: string;
       remoteContribution?: string;
+      positionalBaseText?: string;
+      positionalRemoteText?: string;
       reconciled?: RecoveredMemoryReconcile;
       accountId?: string;
     },
@@ -1964,6 +2196,8 @@ export class SettingsSyncService {
           provenance: options?.provenance ?? 'cloud-accepted',
           ...(options?.baselineText !== undefined ? { baselineText: options.baselineText } : {}),
           ...(options?.remoteContribution !== undefined ? { remoteContribution: options.remoteContribution } : {}),
+          ...(options?.positionalBaseText !== undefined ? { positionalBaseText: options.positionalBaseText } : {}),
+          ...(options?.positionalRemoteText !== undefined ? { positionalRemoteText: options.positionalRemoteText } : {}),
           ...(options?.reconciled ? { reconciled: { ...options.reconciled } } : {}),
           ...(options?.accountId ? { accountId: options.accountId } : {}),
         };
@@ -2904,6 +3138,8 @@ export class SettingsSyncService {
     partialWriteScopes?: Set<SnapshotScopeKey>,
     initialMergeRemoteMemory?: string,
     recoveredMemoryReconcile?: RecoveredMemoryReconcile,
+    positionalBaseText?: string,
+    positionalRemoteText?: string,
   ): { serverChanged: boolean; hasInterveningLocalEdits: boolean } {
     let serverChanged = false;
     let hasInterveningLocalEdits = false;
@@ -2965,17 +3201,49 @@ export class SettingsSyncService {
       const acceptedReconciledMeta = recoveredMemoryReconcile
         ? {
             ...recoveredMemoryReconcile,
-            ...(recoveredMemoryReconcile.localBeforeReconcile
-              ? { acceptedLocal: recoveredMemoryReconcile.localBeforeReconcile }
-              : {}),
+            ...(recoveredMemoryReconcile.acceptedLocal !== undefined
+              ? { acceptedLocal: recoveredMemoryReconcile.acceptedLocal }
+              : recoveredMemoryReconcile.localBeforeReconcile
+                ? { acceptedLocal: recoveredMemoryReconcile.localBeforeReconcile }
+                : {}),
           }
         : undefined;
+      const hasPositionalMeta = positionalBaseText !== undefined && positionalRemoteText !== undefined;
+      const positionalFields = hasPositionalMeta
+        ? { positionalBaseText, positionalRemoteText }
+        : {};
       const hadIndependentRemoteContribution = Boolean(
-        initialMergeRemoteMemory
-        && prePutLocal.memory.ok
-        && prePutLocal.memory.value !== initialMergeRemoteMemory
-        && !containsMemoryBlock(prePutLocal.memory.value, initialMergeRemoteMemory),
+        prePutLocal.memory.ok
+        && (
+          (hasPositionalMeta && hasUnseenPositionalPeerUnits(prePutLocal.memory.value, positionalBaseText!, positionalRemoteText!))
+          || (
+            initialMergeRemoteMemory
+            && prePutLocal.memory.value !== initialMergeRemoteMemory
+            && (
+              !containsMemoryBlock(prePutLocal.memory.value, initialMergeRemoteMemory)
+              || hasUnseenUnitOccurrences(prePutLocal.memory.value, accepted.memory)
+            )
+          )
+        ),
       );
+      const removedPeerCounts = new Map<string, number>();
+      if (recoveredMemoryReconcile?.installedRemote) {
+        const tentativePeerCounts = computeTentativePeerCounts(recoveredMemoryReconcile);
+        const acceptedCounts = countUnitKeys(tokenizeMemoryDocument(splitMemoryLines(accepted.memory)));
+        for (const [key, peerCount] of tentativePeerCounts) {
+          const acceptedCount = acceptedCounts.get(key) ?? 0;
+          const missing = Math.max(0, peerCount - acceptedCount);
+          if (missing > 0) removedPeerCounts.set(key, missing);
+        }
+      }
+      const textContainsRemovedPeer = (text: string): boolean => {
+        if (removedPeerCounts.size === 0) return false;
+        const textCounts = countUnitKeys(tokenizeMemoryDocument(splitMemoryLines(text)));
+        for (const key of removedPeerCounts.keys()) {
+          if ((textCounts.get(key) ?? 0) > 0) return true;
+        }
+        return false;
+      };
       const currentMemory = this.readLocalMemory();
       if (!currentMemory.ok) {
         warnings?.push(currentMemory.error);
@@ -2988,6 +3256,7 @@ export class SettingsSyncService {
             ...(hadIndependentRemoteContribution && initialMergeRemoteMemory
               ? { remoteContribution: initialMergeRemoteMemory }
               : {}),
+            ...positionalFields,
             ...(acceptedReconciledMeta ? { reconciled: { ...acceptedReconciledMeta } } : {}),
           };
           partialWriteScopes?.add('memory');
@@ -2996,50 +3265,39 @@ export class SettingsSyncService {
         warnings?.push(prePutLocal.memory.error);
         skippedScopes.add('memory');
       } else if (currentMemory.value !== prePutLocal.memory.value) {
-        // If a recovery retry removed or replaced previously installed tentative peer text
-        // (`recoveredMemoryReconcile.installedRemote`) while the user appended/edited disk during
-        // Attempt 2, strip the removed peer block before re-applying any surviving or new peer
-        // contribution so the follow-up push never resurrects cleared peer text or drops surviving
-        // peer rules (e.g. `P1|P2` -> `P2`).
-        const removedTentativePeer = Boolean(
-          recoveredMemoryReconcile?.installedRemote
-          && !containsMemoryBlock(accepted.memory, recoveredMemoryReconcile.installedRemote)
-          && !containsMemoryBlock(recoveredMemoryReconcile.localBeforeReconcile, recoveredMemoryReconcile.installedRemote)
-          && containsMemoryBlock(currentMemory.value, recoveredMemoryReconcile.installedRemote),
-        );
-        let cleanedCurrent = currentMemory.value;
-        if (removedTentativePeer && recoveredMemoryReconcile?.installedRemote) {
-          const installedMatch = findMemoryBlockMatch(currentMemory.value, recoveredMemoryReconcile.installedRemote);
-          if (installedMatch) {
-            cleanedCurrent = [installedMatch.prefix, installedMatch.suffix].filter(Boolean).join('\n\n');
-          }
-        }
-        let survivingAcceptedPeer = '';
-        if (removedTentativePeer && accepted.memory !== '') {
-          const localInAccepted = recoveredMemoryReconcile?.localBeforeReconcile
-            ? findMemoryBlockMatch(accepted.memory, recoveredMemoryReconcile.localBeforeReconcile)
-            : null;
-          survivingAcceptedPeer = localInAccepted
-            ? [localInAccepted.prefix, localInAccepted.suffix].filter(Boolean).join('\n\n')
-            : accepted.memory;
-        }
-        const effectiveRemoteToApply = initialMergeRemoteMemory || survivingAcceptedPeer;
+        // If a recovery retry removed or replaced previously installed tentative peer units
+        // while the user edited disk during Attempt 2, strip ONLY the removed peer unit
+        // occurrences so surviving peer rules (e.g. `P2`) and user edits to them (`P2_EDIT`)
+        // stay intact while peer-deleted units (`P1`) are never resurrected.
+        const removedTentativePeer = textContainsRemovedPeer(currentMemory.value);
+        const cleanedCurrent = removedTentativePeer
+          ? stripUnitOccurrencesFromText(currentMemory.value, removedPeerCounts)
+          : currentMemory.value;
+        const effectiveRemoteToApply = initialMergeRemoteMemory || '';
         const orderedInterveningMerge =
-          !removedTentativePeer
-          && prePutLocal.memory.value !== ''
-          && accepted.memory !== prePutLocal.memory.value
-          && cleanedCurrent !== ''
-            ? mergeConcurrentMemoryAdditions(prePutLocal.memory.value, cleanedCurrent, accepted.memory)
+          !removedTentativePeer && cleanedCurrent !== ''
+            ? (
+                (prePutLocal.memory.value !== '' && accepted.memory !== prePutLocal.memory.value
+                  ? mergeConcurrentMemoryAdditions(prePutLocal.memory.value, cleanedCurrent, accepted.memory)
+                  : null)
+                ?? (hasPositionalMeta
+                  ? mergeConcurrentMemoryAdditions(positionalBaseText!, cleanedCurrent, positionalRemoteText!)
+                  : null)
+              )
             : null;
         const orderedAddsNewRemote = Boolean(
           orderedInterveningMerge && orderedInterveningMerge.combined !== currentMemory.value,
         );
         const needsRemoteReapply = Boolean(
-          (hadIndependentRemoteContribution || (removedTentativePeer && survivingAcceptedPeer))
+          hadIndependentRemoteContribution
           && effectiveRemoteToApply
           && (cleanedCurrent !== '' || removedTentativePeer)
           && cleanedCurrent !== effectiveRemoteToApply
-          && !containsMemoryBlock(cleanedCurrent, effectiveRemoteToApply),
+          && (
+            hasPositionalMeta
+              ? hasUnseenPositionalPeerUnits(cleanedCurrent, positionalBaseText!, positionalRemoteText!)
+              : !containsMemoryBlock(cleanedCurrent, effectiveRemoteToApply)
+          ),
         );
         if (removedTentativePeer || needsRemoteReapply || orderedAddsNewRemote) {
           const remerged = orderedAddsNewRemote && orderedInterveningMerge
@@ -3054,6 +3312,7 @@ export class SettingsSyncService {
               localHash: skillContentHash(prePutLocal.memory.value),
               provenance: 'cloud-accepted',
               ...(effectiveRemoteToApply ? { remoteContribution: effectiveRemoteToApply } : {}),
+              ...positionalFields,
               ...(removedTentativePeer && acceptedReconciledMeta ? { reconciled: { ...acceptedReconciledMeta } } : {}),
             };
             skippedScopes.add('memory');
@@ -3066,6 +3325,7 @@ export class SettingsSyncService {
                   provenance: 'local-merge',
                   baselineText: accepted.memory,
                   ...((needsRemoteReapply || orderedAddsNewRemote) && effectiveRemoteToApply ? { remoteContribution: effectiveRemoteToApply } : {}),
+                  ...positionalFields,
                   ...(removedTentativePeer && acceptedReconciledMeta ? { reconciled: { ...acceptedReconciledMeta } } : {}),
                 });
             if (memOutcome === 'written') {
@@ -3076,13 +3336,20 @@ export class SettingsSyncService {
               const afterMem = this.readLocalMemory();
               const stillNeedsRemote = Boolean(
                 (needsRemoteReapply || orderedAddsNewRemote)
-                && effectiveRemoteToApply
-                && (!afterMem.ok || (afterMem.value !== '' && afterMem.value !== effectiveRemoteToApply && !containsMemoryBlock(afterMem.value, effectiveRemoteToApply))),
+                && (
+                  !afterMem.ok
+                  || (
+                    afterMem.value !== ''
+                    && (
+                      hasPositionalMeta
+                        ? hasUnseenPositionalPeerUnits(afterMem.value, positionalBaseText!, positionalRemoteText!)
+                        : Boolean(effectiveRemoteToApply && afterMem.value !== effectiveRemoteToApply && !containsMemoryBlock(afterMem.value, effectiveRemoteToApply))
+                    )
+                  )
+                ),
               );
               const stillHasRemovedPeer = Boolean(
-                removedTentativePeer
-                && recoveredMemoryReconcile?.installedRemote
-                && (!afterMem.ok || containsMemoryBlock(afterMem.value, recoveredMemoryReconcile.installedRemote)),
+                removedTentativePeer && (!afterMem.ok || textContainsRemovedPeer(afterMem.value)),
               );
               if (stillNeedsRemote || stillHasRemovedPeer) {
                 this.activePendingMemoryCommit = {
@@ -3090,6 +3357,7 @@ export class SettingsSyncService {
                   localHash: skillContentHash(prePutLocal.memory.value),
                   provenance: 'cloud-accepted',
                   ...(effectiveRemoteToApply ? { remoteContribution: effectiveRemoteToApply } : {}),
+                  ...positionalFields,
                   ...(removedTentativePeer && acceptedReconciledMeta ? { reconciled: { ...acceptedReconciledMeta } } : {}),
                 };
                 skippedScopes.add('memory');
@@ -3101,6 +3369,7 @@ export class SettingsSyncService {
                 localHash: skillContentHash(prePutLocal.memory.value),
                 provenance: 'cloud-accepted',
                 ...(effectiveRemoteToApply ? { remoteContribution: effectiveRemoteToApply } : {}),
+                ...positionalFields,
                 ...(removedTentativePeer && acceptedReconciledMeta ? { reconciled: { ...acceptedReconciledMeta } } : {}),
               };
               skippedScopes.add('memory');
@@ -3117,6 +3386,7 @@ export class SettingsSyncService {
           ...(hadIndependentRemoteContribution && initialMergeRemoteMemory
             ? { remoteContribution: initialMergeRemoteMemory }
             : {}),
+          ...positionalFields,
           ...(acceptedReconciledMeta ? { reconciled: { ...acceptedReconciledMeta } } : {}),
         });
         if (memOutcome === 'written') {
@@ -3126,14 +3396,20 @@ export class SettingsSyncService {
           const afterMem = this.readLocalMemory();
           const stillNeedsRemote = Boolean(
             hadIndependentRemoteContribution
-            && initialMergeRemoteMemory
-            && (!afterMem.ok || (afterMem.value !== '' && afterMem.value !== initialMergeRemoteMemory && !containsMemoryBlock(afterMem.value, initialMergeRemoteMemory))),
+            && (
+              !afterMem.ok
+              || (
+                afterMem.value !== ''
+                && (
+                  hasPositionalMeta
+                    ? hasUnseenPositionalPeerUnits(afterMem.value, positionalBaseText!, positionalRemoteText!)
+                    : Boolean(initialMergeRemoteMemory && afterMem.value !== initialMergeRemoteMemory && !containsMemoryBlock(afterMem.value, initialMergeRemoteMemory))
+                )
+              )
+            ),
           );
           const stillHasRemovedPeer = Boolean(
-            recoveredMemoryReconcile?.installedRemote
-            && !containsMemoryBlock(accepted.memory, recoveredMemoryReconcile.installedRemote)
-            && !containsMemoryBlock(recoveredMemoryReconcile.localBeforeReconcile, recoveredMemoryReconcile.installedRemote)
-            && (!afterMem.ok || containsMemoryBlock(afterMem.value, recoveredMemoryReconcile.installedRemote)),
+            removedPeerCounts.size > 0 && (!afterMem.ok || textContainsRemovedPeer(afterMem.value)),
           );
           if (stillNeedsRemote || stillHasRemovedPeer) {
             this.activePendingMemoryCommit = {
@@ -3141,6 +3417,7 @@ export class SettingsSyncService {
               localHash: skillContentHash(prePutLocal.memory.value),
               provenance: 'cloud-accepted',
               ...(hadIndependentRemoteContribution && initialMergeRemoteMemory ? { remoteContribution: initialMergeRemoteMemory } : {}),
+              ...positionalFields,
               ...(stillHasRemovedPeer && acceptedReconciledMeta ? { reconciled: { ...acceptedReconciledMeta } } : {}),
             };
             skippedScopes.add('memory');
@@ -3323,12 +3600,16 @@ export class SettingsSyncService {
     preservedIntervening: boolean;
     memoryIndependentRemote?: string;
     memoryReplacedSharedBaseline?: boolean;
+    memoryPositionalBase?: string;
+    memoryPositionalRemote?: string;
   } {
     const next: CloudSettingsSyncPayload = { ...remote, schemaVersion: 1 };
     const appliedClient: Record<string, string | null> = {};
     let hasClientUpdates = false;
     let serverChanged = false;
     let preservedIntervening = false;
+    let memoryPositionalBase: string | undefined;
+    let memoryPositionalRemote: string | undefined;
 
     if (scopes.preferences && !excludedScopes?.has('preferences')) {
       const remoteClient = remote.preferences?.client ?? {};
@@ -3552,31 +3833,54 @@ export class SettingsSyncService {
           && localMemory !== ''
           && remoteMemory !== ''
           && localMemory !== remoteMemory
-          && (hasInterveningMemoryEdit || (containsMemoryBlock(localMemory, sharedMemoryBaseline) && containsMemoryBlock(remoteMemory, sharedMemoryBaseline)))
+          && (hasInterveningMemoryEdit || (hasOrderedBaseline(localMemory, sharedMemoryBaseline) && hasOrderedBaseline(remoteMemory, sharedMemoryBaseline)))
         ) {
-          // Both local and peer modified the original shared baseline: strip the superseded shared
-          // baseline from peer additions when boundary-aligned, otherwise preserve the independent
-          // peer replacement alongside localMemory.
-          const baseMatch = findMemoryBlockMatch(remoteMemory, sharedMemoryBaseline);
-          const peerText = baseMatch
-            ? [baseMatch.prefix, baseMatch.suffix].filter(Boolean).join('\n\n')
-            : remoteMemory;
-          const { combined, independentRemote } = combineRemoteAndLocalMemory(peerText, localMemory);
+          // Both local and peer modified the original shared baseline: try ordered addition
+          // alignment first (e.g. concurrent appends on `# Papilot memory`), then fall back to
+          // stripping the superseded shared baseline from peer additions.
+          const orderedInitialMerge = mergeConcurrentMemoryAdditions(sharedMemoryBaseline, localMemory, remoteMemory);
+          let combined: string;
+          let independentRemote: string;
+          if (orderedInitialMerge) {
+            combined = orderedInitialMerge.combined;
+            independentRemote = orderedInitialMerge.independentRemote;
+            if (independentRemote) {
+              memoryPositionalBase = sharedMemoryBaseline;
+              memoryPositionalRemote = remoteMemory;
+            }
+            memoryReplacedSharedBaseline = true;
+          } else {
+            const peerText = extractPeerAdditionsFromBaseline(sharedMemoryBaseline, remoteMemory);
+            const fallback = combineRemoteAndLocalMemory(peerText, localMemory);
+            combined = fallback.combined;
+            independentRemote = fallback.independentRemote;
+            memoryReplacedSharedBaseline = true;
+          }
           if (Buffer.byteLength(combined, 'utf8') <= MAX_MEMORY_BYTES) {
             if (independentRemote) memoryIndependentRemote = independentRemote;
-            memoryReplacedSharedBaseline = true;
             if (commitLocal) {
               const memOutcome = this.tryApplyLocalMemory(combined, warnings, skippedScopes, localMemory, {
                 provenance: combined === remoteMemory ? 'cloud-accepted' : 'local-merge',
                 ...(combined !== remoteMemory ? { baselineText: remoteMemory } : {}),
                 ...(memoryIndependentRemote ? { remoteContribution: memoryIndependentRemote } : {}),
+                ...(memoryPositionalBase !== undefined && memoryPositionalRemote !== undefined
+                  ? { positionalBaseText: memoryPositionalBase, positionalRemoteText: memoryPositionalRemote }
+                  : {}),
               });
               if (memOutcome === 'written') serverChanged = true;
               else if (memOutcome === 'intervening') {
                 preservedIntervening = true;
                 if (memoryIndependentRemote) {
                   const afterMem = this.readLocalMemory();
-                  if (!afterMem.ok || (afterMem.value !== '' && afterMem.value !== memoryIndependentRemote && !containsMemoryBlock(afterMem.value, memoryIndependentRemote))) {
+                  const stillMissing = !afterMem.ok || (
+                    afterMem.value !== ''
+                    && (
+                      memoryPositionalBase !== undefined && memoryPositionalRemote !== undefined
+                        ? hasUnseenPositionalPeerUnits(afterMem.value, memoryPositionalBase, memoryPositionalRemote)
+                        : (afterMem.value !== memoryIndependentRemote && !containsMemoryBlock(afterMem.value, memoryIndependentRemote))
+                    )
+                  );
+                  if (stillMissing) {
                     skippedScopes?.add('memory');
                   }
                 }
@@ -3605,7 +3909,11 @@ export class SettingsSyncService {
                 : `${remoteMemory.trimEnd()}\n\n${localMemory.trimStart()}`;
           if (Buffer.byteLength(combined, 'utf8') <= MAX_MEMORY_BYTES) {
             if (standardMerged) {
-              if (standardMerged.independentRemote) memoryIndependentRemote = standardMerged.independentRemote;
+              if (standardMerged.independentRemote) {
+                memoryIndependentRemote = standardMerged.independentRemote;
+                memoryPositionalBase = '';
+                memoryPositionalRemote = remoteMemory;
+              }
             } else if (remoteContainsLocal) {
               const localMatch = findMemoryBlockMatch(remoteMemory, localMemory);
               const peerAdditions = localMatch
@@ -3722,6 +4030,8 @@ export class SettingsSyncService {
       preservedIntervening,
       memoryIndependentRemote,
       memoryReplacedSharedBaseline,
+      memoryPositionalBase,
+      memoryPositionalRemote,
     };
   }
 
@@ -3759,6 +4069,9 @@ export class SettingsSyncService {
     preservedIntervening: boolean;
     memoryIndependentRemote?: string;
     memoryReplacedSharedBaseline?: boolean;
+    memoryAcceptedLocal?: string;
+    memoryPositionalBase?: string;
+    memoryPositionalRemote?: string;
   } {
     const next: CloudSettingsSyncPayload = { ...remote, schemaVersion: 1 };
     const appliedClient: Record<string, string | null> = {};
@@ -3767,6 +4080,9 @@ export class SettingsSyncService {
     let preservedIntervening = false;
     let memoryIndependentRemote: string | undefined;
     let memoryReplacedSharedBaseline = false;
+    let memoryAcceptedLocal: string | undefined;
+    let memoryPositionalBase: string | undefined;
+    let memoryPositionalRemote: string | undefined;
     const removedSkillIds: string[] = [];
 
     const replaceLocalScopes = pendingReplaceLocalScopes ?? new Set<SnapshotScopeKey>();
@@ -3912,6 +4228,8 @@ export class SettingsSyncService {
         next.memory = initResult.mergedPayload.memory;
         memoryIndependentRemote = initResult.memoryIndependentRemote;
         memoryReplacedSharedBaseline = Boolean(initResult.memoryReplacedSharedBaseline);
+        memoryPositionalBase = initResult.memoryPositionalBase;
+        memoryPositionalRemote = initResult.memoryPositionalRemote;
       }
       if (singleInitScopes.skills) next.skills = initResult.mergedPayload.skills;
     }
@@ -4068,9 +4386,10 @@ export class SettingsSyncService {
             && l !== ''
             && l !== r
           ) {
-            const { combined, unseenRemote } = reconcileRecoveredMemoryConflict(recoveredMemoryReconcile, l, r);
+            const { combined, unseenRemote, userLocal } = reconcileRecoveredMemoryConflict(recoveredMemoryReconcile, l, r);
             if (Buffer.byteLength(combined, 'utf8') <= MAX_MEMORY_BYTES) {
               if (unseenRemote) memoryIndependentRemote = unseenRemote;
+              memoryAcceptedLocal = userLocal;
               next.memory = combined;
             } else {
               warnings?.push('Personal memory exceeds the sync size limit.');
@@ -4083,7 +4402,11 @@ export class SettingsSyncService {
             const orderedRetryMerge = mergeConcurrentMemoryAdditions(b, l, r);
             if (orderedRetryMerge) {
               if (Buffer.byteLength(orderedRetryMerge.combined, 'utf8') <= MAX_MEMORY_BYTES) {
-                if (orderedRetryMerge.independentRemote) memoryIndependentRemote = orderedRetryMerge.independentRemote;
+                if (orderedRetryMerge.independentRemote) {
+                  memoryIndependentRemote = orderedRetryMerge.independentRemote;
+                  memoryPositionalBase = b;
+                  memoryPositionalRemote = r;
+                }
                 next.memory = orderedRetryMerge.combined;
               } else {
                 warnings?.push('Personal memory exceeds the sync size limit.');
@@ -4091,7 +4414,7 @@ export class SettingsSyncService {
               }
             } else if (
               containsMemoryBlock(r, l)
-              && (sharedMemoryBaseline === '' || containsMemoryBlock(l, sharedMemoryBaseline) || !containsMemoryBlock(r, sharedMemoryBaseline))
+              && (sharedMemoryBaseline === '' || hasOrderedBaseline(l, sharedMemoryBaseline) || !hasOrderedBaseline(r, sharedMemoryBaseline))
             ) {
               if (Buffer.byteLength(r, 'utf8') <= MAX_MEMORY_BYTES) {
                 const localMatch = findMemoryBlockMatch(r, l);
@@ -4105,9 +4428,8 @@ export class SettingsSyncService {
                 skippedScopes?.add('memory');
               }
             } else {
-              const baseMatch = sharedMemoryBaseline ? findMemoryBlockMatch(r, sharedMemoryBaseline) : null;
-              const peerText = baseMatch
-                ? [baseMatch.prefix, baseMatch.suffix].filter(Boolean).join('\n\n')
+              const peerText = sharedMemoryBaseline
+                ? extractPeerAdditionsFromBaseline(sharedMemoryBaseline, r)
                 : r;
               const { combined, independentRemote } = combineRemoteAndLocalMemory(peerText, l);
               if (Buffer.byteLength(combined, 'utf8') <= MAX_MEMORY_BYTES) {
@@ -4128,19 +4450,22 @@ export class SettingsSyncService {
               if (Buffer.byteLength(additionsMerge.combined, 'utf8') <= MAX_MEMORY_BYTES) {
                 if (additionsMerge.independentRemote) {
                   memoryIndependentRemote = additionsMerge.independentRemote;
+                  memoryPositionalBase = b;
+                  memoryPositionalRemote = r;
                 }
                 if (commitLocal && additionsMerge.combined !== l) {
                   const memOutcome = this.tryApplyLocalMemory(additionsMerge.combined, warnings, skippedScopes, l, {
                     provenance: 'local-merge',
                     baselineText: r,
                     ...(additionsMerge.independentRemote ? { remoteContribution: additionsMerge.independentRemote } : {}),
+                    ...(additionsMerge.independentRemote ? { positionalBaseText: b, positionalRemoteText: r } : {}),
                   });
                   if (memOutcome === 'written') serverChanged = true;
                   else if (memOutcome === 'intervening') {
                     preservedIntervening = true;
                     if (additionsMerge.independentRemote) {
                       const afterMem = this.readLocalMemory();
-                      if (!afterMem.ok || (afterMem.value !== '' && afterMem.value !== additionsMerge.independentRemote && !containsMemoryBlock(afterMem.value, additionsMerge.independentRemote))) {
+                      if (!afterMem.ok || (afterMem.value !== '' && hasUnseenPositionalPeerUnits(afterMem.value, b, r))) {
                         skippedScopes?.add('memory');
                       }
                     }
@@ -4282,6 +4607,9 @@ export class SettingsSyncService {
       preservedIntervening,
       memoryIndependentRemote,
       memoryReplacedSharedBaseline,
+      memoryAcceptedLocal,
+      memoryPositionalBase,
+      memoryPositionalRemote,
     };
   }
 
@@ -4931,10 +5259,7 @@ export class SettingsSyncService {
               // merge adopts `currentRemote` (including `''`), and carry the peer's boundary-aligned
               // additions through recovery in case the user edits memory while recovery POST runs.
               if (currentRemote) {
-                const baseMatch = findMemoryBlockMatch(currentRemote, sharedBase);
-                const peerAdditions = baseMatch
-                  ? [baseMatch.prefix, baseMatch.suffix].filter(Boolean).join('\n\n')
-                  : currentRemote;
+                const peerAdditions = extractPeerAdditionsFromBaseline(sharedBase, currentRemote);
                 if (peerAdditions) recoveredMemoryIndependentRemote = peerAdditions;
               }
               recoveredSharedMemoryBaseline = sharedBase;
@@ -4964,30 +5289,43 @@ export class SettingsSyncService {
               pendingReplaceLocalSet.delete('memory');
               pendingReconcileSet.add('memory');
               anchorMemoryBaseline(pendingMem.targetText);
+            } else if (
+              curMem.value !== ''
+              && currentRemote !== ''
+              && mergeConcurrentMemoryAdditions(sharedBase, curMem.value, currentRemote)
+            ) {
+              // Both local and cloud still retain the original shared baseline as an ordered
+              // subsequence: anchor to `sharedBase` so three-way ordered addition merge aligns
+              // `# Papilot memory` and rules cleanly without prepending blocks before headers.
+              recoveredSharedMemoryBaseline = sharedBase;
+              pendingInitSet.delete('memory');
+              pendingReplaceLocalSet.delete('memory');
+              pendingReconcileSet.add('memory');
+              anchorMemoryBaseline(sharedBase);
             } else {
               // Both local and peer modified `sharedBase` (or the prior attempt carried a peer
               // contribution not yet incorporated on disk): prefer the MORE SPECIFIC (longer)
               // boundary-aligned match between `targetText` and `sharedBase` so a lost combined
               // target (`PEER\n\nOLD\n\nMINE` + `EXTRA`) strips `OLD\n\nMINE` cleanly while a
               // shortened failed target (`keep` inside `keep\ndelete\n\nPEER`) matches `sharedBase`.
-              const sharedMatch = findMemoryBlockMatch(currentRemote, sharedBase);
+              const sharedOrderedMatch = hasOrderedBaseline(currentRemote, sharedBase);
               const targetMatch =
                 pendingMem.targetText !== '' && pendingMem.targetText !== sharedBase
                   ? findMemoryBlockMatch(currentRemote, pendingMem.targetText)
                   : null;
               const useTargetMatch = Boolean(
-                targetMatch && (!sharedMatch || pendingMem.targetText.trim().length >= sharedBase.trim().length),
+                targetMatch && (!sharedOrderedMatch || pendingMem.targetText.trim().length >= sharedBase.trim().length),
               );
               const effectiveRemote = useTargetMatch
                 ? [targetMatch!.prefix, pendingMem.remoteContribution?.trim() || '', targetMatch!.suffix]
                     .filter(Boolean)
                     .filter(part => !containsMemoryBlock(curMem.value, part))
                     .join('\n\n')
-                : sharedMatch
-                  ? [sharedMatch.prefix, sharedMatch.suffix]
-                      .filter(Boolean)
-                      .filter(part => !containsMemoryBlock(curMem.value, part))
-                      .join('\n\n')
+                : sharedOrderedMatch
+                  ? (() => {
+                      const extracted = extractPeerAdditionsFromBaseline(sharedBase, currentRemote);
+                      return extracted && !containsMemoryBlock(curMem.value, extracted) ? extracted : '';
+                    })()
                   : (!containsMemoryBlock(curMem.value, currentRemote) ? currentRemote : '');
               if (effectiveRemote) {
                 reconcileLocalEditWithRemote(effectiveRemote, currentRemote, sharedBase);
@@ -5107,10 +5445,21 @@ export class SettingsSyncService {
                     pendingReconcileSet.add('memory');
                     anchorMemoryBaseline(currentRemote);
                   } else if (afterMem.ok) {
+                    const hasPositionalMissing = Boolean(
+                      pendingMem.positionalBaseText !== undefined
+                      && pendingMem.positionalRemoteText !== undefined
+                      && hasUnseenPositionalPeerUnits(
+                        afterMem.value,
+                        pendingMem.positionalBaseText,
+                        pendingMem.positionalRemoteText,
+                      ),
+                    );
                     const missingRemote =
-                      remoteMatchesTarget || remoteIncorporatesTarget
-                        ? extractEffectiveRemoteFromIncorporation(afterMem.value)
-                        : (currentRemote && !containsMemoryBlock(afterMem.value, currentRemote) ? currentRemote : '');
+                      hasPositionalMissing
+                        ? (pendingMem.remoteContribution || currentRemote)
+                        : remoteMatchesTarget || remoteIncorporatesTarget
+                          ? extractEffectiveRemoteFromIncorporation(afterMem.value)
+                          : (currentRemote && !containsMemoryBlock(afterMem.value, currentRemote) ? currentRemote : '');
                     if (!missingRemote) {
                       pendingInitSet.delete('memory');
                       pendingReplaceLocalSet.delete('memory');
@@ -5151,9 +5500,62 @@ export class SettingsSyncService {
             //     the current cloud value rather than resurrecting stale `remoteContribution`.
             //   - If cloud was independently cleared to `''`, keep `curMem.value` without
             //     resurrecting stale `remoteContribution`.
-            if (pendingMem.remoteContribution && curMem.value !== '') {
+            if ((pendingMem.remoteContribution || (pendingMem.positionalBaseText !== undefined && pendingMem.positionalRemoteText !== undefined)) && curMem.value !== '') {
               const currentRemote = typeof remotePayload.memory === 'string' ? remotePayload.memory : pendingMem.targetText;
-              if (remoteMatchesTarget || remoteIncorporatesTarget) {
+              const hasPositionalReplay =
+                pendingMem.positionalBaseText !== undefined
+                && pendingMem.positionalRemoteText !== undefined;
+              const positionalPeerForReplay = (() => {
+                if (!hasPositionalReplay) return null;
+                if (remoteMatchesTarget) return pendingMem.positionalRemoteText!;
+                if (remoteIncorporatesTarget) {
+                  const incMatch = findMemoryBlockMatch(currentRemote, pendingMem.targetText);
+                  if (incMatch && (incMatch.prefix || incMatch.suffix)) {
+                    return [incMatch.prefix, pendingMem.positionalRemoteText!, incMatch.suffix]
+                      .filter(Boolean)
+                      .join('\n\n');
+                  }
+                  return pendingMem.positionalRemoteText!;
+                }
+                return currentRemote || null;
+              })();
+              const positionalReplay =
+                hasPositionalReplay && positionalPeerForReplay
+                  ? mergeConcurrentMemoryAdditions(pendingMem.positionalBaseText!, curMem.value, positionalPeerForReplay)
+                  : null;
+              if (positionalReplay && positionalReplay.combined !== curMem.value) {
+                if (Buffer.byteLength(positionalReplay.combined, 'utf8') > MAX_MEMORY_BYTES) {
+                  warnings.push('Personal memory exceeds the sync size limit.');
+                  skippedScopes.add('memory');
+                  rejectedRemoteScopes.add('memory');
+                  this.activePendingMemoryCommit = { ...pendingMem };
+                } else {
+                  const memOutcome = this.tryApplyLocalMemory(positionalReplay.combined, warnings, skippedScopes, curMem.value, {
+                    provenance: 'local-merge',
+                    baselineText: currentRemote,
+                    ...(positionalReplay.independentRemote ? { remoteContribution: positionalReplay.independentRemote } : {}),
+                    positionalBaseText: pendingMem.positionalBaseText!,
+                    positionalRemoteText: positionalPeerForReplay!,
+                    ...(pendingMem.accountId ? { accountId: pendingMem.accountId } : {}),
+                  });
+                  if (memOutcome === 'written') pendingRemovalChanged = true;
+                  if (memOutcome === 'failed') {
+                    skippedScopes.add('memory');
+                    rejectedRemoteScopes.add('memory');
+                    this.activePendingMemoryCommit = { ...pendingMem };
+                  } else if (memOutcome === 'intervening') {
+                    skippedScopes.add('memory');
+                    rejectedRemoteScopes.add('memory');
+                    this.activePendingMemoryCommit = { ...pendingMem };
+                    pendingMemoryIntervening = true;
+                  } else {
+                    pendingInitSet.delete('memory');
+                    pendingReplaceLocalSet.delete('memory');
+                    pendingReconcileSet.add('memory');
+                    anchorMemoryBaseline(currentRemote);
+                  }
+                }
+              } else if (remoteMatchesTarget || remoteIncorporatesTarget) {
                 const effectiveRemote = extractEffectiveRemoteFromIncorporation(curMem.value);
                 if (effectiveRemote) {
                   reconcileLocalEditWithRemote(effectiveRemote, currentRemote);
@@ -5623,6 +6025,8 @@ export class SettingsSyncService {
               merged.memoryIndependentRemote ?? recoveredMemoryIndependentRemote,
               activeSharedMemoryBaseline ?? recoveredSharedMemoryBaseline,
               recoveredMemoryReconcile,
+              merged.memoryPositionalBase,
+              merged.memoryPositionalRemote,
             );
             if (!pushed || isStale()) return staleNoop();
             if (this.isSignOutLocked?.()) {
@@ -5651,7 +6055,9 @@ export class SettingsSyncService {
                 : (pendingInitSet.has('memory') || (isInitialDevice && !pendingReconcileSet.has('memory')) || Boolean(recoveredMemoryIndependentRemote) || Boolean(merged.memoryIndependentRemote)
                   ? (pushed.remoteMemory ?? recoveredMemoryIndependentRemote)
                   : undefined),
-              pushed.retryUsed ? recoveredMemoryReconcile : undefined,
+              pushed.retryUsed ? (pushed.recoveredMemoryReconcile ?? recoveredMemoryReconcile) : undefined,
+              pushed.positionalBaseText,
+              pushed.positionalRemoteText,
             );
             // Persist accepted settings baseline BEFORE syncing activity so an activity error
             // never rolls back the settings cursor after local files and cloud have advanced.
@@ -5713,6 +6119,9 @@ export class SettingsSyncService {
             warnings,
             partialWriteScopes,
             merged.memoryIndependentRemote ?? recoveredMemoryIndependentRemote,
+            undefined,
+            merged.memoryPositionalBase,
+            merged.memoryPositionalRemote,
           );
           const nextBaseline = computeNextBaseline(remotePayload);
           const settingsFile: StoredSyncFile = {
@@ -5898,7 +6307,9 @@ export class SettingsSyncService {
             strategy !== 'replace-cloud'
               ? pushed.remoteMemory
               : undefined,
-            recoveredMemoryReconcile,
+            pushed.recoveredMemoryReconcile ?? recoveredMemoryReconcile,
+            pushed.positionalBaseText,
+            pushed.positionalRemoteText,
           )
           : { serverChanged: false, hasInterveningLocalEdits: false };
         const nextBaseline = computeNextBaseline(pushed.payload);
@@ -5997,6 +6408,8 @@ export class SettingsSyncService {
     initialMemoryIndependentRemote?: string,
     initialSharedMemoryBaseline?: string,
     recoveredMemoryReconcile?: RecoveredMemoryReconcile,
+    initialPositionalBase?: string,
+    initialPositionalRemote?: string,
   ): Promise<{
     version: number;
     clearGeneration: number;
@@ -6010,6 +6423,9 @@ export class SettingsSyncService {
     prePutLocal: LocalDiskSnapshot;
     removedSkillIds: string[];
     remoteMemory?: string;
+    recoveredMemoryReconcile?: RecoveredMemoryReconcile;
+    positionalBaseText?: string;
+    positionalRemoteText?: string;
   } | null> {
     const deviceLabel = this.getDeviceLabel();
     const initialRemoteMemory =
@@ -6024,6 +6440,8 @@ export class SettingsSyncService {
       attemptExcludedScopes?: ReadonlySet<SnapshotScopeKey>,
       replacedSharedBaseline = false,
       reconciledMeta?: RecoveredMemoryReconcile,
+      positionalBase?: string,
+      positionalRemote?: string,
     ) => {
       const isSharedBaseline =
         localSnap.memory.ok
@@ -6051,6 +6469,9 @@ export class SettingsSyncService {
           provenance: 'local-merge',
           baselineText: remoteMem,
           ...(independentRemoteContribution ? { remoteContribution: independentRemoteContribution } : {}),
+          ...(positionalBase !== undefined && positionalRemote !== undefined
+            ? { positionalBaseText: positionalBase, positionalRemoteText: positionalRemote }
+            : {}),
           ...(replacedSharedBaseline || isSharedBaseline ? { replacedSharedBaseline: true } : {}),
           ...(reconciledMeta ? { reconciled: { ...reconciledMeta } } : {}),
           clearGeneration: expectedClearGeneration,
@@ -6121,6 +6542,8 @@ export class SettingsSyncService {
       undefined,
       isRecoveredSharedBaseline || isEstablishedSharedAdoption,
       recoveredMemoryReconcile,
+      initialPositionalBase,
+      initialPositionalRemote,
     );
     const first = await this.pushCloudSnapshot(clerkToken, {
       expectedVersion: remote.version,
@@ -6148,6 +6571,9 @@ export class SettingsSyncService {
         prePutLocal,
         removedSkillIds,
         remoteMemory: attempt1IndependentRemote,
+        ...(initialPositionalBase !== undefined && initialPositionalRemote !== undefined
+          ? { positionalBaseText: initialPositionalBase, positionalRemoteText: initialPositionalRemote }
+          : {}),
       };
     }
 
@@ -6243,6 +6669,9 @@ export class SettingsSyncService {
     let retryRemovedSkillIds: string[] = [];
     let retryIndependentRemote: string | undefined;
     let retryReplacedSharedBaseline = false;
+    let retryAcceptedLocal: string | undefined;
+    let retryPositionalBase: string | undefined;
+    let retryPositionalRemote: string | undefined;
 
     if (first.conflict.version === 0 || !first.conflict.payload) {
       merged = this.buildPayloadForPush(latestRemotePayload, scopes, clientSettings, false, warnings, skippedScopes, excludedScopes);
@@ -6273,6 +6702,9 @@ export class SettingsSyncService {
       retryRemovedSkillIds = threeWay.removedSkillIds;
       retryIndependentRemote = threeWay.memoryIndependentRemote;
       retryReplacedSharedBaseline = Boolean(threeWay.memoryReplacedSharedBaseline);
+      retryAcceptedLocal = threeWay.memoryAcceptedLocal;
+      retryPositionalBase = threeWay.memoryPositionalBase;
+      retryPositionalRemote = threeWay.memoryPositionalRemote;
     } else if (preserveRemoteIfLocalEmpty) {
       const initial = this.mergeInitialPayload(
         latestRemotePayload,
@@ -6292,6 +6724,8 @@ export class SettingsSyncService {
       retryRemovedSkillIds = initial.removedSkillIds;
       retryIndependentRemote = initial.memoryIndependentRemote;
       retryReplacedSharedBaseline = Boolean(initial.memoryReplacedSharedBaseline);
+      retryPositionalBase = initial.memoryPositionalBase;
+      retryPositionalRemote = initial.memoryPositionalRemote;
     } else {
       merged = this.buildPayloadForPush(latestRemotePayload, scopes, clientSettings, false, warnings, skippedScopes, excludedScopes);
     }
@@ -6312,6 +6746,16 @@ export class SettingsSyncService {
       && !recoveredMemoryReconcile
       && (retryReplacedSharedBaseline || (preRetryLocal.memory.ok && preRetryLocal.memory.value === origSharedMemory)),
     );
+    const retryReconciledMeta = recoveredMemoryReconcile
+      ? {
+          ...recoveredMemoryReconcile,
+          ...(retryAcceptedLocal !== undefined
+            ? { acceptedLocal: retryAcceptedLocal }
+            : recoveredMemoryReconcile.localBeforeReconcile
+              ? { acceptedLocal: recoveredMemoryReconcile.localBeforeReconcile }
+              : {}),
+        }
+      : undefined;
     checkpointMemoryAttempt(
       merged,
       preRetryLocal,
@@ -6319,7 +6763,9 @@ export class SettingsSyncService {
       retryIndependentRemote,
       excludedScopes,
       !recoveredMemoryReconcile && (retryReplacedSharedBaseline || retryHasSharedOrigin),
-      recoveredMemoryReconcile,
+      retryReconciledMeta,
+      retryPositionalBase,
+      retryPositionalRemote,
     );
     const second = await this.pushCloudSnapshot(clerkToken, {
       expectedVersion: first.conflict.version,
@@ -6337,6 +6783,10 @@ export class SettingsSyncService {
         prePutLocal: preRetryLocal,
         removedSkillIds: retryRemovedSkillIds,
         remoteMemory: retryIndependentRemote,
+        ...(retryReconciledMeta ? { recoveredMemoryReconcile: retryReconciledMeta } : {}),
+        ...(retryPositionalBase !== undefined && retryPositionalRemote !== undefined
+          ? { positionalBaseText: retryPositionalBase, positionalRemoteText: retryPositionalRemote }
+          : {}),
       };
     }
     throw Object.assign(new Error('Settings changed on another device while syncing. Try again.'), { statusCode: 409 });

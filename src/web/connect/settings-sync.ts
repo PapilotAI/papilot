@@ -51,6 +51,7 @@ export interface ClientSyncNowResponse {
   serverChanged: boolean;
   hasPendingLocalChanges?: boolean;
   hadInterveningClientEdits?: boolean;
+  superseded?: boolean;
 }
 
 const CLIENT_SYNC_BASELINE_KEY = 'papilot:connect:sync-client-baseline';
@@ -580,6 +581,7 @@ export async function runSettingsSync({
       serverChanged: false,
       hasPendingLocalChanges: false,
       hadInterveningClientEdits: false,
+      superseded: true,
     };
   }
   let hadInterveningClientEdits = false;
@@ -736,7 +738,7 @@ export function SettingsSyncAgent({
           mode,
           isCurrent,
         });
-        if (!isCurrent()) return;
+        if (!isCurrent() || result.superseded) return;
         if (!result.state.enabled) {
           disabledByServer = true;
           pendingPush = false;
