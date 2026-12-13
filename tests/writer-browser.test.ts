@@ -13,6 +13,7 @@ import {
   formatBrowserFailure,
   formatBrowserSuccess,
   isDesktopBrowserAvailable,
+  readDesktopBrowserDownload,
   releaseDesktopBrowserTurn,
   runDesktopBrowserOperation,
 } from '../src/server/writer/browser-client.ts';
@@ -206,6 +207,23 @@ test('BrowserBridgeServer enforces auth/origin/host/size checks and handles run 
       };
     },
     releaseTurn: turnId => { released.push(turnId); },
+    readDownload: (projectId, downloadId) => {
+      if (projectId === 'proj-1' && downloadId === 'dl-pdf-1') {
+        return {
+          filename: 'Linear Logic (1987).pdf',
+          url: 'https://dl.acm.org/doi/pdf/10.1145/12345',
+          data: Buffer.from('%PDF-1.7\nhello institutional pdf\n%%EOF'),
+        };
+      }
+      if (projectId === 'proj-1' && downloadId === 'dl-hostile-headers') {
+        return {
+          filename: `bad\uD800name_${'x'.repeat(400)}.pdf`,
+          url: `data:application/pdf;base64,${'A'.repeat(25_000)}`,
+          data: Buffer.from('%PDF-1.7\nsafe bytes\n%%EOF'),
+        };
+      }
+      return null;
+    },
   });
 
   try {
@@ -263,8 +281,62 @@ test('BrowserBridgeServer enforces auth/origin/host/size checks and handles run 
 
     await releaseDesktopBrowserTurn(endpoint, 'turn-42');
     assert.deepEqual(released, ['turn-42']);
+
+    // Verified PDF download read over loopback bridge (project-scoped, raw binary PDF)
+    const pdfRes = await readDesktopBrowserDownload(endpoint, 'proj-1', 'dl-pdf-1');
+    assert.equal(pdfRes.filename, 'Linear Logic (1987).pdf');
+    assert.equal(pdfRes.url, 'https://dl.acm.org/doi/pdf/10.1145/12345');
+    assert.equal(Buffer.from(pdfRes.bytes).toString('utf8'), '%PDF-1.7\nhello institutional pdf\n%%EOF');
+
+    // Oversized data: URL and lone UTF-16 surrogates in filename do not overflow headers or throw URIError
+    const hostileRes = await readDesktopBrowserDownload(endpoint, 'proj-1', 'dl-hostile-headers');
+    assert.equal(hostileRes.url, '');
+    assert.ok(hostileRes.filename.length <= 256);
+    assert.equal(Buffer.from(hostileRes.bytes).toString('utf8'), '%PDF-1.7\nsafe bytes\n%%EOF');
+
+    // Missing fields return 400; aborted client rejects cleanly
+    const missingFields = await rawHttpRequest({
+      port,
+      method: 'POST',
+      path: '/browser/read-download',
+      headers: { Authorization: `Bearer ${endpoint.token}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ projectId: 'proj-1' }),
+    });
+    assert.equal(missingFields.status, 400);
+
+    const aborted = new AbortController();
+    aborted.abort();
+    await assert.rejects(
+      readDesktopBrowserDownload(endpoint, 'proj-1', 'dl-pdf-1', aborted.signal),
+      /aborted/,
+    );
+
+    // Wrong project or unknown downloadId returns clear 404 error
+    await assert.rejects(
+      readDesktopBrowserDownload(endpoint, 'other-proj', 'dl-pdf-1'),
+      /No completed PDF download/,
+    );
   } finally {
     bridge.close();
+  }
+
+  // Bridge without readDownload handler returns 501
+  const noDownloadBridge = new BrowserBridgeServer({
+    run: async () => ({ ok: true, operation: 'get_state', data: {} }),
+    releaseTurn: () => {},
+  });
+  try {
+    const ep = await noDownloadBridge.start();
+    const res = await rawHttpRequest({
+      port: Number(new URL(ep.url).port),
+      method: 'POST',
+      path: '/browser/read-download',
+      headers: { Authorization: `Bearer ${ep.token}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ projectId: 'proj-1', downloadId: 'dl-1' }),
+    });
+    assert.equal(res.status, 501);
+  } finally {
+    noDownloadBridge.close();
   }
 });
 

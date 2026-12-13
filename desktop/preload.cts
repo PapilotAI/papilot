@@ -98,6 +98,8 @@ contextBridge.exposeInMainWorld('papilotDesktop', {
       ipcRenderer.invoke('papilot:browser:show-download', projectId, downloadId),
     readDownload: (projectId: string, downloadId: string) =>
       ipcRenderer.invoke('papilot:browser:read-download', projectId, downloadId),
+    academicSnapshot: (projectId: string, tabId: string, options?: { includeFullText?: boolean; includeReviews?: boolean; includeReferences?: boolean; sectionQuery?: string; maxResults?: number; maxChars?: number }) =>
+      ipcRenderer.invoke('papilot:browser:academic-snapshot', projectId, tabId, options),
     onState: (listener: (snapshot: unknown) => void) => {
       const receive = (_event: IpcRendererEvent, snapshot: unknown) => listener(snapshot);
       ipcRenderer.on('papilot:browser:state', receive);

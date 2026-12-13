@@ -16,6 +16,10 @@ import type {
   BrowserControlSnapshot,
   BrowserPendingDialog,
 } from '../../desktop/browser/protocol.ts';
+import type {
+  AcademicSnapshot,
+  AcademicSnapshotOptions,
+} from '../../desktop/browser/academic-reader.ts';
 
 declare global {
   interface Window {
@@ -51,6 +55,7 @@ declare global {
         respondDialog(projectId: string, dialogId: string, accept: boolean, text?: string): Promise<boolean>;
         showDownload(projectId: string, downloadId: string): Promise<boolean>;
         readDownload(projectId: string, downloadId: string): Promise<{ filename: string; data: Uint8Array } | null>;
+        academicSnapshot(projectId: string, tabId: string, options?: AcademicSnapshotOptions): Promise<AcademicSnapshot | null>;
         onState(listener: (snapshot: ProjectBrowserSnapshot) => void): () => void;
         onDownload(listener: (record: BrowserDownloadRecord) => void): () => void;
         onControl(listener: (snapshot: BrowserControlSnapshot) => void): () => void;

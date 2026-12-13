@@ -235,6 +235,123 @@ export async function releaseDesktopBrowserTurn(
   }
 }
 
+const MAX_BROWSER_DOWNLOAD_BYTES = 100 * 1024 * 1024;
+
+function decodeHeaderValue(raw: string | string[] | undefined): string {
+  const value = Array.isArray(raw) ? raw[0] : raw;
+  if (!value) return '';
+  try { return decodeURIComponent(value); } catch { return value; }
+}
+
+/**
+ * Reads a completed PDF downloaded inside this document's built-in desktop
+ * browser over the authenticated loopback bridge, returning verified PDF bytes
+ * for Papilot's Library to check and adopt.
+ */
+export function readDesktopBrowserDownload(
+  config: DesktopBrowserConfig,
+  projectId: string,
+  downloadId: string,
+  signal?: AbortSignal,
+): Promise<{ filename: string; url: string; bytes: Uint8Array }> {
+  return new Promise((resolve, reject) => {
+    if (signal?.aborted) {
+      reject(toolError('Browser download import was aborted.'));
+      return;
+    }
+    const target = new URL('/browser/read-download', config.url);
+    const data = Buffer.from(JSON.stringify({ projectId, downloadId }), 'utf8');
+    let settled = false;
+    const finishResolve = (value: { filename: string; url: string; bytes: Uint8Array }) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      resolve(value);
+    };
+    const finishReject = (error: unknown) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      reject(error);
+    };
+    const req = http.request(
+      {
+        protocol: 'http:',
+        hostname: '127.0.0.1',
+        port: Number(target.port),
+        path: target.pathname + target.search,
+        method: 'POST',
+        headers: {
+          Host: `127.0.0.1:${target.port}`,
+          Authorization: `Bearer ${config.token}`,
+          'Content-Type': 'application/json',
+          'Content-Length': String(data.byteLength),
+        },
+        timeout: 30_000,
+      },
+      res => {
+        const declaredLength = Number(res.headers['content-length']);
+        if (Number.isFinite(declaredLength) && declaredLength > MAX_BROWSER_DOWNLOAD_BYTES) {
+          req.destroy();
+          finishReject(toolError('Downloaded PDF exceeds the 100 MiB Library import limit.'));
+          return;
+        }
+        const chunks: Buffer[] = [];
+        let total = 0;
+        res.on('data', chunk => {
+          const buf = typeof chunk === 'string' ? Buffer.from(chunk) : chunk;
+          total += buf.byteLength;
+          if (total > MAX_BROWSER_DOWNLOAD_BYTES) {
+            req.destroy();
+            finishReject(toolError('Downloaded PDF exceeds the 100 MiB Library import limit.'));
+            return;
+          }
+          chunks.push(buf);
+        });
+        res.on('error', error => finishReject(error));
+        res.on('close', () => {
+          if (!res.complete) {
+            finishReject(toolError('Built-in browser bridge closed before completing the download read.'));
+          }
+        });
+        res.on('end', () => {
+          const body = Buffer.concat(chunks);
+          const contentType = String(res.headers['content-type'] || '').toLowerCase();
+          if (res.statusCode === 200 && contentType.includes('application/pdf')) {
+            finishResolve({
+              filename: decodeHeaderValue(res.headers['x-papilot-filename']) || 'download.pdf',
+              url: decodeHeaderValue(res.headers['x-papilot-source-url']),
+              bytes: new Uint8Array(body.buffer, body.byteOffset, body.byteLength),
+            });
+            return;
+          }
+          let message = `Could not read browser download (HTTP ${res.statusCode ?? 500}).`;
+          try {
+            const parsed = JSON.parse(body.toString('utf8')) as { message?: unknown };
+            if (typeof parsed.message === 'string' && parsed.message.trim()) message = parsed.message.trim();
+          } catch { /* keep fallback */ }
+          finishReject(toolError(message));
+        });
+      },
+    );
+
+    const onAbort = () => {
+      req.destroy(toolError('Browser download import was aborted.'));
+    };
+    const cleanup = () => {
+      signal?.removeEventListener('abort', onAbort);
+    };
+    signal?.addEventListener('abort', onAbort, { once: true });
+
+    req.on('timeout', () => {
+      req.destroy(toolError('Timed out reading downloaded PDF from the built-in browser.'));
+    });
+    req.on('error', error => finishReject(error));
+
+    req.end(data);
+  });
+}
+
 function formatPendingDialogs(dialogs: BrowserPendingDialog[] | undefined): string {
   if (!dialogs || dialogs.length === 0) return '';
   const lines = dialogs.map(d =>

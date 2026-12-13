@@ -1,3 +1,4 @@
+import type { AcademicSnapshot, AcademicSnapshotOptions } from './academic-reader.js';
 import type { BrowserManager } from './manager.js';
 import { BrowserControlTracker, TAKEOVER_MESSAGE } from './control.js';
 import { isBrowserInputActive } from './debugger.js';
@@ -123,6 +124,29 @@ export class BrowserAutomation {
     if (!isValidBrowserKey(projectId) || typeof dialogId !== 'string' || !dialogId) return false;
     const answered = await this.dialogs.respond(projectId, dialogId, { accept, ...(text !== undefined ? { text } : {}) });
     return Boolean(answered);
+  }
+
+  async readAcademicSnapshotForUser(
+    projectId: string,
+    tabId: string,
+    options: AcademicSnapshotOptions = {},
+  ): Promise<AcademicSnapshot> {
+    if (!isValidBrowserKey(projectId) || !isValidBrowserKey(tabId)) {
+      throw new BrowserProtocolError('INVALID_REQUEST', 'Invalid projectId or tabId.');
+    }
+    const info = this.options.manager.getTabLiveInfo(projectId, tabId);
+    const target: PageTarget = {
+      tabId: info.tabId,
+      webContents: info.webContents,
+      generation: info.generation,
+      committed: info.committed,
+      url: info.url,
+      title: info.title,
+      keepRendering: () => this.options.manager.keepPageRendering(projectId, tabId),
+      assertAllowed: () => {},
+      hasBlockingDialog: () => this.dialogs.hasBlocking(tabId),
+    };
+    return readAcademicSnapshot(target, options);
   }
 
   releaseTurn(turnId: string): void {

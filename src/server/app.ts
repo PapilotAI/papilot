@@ -1,5 +1,7 @@
 import { PaperTools, searchPaper } from './paper-tools.ts';
 import type { ExtractedAnnotation } from './annotated-pdf.ts';
+import { agentToolError } from './agent-tool-bridge.ts';
+import { desktopBrowserConfig, isDesktopBrowserAvailable, readDesktopBrowserDownload } from './writer/browser-client.ts';
 import { buildActivityReport, type ActivityEventRow } from './activity.ts';
 import { canonicalGroup, isNoteGroup, regroupAnnotation, sameAnnotationGroup } from '../note-groups.ts';
 import { isCommitMessageLanguage, type CommitMessageLanguage } from '../commit.ts';
@@ -299,6 +301,16 @@ export async function buildApp(options: AppOptions) {
       const input = entries.find(entry => entry.key === key);
       if (!input) throw new Error(`No bibliography entry has the key ${key}. Use library_list.`);
       const { pages } = await papers().addFrom(url, input);
+      return { pages };
+    },
+    addBrowserDownload: async (projectId, key, downloadId) => {
+      const browserCfg = desktopBrowserConfig();
+      if (!browserCfg) throw agentToolError('Importing PDFs from the built-in browser requires native Papilot Desktop with the browser bridge enabled.');
+      const { entries } = await libraryInputs(store.project(projectId).path, false);
+      const input = entries.find(entry => entry.key === key);
+      if (!input) throw agentToolError(`No bibliography entry has the key ${key}. Use library_list.`);
+      const downloaded = await readDesktopBrowserDownload(browserCfg, projectId, downloadId);
+      const { pages } = await papers().addFromBytes(downloaded.bytes, input, downloaded.url);
       return { pages };
     },
     citations: async projectId => (await citations(store.project(projectId).path, papers())).sentences,
@@ -620,6 +632,7 @@ export async function buildApp(options: AppOptions) {
       ...(host ? { host } : {}),
       ...(connectState ? { connect: connectState } : {}),
       gitAvailable: Boolean(findExecutable('git')),
+      browserBridge: isDesktopBrowserAvailable(),
       overleaf: overleaf.state(),
       csrf: options.csrf,
     });

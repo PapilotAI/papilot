@@ -298,15 +298,30 @@ else {
         }
       },
     });
+    const MAX_LIBRARY_IMPORT_BYTES = 100 * 1024 * 1024;
+    const readVerifiedPdfDownload = (projectId: string, downloadId: string): { filename: string; url: string; data: Uint8Array } | null => {
+      if (!browser || !isValidBrowserKey(projectId) || !isValidBrowserKey(downloadId)) return null;
+      const record = browser.getDownload(projectId, downloadId);
+      if (!record || record.status !== 'completed') return null;
+      const isPdf = record.mimeType.toLowerCase().includes('pdf') || record.filename.toLowerCase().endsWith('.pdf') || Boolean(record.savePath?.toLowerCase().endsWith('.pdf'));
+      if (!isPdf) return null;
+      const bytes = readSafeDownloadPdf(app.getPath('downloads'), record.savePath, MAX_LIBRARY_IMPORT_BYTES);
+      if (!bytes) return null;
+      return {
+        filename: record.filename || path.basename(record.savePath || 'download.pdf'),
+        url: record.url || '',
+        data: bytes,
+      };
+    };
     let bridgeEndpoint: { url: string; token: string } | null = null;
     if (environment.kind === 'native') {
       browserBridge = new BrowserBridgeServer({
         run: (projectId, turnId, request, signal) => browserAutomation!.run(projectId, turnId, request, signal),
         releaseTurn: turnId => browserAutomation!.releaseTurn(turnId),
+        readDownload: (projectId, downloadId) => readVerifiedPdfDownload(projectId, downloadId),
       });
       bridgeEndpoint = await browserBridge.start();
     }
-    const MAX_LIBRARY_IMPORT_BYTES = 100 * 1024 * 1024;
     const VALID_BROWSER_ACTIONS = new Set<BrowserTabAction>(['back', 'forward', 'reload', 'stop']);
     ipcMain.handle('papilot:browser:list', (event, projectId: unknown) => {
       if (!appPage(event) || !browser || !isValidBrowserKey(projectId)) return { projectId: '', tabs: [], activeTabId: null };
@@ -384,14 +399,24 @@ else {
       return true;
     });
     ipcMain.handle('papilot:browser:read-download', (event, projectId: unknown, downloadId: unknown) => {
-      if (!appPage(event) || !browser || !isValidBrowserKey(projectId) || !isValidBrowserKey(downloadId)) return null;
-      const record = browser.getDownload(projectId, downloadId);
-      if (!record || record.status !== 'completed') return null;
-      const isPdf = record.mimeType.toLowerCase().includes('pdf') || record.filename.toLowerCase().endsWith('.pdf') || Boolean(record.savePath?.toLowerCase().endsWith('.pdf'));
-      if (!isPdf) return null;
-      const bytes = readSafeDownloadPdf(app.getPath('downloads'), record.savePath, MAX_LIBRARY_IMPORT_BYTES);
-      if (!bytes) return null;
-      return { filename: record.filename || path.basename(record.savePath || 'download.pdf'), data: bytes };
+      if (!appPage(event) || typeof projectId !== 'string' || typeof downloadId !== 'string') return null;
+      const file = readVerifiedPdfDownload(projectId, downloadId);
+      if (!file) return null;
+      return { filename: file.filename, data: file.data };
+    });
+    ipcMain.handle('papilot:browser:academic-snapshot', async (event, projectId: unknown, tabId: unknown, rawOptions: unknown) => {
+      if (!appPage(event) || !browserAutomation || !isValidBrowserKey(projectId) || !isValidBrowserKey(tabId)) {
+        return null;
+      }
+      const raw = rawOptions && typeof rawOptions === 'object' ? rawOptions as Record<string, unknown> : {};
+      return browserAutomation.readAcademicSnapshotForUser(projectId, tabId, {
+        ...(typeof raw.includeFullText === 'boolean' ? { includeFullText: raw.includeFullText } : {}),
+        ...(typeof raw.includeReviews === 'boolean' ? { includeReviews: raw.includeReviews } : {}),
+        ...(typeof raw.includeReferences === 'boolean' ? { includeReferences: raw.includeReferences } : {}),
+        ...(typeof raw.sectionQuery === 'string' ? { sectionQuery: raw.sectionQuery.slice(0, 160) } : {}),
+        ...(typeof raw.maxResults === 'number' && Number.isInteger(raw.maxResults) ? { maxResults: Math.max(1, Math.min(40, raw.maxResults)) } : {}),
+        ...(typeof raw.maxChars === 'number' && Number.isInteger(raw.maxChars) ? { maxChars: Math.max(500, Math.min(32_000, raw.maxChars)) } : {}),
+      });
     });
     ipcMain.on('papilot:window', (event, action: unknown) => {
       if (!window || event.sender !== window.webContents || event.senderFrame !== window.webContents.mainFrame) return;

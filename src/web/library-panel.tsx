@@ -7,6 +7,7 @@ import { language, t, tn } from './i18n.ts';
 import { browserStorage } from './storage.ts';
 import { readPlace, savePlace, useScrollPlace } from './places.ts';
 import { SourceEvidence, sourceUses, VerdictLabel, type SourceUse } from './evidence-marks.tsx';
+import { buildBrowserPdfSearchDraft } from './browser-workflows.ts';
 import './library-panel.css';
 
 const PdfView = lazy(() => import('./pdf-view.tsx').then(module => ({ default: module.PdfView })));
@@ -31,6 +32,10 @@ const SOURCE: Record<string, string> = { doi: 'doi.org', crossref: 'Crossref', d
 const fieldName = (field: string) => ({ title: t('Title'), author: t('Authors'), year: t('Year'), doi: 'DOI', arxiv: 'arXiv' } as Record<string, string>)[field] || field;
 const gap = () => (language().startsWith('zh') ? '' : ' ');
 const value = (entry: BibliographyEntry, name: string) => { const field = entry.fields.find(f => f.name === name); return field ? field.resolved ?? field.value : ''; };
+const doiHref = (raw: string) => {
+  const cleaned = raw.trim().replace(/^(?:https?:\/\/(?:dx\.)?doi\.org\/|doi:\s*)/i, '');
+  return cleaned ? `https://doi.org/${cleaned}` : '';
+};
 // Titles and names as they read: TeX's accents as letters, without its
 // commands and braces.
 const ACCENTS: Record<string, string> = { "'": '\u0301', '`': '\u0300', '^': '\u0302', '"': '\u0308', '~': '\u0303', '=': '\u0304', '.': '\u0307', u: '\u0306', v: '\u030c', H: '\u030b', c: '\u0327', k: '\u0328', r: '\u030a' };
@@ -252,7 +257,7 @@ function Sentence({ text, cited }: { text: string; cited: string }) {
 
 /** A cited work to show, from a citation check in the paper's PDF: at the quoted lines when one is given. */
 export interface LibraryFocus { entry: string; hash: string; evidence?: CitationEvidence; at: number }
-export function LibraryPanel({ projectId, data, onInvestigate, onCheck, place, focus, onFocused, onShowInPaper, onOpenInBrowser }: { projectId: string; data: LibraryData; onInvestigate: (text: string) => void; onCheck?: () => void; place?: string; focus?: LibraryFocus | null; onFocused?: () => void; onShowInPaper?: (use: SourceUse) => void; onOpenInBrowser?: (url: string) => void }) {
+export function LibraryPanel({ projectId, data, onInvestigate, onCheck, place, focus, onFocused, onShowInPaper, onOpenInBrowser, canFindInBrowser }: { projectId: string; data: LibraryData; onInvestigate: (text: string) => void; onCheck?: () => void; place?: string; focus?: LibraryFocus | null; onFocused?: () => void; onShowInPaper?: (use: SourceUse) => void; onOpenInBrowser?: (url: string) => void; canFindInBrowser?: boolean }) {
   const { report, error, unmatched, adding } = data;
   const [view, setView] = useState<{ filter: Filter | null; open: string }>(() => (place && readPlace<{ filter: Filter | null; open: string }>(place + ':view')) || { filter: null, open: '' });
   const show = (next: Partial<typeof view>) => setView(present => { const value = { ...present, ...next }; if (place) savePlace(place + ':view', value); return value; });
@@ -361,6 +366,13 @@ export function LibraryPanel({ projectId, data, onInvestigate, onCheck, place, f
       const about = [authors[0] && authors[0] + (authors.length > 1 ? ' et al.' : ''), value(entry, 'year')].filter(Boolean).join(', ');
       return `- ${entry.key}: ${readable(value(entry, 'title'))}${about ? ` (${about})` : ''}${landing ? ` ${landing}` : ''}`;
     })].join('\n'));
+  const findPdfsInBrowser = (only?: BibliographyEntry) => onInvestigate(buildBrowserPdfSearchDraft(
+    (only ? [only] : unfound).map(entry => {
+      const authors = authorsOf(entry), landing = entries[entry.id]?.landing || doiHref(value(entry, 'doi')) || undefined;
+      const about = [authors[0] && authors[0] + (authors.length > 1 ? ' et al.' : ''), value(entry, 'year')].filter(Boolean).join(', ');
+      return { key: entry.key, title: readable(value(entry, 'title')), ...(about ? { about } : {}), ...(landing ? { landing } : {}) };
+    }),
+  ));
   // An agent checks what the cited works say against the sentences citing them.
   const checkCitations = (key?: string) => onInvestigate([t('Check that the works this paper cites support what it says about them. Go through the citing sentences with citations_list; unchecked: true lists those still to check. For each sentence and each work it cites that has a PDF, find what the work says with library_search and library_read, then record a verdict with citation_record, giving the lines that show it as evidence: supported, partial (it supports part of the claim, or a weaker or narrower one), unsupported (it does not say this, or says otherwise), or unclear (its text does not settle it). Do not edit any file. End with the unsupported and partial citations, and the works without a PDF that could not be checked.'),
     ...(key ? [t('Check only the sentences that cite {key}: pass key: {key} to citations_list.', { key })] : [])].join('\n'));
@@ -413,6 +425,7 @@ export function LibraryPanel({ projectId, data, onInvestigate, onCheck, place, f
           {(report.citations.length > 0 || (report.uncited ?? 0) > 0) && withPdf > 0 && onCheck && <button type="button" className="button secondary compact library-check" aria-label={t('Check citations')} onClick={onCheck}><Icon name="checklist" size={14}/>{t('Check')}</button>}
           <ActionMenu label={t('More library actions')} className="icon-button" actions={[
             ...(unfound.length > 0 ? [{ label: tn(unfound.length, 'Ask an agent to find {n} PDF…', 'Ask an agent to find {n} PDFs…'), icon: 'spark', select: () => findPdfs() }] : []),
+            ...(canFindInBrowser && unfound.length > 0 ? [{ label: tn(unfound.length, 'Find {n} PDF via Built-in Browser…', 'Find {n} PDFs via Built-in Browser…'), icon: 'globe', select: () => findPdfsInBrowser() }] : []),
             { label: t('Add PDFs…'), icon: 'plus', divider: unfound.length > 0, select: () => pick() },
             ...(!busy && lookAgain && online() ? [{ label: t('Look for PDFs again'), icon: 'refresh', select: data.lookAgain }] : []),
           ]}/>
@@ -475,7 +488,7 @@ export function LibraryPanel({ projectId, data, onInvestigate, onCheck, place, f
             opened={opened} onOpened={(id, on) => setOpened(present => ({ ...present, [id]: on }))}
             suggested={suggestions.filter(item => item.key === selected.entry!.key)} onCite={suggestion => onInvestigate(citeRequest(suggestion))} onDismissSuggestion={id => void data.dismissSuggestion(id)}
             onRead={read} onAdd={() => pick(selected.entry!.id)} onRemove={() => void data.remove(selected.entry!.id)} onConfirm={on => void data.confirm(selected.entry!.id, on)}
-            onForget={(id, key) => void data.forget(id, key)} onCheck={() => checkCitations(selected.entry!.key)} onFind={() => findPdfs(selected.entry!)} onOpenInBrowser={onOpenInBrowser}/>
+            onForget={(id, key) => void data.forget(id, key)} onCheck={() => checkCitations(selected.entry!.key)} onFind={() => findPdfs(selected.entry!)} onFindInBrowser={canFindInBrowser ? () => findPdfsInBrowser(selected.entry!) : undefined} onOpenInBrowser={onOpenInBrowser}/>
           : <div className="library-work"><h2 className="library-work-title">{selected.item!.label}</h2>{selected.item!.problems.map((problem, i) => <p key={i} className="library-problem">{problem}</p>)}</div>}
       </section>
     </div>
@@ -484,19 +497,19 @@ export function LibraryPanel({ projectId, data, onInvestigate, onCheck, place, f
 
 // The selected work: its first page, what it is, where its PDF came from,
 // and each sentence of the paper citing it with what the work says.
-function WorkDetail({ projectId, entry, state, report, sentences, item, opened, onOpened, suggested, onCite, onDismissSuggestion, onRead, onAdd, onRemove, onConfirm, onForget, onCheck, onFind, onOpenInBrowser }: {
+function WorkDetail({ projectId, entry, state, report, sentences, item, opened, onOpened, suggested, onCite, onDismissSuggestion, onRead, onAdd, onRemove, onConfirm, onForget, onCheck, onFind, onFindInBrowser, onOpenInBrowser }: {
   projectId: string; entry: BibliographyEntry; state?: LibraryEntry; report: LibraryReport; sentences: CitingSentence[]; item?: Item;
   opened: Record<string, boolean>; onOpened: (id: string, on: boolean) => void;
   suggested: CitationSuggestion[]; onCite: (suggestion: CitationSuggestion) => void; onDismissSuggestion: (id: string) => void;
   onRead: (entry: BibliographyEntry, hash: string, passage?: PdfPassage, from?: string) => void; onAdd: () => void; onRemove: () => void; onConfirm: (on: boolean) => void;
-  onForget: (id: string, key: string) => void; onCheck: () => void; onFind: () => void; onOpenInBrowser?: (url: string) => void;
+  onForget: (id: string, key: string) => void; onCheck: () => void; onFind: () => void; onFindInBrowser?: () => void; onOpenInBrowser?: (url: string) => void;
 }) {
   const pdf = state?.pdf, check: ReferenceCheck | undefined = report.checks[entry.id], confirmed = entry.id in report.confirmed;
-  const status = pdfState(state), authors = authorsOf(entry), doi = value(entry, 'doi');
+  const status = pdfState(state), authors = authorsOf(entry), doi = doiHref(value(entry, 'doi'));
   const rawEntryUrl = value(entry, 'url');
   const safeEntryUrl = /^https?:\/\//i.test(rawEntryUrl) ? rawEntryUrl : '';
   const titleQuery = readable(value(entry, 'title'));
-  const browserUrl = state?.landing || (doi ? `https://doi.org/${doi}` : '') || safeEntryUrl || pdf?.url || (titleQuery ? `https://scholar.google.com/scholar?q=${encodeURIComponent(titleQuery)}` : '');
+  const browserUrl = state?.landing || doi || safeEntryUrl || pdf?.url || (titleQuery ? `https://scholar.google.com/scholar?q=${encodeURIComponent(titleQuery)}` : '');
   // Every sentence of the paper this work bears on, what needs the author first:
   // citations it does not support, sentences that could cite it, then the rest.
   const RANK: Record<string, number> = { unsupported: 0, partial: 1, unclear: 2, suggested: 3, none: 4, supported: 5 };
@@ -531,10 +544,11 @@ function WorkDetail({ projectId, entry, state, report, sentences, item, opened, 
           )}
           <ActionMenu label={t('More actions for {key}', { key: entry.key })} className="icon-button" actions={[
             ...(!pdf && !entry.error && readable(value(entry, 'title')) ? [{ label: t('Ask an agent to find it…'), icon: 'spark', select: onFind }] : []),
+            ...(!pdf && !entry.error && readable(value(entry, 'title')) && onFindInBrowser ? [{ label: t('Find via Built-in Browser…'), icon: 'globe', select: onFindInBrowser }] : []),
             ...(onOpenInBrowser && browserUrl ? [{ label: t('Open in Browser'), icon: 'globe', select: () => onOpenInBrowser(browserUrl) }] : []),
             ...(pdf?.url ? [{ label: t('Open where the PDF came from'), icon: 'external', href: pdf.url }] : []),
             ...(!pdf && state?.landing ? [{ label: t('Publisher page'), icon: 'external', href: state.landing }] : []),
-            ...(doi ? [{ label: 'DOI', icon: 'external', href: `https://doi.org/${doi}` }] : []),
+            ...(doi ? [{ label: 'DOI', icon: 'external', href: doi }] : []),
             ...(pdf ? [{ label: t('Not this work'), icon: 'close', divider: true, select: onRemove }] : []),
           ]}/>
         </div>

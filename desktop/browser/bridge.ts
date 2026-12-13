@@ -2,12 +2,45 @@ import { randomBytes, timingSafeEqual } from 'node:crypto';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import type { BrowserOperationResult } from './protocol.js';
 
+export interface BrowserBridgeDownloadFile {
+  filename: string;
+  url: string;
+  data: Uint8Array;
+}
+
 export interface BrowserBridgeHandlers {
   run: (projectId: string, turnId: string, request: unknown, signal?: AbortSignal) => Promise<BrowserOperationResult>;
   releaseTurn: (turnId: string) => void;
+  readDownload?: (projectId: string, downloadId: string) => BrowserBridgeDownloadFile | null;
 }
 
 const MAX_BODY_BYTES = 256 * 1024;
+const MAX_DOWNLOAD_BYTES = 100 * 1024 * 1024;
+const MAX_FILENAME_CHARS = 256;
+const MAX_SOURCE_URL_CHARS = 4096;
+
+function sanitizeUnicode(value: string): string {
+  return value.replace(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g, '\uFFFD');
+}
+
+function safeHeaderEncode(value: string, maxChars: number): string {
+  const normalized = sanitizeUnicode(value).replace(/[\r\n\u0000-\u001f\u007f]/g, ' ').trim().slice(0, maxChars);
+  return encodeURIComponent(normalized);
+}
+
+function safeHttpSourceUrl(raw: string): string {
+  const trimmed = sanitizeUnicode(raw).trim();
+  if (!trimmed || trimmed.length > MAX_SOURCE_URL_CHARS || /[\u0000-\u001f\u007f]/.test(trimmed)) return '';
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return '';
+    if (parsed.username || parsed.password) return '';
+    const href = parsed.href;
+    return href.length <= MAX_SOURCE_URL_CHARS ? href : '';
+  } catch {
+    return '';
+  }
+}
 
 function tokenEquals(actual: string | undefined, expected: string): boolean {
   if (!actual) return false;
@@ -74,7 +107,13 @@ export class BrowserBridgeServer {
     }
     return new Promise((resolve, reject) => {
       const server = createServer((request, response) => {
-        void this.handle(request, response);
+        void this.handle(request, response).catch(error => {
+          sendJson(response, 500, {
+            ok: false,
+            code: 'INTERNAL_ERROR',
+            message: error instanceof Error ? error.message : String(error),
+          });
+        });
       });
       this.server = server;
       server.requestTimeout = 130_000;
@@ -136,6 +175,62 @@ export class BrowserBridgeServer {
       }
       this.handlers.releaseTurn(turnId);
       sendJson(response, 200, { ok: true });
+      return;
+    }
+
+    if (request.url === '/browser/read-download') {
+      if (!body || typeof body !== 'object' || Array.isArray(body)) {
+        sendJson(response, 400, { ok: false, code: 'INVALID_REQUEST', message: 'Expected JSON object body.' });
+        return;
+      }
+      const raw = body as Record<string, unknown>;
+      const projectId = typeof raw.projectId === 'string' ? raw.projectId.trim() : '';
+      const downloadId = typeof raw.downloadId === 'string' ? raw.downloadId.trim() : '';
+      if (!projectId || !downloadId) {
+        sendJson(response, 400, { ok: false, code: 'INVALID_REQUEST', message: 'Missing projectId or downloadId.' });
+        return;
+      }
+      if (!this.handlers.readDownload) {
+        sendJson(response, 501, { ok: false, code: 'NOT_SUPPORTED', message: 'Browser download import is not enabled.' });
+        return;
+      }
+      let file: BrowserBridgeDownloadFile | null = null;
+      try {
+        file = this.handlers.readDownload(projectId, downloadId);
+      } catch (error) {
+        sendJson(response, 500, {
+          ok: false,
+          code: 'INTERNAL_ERROR',
+          message: error instanceof Error ? error.message : String(error),
+        });
+        return;
+      }
+      if (!file) {
+        sendJson(response, 404, {
+          ok: false,
+          code: 'NOT_FOUND',
+          message: 'No completed PDF download with that ID was found for this document.',
+        });
+        return;
+      }
+      if (file.data.byteLength > MAX_DOWNLOAD_BYTES) {
+        sendJson(response, 413, {
+          ok: false,
+          code: 'INVALID_REQUEST',
+          message: 'Downloaded PDF exceeds the 100 MiB Library import limit.',
+        });
+        return;
+      }
+      if (response.writableEnded) return;
+      const safeSourceUrl = safeHttpSourceUrl(file.url);
+      response.writeHead(200, {
+        'Content-Type': 'application/pdf',
+        'Content-Length': String(file.data.byteLength),
+        'Cache-Control': 'no-store',
+        'X-Papilot-Filename': safeHeaderEncode(file.filename || 'download.pdf', MAX_FILENAME_CHARS),
+        ...(safeSourceUrl ? { 'X-Papilot-Source-Url': safeHeaderEncode(safeSourceUrl, MAX_SOURCE_URL_CHARS) } : {}),
+      });
+      response.end(file.data);
       return;
     }
 

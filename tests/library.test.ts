@@ -776,6 +776,32 @@ test('a PDF an agent found is downloaded by the library and kept only when it is
   } finally { library.stop(); fs.rmSync(dir, { recursive: true, force: true }); }
 });
 
+test('library.addFromBytes enforces the same first-page verification and rejection checks as addFrom', async () => {
+  const dir = temporary('library-browser-bytes');
+  const library = new Library(dir, { snapshots, lookup, findZotero: () => null, sleep: async () => {} });
+  const girard = entry('girard', { title: 'Linear logic', author: 'Girard, Jean-Yves', year: '1987' });
+  try {
+    await assert.rejects(library.addFromBytes(Buffer.from('not a pdf'), girard, 'https://dl.acm.org/doi/pdf/10.1145/1'), /not a PDF/);
+    await assert.rejects(library.addFromBytes(pdf('Proofs and Types'), girard, 'https://dl.acm.org/doi/pdf/10.1145/1'), /shows neither the work's full title nor its DOI/);
+    // Scanned/empty PDF with no selectable text leaves no orphaned file.
+    await assert.rejects(library.addFromBytes(pdf(), girard, 'https://dl.acm.org/doi/pdf/10.1145/1'), /no selectable text/);
+    assert.deepEqual(fs.readdirSync(path.join(dir, 'files')), [], 'A refused browser PDF leaves no file');
+    // Malformed / credentialed / non-HTTP source URLs are stripped cleanly instead of stored.
+    const added = await library.addFromBytes(pdf('Linear Logic', 'Jean-Yves Girard'), girard, 'https://user:pass@dl.acm.org/doi/pdf/10.1145/1');
+    assert.equal(added.pages, 2);
+    const pdfOf = () => library.status([girard], { online: false, zotero: false }).entries['refs.bib#girard'].pdf;
+    assert.deepEqual({ source: pdfOf()?.source, url: pdfOf()?.url }, { source: 'agent', url: undefined });
+    await assert.rejects(library.addFromBytes(pdf('Linear Logic', 'Jean-Yves Girard'), girard), /girard already has a PDF/);
+    library.remove(girard);
+    await assert.rejects(library.addFromBytes(pdf('Linear Logic', 'Jean-Yves Girard'), girard), /took this PDF away/);
+    assert.equal(pdfOf(), null);
+    // A valid public source URL is stored on a fresh entry.
+    const other = entry('other', { title: 'Proofs and Types', author: 'Girard, Jean-Yves', year: '1989' });
+    await library.addFromBytes(pdf('Proofs and Types', 'Jean-Yves Girard'), other, 'https://dl.acm.org/doi/pdf/10.1145/2');
+    assert.equal(library.status([other], { online: false, zotero: false }).entries['refs.bib#other'].pdf?.url, 'https://dl.acm.org/doi/pdf/10.1145/2');
+  } finally { library.stop(); fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
 test('a PDF an agent adds neither relabels another work\'s nor leaves the finder\'s copy behind', async () => {
   const home = temporary('library-agent-zotero'), dir = temporary('library-agent-race');
   const { data, base } = zotero(home);
