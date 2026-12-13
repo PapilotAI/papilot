@@ -3525,3 +3525,236 @@ test('connect Pass 12 regressions: SQLite COMMIT failure OAuth rollback, selecti
     assert.equal(savedCfg?.relayUrl, relayA, 'config.json must stay on Relay A when Relay B switch fails');
   }
 });
+
+
+test('connect Pass 14 regressions: post-rename tmp cleanup guard, update-activation CLI coordination, unreadable oauth.json guard, and non-destructive login cancel on expired token', async (t) => {
+  const root = makeTempDir('papilot-pass14-root-');
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const okCloudflared = () => ({
+    available: true as const,
+    source: 'managed' as const,
+    executablePath: '/usr/local/bin/cloudflared',
+    version: '2026.2.0',
+  });
+
+  // 1 (P1 #1). EIO on tmp cleanup after renameSync must NOT bypass OAuth rollback on SQLite COMMIT failure.
+  {
+    const dataDir = makeTempDir('papilot-pass14-tmp-eio-');
+    t.after(() => fs.rmSync(dataDir, { recursive: true, force: true }));
+    const mockA = makeMockCloudAndRelay({
+      user: { sub: 'user_p14_A', name: 'A14', email: 'a14@example.com' },
+      pollSequence: [{ status: 200, body: { access_token: makeFakeJwt('user_p14_A'), refresh_token: 'rt_a14', expires_in: 3600 } }],
+    });
+    assert.equal(await runConnectCli(['login', '--label', 'p14-box'], {
+      root,
+      dataDir,
+      env: {},
+      fetcher: mockA.fetcher,
+      sleep: async () => true,
+      resolveCloudflared: okCloudflared,
+      checkServerRunning: async () => false,
+      stdout: () => {},
+      stderr: () => {},
+    }), 0);
+
+    const dbPath = path.join(dataDir, 'papilot.sqlite');
+    const oauthPath = path.join(dataDir, 'connect', 'oauth.json');
+    const seed = new Store(dbPath);
+    seed.importSyncedActivityEvents(
+      [{ key: 'cloud_p14_A', at: Date.now(), kind: 'task_started', projectId: 'proj_A', taskId: null, agent: null, model: null, undoneAt: null, data: { projectName: 'A14 Keep' } }],
+      ev => `${ev.key}:${ev.at}`,
+      'user_p14_A',
+    );
+    seed.close();
+
+    let bPersisted = false;
+    let commitInjected = false;
+    const origRename = fs.renameSync;
+    const origRm = fs.rmSync;
+    const origExec = DatabaseSync.prototype.exec;
+    const renameObs = t.mock.method(fs, 'renameSync', ((from: fs.PathLike, to: fs.PathLike) => {
+      origRename(from, to);
+      if (String(to) === oauthPath && !bPersisted) {
+        const cur = JSON.parse(fs.readFileSync(oauthPath, 'utf8')) as { user?: { id?: string } };
+        if (cur.user?.id === 'user_p14_B') bPersisted = true;
+      }
+    }) as typeof fs.renameSync);
+    const rmTmpEio = t.mock.method(fs, 'rmSync', ((target: fs.PathLike, opts?: fs.RmOptions) => {
+      if (String(target).startsWith(`${oauthPath}.`) && String(target).endsWith('.tmp')) {
+        throw Object.assign(new Error('EIO tmp cleanup'), { code: 'EIO' });
+      }
+      return origRm(target, opts);
+    }) as typeof fs.rmSync);
+    const commitFail = t.mock.method(DatabaseSync.prototype, 'exec', function (this: DatabaseSync, sql: string) {
+      if (bPersisted && !commitInjected && sql.trim().toUpperCase() === 'COMMIT') {
+        commitInjected = true;
+        throw new Error('SQLITE_FULL on COMMIT');
+      }
+      return origExec.call(this, sql);
+    });
+
+    const mockB = makeMockCloudAndRelay({
+      user: { sub: 'user_p14_B', name: 'B14', email: 'b14@example.com' },
+      pollSequence: [{ status: 200, body: { access_token: makeFakeJwt('user_p14_B'), refresh_token: 'rt_b14', expires_in: 3600 } }],
+    });
+    const code = await runConnectCli(['login', '--label', 'p14-box'], {
+      root,
+      dataDir,
+      env: {},
+      fetcher: mockB.fetcher,
+      sleep: async () => true,
+      resolveCloudflared: okCloudflared,
+      checkServerRunning: async () => false,
+      stdout: () => {},
+      stderr: () => {},
+    });
+    renameObs.mock.restore();
+    rmTmpEio.mock.restore();
+    commitFail.mock.restore();
+
+    assert.equal(bPersisted, true);
+    assert.equal(commitInjected, true);
+    assert.equal(code, 1);
+    const oauthAfter = JSON.parse(fs.readFileSync(oauthPath, 'utf8')) as { user?: { id?: string } };
+    assert.equal(oauthAfter.user?.id, 'user_p14_A', 'Account A must be restored even if rmSync on .tmp would throw EIO');
+  }
+
+  // 2 (P1 #2). In-progress update activation/rollback blocks CLI mutations cleanly.
+  {
+    const dataDir = makeTempDir('papilot-pass14-upd-lock-');
+    t.after(() => fs.rmSync(dataDir, { recursive: true, force: true }));
+    fs.mkdirSync(path.join(dataDir, 'updates'), { recursive: true });
+    fs.writeFileSync(path.join(dataDir, 'updates', 'active.json'), JSON.stringify({
+      root: path.join(dataDir, 'updates', 'releases', '0.19.0'),
+      version: '0.19.0',
+      id: 'upd-in-flight',
+      phase: 'starting',
+      pid: process.pid,
+    }));
+    const errLines: string[] = [];
+    const code = await runConnectCli(['login', '--no-link'], {
+      root,
+      dataDir,
+      env: {},
+      resolveCloudflared: okCloudflared,
+      checkServerRunning: async () => false,
+      stdout: () => {},
+      stderr: l => errLines.push(l),
+    });
+    assert.equal(code, 1);
+    assert.match(errLines.join('\n'), /update restart is currently in progress/i);
+  }
+
+  // 3 (P2 #3). Unreadable oauth.json (EACCES) refuses CLI mutation and preserves oauth.json intact.
+  {
+    const dataDir = makeTempDir('papilot-pass14-oauth-eacces-');
+    t.after(() => fs.rmSync(dataDir, { recursive: true, force: true }));
+    const mockA = makeMockCloudAndRelay({
+      user: { sub: 'user_p14_ea', name: 'EA', email: 'ea@example.com' },
+      pollSequence: [{ status: 200, body: { access_token: makeFakeJwt('user_p14_ea'), refresh_token: 'rt_ea', expires_in: 3600 } }],
+    });
+    assert.equal(await runConnectCli(['login', '--no-link'], {
+      root,
+      dataDir,
+      env: {},
+      fetcher: mockA.fetcher,
+      sleep: async () => true,
+      resolveCloudflared: okCloudflared,
+      checkServerRunning: async () => false,
+      stdout: () => {},
+      stderr: () => {},
+    }), 0);
+
+    const oauthPath = path.join(dataDir, 'connect', 'oauth.json');
+    const origRead = fs.readFileSync;
+    const eaccesSpy = t.mock.method(fs, 'readFileSync', ((target: fs.PathOrFileDescriptor, opts?: unknown) => {
+      if (String(target) === oauthPath) throw Object.assign(new Error('EACCES oauth.json'), { code: 'EACCES' });
+      return origRead(target, opts as BufferEncoding);
+    }) as typeof fs.readFileSync);
+
+    const errLines: string[] = [];
+    const code = await runConnectCli(['login', '--no-link'], {
+      root,
+      dataDir,
+      env: {},
+      fetcher: mockA.fetcher,
+      sleep: async () => true,
+      resolveCloudflared: okCloudflared,
+      checkServerRunning: async () => false,
+      stdout: () => {},
+      stderr: l => errLines.push(l),
+    });
+    eaccesSpy.mock.restore();
+    assert.equal(code, 1);
+    assert.match(errLines.join('\n'), /Could not read saved oauth\.json/i);
+    assert.equal(fs.existsSync(oauthPath), true, 'Unreadable oauth.json must not be deleted');
+  }
+
+  // 4 (P2 #4). Cancelled login with expired access token and invalid refresh token must NOT
+  //            clear Account A's oauth.json or imported activity before authorization commits.
+  {
+    const dataDir = makeTempDir('papilot-pass14-cancel-expired-');
+    t.after(() => fs.rmSync(dataDir, { recursive: true, force: true }));
+    const mockA = makeMockCloudAndRelay({
+      user: { sub: 'user_p14_exp', name: 'Exp', email: 'exp@example.com' },
+      pollSequence: [{ status: 200, body: { access_token: makeFakeJwt('user_p14_exp'), refresh_token: 'rt_expired', expires_in: 3600 } }],
+    });
+    assert.equal(await runConnectCli(['login', '--label', 'exp-box'], {
+      root,
+      dataDir,
+      env: {},
+      fetcher: mockA.fetcher,
+      sleep: async () => true,
+      resolveCloudflared: okCloudflared,
+      checkServerRunning: async () => false,
+      stdout: () => {},
+      stderr: () => {},
+    }), 0);
+
+    // Expire Account A's cached access token and seed imported activity in papilot.sqlite.
+    const oauthPath = path.join(dataDir, 'connect', 'oauth.json');
+    const savedOAuth = JSON.parse(fs.readFileSync(oauthPath, 'utf8')) as { expiresAtMs: number };
+    savedOAuth.expiresAtMs = Date.now() - 60_000;
+    fs.writeFileSync(oauthPath, JSON.stringify(savedOAuth, null, 2) + '\n');
+
+    const dbPath = path.join(dataDir, 'papilot.sqlite');
+    const seed = new Store(dbPath);
+    seed.importSyncedActivityEvents(
+      [{ key: 'cloud_p14_exp', at: Date.now(), kind: 'task_started', projectId: 'proj_exp', taskId: null, agent: null, model: null, undoneAt: null, data: { projectName: 'Keep On Cancel' } }],
+      ev => `${ev.key}:${ev.at}`,
+      'user_p14_exp',
+    );
+    seed.close();
+
+    let refreshAttempts = 0;
+    const ac = new AbortController();
+    const cancelCode = await runConnectCli(['login', '--label', 'exp-box'], {
+      root,
+      dataDir,
+      env: {},
+      signal: ac.signal,
+      fetcher: async (input, init) => {
+        const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+        if (url.endsWith('/oauth/token') && String(init?.body || '').includes('refresh_token')) {
+          refreshAttempts += 1;
+          return new Response(JSON.stringify({ error: 'invalid_grant' }), { status: 400 });
+        }
+        return mockA.fetcher(input, init);
+      },
+      sleep: async () => {
+        ac.abort();
+        return false;
+      },
+      resolveCloudflared: okCloudflared,
+      checkServerRunning: async () => false,
+      stdout: () => {},
+      stderr: () => {},
+    });
+    assert.equal(cancelCode, 130);
+    assert.equal(refreshAttempts, 0, 'Login must not refresh/clear existing token before browser authorization commits');
+    assert.equal(fs.existsSync(oauthPath), true, 'Account A oauth.json must remain intact on cancel');
+    const verify = new Store(dbPath);
+    assert.equal(verify.activityEvents().some(e => e.key === 'cloud_p14_exp'), true, 'Account A imported activity must remain intact on cancel');
+    verify.close();
+  }
+});

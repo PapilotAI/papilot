@@ -25,7 +25,7 @@ import {
   type ReadEnvironmentIdentityResult,
 } from './crypto.ts';
 import { CloudflaredSupervisor, type TunnelRuntimeStatus, type TunnelSupervisor } from './cloudflared.ts';
-import { ConnectOAuthManager, type ConnectOAuthUser } from './oauth.ts';
+import { ConnectOAuthManager, type ConnectOAuthUser, type OAuthFileProbe } from './oauth.ts';
 import {
   ConnectFilesystemError,
   normalizeRelayKey,
@@ -99,6 +99,7 @@ export interface ConnectServiceOptions {
   commitOAuthPersist?: (user: ConnectOAuthUser, persistOAuth: () => void) => void;
   preReadIdentity?: ReadEnvironmentIdentityResult;
   preLinkProbe?: LinkFileProbe;
+  preOAuthProbe?: OAuthFileProbe;
   initialLink?: PersistedConnectLink | null;
 }
 
@@ -488,6 +489,7 @@ export class ConnectService {
     this.settingsGetMemory = options.getMemory ?? (() => null);
     this.settingsSkillLibrary = options.skillLibrary ?? null;
     this.oauth = new ConnectOAuthManager(options.dataDir, this.config, this.fetcher, {
+      ...(options.preOAuthProbe ? { preOAuthProbe: options.preOAuthProbe } : {}),
       ...(options.beforeOAuthPersist ? { beforeAccountPersist: (user) => options.beforeOAuthPersist!(user) } : {}),
       ...(options.commitOAuthPersist ? { commitAccountPersist: (user, persistOAuth) => options.commitOAuthPersist!(user, persistOAuth) } : {}),
       onSessionCleared: () => {

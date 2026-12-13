@@ -19,7 +19,7 @@ import {
 } from './cloudflared.ts';
 import { readEnvironmentIdentity } from './crypto.ts';
 import { acquireConnectOwnershipLock } from './lock.ts';
-import { ConnectOAuthManager } from './oauth.ts';
+import { ConnectOAuthManager, probeOAuthFile } from './oauth.ts';
 import {
   normalizeRelayKey,
   preserveOrphanLinkBeforeIdentityRegen,
@@ -385,6 +385,46 @@ class ServerRunningConflictError extends Error {
   }
 }
 
+class UpdateInProgressConflictError extends Error {
+  constructor() {
+    super();
+  }
+}
+
+function isUpdateActivationInProgress(dataDir: string): boolean {
+  const updatesDir = path.join(dataDir, 'updates');
+  const isLivePid = (pid: unknown): boolean => {
+    if (typeof pid !== 'number' || !Number.isInteger(pid) || pid <= 0) return false;
+    try {
+      process.kill(pid, 0);
+      return true;
+    } catch (error) {
+      return (error as NodeJS.ErrnoException)?.code === 'EPERM';
+    }
+  };
+  const lockPath = path.join(updatesDir, 'install.lock');
+  if (fs.existsSync(lockPath)) {
+    try {
+      const parsed = JSON.parse(fs.readFileSync(lockPath, 'utf8')) as { pid?: unknown };
+      if (isLivePid(parsed.pid)) return true;
+    } catch {
+      // Ignore corrupt or concurrently removed install.lock.
+    }
+  }
+  const activePath = path.join(updatesDir, 'active.json');
+  if (fs.existsSync(activePath)) {
+    try {
+      const parsed = JSON.parse(fs.readFileSync(activePath, 'utf8')) as { phase?: unknown; pid?: unknown };
+      if ((parsed.phase === 'pending' || parsed.phase === 'starting') && isLivePid(parsed.pid)) {
+        return true;
+      }
+    } catch {
+      // Ignore corrupt or concurrently removed active.json.
+    }
+  }
+  return false;
+}
+
 function printPostLinkHints(options: {
   stdout: (line: string) => void;
   platform: NodeJS.Platform;
@@ -627,12 +667,24 @@ export async function runConnectCli(args: string[], deps: ConnectCliDeps = {}): 
       reportRunningServerConflict(liveServer);
       return 1;
     }
+    if (isUpdateActivationInProgress(effectiveDataDir)) {
+      stderr('A Papilot update restart is currently in progress for this data folder. Wait for it to finish and try again.');
+      return 1;
+    }
 
     // Probe link.json directly so an unreadable file (e.g. EACCES) is never mistaken for "not linked"
     // and silently deleted or overwritten without preserving remote Relay cleanup.
     const preLinkProbe = probeLinkFile(effectiveDataDir);
     if (preLinkProbe.status === 'unreadable') {
       stderr(`Could not read saved link.json (${preLinkProbe.reason}); refusing to discard unverified Papilot Connect link metadata. Fix permissions and retry \`papilot connect ${subcommand}\`.`);
+      return 1;
+    }
+
+    // Probe oauth.json directly so an unreadable file (e.g. EACCES) is never mistaken for signed-out
+    // state and deleted or overwritten during rollback.
+    const preOAuthProbe = probeOAuthFile(effectiveDataDir);
+    if (preOAuthProbe.status === 'unreadable') {
+      stderr(`Could not read saved oauth.json (${preOAuthProbe.reason}); refusing to overwrite unverified Papilot Connect credentials. Fix permissions and retry \`papilot connect ${subcommand}\`.`);
       return 1;
     }
 
@@ -657,7 +709,7 @@ export async function runConnectCli(args: string[], deps: ConnectCliDeps = {}): 
     if ((subcommand === 'unlink' || subcommand === 'logout') && preIdentity.status !== 'valid') {
       const existingLink = preLinkProbe.status === 'readable' ? preLinkProbe.link : null;
       const store = new ConnectStore(effectiveDataDir, { initialLink: existingLink });
-      const oauth = new ConnectOAuthManager(effectiveDataDir, config, fetcher);
+      const oauth = new ConnectOAuthManager(effectiveDataDir, config, fetcher, { preOAuthProbe });
       const hadLink = Boolean(existingLink);
       const wasActiveLink = Boolean(existingLink && !existingLink.revoked);
       const corruptLinkReason = preLinkProbe.status === 'corrupt' ? preLinkProbe.reason : null;
@@ -795,7 +847,7 @@ export async function runConnectCli(args: string[], deps: ConnectCliDeps = {}): 
       }
     }
 
-    let priorAccount: { userId: string | null; relayUrl: string; token: string | null } | null = null;
+    let priorAccount: { userId: string | null; relayUrl: string; token: string | null; refreshToken: string | null } | null = null;
     const tunnel = deps.tunnel ?? new DryRunTunnelSupervisor(effectiveDataDir, resolvedEnv, resolveBinary, installBinary, fetcher);
     const service = new ConnectService({
       dataDir: effectiveDataDir,
@@ -809,6 +861,7 @@ export async function runConnectCli(args: string[], deps: ConnectCliDeps = {}): 
       ...(workspaceStore ? { store: workspaceStore } : {}),
       preReadIdentity: preIdentity,
       preLinkProbe: linkProbeForService,
+      preOAuthProbe,
       initialLink: linkProbeForService.status === 'readable' ? linkProbeForService.link : null,
       beforeOAuthPersist: async () => {
         const serverNow = await detectRunningServer({
@@ -820,6 +873,9 @@ export async function runConnectCli(args: string[], deps: ConnectCliDeps = {}): 
         });
         if (serverNow.running && serverNow.sameDataDir) {
           throw new ServerRunningConflictError(serverNow);
+        }
+        if (isUpdateActivationInProgress(effectiveDataDir)) {
+          throw new UpdateInProgressConflictError();
         }
       },
       commitOAuthPersist: (user, persistOAuth) => {
@@ -842,7 +898,7 @@ export async function runConnectCli(args: string[], deps: ConnectCliDeps = {}): 
                 environmentId: service.identity.environmentId,
                 relayUrl: priorAccount.relayUrl,
                 cloudUserId: priorAccount.userId,
-                reason: priorAccount.token
+                reason: (priorAccount.token || priorAccount.refreshToken)
                   ? 'Account switch Relay cleanup in progress.'
                   : 'No valid token for the previous account was available during account switch.',
                 recordedAt: new Date().toISOString(),
@@ -872,22 +928,18 @@ export async function runConnectCli(args: string[], deps: ConnectCliDeps = {}): 
     });
     connect = service;
     if (subcommand === 'login') {
-      // Snapshot any existing linked account before starting a new sign-in so switching accounts
-      // can clean up (or record pending cleanup for) the previous account's Relay link.
+      // Read-only snapshot of any existing linked account BEFORE starting browser device flow so
+      // cancelling login never refreshes/clears existing credentials or imported activity.
       const priorLink = connect.store.getLink();
       if (priorLink && !priorLink.revoked && priorLink.relayUrl) {
-        let token: string | null = null;
-        if (connect.oauth.hasSession()) {
-          const priorSession = connect.oauth.getSession();
-          if (priorSession.user?.id && priorSession.user.id === priorLink.cloudUserId) {
-            try {
-              token = await connect.oauth.getAccessToken();
-            } catch {
-              token = null;
-            }
-          }
-        }
-        priorAccount = { userId: priorLink.cloudUserId ?? null, relayUrl: priorLink.relayUrl, token };
+        const snap = connect.oauth.snapshotAccountForSwitch();
+        const matchesOwner = Boolean(snap && snap.userId === priorLink.cloudUserId);
+        priorAccount = {
+          userId: priorLink.cloudUserId ?? null,
+          relayUrl: priorLink.relayUrl,
+          token: matchesOwner ? snap!.cachedAccessToken : null,
+          refreshToken: matchesOwner ? snap!.refreshToken : null,
+        };
       }
 
       const flow = await connect.oauth.startDeviceAuthorization();
@@ -959,6 +1011,11 @@ export async function runConnectCli(args: string[], deps: ConnectCliDeps = {}): 
               reportRunningServerConflict(error.server);
               return 1;
             }
+            if (error instanceof UpdateInProgressConflictError) {
+              connect.oauth.cancelDeviceAuthorization(flow.flowId);
+              stderr('A Papilot update restart is currently in progress for this data folder. Wait for it to finish and try again.');
+              return 1;
+            }
             if (controller.signal.aborted) {
               stderr('Sign-in cancelled.');
               return 130;
@@ -1020,36 +1077,40 @@ export async function runConnectCli(args: string[], deps: ConnectCliDeps = {}): 
         }
         if (preIdentity.status !== 'valid') {
           stderr(`Warning: Previous account link could not be unregistered on Relay automatically because identity.json was ${preIdentity.status}. Remove this computer under the previous account in Papilot Connect to free its tunnel slot.`);
-        } else if (priorAccount.token) {
-          const deleted = await deleteRelayLinkDirect({
-            relayUrl: priorAccount.relayUrl,
-            environmentId: connect.identity.environmentId,
-            token: priorAccount.token,
-            fetcher,
-            allowHttpLocalhost: deps.allowHttpLocalhost,
-          });
-          if (!deleted.ok) {
-            try {
-              pendingRecords = upsertPendingUnlink(effectiveDataDir, {
-                environmentId: connect.identity.environmentId,
-                relayUrl: priorAccount.relayUrl,
-                cloudUserId: priorAccount.userId,
-                reason: deleted.reason,
-                recordedAt: new Date().toISOString(),
-              }, { baseRecords: pendingRecords });
-            } catch {
-              // Write-ahead pending-unlink record is already durably on disk.
-            }
-            stderr(`Warning: Could not remove the previous account's remote link on Relay (${deleted.reason}). Remove this computer in Papilot Connect to free its tunnel slot.`);
-          } else {
-            try {
-              pendingRecords = removePendingUnlink(effectiveDataDir, connect.identity.environmentId, priorAccount.relayUrl, priorAccount.userId, { baseRecords: pendingRecords });
-            } catch {
-              // Non-fatal: retryable pending cleanup will 404 cleanly.
-            }
-          }
         } else {
-          stderr('Warning: Previous account link could not be unregistered on Relay automatically because no valid token was available. Remove this computer under the previous account in Papilot Connect to free its tunnel slot.');
+          const priorToken = priorAccount.token
+            ?? (priorAccount.refreshToken ? await connect.oauth.exchangeRefreshTokenReadOnly(priorAccount.refreshToken) : null);
+          if (priorToken) {
+            const deleted = await deleteRelayLinkDirect({
+              relayUrl: priorAccount.relayUrl,
+              environmentId: connect.identity.environmentId,
+              token: priorToken,
+              fetcher,
+              allowHttpLocalhost: deps.allowHttpLocalhost,
+            });
+            if (!deleted.ok) {
+              try {
+                pendingRecords = upsertPendingUnlink(effectiveDataDir, {
+                  environmentId: connect.identity.environmentId,
+                  relayUrl: priorAccount.relayUrl,
+                  cloudUserId: priorAccount.userId,
+                  reason: deleted.reason,
+                  recordedAt: new Date().toISOString(),
+                }, { baseRecords: pendingRecords });
+              } catch {
+                // Write-ahead pending-unlink record is already durably on disk.
+              }
+              stderr(`Warning: Could not remove the previous account's remote link on Relay (${deleted.reason}). Remove this computer in Papilot Connect to free its tunnel slot.`);
+            } else {
+              try {
+                pendingRecords = removePendingUnlink(effectiveDataDir, connect.identity.environmentId, priorAccount.relayUrl, priorAccount.userId, { baseRecords: pendingRecords });
+              } catch {
+                // Non-fatal: retryable pending cleanup will 404 cleanly.
+              }
+            }
+          } else {
+            stderr('Warning: Previous account link could not be unregistered on Relay automatically because no valid token was available. Remove this computer under the previous account in Papilot Connect to free its tunnel slot.');
+          }
         }
         if (localPrevLinkError || fs.existsSync(path.join(effectiveDataDir, 'connect', 'link.json'))) {
           stderr(`Could not remove the previous account's local link from disk (${localPrevLinkError || 'link.json still exists'}). Fix permissions and run \`papilot connect unlink\` before starting Papilot.`);

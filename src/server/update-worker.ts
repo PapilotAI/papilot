@@ -7,6 +7,7 @@ import { fileURLToPath } from 'node:url';
 import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
 import { activeInstallation, devRevision, readJson, releaseVersion, writeJson } from '../../bin/installation.mjs';
 import { importLoader } from '../../bin/agent-paths.mjs';
+import { acquireConnectOwnershipLock } from './connect/lock.ts';
 import { SYSTEMD_UNIT_NAME } from './service-systemd.ts';
 import { health, loaderFor, sleep } from './update-install.ts';
 
@@ -170,14 +171,29 @@ export async function restartRelease(
         jobId: job.id,
       });
     } else {
-      if (previous) writeJson(activeFile, previous); else fs.rmSync(activeFile, { force: true });
+      let dbRestored = true;
       if (parentStopped && backedUp) {
-        for (const suffix of ['-wal', '-shm']) fs.rmSync(database + suffix, { force: true });
-        fs.copyFileSync(backup, database);
-        if (fs.existsSync(backup + '-wal')) fs.copyFileSync(backup + '-wal', database + '-wal');
+        // Coordinate with CLI mutations via the shared Connect ownership lock before restoring SQLite.
+        let lockAttempt = acquireConnectOwnershipLock(job.data, { kind: 'server', port: job.port });
+        for (let i = 0; !lockAttempt.ok && i < 20; i++) {
+          await sleep(100);
+          lockAttempt = acquireConnectOwnershipLock(job.data, { kind: 'server', port: job.port });
+        }
+        if (lockAttempt.ok) {
+          try {
+            for (const suffix of ['-wal', '-shm']) fs.rmSync(database + suffix, { force: true });
+            fs.copyFileSync(backup, database);
+            if (fs.existsSync(backup + '-wal')) fs.copyFileSync(backup + '-wal', database + '-wal');
+          } finally {
+            lockAttempt.lock.release();
+          }
+        } else {
+          dbRestored = false;
+        }
       }
+      if (previous) writeJson(activeFile, previous); else fs.rmSync(activeFile, { force: true });
       let restored = !parentStopped;
-      if (parentStopped) {
+      if (parentStopped && dbRestored) {
         try {
           launch(job.previousRoot);
           restored = true;
@@ -189,9 +205,11 @@ export async function restartRelease(
         ...status,
         phase: 'failed',
         checkedAt: Date.now(),
-        error: restored
-          ? `${baseMsg} The previous version has been restored.`
-          : `${baseMsg} Could not restart the previous version automatically.`,
+        error: !dbRestored
+          ? `${baseMsg} Could not acquire database ownership to restore backup; backup preserved at ${backup}.`
+          : restored
+            ? `${baseMsg} The previous version has been restored.`
+            : `${baseMsg} Could not restart the previous version automatically.`,
         pid: process.pid,
         jobId: job.id,
       });
