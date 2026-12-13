@@ -827,12 +827,17 @@ function TaskNotes({ notes, currentKey, actions, onShow, controller, cards }: { 
   </section>;
 }
 
+// A new publication may still have the previous round's job until its
+// first poll. Never display that job's progress, elapsed time, or queued state.
+function activeReviewJob(task: Task) {
+  const job = task.review?.job;
+  return job && ['queued', 'running'].includes(job.status)
+    && (!task.pendingBuild || task.pendingBuild.job === job.id) ? job : null;
+}
+
 function PendingComparison({ task, busy, onBuild, markdown = false }: { task: Task; busy: boolean; onBuild: () => void; markdown?: boolean }) {
   const answered = noManuscriptChanges(task);
-  // A new publication may still have the previous round's job until its
-  // first poll. Never display that job's progress or elapsed time.
-  const job = task.review?.job && ['queued', 'running'].includes(task.review.job.status)
-    && (!task.pendingBuild || task.pendingBuild.job === task.review.job.id) ? task.review.job : null;
+  const job = activeReviewJob(task);
   let title = answered ? t('No document changes') : markdown ? t('Changes') : t('PDF comparison');
   let detail = answered ? t('This task did not change the document. Read the answer in the chat.') : markdown ? '' : t('Only document changes need a PDF comparison. Answers to questions are in the chat.');
   if (task.status === 'building') {
@@ -2723,9 +2728,9 @@ function App() {
     ...sourceTab(manuscriptSource, SOURCE),
     ...task ? sourceTab(taskSource, TASK_SOURCE, taskSource.tab ? `${taskSource.tab.file} · ${task.title}` : undefined) : [],
     ...openChats.map(item => ({ id: chatTab(item.id), label: item.title, title: item.title, icon: 'chat', onClose: () => panels.close(chatTab(item.id)), 
-      badge: requestsByTask.has(item.id) || item.status === 'waiting_input' ? <i className="attention-dot" aria-label={t('Needs your reply')}/>
-        : item.status === 'running' || item.status === 'preparing' || item.status === 'building' ? <span className="panel-tab-working" aria-label={t('Running')}/>
-        : item.status === 'queued' ? <span className="panel-tab-queued" aria-label={t('Queued')}/>
+      badge: requestsByTask.has(item.id) || item.status === 'waiting_input' ? <i className="attention-dot" role="img" aria-label={t('Needs your reply')}/>
+        : item.status === 'queued' || (item.status === 'building' && activeReviewJob(item)?.status === 'queued') ? <span className="panel-tab-queued" role="img" aria-label={t('Queued')}/>
+        : item.status === 'running' || item.status === 'preparing' || item.status === 'building' ? <span className="panel-tab-working" role="img" aria-label={t('Running')}/>
         : undefined,
       content: chatContent(item) })),
   ] : [];

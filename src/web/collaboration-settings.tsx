@@ -381,16 +381,17 @@ export function CollaborationSettings({ enabled, online, runtimes, load, save }:
     const el = inspectorRef.current;
     el?.scrollIntoView({ block: 'nearest' });
     if (!el) return;
+    const doc = el.ownerDocument;
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key !== 'Escape' || event.defaultPrevented) return;
       // Ignore Escape when a nested popover (e.g. SkillIconPicker or ChipSelect) is open.
-      if (el.querySelector(':popover-open')) return;
+      if (doc.querySelector(':popover-open')) return;
       event.preventDefault();
       event.stopPropagation();
       closeInspector(true);
     };
-    el.addEventListener('keydown', onKeyDown);
-    return () => el.removeEventListener('keydown', onKeyDown);
+    doc.addEventListener('keydown', onKeyDown, true);
+    return () => doc.removeEventListener('keydown', onKeyDown, true);
   }, [selected]);
 
   const isSelected = (candidate: NodeSelection) => {
@@ -454,8 +455,7 @@ export function CollaborationSettings({ enabled, online, runtimes, load, save }:
           description: cleanDesc,
         }));
       };
-      return <div ref={inspectorRef} id={inspectorId} className="collab-inspector" data-inspecting={`lane:${lane.id}`} role="region" aria-labelledby={`${inspectorId}-title`}
-        onKeyDown={event => { if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); closeInspector(true); } }}>
+      return <div ref={inspectorRef} id={inspectorId} className="collab-inspector" data-inspecting={`lane:${lane.id}`} role="region" aria-labelledby={`${inspectorId}-title`}>
         <div className="collab-inspector-head">
           {isCustomLane ? (
             <div className="collab-lane-icon-picker">
@@ -570,8 +570,7 @@ export function CollaborationSettings({ enabled, online, runtimes, load, save }:
     const fastOn = Boolean(serviceTiers && speed !== 'default');
     const fastId = `${id}-${slotKey}-fast`;
 
-    return <div ref={inspectorRef} id={inspectorId} className="collab-inspector" data-inspecting={slotKey} role="region" aria-labelledby={`${inspectorId}-title`}
-      onKeyDown={event => { if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); closeInspector(true); } }}>
+    return <div ref={inspectorRef} id={inspectorId} className="collab-inspector" data-inspecting={slotKey} role="region" aria-labelledby={`${inspectorId}-title`}>
       <div className="collab-inspector-head">
         <span className="collab-role-badge" data-tone={tone} aria-hidden="true"><Icon name={icon} size={14}/></span>
         <div className="collab-inspector-copy">

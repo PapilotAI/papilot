@@ -8,8 +8,8 @@
   --text:#1e1e1e;
   --text-2:#5c5c5c;
   --text-3:#757575;
-  --accent:#0b8af0;
-  --accent-hover:#0874cc;
+  --accent:#0874cc;
+  --accent-hover:#065ea6;
   --accent-soft:#ebf5ff;
   --green:#16803c;
   --green-soft:#edf7f0;
@@ -73,8 +73,8 @@ button,select{font:inherit;font-size:12px;border:1px solid var(--line);border-ra
 button{cursor:pointer;transition:background-color .15s,border-color .15s}
 button:hover:not(:disabled){background:var(--surface);border-color:var(--line-hover)}
 button:disabled{opacity:.5;cursor:default}
-.text-button{border:0;background:transparent;color:var(--accent-hover);padding:3px 0;font-size:12px;white-space:nowrap}
-.text-button:hover:not(:disabled){background:transparent;color:#065ea6;text-decoration:underline}
+.text-button{border:0;background:transparent;color:var(--accent);padding:3px 0;font-size:12px;white-space:nowrap}
+.text-button:hover:not(:disabled){background:transparent;color:var(--accent-hover);text-decoration:underline}
 .primary{background:var(--accent);border-color:var(--accent);color:#fff;font-weight:550;padding:9px 16px;white-space:nowrap}
 .primary:hover:not(:disabled){background:var(--accent-hover);border-color:var(--accent-hover)}
 #status{font-size:12px;line-height:1.55;white-space:pre-wrap;overflow-wrap:anywhere;margin:12px 0;color:var(--text-2)}

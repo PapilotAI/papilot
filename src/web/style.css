@@ -459,10 +459,19 @@ body.moving-panel{-webkit-user-select:none;user-select:none}
 .panel-tab[data-pinned]>[role=tab]{flex:none}
 /* The notes added to the task: a count badge, so it doesn't read as part of the name. */
 .panel-tab .count{display:inline-flex;align-items:center;justify-content:center;flex-shrink:0;min-width:16px;height:16px;padding:0 4px;border-radius:8px;background:var(--bg-active);color:var(--text-2);font-size:10px;font-weight:600;line-height:1}
-.panel-tab .attention-dot{flex-shrink:0}
+.panel-tab .attention-dot{width:6px;height:6px;flex-shrink:0;border-radius:1px;transform:rotate(45deg);box-shadow:none}
 .panel-tab-working,.panel-tab-queued{width:6px;height:6px;flex-shrink:0;border-radius:50%;background:var(--accent)}
-.panel-tab-queued{background:var(--amber)}
+.panel-tab-queued{width:7px;height:7px;background:var(--bg);border:1.5px solid var(--amber-text)}
 @media(prefers-reduced-motion:no-preference){.panel-tab-working{animation:pulse 1.4s ease-in-out infinite}}
+@media(forced-colors:active){
+  .attention-dot{border:3.5px solid LinkText;border-radius:1px;transform:rotate(45deg);background:LinkText;box-shadow:none}
+  .panel-tab .attention-dot{border-width:3px}
+  .panel-tab-working{border:3px solid Highlight;background:Highlight}
+  .panel-tab-queued{border:1.5px solid CanvasText;background:Canvas}
+  @container panel-tab (max-width:56px){
+    .panel-tab>[role=tab]>:is(.attention-dot,.panel-tab-working,.panel-tab-queued){outline:1.5px solid Canvas}
+  }
+}
 .panel-tab-close,.panel-tab-action{position:relative;display:grid;place-items:center;flex-shrink:0;width:20px;height:20px;margin-right:4px;border-radius:var(--r-sm);color:var(--text-3)}
 .panel-tab-action{margin-right:0}
 .panel-tab-close:hover,.panel-tab-close:focus-visible,.panel-tab-action:hover,.panel-tab-action:focus-visible{background:var(--bg-muted);color:var(--text)}
