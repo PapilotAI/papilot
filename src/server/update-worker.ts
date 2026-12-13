@@ -110,7 +110,8 @@ export async function restartRelease(
     if ((previous.phase === 'pending' || previous.phase === 'starting') && previous.id && previous.id !== job.id && previous.pid && alive(previous.pid)) {
       return;
     }
-    if (previous.phase === 'active' && previous.version && previous.version !== job.previousVersion) {
+    const previousRootExists = typeof previous.root === 'string' && previous.root.length > 0 && fs.existsSync(previous.root);
+    if (previous.phase === 'active' && previous.version && previous.version !== job.previousVersion && (!previous.root || previousRootExists)) {
       return;
     }
   }

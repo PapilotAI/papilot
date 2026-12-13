@@ -2,8 +2,20 @@ import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { normalizeSecureRelayUrl } from './config.ts';
-import { readEnvironmentIdentity } from './crypto.ts';
+import {
+  readEnvironmentIdentity,
+  type EnvironmentIdentity,
+  type ReadEnvironmentIdentityResult,
+} from './crypto.ts';
 import { ConnectStore, type PersistedConnectLink } from './store.ts';
+
+export class ConnectFilesystemError extends Error {
+  constructor(message: string) {
+    super();
+    this.name = 'ConnectFilesystemError';
+    this.message = message;
+  }
+}
 
 export type LinkFileProbe =
   | { status: 'absent' }
@@ -49,9 +61,19 @@ export interface PendingRelayUnlinkRecord {
   manualOnly?: boolean;
 }
 
-function normalizeRelayKey(relayUrl: string): string {
-  const normalized = normalizeSecureRelayUrl(relayUrl, { allowHttpLocalhost: true });
-  return (normalized || relayUrl.trim().replace(/\/+$/, '')).toLowerCase();
+/**
+ * Normalizes a Relay URL into a comparison key: lowercases only the case-insensitive
+ * scheme/host (`origin`) and trims trailing slashes while preserving case-sensitive pathnames.
+ */
+export function normalizeRelayKey(relayUrl: string): string {
+  const normalized = normalizeSecureRelayUrl(relayUrl, { allowHttpLocalhost: true }) || relayUrl.trim().replace(/\/+$/, '');
+  try {
+    const parsed = new URL(normalized);
+    const cleanPath = parsed.pathname.replace(/\/+$/, '');
+    return `${parsed.origin.toLowerCase()}${cleanPath}`;
+  } catch {
+    return normalized;
+  }
 }
 
 function pendingKey(environmentId: string, relayUrl: string, cloudUserId: string | null): string {
@@ -78,21 +100,35 @@ function parsePendingRecord(value: unknown): PendingRelayUnlinkRecord | null {
   };
 }
 
-export function readPendingUnlinks(dataDir: string): PendingRelayUnlinkRecord[] {
+export function readPendingUnlinksStrict(
+  dataDir: string,
+): { ok: true; records: PendingRelayUnlinkRecord[] } | { ok: false; reason: string } {
   const filePath = pendingUnlinkPath(dataDir);
-  if (!fs.existsSync(filePath)) return [];
+  if (!fs.existsSync(filePath)) return { ok: true, records: [] };
+  let raw: string;
   try {
-    const parsed = JSON.parse(fs.readFileSync(filePath, 'utf8')) as unknown;
+    raw = fs.readFileSync(filePath, 'utf8');
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException)?.code === 'ENOENT') return { ok: true, records: [] };
+    return { ok: false, reason: error instanceof Error ? error.message : String(error) };
+  }
+  try {
+    const parsed = JSON.parse(raw) as unknown;
     const rawList = Array.isArray(parsed) ? parsed : [parsed];
     const dedup = new Map<string, PendingRelayUnlinkRecord>();
     for (const item of rawList) {
       const rec = parsePendingRecord(item);
       if (rec) dedup.set(pendingKey(rec.environmentId, rec.relayUrl, rec.cloudUserId), rec);
     }
-    return [...dedup.values()];
-  } catch {
-    return [];
+    return { ok: true, records: [...dedup.values()] };
+  } catch (error) {
+    return { ok: false, reason: error instanceof Error ? error.message : String(error) };
   }
+}
+
+export function readPendingUnlinks(dataDir: string): PendingRelayUnlinkRecord[] {
+  const result = readPendingUnlinksStrict(dataDir);
+  return result.ok ? result.records : [];
 }
 
 export function writePendingUnlinks(dataDir: string, records: PendingRelayUnlinkRecord[]): void {
@@ -112,9 +148,12 @@ export function writePendingUnlinks(dataDir: string, records: PendingRelayUnlink
 }
 
 export function upsertPendingUnlink(dataDir: string, record: PendingRelayUnlinkRecord): void {
-  const current = readPendingUnlinks(dataDir);
+  const existing = readPendingUnlinksStrict(dataDir);
+  if (!existing.ok) {
+    throw new ConnectFilesystemError(`Could not read pending-unlink.json (${existing.reason}); refusing to overwrite existing cleanup records.`);
+  }
   const key = pendingKey(record.environmentId, record.relayUrl, record.cloudUserId);
-  const next = current.filter(item => pendingKey(item.environmentId, item.relayUrl, item.cloudUserId) !== key);
+  const next = existing.records.filter(item => pendingKey(item.environmentId, item.relayUrl, item.cloudUserId) !== key);
   next.push(record);
   writePendingUnlinks(dataDir, next);
 }
@@ -125,10 +164,13 @@ export function removePendingUnlink(
   relayUrl: string,
   cloudUserId: string | null,
 ): void {
-  const current = readPendingUnlinks(dataDir);
-  if (current.length === 0) return;
+  const existing = readPendingUnlinksStrict(dataDir);
+  if (!existing.ok) {
+    throw new ConnectFilesystemError(`Could not read pending-unlink.json (${existing.reason}); refusing to modify cleanup records.`);
+  }
+  if (existing.records.length === 0) return;
   const targetRelay = normalizeRelayKey(relayUrl);
-  const next = current.filter(item => {
+  const next = existing.records.filter(item => {
     if (item.environmentId !== environmentId) return true;
     if (normalizeRelayKey(item.relayUrl) !== targetRelay) return true;
     if (cloudUserId && item.cloudUserId) return item.cloudUserId !== cloudUserId;
@@ -139,58 +181,129 @@ export function removePendingUnlink(
 }
 
 /**
- * Preserves any active persisted link as a manual-only cleanup obligation and clears the
- * orphaned link.json BEFORE regenerating a missing or corrupt identity.json.
- * Centralized so both server startup and CLI commands cannot silently orphan a Relay link.
+ * Validates identity.json once and, if missing/corrupt, preserves any active persisted link as a
+ * manual-only cleanup obligation and clears the orphaned link.json BEFORE identity regeneration.
+ * Refuses to proceed on unreadable identity/link/pending files so filesystem errors never orphan links.
  */
 export function preserveOrphanLinkBeforeIdentityRegen(
   dataDir: string,
-  options?: { fallbackRelayUrl?: string; recordUnreadableAsPending?: boolean },
+  options?: {
+    fallbackRelayUrl?: string;
+    recordUnreadableAsPending?: boolean;
+    preReadIdentity?: ReadEnvironmentIdentityResult;
+    preLinkProbe?: LinkFileProbe;
+  },
 ): {
-  orphaned: boolean;
+  identity: EnvironmentIdentity | null;
   identityStatus: 'valid' | 'missing' | 'invalid';
+  identityIoError: string | null;
+  orphaned: boolean;
   unreadableLinkReason: string | null;
+  pendingWriteError: string | null;
   clearError: string | null;
 } {
-  const identity = readEnvironmentIdentity(dataDir);
+  const identity = options?.preReadIdentity ?? readEnvironmentIdentity(dataDir);
   if (identity.status === 'valid') {
-    return { orphaned: false, identityStatus: 'valid', unreadableLinkReason: null, clearError: null };
+    return {
+      identity: identity.identity,
+      identityStatus: 'valid',
+      identityIoError: null,
+      orphaned: false,
+      unreadableLinkReason: null,
+      pendingWriteError: null,
+      clearError: null,
+    };
   }
-  const linkProbe = probeLinkFile(dataDir);
+  if (identity.status === 'invalid' && identity.ioError) {
+    return {
+      identity: null,
+      identityStatus: 'invalid',
+      identityIoError: identity.ioError,
+      orphaned: false,
+      unreadableLinkReason: null,
+      pendingWriteError: null,
+      clearError: null,
+    };
+  }
+  const linkProbe = options?.preLinkProbe ?? probeLinkFile(dataDir);
   if (linkProbe.status === 'unreadable') {
+    let pendingWriteError: string | null = null;
     if (options?.recordUnreadableAsPending) {
-      upsertPendingUnlink(dataDir, {
-        environmentId: 'unknown',
-        relayUrl: options.fallbackRelayUrl?.trim() || 'unknown',
-        cloudUserId: null,
-        reason: `identity.json was ${identity.status} and link.json was unreadable (${linkProbe.reason})`,
-        recordedAt: new Date().toISOString(),
-        manualOnly: true,
-      });
+      try {
+        upsertPendingUnlink(dataDir, {
+          environmentId: 'unknown',
+          relayUrl: options.fallbackRelayUrl?.trim() || 'unknown',
+          cloudUserId: null,
+          reason: `identity.json was ${identity.status} and link.json was unreadable (${linkProbe.reason})`,
+          recordedAt: new Date().toISOString(),
+          manualOnly: true,
+        });
+      } catch (error) {
+        pendingWriteError = error instanceof Error ? error.message : String(error);
+      }
     }
-    return { orphaned: false, identityStatus: identity.status, unreadableLinkReason: linkProbe.reason, clearError: null };
+    return {
+      identity: null,
+      identityStatus: identity.status,
+      identityIoError: null,
+      orphaned: false,
+      unreadableLinkReason: linkProbe.reason,
+      pendingWriteError,
+      clearError: null,
+    };
   }
   if (linkProbe.status !== 'readable' || linkProbe.link.revoked || !linkProbe.link.relayUrl) {
-    return { orphaned: false, identityStatus: identity.status, unreadableLinkReason: null, clearError: null };
+    return {
+      identity: null,
+      identityStatus: identity.status,
+      identityIoError: null,
+      orphaned: false,
+      unreadableLinkReason: null,
+      pendingWriteError: null,
+      clearError: null,
+    };
   }
   const link = linkProbe.link;
-  upsertPendingUnlink(dataDir, {
-    environmentId: 'unknown',
-    relayUrl: link.relayUrl,
-    cloudUserId: link.cloudUserId ?? null,
-    reason: `identity.json was ${identity.status} before identity regeneration`,
-    recordedAt: new Date().toISOString(),
-    manualOnly: true,
-  });
-  const store = new ConnectStore(dataDir);
   try {
-    store.clearLink();
-    return { orphaned: true, identityStatus: identity.status, unreadableLinkReason: null, clearError: null };
+    upsertPendingUnlink(dataDir, {
+      environmentId: 'unknown',
+      relayUrl: link.relayUrl,
+      cloudUserId: link.cloudUserId ?? null,
+      reason: `identity.json was ${identity.status} before identity regeneration`,
+      recordedAt: new Date().toISOString(),
+      manualOnly: true,
+    });
   } catch (error) {
     return {
-      orphaned: true,
+      identity: null,
       identityStatus: identity.status,
+      identityIoError: null,
+      orphaned: false,
       unreadableLinkReason: null,
+      pendingWriteError: error instanceof Error ? error.message : String(error),
+      clearError: null,
+    };
+  }
+  const store = new ConnectStore(dataDir, { initialLink: link });
+  try {
+    store.clearLink();
+    return {
+      identity: null,
+      identityStatus: identity.status,
+      identityIoError: null,
+      orphaned: true,
+      unreadableLinkReason: null,
+      pendingWriteError: null,
+      clearError: null,
+    };
+  } catch (error) {
+    return {
+      identity: null,
+      identityStatus: identity.status,
+      identityIoError: null,
+      orphaned: true,
+      unreadableLinkReason: null,
+      pendingWriteError: null,
       clearError: error instanceof Error ? error.message : String(error),
     };
   }

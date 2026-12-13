@@ -61,10 +61,15 @@ export class ConnectStore {
   private readonly sessions = new Map<string, ConnectSessionRecord>();
   private readonly revocationListeners = new Set<(sessionId: string | null) => void>();
 
-  constructor(private readonly dataDir: string, options?: { maxReplayEntries?: number }) {
+  constructor(
+    private readonly dataDir: string,
+    options?: { maxReplayEntries?: number; initialLink?: PersistedConnectLink | null },
+  ) {
     this.linkFilePath = path.join(dataDir, 'connect', 'link.json');
     this.maxReplayEntries = Math.max(1, options?.maxReplayEntries ?? MAX_REPLAY_ENTRIES);
-    this.linkCache = this.readLinkFromDisk();
+    this.linkCache = options && 'initialLink' in options && options.initialLink !== undefined
+      ? options.initialLink
+      : this.readLinkFromDisk();
   }
 
   onSessionRevoked(listener: (sessionId: string | null) => void): () => void {

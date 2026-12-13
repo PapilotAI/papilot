@@ -20,6 +20,7 @@ import {
 } from '../src/server/connect/config.ts';
 import { runConnectCli } from '../src/server/connect/cli.ts';
 import { acquireConnectOwnershipLock } from '../src/server/connect/lock.ts';
+import { normalizeRelayKey, upsertPendingUnlink } from '../src/server/connect/pending-unlink.ts';
 import { ConnectService } from '../src/server/connect/service.ts';
 import { pickerCommands } from '../src/server/folder-picker.ts';
 import { serviceEnvironment } from '../src/server/service-environment.ts';
@@ -684,8 +685,9 @@ test('papilot connect CLI handles pre-abort, mid-profile abort, Relay 503 pendin
     assert.equal(parsed.environmentId, null);
     assert.equal(fs.readFileSync(path.join(roDir, 'connect', 'identity.json'), 'utf8'), '{broken-json');
 
-    // Write server.json with live current PID while health fetch rejects (timeout).
-    fs.writeFileSync(path.join(roDir, 'server.json'), JSON.stringify({ pid: process.pid, port: 7999, environmentId: null }));
+    // Active server holding the ownership lock blocks mutations even when /api/health times out.
+    const serverLock = acquireConnectOwnershipLock(roDir, { kind: 'server', port: 7999 });
+    assert.equal(serverLock.ok, true);
     const err: string[] = [];
     assert.equal(await runConnectCli(['logout'], {
       root,
@@ -696,6 +698,19 @@ test('papilot connect CLI handles pre-abort, mid-profile abort, Relay 503 pendin
       stderr: l => err.push(l),
     }), 1);
     assert.match(err.join('\n'), /currently running for this data folder/i);
+    if (serverLock.ok) serverLock.lock.release();
+
+    // A stale server.json with a reused live PID (without holding the lock or answering /api/health)
+    // must NOT block CLI mutations.
+    fs.writeFileSync(path.join(roDir, 'server.json'), JSON.stringify({ pid: process.pid, port: 7999, environmentId: null }));
+    assert.equal(await runConnectCli(['logout'], {
+      root,
+      dataDir: roDir,
+      env: {},
+      fetcher: async () => { throw new Error('ECONNREFUSED'); },
+      stdout: () => {},
+      stderr: () => {},
+    }), 0);
   }
 
   // 6. Per-account pending Relay cleanup: unlinking B does NOT clear A's pending cleanup,
@@ -2007,5 +2022,304 @@ test('connect Pass 7 regressions: server orphan preservation, kernel SQLite lock
     assert.equal(pendingAfterRelayB.length, 1);
     assert.equal(pendingAfterRelayB[0]?.relayUrl, relayA);
     assert.equal(pendingAfterRelayB[0]?.cloudUserId, 'user_mr');
+  }
+});
+
+test('connect Pass 8 regressions: single-read identity/link, case-sensitive relay path, same-account relay switch, strict pending-unlink, saveLink compensation, and stale active.json', async (t) => {
+  const root = makeTempDir('papilot-pass8-root-');
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const okCloudflared = () => ({
+    available: true as const,
+    source: 'managed' as const,
+    executablePath: '/usr/local/bin/cloudflared',
+    version: '2026.2.0',
+  });
+
+  // 1. ConnectService reads identity.json once (no 2nd-read EIO regeneration) and aborts on clearError.
+  {
+    const dataDir = makeTempDir('papilot-pass8-id-once-');
+    t.after(() => fs.rmSync(dataDir, { recursive: true, force: true }));
+    const mock = makeMockCloudAndRelay({
+      user: { sub: 'user_p8_1', name: 'P8', email: 'p8@example.com' },
+      pollSequence: [{ status: 200, body: { access_token: makeFakeJwt('user_p8_1'), refresh_token: 'rt_1', expires_in: 3600 } }],
+    });
+    assert.equal(await runConnectCli(['login', '--label', 'p8-box'], {
+      root,
+      dataDir,
+      env: {},
+      fetcher: mock.fetcher,
+      sleep: async () => true,
+      resolveCloudflared: okCloudflared,
+      checkServerRunning: async () => false,
+      stdout: () => {},
+      stderr: () => {},
+    }), 0);
+    const idPath = path.join(dataDir, 'connect', 'identity.json');
+    const originalId = (JSON.parse(fs.readFileSync(idPath, 'utf8')) as { environmentId: string }).environmentId;
+    let idReads = 0;
+    const origRead = fs.readFileSync;
+    const readSpy = t.mock.method(fs, 'readFileSync', ((target: fs.PathOrFileDescriptor, opts?: unknown) => {
+      if (String(target) === idPath) {
+        idReads += 1;
+        if (idReads >= 2) throw Object.assign(new Error('EIO on 2nd identity read'), { code: 'EIO' });
+      }
+      return origRead(target, opts as BufferEncoding);
+    }) as typeof fs.readFileSync);
+    const srv = new ConnectService({
+      dataDir,
+      version: '0.16.0',
+      label: 'p8-box',
+      env: {},
+      config: readConnectPublicConfig({
+        PAPILOT_CLERK_PUBLISHABLE_KEY: DEFAULT_PROD_CLERK_PUBLISHABLE_KEY,
+        PAPILOT_RELAY_URL: DEFAULT_PROD_RELAY_URL,
+        PAPILOT_CLERK_OAUTH_CLIENT_ID: DEFAULT_PROD_OAUTH_CLIENT_ID,
+      }),
+      getLocalOrigin: () => 'http://127.0.0.1:7274',
+      fetcher: mock.fetcher,
+    });
+    readSpy.mock.restore();
+    assert.equal(idReads, 1, 'ConnectService must read identity.json only once');
+    assert.equal(srv.identity.environmentId, originalId);
+    await srv.close();
+
+    // Missing identity + failed clearLink (EPERM) must abort BEFORE regenerating identity.json.
+    fs.rmSync(idPath);
+    const linkPath = path.join(dataDir, 'connect', 'link.json');
+    const origRm = fs.rmSync;
+    const rmSpy = t.mock.method(fs, 'rmSync', ((target: fs.PathLike, opts?: fs.RmOptions) => {
+      if (String(target) === linkPath) throw Object.assign(new Error('EPERM clearLink'), { code: 'EPERM' });
+      return origRm(target, opts);
+    }) as typeof fs.rmSync);
+    assert.throws(() => new ConnectService({
+      dataDir,
+      version: '0.16.0',
+      label: 'p8-box',
+      env: {},
+      config: readConnectPublicConfig({
+        PAPILOT_CLERK_PUBLISHABLE_KEY: DEFAULT_PROD_CLERK_PUBLISHABLE_KEY,
+        PAPILOT_RELAY_URL: DEFAULT_PROD_RELAY_URL,
+        PAPILOT_CLERK_OAUTH_CLIENT_ID: DEFAULT_PROD_OAUTH_CLIENT_ID,
+      }),
+      getLocalOrigin: () => 'http://127.0.0.1:7274',
+      fetcher: mock.fetcher,
+    }), /Could not clear orphaned link\.json/);
+    rmSpy.mock.restore();
+    assert.equal(fs.existsSync(idPath), false, 'identity.json must not be regenerated after clearLink error');
+  }
+
+  // 3. CLI unlink reads link.json once (a 2nd-read EIO cannot bypass Relay DELETE).
+  {
+    const dataDir = makeTempDir('papilot-pass8-link-once-');
+    t.after(() => fs.rmSync(dataDir, { recursive: true, force: true }));
+    const mock = makeMockCloudAndRelay({
+      user: { sub: 'user_p8_3', name: 'P83', email: 'p83@example.com' },
+      pollSequence: [{ status: 200, body: { access_token: makeFakeJwt('user_p8_3'), refresh_token: 'rt_3', expires_in: 3600 } }],
+    });
+    assert.equal(await runConnectCli(['login', '--label', 'p8-3'], {
+      root,
+      dataDir,
+      env: {},
+      fetcher: mock.fetcher,
+      sleep: async () => true,
+      resolveCloudflared: okCloudflared,
+      checkServerRunning: async () => false,
+      stdout: () => {},
+      stderr: () => {},
+    }), 0);
+    const linkPath = path.join(dataDir, 'connect', 'link.json');
+    let linkReads = 0;
+    const origRead = fs.readFileSync;
+    const readSpy = t.mock.method(fs, 'readFileSync', ((target: fs.PathOrFileDescriptor, opts?: unknown) => {
+      if (String(target) === linkPath) {
+        linkReads += 1;
+        if (linkReads >= 2) throw Object.assign(new Error('EIO on 2nd link read'), { code: 'EIO' });
+      }
+      return origRead(target, opts as BufferEncoding);
+    }) as typeof fs.readFileSync);
+    let deletes = 0;
+    const code = await runConnectCli(['unlink'], {
+      root,
+      dataDir,
+      env: {},
+      fetcher: async (input, init) => {
+        if ((init?.method || 'GET').toUpperCase() === 'DELETE') deletes += 1;
+        return mock.fetcher(input, init);
+      },
+      resolveCloudflared: okCloudflared,
+      checkServerRunning: async () => false,
+      stdout: () => {},
+      stderr: () => {},
+    });
+    readSpy.mock.restore();
+    assert.equal(code, 0);
+    assert.equal(linkReads, 1, 'CLI unlink must read link.json only once');
+    assert.equal(deletes, 1, 'Relay DELETE must still execute cleanly');
+  }
+
+  // 4 & 5. Case-sensitive Relay paths remain distinct, and switching Relays with the same account
+  //        sends DELETE to Relay A (or records pending cleanup if Relay A DELETE fails).
+  {
+    assert.notEqual(
+      normalizeRelayKey('https://Relay.Example.com/A/'),
+      normalizeRelayKey('https://relay.example.com/a'),
+    );
+    assert.equal(
+      normalizeRelayKey('https://Relay.Example.com/A/'),
+      normalizeRelayKey('https://relay.example.com/A'),
+    );
+
+    const dataDir = makeTempDir('papilot-pass8-relay-switch-');
+    t.after(() => fs.rmSync(dataDir, { recursive: true, force: true }));
+    const relayUpper = 'https://relay.example.com/A';
+    const relayLower = 'https://relay.example.com/a';
+    const mock = makeMockCloudAndRelay({
+      user: { sub: 'user_p8_5', name: 'P85', email: 'p85@example.com' },
+      pollSequence: [{ status: 200, body: { access_token: makeFakeJwt('user_p8_5'), refresh_token: 'rt_5', expires_in: 3600 } }],
+    });
+    assert.equal(await runConnectCli(['login', '--label', 'p8-5'], {
+      root,
+      dataDir,
+      env: { PAPILOT_RELAY_URL: relayUpper },
+      fetcher: mock.fetcher,
+      sleep: async () => true,
+      resolveCloudflared: okCloudflared,
+      checkServerRunning: async () => false,
+      stdout: () => {},
+      stderr: () => {},
+    }), 0);
+
+    // Switch to /a while DELETE on /A fails with 503 -> must record /A in pending-unlink.json and NOT clear it!
+    const deletedUrls: string[] = [];
+    assert.equal(await runConnectCli(['link', '--label', 'p8-5'], {
+      root,
+      dataDir,
+      env: { PAPILOT_RELAY_URL: relayLower },
+      fetcher: async (input, init) => {
+        const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+        if ((init?.method || 'GET').toUpperCase() === 'DELETE') {
+          deletedUrls.push(url);
+          return new Response('{}', { status: 503 });
+        }
+        return mock.fetcher(input, init);
+      },
+      resolveCloudflared: okCloudflared,
+      checkServerRunning: async () => false,
+      stdout: () => {},
+      stderr: () => {},
+    }), 0);
+    assert.ok(deletedUrls.some(u => u.startsWith(`${relayUpper}/v1/client/environment-links/`)), 'Switching Relays must attempt DELETE on previous Relay /A');
+    const pending = JSON.parse(fs.readFileSync(path.join(dataDir, 'connect', 'pending-unlink.json'), 'utf8')) as Array<{ relayUrl: string }>;
+    assert.equal(pending.length, 1);
+    assert.equal(pending[0]?.relayUrl, relayUpper);
+
+    // 6. Unreadable pending-unlink.json (EACCES) refuses overwrite and causes upsertPendingUnlink to throw.
+    const pendingPath = path.join(dataDir, 'connect', 'pending-unlink.json');
+    const origRead = fs.readFileSync;
+    const eaccesPending = t.mock.method(fs, 'readFileSync', ((target: fs.PathOrFileDescriptor, opts?: unknown) => {
+      if (String(target) === pendingPath) throw Object.assign(new Error('EACCES pending-unlink.json'), { code: 'EACCES' });
+      return origRead(target, opts as BufferEncoding);
+    }) as typeof fs.readFileSync);
+    assert.throws(() => upsertPendingUnlink(dataDir, {
+      environmentId: 'env_other',
+      relayUrl: 'https://relay-other.example.com',
+      cloudUserId: 'user_p8_5',
+      reason: 'HTTP 503',
+      recordedAt: new Date().toISOString(),
+    }), /refusing to overwrite existing cleanup records/i);
+    eaccesPending.mock.restore();
+    // Existing /A record must remain completely intact!
+    const stillIntact = JSON.parse(fs.readFileSync(pendingPath, 'utf8')) as Array<{ relayUrl: string }>;
+    assert.equal(stillIntact.length, 1);
+    assert.equal(stillIntact[0]?.relayUrl, relayUpper);
+  }
+
+  // 7. Failed link.json persistence (EPERM on rename) after Relay provisioning triggers compensating
+  //    DELETE and persists a pending-unlink record if the compensating DELETE fails.
+  {
+    const dataDir = makeTempDir('papilot-pass8-save-fail-');
+    t.after(() => fs.rmSync(dataDir, { recursive: true, force: true }));
+    const mock = makeMockCloudAndRelay({
+      user: { sub: 'user_p8_7', name: 'P87', email: 'p87@example.com' },
+      pollSequence: [{ status: 200, body: { access_token: makeFakeJwt('user_p8_7'), refresh_token: 'rt_7', expires_in: 3600 } }],
+    });
+    const linkPath = path.join(dataDir, 'connect', 'link.json');
+    const origRename = fs.renameSync;
+    const renameSpy = t.mock.method(fs, 'renameSync', ((from: fs.PathLike, to: fs.PathLike) => {
+      if (String(to) === linkPath) throw Object.assign(new Error('EPERM link.json rename'), { code: 'EPERM' });
+      return origRename(from, to);
+    }) as typeof fs.renameSync);
+    let compDeletes = 0;
+    const code = await runConnectCli(['login', '--label', 'p8-7'], {
+      root,
+      dataDir,
+      env: {},
+      fetcher: async (input, init) => {
+        if ((init?.method || 'GET').toUpperCase() === 'DELETE') {
+          compDeletes += 1;
+          return new Response('{}', { status: 503 });
+        }
+        return mock.fetcher(input, init);
+      },
+      sleep: async () => true,
+      resolveCloudflared: okCloudflared,
+      checkServerRunning: async () => false,
+      stdout: () => {},
+      stderr: () => {},
+    });
+    renameSpy.mock.restore();
+    assert.equal(code, 1);
+    assert.equal(compDeletes, 1, 'Failed saveLink must attempt compensating Relay DELETE');
+    const pending = JSON.parse(fs.readFileSync(path.join(dataDir, 'connect', 'pending-unlink.json'), 'utf8')) as Array<{ cloudUserId: string }>;
+    assert.equal(pending.length, 1);
+    assert.equal(pending[0]?.cloudUserId, 'user_p8_7');
+  }
+
+  // 8. Stale active.json whose previous.root release directory disappeared must NOT permanently block
+  //    a legitimate update from the base installation.
+  {
+    const updDataDir = makeTempDir('papilot-pass8-stale-active-');
+    t.after(() => fs.rmSync(updDataDir, { recursive: true, force: true }));
+    const releasesDir = path.join(updDataDir, 'updates', 'releases');
+    const candidateRoot = path.join(releasesDir, '0.19.0');
+    const baseRoot = makeTempDir('papilot-pass8-base-');
+    t.after(() => fs.rmSync(baseRoot, { recursive: true, force: true }));
+    fs.mkdirSync(candidateRoot, { recursive: true });
+    fs.writeFileSync(path.join(candidateRoot, 'package.json'), JSON.stringify({ name: 'papilot', version: '0.19.0' }));
+    fs.writeFileSync(path.join(baseRoot, 'package.json'), JSON.stringify({ name: 'papilot', version: '0.16.0' }));
+    const disappearedRoot = path.join(releasesDir, '0.18.0-gone');
+    fs.writeFileSync(
+      path.join(updDataDir, 'updates', 'active.json'),
+      JSON.stringify({ root: disappearedRoot, version: '0.18.0', id: 'upd-gone', phase: 'active' }),
+    );
+    const jobFile = path.join(updDataDir, 'updates', 'restart-0.19.0.json');
+    fs.writeFileSync(jobFile, JSON.stringify({ id: 'upd-19' }));
+    fs.writeFileSync(path.join(updDataDir, 'updates', 'install.lock'), JSON.stringify({ pid: process.pid, jobId: 'upd-19' }));
+    let parentAlive = true;
+    await restartRelease({
+      id: 'upd-19',
+      root: candidateRoot,
+      version: '0.19.0',
+      previousRoot: baseRoot,
+      previousVersion: '0.16.0',
+      expectedPreviousId: 'upd-gone',
+      data: updDataDir,
+      port: 7274,
+      parent: process.pid,
+      service: true,
+      serviceManager: 'systemd',
+      jobFile,
+      requireLock: true,
+    }, () => {}, 1, {
+      isAlive: () => parentAlive,
+      runCommand: (cmd, args) => {
+        if (cmd === 'systemctl' && args.includes('stop')) parentAlive = false;
+        return { status: 0 };
+      },
+      checkHealth: async () => true,
+    });
+    const activeAfter = JSON.parse(fs.readFileSync(path.join(updDataDir, 'updates', 'active.json'), 'utf8')) as { version: string; phase: string };
+    assert.equal(activeAfter.version, '0.19.0');
+    assert.equal(activeAfter.phase, 'active');
   }
 });

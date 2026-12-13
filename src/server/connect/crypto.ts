@@ -78,15 +78,22 @@ export function sha256Hex(value: string): string {
 
 export type ReadEnvironmentIdentityResult =
   | { status: 'missing' }
-  | { status: 'invalid' }
+  | { status: 'invalid'; ioError?: string }
   | { status: 'valid'; identity: EnvironmentIdentity };
 
 /** Reads the persisted Ed25519 environment identity without creating or modifying files on disk. */
 export function readEnvironmentIdentity(dataDir: string): ReadEnvironmentIdentityResult {
   const filePath = path.join(dataDir, 'connect', 'identity.json');
   if (!fs.existsSync(filePath)) return { status: 'missing' };
+  let raw: string;
   try {
-    const parsed = JSON.parse(fs.readFileSync(filePath, 'utf8')) as Partial<EnvironmentIdentity>;
+    raw = fs.readFileSync(filePath, 'utf8');
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException)?.code === 'ENOENT') return { status: 'missing' };
+    return { status: 'invalid', ioError: error instanceof Error ? error.message : String(error) };
+  }
+  try {
+    const parsed = JSON.parse(raw) as Partial<EnvironmentIdentity>;
     if (typeof parsed.environmentId === 'string' && parsed.environmentId.trim() && typeof parsed.privateKeyPem === 'string' && typeof parsed.publicKeyPem === 'string') {
       createPrivateKey(normalizePem(parsed.privateKeyPem));
       createPublicKey(normalizePem(parsed.publicKeyPem));
@@ -100,15 +107,13 @@ export function readEnvironmentIdentity(dataDir: string): ReadEnvironmentIdentit
       };
     }
   } catch {
-    // Invalid or unreadable identity file.
+    // Malformed JSON or invalid PEM material.
   }
   return { status: 'invalid' };
 }
 
-/** Loads or generates a persistent Ed25519 environment identity stored with 0600 permissions. */
-export function loadOrCreateEnvironmentIdentity(dataDir: string): EnvironmentIdentity {
-  const existing = readEnvironmentIdentity(dataDir);
-  if (existing.status === 'valid') return existing.identity;
+/** Generates and persists a fresh Ed25519 environment identity stored with 0600 permissions. */
+export function createAndPersistEnvironmentIdentity(dataDir: string): EnvironmentIdentity {
   const dir = path.join(dataDir, 'connect');
   const filePath = path.join(dir, 'identity.json');
   fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
@@ -126,6 +131,16 @@ export function loadOrCreateEnvironmentIdentity(dataDir: string): EnvironmentIde
     fs.rmSync(tmpPath, { force: true });
   }
   return identity;
+}
+
+/** Loads or generates a persistent Ed25519 environment identity stored with 0600 permissions. */
+export function loadOrCreateEnvironmentIdentity(
+  dataDir: string,
+  preRead?: ReadEnvironmentIdentityResult,
+): EnvironmentIdentity {
+  const existing = preRead ?? readEnvironmentIdentity(dataDir);
+  if (existing.status === 'valid') return existing.identity;
+  return createAndPersistEnvironmentIdentity(dataDir);
 }
 
 /** Signs an EdDSA (Ed25519) compact JWS compatible with T3 Relay's `verifyRelayJwt`. */
