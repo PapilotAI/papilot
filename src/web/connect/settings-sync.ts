@@ -2,6 +2,8 @@ import { useEffect, useRef } from 'react';
 import type { ConnectSettingsSyncState, ConnectState } from '../../shared.ts';
 import { browserStorage, onBrowserStorageWrite, storageKey, withoutBrowserStorageNotify } from '../storage.ts';
 import { refreshStamps } from '../stamps.ts';
+import { refreshIndirectChanges } from '../effect-preferences.ts';
+import { refreshNoteAlternatives } from '../note-option-preferences.ts';
 import { useConnectAuth } from './provider.tsx';
 
 export const SYNCED_CLIENT_PREFERENCE_KEYS = [
@@ -621,7 +623,11 @@ export async function runSettingsSync({
     clearClientSyncBaseline();
   }
   if (result.serverChanged && (!isCurrent || isCurrent())) {
-    await refreshStamps().catch(() => {});
+    await Promise.all([
+      refreshStamps().catch(() => {}),
+      refreshIndirectChanges().catch(() => {}),
+      refreshNoteAlternatives().catch(() => {}),
+    ]);
   }
   return { ...result, hadInterveningClientEdits };
 }

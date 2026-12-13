@@ -160,9 +160,13 @@ function mergeConcurrentQuickNotes(
   const rIds = rList.map(item => item.id);
   const localReordered = !sameOrder(lIds.filter(id => baseMap.has(id)), bIds.filter(id => localMap.has(id)));
   const remoteReordered = !sameOrder(rIds.filter(id => baseMap.has(id)), bIds.filter(id => remoteMap.has(id)));
+  const localChanged = JSON.stringify(lList) !== JSON.stringify(bList);
+  const remoteChanged = JSON.stringify(rList) !== JSON.stringify(bList);
   const orderedIds: string[] = [];
   const seen = new Set<string>();
-  const sources = localReordered && !remoteReordered ? [lList, rList, bList] : [rList, lList, bList];
+  const sources = (localChanged && !remoteChanged) || (localReordered && !remoteReordered)
+    ? [lList, rList, bList]
+    : [rList, lList, bList];
   for (const list of sources) {
     for (const item of list) {
       if (!seen.has(item.id)) {

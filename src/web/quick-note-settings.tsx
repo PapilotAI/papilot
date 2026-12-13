@@ -27,8 +27,8 @@ export function QuickNoteSettings() {
     const previous = list;
     setBusy(true); setError(''); setUndo(null);
     try {
-      const persisted = await saveStamps(next, base);
-      if (undoable) setUndo({ text: undoable, stamps: previous, base: persisted });
+      await saveStamps(next, base);
+      if (undoable) setUndo({ text: undoable, stamps: previous, base: storedStamps(next) });
       return true;
     }
     catch (failure) { setError(failure instanceof Error ? failure.message : String(failure)); return false; }

@@ -17283,3 +17283,531 @@ test('Astra Pass 28 regressions: failed peer-adoption non-resurrection, preferen
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('Astra Pass 29 regressions: undo preserves concurrently merged peer quick notes, ordinary concurrent Memory.add() preserves both rules across auto/push/pull+push, recovery intervening edit strips removed peer text, persisted recovery metadata survives 2nd failed/lost POST, initial-sync 409 default-preset edits, bidirectional memory containment dedup, restore-presets order, and synced review preference stores refresh', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'papilot-connect-p29-'));
+  const relayUrl = 'https://relay.pass29.local';
+  const csrf = 'csrf-p29';
+  const makeJwt = (sub: string) =>
+    `${Buffer.from(JSON.stringify({ alg: 'RS256', typ: 'JWT' })).toString('base64url')}.${Buffer.from(
+      JSON.stringify({ sub, exp: Math.floor(Date.now() / 1000) + 3600 }),
+    ).toString('base64url')}.sig`;
+  const decodeSub = (auth: string | null) => {
+    if (!auth?.startsWith('Bearer ')) return 'unknown';
+    try {
+      return (JSON.parse(Buffer.from(auth.slice(7).split('.')[1]!, 'base64url').toString('utf8')) as { sub?: string }).sub ?? 'unknown';
+    } catch { return 'unknown'; }
+  };
+
+  interface CloudBox {
+    version: number;
+    clearGeneration: number;
+    payload: Record<string, unknown> | null;
+  }
+  const clouds = new Map<string, CloudBox>();
+  const getCloud = (sub: string): CloudBox => {
+    let box = clouds.get(sub);
+    if (!box) {
+      box = { version: 0, clearGeneration: 0, payload: null };
+      clouds.set(sub, box);
+    }
+    return box;
+  };
+  let onPostHook: ((sub: string, body: { expectedVersion: number; payload: Record<string, unknown> }) => '500' | 'lose-after-commit' | void) | null = null;
+
+  const mockFetch: typeof fetch = async (input, init) => {
+    const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+    const parsed = new URL(url);
+    const method = (init?.method ?? 'GET').toUpperCase();
+    const headers = new Headers(init?.headers);
+    const sub = decodeSub(headers.get('authorization'));
+    const box = getCloud(sub);
+    if (parsed.pathname === '/v1/client/settings-sync' && method === 'GET') {
+      return new Response(JSON.stringify({
+        version: box.version,
+        clearGeneration: box.clearGeneration,
+        payload: box.payload,
+        updatedAt: box.version > 0 ? new Date().toISOString() : null,
+        updatedByDevice: box.version > 0 ? 'Peer' : null,
+      }), { status: 200, headers: { 'content-type': 'application/json' } });
+    }
+    if (parsed.pathname === '/v1/client/settings-sync' && method === 'POST') {
+      const body = JSON.parse(String(init?.body ?? '{}')) as { expectedVersion: number; payload: Record<string, unknown> };
+      const hookResult = onPostHook?.(sub, body);
+      if (hookResult === '500') {
+        return new Response(JSON.stringify({ error: 'temporary relay outage' }), {
+          status: 500,
+          headers: { 'content-type': 'application/json' },
+        });
+      }
+      if (body.expectedVersion !== box.version) {
+        return new Response(JSON.stringify({
+          error: 'version conflict',
+          version: box.version,
+          clearGeneration: box.clearGeneration,
+          payload: box.payload,
+          updatedAt: new Date().toISOString(),
+          updatedByDevice: 'Peer',
+        }), { status: 409, headers: { 'content-type': 'application/json' } });
+      }
+      box.version += 1;
+      box.payload = body.payload;
+      if (hookResult === 'lose-after-commit') {
+        throw new Error('simulated connection reset after relay commit');
+      }
+      return new Response(JSON.stringify({
+        version: box.version,
+        clearGeneration: box.clearGeneration,
+        updatedAt: new Date().toISOString(),
+        updatedByDevice: 'Local',
+      }), { status: 200, headers: { 'content-type': 'application/json' } });
+    }
+    if (parsed.pathname === '/v1/client/activity-sync') {
+      return new Response(JSON.stringify(
+        method === 'GET' ? { events: [], nextSeq: 0, hasMore: false, totalCount: 0 } : { accepted: 0, latestSeq: 0 },
+      ), { status: 200, headers: { 'content-type': 'application/json' } });
+    }
+    return new Response(JSON.stringify({ error: `unexpected ${method} ${url}` }), { status: 404, headers: { 'content-type': 'application/json' } });
+  };
+
+  const dataDir = path.join(dir, 'host');
+  const memDir = path.join(dataDir, 'memory');
+  const skillsDir = path.join(dataDir, 'skills');
+  fs.mkdirSync(memDir, { recursive: true });
+  fs.mkdirSync(skillsDir, { recursive: true });
+  const runtime = await createRuntime(dataDir);
+  const memory = new Memory({ user: memDir });
+  const skillsLib = new SkillLibrary({ builtin: path.join(dataDir, 'builtin'), user: skillsDir });
+  const connect = new ConnectService({
+    dataDir,
+    version: '0.16.0',
+    label: 'Host-P29',
+    getLocalOrigin: () => 'http://127.0.0.1:7736',
+    config: {
+      enabled: true,
+      relayUrl,
+      clerkPublishableKey: 'pk_test_Y2xlcmsuZXhhbXBsZS5jb20k',
+      clerkFrontendApiUrl: '',
+      clerkJwtTemplate: 'papilot-relay',
+      clerkOAuthClientId: '',
+      hostedAppUrl: '',
+    },
+    store: runtime.store,
+    getMemory: () => memory,
+    skillLibrary: skillsLib,
+    fetcher: mockFetch,
+  });
+  const app = await buildApp({
+    store: runtime.store,
+    workspace: runtime.workspace,
+    manuscripts: runtime.manuscripts,
+    changes: runtime.changes,
+    serialGit: gitQueue(),
+    dist: path.join(dataDir, 'dist'),
+    version: '0.16.0',
+    connect,
+    csrf,
+    listener: { kind: 'local', port: 7736, publicOrigin: '', owner: '' },
+  });
+  connect.bindSettingsSources({ store: runtime.store, getMemory: () => memory, skillLibrary: skillsLib });
+  const memFile = path.join(memDir, 'memory.md');
+
+  try {
+    // --- 1. P1 #1: Undo preserves peer notes merged during the original delete save ---
+    {
+      const { connectStamps, refreshStamps, saveStamps, storedStamps, resolveStamps } = await import('../src/web/stamps.ts');
+      const { browserStorage } = await import('../src/web/storage.ts');
+      const appApi = async <T,>(route: string, body?: unknown): Promise<T> => {
+        const res = await app.inject({
+          method: body !== undefined ? 'POST' : 'GET',
+          url: `/api${route}`,
+          headers: { host: '127.0.0.1:7736', 'x-papilot-token': csrf },
+          ...(body !== undefined ? { payload: body as Record<string, unknown> } : {}),
+        });
+        assert.equal(res.statusCode, 200, res.body);
+        return res.json() as T;
+      };
+      connectStamps(appApi);
+      const twoNotes = [
+        { id: 'polish', label: 'Polish', instruction: 'Polish sentence.' },
+        { id: 'verify', label: 'Verify', instruction: 'Check citations.' },
+      ];
+      const threeNotes = [
+        ...twoNotes,
+        { id: 'tighten', label: 'Shorten', instruction: 'Be concise.' },
+      ];
+      runtime.store.savePreference('quick-notes', twoNotes);
+      await refreshStamps();
+      const previousStamps = resolveStamps(twoNotes);
+      const submittedNext = [previousStamps[1]!];
+      // Peer adds `tighten` BEFORE local delete of `polish` reaches server
+      runtime.store.savePreference('quick-notes', threeNotes);
+      const mergedAfterDelete = await saveStamps(submittedNext, storedStamps(previousStamps));
+      assert.deepEqual(mergedAfterDelete?.map(n => n.id), ['verify', 'tighten']);
+      // Undo uses `storedStamps(submittedNext)` (`[verify]`) as baseline, NOT `mergedAfterDelete`
+      await saveStamps(previousStamps, storedStamps(submittedNext));
+      const afterUndo = runtime.store.preference<Array<{ id: string }>>('quick-notes');
+      assert.deepEqual(new Set(afterUndo?.map(n => n.id)), new Set(['polish', 'verify', 'tighten']), 'P1 #1: Undo must preserve concurrently merged peer note `tighten`');
+      browserStorage.removeItem('papilot:quick-notes');
+    }
+
+    // --- 2. P1 #2: Ordinary concurrent Memory.add() rules merge across auto, push, and pull+push ---
+    for (const mode of ['auto', 'push', 'pull-then-push'] as const) {
+      connect.clearConfirmedBrowserAccount();
+      connect.sync.resetSyncCursor();
+      const sub = `user_p29_2_${mode}`;
+      const tok = makeJwt(sub);
+      const box = getCloud(sub);
+      fs.rmSync(memFile, { force: true });
+      await memory.add('personal', 'Shared rule A.');
+      const init2 = await app.inject({
+        method: 'POST',
+        url: '/api/connect/sync/now',
+        headers: { host: '127.0.0.1:7736', 'x-papilot-token': csrf },
+        payload: { clerkToken: tok, expectedUserId: sub, mode: 'auto', strategy: 'merge', activate: true },
+      });
+      assert.equal(init2.statusCode, 200, init2.body);
+      const baseText = fs.readFileSync(memFile, 'utf8');
+      // Peer independently adds Rule C on cloud
+      box.version += 1;
+      box.payload = { ...(box.payload ?? {}), memory: `${baseText.trimEnd()}\n- Peer rule C.\n` };
+      // Local independently adds Rule B via Memory.add()
+      await memory.add('personal', 'Local rule B.');
+
+      if (mode === 'pull-then-push') {
+        const pullRes = await app.inject({
+          method: 'POST',
+          url: '/api/connect/sync/now',
+          headers: { host: '127.0.0.1:7736', 'x-papilot-token': csrf },
+          payload: { clerkToken: tok, expectedUserId: sub, mode: 'pull' },
+        });
+        assert.equal(pullRes.statusCode, 200, pullRes.body);
+        const pushRes = await app.inject({
+          method: 'POST',
+          url: '/api/connect/sync/now',
+          headers: { host: '127.0.0.1:7736', 'x-papilot-token': csrf },
+          payload: { clerkToken: tok, expectedUserId: sub, mode: 'push' },
+        });
+        assert.equal(pushRes.statusCode, 200, pushRes.body);
+      } else {
+        const syncRes = await app.inject({
+          method: 'POST',
+          url: '/api/connect/sync/now',
+          headers: { host: '127.0.0.1:7736', 'x-papilot-token': csrf },
+          payload: { clerkToken: tok, expectedUserId: sub, mode },
+        });
+        assert.equal(syncRes.statusCode, 200, syncRes.body);
+      }
+      const finalDisk = fs.readFileSync(memFile, 'utf8');
+      const finalCloud = String((box.payload as { memory?: string }).memory ?? '');
+      for (const expectedRule of ['Shared rule A.', 'Local rule B.', 'Peer rule C.']) {
+        assert.ok(finalDisk.includes(expectedRule), `P1 #2 (${mode}): Disk missing ${expectedRule}: ${finalDisk}`);
+        assert.ok(finalCloud.includes(expectedRule), `P1 #2 (${mode}): Cloud missing ${expectedRule}: ${finalCloud}`);
+      }
+    }
+
+    // --- 3 & 6a. P1 #3 & P2 #6: Intervening disk edit strips removed peer text during recovery 409 AND NEW|MINE deduplicates MINE ---
+    for (const [label, editDiskTo, conflictRemote, expectedFinal] of [
+      ['edit+clear', 'PEER\n\nMINE\n\nEDIT', '', 'MINE\n\nEDIT'],
+      ['edit+replace', 'PEER\n\nMINE\n\nEDIT', 'NEW', 'NEW\n\nMINE\n\nEDIT'],
+      ['containment-dedup', null, 'NEW\n\nMINE', 'NEW\n\nMINE'],
+    ] as const) {
+      connect.clearConfirmedBrowserAccount();
+      connect.sync.resetSyncCursor();
+      const sub = `user_p29_3_${label}`;
+      const tok = makeJwt(sub);
+      const box = getCloud(sub);
+      fs.writeFileSync(memFile, 'OLD', 'utf8');
+      await app.inject({
+        method: 'POST',
+        url: '/api/connect/sync/now',
+        headers: { host: '127.0.0.1:7736', 'x-papilot-token': csrf },
+        payload: { clerkToken: tok, expectedUserId: sub, mode: 'auto', strategy: 'merge', activate: true, clientSettings: { 'papilot:theme': 'light' } },
+      });
+      // Peer advances to OLD|PEER; local preference push fails with 500
+      box.version += 1;
+      box.payload = { ...(box.payload ?? {}), memory: 'OLD\n\nPEER' };
+      onPostHook = (s) => (s === sub ? '500' : undefined);
+      try {
+        await app.inject({
+          method: 'POST',
+          url: '/api/connect/sync/now',
+          headers: { host: '127.0.0.1:7736', 'x-papilot-token': csrf },
+          payload: { clerkToken: tok, expectedUserId: sub, mode: 'push', clientSettings: { 'papilot:theme': 'dark' } },
+        });
+      } finally {
+        onPostHook = null;
+      }
+      // Replace local with MINE before recovery
+      fs.writeFileSync(memFile, 'MINE', 'utf8');
+      let recAttempt = 0;
+      onPostHook = (s) => {
+        if (s !== sub) return;
+        recAttempt += 1;
+        if (recAttempt === 1) {
+          if (editDiskTo !== null) fs.writeFileSync(memFile, editDiskTo, 'utf8');
+          box.version += 1;
+          box.payload = { ...(box.payload ?? {}), memory: conflictRemote };
+        }
+      };
+      try {
+        const rec3 = await app.inject({
+          method: 'POST',
+          url: '/api/connect/sync/now',
+          headers: { host: '127.0.0.1:7736', 'x-papilot-token': csrf },
+          payload: { clerkToken: tok, expectedUserId: sub, mode: 'auto', clientSettings: { 'papilot:theme': 'dark' } },
+        });
+        assert.equal(rec3.statusCode, 200, rec3.body);
+        assert.equal(recAttempt, 2);
+      } finally {
+        onPostHook = null;
+      }
+      assert.equal(fs.readFileSync(memFile, 'utf8'), expectedFinal, `P1 #3/P2 #6 (${label}): Disk mismatch`);
+      assert.equal((box.payload as { memory?: string }).memory, expectedFinal, `P1 #3/P2 #6 (${label}): Cloud mismatch`);
+    }
+
+    // --- 4. P1 #4: Persisted recovery provenance survives 2nd failed (500) or lost recovery POST before peer clears ---
+    for (const secondFail of ['500', 'lose-after-commit'] as const) {
+      connect.clearConfirmedBrowserAccount();
+      connect.sync.resetSyncCursor();
+      const sub = `user_p29_4_${secondFail}`;
+      const tok = makeJwt(sub);
+      const box = getCloud(sub);
+      fs.writeFileSync(memFile, 'OLD', 'utf8');
+      await app.inject({
+        method: 'POST',
+        url: '/api/connect/sync/now',
+        headers: { host: '127.0.0.1:7736', 'x-papilot-token': csrf },
+        payload: { clerkToken: tok, expectedUserId: sub, mode: 'auto', strategy: 'merge', activate: true, clientSettings: { 'papilot:theme': 'light' } },
+      });
+      box.version += 1;
+      box.payload = { ...(box.payload ?? {}), memory: 'OLD\n\nPEER' };
+      onPostHook = (s) => (s === sub ? '500' : undefined);
+      try {
+        await app.inject({
+          method: 'POST',
+          url: '/api/connect/sync/now',
+          headers: { host: '127.0.0.1:7736', 'x-papilot-token': csrf },
+          payload: { clerkToken: tok, expectedUserId: sub, mode: 'push', clientSettings: { 'papilot:theme': 'dark' } },
+        });
+      } finally {
+        onPostHook = null;
+      }
+      fs.writeFileSync(memFile, 'MINE', 'utf8');
+      // Recovery installs PEER\n\nMINE on disk, then its POST fails with 500 or loses response!
+      onPostHook = (s) => (s === sub ? secondFail : undefined);
+      try {
+        const failRec = await app.inject({
+          method: 'POST',
+          url: '/api/connect/sync/now',
+          headers: { host: '127.0.0.1:7736', 'x-papilot-token': csrf },
+          payload: { clerkToken: tok, expectedUserId: sub, mode: 'auto', clientSettings: { 'papilot:theme': 'dark' } },
+        });
+        assert.notEqual(failRec.statusCode, 200);
+        assert.equal(fs.readFileSync(memFile, 'utf8'), 'PEER\n\nMINE');
+      } finally {
+        onPostHook = null;
+      }
+      // Peer clears cloud memory before next sync!
+      box.version += 1;
+      box.payload = { ...(box.payload ?? {}), memory: '' };
+      const final4 = await app.inject({
+        method: 'POST',
+        url: '/api/connect/sync/now',
+        headers: { host: '127.0.0.1:7736', 'x-papilot-token': csrf },
+        payload: { clerkToken: tok, expectedUserId: sub, mode: 'auto', clientSettings: { 'papilot:theme': 'dark' } },
+      });
+      assert.equal(final4.statusCode, 200, final4.body);
+      assert.equal(fs.readFileSync(memFile, 'utf8'), 'MINE', `P1 #4 (${secondFail}): Must strip cleared PEER and converge to MINE`);
+      assert.equal((box.payload as { memory?: string }).memory, 'MINE');
+    }
+
+    // --- 5. P1 #5: Initial-sync 409 preserves cloud default-preset rename when local renames another preset ---
+    {
+      connect.clearConfirmedBrowserAccount();
+      connect.sync.resetSyncCursor();
+      const sub = 'user_p29_5';
+      const tok = makeJwt(sub);
+      const box = getCloud(sub);
+      runtime.store.savePreference('quick-notes', undefined);
+      box.version = 1;
+      box.payload = {
+        schemaVersion: 1,
+        preferences: { client: {}, server: {} },
+        shortcuts: { client: {} },
+        quickNotes: [
+          { id: 'polish' },
+          { id: 'tighten' },
+          { id: 'runt' },
+          { id: 'connect' },
+          { id: 'verify', label: 'Cloud Verify' },
+        ],
+        memory: '',
+        skills: {},
+      };
+      let fired5 = false;
+      onPostHook = (s) => {
+        if (s === sub && !fired5) {
+          fired5 = true;
+          runtime.store.savePreference('quick-notes', [
+            { id: 'polish', label: 'Local Polish' },
+            { id: 'tighten' },
+            { id: 'runt' },
+            { id: 'connect' },
+            { id: 'verify' },
+          ]);
+          box.version = 2;
+          box.payload = { ...(box.payload ?? {}), preferences: { client: { 'papilot:language': 'ja' }, server: {} } };
+        }
+      };
+      try {
+        const res5 = await app.inject({
+          method: 'POST',
+          url: '/api/connect/sync/now',
+          headers: { host: '127.0.0.1:7736', 'x-papilot-token': csrf },
+          payload: { clerkToken: tok, expectedUserId: sub, mode: 'auto', strategy: 'merge', activate: true, clientSettings: { 'papilot:theme': 'dark' } },
+        });
+        assert.equal(res5.statusCode, 200, res5.body);
+        assert.equal(fired5, true);
+      } finally {
+        onPostHook = null;
+      }
+      const notes5 = runtime.store.preference<Array<{ id: string; label?: string }>>('quick-notes') ?? [];
+      assert.equal(notes5.find(n => n.id === 'polish')?.label, 'Local Polish');
+      assert.equal(notes5.find(n => n.id === 'verify')?.label, 'Cloud Verify', 'P1 #5: Must preserve cloud verify rename on initial 409');
+    }
+
+    // --- 6b. P2 #6: Established-baseline 409 retry deduplicates OLD|EXTRA|MINE vs MINE ---
+    {
+      connect.clearConfirmedBrowserAccount();
+      connect.sync.resetSyncCursor();
+      const sub = 'user_p29_6b';
+      const tok = makeJwt(sub);
+      const box = getCloud(sub);
+      fs.writeFileSync(memFile, 'OLD', 'utf8');
+      await app.inject({
+        method: 'POST',
+        url: '/api/connect/sync/now',
+        headers: { host: '127.0.0.1:7736', 'x-papilot-token': csrf },
+        payload: { clerkToken: tok, expectedUserId: sub, mode: 'auto', strategy: 'merge', activate: true, clientSettings: { 'papilot:theme': 'light' } },
+      });
+      let fired6 = false;
+      onPostHook = (s) => {
+        if (s === sub && !fired6) {
+          fired6 = true;
+          fs.writeFileSync(memFile, 'MINE', 'utf8');
+          box.version += 1;
+          box.payload = { ...(box.payload ?? {}), memory: 'OLD\n\nEXTRA\n\nMINE' };
+        }
+      };
+      try {
+        const res6 = await app.inject({
+          method: 'POST',
+          url: '/api/connect/sync/now',
+          headers: { host: '127.0.0.1:7736', 'x-papilot-token': csrf },
+          payload: { clerkToken: tok, expectedUserId: sub, mode: 'push', clientSettings: { 'papilot:theme': 'dark' } },
+        });
+        assert.equal(res6.statusCode, 200, res6.body);
+        assert.equal(fired6, true);
+      } finally {
+        onPostHook = null;
+      }
+      assert.equal(fs.readFileSync(memFile, 'utf8'), 'EXTRA\n\nMINE', 'P2 #6b: Must NOT duplicate MINE when peer has OLD|EXTRA|MINE');
+      assert.equal((box.payload as { memory?: string }).memory, 'EXTRA\n\nMINE');
+    }
+
+    // --- 7. P2 #7: Restore presets from [verify] while peer edits only a preference preserves preset order [polish..verify] (null) ---
+    {
+      connect.clearConfirmedBrowserAccount();
+      connect.sync.resetSyncCursor();
+      const sub = 'user_p29_7';
+      const tok = makeJwt(sub);
+      const box = getCloud(sub);
+      runtime.store.savePreference('quick-notes', [{ id: 'verify' }]);
+      await app.inject({
+        method: 'POST',
+        url: '/api/connect/sync/now',
+        headers: { host: '127.0.0.1:7736', 'x-papilot-token': csrf },
+        payload: { clerkToken: tok, expectedUserId: sub, mode: 'auto', strategy: 'merge', activate: true },
+      });
+      // Local restores presets (`undefined`), peer changes only a preference
+      runtime.store.savePreference('quick-notes', undefined);
+      box.version += 1;
+      box.payload = { ...(box.payload ?? {}), preferences: { client: { 'papilot:language': 'de' }, server: {} } };
+      const res7 = await app.inject({
+        method: 'POST',
+        url: '/api/connect/sync/now',
+        headers: { host: '127.0.0.1:7736', 'x-papilot-token': csrf },
+        payload: { clerkToken: tok, expectedUserId: sub, mode: 'auto' },
+      });
+      assert.equal(res7.statusCode, 200, res7.body);
+      assert.equal(runtime.store.preference('quick-notes'), undefined, 'P2 #7: Restored presets must keep canonical default order (undefined/null)');
+      assert.equal((box.payload as { quickNotes?: unknown }).quickNotes, null);
+    }
+
+    // --- 8. P2 #8: runSettingsSync refreshes indirect-changes and note-alternatives browser caches on serverChanged ---
+    {
+      const { connectIndirectChanges } = await import('../src/web/effect-preferences.ts');
+      const { connectNoteAlternatives } = await import('../src/web/note-option-preferences.ts');
+      const { runSettingsSync, clearClientSyncBaseline } = await import('../src/web/connect/settings-sync.ts');
+      const { browserStorage } = await import('../src/web/storage.ts');
+      const { EFFECTS_STORAGE } = await import('../engine/src/web/effect-preferences.ts');
+
+      connect.clearConfirmedBrowserAccount();
+      connect.sync.resetSyncCursor();
+      clearClientSyncBaseline({ clearOwner: true, clearLastServerOwner: true });
+      const sub = 'user_p29_8';
+      const tok = makeJwt(sub);
+      const box = getCloud(sub);
+      runtime.store.savePreference('indirect-changes', false);
+      runtime.store.savePreference('note-alternatives', false);
+      await app.inject({
+        method: 'POST',
+        url: '/api/connect/sync/now',
+        headers: { host: '127.0.0.1:7736', 'x-papilot-token': csrf },
+        payload: { clerkToken: tok, expectedUserId: sub, mode: 'auto', strategy: 'merge', activate: true },
+      });
+      const appApi = async <T,>(route: string, body?: unknown): Promise<T> => {
+        const res = await app.inject({
+          method: body !== undefined ? 'POST' : 'GET',
+          url: `/api${route}`,
+          headers: { host: '127.0.0.1:7736', 'x-papilot-token': csrf },
+          ...(body !== undefined ? { payload: body as Record<string, unknown> } : {}),
+        });
+        assert.equal(res.statusCode, 200, res.body);
+        return res.json() as T;
+      };
+      connectIndirectChanges(appApi);
+      connectNoteAlternatives(appApi);
+      await new Promise(resolve => setTimeout(resolve, 10));
+      assert.equal(browserStorage.getItem(EFFECTS_STORAGE), 'off');
+      assert.equal(browserStorage.getItem('papilot:note-alternatives'), 'off');
+
+      // Peer enables both server preferences on cloud
+      box.version += 1;
+      box.payload = {
+        ...(box.payload ?? {}),
+        preferences: {
+          client: {},
+          server: { 'indirect-changes': true, 'note-alternatives': true, 'note-alternative-range': 'many' },
+        },
+      };
+      const pull8 = await runSettingsSync({ api: appApi, clerkToken: tok, accountId: sub, mode: 'pull' });
+      assert.equal(pull8.serverChanged, true);
+      assert.equal(browserStorage.getItem(EFFECTS_STORAGE), 'on', 'P2 #8: Indirect changes store must refresh after sync pull');
+      assert.equal(browserStorage.getItem('papilot:note-alternatives'), 'on', 'P2 #8: Note alternatives store must refresh after sync pull');
+      assert.equal(browserStorage.getItem('papilot:note-alternative-range'), 'many');
+      clearClientSyncBaseline({ clearOwner: true, clearLastServerOwner: true });
+      browserStorage.removeItem(EFFECTS_STORAGE);
+      browserStorage.removeItem('papilot:note-alternatives');
+      browserStorage.removeItem('papilot:note-alternative-range');
+    }
+  } finally {
+    onPostHook = null;
+    await connect.close();
+    await app.close();
+    await runtime.workspace.close();
+    runtime.store.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
