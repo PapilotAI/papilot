@@ -375,10 +375,38 @@ function writeInflightActivations(entries: InflightActivationEntry[]): void {
   });
 }
 
+function isDeferredDisableStillValid(accountId: string, d: DeferredDisableSnapshot): boolean {
+  const afterOwnerNow = readStoredSyncOwner();
+  const afterBaselineNow = readAnyStoredClientBaseline();
+  const afterClearGenNow = readClearGeneration();
+  const baselineUnadvanced =
+    afterBaselineNow?.accountId === accountId
+    && d.baselineVersion !== null
+    && afterBaselineNow.version === d.baselineVersion
+    && (afterBaselineNow.writeSeq ?? 0) === (d.baselineWriteSeq ?? 0);
+  const ownerUnadvanced = !(
+    afterOwnerNow?.accountId === accountId
+    && (d.ownerEpoch === null || afterOwnerNow.epoch > d.ownerEpoch)
+  );
+  return baselineUnadvanced && ownerUnadvanced && afterClearGenNow === d.clearGen;
+}
+
 function registerInflightActivation(accountId: string, gen: number): string {
   const id = createTransitionAttemptId();
   const entries = readInflightActivations();
-  entries.push({ accountId, id, gen, startedAt: Date.now() });
+  const inheritedDeferred = entries.find(
+    entry =>
+      entry.accountId === accountId
+      && entry.deferredDisable
+      && isDeferredDisableStillValid(accountId, entry.deferredDisable),
+  )?.deferredDisable;
+  entries.push({
+    accountId,
+    id,
+    gen,
+    startedAt: Date.now(),
+    ...(inheritedDeferred ? { deferredDisable: inheritedDeferred } : {}),
+  });
   writeInflightActivations(entries);
   return id;
 }
@@ -677,9 +705,7 @@ export async function runSettingsSync({
   const startOwner = readStoredSyncOwner();
   const startBaseline = readAnyStoredClientBaseline();
   const startClearGen = readClearGeneration();
-  const startActivationGen = activate
-    ? bumpActivationGeneration(accountKey)
-    : readActivationGeneration(accountKey);
+  const startActivationGen = readActivationGeneration(accountKey);
   let activationId: string | null = activate
     ? registerInflightActivation(accountKey, startActivationGen)
     : null;
@@ -704,23 +730,12 @@ export async function runSettingsSync({
     if (activationId) {
       const { removed, remainingForAccount } = unregisterInflightActivation(activationId);
       activationId = null;
-      if (removed?.deferredDisable && remainingForAccount === 0) {
-        const d = removed.deferredDisable;
-        const afterOwnerNow = readStoredSyncOwner();
-        const afterBaselineNow = readAnyStoredClientBaseline();
-        const afterClearGenNow = readClearGeneration();
-        const baselineUnadvanced =
-          afterBaselineNow?.accountId === accountKey
-          && d.baselineVersion !== null
-          && afterBaselineNow.version === d.baselineVersion
-          && (afterBaselineNow.writeSeq ?? 0) === (d.baselineWriteSeq ?? 0);
-        const ownerUnadvanced = !(
-          afterOwnerNow?.accountId === accountKey
-          && (d.ownerEpoch === null || afterOwnerNow.epoch > d.ownerEpoch)
-        );
-        if (baselineUnadvanced && ownerUnadvanced && afterClearGenNow === d.clearGen) {
-          clearClientSyncBaseline();
-        }
+      if (
+        removed?.deferredDisable
+        && remainingForAccount === 0
+        && isDeferredDisableStillValid(accountKey, removed.deferredDisable)
+      ) {
+        clearClientSyncBaseline();
       }
     }
     throw err;
@@ -838,6 +853,9 @@ export async function runSettingsSync({
       : clientSettings;
     const applied = applyRemoteClientSettings(effectivePatch, expectedCurrent);
     hadInterveningClientEdits = applied.skippedDirty;
+  }
+  if (activate && result.state.enabled) {
+    bumpActivationGeneration(accountKey);
   }
   if (result.state.enabled && result.state.version > 0 && result.syncedClientBaseline) {
     writeStoredClientBaseline({

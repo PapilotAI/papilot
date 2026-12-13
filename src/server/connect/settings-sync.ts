@@ -376,6 +376,76 @@ function computePatienceUniqueAnchors(
   return anchors;
 }
 
+function computeMyersLcsPairs(
+  a: readonly string[],
+  b: readonly string[],
+  aStart: number,
+  aEnd: number,
+  bStart: number,
+  bEnd: number,
+  maxD = 1500,
+): Array<{ l: number; r: number }> | null {
+  const m = aEnd - aStart;
+  const n = bEnd - bStart;
+  const limit = Math.min(m + n, maxD);
+  const offset = limit;
+  const v = new Int32Array(2 * limit + 1);
+  const trace: Int32Array[] = [];
+  let finalD = -1;
+
+  for (let d = 0; d <= limit; d++) {
+    for (let k = -d; k <= d; k += 2) {
+      let x: number;
+      if (k === -d || (k !== d && v[offset + k - 1]! < v[offset + k + 1]!)) {
+        x = v[offset + k + 1]!;
+      } else {
+        x = v[offset + k - 1]! + 1;
+      }
+      let y = x - k;
+      while (x < m && y < n && a[aStart + x] === b[bStart + y]) {
+        x++;
+        y++;
+      }
+      v[offset + k] = x;
+      if (x >= m && y >= n) {
+        finalD = d;
+        break;
+      }
+    }
+    trace.push(v.slice(offset - d, offset + d + 1));
+    if (finalD >= 0) break;
+  }
+
+  if (finalD < 0) return null;
+  const pairs: Array<{ l: number; r: number }> = [];
+  let x = m;
+  let y = n;
+  for (let d = finalD; d > 0; d--) {
+    const prevV = trace[d - 1]!;
+    const k = x - y;
+    const prevK =
+      k === -d || (k !== d && prevV[(k - 1) + (d - 1)]! < prevV[(k + 1) + (d - 1)]!)
+        ? k + 1
+        : k - 1;
+    const prevX = prevV[prevK + (d - 1)]!;
+    const prevY = prevX - prevK;
+    while (x > prevX && y > prevY) {
+      x--;
+      y--;
+      pairs.push({ l: aStart + x, r: bStart + y });
+    }
+    x = prevX;
+    y = prevY;
+  }
+  while (x > 0 && y > 0) {
+    x--;
+    y--;
+    pairs.push({ l: aStart + x, r: bStart + y });
+  }
+  pairs.reverse();
+  return pairs;
+}
+
 function computeLineLcsPairsRange(
   a: readonly string[],
   b: readonly string[],
@@ -432,25 +502,30 @@ function computeLineLcsPairsRange(
       }
     }
   } else {
-    // Patience unique-anchor decomposition handles arbitrarily large documents accurately
-    // around repeated lines (O(n log n)), recursing into exact DP on small sub-gaps.
-    const anchors = computePatienceUniqueAnchors(a, b, aStart, aEnd, bStart, bEnd);
-    if (anchors.length === 0) {
-      middlePairs = computeGreedyLcsPairs(a.slice(aStart, aEnd), b.slice(bStart, bEnd), aStart, bStart);
+    // Myers O((m+n)D) finds exact LCS even for large documents with repeated lines;
+    // fall back to Patience unique-anchor decomposition only when edit distance exceeds the cap.
+    const myers = computeMyersLcsPairs(a, b, aStart, aEnd, bStart, bEnd);
+    if (myers) {
+      middlePairs = myers;
     } else {
-      middlePairs = [];
-      let prevA = aStart;
-      let prevB = bStart;
-      for (const anchor of anchors) {
-        if (prevA < anchor.l && prevB < anchor.r) {
-          middlePairs.push(...computeLineLcsPairsRange(a, b, prevA, anchor.l, prevB, anchor.r));
+      const anchors = computePatienceUniqueAnchors(a, b, aStart, aEnd, bStart, bEnd);
+      if (anchors.length === 0) {
+        middlePairs = computeGreedyLcsPairs(a.slice(aStart, aEnd), b.slice(bStart, bEnd), aStart, bStart);
+      } else {
+        middlePairs = [];
+        let prevA = aStart;
+        let prevB = bStart;
+        for (const anchor of anchors) {
+          if (prevA < anchor.l && prevB < anchor.r) {
+            middlePairs.push(...computeLineLcsPairsRange(a, b, prevA, anchor.l, prevB, anchor.r));
+          }
+          middlePairs.push(anchor);
+          prevA = anchor.l + 1;
+          prevB = anchor.r + 1;
         }
-        middlePairs.push(anchor);
-        prevA = anchor.l + 1;
-        prevB = anchor.r + 1;
-      }
-      if (prevA < aEnd && prevB < bEnd) {
-        middlePairs.push(...computeLineLcsPairsRange(a, b, prevA, aEnd, prevB, bEnd));
+        if (prevA < aEnd && prevB < bEnd) {
+          middlePairs.push(...computeLineLcsPairsRange(a, b, prevA, aEnd, prevB, bEnd));
+        }
       }
     }
   }
@@ -634,8 +709,8 @@ function editsOverlap(a: TokenEdit, b: TokenEdit, baseUnits: readonly MemoryToke
 }
 
 interface TaggedClusterToken {
-  token: MemoryToken;
-  source: 'base' | 'replace' | 'insert';
+  token: MemoryToken | null;
+  source: 'base' | 'replace' | 'insert' | 'boundary-insert' | 'delete';
 }
 
 function reconstructClusterSide(
@@ -651,9 +726,17 @@ function reconstructClusterSide(
       out.push({ token: baseUnits[cur]!, source: 'base' });
       cur++;
     }
-    const source: 'replace' | 'insert' = edit.bStart === edit.bEnd ? 'insert' : 'replace';
-    for (const token of edit.tokens) {
-      out.push({ token, source });
+    if (edit.bStart < edit.bEnd && edit.tokens.length === 0) {
+      // Preserve explicit deletion provenance so untouched base neighbors cannot mask a deletion.
+      out.push({ token: null, source: 'delete' });
+    } else {
+      const source: 'replace' | 'insert' | 'boundary-insert' =
+        edit.bStart === edit.bEnd
+          ? (edit.bStart === cStart || edit.bStart === cEnd ? 'boundary-insert' : 'insert')
+          : 'replace';
+      for (const token of edit.tokens) {
+        out.push({ token, source });
+      }
     }
     cur = edit.bEnd;
   }
@@ -673,7 +756,7 @@ function resolveConflictCluster(
 ): MemoryToken[] {
   const keptLocalHeadings = new Set<string>();
   for (const item of lCluster) {
-    if (item.token.headingId) keptLocalHeadings.add(item.token.headingId);
+    if (item.token?.headingId) keptLocalHeadings.add(item.token.headingId);
   }
   const removedHeadings = new Set<string>();
   for (let i = cStart; i < cEnd; i++) {
@@ -681,8 +764,8 @@ function resolveConflictCluster(
     if (h && !keptLocalHeadings.has(h)) removedHeadings.add(h);
   }
   const pairs = computeLineLcsPairs(
-    lCluster.map(x => x.token.key),
-    rCluster.map(x => x.token.key),
+    lCluster.map((x, idx) => x.token ? x.token.key : `__DEL_L_${idx}__`),
+    rCluster.map((x, idx) => x.token ? x.token.key : `__DEL_R_${idx}__`),
   );
   const out: MemoryToken[] = [];
   for (let k = 0; k <= pairs.length; k++) {
@@ -693,41 +776,73 @@ function resolveConflictCluster(
     const lGap = lCluster.slice(lFrom, lTo);
     const rGap = rCluster.slice(rFrom, rTo);
     if (lGap.length === 0 && rGap.length > 0) {
-      // Keep independent peer insertions (e.g., new sibling sections) while dropping
-      // unchanged base tokens deleted by local, conflicting replacements, and lines under
-      // a heading that local explicitly deleted.
+      // Local neither edited nor deleted anything in this sub-gap (explicit deletions leave a
+      // `'delete'` marker in `lGap`). Keep non-base remote tokens (agreed-replacement additions
+      // and independent sibling insertions) unless they depend on a heading deleted by local.
       for (const item of rGap) {
         if (
-          item.source === 'insert'
+          item.token !== null
+          && item.source !== 'base'
           && !item.token.headingStack.some(h => removedHeadings.has(h))
         ) {
           out.push(item.token);
         }
       }
     } else if (rGap.length === 0 && lGap.length > 0) {
-      // If local left these base tokens untouched and remote deleted them, honor deletion.
+      // If local left these base tokens untouched (no edits and no deletions) and remote deleted
+      // them, honor remote's deletion; otherwise keep local's non-null tokens.
       if (!lGap.every(x => x.source === 'base')) {
-        for (const item of lGap) out.push(item.token);
+        for (const item of lGap) {
+          if (item.token) out.push(item.token);
+        }
       }
     } else if (lGap.length > 0 && rGap.length > 0) {
-      // If local did not edit this sub-region (all tokens came unchanged from base),
-      // adopt remote's independent change (e.g. retrying after a failed disk commit).
-      // Otherwise resolve overlapping conflicts deterministically with local winning.
+      // If local did not edit or delete anything in this sub-gap (every entry is untouched
+      // `'base'`), adopt remote's independent change. Otherwise local wins the conflict while
+      // still preserving independent boundary insertions (e.g. a new sibling section) outside
+      // any heading removed by local.
       if (lGap.every(x => x.source === 'base')) {
         for (const item of rGap) {
-          if (!item.token.headingStack.some(h => removedHeadings.has(h))) {
+          if (item.token && !item.token.headingStack.some(h => removedHeadings.has(h))) {
             out.push(item.token);
           }
         }
       } else {
-        for (const item of lGap) out.push(item.token);
+        for (const item of lGap) {
+          if (item.token) out.push(item.token);
+        }
+        for (const item of rGap) {
+          if (
+            item.token
+            && item.source === 'boundary-insert'
+            && !item.token.headingStack.some(h => removedHeadings.has(h))
+          ) {
+            out.push(item.token);
+          }
+        }
       }
     }
     if (k < pairs.length) {
-      out.push(mergeBlankFlags(lCluster[pairs[k]!.l]!.token, rCluster[pairs[k]!.r]!.token));
+      out.push(mergeBlankFlags(lCluster[pairs[k]!.l]!.token!, rCluster[pairs[k]!.r]!.token!));
     }
   }
   return out;
+}
+
+function emitOrderedByInheritedDepth(
+  out: MemoryToken[],
+  firstTokens: readonly MemoryToken[],
+  secondTokens: readonly MemoryToken[],
+  inherited: readonly string[],
+): void {
+  const firstBuckets = bucketTokensByInheritedDepth(firstTokens, inherited);
+  const secondBuckets = bucketTokensByInheritedDepth(secondTokens, inherited);
+  for (let prio = inherited.length + 1; prio >= 0; prio--) {
+    const firstChunk = firstBuckets.get(prio);
+    if (firstChunk) out.push(...firstChunk);
+    const secondChunk = secondBuckets.get(prio);
+    if (secondChunk) out.push(...secondChunk);
+  }
 }
 
 /**
@@ -786,14 +901,46 @@ function mergeMemoryThreeWay(base: string, local: string, remote: string): strin
       )
     ) {
       emitBaseUntil(le.bStart);
-      out.push(...le.tokens);
-      bi = le.bEnd;
-      li++;
+      if (
+        re
+        && !editsOverlap(le, re, baseUnits)
+        && le.bEnd === re.bStart
+        && re.bStart === re.bEnd
+        && re.tokens.length > 0
+        && le.tokens.some(t => t.headingId !== null)
+      ) {
+        // Adjacent replacement ending with a new heading + trailing peer insertion under the
+        // pre-heading section: order continuations of the inherited heading before new sections.
+        const inherited = effectiveHeadingStackAfter(baseUnits[le.bEnd - 1]);
+        emitOrderedByInheritedDepth(out, le.tokens, re.tokens, inherited);
+        bi = le.bEnd;
+        li++;
+        ri++;
+      } else {
+        out.push(...le.tokens);
+        bi = le.bEnd;
+        li++;
+      }
     } else if (re && (!le || !editsOverlap(le, re, baseUnits))) {
       emitBaseUntil(re.bStart);
-      out.push(...re.tokens);
-      bi = re.bEnd;
-      ri++;
+      if (
+        le
+        && !editsOverlap(le, re, baseUnits)
+        && re.bEnd === le.bStart
+        && le.bStart === le.bEnd
+        && le.tokens.length > 0
+        && re.tokens.some(t => t.headingId !== null)
+      ) {
+        const inherited = effectiveHeadingStackAfter(baseUnits[re.bEnd - 1]);
+        emitOrderedByInheritedDepth(out, re.tokens, le.tokens, inherited);
+        bi = re.bEnd;
+        li++;
+        ri++;
+      } else {
+        out.push(...re.tokens);
+        bi = re.bEnd;
+        ri++;
+      }
     } else {
       let cStart = Math.min(le!.bStart, re!.bStart);
       let cEnd = Math.max(le!.bEnd, re!.bEnd);
@@ -830,8 +977,8 @@ function mergeMemoryThreeWay(base: string, local: string, remote: string): strin
         const inherited = effectiveHeadingStackAfter(out[out.length - 1]);
         out.push(
           ...mergeAlignedTokenRuns(
-            lCluster.map(x => x.token),
-            rCluster.map(x => x.token),
+            lCluster.flatMap(x => x.token ? [x.token] : []),
+            rCluster.flatMap(x => x.token ? [x.token] : []),
             false,
             inherited,
           ),
@@ -1639,6 +1786,7 @@ export class SettingsSyncService {
   private activePreserveLocalSkillIds = new Set<string>();
   private activeFailedSkillBaselineIds = new Set<string>();
   private activePendingReplaceLocalMemoryHash: string | null = null;
+  private activeDiscoveredSharedMemoryBaseline: string | null = null;
 
   constructor(options: SettingsSyncServiceOptions) {
     this.filePath = path.join(options.dataDir, 'connect', 'settings-sync.json');
@@ -3386,7 +3534,9 @@ export class SettingsSyncService {
           && remoteMemory !== origMemory
         ) {
           // 409 retry where initial local and cloud started identical and both sides edited
-          // during Attempt 1 POST: use the identical pre-attempt document as diff3 base.
+          // during Attempt 1 POST: use the identical pre-attempt document as diff3 base and
+          // preserve it in case the subsequent disk commit fails.
+          this.activeDiscoveredSharedMemoryBaseline = origMemory;
           combined = mergeMemoryThreeWay(origMemory, localMemory, remoteMemory);
         } else {
           combined = mergeMemoryInitial(localMemory, remoteMemory, sharedMemoryBaseline);
@@ -3571,7 +3721,10 @@ export class SettingsSyncService {
         }
         if (singleReplaceScopes.memory && typeof remote.memory === 'string' && interveningOrigin?.memory.ok) {
           const currMem = this.readLocalMemory();
-          if (currMem.ok && currMem.value !== interveningOrigin.memory.value) {
+          if (!currMem.ok) {
+            warnings?.push(currMem.error);
+            skippedScopes?.add('memory');
+          } else if (currMem.value !== interveningOrigin.memory.value) {
             next.memory = currMem.value;
           }
         }
@@ -4080,6 +4233,7 @@ export class SettingsSyncService {
       this.activePreserveLocalSkillIds = new Set<string>();
       this.activeFailedSkillBaselineIds = new Set<string>();
       this.activePendingReplaceLocalMemoryHash = null;
+      this.activeDiscoveredSharedMemoryBaseline = null;
       try {
         const remote = await this.fetchCloudSnapshot(input.clerkToken);
         if (isStale()) return staleNoop();
@@ -4346,7 +4500,7 @@ export class SettingsSyncService {
         const nextDisabledMemoryBaseline = (): string | null =>
           file.scopes.memory && !nextPendingInit().includes('memory')
             ? null
-            : (file.disabledMemoryBaseline ?? null);
+            : (this.activeDiscoveredSharedMemoryBaseline ?? file.disabledMemoryBaseline ?? null);
         const activeSharedMemoryBaseline =
           file.scopes.memory && pendingInitSet.has('memory') && typeof file.disabledMemoryBaseline === 'string' && file.disabledMemoryBaseline !== ''
             ? file.disabledMemoryBaseline
@@ -5066,6 +5220,7 @@ export class SettingsSyncService {
         this.activePreserveLocalSkillIds.clear();
         this.activeFailedSkillBaselineIds.clear();
         this.activePendingReplaceLocalMemoryHash = null;
+      this.activeDiscoveredSharedMemoryBaseline = null;
       }
     });
   }
