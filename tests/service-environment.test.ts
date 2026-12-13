@@ -45,3 +45,15 @@ test('service paths keep the selected Node, exclude relative entries and do not 
   assert.equal(env.PRIVATE_TOKEN, undefined);
   assert.equal(env.HOME, '/user');
 });
+
+test('service PATH keeps checkout devDependencies behind host PATH and Homebrew and only persists explicit PAPILOT_CODEX_BIN', { skip: process.platform === 'win32' && 'the background service is macOS-only' }, () => {
+  const previous = { PAPILOT_CODEX_BIN: '/old/nvm/bin/codex', PAPILOT_SERVICE_PATH: '/python/bin' };
+  // Simulates `npm run service:install` / `npx`, which prepend `<root>/node_modules/.bin` to PATH.
+  const reinstalled = serviceEnvironment('/app', '/user', '/node/bin/node', { PATH: '/app/node_modules/.bin/:/custom/bin:/usr/bin:/bin' }, previous);
+  const entries = reinstalled.PATH.split(path.delimiter);
+  assert.ok(entries.indexOf('/custom/bin') < entries.indexOf('/app/node_modules/.bin'), 'installing shell PATH must beat checkout devDependencies');
+  assert.ok(entries.indexOf('/opt/homebrew/bin') < entries.indexOf('/app/node_modules/.bin'), 'fallback Homebrew must beat checkout devDependencies even when absent from inherited PATH');
+  assert.equal(reinstalled.PAPILOT_CODEX_BIN, undefined, 'reinstalling without an explicit PAPILOT_CODEX_BIN drops stale overrides');
+  const explicit = serviceEnvironment('/app', '/user', '/node/bin/node', { PATH: '/custom/bin:/usr/bin:/bin', PAPILOT_CODEX_BIN: '/explicit/codex' }, previous);
+  assert.equal(explicit.PAPILOT_CODEX_BIN, '/explicit/codex', 'an explicit PAPILOT_CODEX_BIN is preserved');
+});
