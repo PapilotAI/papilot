@@ -376,23 +376,37 @@ export function CollaborationSettings({ enabled, online, runtimes, load, save }:
     }
   }, [selected, lanes]);
 
+  const isEnabled = state?.enabled ?? enabled;
+  const boardVisible = Boolean(isEnabled && state && resolved);
+
   useEffect(() => {
-    if (!selected) return;
+    if (!selected || !boardVisible) return;
     const el = inspectorRef.current;
     el?.scrollIntoView({ block: 'nearest' });
     if (!el) return;
     const doc = el.ownerDocument;
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key !== 'Escape' || event.defaultPrevented) return;
+      if (!el.isConnected || el.getClientRects().length === 0) return;
       // Ignore Escape when a nested popover (e.g. SkillIconPicker or ChipSelect) is open.
       if (doc.querySelector(':popover-open')) return;
+      const settingsDialog = el.closest('dialog');
+      if (settingsDialog && !settingsDialog.open) return;
+      // Ignore Escape when another modal dialog is open on top of Settings.
+      for (const modal of doc.querySelectorAll('dialog:modal')) {
+        if (modal !== settingsDialog) return;
+      }
+      const target = event.target instanceof Node ? event.target : null;
+      const insideInspector = Boolean(target && el.contains(target));
+      const fallbackTarget = target === doc.body || target === doc.documentElement || (settingsDialog !== null && target === settingsDialog);
+      if (!insideInspector && !fallbackTarget) return;
       event.preventDefault();
       event.stopPropagation();
       closeInspector(true);
     };
     doc.addEventListener('keydown', onKeyDown, true);
     return () => doc.removeEventListener('keydown', onKeyDown, true);
-  }, [selected]);
+  }, [selected, boardVisible]);
 
   const isSelected = (candidate: NodeSelection) => {
     if (!selected || selected.kind !== candidate.kind) return false;
@@ -430,7 +444,6 @@ export function CollaborationSettings({ enabled, online, runtimes, load, save }:
     });
   };
 
-  const isEnabled = state?.enabled ?? enabled;
   const inspectorId = `${id}-inspector`;
 
   function renderInspector() {
