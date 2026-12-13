@@ -2530,6 +2530,7 @@ test('Astra Pass 1 regressions: boot port reconciliation, replay capacity fail-c
   // 2. startOnBoot() skips when Connect is disabled, reconciles port BEFORE starting cloudflared,
   // and keeps cloudflared stopped when reconciliation fails.
   const bootDir = path.join(dir, 'boot');
+  loadOrCreateEnvironmentIdentity(bootDir);
   const bootStore = new ConnectStore(bootDir);
   bootStore.saveLink({
     cloudUserId: 'user_boot',

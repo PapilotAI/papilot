@@ -143,11 +143,15 @@ let connectOwnerLock: { release: () => void } | null = null;
 if (!process.env.PAPILOT_UPDATE_PROBE && !hostChrome && !singlePaperPath) {
   const lockAttempt = acquireConnectOwnershipLock(DATA, { kind: 'server', port: PORT });
   if (!lockAttempt.ok) {
-    const holder = lockAttempt.holder;
-    const detail = holder?.kind === 'cli'
-      ? `a \`papilot connect ${holder.command || 'command'}\` process (pid ${holder.pid})`
-      : holder?.pid ? `another Papilot process (pid ${holder.pid})` : 'another Papilot Connect operation';
-    console.error(`Cannot start Papilot: ${detail} currently holds Connect ownership for ${DATA}. Wait for it to finish and try again.`);
+    if (lockAttempt.error) {
+      console.error(`Cannot start Papilot: could not acquire Connect ownership lock for ${DATA} (${lockAttempt.error}).`);
+    } else {
+      const holder = lockAttempt.holder;
+      const detail = holder?.kind === 'cli'
+        ? `a \`papilot connect ${holder.command || 'command'}\` process (pid ${holder.pid})`
+        : holder?.pid ? `another Papilot process (pid ${holder.pid})` : 'another Papilot Connect operation';
+      console.error(`Cannot start Papilot: ${detail} currently holds Connect ownership for ${DATA}. Wait for it to finish and try again.`);
+    }
     process.exit(1);
   }
   connectOwnerLock = lockAttempt.lock;

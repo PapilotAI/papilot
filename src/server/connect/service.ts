@@ -25,6 +25,7 @@ import {
 } from './crypto.ts';
 import { CloudflaredSupervisor, type TunnelRuntimeStatus, type TunnelSupervisor } from './cloudflared.ts';
 import { ConnectOAuthManager } from './oauth.ts';
+import { preserveOrphanLinkBeforeIdentityRegen } from './pending-unlink.ts';
 import { normalizeRemoteHttpsBaseUrl, RemoteEnvironmentProxy } from './remote-proxy.ts';
 import { SettingsSyncService } from './settings-sync.ts';
 import type { ConnectSettingsSyncState } from '../../shared.ts';
@@ -440,8 +441,13 @@ export class ConnectService {
   }
 
   constructor(options: ConnectServiceOptions) {
+    const config = options.config ?? readConnectPublicConfig(process.env);
+    preserveOrphanLinkBeforeIdentityRegen(options.dataDir, {
+      fallbackRelayUrl: config.relayUrl,
+      recordUnreadableAsPending: true,
+    });
     this.identity = loadOrCreateEnvironmentIdentity(options.dataDir);
-    this.config = options.config ?? readConnectPublicConfig(process.env);
+    this.config = config;
     this.store = new ConnectStore(options.dataDir);
     this.version = options.version;
     this.label = (options.label || options.env?.PAPILOT_CONNECT_LABEL || process.env.PAPILOT_CONNECT_LABEL || os.hostname() || 'Papilot').trim().slice(0, 64) || 'Papilot';

@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { generateKeyPairSync } from 'node:crypto';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -20,6 +20,7 @@ import {
 } from '../src/server/connect/config.ts';
 import { runConnectCli } from '../src/server/connect/cli.ts';
 import { acquireConnectOwnershipLock } from '../src/server/connect/lock.ts';
+import { ConnectService } from '../src/server/connect/service.ts';
 import { pickerCommands } from '../src/server/folder-picker.ts';
 import { serviceEnvironment } from '../src/server/service-environment.ts';
 import {
@@ -1696,4 +1697,315 @@ test('bin/papilot.mjs exposes headless, connect, and service CLI help without si
   assert.equal(connectHelp.status, 0, connectHelp.stderr);
   assert.match(connectHelp.stdout, /Usage: papilot connect <command>/);
   assert.match(connectHelp.stdout, /--no-link/);
+});
+
+test('connect Pass 7 regressions: server orphan preservation, kernel SQLite lock, post-lock config read, unreadable link guard, and per-relay pending cleanup', async (t) => {
+  const root = makeTempDir('papilot-pass7-root-');
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const okCloudflared = () => ({
+    available: true as const,
+    source: 'managed' as const,
+    executablePath: '/usr/local/bin/cloudflared',
+    version: '2026.2.0',
+  });
+
+  // 1. Server startup (new ConnectService directly) preserves an orphaned active link before
+  //    regenerating a missing/corrupt identity.json so subsequent logout still warns & exits 1.
+  {
+    const dataDir = makeTempDir('papilot-pass7-server-orphan-');
+    t.after(() => fs.rmSync(dataDir, { recursive: true, force: true }));
+    const mock = makeMockCloudAndRelay({
+      user: { sub: 'user_srv_orph', name: 'Srv', email: 'srv@example.com' },
+      pollSequence: [{ status: 200, body: { access_token: makeFakeJwt('user_srv_orph'), refresh_token: 'rt_s', expires_in: 3600 } }],
+    });
+    assert.equal(await runConnectCli(['login', '--label', 'srv-box'], {
+      root,
+      dataDir,
+      env: {},
+      fetcher: mock.fetcher,
+      sleep: async () => true,
+      resolveCloudflared: okCloudflared,
+      checkServerRunning: async () => false,
+      stdout: () => {},
+      stderr: () => {},
+    }), 0);
+    // Delete identity.json and construct ConnectService directly (as server startup does).
+    fs.rmSync(path.join(dataDir, 'connect', 'identity.json'));
+    const srv = new ConnectService({
+      dataDir,
+      version: '0.16.0',
+      label: 'srv-box',
+      env: {},
+      config: readConnectPublicConfig({
+        PAPILOT_CLERK_PUBLISHABLE_KEY: DEFAULT_PROD_CLERK_PUBLISHABLE_KEY,
+        PAPILOT_RELAY_URL: DEFAULT_PROD_RELAY_URL,
+        PAPILOT_CLERK_OAUTH_CLIENT_ID: DEFAULT_PROD_OAUTH_CLIENT_ID,
+      }),
+      getLocalOrigin: () => 'http://127.0.0.1:7274',
+      fetcher: mock.fetcher,
+    });
+    await srv.close();
+    assert.equal(fs.existsSync(path.join(dataDir, 'connect', 'link.json')), false, 'Orphaned link.json must be cleared before regeneration');
+    const pending = JSON.parse(fs.readFileSync(path.join(dataDir, 'connect', 'pending-unlink.json'), 'utf8')) as Array<{ environmentId: string; manualOnly?: boolean }>;
+    assert.equal(pending.length, 1);
+    assert.equal(pending[0]?.environmentId, 'unknown');
+    assert.equal(pending[0]?.manualOnly, true);
+
+    const logoutErr: string[] = [];
+    assert.equal(await runConnectCli(['logout'], {
+      root,
+      dataDir,
+      env: {},
+      fetcher: mock.fetcher,
+      resolveCloudflared: okCloudflared,
+      checkServerRunning: async () => false,
+      stdout: () => {},
+      stderr: l => logoutErr.push(l),
+    }), 1);
+    assert.match(logoutErr.join('\n'), /still pending/i);
+  }
+
+  // 2. Kernel-managed SQLite BEGIN EXCLUSIVE ownership lock blocks cross-process & same-process
+  //    acquisitions, and releases automatically after SIGKILL without PID probing.
+  {
+    const dataDir = makeTempDir('papilot-pass7-lock-');
+    t.after(() => fs.rmSync(dataDir, { recursive: true, force: true }));
+    const lockModuleUrl = new URL('../src/server/connect/lock.ts', import.meta.url).href;
+    const child = spawn(process.execPath, ['--import', 'tsx', '-e', `
+      import { acquireConnectOwnershipLock } from ${JSON.stringify(lockModuleUrl)};
+      const res = acquireConnectOwnershipLock(${JSON.stringify(dataDir)}, { kind: 'server', port: 7274 });
+      if (!res.ok) process.exit(2);
+      process.stdout.write('LOCKED\\n');
+      setInterval(() => {}, 10000);
+    `], { stdio: ['ignore', 'pipe', 'pipe'] });
+    t.after(() => { try { child.kill('SIGKILL'); } catch { /* ignore */ } });
+    await new Promise<void>((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error('Child lock holder timed out')), 10_000);
+      let stderrText = '';
+      child.stderr.on('data', chunk => { stderrText += String(chunk); });
+      child.stdout.on('data', chunk => {
+        if (String(chunk).includes('LOCKED')) {
+          clearTimeout(timer);
+          resolve();
+        }
+      });
+      child.once('exit', code => {
+        clearTimeout(timer);
+        reject(new Error(`Child exited early (${code}): ${stderrText}`));
+      });
+    });
+
+    const contested = acquireConnectOwnershipLock(dataDir, { kind: 'cli', command: 'link' });
+    assert.equal(contested.ok, false);
+    assert.equal(contested.holder?.kind, 'server');
+
+    // Kill the holder with SIGKILL (no graceful release() call): kernel releases lock immediately.
+    const exited = new Promise<void>(resolve => { child.once('exit', () => resolve()); });
+    child.kill('SIGKILL');
+    await exited;
+
+    const acquired = acquireConnectOwnershipLock(dataDir, { kind: 'cli', command: 'link' });
+    assert.equal(acquired.ok, true, 'Lock must be acquirable immediately after holder SIGKILL');
+    if (acquired.ok) {
+      // Same-process re-acquisition is blocked until released.
+      const reentrant = acquireConnectOwnershipLock(dataDir, { kind: 'cli', command: 'logout' });
+      assert.equal(reentrant.ok, false);
+      acquired.lock.release();
+    }
+    const afterRelease = acquireConnectOwnershipLock(dataDir, { kind: 'cli', command: 'logout' });
+    assert.equal(afterRelease.ok, true);
+    if (afterRelease.ok) afterRelease.lock.release();
+  }
+
+  // 3. Mutating CLI commands do not read persisted config.json before acquiring ownership.
+  {
+    const dataDir = makeTempDir('papilot-pass7-config-order-');
+    t.after(() => fs.rmSync(dataDir, { recursive: true, force: true }));
+    writePersistedConnectConfig(dataDir, {
+      enabled: true,
+      label: 'locked-box',
+      relayUrl: DEFAULT_PROD_RELAY_URL,
+      clerkPublishableKey: DEFAULT_PROD_CLERK_PUBLISHABLE_KEY,
+      clerkOAuthClientId: DEFAULT_PROD_OAUTH_CLIENT_ID,
+    });
+    const held = acquireConnectOwnershipLock(dataDir, { kind: 'server', port: 7274 });
+    assert.equal(held.ok, true);
+    t.after(() => { if (held.ok) held.lock.release(); });
+
+    const cfgPath = connectConfigPath(dataDir);
+    let configReadsWhileLocked = 0;
+    const origRead = fs.readFileSync;
+    const readSpy = t.mock.method(fs, 'readFileSync', ((target: fs.PathOrFileDescriptor, opts?: unknown) => {
+      if (String(target) === cfgPath) configReadsWhileLocked += 1;
+      return origRead(target, opts as BufferEncoding);
+    }) as typeof fs.readFileSync);
+
+    const lockErr: string[] = [];
+    const code = await runConnectCli(['link'], {
+      root,
+      dataDir,
+      env: {},
+      resolveCloudflared: okCloudflared,
+      checkServerRunning: async () => false,
+      stdout: () => {},
+      stderr: l => lockErr.push(l),
+    });
+    readSpy.mock.restore();
+    assert.equal(code, 1);
+    assert.equal(configReadsWhileLocked, 0, 'config.json must not be read before Connect ownership lock is acquired');
+    assert.match(lockErr.join('\n'), /currently running/i);
+  }
+
+  // 4. Unreadable link.json (EACCES) refuses destructive teardown on logout/unlink without deleting
+  //    link.json; once readable again, unlink sends DELETE to Relay cleanly. Corrupt link.json warns & exits 1.
+  {
+    const dataDir = makeTempDir('papilot-pass7-unreadable-link-');
+    t.after(() => fs.rmSync(dataDir, { recursive: true, force: true }));
+    const mock = makeMockCloudAndRelay({
+      user: { sub: 'user_unr', name: 'Unr', email: 'unr@example.com' },
+      pollSequence: [{ status: 200, body: { access_token: makeFakeJwt('user_unr'), refresh_token: 'rt_u', expires_in: 3600 } }],
+    });
+    assert.equal(await runConnectCli(['login', '--label', 'unr-box'], {
+      root,
+      dataDir,
+      env: {},
+      fetcher: mock.fetcher,
+      sleep: async () => true,
+      resolveCloudflared: okCloudflared,
+      checkServerRunning: async () => false,
+      stdout: () => {},
+      stderr: () => {},
+    }), 0);
+    const linkPath = path.join(dataDir, 'connect', 'link.json');
+    assert.equal(fs.existsSync(linkPath), true);
+
+    const origRead = fs.readFileSync;
+    const eaccesMock = t.mock.method(fs, 'readFileSync', ((target: fs.PathOrFileDescriptor, opts?: unknown) => {
+      if (String(target) === linkPath) {
+        throw Object.assign(new Error('EACCES: permission denied, open link.json'), { code: 'EACCES' });
+      }
+      return origRead(target, opts as BufferEncoding);
+    }) as typeof fs.readFileSync);
+
+    const logoutErr: string[] = [];
+    assert.equal(await runConnectCli(['logout'], {
+      root,
+      dataDir,
+      env: {},
+      fetcher: mock.fetcher,
+      resolveCloudflared: okCloudflared,
+      checkServerRunning: async () => false,
+      stdout: () => {},
+      stderr: l => logoutErr.push(l),
+    }), 1);
+    assert.equal(fs.existsSync(linkPath), true, 'logout must NOT delete unreadable link.json');
+    assert.match(logoutErr.join('\n'), /Could not read saved link\.json/i);
+
+    const unlinkErr: string[] = [];
+    assert.equal(await runConnectCli(['unlink'], {
+      root,
+      dataDir,
+      env: {},
+      fetcher: mock.fetcher,
+      resolveCloudflared: okCloudflared,
+      checkServerRunning: async () => false,
+      stdout: () => {},
+      stderr: l => unlinkErr.push(l),
+    }), 1);
+    assert.equal(fs.existsSync(linkPath), true, 'unlink must NOT delete unreadable link.json');
+    assert.match(unlinkErr.join('\n'), /Could not read saved link\.json/i);
+    eaccesMock.mock.restore();
+
+    // Once readable again, unlink sends DELETE to Relay and exits 0.
+    let deletes = 0;
+    assert.equal(await runConnectCli(['unlink'], {
+      root,
+      dataDir,
+      env: {},
+      fetcher: async (input, init) => {
+        if ((init?.method || 'GET').toUpperCase() === 'DELETE') deletes += 1;
+        return mock.fetcher(input, init);
+      },
+      resolveCloudflared: okCloudflared,
+      checkServerRunning: async () => false,
+      stdout: () => {},
+      stderr: () => {},
+    }), 0);
+    assert.equal(deletes, 1, 'Restored link.json must be unregistered on Relay');
+    assert.equal(fs.existsSync(linkPath), false);
+
+    // Corrupt link.json on unlink removes the corrupt file, warns on stderr, and exits 1.
+    fs.writeFileSync(linkPath, '{corrupt json');
+    const corruptErr: string[] = [];
+    assert.equal(await runConnectCli(['unlink'], {
+      root,
+      dataDir,
+      env: {},
+      fetcher: mock.fetcher,
+      resolveCloudflared: okCloudflared,
+      checkServerRunning: async () => false,
+      stdout: () => {},
+      stderr: l => corruptErr.push(l),
+    }), 1);
+    assert.equal(fs.existsSync(linkPath), false);
+    assert.match(corruptErr.join('\n'), /Saved link\.json was corrupt/i);
+  }
+
+  // 5. Pending cleanup records are keyed per normalized Relay URL so linking on Relay B never
+  //    erases an unresolved cleanup obligation on Relay A.
+  {
+    const dataDir = makeTempDir('papilot-pass7-multi-relay-');
+    t.after(() => fs.rmSync(dataDir, { recursive: true, force: true }));
+    const relayA = 'https://relay-a.example.com';
+    const relayB = 'https://relay-b.example.com';
+    const mock = makeMockCloudAndRelay({
+      user: { sub: 'user_mr', name: 'Multi', email: 'multi@example.com' },
+      pollSequence: [{ status: 200, body: { access_token: makeFakeJwt('user_mr'), refresh_token: 'rt_mr', expires_in: 3600 } }],
+    });
+    assert.equal(await runConnectCli(['login', '--label', 'mr-box'], {
+      root,
+      dataDir,
+      env: { PAPILOT_RELAY_URL: relayA },
+      fetcher: mock.fetcher,
+      sleep: async () => true,
+      resolveCloudflared: okCloudflared,
+      checkServerRunning: async () => false,
+      stdout: () => {},
+      stderr: () => {},
+    }), 0);
+
+    // Unlink on Relay A fails with 503 -> records Relay A in pending-unlink.json.
+    assert.equal(await runConnectCli(['unlink'], {
+      root,
+      dataDir,
+      env: { PAPILOT_RELAY_URL: relayA },
+      fetcher: async (input, init) => {
+        if ((init?.method || 'GET').toUpperCase() === 'DELETE') return new Response('{}', { status: 503 });
+        return mock.fetcher(input, init);
+      },
+      resolveCloudflared: okCloudflared,
+      checkServerRunning: async () => false,
+      stdout: () => {},
+      stderr: () => {},
+    }), 1);
+
+    // Link on Relay B succeeds with the same environmentId & cloudUserId -> must NOT erase Relay A pending cleanup!
+    assert.equal(await runConnectCli(['link', '--label', 'mr-box'], {
+      root,
+      dataDir,
+      env: { PAPILOT_RELAY_URL: relayB },
+      fetcher: mock.fetcher,
+      resolveCloudflared: okCloudflared,
+      checkServerRunning: async () => false,
+      stdout: () => {},
+      stderr: () => {},
+    }), 0);
+
+    const pendingAfterRelayB = JSON.parse(
+      fs.readFileSync(path.join(dataDir, 'connect', 'pending-unlink.json'), 'utf8'),
+    ) as Array<{ relayUrl: string; cloudUserId: string }>;
+    assert.equal(pendingAfterRelayB.length, 1);
+    assert.equal(pendingAfterRelayB[0]?.relayUrl, relayA);
+    assert.equal(pendingAfterRelayB[0]?.cloudUserId, 'user_mr');
+  }
 });

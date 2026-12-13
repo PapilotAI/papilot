@@ -16,147 +16,168 @@ export interface ConnectOwnershipHolder {
   acquiredAt: string;
 }
 
-function isPidAlive(pid: number): boolean {
+const inProcessHolders = new Map<string, ConnectOwnershipHolder>();
+
+function readAdvisoryHolder(infoPath: string): ConnectOwnershipHolder | null {
+  if (!fs.existsSync(infoPath)) return null;
   try {
-    process.kill(pid, 0);
-    return true;
-  } catch (error) {
-    // EPERM means the process exists under another user; only ESRCH confirms it is dead.
-    return (error as NodeJS.ErrnoException)?.code === 'EPERM';
+    const parsed = JSON.parse(fs.readFileSync(infoPath, 'utf8')) as Partial<ConnectOwnershipHolder>;
+    const pid = typeof parsed.pid === 'number' && Number.isInteger(parsed.pid) && parsed.pid > 0 ? parsed.pid : null;
+    if (!pid || typeof parsed.id !== 'string' || !parsed.id) return null;
+    return {
+      id: parsed.id,
+      pid,
+      kind: parsed.kind === 'server' ? 'server' : 'cli',
+      ...(typeof parsed.command === 'string' && parsed.command ? { command: parsed.command } : {}),
+      ...(typeof parsed.port === 'number' && Number.isInteger(parsed.port) ? { port: parsed.port } : {}),
+      acquiredAt: typeof parsed.acquiredAt === 'string' ? parsed.acquiredAt : '',
+    };
+  } catch {
+    return null;
   }
 }
 
-function openOwnershipDb(dbPath: string): DatabaseSync {
-  fs.mkdirSync(path.dirname(dbPath), { recursive: true, mode: 0o700 });
-  const db = new DatabaseSync(dbPath);
-  db.exec('PRAGMA busy_timeout = 250;');
-  db.exec(`
-    CREATE TABLE IF NOT EXISTS connect_ownership (
-      slot INTEGER PRIMARY KEY CHECK (slot = 1),
-      id TEXT NOT NULL,
-      pid INTEGER NOT NULL,
-      kind TEXT NOT NULL,
-      command TEXT,
-      port INTEGER,
-      acquired_at TEXT NOT NULL
-    );
-  `);
-  if (process.platform !== 'win32') {
-    try {
-      fs.chmodSync(dbPath, 0o600);
-    } catch {
-      // Non-fatal permission tightening.
-    }
+function writeAdvisoryHolder(infoPath: string, holder: ConnectOwnershipHolder): void {
+  const tmp = `${infoPath}.${randomUUID()}.tmp`;
+  try {
+    fs.writeFileSync(tmp, JSON.stringify(holder, null, 2) + '\n', { mode: 0o600 });
+    fs.renameSync(tmp, infoPath);
+  } catch {
+    // Advisory metadata only; lock exclusion is enforced by the open SQLite transaction.
+  } finally {
+    fs.rmSync(tmp, { force: true });
   }
-  return db;
+}
+
+function clearAdvisoryHolder(infoPath: string, id: string): void {
+  try {
+    const current = readAdvisoryHolder(infoPath);
+    if (current?.id === id) fs.rmSync(infoPath, { force: true });
+  } catch {
+    // Ignore advisory cleanup errors.
+  }
+}
+
+function canonicalLockKey(connectDir: string): string {
+  try {
+    return path.join(fs.realpathSync(connectDir), 'owner.sqlite');
+  } catch {
+    return path.resolve(connectDir, 'owner.sqlite');
+  }
+}
+
+function isSqliteBusyError(error: unknown): boolean {
+  if (!error || typeof error !== 'object') return false;
+  const err = error as { errcode?: unknown; errstr?: unknown; message?: unknown };
+  if (err.errcode === 5 || err.errcode === 6) return true; // SQLITE_BUSY / SQLITE_LOCKED
+  if (typeof err.errstr === 'string' && /locked|busy/i.test(err.errstr)) return true;
+  if (typeof err.message === 'string' && /database is locked|database table is locked|busy/i.test(err.message)) return true;
+  return false;
 }
 
 /**
  * Acquires the exclusive per-data-directory Connect ownership lock shared between
  * server startup and mutating CLI commands (`login`, `link`, `unlink`, `logout`).
- * Uses a SQLite `BEGIN IMMEDIATE` transaction so mutual exclusion and stale-PID
- * replacement are serialized by the OS kernel without lockfile recovery races.
+ *
+ * Holds an open SQLite `BEGIN EXCLUSIVE` transaction for the lifetime of the lock so
+ * the OS kernel enforces mutual exclusion across processes and automatically releases
+ * the lock on process exit, `SIGKILL`, `execve`, or container PID reuse — without
+ * relying on PID probing or lockfile recovery races. Same-process exclusion is tracked
+ * via `inProcessHolders`.
  */
 export function acquireConnectOwnershipLock(
   dataDir: string,
   owner: { kind: 'server' | 'cli'; command?: string; port?: number },
-): { ok: true; lock: ConnectOwnershipLock } | { ok: false; holder: ConnectOwnershipHolder | null } {
-  const dbPath = path.join(dataDir, 'connect', 'owner.sqlite');
-  const lockId = randomUUID();
-  const acquiredAt = new Date().toISOString();
-  let db: DatabaseSync | null = null;
-  let inTx = false;
-  try {
-    db = openOwnershipDb(dbPath);
-    db.exec('BEGIN IMMEDIATE');
-    inTx = true;
-    const row = db.prepare(
-      'SELECT id, pid, kind, command, port, acquired_at FROM connect_ownership WHERE slot = 1',
-    ).get() as {
-      id?: unknown;
-      pid?: unknown;
-      kind?: unknown;
-      command?: unknown;
-      port?: unknown;
-      acquired_at?: unknown;
-    } | undefined;
+): { ok: true; lock: ConnectOwnershipLock } | { ok: false; holder: ConnectOwnershipHolder | null; error?: string } {
+  const connectDir = path.join(dataDir, 'connect');
+  const infoPath = path.join(connectDir, 'owner.info.json');
 
-    if (row) {
-      const pid = typeof row.pid === 'number' && Number.isInteger(row.pid) && row.pid > 0 ? row.pid : null;
-      if (pid && isPidAlive(pid)) {
-        db.exec('ROLLBACK');
-        inTx = false;
-        return {
-          ok: false,
-          holder: {
-            id: typeof row.id === 'string' ? row.id : '',
-            pid,
-            kind: row.kind === 'server' ? 'server' : 'cli',
-            ...(typeof row.command === 'string' && row.command ? { command: row.command } : {}),
-            ...(typeof row.port === 'number' && Number.isInteger(row.port) ? { port: row.port } : {}),
-            acquiredAt: typeof row.acquired_at === 'string' ? row.acquired_at : '',
-          },
-        };
+  let dbPath = canonicalLockKey(connectDir);
+  const existingBeforeMkdir = inProcessHolders.get(dbPath);
+  if (existingBeforeMkdir) {
+    return { ok: false, holder: existingBeforeMkdir };
+  }
+
+  const lockId = randomUUID();
+  const holder: ConnectOwnershipHolder = {
+    id: lockId,
+    pid: process.pid,
+    kind: owner.kind,
+    ...(owner.command ? { command: owner.command } : {}),
+    ...(owner.port ? { port: owner.port } : {}),
+    acquiredAt: new Date().toISOString(),
+  };
+
+  let db: DatabaseSync | null = null;
+  let txActive = false;
+  try {
+    fs.mkdirSync(connectDir, { recursive: true, mode: 0o700 });
+    dbPath = canonicalLockKey(connectDir);
+    const existingInProcess = inProcessHolders.get(dbPath);
+    if (existingInProcess) {
+      return { ok: false, holder: existingInProcess };
+    }
+    db = new DatabaseSync(dbPath);
+    db.exec('PRAGMA busy_timeout = 50;');
+    db.exec('BEGIN EXCLUSIVE');
+    txActive = true;
+    db.exec('CREATE TABLE IF NOT EXISTS connect_ownership_guard (slot INTEGER PRIMARY KEY CHECK (slot = 1), id TEXT NOT NULL)');
+    db.prepare(`
+      INSERT INTO connect_ownership_guard (slot, id) VALUES (1, ?)
+      ON CONFLICT(slot) DO UPDATE SET id = excluded.id
+    `).run(lockId);
+    if (process.platform !== 'win32') {
+      try {
+        fs.chmodSync(dbPath, 0o600);
+      } catch {
+        // Non-fatal permission tightening.
       }
     }
+    inProcessHolders.set(dbPath, holder);
+    writeAdvisoryHolder(infoPath, holder);
 
-    db.prepare(`
-      INSERT INTO connect_ownership (slot, id, pid, kind, command, port, acquired_at)
-      VALUES (1, ?, ?, ?, ?, ?, ?)
-      ON CONFLICT(slot) DO UPDATE SET
-        id = excluded.id,
-        pid = excluded.pid,
-        kind = excluded.kind,
-        command = excluded.command,
-        port = excluded.port,
-        acquired_at = excluded.acquired_at
-    `).run(
-      lockId,
-      process.pid,
-      owner.kind,
-      owner.command ?? null,
-      owner.port ?? null,
-      acquiredAt,
-    );
-    db.exec('COMMIT');
-    inTx = false;
-
+    let released = false;
     return {
       ok: true,
       lock: {
         release: () => {
-          let relDb: DatabaseSync | null = null;
-          let relTx = false;
-          try {
-            if (!fs.existsSync(dbPath)) return;
-            relDb = new DatabaseSync(dbPath);
-            relDb.exec('PRAGMA busy_timeout = 250;');
-            relDb.exec('BEGIN IMMEDIATE');
-            relTx = true;
-            relDb.prepare('DELETE FROM connect_ownership WHERE slot = 1 AND id = ?').run(lockId);
-            relDb.exec('COMMIT');
-            relTx = false;
-          } catch {
-            if (relDb && relTx) {
-              try { relDb.exec('ROLLBACK'); } catch { /* ignore */ }
+          if (released) return;
+          released = true;
+          clearAdvisoryHolder(infoPath, lockId);
+          if (inProcessHolders.get(dbPath)?.id === lockId) {
+            inProcessHolders.delete(dbPath);
+          }
+          if (db) {
+            try {
+              if (txActive) {
+                db.exec('COMMIT');
+                txActive = false;
+              }
+            } catch {
+              try { db.exec('ROLLBACK'); } catch { /* ignore */ }
+              txActive = false;
             }
-          } finally {
-            if (relDb) {
-              try { relDb.close(); } catch { /* ignore */ }
-            }
+            try { db.close(); } catch { /* ignore */ }
+            db = null;
           }
         },
       },
     };
-  } catch {
-    // Fail closed on indeterminate filesystem/SQLite I/O or lock contention errors.
-    if (db && inTx) {
+  } catch (error) {
+    if (db && txActive) {
       try { db.exec('ROLLBACK'); } catch { /* ignore */ }
     }
-    return { ok: false, holder: null };
-  } finally {
     if (db) {
       try { db.close(); } catch { /* ignore */ }
     }
+    if (isSqliteBusyError(error)) {
+      return { ok: false, holder: readAdvisoryHolder(infoPath) };
+    }
+    // Fail closed on indeterminate filesystem/SQLite errors without returning a stale holder.
+    return {
+      ok: false,
+      holder: null,
+      error: error instanceof Error ? error.message : String(error),
+    };
   }
 }
