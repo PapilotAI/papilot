@@ -62,6 +62,7 @@ import {
   shortLocation,
   nextPending,
   commentScope,
+  stripQuote,
   pendingUnits,
   progress,
   mixedKey,
@@ -912,14 +913,16 @@ export function ReviewApp({
       return;
     const scoped = focused !== undefined || changes.length !== stops[current]?.units.length;
     const found = (ids: string[]) => ids.map(id => units.get(id)!).filter(Boolean);
-    // The whole change's place and text, for a host whose view has no change
-    // card to read them from, such as the side-by-side pages. Like the card,
-    // it quotes the revised text unless the change only deletes. Unless every
-    // unit is known, the host falls back to the change number.
-    const ids = stops[current]?.units ?? changes, all = found(ids), revised = all.filter(unit => unit.new_text);
+    // The whole change's place and words, the same in every view: the words
+    // its crops print as shown (revised, or removed for a deletion), else its
+    // source. Unless every unit is known, the host names the change by number.
+    const ids = stops[current]?.units ?? changes, all = found(ids), revised = all.filter(unit => unit.new_text),
+      source = all.length > 0 && all.length === ids.length ? commentScope(revised.length ? revised : all) : undefined,
+      shown = placed[current] && compareChange(placed[current]).block,
+      printed = shown ? stripQuote(shown.after) || stripQuote(shown.before) : "";
     const event = new CustomEvent('papilot:review:comment', { cancelable: true, detail: {
       round: detail?.round, stop: current, changes,
-      whole: all.length > 0 && all.length === ids.length ? commentScope(revised.length ? revised : all) : undefined,
+      whole: { where: source?.where ?? "", quote: printed || source?.quote || "" },
       ...(scoped ? { scope: commentScope(found(changes)) } : {}),
     } });
     if (!window.dispatchEvent(event)) return;

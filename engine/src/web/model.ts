@@ -1,5 +1,5 @@
 import { opcodes } from "../core/diff.ts";
-import type { Decision, RoundDetail, Unit, Visual, VisualUnit } from "../types.ts";
+import type { Decision, RoundDetail, Strip, Unit, Visual, VisualUnit } from "../types.ts";
 export interface Stop {
   key: string;
   units: string[];
@@ -47,6 +47,11 @@ export function nextPending(
     }
   }
   return waiting;
+}
+// The words a change's crops print, as their text layers read: what a
+// comment on the whole change quotes, whichever view it was made from.
+export function stripQuote(strips: Strip[]) {
+  return strips.flatMap(strip => strip.text ?? []).map(line => line.text).join(" ").replace(/\s+/g, " ").trim();
 }
 // The host drafts comments from these exact units, not the merged PDF block.
 export function commentScope(units: (Unit & Partial<VisualUnit>)[]) {

@@ -11,6 +11,7 @@ import {
   buildStops,
   changeKinds,
   commentScope,
+  stripQuote,
 } from "../../src/web/model.ts";
 import type { RenderedRound, Decision, ChangeBlock, Unit } from "../../src/types.ts";
 const change = (units: string[]): ChangeBlock => ({
@@ -128,4 +129,12 @@ it("labels a change invisible only when none of its edits shows", () => {
   expect(changeKinds([{ visual: "position" }, { visual: "identical" }])).toEqual([]);
   // An unmapped edit whose effects show elsewhere is not "Source only".
   expect(changeKinds([{ visual: "unmapped", effects: { total: 1, shown: [] } }])).toEqual([]);
+});
+
+it("quotes the words a change's crops print, line by line", () => {
+  const line = (text: string) => ({ text, chars: [] });
+  const strip = (text: string[] | undefined) => ({ src: "", clean: "", width: 1, height: 1, page: 0, label: "1", text: text?.map(line) });
+  expect(stripQuote([strip(["The NEW wording of", "this  sentence "]), strip(undefined), strip(["continues here."])]))
+    .toBe("The NEW wording of this sentence continues here.");
+  expect(stripQuote([strip(undefined)])).toBe("");
 });
