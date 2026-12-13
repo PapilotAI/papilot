@@ -1,5 +1,8 @@
 import { agentPath } from './agent-paths.mjs';
 
+const CATALOG_TIMEOUT = /timed out waiting for available models/i;
+const UNSUPPORTED_OUTPUT_FORMAT = /(?:unknown|unrecognized|unsupported|unexpected|invalid|not defined)[^\r\n]*--?output-format|--?output-format[^\r\n]*(?:unknown|unrecognized|unsupported|not defined)/i;
+
 export function agyEnvironment(env = process.env) {
   const proxy = env.PAPILOT_AGY_PROXY;
   return {
@@ -32,20 +35,37 @@ export function parseAgyModels(stdout) {
   });
 }
 
+export function isAgyCatalogTimeout(error) {
+  if (!error || error.timedOut || error.signal || error.killed) return false;
+  return CATALOG_TIMEOUT.test(error.stderr || error.message || '');
+}
+
 /** @param {(args: string[]) => Promise<string>} run */
 export async function listAgyModels(run) {
-  const args = ['--output-format', 'json', 'models'];
+  let args = ['--output-format', 'json', 'models'];
+  let retriedTimeout = false;
   let stdout;
-  try {
-    // --output-format is a global option and must precede the subcommand.
-    stdout = await run(args);
-  } catch (error) {
-    const detail = error.stderr || error.message || '';
-    // The CLI can time out internally while fetching the catalog. Retry that
-    // read once; surface login errors and process deadlines immediately.
-    if (/timed out waiting for available models/i.test(detail)) stdout = await run(args);
-    else if (/(?:unknown|unrecognized|unsupported|unexpected|invalid|not defined)[^\r\n]*--?output-format|--?output-format[^\r\n]*(?:unknown|unrecognized|unsupported|not defined)/i.test(detail)) stdout = await run(['models']);
-    else throw error;
+  while (true) {
+    try {
+      // --output-format is a global option and must precede the subcommand.
+      stdout = await run(args);
+      break;
+    } catch (error) {
+      if (error?.timedOut || error?.signal || error?.killed) throw error;
+      const detail = error?.stderr || error?.message || '';
+      // The CLI can time out internally while fetching the catalog. Retry that
+      // read once (including after legacy format fallback); surface login
+      // errors and process deadlines immediately.
+      if (!retriedTimeout && CATALOG_TIMEOUT.test(detail)) {
+        retriedTimeout = true;
+        continue;
+      }
+      if (args.length > 1 && UNSUPPORTED_OUTPUT_FORMAT.test(detail)) {
+        args = ['models'];
+        continue;
+      }
+      throw error;
+    }
   }
   const models = parseAgyModels(stdout);
   if (!models.length) throw new Error('Antigravity CLI returned no models. Run agy models to check sign-in and model access.');

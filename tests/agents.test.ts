@@ -8,7 +8,8 @@ import path from 'node:path';
 import { AntigravityAgent, ClaudeAgent, GlmAgent, findExecutable, glmEndpoint, groupModels } from '../src/server/agents.ts';
 import { runWorkflowHelper } from '../src/server/collaboration.ts';
 import { CursorAgent, helpersBesideSdk, type CursorSdk } from '../src/server/cursor.ts';
-import { listAgyModels, parseAgyModels } from '../bin/agy-cli.mjs';
+import { isAgyCatalogTimeout, listAgyModels, parseAgyModels } from '../bin/agy-cli.mjs';
+import { execCommand } from '../bin/agent-paths.mjs';
 
 const tick = () => new Promise<void>(resolve => setImmediate(resolve));
 const events = (agent: EventEmitter) => { const seen: { method: string; params: any }[] = []; agent.on('notification', message => seen.push(message)); return seen; };
@@ -1124,10 +1125,87 @@ test('Antigravity model discovery retries its internal catalog timeout once and 
     assert.deepEqual(calls, [structured, next]);
     assert.deepEqual(models, [{ id: 'gemini-4-neon-high', label: 'Gemini 4 Neon (High)' }]);
   }
+  {
+    const calls: string[][] = [];
+    const models = await listAgyModels(async args => {
+      calls.push(args);
+      if (calls.length === 1) throw new Error('Error: unknown flag: --output-format');
+      if (calls.length === 2) throw new Error('Error: timed out waiting for available models');
+      return 'gemini-4-neon-high\tGemini 4 Neon (High)\r\n';
+    });
+    assert.deepEqual(calls, [structured, ['models'], ['models']]);
+    assert.deepEqual(models, [{ id: 'gemini-4-neon-high', label: 'Gemini 4 Neon (High)' }]);
+  }
+  {
+    const calls: string[][] = [];
+    await assert.rejects(listAgyModels(async args => {
+      calls.push(args);
+      if (calls.length === 1) throw new Error('Error: unknown flag: --output-format');
+      throw new Error('timed out waiting for available models');
+    }), { message: 'timed out waiting for available models' });
+    assert.deepEqual(calls, [structured, ['models'], ['models']]);
+  }
   for (const [message, expectedCalls] of [['Sign in to Antigravity.', 1], ['timed out waiting for available models', 2]] as const) {
     let calls = 0;
     await assert.rejects(listAgyModels(async () => { calls++; throw new Error(message); }), { message });
     assert.equal(calls, expectedCalls);
+  }
+  for (const termination of [{ timedOut: true }, { signal: 'SIGKILL' }]) {
+    let calls = 0;
+    const error = Object.assign(new Error('agy timed out'), { stderr: 'Error: timed out waiting for available models', ...termination });
+    assert.equal(isAgyCatalogTimeout(error), false);
+    await assert.rejects(listAgyModels(async () => { calls++; throw error; }), { message: 'agy timed out' });
+    assert.equal(calls, 1, 'process deadlines and signals must not trigger a catalog retry');
+  }
+});
+
+test('Antigravity model probe does not retry a process timeout and stops wrapper descendants', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'papilot-agy-timeout-'));
+  const callsFile = path.join(dir, 'calls'), childPidFile = path.join(dir, 'child.pid');
+  let wrapper: string;
+  if (process.platform === 'win32') {
+    const script = path.join(dir, 'agy-wrapper.cjs');
+    fs.writeFileSync(script, [
+      `const fs = require('node:fs');`,
+      `const { spawn } = require('node:child_process');`,
+      `fs.appendFileSync(${JSON.stringify(callsFile)}, JSON.stringify(process.argv.slice(2)) + '\\n');`,
+      `const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'inherit' });`,
+      `fs.writeFileSync(${JSON.stringify(childPidFile)}, String(child.pid));`,
+      `process.stderr.write('Error: timed out waiting for available models\\n');`,
+      `setInterval(() => {}, 1000);`,
+    ].join('\n'));
+    wrapper = path.join(dir, 'agy-wrapper.cmd');
+    fs.writeFileSync(wrapper, `@echo off\r\n"${process.execPath}" "${script}" %*\r\n`);
+  } else {
+    wrapper = path.join(dir, 'agy-wrapper.sh');
+    fs.writeFileSync(wrapper, [
+      '#!/bin/sh',
+      `printf '%s\\n' "$*" >> ${JSON.stringify(callsFile)}`,
+      'sleep 60 &',
+      `printf '%s' "$!" > ${JSON.stringify(childPidFile)}`,
+      `printf 'Error: timed out waiting for available models\\n' >&2`,
+      'wait',
+    ].join('\n'), { mode: 0o755 });
+  }
+  const alive = (pid: number) => { try { process.kill(pid, 0); return true; } catch { return false; } };
+  let childPid = 0;
+  try {
+    let caught: any;
+    await assert.rejects(
+      listAgyModels(args => execCommand(wrapper, args, { timeout: process.platform === 'win32' ? 2000 : 500 })),
+      (error: any) => { caught = error; return Boolean(error?.timedOut); },
+    );
+    assert.equal(isAgyCatalogTimeout(caught), false);
+    assert.ok(fs.existsSync(callsFile), 'wrapper should run before timing out');
+    const calls = fs.readFileSync(callsFile, 'utf8').trim().split('\n').filter(Boolean);
+    assert.equal(calls.length, 1, 'timed-out process must not be retried even when stderr mentions catalog timeout');
+    assert.ok(fs.existsSync(childPidFile), 'wrapper should spawn its descendant before timing out');
+    childPid = Number(fs.readFileSync(childPidFile, 'utf8'));
+    for (let i = 0; i < 100 && alive(childPid); i++) await new Promise(resolve => setTimeout(resolve, 50));
+    assert.equal(alive(childPid), false, 'timed-out probe must stop wrapper descendants too');
+  } finally {
+    if (childPid && alive(childPid)) { try { process.kill(childPid, 'SIGKILL'); } catch {} }
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5 });
   }
 });
 

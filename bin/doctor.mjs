@@ -1,8 +1,8 @@
 import { piExecutable, PI_MIN_VERSION, supportedPi } from './pi-cli.mjs';
 import { ZCODE_MIN_VERSION, zcodeLaunch, zcodeVersion } from './zcode-cli.mjs';
-import { agentPath, findExecutable, killTree, spawnCommand } from './agent-paths.mjs';
+import { agentPath, findExecutable, killTree, spawnCommand, WINDOWS } from './agent-paths.mjs';
 import { codexInstallations } from './codex-lookup.mjs';
-import { agyEnvironment, listAgyModels } from './agy-cli.mjs';
+import { agyEnvironment, isAgyCatalogTimeout, listAgyModels } from './agy-cli.mjs';
 import { agentSdkFolder, managedInstall } from './installation.mjs';
 // Deliberately uses only Node built-ins: diagnostics must work before npm setup.
 import fs from 'node:fs';
@@ -50,7 +50,7 @@ function command(file, args, options = {}) {
   const { timeout = 5000, killSignal = 'SIGKILL', ...spawnOptions } = options;
   return new Promise(resolve => {
     // Never return raw stderr: login commands can print credentials or account data.
-    const child = spawnCommand(file, args, { cwd: os.homedir(), ...spawnOptions });
+    const child = spawnCommand(file, args, { cwd: os.homedir(), detached: !WINDOWS, ...spawnOptions });
     let stdout = '', stderr = '', settled = false, timedOut = false;
     const finish = (ok, reason) => { if (settled) return; settled = true; clearTimeout(timer); resolve({ ok, stdout, stderr, reason }); };
     // Own the deadline and termination together. Windows taskkill can report a
@@ -237,13 +237,16 @@ export async function doctor(args) {
     try {
       await listAgyModels(async args => {
         const remaining = deadline - performance.now();
-        if (remaining <= 0) throw new Error('timed out');
+        if (remaining <= 0) throw Object.assign(new Error('timed out'), { timedOut: true });
         const result = await command(file, args, { env, timeout: Math.min(20_000, remaining) });
-        if (!result.ok) throw Object.assign(new Error(result.reason), { stderr: result.reason === 'timed out' ? '' : result.stderr });
+        const timedOut = result.reason === 'timed out';
+        if (!result.ok) throw Object.assign(new Error(result.reason), { stderr: timedOut ? '' : result.stderr, timedOut });
         return result.stdout;
       });
       ready = true;
-    } catch (error) { detail = error.message; }
+    } catch (error) {
+      detail = isAgyCatalogTimeout(error) ? 'model catalog lookup timed out after retry' : error.message;
+    }
     check('agent.antigravity', ready, 'warn', `${file}: ${detail}`, 'Sign in to agy and try agy models. If your region requires a proxy, set PAPILOT_AGY_PROXY.');
     return ready;
   }
