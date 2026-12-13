@@ -253,6 +253,7 @@ function hasPendingTransitionFor(accountId?: string): boolean {
 interface StoredClientBaseline {
   accountId: string;
   version: number;
+  writeSeq?: number;
   values: Record<string, string | null>;
 }
 
@@ -288,6 +289,9 @@ function readAnyStoredClientBaseline(): StoredClientBaseline | null {
       return {
         accountId: parsed.accountId,
         version: parsed.version,
+        ...(typeof parsed.writeSeq === 'number' && Number.isFinite(parsed.writeSeq)
+          ? { writeSeq: parsed.writeSeq }
+          : {}),
         values: parsed.values as Record<string, string | null>,
       };
     }
@@ -385,8 +389,12 @@ function writeStoredClientBaseline(record: StoredClientBaseline): void {
   ) {
     clientSyncEpoch += 1;
   }
+  const nextRecord: StoredClientBaseline = {
+    ...record,
+    writeSeq: (prevBaseline?.accountId === record.accountId ? (prevBaseline.writeSeq ?? 0) : 0) + 1,
+  };
   withoutBrowserStorageNotify(() => {
-    browserStorage.setItem(CLIENT_SYNC_BASELINE_KEY, JSON.stringify(record));
+    browserStorage.setItem(CLIENT_SYNC_BASELINE_KEY, JSON.stringify(nextRecord));
   });
   writeStoredSyncOwner(record.accountId);
 }
@@ -546,19 +554,26 @@ export async function runSettingsSync({
     (afterBaseline?.accountId !== startBaseline?.accountId || afterBaseline?.version !== startBaseline?.version)
     && afterBaseline?.accountId !== accountKey;
   const ownBaselineCleared = afterBaseline === null && startBaseline?.accountId === accountKey;
-  const sameAccountSuperseded =
+  const ownerEpochAdvanced =
+    afterOwner?.accountId === accountKey
+    && (startOwner?.accountId !== accountKey || afterOwner.epoch > startOwner.epoch);
+  const baselineWriteAdvanced =
     afterBaseline?.accountId === accountKey
     && (
-      result.state.enabled
-        ? (
-            afterBaseline.version > result.state.version
-            || (
-              afterBaseline.version === result.state.version
-              && (startBaseline?.accountId !== accountKey || afterBaseline.version > startBaseline.version)
-            )
-          )
-        : (startBaseline?.accountId !== accountKey || afterBaseline.version > startBaseline.version)
+      startBaseline?.accountId !== accountKey
+      || afterBaseline.version > startBaseline.version
+      || (afterBaseline.writeSeq ?? 0) > (startBaseline.writeSeq ?? 0)
     );
+  const sameAccountSuperseded =
+    result.state.enabled
+      ? Boolean(
+          afterBaseline?.accountId === accountKey
+          && (
+            afterBaseline.version > result.state.version
+            || (afterBaseline.version === result.state.version && baselineWriteAdvanced)
+          ),
+        )
+      : (baselineWriteAdvanced || ownerEpochAdvanced);
   const stillCurrentSameAccount =
     (!isCurrent || isCurrent())
     && !epochChanged
@@ -631,6 +646,8 @@ export async function runSettingsSync({
       version: result.state.version,
       values: result.syncedClientBaseline,
     });
+  } else if (activate && result.state.enabled) {
+    writeStoredSyncOwner(accountKey);
   } else if (!result.state.enabled) {
     clearClientSyncBaseline();
   }
