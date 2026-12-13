@@ -21,7 +21,16 @@ const data = fs.mkdtempSync(path.join(os.tmpdir(), 'papilot-desktop-test-'));
 if (process.platform === 'win32') fs.writeFileSync(path.join(data, 'environment.json'), JSON.stringify({ kind: 'native' }));
 const env = { ...process.env, PAPILOT_DESKTOP_DATA: data, PAPILOT_DESKTOP_NODE: process.execPath, PAPILOT_UPDATE_PROBE: '1', LANG: 'en_US.UTF-8' };
 delete env.ELECTRON_RUN_AS_NODE;
-for (const key of ['PAPILOT_CONNECT_DISABLED', 'PAPILOT_CONNECT_ENABLED', 'PAPILOT_CLERK_PUBLISHABLE_KEY', 'VITE_PAPILOT_CLERK_PUBLISHABLE_KEY', 'PAPILOT_RELAY_URL', 'VITE_PAPILOT_RELAY_URL', 'PAPILOT_CLOUDFLARED_PATH']) {
+for (const key of [
+  'PAPILOT_CONNECT_DISABLED', 'VITE_PAPILOT_CONNECT_DISABLED',
+  'PAPILOT_CONNECT_ENABLED', 'VITE_PAPILOT_CONNECT_ENABLED',
+  'PAPILOT_CLERK_PUBLISHABLE_KEY', 'VITE_PAPILOT_CLERK_PUBLISHABLE_KEY',
+  'PAPILOT_RELAY_URL', 'VITE_PAPILOT_RELAY_URL',
+  'PAPILOT_CLERK_OAUTH_CLIENT_ID', 'VITE_PAPILOT_CLERK_OAUTH_CLIENT_ID',
+  'PAPILOT_CLERK_JWT_TEMPLATE', 'VITE_PAPILOT_CLERK_JWT_TEMPLATE',
+  'PAPILOT_HOSTED_APP_URL', 'VITE_PAPILOT_HOSTED_APP_URL',
+  'PAPILOT_CLOUDFLARED_PATH',
+]) {
   delete env[key];
 }
 // Linux window buttons follow the desktop's layout. Give the app a known one

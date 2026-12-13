@@ -1,7 +1,7 @@
 import type { ChildProcess } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
-import { findExecutable, spawnCommand, spawnSyncCommand } from '../../../bin/agent-paths.mjs';
+import { findExecutables, killTree, spawnCommand, spawnSyncCommand } from '../../../bin/agent-paths.mjs';
 import {
   CLOUDFLARED_RELEASE_ASSETS,
   CLOUDFLARED_VERSION,
@@ -70,6 +70,16 @@ function inspectBinary(executablePath: string, env: NodeJS.ProcessEnv = process.
   }
 }
 
+function canonicalBinaryKey(filePath: string): string {
+  let resolved = path.resolve(filePath);
+  try {
+    resolved = fs.realpathSync(filePath);
+  } catch {
+    // Keep resolved path when realpath fails.
+  }
+  return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
+}
+
 export function resolveCloudflaredBinary(dataDir: string, env: NodeJS.ProcessEnv = process.env): CloudflaredBinaryStatus {
   const override = env.PAPILOT_CLOUDFLARED_PATH?.trim();
   if (override) {
@@ -79,30 +89,37 @@ export function resolveCloudflaredBinary(dataDir: string, env: NodeJS.ProcessEnv
     }
     return {
       available: false,
-      supported: true,
+      supported: false,
       reason: check.reason === 'does not exist'
         ? `PAPILOT_CLOUDFLARED_PATH does not exist: ${override}`
         : `PAPILOT_CLOUDFLARED_PATH is not usable (${check.reason}): ${override}`,
     };
   }
+  const rejected = new Set<string>();
   const managedPath = path.join(dataDir, 'connect', 'bin', cloudflaredBinaryName());
   const managedCheck = inspectBinary(managedPath, env);
   if (managedCheck.usable) {
     return { available: true, executablePath: managedPath, source: 'managed', version: managedCheck.version };
   }
+  rejected.add(canonicalBinaryKey(managedPath));
+
   const bundled = env.PAPILOT_BUNDLED_CLOUDFLARED_PATH?.trim();
   if (bundled) {
     const bundledCheck = inspectBinary(bundled, env);
     if (bundledCheck.usable) {
       return { available: true, executablePath: bundled, source: 'bundled', version: bundledCheck.version };
     }
+    rejected.add(canonicalBinaryKey(bundled));
   }
-  const onPath = findExecutable('cloudflared', env);
-  if (onPath) {
-    const pathCheck = inspectBinary(onPath, env);
+
+  for (const candidate of findExecutables('cloudflared', env)) {
+    const key = canonicalBinaryKey(candidate);
+    if (rejected.has(key)) continue;
+    const pathCheck = inspectBinary(candidate, env);
     if (pathCheck.usable) {
-      return { available: true, executablePath: onPath, source: 'path', version: pathCheck.version };
+      return { available: true, executablePath: candidate, source: 'path', version: pathCheck.version };
     }
+    rejected.add(key);
   }
   const key = `${process.platform}-${process.arch}`;
   const supported = Boolean(CLOUDFLARED_RELEASE_ASSETS[key]);
@@ -252,7 +269,10 @@ export class CloudflaredSupervisor implements TunnelSupervisor {
         resolve();
       };
       const killer = setTimeout(() => {
-        try { child.kill('SIGKILL'); } catch { /* ignore */ }
+        try {
+          if (child.pid) killTree(child.pid, 'SIGKILL');
+          else child.kill('SIGKILL');
+        } catch { /* ignore */ }
         done();
       }, 4000);
       killer.unref();
@@ -260,7 +280,10 @@ export class CloudflaredSupervisor implements TunnelSupervisor {
         clearTimeout(killer);
         done();
       });
-      try { child.kill('SIGTERM'); } catch {
+      try {
+        if (child.pid) killTree(child.pid, 'SIGTERM');
+        else child.kill('SIGTERM');
+      } catch {
         clearTimeout(killer);
         done();
       }
@@ -328,7 +351,12 @@ export class CloudflaredSupervisor implements TunnelSupervisor {
 
     let child: ChildProcess;
     try {
-      child = spawnCommand(binary.executablePath, args, { env, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
+      child = spawnCommand(binary.executablePath, args, {
+        env,
+        stdio: ['ignore', 'pipe', 'pipe'],
+        windowsHide: true,
+        detached: process.platform !== 'win32',
+      });
     } catch (error) {
       this.state = 'error';
       this.lastError = error instanceof Error ? error.message : String(error);

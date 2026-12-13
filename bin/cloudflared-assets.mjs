@@ -154,8 +154,8 @@ function parseRedirectUrl(location, currentUrl) {
   return nextUrl;
 }
 
-async function fetchHopViaProxy({ currentUrl, proxy, signal, maxBytes }) {
-  const agent = new HttpsProxyAgent(proxy, { signal });
+async function fetchHopViaHttps({ currentUrl, proxy, signal, maxBytes }) {
+  const agent = proxy ? new HttpsProxyAgent(proxy, { signal }) : undefined;
   try {
     return await new Promise((resolve, reject) => {
       let settled = false;
@@ -217,7 +217,7 @@ async function fetchHopViaProxy({ currentUrl, proxy, signal, maxBytes }) {
           : codedError('CLOUDFLARED_DOWNLOAD_TIMEOUT', 'Downloading cloudflared timed out. Check your connection or proxy settings and try again.');
         try { activeRes?.destroy(reason); } catch { /* ignore */ }
         try { req.destroy(reason); } catch { /* ignore */ }
-        try { agent.destroy(); } catch { /* ignore */ }
+        try { agent?.destroy(); } catch { /* ignore */ }
         finish(reject, reason);
       };
       if (signal.aborted) {
@@ -230,7 +230,7 @@ async function fetchHopViaProxy({ currentUrl, proxy, signal, maxBytes }) {
       });
     });
   } finally {
-    try { agent.destroy(); } catch { /* ignore */ }
+    try { agent?.destroy(); } catch { /* ignore */ }
   }
 }
 
@@ -315,10 +315,16 @@ async function downloadHttpsAssetWithLimits({ initialUrl, env, fetcher, timeoutM
       if (currentUrl.protocol !== 'https:') {
         throw codedError('CLOUDFLARED_INSECURE_REDIRECT', `Refusing non-HTTPS cloudflared redirect: ${currentUrl.protocol}`);
       }
-      const proxy = hasCustomFetcher ? '' : resolveHttpsProxyForUrl(currentUrl.href, env);
-      const outcome = proxy
-        ? await fetchHopViaProxy({ currentUrl, proxy, signal: controller.signal, maxBytes })
-        : await fetchHopViaFetch({ currentUrl, activeFetch, signal: controller.signal, maxBytes });
+      // Always use direct/proxied node:https when no custom fetcher is injected so
+      // NODE_USE_ENV_PROXY=1 on Node 22/24 never overrides our per-hop NO_PROXY decision.
+      const outcome = hasCustomFetcher
+        ? await fetchHopViaFetch({ currentUrl, activeFetch, signal: controller.signal, maxBytes })
+        : await fetchHopViaHttps({
+            currentUrl,
+            proxy: resolveHttpsProxyForUrl(currentUrl.href, env),
+            signal: controller.signal,
+            maxBytes,
+          });
       if (outcome.redirect) {
         currentUrl = outcome.redirect;
         continue;
