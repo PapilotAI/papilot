@@ -899,8 +899,9 @@ export function ReviewApp({
   }, [changes]);
   // The host reads which round is shown, to find a change by its number.
   useEffect(() => {
-    if (detail) document.documentElement.dataset.round = String(detail.round);
-    else delete document.documentElement.dataset.round;
+    if (!detail) return;
+    document.documentElement.dataset.round = String(detail.round);
+    return () => { delete document.documentElement.dataset.round; };
   }, [detail?.round]);
   useEffect(() => {
     if (!toast) return;
@@ -924,7 +925,8 @@ export function ReviewApp({
     const ids = stops[current]?.units ?? changes, all = found(ids), revised = all.filter(unit => unit.new_text),
       source = all.length > 0 && all.length === ids.length ? commentScope(revised.length ? revised : all) : undefined,
       shown = placed[current] && compareChange(placed[current]).block,
-      printed = shown ? stripQuote(shown.after.length ? shown.after : shown.before) : "";
+      deletes = all.length > 0 && !revised.length,
+      printed = shown ? stripQuote(deletes || !shown.after.length ? shown.before : shown.after) : "";
     const event = new CustomEvent('papilot:review:comment', { cancelable: true, detail: {
       round: detail?.round, stop: current, changes,
       whole: { where: source?.where ?? "", quote: printed || source?.quote || "" },

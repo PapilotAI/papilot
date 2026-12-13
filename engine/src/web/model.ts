@@ -50,9 +50,10 @@ export function nextPending(
 }
 // The words a change's crops print, as their text layers read: what a
 // comment on the whole change quotes, whichever view it was made from.
-// Lines join with a space, except after a hyphen that breaks a word.
+// Lines join with a space, except after a hyphen that breaks a word. A crop
+// blanked while a preview shows in its place quotes nothing.
 export function stripQuote(strips: Strip[]) {
-  return strips.flatMap(strip => strip.text ?? []).map(line => line.text.replace(/\s+/g, " ").trim()).filter(Boolean)
+  return strips.filter(strip => strip.src).flatMap(strip => strip.text ?? []).map(line => line.text.replace(/\s+/g, " ").trim()).filter(Boolean)
     .reduce((quote, line) => !quote ? line : /\p{L}-$/u.test(quote) ? quote + line : `${quote} ${line}`, "");
 }
 // The host drafts comments from these exact units, not the merged PDF block.
