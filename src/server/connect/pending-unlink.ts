@@ -25,7 +25,6 @@ export type LinkFileProbe =
 
 export function probeLinkFile(dataDir: string): LinkFileProbe {
   const filePath = path.join(dataDir, 'connect', 'link.json');
-  if (!fs.existsSync(filePath)) return { status: 'absent' };
   let raw: string;
   try {
     raw = fs.readFileSync(filePath, 'utf8');
@@ -117,7 +116,6 @@ export function readPendingUnlinksStrict(
   dataDir: string,
 ): { ok: true; records: PendingRelayUnlinkRecord[] } | { ok: false; reason: string } {
   const filePath = pendingUnlinkPath(dataDir);
-  if (!fs.existsSync(filePath)) return { ok: true, records: [] };
   let raw: string;
   try {
     raw = fs.readFileSync(filePath, 'utf8');
@@ -158,11 +156,19 @@ export function writePendingUnlinks(dataDir: string, records: PendingRelayUnlink
   }
   fs.mkdirSync(path.dirname(filePath), { recursive: true, mode: 0o700 });
   const tmp = `${filePath}.${randomUUID()}.tmp`;
+  let renamed = false;
   try {
     fs.writeFileSync(tmp, JSON.stringify(records, null, 2) + '\n', { mode: 0o600 });
     fs.renameSync(tmp, filePath);
+    renamed = true;
   } finally {
-    fs.rmSync(tmp, { force: true });
+    if (!renamed) {
+      try {
+        fs.rmSync(tmp, { force: true });
+      } catch {
+        // Best-effort temporary file cleanup on failed write/rename.
+      }
+    }
   }
 }
 

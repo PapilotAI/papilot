@@ -3758,3 +3758,380 @@ test('connect Pass 14 regressions: post-rename tmp cleanup guard, update-activat
     verify.close();
   }
 });
+
+
+test('pass 15 regressions: fail-closed direct reads, update check before probes, safe atomic cleanup, and near-expiry switch token', async t => {
+  const root = makeTempDir('papilot-pass15-root-');
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const okCloudflared = () => ({
+    available: true as const,
+    source: 'managed' as const,
+    executablePath: '/usr/local/bin/cloudflared',
+    version: '2026.2.0',
+  });
+
+  // 1 (P1 #1). EACCES reading updates/install.lock or updates/active.json must fail closed
+  //            (never masked by fs.existsSync returning false).
+  {
+    const dataDir = makeTempDir('papilot-pass15-upd-eacces-');
+    t.after(() => fs.rmSync(dataDir, { recursive: true, force: true }));
+    const updatesDir = path.join(dataDir, 'updates');
+    fs.mkdirSync(updatesDir, { recursive: true });
+    const lockPath = path.join(updatesDir, 'install.lock');
+    const activePath = path.join(updatesDir, 'active.json');
+    fs.writeFileSync(lockPath, JSON.stringify({ pid: process.pid }));
+    fs.writeFileSync(activePath, JSON.stringify({ phase: 'starting', pid: process.pid }));
+
+    const origRead = fs.readFileSync;
+    const lockSpy = t.mock.method(fs, 'readFileSync', ((target: fs.PathOrFileDescriptor, opts?: unknown) => {
+      if (String(target) === lockPath) throw Object.assign(new Error('EACCES install.lock'), { code: 'EACCES' });
+      return origRead(target, opts as BufferEncoding);
+    }) as typeof fs.readFileSync);
+
+    const errLock: string[] = [];
+    const codeLock = await runConnectCli(['login', '--no-link'], {
+      root,
+      dataDir,
+      env: {},
+      resolveCloudflared: okCloudflared,
+      checkServerRunning: async () => false,
+      stdout: () => {},
+      stderr: l => errLock.push(l),
+    });
+    lockSpy.mock.restore();
+    assert.equal(codeLock, 1);
+    assert.match(errLock.join('\n'), /Could not verify update lock state/i);
+
+    fs.rmSync(lockPath, { force: true });
+    const activeSpy = t.mock.method(fs, 'readFileSync', ((target: fs.PathOrFileDescriptor, opts?: unknown) => {
+      if (String(target) === activePath) throw Object.assign(new Error('EACCES active.json'), { code: 'EACCES' });
+      return origRead(target, opts as BufferEncoding);
+    }) as typeof fs.readFileSync);
+
+    const errActive: string[] = [];
+    const codeActive = await runConnectCli(['login', '--no-link'], {
+      root,
+      dataDir,
+      env: {},
+      resolveCloudflared: okCloudflared,
+      checkServerRunning: async () => false,
+      stdout: () => {},
+      stderr: l => errActive.push(l),
+    });
+    activeSpy.mock.restore();
+    assert.equal(codeActive, 1);
+    assert.match(errActive.join('\n'), /Could not verify update activation state/i);
+  }
+
+  // 2 (P1 #2). EACCES stating papilot.sqlite during cross-account switch must fail closed
+  //            and restore Account A's oauth.json instead of treating the DB as absent.
+  {
+    const dataDir = makeTempDir('papilot-pass15-sqlite-stat-');
+    t.after(() => fs.rmSync(dataDir, { recursive: true, force: true }));
+    const mockA = makeMockCloudAndRelay({
+      user: { sub: 'user_p15_a', name: 'A', email: 'a@example.com' },
+      pollSequence: [{ status: 200, body: { access_token: makeFakeJwt('user_p15_a'), refresh_token: 'rt_a', expires_in: 3600 } }],
+    });
+    assert.equal(await runConnectCli(['login', '--no-link'], {
+      root,
+      dataDir,
+      env: {},
+      fetcher: mockA.fetcher,
+      sleep: async () => true,
+      resolveCloudflared: okCloudflared,
+      checkServerRunning: async () => false,
+      stdout: () => {},
+      stderr: () => {},
+    }), 0);
+
+    const dbPath = path.join(dataDir, 'papilot.sqlite');
+    const seed = new Store(dbPath);
+    seed.importSyncedActivityEvents(
+      [{ key: 'cloud_p15_a', at: Date.now(), kind: 'task_started', projectId: 'proj_a', taskId: null, agent: null, model: null, undoneAt: null, data: { projectName: 'Account A' } }],
+      ev => `${ev.key}:${ev.at}`,
+      'user_p15_a',
+    );
+    seed.close();
+
+    const mockB = makeMockCloudAndRelay({
+      user: { sub: 'user_p15_b', name: 'B', email: 'b@example.com' },
+      pollSequence: [{ status: 200, body: { access_token: makeFakeJwt('user_p15_b'), refresh_token: 'rt_b', expires_in: 3600 } }],
+    });
+    const origStat = fs.statSync;
+    const statSpy = t.mock.method(fs, 'statSync', ((target: fs.PathLike, opts?: unknown) => {
+      if (String(target) === dbPath) throw Object.assign(new Error('EACCES papilot.sqlite'), { code: 'EACCES' });
+      return origStat(target, opts as fs.StatSyncOptions);
+    }) as typeof fs.statSync);
+
+    const errLines: string[] = [];
+    const code = await runConnectCli(['login', '--no-link'], {
+      root,
+      dataDir,
+      env: {},
+      fetcher: mockB.fetcher,
+      sleep: async () => true,
+      resolveCloudflared: okCloudflared,
+      checkServerRunning: async () => false,
+      stdout: () => {},
+      stderr: l => errLines.push(l),
+    });
+    statSpy.mock.restore();
+    assert.equal(code, 1);
+    assert.match(errLines.join('\n'), /EACCES papilot\.sqlite|Failed to clear/i);
+    const oauthAfter = JSON.parse(fs.readFileSync(path.join(dataDir, 'connect', 'oauth.json'), 'utf8')) as { user?: { id?: string } };
+    assert.equal(oauthAfter.user?.id, 'user_p15_a', 'Account A oauth.json must be restored when sqlite stat fails closed');
+  }
+
+  // 3 (P2 #3). Active update activation blocks CLI mutations BEFORE network probes or checkServerRunning.
+  {
+    const dataDir = makeTempDir('papilot-pass15-upd-first-');
+    t.after(() => fs.rmSync(dataDir, { recursive: true, force: true }));
+    fs.mkdirSync(path.join(dataDir, 'updates'), { recursive: true });
+    fs.writeFileSync(path.join(dataDir, 'updates', 'active.json'), JSON.stringify({
+      root: path.join(dataDir, 'updates', 'releases', '0.19.0'),
+      version: '0.19.0',
+      id: 'upd-first',
+      phase: 'starting',
+      pid: process.pid,
+    }));
+    let serverChecks = 0;
+    let fetchCalls = 0;
+    const errLines: string[] = [];
+    const code = await runConnectCli(['login', '--no-link'], {
+      root,
+      dataDir,
+      env: {},
+      resolveCloudflared: okCloudflared,
+      checkServerRunning: async () => {
+        serverChecks += 1;
+        return false;
+      },
+      fetcher: async () => {
+        fetchCalls += 1;
+        return new Response('unexpected', { status: 500 });
+      },
+      stdout: () => {},
+      stderr: l => errLines.push(l),
+    });
+    assert.equal(code, 1);
+    assert.equal(serverChecks, 0, 'Update activation check must run before checkServerRunning');
+    assert.equal(fetchCalls, 0, 'Update activation check must run before any HTTP probes');
+    assert.match(errLines.join('\n'), /update restart is currently in progress/i);
+  }
+
+  // 4 (P2 #4). Direct oauth.json probe ignores false fs.existsSync and still preserves Account A on COMMIT rollback.
+  {
+    const dataDir = makeTempDir('papilot-pass15-direct-oauth-');
+    t.after(() => fs.rmSync(dataDir, { recursive: true, force: true }));
+    const mockA = makeMockCloudAndRelay({
+      user: { sub: 'user_p15_direct_a', name: 'Direct A', email: 'da@example.com' },
+      pollSequence: [{ status: 200, body: { access_token: makeFakeJwt('user_p15_direct_a'), refresh_token: 'rt_da', expires_in: 3600 } }],
+    });
+    assert.equal(await runConnectCli(['login', '--no-link'], {
+      root,
+      dataDir,
+      env: {},
+      fetcher: mockA.fetcher,
+      sleep: async () => true,
+      resolveCloudflared: okCloudflared,
+      checkServerRunning: async () => false,
+      stdout: () => {},
+      stderr: () => {},
+    }), 0);
+
+    const dbPath = path.join(dataDir, 'papilot.sqlite');
+    const seed = new Store(dbPath);
+    seed.importSyncedActivityEvents(
+      [{ key: 'cloud_p15_da', at: Date.now(), kind: 'task_started', projectId: 'proj_da', taskId: null, agent: null, model: null, undoneAt: null, data: { projectName: 'Direct A' } }],
+      ev => `${ev.key}:${ev.at}`,
+      'user_p15_direct_a',
+    );
+    seed.close();
+
+    const oauthPath = path.join(dataDir, 'connect', 'oauth.json');
+    const origExists = fs.existsSync;
+    const existsSpy = t.mock.method(fs, 'existsSync', ((target: fs.PathLike) => {
+      if (String(target) === oauthPath) return false;
+      return origExists(target);
+    }) as typeof fs.existsSync);
+
+    let bPersistedToOAuth = false;
+    const origRename = fs.renameSync;
+    const renameSpy = t.mock.method(fs, 'renameSync', ((from: fs.PathLike, to: fs.PathLike) => {
+      origRename(from, to);
+      if (String(to) === oauthPath) {
+        const parsed = JSON.parse(fs.readFileSync(oauthPath, 'utf8')) as { user?: { id?: string } };
+        if (parsed.user?.id === 'user_p15_direct_b') bPersistedToOAuth = true;
+      }
+    }) as typeof fs.renameSync);
+
+    const origExec = DatabaseSync.prototype.exec;
+    let commitInjected = false;
+    const execSpy = t.mock.method(DatabaseSync.prototype, 'exec', function (this: DatabaseSync, sql: string) {
+      if (bPersistedToOAuth && sql.trim() === 'COMMIT') {
+        commitInjected = true;
+        throw new Error('SQLITE_IOERR simulated commit failure');
+      }
+      return origExec.call(this, sql);
+    });
+
+    const mockB = makeMockCloudAndRelay({
+      user: { sub: 'user_p15_direct_b', name: 'Direct B', email: 'db@example.com' },
+      pollSequence: [{ status: 200, body: { access_token: makeFakeJwt('user_p15_direct_b'), refresh_token: 'rt_db', expires_in: 3600 } }],
+    });
+    const code = await runConnectCli(['login', '--no-link'], {
+      root,
+      dataDir,
+      env: {},
+      fetcher: mockB.fetcher,
+      sleep: async () => true,
+      resolveCloudflared: okCloudflared,
+      checkServerRunning: async () => false,
+      stdout: () => {},
+      stderr: () => {},
+    });
+    execSpy.mock.restore();
+    renameSpy.mock.restore();
+    existsSpy.mock.restore();
+
+    assert.equal(code, 1);
+    assert.equal(bPersistedToOAuth, true);
+    assert.equal(commitInjected, true);
+    assert.equal(fs.existsSync(oauthPath), true, 'Account A oauth.json must be restored instead of deleted');
+    const restored = JSON.parse(fs.readFileSync(oauthPath, 'utf8')) as { user?: { id?: string } };
+    assert.equal(restored.user?.id, 'user_p15_direct_a');
+  }
+
+  // 5 (P2 #5). Atomic writes must not call fs.rmSync(tmp) after a successful fs.renameSync,
+  //            so an EIO from rmSync cannot turn a committed saveLink into a spurious failure.
+  {
+    const dataDir = makeTempDir('papilot-pass15-atomic-rm-');
+    t.after(() => fs.rmSync(dataDir, { recursive: true, force: true }));
+    const relayA = 'https://relay-a.example.test';
+    const relayB = 'https://relay-b.example.test';
+    let deletedRelayA = 0;
+
+    const mockA = makeMockCloudAndRelay({
+      user: { sub: 'user_p15_rel', name: 'Rel', email: 'rel@example.com' },
+      pollSequence: [{ status: 200, body: { access_token: makeFakeJwt('user_p15_rel'), refresh_token: 'rt_rel', expires_in: 3600 } }],
+      tunnelUrl: 'https://a.papilot.app',
+    });
+    assert.equal(await runConnectCli(['login', '--label', 'box-a'], {
+      root,
+      dataDir,
+      env: { PAPILOT_RELAY_URL: relayA },
+      fetcher: mockA.fetcher,
+      sleep: async () => true,
+      resolveCloudflared: okCloudflared,
+      checkServerRunning: async () => false,
+      stdout: () => {},
+      stderr: () => {},
+    }), 0);
+
+    const mockB = makeMockCloudAndRelay({
+      user: { sub: 'user_p15_rel', name: 'Rel', email: 'rel@example.com' },
+      pollSequence: [{ status: 200, body: { access_token: makeFakeJwt('user_p15_rel'), refresh_token: 'rt_rel', expires_in: 3600 } }],
+      tunnelUrl: 'https://b.papilot.app',
+    });
+    const origRm = fs.rmSync;
+    const rmSpy = t.mock.method(fs, 'rmSync', ((target: fs.PathLike, opts?: fs.RmOptions) => {
+      if (/link\.json\.[^/\\]+\.tmp$/.test(String(target))) {
+        throw Object.assign(new Error('EIO on tmp cleanup after rename'), { code: 'EIO' });
+      }
+      return origRm(target, opts);
+    }) as typeof fs.rmSync);
+
+    const code = await runConnectCli(['login', '--label', 'box-b'], {
+      root,
+      dataDir,
+      env: { PAPILOT_RELAY_URL: relayB },
+      fetcher: async (input, init) => {
+        const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+        if (url.startsWith(`${relayA}/v1/client/environment-links/`) && (init?.method || 'GET').toUpperCase() === 'DELETE') {
+          deletedRelayA += 1;
+          return new Response(JSON.stringify({ deleted: true }), { status: 200 });
+        }
+        return mockB.fetcher(input, init);
+      },
+      sleep: async () => true,
+      resolveCloudflared: okCloudflared,
+      checkServerRunning: async () => false,
+      stdout: () => {},
+      stderr: () => {},
+    });
+    rmSpy.mock.restore();
+
+    assert.equal(code, 0);
+    assert.equal(deletedRelayA, 1, 'Previous Relay A link must be deleted after Relay B switch');
+    const savedLink = JSON.parse(fs.readFileSync(path.join(dataDir, 'connect', 'link.json'), 'utf8')) as { relayUrl?: string };
+    assert.equal(savedLink.relayUrl, relayB);
+    assert.equal(readPersistedConnectConfig(dataDir)?.relayUrl, relayB);
+  }
+
+  // 6 (P2 #6). Account A access token within REFRESH_EARLY_MS (4 min left) and NO refresh token
+  //            must still be used to DELETE Account A's Relay link on account switch.
+  {
+    const dataDir = makeTempDir('papilot-pass15-near-expiry-');
+    t.after(() => fs.rmSync(dataDir, { recursive: true, force: true }));
+    const relayUrl = 'https://relay-near.example.test';
+    const tokenA = makeFakeJwt('user_p15_near_a');
+    let deletedWithTokenA = 0;
+
+    const mockA = makeMockCloudAndRelay({
+      user: { sub: 'user_p15_near_a', name: 'Near A', email: 'na@example.com' },
+      pollSequence: [{ status: 200, body: { access_token: tokenA, expires_in: 3600 } }],
+    });
+    assert.equal(await runConnectCli(['login', '--label', 'near-box'], {
+      root,
+      dataDir,
+      env: { PAPILOT_RELAY_URL: relayUrl },
+      fetcher: mockA.fetcher,
+      sleep: async () => true,
+      resolveCloudflared: okCloudflared,
+      checkServerRunning: async () => false,
+      stdout: () => {},
+      stderr: () => {},
+    }), 0);
+
+    // Move Account A's expiry to 4 minutes from now (inside REFRESH_EARLY_MS = 5 min) with no refresh token.
+    const oauthPath = path.join(dataDir, 'connect', 'oauth.json');
+    const savedOAuth = JSON.parse(fs.readFileSync(oauthPath, 'utf8')) as { expiresAtMs: number; refreshToken: string };
+    savedOAuth.expiresAtMs = Date.now() + 4 * 60 * 1000;
+    savedOAuth.refreshToken = '';
+    fs.writeFileSync(oauthPath, JSON.stringify(savedOAuth, null, 2) + '\n');
+
+    const mockB = makeMockCloudAndRelay({
+      user: { sub: 'user_p15_near_b', name: 'Near B', email: 'nb@example.com' },
+      pollSequence: [{ status: 200, body: { access_token: makeFakeJwt('user_p15_near_b'), refresh_token: 'rt_nb', expires_in: 3600 } }],
+    });
+    const code = await runConnectCli(['login', '--label', 'near-box'], {
+      root,
+      dataDir,
+      env: { PAPILOT_RELAY_URL: relayUrl },
+      fetcher: async (input, init) => {
+        const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+        if (url.startsWith(`${relayUrl}/v1/client/environment-links/`) && (init?.method || 'GET').toUpperCase() === 'DELETE') {
+          const authHeader = new Headers(init?.headers).get('authorization');
+          if (authHeader === `Bearer ${tokenA}`) {
+            deletedWithTokenA += 1;
+            return new Response(JSON.stringify({ deleted: true }), { status: 200 });
+          }
+          return new Response(JSON.stringify({ error: 'wrong token' }), { status: 401 });
+        }
+        return mockB.fetcher(input, init);
+      },
+      sleep: async () => true,
+      resolveCloudflared: okCloudflared,
+      checkServerRunning: async () => false,
+      stdout: () => {},
+      stderr: () => {},
+    });
+    assert.equal(code, 0);
+    assert.equal(deletedWithTokenA, 1, 'Near-expiry (4 min left) Account A token must be used for Relay DELETE');
+    const pendingAfter = readPendingUnlinksStrict(dataDir);
+    assert.equal(pendingAfter.ok, true);
+    if (pendingAfter.ok) {
+      assert.equal(pendingAfter.records.length, 0, 'No pending-unlink record should remain when DELETE succeeds');
+    }
+  }
+});

@@ -117,11 +117,19 @@ export class ConnectStore {
     const dir = path.dirname(this.linkFilePath);
     fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
     const tmp = `${this.linkFilePath}.${randomUUID()}.tmp`;
+    let renamed = false;
     try {
       fs.writeFileSync(tmp, JSON.stringify(link, null, 2) + '\n', { mode: 0o600 });
       fs.renameSync(tmp, this.linkFilePath);
+      renamed = true;
     } finally {
-      fs.rmSync(tmp, { force: true });
+      if (!renamed) {
+        try {
+          fs.rmSync(tmp, { force: true });
+        } catch {
+          // Best-effort temporary file cleanup on failed write/rename.
+        }
+      }
     }
     this.linkCache = link;
   }

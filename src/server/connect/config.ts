@@ -67,11 +67,19 @@ export function writePersistedConnectConfig(dataDir: string, config: PersistedCo
   const filePath = connectConfigPath(dataDir);
   fs.mkdirSync(path.dirname(filePath), { recursive: true, mode: 0o700 });
   const tmp = `${filePath}.${randomUUID()}.tmp`;
+  let renamed = false;
   try {
     fs.writeFileSync(tmp, JSON.stringify(config, null, 2) + '\n', { mode: 0o600 });
     fs.renameSync(tmp, filePath);
+    renamed = true;
   } finally {
-    fs.rmSync(tmp, { force: true });
+    if (!renamed) {
+      try {
+        fs.rmSync(tmp, { force: true });
+      } catch {
+        // Best-effort temporary file cleanup on failed write/rename.
+      }
+    }
   }
 }
 

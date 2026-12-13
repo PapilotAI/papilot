@@ -84,7 +84,6 @@ export type ReadEnvironmentIdentityResult =
 /** Reads the persisted Ed25519 environment identity without creating or modifying files on disk. */
 export function readEnvironmentIdentity(dataDir: string): ReadEnvironmentIdentityResult {
   const filePath = path.join(dataDir, 'connect', 'identity.json');
-  if (!fs.existsSync(filePath)) return { status: 'missing' };
   let raw: string;
   try {
     raw = fs.readFileSync(filePath, 'utf8');
@@ -124,11 +123,19 @@ export function createAndPersistEnvironmentIdentity(dataDir: string): Environmen
     publicKeyPem: normalizePem(publicKey.export({ type: 'spki', format: 'pem' }).toString()),
   };
   const tmpPath = `${filePath}.${randomUUID()}.tmp`;
+  let renamed = false;
   try {
     fs.writeFileSync(tmpPath, JSON.stringify(identity, null, 2) + '\n', { mode: 0o600 });
     fs.renameSync(tmpPath, filePath);
+    renamed = true;
   } finally {
-    fs.rmSync(tmpPath, { force: true });
+    if (!renamed) {
+      try {
+        fs.rmSync(tmpPath, { force: true });
+      } catch {
+        // Best-effort temporary file cleanup on failed write/rename.
+      }
+    }
   }
   return identity;
 }

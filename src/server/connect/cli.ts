@@ -359,10 +359,15 @@ function persistConnectOptIn(
 
 function disablePersistedConnectOptIn(dataDir: string): { ok: true } | { ok: false; reason: string } {
   const filePath = connectConfigPath(dataDir);
-  if (!fs.existsSync(filePath)) return { ok: true };
+  let raw: string;
   try {
-    // Read directly rather than swallowing EACCES/IO errors so unreadable opt-in configs fail loudly.
-    const raw = fs.readFileSync(filePath, 'utf8');
+    // Read directly rather than gating on existsSync so EACCES/IO errors fail loudly while only ENOENT is absent.
+    raw = fs.readFileSync(filePath, 'utf8');
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException)?.code === 'ENOENT') return { ok: true };
+    return { ok: false, reason: formatError(error) };
+  }
+  try {
     const parsed = JSON.parse(raw) as Record<string, unknown>;
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
       return { ok: false, reason: 'Saved Papilot Connect configuration is invalid.' };
@@ -386,12 +391,12 @@ class ServerRunningConflictError extends Error {
 }
 
 class UpdateInProgressConflictError extends Error {
-  constructor() {
+  constructor(readonly reason: string) {
     super();
   }
 }
 
-function isUpdateActivationInProgress(dataDir: string): boolean {
+function probeUpdateActivation(dataDir: string): { blocked: false } | { blocked: true; reason: string } {
   const updatesDir = path.join(dataDir, 'updates');
   const isLivePid = (pid: unknown): boolean => {
     if (typeof pid !== 'number' || !Number.isInteger(pid) || pid <= 0) return false;
@@ -402,27 +407,47 @@ function isUpdateActivationInProgress(dataDir: string): boolean {
       return (error as NodeJS.ErrnoException)?.code === 'EPERM';
     }
   };
-  const lockPath = path.join(updatesDir, 'install.lock');
-  if (fs.existsSync(lockPath)) {
+  const readMarker = (fileName: string): { status: 'absent' } | { status: 'readable'; value: Record<string, unknown> } | { status: 'unreadable'; reason: string } => {
+    const filePath = path.join(updatesDir, fileName);
+    let raw: string;
     try {
-      const parsed = JSON.parse(fs.readFileSync(lockPath, 'utf8')) as { pid?: unknown };
-      if (isLivePid(parsed.pid)) return true;
-    } catch {
-      // Ignore corrupt or concurrently removed install.lock.
+      raw = fs.readFileSync(filePath, 'utf8');
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException)?.code === 'ENOENT') return { status: 'absent' };
+      return { status: 'unreadable', reason: formatError(error) };
     }
-  }
-  const activePath = path.join(updatesDir, 'active.json');
-  if (fs.existsSync(activePath)) {
     try {
-      const parsed = JSON.parse(fs.readFileSync(activePath, 'utf8')) as { phase?: unknown; pid?: unknown };
-      if ((parsed.phase === 'pending' || parsed.phase === 'starting') && isLivePid(parsed.pid)) {
-        return true;
+      const parsed = JSON.parse(raw) as unknown;
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+        return { status: 'unreadable', reason: `${fileName} is invalid JSON.` };
       }
-    } catch {
-      // Ignore corrupt or concurrently removed active.json.
+      return { status: 'readable', value: parsed as Record<string, unknown> };
+    } catch (error) {
+      return { status: 'unreadable', reason: formatError(error) };
     }
+  };
+
+  const lockProbe = readMarker('install.lock');
+  if (lockProbe.status === 'unreadable') {
+    return { blocked: true, reason: `Could not verify update lock state (${lockProbe.reason}); refusing to mutate Papilot Connect state.` };
   }
-  return false;
+  if (lockProbe.status === 'readable' && isLivePid(lockProbe.value.pid)) {
+    return { blocked: true, reason: 'A Papilot update restart is currently in progress for this data folder. Wait for it to finish and try again.' };
+  }
+
+  const activeProbe = readMarker('active.json');
+  if (activeProbe.status === 'unreadable') {
+    return { blocked: true, reason: `Could not verify update activation state (${activeProbe.reason}); refusing to mutate Papilot Connect state.` };
+  }
+  if (
+    activeProbe.status === 'readable'
+    && (activeProbe.value.phase === 'pending' || activeProbe.value.phase === 'starting')
+    && isLivePid(activeProbe.value.pid)
+  ) {
+    return { blocked: true, reason: 'A Papilot update restart is currently in progress for this data folder. Wait for it to finish and try again.' };
+  }
+
+  return { blocked: false };
 }
 
 function printPostLinkHints(options: {
@@ -639,6 +664,14 @@ export async function runConnectCli(args: string[], deps: ConnectCliDeps = {}): 
   let connect: ConnectService | null = null;
   let workspaceStore: Store | null = null;
   try {
+    // Check update activation state IMMEDIATELY after acquiring ownership, BEFORE any network
+    // health probes, so CLI never holds owner.sqlite across slow network timeouts during rollback.
+    const preUpdateProbe = probeUpdateActivation(effectiveDataDir);
+    if (preUpdateProbe.blocked) {
+      stderr(preUpdateProbe.reason);
+      return 1;
+    }
+
     const { env: resolvedEnv, config } = resolveConnectConfigForCli(root, effectiveDataDir, baseEnv, {
       allowDefaultProd: true,
       allowHttpLocalhost: deps.allowHttpLocalhost,
@@ -665,10 +698,6 @@ export async function runConnectCli(args: string[], deps: ConnectCliDeps = {}): 
     });
     if (liveServer.running && liveServer.sameDataDir) {
       reportRunningServerConflict(liveServer);
-      return 1;
-    }
-    if (isUpdateActivationInProgress(effectiveDataDir)) {
-      stderr('A Papilot update restart is currently in progress for this data folder. Wait for it to finish and try again.');
       return 1;
     }
 
@@ -698,10 +727,22 @@ export async function runConnectCli(args: string[], deps: ConnectCliDeps = {}): 
     let pendingRecords: PendingRelayUnlinkRecord[] = prePendingProbe.records;
 
     // Open the workspace SQLite store when present so logout and account switching purge any
-    // imported cross-account cloud activity instead of leaving account A's activity visible to B.
+    // imported cross-account cloud activity. Stat directly so only ENOENT is treated as absent.
     const workspaceDbPath = path.join(effectiveDataDir, 'papilot.sqlite');
-    if ((subcommand === 'login' || subcommand === 'logout') && fs.existsSync(workspaceDbPath)) {
-      workspaceStore = new Store(workspaceDbPath);
+    if (subcommand === 'login' || subcommand === 'logout') {
+      let dbExists = false;
+      try {
+        fs.statSync(workspaceDbPath);
+        dbExists = true;
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException)?.code !== 'ENOENT') {
+          stderr(`Could not inspect workspace database papilot.sqlite (${formatError(error)}); refusing to proceed before verifying cross-account activity cleanup.`);
+          return 1;
+        }
+      }
+      if (dbExists) {
+        workspaceStore = new Store(workspaceDbPath);
+      }
     }
 
     // Handle unlink/logout when identity.json is missing or corrupt WITHOUT regenerating a replacement
@@ -847,7 +888,13 @@ export async function runConnectCli(args: string[], deps: ConnectCliDeps = {}): 
       }
     }
 
-    let priorAccount: { userId: string | null; relayUrl: string; token: string | null; refreshToken: string | null } | null = null;
+    let priorAccount: {
+      userId: string | null;
+      relayUrl: string;
+      accessToken: string | null;
+      expiresAtMs: number;
+      refreshToken: string | null;
+    } | null = null;
     const tunnel = deps.tunnel ?? new DryRunTunnelSupervisor(effectiveDataDir, resolvedEnv, resolveBinary, installBinary, fetcher);
     const service = new ConnectService({
       dataDir: effectiveDataDir,
@@ -864,6 +911,10 @@ export async function runConnectCli(args: string[], deps: ConnectCliDeps = {}): 
       preOAuthProbe,
       initialLink: linkProbeForService.status === 'readable' ? linkProbeForService.link : null,
       beforeOAuthPersist: async () => {
+        const updateNow = probeUpdateActivation(effectiveDataDir);
+        if (updateNow.blocked) {
+          throw new UpdateInProgressConflictError(updateNow.reason);
+        }
         const serverNow = await detectRunningServer({
           dataDir: effectiveDataDir,
           port: effectivePort,
@@ -874,9 +925,6 @@ export async function runConnectCli(args: string[], deps: ConnectCliDeps = {}): 
         if (serverNow.running && serverNow.sameDataDir) {
           throw new ServerRunningConflictError(serverNow);
         }
-        if (isUpdateActivationInProgress(effectiveDataDir)) {
-          throw new UpdateInProgressConflictError();
-        }
       },
       commitOAuthPersist: (user, persistOAuth) => {
         // Runs synchronously ONLY after cancellation checks pass.
@@ -885,6 +933,10 @@ export async function runConnectCli(args: string[], deps: ConnectCliDeps = {}): 
         const prevPendingSnapshot = [...pendingRecords];
         const switched = Boolean(priorAccount && priorAccount.userId !== user.id);
         if (switched && priorAccount) {
+          const hasUsableOrRefreshableToken = Boolean(
+            (priorAccount.accessToken && priorAccount.expiresAtMs > Date.now())
+            || priorAccount.refreshToken,
+          );
           pendingRecords = upsertPendingUnlink(effectiveDataDir, preIdentity.status !== 'valid'
             ? {
                 environmentId: 'unknown',
@@ -898,7 +950,7 @@ export async function runConnectCli(args: string[], deps: ConnectCliDeps = {}): 
                 environmentId: service.identity.environmentId,
                 relayUrl: priorAccount.relayUrl,
                 cloudUserId: priorAccount.userId,
-                reason: (priorAccount.token || priorAccount.refreshToken)
+                reason: hasUsableOrRefreshableToken
                   ? 'Account switch Relay cleanup in progress.'
                   : 'No valid token for the previous account was available during account switch.',
                 recordedAt: new Date().toISOString(),
@@ -937,7 +989,8 @@ export async function runConnectCli(args: string[], deps: ConnectCliDeps = {}): 
         priorAccount = {
           userId: priorLink.cloudUserId ?? null,
           relayUrl: priorLink.relayUrl,
-          token: matchesOwner ? snap!.cachedAccessToken : null,
+          accessToken: matchesOwner ? snap!.accessToken : null,
+          expiresAtMs: matchesOwner ? snap!.expiresAtMs : 0,
           refreshToken: matchesOwner ? snap!.refreshToken : null,
         };
       }
@@ -1013,7 +1066,7 @@ export async function runConnectCli(args: string[], deps: ConnectCliDeps = {}): 
             }
             if (error instanceof UpdateInProgressConflictError) {
               connect.oauth.cancelDeviceAuthorization(flow.flowId);
-              stderr('A Papilot update restart is currently in progress for this data folder. Wait for it to finish and try again.');
+              stderr(error.reason);
               return 1;
             }
             if (controller.signal.aborted) {
@@ -1078,8 +1131,14 @@ export async function runConnectCli(args: string[], deps: ConnectCliDeps = {}): 
         if (preIdentity.status !== 'valid') {
           stderr(`Warning: Previous account link could not be unregistered on Relay automatically because identity.json was ${preIdentity.status}. Remove this computer under the previous account in Papilot Connect to free its tunnel slot.`);
         } else {
-          const priorToken = priorAccount.token
-            ?? (priorAccount.refreshToken ? await connect.oauth.exchangeRefreshTokenReadOnly(priorAccount.refreshToken) : null);
+          const stillUnexpired = Boolean(priorAccount.accessToken && priorAccount.expiresAtMs > Date.now() + 5_000);
+          let priorToken: string | null = stillUnexpired ? priorAccount.accessToken : null;
+          if (!priorToken && priorAccount.refreshToken) {
+            priorToken = await connect.oauth.exchangeRefreshTokenReadOnly(priorAccount.refreshToken);
+          }
+          if (!priorToken && priorAccount.accessToken && priorAccount.expiresAtMs > Date.now()) {
+            priorToken = priorAccount.accessToken;
+          }
           if (priorToken) {
             const deleted = await deleteRelayLinkDirect({
               relayUrl: priorAccount.relayUrl,

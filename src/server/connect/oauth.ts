@@ -98,7 +98,6 @@ export type OAuthFileProbe =
 
 export function probeOAuthFile(dataDir: string): OAuthFileProbe {
   const filePath = path.join(dataDir, 'connect', 'oauth.json');
-  if (!fs.existsSync(filePath)) return { status: 'absent' };
   let raw: string;
   try {
     raw = fs.readFileSync(filePath, 'utf8');
@@ -176,14 +175,17 @@ export class ConnectOAuthManager {
   }
 
   /** Read-only snapshot for account switching — never touches disk, network, or sign-out hooks. */
-  snapshotAccountForSwitch(): { userId: string; cachedAccessToken: string | null; refreshToken: string | null } | null {
+  snapshotAccountForSwitch(): {
+    userId: string;
+    accessToken: string;
+    expiresAtMs: number;
+    refreshToken: string | null;
+  } | null {
     if (!this.account) return null;
-    const cachedAccessToken = this.account.expiresAtMs - REFRESH_EARLY_MS > Date.now()
-      ? this.account.accessToken
-      : null;
     return {
       userId: this.account.user.id,
-      cachedAccessToken,
+      accessToken: this.account.accessToken,
+      expiresAtMs: this.account.expiresAtMs,
       refreshToken: this.account.refreshToken || null,
     };
   }
