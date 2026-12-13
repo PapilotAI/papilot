@@ -8,9 +8,9 @@ import { HttpsProxyAgent } from 'https-proxy-agent';
 import { tarCommand } from './agent-paths.mjs';
 
 export const CLOUDFLARED_VERSION = '2026.10.4';
-const MAX_DOWNLOAD_BYTES = 128 * 1024 * 1024;
-const DOWNLOAD_TIMEOUT_MS = 120_000;
-const MAX_REDIRECTS = 5;
+export const DEFAULT_CLOUDFLARED_MAX_BYTES = 128 * 1024 * 1024;
+export const DEFAULT_CLOUDFLARED_TIMEOUT_MS = 120_000;
+export const MAX_CLOUDFLARED_REDIRECTS = 5;
 
 export const CLOUDFLARED_RELEASE_ASSETS = {
   'darwin-arm64': {
@@ -45,6 +45,10 @@ export const CLOUDFLARED_RELEASE_ASSETS = {
   },
 };
 
+function codedError(code, message, extra = {}) {
+  return Object.assign(new Error(message), { code, ...extra });
+}
+
 export function cloudflaredBinaryName(platform = process.platform) {
   return platform === 'win32' ? 'cloudflared.exe' : 'cloudflared';
 }
@@ -53,20 +57,77 @@ export function cloudflaredAssetFor(platform = process.platform, arch = process.
   return CLOUDFLARED_RELEASE_ASSETS[`${platform}-${arch}`] ?? null;
 }
 
+function normalizeHostLiteral(rawHost) {
+  const stripped = rawHost.replace(/^\[|\]$/g, '').toLowerCase();
+  if (stripped.includes(':')) {
+    try {
+      return new URL(`http://[${stripped}]/`).hostname.replace(/^\[|\]$/g, '').toLowerCase();
+    } catch {
+      return stripped;
+    }
+  }
+  return stripped;
+}
+
+function parseNoProxyEntry(rawEntry) {
+  const entry = rawEntry.trim().toLowerCase();
+  if (!entry) return null;
+  if (entry === '*') return { wildcardAll: true };
+
+  let rawHost = entry;
+  let port = '';
+  if (entry.startsWith('[')) {
+    const closeIdx = entry.indexOf(']');
+    if (closeIdx < 0) return null;
+    rawHost = entry.slice(1, closeIdx);
+    const rest = entry.slice(closeIdx + 1);
+    if (rest.startsWith(':')) port = rest.slice(1);
+    else if (rest) return null;
+  } else {
+    const firstColon = entry.indexOf(':');
+    const lastColon = entry.lastIndexOf(':');
+    if (firstColon > 0 && firstColon === lastColon) {
+      rawHost = entry.slice(0, firstColon);
+      port = entry.slice(firstColon + 1);
+    }
+  }
+
+  let subdomainOnly = false;
+  if (rawHost.startsWith('*.')) {
+    subdomainOnly = true;
+    rawHost = rawHost.slice(2);
+  } else if (rawHost.startsWith('.')) {
+    rawHost = rawHost.slice(1);
+  }
+  if (!rawHost) return null;
+  const isIpv6 = rawHost.includes(':');
+  return {
+    wildcardAll: false,
+    host: normalizeHostLiteral(rawHost),
+    port,
+    subdomainOnly,
+    isIpv6,
+  };
+}
+
 function isBypassedByNoProxy(hostname, port, noProxyRaw) {
   const raw = (noProxyRaw || '').trim();
   if (!raw) return false;
-  const host = hostname.toLowerCase();
+  const targetHost = normalizeHostLiteral(hostname);
   for (const token of raw.split(',')) {
-    const entry = token.trim().toLowerCase();
-    if (!entry) continue;
-    if (entry === '*') return true;
-    const colon = entry.lastIndexOf(':');
-    const hasPort = colon > 0 && !entry.includes(']');
-    const entryHost = (hasPort ? entry.slice(0, colon) : entry).replace(/^\./, '');
-    const entryPort = hasPort ? entry.slice(colon + 1) : '';
-    if (entryPort && entryPort !== port) continue;
-    if (host === entryHost || host.endsWith(`.${entryHost}`)) return true;
+    const parsed = parseNoProxyEntry(token);
+    if (!parsed) continue;
+    if (parsed.wildcardAll) return true;
+    if (parsed.port && parsed.port !== port) continue;
+    if (parsed.isIpv6) {
+      if (targetHost === parsed.host) return true;
+      continue;
+    }
+    if (parsed.subdomainOnly) {
+      if (targetHost.endsWith(`.${parsed.host}`)) return true;
+    } else if (targetHost === parsed.host || targetHost.endsWith(`.${parsed.host}`)) {
+      return true;
+    }
   }
   return false;
 }
@@ -80,63 +141,194 @@ export function resolveHttpsProxyForUrl(targetUrl, env = process.env) {
   return /^https?:\/\//i.test(candidate) ? candidate : '';
 }
 
-async function downloadHttpsWithProxy(initialUrl, env, timeoutMs = DOWNLOAD_TIMEOUT_MS) {
-  let currentUrl = new URL(initialUrl);
-  const deadline = Date.now() + timeoutMs;
+function parseRedirectUrl(location, currentUrl) {
+  let nextUrl;
+  try {
+    nextUrl = new URL(location, currentUrl);
+  } catch {
+    throw codedError('CLOUDFLARED_INVALID_REDIRECT', 'Could not download cloudflared: invalid download redirect.');
+  }
+  if (nextUrl.protocol !== 'https:') {
+    throw codedError('CLOUDFLARED_INSECURE_REDIRECT', `Refusing non-HTTPS cloudflared redirect: ${nextUrl.protocol}`);
+  }
+  return nextUrl;
+}
 
-  for (let hop = 0; hop <= MAX_REDIRECTS; hop++) {
-    if (currentUrl.protocol !== 'https:') {
-      throw new Error(`Refusing non-HTTPS cloudflared redirect: ${currentUrl.protocol}`);
-    }
-    const remaining = deadline - Date.now();
-    if (remaining <= 0) {
-      throw new Error('Timed out while downloading cloudflared.');
-    }
-    const proxy = resolveHttpsProxyForUrl(currentUrl.href, env);
-    const agent = proxy ? new HttpsProxyAgent(proxy) : undefined;
-
-    const result = await new Promise((resolve, reject) => {
+async function fetchHopViaProxy({ currentUrl, proxy, signal, maxBytes }) {
+  const agent = new HttpsProxyAgent(proxy, { signal });
+  try {
+    return await new Promise((resolve, reject) => {
+      let settled = false;
+      let activeRes = null;
+      const finish = (fn, value) => {
+        if (settled) return;
+        settled = true;
+        signal.removeEventListener('abort', onAbort);
+        fn(value);
+      };
       const req = https.get(currentUrl, {
         agent,
+        signal,
         headers: { 'User-Agent': 'Papilot', Accept: 'application/octet-stream' },
-        timeout: remaining,
       }, res => {
+        activeRes = res;
         const status = res.statusCode ?? 0;
         const location = res.headers.location;
         if (status >= 300 && status < 400 && location) {
           res.resume();
-          resolve({ redirect: new URL(location, currentUrl) });
+          try {
+            finish(resolve, { redirect: parseRedirectUrl(location, currentUrl) });
+          } catch (error) {
+            finish(reject, error);
+          }
           return;
         }
         if (status < 200 || status >= 300) {
           res.resume();
-          reject(new Error(`Could not download cloudflared (${status}).`));
+          finish(reject, codedError('CLOUDFLARED_HTTP_ERROR', `Could not download cloudflared (${status}).`, { status }));
+          return;
+        }
+        const declaredLength = Number(res.headers['content-length'] || 0);
+        if (Number.isFinite(declaredLength) && declaredLength > maxBytes) {
+          res.destroy();
+          req.destroy();
+          finish(reject, codedError('CLOUDFLARED_TOO_LARGE', 'Downloaded cloudflared binary exceeded the maximum allowed size.'));
           return;
         }
         const chunks = [];
         let total = 0;
         res.on('data', chunk => {
           total += chunk.length;
-          if (total > MAX_DOWNLOAD_BYTES) {
-            req.destroy(new Error('Downloaded cloudflared binary exceeded maximum expected size.'));
+          if (total > maxBytes) {
+            const err = codedError('CLOUDFLARED_TOO_LARGE', 'Downloaded cloudflared binary exceeded the maximum allowed size.');
+            res.destroy(err);
+            req.destroy(err);
+            finish(reject, err);
             return;
           }
           chunks.push(chunk);
         });
-        res.on('end', () => resolve({ bytes: Buffer.concat(chunks) }));
-        res.on('error', reject);
+        res.on('end', () => finish(resolve, { bytes: Buffer.concat(chunks) }));
+        res.on('error', error => finish(reject, signal.aborted ? signal.reason : error));
       });
-      req.on('timeout', () => req.destroy(new Error('Timed out while downloading cloudflared.')));
-      req.on('error', reject);
+      const onAbort = () => {
+        const reason = signal.reason instanceof Error
+          ? signal.reason
+          : codedError('CLOUDFLARED_DOWNLOAD_TIMEOUT', 'Downloading cloudflared timed out. Check your connection or proxy settings and try again.');
+        try { activeRes?.destroy(reason); } catch { /* ignore */ }
+        try { req.destroy(reason); } catch { /* ignore */ }
+        try { agent.destroy(); } catch { /* ignore */ }
+        finish(reject, reason);
+      };
+      if (signal.aborted) {
+        onAbort();
+        return;
+      }
+      signal.addEventListener('abort', onAbort, { once: true });
+      req.on('error', error => {
+        finish(reject, signal.aborted ? (signal.reason instanceof Error ? signal.reason : error) : error);
+      });
     });
-
-    if (result.redirect) {
-      currentUrl = result.redirect;
-      continue;
-    }
-    return result.bytes;
+  } finally {
+    try { agent.destroy(); } catch { /* ignore */ }
   }
-  throw new Error('Too many redirects while downloading cloudflared.');
+}
+
+async function fetchHopViaFetch({ currentUrl, activeFetch, signal, maxBytes }) {
+  let response;
+  try {
+    response = await activeFetch(currentUrl.href, {
+      redirect: 'manual',
+      signal,
+      headers: { 'User-Agent': 'Papilot', Accept: 'application/octet-stream' },
+    });
+  } catch (error) {
+    if (signal.aborted && signal.reason instanceof Error) throw signal.reason;
+    throw error;
+  }
+
+  const status = response.status;
+  const location = response.headers?.get?.('location') ?? null;
+  if (status >= 300 && status < 400 && location) {
+    await response.body?.cancel?.().catch(() => {});
+    return { redirect: parseRedirectUrl(location, currentUrl) };
+  }
+  if (!response.ok) {
+    await response.body?.cancel?.().catch(() => {});
+    throw codedError('CLOUDFLARED_HTTP_ERROR', `Could not download cloudflared (${status}).`, { status });
+  }
+  const declaredLength = Number(response.headers?.get?.('content-length') || 0);
+  if (Number.isFinite(declaredLength) && declaredLength > maxBytes) {
+    await response.body?.cancel?.().catch(() => {});
+    throw codedError('CLOUDFLARED_TOO_LARGE', 'Downloaded cloudflared binary exceeded the maximum allowed size.');
+  }
+
+  if (response.body && typeof response.body.getReader === 'function') {
+    const reader = response.body.getReader();
+    const chunks = [];
+    let total = 0;
+    try {
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        const buf = Buffer.from(value.buffer, value.byteOffset, value.byteLength);
+        total += buf.length;
+        if (total > maxBytes) {
+          await reader.cancel().catch(() => {});
+          throw codedError('CLOUDFLARED_TOO_LARGE', 'Downloaded cloudflared binary exceeded the maximum allowed size.');
+        }
+        chunks.push(buf);
+      }
+      return { bytes: Buffer.concat(chunks) };
+    } catch (error) {
+      await reader.cancel().catch(() => {});
+      if (signal.aborted && signal.reason instanceof Error) throw signal.reason;
+      throw error;
+    }
+  }
+
+  const bytes = Buffer.from(await response.arrayBuffer());
+  if (bytes.length > maxBytes) {
+    throw codedError('CLOUDFLARED_TOO_LARGE', 'Downloaded cloudflared binary exceeded the maximum allowed size.');
+  }
+  return { bytes };
+}
+
+async function downloadHttpsAssetWithLimits({ initialUrl, env, fetcher, timeoutMs, maxBytes }) {
+  let currentUrl = new URL(initialUrl);
+  const controller = new AbortController();
+  const timeoutError = codedError(
+    'CLOUDFLARED_DOWNLOAD_TIMEOUT',
+    'Downloading cloudflared timed out. Check your connection or proxy settings and try again.',
+  );
+  const deadlineTimer = setTimeout(() => {
+    controller.abort(timeoutError);
+  }, timeoutMs);
+  deadlineTimer.unref?.();
+
+  const hasCustomFetcher = typeof fetcher === 'function' && fetcher !== fetch;
+  const activeFetch = fetcher ?? fetch;
+
+  try {
+    for (let hop = 0; hop <= MAX_CLOUDFLARED_REDIRECTS; hop++) {
+      if (controller.signal.aborted) throw controller.signal.reason;
+      if (currentUrl.protocol !== 'https:') {
+        throw codedError('CLOUDFLARED_INSECURE_REDIRECT', `Refusing non-HTTPS cloudflared redirect: ${currentUrl.protocol}`);
+      }
+      const proxy = hasCustomFetcher ? '' : resolveHttpsProxyForUrl(currentUrl.href, env);
+      const outcome = proxy
+        ? await fetchHopViaProxy({ currentUrl, proxy, signal: controller.signal, maxBytes })
+        : await fetchHopViaFetch({ currentUrl, activeFetch, signal: controller.signal, maxBytes });
+      if (outcome.redirect) {
+        currentUrl = outcome.redirect;
+        continue;
+      }
+      return outcome.bytes;
+    }
+    throw codedError('CLOUDFLARED_TOO_MANY_REDIRECTS', 'Could not download cloudflared: invalid download redirect.');
+  } finally {
+    clearTimeout(deadlineTimer);
+  }
 }
 
 function sha256Hex(bytes) {
@@ -162,10 +354,12 @@ export async function downloadCloudflaredAsset(options = {}) {
   const platform = options.platform ?? process.platform;
   const arch = options.arch ?? process.arch;
   const env = options.env ?? process.env;
+  const timeoutMs = options.timeoutMs ?? DEFAULT_CLOUDFLARED_TIMEOUT_MS;
+  const maxBytes = options.maxBytes ?? DEFAULT_CLOUDFLARED_MAX_BYTES;
   const key = `${platform}-${arch}`;
   const asset = CLOUDFLARED_RELEASE_ASSETS[key];
   if (!asset) {
-    throw new Error(`No pinned cloudflared release asset for ${key}.`);
+    throw codedError('CLOUDFLARED_UNSUPPORTED_PLATFORM', `No pinned cloudflared release asset for ${key}.`);
   }
 
   const cacheFile = options.cacheDir
@@ -182,21 +376,16 @@ export async function downloadCloudflaredAsset(options = {}) {
     }
   }
 
-  let bytes;
-  const hasCustomFetcher = typeof options.fetcher === 'function' && options.fetcher !== fetch;
-  if (!hasCustomFetcher && resolveHttpsProxyForUrl(asset.url, env)) {
-    bytes = await downloadHttpsWithProxy(asset.url, env);
-  } else {
-    const activeFetch = options.fetcher ?? fetch;
-    const response = await activeFetch(asset.url, { redirect: 'follow', signal: AbortSignal.timeout(DOWNLOAD_TIMEOUT_MS) });
-    if (!response.ok) {
-      throw new Error(`Could not download cloudflared (${response.status}).`);
-    }
-    bytes = Buffer.from(await response.arrayBuffer());
-  }
+  const bytes = await downloadHttpsAssetWithLimits({
+    initialUrl: asset.url,
+    env,
+    fetcher: options.fetcher,
+    timeoutMs,
+    maxBytes,
+  });
 
   if (sha256Hex(bytes) !== asset.sha256) {
-    throw Object.assign(new Error('Downloaded cloudflared checksum did not match the pinned release.'), { code: 'CLOUDFLARED_CHECKSUM_MISMATCH' });
+    throw codedError('CLOUDFLARED_CHECKSUM_MISMATCH', 'Downloaded cloudflared checksum did not match the pinned release.');
   }
   if (cacheFile) {
     try {
@@ -217,6 +406,8 @@ export async function installCloudflaredToPath(options) {
     cacheDir: options.cacheDir,
     fetcher: options.fetcher,
     env: options.env,
+    timeoutMs: options.timeoutMs,
+    maxBytes: options.maxBytes,
   });
 
   const binaryName = cloudflaredBinaryName(platform);
@@ -230,11 +421,11 @@ export async function installCloudflaredToPath(options) {
       fs.writeFileSync(archivePath, bytes);
       const extract = spawnSync(tarCommand(), ['-xzf', archivePath, '-C', tmpDir], { encoding: 'utf8', timeout: 30_000 });
       if (extract.status !== 0) {
-        throw new Error(`Could not extract cloudflared archive: ${extract.stderr || extract.stdout || 'tar failed'}`);
+        throw codedError('CLOUDFLARED_EXTRACT_FAILED', `Could not extract cloudflared archive: ${extract.stderr || extract.stdout || 'tar failed'}`);
       }
       extractedPath = path.join(tmpDir, binaryName);
       if (!fs.existsSync(extractedPath)) {
-        throw Object.assign(new Error('Extracted cloudflared archive did not contain the binary.'), { code: 'CLOUDFLARED_ARCHIVE_MISSING_BINARY' });
+        throw codedError('CLOUDFLARED_ARCHIVE_MISSING_BINARY', 'Extracted cloudflared archive did not contain the binary.');
       }
     } else {
       extractedPath = path.join(tmpDir, binaryName);

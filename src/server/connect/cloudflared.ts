@@ -1,7 +1,7 @@
-import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
+import type { ChildProcess } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
-import { findExecutable } from '../../../bin/agent-paths.mjs';
+import { findExecutable, spawnCommand, spawnSyncCommand } from '../../../bin/agent-paths.mjs';
 import {
   CLOUDFLARED_RELEASE_ASSETS,
   CLOUDFLARED_VERSION,
@@ -37,36 +37,72 @@ export interface TunnelSupervisor {
 const VERSION_PATTERN = /\b(\d{4}\.\d{1,2}\.\d+)\b/;
 const PROTOCOL_PATTERN = /\bprotocol=(quic|http2)\b/i;
 
-function probeVersion(executablePath: string): string | null {
+function inspectBinary(executablePath: string, env: NodeJS.ProcessEnv = process.env): { usable: true; version: string | null } | { usable: false; reason: string } {
+  let stat: fs.Stats;
   try {
-    const out = spawnSync(executablePath, ['--version'], { encoding: 'utf8', timeout: 5000, windowsHide: true });
-    if (out.status !== 0) return null;
+    stat = fs.statSync(executablePath);
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException)?.code;
+    return { usable: false, reason: code === 'ENOENT' ? 'does not exist' : (error instanceof Error ? error.message : String(error)) };
+  }
+  if (!stat.isFile()) {
+    return { usable: false, reason: 'is not a regular file' };
+  }
+  if (process.platform !== 'win32') {
+    try {
+      fs.accessSync(executablePath, fs.constants.X_OK);
+    } catch {
+      return { usable: false, reason: 'is not executable' };
+    }
+  }
+  try {
+    const out = spawnSyncCommand(executablePath, ['--version'], { encoding: 'utf8', timeout: 5000, windowsHide: true, env });
+    if (out.error) {
+      return { usable: false, reason: out.error.message };
+    }
+    if (out.status !== 0) {
+      return { usable: false, reason: `exited with status ${out.status ?? out.signal ?? 'unknown'}` };
+    }
     const text = `${out.stdout || ''} ${out.stderr || ''}`;
-    return VERSION_PATTERN.exec(text)?.[1] ?? null;
-  } catch {
-    return null;
+    return { usable: true, version: VERSION_PATTERN.exec(text)?.[1] ?? null };
+  } catch (error) {
+    return { usable: false, reason: error instanceof Error ? error.message : String(error) };
   }
 }
 
 export function resolveCloudflaredBinary(dataDir: string, env: NodeJS.ProcessEnv = process.env): CloudflaredBinaryStatus {
   const override = env.PAPILOT_CLOUDFLARED_PATH?.trim();
   if (override) {
-    if (fs.existsSync(override)) {
-      return { available: true, executablePath: override, source: 'override', version: probeVersion(override) };
+    const check = inspectBinary(override, env);
+    if (check.usable) {
+      return { available: true, executablePath: override, source: 'override', version: check.version };
     }
-    return { available: false, supported: true, reason: `PAPILOT_CLOUDFLARED_PATH does not exist: ${override}` };
+    return {
+      available: false,
+      supported: true,
+      reason: check.reason === 'does not exist'
+        ? `PAPILOT_CLOUDFLARED_PATH does not exist: ${override}`
+        : `PAPILOT_CLOUDFLARED_PATH is not usable (${check.reason}): ${override}`,
+    };
   }
   const managedPath = path.join(dataDir, 'connect', 'bin', cloudflaredBinaryName());
-  if (fs.existsSync(managedPath)) {
-    return { available: true, executablePath: managedPath, source: 'managed', version: probeVersion(managedPath) };
+  const managedCheck = inspectBinary(managedPath, env);
+  if (managedCheck.usable) {
+    return { available: true, executablePath: managedPath, source: 'managed', version: managedCheck.version };
   }
   const bundled = env.PAPILOT_BUNDLED_CLOUDFLARED_PATH?.trim();
-  if (bundled && fs.existsSync(bundled)) {
-    return { available: true, executablePath: bundled, source: 'bundled', version: probeVersion(bundled) };
+  if (bundled) {
+    const bundledCheck = inspectBinary(bundled, env);
+    if (bundledCheck.usable) {
+      return { available: true, executablePath: bundled, source: 'bundled', version: bundledCheck.version };
+    }
   }
-  const onPath = findExecutable('cloudflared');
+  const onPath = findExecutable('cloudflared', env);
   if (onPath) {
-    return { available: true, executablePath: onPath, source: 'path', version: probeVersion(onPath) };
+    const pathCheck = inspectBinary(onPath, env);
+    if (pathCheck.usable) {
+      return { available: true, executablePath: onPath, source: 'path', version: pathCheck.version };
+    }
   }
   const key = `${process.platform}-${process.arch}`;
   const supported = Boolean(CLOUDFLARED_RELEASE_ASSETS[key]);
@@ -81,6 +117,7 @@ export async function installCloudflaredBinary(
   dataDir: string,
   fetcher: typeof fetch = fetch,
   env: NodeJS.ProcessEnv = process.env,
+  options?: { timeoutMs?: number; maxBytes?: number },
 ): Promise<CloudflaredBinaryStatus> {
   const targetPath = path.join(dataDir, 'connect', 'bin', cloudflaredBinaryName());
   try {
@@ -89,14 +126,25 @@ export async function installCloudflaredBinary(
       dirMode: 0o700,
       fetcher,
       env,
+      timeoutMs: options?.timeoutMs,
+      maxBytes: options?.maxBytes,
     });
   } catch (error) {
-    const code = (error as { code?: string } | null)?.code;
+    const code = (error as { code?: string; status?: number } | null)?.code;
     if (code === 'CLOUDFLARED_CHECKSUM_MISMATCH') {
       throw new Error('Downloaded cloudflared checksum did not match the pinned release.');
     }
     if (code === 'CLOUDFLARED_ARCHIVE_MISSING_BINARY') {
       throw new Error('Extracted cloudflared archive did not contain the binary.');
+    }
+    if (code === 'CLOUDFLARED_DOWNLOAD_TIMEOUT') {
+      throw new Error('Downloading cloudflared timed out. Check your connection or proxy settings and try again.');
+    }
+    if (code === 'CLOUDFLARED_INVALID_REDIRECT' || code === 'CLOUDFLARED_INSECURE_REDIRECT' || code === 'CLOUDFLARED_TOO_MANY_REDIRECTS') {
+      throw new Error('Could not download cloudflared: invalid download redirect.');
+    }
+    if (code === 'CLOUDFLARED_TOO_LARGE') {
+      throw new Error('Downloaded cloudflared binary exceeded the maximum allowed size.');
     }
     throw error;
   }
@@ -280,7 +328,7 @@ export class CloudflaredSupervisor implements TunnelSupervisor {
 
     let child: ChildProcess;
     try {
-      child = spawn(binary.executablePath, args, { env, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
+      child = spawnCommand(binary.executablePath, args, { env, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
     } catch (error) {
       this.state = 'error';
       this.lastError = error instanceof Error ? error.message : String(error);

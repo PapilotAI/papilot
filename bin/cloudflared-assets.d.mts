@@ -1,4 +1,7 @@
 export declare const CLOUDFLARED_VERSION: string;
+export declare const DEFAULT_CLOUDFLARED_MAX_BYTES: number;
+export declare const DEFAULT_CLOUDFLARED_TIMEOUT_MS: number;
+export declare const MAX_CLOUDFLARED_REDIRECTS: number;
 
 export interface CloudflaredReleaseAsset {
   url: string;
@@ -18,6 +21,8 @@ export declare function downloadCloudflaredAsset(options?: {
   cacheDir?: string;
   fetcher?: typeof fetch;
   env?: NodeJS.ProcessEnv;
+  timeoutMs?: number;
+  maxBytes?: number;
 }): Promise<{ asset: CloudflaredReleaseAsset; bytes: Buffer; fromCache: boolean }>;
 
 export declare function installCloudflaredToPath(options: {
@@ -28,4 +33,6 @@ export declare function installCloudflaredToPath(options: {
   dirMode?: number;
   fetcher?: typeof fetch;
   env?: NodeJS.ProcessEnv;
+  timeoutMs?: number;
+  maxBytes?: number;
 }): Promise<{ targetPath: string; version: string; fromCache: boolean }>;
