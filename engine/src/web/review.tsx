@@ -897,12 +897,6 @@ export function ReviewApp({
   useEffect(() => {
     if (changes) document.documentElement.dataset.mode = "changes";
   }, [changes]);
-  // The host reads which round is shown, to find a change by its number.
-  useEffect(() => {
-    if (!detail) return;
-    document.documentElement.dataset.round = String(detail.round);
-    return () => { delete document.documentElement.dataset.round; };
-  }, [detail?.round]);
   useEffect(() => {
     if (!toast) return;
     const timer = setTimeout(() => setToast(""), 6000);

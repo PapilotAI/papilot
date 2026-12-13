@@ -249,8 +249,6 @@ test("side by side shows both versions' whole pages, paired with a blank page, a
     await page.locator('.paper .change[data-stop="0"]').getByRole("button", { name: "Comment", exact: true }).click();
     const stackedQuote = await page.evaluate(() => (window as unknown as { commented: { whole: { quote: string } } }).commented.whole.quote);
     expect(stackedQuote).toContain("NEW wording");
-    // The host finds a change by number only on the round shown.
-    await expect(page.locator("html")).toHaveAttribute("data-round", /^\d+$/);
     // A review that stays stacked never asks for the old version.
     await expect.poll(() => page.locator(".paper-page canvas").count()).toBeGreaterThan(0);
     expect(oldRequests).toBe(0);

@@ -302,17 +302,10 @@ export function ReviewNotes({ doc, task, onComment, railSlot }: { railSlot: HTML
   const jumped = useRef<unknown>(null);
   useEffect(() => {
     const focus = draft.reveal; if (!focus || !doc || jumped.current === focus) return;
-    // A comment on a whole change made without its card (side by side) has
-    // no strip: while the review shows its round, it shows its change wherever
-    // the view places it, and only at once, so a later page turn does not jump.
-    const stripless = !focus.note.strip;
-    if (stripless) jumped.current = focus;
-    const target = stripless
-      ? focus.note.stop !== undefined && String(focus.note.round) === doc.documentElement.dataset.round ? doc.querySelector<HTMLElement>(`[data-stop="${focus.note.stop}"]`) : null
-      : layers.find(layer => layer.key === focus.note.strip)?.strip;
-    if (target) {
-      target.scrollIntoView({ block: 'center' });
-      target.animate([{ outline: '2px solid var(--primary)' }, { outline: '2px solid transparent' }], { duration: 1500 });
+    const layer = layers.find(layer => layer.key === focus.note.strip);
+    if (layer) {
+      layer.strip.scrollIntoView({ block: 'center' });
+      layer.strip.animate([{ outline: '2px solid var(--primary)' }, { outline: '2px solid transparent' }], { duration: 1500 });
       jumped.current = focus;
     }
   }, [draft.reveal, layers, doc]);
