@@ -46,6 +46,10 @@ const reportB = {
   citations: [],
 };
 let forgetGate = null, releaseForget = null, forgetShouldFail = false;
+let checkGate = null, releaseCheck = null, checkShouldFail = false;
+let copyGate = null, releaseCopy = null, manuscriptBGate = null, releaseManuscriptB = null;
+let stalePaperManuscriptRequests = 0;
+const reviewNote = { id: 'rev-note-1', projectId: 'paper', key: 'rev-key', page: 0, rect: [0.1, 0.1, 0.4, 0.14], rects: [[0.1, 0.1, 0.4, 0.14]], quote: 'Outline', comment: 'Clarify claim', source: null, createdAt: 1, aiReview: { taskId: 'review-a', agent: 'codex' } };
 const checks = [], shows = [], searches = [], uploads = [], removals = [], forgotten = [], errors = [], keys = [], switched = [], looks = [], located = [];
 let quickModel = { agent: 'deepseek', model: 'deepseek/deepseek-v4.1-flash-ultrafast', effort: null };
 fs.mkdirSync('test-results', { recursive: true });
@@ -84,11 +88,20 @@ try {
     if (url.pathname === '/api/citation-checks' && request.method() === 'POST') {
       const body = request.postDataJSON();
       checks.push(body);
+      if (checkGate) await checkGate;
+      if (checkShouldFail) return route.fulfill({ status: 400, json: { error: 'Paper A citation check failed' } });
       const task = { id: body.id, projectId: 'paper', name: 'c-' + body.id, title: body.title, titleSource: 'prompt', instructions: '', mode: 'citations', worktree: '', threadId: null, turnId: null, model: null, status: 'idle', createdAt: 5, updatedAt: 5, feedbackCursor: 0, error: null, review: null,
         citationCheck: { show: false, state: { running: false, stopping: false, done: 1, total: 1, failed: 0, model: 'DeepSeek V4.1 Flash UltraFast', error: null, finishedAt: 6 } } };
       state.tasks = [task];
       report.citations[1].findings.knuth = { verdict: 'partial', note: 'The book breaks lines optimally but says nothing of linear values.', evidence: supported.evidence, pdf: hash, checkedAt: 7, by: 'DeepSeek V4.1 Flash UltraFast', task: body.id };
       return route.fulfill({ json: task });
+    }
+    if (url.pathname === '/api/tasks/review-a/ai-review') return route.fulfill({ json: { key: 'rev-key', notes: [reviewNote] } });
+    if (url.pathname === '/api/tasks/review-a/ai-review/pdf') return route.fulfill({ contentType: 'application/pdf', body: fs.readFileSync('tests/fixtures/outline.pdf') });
+    if (url.pathname === '/api/tasks/review-a/ai-review/words') return route.fulfill({ json: { page: Number(url.searchParams.get('page') || 0), words: [] } });
+    if (url.pathname === '/api/tasks/review-a/ai-review/rev-note-1/copy' && request.method() === 'POST') {
+      if (copyGate) await copyGate;
+      return route.fulfill({ json: { note: { ...reviewNote, aiReview: { ...reviewNote.aiReview, copiedTo: 'copied-1' } } } });
     }
     if (/^\/api\/tasks\/[^/]+\/citations\/show$/.test(url.pathname) && request.method() === 'POST') {
       shows.push(request.postDataJSON().show);
@@ -118,6 +131,14 @@ try {
     if (url.pathname === '/api/updates') return route.fulfill({ json: { currentVersion: state.version, latestVersion: state.version, phase: 'idle' } });
     if (url.pathname === '/api/events') return route.fulfill({ contentType: 'text/event-stream', body: ': fixture\n\n' });
     if (url.pathname.endsWith('/skills')) return route.fulfill({ json: { skills: [] } });
+    if (url.pathname === '/api/projects/paper-b/manuscript') {
+      if (manuscriptBGate) await manuscriptBGate;
+      return route.fulfill({ json: { git, build: { status: 'failed', error: 'Second paper preview ready' }, annotations: [] } });
+    }
+    if (url.pathname === '/api/projects/paper/manuscript') {
+      if (manuscriptBGate) stalePaperManuscriptRequests++;
+      return route.fulfill({ json: { git, build: { status: 'failed', error: 'Fixture preview' }, annotations: [] } });
+    }
     if (url.pathname.endsWith('/manuscript')) return route.fulfill({ json: { git, build: { status: 'failed', error: 'Fixture preview' }, annotations: [] } });
     if (url.pathname.endsWith('/git')) return route.fulfill({ json: git });
     return route.fulfill({ json: {} });
@@ -392,9 +413,92 @@ try {
     assert.equal(await panel.getByRole('alert').count(), 0, 'stale error from previous paper must not appear on second paper');
     assert.equal(await panel.locator('.inline-error').count(), 0, 'stale inline error must not appear on second paper');
   }
+  // Citation-check completion and error reporting must stay scoped to the
+  // navigation session that started the check (A -> B error leak, and A -> B -> A manuscript takeover).
+  quickModel = { agent: 'deepseek', model: 'deepseek/deepseek-v4.1-flash-ultrafast', effort: null };
+  state.runtimes.deepseek = { ...state.runtime, authenticated: true };
+  // 1) Failed check started in paper A must not display its error toast on paper B.
+  checkShouldFail = true;
+  await page.evaluate(() => localStorage.setItem('papilot:project', 'paper'));
+  await page.reload();
+  await openLibrary();
+  await panel.getByRole('heading', { name: '2 cited works', exact: true }).waitFor();
+  checkGate = new Promise(resolve => { releaseCheck = resolve; });
+  let checkReq = page.waitForRequest(req => new URL(req.url()).pathname === '/api/citation-checks');
+  let checkRes = page.waitForResponse(res => new URL(res.url()).pathname === '/api/citation-checks');
+  await page.getByRole('button', { name: 'Check citations', exact: true }).click();
+  await checkReq;
+  await page.getByRole('button', { name: 'Document: Fixture paper' }).click();
+  await page.getByRole('menuitemradio', { name: 'Second paper', exact: true }).click();
+  await openLibrary();
+  await panel.getByRole('heading', { name: '1 cited work', exact: true }).waitFor();
+  checkGate = null;
+  releaseCheck();
+  await (await checkRes).finished();
+  await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  assert.equal(await page.locator('.toast[role="alert"]').count(), 0, 'failed citation check from paper A must not show a toast on paper B');
+
+  // 2) Delayed successful check started in paper A library must not hijack
+  //    navigation after returning via A -> B -> A's manuscript.
+  checkShouldFail = false;
+  state.tasks = [];
+  await page.evaluate(() => localStorage.setItem('papilot:project', 'paper'));
+  await page.reload();
+  await openLibrary();
+  await panel.getByRole('heading', { name: '2 cited works', exact: true }).waitFor();
+  checkGate = new Promise(resolve => { releaseCheck = resolve; });
+  checkReq = page.waitForRequest(req => new URL(req.url()).pathname === '/api/citation-checks');
+  checkRes = page.waitForResponse(res => new URL(res.url()).pathname === '/api/citation-checks');
+  await page.getByRole('button', { name: 'Check citations', exact: true }).click();
+  await checkReq;
+  await page.getByRole('button', { name: 'Document: Fixture paper' }).click();
+  await page.getByRole('menuitemradio', { name: 'Second paper', exact: true }).click();
+  await page.getByRole('button', { name: 'Document: Second paper' }).click();
+  await page.getByRole('menuitemradio', { name: 'Fixture paper', exact: true }).click();
+  await page.locator('.sidebar .manuscript-link').click();
+  await page.locator('.manuscript').waitFor();
+  checkGate = null;
+  releaseCheck();
+  await (await checkRes).finished();
+  await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  assert.equal(await page.locator('.citation-check-view').count(), 0, 'delayed citation check must not take over manuscript after A -> B -> A navigation');
+
+  // A delayed "Keep on manuscript" from paper A after switching to paper B
+  // must not increment manuscriptRequest and discard paper B's only load.
+  state.tasks = [{ id: 'review-a', projectId: 'paper', name: 'review-a', title: 'Review paper A', titleSource: 'prompt', instructions: '', mode: 'review', status: 'reviewing', worktree: '', threadId: null, turnId: null, model: null, aiReview: { key: 'rev-key', notes: 1 }, createdAt: 8, updatedAt: 8, feedbackCursor: 0, error: null, review: { state: 'done', round: null, counts: {}, files: [], unsent: 0, comments: 0 } }];
+  await page.evaluate(() => localStorage.setItem('papilot:project', 'paper'));
+  await page.reload();
+  await page.locator('#task-sidebar .task-link', { hasText: 'Review paper A' }).click();
+  await page.getByRole('button', { name: 'AI suggestions', exact: true }).click();
+  copyGate = new Promise(resolve => { releaseCopy = resolve; });
+  const copyReq = page.waitForRequest(req => new URL(req.url()).pathname === '/api/tasks/review-a/ai-review/rev-note-1/copy');
+  const copyRes = page.waitForResponse(res => new URL(res.url()).pathname === '/api/tasks/review-a/ai-review/rev-note-1/copy');
+  await page.getByRole('dialog', { name: 'AI suggestion 1', exact: true }).getByRole('button', { name: 'Keep on manuscript', exact: true }).click();
+  await copyReq;
+  manuscriptBGate = new Promise(resolve => { releaseManuscriptB = resolve; });
+  stalePaperManuscriptRequests = 0;
+  const manuscriptBReq = page.waitForRequest(req => new URL(req.url()).pathname === '/api/projects/paper-b/manuscript');
+  const manuscriptBRes = page.waitForResponse(res => new URL(res.url()).pathname === '/api/projects/paper-b/manuscript');
+  await page.getByRole('button', { name: 'Document: Fixture paper' }).click();
+  await page.getByRole('menuitemradio', { name: 'Second paper', exact: true }).click();
+  await manuscriptBReq;
+  // Release paper A's copy response while paper B's manuscript load is still in flight.
+  copyGate = null;
+  releaseCopy();
+  await (await copyRes).finished();
+  await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  assert.equal(stalePaperManuscriptRequests, 0, 'stale onCopied for paper A must not issue a manuscript load after switching to paper B');
+  manuscriptBGate = null;
+  releaseManuscriptB();
+  await (await manuscriptBRes).finished();
+  await page.getByText('Second paper preview ready', { exact: true }).waitFor({ timeout: 2000 });
+
   assert.deepEqual(errors, []);
 } finally {
   releaseForget?.();
+  releaseCheck?.();
+  releaseCopy?.();
+  releaseManuscriptB?.();
   await browser.close();
   await server.close();
 }

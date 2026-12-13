@@ -1190,17 +1190,22 @@ function App() {
   // else the default model; its page offers another model to check again.
   const startCheck = async () => {
     if (!project) return;
-    const target = project.id;
-    const id = crypto.randomUUID?.() || Array.from(crypto.getRandomValues(new Uint8Array(16)), byte => byte.toString(16).padStart(2, '0')).join('');
-    const quick = await api<{ choice: ModelChoice | null }>('/quick-model').then(result => result.choice, () => null);
-    const fallback = readOnlyChoice(defaultSelection.agent);
-    const choice = quick ?? (fallback && { agent: fallback.agent, model: fallback.model || null, effort: null });
-    const runtime = choice && runtimes[choice.agent];
-    if (runtime?.supportsReadOnlyTasks === false) throw new Error(errorText('The selected agent does not support read-only tasks. Select another agent.'));
-    if (!choice || runtime?.hidden || runtime?.installed === false || (runtime?.connected && !runtime.authenticated)) throw new Error(errorText(noReadOnlyAgent));
-    await api('/citation-checks', { id, projectId: target, agent: choice.agent, model: choice.model, effort: choice.effort, title: t('Check citations') });
-    await refresh(true);
-    if (currentProjectRef.current === target) { setSelected(id); setSidebar(false); }
+    const target = project.id, context = switchContext.current;
+    try {
+      const id = crypto.randomUUID?.() || Array.from(crypto.getRandomValues(new Uint8Array(16)), byte => byte.toString(16).padStart(2, '0')).join('');
+      const quick = await api<{ choice: ModelChoice | null }>('/quick-model').then(result => result.choice, () => null);
+      if (switchContext.current !== context) return;
+      const fallback = readOnlyChoice(defaultSelection.agent);
+      const choice = quick ?? (fallback && { agent: fallback.agent, model: fallback.model || null, effort: null });
+      const runtime = choice && runtimes[choice.agent];
+      if (runtime?.supportsReadOnlyTasks === false) throw new Error(errorText('The selected agent does not support read-only tasks. Select another agent.'));
+      if (!choice || runtime?.hidden || runtime?.installed === false || (runtime?.connected && !runtime.authenticated)) throw new Error(errorText(noReadOnlyAgent));
+      await api('/citation-checks', { id, projectId: target, agent: choice.agent, model: choice.model, effort: choice.effort, title: t('Check citations') });
+      await refresh(true);
+      if (switchContext.current === context) { setSelected(id); setSidebar(false); }
+    } catch (error) {
+      if (switchContext.current === context) reportError(error);
+    }
   };
   // Without a task, the main area shows the manuscript or a tool from the
   // sidebar's Tools menu, such as the reference check.
@@ -1909,6 +1914,9 @@ function App() {
   }
   const [sourceBuilding, setSourceBuilding] = useState(false);
   const loadManuscript = useCallback(async (projectId: string, rebuild = false) => {
+    // Ignore stale loads for a paper that is no longer active so they cannot
+    // supersede the active paper's in-flight manuscript request.
+    if (currentProjectRef.current !== projectId) return;
     // A background read must not replace the result of an in-flight compile.
     if (manuscriptBuildRequests.current.has(projectId)) return;
     const request = ++manuscriptRequest.current;
@@ -2900,7 +2908,7 @@ function App() {
       })} onChangeResolver={state?.host && state?.allowedAgents?.length === 1 ? undefined : () => setSettings('git-conflicts')} messageWriter={commitWriter} tasks={state?.tasks.filter(task => task.projectId === project.id) || []} onOpenTask={id => { setSelected(id); setSidebar(false); }}/>
       : libraryOpen && project ? <section className="library-page" aria-label={t('Library')}>
           <header className="library-page-head"><h2>{t('Library')}</h2><span>{project.name}</span></header>
-          <LibraryPanel key={project.id} projectId={project.id} place={'library:' + project.id} data={library} onInvestigate={draftInvestigation} onCheck={isPlayground ? undefined : () => void startCheck().catch(reportError)} focus={libraryFocus} onFocused={() => setLibraryFocus(null)} onShowInPaper={use => { setEvidenceFocus({ id: use.sentenceId, at: Date.now() }); setSelected(''); setPage('manuscript'); }}/>
+          <LibraryPanel key={project.id} projectId={project.id} place={'library:' + project.id} data={library} onInvestigate={draftInvestigation} onCheck={isPlayground ? undefined : () => void startCheck()} focus={libraryFocus} onFocused={() => setLibraryFocus(null)} onShowInPaper={use => { setEvidenceFocus({ id: use.sentenceId, at: Date.now() }); setSelected(''); setPage('manuscript'); }}/>
         </section>
       : !state ? <div className="home"><div className="home-inner"><div className="home-mark"><span className="spinner"/></div><h1>{t('Opening your workspace')}</h1><p className="home-copy" role="status">{remoteOffline ? (remoteOffline.label ? t('Could not reach {label}.', { label: remoteOffline.label }) : t('Could not reach this computer.')) : (connectionError || t('Connecting to your documents and tasks…'))}</p>{(connectionError || remoteOffline) && <div className="home-paper-actions">{remoteOffline && <button className="button primary" onClick={() => void switchToLocalComputer()}>{t('Back to this computer')}</button>}<button className="button secondary" onClick={() => void refresh(true)}>{t('Retry connection')}</button></div>}</div></div>
       : <div className="home"><div className="home-inner"><PapilotMark size={52} className="home-logo"/><h1>{t('Add your first document')}</h1><div className="home-paper-actions"><button className="button primary" onClick={createProject}><Icon name="plus" size={16}/>{t('New document')}</button><button className="button secondary" onClick={importProject}><Icon name="download" size={16}/>{t('Import or open')}</button></div>{overleafEntry && <div className="home-integrations">{overleafEntry}</div>}</div></div>}

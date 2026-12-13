@@ -45,8 +45,15 @@ function clearDraft(project: string, file: string) {
   browserStorage.removeItem(key);
   memoryDrafts.delete(key);
 }
-function keepDraft(project: string, file: SourceFile, text: string) {
+function hasNewerDraft(key: string, revision: string, at: number) {
+  try {
+    const draft = JSON.parse(browserStorage.getItem(key) || 'null');
+    return Boolean(draft && draft.revision === revision && typeof draft.at === 'number' && draft.at > at);
+  } catch { return false; }
+}
+function keepDraft(project: string, file: SourceFile, text: string, at = Date.now()) {
   const key = draftKey(project, file.file);
+  if (hasNewerDraft(key, file.revision, at)) return;
   if (text === file.text) { clearDraft(project, file.file); return; }
   if (text.length > DRAFT_SIZE) {
     browserStorage.removeItem(key);
@@ -59,7 +66,7 @@ function keepDraft(project: string, file: SourceFile, text: string) {
     return;
   }
   memoryDrafts.delete(key);
-  browserStorage.setItem(key, JSON.stringify({ revision: file.revision, text, at: Date.now() }));
+  browserStorage.setItem(key, JSON.stringify({ revision: file.revision, text, at }));
   const kept = browserStorage.keys().filter(name => name.startsWith(draftPrefix(project))).map(name => {
     try { return { name, at: Number(JSON.parse(browserStorage.getItem(name) || '{}').at) || 0 }; } catch { return { name, at: 0 }; }
   }).sort((a, b) => b.at - a.at);
@@ -157,6 +164,10 @@ export function useSourceEdit({ api, projectId, taskId, version, build, head, pd
   const request = useRef(0), saving = useRef(false), shownBuild = useRef(build); shownBuild.current = build;
   // Set while a kept draft is put back into the editor.
   const restoring = useRef(false);
+  // Whether this editor holds local edits for the shown file not yet flushed to
+  // storage, and when the latest local edit happened so untouched or stale tabs
+  // never clear or overwrite another tab's draft.
+  const draftPending = useRef(false), draftEditedAt = useRef(0);
   // Counts the author's edits, so that an answer about the text as it was
   // can tell it came too late.
   const edits = useRef(0);
@@ -209,7 +220,7 @@ export function useSourceEdit({ api, projectId, taskId, version, build, head, pd
     // Flush any pending typing frame and draft before the host unmounts or closes.
     if (!element) {
       actions.current.flushDraft();
-      queueMicrotask(() => { if (!host.current) { editor.current?.destroy(); editor.current = null; shown.current = null; } });
+      queueMicrotask(() => { if (!host.current) { editor.current?.destroy(); editor.current = null; shown.current = null; draftPending.current = false; } });
       return;
     }
     if (editor.current) { actions.current.settleTyping(); editor.current.attach(element); return; }
@@ -235,10 +246,14 @@ export function useSourceEdit({ api, projectId, taskId, version, build, head, pd
       typing.current.window?.cancelAnimationFrame(typing.current.frame);
       clearTimeout(typing.current.wait);
       typing.current.pending = undefined;
-      // Another file keeps the draft of the one it replaces.
+      // Another file keeps the draft of the one it replaces, when this editor edited it.
       if (held && (held.file !== file.file || shownScope.current !== scope)) {
         clearTimeout(typing.current.timer);
-        keepDraft(shownScope.current, held, view.text);
+        typing.current.timer = undefined;
+        if (draftPending.current) {
+          keepDraft(shownScope.current, held, view.text, draftEditedAt.current);
+          draftPending.current = false;
+        }
       }
       // A kept draft comes back as one edit over the file on disk, which ⌘Z undoes.
       const draft = held?.file === file.file && shownScope.current === scope ? null : readDraft(scope, file);
@@ -247,6 +262,7 @@ export function useSourceEdit({ api, projectId, taskId, version, build, head, pd
         restoring.current = true;
         try { view.replace(draft); } finally { restoring.current = false; }
       }
+      draftPending.current = false;
     } else if (held.base !== file.base) view.setBase(file.base);
     shown.current = file;
     shownScope.current = scope;
@@ -416,15 +432,21 @@ export function useSourceEdit({ api, projectId, taskId, version, build, head, pd
     clearTimeout(typing.current.timer);
     typing.current.timer = undefined;
     const view = editor.current, file = shown.current;
-    if (view && file) keepDraft(shownScope.current, file, view.text);
+    if (view && file && draftPending.current) {
+      keepDraft(shownScope.current, file, view.text, draftEditedAt.current);
+      draftPending.current = false;
+    }
   };
   actions.current.settleTyping = settleTyping;
   actions.current.flushDraft = flushDraft;
   actions.current.typed = () => {
-    // The passage stops standing out on the PDF, as it does in the editor;
-    // a draft coming back is not the author typing.
-    if (!restoring.current) edits.current++;
-    if (!restoring.current && latest.current?.anchor?.marks.length) update(value => value.anchor ? { ...value, anchor: { ...value.anchor, marks: [] } } : value);
+    // A draft coming back is not the author typing; sync() already updates dirty state.
+    if (restoring.current) return;
+    edits.current++;
+    draftPending.current = true;
+    draftEditedAt.current = Date.now();
+    // The passage stops standing out on the PDF, as it does in the editor.
+    if (latest.current?.anchor?.marks.length) update(value => value.anchor ? { ...value, anchor: { ...value.anchor, marks: [] } } : value);
     typing.current.window?.cancelAnimationFrame(typing.current.frame); clearTimeout(typing.current.wait);
     // The next frame of a window that paints: the editor's own, this one while
     // that is minimized or hidden, or a moment later when neither paints.
@@ -432,15 +454,19 @@ export function useSourceEdit({ api, projectId, taskId, version, build, head, pd
     const frames = typing.current.window = !own.document.hidden ? own : !document.hidden ? window : undefined;
     const settle = () => {
       typing.current.pending = undefined;
-      const view = editor.current, file = latest.current?.file;
+      const view = editor.current, file = shown.current;
       if (!view || !file) return;
-      const text = view.text, targetScope = shownScope.current;
+      const text = view.text, targetScope = shownScope.current, editedAt = draftEditedAt.current;
       setDirty(text !== file.text);
       syncDraft(file.file, text, text !== file.text);
       if (latest.current?.error) update(value => ({ ...value, error: undefined }));
       clearTimeout(typing.current.timer);
       typing.current.timer = setTimeout(() => {
-        if (shown.current?.file === file.file && shownScope.current === targetScope) keepDraft(targetScope, file, text);
+        typing.current.timer = undefined;
+        if (shown.current?.file === file.file && shownScope.current === targetScope && draftPending.current) {
+          keepDraft(targetScope, file, text, editedAt);
+          draftPending.current = false;
+        }
       }, 400);
     };
     typing.current.pending = settle;
@@ -495,7 +521,16 @@ export function useSourceEdit({ api, projectId, taskId, version, build, head, pd
       // same task or paper. After a switch, another task's file of the same
       // name and revision must keep its own text.
       const here = currentScope.current === scope;
-      if (here && shown.current?.file === saved.file) { clearTimeout(typing.current.timer); shown.current = saved; shownScope.current = scope; }
+      if (here && shown.current?.file === saved.file) {
+        typing.current.window?.cancelAnimationFrame(typing.current.frame);
+        clearTimeout(typing.current.wait);
+        typing.current.pending = undefined;
+        clearTimeout(typing.current.timer);
+        typing.current.timer = undefined;
+        draftPending.current = false;
+        shown.current = saved;
+        shownScope.current = scope;
+      }
       update(value => ({ ...value, saving: false, ...(compile && here ? { compile } : {}), ...(here && value.file?.file === saved.file && (request.current === owner || value.file.revision === file.revision) ? { file: saved } : {}) }));
       // Trigger an immediate manuscript refresh so saves made from a task or
       // pop-out window track compilation without waiting for SSE.
@@ -512,7 +547,12 @@ export function useSourceEdit({ api, projectId, taskId, version, build, head, pd
     try {
       const file = await read(current.file);
       if (request.current !== owner || currentScope.current !== scope) return;
+      typing.current.window?.cancelAnimationFrame(typing.current.frame);
+      clearTimeout(typing.current.wait);
+      typing.current.pending = undefined;
       clearTimeout(typing.current.timer);
+      typing.current.timer = undefined;
+      draftPending.current = false;
       clearDraft(scope, current.file);
       shown.current = null;
       settle(value => ({ ...value, error: undefined, file }));
@@ -540,17 +580,18 @@ export function useSourceEdit({ api, projectId, taskId, version, build, head, pd
   // Follow the build of the last save. It succeeded when its tree compiled,
   // or a newer working tree did: one built after the save began, never the
   // build shown before it or a late answer about one, whose status may still
-  // say current. It failed when its own tree did not compile.
+  // say current. It failed when its own tree or a newer build did not compile.
   useEffect(() => {
     const compile = latest.current?.compile;
     if (!compile || compile.state !== 'building' || !build || build.status === 'building') return;
     const ours = build.tree === compile.tree;
     const newerReady = build.status === 'ready' && Boolean(build.current) && (build.builtAt ?? 0) >= compile.since;
+    const newerFailure = build.status === 'failed' && (build.failureId ? build.failureId !== compile.beforeFailure : Boolean(build.tree) && build.tree !== compile.before);
     if (build.status === 'ready' && (ours || (newerReady && build.tree !== compile.before)) && build.key) {
       void compiled(build.key, compile.tree);
     } else if (build.status === 'ready' && (ours || newerReady)) {
       update(value => value.compile?.tree === compile.tree ? { ...value, compile: undefined } : value);
-    } else if (build.status === 'failed' && (ours || (Boolean(build.tree) && build.tree !== compile.before && build.failureId !== compile.beforeFailure))) {
+    } else if (build.status === 'failed' && (ours || newerFailure)) {
       void failed(compile.tree);
     }
   }, [build?.status, build?.tree, build?.key, build?.current, build?.builtAt, build?.failureId, edit?.compile?.tree, edit?.compile?.since]);
