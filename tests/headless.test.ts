@@ -1,0 +1,656 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { generateKeyPairSync } from 'node:crypto';
+import { spawnSync } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import {
+  connectConfigPath,
+  DEFAULT_PROD_CLERK_PUBLISHABLE_KEY,
+  DEFAULT_PROD_OAUTH_CLIENT_ID,
+  DEFAULT_PROD_RELAY_URL,
+  isHeadlessEnvironment,
+  readConnectPublicConfig,
+  readEnvWithFilesAndData,
+  readPersistedConnectConfig,
+  resolveConnectConfigForCli,
+  writePersistedConnectConfig,
+} from '../src/server/connect/config.ts';
+import { runConnectCli } from '../src/server/connect/cli.ts';
+import { pickerCommands } from '../src/server/folder-picker.ts';
+import { serviceEnvironment } from '../src/server/service-environment.ts';
+import {
+  parseSystemdEnvFile,
+  parseSystemdUnit,
+  renderSystemdEnvFile,
+  renderSystemdUnit,
+  SYSTEMD_UNIT_NAME,
+  systemdEnvFilePath,
+  systemdUnitPath,
+} from '../src/server/service-systemd.ts';
+import { restartRelease } from '../src/server/update-worker.ts';
+
+const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+
+function makeTempDir(prefix: string): string {
+  return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+}
+
+function makeFakeJwt(sub: string): string {
+  const header = Buffer.from(JSON.stringify({ alg: 'RS256', typ: 'JWT' })).toString('base64url');
+  const payload = Buffer.from(JSON.stringify({ sub, iat: Math.floor(Date.now() / 1000) })).toString('base64url');
+  return `${header}.${payload}.sig`;
+}
+
+function makeMockCloudAndRelay(options?: {
+  pollSequence?: Array<{ status: number; body: Record<string, unknown> }>;
+  user?: { sub: string; name: string; email: string };
+  tunnelUrl?: string;
+}) {
+  const { publicKey } = generateKeyPairSync('ed25519');
+  const cloudMintPublicKey = publicKey.export({ type: 'spki', format: 'pem' }).toString();
+  const user = options?.user ?? { sub: 'user_headless_1', name: 'Ada Lovelace', email: 'ada@example.com' };
+  const tunnelUrl = options?.tunnelUrl ?? 'https://relay-123456789012.papilot.app';
+  const calls: Array<{ method: string; url: string; body?: string }> = [];
+  const polls = [...(options?.pollSequence ?? [
+    { status: 400, body: { error: 'authorization_pending' } },
+    { status: 400, body: { error: 'slow_down' } },
+    { status: 200, body: { access_token: makeFakeJwt(user.sub), refresh_token: 'rt_1', expires_in: 3600 } },
+  ])];
+  let linkedDescriptorLabel: string | null = null;
+
+  const fetcher: typeof fetch = async (input, init) => {
+    const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+    const method = (init?.method || 'GET').toUpperCase();
+    const body = typeof init?.body === 'string' ? init.body : undefined;
+    calls.push({ method, url, body });
+
+    if (url.endsWith('/oauth/device_authorization') && method === 'POST') {
+      return new Response(JSON.stringify({
+        device_code: 'dev_code_123',
+        user_code: 'ABCD-EFGH',
+        verification_uri: 'https://clerk.papilot.ai/device',
+        verification_uri_complete: 'https://clerk.papilot.ai/device?user_code=ABCD-EFGH',
+        expires_in: 600,
+        interval: 2,
+      }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+    }
+
+    if (url.endsWith('/oauth/token') && method === 'POST') {
+      const next = polls.shift() ?? { status: 400, body: { error: 'expired_token' } };
+      return new Response(JSON.stringify(next.body), {
+        status: next.status,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }
+
+    if (url.endsWith('/oauth/userinfo') && method === 'GET') {
+      return new Response(JSON.stringify(user), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }
+
+    if (url.endsWith('/oauth/token/revoke') && method === 'POST') {
+      return new Response(JSON.stringify({ ok: true }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }
+
+    if (url.endsWith('/v1/client/environment-link-challenges') && method === 'POST') {
+      return new Response(JSON.stringify({
+        challenge: makeFakeJwt('challenge'),
+        expiresAt: new Date(Date.now() + 300_000).toISOString(),
+      }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+    }
+
+    if (url.endsWith('/v1/client/environment-links') && method === 'POST') {
+      const parsed = body ? JSON.parse(body) as { proof?: string } : {};
+      const proofParts = (parsed.proof || '').split('.');
+      if (proofParts.length === 3) {
+        const claims = JSON.parse(Buffer.from(proofParts[1]!, 'base64url').toString('utf8')) as {
+          environmentId?: string;
+          descriptor?: { label?: string };
+        };
+        linkedDescriptorLabel = claims.descriptor?.label ?? null;
+        return new Response(JSON.stringify({
+          ok: true,
+          cloudUserId: user.sub,
+          environmentId: claims.environmentId || 'env_test',
+          endpoint: {
+            httpBaseUrl: tunnelUrl,
+            wsBaseUrl: tunnelUrl.replace(/^https:/, 'wss:'),
+            providerKind: 'cloudflare_tunnel',
+          },
+          endpointRuntime: {
+            providerKind: 'cloudflare_tunnel',
+            tunnelId: 'tun_test_1',
+            tunnelName: 'papilot-test',
+            connectorToken: 'eyJ0dW5uZWwiOiJ0ZXN0In0=',
+            hostname: new URL(tunnelUrl).hostname,
+          },
+          relayIssuer: DEFAULT_PROD_RELAY_URL,
+          environmentCredential: 'env_cred_1',
+          cloudMintPublicKey,
+        }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+      }
+      return new Response(JSON.stringify({ message: 'Missing proof' }), { status: 400 });
+    }
+
+    if (url.includes('/v1/client/environment-links/') && method === 'DELETE') {
+      return new Response(JSON.stringify({ ok: true }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }
+
+    if (url.includes('/tunnel/recovery')) {
+      return new Response(JSON.stringify({ ok: true }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }
+
+    return new Response(JSON.stringify({ error: `Unexpected request: ${method} ${url}` }), { status: 500 });
+  };
+
+  return { fetcher, calls, getLinkedLabel: () => linkedDescriptorLabel, tunnelUrl };
+}
+
+test('persisted Connect config honors precedence and default opt-in stays disabled', t => {
+  const root = makeTempDir('papilot-headless-root-');
+  const dataDir = makeTempDir('papilot-headless-data-');
+  t.after(() => {
+    fs.rmSync(root, { recursive: true, force: true });
+    fs.rmSync(dataDir, { recursive: true, force: true });
+  });
+
+  // Disabled by default when no env, dotenv, or persisted opt-in exists.
+  assert.equal(readConnectPublicConfig({}).enabled, false);
+  assert.equal(readPersistedConnectConfig(dataDir), null);
+  assert.equal(resolveConnectConfigForCli(root, dataDir, {}).config.enabled, false);
+
+  // Explicit CLI opt-in resolves default production Clerk + Relay config.
+  const prod = resolveConnectConfigForCli(root, dataDir, {}, { allowDefaultProd: true });
+  assert.equal(prod.config.enabled, true);
+  assert.equal(prod.config.clerkPublishableKey, DEFAULT_PROD_CLERK_PUBLISHABLE_KEY);
+  assert.equal(prod.config.clerkOAuthClientId, DEFAULT_PROD_OAUTH_CLIENT_ID);
+  assert.equal(prod.config.relayUrl, DEFAULT_PROD_RELAY_URL);
+
+  // Persisted config enables Connect when reading env+files+data.
+  writePersistedConnectConfig(dataDir, {
+    enabled: true,
+    label: 'gpu-node-1',
+    relayUrl: 'https://relay-persisted.example.com',
+  });
+  const fromPersisted = readEnvWithFilesAndData(root, dataDir, {});
+  assert.equal(fromPersisted.PAPILOT_CONNECT_LABEL, 'gpu-node-1');
+  assert.equal(fromPersisted.PAPILOT_RELAY_URL, 'https://relay-persisted.example.com');
+  assert.equal(fromPersisted.PAPILOT_CLERK_PUBLISHABLE_KEY, DEFAULT_PROD_CLERK_PUBLISHABLE_KEY);
+
+  // .env overrides persisted config, .env.local overrides .env, process.env overrides all.
+  fs.writeFileSync(path.join(root, '.env'), 'PAPILOT_CONNECT_LABEL=from-dotenv\nPAPILOT_RELAY_URL=https://relay-dotenv.example.com\n');
+  const fromDotEnv = readEnvWithFilesAndData(root, dataDir, {});
+  assert.equal(fromDotEnv.PAPILOT_CONNECT_LABEL, 'from-dotenv');
+  assert.equal(fromDotEnv.PAPILOT_RELAY_URL, 'https://relay-dotenv.example.com');
+
+  fs.writeFileSync(path.join(root, '.env.local'), 'PAPILOT_CONNECT_LABEL=from-dotenv-local\n');
+  const fromDotEnvLocal = readEnvWithFilesAndData(root, dataDir, {});
+  assert.equal(fromDotEnvLocal.PAPILOT_CONNECT_LABEL, 'from-dotenv-local');
+
+  const fromProcessEnv = readEnvWithFilesAndData(root, dataDir, { PAPILOT_CONNECT_LABEL: 'from-process-env' });
+  assert.equal(fromProcessEnv.PAPILOT_CONNECT_LABEL, 'from-process-env');
+
+  // Explicit staging publishable key must not inherit persisted prod relayUrl/OAuth client ID.
+  fs.rmSync(path.join(root, '.env'), { force: true });
+  fs.rmSync(path.join(root, '.env.local'), { force: true });
+  writePersistedConnectConfig(dataDir, {
+    enabled: true,
+    clerkPublishableKey: DEFAULT_PROD_CLERK_PUBLISHABLE_KEY,
+    relayUrl: DEFAULT_PROD_RELAY_URL,
+    clerkOAuthClientId: DEFAULT_PROD_OAUTH_CLIENT_ID,
+  });
+  const stagingKey = 'pk_test_' + Buffer.from('staging.clerk.accounts.dev$').toString('base64');
+  const stagingResolved = resolveConnectConfigForCli(root, dataDir, { PAPILOT_CLERK_PUBLISHABLE_KEY: stagingKey }, { allowDefaultProd: true });
+  assert.equal(stagingResolved.config.enabled, true);
+  assert.equal(stagingResolved.config.relayUrl, 'https://relay-staging.papilot.ai');
+  assert.equal(stagingResolved.config.clerkOAuthClientId, '');
+
+  // Explicit malformed publishable key must NOT silently fall back to prod defaults.
+  const invalidResolved = resolveConnectConfigForCli(root, dataDir, { PAPILOT_CLERK_PUBLISHABLE_KEY: 'not-a-valid-key' }, { allowDefaultProd: true });
+  assert.equal(invalidResolved.config.enabled, false);
+});
+
+test('isHeadlessEnvironment and folder picker honor explicit headless flag and displayless Linux', () => {
+  assert.equal(isHeadlessEnvironment({ PAPILOT_HEADLESS: '1' }, 'darwin'), true);
+  assert.equal(isHeadlessEnvironment({ PAPILOT_HEADLESS: '0' }, 'linux'), false);
+  assert.equal(isHeadlessEnvironment({ PAPILOT_DESKTOP: '1' }, 'linux'), false);
+  assert.equal(isHeadlessEnvironment({}, 'linux'), true);
+  assert.equal(isHeadlessEnvironment({ DISPLAY: ':0' }, 'linux'), false);
+  assert.equal(isHeadlessEnvironment({ WAYLAND_DISPLAY: 'wayland-0' }, 'linux'), false);
+  assert.equal(isHeadlessEnvironment({}, 'darwin'), false);
+  assert.equal(isHeadlessEnvironment({}, 'win32'), false);
+
+  assert.deepEqual(pickerCommands('darwin', { PAPILOT_HEADLESS: '1' }, 'Pick', '/tmp'), []);
+  assert.deepEqual(pickerCommands('win32', { PAPILOT_HEADLESS: '1' }, 'Pick', '/tmp'), []);
+  assert.deepEqual(pickerCommands('linux', { DISPLAY: ':0', PAPILOT_HEADLESS: '1' }, 'Pick', '/tmp'), []);
+});
+
+test('papilot connect CLI end-to-end: login, status, link, unlink, logout', async t => {
+  const root = makeTempDir('papilot-cli-root-');
+  const dataDir = makeTempDir('papilot-cli-data-');
+  t.after(() => {
+    fs.rmSync(root, { recursive: true, force: true });
+    fs.rmSync(dataDir, { recursive: true, force: true });
+  });
+
+  const mock = makeMockCloudAndRelay();
+  const sleptMs: number[] = [];
+  let cloudflaredInstalled = false;
+  let serverRunning = false;
+
+  const baseDeps = () => ({
+    root,
+    dataDir,
+    port: 7274,
+    version: '0.16.0',
+    env: {},
+    platform: 'linux' as NodeJS.Platform,
+    fetcher: mock.fetcher,
+    sleep: async (ms: number) => { sleptMs.push(ms); },
+    resolveCloudflared: () => cloudflaredInstalled
+      ? { available: true as const, executablePath: path.join(dataDir, 'connect/bin/cloudflared'), source: 'managed' as const, version: '2026.10.4' }
+      : { available: false as const, supported: true, reason: 'cloudflared is not installed yet.' },
+    installCloudflared: async () => {
+      cloudflaredInstalled = true;
+      return { available: true as const, executablePath: path.join(dataDir, 'connect/bin/cloudflared'), source: 'managed' as const, version: '2026.10.4' };
+    },
+    checkServerRunning: async () => serverRunning,
+  });
+
+  // 1. Initial status is disabled and signed out.
+  {
+    const out: string[] = [];
+    const code = await runConnectCli(['status', '--json'], { ...baseDeps(), stdout: l => out.push(l), stderr: () => {} });
+    assert.equal(code, 0);
+    const json = JSON.parse(out.join('\n')) as Record<string, unknown>;
+    assert.equal(json.enabled, false);
+    assert.equal(json.signedIn, false);
+    assert.equal(json.linked, false);
+  }
+
+  // 2. Login runs device flow (respecting slow_down), persists config, installs cloudflared, and links.
+  {
+    const out: string[] = [];
+    const err: string[] = [];
+    const code = await runConnectCli(['login', '--label', 'lab-gpu-1'], {
+      ...baseDeps(),
+      stdout: l => out.push(l),
+      stderr: l => err.push(l),
+    });
+    assert.equal(code, 0, err.join('\n'));
+    assert.deepEqual(sleptMs, [2000, 2000, 7000], 'Should respect initial interval and slow_down (+5s)');
+    assert.equal(cloudflaredInstalled, true);
+    assert.equal(mock.getLinkedLabel(), 'lab-gpu-1');
+    const output = out.join('\n');
+    assert.match(output, /ABCD-EFGH/);
+    assert.match(output, /Signed in as Ada Lovelace <ada@example\.com>/);
+    assert.match(output, /Linked "lab-gpu-1"/);
+    assert.match(output, /https:\/\/relay-123456789012\.papilot\.app/);
+    assert.match(output, /papilot --headless/);
+    assert.match(output, /papilot service install/);
+    const persisted = readPersistedConnectConfig(dataDir);
+    assert.equal(persisted?.enabled, true);
+    assert.equal(persisted?.label, 'lab-gpu-1');
+  }
+
+  // 3. Status reflects enabled, signed-in, linked, cloudflared, and running server.
+  {
+    serverRunning = true;
+    const out: string[] = [];
+    const code = await runConnectCli(['status', '--json'], { ...baseDeps(), stdout: l => out.push(l), stderr: () => {} });
+    assert.equal(code, 0);
+    const json = JSON.parse(out.join('\n')) as {
+      enabled: boolean;
+      signedIn: boolean;
+      linked: boolean;
+      label: string;
+      tunnelUrl: string;
+      localServer: { running: boolean; port: number };
+    };
+    assert.equal(json.enabled, true);
+    assert.equal(json.signedIn, true);
+    assert.equal(json.linked, true);
+    assert.equal(json.label, 'lab-gpu-1');
+    assert.equal(json.tunnelUrl, mock.tunnelUrl);
+    assert.equal(json.localServer.running, true);
+  }
+
+  // 4. Re-link with a new label updates persisted config and prints restart hint when server is running.
+  {
+    const out: string[] = [];
+    const err: string[] = [];
+    const code = await runConnectCli(['link', '--label', 'lab-gpu-2'], {
+      ...baseDeps(),
+      stdout: l => out.push(l),
+      stderr: l => err.push(l),
+    });
+    assert.equal(code, 0, err.join('\n'));
+    assert.equal(mock.getLinkedLabel(), 'lab-gpu-2');
+    assert.equal(readPersistedConnectConfig(dataDir)?.label, 'lab-gpu-2');
+    assert.match(out.join('\n'), /papilot service restart/);
+  }
+
+  // 5. Unlink removes link on Relay and locally while keeping the OAuth sign-in.
+  {
+    const out: string[] = [];
+    const err: string[] = [];
+    const code = await runConnectCli(['unlink'], { ...baseDeps(), stdout: l => out.push(l), stderr: l => err.push(l) });
+    assert.equal(code, 0, err.join('\n'));
+    assert.ok(mock.calls.some(c => c.method === 'DELETE' && c.url.includes('/v1/client/environment-links/')));
+    assert.match(out.join('\n'), /Unlinked this computer/);
+
+    const statusOut: string[] = [];
+    await runConnectCli(['status', '--json'], { ...baseDeps(), stdout: l => statusOut.push(l), stderr: () => {} });
+    const json = JSON.parse(statusOut.join('\n')) as { signedIn: boolean; linked: boolean };
+    assert.equal(json.signedIn, true);
+    assert.equal(json.linked, false);
+  }
+
+  // 6. Logout revokes OAuth token and clears local session.
+  {
+    const out: string[] = [];
+    const err: string[] = [];
+    const code = await runConnectCli(['logout'], { ...baseDeps(), stdout: l => out.push(l), stderr: l => err.push(l) });
+    assert.equal(code, 0, err.join('\n'));
+    assert.ok(mock.calls.some(c => c.method === 'POST' && c.url.endsWith('/oauth/token/revoke')));
+
+    const statusOut: string[] = [];
+    await runConnectCli(['status', '--json'], { ...baseDeps(), stdout: l => statusOut.push(l), stderr: () => {} });
+    const json = JSON.parse(statusOut.join('\n')) as { enabled: boolean; signedIn: boolean; linked: boolean };
+    assert.equal(json.enabled, false, 'logout should disable persisted opt-in config');
+    assert.equal(json.signedIn, false);
+    assert.equal(json.linked, false);
+    assert.equal(readPersistedConnectConfig(dataDir)?.label, 'lab-gpu-2', 'logout preserves computer label');
+  }
+});
+
+test('papilot connect login handles --no-link, denied, and abort without leaking config', async t => {
+  const root = makeTempDir('papilot-cli-edge-root-');
+  const dataDir = makeTempDir('papilot-cli-edge-data-');
+  t.after(() => {
+    fs.rmSync(root, { recursive: true, force: true });
+    fs.rmSync(dataDir, { recursive: true, force: true });
+  });
+
+  // Denied login exits 1 and does not write config.json.
+  {
+    const mock = makeMockCloudAndRelay({
+      pollSequence: [{ status: 400, body: { error: 'access_denied' } }],
+    });
+    const err: string[] = [];
+    const code = await runConnectCli(['login'], {
+      root,
+      dataDir,
+      env: {},
+      fetcher: mock.fetcher,
+      sleep: async () => {},
+      stdout: () => {},
+      stderr: l => err.push(l),
+    });
+    assert.equal(code, 1);
+    assert.equal(fs.existsSync(connectConfigPath(dataDir)), false);
+    assert.match(err.join('\n'), /cancelled/i);
+  }
+
+  // Aborted login exits 130 and does not write config.json.
+  {
+    const mock = makeMockCloudAndRelay({
+      pollSequence: [{ status: 400, body: { error: 'authorization_pending' } }],
+    });
+    const ac = new AbortController();
+    const code = await runConnectCli(['login'], {
+      root,
+      dataDir,
+      env: {},
+      fetcher: mock.fetcher,
+      signal: ac.signal,
+      sleep: async (_ms, signal) => {
+        ac.abort();
+        return !signal?.aborted;
+      },
+      stdout: () => {},
+      stderr: () => {},
+    });
+    assert.equal(code, 130);
+    assert.equal(fs.existsSync(connectConfigPath(dataDir)), false);
+  }
+
+  // --no-link signs in without calling Relay link or installing cloudflared.
+  {
+    const mock = makeMockCloudAndRelay({
+      pollSequence: [{ status: 200, body: { access_token: makeFakeJwt('user_nolink'), refresh_token: 'rt_2', expires_in: 3600 } }],
+    });
+    let installCalled = false;
+    const out: string[] = [];
+    const code = await runConnectCli(['login', '--no-link'], {
+      root,
+      dataDir,
+      env: {},
+      fetcher: mock.fetcher,
+      sleep: async () => {},
+      installCloudflared: async () => {
+        installCalled = true;
+        return { available: false, supported: true, reason: 'unexpected' };
+      },
+      stdout: l => out.push(l),
+      stderr: () => {},
+    });
+    assert.equal(code, 0);
+    assert.equal(installCalled, false);
+    assert.equal(mock.calls.some(c => c.url.includes('/environment-links')), false);
+    assert.equal(readPersistedConnectConfig(dataDir)?.enabled, true);
+    assert.match(out.join('\n'), /Skipped linking/);
+  }
+
+  // Flag value validation rejects missing or flag-like values, and env PAPILOT_CONNECT_LABEL persists on login.
+  {
+    const err: string[] = [];
+    assert.equal(await runConnectCli(['login', '--label', '--no-link'], { root, dataDir, env: {}, stdout: () => {}, stderr: l => err.push(l) }), 1);
+    assert.match(err.join('\n'), /--label requires/);
+
+    const errInvalid: string[] = [];
+    assert.equal(await runConnectCli(['login'], {
+      root,
+      dataDir,
+      env: { PAPILOT_CLERK_PUBLISHABLE_KEY: 'bad-key' },
+      stdout: () => {},
+      stderr: l => errInvalid.push(l),
+    }), 1);
+    assert.match(errInvalid.join('\n'), /configuration is invalid/i);
+
+    const mock = makeMockCloudAndRelay({
+      pollSequence: [{ status: 200, body: { access_token: makeFakeJwt('user_env_label'), refresh_token: 'rt_3', expires_in: 3600 } }],
+    });
+    assert.equal(await runConnectCli(['login', '--no-link'], {
+      root,
+      dataDir,
+      env: { PAPILOT_CONNECT_LABEL: 'from-cli-flag' },
+      fetcher: mock.fetcher,
+      sleep: async () => true,
+      stdout: () => {},
+      stderr: () => {},
+    }), 0);
+    assert.equal(readPersistedConnectConfig(dataDir)?.label, 'from-cli-flag');
+  }
+});
+
+test('systemd unit and env file rendering/parsing handle spaces, quotes, $, and % specifiers', () => {
+  assert.equal(
+    systemdUnitPath('/home/ada', {}),
+    path.posix.join('/home/ada', '.config', 'systemd', 'user', 'papilot.service'),
+  );
+  assert.equal(
+    systemdUnitPath('/home/ada', { XDG_CONFIG_HOME: '/srv/xdg' }),
+    path.posix.join('/srv/xdg', 'systemd', 'user', 'papilot.service'),
+  );
+  assert.equal(systemdEnvFilePath('/home/ada/.papilot'), path.posix.join('/home/ada/.papilot', 'service.env'));
+
+  const unit = renderSystemdUnit({
+    nodePath: '/opt/node $22/bin/node',
+    root: '/srv/my apps/papilot%1/$app',
+    envFile: '/home/ada/my data%2/service.env',
+  });
+  assert.match(unit, /^Restart=always$/m);
+  assert.match(unit, /^RestartSec=3$/m);
+  assert.match(unit, /^KillMode=mixed$/m);
+  assert.match(unit, /^TimeoutStopSec=15$/m);
+  assert.match(unit, /^WantedBy=default\.target$/m);
+  assert.match(unit, /ExecStart="\/opt\/node \$\$22\/bin\/node" --import tsx "\/srv\/my apps\/papilot%%1\/\$\$app\/src\/server\/main\.ts"/);
+
+  const parsedUnit = parseSystemdUnit(unit);
+  assert.equal(parsedUnit.nodeExecutable, '/opt/node $22/bin/node');
+  assert.equal(parsedUnit.workingDirectory, '/srv/my apps/papilot%1/$app');
+  assert.equal(parsedUnit.environmentFile, '/home/ada/my data%2/service.env');
+  assert.equal(parsedUnit.environmentFileOptional, false);
+
+  const envMap: Record<string, string> = {
+    HOME: '/home/ada',
+    PATH: '/usr/local/bin:/usr/bin:/bin',
+    PAPILOT_CONNECT_LABEL: 'Lab "GPU" $1 \\ Box',
+    PAPILOT_HEADLESS: '1',
+    'BAD-KEY': 'ignored',
+    MULTILINE: 'line1\nline2',
+  };
+  const renderedEnv = renderSystemdEnvFile(envMap);
+  assert.ok(!renderedEnv.includes('BAD-KEY'));
+  assert.ok(!renderedEnv.includes('MULTILINE'));
+  const parsedEnv = parseSystemdEnvFile(renderedEnv);
+  assert.equal(parsedEnv.HOME, '/home/ada');
+  assert.equal(parsedEnv.PAPILOT_CONNECT_LABEL, 'Lab "GPU" $1 \\ Box');
+  assert.equal(parsedEnv.PAPILOT_HEADLESS, '1');
+
+  const linuxEnv = serviceEnvironment('/opt/papilot', '/home/ada', '/usr/bin/node', {
+    PAPILOT_HEADLESS: '1',
+    PAPILOT_CONNECT_LABEL: 'gpu-1',
+  }, {}, 'linux');
+  assert.equal(linuxEnv.PAPILOT_HEADLESS, '1');
+  assert.equal(linuxEnv.PAPILOT_CONNECT_LABEL, 'gpu-1');
+  assert.ok(linuxEnv.PATH.split(path.delimiter).includes(path.join('/home/ada', '.local/bin')));
+  assert.ok(!linuxEnv.PATH.split(path.delimiter).includes('/Library/TeX/texbin'));
+
+  const macEnv = serviceEnvironment('/opt/papilot', '/Users/ada', '/opt/homebrew/bin/node', {}, {}, 'darwin');
+  assert.ok(macEnv.PATH.split(path.delimiter).includes('/Library/TeX/texbin'));
+});
+
+test('update-worker restarts and rolls back Linux systemd user services cleanly', async t => {
+  const dataDir = makeTempDir('papilot-systemd-update-');
+  t.after(() => fs.rmSync(dataDir, { recursive: true, force: true }));
+  const releaseRoot = path.join(dataDir, 'updates', 'releases', '0.17.0');
+  const prevRoot = path.join(dataDir, 'updates', 'releases', '0.16.0');
+  fs.mkdirSync(releaseRoot, { recursive: true });
+  fs.mkdirSync(prevRoot, { recursive: true });
+  fs.writeFileSync(path.join(releaseRoot, 'package.json'), JSON.stringify({ version: '0.17.0' }));
+  fs.writeFileSync(path.join(prevRoot, 'package.json'), JSON.stringify({ version: '0.16.0' }));
+  fs.writeFileSync(path.join(dataDir, 'papilot.sqlite'), 'original-db');
+
+  // 1. Successful systemd activation calls systemctl --user stop then start, and marks active.
+  {
+    const commands: string[] = [];
+    let parentAlive = true;
+    await restartRelease({
+      id: 'upd-ok-1',
+      root: releaseRoot,
+      version: '0.17.0',
+      previousRoot: prevRoot,
+      previousVersion: '0.16.0',
+      data: dataDir,
+      port: 7274,
+      parent: 999999,
+      service: true,
+      serviceManager: 'systemd',
+    }, () => {}, 2, {
+      isAlive: () => parentAlive,
+      runCommand: (cmd, args) => {
+        commands.push(`${cmd} ${args.join(' ')}`);
+        if (cmd === 'systemctl' && args.includes('stop')) parentAlive = false;
+        return { status: 0 };
+      },
+      checkHealth: async () => true,
+    });
+    assert.deepEqual(commands, [
+      `systemctl --user stop ${SYSTEMD_UNIT_NAME}`,
+      `systemctl --user start ${SYSTEMD_UNIT_NAME}`,
+    ]);
+    const active = JSON.parse(fs.readFileSync(path.join(dataDir, 'updates', 'active.json'), 'utf8')) as { version: string; phase: string };
+    assert.equal(active.version, '0.17.0');
+    assert.equal(active.phase, 'active');
+  }
+
+  // 2. Failed health check stops candidate, restores database + previous active.json, and restarts unit.
+  {
+    const commands: string[] = [];
+    let parentAlive = true;
+    fs.writeFileSync(path.join(dataDir, 'papilot.sqlite'), 'before-bad-update');
+    await restartRelease({
+      id: 'upd-fail-2',
+      root: releaseRoot,
+      version: '0.17.0',
+      previousRoot: prevRoot,
+      previousVersion: '0.16.0',
+      data: dataDir,
+      port: 7274,
+      parent: 999999,
+      service: true,
+      serviceManager: 'systemd',
+    }, () => {}, 1, {
+      isAlive: () => parentAlive,
+      runCommand: (cmd, args) => {
+        commands.push(`${cmd} ${args.join(' ')}`);
+        if (cmd === 'systemctl' && args.includes('stop')) parentAlive = false;
+        if (cmd === 'systemctl' && args.includes('start') && commands.length === 2) {
+          // Simulate candidate mutating DB before failing health check.
+          fs.writeFileSync(path.join(dataDir, 'papilot.sqlite'), 'corrupted-by-candidate');
+        }
+        return { status: 0 };
+      },
+      checkHealth: async () => false,
+    });
+    assert.deepEqual(commands, [
+      `systemctl --user stop ${SYSTEMD_UNIT_NAME}`,
+      `systemctl --user start ${SYSTEMD_UNIT_NAME}`,
+      `systemctl --user stop ${SYSTEMD_UNIT_NAME}`,
+      `systemctl --user start ${SYSTEMD_UNIT_NAME}`,
+    ]);
+    assert.equal(fs.readFileSync(path.join(dataDir, 'papilot.sqlite'), 'utf8'), 'before-bad-update');
+    const status = JSON.parse(fs.readFileSync(path.join(dataDir, 'updates', 'status.json'), 'utf8')) as { phase: string };
+    assert.equal(status.phase, 'failed');
+  }
+});
+
+test('bin/papilot.mjs exposes headless, connect, and service CLI help without side effects', () => {
+  const binPath = path.join(REPO_ROOT, 'bin', 'papilot.mjs');
+  const help = spawnSync(process.execPath, [binPath, '--help'], { encoding: 'utf8', timeout: 10_000 });
+  assert.equal(help.status, 0, help.stderr);
+  assert.match(help.stdout, /--headless/);
+  assert.match(help.stdout, /papilot connect login/);
+  assert.match(help.stdout, /papilot service restart/);
+  assert.match(help.stdout, /papilot service status/);
+  assert.match(help.stdout, /papilot service logs/);
+
+  const serviceHelp = spawnSync(process.execPath, [binPath, 'service', '--help'], { encoding: 'utf8', timeout: 10_000 });
+  assert.equal(serviceHelp.status, 0, serviceHelp.stderr);
+  assert.match(serviceHelp.stdout, /Usage: papilot service/);
+
+  const missingData = spawnSync(process.execPath, [binPath, '--data', '--headless'], { encoding: 'utf8', timeout: 10_000 });
+  assert.equal(missingData.status, 1);
+  assert.match(missingData.stderr, /--data needs a folder path/);
+
+  const connectHelp = spawnSync(process.execPath, [binPath, 'connect', '--help'], { encoding: 'utf8', timeout: 15_000 });
+  assert.equal(connectHelp.status, 0, connectHelp.stderr);
+  assert.match(connectHelp.stdout, /Usage: papilot connect <command>/);
+  assert.match(connectHelp.stdout, /--no-link/);
+});

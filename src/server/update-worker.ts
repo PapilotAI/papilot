@@ -7,25 +7,77 @@ import { fileURLToPath } from 'node:url';
 import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
 import { devRevision, readJson, releaseVersion, writeJson } from '../../bin/installation.mjs';
 import { importLoader } from '../../bin/agent-paths.mjs';
+import { SYSTEMD_UNIT_NAME } from './service-systemd.ts';
 import { health, loaderFor, sleep } from './update-install.ts';
 
-export async function restartRelease(job: { id: string; root: string; version: string; channel?: 'stable' | 'dev'; previousRoot: string; previousVersion: string; data: string; port: number; parent: number; service: boolean }, ready = () => process.send?.('ready'), attempts = 100) {
+export interface RestartReleaseJob {
+  id: string;
+  root: string;
+  version: string;
+  channel?: 'stable' | 'dev';
+  previousRoot: string;
+  previousVersion: string;
+  data: string;
+  port: number;
+  parent: number;
+  service: boolean;
+  serviceManager?: 'launchd' | 'systemd' | null;
+}
+
+export interface RestartReleaseDeps {
+  runCommand?: (command: string, args: string[]) => { status: number | null };
+  checkHealth?: (port: number, version: string, id: string) => Promise<boolean>;
+  isAlive?: (pid: number) => boolean;
+}
+
+export async function restartRelease(
+  job: RestartReleaseJob,
+  ready = () => process.send?.('ready'),
+  attempts = 100,
+  deps?: RestartReleaseDeps,
+) {
   const folder = path.join(job.data, 'updates'), activeFile = path.join(folder, 'active.json'), statusFile = path.join(folder, 'status.json'), lock = path.join(folder, 'install.lock');
   const previous = readJson(activeFile), status = readJson(statusFile) || {};
   const database = path.join(job.data, 'papilot.sqlite'), backup = path.join(folder, 'before-update.sqlite');
-  const service = `gui/${process.getuid?.()}/local.papilot`, domain = `gui/${process.getuid?.()}`;
+  const serviceManager: 'launchd' | 'systemd' | null =
+    job.serviceManager ?? (job.service ? (process.platform === 'linux' ? 'systemd' : 'launchd') : null);
+  const launchdService = `gui/${process.getuid?.()}/local.papilot`, domain = `gui/${process.getuid?.()}`;
   const plist = path.join(os.homedir(), 'Library/LaunchAgents/local.papilot.plist');
-  const alive = (pid: number) => { try { process.kill(pid, 0); return true; } catch { return false; } };
-  const launchctl = (...args: string[]) => spawnSync('launchctl', args, { stdio: 'ignore', timeout: 15000 });
+  const alive = deps?.isAlive ?? ((pid: number) => { try { process.kill(pid, 0); return true; } catch { return false; } });
+  const runCmd = deps?.runCommand ?? ((command: string, args: string[]) => spawnSync(command, args, { stdio: 'ignore', timeout: 15000 }));
+  const checkHealth = deps?.checkHealth ?? health;
   let child: ChildProcess | undefined, parentStopped = false, backedUp = false;
+
+  const stopManagedService = () => {
+    if (serviceManager === 'systemd') runCmd('systemctl', ['--user', 'stop', SYSTEMD_UNIT_NAME]);
+    else if (serviceManager === 'launchd') runCmd('launchctl', ['bootout', launchdService]);
+  };
+
+  const startManagedService = () => {
+    if (serviceManager === 'systemd') {
+      if (runCmd('systemctl', ['--user', 'start', SYSTEMD_UNIT_NAME]).status !== 0) {
+        throw new Error('Could not restart the background service.');
+      }
+      return;
+    }
+    if (serviceManager === 'launchd') {
+      if (runCmd('launchctl', ['bootstrap', domain, plist]).status !== 0) {
+        throw new Error('Could not restart the background service.');
+      }
+    }
+  };
+
   const launch = (root: string) => {
-    if (job.service) { if (launchctl('bootstrap', domain, plist).status !== 0) throw new Error('Could not restart the background service.'); return; }
+    if (serviceManager) {
+      startManagedService();
+      return;
+    }
     const log = fs.openSync(path.join(folder, 'server.log'), 'a', 0o600);
     child = spawn(process.execPath, ['--import', importLoader(loaderFor(root)), path.join(root, 'src/server/main.ts')], { cwd: root, detached: true, env: { ...process.env, PAPILOT_DATA: job.data, PAPILOT_PORT: String(job.port) }, stdio: ['ignore', log, log] });
     child.on('error', () => {}); child.unref(); fs.closeSync(log);
   };
   const stopCandidate = async () => {
-    if (job.service) launchctl('bootout', service);
+    if (serviceManager) stopManagedService();
     else if (child?.pid) {
       child.kill('SIGTERM');
       for (let i = 0; i < 40 && alive(child.pid); i++) await sleep(100);
@@ -38,10 +90,13 @@ export async function restartRelease(job: { id: string; root: string; version: s
     writeJson(statusFile, { ...status, phase: 'restarting', pid: process.pid });
     writeJson(activeFile, { root: job.root, version: job.version, channel: job.channel, id: job.id, phase: 'pending', pid: process.pid, previous });
     ready();
+    // Under systemd (Restart=always), explicitly stop the unit so systemd sends SIGTERM
+    // cleanly without immediately auto-restarting papilot.service while we back up SQLite.
+    if (serviceManager === 'systemd') stopManagedService();
     for (let i = 0; i < 150 && alive(job.parent); i++) await sleep(100);
     if (alive(job.parent)) throw new Error('Papilot did not finish shutting down.');
     parentStopped = true;
-    if (job.service) launchctl('bootout', service);
+    if (serviceManager === 'launchd') stopManagedService();
     if (fs.existsSync(database)) {
       fs.copyFileSync(database, backup); backedUp = true;
       // Forced shutdown may leave committed SQLite pages in the WAL.
@@ -51,7 +106,7 @@ export async function restartRelease(job: { id: string; root: string; version: s
     writeJson(activeFile, { root: job.root, version: job.version, channel: job.channel, id: job.id, phase: 'starting', pid: process.pid, previous });
     launch(job.root);
     for (let i = 0; i < attempts; i++) {
-      if (await health(job.port, job.version, job.id)) {
+      if (await checkHealth(job.port, job.version, job.id)) {
         writeJson(activeFile, { root: job.root, version: job.version, channel: job.channel, id: job.id, phase: 'active' });
         writeJson(statusFile, { ...status, phase: 'updated', currentVersion: job.version, error: null, pid: process.pid });
         return;

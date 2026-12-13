@@ -498,11 +498,71 @@ export class Updates {
   }
   private release() { const lock = readJson(this.lock); if (lock?.pid === process.pid) fs.rmSync(this.lock, { force: true }); }
   private restart(root: string, version: string) {
-    const folder = path.dirname(this.file), job = path.join(folder, 'restart.json');
-    writeJson(job, { id: randomUUID(), root, version, channel: this.channel, previousRoot: this.options.root, previousVersion: this.options.version, data: this.options.data, port: this.options.port, parent: process.pid,
-      service: process.env.PAPILOT_SERVICE_MANAGER === 'launchd' || process.env.XPC_SERVICE_NAME === 'local.papilot' });
+    const folder = path.dirname(this.file), job = path.join(folder, 'restart.json'), id = randomUUID();
+    const serviceManager: 'launchd' | 'systemd' | null =
+      process.env.PAPILOT_SERVICE_MANAGER === 'systemd'
+        ? 'systemd'
+        : (process.env.PAPILOT_SERVICE_MANAGER === 'launchd' || process.env.XPC_SERVICE_NAME === 'local.papilot' ? 'launchd' : null);
+    writeJson(job, {
+      id,
+      root,
+      version,
+      channel: this.channel,
+      previousRoot: this.options.root,
+      previousVersion: this.options.version,
+      data: this.options.data,
+      port: this.options.port,
+      parent: process.pid,
+      service: Boolean(serviceManager),
+      serviceManager,
+    });
+    const workerArgs = ['--import', importLoader(loaderFor(this.options.root)), path.join(this.options.root, 'src/server/update-worker.ts'), job];
+    if (serviceManager === 'systemd') {
+      // Launch the update worker in its own transient systemd user unit so stopping
+      // papilot.service (KillMode=mixed) cannot kill the worker mid-activation.
+      const unitName = `papilot-update-${id.slice(0, 8)}`;
+      const launcher = spawn('systemd-run', [
+        '--user',
+        '--collect',
+        '--quiet',
+        `--unit=${unitName}`,
+        `--working-directory=${this.options.root}`,
+        '--',
+        process.execPath,
+        ...workerArgs,
+      ], { cwd: this.options.root, env: process.env, stdio: 'ignore' });
+      const activeFile = path.join(folder, 'active.json');
+      const statusFile = path.join(folder, 'status.json');
+      return new Promise<void>((resolve, reject) => {
+        let settled = false;
+        const finish = (error?: Error) => {
+          if (settled) return;
+          settled = true;
+          clearInterval(poll);
+          clearTimeout(timer);
+          if (error) reject(error);
+          else resolve();
+        };
+        const timer = setTimeout(() => finish(new Error('The update restart helper did not start.')), 10_000);
+        const poll = setInterval(() => {
+          const active = readJson(activeFile);
+          if (active?.id === id) {
+            finish();
+            return;
+          }
+          const status = readJson(statusFile);
+          if (status?.phase === 'failed' && typeof status.error === 'string') {
+            finish(new Error(status.error));
+          }
+        }, 50);
+        launcher.once('error', error => finish(error instanceof Error ? error : new Error(String(error))));
+        launcher.once('exit', code => {
+          if (code && code !== 0) finish(new Error(`The update restart helper stopped (${code}).`));
+        });
+      });
+    }
     const log = fs.openSync(path.join(folder, 'restart.log'), 'a', 0o600);
-    const child = spawn(process.execPath, ['--import', importLoader(loaderFor(this.options.root)), path.join(this.options.root, 'src/server/update-worker.ts'), job], { cwd: this.options.root, env: process.env, detached: true, stdio: ['ignore', log, log, 'ipc'] });
+    const child = spawn(process.execPath, workerArgs, { cwd: this.options.root, env: process.env, detached: true, stdio: ['ignore', log, log, 'ipc'] });
     fs.closeSync(log);
     return new Promise<void>((resolve, reject) => {
       const timer = setTimeout(() => { child.kill(); reject(new Error('The update restart helper did not start.')); }, 10000);

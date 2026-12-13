@@ -5,7 +5,7 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import { ROOT, DATA, PORT, PUBLIC_ORIGIN, OWNER, VERSION } from './paths.ts';
 import { buildApp, gitQueue } from './app.ts';
 import { readHostChromeConfig } from './host-chrome.ts';
-import { readConnectPublicConfig, readEnvWithFiles } from './connect/config.ts';
+import { isHeadlessEnvironment, readConnectPublicConfig, readEnvWithFilesAndData } from './connect/config.ts';
 import { ConnectService } from './connect/service.ts';
 import { Updates, type DesktopInstallerAsset, type DesktopInstallerBridge } from './updates.ts';
 import { readJson } from '../../bin/installation.mjs';
@@ -104,7 +104,11 @@ const shared = {
   dist: fs.existsSync(path.join(ROOT, 'dist/index.html')) ? path.join(ROOT, 'dist') : null, version: VERSION,
 };
 const localListener = { kind: 'local' as const, port: PORT, publicOrigin: PUBLIC_ORIGIN, owner: OWNER };
-const connectEnv = readEnvWithFiles(ROOT, process.env);
+const headless = isHeadlessEnvironment(process.env);
+if (headless && process.env.PAPILOT_HEADLESS !== '1') {
+  process.env.PAPILOT_HEADLESS = '1';
+}
+const connectEnv = readEnvWithFilesAndData(ROOT, DATA, process.env);
 const connect = !hostChrome && !singlePaperPath
   ? new ConnectService({
     dataDir: DATA,
@@ -131,6 +135,14 @@ localListener.port = Number(new URL(localUrl).port);
 
 store.recover();
 console.log(`Papilot is running at ${localUrl}${PUBLIC_ORIGIN ? `\nRemote: ${PUBLIC_ORIGIN}` : ''}`);
+if (headless && !process.env.PAPILOT_UPDATE_PROBE) {
+  const status = connect?.status();
+  if (status?.linked && status.tunnelUrl) {
+    console.log(`Headless mode · Papilot Connect: ${status.label} (${status.tunnelUrl})`);
+  } else if (connect) {
+    console.log('Headless mode · Run "papilot connect login" to link this computer for remote access.');
+  }
+}
 if (!process.env.PAPILOT_UPDATE_PROBE) {
   if (fastStart) void manuscripts.warm().catch(() => undefined);
   void workspace.connect();
