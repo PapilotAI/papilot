@@ -868,6 +868,69 @@ test('CloudflaredSupervisor terminates wrapper descendants, escalates SIGTERM-ig
           }
         }
       }
+
+      // 5c. Forced backend SIGKILL during graceful supervisor.close() when a non-exec wrapper
+      //     exits immediately on SIGTERM while its worker ignores SIGTERM (cases 2 + 5b combined).
+      {
+        const dataDir = path.join(tmp, `data-midclose-wrap-${shellTag}`);
+        const pidFile = path.join(tmp, `midclose-wrap-${shellTag}.pid`);
+        const closeFlagFile = path.join(tmp, `midclose-wrap-close-${shellTag}.flag`);
+        const workerJs = path.join(tmp, `midclose-wrap-worker-${shellTag}.mjs`);
+        fs.writeFileSync(
+          workerJs,
+          `import fs from 'node:fs';\nprocess.on('SIGTERM', () => {});\nfs.writeFileSync(${JSON.stringify(pidFile)}, String(process.pid));\nsetInterval(() => {}, 60_000);\n`,
+        );
+        const wrapperPath = path.join(tmp, `midclose-wrap-cloudflared-${shellTag}`);
+        fs.writeFileSync(
+          wrapperPath,
+          `#!/bin/sh\nif [ "$1" = "--version" ]; then\n  echo "cloudflared version ${CLOUDFLARED_VERSION}"\n  exit 0\nfi\ntrap 'exit 0' TERM\n"${process.execPath}" "${workerJs}" &\nwait\n`,
+          { mode: 0o755 },
+        );
+        const backend = spawn(
+          process.execPath,
+          [
+            '--import', 'tsx',
+            '-e',
+            `import fs from 'node:fs';
+             import { CloudflaredSupervisor } from ${JSON.stringify(supervisorUrl)};
+             const sup = new CloudflaredSupervisor(${JSON.stringify(dataDir)}, {
+               env: { ...process.env, PAPILOT_CLOUDFLARED_PATH: ${JSON.stringify(wrapperPath)} },
+               stopGraceMs: 60_000,
+               posixShell: ${JSON.stringify(posixShell)},
+             });
+             await sup.applyConfig({ providerKind: 'cloudflare_tunnel', connectorToken: 'tok', tunnelId: 't3', tunnelName: 'n3' });
+             process.on('SIGUSR1', () => {
+               fs.writeFileSync(${JSON.stringify(closeFlagFile)}, '1');
+               void sup.close();
+             });
+             setInterval(() => {}, 60_000);`,
+          ],
+          { detached: true, stdio: 'ignore' },
+        );
+        let workerPid = 0;
+        try {
+          workerPid = await waitForPidFile(pidFile);
+          assert.ok(workerPid > 0, `Mid-close wrapper backend (${shellTag}) must launch stubborn worker`);
+          if (backend.pid) process.kill(backend.pid, 'SIGUSR1');
+          const flagDeadline = Date.now() + 5000;
+          while (Date.now() < flagDeadline && !fs.existsSync(closeFlagFile)) {
+            await new Promise(resolve => setTimeout(resolve, 25));
+          }
+          assert.equal(fs.existsSync(closeFlagFile), true, `Backend (${shellTag}) must enter close() before forced SIGKILL`);
+          await new Promise(resolve => setTimeout(resolve, 100));
+          terminateTree(backend, 'SIGKILL');
+          assert.equal(
+            await waitForProcessExit(workerPid, 3000),
+            true,
+            `Stubborn worker under ${shellTag} must not be orphaned when wrapper exits on SIGTERM and backend is SIGKILLed`,
+          );
+        } finally {
+          try { terminateTree(backend, 'SIGKILL'); } catch { /* ignore */ }
+          if (workerPid > 0) {
+            try { process.kill(workerPid, 'SIGKILL'); } catch { /* ignore */ }
+          }
+        }
+      }
     }
   }
 });
