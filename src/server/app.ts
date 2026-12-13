@@ -347,7 +347,7 @@ export async function buildApp(options: AppOptions) {
   registerMemoryRoutes(app, store, () => workspace.memory, refreshManuscript);
   registerAiReviewRoutes(app, store, manuscripts);
   const project = (param = 'id') => ({ config: { resource: { project: param } } }), task = { config: { resource: { task: 'id' } } };
-  registerOverleafRoutes(app, overleaf, () => project(), request => isLocalRequest(request.headers, listener.port));
+  registerOverleafRoutes(app, overleaf, () => project(), request => !listener.ssh && isLocalRequest(request.headers, listener.port));
   if (options.connect) {
     options.connect.bindSettingsSources({
       store,
@@ -797,7 +797,7 @@ export async function buildApp(options: AppOptions) {
   app.post('/api/folders', request => listFolders((request.body || {}) as any));
   // The system picker appears on this computer's screen, so only a browser here may open it.
   app.post<{ Body: { path?: unknown; title?: unknown } }>('/api/folders/choose', async (request, reply) => {
-    if (!isLocalRequest(request.headers, listener.port)) return { unavailable: true };
+    if (listener.ssh || !isLocalRequest(request.headers, listener.port)) return { unavailable: true };
     const body = request.body || {}, title = typeof body.title === 'string' && body.title.trim() ? body.title.trim().slice(0, 200) : 'Choose a folder';
     const start = await nearestFolder(body.path), controller = new AbortController();
     const closed = () => { if (!reply.raw.writableFinished) controller.abort(); };
@@ -1616,7 +1616,7 @@ export async function buildApp(options: AppOptions) {
     return reply.send(fs.createReadStream(file.abs));
   });
   app.post<{ Params: { id: string } }>('/api/projects/:id/files/reveal', project(), async request => {
-    if (!isLocalRequest(request.headers, listener.port)) return { unavailable: true };
+    if (listener.ssh || !isLocalRequest(request.headers, listener.port)) return { unavailable: true };
     const current = store.project(request.params.id), b = (request.body || {}) as { path?: unknown };
     await revealRepositoryPath(current.path, b.path);
     return { ok: true };
