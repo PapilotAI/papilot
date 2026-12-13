@@ -422,7 +422,10 @@ export class ConnectOAuthManager {
     const accessToken = payload.access_token;
     const refreshToken = payload.refresh_token || '';
     const expiresInSeconds = typeof payload.expires_in === 'number' && payload.expires_in > 0 ? payload.expires_in : 3600;
-    const previousUserId = this.account?.user.id ?? null;
+    const previousAccount = this.account;
+    const previousUserId = previousAccount?.user.id ?? null;
+    const previousAuthGeneration = this.authGeneration;
+    let persisted = false;
     const persistOAuth = () => {
       // Invalidate any stale token refresh belonging to a previous account before saving the new sign-in.
       this.authGeneration += 1;
@@ -433,9 +436,30 @@ export class ConnectOAuthManager {
         expiresAtMs: Date.now() + expiresInSeconds * 1000,
         user,
       });
+      persisted = true;
     };
     if (this.hooks?.commitAccountPersist) {
-      this.hooks.commitAccountPersist(user, persistOAuth);
+      try {
+        this.hooks.commitAccountPersist(user, persistOAuth);
+      } catch (error) {
+        if (persisted) {
+          this.authGeneration = previousAuthGeneration;
+          if (previousAccount) {
+            try {
+              this.saveToDisk(previousAccount);
+            } catch {
+              // Surface the original commit failure below.
+            }
+          } else {
+            try {
+              this.clearDisk();
+            } catch {
+              // Surface the original commit failure below.
+            }
+          }
+        }
+        throw error;
+      }
     } else {
       persistOAuth();
     }

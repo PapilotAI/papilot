@@ -3184,3 +3184,223 @@ test('connect Pass 11 regressions: account-switch WAL before OAuth persist, rela
     assert.equal(oauthStillA.user?.id, 'user_p11_atA', 'Mid-userinfo SQLite lock must prevent Account B persistence');
   }
 });
+
+
+test('connect Pass 12 regressions: SQLite COMMIT failure OAuth rollback, selective relay-switch WAL rollback, refreshed orphan pendingRecords, and deferred relay-switch config persist', async (t) => {
+  const root = makeTempDir('papilot-pass12-root-');
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const okCloudflared = () => ({
+    available: true as const,
+    source: 'managed' as const,
+    executablePath: '/usr/local/bin/cloudflared',
+    version: '2026.2.0',
+  });
+
+  // 1 (P1). SQLite COMMIT failure AFTER persistOAuth() restores Account A's oauth.json and WAL state.
+  {
+    const dataDir = makeTempDir('papilot-pass12-commit-fail-');
+    t.after(() => fs.rmSync(dataDir, { recursive: true, force: true }));
+    const mockA = makeMockCloudAndRelay({
+      user: { sub: 'user_p12_A', name: 'A12', email: 'a12@example.com' },
+      pollSequence: [{ status: 200, body: { access_token: makeFakeJwt('user_p12_A'), refresh_token: 'rt_a12', expires_in: 3600 } }],
+    });
+    assert.equal(await runConnectCli(['login', '--label', 'p12-box'], {
+      root,
+      dataDir,
+      env: {},
+      fetcher: mockA.fetcher,
+      sleep: async () => true,
+      resolveCloudflared: okCloudflared,
+      checkServerRunning: async () => false,
+      stdout: () => {},
+      stderr: () => {},
+    }), 0);
+
+    const dbPath = path.join(dataDir, 'papilot.sqlite');
+    const seed = new Store(dbPath);
+    seed.importSyncedActivityEvents(
+      [{ key: 'cloud_p12_A', at: Date.now(), kind: 'task_started', projectId: 'proj_A', taskId: null, agent: null, model: null, undoneAt: null, data: { projectName: 'A12 Secret' } }],
+      ev => `${ev.key}:${ev.at}`,
+      'user_p12_A',
+    );
+    seed.close();
+
+    // Inject a COMMIT failure specifically AFTER persistOAuth() has already written oauth.json.
+    const origExec = DatabaseSync.prototype.exec;
+    const commitFailSpy = t.mock.method(DatabaseSync.prototype, 'exec', function (this: DatabaseSync, sql: string) {
+      if (sql.trim().toUpperCase() === 'COMMIT') {
+        throw new Error('SQLITE_CONSTRAINT: deferred constraint failed on COMMIT');
+      }
+      return origExec.call(this, sql);
+    });
+
+    const mockB = makeMockCloudAndRelay({
+      user: { sub: 'user_p12_B', name: 'B12', email: 'b12@example.com' },
+      pollSequence: [{ status: 200, body: { access_token: makeFakeJwt('user_p12_B'), refresh_token: 'rt_b12', expires_in: 3600 } }],
+    });
+    const code = await runConnectCli(['login', '--label', 'p12-box'], {
+      root,
+      dataDir,
+      env: {},
+      fetcher: mockB.fetcher,
+      sleep: async () => true,
+      resolveCloudflared: okCloudflared,
+      checkServerRunning: async () => false,
+      stdout: () => {},
+      stderr: () => {},
+    });
+    commitFailSpy.mock.restore();
+
+    assert.equal(code, 1);
+    const oauthAfter = JSON.parse(fs.readFileSync(path.join(dataDir, 'connect', 'oauth.json'), 'utf8')) as { user?: { id?: string } };
+    assert.equal(oauthAfter.user?.id, 'user_p12_A', 'COMMIT failure after persistOAuth must restore Account A in oauth.json');
+    assert.equal(fs.existsSync(path.join(dataDir, 'connect', 'pending-unlink.json')), false, 'WAL pending-unlink must roll back cleanly');
+    const verifyStore = new Store(dbPath);
+    assert.equal(verifyStore.activityEvents().some(e => e.key === 'cloud_p12_A'), true, 'Account A imported activity must stay intact');
+    verifyStore.close();
+  }
+
+  // 2 (P2 #1). Relay-switch rollback removes ONLY Relay A's tentative entry, preserving Relay B's
+  //            cleanup record written by ConnectService when B saveLink fails + B DELETE returns 503.
+  {
+    const dataDir = makeTempDir('papilot-pass12-selective-wal-');
+    t.after(() => fs.rmSync(dataDir, { recursive: true, force: true }));
+    const relayA = 'https://relay-a.example.com';
+    const relayB = 'https://relay-b.example.com';
+    const mock = makeMockCloudAndRelay({
+      user: { sub: 'user_p12_sw', name: 'Sw', email: 'sw@example.com' },
+      pollSequence: [{ status: 200, body: { access_token: makeFakeJwt('user_p12_sw'), refresh_token: 'rt_sw', expires_in: 3600 } }],
+    });
+    assert.equal(await runConnectCli(['login', '--label', 'sw12-box'], {
+      root,
+      dataDir,
+      env: { PAPILOT_RELAY_URL: relayA },
+      fetcher: mock.fetcher,
+      sleep: async () => true,
+      resolveCloudflared: okCloudflared,
+      checkServerRunning: async () => false,
+      stdout: () => {},
+      stderr: () => {},
+    }), 0);
+
+    const linkPath = path.join(dataDir, 'connect', 'link.json');
+    const origRename = fs.renameSync;
+    const renameSpy = t.mock.method(fs, 'renameSync', ((from: fs.PathLike, to: fs.PathLike) => {
+      if (String(to) === linkPath) throw Object.assign(new Error('EPERM link.json'), { code: 'EPERM' });
+      return origRename(from, to);
+    }) as typeof fs.renameSync);
+
+    const code = await runConnectCli(['link', '--label', 'sw12-box'], {
+      root,
+      dataDir,
+      env: { PAPILOT_RELAY_URL: relayB },
+      fetcher: async (input, init) => {
+        if ((init?.method || 'GET').toUpperCase() === 'DELETE') return new Response('{}', { status: 503 });
+        return mock.fetcher(input, init);
+      },
+      resolveCloudflared: okCloudflared,
+      checkServerRunning: async () => false,
+      stdout: () => {},
+      stderr: () => {},
+    });
+    renameSpy.mock.restore();
+
+    assert.equal(code, 1);
+    const pending = JSON.parse(fs.readFileSync(path.join(dataDir, 'connect', 'pending-unlink.json'), 'utf8')) as Array<{ relayUrl: string }>;
+    assert.equal(pending.length, 1, 'Only Relay B cleanup record must remain after selective rollback of Relay A');
+    assert.equal(pending[0]?.relayUrl, relayB);
+  }
+
+  // 3 (P2 #2). Identity regeneration orphan record is preserved in pendingRecords and NOT erased
+  //            when another pre-existing pending record is present during relinking.
+  {
+    const dataDir = makeTempDir('papilot-pass12-orphan-refresh-');
+    t.after(() => fs.rmSync(dataDir, { recursive: true, force: true }));
+    const mock = makeMockCloudAndRelay({
+      user: { sub: 'user_p12_or', name: 'Or', email: 'or@example.com' },
+      pollSequence: [{ status: 200, body: { access_token: makeFakeJwt('user_p12_or'), refresh_token: 'rt_or', expires_in: 3600 } }],
+    });
+    assert.equal(await runConnectCli(['login', '--label', 'or12-box'], {
+      root,
+      dataDir,
+      env: {},
+      fetcher: mock.fetcher,
+      sleep: async () => true,
+      resolveCloudflared: okCloudflared,
+      checkServerRunning: async () => false,
+      stdout: () => {},
+      stderr: () => {},
+    }), 0);
+
+    // Seed an unrelated pre-existing pending record, then delete identity.json and run `link`.
+    upsertPendingUnlink(dataDir, {
+      environmentId: 'env_other_old',
+      relayUrl: 'https://relay-old.example.com',
+      cloudUserId: 'user_p12_or',
+      reason: 'earlier failure',
+      recordedAt: new Date().toISOString(),
+    });
+    fs.rmSync(path.join(dataDir, 'connect', 'identity.json'));
+
+    assert.equal(await runConnectCli(['link', '--label', 'or12-box'], {
+      root,
+      dataDir,
+      env: {},
+      fetcher: mock.fetcher,
+      resolveCloudflared: okCloudflared,
+      checkServerRunning: async () => false,
+      stdout: () => {},
+      stderr: () => {},
+    }), 0);
+
+    const pending = JSON.parse(fs.readFileSync(path.join(dataDir, 'connect', 'pending-unlink.json'), 'utf8')) as Array<{ environmentId: string; manualOnly?: boolean }>;
+    assert.ok(pending.some(p => p.environmentId === 'unknown' && p.manualOnly === true), 'Manual-only orphan record must NOT be overwritten during relink');
+    assert.ok(pending.some(p => p.environmentId === 'env_other_old'), 'Pre-existing pending record must also remain intact');
+  }
+
+  // 4 (P2 #3). Same-account login switching Relays defers config.json update until Relay B succeeds.
+  {
+    const dataDir = makeTempDir('papilot-pass12-defer-cfg-');
+    t.after(() => fs.rmSync(dataDir, { recursive: true, force: true }));
+    const relayA = 'https://relay-a.example.com';
+    const relayB = 'https://relay-b.example.com';
+    const mock1 = makeMockCloudAndRelay({
+      user: { sub: 'user_p12_cfg', name: 'Cfg', email: 'cfg@example.com' },
+      pollSequence: [{ status: 200, body: { access_token: makeFakeJwt('user_p12_cfg'), refresh_token: 'rt_cfg1', expires_in: 3600 } }],
+    });
+    assert.equal(await runConnectCli(['login', '--label', 'cfg12-box'], {
+      root,
+      dataDir,
+      env: { PAPILOT_RELAY_URL: relayA },
+      fetcher: mock1.fetcher,
+      sleep: async () => true,
+      resolveCloudflared: okCloudflared,
+      checkServerRunning: async () => false,
+      stdout: () => {},
+      stderr: () => {},
+    }), 0);
+
+    const mock2 = makeMockCloudAndRelay({
+      user: { sub: 'user_p12_cfg', name: 'Cfg', email: 'cfg@example.com' },
+      pollSequence: [{ status: 200, body: { access_token: makeFakeJwt('user_p12_cfg'), refresh_token: 'rt_cfg2', expires_in: 3600 } }],
+    });
+    const code = await runConnectCli(['login', '--label', 'cfg12-box'], {
+      root,
+      dataDir,
+      env: { PAPILOT_RELAY_URL: relayB },
+      fetcher: async (input, init) => {
+        const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+        if (url.startsWith(relayB)) return new Response('{}', { status: 503 });
+        return mock2.fetcher(input, init);
+      },
+      sleep: async () => true,
+      resolveCloudflared: okCloudflared,
+      checkServerRunning: async () => false,
+      stdout: () => {},
+      stderr: () => {},
+    });
+    assert.equal(code, 1);
+    const savedCfg = readPersistedConnectConfig(dataDir);
+    assert.equal(savedCfg?.relayUrl, relayA, 'config.json must stay on Relay A when Relay B switch fails');
+  }
+});

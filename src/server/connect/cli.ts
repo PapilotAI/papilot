@@ -785,6 +785,12 @@ export async function runConnectCli(args: string[], deps: ConnectCliDeps = {}): 
       }
       if (orphanResult.orphaned) {
         linkProbeForService = { status: 'absent' };
+        const refreshedPending = readPendingUnlinksStrict(effectiveDataDir);
+        if (!refreshedPending.ok) {
+          stderr(`Could not read pending-unlink.json after preserving orphaned link (${refreshedPending.reason}).`);
+          return 1;
+        }
+        pendingRecords = refreshedPending.records;
         stderr(`Warning: Existing remote link could not be matched because identity.json was ${preIdentity.status}. Remove the previous entry manually in Papilot Connect to free its tunnel slot.`);
       }
     }
@@ -1051,7 +1057,13 @@ export async function runConnectCli(args: string[], deps: ConnectCliDeps = {}): 
         }
       }
 
-      persistConnectOptIn(effectiveDataDir, config, explicitLabel);
+      const switchingRelayOnLogin = Boolean(!switchedAccount && !parsed.noLink && priorAccount && normalizeRelayKey(priorAccount.relayUrl) !== normalizeRelayKey(config.relayUrl));
+      // Defer replacing persisted Relay config when switching Relays on the same account until
+      // the target Relay provisions cleanly, so a failed switch never points config.json at Relay B
+      // while the active link remains on Relay A.
+      if (!switchingRelayOnLogin) {
+        persistConnectOptIn(effectiveDataDir, config, explicitLabel);
+      }
       const displayUser = authorizedUser.email
         ? (authorizedUser.name && authorizedUser.name !== authorizedUser.email ? `${authorizedUser.name} <${authorizedUser.email}>` : authorizedUser.email)
         : (authorizedUser.name || authorizedUser.id);
@@ -1087,8 +1099,8 @@ export async function runConnectCli(args: string[], deps: ConnectCliDeps = {}): 
       }
       // When switching Relays on the same account, write-ahead persist Relay A's cleanup obligation
       // BEFORE provisioning Relay B so ENOSPC aborts cleanly before overwriting link.json, while a
-      // failed Relay B provision rolls back the tentative WAL record leaving Relay A untouched.
-      const switchingRelayOnLogin = Boolean(!switchedAccount && priorAccount && normalizeRelayKey(priorAccount.relayUrl) !== normalizeRelayKey(config.relayUrl));
+      // failed Relay B provision rolls back ONLY Relay A's tentative entry (preserving any new
+      // cleanup record ConnectService wrote for Relay B).
       const pendingBeforeLoginRelaySwitch = [...pendingRecords];
       if (switchingRelayOnLogin && priorAccount) {
         pendingRecords = upsertPendingUnlink(effectiveDataDir, {
@@ -1106,15 +1118,27 @@ export async function runConnectCli(args: string[], deps: ConnectCliDeps = {}): 
           expectedUserId: authorizedUser.id,
         });
       } catch (error) {
-        if (switchingRelayOnLogin) {
+        if (switchingRelayOnLogin && priorAccount) {
           try {
-            writePendingUnlinks(effectiveDataDir, pendingBeforeLoginRelaySwitch);
-            pendingRecords = pendingBeforeLoginRelaySwitch;
+            const envId = service.identity.environmentId;
+            const targetRelayKey = normalizeRelayKey(priorAccount.relayUrl);
+            const targetUserId = priorAccount.userId;
+            const existingPrior = pendingBeforeLoginRelaySwitch.find(item =>
+              item.environmentId === envId
+              && normalizeRelayKey(item.relayUrl) === targetRelayKey
+              && (item.cloudUserId ?? null) === targetUserId,
+            );
+            pendingRecords = existingPrior
+              ? upsertPendingUnlink(effectiveDataDir, existingPrior)
+              : removePendingUnlink(effectiveDataDir, envId, priorAccount.relayUrl, targetUserId);
           } catch {
-            // Best-effort WAL rollback when Relay B did not overwrite link.json.
+            // Best-effort selective WAL rollback when Relay B did not overwrite link.json.
           }
         }
         throw error;
+      }
+      if (switchingRelayOnLogin) {
+        persistConnectOptIn(effectiveDataDir, config, explicitLabel);
       }
       try {
         pendingRecords = removePendingUnlink(effectiveDataDir, connect.identity.environmentId, connect.store.getLink()?.relayUrl || config.relayUrl, linked.cloudUserId, { baseRecords: pendingRecords });
@@ -1212,12 +1236,21 @@ export async function runConnectCli(args: string[], deps: ConnectCliDeps = {}): 
           expectedUserId: session.user.id,
         });
       } catch (error) {
-        if (priorDiffAccount || priorDiffRelay) {
+        if ((priorDiffAccount || priorDiffRelay) && priorLink?.relayUrl) {
           try {
-            writePendingUnlinks(effectiveDataDir, pendingBeforeLinkSwitch);
-            pendingRecords = pendingBeforeLinkSwitch;
+            const envId = service.identity.environmentId;
+            const targetRelayKey = normalizeRelayKey(priorLink.relayUrl);
+            const targetUserId = priorLink.cloudUserId ?? null;
+            const existingPrior = pendingBeforeLinkSwitch.find(item =>
+              item.environmentId === envId
+              && normalizeRelayKey(item.relayUrl) === targetRelayKey
+              && (item.cloudUserId ?? null) === targetUserId,
+            );
+            pendingRecords = existingPrior
+              ? upsertPendingUnlink(effectiveDataDir, existingPrior)
+              : removePendingUnlink(effectiveDataDir, envId, priorLink.relayUrl, targetUserId);
           } catch {
-            // Best-effort WAL rollback when target Relay did not overwrite link.json.
+            // Best-effort selective WAL rollback preserving any new cleanup record for target Relay.
           }
         }
         throw error;
