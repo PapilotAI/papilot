@@ -753,8 +753,10 @@ export class Builder {
       leave = () => {
         waiters.delete(waiter);
         if (!waiters.size) {
-          if (waiting.get(key) === waiters) waiting.delete(key);
-          stops.get(key)?.abort();
+          if (waiting.get(key) === waiters) {
+            waiting.delete(key);
+            stops.get(key)?.abort();
+          }
         } else reprioritize();
         reject(new Cancelled());
       };
@@ -765,60 +767,84 @@ export class Builder {
     const until = <T>(work: Promise<T>) => (signal ? Promise.race([work, cancelled]) : work);
     try {
       options.onKey?.(key);
-      if (signal?.aborted) await cancelled;
-      promote(key, current(priority));
-      for (const build of active) {
-        if (build.key !== key) continue;
-        if (options.pass) { build.watchers.add(options.pass); build.followed?.(); }
-        if (build.progress) options.progress?.(build.progress);
-      }
       // A build of this key under way in this process is awaited directly,
       // rather than by polling its lock, so its result arrives the moment it
       // is ready. The lock keeps other processes from building it twice.
-      const ongoing = building.get(key);
-      if (ongoing) {
-        const result = await until(ongoing.catch(() => null));
-        if (result) return result;
-      }
-      const stop = new AbortController();
-      stops.set(key, stop);
-      const attempt = (async () => {
-        // A refresh has a durable pointer independent of the bounded recent
-        // list. If its output was pruned, rebuild rather than resurrecting
-        // the superseded PDF, which may still belong to an older review.
-        if (!options.force) {
-          const preferred = this.preferred(cacheKey);
-          if (preferred) {
-            const refreshed = await this.finished(path.join(this.cache, preferred));
-            if (refreshed) return refreshed;
-            // Recovery has fresh immutable output, but retains this request's
-            // stable lock and waiters so other processes share it and a later
-            // foreground reader can promote it and receive progress/passes.
-            return withLock(path.join(this.cache, key + ".lock"), async () => {
-              const latest = this.preferred(cacheKey), recovered = latest && await this.finished(path.join(this.cache, latest));
-              if (recovered) return recovered;
-              const recovery = hash(JSON.stringify([cacheKey, randomUUID()])).slice(0, 32);
-              return withLock(path.join(this.cache, recovery + ".lock"), () =>
-                this.compileOnce(rev, tree, recovery, cacheKey, context, targets, seed, date, dated, partial, { ...compileOptions, force: true }, key, stop.signal));
-            });
+      for (;;) {
+        if (signal?.aborted) await cancelled;
+        promote(key, current(priority));
+        for (const build of active) {
+          if (build.key !== key) continue;
+          if (options.pass) { build.watchers.add(options.pass); build.followed?.(); }
+          if (build.progress) options.progress?.(build.progress);
+        }
+        const ongoing = building.get(key);
+        if (ongoing) {
+          try {
+            return await until(ongoing);
+          } catch (error) {
+            // Propagate real build failures (e.g. BuildError) to every waiter;
+            // only retry when an earlier attempt had already been cancelled.
+            if (signal?.aborted || !(error instanceof Cancelled)) throw error;
+            continue;
           }
         }
-        return (await this.finished(folder)) ??
-          withLock(path.join(this.cache, key + ".lock"), async () =>
-            (await this.finished(folder)) ?? this.compileOnce(rev, tree, key, cacheKey, context, targets, seed, date, dated, partial, compileOptions, key, stop.signal),
-          );
-      })();
-      building.set(key, attempt);
-      // Others may still wait for it after this caller cancelled.
-      void attempt.catch(() => undefined).finally(() => {
-        if (building.get(key) === attempt) building.delete(key);
-        if (stops.get(key) === stop) stops.delete(key);
-      });
-      return await until(attempt);
+        const stop = new AbortController();
+        let settled = false;
+        let attempt!: Promise<BuildInfo>;
+        const cleanup = () => {
+          settled = true;
+          if (attempt && building.get(key) === attempt) building.delete(key);
+          if (stops.get(key) === stop) stops.delete(key);
+        };
+        attempt = (async () => {
+          try {
+            // A refresh has a durable pointer independent of the bounded recent
+            // list. If its output was pruned, rebuild rather than resurrecting
+            // the superseded PDF, which may still belong to an older review.
+            if (!options.force) {
+              const preferred = this.preferred(cacheKey);
+              if (preferred) {
+                const refreshed = await this.finished(path.join(this.cache, preferred));
+                if (refreshed) return refreshed;
+                // Recovery has fresh immutable output, but retains this request's
+                // stable lock and waiters so other processes share it and a later
+                // foreground reader can promote it and receive progress/passes.
+                return await withLock(path.join(this.cache, key + ".lock"), async () => {
+                  const latest = this.preferred(cacheKey), recovered = latest && await this.finished(path.join(this.cache, latest));
+                  if (recovered) return recovered;
+                  const recovery = hash(JSON.stringify([cacheKey, randomUUID()])).slice(0, 32);
+                  return withLock(path.join(this.cache, recovery + ".lock"), () =>
+                    this.compileOnce(rev, tree, recovery, cacheKey, context, targets, seed, date, dated, partial, { ...compileOptions, force: true }, key, stop.signal));
+                });
+              }
+            }
+            return (await this.finished(folder)) ??
+              await withLock(path.join(this.cache, key + ".lock"), async () =>
+                (await this.finished(folder)) ?? this.compileOnce(rev, tree, key, cacheKey, context, targets, seed, date, dated, partial, compileOptions, key, stop.signal),
+              );
+          } finally {
+            cleanup();
+          }
+        })();
+        if (!settled) {
+          stops.set(key, stop);
+          building.set(key, attempt);
+        }
+        // Others may still wait for it after this caller cancelled.
+        attempt.catch(() => undefined);
+        return await until(attempt);
+      }
     } finally {
       if (leave) signal?.removeEventListener("abort", leave);
-      waiters.delete(waiter);
-      if (!waiters.size && waiting.get(key) === waiters) waiting.delete(key);
+      if (waiters.delete(waiter)) {
+        if (!waiters.size) {
+          if (waiting.get(key) === waiters) {
+            waiting.delete(key);
+            stops.get(key)?.abort();
+          }
+        } else reprioritize();
+      }
     }
   }
   private async compileOnce(

@@ -252,3 +252,83 @@ test('staging, unstaging, reverting and undoing a UTF-8 BOM file preserves the B
     fs.rmSync(root, { recursive: true, force: true }); fs.rmSync(state, { recursive: true, force: true });
   }
 });
+
+test('reverting multiple files validates all targets before mutating disk and rolls back on mid-apply errors', async t => {
+  const { root, git, commit } = repository();
+  const state = fs.mkdtempSync(path.join(os.tmpdir(), 'papilot-changes-atomic-state-'));
+  const changes = new Changes(state, 'a.md');
+  const waitReady = async (after = 0) => {
+    let page: any;
+    for (let tries = 0; tries < 240; tries++) {
+      page = await changes.state('p', root, 'token');
+      assert.notEqual(page.state, 'build_failed', JSON.stringify(page.job));
+      if (page.latest! > after && page.state !== 'building') return page;
+      await new Promise(resolve => setTimeout(resolve, 50));
+    }
+    throw new Error('Comparison did not finish');
+  };
+  try {
+    fs.writeFileSync(path.join(root, 'a.md'), 'Original A\n');
+    fs.writeFileSync(path.join(root, 'b.md'), 'Original B\n');
+    git('add', '.'); commit('Initial');
+
+    // Case 1: second file is non-regular (symlink on POSIX, directory on Windows) -> validation fails before a.md or index is touched.
+    fs.writeFileSync(path.join(root, 'a.md'), 'Edited A\n');
+    git('add', 'a.md');
+    fs.unlinkSync(path.join(root, 'b.md'));
+    if (process.platform === 'win32') {
+      fs.mkdirSync(path.join(root, 'b.md'));
+      fs.writeFileSync(path.join(root, 'b.md', 'nested.txt'), 'x\n');
+    } else {
+      fs.symlinkSync('a.md', path.join(root, 'b.md'));
+    }
+    let page = await waitReady();
+    let units = changes.detail('p', page.latest).units;
+    const unitA = units.find((u: any) => u.file === 'a.md'), unitB = units.find((u: any) => u.file === 'b.md');
+    assert.ok(unitA && unitB);
+    const pair = [unitA.id, unitB.id];
+    await assert.rejects(
+      changes.act('p', root, 'token', 'revert', page.latest, pair),
+      /not a regular file/,
+    );
+    assert.equal(fs.readFileSync(path.join(root, 'a.md'), 'utf8'), 'Edited A\n', 'first file on disk must stay untouched');
+    assert.equal(git('show', ':a.md'), 'Edited A', 'first file in index must stay untouched');
+    assert.equal((await changes.state('p', root, 'token')).undo, null);
+
+    // Case 2: mid-apply write failure on second file rolls back first file's disk content and staged index entry.
+    fs.rmSync(path.join(root, 'b.md'), { recursive: true, force: true });
+    fs.writeFileSync(path.join(root, 'b.md'), 'Edited B\n');
+    git('add', 'b.md');
+    page = await waitReady(page.latest);
+    units = changes.detail('p', page.latest).units;
+    assert.deepEqual(units.map((u: any) => u.file), ['a.md', 'b.md']);
+    const originalWrite = fs.writeFileSync;
+    t.mock.method(fs, 'writeFileSync', (target: any, ...rest: any[]) => {
+      if (path.resolve(String(target)) === path.resolve(root, 'b.md')) throw new Error('simulated disk failure');
+      return (originalWrite as any)(target, ...rest);
+    });
+    await assert.rejects(
+      changes.act('p', root, 'token', 'revert', page.latest, units.map((u: any) => u.id)),
+      /simulated disk failure/,
+    );
+    t.mock.restoreAll();
+    assert.equal(fs.readFileSync(path.join(root, 'a.md'), 'utf8'), 'Edited A\n', 'first file must roll back after second-file write error');
+    assert.equal(git('show', ':a.md'), 'Edited A', 'first file index entry must roll back');
+    assert.equal(fs.readFileSync(path.join(root, 'b.md'), 'utf8'), 'Edited B\n');
+    assert.equal(git('show', ':b.md'), 'Edited B');
+    assert.equal((await changes.state('p', root, 'token')).undo, null);
+
+    // Case 3: undo refuses to write through a symlink or directory replacing the reverted file.
+    page = await changes.act('p', root, 'token', 'revert', page.latest, [units[0].id]);
+    const undoId = page.undo.id;
+    fs.rmSync(path.join(root, 'a.md'), { force: true });
+    if (process.platform === 'win32') fs.mkdirSync(path.join(root, 'a.md'));
+    else fs.symlinkSync('b.md', path.join(root, 'a.md'));
+    await assert.rejects(changes.undo('p', root, 'token', undoId), /changed after the revert/);
+    assert.equal(fs.readFileSync(path.join(root, 'b.md'), 'utf8'), 'Edited B\n', 'symlink target must not be overwritten by undo');
+  } finally {
+    t.mock.restoreAll();
+    for (let tries = 0; changes.busyForUpdate && tries < 240; tries++) await new Promise(resolve => setTimeout(resolve, 50));
+    fs.rmSync(root, { recursive: true, force: true }); fs.rmSync(state, { recursive: true, force: true });
+  }
+});

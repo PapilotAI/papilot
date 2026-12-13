@@ -467,3 +467,58 @@ test('gitRemote push passes -- and a qualified refspec so leading-dash branches 
     assert.equal((await gitStatus(execCase.repo)).upstream, 'origin/--receive-pack=sub/pwn.sh');
   } finally { fs.rmSync(base, { recursive: true, force: true }); }
 });
+
+test('binary, modify/delete (UD/DU), and non-text-merge conflicts block gitFinishMerge until staged in the index', async () => {
+  const base = fs.mkdtempSync(path.join(os.tmpdir(), 'papilot-binary-conflict-'));
+  const run = (cwd: string, ...args: string[]) => execFileSync('git', args, { cwd, stdio: ['ignore', 'pipe', 'pipe'] }).toString().trim();
+  const remote = path.join(base, 'remote.git'), mine = path.join(base, 'mine'), theirs = path.join(base, 'theirs');
+  const clone = (target: string) => {
+    run(base, 'clone', '-q', remote, target);
+    for (const [key, value] of [['user.name', 'Test'], ['user.email', 'test@localhost'], ['commit.gpgsign', 'false'], ['core.hooksPath', path.join(base, 'no-hooks')], ['pull.ff', 'only']]) run(target, 'config', key, value);
+  };
+  try {
+    run(base, 'init', '-q', '--bare', '-b', 'main', remote);
+    clone(mine);
+    fs.writeFileSync(path.join(mine, '.gitattributes'), '*.dat -merge\n*.mb merge=binary\n');
+    fs.writeFileSync(path.join(mine, 'fig.png'), Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x01]));
+    fs.writeFileSync(path.join(mine, 'was-bin.txt'), Buffer.from([0x00, 0x01, 0x02, 0x03]));
+    fs.writeFileSync(path.join(mine, 'refs.bib'), 'entry1\n');
+    fs.writeFileSync(path.join(mine, 'notes.bib'), 'note1\n');
+    fs.writeFileSync(path.join(mine, 'table.dat'), 'base\n');
+    fs.writeFileSync(path.join(mine, 'custom.mb'), 'base\n');
+    run(mine, 'add', '.'); run(mine, 'commit', '-qm', 'Base'); run(mine, 'push', '-q', '-u', 'origin', 'main');
+
+    clone(theirs);
+    fs.writeFileSync(path.join(theirs, 'fig.png'), Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x02]));
+    fs.writeFileSync(path.join(theirs, 'was-bin.txt'), 'their plain text\n');
+    fs.unlinkSync(path.join(theirs, 'refs.bib')); // triggers UD when mine edits refs.bib
+    fs.writeFileSync(path.join(theirs, 'notes.bib'), 'note1\ntheir-note\n'); // triggers DU when mine deletes notes.bib
+    fs.writeFileSync(path.join(theirs, 'table.dat'), 'theirs\n');
+    fs.writeFileSync(path.join(theirs, 'custom.mb'), 'theirs\n');
+    run(theirs, 'add', '-A'); run(theirs, 'commit', '-qm', 'Theirs'); run(theirs, 'push', '-q');
+
+    fs.writeFileSync(path.join(mine, 'fig.png'), Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x03]));
+    fs.writeFileSync(path.join(mine, 'was-bin.txt'), 'our plain text\n');
+    fs.writeFileSync(path.join(mine, 'refs.bib'), 'entry1\nmy-entry\n');
+    fs.unlinkSync(path.join(mine, 'notes.bib'));
+    fs.writeFileSync(path.join(mine, 'table.dat'), 'mine\n');
+    fs.writeFileSync(path.join(mine, 'custom.mb'), 'mine\n');
+    run(mine, 'add', '-A'); run(mine, 'commit', '-qm', 'Mine');
+
+    await gitRemote(mine, 'merge');
+    let status = await gitStatus(mine);
+    assert.ok(status.merging, 'merge must remain in progress');
+    assert.deepEqual([...status.merging.conflicts].sort(), ['custom.mb', 'fig.png', 'notes.bib', 'refs.bib', 'table.dat', 'was-bin.txt']);
+    await assert.rejects(gitFinishMerge(mine), /Resolve the conflicts in .*fig\.png.* first/);
+
+    // Resolving and staging each conflict in Git clears it and lets gitFinishMerge commit.
+    run(mine, 'checkout', '--theirs', '--', 'fig.png');
+    run(mine, 'add', 'custom.mb', 'fig.png', 'refs.bib', 'table.dat', 'was-bin.txt');
+    run(mine, 'rm', '-f', 'notes.bib');
+    status = await gitStatus(mine);
+    assert.deepEqual(status.merging?.conflicts, []);
+    const hash = await gitFinishMerge(mine);
+    assert.equal(run(mine, 'rev-list', '--parents', '-n', '1', hash).split(' ').length, 3);
+    assert.equal((await gitStatus(mine)).merging, null);
+  } finally { fs.rmSync(base, { recursive: true, force: true }); }
+});
