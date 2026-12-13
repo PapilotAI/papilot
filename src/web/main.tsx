@@ -1907,6 +1907,7 @@ function App() {
     if (mobile && project) savePlace('git-view:' + project.id, 'changes');
     setSelected(''); setPage('git'); setRegion(false); setSidebar(false);
   }
+  const [sourceBuilding, setSourceBuilding] = useState(false);
   const loadManuscript = useCallback(async (projectId: string, rebuild = false) => {
     // A background read must not replace the result of an in-flight compile.
     if (manuscriptBuildRequests.current.has(projectId)) return;
@@ -1915,7 +1916,11 @@ function App() {
     try {
       const data = await api<Manuscript>(`/projects/${projectId}/manuscript`, rebuild ? {} : undefined);
       if (request !== manuscriptRequest.current || currentProjectRef.current !== projectId) return;
-      setManuscript({ projectId, data, error: '', read: request }); setGit({ projectId, status: data.git });
+      setManuscript({ projectId, data, error: '', read: request });
+      setGit(current => ({
+        projectId,
+        status: current.projectId === projectId && current.status && data.git && data.git.branch === undefined ? { ...current.status, ...data.git } : data.git,
+      }));
     } catch (e) { if (request === manuscriptRequest.current && currentProjectRef.current === projectId) setManuscript(current => ({ projectId, data: current.projectId === projectId ? current.data : null, read: current.projectId === projectId ? current.read : undefined, error: e instanceof Error ? e.message : String(e) })); }
     finally { if (rebuild) { manuscriptBuildRequests.current.delete(projectId); setPendingManuscriptBuilds(new Set(manuscriptBuildRequests.current)); } }
   }, []);
@@ -1924,6 +1929,29 @@ function App() {
     void loadManuscript(id);
     return lastRequest;
   }, [loadManuscript]);
+  const needsManuscript = manuscriptOpen || Boolean(comparing) || sourceBuilding || Boolean(task && (task.mode !== 'review' || task.preparation));
+  const manuscriptBuilding = sourceBuilding || (manuscript.projectId === project?.id && manuscript.data?.build.status === 'building');
+  useEffect(() => {
+    if (!needsManuscript || !project) return;
+    void loadManuscript(project.id);
+    const focus = () => void loadManuscript(project.id);
+    window.addEventListener('focus', focus);
+    window.addEventListener('papilot:manuscript', focus);
+    return () => { ++manuscriptRequest.current; window.removeEventListener('focus', focus); window.removeEventListener('papilot:manuscript', focus); };
+  }, [needsManuscript, project?.id, project?.path, loadManuscript]);
+  // Starting a compile switches to fast polling immediately, including a
+  // manual retry made between the regular working-tree refreshes or a source
+  // save made from a task or pop-out window.
+  useEffect(() => {
+    if ((!manuscriptOpen && !comparing && !manuscriptBuilding) || !needsManuscript || !project) return;
+    // Papilot compiles after its own writes and tells the view; this notices
+    // edits saved by another editor.
+    const delay = manuscriptBuilding ? 1500 : 5000;
+    let stopped = false, timer: ReturnType<typeof setTimeout>;
+    const tick = async () => { await loadManuscript(project.id); if (!stopped) timer = setTimeout(() => void tick(), delay); };
+    timer = setTimeout(() => void tick(), delay);
+    return () => { stopped = true; clearTimeout(timer); };
+  }, [manuscriptOpen, comparing, needsManuscript, project?.id, manuscriptBuilding, loadManuscript]);
   // Accepting a change updates the working tree, so the status reloads with
   // the tasks' reviews as well as every 20 seconds.
   const reviewKey = (state?.tasks || []).filter(t => t.projectId === project?.id).map(t => `${t.review?.files?.join()}:${t.review?.counts?.accepted}`).join('|');
@@ -2343,30 +2371,7 @@ function App() {
       if (manuscriptMode.current === 'changes') manuscriptReview.current?.select(file, line);
       else if (file === liveMarkdownFile) manuscriptDoc.current?.revealLine(line);
     } });
-  const sourceBuilding = manuscriptSource.building;
-  const needsManuscript = manuscriptOpen || Boolean(comparing) || sourceBuilding || Boolean(task && (task.mode !== 'review' || task.preparation));
-  const manuscriptBuilding = sourceBuilding || (manuscript.projectId === project?.id && manuscript.data?.build.status === 'building');
-  useEffect(() => {
-    if (!needsManuscript || !project) return;
-    void loadManuscript(project.id);
-    const focus = () => void loadManuscript(project.id);
-    window.addEventListener('focus', focus);
-    window.addEventListener('papilot:manuscript', focus);
-    return () => { ++manuscriptRequest.current; window.removeEventListener('focus', focus); window.removeEventListener('papilot:manuscript', focus); };
-  }, [needsManuscript, project?.id, project?.path, loadManuscript]);
-  // Starting a compile switches to fast polling immediately, including a
-  // manual retry made between the regular working-tree refreshes or a source
-  // save made from a task or pop-out window.
-  useEffect(() => {
-    if ((!manuscriptOpen && !comparing && !manuscriptBuilding) || !needsManuscript || !project) return;
-    // Papilot compiles after its own writes and tells the view; this notices
-    // edits saved by another editor.
-    const delay = manuscriptBuilding ? 1500 : 5000;
-    let stopped = false, timer: ReturnType<typeof setTimeout>;
-    const tick = async () => { await loadManuscript(project.id); if (!stopped) timer = setTimeout(() => void tick(), delay); };
-    timer = setTimeout(() => void tick(), delay);
-    return () => { stopped = true; clearTimeout(timer); };
-  }, [manuscriptOpen, comparing, needsManuscript, project?.id, manuscriptBuilding, loadManuscript]);
+  useEffect(() => { setSourceBuilding(manuscriptSource.building); }, [manuscriptSource.building]);
   // The tabs there are now, as the panels list them (panelTabs): New task,
   // each source while its editor is open, and this paper's tasks' chats.
   const tabOpen = (tab: string) => {
