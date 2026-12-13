@@ -119,144 +119,60 @@ interface PendingSkillRemoval {
   kind: 'remove' | 'overwrite' | 'ambiguous';
 }
 
-interface PendingMemoryCommit {
-  targetText: string;
-  localHash: string;
-  provenance: 'cloud-accepted' | 'local-merge' | 'ambiguous';
-  baselineText?: string;
-  remoteContribution?: string;
-  positionalBaseText?: string;
-  positionalRemoteText?: string;
-  replacedSharedBaseline?: boolean;
-  reconciled?: RecoveredMemoryReconcile;
-  clearGeneration?: number;
-  accountId?: string;
-}
-
 function skillContentHash(content: string): string {
   return createHash('sha256').update(content, 'utf8').digest('hex');
 }
 
-function trimBlankOuterLines(lines: readonly string[]): string[] {
-  let start = 0;
-  let end = lines.length;
-  while (start < end && lines[start]!.trim() === '') start++;
-  while (end > start && lines[end - 1]!.trim() === '') end--;
-  return lines.slice(start, end);
-}
-
-function trimBlankOuterText(text: string): string {
-  if (!text.trim()) return '';
-  return trimBlankOuterLines(splitMemoryLines(text)).join('\n');
-}
-
-function findMemoryBlockMatch(haystack: string, needle: string): { prefix: string; suffix: string } | null {
-  const trimmed = trimBlankOuterText(needle);
-  if (!trimmed) return null;
-  let from = 0;
-  while (from <= haystack.length - trimmed.length) {
-    const idx = haystack.indexOf(trimmed, from);
-    if (idx < 0) return null;
-    const end = idx + trimmed.length;
-    const leftOk = idx === 0 || haystack[idx - 1] === '\n' || (idx === 1 && haystack[0] === '\uFEFF');
-    const rightOk = end === haystack.length || haystack[end] === '\n' || haystack[end] === '\r';
-    if (leftOk && rightOk) {
-      return {
-        prefix: trimBlankOuterText(haystack.slice(0, idx)),
-        suffix: trimBlankOuterText(haystack.slice(end)),
-      };
-    }
-    from = idx + 1;
-  }
-  return null;
-}
-
-function containsMemoryBlock(haystack: string, needle: string): boolean {
-  const trimmed = trimBlankOuterText(needle);
-  if (!trimmed) return true;
-  return findMemoryBlockMatch(haystack, trimmed) !== null;
-}
-
-/**
- * Combines an extracted peer memory block with a local memory block while checking
- * structural unit-level containment in both directions so lines inside fenced code blocks
- * never match ordinary rules and leading indentation is preserved.
- */
-function combineRemoteAndLocalMemory(
-  remoteText: string,
-  localText: string,
-): { combined: string; independentRemote: string } {
-  const remoteTrim = remoteText.trim();
-  const localTrim = localText.trim();
-  if (!remoteTrim) return { combined: localText, independentRemote: '' };
-  if (!localTrim) return { combined: remoteText, independentRemote: remoteText };
-  const localLines = splitMemoryLines(localText);
-  const remoteLines = splitMemoryLines(remoteText);
-  const localUnits = tokenizeMemoryDocument(localLines);
-  const remoteUnits = tokenizeMemoryDocument(remoteLines);
-  if (findContiguousUnitSpan(localUnits, remoteUnits)) {
-    return { combined: localText, independentRemote: '' };
-  }
-  const remoteSpan = findContiguousUnitSpan(remoteUnits, localUnits);
-  if (remoteSpan) {
-    const prefix = trimBlankOuterLines(remoteLines.slice(0, remoteUnits[remoteSpan.start]!.startIdx)).join('\n');
-    const suffix = trimBlankOuterLines(remoteLines.slice(remoteUnits[remoteSpan.end]!.endIdx + 1)).join('\n');
-    const independentRemote = [prefix, suffix].filter(Boolean).join('\n\n');
-    return { combined: remoteText, independentRemote };
-  }
-  return {
-    combined: `${remoteText.trimEnd()}\n\n${localText.replace(/^(?:[ \t]*\r?\n)+/, '')}`,
-    independentRemote: remoteText,
-  };
-}
-
-/**
- * Reconciles a recovery memory snapshot (`reconciled` metadata recorded when
- * `reconcileLocalEditWithRemote()` wrote tentative peer text onto disk) against the
- * current disk text (`localText`) and latest cloud text (`remoteText`):
- * - Strips unchanged tentatively-installed peer text from `localText` before re-merging
- *   with the latest cloud state so peer removals, clears, and replacements never resurrect
- *   deleted peer text even if the user edited disk meanwhile.
- * - Deduplicates overlapping blocks in both directions (e.g. `NEW|MINE` vs `MINE` and
- *   `OLD|EXTRA|PEER` vs `PEER|MINE`).
- */
-interface MemoryDocUnit {
-  key: string;
-  contextBefore: string;
-  contextAfter: string;
-  headingStackAfter: readonly string[];
-  isHeading: boolean;
-  isStandardHeader: boolean;
-  isFence: boolean;
+interface MemoryToken {
   lines: string[];
-  startIdx: number;
-  endIdx: number;
+  key: string;
+  isFence: boolean;
+  isStandardHeader: boolean;
+  headingId: string | null;
+  headingStack: readonly string[];
+  hadLeadingBlank: boolean;
+  hadTrailingBlank: boolean;
 }
+
+interface TokenEdit {
+  /** Half-open span [bStart, bEnd) in base tokens; bStart === bEnd is a pure insertion. */
+  bStart: number;
+  bEnd: number;
+  tokens: MemoryToken[];
+}
+
+const MEMORY_STANDARD_HEADER = '# Papilot memory';
+const MEMORY_BULLET_RE = /^ {0,3}[-*+][ \t]+/;
+const MEMORY_ATX_HEADING_RE = /^ {0,3}(#{1,6})[ \t]+(.*?)(?:[ \t]+#+)?[ \t]*$/;
 
 function splitMemoryLines(text: string): string[] {
   return text.replace(/^\uFEFF/, '').replace(/\r\n?/g, '\n').replace(/\n$/, '').split('\n');
 }
 
-function serializeUnitKey(
-  headingStack: readonly string[],
-  kind: 'heading' | 'fence' | 'line',
-  body: string,
-): string {
-  return JSON.stringify([headingStack, kind, body]);
-}
-
-function tokenizeMemoryDocument(
-  lines: string[],
-  initialHeadingStack: Array<{ level: number; text: string }> = [],
-): MemoryDocUnit[] {
-  const units: MemoryDocUnit[] = [];
-  const headingStack = initialHeadingStack.map(h => ({ ...h }));
-  const stackTexts = () => headingStack.map(h => h.text);
-  const stackContext = () => JSON.stringify(stackTexts());
+/**
+ * Tokenizes a Markdown memory document into atomic units:
+ * - Fenced code blocks (` ``` ` / ` ~~~ `) stay intact as single atomic tokens so lines inside
+ *   fences never match ordinary rules.
+ * - A leading `# Papilot memory` header (exact title, optional trailing spaces/hashes) is
+ *   normalized to a canonical key so whitespace/BOM variants align cleanly.
+ * - ATX headings establish section context so identical lines under different headings never
+ *   collapse across sections.
+ * - Ordinary lines retain exact leading indentation while ignoring trailing horizontal whitespace.
+ */
+function tokenizeMemoryUnits(text: string): MemoryToken[] {
+  if (!text.trim()) return [];
+  const lines = splitMemoryLines(text);
+  const tokens: MemoryToken[] = [];
+  const headingStack: Array<{ level: number; id: string }> = [];
+  let sawBlank = false;
   let i = 0;
   while (i < lines.length) {
     const raw = lines[i]!;
     if (raw.trim() === '') {
+      if (tokens.length > 0) {
+        sawBlank = true;
+        tokens[tokens.length - 1]!.hadTrailingBlank = true;
+      }
       i++;
       continue;
     }
@@ -266,10 +182,7 @@ function tokenizeMemoryDocument(
     if (fenceTokens) {
       const fenceChar = fenceTokens[0]!;
       const fenceLen = fenceTokens.length;
-      const startIdx = i;
       const blockLines: string[] = [raw];
-      const ctx = stackContext();
-      const ctxList = stackTexts();
       i++;
       const closeRe = new RegExp(`^ {0,3}${fenceChar}{${fenceLen},}[ \\t]*$`);
       while (i < lines.length) {
@@ -278,577 +191,97 @@ function tokenizeMemoryDocument(
         i++;
         if (closeRe.test(line)) break;
       }
-      units.push({
-        key: serializeUnitKey(ctxList, 'fence', blockLines.map(l => l.trimEnd()).join('\n')),
-        contextBefore: ctx,
-        contextAfter: ctx,
-        headingStackAfter: ctxList,
-        isHeading: false,
-        isStandardHeader: false,
-        isFence: true,
+      const ctx = headingStack.map(h => h.id);
+      tokens.push({
         lines: blockLines,
-        startIdx,
-        endIdx: i - 1,
+        key: `F:${JSON.stringify(ctx)}:${blockLines.map(l => l.trimEnd()).join('\n')}`,
+        isFence: true,
+        isStandardHeader: false,
+        headingId: null,
+        headingStack: ctx,
+        hadLeadingBlank: sawBlank,
+        hadTrailingBlank: false,
       });
+      sawBlank = false;
       continue;
     }
-    // CommonMark ATX heading: optional closing `#` sequence must be preceded by horizontal whitespace,
-    // so headings like `## C#` stay distinct from `## C`.
-    const headingMatch = /^ {0,3}(#{1,6})[ \t]+(.+?)(?:[ \t]+#+)?[ \t]*$/.exec(raw);
-    if (headingMatch) {
-      const contextBefore = stackContext();
-      const level = headingMatch[1]!.length;
-      const titleText = headingMatch[2]!.trim();
-      while (headingStack.length > 0 && headingStack[headingStack.length - 1]!.level >= level) {
-        headingStack.pop();
-      }
-      headingStack.push({ level, text: `${'#'.repeat(level)} ${titleText}` });
-      const ctxList = stackTexts();
-      const contextAfter = stackContext();
-      const isStandardHeader = level === 1 && titleText === 'Papilot memory' && headingStack.length === 1;
-      units.push({
-        key: serializeUnitKey(ctxList, 'heading', ''),
-        contextBefore,
-        contextAfter,
-        headingStackAfter: ctxList,
-        isHeading: true,
-        isStandardHeader,
-        isFence: false,
+    const isStandardHeader =
+      tokens.length === 0
+      && /^ {0,3}#[ \t]+Papilot memory(?:[ \t]+#+)?[ \t]*$/.test(raw);
+    if (isStandardHeader) {
+      tokens.push({
         lines: [raw],
-        startIdx: i,
-        endIdx: i,
+        key: `H:${MEMORY_STANDARD_HEADER}`,
+        isFence: false,
+        isStandardHeader: true,
+        headingId: null,
+        headingStack: [],
+        hadLeadingBlank: sawBlank,
+        hadTrailingBlank: false,
       });
+      sawBlank = false;
       i++;
       continue;
     }
-    const ctxList = stackTexts();
-    const ctx = stackContext();
-    units.push({
-      key: serializeUnitKey(ctxList, 'line', raw.trimEnd()),
-      contextBefore: ctx,
-      contextAfter: ctx,
-      headingStackAfter: ctxList,
-      isHeading: false,
-      isStandardHeader: false,
-      isFence: false,
+    const headingMatch = MEMORY_ATX_HEADING_RE.exec(raw);
+    if (headingMatch && headingMatch[2]!.trim().length > 0) {
+      const level = headingMatch[1]!.length;
+      const title = headingMatch[2]!.trim();
+      while (headingStack.length > 0 && headingStack[headingStack.length - 1]!.level >= level) {
+        headingStack.pop();
+      }
+      const parentCtx = headingStack.map(h => h.id);
+      const id = `${level}:${title}`;
+      headingStack.push({ level, id });
+      tokens.push({
+        lines: [raw],
+        key: `H:${JSON.stringify(parentCtx)}:${id}`,
+        isFence: false,
+        isStandardHeader: false,
+        headingId: id,
+        headingStack: parentCtx,
+        hadLeadingBlank: sawBlank,
+        hadTrailingBlank: false,
+      });
+      sawBlank = false;
+      i++;
+      continue;
+    }
+    const ctx = headingStack.map(h => h.id);
+    tokens.push({
       lines: [raw],
-      startIdx: i,
-      endIdx: i,
+      key: `L:${JSON.stringify(ctx)}:${raw.trimEnd()}`,
+      isFence: false,
+      isStandardHeader: false,
+      headingId: null,
+      headingStack: ctx,
+      hadLeadingBlank: sawBlank,
+      hadTrailingBlank: false,
     });
+    sawBlank = false;
     i++;
   }
-  return units;
+  return tokens;
 }
 
-function matchOrderedUnitIndices(
-  units: readonly MemoryDocUnit[],
-  targetUnits: readonly MemoryDocUnit[],
-): number[] | null {
-  const indices: number[] = [];
-  let cursor = 0;
-  for (const target of targetUnits) {
-    let found = -1;
-    for (let i = cursor; i < units.length; i++) {
-      const candidate = units[i]!;
-      if (candidate.key === target.key || (target.isStandardHeader && candidate.isStandardHeader)) {
-        found = i;
-        break;
-      }
-    }
-    if (found < 0) return null;
-    indices.push(found);
-    cursor = found + 1;
-  }
-  return indices;
-}
-
-function hasOrderedBaseline(text: string, base: string): boolean {
-  if (!base) return true;
-  const baseUnits = tokenizeMemoryDocument(splitMemoryLines(base));
-  if (baseUnits.length === 0) return true;
-  const textUnits = tokenizeMemoryDocument(splitMemoryLines(text));
-  return matchOrderedUnitIndices(textUnits, baseUnits) !== null;
-}
-
-function extractPeerAdditionsFromBaseline(base: string, remote: string): string {
-  if (!remote) return '';
-  if (!base) return remote;
-  const baseUnits = tokenizeMemoryDocument(splitMemoryLines(base));
-  if (baseUnits.length === 0) return remote;
-  const remoteLines = splitMemoryLines(remote);
-  const remoteUnits = tokenizeMemoryDocument(remoteLines);
-  const remotePos = matchOrderedUnitIndices(remoteUnits, baseUnits);
-  if (!remotePos) {
-    const baseMatch = findMemoryBlockMatch(remote, base);
-    return baseMatch ? [baseMatch.prefix, baseMatch.suffix].filter(Boolean).join('\n\n') : remote;
-  }
-  const blocks: string[] = [];
-  for (let slot = 0; slot <= baseUnits.length; slot++) {
-    const start = slot === 0 ? 0 : remoteUnits[remotePos[slot - 1]!]!.endIdx + 1;
-    const end = slot === baseUnits.length ? remoteLines.length : remoteUnits[remotePos[slot]!]!.startIdx;
-    // Trim ONLY blank outer lines so meaningful leading indentation on peer lines is preserved.
-    const trimmedLines = trimBlankOuterLines(remoteLines.slice(start, end));
-    if (trimmedLines.length > 0) blocks.push(trimmedLines.join('\n'));
-  }
-  return blocks.join('\n\n');
-}
-
-function countUnitKeys(units: readonly MemoryDocUnit[]): Map<string, number> {
-  const counts = new Map<string, number>();
-  for (const u of units) {
-    counts.set(u.key, (counts.get(u.key) ?? 0) + 1);
-  }
-  return counts;
-}
-
-function isSerializedUnitKey(entry: string): boolean {
-  if (!entry.startsWith('[')) return false;
-  try {
-    const parsed = JSON.parse(entry) as unknown;
-    return (
-      Array.isArray(parsed)
-      && parsed.length === 3
-      && Array.isArray(parsed[0])
-      && parsed[0].every((h: unknown) => typeof h === 'string')
-      && (parsed[1] === 'heading' || parsed[1] === 'fence' || parsed[1] === 'line')
-      && typeof parsed[2] === 'string'
-    );
-  } catch {
-    return false;
-  }
-}
-
-function normalizeDismissedUnitKeys(entries: readonly string[] | undefined): string[] {
-  if (!entries || entries.length === 0) return [];
+function renderMemoryTokens(tokens: readonly MemoryToken[], trailingNewline: boolean): string {
+  if (tokens.length === 0) return '';
   const out: string[] = [];
-  for (const entry of entries) {
-    if (!entry.trim()) continue;
-    if (isSerializedUnitKey(entry)) {
-      out.push(entry);
-    } else {
-      for (const u of tokenizeMemoryDocument(splitMemoryLines(entry))) {
-        out.push(u.key);
-      }
-    }
-  }
-  return out;
-}
-
-function stripUnitOccurrencesFromText(
-  text: string,
-  countsToStrip: ReadonlyMap<string, number>,
-): string {
-  if (!text || countsToStrip.size === 0) return text;
-  const lines = splitMemoryLines(text);
-  const units = tokenizeMemoryDocument(lines);
-  if (units.length === 0) return text;
-  const remaining = new Map(countsToStrip);
-  const surviving: MemoryDocUnit[] = [];
-  for (const u of units) {
-    const count = remaining.get(u.key) ?? 0;
-    if (count > 0) {
-      remaining.set(u.key, count - 1);
-    } else {
-      surviving.push(u);
-    }
-  }
-  if (surviving.length === units.length) return text;
-  if (surviving.length === 0) return '';
-  const out: string[] = [];
-  for (let i = 0; i < surviving.length; i++) {
-    const u = surviving[i]!;
+  for (let i = 0; i < tokens.length; i++) {
+    const tok = tokens[i]!;
     if (i > 0) {
-      const prev = surviving[i - 1]!;
-      const hadBlankBetween = lines.slice(prev.endIdx + 1, u.startIdx).some(l => l.trim() === '');
-      if (hadBlankBetween) out.push('');
-    }
-    out.push(...u.lines);
-  }
-  return out.join('\n') + (text.endsWith('\n') ? '\n' : '');
-}
-
-function findExactLineSliceMatch(
-  haystackLines: readonly string[],
-  needleLines: readonly string[],
-  preferEnd = false,
-): number {
-  if (needleLines.length === 0 || needleLines.length > haystackLines.length) return -1;
-  const matches = (start: number): boolean => {
-    for (let j = 0; j < needleLines.length; j++) {
-      if (haystackLines[start + j]!.trimEnd() !== needleLines[j]!.trimEnd()) return false;
-    }
-    return true;
-  };
-  if (preferEnd) {
-    for (let i = haystackLines.length - needleLines.length; i >= 0; i--) {
-      if (matches(i)) return i;
-    }
-    return -1;
-  }
-  for (let i = 0; i <= haystackLines.length - needleLines.length; i++) {
-    if (matches(i)) return i;
-  }
-  return -1;
-}
-
-/**
- * Partitions `reconciled.reconciledText`'s tokenized units into those owned by the tentatively
- * installed peer block (`peerCounts`) and the full document counts (`recCounts`).
- * Matches the peer block by exact complete-line boundaries (never mid-line substring search)
- * so prepending a Markdown heading never shifts local lines into peer ownership and substrings
- * like `PEER` inside `MINEPEER` never match local lines.
- */
-function partitionReconciledPeerUnits(reconciled: RecoveredMemoryReconcile): {
-  recCounts: Map<string, number>;
-  peerCounts: Map<string, number>;
-} {
-  const recLines = splitMemoryLines(reconciled.reconciledText);
-  const recUnits = tokenizeMemoryDocument(recLines);
-  const recCounts = countUnitKeys(recUnits);
-  const peerCounts = new Map<string, number>();
-  if (!reconciled.installedRemote) {
-    return { recCounts, peerCounts };
-  }
-  const installedLines = trimBlankOuterLines(splitMemoryLines(reconciled.installedRemote));
-  const localBeforeLines = trimBlankOuterLines(splitMemoryLines(reconciled.localBeforeReconcile));
-  // If `reconciledText` starts with `localBeforeReconcile` (e.g. `MINEPEER\n\nPEER`), prefer
-  // matching `installedRemote` at the end so an identical line in `localBeforeReconcile` stays local.
-  const localAtStart =
-    localBeforeLines.length > 0
-    && findExactLineSliceMatch(recLines, localBeforeLines, false) === 0;
-  const startLine = findExactLineSliceMatch(recLines, installedLines, localAtStart);
-  if (startLine >= 0) {
-    const endLine = startLine + installedLines.length - 1;
-    for (const u of recUnits) {
-      if (u.startIdx >= startLine && u.endIdx <= endLine) {
-        peerCounts.set(u.key, (peerCounts.get(u.key) ?? 0) + 1);
+      const prev = tokens[i - 1]!;
+      if ((prev.hadTrailingBlank || tok.hadLeadingBlank || prev.isFence || tok.isFence) && out[out.length - 1] !== '') {
+        out.push('');
       }
     }
-    if (peerCounts.size > 0) {
-      return { recCounts, peerCounts };
-    }
-  }
-  // Fallback when `installedRemote` is not a single contiguous block (e.g. positional merge).
-  const installedUnits = tokenizeMemoryDocument(splitMemoryLines(reconciled.installedRemote));
-  if (reconciled.localBeforeReconcile) {
-    const localUnits = tokenizeMemoryDocument(splitMemoryLines(reconciled.localBeforeReconcile));
-    const pairs = computeLineLcsPairs(localUnits.map(u => u.key), recUnits.map(u => u.key));
-    const localMatchedIdx = new Set(pairs.map(p => p.r));
-    const remainingInstalled = countUnitKeys(installedUnits);
-    for (let idx = 0; idx < recUnits.length; idx++) {
-      if (localMatchedIdx.has(idx)) continue;
-      const key = recUnits[idx]!.key;
-      const want = remainingInstalled.get(key) ?? 0;
-      if (want > 0) {
-        remainingInstalled.set(key, want - 1);
-        peerCounts.set(key, (peerCounts.get(key) ?? 0) + 1);
-      }
-    }
-    if (peerCounts.size > 0) {
-      return { recCounts, peerCounts };
-    }
-  }
-  for (const u of installedUnits) {
-    const recCount = recCounts.get(u.key) ?? 0;
-    const cur = peerCounts.get(u.key) ?? 0;
-    if (cur < recCount) {
-      peerCounts.set(u.key, cur + 1);
-    }
-  }
-  return { recCounts, peerCounts };
-}
-
-/**
- * Projects previously accepted local unit additions (`targetText` minus `origRemoteText`)
- * onto `currentRemoteText` using LCS positional alignment, stripping ONLY the exact
- * occurrence positions added by local while keeping earlier/later baseline occurrences intact.
- */
-function stripAcceptedLocalUnitsPositional(
-  targetText: string,
-  origRemoteText: string,
-  currentRemoteText: string,
-): string {
-  if (!currentRemoteText || !targetText || !origRemoteText) return currentRemoteText;
-  const targetUnits = tokenizeMemoryDocument(splitMemoryLines(targetText));
-  const origRemoteUnits = tokenizeMemoryDocument(splitMemoryLines(origRemoteText));
-  const curLines = splitMemoryLines(currentRemoteText);
-  const curUnits = tokenizeMemoryDocument(curLines);
-  if (targetUnits.length === 0 || curUnits.length === 0) return currentRemoteText;
-
-  const origToTarget = computeLineLcsPairs(origRemoteUnits.map(u => u.key), targetUnits.map(u => u.key));
-  const origMatchedInTarget = new Set(origToTarget.map(p => p.r));
-  const acceptedLocalTargetIndices = new Set<number>();
-  for (let i = 0; i < targetUnits.length; i++) {
-    if (!origMatchedInTarget.has(i)) acceptedLocalTargetIndices.add(i);
-  }
-  if (acceptedLocalTargetIndices.size === 0) return currentRemoteText;
-
-  const targetToCur = computeLineLcsPairs(targetUnits.map(u => u.key), curUnits.map(u => u.key));
-  const stripCurIndices = new Set<number>();
-  for (const p of targetToCur) {
-    if (acceptedLocalTargetIndices.has(p.l)) {
-      stripCurIndices.add(p.r);
-    }
-  }
-  if (stripCurIndices.size === 0) return currentRemoteText;
-  const surviving = curUnits.filter((_, idx) => !stripCurIndices.has(idx));
-  if (surviving.length === 0) return '';
-  const out: string[] = [];
-  for (let i = 0; i < surviving.length; i++) {
-    const u = surviving[i]!;
-    if (i > 0) {
-      const prev = surviving[i - 1]!;
-      const hadBlankBetween = curLines.slice(prev.endIdx + 1, u.startIdx).some(l => l.trim() === '');
-      if (hadBlankBetween) out.push('');
-    }
-    out.push(...u.lines);
-  }
-  return out.join('\n') + (currentRemoteText.endsWith('\n') ? '\n' : '');
-}
-
-function computeTentativePeerCounts(reconciled: RecoveredMemoryReconcile): Map<string, number> {
-  return partitionReconciledPeerUnits(reconciled).peerCounts;
-}
-
-function hasUnseenUnitOccurrences(targetText: string, candidateText: string): boolean {
-  if (!candidateText) return false;
-  const candidateCounts = countUnitKeys(tokenizeMemoryDocument(splitMemoryLines(candidateText)));
-  if (candidateCounts.size === 0) return false;
-  const targetCounts = countUnitKeys(tokenizeMemoryDocument(splitMemoryLines(targetText)));
-  for (const [key, count] of candidateCounts) {
-    if (count > (targetCounts.get(key) ?? 0)) return true;
-  }
-  return false;
-}
-
-function hasUnseenPositionalPeerUnits(
-  currentText: string,
-  positionalBaseText: string,
-  positionalRemoteText: string,
-): boolean {
-  const baseCounts = countUnitKeys(tokenizeMemoryDocument(splitMemoryLines(positionalBaseText)));
-  const remoteCounts = countUnitKeys(tokenizeMemoryDocument(splitMemoryLines(positionalRemoteText)));
-  const currentCounts = countUnitKeys(tokenizeMemoryDocument(splitMemoryLines(currentText)));
-  for (const [key, remoteCount] of remoteCounts) {
-    const baseCount = baseCounts.get(key) ?? 0;
-    if (remoteCount > baseCount && (currentCounts.get(key) ?? 0) < remoteCount) {
-      return true;
-    }
-  }
-  return false;
-}
-
-/**
- * Reconciles a recovery memory snapshot (`reconciled` metadata recorded when
- * `reconcileLocalEditWithRemote()` wrote tentative peer text onto disk) against the
- * current disk text (`localText`) and latest cloud text (`remoteText`):
- * - Uses heading-context-qualified, multiplicity-preserving unit matching so partial peer
- *   removals, edits, and dismissals consume each occurrence once without touching identical
- *   rules in unrelated Markdown sections or duplicating surviving peer rules.
- * - Deduplicates overlapping blocks in both directions (e.g. `NEW|MINE` vs `MINE` and
- *   `OLD|EXTRA|PEER` vs `PEER|MINE`).
- */
-function reconcileRecoveredMemoryConflict(
-  reconciled: RecoveredMemoryReconcile,
-  localText: string,
-  remoteText: string,
-): {
-  combined: string;
-  unseenRemote: string;
-  userLocal: string;
-  nextReconciled: RecoveredMemoryReconcile | null;
-} {
-  if (localText === '') {
-    return { combined: '', unseenRemote: '', userLocal: '', nextReconciled: null };
-  }
-  const incMatch =
-    reconciled.reconciledText
-    && reconciled.installedRemote !== ''
-    && (!reconciled.dismissedRemote || reconciled.dismissedRemote.length === 0)
-    && (reconciled.sharedBase === undefined || !hasOrderedBaseline(remoteText, reconciled.sharedBase))
-      ? findMemoryBlockMatch(remoteText, reconciled.reconciledText)
-      : null;
-  if (incMatch) {
-    const extraParts = [incMatch.prefix, incMatch.suffix].filter(Boolean);
-    const extraRemote = extraParts.join('\n\n');
-    if (localText === reconciled.reconciledText) {
-      return {
-        combined: extraRemote ? remoteText : localText,
-        unseenRemote: extraRemote,
-        userLocal: reconciled.localBeforeReconcile || localText,
-        nextReconciled: null,
-      };
-    }
-    const { combined, independentRemote } = combineRemoteAndLocalMemory(extraRemote, localText);
-    return {
-      combined,
-      unseenRemote: independentRemote,
-      userLocal: localText,
-      nextReconciled: null,
-    };
-  }
-
-  const newlyDismissedKeys: string[] = [];
-  const stripFromLocalCounts = new Map<string, number>();
-  let userLocal = localText;
-  if (localText === reconciled.reconciledText && reconciled.localBeforeReconcile) {
-    userLocal = reconciled.localBeforeReconcile;
-  } else if (reconciled.installedRemote) {
-    const { recCounts, peerCounts } = partitionReconciledPeerUnits(reconciled);
-    const curLocalCounts = countUnitKeys(tokenizeMemoryDocument(splitMemoryLines(localText)));
-    for (const [key, addedPeer] of peerCounts) {
-      if (addedPeer === 0) continue;
-      const recCount = recCounts.get(key) ?? addedPeer;
-      const curCount = curLocalCounts.get(key) ?? 0;
-      const dismissedCount = Math.min(addedPeer, Math.max(0, recCount - curCount));
-      const survivingTentative = Math.min(addedPeer - dismissedCount, curCount);
-      for (let d = 0; d < dismissedCount; d++) {
-        newlyDismissedKeys.push(key);
-      }
-      if (survivingTentative > 0) {
-        stripFromLocalCounts.set(key, survivingTentative);
-      }
-    }
-    if (stripFromLocalCounts.size > 0) {
-      userLocal = stripUnitOccurrencesFromText(localText, stripFromLocalCounts);
-    }
-  }
-
-  const allDismissedKeys = [
-    ...normalizeDismissedUnitKeys(reconciled.dismissedRemote),
-    ...newlyDismissedKeys,
-  ];
-
-  // Positional recovery provenance: when prior recovery replayed positional peer additions onto
-  // `localBeforeReconcile`, strip accepted local units from `remoteText` by occurrence position
-  // and re-run 3-way structural merging against `positionalBase` so subsequent 409 peer edits
-  // (`C -> D` or `Z -> Z2`) replace tentative `C` cleanly without resurrecting `C` or `B`.
-  if (reconciled.positionalBase !== undefined) {
-    let cleanedRemote = remoteText;
-    if (cleanedRemote !== '' && reconciled.positionalTarget && reconciled.positionalOrigRemote !== undefined) {
-      if (cleanedRemote === reconciled.positionalTarget) {
-        cleanedRemote = reconciled.positionalOrigRemote;
-      } else {
-        const inc = findMemoryBlockMatch(cleanedRemote, reconciled.positionalTarget);
-        if (inc && (inc.prefix || inc.suffix)) {
-          cleanedRemote = [inc.prefix, reconciled.positionalOrigRemote, inc.suffix].filter(Boolean).join('\n\n');
-        } else {
-          cleanedRemote = stripAcceptedLocalUnitsPositional(
-            reconciled.positionalTarget,
-            reconciled.positionalOrigRemote,
-            cleanedRemote,
-          );
-        }
-      }
-    }
-    const posLocalToStrip =
-      reconciled.acceptedLocal
-      || (
-        reconciled.localBeforeReconcile
-        && containsMemoryBlock(userLocal, reconciled.localBeforeReconcile)
-          ? reconciled.localBeforeReconcile
-          : undefined
-      );
-    if (cleanedRemote && posLocalToStrip && containsMemoryBlock(cleanedRemote, posLocalToStrip)) {
-      const localInCleaned = findMemoryBlockMatch(cleanedRemote, posLocalToStrip);
-      if (localInCleaned) {
-        cleanedRemote = [localInCleaned.prefix, localInCleaned.suffix].filter(Boolean).join('\n\n');
-      }
-    }
-    if (allDismissedKeys.length > 0 && cleanedRemote) {
-      const dismissedCounts = new Map<string, number>();
-      for (const key of allDismissedKeys) {
-        dismissedCounts.set(key, (dismissedCounts.get(key) ?? 0) + 1);
-      }
-      cleanedRemote = stripUnitOccurrencesFromText(cleanedRemote, dismissedCounts);
-    }
-    const posMerged = cleanedRemote === ''
-      ? { combined: userLocal, independentRemote: '' }
-      : (
-          mergeThreeWayMemoryUnits(reconciled.positionalBase, userLocal, cleanedRemote)
-          ?? combineRemoteAndLocalMemory(cleanedRemote, userLocal)
-        );
-    const localCounts = countUnitKeys(tokenizeMemoryDocument(splitMemoryLines(localText)));
-    const unseenRemote = posMerged.independentRemote
-      ? stripUnitOccurrencesFromText(posMerged.independentRemote, localCounts)
-      : '';
-    const nextReconciled: RecoveredMemoryReconcile | null =
-      posMerged.independentRemote || allDismissedKeys.length > 0
-        ? {
-            anchorMemory: remoteText,
-            ...(reconciled.sharedBase !== undefined ? { sharedBase: reconciled.sharedBase } : {}),
-            positionalBase: reconciled.positionalBase,
-            ...(reconciled.positionalTarget !== undefined ? { positionalTarget: reconciled.positionalTarget } : {}),
-            ...(reconciled.positionalOrigRemote !== undefined ? { positionalOrigRemote: reconciled.positionalOrigRemote } : {}),
-            installedRemote: posMerged.independentRemote,
-            ...(allDismissedKeys.length > 0 ? { dismissedRemote: allDismissedKeys } : {}),
-            ...(reconciled.acceptedLocal ? { acceptedLocal: reconciled.acceptedLocal } : {}),
-            localBeforeReconcile: userLocal,
-            reconciledText: posMerged.combined,
-          }
-        : null;
-    return { combined: posMerged.combined, unseenRemote, userLocal, nextReconciled };
-  }
-
-  let latestPeer = '';
-  if (remoteText !== '') {
-    if (reconciled.sharedBase !== undefined) {
-      latestPeer = reconciled.sharedBase
-        ? extractPeerAdditionsFromBaseline(reconciled.sharedBase, remoteText)
-        : remoteText;
+    if (tok.isStandardHeader) {
+      out.push(MEMORY_STANDARD_HEADER);
     } else {
-      const anchorMatch = reconciled.anchorMemory ? findMemoryBlockMatch(remoteText, reconciled.anchorMemory) : null;
-      latestPeer = anchorMatch
-        ? [anchorMatch.prefix, reconciled.installedRemote, anchorMatch.suffix].filter(Boolean).join('\n\n')
-        : remoteText;
+      out.push(...tok.lines);
     }
   }
-
-  const localContributionToStrip =
-    reconciled.acceptedLocal
-    || (
-      reconciled.localBeforeReconcile
-      && containsMemoryBlock(userLocal, reconciled.localBeforeReconcile)
-        ? reconciled.localBeforeReconcile
-        : undefined
-    );
-  if (latestPeer && localContributionToStrip && containsMemoryBlock(latestPeer, localContributionToStrip)) {
-    const localInPeer = findMemoryBlockMatch(latestPeer, localContributionToStrip);
-    if (localInPeer) {
-      latestPeer = [localInPeer.prefix, localInPeer.suffix].filter(Boolean).join('\n\n');
-    }
-  }
-
-  if (allDismissedKeys.length > 0 && latestPeer) {
-    // Strip each dismissed peer occurrence AT MOST ONCE within its exact heading context,
-    // preserving identical rules added under other headings or new peer duplicates.
-    const dismissedCounts = new Map<string, number>();
-    for (const key of allDismissedKeys) {
-      dismissedCounts.set(key, (dismissedCounts.get(key) ?? 0) + 1);
-    }
-    latestPeer = stripUnitOccurrencesFromText(latestPeer, dismissedCounts);
-  }
-
-  const { combined, independentRemote } = combineRemoteAndLocalMemory(latestPeer, userLocal);
-  let unseenRemote = '';
-  if (independentRemote) {
-    const localCounts = countUnitKeys(tokenizeMemoryDocument(splitMemoryLines(localText)));
-    unseenRemote = stripUnitOccurrencesFromText(independentRemote, localCounts);
-  }
-
-  const nextReconciled: RecoveredMemoryReconcile | null =
-    independentRemote || allDismissedKeys.length > 0
-      ? {
-          anchorMemory: remoteText,
-          ...(reconciled.sharedBase !== undefined ? { sharedBase: reconciled.sharedBase } : {}),
-          installedRemote: independentRemote,
-          ...(allDismissedKeys.length > 0 ? { dismissedRemote: allDismissedKeys } : {}),
-          ...(reconciled.acceptedLocal ? { acceptedLocal: reconciled.acceptedLocal } : {}),
-          localBeforeReconcile: userLocal,
-          reconciledText: combined,
-        }
-      : null;
-  return { combined, unseenRemote, userLocal, nextReconciled };
+  return out.join('\n') + (trailingNewline ? '\n' : '');
 }
 
 function computeLineLcsPairs(a: readonly string[], b: readonly string[]): Array<{ l: number; r: number }> {
@@ -916,521 +349,267 @@ function computeLineLcsPairs(a: readonly string[], b: readonly string[]): Array<
   return pairs;
 }
 
-function stackEquals(a: readonly string[], b: readonly string[]): boolean {
-  return a.length === b.length && a.every((item, idx) => item === b[idx]);
+function tokenKeysEqual(a: readonly MemoryToken[], b: readonly MemoryToken[]): boolean {
+  return a.length === b.length && a.every((tok, idx) => tok.key === b[idx]!.key);
 }
 
-function stackStartsWith(stack: readonly string[], prefix: readonly string[]): boolean {
-  return stack.length >= prefix.length && prefix.every((item, idx) => stack[idx] === item);
+function hasCommonMemoryToken(a: string, b: string): boolean {
+  const aUnits = tokenizeMemoryUnits(a);
+  const bUnits = tokenizeMemoryUnits(b);
+  if (aUnits.length === 0 || bUnits.length === 0) return false;
+  const bSet = new Set(bUnits.map(u => u.key));
+  return aUnits.some(u => bSet.has(u.key));
 }
 
-function findContiguousUnitSpan(
-  haystack: readonly MemoryDocUnit[],
-  needle: readonly MemoryDocUnit[],
-): { start: number; end: number } | null {
-  if (needle.length === 0) return null;
-  if (needle.length > haystack.length) return null;
-  for (let i = 0; i <= haystack.length - needle.length; i++) {
-    let ok = true;
-    for (let j = 0; j < needle.length; j++) {
-      const h = haystack[i + j]!;
-      const n = needle[j]!;
-      if (h.key !== n.key && !(h.isStandardHeader && n.isStandardHeader)) {
-        ok = false;
-        break;
-      }
-    }
-    if (ok) return { start: i, end: i + needle.length - 1 };
-  }
-  return null;
-}
-
-function containsContiguousUnits(
-  haystack: readonly MemoryDocUnit[],
-  needle: readonly MemoryDocUnit[],
-): boolean {
-  if (needle.length === 0) return true;
-  return findContiguousUnitSpan(haystack, needle) !== null;
-}
-
-function commonStackPrefixLen(stack: readonly string[], target: readonly string[]): number {
-  let len = 0;
-  const max = Math.min(stack.length, target.length);
-  while (len < max && stack[len] === target[len]) len++;
-  return len;
-}
-
-function mergeAlignedMemorySlot(
-  lSlice: string[],
-  rSlice: string[],
-  lUnits: MemoryDocUnit[],
-  rUnits: MemoryDocUnit[],
-  inheritedStack: readonly string[],
-): { lines: string[]; addedRemote: string[] } {
-  if (rUnits.length === 0) return { lines: lSlice, addedRemote: [] };
-  if (lUnits.length === 0) {
-    return {
-      lines: rSlice,
-      addedRemote: [rUnits.flatMap(u => u.lines).join('\n')],
-    };
-  }
-
+function mergeAlignedTokenRuns(
+  localRun: readonly MemoryToken[],
+  remoteRun: readonly MemoryToken[],
+  separateDisjointBlocks = false,
+): MemoryToken[] {
+  if (remoteRun.length === 0) return [...localRun];
+  if (localRun.length === 0) return [...remoteRun];
   const pairs = computeLineLcsPairs(
-    lUnits.map(u => u.key),
-    rUnits.map(u => u.key),
+    localRun.map(t => t.key),
+    remoteRun.map(t => t.key),
   );
-  const out: string[] = [];
-  const addedRemote: string[] = [];
-  let prevEndedWithFence = false;
-  const pushSegment = (
-    slice: string[],
-    units: MemoryDocUnit[],
-    fromIdx: number,
-    toIdx: number,
-    rawStartLimit: number,
-  ) => {
-    if (fromIdx >= toIdx) return;
-    const firstUnit = units[fromIdx]!;
-    const lastUnit = units[toIdx - 1]!;
-    const segStart = Math.max(rawStartLimit, firstUnit.startIdx);
-    const hasLeadingBlank =
-      firstUnit.startIdx > rawStartLimit && slice[firstUnit.startIdx - 1]!.trim() === '';
-    const needsStructuralBlank =
-      out.length > 0
-      && out[out.length - 1] !== ''
-      && (prevEndedWithFence || firstUnit.isFence || firstUnit.isHeading);
-    const trimmedSeg = slice.slice(segStart, lastUnit.endIdx + 1);
-    while (trimmedSeg.length > 0 && trimmedSeg[0]!.trim() === '') trimmedSeg.shift();
-    while (trimmedSeg.length > 0 && trimmedSeg[trimmedSeg.length - 1]!.trim() === '') trimmedSeg.pop();
-    if (trimmedSeg.length === 0) return;
-    if ((hasLeadingBlank || needsStructuralBlank) && (out.length === 0 || out[out.length - 1] !== '')) {
-      out.push('');
-    }
-    out.push(...trimmedSeg);
-    prevEndedWithFence = lastUnit.isFence;
-  };
-  // Partition an unmatched unit range into monotonic descending priority levels relative to
-  // `ctxStack` (depth D):
-  // - p = D + 1: direct body inside `ctxStack` (before any heading)
-  // - p = D .. 0: headings/subtrees sharing a common ancestor prefix of length `p` with `ctxStack`
-  //   (e.g. for `## A / ### X` (D=2), `#### Sub` has p=2, sibling `### Z` has p=1, `## B` has p=0).
-  const partitionByAncestorDepth = (
-    units: MemoryDocUnit[],
-    from: number,
-    to: number,
-    ctxStack: readonly string[],
-  ): Array<{ priority: number; start: number; end: number }> => {
-    const runs: Array<{ priority: number; start: number; end: number }> = [];
-    const maxDepth = ctxStack.length;
-    let curPriority = maxDepth + 1;
-    let runStart = from;
-    for (let idx = from; idx < to; idx++) {
-      const u = units[idx]!;
-      const unitPriority =
-        !u.isHeading && stackEquals(u.headingStackAfter, ctxStack)
-          ? maxDepth + 1
-          : commonStackPrefixLen(u.headingStackAfter, ctxStack);
-      const effectivePriority = Math.min(curPriority, unitPriority);
-      if (effectivePriority < curPriority) {
-        if (idx > runStart) runs.push({ priority: curPriority, start: runStart, end: idx });
-        curPriority = effectivePriority;
-        runStart = idx;
-      }
-    }
-    if (to > runStart) runs.push({ priority: curPriority, start: runStart, end: to });
-    return runs;
-  };
-
+  if (pairs.length === 0 && separateDisjointBlocks) {
+    const lastRemoteLine = remoteRun[remoteRun.length - 1]!.lines[remoteRun[remoteRun.length - 1]!.lines.length - 1] ?? '';
+    const firstLocalLine = localRun[0]!.lines[0] ?? '';
+    const bothBullets = MEMORY_BULLET_RE.test(lastRemoteLine) && MEMORY_BULLET_RE.test(firstLocalLine);
+    const firstLocal = bothBullets
+      ? localRun[0]!
+      : { ...localRun[0]!, hadLeadingBlank: true };
+    return [...remoteRun, firstLocal, ...localRun.slice(1)];
+  }
+  const out: MemoryToken[] = [];
   for (let k = 0; k <= pairs.length; k++) {
-    const lUnitFrom = k === 0 ? 0 : pairs[k - 1]!.l + 1;
-    const lUnitTo = k === pairs.length ? lUnits.length : pairs[k]!.l;
-    const rUnitFrom = k === 0 ? 0 : pairs[k - 1]!.r + 1;
-    const rUnitTo = k === pairs.length ? rUnits.length : pairs[k]!.r;
-
-    const lRawStart = k === 0 ? 0 : lUnits[pairs[k - 1]!.l]!.endIdx + 1;
-    const rRawStart = k === 0 ? 0 : rUnits[pairs[k - 1]!.r]!.endIdx + 1;
-    const gapStack = k === 0 ? inheritedStack : lUnits[pairs[k - 1]!.l]!.headingStackAfter;
-
-    const lRuns = partitionByAncestorDepth(lUnits, lUnitFrom, lUnitTo, gapStack);
-    const rRuns = partitionByAncestorDepth(rUnits, rUnitFrom, rUnitTo, gapStack);
-    const maxP = gapStack.length + 1;
-    const lRawFor = (idx: number) => (idx === lUnitFrom ? lRawStart : lUnits[idx - 1]!.endIdx + 1);
-    const rRawFor = (idx: number) => (idx === rUnitFrom ? rRawStart : rUnits[idx - 1]!.endIdx + 1);
-
-    let li = 0;
-    let ri = 0;
-    for (let p = maxP; p >= 0; p--) {
-      while (li < lRuns.length && lRuns[li]!.priority === p) {
-        const run = lRuns[li]!;
-        pushSegment(lSlice, lUnits, run.start, run.end, lRawFor(run.start));
-        li++;
-      }
-      while (ri < rRuns.length && rRuns[ri]!.priority === p) {
-        const run = rRuns[ri]!;
-        pushSegment(rSlice, rUnits, run.start, run.end, rRawFor(run.start));
-        ri++;
-      }
-    }
-    if (rUnitFrom < rUnitTo) {
-      addedRemote.push(rUnits.slice(rUnitFrom, rUnitTo).flatMap(u => u.lines).join('\n'));
-    }
-
+    const lFrom = k === 0 ? 0 : pairs[k - 1]!.l + 1;
+    const lTo = k === pairs.length ? localRun.length : pairs[k]!.l;
+    const rFrom = k === 0 ? 0 : pairs[k - 1]!.r + 1;
+    const rTo = k === pairs.length ? remoteRun.length : pairs[k]!.r;
+    for (let idx = lFrom; idx < lTo; idx++) out.push(localRun[idx]!);
+    for (let idx = rFrom; idx < rTo; idx++) out.push(remoteRun[idx]!);
     if (k < pairs.length) {
-      const lAnchor = lUnits[pairs[k]!.l]!;
-      const rAnchor = rUnits[pairs[k]!.r]!;
-      const anchorNeedsBlank =
-        (lAnchor.startIdx > 0 && lSlice[lAnchor.startIdx - 1]!.trim() === '')
-        || (rAnchor.startIdx > 0 && rSlice[rAnchor.startIdx - 1]!.trim() === '')
-        || (out.length > 0 && out[out.length - 1] !== '' && (prevEndedWithFence || lAnchor.isFence));
-      if (anchorNeedsBlank && (out.length === 0 || out[out.length - 1] !== '')) {
-        out.push('');
-      }
-      out.push(...lAnchor.lines);
-      prevEndedWithFence = lAnchor.isFence;
+      const lTok = localRun[pairs[k]!.l]!;
+      const rTok = remoteRun[pairs[k]!.r]!;
+      const hadLeadingBlank = lTok.hadLeadingBlank || rTok.hadLeadingBlank;
+      const hadTrailingBlank = lTok.hadTrailingBlank || rTok.hadTrailingBlank;
+      out.push(
+        hadLeadingBlank === lTok.hadLeadingBlank && hadTrailingBlank === lTok.hadTrailingBlank
+          ? lTok
+          : { ...lTok, hadLeadingBlank, hadTrailingBlank },
+      );
+    }
+  }
+  return out;
+}
+
+function diffBaseToSide(base: readonly MemoryToken[], side: readonly MemoryToken[]): TokenEdit[] {
+  const pairs = computeLineLcsPairs(base.map(t => t.key), side.map(t => t.key));
+  const edits: TokenEdit[] = [];
+  let bi = 0;
+  let si = 0;
+  for (const p of pairs) {
+    if (bi < p.l || si < p.r) {
+      edits.push({ bStart: bi, bEnd: p.l, tokens: side.slice(si, p.r) });
+    }
+    bi = p.l + 1;
+    si = p.r + 1;
+  }
+  if (bi < base.length || si < side.length) {
+    edits.push({ bStart: bi, bEnd: base.length, tokens: side.slice(si) });
+  }
+  return edits;
+}
+
+function insertionDependsOnRemovedHeading(
+  ins: TokenEdit,
+  span: TokenEdit,
+  baseUnits: readonly MemoryToken[],
+): boolean {
+  if (ins.bStart !== span.bEnd || ins.tokens.length === 0) return false;
+  const keptHeadings = new Set<string>();
+  for (const tok of span.tokens) {
+    if (tok.headingId) keptHeadings.add(tok.headingId);
+  }
+  const removedHeadings = new Set<string>();
+  for (let i = span.bStart; i < span.bEnd; i++) {
+    const h = baseUnits[i]?.headingId;
+    if (h && !keptHeadings.has(h)) removedHeadings.add(h);
+  }
+  if (removedHeadings.size === 0) return false;
+  return ins.tokens.some(tok => tok.headingStack.some(h => removedHeadings.has(h)));
+}
+
+function editsOverlap(a: TokenEdit, b: TokenEdit, baseUnits: readonly MemoryToken[]): boolean {
+  const aInsert = a.bStart === a.bEnd;
+  const bInsert = b.bStart === b.bEnd;
+  if (aInsert && bInsert) return a.bStart === b.bStart;
+  if (aInsert) {
+    return (b.bStart < a.bStart && a.bStart < b.bEnd) || insertionDependsOnRemovedHeading(a, b, baseUnits);
+  }
+  if (bInsert) {
+    return (a.bStart < b.bStart && b.bStart < a.bEnd) || insertionDependsOnRemovedHeading(b, a, baseUnits);
+  }
+  return Math.max(a.bStart, b.bStart) < Math.min(a.bEnd, b.bEnd);
+}
+
+function reconstructClusterSide(
+  baseUnits: readonly MemoryToken[],
+  cStart: number,
+  cEnd: number,
+  edits: readonly TokenEdit[],
+): MemoryToken[] {
+  const out: MemoryToken[] = [];
+  let cur = cStart;
+  for (const edit of edits) {
+    while (cur < edit.bStart) {
+      out.push(baseUnits[cur]!);
+      cur++;
+    }
+    out.push(...edit.tokens);
+    cur = edit.bEnd;
+  }
+  while (cur < cEnd) {
+    out.push(baseUnits[cur]!);
+    cur++;
+  }
+  return out;
+}
+
+/**
+ * Stateless, fence-atomic 3-way diff3 merge for personal memory:
+ * - Preserves non-overlapping edits, additions, and deletions from both devices.
+ * - Aligns pure concurrent insertions at the same offset via LCS (deduplicating identical rules
+ *   so concurrent `Memory.add()` calls and lost-POST replays are idempotent).
+ * - Resolves conflicting edits to the same base region deterministically (local wins).
+ */
+function mergeMemoryThreeWay(base: string, local: string, remote: string): string {
+  if (local === remote) return local;
+  if (local === base) return remote;
+  if (remote === base) return local;
+  if (local === '') return '';
+  if (remote === '') return local;
+
+  const localUnits = tokenizeMemoryUnits(local);
+  const remoteUnits = tokenizeMemoryUnits(remote);
+  let baseUnits = tokenizeMemoryUnits(base);
+  const trailingNewline = local.endsWith('\n') || remote.endsWith('\n');
+
+  if (baseUnits.length === 0) {
+    if (localUnits[0]?.isStandardHeader && remoteUnits[0]?.isStandardHeader) {
+      baseUnits = tokenizeMemoryUnits(MEMORY_STANDARD_HEADER);
     } else {
-      const trailingBlank =
-        (lSlice.length > 0 && lSlice[lSlice.length - 1]!.trim() === '')
-        || (rSlice.length > 0 && rSlice[rSlice.length - 1]!.trim() === '');
-      if (trailingBlank && out.length > 0 && out[out.length - 1] !== '') {
-        out.push('');
-        prevEndedWithFence = false;
-      }
-    }
-  }
-  return { lines: out, addedRemote };
-}
-
-/**
- * Merges independent additions made on both sides on top of an established shared memory
- * baseline `b` (such as concurrent `Memory.add()` calls on two devices or a pull followed
- * by another peer append), tokenizing complete documents first so fenced code blocks stay
- * atomic, heading contexts stay intact, and meaningful indentation is preserved.
- * When the peer retains the ordered baseline while local edited or deleted some or all baseline
- * anchors, surviving baseline anchors are aligned via LCS and missing heading contexts are
- * re-emitted for peer additions so peer rules never migrate into unrelated sections.
- */
-function mergeConcurrentMemoryAdditions(
-  base: string,
-  local: string,
-  remote: string,
-): { combined: string; independentRemote: string } | null {
-  const localLines = splitMemoryLines(local);
-  const remoteLines = splitMemoryLines(remote);
-  const localUnits = tokenizeMemoryDocument(localLines);
-  const remoteUnits = tokenizeMemoryDocument(remoteLines);
-  let baseUnits = base !== '' ? tokenizeMemoryDocument(splitMemoryLines(base)) : [];
-
-  // When starting from empty memory and both sides created standard `# Papilot memory` documents
-  // (requiring an EXACT header-line match, never a prefix like `# Papilot memory rules`), use the
-  // canonical header unit as the single ordered anchor so overlapping rules align cleanly.
-  const MEMORY_HEADER = '# Papilot memory';
-  if (
-    baseUnits.length === 0
-    && localUnits[0]?.isStandardHeader
-    && remoteUnits[0]?.isStandardHeader
-  ) {
-    baseUnits = tokenizeMemoryDocument([MEMORY_HEADER]);
-  }
-
-  // Structural whole-value containment: require complete unit-level contiguous matches with
-  // compatible heading/fence contexts so lines inside fenced code blocks never match ordinary rules.
-  if (containsContiguousUnits(localUnits, remoteUnits)) {
-    return { combined: local, independentRemote: '' };
-  }
-  const remoteContainsSpan = findContiguousUnitSpan(remoteUnits, localUnits);
-  if (remoteContainsSpan) {
-    const localRetainsBase =
-      baseUnits.length === 0 || matchOrderedUnitIndices(localUnits, baseUnits) !== null;
-    if (localRetainsBase) {
-      const prefix = trimBlankOuterLines(remoteLines.slice(0, remoteUnits[remoteContainsSpan.start]!.startIdx)).join('\n');
-      const suffix = trimBlankOuterLines(remoteLines.slice(remoteUnits[remoteContainsSpan.end]!.endIdx + 1)).join('\n');
-      const independentRemote = [prefix, suffix].filter(Boolean).join('\n\n');
-      return { combined: remote, independentRemote };
+      return renderMemoryTokens(mergeAlignedTokenRuns(localUnits, remoteUnits, true), trailingNewline);
     }
   }
 
-  if (baseUnits.length > 0) {
-    const remotePos = matchOrderedUnitIndices(remoteUnits, baseUnits);
-    if (!remotePos) {
-      return null;
+  const localEdits = diffBaseToSide(baseUnits, localUnits);
+  const remoteEdits = diffBaseToSide(baseUnits, remoteUnits);
+  const out: MemoryToken[] = [];
+  let bi = 0;
+  let li = 0;
+  let ri = 0;
+  const emitBaseUntil = (target: number) => {
+    while (bi < target) {
+      out.push(baseUnits[bi]!);
+      bi++;
     }
-    const localPos = matchOrderedUnitIndices(localUnits, baseUnits);
-    const anchorPairs: Array<{ baseIdx: number; localIdx: number }> = localPos
-      ? localPos.map((localIdx, baseIdx) => ({ baseIdx, localIdx }))
-      : computeLineLcsPairs(
-          baseUnits.map(u => (u.isStandardHeader ? '__STD_HEADER__' : u.key)),
-          localUnits.map(u => (u.isStandardHeader ? '__STD_HEADER__' : u.key)),
-        ).map(p => ({ baseIdx: p.l, localIdx: p.r }));
-    if (anchorPairs.length === 0) {
-      // Peer retained the full ordered baseline (only adding new rules) while local replaced
-      // every baseline anchor: extract the peer's independent additions cleanly without
-      // resurrecting the superseded baseline.
-      const peerAdditions = extractPeerAdditionsFromBaseline(base, remote);
-      return peerAdditions
-        ? combineRemoteAndLocalMemory(peerAdditions, local)
-        : { combined: local, independentRemote: '' };
-    }
+  };
 
-    const outLines: string[] = [];
-    const addedRemoteBlocks: string[] = [];
-
-    for (let k = 0; k <= anchorPairs.length; k++) {
-      const lUnitStart = k === 0 ? 0 : anchorPairs[k - 1]!.localIdx + 1;
-      const lUnitEnd = k === anchorPairs.length ? localUnits.length : anchorPairs[k]!.localIdx;
-      const lStart = k === 0 ? 0 : localUnits[anchorPairs[k - 1]!.localIdx]!.endIdx + 1;
-      const lEnd = k === anchorPairs.length ? localLines.length : localUnits[anchorPairs[k]!.localIdx]!.startIdx;
-
-      const baseSlotFrom = k === 0 ? 0 : anchorPairs[k - 1]!.baseIdx + 1;
-      const baseSlotTo = k === anchorPairs.length ? baseUnits.length : anchorPairs[k]!.baseIdx;
-
-      const lSlice = localLines.slice(lStart, lEnd);
-      const lSlotUnits = localUnits.slice(lUnitStart, lUnitEnd).map(u => ({
-        ...u,
-        startIdx: u.startIdx - lStart,
-        endIdx: u.endIdx - lStart,
-      }));
-      const inheritedStack = k === 0 ? [] : baseUnits[anchorPairs[k - 1]!.baseIdx]!.headingStackAfter;
-
-      // Collect ONLY peer-added units strictly between baseline anchors across [baseSlotFrom..baseSlotTo]
-      // so edited or deleted local baseline anchors are never resurrected. If local deleted an
-      // ancestor heading (e.g. `## B`) while peer added rules under it, re-emit the missing
-      // heading unit(s) right before those peer additions so they never migrate into `## A`.
-      const rCombinedLines: string[] = [];
-      const rCombinedUnits: MemoryDocUnit[] = [];
-      let activeRStack: readonly string[] = inheritedStack;
-      const findBaseHeadingUnit = (headingText: string, beforeBaseIdx: number): MemoryDocUnit | null => {
-        for (let bi = beforeBaseIdx - 1; bi >= 0; bi--) {
-          const bu = baseUnits[bi]!;
-          if (bu.isHeading && bu.headingStackAfter[bu.headingStackAfter.length - 1] === headingText) {
-            return bu;
-          }
-        }
-        return null;
-      };
-      for (let s = baseSlotFrom; s <= baseSlotTo; s++) {
-        const rsUnitStart = s === 0 ? 0 : remotePos[s - 1]! + 1;
-        const rsUnitEnd = s === baseUnits.length ? remoteUnits.length : remotePos[s]!;
-        if (rsUnitStart >= rsUnitEnd) {
-          if (baseSlotFrom === baseSlotTo) {
-            const rsStart = s === 0 ? 0 : remoteUnits[remotePos[s - 1]!]!.endIdx + 1;
-            const rsEnd = s === baseUnits.length ? remoteLines.length : remoteUnits[remotePos[s]!]!.startIdx;
-            rCombinedLines.push(...remoteLines.slice(rsStart, rsEnd));
-          }
-          continue;
-        }
-        const slotStack = s === 0 ? [] : baseUnits[s - 1]!.headingStackAfter;
-        const firstAdded = remoteUnits[rsUnitStart]!;
-        let reemittedHeading = false;
-        if (s > baseSlotFrom && !firstAdded.isHeading && !stackEquals(slotStack, activeRStack)) {
-          const common = commonStackPrefixLen(slotStack, activeRStack);
-          for (let hIdx = common; hIdx < slotStack.length; hIdx++) {
-            const headingUnit = findBaseHeadingUnit(slotStack[hIdx]!, s);
-            if (!headingUnit) continue;
-            if (rCombinedLines.length === 0 || rCombinedLines[rCombinedLines.length - 1]!.trim() !== '') {
-              rCombinedLines.push('');
-            }
-            const hStart = rCombinedLines.length;
-            rCombinedLines.push(...headingUnit.lines);
-            rCombinedUnits.push({
-              ...headingUnit,
-              startIdx: hStart,
-              endIdx: rCombinedLines.length - 1,
-            });
-            reemittedHeading = true;
-          }
-          activeRStack = slotStack;
-        }
-        const rsStart = s === 0 ? 0 : remoteUnits[remotePos[s - 1]!]!.endIdx + 1;
-        const rsEnd = s === baseUnits.length ? remoteLines.length : remoteUnits[remotePos[s]!]!.startIdx;
-        const seg = remoteLines.slice(rsStart, rsEnd);
-        if (
-          !reemittedHeading
-          && rCombinedLines.length > 0
-          && rCombinedLines[rCombinedLines.length - 1]!.trim() !== ''
-          && seg.length > 0
-          && seg[0]!.trim() !== ''
+  while (li < localEdits.length || ri < remoteEdits.length) {
+    const le = li < localEdits.length ? localEdits[li]! : null;
+    const re = ri < remoteEdits.length ? remoteEdits[ri]! : null;
+    if (
+      le
+      && (
+        !re
+        || (
+          !editsOverlap(le, re, baseUnits)
+          && (le.bStart < re.bStart || (le.bStart === re.bStart && le.bEnd < re.bEnd))
+        )
+      )
+    ) {
+      emitBaseUntil(le.bStart);
+      out.push(...le.tokens);
+      bi = le.bEnd;
+      li++;
+    } else if (re && (!le || !editsOverlap(le, re, baseUnits))) {
+      emitBaseUntil(re.bStart);
+      out.push(...re.tokens);
+      bi = re.bEnd;
+      ri++;
+    } else {
+      let cStart = Math.min(le!.bStart, re!.bStart);
+      let cEnd = Math.max(le!.bEnd, re!.bEnd);
+      const lStartIdx = li;
+      const rStartIdx = ri;
+      li++;
+      ri++;
+      let grew = true;
+      while (grew) {
+        grew = false;
+        while (
+          li < localEdits.length
+          && remoteEdits.slice(rStartIdx, ri).some(existing => editsOverlap(localEdits[li]!, existing, baseUnits))
         ) {
-          rCombinedLines.push('');
+          cStart = Math.min(cStart, localEdits[li]!.bStart);
+          cEnd = Math.max(cEnd, localEdits[li]!.bEnd);
+          li++;
+          grew = true;
         }
-        const offset = rCombinedLines.length - rsStart;
-        rCombinedLines.push(...seg);
-        for (let idx = rsUnitStart; idx < rsUnitEnd; idx++) {
-          const u = remoteUnits[idx]!;
-          rCombinedUnits.push({
-            ...u,
-            startIdx: u.startIdx + offset,
-            endIdx: u.endIdx + offset,
-          });
-          activeRStack = u.headingStackAfter;
-        }
-      }
-
-      const mergedSlot = mergeAlignedMemorySlot(lSlice, rCombinedLines, lSlotUnits, rCombinedUnits, inheritedStack);
-      outLines.push(...mergedSlot.lines);
-      addedRemoteBlocks.push(...mergedSlot.addedRemote);
-
-      if (k < anchorPairs.length) {
-        const anchorBase = baseUnits[anchorPairs[k]!.baseIdx]!;
-        const anchorLocal = localUnits[anchorPairs[k]!.localIdx]!;
-        const anchorNeedsBlank =
-          outLines.length > 0
-          && outLines[outLines.length - 1] !== ''
-          && (
-            (anchorLocal.startIdx > 0 && localLines[anchorLocal.startIdx - 1]!.trim() === '')
-            || (remotePos[anchorPairs[k]!.baseIdx]! > 0 && remoteLines[remoteUnits[remotePos[anchorPairs[k]!.baseIdx]!]!.startIdx - 1]?.trim() === '')
-          );
-        if (anchorNeedsBlank) outLines.push('');
-        if (anchorBase.isStandardHeader) {
-          outLines.push(MEMORY_HEADER);
-        } else {
-          outLines.push(...anchorLocal.lines);
+        while (
+          ri < remoteEdits.length
+          && localEdits.slice(lStartIdx, li).some(existing => editsOverlap(remoteEdits[ri]!, existing, baseUnits))
+        ) {
+          cStart = Math.min(cStart, remoteEdits[ri]!.bStart);
+          cEnd = Math.max(cEnd, remoteEdits[ri]!.bEnd);
+          ri++;
+          grew = true;
         }
       }
+      emitBaseUntil(cStart);
+      const lCluster = reconstructClusterSide(baseUnits, cStart, cEnd, localEdits.slice(lStartIdx, li));
+      const rCluster = reconstructClusterSide(baseUnits, cStart, cEnd, remoteEdits.slice(rStartIdx, ri));
+      if (cStart === cEnd) {
+        out.push(...mergeAlignedTokenRuns(lCluster, rCluster));
+      } else {
+        // Identical changes emit once; conflicting changes to the same base region keep local.
+        out.push(...lCluster);
+      }
+      bi = cEnd;
     }
-
-    if (addedRemoteBlocks.length === 0) {
-      return { combined: local, independentRemote: '' };
-    }
-    const trailingNewline = local.endsWith('\n') || remote.endsWith('\n') ? '\n' : '';
-    const combined = outLines.join('\n') + trailingNewline;
-    return {
-      combined,
-      independentRemote: addedRemoteBlocks.join('\n\n'),
-    };
   }
-
-  return combineRemoteAndLocalMemory(remote, local);
+  emitBaseUntil(baseUnits.length);
+  return renderMemoryTokens(out, trailingNewline);
 }
 
 /**
- * General structural 3-way unit merge used during positional recovery replay when BOTH local
- * and peer may have modified or deleted baseline anchors (e.g. local `B -> B2`, peer `Z -> Z2`).
- * Aligns common surviving baseline anchors across all three documents, drops unchanged baseline
- * anchors that the opposite side edited or deleted, and merges intervening units cleanly.
+ * Idempotent initial / re-enable merge for personal memory when no active baseline exists.
+ * Honors `disabledBaseline` for one-sided or non-overlapping edits while preserving explicit-empty
+ * non-destructive safeguards on initial activation and re-enable.
  */
-function mergeThreeWayMemoryUnits(
-  base: string,
-  local: string,
-  remote: string,
-): { combined: string; independentRemote: string } | null {
-  const direct = mergeConcurrentMemoryAdditions(base, local, remote);
-  if (direct) return direct;
-  if (!base) return combineRemoteAndLocalMemory(remote, local);
-  const baseUnits = tokenizeMemoryDocument(splitMemoryLines(base));
-  const localLines = splitMemoryLines(local);
-  const remoteLines = splitMemoryLines(remote);
-  const localUnits = tokenizeMemoryDocument(localLines);
-  const remoteUnits = tokenizeMemoryDocument(remoteLines);
-  if (baseUnits.length === 0) return combineRemoteAndLocalMemory(remote, local);
-
-  const keyFor = (u: MemoryDocUnit) => (u.isStandardHeader ? '__STD_HEADER__' : u.key);
-  const baseKeys = baseUnits.map(keyFor);
-  const localPairs = computeLineLcsPairs(baseKeys, localUnits.map(keyFor));
-  const remotePairs = computeLineLcsPairs(baseKeys, remoteUnits.map(keyFor));
-  const baseToLocal = new Map(localPairs.map(p => [p.l, p.r]));
-  const baseToRemote = new Map(remotePairs.map(p => [p.l, p.r]));
-  const localMatchedToBase = new Map(localPairs.map(p => [p.r, p.l]));
-  const remoteMatchedToBase = new Map(remotePairs.map(p => [p.r, p.l]));
-
-  const commonAnchors: Array<{ baseIdx: number; localIdx: number; remoteIdx: number }> = [];
-  for (let bIdx = 0; bIdx < baseUnits.length; bIdx++) {
-    const lIdx = baseToLocal.get(bIdx);
-    const rIdx = baseToRemote.get(bIdx);
-    if (lIdx !== undefined && rIdx !== undefined) {
-      commonAnchors.push({ baseIdx: bIdx, localIdx: lIdx, remoteIdx: rIdx });
+function mergeMemoryInitial(local: string, remote: string, disabledBaseline?: string | null): string {
+  if (!remote.trim()) return local;
+  if (!local.trim()) return remote;
+  if (local === remote) return local;
+  if (disabledBaseline && disabledBaseline.trim()) {
+    if (remote === disabledBaseline) return local;
+    if (local === disabledBaseline) {
+      if (hasCommonMemoryToken(remote, disabledBaseline)) return remote;
+    } else if (hasCommonMemoryToken(local, disabledBaseline) || hasCommonMemoryToken(remote, disabledBaseline)) {
+      return mergeMemoryThreeWay(disabledBaseline, local, remote);
     }
   }
-  if (commonAnchors.length === 0) return null;
-
-  const MEMORY_HEADER = '# Papilot memory';
-  const outLines: string[] = [];
-  const addedRemoteBlocks: string[] = [];
-
-  const filterUnitsToSlice = (
-    srcLines: readonly string[],
-    srcUnits: readonly MemoryDocUnit[],
-    fromIdx: number,
-    toIdx: number,
-    dropPredicate: (unitIdx: number) => boolean,
-  ): { slice: string[]; units: MemoryDocUnit[] } => {
-    const kept: MemoryDocUnit[] = [];
-    for (let idx = fromIdx; idx < toIdx; idx++) {
-      if (!dropPredicate(idx)) kept.push(srcUnits[idx]!);
-    }
-    if (kept.length === 0) return { slice: [], units: [] };
-    const slice: string[] = [];
-    const shifted: MemoryDocUnit[] = [];
-    const firstHadLeadingBlank =
-      fromIdx > 0
-      && kept[0]!.startIdx > srcUnits[fromIdx - 1]!.endIdx + 1
-      && srcLines.slice(srcUnits[fromIdx - 1]!.endIdx + 1, kept[0]!.startIdx).some(l => l.trim() === '');
-    if (firstHadLeadingBlank) slice.push('');
-    for (let i = 0; i < kept.length; i++) {
-      const u = kept[i]!;
-      if (i > 0) {
-        const prev = kept[i - 1]!;
-        const hadBlank = srcLines.slice(prev.endIdx + 1, u.startIdx).some(l => l.trim() === '');
-        if (hadBlank) slice.push('');
-      }
-      const start = slice.length;
-      slice.push(...u.lines);
-      shifted.push({ ...u, startIdx: start, endIdx: slice.length - 1 });
-    }
-    return { slice, units: shifted };
-  };
-
-  for (let k = 0; k <= commonAnchors.length; k++) {
-    const lFrom = k === 0 ? 0 : commonAnchors[k - 1]!.localIdx + 1;
-    const lTo = k === commonAnchors.length ? localUnits.length : commonAnchors[k]!.localIdx;
-    const rFrom = k === 0 ? 0 : commonAnchors[k - 1]!.remoteIdx + 1;
-    const rTo = k === commonAnchors.length ? remoteUnits.length : commonAnchors[k]!.remoteIdx;
-
-    // Drop unchanged baseline units that the opposite side edited or deleted so neither side
-    // resurrects a baseline anchor the other side deliberately replaced or removed.
-    const lFiltered = filterUnitsToSlice(localLines, localUnits, lFrom, lTo, idx => {
-      const bIdx = localMatchedToBase.get(idx);
-      return bIdx !== undefined && !baseToRemote.has(bIdx);
-    });
-    const rFiltered = filterUnitsToSlice(remoteLines, remoteUnits, rFrom, rTo, idx => {
-      const bIdx = remoteMatchedToBase.get(idx);
-      return bIdx !== undefined && !baseToLocal.has(bIdx);
-    });
-    const inheritedStack = k === 0 ? [] : baseUnits[commonAnchors[k - 1]!.baseIdx]!.headingStackAfter;
-    const mergedSlot = mergeAlignedMemorySlot(
-      lFiltered.slice,
-      rFiltered.slice,
-      lFiltered.units,
-      rFiltered.units,
-      inheritedStack,
-    );
-    outLines.push(...mergedSlot.lines);
-    addedRemoteBlocks.push(...mergedSlot.addedRemote);
-
-    if (k < commonAnchors.length) {
-      const anchorBase = baseUnits[commonAnchors[k]!.baseIdx]!;
-      const anchorLocal = localUnits[commonAnchors[k]!.localIdx]!;
-      const anchorRemote = remoteUnits[commonAnchors[k]!.remoteIdx]!;
-      const anchorNeedsBlank =
-        outLines.length > 0
-        && outLines[outLines.length - 1] !== ''
-        && (
-          (anchorLocal.startIdx > 0 && localLines[anchorLocal.startIdx - 1]!.trim() === '')
-          || (anchorRemote.startIdx > 0 && remoteLines[anchorRemote.startIdx - 1]!.trim() === '')
-        );
-      if (anchorNeedsBlank) outLines.push('');
-      if (anchorBase.isStandardHeader) {
-        outLines.push(MEMORY_HEADER);
-      } else {
-        outLines.push(...anchorLocal.lines);
-      }
-    }
+  const localUnits = tokenizeMemoryUnits(local);
+  const remoteUnits = tokenizeMemoryUnits(remote);
+  if (localUnits[0]?.isStandardHeader && remoteUnits[0]?.isStandardHeader) {
+    return mergeMemoryThreeWay(MEMORY_STANDARD_HEADER, local, remote);
   }
-
-  const trailingNewline = local.endsWith('\n') || remote.endsWith('\n') ? '\n' : '';
-  return {
-    combined: outLines.join('\n') + trailingNewline,
-    independentRemote: addedRemoteBlocks.join('\n\n'),
-  };
+  return renderMemoryTokens(
+    mergeAlignedTokenRuns(localUnits, remoteUnits, true),
+    local.endsWith('\n') || remote.endsWith('\n'),
+  );
 }
 
 interface StoredSyncFile extends ConnectSettingsSyncState {
@@ -1443,7 +622,7 @@ interface StoredSyncFile extends ConnectSettingsSyncState {
   pendingReplaceLocalScopes: SnapshotScopeKey[];
   pendingSkillRemovals: PendingSkillRemoval[];
   pendingDeletedSkills: string[];
-  pendingMemoryCommit: PendingMemoryCommit | null;
+  pendingReplaceLocalMemoryHash?: string | null;
   disabledMemoryBaseline?: string | null;
   activityLastSeq: number;
 }
@@ -1453,19 +632,6 @@ interface LocalDiskSnapshot {
   quickNotes: unknown;
   memory: LocalReadResult<string>;
   skills: LocalReadResult<Record<string, string>>;
-}
-
-interface RecoveredMemoryReconcile {
-  anchorMemory: string;
-  sharedBase?: string;
-  positionalBase?: string;
-  positionalTarget?: string;
-  positionalOrigRemote?: string;
-  installedRemote: string;
-  dismissedRemote?: string[];
-  acceptedLocal?: string;
-  localBeforeReconcile: string;
-  reconciledText: string;
 }
 
 type LocalReadResult<T> = { ok: true; value: T } | { ok: false; error: string };
@@ -1539,7 +705,7 @@ function defaultStoredSync(): StoredSyncFile {
     pendingReplaceLocalScopes: [],
     pendingSkillRemovals: [],
     pendingDeletedSkills: [],
-    pendingMemoryCommit: null,
+    pendingReplaceLocalMemoryHash: null,
     disabledMemoryBaseline: null,
     activityLastSeq: 0,
   };
@@ -2210,7 +1376,7 @@ export class SettingsSyncService {
   private activePreserveRemoteSkillIds = new Set<string>();
   private activePreserveLocalSkillIds = new Set<string>();
   private activeFailedSkillBaselineIds = new Set<string>();
-  private activePendingMemoryCommit: PendingMemoryCommit | null = null;
+  private activePendingReplaceLocalMemoryHash: string | null = null;
 
   constructor(options: SettingsSyncServiceOptions) {
     this.filePath = path.join(options.dataDir, 'connect', 'settings-sync.json');
@@ -2251,21 +1417,6 @@ export class SettingsSyncService {
         pendingReplaceLocalScopes: [...this.fileCache.pendingReplaceLocalScopes],
         pendingSkillRemovals: this.fileCache.pendingSkillRemovals.map(entry => ({ ...entry })),
         pendingDeletedSkills: [...this.fileCache.pendingDeletedSkills],
-        pendingMemoryCommit: this.fileCache.pendingMemoryCommit
-          ? {
-              ...this.fileCache.pendingMemoryCommit,
-              ...(this.fileCache.pendingMemoryCommit.reconciled
-                ? {
-                    reconciled: {
-                      ...this.fileCache.pendingMemoryCommit.reconciled,
-                      ...(this.fileCache.pendingMemoryCommit.reconciled.dismissedRemote
-                        ? { dismissedRemote: [...this.fileCache.pendingMemoryCommit.reconciled.dismissedRemote] }
-                        : {}),
-                    },
-                  }
-                : {}),
-            }
-          : null,
       };
     }
     try {
@@ -2333,101 +1484,10 @@ export class SettingsSyncService {
         pendingDeletedSkills: Array.isArray(raw.pendingDeletedSkills)
           ? raw.pendingDeletedSkills.filter((id): id is string => typeof id === 'string' && SKILL_NAME.test(id))
           : [],
-        pendingMemoryCommit: (() => {
-          const rec = raw.pendingMemoryCommit as {
-            targetText?: unknown;
-            localHash?: unknown;
-            provenance?: unknown;
-            cloudAccepted?: unknown;
-            baselineText?: unknown;
-            remoteContribution?: unknown;
-            positionalBaseText?: unknown;
-            positionalRemoteText?: unknown;
-            replacedSharedBaseline?: unknown;
-            reconciled?: unknown;
-            clearGeneration?: unknown;
-            accountId?: unknown;
-          } | null | undefined;
-          if (
-            !rec
-            || typeof rec !== 'object'
-            || typeof rec.targetText !== 'string'
-            || typeof rec.localHash !== 'string'
-            || !/^[0-9a-f]{64}$/.test(rec.localHash)
-            || sanitizeMemoryText(rec.targetText) === undefined
-          ) {
-            return null;
-          }
-          // Treat legacy records missing explicit provenance/cloudAccepted as `'ambiguous'`
-          // so recovery never advances the baseline to an unverified target and loses local text.
-          const provenance: PendingMemoryCommit['provenance'] =
-            rec.provenance === 'cloud-accepted' || rec.provenance === 'local-merge' || rec.provenance === 'ambiguous'
-              ? rec.provenance
-              : rec.cloudAccepted === true
-                ? 'cloud-accepted'
-                : rec.cloudAccepted === false
-                  ? 'local-merge'
-                  : 'ambiguous';
-          const reconciledRaw = rec.reconciled as Partial<RecoveredMemoryReconcile> | undefined;
-          const reconciledDismissed = Array.isArray(reconciledRaw?.dismissedRemote)
-            ? reconciledRaw.dismissedRemote.filter(
-                (entry): entry is string => typeof entry === 'string' && Boolean(entry.trim()) && sanitizeMemoryText(entry) !== undefined,
-              )
-            : [];
-          const reconciled: RecoveredMemoryReconcile | undefined =
-            reconciledRaw
-            && typeof reconciledRaw === 'object'
-            && typeof reconciledRaw.anchorMemory === 'string'
-            && sanitizeMemoryText(reconciledRaw.anchorMemory) !== undefined
-            && (reconciledRaw.sharedBase === undefined
-              || (typeof reconciledRaw.sharedBase === 'string' && sanitizeMemoryText(reconciledRaw.sharedBase) !== undefined))
-            && typeof reconciledRaw.installedRemote === 'string'
-            && sanitizeMemoryText(reconciledRaw.installedRemote) !== undefined
-            && typeof reconciledRaw.localBeforeReconcile === 'string'
-            && sanitizeMemoryText(reconciledRaw.localBeforeReconcile) !== undefined
-            && typeof reconciledRaw.reconciledText === 'string'
-            && sanitizeMemoryText(reconciledRaw.reconciledText) !== undefined
-            && (reconciledRaw.acceptedLocal === undefined
-              || (typeof reconciledRaw.acceptedLocal === 'string' && sanitizeMemoryText(reconciledRaw.acceptedLocal) !== undefined))
-            && (reconciledRaw.positionalBase === undefined
-              || (typeof reconciledRaw.positionalBase === 'string' && sanitizeMemoryText(reconciledRaw.positionalBase) !== undefined))
-            && (reconciledRaw.positionalTarget === undefined
-              || (typeof reconciledRaw.positionalTarget === 'string' && sanitizeMemoryText(reconciledRaw.positionalTarget) !== undefined))
-            && (reconciledRaw.positionalOrigRemote === undefined
-              || (typeof reconciledRaw.positionalOrigRemote === 'string' && sanitizeMemoryText(reconciledRaw.positionalOrigRemote) !== undefined))
-              ? {
-                  anchorMemory: reconciledRaw.anchorMemory,
-                  ...(reconciledRaw.sharedBase !== undefined ? { sharedBase: reconciledRaw.sharedBase } : {}),
-                  ...(reconciledRaw.positionalBase !== undefined ? { positionalBase: reconciledRaw.positionalBase } : {}),
-                  ...(reconciledRaw.positionalTarget !== undefined ? { positionalTarget: reconciledRaw.positionalTarget } : {}),
-                  ...(reconciledRaw.positionalOrigRemote !== undefined ? { positionalOrigRemote: reconciledRaw.positionalOrigRemote } : {}),
-                  installedRemote: reconciledRaw.installedRemote,
-                  ...(reconciledDismissed.length > 0 ? { dismissedRemote: reconciledDismissed } : {}),
-                  ...(reconciledRaw.acceptedLocal !== undefined ? { acceptedLocal: reconciledRaw.acceptedLocal } : {}),
-                  localBeforeReconcile: reconciledRaw.localBeforeReconcile,
-                  reconciledText: reconciledRaw.reconciledText,
-                }
-              : undefined;
-          return {
-            targetText: rec.targetText,
-            localHash: rec.localHash,
-            provenance,
-            ...(typeof rec.baselineText === 'string' ? { baselineText: rec.baselineText } : {}),
-            ...(typeof rec.remoteContribution === 'string' ? { remoteContribution: rec.remoteContribution } : {}),
-            ...(typeof rec.positionalBaseText === 'string' && sanitizeMemoryText(rec.positionalBaseText) !== undefined
-              ? { positionalBaseText: rec.positionalBaseText }
-              : {}),
-            ...(typeof rec.positionalRemoteText === 'string' && sanitizeMemoryText(rec.positionalRemoteText) !== undefined
-              ? { positionalRemoteText: rec.positionalRemoteText }
-              : {}),
-            ...(rec.replacedSharedBaseline === true ? { replacedSharedBaseline: true } : {}),
-            ...(reconciled ? { reconciled } : {}),
-            ...(typeof rec.clearGeneration === 'number' && Number.isInteger(rec.clearGeneration) && rec.clearGeneration >= 0
-              ? { clearGeneration: rec.clearGeneration }
-              : {}),
-            ...(typeof rec.accountId === 'string' && rec.accountId.trim() ? { accountId: rec.accountId.trim() } : {}),
-          };
-        })(),
+        pendingReplaceLocalMemoryHash:
+          typeof raw.pendingReplaceLocalMemoryHash === 'string' && /^[0-9a-f]{64}$/.test(raw.pendingReplaceLocalMemoryHash)
+            ? raw.pendingReplaceLocalMemoryHash
+            : null,
         disabledMemoryBaseline: typeof raw.disabledMemoryBaseline === 'string' && sanitizeMemoryText(raw.disabledMemoryBaseline) !== undefined
           ? raw.disabledMemoryBaseline
           : null,
@@ -2445,7 +1505,6 @@ export class SettingsSyncService {
         pendingReplaceLocalScopes: [...loaded.pendingReplaceLocalScopes],
         pendingSkillRemovals: loaded.pendingSkillRemovals.map(entry => ({ ...entry })),
         pendingDeletedSkills: [...loaded.pendingDeletedSkills],
-        pendingMemoryCommit: loaded.pendingMemoryCommit ? { ...loaded.pendingMemoryCommit } : null,
       };
     } catch {
       const defaults = defaultStoredSync();
@@ -2459,7 +1518,6 @@ export class SettingsSyncService {
         pendingReplaceLocalScopes: [],
         pendingSkillRemovals: [],
         pendingDeletedSkills: [],
-        pendingMemoryCommit: null,
       };
     }
   }
@@ -2479,7 +1537,6 @@ export class SettingsSyncService {
       pendingReplaceLocalScopes: [...merged.pendingReplaceLocalScopes],
       pendingSkillRemovals: merged.pendingSkillRemovals.map(entry => ({ ...entry })),
       pendingDeletedSkills: [...merged.pendingDeletedSkills],
-      pendingMemoryCommit: merged.pendingMemoryCommit ? { ...merged.pendingMemoryCommit } : null,
     };
     return this.toPublicState(merged);
   }
@@ -2565,7 +1622,7 @@ export class SettingsSyncService {
       pendingReplaceLocalScopes: [...pendingReplaceLocalSet],
       pendingSkillRemovals: nextScopes.skills ? current.pendingSkillRemovals : [],
       pendingDeletedSkills: nextScopes.skills ? current.pendingDeletedSkills : [],
-      pendingMemoryCommit: nextScopes.memory ? current.pendingMemoryCommit : null,
+      pendingReplaceLocalMemoryHash: nextScopes.memory && pendingReplaceLocalSet.has('memory') ? (current.pendingReplaceLocalMemoryHash ?? null) : null,
       disabledMemoryBaseline: nextDisabledMemoryBaseline,
       ...(!current.scopes.skills && nextScopes.skills ? { lastSyncedSkillIds: [] } : {}),
       lastError: input.enabled === false ? null : current.lastError,
@@ -2597,7 +1654,7 @@ export class SettingsSyncService {
       pendingReplaceLocalScopes: [],
       pendingSkillRemovals: [],
       pendingDeletedSkills: [],
-      pendingMemoryCommit: null,
+      pendingReplaceLocalMemoryHash: null,
       disabledMemoryBaseline: null,
       activityLastSeq: 0,
     });
@@ -2702,37 +1759,13 @@ export class SettingsSyncService {
     warnings?: string[],
     skippedScopes?: Set<SnapshotScopeKey>,
     originalLocalText?: string,
-    options?: {
-      provenance?: 'cloud-accepted' | 'local-merge';
-      baselineText?: string;
-      remoteContribution?: string;
-      positionalBaseText?: string;
-      positionalRemoteText?: string;
-      reconciled?: RecoveredMemoryReconcile;
-      accountId?: string;
-    },
   ): 'written' | 'unchanged' | 'intervening' | 'failed' {
     try {
-      const outcome = this.applyLocalMemory(text, originalLocalText);
-      this.activePendingMemoryCommit = null;
-      return outcome;
+      return this.applyLocalMemory(text, originalLocalText);
     } catch (error) {
       const msg = error instanceof Error && error.message ? error.message : 'Could not read personal memory for sync.';
       warnings?.push(msg);
       skippedScopes?.add('memory');
-      if (originalLocalText !== undefined) {
-        this.activePendingMemoryCommit = {
-          targetText: text,
-          localHash: skillContentHash(originalLocalText),
-          provenance: options?.provenance ?? 'cloud-accepted',
-          ...(options?.baselineText !== undefined ? { baselineText: options.baselineText } : {}),
-          ...(options?.remoteContribution !== undefined ? { remoteContribution: options.remoteContribution } : {}),
-          ...(options?.positionalBaseText !== undefined ? { positionalBaseText: options.positionalBaseText } : {}),
-          ...(options?.positionalRemoteText !== undefined ? { positionalRemoteText: options.positionalRemoteText } : {}),
-          ...(options?.reconciled ? { reconciled: { ...options.reconciled } } : {}),
-          ...(options?.accountId ? { accountId: options.accountId } : {}),
-        };
-      }
       return 'failed';
     }
   }
@@ -3667,10 +2700,6 @@ export class SettingsSyncService {
     removedSkillIds: readonly string[],
     warnings?: string[],
     partialWriteScopes?: Set<SnapshotScopeKey>,
-    initialMergeRemoteMemory?: string,
-    recoveredMemoryReconcile?: RecoveredMemoryReconcile,
-    positionalBaseText?: string,
-    positionalRemoteText?: string,
   ): { serverChanged: boolean; hasInterveningLocalEdits: boolean } {
     let serverChanged = false;
     let hasInterveningLocalEdits = false;
@@ -3729,233 +2758,54 @@ export class SettingsSyncService {
     }
 
     if (scopes.memory && !skippedScopes.has('memory') && typeof accepted.memory === 'string') {
-      const acceptedReconciledMeta = recoveredMemoryReconcile
-        ? {
-            ...recoveredMemoryReconcile,
-            ...(recoveredMemoryReconcile.acceptedLocal !== undefined
-              ? { acceptedLocal: recoveredMemoryReconcile.acceptedLocal }
-              : recoveredMemoryReconcile.localBeforeReconcile
-                ? { acceptedLocal: recoveredMemoryReconcile.localBeforeReconcile }
-                : {}),
-          }
-        : undefined;
-      const hasPositionalMeta = positionalBaseText !== undefined && positionalRemoteText !== undefined;
-      const positionalFields = hasPositionalMeta
-        ? { positionalBaseText, positionalRemoteText }
-        : {};
-      const hadIndependentRemoteContribution = Boolean(
-        prePutLocal.memory.ok
-        && (
-          (hasPositionalMeta && hasUnseenPositionalPeerUnits(prePutLocal.memory.value, positionalBaseText!, positionalRemoteText!))
-          || (
-            initialMergeRemoteMemory
-            && prePutLocal.memory.value !== initialMergeRemoteMemory
-            && (
-              !containsMemoryBlock(prePutLocal.memory.value, initialMergeRemoteMemory)
-              || hasUnseenUnitOccurrences(prePutLocal.memory.value, accepted.memory)
-            )
-          )
-        ),
-      );
-      const removedPeerCounts = new Map<string, number>();
-      if (recoveredMemoryReconcile?.installedRemote) {
-        const tentativePeerCounts = computeTentativePeerCounts(recoveredMemoryReconcile);
-        const acceptedCounts = countUnitKeys(tokenizeMemoryDocument(splitMemoryLines(accepted.memory)));
-        for (const [key, peerCount] of tentativePeerCounts) {
-          const acceptedCount = acceptedCounts.get(key) ?? 0;
-          const missing = Math.max(0, peerCount - acceptedCount);
-          if (missing > 0) removedPeerCounts.set(key, missing);
-        }
-      }
-      const textContainsRemovedPeer = (text: string): boolean => {
-        if (removedPeerCounts.size === 0) return false;
-        const textCounts = countUnitKeys(tokenizeMemoryDocument(splitMemoryLines(text)));
-        for (const key of removedPeerCounts.keys()) {
-          if ((textCounts.get(key) ?? 0) > 0) return true;
-        }
-        return false;
-      };
       const currentMemory = this.readLocalMemory();
       if (!currentMemory.ok) {
         warnings?.push(currentMemory.error);
         skippedScopes.add('memory');
-        if (prePutLocal.memory.ok) {
-          this.activePendingMemoryCommit = {
-            targetText: accepted.memory,
-            localHash: skillContentHash(prePutLocal.memory.value),
-            provenance: 'cloud-accepted',
-            ...(hadIndependentRemoteContribution && initialMergeRemoteMemory
-              ? { remoteContribution: initialMergeRemoteMemory }
-              : {}),
-            ...positionalFields,
-            ...(acceptedReconciledMeta ? { reconciled: { ...acceptedReconciledMeta } } : {}),
-          };
-          partialWriteScopes?.add('memory');
-        }
       } else if (!prePutLocal.memory.ok) {
         warnings?.push(prePutLocal.memory.error);
         skippedScopes.add('memory');
       } else if (currentMemory.value !== prePutLocal.memory.value) {
-        // If a recovery retry removed or replaced previously installed tentative peer units
-        // while the user edited disk during Attempt 2, strip ONLY the removed peer unit
-        // occurrences so surviving peer rules (e.g. `P2`) and user edits to them (`P2_EDIT`)
-        // stay intact while peer-deleted units (`P1`) are never resurrected.
-        const removedTentativePeer = textContainsRemovedPeer(currentMemory.value);
-        const cleanedCurrent = removedTentativePeer
-          ? stripUnitOccurrencesFromText(currentMemory.value, removedPeerCounts)
-          : currentMemory.value;
-        const effectiveRemoteToApply = initialMergeRemoteMemory || '';
-        const orderedInterveningMerge =
-          !removedTentativePeer && cleanedCurrent !== ''
-            ? (
-                (prePutLocal.memory.value !== '' && accepted.memory !== prePutLocal.memory.value
-                  ? mergeConcurrentMemoryAdditions(prePutLocal.memory.value, cleanedCurrent, accepted.memory)
-                  : null)
-                ?? (hasPositionalMeta
-                  ? mergeConcurrentMemoryAdditions(positionalBaseText!, cleanedCurrent, positionalRemoteText!)
-                  : null)
-              )
-            : null;
-        const orderedAddsNewRemote = Boolean(
-          orderedInterveningMerge && orderedInterveningMerge.combined !== currentMemory.value,
-        );
-        const needsRemoteReapply = Boolean(
-          hadIndependentRemoteContribution
-          && effectiveRemoteToApply
-          && (cleanedCurrent !== '' || removedTentativePeer)
-          && cleanedCurrent !== effectiveRemoteToApply
-          && (
-            hasPositionalMeta
-              ? hasUnseenPositionalPeerUnits(cleanedCurrent, positionalBaseText!, positionalRemoteText!)
-              : !containsMemoryBlock(cleanedCurrent, effectiveRemoteToApply)
-          ),
-        );
-        if (removedTentativePeer || needsRemoteReapply || orderedAddsNewRemote) {
-          const remerged = orderedAddsNewRemote && orderedInterveningMerge
-            ? orderedInterveningMerge.combined
-            : needsRemoteReapply && effectiveRemoteToApply
-              ? combineRemoteAndLocalMemory(effectiveRemoteToApply, cleanedCurrent).combined
-              : cleanedCurrent;
+        if (accepted.memory === prePutLocal.memory.value) {
+          // Pure push with no remote memory changes to apply: keep the new local edit untouched.
+          hasInterveningLocalEdits = true;
+        } else {
+          // Cloud accepted remote memory changes: merge them cleanly against prePutLocal.
+          const remerged = mergeMemoryThreeWay(prePutLocal.memory.value, currentMemory.value, accepted.memory);
           if (Buffer.byteLength(remerged, 'utf8') > MAX_MEMORY_BYTES) {
             warnings?.push('Personal memory exceeds the sync size limit.');
-            this.activePendingMemoryCommit = {
-              targetText: accepted.memory,
-              localHash: skillContentHash(prePutLocal.memory.value),
-              provenance: 'cloud-accepted',
-              ...(effectiveRemoteToApply ? { remoteContribution: effectiveRemoteToApply } : {}),
-              ...positionalFields,
-              ...(removedTentativePeer && acceptedReconciledMeta ? { reconciled: { ...acceptedReconciledMeta } } : {}),
-            };
             skippedScopes.add('memory');
-            partialWriteScopes?.add('memory');
             hasInterveningLocalEdits = true;
           } else {
-            const memOutcome = remerged === currentMemory.value
-              ? 'unchanged'
-              : this.tryApplyLocalMemory(remerged, warnings, skippedScopes, currentMemory.value, {
-                  provenance: 'local-merge',
-                  baselineText: accepted.memory,
-                  ...((needsRemoteReapply || orderedAddsNewRemote) && effectiveRemoteToApply ? { remoteContribution: effectiveRemoteToApply } : {}),
-                  ...positionalFields,
-                  ...(removedTentativePeer && acceptedReconciledMeta ? { reconciled: { ...acceptedReconciledMeta } } : {}),
-                });
+            const memOutcome = this.tryApplyLocalMemory(remerged, warnings, skippedScopes, currentMemory.value);
             if (memOutcome === 'written') {
               serverChanged = true;
               hasInterveningLocalEdits = true;
-            } else if (memOutcome === 'intervening') {
+            } else if (memOutcome === 'unchanged') {
               hasInterveningLocalEdits = true;
-              const afterMem = this.readLocalMemory();
-              const stillNeedsRemote = Boolean(
-                (needsRemoteReapply || orderedAddsNewRemote)
-                && (
-                  !afterMem.ok
-                  || (
-                    afterMem.value !== ''
-                    && (
-                      hasPositionalMeta
-                        ? hasUnseenPositionalPeerUnits(afterMem.value, positionalBaseText!, positionalRemoteText!)
-                        : Boolean(effectiveRemoteToApply && afterMem.value !== effectiveRemoteToApply && !containsMemoryBlock(afterMem.value, effectiveRemoteToApply))
-                    )
-                  )
-                ),
-              );
-              const stillHasRemovedPeer = Boolean(
-                removedTentativePeer && (!afterMem.ok || textContainsRemovedPeer(afterMem.value)),
-              );
-              if (stillNeedsRemote || stillHasRemovedPeer) {
-                this.activePendingMemoryCommit = {
-                  targetText: accepted.memory,
-                  localHash: skillContentHash(prePutLocal.memory.value),
-                  provenance: 'cloud-accepted',
-                  ...(effectiveRemoteToApply ? { remoteContribution: effectiveRemoteToApply } : {}),
-                  ...positionalFields,
-                  ...(removedTentativePeer && acceptedReconciledMeta ? { reconciled: { ...acceptedReconciledMeta } } : {}),
-                };
-                skippedScopes.add('memory');
-                partialWriteScopes?.add('memory');
-              }
             } else {
-              this.activePendingMemoryCommit = {
-                targetText: accepted.memory,
-                localHash: skillContentHash(prePutLocal.memory.value),
-                provenance: 'cloud-accepted',
-                ...(effectiveRemoteToApply ? { remoteContribution: effectiveRemoteToApply } : {}),
-                ...positionalFields,
-                ...(removedTentativePeer && acceptedReconciledMeta ? { reconciled: { ...acceptedReconciledMeta } } : {}),
-              };
+              // Failed write or another intervening edit: skip advancing memory baseline so next sync reconciles cleanly.
               skippedScopes.add('memory');
-              partialWriteScopes?.add('memory');
               hasInterveningLocalEdits = true;
             }
           }
-        } else {
-          hasInterveningLocalEdits = true;
         }
       } else {
-        const memOutcome = this.tryApplyLocalMemory(accepted.memory, warnings, skippedScopes, prePutLocal.memory.value, {
-          provenance: 'cloud-accepted',
-          ...(hadIndependentRemoteContribution && initialMergeRemoteMemory
-            ? { remoteContribution: initialMergeRemoteMemory }
-            : {}),
-          ...positionalFields,
-          ...(acceptedReconciledMeta ? { reconciled: { ...acceptedReconciledMeta } } : {}),
-        });
+        const memOutcome = this.tryApplyLocalMemory(accepted.memory, warnings, skippedScopes, prePutLocal.memory.value);
         if (memOutcome === 'written') {
           serverChanged = true;
+          this.activePendingReplaceLocalMemoryHash = null;
+        } else if (memOutcome === 'unchanged') {
+          this.activePendingReplaceLocalMemoryHash = null;
+        } else if (memOutcome === 'failed') {
+          this.activePendingReplaceLocalMemoryHash = skillContentHash(prePutLocal.memory.value);
         } else if (memOutcome === 'intervening') {
           hasInterveningLocalEdits = true;
-          const afterMem = this.readLocalMemory();
-          const stillNeedsRemote = Boolean(
-            hadIndependentRemoteContribution
-            && (
-              !afterMem.ok
-              || (
-                afterMem.value !== ''
-                && (
-                  hasPositionalMeta
-                    ? hasUnseenPositionalPeerUnits(afterMem.value, positionalBaseText!, positionalRemoteText!)
-                    : Boolean(initialMergeRemoteMemory && afterMem.value !== initialMergeRemoteMemory && !containsMemoryBlock(afterMem.value, initialMergeRemoteMemory))
-                )
-              )
-            ),
-          );
-          const stillHasRemovedPeer = Boolean(
-            removedPeerCounts.size > 0 && (!afterMem.ok || textContainsRemovedPeer(afterMem.value)),
-          );
-          if (stillNeedsRemote || stillHasRemovedPeer) {
-            this.activePendingMemoryCommit = {
-              targetText: accepted.memory,
-              localHash: skillContentHash(prePutLocal.memory.value),
-              provenance: 'cloud-accepted',
-              ...(hadIndependentRemoteContribution && initialMergeRemoteMemory ? { remoteContribution: initialMergeRemoteMemory } : {}),
-              ...positionalFields,
-              ...(stillHasRemovedPeer && acceptedReconciledMeta ? { reconciled: { ...acceptedReconciledMeta } } : {}),
-            };
+          this.activePendingReplaceLocalMemoryHash = null;
+          if (accepted.memory !== prePutLocal.memory.value) {
+            // Disk changed right as we tried to write remote changes: skip advancing baseline so next sync merges cleanly.
             skippedScopes.add('memory');
-            partialWriteScopes?.add('memory');
           }
-        } else if (memOutcome === 'failed') {
-          partialWriteScopes?.add('memory');
         }
       }
     }
@@ -4059,13 +2909,14 @@ export class SettingsSyncService {
         const memOutcome = this.tryApplyLocalMemory(remotePayload.memory, warnings, skippedScopes, localMem.value);
         if (memOutcome === 'written') {
           serverChanged = true;
+          this.activePendingReplaceLocalMemoryHash = null;
+        } else if (memOutcome === 'unchanged') {
+          this.activePendingReplaceLocalMemoryHash = null;
+        } else if (memOutcome === 'failed') {
+          this.activePendingReplaceLocalMemoryHash = skillContentHash(localMem.value);
         } else if (memOutcome === 'intervening') {
           preservedIntervening = true;
-        } else if (memOutcome === 'failed') {
-          // Local memory was readable and its pre-write fingerprint is stored in pendingMemoryCommit;
-          // route retry to reconciliation so unchanged local memory gets replaced while any later
-          // user edit is preserved instead of overwritten by full replacement.
-          partialWriteScopes?.add('memory');
+          this.activePendingReplaceLocalMemoryHash = null;
         }
       }
     }
@@ -4129,18 +2980,12 @@ export class SettingsSyncService {
     syncedSkillIds: string[];
     removedSkillIds: string[];
     preservedIntervening: boolean;
-    memoryIndependentRemote?: string;
-    memoryReplacedSharedBaseline?: boolean;
-    memoryPositionalBase?: string;
-    memoryPositionalRemote?: string;
   } {
     const next: CloudSettingsSyncPayload = { ...remote, schemaVersion: 1 };
     const appliedClient: Record<string, string | null> = {};
     let hasClientUpdates = false;
     let serverChanged = false;
     let preservedIntervening = false;
-    let memoryPositionalBase: string | undefined;
-    let memoryPositionalRemote: string | undefined;
 
     if (scopes.preferences && !excludedScopes?.has('preferences')) {
       const remoteClient = remote.preferences?.client ?? {};
@@ -4239,8 +3084,6 @@ export class SettingsSyncService {
       }
     }
 
-    let memoryIndependentRemote: string | undefined;
-    let memoryReplacedSharedBaseline = false;
     if (scopes.memory && !excludedScopes?.has('memory')) {
       const localMemoryRes = this.readLocalMemory();
       const remoteMemory = typeof remote.memory === 'string' ? remote.memory : '';
@@ -4250,287 +3093,44 @@ export class SettingsSyncService {
       } else {
         const localMemory = localMemoryRes.value;
         const origMemory = interveningOrigin?.memory.ok ? interveningOrigin.memory.value : undefined;
-        const hasInterveningMemoryEdit = Boolean(interveningOrigin && origMemory !== undefined && localMemory !== origMemory);
+        let combined: string;
         if (origMemory !== undefined && origMemory !== '' && localMemory === '') {
-          // Explicit intervening local memory deletion during Attempt 1 POST: preserve `''`
-          // instead of falling back to `remoteMemory || localMemory` and resurrecting deleted text.
-          next.memory = '';
-          if (remoteMemory === origMemory || sharedMemoryBaseline === origMemory) {
-            memoryReplacedSharedBaseline = true;
-          }
+          // Explicit intervening local clear during Attempt 1 POST.
+          combined = '';
         } else if (
           interveningOrigin
           && origMemory !== undefined
           && localMemory === origMemory
-          && sharedMemoryBaseline !== undefined
-          && origMemory === sharedMemoryBaseline
           && preAttemptRemoteMemory !== undefined
-          && preAttemptRemoteMemory !== ''
-          && (preAttemptRemoteMemory === sharedMemoryBaseline || containsMemoryBlock(preAttemptRemoteMemory, sharedMemoryBaseline))
+          && origMemory === preAttemptRemoteMemory
           && remoteMemory !== preAttemptRemoteMemory
-          && remoteMemory !== sharedMemoryBaseline
         ) {
-          // 409 retry: pre-attempt remote contained `sharedMemoryBaseline` (exact match or with
-          // boundary-aligned peer additions), local stayed unchanged during Attempt 1, and a peer
-          // modified or cleared cloud memory during Attempt 1: adopt the peer's latest memory
-          // (including explicit `''` clear) as the accepted payload, while extracting ONLY
-          // boundary-aligned peer additions as `memoryIndependentRemote`.
-          next.memory = remoteMemory;
-          if (remoteMemory) {
-            const peerAdditions = sharedMemoryBaseline
-              ? extractPeerAdditionsFromBaseline(sharedMemoryBaseline, remoteMemory)
-              : remoteMemory;
-            if (peerAdditions) {
-              memoryIndependentRemote = peerAdditions;
-            }
-            if (sharedMemoryBaseline !== '' && hasOrderedBaseline(remoteMemory, sharedMemoryBaseline)) {
-              memoryPositionalBase = sharedMemoryBaseline;
-              memoryPositionalRemote = remoteMemory;
-            }
-          }
-          if (commitLocal) {
-            const memOutcome = this.tryApplyLocalMemory(remoteMemory, warnings, skippedScopes, localMemory, {
-              provenance: 'cloud-accepted',
-              ...(memoryIndependentRemote ? { remoteContribution: memoryIndependentRemote } : {}),
-              ...(memoryPositionalBase !== undefined && memoryPositionalRemote !== undefined
-                ? { positionalBaseText: memoryPositionalBase, positionalRemoteText: memoryPositionalRemote }
-                : {}),
-            });
-            if (memOutcome === 'written') serverChanged = true;
-            else if (memOutcome === 'intervening') {
-              preservedIntervening = true;
-              if (memoryIndependentRemote) {
-                const afterMem = this.readLocalMemory();
-                if (!afterMem.ok || (afterMem.value !== '' && afterMem.value !== memoryIndependentRemote && !containsMemoryBlock(afterMem.value, memoryIndependentRemote))) {
-                  skippedScopes?.add('memory');
-                }
-              }
-            }
-          }
+          // 409 retry where local and pre-attempt cloud were equal and peer updated/cleared cloud.
+          combined = remoteMemory;
         } else if (
           origMemory !== undefined
           && localMemory !== origMemory
-          && (remoteMemory === origMemory || (sharedMemoryBaseline !== undefined && remoteMemory === sharedMemoryBaseline))
+          && remoteMemory === origMemory
         ) {
-          // 409 retry: local and remote originally shared the exact same memory, and the user
-          // replaced it locally during Attempt 1 while remote still holds the shared baseline:
-          // preserve the replacement without prepending the superseded shared value.
-          next.memory = localMemory;
-          memoryReplacedSharedBaseline = true;
-        } else if (
-          localMemory && remoteMemory && localMemory !== remoteMemory
-          && (() => {
-            const lUnits = tokenizeMemoryDocument(splitMemoryLines(localMemory));
-            const rUnits = tokenizeMemoryDocument(splitMemoryLines(remoteMemory));
-            const lContainsR = containsContiguousUnits(lUnits, rUnits);
-            const rContainsL = !lContainsR && containsContiguousUnits(rUnits, lUnits);
-            return (
-              (lContainsR || rContainsL)
-              && !(
-                !lContainsR
-                && sharedMemoryBaseline !== undefined
-                && !hasOrderedBaseline(localMemory, sharedMemoryBaseline)
-                && hasOrderedBaseline(remoteMemory, sharedMemoryBaseline)
-              )
-            );
-          })()
-        ) {
-          // Structural whole-value unit containment (checked BEFORE shared-baseline subtraction
-          // so re-enabling or intervening edits like `OLD\n\nMINE` vs `OLD\n\nMINE\n\nPEER` never
-          // duplicate `MINE`, while fenced code blocks never match ordinary rules and shortened
-          // local edits never resurrect a deleted shared baseline present in remote):
-          const localContainsRemote = containsContiguousUnits(
-            tokenizeMemoryDocument(splitMemoryLines(localMemory)),
-            tokenizeMemoryDocument(splitMemoryLines(remoteMemory)),
-          );
-          const combined = localContainsRemote ? localMemory : remoteMemory;
-          if (Buffer.byteLength(combined, 'utf8') <= MAX_MEMORY_BYTES) {
-            if (!localContainsRemote) {
-              const rLines = splitMemoryLines(remoteMemory);
-              const rUnits = tokenizeMemoryDocument(rLines);
-              const lUnits = tokenizeMemoryDocument(splitMemoryLines(localMemory));
-              const span = findContiguousUnitSpan(rUnits, lUnits);
-              const peerAdditions = span
-                ? [
-                    trimBlankOuterLines(rLines.slice(0, rUnits[span.start]!.startIdx)).join('\n'),
-                    trimBlankOuterLines(rLines.slice(rUnits[span.end]!.endIdx + 1)).join('\n'),
-                  ].filter(Boolean).join('\n\n')
-                : remoteMemory;
-              if (peerAdditions) memoryIndependentRemote = peerAdditions;
-            }
-            if (commitLocal) {
-              const memOutcome = this.tryApplyLocalMemory(combined, warnings, skippedScopes, localMemory, {
-                provenance: combined === remoteMemory ? 'cloud-accepted' : 'local-merge',
-                ...(combined !== remoteMemory ? { baselineText: remoteMemory } : {}),
-                ...(memoryIndependentRemote ? { remoteContribution: memoryIndependentRemote } : {}),
-              });
-              if (memOutcome === 'written') serverChanged = true;
-              else if (memOutcome === 'intervening') {
-                preservedIntervening = true;
-                if (memoryIndependentRemote) {
-                  const afterMem = this.readLocalMemory();
-                  if (!afterMem.ok || (afterMem.value !== '' && afterMem.value !== memoryIndependentRemote && !containsMemoryBlock(afterMem.value, memoryIndependentRemote))) {
-                    skippedScopes?.add('memory');
-                  }
-                }
-              }
-            }
-            next.memory = combined;
-          } else {
-            warnings?.push('Personal memory exceeds the sync size limit.');
-            skippedScopes?.add('memory');
-          }
-        } else if (
-          sharedMemoryBaseline !== undefined
-          && localMemory !== sharedMemoryBaseline
-          && remoteMemory !== sharedMemoryBaseline
-          && localMemory !== ''
-          && remoteMemory !== ''
-          && localMemory !== remoteMemory
-          && (hasInterveningMemoryEdit || hasOrderedBaseline(localMemory, sharedMemoryBaseline) || hasOrderedBaseline(remoteMemory, sharedMemoryBaseline))
-        ) {
-          // Both local and peer modified the original shared baseline: try ordered addition
-          // alignment first (e.g. concurrent appends on `# Papilot memory`), then fall back to
-          // stripping the superseded shared baseline from peer additions.
-          const orderedInitialMerge = mergeConcurrentMemoryAdditions(sharedMemoryBaseline, localMemory, remoteMemory);
-          let combined: string;
-          let independentRemote: string;
-          if (orderedInitialMerge) {
-            combined = orderedInitialMerge.combined;
-            independentRemote = orderedInitialMerge.independentRemote;
-            if (independentRemote) {
-              memoryPositionalBase = sharedMemoryBaseline;
-              memoryPositionalRemote = remoteMemory;
-            }
-            memoryReplacedSharedBaseline = true;
-          } else {
-            const peerText = extractPeerAdditionsFromBaseline(sharedMemoryBaseline, remoteMemory);
-            const fallback = combineRemoteAndLocalMemory(peerText, localMemory);
-            combined = fallback.combined;
-            independentRemote = fallback.independentRemote;
-            memoryReplacedSharedBaseline = true;
-          }
-          if (Buffer.byteLength(combined, 'utf8') <= MAX_MEMORY_BYTES) {
-            if (independentRemote) memoryIndependentRemote = independentRemote;
-            if (commitLocal) {
-              const memOutcome = this.tryApplyLocalMemory(combined, warnings, skippedScopes, localMemory, {
-                provenance: combined === remoteMemory ? 'cloud-accepted' : 'local-merge',
-                ...(combined !== remoteMemory ? { baselineText: remoteMemory } : {}),
-                ...(memoryIndependentRemote ? { remoteContribution: memoryIndependentRemote } : {}),
-                ...(memoryPositionalBase !== undefined && memoryPositionalRemote !== undefined
-                  ? { positionalBaseText: memoryPositionalBase, positionalRemoteText: memoryPositionalRemote }
-                  : {}),
-              });
-              if (memOutcome === 'written') serverChanged = true;
-              else if (memOutcome === 'intervening') {
-                preservedIntervening = true;
-                if (memoryIndependentRemote) {
-                  const afterMem = this.readLocalMemory();
-                  const stillMissing = !afterMem.ok || (
-                    afterMem.value !== ''
-                    && (
-                      memoryPositionalBase !== undefined && memoryPositionalRemote !== undefined
-                        ? hasUnseenPositionalPeerUnits(afterMem.value, memoryPositionalBase, memoryPositionalRemote)
-                        : (afterMem.value !== memoryIndependentRemote && !containsMemoryBlock(afterMem.value, memoryIndependentRemote))
-                    )
-                  );
-                  if (stillMissing) {
-                    skippedScopes?.add('memory');
-                  }
-                }
-              }
-            }
-            next.memory = combined;
-          } else {
-            warnings?.push('Personal memory exceeds the sync size limit.');
-            skippedScopes?.add('memory');
-          }
-        } else if (localMemory && remoteMemory && localMemory !== remoteMemory) {
-          const bothStandardHeader =
-            splitMemoryLines(localMemory).find(line => line.trim() !== '')?.trim() === '# Papilot memory'
-            && splitMemoryLines(remoteMemory).find(line => line.trim() !== '')?.trim() === '# Papilot memory';
-          const standardMerged = bothStandardHeader
-            ? mergeConcurrentMemoryAdditions('', localMemory, remoteMemory)
-            : null;
-          const lUnitsInit = !standardMerged ? tokenizeMemoryDocument(splitMemoryLines(localMemory)) : [];
-          const rUnitsInit = !standardMerged ? tokenizeMemoryDocument(splitMemoryLines(remoteMemory)) : [];
-          const localContainsRemote = !standardMerged && containsContiguousUnits(lUnitsInit, rUnitsInit);
-          const remoteContainsSpan = !standardMerged && !localContainsRemote
-            ? findContiguousUnitSpan(rUnitsInit, lUnitsInit)
-            : null;
-          const remoteContainsLocal = Boolean(remoteContainsSpan);
-          const combined = standardMerged
-            ? standardMerged.combined
-            : localContainsRemote
-              ? localMemory
-              : remoteContainsLocal
-                ? remoteMemory
-                : `${remoteMemory.trimEnd()}\n\n${localMemory.replace(/^(?:[ \t]*\r?\n)+/, '')}`;
-          if (Buffer.byteLength(combined, 'utf8') <= MAX_MEMORY_BYTES) {
-            if (standardMerged) {
-              if (standardMerged.independentRemote) {
-                memoryIndependentRemote = standardMerged.independentRemote;
-                memoryPositionalBase = '';
-                memoryPositionalRemote = remoteMemory;
-              }
-            } else if (remoteContainsSpan) {
-              const rLinesInit = splitMemoryLines(remoteMemory);
-              const peerAdditions = [
-                trimBlankOuterLines(rLinesInit.slice(0, rUnitsInit[remoteContainsSpan.start]!.startIdx)).join('\n'),
-                trimBlankOuterLines(rLinesInit.slice(rUnitsInit[remoteContainsSpan.end]!.endIdx + 1)).join('\n'),
-              ].filter(Boolean).join('\n\n');
-              if (peerAdditions) memoryIndependentRemote = peerAdditions;
-            } else if (!localContainsRemote) {
-              memoryIndependentRemote = remoteMemory;
-            }
-            if (commitLocal) {
-              const memOutcome = this.tryApplyLocalMemory(combined, warnings, skippedScopes, localMemory, {
-                provenance: combined === remoteMemory ? 'cloud-accepted' : 'local-merge',
-                ...(combined !== remoteMemory ? { baselineText: remoteMemory } : {}),
-                ...(memoryIndependentRemote ? { remoteContribution: memoryIndependentRemote } : {}),
-              });
-              if (memOutcome === 'written') serverChanged = true;
-              else if (memOutcome === 'intervening') {
-                preservedIntervening = true;
-                if (memoryIndependentRemote) {
-                  const afterMem = this.readLocalMemory();
-                  if (!afterMem.ok || (afterMem.value !== '' && afterMem.value !== memoryIndependentRemote && !containsMemoryBlock(afterMem.value, memoryIndependentRemote))) {
-                    skippedScopes?.add('memory');
-                  }
-                }
-              }
-            }
-            next.memory = combined;
-          } else {
-            warnings?.push('Personal memory exceeds the sync size limit.');
-            skippedScopes?.add('memory');
-          }
+          // 409 retry where local replaced an originally equal memory while cloud stayed unchanged.
+          combined = localMemory;
         } else {
-          const mergedMemory = remoteMemory || localMemory;
-          if (sharedMemoryBaseline !== undefined && localMemory !== sharedMemoryBaseline && localMemory !== '') {
-            memoryReplacedSharedBaseline = true;
-          }
-          if (remoteMemory && !localMemory) {
-            memoryIndependentRemote = remoteMemory;
-          }
-          if (commitLocal) {
-            const memOutcome = this.tryApplyLocalMemory(mergedMemory, warnings, skippedScopes, localMemory, {
-              provenance: mergedMemory === remoteMemory ? 'cloud-accepted' : 'local-merge',
-              ...(mergedMemory !== remoteMemory ? { baselineText: remoteMemory } : {}),
-              ...(memoryIndependentRemote ? { remoteContribution: memoryIndependentRemote } : {}),
-            });
-            if (memOutcome === 'written') serverChanged = true;
-            else if (memOutcome === 'intervening') {
+          combined = mergeMemoryInitial(localMemory, remoteMemory, sharedMemoryBaseline);
+        }
+        if (Buffer.byteLength(combined, 'utf8') > MAX_MEMORY_BYTES) {
+          warnings?.push('Personal memory exceeds the sync size limit.');
+          skippedScopes?.add('memory');
+        } else {
+          if (commitLocal && combined !== localMemory) {
+            const memOutcome = this.tryApplyLocalMemory(combined, warnings, skippedScopes, localMemory);
+            if (memOutcome === 'written') {
+              serverChanged = true;
+            } else if (memOutcome === 'intervening') {
               preservedIntervening = true;
-              if (memoryIndependentRemote) {
-                const afterMem = this.readLocalMemory();
-                if (!afterMem.ok || (afterMem.value !== '' && afterMem.value !== memoryIndependentRemote && !containsMemoryBlock(afterMem.value, memoryIndependentRemote))) {
-                  skippedScopes?.add('memory');
-                }
-              }
+              skippedScopes?.add('memory');
             }
           }
-          next.memory = mergedMemory;
+          next.memory = combined;
         }
       }
     }
@@ -4588,10 +3188,6 @@ export class SettingsSyncService {
       syncedSkillIds,
       removedSkillIds: [],
       preservedIntervening,
-      memoryIndependentRemote,
-      memoryReplacedSharedBaseline,
-      memoryPositionalBase,
-      memoryPositionalRemote,
     };
   }
 
@@ -4619,7 +3215,6 @@ export class SettingsSyncService {
     partialWriteScopes?: Set<SnapshotScopeKey>,
     sharedMemoryBaseline?: string,
     preAttemptRemoteMemory?: string,
-    recoveredMemoryReconcile?: RecoveredMemoryReconcile,
   ): {
     mergedPayload: CloudSettingsSyncPayload;
     appliedClientSettings: Record<string, string | null> | null;
@@ -4627,22 +3222,12 @@ export class SettingsSyncService {
     syncedSkillIds: string[];
     removedSkillIds: string[];
     preservedIntervening: boolean;
-    memoryIndependentRemote?: string;
-    memoryReplacedSharedBaseline?: boolean;
-    memoryAcceptedLocal?: string;
-    memoryPositionalBase?: string;
-    memoryPositionalRemote?: string;
   } {
     const next: CloudSettingsSyncPayload = { ...remote, schemaVersion: 1 };
     const appliedClient: Record<string, string | null> = {};
     let hasClientUpdates = false;
     let serverChanged = false;
     let preservedIntervening = false;
-    let memoryIndependentRemote: string | undefined;
-    let memoryReplacedSharedBaseline = false;
-    let memoryAcceptedLocal: string | undefined;
-    let memoryPositionalBase: string | undefined;
-    let memoryPositionalRemote: string | undefined;
     const removedSkillIds: string[] = [];
 
     const replaceLocalScopes = pendingReplaceLocalScopes ?? new Set<SnapshotScopeKey>();
@@ -4784,13 +3369,7 @@ export class SettingsSyncService {
       if (singleInitScopes.preferences) next.preferences = initResult.mergedPayload.preferences;
       if (singleInitScopes.shortcuts) next.shortcuts = initResult.mergedPayload.shortcuts;
       if (singleInitScopes.quickNotes) next.quickNotes = initResult.mergedPayload.quickNotes;
-      if (singleInitScopes.memory) {
-        next.memory = initResult.mergedPayload.memory;
-        memoryIndependentRemote = initResult.memoryIndependentRemote;
-        memoryReplacedSharedBaseline = Boolean(initResult.memoryReplacedSharedBaseline);
-        memoryPositionalBase = initResult.memoryPositionalBase;
-        memoryPositionalRemote = initResult.memoryPositionalRemote;
-      }
+      if (singleInitScopes.memory) next.memory = initResult.mergedPayload.memory;
       if (singleInitScopes.skills) next.skills = initResult.mergedPayload.skills;
     }
 
@@ -4938,136 +3517,21 @@ export class SettingsSyncService {
         skippedScopes?.add('memory');
       } else {
         const l = localMemoryRes.value;
-        if (l !== b) {
-          if (
-            recoveredMemoryReconcile
-            && b === recoveredMemoryReconcile.anchorMemory
-            && l !== ''
-          ) {
-            const { combined, unseenRemote, userLocal } = reconcileRecoveredMemoryConflict(recoveredMemoryReconcile, l, r);
-            if (Buffer.byteLength(combined, 'utf8') <= MAX_MEMORY_BYTES) {
-              if (unseenRemote) memoryIndependentRemote = unseenRemote;
-              memoryAcceptedLocal = userLocal;
-              next.memory = combined;
-            } else {
-              warnings?.push('Personal memory exceeds the sync size limit.');
+        const combined = mergeMemoryThreeWay(b, l, r);
+        if (Buffer.byteLength(combined, 'utf8') > MAX_MEMORY_BYTES) {
+          warnings?.push('Personal memory exceeds the sync size limit.');
+          skippedScopes?.add('memory');
+        } else {
+          if (commitLocal && combined !== l) {
+            const memOutcome = this.tryApplyLocalMemory(combined, warnings, skippedScopes, l);
+            if (memOutcome === 'written') {
+              serverChanged = true;
+            } else if (memOutcome === 'intervening') {
+              preservedIntervening = true;
               skippedScopes?.add('memory');
             }
-          } else if (sharedMemoryBaseline !== undefined && b === sharedMemoryBaseline && r !== b && l !== '' && r !== '' && l !== r) {
-            // Established/recovered shared-baseline 409 conflict: try ordered addition alignment
-            // first when both sides retain the shared baseline (e.g. standard `# Papilot memory`
-            // docs), then whole-value containment, then shared-baseline subtraction.
-            const orderedRetryMerge = mergeConcurrentMemoryAdditions(b, l, r);
-            if (orderedRetryMerge) {
-              if (Buffer.byteLength(orderedRetryMerge.combined, 'utf8') <= MAX_MEMORY_BYTES) {
-                if (orderedRetryMerge.independentRemote) {
-                  memoryIndependentRemote = orderedRetryMerge.independentRemote;
-                  memoryPositionalBase = b;
-                  memoryPositionalRemote = r;
-                }
-                next.memory = orderedRetryMerge.combined;
-              } else {
-                warnings?.push('Personal memory exceeds the sync size limit.');
-                skippedScopes?.add('memory');
-              }
-            } else if (
-              containsMemoryBlock(r, l)
-              && (sharedMemoryBaseline === '' || hasOrderedBaseline(l, sharedMemoryBaseline) || !hasOrderedBaseline(r, sharedMemoryBaseline))
-            ) {
-              if (Buffer.byteLength(r, 'utf8') <= MAX_MEMORY_BYTES) {
-                const localMatch = findMemoryBlockMatch(r, l);
-                const peerAdditions = localMatch
-                  ? [localMatch.prefix, localMatch.suffix].filter(Boolean).join('\n\n')
-                  : r;
-                if (peerAdditions) memoryIndependentRemote = peerAdditions;
-                next.memory = r;
-              } else {
-                warnings?.push('Personal memory exceeds the sync size limit.');
-                skippedScopes?.add('memory');
-              }
-            } else {
-              const peerText = sharedMemoryBaseline
-                ? extractPeerAdditionsFromBaseline(sharedMemoryBaseline, r)
-                : r;
-              const { combined, independentRemote } = combineRemoteAndLocalMemory(peerText, l);
-              if (Buffer.byteLength(combined, 'utf8') <= MAX_MEMORY_BYTES) {
-                if (independentRemote) memoryIndependentRemote = independentRemote;
-                memoryReplacedSharedBaseline = true;
-                next.memory = combined;
-              } else {
-                warnings?.push('Personal memory exceeds the sync size limit.');
-                skippedScopes?.add('memory');
-              }
-            }
-          } else if (r !== b && l !== '' && r !== '' && l !== r) {
-            // Ordinary three-way merge: preserve independent concurrent additions on top of the
-            // established baseline `b` (including `Memory.add()` rules on both devices, in both
-            // pull-only and auto/push paths), while keeping local-wins for overlapping edits.
-            const additionsMerge = mergeConcurrentMemoryAdditions(b, l, r);
-            if (additionsMerge) {
-              if (Buffer.byteLength(additionsMerge.combined, 'utf8') <= MAX_MEMORY_BYTES) {
-                if (additionsMerge.independentRemote) {
-                  memoryIndependentRemote = additionsMerge.independentRemote;
-                  memoryPositionalBase = b;
-                  memoryPositionalRemote = r;
-                }
-                if (commitLocal && additionsMerge.combined !== l) {
-                  const memOutcome = this.tryApplyLocalMemory(additionsMerge.combined, warnings, skippedScopes, l, {
-                    provenance: 'local-merge',
-                    baselineText: r,
-                    ...(additionsMerge.independentRemote ? { remoteContribution: additionsMerge.independentRemote } : {}),
-                    ...(additionsMerge.independentRemote ? { positionalBaseText: b, positionalRemoteText: r } : {}),
-                  });
-                  if (memOutcome === 'written') serverChanged = true;
-                  else if (memOutcome === 'intervening') {
-                    preservedIntervening = true;
-                    if (additionsMerge.independentRemote) {
-                      const afterMem = this.readLocalMemory();
-                      if (!afterMem.ok || (afterMem.value !== '' && hasUnseenPositionalPeerUnits(afterMem.value, b, r))) {
-                        skippedScopes?.add('memory');
-                      }
-                    }
-                  }
-                }
-                next.memory = additionsMerge.combined;
-              } else {
-                warnings?.push('Personal memory exceeds the sync size limit.');
-                skippedScopes?.add('memory');
-              }
-            } else {
-              if (sharedMemoryBaseline !== undefined && b === sharedMemoryBaseline) {
-                memoryReplacedSharedBaseline = true;
-              }
-              next.memory = l;
-            }
-          } else {
-            if (sharedMemoryBaseline !== undefined && b === sharedMemoryBaseline) {
-              memoryReplacedSharedBaseline = true;
-            }
-            next.memory = l;
           }
-        } else if (r !== b) {
-          if (r) {
-            const peerAdditions = b ? extractPeerAdditionsFromBaseline(b, r) : r;
-            if (peerAdditions) memoryIndependentRemote = peerAdditions;
-            if (b !== '' && hasOrderedBaseline(r, b)) {
-              memoryPositionalBase = b;
-              memoryPositionalRemote = r;
-            }
-          }
-          if (commitLocal) {
-            const memOutcome = this.tryApplyLocalMemory(r, warnings, skippedScopes, l, {
-              ...(memoryIndependentRemote ? { remoteContribution: memoryIndependentRemote } : {}),
-              ...(memoryPositionalBase !== undefined && memoryPositionalRemote !== undefined
-                ? { positionalBaseText: memoryPositionalBase, positionalRemoteText: memoryPositionalRemote }
-                : {}),
-            });
-            if (memOutcome === 'written') serverChanged = true;
-            else if (memOutcome === 'intervening') preservedIntervening = true;
-          }
-          next.memory = r;
-        } else {
-          next.memory = l;
+          next.memory = combined;
         }
       }
     }
@@ -5169,11 +3633,6 @@ export class SettingsSyncService {
       syncedSkillIds,
       removedSkillIds,
       preservedIntervening,
-      memoryIndependentRemote,
-      memoryReplacedSharedBaseline,
-      memoryAcceptedLocal,
-      memoryPositionalBase,
-      memoryPositionalRemote,
     };
   }
 
@@ -5339,7 +3798,6 @@ export class SettingsSyncService {
       // an already-applied settings baseline, plus any in-flight initial-merge memory target so a
       // lost POST response never causes duplication on retry.
       let persistedSettingsFile: StoredSyncFile | null = null;
-      let attemptedMemoryCommit: PendingMemoryCommit | null = null;
       this.activeFailedSkillRemovals = new Map<string, { contentHash: string; kind: 'remove' | 'overwrite' | 'ambiguous' }>();
       this.activeDeferredProtectedSkillRemovals = new Map<string, { contentHash: string; kind: 'remove' | 'overwrite' | 'ambiguous' }>();
       this.activeExcludedSkillRemovals = new Set<string>();
@@ -5347,7 +3805,7 @@ export class SettingsSyncService {
       this.activePreserveRemoteSkillIds = new Set<string>();
       this.activePreserveLocalSkillIds = new Set<string>();
       this.activeFailedSkillBaselineIds = new Set<string>();
-      this.activePendingMemoryCommit = null;
+      this.activePendingReplaceLocalMemoryHash = null;
       try {
         const remote = await this.fetchCloudSnapshot(input.clerkToken);
         if (isStale()) return staleNoop();
@@ -5381,7 +3839,8 @@ export class SettingsSyncService {
             pendingReplaceLocalScopes: [],
             pendingSkillRemovals: [],
             pendingDeletedSkills: [],
-            pendingMemoryCommit: null,
+            pendingReplaceLocalMemoryHash: null,
+            disabledMemoryBaseline: null,
             activityLastSeq: 0,
           };
         } else {
@@ -5446,12 +3905,6 @@ export class SettingsSyncService {
           // clear-generation boundary so reactivation never leaves deleted pre-clear rows behind
           // (locally authored events with source_account_id IS NULL are preserved).
           this.getStore()?.clearImportedActivity();
-          const keepCurrentGenCheckpoint = Boolean(
-            !cloudIsCleared
-            && file.pendingMemoryCommit
-            && file.pendingMemoryCommit.clearGeneration === remoteClearGen
-            && (!file.pendingMemoryCommit.accountId || file.pendingMemoryCommit.accountId === accountId),
-          );
           file = {
             ...file,
             clearGeneration: remoteClearGen,
@@ -5463,23 +3916,10 @@ export class SettingsSyncService {
             pendingReplaceLocalScopes: [],
             pendingSkillRemovals: [],
             pendingDeletedSkills: [],
-            pendingMemoryCommit: keepCurrentGenCheckpoint ? file.pendingMemoryCommit : null,
+            pendingReplaceLocalMemoryHash: null,
             disabledMemoryBaseline: null,
             activityLastSeq: 0,
           };
-        }
-        // Discard any pending memory checkpoint from a previous clear generation (including
-        // zero-version failed initial activations) so reactivation after a cloud clear starts fresh.
-        if (
-          file.pendingMemoryCommit
-          && (
-            cloudIsCleared
-            || (file.pendingMemoryCommit.clearGeneration !== undefined
-              ? file.pendingMemoryCommit.clearGeneration !== remoteClearGen
-              : remoteClearGen !== file.clearGeneration)
-          )
-        ) {
-          file = { ...file, pendingMemoryCommit: null };
         }
         const expectedClearGeneration = file.version > 0 && !activate ? file.clearGeneration : remoteClearGen;
 
@@ -5576,673 +4016,25 @@ export class SettingsSyncService {
         ) {
           pendingReconcileSet.add('skills');
         }
-        // Retry a pending memory commit whose local disk write failed:
-        // - `'cloud-accepted'` (or matching remote target with intact local fingerprint / `'ambiguous'`):
-        //   install `targetText` when local is unchanged and advance baseline to `targetText`
-        //   (retaining reconciliation if cloud has moved past it).
-        // - `'local-merge'` (or `'ambiguous'` when cloud differs from `targetText`): NEVER install
-        //   a stale combined target before reconciliation; preserve explicit local clears, or
-        //   route to `pendingInitSet` so `mergeInitialPayload` recomputes against latest cloud +
-        //   latest local without losing either peer edits or local text!
-        let pendingMemoryIntervening = false;
-        let recoveredMemoryIndependentRemote: string | undefined;
-        let recoveredSharedMemoryBaseline: string | undefined;
-        let recoveredMemoryReconcile: RecoveredMemoryReconcile | undefined;
         if (
-          file.scopes.memory
-          && file.pendingMemoryCommit
-          && (!file.pendingMemoryCommit.accountId || file.pendingMemoryCommit.accountId === accountId)
-          && strategy === 'merge'
+          pendingReplaceLocalSet.has('memory')
+          && file.pendingReplaceLocalMemoryHash
+          && strategy !== 'replace-local'
+          && strategy !== 'replace-cloud'
           && !rejectedRemoteScopes.has('memory')
         ) {
-          const hadNoBaseline = !file.lastSyncedPayload;
-          const anchorMemoryBaseline = (anchor: string) => {
-            if (hadNoBaseline) {
-              for (const key of SNAPSHOT_SCOPE_KEYS) {
-                if (key !== 'memory' && file.scopes[key]) {
-                  pendingInitSet.add(key);
-                }
-              }
-            }
-            file = {
-              ...file,
-              lastSyncedPayload: { ...(file.lastSyncedPayload ?? { schemaVersion: 1 }), memory: anchor },
-              pendingMemoryCommit: null,
-            };
-          };
-          const pendingMem = file.pendingMemoryCommit;
-          const isSharedBaselineRecovery = Boolean(
-            pendingMem.replacedSharedBaseline && pendingMem.baselineText !== undefined,
-          );
-          const remoteTargetMatch =
-            !isSharedBaselineRecovery && typeof remotePayload.memory === 'string'
-              ? findMemoryBlockMatch(remotePayload.memory, pendingMem.targetText)
-              : null;
-          const remoteMatchesTarget =
-            !isSharedBaselineRecovery
-            && typeof remotePayload.memory === 'string'
-            && remotePayload.memory === pendingMem.targetText;
-          const remoteIncorporatesTarget = Boolean(remoteTargetMatch);
-          const remoteDiffersFromTarget =
-            typeof remotePayload.memory === 'string' && remotePayload.memory !== pendingMem.targetText;
           const curMem = this.readLocalMemory();
-          const localMatchesPending = curMem.ok && (
-            curMem.value === pendingMem.targetText
-            || skillContentHash(curMem.value) === pendingMem.localHash
-          );
-          const effectiveCloudAccepted =
-            !isSharedBaselineRecovery
-            && (
-              pendingMem.provenance === 'cloud-accepted'
-              || (remoteMatchesTarget && pendingMem.provenance === 'ambiguous')
-              || (remoteIncorporatesTarget && localMatchesPending)
-            );
-          const extractEffectiveRemoteFromIncorporation = (existingLocal?: string): string => {
-            if (!remoteTargetMatch) {
-              const fallback = pendingMem.remoteContribution?.trim() || '';
-              return fallback && (!existingLocal || !containsMemoryBlock(existingLocal, fallback)) ? fallback : '';
-            }
-            const parts = [remoteTargetMatch.prefix, pendingMem.remoteContribution?.trim() || '', remoteTargetMatch.suffix].filter(Boolean);
-            if (!existingLocal) return parts.join('\n\n');
-            return parts.filter(part => !containsMemoryBlock(existingLocal, part)).join('\n\n');
-          };
-          const reconcileLocalEditWithRemote = (
-            effectiveRemoteContribution: string,
-            anchorMemory: string,
-            sharedBase?: string,
-          ) => {
-            if (!curMem.ok) return;
-            const { combined: desiredText, independentRemote: effectiveInstalledRemote } =
-              combineRemoteAndLocalMemory(effectiveRemoteContribution, curMem.value);
-            if (Buffer.byteLength(desiredText, 'utf8') > MAX_MEMORY_BYTES) {
-              warnings.push('Personal memory exceeds the sync size limit.');
-              skippedScopes.add('memory');
-              rejectedRemoteScopes.add('memory');
-              this.activePendingMemoryCommit = { ...pendingMem };
-              return;
-            }
-            const memOutcome = desiredText === curMem.value
-              ? 'unchanged'
-              : this.tryApplyLocalMemory(desiredText, warnings, skippedScopes, curMem.value, {
-                  provenance: 'local-merge',
-                  baselineText: anchorMemory,
-                  ...(effectiveInstalledRemote ? { remoteContribution: effectiveInstalledRemote } : {}),
-                  ...(pendingMem.accountId ? { accountId: pendingMem.accountId } : {}),
-                });
-            if (memOutcome === 'written') pendingRemovalChanged = true;
-            if (memOutcome === 'failed') {
-              skippedScopes.add('memory');
-              rejectedRemoteScopes.add('memory');
-              // Retain the original acknowledged/shared checkpoint intact until installation succeeds
-              // so consecutive write failures + peer appends never resurrect superseded local text.
-              this.activePendingMemoryCommit = { ...pendingMem };
-            } else if (memOutcome === 'intervening') {
-              skippedScopes.add('memory');
-              rejectedRemoteScopes.add('memory');
-              this.activePendingMemoryCommit = { ...pendingMem };
-              pendingMemoryIntervening = true;
-            } else {
-              recoveredMemoryReconcile = {
-                anchorMemory,
-                ...(sharedBase !== undefined ? { sharedBase } : {}),
-                installedRemote: effectiveInstalledRemote,
-                localBeforeReconcile: curMem.value,
-                reconciledText: desiredText,
-              };
-              if (sharedBase !== undefined) {
-                recoveredSharedMemoryBaseline = sharedBase;
-              }
-              attemptedMemoryCommit = {
-                targetText: desiredText,
-                localHash: skillContentHash(desiredText),
-                provenance: 'local-merge',
-                baselineText: anchorMemory,
-                ...(effectiveInstalledRemote ? { remoteContribution: effectiveInstalledRemote } : {}),
-                reconciled: { ...recoveredMemoryReconcile },
-                clearGeneration: expectedClearGeneration,
-                accountId,
-              };
-              if (persistedSettingsFile === null) {
-                try {
-                  this.saveFile({ ...rawFile, pendingMemoryCommit: attemptedMemoryCommit }, true);
-                } catch { /* Best-effort persistence; catch block also saves on throw. */ }
-              }
-              if (input.mode === 'pull') {
-                this.activePendingMemoryCommit = { ...attemptedMemoryCommit };
-              }
-              pendingInitSet.delete('memory');
-              pendingReplaceLocalSet.delete('memory');
-              pendingReconcileSet.add('memory');
-              anchorMemoryBaseline(anchorMemory);
-            }
-          };
-          const commitPendingInstalled = () => {
-            pendingInitSet.delete('memory');
-            pendingReplaceLocalSet.delete('memory');
-            if (remoteDiffersFromTarget) {
-              pendingReconcileSet.add('memory');
-            } else {
-              pendingReconcileSet.delete('memory');
-            }
-            anchorMemoryBaseline(pendingMem.targetText);
-          };
-          const commitPendingUserChanged = () => {
-            pendingInitSet.delete('memory');
+          if (curMem.ok && skillContentHash(curMem.value) !== file.pendingReplaceLocalMemoryHash) {
+            // User explicitly edited or cleared memory after a failed "Use cloud" write:
+            // honor the newer user edit instead of overwriting it with the deferred replacement.
             pendingReplaceLocalSet.delete('memory');
             pendingReconcileSet.add('memory');
-            anchorMemoryBaseline(pendingMem.targetText);
-          };
-          const tryReplayPositionalPendingMemory = (currentRemote: string): boolean => {
-            if (
-              !curMem.ok
-              || curMem.value === ''
-              || currentRemote === ''
-              || pendingMem.positionalBaseText === undefined
-              || pendingMem.positionalRemoteText === undefined
-            ) {
-              return false;
-            }
-            const targetPeerForReplay = (() => {
-              if (remoteMatchesTarget) return pendingMem.positionalRemoteText!;
-              if (remoteIncorporatesTarget) {
-                const incMatch = findMemoryBlockMatch(currentRemote, pendingMem.targetText);
-                if (incMatch && (incMatch.prefix || incMatch.suffix)) {
-                  return [incMatch.prefix, pendingMem.positionalRemoteText!, incMatch.suffix]
-                    .filter(Boolean)
-                    .join('\n\n');
-                }
-                return pendingMem.positionalRemoteText!;
-              }
-              // Cloud advanced beyond `targetText` (e.g. peer edited `C -> D` or `Z -> Z2`):
-              // project our previously accepted local unit positions (`targetText - positionalRemoteText`)
-              // onto `currentRemote` via LCS so superseded local additions (`B`) are stripped at their
-              // exact occurrence positions without touching earlier baseline occurrences.
-              return stripAcceptedLocalUnitsPositional(
-                pendingMem.targetText,
-                pendingMem.positionalRemoteText!,
-                currentRemote,
-              );
-            })();
-            const positionalReplay = targetPeerForReplay
-              ? mergeThreeWayMemoryUnits(pendingMem.positionalBaseText, curMem.value, targetPeerForReplay)
-              : null;
-            if (!positionalReplay) {
-              // Zero common surviving baseline anchors across all three documents: still reconcile
-              // using the cleaned peer text (never falling through to uncleaned `currentRemote`).
-              if (targetPeerForReplay) {
-                reconcileLocalEditWithRemote(targetPeerForReplay, currentRemote, pendingMem.positionalBaseText);
-                return true;
-              }
-              return false;
-            }
-            if (positionalReplay.combined === curMem.value) {
-              pendingInitSet.delete('memory');
-              pendingReplaceLocalSet.delete('memory');
-              if (curMem.value !== currentRemote) {
-                pendingReconcileSet.add('memory');
-              } else {
-                pendingReconcileSet.delete('memory');
-              }
-              anchorMemoryBaseline(currentRemote);
-              return true;
-            }
-            if (Buffer.byteLength(positionalReplay.combined, 'utf8') > MAX_MEMORY_BYTES) {
-              warnings.push('Personal memory exceeds the sync size limit.');
-              skippedScopes.add('memory');
-              rejectedRemoteScopes.add('memory');
-              this.activePendingMemoryCommit = { ...pendingMem };
-              return true;
-            }
-            const nextPosReconcile: RecoveredMemoryReconcile = {
-              anchorMemory: currentRemote,
-              sharedBase: pendingMem.positionalBaseText,
-              positionalBase: pendingMem.positionalBaseText,
-              positionalTarget: pendingMem.targetText,
-              positionalOrigRemote: pendingMem.positionalRemoteText,
-              installedRemote: positionalReplay.independentRemote,
-              localBeforeReconcile: curMem.value,
-              reconciledText: positionalReplay.combined,
-            };
-            const memOutcome = this.tryApplyLocalMemory(positionalReplay.combined, warnings, skippedScopes, curMem.value, {
-              provenance: 'local-merge',
-              baselineText: currentRemote,
-              ...(positionalReplay.independentRemote ? { remoteContribution: positionalReplay.independentRemote } : {}),
-              positionalBaseText: pendingMem.positionalBaseText,
-              positionalRemoteText: targetPeerForReplay,
-              reconciled: nextPosReconcile,
-              ...(pendingMem.accountId ? { accountId: pendingMem.accountId } : {}),
-            });
-            if (memOutcome === 'written') pendingRemovalChanged = true;
-            if (memOutcome === 'failed') {
-              skippedScopes.add('memory');
-              rejectedRemoteScopes.add('memory');
-              this.activePendingMemoryCommit = { ...pendingMem };
-            } else if (memOutcome === 'intervening') {
-              skippedScopes.add('memory');
-              rejectedRemoteScopes.add('memory');
-              this.activePendingMemoryCommit = { ...pendingMem };
-              pendingMemoryIntervening = true;
-            } else {
-              // Persist positional recovery provenance across the ensuing recovery POST and any 409
-              // retry so tentative peer units (`C`) are replaced cleanly if a peer changes `C -> D`.
-              recoveredMemoryReconcile = nextPosReconcile;
-              recoveredSharedMemoryBaseline = pendingMem.positionalBaseText;
-              if (positionalReplay.independentRemote) {
-                recoveredMemoryIndependentRemote = positionalReplay.independentRemote;
-              }
-              attemptedMemoryCommit = {
-                targetText: positionalReplay.combined,
-                localHash: skillContentHash(positionalReplay.combined),
-                provenance: 'local-merge',
-                baselineText: currentRemote,
-                ...(positionalReplay.independentRemote ? { remoteContribution: positionalReplay.independentRemote } : {}),
-                positionalBaseText: pendingMem.positionalBaseText,
-                positionalRemoteText: targetPeerForReplay,
-                reconciled: { ...nextPosReconcile },
-                clearGeneration: expectedClearGeneration,
-                accountId,
+            if (typeof remotePayload.memory === 'string') {
+              file = {
+                ...file,
+                lastSyncedPayload: { ...(file.lastSyncedPayload ?? { schemaVersion: 1 }), memory: remotePayload.memory },
+                pendingReplaceLocalMemoryHash: null,
               };
-              if (persistedSettingsFile === null) {
-                try {
-                  this.saveFile({ ...rawFile, pendingMemoryCommit: attemptedMemoryCommit }, true);
-                } catch { /* Best-effort persistence; catch block also saves on throw. */ }
-              }
-              if (input.mode === 'pull' && positionalReplay.combined !== currentRemote) {
-                this.activePendingMemoryCommit = { ...attemptedMemoryCommit };
-              }
-              pendingInitSet.delete('memory');
-              pendingReplaceLocalSet.delete('memory');
-              if (positionalReplay.combined !== currentRemote) {
-                pendingReconcileSet.add('memory');
-              } else {
-                pendingReconcileSet.delete('memory');
-              }
-              anchorMemoryBaseline(currentRemote);
-            }
-            return true;
-          };
-          if (!curMem.ok) {
-            warnings.push(curMem.error);
-            skippedScopes.add('memory');
-            rejectedRemoteScopes.add('memory');
-            this.activePendingMemoryCommit = { ...pendingMem };
-          } else if (pendingMem.reconciled) {
-            // Prior recovery installed tentative peer text onto disk, then its POST failed or
-            // lost its response (or was pull-only). Re-reconcile using persisted provenance so
-            // subsequent peer clears, removals, replacements, or disk edits never resurrect
-            // removed peer text.
-            const currentRemote = typeof remotePayload.memory === 'string' ? remotePayload.memory : '';
-            const recOutcome = reconcileRecoveredMemoryConflict(pendingMem.reconciled, curMem.value, currentRemote);
-            if (Buffer.byteLength(recOutcome.combined, 'utf8') > MAX_MEMORY_BYTES) {
-              warnings.push('Personal memory exceeds the sync size limit.');
-              skippedScopes.add('memory');
-              rejectedRemoteScopes.add('memory');
-              this.activePendingMemoryCommit = { ...pendingMem };
-            } else {
-              const memOutcome = recOutcome.combined === curMem.value
-                ? 'unchanged'
-                : this.tryApplyLocalMemory(recOutcome.combined, warnings, skippedScopes, curMem.value, {
-                    provenance: 'local-merge',
-                    baselineText: currentRemote,
-                    ...(recOutcome.unseenRemote ? { remoteContribution: recOutcome.unseenRemote } : {}),
-                    ...(pendingMem.accountId ? { accountId: pendingMem.accountId } : {}),
-                  });
-              if (memOutcome === 'written') pendingRemovalChanged = true;
-              if (memOutcome === 'failed') {
-                skippedScopes.add('memory');
-                rejectedRemoteScopes.add('memory');
-                this.activePendingMemoryCommit = { ...pendingMem };
-              } else if (memOutcome === 'intervening') {
-                skippedScopes.add('memory');
-                rejectedRemoteScopes.add('memory');
-                this.activePendingMemoryCommit = { ...pendingMem };
-                pendingMemoryIntervening = true;
-              } else {
-                if (recOutcome.nextReconciled) {
-                  recoveredMemoryReconcile = recOutcome.nextReconciled;
-                  if (recOutcome.nextReconciled.sharedBase !== undefined) {
-                    recoveredSharedMemoryBaseline = recOutcome.nextReconciled.sharedBase;
-                  }
-                  attemptedMemoryCommit = {
-                    targetText: recOutcome.combined,
-                    localHash: skillContentHash(recOutcome.combined),
-                    provenance: 'local-merge',
-                    baselineText: currentRemote,
-                    ...(recOutcome.nextReconciled.installedRemote ? { remoteContribution: recOutcome.nextReconciled.installedRemote } : {}),
-                    reconciled: { ...recOutcome.nextReconciled },
-                    clearGeneration: expectedClearGeneration,
-                    accountId,
-                  };
-                  if (persistedSettingsFile === null) {
-                    try {
-                      this.saveFile({ ...rawFile, pendingMemoryCommit: attemptedMemoryCommit }, true);
-                    } catch { /* Best-effort persistence; catch block also saves on throw. */ }
-                  }
-                  if (input.mode === 'pull' && recOutcome.combined !== currentRemote) {
-                    this.activePendingMemoryCommit = { ...attemptedMemoryCommit };
-                  }
-                }
-                pendingInitSet.delete('memory');
-                pendingReplaceLocalSet.delete('memory');
-                if (recOutcome.combined !== currentRemote) {
-                  pendingReconcileSet.add('memory');
-                } else {
-                  pendingReconcileSet.delete('memory');
-                }
-                anchorMemoryBaseline(currentRemote);
-              }
-            }
-          } else if (isSharedBaselineRecovery) {
-            // Reconcile against the original shared baseline (`sharedBase`) before any substring or
-            // initial-merge heuristics so peer clears, replacements, and appends never resurrect
-            // deleted/superseded shared text.
-            const sharedBase = pendingMem.baselineText!;
-            const currentRemote = typeof remotePayload.memory === 'string' ? remotePayload.memory : '';
-            if (currentRemote === sharedBase) {
-              pendingInitSet.delete('memory');
-              pendingReplaceLocalSet.delete('memory');
-              pendingReconcileSet.add('memory');
-              anchorMemoryBaseline(sharedBase);
-            } else if (
-              curMem.value === sharedBase
-              && skillContentHash(curMem.value) === pendingMem.localHash
-            ) {
-              // Local truly stayed unchanged at `sharedBase` (fingerprint matches the checkpoint's
-              // localHash) while peer modified or cleared cloud: anchor to `sharedBase` so three-way
-              // merge adopts `currentRemote` (including `''`), and carry the peer's boundary-aligned
-              // additions through recovery in case the user edits memory while recovery POST runs.
-              if (currentRemote) {
-                const peerAdditions = extractPeerAdditionsFromBaseline(sharedBase, currentRemote);
-                if (peerAdditions) recoveredMemoryIndependentRemote = peerAdditions;
-              }
-              recoveredSharedMemoryBaseline = sharedBase;
-              pendingInitSet.delete('memory');
-              pendingReplaceLocalSet.delete('memory');
-              pendingReconcileSet.add('memory');
-              anchorMemoryBaseline(sharedBase);
-            } else if (curMem.value === '') {
-              // Explicit local clear: anchor to `currentRemote` so push clears cloud cleanly.
-              pendingInitSet.delete('memory');
-              pendingReplaceLocalSet.delete('memory');
-              pendingReconcileSet.add('memory');
-              anchorMemoryBaseline(currentRemote);
-            } else if (currentRemote === '') {
-              // Peer cleared cloud while user replaced/restored `sharedBase` locally: preserve local edit.
-              pendingInitSet.delete('memory');
-              pendingReplaceLocalSet.delete('memory');
-              pendingReconcileSet.add('memory');
-              anchorMemoryBaseline('');
-            } else if (tryReplayPositionalPendingMemory(currentRemote)) {
-              // Replayed positional peer additions against the original shared baseline without
-              // reintroducing superseded local additions from a lost accepted target.
-            } else if (
-              currentRemote === pendingMem.targetText
-              && (!pendingMem.remoteContribution || containsMemoryBlock(curMem.value, pendingMem.remoteContribution))
-            ) {
-              // Attempt succeeded on cloud with a pure local replacement (or local already contains
-              // any peer contribution from that attempt): anchor to `targetText`.
-              pendingInitSet.delete('memory');
-              pendingReplaceLocalSet.delete('memory');
-              pendingReconcileSet.add('memory');
-              anchorMemoryBaseline(pendingMem.targetText);
-            } else if (
-              !remoteMatchesTarget
-              && !remoteIncorporatesTarget
-              && curMem.value !== ''
-              && currentRemote !== ''
-              && mergeConcurrentMemoryAdditions(sharedBase, curMem.value, currentRemote)
-            ) {
-              // Both local and cloud still retain the original shared baseline as an ordered
-              // subsequence: anchor to `sharedBase` so three-way ordered addition merge aligns
-              // `# Papilot memory` and rules cleanly without prepending blocks before headers.
-              recoveredSharedMemoryBaseline = sharedBase;
-              pendingInitSet.delete('memory');
-              pendingReplaceLocalSet.delete('memory');
-              pendingReconcileSet.add('memory');
-              anchorMemoryBaseline(sharedBase);
-            } else {
-              // Both local and peer modified `sharedBase` (or the prior attempt carried a peer
-              // contribution not yet incorporated on disk): prefer the MORE SPECIFIC (longer)
-              // boundary-aligned match between `targetText` and `sharedBase` so a lost combined
-              // target (`PEER\n\nOLD\n\nMINE` + `EXTRA`) strips `OLD\n\nMINE` cleanly while a
-              // shortened failed target (`keep` inside `keep\ndelete\n\nPEER`) matches `sharedBase`.
-              const sharedOrderedMatch = hasOrderedBaseline(currentRemote, sharedBase);
-              const targetMatch =
-                pendingMem.targetText !== '' && pendingMem.targetText !== sharedBase
-                  ? findMemoryBlockMatch(currentRemote, pendingMem.targetText)
-                  : null;
-              const useTargetMatch = Boolean(
-                targetMatch && (!sharedOrderedMatch || pendingMem.targetText.trim().length >= sharedBase.trim().length),
-              );
-              const effectiveRemote = useTargetMatch
-                ? [targetMatch!.prefix, pendingMem.remoteContribution?.trim() || '', targetMatch!.suffix]
-                    .filter(Boolean)
-                    .filter(part => !containsMemoryBlock(curMem.value, part))
-                    .join('\n\n')
-                : sharedOrderedMatch
-                  ? (() => {
-                      const extracted = extractPeerAdditionsFromBaseline(sharedBase, currentRemote);
-                      return extracted && !containsMemoryBlock(curMem.value, extracted) ? extracted : '';
-                    })()
-                  : (!containsMemoryBlock(curMem.value, currentRemote) ? currentRemote : '');
-              if (effectiveRemote) {
-                reconcileLocalEditWithRemote(effectiveRemote, currentRemote, sharedBase);
-              } else {
-                pendingInitSet.delete('memory');
-                pendingReplaceLocalSet.delete('memory');
-                pendingReconcileSet.add('memory');
-                anchorMemoryBaseline(currentRemote);
-              }
-            }
-          } else if (!effectiveCloudAccepted) {
-            if (curMem.value === '' && pendingMem.localHash !== skillContentHash('')) {
-              // User explicitly cleared local memory since the failed pull-only merge.
-              pendingInitSet.delete('memory');
-              pendingReplaceLocalSet.delete('memory');
-              pendingReconcileSet.add('memory');
-              const anchor = typeof remotePayload.memory === 'string' && remotePayload.memory !== ''
-                ? remotePayload.memory
-                : pendingMem.targetText;
-              anchorMemoryBaseline(anchor);
-            } else if (
-              typeof remotePayload.memory === 'string'
-              && tryReplayPositionalPendingMemory(remotePayload.memory)
-            ) {
-              // Positional checkpoint (lost or failed POST with persisted positional metadata):
-              // replay against original baseline FIRST, stripping accepted local unit positions
-              // from advanced cloud text before falling through to ordinary merge.
-            } else if (
-              !remoteMatchesTarget
-              && !remoteIncorporatesTarget
-              && file.lastSyncedPayload
-              && typeof file.lastSyncedPayload.memory === 'string'
-              && !pendingInitSet.has('memory')
-              && curMem.value !== ''
-              && typeof remotePayload.memory === 'string'
-              && remotePayload.memory !== ''
-              && mergeConcurrentMemoryAdditions(file.lastSyncedPayload.memory, curMem.value, remotePayload.memory)
-            ) {
-              // Failed ordinary addition merge (whether cloud stayed unchanged or received more
-              // additions): route back through three-way ordered addition merge instead of
-              // concatenating blocks before `# Papilot memory`.
-              pendingReplaceLocalSet.delete('memory');
-              pendingReconcileSet.add('memory');
-              file = { ...file, pendingMemoryCommit: null };
-            } else if (
-              (pendingMem.remoteContribution
-                && pendingMem.baselineText !== undefined
-                && remotePayload.memory === pendingMem.baselineText)
-              || remoteMatchesTarget
-              || remoteIncorporatesTarget
-            ) {
-              // Recovery after a failed remerged disk write OR a lost initial-merge POST where
-              // cloud accepted `targetText` (optionally with peer prefix/suffix) while the user
-              // replaced local memory: prefer positional replay when persisted so repeated
-              // section-qualified rules survive without flat-containment collisions.
-              const anchorMemory = typeof remotePayload.memory === 'string'
-                ? remotePayload.memory
-                : (pendingMem.baselineText ?? pendingMem.targetText);
-              if (!tryReplayPositionalPendingMemory(anchorMemory)) {
-                const effectiveRemote = remoteIncorporatesTarget
-                  ? extractEffectiveRemoteFromIncorporation(curMem.value)
-                  : (pendingMem.remoteContribution?.trim() || '');
-                if (effectiveRemote) {
-                  reconcileLocalEditWithRemote(effectiveRemote, anchorMemory);
-                } else {
-                  commitPendingUserChanged();
-                }
-              }
-            } else if (
-              curMem.value === pendingMem.targetText
-              && pendingMem.baselineText !== undefined
-              && remotePayload.memory === pendingMem.baselineText
-            ) {
-              pendingInitSet.delete('memory');
-              pendingReplaceLocalSet.delete('memory');
-              pendingReconcileSet.add('memory');
-              anchorMemoryBaseline(pendingMem.baselineText ?? '');
-            } else if (file.lastSyncedPayload && typeof file.lastSyncedPayload.memory === 'string' && !pendingInitSet.has('memory')) {
-              // Preserve the established shared baseline for failed ordinary three-way addition
-              // merges: when local still retains the baseline anchors, re-run three-way addition
-              // merge directly; when local edited a baseline rule, extract independent peer
-              // additions relative to the established baseline so peer additions (`C|D`) survive!
-              const establishedBase = file.lastSyncedPayload.memory;
-              const currentRemote = typeof remotePayload.memory === 'string' ? remotePayload.memory : '';
-              const canMergeAdditions = Boolean(
-                curMem.value !== ''
-                && currentRemote !== ''
-                && curMem.value !== currentRemote
-                && mergeConcurrentMemoryAdditions(establishedBase, curMem.value, currentRemote),
-              );
-              if (!canMergeAdditions && curMem.value !== '' && currentRemote !== '' && pendingMem.remoteContribution) {
-                const peerAdditions = extractPeerAdditionsFromBaseline(establishedBase, currentRemote);
-                if (peerAdditions) {
-                  reconcileLocalEditWithRemote(peerAdditions, currentRemote, establishedBase);
-                } else {
-                  pendingReplaceLocalSet.delete('memory');
-                  pendingReconcileSet.add('memory');
-                  file = { ...file, pendingMemoryCommit: null };
-                }
-              } else {
-                pendingReplaceLocalSet.delete('memory');
-                pendingReconcileSet.add('memory');
-                file = { ...file, pendingMemoryCommit: null };
-              }
-            } else {
-              // Recompute initial merge cleanly against the latest remote text and current local
-              // text so neither newer cloud edits nor intervening local edits are lost!
-              pendingReplaceLocalSet.delete('memory');
-              pendingReconcileSet.delete('memory');
-              pendingInitSet.add('memory');
-              file = { ...file, pendingMemoryCommit: null };
-            }
-          } else if (curMem.value === pendingMem.targetText) {
-            commitPendingInstalled();
-          } else if (skillContentHash(curMem.value) === pendingMem.localHash) {
-            try {
-              const outcome = this.applyLocalMemory(pendingMem.targetText, curMem.value);
-              if (outcome === 'written') pendingRemovalChanged = true;
-              if (outcome === 'intervening') {
-                if (pendingMem.remoteContribution) {
-                  const afterMem = this.readLocalMemory();
-                  const currentRemote = typeof remotePayload.memory === 'string' ? remotePayload.memory : pendingMem.targetText;
-                  if (afterMem.ok && afterMem.value === '') {
-                    pendingInitSet.delete('memory');
-                    pendingReplaceLocalSet.delete('memory');
-                    pendingReconcileSet.add('memory');
-                    anchorMemoryBaseline(currentRemote);
-                  } else if (afterMem.ok) {
-                    const hasPositionalMissing = Boolean(
-                      pendingMem.positionalBaseText !== undefined
-                      && pendingMem.positionalRemoteText !== undefined
-                      && hasUnseenPositionalPeerUnits(
-                        afterMem.value,
-                        pendingMem.positionalBaseText,
-                        pendingMem.positionalRemoteText,
-                      ),
-                    );
-                    const missingRemote =
-                      hasPositionalMissing
-                        ? (pendingMem.remoteContribution || currentRemote)
-                        : remoteMatchesTarget || remoteIncorporatesTarget
-                          ? extractEffectiveRemoteFromIncorporation(afterMem.value)
-                          : (currentRemote && !containsMemoryBlock(afterMem.value, currentRemote) ? currentRemote : '');
-                    if (!missingRemote) {
-                      pendingInitSet.delete('memory');
-                      pendingReplaceLocalSet.delete('memory');
-                      pendingReconcileSet.add('memory');
-                      anchorMemoryBaseline(currentRemote);
-                    } else {
-                      skippedScopes.add('memory');
-                      rejectedRemoteScopes.add('memory');
-                      this.activePendingMemoryCommit = { ...pendingMem };
-                      pendingMemoryIntervening = true;
-                    }
-                  } else {
-                    skippedScopes.add('memory');
-                    rejectedRemoteScopes.add('memory');
-                    this.activePendingMemoryCommit = { ...pendingMem };
-                    pendingMemoryIntervening = true;
-                  }
-                } else {
-                  commitPendingUserChanged();
-                }
-              } else {
-                commitPendingInstalled();
-              }
-            } catch (error) {
-              const msg = error instanceof Error && error.message ? error.message : 'Could not read personal memory for sync.';
-              warnings.push(msg);
-              skippedScopes.add('memory');
-              rejectedRemoteScopes.add('memory');
-              this.activePendingMemoryCommit = { ...pendingMem };
-            }
-          } else {
-            // User modified or explicitly cleared local memory since the failed commit:
-            // - Explicit clear (`curMem.value === ''`): preserve deletion.
-            // - Acknowledged initial merge with unseen remote contribution:
-            //   - If cloud still matches or incorporates `targetText` (append/prepend), strip
-            //     only the superseded local portion and reconcile with `curMem.value`.
-            //   - If cloud independently changed to a new non-empty value, reconcile against
-            //     the current cloud value rather than resurrecting stale `remoteContribution`.
-            //   - If cloud was independently cleared to `''`, keep `curMem.value` without
-            //     resurrecting stale `remoteContribution`.
-            if ((pendingMem.remoteContribution || (pendingMem.positionalBaseText !== undefined && pendingMem.positionalRemoteText !== undefined)) && curMem.value !== '') {
-              const currentRemote = typeof remotePayload.memory === 'string' ? remotePayload.memory : pendingMem.targetText;
-              if (tryReplayPositionalPendingMemory(currentRemote)) {
-                // Reconciled positionally (including no-op when disk already incorporates peer units).
-              } else if (remoteMatchesTarget || remoteIncorporatesTarget) {
-                const effectiveRemote = extractEffectiveRemoteFromIncorporation(curMem.value);
-                if (effectiveRemote) {
-                  reconcileLocalEditWithRemote(effectiveRemote, currentRemote);
-                } else {
-                  pendingInitSet.delete('memory');
-                  pendingReplaceLocalSet.delete('memory');
-                  pendingReconcileSet.add('memory');
-                  anchorMemoryBaseline(currentRemote);
-                }
-              } else if (currentRemote === '') {
-                pendingInitSet.delete('memory');
-                pendingReplaceLocalSet.delete('memory');
-                pendingReconcileSet.add('memory');
-                anchorMemoryBaseline('');
-              } else {
-                reconcileLocalEditWithRemote(currentRemote, currentRemote);
-              }
-            } else {
-              commitPendingUserChanged();
-            }
-          }
-        } else if (file.scopes.memory && file.pendingMemoryCommit && rejectedRemoteScopes.has('memory')) {
-          this.activePendingMemoryCommit = { ...file.pendingMemoryCommit };
-        }
-        if (file.version === 0 && pendingReconcileSet.size > 0 && file.lastSyncedPayload) {
-          // Recovered pending memory reconciliation during a zero-version activation: route all
-          // OTHER enabled scopes through initial merge while honoring 3-way merge for the
-          // recovered scope(s).
-          for (const scope of SNAPSHOT_SCOPE_KEYS) {
-            if (file.scopes[scope] && !pendingReconcileSet.has(scope) && !pendingReplaceLocalSet.has(scope)) {
-              pendingInitSet.add(scope);
             }
           }
         }
@@ -6267,12 +4059,9 @@ export class SettingsSyncService {
                   : fallbackIds
               )
             : fallbackIds;
-        const nextPendingMemoryCommit = (): PendingMemoryCommit | null =>
-          this.activePendingMemoryCommit
-            ? {
-                ...this.activePendingMemoryCommit,
-                clearGeneration: this.activePendingMemoryCommit.clearGeneration ?? remoteClearGen,
-              }
+        const nextPendingReplaceLocalMemoryHash = (): string | null =>
+          file.scopes.memory && nextPendingReplaceLocal().includes('memory')
+            ? (this.activePendingReplaceLocalMemoryHash ?? file.pendingReplaceLocalMemoryHash ?? null)
             : null;
         const nextDisabledMemoryBaseline = (): string | null =>
           file.scopes.memory && !nextPendingInit().includes('memory')
@@ -6291,14 +4080,6 @@ export class SettingsSyncService {
           [...skippedScopes].filter(key => file.scopes[key] && !isReplaceLocalScope(key) && !partialWriteScopes.has(key) && (pendingInitSet.has(key) || !file.lastSyncedPayload));
         const nextPendingReconcile = () =>
           [...skippedScopes].filter(key => file.scopes[key] && (partialWriteScopes.has(key) || (!isReplaceLocalScope(key) && !(pendingInitSet.has(key) || !file.lastSyncedPayload))));
-        const recordAttemptedMemoryCommit = (commit: PendingMemoryCommit | null) => {
-          attemptedMemoryCommit = commit;
-          if (persistedSettingsFile === null) {
-            try {
-              this.saveFile({ ...rawFile, pendingMemoryCommit: commit ?? rawFile.pendingMemoryCommit }, true);
-            } catch { /* Best-effort pre-POST checkpoint; catch block also persists on throw. */ }
-          }
-        };
         const hasPendingActivity = () => {
           const store = this.getStore();
           if (!file.scopes.statistics || !store) return false;
@@ -6412,7 +4193,7 @@ export class SettingsSyncService {
             pendingReplaceLocalScopes: nextPendingReplaceLocal(),
             pendingSkillRemovals: nextPendingSkillRemovals(),
             pendingDeletedSkills: nextPendingDeletedSkills(),
-            pendingMemoryCommit: nextPendingMemoryCommit(),
+            pendingReplaceLocalMemoryHash: nextPendingReplaceLocalMemoryHash(),
             activityLastSeq: file.activityLastSeq,
           };
           let state = persistSettings(settingsFile, activate);
@@ -6450,8 +4231,8 @@ export class SettingsSyncService {
               pendingReplaceLocalScopes: [],
               pendingSkillRemovals: nextPendingSkillRemovals(),
               pendingDeletedSkills: nextPendingDeletedSkills(),
-              pendingMemoryCommit: nextPendingMemoryCommit(),
-              lastError: formatWarnings(),
+            pendingReplaceLocalMemoryHash: nextPendingReplaceLocalMemoryHash(),
+                lastError: formatWarnings(),
               activityLastSeq: file.activityLastSeq,
             };
             let state = persistSettings(settingsFile, activate);
@@ -6518,8 +4299,8 @@ export class SettingsSyncService {
               pendingReplaceLocalScopes: nextPendingReplaceLocal(),
               pendingSkillRemovals: nextPendingSkillRemovals(),
               pendingDeletedSkills: nextPendingDeletedSkills(),
-              pendingMemoryCommit: nextPendingMemoryCommit(),
-              disabledMemoryBaseline: nextDisabledMemoryBaseline(),
+            pendingReplaceLocalMemoryHash: nextPendingReplaceLocalMemoryHash(),
+                disabledMemoryBaseline: nextDisabledMemoryBaseline(),
               activityLastSeq: file.activityLastSeq,
             };
             let state = persistSettings(settingsFile, activate);
@@ -6533,7 +4314,6 @@ export class SettingsSyncService {
             }
             const hasPendingLocalChanges =
               merged.preservedIntervening ||
-              pendingMemoryIntervening ||
               canonicalStringify(merged.mergedPayload) !== canonicalStringify(remotePayload) ||
               (!activityError && hasPendingActivity());
             return {
@@ -6576,7 +4356,7 @@ export class SettingsSyncService {
             pendingReplaceLocalScopes: nextPendingReplaceLocal(),
             pendingSkillRemovals: nextPendingSkillRemovals(),
             pendingDeletedSkills: nextPendingDeletedSkills(),
-            pendingMemoryCommit: nextPendingMemoryCommit(),
+            pendingReplaceLocalMemoryHash: nextPendingReplaceLocalMemoryHash(),
             activityLastSeq: file.activityLastSeq,
           };
           let state = persistSettings(settingsFile, activate);
@@ -6592,7 +4372,7 @@ export class SettingsSyncService {
               ...(activity.importedCount > 0 ? { lastSyncedAt: new Date().toISOString() } : {}),
             }, activate);
           }
-          const hasPendingLocalChanges = hasLocalSettingsDrift || pendingMemoryIntervening || (!activityError && hasPendingActivity());
+          const hasPendingLocalChanges = hasLocalSettingsDrift || (!activityError && hasPendingActivity());
           return {
             action: reconciled.appliedClientSettings || activity.importedCount > 0 ? 'pulled' : 'noop',
             state,
@@ -6677,12 +4457,7 @@ export class SettingsSyncService {
               pendingReplaceLocalSet,
               input.expectedUserId,
               file.pendingSkillRemovals,
-              recordAttemptedMemoryCommit,
-              merged.memoryIndependentRemote ?? recoveredMemoryIndependentRemote,
-              activeSharedMemoryBaseline ?? recoveredSharedMemoryBaseline,
-              recoveredMemoryReconcile,
-              merged.memoryPositionalBase,
-              merged.memoryPositionalRemote,
+              activeSharedMemoryBaseline,
             );
             if (!pushed || isStale()) return staleNoop();
             if (this.isSignOutLocked?.()) {
@@ -6706,14 +4481,6 @@ export class SettingsSyncService {
               pushed.removedSkillIds,
               warnings,
               partialWriteScopes,
-              pushed.retryUsed
-                ? pushed.remoteMemory
-                : (pendingInitSet.has('memory') || (isInitialDevice && !pendingReconcileSet.has('memory')) || Boolean(recoveredMemoryIndependentRemote) || Boolean(merged.memoryIndependentRemote)
-                  ? (pushed.remoteMemory ?? recoveredMemoryIndependentRemote)
-                  : undefined),
-              pushed.retryUsed ? (pushed.recoveredMemoryReconcile ?? recoveredMemoryReconcile) : undefined,
-              pushed.positionalBaseText,
-              pushed.positionalRemoteText,
             );
             // Persist accepted settings baseline BEFORE syncing activity so an activity error
             // never rolls back the settings cursor after local files and cloud have advanced.
@@ -6733,8 +4500,8 @@ export class SettingsSyncService {
               pendingReplaceLocalScopes: nextPendingReplaceLocal(),
               pendingSkillRemovals: nextPendingSkillRemovals(),
               pendingDeletedSkills: nextPendingDeletedSkills(),
-              pendingMemoryCommit: nextPendingMemoryCommit(),
-              disabledMemoryBaseline: nextDisabledMemoryBaseline(),
+            pendingReplaceLocalMemoryHash: nextPendingReplaceLocalMemoryHash(),
+                disabledMemoryBaseline: nextDisabledMemoryBaseline(),
               activityLastSeq: pushed.cloudCleared ? 0 : file.activityLastSeq,
             };
             let state = persistSettings(settingsFile, activate);
@@ -6763,7 +4530,7 @@ export class SettingsSyncService {
               appliedClientSettings: finalAppliedClientSettings,
               syncedClientBaseline: extractClientBaseline(nextBaseline, file.scopes),
               serverChanged: commit.serverChanged || pendingRemovalChanged || activity.importedCount > 0,
-              ...(commit.hasInterveningLocalEdits || pendingMemoryIntervening ? { hasPendingLocalChanges: true } : {}),
+              ...(commit.hasInterveningLocalEdits ? { hasPendingLocalChanges: true } : {}),
             };
           }
           const commit = this.commitAcceptedMergeToDisk(
@@ -6774,10 +4541,6 @@ export class SettingsSyncService {
             merged.removedSkillIds,
             warnings,
             partialWriteScopes,
-            merged.memoryIndependentRemote ?? recoveredMemoryIndependentRemote,
-            undefined,
-            merged.memoryPositionalBase,
-            merged.memoryPositionalRemote,
           );
           const nextBaseline = computeNextBaseline(remotePayload);
           const settingsFile: StoredSyncFile = {
@@ -6795,7 +4558,7 @@ export class SettingsSyncService {
             pendingReplaceLocalScopes: nextPendingReplaceLocal(),
             pendingSkillRemovals: nextPendingSkillRemovals(),
             pendingDeletedSkills: nextPendingDeletedSkills(),
-            pendingMemoryCommit: nextPendingMemoryCommit(),
+            pendingReplaceLocalMemoryHash: nextPendingReplaceLocalMemoryHash(),
             disabledMemoryBaseline: nextDisabledMemoryBaseline(),
             activityLastSeq: file.activityLastSeq,
           };
@@ -6825,7 +4588,7 @@ export class SettingsSyncService {
             appliedClientSettings: merged.appliedClientSettings,
             syncedClientBaseline: extractClientBaseline(nextBaseline, file.scopes),
             serverChanged: commit.serverChanged || pendingRemovalChanged || activity.importedCount > 0,
-            ...(commit.hasInterveningLocalEdits || pendingMemoryIntervening ? { hasPendingLocalChanges: true } : {}),
+            ...(commit.hasInterveningLocalEdits ? { hasPendingLocalChanges: true } : {}),
           };
         }
 
@@ -6867,7 +4630,7 @@ export class SettingsSyncService {
             pendingReplaceLocalScopes: nextPendingReplaceLocal(),
             pendingSkillRemovals: nextPendingSkillRemovals(),
             pendingDeletedSkills: nextPendingDeletedSkills(),
-            pendingMemoryCommit: nextPendingMemoryCommit(),
+            pendingReplaceLocalMemoryHash: nextPendingReplaceLocalMemoryHash(),
             activityLastSeq: file.activityLastSeq,
           };
           let state = persistSettings(settingsFile, activate);
@@ -6905,7 +4668,6 @@ export class SettingsSyncService {
             appliedClientSettings: reconciled.appliedClientSettings,
             syncedClientBaseline: extractClientBaseline(nextBaseline, file.scopes),
             serverChanged: pendingRemovalChanged || activity.importedCount > 0,
-            ...(pendingMemoryIntervening ? { hasPendingLocalChanges: true } : {}),
           };
         }
 
@@ -6932,10 +4694,7 @@ export class SettingsSyncService {
           pendingReplaceLocalSet,
           input.expectedUserId,
           file.pendingSkillRemovals,
-          recordAttemptedMemoryCommit,
-          undefined,
-          undefined,
-          recoveredMemoryReconcile,
+          activeSharedMemoryBaseline,
         );
         if (!pushed || isStale()) return staleNoop();
         if (this.isSignOutLocked?.()) {
@@ -6960,12 +4719,6 @@ export class SettingsSyncService {
             pushed.removedSkillIds,
             warnings,
             partialWriteScopes,
-            strategy !== 'replace-cloud'
-              ? pushed.remoteMemory
-              : undefined,
-            pushed.recoveredMemoryReconcile ?? recoveredMemoryReconcile,
-            pushed.positionalBaseText,
-            pushed.positionalRemoteText,
           )
           : { serverChanged: false, hasInterveningLocalEdits: false };
         const nextBaseline = computeNextBaseline(pushed.payload);
@@ -6984,7 +4737,6 @@ export class SettingsSyncService {
           pendingReplaceLocalScopes: nextPendingReplaceLocal(),
           pendingSkillRemovals: nextPendingSkillRemovals(),
           pendingDeletedSkills: nextPendingDeletedSkills(),
-          pendingMemoryCommit: nextPendingMemoryCommit(),
           activityLastSeq: pushed.cloudCleared ? 0 : file.activityLastSeq,
         };
         let state = persistSettings(settingsFile, activate);
@@ -7012,7 +4764,7 @@ export class SettingsSyncService {
           appliedClientSettings: finalAppliedClientSettings,
           syncedClientBaseline: extractClientBaseline(nextBaseline, file.scopes),
           serverChanged: activity.importedCount > 0 || commit.serverChanged || pendingRemovalChanged,
-          ...(commit.hasInterveningLocalEdits || pendingMemoryIntervening ? { hasPendingLocalChanges: true } : {}),
+          ...(commit.hasInterveningLocalEdits ? { hasPendingLocalChanges: true } : {}),
         };
       } catch (error) {
         if ((error as { bypassStaleCheck?: boolean })?.bypassStaleCheck) throw error;
@@ -7021,7 +4773,6 @@ export class SettingsSyncService {
         const baseForError = persistedSettingsFile ?? rawFile;
         this.saveFile({
           ...baseForError,
-          ...(persistedSettingsFile === null && attemptedMemoryCommit ? { pendingMemoryCommit: attemptedMemoryCommit } : {}),
           lastError: message,
         }, true);
         throw error;
@@ -7033,7 +4784,7 @@ export class SettingsSyncService {
         this.activePreserveRemoteSkillIds.clear();
         this.activePreserveLocalSkillIds.clear();
         this.activeFailedSkillBaselineIds.clear();
-        this.activePendingMemoryCommit = null;
+        this.activePendingReplaceLocalMemoryHash = null;
       }
     });
   }
@@ -7060,12 +4811,7 @@ export class SettingsSyncService {
     pendingReplaceLocalScopes?: ReadonlySet<SnapshotScopeKey>,
     expectedUserId?: string,
     originalPendingSkillRemovals?: readonly PendingSkillRemoval[],
-    onAttemptMemoryCommit?: (commit: PendingMemoryCommit | null) => void,
-    initialMemoryIndependentRemote?: string,
     initialSharedMemoryBaseline?: string,
-    recoveredMemoryReconcile?: RecoveredMemoryReconcile,
-    initialPositionalBase?: string,
-    initialPositionalRemote?: string,
   ): Promise<{
     version: number;
     clearGeneration: number;
@@ -7078,129 +4824,12 @@ export class SettingsSyncService {
     retryUsed: boolean;
     prePutLocal: LocalDiskSnapshot;
     removedSkillIds: string[];
-    remoteMemory?: string;
-    recoveredMemoryReconcile?: RecoveredMemoryReconcile;
-    positionalBaseText?: string;
-    positionalRemoteText?: string;
   } | null> {
     const deviceLabel = this.getDeviceLabel();
     const initialRemoteMemory =
       remote.payload && typeof (remote.payload as { memory?: unknown }).memory === 'string'
         ? ((remote.payload as { memory: string }).memory)
         : '';
-    const checkpointMemoryAttempt = (
-      attemptedPayload: CloudSettingsSyncPayload,
-      localSnap: LocalDiskSnapshot,
-      remoteMem: string,
-      independentRemoteContribution: string | undefined,
-      attemptExcludedScopes?: ReadonlySet<SnapshotScopeKey>,
-      replacedSharedBaseline = false,
-      reconciledMeta?: RecoveredMemoryReconcile,
-      positionalBase?: string,
-      positionalRemote?: string,
-    ) => {
-      const isSharedBaseline =
-        localSnap.memory.ok
-        && remoteMem !== ''
-        && attemptedPayload.memory === localSnap.memory.value
-        && attemptedPayload.memory === remoteMem;
-      if (
-        preserveRemoteIfLocalEmpty
-        && scopes.memory
-        && !skippedScopes.has('memory')
-        && !attemptExcludedScopes?.has('memory')
-        && (!basePayload || pendingInitScopes.has('memory') || Boolean(independentRemoteContribution) || Boolean(reconciledMeta))
-        && typeof attemptedPayload.memory === 'string'
-        && localSnap.memory.ok
-        && (
-          attemptedPayload.memory !== localSnap.memory.value
-          || attemptedPayload.memory !== remoteMem
-          || isSharedBaseline
-          || Boolean(reconciledMeta)
-        )
-      ) {
-        onAttemptMemoryCommit?.({
-          targetText: attemptedPayload.memory,
-          localHash: skillContentHash(localSnap.memory.value),
-          provenance: 'local-merge',
-          baselineText: remoteMem,
-          ...(independentRemoteContribution ? { remoteContribution: independentRemoteContribution } : {}),
-          ...(positionalBase !== undefined && positionalRemote !== undefined
-            ? { positionalBaseText: positionalBase, positionalRemoteText: positionalRemote }
-            : {}),
-          ...(replacedSharedBaseline || isSharedBaseline ? { replacedSharedBaseline: true } : {}),
-          ...(reconciledMeta ? { reconciled: { ...reconciledMeta } } : {}),
-          clearGeneration: expectedClearGeneration,
-          accountId,
-        });
-      } else {
-        onAttemptMemoryCommit?.(null);
-      }
-    };
-    const isInitialMemorySync = !basePayload || pendingInitScopes.has('memory');
-    const attempt1IndependentRemote =
-      initialMemoryIndependentRemote !== undefined
-        ? initialMemoryIndependentRemote
-        : (isInitialMemorySync && initialRemoteMemory && prePutLocal.memory.ok && prePutLocal.memory.value !== initialRemoteMemory && !containsMemoryBlock(prePutLocal.memory.value, initialRemoteMemory)
-          ? initialRemoteMemory
-          : undefined);
-    const isRecoveredSharedBaseline = Boolean(
-      initialSharedMemoryBaseline
-      && basePayload
-      && basePayload.memory === initialSharedMemoryBaseline,
-    );
-    const establishedSharedBase =
-      basePayload
-      && !pendingInitScopes.has('memory')
-      && typeof basePayload.memory === 'string'
-      && prePutLocal.memory.ok
-      && prePutLocal.memory.value === basePayload.memory
-        ? basePayload.memory
-        : undefined;
-    const isEstablishedSharedAdoption = Boolean(
-      establishedSharedBase !== undefined && attempt1IndependentRemote,
-    );
-    const initialSharedBaselineMatchesRemote = Boolean(
-      initialSharedMemoryBaseline
-      && (
-        isRecoveredSharedBaseline
-        || (initialRemoteMemory !== ''
-          && (initialRemoteMemory === initialSharedMemoryBaseline || containsMemoryBlock(initialRemoteMemory, initialSharedMemoryBaseline)))
-      ),
-    );
-    const preAttemptDirectShared =
-      prePutLocal.memory.ok && prePutLocal.memory.value !== '' && initialRemoteMemory !== ''
-        ? (
-            prePutLocal.memory.value === initialRemoteMemory || containsMemoryBlock(initialRemoteMemory, prePutLocal.memory.value)
-              ? prePutLocal.memory.value
-              : containsMemoryBlock(prePutLocal.memory.value, initialRemoteMemory)
-                ? initialRemoteMemory
-                : undefined
-          )
-        : undefined;
-    const origSharedMemory =
-      establishedSharedBase !== undefined
-        ? establishedSharedBase
-        : preAttemptDirectShared
-          && (!initialSharedBaselineMatchesRemote
-            || preAttemptDirectShared.trim().length >= (initialSharedMemoryBaseline?.trim().length ?? 0))
-          ? preAttemptDirectShared
-          : (initialSharedBaselineMatchesRemote ? initialSharedMemoryBaseline : undefined);
-    checkpointMemoryAttempt(
-      payload,
-      prePutLocal,
-      isRecoveredSharedBaseline
-        ? initialSharedMemoryBaseline!
-        : isEstablishedSharedAdoption
-          ? establishedSharedBase!
-          : initialRemoteMemory,
-      attempt1IndependentRemote,
-      undefined,
-      isRecoveredSharedBaseline || isEstablishedSharedAdoption,
-      recoveredMemoryReconcile,
-      initialPositionalBase,
-      initialPositionalRemote,
-    );
     const first = await this.pushCloudSnapshot(clerkToken, {
       expectedVersion: remote.version,
       updatedByDevice: deviceLabel,
@@ -7226,10 +4855,6 @@ export class SettingsSyncService {
         retryUsed: false,
         prePutLocal,
         removedSkillIds,
-        remoteMemory: attempt1IndependentRemote,
-        ...(initialPositionalBase !== undefined && initialPositionalRemote !== undefined
-          ? { positionalBaseText: initialPositionalBase, positionalRemoteText: initialPositionalRemote }
-          : {}),
       };
     }
 
@@ -7244,9 +4869,6 @@ export class SettingsSyncService {
     if (cloudCleared) {
       this.getStore()?.clearImportedActivity();
     }
-    // If another device cleared cloud data (or cleared AND recreated it, advancing clearGeneration)
-    // while our write was in flight — including during activation — respect the synchronization
-    // boundary and require fresh confirmation instead of silently reversing the clear.
     const postGetCloudCleared =
       conflictClearGen !== expectedClearGeneration ||
       (Boolean(remote.payload) && !first.conflict.payload);
@@ -7280,8 +4902,7 @@ export class SettingsSyncService {
     }
 
     // Revalidate all pending skill deletion/preservation/exclusion sets against an UNFILTERED
-    // validated local skill snapshot BEFORE capturing `preRetryLocal` and computing Attempt 2,
-    // so unchanged excluded obsolete copies are never mistaken for absent files.
+    // validated local skill snapshot BEFORE capturing `preRetryLocal` and computing Attempt 2.
     const unfilteredRetrySkills = this.readLocalUserSkills({ includeExcluded: true });
     if (this.activeDeletedOverwriteSkillIds.size > 0 && unfilteredRetrySkills.ok) {
       for (const id of [...this.activeDeletedOverwriteSkillIds]) {
@@ -7301,7 +4922,6 @@ export class SettingsSyncService {
         this.activeExcludedSkillRemovals.delete(entry.id);
         if (localVal !== undefined) {
           if (skillContentHash(localVal) !== entry.contentHash) {
-            // User recreated or edited this skill locally during Attempt 1: local edit wins.
             this.activeDeletedOverwriteSkillIds.delete(entry.id);
             this.activeFailedSkillRemovals.delete(entry.id);
           } else if (remoteHas || entry.kind === 'remove') {
@@ -7311,23 +4931,15 @@ export class SettingsSyncService {
             this.activePreserveLocalSkillIds.add(entry.id);
           }
         } else if (entry.kind === 'ambiguous' && remoteHas) {
-          // Local copy is absent and peer has/recreated this skill: never turn absence into deletion.
           this.activePreserveRemoteSkillIds.add(entry.id);
         }
       }
     }
-    // Capture a fresh local disk snapshot BEFORE computing Attempt 2 (for Attempt-2-duration diffing),
-    // while passing the ORIGINAL pre-Attempt-1 snapshot (`prePutLocal`) as `interveningOrigin` so
-    // same-key local edits made during Attempt 1 take precedence over initial-merge remote values.
+
     const preRetryLocal = this.captureLocalDiskSnapshot();
     let merged: CloudSettingsSyncPayload;
     let appliedClientSettings: Record<string, string | null> | null = null;
     let retryRemovedSkillIds: string[] = [];
-    let retryIndependentRemote: string | undefined;
-    let retryReplacedSharedBaseline = false;
-    let retryAcceptedLocal: string | undefined;
-    let retryPositionalBase: string | undefined;
-    let retryPositionalRemote: string | undefined;
 
     if (first.conflict.version === 0 || !first.conflict.payload) {
       merged = this.buildPayloadForPush(latestRemotePayload, scopes, clientSettings, false, warnings, skippedScopes, excludedScopes);
@@ -7349,18 +4961,12 @@ export class SettingsSyncService {
         clientBaseline,
         pendingReplaceLocalScopes,
         undefined,
-        origSharedMemory,
+        initialSharedMemoryBaseline,
         initialRemoteMemory,
-        recoveredMemoryReconcile,
       );
       merged = threeWay.mergedPayload;
       appliedClientSettings = threeWay.appliedClientSettings;
       retryRemovedSkillIds = threeWay.removedSkillIds;
-      retryIndependentRemote = threeWay.memoryIndependentRemote;
-      retryReplacedSharedBaseline = Boolean(threeWay.memoryReplacedSharedBaseline);
-      retryAcceptedLocal = threeWay.memoryAcceptedLocal;
-      retryPositionalBase = threeWay.memoryPositionalBase;
-      retryPositionalRemote = threeWay.memoryPositionalRemote;
     } else if (preserveRemoteIfLocalEmpty) {
       const initial = this.mergeInitialPayload(
         latestRemotePayload,
@@ -7372,16 +4978,12 @@ export class SettingsSyncService {
         false,
         prePutLocal,
         undefined,
-        origSharedMemory,
+        initialSharedMemoryBaseline,
         initialRemoteMemory,
       );
       merged = initial.mergedPayload;
       appliedClientSettings = initial.appliedClientSettings;
       retryRemovedSkillIds = initial.removedSkillIds;
-      retryIndependentRemote = initial.memoryIndependentRemote;
-      retryReplacedSharedBaseline = Boolean(initial.memoryReplacedSharedBaseline);
-      retryPositionalBase = initial.memoryPositionalBase;
-      retryPositionalRemote = initial.memoryPositionalRemote;
     } else {
       merged = this.buildPayloadForPush(latestRemotePayload, scopes, clientSettings, false, warnings, skippedScopes, excludedScopes);
     }
@@ -7396,33 +4998,6 @@ export class SettingsSyncService {
       expectedUserId,
       strictActiveSync: true,
     });
-    const retryRemoteMemory = typeof latestRemotePayload.memory === 'string' ? latestRemotePayload.memory : '';
-    const retryHasSharedOrigin = Boolean(
-      origSharedMemory !== undefined
-      && !recoveredMemoryReconcile
-      && (retryReplacedSharedBaseline || (preRetryLocal.memory.ok && preRetryLocal.memory.value === origSharedMemory)),
-    );
-    const retryReconciledMeta = recoveredMemoryReconcile
-      ? {
-          ...recoveredMemoryReconcile,
-          ...(retryAcceptedLocal !== undefined
-            ? { acceptedLocal: retryAcceptedLocal }
-            : recoveredMemoryReconcile.localBeforeReconcile
-              ? { acceptedLocal: recoveredMemoryReconcile.localBeforeReconcile }
-              : {}),
-        }
-      : undefined;
-    checkpointMemoryAttempt(
-      merged,
-      preRetryLocal,
-      retryHasSharedOrigin ? origSharedMemory! : retryRemoteMemory,
-      retryIndependentRemote,
-      excludedScopes,
-      !recoveredMemoryReconcile && (retryReplacedSharedBaseline || retryHasSharedOrigin),
-      retryReconciledMeta,
-      retryPositionalBase,
-      retryPositionalRemote,
-    );
     const second = await this.pushCloudSnapshot(clerkToken, {
       expectedVersion: first.conflict.version,
       updatedByDevice: deviceLabel,
@@ -7438,11 +5013,6 @@ export class SettingsSyncService {
         retryUsed: true,
         prePutLocal: preRetryLocal,
         removedSkillIds: retryRemovedSkillIds,
-        remoteMemory: retryIndependentRemote,
-        ...(retryReconciledMeta ? { recoveredMemoryReconcile: retryReconciledMeta } : {}),
-        ...(retryPositionalBase !== undefined && retryPositionalRemote !== undefined
-          ? { positionalBaseText: retryPositionalBase, positionalRemoteText: retryPositionalRemote }
-          : {}),
       };
     }
     throw Object.assign(new Error('Settings changed on another device while syncing. Try again.'), { statusCode: 409 });

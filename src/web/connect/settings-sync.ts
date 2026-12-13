@@ -57,8 +57,11 @@ export interface ClientSyncNowResponse {
 const CLIENT_SYNC_BASELINE_KEY = 'papilot:connect:sync-client-baseline';
 const CLIENT_SYNC_OWNER_KEY = 'papilot:connect:sync-client-owner';
 const CLIENT_SYNC_ACTIVATION_KEY = 'papilot:connect:sync-activation-gen';
+const CLIENT_SYNC_INFLIGHT_ACTIVATION_KEY = 'papilot:connect:sync-inflight-activations';
+const CLIENT_SYNC_CLEAR_GEN_KEY = 'papilot:connect:sync-clear-gen';
 const CLIENT_LAST_SERVER_OWNER_KEY = 'papilot:connect:sync-last-server-owner';
 const CLIENT_PENDING_TRANSITION_KEY = 'papilot:connect:sync-pending-transition';
+const INFLIGHT_ACTIVATION_TTL_MS = 5 * 60_000;
 let clientSyncEpoch = 0;
 
 export interface PendingAccountTransition {
@@ -325,6 +328,110 @@ function bumpActivationGeneration(accountId: string): number {
   return next;
 }
 
+interface InflightActivationEntry {
+  accountId: string;
+  id: string;
+  gen: number;
+  startedAt: number;
+  deferredDisable?: boolean;
+}
+
+function readInflightActivations(now = Date.now()): InflightActivationEntry[] {
+  try {
+    const raw = browserStorage.getItem(CLIENT_SYNC_INFLIGHT_ACTIVATION_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw) as unknown;
+    if (!Array.isArray(parsed)) return [];
+    return parsed.filter((entry): entry is InflightActivationEntry => (
+      Boolean(entry)
+      && typeof entry === 'object'
+      && typeof (entry as InflightActivationEntry).accountId === 'string'
+      && typeof (entry as InflightActivationEntry).id === 'string'
+      && typeof (entry as InflightActivationEntry).gen === 'number'
+      && Number.isFinite((entry as InflightActivationEntry).gen)
+      && typeof (entry as InflightActivationEntry).startedAt === 'number'
+      && Number.isFinite((entry as InflightActivationEntry).startedAt)
+      && now - (entry as InflightActivationEntry).startedAt <= INFLIGHT_ACTIVATION_TTL_MS
+    ));
+  } catch {
+    return [];
+  }
+}
+
+function writeInflightActivations(entries: InflightActivationEntry[]): void {
+  withoutBrowserStorageNotify(() => {
+    if (entries.length === 0) {
+      browserStorage.removeItem(CLIENT_SYNC_INFLIGHT_ACTIVATION_KEY);
+    } else {
+      browserStorage.setItem(CLIENT_SYNC_INFLIGHT_ACTIVATION_KEY, JSON.stringify(entries));
+    }
+  });
+}
+
+function registerInflightActivation(accountId: string, gen: number): string {
+  const id = createTransitionAttemptId();
+  const entries = readInflightActivations();
+  entries.push({ accountId, id, gen, startedAt: Date.now() });
+  writeInflightActivations(entries);
+  return id;
+}
+
+function markDeferredDisableOnInflightActivations(accountId: string): boolean {
+  const entries = readInflightActivations();
+  let matched = false;
+  const updated = entries.map(entry => {
+    if (entry.accountId !== accountId) return entry;
+    matched = true;
+    return { ...entry, deferredDisable: true };
+  });
+  if (matched) {
+    writeInflightActivations(updated);
+  }
+  return matched;
+}
+
+function unregisterInflightActivation(id: string): {
+  removed: InflightActivationEntry | null;
+  remainingForAccount: number;
+} {
+  const entries = readInflightActivations();
+  let removed: InflightActivationEntry | null = null;
+  const remaining: InflightActivationEntry[] = [];
+  for (const entry of entries) {
+    if (entry.id === id && !removed) {
+      removed = entry;
+    } else {
+      remaining.push(entry);
+    }
+  }
+  if (removed) {
+    writeInflightActivations(remaining);
+  }
+  const remainingForAccount = removed
+    ? remaining.filter(entry => entry.accountId === removed!.accountId).length
+    : 0;
+  return { removed, remainingForAccount };
+}
+
+function readClearGeneration(): number {
+  try {
+    const raw = browserStorage.getItem(CLIENT_SYNC_CLEAR_GEN_KEY);
+    if (!raw) return 0;
+    const parsed = Number(raw);
+    return Number.isFinite(parsed) && parsed >= 0 ? parsed : 0;
+  } catch {
+    return 0;
+  }
+}
+
+function bumpClearGeneration(): number {
+  const next = readClearGeneration() + 1;
+  withoutBrowserStorageNotify(() => {
+    browserStorage.setItem(CLIENT_SYNC_CLEAR_GEN_KEY, String(next));
+  });
+  return next;
+}
+
 function readStoredSyncOwner(): StoredClientSyncOwner | null {
   try {
     const raw = browserStorage.getItem(CLIENT_SYNC_OWNER_KEY);
@@ -422,9 +529,13 @@ function writeStoredClientBaseline(record: StoredClientBaseline): void {
 
 export function clearClientSyncBaseline(opts?: { clearOwner?: boolean; clearLastServerOwner?: boolean }): void {
   clientSyncEpoch += 1;
+  bumpClearGeneration();
   withoutBrowserStorageNotify(() => {
     browserStorage.removeItem(CLIENT_SYNC_BASELINE_KEY);
     browserStorage.removeItem('papilot:connect:sync-client-init');
+    if (opts?.clearOwner) {
+      browserStorage.removeItem(CLIENT_SYNC_INFLIGHT_ACTIVATION_KEY);
+    }
   });
   // Preserve the signed-in browser account owner when disabling sync so a subsequent account
   // switch across reload still retains provenance; clear owner on sign-out, and clear the
@@ -550,28 +661,72 @@ export async function runSettingsSync({
   const startEpoch = clientSyncEpoch;
   const startOwner = readStoredSyncOwner();
   const startBaseline = readAnyStoredClientBaseline();
+  const startClearGen = readClearGeneration();
   const startActivationGen = activate
     ? bumpActivationGeneration(accountKey)
     : readActivationGeneration(accountKey);
+  let activationId: string | null = activate
+    ? registerInflightActivation(accountKey, startActivationGen)
+    : null;
   // Preserve browser initialization semantics during merge activation so re-enabling sync
   // from a fresh browser hydrates cloud preferences instead of replacing them with nulls.
   const storedBaseline = strategy !== 'replace-cloud' ? readStoredClientBaseline(accountKey) : null;
   const clientUninitialized = strategy !== 'replace-cloud' && !storedBaseline;
-  const result = await api<ClientSyncNowResponse>('/connect/sync/now', {
-    ...(clerkToken ? { clerkToken } : {}),
-    ...(accountId ? { expectedUserId: accountId } : {}),
-    ...(typeof expectedClearGeneration === 'number' ? { expectedClearGeneration } : {}),
-    mode,
-    ...(strategy ? { strategy } : {}),
-    ...(activate ? { activate: true } : {}),
-    ...(storedBaseline ? { clientBaseline: storedBaseline.values } : {}),
-    ...(clientUninitialized ? { clientUninitialized: true } : {}),
-    clientSettings,
-  });
+  let result: ClientSyncNowResponse;
+  try {
+    result = await api<ClientSyncNowResponse>('/connect/sync/now', {
+      ...(clerkToken ? { clerkToken } : {}),
+      ...(accountId ? { expectedUserId: accountId } : {}),
+      ...(typeof expectedClearGeneration === 'number' ? { expectedClearGeneration } : {}),
+      mode,
+      ...(strategy ? { strategy } : {}),
+      ...(activate ? { activate: true } : {}),
+      ...(storedBaseline ? { clientBaseline: storedBaseline.values } : {}),
+      ...(clientUninitialized ? { clientUninitialized: true } : {}),
+      clientSettings,
+    });
+  } catch (err) {
+    if (activationId) {
+      const { removed, remainingForAccount } = unregisterInflightActivation(activationId);
+      activationId = null;
+      if (removed?.deferredDisable && remainingForAccount === 0) {
+        const afterOwnerNow = readStoredSyncOwner();
+        const afterBaselineNow = readAnyStoredClientBaseline();
+        const afterActGenNow = readActivationGeneration(accountKey);
+        const afterClearGenNow = readClearGeneration();
+        const baselineUnadvanced =
+          afterBaselineNow?.accountId === accountKey
+          && !(
+            startBaseline?.accountId !== accountKey
+            || afterBaselineNow.version > startBaseline.version
+            || (afterBaselineNow.writeSeq ?? 0) > (startBaseline.writeSeq ?? 0)
+          );
+        const ownerUnadvanced = !(
+          afterOwnerNow?.accountId === accountKey
+          && (startOwner?.accountId !== accountKey || afterOwnerNow.epoch > startOwner.epoch)
+        );
+        if (
+          baselineUnadvanced
+          && ownerUnadvanced
+          && afterActGenNow === startActivationGen
+          && afterClearGenNow === startClearGen
+        ) {
+          clearClientSyncBaseline();
+        }
+      }
+    }
+    throw err;
+  }
+  if (activationId) {
+    unregisterInflightActivation(activationId);
+    activationId = null;
+  }
   const afterOwner = readStoredSyncOwner();
   const afterBaseline = readAnyStoredClientBaseline();
   const afterActivationGen = readActivationGeneration(accountKey);
+  const afterClearGen = readClearGeneration();
   const epochChanged = clientSyncEpoch !== startEpoch;
+  const clearGenAdvanced = afterClearGen > startClearGen;
   const ownerChangedToOther =
     (afterOwner?.epoch !== startOwner?.epoch || afterOwner?.accountId !== startOwner?.accountId)
     && afterOwner?.accountId !== accountKey;
@@ -590,6 +745,11 @@ export async function runSettingsSync({
       || afterBaseline.version > startBaseline.version
       || (afterBaseline.writeSeq ?? 0) > (startBaseline.writeSeq ?? 0)
     );
+  // If another tab is currently activating sync for this account, defer disabled-response
+  // baseline invalidation until that activation settles (so a pull started during activation
+  // cannot cancel a succeeding reactivation, while a failed activation still clears baseline).
+  const deferredToInflightActivation =
+    !result.state.enabled && markDeferredDisableOnInflightActivations(accountKey);
   const sameAccountSuperseded =
     result.state.enabled
       ? Boolean(
@@ -599,10 +759,11 @@ export async function runSettingsSync({
             || (afterBaseline.version === result.state.version && baselineWriteAdvanced)
           ),
         )
-      : (baselineWriteAdvanced || ownerEpochAdvanced || activationGenAdvanced);
+      : (baselineWriteAdvanced || ownerEpochAdvanced || activationGenAdvanced || deferredToInflightActivation);
   const stillCurrentSameAccount =
     (!isCurrent || isCurrent())
     && !epochChanged
+    && !clearGenAdvanced
     && !ownerChangedToOther
     && !baselineChangedToOther
     && !ownBaselineCleared;
