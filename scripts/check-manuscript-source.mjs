@@ -487,6 +487,98 @@ try {
   await expect.poll(flashed, { timeout: 60000, message: 'recovered save flashes lines from the task view' }).toContain('Herons wade in the shallows.');
   await compiled();
 
+  // A background PDF reload during the 220ms double-click wait after an Edit
+  // source click must still locate the clicked word on the clicked build
+  // (never measuring the detached .page as [0.994, 0.996, 1, 1] -> main.tex).
+  await page.locator('.sidebar .manuscript-link').click();
+  await expect(word('herons')).toBeVisible({ timeout: 60000 });
+  const closeSource = tabs.getByRole('tab', { name: 'intro.tex' }).locator('..').locator('.panel-tab-close');
+  await closeSource.click();
+  await expect(tabs.getByRole('tab', { name: 'intro.tex' })).toHaveCount(0);
+  await rail.getByRole('button', { name: 'Edit source', exact: true }).click();
+  const buildBeforeClick = await compiled();
+  const manuscriptPollRoute = url => url.pathname === '/api/projects/paper/manuscript';
+  let releaseReloadPoll;
+  const reloadPollGate = new Promise(resolve => { releaseReloadPoll = resolve; });
+  let blockReloadPoll = true;
+  const pendingReloadPolls = new Set();
+  await page.route(manuscriptPollRoute, async route => {
+    const work = (async () => {
+      if (blockReloadPoll && route.request().method() === 'GET') await reloadPollGate;
+      await route.continue();
+    })();
+    pendingReloadPolls.add(work);
+    try { await work; } finally { pendingReloadPolls.delete(work); }
+  });
+  try {
+    fs.writeFileSync(intro, '% Reloaded during pointTimer\n' + cleanIntro);
+    await manuscripts.written('paper', root);
+    const buildAfterClick = await compiled();
+    assert.notEqual(buildAfterClick.key, buildBeforeClick.key);
+
+    await page.evaluate(() => {
+      window.__clickedPage = document.querySelector('.pdf-view .page');
+      window.__heldPoint = null;
+      window.__realSetTimeout = window.setTimeout.bind(window);
+      window.setTimeout = (fn, delay, ...args) => {
+        if (delay === 220 && typeof fn === 'function' && !window.__heldPoint) {
+          window.__heldPoint = () => fn(...args);
+          return 999_999;
+        }
+        return window.__realSetTimeout(fn, delay, ...args);
+      };
+    });
+    await word('herons').click();
+    await expect.poll(() => page.evaluate(() => Boolean(window.__heldPoint))).toBe(true);
+    await page.evaluate(() => {
+      window.setTimeout = window.__realSetTimeout;
+    });
+
+    blockReloadPoll = false;
+    releaseReloadPoll();
+    await Promise.all([...pendingReloadPolls]);
+    await page.unroute(manuscriptPollRoute);
+    await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+    await expect.poll(() => page.evaluate(() => window.__clickedPage?.isConnected)).toBe(false);
+    await expect(word('herons')).toBeVisible({ timeout: 60000 });
+
+    const locateRequest = page.waitForRequest(request => request.method() === 'POST' && new URL(request.url()).pathname === '/api/projects/paper/manuscript/source/locate');
+    await page.evaluate(() => window.__heldPoint());
+    const located = (await locateRequest).postDataJSON();
+    assert.equal(located.key, buildBeforeClick.key, 'point click locates against the build that was clicked');
+    assert.ok(located.rect[0] < 0.9 && located.rect[1] < 0.9, `point click must not fall back to bottom-right of detached page: ${JSON.stringify(located.rect)}`);
+    await expect(tabs.getByRole('tab', { name: 'intro.tex' })).toHaveAttribute('title', 'sections/intro.tex');
+    await expect(panel.locator('.cm-source-focus')).toContainText('herons');
+    await expect(panel.locator('.cm-source-word')).toHaveText('herons');
+
+    // Double-clicking a word with Edit source still cancels the 220ms point timer
+    // and sends a single selection locate request (with rects).
+    await closeSource.click();
+    await expect(tabs.getByRole('tab', { name: 'intro.tex' })).toHaveCount(0);
+    const locateRequests = [];
+    const recordLocate = request => {
+      if (request.method() === 'POST' && new URL(request.url()).pathname === '/api/projects/paper/manuscript/source/locate') locateRequests.push(request.postDataJSON());
+    };
+    page.on('request', recordLocate);
+    try {
+      await word('herons').dblclick();
+      await expect(panel.locator('.cm-source-focus')).toContainText('herons');
+      await page.waitForTimeout(350);
+    } finally {
+      page.off('request', recordLocate);
+    }
+    assert.equal(locateRequests.length, 1, `double-click must cancel pointTimer and locate once, saw ${locateRequests.length}`);
+    assert.ok(locateRequests[0].rects.length > 0, 'double-click locates the selected word rects');
+  } finally {
+    blockReloadPoll = false;
+    releaseReloadPoll?.();
+    await Promise.all([...pendingReloadPolls]).catch(() => {});
+    await page.unroute(manuscriptPollRoute).catch(() => {});
+    await page.evaluate(() => {
+      if (window.__realSetTimeout) window.setTimeout = window.__realSetTimeout;
+    }).catch(() => {});
+  }
+
   assert.deepEqual(errors, []);
   console.log('PASS: the source tool opens the clicked passage in an editor that marks its changes since the last commit, saves without an agent, flashes the saved lines in the new PDF and the editor, reports encoding and compile errors, refuses stale saves, keeps drafts, and follows the Changes view both ways');
 } catch (error) {
