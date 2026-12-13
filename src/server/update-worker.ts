@@ -110,7 +110,7 @@ export async function restartRelease(
     if ((previous.phase === 'pending' || previous.phase === 'starting') && previous.id && previous.id !== job.id && previous.pid && alive(previous.pid)) {
       return;
     }
-    const previousStillActive = !previous.root || activeInstallation(job.previousRoot, job.data) === previous.root;
+    const previousStillActive = Boolean(previous.root) && activeInstallation(job.previousRoot, job.data) === previous.root;
     if (previous.phase === 'active' && previous.version && previous.version !== job.previousVersion && previousStillActive) {
       return;
     }

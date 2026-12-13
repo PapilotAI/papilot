@@ -86,14 +86,27 @@ export function pendingUnlinkPath(dataDir: string): string {
 
 function parsePendingRecord(value: unknown): PendingRelayUnlinkRecord | null {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
-  const parsed = value as Partial<PendingRelayUnlinkRecord>;
-  if (typeof parsed.environmentId !== 'string' || !parsed.environmentId || typeof parsed.relayUrl !== 'string' || !parsed.relayUrl) {
+  const parsed = value as Record<string, unknown>;
+  if (typeof parsed.environmentId !== 'string' || !parsed.environmentId.trim() || typeof parsed.relayUrl !== 'string' || !parsed.relayUrl.trim()) {
     return null;
   }
+  if (parsed.cloudUserId !== undefined && parsed.cloudUserId !== null && typeof parsed.cloudUserId !== 'string') {
+    return null;
+  }
+  if (parsed.manualOnly !== undefined && typeof parsed.manualOnly !== 'boolean') {
+    return null;
+  }
+  if (parsed.reason !== undefined && typeof parsed.reason !== 'string') {
+    return null;
+  }
+  if (parsed.recordedAt !== undefined && typeof parsed.recordedAt !== 'string') {
+    return null;
+  }
+  const normalizedUserId = typeof parsed.cloudUserId === 'string' && parsed.cloudUserId.trim() ? parsed.cloudUserId.trim() : null;
   return {
     environmentId: parsed.environmentId,
     relayUrl: parsed.relayUrl,
-    cloudUserId: typeof parsed.cloudUserId === 'string' && parsed.cloudUserId.trim() ? parsed.cloudUserId.trim() : null,
+    cloudUserId: normalizedUserId,
     reason: typeof parsed.reason === 'string' ? parsed.reason : '',
     recordedAt: typeof parsed.recordedAt === 'string' ? parsed.recordedAt : '',
     ...(parsed.manualOnly === true || parsed.environmentId === 'unknown' ? { manualOnly: true } : {}),

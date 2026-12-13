@@ -25,9 +25,10 @@ import {
   type ReadEnvironmentIdentityResult,
 } from './crypto.ts';
 import { CloudflaredSupervisor, type TunnelRuntimeStatus, type TunnelSupervisor } from './cloudflared.ts';
-import { ConnectOAuthManager } from './oauth.ts';
+import { ConnectOAuthManager, type ConnectOAuthUser } from './oauth.ts';
 import {
   ConnectFilesystemError,
+  normalizeRelayKey,
   preserveOrphanLinkBeforeIdentityRegen,
   upsertPendingUnlink,
   type LinkFileProbe,
@@ -94,7 +95,7 @@ export interface ConnectServiceOptions {
   store?: Store;
   getMemory?: () => Memory | null;
   skillLibrary?: SkillLibrary;
-  beforeOAuthPersist?: () => Promise<void> | void;
+  beforeOAuthPersist?: (user: ConnectOAuthUser) => Promise<void> | void;
   preReadIdentity?: ReadEnvironmentIdentityResult;
   preLinkProbe?: LinkFileProbe;
   initialLink?: PersistedConnectLink | null;
@@ -486,7 +487,7 @@ export class ConnectService {
     this.settingsGetMemory = options.getMemory ?? (() => null);
     this.settingsSkillLibrary = options.skillLibrary ?? null;
     this.oauth = new ConnectOAuthManager(options.dataDir, this.config, this.fetcher, {
-      ...(options.beforeOAuthPersist ? { beforeAccountPersist: () => options.beforeOAuthPersist!() } : {}),
+      ...(options.beforeOAuthPersist ? { beforeAccountPersist: (user) => options.beforeOAuthPersist!(user) } : {}),
       onSessionCleared: () => {
         this.accountTransitionGeneration += 1;
         this.linkGeneration += 1;
@@ -856,13 +857,33 @@ export class ConnectService {
       const committedGeneration = ++this.linkGeneration;
       this.clearBootRetryTimer();
       this.store.revokeAllSessions();
+      const previousLinkBeforeSave = this.store.getLink();
       try {
         this.store.saveLink(persisted);
       } catch (saveError) {
         // Compensate the newly provisioned Relay allocation immediately if local persistence fails
         // so tunnel quota is never leaked without a cleanup record.
         const deleted = await this.deleteRelayEnvironmentLink(relayUrl, clerkToken);
-        if (!deleted.ok) {
+        if (deleted.ok) {
+          // If compensating DELETE also removed a previously linked same-Relay environment,
+          // reconcile local link state so the deleted link is not left marked active.
+          if (
+            previousLinkBeforeSave
+            && !previousLinkBeforeSave.revoked
+            && normalizeRelayKey(previousLinkBeforeSave.relayUrl) === normalizeRelayKey(relayUrl)
+          ) {
+            try {
+              this.store.clearLink();
+            } catch {
+              try {
+                this.store.markLinkRevoked();
+              } catch {
+                // In-memory linkCache is already revoked by markLinkRevoked() before saveLink().
+              }
+            }
+            await this.tunnel.applyConfig(null).catch(() => undefined);
+          }
+        } else {
           this.pendingRelayUnlinks.set(cloudUserId, {
             relayUrl,
             cloudUserId,

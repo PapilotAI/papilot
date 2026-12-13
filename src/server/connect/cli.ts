@@ -635,18 +635,14 @@ export async function runConnectCli(args: string[], deps: ConnectCliDeps = {}): 
       return 1;
     }
 
-    // Verify pending-unlink.json is readable/valid ONCE BEFORE destructive teardown in unlink/logout
-    // so an unreadable or malformed cleanup file never causes link.json to be deleted before
-    // recording or verifying remote cleanup obligations (and no second-read EIO can occur under lock).
-    let pendingRecords: PendingRelayUnlinkRecord[] = [];
-    if (subcommand === 'unlink' || subcommand === 'logout') {
-      const prePendingProbe = readPendingUnlinksStrict(effectiveDataDir);
-      if (!prePendingProbe.ok) {
-        stderr(`Could not read pending-unlink.json (${prePendingProbe.reason}); refusing to discard local link metadata before verifying cleanup records. Fix permissions or repair pending-unlink.json and retry \`papilot connect ${subcommand}\`.`);
-        return 1;
-      }
-      pendingRecords = prePendingProbe.records;
+    // Verify pending-unlink.json is readable/valid ONCE BEFORE any mutating command so a malformed
+    // or unreadable cleanup file aborts before Relay provisioning, OAuth persistence, or local teardown.
+    const prePendingProbe = readPendingUnlinksStrict(effectiveDataDir);
+    if (!prePendingProbe.ok) {
+      stderr(`Could not read pending-unlink.json (${prePendingProbe.reason}); refusing to proceed before verifying cleanup records. Fix permissions or repair pending-unlink.json and retry \`papilot connect ${subcommand}\`.`);
+      return 1;
     }
+    let pendingRecords: PendingRelayUnlinkRecord[] = prePendingProbe.records;
 
     // Open the workspace SQLite store when present so logout and account switching purge any
     // imported cross-account cloud activity instead of leaving account A's activity visible to B.
@@ -668,7 +664,24 @@ export async function runConnectCli(args: string[], deps: ConnectCliDeps = {}): 
       let localOAuthError: string | null = null;
       let localActivityError: string | null = null;
       let optOutError: string | null = null;
-      let pendingRecordError: string | null = null;
+
+      // Write-ahead record unresolved remote cleanup BEFORE deleting link.json so ENOSPC or I/O
+      // failure on pending-unlink.json never leaves link.json deleted without a durable record.
+      if (wasActiveLink && existingLink?.relayUrl) {
+        try {
+          pendingRecords = upsertPendingUnlink(effectiveDataDir, {
+            environmentId: 'unknown',
+            relayUrl: existingLink.relayUrl,
+            cloudUserId: existingLink.cloudUserId ?? null,
+            reason: `identity.json is ${preIdentity.status}`,
+            recordedAt: new Date().toISOString(),
+            manualOnly: true,
+          }, { baseRecords: pendingRecords });
+        } catch (error) {
+          stderr(`Could not record pending Relay cleanup before local ${subcommand} (${formatError(error)}).`);
+          return 1;
+        }
+      }
 
       try {
         store.clearLink();
@@ -705,31 +718,13 @@ export async function runConnectCli(args: string[], deps: ConnectCliDeps = {}): 
         || fs.existsSync(path.join(effectiveDataDir, 'connect', 'oauth.json'))
       );
 
-      // Record unresolved remote cleanup BEFORE returning on local errors so a combined
-      // missing-identity + local teardown failure never loses the remote cleanup warning on retry.
-      if (wasActiveLink && !linkStillOnDisk && existingLink?.relayUrl) {
-        try {
-          pendingRecords = upsertPendingUnlink(effectiveDataDir, {
-            environmentId: 'unknown',
-            relayUrl: existingLink.relayUrl,
-            cloudUserId: existingLink.cloudUserId ?? null,
-            reason: `identity.json is ${preIdentity.status}`,
-            recordedAt: new Date().toISOString(),
-            manualOnly: true,
-          }, { baseRecords: pendingRecords });
-        } catch (error) {
-          pendingRecordError = formatError(error);
-        }
-      }
-
-      if (linkStillOnDisk || oauthStillOnDisk || localLinkError || localOAuthError || localActivityError || optOutError || pendingRecordError) {
+      if (linkStillOnDisk || oauthStillOnDisk || localLinkError || localOAuthError || localActivityError || optOutError) {
         const remaining: string[] = [];
         if (linkStillOnDisk) remaining.push('link.json');
         if (oauthStillOnDisk) remaining.push('oauth.json');
         if (localActivityError) remaining.push('papilot.sqlite');
         if (optOutError) remaining.push('config.json');
-        if (pendingRecordError) remaining.push('pending-unlink.json');
-        stderr(`Local ${subcommand} did not complete cleanly (${localLinkError || localOAuthError || localActivityError || optOutError || pendingRecordError || 'filesystem error'}${remaining.length ? `; remaining: ${remaining.join(', ')}` : ''}).`);
+        stderr(`Local ${subcommand} did not complete cleanly (${localLinkError || localOAuthError || localActivityError || optOutError || 'filesystem error'}${remaining.length ? `; remaining: ${remaining.join(', ')}` : ''}).`);
         if (wasActiveLink) {
           stderr(`Warning: Remote Relay cleanup also could not run because identity.json is ${preIdentity.status}. Remove this computer manually in Papilot Connect to free its tunnel slot.`);
         }
@@ -807,7 +802,7 @@ export async function runConnectCli(args: string[], deps: ConnectCliDeps = {}): 
       preReadIdentity: preIdentity,
       preLinkProbe: linkProbeForService,
       initialLink: linkProbeForService.status === 'readable' ? linkProbeForService.link : null,
-      beforeOAuthPersist: async () => {
+      beforeOAuthPersist: async (user) => {
         const serverNow = await detectRunningServer({
           dataDir: effectiveDataDir,
           port: effectivePort,
@@ -817,6 +812,11 @@ export async function runConnectCli(args: string[], deps: ConnectCliDeps = {}): 
         });
         if (serverNow.running && serverNow.sameDataDir) {
           throw new ServerRunningConflictError(serverNow);
+        }
+        // Purge imported cross-account cloud activity BEFORE persisting the new account to oauth.json
+        // so a SQLite lock or write error never commits an account switch with another account's activity.
+        if (workspaceStore) {
+          workspaceStore.clearImportedActivity(user.id);
         }
       },
     });
@@ -940,12 +940,6 @@ export async function runConnectCli(args: string[], deps: ConnectCliDeps = {}): 
           process.off('SIGINT', cancelFlow);
           process.off('SIGTERM', cancelFlow);
         }
-      }
-
-      // Ensure any imported cross-account cloud activity in papilot.sqlite belonging to another
-      // account is purged even if previous oauth.json / settings-sync.json were absent.
-      if (workspaceStore) {
-        workspaceStore.clearImportedActivity(authorizedUser.id);
       }
 
       // Immediately persist the previous account's cleanup obligation right after OAuth persistence
@@ -1202,6 +1196,23 @@ export async function runConnectCli(args: string[], deps: ConnectCliDeps = {}): 
       const hadLink = before.linked || before.linkRevoked;
       let unlinkError: string | null = null;
 
+      // Write-ahead persist the active link cleanup obligation BEFORE deleting link.json so
+      // a combined Relay failure + ENOSPC on pending-unlink.json never loses the allocation.
+      if (before.linked && existingLink?.relayUrl) {
+        try {
+          pendingRecords = upsertPendingUnlink(effectiveDataDir, {
+            environmentId: connect.identity.environmentId,
+            relayUrl: existingLink.relayUrl,
+            cloudUserId: existingLink.cloudUserId ?? null,
+            reason: 'Relay unlink in progress.',
+            recordedAt: new Date().toISOString(),
+          }, { baseRecords: pendingRecords });
+        } catch (error) {
+          stderr(`Could not record pending Relay cleanup before local unlink (${formatError(error)}).`);
+          return 1;
+        }
+      }
+
       try {
         await connect.unlink(clerkToken ? { clerkToken } : undefined);
       } catch (error) {
@@ -1216,13 +1227,17 @@ export async function runConnectCli(args: string[], deps: ConnectCliDeps = {}): 
 
       if (unlinkError) {
         if (existingLink?.relayUrl) {
-          pendingRecords = upsertPendingUnlink(effectiveDataDir, {
-            environmentId: connect.identity.environmentId,
-            relayUrl: existingLink.relayUrl,
-            cloudUserId: existingLink.cloudUserId ?? null,
-            reason: unlinkError,
-            recordedAt: new Date().toISOString(),
-          }, { baseRecords: pendingRecords });
+          try {
+            pendingRecords = upsertPendingUnlink(effectiveDataDir, {
+              environmentId: connect.identity.environmentId,
+              relayUrl: existingLink.relayUrl,
+              cloudUserId: existingLink.cloudUserId ?? null,
+              reason: unlinkError,
+              recordedAt: new Date().toISOString(),
+            }, { baseRecords: pendingRecords });
+          } catch {
+            // Write-ahead pending-unlink record is already durably on disk.
+          }
         }
         stdout('Removed local Papilot Connect link.');
         stderr(`Warning: Relay cleanup failed (${unlinkError}). Run \`papilot connect unlink\` again to retry or remove this computer in Papilot Connect.`);
@@ -1236,15 +1251,19 @@ export async function runConnectCli(args: string[], deps: ConnectCliDeps = {}): 
       );
 
       if (before.linked && !tokenMatchesLinkOwner && existingLink?.relayUrl) {
-        pendingRecords = upsertPendingUnlink(effectiveDataDir, {
-          environmentId: connect.identity.environmentId,
-          relayUrl: existingLink.relayUrl,
-          cloudUserId: existingLink.cloudUserId ?? null,
-          reason: clerkToken
-            ? 'Signed-in Connect account did not match the linked account during unlink.'
-            : 'No valid Connect token was available during unlink.',
-          recordedAt: new Date().toISOString(),
-        }, { baseRecords: pendingRecords });
+        try {
+          pendingRecords = upsertPendingUnlink(effectiveDataDir, {
+            environmentId: connect.identity.environmentId,
+            relayUrl: existingLink.relayUrl,
+            cloudUserId: existingLink.cloudUserId ?? null,
+            reason: clerkToken
+              ? 'Signed-in Connect account did not match the linked account during unlink.'
+              : 'No valid Connect token was available during unlink.',
+            recordedAt: new Date().toISOString(),
+          }, { baseRecords: pendingRecords });
+        } catch {
+          // Write-ahead pending-unlink record is already durably on disk.
+        }
         stdout('Removed local Papilot Connect link.');
         stderr(clerkToken
           ? 'Warning: The removed local link belonged to another Connect account, so it could not be unregistered on Relay automatically. Remove it under that account in Papilot Connect.'
@@ -1339,6 +1358,24 @@ export async function runConnectCli(args: string[], deps: ConnectCliDeps = {}): 
     const wasLinked = connect.status().linked;
     let teardownError: string | null = null;
     let optOutError: string | null = null;
+
+    // Write-ahead persist the active link cleanup obligation BEFORE deleting link.json so
+    // a combined Relay failure + ENOSPC on pending-unlink.json never loses the allocation.
+    if (wasLinked && existingLink?.relayUrl) {
+      try {
+        pendingRecords = upsertPendingUnlink(effectiveDataDir, {
+          environmentId: connect.identity.environmentId,
+          relayUrl: existingLink.relayUrl,
+          cloudUserId: existingLink.cloudUserId ?? null,
+          reason: 'Relay logout unlink in progress.',
+          recordedAt: new Date().toISOString(),
+        }, { baseRecords: pendingRecords });
+      } catch (error) {
+        stderr(`Could not record pending Relay cleanup before local sign-out (${formatError(error)}).`);
+        return 1;
+      }
+    }
+
     try {
       await connect.signOutLocalSession(clerkToken ? { clerkToken } : undefined);
     } catch (error) {
@@ -1359,18 +1396,36 @@ export async function runConnectCli(args: string[], deps: ConnectCliDeps = {}): 
     const relayUnlinkPending = connect.hasPendingRelayUnlinkFor(existingLink?.cloudUserId ?? null)
       || (wasLinked && !tokenMatchesLinkOwner);
 
-    // Persist any outstanding Relay cleanup obligation BEFORE returning on local teardown errors
-    // so a combined Relay + local failure never drops the remote cleanup record.
+    // Update the write-ahead pending cleanup reason when remote cleanup did not complete;
+    // even if updating fails (e.g. ENOSPC), the write-ahead record is already durably on disk.
     if (!linkStillOnDisk && existingLink?.relayUrl && relayUnlinkPending) {
-      pendingRecords = upsertPendingUnlink(effectiveDataDir, {
-        environmentId: connect.identity.environmentId,
-        relayUrl: existingLink.relayUrl,
-        cloudUserId: existingLink.cloudUserId ?? null,
-        reason: teardownError || (clerkToken
-          ? 'Signed-in Connect account did not match the linked account during logout.'
-          : 'No valid Connect token was available during logout.'),
-        recordedAt: new Date().toISOString(),
-      }, { baseRecords: pendingRecords });
+      try {
+        pendingRecords = upsertPendingUnlink(effectiveDataDir, {
+          environmentId: connect.identity.environmentId,
+          relayUrl: existingLink.relayUrl,
+          cloudUserId: existingLink.cloudUserId ?? null,
+          reason: teardownError || (clerkToken
+            ? 'Signed-in Connect account did not match the linked account during logout.'
+            : 'No valid Connect token was available during logout.'),
+          recordedAt: new Date().toISOString(),
+        }, { baseRecords: pendingRecords });
+      } catch {
+        // Write-ahead pending-unlink record is already durably on disk.
+      }
+    }
+
+    if (wasLinked && tokenMatchesLinkOwner && existingLink && !connect.hasPendingRelayUnlinkFor(existingLink.cloudUserId ?? null)) {
+      try {
+        pendingRecords = removePendingUnlink(
+          effectiveDataDir,
+          connect.identity.environmentId,
+          existingLink.relayUrl,
+          existingLink.cloudUserId ?? null,
+          { baseRecords: pendingRecords },
+        );
+      } catch {
+        // Non-fatal: retryable pending cleanup will 404 cleanly on next unlink.
+      }
     }
 
     if (linkStillOnDisk || oauthStillOnDisk || optOutError) {
@@ -1394,16 +1449,6 @@ export async function runConnectCli(args: string[], deps: ConnectCliDeps = {}): 
         ? 'Warning: The removed local link belonged to another Connect account, so it could not be unregistered on Relay automatically. Remove it under that account in Papilot Connect.'
         : 'Warning: No valid Connect token was available to unregister this computer on Relay. Remove it in Papilot Connect if it still appears.');
       return clerkToken ? 1 : 0;
-    }
-
-    if (wasLinked && tokenMatchesLinkOwner && existingLink && !connect.hasPendingRelayUnlinkFor(existingLink.cloudUserId ?? null)) {
-      pendingRecords = removePendingUnlink(
-        effectiveDataDir,
-        connect.identity.environmentId,
-        existingLink.relayUrl,
-        existingLink.cloudUserId ?? null,
-        { baseRecords: pendingRecords },
-      );
     }
 
     // Retry any matching pending Relay cleanups with the token captured before OAuth sign-out.
