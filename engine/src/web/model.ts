@@ -54,10 +54,11 @@ export function nextPending(
 // own break drops out where the source has the word whole. A crop blanked
 // while a preview shows in its place quotes nothing; when a shown crop has
 // no text layer, nothing is quoted, so the caller can quote the source.
+// A line reads as its glyphs, as the card draws them, else as its text.
 export function stripQuote(strips: Strip[], source = "") {
   const shown = strips.filter(strip => strip.src);
   if (shown.some(strip => !strip.text)) return "";
-  return shown.flatMap(strip => strip.text!).map(line => line.text.replace(/\s+/g, " ").trim()).filter(Boolean)
+  return shown.flatMap(strip => strip.text!).map(line => (line.chars?.length ? line.chars.map(glyph => glyph.text).join("") : line.text ?? "").replace(/\s+/g, " ").trim()).filter(Boolean)
     .reduce((quote, line) => {
       const broken = quote.match(/(\p{L}+)-$/u);
       if (!broken) return quote ? `${quote} ${line}` : line;

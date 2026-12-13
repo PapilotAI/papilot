@@ -141,6 +141,8 @@ it("quotes the words a change's crops print, line by line", () => {
   expect(stripQuote([strip(["the algo-", "rithm keeps sub-", "typing and a dash -", "here"])], "The \\emph{algorithm} keeps sub-typing"))
     .toBe("the algorithm keeps sub-typing and a dash - here");
   expect(stripQuote([strip(["shown"]), strip(["blanked under a preview"], "")])).toBe("shown");
+  // A line reads as its glyphs when it has them.
+  expect(stripQuote([{ ...strip(undefined), text: [{ chars: [{ text: "G" }, { text: "o" }] } as never] }])).toBe("Go");
   // A shown crop without a text layer leaves the quote to the source.
   expect(stripQuote([strip(["half of it"]), strip(undefined)])).toBe("");
 });
