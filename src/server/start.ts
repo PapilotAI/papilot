@@ -133,6 +133,35 @@ const localUrl = await app.listen({ host: '127.0.0.1', port: PORT }).catch(error
 // Desktop requests an OS-assigned port. Keep Host/Origin checks exact after bind.
 localListener.port = Number(new URL(localUrl).port);
 
+const serverRuntimeFile = path.join(DATA, 'server.json');
+const writeServerRuntimeFile = () => {
+  if (process.env.PAPILOT_UPDATE_PROBE) return;
+  const tmp = `${serverRuntimeFile}.${randomUUID()}.tmp`;
+  try {
+    fs.mkdirSync(DATA, { recursive: true, mode: 0o700 });
+    fs.writeFileSync(tmp, JSON.stringify({
+      pid: process.pid,
+      port: localListener.port,
+      environmentId: connect?.identity.environmentId ?? null,
+      startedAt: new Date().toISOString(),
+    }, null, 2) + '\n', { mode: 0o600 });
+    fs.renameSync(tmp, serverRuntimeFile);
+  } catch {
+    // Non-fatal runtime metadata.
+  } finally {
+    fs.rmSync(tmp, { force: true });
+  }
+};
+const clearServerRuntimeFile = () => {
+  try {
+    const existing = JSON.parse(fs.readFileSync(serverRuntimeFile, 'utf8')) as { pid?: unknown };
+    if (existing?.pid === process.pid) fs.rmSync(serverRuntimeFile, { force: true });
+  } catch {
+    // Already removed or replaced by another process.
+  }
+};
+writeServerRuntimeFile();
+
 store.recover();
 console.log(`Papilot is running at ${localUrl}${PUBLIC_ORIGIN ? `\nRemote: ${PUBLIC_ORIGIN}` : ''}`);
 if (headless && !process.env.PAPILOT_UPDATE_PROBE) {
@@ -152,7 +181,7 @@ if (!process.env.PAPILOT_UPDATE_PROBE) {
 resumeTasks(store, workspace);
 let shuttingDown = false;
 function shutdown() {
-  if (shuttingDown) return; shuttingDown = true; updates.close();
+  if (shuttingDown) return; shuttingDown = true; clearServerRuntimeFile(); updates.close();
   const agentsClosed = workspace.close();
   const connectClosed = connect ? connect.close() : Promise.resolve();
   void manuscripts.stop().catch(() => undefined);

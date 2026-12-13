@@ -42,7 +42,7 @@ async function main() {
     const raw = args[index];
     if (raw === flag) {
       const next = args[index + 1];
-      if (!next || next.startsWith('--')) return { value: null, nextIndex: index };
+      if (!next || next.startsWith('--') || next === '-h' || next === '-v') return { value: null, nextIndex: index };
       return { value: next, nextIndex: index + 1 };
     }
     return { value: raw.slice(flag.length + 1), nextIndex: index };

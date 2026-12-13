@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { devRevision, managedInstall, newerVersion, readJson, stableVersion, writeJson } from '../../bin/installation.mjs';
 import { importLoader } from '../../bin/agent-paths.mjs';
@@ -498,7 +498,8 @@ export class Updates {
   }
   private release() { const lock = readJson(this.lock); if (lock?.pid === process.pid) fs.rmSync(this.lock, { force: true }); }
   private restart(root: string, version: string) {
-    const folder = path.dirname(this.file), job = path.join(folder, 'restart.json'), id = randomUUID();
+    const folder = path.dirname(this.file), id = randomUUID();
+    const job = path.join(folder, `restart-${id}.json`);
     const serviceManager: 'launchd' | 'systemd' | null =
       process.env.PAPILOT_SERVICE_MANAGER === 'systemd'
         ? 'systemd'
@@ -515,6 +516,7 @@ export class Updates {
       parent: process.pid,
       service: Boolean(serviceManager),
       serviceManager,
+      jobFile: job,
     });
     const workerArgs = ['--import', importLoader(loaderFor(this.options.root)), path.join(this.options.root, 'src/server/update-worker.ts'), job];
     if (serviceManager === 'systemd') {
@@ -533,6 +535,12 @@ export class Updates {
       ], { cwd: this.options.root, env: process.env, stdio: 'ignore' });
       const activeFile = path.join(folder, 'active.json');
       const statusFile = path.join(folder, 'status.json');
+      const cancelTransientWorker = () => {
+        fs.rmSync(job, { force: true });
+        try {
+          spawnSync('systemctl', ['--user', 'stop', `${unitName}.service`], { stdio: 'ignore', timeout: 5000 });
+        } catch { /* best-effort unit cancellation */ }
+      };
       return new Promise<void>((resolve, reject) => {
         let settled = false;
         const finish = (error?: Error) => {
@@ -540,8 +548,12 @@ export class Updates {
           settled = true;
           clearInterval(poll);
           clearTimeout(timer);
-          if (error) reject(error);
-          else resolve();
+          if (error) {
+            cancelTransientWorker();
+            reject(error);
+          } else {
+            resolve();
+          }
         };
         const timer = setTimeout(() => finish(new Error('The update restart helper did not start.')), 10_000);
         const poll = setInterval(() => {
@@ -551,7 +563,7 @@ export class Updates {
             return;
           }
           const status = readJson(statusFile);
-          if (status?.phase === 'failed' && typeof status.error === 'string') {
+          if (status?.phase === 'failed' && status?.jobId === id && typeof status.error === 'string') {
             finish(new Error(status.error));
           }
         }, 50);
@@ -565,9 +577,9 @@ export class Updates {
     const child = spawn(process.execPath, workerArgs, { cwd: this.options.root, env: process.env, detached: true, stdio: ['ignore', log, log, 'ipc'] });
     fs.closeSync(log);
     return new Promise<void>((resolve, reject) => {
-      const timer = setTimeout(() => { child.kill(); reject(new Error('The update restart helper did not start.')); }, 10000);
-      child.once('error', error => { clearTimeout(timer); reject(error); });
-      child.once('exit', code => { clearTimeout(timer); reject(new Error(`The update restart helper stopped (${code}).`)); });
+      const timer = setTimeout(() => { fs.rmSync(job, { force: true }); child.kill(); reject(new Error('The update restart helper did not start.')); }, 10000);
+      child.once('error', error => { clearTimeout(timer); fs.rmSync(job, { force: true }); reject(error); });
+      child.once('exit', code => { clearTimeout(timer); fs.rmSync(job, { force: true }); reject(new Error(`The update restart helper stopped (${code}).`)); });
       child.once('message', message => {
         if (message !== 'ready') return;
         clearTimeout(timer); child.disconnect(); child.unref(); resolve(); this.options.shutdown();

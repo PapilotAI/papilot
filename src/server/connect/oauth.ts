@@ -356,13 +356,21 @@ export class ConnectOAuthManager {
       device_code: flow.deviceCode,
       client_id: clientId,
     });
-    const res = await this.fetcher(`${frontendApiUrl}/oauth/token`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-      body: body.toString(),
-      redirect: 'manual',
-      signal: AbortSignal.timeout(15_000),
-    });
+    let res: Response;
+    try {
+      res = await this.fetcher(`${frontendApiUrl}/oauth/token`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+        body: body.toString(),
+        redirect: 'manual',
+        signal: AbortSignal.timeout(15_000),
+      });
+    } catch (error) {
+      if (error instanceof Error) {
+        Object.assign(error, { retryable: true });
+      }
+      throw error;
+    }
     const payload = (await res.json().catch(() => ({}))) as OAuthTokenResponse;
     if (!this.pendingFlows.has(flowId) || this.authGeneration !== generation) {
       return { status: 'denied', error: 'Sign-in was cancelled.' };
@@ -375,6 +383,9 @@ export class ConnectOAuthManager {
       }
       if (code === 'slow_down') {
         flow.intervalSeconds += SLOW_DOWN_INCREMENT_SECONDS;
+        return { status: 'pending', intervalSeconds: flow.intervalSeconds };
+      }
+      if (res.status >= 500 || res.status === 429 || code === 'temporarily_unavailable') {
         return { status: 'pending', intervalSeconds: flow.intervalSeconds };
       }
       this.pendingFlows.delete(flowId);

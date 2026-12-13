@@ -307,7 +307,8 @@ test('papilot connect CLI end-to-end: login, status, link, unlink, logout', asyn
     assert.equal(persisted?.label, 'lab-gpu-1');
   }
 
-  // 3. Status reflects enabled, signed-in, linked, cloudflared, and running server.
+  // 3. Status reflects enabled, signed-in, linked, cloudflared, and running server;
+  //    mutating commands refuse to run while the matching server is active.
   {
     serverRunning = true;
     const out: string[] = [];
@@ -327,9 +328,17 @@ test('papilot connect CLI end-to-end: login, status, link, unlink, logout', asyn
     assert.equal(json.label, 'lab-gpu-1');
     assert.equal(json.tunnelUrl, mock.tunnelUrl);
     assert.equal(json.localServer.running, true);
+
+    for (const mutCmd of [['link'], ['unlink'], ['logout'], ['login']]) {
+      const err: string[] = [];
+      const blocked = await runConnectCli(mutCmd, { ...baseDeps(), stdout: () => {}, stderr: l => err.push(l) });
+      assert.equal(blocked, 1, `Expected ${mutCmd[0]} to be refused while server is running`);
+      assert.match(err.join('\n'), /currently running for this data folder/i);
+    }
+    serverRunning = false;
   }
 
-  // 4. Re-link with a new label updates persisted config and prints restart hint when server is running.
+  // 4. Once stopped, re-link with a new label updates persisted config and prints next steps.
   {
     const out: string[] = [];
     const err: string[] = [];
@@ -341,7 +350,7 @@ test('papilot connect CLI end-to-end: login, status, link, unlink, logout', asyn
     assert.equal(code, 0, err.join('\n'));
     assert.equal(mock.getLinkedLabel(), 'lab-gpu-2');
     assert.equal(readPersistedConnectConfig(dataDir)?.label, 'lab-gpu-2');
-    assert.match(out.join('\n'), /papilot service restart/);
+    assert.match(out.join('\n'), /papilot --headless/);
   }
 
   // 5. Unlink removes link on Relay and locally while keeping the OAuth sign-in.
@@ -456,11 +465,15 @@ test('papilot connect login handles --no-link, denied, and abort without leaking
     assert.match(out.join('\n'), /Skipped linking/);
   }
 
-  // Flag value validation rejects missing or flag-like values, and env PAPILOT_CONNECT_LABEL persists on login.
+  // Flag value validation rejects missing or flag-like values (including -h), while --label=-h stays valid.
   {
     const err: string[] = [];
     assert.equal(await runConnectCli(['login', '--label', '--no-link'], { root, dataDir, env: {}, stdout: () => {}, stderr: l => err.push(l) }), 1);
     assert.match(err.join('\n'), /--label requires/);
+
+    const errShort: string[] = [];
+    assert.equal(await runConnectCli(['login', '--label', '-h', '--no-link'], { root, dataDir, env: {}, stdout: () => {}, stderr: l => errShort.push(l) }), 1);
+    assert.match(errShort.join('\n'), /--label requires/);
 
     const errInvalid: string[] = [];
     assert.equal(await runConnectCli(['login'], {
@@ -473,7 +486,10 @@ test('papilot connect login handles --no-link, denied, and abort without leaking
     assert.match(errInvalid.join('\n'), /configuration is invalid/i);
 
     const mock = makeMockCloudAndRelay({
-      pollSequence: [{ status: 200, body: { access_token: makeFakeJwt('user_env_label'), refresh_token: 'rt_3', expires_in: 3600 } }],
+      pollSequence: [
+        { status: 503, body: { error: 'temporarily_unavailable' } },
+        { status: 200, body: { access_token: makeFakeJwt('user_env_label'), refresh_token: 'rt_3', expires_in: 3600 } },
+      ],
     });
     assert.equal(await runConnectCli(['login', '--no-link'], {
       root,
@@ -485,6 +501,161 @@ test('papilot connect login handles --no-link, denied, and abort without leaking
       stderr: () => {},
     }), 0);
     assert.equal(readPersistedConnectConfig(dataDir)?.label, 'from-cli-flag');
+  }
+});
+
+test('papilot connect CLI handles pre-abort, mid-profile abort, Relay 503 pending cleanup, and account switch failures', async t => {
+  const root = makeTempDir('papilot-cli-astra-root-');
+  const dataDir = makeTempDir('papilot-cli-astra-data-');
+  t.after(() => {
+    fs.rmSync(root, { recursive: true, force: true });
+    fs.rmSync(dataDir, { recursive: true, force: true });
+  });
+
+  // 1. Pre-aborted signal returns 130 before contacting Clerk.
+  {
+    const ac = new AbortController();
+    ac.abort();
+    let fetchCalled = false;
+    const code = await runConnectCli(['login'], {
+      root,
+      dataDir,
+      env: {},
+      signal: ac.signal,
+      fetcher: async () => { fetchCalled = true; return new Response('{}', { status: 500 }); },
+      stdout: () => {},
+      stderr: () => {},
+    });
+    assert.equal(code, 130);
+    assert.equal(fetchCalled, false);
+  }
+
+  // 2. Abort during /oauth/userinfo cancels OAuth flow so oauth.json is NOT written.
+  {
+    const ac = new AbortController();
+    const base = makeMockCloudAndRelay({
+      pollSequence: [{ status: 200, body: { access_token: makeFakeJwt('user_abort_mid'), refresh_token: 'rt_a', expires_in: 3600 } }],
+    });
+    const code = await runConnectCli(['login', '--no-link'], {
+      root,
+      dataDir,
+      env: {},
+      signal: ac.signal,
+      sleep: async () => true,
+      fetcher: async (input, init) => {
+        const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+        if (url.endsWith('/oauth/userinfo')) ac.abort();
+        return base.fetcher(input, init);
+      },
+      stdout: () => {},
+      stderr: () => {},
+    });
+    assert.equal(code, 130);
+    assert.equal(fs.existsSync(path.join(dataDir, 'connect', 'oauth.json')), false);
+  }
+
+  // 3. Link Account A, then switch to Account B with 503 on A's DELETE -> warns and records pendingRelayUnlink.
+  const mockA = makeMockCloudAndRelay({
+    user: { sub: 'user_A', name: 'User A', email: 'a@example.com' },
+    pollSequence: [{ status: 200, body: { access_token: makeFakeJwt('user_A'), refresh_token: 'rt_A', expires_in: 3600 } }],
+  });
+  const okCloudflared = () => ({ available: true as const, executablePath: '/usr/bin/cloudflared', source: 'path' as const, version: '2026.10.4' });
+  assert.equal(await runConnectCli(['login', '--label', 'box-a'], {
+    root,
+    dataDir,
+    env: {},
+    fetcher: mockA.fetcher,
+    sleep: async () => true,
+    resolveCloudflared: okCloudflared,
+    checkServerRunning: async () => false,
+    stdout: () => {},
+    stderr: () => {},
+  }), 0);
+
+  let deleteStatus = 503;
+  const mockB = makeMockCloudAndRelay({
+    user: { sub: 'user_B', name: 'User B', email: 'b@example.com' },
+    pollSequence: [{ status: 200, body: { access_token: makeFakeJwt('user_B'), refresh_token: 'rt_B', expires_in: 3600 } }],
+  });
+  const switchFetcher: typeof fetch = async (input, init) => {
+    const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+    const method = (init?.method || 'GET').toUpperCase();
+    if (method === 'DELETE' && url.includes('/v1/client/environment-links/')) {
+      return new Response(JSON.stringify({ message: 'Relay unavailable' }), { status: deleteStatus });
+    }
+    return mockB.fetcher(input, init);
+  };
+  {
+    const err: string[] = [];
+    const code = await runConnectCli(['login', '--no-link'], {
+      root,
+      dataDir,
+      env: {},
+      fetcher: switchFetcher,
+      sleep: async () => true,
+      resolveCloudflared: okCloudflared,
+      checkServerRunning: async () => false,
+      stdout: () => {},
+      stderr: l => err.push(l),
+    });
+    assert.equal(code, 0);
+    assert.match(err.join('\n'), /HTTP 503/);
+
+    const statusOut: string[] = [];
+    await runConnectCli(['status', '--json'], {
+      root,
+      dataDir,
+      env: {},
+      resolveCloudflared: okCloudflared,
+      checkServerRunning: async () => false,
+      stdout: l => statusOut.push(l),
+      stderr: () => {},
+    });
+    const st = JSON.parse(statusOut.join('\n')) as { pendingRelayUnlink: { cloudUserId: string } | null };
+    assert.equal(st.pendingRelayUnlink?.cloudUserId, 'user_A');
+  }
+
+  // 4. Link Account B, then logout while Relay DELETE returns 503 -> opt-in disabled, pending cleanup recorded,
+  //    and a second logout still warns instead of claiming clean completion.
+  assert.equal(await runConnectCli(['link'], {
+    root,
+    dataDir,
+    env: {},
+    fetcher: switchFetcher,
+    resolveCloudflared: okCloudflared,
+    checkServerRunning: async () => false,
+    stdout: () => {},
+    stderr: () => {},
+  }), 0);
+  {
+    const err: string[] = [];
+    const code = await runConnectCli(['logout'], {
+      root,
+      dataDir,
+      env: {},
+      fetcher: switchFetcher,
+      resolveCloudflared: okCloudflared,
+      checkServerRunning: async () => false,
+      stdout: () => {},
+      stderr: l => err.push(l),
+    });
+    assert.equal(code, 1);
+    assert.match(err.join('\n'), /Remote Relay cleanup did not complete/i);
+    assert.equal(readPersistedConnectConfig(dataDir)?.enabled, false, 'logout must disable opt-in even when Relay DELETE fails');
+
+    const err2: string[] = [];
+    const code2 = await runConnectCli(['logout'], {
+      root,
+      dataDir,
+      env: {},
+      fetcher: switchFetcher,
+      resolveCloudflared: okCloudflared,
+      checkServerRunning: async () => false,
+      stdout: () => {},
+      stderr: l => err2.push(l),
+    });
+    assert.equal(code2, 1);
+    assert.match(err2.join('\n'), /still pending/i);
   }
 });
 
@@ -628,6 +799,76 @@ test('update-worker restarts and rolls back Linux systemd user services cleanly'
     assert.equal(fs.readFileSync(path.join(dataDir, 'papilot.sqlite'), 'utf8'), 'before-bad-update');
     const status = JSON.parse(fs.readFileSync(path.join(dataDir, 'updates', 'status.json'), 'utf8')) as { phase: string };
     assert.equal(status.phase, 'failed');
+  }
+
+  // 3. Rollback must NOT overwrite live SQLite if stopping the candidate fails.
+  {
+    let parentAlive = true;
+    let stopCalls = 0;
+    fs.writeFileSync(path.join(dataDir, 'papilot.sqlite'), 'live-db-before');
+    await restartRelease({
+      id: 'upd-stop-fail-3',
+      root: releaseRoot,
+      version: '0.17.0',
+      previousRoot: prevRoot,
+      previousVersion: '0.16.0',
+      data: dataDir,
+      port: 7274,
+      parent: 999999,
+      service: true,
+      serviceManager: 'systemd',
+    }, () => {}, 1, {
+      isAlive: () => parentAlive,
+      runCommand: (cmd, args) => {
+        if (cmd === 'systemctl' && args.includes('stop')) {
+          stopCalls += 1;
+          if (stopCalls === 1) {
+            parentAlive = false;
+            return { status: 0 };
+          }
+          // Candidate fails to stop during rollback.
+          return { status: 1 };
+        }
+        if (cmd === 'systemctl' && args.includes('start')) {
+          fs.writeFileSync(path.join(dataDir, 'papilot.sqlite'), 'live-candidate-writes');
+          return { status: 0 };
+        }
+        return { status: 0 };
+      },
+      checkHealth: async () => false,
+    });
+    assert.equal(fs.readFileSync(path.join(dataDir, 'papilot.sqlite'), 'utf8'), 'live-candidate-writes');
+    assert.equal(fs.readFileSync(path.join(dataDir, 'updates', 'before-update.sqlite'), 'utf8'), 'live-db-before');
+    const status = JSON.parse(fs.readFileSync(path.join(dataDir, 'updates', 'status.json'), 'utf8')) as { phase: string; error: string };
+    assert.equal(status.phase, 'failed');
+    assert.match(status.error, /Could not confirm the candidate stopped/i);
+    assert.doesNotMatch(status.error, /previous version has been restored/i);
+  }
+
+  // 4. Delayed worker whose unique jobFile was removed (cancelled on timeout) aborts without touching state.
+  {
+    const missingJobFile = path.join(dataDir, 'updates', 'restart-cancelled.json');
+    const beforeActive = fs.readFileSync(path.join(dataDir, 'updates', 'active.json'), 'utf8');
+    const commands: string[] = [];
+    await restartRelease({
+      id: 'upd-cancelled-4',
+      root: releaseRoot,
+      version: '0.17.0',
+      previousRoot: prevRoot,
+      previousVersion: '0.16.0',
+      data: dataDir,
+      port: 7274,
+      parent: 999999,
+      service: true,
+      serviceManager: 'systemd',
+      jobFile: missingJobFile,
+    }, () => {}, 1, {
+      isAlive: () => true,
+      runCommand: (cmd, args) => { commands.push(`${cmd} ${args.join(' ')}`); return { status: 0 }; },
+      checkHealth: async () => true,
+    });
+    assert.deepEqual(commands, []);
+    assert.equal(fs.readFileSync(path.join(dataDir, 'updates', 'active.json'), 'utf8'), beforeActive);
   }
 });
 

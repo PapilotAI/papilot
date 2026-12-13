@@ -107,7 +107,7 @@ if (process.platform === 'darwin') {
     }
     const env = serviceEnvironment(ROOT, os.homedir(), process.execPath, process.env, previous, 'darwin');
     env.PAPILOT_SERVICE_MANAGER = 'launchd';
-    env.PAPILOT_DATA ||= DATA;
+    env.PAPILOT_DATA = DATA;
     const args = ['/usr/bin/caffeinate', '-i', process.execPath, '--import', 'tsx', path.join(ROOT, 'src/server/main.ts')];
     const plist = `<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd"><plist version="1.0"><dict>
 <key>Label</key><string>${label}</string><key>ProgramArguments</key><array>${args.map(a => `<string>${xml(a)}</string>`).join('')}</array>
@@ -155,7 +155,7 @@ if (process.platform === 'darwin') {
     }
     const env = serviceEnvironment(ROOT, os.homedir(), process.execPath, process.env, previous, 'linux');
     env.PAPILOT_SERVICE_MANAGER = 'systemd';
-    env.PAPILOT_DATA ||= DATA;
+    env.PAPILOT_DATA = DATA;
     if (isHeadlessEnvironment(process.env, 'linux')) {
       env.PAPILOT_HEADLESS = '1';
     }
