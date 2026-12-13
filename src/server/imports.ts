@@ -323,12 +323,13 @@ export async function readTarGz(buffer: Buffer, subdir?: string, limits: Archive
   const streamLimit = limits.maxStreamBytes ?? limits.maxBytes;
   const bounded = openBoundedStream(buffer, streamLimit);
   let entryError: unknown = null, count = 0, declared = 0, retained = 0;
-  let pending: Promise<void> = Promise.resolve();
+  const pending = new Set<Promise<void>>();
   const archive = tar.extract();
   archive.on('entry', (header, stream, next) => {
     const discard = () => { stream.on('error', () => undefined); stream.resume(); next(); };
     if (entryError) { stream.on('error', () => undefined); stream.destroy(); return; }
-    pending = (async () => {
+    let task!: Promise<void>;
+    task = (async () => {
       if (++count > limits.maxFiles) throw new ArchiveLimitError();
       const raw = header.name.replace(/^(?:\.\/)+/, '').replace(/\/$/, '');
       if (prefix && raw !== prefix.slice(0, -1) && !raw.startsWith(prefix)) { discard(); return; }
@@ -346,7 +347,7 @@ export async function readTarGz(buffer: Buffer, subdir?: string, limits: Archive
         if ((retained += chunk.length) > limits.maxBytes) throw new ArchiveLimitError();
         chunks.push(chunk);
       }
-      files.set(name, Buffer.concat(chunks));
+      files.set(name, chunks.length === 1 ? chunks[0] : Buffer.concat(chunks));
       next();
     })().catch(error => {
       const ownFailure = !entryError && !archive.destroying && !archive.destroyed;
@@ -356,7 +357,10 @@ export async function readTarGz(buffer: Buffer, subdir?: string, limits: Archive
       }
       stream.on('error', () => undefined);
       stream.destroy();
+    }).finally(() => {
+      pending.delete(task);
     });
+    pending.add(task);
   });
   try {
     await pipeline(bounded.stream, archive);
@@ -366,7 +370,7 @@ export async function readTarGz(buffer: Buffer, subdir?: string, limits: Archive
     throw error;
   } finally {
     bounded.close();
-    await pending;
+    while (pending.size) await Promise.all([...pending]);
   }
   return files;
 }
@@ -374,12 +378,13 @@ export async function readTarGz(buffer: Buffer, subdir?: string, limits: Archive
 async function extractTarToDir(input: NodeJS.ReadableStream, root: string, limits: ArchiveLimits) {
   const archive = tar.extract(), seen = new Set<string>();
   let count = 0, declared = 0, entryError: unknown = null;
-  let pending: Promise<void> = Promise.resolve();
+  const pending = new Set<Promise<void>>();
   const actual = { bytes: 0, exceeded: false };
   archive.on('entry', (header, stream, next) => {
     const discard = () => { stream.on('error', () => undefined); stream.resume(); next(); };
     if (entryError) { stream.on('error', () => undefined); stream.destroy(); return; }
-    pending = (async () => {
+    let task!: Promise<void>;
+    task = (async () => {
       if (++count > limits.maxFiles) throw new ArchiveLimitError();
       if (header.type !== 'file' && header.type !== 'directory') throw new Error('Source archive links and special files are not supported.');
       // Conventional tar exports prefix names with ./ and may include ./ itself.
@@ -401,7 +406,10 @@ async function extractTarToDir(input: NodeJS.ReadableStream, root: string, limit
       }
       stream.on('error', () => undefined);
       stream.destroy();
+    }).finally(() => {
+      pending.delete(task);
     });
+    pending.add(task);
   });
   try { await pipeline(input, archive); }
   catch (error) {
@@ -410,7 +418,7 @@ async function extractTarToDir(input: NodeJS.ReadableStream, root: string, limit
     throw error;
   } finally {
     // Wait for any active file write stream to close its descriptor before callers clean up `root`.
-    await pending;
+    while (pending.size) await Promise.all([...pending]);
   }
 }
 
@@ -433,14 +441,16 @@ export async function extractSource(buffer: Buffer, root: string, zipOnly = fals
       headChunks.push(chunk);
       headLen += chunk.length;
     }
-    const headBuf = Buffer.concat(headChunks, headLen);
-    const head = headBuf.subarray(0, SNIFF_BYTES).toString('utf8');
+    const headBuf = headChunks.length === 1 ? headChunks[0] : Buffer.concat(headChunks, headLen);
+    const sniff = headBuf.subarray(0, SNIFF_BYTES);
+    const head = sniff.toString('utf8');
     if (/^\s*(?:<!doctype\s+html|<html|<\?xml)|^%PDF-/i.test(head)) {
       await closeIter();
       throw new Error('This link returned a web page or PDF, not LaTeX source. Use an arXiv paper link, an Overleaf sharing link, or a source archive download.');
     }
     // arXiv also serves single TeX submissions, with or without gzip.
-    if (!headBuf.includes(0) && /\\(?:documentclass|documentstyle|begin\s*\{document\})/.test(head)) {
+    if (!sniff.includes(0) && /\\(?:documentclass|documentstyle|begin\s*\{document\})/.test(head)) {
+      if (headBuf.subarray(SNIFF_BYTES).includes(0)) throw new Error('The source archive is damaged.');
       const target = path.join(root, 'main.tex');
       const singleTex = Readable.from((async function* () {
         if (headBuf.length) yield headBuf;

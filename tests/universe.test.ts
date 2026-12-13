@@ -5,11 +5,11 @@ import os from 'node:os';
 import path from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
-import { createGzip, crc32, deflateRawSync } from 'node:zlib';
-import tar from 'tar-stream';
+import { crc32, deflateRawSync } from 'node:zlib';
 import { PaperCreations } from '../src/server/create-paper.ts';
 import { Universe, templateChoice, universeBase } from '../src/server/universe.ts';
 import type { Project } from '../src/shared.ts';
+import { deflatedZip, gzippedTar } from './fixtures/archive-fixtures.ts';
 
 const BASE = 'https://universe.test/universe/';
 const git = (root: string, ...args: string[]) => execFileSync('git', ['-C', root, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
@@ -133,43 +133,19 @@ test('template choices and the Universe address are validated', () => {
 });
 
 test('Universe template downloads reject LaTeX ZIP bombs and Typst tar.gz bombs without writing a paper folder', async t => {
-  // Build a tiny (~260 KiB) deflated ZIP expanding to 260 MiB (above the 256 MiB in-memory cap).
-  const chunk = Buffer.alloc(65 * 1024 * 1024, 0x41);
-  const deflated = deflateRawSync(chunk, { level: 1 });
-  const chunkCrc = crc32(chunk);
-  const locals: Buffer[] = [], centrals: Buffer[] = [];
-  let offset = 0;
-  for (let i = 0; i < 4; i++) {
-    const filename = Buffer.from(i === 0 ? 'thesis.tex' : `pad-${i}.bin`);
-    const local = Buffer.alloc(30), central = Buffer.alloc(46);
-    local.writeUInt32LE(0x04034b50, 0); local.writeUInt16LE(20, 4); local.writeUInt16LE(8, 8);
-    local.writeUInt32LE(chunkCrc, 14); local.writeUInt32LE(deflated.length, 18); local.writeUInt32LE(chunk.length, 22); local.writeUInt16LE(filename.length, 26);
-    central.writeUInt32LE(0x02014b50, 0); central.writeUInt16LE(0x314, 4); central.writeUInt16LE(20, 6); central.writeUInt16LE(8, 10);
-    central.writeUInt32LE(chunkCrc, 16); central.writeUInt32LE(deflated.length, 20); central.writeUInt32LE(chunk.length, 24); central.writeUInt16LE(filename.length, 28);
-    central.writeUInt32LE((0o100644 << 16) >>> 0, 38); central.writeUInt32LE(offset, 42);
-    locals.push(local, filename, deflated); centrals.push(central, filename);
-    offset += local.length + filename.length + deflated.length;
-  }
-  const dir = Buffer.concat(centrals), end = Buffer.alloc(22);
-  end.writeUInt32LE(0x06054b50, 0); end.writeUInt16LE(4, 8); end.writeUInt16LE(4, 10); end.writeUInt32LE(dir.length, 12); end.writeUInt32LE(offset, 16);
-  const latexBomb = Buffer.concat([...locals, dir, end]);
-
-  // Build a tiny (~260 KiB) Typst .tar.gz expanding to 260 MiB under template/.
-  const pack = tar.pack(), gz = createGzip({ level: 1 }), tgzChunks: Buffer[] = [];
-  const tgzDone = new Promise<Buffer>((resolve, reject) => {
-    gz.on('data', c => tgzChunks.push(c as Buffer)); gz.on('end', () => resolve(Buffer.concat(tgzChunks))); gz.on('error', reject);
-  });
-  pack.pipe(gz);
+  // Build a tiny deflated ZIP expanding to 260 MiB (above the 256 MiB production in-memory cap).
   const block = Buffer.alloc(1024 * 1024, 0x41);
-  for (const name of ['template/a.typ', 'template/b.typ']) {
-    const item = pack.entry({ name, size: 130 * 1024 * 1024 });
-    for (let i = 0; i < 130; i++) {
-      if (!item.write(block)) await new Promise<void>(resolve => item.once('drain', resolve));
-    }
-    item.end(Buffer.alloc(0));
-  }
-  pack.finalize();
-  const typstBomb = await tgzDone;
+  const deflated = deflateRawSync(block, { level: 1 });
+  const blockCrc = crc32(block);
+  const latexBomb = deflatedZip(Array.from({ length: 260 }, (_, i) => ({
+    name: i === 0 ? 'thesis.tex' : `pad-${i}.bin`,
+    compressed: deflated,
+    uncompressedSize: block.length,
+    crc: blockCrc,
+  })));
+
+  // Build a tiny Typst .tar.gz declaring 257 MiB under template/ (above the 256 MiB production cap).
+  const typstBomb = await gzippedTar([{ name: 'template/a.typ', size: 257 * 1024 * 1024 }]);
 
   const TYPST_BASE = 'https://typst.test/preview/';
   const fetcher = (async (input: string | URL | Request) => {
