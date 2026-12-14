@@ -277,6 +277,7 @@ type BibChunk = { text: string; start: number; end: number; field?: string };
 function tokenizeBibChunks(text: string): BibChunk[] {
   const out: BibChunk[] = [];
   let i = 0;
+  let flowDepth = 0;
   const atFieldBoundary = (pos: number) => {
     if (pos === 0) return true;
     let k = pos - 1;
@@ -382,8 +383,9 @@ function tokenizeBibChunks(text: string): BibChunk[] {
             if (text[j] === '{') j = scanBalanced(j, '{', '}');
             else if (text[j] === '[') j = scanBalanced(j, '[', ']');
             else if (text[j] === '"') j = scanQuoted(j);
-            else if (isLineLeading) {
-              // In block-style YAML (`  author: Smith, Alice`), commas are part of the scalar value.
+            else if (isLineLeading && flowDepth === 0) {
+              // In block-style YAML (`  author: Smith, Alice`), commas are part of the scalar value;
+              // inside flow mappings (`a: {type: article,\n  date: 2021, author: Alice}`), commas separate fields.
               while (j < text.length && text[j] !== '\n' && text[j] !== '\r') j++;
               while (j > i + yamlMatch[0].length && (text[j - 1] === ' ' || text[j - 1] === '\t')) j--;
             } else {
@@ -401,7 +403,10 @@ function tokenizeBibChunks(text: string): BibChunk[] {
     }
     const tok = /^[\p{L}\p{N}_]+|^[^\p{L}\p{N}_\s]/u.exec(text.slice(i));
     const len = tok ? tok[0].length : 1;
-    out.push({ text: text.slice(i, i + len), start: i, end: i + len });
+    const tokText = text.slice(i, i + len);
+    if (tokText === '{') flowDepth++;
+    else if (tokText === '}' && flowDepth > 0) flowDepth--;
+    out.push({ text: tokText, start: i, end: i + len });
     i += len;
   }
   return out;
@@ -660,15 +665,19 @@ export function refineBibReplaceOp(file: string, oldSlice: string, newSlice: str
       matchedNewEntries.add(ne);
     }
   }
-  const gapsOnlySpace = (text: string, spans: typeof oldSpans) => {
+  const nonEmptyGaps = (text: string, spans: typeof oldSpans) => {
+    const gaps: { text: string; start: number; end: number }[] = [];
     let pos = spans[0].start;
     for (const sp of spans) {
-      if (/\S/.test(text.slice(pos, sp.start))) return false;
+      const slice = text.slice(pos, sp.start);
+      if (/\S/.test(slice)) gaps.push({ text: slice.trim(), start: pos, end: sp.start });
       pos = sp.end;
     }
-    return !/\S/.test(text.slice(pos));
+    const tail = text.slice(pos);
+    if (/\S/.test(tail)) gaps.push({ text: tail.trim(), start: pos, end: text.length });
+    return gaps;
   };
-  if (matchedOldEntry.size > orderedEntryMatches && gapsOnlySpace(oldSlice, oldSpans) && gapsOnlySpace(newSlice, newSpans)) {
+  if (matchedOldEntry.size > orderedEntryMatches) {
     for (let idx = 0; idx < oldSpans.length; idx++) {
       const oe = oldSpans[idx];
       const ne = matchedOldEntry.get(oe);
@@ -691,6 +700,18 @@ export function refineBibReplaceOp(file: string, oldSlice: string, newSlice: str
       const nextM = newSpans.slice(idx + 1).find(e => matchedNewEntries.has(e));
       const oa = prevM ? oldByNew(prevM)!.end : nextM ? oldByNew(nextM)!.start : oldSpans[0].start;
       out.push(['insert', oldBase + oa, oldBase + oa, newBase + ne.start, newBase + ne.end]);
+    }
+    // Diff non-whitespace gaps (e.g. `% section`, `@comment{...}`, `@string{...}`) separately
+    // so unchanged separators never defeat entry reordering while changed gaps are preserved.
+    const oldGaps = nonEmptyGaps(oldSlice, oldSpans);
+    const newGaps = nonEmptyGaps(newSlice, newSpans);
+    for (const [gtag, gi1, gi2, gj1, gj2] of opcodes(oldGaps.map(g => g.text), newGaps.map(g => g.text))) {
+      if (gtag === 'equal') continue;
+      const oa = gi1 < oldGaps.length ? oldGaps[gi1].start : oldSlice.length;
+      const ob = gi2 > gi1 ? oldGaps[gi2 - 1].end : oa;
+      const na = gj1 < newGaps.length ? newGaps[gj1].start : newSlice.length;
+      const nb = gj2 > gj1 ? newGaps[gj2 - 1].end : na;
+      emitSegment(oa, ob, na, nb, false);
     }
     out.sort((a, b) => a[1] - b[1] || a[3] - b[3]);
     return out;

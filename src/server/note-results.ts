@@ -1429,8 +1429,8 @@ export function matchDeclaredEdits(
     const turnPrev = turnContext?.turnInputFiles?.get(edit.file);
     let rawNew: SnippetMatches = { ids: [], occurrences: [] };
     if (edit.text && !unreadableProposed) {
-      if (inputShifted) {
-        if (turnPrev !== undefined && fullFileText !== undefined) {
+      if (inputShifted && fullFileText !== undefined) {
+        if (turnPrev !== undefined) {
           rawNew = projectTurnAdded(pool, edit.file, edit.text, turnPrev, fullFileText, edit.textSpan);
         }
       } else {
@@ -2114,12 +2114,19 @@ export async function taskNoteResults(task: Task, items: TimelineItem[], runs: R
         if (loaded.size) proposedFiles = loaded;
       }
     }
-    if (explicitEdits?.some(edit => Boolean(edit.removed) && roundFiles.has(edit.file))) {
-      const removedFiles = new Set(explicitEdits.filter(edit => Boolean(edit.removed) && roundFiles.has(edit.file)).map(edit => edit.file));
-      const ordinaryRemovedFiles = new Set(explicitEdits.filter(edit => Boolean(edit.removed) && !edit.baseHash && roundFiles.has(edit.file)).map(edit => edit.file));
+    const removedFiles = new Set((explicitEdits ?? []).filter(edit => Boolean(edit.removed) && roundFiles.has(edit.file)).map(edit => edit.file));
+    const ordinaryShiftedTextFiles = new Set(origin > 1
+      ? (explicitEdits ?? []).filter(edit => Boolean(edit.text) && !edit.baseHash && roundFiles.has(edit.file)).map(edit => edit.file)
+      : []);
+    const turnFiles = new Set([...removedFiles, ...ordinaryShiftedTextFiles]);
+    if (turnFiles.size) {
+      const ordinaryTurnFiles = new Set([
+        ...(explicitEdits ?? []).filter(edit => Boolean(edit.removed) && !edit.baseHash && roundFiles.has(edit.file)).map(edit => edit.file),
+        ...ordinaryShiftedTextFiles,
+      ]);
       const baselineFiles = new Map<string, string>();
       if (canReadBeforeBlobs) {
-        await Promise.all([...removedFiles].map(async file => {
+        await Promise.all([...turnFiles].map(async file => {
           const content = await readProposedBlob(detail.before!, file);
           if (content !== null) baselineFiles.set(file, content);
           else unreadableBaselineFiles.add(file);
@@ -2128,7 +2135,7 @@ export async function taskNoteResults(task: Task, items: TimelineItem[], runs: R
       const turnInputFiles = new Map<string, string>();
       const shiftedInputFiles = new Set<string>();
       const unchangedUnitIds = new Set<string>();
-      if (origin > 1 && removedFiles.size) {
+      if (origin > 1 && turnFiles.size) {
         let prevRoundData: { detail: NoteRound; decisions: Record<string, string>; variants: Record<string, string>; variantSpans: Record<string, [number, number]> } | null = null;
         try { prevRoundData = await read(origin - 1); } catch { prevRoundData = null; }
         const prevDetail = prevRoundData?.detail ?? null;
@@ -2137,7 +2144,7 @@ export async function taskNoteResults(task: Task, items: TimelineItem[], runs: R
         const prevVariantSpans = prevRoundData?.variantSpans ?? {};
         const canReadPrevAfter = Boolean(task.worktree && prevDetail?.after && /^[a-f0-9]{40,64}$/.test(prevDetail.after));
         const canReadPrevBefore = Boolean(task.worktree && prevDetail?.before && /^[a-f0-9]{40,64}$/.test(prevDetail.before));
-        if (prevDetail && prevDetail.round === origin - 1 && Array.isArray(prevDetail.units)) {
+        if (removedFiles.size && prevDetail && prevDetail.round === origin - 1 && Array.isArray(prevDetail.units)) {
           // Verify strict 1-to-1 location-verified correspondence before marking a
           // cumulative unit unchanged from the prior round so repeated deletions on
           // the same line or newly duplicated paragraphs are never suppressed.
@@ -2164,8 +2171,8 @@ export async function taskNoteResults(task: Task, items: TimelineItem[], runs: R
             if (prevCounts.get(prevId) === 1 && nextCounts.get(nextId) === 1) unchangedUnitIds.add(nextId);
           }
         }
-        await Promise.all([...removedFiles].map(async file => {
-          const isOrdinary = ordinaryRemovedFiles.has(file);
+        await Promise.all([...turnFiles].map(async file => {
+          const isOrdinary = ordinaryTurnFiles.has(file);
           if (!prevDetail || prevDetail.round !== origin - 1 || !Array.isArray(prevDetail.units)) {
             if (isOrdinary) shiftedInputFiles.add(file);
             return;

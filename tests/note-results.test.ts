@@ -3729,4 +3729,99 @@ test('Pass 17 regressions: multi-hunk bib refinement, @string macros, and unchan
     [],
     'explicit text declaration including unchanged year={2021} alongside restored volume={1} must not claim surviving year change',
   );
+
+  // Pass 27 Finding 1: Integration test through `taskNoteResults` verifying that Round 2 ordinary
+  // `text`-only declarations also load turnContext and run `projectTurnAdded`.
+  const p27Root = fs.mkdtempSync(path.join(os.tmpdir(), 'papilot-pass27-'));
+  try {
+    const git = (...args: string[]) => execFileSync('git', args, { cwd: p27Root, encoding: 'utf8' }).trim();
+    git('init', '-q');
+    git('config', 'user.email', 'test@example.com');
+    git('config', 'user.name', 'Test');
+    fs.writeFileSync(path.join(p27Root, 'refs.bib'), expBase);
+    git('add', 'refs.bib'); git('commit', '-qm', 'base');
+    const c0 = git('rev-parse', 'HEAD');
+    fs.writeFileSync(path.join(p27Root, 'refs.bib'), expR1);
+    git('add', 'refs.bib'); git('commit', '-qm', 'r1');
+    const c1 = git('rev-parse', 'HEAD');
+    fs.writeFileSync(path.join(p27Root, 'refs.bib'), expR2);
+    git('add', 'refs.bib'); git('commit', '-qm', 'r2');
+    const c2 = git('rev-parse', 'HEAD');
+    const p27R1 = { ...mkBibRound(1, expBase, expR1), before: c0, after: c1 };
+    const p27R2 = { ...mkBibRound(2, expBase, expR2), before: c0, after: c2 };
+    const p27Client = {
+      url: 'pass27-text-turnctx',
+      get: async (route: string) => {
+        if (route.endsWith('/rounds/1')) return p27R1;
+        if (route.endsWith('/rounds/2')) return p27R2;
+        return { latest: 2, closed: false, decisions: { [p27R2.units[0].id]: 'pending' } };
+      },
+    } as unknown as ReviewClient;
+    const p27Task = { id: 't-p27', name: 't-p27', worktree: p27Root, status: 'reviewing', review: { round: 2 } } as Task;
+    const p27Items: TimelineItem[] = [
+      { id: 'u1', taskId: p27Task.id, type: 'user', text: '', createdAt: 1, meta: { notes: [{ id: 'n-year', where: 'refs.bib', quote: '2020', comment: 'Update year.' }] } },
+      { id: 'u2', taskId: p27Task.id, type: 'user', text: '', createdAt: 3, meta: { notes: [{ id: 'n-vol', where: 'refs.bib', quote: 'volume={2}', comment: 'Restore volume.' }] } },
+    ];
+    const p27Runs: Run[] = [
+      { id: 'u1', taskId: p27Task.id, requestKey: 'u1', prompt: '', status: 'completed', createdAt: 1, finishedAt: 2, reviewRound: 1, noteLinks: [{ note: 1, edits: [{ file: 'refs.bib', text: 'year={2021}' }] }] },
+      { id: 'u2', taskId: p27Task.id, requestKey: 'u2', prompt: '', status: 'completed', createdAt: 3, finishedAt: 4, reviewRound: 2, noteLinks: [{ note: 1, edits: [{ file: 'refs.bib', text: 'year={2021}, volume={1}' }] }] },
+    ];
+    const p27Results = await taskNoteResults(p27Task, p27Items, p27Runs, p27Client);
+    assert.deepEqual(p27Results[1].changes, [], 'taskNoteResults must clamp Round 2 text-only declaration via turnContext and not match surviving year change');
+  } finally {
+    fs.rmSync(p27Root, { recursive: true, force: true });
+  }
+
+  // Pass 27 Finding 2: Multiline Hayagriva flow mapping (`a: {type: article,\n  date: 2021, author: Alice}`)
+  // must respect flow-mapping context so commas still separate fields on continuation lines.
+  const flowBase = 'a: {type: article,\n  date: 2020, author: Alice}\n';
+  const flowR1 = 'a: {type: article,\n  date: 2021, author: Alice}\n';
+  const flowR2 = 'a: {type: article,\n  author: Alice, date: 2021}\n';
+  const flowRepo = {
+    changedFiles: () => ['refs.yml'],
+    blobs: (rev: string) => ({ 'refs.yml': Buffer.from(rev === 'old' ? flowBase : flowR2) }),
+  } as unknown as Parameters<typeof diffUnits>[0];
+  const flowUnits = diffUnits(flowRepo, 'old', 'new');
+  const flowRound2: NoteRound = { round: 2, before: 'fl1', after: 'fl2', units: flowUnits, sections: [], loose: flowUnits.map(u => ({ kind: 'change', units: [u.id] })) };
+  const flowWorker = declaredLinksFromDiff(1, { 'refs.yml': flowR1 }, { 'refs.yml': flowR2 })[0]?.edits ?? [];
+  assert.deepEqual(flowWorker, [], 'swapping fields on a multiline Hayagriva flow-mapping continuation line must emit zero worker edits');
+  assert.deepEqual(
+    [...matchDeclaredEdits(
+      flowWorker,
+      flowRound2,
+      new Map([['refs.yml', flowR2]]),
+      {
+        baselineFiles: new Map([['refs.yml', flowBase]]),
+        turnInputFiles: new Map([['refs.yml', flowR1]]),
+        shiftedInputFiles: new Set(['refs.yml']),
+      },
+    )],
+    [],
+    'swapping fields in multiline Hayagriva flow mapping must not claim surviving date edit',
+  );
+
+  // Pass 27 Finding 3: Reordering complete bibliography entries separated by an unchanged comment,
+  // `@comment{foo}`, or `@string{x="x"}` must still emit zero ops and not claim earlier edits.
+  for (const sep of ['% section', '@comment{foo}', '@string{x="x"}']) {
+    const sepBase = `@article{a, year={2020}}\n${sep}\n@article{b, year={2019}}\n`;
+    const sepR1 = `@article{a, year={2021}}\n${sep}\n@article{b, year={2019}}\n`;
+    const sepR2 = `@article{b, year={2019}}\n${sep}\n@article{a, year={2021}}\n`;
+    const sepRound2 = mkBibRound(2, sepBase, sepR2);
+    const sepWorker = declaredLinksFromDiff(1, { 'refs.bib': sepR1 }, { 'refs.bib': sepR2 })[0]?.edits ?? [];
+    assert.deepEqual(sepWorker, [], `reordering entries separated by ${sep} must emit zero worker edits`);
+    assert.deepEqual(
+      [...matchDeclaredEdits(
+        sepWorker,
+        sepRound2,
+        new Map([['refs.bib', sepR2]]),
+        {
+          baselineFiles: new Map([['refs.bib', sepBase]]),
+          turnInputFiles: new Map([['refs.bib', sepR1]]),
+          shiftedInputFiles: new Set(['refs.bib']),
+        },
+      )],
+      [],
+      `reordering entries separated by ${sep} must not claim earlier year edit`,
+    );
+  }
 });
