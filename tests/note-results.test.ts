@@ -3961,6 +3961,44 @@ test('Pass 17 regressions: multi-hunk bib refinement, @string macros, and unchan
       "a:\n  type: article\n  title: {value: 'New } Model', short: 'Short'} # keep\n  date: 2021\n",
       "a:\n  type: article\n  date: 2021\n  title: {value: 'New } Model', short: 'Short'} # keep\n",
     ],
+    // Pass 31 Findings 1–5: Apostrophes/quotes in plain YAML flow values, multiple consecutive
+    // standalone comments, inline comments on YAML entry headers, indentless YAML sequences,
+    // and quoted YAML field names.
+    [
+      'yaml-flow-apostrophe',
+      'refs.yml',
+      "a:\n  type: article\n  title: {value: Old Year's Model, short: Short}\n  date: 2021\n",
+      "a:\n  type: article\n  title: {value: New Year's Model, short: Short}\n  date: 2021\n",
+      "a:\n  type: article\n  date: 2021\n  title: {value: New Year's Model, short: Short}\n",
+    ],
+    [
+      'bib-multi-standalone-comments',
+      'refs.bib',
+      '@article{a,\n  title={Old Model},\n  % year\n  % source\n  year={2021},\n}\n',
+      '@article{a,\n  title={New Model},\n  % year\n  % source\n  year={2021},\n}\n',
+      '@article{a,\n  % year\n  % source\n  year={2021},\n  title={New Model},\n}\n',
+    ],
+    [
+      'yaml-entry-header-comment',
+      'refs.yml',
+      'a: # paper\n  type: article\n  title: Old Model\n  date: 2021\n',
+      'a: # paper\n  type: article\n  title: New Model\n  date: 2021\n',
+      'a: # paper\n  type: article\n  date: 2021\n  title: New Model\n',
+    ],
+    [
+      'yaml-indentless-sequence',
+      'refs.yml',
+      'a:\n  type: article\n  title: Old Model\n  author:\n  - Smith, Alice\n',
+      'a:\n  type: article\n  title: New Model\n  author:\n  - Smith, Alice\n',
+      'a:\n  type: article\n  author:\n  - Smith, Alice\n  title: New Model\n',
+    ],
+    [
+      'yaml-quoted-field-name',
+      'refs.yml',
+      'a:\n  type: article\n  "title": Old Model\n  date: 2021\n',
+      'a:\n  type: article\n  "title": New Model\n  date: 2021\n',
+      'a:\n  type: article\n  date: 2021\n  "title": New Model\n',
+    ],
   ] as const) {
     const repo = {
       changedFiles: () => [file],
