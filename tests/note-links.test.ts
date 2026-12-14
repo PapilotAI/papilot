@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -153,16 +154,24 @@ test('declaredLinksFromOptions extracts narrow varied spans without leaking surr
   assert.ok(insertionLinks[0].edits[0].text!.includes('efficient'));
   assert.ok(!insertionLinks[0].edits[0].text!.includes('robust'), 'must not leak neighboring edits into the anchor');
 
-  // declaredLinksFromDiff includes bounded same-line context so identical edits in distinct paragraphs do not cross-link.
-  assert.deepEqual(
-    declaredLinksFromDiff(1, { 'main.tex': 'Old wording.' }, { 'main.tex': 'New wording.' }),
-    [{ note: 1, edits: [{ file: 'main.tex', text: 'New wording.', removed: 'Old wording.' }] }],
-  );
-  const para1 = declaredLinksFromDiff(1, { 'main.tex': 'First approach is slow.\n\nSecond baseline is slow.\n' }, { 'main.tex': 'First approach is efficient.\n\nSecond baseline is slow.\n' });
-  const para2 = declaredLinksFromDiff(2, { 'main.tex': 'First approach is slow.\n\nSecond baseline is slow.\n' }, { 'main.tex': 'First approach is slow.\n\nSecond baseline is efficient.\n' });
-  assert.notEqual(para1[0].edits[0].text, para2[0].edits[0].text, 'identical replacements in distinct paragraphs keep distinct context');
-  assert.ok(para1[0].edits[0].text!.includes('First approach is efficient'));
-  assert.ok(para2[0].edits[0].text!.includes('Second baseline is efficient'));
+  // declaredLinksFromDiff records exact baseline offsets + baseHash and expands until unique so identical edits in distinct paragraphs do not cross-link.
+  const simpleLinks = declaredLinksFromDiff(1, { 'main.tex': 'Old wording.' }, { 'main.tex': 'New wording.' });
+  assert.deepEqual(simpleLinks, [{
+    note: 1,
+    edits: [{
+      file: 'main.tex',
+      text: 'New wording.',
+      removed: 'Old wording.',
+      oldRange: [0, 3],
+      baseHash: createHash('sha256').update('Old wording.', 'utf8').digest('hex'),
+    }],
+  }]);
+  const para1 = declaredLinksFromDiff(1, { 'main.tex': 'For the first benchmark, the proposed approach is consistently slow.\n\nFor the second benchmark, the proposed approach is consistently slow.\n' }, { 'main.tex': 'For the first benchmark, the proposed approach is consistently efficient.\n\nFor the second benchmark, the proposed approach is consistently slow.\n' });
+  const para2 = declaredLinksFromDiff(2, { 'main.tex': 'For the first benchmark, the proposed approach is consistently slow.\n\nFor the second benchmark, the proposed approach is consistently slow.\n' }, { 'main.tex': 'For the first benchmark, the proposed approach is consistently slow.\n\nFor the second benchmark, the proposed approach is consistently efficient.\n' });
+  assert.notEqual(para1[0].edits[0].text, para2[0].edits[0].text, 'identical replacements in distinct long sentences keep distinct context');
+  assert.ok(para1[0].edits[0].text!.includes('first benchmark'));
+  assert.ok(para2[0].edits[0].text!.includes('second benchmark'));
+  assert.notDeepEqual(para1[0].edits[0].oldRange, para2[0].edits[0].oldRange);
 
   // Timeline endpoint summary with noteLinks: false preserves legitimate JSON matching the schema in ordinary turns,
   // while still hiding explicit papilot-note-links fences.

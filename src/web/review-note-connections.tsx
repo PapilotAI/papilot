@@ -405,8 +405,8 @@ export function ReviewNoteConnections({ doc, round }: { doc: Document | null; ro
       .papilot-inline-error button{margin-left:6px;padding:1px 6px;border:1px solid var(--line);border-radius:4px;background:var(--bg);color:var(--text);font:inherit;cursor:pointer}
       .papilot-inline-hint{font-size:11.5px;color:var(--text-2)}
       .papilot-inline-spinner{display:inline-block;width:10px;height:10px;border:1.5px solid currentColor;border-top-color:transparent;border-radius:50%;animation:papilot-spin .6s linear infinite}
-      .compare-spot[data-papilot-has-notes="true"] .compare-index{display:inline-flex;align-items:center;gap:3px;white-space:nowrap}
-      .papilot-compare-note-badge{display:inline-block;width:5px;height:5px;border-radius:50%;background:var(--primary);flex:none}
+      .papilot-compare-note-badge{position:absolute;inset-inline-start:calc(100% + 4px);inset-block-start:50%;transform:translateY(-50%);width:4px;height:4px;border-radius:50%;background:color-mix(in srgb,var(--primary) 55%,var(--text-3));pointer-events:none}
+      .compare-spot.current .papilot-compare-note-badge,.compare-bar:hover .papilot-compare-note-badge{background:var(--primary)}
       .papilot-compare-toggle-host{display:contents}
       .compare-actions button.papilot-compare-note-toggle{--compare-icon:url("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'><path d='M15 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z'/><path d='M14 3v5h6'/><path d='M8 13h8'/><path d='M8 17h5'/></svg>");color:var(--text-2)}
       .compare-actions button.papilot-compare-note-toggle[aria-expanded="true"]{background:var(--accent-soft);color:var(--primary)}

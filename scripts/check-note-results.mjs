@@ -293,11 +293,12 @@ try {
     const gutter = iframe.contentDocument.querySelector('.compare-gutter').getBoundingClientRect();
     const index = iframe.contentDocument.querySelector('.compare-spot[data-stop="0"] .compare-index').getBoundingClientRect();
     const dot = iframe.contentDocument.querySelector('.compare-spot[data-stop="0"] .papilot-compare-note-badge').getBoundingClientRect();
-    return { left: pages[0].right, gutterLeft: gutter.left, gutterRight: gutter.right, gutterWidth: gutter.width, right: pages[1].left, indexLeft: index.left, indexRight: index.right, dotWidth: dot.width, dotHeight: dot.height };
+    return { left: pages[0].right, gutterLeft: gutter.left, gutterRight: gutter.right, gutterWidth: gutter.width, right: pages[1].left, indexLeft: index.left, indexRight: index.right, indexCenter: (index.left + index.right) / 2, gutterCenter: (gutter.left + gutter.right) / 2, dotLeft: dot.left, dotRight: dot.right, dotWidth: dot.width, dotHeight: dot.height };
   });
   assert.ok(compareLayout.gutterWidth >= 42 && compareLayout.gutterWidth <= 46 && compareLayout.left <= compareLayout.gutterLeft + 1 && compareLayout.right >= compareLayout.gutterLeft + compareLayout.gutterWidth - 1, 'Side-by-side layout renders two pages flanking the 44px gutter');
-  assert.ok(compareLayout.indexLeft >= compareLayout.gutterLeft && compareLayout.indexRight <= compareLayout.gutterRight, 'Gutter indicator stays strictly within the 44px gutter without overlapping pages');
-  assert.ok(compareLayout.dotWidth >= 4 && compareLayout.dotWidth <= 8 && compareLayout.dotHeight >= 4 && compareLayout.dotHeight <= 8, 'Gutter indicator renders as a compact dot');
+  assert.ok(compareLayout.indexLeft >= compareLayout.gutterLeft && compareLayout.dotRight <= compareLayout.gutterRight, 'Gutter indicator stays strictly within the 44px gutter without overlapping pages');
+  assert.ok(Math.abs(compareLayout.indexCenter - compareLayout.gutterCenter) <= 1, 'Change number stays dead-center on the gutter bar axis');
+  assert.ok(compareLayout.dotWidth >= 3 && compareLayout.dotWidth <= 6 && compareLayout.dotHeight >= 3 && compareLayout.dotHeight <= 6, 'Gutter indicator renders as a compact dot');
   await frame().locator('.compare-spot[data-stop="0"] .compare-bar').click();
   // Popover renders a compact tab strip for multiple linked notes and shows one active note card at a time.
   const compareNoteTabs = frame().locator('.compare-panel .papilot-compare-note-tabs button');

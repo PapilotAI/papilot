@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import type { DeclaredNoteLink, DeclaredNoteLinkEdit, PreparedNoteOptions } from '../shared.ts';
 import { textEdits } from '../../engine/src/core/text-edits.ts';
 import { noteOptionsSummary } from './prepared-note-options.ts';
@@ -26,13 +27,32 @@ function validSnippet(value: unknown): string | undefined {
   return value;
 }
 
+function validOldRange(value: any): [number, number] | undefined {
+  if (!Array.isArray(value) || value.length !== 2) return undefined;
+  const [a, b] = value;
+  if (!Number.isInteger(a) || !Number.isInteger(b) || a < 0 || b < a) return undefined;
+  return [a, b];
+}
+
+function validBaseHash(value: unknown): string | undefined {
+  return typeof value === 'string' && /^[a-f0-9]{64}$/.test(value) ? value : undefined;
+}
+
 function validEdit(edit: any): DeclaredNoteLinkEdit | null {
   const file = normalizeFilePath(edit?.file);
   if (!file) return null;
   const text = validSnippet(edit?.text);
   const removed = validSnippet(edit?.removed);
   if (!text && !removed) return null;
-  return { file, ...(text ? { text } : {}), ...(removed ? { removed } : {}) };
+  const oldRange = validOldRange(edit?.oldRange);
+  const baseHash = oldRange ? validBaseHash(edit?.baseHash) : undefined;
+  return {
+    file,
+    ...(text ? { text } : {}),
+    ...(removed ? { removed } : {}),
+    ...(oldRange ? { oldRange } : {}),
+    ...(baseHash ? { baseHash } : {}),
+  };
 }
 
 function linksObject(text: string) {
@@ -144,7 +164,7 @@ export function mergeDeclaredNoteLinks(...groups: DeclaredNoteLink[][]): Declare
       if (!bucket) { bucket = { edits: [], seen: new Set() }; byNote.set(entry.note, bucket); }
       for (const edit of entry.edits) {
         if (bucket.edits.length >= 64) break;
-        const key = JSON.stringify([edit.file, edit.text ?? '', edit.removed ?? '']);
+        const key = JSON.stringify([edit.file, edit.text ?? '', edit.removed ?? '', edit.oldRange ?? null, edit.baseHash ?? null]);
         if (bucket.seen.has(key)) continue;
         bucket.seen.add(key);
         bucket.edits.push(edit);
@@ -210,11 +230,15 @@ export function declaredLinksFromOptions(options: PreparedNoteOptions[] | undefi
   return mergeDeclaredNoteLinks(links);
 }
 
-/** Derive declared links directly from a single-note worker's exact file diff (used by Collaboration mode assign/race clusters), including a bounded same-line context window so identical replacements in different paragraphs do not cross-link independent notes. */
+/** Derive declared links directly from a single-note worker's exact file diff (used by Collaboration mode assign/race clusters), recording both exact baseline offsets (with baseHash) and a uniquely-identifying same-line snippet so identical replacements in separate paragraphs never cross-link in Round 1 or later rounds. */
 export function declaredLinksFromDiff(note: number, base: Record<string, string>, updated: Record<string, string>): DeclaredNoteLink[] {
   if (!Number.isInteger(note) || note < 1) return [];
   const edits: DeclaredNoteLinkEdit[] = [];
-  const expandSameLine = (source: string, start: number, end: number, minBound: number, maxBound: number, radius = 24) => {
+  const isUnique = (source: string, snippet: string) => {
+    const first = source.indexOf(snippet);
+    return first >= 0 && source.indexOf(snippet, first + 1) < 0;
+  };
+  const expandSameLine = (source: string, start: number, end: number, minBound: number, maxBound: number, radius: number) => {
     let lo = start, hi = end;
     const minLo = Math.max(minBound, start - radius), maxHi = Math.min(maxBound, end + radius);
     while (lo > minLo && source[lo - 1] !== '\n') lo--;
@@ -223,9 +247,24 @@ export function declaredLinksFromDiff(note: number, base: Record<string, string>
     while (hi < maxBound && source[hi] !== '\n' && /[\p{L}\p{N}_]/u.test(source[hi])) hi++;
     return source.slice(lo, hi).trim();
   };
+  const normLen = (s: string) => s.replace(/[^\p{L}\p{N}]+/gu, '').length;
+  const pickRadius = (prev: string, a: number, b: number, prevMin: number, prevMax: number, next: string, x: number, y: number, nextMin: number, nextMax: number) => {
+    const rawPrev = prev.slice(a, b).trim();
+    const rawNext = next.slice(x, y).trim();
+    const prevUnique = (s: string) => Boolean(s) && normLen(s) >= 4 && isUnique(prev, s);
+    const nextUnique = (s: string) => Boolean(s) && normLen(s) >= 4 && isUnique(next, s);
+    if ((a < b ? prevUnique(rawPrev) : false) && (x < y ? nextUnique(rawNext) : true)) return 0;
+    for (const radius of [12, 24, 48, 96, 180, 280]) {
+      const p = expandSameLine(prev, a, b, prevMin, prevMax, radius);
+      const n = x < y ? expandSameLine(next, x, y, nextMin, nextMax, radius) : '';
+      if (prevUnique(p) && (x < y ? nextUnique(n) : true)) return radius;
+    }
+    return 280;
+  };
   for (const [file, next] of Object.entries(updated)) {
     const prev = base[file] ?? '';
     if (prev === next) continue;
+    const baseHash = createHash('sha256').update(prev, 'utf8').digest('hex');
     const ops = textEdits(prev, next);
     for (let k = 0; k < ops.length; k++) {
       const [, a, b, x, y] = ops[k];
@@ -233,9 +272,10 @@ export function declaredLinksFromDiff(note: number, base: Record<string, string>
       const prevMax = k + 1 < ops.length ? ops[k + 1][1] : prev.length;
       const nextMin = k > 0 ? ops[k - 1][4] : 0;
       const nextMax = k + 1 < ops.length ? ops[k + 1][3] : next.length;
-      const added = x < y ? expandSameLine(next, x, y, nextMin, nextMax) : '';
-      const removed = a < b ? expandSameLine(prev, a, b, prevMin, prevMax) : '';
-      const clean = validEdit({ file, ...(added ? { text: added } : {}), ...(removed ? { removed } : {}) });
+      const radius = pickRadius(prev, a, b, prevMin, prevMax, next, x, y, nextMin, nextMax);
+      const added = x < y ? (radius === 0 ? next.slice(x, y).trim() : expandSameLine(next, x, y, nextMin, nextMax, radius)) : '';
+      const removed = a < b ? (radius === 0 ? prev.slice(a, b).trim() : expandSameLine(prev, a, b, prevMin, prevMax, radius)) : '';
+      const clean = validEdit({ file, ...(added ? { text: added } : {}), ...(removed ? { removed } : {}), oldRange: [a, b], baseHash });
       if (clean) edits.push(clean);
     }
   }

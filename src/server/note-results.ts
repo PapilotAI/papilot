@@ -62,14 +62,16 @@ function quoteSource(text: string, start: number, literalMath = false, file = ''
   const groupEnd = (offset: number) => {
     const open = text[offset], close = open === '{' ? '}' : open === '(' ? ')' : ']';
     const quotedStrings = typst && open === '(';
-    let depth = 1, i = offset + 1, inString = false;
+    let depth = 1, bracketDepth = 0, i = offset + 1, inString = false;
     for (; i < text.length; i++) {
       if (inString) {
         if (text[i] === '\\') { i++; continue; }
         if (text[i] === '"') inString = false;
         continue;
       }
-      if (quotedStrings && text[i] === '"') { inString = true; continue; }
+      if (quotedStrings && text[i] === '[' && text[i - 1] !== '\\') { bracketDepth++; continue; }
+      if (quotedStrings && text[i] === ']' && text[i - 1] !== '\\' && bracketDepth > 0) { bracketDepth--; continue; }
+      if (quotedStrings && bracketDepth === 0 && text[i] === '"') { inString = true; continue; }
       if (text[i] === '\\') { i++; continue; }
       if (text[i] === open) depth++;
       else if (text[i] === close && --depth === 0) return i + 1;
@@ -162,7 +164,7 @@ function quoteSource(text: string, start: number, literalMath = false, file = ''
           if (text[cursor] === '(') {
             const close = body;
             const argLimit = text[close - 1] === ')' ? close - 1 : close;
-            let depth = 0, inStr = false, argStart = cursor + 1, emitted = false;
+            let depth = 0, bracketDepth = 0, inStr = false, argStart = cursor + 1, emitted = false;
             const positionalArgs: [number, number][] = [];
             const collectArg = (from: number, to: number) => {
               let s = from, e = to;
@@ -178,9 +180,12 @@ function quoteSource(text: string, start: number, literalMath = false, file = ''
               if (inStr) {
                 if (ch === '\\') k++;
                 else if (ch === '"') inStr = false;
-              } else if (ch === '"') inStr = true;
-              else if (ch === '(' || ch === '[' || ch === '{') depth++;
-              else if ((ch === ')' || ch === ']' || ch === '}') && depth > 0) depth--;
+              } else if (ch === '\\') k++;
+              else if (ch === '[') { bracketDepth++; depth++; }
+              else if (ch === ']') { if (bracketDepth > 0) bracketDepth--; if (depth > 0) depth--; }
+              else if (ch === '"' && bracketDepth === 0) inStr = true;
+              else if (ch === '(' || ch === '{') depth++;
+              else if ((ch === ')' || ch === '}') && depth > 0) depth--;
               else if (ch === ',' && depth === 0) {
                 collectArg(argStart, k);
                 argStart = k + 1;
@@ -402,13 +407,15 @@ function normalizedIndex(text: string) {
   return { normalized, starts, ends };
 }
 
-function unitProposedContext(unit: NoteUnit, fileUnits: NoteUnit[] = [unit]): { text: string; span: [number, number] } | null {
+function unitProposedContext(unit: NoteUnit, fileUnits: NoteUnit[] = [unit], allowZeroWidth = false): { text: string; span: [number, number]; proposedStart: number } | null {
   if (unit.new_context && unit.text_ops?.length) {
     const first = unit.text_ops[0][3] - unit.new_context.start;
     const last = unit.text_ops.at(-1)![4] - unit.new_context.start;
-    if (first >= 0 && last > first && last <= unit.new_context.text.length) return { text: unit.new_context.text, span: [first, last] };
+    if (first >= 0 && (allowZeroWidth ? last >= first : last > first) && last <= unit.new_context.text.length) {
+      return { text: unit.new_context.text, span: [first, last], proposedStart: unit.new_context.start };
+    }
   }
-  if (!unit.old_context || !unit.text_ops?.length || unit.truncated || !unit.new_text) return null;
+  if (!unit.old_context || !unit.text_ops?.length || unit.truncated || (!allowZeroWidth && !unit.new_text)) return null;
   const { text: base, start } = unit.old_context, end = start + base.length;
   const spans = fileUnits
     .filter(other => other.text_ops?.length && !other.truncated)
@@ -434,7 +441,9 @@ function unitProposedContext(unit: NoteUnit, fileUnits: NoteUnit[] = [unit]): { 
     cursor = item.b;
   }
   proposed += base.slice(cursor - start);
-  return target && target[1] > target[0] ? { text: proposed, span: target } : null;
+  return target && (allowZeroWidth ? target[1] >= target[0] : target[1] > target[0])
+    ? { text: proposed, span: target, proposedStart: unit.text_ops[0][3] - target[0] }
+    : null;
 }
 
 function unitOriginalContext(unit: NoteUnit): { text: string; span: [number, number] } | null {
@@ -464,14 +473,14 @@ function snippetOverlapsSpan(haystack: string, span: [number, number], needle: s
   return false;
 }
 
-function matchSnippetInUnits(units: NoteUnit[], snippet: string, side: 'new' | 'old', allowShortMulti = false): string[] {
+function matchSnippetInUnits(units: NoteUnit[], snippet: string, side: 'new' | 'old', allowShortMulti = false, fileUnits: NoteUnit[] = units): string[] {
   const trimmed = snippet.trim();
   if (!trimmed) return [];
   const norm = normalize(trimmed);
   const direct = (unit: NoteUnit) => side === 'new' ? unit.new_text : unit.old_text;
   const candidates = units.filter(unit => Boolean(direct(unit)));
   if (!candidates.length) return [];
-  const contextOf = (unit: NoteUnit) => side === 'new' ? unitProposedContext(unit, units) : unitOriginalContext(unit);
+  const contextOf = (unit: NoteUnit) => side === 'new' ? unitProposedContext(unit, fileUnits) : unitOriginalContext(unit);
   const exactDirect = candidates.filter(unit => {
     const body = direct(unit);
     if (body.includes(trimmed)) return true;
@@ -515,9 +524,21 @@ export function matchDeclaredEdits(edits: DeclaredNoteLinkEdit[] | undefined, de
   for (const edit of edits) {
     const inFile = changed.filter(unit => unit.file === edit.file);
     if (!inFile.length) continue;
+    // When exact baseline character offsets are available for the same baseline file
+    // (e.g. from single-note collaboration diffs), restrict candidates to units whose
+    // original-file text_ops overlap that exact range so identical replacements in
+    // separate paragraphs never cross-link.
+    let pool = inFile;
+    const sameBaseline = inFile.every(unit => !edit.baseHash || !unit.old_context?.source_hash || unit.old_context.source_hash === edit.baseHash);
+    if (edit.oldRange && sameBaseline && inFile.some(unit => unit.text_ops?.length)) {
+      const [ra, rb] = edit.oldRange;
+      pool = inFile.filter(unit => unit.text_ops?.some(([, a, b]) =>
+        ra === rb ? (a <= ra && ra <= b) : a === b ? (a >= ra && a <= rb) : (b > ra && a < rb)));
+      if (!pool.length) continue;
+    }
     const hasBoth = Boolean(edit.text && edit.removed);
-    const rawNew = edit.text ? matchSnippetInUnits(inFile, edit.text, 'new', hasBoth) : [];
-    const rawOld = edit.removed ? matchSnippetInUnits(inFile, edit.removed, 'old', hasBoth) : [];
+    const rawNew = edit.text ? matchSnippetInUnits(pool, edit.text, 'new', hasBoth, inFile) : [];
+    const rawOld = edit.removed ? matchSnippetInUnits(pool, edit.removed, 'old', hasBoth, inFile) : [];
     let picked: string[];
     if (rawNew.length && rawOld.length) {
       const oldSet = new Set(rawOld);
@@ -552,31 +573,21 @@ export function matchOptionEdits(options: PreparedNoteOptions[] | undefined, not
       if (!inFile.length) continue;
       const diffs = textEdits(find, replace);
       if (!diffs.length) continue;
-      const fileOps = inFile.flatMap(unit => unit.text_ops || []);
-      const deltaBefore = (oldStart: number) => {
-        let delta = 0;
-        for (const [, a, b, c, d] of fileOps) {
-          if (b <= oldStart) delta += (d - c) - (b - a);
-        }
-        return delta;
-      };
-      const contextGroups = new Map<string, { start: number; text: string; members: { id: string; span: [number, number] }[] }>();
+      const contextGroups = new Map<string, { proposedStart: number; text: string; members: { id: string; span: [number, number] }[] }>();
       const contextless: NoteUnit[] = [];
       for (const unit of inFile) {
-        const ctx = unitProposedContext(unit, inFile);
+        const ctx = unitProposedContext(unit, inFile, true);
         if (!ctx) { contextless.push(unit); continue; }
-        const start = unit.old_context?.start ?? 0;
-        const key = `${start}\0${ctx.text}`;
+        const key = `${ctx.proposedStart}\0${ctx.text}`;
         let group = contextGroups.get(key);
-        if (!group) { group = { start, text: ctx.text, members: [] }; contextGroups.set(key, group); }
+        if (!group) { group = { proposedStart: ctx.proposedStart, text: ctx.text, members: [] }; contextGroups.set(key, group); }
         group.members.push({ id: unit.id, span: ctx.span });
       }
-      // Deduplicate occurrences across overlapping bounded source excerpts by proposed file offset.
+      // Deduplicate occurrences across overlapping bounded source excerpts by exact proposed file offset.
       const hitsByFilePos = new Map<number, { members: { id: string; span: [number, number] }[]; pos: number }[]>();
       for (const group of contextGroups.values()) {
-        const baseFileOffset = group.start + deltaBefore(group.start);
         for (let pos = group.text.indexOf(find); pos >= 0; pos = group.text.indexOf(find, pos + 1)) {
-          const filePos = baseFileOffset + pos;
+          const filePos = group.proposedStart + pos;
           let list = hitsByFilePos.get(filePos);
           if (!list) { list = []; hitsByFilePos.set(filePos, list); }
           list.push({ members: group.members, pos });

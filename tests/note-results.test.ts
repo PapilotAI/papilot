@@ -2,7 +2,9 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { matchDeclaredEdits, matchNoteChanges, matchOptionEdits, notesForRejection, taskNoteResults, type NoteRound } from '../src/server/note-results.ts';
+import { declaredLinksFromDiff } from '../src/server/note-links.ts';
 import { rebaseNoteOptions } from '../src/server/note-options.ts';
+import { preparedOptionEdits } from '../src/server/prepared-note-options.ts';
 import { noteAnchor, reviewNotesInstructions } from '../src/notes.ts';
 import type { NoteSummary, Run, Task, TimelineItem } from '../src/shared.ts';
 import type { ReviewClient } from '../src/server/review.ts';
@@ -667,6 +669,8 @@ test('quoteSource handles Markdown currency, math without PDF strips, code spans
   assert.equal(checkNoPdf('paper.typ', 'Our #text(fill: red, "fast") model is red.\n', 'Our #text(fill: red, "fast") model is blue.\n', 'red').length, 1);
   assert.equal(checkNoPdf('paper.typ', 'Our #text(fill: red, "fast") model is reliable.\n', 'Our #text(fill: red, "efficient") model is reliable.\n', 'fast').length, 1);
   assert.equal(checkNoPdf('paper.typ', 'Our #text(fill: red, "fast (initially") method is good.\n', 'Our #text(fill: red, "efficient (initially") method is good.\n', 'fast').length, 1);
+  // Typst content blocks containing literal double quotes (e.g. inches) must not start string literals.
+  assert.equal(checkNoPdf('paper.typ', 'The #text([5" screen]) is fast.\n', 'The #text([5" screen]) is efficient.\n', 'fast').length, 1);
   // LaTeX \url with percent-encoding (%20) must not truncate subsequent prose on the same line.
   assert.equal(checkNoPdf('main.tex', 'The \\url{https://example.org/a%20b} result is fast.\n', 'The \\url{https://example.org/a%20b} result is slow.\n', 'fast').length, 1);
 });
@@ -728,6 +732,48 @@ test('matchDeclaredEdits intersects text+removed and prevents .bib reverse-conta
     loose: [{ kind: 'change', units: ['n1'] }, { kind: 'change', units: ['n2'] }, { kind: 'change', units: ['n3'] }],
   };
   assert.deepEqual([...matchDeclaredEdits([{ file: 'main.tex', removed: '12', text: '15' }], numericRound)], ['n1']);
+
+  // Independent collaboration workers making identical replacements in long or identical paragraphs must not cross-link
+  // (both in Round 1 via exact baseline offsets and in Round 2 when an earlier edit shifted the file baseline).
+  const benchBase = 'For the first benchmark, the proposed approach is consistently slow.\n\nFor the second benchmark, the proposed approach is consistently slow.\n';
+  const benchW1 = 'For the first benchmark, the proposed approach is consistently efficient.\n\nFor the second benchmark, the proposed approach is consistently slow.\n';
+  const benchW2 = 'For the first benchmark, the proposed approach is consistently slow.\n\nFor the second benchmark, the proposed approach is consistently efficient.\n';
+  const benchCombined = 'For the first benchmark, the proposed approach is consistently efficient.\n\nFor the second benchmark, the proposed approach is consistently efficient.\n';
+  const benchRepo = { changedFiles: () => ['main.tex'], blobs: (rev: string) => ({ 'main.tex': Buffer.from(rev === 'old' ? benchBase : benchCombined) }) } as unknown as Parameters<typeof diffUnits>[0];
+  const benchHash = createHash('sha256').update(benchBase, 'utf8').digest('hex');
+  const benchUnits = diffUnits(benchRepo, 'old', 'new').map(u => ({ ...u, old_context: { text: benchBase, start: 0, source_hash: benchHash } }));
+  const benchRound: NoteRound = { round: 1, units: benchUnits, sections: [], loose: benchUnits.map(u => ({ kind: 'change', units: [u.id] })) };
+  const link1 = declaredLinksFromDiff(1, { 'main.tex': benchBase }, { 'main.tex': benchW1 })[0];
+  const link2 = declaredLinksFromDiff(2, { 'main.tex': benchBase }, { 'main.tex': benchW2 })[0];
+  assert.deepEqual([...matchDeclaredEdits(link1.edits, benchRound)], [benchUnits[0].id]);
+  assert.deepEqual([...matchDeclaredEdits(link2.edits, benchRound)], [benchUnits[1].id]);
+
+  // Even when two paragraphs are 100% identical strings, oldRange + baseHash keeps independent workers isolated.
+  const twinBase = 'The model is slow.\n\nThe model is slow.\n';
+  const twinW1 = 'The model is efficient.\n\nThe model is slow.\n';
+  const twinW2 = 'The model is slow.\n\nThe model is efficient.\n';
+  const twinCombined = 'The model is efficient.\n\nThe model is efficient.\n';
+  const twinRepo = { changedFiles: () => ['main.tex'], blobs: (rev: string) => ({ 'main.tex': Buffer.from(rev === 'old' ? twinBase : twinCombined) }) } as unknown as Parameters<typeof diffUnits>[0];
+  const twinHash = createHash('sha256').update(twinBase, 'utf8').digest('hex');
+  const twinUnits = diffUnits(twinRepo, 'old', 'new').map(u => ({ ...u, old_context: { text: twinBase, start: 0, source_hash: twinHash } }));
+  const twinRound: NoteRound = { round: 1, units: twinUnits, sections: [], loose: twinUnits.map(u => ({ kind: 'change', units: [u.id] })) };
+  const twinLink1 = declaredLinksFromDiff(1, { 'main.tex': twinBase }, { 'main.tex': twinW1 })[0];
+  const twinLink2 = declaredLinksFromDiff(2, { 'main.tex': twinBase }, { 'main.tex': twinW2 })[0];
+  assert.deepEqual([...matchDeclaredEdits(twinLink1.edits, twinRound)], [twinUnits[0].id]);
+  assert.deepEqual([...matchDeclaredEdits(twinLink2.edits, twinRound)], [twinUnits[1].id]);
+
+  // Round 2 shifted baseline (source_hash differs from worker baseHash): oldRange is not misapplied, and unique snippets still isolate notes.
+  const r0Base = 'Background.\n\n' + benchBase;
+  const r2Combined = 'Abstract.\nBackground.\n\n' + benchCombined;
+  const r2Repo = { changedFiles: () => ['main.tex'], blobs: (rev: string) => ({ 'main.tex': Buffer.from(rev === 'old' ? r0Base : r2Combined) }) } as unknown as Parameters<typeof diffUnits>[0];
+  const r0Hash = createHash('sha256').update(r0Base, 'utf8').digest('hex');
+  const r2Units = diffUnits(r2Repo, 'old', 'new').map(u => ({ ...u, old_context: { text: r0Base, start: 0, source_hash: r0Hash } }));
+  const r2Round: NoteRound = { round: 2, units: r2Units, sections: [], loose: r2Units.map(u => ({ kind: 'change', units: [u.id] })) };
+  const r1Start = 'Abstract.\nBackground.\n\n' + benchBase;
+  const r2Link1 = declaredLinksFromDiff(1, { 'main.tex': r1Start }, { 'main.tex': 'Abstract.\nBackground.\n\n' + benchW1 })[0];
+  const r2Link2 = declaredLinksFromDiff(2, { 'main.tex': r1Start }, { 'main.tex': 'Abstract.\nBackground.\n\n' + benchW2 })[0];
+  assert.deepEqual([...matchDeclaredEdits(r2Link1.edits, r2Round)], [r2Units[1].id]);
+  assert.deepEqual([...matchDeclaredEdits(r2Link2.edits, r2Round)], [r2Units[2].id]);
 });
 
 test('matchOptionEdits locates complete find string uniquely and rebaseNoteOptions maps carried units by unique hash', () => {
@@ -789,6 +835,39 @@ test('matchOptionEdits locates complete find string uniquely and rebaseNoteOptio
     options: [{ label: 'Quick', reason: 'Shorter.', edits: [{ file: 'main.tex', find: 'The model is efficient.', replace: 'The model is quick.' }] }],
   }], 1, longRound);
   assert.deepEqual([...dedupMatched], [longUnits[0].id]);
+
+  // Insertions at offset 0 (excerpt boundary) must not double-count deltas during occurrence deduplication.
+  const boundaryBefore = 'Background.\n' + 'a'.repeat(1300) + '\nThe model is slow.\n' + 'b'.repeat(1150) + '\nThe end is fine.\n';
+  const boundaryAfter = 'Abstract.\nBackground.\n' + 'a'.repeat(1300) + '\nThe model is efficient.\n' + 'b'.repeat(1150) + '\nThe end is excellent.\n';
+  const boundaryRepo = { changedFiles: () => ['main.tex'], blobs: (rev: string) => ({ 'main.tex': Buffer.from(rev === 'old' ? boundaryBefore : boundaryAfter) }) } as unknown as Parameters<typeof diffUnits>[0];
+  const boundaryUnits = diffUnits(boundaryRepo, 'old', 'new').map(u => {
+    const start = Math.max(0, (u.text_ops?.[0]?.[1] ?? 0) - 2000);
+    const end = (u.text_ops?.at(-1)?.[2] ?? 0) + 2000;
+    return { ...u, old_context: { text: boundaryBefore.slice(start, end), start } };
+  });
+  const boundaryRound: NoteRound = { round: 1, units: boundaryUnits, sections: [], loose: boundaryUnits.map(u => ({ kind: 'change', units: [u.id] })) };
+  const boundaryMatched = matchOptionEdits([{
+    note: 1,
+    current: { label: 'Initial', reason: '' },
+    options: [{ label: 'Rapid', reason: 'Concise.', edits: [{ file: 'main.tex', find: 'The model is efficient.', replace: 'The model is rapid.' }] }],
+  }], 1, boundaryRound);
+  assert.deepEqual([...boundaryMatched], [boundaryUnits[1].id]);
+
+  // Prepared alternatives that re-insert at a pure deletion unit must include that deletion unit so preparedOptionEdits succeeds.
+  const delBefore = 'The model is very fast and stable.\n';
+  const delAfter = 'The model is fast and reliable.\n';
+  const delRepo = { changedFiles: () => ['main.tex'], blobs: (rev: string) => ({ 'main.tex': Buffer.from(rev === 'old' ? delBefore : delAfter) }) } as unknown as Parameters<typeof diffUnits>[0];
+  const delUnits = diffUnits(delRepo, 'old', 'new').map(u => ({ ...u, old_context: { text: delBefore, start: 0 } }));
+  const delRound: NoteRound = { round: 1, units: delUnits, sections: [], loose: delUnits.map(u => ({ kind: 'change', units: [u.id] })) };
+  const delOption = {
+    label: 'Balanced',
+    reason: 'Keep qualifier.',
+    edits: [{ file: 'main.tex', find: 'The model is fast and reliable.', replace: 'The model is quite fast and robust.' }],
+  };
+  const delMatched = matchOptionEdits([{ note: 1, current: { label: 'Initial', reason: '' }, options: [delOption] }], 1, delRound);
+  assert.deepEqual([...delMatched], delUnits.map(u => u.id));
+  const projected = preparedOptionEdits(delOption, delUnits.filter(u => delMatched.has(u.id)), new Map([['main.tex', delAfter]]), delUnits);
+  assert.equal(projected.length, 2);
 
   // rebaseNoteOptions maps carried units by unique hash even with short (<8 char) surroundings.
   const prevUnits: NoteRound['units'] = [{

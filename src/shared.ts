@@ -203,7 +203,7 @@ export const MAX_NOTE_ALTERNATIVES = 6;
 // Prepared by the editing agent or collaboration race in the same turn, before review-unit IDs exist.
 export interface PreparedNoteOptions { note: number; current: { label: string; reason: string; meta?: NoteOptionMeta }; options: { label: string; reason: string; meta?: NoteOptionMeta; edits: { file: string; find: string; replace: string }[] }[] }
 // Declared by the editing agent (or collaboration worker) in the same turn to link edits to numbered notes.
-export interface DeclaredNoteLinkEdit { file: string; text?: string; removed?: string }
+export interface DeclaredNoteLinkEdit { file: string; text?: string; removed?: string; oldRange?: [number, number]; baseHash?: string }
 export interface DeclaredNoteLink { note: number; edits: DeclaredNoteLinkEdit[] }
 export interface NoteOptions { noteReturn?: NoteReturnState & { annotation?: Annotation; moved?: boolean }; before?: Record<string, string>; round: number; key: string; options: NoteOption[]; selected?: string; locked?: string; comparisonKey?: string }
 export interface CollaborationDispatchWorker {
