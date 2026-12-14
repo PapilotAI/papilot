@@ -4111,4 +4111,70 @@ test('Pass 17 regressions: multi-hunk bib refinement, @string macros, and unchan
       `${label}: explicit edit must match c001`,
     );
   }
+
+  // Pass 33 Findings 1 & 2: Percent-encoded `%` inside a preceding same-line entry's URL must not
+  // hide subsequent entries on that line, and deleting/inserting a neighbor entry next to an
+  // unchanged `@string` macro (or header comment + macro) must not reattribute the macro's Round 1 edit.
+  for (const [label, bText, r1Text, r2Text, explicitText, expectWorkerMatches, expectExplicitMatches] of [
+    [
+      'bib-percent-url-sameline-reorder',
+      '@book{a,url={https://example.org/a%20b}} @article{b,title={Old},year={2020}}\n',
+      '@book{a,url={https://example.org/a%20b}} @article{b,title={New},year={2020}}\n',
+      '@book{a,url={https://example.org/a%20b}} @article{b,year={2020},title={New}}\n',
+      'title={New}',
+      [],
+      [],
+    ],
+    [
+      'bib-neighbor-delete-unchanged-macro',
+      '@string{x="Old"} @article{b,title=x}\n',
+      '@book{a,title={Same}} @string{x="New"} @article{b,title=x}\n',
+      '@string{x="New"} @article{b,title=x}\n',
+      '@string{x="New"}',
+      [],
+      [],
+    ],
+    [
+      'bib-comment-neighbor-delete-unchanged-macro',
+      '% hdr\n@string{x="Old"}\n@article{b,title=x}\n',
+      '% hdr\n@book{a,title={Same}}\n@string{x="New"}\n@article{b,title=x}\n',
+      '% hdr\n@string{x="New"}\n@article{b,title=x}\n',
+      '@string{x="New"}',
+      [],
+      [],
+    ],
+    [
+      'bib-neighbor-delete-plus-macro-edit',
+      '@string{x="Base"} @article{b,title=x}\n',
+      '@book{a,title={Same}} @string{x="Old"} @article{b,title=x}\n',
+      '@string{x="New"} @article{b,title=x}\n',
+      '@string{x="New"}',
+      ['c001'],
+      ['c001'],
+    ],
+  ] as const) {
+    const file = 'refs.bib';
+    const repo = {
+      changedFiles: () => [file],
+      blobs: (rev: string) => ({ [file]: Buffer.from(rev === 'old' ? bText : r2Text) }),
+    } as unknown as Parameters<typeof diffUnits>[0];
+    const units = diffUnits(repo, 'old', 'new');
+    const round2: NoteRound = { round: 2, before: `p33-${label}-1`, after: `p33-${label}-2`, units, sections: [], loose: units.map(u => ({ kind: 'change', units: [u.id] })) };
+    const worker = declaredLinksFromDiff(1, { [file]: r1Text }, { [file]: r2Text })[0]?.edits ?? [];
+    const ctx = {
+      baselineFiles: new Map([[file, bText]]),
+      turnInputFiles: new Map([[file, r1Text]]),
+      shiftedInputFiles: new Set([file]),
+    };
+    assert.deepEqual(
+      [...matchDeclaredEdits(worker, round2, new Map([[file, r2Text]]), ctx)],
+      [...expectWorkerMatches],
+      `${label}: worker attribution mismatch`,
+    );
+    assert.deepEqual(
+      [...matchDeclaredEdits([{ file, text: explicitText }], round2, new Map([[file, r2Text]]), ctx)],
+      [...expectExplicitMatches],
+      `${label}: explicit attribution mismatch`,
+    );
+  }
 });

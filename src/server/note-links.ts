@@ -463,45 +463,48 @@ function tokenizeBibChunks(text: string): BibChunk[] {
   return out;
 }
 
+function scanBalancedBibBlock(text: string, openPos: number, open: string, close: string, limit: number): number {
+  let depth = 1;
+  let braceDepth = 0;
+  let inQuote = false;
+  let quoteDepth = 0;
+  for (let k = openPos + 1; k < limit; k++) {
+    const ch = text[k];
+    if (inQuote) {
+      if (ch === '{') quoteDepth++;
+      else if (ch === '}' && quoteDepth > 0) quoteDepth--;
+      else if (ch === '"' && quoteDepth === 0) inQuote = false;
+      continue;
+    }
+    if (open === '(' && braceDepth > 0) {
+      if (ch === '{') braceDepth++;
+      else if (ch === '}') braceDepth--;
+      continue;
+    }
+    if (ch === '"' && depth === 1) { inQuote = true; quoteDepth = 0; continue; }
+    if (ch === '%' && depth === 1) {
+      while (k < limit && text[k] !== '\n') k++;
+      continue;
+    }
+    if (open === '(' && ch === '{') { braceDepth++; continue; }
+    if (ch === open) depth++;
+    else if (ch === close && --depth === 0) return k + 1;
+  }
+  return limit;
+}
+
 /** Locate exact BibTeX entry character spans inside a line range when multiple entries
  *  or trailing `@string`/`@comment`/`@preamble` directives share a physical line. */
 export function sameLineBibEntryRanges(text: string, rangeStart: number, rangeEnd: number): { key: string; start: number; end: number }[] {
   const out: { key: string; start: number; end: number }[] = [];
-  const scanBalancedEntry = (openPos: number, open: string, close: string): number => {
-    let depth = 1;
-    let braceDepth = 0;
-    let inQuote = false;
-    let quoteDepth = 0;
-    for (let k = openPos + 1; k < rangeEnd; k++) {
-      const ch = text[k];
-      if (inQuote) {
-        if (ch === '{') quoteDepth++;
-        else if (ch === '}' && quoteDepth > 0) quoteDepth--;
-        else if (ch === '"' && quoteDepth === 0) inQuote = false;
-        continue;
-      }
-      if (open === '(' && braceDepth > 0) {
-        if (ch === '{') braceDepth++;
-        else if (ch === '}') braceDepth--;
-        continue;
-      }
-      if (ch === '"' && depth === 1) { inQuote = true; quoteDepth = 0; continue; }
-      if (ch === '%' && depth === 1) {
-        while (k < rangeEnd && text[k] !== '\n') k++;
-        continue;
-      }
-      if (open === '(' && ch === '{') { braceDepth++; continue; }
-      if (ch === open) depth++;
-      else if (ch === close && --depth === 0) return k + 1;
-    }
-    return rangeEnd;
-  };
   let at = rangeStart;
   while (at < rangeEnd) {
     const sign = text.indexOf('@', at);
     if (sign < 0 || sign >= rangeEnd) break;
     const lineStart = text.lastIndexOf('\n', sign - 1) + 1;
-    if (text.slice(Math.max(rangeStart, lineStart), sign).includes('%')) {
+    // Check only unconsumed text since the previous balanced entry so `%` inside an
+    // earlier entry's braced URL (e.g. `a%20b`) never hides a following entry on the same line.
+    if (text.slice(Math.max(at, lineStart), sign).includes('%')) {
       const nl = text.indexOf('\n', sign);
       at = nl < 0 || nl >= rangeEnd ? rangeEnd : nl + 1;
       continue;
@@ -512,7 +515,7 @@ export function sameLineBibEntryRanges(text: string, rangeStart: number, rangeEn
     const open = header[2];
     const close = open === '{' ? '}' : ')';
     const openPos = sign + header[0].length - 1;
-    const entryEnd = scanBalancedEntry(openPos, open, close);
+    const entryEnd = scanBalancedBibBlock(text, openPos, open, close, rangeEnd);
     if (type !== 'comment' && type !== 'preamble' && type !== 'string') {
       const keyMatch = /^\s*([^,\s})]+)/.exec(text.slice(openPos + 1, entryEnd));
       if (keyMatch) out.push({ key: keyMatch[1], start: sign, end: entryEnd });
@@ -789,24 +792,11 @@ export function refineBibReplaceOp(file: string, oldSlice: string, newSlice: str
       out.push(['replace', oldBase + oa, oldBase + ob, newBase + na, newBase + nb]);
     }
   };
-  if (!oldSpans.length && newSpans.length) {
-    emitSegment(0, oldSlice.length, 0, newSpans[0].start, true);
-    emitSegment(oldSlice.length, oldSlice.length, newSpans[0].start, newSlice.length, false);
-    return out;
-  }
-  if (oldSpans.length && !newSpans.length) {
-    emitSegment(0, oldSpans[0].start, 0, newSlice.length, true);
-    emitSegment(oldSpans[0].start, oldSlice.length, newSlice.length, newSlice.length, false);
-    return out;
-  }
-  // Refine any leading partial-entry prefix before the first entry header on either side
-  // so unchanged fields in entry `a`'s tail are never absorbed into an adjacent entry insert.
-  let oPos = oldSpans[0].start, nPos = newSpans[0].start;
-  if (oPos > 0 || nPos > 0) emitSegment(0, oPos, 0, nPos, true);
-  // Check whether complete entries were reordered (e.g. `[a, b]` -> `[b, a]`): if more
-  // entries pair by key order-independently than order-preserving LCS aligns, and no
-  // non-whitespace gap text exists between/after entries, diff each entry by key so
-  // unchanged moved entries emit zero ops.
+  // Pair complete entries by key (preferring order-independent matching when entries were
+  // reordered) and diff all non-entry gaps (leading partial-entry prefixes, `@string`/`@comment`/
+  // `@preamble` directives, standalone comments) independently so neighboring entry additions,
+  // deletions, or reorderings never emit spurious edits for unchanged macros or prefixes.
+  const isBibFile = /\.bib$/i.test(file);
   const keyOps = opcodes(oldKeys, newKeys);
   const orderedEntryMatches = keyOps.reduce((sum, [tag, i1, i2]) => sum + (tag === 'equal' ? i2 - i1 : 0), 0);
   const newEntryBuckets = new Map<string, typeof newSpans>();
@@ -815,92 +805,129 @@ export function refineBibReplaceOp(file: string, oldSlice: string, newSlice: str
     list.push(ne);
     newEntryBuckets.set(ne.key, list);
   }
-  const matchedOldEntry = new Map<typeof oldSpans[number], typeof newSpans[number]>();
-  const matchedNewEntries = new Set<typeof newSpans[number]>();
+  const unorderedOldEntry = new Map<typeof oldSpans[number], typeof newSpans[number]>();
+  const unorderedNewEntries = new Set<typeof newSpans[number]>();
   for (const oe of oldSpans) {
     const bucket = newEntryBuckets.get(oe.key);
     if (bucket?.length) {
       const ne = bucket.shift()!;
+      unorderedOldEntry.set(oe, ne);
+      unorderedNewEntries.add(ne);
+    }
+  }
+  const matchedOldEntry = new Map<typeof oldSpans[number], typeof newSpans[number]>();
+  const matchedNewEntries = new Set<typeof newSpans[number]>();
+  if (unorderedOldEntry.size > orderedEntryMatches) {
+    for (const [oe, ne] of unorderedOldEntry) {
       matchedOldEntry.set(oe, ne);
       matchedNewEntries.add(ne);
     }
+  } else {
+    for (const [tag, i1, i2, j1] of keyOps) {
+      if (tag !== 'equal') continue;
+      for (let k = 0; k < i2 - i1; k++) {
+        matchedOldEntry.set(oldSpans[i1 + k], newSpans[j1 + k]);
+        matchedNewEntries.add(newSpans[j1 + k]);
+      }
+    }
   }
+  const gapItemsInRange = (text: string, rangeStart: number, rangeEnd: number): { text: string; start: number; end: number }[] => {
+    const items: { text: string; start: number; end: number }[] = [];
+    const flushPlain = (pStart: number, pEnd: number) => {
+      const raw = text.slice(pStart, pEnd);
+      const lead = raw.length - raw.trimStart().length;
+      const trimmed = raw.trim();
+      if (!trimmed) return;
+      items.push({ text: trimmed, start: pStart + lead, end: pStart + lead + trimmed.length });
+    };
+    let pos = rangeStart;
+    let plainStart = -1;
+    while (pos < rangeEnd) {
+      if (/\s/.test(text[pos])) { pos++; continue; }
+      const lineStart = text.lastIndexOf('\n', pos - 1) + 1;
+      const atLineStart = !/\S/.test(text.slice(Math.max(rangeStart, lineStart), pos));
+      if (atLineStart && (text[pos] === '#' || (isBibFile && text[pos] === '%'))) {
+        if (plainStart >= 0) { flushPlain(plainStart, pos); plainStart = -1; }
+        let lineEnd = text.indexOf('\n', pos);
+        if (lineEnd < 0 || lineEnd > rangeEnd) lineEnd = rangeEnd;
+        flushPlain(pos, lineEnd);
+        pos = lineEnd < rangeEnd ? lineEnd + 1 : rangeEnd;
+        continue;
+      }
+      if (isBibFile && text[pos] === '@') {
+        const m = /^@(?:string|comment|preamble)\s*([{(])/i.exec(text.slice(pos, rangeEnd));
+        if (m) {
+          if (plainStart >= 0) { flushPlain(plainStart, pos); plainStart = -1; }
+          const open = m[1];
+          const close = open === '{' ? '}' : ')';
+          const end = scanBalancedBibBlock(text, pos + m[0].length - 1, open, close, rangeEnd);
+          flushPlain(pos, end);
+          pos = end;
+          continue;
+        }
+      }
+      if (plainStart < 0) plainStart = pos;
+      let nextEnd = pos + 1;
+      while (nextEnd < rangeEnd && text[nextEnd] !== '\n') {
+        if (isBibFile && text[nextEnd] === '@' && /^@(?:string|comment|preamble)\s*[{(]/i.test(text.slice(nextEnd, rangeEnd))) break;
+        nextEnd++;
+      }
+      pos = nextEnd < rangeEnd && text[nextEnd] === '\n' ? nextEnd + 1 : nextEnd;
+    }
+    if (plainStart >= 0) flushPlain(plainStart, rangeEnd);
+    return items;
+  };
   const nonEmptyGaps = (text: string, spans: typeof oldSpans) => {
     const gaps: { text: string; start: number; end: number }[] = [];
-    let pos = spans[0].start;
+    let pos = 0;
     for (const sp of spans) {
-      const slice = text.slice(pos, sp.start);
-      if (/\S/.test(slice)) gaps.push({ text: slice.trim(), start: pos, end: sp.start });
+      if (sp.start > pos) gaps.push(...gapItemsInRange(text, pos, sp.start));
       pos = sp.end;
     }
-    const tail = text.slice(pos);
-    if (/\S/.test(tail)) gaps.push({ text: tail.trim(), start: pos, end: text.length });
+    if (pos < text.length) gaps.push(...gapItemsInRange(text, pos, text.length));
     return gaps;
   };
-  if (matchedOldEntry.size > orderedEntryMatches) {
-    for (let idx = 0; idx < oldSpans.length; idx++) {
-      const oe = oldSpans[idx];
-      const ne = matchedOldEntry.get(oe);
-      if (ne) {
-        if (oldSlice.slice(oe.start, oe.end).trimEnd() !== newSlice.slice(ne.start, ne.end).trimEnd()) {
-          emitSegment(oe.start, oe.end, ne.start, ne.end, true);
-        }
-      } else {
-        const prevM = oldSpans.slice(0, idx).reverse().find(e => matchedOldEntry.has(e));
-        const nextM = oldSpans.slice(idx + 1).find(e => matchedOldEntry.has(e));
-        const nx = prevM ? matchedOldEntry.get(prevM)!.end : nextM ? matchedOldEntry.get(nextM)!.start : newSpans[0].start;
-        out.push(['delete', oldBase + oe.start, oldBase + oe.end, newBase + nx, newBase + nx]);
-      }
-    }
-    for (let idx = 0; idx < newSpans.length; idx++) {
-      const ne = newSpans[idx];
-      if (matchedNewEntries.has(ne)) continue;
-      const oldByNew = (target: typeof newSpans[number]) => oldSpans.find(e => matchedOldEntry.get(e) === target);
-      const prevM = newSpans.slice(0, idx).reverse().find(e => matchedNewEntries.has(e));
-      const nextM = newSpans.slice(idx + 1).find(e => matchedNewEntries.has(e));
-      const oa = prevM ? oldByNew(prevM)!.end : nextM ? oldByNew(nextM)!.start : oldSpans[0].start;
-      out.push(['insert', oldBase + oa, oldBase + oa, newBase + ne.start, newBase + ne.end]);
-    }
-    // Diff non-whitespace gaps (e.g. `% section`, `@comment{...}`, `@string{...}`) separately,
-    // emitting one operation per disjoint gap so intervening matched entries are never absorbed.
-    const oldGaps = nonEmptyGaps(oldSlice, oldSpans);
-    const newGaps = nonEmptyGaps(newSlice, newSpans);
-    for (const [gtag, gi1, gi2, gj1, gj2] of opcodes(oldGaps.map(g => g.text), newGaps.map(g => g.text))) {
-      if (gtag === 'equal') continue;
-      const pairs = Math.min(gi2 - gi1, gj2 - gj1);
-      for (let k = 0; k < pairs; k++) {
-        emitSegment(oldGaps[gi1 + k].start, oldGaps[gi1 + k].end, newGaps[gj1 + k].start, newGaps[gj1 + k].end, false);
-      }
-      for (let k = gi1 + pairs; k < gi2; k++) {
-        const na = gj2 < newGaps.length ? newGaps[gj2].start : newSlice.length;
-        emitSegment(oldGaps[k].start, oldGaps[k].end, na, na, false);
-      }
-      for (let k = gj1 + pairs; k < gj2; k++) {
-        const oa = gi2 < oldGaps.length ? oldGaps[gi2].start : oldSlice.length;
-        emitSegment(oa, oa, newGaps[k].start, newGaps[k].end, false);
-      }
-    }
-    out.sort((a, b) => a[1] - b[1] || a[3] - b[3]);
-    return out;
-  }
-  for (const [tag, i1, i2, j1, j2] of keyOps) {
-    if (tag === 'equal') {
-      for (let k = 0; k < i2 - i1; k++) {
-        const oe = oldSpans[i1 + k], ne = newSpans[j1 + k];
-        emitSegment(oPos, oe.start, nPos, ne.start, false);
+  for (let idx = 0; idx < oldSpans.length; idx++) {
+    const oe = oldSpans[idx];
+    const ne = matchedOldEntry.get(oe);
+    if (ne) {
+      if (oldSlice.slice(oe.start, oe.end).trimEnd() !== newSlice.slice(ne.start, ne.end).trimEnd()) {
         emitSegment(oe.start, oe.end, ne.start, ne.end, true);
-        oPos = oe.end;
-        nPos = ne.end;
       }
     } else {
-      const oEnd = i2 > i1 ? oldSpans[i2 - 1].end : oPos;
-      const nEnd = j2 > j1 ? newSpans[j2 - 1].end : nPos;
-      emitSegment(oPos, oEnd, nPos, nEnd, false);
-      oPos = oEnd;
-      nPos = nEnd;
+      const prevM = oldSpans.slice(0, idx).reverse().find(e => matchedOldEntry.has(e));
+      const nextM = oldSpans.slice(idx + 1).find(e => matchedOldEntry.has(e));
+      const nx = prevM ? matchedOldEntry.get(prevM)!.end : nextM ? matchedOldEntry.get(nextM)!.start : (newSpans[0]?.start ?? newSlice.length);
+      out.push(['delete', oldBase + oe.start, oldBase + oe.end, newBase + nx, newBase + nx]);
     }
   }
-  emitSegment(oPos, oldSlice.length, nPos, newSlice.length, false);
+  for (let idx = 0; idx < newSpans.length; idx++) {
+    const ne = newSpans[idx];
+    if (matchedNewEntries.has(ne)) continue;
+    const oldByNew = (target: typeof newSpans[number]) => oldSpans.find(e => matchedOldEntry.get(e) === target);
+    const prevM = newSpans.slice(0, idx).reverse().find(e => matchedNewEntries.has(e));
+    const nextM = newSpans.slice(idx + 1).find(e => matchedNewEntries.has(e));
+    const oa = prevM ? oldByNew(prevM)!.end : nextM ? oldByNew(nextM)!.start : (oldSpans[0]?.start ?? oldSlice.length);
+    out.push(['insert', oldBase + oa, oldBase + oa, newBase + ne.start, newBase + ne.end]);
+  }
+  const oldGaps = nonEmptyGaps(oldSlice, oldSpans);
+  const newGaps = nonEmptyGaps(newSlice, newSpans);
+  for (const [gtag, gi1, gi2, gj1, gj2] of opcodes(oldGaps.map(g => g.text), newGaps.map(g => g.text))) {
+    if (gtag === 'equal') continue;
+    const pairs = Math.min(gi2 - gi1, gj2 - gj1);
+    for (let k = 0; k < pairs; k++) {
+      emitSegment(oldGaps[gi1 + k].start, oldGaps[gi1 + k].end, newGaps[gj1 + k].start, newGaps[gj1 + k].end, true);
+    }
+    for (let k = gi1 + pairs; k < gi2; k++) {
+      const na = gj2 < newGaps.length ? newGaps[gj2].start : newSlice.length;
+      emitSegment(oldGaps[k].start, oldGaps[k].end, na, na, false);
+    }
+    for (let k = gj1 + pairs; k < gj2; k++) {
+      const oa = gi2 < oldGaps.length ? oldGaps[gi2].start : oldSlice.length;
+      emitSegment(oa, oa, newGaps[k].start, newGaps[k].end, false);
+    }
+  }
+  out.sort((a, b) => a[1] - b[1] || a[3] - b[3]);
   return out;
 }
 
