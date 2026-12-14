@@ -7,6 +7,7 @@ import { taskRoute, type ReviewClient } from './review.ts';
 import type { Op } from '../../engine/src/types.ts';
 
 const execFileAsync = promisify(execFile);
+const isBibUnit = (unit: Pick<NoteUnit, 'file'>) => /\.(?:bib|ya?ml)$/i.test(unit.file);
 
 // Only the fields needed to trace notes; the review engine owns the full format.
 export interface NoteRound {
@@ -481,6 +482,7 @@ function snippetOccurrences(
   fileUnits: NoteUnit[] = units,
   span?: [number, number],
   allowReverse = true,
+  fullFileText?: string,
 ): SnippetMatches {
   const trimmed = snippet.trim();
   if (!trimmed) return { ids: [], occurrences: [] };
@@ -510,16 +512,39 @@ function snippetOccurrences(
   };
   const contextGroups = new Map<string, { baseStart: number; text: string; members: { id: string; span: [number, number] }[] }>();
   const contextless: NoteUnit[] = [];
-  for (const unit of fileUnits) {
-    const ctx = contextOf(unit);
-    if (!ctx) {
-      if (candidateIds.has(unit.id)) contextless.push(unit);
-      continue;
+  if (side === 'new' && fullFileText !== undefined && fileUnits.some(unit => Boolean(unit.text_ops?.length))) {
+    // When the complete proposed file is available, scan it as one full-file group
+    // so distant unchanged occurrences beyond the 2,000-character review excerpt
+    // still trigger ambiguity detection.
+    const members: { id: string; span: [number, number] }[] = [];
+    for (const unit of fileUnits) {
+      if (!candidateIds.has(unit.id)) continue;
+      const ops = unit.text_ops;
+      if (ops?.length) {
+        const first = ops[0][3], last = ops.at(-1)![4];
+        const matchesText = unit.truncated
+          ? fullFileText.slice(first, first + unit.new_text.length) === unit.new_text
+          : fullFileText.slice(first, last) === unit.new_text;
+        if (first >= 0 && last > first && last <= fullFileText.length && matchesText) {
+          members.push({ id: unit.id, span: [first, last] });
+          continue;
+        }
+      }
+      contextless.push(unit);
     }
-    const key = `${ctx.baseStart}\0${ctx.text}`;
-    let group = contextGroups.get(key);
-    if (!group) { group = { baseStart: ctx.baseStart, text: ctx.text, members: [] }; contextGroups.set(key, group); }
-    if (ctx.span) group.members.push({ id: unit.id, span: ctx.span });
+    contextGroups.set(`0\0${fullFileText}`, { baseStart: 0, text: fullFileText, members });
+  } else {
+    for (const unit of fileUnits) {
+      const ctx = contextOf(unit);
+      if (!ctx) {
+        if (candidateIds.has(unit.id)) contextless.push(unit);
+        continue;
+      }
+      const key = `${ctx.baseStart}\0${ctx.text}`;
+      let group = contextGroups.get(key);
+      if (!group) { group = { baseStart: ctx.baseStart, text: ctx.text, members: [] }; contextGroups.set(key, group); }
+      if (ctx.span) group.members.push({ id: unit.id, span: ctx.span });
+    }
   }
   const collectDirect = (fuzzy: boolean): SnippetMatches => {
     const byOccurrence = new Map<string, Set<string>>();
@@ -584,8 +609,10 @@ function snippetOccurrences(
     }
     return false;
   };
-  // Only fall back to reverse containment for context-less units (e.g. .bib) when no direct match exists.
-  const exactReverse = contextless.filter(unit => {
+  // Only fall back to reverse containment for non-bibliography context-less units when no direct match exists.
+  // Bibliography field units lack entry headers and cannot verify entry identity under reverse containment.
+  const reverseCandidates = contextless.filter(unit => !isBibUnit(unit));
+  const exactReverse = reverseCandidates.filter(unit => {
     const body = direct(unit).trim();
     return body.length >= 6 && reverseContains(trimmed, body, validSpan);
   });
@@ -593,7 +620,7 @@ function snippetOccurrences(
     return { ids: exactReverse.map(u => u.id), occurrences: exactReverse.map(u => new Set([u.id])) };
   }
   if (norm.length < 4) return { ids: [], occurrences: [] };
-  const normReverse = contextless.filter(unit => {
+  const normReverse = reverseCandidates.filter(unit => {
     const body = normalize(direct(unit));
     return body.length >= 8 && reverseContains(norm, body, normSpan);
   });
@@ -607,7 +634,11 @@ function isUnambiguousMatch(ids: string[], occurrences: Set<string>[]): boolean 
   return occurrences.length === 1 && ids.every(id => occurrences[0].has(id));
 }
 
-export function matchDeclaredEdits(edits: DeclaredNoteLinkEdit[] | undefined, detail: NoteRound): Set<string> {
+export function matchDeclaredEdits(
+  edits: DeclaredNoteLinkEdit[] | undefined,
+  detail: NoteRound,
+  proposedFiles?: ReadonlyMap<string, string>,
+): Set<string> {
   const matched = new Set<string>();
   if (!edits?.length) return matched;
   const changed = detail.units.filter(unit => unit.old_text !== unit.new_text);
@@ -628,7 +659,8 @@ export function matchDeclaredEdits(edits: DeclaredNoteLinkEdit[] | undefined, de
       if (!pool.length) continue;
     }
     const allowReverse = !edit.baseHash;
-    const rawNew = edit.text ? snippetOccurrences(pool, edit.text, 'new', inFile, edit.textSpan, allowReverse) : { ids: [], occurrences: [] };
+    const fullFileText = proposedFiles?.get(edit.file);
+    const rawNew = edit.text ? snippetOccurrences(pool, edit.text, 'new', inFile, edit.textSpan, allowReverse, fullFileText) : { ids: [], occurrences: [] };
     const rawOld = edit.removed && canUseRemoved ? snippetOccurrences(pool, edit.removed, 'old', inFile, edit.removedSpan, allowReverse) : { ids: [], occurrences: [] };
     let picked: string[] = [];
     if (rawNew.ids.length && rawOld.ids.length) {
@@ -925,16 +957,24 @@ export function matchOptionEdits(
     }
     if (!optionValid || !optionMatched.size) continue;
     if (existingIds?.size && ![...optionMatched].some(id => existingIds.has(id))) continue;
+    const candidateIds = existingIds?.size ? new Set([...existingIds, ...optionMatched]) : optionMatched;
+    const candidateUnits = changed.filter(unit => candidateIds.has(unit.id));
+    const candidateFileSet = new Set(candidateUnits.map(unit => unit.file));
+    // Every patch (including no-op `find === replace` patches) must target a file
+    // belonging to the candidate units — matching `savePreparedNoteOptions`, which
+    // only loads files from `context.units`.
+    if (!option.edits.every(edit => typeof edit.file === 'string' && candidateFileSet.has(edit.file))) continue;
     // When full proposed source blobs are available, run the exact `preparedOptionEdits`
-    // validator on the candidate unit set so no unprojectable option can ever expand note membership.
+    // validator on the candidate units' file set so no unprojectable option can ever expand note membership.
     if (proposedFiles?.size) {
-      const candidateIds = existingIds?.size ? new Set([...existingIds, ...optionMatched]) : optionMatched;
-      const candidateUnits = changed.filter(unit => candidateIds.has(unit.id));
-      const allFilesLoaded = candidateUnits.every(unit => proposedFiles.has(unit.file))
-        && option.edits.every(edit => typeof edit.file === 'string' && proposedFiles.has(edit.file));
-      if (allFilesLoaded) {
+      const candidateFiles = new Map<string, string>();
+      for (const file of candidateFileSet) {
+        const content = proposedFiles.get(file);
+        if (content !== undefined) candidateFiles.set(file, content);
+      }
+      if (candidateFiles.size === candidateFileSet.size) {
         try {
-          preparedOptionEdits(option, candidateUnits, proposedFiles, changed);
+          preparedOptionEdits(option, candidateUnits, candidateFiles, changed);
         } catch {
           continue;
         }
@@ -966,7 +1006,14 @@ const uniqueHashes = (detail: NoteRound) => {
   return hashes;
 };
 
-export function matchNoteChanges(note: NoteSummary, detail: NoteRound, decisions: Record<string, string>, continued?: Set<string>, declaredEdits?: DeclaredNoteLinkEdit[]): NoteChange[] {
+export function matchNoteChanges(
+  note: NoteSummary,
+  detail: NoteRound,
+  decisions: Record<string, string>,
+  continued?: Set<string>,
+  declaredEdits?: DeclaredNoteLinkEdit[],
+  proposedFiles?: ReadonlyMap<string, string>,
+): NoteChange[] {
   const anchor = noteAnchor(note), quote = normalize(note.quote);
   const units = new Map(detail.units.map(unit => [unit.id, unit]));
   const blocks = changeBlocks(detail);
@@ -1001,7 +1048,7 @@ export function matchNoteChanges(note: NoteSummary, detail: NoteRound, decisions
   const heuristic = ambiguousSource || matches.some(match => match.match === 'source') || (quote.length < 8 && matches.filter(match => match.match === 'quote').length > 1)
     ? matches.filter(match => match.match === 'source') : matches;
   if (!declaredEdits?.length) return heuristic;
-  const declaredIds = matchDeclaredEdits(declaredEdits, detail);
+  const declaredIds = matchDeclaredEdits(declaredEdits, detail, proposedFiles);
   if (!declaredIds.size) return heuristic;
   const byStop = new Map(heuristic.map(change => [change.stop, change]));
   const combined: NoteChange[] = [];
@@ -1020,6 +1067,20 @@ export function matchNoteChanges(note: NoteSummary, detail: NoteRound, decisions
     });
   });
   return combined;
+}
+
+/** Verify that two units sharing a unique version hash refer to the same source
+ *  location when their baseline file has not changed (preventing identical
+ *  blank-line-delimited paragraphs from transferring a note across lines). */
+export function sameCarriedUnit(previous: NoteRound['units'][number], next: NoteRound['units'][number], sameBase = false): boolean {
+  if (previous.file !== next.file) return false;
+  const sameSource = sameBase || Boolean(previous.old_context?.source_hash && previous.old_context.source_hash === next.old_context?.source_hash);
+  if (!sameSource) return true;
+  if (previous.text_ops?.length && next.text_ops?.length) {
+    return previous.text_ops.length === next.text_ops.length
+      && previous.text_ops.every((op, i) => op[1] === next.text_ops![i][1] && op[2] === next.text_ops![i][2]);
+  }
+  return previous.old_start === next.old_start && previous.old_end === next.old_end;
 }
 
 export function sameFragment(previous: NoteRound['units'][number], next: NoteRound['units'][number], sameBase = false) {
@@ -1144,29 +1205,40 @@ export async function taskNoteResults(task: Task, items: TimelineItem[], runs: R
     }
     const run = byId.get(result.itemId);
     const explicitEdits = run?.noteLinks?.find(entry => entry.note === result.index + 1)?.edits;
-    result.changes = matchNoteChanges(result.note, detail, decisions, continued, explicitEdits);
+    const noteEntry = run?.noteOptions?.find(entry => entry.note === result.index + 1);
+    const canReadBlobs = Boolean(task.worktree && detail.after && /^[a-f0-9]{40,64}$/.test(detail.after));
+    const roundFiles = new Set(detail.units.filter(unit => unit.old_text !== unit.new_text).map(unit => unit.file));
+    let proposedFiles: Map<string, string> | undefined;
+    if (canReadBlobs && (explicitEdits?.length || noteEntry?.options?.length)) {
+      const needed = new Set<string>();
+      for (const edit of explicitEdits || []) {
+        if (typeof edit.file === 'string' && roundFiles.has(edit.file)) needed.add(edit.file);
+      }
+      for (const option of noteEntry?.options || []) {
+        for (const edit of option.edits || []) {
+          if (typeof edit.file === 'string' && roundFiles.has(edit.file)) needed.add(edit.file);
+        }
+      }
+      if (needed.size) {
+        const loaded = new Map<string, string>();
+        await Promise.all([...needed].map(async file => {
+          const content = await readProposedBlob(detail.after!, file);
+          if (content !== null) loaded.set(file, content);
+        }));
+        if (loaded.size) proposedFiles = loaded;
+      }
+    }
+    result.changes = matchNoteChanges(result.note, detail, decisions, continued, explicitEdits, proposedFiles);
     // Merge verified varied-span projections from prepared note options so companion edits
     // (such as pure deletions alongside a matched replacement) stay linked with the note.
     if (run?.noteOptions?.length) {
       const existingIds = new Set(result.changes.flatMap(change => change.units));
-      let proposedFiles: Map<string, string> | undefined;
-      const noteEntry = run.noteOptions.find(entry => entry.note === result.index + 1);
-      if (noteEntry?.options?.length && task.worktree && detail.after && /^[a-f0-9]{40,64}$/.test(detail.after)) {
-        const needed = new Set<string>();
+      if (canReadBlobs && noteEntry?.options?.length && existingIds.size) {
         const unitById = new Map(detail.units.map(unit => [unit.id, unit]));
-        const roundFiles = new Set(detail.units.filter(unit => unit.old_text !== unit.new_text).map(unit => unit.file));
-        for (const id of existingIds) {
-          const unit = unitById.get(id);
-          if (unit) needed.add(unit.file);
-        }
-        for (const option of noteEntry.options) {
-          for (const edit of option.edits || []) {
-            if (typeof edit.file === 'string' && roundFiles.has(edit.file)) needed.add(edit.file);
-          }
-        }
-        if (needed.size) {
-          const loaded = new Map<string, string>();
-          await Promise.all([...needed].map(async file => {
+        const extra = [...new Set([...existingIds].map(id => unitById.get(id)?.file).filter((f): f is string => typeof f === 'string' && f.length > 0 && !proposedFiles?.has(f)))];
+        if (extra.length) {
+          const loaded = proposedFiles ?? new Map<string, string>();
+          await Promise.all(extra.map(async file => {
             const content = await readProposedBlob(detail.after!, file);
             if (content !== null) loaded.set(file, content);
           }));
@@ -1244,6 +1316,8 @@ export async function taskNoteResults(task: Task, items: TimelineItem[], runs: R
         .filter(id => !(originUnits.get(id)?.formattingFor && originIds.has(originUnits.get(id)!.formattingFor!)))
         .map(id => ({
           id,
+          unit: originUnits.get(id),
+          before: originData.detail.before,
           round: latestOrigin,
           state: originData.decisions[id] || 'pending',
           hash: uniqueHashOf.get(id) ?? null,
@@ -1255,6 +1329,7 @@ export async function taskNoteResults(task: Task, items: TimelineItem[], runs: R
           let next: { detail: NoteRound; decisions: Record<string, string> };
           try { next = await read(number); } catch { break; }
           const nextByHash = uniqueHashes(next.detail);
+          const nextUnits = new Map(next.detail.units.map(u => [u.id, u]));
           const nextPlaced = new Set(changeBlocks(next.detail).flatMap(block => block.units || []));
           const settled = !(next.detail as { rendering?: string }).rendering;
           for (const item of tracked) {
@@ -1267,8 +1342,15 @@ export async function taskNoteResults(task: Task, items: TimelineItem[], runs: R
               continue;
             }
             const targetId = nextByHash.get(item.hash);
-            if (!targetId) {
+            const targetUnit = targetId ? nextUnits.get(targetId) : undefined;
+            if (!targetId || !targetUnit) {
               // Ambiguous duplicate hash in this round terminates carry-forward.
+              item.hash = null;
+              continue;
+            }
+            if (item.unit && !sameCarriedUnit(item.unit, targetUnit, Boolean(item.before && item.before === next.detail.before))) {
+              // Same baseline with a different source location means the old edit
+              // was replaced by an identical edit elsewhere; terminate carry-forward.
               item.hash = null;
               continue;
             }
@@ -1280,6 +1362,8 @@ export async function taskNoteResults(task: Task, items: TimelineItem[], runs: R
               continue;
             }
             item.id = targetId;
+            item.unit = targetUnit;
+            item.before = next.detail.before;
             item.round = number;
             item.state = decision;
             advanced = true;
@@ -1318,25 +1402,43 @@ export async function taskNoteResults(task: Task, items: TimelineItem[], runs: R
 // forward, its version hash identifies the same text and surrounding context.
 export async function notesForRejection(task: Task, client: ReviewClient, notes: NoteResult[], round: number, changes: string[], key?: string) {
   const rejected = new Set(changes);
-  const roundCache = new Map<number, Promise<{ byHash: Map<string, string | null>; decisions: Record<string, string> }>>();
+  type LoadedRound = { detail: NoteRound; byHash: Map<string, string | null>; byId: Map<string, NoteUnit>; decisions: Record<string, string> };
+  const roundCache = new Map<number, Promise<LoadedRound>>();
   const loadRound = (number: number) => {
     let pending = roundCache.get(number);
     if (!pending) {
       pending = Promise.all([
         readRound(client, task, number),
         client.get<{ decisions: Record<string, string> }>(`${taskRoute(task.name)}/state?round=${number}`),
-      ]).then(([detail, state]) => ({ byHash: uniqueHashes(detail), decisions: state.decisions || {} }));
+      ]).then(([detail, state]) => ({
+        detail,
+        byHash: uniqueHashes(detail),
+        byId: new Map(detail.units.map(unit => [unit.id, unit])),
+        decisions: state.decisions || {},
+      }));
       roundCache.set(number, pending);
     }
     return pending;
   };
-  const continuousPendingHash = async (hash: string, fromRound: number, toRound: number): Promise<boolean> => {
+  const continuousCarriedUnit = async (hash: string, fromRound: number, fromId: string, toRound: number, toId: string): Promise<boolean> => {
     const low = Math.min(fromRound, toRound), high = Math.max(fromRound, toRound);
-    for (let step = low + 1; step < high; step++) {
-      let mid: { byHash: Map<string, string | null>; decisions: Record<string, string> };
-      try { mid = await loadRound(step); } catch { return false; }
-      const midId = mid.byHash.get(hash);
-      if (!midId || (mid.decisions[midId] || 'pending') !== 'pending') return false;
+    let lowData: LoadedRound;
+    try { lowData = await loadRound(low); } catch { return false; }
+    const startId = low === fromRound ? fromId : toId;
+    const endId = high === fromRound ? fromId : toId;
+    let prevUnit = lowData.byId.get(startId);
+    let prevBefore = lowData.detail.before;
+    if (!prevUnit) return false;
+    for (let step = low + 1; step <= high; step++) {
+      let stepData: LoadedRound;
+      try { stepData = await loadRound(step); } catch { return false; }
+      const stepId = stepData.byHash.get(hash);
+      if (!stepId || (step === high && stepId !== endId)) return false;
+      if (step < high && (stepData.decisions[stepId] || 'pending') !== 'pending') return false;
+      const stepUnit = stepData.byId.get(stepId);
+      if (!stepUnit || !sameCarriedUnit(prevUnit, stepUnit, Boolean(prevBefore && prevBefore === stepData.detail.before))) return false;
+      prevUnit = stepUnit;
+      prevBefore = stepData.detail.before;
     }
     return true;
   };
@@ -1359,7 +1461,7 @@ export async function notesForRejection(task: Task, client: ReviewClient, notes:
           if (matched.has(id) || (roundData.decisions[id] && roundData.decisions[id] !== 'pending')) continue;
           const hash = hashOf.get(id);
           const mapped = hash ? otherData.byHash.get(hash) : null;
-          if (mapped && hash && noteUnits.has(mapped) && (otherData.decisions[mapped] || 'pending') === 'pending' && await continuousPendingHash(hash, round, number)) {
+          if (mapped && hash && noteUnits.has(mapped) && (otherData.decisions[mapped] || 'pending') === 'pending' && await continuousCarriedUnit(hash, round, id, number, mapped)) {
             matched.add(id);
           }
         }
@@ -1373,14 +1475,14 @@ export async function notesForRejection(task: Task, client: ReviewClient, notes:
   const historical = originals.filter(note => !linked.has(note));
   const otherRounds = new Set(historical.flatMap(note => note.changes.filter(change => change.round !== round && ['pending', 'mixed'].includes(change.state)).map(change => change.round)));
   if (otherRounds.size && rejected.size) {
-    const target = uniqueHashes(await readRound(client, task, round));
-    const hashes = [...target].filter(([, id]) => id && rejected.has(id)).map(([hash]) => hash);
+    const targetData = await loadRound(round);
+    const rejectedByHash = [...targetData.byHash].filter(([, id]) => id && rejected.has(id)) as [string, string][];
     await Promise.all([...otherRounds].map(async number => {
       const originData = await loadRound(number);
       const ids = new Set<string>();
-      for (const hash of hashes) {
+      for (const [hash, targetId] of rejectedByHash) {
         const id = originData.byHash.get(hash);
-        if (id && (originData.decisions[id] || 'pending') === 'pending' && await continuousPendingHash(hash, round, number)) {
+        if (id && (originData.decisions[id] || 'pending') === 'pending' && await continuousCarriedUnit(hash, number, id, round, targetId)) {
           ids.add(id);
         }
       }

@@ -13,7 +13,7 @@ import { Store } from '../src/server/store.ts';
 import { noteAnchor, reviewNotesInstructions } from '../src/notes.ts';
 import type { NoteSummary, Run, Task, TimelineItem } from '../src/shared.ts';
 import type { ReviewClient } from '../src/server/review.ts';
-import { diffUnits } from '../engine/src/core/changes.ts';
+import { diffUnits, versionHash } from '../engine/src/core/changes.ts';
 import { Fixture, fakeRound, METHOD } from '../engine/tests/ts/helpers.ts';
 import { optionCandidate } from '../engine/src/core/option-preview.ts';
 
@@ -648,6 +648,48 @@ test('notesForRejection handles earlier-round rejections after carry-forward, an
   } as unknown as ReviewClient;
   const [noFailedHijack] = await taskNoteResults(taskFailed, [item], [run], clientFailed);
   assert.equal(noFailedHijack.round, 1, 'a missing hash in an intermediate failed render must not carry forward to Round 3');
+
+  // Pass 8 Finding 3: Identical blank-line-delimited paragraphs on lines 3 and 7 share the engine's actual
+  // versionHash on the same baseline; Round 2 replacing line 7 after restoring line 3 must NOT transfer the
+  // line 3 note, return it on rejection, or rebase its options onto line 7.
+  const sameBaseDoc = 'Intro.\n\nThe model is slow.\n\nMiddle.\n\nThe model is slow.\n\nOutro.\n';
+  const sameBaseR1Doc = 'Intro.\n\nThe model is fast.\n\nMiddle.\n\nThe model is slow.\n\nOutro.\n';
+  const sameBaseR2Doc = 'Intro.\n\nThe model is slow.\n\nMiddle.\n\nThe model is fast.\n\nOutro.\n';
+  const sameBaseSha = createHash('sha256').update(sameBaseDoc, 'utf8').digest('hex');
+  const buildSameBaseUnit = (afterDoc: string) => {
+    const repo = { changedFiles: () => ['main.tex'], blobs: (rev: string) => ({ 'main.tex': Buffer.from(rev === 'old' ? sameBaseDoc : afterDoc) }) } as unknown as Parameters<typeof diffUnits>[0];
+    const [u] = diffUnits(repo, 'old', 'new');
+    return {
+      ...u,
+      hash: versionHash(u, Buffer.from(sameBaseDoc), Buffer.from(afterDoc)),
+      old_context: { text: sameBaseDoc, start: 0, source_hash: sameBaseSha },
+    };
+  };
+  const line3Unit = buildSameBaseUnit(sameBaseR1Doc);
+  const line7Unit = buildSameBaseUnit(sameBaseR2Doc);
+  assert.equal(line3Unit.hash, line7Unit.hash, 'engine versionHash collides for identical blank-line-delimited paragraphs');
+  const sameBaseR1: NoteRound = { round: 1, before: 'base-commit', units: [line3Unit], sections: [], loose: [{ kind: 'change', units: [line3Unit.id] }] };
+  const sameBaseR2: NoteRound = { round: 2, before: 'base-commit', units: [line7Unit], sections: [], loose: [{ kind: 'change', units: [line7Unit.id] }] };
+  const sameBaseNote: NoteSummary = { id: 'n-line3', where: 'main.tex line 3', quote: 'The model is slow.', comment: 'Speed up.', anchor: { sources: [{ file: 'main.tex', lines: [3, 3] }] } };
+  const sameBaseTask = { id: 'same-base-loc', name: 'p-same-base-loc', status: 'reviewing', review: { round: 2 } } as Task;
+  const sameBaseRun = { id: 'run-sb', taskId: sameBaseTask.id, requestKey: 'run-sb', prompt: '', status: 'completed', createdAt: 1, finishedAt: 2, reviewRound: 1 } as Run;
+  const sameBaseItem: TimelineItem = { id: 'run-sb', taskId: sameBaseTask.id, type: 'user', text: '', createdAt: 1, meta: { notes: [sameBaseNote] } };
+  const sameBaseClient = {
+    url: 'same-base-loc-test',
+    get: async (route: string) => {
+      if (route.endsWith('/rounds/1')) return sameBaseR1;
+      if (route.endsWith('/rounds/2')) return sameBaseR2;
+      return { decisions: { [line3Unit.id]: 'pending' } };
+    },
+  } as unknown as ReviewClient;
+  const sameBaseResults = await taskNoteResults(sameBaseTask, [sameBaseItem], [sameBaseRun], sameBaseClient);
+  assert.equal(sameBaseResults[0].round, 1, 'identical-hash change on line 7 must not inherit line 3 note');
+  assert.deepEqual(await notesForRejection(sameBaseTask, sameBaseClient, sameBaseResults, 2, [line7Unit.id]), []);
+  await assert.rejects(() => notesForRejection(sameBaseTask, sameBaseClient, sameBaseResults, 2, [line7Unit.id], sameBaseResults[0].key));
+  assert.deepEqual(rebaseNoteOptions([
+    { id: 'current', label: 'Initial', edits: [{ unit: line3Unit.id, text: 'fast' }] },
+    { id: 'alt', label: 'Quick', reason: 'Shorter.', edits: [{ unit: line3Unit.id, text: 'quick' }] },
+  ], [line3Unit], [line7Unit], true), [], 'same-baseline option rebasing must verify original offsets');
 });
 
 test('quoteSource handles Markdown currency, math without PDF strips, code spans, escapes, and Typst URLs/comments/commands', () => {
@@ -681,7 +723,7 @@ test('quoteSource handles Markdown currency, math without PDF strips, code spans
   assert.equal(checkNoPdf('main.tex', 'The \\url{https://example.org/a%20b} result is fast.\n', 'The \\url{https://example.org/a%20b} result is slow.\n', 'fast').length, 1);
 });
 
-test('matchDeclaredEdits intersects text+removed and prevents .bib reverse-containment theft', () => {
+test('matchDeclaredEdits intersects text+removed and prevents .bib reverse-containment theft', async () => {
   const before = 'The model is good.\nAnother model is okay.\n';
   const after = 'The transformer architecture is good.\nAnother baseline method is okay.\n';
   const repo = { changedFiles: () => ['main.tex'], blobs: (rev: string) => ({ 'main.tex': Buffer.from(rev === 'old' ? before : after) }) } as unknown as Parameters<typeof diffUnits>[0];
@@ -934,6 +976,52 @@ test('matchDeclaredEdits intersects text+removed and prevents .bib reverse-conta
   assert.deepEqual([...matchDeclaredEdits([{ file: 'main.tex', text: 'fast', oldRange: secondSpan }], rangeRound)], []);
   assert.deepEqual([...matchDeclaredEdits([{ file: 'main.tex', text: 'fast', oldRange: secondSpan, baseHash: 'invalid' }], rangeRound)], []);
   assert.deepEqual([...matchDeclaredEdits([{ file: 'main.tex', text: 'fast', oldRange: secondSpan, baseHash: rangeHash }], rangeRound)], [rangeUnits[1].id]);
+
+  // Pass 8 Finding 4: Ordinary agent bibliography declaration (no baseHash) with entry B's header must not steal
+  // an unrelated field deletion in entry A via reverse containment.
+  const bibRevR0 = '@article{a,\n  title = {A},\n  year = {2019},\n}\n\n@article{b,\n  title = {B},\n}\n';
+  const bibRevR2 = '@article{a,\n  title = {A},\n}\n\n@article{b,\n  title = {B},\n}\n';
+  const bibRevRepo = { changedFiles: () => ['refs.bib'], blobs: (rev: string) => ({ 'refs.bib': Buffer.from(rev === 'old' ? bibRevR0 : bibRevR2) }) } as unknown as Parameters<typeof diffUnits>[0];
+  const bibRevUnits = diffUnits(bibRevRepo, 'old', 'new');
+  assert.equal(bibRevUnits.length, 1);
+  const bibRevRound: NoteRound = { round: 2, units: bibRevUnits, sections: [], loose: [{ kind: 'change', units: [bibRevUnits[0].id] }] };
+  const agentBibB = [{ file: 'refs.bib', removed: '@article{b,\n  title = {B},\n  year = {2019},\n}' }];
+  assert.deepEqual([...matchDeclaredEdits(agentBibB, bibRevRound)], []);
+  assert.deepEqual(matchNoteChanges({ where: 'main.tex line 1', quote: 'unrelated', comment: 'Drop year from B.' }, bibRevRound, {}, undefined, agentBibB), []);
+
+  // Pass 8 Finding 1: Distant identical reverted paragraph (>2,000 chars away, outside review context excerpt)
+  // must still trigger ambiguity when the complete proposed file is available via proposedFiles / taskNoteResults.
+  const farGap = '\n\n' + 'x'.repeat(2800) + '\n\n';
+  const distR0 = 'The model is slow.' + farGap + 'The model is fast.\n';
+  const distR1 = 'The model is fast.' + farGap + 'The model is slow.\n';
+  const distR2 = 'The model is fast.' + farGap + 'The model is fast.\n';
+  const distRepo = { changedFiles: () => ['main.tex'], blobs: (rev: string) => ({ 'main.tex': Buffer.from(rev === 'old' ? distR0 : distR2) }) } as unknown as Parameters<typeof diffUnits>[0];
+  const distHash = createHash('sha256').update(distR0, 'utf8').digest('hex');
+  const distUnits = diffUnits(distRepo, 'old', 'new').map(u => ({ ...u, old_context: { text: distR0.slice(0, 2000), start: 0, source_hash: distHash } }));
+  assert.equal(distUnits.length, 1);
+  const distLink2 = declaredLinksFromDiff(2, { 'main.tex': distR1 }, { 'main.tex': distR2 })[0];
+  const distRoundBase: NoteRound = { round: 2, units: distUnits, sections: [], loose: [{ kind: 'change', units: [distUnits[0].id] }] };
+  assert.deepEqual([...matchDeclaredEdits(distLink2.edits, distRoundBase, new Map([['main.tex', distR2]]))], []);
+  const distRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'papilot-dist-rev-'));
+  try {
+    const git = (...args: string[]) => execFileSync('git', ['-C', distRoot, ...args], { encoding: 'utf8' }).trim();
+    git('init', '-q'); git('config', 'user.name', 'Test'); git('config', 'user.email', 'test@localhost');
+    fs.writeFileSync(path.join(distRoot, 'main.tex'), distR2);
+    git('add', '.'); git('commit', '-qm', 'R2');
+    const distCommit = git('rev-parse', 'HEAD');
+    const distRound: NoteRound = { ...distRoundBase, after: distCommit };
+    const distTask = { id: 'task-dist-rev', name: 'p-dist-rev', worktree: distRoot, status: 'reviewing', review: { round: 2 } } as Task;
+    const distRun: Run = { id: 'run-dist', taskId: distTask.id, requestKey: 'run-dist', prompt: '', status: 'completed', createdAt: 1, finishedAt: 2, reviewRound: 2, noteLinks: [distLink2] };
+    const distItem: TimelineItem = { id: 'run-dist', taskId: distTask.id, type: 'user', text: '', createdAt: 1, meta: { notes: [
+      { id: 'n1', where: 'main.tex line 1', quote: 'The model is slow.', comment: 'Speed up.' },
+      { id: 'n2', where: 'main.tex line 5', quote: 'The model is fast.', comment: 'Restore.' },
+    ] } };
+    const distClient = { url: 'dist-rev-test', get: async (route: string) => route.endsWith('/rounds/2') ? distRound : { decisions: { [distUnits[0].id]: 'pending' } } } as unknown as ReviewClient;
+    const [, distRes2] = await taskNoteResults(distTask, [distItem], [distRun], distClient);
+    assert.deepEqual(distRes2.changes, [], 'distant reverted paragraph must not link to paragraph 1 pending edit');
+  } finally {
+    fs.rmSync(distRoot, { recursive: true, force: true });
+  }
 });
 
 test('matchOptionEdits locates complete find string uniquely and rebaseNoteOptions maps carried units by unique hash', async () => {
@@ -1184,6 +1272,58 @@ test('matchOptionEdits locates complete find string uniquely and rebaseNoteOptio
         [{ unit: farUnits[0].id, text: 'rapid' }],
       ], `saved valid speed option must decide only c001 for ${label} case`);
     }
+
+    // Pass 8 Finding 2: An invalid alternative that edits both units in file A and includes a valid
+    // `find === replace` no-op patch in unrelated file B must be rejected using only the candidate
+    // units' file set, never expanding note 1 onto note 2's unit.
+    const fileBBefore = 'The appendix baseline is old.\n';
+    const fileBAfter = 'The appendix baseline is updated.\n';
+    const abRepo = {
+      changedFiles: () => ['main.tex', 'other.tex'],
+      blobs: (rev: string) => ({
+        'main.tex': Buffer.from(rev === 'old' ? compBefore : compAfter),
+        'other.tex': Buffer.from(rev === 'old' ? fileBBefore : fileBAfter),
+      }),
+    } as unknown as Parameters<typeof diffUnits>[0];
+    const abUnits = diffUnits(abRepo, 'old', 'new').map(u => ({
+      ...u,
+      old_context: { text: u.file === 'main.tex' ? compBefore : fileBBefore, start: 0 },
+    }));
+    fs.writeFileSync(path.join(optRoot, 'main.tex'), compAfter);
+    fs.writeFileSync(path.join(optRoot, 'other.tex'), fileBAfter);
+    git('add', '.'); git('commit', '-qm', 'AB proposal');
+    const abCommit = git('rev-parse', 'HEAD');
+    const abRound: NoteRound = { round: 1, before: abCommit, after: abCommit, units: abUnits, sections: [], loose: abUnits.map(u => ({ kind: 'change', units: [u.id] })) };
+    const abClient = {
+      url: 'ab-opt-iso-test',
+      get: async (route: string) => route.endsWith('/rounds/1')
+        ? abRound
+        : { latest: 1, closed: false, decisions: Object.fromEntries(abUnits.map(u => [u.id, 'pending'])) },
+    } as unknown as ReviewClient;
+    const crossFileNoopOption = {
+      label: 'Cross-file noop',
+      reason: 'Edits both in main.tex plus valid noop in other.tex.',
+      edits: [
+        { file: 'main.tex', find: 'The model is efficient and the estimate is robust.', replace: 'The model is quick and the estimate is reliable.' },
+        { file: 'other.tex', find: 'The appendix baseline is updated.', replace: 'The appendix baseline is updated.' },
+      ],
+    };
+    const abTask = { id: 'task-iso-ab', name: 'task-iso-ab', worktree: optRoot, status: 'reviewing', review: { round: 1 } } as Task;
+    const abRun: Run = {
+      id: 'run-iso-ab', taskId: abTask.id, requestKey: 'run-iso-ab', prompt: '', status: 'completed', createdAt: 1, finishedAt: 2, reviewRound: 1,
+      noteOptions: [{ note: 1, current: { label: 'Initial', reason: 'Main wording.' }, options: [validSpeedOption, crossFileNoopOption] }],
+    };
+    optStore.saveRun(abRun);
+    optStore.saveItem({ id: abRun.id, taskId: abTask.id, type: 'user', text: '', createdAt: 1, meta: { notes: [speedOnlyNote, stabilityOnlyNote] } });
+    const [abSpeed, abStab] = await taskNoteResults(abTask, optStore.items(abTask.id), [abRun], abClient);
+    assert.deepEqual(abSpeed.changes.flatMap(change => change.units), [abUnits[0].id]);
+    assert.deepEqual(abStab.changes.flatMap(change => change.units), [abUnits[1].id]);
+    await savePreparedNoteOptions(optStore, abTask, abRun, abClient);
+    const abSaved = (await noteOptionContext(optStore, abTask, `${abRun.id}:0`, abClient)).options;
+    assert.deepEqual(abSaved.options.map(opt => opt.edits), [
+      [{ unit: abUnits[0].id, text: 'efficient' }],
+      [{ unit: abUnits[0].id, text: 'rapid' }],
+    ], 'cross-file no-op alternative must not expand valid speed option onto stability unit');
   } finally {
     optStore.close();
     fs.rmSync(optRoot, { recursive: true, force: true });

@@ -1,10 +1,12 @@
 import { createHash } from 'node:crypto';
 import type { DeclaredNoteLink, DeclaredNoteLinkEdit, PreparedNoteOptions } from '../shared.ts';
 import type { Op } from '../../engine/src/types.ts';
-import { isHayagrivaText } from '../../engine/src/core/bib.ts';
 import { opcodes } from '../../engine/src/core/diff.ts';
 import { textEdits } from '../../engine/src/core/text-edits.ts';
 import { noteOptionsSummary } from './prepared-note-options.ts';
+
+const isHayagrivaYaml = (file: string, ...texts: string[]) =>
+  /\.ya?ml$/i.test(file) && texts.some(text => /(?:^|\n)[^\s#][^:\n]*:[ \t]*\r?\n[ \t]+(?:type|author|title|date|doi|isbn|issn|publisher|parent)[ \t]*:/i.test(text));
 
 const language = 'papilot-note-links';
 
@@ -326,7 +328,7 @@ export function declaredLinksFromDiff(note: number, base: Record<string, string>
   for (const [file, next] of Object.entries(updated)) {
     const prev = base[file] ?? '';
     if (prev === next) continue;
-    const isBib = file.toLowerCase().endsWith('.bib') || (/\.ya?ml$/i.test(file) && (isHayagrivaText(prev) || isHayagrivaText(next)));
+    const isBib = file.toLowerCase().endsWith('.bib') || isHayagrivaYaml(file, prev, next);
     const baseHash = createHash('sha256').update(prev, 'utf8').digest('hex');
     const ops = isBib ? lineEdits(prev, next) : textEdits(prev, next);
     for (let k = 0; k < ops.length; k++) {

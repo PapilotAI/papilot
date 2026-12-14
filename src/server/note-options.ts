@@ -2,7 +2,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import type { NoteOption, NoteOptionEdit, NoteOptionMeta, NoteOptions, Task } from '../shared.ts';
 import { MAX_NOTE_ALTERNATIVES } from '../shared.ts';
 import type { Store } from './store.ts';
-import { readRound, sameFragment, taskNoteResults, type NoteRound } from './note-results.ts';
+import { readRound, sameCarriedUnit, sameFragment, taskNoteResults, type NoteRound } from './note-results.ts';
 import { taskRoute, type ReviewClient } from './review.ts';
 
 export const noteOptionsKey = (task: string, key: string, round: number) => `note-options:${task}:${round}:${createHash('sha256').update(key).digest('hex')}`;
@@ -37,10 +37,12 @@ const uniqueUnitHashes = (units: NoteRound['units']) => {
 export function rebaseNoteOptions(options: NoteOption[], previous: NoteRound['units'], next: NoteRound['units'], sameBase = false): NoteOption[] {
   const prevByHash = uniqueUnitHashes(previous), nextByHash = uniqueUnitHashes(next);
   const mapping = new Map<string, string>();
+  const nextById = new Map(next.map(unit => [unit.id, unit]));
   for (const unit of previous) {
     if (unit.hash && prevByHash.get(unit.hash) === unit.id) {
-      const carried = nextByHash.get(unit.hash);
-      if (carried) { mapping.set(unit.id, carried); continue; }
+      const carriedId = nextByHash.get(unit.hash);
+      const carriedUnit = carriedId ? nextById.get(carriedId) : undefined;
+      if (carriedId && carriedUnit && sameCarriedUnit(unit, carriedUnit, sameBase)) { mapping.set(unit.id, carriedId); continue; }
     }
     const matches = next.filter(candidate => sameFragment(unit, candidate, sameBase));
     if (matches.length === 1) mapping.set(unit.id, matches[0].id);
