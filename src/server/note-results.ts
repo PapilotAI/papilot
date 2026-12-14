@@ -44,11 +44,15 @@ function lineDiffOps(prev: string, next: string): Op[] {
  *  independently so unchanged headers/fields are excluded even alongside adjacent
  *  entry additions or deletions. */
 function bibDiffOps(file: string, prev: string, next: string): Op[] {
+  if (prev && next) {
+    const whole = refineBibReplaceOp(file, prev, next, 0, 0);
+    if (whole !== null) return whole;
+  }
   const out: Op[] = [];
   for (const op of lineDiffOps(prev, next)) {
     if (op[0] === 'replace') {
       const refined = refineBibReplaceOp(file, prev.slice(op[1], op[2]), next.slice(op[3], op[4]), op[1], op[3]);
-      if (refined?.length) {
+      if (refined !== null) {
         out.push(...refined);
         continue;
       }
@@ -258,6 +262,17 @@ function unitSpanEntriesInFullFile(unit: NoteUnit, text: string, side: 'new' | '
       && (unit.truncated ? text.slice(first, first + expected.length) === expected : text.slice(first, last) === expected);
     if (!ok) return null;
     const nonEqualOps = unit.ops.filter(op => op[0] !== 'equal');
+    // For bibliography units with both old and new text, refine the entire unit at entry/field
+    // granularity first so multiline field reorderings (with trailing commas) and reordered
+    // lines alongside separate field edits never emit coarse spans for unchanged fields.
+    if (refineBib && !unit.truncated && isBibUnit(unit) && unit.old_text && unit.new_text) {
+      const refinedWhole = refineBibReplaceOp(unit.file, unit.old_text, unit.new_text, side === 'old' ? first : 0, side === 'new' ? first : 0);
+      if (refinedWhole !== null) {
+        return refinedWhole.map(sub => side === 'new'
+          ? { start: sub[3], end: sub[4], tag: sub[0] }
+          : { start: sub[1], end: sub[2], tag: sub[0] });
+      }
+    }
     const oldBaseLine = unit.ops[0][1], newBaseLine = unit.ops[0][3];
     const oldLines = refineBib && !unit.truncated && unit.old_text ? splitLines(unit.old_text) : null;
     const newLines = refineBib && !unit.truncated && unit.new_text ? splitLines(unit.new_text) : null;
@@ -279,7 +294,7 @@ function unitSpanEntriesInFullFile(unit: NoteUnit, text: string, side: 'new' | '
         if (oldSlice && newSlice && expectedSlice === text.slice(lineOffsets[a], lineOffsets[b])) {
           const baseOff = lineOffsets[a];
           const refined = refineBibReplaceOp(unit.file, oldSlice, newSlice, side === 'old' ? baseOff : 0, side === 'new' ? baseOff : 0);
-          if (refined?.length) {
+          if (refined !== null) {
             for (const sub of refined) {
               spans.push(side === 'new' ? { start: sub[3], end: sub[4], tag: sub[0] } : { start: sub[1], end: sub[2], tag: sub[0] });
             }

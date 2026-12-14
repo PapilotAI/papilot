@@ -3478,6 +3478,12 @@ test('Pass 17 regressions: multi-hunk bib refinement, @string macros, and unchan
       '@article{a,\n year={2021},\n volume={1}\n}\n',
       '@article{a,\n volume={1},\n year={2021}\n}\n',
     ],
+    [
+      'multiline-trailing-commas',
+      '@article{a,\n volume={1},\n year={2020},\n}\n',
+      '@article{a,\n year={2021},\n volume={1},\n}\n',
+      '@article{a,\n volume={1},\n year={2021},\n}\n',
+    ],
   ] as const) {
     const round2 = mkBibRound(2, bText, r2Text);
     const worker = declaredLinksFromDiff(1, { 'refs.bib': r1Text }, { 'refs.bib': r2Text })[0]?.edits ?? [];
@@ -3492,6 +3498,31 @@ test('Pass 17 regressions: multi-hunk bib refinement, @string macros, and unchan
       `${layout} field-order restore must not claim surviving year change`,
     );
   }
+
+  // Pass 24 Finding 2: Moving a field (`year={2021}`) between two entries with identical key sequence
+  // (`a`, `b`) must partition entries by key and produce attributable edits for both entries.
+  const moveFieldBase = '@article{a, title={Old}}\n@article{b, title={B}, year={2021}}\n';
+  const moveFieldNext = '@article{a, title={Old}, year={2021}}\n@article{b, title={B}}\n';
+  const moveFieldRound = mkBibRound(1, moveFieldBase, moveFieldNext);
+  const moveFieldWorker = declaredLinksFromDiff(1, { 'refs.bib': moveFieldBase }, { 'refs.bib': moveFieldNext })[0]?.edits ?? [];
+  assert.ok(moveFieldWorker.length >= 2, 'moving a field between two entries must produce edits for both entries');
+  assert.deepEqual(
+    [...matchDeclaredEdits(moveFieldWorker, moveFieldRound, new Map([['refs.bib', moveFieldNext]]))].sort(),
+    moveFieldRound.units.map(u => u.id).sort(),
+    'moving a field between two entries must attribute to both modified units',
+  );
+
+  // Pass 24 Finding 3: A reordered volume/year line alongside a separate title change (separated by
+  // an unchanged journal line) must preserve the empty refinement on the reordered line so unchanged
+  // `year={2020}` cannot claim `c001`.
+  const emptyRefBase = '@article{a,\n volume={1}, year={2020},\n journal={Science},\n title={Old}\n}\n';
+  const emptyRefNext = '@article{a,\n year={2020}, volume={1},\n journal={Science},\n title={New}\n}\n';
+  const emptyRefRound = mkBibRound(1, emptyRefBase, emptyRefNext);
+  assert.deepEqual(
+    [...matchDeclaredEdits([{ file: 'refs.bib', text: 'year={2020}' }], emptyRefRound, new Map([['refs.bib', emptyRefNext]]))],
+    [],
+    'unchanged year in a reordered line alongside a separate title change must not claim c001',
+  );
 
   // Pass 23 Finding 2: Worker diffs must align entries by key before comparing fields so removing
   // preceding entry `x` (year 2010) while restoring `a`'s title never pairs `2010` with `a`'s `2021`.

@@ -509,7 +509,7 @@ export function refineBibReplaceOp(file: string, oldSlice: string, newSlice: str
   const newEntries = /\.(?:bib|ya?ml)$/i.test(file) ? entrySpans(newSlice, file).map(({ key, span: [start, end] }) => ({ key, start, end })) : [];
   const oldKeys = oldEntries.map(e => e.key);
   const newKeys = newEntries.map(e => e.key);
-  if (oldKeys.length === newKeys.length && oldKeys.every((k, i) => k === newKeys[i])) {
+  if (oldKeys.length <= 1 && oldKeys.length === newKeys.length && oldKeys.every((k, i) => k === newKeys[i])) {
     const sub = bibTokenEdits(oldSlice, newSlice);
     return sub.map(([t, a, b, x, y]): Op => [t, oldBase + a, oldBase + b, newBase + x, newBase + y]);
   }
@@ -603,6 +603,13 @@ export function refineBibReplaceOp(file: string, oldSlice: string, newSlice: str
 }
 
 function lineEdits(file: string, prev: string, next: string): Op[] {
+  // Partition bibliography files by entry key first so multiline field reorderings
+  // (including trailing-comma lines that line-diff splits into separate delete/insert ops)
+  // are compared within each entry without cross-aligning fields across entries.
+  if (prev && next) {
+    const whole = refineBibReplaceOp(file, prev, next, 0, 0);
+    if (whole !== null) return whole;
+  }
   const split = (s: string) => s.match(/[^\n]*\n|[^\n]+$/g) ?? [];
   const left = split(prev), right = split(next);
   const offsets = (lines: string[]) => {
@@ -616,8 +623,6 @@ function lineEdits(file: string, prev: string, next: string): Op[] {
     if (tag === 'equal') continue;
     const a = l[i], b = l[j], nx = r[x], ny = r[y];
     if (tag === 'replace' && a < b && nx < ny) {
-      // Align bibliography entries by key before refining fields so unrelated entries
-      // never cross-align fields, and pure field reorderings emit no spurious edits.
       const refined = refineBibReplaceOp(file, prev.slice(a, b), next.slice(nx, ny), a, nx);
       if (refined !== null) {
         out.push(...refined);
