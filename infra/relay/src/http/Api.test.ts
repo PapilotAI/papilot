@@ -74,7 +74,87 @@ const relaySettings: RelayConfiguration.RelayConfiguration["Service"] = {
   managedEndpointNamespace: undefined,
 };
 
-describe("device listing compatibility", () => {
+describe("client compatibility", () => {
+  const clientApp = (devices: ReadonlyArray<RelayClientDeviceRecord>, override: number | null) => {
+    const layerHandlers = RelayHttpApi.layerClientApi.pipe(
+      HttpRouter.provideRequest(
+        Layer.mergeAll(
+          Layer.mock(EnvironmentCredentials.EnvironmentCredentials, {}),
+          Layer.mock(EnvironmentLinks.EnvironmentLinks, {}),
+          Layer.mock(ManagedEndpointProvider.ManagedEndpointProvider, {}),
+          Layer.mock(RelayDb.RelayTransactions, {}),
+          Layer.mock(HookInbox.HookInbox, {}),
+        ),
+      ),
+      Layer.provide(
+        Layer.mergeAll(
+          Layer.succeed(RelayConfiguration.RelayConfiguration, relaySettings),
+          NodeCryptoLayer.layer,
+          Layer.mock(RelayTokens.RelayTokens, { resolveDpopAccessTokenScopes: () => null }),
+          Layer.mock(EnvironmentLinker.EnvironmentLinker, {}),
+          Layer.mock(EnvironmentLinks.EnvironmentLinks, {}),
+          Layer.mock(ManagedEndpointProvider.ManagedEndpointProvider, {}),
+          Layer.mock(Devices.Devices, {
+            listForUser: ({ userId }) => {
+              expect(userId).toBe("user-1");
+              return Effect.succeed(devices);
+            },
+          }),
+          Layer.mock(T3ChatAccounts.T3ChatAccounts, { available: false }),
+          Layer.mock(ManagedTunnelLimits.ManagedTunnelLimits, {
+            getOverride: () => Effect.succeed(override),
+          }),
+          Layer.mock(HostRequests.HostRequests, {}),
+          Layer.mock(SettingsSync.SettingsSync, {}),
+          Layer.mock(ActivitySync.ActivitySync, {}),
+          Layer.mock(AccountDeletion.AccountDeletion, {}),
+        ),
+      ),
+      Layer.provideMerge(
+        Layer.succeed(RelayClientAuth, {
+          clientBearer: (effect) =>
+            Effect.provideService(effect, RelayClientPrincipal, {
+              userId: "user-1",
+              token: "test-token",
+            }),
+        }),
+      ),
+    );
+    return Effect.acquireRelease(
+      Effect.sync(() =>
+        HttpRouter.toWebHandler(
+          HttpApiBuilder.layer(HttpApi.make("RelayApi").add(RelayApi.groups.client)).pipe(
+            Layer.provide(layerHandlers),
+            Layer.provide(HttpServer.layerServices),
+          ),
+          { disableLogger: true },
+        ),
+      ),
+      (app) => Effect.promise(() => app.dispose()),
+    );
+  };
+
+  it.effect("reports the host limit to clients that still assume three by default", () =>
+    Effect.gen(function* () {
+      for (const override of [null, 5]) {
+        const app = yield* clientApp([], override);
+        const response = yield* Effect.promise(() =>
+          app.handler(
+            new Request("https://relay.example.test/v1/client/t3chat-link", {
+              headers: { authorization: "Bearer test-token" },
+            }),
+          ),
+        );
+        expect(response.status).toBe(200);
+        expect(yield* Effect.promise(() => response.json())).toEqual({
+          available: false,
+          link: null,
+          maxTunnelsOverride: override ?? 1,
+        });
+      }
+    }).pipe(Effect.scoped),
+  );
+
   it.effect("keeps v1 iOS-only while v2 returns every platform for the same account", () => {
     const iphone: RelayClientDeviceRecord = {
       deviceId: "iphone",
@@ -100,61 +180,8 @@ describe("device listing compatibility", () => {
       iosMajorVersion: null,
       androidApiLevel: 36,
     };
-    const layerHandlers = RelayHttpApi.layerClientApi.pipe(
-      HttpRouter.provideRequest(
-        Layer.mergeAll(
-          Layer.mock(EnvironmentCredentials.EnvironmentCredentials, {}),
-          Layer.mock(EnvironmentLinks.EnvironmentLinks, {}),
-          Layer.mock(ManagedEndpointProvider.ManagedEndpointProvider, {}),
-          Layer.mock(RelayDb.RelayTransactions, {}),
-          Layer.mock(HookInbox.HookInbox, {}),
-        ),
-      ),
-      Layer.provide(
-        Layer.mergeAll(
-          Layer.succeed(RelayConfiguration.RelayConfiguration, relaySettings),
-          NodeCryptoLayer.layer,
-          Layer.mock(RelayTokens.RelayTokens, { resolveDpopAccessTokenScopes: () => null }),
-          Layer.mock(EnvironmentLinker.EnvironmentLinker, {}),
-          Layer.mock(EnvironmentLinks.EnvironmentLinks, {}),
-          Layer.mock(ManagedEndpointProvider.ManagedEndpointProvider, {}),
-          Layer.mock(Devices.Devices, {
-            listForUser: ({ userId }) => {
-              expect(userId).toBe("user-1");
-              return Effect.succeed([iphone, android]);
-            },
-          }),
-          Layer.mock(T3ChatAccounts.T3ChatAccounts, { available: false }),
-          Layer.mock(ManagedTunnelLimits.ManagedTunnelLimits, {}),
-          Layer.mock(HostRequests.HostRequests, {}),
-          Layer.mock(SettingsSync.SettingsSync, {}),
-          Layer.mock(ActivitySync.ActivitySync, {}),
-          Layer.mock(AccountDeletion.AccountDeletion, {}),
-        ),
-      ),
-      Layer.provideMerge(
-        Layer.succeed(RelayClientAuth, {
-          clientBearer: (effect) =>
-            Effect.provideService(effect, RelayClientPrincipal, {
-              userId: "user-1",
-              token: "test-token",
-            }),
-        }),
-      ),
-    );
     return Effect.gen(function* () {
-      const app = yield* Effect.acquireRelease(
-        Effect.sync(() =>
-          HttpRouter.toWebHandler(
-            HttpApiBuilder.layer(HttpApi.make("RelayApi").add(RelayApi.groups.client)).pipe(
-              Layer.provide(layerHandlers),
-              Layer.provide(HttpServer.layerServices),
-            ),
-            { disableLogger: true },
-          ),
-        ),
-        (app) => Effect.promise(() => app.dispose()),
-      );
+      const app = yield* clientApp([iphone, android], null);
       for (const [version, devices] of [
         ["v1", [iphone]],
         ["v2", [iphone, android]],

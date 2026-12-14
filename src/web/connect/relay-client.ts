@@ -81,7 +81,7 @@ export function clearRelayDpopTokenCache(): void {
   activeDpopControllers.clear();
 }
 
-export const DEFAULT_MANAGED_TUNNEL_LIMIT = 3;
+export const DEFAULT_MANAGED_TUNNEL_LIMIT = 1;
 
 export async function listRelayEnvironments(relayUrl: string, clerkToken: string): Promise<RelayEnvironmentRecord[]> {
   const base = normalizeRelayUrl(relayUrl);

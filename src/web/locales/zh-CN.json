@@ -796,6 +796,7 @@
   "{size} px (default)": "{size} px（默认）",
   "{title} · Review": "{title} · 审阅",
   "{tokens} of {window} tokens": "{tokens} / {window} 个 token",
-  "{used}/{limit} tunnels used": "已使用 {used}/{limit} 条隧道",
+  "{n}/{limit} tunnel used": "已使用 {n}/{limit} 条隧道",
+  "{n}/{limit} tunnels used": "已使用 {n}/{limit} 条隧道",
   "§{number} {title}": "§{number} {title}"
 }

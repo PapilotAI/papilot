@@ -699,7 +699,7 @@ export function ConnectSettings({
   const safeTunnelLimit = Math.max(1, tunnelLimit);
   const tunnelsUsed = environments.filter(env => env.endpoint.providerKind === 'cloudflare_tunnel').length;
   const tunnelsFull = tunnelsUsed >= safeTunnelLimit;
-  const tunnelMeterLabel = t('{used}/{limit} tunnels used', { used: tunnelsUsed, limit: safeTunnelLimit });
+  const tunnelMeterLabel = tn(tunnelsUsed, '{n}/{limit} tunnel used', '{n}/{limit} tunnels used', { limit: safeTunnelLimit });
   const syncTime = syncState.lastSyncedAt ? formatSyncTime(syncState.lastSyncedAt) : '';
   const syncFromOtherDevice = Boolean(syncState.lastSyncedByDevice && syncState.lastSyncedByDevice !== connect.label);
 
