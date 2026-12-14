@@ -106,7 +106,7 @@ export function NoteResultsProvider({ task, items, read, optionsRequest, preview
   const [preview, setPreview] = useState<Preview>(null);
   // The decision just saved, to move on from once confirmed.
   const [advance, setAdvance] = useState<Advance | null>(null);
-  const sequence = useRef(0), actions = useRef({ read, openReview, openChat }); actions.current = { read, openReview, openChat };
+  const sequence = useRef(0), focusSequence = useRef(0), actions = useRef({ read, openReview, openChat }); actions.current = { read, openReview, openChat };
   const signature = items.filter(item => item.type === 'user' && (item.meta?.notes?.length || readNotesInstructions(item.text))).map(item => item.id).join(',');
   const id = task?.id;
   const activeTask = useRef(id); activeTask.current = id;
@@ -133,7 +133,8 @@ export function NoteResultsProvider({ task, items, read, optionsRequest, preview
   };
   const showChange = (key: string, change: NoteChange) => {
     if (id) reviewDraft(id).clearReveal();
-    setPreview(previous => previous?.key === key && previous.round === change.round ? previous : null); setSelected(key); setFocus(previous => ({ key, change, sequence: (previous?.sequence || 0) + 1, historical: change.round !== task?.review?.round })); actions.current.openReview();
+    const nextSequence = ++focusSequence.current;
+    setPreview(previous => previous?.key === key && previous.round === change.round ? previous : null); setSelected(key); setFocus({ key, change, sequence: nextSequence, historical: change.round !== task?.review?.round }); actions.current.openReview();
   };
   const focusNote = (key: string) => {
     const note = notes.find(note => note.key === key);
@@ -143,7 +144,7 @@ export function NoteResultsProvider({ task, items, read, optionsRequest, preview
   useEffect(() => {
     if (!focus) return;
     const note = notes.find(note => note.key === focus.key);
-    if (note?.changes[0] && note.changes[0].round !== focus.change.round) setFocus({ ...focus, change: note.changes[0], sequence: focus.sequence + 1, historical: note.changes[0].round !== task?.review?.round });
+    if (note?.changes[0] && note.changes[0].round !== focus.change.round) setFocus({ ...focus, change: note.changes[0], sequence: ++focusSequence.current, historical: note.changes[0].round !== task?.review?.round });
   }, [notes]);
   useEffect(() => {
     if (!advance) return;

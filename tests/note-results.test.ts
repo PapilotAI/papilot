@@ -660,10 +660,13 @@ test('quoteSource handles Markdown currency, math without PDF strips, code spans
   // Typst URL (https://...) must not be truncated as // comment, and #h(...) spacing is skipped cleanly
   assert.equal(checkNoPdf('paper.typ', 'Visit https://example.com for 10#h(0.2em)ms fast latency.\n', 'Visit https://example.com for 10#h(0.2em)ms low latency.\n', 'Visit https://example.com for 10 ms fast latency.').length, 1);
   // Typst parenthesized calls without [...] must not leak command names or kwargs into prose,
-  // while still projecting visible positional content strings with exact source offsets.
+  // while still projecting visible positional content strings with exact source offsets,
+  // preserving visible URLs in label-less #link("..."), and tolerating parentheses inside Typst strings.
   assert.equal(checkNoPdf('paper.typ', 'The link points to #link("https://example.com") today.\n', 'The reference points to #link("https://example.com") today.\n', 'link').length, 1);
+  assert.equal(checkNoPdf('paper.typ', 'Read #link("https://example.org") for a fast method.\n', 'Read #link("https://example.net") for a fast method.\n', 'example.org').length, 1);
   assert.equal(checkNoPdf('paper.typ', 'Our #text(fill: red, "fast") model is red.\n', 'Our #text(fill: red, "fast") model is blue.\n', 'red').length, 1);
   assert.equal(checkNoPdf('paper.typ', 'Our #text(fill: red, "fast") model is reliable.\n', 'Our #text(fill: red, "efficient") model is reliable.\n', 'fast').length, 1);
+  assert.equal(checkNoPdf('paper.typ', 'Our #text(fill: red, "fast (initially") method is good.\n', 'Our #text(fill: red, "efficient (initially") method is good.\n', 'fast').length, 1);
   // LaTeX \url with percent-encoding (%20) must not truncate subsequent prose on the same line.
   assert.equal(checkNoPdf('main.tex', 'The \\url{https://example.org/a%20b} result is fast.\n', 'The \\url{https://example.org/a%20b} result is slow.\n', 'fast').length, 1);
 });
@@ -749,6 +752,43 @@ test('matchOptionEdits locates complete find string uniquely and rebaseNoteOptio
     options: [{ label: 'Quick', reason: 'Shorter.', edits: [{ file: 'main.tex', find: 'efficient', replace: 'quick' }] }],
   }], 1, round);
   assert.deepEqual([...ambiguous], []);
+
+  // A no-op prepared patch (find === replace) must never include an unrelated changed unit.
+  const noopBefore = 'The model is slow. The baseline is bad.\n';
+  const noopAfter = 'The model is efficient. The baseline is reliable.\n';
+  const noopRepo = { changedFiles: () => ['main.tex'], blobs: (rev: string) => ({ 'main.tex': Buffer.from(rev === 'old' ? noopBefore : noopAfter) }) } as unknown as Parameters<typeof diffUnits>[0];
+  const noopUnits = diffUnits(noopRepo, 'old', 'new').map(u => ({ ...u, old_context: { text: noopBefore, start: 0 } }));
+  const noopRound: NoteRound = { round: 1, units: noopUnits, sections: [], loose: noopUnits.map(u => ({ kind: 'change', units: [u.id] })) };
+  const noopMatched = matchOptionEdits([{
+    note: 1,
+    current: { label: 'Initial', reason: '' },
+    options: [{
+      label: 'Quick',
+      reason: 'Shorter.',
+      edits: [
+        { file: 'main.tex', find: 'The model is efficient.', replace: 'The model is quick.' },
+        { file: 'main.tex', find: 'The baseline is reliable.', replace: 'The baseline is reliable.' },
+      ],
+    }],
+  }], 1, noopRound);
+  assert.deepEqual([...noopMatched], [noopUnits[0].id]);
+
+  // Overlapping bounded source excerpts with different start offsets must deduplicate a unique find occurrence.
+  const prefix = 'x'.repeat(2600) + '\n';
+  const longBefore = prefix + before;
+  const longAfter = prefix + after;
+  const longRepo = { changedFiles: () => ['main.tex'], blobs: (rev: string) => ({ 'main.tex': Buffer.from(rev === 'old' ? longBefore : longAfter) }) } as unknown as Parameters<typeof diffUnits>[0];
+  const longUnits = diffUnits(longRepo, 'old', 'new').map((u, idx) => {
+    const start = Math.max(0, (u.text_ops?.[0]?.[1] ?? 0) - (idx === 0 ? 500 : 480));
+    return { ...u, old_context: { text: longBefore.slice(start, start + 1000), start } };
+  });
+  const longRound: NoteRound = { round: 1, units: longUnits, sections: [], loose: longUnits.map(u => ({ kind: 'change', units: [u.id] })) };
+  const dedupMatched = matchOptionEdits([{
+    note: 1,
+    current: { label: 'Initial', reason: '' },
+    options: [{ label: 'Quick', reason: 'Shorter.', edits: [{ file: 'main.tex', find: 'The model is efficient.', replace: 'The model is quick.' }] }],
+  }], 1, longRound);
+  assert.deepEqual([...dedupMatched], [longUnits[0].id]);
 
   // rebaseNoteOptions maps carried units by unique hash even with short (<8 char) surroundings.
   const prevUnits: NoteRound['units'] = [{

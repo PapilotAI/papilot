@@ -61,8 +61,15 @@ function quoteSource(text: string, start: number, literalMath = false, file = ''
   const nextGroup = (offset: number) => offset + (text.slice(offset).match(/^\s*/)?.[0].length || 0);
   const groupEnd = (offset: number) => {
     const open = text[offset], close = open === '{' ? '}' : open === '(' ? ')' : ']';
-    let depth = 1, i = offset + 1;
+    const quotedStrings = typst && open === '(';
+    let depth = 1, i = offset + 1, inString = false;
     for (; i < text.length; i++) {
+      if (inString) {
+        if (text[i] === '\\') { i++; continue; }
+        if (text[i] === '"') inString = false;
+        continue;
+      }
+      if (quotedStrings && text[i] === '"') { inString = true; continue; }
       if (text[i] === '\\') { i++; continue; }
       if (text[i] === open) depth++;
       else if (text[i] === close && --depth === 0) return i + 1;
@@ -155,17 +162,35 @@ function quoteSource(text: string, start: number, literalMath = false, file = ''
           if (text[cursor] === '(') {
             const close = body;
             const argLimit = text[close - 1] === ')' ? close - 1 : close;
-            let depth = 0, inStr = false, argStart = cursor + 1, positional = 0, emitted = false;
-            const emitPositional = (from: number, to: number) => {
+            let depth = 0, inStr = false, argStart = cursor + 1, emitted = false;
+            const positionalArgs: [number, number][] = [];
+            const collectArg = (from: number, to: number) => {
               let s = from, e = to;
               while (s < e && /\s/.test(text[s])) s++;
               while (e > s && /\s/.test(text[e - 1])) e--;
               if (s >= e) return;
               // Skip named arguments (e.g. fill: red).
               if (/^[a-zA-Z_][a-zA-Z0-9_-]*\s*:/.test(text.slice(s, e))) return;
-              const index = positional++;
-              // For #link("https://...", "label"), skip the URL destination arg.
-              if (name === 'link' && index === 0) return;
+              positionalArgs.push([s, e]);
+            };
+            for (let k = cursor + 1; k < argLimit; k++) {
+              const ch = text[k];
+              if (inStr) {
+                if (ch === '\\') k++;
+                else if (ch === '"') inStr = false;
+              } else if (ch === '"') inStr = true;
+              else if (ch === '(' || ch === '[' || ch === '{') depth++;
+              else if ((ch === ')' || ch === ']' || ch === '}') && depth > 0) depth--;
+              else if (ch === ',' && depth === 0) {
+                collectArg(argStart, k);
+                argStart = k + 1;
+              }
+            }
+            collectArg(argStart, argLimit);
+            // For #link("https://...", "label") with an explicit label, skip the URL destination arg;
+            // for #link("https://...") without a label, Typst renders the URL visibly.
+            const visibleArgs = name === 'link' && positionalArgs.length > 1 ? positionalArgs.slice(1) : positionalArgs;
+            for (const [s, e] of visibleArgs) {
               if (text[s] === '[' && text[e - 1] === ']') {
                 const inner = quoteSource(text.slice(s + 1, e - 1), start + s + 1, literalMath, file);
                 normalized += inner.normalized;
@@ -189,21 +214,7 @@ function quoteSource(text: string, start: number, literalMath = false, file = ''
                 }
                 emitted = true;
               }
-            };
-            for (let k = cursor + 1; k < argLimit; k++) {
-              const ch = text[k];
-              if (inStr) {
-                if (ch === '\\') k++;
-                else if (ch === '"') inStr = false;
-              } else if (ch === '"') inStr = true;
-              else if (ch === '(' || ch === '[' || ch === '{') depth++;
-              else if ((ch === ')' || ch === ']' || ch === '}') && depth > 0) depth--;
-              else if (ch === ',' && depth === 0) {
-                emitPositional(argStart, k);
-                argStart = k + 1;
-              }
             }
-            emitPositional(argStart, argLimit);
             if (!emitted) {
               marker('\0', offset);
               ends[ends.length - 1] = start + close;
@@ -536,45 +547,62 @@ export function matchOptionEdits(options: PreparedNoteOptions[] | undefined, not
       const file = edit.file?.trim().replaceAll('\\', '/').replace(/^\.\//, '');
       const find = typeof edit.find === 'string' ? edit.find : '';
       const replace = typeof edit.replace === 'string' ? edit.replace : '';
-      if (!file || !find.trim()) continue;
+      if (!file || !find.trim() || find === replace) continue;
       const inFile = changed.filter(unit => unit.file === file);
       if (!inFile.length) continue;
-      const contextGroups = new Map<string, { text: string; members: { id: string; span: [number, number] }[] }>();
+      const diffs = textEdits(find, replace);
+      if (!diffs.length) continue;
+      const fileOps = inFile.flatMap(unit => unit.text_ops || []);
+      const deltaBefore = (oldStart: number) => {
+        let delta = 0;
+        for (const [, a, b, c, d] of fileOps) {
+          if (b <= oldStart) delta += (d - c) - (b - a);
+        }
+        return delta;
+      };
+      const contextGroups = new Map<string, { start: number; text: string; members: { id: string; span: [number, number] }[] }>();
       const contextless: NoteUnit[] = [];
       for (const unit of inFile) {
         const ctx = unitProposedContext(unit, inFile);
         if (!ctx) { contextless.push(unit); continue; }
-        const key = `${unit.old_context?.start ?? 0}\0${ctx.text}`;
+        const start = unit.old_context?.start ?? 0;
+        const key = `${start}\0${ctx.text}`;
         let group = contextGroups.get(key);
-        if (!group) { group = { text: ctx.text, members: [] }; contextGroups.set(key, group); }
+        if (!group) { group = { start, text: ctx.text, members: [] }; contextGroups.set(key, group); }
         group.members.push({ id: unit.id, span: ctx.span });
       }
-      const hits: { members: { id: string; span: [number, number] }[]; pos: number }[] = [];
+      // Deduplicate occurrences across overlapping bounded source excerpts by proposed file offset.
+      const hitsByFilePos = new Map<number, { members: { id: string; span: [number, number] }[]; pos: number }[]>();
       for (const group of contextGroups.values()) {
+        const baseFileOffset = group.start + deltaBefore(group.start);
         for (let pos = group.text.indexOf(find); pos >= 0; pos = group.text.indexOf(find, pos + 1)) {
-          hits.push({ members: group.members, pos });
-          if (hits.length > 1) break;
+          const filePos = baseFileOffset + pos;
+          let list = hitsByFilePos.get(filePos);
+          if (!list) { list = []; hitsByFilePos.set(filePos, list); }
+          list.push({ members: group.members, pos });
+          if (hitsByFilePos.size > 1) break;
         }
-        if (hits.length > 1) break;
+        if (hitsByFilePos.size > 1) break;
       }
-      if (hits.length === 1) {
-        const { members, pos } = hits[0];
-        const diffs = textEdits(find, replace);
-        const spans = diffs.length ? diffs.map(([, a, b]) => [pos + a, pos + b] as const) : [[pos, pos + find.length] as const];
-        for (const [lo, hi] of spans) {
-          for (const member of members) {
-            const [mStart, mEnd] = member.span;
-            const overlaps = lo === hi
-              ? mStart <= lo && lo <= mEnd
-              : mStart === mEnd
-                ? mStart >= lo && mStart <= hi
-                : mEnd > lo && mStart < hi;
-            if (overlaps) matched.add(member.id);
+      if (hitsByFilePos.size === 1) {
+        const occurrences = [...hitsByFilePos.values()][0];
+        for (const { members, pos } of occurrences) {
+          for (const [, a, b] of diffs) {
+            const lo = pos + a, hi = pos + b;
+            for (const member of members) {
+              const [mStart, mEnd] = member.span;
+              const overlaps = lo === hi
+                ? mStart <= lo && lo <= mEnd
+                : mStart === mEnd
+                  ? mStart >= lo && mStart <= hi
+                  : mEnd > lo && mStart < hi;
+              if (overlaps) matched.add(member.id);
+            }
           }
         }
         continue;
       }
-      if (hits.length === 0 && contextless.length) {
+      if (hitsByFilePos.size === 0 && contextless.length) {
         const directHits = contextless.filter(unit => {
           const first = unit.new_text.indexOf(find);
           return first >= 0 && unit.new_text.indexOf(find, first + 1) < 0;

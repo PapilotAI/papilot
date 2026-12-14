@@ -153,11 +153,23 @@ test('declaredLinksFromOptions extracts narrow varied spans without leaking surr
   assert.ok(insertionLinks[0].edits[0].text!.includes('efficient'));
   assert.ok(!insertionLinks[0].edits[0].text!.includes('robust'), 'must not leak neighboring edits into the anchor');
 
-  // declaredLinksFromDiff extracts exact changed spans for single-note collaboration clusters.
+  // declaredLinksFromDiff includes bounded same-line context so identical edits in distinct paragraphs do not cross-link.
   assert.deepEqual(
     declaredLinksFromDiff(1, { 'main.tex': 'Old wording.' }, { 'main.tex': 'New wording.' }),
-    [{ note: 1, edits: [{ file: 'main.tex', text: 'New', removed: 'Old' }] }],
+    [{ note: 1, edits: [{ file: 'main.tex', text: 'New wording.', removed: 'Old wording.' }] }],
   );
+  const para1 = declaredLinksFromDiff(1, { 'main.tex': 'First approach is slow.\n\nSecond baseline is slow.\n' }, { 'main.tex': 'First approach is efficient.\n\nSecond baseline is slow.\n' });
+  const para2 = declaredLinksFromDiff(2, { 'main.tex': 'First approach is slow.\n\nSecond baseline is slow.\n' }, { 'main.tex': 'First approach is slow.\n\nSecond baseline is efficient.\n' });
+  assert.notEqual(para1[0].edits[0].text, para2[0].edits[0].text, 'identical replacements in distinct paragraphs keep distinct context');
+  assert.ok(para1[0].edits[0].text!.includes('First approach is efficient'));
+  assert.ok(para2[0].edits[0].text!.includes('Second baseline is efficient'));
+
+  // Timeline endpoint summary with noteLinks: false preserves legitimate JSON matching the schema in ordinary turns,
+  // while still hiding explicit papilot-note-links fences.
+  const legitExample = 'Example:\n\n```json\n{"links":[{"note":1,"edits":[{"file":"paper.tex","text":"hello"}]}]}\n```';
+  assert.equal(assistantSummary(legitExample, false, { noteLinks: false }), legitExample);
+  const explicitFence = 'Done.\n\n```papilot-note-links\n{"links":[{"note":1,"edits":[{"file":"paper.tex","text":"hello"}]}]}\n```';
+  assert.equal(assistantSummary(explicitFence, false, { noteLinks: false }), 'Done.');
 });
 
 test('workspace keeps run.prompt clean, appends note-link instructions on dispatch, hides the block from chat, and saves declared links', async () => {

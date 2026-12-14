@@ -308,9 +308,11 @@ try {
   await compareNoteTabs.nth(1).click();
   await expect(frame().locator('.compare-panel .papilot-compare-notes .papilot-inline-note[data-note-key="request-2:1"]')).toBeVisible();
   await expect(frame().locator('.compare-panel .papilot-compare-notes .papilot-inline-note')).toHaveCount(1);
-  // Refreshing note links must keep the manually selected #2 tab active, while clicking #1 in Chat again re-selects #1 (Finding 10).
+  // Refreshing note links must keep the manually selected #2 tab active, while clicking #1 in Chat again
+  // (even after clicking an unmatched note that clears focus) re-selects #1 (Finding 10 & Pass 2 P2-5).
   await decided();
   await expect(frame().locator('.compare-panel .papilot-compare-notes .papilot-inline-note[data-note-key="request-2:1"]')).toBeVisible();
+  await sent(2).click();
   await page.locator('[data-note-result="request-2:0"]').click();
   await expect(compareInline0).toBeVisible();
   // The note toggle button in .compare-actions hides and re-opens the popover while keeping actions accessible.

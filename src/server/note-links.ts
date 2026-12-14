@@ -210,16 +210,31 @@ export function declaredLinksFromOptions(options: PreparedNoteOptions[] | undefi
   return mergeDeclaredNoteLinks(links);
 }
 
-/** Derive declared links directly from a single-note worker's exact file diff (used by Collaboration mode assign/race clusters). */
+/** Derive declared links directly from a single-note worker's exact file diff (used by Collaboration mode assign/race clusters), including a bounded same-line context window so identical replacements in different paragraphs do not cross-link independent notes. */
 export function declaredLinksFromDiff(note: number, base: Record<string, string>, updated: Record<string, string>): DeclaredNoteLink[] {
   if (!Number.isInteger(note) || note < 1) return [];
   const edits: DeclaredNoteLinkEdit[] = [];
+  const expandSameLine = (source: string, start: number, end: number, minBound: number, maxBound: number, radius = 24) => {
+    let lo = start, hi = end;
+    const minLo = Math.max(minBound, start - radius), maxHi = Math.min(maxBound, end + radius);
+    while (lo > minLo && source[lo - 1] !== '\n') lo--;
+    while (lo > minBound && source[lo - 1] !== '\n' && /[\p{L}\p{N}_]/u.test(source[lo - 1])) lo--;
+    while (hi < maxHi && source[hi] !== '\n') hi++;
+    while (hi < maxBound && source[hi] !== '\n' && /[\p{L}\p{N}_]/u.test(source[hi])) hi++;
+    return source.slice(lo, hi).trim();
+  };
   for (const [file, next] of Object.entries(updated)) {
     const prev = base[file] ?? '';
     if (prev === next) continue;
-    for (const [, a, b, x, y] of textEdits(prev, next)) {
-      const added = next.slice(x, y).trim();
-      const removed = prev.slice(a, b).trim();
+    const ops = textEdits(prev, next);
+    for (let k = 0; k < ops.length; k++) {
+      const [, a, b, x, y] = ops[k];
+      const prevMin = k > 0 ? ops[k - 1][2] : 0;
+      const prevMax = k + 1 < ops.length ? ops[k + 1][1] : prev.length;
+      const nextMin = k > 0 ? ops[k - 1][4] : 0;
+      const nextMax = k + 1 < ops.length ? ops[k + 1][3] : next.length;
+      const added = x < y ? expandSameLine(next, x, y, nextMin, nextMax) : '';
+      const removed = a < b ? expandSameLine(prev, a, b, prevMin, prevMax) : '';
       const clean = validEdit({ file, ...(added ? { text: added } : {}), ...(removed ? { removed } : {}) });
       if (clean) edits.push(clean);
     }

@@ -881,7 +881,7 @@ export async function buildApp(options: AppOptions) {
     const result = store.itemsSince(request.params.id, typeof request.query.since === 'string' ? request.query.since : undefined);
     return { ...result, items: result.items.map(({ rawText: _, ...item }) =>
       item.type === 'assistant' || item.type === 'reviewOutput'
-        ? { ...item, text: assistantSummary(item.text, item.status === 'inProgress') }
+        ? { ...item, text: assistantSummary(item.text, item.status === 'inProgress', { noteLinks: false }) }
         : item) };
   });
   const returnedAnnotationId = (task: string, note: string) => 'returned-' + createHash('sha256').update(JSON.stringify([task, note])).digest('hex').slice(0, 40);
