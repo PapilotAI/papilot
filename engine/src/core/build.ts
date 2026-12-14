@@ -17,6 +17,8 @@ import { sourceInputKey, sourceInputs, structuralSource } from "./tex-source.ts"
 import { windowsEncoding, windowsSynctex } from "../render/synctex.ts";
 import type { BuildInfo, BuildProgress } from "../types.ts";
 
+const logEncoding = process.platform === "win32" ? windowsEncoding : undefined;
+
 function latexmkPerlEnv(): NodeJS.ProcessEnv | undefined {
   if (process.platform !== "win32") return;
   const perl = which("perl.exe");
@@ -394,7 +396,7 @@ export const OUTLINE_TRACE = String.raw`\makeatletter
 // summary can stop before this terminal error. TeX's hard wrapping can split
 // the terminal message inside a word.
 const fatalLog = (log: Buffer) =>
-  /^(?:!\s*|[^\r\n]+:\d+:\s*)?(?:Emergency stop\.|TeX capacity exceeded)|^\s*\*\*\* \(job aborted|^\s*!?\s*==> Fatal error occurred|^\(That makes 100 errors; please try again\.\)/m.test(unwrapLog(log).join("\n"));
+  /^(?:!\s*|[^\r\n]+:\d+:\s*)?(?:Emergency stop\.|TeX capacity exceeded)|^\s*\*\*\* \(job aborted|^\s*!?\s*==> Fatal error occurred|^\(That makes 100 errors; please try again\.\)/m.test(unwrapLog(log, logEncoding).join("\n"));
 const PHITEX_MISSING = "PhiTeX was not found. Install it from phitex.org, or choose latexmk in Settings.";
 const TYPST_MISSING = "Typst was not found. Install it from typst.app (for example with Homebrew, winget or cargo).";
 // Typst's short diagnostics: `file:line:column: error: message`.
@@ -1291,7 +1293,7 @@ export class Builder {
     if (reused && !failure)
       await Promise.all([path.join(out, job + ".synctex.gz"), texLog].map((file) => relocate(file, path.dirname(base!.root), folder)));
     const logBytes = await fs.promises.readFile(texLog).catch(() => Buffer.alloc(0)),
-      logText = unwrapLog(logBytes).join("\n"),
+      logText = unwrapLog(logBytes, logEncoding).join("\n"),
       fatal = fatalLog(logBytes),
       // latexmk reports the errors TeX went past with its exit status. A
       // latexmk that a timeout or a shutdown killed has none, and may have
@@ -1578,7 +1580,7 @@ export class Builder {
       await lease.release();
     }
     const logBytes = await fs.promises.readFile(texLog).catch(() => Buffer.alloc(0)),
-      logText = unwrapLog(logBytes).join("\n"),
+      logText = unwrapLog(logBytes, logEncoding).join("\n"),
       transcriptText = await fs.promises.readFile(transcript, "utf8").catch(() => ""),
       // PhiTeX, like latexmk -f, continues past errors and reports them with
       // its exit status.
