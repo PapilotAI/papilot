@@ -668,31 +668,31 @@ function unmatchedTextItems(oldItems: TextRangeItem[], newItems: TextRangeItem[]
         usedOld[oIdx[ri]] = 1;
         usedNew[nIdx[rj]] = 1;
       }
-      // Compute proportional distance inside the tightest unique-anchor interval enclosing
-      // both `(posI, posJ)` in O(log A) time so reordered duplicate cancellation is also
-      // invariant to items appended or prepended outside unchanged anchors.
-      const anchorLocalDist = (posI: number, posJ: number) => {
-        let oldLo = -1, newLo = -1;
+      // Compare reordered duplicate candidates first by fewest crossed unique anchors
+      // (`|oSlot - nSlot|`, preferring same-interval matches before cross-anchor matches),
+      // then by proportional distance inside the tightest enclosing unique-anchor interval.
+      const anchorSlot = (pos: number, col: 0 | 1) => {
         let lo = 0, hi = anchors.length;
         while (lo < hi) {
           const mid = (lo + hi) >>> 1;
-          if (anchors[mid][0] < posI && anchors[mid][1] < posJ) lo = mid + 1;
+          if (anchors[mid][col] < pos) lo = mid + 1;
           else hi = mid;
         }
-        if (lo > 0) [oldLo, newLo] = anchors[lo - 1];
-        let oldHi = oIdx.length, newHi = nIdx.length;
-        lo = 0; hi = anchors.length;
-        while (lo < hi) {
-          const mid = (lo + hi) >>> 1;
-          if (anchors[mid][0] > posI && anchors[mid][1] > posJ) hi = mid;
-          else lo = mid + 1;
-        }
-        if (lo < anchors.length) [oldHi, newHi] = anchors[lo];
+        return lo;
+      };
+      const anchorLocalScore = (posI: number, oSlot: number, posJ: number) => {
+        const nSlot = anchorSlot(posJ, 1);
+        const crossed = Math.abs(oSlot - nSlot);
+        const loIdx = Math.min(oSlot, nSlot) - 1;
+        const hiIdx = Math.max(oSlot, nSlot);
+        const [oldLo, newLo] = loIdx >= 0 ? anchors[loIdx] : [-1, -1];
+        const [oldHi, newHi] = hiIdx < anchors.length ? anchors[hiIdx] : [oIdx.length, nIdx.length];
         const locOStart = oldLo + 1;
         const locNStart = newLo + 1;
         const locOMax = Math.max(1, (oldHi - 1) - locOStart);
         const locNMax = Math.max(1, (newHi - 1) - locNStart);
-        return Math.abs((posI - locOStart) / locOMax - (posJ - locNStart) / locNMax);
+        const dist = Math.abs((posI - locOStart) / locOMax - (posJ - locNStart) / locNMax);
+        return { crossed, dist };
       };
       const buckets = new Map<string, number[]>();
       for (let posJ = 0; posJ < nIdx.length; posJ++) {
@@ -706,12 +706,13 @@ function unmatchedTextItems(oldItems: TextRangeItem[], newItems: TextRangeItem[]
         if (usedOld[oIdx[posI]]) continue;
         const bucket = buckets.get(oldItems[oIdx[posI]].text);
         if (bucket?.length) {
+          const oSlot = anchorSlot(posI, 0);
           let bestIdx = 0;
-          let bestDist = anchorLocalDist(posI, bucket[0]);
+          let best = anchorLocalScore(posI, oSlot, bucket[0]);
           for (let b = 1; b < bucket.length; b++) {
-            const dist = anchorLocalDist(posI, bucket[b]);
-            if (dist < bestDist) {
-              bestDist = dist;
+            const cand = anchorLocalScore(posI, oSlot, bucket[b]);
+            if (cand.crossed < best.crossed || (cand.crossed === best.crossed && cand.dist < best.dist)) {
+              best = cand;
               bestIdx = b;
             }
           }
