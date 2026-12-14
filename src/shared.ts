@@ -525,6 +525,7 @@ export interface ConnectTunnelInfo {
   tunnelName: string | null;
   error: string | null;
   cloudflared:
+    | { available: null; supported?: never }
     | { available: true; executablePath: string; source: 'override' | 'managed' | 'bundled' | 'path'; version: string | null }
     | { available: false; supported: boolean; reason: string };
 }

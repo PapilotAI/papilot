@@ -104,7 +104,7 @@ test('resolveCloudflaredBinary prioritizes override > managed > bundled > PATH a
   const fallbackPathBin = makeFakeCloudflared(fallbackPathDir, { version: '2026.8.2' });
 
   // 1. Bundled binary is discovered when usable and no override/managed exists.
-  const fromBundled = resolveCloudflaredBinary(dataDir, {
+  const fromBundled = await resolveCloudflaredBinary(dataDir, {
     PATH: fallbackPathDir,
     PAPILOT_BUNDLED_CLOUDFLARED_PATH: bundledBin,
   });
@@ -125,7 +125,7 @@ test('resolveCloudflaredBinary prioritizes override > managed > bundled > PATH a
     ...(process.platform !== 'win32' ? [nonExecBundled] : []),
   ];
   for (const candidate of unusableCandidates) {
-    const res = resolveCloudflaredBinary(dataDir, {
+    const res = await resolveCloudflaredBinary(dataDir, {
       PATH: [brokenPathDir, fallbackPathDir].join(path.delimiter),
       PAPILOT_BUNDLED_CLOUDFLARED_PATH: candidate,
     });
@@ -139,7 +139,7 @@ test('resolveCloudflaredBinary prioritizes override > managed > bundled > PATH a
 
   // 3. Runnable binary with unrecognized version string still resolves with version: null.
   const customOutputBin = makeFakeCloudflared(path.join(tmp, 'custom-ver'), { rawOutput: 'custom-dev-build' });
-  const customRes = resolveCloudflaredBinary(dataDir, {
+  const customRes = await resolveCloudflaredBinary(dataDir, {
     PATH: fallbackPathDir,
     PAPILOT_BUNDLED_CLOUDFLARED_PATH: customOutputBin,
   });
@@ -150,7 +150,7 @@ test('resolveCloudflaredBinary prioritizes override > managed > bundled > PATH a
   }
 
   // 4. Supplied env.PATH is honored without mutating process.env.PATH (including skipping earlier broken PATH entries).
-  const fromEnvPath = resolveCloudflaredBinary(dataDir, { PATH: [brokenPathDir, fallbackPathDir].join(path.delimiter) });
+  const fromEnvPath = await resolveCloudflaredBinary(dataDir, { PATH: [brokenPathDir, fallbackPathDir].join(path.delimiter) });
   assert.equal(fromEnvPath.available, true);
   if (fromEnvPath.available) {
     assert.equal(fromEnvPath.source, 'path');
@@ -160,7 +160,7 @@ test('resolveCloudflaredBinary prioritizes override > managed > bundled > PATH a
 
   // 5. Unusable managed binary does NOT shadow a working bundled binary.
   writeManagedCandidate(dataDir, { executable: false });
-  const fallbackToBundled = resolveCloudflaredBinary(dataDir, {
+  const fallbackToBundled = await resolveCloudflaredBinary(dataDir, {
     PATH: fallbackPathDir,
     PAPILOT_BUNDLED_CLOUDFLARED_PATH: bundledBin,
   });
@@ -172,7 +172,7 @@ test('resolveCloudflaredBinary prioritizes override > managed > bundled > PATH a
 
   // 6. Usable managed binary beats bundled binary.
   const managedPath = writeManagedCandidate(dataDir, { version: '2026.11.0', executable: true });
-  const fromManaged = resolveCloudflaredBinary(dataDir, {
+  const fromManaged = await resolveCloudflaredBinary(dataDir, {
     PATH: fallbackPathDir,
     PAPILOT_BUNDLED_CLOUDFLARED_PATH: bundledBin,
   });
@@ -184,7 +184,7 @@ test('resolveCloudflaredBinary prioritizes override > managed > bundled > PATH a
 
   // 7. Explicit override preserves precedence: unusable override reports actionable error and marks
   //    supported: false so Connect does not trigger pointless repeated managed downloads.
-  const badOverride = resolveCloudflaredBinary(dataDir, {
+  const badOverride = await resolveCloudflaredBinary(dataDir, {
     PATH: fallbackPathDir,
     PAPILOT_CLOUDFLARED_PATH: bundledDir,
     PAPILOT_BUNDLED_CLOUDFLARED_PATH: bundledBin,
@@ -196,7 +196,7 @@ test('resolveCloudflaredBinary prioritizes override > managed > bundled > PATH a
   }
 
   // 8. Valid explicit override beats both managed and bundled binaries.
-  const fromOverride = resolveCloudflaredBinary(dataDir, {
+  const fromOverride = await resolveCloudflaredBinary(dataDir, {
     PATH: fallbackPathDir,
     PAPILOT_CLOUDFLARED_PATH: overrideBin,
     PAPILOT_BUNDLED_CLOUDFLARED_PATH: bundledBin,
@@ -225,7 +225,7 @@ test('resolveCloudflaredBinary prioritizes override > managed > bundled > PATH a
     let overrideProbeChildPid = 0;
     try {
       const startBundled = Date.now();
-      const fallbackAfterHang = resolveCloudflaredBinary(
+      const fallbackAfterHang = await resolveCloudflaredBinary(
         emptyDataDir,
         {
           PATH: fallbackPathDir,
@@ -250,7 +250,7 @@ test('resolveCloudflaredBinary prioritizes override > managed > bundled > PATH a
 
       fs.rmSync(probeChildPidFile, { force: true });
       const startOverride = Date.now();
-      const overrideAfterHang = resolveCloudflaredBinary(
+      const overrideAfterHang = await resolveCloudflaredBinary(
         emptyDataDir,
         {
           PATH: fallbackPathDir,
@@ -303,7 +303,7 @@ test('resolveCloudflaredBinary prioritizes override > managed > bundled > PATH a
           '--import', 'tsx',
           '-e',
           `import { resolveCloudflaredBinary } from ${JSON.stringify(cloudflaredUrl)};
-           resolveCloudflaredBinary(${JSON.stringify(probeDataDir)}, { PAPILOT_CLOUDFLARED_PATH: ${JSON.stringify(probeBin)} }, { probeTimeoutMs: 10000, posixShell: ${JSON.stringify(posixShell)} });`,
+           await resolveCloudflaredBinary(${JSON.stringify(probeDataDir)}, { PAPILOT_CLOUDFLARED_PATH: ${JSON.stringify(probeBin)} }, { probeTimeoutMs: 10000, posixShell: ${JSON.stringify(posixShell)} });`,
         ],
         { detached: true, stdio: 'ignore' },
       );
@@ -334,6 +334,81 @@ test('resolveCloudflaredBinary prioritizes override > managed > bundled > PATH a
       }
     }
   }
+});
+
+test('a canceled check stops before scanning fallback paths', async t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'papilot-cf-cancel-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const controller = new AbortController();
+  const check = resolveCloudflaredBinary(dir, {
+    get PATH(): string { return assert.fail('a canceled check scanned PATH'); },
+  }, { signal: controller.signal });
+  controller.abort();
+  assert.equal((await check).available, false);
+});
+
+test('retry checks for a local installation after a missing result expires', async t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'papilot-cf-retry-'));
+  const binaryPath = path.join(dir, process.platform === 'win32' ? 'cloudflared.cmd' : 'cloudflared');
+  const supervisor = new CloudflaredSupervisor(dir, { env: { ...process.env, PAPILOT_CLOUDFLARED_PATH: binaryPath } });
+  t.after(async () => {
+    await supervisor.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+  assert.equal((await supervisor.checkBinary())?.available, false);
+  makeFakeCloudflared(dir);
+  const later = Date.now() + 31_000;
+  t.mock.method(Date, 'now', () => later);
+  t.mock.method(https, 'get', () => assert.fail('the locally installed helper should avoid a download'));
+  const binary = await supervisor.installBinary();
+  assert.ok(binary.available);
+  assert.equal(binary.source, 'override');
+});
+
+test('a pending version check cannot start an unlinked connector or survive shutdown', async t => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'papilot-cf-startup-'));
+  const pidFile = path.join(tmp, 'probe.pid');
+  const release = path.join(tmp, 'release');
+  const script = path.join(tmp, 'probe.cjs');
+  const win = process.platform === 'win32';
+  const binary = path.join(tmp, win ? 'cloudflared.cmd' : 'cloudflared');
+  fs.writeFileSync(script, `
+    const fs = require('node:fs');
+    fs.writeFileSync(${JSON.stringify(pidFile)}, String(process.pid));
+    const timer = setInterval(() => {
+      if (!fs.existsSync(${JSON.stringify(release)})) return;
+      clearInterval(timer);
+      console.log('cloudflared version ${CLOUDFLARED_VERSION}');
+    }, 20);
+  `);
+  fs.writeFileSync(binary, win ? `@echo off\r\n"${process.execPath}" "${script}"\r\n`
+    : `#!/bin/sh\nexec "${process.execPath}" "${script}"\n`, { mode: 0o755 });
+  const supervisor = new CloudflaredSupervisor(tmp, { env: { ...process.env, PAPILOT_CLOUDFLARED_PATH: binary } });
+  t.after(async () => {
+    fs.writeFileSync(release, '');
+    await supervisor.close();
+    fs.rmSync(tmp, { recursive: true, force: true });
+  });
+
+  const config = { providerKind: 'cloudflare_tunnel' as const, connectorToken: 'test-token', tunnelId: 't1', tunnelName: 'example' };
+  const start = supervisor.applyConfig(config);
+  assert.ok(await waitForPidFile(pidFile));
+  assert.equal(supervisor.status().state, 'starting');
+  const stop = supervisor.applyConfig(null);
+  fs.writeFileSync(release, '');
+  assert.equal((await start).pid, null, 'Unlink must supersede the pending launch');
+  assert.equal((await stop).state, 'disabled');
+  assert.equal(supervisor.status().cloudflared.available, true);
+
+  fs.rmSync(pidFile);
+  fs.rmSync(release);
+  const retry = supervisor.applyConfig(config);
+  const pid = await waitForPidFile(pidFile);
+  assert.ok(pid > 0, 'A fresh launch rechecks the cached executable');
+  await supervisor.close();
+  assert.equal((await retry).pid, null);
+  assert.equal(await waitForProcessExit(pid), true, 'Shutdown must terminate a pending version probe');
+  assert.equal(supervisor.status().cloudflared.available, true, 'Cancellation leaves the last checked status intact');
 });
 
 test('resolveHttpsProxyForUrl handles HTTPS_PROXY, ALL_PROXY, IPv6, bracketed ports, and wildcard NO_PROXY rules', () => {

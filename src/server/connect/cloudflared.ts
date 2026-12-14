@@ -1,35 +1,25 @@
-import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
+import { spawn, type ChildProcess } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
-import { findExecutables, killTree, spawnCommand, spawnSyncCommand } from '../../../bin/agent-paths.mjs';
+import { findExecutables, killTree, spawnCommand } from '../../../bin/agent-paths.mjs';
 import {
   CLOUDFLARED_RELEASE_ASSETS,
   CLOUDFLARED_VERSION,
   cloudflaredBinaryName,
   installCloudflaredToPath,
 } from '../../../bin/cloudflared-assets.mjs';
+import type { ConnectTunnelInfo } from '../../shared.ts';
 import type { RelayManagedEndpointRuntimeConfig } from './store.ts';
 
 export { CLOUDFLARED_VERSION };
 
-export type CloudflaredBinaryStatus =
-  | { available: true; executablePath: string; source: 'override' | 'managed' | 'bundled' | 'path'; version: string | null }
-  | { available: false; supported: boolean; reason: string };
-
-export interface TunnelRuntimeStatus {
-  state: 'disabled' | 'missing' | 'starting' | 'connected' | 'error';
-  pid: number | null;
-  protocol: string | null;
-  readyConnections: number;
-  tunnelId: string | null;
-  tunnelName: string | null;
-  error: string | null;
-  cloudflared: CloudflaredBinaryStatus;
-}
+export type CloudflaredBinaryStatus = Exclude<ConnectTunnelInfo['cloudflared'], { available: null }>;
+export type TunnelRuntimeStatus = ConnectTunnelInfo;
 
 export interface TunnelSupervisor {
   applyConfig(config: RelayManagedEndpointRuntimeConfig | null): Promise<TunnelRuntimeStatus>;
   status(): TunnelRuntimeStatus;
+  checkBinary?(): Promise<CloudflaredBinaryStatus | undefined>;
   installBinary(): Promise<CloudflaredBinaryStatus>;
   close(): Promise<void>;
 }
@@ -53,135 +43,16 @@ const POSIX_WATCHDOG_SCRIPT = [
   'kill -KILL "-$target_pid" 2>/dev/null',
 ].join('\n');
 
-// Synchronous POSIX probe helper: stays in the backend's process group (non-detached)
-// while running the probed binary in its own detached process group guarded by the
-// independent POSIX watchdog. That guarantees probe descendants are killed both on
-// probe timeout AND immediately if the backend is forcefully SIGKILLed mid-probe.
-const POSIX_PROBE_HELPER_SCRIPT = `
-const { spawn } = require('node:child_process');
-const fs = require('node:fs');
+type BinaryCheck = { usable: true; version: string | null } | { usable: false; reason: string };
 
-const cfg = JSON.parse(fs.readFileSync(0, 'utf8'));
-const maxBytes = cfg.maxBytes || 65536;
-const chunks = [];
-let totalBytes = 0;
-let settled = false;
-let watchdog = null;
-let watchdogStopped = false;
-let timer = null;
-let probe = null;
-
-function killGroup(pid) {
-  if (!pid || pid <= 0 || pid === process.pid) return;
-  try { process.kill(-pid, 'SIGKILL'); } catch {}
-}
-
-function stopWatchdog() {
-  if (!watchdog || watchdogStopped) return;
-  watchdogStopped = true;
-  try {
-    if (watchdog.exitCode === null && watchdog.signalCode === null) {
-      watchdog.kill('SIGKILL');
-    }
-  } catch {}
-  try { watchdog.stdin?.destroy(); } catch {}
-}
-
-function finish(result) {
-  if (settled) return;
-  settled = true;
-  if (timer) clearTimeout(timer);
-  if (probe?.pid) killGroup(probe.pid);
-  stopWatchdog();
-  process.stdout.write(JSON.stringify(result));
-  process.exit(0);
-}
-
-try {
-  watchdog = spawn(cfg.posixShell, ['-c', cfg.watchdogScript, 'papilot-cloudflared-probe-watchdog'], {
-    env: { PATH: '' },
-    detached: true,
-    stdio: ['pipe', 'ignore', 'ignore'],
-  });
-  watchdog.stdin?.on('error', () => {});
-  watchdog.on('error', error => {
-    if (watchdogStopped) return;
-    watchdogStopped = true;
-    finish({ error: 'Failed to start probe watchdog: ' + error.message });
-  });
-  watchdog.on('exit', () => {
-    if (watchdogStopped) return;
-    watchdogStopped = true;
-    finish({ error: 'Probe watchdog exited unexpectedly' });
-  });
-  watchdog.unref();
-} catch (error) {
-  finish({ error: 'Failed to start probe watchdog: ' + (error instanceof Error ? error.message : String(error)) });
-}
-
-if (watchdog && watchdog.pid && watchdog.stdin) {
-  try {
-    probe = spawn(cfg.executablePath, cfg.args, {
-      env: cfg.env,
-      detached: true,
-      stdio: ['ignore', 'pipe', 'pipe'],
-    });
-  } catch (error) {
-    finish({ error: error instanceof Error ? error.message : String(error) });
-  }
-
-  if (probe && probe.pid) {
-    try {
-      watchdog.stdin.write(String(probe.pid) + '\\n');
-    } catch (error) {
-      finish({ error: 'Failed to register probe with watchdog: ' + (error instanceof Error ? error.message : String(error)) });
-    }
-  } else {
-    stopWatchdog();
-  }
-
-  const onData = chunk => {
-    if (settled) return;
-    totalBytes += chunk.length;
-    if (totalBytes > maxBytes) {
-      finish({ error: 'maxBuffer length exceeded' });
-      return;
-    }
-    chunks.push(chunk);
-  };
-  probe.stdout?.on('data', onData);
-  probe.stderr?.on('data', onData);
-
-  timer = setTimeout(() => {
-    finish({ error: 'spawnSync ' + cfg.executablePath + ' ETIMEDOUT' });
-  }, cfg.timeoutMs);
-
-  let exitInfo = null;
-  probe.on('error', error => {
-    finish({ error: error.message });
-  });
-  probe.on('exit', (status, signal) => {
-    exitInfo = { status, signal };
-    // Kill any background children left behind in the probe's process group so stdio closes promptly.
-    if (probe.pid) killGroup(probe.pid);
-  });
-  probe.on('close', (status, signal) => {
-    const info = exitInfo || { status, signal };
-    finish({
-      status: info.status,
-      signal: info.signal,
-      output: Buffer.concat(chunks).toString('utf8'),
-    });
-  });
-}
-`;
-
-function inspectBinary(
+async function inspectBinary(
   executablePath: string,
-  env: NodeJS.ProcessEnv = process.env,
-  probeTimeoutMs = DEFAULT_PROBE_TIMEOUT_MS,
-  posixShell = '/bin/sh',
-): { usable: true; version: string | null } | { usable: false; reason: string } {
+  env: NodeJS.ProcessEnv,
+  probeTimeoutMs: number,
+  posixShell: string,
+  signal?: AbortSignal,
+): Promise<BinaryCheck> {
+  if (signal?.aborted) return { usable: false, reason: 'Probe canceled' };
   let stat: fs.Stats;
   try {
     stat = fs.statSync(executablePath);
@@ -198,75 +69,72 @@ function inspectBinary(
     } catch {
       return { usable: false, reason: 'is not executable' };
     }
+  }
+
+  // Watch the detached probe group directly. The backend remains free to serve
+  // requests while --version runs, and an abrupt exit still closes the watchdog pipe.
+  return new Promise(resolve => {
+    const posix = process.platform !== 'win32';
+    let watchdog: ChildProcess | undefined;
+    let probe: ChildProcess | undefined;
+    let settled = false;
+    const chunks: Buffer[] = [];
+    let size = 0;
+    const finish = (result: BinaryCheck) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      signal?.removeEventListener('abort', cancel);
+      if (probe?.pid) {
+        if (posix) signalPosixProcessGroup(probe.pid, 'SIGKILL');
+        else if (probe.exitCode === null && probe.signalCode === null) killTree(probe.pid, 'SIGKILL');
+      }
+      if (watchdog?.pid && watchdog.exitCode === null && watchdog.signalCode === null) {
+        try { watchdog.kill('SIGKILL'); } catch { /* Already gone. */ }
+      }
+      watchdog?.stdin?.destroy();
+      resolve(result);
+    };
+    const fail = (reason: string) => finish({ usable: false, reason });
+    const cancel = () => fail('Probe canceled');
+    const timer = setTimeout(() => fail('Version check timed out'), probeTimeoutMs);
+    signal?.addEventListener('abort', cancel, { once: true });
     try {
-      const helperEnv: NodeJS.ProcessEnv = {
-        ...(process.env.ELECTRON_RUN_AS_NODE ? { ELECTRON_RUN_AS_NODE: process.env.ELECTRON_RUN_AS_NODE } : {}),
-        ...(process.versions.electron ? { ELECTRON_RUN_AS_NODE: '1' } : {}),
-      };
-      const out = spawnSync(process.execPath, ['-e', POSIX_PROBE_HELPER_SCRIPT], {
-        encoding: 'utf8',
-        input: JSON.stringify({
-          executablePath,
-          args: ['--version'],
-          env,
-          timeoutMs: probeTimeoutMs,
-          maxBytes: PROBE_MAX_OUTPUT_BYTES,
-          posixShell,
-          watchdogScript: POSIX_WATCHDOG_SCRIPT,
-        }),
-        timeout: probeTimeoutMs + 2_000,
-        killSignal: 'SIGKILL',
-        maxBuffer: PROBE_MAX_OUTPUT_BYTES * 2,
-        stdio: ['pipe', 'pipe', 'pipe'],
-        env: helperEnv,
+      if (posix) {
+        watchdog = spawn(posixShell, ['-c', POSIX_WATCHDOG_SCRIPT, 'papilot-cloudflared-probe-watchdog'], {
+          env: { PATH: '' }, detached: true, stdio: ['pipe', 'ignore', 'ignore'],
+        });
+        watchdog.on('error', error => fail(`Failed to start probe watchdog: ${error.message}`));
+        watchdog.on('exit', () => fail('Probe watchdog exited unexpectedly'));
+        watchdog.stdin?.on('error', error => fail(error.message));
+        if (!watchdog.pid || !watchdog.stdin) return fail('Failed to start probe watchdog');
+      }
+      probe = spawnCommand(executablePath, ['--version'], {
+        env, detached: posix, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true,
       });
-      if (out.error) {
-        return { usable: false, reason: out.error.message };
+      probe.on('error', error => fail(error.message));
+      const pid = probe.pid;
+      if (pid && watchdog?.stdin) {
+        watchdog.stdin.write(`${pid}\n`);
+        // A wrapper may exit while a descendant still holds the output pipes.
+        probe.on('exit', () => signalPosixProcessGroup(pid, 'SIGKILL'));
       }
-      if (out.status !== 0 || !out.stdout) {
-        return { usable: false, reason: `probe helper exited with status ${out.status ?? out.signal ?? 'unknown'}` };
-      }
-      const parsed = JSON.parse(out.stdout) as {
-        status?: number | null;
-        signal?: string | null;
-        error?: string;
-        output?: string;
+      const collect = (chunk: Buffer) => {
+        if (settled) return;
+        size += chunk.length;
+        if (size > PROBE_MAX_OUTPUT_BYTES) return fail('maxBuffer length exceeded');
+        chunks.push(chunk);
       };
-      if (parsed.error) {
-        return { usable: false, reason: parsed.error };
-      }
-      if (parsed.status !== 0) {
-        return { usable: false, reason: `exited with status ${parsed.status ?? parsed.signal ?? 'unknown'}` };
-      }
-      return { usable: true, version: VERSION_PATTERN.exec(parsed.output || '')?.[1] ?? null };
+      probe.stdout?.on('data', collect);
+      probe.stderr?.on('data', collect);
+      probe.on('close', (code, signal) => {
+        if (code !== 0) return fail(`exited with status ${code ?? signal ?? 'unknown'}`);
+        finish({ usable: true, version: VERSION_PATTERN.exec(Buffer.concat(chunks).toString('utf8'))?.[1] ?? null });
+      });
     } catch (error) {
-      return { usable: false, reason: error instanceof Error ? error.message : String(error) };
+      fail(error instanceof Error ? error.message : String(error));
     }
-  }
-  try {
-    const out = spawnSyncCommand(executablePath, ['--version'], {
-      encoding: 'utf8',
-      timeout: probeTimeoutMs,
-      killSignal: 'SIGKILL',
-      maxBuffer: PROBE_MAX_OUTPUT_BYTES,
-      stdio: ['ignore', 'pipe', 'pipe'],
-      windowsHide: true,
-      env,
-    });
-    if (out.pid && (out.error || out.signal)) {
-      try { killTree(out.pid, 'SIGKILL'); } catch { /* ignore */ }
-    }
-    if (out.error) {
-      return { usable: false, reason: out.error.message };
-    }
-    if (out.status !== 0) {
-      return { usable: false, reason: `exited with status ${out.status ?? out.signal ?? 'unknown'}` };
-    }
-    const text = `${out.stdout || ''} ${out.stderr || ''}`;
-    return { usable: true, version: VERSION_PATTERN.exec(text)?.[1] ?? null };
-  } catch (error) {
-    return { usable: false, reason: error instanceof Error ? error.message : String(error) };
-  }
+  });
 }
 
 function canonicalBinaryKey(filePath: string): string {
@@ -279,16 +147,18 @@ function canonicalBinaryKey(filePath: string): string {
   return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
 }
 
-export function resolveCloudflaredBinary(
+export async function resolveCloudflaredBinary(
   dataDir: string,
   env: NodeJS.ProcessEnv = process.env,
-  options?: { probeTimeoutMs?: number; posixShell?: string },
-): CloudflaredBinaryStatus {
+  options?: { probeTimeoutMs?: number; posixShell?: string; signal?: AbortSignal },
+): Promise<CloudflaredBinaryStatus> {
   const probeTimeoutMs = Math.max(50, options?.probeTimeoutMs ?? DEFAULT_PROBE_TIMEOUT_MS);
   const posixShell = options?.posixShell || '/bin/sh';
+  const canceled = { available: false, supported: false, reason: 'Probe canceled' } as const;
+  const inspect = (file: string) => inspectBinary(file, env, probeTimeoutMs, posixShell, options?.signal);
   const override = env.PAPILOT_CLOUDFLARED_PATH?.trim();
   if (override) {
-    const check = inspectBinary(override, env, probeTimeoutMs, posixShell);
+    const check = await inspect(override);
     if (check.usable) {
       return { available: true, executablePath: override, source: 'override', version: check.version };
     }
@@ -302,7 +172,8 @@ export function resolveCloudflaredBinary(
   }
   const rejected = new Set<string>();
   const managedPath = path.join(dataDir, 'connect', 'bin', cloudflaredBinaryName());
-  const managedCheck = inspectBinary(managedPath, env, probeTimeoutMs, posixShell);
+  const managedCheck = await inspect(managedPath);
+  if (options?.signal?.aborted) return canceled;
   if (managedCheck.usable) {
     return { available: true, executablePath: managedPath, source: 'managed', version: managedCheck.version };
   }
@@ -310,7 +181,8 @@ export function resolveCloudflaredBinary(
 
   const bundled = env.PAPILOT_BUNDLED_CLOUDFLARED_PATH?.trim();
   if (bundled) {
-    const bundledCheck = inspectBinary(bundled, env, probeTimeoutMs, posixShell);
+    const bundledCheck = await inspect(bundled);
+    if (options?.signal?.aborted) return canceled;
     if (bundledCheck.usable) {
       return { available: true, executablePath: bundled, source: 'bundled', version: bundledCheck.version };
     }
@@ -320,7 +192,8 @@ export function resolveCloudflaredBinary(
   for (const candidate of findExecutables('cloudflared', env)) {
     const key = canonicalBinaryKey(candidate);
     if (rejected.has(key)) continue;
-    const pathCheck = inspectBinary(candidate, env, probeTimeoutMs, posixShell);
+    const pathCheck = await inspect(candidate);
+    if (options?.signal?.aborted) return canceled;
     if (pathCheck.usable) {
       return { available: true, executablePath: candidate, source: 'path', version: pathCheck.version };
     }
@@ -339,7 +212,7 @@ export async function installCloudflaredBinary(
   dataDir: string,
   fetcher: typeof fetch = fetch,
   env: NodeJS.ProcessEnv = process.env,
-  options?: { timeoutMs?: number; maxBytes?: number },
+  options?: { timeoutMs?: number; maxBytes?: number; signal?: AbortSignal },
 ): Promise<CloudflaredBinaryStatus> {
   const targetPath = path.join(dataDir, 'connect', 'bin', cloudflaredBinaryName());
   try {
@@ -370,7 +243,7 @@ export async function installCloudflaredBinary(
     }
     throw error;
   }
-  return resolveCloudflaredBinary(dataDir, env);
+  return resolveCloudflaredBinary(dataDir, env, { signal: options?.signal });
 }
 
 function isRejectedTunnelOutput(line: string): boolean {
@@ -427,12 +300,15 @@ export class CloudflaredSupervisor implements TunnelSupervisor {
   private quicFailures = 0;
   private useHttp2Fallback = false;
   private rejectedRegistrations = 0;
-  private closed = false;
+  private readonly shutdown = new AbortController();
+  private get closed() { return this.shutdown.signal.aborted; }
   private onRecoveryNeeded?: (config: RelayManagedEndpointRuntimeConfig) => void;
   private readonly env?: Record<string, string | undefined>;
   private readonly stopGraceMs: number;
   private readonly posixShell: string;
   private cachedBinary: { value: CloudflaredBinaryStatus; at: number } | null = null;
+  private binaryProbe?: Promise<CloudflaredBinaryStatus | undefined>;
+  private configRevision = 0;
   private lifecycleQueue: Promise<unknown> = Promise.resolve();
 
   constructor(
@@ -456,14 +332,19 @@ export class CloudflaredSupervisor implements TunnelSupervisor {
     return next;
   }
 
-  private getBinaryStatus(forceRefresh = false): CloudflaredBinaryStatus {
-    const now = Date.now();
-    if (!forceRefresh && this.cachedBinary && now - this.cachedBinary.at < 30_000) {
-      return this.cachedBinary.value;
-    }
-    const value = resolveCloudflaredBinary(this.dataDir, this.env ?? process.env, { posixShell: this.posixShell });
-    this.cachedBinary = { value, at: now };
-    return value;
+  async checkBinary(forceRefresh = false): Promise<CloudflaredBinaryStatus | undefined> {
+    if (this.closed) return;
+    if (this.binaryProbe) return this.binaryProbe;
+    const previous = this.cachedBinary;
+    if (!forceRefresh && previous && Date.now() - previous.at < 30_000) return previous.value;
+    this.binaryProbe = resolveCloudflaredBinary(this.dataDir, this.env, {
+      posixShell: this.posixShell, signal: this.shutdown.signal,
+    }).then(value => {
+      // An install may have supplied a newer result while this probe was running.
+      if (!this.closed && this.cachedBinary === previous) this.cachedBinary = { value, at: Date.now() };
+      return this.cachedBinary?.value;
+    }).finally(() => { this.binaryProbe = undefined; });
+    return this.binaryProbe;
   }
 
   private clearRestartTimer(): void {
@@ -481,9 +362,11 @@ export class CloudflaredSupervisor implements TunnelSupervisor {
     if (this.closed || !this.config || this.useHttp2Fallback || process.env.TUNNEL_TRANSPORT_PROTOCOL) return;
     this.useHttp2Fallback = true;
     this.quicFailures = 0;
+    const revision = this.configRevision;
     void this.enqueue(async () => {
+      if (this.closed || revision !== this.configRevision) return;
       await this.stopChild();
-      if (!this.closed && this.config) this.spawnConnector();
+      await this.spawnConnector(revision);
     });
   }
 
@@ -585,6 +468,7 @@ export class CloudflaredSupervisor implements TunnelSupervisor {
   }
 
   async applyConfig(config: RelayManagedEndpointRuntimeConfig | null): Promise<TunnelRuntimeStatus> {
+    const revision = ++this.configRevision;
     return this.enqueue(async () => {
       if (this.closed) return this.status();
       if (!config || config.providerKind !== 'cloudflare_tunnel') {
@@ -595,6 +479,7 @@ export class CloudflaredSupervisor implements TunnelSupervisor {
         await this.stopChild();
         return this.status();
       }
+      if (revision !== this.configRevision) return this.status();
       const nextKey = JSON.stringify({
         providerKind: config.providerKind,
         connectorToken: config.connectorToken,
@@ -609,15 +494,19 @@ export class CloudflaredSupervisor implements TunnelSupervisor {
       this.restartDelayMs = 1500;
       this.rejectedRegistrations = 0;
       await this.stopChild();
-      this.spawnConnector();
+      await this.spawnConnector(revision);
       return this.status();
     });
   }
 
-  private spawnConnector(): void {
+  private async spawnConnector(revision: number, installed?: CloudflaredBinaryStatus): Promise<void> {
+    if (this.closed || !this.config || revision !== this.configRevision) return;
     this.clearRestartTimer();
-    if (this.closed || !this.config) return;
-    const binary = this.getBinaryStatus(true);
+    this.state = 'starting';
+    this.lastError = null;
+    const binary = installed ?? await this.checkBinary(true);
+    // A queued unlink or replacement must not start an obsolete connector.
+    if (this.closed || revision !== this.configRevision || !binary) return;
     if (!binary.available) {
       this.state = 'missing';
       this.lastError = binary.reason;
@@ -638,8 +527,6 @@ export class CloudflaredSupervisor implements TunnelSupervisor {
       ...(process.env.TUNNEL_POST_QUANTUM?.trim() ? {} : { TUNNEL_POST_QUANTUM: 'true' }),
       TUNNEL_TOKEN: config.connectorToken,
     };
-    this.state = 'starting';
-    this.lastError = null;
     this.readyConnections = 0;
     this.protocol = null;
 
@@ -803,10 +690,11 @@ export class CloudflaredSupervisor implements TunnelSupervisor {
       const delay = this.restartDelayMs;
       this.restartDelayMs = Math.min(this.restartDelayMs * 2, 60_000);
       this.clearRestartTimer();
+      const restartRevision = this.configRevision;
       this.restartTimer = setTimeout(() => {
         this.restartTimer = null;
         void this.enqueue(async () => {
-          if (!this.closed && this.config && !this.child) this.spawnConnector();
+          if (!this.child) await this.spawnConnector(restartRevision);
         });
       }, delay);
       this.restartTimer.unref();
@@ -822,25 +710,29 @@ export class CloudflaredSupervisor implements TunnelSupervisor {
       tunnelId: this.config?.tunnelId ?? null,
       tunnelName: this.config?.tunnelName ?? null,
       error: this.lastError,
-      cloudflared: this.getBinaryStatus(false),
+      cloudflared: this.cachedBinary?.value ?? { available: null },
     };
   }
 
   async installBinary(): Promise<CloudflaredBinaryStatus> {
-    const installed = await installCloudflaredBinary(this.dataDir, fetch, this.env);
+    // A retry may come from an old workspace snapshot. Recheck an expired
+    // "missing" result in case the helper has since been installed locally.
+    const local = await this.checkBinary();
+    if (this.closed || !local) throw new Error('Connect is shutting down.');
+    const installed = local.available ? local : await installCloudflaredBinary(this.dataDir, fetch, this.env, { signal: this.shutdown.signal });
+    if (this.closed) return installed;
+    this.cachedBinary = { value: installed, at: Date.now() };
+    const revision = this.configRevision;
     await this.enqueue(async () => {
-      this.cachedBinary = { value: installed, at: Date.now() };
-      if (!this.closed && installed.available && this.config && (!this.child || this.child.exitCode !== null)) {
-        this.spawnConnector();
+      if (installed.available && (!this.child || this.child.exitCode !== null)) {
+        await this.spawnConnector(revision, installed);
       }
     });
     return installed;
   }
 
   async close(): Promise<void> {
-    this.closed = true;
-    await this.enqueue(async () => {
-      await this.stopChild();
-    });
+    this.shutdown.abort();
+    await Promise.all([this.binaryProbe, this.enqueue(() => this.stopChild())]);
   }
 }
