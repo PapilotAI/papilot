@@ -718,7 +718,7 @@ export class CloudflaredSupervisor implements TunnelSupervisor {
     // A retry may come from an old workspace snapshot. Recheck an expired
     // "missing" result in case the helper has since been installed locally.
     const local = await this.checkBinary();
-    if (this.closed || !local) throw new Error('Connect is shutting down.');
+    if (this.closed || !local) throw new Error('The server is shutting down.');
     const installed = local.available ? local : await installCloudflaredBinary(this.dataDir, fetch, this.env, { signal: this.shutdown.signal });
     if (this.closed) return installed;
     this.cachedBinary = { value: installed, at: Date.now() };

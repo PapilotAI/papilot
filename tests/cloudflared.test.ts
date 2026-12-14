@@ -409,6 +409,7 @@ test('a pending version check cannot start an unlinked connector or survive shut
   assert.equal((await retry).pid, null);
   assert.equal(await waitForProcessExit(pid), true, 'Shutdown must terminate a pending version probe');
   assert.equal(supervisor.status().cloudflared.available, true, 'Cancellation leaves the last checked status intact');
+  await assert.rejects(supervisor.installBinary(), { message: 'The server is shutting down.' });
 });
 
 test('resolveHttpsProxyForUrl handles HTTPS_PROXY, ALL_PROXY, IPv6, bracketed ports, and wildcard NO_PROXY rules', () => {
@@ -753,7 +754,7 @@ test('CloudflaredSupervisor terminates wrapper descendants, escalates SIGTERM-ig
         tunnelId: 'tun_stubborn',
         tunnelName: 'stubborn-test',
       });
-      assert.ok(status.state === 'starting' || status.state === 'connected');
+      assert.ok(status.state === 'starting' || status.state === 'connected', `Expected connector to start, got ${JSON.stringify(status)}`);
       workerPid = await waitForPidFile(pidFile);
       assert.ok(workerPid > 0);
       await supervisor.close();
