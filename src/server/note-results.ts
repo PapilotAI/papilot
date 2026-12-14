@@ -69,10 +69,13 @@ function quoteSource(text: string, start: number, literalMath = false, file = ''
         if (text[i] === '"') inString = false;
         continue;
       }
-      if (quotedStrings && text[i] === '[' && text[i - 1] !== '\\') { bracketDepth++; continue; }
-      if (quotedStrings && text[i] === ']' && text[i - 1] !== '\\' && bracketDepth > 0) { bracketDepth--; continue; }
-      if (quotedStrings && bracketDepth === 0 && text[i] === '"') { inString = true; continue; }
       if (text[i] === '\\') { i++; continue; }
+      if (quotedStrings) {
+        if (text[i] === '[') { bracketDepth++; continue; }
+        if (text[i] === ']' && bracketDepth > 0) { bracketDepth--; continue; }
+        if (bracketDepth > 0) continue;
+        if (text[i] === '"') { inString = true; continue; }
+      }
       if (text[i] === open) depth++;
       else if (text[i] === close && --depth === 0) return i + 1;
     }
@@ -180,10 +183,13 @@ function quoteSource(text: string, start: number, literalMath = false, file = ''
               if (inStr) {
                 if (ch === '\\') k++;
                 else if (ch === '"') inStr = false;
-              } else if (ch === '\\') k++;
-              else if (ch === '[') { bracketDepth++; depth++; }
-              else if (ch === ']') { if (bracketDepth > 0) bracketDepth--; if (depth > 0) depth--; }
-              else if (ch === '"' && bracketDepth === 0) inStr = true;
+                continue;
+              }
+              if (ch === '\\') { k++; continue; }
+              if (ch === '[') { bracketDepth++; continue; }
+              if (ch === ']' && bracketDepth > 0) { bracketDepth--; continue; }
+              if (bracketDepth > 0) continue;
+              if (ch === '"') inStr = true;
               else if (ch === '(' || ch === '{') depth++;
               else if ((ch === ')' || ch === '}') && depth > 0) depth--;
               else if (ch === ',' && depth === 0) {
@@ -530,8 +536,9 @@ export function matchDeclaredEdits(edits: DeclaredNoteLinkEdit[] | undefined, de
     // separate paragraphs never cross-link.
     let pool = inFile;
     const sameBaseline = inFile.every(unit => !edit.baseHash || !unit.old_context?.source_hash || unit.old_context.source_hash === edit.baseHash);
-    if (edit.oldRange && sameBaseline && inFile.some(unit => unit.text_ops?.length)) {
-      const [ra, rb] = edit.oldRange;
+    const usedOldRange = Boolean(edit.oldRange && sameBaseline && inFile.some(unit => unit.text_ops?.length));
+    if (usedOldRange) {
+      const [ra, rb] = edit.oldRange!;
       pool = inFile.filter(unit => unit.text_ops?.some(([, a, b]) =>
         ra === rb ? (a <= ra && ra <= b) : a === b ? (a >= ra && a <= rb) : (b > ra && a < rb)));
       if (!pool.length) continue;
@@ -548,6 +555,10 @@ export function matchDeclaredEdits(edits: DeclaredNoteLinkEdit[] | undefined, de
     } else {
       picked = rawNew.length ? guardShort(rawNew, edit.text) : guardShort(rawOld, edit.removed);
     }
+    // Single-site worker diff declarations whose baseline offsets could not be applied
+    // (shifted baseline or context-less units without text_ops) must fail closed when
+    // multiple units still match, rather than cross-linking independent notes.
+    if (edit.oldRange && !usedOldRange && picked.length > 1) continue;
     for (const id of picked) matched.add(id);
   }
   for (const unit of changed) {
@@ -558,12 +569,14 @@ export function matchDeclaredEdits(edits: DeclaredNoteLinkEdit[] | undefined, de
 
 /** Match prepared note option edits by locating the complete `find` string uniquely
  *  in the proposed source and projecting only the varied offsets onto units. */
-export function matchOptionEdits(options: PreparedNoteOptions[] | undefined, noteNumber: number, detail: NoteRound): Set<string> {
+export function matchOptionEdits(options: PreparedNoteOptions[] | undefined, noteNumber: number, detail: NoteRound, existingIds?: ReadonlySet<string>): Set<string> {
   const matched = new Set<string>();
   const entry = options?.find(item => item.note === noteNumber);
   if (!entry?.options?.length) return matched;
   const changed = detail.units.filter(unit => unit.old_text !== unit.new_text);
+  const byId = new Map(changed.map(unit => [unit.id, unit]));
   for (const option of entry.options) {
+    const optionMatched = new Set<string>();
     for (const edit of option.edits || []) {
       const file = edit.file?.trim().replaceAll('\\', '/').replace(/^\.\//, '');
       const find = typeof edit.find === 'string' ? edit.find : '';
@@ -607,7 +620,7 @@ export function matchOptionEdits(options: PreparedNoteOptions[] | undefined, not
                 : mStart === mEnd
                   ? mStart >= lo && mStart <= hi
                   : mEnd > lo && mStart < hi;
-              if (overlaps) matched.add(member.id);
+              if (overlaps) optionMatched.add(member.id);
             }
           }
         }
@@ -618,8 +631,19 @@ export function matchOptionEdits(options: PreparedNoteOptions[] | undefined, not
           const first = unit.new_text.indexOf(find);
           return first >= 0 && unit.new_text.indexOf(find, first + 1) < 0;
         });
-        if (directHits.length === 1) matched.add(directHits[0].id);
+        if (directHits.length === 1) optionMatched.add(directHits[0].id);
       }
+    }
+    if (existingIds?.size) {
+      // When the note already matched units, never let an out-of-scope alternative
+      // expand the note onto unrelated edits; only pull in companion pure-deletion
+      // units from options that already revise a matched unit of this note.
+      if (![...optionMatched].some(id => existingIds.has(id))) continue;
+      for (const id of optionMatched) {
+        if (!existingIds.has(id) && byId.get(id)?.new_text === '') matched.add(id);
+      }
+    } else {
+      for (const id of optionMatched) matched.add(id);
     }
   }
   for (const unit of changed) {
@@ -810,17 +834,32 @@ export async function taskNoteResults(task: Task, items: TimelineItem[], runs: R
     const run = byId.get(result.itemId);
     const explicitEdits = run?.noteLinks?.find(entry => entry.note === result.index + 1)?.edits;
     result.changes = matchNoteChanges(result.note, detail, decisions, continued, explicitEdits);
-    // Only fall back to prepared note option projections when neither heuristics nor explicit links matched.
-    if (!result.changes.length && run?.noteOptions?.length) {
-      const optionUnits = matchOptionEdits(run.noteOptions, result.index + 1, detail);
+    // Merge verified varied-span projections from prepared note options so companion edits
+    // (such as pure deletions alongside a matched replacement) stay linked with the note.
+    if (run?.noteOptions?.length) {
+      const existingIds = new Set(result.changes.flatMap(change => change.units));
+      const optionUnits = matchOptionEdits(run.noteOptions, result.index + 1, detail, existingIds.size ? existingIds : undefined);
       if (optionUnits.size) {
-        const blocks = changeBlocks(detail);
-        const projected: NoteChange[] = [];
-        blocks.forEach((block, stop) => {
-          const members = (block.units || []).filter(id => optionUnits.has(id));
-          if (members.length) projected.push({ round: detail.round, stop, units: members, state: unitState(members, decisions), match: 'agent' });
-        });
-        result.changes = projected;
+        const missing = [...optionUnits].filter(id => !existingIds.has(id));
+        if (missing.length) {
+          const byStop = new Map(result.changes.map(change => [change.stop, change]));
+          const blocks = changeBlocks(detail);
+          blocks.forEach((block, stop) => {
+            const added = (block.units || []).filter(id => optionUnits.has(id) && !existingIds.has(id));
+            if (!added.length) return;
+            const current = byStop.get(stop);
+            if (current) {
+              const unitSet = new Set([...current.units, ...added]);
+              const ordered = (block.units || []).filter(id => unitSet.has(id));
+              current.units = ordered;
+              current.state = unitState(ordered, decisions);
+            } else {
+              const entry: NoteChange = { round: detail.round, stop, units: added, state: unitState(added, decisions), match: 'agent' };
+              byStop.set(stop, entry);
+            }
+          });
+          result.changes = [...byStop.entries()].sort((a, b) => a[0] - b[0]).map(([, change]) => change);
+        }
       }
     }
     const latest = run?.reviewRound || origin;

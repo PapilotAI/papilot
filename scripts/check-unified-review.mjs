@@ -54,6 +54,15 @@ function detail(round) {
     Object.assign(result.units[1], { file: 'macros.tex', old_text: '\\newcommand{\\term}{Old}', new_text: '\\newcommand{\\term}{New}' });
     Object.assign(result.sections[0].blocks[1], { before: [], after: [] });
   }
+  if (compareFixture && round === 1) {
+    const multiBlock = result.sections[0].blocks[2];
+    const marks = [
+      { kind: 'change', rect: [60, 40, 260, 62], unit: 'third' },
+      { kind: 'change', rect: [280, 40, 500, 62], unit: 'fourth' },
+    ];
+    multiBlock.before[0].marks = marks;
+    multiBlock.after[0].marks = marks;
+  }
   return result;
 }
 await page.route('**/api/**', async route => {
@@ -80,8 +89,8 @@ await page.route('**/api/**', async route => {
     const key = url.searchParams.get('key');
     if (compareFixture && key === 'compare-note:0') {
       return route.fulfill({ json: { key, round: 1, comparisonKey: 'compare-v1', options: [
-        { id: 'current', label: 'Initial proposal', edits: [{ unit: 'third', text: 'Revised paragraph 3' }, { unit: 'fourth', text: 'Revised paragraph 4' }] },
-        { id: 'brief', label: 'Concise', reason: 'Shorter multi-unit phrasing.', edits: [{ unit: 'third', text: 'Brief 3' }, { unit: 'fourth', text: 'Brief 4' }] },
+        { id: 'current', label: 'Initial proposal', edits: [{ unit: 'third', text: 'Revised paragraph 3' }] },
+        { id: 'brief', label: 'Concise', reason: 'Shorter phrasing for note 1.', edits: [{ unit: 'third', text: 'Brief 3' }] },
       ] } });
     }
     return route.fulfill({ json: { key, round: latest, options: [], locked: 'Options are not available for this source range yet.' } });
@@ -293,14 +302,20 @@ try {
   latest = 1; delete rounds[2];
   rounds[1] = { first: 'pending', second: 'pending', third: 'pending', fourth: 'pending' };
   task.review.round = 1; task.updatedAt++; update();
-  const multiNote = { id: 'cmp-n1', where: 'Page 1 · main.tex lines 3–4', quote: 'Original paragraph 3.', comment: 'Tighten both lines.', anchor: { sources: [{ file: 'main.tex', lines: [3, 4] }] } };
-  const multiNote2 = { id: 'cmp-n2', where: 'Page 1 · main.tex lines 3–4', quote: 'Original paragraph 4.', comment: 'Keep terms consistent.', anchor: { sources: [{ file: 'main.tex', lines: [3, 4] }] } };
+  const multiNote = { id: 'cmp-n1', where: 'Page 1 · main.tex line 3', quote: 'Original paragraph 3.', comment: 'Tighten paragraph 3.', anchor: { sources: [{ file: 'main.tex', lines: [3, 3] }] } };
+  const multiNote2 = { id: 'cmp-n2', where: 'Page 1 · main.tex line 4', quote: 'Original paragraph 4.', comment: 'Keep paragraph 4 consistent.', anchor: { sources: [{ file: 'main.tex', lines: [4, 4] }] } };
   timeline = [{ id: 'compare-note', taskId: task.id, type: 'user', text: '', createdAt: 3, meta: { notes: [multiNote, multiNote2] } }];
   noteResults = [
-    { key: 'compare-note:0', itemId: 'compare-note', index: 0, note: multiNote, round: 1, state: 'matched', changes: [{ round: 1, stop: 2, units: ['third', 'fourth'], match: 'source', state: 'pending' }] },
-    { key: 'compare-note:1', itemId: 'compare-note', index: 1, note: multiNote2, round: 1, state: 'matched', changes: [{ round: 1, stop: 2, units: ['third', 'fourth'], match: 'source', state: 'pending' }] },
+    { key: 'compare-note:0', itemId: 'compare-note', index: 0, note: multiNote, round: 1, state: 'matched', changes: [{ round: 1, stop: 2, units: ['third'], match: 'source', state: 'pending' }] },
+    { key: 'compare-note:1', itemId: 'compare-note', index: 1, note: multiNote2, round: 1, state: 'matched', changes: [{ round: 1, stop: 2, units: ['fourth'], match: 'source', state: 'pending' }] },
   ];
   await page.reload();
+  // Select a single sub-unit chip in stacked mode first so selectedUnit is actively set to 'fourth',
+  // then switch to Side-by-Side and verify keyboard Accept decides the full multi-unit block.
+  const fourthChip = viewer().locator('.change[data-stop="2"] .unit-chip[data-unit="fourth"]');
+  await expect(fourthChip).toBeVisible();
+  await fourthChip.click();
+  await expect(fourthChip).toHaveAttribute('aria-pressed', 'true');
   await viewer().locator('button.layout-toggle').click();
   const multiSpot = viewer().locator('.compare-spot[data-stop="2"][data-units="third fourth"]');
   await expect(multiSpot).toBeVisible();

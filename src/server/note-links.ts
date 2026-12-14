@@ -230,7 +230,7 @@ export function declaredLinksFromOptions(options: PreparedNoteOptions[] | undefi
   return mergeDeclaredNoteLinks(links);
 }
 
-/** Derive declared links directly from a single-note worker's exact file diff (used by Collaboration mode assign/race clusters), recording both exact baseline offsets (with baseHash) and a uniquely-identifying same-line snippet so identical replacements in separate paragraphs never cross-link in Round 1 or later rounds. */
+/** Derive declared links directly from a single-note worker's exact file diff (used by Collaboration mode assign/race clusters), recording both exact baseline offsets (with baseHash) and a uniquely-identifying snippet (expanding same-line first, then across lines when needed) so identical replacements in separate paragraphs or bibliography entries never cross-link in Round 1 or later rounds. */
 export function declaredLinksFromDiff(note: number, base: Record<string, string>, updated: Record<string, string>): DeclaredNoteLink[] {
   if (!Number.isInteger(note) || note < 1) return [];
   const edits: DeclaredNoteLinkEdit[] = [];
@@ -238,32 +238,60 @@ export function declaredLinksFromDiff(note: number, base: Record<string, string>
     const first = source.indexOf(snippet);
     return first >= 0 && source.indexOf(snippet, first + 1) < 0;
   };
-  const expandSameLine = (source: string, start: number, end: number, minBound: number, maxBound: number, radius: number) => {
+  const expandWindow = (source: string, start: number, end: number, minBound: number, maxBound: number, radius: number, allowNewlines: boolean, isBib: boolean) => {
+    // When expanding across lines, stop at blank-line paragraph/entry boundaries
+    // (and next BibTeX @entry boundary in .bib files) so context never bleeds into
+    // a neighboring paragraph or bibliography entry.
+    let loBound = minBound, hiBound = maxBound;
+    if (allowNewlines) {
+      const before = source.slice(minBound, start);
+      const prevBreak = before.search(/\r?\n[ \t]*\r?\n(?!.*?\r?\n[ \t]*\r?\n)/s);
+      if (prevBreak >= 0) {
+        const match = before.slice(prevBreak).match(/^\r?\n[ \t]*\r?\n/);
+        loBound = Math.max(loBound, minBound + prevBreak + (match ? match[0].length : 2));
+      }
+      const after = source.slice(end, maxBound);
+      const nextBreak = after.search(/\r?\n[ \t]*\r?\n/);
+      if (nextBreak >= 0) hiBound = Math.min(hiBound, end + nextBreak);
+      if (isBib) {
+        const beforeSlice = source.slice(loBound, start);
+        const prevEntry = beforeSlice.search(/(?:^|\r?\n)[ \t]*@[a-zA-Z]+(?![\s\S]*\r?\n[ \t]*@[a-zA-Z]+)/);
+        if (prevEntry >= 0) {
+          const nl = beforeSlice.slice(prevEntry).match(/^\r?\n/);
+          loBound = Math.max(loBound, loBound + prevEntry + (nl ? nl[0].length : 0));
+        }
+        const nextEntry = source.slice(end, hiBound).search(/\r?\n[ \t]*@[a-zA-Z]+/);
+        if (nextEntry >= 0) hiBound = Math.min(hiBound, end + nextEntry);
+      }
+    }
     let lo = start, hi = end;
-    const minLo = Math.max(minBound, start - radius), maxHi = Math.min(maxBound, end + radius);
-    while (lo > minLo && source[lo - 1] !== '\n') lo--;
-    while (lo > minBound && source[lo - 1] !== '\n' && /[\p{L}\p{N}_]/u.test(source[lo - 1])) lo--;
-    while (hi < maxHi && source[hi] !== '\n') hi++;
-    while (hi < maxBound && source[hi] !== '\n' && /[\p{L}\p{N}_]/u.test(source[hi])) hi++;
+    const minLo = Math.max(loBound, start - radius), maxHi = Math.min(hiBound, end + radius);
+    while (lo > minLo && (allowNewlines || source[lo - 1] !== '\n')) lo--;
+    while (lo > loBound && (allowNewlines || source[lo - 1] !== '\n') && /[\p{L}\p{N}_]/u.test(source[lo - 1])) lo--;
+    while (hi < maxHi && (allowNewlines || source[hi] !== '\n')) hi++;
+    while (hi < hiBound && (allowNewlines || source[hi] !== '\n') && /[\p{L}\p{N}_]/u.test(source[hi])) hi++;
     return source.slice(lo, hi).trim();
   };
   const normLen = (s: string) => s.replace(/[^\p{L}\p{N}]+/gu, '').length;
-  const pickRadius = (prev: string, a: number, b: number, prevMin: number, prevMax: number, next: string, x: number, y: number, nextMin: number, nextMax: number) => {
+  const pickWindow = (prev: string, a: number, b: number, prevMin: number, prevMax: number, next: string, x: number, y: number, nextMin: number, nextMax: number, isBib: boolean): { radius: number; allowNewlines: boolean } => {
     const rawPrev = prev.slice(a, b).trim();
     const rawNext = next.slice(x, y).trim();
     const prevUnique = (s: string) => Boolean(s) && normLen(s) >= 4 && isUnique(prev, s);
     const nextUnique = (s: string) => Boolean(s) && normLen(s) >= 4 && isUnique(next, s);
-    if ((a < b ? prevUnique(rawPrev) : false) && (x < y ? nextUnique(rawNext) : true)) return 0;
-    for (const radius of [12, 24, 48, 96, 180, 280]) {
-      const p = expandSameLine(prev, a, b, prevMin, prevMax, radius);
-      const n = x < y ? expandSameLine(next, x, y, nextMin, nextMax, radius) : '';
-      if (prevUnique(p) && (x < y ? nextUnique(n) : true)) return radius;
+    if ((a < b ? prevUnique(rawPrev) : false) && (x < y ? nextUnique(rawNext) : true)) return { radius: 0, allowNewlines: false };
+    for (const allowNewlines of [false, true]) {
+      for (const radius of [12, 24, 48, 96, 180, 280]) {
+        const p = expandWindow(prev, a, b, prevMin, prevMax, radius, allowNewlines, isBib);
+        const n = x < y ? expandWindow(next, x, y, nextMin, nextMax, radius, allowNewlines, isBib) : '';
+        if (prevUnique(p) && (x < y ? nextUnique(n) : true)) return { radius, allowNewlines };
+      }
     }
-    return 280;
+    return { radius: 280, allowNewlines: true };
   };
   for (const [file, next] of Object.entries(updated)) {
     const prev = base[file] ?? '';
     if (prev === next) continue;
+    const isBib = file.toLowerCase().endsWith('.bib');
     const baseHash = createHash('sha256').update(prev, 'utf8').digest('hex');
     const ops = textEdits(prev, next);
     for (let k = 0; k < ops.length; k++) {
@@ -272,9 +300,9 @@ export function declaredLinksFromDiff(note: number, base: Record<string, string>
       const prevMax = k + 1 < ops.length ? ops[k + 1][1] : prev.length;
       const nextMin = k > 0 ? ops[k - 1][4] : 0;
       const nextMax = k + 1 < ops.length ? ops[k + 1][3] : next.length;
-      const radius = pickRadius(prev, a, b, prevMin, prevMax, next, x, y, nextMin, nextMax);
-      const added = x < y ? (radius === 0 ? next.slice(x, y).trim() : expandSameLine(next, x, y, nextMin, nextMax, radius)) : '';
-      const removed = a < b ? (radius === 0 ? prev.slice(a, b).trim() : expandSameLine(prev, a, b, prevMin, prevMax, radius)) : '';
+      const { radius, allowNewlines } = pickWindow(prev, a, b, prevMin, prevMax, next, x, y, nextMin, nextMax, isBib);
+      const added = x < y ? (radius === 0 ? next.slice(x, y).trim() : expandWindow(next, x, y, nextMin, nextMax, radius, allowNewlines, isBib)) : '';
+      const removed = a < b ? (radius === 0 ? prev.slice(a, b).trim() : expandWindow(prev, a, b, prevMin, prevMax, radius, allowNewlines, isBib)) : '';
       const clean = validEdit({ file, ...(added ? { text: added } : {}), ...(removed ? { removed } : {}), oldRange: [a, b], baseHash });
       if (clean) edits.push(clean);
     }

@@ -669,8 +669,9 @@ test('quoteSource handles Markdown currency, math without PDF strips, code spans
   assert.equal(checkNoPdf('paper.typ', 'Our #text(fill: red, "fast") model is red.\n', 'Our #text(fill: red, "fast") model is blue.\n', 'red').length, 1);
   assert.equal(checkNoPdf('paper.typ', 'Our #text(fill: red, "fast") model is reliable.\n', 'Our #text(fill: red, "efficient") model is reliable.\n', 'fast').length, 1);
   assert.equal(checkNoPdf('paper.typ', 'Our #text(fill: red, "fast (initially") method is good.\n', 'Our #text(fill: red, "efficient (initially") method is good.\n', 'fast').length, 1);
-  // Typst content blocks containing literal double quotes (e.g. inches) must not start string literals.
+  // Typst content blocks containing literal double quotes or parentheses/escaped brackets must not break scanning.
   assert.equal(checkNoPdf('paper.typ', 'The #text([5" screen]) is fast.\n', 'The #text([5" screen]) is efficient.\n', 'fast').length, 1);
+  assert.equal(checkNoPdf('paper.typ', 'For #text([(0, 1\\]]) the method is fast.\n', 'For #text([(0, 1\\]]) the method is efficient.\n', 'fast').length, 1);
   // LaTeX \url with percent-encoding (%20) must not truncate subsequent prose on the same line.
   assert.equal(checkNoPdf('main.tex', 'The \\url{https://example.org/a%20b} result is fast.\n', 'The \\url{https://example.org/a%20b} result is slow.\n', 'fast').length, 1);
 });
@@ -774,9 +775,51 @@ test('matchDeclaredEdits intersects text+removed and prevents .bib reverse-conta
   const r2Link2 = declaredLinksFromDiff(2, { 'main.tex': r1Start }, { 'main.tex': 'Abstract.\nBackground.\n\n' + benchW2 })[0];
   assert.deepEqual([...matchDeclaredEdits(r2Link1.edits, r2Round)], [r2Units[1].id]);
   assert.deepEqual([...matchDeclaredEdits(r2Link2.edits, r2Round)], [r2Units[2].id]);
+
+  // Round 2 shifted baseline + identical lines under distinct headings: multi-line context isolates each note cleanly.
+  const headedTwinBase = 'Section A.\nThe model is slow.\n\nSection B.\nThe model is slow.\n';
+  const headedR0 = 'Background.\n\n' + headedTwinBase;
+  const headedR1 = 'Abstract.\n' + headedR0;
+  const headedW1 = 'Abstract.\nBackground.\n\nSection A.\nThe model is efficient.\n\nSection B.\nThe model is slow.\n';
+  const headedW2 = 'Abstract.\nBackground.\n\nSection A.\nThe model is slow.\n\nSection B.\nThe model is efficient.\n';
+  const headedCombined = 'Abstract.\nBackground.\n\nSection A.\nThe model is efficient.\n\nSection B.\nThe model is efficient.\n';
+  const headedRepo = { changedFiles: () => ['main.tex'], blobs: (rev: string) => ({ 'main.tex': Buffer.from(rev === 'old' ? headedR0 : headedCombined) }) } as unknown as Parameters<typeof diffUnits>[0];
+  const headedHash = createHash('sha256').update(headedR0, 'utf8').digest('hex');
+  const headedUnits = diffUnits(headedRepo, 'old', 'new').map(u => ({ ...u, old_context: { text: headedR0, start: 0, source_hash: headedHash } }));
+  const headedRound: NoteRound = { round: 2, units: headedUnits, sections: [], loose: headedUnits.map(u => ({ kind: 'change', units: [u.id] })) };
+  const headedLink1 = declaredLinksFromDiff(1, { 'main.tex': headedR1 }, { 'main.tex': headedW1 })[0];
+  const headedLink2 = declaredLinksFromDiff(2, { 'main.tex': headedR1 }, { 'main.tex': headedW2 })[0];
+  assert.deepEqual([...matchDeclaredEdits(headedLink1.edits, headedRound)], [headedUnits[1].id]);
+  assert.deepEqual([...matchDeclaredEdits(headedLink2.edits, headedRound)], [headedUnits[2].id]);
+
+  // Round 2 shifted baseline + adjacent identical paragraphs without distinct headings must fail closed (zero cross-linking).
+  const r0Twin = 'Background.\n\n' + twinBase;
+  const r2TwinCombined = 'Abstract.\nBackground.\n\n' + twinCombined;
+  const r2TwinRepo = { changedFiles: () => ['main.tex'], blobs: (rev: string) => ({ 'main.tex': Buffer.from(rev === 'old' ? r0Twin : r2TwinCombined) }) } as unknown as Parameters<typeof diffUnits>[0];
+  const r0TwinHash = createHash('sha256').update(r0Twin, 'utf8').digest('hex');
+  const r2TwinUnits = diffUnits(r2TwinRepo, 'old', 'new').map(u => ({ ...u, old_context: { text: r0Twin, start: 0, source_hash: r0TwinHash } }));
+  const r2TwinRound: NoteRound = { round: 2, units: r2TwinUnits, sections: [], loose: r2TwinUnits.map(u => ({ kind: 'change', units: [u.id] })) };
+  const r1TwinStart = 'Abstract.\nBackground.\n\n' + twinBase;
+  const r2TwinLink1 = declaredLinksFromDiff(1, { 'main.tex': r1TwinStart }, { 'main.tex': 'Abstract.\nBackground.\n\n' + twinW1 })[0];
+  const r2TwinLink2 = declaredLinksFromDiff(2, { 'main.tex': r1TwinStart }, { 'main.tex': 'Abstract.\nBackground.\n\n' + twinW2 })[0];
+  assert.deepEqual([...matchDeclaredEdits(r2TwinLink1.edits, r2TwinRound)], []);
+  assert.deepEqual([...matchDeclaredEdits(r2TwinLink2.edits, r2TwinRound)], []);
+
+  // Two identical year edits in separate .bib entries (which lack text_ops and old_context) must fail closed rather than cross-linking.
+  const bibEntriesBase = '@article{smith2025,\n  title = {First},\n  year = {2025},\n}\n\n@article{jones2025,\n  title = {Second},\n  year = {2025},\n}\n';
+  const bibEntriesW1 = '@article{smith2025,\n  title = {First},\n  year = {2026},\n}\n\n@article{jones2025,\n  title = {Second},\n  year = {2025},\n}\n';
+  const bibEntriesW2 = '@article{smith2025,\n  title = {First},\n  year = {2025},\n}\n\n@article{jones2025,\n  title = {Second},\n  year = {2026},\n}\n';
+  const bibEntriesCombined = '@article{smith2025,\n  title = {First},\n  year = {2026},\n}\n\n@article{jones2025,\n  title = {Second},\n  year = {2026},\n}\n';
+  const bibEntriesRepo = { changedFiles: () => ['refs.bib'], blobs: (rev: string) => ({ 'refs.bib': Buffer.from(rev === 'old' ? bibEntriesBase : bibEntriesCombined) }) } as unknown as Parameters<typeof diffUnits>[0];
+  const bibEntriesUnits = diffUnits(bibEntriesRepo, 'old', 'new');
+  const bibEntriesRound: NoteRound = { round: 1, units: bibEntriesUnits, sections: [], loose: bibEntriesUnits.map(u => ({ kind: 'change', units: [u.id] })) };
+  const bibLink1 = declaredLinksFromDiff(1, { 'refs.bib': bibEntriesBase }, { 'refs.bib': bibEntriesW1 })[0];
+  const bibLink2 = declaredLinksFromDiff(2, { 'refs.bib': bibEntriesBase }, { 'refs.bib': bibEntriesW2 })[0];
+  assert.deepEqual([...matchDeclaredEdits(bibLink1.edits, bibEntriesRound)], []);
+  assert.deepEqual([...matchDeclaredEdits(bibLink2.edits, bibEntriesRound)], []);
 });
 
-test('matchOptionEdits locates complete find string uniquely and rebaseNoteOptions maps carried units by unique hash', () => {
+test('matchOptionEdits locates complete find string uniquely and rebaseNoteOptions maps carried units by unique hash', async () => {
   const before = 'The model is slow. The baseline is bad.\n';
   const after = 'The model is efficient. The baseline is efficient.\n';
   const repo = { changedFiles: () => ['main.tex'], blobs: (rev: string) => ({ 'main.tex': Buffer.from(rev === 'old' ? before : after) }) } as unknown as Parameters<typeof diffUnits>[0];
@@ -868,6 +911,26 @@ test('matchOptionEdits locates complete find string uniquely and rebaseNoteOptio
   assert.deepEqual([...delMatched], delUnits.map(u => u.id));
   const projected = preparedOptionEdits(delOption, delUnits.filter(u => delMatched.has(u.id)), new Map([['main.tex', delAfter]]), delUnits);
   assert.equal(projected.length, 2);
+
+  // Full taskNoteResults path merges verified option-projected deletion units even when another edit already matched via quote.
+  const delNote: NoteSummary = { id: 'n-del', where: 'main.tex line 1', quote: 'stable', comment: 'Revise phrasing.' };
+  const delTask = { id: 'task-del-merge', name: 'p-del-merge', status: 'reviewing', review: { round: 1 } } as Task;
+  const delItem = { id: 'req-del', taskId: delTask.id, type: 'user', text: '', createdAt: 1, meta: { notes: [delNote] } } as TimelineItem;
+  const delRun: Run = {
+    id: 'req-del', taskId: delTask.id, requestKey: 'req-del', prompt: '', status: 'completed', createdAt: 1, finishedAt: 2, reviewRound: 1,
+    noteOptions: [{ note: 1, current: { label: 'Initial', reason: '' }, options: [delOption] }],
+  };
+  const delClient = {
+    url: 'del-merge-test',
+    get: async (route: string) => route.endsWith('/rounds/1')
+      ? delRound
+      : { decisions: Object.fromEntries(delUnits.map(u => [u.id, 'pending'])) },
+  } as unknown as ReviewClient;
+  const [delResult] = await taskNoteResults(delTask, [delItem], [delRun], delClient);
+  const delResultIds = delResult.changes.flatMap(change => change.units);
+  assert.deepEqual(delResultIds, delUnits.map(u => u.id));
+  const projectedEndToEnd = preparedOptionEdits(delOption, delUnits.filter(u => delResultIds.includes(u.id)), new Map([['main.tex', delAfter]]), delUnits);
+  assert.equal(projectedEndToEnd.length, 2);
 
   // rebaseNoteOptions maps carried units by unique hash even with short (<8 char) surroundings.
   const prevUnits: NoteRound['units'] = [{
