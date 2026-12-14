@@ -6,7 +6,6 @@ Notable changes to Papilot, newest first. The format follows [Keep a Changelog](
 
 ### Added
 
-- Connect the desktop app to a remote Unix host such as Linux or macOS under **Settings → General → Environment → Remote SSH**. Papilot reads OpenSSH host aliases, prepares its server on the host, and opens remote papers in place. Git, TeX, and configured agents run on the SSH host.
 - Stop an in-progress manuscript compilation from the PDF toolbar and keep reading the last successful PDF.
 - Sign in with **Papilot Connect** in **Settings → Papilot Connect** to access your Papilot computers remotely and sync preferences across devices:
   - **Remote access**: link a computer through a managed Cloudflare Tunnel (`cloudflared`) authenticated with Ed25519 Relay JWTs and DPoP-bound sessions, track active tunnel usage against the per-account tunnel limit, and switch seamlessly between this computer and linked remote computers directly from the sidebar switcher without leaving the window.
