@@ -246,6 +246,29 @@ export function declaredLinksFromOptions(options: PreparedNoteOptions[] | undefi
   return mergeDeclaredNoteLinks(links);
 }
 
+function bibTokenEdits(prev: string, next: string): Op[] {
+  const tokenize = (s: string) => s.match(/[\p{L}\p{N}_]+|[^\p{L}\p{N}_]/gu) ?? [];
+  const left = tokenize(prev), right = tokenize(next);
+  const offsets = (tokens: string[]) => {
+    const out = [0];
+    for (const tok of tokens) out.push(out.at(-1)! + tok.length);
+    return out;
+  };
+  const l = offsets(left), r = offsets(right);
+  let p = 0;
+  const minLen = Math.min(left.length, right.length);
+  while (p < minLen && left[p] === right[p]) p++;
+  let s = 0;
+  while (s < minLen - p && left[left.length - 1 - s] === right[right.length - 1 - s]) s++;
+  if (p + s < minLen) s = 0;
+  const midL = left.slice(p, left.length - s);
+  const midR = right.slice(p, right.length - s);
+  if (!midL.length && !midR.length) return [];
+  return opcodes(midL, midR)
+    .filter(([tag]) => tag !== 'equal')
+    .map(([tag, i, j, x, y]): Op => [tag, l[p + i], l[p + j], r[p + x], r[p + y]]);
+}
+
 function lineEdits(prev: string, next: string): Op[] {
   const split = (s: string) => s.match(/[^\n]*\n|[^\n]+$/g) ?? [];
   const left = split(prev), right = split(next);
@@ -255,27 +278,25 @@ function lineEdits(prev: string, next: string): Op[] {
     return out;
   };
   const l = offsets(left), r = offsets(right);
-  const wordChar = /[\p{L}\p{N}_]/u;
-  return opcodes(left, right)
-    .filter(([tag]) => tag !== 'equal')
-    .map(([tag, i, j, x, y]): Op => {
-      let a = l[i], b = l[j], nx = r[x], ny = r[y];
-      if (tag === 'replace' && a < b && nx < ny) {
-        let p = 0;
-        const maxP = Math.min(b - a, ny - nx);
-        while (p < maxP && prev[a + p] === next[nx + p]) p++;
-        while (p > 0 && wordChar.test(prev[a + p - 1]) && ((a + p < b && wordChar.test(prev[a + p])) || (nx + p < ny && wordChar.test(next[nx + p])))) p--;
-        a += p; nx += p;
-        let s = 0;
-        const maxS = Math.min(b - a, ny - nx);
-        while (s < maxS && prev[b - 1 - s] === next[ny - 1 - s]) s++;
-        while (s > 0 && wordChar.test(prev[b - s]) && ((b - s > a && wordChar.test(prev[b - 1 - s])) || (ny - s > nx && wordChar.test(next[ny - 1 - s])))) s--;
-        b -= s; ny -= s;
-        if (a === b) return ['insert', a, b, nx, ny];
-        if (nx === ny) return ['delete', a, b, nx, ny];
+  const out: Op[] = [];
+  for (const [tag, i, j, x, y] of opcodes(left, right)) {
+    if (tag === 'equal') continue;
+    const a = l[i], b = l[j], nx = r[x], ny = r[y];
+    if (tag === 'replace' && a < b && nx < ny) {
+      // Split disjoint intra-line bibliography edits (e.g. restoring title and volume
+      // on a single-line entry without touching an intervening year) into separate ops
+      // so unchanged intervening fields never fall inside `textSpan` / `removedSpan`.
+      const sub = bibTokenEdits(prev.slice(a, b), next.slice(nx, ny));
+      if (sub.length) {
+        for (const [subTag, sa, sb, sx, sy] of sub) {
+          out.push([subTag, a + sa, a + sb, nx + sx, nx + sy]);
+        }
+        continue;
       }
-      return [tag, a, b, nx, ny];
-    });
+    }
+    out.push([tag, a, b, nx, ny]);
+  }
+  return out;
 }
 
 /** Derive declared links directly from a single-note worker's exact file diff (used by Collaboration mode assign/race clusters), recording both exact baseline offsets (with baseHash) and a uniquely-identifying snippet (expanding same-line first, then across lines when needed) so identical replacements in separate paragraphs or bibliography entries never cross-link in Round 1 or later rounds. */

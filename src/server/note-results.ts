@@ -59,10 +59,15 @@ function refineBibReplaceOp(file: string, oldSlice: string, newSlice: string, ol
     for (let i = 0; i < entries.length; ) {
       const e = entries[i];
       if (!e.key || e.start < 0 || e.end < e.start || e.end >= offsets.length) return null;
+      let groupEnd = e.end;
       let j = i + 1;
-      while (j < entries.length && entries[j].start === e.start && entries[j].end === e.end) j++;
+      while (j < entries.length && entries[j].start < groupEnd) {
+        if (!entries[j].key || entries[j].start < 0 || entries[j].end < entries[j].start || entries[j].end >= offsets.length) return null;
+        if (entries[j].end > groupEnd) groupEnd = entries[j].end;
+        j++;
+      }
       if (j - i > 1 && /\.bib$/i.test(file)) {
-        const ranges = sameLineBibEntryRanges(text, offsets[e.start], offsets[e.end]);
+        const ranges = sameLineBibEntryRanges(text, offsets[e.start], offsets[groupEnd]);
         if (ranges.length !== j - i) return null;
         for (let k = 0; k < ranges.length; k++) {
           if (ranges[k].key !== entries[i + k].key) return null;
@@ -190,9 +195,18 @@ function bibTokenEdits(oldText: string, newText: string): Op[] {
     return out;
   };
   const l = offsets(left), r = offsets(right);
-  return opcodes(left, right)
+  let p = 0;
+  const minLen = Math.min(left.length, right.length);
+  while (p < minLen && left[p] === right[p]) p++;
+  let s = 0;
+  while (s < minLen - p && left[left.length - 1 - s] === right[right.length - 1 - s]) s++;
+  if (p + s < minLen) s = 0;
+  const midL = left.slice(p, left.length - s);
+  const midR = right.slice(p, right.length - s);
+  if (!midL.length && !midR.length) return [];
+  return opcodes(midL, midR)
     .filter(([tag]) => tag !== 'equal')
-    .map(([tag, i, j, x, y]): Op => [tag, l[i], l[j], r[x], r[y]]);
+    .map(([tag, i, j, x, y]): Op => [tag, l[p + i], l[p + j], r[p + x], r[p + y]]);
 }
 
 function unitOldLineSpan(unit: NoteUnit): [number, number] | null {
@@ -239,7 +253,10 @@ function keysAtCharSpan(file: string, text: string, entries: BibEntrySpan[], lin
   const sliceKeys = bibEntrySpans(file, text.slice(start, end)).map(entry => entry.key).filter(Boolean);
   if (sliceKeys.length > 0) return sliceKeys;
   if (/\.bib$/i.test(file)) {
-    const charRanges = sameLineBibEntryRanges(text, lineOffsets[lineA], lineOffsets[Math.min(lineB, lineOffsets.length - 1)]);
+    const overlapping = entries.filter(e => lineA === lineB ? (e.start < lineA && lineA < e.end) : (lineA < e.end && e.start < lineB));
+    const gStart = overlapping.length ? Math.min(lineA, ...overlapping.map(e => e.start)) : lineA;
+    const gEnd = overlapping.length ? Math.max(lineB, ...overlapping.map(e => e.end)) : lineB;
+    const charRanges = sameLineBibEntryRanges(text, lineOffsets[gStart], lineOffsets[Math.min(gEnd, lineOffsets.length - 1)]);
     const hit = charRanges.filter(item => end > item.start && start < item.end).map(item => item.key);
     if (hit.length > 0) return hit;
   }
@@ -1140,9 +1157,15 @@ function bibEntryRemovalDiffersFromBase(
   if (!entrySpan) return null;
   let charStart = prevLineOffsets[entrySpan.start];
   let charEnd = prevLineOffsets[Math.min(entrySpan.end, prevLineOffsets.length - 1)];
-  if (/\.bib$/i.test(file) && prevEntries.filter(e => e.start === entrySpan.start && e.end === entrySpan.end).length > 1) {
-    const exact = sameLineBibEntryRanges(prevFile, charStart, charEnd).find(item => item.key === key && rEnd > item.start && rStart < item.end);
-    if (exact) { charStart = exact.start; charEnd = exact.end; }
+  if (/\.bib$/i.test(file)) {
+    const overlapping = prevEntries.filter(e => e.start < entrySpan.end && entrySpan.start < e.end);
+    if (overlapping.length > 1) {
+      const gStart = Math.min(...overlapping.map(e => e.start));
+      const gEnd = Math.max(...overlapping.map(e => e.end));
+      const exact = sameLineBibEntryRanges(prevFile, prevLineOffsets[gStart], prevLineOffsets[Math.min(gEnd, prevLineOffsets.length - 1)])
+        .find(item => item.key === key && rEnd > item.start && rStart < item.end);
+      if (exact) { charStart = exact.start; charEnd = exact.end; }
+    }
   }
   const clipped = removedSpans
     .map(([a, b]): [number, number] => [Math.max(charStart, a), Math.min(charEnd, b)])
@@ -1361,12 +1384,14 @@ function projectTurnRemoved(
         // changed during this turn AND still differs from baseline.
         const parsed = getParsed()!;
         let decided: boolean | null = null;
+        let hadValidEntries = false;
         for (const key of declaredKeys) {
           if (!oldEntryKeys.has(key)) continue;
           const bEntry = parsed.base.get(key)?.[0];
           const pEntry = parsed.prev.get(key)?.[0];
           const nEntry = parsed.next.get(key)?.[0];
           if (!bEntry || !pEntry || !nEntry) continue;
+          if (!bEntry.error && !pEntry.error && !nEntry.error) hadValidEntries = true;
           const differs = bibEntryRemovalDiffersFromBase(
             file, key, prevFile, prevEntries!, prevLineOffsets!, removedSpans, bEntry, pEntry, nEntry,
           );
@@ -1375,7 +1400,7 @@ function projectTurnRemoved(
         }
         if (decided !== null) {
           bibMatch = decided;
-        } else {
+        } else if (!hadValidEntries) {
           bibMatch = Boolean(removedTexts.length && removedTexts.some(frag => oldParts.some(part => part.includes(frag))));
         }
       } else {

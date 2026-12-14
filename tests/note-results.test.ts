@@ -3362,4 +3362,45 @@ test('Pass 17 regressions: multi-hunk bib refinement, @string macros, and unchan
     [],
     'unchanged header beside a same-line appended bibliography entry must not claim c001',
   );
+
+  // Pass 21 Finding 1: Disjoint intra-line restores (title + volume restored around surviving year edit)
+  // must emit separate changed spans in `declaredLinksFromDiff` for both single-line and multiline entries.
+  for (const [layout, bText, r1Text, r2Text] of [
+    [
+      'single-line',
+      '@article{a, title={Original}, year={2020}, volume={1}}\n',
+      '@article{a, title={Draft}, year={2021}, volume={2}}\n',
+      '@article{a, title={Original}, year={2021}, volume={1}}\n',
+    ],
+    [
+      'multiline',
+      '@article{a,\n title={Original},\n year={2020},\n volume={1}\n}\n',
+      '@article{a,\n title={Draft},\n year={2021},\n volume={2}\n}\n',
+      '@article{a,\n title={Original},\n year={2021},\n volume={1}\n}\n',
+    ],
+  ] as const) {
+    const round2 = mkBibRound(2, bText, r2Text);
+    const worker = declaredLinksFromDiff(1, { 'refs.bib': r1Text }, { 'refs.bib': r2Text })[0]?.edits ?? [];
+    assert.ok(worker.length >= 2, `${layout} disjoint restores should produce separate worker edits`);
+    const turnCtx = {
+      baselineFiles: new Map([['refs.bib', bText]]),
+      turnInputFiles: new Map([['refs.bib', r1Text]]),
+      shiftedInputFiles: new Set(['refs.bib']),
+    };
+    assert.deepEqual(
+      [...matchDeclaredEdits(worker, round2, new Map([['refs.bib', r2Text]]), turnCtx)],
+      [],
+      `${layout} worker diff restoring title and volume around surviving year must not claim c001`,
+    );
+  }
+
+  // Pass 21 Finding 2: Partially overlapping bibliography entry lines (`@article{a, ...} @article{b,\n year={2022}}`)
+  // must still resolve character ranges and reject unchanged header `@article{a, year=`.
+  const partialOverlapR2 = '@article{a, year={2021}} @article{b,\n year={2022}}\n';
+  const partialOverlapRound2 = mkBibRound(2, adjInsBase, partialOverlapR2);
+  assert.deepEqual(
+    [...matchDeclaredEdits([{ file: 'refs.bib', removed: '@article{a, year=' }], partialOverlapRound2, new Map([['refs.bib', partialOverlapR2]]), adjInsCtx)],
+    [],
+    'unchanged header beside a partially overlapping multiline appended entry must not claim c001',
+  );
 });
