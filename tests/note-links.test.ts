@@ -191,6 +191,33 @@ test('declaredLinksFromOptions extracts narrow varied spans without leaking surr
   );
   assert.equal(manyMerged[0].edits.length, 70);
 
+  // Pass 7 Finding 4: Missing or malformed baseHash must drop oldRange so unverified ranges cannot pass validation.
+  const badHashPayload = 'Done.\n\n```papilot-note-links\n' + JSON.stringify({
+    links: [{
+      note: 1,
+      edits: [
+        { file: 'main.tex', text: 'fast', oldRange: [33, 37] },
+        { file: 'main.tex', text: 'quick', oldRange: [10, 15], baseHash: 'invalid' },
+      ],
+    }],
+  }) + '\n```';
+  assert.deepEqual(readDeclaredNoteLinks(badHashPayload, 1), [{
+    note: 1,
+    edits: [
+      { file: 'main.tex', text: 'fast' },
+      { file: 'main.tex', text: 'quick' },
+    ],
+  }]);
+
+  // Pass 7 Finding 1: BibTeX field deletion uses line-based diff (never swallowing unchanged sibling fields like year).
+  const bibDelBefore = '@article{a,\n  year = {2019},\n  doi = {10.1/a},\n}\n\n@article{b,\n  year = {2019},\n}\n';
+  const bibDelAfter = '@article{a,\n  year = {2019},\n}\n\n@article{b,\n  year = {2019},\n}\n';
+  const bibDelLinks = declaredLinksFromDiff(1, { 'refs.bib': bibDelBefore }, { 'refs.bib': bibDelAfter });
+  assert.equal(bibDelLinks.length, 1);
+  assert.equal(bibDelLinks[0].edits[0].text, undefined, 'pure BibTeX field deletion must not emit proposed text containing unchanged sibling fields');
+  assert.ok(bibDelLinks[0].edits[0].removed?.includes('doi = {10.1/a}'));
+  assert.ok(bibDelLinks[0].edits[0].removed?.includes('@article{a'));
+
   // Timeline endpoint summary with noteLinks: false preserves legitimate JSON matching the schema in ordinary turns,
   // while still hiding explicit papilot-note-links fences.
   const legitExample = 'Example:\n\n```json\n{"links":[{"note":1,"edits":[{"file":"paper.tex","text":"hello"}]}]}\n```';

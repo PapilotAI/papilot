@@ -1,5 +1,8 @@
 import { createHash } from 'node:crypto';
 import type { DeclaredNoteLink, DeclaredNoteLinkEdit, PreparedNoteOptions } from '../shared.ts';
+import type { Op } from '../../engine/src/types.ts';
+import { isHayagrivaText } from '../../engine/src/core/bib.ts';
+import { opcodes } from '../../engine/src/core/diff.ts';
 import { textEdits } from '../../engine/src/core/text-edits.ts';
 import { noteOptionsSummary } from './prepared-note-options.ts';
 
@@ -53,8 +56,8 @@ function validEdit(edit: any): DeclaredNoteLinkEdit | null {
   if (!text && !removed) return null;
   const textSpan = text && text === text.trim() ? validSpan(edit?.textSpan, text.length) : undefined;
   const removedSpan = removed && removed === removed.trim() ? validSpan(edit?.removedSpan, removed.length) : undefined;
-  const oldRange = validOldRange(edit?.oldRange);
-  const baseHash = oldRange ? validBaseHash(edit?.baseHash) : undefined;
+  const baseHash = validBaseHash(edit?.baseHash);
+  const oldRange = baseHash ? validOldRange(edit?.oldRange) : undefined;
   return {
     file,
     ...(text ? { text } : {}),
@@ -240,6 +243,20 @@ export function declaredLinksFromOptions(options: PreparedNoteOptions[] | undefi
   return mergeDeclaredNoteLinks(links);
 }
 
+function lineEdits(prev: string, next: string): Op[] {
+  const split = (s: string) => s.match(/[^\n]*\n|[^\n]+$/g) ?? [];
+  const left = split(prev), right = split(next);
+  const offsets = (lines: string[]) => {
+    const out = [0];
+    for (const line of lines) out.push(out.at(-1)! + line.length);
+    return out;
+  };
+  const l = offsets(left), r = offsets(right);
+  return opcodes(left, right)
+    .filter(([tag]) => tag !== 'equal')
+    .map(([tag, i, j, x, y]): Op => [tag, l[i], l[j], r[x], r[y]]);
+}
+
 /** Derive declared links directly from a single-note worker's exact file diff (used by Collaboration mode assign/race clusters), recording both exact baseline offsets (with baseHash) and a uniquely-identifying snippet (expanding same-line first, then across lines when needed) so identical replacements in separate paragraphs or bibliography entries never cross-link in Round 1 or later rounds. */
 export function declaredLinksFromDiff(note: number, base: Record<string, string>, updated: Record<string, string>): DeclaredNoteLink[] {
   if (!Number.isInteger(note) || note < 1) return [];
@@ -253,6 +270,7 @@ export function declaredLinksFromDiff(note: number, base: Record<string, string>
     // (and next BibTeX @entry boundary in .bib files) so context never bleeds into
     // a neighboring paragraph or bibliography entry.
     let loBound = minBound, hiBound = maxBound;
+    let bibEntryStart: number | null = null;
     if (allowNewlines) {
       const before = source.slice(minBound, start);
       const prevBreak = before.search(/\r?\n[ \t]*\r?\n(?!.*?\r?\n[ \t]*\r?\n)/s);
@@ -269,13 +287,17 @@ export function declaredLinksFromDiff(note: number, base: Record<string, string>
         if (prevEntry >= 0) {
           const nl = beforeSlice.slice(prevEntry).match(/^\r?\n/);
           loBound = Math.max(loBound, loBound + prevEntry + (nl ? nl[0].length : 0));
+          bibEntryStart = loBound;
         }
         const nextEntry = source.slice(end, hiBound).search(/\r?\n[ \t]*@[a-zA-Z]+/);
         if (nextEntry >= 0) hiBound = Math.min(hiBound, end + nextEntry);
       }
     }
     let lo = start, hi = end;
-    const minLo = Math.max(loBound, start - radius), maxHi = Math.min(hiBound, end + radius);
+    const minLo = isBib && bibEntryStart !== null && start - bibEntryStart <= 2000
+      ? bibEntryStart
+      : Math.max(loBound, start - radius);
+    const maxHi = Math.min(hiBound, end + radius);
     while (lo > minLo && (allowNewlines || source[lo - 1] !== '\n')) lo--;
     while (lo > loBound && (allowNewlines || source[lo - 1] !== '\n') && /[\p{L}\p{N}_]/u.test(source[lo - 1])) lo--;
     while (hi < maxHi && (allowNewlines || source[hi] !== '\n')) hi++;
@@ -292,7 +314,7 @@ export function declaredLinksFromDiff(note: number, base: Record<string, string>
   const pickWindow = (prev: string, a: number, b: number, prevMin: number, prevMax: number, next: string, x: number, y: number, nextMin: number, nextMax: number, isBib: boolean): { radius: number; allowNewlines: boolean } => {
     const prevUnique = (s: string) => Boolean(s) && normLen(s) >= 4 && isUnique(prev, s);
     const nextUnique = (s: string) => Boolean(s) && normLen(s) >= 4 && isUnique(next, s);
-    for (const allowNewlines of [false, true]) {
+    for (const allowNewlines of (isBib ? [true] : [false, true])) {
       for (const radius of [16, 32, 64, 128, 280]) {
         const p = expandWindow(prev, a, b, prevMin, prevMax, radius, allowNewlines, isBib).snippet;
         const n = x < y ? expandWindow(next, x, y, nextMin, nextMax, radius, allowNewlines, isBib).snippet : '';
@@ -304,9 +326,9 @@ export function declaredLinksFromDiff(note: number, base: Record<string, string>
   for (const [file, next] of Object.entries(updated)) {
     const prev = base[file] ?? '';
     if (prev === next) continue;
-    const isBib = file.toLowerCase().endsWith('.bib');
+    const isBib = file.toLowerCase().endsWith('.bib') || (/\.ya?ml$/i.test(file) && (isHayagrivaText(prev) || isHayagrivaText(next)));
     const baseHash = createHash('sha256').update(prev, 'utf8').digest('hex');
-    const ops = textEdits(prev, next);
+    const ops = isBib ? lineEdits(prev, next) : textEdits(prev, next);
     for (let k = 0; k < ops.length; k++) {
       const [, a, b, x, y] = ops[k];
       const prevMin = k > 0 ? ops[k - 1][2] : 0;

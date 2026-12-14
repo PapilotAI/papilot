@@ -1,8 +1,12 @@
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
 import type { DeclaredNoteLinkEdit, NoteChange, NoteResult, NoteSummary, PreparedNoteOptions, Run, Task, TimelineItem } from '../shared.ts';
 import { noteAnchor, readNotesInstructions } from '../notes.ts';
 import { textEdits } from '../../engine/src/core/text-edits.ts';
 import { taskRoute, type ReviewClient } from './review.ts';
 import type { Op } from '../../engine/src/types.ts';
+
+const execFileAsync = promisify(execFile);
 
 // Only the fields needed to trace notes; the review engine owns the full format.
 export interface NoteRound {
@@ -470,7 +474,14 @@ function rangesOverlap(aStart: number, aEnd: number, bStart: number, bEnd: numbe
   return aStart < bEnd && aEnd > bStart;
 }
 
-function snippetOccurrences(units: NoteUnit[], snippet: string, side: 'new' | 'old', fileUnits: NoteUnit[] = units, span?: [number, number]): SnippetMatches {
+function snippetOccurrences(
+  units: NoteUnit[],
+  snippet: string,
+  side: 'new' | 'old',
+  fileUnits: NoteUnit[] = units,
+  span?: [number, number],
+  allowReverse = true,
+): SnippetMatches {
   const trimmed = snippet.trim();
   if (!trimmed) return { ids: [], occurrences: [] };
   const validSpan = span && span[0] >= 0 && span[1] >= span[0] && span[1] <= trimmed.length ? span : undefined;
@@ -484,39 +495,49 @@ function snippetOccurrences(units: NoteUnit[], snippet: string, side: 'new' | 'o
     return [loIdx, hiIdx] as [number, number];
   })() : undefined;
   const direct = (unit: NoteUnit) => side === 'new' ? unit.new_text : unit.old_text;
-  const candidates = units.filter(unit => Boolean(direct(unit)));
-  if (!candidates.length) return { ids: [], occurrences: [] };
-  const contextOf = (unit: NoteUnit): { text: string; span: [number, number]; baseStart: number } | null => {
+  const candidateIds = new Set(units.filter(unit => Boolean(direct(unit))).map(unit => unit.id));
+  if (!candidateIds.size) return { ids: [], occurrences: [] };
+  const contextOf = (unit: NoteUnit): { text: string; span?: [number, number]; baseStart: number } | null => {
     if (side === 'new') {
-      const ctx = unitProposedContext(unit, fileUnits);
-      return ctx ? { text: ctx.text, span: ctx.span, baseStart: ctx.proposedStart } : null;
+      const ctx = unitProposedContext(unit, fileUnits, true);
+      if (!ctx) return null;
+      return { text: ctx.text, ...(candidateIds.has(unit.id) && ctx.span[1] > ctx.span[0] ? { span: ctx.span } : {}), baseStart: ctx.proposedStart };
     }
-    return unitOriginalContext(unit);
+    const orig = unitOriginalContext(unit);
+    if (orig) return { text: orig.text, ...(candidateIds.has(unit.id) ? { span: orig.span } : {}), baseStart: orig.baseStart };
+    if (unit.old_context) return { text: unit.old_context.text, baseStart: unit.old_context.start };
+    return null;
   };
   const contextGroups = new Map<string, { baseStart: number; text: string; members: { id: string; span: [number, number] }[] }>();
   const contextless: NoteUnit[] = [];
-  for (const unit of candidates) {
+  for (const unit of fileUnits) {
     const ctx = contextOf(unit);
-    if (!ctx) { contextless.push(unit); continue; }
+    if (!ctx) {
+      if (candidateIds.has(unit.id)) contextless.push(unit);
+      continue;
+    }
     const key = `${ctx.baseStart}\0${ctx.text}`;
     let group = contextGroups.get(key);
     if (!group) { group = { baseStart: ctx.baseStart, text: ctx.text, members: [] }; contextGroups.set(key, group); }
-    group.members.push({ id: unit.id, span: ctx.span });
+    if (ctx.span) group.members.push({ id: unit.id, span: ctx.span });
   }
   const collectDirect = (fuzzy: boolean): SnippetMatches => {
     const byOccurrence = new Map<string, Set<string>>();
-    const addHit = (key: string, id: string) => {
+    const ensureOccurrence = (key: string) => {
       let set = byOccurrence.get(key);
       if (!set) { set = new Set(); byOccurrence.set(key, set); }
-      set.add(id);
+      return set;
     };
     for (const group of contextGroups.values()) {
       if (!fuzzy) {
         for (let at = group.text.indexOf(trimmed); at >= 0; at = group.text.indexOf(trimmed, at + 1)) {
           const lo = validSpan ? at + validSpan[0] : at;
           const hi = validSpan ? at + validSpan[1] : at + trimmed.length;
+          // Record every occurrence in observed file context (even unchanged prose) so
+          // reverted edits cannot disappear from ambiguity detection.
+          const set = ensureOccurrence(`pos:${group.baseStart + lo}`);
           for (const member of group.members) {
-            if (rangesOverlap(lo, hi, member.span[0], member.span[1])) addHit(`pos:${group.baseStart + lo}`, member.id);
+            if (rangesOverlap(lo, hi, member.span[0], member.span[1])) set.add(member.id);
           }
         }
       } else if (norm.length >= 4) {
@@ -534,8 +555,9 @@ function snippetOccurrences(units: NoteUnit[], snippet: string, side: 'new' | 'o
             hi = normSpan[0] < norm.length ? indexed.starts[at + normSpan[0]] : indexed.ends[at + norm.length - 1];
             if (hi < lo) hi = lo;
           }
+          const set = ensureOccurrence(`pos:${group.baseStart + lo}`);
           for (const member of group.members) {
-            if (rangesOverlap(lo, hi, member.span[0], member.span[1])) addHit(`pos:${group.baseStart + lo}`, member.id);
+            if (rangesOverlap(lo, hi, member.span[0], member.span[1])) set.add(member.id);
           }
         }
       }
@@ -543,18 +565,19 @@ function snippetOccurrences(units: NoteUnit[], snippet: string, side: 'new' | 'o
     for (const unit of contextless) {
       const body = direct(unit);
       const hit = !fuzzy ? body.includes(trimmed) : (norm.length >= 4 && normalize(body).includes(norm));
-      if (hit) addHit(`unit:${unit.id}`, unit.id);
+      if (hit) ensureOccurrence(`unit:${unit.id}`).add(unit.id);
     }
     const occurrences = [...byOccurrence.values()];
     const ids = [...new Set(occurrences.flatMap(set => [...set]))];
     return { ids, occurrences };
   };
   const exactDirect = collectDirect(false);
-  if (exactDirect.ids.length) return exactDirect;
+  if (exactDirect.ids.length || exactDirect.occurrences.length) return exactDirect;
   if (norm.length >= 4) {
     const normDirect = collectDirect(true);
-    if (normDirect.ids.length) return normDirect;
+    if (normDirect.ids.length || normDirect.occurrences.length) return normDirect;
   }
+  if (!allowReverse) return { ids: [], occurrences: [] };
   const reverseContains = (haystack: string, needle: string, needleSpan?: [number, number]) => {
     for (let pos = haystack.indexOf(needle); pos >= 0; pos = haystack.indexOf(needle, pos + 1)) {
       if (!needleSpan || rangesOverlap(pos, pos + needle.length, needleSpan[0], needleSpan[1])) return true;
@@ -579,10 +602,9 @@ function snippetOccurrences(units: NoteUnit[], snippet: string, side: 'new' | 'o
 
 function isUnambiguousMatch(ids: string[], occurrences: Set<string>[]): boolean {
   if (!ids.length) return false;
-  if (ids.length === 1) return true;
-  // Multiple units are unambiguous only when a single occurrence spans all of them
-  // (e.g. one rewritten sentence covering two diff units), never multiple independent occurrences.
-  return occurrences.some(occ => ids.every(id => occ.has(id)));
+  // Unambiguous only when the snippet appears at a single location across observed
+  // file context (not multiple occurrences, even if another occurrence is unchanged prose).
+  return occurrences.length === 1 && ids.every(id => occurrences[0].has(id));
 }
 
 export function matchDeclaredEdits(edits: DeclaredNoteLinkEdit[] | undefined, detail: NoteRound): Set<string> {
@@ -592,25 +614,28 @@ export function matchDeclaredEdits(edits: DeclaredNoteLinkEdit[] | undefined, de
   for (const edit of edits) {
     const inFile = changed.filter(unit => unit.file === edit.file);
     if (!inFile.length) continue;
-    // Worker-generated declarations carry `baseHash`; require positive baseline hash
-    // verification before trusting `oldRange` or `removed` so neither shifted text
-    // baselines nor context-less `.bib` baselines can cross-match stale `removed` text.
-    const baselineVerified = !edit.baseHash || inFile.some(unit => unit.old_context?.source_hash === edit.baseHash);
+    // Require a valid, positively matched baseline hash whenever applying `oldRange`
+    // (or trusting worker-generated `removed` text) so neither missing/malformed hashes,
+    // shifted text baselines, nor context-less `.bib` baselines can mis-attribute edits.
+    const hasMatchingBaseHash = Boolean(edit.baseHash && inFile.some(unit => unit.old_context?.source_hash === edit.baseHash));
+    const canUseRemoved = !edit.baseHash || hasMatchingBaseHash;
     let pool = inFile;
-    const usedOldRange = Boolean(edit.oldRange && baselineVerified && inFile.some(unit => unit.text_ops?.length));
+    const usedOldRange = Boolean(edit.oldRange && hasMatchingBaseHash && inFile.some(unit => unit.text_ops?.length));
     if (usedOldRange) {
       const [ra, rb] = edit.oldRange!;
       pool = inFile.filter(unit => unit.text_ops?.some(([, a, b]) =>
         ra === rb ? (a <= ra && ra <= b) : a === b ? (a >= ra && a <= rb) : (b > ra && a < rb)));
       if (!pool.length) continue;
     }
-    const rawNew = edit.text ? snippetOccurrences(pool, edit.text, 'new', inFile, edit.textSpan) : { ids: [], occurrences: [] };
-    const rawOld = edit.removed && baselineVerified ? snippetOccurrences(pool, edit.removed, 'old', inFile, edit.removedSpan) : { ids: [], occurrences: [] };
+    const allowReverse = !edit.baseHash;
+    const rawNew = edit.text ? snippetOccurrences(pool, edit.text, 'new', inFile, edit.textSpan, allowReverse) : { ids: [], occurrences: [] };
+    const rawOld = edit.removed && canUseRemoved ? snippetOccurrences(pool, edit.removed, 'old', inFile, edit.removedSpan, allowReverse) : { ids: [], occurrences: [] };
     let picked: string[] = [];
     if (rawNew.ids.length && rawOld.ids.length) {
       const oldSet = new Set(rawOld.ids);
       const both = rawNew.ids.filter(id => oldSet.has(id));
-      if (both.length && (usedOldRange || isUnambiguousMatch(both, rawNew.occurrences) || isUnambiguousMatch(both, rawOld.occurrences))) {
+      const noUnchangedHits = rawNew.occurrences.every(occ => occ.size > 0) && rawOld.occurrences.every(occ => occ.size > 0);
+      if (both.length && (usedOldRange || (both.length === 1 && noUnchangedHits) || isUnambiguousMatch(both, rawNew.occurrences) || isUnambiguousMatch(both, rawOld.occurrences))) {
         picked = both;
       }
     } else if (rawNew.ids.length) {
@@ -634,9 +659,122 @@ export function matchDeclaredEdits(edits: DeclaredNoteLinkEdit[] | undefined, de
   return matched;
 }
 
+// A minimal diff can align a moved word with the wrong occurrence. When that
+// crosses a unit boundary, project against the unchanged source between units
+// instead. Only a unique placement of every unchanged gap is safe to use.
+function projectPreparedSource(source: string, candidate: string, units: NoteRound['units']) {
+  const ranges = units.map(unit => ({ unit, start: unit.text_ops![0][3], end: unit.text_ops![0][4] })).sort((a, b) => a.start - b.start);
+  if (!ranges.length) throw new Error('The option changes source outside this note.');
+  const prefix = source.slice(0, ranges[0].start), suffix = source.slice(ranges.at(-1)!.end);
+  if (!candidate.startsWith(prefix) || !candidate.endsWith(suffix) || candidate.length < prefix.length + suffix.length)
+    throw new Error('The option changes source outside this note.');
+  const body = candidate.slice(prefix.length, candidate.length - suffix.length);
+  const gaps = ranges.slice(1).map((range, i) => source.slice(ranges[i].end, range.start));
+  const positions: number[] = [];
+  let cursor = 0;
+  for (const gap of gaps) {
+    const at = body.indexOf(gap, cursor);
+    if (at < 0) throw new Error('The option changes source outside this note.');
+    positions.push(at); cursor = at + gap.length;
+  }
+  cursor = body.length;
+  for (let i = gaps.length - 1; i >= 0; i--) {
+    const at = body.lastIndexOf(gaps[i], cursor - gaps[i].length);
+    if (at !== positions[i]) throw new Error('The option source is missing or ambiguous.');
+    cursor = at;
+  }
+  return ranges.map(({ unit }, i) => ({ unit: unit.id, text: body.slice(i ? positions[i - 1] + gaps[i - 1].length : 0, i < gaps.length ? positions[i] : body.length) }));
+}
+
+// Resolve source patches to the units linked to this note. Context may
+// identify a patch, and when an independent cross-model alternative varies a
+// few unchanged words immediately before/after a unit (without touching any
+// other unit in the round), absorb that margin into `before`/`after` so the
+// alternative can still be previewed and accepted cleanly.
+export function preparedOptionEdits(option: PreparedNoteOptions['options'][number], units: NoteRound['units'], files: ReadonlyMap<string, string>, allUnits: NoteRound['units'] = units, allowSpanExpansion = Boolean(option.meta)) {
+  const changes = new Map<string, { start: number; end: number; text: string }[]>();
+  for (const unit of units) {
+    const op = unit.text_ops?.length === 1 && unit.text_ops[0], source = files.get(unit.file);
+    if (!op || source === undefined || op[3] < 0 || op[4] < op[3] || op[4] > source.length || source.slice(op[3], op[4]) !== unit.new_text)
+      throw new Error('The option source is missing or ambiguous.');
+  }
+  for (const patch of option.edits) {
+    const source = files.get(patch.file);
+    if (source === undefined) throw new Error('The option targets an unrelated source file.');
+    const at = source.indexOf(patch.find);
+    if (at < 0 || source.indexOf(patch.find, at + 1) >= 0) throw new Error('The option source is missing or ambiguous.');
+    for (const [, i, j, x, y] of textEdits(patch.find, patch.replace)) {
+      const start = at + i, end = at + j;
+      const edits = changes.get(patch.file) || [];
+      if (edits.some(edit => start <= edit.end && edit.start <= end)) throw new Error('The option has overlapping patches.');
+      edits.push({ start, end, text: patch.replace.slice(x, y) });
+      changes.set(patch.file, edits);
+    }
+  }
+  const result = new Map<string, { text: string; before?: number; after?: number }>(units.map(unit => [unit.id, { text: unit.new_text }]));
+  for (const [file, edits] of changes) {
+    const source = files.get(file)!, ranges = units.filter(unit => unit.file === file).sort((a, b) => a.text_ops![0][3] - b.text_ops![0][3]);
+    if (ranges.some((unit, i) => i && ranges[i - 1].text_ops![0][4] > unit.text_ops![0][3])) throw new Error('The option source is missing or ambiguous.');
+    edits.sort((a, b) => b.start - a.start);
+    const owners = edits.map(edit => ranges.filter(unit => unit.text_ops![0][3] <= edit.start && edit.end <= unit.text_ops![0][4]));
+    if (owners.every(matches => matches.length === 1)) {
+      edits.forEach((edit, i) => {
+        const unit = owners[i][0], offset = unit.text_ops![0][3], entry = result.get(unit.id)!;
+        entry.text = entry.text.slice(0, edit.start - offset) + edit.text + entry.text.slice(edit.end - offset);
+      });
+    } else {
+      const candidate = edits.reduce((text, edit) => text.slice(0, edit.start) + edit.text + text.slice(edit.end), source);
+      try {
+        for (const edit of projectPreparedSource(source, candidate, ranges)) result.set(edit.unit, { text: edit.text });
+      } catch (error) {
+        // Cross-model race alternatives (marked with option.meta or explicit
+        // opt-in) can vary boundaries immediately outside one or more linked
+        // units' minimal diff spans. Expand into unchanged same-paragraph text
+        // only when all changes stay strictly clear of every other unit.
+        if (!allowSpanExpansion || !ranges.length) throw error;
+        const first = ranges[0], last = ranges.at(-1)!;
+        const firstOldStart = first.text_ops![0][1], firstStart = first.text_ops![0][3];
+        const lastEnd = last.text_ops![0][4];
+        const minStart = Math.min(firstStart, ...edits.map(edit => edit.start));
+        const maxEnd = Math.max(lastEnd, ...edits.map(edit => edit.end));
+        if (/\n\s*\n/.test(source.slice(minStart, firstStart)) || /\n\s*\n/.test(source.slice(lastEnd, maxEnd))) {
+          throw new Error('The option changes source outside this note.');
+        }
+        const rangeIds = new Set(ranges.map(unit => unit.id));
+        const others = allUnits.filter(other => other.file === file && !rangeIds.has(other.id));
+        const collides = others.some(other => other.whole_file || !other.text_ops?.length || other.text_ops.some(([, , , ox, oy]) => ox < maxEnd && minStart < oy));
+        if (collides) throw new Error('The option changes source outside this note.');
+        const beforeFirst = firstStart - minStart;
+        if (beforeFirst > firstOldStart || beforeFirst > 20000 || maxEnd - lastEnd > 20000) throw new Error('The option changes source outside this note.');
+        const expanded = edits.reduce((text, edit) => text.slice(0, edit.start - minStart) + edit.text + text.slice(edit.end - minStart), source.slice(minStart, maxEnd));
+        if (expanded.length > 20000) throw new Error('The option changes source outside this note.');
+        if (ranges.length === 1) {
+          const after = maxEnd - lastEnd;
+          result.set(first.id, { text: expanded, ...(beforeFirst ? { before: beforeFirst } : {}), ...(after ? { after } : {}) });
+        } else {
+          // Partition [minStart, maxEnd) across the linked units as adjacent
+          // non-overlapping spans so optionCandidate and review.accept apply them cleanly.
+          for (let idx = 0; idx < ranges.length; idx++) {
+            const unit = ranges[idx], [, , , uStart, uEnd] = unit.text_ops![0];
+            const spanStart = idx === 0 ? minStart : uStart;
+            const spanEnd = idx + 1 < ranges.length ? ranges[idx + 1].text_ops![0][3] : maxEnd;
+            const before = uStart - spanStart, after = spanEnd - uEnd;
+            if (before < 0 || after < 0 || before > 20000 || after > 20000) throw new Error('The option changes source outside this note.');
+            result.set(unit.id, {
+              text: idx === 0 ? expanded : '',
+              ...(before ? { before } : {}),
+              ...(after ? { after } : {}),
+            });
+          }
+        }
+      }
+    }
+  }
+  return units.map(unit => ({ unit: unit.id, ...result.get(unit.id)! }));
+}
+
 /** Verify that `find -> replace` can project cleanly onto `matchedSpans` (same invariant
- *  as `projectPreparedSource` in `prepared-note-options.ts`) without modifying unchanged
- *  text outside the matched units. */
+ *  as `projectPreparedSource`) without modifying unchanged text outside the matched units. */
 function canProjectFind(find: string, replace: string, matchedSpans: [number, number][]): boolean {
   if (!matchedSpans.length) return false;
   for (let i = 1; i < matchedSpans.length; i++) {
@@ -666,27 +804,50 @@ function canProjectFind(find: string, replace: string, matchedSpans: [number, nu
 
 /** Match prepared note option edits by locating the complete `find` string uniquely
  *  in the proposed source and projecting only the varied offsets onto units, skipping
- *  any option that modifies text outside its matched units or fails projection. */
-export function matchOptionEdits(options: PreparedNoteOptions[] | undefined, noteNumber: number, detail: NoteRound, existingIds?: ReadonlySet<string>): Set<string> {
+ *  any option that modifies text outside its matched units or fails `preparedOptionEdits`
+ *  validation (exact file paths, unique `find` including no-ops, and full-file checks
+ *  when `proposedFiles` is available). */
+export function matchOptionEdits(
+  options: PreparedNoteOptions[] | undefined,
+  noteNumber: number,
+  detail: NoteRound,
+  existingIds?: ReadonlySet<string>,
+  proposedFiles?: ReadonlyMap<string, string>,
+): Set<string> {
   const matched = new Set<string>();
   const entry = options?.find(item => item.note === noteNumber);
   if (!entry?.options?.length) return matched;
   const changed = detail.units.filter(unit => unit.old_text !== unit.new_text);
   for (const option of entry.options) {
+    if (!option.edits?.length) continue;
     const optionMatched = new Set<string>();
     const allowSpanExpansion = Boolean(option.meta);
     const filePatches = new Map<string, [number, number][]>();
     let optionValid = true;
-    for (const edit of option.edits || []) {
-      const file = edit.file?.trim().replaceAll('\\', '/').replace(/^\.\//, '');
+    for (const edit of option.edits) {
+      // Match `preparedOptionEdits` exact file-path lookup (do not normalize `./` prefixes).
+      const file = typeof edit.file === 'string' ? edit.file : '';
       const find = typeof edit.find === 'string' ? edit.find : '';
       const replace = typeof edit.replace === 'string' ? edit.replace : '';
       if (!file || !find.trim()) { optionValid = false; break; }
-      if (find === replace) continue;
       const inFile = changed.filter(unit => unit.file === file);
       if (!inFile.length) { optionValid = false; break; }
       const diffs = textEdits(find, replace);
-      if (!diffs.length) continue;
+      const fullSource = proposedFiles?.get(file);
+      if (fullSource !== undefined) {
+        const at = fullSource.indexOf(find);
+        if (at < 0 || fullSource.indexOf(find, at + 1) >= 0) { optionValid = false; break; }
+        if (!diffs.length) continue;
+        const unitHits: string[] = [];
+        for (const unit of inFile) {
+          const op = unit.text_ops?.length === 1 ? unit.text_ops[0] : null;
+          if (!op || op[3] < 0 || op[4] < op[3] || op[4] > fullSource.length || fullSource.slice(op[3], op[4]) !== unit.new_text) continue;
+          if (diffs.some(([, a, b]) => rangesOverlap(at + a, at + b, op[3], op[4]))) unitHits.push(unit.id);
+        }
+        if (!unitHits.length) { optionValid = false; break; }
+        for (const id of unitHits) optionMatched.add(id);
+        continue;
+      }
       const contextGroups = new Map<string, { proposedStart: number; text: string; members: { id: string; span: [number, number] }[] }>();
       const contextless: NoteUnit[] = [];
       for (const unit of inFile) {
@@ -710,6 +871,8 @@ export function matchOptionEdits(options: PreparedNoteOptions[] | undefined, not
         if (hitsByFilePos.size > 1) break;
       }
       if (hitsByFilePos.size === 1) {
+        // Validate unique `find` even for no-op patches (`find === replace`), matching `preparedOptionEdits`.
+        if (!diffs.length) continue;
         const [[filePos, occurrences]] = [...hitsByFilePos.entries()];
         const seenPatches = filePatches.get(file) || [];
         let overlapPatch = false;
@@ -752,18 +915,32 @@ export function matchOptionEdits(options: PreparedNoteOptions[] | undefined, not
           const first = unit.new_text.indexOf(find);
           return first >= 0 && unit.new_text.indexOf(find, first + 1) < 0;
         });
-        if (directHits.length === 1) { optionMatched.add(directHits[0].id); continue; }
+        if (directHits.length === 1) {
+          if (diffs.length) optionMatched.add(directHits[0].id);
+          continue;
+        }
       }
       optionValid = false;
       break;
     }
     if (!optionValid || !optionMatched.size) continue;
+    if (existingIds?.size && ![...optionMatched].some(id => existingIds.has(id))) continue;
+    // When full proposed source blobs are available, run the exact `preparedOptionEdits`
+    // validator on the candidate unit set so no unprojectable option can ever expand note membership.
+    if (proposedFiles?.size) {
+      const candidateIds = existingIds?.size ? new Set([...existingIds, ...optionMatched]) : optionMatched;
+      const candidateUnits = changed.filter(unit => candidateIds.has(unit.id));
+      const allFilesLoaded = candidateUnits.every(unit => proposedFiles.has(unit.file))
+        && option.edits.every(edit => typeof edit.file === 'string' && proposedFiles.has(edit.file));
+      if (allFilesLoaded) {
+        try {
+          preparedOptionEdits(option, candidateUnits, proposedFiles, changed);
+        } catch {
+          continue;
+        }
+      }
+    }
     if (existingIds?.size) {
-      // When the note already matched units, exclude wholly unrelated out-of-scope
-      // alternatives (those that do not touch any matched unit of this note), while
-      // retaining verified companion units (deletions or replacements) projected by
-      // an option that already revises a matched unit.
-      if (![...optionMatched].some(id => existingIds.has(id))) continue;
       for (const id of optionMatched) {
         if (!existingIds.has(id)) matched.add(id);
       }
@@ -936,6 +1113,15 @@ export async function taskNoteResults(task: Task, items: TimelineItem[], runs: R
     return { key: `${item.id}:${index}`, itemId: item.id, index, note, round, state: round ? 'unmatched' : run?.reviewRound === null ? 'unmatched' : 'waiting', changes: [] } as NoteResult;
   }));
   const contexts = new Map<number, Promise<{ detail: NoteRound; decisions: Record<string, string> }>>();
+  const proposedBlobs = new Map<string, Promise<string | null>>();
+  const readProposedBlob = (commit: string, file: string): Promise<string | null> => {
+    const key = `${commit}\0${file}`;
+    if (!proposedBlobs.has(key)) {
+      proposedBlobs.set(key, execFileAsync('git', ['-C', task.worktree, 'cat-file', 'blob', `${commit}:${file}`], { maxBuffer: 8 * 1024 * 1024 })
+        .then(({ stdout }) => stdout, () => null));
+    }
+    return proposedBlobs.get(key)!;
+  };
   const read = (round: number) => {
     if (!contexts.has(round)) contexts.set(round, Promise.all([
       readRound(client, task, round),
@@ -963,7 +1149,31 @@ export async function taskNoteResults(task: Task, items: TimelineItem[], runs: R
     // (such as pure deletions alongside a matched replacement) stay linked with the note.
     if (run?.noteOptions?.length) {
       const existingIds = new Set(result.changes.flatMap(change => change.units));
-      const optionUnits = matchOptionEdits(run.noteOptions, result.index + 1, detail, existingIds.size ? existingIds : undefined);
+      let proposedFiles: Map<string, string> | undefined;
+      const noteEntry = run.noteOptions.find(entry => entry.note === result.index + 1);
+      if (noteEntry?.options?.length && task.worktree && detail.after && /^[a-f0-9]{40,64}$/.test(detail.after)) {
+        const needed = new Set<string>();
+        const unitById = new Map(detail.units.map(unit => [unit.id, unit]));
+        const roundFiles = new Set(detail.units.filter(unit => unit.old_text !== unit.new_text).map(unit => unit.file));
+        for (const id of existingIds) {
+          const unit = unitById.get(id);
+          if (unit) needed.add(unit.file);
+        }
+        for (const option of noteEntry.options) {
+          for (const edit of option.edits || []) {
+            if (typeof edit.file === 'string' && roundFiles.has(edit.file)) needed.add(edit.file);
+          }
+        }
+        if (needed.size) {
+          const loaded = new Map<string, string>();
+          await Promise.all([...needed].map(async file => {
+            const content = await readProposedBlob(detail.after!, file);
+            if (content !== null) loaded.set(file, content);
+          }));
+          if (loaded.size) proposedFiles = loaded;
+        }
+      }
+      const optionUnits = matchOptionEdits(run.noteOptions, result.index + 1, detail, existingIds.size ? existingIds : undefined, proposedFiles);
       if (optionUnits.size) {
         const missing = [...optionUnits].filter(id => !existingIds.has(id));
         if (missing.length) {

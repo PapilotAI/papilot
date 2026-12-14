@@ -1,10 +1,15 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { matchDeclaredEdits, matchNoteChanges, matchOptionEdits, notesForRejection, taskNoteResults, type NoteRound } from '../src/server/note-results.ts';
 import { declaredLinksFromDiff } from '../src/server/note-links.ts';
-import { rebaseNoteOptions } from '../src/server/note-options.ts';
-import { preparedOptionEdits } from '../src/server/prepared-note-options.ts';
+import { noteOptionContext, rebaseNoteOptions } from '../src/server/note-options.ts';
+import { preparedOptionEdits, savePreparedNoteOptions } from '../src/server/prepared-note-options.ts';
+import { Store } from '../src/server/store.ts';
 import { noteAnchor, reviewNotesInstructions } from '../src/notes.ts';
 import type { NoteSummary, Run, Task, TimelineItem } from '../src/shared.ts';
 import type { ReviewClient } from '../src/server/review.ts';
@@ -886,6 +891,49 @@ test('matchDeclaredEdits intersects text+removed and prevents .bib reverse-conta
   const bulkRound: NoteRound = { round: 1, units: bulkUnits, sections: [], loose: bulkUnits.map(u => ({ kind: 'change', units: [u.id] })) };
   const bulkLinks = declaredLinksFromDiff(1, { 'main.tex': bulkBefore }, { 'main.tex': bulkAfter });
   assert.equal(matchDeclaredEdits(bulkLinks[0].edits, bulkRound).size, 70);
+
+  // Pass 7 Finding 1: BibTeX field deletion (removing DOI from entry 1 while entry 2 changed year 2018->2019)
+  // must never cross-link entry 1's DOI note onto entry 2's year change.
+  const bibDoiR0 = '@article{a,\n  year = {2019},\n  doi = {10.1/a},\n}\n\n@article{b,\n  year = {2018},\n}\n';
+  const bibDoiR1 = '@article{a,\n  year = {2019},\n  doi = {10.1/a},\n}\n\n@article{b,\n  year = {2019},\n}\n';
+  const bibDoiR2 = '@article{a,\n  year = {2019},\n}\n\n@article{b,\n  year = {2019},\n}\n';
+  const bibDoiRepo = { changedFiles: () => ['refs.bib'], blobs: (rev: string) => ({ 'refs.bib': Buffer.from(rev === 'old' ? bibDoiR0 : bibDoiR2) }) } as unknown as Parameters<typeof diffUnits>[0];
+  const bibDoiUnits = diffUnits(bibDoiRepo, 'old', 'new');
+  assert.equal(bibDoiUnits.length, 2);
+  const bibDoiRound: NoteRound = { round: 2, units: bibDoiUnits, sections: [], loose: bibDoiUnits.map(u => ({ kind: 'change', units: [u.id] })) };
+  const bibDoiLink = declaredLinksFromDiff(1, { 'refs.bib': bibDoiR1 }, { 'refs.bib': bibDoiR2 })[0];
+  assert.deepEqual([...matchDeclaredEdits(bibDoiLink.edits, bibDoiRound)], [], 'BibTeX DOI deletion must never link to unrelated year change');
+
+  // Pass 7 Finding 2: Shifted baseline where worker 2 reverts paragraph 2 to its original wording leaves only
+  // paragraph 1's earlier pending edit; the unchanged duplicate occurrence in paragraph 2 must still trigger ambiguity
+  // so paragraph 2's note never links to paragraph 1.
+  const revR0 = 'The model is slow.\n\nThe model is fast.\n';
+  const revR1 = 'The model is fast.\n\nThe model is slow.\n';
+  const revR2 = 'The model is fast.\n\nThe model is fast.\n';
+  const revRepo = { changedFiles: () => ['main.tex'], blobs: (rev: string) => ({ 'main.tex': Buffer.from(rev === 'old' ? revR0 : revR2) }) } as unknown as Parameters<typeof diffUnits>[0];
+  const revHash = createHash('sha256').update(revR0, 'utf8').digest('hex');
+  const revUnits = diffUnits(revRepo, 'old', 'new').map(u => ({ ...u, old_context: { text: revR0, start: 0, source_hash: revHash } }));
+  assert.equal(revUnits.length, 1);
+  const revRound: NoteRound = { round: 2, units: revUnits, sections: [], loose: [{ kind: 'change', units: [revUnits[0].id] }] };
+  const revLink2 = declaredLinksFromDiff(2, { 'main.tex': revR1 }, { 'main.tex': revR2 })[0];
+  assert.deepEqual([...matchDeclaredEdits(revLink2.edits, revRound)], []);
+  const revNote2: NoteSummary = { id: 'n-rev2', where: 'main.tex line 3', quote: 'The model is fast.', comment: 'Restore wording.', anchor: { sources: [{ file: 'main.tex', lines: [3, 3] }] } };
+  assert.deepEqual(matchNoteChanges(revNote2, revRound, {}, undefined, revLink2.edits), []);
+  const revReviewNote2: NoteSummary = { id: 'n-rev2-r1', where: 'Round 1 · main.tex line 3', quote: 'The model is slow.', comment: 'Restore wording.', anchor: { round: 1, sources: [{ file: 'main.tex', lines: [3, 3] }] } };
+  assert.deepEqual(matchNoteChanges(revReviewNote2, revRound, {}, new Set(), revLink2.edits), []);
+
+  // Pass 7 Finding 4: Missing or malformed baseHash must never enable oldRange attribution.
+  const rangeR0 = 'First model is slow.\n\nSecond model is slow.\n';
+  const rangeR1 = 'First model is fast.\n\nSecond model is fast.\n';
+  const rangeRepo = { changedFiles: () => ['main.tex'], blobs: (rev: string) => ({ 'main.tex': Buffer.from(rev === 'old' ? rangeR0 : rangeR1) }) } as unknown as Parameters<typeof diffUnits>[0];
+  const rangeHash = createHash('sha256').update(rangeR0, 'utf8').digest('hex');
+  const rangeUnits = diffUnits(rangeRepo, 'old', 'new').map(u => ({ ...u, old_context: { text: rangeR0, start: 0, source_hash: rangeHash } }));
+  assert.equal(rangeUnits.length, 2);
+  const rangeRound: NoteRound = { round: 1, units: rangeUnits, sections: [], loose: rangeUnits.map(u => ({ kind: 'change', units: [u.id] })) };
+  const secondSpan: [number, number] = [rangeUnits[1].text_ops![0][1], rangeUnits[1].text_ops![0][2]];
+  assert.deepEqual([...matchDeclaredEdits([{ file: 'main.tex', text: 'fast', oldRange: secondSpan }], rangeRound)], []);
+  assert.deepEqual([...matchDeclaredEdits([{ file: 'main.tex', text: 'fast', oldRange: secondSpan, baseHash: 'invalid' }], rangeRound)], []);
+  assert.deepEqual([...matchDeclaredEdits([{ file: 'main.tex', text: 'fast', oldRange: secondSpan, baseHash: rangeHash }], rangeRound)], [rangeUnits[1].id]);
 });
 
 test('matchOptionEdits locates complete find string uniquely and rebaseNoteOptions maps carried units by unique hash', async () => {
@@ -1065,6 +1113,81 @@ test('matchOptionEdits locates complete find string uniquely and rebaseNoteOptio
   const validProjected = preparedOptionEdits(validSpeedOption, [compUnits[0]], new Map([['main.tex', compAfter]]), compUnits);
   assert.deepEqual(validProjected, [{ unit: compUnits[0].id, text: 'rapid' }]);
   assert.throws(() => preparedOptionEdits(invalidCrossNoteOption, [compUnits[0]], new Map([['main.tex', compAfter]]), compUnits), /outside this note/);
+
+  // Pass 7 Finding 3: All three additional invalid-alternative contamination paths must fail validation without
+  // expanding the speed note's valid option onto the stability unit:
+  // (a) unnormalized `./main.tex` path that preparedOptionEdits rejects as unrelated,
+  // (b) nonexistent `find === replace` no-op patch that preparedOptionEdits rejects as missing,
+  // (c) second occurrence of `robust` in unchanged source beyond the 2,000-char context excerpt.
+  const badPathOption = {
+    label: 'Bad path',
+    reason: 'Uses ./main.tex.',
+    edits: [
+      { file: 'main.tex', find: 'efficient', replace: 'quick' },
+      { file: './main.tex', find: 'robust', replace: 'reliable' },
+    ],
+  };
+  const badNoopOption = {
+    label: 'Bad noop',
+    reason: 'Includes nonexistent no-op patch.',
+    edits: [
+      { file: 'main.tex', find: 'efficient', replace: 'quick' },
+      { file: 'main.tex', find: 'robust', replace: 'reliable' },
+      { file: 'main.tex', find: 'nonexistent sentence', replace: 'nonexistent sentence' },
+    ],
+  };
+  const farPadding = '\n' + 'x'.repeat(2500) + '\nAnother estimate is robust.\n';
+  const farBefore = compBefore + farPadding;
+  const farAfter = compAfter + farPadding;
+  const farRepo = { changedFiles: () => ['main.tex'], blobs: (rev: string) => ({ 'main.tex': Buffer.from(rev === 'old' ? farBefore : farAfter) }) } as unknown as Parameters<typeof diffUnits>[0];
+  const farUnits = diffUnits(farRepo, 'old', 'new').map(u => ({ ...u, old_context: { text: farBefore.slice(0, 2000), start: 0 } }));
+  const farAmbiguousOption = {
+    label: 'Ambiguous beyond excerpt',
+    reason: 'Finds robust twice in the full file.',
+    edits: [
+      { file: 'main.tex', find: 'efficient', replace: 'quick' },
+      { file: 'main.tex', find: 'robust', replace: 'reliable' },
+    ],
+  };
+  const optRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'papilot-opt-iso-'));
+  const optStore = new Store(':memory:');
+  try {
+    const git = (...args: string[]) => execFileSync('git', ['-C', optRoot, ...args], { encoding: 'utf8' }).trim();
+    git('init', '-q'); git('config', 'user.name', 'Test'); git('config', 'user.email', 'test@localhost');
+    fs.writeFileSync(path.join(optRoot, 'main.tex'), farAfter);
+    git('add', '.'); git('commit', '-qm', 'Proposal');
+    const commit = git('rev-parse', 'HEAD');
+    const farRound: NoteRound = { round: 1, before: commit, after: commit, units: farUnits, sections: [], loose: farUnits.map(u => ({ kind: 'change', units: [u.id] })) };
+    const farClient = {
+      url: 'far-opt-iso-test',
+      get: async (route: string) => route.endsWith('/rounds/1')
+        ? farRound
+        : { latest: 1, closed: false, decisions: Object.fromEntries(farUnits.map(u => [u.id, 'pending'])) },
+    } as unknown as ReviewClient;
+    for (const [label, invalidOpt] of [['path', badPathOption], ['noop', badNoopOption], ['far', farAmbiguousOption]] as const) {
+      const taskId = `task-iso-${label}`;
+      const runId = `run-iso-${label}`;
+      const testTask = { id: taskId, name: taskId, worktree: optRoot, status: 'reviewing', review: { round: 1 } } as Task;
+      const testRun: Run = {
+        id: runId, taskId, requestKey: runId, prompt: '', status: 'completed', createdAt: 1, finishedAt: 2, reviewRound: 1,
+        noteOptions: [{ note: 1, current: { label: 'Initial', reason: 'Main wording.' }, options: [validSpeedOption, invalidOpt] }],
+      };
+      optStore.saveRun(testRun);
+      optStore.saveItem({ id: runId, taskId, type: 'user', text: '', createdAt: 1, meta: { notes: [speedOnlyNote, stabilityOnlyNote] } });
+      const [spRes, stRes] = await taskNoteResults(testTask, optStore.items(taskId), [testRun], farClient);
+      assert.deepEqual(spRes.changes.flatMap(change => change.units), [farUnits[0].id], `invalid ${label} alternative must not expand speed note onto stability unit`);
+      assert.deepEqual(stRes.changes.flatMap(change => change.units), [farUnits[1].id]);
+      await savePreparedNoteOptions(optStore, testTask, testRun, farClient);
+      const saved = (await noteOptionContext(optStore, testTask, `${runId}:0`, farClient)).options;
+      assert.deepEqual(saved.options.map(opt => opt.edits), [
+        [{ unit: farUnits[0].id, text: 'efficient' }],
+        [{ unit: farUnits[0].id, text: 'rapid' }],
+      ], `saved valid speed option must decide only c001 for ${label} case`);
+    }
+  } finally {
+    optStore.close();
+    fs.rmSync(optRoot, { recursive: true, force: true });
+  }
 
   // rebaseNoteOptions maps carried units by unique hash even with short (<8 char) surroundings.
   const prevUnits: NoteRound['units'] = [{
