@@ -703,16 +703,6 @@
     "textHash": "b213b2b0deedb1579668cfd742c7150ca143814de3e8b341fc19c3979f903ebd",
     "model": "manual"
   },
-  "Backend round-trip time {time}": {
-    "revision": "e8348a50e78b92881e7dc6c12b12a2338c32de2017e942a1230f1330e0572b50",
-    "textHash": "5107f4d15dbf2dbc860565d47d43941efe2bf5382c62eb5821e7bbdaf6231da7",
-    "model": "manual"
-  },
-  "Backend temporarily unavailable": {
-    "revision": "7674c76581f8476a4cb82211fe1de8f9b934a3bfc1d9f048a8857587010a37fb",
-    "textHash": "bd9f677fbd5db3c741f9f9893e76945cac198e9fd7d3680f978d0bd94ee73986",
-    "model": "manual"
-  },
   "Background": {
     "revision": "50d90f5fcaf99a641d24e1af79df7462f621d7e4f8818d437a8f8b42a0dc197c",
     "textHash": "d643b25289201a43324e233c4d2f709a495495decc0cc7f4a1c6761b80e76507",
@@ -3512,11 +3502,6 @@
     "revision": "d94c3ec5f97233db0a9df5f81dc398de4fe26dfbcd8677359ece71f82349a7ec",
     "textHash": "51b9d5c23a006e7ecb8bc1d1da57a145653f3398e08cd7352506bc037a800f48",
     "model": "gpt-6.2-astra"
-  },
-  "Measuring backend response time": {
-    "revision": "c35fd9c1100a10287f1ef9b2074382b966eba57b9a7410ac52d905d85bad4eab",
-    "textHash": "8405f3e2c8c20f3d8f8c4f19aa4f9406250e3f875cdd85912af35d144bd1ef0e",
-    "model": "manual"
   },
   "Memory": {
     "revision": "85d30086d5006c068d9402383f432b4ac017f566f7a47a681428e4e7cbc18efb",
@@ -6427,7 +6412,7 @@
     "model": "gemini-4-argon-medium"
   },
   "Stop": {
-    "revision": "9b47beabbe1e73f648763fb60ec271f3427a88aa3ef24040412d104be8e820ec",
+    "revision": "f74a94c905e613f76a9fc7e87a8f214ad7ead5671565ea992d56b485a8ad03f0",
     "textHash": "92cdef3c5bc09f842a88991dc306d5fdcc015dcbadb3b675c19f7a3f7f6ccee5",
     "model": "gemini-4-argon-medium"
   },
@@ -6452,7 +6437,7 @@
     "model": "gemini-4-argon-medium"
   },
   "Stopped": {
-    "revision": "b75e2f6edaeb38086a4769fe770c1aff66298ffc098a58fe3f69483eba097236",
+    "revision": "0aea5e7e27c9b7800cd3e1df19fb49e3dc3efe8e688430c45b622945f5e81122",
     "textHash": "1fc7b158412783a0465482114d8c7b57c0d070672362d08eea3940ac1d702b51",
     "model": "gemini-4-argon-medium"
   },
