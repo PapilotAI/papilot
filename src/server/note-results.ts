@@ -17,6 +17,8 @@ const isBibUnit = (unit: Pick<NoteUnit, 'file' | 'text_ops' | 'old_text' | 'new_
 const isChangedUnit = (unit: NoteUnit): boolean =>
   unit.old_text !== unit.new_text
   || Boolean(unit.truncated && (unit.whole_file || unit.text_ops?.length || unit.ops?.some(op => op[0] !== 'equal')));
+const isOptionEligibleUnit = (unit: NoteUnit): boolean =>
+  unit.text_ops?.length === 1 && !unit.truncated && !unit.whole_file && (!unit.kind || unit.kind === 'text');
 
 function splitLines(text: string): string[] {
   return text.match(/[^\n]*\n|[^\n]+$/g) ?? [];
@@ -49,9 +51,18 @@ function lineAtOffset(offsets: number[], pos: number): number {
   return lo;
 }
 
-function bibEntrySpans(file: string, text: string): { key: string; start: number; end: number }[] {
+type BibEntrySpan = { key: string; start: number; end: number };
+const bibSpanCache: { file: string; text: string; entries: BibEntrySpan[] }[] = [];
+
+function bibEntrySpans(file: string, text: string): BibEntrySpan[] {
   if (!/\.(?:bib|ya?ml)$/i.test(file)) return [];
-  return entrySpans(text, file).map(({ key, span: [start, end] }) => ({ key, start, end }));
+  for (const cached of bibSpanCache) {
+    if (cached.file === file && cached.text === text) return cached.entries;
+  }
+  const entries = entrySpans(text, file).map(({ key, span: [start, end] }) => ({ key, start, end }));
+  bibSpanCache.push({ file, text, entries });
+  if (bibSpanCache.length > 16) bibSpanCache.shift();
+  return entries;
 }
 
 function unitOldLineSpan(unit: NoteUnit): [number, number] | null {
@@ -60,11 +71,14 @@ function unitOldLineSpan(unit: NoteUnit): [number, number] | null {
   return null;
 }
 
-function bibKeysAtLines(file: string, text: string, a: number, b: number): string[] {
-  const entries = bibEntrySpans(file, text);
+function keysInEntries(entries: BibEntrySpan[], a: number, b: number): string[] {
   return entries
     .filter(entry => a === b ? (entry.start < a && a < entry.end) : (a < entry.end && entry.start < b))
     .map(entry => entry.key);
+}
+
+function bibKeysAtLines(file: string, text: string, a: number, b: number): string[] {
+  return keysInEntries(bibEntrySpans(file, text), a, b);
 }
 
 /** Verify a line-based unit (such as a `.bib` entry or EOF insertion) carried across
@@ -740,6 +754,24 @@ function snippetOccurrences(
       if (ctx.span) group.members.push({ id: unit.id, span: ctx.span });
     }
   }
+  const file = units[0]?.file ?? fileUnits[0]?.file ?? '';
+  const isBibSnippetFile = Boolean(file) && (
+    units.some(isBibUnit)
+    || fileUnits.some(isBibUnit)
+    || (fullFileText !== undefined && isBibliographyFile(file, fullFileText))
+  );
+  const declaredBibKeys = isBibSnippetFile ? bibEntrySpans(file, trimmed).map(entry => entry.key).filter(Boolean) : [];
+  const fuzzyBibKeysMatch = (matchedKeys: string[]): boolean => {
+    if (!isBibSnippetFile) return true;
+    const keys = matchedKeys.filter(Boolean);
+    if (declaredBibKeys.length > 0) {
+      return declaredBibKeys.every(key => keys.includes(key));
+    }
+    return keys.every(key => {
+      const normKey = normalize(key);
+      return !normKey || !norm.includes(normKey) || trimmed.includes(key);
+    });
+  };
   const collectDirect = (fuzzy: boolean): SnippetMatches => {
     const byOccurrence = new Map<string, Set<string>>();
     const ensureOccurrence = (key: string) => {
@@ -761,11 +793,22 @@ function snippetOccurrences(
         }
       } else if (norm.length >= 4) {
         const indexed = normalizedIndex(group.text);
+        const groupBibEntries = isBibSnippetFile ? bibEntrySpans(file, group.text) : null;
+        const groupLineOffsets = groupBibEntries?.length ? lineOffsetsOf(group.text) : null;
         for (let at = indexed.normalized.indexOf(norm); at >= 0; at = indexed.normalized.indexOf(norm, at + 1)) {
+          const matchStart = indexed.starts[at], matchEnd = indexed.ends[at + norm.length - 1];
+          if (groupBibEntries?.length) {
+            const lineA = lineAtOffset(groupLineOffsets!, matchStart);
+            const lineB = matchEnd > matchStart ? lineAtOffset(groupLineOffsets!, matchEnd - 1) + 1 : lineA;
+            if (!fuzzyBibKeysMatch(keysInEntries(groupBibEntries, lineA, lineB))) continue;
+          } else if (isBibSnippetFile && declaredBibKeys.length > 0) {
+            const slice = group.text.slice(matchStart, matchEnd);
+            if (!declaredBibKeys.every(key => slice.includes(key))) continue;
+          }
           let lo: number, hi: number;
           if (!normSpan) {
-            lo = indexed.starts[at];
-            hi = indexed.ends[at + norm.length - 1];
+            lo = matchStart;
+            hi = matchEnd;
           } else if (normSpan[1] > normSpan[0]) {
             lo = indexed.starts[at + normSpan[0]];
             hi = indexed.ends[at + normSpan[1] - 1];
@@ -783,8 +826,16 @@ function snippetOccurrences(
     }
     for (const unit of contextless) {
       const body = direct(unit);
-      const hit = !fuzzy ? body.includes(trimmed) : (norm.length >= 4 && normalize(body).includes(norm));
-      if (hit) ensureOccurrence(`unit:${unit.id}`).add(unit.id);
+      if (!fuzzy) {
+        if (body.includes(trimmed)) ensureOccurrence(`unit:${unit.id}`).add(unit.id);
+      } else if (norm.length >= 4 && normalize(body).includes(norm)) {
+        if (isBibSnippetFile) {
+          const unitKeys = bibEntrySpans(file, body).map(entry => entry.key);
+          if (!fuzzyBibKeysMatch(unitKeys)) continue;
+          if (!unitKeys.length && declaredBibKeys.length > 0 && !declaredBibKeys.every(key => body.includes(key))) continue;
+        }
+        ensureOccurrence(`unit:${unit.id}`).add(unit.id);
+      }
     }
     const occurrences = [...byOccurrence.values()];
     const ids = [...new Set(occurrences.flatMap(set => [...set]))];
@@ -826,6 +877,72 @@ function isUnambiguousMatch(ids: string[], occurrences: Set<string>[]): boolean 
   // Unambiguous only when the snippet appears at a single location across observed
   // file context (not multiple occurrences, even if another occurrence is unchanged prose).
   return occurrences.length === 1 && ids.every(id => occurrences[0].has(id));
+}
+
+/** Map a character range `[rStart, rEnd]` in `prevFile` back onto its pre-image in
+ *  `baseFile` using `textEdits(baseFile, prevFile)` so reverting a pure Round 1
+ *  insertion never claims an unrelated neighboring baseline edit or deletion. */
+function mapPrevRangeToBase(baseFile: string, prevFile: string, rStart: number, rEnd: number): { spans: [number, number][]; insertPoints: number[] } {
+  const spans: [number, number][] = [];
+  const insertPoints: number[] = [];
+  const ops = textEdits(baseFile, prevFile);
+  let bo = 0, po = 0;
+  const visit = (ba: number, bb: number, pa: number, pb: number, equal: boolean) => {
+    if (rStart === rEnd) {
+      if (pa <= rStart && rStart <= pb) {
+        if (equal) insertPoints.push(ba + (rStart - pa));
+        else if (ba < bb) spans.push([ba, bb]);
+        else insertPoints.push(ba);
+      }
+      return;
+    }
+    if (pb <= rStart || pa >= rEnd) return;
+    if (equal) {
+      const lo = Math.max(rStart, pa), hi = Math.min(rEnd, pb);
+      if (hi > lo) spans.push([ba + (lo - pa), ba + (hi - pa)]);
+    } else if (ba < bb) {
+      spans.push([ba, bb]);
+    } else {
+      insertPoints.push(ba);
+    }
+  };
+  for (const [, ba, bb, pa, pb] of ops) {
+    if (pa > po || ba > bo) visit(bo, ba, po, pa, true);
+    visit(ba, bb, pa, pb, false);
+    bo = bb;
+    po = pb;
+  }
+  if (prevFile.length > po || baseFile.length > bo) visit(bo, baseFile.length, po, prevFile.length, true);
+  return { spans, insertPoints };
+}
+
+/** Map a 0-based line range `[rLineA, rLineB)` in `prevFile` back onto replaced or
+ *  unchanged baseline line ranges in `baseFile`, verifying field-name continuity on
+ *  multi-line replacements so reverted adjacent field insertions do not piggyback. */
+function mapPrevLinesToBase(baseFile: string, prevFile: string, rLineA: number, rLineB: number): [number, number][] {
+  const baseLines = splitLines(baseFile), prevLines = splitLines(prevFile);
+  const declaredLines = prevLines.slice(rLineA, Math.max(rLineA + 1, rLineB));
+  const fieldName = (line: string) => /^\s*([A-Za-z0-9_-]+)\s*[:=]/.exec(line)?.[1].toLowerCase() ?? null;
+  const declaredFields = declaredLines.map(fieldName).filter((name): name is string => Boolean(name));
+  const spans: [number, number][] = [];
+  for (const [tag, ba, bb, pa, pb] of opcodes(baseLines, prevLines)) {
+    if (rLineA === rLineB) {
+      if (pa <= rLineA && rLineA <= pb && ba < bb) spans.push([ba, bb]);
+      continue;
+    }
+    if (pb <= rLineA || pa >= rLineB) continue;
+    if (tag === 'equal') {
+      const lo = Math.max(rLineA, pa), hi = Math.min(rLineB, pb);
+      if (hi > lo) spans.push([ba + (lo - pa), ba + (hi - pa)]);
+    } else if (ba < bb) {
+      if (declaredFields.length > 0 && pb - pa > bb - ba) {
+        const baseFields = new Set(baseLines.slice(ba, bb).map(fieldName).filter((name): name is string => Boolean(name)));
+        if (baseFields.size > 0 && !declaredFields.some(f => baseFields.has(f))) continue;
+      }
+      spans.push([ba, bb]);
+    }
+  }
+  return spans;
 }
 
 /** Verify a `removed` snippet (or hash-verified worker `oldRange`) against the turn's
@@ -872,53 +989,81 @@ function projectTurnRemoved(
   if (!removedOps.length) return { ids: [], occurrences: [] };
   const nextLineOffsets = lineOffsetsOf(nextFile);
   const baseLineOffsets = baseFile !== undefined ? lineOffsetsOf(baseFile) : null;
-  const prevLineOffsets = bib ? lineOffsetsOf(prevFile) : null;
-  const declaredKeys = bib ? (() => {
-    const rLineA = lineAtOffset(prevLineOffsets!, rStart);
-    const rLineB = rEnd > rStart ? lineAtOffset(prevLineOffsets!, rEnd - 1) + 1 : rLineA;
-    return bibKeysAtLines(file, prevFile, rLineA, rLineB).filter(Boolean);
-  })() : [];
   const declaredTrim = prevFile.slice(rStart, rEnd).trim();
-  const nextEntryKeys = bib ? new Set(bibEntrySpans(file, nextFile).map(entry => entry.key).filter(Boolean)) : null;
+  const prevEntries = bib ? bibEntrySpans(file, prevFile) : null;
+  const nextEntries = bib ? bibEntrySpans(file, nextFile) : null;
+  const baseEntries = bib && baseFile !== undefined ? bibEntrySpans(file, baseFile) : null;
+  const prevLineOffsets = bib ? lineOffsetsOf(prevFile) : null;
+  const rLineA = bib ? lineAtOffset(prevLineOffsets!, rStart) : 0;
+  const rLineB = bib ? (rEnd > rStart ? lineAtOffset(prevLineOffsets!, rEnd - 1) + 1 : rLineA) : 0;
+  const declaredKeys = bib ? keysInEntries(prevEntries!, rLineA, rLineB).filter(Boolean) : [];
+  const nextEntryKeys = bib ? new Set(nextEntries!.map(entry => entry.key).filter(Boolean)) : null;
+  const bibBaseLineSpans = bib && baseFile !== undefined ? mapPrevLinesToBase(baseFile, prevFile, rLineA, rLineB) : null;
+  const nonBibBaseMap = !bib && baseFile !== undefined ? mapPrevRangeToBase(baseFile, prevFile, rStart, rEnd) : null;
+  const baseLineCount = bib && baseFile !== undefined ? splitLines(baseFile).length : 0;
   const hitSet = new Set<string>();
   for (const unit of pool) {
     const spans = unitSpansInFullFile(unit, nextFile, 'new', nextLineOffsets);
     if (!spans?.length) continue;
     const unitUnchangedFromPrev = Boolean(unchangedUnitIds?.has(unit.id));
-    const oldParts = bib
-      ? (baseFile !== undefined
-        ? (unitSpansInFullFile(unit, baseFile, 'old', baseLineOffsets!)?.map(([oa, ob]) => baseFile.slice(oa, ob)) ?? [unit.old_text])
-        : [unit.old_text])
-      : null;
-    const oldEntryKeys = bib ? (() => {
-      if (baseFile !== undefined) {
-        const oldLineSpan = unitOldLineSpan(unit);
-        if (oldLineSpan) return new Set(bibKeysAtLines(file, baseFile, oldLineSpan[0], oldLineSpan[1]).filter(Boolean));
-      }
-      return new Set(oldParts!.flatMap(part => bibEntrySpans(file, part).map(entry => entry.key)).filter(Boolean));
-    })() : null;
-    // For bibliography removals, verify the specifically declared removed slice
-    // (not an unrelated neighbor merged into the same line-diff op) actually belongs
-    // to the unit's baseline (`oldEntryKeys` / `oldParts`).
-    const bibDeclaredMatchesUnit = (): boolean => {
-      if (!bib) return true;
-      if (declaredKeys.length > 0) {
-        if (!declaredKeys.some(key => oldEntryKeys!.has(key))) return false;
-        if (declaredTrim && oldParts!.some(part => part.includes(declaredTrim))) return true;
-        return declaredKeys.some(key => oldEntryKeys!.has(key) && !nextEntryKeys!.has(key));
-      }
-      return Boolean(declaredTrim && oldParts!.some(part => part.includes(declaredTrim)));
-    };
-    const matchesOp = spans.some(([s, e]) => removedOps.some(([, , , x, y]) => {
+    const matchesPos = spans.some(([s, e]) => removedOps.some(([, , , x, y]) => {
       if (x === y) {
         if (unit.whole_file && unit.new_text === '' && nextFile === '' && s === 0 && e === 0 && x === 0) return true;
         if (unitUnchangedFromPrev) return false;
-        if (s === e) return s === x && bibDeclaredMatchesUnit();
-        return s <= x && x <= e && bibDeclaredMatchesUnit();
+        if (s === e) return s === x;
+        return s <= x && x <= e;
       }
-      return rangesOverlap(x, y, s, e) && bibDeclaredMatchesUnit();
+      return rangesOverlap(x, y, s, e);
     }));
-    if (matchesOp) hitSet.add(unit.id);
+    if (!matchesPos) continue;
+    if (bib) {
+      const oldParts = baseFile !== undefined
+        ? (unitSpansInFullFile(unit, baseFile, 'old', baseLineOffsets!)?.map(([oa, ob]) => baseFile.slice(oa, ob)) ?? [unit.old_text])
+        : [unit.old_text];
+      const oldEntryKeys = (() => {
+        if (baseEntries !== null) {
+          const oldLineSpan = unit.whole_file ? [0, baseLineCount] as [number, number] : unitOldLineSpan(unit);
+          if (oldLineSpan) return new Set(keysInEntries(baseEntries, oldLineSpan[0], oldLineSpan[1]).filter(Boolean));
+        }
+        return new Set(oldParts.flatMap(part => bibEntrySpans(file, part).map(entry => entry.key)).filter(Boolean));
+      })();
+      let bibMatch = false;
+      if (declaredKeys.length > 0 && !declaredKeys.some(key => oldEntryKeys.has(key))) {
+        bibMatch = false;
+      } else if (declaredTrim && oldParts.some(part => part.includes(declaredTrim))) {
+        bibMatch = true;
+      } else if (declaredKeys.length > 0 && declaredKeys.some(key => oldEntryKeys.has(key) && !nextEntryKeys!.has(key))) {
+        bibMatch = true;
+      } else if (bibBaseLineSpans?.length) {
+        const unitOldLineSpans: [number, number][] = unit.whole_file
+          ? [[0, baseLineCount]]
+          : unit.ops?.length
+            ? unit.ops.filter(op => op[0] !== 'equal').map(([, la, lb]): [number, number] => [la, lb])
+            : (() => {
+              const sp = unitOldLineSpan(unit);
+              return sp ? [sp] : [];
+            })();
+        bibMatch = bibBaseLineSpans.some(([la, lb]) => unitOldLineSpans.some(([ua, ub]) => lb > ua && la < ub));
+      }
+      if (!bibMatch) continue;
+    } else if (nonBibBaseMap) {
+      const unitOldSpans = unitSpansInFullFile(unit, baseFile!, 'old', baseLineOffsets!);
+      if (unitOldSpans?.length) {
+        let nonBibMatch = false;
+        if (nonBibBaseMap.spans.length > 0) {
+          nonBibMatch = nonBibBaseMap.spans.some(([ba, bb]) =>
+            unitOldSpans.some(([oa, ob]) => oa < ob && bb > oa && ba < ob));
+        } else if (nonBibBaseMap.insertPoints.length > 0) {
+          // A range strictly inside a pure Round 1 insertion can only match a
+          // cumulative pure insertion at that same baseline point (never a
+          // neighboring baseline replacement or deletion).
+          nonBibMatch = !unitUnchangedFromPrev && Boolean(unit.new_text) && unitOldSpans.some(([oa, ob]) =>
+            oa === ob && nonBibBaseMap.insertPoints.includes(oa));
+        }
+        if (!nonBibMatch) continue;
+      }
+    }
+    hitSet.add(unit.id);
   }
   return hitSet.size ? { ids: [...hitSet], occurrences: [hitSet] } : { ids: [], occurrences: [] };
 }
@@ -1002,13 +1147,21 @@ export function matchDeclaredEdits(
       if (usedOldRange || isUnambiguousMatch(rawNew.ids, rawNew.occurrences)) picked = rawNew.ids;
     } else if (rawOld.ids.length) {
       if (usedOldRange || isUnambiguousMatch(rawOld.ids, rawOld.occurrences)) picked = rawOld.ids;
-    } else if (usedOldRange) {
+    } else if (usedOldRange && !unreadableProposed && !unreadableBaseline) {
       // Two workers editing the same line can alter each other's expanded context,
-      // while exact same-baseline oldRange already pinned the unit(s).
-      const textTrim = edit.text?.trim() || '', remTrim = edit.removed?.trim() || '';
+      // while exact same-baseline oldRange already pinned the unit(s). Restrict
+      // corroboration to the declared changed sub-span, never unchanged context.
+      const rawTextTrim = edit.text?.trim() || '';
+      const textCore = rawTextTrim
+        ? (edit.textSpan ? rawTextTrim.slice(edit.textSpan[0], edit.textSpan[1]).trim() : rawTextTrim)
+        : '';
+      const rawRemTrim = edit.removed?.trim() || '';
+      const remCore = rawRemTrim
+        ? (edit.removedSpan ? rawRemTrim.slice(edit.removedSpan[0], edit.removedSpan[1]).trim() : rawRemTrim)
+        : '';
       picked = pool.filter(unit => {
         const n = unit.new_text.trim(), o = unit.old_text.trim();
-        return Boolean((textTrim && n && textTrim.includes(n)) || (remTrim && o && remTrim.includes(o)));
+        return Boolean((textCore && n && (textCore.includes(n) || n.includes(textCore))) || (remCore && o && (remCore.includes(o) || o.includes(remCore))));
       }).map(unit => unit.id);
     }
     for (const id of picked) matched.add(id);
@@ -1229,8 +1382,9 @@ export function matchOptionEdits(
         if (!diffs.length) continue;
         const unitHits: string[] = [];
         for (const unit of inFile) {
-          const op = unit.text_ops?.length === 1 ? unit.text_ops[0] : null;
-          if (!op || op[3] < 0 || op[4] < op[3] || op[4] > fullSource.length || fullSource.slice(op[3], op[4]) !== unit.new_text) continue;
+          if (!isOptionEligibleUnit(unit)) continue;
+          const op = unit.text_ops![0];
+          if (op[3] < 0 || op[4] < op[3] || op[4] > fullSource.length || fullSource.slice(op[3], op[4]) !== unit.new_text) continue;
           if (diffs.some(([, a, b]) => rangesOverlap(at + a, at + b, op[3], op[4]))) unitHits.push(unit.id);
         }
         if (!unitHits.length) { optionValid = false; break; }
@@ -1331,6 +1485,7 @@ export function matchOptionEdits(
     // When full proposed source blobs are available, run the exact `preparedOptionEdits`
     // + `parseNoteOptions` final-save checks on the candidate units' file set so no
     // unprojectable or oversized (>20,000 char) option can ever expand note membership.
+    if (!candidateUnits.every(isOptionEligibleUnit)) continue;
     if (unreadableFiles?.size && [...candidateFileSet].some(file => unreadableFiles.has(file))) continue;
     let validatedWithFullFiles = false;
     if (proposedFiles?.size) {

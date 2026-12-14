@@ -2191,6 +2191,185 @@ test('matchDeclaredEdits intersects text+removed and prevents .bib reverse-conta
     const truncRun: Run = { id: 'run-trunc-bib', taskId: truncTask.id, requestKey: 'run-trunc-bib', prompt: '', status: 'completed', createdAt: 1, finishedAt: 2, reviewRound: 1, noteLinks: [{ note: 1, edits: [{ file: 'trunc.bib', text: 'year={2025}' }] }] };
     const [truncRes] = await taskNoteResults(truncTask, [{ id: truncRun.id, taskId: truncTask.id, type: 'user', text: '', createdAt: 1, meta: { notes: [{ id: 'n-trunc', where: 'main.tex line 1', quote: 'fix year', comment: 'Update year.' }] } }], [truncRun], truncClient);
     assert.deepEqual(truncRes.changes.flatMap(c => c.units), [truncUnits[0].id], 'modified truncated unit with identical displayed excerpts must link via full-file span');
+
+    // Pass 14 Finding 1: Reverting an inserted phrase must not claim a neighboring baseline replacement or deletion,
+    // while trimming part of a continuing Round 1 insertion still links to the continuing insertion unit.
+    const insR0 = 'We have red apples today.\n';
+    const insR1 = 'We have red juicy apples today.\n';
+    for (const [mode, insR2] of [['replace-neighbor', 'We have red oranges today.\n'], ['delete-neighbor', 'We have red today.\n']] as const) {
+      fs.writeFileSync(path.join(distRoot, 'ins.tex'), insR0);
+      git('add', 'ins.tex'); git('commit', '-qm', `Ins ${mode} R0`);
+      const iC0 = git('rev-parse', 'HEAD');
+      fs.writeFileSync(path.join(distRoot, 'ins.tex'), insR1);
+      git('add', 'ins.tex'); git('commit', '-qm', `Ins ${mode} R1`);
+      const iC1 = git('rev-parse', 'HEAD');
+      fs.writeFileSync(path.join(distRoot, 'ins.tex'), insR2);
+      git('add', 'ins.tex'); git('commit', '-qm', `Ins ${mode} R2`);
+      const iC2 = git('rev-parse', 'HEAD');
+      const iR0Sha = createHash('sha256').update(insR0, 'utf8').digest('hex');
+      const iU1 = diffUnits({ changedFiles: () => ['ins.tex'], blobs: (rev: string) => ({ 'ins.tex': Buffer.from(rev === 'old' ? insR0 : insR1) }) } as unknown as Parameters<typeof diffUnits>[0], 'old', 'new')
+        .map(u => ({ ...u, old_context: { text: insR0, start: 0, source_hash: iR0Sha }, hash: versionHash(u, Buffer.from(insR0), Buffer.from(insR1)) }));
+      const iU2 = diffUnits({ changedFiles: () => ['ins.tex'], blobs: (rev: string) => ({ 'ins.tex': Buffer.from(rev === 'old' ? insR0 : insR2) }) } as unknown as Parameters<typeof diffUnits>[0], 'old', 'new')
+        .map(u => ({ ...u, old_context: { text: insR0, start: 0, source_hash: iR0Sha }, hash: versionHash(u, Buffer.from(insR0), Buffer.from(insR2)) }));
+      const iClient = {
+        url: `ins-${mode}`,
+        get: async (route: string) => {
+          if (route.includes('/rounds/1')) return { round: 1, before: iC0, after: iC1, units: iU1, sections: [], loose: iU1.map(u => ({ kind: 'change', units: [u.id] })) } as NoteRound;
+          if (route.includes('/rounds/2')) return { round: 2, before: iC0, after: iC2, units: iU2, sections: [], loose: iU2.map(u => ({ kind: 'change', units: [u.id] })) } as NoteRound;
+          return { decisions: Object.fromEntries(iU2.map(u => [u.id, 'pending'])) };
+        },
+      } as unknown as ReviewClient;
+      const iTask = { id: `task-ins-${mode}`, name: `p-ins-${mode}`, worktree: distRoot, status: 'reviewing', review: { round: 2 } } as Task;
+      const iNote: NoteSummary = { id: `n-ins-${mode}`, where: 'main.tex line 1', quote: 'drop juicy', comment: 'Remove juicy.' };
+      const workerOnlyJuicy = declaredLinksFromDiff(1, { 'ins.tex': insR1 }, { 'ins.tex': insR0 });
+      for (const [label, links] of [['ordinary', [{ note: 1, edits: [{ file: 'ins.tex', removed: 'juicy' }] }]], ['worker', workerOnlyJuicy]] as [string, NonNullable<Run['noteLinks']>][]) {
+        const run: Run = { id: `run-ins-${mode}-${label}`, taskId: iTask.id, requestKey: `run-ins-${mode}-${label}`, prompt: '', status: 'completed', createdAt: 1, finishedAt: 2, reviewRound: 2, noteLinks: links };
+        const res = await taskNoteResults(iTask, [{ id: run.id, taskId: iTask.id, type: 'user', text: '', createdAt: 1, meta: { notes: [iNote] } }], [run], iClient);
+        assert.deepEqual(res[0].changes.flatMap(c => c.units), [], `reverting inserted juicy during ${mode} (${label}) must not claim neighbor`);
+        assert.deepEqual(await notesForRejection(iTask, iClient, res, 2, [iU2[0].id]), []);
+      }
+    }
+
+    // Pass 14 Finding 2: Fuzzy matching must preserve case-sensitive and punctuation-distinct bibliography keys.
+    const fzBib0 = '@book{alpha, title={Study}, year={2020}}\n\n@book{Alpha, title={Study}, year={2020}}\n';
+    const fzBib1 = '@book{alpha, title={Study}, year={2025}}\n\n@book{Alpha, title={Study}, year={2020}}\n';
+    const fzBibUnits = diffUnits({ changedFiles: () => ['fz.bib'], blobs: (rev: string) => ({ 'fz.bib': Buffer.from(rev === 'old' ? fzBib0 : fzBib1) }) } as unknown as Parameters<typeof diffUnits>[0], 'old', 'new');
+    const fzBibRound: NoteRound = { round: 1, units: fzBibUnits, sections: [], loose: [{ kind: 'change', units: [fzBibUnits[0].id] }] };
+    const fzWorker = declaredLinksFromDiff(1, { 'fz.bib': fzBib0 }, { 'fz.bib': '@book{alpha, title={Study}, year={2020}}\n\n@book{Alpha, title={Study}, year={2025}}\n' })[0].edits;
+    assert.deepEqual([...matchDeclaredEdits([{ file: 'fz.bib', text: '@book{Alpha, title={Study}, year={2025}}' }], fzBibRound, new Map([['fz.bib', fzBib1]]))], [], 'fuzzy bib matching must not conflate Alpha with alpha (ordinary)');
+    assert.deepEqual([...matchDeclaredEdits(fzWorker, fzBibRound, new Map([['fz.bib', fzBib1]]))], [], 'fuzzy bib matching must not conflate Alpha with alpha (worker)');
+    const fzYml0 = 'smith2020:\n  type: book\n  title: Study\n  date: 2020\n\nsmith:2020:\n  type: book\n  title: Study\n  date: 2020\n';
+    const fzYml1 = 'smith2020:\n  type: book\n  title: Study\n  date: 2025\n\nsmith:2020:\n  type: book\n  title: Study\n  date: 2020\n';
+    const fzYmlUnits = diffUnits({ changedFiles: () => ['fz.yaml'], blobs: (rev: string) => ({ 'fz.yaml': Buffer.from(rev === 'old' ? fzYml0 : fzYml1) }) } as unknown as Parameters<typeof diffUnits>[0], 'old', 'new');
+    const fzYmlRound: NoteRound = { round: 1, units: fzYmlUnits, sections: [], loose: [{ kind: 'change', units: [fzYmlUnits[0].id] }] };
+    assert.deepEqual([...matchDeclaredEdits([{ file: 'fz.yaml', text: 'smith:2020:\n  type: book\n  title: Study\n  date: 2025' }], fzYmlRound, new Map([['fz.yaml', fzYml1]]))], [], 'fuzzy Hayagriva matching must not conflate smith:2020 with smith2020');
+
+    // Pass 14 Finding 3: Whole-file bibliography deletion must enforce entry ownership so removing R1-added B
+    // never claims the whole-file deletion of baseline entry A.
+    const wfBibR0 = `${seqA}`;
+    const wfBibR1 = `${seqA}${seqB}`;
+    fs.writeFileSync(path.join(distRoot, 'wf-own.bib'), wfBibR0);
+    git('add', 'wf-own.bib'); git('commit', '-qm', 'WF own bib R0');
+    const wfbC0 = git('rev-parse', 'HEAD');
+    fs.writeFileSync(path.join(distRoot, 'wf-own.bib'), wfBibR1);
+    git('add', 'wf-own.bib'); git('commit', '-qm', 'WF own bib R1');
+    const wfbC1 = git('rev-parse', 'HEAD');
+    fs.unlinkSync(path.join(distRoot, 'wf-own.bib'));
+    git('add', '-A'); git('commit', '-qm', 'WF own bib R2 deleted');
+    const wfbC2 = git('rev-parse', 'HEAD');
+    const wfbU1 = diffUnits({ changedFiles: () => ['wf-own.bib'], blobs: (rev: string) => ({ 'wf-own.bib': Buffer.from(rev === 'old' ? wfBibR0 : wfBibR1) }) } as unknown as Parameters<typeof diffUnits>[0], 'old', 'new');
+    const wfbU2 = diffUnits({ changedFiles: () => ['wf-own.bib'], blobs: (rev: string) => ({ 'wf-own.bib': rev === 'old' ? Buffer.from(wfBibR0) : null }) } as unknown as Parameters<typeof diffUnits>[0], 'old', 'new');
+    assert.equal(wfbU2[0].whole_file, true);
+    const wfbClient = {
+      url: 'wf-bib-own',
+      get: async (route: string) => {
+        if (route.includes('/rounds/1')) return { round: 1, before: wfbC0, after: wfbC1, units: wfbU1, sections: [], loose: [{ kind: 'change', units: [wfbU1[0].id] }] } as NoteRound;
+        if (route.includes('/rounds/2')) return { round: 2, before: wfbC0, after: wfbC2, units: wfbU2, sections: [], loose: [{ kind: 'change', units: [wfbU2[0].id] }] } as NoteRound;
+        return { decisions: { [wfbU2[0].id]: 'pending' } };
+      },
+    } as unknown as ReviewClient;
+    const wfbTask = { id: 'task-wfb', name: 'p-wfb', worktree: distRoot, status: 'reviewing', review: { round: 2 } } as Task;
+    const wfbWorkerB = declaredLinksFromDiff(1, { 'wf-own.bib': wfBibR1 }, { 'wf-own.bib': wfBibR0 });
+    for (const [label, links] of [['ordinary', [{ note: 1, edits: [{ file: 'wf-own.bib', removed: seqB.trim() }] }]], ['worker', wfbWorkerB]] as [string, NonNullable<Run['noteLinks']>][]) {
+      const run: Run = { id: `run-wfb-b-${label}`, taskId: wfbTask.id, requestKey: `run-wfb-b-${label}`, prompt: '', status: 'completed', createdAt: 1, finishedAt: 2, reviewRound: 2, noteLinks: links };
+      const res = await taskNoteResults(wfbTask, [{ id: run.id, taskId: wfbTask.id, type: 'user', text: '', createdAt: 1, meta: { notes: [{ id: `n-wfb-b-${label}`, where: 'main.tex line 1', quote: 'drop B', comment: 'Drop B.' }] } }], [run], wfbClient);
+      assert.deepEqual(res[0].changes.flatMap(c => c.units), [], `whole-file bib deletion must not link R1-added B (${label}) to baseline A`);
+      assert.deepEqual(await notesForRejection(wfbTask, wfbClient, res, 2, [wfbU2[0].id]), []);
+    }
+    const wfbRunA: Run = { id: 'run-wfb-a', taskId: wfbTask.id, requestKey: 'run-wfb-a', prompt: '', status: 'completed', createdAt: 1, finishedAt: 2, reviewRound: 2, noteLinks: [{ note: 1, edits: [{ file: 'wf-own.bib', removed: seqA.trim() }] }] };
+    const [wfbResA] = await taskNoteResults(wfbTask, [{ id: wfbRunA.id, taskId: wfbTask.id, type: 'user', text: '', createdAt: 1, meta: { notes: [{ id: 'n-wfb-a', where: 'main.tex line 1', quote: 'drop A', comment: 'Drop A.' }] } }], [wfbRunA], wfbClient);
+    assert.deepEqual(wfbResA.changes.flatMap(c => c.units), [wfbU2[0].id], 'whole-file bib deletion still links baseline A');
+
+    // Pass 14 Finding 4: Deleting a bibliography field modified in Round 1 (BibTeX year or Hayagriva date) must keep its link.
+    const modFieldCases: { name: string; file: string; r0: string; r1: string; r2: string; removed: string }[] = [
+      {
+        name: 'bibtex-year',
+        file: 'modfield.bib',
+        r0: '@article{a,\n  title = {Study},\n  year = {2020},\n}\n',
+        r1: '@article{a,\n  title = {Study},\n  year = {2021},\n}\n',
+        r2: '@article{a,\n  title = {Study},\n}\n',
+        removed: 'year = {2021},',
+      },
+      {
+        name: 'hayagriva-date',
+        file: 'modfield.yaml',
+        r0: 'a:\n  type: article\n  title: Study\n  date: 2020\n',
+        r1: 'a:\n  type: article\n  title: Study\n  date: 2021\n',
+        r2: 'a:\n  type: article\n  title: Study\n',
+        removed: 'date: 2021',
+      },
+    ];
+    for (const mf of modFieldCases) {
+      fs.writeFileSync(path.join(distRoot, mf.file), mf.r0);
+      git('add', mf.file); git('commit', '-qm', `MF ${mf.name} R0`);
+      const mfC0 = git('rev-parse', 'HEAD');
+      fs.writeFileSync(path.join(distRoot, mf.file), mf.r1);
+      git('add', mf.file); git('commit', '-qm', `MF ${mf.name} R1`);
+      const mfC1 = git('rev-parse', 'HEAD');
+      fs.writeFileSync(path.join(distRoot, mf.file), mf.r2);
+      git('add', mf.file); git('commit', '-qm', `MF ${mf.name} R2`);
+      const mfC2 = git('rev-parse', 'HEAD');
+      const mfU1 = diffUnits({ changedFiles: () => [mf.file], blobs: (rev: string) => ({ [mf.file]: Buffer.from(rev === 'old' ? mf.r0 : mf.r1) }) } as unknown as Parameters<typeof diffUnits>[0], 'old', 'new');
+      const mfU2 = diffUnits({ changedFiles: () => [mf.file], blobs: (rev: string) => ({ [mf.file]: Buffer.from(rev === 'old' ? mf.r0 : mf.r2) }) } as unknown as Parameters<typeof diffUnits>[0], 'old', 'new');
+      const mfClient = {
+        url: `mf-${mf.name}`,
+        get: async (route: string) => {
+          if (route.includes('/rounds/1')) return { round: 1, before: mfC0, after: mfC1, units: mfU1, sections: [], loose: [{ kind: 'change', units: [mfU1[0].id] }] } as NoteRound;
+          if (route.includes('/rounds/2')) return { round: 2, before: mfC0, after: mfC2, units: mfU2, sections: [], loose: [{ kind: 'change', units: [mfU2[0].id] }] } as NoteRound;
+          return { decisions: { [mfU2[0].id]: 'pending' } };
+        },
+      } as unknown as ReviewClient;
+      const mfTask = { id: `task-mf-${mf.name}`, name: `p-mf-${mf.name}`, worktree: distRoot, status: 'reviewing', review: { round: 2 } } as Task;
+      const mfWorker = declaredLinksFromDiff(1, { [mf.file]: mf.r1 }, { [mf.file]: mf.r2 });
+      for (const [label, links] of [['ordinary', [{ note: 1, edits: [{ file: mf.file, removed: mf.removed }] }]], ['worker', mfWorker]] as [string, NonNullable<Run['noteLinks']>][]) {
+        const run: Run = { id: `run-mf-${mf.name}-${label}`, taskId: mfTask.id, requestKey: `run-mf-${mf.name}-${label}`, prompt: '', status: 'completed', createdAt: 1, finishedAt: 2, reviewRound: 2, noteLinks: links };
+        const [res] = await taskNoteResults(mfTask, [{ id: run.id, taskId: mfTask.id, type: 'user', text: '', createdAt: 1, meta: { notes: [{ id: `n-mf-${mf.name}-${label}`, where: 'main.tex line 1', quote: 'drop date', comment: 'Drop date.' }] } }], [run], mfClient);
+        assert.deepEqual(res.changes.flatMap(c => c.units), [mfU2[0].id], `deleting R1-modified ${mf.name} (${label}) must keep its link`);
+      }
+    }
+
+    // Pass 14 Finding 5: Worker oldRange fallback must respect unreadable files and restrict evidence to textSpan/removedSpan.
+    const fbBase = 'The dog is calm.\n';
+    const fbActual = 'The calm is calm.\n';
+    const fbWorkerOut = 'The fast dog is calm.\n';
+    const fbBaseSha = createHash('sha256').update(fbBase, 'utf8').digest('hex');
+    const fbUnits = diffUnits({ changedFiles: () => ['fb.tex'], blobs: (rev: string) => ({ 'fb.tex': Buffer.from(rev === 'old' ? fbBase : fbActual) }) } as unknown as Parameters<typeof diffUnits>[0], 'old', 'new')
+      .map(u => ({ ...u, old_context: { text: fbBase, start: 0, source_hash: fbBaseSha } }));
+    const fbRound: NoteRound = { round: 1, units: fbUnits, sections: [], loose: [{ kind: 'change', units: [fbUnits[0].id] }] };
+    const fbWorkerEdits = declaredLinksFromDiff(1, { 'fb.tex': fbBase }, { 'fb.tex': fbWorkerOut })[0].edits;
+    assert.deepEqual(
+      [...matchDeclaredEdits(fbWorkerEdits, fbRound, undefined, { unreadableProposedFiles: new Set(['fb.tex']), unreadableBaselineFiles: new Set(['fb.tex']) })],
+      [],
+      'worker fallback must fail closed when proposed/baseline files are unreadable',
+    );
+    assert.deepEqual(
+      [...matchDeclaredEdits(fbWorkerEdits, fbRound, new Map([['fb.tex', fbActual]]), { baselineFiles: new Map([['fb.tex', fbBase]]) })],
+      [],
+      'worker fallback must not match unrelated unit text from unchanged context outside textSpan',
+    );
+
+    // Pass 14 Finding 7: Bibliography deletion matching caches parsed entry spans so 1,000 changed entries stay fast.
+    const manyEntries = (year: number, extra?: string) => {
+      const list = Array.from({ length: 1000 }, (_, i) => `@article{e${i}, author={Author ${i}}, title={Title ${i}}, year={${year}}}\n`);
+      if (extra) list.splice(500, 0, extra);
+      return list.join('');
+    };
+    const manyR0 = manyEntries(2020);
+    const extraBib = '@article{extra500, author={Extra}, title={Extra}, year={2021}}\n';
+    const manyR1 = manyEntries(2025, extraBib);
+    const manyR2 = manyEntries(2025);
+    const manyUnits = diffUnits({ changedFiles: () => ['many.bib'], blobs: (rev: string) => ({ 'many.bib': Buffer.from(rev === 'old' ? manyR0 : manyR2) }) } as unknown as Parameters<typeof diffUnits>[0], 'old', 'new');
+    const manyRound: NoteRound = { round: 2, units: manyUnits, sections: [], loose: manyUnits.map(u => ({ kind: 'change', units: [u.id] })) };
+    const t0 = performance.now();
+    const manyMatched = matchDeclaredEdits(
+      [{ file: 'many.bib', removed: extraBib.trim() }],
+      manyRound,
+      new Map([['many.bib', manyR2]]),
+      { baselineFiles: new Map([['many.bib', manyR0]]), turnInputFiles: new Map([['many.bib', manyR1]]), shiftedInputFiles: new Set(['many.bib']) },
+    );
+    const elapsedMs = performance.now() - t0;
+    assert.deepEqual([...manyMatched], [], 'reverted extra500 among 1000 changed entries must not match');
+    assert.ok(elapsedMs < 500, `1000-entry bib deletion matching should stay fast without re-parsing baseline (took ${Math.round(elapsedMs)}ms)`);
   } finally {
     fs.rmSync(distRoot, { recursive: true, force: true });
   }
@@ -2545,6 +2724,56 @@ test('matchOptionEdits locates complete find string uniquely and rebaseNoteOptio
     assert.deepEqual(bigSaved.options.map(opt => opt.edits), [
       [{ unit: bigUnits[0].id, text: 'personal' }],
       [{ unit: bigUnits[0].id, text: 'individual' }],
+    ]);
+
+    // Pass 14 Finding 6: An option touching an ineligible truncated unit must not expand note membership or lock valid options.
+    const truncOptBefore = `The model is slow.\n\n${'Long paragraph word '.repeat(320)}\n`;
+    const truncOptAfter = 'The model is efficient.\n\nBetter.\n';
+    const truncOptRepo = { changedFiles: () => ['main.tex'], blobs: (rev: string) => ({ 'main.tex': Buffer.from(rev === 'old' ? truncOptBefore : truncOptAfter) }) } as unknown as Parameters<typeof diffUnits>[0];
+    const truncOptUnits = diffUnits(truncOptRepo, 'old', 'new').map(u => ({ ...u, old_context: { text: truncOptBefore, start: 0 } }));
+    assert.equal(truncOptUnits.length, 2);
+    assert.equal(truncOptUnits[1].truncated, true);
+    fs.writeFileSync(path.join(optRoot, 'main.tex'), truncOptAfter);
+    git('add', 'main.tex'); git('commit', '-qm', 'Truncated option test');
+    const truncOptCommit = git('rev-parse', 'HEAD');
+    const truncOptRound: NoteRound = { round: 1, before: truncOptCommit, after: truncOptCommit, units: truncOptUnits, sections: [], loose: truncOptUnits.map(u => ({ kind: 'change', units: [u.id] })) };
+    const truncOptClient = {
+      url: 'trunc-opt-iso',
+      get: async (route: string) => route.endsWith('/rounds/1')
+        ? truncOptRound
+        : { latest: 1, closed: false, decisions: Object.fromEntries(truncOptUnits.map(u => [u.id, 'pending'])) },
+    } as unknown as ReviewClient;
+    const truncOptTask = { id: 'task-iso-trunc', name: 'task-iso-trunc', worktree: optRoot, status: 'reviewing', review: { round: 1 } } as Task;
+    const truncOptRun: Run = {
+      id: 'run-iso-trunc', taskId: truncOptTask.id, requestKey: 'run-iso-trunc', prompt: '', status: 'completed', createdAt: 1, finishedAt: 2, reviewRound: 1,
+      noteOptions: [{
+        note: 1,
+        current: { label: 'Initial', reason: 'Main wording.' },
+        options: [
+          { label: 'Rapid', reason: 'Use rapid.', edits: [{ file: 'main.tex', find: 'The model is efficient.', replace: 'The model is rapid.' }] },
+          {
+            label: 'Truncated combo',
+            reason: 'Also touches truncated paragraph.',
+            edits: [
+              { file: 'main.tex', find: 'The model is efficient.', replace: 'The model is quick.' },
+              { file: 'main.tex', find: 'Better.', replace: 'Clearer.' },
+            ],
+          },
+        ],
+      }],
+    };
+    optStore.saveRun(truncOptRun);
+    optStore.saveItem({ id: truncOptRun.id, taskId: truncOptTask.id, type: 'user', text: '', createdAt: 1, meta: { notes: [
+      { id: 'n-trunc-opt-1', where: 'main.tex line 1', quote: 'slow', comment: 'Rephrase slow.' },
+    ] } });
+    const [truncOptRes] = await taskNoteResults(truncOptTask, optStore.items(truncOptTask.id), [truncOptRun], truncOptClient);
+    assert.deepEqual(truncOptRes.changes.flatMap(c => c.units), [truncOptUnits[0].id], 'option touching truncated unit must not expand note membership');
+    await savePreparedNoteOptions(optStore, truncOptTask, truncOptRun, truncOptClient);
+    const truncOptSaved = (await noteOptionContext(optStore, truncOptTask, `${truncOptRun.id}:0`, truncOptClient)).options;
+    assert.equal(truncOptSaved.locked, undefined, 'valid note options must stay unlocked');
+    assert.deepEqual(truncOptSaved.options.map(opt => opt.edits), [
+      [{ unit: truncOptUnits[0].id, text: 'efficient' }],
+      [{ unit: truncOptUnits[0].id, text: 'rapid' }],
     ]);
   } finally {
     optStore.close();
