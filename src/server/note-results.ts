@@ -1,6 +1,6 @@
-import type { DeclaredNoteLinkEdit, NoteChange, NoteResult, NoteSummary, Run, Task, TimelineItem } from '../shared.ts';
+import type { DeclaredNoteLinkEdit, NoteChange, NoteResult, NoteSummary, PreparedNoteOptions, Run, Task, TimelineItem } from '../shared.ts';
 import { noteAnchor, readNotesInstructions } from '../notes.ts';
-import { declaredLinksFromOptions } from './note-links.ts';
+import { textEdits } from '../../engine/src/core/text-edits.ts';
 import { taskRoute, type ReviewClient } from './review.ts';
 import type { Op } from '../../engine/src/types.ts';
 
@@ -152,6 +152,65 @@ function quoteSource(text: string, start: number, literalMath = false, file = ''
             i = close;
             continue;
           }
+          if (text[cursor] === '(') {
+            const close = body;
+            const argLimit = text[close - 1] === ')' ? close - 1 : close;
+            let depth = 0, inStr = false, argStart = cursor + 1, positional = 0, emitted = false;
+            const emitPositional = (from: number, to: number) => {
+              let s = from, e = to;
+              while (s < e && /\s/.test(text[s])) s++;
+              while (e > s && /\s/.test(text[e - 1])) e--;
+              if (s >= e) return;
+              // Skip named arguments (e.g. fill: red).
+              if (/^[a-zA-Z_][a-zA-Z0-9_-]*\s*:/.test(text.slice(s, e))) return;
+              const index = positional++;
+              // For #link("https://...", "label"), skip the URL destination arg.
+              if (name === 'link' && index === 0) return;
+              if (text[s] === '[' && text[e - 1] === ']') {
+                const inner = quoteSource(text.slice(s + 1, e - 1), start + s + 1, literalMath, file);
+                normalized += inner.normalized;
+                for (let k = 0; k < inner.letters.length; k++) {
+                  letters.push(inner.letters[k]);
+                  ends.push(inner.ends[k]);
+                }
+                hasMath ||= inner.hasMath;
+                emitted ||= inner.normalized.length > 0;
+              } else if (text[s] === '"' && text[e - 1] === '"' && e - s >= 2) {
+                for (let k = s + 1; k < e - 1;) {
+                  if (text[k] === '\\' && k + 1 < e - 1) {
+                    const ch = String.fromCodePoint(text.codePointAt(k + 1)!);
+                    appendNormalized(ch, k, 1 + ch.length);
+                    k += 1 + ch.length;
+                  } else {
+                    const ch = String.fromCodePoint(text.codePointAt(k)!);
+                    appendNormalized(ch, k, ch.length);
+                    k += ch.length;
+                  }
+                }
+                emitted = true;
+              }
+            };
+            for (let k = cursor + 1; k < argLimit; k++) {
+              const ch = text[k];
+              if (inStr) {
+                if (ch === '\\') k++;
+                else if (ch === '"') inStr = false;
+              } else if (ch === '"') inStr = true;
+              else if (ch === '(' || ch === '[' || ch === '{') depth++;
+              else if ((ch === ')' || ch === ']' || ch === '}') && depth > 0) depth--;
+              else if (ch === ',' && depth === 0) {
+                emitPositional(argStart, k);
+                argStart = k + 1;
+              }
+            }
+            emitPositional(argStart, argLimit);
+            if (!emitted) {
+              marker('\0', offset);
+              ends[ends.length - 1] = start + close;
+            }
+            i = close;
+            continue;
+          }
         }
         if (/^(?:cite|ref)$/.test(name) && text[cursor] === '(') {
           marker(GENERATED, offset);
@@ -195,7 +254,18 @@ function quoteSource(text: string, start: number, literalMath = false, file = ''
         if (command === '\\\\' && text[nextGroup(i)] === '[') i = groupEnd(nextGroup(i));
         continue;
       }
-      if (/^\\(?:emph|textbf|textit|textrm|textsf|texttt|textsc|textsl|textup|textnormal|underline|mbox|hl|sout|uline|uwave|url|nolinkurl|text|mathrm|mathbf|mathit|mathsf|mathtt|mathcal|mathbb|mathfrak|mathscr|boldsymbol|bm|operatorname|footnote)$/.test(command) && text[nextGroup(i)] === '{') continue;
+      if (/^\\(?:url|nolinkurl)$/.test(command) && text[nextGroup(i)] === '{') {
+        const open = nextGroup(i), close = groupEnd(open);
+        const innerEnd = text[close - 1] === '}' ? close - 1 : close;
+        for (let k = open + 1; k < innerEnd;) {
+          const ch = String.fromCodePoint(text.codePointAt(k)!);
+          appendNormalized(ch, k, ch.length);
+          k += ch.length;
+        }
+        i = close;
+        continue;
+      }
+      if (/^\\(?:emph|textbf|textit|textrm|textsf|texttt|textsc|textsl|textup|textnormal|underline|mbox|hl|sout|uline|uwave|text|mathrm|mathbf|mathit|mathsf|mathtt|mathcal|mathbb|mathfrak|mathscr|boldsymbol|bm|operatorname|footnote)$/.test(command) && text[nextGroup(i)] === '{') continue;
       if (/^\\(?:part|chapter|section|subsection|subsubsection|paragraph|subparagraph|title|caption|href|textcolor|colorbox)\*?$/.test(command)) {
         let arg = nextGroup(i);
         if (text[arg] === '[') arg = nextGroup(groupEnd(arg));
@@ -383,7 +453,7 @@ function snippetOverlapsSpan(haystack: string, span: [number, number], needle: s
   return false;
 }
 
-function matchSnippetInUnits(units: NoteUnit[], snippet: string, side: 'new' | 'old'): string[] {
+function matchSnippetInUnits(units: NoteUnit[], snippet: string, side: 'new' | 'old', allowShortMulti = false): string[] {
   const trimmed = snippet.trim();
   if (!trimmed) return [];
   const norm = normalize(trimmed);
@@ -398,24 +468,27 @@ function matchSnippetInUnits(units: NoteUnit[], snippet: string, side: 'new' | '
     return Boolean(context && snippetOverlapsSpan(context.text, context.span, trimmed, false));
   }).map(unit => unit.id);
   if (exactDirect.length) {
-    // Short tokens (e.g. "2", "96") only link when they uniquely identify one change in the file.
-    if (norm.length >= 4 || exactDirect.length === 1) return exactDirect;
+    // Short tokens (e.g. "2", "96") only link when they uniquely identify one change in the file,
+    // unless the caller is intersecting both `text` and `removed` evidence first.
+    if (allowShortMulti || norm.length >= 4 || exactDirect.length === 1) return exactDirect;
     return [];
+  }
+  if (norm.length >= 4) {
+    const normDirect = candidates.filter(unit => {
+      const body = normalize(direct(unit));
+      if (body.includes(norm)) return true;
+      const context = contextOf(unit);
+      return Boolean(context && snippetOverlapsSpan(context.text, context.span, trimmed, true));
+    }).map(unit => unit.id);
+    if (normDirect.length) return normDirect;
   }
   // Only fall back to reverse containment for context-less units (e.g. .bib) when no direct match exists.
   const exactReverse = candidates.filter(unit => {
     const body = direct(unit).trim();
     return body.length >= 6 && !contextOf(unit) && trimmed.includes(body);
   }).map(unit => unit.id);
-  if (exactReverse.length && (norm.length >= 4 || exactReverse.length === 1)) return exactReverse;
+  if (exactReverse.length && (allowShortMulti || norm.length >= 4 || exactReverse.length === 1)) return exactReverse;
   if (norm.length < 4) return [];
-  const normDirect = candidates.filter(unit => {
-    const body = normalize(direct(unit));
-    if (body.includes(norm)) return true;
-    const context = contextOf(unit);
-    return Boolean(context && snippetOverlapsSpan(context.text, context.span, trimmed, true));
-  }).map(unit => unit.id);
-  if (normDirect.length) return normDirect;
   return candidates.filter(unit => {
     const body = normalize(direct(unit));
     return body.length >= 8 && !contextOf(unit) && norm.includes(body);
@@ -426,20 +499,89 @@ export function matchDeclaredEdits(edits: DeclaredNoteLinkEdit[] | undefined, de
   const matched = new Set<string>();
   if (!edits?.length) return matched;
   const changed = detail.units.filter(unit => unit.old_text !== unit.new_text);
+  const guardShort = (ids: string[], snippet: string | undefined) =>
+    !ids.length ? [] : (normalize(snippet || '').length >= 4 || ids.length === 1 ? ids : []);
   for (const edit of edits) {
     const inFile = changed.filter(unit => unit.file === edit.file);
     if (!inFile.length) continue;
-    const byNew = edit.text ? matchSnippetInUnits(inFile, edit.text, 'new') : [];
-    const byOld = edit.removed ? matchSnippetInUnits(inFile, edit.removed, 'old') : [];
+    const hasBoth = Boolean(edit.text && edit.removed);
+    const rawNew = edit.text ? matchSnippetInUnits(inFile, edit.text, 'new', hasBoth) : [];
+    const rawOld = edit.removed ? matchSnippetInUnits(inFile, edit.removed, 'old', hasBoth) : [];
     let picked: string[];
-    if (byNew.length && byOld.length) {
-      const oldSet = new Set(byOld);
-      const both = byNew.filter(id => oldSet.has(id));
-      picked = both.length ? both : byNew;
+    if (rawNew.length && rawOld.length) {
+      const oldSet = new Set(rawOld);
+      const both = rawNew.filter(id => oldSet.has(id));
+      const maxNorm = Math.max(normalize(edit.text || '').length, normalize(edit.removed || '').length);
+      picked = both.length && (maxNorm >= 4 || both.length === 1) ? both : [];
     } else {
-      picked = byNew.length ? byNew : byOld;
+      picked = rawNew.length ? guardShort(rawNew, edit.text) : guardShort(rawOld, edit.removed);
     }
     for (const id of picked) matched.add(id);
+  }
+  for (const unit of changed) {
+    if (unit.formattingFor && matched.has(unit.formattingFor)) matched.add(unit.id);
+  }
+  return matched;
+}
+
+/** Match prepared note option edits by locating the complete `find` string uniquely
+ *  in the proposed source and projecting only the varied offsets onto units. */
+export function matchOptionEdits(options: PreparedNoteOptions[] | undefined, noteNumber: number, detail: NoteRound): Set<string> {
+  const matched = new Set<string>();
+  const entry = options?.find(item => item.note === noteNumber);
+  if (!entry?.options?.length) return matched;
+  const changed = detail.units.filter(unit => unit.old_text !== unit.new_text);
+  for (const option of entry.options) {
+    for (const edit of option.edits || []) {
+      const file = edit.file?.trim().replaceAll('\\', '/').replace(/^\.\//, '');
+      const find = typeof edit.find === 'string' ? edit.find : '';
+      const replace = typeof edit.replace === 'string' ? edit.replace : '';
+      if (!file || !find.trim()) continue;
+      const inFile = changed.filter(unit => unit.file === file);
+      if (!inFile.length) continue;
+      const contextGroups = new Map<string, { text: string; members: { id: string; span: [number, number] }[] }>();
+      const contextless: NoteUnit[] = [];
+      for (const unit of inFile) {
+        const ctx = unitProposedContext(unit, inFile);
+        if (!ctx) { contextless.push(unit); continue; }
+        const key = `${unit.old_context?.start ?? 0}\0${ctx.text}`;
+        let group = contextGroups.get(key);
+        if (!group) { group = { text: ctx.text, members: [] }; contextGroups.set(key, group); }
+        group.members.push({ id: unit.id, span: ctx.span });
+      }
+      const hits: { members: { id: string; span: [number, number] }[]; pos: number }[] = [];
+      for (const group of contextGroups.values()) {
+        for (let pos = group.text.indexOf(find); pos >= 0; pos = group.text.indexOf(find, pos + 1)) {
+          hits.push({ members: group.members, pos });
+          if (hits.length > 1) break;
+        }
+        if (hits.length > 1) break;
+      }
+      if (hits.length === 1) {
+        const { members, pos } = hits[0];
+        const diffs = textEdits(find, replace);
+        const spans = diffs.length ? diffs.map(([, a, b]) => [pos + a, pos + b] as const) : [[pos, pos + find.length] as const];
+        for (const [lo, hi] of spans) {
+          for (const member of members) {
+            const [mStart, mEnd] = member.span;
+            const overlaps = lo === hi
+              ? mStart <= lo && lo <= mEnd
+              : mStart === mEnd
+                ? mStart >= lo && mStart <= hi
+                : mEnd > lo && mStart < hi;
+            if (overlaps) matched.add(member.id);
+          }
+        }
+        continue;
+      }
+      if (hits.length === 0 && contextless.length) {
+        const directHits = contextless.filter(unit => {
+          const first = unit.new_text.indexOf(find);
+          return first >= 0 && unit.new_text.indexOf(find, first + 1) < 0;
+        });
+        if (directHits.length === 1) matched.add(directHits[0].id);
+      }
+    }
   }
   for (const unit of changed) {
     if (unit.formattingFor && matched.has(unit.formattingFor)) matched.add(unit.id);
@@ -629,10 +771,18 @@ export async function taskNoteResults(task: Task, items: TimelineItem[], runs: R
     const run = byId.get(result.itemId);
     const explicitEdits = run?.noteLinks?.find(entry => entry.note === result.index + 1)?.edits;
     result.changes = matchNoteChanges(result.note, detail, decisions, continued, explicitEdits);
-    // Only fall back to prepared note option anchors when neither heuristics nor explicit links matched.
+    // Only fall back to prepared note option projections when neither heuristics nor explicit links matched.
     if (!result.changes.length && run?.noteOptions?.length) {
-      const optionEdits = declaredLinksFromOptions(run.noteOptions).find(entry => entry.note === result.index + 1)?.edits;
-      if (optionEdits?.length) result.changes = matchNoteChanges(result.note, detail, decisions, continued, optionEdits);
+      const optionUnits = matchOptionEdits(run.noteOptions, result.index + 1, detail);
+      if (optionUnits.size) {
+        const blocks = changeBlocks(detail);
+        const projected: NoteChange[] = [];
+        blocks.forEach((block, stop) => {
+          const members = (block.units || []).filter(id => optionUnits.has(id));
+          if (members.length) projected.push({ round: detail.round, stop, units: members, state: unitState(members, decisions), match: 'agent' });
+        });
+        result.changes = projected;
+      }
     }
     const latest = run?.reviewRound || origin;
     if (run?.noteRounds?.[result.index] && latest > origin) {
@@ -697,9 +847,10 @@ export async function taskNoteResults(task: Task, items: TimelineItem[], runs: R
           for (const item of tracked) {
             if (item.state !== 'pending' || !item.hash) continue;
             if (!nextByHash.has(item.hash)) {
-              // Once a finished round no longer carries this edit, stop tracking
-              // so a later unrelated edit with the same hash cannot hijack the note.
-              if (settled) item.hash = null;
+              // The engine persists the full unit list before rendering, so a
+              // missing hash means this edit is gone from this round even if
+              // rendering failed or is still in progress.
+              item.hash = null;
               continue;
             }
             const targetId = nextByHash.get(item.hash);

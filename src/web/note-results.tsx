@@ -402,8 +402,8 @@ export function InlineNoteBar({ note }: { note: NoteResult }) {
 
   const locked = data?.locked || (note.changes.some(change => change.state !== 'pending') ? 'This note includes a reviewed change. Undo that decision before replacing it.' : task && (task.status !== 'reviewing' || task.pendingReview) ? 'Wait for the current task and review actions to finish.' : '');
   const choose = (option: string) => {
-    if (!data || applying) return;
-    if (option !== selected) discardEmptyDraft();
+    if (!data || applying || option === selected) return;
+    discardEmptyDraft();
     setSelected(option); setEditor(null); requestId.current = null; setError('');
     browserStorage.setItem(storageKey, JSON.stringify({ round: data.round, option }));
   };

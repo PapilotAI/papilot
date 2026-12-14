@@ -25,11 +25,23 @@ function sanitizeMeta(value: unknown): NoteOptionMeta | undefined {
 
 const sameEdit = (a: NoteOptionEdit, b: NoteOptionEdit) => a.unit === b.unit && a.text === b.text && (a.before ?? 0) === (b.before ?? 0) && (a.after ?? 0) === (b.after ?? 0);
 
+const uniqueUnitHashes = (units: NoteRound['units']) => {
+  const hashes = new Map<string, string | null>();
+  for (const { id, hash } of units) if (hash) hashes.set(hash, hashes.has(hash) ? null : id);
+  return hashes;
+};
+
 // Choices remain the same choices after a selection rebuilds the proposal.
-// Match source fragments, never their ordinal IDs alone (IDs can be reused).
+// Prefer unique version-hash mapping for carried units before falling back to
+// source-fragment matching, never ordinal IDs alone (IDs can be reused).
 export function rebaseNoteOptions(options: NoteOption[], previous: NoteRound['units'], next: NoteRound['units'], sameBase = false): NoteOption[] {
+  const prevByHash = uniqueUnitHashes(previous), nextByHash = uniqueUnitHashes(next);
   const mapping = new Map<string, string>();
   for (const unit of previous) {
+    if (unit.hash && prevByHash.get(unit.hash) === unit.id) {
+      const carried = nextByHash.get(unit.hash);
+      if (carried) { mapping.set(unit.id, carried); continue; }
+    }
     const matches = next.filter(candidate => sameFragment(unit, candidate, sameBase));
     if (matches.length === 1) mapping.set(unit.id, matches[0].id);
   }
@@ -124,7 +136,10 @@ export async function noteOptionContext(store: Store, task: Task, key: string, c
   if (cached && !cached.options.some(option => option.id === 'current')) {
     const old = origin && origin < note.round ? await readRound(client, task, origin) : detail;
     const sameBase = Boolean(old.before && old.before === detail.before);
-    const originalUnits = old.units.filter(unit => units.some(next => sameFragment(unit, next, sameBase)));
+    const oldByHash = uniqueUnitHashes(old.units), nextByHash = uniqueUnitHashes(units);
+    const originalUnits = old.units.filter(unit =>
+      (unit.hash && oldByHash.get(unit.hash) === unit.id && Boolean(nextByHash.get(unit.hash)))
+      || units.some(next => sameFragment(unit, next, sameBase)));
     const original = { id: 'current', label: 'Initial proposal', edits: originalUnits.map(unit => ({ unit: unit.id, text: unit.new_text })) };
     const initial = rebaseNoteOptions([original], old.units, units, sameBase);
     if (initial.length) { cached = { ...cached, options: [...initial, ...cached.options] }; store.savePreference(cacheKey, cached); }

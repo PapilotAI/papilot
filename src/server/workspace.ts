@@ -444,7 +444,9 @@ export class Workspace extends EventEmitter {
       onNoteOptions: (taskId, runId, options: PreparedNoteOptions[]) => {
         const active = this.active.get(taskId);
         if (active && active.id === runId) {
-          const updated = { ...active, noteOptions: options };
+          const saved = this.store.runByKey(active.requestKey);
+          const status = saved?.status && saved.status !== 'queued' ? saved.status : 'running';
+          const updated = { ...active, status, noteOptions: options };
           this.active.set(taskId, updated);
           this.store.saveRun(updated);
         }
@@ -452,7 +454,9 @@ export class Workspace extends EventEmitter {
       onNoteLinks: (taskId, runId, links) => {
         const active = this.active.get(taskId);
         if (active && active.id === runId && links.length) {
-          const updated = { ...active, noteLinks: mergeDeclaredNoteLinks(active.noteLinks || [], links) };
+          const saved = this.store.runByKey(active.requestKey);
+          const status = saved?.status && saved.status !== 'queued' ? saved.status : 'running';
+          const updated = { ...active, status, noteLinks: mergeDeclaredNoteLinks(active.noteLinks || [], links) };
           this.active.set(taskId, updated);
           this.store.saveRun(updated);
         }
@@ -1496,7 +1500,7 @@ export class Workspace extends EventEmitter {
         }
         continue;
       }
-      const started = { ...run, startedAt: Date.now() };
+      const started: Run = { ...run, status: 'running', startedAt: Date.now() };
       this.active.set(run.taskId, started);
       void this.startRun(started).catch(e => this.failRun(started, e));
     }
@@ -1771,7 +1775,9 @@ ${['antigravity', 'zcode'].includes(runAgent) ? 'Use file tools for manuscript e
     const agent = this.agents[runAgent], name = AGENT_NAMES[runAgent];
     const projectName = this.projectName(task.projectId);
     this.earlyCompletions.delete(task.id); this.earlyRequests.delete(task.id);
-    this.store.saveRun({ ...run, status: 'running' });
+    run = { ...run, status: 'running' };
+    this.active.set(task.id, run);
+    this.store.saveRun(run);
     const isCollabV2 = this.agentOf(task) === 'collaboration' && this.agents.collaboration instanceof CollaborationRuntime;
     const isLegacyCollab = this.agentOf(task) === 'collaboration' && !isCollabV2;
     this.store.recordActivity({
@@ -1964,7 +1970,7 @@ ${['antigravity', 'zcode'].includes(runAgent) ? 'Use file tools for manuscript e
       if (type === 'assistant') {
         const raw = (item.rawText ?? item.text) + (params.delta || '');
         const activeRun = this.active.get(task.id);
-        item.text = assistantSummary(raw, true);
+        item.text = assistantSummary(raw, true, { noteLinks: Boolean(activeRun?.noteLinksRequested) });
         if (raw !== item.text || activeRun?.noteOptionsRequested || activeRun?.noteLinksRequested) item.rawText = raw;
         else delete item.rawText;
       } else item.text += params.delta || '';
@@ -1990,7 +1996,7 @@ ${['antigravity', 'zcode'].includes(runAgent) ? 'Use file tools for manuscript e
     if (item.type === 'agentMessage') {
       const raw = item.text || previous?.rawText || previous?.text || '';
       const activeRun = this.active.get(task.id);
-      entry.text = assistantSummary(raw, !completed);
+      entry.text = assistantSummary(raw, !completed, { noteLinks: Boolean(activeRun?.noteLinksRequested) });
       if ((!worker && (activeRun?.noteOptionsRequested || activeRun?.noteLinksRequested)) || (!completed && raw !== entry.text)) entry.rawText = raw;
     }
     if (item.type === 'commandExecution') { entry.type = 'command'; entry.detail = String(item.aggregatedOutput || previous?.detail || '').slice(-40000); }

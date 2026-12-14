@@ -519,7 +519,7 @@ export function ReviewNoteConnections({ doc, round }: { doc: Document | null; ro
       const open = !collapsedCompare[key];
       return place.panelSlot
         ? createPortal(
-            open ? <CompareNotePopover notes={place.notes} focusKey={links.focus?.key}/> : null,
+            open ? <CompareNotePopover notes={place.notes} focusKey={links.focus?.key} focusSequence={links.focus?.sequence}/> : null,
             place.panelSlot,
             `compare-notes:${key}`,
           )
@@ -528,11 +528,16 @@ export function ReviewNoteConnections({ doc, round }: { doc: Document | null; ro
   </>;
 }
 
-function CompareNotePopover({ notes, focusKey }: { notes: NoteResult[]; focusKey?: string }) {
+function CompareNotePopover({ notes, focusKey, focusSequence }: { notes: NoteResult[]; focusKey?: string; focusSequence?: number }) {
   const [selectedKey, setSelectedKey] = useState<string>(() => (focusKey && notes.some(n => n.key === focusKey) ? focusKey : notes[0]?.key ?? ''));
+  const lastFocusSeq = useRef<number | undefined>(focusSequence);
   useEffect(() => {
-    if (focusKey && notes.some(n => n.key === focusKey)) setSelectedKey(focusKey);
-  }, [focusKey, notes]);
+    if (focusSequence === undefined || focusSequence === lastFocusSeq.current) return;
+    if (focusKey && notes.some(n => n.key === focusKey)) {
+      lastFocusSeq.current = focusSequence;
+      setSelectedKey(focusKey);
+    }
+  }, [focusKey, focusSequence, notes]);
   const active = notes.find(n => n.key === selectedKey) ?? notes[0];
   if (!active) return null;
   return <>

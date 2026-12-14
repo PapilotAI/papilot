@@ -23,7 +23,7 @@ const snapshot = { version: 'test', csrf: 'fixture', projects: [{ id: 'paper', n
 let latest = 1, serial = 0, undo = null;
 let failSend = false;
 const sent = [];
-let effectFixture = false, effectRequests = 0;
+let effectFixture = false, effectRequests = 0, compareFixture = false;
 const rounds = { 1: { first: 'pending', second: 'pending', third: 'pending', fourth: 'pending' } };
 const actions = [], writes = [], messageRequests = [], commitRequests = [], applyRequests = [], archiveRequests = [], deleteRequests = [];
 let gitFiles = [];
@@ -37,13 +37,14 @@ function update() {
   task.review.state = values.includes('pending') ? 'reviewing' : values.includes('commented') ? 'revise' : 'done';
 }
 update();
-const image = (name, label) => ({ src: `${name}.svg`, clean: `${name}-clean.svg`, width: 600, height: 130, page: 0, label: '1', text: [{ chars: [{ text: label, rect: [60, 40, 500, 62] }] }] });
+const image = (name, label, top = 80) => ({ src: `${name}.svg`, clean: `${name}-clean.svg`, width: 600, height: 130, page: 0, label: '1', top, left: 6, text: [{ chars: [{ text: label, rect: [60, 40, 500, 62] }] }] });
 const effectPlace = name => ({ page: '2', section: 'Contents', before: [image(`${name}-old`, 'Section 2')], after: [image(`${name}-new`, 'Section 3')] });
 function detail(round) {
   const ids = Object.keys(rounds[round]);
   const groups = round === 1 ? [['first'], ['second'], ['third', 'fourth']] : [['new']];
   const result = { task: 'flow', round, before: `before-${round}`, after: `after-${round}`, warnings: [], files: `${prefix}/files/flow/${round}/`,
-    sections: [{ node: 'intro', title: 'Introduction', number: '1', blocks: groups.map((units, i) => ({ kind: 'change', units, identical: false, before: [image(`before-${i}`, `Original paragraph ${i + 1}.`)], after: [image(`after-${i}`, `Revised paragraph ${i + 1}.`)] })) }], loose: [],
+    ...(compareFixture && round === 1 ? { pdf: `${prefix}/files/flow/${round}/after.pdf`, pdfBefore: `${prefix}/files/flow/${round}/before.pdf` } : {}),
+    sections: [{ node: 'intro', title: 'Introduction', number: '1', blocks: groups.map((units, i) => ({ kind: 'change', units, identical: false, before: [image(`before-${i}`, `Original paragraph ${i + 1}.`, 80 + i * 160)], after: [image(`after-${i}`, `Revised paragraph ${i + 1}.`, 80 + i * 160)] })) }], loose: [],
     units: ids.map((id, i) => ({ id, file: 'main.tex', status: 'modified', kind: 'text', whole_file: false, ops: [], old_start: i + 1, old_end: i + 1, new_start: i + 1, new_end: i + 1, old_text: `Original paragraph ${i + 1}`, new_text: `Revised paragraph ${i + 1}`, truncated: false })) };
   if (effectFixture && round === 1) {
     for (const [i, visual] of ['text', 'unmapped', 'identical'].entries()) Object.assign(result.units[i], {
@@ -75,7 +76,16 @@ await page.route('**/api/**', async route => {
   if (url.pathname.endsWith('/predict')) return route.fulfill({ json: { ok: true } });
   if (url.pathname.endsWith('/note-results')) return route.fulfill({ json: { notes: noteResults } });
   if (url.pathname.endsWith('/note-options/preview')) return route.fulfill({ json: detail(Number(url.searchParams.get('round')) || latest) });
-  if (url.pathname.endsWith('/note-options')) return route.fulfill({ json: { key: url.searchParams.get('key'), round: latest, options: [], locked: 'Options are not available for this source range yet.' } });
+  if (url.pathname.endsWith('/note-options')) {
+    const key = url.searchParams.get('key');
+    if (compareFixture && key === 'compare-note:0') {
+      return route.fulfill({ json: { key, round: 1, comparisonKey: 'compare-v1', options: [
+        { id: 'current', label: 'Initial proposal', edits: [{ unit: 'third', text: 'Revised paragraph 3' }, { unit: 'fourth', text: 'Revised paragraph 4' }] },
+        { id: 'brief', label: 'Concise', reason: 'Shorter multi-unit phrasing.', edits: [{ unit: 'third', text: 'Brief 3' }, { unit: 'fourth', text: 'Brief 4' }] },
+      ] } });
+    }
+    return route.fulfill({ json: { key, round: latest, options: [], locked: 'Options are not available for this source range yet.' } });
+  }
   if (url.pathname.endsWith('/delete')) {
     deleteRequests.push(route.request().postDataJSON());
     snapshot.tasks = snapshot.tasks.filter(item => item.id !== task.id);
@@ -111,8 +121,11 @@ await page.route('**/api/**', async route => {
 await page.route('**/review/**', async route => {
   const url = new URL(route.request().url()), relative = url.pathname.slice(prefix.length);
   if (relative === '/') return route.fulfill({ contentType: 'text/html', body: rewriteReviewHtml(fs.readFileSync('engine/dist/web/index.html', 'utf8'), prefix) });
-  if (relative.startsWith('/assets/')) return route.fulfill({ path: path.resolve('engine/dist/web' + relative), contentType: relative.endsWith('.js') ? 'text/javascript' : relative.endsWith('.css') ? 'text/css' : 'font/otf' });
-  if (relative.startsWith('/files/')) return route.fulfill({ contentType: 'image/svg+xml', body: '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 600 130"><rect width="600" height="130" fill="white"/><text x="60" y="60" font-size="20">A paragraph in the review PDF.</text></svg>' });
+  if (relative.startsWith('/assets/')) return route.fulfill({ path: path.resolve('engine/dist/web' + relative), contentType: /\.(?:js|mjs)$/.test(relative) ? 'text/javascript' : relative.endsWith('.css') ? 'text/css' : 'font/otf' });
+  if (relative.startsWith('/files/')) {
+    if (relative.endsWith('.pdf')) return route.fulfill({ contentType: 'application/pdf', body: fs.readFileSync('tests/fixtures/outline.pdf') });
+    return route.fulfill({ contentType: 'image/svg+xml', body: '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 600 130"><rect width="600" height="130" fill="white"/><text x="60" y="60" font-size="20">A paragraph in the review PDF.</text></svg>' });
+  }
   const round = Number(url.searchParams.get('round') || latest);
   if (/\/rounds\/\d+$/.test(relative)) return route.fulfill({ json: detail(Number(relative.split('/').at(-1))) });
   if (relative.endsWith('/effects/first')) { effectRequests++; return route.fulfill({ json: { places: [effectPlace('extra')] } }); }
@@ -273,6 +286,43 @@ try {
     await expect(viewer().locator('.review-note-tag').first()).toBeVisible();
     await expect(viewer().locator('.papilot-inline-note[data-note-key="sent-note:0"]')).toHaveCount(0);
   }
+  // Real production ComparePages + ReviewApp Side-by-Side multi-unit verification (Finding 12):
+  // verifies production `data-units`, `.compare-spot` note dot + popover, Escape keeping compare-panel open
+  // when inline option comment is active, and `a` shortcut deciding the full multi-unit block after layout toggle.
+  compareFixture = true;
+  latest = 1; delete rounds[2];
+  rounds[1] = { first: 'pending', second: 'pending', third: 'pending', fourth: 'pending' };
+  task.review.round = 1; task.updatedAt++; update();
+  const multiNote = { id: 'cmp-n1', where: 'Page 1 · main.tex lines 3–4', quote: 'Original paragraph 3.', comment: 'Tighten both lines.', anchor: { sources: [{ file: 'main.tex', lines: [3, 4] }] } };
+  const multiNote2 = { id: 'cmp-n2', where: 'Page 1 · main.tex lines 3–4', quote: 'Original paragraph 4.', comment: 'Keep terms consistent.', anchor: { sources: [{ file: 'main.tex', lines: [3, 4] }] } };
+  timeline = [{ id: 'compare-note', taskId: task.id, type: 'user', text: '', createdAt: 3, meta: { notes: [multiNote, multiNote2] } }];
+  noteResults = [
+    { key: 'compare-note:0', itemId: 'compare-note', index: 0, note: multiNote, round: 1, state: 'matched', changes: [{ round: 1, stop: 2, units: ['third', 'fourth'], match: 'source', state: 'pending' }] },
+    { key: 'compare-note:1', itemId: 'compare-note', index: 1, note: multiNote2, round: 1, state: 'matched', changes: [{ round: 1, stop: 2, units: ['third', 'fourth'], match: 'source', state: 'pending' }] },
+  ];
+  await page.reload();
+  await viewer().locator('button.layout-toggle').click();
+  const multiSpot = viewer().locator('.compare-spot[data-stop="2"][data-units="third fourth"]');
+  await expect(multiSpot).toBeVisible();
+  await expect(multiSpot.locator('.papilot-compare-note-badge')).toBeVisible();
+  await multiSpot.locator('.compare-bar').click();
+  await expect(multiSpot.locator('.compare-panel .papilot-compare-notes .papilot-inline-note[data-note-key="compare-note:0"]')).toBeVisible();
+  await multiSpot.locator('.compare-panel .papilot-compare-notes').getByRole('tab', { name: 'Concise', exact: true }).click();
+  await multiSpot.locator('.compare-panel .compare-actions button.comment').click();
+  await expect(multiSpot.locator('.compare-panel .papilot-inline-comment textarea')).toBeFocused();
+  await page.keyboard.press('Escape');
+  await expect(multiSpot.locator('.compare-panel .papilot-inline-comment')).toHaveCount(0);
+  await expect(multiSpot.locator('.compare-panel')).toBeVisible();
+  await multiSpot.locator('.compare-panel .papilot-compare-notes').getByRole('tab', { name: 'Initial proposal', exact: true }).click();
+  await expect(multiSpot.locator('.compare-panel .papilot-compare-notes').getByRole('tab', { name: 'Initial proposal', exact: true })).toHaveAttribute('aria-selected', 'true');
+  // Wait for the cross-frame papilot:option-preview(null) event to flush before pressing keyboard Accept.
+  await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  await multiSpot.locator('.compare-bar').focus();
+  const writesBeforeCompareKey = writes.length;
+  await page.keyboard.press('a');
+  await expect.poll(() => writes.length).toBe(writesBeforeCompareKey + 1);
+  assert.deepEqual(writes.at(-1).changes, ['third', 'fourth'], 'Side-by-Side keyboard accept decides the full multi-unit block, not a single stale sub-unit');
+  compareFixture = false;
   // Phone: comment selection opens Chat, and the quote brings the PDF back.
   latest = 1; delete rounds[2]; task.review.round = 1; update();
   await page.setViewportSize({ width: 390, height: 844 }); await page.reload();

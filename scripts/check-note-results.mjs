@@ -308,7 +308,10 @@ try {
   await compareNoteTabs.nth(1).click();
   await expect(frame().locator('.compare-panel .papilot-compare-notes .papilot-inline-note[data-note-key="request-2:1"]')).toBeVisible();
   await expect(frame().locator('.compare-panel .papilot-compare-notes .papilot-inline-note')).toHaveCount(1);
-  await compareNoteTabs.nth(0).click();
+  // Refreshing note links must keep the manually selected #2 tab active, while clicking #1 in Chat again re-selects #1 (Finding 10).
+  await decided();
+  await expect(frame().locator('.compare-panel .papilot-compare-notes .papilot-inline-note[data-note-key="request-2:1"]')).toBeVisible();
+  await page.locator('[data-note-result="request-2:0"]').click();
   await expect(compareInline0).toBeVisible();
   // The note toggle button in .compare-actions hides and re-opens the popover while keeping actions accessible.
   const compareToggle = frame().locator('.compare-panel .compare-actions button.papilot-compare-note-toggle');
@@ -327,10 +330,14 @@ try {
   await decided();
   assert.equal(await page.locator('.review-frame').evaluate(iframe => iframe.contentDocument.querySelector('.compare-panel .papilot-compare-notes') === window.__compareNotesSlot), true, 'Refreshing note links does not tear down the mounted compare notes slot');
   // Opening the inline comment editor inside the compare panel keeps the panel open on Escape,
+  // re-clicking the already-selected tab leaves it open without orphaning a draft (Finding 11),
   // does not hijack Escape from an open modal dialog, cleans up empty drafts, and restores focus (F3/U3/U4).
   await compareInline0.getByRole('tab', { name: 'Concise', exact: true }).click();
   await frame().locator('.compare-panel .compare-actions button.comment').click();
   await expect(compareInline0.locator('.papilot-inline-comment textarea')).toBeFocused();
+  await compareInline0.getByRole('tab', { name: 'Concise', exact: true }).click();
+  await expect(compareInline0.locator('.papilot-inline-comment')).toHaveCount(1);
+  await compareInline0.locator('.papilot-inline-comment textarea').focus();
   await page.locator('.review-frame').evaluate(iframe => {
     const dialog = iframe.contentDocument.createElement('dialog');
     dialog.setAttribute('open', '');

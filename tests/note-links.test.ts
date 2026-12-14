@@ -38,8 +38,10 @@ test('noteLinksSummary and assistantSummary strip fenced, json, unmarked, and st
   const unmarked = 'Revised.\n\n{"links":[{"note":1,"edits":[{"file":"refs.bib","text":"@article{smith2026"}]}]}';
   assert.equal(noteLinksSummary(unmarked), 'Revised.');
 
-  const emptyLinks = 'Answered in chat.\n\n{"links":[]}';
-  assert.equal(noteLinksSummary(emptyLinks), 'Answered in chat.');
+  const emptyFenced = 'Answered in chat.\n\n```papilot-note-links\n{"links":[]}\n```';
+  assert.equal(noteLinksSummary(emptyFenced), 'Answered in chat.');
+  const emptyUnmarked = 'Answered in chat.\n\n{"links":[]}';
+  assert.equal(noteLinksSummary(emptyUnmarked), emptyUnmarked, 'unmarked empty links JSON stays visible');
 
   // Unclosed fence at EOF is still stripped AND parsed on finalized replies.
   const unclosed = 'Updated.\n\n```papilot-note-links\n{"links":[{"note":1,"edits":[{"file":"main.tex","text":"updated"}]}]}\n';
@@ -58,6 +60,13 @@ test('noteLinksSummary and assistantSummary strip fenced, json, unmarked, and st
   assert.equal(assistantSummary('Revised.\n\n```papilot-note-l', true), 'Revised.');
   assert.equal(assistantSummary('Revised.\n\n```papilot-note-links\n{"links":[{"note":1', true), 'Revised.');
   assert.equal(assistantSummary('Revised.\n\n{"links":[{"note":1', true), 'Revised.');
+
+  // Legitimate assistant JSON with empty links array must never be suppressed.
+  const emptyJson = 'Output:\n\n```json\n{"links":[]}\n```';
+  assert.equal(assistantSummary(emptyJson), emptyJson);
+  assert.equal(assistantSummary(emptyJson, true, { noteLinks: false }), emptyJson);
+  // Ordinary turns without noteLinks must not hide generic JSON fences while streaming.
+  assert.equal(assistantSummary('Output:\n```json\n{"a": 1', true, { noteLinks: false }), 'Output:\n```json\n{"a": 1');
 });
 
 test('readDeclaredNoteLinks validates, normalizes, and merges edits across blocks', () => {
@@ -213,6 +222,20 @@ test('workspace keeps run.prompt clean, appends note-link instructions on dispat
     const assistant = store.items('t1').find(item => item.type === 'assistant')!;
     assert.equal(assistant.text, 'Added the missing reference.');
     assert.equal(assistant.rawText, reply);
+
+    // Collaboration onNoteLinks/onNoteOptions must keep the active run status as `running` (never stale `queued`) so Store.recover never requeues it.
+    const collabRun = { id: 'req-collab', taskId: 't1', requestKey: 'req-collab', prompt: 'Fix.', status: 'queued' as const, createdAt: 2, finishedAt: null, noteLinksRequested: true };
+    store.saveRun(collabRun);
+    (workspace as any).active.set('t1', { ...collabRun, status: 'running' });
+    store.saveRun({ ...collabRun, status: 'running' });
+    const host = (workspace as any).collaborationHost();
+    host.onNoteLinks('t1', 'req-collab', links);
+    assert.equal(store.runByKey('req-collab')?.status, 'running');
+    assert.deepEqual(store.runByKey('req-collab')?.noteLinks, links);
+    // Even if active held a stale queued status object, onNoteLinks preserves running lifecycle state.
+    (workspace as any).active.set('t1', { ...collabRun, status: 'queued' });
+    host.onNoteLinks('t1', 'req-collab', links);
+    assert.equal(store.runByKey('req-collab')?.status, 'running');
   } finally {
     await workspace.close();
     store.close();

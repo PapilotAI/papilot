@@ -38,9 +38,9 @@ function validEdit(edit: any): DeclaredNoteLinkEdit | null {
 function linksObject(text: string) {
   try {
     const value = JSON.parse(text);
-    return Object.keys(value).length === 1 && Array.isArray(value.links) && value.links.every((entry: any) =>
-      Number.isInteger(entry?.note) && Array.isArray(entry.edits)
-      && entry.edits.every((edit: any) => typeof edit?.file === 'string' && (typeof edit?.text === 'string' || typeof edit?.removed === 'string')));
+    return Object.keys(value).length === 1 && Array.isArray(value.links) && value.links.length > 0 && value.links.every((entry: any) =>
+      Number.isInteger(entry?.note) && entry.note >= 1 && Array.isArray(entry.edits) && entry.edits.length > 0
+      && entry.edits.every((edit: any) => typeof edit?.file === 'string' && edit.file.trim().length > 0 && (typeof edit?.text === 'string' || typeof edit?.removed === 'string')));
   } catch { return false; }
 }
 
@@ -85,12 +85,13 @@ function unmarkedLinks(text: string, streaming: boolean) {
   return { summary: hidden ? (summary + text.slice(cursor)) : text, payloads, hidden };
 }
 
-function scanNoteLinks(text: string, streaming: boolean) {
+function scanNoteLinks(text: string, streaming: boolean, allowGeneric = true) {
   if (!/[`~{]/.test(text)) return { summary: text, payloads: [] as string[] };
   let summary = '', hidden = false, plain = '';
   const payloads: string[] = [];
   let fence: { delimiter: string; lang: string; opener: string; body: string } | undefined;
   const flushPlain = (live: boolean) => {
+    if (!allowGeneric) { summary += plain; plain = ''; return; }
     const result = unmarkedLinks(plain, live);
     summary += result.summary; payloads.push(...result.payloads); hidden ||= result.hidden; plain = '';
   };
@@ -98,7 +99,7 @@ function scanNoteLinks(text: string, streaming: boolean) {
     if (!fence) return;
     const { lang, opener, body } = fence;
     if (lang === language) { hidden = true; if (closing || !streaming) payloads.push(body); }
-    else if (lang.toLowerCase() === 'json' || !lang) {
+    else if (allowGeneric && (lang.toLowerCase() === 'json' || !lang)) {
       const candidate = !closing && streaming ? body.replace(/(?:^|\n) {0,3}[`~]{1,2}$/, '') : body;
       const result = unmarkedLinks(candidate, !closing && streaming);
       if (result.hidden && !result.summary.trim()) { hidden = true; payloads.push(...result.payloads); }
@@ -115,7 +116,7 @@ function scanNoteLinks(text: string, streaming: boolean) {
       continue;
     }
     const partial = streaming && !line.endsWith('\n') && content.match(/^ {0,3}(?:`+|~+)[ \t]*([a-z-]*)$/i);
-    if (partial && (language.startsWith(partial[1]) || 'json'.startsWith(partial[1].toLowerCase()))) { hidden = true; continue; }
+    if (partial && (language.startsWith(partial[1]) || (allowGeneric && 'json'.startsWith(partial[1].toLowerCase())))) { hidden = true; continue; }
     if (opening && (opening[1][0] === '~' || !opening[2].includes('`'))) {
       flushPlain(false);
       fence = { delimiter: opening[1], lang: opening[2].trim().split(/[ \t]+/, 1)[0], opener: line, body: '' };
@@ -126,13 +127,13 @@ function scanNoteLinks(text: string, streaming: boolean) {
   return { summary: hidden ? summary.trimEnd() : summary, payloads };
 }
 
-export function noteLinksSummary(text: string, streaming = false) {
-  return scanNoteLinks(text, streaming).summary;
+export function noteLinksSummary(text: string, streaming = false, allowGeneric = true) {
+  return scanNoteLinks(text, streaming, allowGeneric).summary;
 }
 
 /** Hide all Papilot application metadata blocks (note options and note links) from assistant chat text. */
-export function assistantSummary(text: string, streaming = false) {
-  return noteLinksSummary(noteOptionsSummary(text, streaming), streaming);
+export function assistantSummary(text: string, streaming = false, options?: { noteLinks?: boolean }) {
+  return noteLinksSummary(noteOptionsSummary(text, streaming), streaming, options?.noteLinks ?? true);
 }
 
 export function mergeDeclaredNoteLinks(...groups: DeclaredNoteLink[][]): DeclaredNoteLink[] {

@@ -1,7 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { matchNoteChanges, notesForRejection, taskNoteResults, type NoteRound } from '../src/server/note-results.ts';
+import { matchDeclaredEdits, matchNoteChanges, matchOptionEdits, notesForRejection, taskNoteResults, type NoteRound } from '../src/server/note-results.ts';
+import { rebaseNoteOptions } from '../src/server/note-options.ts';
 import { noteAnchor, reviewNotesInstructions } from '../src/notes.ts';
 import type { NoteSummary, Run, Task, TimelineItem } from '../src/shared.ts';
 import type { ReviewClient } from '../src/server/review.ts';
@@ -619,6 +620,27 @@ test('notesForRejection handles earlier-round rejections after carry-forward, an
   } as unknown as ReviewClient;
   const [noUnplacedHijack] = await taskNoteResults(taskUnplaced, [item], [run], clientUnplaced);
   assert.equal(noUnplacedHijack.round, 1, 'an already-accepted unplaced intermediate unit must not carry forward to Round 3');
+
+  // A missing hash in an intermediate failed render must also terminate carry-forward (never hijack Round 3).
+  const taskFailed = { id: 'no-failed-hijack', name: 'p-no-failed', status: 'reviewing', review: { round: 3 } } as Task;
+  const r2FailedRemoved = {
+    round: 2,
+    rendering: 'failed',
+    units: [],
+    sections: [],
+    loose: [],
+  } as unknown as NoteRound;
+  const clientFailed = {
+    url: 'no-failed-test',
+    get: async (route: string) => {
+      if (route.endsWith('/rounds/1')) return r1;
+      if (route.endsWith('/rounds/2')) return r2FailedRemoved;
+      if (route.endsWith('/rounds/3')) return r3Unrelated;
+      return { decisions: { c1: 'pending', c2_r3: 'pending' } };
+    },
+  } as unknown as ReviewClient;
+  const [noFailedHijack] = await taskNoteResults(taskFailed, [item], [run], clientFailed);
+  assert.equal(noFailedHijack.round, 1, 'a missing hash in an intermediate failed render must not carry forward to Round 3');
 });
 
 test('quoteSource handles Markdown currency, math without PDF strips, code spans, escapes, and Typst URLs/comments/commands', () => {
@@ -637,9 +659,13 @@ test('quoteSource handles Markdown currency, math without PDF strips, code spans
   assert.equal(checkNoPdf('paper.md', 'Run `[a](b)` with the fast flag.\n', 'Run `[a](b)` with the efficient flag.\n', 'Run [a](b) with the fast flag.').length, 1);
   // Typst URL (https://...) must not be truncated as // comment, and #h(...) spacing is skipped cleanly
   assert.equal(checkNoPdf('paper.typ', 'Visit https://example.com for 10#h(0.2em)ms fast latency.\n', 'Visit https://example.com for 10#h(0.2em)ms low latency.\n', 'Visit https://example.com for 10 ms fast latency.').length, 1);
-  // Typst parenthesized calls without [...] must not leak command names or kwargs into prose
+  // Typst parenthesized calls without [...] must not leak command names or kwargs into prose,
+  // while still projecting visible positional content strings with exact source offsets.
   assert.equal(checkNoPdf('paper.typ', 'The link points to #link("https://example.com") today.\n', 'The reference points to #link("https://example.com") today.\n', 'link').length, 1);
   assert.equal(checkNoPdf('paper.typ', 'Our #text(fill: red, "fast") model is red.\n', 'Our #text(fill: red, "fast") model is blue.\n', 'red').length, 1);
+  assert.equal(checkNoPdf('paper.typ', 'Our #text(fill: red, "fast") model is reliable.\n', 'Our #text(fill: red, "efficient") model is reliable.\n', 'fast').length, 1);
+  // LaTeX \url with percent-encoding (%20) must not truncate subsequent prose on the same line.
+  assert.equal(checkNoPdf('main.tex', 'The \\url{https://example.org/a%20b} result is fast.\n', 'The \\url{https://example.org/a%20b} result is slow.\n', 'fast').length, 1);
 });
 
 test('matchDeclaredEdits intersects text+removed and prevents .bib reverse-containment theft', () => {
@@ -669,4 +695,74 @@ test('matchDeclaredEdits intersects text+removed and prevents .bib reverse-conta
     { file: 'refs.bib', text: '@article{smith2026,\n  title = {New},\n  year = {2026},\n}' },
   ]);
   assert.deepEqual(bibMatch.flatMap(c => c.units), ['b2']);
+  // Single-line space-separated declaration must match the multiline entry via normalized direct match before reverse containment.
+  const bibSingleLine = matchNoteChanges({ where: 'main.tex line 1', quote: 'unrelated', comment: 'Add ref.' }, bibRound, {}, undefined, [
+    { file: 'refs.bib', text: '@article{smith2026, title = {New}, year = {2026}, }' },
+  ]);
+  assert.deepEqual(bibSingleLine.flatMap(c => c.units), ['b2']);
+
+  // Intersecting text + removed runs before short-token filtering.
+  const tripleRound: NoteRound = {
+    round: 1,
+    units: [
+      { id: 'u1', file: 'main.tex', old_start: 1, old_end: 1, old_text: 'bad', new_text: 'efficient' },
+      { id: 'u2', file: 'main.tex', old_start: 2, old_end: 2, old_text: 'bad', new_text: 'slow' },
+      { id: 'u3', file: 'main.tex', old_start: 3, old_end: 3, old_text: 'weak', new_text: 'efficient' },
+    ],
+    sections: [],
+    loose: [{ kind: 'change', units: ['u1'] }, { kind: 'change', units: ['u2'] }, { kind: 'change', units: ['u3'] }],
+  };
+  assert.deepEqual([...matchDeclaredEdits([{ file: 'main.tex', removed: 'bad', text: 'efficient' }], tripleRound)], ['u1']);
+
+  const numericRound: NoteRound = {
+    round: 1,
+    units: [
+      { id: 'n1', file: 'main.tex', old_start: 1, old_end: 1, old_text: '12', new_text: '15' },
+      { id: 'n2', file: 'main.tex', old_start: 2, old_end: 2, old_text: '12', new_text: '17' },
+      { id: 'n3', file: 'main.tex', old_start: 3, old_end: 3, old_text: '37', new_text: '15' },
+    ],
+    sections: [],
+    loose: [{ kind: 'change', units: ['n1'] }, { kind: 'change', units: ['n2'] }, { kind: 'change', units: ['n3'] }],
+  };
+  assert.deepEqual([...matchDeclaredEdits([{ file: 'main.tex', removed: '12', text: '15' }], numericRound)], ['n1']);
+});
+
+test('matchOptionEdits locates complete find string uniquely and rebaseNoteOptions maps carried units by unique hash', () => {
+  const before = 'The model is slow. The baseline is bad.\n';
+  const after = 'The model is efficient. The baseline is efficient.\n';
+  const repo = { changedFiles: () => ['main.tex'], blobs: (rev: string) => ({ 'main.tex': Buffer.from(rev === 'old' ? before : after) }) } as unknown as Parameters<typeof diffUnits>[0];
+  const units = diffUnits(repo, 'old', 'new').map(u => ({ ...u, old_context: { text: before, start: 0 } }));
+  const round: NoteRound = { round: 1, units, sections: [], loose: units.map(u => ({ kind: 'change', units: [u.id] })) };
+
+  // Complete `find` uniquely identifies only the first `efficient` unit, not the unrelated second one.
+  const matched = matchOptionEdits([{
+    note: 1,
+    current: { label: 'Initial', reason: '' },
+    options: [{ label: 'Quick', reason: 'Shorter.', edits: [{ file: 'main.tex', find: 'The model is efficient.', replace: 'The model is quick.' }] }],
+  }], 1, round);
+  assert.deepEqual([...matched], [units[0].id]);
+
+  // Ambiguous `find` occurring twice is rejected.
+  const ambiguous = matchOptionEdits([{
+    note: 1,
+    current: { label: 'Initial', reason: '' },
+    options: [{ label: 'Quick', reason: 'Shorter.', edits: [{ file: 'main.tex', find: 'efficient', replace: 'quick' }] }],
+  }], 1, round);
+  assert.deepEqual([...ambiguous], []);
+
+  // rebaseNoteOptions maps carried units by unique hash even with short (<8 char) surroundings.
+  const prevUnits: NoteRound['units'] = [{
+    id: 'c1', file: 'main.tex', hash: 'h-short', old_start: 1, old_end: 1, old_text: 'Slow', new_text: 'Rapid',
+    old_context: { text: 'Slow.\n\nFast.\n\nOld.\n', start: 0 }, text_ops: [['replace', 0, 4, 0, 5]],
+  }];
+  const nextUnits: NoteRound['units'] = [{
+    id: 'c9', file: 'main.tex', hash: 'h-short', old_start: 1, old_end: 1, old_text: 'Slow', new_text: 'Rapid',
+    old_context: { text: 'Slow.\n\nFast.\n\nModern.\n', start: 0 }, text_ops: [['replace', 0, 4, 0, 5]],
+  }];
+  const rebased = rebaseNoteOptions([
+    { id: 'current', label: 'Initial', edits: [{ unit: 'c1', text: 'Rapid' }] },
+    { id: 'alt', label: 'Quick', reason: 'Shorter.', edits: [{ unit: 'c1', text: 'Quick' }] },
+  ], prevUnits, nextUnits, false);
+  assert.equal(rebased.length, 2);
+  assert.equal(rebased[1].edits[0].unit, 'c9');
 });
