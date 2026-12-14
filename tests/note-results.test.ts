@@ -4310,6 +4310,36 @@ test('Pass 17 regressions: multi-hunk bib refinement, @string macros, and unchan
       ['c001'],
       ['c001'],
     ],
+    // Pass 39 Finding 1: Positional DP costs must be bounded within intervals delimited by
+    // unique unchanged anchors (`% Anchor`), so appending/prepending unrelated comments outside
+    // the anchor never skews duplicate matches inside it.
+    [
+      'bib-anchor-appended-comments-negative',
+      '% New\n% Else\n% Base\n% After\n% New\n% Anchor\n% Extra one\n% Extra two\n% Extra three\n@article{a,title={Title}}\n',
+      '% New\n% Other\n% New\n% Before\n% Old\n% Anchor\n@article{a,title={Title}}\n',
+      '% New\n% Else\n% New\n% After\n% New\n% Anchor\n% Extra one\n% Extra two\n% Extra three\n@article{a,title={Title}}\n',
+      '% Else\n% New\n% After\n',
+      [],
+      [],
+    ],
+    [
+      'bib-anchor-appended-comments-positive',
+      '% New\n% Else\n% New\n% After\n% Base\n% Anchor\n% Extra one\n% Extra two\n% Extra three\n@article{a,title={Title}}\n',
+      '% New\n% Other\n% New\n% Before\n% Old\n% Anchor\n@article{a,title={Title}}\n',
+      '% New\n% Else\n% New\n% After\n% New\n% Anchor\n% Extra one\n% Extra two\n% Extra three\n@article{a,title={Title}}\n',
+      '% After\n% New\n% Anchor\n',
+      ['c001'],
+      ['c001'],
+    ],
+    [
+      'bib-anchor-prepended-comments-positive',
+      '% Extra one\n% Extra two\n% Extra three\n% Anchor\n% New\n% Else\n% New\n% After\n% Base\n@article{a,title={Title}}\n',
+      '% Anchor\n% New\n% Other\n% New\n% Before\n% Old\n@article{a,title={Title}}\n',
+      '% Extra one\n% Extra two\n% Extra three\n% Anchor\n% New\n% Else\n% New\n% After\n% New\n@article{a,title={Title}}\n',
+      '% After\n% New\n@article{a,title={Title}}\n',
+      ['c001'],
+      ['c001'],
+    ],
   ] as const) {
     const file = 'refs.bib';
     const repo = {

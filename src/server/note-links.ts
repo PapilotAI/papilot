@@ -560,9 +560,10 @@ function unmatchedTextItems(oldItems: TextRangeItem[], newItems: TextRangeItem[]
         if (tag !== 'equal') continue;
         for (let k = 0; k < i2 - i1; k++) eqPairs.push([i1 + k, j1 + k]);
       }
-      // Globally optimize monotonic LCS match positions via exact linear-transition DP
-      // (minimizing proportional local position distance) so arbitrary ties across multiple
-      // duplicate items never misalign surrounding edits.
+      // Globally optimize monotonic LCS match positions within each interval bounded by
+      // unique unchanged anchors (`cands[p].length === 1`), minimizing proportional local
+      // position distance inside that interval so unrelated comments prepended/appended
+      // outside an anchor never skew duplicate matches inside it.
       const oScale = Math.max(1, nIdx.length - 1);
       const nScale = Math.max(1, oIdx.length - 1);
       const posDist = (ri: number, rj: number) => Math.abs(ri * oScale - rj * nScale);
@@ -574,15 +575,36 @@ function unmatchedTextItems(oldItems: TextRangeItem[], newItems: TextRangeItem[]
           list.push(posJ);
           textPositions.set(t, list);
         }
-        const cands = eqPairs.map(([ri]) => textPositions.get(oldItems[oIdx[ri]].text) ?? []);
-        const totalCands = cands.reduce((sum, list) => sum + list.length, 0);
-        if (totalCands <= 50000) {
-          let prevDp = cands[0].map(candJ => posDist(eqPairs[0][0], candJ));
+        const rawCands = eqPairs.map(([ri]) => textPositions.get(oldItems[oIdx[ri]].text) ?? []);
+        const anchorIdx: number[] = [];
+        for (let p = 0; p < eqPairs.length; p++) {
+          if (rawCands[p].length === 1) {
+            eqPairs[p][1] = rawCands[p][0];
+            anchorIdx.push(p);
+          }
+        }
+        const solveSegment = (segStart: number, segEnd: number, oldLo: number, oldHi: number, newLo: number, newHi: number) => {
+          if (segStart > segEnd) return;
+          const segCands = new Array<number[]>(segEnd - segStart + 1);
+          let totalCands = 0;
+          for (let p = segStart; p <= segEnd; p++) {
+            const filtered = rawCands[p].filter(j => j > newLo && j < newHi);
+            if (!filtered.length) return;
+            segCands[p - segStart] = filtered;
+            totalCands += filtered.length;
+          }
+          if (totalCands > 50000) return;
+          const locOStart = oldLo + 1;
+          const locNStart = newLo + 1;
+          const locOMax = Math.max(1, (oldHi - 1) - locOStart);
+          const locNMax = Math.max(1, (newHi - 1) - locNStart);
+          const localDist = (ri: number, rj: number) => Math.abs((ri - locOStart) * locNMax - (rj - locNStart) * locOMax);
+          let prevDp = segCands[0].map(candJ => localDist(eqPairs[segStart][0], candJ));
           const back: Int32Array[] = [];
-          for (let p = 1; p < eqPairs.length; p++) {
-            const ri = eqPairs[p][0];
-            const prevCands = cands[p - 1];
-            const curCands = cands[p];
+          for (let k = 1; k < segCands.length; k++) {
+            const ri = eqPairs[segStart + k][0];
+            const prevCands = segCands[k - 1];
+            const curCands = segCands[k];
             const curDp = new Array<number>(curCands.length);
             const curBack = new Int32Array(curCands.length).fill(-1);
             let ptr = 0;
@@ -597,7 +619,7 @@ function unmatchedTextItems(oldItems: TextRangeItem[], newItems: TextRangeItem[]
                 }
                 ptr++;
               }
-              curDp[c] = bestPrevCost + posDist(ri, candJ);
+              curDp[c] = bestPrevCost + localDist(ri, candJ);
               curBack[c] = bestPrevIdx;
             }
             back.push(curBack);
@@ -609,12 +631,22 @@ function unmatchedTextItems(oldItems: TextRangeItem[], newItems: TextRangeItem[]
           }
           if (Number.isFinite(prevDp[bestEnd])) {
             let cur = bestEnd;
-            for (let p = eqPairs.length - 1; p >= 0; p--) {
-              eqPairs[p][1] = cands[p][cur];
-              if (p > 0) cur = back[p - 1][cur];
+            for (let k = segCands.length - 1; k >= 0; k--) {
+              eqPairs[segStart + k][1] = segCands[k][cur];
+              if (k > 0) cur = back[k - 1][cur];
             }
           }
+        };
+        let prevP = -1;
+        let prevOld = -1;
+        let prevNew = -1;
+        for (const ap of anchorIdx) {
+          solveSegment(prevP + 1, ap - 1, prevOld, eqPairs[ap][0], prevNew, eqPairs[ap][1]);
+          prevP = ap;
+          prevOld = eqPairs[ap][0];
+          prevNew = eqPairs[ap][1];
         }
+        solveSegment(prevP + 1, eqPairs.length - 1, prevOld, oIdx.length, prevNew, nIdx.length);
       }
       for (const [ri, rj] of eqPairs) {
         usedOld[oIdx[ri]] = 1;
