@@ -27,6 +27,7 @@ import { encodeOAuthScope } from "@t3tools/shared/oauthScope";
 import * as HttpObservability from "@t3tools/shared/httpObservability";
 
 import {
+  DEFAULT_MANAGED_TUNNEL_LIMIT,
   RelayApi,
   RelayAgentActivityPublishProofExpiredError,
   RelayAgentActivityPublishProofInvalidError,
@@ -1285,9 +1286,11 @@ export const layerClientApi = HttpApiBuilder.group(
                 .getLink({ userId })
                 .pipe(Effect.catch(() => relayInternalErrorResponse("upstream_unavailable")))
             : null;
-          const maxTunnelsOverride = yield* tunnelLimits
+          const override = yield* tunnelLimits
             .getOverride({ userId })
             .pipe(Effect.catch(() => relayInternalErrorResponse("internal_error")));
+          // Released Papilot clients assume three hosts if this field is absent.
+          const maxTunnelsOverride = override ?? (t3Chat.available ? null : DEFAULT_MANAGED_TUNNEL_LIMIT);
           return {
             available: t3Chat.available,
             link,

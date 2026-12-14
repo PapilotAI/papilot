@@ -104,10 +104,10 @@ try {
     await context.close();
   }
 
-  // 1b. Settings -> Papilot Connect (signed-in, linked state with Mac + Windows) in desktop dark and mobile light.
+  // 1b. Three existing hosts, with both current and older Relay responses.
   for (const variant of [
-    { name: 'desktop-dark', width: 1280, height: 800, theme: 'dark' },
-    { name: 'mobile-light', width: 390, height: 844, theme: 'light' },
+    { name: 'desktop-dark', width: 1280, height: 800, theme: 'dark', limit: 1 },
+    { name: 'mobile-light', width: 390, height: 844, theme: 'light', limit: undefined },
   ]) {
     const context = await browser.newContext({ viewport: { width: variant.width, height: variant.height } });
     await context.addInitScript(theme => {
@@ -117,6 +117,8 @@ try {
     }, variant.theme);
 
     let linked = true;
+    let previousHost = true;
+    let maxTunnelsOverride = variant.limit;
     let switchedTo = undefined;
     let sync = {
       enabled: true,
@@ -244,11 +246,21 @@ try {
         return route.fulfill({ json: accountProfile });
       }
       if (url.pathname === '/v1/client/t3chat-link') {
-        return route.fulfill({ json: { linked: false, maxTunnelsOverride: null } });
+        return route.fulfill({ json: { available: false, link: null, maxTunnelsOverride } });
+      }
+      if (url.pathname === '/v1/client/environment-links/env_previous' && route.request().method() === 'DELETE') {
+        previousHost = false;
+        return route.fulfill({ json: { ok: true } });
       }
       return route.fulfill({
         json: {
           environments: [
+            ...(previousHost ? [{
+              environmentId: 'env_previous',
+              label: 'Previous workstation',
+              linkedAt: '2026-12-10T10:00:00.000Z',
+              endpoint: { httpBaseUrl: 'https://e-previous.papilot.app/', wsBaseUrl: 'wss://e-previous.papilot.app/ws', providerKind: 'cloudflare_tunnel' },
+            }] : []),
             {
               environmentId: 'env_windows_demo',
               label: 'LAPTOP-462ID7L6',
@@ -381,11 +393,22 @@ try {
     await expect(page.getByText('Your other devices can access this computer through Papilot Connect.')).toBeVisible();
     await expect(page.locator('.settings-dialog').getByText('Connected', { exact: true })).toBeVisible();
     await expect(page.getByText('HTTP2')).toHaveCount(0);
-    const quotaMeter = page.getByRole('meter', { name: '2/3 tunnels used' });
+    // Existing hosts survive the lower cap. Report the real count without exceeding the numeric meter range.
+    const previous = page.getByRole('listitem').filter({ hasText: 'Previous workstation' });
+    const overLimit = page.getByRole('meter', { name: '3/1 tunnels used' });
+    await expect(overLimit).toHaveAttribute('aria-valuetext', '3/1 tunnels used');
+    await expect(overLimit).toHaveAttribute('aria-valuenow', '1');
+    await expect(previous.getByRole('button', { name: 'Switch' })).toBeEnabled();
+    await verifyLayout(page, `connect-over-limit-${variant.name}`);
+    await page.screenshot({ path: path.join(screenshotsDir, `connect-over-limit-${variant.name}.png`), animations: 'disabled' });
+    await previous.getByRole('button', { name: 'Remove' }).click();
+    await previous.getByRole('button', { name: 'Confirm' }).click();
+    await expect(previous).toHaveCount(0);
+    const quotaMeter = page.getByRole('meter', { name: '2/1 tunnels used' });
     await expect(quotaMeter).toBeVisible();
     await expect(quotaMeter).toHaveAttribute('aria-valuemin', '0');
-    await expect(quotaMeter).toHaveAttribute('aria-valuemax', '3');
-    await expect(quotaMeter).toHaveAttribute('aria-valuenow', '2');
+    await expect(quotaMeter).toHaveAttribute('aria-valuemax', '1');
+    await expect(quotaMeter).toHaveAttribute('aria-valuenow', '1');
     await expect(page.getByText('Settings Sync')).toBeVisible();
     await expect(page.getByRole('button', { name: 'Clear cloud data' })).toBeVisible();
     await expect(page.getByRole('region', { name: 'Linked computers' }).getByText('LAPTOP-462ID7L6', { exact: true })).toBeVisible();
@@ -398,7 +421,9 @@ try {
     await expect(connectToggle).toBeChecked();
     await connectToggle.click();
     await expect(connectToggle).not.toBeChecked();
-    await expect(page.getByRole('meter', { name: '1/3 tunnels used' })).toBeVisible();
+    await expect(page.getByRole('meter', { name: '1/1 tunnel used' })).toBeVisible();
+    await verifyLayout(page, `connect-at-limit-${variant.name}`);
+    await page.screenshot({ path: path.join(screenshotsDir, `connect-at-limit-${variant.name}.png`), animations: 'disabled' });
     // Clear cloud data -> Confirm clear resets sync to disabled (version 0).
     await page.getByRole('button', { name: 'Clear cloud data' }).click();
     await page.getByRole('button', { name: 'Confirm clear' }).click();
@@ -470,8 +495,11 @@ try {
     await expect(page.getByRole('button', { name: 'Delete account' })).toBeVisible();
     await verifyLayout(page, `connect-account-security-${variant.name}`);
     await page.screenshot({ path: path.join(screenshotsDir, `connect-account-security-${variant.name}.png`) });
+    // An account-specific limit takes precedence when the user returns to Connect.
+    maxTunnelsOverride = 5;
     await page.locator('.settings-content-header').getByRole('button', { name: 'Papilot Connect' }).click();
     await expect(page.getByText('Settings Sync')).toBeVisible();
+    await expect(page.getByRole('meter', { name: '1/5 tunnel used' })).toHaveAttribute('aria-valuemax', '5');
     // Clicking Switch switches in-place via /api/connect/remote/switch with zero popups.
     const switchResponse = page.waitForResponse(res => new URL(res.url()).pathname === '/api/connect/remote/switch');
     await page.getByRole('button', { name: 'Switch', exact: true }).click();

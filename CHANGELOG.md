@@ -4,6 +4,10 @@ Notable changes to Papilot, newest first. The format follows [Keep a Changelog](
 
 ## [Unreleased]
 
+### Changed
+
+- Papilot Connect now includes one remote host computer per account by default. Previously linked computers can still reconnect. Phones and browsers used to access a host do not count toward the limit.
+
 ## [0.17.1] - 2026-12-14
 
 ### Fixed
