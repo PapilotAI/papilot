@@ -126,25 +126,30 @@ export async function noteOptionContext(store: Store, task: Task, key: string, c
   let cached = store.preference<NoteOptions>(cacheKey);
   const run = store.runs().find(run => run.id === note.itemId);
   const origin = run?.noteRounds?.[note.index] ?? (run?.reviewRound && run.reviewRound < note.round ? run.reviewRound : undefined);
-  const loadRoundForRebase = async (fromRound: number): Promise<{ old: NoteRound; sameBase: boolean; translatedAvailable: boolean }> => {
-    let old = await readRound(client, task, fromRound);
+  const loadRoundForRebase = async (fromRound: number): Promise<{ old: NoteRound; sameBase: boolean; translatedAvailable: boolean } | null> => {
+    const old = await readRound(client, task, fromRound);
     const sameBase = Boolean(old.before && old.before === detail.before);
-    let translatedAvailable = false;
-    if (!sameBase && old.before && detail.before) {
-      try {
-        const translated = await readRound(client, task, fromRound, note.round!);
-        if (translated?.round === fromRound && Array.isArray(translated.units) && translated.proposal_edits) {
-          old = translated;
-          translatedAvailable = true;
-        }
-      } catch { /* fall back when mock lacks proposedFor */ }
-    }
-    return { old, sameBase, translatedAvailable };
+    const baseChanged = !sameBase && Boolean(
+      (old.before && detail.before && old.before !== detail.before)
+      || old.units.some(u => u.old_context?.source_hash && units.some(n => n.file === u.file && n.old_context?.source_hash && n.old_context.source_hash !== u.old_context!.source_hash)),
+    );
+    if (!baseChanged) return { old, sameBase, translatedAvailable: false };
+    // A changed baseline requires verified translated ranges; fail closed on request error
+    // so cached alternatives can never leak onto an identical paragraph elsewhere.
+    try {
+      const translated = await readRound(client, task, fromRound, note.round!);
+      if (translated?.round === fromRound && Array.isArray(translated.units) && translated.proposal_edits) {
+        return { old: translated, sameBase: false, translatedAvailable: true };
+      }
+    } catch { /* fail closed below */ }
+    return null;
   };
   if (!cached && origin) for (let number = note.round - 1; number >= origin; number--) {
     const previous = store.preference<NoteOptions>(noteOptionsKey(task.id, key, number));
     if (!previous) continue;
-    const { old, sameBase, translatedAvailable } = await loadRoundForRebase(number);
+    const loaded = await loadRoundForRebase(number);
+    if (!loaded) break;
+    const { old, sameBase, translatedAvailable } = loaded;
     const oldIds = new Set(previous.options.flatMap(option => option.edits.map(edit => edit.unit)));
     const original = { id: 'current', label: 'Initial proposal', edits: old.units.filter(unit => oldIds.has(unit.id)).map(unit => ({ unit: unit.id, text: unit.new_text })) };
     const choices = rebaseNoteOptions(previous.options.some(option => option.id === 'current') ? previous.options : [original, ...previous.options], old.units, units, sameBase, translatedAvailable);
@@ -152,20 +157,23 @@ export async function noteOptionContext(store: Store, task: Task, key: string, c
     break;
   }
   if (cached && !cached.options.some(option => option.id === 'current')) {
-    const { old, sameBase, translatedAvailable } = origin && origin < note.round
+    const loaded = origin && origin < note.round
       ? await loadRoundForRebase(origin)
       : { old: detail, sameBase: true, translatedAvailable: false };
-    const oldByHash = uniqueUnitHashes(old.units), nextByHash = uniqueUnitHashes(units);
-    const nextById = new Map(units.map(unit => [unit.id, unit]));
-    const originalUnits = old.units.filter(unit => {
-      const carriedId = unit.hash && oldByHash.get(unit.hash) === unit.id ? nextByHash.get(unit.hash) : null;
-      const carriedUnit = carriedId ? nextById.get(carriedId) : undefined;
-      return Boolean(carriedUnit && sameCarriedUnit(unit, carriedUnit, sameBase, translatedAvailable))
-        || units.some(next => sameFragment(unit, next, sameBase) && sameCarriedUnit(unit, next, sameBase, translatedAvailable));
-    });
-    const original = { id: 'current', label: 'Initial proposal', edits: originalUnits.map(unit => ({ unit: unit.id, text: unit.new_text })) };
-    const initial = rebaseNoteOptions([original], old.units, units, sameBase, translatedAvailable);
-    if (initial.length) { cached = { ...cached, options: [...initial, ...cached.options] }; store.savePreference(cacheKey, cached); }
+    if (loaded) {
+      const { old, sameBase, translatedAvailable } = loaded;
+      const oldByHash = uniqueUnitHashes(old.units), nextByHash = uniqueUnitHashes(units);
+      const nextById = new Map(units.map(unit => [unit.id, unit]));
+      const originalUnits = old.units.filter(unit => {
+        const carriedId = unit.hash && oldByHash.get(unit.hash) === unit.id ? nextByHash.get(unit.hash) : null;
+        const carriedUnit = carriedId ? nextById.get(carriedId) : undefined;
+        return Boolean(carriedUnit && sameCarriedUnit(unit, carriedUnit, sameBase, translatedAvailable))
+          || units.some(next => sameFragment(unit, next, sameBase) && sameCarriedUnit(unit, next, sameBase, translatedAvailable));
+      });
+      const original = { id: 'current', label: 'Initial proposal', edits: originalUnits.map(unit => ({ unit: unit.id, text: unit.new_text })) };
+      const initial = rebaseNoteOptions([original], old.units, units, sameBase, translatedAvailable);
+      if (initial.length) { cached = { ...cached, options: [...initial, ...cached.options] }; store.savePreference(cacheKey, cached); }
+    }
   }
   const choices = cached?.options.filter(option => option.id === 'current' || (option.id !== 'latest' && typeof option.reason === 'string' && option.reason.trim())) || [current];
   const rejected = Object.keys(state.decisions).filter(id => state.decisions[id] === 'rejected').sort();

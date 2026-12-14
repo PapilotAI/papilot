@@ -12,47 +12,108 @@ const execFileAsync = promisify(execFile);
 const isBibFile = (file: string) => /\.(?:bib|ya?ml)$/i.test(file);
 const isBibUnit = (unit: Pick<NoteUnit, 'file'>) => isBibFile(unit.file);
 
+function splitLines(text: string): string[] {
+  return text.match(/[^\n]*\n|[^\n]+$/g) ?? [];
+}
+
 function lineOffsetsOf(text: string): number[] {
-  const lines = text.match(/[^\n]*\n|[^\n]+$/g) ?? [];
+  const lines = splitLines(text);
   const offsets = [0];
   for (const line of lines) offsets.push(offsets.at(-1)! + line.length);
   return offsets;
 }
 
 function lineDiffOps(prev: string, next: string): Op[] {
-  const split = (s: string) => s.match(/[^\n]*\n|[^\n]+$/g) ?? [];
-  const left = split(prev), right = split(next);
+  const left = splitLines(prev), right = splitLines(next);
   const l = lineOffsetsOf(prev), r = lineOffsetsOf(next);
   return opcodes(left, right)
     .filter(([tag]) => tag !== 'equal')
     .map(([tag, i, j, x, y]): Op => [tag, l[i], l[j], r[x], r[y]]);
 }
 
-function unitSpanInFullFile(unit: NoteUnit, text: string, side: 'new' | 'old', lineOffsets: number[]): [number, number] | null {
+/** Translate a 1-based inclusive line range `[oldStart, oldEnd]` through unchanged
+ *  `equal` blocks between `prevText` and `nextText`. Returns `null` if any line in
+ *  the range changed. */
+function translatedLineRange(oldStart: number, oldEnd: number, prevText: string, nextText: string): [number, number] | null {
+  if (oldStart < 1 || oldEnd < oldStart) return null;
+  const a = oldStart - 1, b = oldEnd;
+  for (const [tag, oa, ob, na] of opcodes(splitLines(prevText), splitLines(nextText))) {
+    if (tag === 'equal' && oa <= a && b <= ob) {
+      return [na + (a - oa) + 1, na + (b - oa)];
+    }
+  }
+  return null;
+}
+
+/** Reconstruct a file's turn-start contents from the previous published round by
+ *  reverting any units the author rejected before starting this turn (mirroring
+ *  `engine/src/core/changes.ts:revertUnits`). */
+function reconstructTurnInput(prevBase: string, prevAfter: string, rejectedUnits: NoteUnit[]): string | null {
+  if (!rejectedUnits.length) return prevAfter;
+  if (rejectedUnits.some(unit => unit.whole_file)) return prevBase;
+  const oldLines = lineOffsetsOf(prevBase), newLines = lineOffsetsOf(prevAfter);
+  const ops: Op[] = [];
+  for (const unit of rejectedUnits) {
+    if (unit.text_ops?.length) {
+      ops.push(...unit.text_ops);
+    } else if (unit.ops?.length) {
+      for (const [tag, i, j, x, y] of unit.ops) {
+        if (i < 0 || j < i || j >= oldLines.length || x < 0 || y < x || y >= newLines.length) return null;
+        ops.push([tag, oldLines[i], oldLines[j], newLines[x], newLines[y]]);
+      }
+    } else {
+      return null;
+    }
+  }
+  ops.sort((p, q) => q[3] - p[3] || q[4] - p[4]);
+  let text = prevAfter;
+  let lastStart = text.length + 1;
+  for (const [, a, b, x, y] of ops) {
+    if (a < 0 || b < a || b > prevBase.length || x < 0 || y < x || y > text.length || y > lastStart) return null;
+    text = text.slice(0, x) + prevBase.slice(a, b) + text.slice(y);
+    lastStart = x;
+  }
+  return text;
+}
+
+/** Map a review unit onto its individual changed character spans inside the full
+ *  file (`text`), preserving per-op granularity for multi-hunk bibliography entries
+ *  so unchanged intervening fields are never credited as changed. */
+function unitSpansInFullFile(unit: NoteUnit, text: string, side: 'new' | 'old', lineOffsets: number[]): [number, number][] | null {
   const expected = side === 'new' ? unit.new_text : unit.old_text;
   if (unit.text_ops?.length) {
     const first = side === 'new' ? unit.text_ops[0][3] : unit.text_ops[0][1];
     const last = side === 'new' ? unit.text_ops.at(-1)![4] : unit.text_ops.at(-1)![2];
     const ok = first >= 0 && last >= first && last <= text.length
       && (unit.truncated ? text.slice(first, first + expected.length) === expected : text.slice(first, last) === expected);
-    return ok ? [first, last] : null;
+    if (!ok) return null;
+    return unit.text_ops.map(op => side === 'new' ? [op[3], op[4]] : [op[1], op[2]]);
   }
-  let first: number, last: number;
   if (unit.ops?.length) {
     const lineA = side === 'new' ? unit.ops[0][3] : unit.ops[0][1];
     const lineB = side === 'new' ? unit.ops.at(-1)![4] : unit.ops.at(-1)![2];
     if (lineA < 0 || lineB < lineA || lineB >= lineOffsets.length) return null;
-    first = lineOffsets[lineA];
-    last = lineOffsets[lineB];
-  } else {
-    const startLine = side === 'new' ? unit.new_start : unit.old_start;
-    if (!startLine || startLine < 1 || startLine - 1 >= lineOffsets.length) return null;
-    first = lineOffsets[startLine - 1];
-    last = first + expected.length;
+    const first = lineOffsets[lineA], last = lineOffsets[lineB];
+    const ok = first >= 0 && last >= first && last <= text.length
+      && (unit.truncated ? text.slice(first, first + expected.length) === expected : text.slice(first, last) === expected);
+    if (!ok) return null;
+    const spans: [number, number][] = [];
+    for (const op of unit.ops) {
+      if (op[0] === 'equal') continue;
+      const a = side === 'new' ? op[3] : op[1];
+      const b = side === 'new' ? op[4] : op[2];
+      if (a < 0 || b < a || b >= lineOffsets.length) return null;
+      spans.push([lineOffsets[a], lineOffsets[b]]);
+    }
+    return spans;
   }
+  const startLine = side === 'new' ? unit.new_start : unit.old_start;
+  if (!startLine || startLine < 1 || startLine - 1 >= lineOffsets.length) return null;
+  const first = lineOffsets[startLine - 1];
+  const last = first + expected.length;
   const ok = first >= 0 && last >= first && last <= text.length
     && (unit.truncated ? text.slice(first, first + expected.length) === expected : text.slice(first, last) === expected);
-  return ok ? [first, last] : null;
+  return ok ? [[first, last]] : null;
 }
 
 // Only the fields needed to trace notes; the review engine owns the full format.
@@ -570,15 +631,17 @@ function snippetOccurrences(
     let mappedAny = false;
     for (const unit of fileUnits) {
       if (!candidateIds.has(unit.id)) continue;
-      const span = unitSpanInFullFile(unit, fullFileText, side, lineOffsets);
-      if (span && span[1] > span[0]) {
-        members.push({ id: unit.id, span });
+      const spans = unitSpansInFullFile(unit, fullFileText, side, lineOffsets);
+      if (spans !== null) {
+        for (const span of spans) {
+          if (span[1] > span[0]) members.push({ id: unit.id, span });
+        }
         mappedAny = true;
       } else {
         contextless.push(unit);
       }
     }
-    if (mappedAny || fileUnits.some(unit => unitSpanInFullFile(unit, fullFileText, side, lineOffsets) !== null)) {
+    if (mappedAny || fileUnits.some(unit => unitSpansInFullFile(unit, fullFileText, side, lineOffsets) !== null)) {
       contextGroups.set(`0\0${fullFileText}`, { baseStart: 0, text: fullFileText, members });
     }
   } else {
@@ -682,32 +745,41 @@ function isUnambiguousMatch(ids: string[], occurrences: Set<string>[]): boolean 
   return occurrences.length === 1 && ids.every(id => occurrences[0].has(id));
 }
 
-/** Verify an ordinary `removed` snippet against the turn's actual input file (`prevFile`)
- *  and project the turn's diff (`prevFile -> nextFile`) onto cumulative review units in
- *  `pool`, preventing reverted edits from claiming an earlier pending deletion elsewhere. */
+/** Verify a `removed` snippet (or hash-verified worker `oldRange`) against the turn's
+ *  actual input file (`prevFile`) and project the turn's diff (`prevFile -> nextFile`)
+ *  onto cumulative review units in `pool`, preventing reverted edits from claiming an
+ *  earlier pending deletion while preserving genuine Round 2+ deletions (both ordinary
+ *  and worker-generated). */
 function projectTurnRemoved(
   pool: NoteUnit[],
   file: string,
   snippet: string,
   prevFile: string,
   nextFile: string,
+  verifiedRange?: [number, number],
+  snippetSpan?: [number, number],
 ): SnippetMatches {
-  const trimmed = snippet.trim();
-  if (!trimmed) return { ids: [], occurrences: [] };
   let rStart = -1, rEnd = -1;
-  const first = prevFile.indexOf(trimmed);
-  if (first >= 0) {
-    if (prevFile.indexOf(trimmed, first + 1) >= 0) return { ids: [], occurrences: [] };
-    rStart = first;
-    rEnd = first + trimmed.length;
+  if (verifiedRange && verifiedRange[0] >= 0 && verifiedRange[1] >= verifiedRange[0] && verifiedRange[1] <= prevFile.length) {
+    [rStart, rEnd] = verifiedRange;
   } else {
-    const norm = normalize(trimmed);
-    if (norm.length < 4) return { ids: [], occurrences: [] };
-    const indexed = normalizedIndex(prevFile);
-    const nFirst = indexed.normalized.indexOf(norm);
-    if (nFirst < 0 || indexed.normalized.indexOf(norm, nFirst + 1) >= 0) return { ids: [], occurrences: [] };
-    rStart = indexed.starts[nFirst];
-    rEnd = indexed.ends[nFirst + norm.length - 1];
+    const trimmed = snippet.trim();
+    if (!trimmed) return { ids: [], occurrences: [] };
+    const validSpan = snippetSpan && snippetSpan[0] >= 0 && snippetSpan[1] >= snippetSpan[0] && snippetSpan[1] <= trimmed.length ? snippetSpan : undefined;
+    const first = prevFile.indexOf(trimmed);
+    if (first >= 0) {
+      if (prevFile.indexOf(trimmed, first + 1) >= 0) return { ids: [], occurrences: [] };
+      rStart = validSpan ? first + validSpan[0] : first;
+      rEnd = validSpan ? first + validSpan[1] : first + trimmed.length;
+    } else {
+      const norm = normalize(trimmed);
+      if (norm.length < 4) return { ids: [], occurrences: [] };
+      const indexed = normalizedIndex(prevFile);
+      const nFirst = indexed.normalized.indexOf(norm);
+      if (nFirst < 0 || indexed.normalized.indexOf(norm, nFirst + 1) >= 0) return { ids: [], occurrences: [] };
+      rStart = indexed.starts[nFirst];
+      rEnd = indexed.ends[nFirst + norm.length - 1];
+    }
   }
   const turnOps = isBibFile(file) ? lineDiffOps(prevFile, nextFile) : textEdits(prevFile, nextFile);
   const removedOps = turnOps.filter(([, a, b]) => rangesOverlap(a, b, rStart, rEnd));
@@ -715,9 +787,9 @@ function projectTurnRemoved(
   const nextLineOffsets = lineOffsetsOf(nextFile);
   const hitSet = new Set<string>();
   for (const unit of pool) {
-    const span = unitSpanInFullFile(unit, nextFile, 'new', nextLineOffsets);
-    if (!span) continue;
-    if (removedOps.some(([, , , x, y]) => rangesOverlap(x, y, span[0], span[1]))) hitSet.add(unit.id);
+    const spans = unitSpansInFullFile(unit, nextFile, 'new', nextLineOffsets);
+    if (!spans?.length) continue;
+    if (spans.some(span => removedOps.some(([, , , x, y]) => rangesOverlap(x, y, span[0], span[1])))) hitSet.add(unit.id);
   }
   return hitSet.size ? { ids: [...hitSet], occurrences: [hitSet] } : { ids: [], occurrences: [] };
 }
@@ -765,10 +837,18 @@ export function matchDeclaredEdits(
     if (edit.removed) {
       if (canUseBaselineRemoved) {
         rawOld = snippetOccurrences(pool, edit.removed, 'old', inFile, edit.removedSpan, allowReverse, baseFileText);
-      } else if (inputShifted) {
+      } else {
         const turnPrev = turnContext?.turnInputFiles?.get(edit.file);
         if (turnPrev !== undefined && fullFileText !== undefined) {
-          rawOld = projectTurnRemoved(pool, edit.file, edit.removed, turnPrev, fullFileText);
+          if (edit.baseHash) {
+            // Worker deletion whose baseHash matches the verified turn input file:
+            // project its exact range/snippet through the turn diff onto cumulative units.
+            if (createHash('sha256').update(turnPrev, 'utf8').digest('hex') === edit.baseHash) {
+              rawOld = projectTurnRemoved(pool, edit.file, edit.removed, turnPrev, fullFileText, edit.oldRange, edit.removedSpan);
+            }
+          } else if (inputShifted) {
+            rawOld = projectTurnRemoved(pool, edit.file, edit.removed, turnPrev, fullFileText);
+          }
         }
       }
     }
@@ -1411,25 +1491,42 @@ export async function taskNoteResults(task: Task, items: TimelineItem[], runs: R
       }
       const turnInputFiles = new Map<string, string>();
       const shiftedInputFiles = new Set<string>();
-      if (origin > 1 && ordinaryRemovedFiles.size) {
-        let prevDetail: NoteRound | null = null;
-        try { prevDetail = await readRound(client, task, origin - 1); } catch { prevDetail = null; }
+      if (origin > 1 && removedFiles.size) {
+        let prevRoundData: { detail: NoteRound; decisions: Record<string, string> } | null = null;
+        try { prevRoundData = await read(origin - 1); } catch { prevRoundData = null; }
+        const prevDetail = prevRoundData?.detail ?? null;
+        const prevDecisions = prevRoundData?.decisions ?? {};
         const canReadPrevAfter = Boolean(task.worktree && prevDetail?.after && /^[a-f0-9]{40,64}$/.test(prevDetail.after));
-        await Promise.all([...ordinaryRemovedFiles].map(async file => {
+        const canReadPrevBefore = Boolean(task.worktree && prevDetail?.before && /^[a-f0-9]{40,64}$/.test(prevDetail.before));
+        await Promise.all([...removedFiles].map(async file => {
+          const isOrdinary = ordinaryRemovedFiles.has(file);
           if (!prevDetail || prevDetail.round !== origin - 1 || !Array.isArray(prevDetail.units)) {
-            shiftedInputFiles.add(file);
+            if (isOrdinary) shiftedInputFiles.add(file);
             return;
           }
-          if (prevDetail.after && detail.before && prevDetail.after === detail.before) return;
-          if (canReadPrevAfter) {
-            const prevBlob = await readProposedBlob(prevDetail.after!, file);
+          const rejectedInFile = prevDetail.units.filter(u => u.file === file && prevDecisions[u.id] === 'rejected');
+          if (!rejectedInFile.length && prevDetail.after && detail.before && prevDetail.after === detail.before) {
             const baseBlob = baselineFiles.get(file);
-            if (prevBlob !== null && baseBlob !== undefined && prevBlob === baseBlob) return;
-            shiftedInputFiles.add(file);
-            if (prevBlob !== null) turnInputFiles.set(file, prevBlob);
+            if (baseBlob !== undefined) turnInputFiles.set(file, baseBlob);
             return;
           }
-          if ((prevDetail.after && detail.before && prevDetail.after !== detail.before) || prevDetail.units.some(u => u.file === file)) {
+          if (canReadPrevAfter) {
+            const prevAfterBlob = await readProposedBlob(prevDetail.after!, file);
+            let turnInput = prevAfterBlob;
+            if (prevAfterBlob !== null && rejectedInFile.length) {
+              const prevBaseBlob = canReadPrevBefore ? await readProposedBlob(prevDetail.before!, file) : null;
+              turnInput = prevBaseBlob !== null ? reconstructTurnInput(prevBaseBlob, prevAfterBlob, rejectedInFile) : null;
+            }
+            const baseBlob = baselineFiles.get(file);
+            if (turnInput !== null && baseBlob !== undefined && turnInput === baseBlob) {
+              turnInputFiles.set(file, turnInput);
+              return;
+            }
+            if (isOrdinary) shiftedInputFiles.add(file);
+            if (turnInput !== null) turnInputFiles.set(file, turnInput);
+            return;
+          }
+          if (isOrdinary && ((prevDetail.after && detail.before && prevDetail.after !== detail.before) || prevDetail.units.some(u => u.file === file))) {
             shiftedInputFiles.add(file);
           }
         }));
@@ -1563,28 +1660,12 @@ export async function taskNoteResults(task: Task, items: TimelineItem[], runs: R
               continue;
             }
             if (item.unit) {
-              const sameBase = Boolean(item.before && item.before === next.detail.before);
-              const baseChanged = Boolean(
-                (item.before && next.detail.before && item.before !== next.detail.before)
-                || (item.unit.old_context?.source_hash && targetUnit.old_context?.source_hash && item.unit.old_context.source_hash !== targetUnit.old_context.source_hash),
+              const verified = await verifyCarriedLocation(
+                client, task, readProposedBlob, item.round, item.before, item.unit, number, next.detail.before, targetUnit,
               );
-              let prevUnit = item.unit;
-              let translatedAvailable = false;
-              if (baseChanged && prevUnit.text_ops?.length && targetUnit.text_ops?.length) {
-                try {
-                  const translated = await readRound(client, task, item.round, number);
-                  if (translated?.round === item.round && Array.isArray(translated.units) && translated.proposal_edits) {
-                    const found = translated.units.find(u => u.id === item.id);
-                    if (found) {
-                      prevUnit = found;
-                      translatedAvailable = true;
-                    }
-                  }
-                } catch { /* fall back to un-translated check when endpoint lacks proposedFor */ }
-              }
-              if (!sameCarriedUnit(prevUnit, targetUnit, sameBase, translatedAvailable)) {
-                // Different source location (verified via offsets or translated continued_ranges)
-                // means the old edit was replaced by an identical edit elsewhere; stop carry-forward.
+              if (!verified) {
+                // Different source location or unverified changed baseline (failed
+                // translation or missing line-based baseline) terminates carry-forward.
                 item.hash = null;
                 continue;
               }
@@ -1633,12 +1714,67 @@ export async function taskNoteResults(task: Task, items: TimelineItem[], runs: R
   return results;
 }
 
-// Unit IDs belong to a single round. For a pending change the engine carried
-// forward, its version hash identifies the same text and surrounding context.
+// Unit IDs belong to a single round. Verify that a unique version hash actually
+// refers to the same source location across rounds — using exact offsets on an
+// unchanged baseline, engine `continued_ranges` for text units on a changed
+// baseline, and translated line ranges for line-based (e.g. `.bib`) units. Fail
+// closed whenever a changed baseline cannot be verified.
+async function verifyCarriedLocation(
+  client: ReviewClient,
+  task: Pick<Task, 'name' | 'worktree'>,
+  readBlob: (commit: string, file: string) => Promise<string | null>,
+  prevRound: number,
+  prevBefore: string | undefined,
+  prevUnit: NoteUnit,
+  nextRound: number,
+  nextBefore: string | undefined,
+  nextUnit: NoteUnit,
+): Promise<boolean> {
+  if (prevUnit.file !== nextUnit.file) return false;
+  const sameFileBase = Boolean(
+    (prevBefore && prevBefore === nextBefore)
+    || (prevUnit.old_context?.source_hash && prevUnit.old_context.source_hash === nextUnit.old_context?.source_hash),
+  );
+  if (sameFileBase) return sameCarriedUnit(prevUnit, nextUnit, true);
+  const baseChanged = Boolean(
+    (prevBefore && nextBefore && prevBefore !== nextBefore)
+    || (prevUnit.old_context?.source_hash && nextUnit.old_context?.source_hash && prevUnit.old_context.source_hash !== nextUnit.old_context.source_hash),
+  );
+  if (!baseChanged) return sameCarriedUnit(prevUnit, nextUnit, false);
+  if (prevUnit.text_ops?.length && nextUnit.text_ops?.length) {
+    let translated: NoteRound;
+    try { translated = await readRound(client, task, prevRound, nextRound); } catch { return false; }
+    if (translated?.round !== prevRound || !Array.isArray(translated.units) || !translated.proposal_edits) return false;
+    const found = translated.units.find(u => u.id === prevUnit.id);
+    if (!found) return false;
+    return sameCarriedUnit(found, nextUnit, false, true);
+  }
+  // Line-based units (such as `.bib` entries) lack `text_ops` and `continued_ranges`;
+  // verify their baseline file content or translated line range, failing closed if unavailable.
+  if (task.worktree && prevBefore && nextBefore && /^[a-f0-9]{40,64}$/.test(prevBefore) && /^[a-f0-9]{40,64}$/.test(nextBefore)) {
+    const [prevBase, nextBase] = await Promise.all([readBlob(prevBefore, prevUnit.file), readBlob(nextBefore, prevUnit.file)]);
+    if (prevBase !== null && nextBase !== null) {
+      if (prevBase === nextBase) return prevUnit.old_start === nextUnit.old_start && prevUnit.old_end === nextUnit.old_end;
+      const moved = translatedLineRange(prevUnit.old_start, prevUnit.old_end, prevBase, nextBase);
+      return Boolean(moved && moved[0] === nextUnit.old_start && moved[1] === nextUnit.old_end);
+    }
+  }
+  return false;
+}
+
 export async function notesForRejection(task: Task, client: ReviewClient, notes: NoteResult[], round: number, changes: string[], key?: string) {
   const rejected = new Set(changes);
   type LoadedRound = { detail: NoteRound; byHash: Map<string, string | null>; byId: Map<string, NoteUnit>; decisions: Record<string, string> };
   const roundCache = new Map<number, Promise<LoadedRound>>();
+  const blobCache = new Map<string, Promise<string | null>>();
+  const readBlob = (commit: string, file: string): Promise<string | null> => {
+    const cacheKey = `${commit}\0${file}`;
+    if (!blobCache.has(cacheKey)) {
+      blobCache.set(cacheKey, execFileAsync('git', ['-C', task.worktree, 'cat-file', 'blob', `${commit}:${file}`], { maxBuffer: 8 * 1024 * 1024 })
+        .then(({ stdout }) => stdout, () => null));
+    }
+    return blobCache.get(cacheKey)!;
+  };
   const loadRound = (number: number) => {
     let pending = roundCache.get(number);
     if (!pending) {
@@ -1673,26 +1809,10 @@ export async function notesForRejection(task: Task, client: ReviewClient, notes:
       if (step < high && (stepData.decisions[stepId] || 'pending') !== 'pending') return false;
       const stepUnit = stepData.byId.get(stepId);
       if (!stepUnit) return false;
-      const sameBase = Boolean(prevBefore && prevBefore === stepData.detail.before);
-      const baseChanged = Boolean(
-        (prevBefore && stepData.detail.before && prevBefore !== stepData.detail.before)
-        || (prevUnit.old_context?.source_hash && stepUnit.old_context?.source_hash && prevUnit.old_context.source_hash !== stepUnit.old_context.source_hash),
+      const verified = await verifyCarriedLocation(
+        client, task, readBlob, prevRound, prevBefore, prevUnit, step, stepData.detail.before, stepUnit,
       );
-      let checkedPrev = prevUnit;
-      let translatedAvailable = false;
-      if (baseChanged && prevUnit.text_ops?.length && stepUnit.text_ops?.length) {
-        try {
-          const translated = await readRound(client, task, prevRound, step);
-          if (translated?.round === prevRound && Array.isArray(translated.units) && translated.proposal_edits) {
-            const found = translated.units.find(u => u.id === prevUnit!.id);
-            if (found) {
-              checkedPrev = found;
-              translatedAvailable = true;
-            }
-          }
-        } catch { /* fall back when mock lacks proposedFor */ }
-      }
-      if (!sameCarriedUnit(checkedPrev, stepUnit, sameBase, translatedAvailable)) return false;
+      if (!verified) return false;
       prevUnit = stepUnit;
       prevBefore = stepData.detail.before;
       prevRound = step;
