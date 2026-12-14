@@ -379,7 +379,7 @@ try {
     }
     await topConnectEntry.click();
     await expect(page.getByText('Your other devices can access this computer through Papilot Connect.')).toBeVisible();
-    await expect(page.getByText('Connected', { exact: true })).toBeVisible();
+    await expect(page.locator('.settings-dialog').getByText('Connected', { exact: true })).toBeVisible();
     await expect(page.getByText('HTTP2')).toHaveCount(0);
     const quotaMeter = page.getByRole('meter', { name: '2/3 tunnels used' });
     await expect(quotaMeter).toBeVisible();
