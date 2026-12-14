@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import type { DeclaredNoteLink, DeclaredNoteLinkEdit, PreparedNoteOptions } from '../shared.ts';
 import type { Op } from '../../engine/src/types.ts';
-import { isHayagrivaText } from '../../engine/src/core/bib-parse.ts';
+import { entrySpans, isHayagrivaText } from '../../engine/src/core/bib-parse.ts';
 import { opcodes } from '../../engine/src/core/diff.ts';
 import { textEdits } from '../../engine/src/core/text-edits.ts';
 import { noteOptionsSummary } from './prepared-note-options.ts';
@@ -366,21 +366,91 @@ function tokenizeBibChunks(text: string): BibChunk[] {
   return out;
 }
 
+/** Locate exact BibTeX entry character spans inside a line range when multiple entries
+ *  share a physical line (e.g. `@book{alpha,...} @book{Alpha,...}`). */
+export function sameLineBibEntryRanges(text: string, rangeStart: number, rangeEnd: number): { key: string; start: number; end: number }[] {
+  const slice = text.slice(rangeStart, rangeEnd);
+  const starts: { key: string; start: number }[] = [];
+  for (const match of slice.matchAll(/@([A-Za-z]+)\s*[{(]\s*([^,\s})]+)/g)) {
+    if (/^(?:comment|preamble|string)$/i.test(match[1])) continue;
+    starts.push({ key: match[2], start: rangeStart + match.index! });
+  }
+  return starts.map((item, i) => ({
+    key: item.key,
+    start: item.start,
+    end: i + 1 < starts.length ? starts[i + 1].start : rangeEnd,
+  }));
+}
+
 /** Field-aware token diff for bibliography text: pairs shared fields by name FIRST
- *  (before punctuation/whitespace tokens can outvote a field in LCS) and refines each
+ *  (including order-independent matching when fields are reordered) and refines each
  *  matched field value independently. */
 export function bibTokenEdits(prev: string, next: string): Op[] {
   if (prev === next) return [];
   const left = tokenizeBibChunks(prev), right = tokenizeBibChunks(next);
   const lFields = left.filter(c => c.field), rFields = right.filter(c => c.field);
   if (!lFields.length || !rFields.length) return wordPunctEdits(prev, next);
-  const pairs: [BibChunk, BibChunk][] = [];
+  const orderedPairs: [BibChunk, BibChunk][] = [];
   for (const [ftag, fi1, fi2, fj1] of opcodes(lFields.map(c => c.field!), rFields.map(c => c.field!))) {
     if (ftag !== 'equal') continue;
-    for (let k = 0; k < fi2 - fi1; k++) pairs.push([lFields[fi1 + k], rFields[fj1 + k]]);
+    for (let k = 0; k < fi2 - fi1; k++) orderedPairs.push([lFields[fi1 + k], rFields[fj1 + k]]);
   }
-  if (!pairs.length) return wordPunctEdits(prev, next);
+  const rBuckets = new Map<string, BibChunk[]>();
+  for (const rf of rFields) {
+    const list = rBuckets.get(rf.field!) ?? [];
+    list.push(rf);
+    rBuckets.set(rf.field!, list);
+  }
+  const matchedLeft = new Map<BibChunk, BibChunk>();
+  const matchedRight = new Set<BibChunk>();
+  for (const lf of lFields) {
+    const bucket = rBuckets.get(lf.field!);
+    if (bucket?.length) {
+      const rf = bucket.shift()!;
+      matchedLeft.set(lf, rf);
+      matchedRight.add(rf);
+    }
+  }
+  if (!matchedLeft.size) return wordPunctEdits(prev, next);
   const out: Op[] = [];
+  // When fields were reordered (more name-matched pairs exist than order-preserving LCS
+  // can align), diff each shared field by name independently so unchanged moved fields
+  // (e.g. `year={2021}, volume={1}` -> `volume={1}, year={2021}`) emit no spurious edits.
+  if (matchedLeft.size > orderedPairs.length) {
+    const lHead = prev.slice(0, lFields[0].start), rHead = next.slice(0, rFields[0].start);
+    if (lHead !== rHead) {
+      for (const [t, sa, sb, sx, sy] of wordPunctEdits(lHead, rHead)) {
+        out.push([t, sa, sb, sx, sy]);
+      }
+    }
+    for (let idx = 0; idx < lFields.length; idx++) {
+      const lf = lFields[idx];
+      const rf = matchedLeft.get(lf);
+      if (rf) {
+        if (lf.text !== rf.text) {
+          for (const [t, sa, sb, sx, sy] of wordPunctEdits(lf.text, rf.text)) {
+            out.push([t, lf.start + sa, lf.start + sb, rf.start + sx, rf.start + sy]);
+          }
+        }
+      } else {
+        const prevMatched = lFields.slice(0, idx).reverse().find(f => matchedLeft.has(f));
+        const nextMatched = lFields.slice(idx + 1).find(f => matchedLeft.has(f));
+        const nx = prevMatched ? matchedLeft.get(prevMatched)!.end : nextMatched ? matchedLeft.get(nextMatched)!.start : rFields[0].start;
+        out.push(['delete', lf.start, lf.end, nx, nx]);
+      }
+    }
+    for (let idx = 0; idx < rFields.length; idx++) {
+      const rf = rFields[idx];
+      if (matchedRight.has(rf)) continue;
+      const lByRight = (target: BibChunk) => lFields.find(f => matchedLeft.get(f) === target);
+      const prevMatched = rFields.slice(0, idx).reverse().find(f => matchedRight.has(f));
+      const nextMatched = rFields.slice(idx + 1).find(f => matchedRight.has(f));
+      const la = prevMatched ? lByRight(prevMatched)!.end : nextMatched ? lByRight(nextMatched)!.start : lFields[0].start;
+      out.push(['insert', la, la, rf.start, rf.end]);
+    }
+    out.sort((a, b) => a[1] - b[1] || a[3] - b[3]);
+    return out;
+  }
   const emitSegment = (la: number, lb: number, ra: number, rb: number, insideField: boolean) => {
     const oSeg = prev.slice(la, lb), nSeg = next.slice(ra, rb);
     if (oSeg === nSeg) return;
@@ -413,7 +483,7 @@ export function bibTokenEdits(prev: string, next: string): Op[] {
     }
   };
   let lp = 0, rp = 0;
-  for (const [lf, rf] of pairs) {
+  for (const [lf, rf] of orderedPairs) {
     emitSegment(lp, lf.start, rp, rf.start, false);
     emitSegment(lf.start, lf.end, rf.start, rf.end, true);
     lp = lf.end;
@@ -423,7 +493,116 @@ export function bibTokenEdits(prev: string, next: string): Op[] {
   return out;
 }
 
-function lineEdits(prev: string, next: string): Op[] {
+/** Refine a bibliography line-replace op to token-level changed spans. Aligns entries by
+ *  key first (handling same-line, partially overlapping, and partial-entry prefixes) so
+ *  shared entries are refined independently without ever aligning fields across entries.
+ *  Returns `null` if entry boundaries cannot be cleanly partitioned; returns `[]` when
+ *  refinement succeeded with no semantic field changes (e.g. pure field reordering). */
+export function refineBibReplaceOp(file: string, oldSlice: string, newSlice: string, oldBase: number, newBase: number): Op[] | null {
+  const split = (s: string) => s.match(/[^\n]*\n|[^\n]+$/g) ?? [];
+  const lineOffsets = (s: string) => {
+    const out = [0];
+    for (const line of split(s)) out.push(out.at(-1)! + line.length);
+    return out;
+  };
+  const oldEntries = /\.(?:bib|ya?ml)$/i.test(file) ? entrySpans(oldSlice, file).map(({ key, span: [start, end] }) => ({ key, start, end })) : [];
+  const newEntries = /\.(?:bib|ya?ml)$/i.test(file) ? entrySpans(newSlice, file).map(({ key, span: [start, end] }) => ({ key, start, end })) : [];
+  const oldKeys = oldEntries.map(e => e.key);
+  const newKeys = newEntries.map(e => e.key);
+  if (oldKeys.length === newKeys.length && oldKeys.every((k, i) => k === newKeys[i])) {
+    const sub = bibTokenEdits(oldSlice, newSlice);
+    return sub.map(([t, a, b, x, y]): Op => [t, oldBase + a, oldBase + b, newBase + x, newBase + y]);
+  }
+  if (!oldKeys.length && !newKeys.length) return null;
+  const oldOff = lineOffsets(oldSlice), newOff = lineOffsets(newSlice);
+  const spansOf = (entries: { key: string; start: number; end: number }[], offsets: number[], text: string) => {
+    const out: { key: string; start: number; end: number }[] = [];
+    for (let i = 0; i < entries.length; ) {
+      const e = entries[i];
+      if (!e.key || e.start < 0 || e.end < e.start || e.end >= offsets.length) return null;
+      let groupEnd = e.end;
+      let j = i + 1;
+      while (j < entries.length && entries[j].start < groupEnd) {
+        if (!entries[j].key || entries[j].start < 0 || entries[j].end < entries[j].start || entries[j].end >= offsets.length) return null;
+        if (entries[j].end > groupEnd) groupEnd = entries[j].end;
+        j++;
+      }
+      if (j - i > 1 && /\.bib$/i.test(file)) {
+        const ranges = sameLineBibEntryRanges(text, offsets[e.start], offsets[groupEnd]);
+        if (ranges.length !== j - i) return null;
+        for (let k = 0; k < ranges.length; k++) {
+          if (ranges[k].key !== entries[i + k].key) return null;
+          if (out.length && ranges[k].start < out.at(-1)!.end) return null;
+          out.push(ranges[k]);
+        }
+      } else {
+        let start = offsets[e.start];
+        const end = offsets[e.end];
+        if (/\.bib$/i.test(file)) {
+          const lineRanges = sameLineBibEntryRanges(text, start, end);
+          const exact = lineRanges.find(item => item.key === e.key);
+          if (exact) start = exact.start;
+        }
+        if (out.length && start < out.at(-1)!.end) return null;
+        out.push({ key: e.key, start, end });
+      }
+      i = j;
+    }
+    return out;
+  };
+  const oldSpans = spansOf(oldEntries, oldOff, oldSlice);
+  const newSpans = spansOf(newEntries, newOff, newSlice);
+  if (!oldSpans || !newSpans) return null;
+  const out: Op[] = [];
+  const emitSegment = (oa: number, ob: number, na: number, nb: number, refine: boolean) => {
+    const oSeg = oldSlice.slice(oa, ob), nSeg = newSlice.slice(na, nb);
+    if (oSeg === nSeg) return;
+    if (!oSeg) { out.push(['insert', oldBase + oa, oldBase + ob, newBase + na, newBase + nb]); return; }
+    if (!nSeg) { out.push(['delete', oldBase + oa, oldBase + ob, newBase + na, newBase + nb]); return; }
+    if (refine) {
+      for (const [t, sa, sb, sx, sy] of bibTokenEdits(oSeg, nSeg)) {
+        out.push([t, oldBase + oa + sa, oldBase + oa + sb, newBase + na + sx, newBase + na + sy]);
+      }
+    } else {
+      out.push(['replace', oldBase + oa, oldBase + ob, newBase + na, newBase + nb]);
+    }
+  };
+  if (!oldSpans.length && newSpans.length) {
+    emitSegment(0, oldSlice.length, 0, newSpans[0].start, true);
+    emitSegment(oldSlice.length, oldSlice.length, newSpans[0].start, newSlice.length, false);
+    return out;
+  }
+  if (oldSpans.length && !newSpans.length) {
+    emitSegment(0, oldSpans[0].start, 0, newSlice.length, true);
+    emitSegment(oldSpans[0].start, oldSlice.length, newSlice.length, newSlice.length, false);
+    return out;
+  }
+  // Refine any leading partial-entry prefix before the first entry header on either side
+  // so unchanged fields in entry `a`'s tail are never absorbed into an adjacent entry insert.
+  let oPos = oldSpans[0].start, nPos = newSpans[0].start;
+  if (oPos > 0 || nPos > 0) emitSegment(0, oPos, 0, nPos, true);
+  for (const [tag, i1, i2, j1, j2] of opcodes(oldKeys, newKeys)) {
+    if (tag === 'equal') {
+      for (let k = 0; k < i2 - i1; k++) {
+        const oe = oldSpans[i1 + k], ne = newSpans[j1 + k];
+        emitSegment(oPos, oe.start, nPos, ne.start, false);
+        emitSegment(oe.start, oe.end, ne.start, ne.end, true);
+        oPos = oe.end;
+        nPos = ne.end;
+      }
+    } else {
+      const oEnd = i2 > i1 ? oldSpans[i2 - 1].end : oPos;
+      const nEnd = j2 > j1 ? newSpans[j2 - 1].end : nPos;
+      emitSegment(oPos, oEnd, nPos, nEnd, false);
+      oPos = oEnd;
+      nPos = nEnd;
+    }
+  }
+  emitSegment(oPos, oldSlice.length, nPos, newSlice.length, false);
+  return out;
+}
+
+function lineEdits(file: string, prev: string, next: string): Op[] {
   const split = (s: string) => s.match(/[^\n]*\n|[^\n]+$/g) ?? [];
   const left = split(prev), right = split(next);
   const offsets = (lines: string[]) => {
@@ -437,14 +616,11 @@ function lineEdits(prev: string, next: string): Op[] {
     if (tag === 'equal') continue;
     const a = l[i], b = l[j], nx = r[x], ny = r[y];
     if (tag === 'replace' && a < b && nx < ny) {
-      // Split disjoint intra-line bibliography edits (e.g. restoring title and volume
-      // on a single-line entry without touching an intervening year) into separate ops
-      // so unchanged intervening fields never fall inside `textSpan` / `removedSpan`.
-      const sub = bibTokenEdits(prev.slice(a, b), next.slice(nx, ny));
-      if (sub.length) {
-        for (const [subTag, sa, sb, sx, sy] of sub) {
-          out.push([subTag, a + sa, a + sb, nx + sx, nx + sy]);
-        }
+      // Align bibliography entries by key before refining fields so unrelated entries
+      // never cross-align fields, and pure field reorderings emit no spurious edits.
+      const refined = refineBibReplaceOp(file, prev.slice(a, b), next.slice(nx, ny), a, nx);
+      if (refined !== null) {
+        out.push(...refined);
         continue;
       }
     }
@@ -524,7 +700,7 @@ export function declaredLinksFromDiff(note: number, base: Record<string, string>
     if (prev === next) continue;
     const isBib = file.toLowerCase().endsWith('.bib') || isHayagrivaYaml(file, prev, next);
     const baseHash = createHash('sha256').update(prev, 'utf8').digest('hex');
-    const ops = isBib ? lineEdits(prev, next) : textEdits(prev, next);
+    const ops = isBib ? lineEdits(file, prev, next) : textEdits(prev, next);
     for (let k = 0; k < ops.length; k++) {
       const [, a, b, x, y] = ops[k];
       const prevMin = k > 0 ? ops[k - 1][2] : 0;

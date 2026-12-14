@@ -3462,4 +3462,67 @@ test('Pass 17 regressions: multi-hunk bib refinement, @string macros, and unchan
     [],
     'restored title in a partial-entry hunk beside appended entry b must not claim c001',
   );
+
+  // Pass 23 Finding 1: Restoring field order (`volume={1}, year={2020}` -> `year={2021}, volume={1}`
+  // -> `volume={1}, year={2021}`) must not claim the surviving year change (single-line and multiline).
+  for (const [layout, bText, r1Text, r2Text] of [
+    [
+      'single-line',
+      '@article{a, volume={1}, year={2020}}\n',
+      '@article{a, year={2021}, volume={1}}\n',
+      '@article{a, volume={1}, year={2021}}\n',
+    ],
+    [
+      'multiline',
+      '@article{a,\n volume={1},\n year={2020}\n}\n',
+      '@article{a,\n year={2021},\n volume={1}\n}\n',
+      '@article{a,\n volume={1},\n year={2021}\n}\n',
+    ],
+  ] as const) {
+    const round2 = mkBibRound(2, bText, r2Text);
+    const worker = declaredLinksFromDiff(1, { 'refs.bib': r1Text }, { 'refs.bib': r2Text })[0]?.edits ?? [];
+    const turnCtx = {
+      baselineFiles: new Map([['refs.bib', bText]]),
+      turnInputFiles: new Map([['refs.bib', r1Text]]),
+      shiftedInputFiles: new Set(['refs.bib']),
+    };
+    assert.deepEqual(
+      [...matchDeclaredEdits(worker, round2, new Map([['refs.bib', r2Text]]), turnCtx)],
+      [],
+      `${layout} field-order restore must not claim surviving year change`,
+    );
+  }
+
+  // Pass 23 Finding 2: Worker diffs must align entries by key before comparing fields so removing
+  // preceding entry `x` (year 2010) while restoring `a`'s title never pairs `2010` with `a`'s `2021`.
+  const crossEntryBase = '@article{a, title={Original}, year={2020}}\n';
+  const crossEntryR1 = '@article{x, title={Draft}, year={2010}}\n@article{a, title={Temporary}, year={2021}}\n';
+  const crossEntryR2 = '@article{a, title={Original}, year={2021}}\n';
+  const crossEntryRound2 = mkBibRound(2, crossEntryBase, crossEntryR2);
+  const crossEntryWorker = declaredLinksFromDiff(1, { 'refs.bib': crossEntryR1 }, { 'refs.bib': crossEntryR2 })[0]?.edits ?? [];
+  assert.deepEqual(
+    [...matchDeclaredEdits(
+      crossEntryWorker,
+      crossEntryRound2,
+      new Map([['refs.bib', crossEntryR2]]),
+      {
+        baselineFiles: new Map([['refs.bib', crossEntryBase]]),
+        turnInputFiles: new Map([['refs.bib', crossEntryR1]]),
+        shiftedInputFiles: new Set(['refs.bib']),
+      },
+    )],
+    [],
+    'removing preceding entry x while restoring entry a title must not align x.year with a.year',
+  );
+
+  // Pass 23 Finding 3: Partial-entry prefix before entry headers on BOTH sides must be refined
+  // independently so inserting entry `c` between `a` and `b` does not credit unchanged `title={Original}`.
+  const midInsBase = '@article{a,\n title={Original}, year={2020}} @article{b, year={2022}}\n';
+  const midInsNext = '@article{a,\n title={Original}, year={2020}} @article{c, year={2021}} @article{b, year={2022}}\n';
+  const midInsRound = mkBibRound(1, midInsBase, midInsNext);
+  assert.deepEqual(
+    [...matchDeclaredEdits([{ file: 'refs.bib', text: 'title={Original}' }], midInsRound, new Map([['refs.bib', midInsNext]]))],
+    [],
+    'inserting entry c between partial-entry a and entry b must not credit unchanged title={Original}',
+  );
 });
