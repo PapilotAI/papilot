@@ -1321,6 +1321,68 @@ function projectTurnRemoved(
   return hitSet.size ? { ids: [...hitSet], occurrences: [hitSet] } : { ids: [], occurrences: [] };
 }
 
+/** Verify a Round 2+ `text` declaration against the turn's actual diff
+ *  (`prevFile -> nextFile`), clamping the matched snippet strictly to spans that
+ *  actually changed during this turn (`x < y`) before overlapping cumulative review
+ *  units — preventing unchanged Round 1 context inside a Round 2+ `text` snippet
+ *  (e.g. `year={2021}, volume={1}` when only `volume` was restored) from claiming
+ *  an earlier surviving edit. */
+function projectTurnAdded(
+  pool: NoteUnit[],
+  file: string,
+  snippet: string,
+  prevFile: string,
+  nextFile: string,
+  snippetSpan?: [number, number],
+): SnippetMatches {
+  const trimmed = snippet.trim();
+  if (!trimmed) return { ids: [], occurrences: [] };
+  const validSpan = snippetSpan && snippetSpan[0] >= 0 && snippetSpan[1] >= snippetSpan[0] && snippetSpan[1] <= trimmed.length ? snippetSpan : undefined;
+  const bib = !pool.some(unit => Boolean(unit.text_ops?.length)) && isBibliographyFile(file, prevFile, nextFile);
+  const nextLineOffsets = lineOffsetsOf(nextFile);
+  const nextEntries = bib ? bibEntrySpans(file, nextFile) : null;
+  let mStart = -1, mEnd = -1;
+  const first = nextFile.indexOf(trimmed);
+  if (first >= 0) {
+    if (nextFile.indexOf(trimmed, first + 1) >= 0) return { ids: [], occurrences: [] };
+    mStart = validSpan ? first + validSpan[0] : first;
+    mEnd = validSpan ? first + validSpan[1] : first + trimmed.length;
+  } else {
+    const norm = normalize(trimmed);
+    if (norm.length < 4) return { ids: [], occurrences: [] };
+    const indexed = normalizedIndex(nextFile);
+    const declaredBibKeys = bib ? bibEntrySpans(file, trimmed).map(entry => entry.key).filter(Boolean) : [];
+    const hits: [number, number][] = [];
+    for (let at = indexed.normalized.indexOf(norm); at >= 0; at = indexed.normalized.indexOf(norm, at + 1)) {
+      const ms = indexed.starts[at], me = indexed.ends[at + norm.length - 1];
+      if (bib) {
+        const matchedKeys = keysAtCharSpan(file, nextFile, nextEntries!, nextLineOffsets, ms, me);
+        if (!fuzzyBibKeysCompatible(declaredBibKeys, trimmed, norm, matchedKeys)) continue;
+        if (!matchedKeys.length && declaredBibKeys.length > 0 && !declaredBibKeys.every(key => nextFile.slice(ms, me).includes(key))) continue;
+      }
+      hits.push([ms, me]);
+      if (hits.length > 1) break;
+    }
+    if (hits.length !== 1) return { ids: [], occurrences: [] };
+    [mStart, mEnd] = hits[0];
+  }
+  const turnOps = bib ? bibDiffOps(file, prevFile, nextFile) : textEdits(prevFile, nextFile);
+  const addedSpans: [number, number][] = turnOps
+    .filter(([, , , x, y]) => x < y && rangesOverlap(x, y, mStart, mEnd))
+    .map(([, , , x, y]): [number, number] => [Math.max(mStart, x), Math.min(mEnd, y)])
+    .filter(([x, y]) => y > x);
+  if (!addedSpans.length) return { ids: [], occurrences: [] };
+  const hitSet = new Set<string>();
+  for (const unit of pool) {
+    const spans = unitSpansInFullFile(unit, nextFile, 'new', nextLineOffsets, true);
+    if (!spans?.length) continue;
+    if (spans.some(([s, e]) => e > s && addedSpans.some(([ax, ay]) => rangesOverlap(ax, ay, s, e)))) {
+      hitSet.add(unit.id);
+    }
+  }
+  return hitSet.size ? { ids: [...hitSet], occurrences: [hitSet] } : { ids: [], occurrences: [] };
+}
+
 export interface DeclaredEditTurnContext {
   baselineFiles?: ReadonlyMap<string, string>;
   turnInputFiles?: ReadonlyMap<string, string>;
@@ -1364,9 +1426,17 @@ export function matchDeclaredEdits(
     const fullFileText = proposedFiles?.get(edit.file);
     const unreadableProposed = Boolean(turnContext?.unreadableProposedFiles?.has(edit.file));
     const unreadableBaseline = Boolean(turnContext?.unreadableBaselineFiles?.has(edit.file));
-    const rawNew = edit.text && !unreadableProposed
-      ? snippetOccurrences(pool, edit.text, 'new', inFile, edit.textSpan, allowReverse, fullFileText)
-      : { ids: [], occurrences: [] };
+    const turnPrev = turnContext?.turnInputFiles?.get(edit.file);
+    let rawNew: SnippetMatches = { ids: [], occurrences: [] };
+    if (edit.text && !unreadableProposed) {
+      if (inputShifted) {
+        if (turnPrev !== undefined && fullFileText !== undefined) {
+          rawNew = projectTurnAdded(pool, edit.file, edit.text, turnPrev, fullFileText, edit.textSpan);
+        }
+      } else {
+        rawNew = snippetOccurrences(pool, edit.text, 'new', inFile, edit.textSpan, allowReverse, fullFileText);
+      }
+    }
     let rawOld: SnippetMatches = { ids: [], occurrences: [] };
     if (edit.removed) {
       if (canUseBaselineRemoved) {
@@ -1374,7 +1444,6 @@ export function matchDeclaredEdits(
           rawOld = snippetOccurrences(pool, edit.removed, 'old', inFile, edit.removedSpan, allowReverse, baseFileText);
         }
       } else {
-        const turnPrev = turnContext?.turnInputFiles?.get(edit.file);
         if (turnPrev !== undefined && fullFileText !== undefined && !unreadableProposed && !unreadableBaseline) {
           if (edit.baseHash) {
             // Worker deletion whose baseHash matches the verified turn input file:

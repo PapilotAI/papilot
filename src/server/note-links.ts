@@ -382,7 +382,11 @@ function tokenizeBibChunks(text: string): BibChunk[] {
             if (text[j] === '{') j = scanBalanced(j, '{', '}');
             else if (text[j] === '[') j = scanBalanced(j, '[', ']');
             else if (text[j] === '"') j = scanQuoted(j);
-            else {
+            else if (isLineLeading) {
+              // In block-style YAML (`  author: Smith, Alice`), commas are part of the scalar value.
+              while (j < text.length && text[j] !== '\n' && text[j] !== '\r') j++;
+              while (j > i + yamlMatch[0].length && (text[j - 1] === ' ' || text[j - 1] === '\t')) j--;
+            } else {
               while (j < text.length && text[j] !== ',' && text[j] !== '}' && text[j] !== '\n' && text[j] !== '\r') j++;
               while (j > i + yamlMatch[0].length && (text[j - 1] === ' ' || text[j - 1] === '\t')) j--;
             }
@@ -634,7 +638,64 @@ export function refineBibReplaceOp(file: string, oldSlice: string, newSlice: str
   // so unchanged fields in entry `a`'s tail are never absorbed into an adjacent entry insert.
   let oPos = oldSpans[0].start, nPos = newSpans[0].start;
   if (oPos > 0 || nPos > 0) emitSegment(0, oPos, 0, nPos, true);
-  for (const [tag, i1, i2, j1, j2] of opcodes(oldKeys, newKeys)) {
+  // Check whether complete entries were reordered (e.g. `[a, b]` -> `[b, a]`): if more
+  // entries pair by key order-independently than order-preserving LCS aligns, and no
+  // non-whitespace gap text exists between/after entries, diff each entry by key so
+  // unchanged moved entries emit zero ops.
+  const keyOps = opcodes(oldKeys, newKeys);
+  const orderedEntryMatches = keyOps.reduce((sum, [tag, i1, i2]) => sum + (tag === 'equal' ? i2 - i1 : 0), 0);
+  const newEntryBuckets = new Map<string, typeof newSpans>();
+  for (const ne of newSpans) {
+    const list = newEntryBuckets.get(ne.key) ?? [];
+    list.push(ne);
+    newEntryBuckets.set(ne.key, list);
+  }
+  const matchedOldEntry = new Map<typeof oldSpans[number], typeof newSpans[number]>();
+  const matchedNewEntries = new Set<typeof newSpans[number]>();
+  for (const oe of oldSpans) {
+    const bucket = newEntryBuckets.get(oe.key);
+    if (bucket?.length) {
+      const ne = bucket.shift()!;
+      matchedOldEntry.set(oe, ne);
+      matchedNewEntries.add(ne);
+    }
+  }
+  const gapsOnlySpace = (text: string, spans: typeof oldSpans) => {
+    let pos = spans[0].start;
+    for (const sp of spans) {
+      if (/\S/.test(text.slice(pos, sp.start))) return false;
+      pos = sp.end;
+    }
+    return !/\S/.test(text.slice(pos));
+  };
+  if (matchedOldEntry.size > orderedEntryMatches && gapsOnlySpace(oldSlice, oldSpans) && gapsOnlySpace(newSlice, newSpans)) {
+    for (let idx = 0; idx < oldSpans.length; idx++) {
+      const oe = oldSpans[idx];
+      const ne = matchedOldEntry.get(oe);
+      if (ne) {
+        if (oldSlice.slice(oe.start, oe.end).trimEnd() !== newSlice.slice(ne.start, ne.end).trimEnd()) {
+          emitSegment(oe.start, oe.end, ne.start, ne.end, true);
+        }
+      } else {
+        const prevM = oldSpans.slice(0, idx).reverse().find(e => matchedOldEntry.has(e));
+        const nextM = oldSpans.slice(idx + 1).find(e => matchedOldEntry.has(e));
+        const nx = prevM ? matchedOldEntry.get(prevM)!.end : nextM ? matchedOldEntry.get(nextM)!.start : newSpans[0].start;
+        out.push(['delete', oldBase + oe.start, oldBase + oe.end, newBase + nx, newBase + nx]);
+      }
+    }
+    for (let idx = 0; idx < newSpans.length; idx++) {
+      const ne = newSpans[idx];
+      if (matchedNewEntries.has(ne)) continue;
+      const oldByNew = (target: typeof newSpans[number]) => oldSpans.find(e => matchedOldEntry.get(e) === target);
+      const prevM = newSpans.slice(0, idx).reverse().find(e => matchedNewEntries.has(e));
+      const nextM = newSpans.slice(idx + 1).find(e => matchedNewEntries.has(e));
+      const oa = prevM ? oldByNew(prevM)!.end : nextM ? oldByNew(nextM)!.start : oldSpans[0].start;
+      out.push(['insert', oldBase + oa, oldBase + oa, newBase + ne.start, newBase + ne.end]);
+    }
+    out.sort((a, b) => a[1] - b[1] || a[3] - b[3]);
+    return out;
+  }
+  for (const [tag, i1, i2, j1, j2] of keyOps) {
     if (tag === 'equal') {
       for (let k = 0; k < i2 - i1; k++) {
         const oe = oldSpans[i1 + k], ne = newSpans[j1 + k];

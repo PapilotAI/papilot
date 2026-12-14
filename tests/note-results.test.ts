@@ -3634,4 +3634,99 @@ test('Pass 17 regressions: multi-hunk bib refinement, @string macros, and unchan
     [mlHayUnits[0].id],
     'explicit Bob in reordered Hayagriva entry with multiline author list change must match c001',
   );
+
+  // Pass 26 Finding 1: Hayagriva block scalar with comma (`author: Smith, Alice`) must not truncate
+  // at the comma and break reorder detection when moving `date: 2021` below `author`.
+  const hayCommaBase = 'a:\n  type: article\n  author: Smith, Alice\n  date: 2020\n';
+  const hayCommaR1 = 'a:\n  type: article\n  date: 2021\n  author: Smith, Alice\n';
+  const hayCommaR2 = 'a:\n  type: article\n  author: Smith, Alice\n  date: 2021\n';
+  const hayCommaRepo = {
+    changedFiles: () => ['refs.yml'],
+    blobs: (rev: string) => ({ 'refs.yml': Buffer.from(rev === 'old' ? hayCommaBase : hayCommaR2) }),
+  } as unknown as Parameters<typeof diffUnits>[0];
+  const hayCommaUnits = diffUnits(hayCommaRepo, 'old', 'new');
+  const hayCommaRound2: NoteRound = { round: 2, before: 'hc1', after: 'hc2', units: hayCommaUnits, sections: [], loose: hayCommaUnits.map(u => ({ kind: 'change', units: [u.id] })) };
+  const hayCommaWorker = declaredLinksFromDiff(1, { 'refs.yml': hayCommaR1 }, { 'refs.yml': hayCommaR2 })[0]?.edits ?? [];
+  assert.deepEqual(
+    [...matchDeclaredEdits(
+      hayCommaWorker,
+      hayCommaRound2,
+      new Map([['refs.yml', hayCommaR2]]),
+      {
+        baselineFiles: new Map([['refs.yml', hayCommaBase]]),
+        turnInputFiles: new Map([['refs.yml', hayCommaR1]]),
+        shiftedInputFiles: new Set(['refs.yml']),
+      },
+    )],
+    [],
+    'moving date: 2021 below Hayagriva author: Smith, Alice must not claim surviving 2020 -> 2021 change',
+  );
+
+  // Pass 26 Finding 2: Reordering complete bibliography entries `[a, b]` -> `[b, a]` must not
+  // credit earlier edits in `a` (both BibTeX and Hayagriva).
+  const reordBibBase = '@article{a, year={2020}}\n@article{b, year={2019}}\n';
+  const reordBibR1 = '@article{a, year={2021}}\n@article{b, year={2019}}\n';
+  const reordBibR2 = '@article{b, year={2019}}\n@article{a, year={2021}}\n';
+  const reordBibRound2 = mkBibRound(2, reordBibBase, reordBibR2);
+  const reordBibWorker = declaredLinksFromDiff(1, { 'refs.bib': reordBibR1 }, { 'refs.bib': reordBibR2 })[0]?.edits ?? [];
+  assert.deepEqual(
+    [...matchDeclaredEdits(
+      reordBibWorker,
+      reordBibRound2,
+      new Map([['refs.bib', reordBibR2]]),
+      {
+        baselineFiles: new Map([['refs.bib', reordBibBase]]),
+        turnInputFiles: new Map([['refs.bib', reordBibR1]]),
+        shiftedInputFiles: new Set(['refs.bib']),
+      },
+    )],
+    [],
+    'reordering BibTeX entries [a, b] -> [b, a] must not claim earlier year edit in a',
+  );
+  const reordHayBase = 'a:\n  type: article\n  date: 2020\nb:\n  type: article\n  date: 2019\n';
+  const reordHayR1 = 'a:\n  type: article\n  date: 2021\nb:\n  type: article\n  date: 2019\n';
+  const reordHayR2 = 'b:\n  type: article\n  date: 2019\na:\n  type: article\n  date: 2021\n';
+  const reordHayRepo = {
+    changedFiles: () => ['refs.yml'],
+    blobs: (rev: string) => ({ 'refs.yml': Buffer.from(rev === 'old' ? reordHayBase : reordHayR2) }),
+  } as unknown as Parameters<typeof diffUnits>[0];
+  const reordHayUnits = diffUnits(reordHayRepo, 'old', 'new');
+  const reordHayRound2: NoteRound = { round: 2, before: 'rh1', after: 'rh2', units: reordHayUnits, sections: [], loose: reordHayUnits.map(u => ({ kind: 'change', units: [u.id] })) };
+  const reordHayWorker = declaredLinksFromDiff(1, { 'refs.yml': reordHayR1 }, { 'refs.yml': reordHayR2 })[0]?.edits ?? [];
+  assert.deepEqual(
+    [...matchDeclaredEdits(
+      reordHayWorker,
+      reordHayRound2,
+      new Map([['refs.yml', reordHayR2]]),
+      {
+        baselineFiles: new Map([['refs.yml', reordHayBase]]),
+        turnInputFiles: new Map([['refs.yml', reordHayR1]]),
+        shiftedInputFiles: new Set(['refs.yml']),
+      },
+    )],
+    [],
+    'reordering Hayagriva entries [a, b] -> [b, a] must not claim earlier date edit in a',
+  );
+
+  // Pass 26 Finding 3: Explicit `text` declaration containing unchanged Round 1 context alongside
+  // a Round 2 restore (`year={2021}, volume={1}` when Round 2 only restored `volume` to `1`)
+  // must be clamped to the actual Round 2 diff and not claim the surviving year change.
+  const expBase = '@article{a, year={2020}, volume={1}}\n';
+  const expR1 = '@article{a, year={2021}, volume={2}}\n';
+  const expR2 = '@article{a, year={2021}, volume={1}}\n';
+  const expRound2 = mkBibRound(2, expBase, expR2);
+  assert.deepEqual(
+    [...matchDeclaredEdits(
+      [{ file: 'refs.bib', text: 'year={2021}, volume={1}' }],
+      expRound2,
+      new Map([['refs.bib', expR2]]),
+      {
+        baselineFiles: new Map([['refs.bib', expBase]]),
+        turnInputFiles: new Map([['refs.bib', expR1]]),
+        shiftedInputFiles: new Set(['refs.bib']),
+      },
+    )],
+    [],
+    'explicit text declaration including unchanged year={2021} alongside restored volume={1} must not claim surviving year change',
+  );
 });
