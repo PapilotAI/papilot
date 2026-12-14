@@ -22,20 +22,66 @@ const unit = (value: number) => Math.min(1, Math.max(0, value));
 
 export function projectNote(note: Annotation, key: string, text: TextSpan[][]) {
   if (note.key === key || !text.length) return note;
-  const quote = Array.from(tokens(note.quote.normalize('NFKC').replace('‸', ' ')), match => match[0]);
+  const raw = note.quote.normalize('NFKC');
+  const caret = note.kind === 'point' ? raw.indexOf('‸') : -1;
+  let quote: string[], caretAt = -1, splitFraction = -1, stick: 'left' | 'right' | 'mid' = 'mid';
+  if (caret >= 0) {
+    const left = raw.slice(0, caret), right = raw.slice(caret + 1);
+    const before = Array.from(tokens(left), match => match[0]);
+    const after = Array.from(tokens(right), match => match[0]);
+    if (before.length && after.length && /[\p{L}\p{M}\p{N}]$/u.test(left) && /^[\p{L}\p{M}\p{N}]/u.test(right)) {
+      const head = before.pop()!, tail = after.shift()!;
+      caretAt = before.length;
+      splitFraction = head.length / (head.length + tail.length);
+      quote = [...before, head + tail, ...after];
+    } else {
+      caretAt = before.length;
+      if (before.length && /\S$/.test(left)) stick = 'left';
+      else if (after.length && /^\S/.test(right)) stick = 'right';
+      quote = [...before, ...after];
+    }
+  } else {
+    quote = Array.from(tokens(raw.replace('‸', ' ')), match => match[0]);
+  }
   if (!quote.length) return note;
   let best = note, distance = Infinity;
   for (const [page, spans] of text.entries()) {
     for (let i = 0; i <= spans.length - quote.length; i++) {
       if (!quote.every((word, j) => spans[i + j].str === word)) continue;
-      const [x, y] = spans[i].rect;
-      const score = (page === note.page ? 0 : 2) + Math.hypot(x - note.rect[0], y - note.rect[1]);
+      let rect: Rect, rects: Rect[] | undefined;
+      if (note.kind === 'point') {
+        let x: number, y: number;
+        if (splitFraction >= 0) {
+          const s = spans[i + caretAt].rect;
+          x = s[0] + (s[2] - s[0]) * splitFraction;
+          y = (s[1] + s[3]) / 2;
+        } else if (caretAt > 0 && caretAt < quote.length) {
+          const l = spans[i + caretAt - 1].rect, r = spans[i + caretAt].rect;
+          if (stick === 'left') { x = l[2]; y = (l[1] + l[3]) / 2; }
+          else if (stick === 'right' || Math.abs(l[1] - r[1]) >= 0.02) { x = r[0]; y = (r[1] + r[3]) / 2; }
+          else { x = (l[2] + r[0]) / 2; y = (Math.min(l[1], r[1]) + Math.max(l[3], r[3])) / 2; }
+        } else if (caretAt > 0) {
+          const l = spans[i + caretAt - 1].rect;
+          x = l[2]; y = (l[1] + l[3]) / 2;
+        } else if (caretAt === 0) {
+          const r = spans[i].rect;
+          x = r[0]; y = (r[1] + r[3]) / 2;
+        } else {
+          const merged = mergeLines(spans.slice(i, i + quote.length).map(span => span.rect));
+          const box = merged.reduce<Rect>(([l, t, r, b], [x0, y0, x1, y1]) =>
+            [Math.min(l, x0), Math.min(t, y0), Math.max(r, x1), Math.max(b, y1)], merged[0]);
+          x = (box[0] + box[2]) / 2; y = (box[1] + box[3]) / 2;
+        }
+        rect = [x, y, x, y];
+      } else {
+        rects = mergeLines(spans.slice(i, i + quote.length).map(span => span.rect));
+        rect = rects.reduce<Rect>(([l, t, r, b], [x0, y0, x1, y1]) =>
+          [Math.min(l, x0), Math.min(t, y0), Math.max(r, x1), Math.max(b, y1)], rects[0]);
+      }
+      const score = (page === note.page ? 0 : 2) + Math.hypot(rect[0] - note.rect[0], rect[1] - note.rect[1]);
       if (score >= distance) continue;
       distance = score;
-      const rects = mergeLines(spans.slice(i, i + quote.length).map(span => span.rect));
-      const rect = rects.reduce<Rect>(([l, t, r, b], [x0, y0, x1, y1]) =>
-        [Math.min(l, x0), Math.min(t, y0), Math.max(r, x1), Math.max(b, y1)], rects[0]);
-      best = { ...note, key, page, rect, rects };
+      best = rects ? { ...note, key, page, rect, rects } : { ...note, key, page, rect };
     }
   }
   return best;

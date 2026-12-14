@@ -51,6 +51,7 @@ export function createPlaygroundData(storage: Store, version: string, pdfKey: st
   let sync: ReturnType<typeof parseSyncTeX> = null;
   let textIndex: TextSpan[][] = [];
   let problems: BuildProblem[] = [];
+  const knownPages = new Map<string, number>([[pdfKey, pages.length]]);
   function tree(repository: DemoGit) {
     // Opening a lazily loaded file must not itself change the tree.
     const original = repository.versions.at(-1)!.files;
@@ -100,6 +101,7 @@ export function createPlaygroundData(storage: Store, version: string, pdfKey: st
       } else {
         const { key, pages, blob } = document;
         if (key !== pdfKey) registerPdf(key, blob);
+        knownPages.set(key, pages.length);
         sync = document.sync;
         textIndex = document.text;
         Object.assign(next, { status: 'ready', key, pages, builtAt: now() });
@@ -267,6 +269,8 @@ export function createPlaygroundData(storage: Store, version: string, pdfKey: st
       sync = null;
       textIndex = [];
       problems = [];
+      knownPages.clear();
+      knownPages.set(pdfKey, pages.length);
       build = initial;
       clearBuildAssets();
       const drafts = storage.keys?.().filter(key => key.startsWith(`papilot:source-draft:${projectId}:`)) || [];
@@ -331,9 +335,10 @@ export function createPlaygroundData(storage: Store, version: string, pdfKey: st
     }
     if (path === `${base}/annotations` && body !== undefined) {
       const input = body as Annotation;
-      if (input.key !== build.key || !Number.isInteger(input.page) || input.page < 0 || input.page >= build.pages!.length || !validRect(input.rect) || (input.rects !== undefined && (!Array.isArray(input.rects) || !input.rects.every(validRect)))) throw new Error('Invalid note location.');
+      const pageCount = knownPages.get(input.key);
+      if (pageCount === undefined || !Number.isInteger(input.page) || input.page < 0 || input.page >= pageCount || !validRect(input.rect) || (input.rects !== undefined && (!Array.isArray(input.rects) || !input.rects.every(validRect)))) throw new Error('Invalid note location.');
       const note: Annotation = { id: uuid(), projectId, key: input.key, page: input.page, rect: input.rect, ...(input.rects ? { rects: input.rects } : {}), comment: input.comment || '', quote: input.quote || '', source: null, createdAt: Date.now(), ...(input.group ? { group: input.group } : {}), ...(input.kind ? { kind: input.kind } : {}), ...(input.stamp ? { stamp: input.stamp } : {}) };
-      local.annotations.push(note); persist(); return note;
+      local.annotations.push(note); persist(); return project(note);
     }
     if (path === `${base}/annotations/clear` || path === `${base}/annotations/undo-clear`) {
       const { ids, batch } = body as AnnotationBatch, clearing = path.endsWith('/clear');

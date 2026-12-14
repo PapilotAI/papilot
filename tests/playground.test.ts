@@ -3,7 +3,7 @@ import test from 'node:test';
 import { readFileSync } from 'node:fs';
 import { parseLatexLog, sortProblems, unwrapLog } from '../src/latex-log.ts';
 import { gzipSync } from 'node:zlib';
-import { readPdf, type TextSpan } from '../src/web/playground/compiler.ts';
+import { projectNote, readPdf, type TextSpan } from '../src/web/playground/compiler.ts';
 import { parseSyncTeX } from '../src/web/playground/synctex.ts';
 import { createPlaygroundData, PlaygroundDownloadRequired, projectId } from '../src/web/playground/data.ts';
 import type { SourceSave, SourceFile, RepositoryFiles, Annotation, Manuscript, Snapshot, Task, TimelineItem, NoteResult, NoteOptions, GitStatus, GitHistory, GitDiff, GitOverview } from '../src/shared.ts';
@@ -378,6 +378,41 @@ test('a shorter PDF projects nearby and wrapped quotes without moving the stored
   assert.deepEqual(saved, opening);
   const reload = createPlaygroundData(storage, 'test', 'paper-hash', pages);
   assert.deepEqual((await reload<Manuscript>(route)).annotations, before.annotations);
+});
+
+test('a note created on the previous PDF while recompiling saves and projects onto the new PDF', async () => {
+  const { api } = setup(), route = base + '/manuscript';
+  await editExample(api, 'main.tex', text => text + '% recompiled');
+  assert.equal((await api<Manuscript>(route)).build.key, 'compiled');
+  // The viewer can hold the previous PDF open while a note card is being edited.
+  const created = await api<Annotation>(base + '/annotations', {
+    ...note, kind: undefined, key: 'paper-hash', page: 0, rect: [0.62, 0.18, 0.75, 0.2], quote: 'one workspace.', comment: 'Keep tight',
+  });
+  assert.equal(created.key, 'compiled');
+  assert.deepEqual(created.rect, [0.6, 0.2, 0.76, 0.22]);
+  await assert.rejects(api(base + '/annotations', { ...note, key: 'unknown-pdf' }), /Invalid note location/);
+});
+
+test('point annotations preserve caret position instead of collapsing to the line midpoint', () => {
+  const line: TextSpan[][] = [[
+    { str: 'alpha', rect: [0.05, 0.2, 0.14, 0.22] },
+    { str: 'beta', rect: [0.45, 0.2, 0.55, 0.22] },
+    { str: 'gamma', rect: [0.85, 0.2, 0.95, 0.22] },
+  ]];
+  const basePoint: Annotation = {
+    id: 'p', projectId, key: 'old', page: 0, kind: 'point',
+    rect: [0.1, 0.21, 0.1, 0.21], quote: '', comment: '', source: null, createdAt: 1,
+  };
+  const left = projectNote({ ...basePoint, rect: [0.09, 0.21, 0.09, 0.21], quote: 'alpha‸ beta gamma' }, 'new', line);
+  const right = projectNote({ ...basePoint, rect: [0.88, 0.21, 0.88, 0.21], quote: 'alpha beta ‸gamma' }, 'new', line);
+  const midWord = projectNote({ ...basePoint, rect: [0.5, 0.21, 0.5, 0.21], quote: 'be‸ta' }, 'new', line);
+  const word = projectNote({ ...basePoint, rect: [0.5, 0.21, 0.5, 0.21], quote: 'beta' }, 'new', line);
+  assert.equal(left.key, 'new');
+  assert.equal(left.rects, undefined);
+  assert.ok(left.rect[0] < 0.35 && left.rect[0] === left.rect[2], `left caret stays left: ${left.rect}`);
+  assert.ok(right.rect[0] > 0.65 && right.rect[0] === right.rect[2], `right caret stays right: ${right.rect}`);
+  assert.ok(Math.abs(midWord.rect[0] - 0.5) < 0.001 && midWord.rect[0] === midWord.rect[2]);
+  assert.ok(Math.abs(word.rect[0] - 0.5) < 0.001 && word.rects === undefined);
 });
 
 for (const action of ['reset in another tab', 'discard'] as const) {
