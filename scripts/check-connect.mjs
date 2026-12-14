@@ -118,6 +118,7 @@ try {
 
     let linked = true;
     let previousHost = true;
+    let removeAttempts = 0;
     let maxTunnelsOverride = variant.limit;
     let switchedTo = undefined;
     let sync = {
@@ -249,8 +250,16 @@ try {
         return route.fulfill({ json: { available: false, link: null, maxTunnelsOverride } });
       }
       if (url.pathname === '/v1/client/environment-links/env_previous' && route.request().method() === 'DELETE') {
+        removeAttempts++;
+        // First fail before revocation. On the older Relay, fail during cleanup on retry.
+        const failure = { status: 500, json: { code: 'internal_error', reason: 'upstream_unavailable' } };
+        if (removeAttempts === 1) return route.fulfill(failure);
         previousHost = false;
-        return route.fulfill({ json: { ok: true } });
+        return route.fulfill(variant.limit === undefined ? failure : { json: { ok: true } });
+      }
+      if (url.pathname === '/v1/environments' && removeAttempts === 1 && variant.limit === undefined) {
+        // An invalid list cannot confirm that the host was removed.
+        return route.fulfill({ json: { environments: [{ environmentId: 'env_other' }] } });
       }
       return route.fulfill({
         json: {
@@ -402,8 +411,19 @@ try {
     await verifyLayout(page, `connect-over-limit-${variant.name}`);
     await page.screenshot({ path: path.join(screenshotsDir, `connect-over-limit-${variant.name}.png`), animations: 'disabled' });
     await previous.getByRole('button', { name: 'Remove' }).click();
-    await previous.getByRole('button', { name: 'Confirm' }).click();
+    const confirmRemoval = previous.getByRole('button', { name: 'Confirm' });
+    await confirmRemoval.click();
+    const removalAlert = page.locator('.settings-dialog').getByRole('alert');
+    await expect(removalAlert).toHaveText('Request failed. Please try again.');
+    await expect(confirmRemoval).toBeEnabled();
+    await expect(overLimit).toBeVisible();
+    await removalAlert.scrollIntoViewIfNeeded();
+    await verifyLayout(page, `connect-remove-error-${variant.name}`);
+    await page.screenshot({ path: path.join(screenshotsDir, `connect-remove-error-${variant.name}.png`), animations: 'disabled' });
+    await confirmRemoval.click();
     await expect(previous).toHaveCount(0);
+    await expect(removalAlert).toHaveCount(0);
+    assert.equal(removeAttempts, 2);
     const quotaMeter = page.getByRole('meter', { name: '2/1 tunnels used' });
     await expect(quotaMeter).toBeVisible();
     await expect(quotaMeter).toHaveAttribute('aria-valuemin', '0');
