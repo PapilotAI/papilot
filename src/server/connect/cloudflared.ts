@@ -40,12 +40,17 @@ const DEFAULT_PROBE_TIMEOUT_MS = 5_000;
 const PROBE_MAX_OUTPUT_BYTES = 64 * 1024;
 
 // Runs in its own detached process group separate from the target so it stays alive
-// across graceful shutdown, wrapper exit, and blocked backend event loops, and SIGKILLs
-// the target's process group immediately if its owner dies (closing stdin fd 0).
+// across graceful shutdown, wrapper exit, and blocked backend event loops. Spawned
+// BEFORE the target process (reading the target PGID on stdin line 1) so the watchdog
+// is already detached before the target can start, and SIGKILLs the target's process
+// group immediately if its owner dies (closing stdin fd 0).
 const POSIX_WATCHDOG_SCRIPT = [
   'trap \'\' TERM INT',
+  'target_pid=',
+  'IFS= read -r target_pid <&0',
+  '[ -n "$target_pid" ] || exit 0',
   'while IFS= read -r _ <&0; do :; done',
-  'kill -KILL "-$1" 2>/dev/null',
+  'kill -KILL "-$target_pid" 2>/dev/null',
 ].join('\n');
 
 // Synchronous POSIX probe helper: stays in the backend's process group (non-detached)
@@ -93,72 +98,82 @@ function finish(result) {
 }
 
 try {
-  probe = spawn(cfg.executablePath, cfg.args, {
-    env: cfg.env,
+  watchdog = spawn(cfg.posixShell, ['-c', cfg.watchdogScript, 'papilot-cloudflared-probe-watchdog'], {
+    env: { PATH: '' },
     detached: true,
-    stdio: ['ignore', 'pipe', 'pipe'],
+    stdio: ['pipe', 'ignore', 'ignore'],
   });
+  watchdog.stdin?.on('error', () => {});
+  watchdog.on('error', error => {
+    if (watchdogStopped) return;
+    watchdogStopped = true;
+    finish({ error: 'Failed to start probe watchdog: ' + error.message });
+  });
+  watchdog.on('exit', () => {
+    if (watchdogStopped) return;
+    watchdogStopped = true;
+    finish({ error: 'Probe watchdog exited unexpectedly' });
+  });
+  watchdog.unref();
 } catch (error) {
-  finish({ error: error instanceof Error ? error.message : String(error) });
+  finish({ error: 'Failed to start probe watchdog: ' + (error instanceof Error ? error.message : String(error)) });
 }
 
-if (probe.pid) {
+if (watchdog && watchdog.pid && watchdog.stdin) {
   try {
-    watchdog = spawn(cfg.posixShell, ['-c', cfg.watchdogScript, 'papilot-cloudflared-probe-watchdog', String(probe.pid)], {
-      env: { PATH: '' },
+    probe = spawn(cfg.executablePath, cfg.args, {
+      env: cfg.env,
       detached: true,
-      stdio: ['pipe', 'ignore', 'ignore'],
+      stdio: ['ignore', 'pipe', 'pipe'],
     });
-    watchdog.stdin?.on('error', () => {});
-    watchdog.on('error', error => {
-      if (watchdogStopped) return;
-      watchdogStopped = true;
-      finish({ error: 'Failed to start probe watchdog: ' + error.message });
-    });
-    watchdog.on('exit', () => {
-      if (watchdogStopped) return;
-      watchdogStopped = true;
-      finish({ error: 'Probe watchdog exited unexpectedly' });
-    });
-    watchdog.unref();
   } catch (error) {
-    finish({ error: 'Failed to start probe watchdog: ' + (error instanceof Error ? error.message : String(error)) });
+    finish({ error: error instanceof Error ? error.message : String(error) });
   }
-}
 
-const onData = chunk => {
-  if (settled) return;
-  totalBytes += chunk.length;
-  if (totalBytes > maxBytes) {
-    finish({ error: 'maxBuffer length exceeded' });
-    return;
+  if (probe && probe.pid) {
+    try {
+      watchdog.stdin.write(String(probe.pid) + '\\n');
+    } catch (error) {
+      finish({ error: 'Failed to register probe with watchdog: ' + (error instanceof Error ? error.message : String(error)) });
+    }
+  } else {
+    stopWatchdog();
   }
-  chunks.push(chunk);
-};
-probe.stdout?.on('data', onData);
-probe.stderr?.on('data', onData);
 
-timer = setTimeout(() => {
-  finish({ error: 'spawnSync ' + cfg.executablePath + ' ETIMEDOUT' });
-}, cfg.timeoutMs);
+  const onData = chunk => {
+    if (settled) return;
+    totalBytes += chunk.length;
+    if (totalBytes > maxBytes) {
+      finish({ error: 'maxBuffer length exceeded' });
+      return;
+    }
+    chunks.push(chunk);
+  };
+  probe.stdout?.on('data', onData);
+  probe.stderr?.on('data', onData);
 
-let exitInfo = null;
-probe.on('error', error => {
-  finish({ error: error.message });
-});
-probe.on('exit', (status, signal) => {
-  exitInfo = { status, signal };
-  // Kill any background children left behind in the probe's process group so stdio closes promptly.
-  if (probe.pid) killGroup(probe.pid);
-});
-probe.on('close', (status, signal) => {
-  const info = exitInfo || { status, signal };
-  finish({
-    status: info.status,
-    signal: info.signal,
-    output: Buffer.concat(chunks).toString('utf8'),
+  timer = setTimeout(() => {
+    finish({ error: 'spawnSync ' + cfg.executablePath + ' ETIMEDOUT' });
+  }, cfg.timeoutMs);
+
+  let exitInfo = null;
+  probe.on('error', error => {
+    finish({ error: error.message });
   });
-});
+  probe.on('exit', (status, signal) => {
+    exitInfo = { status, signal };
+    // Kill any background children left behind in the probe's process group so stdio closes promptly.
+    if (probe.pid) killGroup(probe.pid);
+  });
+  probe.on('close', (status, signal) => {
+    const info = exitInfo || { status, signal };
+    finish({
+      status: info.status,
+      signal: info.signal,
+      output: Buffer.concat(chunks).toString('utf8'),
+    });
+  });
+}
 `;
 
 function inspectBinary(
@@ -628,24 +643,12 @@ export class CloudflaredSupervisor implements TunnelSupervisor {
     this.readyConnections = 0;
     this.protocol = null;
 
-    let child: ChildProcess;
-    try {
-      child = spawnCommand(binary.executablePath, args, {
-        env,
-        detached: process.platform !== 'win32',
-        stdio: ['ignore', 'pipe', 'pipe'],
-        windowsHide: true,
-      });
-    } catch (error) {
-      this.state = 'error';
-      this.lastError = error instanceof Error ? error.message : String(error);
-      return;
-    }
     let watchdog: ChildProcess | null = null;
-    if (process.platform !== 'win32' && child.pid) {
-      const connectorPid = child.pid;
+    let connectorPid = 0;
+    let child: ChildProcess | null = null;
+    if (process.platform !== 'win32') {
       try {
-        watchdog = spawn(this.posixShell, ['-c', POSIX_WATCHDOG_SCRIPT, 'papilot-cloudflared-watchdog', String(connectorPid)], {
+        watchdog = spawn(this.posixShell, ['-c', POSIX_WATCHDOG_SCRIPT, 'papilot-cloudflared-watchdog'], {
           env: { PATH: '' },
           detached: true,
           stdio: ['pipe', 'ignore', 'ignore'],
@@ -656,8 +659,9 @@ export class CloudflaredSupervisor implements TunnelSupervisor {
           if (this.stoppedWatchdogs.has(spawnedWatchdog)) return;
           this.stoppedWatchdogs.add(spawnedWatchdog);
           spawnedWatchdog.stdin?.destroy();
-          if (this.watchdog === spawnedWatchdog) this.watchdog = null;
-          if (this.child === child) {
+          const isCurrentWatchdog = this.watchdog === spawnedWatchdog;
+          if (isCurrentWatchdog) this.watchdog = null;
+          if (isCurrentWatchdog || (child && this.child === child)) {
             this.clearRestartTimer();
             this.child = null;
             this.readyConnections = 0;
@@ -665,7 +669,7 @@ export class CloudflaredSupervisor implements TunnelSupervisor {
             this.state = 'error';
             this.lastError = `Failed to start tunnel watchdog: ${error.message}`;
           }
-          signalPosixProcessGroup(connectorPid, 'SIGKILL');
+          if (connectorPid > 0) signalPosixProcessGroup(connectorPid, 'SIGKILL');
         });
         spawnedWatchdog.on('exit', () => {
           if (this.stoppedWatchdogs.has(spawnedWatchdog)) return;
@@ -674,14 +678,50 @@ export class CloudflaredSupervisor implements TunnelSupervisor {
           if (this.watchdog === spawnedWatchdog) this.watchdog = null;
           // Never leave a detached connector running without its backend-death watchdog:
           // terminate the group so child.on('exit') restarts supervision with backoff.
-          signalPosixProcessGroup(connectorPid, 'SIGKILL');
+          if (connectorPid > 0) signalPosixProcessGroup(connectorPid, 'SIGKILL');
         });
         watchdog.unref();
       } catch (error) {
-        signalPosixProcessGroup(connectorPid, 'SIGKILL');
         this.state = 'error';
         this.lastError = `Failed to start tunnel watchdog: ${error instanceof Error ? error.message : String(error)}`;
         return;
+      }
+      if (!watchdog.pid || !watchdog.stdin) {
+        // spawn() will emit 'error' asynchronously (for example ENOENT); avoid launching
+        // an unsupervised connector while waiting for the error handler.
+        this.watchdog = watchdog;
+        return;
+      }
+    }
+
+    try {
+      child = spawnCommand(binary.executablePath, args, {
+        env,
+        detached: process.platform !== 'win32',
+        stdio: ['ignore', 'pipe', 'pipe'],
+        windowsHide: true,
+      });
+    } catch (error) {
+      this.stopWatchdog(watchdog);
+      this.state = 'error';
+      this.lastError = error instanceof Error ? error.message : String(error);
+      return;
+    }
+    if (watchdog) {
+      if (child.pid && watchdog.stdin) {
+        connectorPid = child.pid;
+        try {
+          watchdog.stdin.write(`${connectorPid}\n`);
+        } catch (error) {
+          this.stopWatchdog(watchdog);
+          signalPosixProcessGroup(connectorPid, 'SIGKILL');
+          this.state = 'error';
+          this.lastError = `Failed to start tunnel watchdog: ${error instanceof Error ? error.message : String(error)}`;
+          return;
+        }
+      } else {
+        this.stopWatchdog(watchdog);
+        watchdog = null;
       }
     }
     this.child = child;
