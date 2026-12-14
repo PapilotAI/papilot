@@ -3921,4 +3921,68 @@ test('Pass 17 regressions: multi-hunk bib refinement, @string macros, and unchan
       `${label}: reordering must not claim surviving Round 1 title change`,
     );
   }
+
+  // Pass 30 Findings 1, 2 & 3: Standalone comments between fields (YAML `#` & BibTeX `%`),
+  // multiline YAML plain and `>-`/`|-` block scalars, and quoted delimiters inside YAML flow
+  // collections (`{value: 'New } Model', short: 'Short'}`) must preserve reorder detection.
+  for (const [label, file, bText, r1Text, r2Text] of [
+    [
+      'yaml-standalone-comment',
+      'refs.yml',
+      "a:\n  type: article\n  title: 'Old Model'\n  # year\n  date: 2021\n",
+      "a:\n  type: article\n  title: 'New Model'\n  # year\n  date: 2021\n",
+      "a:\n  type: article\n  # year\n  date: 2021\n  title: 'New Model'\n",
+    ],
+    [
+      'bib-standalone-comment',
+      'refs.bib',
+      '@article{a,\n  title={Old Model},\n  % year\n  year={2021},\n}\n',
+      '@article{a,\n  title={New Model},\n  % year\n  year={2021},\n}\n',
+      '@article{a,\n  % year\n  year={2021},\n  title={New Model},\n}\n',
+    ],
+    [
+      'yaml-multiline-plain',
+      'refs.yml',
+      'a:\n  type: article\n  title: Old\n    Model\n  date: 2021\n',
+      'a:\n  type: article\n  title: New\n    Model\n  date: 2021\n',
+      'a:\n  type: article\n  date: 2021\n  title: New\n    Model\n',
+    ],
+    [
+      'yaml-folded-block-scalar',
+      'refs.yml',
+      'a:\n  type: article\n  title: >-\n    New Model\n  date: 2020\n',
+      'a:\n  type: article\n  title: >-\n    New Model\n  date: 2021\n',
+      'a:\n  type: article\n  date: 2021\n  title: >-\n    New Model\n',
+    ],
+    [
+      'yaml-quoted-delim-in-flow',
+      'refs.yml',
+      "a:\n  type: article\n  title: {value: 'Old } Model', short: 'Short'} # keep\n  date: 2021\n",
+      "a:\n  type: article\n  title: {value: 'New } Model', short: 'Short'} # keep\n  date: 2021\n",
+      "a:\n  type: article\n  date: 2021\n  title: {value: 'New } Model', short: 'Short'} # keep\n",
+    ],
+  ] as const) {
+    const repo = {
+      changedFiles: () => [file],
+      blobs: (rev: string) => ({ [file]: Buffer.from(rev === 'old' ? bText : r2Text) }),
+    } as unknown as Parameters<typeof diffUnits>[0];
+    const units = diffUnits(repo, 'old', 'new');
+    const round2: NoteRound = { round: 2, before: `p30-${label}-1`, after: `p30-${label}-2`, units, sections: [], loose: units.map(u => ({ kind: 'change', units: [u.id] })) };
+    const worker = declaredLinksFromDiff(1, { [file]: r1Text }, { [file]: r2Text })[0]?.edits ?? [];
+    assert.deepEqual(worker, [], `${label}: reordering must emit zero worker edits`);
+    assert.deepEqual(
+      [...matchDeclaredEdits(
+        worker,
+        round2,
+        new Map([[file, r2Text]]),
+        {
+          baselineFiles: new Map([[file, bText]]),
+          turnInputFiles: new Map([[file, r1Text]]),
+          shiftedInputFiles: new Set([file]),
+        },
+      )],
+      [],
+      `${label}: reordering must not claim surviving Round 1 change`,
+    );
+  }
 });

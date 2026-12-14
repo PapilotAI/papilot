@@ -317,6 +317,37 @@ function tokenizeBibChunks(text: string): BibChunk[] {
     }
     return text.length;
   };
+  const scanYamlFlow = (pos: number, open: string, close: string): number => {
+    let depth = 0;
+    for (let k = pos; k < text.length; k++) {
+      if (text[k] === '"') { k = scanYamlDoubleQuoted(k) - 1; continue; }
+      if (text[k] === "'") { k = scanSingleQuoted(k) - 1; continue; }
+      if (text[k] === open) depth++;
+      else if (text[k] === close && --depth === 0) return k + 1;
+    }
+    return text.length;
+  };
+  const consumeIndentedLines = (pos: number, baseIndent: number): number => {
+    let cur = pos;
+    let lastContentEnd = pos;
+    while (cur < text.length) {
+      const nl = text[cur] === '\r' && text[cur + 1] === '\n' ? 2 : text[cur] === '\n' || text[cur] === '\r' ? 1 : 0;
+      if (!nl) break;
+      const nextLine = cur + nl;
+      let nextEnd = nextLine;
+      while (nextEnd < text.length && text[nextEnd] !== '\n' && text[nextEnd] !== '\r') nextEnd++;
+      const lineText = text.slice(nextLine, nextEnd);
+      if (/^[ \t]*$/.test(lineText)) {
+        cur = nextEnd;
+        continue;
+      }
+      const lineIndent = lineText.match(/^[ \t]*/)![0].length;
+      if (lineIndent <= baseIndent) break;
+      lastContentEnd = nextEnd;
+      cur = nextEnd;
+    }
+    return lastContentEnd;
+  };
   while (i < text.length) {
     if (/\s/.test(text[i])) {
       let j = i + 1;
@@ -372,32 +403,15 @@ function tokenizeBibChunks(text: string): BibChunk[] {
           if (atNewline) {
             // Multiline YAML block value (e.g. `author:\n    - Alice`): consume all
             // following lines indented strictly more than this field's line.
-            let cur = j;
-            let lastContentEnd = j;
-            while (cur < text.length) {
-              const nl = text[cur] === '\r' && text[cur + 1] === '\n' ? 2 : text[cur] === '\n' || text[cur] === '\r' ? 1 : 0;
-              if (!nl) break;
-              const nextLine = cur + nl;
-              let nextEnd = nextLine;
-              while (nextEnd < text.length && text[nextEnd] !== '\n' && text[nextEnd] !== '\r') nextEnd++;
-              const lineText = text.slice(nextLine, nextEnd);
-              if (/^[ \t]*$/.test(lineText)) {
-                cur = nextEnd;
-                continue;
-              }
-              const lineIndent = lineText.match(/^[ \t]*/)![0].length;
-              if (lineIndent <= indent) break;
-              lastContentEnd = nextEnd;
-              cur = nextEnd;
-            }
+            const lastContentEnd = consumeIndentedLines(j, indent);
             if (lastContentEnd > j) {
               out.push({ text: text.slice(i, lastContentEnd), start: i, end: lastContentEnd, field: yamlMatch[1].toLowerCase() });
               i = lastContentEnd;
               continue;
             }
           } else if (yamlMatch[2].length > 1) {
-            if (text[j] === '{') j = scanBalanced(j, '{', '}');
-            else if (text[j] === '[') j = scanBalanced(j, '[', ']');
+            if (text[j] === '{') j = scanYamlFlow(j, '{', '}');
+            else if (text[j] === '[') j = scanYamlFlow(j, '[', ']');
             else if (text[j] === '"') j = scanYamlDoubleQuoted(j);
             else if (text[j] === "'") j = scanSingleQuoted(j);
             else if (isLineLeading && flowDepth === 0) {
@@ -410,13 +424,15 @@ function tokenizeBibChunks(text: string): BibChunk[] {
               while (j > i + yamlMatch[0].length && (text[j - 1] === ' ' || text[j - 1] === '\t')) j--;
             }
             if (isLineLeading && flowDepth === 0) {
-              // Include trailing inline `# comment` on block-style YAML field lines so
-              // moving `title: 'New Model' # keep` keeps the comment attached to the field.
+              // Include trailing inline `# comment` and any more-indented continuation lines
+              // (e.g. plain multiline scalars `title: New\n    Model`, `>-`/`|-` block scalars).
               const trail = /^[ \t]*#[^\r\n]*/.exec(text.slice(j));
-              if (trail) {
-                j += trail[0].length;
-                while (j > i + yamlMatch[0].length && (text[j - 1] === ' ' || text[j - 1] === '\t')) j--;
-              }
+              if (trail) j += trail[0].length;
+              let lineEnd = j;
+              while (lineEnd < text.length && (text[lineEnd] === ' ' || text[lineEnd] === '\t')) lineEnd++;
+              const continued = consumeIndentedLines(lineEnd, indent);
+              if (continued > lineEnd) j = continued;
+              while (j > i + yamlMatch[0].length && (text[j - 1] === ' ' || text[j - 1] === '\t')) j--;
             }
             if (j > i + yamlMatch[0].length) {
               out.push({ text: text.slice(i, j), start: i, end: j, field: yamlMatch[1].toLowerCase() });
@@ -486,24 +502,61 @@ export function bibTokenEdits(prev: string, next: string): Op[] {
   if (!matchedLeft.size) return wordPunctEdits(prev, next);
   const out: Op[] = [];
   // When fields were reordered (more name-matched pairs exist than order-preserving LCS
-  // can align) AND every non-punctuation character in the body is covered by parsed fields,
-  // diff each shared field by name independently so unchanged moved fields emit no spurious
-  // edits while unparsed syntax is never silently dropped.
-  const residualOnlyPunct = (text: string, fields: BibChunk[]) => {
+  // can align) AND every non-punctuation residual between/after fields is pure comment lines
+  // (`# ...` or `% ...`), diff shared fields by name and standalone comment gaps separately
+  // so unchanged moved fields and comments emit no spurious edits while unparsed syntax is
+  // never silently dropped.
+  const commentGapsOf = (text: string, fields: BibChunk[]): { text: string; start: number; end: number }[] | null => {
+    const gaps: { text: string; start: number; end: number }[] = [];
+    const inspect = (start: number, end: number): boolean => {
+      const slice = text.slice(start, end);
+      if (!/[^\s,})]/u.test(slice)) return true;
+      const lines = slice.split(/\r?\n/);
+      for (const line of lines) {
+        const trimmed = line.trim();
+        if (!trimmed || /^[,\s})]+$/.test(trimmed)) continue;
+        if (!trimmed.startsWith('#') && !trimmed.startsWith('%')) return false;
+      }
+      const commentOnly = lines.map(l => l.trim()).filter(l => l.startsWith('#') || l.startsWith('%')).join('\n');
+      if (commentOnly) gaps.push({ text: commentOnly, start, end });
+      return true;
+    };
     let pos = fields[0].start;
     for (const f of fields) {
-      if (/[^\s,})]/u.test(text.slice(pos, f.start))) return false;
+      if (!inspect(pos, f.start)) return null;
       pos = f.end;
     }
-    return !/[^\s,})]/u.test(text.slice(pos));
+    if (!inspect(pos, text.length)) return null;
+    return gaps;
   };
-  if (matchedLeft.size > orderedPairs.length && residualOnlyPunct(prev, lFields) && residualOnlyPunct(next, rFields)) {
-    const lHead = prev.slice(0, lFields[0].start), rHead = next.slice(0, rFields[0].start);
-    if (lHead !== rHead) {
-      for (const [t, sa, sb, sx, sy] of wordPunctEdits(lHead, rHead)) {
+  const splitHeadComments = (head: string): { core: string; gaps: { text: string; start: number; end: number }[] } => {
+    const gaps: { text: string; start: number; end: number }[] = [];
+    const lines = head.match(/[^\n]*\n|[^\n]+$/g) ?? [];
+    let off = 0;
+    const coreLines: string[] = [];
+    for (const line of lines) {
+      const trimmed = line.trim();
+      if (trimmed.startsWith('#') || trimmed.startsWith('%')) {
+        gaps.push({ text: trimmed, start: off, end: off + line.length });
+      } else {
+        coreLines.push(line);
+      }
+      off += line.length;
+    }
+    return { core: coreLines.join('').trimEnd(), gaps };
+  };
+  const lHeadInfo = matchedLeft.size > orderedPairs.length ? splitHeadComments(prev.slice(0, lFields[0].start)) : null;
+  const rHeadInfo = lHeadInfo ? splitHeadComments(next.slice(0, rFields[0].start)) : null;
+  const lCommentGaps = lHeadInfo ? commentGapsOf(prev, lFields) : null;
+  const rCommentGaps = lCommentGaps !== null && rHeadInfo ? commentGapsOf(next, rFields) : null;
+  if (matchedLeft.size > orderedPairs.length && lHeadInfo && rHeadInfo && lCommentGaps !== null && rCommentGaps !== null) {
+    if (lHeadInfo.core !== rHeadInfo.core) {
+      for (const [t, sa, sb, sx, sy] of wordPunctEdits(lHeadInfo.core, rHeadInfo.core)) {
         out.push([t, sa, sb, sx, sy]);
       }
     }
+    const allLComments = [...lHeadInfo.gaps, ...lCommentGaps];
+    const allRComments = [...rHeadInfo.gaps, ...rCommentGaps];
     for (let idx = 0; idx < lFields.length; idx++) {
       const lf = lFields[idx];
       const rf = matchedLeft.get(lf);
@@ -528,6 +581,21 @@ export function bibTokenEdits(prev: string, next: string): Op[] {
       const nextMatched = rFields.slice(idx + 1).find(f => matchedRight.has(f));
       const la = prevMatched ? lByRight(prevMatched)!.end : nextMatched ? lByRight(nextMatched)!.start : lFields[0].start;
       out.push(['insert', la, la, rf.start, rf.end]);
+    }
+    for (const [gtag, gi1, gi2, gj1, gj2] of opcodes(allLComments.map(g => g.text), allRComments.map(g => g.text))) {
+      if (gtag === 'equal') continue;
+      const pairs = Math.min(gi2 - gi1, gj2 - gj1);
+      for (let k = 0; k < pairs; k++) {
+        out.push(['replace', allLComments[gi1 + k].start, allLComments[gi1 + k].end, allRComments[gj1 + k].start, allRComments[gj1 + k].end]);
+      }
+      for (let k = gi1 + pairs; k < gi2; k++) {
+        const na = gj2 < allRComments.length ? allRComments[gj2].start : next.length;
+        out.push(['delete', allLComments[k].start, allLComments[k].end, na, na]);
+      }
+      for (let k = gj1 + pairs; k < gj2; k++) {
+        const oa = gi2 < allLComments.length ? allLComments[gi2].start : prev.length;
+        out.push(['insert', oa, oa, allRComments[k].start, allRComments[k].end]);
+      }
     }
     out.sort((a, b) => a[1] - b[1] || a[3] - b[3]);
     return out;
@@ -588,9 +656,15 @@ export function refineBibReplaceOp(file: string, oldSlice: string, newSlice: str
   };
   // Use physical entry line ranges only (excluding `@string` macro dependency lines)
   // so macro-dependent entries partition cleanly in document order.
-  const physicalEntries = (text: string) => /\.(?:bib|ya?ml)$/i.test(file)
-    ? parseBibliography(text, file).map(e => ({ key: e.key, start: e.lines[0] - 1, end: e.lines[1] }))
-    : [];
+  const physicalEntries = (text: string) => {
+    if (!/\.(?:bib|ya?ml)$/i.test(file)) return [];
+    const lineCount = split(text).length;
+    return parseBibliography(text, file).map(e => ({
+      key: e.key,
+      start: Math.max(0, Math.min(e.lines[0] - 1, lineCount)),
+      end: Math.max(0, Math.min(e.lines[1], lineCount)),
+    }));
+  };
   const oldEntries = physicalEntries(oldSlice);
   const newEntries = physicalEntries(newSlice);
   const oldKeys = oldEntries.map(e => e.key);
