@@ -1,13 +1,59 @@
 import { execFile } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { promisify } from 'node:util';
 import type { DeclaredNoteLinkEdit, NoteChange, NoteResult, NoteSummary, PreparedNoteOptions, Run, Task, TimelineItem } from '../shared.ts';
 import { noteAnchor, readNotesInstructions } from '../notes.ts';
+import { opcodes } from '../../engine/src/core/diff.ts';
 import { textEdits } from '../../engine/src/core/text-edits.ts';
 import { taskRoute, type ReviewClient } from './review.ts';
 import type { Op } from '../../engine/src/types.ts';
 
 const execFileAsync = promisify(execFile);
-const isBibUnit = (unit: Pick<NoteUnit, 'file'>) => /\.(?:bib|ya?ml)$/i.test(unit.file);
+const isBibFile = (file: string) => /\.(?:bib|ya?ml)$/i.test(file);
+const isBibUnit = (unit: Pick<NoteUnit, 'file'>) => isBibFile(unit.file);
+
+function lineOffsetsOf(text: string): number[] {
+  const lines = text.match(/[^\n]*\n|[^\n]+$/g) ?? [];
+  const offsets = [0];
+  for (const line of lines) offsets.push(offsets.at(-1)! + line.length);
+  return offsets;
+}
+
+function lineDiffOps(prev: string, next: string): Op[] {
+  const split = (s: string) => s.match(/[^\n]*\n|[^\n]+$/g) ?? [];
+  const left = split(prev), right = split(next);
+  const l = lineOffsetsOf(prev), r = lineOffsetsOf(next);
+  return opcodes(left, right)
+    .filter(([tag]) => tag !== 'equal')
+    .map(([tag, i, j, x, y]): Op => [tag, l[i], l[j], r[x], r[y]]);
+}
+
+function unitSpanInFullFile(unit: NoteUnit, text: string, side: 'new' | 'old', lineOffsets: number[]): [number, number] | null {
+  const expected = side === 'new' ? unit.new_text : unit.old_text;
+  if (unit.text_ops?.length) {
+    const first = side === 'new' ? unit.text_ops[0][3] : unit.text_ops[0][1];
+    const last = side === 'new' ? unit.text_ops.at(-1)![4] : unit.text_ops.at(-1)![2];
+    const ok = first >= 0 && last >= first && last <= text.length
+      && (unit.truncated ? text.slice(first, first + expected.length) === expected : text.slice(first, last) === expected);
+    return ok ? [first, last] : null;
+  }
+  let first: number, last: number;
+  if (unit.ops?.length) {
+    const lineA = side === 'new' ? unit.ops[0][3] : unit.ops[0][1];
+    const lineB = side === 'new' ? unit.ops.at(-1)![4] : unit.ops.at(-1)![2];
+    if (lineA < 0 || lineB < lineA || lineB >= lineOffsets.length) return null;
+    first = lineOffsets[lineA];
+    last = lineOffsets[lineB];
+  } else {
+    const startLine = side === 'new' ? unit.new_start : unit.old_start;
+    if (!startLine || startLine < 1 || startLine - 1 >= lineOffsets.length) return null;
+    first = lineOffsets[startLine - 1];
+    last = first + expected.length;
+  }
+  const ok = first >= 0 && last >= first && last <= text.length
+    && (unit.truncated ? text.slice(first, first + expected.length) === expected : text.slice(first, last) === expected);
+  return ok ? [first, last] : null;
+}
 
 // Only the fields needed to trace notes; the review engine owns the full format.
 export interface NoteRound {
@@ -29,12 +75,14 @@ interface NoteUnit {
   old_start: number;
   old_end: number;
   new_start?: number;
+  new_end?: number;
   old_text: string;
   new_text: string;
   truncated?: boolean;
   whole_file?: boolean;
   kind?: string;
   formattingFor?: string;
+  ops?: Op[];
   text_ops?: Op[];
   old_context?: NoteContext;
   new_context?: NoteContext;
@@ -512,27 +560,27 @@ function snippetOccurrences(
   };
   const contextGroups = new Map<string, { baseStart: number; text: string; members: { id: string; span: [number, number] }[] }>();
   const contextless: NoteUnit[] = [];
-  if (side === 'new' && fullFileText !== undefined && fileUnits.some(unit => Boolean(unit.text_ops?.length))) {
-    // When the complete proposed file is available, scan it as one full-file group
-    // so distant unchanged occurrences beyond the 2,000-character review excerpt
-    // still trigger ambiguity detection.
+  if (fullFileText !== undefined) {
+    // When the complete file blob is available, project both character-range (`text_ops`)
+    // and line-based (`ops` / `new_start`, e.g. `.bib`) units onto it as a single
+    // full-file group so distant unchanged duplicates still trigger ambiguity detection
+    // and unique bibliography entry headers project cleanly onto their changed field.
+    const lineOffsets = lineOffsetsOf(fullFileText);
     const members: { id: string; span: [number, number] }[] = [];
+    let mappedAny = false;
     for (const unit of fileUnits) {
       if (!candidateIds.has(unit.id)) continue;
-      const ops = unit.text_ops;
-      if (ops?.length) {
-        const first = ops[0][3], last = ops.at(-1)![4];
-        const matchesText = unit.truncated
-          ? fullFileText.slice(first, first + unit.new_text.length) === unit.new_text
-          : fullFileText.slice(first, last) === unit.new_text;
-        if (first >= 0 && last > first && last <= fullFileText.length && matchesText) {
-          members.push({ id: unit.id, span: [first, last] });
-          continue;
-        }
+      const span = unitSpanInFullFile(unit, fullFileText, side, lineOffsets);
+      if (span && span[1] > span[0]) {
+        members.push({ id: unit.id, span });
+        mappedAny = true;
+      } else {
+        contextless.push(unit);
       }
-      contextless.push(unit);
     }
-    contextGroups.set(`0\0${fullFileText}`, { baseStart: 0, text: fullFileText, members });
+    if (mappedAny || fileUnits.some(unit => unitSpanInFullFile(unit, fullFileText, side, lineOffsets) !== null)) {
+      contextGroups.set(`0\0${fullFileText}`, { baseStart: 0, text: fullFileText, members });
+    }
   } else {
     for (const unit of fileUnits) {
       const ctx = contextOf(unit);
@@ -634,10 +682,57 @@ function isUnambiguousMatch(ids: string[], occurrences: Set<string>[]): boolean 
   return occurrences.length === 1 && ids.every(id => occurrences[0].has(id));
 }
 
+/** Verify an ordinary `removed` snippet against the turn's actual input file (`prevFile`)
+ *  and project the turn's diff (`prevFile -> nextFile`) onto cumulative review units in
+ *  `pool`, preventing reverted edits from claiming an earlier pending deletion elsewhere. */
+function projectTurnRemoved(
+  pool: NoteUnit[],
+  file: string,
+  snippet: string,
+  prevFile: string,
+  nextFile: string,
+): SnippetMatches {
+  const trimmed = snippet.trim();
+  if (!trimmed) return { ids: [], occurrences: [] };
+  let rStart = -1, rEnd = -1;
+  const first = prevFile.indexOf(trimmed);
+  if (first >= 0) {
+    if (prevFile.indexOf(trimmed, first + 1) >= 0) return { ids: [], occurrences: [] };
+    rStart = first;
+    rEnd = first + trimmed.length;
+  } else {
+    const norm = normalize(trimmed);
+    if (norm.length < 4) return { ids: [], occurrences: [] };
+    const indexed = normalizedIndex(prevFile);
+    const nFirst = indexed.normalized.indexOf(norm);
+    if (nFirst < 0 || indexed.normalized.indexOf(norm, nFirst + 1) >= 0) return { ids: [], occurrences: [] };
+    rStart = indexed.starts[nFirst];
+    rEnd = indexed.ends[nFirst + norm.length - 1];
+  }
+  const turnOps = isBibFile(file) ? lineDiffOps(prevFile, nextFile) : textEdits(prevFile, nextFile);
+  const removedOps = turnOps.filter(([, a, b]) => rangesOverlap(a, b, rStart, rEnd));
+  if (!removedOps.length) return { ids: [], occurrences: [] };
+  const nextLineOffsets = lineOffsetsOf(nextFile);
+  const hitSet = new Set<string>();
+  for (const unit of pool) {
+    const span = unitSpanInFullFile(unit, nextFile, 'new', nextLineOffsets);
+    if (!span) continue;
+    if (removedOps.some(([, , , x, y]) => rangesOverlap(x, y, span[0], span[1]))) hitSet.add(unit.id);
+  }
+  return hitSet.size ? { ids: [...hitSet], occurrences: [hitSet] } : { ids: [], occurrences: [] };
+}
+
+export interface DeclaredEditTurnContext {
+  baselineFiles?: ReadonlyMap<string, string>;
+  turnInputFiles?: ReadonlyMap<string, string>;
+  shiftedInputFiles?: ReadonlySet<string>;
+}
+
 export function matchDeclaredEdits(
   edits: DeclaredNoteLinkEdit[] | undefined,
   detail: NoteRound,
   proposedFiles?: ReadonlyMap<string, string>,
+  turnContext?: DeclaredEditTurnContext,
 ): Set<string> {
   const matched = new Set<string>();
   if (!edits?.length) return matched;
@@ -645,11 +740,16 @@ export function matchDeclaredEdits(
   for (const edit of edits) {
     const inFile = changed.filter(unit => unit.file === edit.file);
     if (!inFile.length) continue;
+    const baseFileText = turnContext?.baselineFiles?.get(edit.file);
     // Require a valid, positively matched baseline hash whenever applying `oldRange`
     // (or trusting worker-generated `removed` text) so neither missing/malformed hashes,
     // shifted text baselines, nor context-less `.bib` baselines can mis-attribute edits.
-    const hasMatchingBaseHash = Boolean(edit.baseHash && inFile.some(unit => unit.old_context?.source_hash === edit.baseHash));
-    const canUseRemoved = !edit.baseHash || hasMatchingBaseHash;
+    const hasMatchingBaseHash = Boolean(edit.baseHash && (
+      inFile.some(unit => unit.old_context?.source_hash === edit.baseHash)
+      || (baseFileText !== undefined && createHash('sha256').update(baseFileText, 'utf8').digest('hex') === edit.baseHash)
+    ));
+    const inputShifted = !edit.baseHash && Boolean(turnContext?.shiftedInputFiles?.has(edit.file));
+    const canUseBaselineRemoved = (!edit.baseHash && !inputShifted) || hasMatchingBaseHash;
     let pool = inFile;
     const usedOldRange = Boolean(edit.oldRange && hasMatchingBaseHash && inFile.some(unit => unit.text_ops?.length));
     if (usedOldRange) {
@@ -661,7 +761,17 @@ export function matchDeclaredEdits(
     const allowReverse = !edit.baseHash;
     const fullFileText = proposedFiles?.get(edit.file);
     const rawNew = edit.text ? snippetOccurrences(pool, edit.text, 'new', inFile, edit.textSpan, allowReverse, fullFileText) : { ids: [], occurrences: [] };
-    const rawOld = edit.removed && canUseRemoved ? snippetOccurrences(pool, edit.removed, 'old', inFile, edit.removedSpan, allowReverse) : { ids: [], occurrences: [] };
+    let rawOld: SnippetMatches = { ids: [], occurrences: [] };
+    if (edit.removed) {
+      if (canUseBaselineRemoved) {
+        rawOld = snippetOccurrences(pool, edit.removed, 'old', inFile, edit.removedSpan, allowReverse, baseFileText);
+      } else if (inputShifted) {
+        const turnPrev = turnContext?.turnInputFiles?.get(edit.file);
+        if (turnPrev !== undefined && fullFileText !== undefined) {
+          rawOld = projectTurnRemoved(pool, edit.file, edit.removed, turnPrev, fullFileText);
+        }
+      }
+    }
     let picked: string[] = [];
     if (rawNew.ids.length && rawOld.ids.length) {
       const oldSet = new Set(rawOld.ids);
@@ -834,11 +944,34 @@ function canProjectFind(find: string, replace: string, matchedSpans: [number, nu
   return true;
 }
 
+/** Mirror `parseNoteOptions` final-save checks so an option that saving will discard
+ *  (e.g. a projected unit edit exceeding 20,000 characters, invalid metadata, or a
+ *  no-op identical to the proposal) cannot expand note membership. */
+function validProjectedOption(
+  option: PreparedNoteOptions['options'][number],
+  projected: { unit: string; text: string; before?: number; after?: number }[],
+  units: NoteRound['units'],
+): boolean {
+  if (typeof option.label !== 'string' || !option.label.trim() || option.label.length > 80) return false;
+  if (typeof option.reason !== 'string' || !option.reason.trim() || option.reason.length > 180 || option.reason.includes('\0')) return false;
+  if (projected.length !== units.length) return false;
+  const byId = new Map(units.map(unit => [unit.id, unit]));
+  const validSpan = (n: number | undefined) => n === undefined || (Number.isInteger(n) && n >= 0 && n <= 20000);
+  let differs = false;
+  for (const edit of projected) {
+    if (typeof edit.text !== 'string' || edit.text.includes('\0') || edit.text.length > 20000 || !validSpan(edit.before) || !validSpan(edit.after)) return false;
+    const unit = byId.get(edit.unit);
+    if (!unit) return false;
+    if (Boolean(edit.before || edit.after) || edit.text !== unit.new_text) differs = true;
+  }
+  return differs;
+}
+
 /** Match prepared note option edits by locating the complete `find` string uniquely
  *  in the proposed source and projecting only the varied offsets onto units, skipping
  *  any option that modifies text outside its matched units or fails `preparedOptionEdits`
- *  validation (exact file paths, unique `find` including no-ops, and full-file checks
- *  when `proposedFiles` is available). */
+ *  / `parseNoteOptions` validation (exact file paths, unique `find` including no-ops,
+ *  projected length limits, and full-file checks when `proposedFiles` is available). */
 export function matchOptionEdits(
   options: PreparedNoteOptions[] | undefined,
   noteNumber: number,
@@ -850,18 +983,22 @@ export function matchOptionEdits(
   const entry = options?.find(item => item.note === noteNumber);
   if (!entry?.options?.length) return matched;
   const changed = detail.units.filter(unit => unit.old_text !== unit.new_text);
+  const changedById = new Map(changed.map(unit => [unit.id, unit]));
   for (const option of entry.options) {
     if (!option.edits?.length) continue;
+    if (typeof option.label !== 'string' || !option.label.trim() || option.label.length > 80) continue;
+    if (typeof option.reason !== 'string' || !option.reason.trim() || option.reason.length > 180 || option.reason.includes('\0')) continue;
     const optionMatched = new Set<string>();
     const allowSpanExpansion = Boolean(option.meta);
     const filePatches = new Map<string, [number, number][]>();
+    const excerptDeltaByUnit = new Map<string, number>();
     let optionValid = true;
     for (const edit of option.edits) {
       // Match `preparedOptionEdits` exact file-path lookup (do not normalize `./` prefixes).
       const file = typeof edit.file === 'string' ? edit.file : '';
       const find = typeof edit.find === 'string' ? edit.find : '';
       const replace = typeof edit.replace === 'string' ? edit.replace : '';
-      if (!file || !find.trim()) { optionValid = false; break; }
+      if (!file || !find.trim() || replace.includes('\0')) { optionValid = false; break; }
       const inFile = changed.filter(unit => unit.file === file);
       if (!inFile.length) { optionValid = false; break; }
       const diffs = textEdits(find, replace);
@@ -939,7 +1076,14 @@ export function matchOptionEdits(
           const collides = [...relMembers.entries()].some(([id, [ox, oy]]) => !editMatchedIds.has(id) && rangesOverlap(minStart, maxEnd, ox, oy));
           if (crossesPara || collides) { optionValid = false; break; }
         }
-        for (const [id] of editMatched) optionMatched.add(id);
+        for (const [id, span] of editMatched) {
+          optionMatched.add(id);
+          let delta = excerptDeltaByUnit.get(id) ?? 0;
+          for (const [, a, b, x, y] of diffs) {
+            if (rangesOverlap(a, b, span[0], span[1])) delta += (y - x) - (b - a);
+          }
+          excerptDeltaByUnit.set(id, delta);
+        }
         continue;
       }
       if (hitsByFilePos.size === 0 && contextless.length) {
@@ -965,7 +1109,9 @@ export function matchOptionEdits(
     // only loads files from `context.units`.
     if (!option.edits.every(edit => typeof edit.file === 'string' && candidateFileSet.has(edit.file))) continue;
     // When full proposed source blobs are available, run the exact `preparedOptionEdits`
-    // validator on the candidate units' file set so no unprojectable option can ever expand note membership.
+    // + `parseNoteOptions` final-save checks on the candidate units' file set so no
+    // unprojectable or oversized (>20,000 char) option can ever expand note membership.
+    let validatedWithFullFiles = false;
     if (proposedFiles?.size) {
       const candidateFiles = new Map<string, string>();
       for (const file of candidateFileSet) {
@@ -974,11 +1120,21 @@ export function matchOptionEdits(
       }
       if (candidateFiles.size === candidateFileSet.size) {
         try {
-          preparedOptionEdits(option, candidateUnits, candidateFiles, changed);
+          const projected = preparedOptionEdits(option, candidateUnits, candidateFiles, changed);
+          if (!validProjectedOption(option, projected, candidateUnits)) continue;
+          validatedWithFullFiles = true;
         } catch {
           continue;
         }
       }
+    }
+    if (!validatedWithFullFiles) {
+      let oversized = false;
+      for (const [id, delta] of excerptDeltaByUnit) {
+        const unit = changedById.get(id);
+        if (unit && unit.new_text.length + delta > 20000) { oversized = true; break; }
+      }
+      if (oversized) continue;
     }
     if (existingIds?.size) {
       for (const id of optionMatched) {
@@ -1013,6 +1169,7 @@ export function matchNoteChanges(
   continued?: Set<string>,
   declaredEdits?: DeclaredNoteLinkEdit[],
   proposedFiles?: ReadonlyMap<string, string>,
+  turnContext?: DeclaredEditTurnContext,
 ): NoteChange[] {
   const anchor = noteAnchor(note), quote = normalize(note.quote);
   const units = new Map(detail.units.map(unit => [unit.id, unit]));
@@ -1048,7 +1205,7 @@ export function matchNoteChanges(
   const heuristic = ambiguousSource || matches.some(match => match.match === 'source') || (quote.length < 8 && matches.filter(match => match.match === 'quote').length > 1)
     ? matches.filter(match => match.match === 'source') : matches;
   if (!declaredEdits?.length) return heuristic;
-  const declaredIds = matchDeclaredEdits(declaredEdits, detail, proposedFiles);
+  const declaredIds = matchDeclaredEdits(declaredEdits, detail, proposedFiles, turnContext);
   if (!declaredIds.size) return heuristic;
   const byStop = new Map(heuristic.map(change => [change.stop, change]));
   const combined: NoteChange[] = [];
@@ -1070,10 +1227,22 @@ export function matchNoteChanges(
 }
 
 /** Verify that two units sharing a unique version hash refer to the same source
- *  location when their baseline file has not changed (preventing identical
- *  blank-line-delimited paragraphs from transferring a note across lines). */
-export function sameCarriedUnit(previous: NoteRound['units'][number], next: NoteRound['units'][number], sameBase = false): boolean {
+ *  location. Uses the engine's translated `continued_ranges` when the baseline
+ *  changed, and exact original offsets when the baseline file has not changed. */
+export function sameCarriedUnit(
+  previous: NoteRound['units'][number],
+  next: NoteRound['units'][number],
+  sameBase = false,
+  translatedAvailable = false,
+): boolean {
   if (previous.file !== next.file) return false;
+  if (previous.continued_ranges?.length && next.text_ops?.length) {
+    return previous.continued_ranges.length === next.text_ops.length
+      && previous.continued_ranges.every(([a, b], i) => next.text_ops![i][1] === a && next.text_ops![i][2] === b);
+  }
+  if (translatedAvailable && previous.text_ops?.length && next.text_ops?.length && !previous.continued_ranges) {
+    return false;
+  }
   const sameSource = sameBase || Boolean(previous.old_context?.source_hash && previous.old_context.source_hash === next.old_context?.source_hash);
   if (!sameSource) return true;
   if (previous.text_ops?.length && next.text_ops?.length) {
@@ -1206,10 +1375,12 @@ export async function taskNoteResults(task: Task, items: TimelineItem[], runs: R
     const run = byId.get(result.itemId);
     const explicitEdits = run?.noteLinks?.find(entry => entry.note === result.index + 1)?.edits;
     const noteEntry = run?.noteOptions?.find(entry => entry.note === result.index + 1);
-    const canReadBlobs = Boolean(task.worktree && detail.after && /^[a-f0-9]{40,64}$/.test(detail.after));
+    const canReadAfterBlobs = Boolean(task.worktree && detail.after && /^[a-f0-9]{40,64}$/.test(detail.after));
+    const canReadBeforeBlobs = Boolean(task.worktree && detail.before && /^[a-f0-9]{40,64}$/.test(detail.before));
     const roundFiles = new Set(detail.units.filter(unit => unit.old_text !== unit.new_text).map(unit => unit.file));
     let proposedFiles: Map<string, string> | undefined;
-    if (canReadBlobs && (explicitEdits?.length || noteEntry?.options?.length)) {
+    let turnContext: DeclaredEditTurnContext | undefined;
+    if (canReadAfterBlobs && (explicitEdits?.length || noteEntry?.options?.length)) {
       const needed = new Set<string>();
       for (const edit of explicitEdits || []) {
         if (typeof edit.file === 'string' && roundFiles.has(edit.file)) needed.add(edit.file);
@@ -1228,12 +1399,55 @@ export async function taskNoteResults(task: Task, items: TimelineItem[], runs: R
         if (loaded.size) proposedFiles = loaded;
       }
     }
-    result.changes = matchNoteChanges(result.note, detail, decisions, continued, explicitEdits, proposedFiles);
+    if (explicitEdits?.some(edit => Boolean(edit.removed) && roundFiles.has(edit.file))) {
+      const removedFiles = new Set(explicitEdits.filter(edit => Boolean(edit.removed) && roundFiles.has(edit.file)).map(edit => edit.file));
+      const ordinaryRemovedFiles = new Set(explicitEdits.filter(edit => Boolean(edit.removed) && !edit.baseHash && roundFiles.has(edit.file)).map(edit => edit.file));
+      const baselineFiles = new Map<string, string>();
+      if (canReadBeforeBlobs) {
+        await Promise.all([...removedFiles].map(async file => {
+          const content = await readProposedBlob(detail.before!, file);
+          if (content !== null) baselineFiles.set(file, content);
+        }));
+      }
+      const turnInputFiles = new Map<string, string>();
+      const shiftedInputFiles = new Set<string>();
+      if (origin > 1 && ordinaryRemovedFiles.size) {
+        let prevDetail: NoteRound | null = null;
+        try { prevDetail = await readRound(client, task, origin - 1); } catch { prevDetail = null; }
+        const canReadPrevAfter = Boolean(task.worktree && prevDetail?.after && /^[a-f0-9]{40,64}$/.test(prevDetail.after));
+        await Promise.all([...ordinaryRemovedFiles].map(async file => {
+          if (!prevDetail || prevDetail.round !== origin - 1 || !Array.isArray(prevDetail.units)) {
+            shiftedInputFiles.add(file);
+            return;
+          }
+          if (prevDetail.after && detail.before && prevDetail.after === detail.before) return;
+          if (canReadPrevAfter) {
+            const prevBlob = await readProposedBlob(prevDetail.after!, file);
+            const baseBlob = baselineFiles.get(file);
+            if (prevBlob !== null && baseBlob !== undefined && prevBlob === baseBlob) return;
+            shiftedInputFiles.add(file);
+            if (prevBlob !== null) turnInputFiles.set(file, prevBlob);
+            return;
+          }
+          if ((prevDetail.after && detail.before && prevDetail.after !== detail.before) || prevDetail.units.some(u => u.file === file)) {
+            shiftedInputFiles.add(file);
+          }
+        }));
+      }
+      if (baselineFiles.size || turnInputFiles.size || shiftedInputFiles.size) {
+        turnContext = {
+          ...(baselineFiles.size ? { baselineFiles } : {}),
+          ...(turnInputFiles.size ? { turnInputFiles } : {}),
+          ...(shiftedInputFiles.size ? { shiftedInputFiles } : {}),
+        };
+      }
+    }
+    result.changes = matchNoteChanges(result.note, detail, decisions, continued, explicitEdits, proposedFiles, turnContext);
     // Merge verified varied-span projections from prepared note options so companion edits
     // (such as pure deletions alongside a matched replacement) stay linked with the note.
     if (run?.noteOptions?.length) {
       const existingIds = new Set(result.changes.flatMap(change => change.units));
-      if (canReadBlobs && noteEntry?.options?.length && existingIds.size) {
+      if (canReadAfterBlobs && noteEntry?.options?.length && existingIds.size) {
         const unitById = new Map(detail.units.map(unit => [unit.id, unit]));
         const extra = [...new Set([...existingIds].map(id => unitById.get(id)?.file).filter((f): f is string => typeof f === 'string' && f.length > 0 && !proposedFiles?.has(f)))];
         if (extra.length) {
@@ -1348,11 +1562,32 @@ export async function taskNoteResults(task: Task, items: TimelineItem[], runs: R
               item.hash = null;
               continue;
             }
-            if (item.unit && !sameCarriedUnit(item.unit, targetUnit, Boolean(item.before && item.before === next.detail.before))) {
-              // Same baseline with a different source location means the old edit
-              // was replaced by an identical edit elsewhere; terminate carry-forward.
-              item.hash = null;
-              continue;
+            if (item.unit) {
+              const sameBase = Boolean(item.before && item.before === next.detail.before);
+              const baseChanged = Boolean(
+                (item.before && next.detail.before && item.before !== next.detail.before)
+                || (item.unit.old_context?.source_hash && targetUnit.old_context?.source_hash && item.unit.old_context.source_hash !== targetUnit.old_context.source_hash),
+              );
+              let prevUnit = item.unit;
+              let translatedAvailable = false;
+              if (baseChanged && prevUnit.text_ops?.length && targetUnit.text_ops?.length) {
+                try {
+                  const translated = await readRound(client, task, item.round, number);
+                  if (translated?.round === item.round && Array.isArray(translated.units) && translated.proposal_edits) {
+                    const found = translated.units.find(u => u.id === item.id);
+                    if (found) {
+                      prevUnit = found;
+                      translatedAvailable = true;
+                    }
+                  }
+                } catch { /* fall back to un-translated check when endpoint lacks proposedFor */ }
+              }
+              if (!sameCarriedUnit(prevUnit, targetUnit, sameBase, translatedAvailable)) {
+                // Different source location (verified via offsets or translated continued_ranges)
+                // means the old edit was replaced by an identical edit elsewhere; stop carry-forward.
+                item.hash = null;
+                continue;
+              }
             }
             const decision = next.decisions[targetId] || 'pending';
             if (!nextPlaced.has(targetId)) {
@@ -1428,6 +1663,7 @@ export async function notesForRejection(task: Task, client: ReviewClient, notes:
     const endId = high === fromRound ? fromId : toId;
     let prevUnit = lowData.byId.get(startId);
     let prevBefore = lowData.detail.before;
+    let prevRound = low;
     if (!prevUnit) return false;
     for (let step = low + 1; step <= high; step++) {
       let stepData: LoadedRound;
@@ -1436,9 +1672,30 @@ export async function notesForRejection(task: Task, client: ReviewClient, notes:
       if (!stepId || (step === high && stepId !== endId)) return false;
       if (step < high && (stepData.decisions[stepId] || 'pending') !== 'pending') return false;
       const stepUnit = stepData.byId.get(stepId);
-      if (!stepUnit || !sameCarriedUnit(prevUnit, stepUnit, Boolean(prevBefore && prevBefore === stepData.detail.before))) return false;
+      if (!stepUnit) return false;
+      const sameBase = Boolean(prevBefore && prevBefore === stepData.detail.before);
+      const baseChanged = Boolean(
+        (prevBefore && stepData.detail.before && prevBefore !== stepData.detail.before)
+        || (prevUnit.old_context?.source_hash && stepUnit.old_context?.source_hash && prevUnit.old_context.source_hash !== stepUnit.old_context.source_hash),
+      );
+      let checkedPrev = prevUnit;
+      let translatedAvailable = false;
+      if (baseChanged && prevUnit.text_ops?.length && stepUnit.text_ops?.length) {
+        try {
+          const translated = await readRound(client, task, prevRound, step);
+          if (translated?.round === prevRound && Array.isArray(translated.units) && translated.proposal_edits) {
+            const found = translated.units.find(u => u.id === prevUnit!.id);
+            if (found) {
+              checkedPrev = found;
+              translatedAvailable = true;
+            }
+          }
+        } catch { /* fall back when mock lacks proposedFor */ }
+      }
+      if (!sameCarriedUnit(checkedPrev, stepUnit, sameBase, translatedAvailable)) return false;
       prevUnit = stepUnit;
       prevBefore = stepData.detail.before;
+      prevRound = step;
     }
     return true;
   };

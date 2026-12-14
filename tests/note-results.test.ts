@@ -690,6 +690,71 @@ test('notesForRejection handles earlier-round rejections after carry-forward, an
     { id: 'current', label: 'Initial', edits: [{ unit: line3Unit.id, text: 'fast' }] },
     { id: 'alt', label: 'Quick', reason: 'Shorter.', edits: [{ unit: line3Unit.id, text: 'quick' }] },
   ], [line3Unit], [line7Unit], true), [], 'same-baseline option rebasing must verify original offsets');
+
+  // Pass 9 Finding 1: Even when an accepted edit shifts the baseline commit/hash (`Intro.` -> `Preface.`),
+  // translated `continued_ranges` must prevent a colliding versionHash from transferring line 3's note,
+  // rejection return, or cached option onto line 7 (while still carrying line 3 when line 3 actually stays pending).
+  const shiftBaseR0 = 'Intro.\n\nThe model is slow.\n\nMiddle.\n\nThe model is slow.\n\nOutro.\n';
+  const shiftBaseR1After = 'Preface.\n\nThe model is fast.\n\nMiddle.\n\nThe model is slow.\n\nOutro.\n';
+  const shiftBaseR2Before = 'Preface.\n\nThe model is slow.\n\nMiddle.\n\nThe model is slow.\n\nOutro.\n';
+  const shiftBaseR2Line7 = 'Preface.\n\nThe model is slow.\n\nMiddle.\n\nThe model is fast.\n\nOutro.\n';
+  const shiftBaseR2Line3 = 'Preface.\n\nThe model is fast.\n\nMiddle.\n\nThe model is slow.\n\nOutro.\n';
+  const shiftR0Sha = createHash('sha256').update(shiftBaseR0, 'utf8').digest('hex');
+  const shiftR2Sha = createHash('sha256').update(shiftBaseR2Before, 'utf8').digest('hex');
+  const r1ShiftRepo = { changedFiles: () => ['main.tex'], blobs: (rev: string) => ({ 'main.tex': Buffer.from(rev === 'old' ? shiftBaseR0 : shiftBaseR1After) }) } as unknown as Parameters<typeof diffUnits>[0];
+  const r1ShiftUnits = diffUnits(r1ShiftRepo, 'old', 'new').map(u => ({
+    ...u,
+    hash: versionHash(u, Buffer.from(shiftBaseR0), Buffer.from(shiftBaseR1After)),
+    old_context: { text: shiftBaseR0, start: 0, source_hash: shiftR0Sha },
+  }));
+  const r1Line3 = r1ShiftUnits[1];
+  const buildShiftR2Unit = (afterDoc: string) => {
+    const repo = { changedFiles: () => ['main.tex'], blobs: (rev: string) => ({ 'main.tex': Buffer.from(rev === 'old' ? shiftBaseR2Before : afterDoc) }) } as unknown as Parameters<typeof diffUnits>[0];
+    const [u] = diffUnits(repo, 'old', 'new');
+    return {
+      ...u,
+      hash: versionHash(u, Buffer.from(shiftBaseR2Before), Buffer.from(afterDoc)),
+      old_context: { text: shiftBaseR2Before, start: 0, source_hash: shiftR2Sha },
+    };
+  };
+  const r2Line7 = buildShiftR2Unit(shiftBaseR2Line7);
+  const r2Line3 = buildShiftR2Unit(shiftBaseR2Line3);
+  assert.equal(r1Line3.hash, r2Line7.hash);
+  const delta = 'Preface.'.length - 'Intro.'.length;
+  const r1Line3Translated = {
+    ...r1Line3,
+    continued_ranges: r1Line3.text_ops!.map(([, a, b]): [number, number] => [a + delta, b + delta]),
+  };
+  const shiftR1Round: NoteRound = { round: 1, before: 'commit-r0', after: 'commit-r1', units: r1ShiftUnits, sections: [], loose: r1ShiftUnits.map(u => ({ kind: 'change', units: [u.id] })) };
+  const shiftR1ForR2: NoteRound = { ...shiftR1Round, proposal_edits: { 'main.tex': [] }, units: [r1ShiftUnits[0], r1Line3Translated] };
+  const shiftR2Line7Round: NoteRound = { round: 2, before: 'commit-r2-base', after: 'commit-r2-l7', units: [r2Line7], sections: [], loose: [{ kind: 'change', units: [r2Line7.id] }] };
+  const shiftTask = { id: 'shift-loc-task', name: 'p-shift-loc', status: 'reviewing', review: { round: 2 } } as Task;
+  const shiftRun = { id: 'run-shift-loc', taskId: shiftTask.id, requestKey: 'run-shift-loc', prompt: '', status: 'completed', createdAt: 1, finishedAt: 2, reviewRound: 1 } as Run;
+  const shiftItem: TimelineItem = { id: 'run-shift-loc', taskId: shiftTask.id, type: 'user', text: '', createdAt: 1, meta: { notes: [sameBaseNote] } };
+  const shiftClient = {
+    url: 'shift-loc-test',
+    get: async (route: string) => {
+      if (route.endsWith('/rounds/1?proposedFor=2')) return shiftR1ForR2;
+      if (route.endsWith('/rounds/1')) return shiftR1Round;
+      if (route.endsWith('/rounds/2')) return shiftR2Line7Round;
+      return { latest: 2, closed: false, decisions: { [r1ShiftUnits[0].id]: 'accepted', [r1Line3.id]: 'pending', [r2Line7.id]: 'pending' } };
+    },
+  } as unknown as ReviewClient;
+  const shiftResults = await taskNoteResults(shiftTask, [shiftItem], [shiftRun], shiftClient);
+  assert.equal(shiftResults[0].round, 1, 'changed baseline must not transfer line 3 note to line 7');
+  assert.deepEqual(await notesForRejection(shiftTask, shiftClient, shiftResults, 2, [r2Line7.id]), []);
+  await assert.rejects(() => notesForRejection(shiftTask, shiftClient, shiftResults, 2, [r2Line7.id], shiftResults[0].key));
+  assert.deepEqual(rebaseNoteOptions([
+    { id: 'current', label: 'Initial', edits: [{ unit: r1Line3.id, text: 'fast' }] },
+    { id: 'alt', label: 'Quick', reason: 'Shorter.', edits: [{ unit: r1Line3.id, text: 'quick' }] },
+  ], shiftR1ForR2.units, [r2Line7], false, true), [], 'translated continued_ranges must prevent rebasing line 3 options onto line 7');
+  // Meanwhile, when line 3 actually carries forward at its translated offset, rebasing still succeeds.
+  const carriedRebased = rebaseNoteOptions([
+    { id: 'current', label: 'Initial', edits: [{ unit: r1Line3.id, text: 'fast' }] },
+    { id: 'alt', label: 'Quick', reason: 'Shorter.', edits: [{ unit: r1Line3.id, text: 'quick' }] },
+  ], shiftR1ForR2.units, [r2Line3], false, true);
+  assert.equal(carriedRebased.length, 2);
+  assert.equal(carriedRebased[1].edits[0].unit, r2Line3.id);
 });
 
 test('quoteSource handles Markdown currency, math without PDF strips, code spans, escapes, and Typst URLs/comments/commands', () => {
@@ -1019,6 +1084,79 @@ test('matchDeclaredEdits intersects text+removed and prevents .bib reverse-conta
     const distClient = { url: 'dist-rev-test', get: async (route: string) => route.endsWith('/rounds/2') ? distRound : { decisions: { [distUnits[0].id]: 'pending' } } } as unknown as ReviewClient;
     const [, distRes2] = await taskNoteResults(distTask, [distItem], [distRun], distClient);
     assert.deepEqual(distRes2.changes, [], 'distant reverted paragraph must not link to paragraph 1 pending edit');
+
+    // Pass 9 Finding 2: Ordinary deletion declaration (no baseHash) in Round 2 restoring a Round 1 Beta insertion
+    // must NOT claim Alpha's unrelated Round 1 pending deletion (both with real git blobs and in mock mode),
+    // while a genuine Round 2 Beta deletion from baseline DOES link to Beta's deletion unit only.
+    const delTurnR0 = 'Alpha is obsolete but valid.\n\nBeta is valid.\n';
+    const delTurnR1 = 'Alpha is valid.\n\nBeta is obsolete but valid.\n';
+    const delTurnR2 = 'Alpha is valid.\n\nBeta is valid.\n';
+    fs.writeFileSync(path.join(distRoot, 'main.tex'), delTurnR0);
+    git('add', '.'); git('commit', '-qm', 'Del R0');
+    const delR0Commit = git('rev-parse', 'HEAD');
+    fs.writeFileSync(path.join(distRoot, 'main.tex'), delTurnR1);
+    git('add', '.'); git('commit', '-qm', 'Del R1');
+    const delR1Commit = git('rev-parse', 'HEAD');
+    fs.writeFileSync(path.join(distRoot, 'main.tex'), delTurnR2);
+    git('add', '.'); git('commit', '-qm', 'Del R2');
+    const delR2Commit = git('rev-parse', 'HEAD');
+    const delTurnR1Repo = { changedFiles: () => ['main.tex'], blobs: (rev: string) => ({ 'main.tex': Buffer.from(rev === 'old' ? delTurnR0 : delTurnR1) }) } as unknown as Parameters<typeof diffUnits>[0];
+    const delTurnR2Repo = { changedFiles: () => ['main.tex'], blobs: (rev: string) => ({ 'main.tex': Buffer.from(rev === 'old' ? delTurnR0 : delTurnR2) }) } as unknown as Parameters<typeof diffUnits>[0];
+    const delTurnR0Sha = createHash('sha256').update(delTurnR0, 'utf8').digest('hex');
+    const delTurnR1Units = diffUnits(delTurnR1Repo, 'old', 'new').map(u => ({ ...u, old_context: { text: delTurnR0, start: 0, source_hash: delTurnR0Sha } }));
+    const delTurnR2Units = diffUnits(delTurnR2Repo, 'old', 'new').map(u => ({ ...u, old_context: { text: delTurnR0, start: 0, source_hash: delTurnR0Sha } }));
+    assert.equal(delTurnR2Units.length, 1);
+    const delTurnR1Round: NoteRound = { round: 1, before: delR0Commit, after: delR1Commit, units: delTurnR1Units, sections: [], loose: delTurnR1Units.map(u => ({ kind: 'change', units: [u.id] })) };
+    const delTurnR2Round: NoteRound = { round: 2, before: delR0Commit, after: delR2Commit, units: delTurnR2Units, sections: [], loose: delTurnR2Units.map(u => ({ kind: 'change', units: [u.id] })) };
+    const betaNote: NoteSummary = { id: 'n-beta', where: 'Round 1 · main.tex line 3', quote: 'Beta is obsolete but valid.', comment: 'Remove obsolete but.', anchor: { round: 1, sources: [{ file: 'main.tex', lines: [3, 3] }] } };
+    const delTurnTask = { id: 'task-del-turn', name: 'p-del-turn', worktree: distRoot, status: 'reviewing', review: { round: 2 } } as Task;
+    const delTurnRun: Run = { id: 'run-del-turn', taskId: delTurnTask.id, requestKey: 'run-del-turn', prompt: '', status: 'completed', createdAt: 1, finishedAt: 2, reviewRound: 2, noteLinks: [{ note: 1, edits: [{ file: 'main.tex', removed: 'obsolete but' }] }] };
+    const delTurnItem: TimelineItem = { id: 'run-del-turn', taskId: delTurnTask.id, type: 'user', text: '', createdAt: 1, meta: { notes: [betaNote] } };
+    const delTurnClient = {
+      url: 'del-turn-test',
+      get: async (route: string) => {
+        if (route.includes('/rounds/1')) return delTurnR1Round;
+        if (route.includes('/rounds/2')) return delTurnR2Round;
+        return { decisions: { [delTurnR2Units[0].id]: 'pending' } };
+      },
+    } as unknown as ReviewClient;
+    const [delTurnRes] = await taskNoteResults(delTurnTask, [delTurnItem], [delTurnRun], delTurnClient);
+    assert.deepEqual(delTurnRes.changes, [], 'Beta Round-2 reversion must not claim Alpha Round-1 pending deletion');
+    // Mock mode (no worktree) must also fail closed instead of matching Alpha's pending deletion.
+    const [delTurnMockRes] = await taskNoteResults({ ...delTurnTask, id: 'task-del-turn-mock', name: 'p-del-turn-mock', worktree: '' }, [delTurnItem], [delTurnRun], delTurnClient);
+    assert.deepEqual(delTurnMockRes.changes, [], 'mock mode must also refuse stale baseline deletion attribution');
+    // Positive case: when both Alpha and Beta originally had `obsolete but`, R1 deleted Alpha and R2 deleted Beta,
+    // R2's ordinary `removed: "obsolete but"` declaration links exclusively to Beta's deletion unit.
+    const bothDelR0 = 'Alpha is obsolete but valid.\n\nBeta is obsolete but valid.\n';
+    const bothDelR1 = 'Alpha is valid.\n\nBeta is obsolete but valid.\n';
+    const bothDelR2 = 'Alpha is valid.\n\nBeta is valid.\n';
+    const bothDelRepo = { changedFiles: () => ['main.tex'], blobs: (rev: string) => ({ 'main.tex': Buffer.from(rev === 'old' ? bothDelR0 : bothDelR2) }) } as unknown as Parameters<typeof diffUnits>[0];
+    const bothDelUnits = diffUnits(bothDelRepo, 'old', 'new').map(u => ({ ...u, old_context: { text: bothDelR0, start: 0 } }));
+    assert.equal(bothDelUnits.length, 2);
+    const bothDelRound: NoteRound = { round: 2, units: bothDelUnits, sections: [], loose: bothDelUnits.map(u => ({ kind: 'change', units: [u.id] })) };
+    assert.deepEqual(
+      [...matchDeclaredEdits(
+        [{ file: 'main.tex', removed: 'obsolete but' }],
+        bothDelRound,
+        new Map([['main.tex', bothDelR2]]),
+        { turnInputFiles: new Map([['main.tex', bothDelR1]]), shiftedInputFiles: new Set(['main.tex']) },
+      )],
+      [bothDelUnits[1].id],
+    );
+
+    // Pass 9 Finding 3: Full-file bibliography matching projects line-based `.bib` units onto complete blobs so:
+    // (a) an ambiguous ordinary `publisher = {Addison-Wesley}` declaration detects the unchanged duplicate in lamport1994,
+    // (b) a worker declaration carrying `@book{knuth1984` header + changed publisher links cleanly to knuth1984's unit.
+    const bibPubBefore = '@book{knuth1984,\n  author = {Donald E. Knuth},\n  title = {The TeXbook},\n  publisher = {Addison},\n  year = {1984},\n}\n\n@book{lamport1994,\n  author = {Leslie Lamport},\n  title = {LaTeX},\n  publisher = {Addison-Wesley},\n  year = {1994},\n}\n';
+    const bibPubAfter = '@book{knuth1984,\n  author = {Donald E. Knuth},\n  title = {The TeXbook},\n  publisher = {Addison-Wesley},\n  year = {1984},\n}\n\n@book{lamport1994,\n  author = {Leslie Lamport},\n  title = {LaTeX},\n  publisher = {Addison-Wesley},\n  year = {1994},\n}\n';
+    const bibPubRepo = { changedFiles: () => ['references.bib'], blobs: (rev: string) => ({ 'references.bib': Buffer.from(rev === 'old' ? bibPubBefore : bibPubAfter) }) } as unknown as Parameters<typeof diffUnits>[0];
+    const bibPubUnits = diffUnits(bibPubRepo, 'old', 'new');
+    assert.equal(bibPubUnits.length, 1);
+    const bibPubRound: NoteRound = { round: 1, units: bibPubUnits, sections: [], loose: [{ kind: 'change', units: [bibPubUnits[0].id] }] };
+    const bibFullMap = new Map([['references.bib', bibPubAfter]]);
+    assert.deepEqual([...matchDeclaredEdits([{ file: 'references.bib', text: 'publisher = {Addison-Wesley}' }], bibPubRound, bibFullMap)], [], 'ambiguous publisher across two BibTeX entries must fail closed');
+    const bibPubWorker = declaredLinksFromDiff(1, { 'references.bib': bibPubBefore }, { 'references.bib': bibPubAfter })[0];
+    assert.deepEqual([...matchDeclaredEdits(bibPubWorker.edits, bibPubRound, bibFullMap, { baselineFiles: new Map([['references.bib', bibPubBefore]]) })], [bibPubUnits[0].id], 'entry-header-anchored worker declaration must link to knuth1984 unit');
   } finally {
     fs.rmSync(distRoot, { recursive: true, force: true });
   }
@@ -1324,6 +1462,56 @@ test('matchOptionEdits locates complete find string uniquely and rebaseNoteOptio
       [{ unit: abUnits[0].id, text: 'efficient' }],
       [{ unit: abUnits[0].id, text: 'rapid' }],
     ], 'cross-file no-op alternative must not expand valid speed option onto stability unit');
+
+    // Pass 9 Finding 4: An alternative whose projected unit text exceeds 20,000 characters (discarded by
+    // parseNoteOptions during save) must be rejected by matchOptionEdits so it cannot expand note 1 onto note 2.
+    const bigBefore = 'The shared baseline uses separate caches.\n';
+    const bigAfter = 'The personal baseline uses isolated caches.\n';
+    const bigRepo = { changedFiles: () => ['main.tex'], blobs: (rev: string) => ({ 'main.tex': Buffer.from(rev === 'old' ? bigBefore : bigAfter) }) } as unknown as Parameters<typeof diffUnits>[0];
+    const bigUnits = diffUnits(bigRepo, 'old', 'new').map(u => ({ ...u, old_context: { text: bigBefore, start: 0 } }));
+    assert.equal(bigUnits.length, 2);
+    fs.writeFileSync(path.join(optRoot, 'main.tex'), bigAfter);
+    git('add', '.'); git('commit', '-qm', 'Oversized option test');
+    const bigCommit = git('rev-parse', 'HEAD');
+    const bigRound: NoteRound = { round: 1, before: bigCommit, after: bigCommit, units: bigUnits, sections: [], loose: bigUnits.map(u => ({ kind: 'change', units: [u.id] })) };
+    const bigClient = {
+      url: 'big-opt-iso-test',
+      get: async (route: string) => route.endsWith('/rounds/1')
+        ? bigRound
+        : { latest: 1, closed: false, decisions: Object.fromEntries(bigUnits.map(u => [u.id, 'pending'])) },
+    } as unknown as ReviewClient;
+    const validBigOpt = {
+      label: 'Individual',
+      reason: 'Use individual.',
+      edits: [{ file: 'main.tex', find: 'The personal baseline', replace: 'The individual baseline' }],
+    };
+    const oversizedBigOpt = {
+      label: 'Oversized',
+      reason: 'Projected edit exceeds 20,000 chars.',
+      edits: [
+        { file: 'main.tex', find: 'person', replace: 'a'.repeat(20000) },
+        { file: 'main.tex', find: 'isolated', replace: 'private' },
+      ],
+    };
+    const bigTask = { id: 'task-iso-big', name: 'task-iso-big', worktree: optRoot, status: 'reviewing', review: { round: 1 } } as Task;
+    const bigRun: Run = {
+      id: 'run-iso-big', taskId: bigTask.id, requestKey: 'run-iso-big', prompt: '', status: 'completed', createdAt: 1, finishedAt: 2, reviewRound: 1,
+      noteOptions: [{ note: 1, current: { label: 'Initial', reason: 'Main wording.' }, options: [validBigOpt, oversizedBigOpt] }],
+    };
+    optStore.saveRun(bigRun);
+    optStore.saveItem({ id: bigRun.id, taskId: bigTask.id, type: 'user', text: '', createdAt: 1, meta: { notes: [
+      { id: 'n-big-1', where: 'main.tex line 1', quote: 'shared', comment: 'Rephrase shared.' },
+      { id: 'n-big-2', where: 'main.tex line 1', quote: 'separate', comment: 'Rephrase separate.' },
+    ] } });
+    const [bigRes1, bigRes2] = await taskNoteResults(bigTask, optStore.items(bigTask.id), [bigRun], bigClient);
+    assert.deepEqual(bigRes1.changes.flatMap(c => c.units), [bigUnits[0].id], 'oversized projected option must not expand note 1 onto note 2');
+    assert.deepEqual(bigRes2.changes.flatMap(c => c.units), [bigUnits[1].id]);
+    await savePreparedNoteOptions(optStore, bigTask, bigRun, bigClient);
+    const bigSaved = (await noteOptionContext(optStore, bigTask, `${bigRun.id}:0`, bigClient)).options;
+    assert.deepEqual(bigSaved.options.map(opt => opt.edits), [
+      [{ unit: bigUnits[0].id, text: 'personal' }],
+      [{ unit: bigUnits[0].id, text: 'individual' }],
+    ]);
   } finally {
     optStore.close();
     fs.rmSync(optRoot, { recursive: true, force: true });
