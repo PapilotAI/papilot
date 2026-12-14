@@ -265,21 +265,36 @@ function unitSpansInFullFile(unit: NoteUnit, text: string, side: 'new' | 'old', 
       && (unit.truncated ? text.slice(first, first + expected.length) === expected : text.slice(first, last) === expected);
     if (!ok) return null;
     const nonEqualOps = unit.ops.filter(op => op[0] !== 'equal');
-    // For single-hunk line replacements (such as single-line BibTeX or Hayagriva entries),
-    // refine to actual token-level changed spans so unchanged/restored sibling fields on
-    // the same line are not treated as changed.
-    if (refineBib && !unit.truncated && nonEqualOps.length === 1 && nonEqualOps[0][0] === 'replace' && unit.old_text && unit.new_text) {
-      const baseOff = lineOffsets[side === 'new' ? nonEqualOps[0][3] : nonEqualOps[0][1]];
-      const subOps = bibTokenEdits(unit.old_text, unit.new_text);
-      if (subOps.length) {
-        return subOps.map(op => side === 'new' ? [baseOff + op[3], baseOff + op[4]] : [baseOff + op[1], baseOff + op[2]]);
-      }
-    }
+    const oldBaseLine = unit.ops[0][1], newBaseLine = unit.ops[0][3];
+    const oldLines = refineBib && !unit.truncated && unit.old_text ? splitLines(unit.old_text) : null;
+    const newLines = refineBib && !unit.truncated && unit.new_text ? splitLines(unit.new_text) : null;
     const spans: [number, number][] = [];
     for (const op of nonEqualOps) {
       const a = side === 'new' ? op[3] : op[1];
       const b = side === 'new' ? op[4] : op[2];
       if (a < 0 || b < a || b >= lineOffsets.length) return null;
+      // Refine each line replacement independently to token-level changed spans so
+      // unchanged/restored sibling fields on the same line (including within multi-hunk
+      // bibliography entries) are never treated as changed.
+      if (
+        refineBib && !unit.truncated && op[0] === 'replace' && oldLines && newLines
+        && op[1] >= oldBaseLine && op[2] - oldBaseLine <= oldLines.length
+        && op[3] >= newBaseLine && op[4] - newBaseLine <= newLines.length
+      ) {
+        const oldSlice = oldLines.slice(op[1] - oldBaseLine, op[2] - oldBaseLine).join('');
+        const newSlice = newLines.slice(op[3] - newBaseLine, op[4] - newBaseLine).join('');
+        const expectedSlice = side === 'new' ? newSlice : oldSlice;
+        if (oldSlice && newSlice && expectedSlice === text.slice(lineOffsets[a], lineOffsets[b])) {
+          const baseOff = lineOffsets[a];
+          const subOps = bibTokenEdits(oldSlice, newSlice);
+          if (subOps.length) {
+            for (const sub of subOps) {
+              spans.push(side === 'new' ? [baseOff + sub[3], baseOff + sub[4]] : [baseOff + sub[1], baseOff + sub[2]]);
+            }
+            continue;
+          }
+        }
+      }
       spans.push([lineOffsets[a], lineOffsets[b]]);
     }
     return spans;
@@ -1011,7 +1026,7 @@ function bibEntryRemovalDiffersFromBase(
   prevLineOffsets: number[],
   rStart: number,
   rEnd: number,
-  baseEntry: BibEntry,
+  baseEntry: BibEntry | undefined,
   prevEntry: BibEntry,
   nextEntry: BibEntry,
 ): boolean | null {
@@ -1024,23 +1039,27 @@ function bibEntryRemovalDiffersFromBase(
     const exact = sameLineBibEntryRanges(prevFile, charStart, charEnd).find(item => item.key === key && rEnd > item.start && rStart < item.end);
     if (exact) { charStart = exact.start; charEnd = exact.end; }
   }
-  const entryText = prevFile.slice(charStart, charEnd);
-  const relA = Math.max(0, rStart - charStart);
-  const relB = Math.min(entryText.length, rEnd - charStart);
-  if (relA >= relB) return null;
+  const absA = Math.max(charStart, rStart);
+  const absB = Math.min(charEnd, rEnd);
+  if (absA >= absB) return null;
   const fieldMapOf = (entry: BibEntry) => {
     const map = new Map<string, string>();
     for (const f of entry.fields) map.set(f.name.toLowerCase(), f.resolved || f.value);
     return map;
   };
-  const parseSingle = (candidate: string): BibEntry | null => {
-    const found = parseBibliography(candidate, file).find(e => e.key === key && !e.error);
-    return found ?? null;
+  const parseMutated = (replacement: string): BibEntry | null => {
+    // Parse the full mutated file (not an isolated entry slice) so preceding BibTeX
+    // `@string` macros remain in scope and resolve identically to `prevEntry`.
+    const candidate = prevFile.slice(0, absA) + replacement + prevFile.slice(absB);
+    const parsed = parseBibliography(candidate, file);
+    return parsed.find(e => e.key === key && !e.error && e.lines[0] === prevEntry.lines[0])
+      ?? parsed.find(e => e.key === key && !e.error)
+      ?? null;
   };
-  let mutated = parseSingle(entryText.slice(0, relA) + entryText.slice(relB));
+  let mutated = parseMutated('');
   if (!mutated) {
-    const probed = entryText.slice(0, relA) + entryText.slice(relA, relB).replace(/[\p{L}\p{N}_]+/gu, '__papilot_probe__') + entryText.slice(relB);
-    mutated = parseSingle(probed);
+    const probed = prevFile.slice(absA, absB).replace(/[\p{L}\p{N}_]+/gu, '__papilot_probe__');
+    mutated = parseMutated(probed);
   }
   if (!mutated) return null;
   const prevMap = fieldMapOf(prevEntry), mutMap = fieldMapOf(mutated);
@@ -1050,9 +1069,16 @@ function bibEntryRemovalDiffersFromBase(
   }
   const typeChanged = prevEntry.type !== mutated.type;
   if (!affected.length && !typeChanged) return null;
-  const baseMap = fieldMapOf(baseEntry), nextMap = fieldMapOf(nextEntry);
-  if (typeChanged && baseEntry.type !== nextEntry.type) return true;
-  return affected.some(name => baseMap.get(name) !== nextMap.get(name));
+  const nextMap = fieldMapOf(nextEntry);
+  const baseMap = baseEntry ? fieldMapOf(baseEntry) : null;
+  if (typeChanged && prevEntry.type !== nextEntry.type && (!baseEntry || baseEntry.type !== nextEntry.type)) return true;
+  // Require every qualifying field to have actually changed during this turn
+  // (`prev !== next`) AND (when present in baseline) still differ from baseline
+  // (`base !== next`), so unchanged context in a removal snippet or surviving
+  // fields cannot claim earlier edits.
+  return affected.some(name =>
+    prevMap.get(name) !== nextMap.get(name)
+    && (!baseMap || baseMap.get(name) !== nextMap.get(name)));
 }
 
 /** Verify a `removed` snippet (or hash-verified worker `oldRange`) against the turn's
@@ -1122,9 +1148,9 @@ function projectTurnRemoved(
   const nextLineCount = bib ? splitLines(nextFile).length : 0;
   let parsedMemo: { base: Map<string, BibEntry[]>; prev: Map<string, BibEntry[]>; next: Map<string, BibEntry[]> } | null = null;
   const getParsed = () => {
-    if (!parsedMemo && baseFile !== undefined) {
+    if (!parsedMemo) {
       parsedMemo = {
-        base: bibParsedByKey(file, baseFile),
+        base: baseFile !== undefined ? bibParsedByKey(file, baseFile) : new Map(),
         prev: bibParsedByKey(file, prevFile),
         next: bibParsedByKey(file, nextFile),
       };
@@ -1165,8 +1191,24 @@ function projectTurnRemoved(
       let bibMatch = false;
       if (declaredKeys.length > 0 && !declaredKeys.some(key => oldEntryKeys.has(key))) {
         // Trimming a continuing Round 1 bibliography insertion (whose key survives in
-        // this unit's proposed text) keeps its link, while fully reverted entries do not.
-        bibMatch = !unitUnchangedFromPrev && declaredKeys.some(key => newEntryKeys.has(key));
+        // this unit's proposed text) keeps its link only when the removed span touches
+        // a field/type that actually changed during this turn.
+        if (!unitUnchangedFromPrev && declaredKeys.some(key => newEntryKeys.has(key))) {
+          const parsed = getParsed();
+          let decided: boolean | null = null;
+          for (const key of declaredKeys) {
+            if (!newEntryKeys.has(key)) continue;
+            const pEntry = parsed.prev.get(key)?.[0];
+            const nEntry = parsed.next.get(key)?.[0];
+            if (!pEntry || !nEntry) continue;
+            const differs = bibEntryRemovalDiffersFromBase(
+              file, key, prevFile, prevEntries!, prevLineOffsets!, rStart, rEnd, undefined, pEntry, nEntry,
+            );
+            if (differs === true) { decided = true; break; }
+            if (differs === false) decided = false;
+          }
+          bibMatch = decided ?? true;
+        }
       } else if (declaredKeys.length > 0 && declaredKeys.some(key => oldEntryKeys.has(key) && !nextEntryKeys!.has(key))) {
         bibMatch = true;
       } else if (declaredKeys.length > 0 && baseFile !== undefined) {

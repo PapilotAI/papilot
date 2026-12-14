@@ -1654,12 +1654,15 @@ export function ReviewApp({
       ),
       optionUnits =
         optionActive && optionPreview?.units?.length
-          ? units.filter((id) => optionPreview.units!.includes(id))
+          ? [...new Set(optionPreview.units)]
           : units;
     const renderDecisionButtons = (list: Kind[]) =>
       list.map((kind) => {
         const keys = shortcuts[kind === "unstage" ? "accept" : kind],
-          count = targets(optionUnits, kind).length,
+          count =
+            optionActive && optionPreview?.units?.length
+              ? optionUnits.length
+              : targets(units, kind).length,
           rawHostLock = lockOf(state, kind),
           lock = optionActive ? (rawHostLock ? t(rawHostLock) : null) : actionLock(kind),
           optionDisabled = optionActive
@@ -1676,7 +1679,7 @@ export function ReviewApp({
             title={
               lock ||
               [
-                label(kind) + (!focusedUnit && count > 1 && kind !== "comment" ? ` (${count})` : ""),
+                label(kind) + ((!focusedUnit || optionActive) && count > 1 && kind !== "comment" ? ` (${count})` : ""),
                 keys.map(bindingLabel).join(" / "),
               ]
                 .filter(Boolean)
@@ -1702,7 +1705,7 @@ export function ReviewApp({
             }}
           >
             {label(kind)}
-            {!focusedUnit && count > 1 && kind !== "comment" ? ` (${count})` : ""}
+            {(!focusedUnit || optionActive) && count > 1 && kind !== "comment" ? ` (${count})` : ""}
           </button>
         );
       });

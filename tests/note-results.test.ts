@@ -3027,3 +3027,144 @@ test('matchOptionEdits locates complete find string uniquely and rebaseNoteOptio
   assert.equal(rebased.length, 2);
   assert.equal(rebased[1].edits[0].unit, 'c9');
 });
+
+test('Pass 17 regressions: multi-hunk bib refinement, @string macros, and unchanged removal context', async () => {
+  // 1. Multi-hunk bibliography entry: restoring year={2020} must not claim surviving title/volume changes.
+  const multiHunkBase = '@article{a,\n title={Study}, year={2020},\n journal={Science},\n volume={1}\n}\n';
+  const multiHunkR1 = '@article{a,\n title={Other}, year={2021},\n journal={Science},\n volume={2}\n}\n';
+  const multiHunkR2 = '@article{a,\n title={Other}, year={2020},\n journal={Science},\n volume={2}\n}\n';
+  const mkBibRound = (round: number, before: string, after: string): NoteRound => {
+    const repo = {
+      changedFiles: () => ['refs.bib'],
+      blobs: (rev: string) => ({ 'refs.bib': Buffer.from(rev === 'old' ? before : after) }),
+    } as unknown as Parameters<typeof diffUnits>[0];
+    const units = diffUnits(repo, 'old', 'new');
+    return { round, before: `b${round}`, after: `a${round}`, units, sections: [], loose: units.map(u => ({ kind: 'change', units: [u.id] })) };
+  };
+  const mhRound1 = mkBibRound(1, multiHunkBase, multiHunkR1);
+  const mhRound2 = mkBibRound(2, multiHunkBase, multiHunkR2);
+  assert.equal(mhRound2.units.length, 1);
+  assert.ok((mhRound2.units[0].ops?.filter(op => op[0] !== 'equal').length ?? 0) >= 2, 'fixture should be multi-hunk');
+  const mhWorkerEdits = declaredLinksFromDiff(1, { 'refs.bib': multiHunkR1 }, { 'refs.bib': multiHunkR2 })[0]?.edits ?? [];
+  const mhTurnCtx = {
+    baselineFiles: new Map([['refs.bib', multiHunkBase]]),
+    turnInputFiles: new Map([['refs.bib', multiHunkR1]]),
+    shiftedInputFiles: new Set(['refs.bib']),
+  };
+  assert.deepEqual(
+    [...matchDeclaredEdits([{ file: 'refs.bib', text: 'year={2020}' }], mhRound2, new Map([['refs.bib', multiHunkR2]]), mhTurnCtx)],
+    [],
+    'restored year in a multi-hunk bibliography entry must not claim surviving title/volume changes',
+  );
+  assert.deepEqual(
+    [...matchDeclaredEdits(mhWorkerEdits, mhRound2, new Map([['refs.bib', multiHunkR2]]), mhTurnCtx)],
+    [],
+    'worker diff for restoring year in a multi-hunk bibliography entry must not claim surviving title/volume changes',
+  );
+
+  // 2. BibTeX @string macros: removing a Round 1 DOI must keep @string macros in scope and not claim the journal change.
+  const macroBase = '@string{jml = "Journal of ML"}\n@article{a, title={Study}, journal={Old Journal}}\n';
+  const macroR1 = '@string{jml = "Journal of ML"}\n@article{a, title={Study}, journal=jml, doi={10.1234/fake}}\n';
+  const macroR2 = '@string{jml = "Journal of ML"}\n@article{a, title={Study}, journal=jml}\n';
+  const macroRound2 = mkBibRound(2, macroBase, macroR2);
+  const macroWorkerEdits = declaredLinksFromDiff(1, { 'refs.bib': macroR1 }, { 'refs.bib': macroR2 })[0]?.edits ?? [];
+  const macroTurnCtx = {
+    baselineFiles: new Map([['refs.bib', macroBase]]),
+    turnInputFiles: new Map([['refs.bib', macroR1]]),
+    shiftedInputFiles: new Set(['refs.bib']),
+  };
+  assert.deepEqual(
+    [...matchDeclaredEdits([{ file: 'refs.bib', removed: '10.1234/fake' }], macroRound2, new Map([['refs.bib', macroR2]]), macroTurnCtx)],
+    [],
+    'reverted DOI removal in a @string macro entry must not claim surviving journal change',
+  );
+  assert.deepEqual(
+    [...matchDeclaredEdits(macroWorkerEdits, macroRound2, new Map([['refs.bib', macroR2]]), macroTurnCtx)],
+    [],
+    'worker diff for reverted DOI removal in a @string macro entry must not claim surviving journal change',
+  );
+
+  // 3. Removal declarations containing unchanged context (or a surviving field) must not claim earlier edits.
+  const ctxBase = '@article{a, year={2020}}\n';
+  const ctxR1 = '@article{a, year={2021}, doi={10.1234/fake}}\n';
+  const ctxR2 = '@article{a, year={2021}}\n';
+  const ctxRound2 = mkBibRound(2, ctxBase, ctxR2);
+  const ctxTurnCtx = {
+    baselineFiles: new Map([['refs.bib', ctxBase]]),
+    turnInputFiles: new Map([['refs.bib', ctxR1]]),
+    shiftedInputFiles: new Set(['refs.bib']),
+  };
+  assert.deepEqual(
+    [...matchDeclaredEdits([{ file: 'refs.bib', removed: 'year={2021}, doi={10.1234/fake}' }], ctxRound2, new Map([['refs.bib', ctxR2]]), ctxTurnCtx)],
+    [],
+    'removal snippet including unchanged year context alongside reverted DOI must not claim earlier year edit',
+  );
+  assert.deepEqual(
+    [...matchDeclaredEdits([{ file: 'refs.bib', removed: 'year={2021}' }], ctxRound2, new Map([['refs.bib', ctxR2]]), ctxTurnCtx)],
+    [],
+    'removal snippet naming only a surviving field must not claim earlier year edit',
+  );
+  // Genuine removal of a baseline field still matches when it changes in this turn AND differs from baseline.
+  const genBase = '@article{a, year={2020}, note={draft}}\n';
+  const genR1 = '@article{a, year={2021}, note={draft}}\n';
+  const genR2 = '@article{a, year={2021}}\n';
+  const genRound2 = mkBibRound(2, genBase, genR2);
+  assert.deepEqual(
+    [...matchDeclaredEdits(
+      [{ file: 'refs.bib', removed: 'year={2021}, note={draft}' }],
+      genRound2,
+      new Map([['refs.bib', genR2]]),
+      {
+        baselineFiles: new Map([['refs.bib', genBase]]),
+        turnInputFiles: new Map([['refs.bib', genR1]]),
+        shiftedInputFiles: new Set(['refs.bib']),
+      },
+    )],
+    [genRound2.units[0].id],
+    'removal snippet covering an actually deleted baseline field still links to the unit',
+  );
+
+  // Also verify end-to-end rejection does not return the unrelated Round 2 notes.
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'papilot-pass17-'));
+  try {
+    const git = (...args: string[]) => execFileSync('git', args, { cwd: root, encoding: 'utf8' }).trim();
+    git('init', '-q');
+    git('config', 'user.email', 'test@example.com');
+    git('config', 'user.name', 'Test');
+    fs.writeFileSync(path.join(root, 'refs.bib'), macroBase);
+    git('add', 'refs.bib'); git('commit', '-qm', 'base');
+    const cBase = git('rev-parse', 'HEAD');
+    fs.writeFileSync(path.join(root, 'refs.bib'), macroR1);
+    git('add', 'refs.bib'); git('commit', '-qm', 'r1');
+    const cR1 = git('rev-parse', 'HEAD');
+    fs.writeFileSync(path.join(root, 'refs.bib'), macroR2);
+    git('add', 'refs.bib'); git('commit', '-qm', 'r2');
+    const cR2 = git('rev-parse', 'HEAD');
+    const r1 = { ...mkBibRound(1, macroBase, macroR1), before: cBase, after: cR1 };
+    const r2 = { ...mkBibRound(2, macroBase, macroR2), before: cBase, after: cR2 };
+    const client = {
+      url: 'pass17-macro-e2e',
+      get: async (route: string) => {
+        if (route.endsWith('/rounds/1')) return r1;
+        if (route.endsWith('/rounds/2')) return r2;
+        return { latest: 2, closed: false, decisions: { [r2.units[0].id]: 'pending' } };
+      },
+    } as unknown as ReviewClient;
+    const task = { id: 't-p17', name: 't-p17', worktree: root, status: 'reviewing', review: { round: 2 } } as Task;
+    const items: TimelineItem[] = [
+      { id: 'u1', taskId: task.id, type: 'user', text: '', createdAt: 1, meta: { notes: [{ id: 'n-journal', where: 'refs.bib', quote: 'Old Journal', comment: 'Use jml macro.' }] } },
+      { id: 'u2', taskId: task.id, type: 'user', text: '', createdAt: 3, meta: { notes: [{ id: 'n-doi', where: 'refs.bib', quote: '10.1234/fake', comment: 'Remove fake DOI.' }] } },
+    ];
+    const runs: Run[] = [
+      { id: 'u1', taskId: task.id, requestKey: 'u1', prompt: '', status: 'completed', createdAt: 1, finishedAt: 2, reviewRound: 1, noteLinks: [{ note: 1, edits: [{ file: 'refs.bib', text: 'journal=jml' }] }] },
+      { id: 'u2', taskId: task.id, requestKey: 'u2', prompt: '', status: 'completed', createdAt: 3, finishedAt: 4, reviewRound: 2, noteLinks: [{ note: 1, edits: [{ file: 'refs.bib', removed: '10.1234/fake' }] }] },
+    ];
+    const results = await taskNoteResults(task, items, runs, client);
+    assert.deepEqual(results[0].changes.map(c => ({ round: c.round, units: c.units })), [{ round: 1, units: [r1.units[0].id] }]);
+    assert.deepEqual(results[1].changes, [], 'reverted DOI note must have no linked change in Round 2');
+    const returned = await notesForRejection(task, client, results, 2, [r2.units[0].id]);
+    assert.deepEqual(returned.map(n => n.note.id), [], 'rejecting surviving journal change must not return unrelated DOI note');
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});

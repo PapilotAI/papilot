@@ -93,6 +93,12 @@ await page.route('**/api/**', async route => {
         { id: 'brief', label: 'Concise', reason: 'Shorter phrasing for note 1.', edits: [{ unit: 'third', text: 'Brief 3' }] },
       ] } });
     }
+    if (compareFixture && key === 'compare-note:1') {
+      return route.fulfill({ json: { key, round: 1, comparisonKey: 'compare-v1', options: [
+        { id: 'current', label: 'Initial proposal', edits: [{ unit: 'first', text: 'Revised paragraph 1' }, { unit: 'fourth', text: 'Revised paragraph 4' }] },
+        { id: 'cross', label: 'Cross-card', reason: 'Update both paragraph 1 and paragraph 4.', edits: [{ unit: 'first', text: 'Aligned 1' }, { unit: 'fourth', text: 'Aligned 4' }] },
+      ] } });
+    }
     return route.fulfill({ json: { key, round: latest, options: [], locked: 'Options are not available for this source range yet.' } });
   }
   if (url.pathname.endsWith('/delete')) {
@@ -307,7 +313,10 @@ try {
   timeline = [{ id: 'compare-note', taskId: task.id, type: 'user', text: '', createdAt: 3, meta: { notes: [multiNote, multiNote2] } }];
   noteResults = [
     { key: 'compare-note:0', itemId: 'compare-note', index: 0, note: multiNote, round: 1, state: 'matched', changes: [{ round: 1, stop: 2, units: ['third'], match: 'source', state: 'pending' }] },
-    { key: 'compare-note:1', itemId: 'compare-note', index: 1, note: multiNote2, round: 1, state: 'matched', changes: [{ round: 1, stop: 2, units: ['fourth'], match: 'source', state: 'pending' }] },
+    { key: 'compare-note:1', itemId: 'compare-note', index: 1, note: multiNote2, round: 1, state: 'matched', changes: [
+      { round: 1, stop: 0, units: ['first'], match: 'source', state: 'pending' },
+      { round: 1, stop: 2, units: ['fourth'], match: 'source', state: 'pending' },
+    ] },
   ];
   await page.reload();
   // Select a single sub-unit chip in stacked mode first so selectedUnit is actively set to 'fourth',
@@ -331,8 +340,19 @@ try {
   await page.keyboard.press('Escape');
   await expect(multiSpot.locator('.compare-panel .papilot-inline-comment')).toHaveCount(0);
   await expect(multiSpot.locator('.compare-panel')).toBeVisible();
-  await multiSpot.locator('.compare-panel .papilot-compare-notes').getByRole('tab', { name: 'Initial proposal', exact: true }).click();
-  await expect(multiSpot.locator('.compare-panel .papilot-compare-notes').getByRole('tab', { name: 'Initial proposal', exact: true })).toHaveAttribute('aria-selected', 'true');
+  await multiSpot.locator('.compare-panel .papilot-compare-notes').getByRole('tab', { name: 'Initial proposal', exact: true }).first().click();
+  await expect(multiSpot.locator('.compare-panel .papilot-compare-notes .papilot-inline-note[data-note-key="compare-note:0"]').getByRole('tab', { name: 'Initial proposal', exact: true })).toHaveAttribute('aria-selected', 'true');
+  await expect(multiSpot.locator('.compare-panel .compare-actions button.accept')).toHaveText('Accept (2)');
+  // Cross-card alternative covering units ['first', 'fourth'] (only 'fourth' is on this card) must report Accept (2) / Reject (2).
+  await multiSpot.locator('.compare-panel .papilot-compare-note-tabs button').nth(1).click();
+  const crossNote = multiSpot.locator('.compare-panel .papilot-compare-notes .papilot-inline-note[data-note-key="compare-note:1"]');
+  await crossNote.getByRole('tab', { name: 'Cross-card', exact: true }).click();
+  await expect(multiSpot.locator('.compare-panel .compare-actions button.accept')).toHaveText('Accept (2)');
+  await expect(multiSpot.locator('.compare-panel .compare-actions button.reject')).toHaveText('Reject (2)');
+  await expect(multiSpot.locator('.compare-panel .compare-actions button.accept')).toHaveAttribute('title', /^Accept \(2\)/);
+  await expect(multiSpot.locator('.compare-panel .compare-actions button.reject')).toHaveAttribute('title', /^Reject \(2\)/);
+  await crossNote.getByRole('tab', { name: 'Initial proposal', exact: true }).click();
+  await expect(crossNote.getByRole('tab', { name: 'Initial proposal', exact: true })).toHaveAttribute('aria-selected', 'true');
   await expect(multiSpot.locator('.compare-panel .compare-actions button.accept')).toHaveText('Accept (2)');
   // Wait for the cross-frame papilot:option-preview(null) event to flush before pressing keyboard Accept.
   await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
