@@ -525,35 +525,50 @@ export function sameLineBibEntryRanges(text: string, rangeStart: number, rangeEn
   return out;
 }
 
-type TextRangeItem = { text: string; start: number; end: number };
+type TextRangeItem = { text: string; start: number; end: number; prev?: string; next?: string };
 
-/** Cancel in-order equal items first, then order-independent exact matches (respecting
- *  multiset counts), returning only genuinely added/removed/edited items in document order. */
+/** Cancel exact-text matches preferring matching neighboring entries (`(prev, next)`,
+ *  then `next`, then `prev`), then in-order `opcodes`, then unordered multiset buckets,
+ *  returning only genuinely added/removed/edited items in document order. */
 function unmatchedTextItems(oldItems: TextRangeItem[], newItems: TextRangeItem[]): { oldRem: TextRangeItem[]; newRem: TextRangeItem[] } {
   const usedOld = new Uint8Array(oldItems.length);
   const usedNew = new Uint8Array(newItems.length);
-  for (const [tag, i1, i2, j1] of opcodes(oldItems.map(g => g.text), newItems.map(g => g.text))) {
+  const cancelByKey = (keyOf: (item: TextRangeItem) => string | null) => {
+    const buckets = new Map<string, number[]>();
+    for (let j = 0; j < newItems.length; j++) {
+      if (usedNew[j]) continue;
+      const key = keyOf(newItems[j]);
+      if (key === null) continue;
+      const list = buckets.get(key) ?? [];
+      list.push(j);
+      buckets.set(key, list);
+    }
+    for (let i = 0; i < oldItems.length; i++) {
+      if (usedOld[i]) continue;
+      const key = keyOf(oldItems[i]);
+      if (key === null) continue;
+      const bucket = buckets.get(key);
+      if (bucket?.length) {
+        usedOld[i] = 1;
+        usedNew[bucket.shift()!] = 1;
+      }
+    }
+  };
+  cancelByKey(item => item.prev !== undefined && item.next !== undefined ? `${item.text}\0${item.prev}\0${item.next}` : null);
+  cancelByKey(item => item.next !== undefined ? `${item.text}\0${item.next}` : null);
+  cancelByKey(item => item.prev !== undefined ? `${item.text}\0${item.prev}` : null);
+  const remOldIdx: number[] = [];
+  const remNewIdx: number[] = [];
+  for (let i = 0; i < oldItems.length; i++) if (!usedOld[i]) remOldIdx.push(i);
+  for (let j = 0; j < newItems.length; j++) if (!usedNew[j]) remNewIdx.push(j);
+  for (const [tag, i1, i2, j1] of opcodes(remOldIdx.map(i => oldItems[i].text), remNewIdx.map(j => newItems[j].text))) {
     if (tag !== 'equal') continue;
     for (let k = 0; k < i2 - i1; k++) {
-      usedOld[i1 + k] = 1;
-      usedNew[j1 + k] = 1;
+      usedOld[remOldIdx[i1 + k]] = 1;
+      usedNew[remNewIdx[j1 + k]] = 1;
     }
   }
-  const newBuckets = new Map<string, number[]>();
-  for (let j = 0; j < newItems.length; j++) {
-    if (usedNew[j]) continue;
-    const list = newBuckets.get(newItems[j].text) ?? [];
-    list.push(j);
-    newBuckets.set(newItems[j].text, list);
-  }
-  for (let i = 0; i < oldItems.length; i++) {
-    if (usedOld[i]) continue;
-    const bucket = newBuckets.get(oldItems[i].text);
-    if (bucket?.length) {
-      usedOld[i] = 1;
-      usedNew[bucket.shift()!] = 1;
-    }
-  }
+  cancelByKey(item => item.text);
   return {
     oldRem: oldItems.filter((_, i) => !usedOld[i]),
     newRem: newItems.filter((_, j) => !usedNew[j]),
@@ -762,10 +777,13 @@ export function refineBibReplaceOp(file: string, oldSlice: string, newSlice: str
   const newEntries = physicalEntries(newSlice);
   const oldKeys = oldEntries.map(e => e.key);
   const newKeys = newEntries.map(e => e.key);
-  // Only bypass entry partitioning when neither slice contains an entry header (pure
-  // partial-entry or non-entry slice), so leading partial-entry text before a single
-  // entry header (e.g. tail of `a` followed by `@article{b,...}`) is always partitioned.
-  if (!oldKeys.length && !newKeys.length) {
+  const isBibFile = /\.bib$/i.test(file);
+  // Only bypass entry/gap partitioning when neither slice contains an entry header AND
+  // neither contains top-level BibTeX directives (`@string`/`@comment`/`@preamble`), so
+  // macro-only / directive-only bibliography files still receive order-independent gap
+  // cancellation while pure partial-entry slices go straight to `bibTokenEdits`.
+  const hasBibDirective = isBibFile && /@(?:string|comment|preamble)\s*[{(]/i.test(`${oldSlice}\n${newSlice}`);
+  if (!oldKeys.length && !newKeys.length && !hasBibDirective) {
     const sub = bibTokenEdits(oldSlice, newSlice);
     return sub.map(([t, a, b, x, y]): Op => [t, oldBase + a, oldBase + b, newBase + x, newBase + y]);
   }
@@ -832,7 +850,6 @@ export function refineBibReplaceOp(file: string, oldSlice: string, newSlice: str
   // reordered) and diff all non-entry gaps (leading partial-entry prefixes, `@string`/`@comment`/
   // `@preamble` directives, standalone comments) independently so neighboring entry additions,
   // deletions, or reorderings never emit spurious edits for unchanged macros or prefixes.
-  const isBibFile = /\.bib$/i.test(file);
   const keyOps = opcodes(oldKeys, newKeys);
   const orderedEntryMatches = keyOps.reduce((sum, [tag, i1, i2]) => sum + (tag === 'equal' ? i2 - i1 : 0), 0);
   const newEntryBuckets = new Map<string, typeof newSpans>();
@@ -914,14 +931,42 @@ export function refineBibReplaceOp(file: string, oldSlice: string, newSlice: str
     if (plainStart >= 0) flushPlain(plainStart, rangeEnd);
     return items;
   };
-  const nonEmptyGaps = (text: string, spans: typeof oldSpans) => {
-    const gaps: { text: string; start: number; end: number }[] = [];
+  const matchedOldId = new Map<typeof oldSpans[number], string>();
+  const matchedNewId = new Map<typeof newSpans[number], string>();
+  let nextPairId = 1;
+  for (const [oe, ne] of matchedOldEntry) {
+    const id = String(nextPairId++);
+    matchedOldId.set(oe, id);
+    matchedNewId.set(ne, id);
+  }
+  const nonEmptyGaps = (text: string, spans: typeof oldSpans, idOf: Map<typeof oldSpans[number], string>): TextRangeItem[] => {
+    const gaps: TextRangeItem[] = [];
+    const nextMatchedId: string[] = new Array(spans.length + 1).fill('');
+    let nextId = '';
+    for (let idx = spans.length - 1; idx >= 0; idx--) {
+      const id = idOf.get(spans[idx]);
+      if (id) nextId = id;
+      nextMatchedId[idx] = nextId;
+    }
+    let prevId = '';
     let pos = 0;
-    for (const sp of spans) {
-      if (sp.start > pos) gaps.push(...gapItemsInRange(text, pos, sp.start));
+    for (let idx = 0; idx < spans.length; idx++) {
+      const sp = spans[idx];
+      if (sp.start > pos) {
+        const next = nextMatchedId[idx];
+        for (const item of gapItemsInRange(text, pos, sp.start)) {
+          gaps.push({ ...item, prev: prevId, next });
+        }
+      }
+      const id = idOf.get(sp);
+      if (id) prevId = id;
       pos = sp.end;
     }
-    if (pos < text.length) gaps.push(...gapItemsInRange(text, pos, text.length));
+    if (pos < text.length) {
+      for (const item of gapItemsInRange(text, pos, text.length)) {
+        gaps.push({ ...item, prev: prevId, next: '' });
+      }
+    }
     return gaps;
   };
   const nextOldMatch: (typeof newSpans[number] | undefined)[] = new Array(oldSpans.length);
@@ -966,8 +1011,8 @@ export function refineBibReplaceOp(file: string, oldSlice: string, newSlice: str
     out.push(['insert', oldBase + oa, oldBase + oa, newBase + ne.start, newBase + ne.end]);
   }
   const { oldRem: oldGaps, newRem: newGaps } = unmatchedTextItems(
-    nonEmptyGaps(oldSlice, oldSpans),
-    nonEmptyGaps(newSlice, newSpans),
+    nonEmptyGaps(oldSlice, oldSpans, matchedOldId),
+    nonEmptyGaps(newSlice, newSpans, matchedNewId),
   );
   for (const [gtag, gi1, gi2, gj1, gj2] of opcodes(oldGaps.map(g => g.text), newGaps.map(g => g.text))) {
     if (gtag === 'equal') continue;

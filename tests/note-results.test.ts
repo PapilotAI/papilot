@@ -4190,6 +4190,36 @@ test('Pass 17 regressions: multi-hunk bib refinement, @string macros, and unchan
       ['c001'],
       ['c001'],
     ],
+    // Pass 35 Findings 1 & 2: Duplicate comments must prefer canceling occurrences with matching
+    // neighboring entries before global cancellation, and macro-only `.bib` files must also cancel
+    // reordered unchanged `@string` definitions.
+    [
+      'bib-dup-comment-neighbor-edit',
+      '% sec-b\n@book{b,title={B}}\n% Old\n@article{a,title={A}}\n% New\n',
+      '% Old\n@article{a,title={A}}\n% sec-b\n@book{b,title={B}}\n% New\n',
+      '% sec-b\n@book{b,title={B}}\n% New\n@article{a,title={A}}\n% New\n',
+      '% New\n@article{a,title={A}}\n',
+      ['c001'],
+      ['c001'],
+    ],
+    [
+      'bib-macro-only-file-reorder',
+      '@string{y="Else"}\n@string{x="Old"}\n',
+      '@string{x="New"}\n@string{y="Else"}\n',
+      '@string{y="Else"}\n@string{x="New"}\n',
+      '@string{x="New"}',
+      [],
+      [],
+    ],
+    [
+      'bib-macro-only-file-reorder-plus-edit',
+      '@string{y="Else"}\n@string{x="Base"}\n',
+      '@string{x="Old"}\n@string{y="Else"}\n',
+      '@string{y="Else"}\n@string{x="New"}\n',
+      '@string{x="New"}',
+      ['c001'],
+      ['c001'],
+    ],
   ] as const) {
     const file = 'refs.bib';
     const repo = {
