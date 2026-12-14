@@ -27,6 +27,13 @@ function validSnippet(value: unknown): string | undefined {
   return value;
 }
 
+function validSpan(value: any, maxLen: number): [number, number] | undefined {
+  if (!Array.isArray(value) || value.length !== 2) return undefined;
+  const [a, b] = value;
+  if (!Number.isInteger(a) || !Number.isInteger(b) || a < 0 || b < a || b > maxLen) return undefined;
+  return [a, b];
+}
+
 function validOldRange(value: any): [number, number] | undefined {
   if (!Array.isArray(value) || value.length !== 2) return undefined;
   const [a, b] = value;
@@ -44,12 +51,16 @@ function validEdit(edit: any): DeclaredNoteLinkEdit | null {
   const text = validSnippet(edit?.text);
   const removed = validSnippet(edit?.removed);
   if (!text && !removed) return null;
+  const textSpan = text && text === text.trim() ? validSpan(edit?.textSpan, text.length) : undefined;
+  const removedSpan = removed && removed === removed.trim() ? validSpan(edit?.removedSpan, removed.length) : undefined;
   const oldRange = validOldRange(edit?.oldRange);
   const baseHash = oldRange ? validBaseHash(edit?.baseHash) : undefined;
   return {
     file,
     ...(text ? { text } : {}),
     ...(removed ? { removed } : {}),
+    ...(textSpan ? { textSpan } : {}),
+    ...(removedSpan ? { removedSpan } : {}),
     ...(oldRange ? { oldRange } : {}),
     ...(baseHash ? { baseHash } : {}),
   };
@@ -163,8 +174,7 @@ export function mergeDeclaredNoteLinks(...groups: DeclaredNoteLink[][]): Declare
       let bucket = byNote.get(entry.note);
       if (!bucket) { bucket = { edits: [], seen: new Set() }; byNote.set(entry.note, bucket); }
       for (const edit of entry.edits) {
-        if (bucket.edits.length >= 64) break;
-        const key = JSON.stringify([edit.file, edit.text ?? '', edit.removed ?? '', edit.oldRange ?? null, edit.baseHash ?? null]);
+        const key = JSON.stringify([edit.file, edit.text ?? '', edit.removed ?? '', edit.textSpan ?? null, edit.removedSpan ?? null, edit.oldRange ?? null, edit.baseHash ?? null]);
         if (bucket.seen.has(key)) continue;
         bucket.seen.add(key);
         bucket.edits.push(edit);
@@ -184,7 +194,7 @@ export function readDeclaredNoteLinks(text: string, count: number): DeclaredNote
     if (!Array.isArray(value?.links)) continue;
     for (const entry of value.links) {
       if (!Number.isInteger(entry?.note) || entry.note < 1 || entry.note > count || !Array.isArray(entry.edits)) continue;
-      const edits = entry.edits.slice(0, 64).map(validEdit).filter((edit: DeclaredNoteLinkEdit | null): edit is DeclaredNoteLinkEdit => edit !== null);
+      const edits = entry.edits.map(validEdit).filter((edit: DeclaredNoteLinkEdit | null): edit is DeclaredNoteLinkEdit => edit !== null);
       if (edits.length) parsed.push({ note: entry.note, edits });
     }
   }
@@ -270,7 +280,13 @@ export function declaredLinksFromDiff(note: number, base: Record<string, string>
     while (lo > loBound && (allowNewlines || source[lo - 1] !== '\n') && /[\p{L}\p{N}_]/u.test(source[lo - 1])) lo--;
     while (hi < maxHi && (allowNewlines || source[hi] !== '\n')) hi++;
     while (hi < hiBound && (allowNewlines || source[hi] !== '\n') && /[\p{L}\p{N}_]/u.test(source[hi])) hi++;
-    return source.slice(lo, hi).trim();
+    const raw = source.slice(lo, hi);
+    const lead = raw.length - raw.trimStart().length;
+    const snippet = raw.trim();
+    const trimLo = lo + lead;
+    const spanStart = Math.max(0, Math.min(snippet.length, start - trimLo));
+    const spanEnd = Math.max(spanStart, Math.min(snippet.length, end - trimLo));
+    return { snippet, span: [spanStart, spanEnd] as [number, number] };
   };
   const normLen = (s: string) => s.replace(/[^\p{L}\p{N}]+/gu, '').length;
   const pickWindow = (prev: string, a: number, b: number, prevMin: number, prevMax: number, next: string, x: number, y: number, nextMin: number, nextMax: number, isBib: boolean): { radius: number; allowNewlines: boolean } => {
@@ -278,8 +294,8 @@ export function declaredLinksFromDiff(note: number, base: Record<string, string>
     const nextUnique = (s: string) => Boolean(s) && normLen(s) >= 4 && isUnique(next, s);
     for (const allowNewlines of [false, true]) {
       for (const radius of [16, 32, 64, 128, 280]) {
-        const p = expandWindow(prev, a, b, prevMin, prevMax, radius, allowNewlines, isBib);
-        const n = x < y ? expandWindow(next, x, y, nextMin, nextMax, radius, allowNewlines, isBib) : '';
+        const p = expandWindow(prev, a, b, prevMin, prevMax, radius, allowNewlines, isBib).snippet;
+        const n = x < y ? expandWindow(next, x, y, nextMin, nextMax, radius, allowNewlines, isBib).snippet : '';
         if (prevUnique(p) && (x < y ? nextUnique(n) : true)) return { radius, allowNewlines };
       }
     }
@@ -298,9 +314,15 @@ export function declaredLinksFromDiff(note: number, base: Record<string, string>
       const nextMin = k > 0 ? ops[k - 1][4] : 0;
       const nextMax = k + 1 < ops.length ? ops[k + 1][3] : next.length;
       const { radius, allowNewlines } = pickWindow(prev, a, b, prevMin, prevMax, next, x, y, nextMin, nextMax, isBib);
-      const added = x < y ? expandWindow(next, x, y, nextMin, nextMax, radius, allowNewlines, isBib) : '';
-      const removed = a < b ? expandWindow(prev, a, b, prevMin, prevMax, radius, allowNewlines, isBib) : '';
-      const clean = validEdit({ file, ...(added ? { text: added } : {}), ...(removed ? { removed } : {}), oldRange: [a, b], baseHash });
+      const added = x < y ? expandWindow(next, x, y, nextMin, nextMax, radius, allowNewlines, isBib) : null;
+      const removed = a < b ? expandWindow(prev, a, b, prevMin, prevMax, radius, allowNewlines, isBib) : null;
+      const clean = validEdit({
+        file,
+        ...(added?.snippet ? { text: added.snippet, textSpan: added.span } : {}),
+        ...(removed?.snippet ? { removed: removed.snippet, removedSpan: removed.span } : {}),
+        oldRange: [a, b],
+        baseHash,
+      });
       if (clean) edits.push(clean);
     }
   }

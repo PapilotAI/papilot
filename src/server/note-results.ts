@@ -464,10 +464,25 @@ function unitOriginalContext(unit: NoteUnit): { text: string; span: [number, num
 
 type SnippetMatches = { ids: string[]; occurrences: Set<string>[] };
 
-function snippetOccurrences(units: NoteUnit[], snippet: string, side: 'new' | 'old', fileUnits: NoteUnit[] = units): SnippetMatches {
+function rangesOverlap(aStart: number, aEnd: number, bStart: number, bEnd: number): boolean {
+  if (aStart === aEnd) return bStart <= aStart && aStart <= bEnd;
+  if (bStart === bEnd) return aStart <= bStart && bStart <= aEnd;
+  return aStart < bEnd && aEnd > bStart;
+}
+
+function snippetOccurrences(units: NoteUnit[], snippet: string, side: 'new' | 'old', fileUnits: NoteUnit[] = units, span?: [number, number]): SnippetMatches {
   const trimmed = snippet.trim();
   if (!trimmed) return { ids: [], occurrences: [] };
+  const validSpan = span && span[0] >= 0 && span[1] >= span[0] && span[1] <= trimmed.length ? span : undefined;
   const norm = normalize(trimmed);
+  const normSpan = validSpan ? (() => {
+    const sn = normalizedIndex(trimmed);
+    let loIdx = sn.starts.findIndex(s => s >= validSpan[0]);
+    if (loIdx < 0) loIdx = sn.normalized.length;
+    let hiIdx = loIdx;
+    while (hiIdx < sn.normalized.length && sn.starts[hiIdx] < validSpan[1]) hiIdx++;
+    return [loIdx, hiIdx] as [number, number];
+  })() : undefined;
   const direct = (unit: NoteUnit) => side === 'new' ? unit.new_text : unit.old_text;
   const candidates = units.filter(unit => Boolean(direct(unit)));
   if (!candidates.length) return { ids: [], occurrences: [] };
@@ -498,17 +513,29 @@ function snippetOccurrences(units: NoteUnit[], snippet: string, side: 'new' | 'o
     for (const group of contextGroups.values()) {
       if (!fuzzy) {
         for (let at = group.text.indexOf(trimmed); at >= 0; at = group.text.indexOf(trimmed, at + 1)) {
-          const end = at + trimmed.length;
+          const lo = validSpan ? at + validSpan[0] : at;
+          const hi = validSpan ? at + validSpan[1] : at + trimmed.length;
           for (const member of group.members) {
-            if (at < member.span[1] && end > member.span[0]) addHit(`pos:${group.baseStart + at}`, member.id);
+            if (rangesOverlap(lo, hi, member.span[0], member.span[1])) addHit(`pos:${group.baseStart + lo}`, member.id);
           }
         }
       } else if (norm.length >= 4) {
         const indexed = normalizedIndex(group.text);
         for (let at = indexed.normalized.indexOf(norm); at >= 0; at = indexed.normalized.indexOf(norm, at + 1)) {
-          const lo = indexed.starts[at], hi = indexed.ends[at + norm.length - 1];
+          let lo: number, hi: number;
+          if (!normSpan) {
+            lo = indexed.starts[at];
+            hi = indexed.ends[at + norm.length - 1];
+          } else if (normSpan[1] > normSpan[0]) {
+            lo = indexed.starts[at + normSpan[0]];
+            hi = indexed.ends[at + normSpan[1] - 1];
+          } else {
+            lo = normSpan[0] > 0 ? indexed.ends[at + normSpan[0] - 1] : indexed.starts[at];
+            hi = normSpan[0] < norm.length ? indexed.starts[at + normSpan[0]] : indexed.ends[at + norm.length - 1];
+            if (hi < lo) hi = lo;
+          }
           for (const member of group.members) {
-            if (lo < member.span[1] && hi > member.span[0]) addHit(`pos:${group.baseStart + lo}`, member.id);
+            if (rangesOverlap(lo, hi, member.span[0], member.span[1])) addHit(`pos:${group.baseStart + lo}`, member.id);
           }
         }
       }
@@ -528,10 +555,16 @@ function snippetOccurrences(units: NoteUnit[], snippet: string, side: 'new' | 'o
     const normDirect = collectDirect(true);
     if (normDirect.ids.length) return normDirect;
   }
+  const reverseContains = (haystack: string, needle: string, needleSpan?: [number, number]) => {
+    for (let pos = haystack.indexOf(needle); pos >= 0; pos = haystack.indexOf(needle, pos + 1)) {
+      if (!needleSpan || rangesOverlap(pos, pos + needle.length, needleSpan[0], needleSpan[1])) return true;
+    }
+    return false;
+  };
   // Only fall back to reverse containment for context-less units (e.g. .bib) when no direct match exists.
   const exactReverse = contextless.filter(unit => {
     const body = direct(unit).trim();
-    return body.length >= 6 && trimmed.includes(body);
+    return body.length >= 6 && reverseContains(trimmed, body, validSpan);
   });
   if (exactReverse.length) {
     return { ids: exactReverse.map(u => u.id), occurrences: exactReverse.map(u => new Set([u.id])) };
@@ -539,7 +572,7 @@ function snippetOccurrences(units: NoteUnit[], snippet: string, side: 'new' | 'o
   if (norm.length < 4) return { ids: [], occurrences: [] };
   const normReverse = contextless.filter(unit => {
     const body = normalize(direct(unit));
-    return body.length >= 8 && norm.includes(body);
+    return body.length >= 8 && reverseContains(norm, body, normSpan);
   });
   return { ids: normReverse.map(u => u.id), occurrences: normReverse.map(u => new Set([u.id])) };
 }
@@ -559,20 +592,20 @@ export function matchDeclaredEdits(edits: DeclaredNoteLinkEdit[] | undefined, de
   for (const edit of edits) {
     const inFile = changed.filter(unit => unit.file === edit.file);
     if (!inFile.length) continue;
-    // Detect when a worker declaration came from a later baseline (e.g. Round 2) than
-    // this review round's baseline file; stale baseline offsets and `removed` text must
-    // not be matched against an older baseline file.
-    const baselineShifted = Boolean(edit.baseHash && inFile.some(unit => unit.old_context?.source_hash && unit.old_context.source_hash !== edit.baseHash));
+    // Worker-generated declarations carry `baseHash`; require positive baseline hash
+    // verification before trusting `oldRange` or `removed` so neither shifted text
+    // baselines nor context-less `.bib` baselines can cross-match stale `removed` text.
+    const baselineVerified = !edit.baseHash || inFile.some(unit => unit.old_context?.source_hash === edit.baseHash);
     let pool = inFile;
-    const usedOldRange = Boolean(edit.oldRange && !baselineShifted && inFile.some(unit => unit.text_ops?.length));
+    const usedOldRange = Boolean(edit.oldRange && baselineVerified && inFile.some(unit => unit.text_ops?.length));
     if (usedOldRange) {
       const [ra, rb] = edit.oldRange!;
       pool = inFile.filter(unit => unit.text_ops?.some(([, a, b]) =>
         ra === rb ? (a <= ra && ra <= b) : a === b ? (a >= ra && a <= rb) : (b > ra && a < rb)));
       if (!pool.length) continue;
     }
-    const rawNew = edit.text ? snippetOccurrences(pool, edit.text, 'new', inFile) : { ids: [], occurrences: [] };
-    const rawOld = edit.removed && !baselineShifted ? snippetOccurrences(pool, edit.removed, 'old', inFile) : { ids: [], occurrences: [] };
+    const rawNew = edit.text ? snippetOccurrences(pool, edit.text, 'new', inFile, edit.textSpan) : { ids: [], occurrences: [] };
+    const rawOld = edit.removed && baselineVerified ? snippetOccurrences(pool, edit.removed, 'old', inFile, edit.removedSpan) : { ids: [], occurrences: [] };
     let picked: string[] = [];
     if (rawNew.ids.length && rawOld.ids.length) {
       const oldSet = new Set(rawOld.ids);
@@ -601,8 +634,39 @@ export function matchDeclaredEdits(edits: DeclaredNoteLinkEdit[] | undefined, de
   return matched;
 }
 
+/** Verify that `find -> replace` can project cleanly onto `matchedSpans` (same invariant
+ *  as `projectPreparedSource` in `prepared-note-options.ts`) without modifying unchanged
+ *  text outside the matched units. */
+function canProjectFind(find: string, replace: string, matchedSpans: [number, number][]): boolean {
+  if (!matchedSpans.length) return false;
+  for (let i = 1; i < matchedSpans.length; i++) {
+    if (matchedSpans[i - 1][1] > matchedSpans[i][0]) return false;
+  }
+  const firstStart = Math.max(0, matchedSpans[0][0]);
+  const lastEnd = Math.min(find.length, matchedSpans.at(-1)![1]);
+  const prefix = find.slice(0, firstStart), suffix = find.slice(lastEnd);
+  if (!replace.startsWith(prefix) || !replace.endsWith(suffix) || replace.length < prefix.length + suffix.length) return false;
+  const body = replace.slice(prefix.length, replace.length - suffix.length);
+  const gaps = matchedSpans.slice(1).map((span, i) => find.slice(matchedSpans[i][1], span[0]));
+  const positions: number[] = [];
+  let cursor = 0;
+  for (const gap of gaps) {
+    const at = body.indexOf(gap, cursor);
+    if (at < 0) return false;
+    positions.push(at); cursor = at + gap.length;
+  }
+  cursor = body.length;
+  for (let i = gaps.length - 1; i >= 0; i--) {
+    const at = body.lastIndexOf(gaps[i], cursor - gaps[i].length);
+    if (at !== positions[i]) return false;
+    cursor = at;
+  }
+  return true;
+}
+
 /** Match prepared note option edits by locating the complete `find` string uniquely
- *  in the proposed source and projecting only the varied offsets onto units. */
+ *  in the proposed source and projecting only the varied offsets onto units, skipping
+ *  any option that modifies text outside its matched units or fails projection. */
 export function matchOptionEdits(options: PreparedNoteOptions[] | undefined, noteNumber: number, detail: NoteRound, existingIds?: ReadonlySet<string>): Set<string> {
   const matched = new Set<string>();
   const entry = options?.find(item => item.note === noteNumber);
@@ -610,13 +674,17 @@ export function matchOptionEdits(options: PreparedNoteOptions[] | undefined, not
   const changed = detail.units.filter(unit => unit.old_text !== unit.new_text);
   for (const option of entry.options) {
     const optionMatched = new Set<string>();
+    const allowSpanExpansion = Boolean(option.meta);
+    const filePatches = new Map<string, [number, number][]>();
+    let optionValid = true;
     for (const edit of option.edits || []) {
       const file = edit.file?.trim().replaceAll('\\', '/').replace(/^\.\//, '');
       const find = typeof edit.find === 'string' ? edit.find : '';
       const replace = typeof edit.replace === 'string' ? edit.replace : '';
-      if (!file || !find.trim() || find === replace) continue;
+      if (!file || !find.trim()) { optionValid = false; break; }
+      if (find === replace) continue;
       const inFile = changed.filter(unit => unit.file === file);
-      if (!inFile.length) continue;
+      if (!inFile.length) { optionValid = false; break; }
       const diffs = textEdits(find, replace);
       if (!diffs.length) continue;
       const contextGroups = new Map<string, { proposedStart: number; text: string; members: { id: string; span: [number, number] }[] }>();
@@ -642,21 +710,41 @@ export function matchOptionEdits(options: PreparedNoteOptions[] | undefined, not
         if (hitsByFilePos.size > 1) break;
       }
       if (hitsByFilePos.size === 1) {
-        const occurrences = [...hitsByFilePos.values()][0];
+        const [[filePos, occurrences]] = [...hitsByFilePos.entries()];
+        const seenPatches = filePatches.get(file) || [];
+        let overlapPatch = false;
+        for (const [, a, b] of diffs) {
+          const absStart = filePos + a, absEnd = filePos + b;
+          if (seenPatches.some(([ps, pe]) => absStart <= pe && ps <= absEnd)) { overlapPatch = true; break; }
+          seenPatches.push([absStart, absEnd]);
+        }
+        if (overlapPatch) { optionValid = false; break; }
+        filePatches.set(file, seenPatches);
+        const relMembers = new Map<string, [number, number]>();
         for (const { members, pos } of occurrences) {
-          for (const [, a, b] of diffs) {
-            const lo = pos + a, hi = pos + b;
-            for (const member of members) {
-              const [mStart, mEnd] = member.span;
-              const overlaps = lo === hi
-                ? mStart <= lo && lo <= mEnd
-                : mStart === mEnd
-                  ? mStart >= lo && mStart <= hi
-                  : mEnd > lo && mStart < hi;
-              if (overlaps) optionMatched.add(member.id);
-            }
+          for (const member of members) {
+            if (!relMembers.has(member.id)) relMembers.set(member.id, [member.span[0] - pos, member.span[1] - pos]);
           }
         }
+        const editMatched: [string, [number, number]][] = [];
+        for (const [id, span] of relMembers) {
+          if (diffs.some(([, a, b]) => rangesOverlap(a, b, span[0], span[1]))) editMatched.push([id, span]);
+        }
+        if (!editMatched.length) { optionValid = false; break; }
+        const matchedSpans = editMatched.map(([, span]) => span).sort((p, q) => p[0] - q[0] || p[1] - q[1]);
+        const allContained = diffs.every(([, a, b]) => matchedSpans.some(([s, e]) => s <= a && b <= e));
+        if (!allContained && !canProjectFind(find, replace, matchedSpans)) {
+          if (!allowSpanExpansion) { optionValid = false; break; }
+          const firstStart = matchedSpans[0][0], lastEnd = matchedSpans.at(-1)![1];
+          const minStart = Math.min(firstStart, ...diffs.map(([, a]) => a));
+          const maxEnd = Math.max(lastEnd, ...diffs.map(([, , b]) => b));
+          const crossesPara = /\n\s*\n/.test(find.slice(Math.max(0, minStart), Math.max(0, firstStart)))
+            || /\n\s*\n/.test(find.slice(Math.min(find.length, lastEnd), Math.min(find.length, maxEnd)));
+          const editMatchedIds = new Set(editMatched.map(([id]) => id));
+          const collides = [...relMembers.entries()].some(([id, [ox, oy]]) => !editMatchedIds.has(id) && rangesOverlap(minStart, maxEnd, ox, oy));
+          if (crossesPara || collides) { optionValid = false; break; }
+        }
+        for (const [id] of editMatched) optionMatched.add(id);
         continue;
       }
       if (hitsByFilePos.size === 0 && contextless.length) {
@@ -664,9 +752,12 @@ export function matchOptionEdits(options: PreparedNoteOptions[] | undefined, not
           const first = unit.new_text.indexOf(find);
           return first >= 0 && unit.new_text.indexOf(find, first + 1) < 0;
         });
-        if (directHits.length === 1) optionMatched.add(directHits[0].id);
+        if (directHits.length === 1) { optionMatched.add(directHits[0].id); continue; }
       }
+      optionValid = false;
+      break;
     }
+    if (!optionValid || !optionMatched.size) continue;
     if (existingIds?.size) {
       // When the note already matched units, exclude wholly unrelated out-of-scope
       // alternatives (those that do not touch any matched unit of this note), while

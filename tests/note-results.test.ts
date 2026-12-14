@@ -849,6 +849,43 @@ test('matchDeclaredEdits intersects text+removed and prevents .bib reverse-conta
   const repNote: NoteSummary = { id: 'n-rep', where: 'main.tex line 1', quote: 'slow', comment: 'Improve wording.', anchor: { sources: [{ file: 'main.tex', lines: [1, 1] }] } };
   const repMatched = matchNoteChanges(repNote, shiftCtxRound, {}, undefined, [{ file: 'main.tex', text: 'efficient' }]);
   assert.deepEqual(repMatched.flatMap(change => change.units), [shiftCtxUnits[0].id]);
+
+  // Pass 6 Finding 1: Expanded worker context containing an earlier pending edit must project only the worker's
+  // changed sub-span (`textSpan`) so rejecting the earlier pending edit never returns the later note.
+  const adjR0 = 'The model is slow and weak.\n';
+  const adjR1 = 'The model is fast and weak.\n';
+  const adjR2 = 'The model is fast and robust.\n';
+  const adjRepo = { changedFiles: () => ['main.tex'], blobs: (rev: string) => ({ 'main.tex': Buffer.from(rev === 'old' ? adjR0 : adjR2) }) } as unknown as Parameters<typeof diffUnits>[0];
+  const adjHash = createHash('sha256').update(adjR0, 'utf8').digest('hex');
+  const adjUnits = diffUnits(adjRepo, 'old', 'new').map(u => ({ ...u, old_context: { text: adjR0, start: 0, source_hash: adjHash } }));
+  assert.equal(adjUnits.length, 2);
+  const adjRound: NoteRound = { round: 2, units: adjUnits, sections: [], loose: adjUnits.map(u => ({ kind: 'change', units: [u.id] })) };
+  const adjLink2 = declaredLinksFromDiff(2, { 'main.tex': adjR1 }, { 'main.tex': adjR2 })[0];
+  assert.ok(adjLink2.edits[0].text!.includes('fast'), 'expanded context includes earlier edit text');
+  assert.deepEqual([...matchDeclaredEdits(adjLink2.edits, adjRound)], [adjUnits[1].id]);
+
+  // Pass 6 Finding 2: Shifted .bib baseline (units lack old_context.source_hash) must not cross-link stale `removed`
+  // onto an unrelated bibliography entry whose R0 year happened to equal R1's year.
+  const bibShiftR0 = '@article{first,\n  year = {2019},\n}\n\n@article{second,\n  year = {2020},\n}\n';
+  const bibShiftR1 = '@article{first,\n  year = {2025},\n}\n\n@article{second,\n  year = {2019},\n}\n';
+  const bibShiftR2 = '@article{first,\n  year = {2025},\n}\n\n@article{second,\n  year = {2025},\n}\n';
+  const bibShiftRepo = { changedFiles: () => ['refs.bib'], blobs: (rev: string) => ({ 'refs.bib': Buffer.from(rev === 'old' ? bibShiftR0 : bibShiftR2) }) } as unknown as Parameters<typeof diffUnits>[0];
+  const bibShiftUnits = diffUnits(bibShiftRepo, 'old', 'new');
+  assert.equal(bibShiftUnits.length, 2);
+  const bibShiftRound: NoteRound = { round: 2, units: bibShiftUnits, sections: [], loose: bibShiftUnits.map(u => ({ kind: 'change', units: [u.id] })) };
+  const bibShiftLink2 = declaredLinksFromDiff(2, { 'refs.bib': bibShiftR1 }, { 'refs.bib': bibShiftR2 })[0];
+  assert.deepEqual([...matchDeclaredEdits(bibShiftLink2.edits, bibShiftRound)], []);
+
+  // Pass 6 Finding 4: A single-note terminology replacement across 70 paragraphs links all 70 units without truncation.
+  const bulkBefore = Array.from({ length: 70 }, (_, i) => `Section ${i + 1}: the legacy solver is fast.`).join('\n\n') + '\n';
+  const bulkAfter = Array.from({ length: 70 }, (_, i) => `Section ${i + 1}: the modern solver is fast.`).join('\n\n') + '\n';
+  const bulkRepo = { changedFiles: () => ['main.tex'], blobs: (rev: string) => ({ 'main.tex': Buffer.from(rev === 'old' ? bulkBefore : bulkAfter) }) } as unknown as Parameters<typeof diffUnits>[0];
+  const bulkHash = createHash('sha256').update(bulkBefore, 'utf8').digest('hex');
+  const bulkUnits = diffUnits(bulkRepo, 'old', 'new').map(u => ({ ...u, old_context: { text: bulkBefore, start: 0, source_hash: bulkHash } }));
+  assert.equal(bulkUnits.length, 70);
+  const bulkRound: NoteRound = { round: 1, units: bulkUnits, sections: [], loose: bulkUnits.map(u => ({ kind: 'change', units: [u.id] })) };
+  const bulkLinks = declaredLinksFromDiff(1, { 'main.tex': bulkBefore }, { 'main.tex': bulkAfter });
+  assert.equal(matchDeclaredEdits(bulkLinks[0].edits, bulkRound).size, 70);
 });
 
 test('matchOptionEdits locates complete find string uniquely and rebaseNoteOptions maps carried units by unique hash', async () => {
@@ -994,6 +1031,40 @@ test('matchOptionEdits locates complete find string uniquely and rebaseNoteOptio
   assert.deepEqual(compResultIds, compUnits.map(u => u.id));
   const compProjected = preparedOptionEdits(compOption, compUnits.filter(u => compResultIds.includes(u.id)), new Map([['main.tex', compAfter]]), compUnits);
   assert.equal(compProjected.length, 2);
+
+  // Pass 6 Finding 3: An invalid prepared alternative (modifying unchanged intervening text `estimate -> metric`
+  // alongside another note's unit `robust -> reliable`) must be rejected by matchOptionEdits so it cannot expand
+  // the speed note's valid alternative onto the stability note's unit.
+  const validSpeedOption = {
+    label: 'Rapid',
+    reason: 'Shorter speed wording.',
+    edits: [{ file: 'main.tex', find: 'The model is efficient and the estimate is robust.', replace: 'The model is rapid and the estimate is robust.' }],
+  };
+  const invalidCrossNoteOption = {
+    label: 'Invalid rewrite',
+    reason: 'Accidentally edits unchanged text and another note.',
+    edits: [{ file: 'main.tex', find: 'The model is efficient and the estimate is robust.', replace: 'The model is quick and the metric is reliable.' }],
+  };
+  const speedOnlyNote: NoteSummary = { id: 'n-speed-only', where: 'main.tex line 1', quote: 'slow', comment: 'Improve speed wording.' };
+  const stabilityOnlyNote: NoteSummary = { id: 'n-stab-only', where: 'main.tex line 1', quote: 'stable', comment: 'Improve stability wording.' };
+  const isoTask = { id: 'task-opt-iso', name: 'p-opt-iso', status: 'reviewing', review: { round: 1 } } as Task;
+  const isoItem = { id: 'req-iso', taskId: isoTask.id, type: 'user', text: '', createdAt: 1, meta: { notes: [speedOnlyNote, stabilityOnlyNote] } } as TimelineItem;
+  const isoRun: Run = {
+    id: 'req-iso', taskId: isoTask.id, requestKey: 'req-iso', prompt: '', status: 'completed', createdAt: 1, finishedAt: 2, reviewRound: 1,
+    noteOptions: [{ note: 1, current: { label: 'Initial', reason: '' }, options: [validSpeedOption, invalidCrossNoteOption] }],
+  };
+  const isoClient = {
+    url: 'opt-iso-test',
+    get: async (route: string) => route.endsWith('/rounds/1')
+      ? compRound
+      : { decisions: Object.fromEntries(compUnits.map(u => [u.id, 'pending'])) },
+  } as unknown as ReviewClient;
+  const [speedResult, stabilityResult] = await taskNoteResults(isoTask, [isoItem], [isoRun], isoClient);
+  assert.deepEqual(speedResult.changes.flatMap(change => change.units), [compUnits[0].id], 'invalid alternative must not expand speed note onto stability unit');
+  assert.deepEqual(stabilityResult.changes.flatMap(change => change.units), [compUnits[1].id]);
+  const validProjected = preparedOptionEdits(validSpeedOption, [compUnits[0]], new Map([['main.tex', compAfter]]), compUnits);
+  assert.deepEqual(validProjected, [{ unit: compUnits[0].id, text: 'rapid' }]);
+  assert.throws(() => preparedOptionEdits(invalidCrossNoteOption, [compUnits[0]], new Map([['main.tex', compAfter]]), compUnits), /outside this note/);
 
   // rebaseNoteOptions maps carried units by unique hash even with short (<8 char) surroundings.
   const prevUnits: NoteRound['units'] = [{

@@ -154,7 +154,7 @@ test('declaredLinksFromOptions extracts narrow varied spans without leaking surr
   assert.ok(insertionLinks[0].edits[0].text!.includes('efficient'));
   assert.ok(!insertionLinks[0].edits[0].text!.includes('robust'), 'must not leak neighboring edits into the anchor');
 
-  // declaredLinksFromDiff records exact baseline offsets + baseHash and expands until unique so identical edits in distinct paragraphs do not cross-link.
+  // declaredLinksFromDiff records exact baseline offsets + baseHash and changed sub-spans, expanding until unique so identical edits in distinct paragraphs do not cross-link.
   const simpleLinks = declaredLinksFromDiff(1, { 'main.tex': 'Old wording.' }, { 'main.tex': 'New wording.' });
   assert.deepEqual(simpleLinks, [{
     note: 1,
@@ -162,6 +162,8 @@ test('declaredLinksFromOptions extracts narrow varied spans without leaking surr
       file: 'main.tex',
       text: 'New wording.',
       removed: 'Old wording.',
+      textSpan: [0, 3],
+      removedSpan: [0, 3],
       oldRange: [0, 3],
       baseHash: createHash('sha256').update('Old wording.', 'utf8').digest('hex'),
     }],
@@ -172,6 +174,22 @@ test('declaredLinksFromOptions extracts narrow varied spans without leaking surr
   assert.ok(para1[0].edits[0].text!.includes('first benchmark'));
   assert.ok(para2[0].edits[0].text!.includes('second benchmark'));
   assert.notDeepEqual(para1[0].edits[0].oldRange, para2[0].edits[0].oldRange);
+
+  // Pass 6 Finding 4: No arbitrary 64-edit cap per note in readDeclaredNoteLinks, mergeDeclaredNoteLinks, or declaredLinksFromDiff.
+  const manyBefore = Array.from({ length: 70 }, (_, i) => `Paragraph ${i + 1}: the legacy solver is slow.`).join('\n\n') + '\n';
+  const manyAfter = Array.from({ length: 70 }, (_, i) => `Paragraph ${i + 1}: the modern solver is slow.`).join('\n\n') + '\n';
+  const manyFromDiff = declaredLinksFromDiff(1, { 'main.tex': manyBefore }, { 'main.tex': manyAfter });
+  assert.equal(manyFromDiff.length, 1);
+  assert.equal(manyFromDiff[0].edits.length, 70);
+  const manyPayload = 'Done.\n\n```papilot-note-links\n' + JSON.stringify({ links: manyFromDiff }) + '\n```';
+  const manyRead = readDeclaredNoteLinks(manyPayload, 1);
+  assert.equal(manyRead.length, 1);
+  assert.equal(manyRead[0].edits.length, 70);
+  const manyMerged = mergeDeclaredNoteLinks(
+    [{ note: 1, edits: manyFromDiff[0].edits.slice(0, 40) }],
+    [{ note: 1, edits: manyFromDiff[0].edits.slice(40) }],
+  );
+  assert.equal(manyMerged[0].edits.length, 70);
 
   // Timeline endpoint summary with noteLinks: false preserves legitimate JSON matching the schema in ordinary turns,
   // while still hiding explicit papilot-note-links fences.
