@@ -301,6 +301,15 @@ function tokenizeBibChunks(text: string): BibChunk[] {
     }
     return text.length;
   };
+  const scanSingleQuoted = (pos: number): number => {
+    for (let k = pos + 1; k < text.length; k++) {
+      if (text[k] === "'") {
+        if (text[k + 1] === "'") { k++; continue; }
+        return k + 1;
+      }
+    }
+    return text.length;
+  };
   while (i < text.length) {
     if (/\s/.test(text[i])) {
       let j = i + 1;
@@ -383,6 +392,7 @@ function tokenizeBibChunks(text: string): BibChunk[] {
             if (text[j] === '{') j = scanBalanced(j, '{', '}');
             else if (text[j] === '[') j = scanBalanced(j, '[', ']');
             else if (text[j] === '"') j = scanQuoted(j);
+            else if (text[j] === "'") j = scanSingleQuoted(j);
             else if (isLineLeading && flowDepth === 0) {
               // In block-style YAML (`  author: Smith, Alice`), commas are part of the scalar value;
               // inside flow mappings (`a: {type: article,\n  date: 2021, author: Alice}`), commas separate fields.
@@ -701,17 +711,24 @@ export function refineBibReplaceOp(file: string, oldSlice: string, newSlice: str
       const oa = prevM ? oldByNew(prevM)!.end : nextM ? oldByNew(nextM)!.start : oldSpans[0].start;
       out.push(['insert', oldBase + oa, oldBase + oa, newBase + ne.start, newBase + ne.end]);
     }
-    // Diff non-whitespace gaps (e.g. `% section`, `@comment{...}`, `@string{...}`) separately
-    // so unchanged separators never defeat entry reordering while changed gaps are preserved.
+    // Diff non-whitespace gaps (e.g. `% section`, `@comment{...}`, `@string{...}`) separately,
+    // emitting one operation per disjoint gap so intervening matched entries are never absorbed.
     const oldGaps = nonEmptyGaps(oldSlice, oldSpans);
     const newGaps = nonEmptyGaps(newSlice, newSpans);
     for (const [gtag, gi1, gi2, gj1, gj2] of opcodes(oldGaps.map(g => g.text), newGaps.map(g => g.text))) {
       if (gtag === 'equal') continue;
-      const oa = gi1 < oldGaps.length ? oldGaps[gi1].start : oldSlice.length;
-      const ob = gi2 > gi1 ? oldGaps[gi2 - 1].end : oa;
-      const na = gj1 < newGaps.length ? newGaps[gj1].start : newSlice.length;
-      const nb = gj2 > gj1 ? newGaps[gj2 - 1].end : na;
-      emitSegment(oa, ob, na, nb, false);
+      const pairs = Math.min(gi2 - gi1, gj2 - gj1);
+      for (let k = 0; k < pairs; k++) {
+        emitSegment(oldGaps[gi1 + k].start, oldGaps[gi1 + k].end, newGaps[gj1 + k].start, newGaps[gj1 + k].end, false);
+      }
+      for (let k = gi1 + pairs; k < gi2; k++) {
+        const na = gj2 < newGaps.length ? newGaps[gj2].start : newSlice.length;
+        emitSegment(oldGaps[k].start, oldGaps[k].end, na, na, false);
+      }
+      for (let k = gj1 + pairs; k < gj2; k++) {
+        const oa = gi2 < oldGaps.length ? oldGaps[gi2].start : oldSlice.length;
+        emitSegment(oa, oa, newGaps[k].start, newGaps[k].end, false);
+      }
     }
     out.sort((a, b) => a[1] - b[1] || a[3] - b[3]);
     return out;

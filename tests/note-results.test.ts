@@ -3824,4 +3824,61 @@ test('Pass 17 regressions: multi-hunk bib refinement, @string macros, and unchan
       `reordering entries separated by ${sep} must not claim earlier year edit`,
     );
   }
+
+  // Pass 28 Finding 1: Reordering three entries while replacing or inserting multiple intervening
+  // comment separators must emit separate ops per gap and never absorb unchanged middle entry `b`.
+  for (const [label, bText, r1Text, r2Text] of [
+    [
+      'replaced-separators',
+      '@article{a, year={2018}}\n% old1\n@article{b, year={2020}}\n% old2\n@article{c, year={2019}}\n',
+      '@article{a, year={2018}}\n% old1\n@article{b, year={2021}}\n% old2\n@article{c, year={2019}}\n',
+      '@article{c, year={2019}}\n% new1\n@article{b, year={2021}}\n% new2\n@article{a, year={2018}}\n',
+    ],
+    [
+      'inserted-separators',
+      '@article{a, year={2018}}\n@article{b, year={2020}}\n@article{c, year={2019}}\n',
+      '@article{a, year={2018}}\n@article{b, year={2021}}\n@article{c, year={2019}}\n',
+      '@article{c, year={2019}}\n% new1\n@article{b, year={2021}}\n% new2\n@article{a, year={2018}}\n',
+    ],
+  ] as const) {
+    const round2 = mkBibRound(2, bText, r2Text);
+    const turnCtx = {
+      baselineFiles: new Map([['refs.bib', bText]]),
+      turnInputFiles: new Map([['refs.bib', r1Text]]),
+      shiftedInputFiles: new Set(['refs.bib']),
+    };
+    assert.deepEqual(
+      [...matchDeclaredEdits([{ file: 'refs.bib', text: 'year={2021}' }], round2, new Map([['refs.bib', r2Text]]), turnCtx)],
+      [],
+      `${label}: unchanged entry b between two changed separators must not match Round 2 year={2021}`,
+    );
+  }
+
+  // Pass 28 Finding 2: Single-quoted Hayagriva flow values containing commas (and doubled apostrophes)
+  // must stay intact so reordering flow-map fields emits zero edits and does not claim earlier author edits.
+  const sqBase = "a: {type: article,\n  author: 'O''Brien, Bob', date: 2021}\n";
+  const sqR1 = "a: {type: article,\n  author: 'O''Brien, Alice', date: 2021}\n";
+  const sqR2 = "a: {type: article,\n  date: 2021, author: 'O''Brien, Alice'}\n";
+  const sqRepo = {
+    changedFiles: () => ['refs.yml'],
+    blobs: (rev: string) => ({ 'refs.yml': Buffer.from(rev === 'old' ? sqBase : sqR2) }),
+  } as unknown as Parameters<typeof diffUnits>[0];
+  const sqUnits = diffUnits(sqRepo, 'old', 'new');
+  const sqRound2: NoteRound = { round: 2, before: 'sq1', after: 'sq2', units: sqUnits, sections: [], loose: sqUnits.map(u => ({ kind: 'change', units: [u.id] })) };
+  const sqWorker = declaredLinksFromDiff(1, { 'refs.yml': sqR1 }, { 'refs.yml': sqR2 })[0]?.edits ?? [];
+  assert.deepEqual(sqWorker, [], 'reordering single-quoted Hayagriva flow scalar with comma must emit zero worker edits');
+  assert.deepEqual(
+    [...matchDeclaredEdits(
+      sqWorker,
+      sqRound2,
+      new Map([['refs.yml', sqR2]]),
+      {
+        baselineFiles: new Map([['refs.yml', sqBase]]),
+        turnInputFiles: new Map([['refs.yml', sqR1]]),
+        shiftedInputFiles: new Set(['refs.yml']),
+      },
+    )],
+    [],
+    'reordering single-quoted Hayagriva flow scalar with comma must not claim surviving author edit',
+  );
 });
