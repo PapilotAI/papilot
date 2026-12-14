@@ -6,11 +6,14 @@ import { noteAnchor, readNotesInstructions } from '../notes.ts';
 import { opcodes } from '../../engine/src/core/diff.ts';
 import { textEdits } from '../../engine/src/core/text-edits.ts';
 import { taskRoute, type ReviewClient } from './review.ts';
+import { isHayagrivaYamlText } from './note-links.ts';
 import type { Op } from '../../engine/src/types.ts';
 
 const execFileAsync = promisify(execFile);
-const isBibFile = (file: string) => /\.(?:bib|ya?ml)$/i.test(file);
-const isBibUnit = (unit: Pick<NoteUnit, 'file'>) => isBibFile(unit.file);
+const isBibliographyFile = (file: string, ...texts: (string | undefined)[]) =>
+  /\.bib$/i.test(file) || (/\.ya?ml$/i.test(file) && texts.some(text => Boolean(text && isHayagrivaYamlText(text))));
+const isBibUnit = (unit: Pick<NoteUnit, 'file' | 'text_ops' | 'old_text' | 'new_text'>) =>
+  /\.bib$/i.test(unit.file) || (!unit.text_ops?.length && isBibliographyFile(unit.file, unit.old_text, unit.new_text));
 
 function splitLines(text: string): string[] {
   return text.match(/[^\n]*\n|[^\n]+$/g) ?? [];
@@ -32,39 +35,129 @@ function lineDiffOps(prev: string, next: string): Op[] {
 }
 
 function bibEntrySpans(file: string, text: string): { key: string; start: number; end: number }[] {
-  const lines = splitLines(text);
   const entries: { key: string; start: number; end: number }[] = [];
   if (/\.bib$/i.test(file)) {
-    let cur: { key: string; start: number; depth: number } | null = null;
-    for (let i = 0; i < lines.length; i++) {
-      const line = lines[i];
-      if (!cur) {
-        const match = line.match(/^\s*@([a-zA-Z]+)\s*[{(]\s*([^,\s})]+)/);
-        if (match && !/^(?:comment|preamble|string)$/i.test(match[1])) {
-          cur = { key: match[2].toLowerCase(), start: i, depth: 0 };
-        }
+    const offsets = lineOffsetsOf(text);
+    const lineCount = Math.max(1, offsets.length - 1);
+    const lineAt = (pos: number): number => {
+      const clamped = Math.max(0, Math.min(pos, text.length));
+      let lo = 0, hi = lineCount - 1;
+      while (lo < hi) {
+        const mid = (lo + hi + 1) >> 1;
+        if (offsets[mid] <= clamped) lo = mid;
+        else hi = mid - 1;
       }
-      if (cur) {
-        for (let j = 0; j < line.length; j++) {
-          const ch = line[j];
-          if (ch === '\\') { j++; continue; }
-          if (ch === '{' || ch === '(') cur.depth++;
-          else if (ch === '}' || ch === ')') cur.depth--;
+      return lo;
+    };
+    let at = 0;
+    const space = () => {
+      while (at < text.length && /\s/.test(text[at])) at++;
+    };
+    const skipBraced = (): boolean => {
+      let depth = 0;
+      for (; at < text.length; at++) {
+        if (text[at] === '{') depth++;
+        else if (text[at] === '}' && --depth === 0) { at++; return true; }
+      }
+      return false;
+    };
+    const skipQuoted = (): boolean => {
+      at++;
+      let depth = 0;
+      for (; at < text.length; at++) {
+        if (text[at] === '{') depth++;
+        else if (text[at] === '}') depth--;
+        else if (text[at] === '"' && depth === 0) { at++; return true; }
+      }
+      return false;
+    };
+    const readName = () => {
+      const match = /^[^\s=,{}()"#%]+/.exec(text.slice(at, at + 200));
+      if (!match) return '';
+      at += match[0].length;
+      return match[0];
+    };
+    const skipValue = (): boolean => {
+      for (;;) {
+        space();
+        const ch = text[at];
+        if (ch === '{') {
+          if (!skipBraced()) return false;
+        } else if (ch === '"') {
+          if (!skipQuoted()) return false;
+        } else if (!readName()) {
+          return false;
         }
-        if (cur.depth <= 0) {
-          entries.push({ key: cur.key, start: cur.start, end: i + 1 });
-          cur = null;
+        space();
+        if (text[at] !== '#') return true;
+        at++;
+      }
+    };
+    const skipFields = (close: string): boolean => {
+      for (;;) {
+        space();
+        if (text[at] === close) { at++; return true; }
+        if (text[at] === ',') { at++; continue; }
+        if (!readName()) return false;
+        space();
+        if (text[at] !== '=') return false;
+        at++;
+        if (!skipValue()) return false;
+        space();
+        if (text[at] !== ',' && text[at] !== close) return false;
+      }
+    };
+    for (;;) {
+      const sign = text.indexOf('@', at);
+      if (sign < 0) break;
+      at = sign + 1;
+      space();
+      const type = /^[A-Za-z]+/.exec(text.slice(at, at + 40))?.[0].toLowerCase();
+      if (!type) continue;
+      at += type.length;
+      space();
+      const open = text[at];
+      if (open !== '{' && open !== '(') continue;
+      const close = open === '{' ? '}' : ')';
+      if (type === 'comment' || type === 'preamble') {
+        if (open === '{') {
+          if (!skipBraced()) at = text.length;
+        } else {
+          at = Math.max(text.indexOf(')', at), at) + 1;
         }
+        continue;
+      }
+      at++;
+      if (type === 'string') {
+        skipFields(close);
+        continue;
+      }
+      space();
+      const keyStart = at;
+      while (at < text.length && !/[,\s]/.test(text[at]) && text[at] !== close) at++;
+      const key = text.slice(keyStart, at).toLowerCase();
+      const start = lineAt(sign);
+      if (skipFields(close)) {
+        entries.push({ key, start, end: lineAt(Math.max(at - 1, sign)) + 1 });
+      } else {
+        const next = /\n[ \t]*@/g;
+        next.lastIndex = sign + 1;
+        const found = next.exec(text);
+        at = found ? found.index + 1 : text.length;
+        entries.push({ key, start, end: lineAt(Math.max(at - 1, sign)) + 1 });
       }
     }
-    if (cur) entries.push({ key: cur.key, start: cur.start, end: lines.length });
   } else if (/\.ya?ml$/i.test(file)) {
+    const lines = splitLines(text);
     let cur: { key: string; start: number } | null = null;
     for (let i = 0; i < lines.length; i++) {
-      const match = lines[i].match(/^([^\s#][^:\n]*):/);
+      const line = lines[i];
+      if (/^(?:---|\.\.\.)\s*$/.test(line.trim())) continue;
+      const match = line.match(/^((?:"[^"\n]+"|'[^'\n]+'|[^\s#][^:\n]*)):/);
       if (match) {
         if (cur) entries.push({ key: cur.key, start: cur.start, end: i });
-        cur = { key: match[1].trim().toLowerCase(), start: i };
+        const rawKey = match[1].trim().replace(/^['"]|['"]$/g, '');
+        cur = { key: rawKey.toLowerCase(), start: i };
       }
     }
     if (cur) entries.push({ key: cur.key, start: cur.start, end: lines.length });
@@ -94,7 +187,7 @@ function verifyTranslatedLineUnit(prevUnit: NoteUnit, nextUnit: NoteUnit, prevTe
   if (!prevSpan || !nextSpan) return false;
   const [a, b] = prevSpan, [na, nb] = nextSpan;
   if ((a === b) !== (na === nb)) return false;
-  if (isBibFile(prevUnit.file)) {
+  if (isBibliographyFile(prevUnit.file, prevText, nextText)) {
     const prevKeys = bibKeysAtLines(prevUnit.file, prevText, a, b);
     const nextKeys = bibKeysAtLines(nextUnit.file, nextText, na, nb);
     if (prevKeys.length !== nextKeys.length || prevKeys.some((key, i) => key !== nextKeys[i])) return false;
@@ -175,6 +268,10 @@ function reconstructTurnInput(
  *  so unchanged intervening fields are never credited as changed. */
 function unitSpansInFullFile(unit: NoteUnit, text: string, side: 'new' | 'old', lineOffsets: number[]): [number, number][] | null {
   const expected = side === 'new' ? unit.new_text : unit.old_text;
+  if (unit.whole_file) {
+    const ok = expected === '' ? text === '' : (unit.truncated ? text.startsWith(expected) : text === expected);
+    return ok ? [[0, text.length]] : null;
+  }
   if (unit.text_ops?.length) {
     const first = side === 'new' ? unit.text_ops[0][3] : unit.text_ops[0][1];
     const last = side === 'new' ? unit.text_ops.at(-1)![4] : unit.text_ops.at(-1)![2];
@@ -853,6 +950,7 @@ function projectTurnRemoved(
   verifiedRange?: [number, number],
   snippetSpan?: [number, number],
   unchangedUnitIds?: ReadonlySet<string>,
+  baseFile?: string,
 ): SnippetMatches {
   let rStart = -1, rEnd = -1;
   if (verifiedRange && verifiedRange[0] >= 0 && verifiedRange[1] >= verifiedRange[0] && verifiedRange[1] <= prevFile.length) {
@@ -876,26 +974,44 @@ function projectTurnRemoved(
       rEnd = indexed.ends[nFirst + norm.length - 1];
     }
   }
-  const turnOps = isBibFile(file) ? lineDiffOps(prevFile, nextFile) : textEdits(prevFile, nextFile);
+  const bib = !pool.some(unit => Boolean(unit.text_ops?.length)) && isBibliographyFile(file, prevFile, nextFile, baseFile);
+  const turnOps = bib ? lineDiffOps(prevFile, nextFile) : textEdits(prevFile, nextFile);
   const removedOps = turnOps.filter(([, a, b]) => rangesOverlap(a, b, rStart, rEnd));
   if (!removedOps.length) return { ids: [], occurrences: [] };
   const nextLineOffsets = lineOffsetsOf(nextFile);
+  const baseLineOffsets = baseFile !== undefined ? lineOffsetsOf(baseFile) : null;
   const hitSet = new Set<string>();
-  const bib = isBibFile(file);
   for (const unit of pool) {
     const spans = unitSpansInFullFile(unit, nextFile, 'new', nextLineOffsets);
     if (!spans?.length) continue;
     const unitUnchangedFromPrev = Boolean(unchangedUnitIds?.has(unit.id));
-    const matchesOp = spans.some(([s, e]) => removedOps.some(([, , , x, y]) => {
+    const oldParts = bib
+      ? (baseFile !== undefined
+        ? (unitSpansInFullFile(unit, baseFile, 'old', baseLineOffsets!)?.map(([oa, ob]) => baseFile.slice(oa, ob)) ?? [unit.old_text])
+        : [unit.old_text])
+      : null;
+    const oldEntryKeys = oldParts
+      ? new Set(oldParts.flatMap(part => bibEntrySpans(file, part).map(entry => entry.key)).filter(Boolean))
+      : null;
+    const matchesOp = spans.some(([s, e]) => removedOps.some(([, a, b, x, y]) => {
       if (x === y) {
-        // A zero-width deletion in `prevFile -> nextFile` matches a zero-width
-        // deletion at the same offset or a point strictly inside a non-empty span.
-        // At the outer boundary of a non-empty span (`x === s` or `x === e`),
-        // reject line-based bibliography units and units unchanged since the prior
-        // round so reverting an inserted adjacent entry never credits its neighbor.
+        if (unit.whole_file && unit.new_text === '' && nextFile === '' && s === 0 && e === 0 && x === 0) return true;
+        if (unitUnchangedFromPrev) return false;
         if (s === e) return s === x;
-        if (s < x && x < e) return true;
-        return !bib && !unitUnchangedFromPrev && (x === s || x === e);
+        if (bib) {
+          if (x < s || x > e) return false;
+          // For bibliography zero-width deletions adjacent to or inside a merged
+          // replacement span, verify the deleted text or entry key actually existed
+          // in the unit's baseline (`old_text`) so reverting a Round 1 insertion
+          // never credits neighbors while genuine original deletions still link.
+          const deletedRaw = prevFile.slice(a, b);
+          const deletedTrim = deletedRaw.trim();
+          if (!deletedTrim) return false;
+          if (oldParts!.some(part => part.includes(deletedTrim))) return true;
+          const deletedKeys = bibEntrySpans(file, deletedRaw).map(entry => entry.key).filter(Boolean);
+          return deletedKeys.length > 0 && deletedKeys.some(key => oldEntryKeys!.has(key));
+        }
+        return s <= x && x <= e;
       }
       return rangesOverlap(x, y, s, e);
     }));
@@ -955,10 +1071,10 @@ export function matchDeclaredEdits(
             // Worker deletion whose baseHash matches the verified turn input file:
             // project its exact range/snippet through the turn diff onto cumulative units.
             if (createHash('sha256').update(turnPrev, 'utf8').digest('hex') === edit.baseHash) {
-              rawOld = projectTurnRemoved(pool, edit.file, edit.removed, turnPrev, fullFileText, edit.oldRange, edit.removedSpan, turnContext?.unchangedUnitIds);
+              rawOld = projectTurnRemoved(pool, edit.file, edit.removed, turnPrev, fullFileText, edit.oldRange, edit.removedSpan, turnContext?.unchangedUnitIds, baseFileText);
             }
           } else if (inputShifted) {
-            rawOld = projectTurnRemoved(pool, edit.file, edit.removed, turnPrev, fullFileText, undefined, undefined, turnContext?.unchangedUnitIds);
+            rawOld = projectTurnRemoved(pool, edit.file, edit.removed, turnPrev, fullFileText, undefined, undefined, turnContext?.unchangedUnitIds, baseFileText);
           }
         }
       }
@@ -1523,6 +1639,28 @@ function continuedProposal(note: NoteSummary, previous: NoteRound, detail: NoteR
   return continued;
 }
 
+/** Read a Git blob at `<commit>:<file>`, distinguishing confirmed path absence
+ *  (`""`) from Git or buffer read failures (`null`) via `ls-tree`. */
+function createGitBlobReader(worktree: string): (commit: string, file: string) => Promise<string | null> {
+  const blobs = new Map<string, Promise<string | null>>();
+  const isBlobAbsent = async (commit: string, file: string): Promise<boolean> => {
+    try {
+      const { stdout } = await execFileAsync('git', ['-C', worktree, 'ls-tree', '--name-only', `${commit}^{commit}`, '--', file]);
+      return stdout.trim().length === 0;
+    } catch {
+      return false;
+    }
+  };
+  return (commit: string, file: string): Promise<string | null> => {
+    const key = `${commit}\0${file}`;
+    if (!blobs.has(key)) {
+      blobs.set(key, execFileAsync('git', ['-C', worktree, 'cat-file', 'blob', `${commit}:${file}`], { maxBuffer: 8 * 1024 * 1024 })
+        .then(({ stdout }) => stdout, async () => (await isBlobAbsent(commit, file)) ? '' : null));
+    }
+    return blobs.get(key)!;
+  };
+}
+
 export async function taskNoteResults(task: Task, items: TimelineItem[], runs: Run[], client: ReviewClient): Promise<NoteResult[]> {
   const byId = new Map(runs.map(run => [run.id, run]));
   const results: NoteResult[] = items.filter(item => item.type === 'user').flatMap(item => (item.meta?.notes || readNotesInstructions(item.text) || []).map((note, index) => {
@@ -1534,23 +1672,7 @@ export async function taskNoteResults(task: Task, items: TimelineItem[], runs: R
     return { key: `${item.id}:${index}`, itemId: item.id, index, note, round, state: round ? 'unmatched' : run?.reviewRound === null ? 'unmatched' : 'waiting', changes: [] } as NoteResult;
   }));
   const contexts = new Map<number, Promise<{ detail: NoteRound; decisions: Record<string, string>; variants: Record<string, string>; variantSpans: Record<string, [number, number]> }>>();
-  const proposedBlobs = new Map<string, Promise<string | null>>();
-  const commitExists = new Map<string, Promise<boolean>>();
-  const hasGitCommit = (commit: string): Promise<boolean> => {
-    if (!commitExists.has(commit)) {
-      commitExists.set(commit, execFileAsync('git', ['-C', task.worktree, 'cat-file', '-e', `${commit}^{commit}`])
-        .then(() => true, () => false));
-    }
-    return commitExists.get(commit)!;
-  };
-  const readProposedBlob = (commit: string, file: string): Promise<string | null> => {
-    const key = `${commit}\0${file}`;
-    if (!proposedBlobs.has(key)) {
-      proposedBlobs.set(key, execFileAsync('git', ['-C', task.worktree, 'cat-file', 'blob', `${commit}:${file}`], { maxBuffer: 8 * 1024 * 1024 })
-        .then(({ stdout }) => stdout, async () => (await hasGitCommit(commit)) ? '' : null));
-    }
-    return proposedBlobs.get(key)!;
-  };
+  const readProposedBlob = createGitBlobReader(task.worktree);
   const read = (round: number) => {
     if (!contexts.has(round)) contexts.set(round, Promise.all([
       readRound(client, task, round),
@@ -1725,10 +1847,10 @@ export async function taskNoteResults(task: Task, items: TimelineItem[], runs: R
       // their original decisions. Follow remaining exact fragments through
       // the intervening rounds without re-matching a whole source line.
       const ids = new Set(result.changes.flatMap(change => change.units));
-      const tracked = detail.units.filter(unit => ids.has(unit.id)).map(unit => ({ unit, round: origin, state: decisions[unit.id] || 'pending' }));
-      for (let number = origin + 1; number <= latest && tracked.some(item => item.state === 'pending'); number++) {
+      const tracked = detail.units.filter(unit => ids.has(unit.id)).map(unit => ({ unit, round: origin, state: decisions[unit.id] || 'pending', active: true }));
+      for (let number = origin + 1; number <= latest && tracked.some(item => item.active && item.state === 'pending'); number++) {
         const next = await read(number);
-        for (const item of tracked.filter(item => item.state === 'pending')) {
+        for (const item of tracked.filter(item => item.active && item.state === 'pending')) {
           const previous = await read(item.round);
           const sameBase = Boolean(previous.detail.before && previous.detail.before === next.detail.before);
           const candidates = next.detail.units.filter(unit => sameFragment(item.unit, unit, sameBase));
@@ -1738,9 +1860,12 @@ export async function taskNoteResults(task: Task, items: TimelineItem[], runs: R
               client, task, readProposedBlob, item.round, previous.detail.before, item.unit, number, next.detail.before, candidate,
             )) verified.push(candidate);
           }
-          // Repeated or unverified fragments are ambiguous. Keep the historical link
-          // rather than associate an unrelated change or revive a reviewed choice.
-          if (verified.length !== 1) continue;
+          // Missing, ambiguous, or unverified fragments terminate tracking so later
+          // rounds cannot jump across a gap and link an unrelated change.
+          if (verified.length !== 1) {
+            item.active = false;
+            continue;
+          }
           item.unit = verified[0]; item.round = number; item.state = next.decisions[item.unit.id] || 'pending';
         }
       }
@@ -1911,23 +2036,7 @@ export async function notesForRejection(task: Task, client: ReviewClient, notes:
   const rejected = new Set(changes);
   type LoadedRound = { detail: NoteRound; byHash: Map<string, string | null>; byId: Map<string, NoteUnit>; decisions: Record<string, string> };
   const roundCache = new Map<number, Promise<LoadedRound>>();
-  const blobCache = new Map<string, Promise<string | null>>();
-  const commitCache = new Map<string, Promise<boolean>>();
-  const hasCommit = (commit: string): Promise<boolean> => {
-    if (!commitCache.has(commit)) {
-      commitCache.set(commit, execFileAsync('git', ['-C', task.worktree, 'cat-file', '-e', `${commit}^{commit}`])
-        .then(() => true, () => false));
-    }
-    return commitCache.get(commit)!;
-  };
-  const readBlob = (commit: string, file: string): Promise<string | null> => {
-    const cacheKey = `${commit}\0${file}`;
-    if (!blobCache.has(cacheKey)) {
-      blobCache.set(cacheKey, execFileAsync('git', ['-C', task.worktree, 'cat-file', 'blob', `${commit}:${file}`], { maxBuffer: 8 * 1024 * 1024 })
-        .then(({ stdout }) => stdout, async () => (await hasCommit(commit)) ? '' : null));
-    }
-    return blobCache.get(cacheKey)!;
-  };
+  const readBlob = createGitBlobReader(task.worktree);
   const loadRound = (number: number) => {
     let pending = roundCache.get(number);
     if (!pending) {
