@@ -3925,13 +3925,14 @@ test('Pass 17 regressions: multi-hunk bib refinement, @string macros, and unchan
   // Pass 30 Findings 1, 2 & 3: Standalone comments between fields (YAML `#` & BibTeX `%`),
   // multiline YAML plain and `>-`/`|-` block scalars, and quoted delimiters inside YAML flow
   // collections (`{value: 'New } Model', short: 'Short'}`) must preserve reorder detection.
-  for (const [label, file, bText, r1Text, r2Text] of [
+  for (const [label, file, bText, r1Text, r2Text, explicitText] of [
     [
       'yaml-standalone-comment',
       'refs.yml',
       "a:\n  type: article\n  title: 'Old Model'\n  # year\n  date: 2021\n",
       "a:\n  type: article\n  title: 'New Model'\n  # year\n  date: 2021\n",
       "a:\n  type: article\n  # year\n  date: 2021\n  title: 'New Model'\n",
+      "title: 'New Model'",
     ],
     [
       'bib-standalone-comment',
@@ -3939,6 +3940,7 @@ test('Pass 17 regressions: multi-hunk bib refinement, @string macros, and unchan
       '@article{a,\n  title={Old Model},\n  % year\n  year={2021},\n}\n',
       '@article{a,\n  title={New Model},\n  % year\n  year={2021},\n}\n',
       '@article{a,\n  % year\n  year={2021},\n  title={New Model},\n}\n',
+      'title={New Model}',
     ],
     [
       'yaml-multiline-plain',
@@ -3946,6 +3948,7 @@ test('Pass 17 regressions: multi-hunk bib refinement, @string macros, and unchan
       'a:\n  type: article\n  title: Old\n    Model\n  date: 2021\n',
       'a:\n  type: article\n  title: New\n    Model\n  date: 2021\n',
       'a:\n  type: article\n  date: 2021\n  title: New\n    Model\n',
+      'title: New\n    Model',
     ],
     [
       'yaml-folded-block-scalar',
@@ -3953,6 +3956,7 @@ test('Pass 17 regressions: multi-hunk bib refinement, @string macros, and unchan
       'a:\n  type: article\n  title: >-\n    New Model\n  date: 2020\n',
       'a:\n  type: article\n  title: >-\n    New Model\n  date: 2021\n',
       'a:\n  type: article\n  date: 2021\n  title: >-\n    New Model\n',
+      'date: 2021',
     ],
     [
       'yaml-quoted-delim-in-flow',
@@ -3960,6 +3964,7 @@ test('Pass 17 regressions: multi-hunk bib refinement, @string macros, and unchan
       "a:\n  type: article\n  title: {value: 'Old } Model', short: 'Short'} # keep\n  date: 2021\n",
       "a:\n  type: article\n  title: {value: 'New } Model', short: 'Short'} # keep\n  date: 2021\n",
       "a:\n  type: article\n  date: 2021\n  title: {value: 'New } Model', short: 'Short'} # keep\n",
+      "'New } Model'",
     ],
     // Pass 31 Findings 1–5: Apostrophes/quotes in plain YAML flow values, multiple consecutive
     // standalone comments, inline comments on YAML entry headers, indentless YAML sequences,
@@ -3970,6 +3975,7 @@ test('Pass 17 regressions: multi-hunk bib refinement, @string macros, and unchan
       "a:\n  type: article\n  title: {value: Old Year's Model, short: Short}\n  date: 2021\n",
       "a:\n  type: article\n  title: {value: New Year's Model, short: Short}\n  date: 2021\n",
       "a:\n  type: article\n  date: 2021\n  title: {value: New Year's Model, short: Short}\n",
+      "New Year's Model",
     ],
     [
       'bib-multi-standalone-comments',
@@ -3977,6 +3983,7 @@ test('Pass 17 regressions: multi-hunk bib refinement, @string macros, and unchan
       '@article{a,\n  title={Old Model},\n  % year\n  % source\n  year={2021},\n}\n',
       '@article{a,\n  title={New Model},\n  % year\n  % source\n  year={2021},\n}\n',
       '@article{a,\n  % year\n  % source\n  year={2021},\n  title={New Model},\n}\n',
+      'title={New Model}',
     ],
     [
       'yaml-entry-header-comment',
@@ -3984,6 +3991,7 @@ test('Pass 17 regressions: multi-hunk bib refinement, @string macros, and unchan
       'a: # paper\n  type: article\n  title: Old Model\n  date: 2021\n',
       'a: # paper\n  type: article\n  title: New Model\n  date: 2021\n',
       'a: # paper\n  type: article\n  date: 2021\n  title: New Model\n',
+      'title: New Model',
     ],
     [
       'yaml-indentless-sequence',
@@ -3991,6 +3999,7 @@ test('Pass 17 regressions: multi-hunk bib refinement, @string macros, and unchan
       'a:\n  type: article\n  title: Old Model\n  author:\n  - Smith, Alice\n',
       'a:\n  type: article\n  title: New Model\n  author:\n  - Smith, Alice\n',
       'a:\n  type: article\n  author:\n  - Smith, Alice\n  title: New Model\n',
+      'title: New Model',
     ],
     [
       'yaml-quoted-field-name',
@@ -3998,6 +4007,7 @@ test('Pass 17 regressions: multi-hunk bib refinement, @string macros, and unchan
       'a:\n  type: article\n  "title": Old Model\n  date: 2021\n',
       'a:\n  type: article\n  "title": New Model\n  date: 2021\n',
       'a:\n  type: article\n  date: 2021\n  "title": New Model\n',
+      '"title": New Model',
     ],
   ] as const) {
     const repo = {
@@ -4010,7 +4020,7 @@ test('Pass 17 regressions: multi-hunk bib refinement, @string macros, and unchan
     assert.deepEqual(worker, [], `${label}: reordering must emit zero worker edits`);
     assert.deepEqual(
       [...matchDeclaredEdits(
-        worker,
+        [{ file, text: explicitText }],
         round2,
         new Map([[file, r2Text]]),
         {
@@ -4020,7 +4030,85 @@ test('Pass 17 regressions: multi-hunk bib refinement, @string macros, and unchan
         },
       )],
       [],
-      `${label}: reordering must not claim surviving Round 1 change`,
+      `${label}: explicit declaration for surviving Round 1 change must not match on reorder-only Round 2`,
+    );
+  }
+
+  // Pass 32 Findings 1–3: Genuine YAML edits (quoted field names, flow subfields, nested url dates),
+  // same-line `@string` macro edits, and inline/trailing YAML `#` & BibTeX `%` comment edits must
+  // all emit worker edits and match under both worker and shifted-round explicit declarations.
+  for (const [label, file, bText, r1Text, r2Text, explicitText] of [
+    [
+      'yaml-quoted-field-edit',
+      'refs.yml',
+      'a:\n  type: article\n  "title": Base\n  date: 2020\n',
+      'a:\n  type: article\n  "title": Old\n  date: 2021\n',
+      'a:\n  type: article\n  date: 2021\n  "title": New\n',
+      '"title": New',
+    ],
+    [
+      'yaml-flow-short-edit',
+      'refs.yml',
+      'a:\n  type: article\n  title: {value: Model, short: Base}\n  date: 2020\n',
+      'a:\n  type: article\n  title: {value: Model, short: Old}\n  date: 2021\n',
+      'a:\n  type: article\n  date: 2021\n  title: {value: Model, short: New}\n',
+      'short: New',
+    ],
+    [
+      'yaml-nested-url-date-edit',
+      'refs.yml',
+      'a:\n  type: article\n  title: Same\n  url:\n    value: https://example.com\n    date: 2020-01-01\n',
+      'a:\n  type: article\n  title: Same\n  url:\n    value: https://example.com\n    date: 2021-01-01\n',
+      'a:\n  type: article\n  title: Same\n  url:\n    value: https://example.com\n    date: 2022-02-02\n',
+      'date: 2022-02-02',
+    ],
+    [
+      'bib-sameline-macro-edit',
+      'refs.bib',
+      '@article{a,title={Same}} @string{x="Base"}\n@article{b,title=x}\n',
+      '@article{a,title={Same}} @string{x="Old"}\n@article{b,title=x}\n',
+      '@article{a,title={Same}} @string{x="New"}\n@article{b,title=x}\n',
+      '@string{x="New"}',
+    ],
+    [
+      'yaml-inline-comment-edit',
+      'refs.yml',
+      'a:\n  type: article\n  title: Same # Base\n  date: 2020\n',
+      'a:\n  type: article\n  title: Same # Old\n  date: 2021\n',
+      'a:\n  type: article\n  date: 2021\n  title: Same # New\n',
+      '# New',
+    ],
+    [
+      'bib-trailing-comment-edit',
+      'refs.bib',
+      '@article{a,\n  title={Same},\n  year={2020},\n} % Base\n',
+      '@article{a,\n  title={Same},\n  year={2021},\n} % Old\n',
+      '@article{a,\n  title={Same},\n  year={2021},\n} % New\n',
+      '% New',
+    ],
+  ] as const) {
+    const repo = {
+      changedFiles: () => [file],
+      blobs: (rev: string) => ({ [file]: Buffer.from(rev === 'old' ? bText : r2Text) }),
+    } as unknown as Parameters<typeof diffUnits>[0];
+    const units = diffUnits(repo, 'old', 'new');
+    const round2: NoteRound = { round: 2, before: `p32-${label}-1`, after: `p32-${label}-2`, units, sections: [], loose: units.map(u => ({ kind: 'change', units: [u.id] })) };
+    const worker = declaredLinksFromDiff(1, { [file]: r1Text }, { [file]: r2Text })[0]?.edits ?? [];
+    assert.ok(worker.length > 0, `${label}: genuine edit must emit worker edits`);
+    const ctx = {
+      baselineFiles: new Map([[file, bText]]),
+      turnInputFiles: new Map([[file, r1Text]]),
+      shiftedInputFiles: new Set([file]),
+    };
+    assert.deepEqual(
+      [...matchDeclaredEdits(worker, round2, new Map([[file, r2Text]]), ctx)],
+      ['c001'],
+      `${label}: worker edit must match c001`,
+    );
+    assert.deepEqual(
+      [...matchDeclaredEdits([{ file, text: explicitText }], round2, new Map([[file, r2Text]]), ctx)],
+      ['c001'],
+      `${label}: explicit edit must match c001`,
     );
   }
 });

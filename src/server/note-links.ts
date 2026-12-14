@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import type { DeclaredNoteLink, DeclaredNoteLinkEdit, PreparedNoteOptions } from '../shared.ts';
 import type { Op } from '../../engine/src/types.ts';
-import { isHayagrivaText, parseBibliography, type BibEntry } from '../../engine/src/core/bib-parse.ts';
+import { isHayagrivaText, parseBibliography } from '../../engine/src/core/bib-parse.ts';
 import { opcodes } from '../../engine/src/core/diff.ts';
 import { textEdits } from '../../engine/src/core/text-edits.ts';
 import { noteOptionsSummary } from './prepared-note-options.ts';
@@ -464,19 +464,62 @@ function tokenizeBibChunks(text: string): BibChunk[] {
 }
 
 /** Locate exact BibTeX entry character spans inside a line range when multiple entries
- *  share a physical line (e.g. `@book{alpha,...} @book{Alpha,...}`). */
+ *  or trailing `@string`/`@comment`/`@preamble` directives share a physical line. */
 export function sameLineBibEntryRanges(text: string, rangeStart: number, rangeEnd: number): { key: string; start: number; end: number }[] {
-  const slice = text.slice(rangeStart, rangeEnd);
-  const starts: { key: string; start: number }[] = [];
-  for (const match of slice.matchAll(/@([A-Za-z]+)\s*[{(]\s*([^,\s})]+)/g)) {
-    if (/^(?:comment|preamble|string)$/i.test(match[1])) continue;
-    starts.push({ key: match[2], start: rangeStart + match.index! });
+  const out: { key: string; start: number; end: number }[] = [];
+  const scanBalancedEntry = (openPos: number, open: string, close: string): number => {
+    let depth = 1;
+    let braceDepth = 0;
+    let inQuote = false;
+    let quoteDepth = 0;
+    for (let k = openPos + 1; k < rangeEnd; k++) {
+      const ch = text[k];
+      if (inQuote) {
+        if (ch === '{') quoteDepth++;
+        else if (ch === '}' && quoteDepth > 0) quoteDepth--;
+        else if (ch === '"' && quoteDepth === 0) inQuote = false;
+        continue;
+      }
+      if (open === '(' && braceDepth > 0) {
+        if (ch === '{') braceDepth++;
+        else if (ch === '}') braceDepth--;
+        continue;
+      }
+      if (ch === '"' && depth === 1) { inQuote = true; quoteDepth = 0; continue; }
+      if (ch === '%' && depth === 1) {
+        while (k < rangeEnd && text[k] !== '\n') k++;
+        continue;
+      }
+      if (open === '(' && ch === '{') { braceDepth++; continue; }
+      if (ch === open) depth++;
+      else if (ch === close && --depth === 0) return k + 1;
+    }
+    return rangeEnd;
+  };
+  let at = rangeStart;
+  while (at < rangeEnd) {
+    const sign = text.indexOf('@', at);
+    if (sign < 0 || sign >= rangeEnd) break;
+    const lineStart = text.lastIndexOf('\n', sign - 1) + 1;
+    if (text.slice(Math.max(rangeStart, lineStart), sign).includes('%')) {
+      const nl = text.indexOf('\n', sign);
+      at = nl < 0 || nl >= rangeEnd ? rangeEnd : nl + 1;
+      continue;
+    }
+    const header = /^@([A-Za-z]+)\s*([{(])/.exec(text.slice(sign, rangeEnd));
+    if (!header) { at = sign + 1; continue; }
+    const type = header[1].toLowerCase();
+    const open = header[2];
+    const close = open === '{' ? '}' : ')';
+    const openPos = sign + header[0].length - 1;
+    const entryEnd = scanBalancedEntry(openPos, open, close);
+    if (type !== 'comment' && type !== 'preamble' && type !== 'string') {
+      const keyMatch = /^\s*([^,\s})]+)/.exec(text.slice(openPos + 1, entryEnd));
+      if (keyMatch) out.push({ key: keyMatch[1], start: sign, end: entryEnd });
+    }
+    at = entryEnd;
   }
-  return starts.map((item, i) => ({
-    key: item.key,
-    start: item.start,
-    end: i + 1 < starts.length ? starts[i + 1].start : rangeEnd,
-  }));
+  return out;
 }
 
 /** Field-aware token diff for bibliography text: pairs shared fields by name FIRST
@@ -665,39 +708,6 @@ export function refineBibReplaceOp(file: string, oldSlice: string, newSlice: str
     for (const line of split(s)) out.push(out.at(-1)! + line.length);
     return out;
   };
-  const sameSemanticEntry = (a: BibEntry | undefined, b: BibEntry | undefined): boolean => {
-    if (!a || !b || a.error || b.error || a.key !== b.key || a.type !== b.type) return false;
-    const mapOf = (entry: BibEntry) => {
-      const m = new Map<string, string[]>();
-      for (const f of entry.fields) {
-        const k = f.name.toLowerCase();
-        const list = m.get(k) ?? [];
-        list.push(`${f.value}\0${f.resolved}`);
-        m.set(k, list);
-      }
-      return m;
-    };
-    const ma = mapOf(a), mb = mapOf(b);
-    if (ma.size !== mb.size) return false;
-    for (const [k, vals] of ma) {
-      const other = mb.get(k);
-      if (!other || vals.length !== other.length || vals.some((v, i) => v !== other[i])) return false;
-    }
-    return true;
-  };
-  const standaloneCommentsOf = (slice: string, sliceBase: number) => {
-    const outList: { text: string; start: number; end: number }[] = [];
-    const lines = slice.match(/[^\n]*\n|[^\n]+$/g) ?? [];
-    let off = sliceBase;
-    for (const line of lines) {
-      const trimmed = line.trim();
-      if (trimmed.startsWith('#') || trimmed.startsWith('%')) {
-        outList.push({ text: trimmed, start: off, end: off + line.length });
-      }
-      off += line.length;
-    }
-    return outList;
-  };
   // Use physical entry line ranges only (excluding `@string` macro dependency lines)
   // so macro-dependent entries partition cleanly in document order.
   const physicalEntries = (text: string) => {
@@ -705,7 +715,6 @@ export function refineBibReplaceOp(file: string, oldSlice: string, newSlice: str
     const lineCount = split(text).length;
     return parseBibliography(text, file).map(entry => ({
       key: entry.key,
-      entry,
       start: Math.max(0, Math.min(entry.lines[0] - 1, lineCount)),
       end: Math.max(0, Math.min(entry.lines[1], lineCount)),
     }));
@@ -722,8 +731,8 @@ export function refineBibReplaceOp(file: string, oldSlice: string, newSlice: str
     return sub.map(([t, a, b, x, y]): Op => [t, oldBase + a, oldBase + b, newBase + x, newBase + y]);
   }
   const oldOff = lineOffsets(oldSlice), newOff = lineOffsets(newSlice);
-  const spansOf = (entries: { key: string; entry: BibEntry; start: number; end: number }[], offsets: number[], text: string) => {
-    const outSpans: { key: string; entry: BibEntry; start: number; end: number }[] = [];
+  const spansOf = (entries: { key: string; start: number; end: number }[], offsets: number[], text: string) => {
+    const outSpans: { key: string; start: number; end: number }[] = [];
     for (let i = 0; i < entries.length; ) {
       const e = entries[i];
       if (!e.key || e.start < 0 || e.end < e.start || e.end >= offsets.length) return null;
@@ -739,19 +748,25 @@ export function refineBibReplaceOp(file: string, oldSlice: string, newSlice: str
         if (ranges.length !== j - i) return null;
         for (let k = 0; k < ranges.length; k++) {
           if (ranges[k].key !== entries[i + k].key) return null;
-          if (outSpans.length && ranges[k].start < outSpans.at(-1)!.end) return null;
-          outSpans.push({ ...ranges[k], entry: entries[i + k].entry });
+          const item = k + 1 === ranges.length && !/\S/.test(text.slice(ranges[k].end, offsets[groupEnd]))
+            ? { ...ranges[k], end: offsets[groupEnd] }
+            : ranges[k];
+          if (outSpans.length && item.start < outSpans.at(-1)!.end) return null;
+          outSpans.push(item);
         }
       } else {
         let start = offsets[e.start];
-        const end = offsets[e.end];
+        let end = offsets[e.end];
         if (/\.bib$/i.test(file)) {
           const lineRanges = sameLineBibEntryRanges(text, start, end);
           const exact = lineRanges.find(item => item.key === e.key);
-          if (exact) start = exact.start;
+          if (exact) {
+            start = exact.start;
+            if (/\S/.test(text.slice(exact.end, end))) end = exact.end;
+          }
         }
         if (outSpans.length && start < outSpans.at(-1)!.end) return null;
-        outSpans.push({ key: e.key, entry: e.entry, start, end });
+        outSpans.push({ key: e.key, start, end });
       }
       i = j;
     }
@@ -773,33 +788,6 @@ export function refineBibReplaceOp(file: string, oldSlice: string, newSlice: str
     } else {
       out.push(['replace', oldBase + oa, oldBase + ob, newBase + na, newBase + nb]);
     }
-  };
-  const emitEntrySegment = (oa: number, ob: number, na: number, nb: number, oldEntry?: BibEntry, newEntry?: BibEntry) => {
-    if (oldSlice.slice(oa, ob) === newSlice.slice(na, nb)) return;
-    if (sameSemanticEntry(oldEntry, newEntry)) {
-      // Semantically identical entry (same key, type, and field multiset): only diff
-      // standalone comment lines so pure field reorderings under any valid BibTeX/YAML
-      // syntax never emit spurious field edits.
-      const oComments = standaloneCommentsOf(oldSlice.slice(oa, ob), oa);
-      const nComments = standaloneCommentsOf(newSlice.slice(na, nb), na);
-      for (const [gtag, gi1, gi2, gj1, gj2] of opcodes(oComments.map(c => c.text), nComments.map(c => c.text))) {
-        if (gtag === 'equal') continue;
-        const pairs = Math.min(gi2 - gi1, gj2 - gj1);
-        for (let k = 0; k < pairs; k++) {
-          emitSegment(oComments[gi1 + k].start, oComments[gi1 + k].end, nComments[gj1 + k].start, nComments[gj1 + k].end, false);
-        }
-        for (let k = gi1 + pairs; k < gi2; k++) {
-          const nAt = gj2 < nComments.length ? nComments[gj2].start : nb;
-          emitSegment(oComments[k].start, oComments[k].end, nAt, nAt, false);
-        }
-        for (let k = gj1 + pairs; k < gj2; k++) {
-          const oAt = gi2 < oComments.length ? oComments[gi2].start : ob;
-          emitSegment(oAt, oAt, nComments[k].start, nComments[k].end, false);
-        }
-      }
-      return;
-    }
-    emitSegment(oa, ob, na, nb, true);
   };
   if (!oldSpans.length && newSpans.length) {
     emitSegment(0, oldSlice.length, 0, newSpans[0].start, true);
@@ -855,7 +843,7 @@ export function refineBibReplaceOp(file: string, oldSlice: string, newSlice: str
       const ne = matchedOldEntry.get(oe);
       if (ne) {
         if (oldSlice.slice(oe.start, oe.end).trimEnd() !== newSlice.slice(ne.start, ne.end).trimEnd()) {
-          emitEntrySegment(oe.start, oe.end, ne.start, ne.end, oe.entry, ne.entry);
+          emitSegment(oe.start, oe.end, ne.start, ne.end, true);
         }
       } else {
         const prevM = oldSpans.slice(0, idx).reverse().find(e => matchedOldEntry.has(e));
@@ -900,7 +888,7 @@ export function refineBibReplaceOp(file: string, oldSlice: string, newSlice: str
       for (let k = 0; k < i2 - i1; k++) {
         const oe = oldSpans[i1 + k], ne = newSpans[j1 + k];
         emitSegment(oPos, oe.start, nPos, ne.start, false);
-        emitEntrySegment(oe.start, oe.end, ne.start, ne.end, oe.entry, ne.entry);
+        emitSegment(oe.start, oe.end, ne.start, ne.end, true);
         oPos = oe.end;
         nPos = ne.end;
       }
