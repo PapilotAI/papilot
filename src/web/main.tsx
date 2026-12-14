@@ -99,6 +99,7 @@ import { chatTab, chatTask, frontTab, groupOf, NEW_TASK, openTab, SOURCE, TASK_S
 import { POPOUT_VISIBILITY, focusedDocument, popoutFocused, popoutVisible } from './popout-window.ts';
 import { RepositoryFilesMenu } from './repository-files.tsx';
 import { OverleafLinkDialog, OverleafPanel, OverleafRow } from './overleaf.tsx';
+import { WelcomeHome } from './welcome-home.tsx';
 import { setPresence } from './overleaf-presence.ts';
 import type { OutlineItem, PdfHandle, PdfHistoryActions, Rect } from './pdf-view.tsx';
 import './style.css';
@@ -1122,7 +1123,7 @@ function App() {
   const sidebarRef = useRef<HTMLElement>(null);
   const [deleteTarget, setDeleteTarget] = useState<Task | null>(null);
   const [bulkTarget, setBulkTarget] = useState<BulkTaskAction | null>(null);
-  const [modal, setModal] = useState<'project' | 'create' | 'overleaf' | null>(null);
+  const [modal, setModal] = useState<'project' | 'create' | 'templates' | 'example' | 'overleaf' | null>(null);
   const [createPreset, setCreatePreset] = useState<{ id: string; version: string } | null>(null);
   const [openingFolder, setOpeningFolder] = useState(false), [mainChoice, setMainChoice] = useState<{ path: string; name: string; candidates: string[] } | null>(null);
   const folderRequest = useRef(false);
@@ -1565,7 +1566,10 @@ function App() {
   // One import entry offers links, folders and ZIPs. Desktop folder choices
   // open the original folder in place through the system picker.
   function createProject() { if (isPlayground) { requestPlaygroundDownload(); return; } setCreatePreset(null); setModal('create'); }
+  function browseTemplates() { if (isPlayground) { requestPlaygroundDownload(); return; } setCreatePreset(null); setModal('templates'); }
+  function tryExample() { if (isPlayground) { requestPlaygroundDownload(); return; } setCreatePreset(null); setModal('example'); }
   function importProject() { if (isPlayground) { requestPlaygroundDownload(); return; } setCreatePreset(null); setModal('project'); }
+  function openConnect() { setSettings('connect'); setSettingsNavSeq(value => value + 1); }
   function syncOverleaf() { if (project) setOverleafOpen(true); else { setCreatePreset(null); setModal('overleaf'); } }
   async function openFolder(folder?: string, main?: string) {
     if (folderRequest.current) return;
@@ -2614,7 +2618,6 @@ function App() {
         </div>
     {manuscriptView === 'pdf' && <div className="workspace-nav-end">{manuscriptTools}{manuscriptShare}</div>}
   </>;
-  const overleafEntry = !isPlayground && gitAvailable && <button type="button" className="button secondary" onClick={syncOverleaf}><BrandIcon name="overleaf" size={16}/>{overleafSync ? t('Overleaf sync…') : t('Sync with Overleaf')}</button>;
   const newTaskPanel = (attachments: React.ReactNode) => <section className={'new-task-panel' + (noteSelection.selected.length ? ' has-notes' : '')} aria-label={t('New task')}>
     <div className="new-task-start">
     {!noteSelection.selected.length && <div className="new-task-welcome"><PapilotMark size={44}/><h2>{t('What are we revising next?')}</h2></div>}
@@ -2922,7 +2925,7 @@ function App() {
           <LibraryPanel key={project.id} projectId={project.id} place={'library:' + project.id} data={library} onInvestigate={draftInvestigation} onCheck={isPlayground ? undefined : () => void startCheck()} focus={libraryFocus} onFocused={() => setLibraryFocus(null)} onShowInPaper={use => { setEvidenceFocus({ id: use.sentenceId, at: Date.now() }); setSelected(''); setPage('manuscript'); }}/>
         </section>
       : !state ? <div className="home"><div className="home-inner"><div className="home-mark"><span className="spinner"/></div><h1>{t('Opening your workspace')}</h1><p className="home-copy" role="status">{remoteOffline ? (remoteOffline.label ? t('Could not reach {label}.', { label: remoteOffline.label }) : t('Could not reach this computer.')) : (connectionError || t('Connecting to your documents and tasks…'))}</p>{(connectionError || remoteOffline) && <div className="home-paper-actions">{remoteOffline && <button className="button primary" onClick={() => void switchToLocalComputer()}>{t('Back to this computer')}</button>}<button className="button secondary" onClick={() => void refresh(true)}>{t('Retry connection')}</button></div>}</div></div>
-      : <div className="home"><div className="home-inner"><PapilotMark size={52} className="home-logo"/><h1>{t('Add your first document')}</h1><div className="home-paper-actions"><button className="button primary" onClick={createProject}><Icon name="plus" size={16}/>{t('New document')}</button><button className="button secondary" onClick={importProject}><Icon name="download" size={16}/>{t('Import or open')}</button></div>{overleafEntry && <div className="home-integrations">{overleafEntry}</div>}</div></div>}
+      : <WelcomeHome hosted={Boolean(state.host)} isPlayground={isPlayground} gitAvailable={gitAvailable} overleafSync={Boolean(overleafSync)} connect={state.connect} onCreatePaper={createProject} onBrowseTemplates={browseTemplates} onImportPaper={importProject} onTryExample={tryExample} onOpenConnect={openConnect} onSyncOverleaf={syncOverleaf}/>}
     </main>
     {error && !modal && <div role="alert" className="toast"><Icon name="alert" size={16}/><span>{error}</span><button className="icon-button" aria-label={t('Dismiss error')} onClick={() => setError('')}><Icon name="close" size={14}/></button></div>}
     {comparing && project && <HistoryComparison key={comparing.projectId + ':' + comparing.version.hash} projectId={project.id} version={comparing.version} api={api} onClose={() => setComparison(null)}
@@ -2953,7 +2956,7 @@ function App() {
     }}/>}
     {mainChoice && <MainFileDialog key={mainChoice.path} name={mainChoice.name} candidates={mainChoice.candidates} open={main => openFolder(mainChoice.path, main)} onClose={() => setMainChoice(null)}/>}
     {openingFolder && !mainChoice && <div role="status" className="toast toast-status"><span className="spinner"/><span>{t('Reading document files…')}</span></div>}
-    {modal && <NewPaperDialog key={createPreset ? createPreset.id + '@' + createPreset.version : 'new'} initialTab={modal === 'create' ? 'blank' : 'import'} source={modal === 'overleaf' ? 'overleaf' : undefined} preset={createPreset ?? undefined} api={api} agent={agentChoice} canRepair={Object.values(runtimes).some(runtime => runtime?.connected && runtime.authenticated)} onChooseFolder={nativeFolders ? async () => { const path = await chooseDirectory(); if (path) await openFolder(path); } : undefined} onClose={() => { setModal(null); setCreatePreset(null); }} onDone={async paper => {
+    {modal && <NewPaperDialog key={createPreset ? createPreset.id + '@' + createPreset.version : modal} initialTab={modal === 'create' ? 'blank' : modal === 'templates' || modal === 'example' ? 'templates' : 'import'} source={modal === 'overleaf' ? 'overleaf' : undefined} preset={createPreset ?? undefined} example={modal === 'example' || undefined} api={api} agent={agentChoice} canRepair={Object.values(runtimes).some(runtime => runtime?.connected && runtime.authenticated)} onChooseFolder={nativeFolders ? async () => { const path = await chooseDirectory(); if (path) await openFolder(path); } : undefined} onClose={() => { setModal(null); setCreatePreset(null); }} onDone={async paper => {
       setCreatePreset(null);
       await refresh(true);
       setProjectId(paper.id); setSelected(''); setPage('manuscript'); setManuscriptView('pdf'); setModal(null); setSidebar(false);
