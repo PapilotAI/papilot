@@ -27,7 +27,6 @@ type Place = {
 
 type ComparePlace = {
   element: HTMLElement;
-  badgeSlot: HTMLElement;
   toggleSlot: HTMLElement | null;
   panelSlot: HTMLElement | null;
   notes: NoteResult[];
@@ -49,7 +48,7 @@ export function ReviewNoteConnections({ doc, round }: { doc: Document | null; ro
     setCollapsedCompare({});
     const slots = new Map<HTMLElement, { slot: HTMLElement; activeNoteSlot: HTMLElement }>();
     const chipHosts = new Map<HTMLElement, { slot: HTMLElement; origTitle: string }>();
-    const compareHosts = new Map<HTMLElement, { badgeSlot: HTMLElement; toggleSlot: HTMLElement; panelSlot: HTMLElement; bar: HTMLElement; origTitle: string; origAriaLabel: string | null }>();
+    const compareHosts = new Map<HTMLElement, { toggleSlot: HTMLElement; panelSlot: HTMLElement; bar: HTMLElement; origTitle: string; origAriaLabel: string | null }>();
     const releaseChip = (chip: HTMLElement) => {
       const hosted = chipHosts.get(chip);
       if (!hosted) return;
@@ -61,7 +60,6 @@ export function ReviewNoteConnections({ doc, round }: { doc: Document | null; ro
     const releaseCompare = (element: HTMLElement) => {
       const hosted = compareHosts.get(element);
       if (!hosted) return;
-      hosted.badgeSlot.remove();
       hosted.toggleSlot.remove();
       hosted.panelSlot.remove();
       delete element.dataset.papilotHasNotes;
@@ -149,19 +147,15 @@ export function ReviewNoteConnections({ doc, round }: { doc: Document | null; ro
           note.changes.some(change => change.round === shown && (units?.length ? change.units.some(id => units.includes(id)) : change.stop === stop)),
         );
         const bar = element.querySelector<HTMLElement>('.compare-bar');
-        const indexEl = bar?.querySelector<HTMLElement>('.compare-index');
-        if (!notes.length || !bar || !indexEl) continue;
+        if (!notes.length || !bar) continue;
         let hosted = compareHosts.get(element);
         if (!hosted) {
-          const badgeSlot = doc.createElement('span'), toggleSlot = doc.createElement('span'), panelSlot = doc.createElement('div');
-          badgeSlot.className = 'papilot-compare-note-badge';
-          badgeSlot.setAttribute('aria-hidden', 'true');
+          const toggleSlot = doc.createElement('span'), panelSlot = doc.createElement('div');
           toggleSlot.className = 'papilot-compare-toggle-host';
           panelSlot.className = 'papilot-compare-notes';
-          hosted = { badgeSlot, toggleSlot, panelSlot, bar, origTitle: bar.title, origAriaLabel: bar.getAttribute('aria-label') };
+          hosted = { toggleSlot, panelSlot, bar, origTitle: bar.title, origAriaLabel: bar.getAttribute('aria-label') };
           compareHosts.set(element, hosted);
         }
-        if (hosted.badgeSlot.parentElement !== indexEl) indexEl.append(hosted.badgeSlot);
         const noteTags = notes.map(n => `#${n.index + 1}`).join(', ');
         bar.title = notes.map(n => `#${n.index + 1}: ${n.note.comment}`).join(' · ');
         if (hosted.origAriaLabel) bar.setAttribute('aria-label', `${hosted.origAriaLabel} · ${noteTags}`);
@@ -183,7 +177,6 @@ export function ReviewNoteConnections({ doc, round }: { doc: Document | null; ro
         element.dataset.papilotHasNotes = 'true';
         nextCompare.push({
           element,
-          badgeSlot: hosted.badgeSlot,
           toggleSlot: actions ? hosted.toggleSlot : null,
           panelSlot: panel ? hosted.panelSlot : null,
           notes,
@@ -207,7 +200,6 @@ export function ReviewNoteConnections({ doc, round }: { doc: Document | null; ro
         previous.length === nextCompare.length &&
         previous.every((place, i) =>
           place.element === nextCompare[i].element &&
-          place.badgeSlot === nextCompare[i].badgeSlot &&
           place.toggleSlot === nextCompare[i].toggleSlot &&
           place.panelSlot === nextCompare[i].panelSlot &&
           place.round === nextCompare[i].round &&
@@ -405,8 +397,6 @@ export function ReviewNoteConnections({ doc, round }: { doc: Document | null; ro
       .papilot-inline-error button{margin-left:6px;padding:1px 6px;border:1px solid var(--line);border-radius:4px;background:var(--bg);color:var(--text);font:inherit;cursor:pointer}
       .papilot-inline-hint{font-size:11.5px;color:var(--text-2)}
       .papilot-inline-spinner{display:inline-block;width:10px;height:10px;border:1.5px solid currentColor;border-top-color:transparent;border-radius:50%;animation:papilot-spin .6s linear infinite}
-      .papilot-compare-note-badge{position:absolute;inset-inline-start:calc(100% + 4px);inset-block-start:50%;transform:translateY(-50%);width:4px;height:4px;border-radius:50%;background:color-mix(in srgb,var(--primary) 55%,var(--text-3));pointer-events:none}
-      .compare-spot.current .papilot-compare-note-badge,.compare-bar:hover .papilot-compare-note-badge{background:var(--primary)}
       .papilot-compare-toggle-host{display:contents}
       .compare-actions button.papilot-compare-note-toggle{--compare-icon:url("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'><path d='M15 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z'/><path d='M14 3v5h6'/><path d='M8 13h8'/><path d='M8 17h5'/></svg>");color:var(--text-2)}
       .compare-actions button.papilot-compare-note-toggle[aria-expanded="true"]{background:var(--accent-soft);color:var(--primary)}
@@ -430,7 +420,6 @@ export function ReviewNoteConnections({ doc, round }: { doc: Document | null; ro
         .papilot-inline-tabs{border-color:CanvasText}
         .papilot-inline-tab[aria-selected=true],.papilot-compare-note-tabs button[aria-pressed=true],.compare-actions button.papilot-compare-note-toggle[aria-expanded="true"]{background:SelectedItem;color:SelectedItemText;border-color:Highlight;outline:1px solid Highlight;forced-color-adjust:none}
         .papilot-opt-warn,.papilot-inline-caution,.papilot-compare-notes{border:1px solid CanvasText;color:CanvasText;background:Canvas}
-        .papilot-compare-note-badge{background:Highlight;forced-color-adjust:none}
         .papilot-inline-tab:focus-visible,.papilot-compare-note-tabs button:focus-visible{outline:2px solid Highlight}
       }
       @media(pointer:coarse){

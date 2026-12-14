@@ -304,7 +304,8 @@ try {
   await viewer().locator('button.layout-toggle').click();
   const multiSpot = viewer().locator('.compare-spot[data-stop="2"][data-units="third fourth"]');
   await expect(multiSpot).toBeVisible();
-  await expect(multiSpot.locator('.papilot-compare-note-badge')).toBeVisible();
+  await expect(multiSpot).toHaveAttribute('data-papilot-has-notes', 'true');
+  await expect(multiSpot.locator('.papilot-compare-note-badge')).toHaveCount(0);
   await multiSpot.locator('.compare-bar').click();
   await expect(multiSpot.locator('.compare-panel .papilot-compare-notes .papilot-inline-note[data-note-key="compare-note:0"]')).toBeVisible();
   await multiSpot.locator('.compare-panel .papilot-compare-notes').getByRole('tab', { name: 'Concise', exact: true }).click();
