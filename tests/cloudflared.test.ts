@@ -21,6 +21,19 @@ import { CloudflaredSupervisor, installCloudflaredBinary, resolveCloudflaredBina
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
+// In the disposable backend, pause after the OS starts the detached child
+// but before spawn returns. The test kills the backend as soon as the target
+// writes its PID. The backend cannot help register the target in this window.
+const pauseOnSpawn = (argument: '--version' | 'tunnel') => `
+  import { ChildProcess } from 'node:child_process';
+  const start = ChildProcess.prototype.spawn;
+  ChildProcess.prototype.spawn = function (options) {
+    const result = start.call(this, options);
+    if (this.pid && options.args.includes(${JSON.stringify(argument)})) process.kill(process.pid, 'SIGSTOP');
+    return result;
+  };
+`;
+
 function normalizeTestPath(filePath: string): string {
   const resolved = path.resolve(filePath);
   return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
@@ -284,8 +297,8 @@ test('resolveCloudflaredBinary prioritizes override > managed > bundled > PATH a
     //             both the detached probe wrapper AND its child worker under /bin/sh and /bin/dash.
     const probeShells = ['/bin/sh', ...(fs.existsSync('/bin/dash') ? ['/bin/dash'] : [])];
     const cloudflaredUrl = pathToFileURL(path.join(REPO_ROOT, 'src', 'server', 'connect', 'cloudflared.ts')).href;
-    for (const posixShell of probeShells) {
-      const shellTag = path.basename(posixShell);
+    for (const posixShell of probeShells) for (const duringSpawn of [false, true]) {
+      const shellTag = path.basename(posixShell) + (duringSpawn ? '-during-spawn' : '');
       const probeDataDir = path.join(tmp, `data-probe-kill-${shellTag}`);
       const probeWrapperPidFile = path.join(tmp, `probe-kill-wrap-${shellTag}.pid`);
       const probeWorkerPidFile = path.join(tmp, `probe-kill-worker-${shellTag}.pid`);
@@ -303,6 +316,7 @@ test('resolveCloudflaredBinary prioritizes override > managed > bundled > PATH a
           '--import', 'tsx',
           '-e',
           `import { resolveCloudflaredBinary } from ${JSON.stringify(cloudflaredUrl)};
+           ${duringSpawn ? pauseOnSpawn('--version') : ''}
            await resolveCloudflaredBinary(${JSON.stringify(probeDataDir)}, { PAPILOT_CLOUDFLARED_PATH: ${JSON.stringify(probeBin)} }, { probeTimeoutMs: 10000, posixShell: ${JSON.stringify(posixShell)} });`,
         ],
         { detached: true, stdio: 'ignore' },
@@ -902,11 +916,12 @@ test('CloudflaredSupervisor terminates wrapper descendants, escalates SIGTERM-ig
     for (const posixShell of shells) {
       const shellTag = path.basename(posixShell);
 
-      // 5a. Direct forced backend SIGKILL while connector is running.
-      {
-        const dataDir = path.join(tmp, `data-forced-${shellTag}`);
-        const pidFile = path.join(tmp, `connector-${shellTag}.pid`);
-        const connectorPath = path.join(tmp, `standin-cloudflared-${shellTag}`);
+      // 5a. Direct forced backend SIGKILL, including before spawn returns.
+      for (const duringSpawn of [false, true]) {
+        const tag = shellTag + (duringSpawn ? '-during-spawn' : '');
+        const dataDir = path.join(tmp, `data-forced-${tag}`);
+        const pidFile = path.join(tmp, `connector-${tag}.pid`);
+        const connectorPath = path.join(tmp, `standin-cloudflared-${tag}`);
         fs.writeFileSync(
           connectorPath,
           `#!/bin/sh\nif [ "$1" = "--version" ]; then\n  echo "cloudflared version ${CLOUDFLARED_VERSION}"\n  exit 0\nfi\necho $$ > ${JSON.stringify(pidFile)}\nexec "${process.execPath}" -e "process.on('SIGTERM', () => {}); setInterval(() => {}, 60000);"\n`,
@@ -918,6 +933,7 @@ test('CloudflaredSupervisor terminates wrapper descendants, escalates SIGTERM-ig
             '--import', 'tsx',
             '-e',
             `import { CloudflaredSupervisor } from ${JSON.stringify(supervisorUrl)};
+             ${duringSpawn ? pauseOnSpawn('tunnel') : ''}
              const sup = new CloudflaredSupervisor(${JSON.stringify(dataDir)}, { env: { ...process.env, PAPILOT_CLOUDFLARED_PATH: ${JSON.stringify(connectorPath)} }, posixShell: ${JSON.stringify(posixShell)} });
              await sup.applyConfig({ providerKind: 'cloudflare_tunnel', connectorToken: 'tok', tunnelId: 't1', tunnelName: 'n1' });
              setInterval(() => {}, 60_000);`,
@@ -927,12 +943,12 @@ test('CloudflaredSupervisor terminates wrapper descendants, escalates SIGTERM-ig
         let connectorPid = 0;
         try {
           connectorPid = await waitForPidFile(pidFile);
-          assert.ok(connectorPid > 0, `Detached backend (${shellTag}) must launch stand-in connector`);
+          assert.ok(connectorPid > 0, `Detached backend (${tag}) must launch stand-in connector`);
           terminateTree(backend, 'SIGKILL');
           assert.equal(
             await waitForProcessExit(connectorPid, 3000),
             true,
-            `Connector under ${shellTag} must die immediately when backend is SIGKILLed`,
+            `Connector under ${tag} must die immediately when backend is SIGKILLed`,
           );
         } finally {
           try { terminateTree(backend, 'SIGKILL'); } catch { /* ignore */ }

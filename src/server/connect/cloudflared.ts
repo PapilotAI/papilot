@@ -31,9 +31,8 @@ const PROBE_MAX_OUTPUT_BYTES = 64 * 1024;
 
 // Runs in its own detached process group separate from the target so it stays alive
 // across graceful shutdown, wrapper exit, and blocked backend event loops. Spawned
-// BEFORE the target process (reading the target PGID on stdin line 1) so the watchdog
-// is already detached before the target can start, and SIGKILLs the target's process
-// group immediately if its owner dies (closing stdin fd 0).
+// before the target. It reads the target PGID on line 1, then kills the entire
+// group when the backend's end of the pipe closes.
 const POSIX_WATCHDOG_SCRIPT = [
   'trap \'\' TERM INT',
   'target_pid=',
@@ -42,6 +41,18 @@ const POSIX_WATCHDOG_SCRIPT = [
   'while IFS= read -r _ <&0; do :; done',
   'kill -KILL "-$target_pid" 2>/dev/null',
 ].join('\n');
+
+function spawnCloudflared(executable: string, args: string[], env: NodeJS.ProcessEnv, watchdog?: ChildProcess | null) {
+  if (!watchdog) return spawnCommand(executable, args, { env, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
+
+  // The backend can be killed before spawn returns. Let the detached group
+  // leader register itself through fd 3, then close its copy of the pipe so
+  // only the backend keeps the watchdog alive. exec preserves the group ID.
+  return spawn('/bin/sh', [
+    '-c', 'echo "$$" >&3 || exit 1; exec 3>&-; exec "$@"',
+    'papilot-cloudflared-start', path.resolve(executable), ...args,
+  ], { env, detached: true, stdio: ['ignore', 'pipe', 'pipe', watchdog.stdin!] });
+}
 
 type BinaryCheck = { usable: true; version: string | null } | { usable: false; reason: string };
 
@@ -109,13 +120,10 @@ async function inspectBinary(
         watchdog.stdin?.on('error', error => fail(error.message));
         if (!watchdog.pid || !watchdog.stdin) return fail('Failed to start probe watchdog');
       }
-      probe = spawnCommand(executablePath, ['--version'], {
-        env, detached: posix, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true,
-      });
+      probe = spawnCloudflared(executablePath, ['--version'], env, watchdog);
       probe.on('error', error => fail(error.message));
       const pid = probe.pid;
-      if (pid && watchdog?.stdin) {
-        watchdog.stdin.write(`${pid}\n`);
+      if (pid && watchdog) {
         // A wrapper may exit while a descendant still holds the output pipes.
         probe.on('exit', () => signalPosixProcessGroup(pid, 'SIGKILL'));
       }
@@ -582,34 +590,17 @@ export class CloudflaredSupervisor implements TunnelSupervisor {
     }
 
     try {
-      child = spawnCommand(binary.executablePath, args, {
-        env,
-        detached: process.platform !== 'win32',
-        stdio: ['ignore', 'pipe', 'pipe'],
-        windowsHide: true,
-      });
+      child = spawnCloudflared(binary.executablePath, args, env, watchdog);
     } catch (error) {
       this.stopWatchdog(watchdog);
       this.state = 'error';
       this.lastError = error instanceof Error ? error.message : String(error);
       return;
     }
-    if (watchdog) {
-      if (child.pid && watchdog.stdin) {
-        connectorPid = child.pid;
-        try {
-          watchdog.stdin.write(`${connectorPid}\n`);
-        } catch (error) {
-          this.stopWatchdog(watchdog);
-          signalPosixProcessGroup(connectorPid, 'SIGKILL');
-          this.state = 'error';
-          this.lastError = `Failed to start tunnel watchdog: ${error instanceof Error ? error.message : String(error)}`;
-          return;
-        }
-      } else {
-        this.stopWatchdog(watchdog);
-        watchdog = null;
-      }
+    connectorPid = child.pid ?? 0;
+    if (watchdog && !connectorPid) {
+      this.stopWatchdog(watchdog);
+      watchdog = null;
     }
     this.child = child;
     this.watchdog = watchdog;
