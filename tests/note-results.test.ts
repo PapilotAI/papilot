@@ -817,6 +817,38 @@ test('matchDeclaredEdits intersects text+removed and prevents .bib reverse-conta
   const bibLink2 = declaredLinksFromDiff(2, { 'refs.bib': bibEntriesBase }, { 'refs.bib': bibEntriesW2 })[0];
   assert.deepEqual([...matchDeclaredEdits(bibLink1.edits, bibEntriesRound)], []);
   assert.deepEqual([...matchDeclaredEdits(bibLink2.edits, bibEntriesRound)], []);
+
+  // Pass 5 Finding 1: Shifted baseline where R0 has slow/weak, R1 has fast/slow, and R2 has efficient/efficient:
+  // stale R1 `removed: 'slow'` must never cross-match R0's paragraph 1!
+  // (a) With distinct local context, worker 2 links exclusively to paragraph 2 via proposed text context.
+  const shiftCtxR0 = 'First model is slow.\n\nSecond model is weak.\n';
+  const shiftCtxR1 = 'First model is fast.\n\nSecond model is slow.\n';
+  const shiftCtxW2 = 'First model is fast.\n\nSecond model is efficient.\n';
+  const shiftCtxR2 = 'First model is efficient.\n\nSecond model is efficient.\n';
+  const shiftCtxRepo = { changedFiles: () => ['main.tex'], blobs: (rev: string) => ({ 'main.tex': Buffer.from(rev === 'old' ? shiftCtxR0 : shiftCtxR2) }) } as unknown as Parameters<typeof diffUnits>[0];
+  const shiftCtxHash = createHash('sha256').update(shiftCtxR0, 'utf8').digest('hex');
+  const shiftCtxUnits = diffUnits(shiftCtxRepo, 'old', 'new').map(u => ({ ...u, old_context: { text: shiftCtxR0, start: 0, source_hash: shiftCtxHash } }));
+  const shiftCtxRound: NoteRound = { round: 2, units: shiftCtxUnits, sections: [], loose: shiftCtxUnits.map(u => ({ kind: 'change', units: [u.id] })) };
+  const shiftCtxLink2 = declaredLinksFromDiff(2, { 'main.tex': shiftCtxR1 }, { 'main.tex': shiftCtxW2 })[0];
+  assert.deepEqual([...matchDeclaredEdits(shiftCtxLink2.edits, shiftCtxRound)], [shiftCtxUnits[1].id]);
+
+  // (b) With identical surrounding prose, worker 2 fails closed rather than mis-attributing to paragraph 1.
+  const shiftSameR0 = 'The model is slow.\n\nThe model is weak.\n';
+  const shiftSameR1 = 'The model is fast.\n\nThe model is slow.\n';
+  const shiftSameW2 = 'The model is fast.\n\nThe model is efficient.\n';
+  const shiftSameR2 = 'The model is efficient.\n\nThe model is efficient.\n';
+  const shiftSameRepo = { changedFiles: () => ['main.tex'], blobs: (rev: string) => ({ 'main.tex': Buffer.from(rev === 'old' ? shiftSameR0 : shiftSameR2) }) } as unknown as Parameters<typeof diffUnits>[0];
+  const shiftSameHash = createHash('sha256').update(shiftSameR0, 'utf8').digest('hex');
+  const shiftSameUnits = diffUnits(shiftSameRepo, 'old', 'new').map(u => ({ ...u, old_context: { text: shiftSameR0, start: 0, source_hash: shiftSameHash } }));
+  const shiftSameRound: NoteRound = { round: 2, units: shiftSameUnits, sections: [], loose: shiftSameUnits.map(u => ({ kind: 'change', units: [u.id] })) };
+  const shiftSameLink2 = declaredLinksFromDiff(2, { 'main.tex': shiftSameR1 }, { 'main.tex': shiftSameW2 })[0];
+  assert.deepEqual([...matchDeclaredEdits(shiftSameLink2.edits, shiftSameRound)], []);
+
+  // Pass 5 Finding 2: Ambiguous ordinary agent declaration (`{text: 'efficient'}` matching two independent occurrences)
+  // must fail closed and preserve a note's precise source anchor instead of stealing the unrelated paragraph.
+  const repNote: NoteSummary = { id: 'n-rep', where: 'main.tex line 1', quote: 'slow', comment: 'Improve wording.', anchor: { sources: [{ file: 'main.tex', lines: [1, 1] }] } };
+  const repMatched = matchNoteChanges(repNote, shiftCtxRound, {}, undefined, [{ file: 'main.tex', text: 'efficient' }]);
+  assert.deepEqual(repMatched.flatMap(change => change.units), [shiftCtxUnits[0].id]);
 });
 
 test('matchOptionEdits locates complete find string uniquely and rebaseNoteOptions maps carried units by unique hash', async () => {
@@ -931,6 +963,37 @@ test('matchOptionEdits locates complete find string uniquely and rebaseNoteOptio
   assert.deepEqual(delResultIds, delUnits.map(u => u.id));
   const projectedEndToEnd = preparedOptionEdits(delOption, delUnits.filter(u => delResultIds.includes(u.id)), new Map([['main.tex', delAfter]]), delUnits);
   assert.equal(projectedEndToEnd.length, 2);
+
+  // Pass 5 Finding 3: Prepared alternative overlapping a matched unit also retains companion replacement units
+  // from the same option so preparedOptionEdits succeeds, while still rejecting wholly out-of-scope alternatives.
+  const compBefore = 'The model is slow and the estimate is stable.\n';
+  const compAfter = 'The model is efficient and the estimate is robust.\n';
+  const compRepo = { changedFiles: () => ['main.tex'], blobs: (rev: string) => ({ 'main.tex': Buffer.from(rev === 'old' ? compBefore : compAfter) }) } as unknown as Parameters<typeof diffUnits>[0];
+  const compUnits = diffUnits(compRepo, 'old', 'new').map(u => ({ ...u, old_context: { text: compBefore, start: 0 } }));
+  const compRound: NoteRound = { round: 1, units: compUnits, sections: [], loose: compUnits.map(u => ({ kind: 'change', units: [u.id] })) };
+  const compOption = {
+    label: 'Balanced',
+    reason: 'Revise both adjectives.',
+    edits: [{ file: 'main.tex', find: 'The model is efficient and the estimate is robust.', replace: 'The model is quick and the estimate is reliable.' }],
+  };
+  const compNote: NoteSummary = { id: 'n-comp', where: 'main.tex line 1', quote: 'slow', comment: 'Revise speed and stability.' };
+  const compTask = { id: 'task-comp-merge', name: 'p-comp-merge', status: 'reviewing', review: { round: 1 } } as Task;
+  const compItem = { id: 'req-comp', taskId: compTask.id, type: 'user', text: '', createdAt: 1, meta: { notes: [compNote] } } as TimelineItem;
+  const compRun: Run = {
+    id: 'req-comp', taskId: compTask.id, requestKey: 'req-comp', prompt: '', status: 'completed', createdAt: 1, finishedAt: 2, reviewRound: 1,
+    noteOptions: [{ note: 1, current: { label: 'Initial', reason: '' }, options: [compOption] }],
+  };
+  const compClient = {
+    url: 'comp-merge-test',
+    get: async (route: string) => route.endsWith('/rounds/1')
+      ? compRound
+      : { decisions: Object.fromEntries(compUnits.map(u => [u.id, 'pending'])) },
+  } as unknown as ReviewClient;
+  const [compResult] = await taskNoteResults(compTask, [compItem], [compRun], compClient);
+  const compResultIds = compResult.changes.flatMap(change => change.units);
+  assert.deepEqual(compResultIds, compUnits.map(u => u.id));
+  const compProjected = preparedOptionEdits(compOption, compUnits.filter(u => compResultIds.includes(u.id)), new Map([['main.tex', compAfter]]), compUnits);
+  assert.equal(compProjected.length, 2);
 
   // rebaseNoteOptions maps carried units by unique hash even with short (<8 char) surroundings.
   const prevUnits: NoteRound['units'] = [{

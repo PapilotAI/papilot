@@ -452,113 +452,147 @@ function unitProposedContext(unit: NoteUnit, fileUnits: NoteUnit[] = [unit], all
     : null;
 }
 
-function unitOriginalContext(unit: NoteUnit): { text: string; span: [number, number] } | null {
+function unitOriginalContext(unit: NoteUnit): { text: string; span: [number, number]; baseStart: number } | null {
   if (!unit.old_context || !unit.text_ops?.length || !unit.old_text) return null;
   const first = unit.text_ops[0][1] - unit.old_context.start;
   const last = unit.text_ops.at(-1)![2] - unit.old_context.start;
-  if (first >= 0 && last > first && last <= unit.old_context.text.length) return { text: unit.old_context.text, span: [first, last] };
+  if (first >= 0 && last > first && last <= unit.old_context.text.length) {
+    return { text: unit.old_context.text, span: [first, last], baseStart: unit.old_context.start };
+  }
   return null;
 }
 
-function snippetOverlapsSpan(haystack: string, span: [number, number], needle: string, fuzzy: boolean): boolean {
-  const [low, high] = span;
-  if (low >= high) return false;
-  const overlaps = (start: number, end: number) => start < high && end > low;
-  if (!fuzzy) {
-    for (let at = haystack.indexOf(needle); at >= 0; at = haystack.indexOf(needle, at + 1)) {
-      if (overlaps(at, at + needle.length)) return true;
-    }
-    return false;
-  }
-  const norm = normalize(needle);
-  if (norm.length < 4) return false;
-  const indexed = normalizedIndex(haystack);
-  for (let at = indexed.normalized.indexOf(norm); at >= 0; at = indexed.normalized.indexOf(norm, at + 1)) {
-    if (overlaps(indexed.starts[at], indexed.ends[at + norm.length - 1])) return true;
-  }
-  return false;
-}
+type SnippetMatches = { ids: string[]; occurrences: Set<string>[] };
 
-function matchSnippetInUnits(units: NoteUnit[], snippet: string, side: 'new' | 'old', allowShortMulti = false, fileUnits: NoteUnit[] = units): string[] {
+function snippetOccurrences(units: NoteUnit[], snippet: string, side: 'new' | 'old', fileUnits: NoteUnit[] = units): SnippetMatches {
   const trimmed = snippet.trim();
-  if (!trimmed) return [];
+  if (!trimmed) return { ids: [], occurrences: [] };
   const norm = normalize(trimmed);
   const direct = (unit: NoteUnit) => side === 'new' ? unit.new_text : unit.old_text;
   const candidates = units.filter(unit => Boolean(direct(unit)));
-  if (!candidates.length) return [];
-  const contextOf = (unit: NoteUnit) => side === 'new' ? unitProposedContext(unit, fileUnits) : unitOriginalContext(unit);
-  const exactDirect = candidates.filter(unit => {
-    const body = direct(unit);
-    if (body.includes(trimmed)) return true;
-    const context = contextOf(unit);
-    return Boolean(context && snippetOverlapsSpan(context.text, context.span, trimmed, false));
-  }).map(unit => unit.id);
-  if (exactDirect.length) {
-    // Short tokens (e.g. "2", "96") only link when they uniquely identify one change in the file,
-    // unless the caller is intersecting both `text` and `removed` evidence first.
-    if (allowShortMulti || norm.length >= 4 || exactDirect.length === 1) return exactDirect;
-    return [];
+  if (!candidates.length) return { ids: [], occurrences: [] };
+  const contextOf = (unit: NoteUnit): { text: string; span: [number, number]; baseStart: number } | null => {
+    if (side === 'new') {
+      const ctx = unitProposedContext(unit, fileUnits);
+      return ctx ? { text: ctx.text, span: ctx.span, baseStart: ctx.proposedStart } : null;
+    }
+    return unitOriginalContext(unit);
+  };
+  const contextGroups = new Map<string, { baseStart: number; text: string; members: { id: string; span: [number, number] }[] }>();
+  const contextless: NoteUnit[] = [];
+  for (const unit of candidates) {
+    const ctx = contextOf(unit);
+    if (!ctx) { contextless.push(unit); continue; }
+    const key = `${ctx.baseStart}\0${ctx.text}`;
+    let group = contextGroups.get(key);
+    if (!group) { group = { baseStart: ctx.baseStart, text: ctx.text, members: [] }; contextGroups.set(key, group); }
+    group.members.push({ id: unit.id, span: ctx.span });
   }
+  const collectDirect = (fuzzy: boolean): SnippetMatches => {
+    const byOccurrence = new Map<string, Set<string>>();
+    const addHit = (key: string, id: string) => {
+      let set = byOccurrence.get(key);
+      if (!set) { set = new Set(); byOccurrence.set(key, set); }
+      set.add(id);
+    };
+    for (const group of contextGroups.values()) {
+      if (!fuzzy) {
+        for (let at = group.text.indexOf(trimmed); at >= 0; at = group.text.indexOf(trimmed, at + 1)) {
+          const end = at + trimmed.length;
+          for (const member of group.members) {
+            if (at < member.span[1] && end > member.span[0]) addHit(`pos:${group.baseStart + at}`, member.id);
+          }
+        }
+      } else if (norm.length >= 4) {
+        const indexed = normalizedIndex(group.text);
+        for (let at = indexed.normalized.indexOf(norm); at >= 0; at = indexed.normalized.indexOf(norm, at + 1)) {
+          const lo = indexed.starts[at], hi = indexed.ends[at + norm.length - 1];
+          for (const member of group.members) {
+            if (lo < member.span[1] && hi > member.span[0]) addHit(`pos:${group.baseStart + lo}`, member.id);
+          }
+        }
+      }
+    }
+    for (const unit of contextless) {
+      const body = direct(unit);
+      const hit = !fuzzy ? body.includes(trimmed) : (norm.length >= 4 && normalize(body).includes(norm));
+      if (hit) addHit(`unit:${unit.id}`, unit.id);
+    }
+    const occurrences = [...byOccurrence.values()];
+    const ids = [...new Set(occurrences.flatMap(set => [...set]))];
+    return { ids, occurrences };
+  };
+  const exactDirect = collectDirect(false);
+  if (exactDirect.ids.length) return exactDirect;
   if (norm.length >= 4) {
-    const normDirect = candidates.filter(unit => {
-      const body = normalize(direct(unit));
-      if (body.includes(norm)) return true;
-      const context = contextOf(unit);
-      return Boolean(context && snippetOverlapsSpan(context.text, context.span, trimmed, true));
-    }).map(unit => unit.id);
-    if (normDirect.length) return normDirect;
+    const normDirect = collectDirect(true);
+    if (normDirect.ids.length) return normDirect;
   }
   // Only fall back to reverse containment for context-less units (e.g. .bib) when no direct match exists.
-  const exactReverse = candidates.filter(unit => {
+  const exactReverse = contextless.filter(unit => {
     const body = direct(unit).trim();
-    return body.length >= 6 && !contextOf(unit) && trimmed.includes(body);
-  }).map(unit => unit.id);
-  if (exactReverse.length && (allowShortMulti || norm.length >= 4 || exactReverse.length === 1)) return exactReverse;
-  if (norm.length < 4) return [];
-  return candidates.filter(unit => {
+    return body.length >= 6 && trimmed.includes(body);
+  });
+  if (exactReverse.length) {
+    return { ids: exactReverse.map(u => u.id), occurrences: exactReverse.map(u => new Set([u.id])) };
+  }
+  if (norm.length < 4) return { ids: [], occurrences: [] };
+  const normReverse = contextless.filter(unit => {
     const body = normalize(direct(unit));
-    return body.length >= 8 && !contextOf(unit) && norm.includes(body);
-  }).map(unit => unit.id);
+    return body.length >= 8 && norm.includes(body);
+  });
+  return { ids: normReverse.map(u => u.id), occurrences: normReverse.map(u => new Set([u.id])) };
+}
+
+function isUnambiguousMatch(ids: string[], occurrences: Set<string>[]): boolean {
+  if (!ids.length) return false;
+  if (ids.length === 1) return true;
+  // Multiple units are unambiguous only when a single occurrence spans all of them
+  // (e.g. one rewritten sentence covering two diff units), never multiple independent occurrences.
+  return occurrences.some(occ => ids.every(id => occ.has(id)));
 }
 
 export function matchDeclaredEdits(edits: DeclaredNoteLinkEdit[] | undefined, detail: NoteRound): Set<string> {
   const matched = new Set<string>();
   if (!edits?.length) return matched;
   const changed = detail.units.filter(unit => unit.old_text !== unit.new_text);
-  const guardShort = (ids: string[], snippet: string | undefined) =>
-    !ids.length ? [] : (normalize(snippet || '').length >= 4 || ids.length === 1 ? ids : []);
   for (const edit of edits) {
     const inFile = changed.filter(unit => unit.file === edit.file);
     if (!inFile.length) continue;
-    // When exact baseline character offsets are available for the same baseline file
-    // (e.g. from single-note collaboration diffs), restrict candidates to units whose
-    // original-file text_ops overlap that exact range so identical replacements in
-    // separate paragraphs never cross-link.
+    // Detect when a worker declaration came from a later baseline (e.g. Round 2) than
+    // this review round's baseline file; stale baseline offsets and `removed` text must
+    // not be matched against an older baseline file.
+    const baselineShifted = Boolean(edit.baseHash && inFile.some(unit => unit.old_context?.source_hash && unit.old_context.source_hash !== edit.baseHash));
     let pool = inFile;
-    const sameBaseline = inFile.every(unit => !edit.baseHash || !unit.old_context?.source_hash || unit.old_context.source_hash === edit.baseHash);
-    const usedOldRange = Boolean(edit.oldRange && sameBaseline && inFile.some(unit => unit.text_ops?.length));
+    const usedOldRange = Boolean(edit.oldRange && !baselineShifted && inFile.some(unit => unit.text_ops?.length));
     if (usedOldRange) {
       const [ra, rb] = edit.oldRange!;
       pool = inFile.filter(unit => unit.text_ops?.some(([, a, b]) =>
         ra === rb ? (a <= ra && ra <= b) : a === b ? (a >= ra && a <= rb) : (b > ra && a < rb)));
       if (!pool.length) continue;
     }
-    const hasBoth = Boolean(edit.text && edit.removed);
-    const rawNew = edit.text ? matchSnippetInUnits(pool, edit.text, 'new', hasBoth, inFile) : [];
-    const rawOld = edit.removed ? matchSnippetInUnits(pool, edit.removed, 'old', hasBoth, inFile) : [];
-    let picked: string[];
-    if (rawNew.length && rawOld.length) {
-      const oldSet = new Set(rawOld);
-      const both = rawNew.filter(id => oldSet.has(id));
-      const maxNorm = Math.max(normalize(edit.text || '').length, normalize(edit.removed || '').length);
-      picked = both.length && (maxNorm >= 4 || both.length === 1) ? both : [];
-    } else {
-      picked = rawNew.length ? guardShort(rawNew, edit.text) : guardShort(rawOld, edit.removed);
+    const rawNew = edit.text ? snippetOccurrences(pool, edit.text, 'new', inFile) : { ids: [], occurrences: [] };
+    const rawOld = edit.removed && !baselineShifted ? snippetOccurrences(pool, edit.removed, 'old', inFile) : { ids: [], occurrences: [] };
+    let picked: string[] = [];
+    if (rawNew.ids.length && rawOld.ids.length) {
+      const oldSet = new Set(rawOld.ids);
+      const both = rawNew.ids.filter(id => oldSet.has(id));
+      if (both.length && (usedOldRange || isUnambiguousMatch(both, rawNew.occurrences) || isUnambiguousMatch(both, rawOld.occurrences))) {
+        picked = both;
+      }
+    } else if (rawNew.ids.length) {
+      if (usedOldRange || isUnambiguousMatch(rawNew.ids, rawNew.occurrences)) picked = rawNew.ids;
+    } else if (rawOld.ids.length) {
+      if (usedOldRange || isUnambiguousMatch(rawOld.ids, rawOld.occurrences)) picked = rawOld.ids;
+    } else if (usedOldRange) {
+      // Two workers editing the same line can alter each other's expanded context,
+      // while exact same-baseline oldRange already pinned the unit(s).
+      const textTrim = edit.text?.trim() || '', remTrim = edit.removed?.trim() || '';
+      picked = pool.filter(unit => {
+        const n = unit.new_text.trim(), o = unit.old_text.trim();
+        return Boolean((textTrim && n && textTrim.includes(n)) || (remTrim && o && remTrim.includes(o)));
+      }).map(unit => unit.id);
     }
-    // Single-site worker diff declarations whose baseline offsets could not be applied
-    // (shifted baseline or context-less units without text_ops) must fail closed when
-    // multiple units still match, rather than cross-linking independent notes.
-    if (edit.oldRange && !usedOldRange && picked.length > 1) continue;
     for (const id of picked) matched.add(id);
   }
   for (const unit of changed) {
@@ -574,7 +608,6 @@ export function matchOptionEdits(options: PreparedNoteOptions[] | undefined, not
   const entry = options?.find(item => item.note === noteNumber);
   if (!entry?.options?.length) return matched;
   const changed = detail.units.filter(unit => unit.old_text !== unit.new_text);
-  const byId = new Map(changed.map(unit => [unit.id, unit]));
   for (const option of entry.options) {
     const optionMatched = new Set<string>();
     for (const edit of option.edits || []) {
@@ -635,12 +668,13 @@ export function matchOptionEdits(options: PreparedNoteOptions[] | undefined, not
       }
     }
     if (existingIds?.size) {
-      // When the note already matched units, never let an out-of-scope alternative
-      // expand the note onto unrelated edits; only pull in companion pure-deletion
-      // units from options that already revise a matched unit of this note.
+      // When the note already matched units, exclude wholly unrelated out-of-scope
+      // alternatives (those that do not touch any matched unit of this note), while
+      // retaining verified companion units (deletions or replacements) projected by
+      // an option that already revises a matched unit.
       if (![...optionMatched].some(id => existingIds.has(id))) continue;
       for (const id of optionMatched) {
-        if (!existingIds.has(id) && byId.get(id)?.new_text === '') matched.add(id);
+        if (!existingIds.has(id)) matched.add(id);
       }
     } else {
       for (const id of optionMatched) matched.add(id);

@@ -274,13 +274,10 @@ export function declaredLinksFromDiff(note: number, base: Record<string, string>
   };
   const normLen = (s: string) => s.replace(/[^\p{L}\p{N}]+/gu, '').length;
   const pickWindow = (prev: string, a: number, b: number, prevMin: number, prevMax: number, next: string, x: number, y: number, nextMin: number, nextMax: number, isBib: boolean): { radius: number; allowNewlines: boolean } => {
-    const rawPrev = prev.slice(a, b).trim();
-    const rawNext = next.slice(x, y).trim();
     const prevUnique = (s: string) => Boolean(s) && normLen(s) >= 4 && isUnique(prev, s);
     const nextUnique = (s: string) => Boolean(s) && normLen(s) >= 4 && isUnique(next, s);
-    if ((a < b ? prevUnique(rawPrev) : false) && (x < y ? nextUnique(rawNext) : true)) return { radius: 0, allowNewlines: false };
     for (const allowNewlines of [false, true]) {
-      for (const radius of [12, 24, 48, 96, 180, 280]) {
+      for (const radius of [16, 32, 64, 128, 280]) {
         const p = expandWindow(prev, a, b, prevMin, prevMax, radius, allowNewlines, isBib);
         const n = x < y ? expandWindow(next, x, y, nextMin, nextMax, radius, allowNewlines, isBib) : '';
         if (prevUnique(p) && (x < y ? nextUnique(n) : true)) return { radius, allowNewlines };
@@ -301,8 +298,8 @@ export function declaredLinksFromDiff(note: number, base: Record<string, string>
       const nextMin = k > 0 ? ops[k - 1][4] : 0;
       const nextMax = k + 1 < ops.length ? ops[k + 1][3] : next.length;
       const { radius, allowNewlines } = pickWindow(prev, a, b, prevMin, prevMax, next, x, y, nextMin, nextMax, isBib);
-      const added = x < y ? (radius === 0 ? next.slice(x, y).trim() : expandWindow(next, x, y, nextMin, nextMax, radius, allowNewlines, isBib)) : '';
-      const removed = a < b ? (radius === 0 ? prev.slice(a, b).trim() : expandWindow(prev, a, b, prevMin, prevMax, radius, allowNewlines, isBib)) : '';
+      const added = x < y ? expandWindow(next, x, y, nextMin, nextMax, radius, allowNewlines, isBib) : '';
+      const removed = a < b ? expandWindow(prev, a, b, prevMin, prevMax, radius, allowNewlines, isBib) : '';
       const clean = validEdit({ file, ...(added ? { text: added } : {}), ...(removed ? { removed } : {}), oldRange: [a, b], baseHash });
       if (clean) edits.push(clean);
     }
