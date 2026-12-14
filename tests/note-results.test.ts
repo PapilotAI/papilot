@@ -3167,4 +3167,78 @@ test('Pass 17 regressions: multi-hunk bib refinement, @string macros, and unchan
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }
+
+  // Pass 18 Finding 1: Reverted suffix within a surviving field (`First Study` -> `Second Study draft` -> `Second Study`)
+  // must not claim the earlier rename (`First` -> `Second`) for either ordinary or worker-generated declarations.
+  const fieldRevBase = '@article{a, title={First Study}}\n';
+  const fieldRevR1 = '@article{a, title={Second Study draft}}\n';
+  const fieldRevR2 = '@article{a, title={Second Study}}\n';
+  const fieldRevRound2 = mkBibRound(2, fieldRevBase, fieldRevR2);
+  const fieldRevWorker = declaredLinksFromDiff(1, { 'refs.bib': fieldRevR1 }, { 'refs.bib': fieldRevR2 })[0]?.edits ?? [];
+  const fieldRevCtx = {
+    baselineFiles: new Map([['refs.bib', fieldRevBase]]),
+    turnInputFiles: new Map([['refs.bib', fieldRevR1]]),
+    shiftedInputFiles: new Set(['refs.bib']),
+  };
+  assert.deepEqual(
+    [...matchDeclaredEdits([{ file: 'refs.bib', removed: 'draft' }], fieldRevRound2, new Map([['refs.bib', fieldRevR2]]), fieldRevCtx)],
+    [],
+    'reverted within-field suffix must not claim earlier rename in the same field',
+  );
+  assert.deepEqual(
+    [...matchDeclaredEdits(fieldRevWorker, fieldRevRound2, new Map([['refs.bib', fieldRevR2]]), fieldRevCtx)],
+    [],
+    'worker diff for reverted within-field suffix must not claim earlier rename in the same field',
+  );
+  // Genuine removal of a baseline word inside the same field still links.
+  const fieldDelBase = '@article{a, title={First Study old}}\n';
+  const fieldDelR1 = '@article{a, title={Second Study old}}\n';
+  const fieldDelR2 = '@article{a, title={Second Study}}\n';
+  const fieldDelRound2 = mkBibRound(2, fieldDelBase, fieldDelR2);
+  assert.deepEqual(
+    [...matchDeclaredEdits(
+      [{ file: 'refs.bib', removed: 'old' }],
+      fieldDelRound2,
+      new Map([['refs.bib', fieldDelR2]]),
+      {
+        baselineFiles: new Map([['refs.bib', fieldDelBase]]),
+        turnInputFiles: new Map([['refs.bib', fieldDelR1]]),
+        shiftedInputFiles: new Set(['refs.bib']),
+      },
+    )],
+    [fieldDelRound2.units[0].id],
+    'genuine Round 2 removal of a baseline word within a modified field still links',
+  );
+
+  // Pass 18 Finding 2: Unchanged entry headers must never match via inconclusive-parse fallback
+  // (neither on baseline entries nor on continuing Round 1 insertions).
+  assert.deepEqual(
+    [...matchDeclaredEdits([{ file: 'refs.bib', removed: '@article{a, year=' }], ctxRound2, new Map([['refs.bib', ctxR2]]), ctxTurnCtx)],
+    [],
+    'unchanged entry header must not claim earlier year edit via fallback',
+  );
+  assert.deepEqual(
+    [...matchDeclaredEdits([{ file: 'refs.bib', removed: '@article{a, year={2021}, doi={10.1234/fake}' }], ctxRound2, new Map([['refs.bib', ctxR2]]), ctxTurnCtx)],
+    [],
+    'header + unchanged year + reverted DOI must clamp to actually removed DOI and reject',
+  );
+  const insBase = '@article{a, year={2020}}\n';
+  const insR1 = '@article{a, year={2020}}\n@article{b, year={2021}, doi={10.1234/fake}}\n';
+  const insR2 = '@article{a, year={2020}}\n@article{b, year={2021}}\n';
+  const insRound2 = mkBibRound(2, insBase, insR2);
+  const insCtx = {
+    baselineFiles: new Map([['refs.bib', insBase]]),
+    turnInputFiles: new Map([['refs.bib', insR1]]),
+    shiftedInputFiles: new Set(['refs.bib']),
+  };
+  assert.deepEqual(
+    [...matchDeclaredEdits([{ file: 'refs.bib', removed: '@article{b, year=' }], insRound2, new Map([['refs.bib', insR2]]), insCtx)],
+    [],
+    'unchanged header on a continuing Round 1 insertion must not match',
+  );
+  assert.deepEqual(
+    [...matchDeclaredEdits([{ file: 'refs.bib', removed: '10.1234/fake' }], insRound2, new Map([['refs.bib', insR2]]), insCtx)],
+    [insRound2.units[0].id],
+    'actual DOI trimming on a continuing Round 1 insertion still links',
+  );
 });
