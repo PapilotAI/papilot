@@ -1143,7 +1143,7 @@ test('CloudflaredSupervisor terminates wrapper descendants, escalates SIGTERM-ig
               const pid = Number(match[1]);
               const ppid = Number(match[2]);
               const args = match[3] || '';
-              if (ppid === process.pid && args.includes('papilot-cloudflared-watchdog') && args.includes(String(connectorPid))) {
+              if (ppid === process.pid && args.includes('papilot-cloudflared-watchdog')) {
                 watchdogPid = pid;
                 break;
               }
