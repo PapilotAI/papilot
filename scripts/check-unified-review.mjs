@@ -324,6 +324,8 @@ try {
   await multiSpot.locator('.compare-bar').click();
   await expect(multiSpot.locator('.compare-panel .papilot-compare-notes .papilot-inline-note[data-note-key="compare-note:0"]')).toBeVisible();
   await multiSpot.locator('.compare-panel .papilot-compare-notes').getByRole('tab', { name: 'Concise', exact: true }).click();
+  await expect(multiSpot.locator('.compare-panel .compare-actions button.accept')).toHaveText('Accept');
+  await expect(multiSpot.locator('.compare-panel .compare-actions button.reject')).toHaveText('Reject');
   await multiSpot.locator('.compare-panel .compare-actions button.comment').click();
   await expect(multiSpot.locator('.compare-panel .papilot-inline-comment textarea')).toBeFocused();
   await page.keyboard.press('Escape');
@@ -331,6 +333,7 @@ try {
   await expect(multiSpot.locator('.compare-panel')).toBeVisible();
   await multiSpot.locator('.compare-panel .papilot-compare-notes').getByRole('tab', { name: 'Initial proposal', exact: true }).click();
   await expect(multiSpot.locator('.compare-panel .papilot-compare-notes').getByRole('tab', { name: 'Initial proposal', exact: true })).toHaveAttribute('aria-selected', 'true');
+  await expect(multiSpot.locator('.compare-panel .compare-actions button.accept')).toHaveText('Accept (2)');
   // Wait for the cross-frame papilot:option-preview(null) event to flush before pressing keyboard Accept.
   await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
   await multiSpot.locator('.compare-bar').focus();

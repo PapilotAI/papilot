@@ -2484,6 +2484,123 @@ test('matchDeclaredEdits intersects text+removed and prevents .bib reverse-conta
         `trimming year from continuing R1 bibliography insertion (${label}) must keep its link`,
       );
     }
+
+    // Pass 16 Finding 1: Value-only bibliography deletion (`10.1234/fake`) must not claim unrelated pending changes
+    // in either single-line or multiline BibTeX entries.
+    const valDelCases: { name: string; r0: string; r1: string; r2: string }[] = [
+      {
+        name: 'singleline',
+        r0: '@article{a, title={Study}, year={2020}}\n',
+        r1: '@article{a, title={Study}, year={2021}, doi={10.1234/fake}}\n',
+        r2: '@article{a, title={Study}, year={2021}}\n',
+      },
+      {
+        name: 'multiline',
+        r0: '@article{a,\n  title = {Study},\n  year = {2020},\n}\n',
+        r1: '@article{a,\n  title = {Study},\n  year = {2021},\n  doi = {10.1234/fake},\n}\n',
+        r2: '@article{a,\n  title = {Study},\n  year = {2021},\n}\n',
+      },
+    ];
+    for (const vc of valDelCases) {
+      const vcU2 = diffUnits({ changedFiles: () => ['val.bib'], blobs: (rev: string) => ({ 'val.bib': Buffer.from(rev === 'old' ? vc.r0 : vc.r2) }) } as unknown as Parameters<typeof diffUnits>[0], 'old', 'new');
+      const vcRound: NoteRound = { round: 2, units: vcU2, sections: [], loose: [{ kind: 'change', units: [vcU2[0].id] }] };
+      assert.deepEqual(
+        [...matchDeclaredEdits([{ file: 'val.bib', removed: '10.1234/fake' }], vcRound, new Map([['val.bib', vc.r2]]), {
+          baselineFiles: new Map([['val.bib', vc.r0]]),
+          turnInputFiles: new Map([['val.bib', vc.r1]]),
+          shiftedInputFiles: new Set(['val.bib']),
+        })],
+        [],
+        `value-only removal of inserted DOI (${vc.name}) must not claim surviving year change`,
+      );
+    }
+
+    // Pass 16 Finding 2: Restoring a modified field on a single-line BibTeX entry must not claim another pending field.
+    const restBibR0 = '@article{a, title={Study}, year={2020}}\n';
+    const restBibR1 = '@article{a, title={Other}, year={2021}}\n';
+    const restBibR2 = '@article{a, title={Other}, year={2020}}\n';
+    const restBibU2 = diffUnits({ changedFiles: () => ['rest.bib'], blobs: (rev: string) => ({ 'rest.bib': Buffer.from(rev === 'old' ? restBibR0 : restBibR2) }) } as unknown as Parameters<typeof diffUnits>[0], 'old', 'new');
+    const restBibRound: NoteRound = { round: 2, units: restBibU2, sections: [], loose: [{ kind: 'change', units: [restBibU2[0].id] }] };
+    const restBibWorker = declaredLinksFromDiff(1, { 'rest.bib': restBibR1 }, { 'rest.bib': restBibR2 })[0].edits;
+    for (const [label, edits] of [['ordinary', [{ file: 'rest.bib', text: 'year={2020}' }]], ['worker', restBibWorker]] as [string, DeclaredNoteLinkEdit[]][]) {
+      assert.deepEqual(
+        [...matchDeclaredEdits(edits, restBibRound, new Map([['rest.bib', restBibR2]]), {
+          baselineFiles: new Map([['rest.bib', restBibR0]]),
+          turnInputFiles: new Map([['rest.bib', restBibR1]]),
+          shiftedInputFiles: new Set(['rest.bib']),
+        })],
+        [],
+        `restoring year on single-line BibTeX (${label}) must not claim surviving title change`,
+      );
+    }
+
+    // Pass 16 Finding 3: Hayagriva semantic field continuity handles flow-map removals (rejecting inserted DOI)
+    // and container fields like `serial-number` and `parent` (retaining genuine deleted baseline fields).
+    const hFlowR0 = 'a: {type: article, title: Study, date: 2020}\n';
+    const hFlowR1 = 'a: {type: article, title: Study, date: 2021, doi: 10.1234/fake}\n';
+    const hFlowR2 = 'a: {type: article, title: Study, date: 2021}\n';
+    const hFlowU2 = diffUnits({ changedFiles: () => ['hflow.yaml'], blobs: (rev: string) => ({ 'hflow.yaml': Buffer.from(rev === 'old' ? hFlowR0 : hFlowR2) }) } as unknown as Parameters<typeof diffUnits>[0], 'old', 'new');
+    const hFlowRound: NoteRound = { round: 2, units: hFlowU2, sections: [], loose: [{ kind: 'change', units: [hFlowU2[0].id] }] };
+    const hFlowWorker = declaredLinksFromDiff(1, { 'hflow.yaml': hFlowR1 }, { 'hflow.yaml': hFlowR2 })[0].edits;
+    for (const [label, edits] of [['ordinary', [{ file: 'hflow.yaml', removed: '10.1234/fake' }]], ['worker', hFlowWorker]] as [string, DeclaredNoteLinkEdit[]][]) {
+      assert.deepEqual(
+        [...matchDeclaredEdits(edits, hFlowRound, new Map([['hflow.yaml', hFlowR2]]), {
+          baselineFiles: new Map([['hflow.yaml', hFlowR0]]),
+          turnInputFiles: new Map([['hflow.yaml', hFlowR1]]),
+          shiftedInputFiles: new Set(['hflow.yaml']),
+        })],
+        [],
+        `Hayagriva flow-map inserted DOI removal (${label}) must not claim surviving date change`,
+      );
+    }
+    const hContainerCases: { name: string; r0: string; r1: string; r2: string; removed: string }[] = [
+      {
+        name: 'serial-number',
+        r0: 'a:\n  type: article\n  title: Study\n  serial-number: {doi: 10.1234/old}\n',
+        r1: 'a:\n  type: article\n  title: Study\n  serial-number: {doi: 10.1234/corrected}\n',
+        r2: 'a:\n  type: article\n  title: Study\n',
+        removed: 'serial-number: {doi: 10.1234/corrected}',
+      },
+      {
+        name: 'parent',
+        r0: 'a:\n  type: article\n  title: Study\n  parent: {type: proceedings, title: OldConf}\n',
+        r1: 'a:\n  type: article\n  title: Study\n  parent: {type: proceedings, title: NewConf}\n',
+        r2: 'a:\n  type: article\n  title: Study\n',
+        removed: 'parent: {type: proceedings, title: NewConf}',
+      },
+    ];
+    for (const hc of hContainerCases) {
+      const hcU2 = diffUnits({ changedFiles: () => ['hcont.yaml'], blobs: (rev: string) => ({ 'hcont.yaml': Buffer.from(rev === 'old' ? hc.r0 : hc.r2) }) } as unknown as Parameters<typeof diffUnits>[0], 'old', 'new');
+      const hcRound: NoteRound = { round: 2, units: hcU2, sections: [], loose: [{ kind: 'change', units: [hcU2[0].id] }] };
+      const hcWorker = declaredLinksFromDiff(1, { 'hcont.yaml': hc.r1 }, { 'hcont.yaml': hc.r2 })[0].edits;
+      for (const [label, edits] of [['ordinary', [{ file: 'hcont.yaml', removed: hc.removed }]], ['worker', hcWorker]] as [string, DeclaredNoteLinkEdit[]][]) {
+        assert.deepEqual(
+          [...matchDeclaredEdits(edits, hcRound, new Map([['hcont.yaml', hc.r2]]), {
+            baselineFiles: new Map([['hcont.yaml', hc.r0]]),
+            turnInputFiles: new Map([['hcont.yaml', hc.r1]]),
+            shiftedInputFiles: new Set(['hcont.yaml']),
+          })],
+          [hcU2[0].id],
+          `Hayagriva ${hc.name} removal after R1 edit (${label}) must keep its link`,
+        );
+      }
+    }
+
+    // Pass 16 Finding 4: Fuzzy key verification must disambiguate entries sharing the same physical line.
+    const slR0 = '@book{alpha, title={Study}, year={2020}} @book{Alpha, title={Study}, year={2020}}\n';
+    const slR1 = '@book{alpha, title={Revised}, year={2020}} @book{Alpha, title={Study}, year={2020}}\n';
+    const slR2 = '@book{alpha, title={Revised}, year={2020}}\n';
+    const slU2 = diffUnits({ changedFiles: () => ['sameline.bib'], blobs: (rev: string) => ({ 'sameline.bib': Buffer.from(rev === 'old' ? slR0 : slR2) }) } as unknown as Parameters<typeof diffUnits>[0], 'old', 'new');
+    const slRound: NoteRound = { round: 2, units: slU2, sections: [], loose: slU2.map(u => ({ kind: 'change', units: [u.id] })) };
+    assert.deepEqual(
+      [...matchDeclaredEdits([{ file: 'sameline.bib', removed: '@book{alpha, title={Study}, year={2020}}' }], slRound, new Map([['sameline.bib', slR2]]), {
+        baselineFiles: new Map([['sameline.bib', slR0]]),
+        turnInputFiles: new Map([['sameline.bib', slR1]]),
+        shiftedInputFiles: new Set(['sameline.bib']),
+      })],
+      [],
+      'stale lowercase alpha declaration must not match same-line uppercase Alpha deletion',
+    );
   } finally {
     fs.rmSync(distRoot, { recursive: true, force: true });
   }

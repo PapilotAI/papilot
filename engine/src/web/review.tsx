@@ -1651,11 +1651,15 @@ export function ReviewApp({
         previewing &&
           optionPreview?.key &&
           units.some((id) => !optionPreview.units?.length || optionPreview.units.includes(id)),
-      );
+      ),
+      optionUnits =
+        optionActive && optionPreview?.units?.length
+          ? units.filter((id) => optionPreview.units!.includes(id))
+          : units;
     const renderDecisionButtons = (list: Kind[]) =>
       list.map((kind) => {
         const keys = shortcuts[kind === "unstage" ? "accept" : kind],
-          count = targets(units, kind).length,
+          count = targets(optionUnits, kind).length,
           rawHostLock = lockOf(state, kind),
           lock = optionActive ? (rawHostLock ? t(rawHostLock) : null) : actionLock(kind),
           optionDisabled = optionActive

@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto';
 import { promisify } from 'node:util';
 import type { DeclaredNoteLinkEdit, NoteChange, NoteResult, NoteSummary, PreparedNoteOptions, Run, Task, TimelineItem } from '../shared.ts';
 import { noteAnchor, readNotesInstructions } from '../notes.ts';
-import { entrySpans, isHayagrivaText, parseBibliography } from '../../engine/src/core/bib-parse.ts';
+import { entrySpans, isHayagrivaText, parseBibliography, type BibEntry } from '../../engine/src/core/bib-parse.ts';
 import { opcodes } from '../../engine/src/core/diff.ts';
 import { textEdits } from '../../engine/src/core/text-edits.ts';
 import { taskRoute, type ReviewClient } from './review.ts';
@@ -53,7 +53,7 @@ function lineAtOffset(offsets: number[], pos: number): number {
 
 type BibEntrySpan = { key: string; start: number; end: number };
 const bibSpanCache: { file: string; text: string; entries: BibEntrySpan[] }[] = [];
-const bibFieldsCache: { file: string; text: string; fieldsByKey: Map<string, Set<string>> }[] = [];
+const bibParsedCache: { file: string; text: string; byKey: Map<string, BibEntry[]> }[] = [];
 
 function bibEntrySpans(file: string, text: string): BibEntrySpan[] {
   if (!/\.(?:bib|ya?ml)$/i.test(file)) return [];
@@ -66,58 +66,37 @@ function bibEntrySpans(file: string, text: string): BibEntrySpan[] {
   return entries;
 }
 
-function bibEntryFieldsByKey(file: string, text: string): Map<string, Set<string>> {
+function bibParsedByKey(file: string, text: string): Map<string, BibEntry[]> {
   if (!/\.(?:bib|ya?ml)$/i.test(file)) return new Map();
-  for (const cached of bibFieldsCache) {
-    if (cached.file === file && cached.text === text) return cached.fieldsByKey;
+  for (const cached of bibParsedCache) {
+    if (cached.file === file && cached.text === text) return cached.byKey;
   }
-  const fieldsByKey = new Map<string, Set<string>>();
+  const byKey = new Map<string, BibEntry[]>();
   for (const entry of parseBibliography(text, file)) {
     if (!entry.key) continue;
-    let set = fieldsByKey.get(entry.key);
-    if (!set) { set = new Set(); fieldsByKey.set(entry.key, set); }
-    for (const field of entry.fields) set.add(field.name.toLowerCase());
+    const list = byKey.get(entry.key) ?? [];
+    list.push(entry);
+    byKey.set(entry.key, list);
   }
-  bibFieldsCache.push({ file, text, fieldsByKey });
-  if (bibFieldsCache.length > 16) bibFieldsCache.shift();
-  return fieldsByKey;
+  bibParsedCache.push({ file, text, byKey });
+  if (bibParsedCache.length > 16) bibParsedCache.shift();
+  return byKey;
 }
 
-function bibFieldNamesInSnippet(file: string, snippet: string): string[] {
-  const names = new Set<string>();
-  if (/\.bib$/i.test(file)) {
-    let depth = 0, inQuote = false, atStart = true;
-    for (let i = 0; i < snippet.length; i++) {
-      const ch = snippet[i];
-      if (inQuote) {
-        if (ch === '{') depth++;
-        else if (ch === '}') depth = Math.max(0, depth - 1);
-        else if (ch === '"' && depth === 0) inQuote = false;
-        continue;
-      }
-      if (ch === '"') { inQuote = true; atStart = false; continue; }
-      if (ch === '{') { depth++; atStart = false; continue; }
-      if (ch === '}') { depth = Math.max(0, depth - 1); continue; }
-      if (depth === 0 && (ch === ',' || ch === '\n')) { atStart = true; continue; }
-      if (depth === 0 && atStart) {
-        if (/\s/.test(ch)) continue;
-        const match = /^([A-Za-z0-9_-]+)\s*=/.exec(snippet.slice(i, i + 80));
-        if (match) {
-          names.add(match[1].toLowerCase());
-          i += match[0].length - 1;
-        }
-        atStart = false;
-      }
-    }
-  } else if (/\.ya?ml$/i.test(file)) {
-    for (const line of snippet.split(/\r?\n/)) {
-      const match = /^\s*([A-Za-z0-9_-]+)\s*:\s*\S/.exec(line);
-      if (!match) continue;
-      const raw = match[1].toLowerCase();
-      names.add(raw === 'issue' ? 'number' : raw === 'page-range' ? 'pages' : raw === 'arxiv' ? 'eprint' : raw);
-    }
-  }
-  return [...names];
+/** Word/punctuation token diff for bibliography lines (unlike `textEdits`, does not
+ *  collapse braced BibTeX entries into a single atomic token). */
+function bibTokenEdits(oldText: string, newText: string): Op[] {
+  const tokenize = (text: string) => text.match(/[\p{L}\p{N}_]+|[^\p{L}\p{N}_]/gu) ?? [];
+  const left = tokenize(oldText), right = tokenize(newText);
+  const offsets = (tokens: string[]) => {
+    const out = [0];
+    for (const tok of tokens) out.push(out.at(-1)! + tok.length);
+    return out;
+  };
+  const l = offsets(left), r = offsets(right);
+  return opcodes(left, right)
+    .filter(([tag]) => tag !== 'equal')
+    .map(([tag, i, j, x, y]): Op => [tag, l[i], l[j], r[x], r[y]]);
 }
 
 function unitOldLineSpan(unit: NoteUnit): [number, number] | null {
@@ -136,6 +115,39 @@ function keysInEntries(entries: BibEntrySpan[], a: number, b: number): string[] 
   return entries
     .filter(entry => a === b ? (entry.start < a && a < entry.end) : (a < entry.end && entry.start < b))
     .map(entry => entry.key);
+}
+
+/** Locate exact BibTeX entry character spans inside a line range when multiple entries
+ *  share a single physical line (e.g. `@book{alpha,...} @book{Alpha,...}`). */
+function sameLineBibEntryRanges(text: string, rangeStart: number, rangeEnd: number): { key: string; start: number; end: number }[] {
+  const slice = text.slice(rangeStart, rangeEnd);
+  const starts: { key: string; start: number }[] = [];
+  for (const match of slice.matchAll(/@([A-Za-z]+)\s*[{(]\s*([^,\s})]+)/g)) {
+    if (/^(?:comment|preamble|string)$/i.test(match[1])) continue;
+    starts.push({ key: match[2], start: rangeStart + match.index! });
+  }
+  return starts.map((item, i) => ({
+    key: item.key,
+    start: item.start,
+    end: i + 1 < starts.length ? starts[i + 1].start : rangeEnd,
+  }));
+}
+
+/** Return the exact bibliography entry key(s) enclosing character span `[start, end]`,
+ *  disambiguating entries that share the same physical line. */
+function keysAtCharSpan(file: string, text: string, entries: BibEntrySpan[], lineOffsets: number[], start: number, end: number): string[] {
+  const lineA = lineAtOffset(lineOffsets, start);
+  const lineB = end > start ? lineAtOffset(lineOffsets, end - 1) + 1 : lineA;
+  const lineKeys = keysInEntries(entries, lineA, lineB).filter(Boolean);
+  if (lineKeys.length <= 1) return lineKeys;
+  const sliceKeys = bibEntrySpans(file, text.slice(start, end)).map(entry => entry.key).filter(Boolean);
+  if (sliceKeys.length > 0) return sliceKeys;
+  if (/\.bib$/i.test(file)) {
+    const charRanges = sameLineBibEntryRanges(text, lineOffsets[lineA], lineOffsets[Math.min(lineB, lineOffsets.length - 1)]);
+    const hit = charRanges.filter(item => end > item.start && start < item.end).map(item => item.key);
+    if (hit.length > 0) return hit;
+  }
+  return lineKeys;
 }
 
 function bibKeysAtLines(file: string, text: string, a: number, b: number): string[] {
@@ -230,7 +242,7 @@ function reconstructTurnInput(
 /** Map a review unit onto its individual changed character spans inside the full
  *  file (`text`), preserving per-op granularity for multi-hunk bibliography entries
  *  so unchanged intervening fields are never credited as changed. */
-function unitSpansInFullFile(unit: NoteUnit, text: string, side: 'new' | 'old', lineOffsets: number[]): [number, number][] | null {
+function unitSpansInFullFile(unit: NoteUnit, text: string, side: 'new' | 'old', lineOffsets: number[], refineBib = true): [number, number][] | null {
   const expected = side === 'new' ? unit.new_text : unit.old_text;
   if (unit.whole_file) {
     const ok = expected === '' ? text === '' : (unit.truncated ? text.startsWith(expected) : text === expected);
@@ -252,9 +264,19 @@ function unitSpansInFullFile(unit: NoteUnit, text: string, side: 'new' | 'old', 
     const ok = first >= 0 && last >= first && last <= text.length
       && (unit.truncated ? text.slice(first, first + expected.length) === expected : text.slice(first, last) === expected);
     if (!ok) return null;
+    const nonEqualOps = unit.ops.filter(op => op[0] !== 'equal');
+    // For single-hunk line replacements (such as single-line BibTeX or Hayagriva entries),
+    // refine to actual token-level changed spans so unchanged/restored sibling fields on
+    // the same line are not treated as changed.
+    if (refineBib && !unit.truncated && nonEqualOps.length === 1 && nonEqualOps[0][0] === 'replace' && unit.old_text && unit.new_text) {
+      const baseOff = lineOffsets[side === 'new' ? nonEqualOps[0][3] : nonEqualOps[0][1]];
+      const subOps = bibTokenEdits(unit.old_text, unit.new_text);
+      if (subOps.length) {
+        return subOps.map(op => side === 'new' ? [baseOff + op[3], baseOff + op[4]] : [baseOff + op[1], baseOff + op[2]]);
+      }
+    }
     const spans: [number, number][] = [];
-    for (const op of unit.ops) {
-      if (op[0] === 'equal') continue;
+    for (const op of nonEqualOps) {
       const a = side === 'new' ? op[3] : op[1];
       const b = side === 'new' ? op[4] : op[2];
       if (a < 0 || b < a || b >= lineOffsets.length) return null;
@@ -861,9 +883,7 @@ function snippetOccurrences(
         for (let at = indexed.normalized.indexOf(norm); at >= 0; at = indexed.normalized.indexOf(norm, at + 1)) {
           const matchStart = indexed.starts[at], matchEnd = indexed.ends[at + norm.length - 1];
           if (groupBibEntries?.length) {
-            const lineA = lineAtOffset(groupLineOffsets!, matchStart);
-            const lineB = matchEnd > matchStart ? lineAtOffset(groupLineOffsets!, matchEnd - 1) + 1 : lineA;
-            if (!fuzzyBibKeysMatch(keysInEntries(groupBibEntries, lineA, lineB))) continue;
+            if (!fuzzyBibKeysMatch(keysAtCharSpan(file, group.text, groupBibEntries, groupLineOffsets!, matchStart, matchEnd))) continue;
           } else if (isBibSnippetFile && declaredBibKeys.length > 0) {
             const slice = group.text.slice(matchStart, matchEnd);
             if (!declaredBibKeys.every(key => slice.includes(key))) continue;
@@ -979,50 +999,60 @@ function mapPrevRangeToBase(baseFile: string, prevFile: string, rStart: number, 
   return { spans, insertPoints };
 }
 
-/** Map a 0-based line range `[rLineA, rLineB)` in `prevFile` back onto replaced or
- *  unchanged baseline line ranges in `baseFile`, requiring baseline field continuity
- *  on replacements so reverted inserted bibliography fields never claim unrelated edits. */
-function mapPrevLinesToBase(
+/** Verify whether removing `[rStart, rEnd]` from a surviving bibliography entry `key`
+ *  in `prevFile` corresponds to a real semantic field change between `baseFile` (`R0`)
+ *  and `nextFile` (`R2`), using the shared engine bibliography parser. Works uniformly
+ *  across value-only removals, single/multi-line BibTeX, and Hayagriva block/flow maps. */
+function bibEntryRemovalDiffersFromBase(
   file: string,
-  baseFile: string,
+  key: string,
   prevFile: string,
-  rLineA: number,
-  rLineB: number,
-  declaredRaw: string,
-  declaredKeys: string[],
-): [number, number][] {
-  const baseLines = splitLines(baseFile), prevLines = splitLines(prevFile);
-  const declaredFields = bibFieldNamesInSnippet(file, declaredRaw);
-  const baseFieldsByKey = declaredFields.length > 0 ? bibEntryFieldsByKey(file, baseFile) : null;
-  const fieldName = (line: string) => /^\s*([A-Za-z0-9_-]+)\s*[:=]/.exec(line)?.[1].toLowerCase() ?? null;
-  const spans: [number, number][] = [];
-  for (const [tag, ba, bb, pa, pb] of opcodes(baseLines, prevLines)) {
-    if (rLineA === rLineB) {
-      if (pa <= rLineA && rLineA <= pb && ba < bb) spans.push([ba, bb]);
-      continue;
-    }
-    if (pb <= rLineA || pa >= rLineB) continue;
-    if (tag === 'equal') {
-      const lo = Math.max(rLineA, pa), hi = Math.min(rLineB, pb);
-      if (hi > lo) spans.push([ba + (lo - pa), ba + (hi - pa)]);
-    } else if (ba < bb) {
-      if (declaredFields.length > 0) {
-        const entryHasField = declaredKeys.some(key => {
-          const set = baseFieldsByKey?.get(key);
-          return Boolean(set && declaredFields.some(f => set.has(f)));
-        });
-        const baseLineFields = new Set(baseLines.slice(ba, bb).flatMap(line => {
-          const parsed = bibFieldNamesInSnippet(file, line);
-          const lead = fieldName(line);
-          return lead ? [...parsed, lead] : parsed;
-        }));
-        if (!entryHasField) continue;
-        if (baseLineFields.size > 0 && !declaredFields.some(f => baseLineFields.has(f))) continue;
-      }
-      spans.push([ba, bb]);
-    }
+  prevEntries: BibEntrySpan[],
+  prevLineOffsets: number[],
+  rStart: number,
+  rEnd: number,
+  baseEntry: BibEntry,
+  prevEntry: BibEntry,
+  nextEntry: BibEntry,
+): boolean | null {
+  const entrySpan = prevEntries.find(e => e.key === key && prevLineOffsets[e.start] <= rEnd && prevLineOffsets[Math.min(e.end, prevLineOffsets.length - 1)] >= rStart)
+    ?? prevEntries.find(e => e.key === key);
+  if (!entrySpan) return null;
+  let charStart = prevLineOffsets[entrySpan.start];
+  let charEnd = prevLineOffsets[Math.min(entrySpan.end, prevLineOffsets.length - 1)];
+  if (/\.bib$/i.test(file) && prevEntries.filter(e => e.start === entrySpan.start && e.end === entrySpan.end).length > 1) {
+    const exact = sameLineBibEntryRanges(prevFile, charStart, charEnd).find(item => item.key === key && rEnd > item.start && rStart < item.end);
+    if (exact) { charStart = exact.start; charEnd = exact.end; }
   }
-  return spans;
+  const entryText = prevFile.slice(charStart, charEnd);
+  const relA = Math.max(0, rStart - charStart);
+  const relB = Math.min(entryText.length, rEnd - charStart);
+  if (relA >= relB) return null;
+  const fieldMapOf = (entry: BibEntry) => {
+    const map = new Map<string, string>();
+    for (const f of entry.fields) map.set(f.name.toLowerCase(), f.resolved || f.value);
+    return map;
+  };
+  const parseSingle = (candidate: string): BibEntry | null => {
+    const found = parseBibliography(candidate, file).find(e => e.key === key && !e.error);
+    return found ?? null;
+  };
+  let mutated = parseSingle(entryText.slice(0, relA) + entryText.slice(relB));
+  if (!mutated) {
+    const probed = entryText.slice(0, relA) + entryText.slice(relA, relB).replace(/[\p{L}\p{N}_]+/gu, '__papilot_probe__') + entryText.slice(relB);
+    mutated = parseSingle(probed);
+  }
+  if (!mutated) return null;
+  const prevMap = fieldMapOf(prevEntry), mutMap = fieldMapOf(mutated);
+  const affected: string[] = [];
+  for (const name of new Set([...prevMap.keys(), ...mutMap.keys()])) {
+    if (prevMap.get(name) !== mutMap.get(name)) affected.push(name);
+  }
+  const typeChanged = prevEntry.type !== mutated.type;
+  if (!affected.length && !typeChanged) return null;
+  const baseMap = fieldMapOf(baseEntry), nextMap = fieldMapOf(nextEntry);
+  if (typeChanged && baseEntry.type !== nextEntry.type) return true;
+  return affected.some(name => baseMap.get(name) !== nextMap.get(name));
 }
 
 /** Verify a `removed` snippet (or hash-verified worker `oldRange`) against the turn's
@@ -1065,9 +1095,7 @@ function projectTurnRemoved(
       for (let at = indexed.normalized.indexOf(norm); at >= 0; at = indexed.normalized.indexOf(norm, at + 1)) {
         const ms = indexed.starts[at], me = indexed.ends[at + norm.length - 1];
         if (bib) {
-          const lineA = lineAtOffset(prevLineOffsets!, ms);
-          const lineB = me > ms ? lineAtOffset(prevLineOffsets!, me - 1) + 1 : lineA;
-          const matchedKeys = keysInEntries(prevEntries!, lineA, lineB);
+          const matchedKeys = keysAtCharSpan(file, prevFile, prevEntries!, prevLineOffsets!, ms, me);
           if (!fuzzyBibKeysCompatible(declaredSnippetBibKeys, trimmed, norm, matchedKeys)) continue;
           if (!matchedKeys.length && declaredSnippetBibKeys.length > 0 && !declaredSnippetBibKeys.every(key => prevFile.slice(ms, me).includes(key))) continue;
         }
@@ -1087,19 +1115,25 @@ function projectTurnRemoved(
   const declaredTrim = declaredRaw.trim();
   const nextEntries = bib ? bibEntrySpans(file, nextFile) : null;
   const baseEntries = bib && baseFile !== undefined ? bibEntrySpans(file, baseFile) : null;
-  const rLineA = bib ? lineAtOffset(prevLineOffsets!, rStart) : 0;
-  const rLineB = bib ? (rEnd > rStart ? lineAtOffset(prevLineOffsets!, rEnd - 1) + 1 : rLineA) : 0;
-  const declaredKeys = bib ? keysInEntries(prevEntries!, rLineA, rLineB).filter(Boolean) : [];
+  const declaredKeys = bib ? keysAtCharSpan(file, prevFile, prevEntries!, prevLineOffsets!, rStart, rEnd) : [];
   const nextEntryKeys = bib ? new Set(nextEntries!.map(entry => entry.key).filter(Boolean)) : null;
-  const bibBaseLineSpans = bib && baseFile !== undefined
-    ? mapPrevLinesToBase(file, baseFile, prevFile, rLineA, rLineB, declaredRaw, declaredKeys)
-    : null;
   const nonBibBaseMap = !bib && baseFile !== undefined ? mapPrevRangeToBase(baseFile, prevFile, rStart, rEnd) : null;
   const baseLineCount = bib && baseFile !== undefined ? splitLines(baseFile).length : 0;
   const nextLineCount = bib ? splitLines(nextFile).length : 0;
+  let parsedMemo: { base: Map<string, BibEntry[]>; prev: Map<string, BibEntry[]>; next: Map<string, BibEntry[]> } | null = null;
+  const getParsed = () => {
+    if (!parsedMemo && baseFile !== undefined) {
+      parsedMemo = {
+        base: bibParsedByKey(file, baseFile),
+        prev: bibParsedByKey(file, prevFile),
+        next: bibParsedByKey(file, nextFile),
+      };
+    }
+    return parsedMemo;
+  };
   const hitSet = new Set<string>();
   for (const unit of pool) {
-    const spans = unitSpansInFullFile(unit, nextFile, 'new', nextLineOffsets);
+    const spans = unitSpansInFullFile(unit, nextFile, 'new', nextLineOffsets, !bib);
     if (!spans?.length) continue;
     const unitUnchangedFromPrev = Boolean(unchangedUnitIds?.has(unit.id));
     const matchesPos = spans.some(([s, e]) => removedOps.some(([, , , x, y]) => {
@@ -1114,7 +1148,7 @@ function projectTurnRemoved(
     if (!matchesPos) continue;
     if (bib) {
       const oldParts = baseFile !== undefined
-        ? (unitSpansInFullFile(unit, baseFile, 'old', baseLineOffsets!)?.map(([oa, ob]) => baseFile.slice(oa, ob)) ?? [unit.old_text])
+        ? (unitSpansInFullFile(unit, baseFile, 'old', baseLineOffsets!, false)?.map(([oa, ob]) => baseFile.slice(oa, ob)) ?? [unit.old_text])
         : [unit.old_text];
       const oldEntryKeys = (() => {
         if (baseEntries !== null) {
@@ -1133,20 +1167,34 @@ function projectTurnRemoved(
         // Trimming a continuing Round 1 bibliography insertion (whose key survives in
         // this unit's proposed text) keeps its link, while fully reverted entries do not.
         bibMatch = !unitUnchangedFromPrev && declaredKeys.some(key => newEntryKeys.has(key));
-      } else if (declaredTrim && oldParts.some(part => part.includes(declaredTrim))) {
-        bibMatch = true;
       } else if (declaredKeys.length > 0 && declaredKeys.some(key => oldEntryKeys.has(key) && !nextEntryKeys!.has(key))) {
         bibMatch = true;
-      } else if (bibBaseLineSpans?.length) {
-        const unitOldLineSpans: [number, number][] = unit.whole_file
-          ? [[0, baseLineCount]]
-          : unit.ops?.length
-            ? unit.ops.filter(op => op[0] !== 'equal').map(([, la, lb]): [number, number] => [la, lb])
-            : (() => {
-              const sp = unitOldLineSpan(unit);
-              return sp ? [sp] : [];
-            })();
-        bibMatch = bibBaseLineSpans.some(([la, lb]) => unitOldLineSpans.some(([ua, ub]) => lb > ua && la < ub));
+      } else if (declaredKeys.length > 0 && baseFile !== undefined) {
+        // Entry exists in both baseline and nextFile: use the shared parser to determine
+        // which semantic field(s) `[rStart, rEnd]` removes and verify at least one differs
+        // between baseline and proposed (handling value-only snippets, single/multi-line
+        // BibTeX, and Hayagriva block/flow mappings uniformly).
+        const parsed = getParsed()!;
+        let decided: boolean | null = null;
+        for (const key of declaredKeys) {
+          if (!oldEntryKeys.has(key)) continue;
+          const bEntry = parsed.base.get(key)?.[0];
+          const pEntry = parsed.prev.get(key)?.[0];
+          const nEntry = parsed.next.get(key)?.[0];
+          if (!bEntry || !pEntry || !nEntry) continue;
+          const differs = bibEntryRemovalDiffersFromBase(
+            file, key, prevFile, prevEntries!, prevLineOffsets!, rStart, rEnd, bEntry, pEntry, nEntry,
+          );
+          if (differs === true) { decided = true; break; }
+          if (differs === false) decided = false;
+        }
+        if (decided !== null) {
+          bibMatch = decided;
+        } else {
+          bibMatch = Boolean(declaredTrim && oldParts.some(part => part.includes(declaredTrim)));
+        }
+      } else {
+        bibMatch = Boolean(declaredTrim && oldParts.some(part => part.includes(declaredTrim)));
       }
       if (!bibMatch) continue;
     } else if (nonBibBaseMap) {
