@@ -6,8 +6,6 @@ Notable changes to Papilot, newest first. The format follows [Keep a Changelog](
 
 ### Added
 
-- Connect the desktop app to a remote Unix host such as Linux or macOS under **Settings → General → Environment → Remote SSH**. Papilot reads OpenSSH host aliases, prepares its server on the host, and opens remote papers in place. Git, TeX, and configured agents run on the SSH host.
-- Stop an in-progress manuscript compilation from the PDF toolbar and keep reading the last successful PDF.
 - Sign in with **Papilot Connect** in **Settings → Papilot Connect** to access your Papilot computers remotely and sync preferences across devices:
   - **Remote access**: link a computer through a managed Cloudflare Tunnel (`cloudflared`) authenticated with Ed25519 Relay JWTs and DPoP-bound sessions, track active tunnel usage against the per-account tunnel limit, and switch seamlessly between this computer and linked remote computers directly from the sidebar switcher without leaving the window.
   - **Settings Sync**: optionally sync workspace preferences (appearance, reading and review settings, quick notes, agent defaults, skills, memory, and activity statistics) across your signed-in devices with per-category toggles, automatic background sync, and manual sync controls.
@@ -31,7 +29,6 @@ Notable changes to Papilot, newest first. The format follows [Keep a Changelog](
 
 ### Fixed
 
-- Include referenced generated figures and data in LaTeX snapshots when Git ignores them. Working previews follow updated inputs, and task comparisons freeze a shared copy for both sides.
 - Keep the New document dialog open when a text selection ends outside it, and update the folder browser as the author types a path.
 - Restart an idle Codex process when refreshing **Settings → Agents → Codex** (or reconnecting) so newly upgraded Codex CLIs and updated model catalogs appear without restarting Papilot, while leaving active turns and helpers uninterrupted; stop `papilot service install` from freezing an auto-detected `PAPILOT_CODEX_BIN` and keep checkout `node_modules/.bin` behind host `PATH` and Homebrew in background services.
 - Let **Comment** in the side-by-side review add an overall comment on the selected change to the chat draft, with the change's place and text, instead of doing nothing.

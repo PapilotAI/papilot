@@ -657,14 +657,14 @@ async function pageSizes(mupdf: any, pdf: string) {
 }
 
 async function engine() {
-  const [{ Builder, BuildError, buildInputTree, reprioritize }, { Repo, gitBinary, stateOf }, config, { mupdf, PdfDocument, containsCenter, walkText }, { opcodesWithin }] = await Promise.all([
+  const [{ Builder, BuildError, reprioritize }, { Repo, gitBinary, stateOf }, config, { mupdf, PdfDocument, containsCenter, walkText }, { opcodesWithin }] = await Promise.all([
     import(pathToFileURL(path.join(ENGINE, 'src/core/build.ts')).href) as Promise<typeof import('../../engine/src/core/build.ts')>,
     import(pathToFileURL(path.join(ENGINE, 'src/core/git.ts')).href) as Promise<typeof import('../../engine/src/core/git.ts')>,
     import(pathToFileURL(path.join(ENGINE, 'src/core/config.ts')).href) as Promise<typeof import('../../engine/src/core/config.ts')>,
     import(pathToFileURL(path.join(ENGINE, 'src/render/pdf.ts')).href),
     import(pathToFileURL(path.join(ENGINE, 'src/core/diff.ts')).href) as Promise<{ opcodesWithin: (a: string[], b: string[], timeout: number) => LineOp[] | null }>,
   ]);
-  return { config, loadProject: config.loadProject, Builder, BuildError, buildInputTree, reprioritize, Repo, gitBinary, stateOf, mupdf, PdfDocument, containsCenter, walkText, opcodesWithin };
+  return { config, loadProject: config.loadProject, Builder, BuildError, reprioritize, Repo, gitBinary, stateOf, mupdf, PdfDocument, containsCenter, walkText, opcodesWithin };
 }
 
 // Every word on a page with its exact place, for the PDF view's selection
@@ -707,12 +707,9 @@ interface Build {
   tree: string; status: ManuscriptBuild['status']; key?: string; pdf?: string; root?: string; cwd?: string; sourceDir?: string; pages?: [number, number][]; builtAt?: number; error?: string; progress?: BuildProgress;
   problems?: StoredProblem[]; problemsKey?: string; log?: string; logFolder?: string; previewOnly?: () => boolean;
   failureId?: string; failedAt?: number; failedProject?: BuildProject;
-  run?: { id: string; controller: AbortController; previous?: Build; force?: boolean; engineKey?: string; onKey?: (key: string) => void };
-  stoppedAt?: number;
-  // Snapshot the files at the time of Stop so existing edits do not restart it.
-  stopping?: Promise<void>;
+  // Stops the compilation when the paper compiles another document instead.
+  stop?: AbortController;
 }
-type Speculation = { controller: AbortController; tree?: string; sourceTree?: string; engineKey?: string };
 
 
 
@@ -748,7 +745,7 @@ export class Manuscripts extends EventEmitter {
   // Per paper, the speculative build that is running and the one wanted next.
   // The manuscript as applying a task would write it, compiling: a newer
   // prediction cancels it.
-  private speculation = new Map<string, Set<Speculation>>();
+  private speculation = new Map<string, AbortController>();
   // Every open event stream listens for builds.
   constructor() { super(); this.setMaxListeners(0); }
   private sessions = new Map<string, { projectId: string; document: string }>();
@@ -791,8 +788,8 @@ export class Manuscripts extends EventEmitter {
   private projectSessions(id: string) { return [...this.sessions].filter(([, session]) => session.projectId === id).map(([key]) => key); }
   forgetProject(id: string) {
     for (const key of [id, ...this.projectSessions(id)]) {
-      this.builds.get(key)?.run?.controller.abort(); this.builds.delete(key); this.documents.delete(key); this.stale.delete(key);
-      this.stopSpeculation(key); this.sessions.delete(key); this.roots.delete(key); this.viewed.delete(key);
+      this.builds.get(key)?.stop?.abort(); this.builds.delete(key); this.documents.delete(key); this.stale.delete(key);
+      this.speculation.get(key)?.abort(); this.speculation.delete(key); this.sessions.delete(key); this.roots.delete(key); this.viewed.delete(key);
     }
   }
 
@@ -866,15 +863,6 @@ export class Manuscripts extends EventEmitter {
     return current;
   }
 
-  private async buildSnapshot(root: string, document?: string) {
-    const tree = await this.snapshot(root);
-    const { Repo, loadProject, buildInputTree } = await engine();
-    let project: BuildProject;
-    try { project = loadProject(root, undefined, document); }
-    catch { return tree; } // The build reports the configuration error in its usual place.
-    return buildInputTree(project, new Repo(root), tree);
-  }
-
   // The view polls every second and a half while a build runs; Git's status
   // costs a walk of the working tree, which competes with TeX, so it is
   // read again at most every few seconds then, and after Papilot's own writes.
@@ -905,88 +893,29 @@ export class Manuscripts extends EventEmitter {
     // Polling an in-flight build needs its status, not another source snapshot.
     // Once it finishes, the next read checks for edits made during compilation.
     // The snapshot comes first so an unchanged tree can reuse the last status.
-    if (current?.stopping) await current.stopping;
-    const documentHint = this.sessions.get(projectId)?.document;
-    let tree = building ? current.tree : await this.buildSnapshot(root, documentHint);
+    let tree = building ? current.tree : await this.snapshot(root);
     const status = await this.gitStatus(root, building, building ? undefined : tree);
     let build = this.builds.get(projectId);
     if (building && build?.status !== 'building') {
       // The in-flight build settled while this poll waited on gitStatus;
       // inspect the working tree now instead of reporting the old build as current.
-      tree = await this.buildSnapshot(root, this.sessions.get(projectId)?.document);
+      tree = await this.snapshot(root);
       build = this.builds.get(projectId);
     }
-    const canStart = !build?.stopping && (build?.status !== 'stopped' || build === current);
-    if (!build || (build.status !== 'building' && canStart && (rebuild || build.tree !== tree))) build = this.start(projectId, root, tree, build, rebuild);
+    if (!build || (build.status !== 'building' && (build.tree !== tree || rebuild))) build = this.start(projectId, root, tree, build, rebuild);
     const { status: state, key, pages, builtAt, failedAt, error, failureId } = build, document = key ? this.documentOf(projectId, key) : undefined;
-    return { git: status, build: { status: state, key, ...(document ? { document } : {}), pages, builtAt, failedAt, error, failureId, tree: build.tree, current: build.tree === tree && state === 'ready', problems: build.problems && countProblems(build.problems), ...(state === 'building' ? { buildId: build.run?.id, progress: build.progress } : {}), ...(state === 'stopped' ? { stoppedAt: build.stoppedAt } : {}) } };
-  }
-
-  async stopBuild(projectId: string, root: string, buildId: string) {
-    const running = this.builds.get(projectId), run = running?.run;
-    if (running?.status !== 'building' || !run || run.id !== buildId) return false;
-    const previous = run.previous;
-    const retainedProblems = previous?.key && previous.problemsKey === previous.key
-      ? previous.status === 'failed'
-        ? previous.problems?.filter(problem => problem.severity !== 'error')
-        : previous.problems
-      : undefined;
-    const stopped: Build = {
-      ...previous, tree: running.tree, status: 'stopped', stoppedAt: Date.now(), run: undefined, progress: undefined,
-      error: undefined, failureId: undefined, failedAt: undefined, failedProject: undefined,
-      problems: retainedProblems,
-      problemsKey: retainedProblems ? previous?.problemsKey : undefined,
-      ...(previous?.status === 'failed' ? { log: undefined, logFolder: undefined } : {}),
-    };
-    this.builds.set(projectId, stopped);
-    this.stale.delete(projectId);
-    const deferred: Speculation[] = [];
-    if (!run.force) {
-      // Cancel predictions that already match this build, or have not resolved
-      // their key yet and could join this compiler after resolving Git.
-      for (const speculative of [...(this.speculation.get(projectId) ?? [])]) {
-        if (!speculative.engineKey || (run.engineKey ? speculative.engineKey === run.engineKey : speculative.tree === running.tree)) {
-          speculative.controller.abort();
-        } else if (!run.engineKey) {
-          deferred.push(speculative);
-        }
-      }
-      if (deferred.length) {
-        run.onKey = key => {
-          for (const speculative of deferred)
-            if (speculative.engineKey === key) speculative.controller.abort();
-        };
-      }
-    }
-    run.controller.abort();
-    const reconcileSourceTree = deferred.some(speculative => speculative.sourceTree && speculative.sourceTree !== speculative.tree)
-      ? engine().then(async ({ Repo, loadProject }) => {
-        const project = loadProject(root, undefined, this.sessions.get(projectId)?.document);
-        const sourceTree = project.source_dir ? await new Repo(root).treeIdAsync(running.tree, project.source_dir) : running.tree;
-        for (const speculative of deferred)
-          if (speculative.sourceTree === sourceTree) speculative.controller.abort();
-      }).catch(() => undefined)
-      : Promise.resolve();
-    stopped.stopping = Promise.all([
-      this.buildSnapshot(root, this.sessions.get(projectId)?.document).then(tree => { stopped.tree = tree; }, () => undefined),
-      reconcileSourceTree,
-    ]).then(() => undefined)
-      .finally(() => { delete stopped.stopping; });
-    this.emit('change', projectId);
-    await stopped.stopping;
-    return true;
+    return { git: status, build: { status: state, key, ...(document ? { document } : {}), pages, builtAt, failedAt, error, failureId, tree: build.tree, current: build.tree === tree && state === 'ready', problems: build.problems && countProblems(build.problems), ...(state === 'building' && build.progress ? { progress: build.progress } : {}) } };
   }
 
   /** Compiles the working tree if it changed, without waiting for anyone to
    *  look: after a commit, an applied task or a Git action, the PDF is on its
    *  way before the manuscript is opened. */
   async refresh(projectId: string, root: string) {
-    if (this.builds.get(projectId)?.status === 'building') {
-      this.statuses.delete(root);
-      this.stale.add(projectId);
-      return;
-    }
-    await this.written(projectId, root);
+    this.statuses.delete(root);
+    if (this.builds.get(projectId)?.status === 'building') { this.stale.add(projectId); return; }
+    const tree = await this.snapshot(root), build = this.builds.get(projectId);
+    if (build?.status === 'building') { if (build.tree !== tree) this.stale.add(projectId); return; }
+    if (!build || build.tree !== tree) this.start(projectId, root, tree, build);
   }
 
   /** After Papilot itself wrote into the working tree: the tree it is now,
@@ -994,9 +923,7 @@ export class Manuscripts extends EventEmitter {
    *  recognizes the build of its write by this tree. */
   async written(projectId: string, root: string) {
     this.statuses.delete(root);
-    const previous = this.builds.get(projectId);
-    const tree = await this.buildSnapshot(root, this.sessions.get(projectId)?.document), build = this.builds.get(projectId);
-    if (build?.status === 'stopped' && (build.stopping || build !== previous)) return tree;
+    const tree = await this.snapshot(root), build = this.builds.get(projectId);
     if (build?.status === 'building') { if (build.tree !== tree) this.stale.add(projectId); }
     else if (!build || build.tree !== tree) this.start(projectId, root, tree, build);
     return tree;
@@ -1008,38 +935,22 @@ export class Manuscripts extends EventEmitter {
    *  the same build, so its PDF is ready or already on its way. A build
    *  someone waits for always runs first. */
   async predict(projectId: string, root: string, files: Record<string, Buffer | null>) {
-    let predictions = this.speculation.get(projectId);
-    if (!predictions) this.speculation.set(projectId, predictions = new Set());
-    const prior = [...predictions], pending: Speculation = { controller: new AbortController() };
-    predictions.add(pending);
-    const { signal } = pending.controller;
+    const previous = this.speculation.get(projectId), stop = new AbortController();
+    this.speculation.set(projectId, stop);
     // The prediction it replaces stops once this one waits for its own build,
     // unless both need the same.
-    const replace = () => { for (const prediction of prior) prediction.controller.abort(); };
+    const replace = () => previous?.abort();
     try {
-      const { Builder, Repo, loadProject, buildInputTree } = await engine(), repo = new Repo(root);
-      const tree = await this.snapshot(root), rawPredicted = await repo.treeWithAsync(tree, files);
-      if (rawPredicted === tree || signal.aborted) return replace();
-      const project = loadProject(root, undefined, this.sessions.get(projectId)?.document);
-      const predicted = await buildInputTree(project, repo, rawPredicted);
-      if (signal.aborted) return replace();
-      pending.tree = predicted;
-      pending.sourceTree = project.source_dir ? await repo.treeIdAsync(predicted, project.source_dir) : predicted;
-      if (signal.aborted) return replace();
-      await new Builder(project, repo).build(predicted, ['full'], null, {
-        priority: 'background', signal, onKey: key => { pending.engineKey = key; replace(); },
-      });
+      const { Builder, Repo, loadProject } = await engine(), repo = new Repo(root);
+      const tree = await this.snapshot(root), predicted = await repo.treeWithAsync(tree, files);
+      if (predicted === tree || stop.signal.aborted) return replace();
+      await new Builder(loadProject(root, undefined, this.sessions.get(projectId)?.document), repo).build(predicted, ['full'], null, { priority: 'background', signal: stop.signal, onKey: replace });
     } catch {
       /* A build that fails here fails again, and is reported, when it is needed. */
       replace();
     } finally {
-      predictions.delete(pending);
-      if (predictions.size === 0 && this.speculation.get(projectId) === predictions) this.speculation.delete(projectId);
+      if (this.speculation.get(projectId) === stop) this.speculation.delete(projectId);
     }
-  }
-  private stopSpeculation(projectId: string) {
-    for (const prediction of this.speculation.get(projectId) ?? []) prediction.controller.abort();
-    this.speculation.delete(projectId);
   }
 
   /** The root document the paper compiles, or undefined when it has none
@@ -1059,12 +970,12 @@ export class Manuscripts extends EventEmitter {
    * ordinary settings. The current PDF has exactly the key used by its notes. */
   async compareVersion(projectId: string, root: string, version: string, document?: string, signal?: AbortSignal): Promise<GitPdfComparison> {
     signal?.throwIfAborted();
-    const tree = await this.snapshot(root);
+    const currentTree = await this.snapshot(root);
     signal?.throwIfAborted();
     if ((await engine()).loadProject(root, undefined, document).format === 'markdown') {
       throw Object.assign(new Error('Visual PDF comparison is not available for Markdown documents.'), { statusCode: 400 });
     }
-    const { project, old, current, currentTree } = await buildHistoryPair(root, version, tree, document, signal);
+    const { project, old, current } = await buildHistoryPair(root, version, currentTree, document, signal);
     signal?.throwIfAborted();
     const oldKey = previewKey(old.key, old.pdf, old.root), currentKey = previewKey(current.key, current.pdf, current.root);
     const differences = old.key === current.key ? [] : await this.pdfReader.differences(old, current, project.main, project.source_dir, signal);
@@ -1088,7 +999,7 @@ export class Manuscripts extends EventEmitter {
 
   async checkComparisonNote(projectId: string, root: string, key: string, tree: string, comparedDocument: string, document?: string) {
     const stale = () => Object.assign(new Error('The current draft has changed. Refresh the comparison to add annotations.'), { statusCode: 409 });
-    if (this.documentOf(projectId, key) !== comparedDocument || await this.buildSnapshot(root, document) !== tree) throw stale();
+    if (this.documentOf(projectId, key) !== comparedDocument || await this.snapshot(root) !== tree) throw stale();
     const { Builder, Repo, loadProject } = await engine();
     const project = loadProject(root, undefined, document);
     if (project.main !== comparedDocument) throw stale();
@@ -1101,11 +1012,11 @@ export class Manuscripts extends EventEmitter {
    *  is not an earlier version of that one, so it does not stay while the
    *  new document compiles. */
   async documentChanged(projectId: string, root: string, document: string) {
-    const tree = await this.buildSnapshot(root, document), previous = this.builds.get(projectId);
+    const tree = await this.snapshot(root), previous = this.builds.get(projectId);
     if (previous?.key && previous.pdf) this.oldPdfs.set(`${root}:${previous.key}`, previous.pdf);
-    previous?.run?.controller.abort();
+    previous?.stop?.abort();
     // A speculative build of the document no longer compiled is not wanted either.
-    this.stopSpeculation(projectId);
+    this.speculation.get(projectId)?.abort(); this.speculation.delete(projectId);
     this.builds.delete(projectId);
     this.documents.set(projectId, document);
     this.emit('build-settings', projectId);
@@ -1115,8 +1026,7 @@ export class Manuscripts extends EventEmitter {
   // Keep the previous pages visible while a newer working tree compiles.
   private start(projectId: string, root: string, tree: string, previous?: Build, force = false, tested?: { project: BuildProject; result: BuildInfo; pages: [number, number][] }) {
     if (previous?.key && previous.pdf) this.oldPdfs.set(`${root}:${previous.key}`, previous.pdf);
-    const run: NonNullable<Build['run']> = { id: randomUUID(), controller: new AbortController(), previous, force };
-    const build: Build = { tree, status: 'building', run, key: previous?.key, pdf: previous?.pdf, root: previous?.root, cwd: previous?.cwd, sourceDir: previous?.sourceDir, pages: previous?.pages, builtAt: previous?.builtAt, problems: previous?.problems, problemsKey: previous?.problemsKey, log: previous?.log, logFolder: previous?.logFolder };
+    const build: Build = { tree, status: 'building', stop: new AbortController(), key: previous?.key, pdf: previous?.pdf, root: previous?.root, cwd: previous?.cwd, sourceDir: previous?.sourceDir, pages: previous?.pages, builtAt: previous?.builtAt, problems: previous?.problems, problemsKey: previous?.problemsKey, log: previous?.log, logFolder: previous?.logFolder };
     this.builds.set(projectId, build);
     this.roots.set(projectId, root);
     this.roots.set(this.sessions.get(projectId)?.projectId || projectId, root);
@@ -1126,7 +1036,6 @@ export class Manuscripts extends EventEmitter {
       let project: BuildProject | undefined;
       try {
         const { Builder, Repo, loadProject, mupdf } = await engine();
-        run.controller.signal.throwIfAborted();
         project = tested?.project ?? loadProject(root, undefined, this.sessions.get(projectId)?.document);
         if (this.builds.get(projectId) === build) this.documents.set(projectId, project.main);
         const startedAt = Date.now();
@@ -1142,15 +1051,11 @@ export class Manuscripts extends EventEmitter {
           Object.assign(build, { key, pdf: preview.pdf, root: preview.root, cwd: preview.cwd, sourceDir: project!.source_dir || '', pages, builtAt: Date.now() });
           this.emit('change', projectId);
         };
-        const result = tested?.result ?? await new Builder(project, new Repo(root)).build(tree, ['full'], null, {
-          force, signal: run.controller.signal, onKey: key => { run.engineKey = key; run.onKey?.(key); },
-          priority: () => Date.now() - (this.viewed.get(projectId) ?? 0) < 15000 ? 'foreground' : 'normal',
-          pass: preview => void pass(preview).catch(() => undefined),
-          progress: progress => { if (this.builds.get(projectId) === build) build.progress = { ...progress, startedAt }; },
-        });
+        const result = tested?.result ?? await new Builder(project, new Repo(root)).build(tree, ['full'], null, { force, signal: build.stop!.signal, priority: () => Date.now() - (this.viewed.get(projectId) ?? 0) < 15000 ? 'foreground' : 'normal', pass: (preview: { pdf: string; root: string; cwd?: string }) => void pass(preview).catch(() => undefined), progress: (progress: Omit<BuildProgress, 'startedAt'>) => { if (this.builds.get(projectId) === build) build.progress = { ...progress, startedAt }; } });
         // A Markdown document's build is its source, rendered as a page without pages.
         const pages = tested?.pages ?? (project.format === 'markdown' ? [] : await sizes(result.pdf));
         const key = previewKey(result.key, result.pdf, result.root);
+        this.remember(projectId, key, result.pdf, result.root, project!.source_dir || '', project!.main, result.cwd);
         if (this.builds.get(projectId) !== build) return;
         const log = project!.format === 'typst'
           ? path.join(path.dirname(result.root), 'typst.log')
@@ -1161,8 +1066,6 @@ export class Manuscripts extends EventEmitter {
         // Typst reports its warnings itself; TeX writes them to its log.
         if (project!.format !== 'latex') problems = typstProblems(result.warnings, { cwd: result.cwd, root: result.root, sourceDir: project!.source_dir || '' });
         else try { problems = collectProblems(await fs.promises.readFile(log), { cwd: result.cwd, root: result.root, sourceDir: project!.source_dir || '', outDir: path.dirname(result.pdf) }); } catch { /* A build without a readable log reports no problems. */ }
-        if (this.builds.get(projectId) !== build) return;
-        this.remember(projectId, key, result.pdf, result.root, project!.source_dir || '', project!.main, result.cwd);
         problems.push(...unexplainedErrors(result.errors || [], problems).map((message): StoredProblem => ({ kind: 'error', severity: 'error', message: scrubLog(message, path.dirname(result.root)) })));
         Object.assign(build, { status: 'ready', key, pdf: result.pdf, root: result.root, cwd: result.cwd, sourceDir: project!.source_dir || '', pages, builtAt: Date.now(), error: undefined, problems, problemsKey: key, log: log && fs.existsSync(log) ? log : undefined, logFolder: path.dirname(result.root) });
         // Place the problems now, so the list is ready when someone opens it.
@@ -1182,7 +1085,6 @@ export class Manuscripts extends EventEmitter {
           if (at >= 0) problems = collectProblems(kept.subarray(at + marker.length), { cwd: path.join(root, project.doc_dir || '.'), root: path.join(root, project.source_dir || '.'), sourceDir: project.source_dir || '' })
             .filter(problem => problem.severity === 'error').map(({ source: _source, ...problem }) => problem);
         } catch { /* Fall back to the compiler's own message below. */ }
-        if (this.builds.get(projectId) !== build) return;
         // BibTeX, Biber, latexmk and helper programs fail outside the TeX log;
         // whatever the compiler said that the parsed errors do not cover stays.
         const unexplained = unexplainedErrors(detail.details || [], problems);
@@ -1193,7 +1095,7 @@ export class Manuscripts extends EventEmitter {
         Object.assign(build, { key: previous?.key, pdf: previous?.pdf, root: previous?.root, cwd: previous?.cwd, sourceDir: previous?.sourceDir, pages: previous?.pages, builtAt: previous?.builtAt });
         const shown = build.problemsKey && build.problemsKey === build.key ? (build.problems || []).filter(problem => problem.severity !== 'error') : [];
         Object.assign(build, { status: 'failed', failureId: randomUUID(), failedAt: Date.now(), failedProject: project, error: message, problems: [...problems, ...shown], problemsKey: shown.length ? build.problemsKey : undefined, log: detail.log && fs.existsSync(detail.log) ? detail.log : undefined, logFolder });
-      } finally { delete build.run; }
+      }
       this.emit('change', projectId);
       // Edits made while this build ran are compiled next, right away.
       if (this.stale.delete(projectId)) void this.refresh(projectId, root).catch(() => undefined);
@@ -1338,11 +1240,11 @@ export class Manuscripts extends EventEmitter {
     const pending = this.repairs.get(failed);
     if (pending) return pending;
     const checkCurrent = async () => {
-      if (this.builds.get(projectId) !== failed || await this.buildSnapshot(root, this.sessions.get(projectId)?.document) !== tree || this.builds.get(projectId) !== failed) throw stale();
+      if (this.builds.get(projectId) !== failed || await this.snapshot(root) !== tree || this.builds.get(projectId) !== failed) throw stale();
     };
     this.activeRepairs++;
     const repair = (async (): Promise<BuildRepairResult> => {
-      const { Builder, BuildError, buildInputTree, Repo, config, mupdf } = await engine();
+      const { Builder, BuildError, Repo, config, mupdf } = await engine();
       const { ENGINES, loadBuildDocuments, loadProject, readBuildOverrides, readSettings, saveBuildOverrides, signature } = config;
       const { which } = await import(pathToFileURL(path.join(ENGINE, 'src/core/process.ts')).href) as typeof import('../../engine/src/core/process.ts');
       const repo = new Repo(root), defaults = readSettings(root), saved = readBuildOverrides(root, defaults);
@@ -1378,9 +1280,8 @@ export class Manuscripts extends EventEmitter {
       if (candidate.latexmkrc && (!documents || candidate.latexmkrc !== documents.latexmkrc || candidate.doc_dir !== documents.doc_dir))
         throw new Error('The proposed settings would enable a different latexmkrc.');
       if (project && signature(project) === signature(candidate)) return { kind: 'advice', summary };
-      const candidateTree = await buildInputTree(candidate, repo, await this.snapshot(root));
       let result: BuildInfo;
-      try { result = await new Builder(candidate, repo).build(candidateTree, ['full'], null, { force: true, priority: 'foreground' }); }
+      try { result = await new Builder(candidate, repo).build(tree, ['full'], null, { force: true, priority: 'foreground' }); }
       catch (error) {
         if (!(error instanceof BuildError)) throw error;
         return { kind: 'advice', summary: `${summary}\n\n${scrubLog([error.message, ...error.details].join('\n'))}` };
@@ -1392,7 +1293,7 @@ export class Manuscripts extends EventEmitter {
       if (signature(loadProject(root, next)) !== signature(candidate)) throw stale();
       saveBuildOverrides(root, next);
       this.emit('build-settings', projectId);
-      this.start(projectId, root, candidateTree, failed, false, { project: candidate, result, pages });
+      this.start(projectId, root, tree, failed, false, { project: candidate, result, pages });
       return { kind, summary };
     })().finally(() => { this.activeRepairs = Math.max(0, this.activeRepairs - 1); this.repairs.delete(failed); });
     this.repairs.set(failed, repair);
@@ -1406,7 +1307,7 @@ export class Manuscripts extends EventEmitter {
     // The task's root document, as the engine compiles it.
     const tree = await workingTree(worktree), project = config.projectFor(root, document);
     let result;
-    try { result = await new Builder(project, new Repo(root), true).build(tree, ['full']); }
+    try { result = await new Builder(project, new Repo(root)).build(tree, ['full']); }
     catch (error) { throw error instanceof BuildError ? new Error('The manuscript could not be compiled for AI review. Fix the errors shown in the manuscript preview, then try again.') : error; }
     const snapshot = await this.reviewSnapshot(project.state, result);
     // The task does not exist yet, so a PDF kept by an earlier failed attempt is replaced.

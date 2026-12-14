@@ -598,10 +598,8 @@ export function useSourceEdit({ api, projectId, taskId, version, build, head, pd
       update(value => value.compile?.tree === compile.tree ? { ...value, compile: undefined } : value);
     } else if (build.status === 'failed' && (ours || newerFailure)) {
       void failed(compile.tree);
-    } else if (build.status === 'stopped' && (ours || (build.stoppedAt ?? 0) >= compile.since)) {
-      update(value => value.compile === compile ? { ...value, compile: undefined } : value);
     }
-  }, [build?.status, build?.tree, build?.key, build?.current, build?.builtAt, build?.failedAt, build?.failureId, build?.stoppedAt, edit?.compile?.tree, edit?.compile?.since]);
+  }, [build?.status, build?.tree, build?.key, build?.current, build?.builtAt, build?.failedAt, build?.failureId, edit?.compile?.tree, edit?.compile?.since]);
 
   // The saved lines flash in the PDF and the editor, while the editor still
   // shows the saved file; another file opened since is left as it is. They
