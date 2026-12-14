@@ -91,10 +91,13 @@ from the MIT-licensed Papilot build. To use a local copy, set
 `https://papilotai.github.io/texlyre-busytex/embed.html`.
 
 Open **Compilation log** to see diagnostics and the **Raw log** link.
-A failed build keeps the last successful PDF visible. After a successful build,
-**Edit source** can jump from printed text to its source, and saving a change
-flashes the matching passage when SyncTeX has a location. Notes keep their
-page-relative coordinates, so check their placement after large layout changes.
+A failed build keeps the last successful PDF visible. On the original preview,
+**Edit source** finds the selected text in `main.tex` without loading the compiler.
+After a build, SyncTeX links printed passages to their source when available.
+Text notes follow matching quotes across builds. Notes without a match keep
+their original position and appear unplaced on the new PDF.
+Discarding edits or restoring a version stops a pending build. Choose
+**Recompile PDF** to update the preview when it differs from the saved source.
 Reloading restores the original preview and keeps saved edits. Recompile to
 see them again. **Reset demo** clears edits, source drafts, notes, local history
 and prepared-task progress, then restores the example.

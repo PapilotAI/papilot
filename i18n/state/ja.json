@@ -1482,6 +1482,11 @@
     "textHash": "432bfa1ec9488df13a8026fbaf39300846adeab7705d1abc6e1a30ef9e59976f",
     "model": "manual"
   },
+  "Compiling LaTeX…": {
+    "revision": "da9e88a7290788a14f871e19f86762bb413110b7720af529ac352f822018978f",
+    "textHash": "36c0f9a3a5d7f7797811c69a249fd0a55e5af0eee547480e0acecd16e4ecff4a",
+    "model": "codex"
+  },
   "Compiling the PDF…": {
     "revision": "fc3510a22188aef391a33c43fe409a77e6fc71bade14c87921aac77e4b8917fd",
     "textHash": "1f3e0c45540cfc0e48be6a6831de5efefb90bf2c4f61610c3b59bd4691691846",
@@ -2368,6 +2373,11 @@
     "textHash": "f3e0741e7b6ef530fc082c0d81831db54507cc0447c7ee739f80ad9d0180ba82",
     "model": "Gemini 4 Carbon (Medium)"
   },
+  "Downloading TeX packages…": {
+    "revision": "92074556575cdf7002be17a4a7a8db6f72b63e11120adace8fd359f9537bdd66",
+    "textHash": "a10313d5aeb06c25f7b891ddb2f3489efcb6c5c0d5325e59f146a33f2e019085",
+    "model": "codex"
+  },
   "Downloading and building the selected GitHub commit…": {
     "revision": "e11bf53d41d3da496d32e47f580ce46786a529c4c1991174fd6aeb456aaeb4d9",
     "textHash": "f6c89b887299b9e62b189de47536dc9517b6f5742d58cab42c023b4e65851279",
@@ -3022,6 +3032,11 @@
     "revision": "29a916940c01cf72fa886f04e397875c229ae1560fb0415805768b5c26ef1cf3",
     "textHash": "7cd5384f15ad179bf79ac7241a99746c61eaf235cab567d64095c5b3b3e42b7c",
     "model": "gemini-4-argon-medium"
+  },
+  "Initializing LaTeX compiler…": {
+    "revision": "db226f449cb81b32a097b815c12bac38fb07bfd9ee42ee0d2b8f319f65a85ae5",
+    "textHash": "7544f3be98ea297afddb09a7bd5a27a52810dd15cc4d4c42aedd9d539e985f1f",
+    "model": "codex"
   },
   "Input": {
     "revision": "2b7cc0d22e8c5f93812652e982b6f874033208335bbc6cabc1cc19aaccdd53e4",
@@ -5421,6 +5436,11 @@
     "revision": "e6c59e8b74f79052bbefb8d5d49b26f5902cdfc6da351661611adf1cedf9268f",
     "textHash": "8cc1498d3f315a1529e826fd24a93b453c1599a16edad2d42b78d578b7012ed3",
     "model": "gemini-4-argon-medium"
+  },
+  "Reset demo": {
+    "revision": "31943fb66dfb7a05dd756a8e6d9880e65a02483beb55bffd6befb022afcad0e2",
+    "textHash": "7144f46718196ed8b99690b91ae1dfdc432a9fbeb02de41bff382d70d0bfd1d9",
+    "model": "codex"
   },
   "Reset to auto": {
     "revision": "ccdbca834684ea5c2bdd47b5b9c09d6b512415d7d8039c64dbe8d3cc6d430912",

@@ -7,6 +7,7 @@ import type { SourceCodeEditor } from './source-codemirror.ts';
 import { Icon } from './icons.tsx';
 import { locale, t, tn } from './i18n.ts';
 import { browserStorage } from './storage.ts';
+import { isPlayground } from './playground-mode.ts';
 import { findPicked, lineSpan } from './source-match.ts';
 import { personName, usePresence } from './overleaf-presence.ts';
 import { openPopout, type Popout } from './popout-window.ts';
@@ -335,7 +336,7 @@ export function useSourceEdit({ api, projectId, taskId, version, build, head, pd
     const anchor = { page: target.page, rect: target.rect, marks: target.point ? [] : target.rects.length ? target.rects : [target.rect] };
     setEdit(current => ({ ...(current?.file ? current : {}), anchor, state: current?.file ? 'ready' : 'loading', error: undefined, compile: current?.compile }));
     try {
-      const { source } = await api<{ source: SourceFile | null }>(`/projects/${projectId}/manuscript/source/locate`, { key, page: target.page, rect: target.rect, rects: target.rects, quote: target.quote }, undefined, 30000);
+      const { source } = await api<{ source: SourceFile | null }>(`/projects/${projectId}/manuscript/source/locate`, { key, page: target.page, rect: target.rect, rects: target.rects, quote: target.quote, ...(isPlayground && { word: target.word }) }, undefined, 30000);
       if (id !== request.current) return;
       if (!source) { update(current => ({ ...current, state: current.file ? 'ready' : 'missing', error: current.file ? t('No source was found here. Click a line of text instead.') : undefined })); return; }
       const file = normalize(source);
@@ -566,7 +567,9 @@ export function useSourceEdit({ api, projectId, taskId, version, build, head, pd
   // commit, or the task's review moved to a new round: an editor without
   // unsaved changes shows the new version.
   useEffect(() => {
-    const current = latest.current?.file;
+    const { file: current, compile } = latest.current ?? {};
+    if (compile && build?.workingTree && build.workingTree !== compile.tree)
+      update(value => ({ ...value, compile: undefined }));
     if (!current || dirty || saving.current) return;
     const settle = settler();
     void read(current.file).then(file => {
@@ -578,7 +581,7 @@ export function useSourceEdit({ api, projectId, taskId, version, build, head, pd
       if (file.revision !== now.revision || file.base !== now.base || file.round !== now.round || file.reviewed !== now.reviewed || String(file.reverted) !== String(now.reverted) || JSON.stringify(file.worded) !== JSON.stringify(now.worded))
         settle(value => value.file?.file === file.file ? { ...value, file } : value);
     }, () => undefined);
-  }, [build?.tree, head, version]);
+  }, [build?.workingTree, build?.tree, head, version]);
 
   // Follow the build of the last save. It succeeded when its tree compiled,
   // or a newer working tree did: one built after the save began, never the

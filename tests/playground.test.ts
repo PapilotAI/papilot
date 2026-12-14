@@ -2,6 +2,8 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { readFileSync } from 'node:fs';
 import { parseLatexLog, sortProblems, unwrapLog } from '../src/latex-log.ts';
+import { gzipSync } from 'node:zlib';
+import { readPdf, type TextSpan } from '../src/web/playground/compiler.ts';
 import { parseSyncTeX } from '../src/web/playground/synctex.ts';
 import { createPlaygroundData, PlaygroundDownloadRequired, projectId } from '../src/web/playground/data.ts';
 import type { SourceSave, SourceFile, RepositoryFiles, Annotation, Manuscript, Snapshot, Task, TimelineItem, NoteResult, NoteOptions, GitStatus, GitHistory, GitDiff, GitOverview } from '../src/shared.ts';
@@ -9,12 +11,24 @@ import { AGENT_IDS } from '../src/shared.ts';
 import { replayDuration } from '../src/web/playground/replay.ts';
 const base = `/projects/${projectId}`;
 const pages: [number, number][] = [[612, 792], [612, 792]];
-function setup(now?: () => number) {
+function setup(now?: () => number, pending?: Promise<void>) {
+  const text: TextSpan[][] = [[
+    { str: 'one', rect: [0.1, 0.1, 0.15, 0.12] },
+    { str: 'workspace', rect: [0.155, 0.1, 0.25, 0.12] },
+    { str: '.', rect: [0.25, 0.1, 0.26, 0.12] },
+    { str: 'one', rect: [0.6, 0.2, 0.65, 0.22] },
+    { str: 'workspace', rect: [0.66, 0.2, 0.75, 0.22] },
+    { str: '.', rect: [0.75, 0.2, 0.76, 0.22] },
+    { str: 'your', rect: [0.8, 0.2, 0.85, 0.22] },
+    { str: 'own', rect: [0.1, 0.3, 0.15, 0.32] },
+    { str: 'project', rect: [0.16, 0.3, 0.25, 0.32] },
+  ]];
+  let cancelled = 0;
   const values = new Map<string, string>();
   const storage = { keys: () => [...values.keys()], getItem: (key: string) => values.get(key) ?? null, setItem: (key: string, value: string) => { values.set(key, value); }, removeItem: (key: string) => { values.delete(key); } };
-  return { storage, api: createPlaygroundData(storage, 'test', 'paper-hash', pages, now, () => ({
-    async compile() { return { document: { key: 'compiled', blob: new Blob(), pages: pages.slice(0, 1), sync: null }, log: '', error: undefined }; },
-    cancel() {}, dispose() {},
+  return { storage, cancelled: () => cancelled, api: createPlaygroundData(storage, 'test', 'paper-hash', pages, now, () => ({
+    async compile() { if (pending) await pending; return { document: { key: 'compiled', text, blob: new Blob(), pages: pages.slice(0, 1), sync: null }, log: '', error: undefined }; },
+    cancel() { cancelled++; }, dispose() {},
   })) };
 }
 const note = { key: 'paper-hash', page: 0, rect: [0.1, 0.2, 0.4, 0.3], comment: 'Clarify this claim.', quote: 'Example text', kind: 'point' };
@@ -317,17 +331,106 @@ test('the editable tour starts clean, saves against HEAD and resets drafts and P
   assert.equal(built.build.tree, saved.tree);
   assert.equal(built.build.current, true);
   assert.equal(built.build.key, 'compiled');
-  assert.ok(built.annotations.every(note => note.key === 'compiled' && note.page === 0));
+  assert.deepEqual(built.annotations.find(note => note.id === 'note-claim'), before.annotations.find(note => note.id === 'note-claim'));
   const reloaded = createPlaygroundData(storage, 'test', 'paper-hash', pages);
   assert.equal((await reloaded<SourceFile>(edit + '?file=main.tex')).text, text);
   assert.equal((await reloaded<Manuscript>(route)).build.current, false);
-  assert.equal((await reloaded<Manuscript>(route)).annotations.length, before.annotations.length);
+  assert.deepEqual((await reloaded<Manuscript>(route)).annotations, before.annotations);
   const draft = 'papilot:source-draft:playground-paper:main.tex';
   storage.setItem(draft, 'unfinished');
   await api('/playground/reset', {});
   assert.equal(storage.getItem(draft), null);
   assert.deepEqual(await api(route), before);
   assert.deepEqual(await api(edit + '?file=main.tex'), original);
+});
+
+test('the initial PDF locates printed text in main.tex without compiling', async () => {
+  const { api } = setup(), route = base + '/manuscript/source';
+  const { source } = await api<{ source: SourceFile }>(route + '/locate', { ...note, quote: 'The author ‸ decides.' });
+  assert.equal(source.file, 'main.tex');
+  const line = source.text.split('\n').indexOf('The author decides.');
+  assert.deepEqual(source.focus, [line, line + 1]);
+  const { source: clicked } = await api<{ source: SourceFile }>(route + '/locate', {
+    ...note, quote: 'The author decides. Your manuscript stays, of course, under your',
+    word: { text: 'manuscript', context: 'The author decides. Your' },
+  });
+  assert.deepEqual(clicked.focus, [line + 1, line + 2]);
+  assert.deepEqual(await api(route + '/locate', { ...note, key: 'stale', quote: 'The author decides.' }), { source: null });
+});
+
+test('a shorter PDF projects nearby and wrapped quotes without moving the stored anchors', async () => {
+  const { api, storage } = setup(), route = base + '/manuscript';
+  await api(base + '/annotations', { ...note, page: 1, quote: '' });
+  const before = await api<Manuscript>(route);
+  await editExample(api, 'main.tex', text => text + '% shorter');
+  const { annotations } = await api<Manuscript>(route);
+  const opening = annotations.find(note => note.id === 'note-opening')!;
+  assert.equal(opening.key, 'compiled');
+  assert.deepEqual(opening.rect, [0.6, 0.2, 0.76, 0.22]);
+  assert.deepEqual(opening.rects, [opening.rect]);
+  const ending = annotations.find(note => note.id === 'note-ending')!;
+  assert.equal(ending.page, 0);
+  assert.deepEqual(ending.rects, [[0.8, 0.2, 0.85, 0.22], [0.1, 0.3, 0.25, 0.32]]);
+  assert.deepEqual(ending.rect, [0.1, 0.2, 0.85, 0.32]);
+  for (const original of before.annotations.filter(note => note.id !== opening.id && note.id !== ending.id))
+    assert.deepEqual(annotations.find(note => note.id === original.id), original);
+  const saved = await api<Annotation>(base + '/annotations/' + opening.id, { comment: opening.comment });
+  assert.deepEqual(saved, opening);
+  const reload = createPlaygroundData(storage, 'test', 'paper-hash', pages);
+  assert.deepEqual((await reload<Manuscript>(route)).annotations, before.annotations);
+});
+
+for (const action of ['reset in another tab', 'discard'] as const) {
+  test(action + ' during compilation prevents a late result from restoring discarded edits', async () => {
+    let finish!: () => void;
+    const pending = new Promise<void>(resolve => { finish = resolve; });
+    const { api, storage, cancelled } = setup(undefined, pending), route = base + '/manuscript';
+    const before = await api<Manuscript>(route);
+    await editExample(api, 'main.tex', text => text + '% discarded');
+    assert.equal((await api<Manuscript>(route)).build.status, 'building');
+    const other = createPlaygroundData(storage, 'test', 'paper-hash', pages);
+    if (action === 'discard') {
+      await api(base + '/git/discard', { paths: ['main.tex'] });
+      assert.equal(cancelled(), 1);
+    } else await other('/playground/reset', {});
+    finish();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(await api(route), before);
+    assert.deepEqual(await other(route), before);
+    assert.equal((await other<SourceFile>(route + '/source')).text, readFileSync('examples/playground-paper/main.tex', 'utf8'));
+  });
+}
+
+test('discard and restore refresh the working revision and leave a different compiled PDF stale', async () => {
+  const { api } = setup(), route = base + '/manuscript';
+  const before = await api<Manuscript>(route);
+  await editExample(api, 'main.tex', text => text + '% edited');
+  const built = await api<Manuscript>(route);
+  assert.equal(built.build.current, true);
+  await api(base + '/git/discard', { paths: ['main.tex'] });
+  const discarded = await api<Manuscript>(route);
+  assert.equal(discarded.build.current, false);
+  assert.equal(discarded.build.key, built.build.key);
+  assert.equal(discarded.build.workingTree, before.build.workingTree);
+  assert.notEqual(discarded.build.workingTree, built.build.workingTree);
+  const { versions } = await api<GitHistory>(base + '/git/history');
+  await api(base + '/git/restore', { head: versions[0].hash, hash: versions[1].hash });
+  const restored = await api<Manuscript>(route);
+  assert.equal(restored.build.current, false);
+  assert.notEqual(restored.build.workingTree, discarded.build.workingTree);
+});
+
+test('empty, corrupt or malformed SyncTeX leaves the compiled PDF readable', async () => {
+  // Install PDF.js's Node canvas globals before loading the browser build.
+  await import('pdfjs-dist/legacy/build/pdf.mjs');
+  const pdf = readFileSync('examples/playground-paper/preview/main.pdf');
+  for (const input of [Buffer.alloc(0), Buffer.from('not gzip'), gzipSync('Input:broken\n')]) {
+    const document = await readPdf(Uint8Array.from(pdf).buffer, Uint8Array.from(input).buffer);
+    assert.deepEqual(document.pages, pages);
+    assert.equal(document.blob.size, pdf.length);
+    assert.equal(document.sync, null);
+    assert.ok(document.text[0].some(span => span.str === 'workspace'));
+  }
 });
 
 test('the browser parser unwraps UTF-8 across byte boundaries and prioritizes line errors', () => {
@@ -360,6 +463,7 @@ x1,8:6578180,6578180
 x2,4:13156360,6578180
 )
 }`, pages);
+  assert.ok(sync);
   assert.equal(sync.locate(0, [0.1, 0.12, 0.1, 0.12])?.line, 6);
   assert.equal(sync.locate(0, [0.25, 0.12, 0.25, 0.12])?.line, 7);
   assert.equal(sync.locate(1, [0.25, 0.12, 0.25, 0.12])?.file, 'assets/agents.tex');

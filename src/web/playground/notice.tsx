@@ -42,7 +42,7 @@ export function PlaygroundNotice() {
           : part === '{download}' ? <a key={part} className="demo-download-link" href="https://papilot.ai/#download" target="_blank" rel="noreferrer">{t('Download Papilot')}</a> : part)}</div>
       <div className="demo-bar-links"><DemoDownloads zh={zh}/>{star}</div>
       <div className="demo-actions">
-        <button type="button" className="button compact demo-reset" aria-label={zh ? '重置演示' : 'Reset demo'} title={zh ? '重置演示' : 'Reset demo'} disabled={resetting} onClick={() => void reset()}><Icon name="refresh" size={15}/><span>{zh ? '重置演示' : 'Reset demo'}</span></button>
+        <button type="button" className="button compact demo-reset" aria-label={t('Reset demo')} title={t('Reset demo')} disabled={resetting} onClick={() => void reset()}><Icon name="refresh" size={15}/><span>{t('Reset demo')}</span></button>
         <button className="icon-button" aria-label={zh ? '关闭演示提示' : 'Dismiss demo notice'} title={zh ? '关闭演示提示' : 'Dismiss demo notice'} onClick={() => { browserStorage.setItem('papilot:demo-notice-dismissed', 'true'); setDismissed(true); }}><Icon name="close" size={14}/></button>
       </div>
     </div>}

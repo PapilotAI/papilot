@@ -422,6 +422,11 @@
     "textHash": "586a31cb6adcea47e75550ff5c61501b13715db419c6e00c577a56a45b794aec",
     "model": "manual"
   },
+  "Compiling LaTeX…": {
+    "revision": "929d8ef61e828bf464fc7250a7df5021afdeed7aa3d7a7c649bfbe1c0076d7df",
+    "textHash": "2ae97a44c2a554e2148a8fd3d7fba24a68fb4d9c819ad9a9e6a3831b2e382289",
+    "model": "codex"
+  },
   "Confirm": {
     "revision": "578d1241ef8959f4f7f1c066287b9a2de2f43821765b45510cb873bd11a96f17",
     "textHash": "36f33adaf0942634a8ece1eec4a6f30d44dec73e1ef8704b29d983a57f2e09ae",
@@ -695,6 +700,11 @@
     "textHash": "ff643da7c1bb7df40fff33749ddb908e3c9b39183c74ef847c5d1533492643bb",
     "model": "Gemini 4 Carbon (Medium)"
   },
+  "Downloading TeX packages…": {
+    "revision": "66f985a97c71183aa74f8abc5a65fb5c2b27f146b18d5638007377d030f7c4f3",
+    "textHash": "d4d45713c878418bfa0bb1ba60d308a3fb83eee84cccc89aacdbf0f92f9e50e6",
+    "model": "codex"
+  },
   "Drag the edges to crop.": {
     "revision": "ab62e43295d3d6b9c13905ade3b983f66893cb30b6fd86a9072fd80946ea1392",
     "textHash": "1bb13ba10cca8f190e8e4b615b52a6a08fa56a3fae3191310faea75aea6a8e92",
@@ -889,6 +899,11 @@
     "revision": "dd5db68c9d6595d0b07c9793d2e5408dbef1d0ebade8a4f173efbddd7f41a80f",
     "textHash": "3934d52ea2e4a3b2461e5c5949d0257bd6222312eebdc9b5ff752c253354c1c4",
     "model": "gemini-4-argon-medium"
+  },
+  "Initializing LaTeX compiler…": {
+    "revision": "b6c1442dac58ca4792bbcc05967b0ee3122c5397c5dff79257831a48833fe2a0",
+    "textHash": "56991194f1c614407a21c42645220b44664dee659913e5246f21d35e7cc2f63f",
+    "model": "codex"
   },
   "Install Typeless first.": {
     "revision": "c517f634f0dd9d088dcf57260f99300c3afd9b5b6f5d9423a8a193a321d11596",
@@ -1549,6 +1564,11 @@
     "revision": "0e1f984cb24cf49f0c082f789059c0856021b5c6bcc33c3958ccb21ed157a17a",
     "textHash": "cb5d682bac3d1a2d0012ad9d472f38630b60b4f2849d99b2ae3b4d109a962d87",
     "model": "gemini-4-argon-medium"
+  },
+  "Reset demo": {
+    "revision": "618c815c3feb35b9b6b48ef56306f2061d1d1afba8a8355784eee17e2a805693",
+    "textHash": "94d4830225361d218a1bf2457c92925209e365dc022fda62e8e26beb9917acf7",
+    "model": "codex"
   },
   "Review PDF notes": {
     "revision": "d43a6b650fd7f81b6e28b41fb72f56cf352196c1045518fca2ff08a4b7efbca3",

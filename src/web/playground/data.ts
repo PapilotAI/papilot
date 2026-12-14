@@ -3,7 +3,8 @@ import { bytesToHex, utf8ToBytes } from '@noble/hashes/utils.js';
 import { parseLatexLog, sortProblems } from '../../latex-log.ts';
 import { countProblems, type ManuscriptBuild, type BuildProblem, type SourceFile, type SourceSave } from '../../shared.ts';
 import { registerPdf, clearBuildAssets, playgroundLogUrl, setBuildLog } from '../playground-mode.ts';
-import { createCompiler, paperAsset } from './compiler.ts';
+import { findPicked } from '../source-match.ts';
+import { createCompiler, paperAsset, projectNote, type TextSpan } from './compiler.ts';
 import { type parseSyncTeX, sourcePath } from './synctex.ts';
 import { regroupAnnotation, sameAnnotationGroup } from '../../note-groups.ts';
 import { modelServiceTier, ACTIVITY_RANGES, type ActivityDay, type ActivityRange, type ActivityReport, type Annotation, type AnnotationGroupEdit, type AnnotationBatch, type AnnotationBatchResult, type GitStatus, type Manuscript, type Snapshot, type Task, type TimelineItem, type AgentId, type Skill, type NoteSummary, type NoteResult, type NoteOptions } from '../../shared.ts';
@@ -47,29 +48,46 @@ export function createPlaygroundData(storage: Store, version: string, pdfKey: st
   const initial: ManuscriptBuild = { status: 'ready', current: true, document: 'main.tex', key: pdfKey, pages, builtAt: createdAt, tree: tree(local.repository) };
   let build = initial;
   let compiler: ReturnType<typeof createCompiler> | undefined;
-  let sync: ReturnType<typeof parseSyncTeX> | null = null;
+  let sync: ReturnType<typeof parseSyncTeX> = null;
+  let textIndex: TextSpan[][] = [];
   let problems: BuildProblem[] = [];
   function tree(repository: DemoGit) {
     // Opening a lazily loaded file must not itself change the tree.
     const original = repository.versions.at(-1)!.files;
     return hash(JSON.stringify(files.map(file => repository.working[file] === original[file] ? null : repository.working[file])));
   }
-  const current = () => build.status === 'ready' && build.tree === tree(local.repository);
-  function attach(note: Annotation) {
-    return { ...note, key: build.key!, page: Math.min(note.page, build.pages!.length - 1) };
+  const current = (workingTree = tree(local.repository)) => build.status === 'ready' && build.tree === workingTree;
+  const project = (note: Annotation) => projectNote(note, build.key!, textIndex);
+  const annotations = () => local.annotations.filter(note => !note.deletedAt).map(project);
+  function invalidate() {
+    compiler?.cancel();
+    build = build.key === pdfKey ? initial : {
+      status: 'ready', current: false, document: 'main.tex', key: build.key, pages: build.pages, builtAt: build.builtAt,
+    };
+    problems = [];
+    setBuildLog('');
+    notify();
   }
   async function compile() {
     const id = uuid(), startedAt = now();
     const next: ManuscriptBuild = { status: 'building', current: false, document: 'main.tex', key: build.key, pages: build.pages, builtAt: build.builtAt, tree: tree(local.repository) };
     build = next;
     notify();
+    function stillCurrent() {
+      if (build !== next) return false;
+      // A different tab may have edited or reset the demo during this build.
+      restore();
+      if (tree(local.repository) === next.tree) return true;
+      invalidate();
+      return false;
+    }
     try {
       compiler ??= makeCompiler();
-      const result = await compiler.compile(id, { ...local.repository.working }, ({ phase, message, percent }) => {
-        next.progress = { step: 'tex', pass: 0, pages: 0, total: null, startedAt, phase, message, percent };
+      const result = await compiler.compile(id, { ...local.repository.working }, ({ phase, percent }) => {
+        next.progress = { step: 'tex', pass: 0, pages: 0, total: null, startedAt, phase, percent };
         notify();
       });
-      if (!result || build !== next) return;
+      if (!result || !stillCurrent()) return;
       const { document, log, error } = result;
       setBuildLog(log);
       // BusyTeX includes the console transcript after the final TeX log.
@@ -83,12 +101,11 @@ export function createPlaygroundData(storage: Store, version: string, pdfKey: st
         const { key, pages, blob } = document;
         if (key !== pdfKey) registerPdf(key, blob);
         sync = document.sync;
+        textIndex = document.text;
         Object.assign(next, { status: 'ready', key, pages, builtAt: now() });
-        local.annotations = local.annotations.map(attach);
-        persist();
       }
     } catch (error) {
-      if (build !== next) return;
+      if (!stillCurrent()) return;
       compiler?.dispose();
       compiler = undefined;
       next.error = error instanceof Error ? error.message : String(error);
@@ -131,7 +148,7 @@ export function createPlaygroundData(storage: Store, version: string, pdfKey: st
         const review = saved.reviews[id];
         if (!review || !Array.isArray(review.history) || !review.comments || !review.decisions || round.units.some(unit => !['pending', 'accepted', 'rejected', 'commented'].includes(review.decisions[unit.id]))) return;
       }
-      saved.annotations = saved.annotations.filter(validNote).map(attach);
+      saved.annotations = saved.annotations.filter(validNote);
       saved.taskSettings ||= {};
       saved.openedPresets ||= {};
       saved.replays ||= {};
@@ -207,8 +224,15 @@ export function createPlaygroundData(storage: Store, version: string, pdfKey: st
     const path = route.split('?')[0], base = `/projects/${projectId}`;
     const git = gitStatus(local.repository);
     if (path === `${base}/git` || path.startsWith(`${base}/git/`)) {
+      const before = tree(local.repository);
       const result = gitRequest(local.repository, route.slice(`${base}/git`.length), body);
-      if (result !== undefined) { if (body !== undefined) persist(); return result; }
+      if (result !== undefined) {
+        if (body !== undefined) {
+          persist();
+          if (before !== tree(local.repository)) invalidate();
+        }
+        return result;
+      }
     }
     if (path === '/playground/tasks' && body !== undefined) {
       const input = body as { preset?: string; annotations?: string[] };
@@ -241,6 +265,7 @@ export function createPlaygroundData(storage: Store, version: string, pdfKey: st
       compiler?.dispose();
       compiler = undefined;
       sync = null;
+      textIndex = [];
       problems = [];
       build = initial;
       clearBuildAssets();
@@ -326,7 +351,7 @@ export function createPlaygroundData(storage: Store, version: string, pdfKey: st
         changed.push(id);
       }
       persist();
-      return { changed, restoredIds, failed, annotations: local.annotations.filter(note => !note.deletedAt) } satisfies AnnotationBatchResult;
+      return { changed, restoredIds, failed, annotations: annotations() } satisfies AnnotationBatchResult;
     }
     if (path === `${base}/annotations/regroup` && Array.isArray(body)) {
       const edits = (body as AnnotationGroupEdit[]).map(edit => {
@@ -338,21 +363,21 @@ export function createPlaygroundData(storage: Store, version: string, pdfKey: st
       const byId = new Map(edits.map(({ next }) => [next.id, next]));
       local.annotations = local.annotations.map(note => byId.get(note.id) ?? note);
       persist();
-      return { annotations: edits.map(({ next }) => next) };
+      return { annotations: edits.map(({ next }) => project(next)) };
     }
     if (path.startsWith(`${base}/annotations/`) && body !== undefined) {
       const [id, action] = path.slice(`${base}/annotations/`.length).split('/');
       const note = local.annotations.find(note => note.id === id);
       if (!note) throw new Error('Note not found.');
       if (action === 'delete') { note.deletedAt = Date.now(); persist(); return { ok: true }; }
-      if (action === 'restore') { delete note.deletedAt; delete note.deletedBatch; persist(); return { annotations: local.annotations.filter(note => !note.deletedAt) }; }
+      if (action === 'restore') { delete note.deletedAt; delete note.deletedBatch; persist(); return { annotations: annotations() }; }
       const edit = body as { comment?: string; group?: unknown; groupInstruction?: string } | null;
       if (!action && edit && (typeof edit.comment === 'string' || edit.group !== undefined)) {
         if (note.deletedAt !== undefined) throw new Error('This note has been deleted. Undo the deletion first.');
         const next = edit.group === undefined ? { ...note } : regroupAnnotation(note, edit.group, edit.groupInstruction);
         if (typeof edit.comment === 'string') next.comment = edit.comment;
         local.annotations[local.annotations.indexOf(note)] = next;
-        persist(); return next;
+        persist(); return project(next);
       }
     }
     const copy = path.match(/^\/tasks\/example-review\/ai-review\/([^/]+)\/(copy|delete|restore)$/);
@@ -362,7 +387,7 @@ export function createPlaygroundData(storage: Store, version: string, pdfKey: st
       if (copy[2] === 'copy') {
         if (!local.copied[note.id] || !local.annotations.some(item => item.id === local.copied[note.id] && !item.deletedAt)) {
           const copied = { ...note, id: uuid(), aiReview: { ...note.aiReview!, sourceId: note.id } };
-          local.annotations.push(attach(copied)); local.copied[note.id] = copied.id; persist();
+          local.annotations.push(copied); local.copied[note.id] = copied.id; persist();
         }
         return { note: { ...note, aiReview: { ...note.aiReview!, copiedTo: local.copied[note.id] } } };
       }
@@ -391,7 +416,8 @@ export function createPlaygroundData(storage: Store, version: string, pdfKey: st
     const manuscript = `${base}/manuscript`, query = new URLSearchParams(route.split('?')[1]);
     if (path === manuscript) {
       if (body !== undefined) void compile();
-      return { git, build: { ...build, current: current() }, annotations: local.annotations.filter(note => !note.deletedAt) } satisfies Manuscript;
+      const workingTree = tree(local.repository);
+      return { git, build: { ...build, current: current(workingTree), workingTree }, annotations: annotations() } satisfies Manuscript;
     }
     if (path === manuscript + '/source') {
       if (body === undefined) return openSource(query.get('file') || 'main.tex');
@@ -407,8 +433,18 @@ export function createPlaygroundData(storage: Store, version: string, pdfKey: st
       return { source: source(file, changed), changed, tree: build.tree!, at } satisfies SourceSave;
     }
     if (path === manuscript + '/source/locate' && body !== undefined) {
-      const { key, page, rect } = body as Annotation;
-      const hit = key === build.key && current() && sync?.locate(page, rect);
+      const { key, page, rect, quote, word } = body as Annotation & { word?: { text: string; context: string } };
+      if (key !== build.key || !current()) return { source: null };
+      if (!sync && key === pdfKey && quote?.trim()) {
+        const text = local.repository.working['main.tex'];
+        const passage = findPicked(text, [0, text.length], { quote });
+        const picked = word ? findPicked(text, passage ?? [0, text.length], { quote, word }) : passage;
+        if (picked) {
+          const line = text.slice(0, picked[0]).split('\n').length - 1;
+          return { source: source('main.tex', [line, line + 1]) };
+        }
+      }
+      const hit = sync?.locate(page, rect);
       return hit ? openSource(hit.file, [hit.line, hit.line + 1]).then(source => ({ source })) : { source: null };
     }
     if (path === manuscript + '/source/place' && body === undefined) {

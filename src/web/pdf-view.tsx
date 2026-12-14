@@ -18,6 +18,7 @@ import type { PdfAnchor, PdfPosition } from './pdf-anchors.ts';
 import { readOutline, pdfZoom, PDF_ZOOM_STORAGE, type OutlineItem } from '../../engine/src/web/pdf-reader.ts';
 import { Icon } from './icons.tsx';
 import { browserStorage } from './storage.ts';
+import { isPlayground } from './playground-mode.ts';
 import { readPlace, savePlace } from './places.ts';
 import { mergeLines } from './note-geometry.ts';
 import { touchSelection } from './touch-select.ts';
@@ -84,7 +85,7 @@ function pointAt(pageDiv: HTMLElement, clientX: number, clientY: number): Target
   const x = unit((clientX - frame.left) / frame.width), y = unit((clientY - frame.top) / frame.height);
   const words = Array.from(pageDiv.querySelectorAll<HTMLElement>('.textLayer span')).filter(span => !span.firstElementChild && span.textContent?.trim()).map(span => {
     const box = span.getBoundingClientRect();
-    return { text: span.textContent!.trim(), left: (box.left - frame.left) / frame.width, right: (box.right - frame.left) / frame.width, top: (box.top - frame.top) / frame.height, bottom: (box.bottom - frame.top) / frame.height };
+    return { span, text: span.textContent!.trim(), left: (box.left - frame.left) / frame.width, right: (box.right - frame.left) / frame.width, top: (box.top - frame.top) / frame.height, bottom: (box.bottom - frame.top) / frame.height };
   }).filter(word => word.bottom > word.top);
   // Prefer the line the point is on over a word straight above or below it.
   let nearest: typeof words[number] | undefined, distance = Infinity;
@@ -99,7 +100,22 @@ function pointAt(pageDiv: HTMLElement, clientX: number, clientY: number): Target
     quote = [...line.filter(word => (word.left + word.right) / 2 < x).map(word => word.text), '‸', ...line.filter(word => (word.left + word.right) / 2 >= x).map(word => word.text)].join(' ');
     const away = (word: typeof line[number]) => x < word.left ? word.left - x : x > word.right ? x - word.right : 0;
     const clicked = line.reduce((best, word) => away(word) < away(best) ? word : best, line[0]);
-    if (clicked) word = { text: clicked.text, context: line.slice(0, line.indexOf(clicked)).map(word => word.text).join(' ') };
+    if (clicked) {
+      const context = line.slice(0, line.indexOf(clicked)).map(word => word.text).join(' ');
+      word = { text: clicked.text, context };
+      // Without the server's word boxes, one PDF.js span can cover several
+      // source lines. Use the word under the pointer to choose the right one.
+      const node = clicked.span.firstChild;
+      if (isPlayground && node instanceof Text && /\s/.test(clicked.text)) {
+        const range = new Range();
+        for (const match of node.data.matchAll(/\S+/g)) {
+          range.setStart(node, match.index);
+          range.setEnd(node, match.index + match[0].length);
+          word = { text: match[0], context: context + ' ' + node.data.slice(0, match.index) };
+          if (range.getBoundingClientRect().right >= clientX) break;
+        }
+      }
+    }
   }
   return { page: pageNumber - 1, rect: [Math.max(0, x - 0.006), Math.max(0, y - 0.004), Math.min(1, x + 0.006), Math.min(1, y + 0.004)], rects: [], quote, point: true, ...(word ? { word } : {}) };
 }

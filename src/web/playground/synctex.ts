@@ -18,7 +18,9 @@ export function parseSyncTeX(text: string, pages: [number, number][]) {
   let page = -1, magnification = 1000, scale = 1, offsetX = 0, offsetY = 0;
   for (const record of text.split('\n')) {
     if (record.startsWith('Input:')) {
-      const [, tag, input] = record.match(/^Input:(\d+):(.*)$/)!;
+      const match = record.match(/^Input:(\d+):(.*)$/);
+      if (!match) continue;
+      const [, tag, input] = match;
       const file = sourcePath(input);
       if (file === 'main.tex' || file === 'assets/agents.tex') files.set(+tag, file);
       continue;
@@ -76,5 +78,5 @@ export function parseSyncTeX(text: string, pages: [number, number][]) {
     }
     return result;
   }
-  return { locate, place };
+  return boxes.length ? { locate, place } : null;
 }
