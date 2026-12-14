@@ -802,17 +802,95 @@ test('notesForRejection handles earlier-round rejections after carry-forward, an
         { id: 'alt-q', label: 'Quick', reason: 'Shorter.', edits: [{ unit: r1Line3.id, text: 'quick' }] },
       ],
     });
+    let proposedForCalls = 0;
     const failOptClient = {
       url: 'fail-trans-opt-test',
       get: async (route: string) => {
-        if (route.includes('proposedFor=')) throw new Error('translation unavailable');
+        if (route.includes('proposedFor=')) {
+          proposedForCalls++;
+          if (proposedForCalls === 1) return { ...shiftR1ForR2, units: [r1Line3Translated], loose: [{ kind: 'change', units: [r1Line3.id] }] };
+          throw new Error('translation unavailable');
+        }
         if (route.endsWith('/rounds/1')) return { ...shiftR1Round, units: [r1Line3], loose: [{ kind: 'change', units: [r1Line3.id] }] };
         if (route.endsWith('/rounds/2')) return { round: 2, before: 'commit-r2-base', after: 'commit-r2-l3', units: [r2Line3], sections: [], loose: [{ kind: 'change', units: [r2Line3.id] }] };
         return { latest: 2, closed: false, decisions: { [r1Line3.id]: 'pending', [r2Line3.id]: 'pending' } };
       },
     } as unknown as ReviewClient;
-    const ctx = await noteOptionContext(failStore, failTransTask, `${failOptRun.id}:0`, failOptClient);
-    assert.deepEqual(ctx.options.options.map(o => o.label), ['Current proposal'], 'failed translation in noteOptionContext must not rebase cached Round 1 options');
+    // Note: readRound caches successful proposedFor=2 for 30s; use a fresh cache key on the second call
+    // by testing noteOptionContext with rebaseNoteOptions / uncached client where proposedFor throws directly:
+    const ctx = await noteOptionContext(failStore, failTransTask, `${failOptRun.id}:0`, {
+      ...failOptClient,
+      url: 'fail-trans-opt-test-2',
+      get: async (route: string) => {
+        if (route.includes('proposedFor=')) {
+          throw new Error('translation unavailable');
+        }
+        if (route.endsWith('/rounds/1')) return { ...shiftR1Round, units: [r1Line3], loose: [{ kind: 'change', units: [r1Line3.id] }] };
+        if (route.endsWith('/rounds/2')) return { round: 2, before: 'commit-r2-base', after: 'commit-r2-l3', units: [r2Line3], sections: [], loose: [{ kind: 'change', units: [r2Line3.id] }] };
+        return { latest: 2, closed: false, decisions: { [r1Line3.id]: 'pending', [r2Line3.id]: 'pending' } };
+      },
+    } as unknown as ReviewClient);
+    assert.equal(ctx.options.round, 1, 'failed translation during legacy fragment tracking also keeps note on Round 1');
+    assert.ok(ctx.options.locked);
+
+    // Pass 11 Finding 6: Legacy option-rebuild tracking (`noteRounds: [1], reviewRound: 2`) with long identical
+    // paragraphs (>= 8 normalized chars) must verify translated location rather than advancing via `sameFragment` alone,
+    // while still advancing when the option legitimately changes wording at the translated paragraph 1 location.
+    const legR0 = 'Intro.\n\nThe underlying mathematical model is slow.\n\nMiddle.\n\nThe underlying mathematical model is slow.\n\nOutro.\n';
+    const legR1After = 'Preface.\n\nThe underlying mathematical model is fast.\n\nMiddle.\n\nThe underlying mathematical model is slow.\n\nOutro.\n';
+    const legR2Before = 'Preface.\n\nThe underlying mathematical model is slow.\n\nMiddle.\n\nThe underlying mathematical model is slow.\n\nOutro.\n';
+    const legR2P2 = 'Preface.\n\nThe underlying mathematical model is slow.\n\nMiddle.\n\nThe underlying mathematical model is fast.\n\nOutro.\n';
+    const legR2P1Opt = 'Preface.\n\nThe underlying mathematical model is rapid.\n\nMiddle.\n\nThe underlying mathematical model is slow.\n\nOutro.\n';
+    const legR0Sha = createHash('sha256').update(legR0, 'utf8').digest('hex');
+    const legR2Sha = createHash('sha256').update(legR2Before, 'utf8').digest('hex');
+    const legR1Repo = { changedFiles: () => ['main.tex'], blobs: (rev: string) => ({ 'main.tex': Buffer.from(rev === 'old' ? legR0 : legR1After) }) } as unknown as Parameters<typeof diffUnits>[0];
+    const legR1Units = diffUnits(legR1Repo, 'old', 'new').map(u => ({ ...u, old_context: { text: legR0, start: 0, source_hash: legR0Sha } }));
+    const legP1 = legR1Units[1];
+    const buildLegR2 = (afterDoc: string) => {
+      const repo = { changedFiles: () => ['main.tex'], blobs: (rev: string) => ({ 'main.tex': Buffer.from(rev === 'old' ? legR2Before : afterDoc) }) } as unknown as Parameters<typeof diffUnits>[0];
+      const [u] = diffUnits(repo, 'old', 'new');
+      return { ...u, old_context: { text: legR2Before, start: 0, source_hash: legR2Sha } };
+    };
+    const legP2Unit = buildLegR2(legR2P2);
+    const legP1OptUnit = buildLegR2(legR2P1Opt);
+    const legDelta = 'Preface.'.length - 'Intro.'.length;
+    const legP1Translated = { ...legP1, continued_ranges: legP1.text_ops!.map(([, a, b]): [number, number] => [a + legDelta, b + legDelta]) };
+    const legNote: NoteSummary = { id: 'n-leg1', where: 'main.tex line 3', quote: 'The underlying mathematical model is slow.', comment: 'Speed up.', anchor: { sources: [{ file: 'main.tex', lines: [3, 3] }] } };
+    const legTask = { id: 'leg-loc-task', name: 'p-leg-loc', status: 'reviewing', review: { round: 2 } } as Task;
+    const legRun: Run = { id: 'run-leg-loc', taskId: legTask.id, requestKey: 'run-leg-loc', prompt: '', status: 'completed', createdAt: 1, finishedAt: 2, reviewRound: 2, noteRounds: [1] };
+    const legItem: TimelineItem = { id: legRun.id, taskId: legTask.id, type: 'user', text: '', createdAt: 1, meta: { notes: [legNote] } };
+    const legR1Round: NoteRound = { round: 1, before: 'leg-c0', after: 'leg-c1', units: legR1Units, sections: [], loose: legR1Units.map(u => ({ kind: 'change', units: [u.id] })) };
+    const legR1ForR2: NoteRound = { ...legR1Round, proposal_edits: { 'main.tex': [] }, units: [legR1Units[0], legP1Translated] };
+    const legR2P2Round: NoteRound = { round: 2, before: 'leg-c2-base', after: 'leg-c2-p2', units: [legP2Unit], sections: [], loose: [{ kind: 'change', units: [legP2Unit.id] }] };
+    const legR2P1Round: NoteRound = { round: 2, before: 'leg-c2-base', after: 'leg-c2-p1', units: [legP1OptUnit], sections: [], loose: [{ kind: 'change', units: [legP1OptUnit.id] }] };
+    for (const [mode, pfHandler] of [
+      ['translated', () => legR1ForR2],
+      ['no-proposal-edits', () => legR1Round],
+      ['throws', () => { throw new Error('boom'); }],
+    ] as const) {
+      const legClient = {
+        url: `leg-loc-${mode}`,
+        get: async (route: string) => {
+          if (route.includes('proposedFor=')) return pfHandler();
+          if (route.endsWith('/rounds/1')) return legR1Round;
+          if (route.endsWith('/rounds/2')) return legR2P2Round;
+          return { decisions: { [legR1Units[0].id]: 'accepted', [legP1.id]: 'pending', [legP2Unit.id]: 'pending' } };
+        },
+      } as unknown as ReviewClient;
+      const [legRes] = await taskNoteResults(legTask, [legItem], [legRun], legClient);
+      assert.equal(legRes.round, 1, `legacy noteRounds tracking (${mode}) must not move paragraph 1 note onto paragraph 2`);
+    }
+    const legOkClient = {
+      url: 'leg-loc-ok',
+      get: async (route: string) => {
+        if (route.includes('proposedFor=')) return legR1ForR2;
+        if (route.endsWith('/rounds/1')) return legR1Round;
+        if (route.endsWith('/rounds/2')) return legR2P1Round;
+        return { decisions: { [legR1Units[0].id]: 'accepted', [legP1.id]: 'pending', [legP1OptUnit.id]: 'pending' } };
+      },
+    } as unknown as ReviewClient;
+    const [legOkRes] = await taskNoteResults(legTask, [legItem], [legRun], legOkClient);
+    assert.equal(legOkRes.round, 2, 'legitimate option wording change at translated paragraph 1 location must still advance');
   } finally {
     failStore.close();
   }
@@ -897,6 +975,78 @@ test('notesForRejection handles earlier-round rejections after carry-forward, an
     } as unknown as ReviewClient;
     const [bibAlphaCarried] = await taskNoteResults({ ...bibCarryTask, id: 'bib-carry-ok', name: 'p-bib-ok' }, [bibCarryItem], [bibCarryRun], bibR2AlphaClient);
     assert.equal(bibAlphaCarried.round, 2, 'genuine shifted Alpha BibTeX edit must carry forward via translatedLineRange');
+
+    // Pass 11 Finding 1: Swapping Alpha and Beta entries (with identical author/publisher/year/address fields)
+    // in the next baseline must NOT transfer Alpha's note onto Beta despite equal hashes and unchanged field lines.
+    const swapAlpha = '@book{alpha,\n  title = {Alpha Book},\n  author = {Same Author},\n  publisher = {Old},\n  year = {2024},\n  address = {NYC},\n}\n';
+    const swapBeta = '@book{beta,\n  title = {Beta Book},\n  author = {Same Author},\n  publisher = {Old},\n  year = {2024},\n  address = {NYC},\n}\n';
+    const swapBase1 = swapAlpha + '\n' + swapBeta;
+    const swapR1After = swapAlpha.replace('Old', 'New') + '\n' + swapBeta;
+    const swapBase2 = swapBeta + '\n' + swapAlpha;
+    const swapR2After = swapBeta.replace('Old', 'New') + '\n' + swapAlpha;
+    fs.writeFileSync(path.join(bibCarryRoot, 'refs.bib'), swapBase1);
+    git('add', '.'); git('commit', '-qm', 'Swap base 1');
+    const swapC1 = git('rev-parse', 'HEAD');
+    fs.writeFileSync(path.join(bibCarryRoot, 'refs.bib'), swapBase2);
+    git('add', '.'); git('commit', '-qm', 'Swap base 2');
+    const swapC2 = git('rev-parse', 'HEAD');
+    const makeSwapUnit = (b: string, a: string) => {
+      const repo = { changedFiles: () => ['refs.bib'], blobs: (rev: string) => ({ 'refs.bib': Buffer.from(rev === 'old' ? b : a) }) } as unknown as Parameters<typeof diffUnits>[0];
+      const [u] = diffUnits(repo, 'old', 'new');
+      return { ...u, hash: versionHash(u, Buffer.from(b), Buffer.from(a)) };
+    };
+    const swapAlphaU = makeSwapUnit(swapBase1, swapR1After);
+    const swapBetaU = makeSwapUnit(swapBase2, swapR2After);
+    assert.equal(swapAlphaU.hash, swapBetaU.hash);
+    const swapClient = {
+      url: 'bib-swap-test',
+      get: async (route: string) => {
+        if (route.endsWith('/rounds/1')) return { round: 1, before: swapC1, units: [swapAlphaU], sections: [], loose: [{ kind: 'change', units: [swapAlphaU.id] }] } as NoteRound;
+        if (route.endsWith('/rounds/2')) return { round: 2, before: swapC2, units: [swapBetaU], sections: [], loose: [{ kind: 'change', units: [swapBetaU.id] }] } as NoteRound;
+        return { decisions: { [swapAlphaU.id]: 'pending' } };
+      },
+    } as unknown as ReviewClient;
+    const swapResults = await taskNoteResults({ ...bibCarryTask, id: 'bib-swap', name: 'p-bib-swap' }, [bibCarryItem], [bibCarryRun], swapClient);
+    assert.equal(swapResults[0].round, 1, 'swapped BibTeX entries must not transfer Alpha note onto Beta');
+    assert.deepEqual(await notesForRejection({ ...bibCarryTask, id: 'bib-swap', name: 'p-bib-swap' }, swapClient, swapResults, 2, [swapBetaU.id]), []);
+    await assert.rejects(() => notesForRejection({ ...bibCarryTask, id: 'bib-swap', name: 'p-bib-swap' }, swapClient, swapResults, 2, [swapBetaU.id], swapResults[0].key));
+
+    // Pass 11 Finding 4: Pending bibliography addition at EOF must survive an accepted BOF entry insertion.
+    const eofBase1 = '@book{mid,\n  title = {Mid},\n}\n';
+    const eofTop = '@book{top,\n  title = {Top},\n}\n\n';
+    const eofTail = '\n@book{tail,\n  title = {Tail},\n}\n';
+    const eofR1After = eofTop + eofBase1 + eofTail;
+    const eofBase2 = eofTop + eofBase1;
+    const eofR2After = eofBase2 + eofTail;
+    fs.writeFileSync(path.join(bibCarryRoot, 'refs.bib'), eofBase1);
+    git('add', '.'); git('commit', '-qm', 'EOF base 1');
+    const eofC1 = git('rev-parse', 'HEAD');
+    fs.writeFileSync(path.join(bibCarryRoot, 'refs.bib'), eofBase2);
+    git('add', '.'); git('commit', '-qm', 'EOF base 2');
+    const eofC2 = git('rev-parse', 'HEAD');
+    const eofR1Repo = { changedFiles: () => ['refs.bib'], blobs: (rev: string) => ({ 'refs.bib': Buffer.from(rev === 'old' ? eofBase1 : eofR1After) }) } as unknown as Parameters<typeof diffUnits>[0];
+    const eofR2Repo = { changedFiles: () => ['refs.bib'], blobs: (rev: string) => ({ 'refs.bib': Buffer.from(rev === 'old' ? eofBase2 : eofR2After) }) } as unknown as Parameters<typeof diffUnits>[0];
+    const eofR1Units = diffUnits(eofR1Repo, 'old', 'new').map(u => ({ ...u, hash: versionHash(u, Buffer.from(eofBase1), Buffer.from(eofR1After)) }));
+    const eofR2Units = diffUnits(eofR2Repo, 'old', 'new').map(u => ({ ...u, hash: versionHash(u, Buffer.from(eofBase2), Buffer.from(eofR2After)) }));
+    assert.equal(eofR1Units.length, 2);
+    assert.equal(eofR2Units.length, 1);
+    assert.equal(eofR1Units[1].hash, eofR2Units[0].hash);
+    const eofNote: NoteSummary = { id: 'n-eof-tail', where: 'main.tex line 1', quote: 'add tail', comment: 'Add tail ref.' };
+    const eofRun: Run = { id: 'run-eof', taskId: 'bib-eof', requestKey: 'run-eof', prompt: '', status: 'completed', createdAt: 1, finishedAt: 2, reviewRound: 1, noteLinks: [{ note: 1, edits: [{ file: 'refs.bib', text: '@book{tail,' }] }] };
+    const eofItem: TimelineItem = { id: 'run-eof', taskId: 'bib-eof', type: 'user', text: '', createdAt: 1, meta: { notes: [eofNote] } };
+    const eofTask = { ...bibCarryTask, id: 'bib-eof', name: 'p-bib-eof' };
+    const eofClient = {
+      url: 'bib-eof-test',
+      get: async (route: string) => {
+        if (route.endsWith('/rounds/1')) return { round: 1, before: eofC1, units: eofR1Units, sections: [], loose: eofR1Units.map(u => ({ kind: 'change', units: [u.id] })) } as NoteRound;
+        if (route.endsWith('/rounds/2')) return { round: 2, before: eofC2, units: eofR2Units, sections: [], loose: eofR2Units.map(u => ({ kind: 'change', units: [u.id] })) } as NoteRound;
+        if (route.includes('round=1')) return { decisions: { [eofR1Units[0].id]: 'accepted', [eofR1Units[1].id]: 'pending' } };
+        return { decisions: { [eofR2Units[0].id]: 'pending' } };
+      },
+    } as unknown as ReviewClient;
+    const eofResults = await taskNoteResults(eofTask, [eofItem], [eofRun], eofClient);
+    assert.equal(eofResults[0].round, 2, 'pending EOF bibliography addition must carry forward after BOF insertion is accepted');
+    assert.deepEqual((await notesForRejection(eofTask, eofClient, eofResults, 2, [eofR2Units[0].id])).map(n => n.key), [eofResults[0].key]);
   } finally {
     fs.rmSync(bibCarryRoot, { recursive: true, force: true });
   }
@@ -1388,6 +1538,142 @@ test('matchDeclaredEdits intersects text+removed and prevents .bib reverse-conta
     const multiBibTitleWorker = declaredLinksFromDiff(2, { 'refs.bib': multiBibR1 }, { 'refs.bib': multiBibR2 })[0];
     assert.deepEqual([...matchDeclaredEdits(multiBibTitleWorker.edits, multiBibRound, multiBibFull)], [], 'worker restoration of intervening title must not match multi-hunk BibTeX unit');
     assert.deepEqual([...matchDeclaredEdits([{ file: 'refs.bib', text: 'year = {2025}' }], multiBibRound, multiBibFull)], [multiBibUnits[0].id], 'actually changed year op still matches c001');
+
+    // Pass 11 Finding 2: Reverting an inserted bibliography entry immediately adjacent to an earlier edited entry
+    // must NOT credit the adjacent entry's cumulative change at its outer boundary.
+    const adjBibR0 = '@book{alpha, title={Old Alpha}}\n@book{gamma, title={Gamma}}\n';
+    const adjBibR1 = '@book{alpha, title={New Alpha}}\n@book{beta, title={Beta}}\n@book{gamma, title={Gamma}}\n';
+    const adjBibR2 = '@book{alpha, title={New Alpha}}\n@book{gamma, title={Gamma}}\n';
+    fs.writeFileSync(path.join(distRoot, 'refs.bib'), adjBibR0);
+    git('add', '.'); git('commit', '-qm', 'AdjBib R0');
+    const adjBibC0 = git('rev-parse', 'HEAD');
+    fs.writeFileSync(path.join(distRoot, 'refs.bib'), adjBibR1);
+    git('add', '.'); git('commit', '-qm', 'AdjBib R1');
+    const adjBibC1 = git('rev-parse', 'HEAD');
+    fs.writeFileSync(path.join(distRoot, 'refs.bib'), adjBibR2);
+    git('add', '.'); git('commit', '-qm', 'AdjBib R2');
+    const adjBibC2 = git('rev-parse', 'HEAD');
+    const adjBibR1Units = diffUnits({ changedFiles: () => ['refs.bib'], blobs: (rev: string) => ({ 'refs.bib': Buffer.from(rev === 'old' ? adjBibR0 : adjBibR1) }) } as unknown as Parameters<typeof diffUnits>[0], 'old', 'new');
+    const adjBibR2Units = diffUnits({ changedFiles: () => ['refs.bib'], blobs: (rev: string) => ({ 'refs.bib': Buffer.from(rev === 'old' ? adjBibR0 : adjBibR2) }) } as unknown as Parameters<typeof diffUnits>[0], 'old', 'new');
+    assert.equal(adjBibR2Units.length, 1);
+    const adjBibClient = {
+      url: 'adj-bib-test',
+      get: async (route: string) => {
+        if (route.includes('/rounds/1')) return { round: 1, before: adjBibC0, after: adjBibC1, units: adjBibR1Units, sections: [], loose: adjBibR1Units.map(u => ({ kind: 'change', units: [u.id] })) } as NoteRound;
+        if (route.includes('/rounds/2')) return { round: 2, before: adjBibC0, after: adjBibC2, units: adjBibR2Units, sections: [], loose: adjBibR2Units.map(u => ({ kind: 'change', units: [u.id] })) } as NoteRound;
+        return { decisions: Object.fromEntries(adjBibR1Units.map(u => [u.id, 'pending'])) };
+      },
+    } as unknown as ReviewClient;
+    const adjBibTask = { id: 'task-adj-bib', name: 'p-adj-bib', worktree: distRoot, status: 'reviewing', review: { round: 2 } } as Task;
+    const adjBibNote: NoteSummary = { id: 'n-adj-beta', where: 'main.tex line 1', quote: 'remove beta', comment: 'Remove Beta.' };
+    const adjCases: [string, NonNullable<Run['noteLinks']>][] = [
+      ['ordinary', [{ note: 1, edits: [{ file: 'refs.bib', removed: '@book{beta, title={Beta}}' }] }]],
+      ['worker', declaredLinksFromDiff(1, { 'refs.bib': adjBibR1 }, { 'refs.bib': adjBibR2 })],
+    ];
+    for (const [label, links] of adjCases) {
+      const run: Run = { id: `run-adj-${label}`, taskId: adjBibTask.id, requestKey: `run-adj-${label}`, prompt: '', status: 'completed', createdAt: 1, finishedAt: 2, reviewRound: 2, noteLinks: links };
+      const item: TimelineItem = { id: run.id, taskId: adjBibTask.id, type: 'user', text: '', createdAt: 1, meta: { notes: [adjBibNote] } };
+      const [res] = await taskNoteResults(adjBibTask, [item], [run], adjBibClient);
+      assert.deepEqual(res.changes, [], `reverting inserted Beta (${label}) must not credit adjacent Alpha edit`);
+    }
+
+    // Pass 11 Finding 3: Accepted alternative wording (`variants` + `variantSpans`) in Round 1 must be applied
+    // when reconstructing the Round 2 turn input so deleting part of the accepted variant links to Alpha.
+    const varR0 = 'Alpha is good.\n\nBeta is valid.\n';
+    const varR1After = 'Alpha is fine.\n\nBeta is better.\n';
+    const varR2Before = 'Alpha is remarkably sound.\n\nBeta is valid.\n';
+    const varR2After = 'Alpha is sound.\n\nBeta is better.\n';
+    const varTurnInput = 'Alpha is remarkably sound.\n\nBeta is better.\n';
+    fs.writeFileSync(path.join(distRoot, 'main.tex'), varR0);
+    git('add', '.'); git('commit', '-qm', 'Var R0');
+    const varC0 = git('rev-parse', 'HEAD');
+    fs.writeFileSync(path.join(distRoot, 'main.tex'), varR1After);
+    git('add', '.'); git('commit', '-qm', 'Var R1');
+    const varC1 = git('rev-parse', 'HEAD');
+    fs.writeFileSync(path.join(distRoot, 'main.tex'), varR2Before);
+    git('add', '.'); git('commit', '-qm', 'Var R2 base');
+    const varC2Base = git('rev-parse', 'HEAD');
+    fs.writeFileSync(path.join(distRoot, 'main.tex'), varR2After);
+    git('add', '.'); git('commit', '-qm', 'Var R2 after');
+    const varC2After = git('rev-parse', 'HEAD');
+    const varR0Sha = createHash('sha256').update(varR0, 'utf8').digest('hex');
+    const varR2BaseSha = createHash('sha256').update(varR2Before, 'utf8').digest('hex');
+    const varR1Units = diffUnits({ changedFiles: () => ['main.tex'], blobs: (rev: string) => ({ 'main.tex': Buffer.from(rev === 'old' ? varR0 : varR1After) }) } as unknown as Parameters<typeof diffUnits>[0], 'old', 'new')
+      .map(u => ({ ...u, old_context: { text: varR0, start: 0, source_hash: varR0Sha } }));
+    const varR2Units = diffUnits({ changedFiles: () => ['main.tex'], blobs: (rev: string) => ({ 'main.tex': Buffer.from(rev === 'old' ? varR2Before : varR2After) }) } as unknown as Parameters<typeof diffUnits>[0], 'old', 'new')
+      .map(u => ({ ...u, old_context: { text: varR2Before, start: 0, source_hash: varR2BaseSha } }));
+    const varClient = {
+      url: 'var-input-test',
+      get: async (route: string) => {
+        if (route.includes('/rounds/1')) return { round: 1, before: varC0, after: varC1, units: varR1Units, sections: [], loose: varR1Units.map(u => ({ kind: 'change', units: [u.id] })) } as NoteRound;
+        if (route.includes('/rounds/2')) return { round: 2, before: varC2Base, after: varC2After, units: varR2Units, sections: [], loose: varR2Units.map(u => ({ kind: 'change', units: [u.id] })) } as NoteRound;
+        if (route.includes('round=1')) return { decisions: { [varR1Units[0].id]: 'accepted', [varR1Units[1].id]: 'pending' }, variants: { [varR1Units[0].id]: 'remarkably sound' } };
+        return { decisions: Object.fromEntries(varR2Units.map(u => [u.id, 'pending'])) };
+      },
+    } as unknown as ReviewClient;
+    const varTask = { id: 'task-var-in', name: 'p-var-in', worktree: distRoot, status: 'reviewing', review: { round: 2 } } as Task;
+    const varNote: NoteSummary = { id: 'n-var-a', where: 'main.tex line 1', quote: 'Alpha', comment: 'Drop remarkably.' };
+    const varCases: [string, NonNullable<Run['noteLinks']>][] = [
+      ['ordinary', [{ note: 1, edits: [{ file: 'main.tex', removed: 'remarkably ' }] }]],
+      ['worker', declaredLinksFromDiff(1, { 'main.tex': varTurnInput }, { 'main.tex': varR2After })],
+    ];
+    for (const [label, links] of varCases) {
+      const run: Run = { id: `run-var-${label}`, taskId: varTask.id, requestKey: `run-var-${label}`, prompt: '', status: 'completed', createdAt: 1, finishedAt: 2, reviewRound: 2, noteLinks: links };
+      const item: TimelineItem = { id: run.id, taskId: varTask.id, type: 'user', text: '', createdAt: 1, meta: { notes: [varNote] } };
+      const [res] = await taskNoteResults(varTask, [item], [run], varClient);
+      assert.deepEqual(res.changes.flatMap(c => c.units), [varR2Units[0].id], `reconstructed accepted variant (${label}) must link deletion to Alpha c001`);
+    }
+
+    // Pass 11 Finding 5: Whole-file deletion and rejected whole-file deletion distinguish verified absence from missing Git reads.
+    const wfR0 = 'Keep this distinctive phrase in appendix.\n';
+    const wfR1Edited = 'Keep this distinctive phrase in appendix revised.\n';
+    fs.writeFileSync(path.join(distRoot, 'extra.tex'), wfR0);
+    git('add', '.'); git('commit', '-qm', 'WF R0');
+    const wfC0 = git('rev-parse', 'HEAD');
+    fs.writeFileSync(path.join(distRoot, 'extra.tex'), wfR1Edited);
+    git('add', '.'); git('commit', '-qm', 'WF R1 edited');
+    const wfC1Edited = git('rev-parse', 'HEAD');
+    fs.unlinkSync(path.join(distRoot, 'extra.tex'));
+    git('add', '-A'); git('commit', '-qm', 'WF deleted');
+    const wfCDeleted = git('rev-parse', 'HEAD');
+    // (a) Deleting the entire file in Round 2 after an earlier pending edit links via verified empty proposed blob.
+    const wfDelR1Units = diffUnits({ changedFiles: () => ['extra.tex'], blobs: (rev: string) => ({ 'extra.tex': Buffer.from(rev === 'old' ? wfR0 : wfR1Edited) }) } as unknown as Parameters<typeof diffUnits>[0], 'old', 'new');
+    const wfDelR2Units = diffUnits({ changedFiles: () => ['extra.tex'], blobs: (rev: string) => ({ 'extra.tex': rev === 'old' ? Buffer.from(wfR0) : null }) } as unknown as Parameters<typeof diffUnits>[0], 'old', 'new');
+    assert.equal(wfDelR2Units[0].whole_file, true);
+    const wfDelClient = {
+      url: 'wf-del-test',
+      get: async (route: string) => {
+        if (route.includes('/rounds/1')) return { round: 1, before: wfC0, after: wfC1Edited, units: wfDelR1Units, sections: [], loose: wfDelR1Units.map(u => ({ kind: 'change', units: [u.id] })) } as NoteRound;
+        if (route.includes('/rounds/2')) return { round: 2, before: wfC0, after: wfCDeleted, units: wfDelR2Units, sections: [], loose: wfDelR2Units.map(u => ({ kind: 'change', units: [u.id] })) } as NoteRound;
+        return { decisions: { [wfDelR1Units[0].id]: 'pending' } };
+      },
+    } as unknown as ReviewClient;
+    const wfTask = { id: 'task-wf', name: 'p-wf', worktree: distRoot, status: 'reviewing', review: { round: 2 } } as Task;
+    const wfDelRun: Run = { id: 'run-wf-del', taskId: wfTask.id, requestKey: 'run-wf-del', prompt: '', status: 'completed', createdAt: 1, finishedAt: 2, reviewRound: 2, noteLinks: [{ note: 1, edits: [{ file: 'extra.tex', removed: 'distinctive phrase' }] }] };
+    const wfDelItem: TimelineItem = { id: wfDelRun.id, taskId: wfTask.id, type: 'user', text: '', createdAt: 1, meta: { notes: [{ id: 'n-wf-1', where: 'main.tex line 1', quote: 'drop extra', comment: 'Delete extra file.' }] } };
+    const [wfDelRes] = await taskNoteResults(wfTask, [wfDelItem], [wfDelRun], wfDelClient);
+    assert.deepEqual(wfDelRes.changes.flatMap(c => c.units), [wfDelR2Units[0].id], 'whole-file deletion after pending edit must match deletion unit');
+    // (b) After rejecting a Round 1 whole-file deletion, removing a distinctive phrase in Round 2 matches cleanly.
+    const wfR2Trimmed = 'Keep this in appendix.\n';
+    fs.writeFileSync(path.join(distRoot, 'extra.tex'), wfR2Trimmed);
+    git('add', 'extra.tex'); git('commit', '-qm', 'WF R2 trimmed');
+    const wfC2Trimmed = git('rev-parse', 'HEAD');
+    const wfR0Sha = createHash('sha256').update(wfR0, 'utf8').digest('hex');
+    const wfRejR2Units = diffUnits({ changedFiles: () => ['extra.tex'], blobs: (rev: string) => ({ 'extra.tex': Buffer.from(rev === 'old' ? wfR0 : wfR2Trimmed) }) } as unknown as Parameters<typeof diffUnits>[0], 'old', 'new')
+      .map(u => ({ ...u, old_context: { text: wfR0, start: 0, source_hash: wfR0Sha } }));
+    const wfRejClient = {
+      url: 'wf-rej-test',
+      get: async (route: string) => {
+        if (route.includes('/rounds/1')) return { round: 1, before: wfC0, after: wfCDeleted, units: wfDelR2Units, sections: [], loose: wfDelR2Units.map(u => ({ kind: 'change', units: [u.id] })) } as NoteRound;
+        if (route.includes('/rounds/2')) return { round: 2, before: wfC0, after: wfC2Trimmed, units: wfRejR2Units, sections: [], loose: wfRejR2Units.map(u => ({ kind: 'change', units: [u.id] })) } as NoteRound;
+        if (route.includes('round=1')) return { decisions: { [wfDelR2Units[0].id]: 'rejected' } };
+        return { decisions: { [wfRejR2Units[0].id]: 'pending' } };
+      },
+    } as unknown as ReviewClient;
+    const wfRejRun: Run = { id: 'run-wf-rej', taskId: wfTask.id, requestKey: 'run-wf-rej', prompt: '', status: 'completed', createdAt: 1, finishedAt: 2, reviewRound: 2, noteLinks: [{ note: 1, edits: [{ file: 'extra.tex', removed: 'distinctive phrase' }] }] };
+    const wfRejItem: TimelineItem = { id: wfRejRun.id, taskId: wfTask.id, type: 'user', text: '', createdAt: 1, meta: { notes: [{ id: 'n-wf-2', where: 'main.tex line 1', quote: 'trim extra', comment: 'Remove distinctive phrase.' }] } };
+    const [wfRejRes] = await taskNoteResults(wfTask, [wfRejItem], [wfRejRun], wfRejClient);
+    assert.deepEqual(wfRejRes.changes.flatMap(c => c.units), [wfRejR2Units[0].id], 'rejected Round 1 whole-file deletion must restore baseline turn input for Round 2');
   } finally {
     fs.rmSync(distRoot, { recursive: true, force: true });
   }

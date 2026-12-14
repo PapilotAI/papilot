@@ -31,47 +31,141 @@ function lineDiffOps(prev: string, next: string): Op[] {
     .map(([tag, i, j, x, y]): Op => [tag, l[i], l[j], r[x], r[y]]);
 }
 
-/** Translate a 1-based inclusive line range `[oldStart, oldEnd]` through unchanged
- *  `equal` blocks between `prevText` and `nextText`. Returns `null` if any line in
- *  the range changed. */
-function translatedLineRange(oldStart: number, oldEnd: number, prevText: string, nextText: string): [number, number] | null {
-  if (oldStart < 1 || oldEnd < oldStart) return null;
-  const a = oldStart - 1, b = oldEnd;
-  for (const [tag, oa, ob, na] of opcodes(splitLines(prevText), splitLines(nextText))) {
-    if (tag === 'equal' && oa <= a && b <= ob) {
-      return [na + (a - oa) + 1, na + (b - oa)];
+function bibEntrySpans(file: string, text: string): { key: string; start: number; end: number }[] {
+  const lines = splitLines(text);
+  const entries: { key: string; start: number; end: number }[] = [];
+  if (/\.bib$/i.test(file)) {
+    let cur: { key: string; start: number; depth: number } | null = null;
+    for (let i = 0; i < lines.length; i++) {
+      const line = lines[i];
+      if (!cur) {
+        const match = line.match(/^\s*@([a-zA-Z]+)\s*[{(]\s*([^,\s})]+)/);
+        if (match && !/^(?:comment|preamble|string)$/i.test(match[1])) {
+          cur = { key: match[2].toLowerCase(), start: i, depth: 0 };
+        }
+      }
+      if (cur) {
+        for (let j = 0; j < line.length; j++) {
+          const ch = line[j];
+          if (ch === '\\') { j++; continue; }
+          if (ch === '{' || ch === '(') cur.depth++;
+          else if (ch === '}' || ch === ')') cur.depth--;
+        }
+        if (cur.depth <= 0) {
+          entries.push({ key: cur.key, start: cur.start, end: i + 1 });
+          cur = null;
+        }
+      }
     }
+    if (cur) entries.push({ key: cur.key, start: cur.start, end: lines.length });
+  } else if (/\.ya?ml$/i.test(file)) {
+    let cur: { key: string; start: number } | null = null;
+    for (let i = 0; i < lines.length; i++) {
+      const match = lines[i].match(/^([^\s#][^:\n]*):/);
+      if (match) {
+        if (cur) entries.push({ key: cur.key, start: cur.start, end: i });
+        cur = { key: match[1].trim().toLowerCase(), start: i };
+      }
+    }
+    if (cur) entries.push({ key: cur.key, start: cur.start, end: lines.length });
   }
+  return entries;
+}
+
+function unitOldLineSpan(unit: NoteUnit): [number, number] | null {
+  if (unit.ops?.length) return [unit.ops[0][1], unit.ops.at(-1)![2]];
+  if (unit.old_start >= 1 && unit.old_end >= unit.old_start) return [unit.old_start - 1, unit.old_end];
   return null;
 }
 
+function bibKeysAtLines(file: string, text: string, a: number, b: number): string[] {
+  const entries = bibEntrySpans(file, text);
+  return entries
+    .filter(entry => a === b ? (entry.start < a && a < entry.end) : (a < entry.end && entry.start < b))
+    .map(entry => entry.key);
+}
+
+/** Verify a line-based unit (such as a `.bib` entry or EOF insertion) carried across
+ *  a changed baseline file: translates 0-based `ops` line ranges (including zero-width
+ *  EOF/BOF insertions) through unchanged `equal` blocks and verifies enclosing
+ *  bibliography entry keys so swapped entries never transfer notes. */
+function verifyTranslatedLineUnit(prevUnit: NoteUnit, nextUnit: NoteUnit, prevText: string, nextText: string): boolean {
+  const prevSpan = unitOldLineSpan(prevUnit), nextSpan = unitOldLineSpan(nextUnit);
+  if (!prevSpan || !nextSpan) return false;
+  const [a, b] = prevSpan, [na, nb] = nextSpan;
+  if ((a === b) !== (na === nb)) return false;
+  if (isBibFile(prevUnit.file)) {
+    const prevKeys = bibKeysAtLines(prevUnit.file, prevText, a, b);
+    const nextKeys = bibKeysAtLines(nextUnit.file, nextText, na, nb);
+    if (prevKeys.length !== nextKeys.length || prevKeys.some((key, i) => key !== nextKeys[i])) return false;
+  }
+  if (prevText === nextText) return a === na && b === nb;
+  for (const [tag, oa, ob, ma] of opcodes(splitLines(prevText), splitLines(nextText))) {
+    if (tag !== 'equal') continue;
+    if (a === b) {
+      if (oa <= a && a <= ob && ma + (a - oa) === na) return true;
+    } else if (oa <= a && b <= ob) {
+      return ma + (a - oa) === na && ma + (b - oa) === nb;
+    }
+  }
+  return false;
+}
+
 /** Reconstruct a file's turn-start contents from the previous published round by
- *  reverting any units the author rejected before starting this turn (mirroring
- *  `engine/src/core/changes.ts:revertUnits`). */
-function reconstructTurnInput(prevBase: string, prevAfter: string, rejectedUnits: NoteUnit[]): string | null {
-  if (!rejectedUnits.length) return prevAfter;
-  if (rejectedUnits.some(unit => unit.whole_file)) return prevBase;
-  const oldLines = lineOffsetsOf(prevBase), newLines = lineOffsetsOf(prevAfter);
-  const ops: Op[] = [];
+ *  reverting any rejected units AND applying any accepted alternative variants
+ *  (with `variantSpans`) that the engine wrote to the worktree before this turn. */
+function reconstructTurnInput(
+  prevBase: string | null,
+  prevAfter: string,
+  fileUnits: NoteUnit[],
+  decisions: Record<string, string>,
+  variants: Record<string, string> = {},
+  variantSpans: Record<string, [number, number]> = {},
+): string | null {
+  const rejectedUnits = fileUnits.filter(unit => decisions[unit.id] === 'rejected');
+  const variantUnits = fileUnits.filter(unit =>
+    decisions[unit.id] === 'accepted' && (variants[unit.id] !== undefined || variantSpans[unit.id] !== undefined));
+  if (!rejectedUnits.length && !variantUnits.length) return prevAfter;
+  if (rejectedUnits.some(unit => unit.whole_file)) {
+    if (prevBase === null) return null;
+    if (!variantUnits.length) return prevBase;
+    return null;
+  }
+  const oldLines = prevBase !== null ? lineOffsetsOf(prevBase) : null;
+  const newLines = lineOffsetsOf(prevAfter);
+  const patches: { start: number; end: number; text: string }[] = [];
   for (const unit of rejectedUnits) {
+    if (prevBase === null) return null;
     if (unit.text_ops?.length) {
-      ops.push(...unit.text_ops);
-    } else if (unit.ops?.length) {
-      for (const [tag, i, j, x, y] of unit.ops) {
+      for (const [, a, b, x, y] of unit.text_ops) {
+        if (a < 0 || b < a || b > prevBase.length || x < 0 || y < x || y > prevAfter.length) return null;
+        patches.push({ start: x, end: y, text: prevBase.slice(a, b) });
+      }
+    } else if (unit.ops?.length && oldLines) {
+      for (const [, i, j, x, y] of unit.ops) {
         if (i < 0 || j < i || j >= oldLines.length || x < 0 || y < x || y >= newLines.length) return null;
-        ops.push([tag, oldLines[i], oldLines[j], newLines[x], newLines[y]]);
+        patches.push({ start: newLines[x], end: newLines[y], text: prevBase.slice(oldLines[i], oldLines[j]) });
       }
     } else {
       return null;
     }
   }
-  ops.sort((p, q) => q[3] - p[3] || q[4] - p[4]);
+  for (const unit of variantUnits) {
+    const op = unit.text_ops?.length === 1 ? unit.text_ops[0] : null;
+    if (!op) return null;
+    const [beforeSpan, afterSpan] = variantSpans[unit.id] ?? [0, 0];
+    const start = op[3] - beforeSpan, end = op[4] + afterSpan;
+    const replacement = variants[unit.id] ?? unit.new_text;
+    if (start < 0 || end < start || end > prevAfter.length) return null;
+    patches.push({ start, end, text: replacement });
+  }
+  patches.sort((p, q) => q.start - p.start || q.end - p.end);
   let text = prevAfter;
   let lastStart = text.length + 1;
-  for (const [, a, b, x, y] of ops) {
-    if (a < 0 || b < a || b > prevBase.length || x < 0 || y < x || y > text.length || y > lastStart) return null;
-    text = text.slice(0, x) + prevBase.slice(a, b) + text.slice(y);
-    lastStart = x;
+  for (const patch of patches) {
+    if (patch.end > lastStart) return null;
+    text = text.slice(0, patch.start) + patch.text + text.slice(patch.end);
+    lastStart = patch.start;
   }
   return text;
 }
@@ -758,6 +852,7 @@ function projectTurnRemoved(
   nextFile: string,
   verifiedRange?: [number, number],
   snippetSpan?: [number, number],
+  unchangedUnitIds?: ReadonlySet<string>,
 ): SnippetMatches {
   let rStart = -1, rEnd = -1;
   if (verifiedRange && verifiedRange[0] >= 0 && verifiedRange[1] >= verifiedRange[0] && verifiedRange[1] <= prevFile.length) {
@@ -786,10 +881,25 @@ function projectTurnRemoved(
   if (!removedOps.length) return { ids: [], occurrences: [] };
   const nextLineOffsets = lineOffsetsOf(nextFile);
   const hitSet = new Set<string>();
+  const bib = isBibFile(file);
   for (const unit of pool) {
     const spans = unitSpansInFullFile(unit, nextFile, 'new', nextLineOffsets);
     if (!spans?.length) continue;
-    if (spans.some(span => removedOps.some(([, , , x, y]) => rangesOverlap(x, y, span[0], span[1])))) hitSet.add(unit.id);
+    const unitUnchangedFromPrev = Boolean(unchangedUnitIds?.has(unit.id));
+    const matchesOp = spans.some(([s, e]) => removedOps.some(([, , , x, y]) => {
+      if (x === y) {
+        // A zero-width deletion in `prevFile -> nextFile` matches a zero-width
+        // deletion at the same offset or a point strictly inside a non-empty span.
+        // At the outer boundary of a non-empty span (`x === s` or `x === e`),
+        // reject line-based bibliography units and units unchanged since the prior
+        // round so reverting an inserted adjacent entry never credits its neighbor.
+        if (s === e) return s === x;
+        if (s < x && x < e) return true;
+        return !bib && !unitUnchangedFromPrev && (x === s || x === e);
+      }
+      return rangesOverlap(x, y, s, e);
+    }));
+    if (matchesOp) hitSet.add(unit.id);
   }
   return hitSet.size ? { ids: [...hitSet], occurrences: [hitSet] } : { ids: [], occurrences: [] };
 }
@@ -798,6 +908,7 @@ export interface DeclaredEditTurnContext {
   baselineFiles?: ReadonlyMap<string, string>;
   turnInputFiles?: ReadonlyMap<string, string>;
   shiftedInputFiles?: ReadonlySet<string>;
+  unchangedUnitIds?: ReadonlySet<string>;
 }
 
 export function matchDeclaredEdits(
@@ -844,10 +955,10 @@ export function matchDeclaredEdits(
             // Worker deletion whose baseHash matches the verified turn input file:
             // project its exact range/snippet through the turn diff onto cumulative units.
             if (createHash('sha256').update(turnPrev, 'utf8').digest('hex') === edit.baseHash) {
-              rawOld = projectTurnRemoved(pool, edit.file, edit.removed, turnPrev, fullFileText, edit.oldRange, edit.removedSpan);
+              rawOld = projectTurnRemoved(pool, edit.file, edit.removed, turnPrev, fullFileText, edit.oldRange, edit.removedSpan, turnContext?.unchangedUnitIds);
             }
           } else if (inputShifted) {
-            rawOld = projectTurnRemoved(pool, edit.file, edit.removed, turnPrev, fullFileText);
+            rawOld = projectTurnRemoved(pool, edit.file, edit.removed, turnPrev, fullFileText, undefined, undefined, turnContext?.unchangedUnitIds);
           }
         }
       }
@@ -1422,23 +1533,31 @@ export async function taskNoteResults(task: Task, items: TimelineItem[], runs: R
     const round = run?.noteRounds?.[index] ?? (run?.reviewRound !== undefined ? run.reviewRound || null : legacy ? task.review?.round || null : null);
     return { key: `${item.id}:${index}`, itemId: item.id, index, note, round, state: round ? 'unmatched' : run?.reviewRound === null ? 'unmatched' : 'waiting', changes: [] } as NoteResult;
   }));
-  const contexts = new Map<number, Promise<{ detail: NoteRound; decisions: Record<string, string> }>>();
+  const contexts = new Map<number, Promise<{ detail: NoteRound; decisions: Record<string, string>; variants: Record<string, string>; variantSpans: Record<string, [number, number]> }>>();
   const proposedBlobs = new Map<string, Promise<string | null>>();
+  const commitExists = new Map<string, Promise<boolean>>();
+  const hasGitCommit = (commit: string): Promise<boolean> => {
+    if (!commitExists.has(commit)) {
+      commitExists.set(commit, execFileAsync('git', ['-C', task.worktree, 'cat-file', '-e', `${commit}^{commit}`])
+        .then(() => true, () => false));
+    }
+    return commitExists.get(commit)!;
+  };
   const readProposedBlob = (commit: string, file: string): Promise<string | null> => {
     const key = `${commit}\0${file}`;
     if (!proposedBlobs.has(key)) {
       proposedBlobs.set(key, execFileAsync('git', ['-C', task.worktree, 'cat-file', 'blob', `${commit}:${file}`], { maxBuffer: 8 * 1024 * 1024 })
-        .then(({ stdout }) => stdout, () => null));
+        .then(({ stdout }) => stdout, async () => (await hasGitCommit(commit)) ? '' : null));
     }
     return proposedBlobs.get(key)!;
   };
   const read = (round: number) => {
     if (!contexts.has(round)) contexts.set(round, Promise.all([
       readRound(client, task, round),
-      client.get<{ decisions: Record<string, string> }>(`${taskRoute(task.name)}/state?round=${round}`),
+      client.get<{ decisions: Record<string, string>; variants?: Record<string, string>; variantSpans?: Record<string, [number, number]> }>(`${taskRoute(task.name)}/state?round=${round}`),
     ]).then(([detail, state]) => {
       if (detail.round !== round || !Array.isArray(detail.units) || !Array.isArray(detail.sections) || !Array.isArray(detail.loose) || !state.decisions) throw new Error('The review could not be loaded. Try again.');
-      return { detail, decisions: state.decisions };
+      return { detail, decisions: state.decisions, variants: state.variants || {}, variantSpans: state.variantSpans || {} };
     }));
     return contexts.get(round)!;
   };
@@ -1491,21 +1610,40 @@ export async function taskNoteResults(task: Task, items: TimelineItem[], runs: R
       }
       const turnInputFiles = new Map<string, string>();
       const shiftedInputFiles = new Set<string>();
+      const unchangedUnitIds = new Set<string>();
       if (origin > 1 && removedFiles.size) {
-        let prevRoundData: { detail: NoteRound; decisions: Record<string, string> } | null = null;
+        let prevRoundData: { detail: NoteRound; decisions: Record<string, string>; variants: Record<string, string>; variantSpans: Record<string, [number, number]> } | null = null;
         try { prevRoundData = await read(origin - 1); } catch { prevRoundData = null; }
         const prevDetail = prevRoundData?.detail ?? null;
         const prevDecisions = prevRoundData?.decisions ?? {};
+        const prevVariants = prevRoundData?.variants ?? {};
+        const prevVariantSpans = prevRoundData?.variantSpans ?? {};
         const canReadPrevAfter = Boolean(task.worktree && prevDetail?.after && /^[a-f0-9]{40,64}$/.test(prevDetail.after));
         const canReadPrevBefore = Boolean(task.worktree && prevDetail?.before && /^[a-f0-9]{40,64}$/.test(prevDetail.before));
+        if (prevDetail && prevDetail.round === origin - 1 && Array.isArray(prevDetail.units)) {
+          const prevHashes = uniqueHashes(prevDetail);
+          for (const unit of detail.units) {
+            if (!removedFiles.has(unit.file)) continue;
+            const matchedPrevId = unit.hash ? prevHashes.get(unit.hash) : null;
+            const matchedPrev = (matchedPrevId ? prevDetail.units.find(p => p.id === matchedPrevId) : undefined)
+              ?? prevDetail.units.find(p => p.file === unit.file && p.old_text === unit.old_text && p.new_text === unit.new_text
+                && p.old_start === unit.old_start && p.old_end === unit.old_end);
+            if (matchedPrev && (prevDecisions[matchedPrev.id] || 'pending') === 'pending') {
+              unchangedUnitIds.add(unit.id);
+            }
+          }
+        }
         await Promise.all([...removedFiles].map(async file => {
           const isOrdinary = ordinaryRemovedFiles.has(file);
           if (!prevDetail || prevDetail.round !== origin - 1 || !Array.isArray(prevDetail.units)) {
             if (isOrdinary) shiftedInputFiles.add(file);
             return;
           }
-          const rejectedInFile = prevDetail.units.filter(u => u.file === file && prevDecisions[u.id] === 'rejected');
-          if (!rejectedInFile.length && prevDetail.after && detail.before && prevDetail.after === detail.before) {
+          const prevUnitsInFile = prevDetail.units.filter(u => u.file === file);
+          const hasRejected = prevUnitsInFile.some(u => prevDecisions[u.id] === 'rejected');
+          const hasAcceptedVariant = prevUnitsInFile.some(u =>
+            prevDecisions[u.id] === 'accepted' && (prevVariants[u.id] !== undefined || prevVariantSpans[u.id] !== undefined));
+          if (!hasRejected && !hasAcceptedVariant && prevDetail.after && detail.before && prevDetail.after === detail.before) {
             const baseBlob = baselineFiles.get(file);
             if (baseBlob !== undefined) turnInputFiles.set(file, baseBlob);
             return;
@@ -1513,9 +1651,9 @@ export async function taskNoteResults(task: Task, items: TimelineItem[], runs: R
           if (canReadPrevAfter) {
             const prevAfterBlob = await readProposedBlob(prevDetail.after!, file);
             let turnInput = prevAfterBlob;
-            if (prevAfterBlob !== null && rejectedInFile.length) {
+            if (prevAfterBlob !== null && (hasRejected || hasAcceptedVariant)) {
               const prevBaseBlob = canReadPrevBefore ? await readProposedBlob(prevDetail.before!, file) : null;
-              turnInput = prevBaseBlob !== null ? reconstructTurnInput(prevBaseBlob, prevAfterBlob, rejectedInFile) : null;
+              turnInput = reconstructTurnInput(prevBaseBlob, prevAfterBlob, prevUnitsInFile, prevDecisions, prevVariants, prevVariantSpans);
             }
             const baseBlob = baselineFiles.get(file);
             if (turnInput !== null && baseBlob !== undefined && turnInput === baseBlob) {
@@ -1526,16 +1664,17 @@ export async function taskNoteResults(task: Task, items: TimelineItem[], runs: R
             if (turnInput !== null) turnInputFiles.set(file, turnInput);
             return;
           }
-          if (isOrdinary && ((prevDetail.after && detail.before && prevDetail.after !== detail.before) || prevDetail.units.some(u => u.file === file))) {
+          if (isOrdinary && ((prevDetail.after && detail.before && prevDetail.after !== detail.before) || prevUnitsInFile.length > 0)) {
             shiftedInputFiles.add(file);
           }
         }));
       }
-      if (baselineFiles.size || turnInputFiles.size || shiftedInputFiles.size) {
+      if (baselineFiles.size || turnInputFiles.size || shiftedInputFiles.size || unchangedUnitIds.size) {
         turnContext = {
           ...(baselineFiles.size ? { baselineFiles } : {}),
           ...(turnInputFiles.size ? { turnInputFiles } : {}),
           ...(shiftedInputFiles.size ? { shiftedInputFiles } : {}),
+          ...(unchangedUnitIds.size ? { unchangedUnitIds } : {}),
         };
       }
     }
@@ -1591,11 +1730,18 @@ export async function taskNoteResults(task: Task, items: TimelineItem[], runs: R
         const next = await read(number);
         for (const item of tracked.filter(item => item.state === 'pending')) {
           const previous = await read(item.round);
-          const matches = next.detail.units.filter(unit => sameFragment(item.unit, unit, Boolean(previous.detail.before && previous.detail.before === next.detail.before)));
-          // Repeated fragments are ambiguous. Keep the historical link rather
-          // than associate an unrelated change or revive a reviewed choice.
-          if (matches.length !== 1) continue;
-          item.unit = matches[0]; item.round = number; item.state = next.decisions[item.unit.id] || 'pending';
+          const sameBase = Boolean(previous.detail.before && previous.detail.before === next.detail.before);
+          const candidates = next.detail.units.filter(unit => sameFragment(item.unit, unit, sameBase));
+          const verified: NoteUnit[] = [];
+          for (const candidate of candidates) {
+            if (await verifyCarriedLocation(
+              client, task, readProposedBlob, item.round, previous.detail.before, item.unit, number, next.detail.before, candidate,
+            )) verified.push(candidate);
+          }
+          // Repeated or unverified fragments are ambiguous. Keep the historical link
+          // rather than associate an unrelated change or revive a reviewed choice.
+          if (verified.length !== 1) continue;
+          item.unit = verified[0]; item.round = number; item.state = next.decisions[item.unit.id] || 'pending';
         }
       }
       result.changes = [];
@@ -1750,13 +1896,12 @@ async function verifyCarriedLocation(
     return sameCarriedUnit(found, nextUnit, false, true);
   }
   // Line-based units (such as `.bib` entries) lack `text_ops` and `continued_ranges`;
-  // verify their baseline file content or translated line range, failing closed if unavailable.
+  // verify their baseline file content, enclosing bibliography entry keys, and translated
+  // `ops` line ranges (including zero-width EOF/BOF insertions), failing closed if unavailable.
   if (task.worktree && prevBefore && nextBefore && /^[a-f0-9]{40,64}$/.test(prevBefore) && /^[a-f0-9]{40,64}$/.test(nextBefore)) {
     const [prevBase, nextBase] = await Promise.all([readBlob(prevBefore, prevUnit.file), readBlob(nextBefore, prevUnit.file)]);
     if (prevBase !== null && nextBase !== null) {
-      if (prevBase === nextBase) return prevUnit.old_start === nextUnit.old_start && prevUnit.old_end === nextUnit.old_end;
-      const moved = translatedLineRange(prevUnit.old_start, prevUnit.old_end, prevBase, nextBase);
-      return Boolean(moved && moved[0] === nextUnit.old_start && moved[1] === nextUnit.old_end);
+      return verifyTranslatedLineUnit(prevUnit, nextUnit, prevBase, nextBase);
     }
   }
   return false;
@@ -1767,11 +1912,19 @@ export async function notesForRejection(task: Task, client: ReviewClient, notes:
   type LoadedRound = { detail: NoteRound; byHash: Map<string, string | null>; byId: Map<string, NoteUnit>; decisions: Record<string, string> };
   const roundCache = new Map<number, Promise<LoadedRound>>();
   const blobCache = new Map<string, Promise<string | null>>();
+  const commitCache = new Map<string, Promise<boolean>>();
+  const hasCommit = (commit: string): Promise<boolean> => {
+    if (!commitCache.has(commit)) {
+      commitCache.set(commit, execFileAsync('git', ['-C', task.worktree, 'cat-file', '-e', `${commit}^{commit}`])
+        .then(() => true, () => false));
+    }
+    return commitCache.get(commit)!;
+  };
   const readBlob = (commit: string, file: string): Promise<string | null> => {
     const cacheKey = `${commit}\0${file}`;
     if (!blobCache.has(cacheKey)) {
       blobCache.set(cacheKey, execFileAsync('git', ['-C', task.worktree, 'cat-file', 'blob', `${commit}:${file}`], { maxBuffer: 8 * 1024 * 1024 })
-        .then(({ stdout }) => stdout, () => null));
+        .then(({ stdout }) => stdout, async () => (await hasCommit(commit)) ? '' : null));
     }
     return blobCache.get(cacheKey)!;
   };
