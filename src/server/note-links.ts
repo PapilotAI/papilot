@@ -255,9 +255,27 @@ function lineEdits(prev: string, next: string): Op[] {
     return out;
   };
   const l = offsets(left), r = offsets(right);
+  const wordChar = /[\p{L}\p{N}_]/u;
   return opcodes(left, right)
     .filter(([tag]) => tag !== 'equal')
-    .map(([tag, i, j, x, y]): Op => [tag, l[i], l[j], r[x], r[y]]);
+    .map(([tag, i, j, x, y]): Op => {
+      let a = l[i], b = l[j], nx = r[x], ny = r[y];
+      if (tag === 'replace' && a < b && nx < ny) {
+        let p = 0;
+        const maxP = Math.min(b - a, ny - nx);
+        while (p < maxP && prev[a + p] === next[nx + p]) p++;
+        while (p > 0 && wordChar.test(prev[a + p - 1]) && ((a + p < b && wordChar.test(prev[a + p])) || (nx + p < ny && wordChar.test(next[nx + p])))) p--;
+        a += p; nx += p;
+        let s = 0;
+        const maxS = Math.min(b - a, ny - nx);
+        while (s < maxS && prev[b - 1 - s] === next[ny - 1 - s]) s++;
+        while (s > 0 && wordChar.test(prev[b - s]) && ((b - s > a && wordChar.test(prev[b - 1 - s])) || (ny - s > nx && wordChar.test(next[ny - 1 - s])))) s--;
+        b -= s; ny -= s;
+        if (a === b) return ['insert', a, b, nx, ny];
+        if (nx === ny) return ['delete', a, b, nx, ny];
+      }
+      return [tag, a, b, nx, ny];
+    });
 }
 
 /** Derive declared links directly from a single-note worker's exact file diff (used by Collaboration mode assign/race clusters), recording both exact baseline offsets (with baseHash) and a uniquely-identifying snippet (expanding same-line first, then across lines when needed) so identical replacements in separate paragraphs or bibliography entries never cross-link in Round 1 or later rounds. */

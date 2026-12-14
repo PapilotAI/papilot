@@ -11,7 +11,7 @@ import { noteOptionContext, rebaseNoteOptions } from '../src/server/note-options
 import { preparedOptionEdits, savePreparedNoteOptions } from '../src/server/prepared-note-options.ts';
 import { Store } from '../src/server/store.ts';
 import { noteAnchor, reviewNotesInstructions } from '../src/notes.ts';
-import type { NoteSummary, Run, Task, TimelineItem } from '../src/shared.ts';
+import type { DeclaredNoteLinkEdit, NoteSummary, Run, Task, TimelineItem } from '../src/shared.ts';
 import type { ReviewClient } from '../src/server/review.ts';
 import { diffUnits, versionHash } from '../engine/src/core/changes.ts';
 import { Fixture, fakeRound, METHOD } from '../engine/tests/ts/helpers.ts';
@@ -2348,28 +2348,142 @@ test('matchDeclaredEdits intersects text+removed and prevents .bib reverse-conta
       'worker fallback must not match unrelated unit text from unchanged context outside textSpan',
     );
 
-    // Pass 14 Finding 7: Bibliography deletion matching caches parsed entry spans so 1,000 changed entries stay fast.
+    // Pass 14 Finding 7 + Pass 15 Finding 5: Bibliography deletion matching caches parsed entry spans so 1,000 separate units stay fast.
     const manyEntries = (year: number, extra?: string) => {
-      const list = Array.from({ length: 1000 }, (_, i) => `@article{e${i}, author={Author ${i}}, title={Title ${i}}, year={${year}}}\n`);
+      const list = Array.from({ length: 1000 }, (_, i) => `@article{e${i}, author={Author ${i}}, title={Title ${i}}, year={${year}}}`);
       if (extra) list.splice(500, 0, extra);
-      return list.join('');
+      return `${list.join('\n\n')}\n`;
     };
     const manyR0 = manyEntries(2020);
-    const extraBib = '@article{extra500, author={Extra}, title={Extra}, year={2021}}\n';
+    const extraBib = '@article{extra500, author={Extra}, title={Extra}, year={2021}}';
     const manyR1 = manyEntries(2025, extraBib);
     const manyR2 = manyEntries(2025);
     const manyUnits = diffUnits({ changedFiles: () => ['many.bib'], blobs: (rev: string) => ({ 'many.bib': Buffer.from(rev === 'old' ? manyR0 : manyR2) }) } as unknown as Parameters<typeof diffUnits>[0], 'old', 'new');
+    assert.equal(manyUnits.length, 1000, 'blank-line-separated bibliography fixture must produce 1000 distinct review units');
     const manyRound: NoteRound = { round: 2, units: manyUnits, sections: [], loose: manyUnits.map(u => ({ kind: 'change', units: [u.id] })) };
     const t0 = performance.now();
     const manyMatched = matchDeclaredEdits(
-      [{ file: 'many.bib', removed: extraBib.trim() }],
+      [{ file: 'many.bib', removed: extraBib }],
       manyRound,
       new Map([['many.bib', manyR2]]),
       { baselineFiles: new Map([['many.bib', manyR0]]), turnInputFiles: new Map([['many.bib', manyR1]]), shiftedInputFiles: new Set(['many.bib']) },
     );
     const elapsedMs = performance.now() - t0;
-    assert.deepEqual([...manyMatched], [], 'reverted extra500 among 1000 changed entries must not match');
-    assert.ok(elapsedMs < 500, `1000-entry bib deletion matching should stay fast without re-parsing baseline (took ${Math.round(elapsedMs)}ms)`);
+    assert.deepEqual([...manyMatched], [], 'reverted extra500 among 1000 changed units must not match');
+    assert.ok(elapsedMs < 500, `1000-unit bib deletion matching should stay fast without re-parsing baseline (took ${Math.round(elapsedMs)}ms)`);
+
+    // Pass 15 Finding 1: Shifted bibliography deletions must preserve case-sensitive and punctuation-distinct keys
+    // during normalized turn-input lookup (`alpha` vs `Alpha`, `smith:2020` vs `smith2020`).
+    const shBibLow = '@book{alpha, title={Study}, year={2020}}\n';
+    const shBibB = '@book{b, title={B}, year={2020}}\n';
+    const shBibUp = '@book{Alpha, title={Study}, year={2020}}\n';
+    const shBibC = '@book{c, title={C}, year={2020}}\n';
+    const shBibR0 = `${shBibLow}\n${shBibB}\n${shBibUp}\n${shBibC}`;
+    const shBibR1 = `${shBibB}\n${shBibUp}\n${shBibC}`;
+    const shBibR2 = `${shBibB}\n${shBibC}`;
+    const shBibU2 = diffUnits({ changedFiles: () => ['sh-case.bib'], blobs: (rev: string) => ({ 'sh-case.bib': Buffer.from(rev === 'old' ? shBibR0 : shBibR2) }) } as unknown as Parameters<typeof diffUnits>[0], 'old', 'new');
+    assert.equal(shBibU2.length, 2);
+    const shBibRound: NoteRound = { round: 2, units: shBibU2, sections: [], loose: shBibU2.map(u => ({ kind: 'change', units: [u.id] })) };
+    assert.deepEqual(
+      [...matchDeclaredEdits([{ file: 'sh-case.bib', removed: shBibLow.trim() }], shBibRound, new Map([['sh-case.bib', shBibR2]]), {
+        baselineFiles: new Map([['sh-case.bib', shBibR0]]),
+        turnInputFiles: new Map([['sh-case.bib', shBibR1]]),
+        shiftedInputFiles: new Set(['sh-case.bib']),
+      })],
+      [],
+      'stale lowercase alpha declaration must not match uppercase Alpha deletion in shifted turn input',
+    );
+    const shYmlColon = 'smith:2020:\n  type: book\n  title: Study\n  date: 2020\n';
+    const shYmlMid = 'other:\n  type: book\n  title: Mid\n  date: 2020\n';
+    const shYmlPlain = 'smith2020:\n  type: book\n  title: Study\n  date: 2020\n';
+    const shYmlR0 = `${shYmlColon}\n${shYmlMid}\n${shYmlPlain}`;
+    const shYmlR1 = `${shYmlMid}\n${shYmlPlain}`;
+    const shYmlR2 = `${shYmlMid}`;
+    const shYmlU2 = diffUnits({ changedFiles: () => ['sh-case.yaml'], blobs: (rev: string) => ({ 'sh-case.yaml': Buffer.from(rev === 'old' ? shYmlR0 : shYmlR2) }) } as unknown as Parameters<typeof diffUnits>[0], 'old', 'new');
+    assert.equal(shYmlU2.length, 2);
+    const shYmlRound: NoteRound = { round: 2, units: shYmlU2, sections: [], loose: shYmlU2.map(u => ({ kind: 'change', units: [u.id] })) };
+    assert.deepEqual(
+      [...matchDeclaredEdits([{ file: 'sh-case.yaml', removed: shYmlColon.trim() }], shYmlRound, new Map([['sh-case.yaml', shYmlR2]]), {
+        baselineFiles: new Map([['sh-case.yaml', shYmlR0]]),
+        turnInputFiles: new Map([['sh-case.yaml', shYmlR1]]),
+        shiftedInputFiles: new Set(['sh-case.yaml']),
+      })],
+      [],
+      'stale smith:2020 declaration must not match smith2020 deletion in shifted turn input',
+    );
+
+    // Pass 15 Finding 2: Reverting an inserted bibliography field (equal-line-count multiline replacement OR same-line BibTeX)
+    // must not claim unrelated pending changes in the same entry.
+    const revFieldCases: { name: string; r0: string; r1: string; r2: string; removed: string }[] = [
+      {
+        name: 'multiline-equal-lines',
+        r0: '@article{a,\n  title = {Study},\n  year = {2020},\n  month = {jan},\n}\n',
+        r1: '@article{a,\n  title = {Study},\n  year = {2021},\n  doi = {fake},\n}\n',
+        r2: '@article{a,\n  title = {Study},\n  year = {2021},\n}\n',
+        removed: 'doi = {fake},',
+      },
+      {
+        name: 'singleline-shared',
+        r0: '@article{a, title={Study}, year={2020}}\n',
+        r1: '@article{a, title={Study}, year={2021}, doi={fake}}\n',
+        r2: '@article{a, title={Study}, year={2021}}\n',
+        removed: 'doi={fake}',
+      },
+    ];
+    for (const rf of revFieldCases) {
+      const rfU2 = diffUnits({ changedFiles: () => ['rf.bib'], blobs: (rev: string) => ({ 'rf.bib': Buffer.from(rev === 'old' ? rf.r0 : rf.r2) }) } as unknown as Parameters<typeof diffUnits>[0], 'old', 'new');
+      const rfRound: NoteRound = { round: 2, units: rfU2, sections: [], loose: [{ kind: 'change', units: [rfU2[0].id] }] };
+      const rfWorker = declaredLinksFromDiff(1, { 'rf.bib': rf.r1 }, { 'rf.bib': rf.r2 })[0].edits;
+      for (const [label, edits] of [['ordinary', [{ file: 'rf.bib', removed: rf.removed }]], ['worker', rfWorker]] as [string, DeclaredNoteLinkEdit[]][]) {
+        assert.deepEqual(
+          [...matchDeclaredEdits(edits, rfRound, new Map([['rf.bib', rf.r2]]), {
+            baselineFiles: new Map([['rf.bib', rf.r0]]),
+            turnInputFiles: new Map([['rf.bib', rf.r1]]),
+            shiftedInputFiles: new Set(['rf.bib']),
+          })],
+          [],
+          `reverting inserted doi (${rf.name}, ${label}) must not claim unrelated pending year/month change`,
+        );
+      }
+    }
+
+    // Pass 15 Finding 3: Unreadable baseline blob must fail closed during shifted-input removal projection.
+    const unbR0 = 'We have red apples today.\n';
+    const unbR1 = 'We have red juicy apples today.\n';
+    const unbR2 = 'We have red oranges today.\n';
+    const unbU2 = diffUnits({ changedFiles: () => ['unb.tex'], blobs: (rev: string) => ({ 'unb.tex': Buffer.from(rev === 'old' ? unbR0 : unbR2) }) } as unknown as Parameters<typeof diffUnits>[0], 'old', 'new');
+    const unbRound: NoteRound = { round: 2, units: unbU2, sections: [], loose: [{ kind: 'change', units: [unbU2[0].id] }] };
+    const unbWorker = declaredLinksFromDiff(1, { 'unb.tex': unbR1 }, { 'unb.tex': unbR0 })[0].edits;
+    for (const [label, edits] of [['ordinary', [{ file: 'unb.tex', removed: 'juicy' }]], ['worker', unbWorker]] as [string, DeclaredNoteLinkEdit[]][]) {
+      assert.deepEqual(
+        [...matchDeclaredEdits(edits, unbRound, new Map([['unb.tex', unbR2]]), {
+          turnInputFiles: new Map([['unb.tex', unbR1]]),
+          shiftedInputFiles: new Set(['unb.tex']),
+          unreadableBaselineFiles: new Set(['unb.tex']),
+        })],
+        [],
+        `unreadable baseline must fail closed during shifted removal projection (${label})`,
+      );
+    }
+
+    // Pass 15 Finding 4: Trimming a field from a continuing Round 1 bibliography insertion must keep its link.
+    const contBibR0 = '@article{orig,\n  title = {Original},\n  year = {2019},\n}\n';
+    const contBibR1 = `${contBibR0}\n@article{added,\n  title = {Added Study},\n  year = {2021},\n}\n`;
+    const contBibR2 = `${contBibR0}\n@article{added,\n  title = {Added Study},\n}\n`;
+    const contBibU2 = diffUnits({ changedFiles: () => ['cont.bib'], blobs: (rev: string) => ({ 'cont.bib': Buffer.from(rev === 'old' ? contBibR0 : contBibR2) }) } as unknown as Parameters<typeof diffUnits>[0], 'old', 'new');
+    const contBibRound: NoteRound = { round: 2, units: contBibU2, sections: [], loose: [{ kind: 'change', units: [contBibU2[0].id] }] };
+    const contBibWorker = declaredLinksFromDiff(1, { 'cont.bib': contBibR1 }, { 'cont.bib': contBibR2 })[0].edits;
+    for (const [label, edits] of [['ordinary', [{ file: 'cont.bib', removed: 'year = {2021},' }]], ['worker', contBibWorker]] as [string, DeclaredNoteLinkEdit[]][]) {
+      assert.deepEqual(
+        [...matchDeclaredEdits(edits, contBibRound, new Map([['cont.bib', contBibR2]]), {
+          baselineFiles: new Map([['cont.bib', contBibR0]]),
+          turnInputFiles: new Map([['cont.bib', contBibR1]]),
+          shiftedInputFiles: new Set(['cont.bib']),
+        })],
+        [contBibU2[0].id],
+        `trimming year from continuing R1 bibliography insertion (${label}) must keep its link`,
+      );
+    }
   } finally {
     fs.rmSync(distRoot, { recursive: true, force: true });
   }
