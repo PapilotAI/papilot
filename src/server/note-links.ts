@@ -560,24 +560,61 @@ function unmatchedTextItems(oldItems: TextRangeItem[], newItems: TextRangeItem[]
         if (tag !== 'equal') continue;
         for (let k = 0; k < i2 - i1; k++) eqPairs.push([i1 + k, j1 + k]);
       }
-      // Break arbitrary LCS ties toward the closest local position (preserving monotonicity)
-      // so duplicate comments surrounding a changed item align to their own position.
-      for (let p = 0; p < eqPairs.length; p++) {
-        const [ri, rj] = eqPairs[p];
-        const minJ = p > 0 ? eqPairs[p - 1][1] + 1 : 0;
-        const maxJ = p + 1 < eqPairs.length ? eqPairs[p + 1][1] - 1 : nIdx.length - 1;
-        const text = oldItems[oIdx[ri]].text;
-        let bestJ = rj;
-        let bestDist = Math.abs(ri - rj);
-        for (let cand = minJ; cand <= maxJ; cand++) {
-          if (newItems[nIdx[cand]].text !== text) continue;
-          const dist = Math.abs(ri - cand);
-          if (dist < bestDist) {
-            bestDist = dist;
-            bestJ = cand;
+      // Globally optimize monotonic LCS match positions via exact linear-transition DP
+      // (minimizing proportional local position distance) so arbitrary ties across multiple
+      // duplicate items never misalign surrounding edits.
+      const oScale = Math.max(1, nIdx.length - 1);
+      const nScale = Math.max(1, oIdx.length - 1);
+      const posDist = (ri: number, rj: number) => Math.abs(ri * oScale - rj * nScale);
+      if (eqPairs.length > 0) {
+        const textPositions = new Map<string, number[]>();
+        for (let posJ = 0; posJ < nIdx.length; posJ++) {
+          const t = newItems[nIdx[posJ]].text;
+          const list = textPositions.get(t) ?? [];
+          list.push(posJ);
+          textPositions.set(t, list);
+        }
+        const cands = eqPairs.map(([ri]) => textPositions.get(oldItems[oIdx[ri]].text) ?? []);
+        const totalCands = cands.reduce((sum, list) => sum + list.length, 0);
+        if (totalCands <= 50000) {
+          let prevDp = cands[0].map(candJ => posDist(eqPairs[0][0], candJ));
+          const back: Int32Array[] = [];
+          for (let p = 1; p < eqPairs.length; p++) {
+            const ri = eqPairs[p][0];
+            const prevCands = cands[p - 1];
+            const curCands = cands[p];
+            const curDp = new Array<number>(curCands.length);
+            const curBack = new Int32Array(curCands.length).fill(-1);
+            let ptr = 0;
+            let bestPrevCost = Infinity;
+            let bestPrevIdx = -1;
+            for (let c = 0; c < curCands.length; c++) {
+              const candJ = curCands[c];
+              while (ptr < prevCands.length && prevCands[ptr] < candJ) {
+                if (prevDp[ptr] < bestPrevCost) {
+                  bestPrevCost = prevDp[ptr];
+                  bestPrevIdx = ptr;
+                }
+                ptr++;
+              }
+              curDp[c] = bestPrevCost + posDist(ri, candJ);
+              curBack[c] = bestPrevIdx;
+            }
+            back.push(curBack);
+            prevDp = curDp;
+          }
+          let bestEnd = 0;
+          for (let c = 1; c < prevDp.length; c++) {
+            if (prevDp[c] < prevDp[bestEnd]) bestEnd = c;
+          }
+          if (Number.isFinite(prevDp[bestEnd])) {
+            let cur = bestEnd;
+            for (let p = eqPairs.length - 1; p >= 0; p--) {
+              eqPairs[p][1] = cands[p][cur];
+              if (p > 0) cur = back[p - 1][cur];
+            }
           }
         }
-        eqPairs[p][1] = bestJ;
       }
       for (const [ri, rj] of eqPairs) {
         usedOld[oIdx[ri]] = 1;
@@ -596,9 +633,9 @@ function unmatchedTextItems(oldItems: TextRangeItem[], newItems: TextRangeItem[]
         const bucket = buckets.get(oldItems[oIdx[posI]].text);
         if (bucket?.length) {
           let bestIdx = 0;
-          let bestDist = Math.abs(posI - bucket[0]);
+          let bestDist = posDist(posI, bucket[0]);
           for (let b = 1; b < bucket.length; b++) {
-            const dist = Math.abs(posI - bucket[b]);
+            const dist = posDist(posI, bucket[b]);
             if (dist < bestDist) {
               bestDist = dist;
               bestIdx = b;
@@ -1204,19 +1241,25 @@ export function declaredLinksFromDiff(note: number, base: Record<string, string>
     return { snippet, span: [spanStart, spanEnd] as [number, number] };
   };
   const normLen = (s: string) => s.replace(/[^\p{L}\p{N}]+/gu, '').length;
-  const pickWindow = (prev: string, a: number, b: number, prevMin: number, prevMax: number, next: string, x: number, y: number, nextMin: number, nextMax: number, isBib: boolean): { radius: number; allowNewlines: boolean; stopAtBibEntry: boolean } => {
+  const pickWindow = (prev: string, a: number, b: number, prevMin: number, prevMax: number, next: string, x: number, y: number, nextMin: number, nextMax: number, isBib: boolean): { radius: number; allowNewlines: boolean; stopAtBibEntry: boolean; crossOps: boolean } => {
     const prevUnique = (s: string) => Boolean(s) && normLen(s) >= 4 && isUnique(prev, s);
     const nextUnique = (s: string) => Boolean(s) && normLen(s) >= 4 && isUnique(next, s);
-    for (const stopAtBibEntry of (isBib ? [true, false] : [true])) {
-      for (const allowNewlines of (isBib ? [true] : [false, true])) {
-        for (const radius of [16, 32, 64, 128, 280]) {
-          const p = expandWindow(prev, a, b, prevMin, prevMax, radius, allowNewlines, isBib, stopAtBibEntry).snippet;
-          const n = x < y ? expandWindow(next, x, y, nextMin, nextMax, radius, allowNewlines, isBib, stopAtBibEntry).snippet : '';
-          if (prevUnique(p) && (x < y ? nextUnique(n) : true)) return { radius, allowNewlines, stopAtBibEntry };
+    for (const crossOps of [false, true]) {
+      const pMin = crossOps ? 0 : prevMin;
+      const pMax = crossOps ? prev.length : prevMax;
+      const nMin = crossOps ? 0 : nextMin;
+      const nMax = crossOps ? next.length : nextMax;
+      for (const stopAtBibEntry of (isBib ? [true, false] : [true])) {
+        for (const allowNewlines of (isBib ? [true] : [false, true])) {
+          for (const radius of [16, 32, 64, 128, 280]) {
+            const p = expandWindow(prev, a, b, pMin, pMax, radius, allowNewlines, isBib, stopAtBibEntry).snippet;
+            const n = x < y ? expandWindow(next, x, y, nMin, nMax, radius, allowNewlines, isBib, stopAtBibEntry).snippet : '';
+            if (prevUnique(p) && (x < y ? nextUnique(n) : true)) return { radius, allowNewlines, stopAtBibEntry, crossOps };
+          }
         }
       }
     }
-    return { radius: 280, allowNewlines: true, stopAtBibEntry: true };
+    return { radius: 280, allowNewlines: true, stopAtBibEntry: true, crossOps: false };
   };
   for (const [file, next] of Object.entries(updated)) {
     const prev = base[file] ?? '';
@@ -1230,9 +1273,9 @@ export function declaredLinksFromDiff(note: number, base: Record<string, string>
       const prevMax = k + 1 < ops.length ? ops[k + 1][1] : prev.length;
       const nextMin = k > 0 ? ops[k - 1][4] : 0;
       const nextMax = k + 1 < ops.length ? ops[k + 1][3] : next.length;
-      const { radius, allowNewlines, stopAtBibEntry } = pickWindow(prev, a, b, prevMin, prevMax, next, x, y, nextMin, nextMax, isBib);
-      const added = x < y ? expandWindow(next, x, y, nextMin, nextMax, radius, allowNewlines, isBib, stopAtBibEntry) : null;
-      const removed = a < b ? expandWindow(prev, a, b, prevMin, prevMax, radius, allowNewlines, isBib, stopAtBibEntry) : null;
+      const { radius, allowNewlines, stopAtBibEntry, crossOps } = pickWindow(prev, a, b, prevMin, prevMax, next, x, y, nextMin, nextMax, isBib);
+      const added = x < y ? expandWindow(next, x, y, crossOps ? 0 : nextMin, crossOps ? next.length : nextMax, radius, allowNewlines, isBib, stopAtBibEntry) : null;
+      const removed = a < b ? expandWindow(prev, a, b, crossOps ? 0 : prevMin, crossOps ? prev.length : prevMax, radius, allowNewlines, isBib, stopAtBibEntry) : null;
       const clean = validEdit({
         file,
         ...(added?.snippet ? { text: added.snippet, textSpan: added.span } : {}),

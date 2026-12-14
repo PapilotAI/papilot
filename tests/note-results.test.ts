@@ -4281,6 +4281,35 @@ test('Pass 17 regressions: multi-hunk bib refinement, @string macros, and unchan
       ['c001'],
       ['c001'],
     ],
+    // Pass 38 Finding 1: Joint global DP optimization over monotonic LCS duplicate matches
+    // aligns three-occurrence duplicate comments separated by changed `@comment`/`%` blocks.
+    [
+      'bib-three-dup-comment-atcomment-negative',
+      '% New\n@comment{Else}\n% Base\n% After\n% New\n@article{a,title={Title}}\n',
+      '% Old\n@comment{Other}\n% New\n% Before\n% New\n@article{a,title={Title}}\n',
+      '% New\n@comment{Else}\n% New\n% After\n% New\n@article{a,title={Title}}\n',
+      '@comment{Else}\n% New\n% After\n',
+      [],
+      [],
+    ],
+    [
+      'bib-three-dup-comment-atcomment-positive',
+      '% Base\n@comment{Else}\n% New\n% After\n% New\n@article{a,title={Title}}\n',
+      '% Old\n@comment{Other}\n% New\n% Before\n% New\n@article{a,title={Title}}\n',
+      '% New\n@comment{Else}\n% New\n% After\n% New\n@article{a,title={Title}}\n',
+      '% New\n@comment{Else}\n',
+      ['c001'],
+      ['c001'],
+    ],
+    [
+      'bib-three-dup-comment-plain-positive',
+      '% Base\n% Else\n% New\n% After\n% New\n@article{a,title={Title}}\n',
+      '% Old\n% Other\n% New\n% Before\n% New\n@article{a,title={Title}}\n',
+      '% New\n% Else\n% New\n% After\n% New\n@article{a,title={Title}}\n',
+      '% New\n% Else\n',
+      ['c001'],
+      ['c001'],
+    ],
   ] as const) {
     const file = 'refs.bib';
     const repo = {
