@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import type { DeclaredNoteLink, DeclaredNoteLinkEdit, PreparedNoteOptions } from '../shared.ts';
 import type { Op } from '../../engine/src/types.ts';
-import { entrySpans, isHayagrivaText } from '../../engine/src/core/bib-parse.ts';
+import { isHayagrivaText, parseBibliography } from '../../engine/src/core/bib-parse.ts';
 import { opcodes } from '../../engine/src/core/diff.ts';
 import { textEdits } from '../../engine/src/core/text-edits.ts';
 import { noteOptionsSummary } from './prepared-note-options.ts';
@@ -317,11 +317,11 @@ function tokenizeBibChunks(text: string): BibChunk[] {
       }
     }
     if (atFieldBoundary(i)) {
-      const bibMatch = /^([A-Za-z][A-Za-z0-9_-]*)([ \t]*=[ \t]*)/.exec(text.slice(i));
+      const bibMatch = /^([A-Za-z][A-Za-z0-9_-]*)(\s*=\s*)/.exec(text.slice(i));
       if (bibMatch) {
         let j = i + bibMatch[0].length;
         while (j < text.length) {
-          while (j < text.length && (text[j] === ' ' || text[j] === '\t')) j++;
+          while (j < text.length && /\s/.test(text[j])) j++;
           if (j >= text.length) break;
           if (text[j] === '{') j = scanBalanced(j, '{', '}');
           else if (text[j] === '"') j = scanQuoted(j);
@@ -331,7 +331,7 @@ function tokenizeBibChunks(text: string): BibChunk[] {
             j += word[0].length;
           }
           let k = j;
-          while (k < text.length && (text[k] === ' ' || text[k] === '\t')) k++;
+          while (k < text.length && /\s/.test(text[k])) k++;
           if (text[k] === '#') { j = k + 1; continue; }
           break;
         }
@@ -341,20 +341,57 @@ function tokenizeBibChunks(text: string): BibChunk[] {
           continue;
         }
       }
-      const yamlMatch = /^([A-Za-z][A-Za-z0-9_-]*)(:[ \t]+)/.exec(text.slice(i));
+      const yamlMatch = /^([A-Za-z][A-Za-z0-9_-]*)(:[ \t]*)/.exec(text.slice(i));
       if (yamlMatch) {
+        const lineStart = text.lastIndexOf('\n', i - 1) + 1;
+        const indent = i - lineStart;
+        const isLineLeading = /^[ \t]*$/.test(text.slice(lineStart, i));
         let j = i + yamlMatch[0].length;
-        if (text[j] === '{') j = scanBalanced(j, '{', '}');
-        else if (text[j] === '[') j = scanBalanced(j, '[', ']');
-        else if (text[j] === '"') j = scanQuoted(j);
-        else {
-          while (j < text.length && text[j] !== ',' && text[j] !== '}' && text[j] !== '\n' && text[j] !== '\r') j++;
-          while (j > i + yamlMatch[0].length && (text[j - 1] === ' ' || text[j - 1] === '\t')) j--;
-        }
-        if (j > i + yamlMatch[0].length) {
-          out.push({ text: text.slice(i, j), start: i, end: j, field: yamlMatch[1].toLowerCase() });
-          i = j;
-          continue;
+        const atNewline = j < text.length && (text[j] === '\n' || text[j] === '\r');
+        // Skip top-level Hayagriva entry headers (`key:\n` or `key: { ... }` at column 0)
+        // so the entry's own nested fields are tokenized individually.
+        const isTopLevelEntryHeader = isLineLeading && indent === 0 && (atNewline || text[j] === '{');
+        if (!isTopLevelEntryHeader) {
+          if (atNewline) {
+            // Multiline YAML block value (e.g. `author:\n    - Alice`): consume all
+            // following lines indented strictly more than this field's line.
+            let cur = j;
+            let lastContentEnd = j;
+            while (cur < text.length) {
+              const nl = text[cur] === '\r' && text[cur + 1] === '\n' ? 2 : text[cur] === '\n' || text[cur] === '\r' ? 1 : 0;
+              if (!nl) break;
+              const nextLine = cur + nl;
+              let nextEnd = nextLine;
+              while (nextEnd < text.length && text[nextEnd] !== '\n' && text[nextEnd] !== '\r') nextEnd++;
+              const lineText = text.slice(nextLine, nextEnd);
+              if (/^[ \t]*$/.test(lineText)) {
+                cur = nextEnd;
+                continue;
+              }
+              const lineIndent = lineText.match(/^[ \t]*/)![0].length;
+              if (lineIndent <= indent) break;
+              lastContentEnd = nextEnd;
+              cur = nextEnd;
+            }
+            if (lastContentEnd > j) {
+              out.push({ text: text.slice(i, lastContentEnd), start: i, end: lastContentEnd, field: yamlMatch[1].toLowerCase() });
+              i = lastContentEnd;
+              continue;
+            }
+          } else if (yamlMatch[2].length > 1) {
+            if (text[j] === '{') j = scanBalanced(j, '{', '}');
+            else if (text[j] === '[') j = scanBalanced(j, '[', ']');
+            else if (text[j] === '"') j = scanQuoted(j);
+            else {
+              while (j < text.length && text[j] !== ',' && text[j] !== '}' && text[j] !== '\n' && text[j] !== '\r') j++;
+              while (j > i + yamlMatch[0].length && (text[j - 1] === ' ' || text[j - 1] === '\t')) j--;
+            }
+            if (j > i + yamlMatch[0].length) {
+              out.push({ text: text.slice(i, j), start: i, end: j, field: yamlMatch[1].toLowerCase() });
+              i = j;
+              continue;
+            }
+          }
         }
       }
     }
@@ -414,9 +451,18 @@ export function bibTokenEdits(prev: string, next: string): Op[] {
   if (!matchedLeft.size) return wordPunctEdits(prev, next);
   const out: Op[] = [];
   // When fields were reordered (more name-matched pairs exist than order-preserving LCS
-  // can align), diff each shared field by name independently so unchanged moved fields
-  // (e.g. `year={2021}, volume={1}` -> `volume={1}, year={2021}`) emit no spurious edits.
-  if (matchedLeft.size > orderedPairs.length) {
+  // can align) AND every non-punctuation character in the body is covered by parsed fields,
+  // diff each shared field by name independently so unchanged moved fields emit no spurious
+  // edits while unparsed syntax is never silently dropped.
+  const residualOnlyPunct = (text: string, fields: BibChunk[]) => {
+    let pos = fields[0].start;
+    for (const f of fields) {
+      if (/[^\s,})]/u.test(text.slice(pos, f.start))) return false;
+      pos = f.end;
+    }
+    return !/[^\s,})]/u.test(text.slice(pos));
+  };
+  if (matchedLeft.size > orderedPairs.length && residualOnlyPunct(prev, lFields) && residualOnlyPunct(next, rFields)) {
     const lHead = prev.slice(0, lFields[0].start), rHead = next.slice(0, rFields[0].start);
     if (lHead !== rHead) {
       for (const [t, sa, sb, sx, sy] of wordPunctEdits(lHead, rHead)) {
@@ -505,15 +551,22 @@ export function refineBibReplaceOp(file: string, oldSlice: string, newSlice: str
     for (const line of split(s)) out.push(out.at(-1)! + line.length);
     return out;
   };
-  const oldEntries = /\.(?:bib|ya?ml)$/i.test(file) ? entrySpans(oldSlice, file).map(({ key, span: [start, end] }) => ({ key, start, end })) : [];
-  const newEntries = /\.(?:bib|ya?ml)$/i.test(file) ? entrySpans(newSlice, file).map(({ key, span: [start, end] }) => ({ key, start, end })) : [];
+  // Use physical entry line ranges only (excluding `@string` macro dependency lines)
+  // so macro-dependent entries partition cleanly in document order.
+  const physicalEntries = (text: string) => /\.(?:bib|ya?ml)$/i.test(file)
+    ? parseBibliography(text, file).map(e => ({ key: e.key, start: e.lines[0] - 1, end: e.lines[1] }))
+    : [];
+  const oldEntries = physicalEntries(oldSlice);
+  const newEntries = physicalEntries(newSlice);
   const oldKeys = oldEntries.map(e => e.key);
   const newKeys = newEntries.map(e => e.key);
-  if (oldKeys.length <= 1 && oldKeys.length === newKeys.length && oldKeys.every((k, i) => k === newKeys[i])) {
+  // Only bypass entry partitioning when neither slice contains an entry header (pure
+  // partial-entry or non-entry slice), so leading partial-entry text before a single
+  // entry header (e.g. tail of `a` followed by `@article{b,...}`) is always partitioned.
+  if (!oldKeys.length && !newKeys.length) {
     const sub = bibTokenEdits(oldSlice, newSlice);
     return sub.map(([t, a, b, x, y]): Op => [t, oldBase + a, oldBase + b, newBase + x, newBase + y]);
   }
-  if (!oldKeys.length && !newKeys.length) return null;
   const oldOff = lineOffsets(oldSlice), newOff = lineOffsets(newSlice);
   const spansOf = (entries: { key: string; start: number; end: number }[], offsets: number[], text: string) => {
     const out: { key: string; start: number; end: number }[] = [];

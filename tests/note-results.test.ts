@@ -3556,4 +3556,82 @@ test('Pass 17 regressions: multi-hunk bib refinement, @string macros, and unchan
     [],
     'inserting entry c between partial-entry a and entry b must not credit unchanged title={Original}',
   );
+
+  // Pass 25 Finding 1: `@string` macro dependencies must not break whole-file physical entry partitioning
+  // during trailing-comma multiline field reordering.
+  const macroReordBase = '@string{jml = "Journal of ML"}\n@article{a,\n journal=jml,\n volume={1},\n year={2020},\n}\n';
+  const macroReordR1 = '@string{jml = "Journal of ML"}\n@article{a,\n journal=jml,\n year={2021},\n volume={1},\n}\n';
+  const macroReordR2 = '@string{jml = "Journal of ML"}\n@article{a,\n journal=jml,\n volume={1},\n year={2021},\n}\n';
+  const macroReordRound2 = mkBibRound(2, macroReordBase, macroReordR2);
+  const macroReordWorker = declaredLinksFromDiff(1, { 'refs.bib': macroReordR1 }, { 'refs.bib': macroReordR2 })[0]?.edits ?? [];
+  assert.deepEqual(
+    [...matchDeclaredEdits(
+      macroReordWorker,
+      macroReordRound2,
+      new Map([['refs.bib', macroReordR2]]),
+      {
+        baselineFiles: new Map([['refs.bib', macroReordBase]]),
+        turnInputFiles: new Map([['refs.bib', macroReordR1]]),
+        shiftedInputFiles: new Set(['refs.bib']),
+      },
+    )],
+    [],
+    'restoring field order in a @string macro entry with trailing commas must not claim surviving year change',
+  );
+
+  // Pass 25 Finding 2: Moving a field from entry `b` into a partial first entry `a` (whose unchanged
+  // `@article{a,` header falls outside the unit slice) must partition `a`'s tail from `b` so both
+  // worker edits and explicit `year={2021}` match `c001`.
+  const partialMoveBase = '@article{a,\n title={Old}}\n@article{b, title={B}, year={2021}}\n';
+  const partialMoveNext = '@article{a,\n title={Old}, year={2021}}\n@article{b, title={B}}\n';
+  const partialMoveRound = mkBibRound(1, partialMoveBase, partialMoveNext);
+  const partialMoveWorker = declaredLinksFromDiff(1, { 'refs.bib': partialMoveBase }, { 'refs.bib': partialMoveNext })[0]?.edits ?? [];
+  assert.deepEqual(
+    [...matchDeclaredEdits(partialMoveWorker, partialMoveRound, new Map([['refs.bib', partialMoveNext]]))].sort(),
+    partialMoveRound.units.map(u => u.id).sort(),
+    'worker moving year={2021} from entry b into partial first entry a must match c001',
+  );
+  assert.deepEqual(
+    [...matchDeclaredEdits([{ file: 'refs.bib', text: 'year={2021}' }], partialMoveRound, new Map([['refs.bib', partialMoveNext]]))],
+    [partialMoveRound.units[0].id],
+    'explicit year={2021} moved from entry b into partial first entry a must match c001',
+  );
+
+  // Pass 25 Finding 3: Reordering fields alongside multiline values (`journal =\n {Science}` -> `{Nature}`,
+  // and Hayagriva multiline `author:` list) must preserve the changed value in both worker and explicit matches.
+  const mlBibBase = '@article{a,\n title={Old},\n year={2020},\n journal =\n {Science}\n}\n';
+  const mlBibNext = '@article{a,\n year={2020},\n title={Old},\n journal =\n {Nature}\n}\n';
+  const mlBibRound = mkBibRound(1, mlBibBase, mlBibNext);
+  const mlBibWorker = declaredLinksFromDiff(1, { 'refs.bib': mlBibBase }, { 'refs.bib': mlBibNext })[0]?.edits ?? [];
+  assert.ok(mlBibWorker.length >= 1, 'reordered entry with multiline BibTeX value change must emit worker edits');
+  assert.deepEqual(
+    [...matchDeclaredEdits(mlBibWorker, mlBibRound, new Map([['refs.bib', mlBibNext]]))],
+    [mlBibRound.units[0].id],
+    'worker diff for reordered entry with multiline journal value change must match c001',
+  );
+  assert.deepEqual(
+    [...matchDeclaredEdits([{ file: 'refs.bib', text: 'Nature' }], mlBibRound, new Map([['refs.bib', mlBibNext]]))],
+    [mlBibRound.units[0].id],
+    'explicit Nature in reordered entry with multiline journal value change must match c001',
+  );
+  const mlHayBase = 'a:\n  type: article\n  title: Old\n  year: 2020\n  author:\n    - Alice\n';
+  const mlHayNext = 'a:\n  type: article\n  year: 2020\n  title: Old\n  author:\n    - Bob\n';
+  const mlHayRepo = {
+    changedFiles: () => ['refs.yml'],
+    blobs: (rev: string) => ({ 'refs.yml': Buffer.from(rev === 'old' ? mlHayBase : mlHayNext) }),
+  } as unknown as Parameters<typeof diffUnits>[0];
+  const mlHayUnits = diffUnits(mlHayRepo, 'old', 'new');
+  const mlHayRound: NoteRound = { round: 1, before: 'hb1', after: 'ha1', units: mlHayUnits, sections: [], loose: mlHayUnits.map(u => ({ kind: 'change', units: [u.id] })) };
+  const mlHayWorker = declaredLinksFromDiff(1, { 'refs.yml': mlHayBase }, { 'refs.yml': mlHayNext })[0]?.edits ?? [];
+  assert.ok(mlHayWorker.length >= 1, 'reordered Hayagriva entry with multiline author list change must emit worker edits');
+  assert.deepEqual(
+    [...matchDeclaredEdits(mlHayWorker, mlHayRound, new Map([['refs.yml', mlHayNext]]))],
+    [mlHayUnits[0].id],
+    'worker diff for reordered Hayagriva entry with multiline author list change must match c001',
+  );
+  assert.deepEqual(
+    [...matchDeclaredEdits([{ file: 'refs.yml', text: 'Bob' }], mlHayRound, new Map([['refs.yml', mlHayNext]]))],
+    [mlHayUnits[0].id],
+    'explicit Bob in reordered Hayagriva entry with multiline author list change must match c001',
+  );
 });
