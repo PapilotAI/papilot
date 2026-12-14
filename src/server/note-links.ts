@@ -555,26 +555,58 @@ function unmatchedTextItems(oldItems: TextRangeItem[], newItems: TextRangeItem[]
     for (const [g, oIdx] of oldGroups) {
       const nIdx = newGroups.get(g);
       if (!nIdx?.length) continue;
+      const eqPairs: [number, number][] = [];
       for (const [tag, i1, i2, j1] of opcodes(oIdx.map(i => oldItems[i].text), nIdx.map(j => newItems[j].text))) {
         if (tag !== 'equal') continue;
-        for (let k = 0; k < i2 - i1; k++) {
-          usedOld[oIdx[i1 + k]] = 1;
-          usedNew[nIdx[j1 + k]] = 1;
+        for (let k = 0; k < i2 - i1; k++) eqPairs.push([i1 + k, j1 + k]);
+      }
+      // Break arbitrary LCS ties toward the closest local position (preserving monotonicity)
+      // so duplicate comments surrounding a changed item align to their own position.
+      for (let p = 0; p < eqPairs.length; p++) {
+        const [ri, rj] = eqPairs[p];
+        const minJ = p > 0 ? eqPairs[p - 1][1] + 1 : 0;
+        const maxJ = p + 1 < eqPairs.length ? eqPairs[p + 1][1] - 1 : nIdx.length - 1;
+        const text = oldItems[oIdx[ri]].text;
+        let bestJ = rj;
+        let bestDist = Math.abs(ri - rj);
+        for (let cand = minJ; cand <= maxJ; cand++) {
+          if (newItems[nIdx[cand]].text !== text) continue;
+          const dist = Math.abs(ri - cand);
+          if (dist < bestDist) {
+            bestDist = dist;
+            bestJ = cand;
+          }
         }
+        eqPairs[p][1] = bestJ;
+      }
+      for (const [ri, rj] of eqPairs) {
+        usedOld[oIdx[ri]] = 1;
+        usedNew[nIdx[rj]] = 1;
       }
       const buckets = new Map<string, number[]>();
-      for (const j of nIdx) {
-        if (usedNew[j]) continue;
-        const list = buckets.get(newItems[j].text) ?? [];
-        list.push(j);
-        buckets.set(newItems[j].text, list);
+      for (let posJ = 0; posJ < nIdx.length; posJ++) {
+        if (usedNew[nIdx[posJ]]) continue;
+        const text = newItems[nIdx[posJ]].text;
+        const list = buckets.get(text) ?? [];
+        list.push(posJ);
+        buckets.set(text, list);
       }
-      for (const i of oIdx) {
-        if (usedOld[i]) continue;
-        const bucket = buckets.get(oldItems[i].text);
+      for (let posI = 0; posI < oIdx.length; posI++) {
+        if (usedOld[oIdx[posI]]) continue;
+        const bucket = buckets.get(oldItems[oIdx[posI]].text);
         if (bucket?.length) {
-          usedOld[i] = 1;
-          usedNew[bucket.shift()!] = 1;
+          let bestIdx = 0;
+          let bestDist = Math.abs(posI - bucket[0]);
+          for (let b = 1; b < bucket.length; b++) {
+            const dist = Math.abs(posI - bucket[b]);
+            if (dist < bestDist) {
+              bestDist = dist;
+              bestIdx = b;
+            }
+          }
+          const [pickedPosJ] = bucket.splice(bestIdx, 1);
+          usedOld[oIdx[posI]] = 1;
+          usedNew[nIdx[pickedPosJ]] = 1;
         }
       }
     }
@@ -843,9 +875,50 @@ export function refineBibReplaceOp(file: string, oldSlice: string, newSlice: str
     }
     return outSpans;
   };
-  const oldSpans = spansOf(oldEntries, oldOff, oldSlice);
-  const newSpans = spansOf(newEntries, newOff, newSlice);
-  if (!oldSpans || !newSpans) return null;
+  const rawOldSpans = spansOf(oldEntries, oldOff, oldSlice);
+  const rawNewSpans = spansOf(newEntries, newOff, newSlice);
+  if (!rawOldSpans || !rawNewSpans) return null;
+  // Promote named `@string{name=...}` directives in `.bib` gaps into keyed spans
+  // (`\0string:<name>`) so edited macros preserve stable identity and separate surrounding
+  // comments cleanly, even when macro values change in the same turn.
+  const withStringSpans = (text: string, spans: { key: string; start: number; end: number }[]) => {
+    if (!isBibFile) return spans;
+    const merged: { key: string; start: number; end: number }[] = [];
+    const scanStrings = (lo: number, hi: number) => {
+      let pos = lo;
+      while (pos < hi) {
+        const sign = text.indexOf('@', pos);
+        if (sign < 0 || sign >= hi) break;
+        const lineStart = text.lastIndexOf('\n', sign - 1) + 1;
+        if (text.slice(Math.max(pos, lineStart), sign).includes('%')) {
+          const nl = text.indexOf('\n', sign);
+          pos = nl < 0 || nl >= hi ? hi : nl + 1;
+          continue;
+        }
+        const m = /^@string\s*([{(])/i.exec(text.slice(sign, hi));
+        if (!m) { pos = sign + 1; continue; }
+        const open = m[1];
+        const close = open === '{' ? '}' : ')';
+        const openPos = sign + m[0].length - 1;
+        const end = scanBalancedBibBlock(text, openPos, open, close, hi);
+        const nameMatch = /^\s*([^\s=,{}()"#%]+)\s*=/.exec(text.slice(openPos + 1, end));
+        if (nameMatch) merged.push({ key: `\0string:${nameMatch[1].toLowerCase()}`, start: sign, end });
+        pos = end;
+      }
+    };
+    let pos = 0;
+    for (const sp of spans) {
+      if (sp.start > pos) scanStrings(pos, sp.start);
+      merged.push(sp);
+      pos = sp.end;
+    }
+    if (pos < text.length) scanStrings(pos, text.length);
+    return merged;
+  };
+  const oldSpans = withStringSpans(oldSlice, rawOldSpans);
+  const newSpans = withStringSpans(newSlice, rawNewSpans);
+  const oldSpanKeys = oldSpans.map(s => s.key);
+  const newSpanKeys = newSpans.map(s => s.key);
   const out: Op[] = [];
   const emitSegment = (oa: number, ob: number, na: number, nb: number, refine: boolean) => {
     const oSeg = oldSlice.slice(oa, ob), nSeg = newSlice.slice(na, nb);
@@ -860,11 +933,9 @@ export function refineBibReplaceOp(file: string, oldSlice: string, newSlice: str
       out.push(['replace', oldBase + oa, oldBase + ob, newBase + na, newBase + nb]);
     }
   };
-  // Pair complete entries by key (preferring order-independent matching when entries were
-  // reordered) and diff all non-entry gaps (leading partial-entry prefixes, `@string`/`@comment`/
-  // `@preamble` directives, standalone comments) independently so neighboring entry additions,
-  // deletions, or reorderings never emit spurious edits for unchanged macros or prefixes.
-  const keyOps = opcodes(oldKeys, newKeys);
+  // Pair complete entries and `@string` macros by key (preferring order-independent matching
+  // when blocks were reordered) and diff remaining non-entry gaps independently.
+  const keyOps = opcodes(oldSpanKeys, newSpanKeys);
   const orderedEntryMatches = keyOps.reduce((sum, [tag, i1, i2]) => sum + (tag === 'equal' ? i2 - i1 : 0), 0);
   const newEntryBuckets = new Map<string, typeof newSpans>();
   for (const ne of newSpans) {

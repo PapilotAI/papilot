@@ -4242,6 +4242,45 @@ test('Pass 17 regressions: multi-hunk bib refinement, @string macros, and unchan
       ['c001'],
       ['c001'],
     ],
+    // Pass 37 Finding 1: Named `@string` macros retain stable identity even when their value
+    // changes in the same turn, and LCS tie-breaking prefers local position for duplicate
+    // comments separated by a changed comment or macro.
+    [
+      'bib-changed-string-dup-comment-negative',
+      '% New\n@string{y="Else"}\n% Base\n@article{a,title={Title}}\n',
+      '% Old\n@string{y="Other"}\n% New\n@article{a,title={Title}}\n',
+      '% New\n@string{y="Else"}\n% New\n@article{a,title={Title}}\n',
+      '@string{y="Else"}\n% New\n@article{a,title={Title}}\n',
+      [],
+      [],
+    ],
+    [
+      'bib-changed-string-dup-comment-positive',
+      '% Base\n@string{y="Else"}\n% New\n@article{a,title={Title}}\n',
+      '% Old\n@string{y="Other"}\n% New\n@article{a,title={Title}}\n',
+      '% New\n@string{y="Else"}\n% New\n@article{a,title={Title}}\n',
+      '% New\n@string{y="Else"}\n',
+      ['c001'],
+      ['c001'],
+    ],
+    [
+      'bib-changed-comment-sep-dup-comment-negative',
+      '% New\n% Else\n% Base\n@article{a,title={Title}}\n',
+      '% Old\n% Other\n% New\n@article{a,title={Title}}\n',
+      '% New\n% Else\n% New\n@article{a,title={Title}}\n',
+      '% Else\n% New\n@article{a,title={Title}}\n',
+      [],
+      [],
+    ],
+    [
+      'bib-changed-comment-sep-dup-comment-positive',
+      '% Base\n% Else\n% New\n@article{a,title={Title}}\n',
+      '% Old\n% Other\n% New\n@article{a,title={Title}}\n',
+      '% New\n% Else\n% New\n@article{a,title={Title}}\n',
+      '% New\n% Else\n',
+      ['c001'],
+      ['c001'],
+    ],
   ] as const) {
     const file = 'refs.bib';
     const repo = {
