@@ -3403,4 +3403,63 @@ test('Pass 17 regressions: multi-hunk bib refinement, @string macros, and unchan
     [],
     'unchanged header beside a partially overlapping multiline appended entry must not claim c001',
   );
+
+  // Pass 22 Finding 1: Reordering / shifting bibliography fields (`year={2020}, volume={1}` ->
+  // `title={Draft}, year={2021}` -> `year={2021}, volume={1}`) must align shared field `year={2021}`
+  // instead of pairing `Draft` with `2021`, for both single-line and multiline entries.
+  for (const [layout, bText, r1Text, r2Text] of [
+    [
+      'single-line',
+      '@article{a, year={2020}, volume={1}}\n',
+      '@article{a, title={Draft}, year={2021}}\n',
+      '@article{a, year={2021}, volume={1}}\n',
+    ],
+    [
+      'multiline',
+      '@article{a,\n year={2020},\n volume={1}\n}\n',
+      '@article{a,\n title={Draft},\n year={2021}\n}\n',
+      '@article{a,\n year={2021},\n volume={1}\n}\n',
+    ],
+  ] as const) {
+    const round2 = mkBibRound(2, bText, r2Text);
+    const worker = declaredLinksFromDiff(1, { 'refs.bib': r1Text }, { 'refs.bib': r2Text })[0]?.edits ?? [];
+    const turnCtx = {
+      baselineFiles: new Map([['refs.bib', bText]]),
+      turnInputFiles: new Map([['refs.bib', r1Text]]),
+      shiftedInputFiles: new Set(['refs.bib']),
+    };
+    assert.deepEqual(
+      [...matchDeclaredEdits(worker, round2, new Map([['refs.bib', r2Text]]), turnCtx)],
+      [],
+      `${layout} worker diff removing Draft and restoring volume around shifted year={2021} must not claim c001`,
+    );
+  }
+
+  // Pass 22 Finding 2: Partial-entry replacement hunk where entry `a`'s header line is unchanged
+  // outside the hunk and entry `b` is appended on `a`'s closing line must refine `a`'s tail so
+  // unchanged `title={Original}` (or restored `title={Original}`) cannot claim `c001`.
+  const partialTailBase = '@article{a,\n title={Original}, year={2020}}\n';
+  const partialTailR1 = '@article{a,\n title={Draft}, year={2020}}\n';
+  const partialTailR2 = '@article{a,\n title={Original}, year={2020}} @article{b,\n year={2022}}\n';
+  const partialTailRound = mkBibRound(1, partialTailBase, partialTailR2);
+  assert.deepEqual(
+    [...matchDeclaredEdits([{ file: 'refs.bib', text: 'title={Original}' }], partialTailRound, new Map([['refs.bib', partialTailR2]]))],
+    [],
+    'unchanged field in a partial-entry hunk beside appended entry b must not claim c001',
+  );
+  const partialTailWorker = declaredLinksFromDiff(1, { 'refs.bib': partialTailR1 }, { 'refs.bib': '@article{a,\n title={Original}, year={2020}}\n' })[0]?.edits ?? [];
+  assert.deepEqual(
+    [...matchDeclaredEdits(
+      partialTailWorker,
+      partialTailRound,
+      new Map([['refs.bib', partialTailR2]]),
+      {
+        baselineFiles: new Map([['refs.bib', partialTailBase]]),
+        turnInputFiles: new Map([['refs.bib', partialTailR1]]),
+        shiftedInputFiles: new Set(['refs.bib']),
+      },
+    )],
+    [],
+    'restored title in a partial-entry hunk beside appended entry b must not claim c001',
+  );
 });

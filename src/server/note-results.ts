@@ -7,6 +7,7 @@ import { entrySpans, isHayagrivaText, parseBibliography, type BibEntry } from '.
 import { opcodes } from '../../engine/src/core/diff.ts';
 import { textEdits } from '../../engine/src/core/text-edits.ts';
 import { taskRoute, type ReviewClient } from './review.ts';
+import { bibTokenEdits } from './note-links.ts';
 import type { Op } from '../../engine/src/types.ts';
 
 const execFileAsync = promisify(execFile);
@@ -52,7 +53,7 @@ function refineBibReplaceOp(file: string, oldSlice: string, newSlice: string, ol
     const sub = bibTokenEdits(oldSlice, newSlice);
     return sub.length ? sub.map(([t, a, b, x, y]): Op => [t, oldBase + a, oldBase + b, newBase + x, newBase + y]) : null;
   }
-  if (!oldKeys.length || !newKeys.length) return null;
+  if (!oldKeys.length && !newKeys.length) return null;
   const oldOff = lineOffsetsOf(oldSlice), newOff = lineOffsetsOf(newSlice);
   const spansOf = (entries: BibEntrySpan[], offsets: number[], text: string) => {
     const out: { key: string; start: number; end: number }[] = [];
@@ -75,7 +76,16 @@ function refineBibReplaceOp(file: string, oldSlice: string, newSlice: string, ol
           out.push(ranges[k]);
         }
       } else {
-        const start = offsets[e.start], end = offsets[e.end];
+        let start = offsets[e.start];
+        const end = offsets[e.end];
+        // A partial-entry line followed by an appended `@entry{...}` on the same physical
+        // line (e.g. ` title={Original}, year={2020}} @article{b,\n year={2022}}`) has
+        // `e.start === 0` even though `@article{b` begins partway through line 0.
+        if (/\.bib$/i.test(file)) {
+          const lineRanges = sameLineBibEntryRanges(text, start, end);
+          const exact = lineRanges.find(item => item.key === e.key);
+          if (exact) start = exact.start;
+        }
         if (out.length && start < out.at(-1)!.end) return null;
         out.push({ key: e.key, start, end });
       }
@@ -100,6 +110,19 @@ function refineBibReplaceOp(file: string, oldSlice: string, newSlice: string, ol
       out.push(['replace', oldBase + oa, oldBase + ob, newBase + na, newBase + nb]);
     }
   };
+  // Handle partial-entry hunks where one side has no `@entry` header (because the entry's
+  // header line was unchanged outside the hunk) and the other side appends/removes an entry
+  // starting partway through that line.
+  if (!oldSpans.length && newSpans.length) {
+    emitSegment(0, oldSlice.length, 0, newSpans[0].start, true);
+    emitSegment(oldSlice.length, oldSlice.length, newSpans[0].start, newSlice.length, false);
+    return out.length ? out : null;
+  }
+  if (oldSpans.length && !newSpans.length) {
+    emitSegment(0, oldSpans[0].start, 0, newSlice.length, true);
+    emitSegment(oldSpans[0].start, oldSlice.length, newSlice.length, newSlice.length, false);
+    return out.length ? out : null;
+  }
   let oPos = 0, nPos = 0;
   for (const [tag, i1, i2, j1, j2] of opcodes(oldKeys, newKeys)) {
     if (tag === 'equal') {
@@ -182,31 +205,6 @@ function bibParsedByKey(file: string, text: string): Map<string, BibEntry[]> {
   bibParsedCache.push({ file, text, byKey });
   if (bibParsedCache.length > 16) bibParsedCache.shift();
   return byKey;
-}
-
-/** Word/punctuation token diff for bibliography lines (unlike `textEdits`, does not
- *  collapse braced BibTeX entries into a single atomic token). */
-function bibTokenEdits(oldText: string, newText: string): Op[] {
-  const tokenize = (text: string) => text.match(/[\p{L}\p{N}_]+|[^\p{L}\p{N}_]/gu) ?? [];
-  const left = tokenize(oldText), right = tokenize(newText);
-  const offsets = (tokens: string[]) => {
-    const out = [0];
-    for (const tok of tokens) out.push(out.at(-1)! + tok.length);
-    return out;
-  };
-  const l = offsets(left), r = offsets(right);
-  let p = 0;
-  const minLen = Math.min(left.length, right.length);
-  while (p < minLen && left[p] === right[p]) p++;
-  let s = 0;
-  while (s < minLen - p && left[left.length - 1 - s] === right[right.length - 1 - s]) s++;
-  if (p + s < minLen) s = 0;
-  const midL = left.slice(p, left.length - s);
-  const midR = right.slice(p, right.length - s);
-  if (!midL.length && !midR.length) return [];
-  return opcodes(midL, midR)
-    .filter(([tag]) => tag !== 'equal')
-    .map(([tag, i, j, x, y]): Op => [tag, l[p + i], l[p + j], r[p + x], r[p + y]]);
 }
 
 function unitOldLineSpan(unit: NoteUnit): [number, number] | null {

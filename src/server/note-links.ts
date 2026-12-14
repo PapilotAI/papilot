@@ -246,7 +246,7 @@ export function declaredLinksFromOptions(options: PreparedNoteOptions[] | undefi
   return mergeDeclaredNoteLinks(links);
 }
 
-function bibTokenEdits(prev: string, next: string): Op[] {
+function wordPunctEdits(prev: string, next: string): Op[] {
   const tokenize = (s: string) => s.match(/[\p{L}\p{N}_]+|[^\p{L}\p{N}_]/gu) ?? [];
   const left = tokenize(prev), right = tokenize(next);
   const offsets = (tokens: string[]) => {
@@ -267,6 +267,160 @@ function bibTokenEdits(prev: string, next: string): Op[] {
   return opcodes(midL, midR)
     .filter(([tag]) => tag !== 'equal')
     .map(([tag, i, j, x, y]): Op => [tag, l[p + i], l[p + j], r[p + x], r[p + y]]);
+}
+
+type BibChunk = { text: string; start: number; end: number; field?: string };
+
+/** Split a bibliography slice into balanced field-assignment chunks (`name={...}`,
+ *  `name="...""`, `name=macro`, or Hayagriva `name: value`) separated from punctuation
+ *  and whitespace so LCS never aligns punctuation across different fields. */
+function tokenizeBibChunks(text: string): BibChunk[] {
+  const out: BibChunk[] = [];
+  let i = 0;
+  const atFieldBoundary = (pos: number) => {
+    if (pos === 0) return true;
+    let k = pos - 1;
+    while (k >= 0 && (text[k] === ' ' || text[k] === '\t')) k--;
+    return k < 0 || text[k] === '\n' || text[k] === '\r' || text[k] === ',' || text[k] === '{' || text[k] === '(';
+  };
+  const scanBalanced = (pos: number, open: string, close: string): number => {
+    let depth = 0;
+    for (let k = pos; k < text.length; k++) {
+      if (text[k] === open) depth++;
+      else if (text[k] === close && --depth === 0) return k + 1;
+    }
+    return text.length;
+  };
+  const scanQuoted = (pos: number): number => {
+    let depth = 0;
+    for (let k = pos + 1; k < text.length; k++) {
+      if (text[k] === '{') depth++;
+      else if (text[k] === '}' && depth > 0) depth--;
+      else if (text[k] === '"' && depth === 0) return k + 1;
+    }
+    return text.length;
+  };
+  while (i < text.length) {
+    if (/\s/.test(text[i])) {
+      let j = i + 1;
+      while (j < text.length && /\s/.test(text[j]) && text[j] !== '\n' && text[i] !== '\n') j++;
+      out.push({ text: text.slice(i, j), start: i, end: j });
+      i = j;
+      continue;
+    }
+    if (text[i] === '@') {
+      const m = /^@[A-Za-z]+\s*[{(]\s*[^,\s})]*/.exec(text.slice(i));
+      if (m) {
+        out.push({ text: m[0], start: i, end: i + m[0].length });
+        i += m[0].length;
+        continue;
+      }
+    }
+    if (atFieldBoundary(i)) {
+      const bibMatch = /^([A-Za-z][A-Za-z0-9_-]*)([ \t]*=[ \t]*)/.exec(text.slice(i));
+      if (bibMatch) {
+        let j = i + bibMatch[0].length;
+        while (j < text.length) {
+          while (j < text.length && (text[j] === ' ' || text[j] === '\t')) j++;
+          if (j >= text.length) break;
+          if (text[j] === '{') j = scanBalanced(j, '{', '}');
+          else if (text[j] === '"') j = scanQuoted(j);
+          else {
+            const word = /^[^\s=,{}()"#%]+/.exec(text.slice(j));
+            if (!word) break;
+            j += word[0].length;
+          }
+          let k = j;
+          while (k < text.length && (text[k] === ' ' || text[k] === '\t')) k++;
+          if (text[k] === '#') { j = k + 1; continue; }
+          break;
+        }
+        if (j > i + bibMatch[0].length) {
+          out.push({ text: text.slice(i, j), start: i, end: j, field: bibMatch[1].toLowerCase() });
+          i = j;
+          continue;
+        }
+      }
+      const yamlMatch = /^([A-Za-z][A-Za-z0-9_-]*)(:[ \t]+)/.exec(text.slice(i));
+      if (yamlMatch) {
+        let j = i + yamlMatch[0].length;
+        if (text[j] === '{') j = scanBalanced(j, '{', '}');
+        else if (text[j] === '[') j = scanBalanced(j, '[', ']');
+        else if (text[j] === '"') j = scanQuoted(j);
+        else {
+          while (j < text.length && text[j] !== ',' && text[j] !== '}' && text[j] !== '\n' && text[j] !== '\r') j++;
+          while (j > i + yamlMatch[0].length && (text[j - 1] === ' ' || text[j - 1] === '\t')) j--;
+        }
+        if (j > i + yamlMatch[0].length) {
+          out.push({ text: text.slice(i, j), start: i, end: j, field: yamlMatch[1].toLowerCase() });
+          i = j;
+          continue;
+        }
+      }
+    }
+    const tok = /^[\p{L}\p{N}_]+|^[^\p{L}\p{N}_\s]/u.exec(text.slice(i));
+    const len = tok ? tok[0].length : 1;
+    out.push({ text: text.slice(i, i + len), start: i, end: i + len });
+    i += len;
+  }
+  return out;
+}
+
+/** Field-aware token diff for bibliography text: pairs shared fields by name FIRST
+ *  (before punctuation/whitespace tokens can outvote a field in LCS) and refines each
+ *  matched field value independently. */
+export function bibTokenEdits(prev: string, next: string): Op[] {
+  if (prev === next) return [];
+  const left = tokenizeBibChunks(prev), right = tokenizeBibChunks(next);
+  const lFields = left.filter(c => c.field), rFields = right.filter(c => c.field);
+  if (!lFields.length || !rFields.length) return wordPunctEdits(prev, next);
+  const pairs: [BibChunk, BibChunk][] = [];
+  for (const [ftag, fi1, fi2, fj1] of opcodes(lFields.map(c => c.field!), rFields.map(c => c.field!))) {
+    if (ftag !== 'equal') continue;
+    for (let k = 0; k < fi2 - fi1; k++) pairs.push([lFields[fi1 + k], rFields[fj1 + k]]);
+  }
+  if (!pairs.length) return wordPunctEdits(prev, next);
+  const out: Op[] = [];
+  const emitSegment = (la: number, lb: number, ra: number, rb: number, insideField: boolean) => {
+    const oSeg = prev.slice(la, lb), nSeg = next.slice(ra, rb);
+    if (oSeg === nSeg) return;
+    if (!oSeg) { out.push(['insert', la, lb, ra, rb]); return; }
+    if (!nSeg) { out.push(['delete', la, lb, ra, rb]); return; }
+    if (insideField) {
+      for (const [t, sa, sb, sx, sy] of wordPunctEdits(oSeg, nSeg)) {
+        out.push([t, la + sa, la + sb, ra + sx, ra + sy]);
+      }
+      return;
+    }
+    const lHasField = lFields.some(f => f.start >= la && f.end <= lb);
+    const rHasField = rFields.some(f => f.start >= ra && f.end <= rb);
+    if (lHasField && rHasField) {
+      // Disjoint unmatched fields on both sides (e.g. title replaced by volume):
+      // trim only non-word leading/trailing punctuation so unrelated fields never cross-align.
+      let p = 0;
+      const maxP = Math.min(oSeg.length, nSeg.length);
+      while (p < maxP && oSeg[p] === nSeg[p] && !/[\p{L}\p{N}_]/u.test(oSeg[p])) p++;
+      let s = 0;
+      const maxS = Math.min(oSeg.length - p, nSeg.length - p);
+      while (s < maxS && oSeg[oSeg.length - 1 - s] === nSeg[nSeg.length - 1 - s] && !/[\p{L}\p{N}_]/u.test(oSeg[oSeg.length - 1 - s])) s++;
+      if (la + p < lb - s || ra + p < rb - s) {
+        out.push(['replace', la + p, lb - s, ra + p, rb - s]);
+      }
+      return;
+    }
+    for (const [t, sa, sb, sx, sy] of wordPunctEdits(oSeg, nSeg)) {
+      out.push([t, la + sa, la + sb, ra + sx, ra + sy]);
+    }
+  };
+  let lp = 0, rp = 0;
+  for (const [lf, rf] of pairs) {
+    emitSegment(lp, lf.start, rp, rf.start, false);
+    emitSegment(lf.start, lf.end, rf.start, rf.end, true);
+    lp = lf.end;
+    rp = rf.end;
+  }
+  emitSegment(lp, prev.length, rp, next.length, false);
+  return out;
 }
 
 function lineEdits(prev: string, next: string): Op[] {
