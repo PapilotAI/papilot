@@ -106,7 +106,7 @@ export function NoteResultsProvider({ task, items, read, optionsRequest, preview
   const [preview, setPreview] = useState<Preview>(null);
   // The decision just saved, to move on from once confirmed.
   const [advance, setAdvance] = useState<Advance | null>(null);
-  const sequence = useRef(0), actions = useRef({ read, openReview, openChat }); actions.current = { read, openReview, openChat };
+  const sequence = useRef(0), focusSequence = useRef(0), actions = useRef({ read, openReview, openChat }); actions.current = { read, openReview, openChat };
   const signature = items.filter(item => item.type === 'user' && (item.meta?.notes?.length || readNotesInstructions(item.text))).map(item => item.id).join(',');
   const id = task?.id;
   const activeTask = useRef(id); activeTask.current = id;
@@ -133,7 +133,8 @@ export function NoteResultsProvider({ task, items, read, optionsRequest, preview
   };
   const showChange = (key: string, change: NoteChange) => {
     if (id) reviewDraft(id).clearReveal();
-    setPreview(previous => previous?.key === key && previous.round === change.round ? previous : null); setSelected(key); setFocus(previous => ({ key, change, sequence: (previous?.sequence || 0) + 1, historical: change.round !== task?.review?.round })); actions.current.openReview();
+    const nextSequence = ++focusSequence.current;
+    setPreview(previous => previous?.key === key && previous.round === change.round ? previous : null); setSelected(key); setFocus({ key, change, sequence: nextSequence, historical: change.round !== task?.review?.round }); actions.current.openReview();
   };
   const focusNote = (key: string) => {
     const note = notes.find(note => note.key === key);
@@ -143,7 +144,7 @@ export function NoteResultsProvider({ task, items, read, optionsRequest, preview
   useEffect(() => {
     if (!focus) return;
     const note = notes.find(note => note.key === focus.key);
-    if (note?.changes[0] && note.changes[0].round !== focus.change.round) setFocus({ ...focus, change: note.changes[0], sequence: focus.sequence + 1, historical: note.changes[0].round !== task?.review?.round });
+    if (note?.changes[0] && note.changes[0].round !== focus.change.round) setFocus({ ...focus, change: note.changes[0], sequence: ++focusSequence.current, historical: note.changes[0].round !== task?.review?.round });
   }, [notes]);
   useEffect(() => {
     if (!advance) return;
@@ -327,7 +328,51 @@ export function InlineNoteBar({ note }: { note: NoteResult }) {
     links.setPreview(previous => previous?.key === note.key ? null : previous);
   }, [note.key, links.setPreview]);
 
-  useEffect(() => { if (editor) commentInput.current?.focus(); }, [editor]);
+  const editing = feedback.notes.find(item => item.id === editor);
+  const editorVisible = Boolean(editing && data && multiple);
+  const editorRef = useRef<string | null>(null);
+  editorRef.current = editing?.id ?? null;
+  const discardEmptyDraft = useCallback(() => {
+    const currentId = editorRef.current;
+    if (!currentId) return;
+    const existing = draft.getSnapshot().notes.find(item => item.id === currentId);
+    if (existing && !existing.comment.trim()) draft.remove(currentId);
+  }, [draft]);
+  const closeEditor = useCallback(() => {
+    discardEmptyDraft();
+    setEditor(null);
+    const root = container.current;
+    const target = root?.querySelector<HTMLElement>('.papilot-inline-tab[aria-selected="true"]')
+      ?? root?.querySelector<HTMLElement>('.papilot-inline-tab')
+      ?? root?.closest<HTMLElement>('.compare-spot')?.querySelector<HTMLElement>('.compare-bar');
+    target?.focus({ preventScroll: true });
+  }, [discardEmptyDraft]);
+
+  useEffect(() => {
+    if (editor && !editing) setEditor(null);
+  }, [editor, editing]);
+
+  useEffect(() => () => discardEmptyDraft(), [discardEmptyDraft]);
+
+  useEffect(() => {
+    if (!editorVisible) return;
+    commentInput.current?.focus();
+    const owner = container.current?.ownerDocument;
+    if (!owner) return;
+    const onEscape = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape' || event.isComposing) return;
+      if (owner.querySelector('dialog[open], .help-backdrop, .composer')) return;
+      const OwnerElement = owner.defaultView?.Element ?? Element;
+      const target = event.target instanceof OwnerElement ? event.target : null;
+      const root = container.current;
+      if (target && root && !root.contains(target) && target.closest('input, textarea, select, [contenteditable], .papilot-inline-comment')) return;
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      closeEditor();
+    };
+    owner.addEventListener('keydown', onEscape, true);
+    return () => owner.removeEventListener('keydown', onEscape, true);
+  }, [editorVisible, editing?.id, closeEditor]);
 
   useEffect(() => {
     const sequence = ++previewSequence.current;
@@ -358,7 +403,8 @@ export function InlineNoteBar({ note }: { note: NoteResult }) {
 
   const locked = data?.locked || (note.changes.some(change => change.state !== 'pending') ? 'This note includes a reviewed change. Undo that decision before replacing it.' : task && (task.status !== 'reviewing' || task.pendingReview) ? 'Wait for the current task and review actions to finish.' : '');
   const choose = (option: string) => {
-    if (!data || applying) return;
+    if (!data || applying || option === selected) return;
+    discardEmptyDraft();
     setSelected(option); setEditor(null); requestId.current = null; setError('');
     browserStorage.setItem(storageKey, JSON.stringify({ round: data.round, option }));
   };
@@ -393,10 +439,9 @@ export function InlineNoteBar({ note }: { note: NoteResult }) {
     option: { note: note.key, id: option.id, label: label(option.id, option.label), kind: 'comment' },
   }, false);
   const comment = (option: NoteOption) => {
-    if (!locked) choose(option.id);
+    if (!locked && selected !== option.id) choose(option.id);
     setEditor(optionFeedback(option.id, 'comment')?.id || addFeedback(option) || null);
   };
-  const editing = feedback.notes.find(item => item.id === editor);
   const active = data?.options.find(option => option.id === selected);
   // Route the card header's single ✓ / ✕ / 💬 buttons directly to the active
   // alternative option so there is never a duplicate row of decision buttons.
@@ -472,8 +517,8 @@ export function InlineNoteBar({ note }: { note: NoteResult }) {
         {hasRigorCaution && <span className="papilot-inline-caution">{t('Rigor caution')}</span>}
         {active?.reason && <span className="papilot-inline-reason">{active.reason}</span>}
         {editing && <div className="papilot-inline-comment">
-          <textarea ref={commentInput} rows={2} aria-label={t('Comment on {label}', { label: editing.option!.label })} placeholder={t('What should change here?')} value={editing.comment} readOnly={feedback.busy} onChange={event => draft.edit(editing.id, event.target.value)} onKeyDown={event => { event.stopPropagation(); if (event.key === 'Escape') setEditor(null); }}/>
-          <button type="button" className="papilot-inline-close" aria-label={t('Close comment')} title={t('Close comment')} onClick={() => setEditor(null)}><Icon name="close" size={14}/></button>
+          <textarea ref={commentInput} rows={2} aria-label={t('Comment on {label}', { label: editing.option!.label })} placeholder={t('What should change here?')} value={editing.comment} readOnly={feedback.busy} onChange={event => draft.edit(editing.id, event.target.value)} onKeyDown={event => { if (event.currentTarget.ownerDocument.querySelector('dialog[open], .help-backdrop, .composer')) return; event.stopPropagation(); if (event.key === 'Escape' && !event.nativeEvent.isComposing) { event.preventDefault(); closeEditor(); } }}/>
+          <button type="button" className="papilot-inline-close" aria-label={t('Close comment')} title={t('Close comment')} onClick={closeEditor}><Icon name="close" size={14}/></button>
         </div>}
         {locked && !saving && previewingAlt && <span className="papilot-inline-hint">{optionLockText(locked)}</span>}
       </div>}

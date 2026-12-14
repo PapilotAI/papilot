@@ -141,7 +141,7 @@ export function taskFinished(task: Task) {
 // or the published round. Older runs omit it. model is the one the turn started
 // with; usage records keep it when the task's model changes during the turn.
 // startedAt: when Papilot sent the run to its agent; a run cancelled while queued has none.
-export interface Run { workflowAudit?: { fingerprint: string; report: string; files: string[] }; id: string; attemptId?: string; taskId: string; requestKey: string; prompt: string; reviewRequestOnly?: true; model?: string | null; attachments?: Attachment[]; feedbackCursor?: number; status: 'queued' | 'running' | 'completed' | 'failed' | 'interrupted' | 'uncertain'; createdAt: number; startedAt?: number; finishedAt: number | null; reviewRound?: number | null; noteRounds?: Record<number, number>; noteOptionsRequested?: boolean; noteOptions?: PreparedNoteOptions[] }
+export interface Run { workflowAudit?: { fingerprint: string; report: string; files: string[] }; id: string; attemptId?: string; taskId: string; requestKey: string; prompt: string; reviewRequestOnly?: true; model?: string | null; attachments?: Attachment[]; feedbackCursor?: number; status: 'queued' | 'running' | 'completed' | 'failed' | 'interrupted' | 'uncertain'; createdAt: number; startedAt?: number; finishedAt: number | null; reviewRound?: number | null; noteRounds?: Record<number, number>; noteOptionsRequested?: boolean; noteOptions?: PreparedNoteOptions[]; noteLinksRequested?: boolean; noteLinks?: DeclaredNoteLink[] }
 /** One part of what fills the context window; ids are named in the web app. */
 export interface ContextPart { id: string; tokens: number }
 /** breakdown: the parts, when the agent can tell them apart, adding up to the window. */
@@ -180,7 +180,7 @@ export interface NoteAnchor { sources: { file: string; lines: [number, number] }
 // paper: where a note made in the task's PDF reader was, so its page can be
 // shown to the agent; context: what the agent is told beyond its location.
 export interface NoteSummary { group?: NoteGroup; kind?: MarkKind; stamp?: string; where: string; quote: string; comment: string; id?: string; anchor?: NoteAnchor; context?: string[]; paper?: { page: number; rects: [number, number, number, number][]; round?: number; key?: string; build?: string } }
-export interface NoteChange { round: number; stop: number; units: string[]; state: 'pending' | 'accepted' | 'rejected' | 'commented' | 'mixed'; match: 'source' | 'quote' }
+export interface NoteChange { round: number; stop: number; units: string[]; state: 'pending' | 'accepted' | 'rejected' | 'commented' | 'mixed'; match: 'source' | 'quote' | 'agent' }
 export interface NoteReturnState { returned: boolean; undoReturnAt?: number }
 export interface RemovedNoteReturn { id: string; projectId: string; createdAt: number; originalId: string }
 export interface NoteReturnReceipt extends NoteReturnState { key: string; annotation?: Annotation; removed?: RemovedNoteReturn; moved?: boolean }
@@ -202,6 +202,9 @@ export const noteAlternativeRange = (value: unknown): NoteAlternativeRange => ty
 export const MAX_NOTE_ALTERNATIVES = 6;
 // Prepared by the editing agent or collaboration race in the same turn, before review-unit IDs exist.
 export interface PreparedNoteOptions { note: number; current: { label: string; reason: string; meta?: NoteOptionMeta }; options: { label: string; reason: string; meta?: NoteOptionMeta; edits: { file: string; find: string; replace: string }[] }[] }
+// Declared by the editing agent (or collaboration worker) in the same turn to link edits to numbered notes.
+export interface DeclaredNoteLinkEdit { file: string; text?: string; removed?: string; textSpan?: [number, number]; removedSpan?: [number, number]; oldRange?: [number, number]; baseHash?: string }
+export interface DeclaredNoteLink { note: number; edits: DeclaredNoteLinkEdit[] }
 export interface NoteOptions { noteReturn?: NoteReturnState & { annotation?: Annotation; moved?: boolean }; before?: Record<string, string>; round: number; key: string; options: NoteOption[]; selected?: string; locked?: string; comparisonKey?: string }
 export interface CollaborationDispatchWorker {
   itemId: string;

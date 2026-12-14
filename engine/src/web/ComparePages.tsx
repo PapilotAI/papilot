@@ -147,7 +147,9 @@ export function ComparePages({ active, restorePlace = true, before, after, resou
     // Escape first closes what is open over the review: a dialog, the help
     // or a comment being written.
     const escape = (event: KeyboardEvent) => {
-      if (event.key === "Escape" && !event.defaultPrevented && !document.querySelector("dialog[open], .help-backdrop, .composer")) deselect();
+      const target = event.target as HTMLElement | null;
+      if (target?.isContentEditable || target?.closest("input, textarea, select, .papilot-inline-comment")) return;
+      if (event.key === "Escape" && !event.defaultPrevented && !document.querySelector("dialog[open], .help-backdrop, .composer, .papilot-inline-comment")) deselect();
     };
     document.addEventListener("pointerdown", outside);
     document.addEventListener("keydown", escape);
@@ -225,13 +227,13 @@ export function ComparePages({ active, restorePlace = true, before, after, resou
   // column, so nothing covers the pages.
   const gutter = (b: number | null, a: number | null) => (
     <div className="compare-gutter">
-      {changes.flatMap(({ index }) => {
+      {changes.flatMap(({ index, block }) => {
         const span = barSpan(index, b, a, oldLines, newLines);
         if (!span) return [];
         const { top, bottom } = span,
           open = panel === index && index === shown;
         return [
-          <div key={index} className={`compare-spot${index === shown ? " current" : ""}`} data-stop={index} data-state={states(index)}
+          <div key={index} className={`compare-spot${index === shown ? " current" : ""}`} data-stop={index} data-units={block.units.join(" ")} data-state={states(index)}
             style={{ top: `${top * 100}%`, height: `${(bottom - top) * 100}%` }}>
             <button type="button" className="compare-bar" aria-label={t("Change {n}", { n: index + 1 })} aria-current={index === shown || undefined}
               aria-expanded={open} onClick={() => open ? deselect() : choose(index)}>

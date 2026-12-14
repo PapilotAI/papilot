@@ -376,7 +376,7 @@ export function ReviewApp({
   const [compareUnavailable, setCompareUnavailable] = useState(false);
   // Side by side, the author may deselect every change.
   const nothingSelected = useRef(false);
-  const selectUnitHandler = useRef<(stop: number, unit?: string) => void>(() => {});
+  const selectUnitHandler = useRef<(stop: number, unit?: string, scroll?: boolean) => void>(() => {});
   useEffect(() => {
     const changed = (event: Event) => setNoteFocus((event as CustomEvent).detail || null);
     const groupsChanged = (event: Event) => {
@@ -393,8 +393,8 @@ export function ReviewApp({
       if (transition) { setComposer(null); setConfirm(null); setOpenSource(new Set()); }
     };
     const pickUnit = (event: Event) => {
-      const detail = (event as CustomEvent<{ stop: number; unit?: string }>).detail;
-      if (detail && Number.isInteger(detail.stop)) selectUnitHandler.current(detail.stop, detail.unit);
+      const detail = (event as CustomEvent<{ stop: number; unit?: string; scroll?: boolean }>).detail;
+      if (detail && Number.isInteger(detail.stop)) selectUnitHandler.current(detail.stop, detail.unit, detail.scroll);
     };
     window.addEventListener("papilot:option-preview", preview);
     window.addEventListener("papilot:note-focus", changed);
@@ -1140,12 +1140,17 @@ export function ReviewApp({
         .then((value) => setOptionBlocks((prev) => ({ ...prev, [key]: value })), () => {});
     }
   }, [detail, placed, variants, changes, live, previewing, building]);
-  // Clear stale selectedUnit if its unit disappeared or its block resolved.
+  const fullPaper = Boolean(detail?.pdf) && !detail?.sourceOnly && !detail?.rendering && placeable(placed),
+    paperView = fullPaper && !paperUnavailable,
+    canCompare = paperView && Boolean(detail?.pdfBefore) && !compareUnavailable && !phoneDock && !narrow,
+    compare = canCompare && chosenLayout === "side-by-side";
+  // Clear stale selectedUnit if its unit disappeared, its block resolved, or
+  // side-by-side mode is shown (which has no per-unit chip selector).
   const multiUnitAt = (index: number) => {
     const meta = blockUnitStatic.get(index),
       block = placed[index]?.block,
       stop = stops[index];
-    if (!meta || !block || !stop || block.waiting || focused) return null;
+    if (compare || !meta || !block || !stop || block.waiting || focused) return null;
     const status = stopState(block.units, decisions),
       reviewed = !pendingUnits(stop, decisions).length,
       expanded = browsing || index === linkedChange || block.units.some((id) => again.has(id)),
@@ -1184,16 +1189,20 @@ export function ReviewApp({
     if (!meta || !meta.subUnits.includes(selectedUnit.unit)) {
       setSelectedUnit(null);
     }
-  }, [selectedUnit, blockUnitStatic, stops, decisions, changes, history, linkedChange, mixedPreviews]);
+  }, [selectedUnit, compare, blockUnitStatic, stops, decisions, changes, history, linkedChange, mixedPreviews]);
   const unitActionRefs = useRef({ current, composer, select });
   unitActionRefs.current = { current, composer, select };
-  selectUnitHandler.current = (stop, unit) => {
+  selectUnitHandler.current = (stop, unit, scroll = true) => {
     if (stop < 0 || stop >= stops.length) return;
     reached.current = "pick";
-    select(stop, true);
+    select(stop, scroll);
+    if (!scroll) {
+      returning.current = null;
+      scrollUntil.current = Date.now() + 300;
+    }
     const meta = blockUnitStatic.get(stop);
     const resolved = unit ? (meta?.unitToGroup.get(unit) ?? unit) : undefined;
-    if (resolved && meta?.subUnits.includes(resolved)) {
+    if (!compare && resolved && meta?.subUnits.includes(resolved)) {
       setSelectedUnit({ stop, unit: resolved });
     }
   };
@@ -1596,7 +1605,7 @@ export function ReviewApp({
     };
     window.addEventListener("keydown", listener);
     return () => window.removeEventListener("keydown", listener);
-  }, [state, queued, detail, current, busy, composer, draft, help, confirm, history, shortcuts, noteFocus, noteGroups, selectedUnit, optionPreview]);
+  }, [state, queued, detail, current, busy, composer, draft, help, confirm, history, shortcuts, noteFocus, noteGroups, selectedUnit, optionPreview, compare]);
   function onScroll() {
     if (
       !paper.current ||
@@ -1642,11 +1651,18 @@ export function ReviewApp({
         previewing &&
           optionPreview?.key &&
           units.some((id) => !optionPreview.units?.length || optionPreview.units.includes(id)),
-      );
+      ),
+      optionUnits =
+        optionActive && optionPreview?.units?.length
+          ? [...new Set(optionPreview.units)]
+          : units;
     const renderDecisionButtons = (list: Kind[]) =>
       list.map((kind) => {
         const keys = shortcuts[kind === "unstage" ? "accept" : kind],
-          count = targets(units, kind).length,
+          count =
+            optionActive && optionPreview?.units?.length
+              ? optionUnits.length
+              : targets(units, kind).length,
           rawHostLock = lockOf(state, kind),
           lock = optionActive ? (rawHostLock ? t(rawHostLock) : null) : actionLock(kind),
           optionDisabled = optionActive
@@ -1663,7 +1679,7 @@ export function ReviewApp({
             title={
               lock ||
               [
-                label(kind) + (!focusedUnit && count > 1 && kind !== "comment" ? ` (${count})` : ""),
+                label(kind) + ((!focusedUnit || optionActive) && count > 1 && kind !== "comment" ? ` (${count})` : ""),
                 keys.map(bindingLabel).join(" / "),
               ]
                 .filter(Boolean)
@@ -1689,7 +1705,7 @@ export function ReviewApp({
             }}
           >
             {label(kind)}
-            {!focusedUnit && count > 1 && kind !== "comment" ? ` (${count})` : ""}
+            {(!focusedUnit || optionActive) && count > 1 && kind !== "comment" ? ` (${count})` : ""}
           </button>
         );
       });
@@ -2466,10 +2482,6 @@ export function ReviewApp({
   // not placed again on every render.
   const compareChanges = useMemo(() => placed.map(compareChange),
     [placed, previewing, optionPreview, optionBlocks, variants, decisions, mixedPreviews, changes, history, stops, detail]);
-  const fullPaper = Boolean(detail?.pdf) && !detail?.sourceOnly && !detail?.rendering && placeable(placed),
-    paperView = fullPaper && !paperUnavailable,
-    canCompare = paperView && Boolean(detail?.pdfBefore) && !compareUnavailable && !phoneDock && !narrow,
-    compare = canCompare && chosenLayout === "side-by-side";
   useEffect(() => { setCompareUnavailable(false); }, [detail?.round, detail?.pdfBefore]);
   // Switching layouts hands the workspace's page controls from one view's
   // reader to the other's without clearing them; a new round still clears

@@ -48,7 +48,8 @@ import { reconciliationPrompt } from './reconcile.ts';
 import { commitMessageFrom, type CommitMessageLanguage } from '../commit.ts';
 import { LANGUAGES } from '../../engine/src/locales.ts';
 import { taskCaptionFrom, taskCaptionInstructions } from '../task-caption.ts';
-import { noteOptionsSummary, preparedNoteOptionsInstructions, readPreparedNoteOptions, savePreparedNoteOptions, prepareNoteComparisons } from './prepared-note-options.ts';
+import { preparedNoteOptionsInstructions, readPreparedNoteOptions, savePreparedNoteOptions, prepareNoteComparisons } from './prepared-note-options.ts';
+import { assistantSummary, mergeDeclaredNoteLinks, noteLinksInstructions, readDeclaredNoteLinks } from './note-links.ts';
 import { notesInstructions, reviewNotesInstructions, summarizeNotes } from '../notes.ts';
 import { canonicalGroup, groupsWithoutInstructions, parseGroupInstructions, type GroupInstructions } from '../note-groups.ts';
 import { commitChanges, gitCommit, gitRemote, gitStatus, mergeConflicts, mergeInProgress, recentCommitSubjects } from './manuscript.ts';
@@ -443,7 +444,19 @@ export class Workspace extends EventEmitter {
       onNoteOptions: (taskId, runId, options: PreparedNoteOptions[]) => {
         const active = this.active.get(taskId);
         if (active && active.id === runId) {
-          const updated = { ...active, noteOptions: options };
+          const saved = this.store.runByKey(active.requestKey);
+          const status = saved?.status && saved.status !== 'queued' ? saved.status : 'running';
+          const updated = { ...active, status, noteOptions: options };
+          this.active.set(taskId, updated);
+          this.store.saveRun(updated);
+        }
+      },
+      onNoteLinks: (taskId, runId, links) => {
+        const active = this.active.get(taskId);
+        if (active && active.id === runId && links.length) {
+          const saved = this.store.runByKey(active.requestKey);
+          const status = saved?.status && saved.status !== 'queued' ? saved.status : 'running';
+          const updated = { ...active, status, noteLinks: mergeDeclaredNoteLinks(active.noteLinks || [], links) };
           this.active.set(taskId, updated);
           this.store.saveRun(updated);
         }
@@ -1257,7 +1270,7 @@ export class Workspace extends EventEmitter {
       if (current.failedRunId !== undefined ? current.failedRunId !== last.id : current.review?.job?.status === 'failed') throw new Error('There is no failed step to retry.');
       const currentHandover = this.mergeHandover(current, last);
       if (currentHandover) this.assertAgentAllowed(currentHandover.agent);
-      const { startedAt: _, model: _m, noteRounds: _nr, noteOptions: _no, workflowAudit: _wa, ...base } = last;
+      const { startedAt: _, model: _m, noteRounds: _nr, noteOptions: _no, noteLinks: _nl, workflowAudit: _wa, ...base } = last;
       const run: Run = {
         ...base,
         attemptId: randomUUID(),
@@ -1376,9 +1389,11 @@ export class Workspace extends EventEmitter {
     if (task.mode === 'review' && !options.admit) {
       await saveReviewText(task.worktree, this.store.reviewInput(taskId));
     }
-    const noteOptionsRequested = task.mode !== 'review' && this.agentOf(task) !== 'collaboration' && !isManualAgent(this.agentOf(task)) && Boolean(options.notes?.length || options.reviewNotes?.length) && this.store.preference<boolean>('note-alternatives') === true;
+    const hasNotes = Boolean(options.notes?.length || options.reviewNotes?.length);
+    const noteLinksRequested = task.mode !== 'review' && hasNotes;
+    const noteOptionsRequested = noteLinksRequested && this.agentOf(task) !== 'collaboration' && !isManualAgent(this.agentOf(task)) && this.store.preference<boolean>('note-alternatives') === true;
     if (noteOptionsRequested) prompt += '\n\n' + preparedNoteOptionsInstructions(this.store.preference('note-alternative-range'));
-    const run: Run = { id: randomUUID(), taskId, requestKey, prompt, ...(task.mode === 'review' ? { reviewRequestOnly: true } : {}), ...(noteOptionsRequested ? { noteOptionsRequested } : {}), ...(files.length ? { attachments: files } : {}), feedbackCursor: cursor, status: 'queued', createdAt: Date.now(), finishedAt: null, reviewRound: 0 };
+    const run: Run = { id: randomUUID(), taskId, requestKey, prompt, ...(task.mode === 'review' ? { reviewRequestOnly: true } : {}), ...(noteLinksRequested ? { noteLinksRequested } : {}), ...(noteOptionsRequested ? { noteOptionsRequested } : {}), ...(files.length ? { attachments: files } : {}), feedbackCursor: cursor, status: 'queued', createdAt: Date.now(), finishedAt: null, reviewRound: 0 };
     const meta: MessageMeta = { ...(options.skill ? { skill: { id: options.skill.id, name: options.skill.name, ...(options.skill.icon ? { icon: options.skill.icon } : {}) } } : {}), ...(options.notes?.length ? { notes: summarizeNotes(options.notes) } : options.reviewNotes?.length ? { notes: options.reviewNotes } : {}), ...(summary ? { feedback: summary } : {}), ...(options.feedback ? { sendsFeedback: true } : {}), ...(options.build ? { build: options.build } : {}) };
     if (options.groupInstructions && Object.keys(options.groupInstructions).length) meta.groupInstructions = options.groupInstructions;
     if (meta.notes && text.trim()) meta.request = text.trim();
@@ -1485,7 +1500,7 @@ export class Workspace extends EventEmitter {
         }
         continue;
       }
-      const started = { ...run, startedAt: Date.now() };
+      const started: Run = { ...run, status: 'running', startedAt: Date.now() };
       this.active.set(run.taskId, started);
       void this.startRun(started).catch(e => this.failRun(started, e));
     }
@@ -1760,7 +1775,9 @@ ${['antigravity', 'zcode'].includes(runAgent) ? 'Use file tools for manuscript e
     const agent = this.agents[runAgent], name = AGENT_NAMES[runAgent];
     const projectName = this.projectName(task.projectId);
     this.earlyCompletions.delete(task.id); this.earlyRequests.delete(task.id);
-    this.store.saveRun({ ...run, status: 'running' });
+    run = { ...run, status: 'running' };
+    this.active.set(task.id, run);
+    this.store.saveRun(run);
     const isCollabV2 = this.agentOf(task) === 'collaboration' && this.agents.collaboration instanceof CollaborationRuntime;
     const isLegacyCollab = this.agentOf(task) === 'collaboration' && !isCollabV2;
     this.store.recordActivity({
@@ -1864,7 +1881,8 @@ ${['antigravity', 'zcode'].includes(runAgent) ? 'Use file tools for manuscript e
       if (!current()) return;
     }
     if (this.paperTools && task.mode !== 'review' && runAgent === 'cursor' && effectivePermissions !== 'full') paperInstructions = '\n\nThe current Cursor sandbox blocks local network tools, so annotation operations are unavailable in this turn. Explain this limitation if asked to save annotations; never claim to have saved them.';
-    const input = [{ type: 'text', text: prompt + paperInstructions + (isLegacyCollab ? '\n\nWorkflow annotation ledger (use these IDs in delegation and audit):\n' + JSON.stringify(this.workflowNotesFor(task, run)) : '') }, ...(run.attachments || []).filter(file => file.mime.startsWith('image/')).map(file => ({ type: 'localImage', path: this.attachments.path(file) }))];
+    const linkInstructions = run.noteLinksRequested && task.mode !== 'review' && !isCollabV2 && !isLegacyCollab && !isManualAgent(runAgent) ? '\n\n' + noteLinksInstructions() : '';
+    const input = [{ type: 'text', text: prompt + linkInstructions + paperInstructions + (isLegacyCollab ? '\n\nWorkflow annotation ledger (use these IDs in delegation and audit):\n' + JSON.stringify(this.workflowNotesFor(task, run)) : '') }, ...(run.attachments || []).filter(file => file.mime.startsWith('image/')).map(file => ({ type: 'localImage', path: this.attachments.path(file) }))];
     const attachmentPaths = runAgent === 'antigravity' && run.attachments?.length ? run.attachments.map(file => this.attachments.path(file)) : undefined;
     let result: any;
     run = { ...run, model: activeModel };
@@ -1951,8 +1969,9 @@ ${['antigravity', 'zcode'].includes(runAgent) ? 'Use file tools for manuscript e
     else {
       if (type === 'assistant') {
         const raw = (item.rawText ?? item.text) + (params.delta || '');
-        item.text = noteOptionsSummary(raw, true);
-        if (raw !== item.text || this.active.get(task.id)?.noteOptionsRequested) item.rawText = raw;
+        const activeRun = this.active.get(task.id);
+        item.text = assistantSummary(raw, true, { noteLinks: Boolean(activeRun?.noteLinksRequested) });
+        if (raw !== item.text || activeRun?.noteOptionsRequested || activeRun?.noteLinksRequested) item.rawText = raw;
         else delete item.rawText;
       } else item.text += params.delta || '';
       // Explicit state distinguishes live replies (including interrupted ones)
@@ -1976,8 +1995,9 @@ ${['antigravity', 'zcode'].includes(runAgent) ? 'Use file tools for manuscript e
     if (item.type === 'agentMessage') entry.type = task.mode === 'review' && !worker ? 'reviewOutput' : 'assistant';
     if (item.type === 'agentMessage') {
       const raw = item.text || previous?.rawText || previous?.text || '';
-      entry.text = noteOptionsSummary(raw, !completed);
-      if ((!worker && this.active.get(task.id)?.noteOptionsRequested) || (!completed && raw !== entry.text)) entry.rawText = raw;
+      const activeRun = this.active.get(task.id);
+      entry.text = assistantSummary(raw, !completed, { noteLinks: Boolean(activeRun?.noteLinksRequested) });
+      if ((!worker && (activeRun?.noteOptionsRequested || activeRun?.noteLinksRequested)) || (!completed && raw !== entry.text)) entry.rawText = raw;
     }
     if (item.type === 'commandExecution') { entry.type = 'command'; entry.detail = String(item.aggregatedOutput || previous?.detail || '').slice(-40000); }
     if (item.type === 'fileChange') {
@@ -2115,11 +2135,17 @@ ${['antigravity', 'zcode'].includes(runAgent) ? 'Use file tools for manuscript e
         else if (failure) { this.failRun(run, failure); return; }
       }
       this.stopWorkflow(task.id);
-      if (run.noteOptionsRequested && !run.noteOptions?.length) {
+      if ((run.noteOptionsRequested && !run.noteOptions?.length) || run.noteLinksRequested) {
         const items = this.store.items(task.id), count = items.find(item => item.id === run!.id)?.meta?.notes?.length || 0;
-        const prepared = items.filter(item => item.type === 'assistant' && item.id.startsWith(`${task.id}:${eventTurn}:`))
-          .flatMap(item => readPreparedNoteOptions(item.rawText || item.text, count));
-        run = { ...run, noteOptions: prepared };
+        const replies = items.filter(item => item.type === 'assistant' && !item.parent && item.id.startsWith(`${task.id}:${eventTurn}:`));
+        if (run.noteOptionsRequested && !run.noteOptions?.length) {
+          const prepared = replies.flatMap(item => readPreparedNoteOptions(item.rawText || item.text, count));
+          run = { ...run, noteOptions: prepared };
+        }
+        if (run.noteLinksRequested && count > 0) {
+          const declared = mergeDeclaredNoteLinks(...replies.map(item => readDeclaredNoteLinks(item.rawText || item.text, count)));
+          if (declared.length) run = { ...run, noteLinks: mergeDeclaredNoteLinks(run.noteLinks || [], declared) };
+        }
       }
       this.active.delete(task.id);
       for (const [key, r] of this.requests) if (r.taskId === task.id) this.requests.delete(key);
@@ -2127,7 +2153,8 @@ ${['antigravity', 'zcode'].includes(runAgent) ? 'Use file tools for manuscript e
       const finishedAt = Date.now(), latestTask = this.store.findTask(task.id) || task;
       const savedRun = this.store.runByKey(run.requestKey);
       const mergedNoteOptions = run.noteOptions?.length ? run.noteOptions : savedRun?.noteOptions;
-      this.store.saveRun({ ...run, ...(mergedNoteOptions?.length ? { noteOptions: mergedNoteOptions } : {}), ...(agent === 'collaboration' && !isCollabV2 ? { workflowAudit: savedRun?.workflowAudit } : {}), status, finishedAt });
+      const mergedNoteLinks = mergeDeclaredNoteLinks(savedRun?.noteLinks || [], run.noteLinks || []);
+      this.store.saveRun({ ...run, ...(mergedNoteOptions?.length ? { noteOptions: mergedNoteOptions } : {}), ...(mergedNoteLinks.length ? { noteLinks: mergedNoteLinks } : {}), ...(agent === 'collaboration' && !isCollabV2 ? { workflowAudit: savedRun?.workflowAudit } : {}), status, finishedAt });
       this.store.recordActivity({
         key: `turn:${runAttempt(run)}`,
         at: run.startedAt ?? run.createdAt,
