@@ -4,6 +4,13 @@ Notable changes to Papilot, newest first. The format follows [Keep a Changelog](
 
 ## [Unreleased]
 
+## [0.17.1] - 2026-12-14
+
+### Fixed
+
+- Restoring a manuscript or task in a large project could leave the workspace visible but slow to respond to clicks. Papilot now lists project files only when you open **Files** and removes the rows when you close it. See the [release notes](docs/releases/0.17.1/release-notes.md) for update instructions.
+- Opening or refreshing a workspace no longer waits for Papilot Connect to check the version of its remote access helper, `cloudflared`. In 0.17.0 a slow check could stall the workspace for several seconds even if you had never used Connect.
+
 ## [0.17.0] - 2026-12-14
 
 Access your Papilot computers remotely and sync settings with **Papilot Connect**, write and review **Typst** and **Markdown** documents alongside LaTeX, upgrade the desktop app automatically in place across Windows, macOS and Linux, upload project files and folders directly in **Files**, start faster from the redesigned welcome screen, and rely on broad security, review-engine, and workspace stability fixes. See the [release notes](docs/releases/0.17.0/release-notes.md) for update instructions.
@@ -915,7 +922,8 @@ The first release on npm.
 - A Git panel to diff files, commit the chosen ones, and fetch, pull or push.
 - Remote access through Tailscale, and a background service on macOS.
 
-[Unreleased]: https://github.com/PapilotAI/papilot/compare/v0.17.0...HEAD
+[Unreleased]: https://github.com/PapilotAI/papilot/compare/v0.17.1...HEAD
+[0.17.1]: https://github.com/PapilotAI/papilot/compare/v0.17.0...v0.17.1
 [0.17.0]: https://github.com/PapilotAI/papilot/compare/v0.16.0...v0.17.0
 [0.16.0]: https://github.com/PapilotAI/papilot/compare/v0.15.0...v0.16.0
 [0.15.0]: https://github.com/PapilotAI/papilot/compare/v0.14.1...v0.15.0
