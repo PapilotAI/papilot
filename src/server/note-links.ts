@@ -564,9 +564,16 @@ function unmatchedTextItems(oldItems: TextRangeItem[], newItems: TextRangeItem[]
       // unique unchanged anchors (`cands[p].length === 1`), minimizing proportional local
       // position distance inside that interval so unrelated comments prepended/appended
       // outside an anchor never skew duplicate matches inside it.
-      const oScale = Math.max(1, nIdx.length - 1);
-      const nScale = Math.max(1, oIdx.length - 1);
-      const posDist = (ri: number, rj: number) => Math.abs(ri * oScale - rj * nScale);
+      const lowerBound = (arr: number[], target: number) => {
+        let lo = 0, hi = arr.length;
+        while (lo < hi) {
+          const mid = (lo + hi) >>> 1;
+          if (arr[mid] < target) lo = mid + 1;
+          else hi = mid;
+        }
+        return lo;
+      };
+      const anchors: [number, number][] = [];
       if (eqPairs.length > 0) {
         const textPositions = new Map<string, number[]>();
         for (let posJ = 0; posJ < nIdx.length; posJ++) {
@@ -581,38 +588,47 @@ function unmatchedTextItems(oldItems: TextRangeItem[], newItems: TextRangeItem[]
           if (rawCands[p].length === 1) {
             eqPairs[p][1] = rawCands[p][0];
             anchorIdx.push(p);
+            anchors.push([eqPairs[p][0], rawCands[p][0]]);
           }
         }
         const solveSegment = (segStart: number, segEnd: number, oldLo: number, oldHi: number, newLo: number, newHi: number) => {
           if (segStart > segEnd) return;
-          const segCands = new Array<number[]>(segEnd - segStart + 1);
+          const segLen = segEnd - segStart + 1;
+          const segSlices = new Array<{ list: number[]; lo: number; hi: number }>(segLen);
           let totalCands = 0;
           for (let p = segStart; p <= segEnd; p++) {
-            const filtered = rawCands[p].filter(j => j > newLo && j < newHi);
-            if (!filtered.length) return;
-            segCands[p - segStart] = filtered;
-            totalCands += filtered.length;
+            const list = rawCands[p];
+            const lo = lowerBound(list, newLo + 1);
+            const hi = lowerBound(list, newHi);
+            const count = hi - lo;
+            if (count <= 0) return;
+            totalCands += count;
+            if (totalCands > 50000) return;
+            segSlices[p - segStart] = { list, lo, hi };
           }
-          if (totalCands > 50000) return;
           const locOStart = oldLo + 1;
           const locNStart = newLo + 1;
           const locOMax = Math.max(1, (oldHi - 1) - locOStart);
           const locNMax = Math.max(1, (newHi - 1) - locNStart);
           const localDist = (ri: number, rj: number) => Math.abs((ri - locOStart) * locNMax - (rj - locNStart) * locOMax);
-          let prevDp = segCands[0].map(candJ => localDist(eqPairs[segStart][0], candJ));
+          const firstSlice = segSlices[0];
+          let prevDp = new Array<number>(firstSlice.hi - firstSlice.lo);
+          for (let c = 0; c < prevDp.length; c++) prevDp[c] = localDist(eqPairs[segStart][0], firstSlice.list[firstSlice.lo + c]);
           const back: Int32Array[] = [];
-          for (let k = 1; k < segCands.length; k++) {
+          for (let k = 1; k < segLen; k++) {
             const ri = eqPairs[segStart + k][0];
-            const prevCands = segCands[k - 1];
-            const curCands = segCands[k];
-            const curDp = new Array<number>(curCands.length);
-            const curBack = new Int32Array(curCands.length).fill(-1);
+            const prevSlice = segSlices[k - 1];
+            const curSlice = segSlices[k];
+            const prevLen = prevSlice.hi - prevSlice.lo;
+            const curLen = curSlice.hi - curSlice.lo;
+            const curDp = new Array<number>(curLen);
+            const curBack = new Int32Array(curLen).fill(-1);
             let ptr = 0;
             let bestPrevCost = Infinity;
             let bestPrevIdx = -1;
-            for (let c = 0; c < curCands.length; c++) {
-              const candJ = curCands[c];
-              while (ptr < prevCands.length && prevCands[ptr] < candJ) {
+            for (let c = 0; c < curLen; c++) {
+              const candJ = curSlice.list[curSlice.lo + c];
+              while (ptr < prevLen && prevSlice.list[prevSlice.lo + ptr] < candJ) {
                 if (prevDp[ptr] < bestPrevCost) {
                   bestPrevCost = prevDp[ptr];
                   bestPrevIdx = ptr;
@@ -631,8 +647,8 @@ function unmatchedTextItems(oldItems: TextRangeItem[], newItems: TextRangeItem[]
           }
           if (Number.isFinite(prevDp[bestEnd])) {
             let cur = bestEnd;
-            for (let k = segCands.length - 1; k >= 0; k--) {
-              eqPairs[segStart + k][1] = segCands[k][cur];
+            for (let k = segLen - 1; k >= 0; k--) {
+              eqPairs[segStart + k][1] = segSlices[k].list[segSlices[k].lo + cur];
               if (k > 0) cur = back[k - 1][cur];
             }
           }
@@ -652,6 +668,32 @@ function unmatchedTextItems(oldItems: TextRangeItem[], newItems: TextRangeItem[]
         usedOld[oIdx[ri]] = 1;
         usedNew[nIdx[rj]] = 1;
       }
+      // Compute proportional distance inside the tightest unique-anchor interval enclosing
+      // both `(posI, posJ)` in O(log A) time so reordered duplicate cancellation is also
+      // invariant to items appended or prepended outside unchanged anchors.
+      const anchorLocalDist = (posI: number, posJ: number) => {
+        let oldLo = -1, newLo = -1;
+        let lo = 0, hi = anchors.length;
+        while (lo < hi) {
+          const mid = (lo + hi) >>> 1;
+          if (anchors[mid][0] < posI && anchors[mid][1] < posJ) lo = mid + 1;
+          else hi = mid;
+        }
+        if (lo > 0) [oldLo, newLo] = anchors[lo - 1];
+        let oldHi = oIdx.length, newHi = nIdx.length;
+        lo = 0; hi = anchors.length;
+        while (lo < hi) {
+          const mid = (lo + hi) >>> 1;
+          if (anchors[mid][0] > posI && anchors[mid][1] > posJ) hi = mid;
+          else lo = mid + 1;
+        }
+        if (lo < anchors.length) [oldHi, newHi] = anchors[lo];
+        const locOStart = oldLo + 1;
+        const locNStart = newLo + 1;
+        const locOMax = Math.max(1, (oldHi - 1) - locOStart);
+        const locNMax = Math.max(1, (newHi - 1) - locNStart);
+        return Math.abs((posI - locOStart) / locOMax - (posJ - locNStart) / locNMax);
+      };
       const buckets = new Map<string, number[]>();
       for (let posJ = 0; posJ < nIdx.length; posJ++) {
         if (usedNew[nIdx[posJ]]) continue;
@@ -665,9 +707,9 @@ function unmatchedTextItems(oldItems: TextRangeItem[], newItems: TextRangeItem[]
         const bucket = buckets.get(oldItems[oIdx[posI]].text);
         if (bucket?.length) {
           let bestIdx = 0;
-          let bestDist = posDist(posI, bucket[0]);
+          let bestDist = anchorLocalDist(posI, bucket[0]);
           for (let b = 1; b < bucket.length; b++) {
-            const dist = posDist(posI, bucket[b]);
+            const dist = anchorLocalDist(posI, bucket[b]);
             if (dist < bestDist) {
               bestDist = dist;
               bestIdx = b;

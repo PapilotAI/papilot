@@ -4340,6 +4340,26 @@ test('Pass 17 regressions: multi-hunk bib refinement, @string macros, and unchan
       ['c001'],
       ['c001'],
     ],
+    // Pass 40 Finding 1: Reordered duplicate bucket matching must also use anchor-local
+    // distance so appending comments after `% Anchor` never flips line 7 attribution to line 3.
+    [
+      'bib-reordered-dup-anchor-appended-negative',
+      '% A\n% B\n% Base\n% C\n% X\n% Y\n% New\n% Anchor\n% E1\n% E2\n% E3\n% E4\n% E5\n% E6\n% E7\n% E8\n@article{a,title={Title}}\n',
+      '% X\n% Y\n% New\n% A\n% B\n% C\n% Old\n% Anchor\n@article{a,title={Title}}\n',
+      '% A\n% B\n% New\n% C\n% X\n% Y\n% New\n% Anchor\n% E1\n% E2\n% E3\n% E4\n% E5\n% E6\n% E7\n% E8\n@article{a,title={Title}}\n',
+      '% B\n% New\n% C\n',
+      [],
+      [],
+    ],
+    [
+      'bib-reordered-dup-anchor-appended-positive',
+      '% A\n% B\n% New\n% C\n% X\n% Y\n% Base\n% Anchor\n% E1\n% E2\n% E3\n% E4\n% E5\n% E6\n% E7\n% E8\n@article{a,title={Title}}\n',
+      '% X\n% Y\n% New\n% A\n% B\n% C\n% Old\n% Anchor\n@article{a,title={Title}}\n',
+      '% A\n% B\n% New\n% C\n% X\n% Y\n% New\n% Anchor\n% E1\n% E2\n% E3\n% E4\n% E5\n% E6\n% E7\n% E8\n@article{a,title={Title}}\n',
+      '% Y\n% New\n% Anchor\n',
+      ['c001'],
+      ['c001'],
+    ],
   ] as const) {
     const file = 'refs.bib';
     const repo = {
