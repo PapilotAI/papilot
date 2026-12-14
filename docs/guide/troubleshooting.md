@@ -2,6 +2,12 @@
 
 None of the steps below delete manuscript files, task worktrees or unsent chat drafts.
 
+### Papilot pauses at startup or stops responding after restoring a task
+
+In 0.17.0, a large project could stop responding to clicks while Papilot prepared the file list. A slow check of the Papilot Connect helper could also delay startup even if you never signed in.
+
+Update to 0.17.1 or later in **Settings → Updates**. If you cannot reach Settings, quit Papilot and install the [latest desktop release](https://github.com/PapilotAI/papilot/releases/latest) for your system. Keep your existing data folder.
+
 ### Git, latexmk or SyncTeX is missing
 
 1. Open **Settings → Git** and click **Check again**, or open **Settings → LaTeX** and click **Detect again**.
