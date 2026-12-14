@@ -4220,6 +4220,28 @@ test('Pass 17 regressions: multi-hunk bib refinement, @string macros, and unchan
       ['c001'],
       ['c001'],
     ],
+    // Pass 36 Finding 1: Duplicate items sharing both neighboring entry IDs (same gap) must
+    // preserve local sequence order via `opcodes` before unordered bucket cancellation, so
+    // reverting the first comment never claims a surviving change on the trailing duplicate,
+    // and genuinely editing the first comment still matches `c001`.
+    [
+      'bib-same-gap-dup-comment-negative',
+      '% New\n@string{y="Else"}\n% Base\n',
+      '% Old\n@string{y="Else"}\n% New\n',
+      '% New\n@string{y="Else"}\n% New\n',
+      '@string{y="Else"}\n% New\n',
+      [],
+      [],
+    ],
+    [
+      'bib-same-gap-dup-comment-positive',
+      '% Base\n@string{y="Else"}\n% New\n',
+      '% Old\n@string{y="Else"}\n% New\n',
+      '% New\n@string{y="Else"}\n% New\n',
+      '% New\n@string{y="Else"}\n',
+      ['c001'],
+      ['c001'],
+    ],
   ] as const) {
     const file = 'refs.bib';
     const repo = {

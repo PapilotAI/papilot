@@ -528,47 +528,61 @@ export function sameLineBibEntryRanges(text: string, rangeStart: number, rangeEn
 type TextRangeItem = { text: string; start: number; end: number; prev?: string; next?: string };
 
 /** Cancel exact-text matches preferring matching neighboring entries (`(prev, next)`,
- *  then `next`, then `prev`), then in-order `opcodes`, then unordered multiset buckets,
- *  returning only genuinely added/removed/edited items in document order. */
+ *  then `next`, then `prev`, then global), preserving in-order `opcodes` alignment
+ *  within each group before canceling reordered exact duplicates via multiset buckets. */
 function unmatchedTextItems(oldItems: TextRangeItem[], newItems: TextRangeItem[]): { oldRem: TextRangeItem[]; newRem: TextRangeItem[] } {
   const usedOld = new Uint8Array(oldItems.length);
   const usedNew = new Uint8Array(newItems.length);
-  const cancelByKey = (keyOf: (item: TextRangeItem) => string | null) => {
-    const buckets = new Map<string, number[]>();
-    for (let j = 0; j < newItems.length; j++) {
-      if (usedNew[j]) continue;
-      const key = keyOf(newItems[j]);
-      if (key === null) continue;
-      const list = buckets.get(key) ?? [];
-      list.push(j);
-      buckets.set(key, list);
-    }
+  const cancelByGroup = (groupKeyOf: (item: TextRangeItem) => string | null) => {
+    const oldGroups = new Map<string, number[]>();
+    const newGroups = new Map<string, number[]>();
     for (let i = 0; i < oldItems.length; i++) {
       if (usedOld[i]) continue;
-      const key = keyOf(oldItems[i]);
-      if (key === null) continue;
-      const bucket = buckets.get(key);
-      if (bucket?.length) {
-        usedOld[i] = 1;
-        usedNew[bucket.shift()!] = 1;
+      const g = groupKeyOf(oldItems[i]);
+      if (g === null) continue;
+      const list = oldGroups.get(g) ?? [];
+      list.push(i);
+      oldGroups.set(g, list);
+    }
+    for (let j = 0; j < newItems.length; j++) {
+      if (usedNew[j]) continue;
+      const g = groupKeyOf(newItems[j]);
+      if (g === null) continue;
+      const list = newGroups.get(g) ?? [];
+      list.push(j);
+      newGroups.set(g, list);
+    }
+    for (const [g, oIdx] of oldGroups) {
+      const nIdx = newGroups.get(g);
+      if (!nIdx?.length) continue;
+      for (const [tag, i1, i2, j1] of opcodes(oIdx.map(i => oldItems[i].text), nIdx.map(j => newItems[j].text))) {
+        if (tag !== 'equal') continue;
+        for (let k = 0; k < i2 - i1; k++) {
+          usedOld[oIdx[i1 + k]] = 1;
+          usedNew[nIdx[j1 + k]] = 1;
+        }
+      }
+      const buckets = new Map<string, number[]>();
+      for (const j of nIdx) {
+        if (usedNew[j]) continue;
+        const list = buckets.get(newItems[j].text) ?? [];
+        list.push(j);
+        buckets.set(newItems[j].text, list);
+      }
+      for (const i of oIdx) {
+        if (usedOld[i]) continue;
+        const bucket = buckets.get(oldItems[i].text);
+        if (bucket?.length) {
+          usedOld[i] = 1;
+          usedNew[bucket.shift()!] = 1;
+        }
       }
     }
   };
-  cancelByKey(item => item.prev !== undefined && item.next !== undefined ? `${item.text}\0${item.prev}\0${item.next}` : null);
-  cancelByKey(item => item.next !== undefined ? `${item.text}\0${item.next}` : null);
-  cancelByKey(item => item.prev !== undefined ? `${item.text}\0${item.prev}` : null);
-  const remOldIdx: number[] = [];
-  const remNewIdx: number[] = [];
-  for (let i = 0; i < oldItems.length; i++) if (!usedOld[i]) remOldIdx.push(i);
-  for (let j = 0; j < newItems.length; j++) if (!usedNew[j]) remNewIdx.push(j);
-  for (const [tag, i1, i2, j1] of opcodes(remOldIdx.map(i => oldItems[i].text), remNewIdx.map(j => newItems[j].text))) {
-    if (tag !== 'equal') continue;
-    for (let k = 0; k < i2 - i1; k++) {
-      usedOld[remOldIdx[i1 + k]] = 1;
-      usedNew[remNewIdx[j1 + k]] = 1;
-    }
-  }
-  cancelByKey(item => item.text);
+  cancelByGroup(item => item.prev !== undefined && item.next !== undefined ? `${item.prev}\0${item.next}` : null);
+  cancelByGroup(item => item.next !== undefined ? item.next : null);
+  cancelByGroup(item => item.prev !== undefined ? item.prev : null);
+  cancelByGroup(() => '');
   return {
     oldRem: oldItems.filter((_, i) => !usedOld[i]),
     newRem: newItems.filter((_, j) => !usedNew[j]),
@@ -1073,7 +1087,7 @@ export function declaredLinksFromDiff(note: number, base: Record<string, string>
     const first = source.indexOf(snippet);
     return first >= 0 && source.indexOf(snippet, first + 1) < 0;
   };
-  const expandWindow = (source: string, start: number, end: number, minBound: number, maxBound: number, radius: number, allowNewlines: boolean, isBib: boolean) => {
+  const expandWindow = (source: string, start: number, end: number, minBound: number, maxBound: number, radius: number, allowNewlines: boolean, isBib: boolean, stopAtBibEntry = true) => {
     // When expanding across lines, stop at blank-line paragraph/entry boundaries
     // (and next BibTeX @entry boundary in .bib files) so context never bleeds into
     // a neighboring paragraph or bibliography entry.
@@ -1089,7 +1103,7 @@ export function declaredLinksFromDiff(note: number, base: Record<string, string>
       const after = source.slice(end, maxBound);
       const nextBreak = after.search(/\r?\n[ \t]*\r?\n/);
       if (nextBreak >= 0) hiBound = Math.min(hiBound, end + nextBreak);
-      if (isBib) {
+      if (isBib && stopAtBibEntry) {
         const beforeSlice = source.slice(loBound, start);
         const prevEntry = beforeSlice.search(/(?:^|\r?\n)[ \t]*@[a-zA-Z]+(?![\s\S]*\r?\n[ \t]*@[a-zA-Z]+)/);
         if (prevEntry >= 0) {
@@ -1119,17 +1133,19 @@ export function declaredLinksFromDiff(note: number, base: Record<string, string>
     return { snippet, span: [spanStart, spanEnd] as [number, number] };
   };
   const normLen = (s: string) => s.replace(/[^\p{L}\p{N}]+/gu, '').length;
-  const pickWindow = (prev: string, a: number, b: number, prevMin: number, prevMax: number, next: string, x: number, y: number, nextMin: number, nextMax: number, isBib: boolean): { radius: number; allowNewlines: boolean } => {
+  const pickWindow = (prev: string, a: number, b: number, prevMin: number, prevMax: number, next: string, x: number, y: number, nextMin: number, nextMax: number, isBib: boolean): { radius: number; allowNewlines: boolean; stopAtBibEntry: boolean } => {
     const prevUnique = (s: string) => Boolean(s) && normLen(s) >= 4 && isUnique(prev, s);
     const nextUnique = (s: string) => Boolean(s) && normLen(s) >= 4 && isUnique(next, s);
-    for (const allowNewlines of (isBib ? [true] : [false, true])) {
-      for (const radius of [16, 32, 64, 128, 280]) {
-        const p = expandWindow(prev, a, b, prevMin, prevMax, radius, allowNewlines, isBib).snippet;
-        const n = x < y ? expandWindow(next, x, y, nextMin, nextMax, radius, allowNewlines, isBib).snippet : '';
-        if (prevUnique(p) && (x < y ? nextUnique(n) : true)) return { radius, allowNewlines };
+    for (const stopAtBibEntry of (isBib ? [true, false] : [true])) {
+      for (const allowNewlines of (isBib ? [true] : [false, true])) {
+        for (const radius of [16, 32, 64, 128, 280]) {
+          const p = expandWindow(prev, a, b, prevMin, prevMax, radius, allowNewlines, isBib, stopAtBibEntry).snippet;
+          const n = x < y ? expandWindow(next, x, y, nextMin, nextMax, radius, allowNewlines, isBib, stopAtBibEntry).snippet : '';
+          if (prevUnique(p) && (x < y ? nextUnique(n) : true)) return { radius, allowNewlines, stopAtBibEntry };
+        }
       }
     }
-    return { radius: 280, allowNewlines: true };
+    return { radius: 280, allowNewlines: true, stopAtBibEntry: true };
   };
   for (const [file, next] of Object.entries(updated)) {
     const prev = base[file] ?? '';
@@ -1143,9 +1159,9 @@ export function declaredLinksFromDiff(note: number, base: Record<string, string>
       const prevMax = k + 1 < ops.length ? ops[k + 1][1] : prev.length;
       const nextMin = k > 0 ? ops[k - 1][4] : 0;
       const nextMax = k + 1 < ops.length ? ops[k + 1][3] : next.length;
-      const { radius, allowNewlines } = pickWindow(prev, a, b, prevMin, prevMax, next, x, y, nextMin, nextMax, isBib);
-      const added = x < y ? expandWindow(next, x, y, nextMin, nextMax, radius, allowNewlines, isBib) : null;
-      const removed = a < b ? expandWindow(prev, a, b, prevMin, prevMax, radius, allowNewlines, isBib) : null;
+      const { radius, allowNewlines, stopAtBibEntry } = pickWindow(prev, a, b, prevMin, prevMax, next, x, y, nextMin, nextMax, isBib);
+      const added = x < y ? expandWindow(next, x, y, nextMin, nextMax, radius, allowNewlines, isBib, stopAtBibEntry) : null;
+      const removed = a < b ? expandWindow(prev, a, b, prevMin, prevMax, radius, allowNewlines, isBib, stopAtBibEntry) : null;
       const clean = validEdit({
         file,
         ...(added?.snippet ? { text: added.snippet, textSpan: added.span } : {}),
