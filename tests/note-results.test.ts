@@ -3881,4 +3881,44 @@ test('Pass 17 regressions: multi-hunk bib refinement, @string macros, and unchan
     [],
     'reordering single-quoted Hayagriva flow scalar with comma must not claim surviving author edit',
   );
+
+  // Pass 29 Findings 1 & 2: Single-quoted YAML fields with trailing `# comment` and double-quoted
+  // YAML fields containing escaped `\"` quotes must keep reorder detection intact.
+  for (const [label, bText, r1Text, r2Text] of [
+    [
+      'single-quoted-with-comment',
+      "a:\n  type: article\n  title: 'Old Model' # keep\n  date: 2021\n",
+      "a:\n  type: article\n  title: 'New Model' # keep\n  date: 2021\n",
+      "a:\n  type: article\n  date: 2021\n  title: 'New Model' # keep\n",
+    ],
+    [
+      'escaped-double-quotes',
+      'a:\n  type: article\n  title: "The \\"Old\\" Model"\n  date: 2021\n',
+      'a:\n  type: article\n  title: "The \\"New\\" Model"\n  date: 2021\n',
+      'a:\n  type: article\n  date: 2021\n  title: "The \\"New\\" Model"\n',
+    ],
+  ] as const) {
+    const repo = {
+      changedFiles: () => ['refs.yml'],
+      blobs: (rev: string) => ({ 'refs.yml': Buffer.from(rev === 'old' ? bText : r2Text) }),
+    } as unknown as Parameters<typeof diffUnits>[0];
+    const units = diffUnits(repo, 'old', 'new');
+    const round2: NoteRound = { round: 2, before: `p29-${label}-1`, after: `p29-${label}-2`, units, sections: [], loose: units.map(u => ({ kind: 'change', units: [u.id] })) };
+    const worker = declaredLinksFromDiff(1, { 'refs.yml': r1Text }, { 'refs.yml': r2Text })[0]?.edits ?? [];
+    assert.deepEqual(worker, [], `${label}: reordering must emit zero worker edits`);
+    assert.deepEqual(
+      [...matchDeclaredEdits(
+        worker,
+        round2,
+        new Map([['refs.yml', r2Text]]),
+        {
+          baselineFiles: new Map([['refs.yml', bText]]),
+          turnInputFiles: new Map([['refs.yml', r1Text]]),
+          shiftedInputFiles: new Set(['refs.yml']),
+        },
+      )],
+      [],
+      `${label}: reordering must not claim surviving Round 1 title change`,
+    );
+  }
 });

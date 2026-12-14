@@ -301,6 +301,13 @@ function tokenizeBibChunks(text: string): BibChunk[] {
     }
     return text.length;
   };
+  const scanYamlDoubleQuoted = (pos: number): number => {
+    for (let k = pos + 1; k < text.length; k++) {
+      if (text[k] === '\\' && k + 1 < text.length) { k++; continue; }
+      if (text[k] === '"') return k + 1;
+    }
+    return text.length;
+  };
   const scanSingleQuoted = (pos: number): number => {
     for (let k = pos + 1; k < text.length; k++) {
       if (text[k] === "'") {
@@ -391,7 +398,7 @@ function tokenizeBibChunks(text: string): BibChunk[] {
           } else if (yamlMatch[2].length > 1) {
             if (text[j] === '{') j = scanBalanced(j, '{', '}');
             else if (text[j] === '[') j = scanBalanced(j, '[', ']');
-            else if (text[j] === '"') j = scanQuoted(j);
+            else if (text[j] === '"') j = scanYamlDoubleQuoted(j);
             else if (text[j] === "'") j = scanSingleQuoted(j);
             else if (isLineLeading && flowDepth === 0) {
               // In block-style YAML (`  author: Smith, Alice`), commas are part of the scalar value;
@@ -401,6 +408,15 @@ function tokenizeBibChunks(text: string): BibChunk[] {
             } else {
               while (j < text.length && text[j] !== ',' && text[j] !== '}' && text[j] !== '\n' && text[j] !== '\r') j++;
               while (j > i + yamlMatch[0].length && (text[j - 1] === ' ' || text[j - 1] === '\t')) j--;
+            }
+            if (isLineLeading && flowDepth === 0) {
+              // Include trailing inline `# comment` on block-style YAML field lines so
+              // moving `title: 'New Model' # keep` keeps the comment attached to the field.
+              const trail = /^[ \t]*#[^\r\n]*/.exec(text.slice(j));
+              if (trail) {
+                j += trail[0].length;
+                while (j > i + yamlMatch[0].length && (text[j - 1] === ' ' || text[j - 1] === '\t')) j--;
+              }
             }
             if (j > i + yamlMatch[0].length) {
               out.push({ text: text.slice(i, j), start: i, end: j, field: yamlMatch[1].toLowerCase() });
