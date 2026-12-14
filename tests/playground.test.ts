@@ -1,15 +1,21 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { readFileSync } from 'node:fs';
+import { parseLatexLog, sortProblems, unwrapLog } from '../src/latex-log.ts';
+import { parseSyncTeX } from '../src/web/playground/synctex.ts';
 import { createPlaygroundData, PlaygroundDownloadRequired, projectId } from '../src/web/playground/data.ts';
-import type { Annotation, Manuscript, Snapshot, Task, TimelineItem, NoteResult, NoteOptions, GitStatus, GitHistory, GitDiff, GitOverview } from '../src/shared.ts';
+import type { SourceSave, SourceFile, RepositoryFiles, Annotation, Manuscript, Snapshot, Task, TimelineItem, NoteResult, NoteOptions, GitStatus, GitHistory, GitDiff, GitOverview } from '../src/shared.ts';
 import { AGENT_IDS } from '../src/shared.ts';
 import { replayDuration } from '../src/web/playground/replay.ts';
 const base = `/projects/${projectId}`;
 const pages: [number, number][] = [[612, 792], [612, 792]];
 function setup(now?: () => number) {
   const values = new Map<string, string>();
-  const storage = { getItem: (key: string) => values.get(key) ?? null, setItem: (key: string, value: string) => { values.set(key, value); }, removeItem: (key: string) => { values.delete(key); } };
-  return { storage, api: createPlaygroundData(storage, 'test', 'paper-hash', pages, now) };
+  const storage = { keys: () => [...values.keys()], getItem: (key: string) => values.get(key) ?? null, setItem: (key: string, value: string) => { values.set(key, value); }, removeItem: (key: string) => { values.delete(key); } };
+  return { storage, api: createPlaygroundData(storage, 'test', 'paper-hash', pages, now, () => ({
+    async compile() { return { document: { key: 'compiled', blob: new Blob(), pages: pages.slice(0, 1), sync: null }, log: '', error: undefined }; },
+    cancel() {}, dispose() {},
+  })) };
 }
 const note = { key: 'paper-hash', page: 0, rect: [0.1, 0.2, 0.4, 0.3], comment: 'Clarify this claim.', quote: 'Example text', kind: 'point' };
 test('example annotations select short phrases, a single symbol and a table cell', async () => {
@@ -58,7 +64,7 @@ test('unsupported actions cannot create, delete, or run the sample tasks', async
       assert.ok(blocks.every(block => block.before.length || block.after.length || !block.units.every(id => visible.has(id))), 'no empty duplicate source cards');
     }
   }
-  for (const route of ['/tasks', `/tasks/${before.tasks[0].id}/messages`, `/tasks/${before.tasks[0].id}/delete`, `${base}/manuscript`, '/projects/open', '/unknown-future-route']) {
+  for (const route of ['/tasks', `/tasks/${before.tasks[0].id}/messages`, `/tasks/${before.tasks[0].id}/delete`, '/projects/open', '/unknown-future-route']) {
     await assert.rejects(api(route, { instructions: 'Run this' }), PlaygroundDownloadRequired);
   }
   await assert.rejects(api('/unknown-future-route'), PlaygroundDownloadRequired);
@@ -272,15 +278,116 @@ test('custom or edited notes cannot silently receive an unrelated prepared edit'
   await assert.rejects(api('/playground/tasks', { preset: 'made-up' }), PlaygroundDownloadRequired);
   assert.equal((await api<Snapshot>('/state')).tasks.length, 3);
 });
+test('the editable tour upgrades the old sample repository without losing notes', async () => {
+  const { api, storage } = setup();
+  const created = await api<Annotation>(base + '/annotations', note);
+  const [key] = storage.keys();
+  const old = JSON.parse(storage.getItem(key)!);
+  old.repository.versions.at(-1).files['main.tex'] = old.repository.working['main.tex'] = 'old sample';
+  storage.setItem(key, JSON.stringify(old));
+  const reload = createPlaygroundData(storage, 'test', 'paper-hash', pages);
+  const manuscript = await reload<Manuscript>(base + '/manuscript');
+  assert.ok(manuscript.annotations.some(note => note.id === created.id));
+  assert.deepEqual(manuscript.git.files, []);
+  assert.equal((await reload<SourceFile>(base + '/manuscript/source')).text, readFileSync('examples/playground-paper/main.tex', 'utf8'));
+});
+
+test('the editable tour starts clean, saves against HEAD and resets drafts and PDF state', async () => {
+  const { api, storage } = setup(), route = base + '/manuscript', edit = route + '/source';
+  const before = await api<Manuscript>(route);
+  assert.deepEqual(before.git.files, []);
+  const listing = await api<RepositoryFiles>(base + '/files');
+  assert.equal(listing.document, 'main.tex');
+  assert.deepEqual(listing.files.map(file => file.path), ['main.tex', 'assets/agents.tex', 'references.bib', 'README.md']);
+  assert.deepEqual(listing.folders, ['assets']);
+  const original = await api<SourceFile>(edit + '?file=main.tex');
+  assert.equal(original.text, readFileSync('examples/playground-paper/main.tex', 'utf8'));
+  assert.equal(original.base, original.text);
+  assert.deepEqual(await api(edit + '/locate', note), { source: null });
+  assert.deepEqual(await api(edit + '/place?key=paper-hash&file=main.tex&start=0&end=1'), { place: null });
+  const text = original.text.replace('The author decides.', 'The author chooses.');
+  const line = text.split('\n').indexOf('The author chooses.');
+  const saved = await api<SourceSave>(edit, { ...original, text });
+  assert.deepEqual(saved.changed, [line, line + 1]);
+  assert.equal(saved.source.base, original.text);
+  assert.notEqual(saved.source.revision, original.revision);
+  assert.notEqual(saved.tree, before.build.tree);
+  await assert.rejects(api(edit, original), /changed/);
+  const built = await api<Manuscript>(route);
+  assert.equal(built.build.tree, saved.tree);
+  assert.equal(built.build.current, true);
+  assert.equal(built.build.key, 'compiled');
+  assert.ok(built.annotations.every(note => note.key === 'compiled' && note.page === 0));
+  const reloaded = createPlaygroundData(storage, 'test', 'paper-hash', pages);
+  assert.equal((await reloaded<SourceFile>(edit + '?file=main.tex')).text, text);
+  assert.equal((await reloaded<Manuscript>(route)).build.current, false);
+  assert.equal((await reloaded<Manuscript>(route)).annotations.length, before.annotations.length);
+  const draft = 'papilot:source-draft:playground-paper:main.tex';
+  storage.setItem(draft, 'unfinished');
+  await api('/playground/reset', {});
+  assert.equal(storage.getItem(draft), null);
+  assert.deepEqual(await api(route), before);
+  assert.deepEqual(await api(edit + '?file=main.tex'), original);
+});
+
+test('the browser parser unwraps UTF-8 across byte boundaries and prioritizes line errors', () => {
+  const prefix = 'a'.repeat(78);
+  const bytes = new TextEncoder().encode(prefix + '文.tex');
+  assert.deepEqual(unwrapLog(new Uint8Array([...bytes.slice(0, 79), 10, ...bytes.slice(79)])), [prefix + '文.tex']);
+  const log = '(./main.tex\nLaTeX Warning: Reference `missing\' on page 1 undefined on input line 3.\n\n! Undefined control sequence.\nl.18 \\bad\n)';
+  const problems = sortProblems(parseLatexLog(log));
+  assert.deepEqual(problems.map(p => [p.kind, p.line]), [['error', 18], ['reference', 3]]);
+});
+
+test('SyncTeX separates source lines on one baseline and chooses the nearest page', () => {
+  const sync = parseSyncTeX(`SyncTeX Version:1
+Input:1:/home/web_user/project_dir/./main.tex
+Input:2:./assets/agents.tex
+Magnification:1000
+Unit:1
+X Offset:0
+Y Offset:0
+{1
+(1,9:657818,6578180:13156360,657818,0
+x1,7:6578180,6578180
+k1,8:7235998,6578180:657818
+x1,8:13156360,6578180
+)
+}
+{2
+(1,8:657818,6578180:13156360,657818,0
+x1,8:6578180,6578180
+x2,4:13156360,6578180
+)
+}`, pages);
+  assert.equal(sync.locate(0, [0.1, 0.12, 0.1, 0.12])?.line, 6);
+  assert.equal(sync.locate(0, [0.25, 0.12, 0.25, 0.12])?.line, 7);
+  assert.equal(sync.locate(1, [0.25, 0.12, 0.25, 0.12])?.file, 'assets/agents.tex');
+  assert.equal(sync.place('main.tex', 7, 8, 1)?.page, 1);
+  const placed = sync.place('main.tex', 6, 7, 0)!;
+  assert.deepEqual(placed.rect.map((n, i) => Math.round(n * pages[0][i % 2])), [10, 90, 100, 100]);
+  assert.equal(sync.place('main.tex', 8, 9, 0), null);
+});
+
+async function editExample(api: ReturnType<typeof createPlaygroundData>, file: string, change: (text: string) => string) {
+  const route = base + '/manuscript/source';
+  const source = await api<SourceFile>(route + '?file=' + file);
+  await api(route, { file, revision: source.revision, text: change(source.text) });
+}
+
 test('mock Git stages, commits and syncs locally while preserving uncommitted files', async () => {
   const { api, storage } = setup();
   const route = `${base}/git`;
+  await editExample(api, 'main.tex', text => text.replace('Papilot brings PDF notes', 'Papilot connects your manuscript'));
+  await editExample(api, 'README.md', text => text + 'Read the tour.\n');
+  await editExample(api, 'references.bib', text => text + '% citation\n');
+  await api(route + '/stage', { paths: ['README.md'], stage: true });
   const before = await api<GitStatus>(route);
   assert.equal(before.files.length, 3);
   assert.deepEqual(before.files.filter(file => file.staged).map(file => file.path), ['README.md']);
   const diff = await api<GitDiff>(route + '/diff?path=main.tex&scope=unstaged');
-  assert.match(diff.diff, /-Papilot connects your manuscript/);
-  assert.match(diff.diff, /\+Papilot brings PDF notes/);
+  assert.match(diff.diff, /-Papilot brings PDF notes/);
+  assert.match(diff.diff, /\+Papilot connects your manuscript/);
   await api(route + '/stage', { paths: ['main.tex'], stage: true });
   assert.equal((await api<GitDiff>(route + '/diff?path=main.tex&scope=unstaged')).diff, '');
   assert.equal((await api<GitDiff>(route + '/diff?path=main.tex&scope=staged')).diff, diff.diff);
@@ -300,6 +407,8 @@ test('mock Git restores as a new version and refuses to discard unsaved changes'
   const { api } = setup(), route = `${base}/git`;
   const history = await api<GitHistory>(route + '/history');
   const body = { hash: history.versions[1].hash, head: history.versions[0].hash };
+  await editExample(api, 'README.md', text => text + 'Draft');
+  await api(route + '/stage', { paths: ['README.md'], stage: true });
   await assert.rejects(api(route + '/restore', body), /Commit or discard/);
   await api(route + '/stage', { paths: ['README.md'], stage: false });
   await api(route + '/discard', { paths: ['main.tex', 'README.md', 'references.bib'] });

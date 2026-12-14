@@ -7,7 +7,6 @@ import type { SourceCodeEditor } from './source-codemirror.ts';
 import { Icon } from './icons.tsx';
 import { locale, t, tn } from './i18n.ts';
 import { browserStorage } from './storage.ts';
-import { isPlayground } from './playground-mode.ts';
 import { findPicked, lineSpan } from './source-match.ts';
 import { personName, usePresence } from './overleaf-presence.ts';
 import { openPopout, type Popout } from './popout-window.ts';
@@ -194,9 +193,11 @@ export function useSourceEdit({ api, projectId, taskId, version, build, head, pd
     const flush = () => actions.current.flushDraft();
     const hidden = () => { if (document.visibilityState === 'hidden') flush(); };
     window.addEventListener('pagehide', flush);
+    window.addEventListener('papilot:playground-reset', flush);
     document.addEventListener('visibilitychange', hidden);
     return () => {
       window.removeEventListener('pagehide', flush);
+      window.removeEventListener('papilot:playground-reset', flush);
       document.removeEventListener('visibilitychange', hidden);
     };
   }, []);
@@ -330,8 +331,6 @@ export function useSourceEdit({ api, projectId, taskId, version, build, head, pd
   async function open(target: Target, shownKey?: string) {
     const key = shownKey ?? build?.key;
     if (!key) return;
-    // The demo has no files to write; it offers the download instead.
-    if (isPlayground) { window.dispatchEvent(new Event('papilot:playground-download')); return; }
     const id = ++request.current;
     const anchor = { page: target.page, rect: target.rect, marks: target.point ? [] : target.rects.length ? target.rects : [target.rect] };
     setEdit(current => ({ ...(current?.file ? current : {}), anchor, state: current?.file ? 'ready' : 'loading', error: undefined, compile: current?.compile }));

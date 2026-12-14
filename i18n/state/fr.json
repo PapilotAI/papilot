@@ -2348,6 +2348,11 @@
     "textHash": "f28acc85bfcb0e7da15bfe19070aceb61e8d1730237370ff0d21cf6563928192",
     "model": "gemini-4-argon-medium"
   },
+  "Download Papilot": {
+    "revision": "9058462db9cca3628771d13e079c4401c048dbb10b78f612ebacfdb2437ac757",
+    "textHash": "067d57c7d0e1683dd44ae45dd161593988176b08117a0d0ed98f8432cd6a9598",
+    "model": "codex"
+  },
   "Download desktop updates": {
     "revision": "a93fb008db105003839f18ad51699621abb75f0bc78dee36c414a84b320bd2cb",
     "textHash": "70c0cde45d2c59f63eb6abc91b4fc8c70f7394676d27565f0300ff3ab0050cd8",
@@ -7057,6 +7062,11 @@
     "textHash": "72890b5ec6931e69514bd92f0fc605017ddbbad2b2a32fa3c9b6ee143dfb6f93",
     "model": "gemini-4-argon-medium"
   },
+  "This {demo} compiles LaTeX in your browser. {download} to run AI agents on your own paper.": {
+    "revision": "7ee5b711242d26cdd5f3876f2c7e188a87df56ebffa04eae51a1fe258f790a0b",
+    "textHash": "46fe21fc1971cf0a6d19b6b987ccbe5875cb7451bf5076f78791b404eea44225",
+    "model": "codex"
+  },
   "Time range": {
     "revision": "d959195fac598a37672aed1a9b614557146b4cf355aab55e609a4cbaf497e38e",
     "textHash": "2171009f4e2a3d1cd6b03751d013884a83d345758370c097dc0833d74ca7b0d7",
@@ -8081,6 +8091,11 @@
     "revision": "3beab13a96615181ff62d2d9c8c3a05637a748796e01a77adc948f19397871f3",
     "textHash": "1b3b08b0a721e2028904667124802478b6f421b2f1caaf8cc43dc477dc61181b",
     "model": "gemini-4-argon-medium"
+  },
+  "static demo": {
+    "revision": "b5d20d63bd55cf7eaef9074b193982301248c014de1e7e4a158d0dd5d5493ceb",
+    "textHash": "4126212a950b24bd42b38826037392a205fc7ef4890518e5d9cf232cbd61b974",
+    "model": "codex"
   },
   "the same work as {keys} (same DOI).": {
     "revision": "2e0a1cad09ea31747ce73f9311d8f71edbc56f8c5c5c1f07155bd0d53c7b2ac0",

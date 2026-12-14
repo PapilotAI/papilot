@@ -4,6 +4,10 @@ Notable changes to Papilot, newest first. The format follows [Keep a Changelog](
 
 ## [Unreleased]
 
+### Added
+
+- The [online demo](https://papilot.ai/demo/) now compiles LaTeX in your browser. Edit the example source, jump between the PDF and source, and inspect errors and the raw build log.
+
 ### Changed
 
 - Papilot Connect now includes one remote host computer per account by default. Previously linked computers can still reconnect. Phones and browsers used to access a host do not count toward the limit.

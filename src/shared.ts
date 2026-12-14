@@ -632,7 +632,7 @@ export interface GitOverview { worktrees: GitWorktree[]; commits: GitGraphCommit
 export interface BuildProgress { step: 'tex' | 'bibliography' | 'pdf'; pass: number; pages: number; total: number | null; startedAt: number }
 export interface ManuscriptBuild { status: 'building' | 'ready' | 'failed'; key?: string; pages?: [number, number][]; builtAt?: number; failedAt?: number; error?: string; failureId?: string; current: boolean;
   /** The working tree this build compiles or compiled, failed or not. */
-  tree?: string; problems?: BuildProblemCounts; progress?: BuildProgress;
+  tree?: string; problems?: BuildProblemCounts; progress?: BuildProgress & { phase?: 'init' | 'download' | 'compile'; message?: string; percent?: number };
   /** The root document whose PDF `key` is. */
   document?: string }
 // What the last finished build reported. Errors can accompany a usable PDF; warnings are
