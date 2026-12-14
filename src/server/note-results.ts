@@ -54,18 +54,32 @@ function refineBibReplaceOp(file: string, oldSlice: string, newSlice: string, ol
   }
   if (!oldKeys.length || !newKeys.length) return null;
   const oldOff = lineOffsetsOf(oldSlice), newOff = lineOffsetsOf(newSlice);
-  const spansOf = (entries: BibEntrySpan[], offsets: number[]) => {
+  const spansOf = (entries: BibEntrySpan[], offsets: number[], text: string) => {
     const out: { key: string; start: number; end: number }[] = [];
-    for (const e of entries) {
+    for (let i = 0; i < entries.length; ) {
+      const e = entries[i];
       if (!e.key || e.start < 0 || e.end < e.start || e.end >= offsets.length) return null;
-      const start = offsets[e.start], end = offsets[e.end];
-      if (out.length && start < out.at(-1)!.end) return null;
-      out.push({ key: e.key, start, end });
+      let j = i + 1;
+      while (j < entries.length && entries[j].start === e.start && entries[j].end === e.end) j++;
+      if (j - i > 1 && /\.bib$/i.test(file)) {
+        const ranges = sameLineBibEntryRanges(text, offsets[e.start], offsets[e.end]);
+        if (ranges.length !== j - i) return null;
+        for (let k = 0; k < ranges.length; k++) {
+          if (ranges[k].key !== entries[i + k].key) return null;
+          if (out.length && ranges[k].start < out.at(-1)!.end) return null;
+          out.push(ranges[k]);
+        }
+      } else {
+        const start = offsets[e.start], end = offsets[e.end];
+        if (out.length && start < out.at(-1)!.end) return null;
+        out.push({ key: e.key, start, end });
+      }
+      i = j;
     }
     return out;
   };
-  const oldSpans = spansOf(oldEntries, oldOff);
-  const newSpans = spansOf(newEntries, newOff);
+  const oldSpans = spansOf(oldEntries, oldOff, oldSlice);
+  const newSpans = spansOf(newEntries, newOff, newSlice);
   if (!oldSpans || !newSpans) return null;
   const out: Op[] = [];
   const emitSegment = (oa: number, ob: number, na: number, nb: number, refine: boolean) => {
@@ -1273,7 +1287,7 @@ function projectTurnRemoved(
     }
     return basePrevEqualSpans.some(([ea, eb]) => {
       const lo = Math.max(ra, ea), hi = Math.min(rb, eb);
-      return hi > lo && /[\p{L}\p{N}_]/u.test(prevFile.slice(lo, hi));
+      return hi > lo && /\S/u.test(prevFile.slice(lo, hi));
     });
   };
   const hitSet = new Set<string>();
@@ -1286,12 +1300,12 @@ function projectTurnRemoved(
         if (unit.whole_file && unit.new_text === '' && nextFile === '' && s === 0 && e === 0 && x === 0) return true;
         if (unitUnchangedFromPrev) return false;
         if (s === e) return s === x;
-        if (s < x && x < e) return true;
-        if (x === s || x === e) {
-          // Outer boundary of a non-empty span: pure insertions allow trimming, while
-          // bibliography replacements require the deleted range in `prevFile` to have
-          // removed surviving baseline text (preventing reverted Round 1 words adjacent
-          // to a rename like `draft Second Study` -> `Second Study` from claiming it).
+        if (s <= x && x <= e) {
+          // Zero-width deletion inside or on the boundary of a non-empty span:
+          // pure insertions allow trimming, while bibliography replacements require
+          // the deleted range in `prevFile` to have removed surviving non-whitespace
+          // baseline text (preventing reverted Round 1 words inside or adjacent to a
+          // rename from claiming it while preserving punctuation & baseline deletions).
           if (!bib || tag === 'insert') return true;
           return overlapsBaselineEqual(Math.max(rStart, a), Math.min(rEnd, b));
         }

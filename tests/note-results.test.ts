@@ -3306,4 +3306,60 @@ test('Pass 17 regressions: multi-hunk bib refinement, @string macros, and unchan
     [],
     'reverted DOI removal beside an appended bibliography entry must not claim c001',
   );
+
+  // Pass 20 Finding 1: Reverted word strictly inside a surviving replacement (`Original` -> `New draft Title` -> `New Title`)
+  // must not claim the replacement for either ordinary or worker-generated declarations.
+  const intBase = '@article{a, title={Original}}\n';
+  const intR1 = '@article{a, title={New draft Title}}\n';
+  const intR2 = '@article{a, title={New Title}}\n';
+  const intRound2 = mkBibRound(2, intBase, intR2);
+  const intWorker = declaredLinksFromDiff(1, { 'refs.bib': intR1 }, { 'refs.bib': intR2 })[0]?.edits ?? [];
+  const intCtx = {
+    baselineFiles: new Map([['refs.bib', intBase]]),
+    turnInputFiles: new Map([['refs.bib', intR1]]),
+    shiftedInputFiles: new Set(['refs.bib']),
+  };
+  assert.deepEqual(
+    [...matchDeclaredEdits([{ file: 'refs.bib', removed: 'draft' }], intRound2, new Map([['refs.bib', intR2]]), intCtx)],
+    [],
+    'reverted interior word inside a surviving replacement must not claim it (ordinary)',
+  );
+  assert.deepEqual(
+    [...matchDeclaredEdits(intWorker, intRound2, new Map([['refs.bib', intR2]]), intCtx)],
+    [],
+    'reverted interior word inside a surviving replacement must not claim it (worker)',
+  );
+
+  // Pass 20 Finding 2: Genuine baseline punctuation deletion (`First: Study` -> `Second: Study` -> `Second Study`)
+  // must retain attribution for both ordinary and worker declarations.
+  const punctBase = '@article{a, title={First: Study}}\n';
+  const punctR1 = '@article{a, title={Second: Study}}\n';
+  const punctR2 = '@article{a, title={Second Study}}\n';
+  const punctRound2 = mkBibRound(2, punctBase, punctR2);
+  const punctWorker = declaredLinksFromDiff(1, { 'refs.bib': punctR1 }, { 'refs.bib': punctR2 })[0]?.edits ?? [];
+  const punctCtx = {
+    baselineFiles: new Map([['refs.bib', punctBase]]),
+    turnInputFiles: new Map([['refs.bib', punctR1]]),
+    shiftedInputFiles: new Set(['refs.bib']),
+  };
+  assert.deepEqual(
+    [...matchDeclaredEdits([{ file: 'refs.bib', removed: 'Second:' }], punctRound2, new Map([['refs.bib', punctR2]]), punctCtx)],
+    [punctRound2.units[0].id],
+    'genuine baseline colon deletion must retain attribution (ordinary)',
+  );
+  assert.deepEqual(
+    [...matchDeclaredEdits(punctWorker, punctRound2, new Map([['refs.bib', punctR2]]), punctCtx)],
+    [punctRound2.units[0].id],
+    'genuine baseline colon deletion must retain attribution (worker)',
+  );
+
+  // Pass 20 Finding 3: Same-line adjacent bibliography entry insertion must still refine shared entry `a`
+  // so unchanged header `@article{a, year=` cannot match `c001`.
+  const sameLineR2 = '@article{a, year={2021}} @article{b, year={2022}}\n';
+  const sameLineRound2 = mkBibRound(2, adjInsBase, sameLineR2);
+  assert.deepEqual(
+    [...matchDeclaredEdits([{ file: 'refs.bib', removed: '@article{a, year=' }], sameLineRound2, new Map([['refs.bib', sameLineR2]]), adjInsCtx)],
+    [],
+    'unchanged header beside a same-line appended bibliography entry must not claim c001',
+  );
 });
