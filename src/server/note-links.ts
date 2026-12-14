@@ -525,6 +525,41 @@ export function sameLineBibEntryRanges(text: string, rangeStart: number, rangeEn
   return out;
 }
 
+type TextRangeItem = { text: string; start: number; end: number };
+
+/** Cancel in-order equal items first, then order-independent exact matches (respecting
+ *  multiset counts), returning only genuinely added/removed/edited items in document order. */
+function unmatchedTextItems(oldItems: TextRangeItem[], newItems: TextRangeItem[]): { oldRem: TextRangeItem[]; newRem: TextRangeItem[] } {
+  const usedOld = new Uint8Array(oldItems.length);
+  const usedNew = new Uint8Array(newItems.length);
+  for (const [tag, i1, i2, j1] of opcodes(oldItems.map(g => g.text), newItems.map(g => g.text))) {
+    if (tag !== 'equal') continue;
+    for (let k = 0; k < i2 - i1; k++) {
+      usedOld[i1 + k] = 1;
+      usedNew[j1 + k] = 1;
+    }
+  }
+  const newBuckets = new Map<string, number[]>();
+  for (let j = 0; j < newItems.length; j++) {
+    if (usedNew[j]) continue;
+    const list = newBuckets.get(newItems[j].text) ?? [];
+    list.push(j);
+    newBuckets.set(newItems[j].text, list);
+  }
+  for (let i = 0; i < oldItems.length; i++) {
+    if (usedOld[i]) continue;
+    const bucket = newBuckets.get(oldItems[i].text);
+    if (bucket?.length) {
+      usedOld[i] = 1;
+      usedNew[bucket.shift()!] = 1;
+    }
+  }
+  return {
+    oldRem: oldItems.filter((_, i) => !usedOld[i]),
+    newRem: newItems.filter((_, j) => !usedNew[j]),
+  };
+}
+
 /** Field-aware token diff for bibliography text: pairs shared fields by name FIRST
  *  (including order-independent matching when fields are reordered) and refines each
  *  matched field value independently. */
@@ -639,19 +674,20 @@ export function bibTokenEdits(prev: string, next: string): Op[] {
       const la = prevMatched ? lByRight(prevMatched)!.end : nextMatched ? lByRight(nextMatched)!.start : lFields[0].start;
       out.push(['insert', la, la, rf.start, rf.end]);
     }
-    for (const [gtag, gi1, gi2, gj1, gj2] of opcodes(allLComments.map(g => g.text), allRComments.map(g => g.text))) {
+    const { oldRem: remLComments, newRem: remRComments } = unmatchedTextItems(allLComments, allRComments);
+    for (const [gtag, gi1, gi2, gj1, gj2] of opcodes(remLComments.map(g => g.text), remRComments.map(g => g.text))) {
       if (gtag === 'equal') continue;
       const pairs = Math.min(gi2 - gi1, gj2 - gj1);
       for (let k = 0; k < pairs; k++) {
-        out.push(['replace', allLComments[gi1 + k].start, allLComments[gi1 + k].end, allRComments[gj1 + k].start, allRComments[gj1 + k].end]);
+        out.push(['replace', remLComments[gi1 + k].start, remLComments[gi1 + k].end, remRComments[gj1 + k].start, remRComments[gj1 + k].end]);
       }
       for (let k = gi1 + pairs; k < gi2; k++) {
-        const na = gj2 < allRComments.length ? allRComments[gj2].start : next.length;
-        out.push(['delete', allLComments[k].start, allLComments[k].end, na, na]);
+        const na = gj2 < remRComments.length ? remRComments[gj2].start : next.length;
+        out.push(['delete', remLComments[k].start, remLComments[k].end, na, na]);
       }
       for (let k = gj1 + pairs; k < gj2; k++) {
-        const oa = gi2 < allLComments.length ? allLComments[gi2].start : prev.length;
-        out.push(['insert', oa, oa, allRComments[k].start, allRComments[k].end]);
+        const oa = gi2 < remLComments.length ? remLComments[gi2].start : prev.length;
+        out.push(['insert', oa, oa, remRComments[k].start, remRComments[k].end]);
       }
     }
     out.sort((a, b) => a[1] - b[1] || a[3] - b[3]);
@@ -816,18 +852,19 @@ export function refineBibReplaceOp(file: string, oldSlice: string, newSlice: str
     }
   }
   const matchedOldEntry = new Map<typeof oldSpans[number], typeof newSpans[number]>();
-  const matchedNewEntries = new Set<typeof newSpans[number]>();
+  const matchedNewToOld = new Map<typeof newSpans[number], typeof oldSpans[number]>();
   if (unorderedOldEntry.size > orderedEntryMatches) {
     for (const [oe, ne] of unorderedOldEntry) {
       matchedOldEntry.set(oe, ne);
-      matchedNewEntries.add(ne);
+      matchedNewToOld.set(ne, oe);
     }
   } else {
     for (const [tag, i1, i2, j1] of keyOps) {
       if (tag !== 'equal') continue;
       for (let k = 0; k < i2 - i1; k++) {
-        matchedOldEntry.set(oldSpans[i1 + k], newSpans[j1 + k]);
-        matchedNewEntries.add(newSpans[j1 + k]);
+        const oe = oldSpans[i1 + k], ne = newSpans[j1 + k];
+        matchedOldEntry.set(oe, ne);
+        matchedNewToOld.set(ne, oe);
       }
     }
   }
@@ -887,6 +924,14 @@ export function refineBibReplaceOp(file: string, oldSlice: string, newSlice: str
     if (pos < text.length) gaps.push(...gapItemsInRange(text, pos, text.length));
     return gaps;
   };
+  const nextOldMatch: (typeof newSpans[number] | undefined)[] = new Array(oldSpans.length);
+  let nextMappedNew: typeof newSpans[number] | undefined;
+  for (let idx = oldSpans.length - 1; idx >= 0; idx--) {
+    nextOldMatch[idx] = nextMappedNew;
+    const mapped = matchedOldEntry.get(oldSpans[idx]);
+    if (mapped) nextMappedNew = mapped;
+  }
+  let prevMappedNew: typeof newSpans[number] | undefined;
   for (let idx = 0; idx < oldSpans.length; idx++) {
     const oe = oldSpans[idx];
     const ne = matchedOldEntry.get(oe);
@@ -894,24 +939,36 @@ export function refineBibReplaceOp(file: string, oldSlice: string, newSlice: str
       if (oldSlice.slice(oe.start, oe.end).trimEnd() !== newSlice.slice(ne.start, ne.end).trimEnd()) {
         emitSegment(oe.start, oe.end, ne.start, ne.end, true);
       }
+      prevMappedNew = ne;
     } else {
-      const prevM = oldSpans.slice(0, idx).reverse().find(e => matchedOldEntry.has(e));
-      const nextM = oldSpans.slice(idx + 1).find(e => matchedOldEntry.has(e));
-      const nx = prevM ? matchedOldEntry.get(prevM)!.end : nextM ? matchedOldEntry.get(nextM)!.start : (newSpans[0]?.start ?? newSlice.length);
+      const nextM = nextOldMatch[idx];
+      const nx = prevMappedNew ? prevMappedNew.end : nextM ? nextM.start : (newSpans[0]?.start ?? newSlice.length);
       out.push(['delete', oldBase + oe.start, oldBase + oe.end, newBase + nx, newBase + nx]);
     }
   }
+  const nextNewMatch: (typeof oldSpans[number] | undefined)[] = new Array(newSpans.length);
+  let nextMappedOld: typeof oldSpans[number] | undefined;
+  for (let idx = newSpans.length - 1; idx >= 0; idx--) {
+    nextNewMatch[idx] = nextMappedOld;
+    const mapped = matchedNewToOld.get(newSpans[idx]);
+    if (mapped) nextMappedOld = mapped;
+  }
+  let prevMappedOld: typeof oldSpans[number] | undefined;
   for (let idx = 0; idx < newSpans.length; idx++) {
     const ne = newSpans[idx];
-    if (matchedNewEntries.has(ne)) continue;
-    const oldByNew = (target: typeof newSpans[number]) => oldSpans.find(e => matchedOldEntry.get(e) === target);
-    const prevM = newSpans.slice(0, idx).reverse().find(e => matchedNewEntries.has(e));
-    const nextM = newSpans.slice(idx + 1).find(e => matchedNewEntries.has(e));
-    const oa = prevM ? oldByNew(prevM)!.end : nextM ? oldByNew(nextM)!.start : (oldSpans[0]?.start ?? oldSlice.length);
+    const oe = matchedNewToOld.get(ne);
+    if (oe) {
+      prevMappedOld = oe;
+      continue;
+    }
+    const nextM = nextNewMatch[idx];
+    const oa = prevMappedOld ? prevMappedOld.end : nextM ? nextM.start : (oldSpans[0]?.start ?? oldSlice.length);
     out.push(['insert', oldBase + oa, oldBase + oa, newBase + ne.start, newBase + ne.end]);
   }
-  const oldGaps = nonEmptyGaps(oldSlice, oldSpans);
-  const newGaps = nonEmptyGaps(newSlice, newSpans);
+  const { oldRem: oldGaps, newRem: newGaps } = unmatchedTextItems(
+    nonEmptyGaps(oldSlice, oldSpans),
+    nonEmptyGaps(newSlice, newSpans),
+  );
   for (const [gtag, gi1, gi2, gj1, gj2] of opcodes(oldGaps.map(g => g.text), newGaps.map(g => g.text))) {
     if (gtag === 'equal') continue;
     const pairs = Math.min(gi2 - gi1, gj2 - gj1);

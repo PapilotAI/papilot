@@ -4152,6 +4152,44 @@ test('Pass 17 regressions: multi-hunk bib refinement, @string macros, and unchan
       ['c001'],
       ['c001'],
     ],
+    // Pass 34 Finding 1: Reordering unchanged macro/comment/entry groups must pair moved
+    // gap items order-independently (respecting duplicates) without claiming surviving Round 1 edits.
+    [
+      'bib-swapped-macro-entry-groups',
+      '@string{y="Else"}\n@book{b,title=y}\n@string{x="Old"}\n@article{a,title=x}\n',
+      '@string{x="New"}\n@article{a,title=x}\n@string{y="Else"}\n@book{b,title=y}\n',
+      '@string{y="Else"}\n@book{b,title=y}\n@string{x="New"}\n@article{a,title=x}\n',
+      '@string{x="New"}',
+      [],
+      [],
+    ],
+    [
+      'bib-swapped-comment-entry-groups',
+      '% sec-b\n@book{b,title={B}}\n% sec-a\n@article{a,title={Old}}\n',
+      '% sec-a\n@article{a,title={New}}\n% sec-b\n@book{b,title={B}}\n',
+      '% sec-b\n@book{b,title={B}}\n% sec-a\n@article{a,title={New}}\n',
+      '% sec-a',
+      [],
+      [],
+    ],
+    [
+      'bib-swapped-atcomment-entry-groups',
+      '@comment{sec-b}\n@book{b,title={B}}\n@comment{sec-a}\n@article{a,title={Old}}\n',
+      '@comment{sec-a}\n@article{a,title={New}}\n@comment{sec-b}\n@book{b,title={B}}\n',
+      '@comment{sec-b}\n@book{b,title={B}}\n@comment{sec-a}\n@article{a,title={New}}\n',
+      '@comment{sec-a}',
+      [],
+      [],
+    ],
+    [
+      'bib-swapped-macro-groups-plus-genuine-edit',
+      '@string{y="Else"}\n@book{b,title=y}\n@string{x="Base"}\n@article{a,title=x}\n',
+      '@string{x="Old"}\n@article{a,title=x}\n@string{y="Else"}\n@book{b,title=y}\n',
+      '@string{y="Else"}\n@book{b,title=y}\n@string{x="New"}\n@article{a,title=x}\n',
+      '@string{x="New"}',
+      ['c001'],
+      ['c001'],
+    ],
   ] as const) {
     const file = 'refs.bib';
     const repo = {
