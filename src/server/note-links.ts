@@ -1,43 +1,13 @@
 import { createHash } from 'node:crypto';
 import type { DeclaredNoteLink, DeclaredNoteLinkEdit, PreparedNoteOptions } from '../shared.ts';
 import type { Op } from '../../engine/src/types.ts';
+import { isHayagrivaText } from '../../engine/src/core/bib-parse.ts';
 import { opcodes } from '../../engine/src/core/diff.ts';
 import { textEdits } from '../../engine/src/core/text-edits.ts';
 import { noteOptionsSummary } from './prepared-note-options.ts';
 
-const HAYAGRIVA_TYPES = new Set([
-  'article', 'book', 'chapter', 'proceedings', 'thesis', 'report', 'web', 'misc',
-  'anthology', 'periodical', 'conference', 'reference', 'anthos', 'manuscript',
-  'patent', 'post', 'entry', 'case', 'legislation', 'repository', 'artwork',
-  'video', 'audio', 'exhibition', 'newspaper', 'scene', 'blog', 'thread', 'original',
-]);
-const HAYAGRIVA_BIB_FIELDS = new Set(['author', 'doi', 'eprint', 'arxiv', 'isbn', 'issn', 'journal', 'booktitle']);
-
-/** Match `engine/src/core/bib.ts:isHayagrivaText` without importing `engine/src/core/git.ts`. */
-export function isHayagrivaYamlText(text: string): boolean {
-  let inEntry = false;
-  for (const rawLine of text.split(/\r?\n/)) {
-    const line = rawLine.replace(/\s+#.*$/, '');
-    if (!line.trim() || /^\s*#/.test(rawLine)) continue;
-    if (!/^\s/.test(line)) {
-      inEntry = /^(?:"[^"\n]+"|'[^'\n]+'|[^\s:#][^:\n]*)\s*:\s*$/.test(line);
-      continue;
-    }
-    if (!inEntry) continue;
-    const match = line.match(/^\s+([a-zA-Z_-]+)\s*:\s*(.*)$/);
-    if (!match) continue;
-    const field = match[1].toLowerCase();
-    if (HAYAGRIVA_BIB_FIELDS.has(field)) return true;
-    if (field === 'type') {
-      const value = match[2].trim().replace(/^['"]|['"]$/g, '').toLowerCase();
-      if (HAYAGRIVA_TYPES.has(value)) return true;
-    }
-  }
-  return false;
-}
-
 const isHayagrivaYaml = (file: string, ...texts: string[]) =>
-  /\.ya?ml$/i.test(file) && texts.some(isHayagrivaYamlText);
+  /\.ya?ml$/i.test(file) && texts.some(isHayagrivaText);
 
 const language = 'papilot-note-links';
 

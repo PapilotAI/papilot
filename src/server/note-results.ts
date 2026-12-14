@@ -3,17 +3,20 @@ import { createHash } from 'node:crypto';
 import { promisify } from 'node:util';
 import type { DeclaredNoteLinkEdit, NoteChange, NoteResult, NoteSummary, PreparedNoteOptions, Run, Task, TimelineItem } from '../shared.ts';
 import { noteAnchor, readNotesInstructions } from '../notes.ts';
+import { entrySpans, isHayagrivaText } from '../../engine/src/core/bib-parse.ts';
 import { opcodes } from '../../engine/src/core/diff.ts';
 import { textEdits } from '../../engine/src/core/text-edits.ts';
 import { taskRoute, type ReviewClient } from './review.ts';
-import { isHayagrivaYamlText } from './note-links.ts';
 import type { Op } from '../../engine/src/types.ts';
 
 const execFileAsync = promisify(execFile);
 const isBibliographyFile = (file: string, ...texts: (string | undefined)[]) =>
-  /\.bib$/i.test(file) || (/\.ya?ml$/i.test(file) && texts.some(text => Boolean(text && isHayagrivaYamlText(text))));
+  /\.bib$/i.test(file) || (/\.ya?ml$/i.test(file) && texts.some(text => Boolean(text && isHayagrivaText(text))));
 const isBibUnit = (unit: Pick<NoteUnit, 'file' | 'text_ops' | 'old_text' | 'new_text'>) =>
   /\.bib$/i.test(unit.file) || (!unit.text_ops?.length && isBibliographyFile(unit.file, unit.old_text, unit.new_text));
+const isChangedUnit = (unit: NoteUnit): boolean =>
+  unit.old_text !== unit.new_text
+  || Boolean(unit.truncated && (unit.whole_file || unit.text_ops?.length || unit.ops?.some(op => op[0] !== 'equal')));
 
 function splitLines(text: string): string[] {
   return text.match(/[^\n]*\n|[^\n]+$/g) ?? [];
@@ -34,135 +37,21 @@ function lineDiffOps(prev: string, next: string): Op[] {
     .map(([tag, i, j, x, y]): Op => [tag, l[i], l[j], r[x], r[y]]);
 }
 
-function bibEntrySpans(file: string, text: string): { key: string; start: number; end: number }[] {
-  const entries: { key: string; start: number; end: number }[] = [];
-  if (/\.bib$/i.test(file)) {
-    const offsets = lineOffsetsOf(text);
-    const lineCount = Math.max(1, offsets.length - 1);
-    const lineAt = (pos: number): number => {
-      const clamped = Math.max(0, Math.min(pos, text.length));
-      let lo = 0, hi = lineCount - 1;
-      while (lo < hi) {
-        const mid = (lo + hi + 1) >> 1;
-        if (offsets[mid] <= clamped) lo = mid;
-        else hi = mid - 1;
-      }
-      return lo;
-    };
-    let at = 0;
-    const space = () => {
-      while (at < text.length && /\s/.test(text[at])) at++;
-    };
-    const skipBraced = (): boolean => {
-      let depth = 0;
-      for (; at < text.length; at++) {
-        if (text[at] === '{') depth++;
-        else if (text[at] === '}' && --depth === 0) { at++; return true; }
-      }
-      return false;
-    };
-    const skipQuoted = (): boolean => {
-      at++;
-      let depth = 0;
-      for (; at < text.length; at++) {
-        if (text[at] === '{') depth++;
-        else if (text[at] === '}') depth--;
-        else if (text[at] === '"' && depth === 0) { at++; return true; }
-      }
-      return false;
-    };
-    const readName = () => {
-      const match = /^[^\s=,{}()"#%]+/.exec(text.slice(at, at + 200));
-      if (!match) return '';
-      at += match[0].length;
-      return match[0];
-    };
-    const skipValue = (): boolean => {
-      for (;;) {
-        space();
-        const ch = text[at];
-        if (ch === '{') {
-          if (!skipBraced()) return false;
-        } else if (ch === '"') {
-          if (!skipQuoted()) return false;
-        } else if (!readName()) {
-          return false;
-        }
-        space();
-        if (text[at] !== '#') return true;
-        at++;
-      }
-    };
-    const skipFields = (close: string): boolean => {
-      for (;;) {
-        space();
-        if (text[at] === close) { at++; return true; }
-        if (text[at] === ',') { at++; continue; }
-        if (!readName()) return false;
-        space();
-        if (text[at] !== '=') return false;
-        at++;
-        if (!skipValue()) return false;
-        space();
-        if (text[at] !== ',' && text[at] !== close) return false;
-      }
-    };
-    for (;;) {
-      const sign = text.indexOf('@', at);
-      if (sign < 0) break;
-      at = sign + 1;
-      space();
-      const type = /^[A-Za-z]+/.exec(text.slice(at, at + 40))?.[0].toLowerCase();
-      if (!type) continue;
-      at += type.length;
-      space();
-      const open = text[at];
-      if (open !== '{' && open !== '(') continue;
-      const close = open === '{' ? '}' : ')';
-      if (type === 'comment' || type === 'preamble') {
-        if (open === '{') {
-          if (!skipBraced()) at = text.length;
-        } else {
-          at = Math.max(text.indexOf(')', at), at) + 1;
-        }
-        continue;
-      }
-      at++;
-      if (type === 'string') {
-        skipFields(close);
-        continue;
-      }
-      space();
-      const keyStart = at;
-      while (at < text.length && !/[,\s]/.test(text[at]) && text[at] !== close) at++;
-      const key = text.slice(keyStart, at).toLowerCase();
-      const start = lineAt(sign);
-      if (skipFields(close)) {
-        entries.push({ key, start, end: lineAt(Math.max(at - 1, sign)) + 1 });
-      } else {
-        const next = /\n[ \t]*@/g;
-        next.lastIndex = sign + 1;
-        const found = next.exec(text);
-        at = found ? found.index + 1 : text.length;
-        entries.push({ key, start, end: lineAt(Math.max(at - 1, sign)) + 1 });
-      }
-    }
-  } else if (/\.ya?ml$/i.test(file)) {
-    const lines = splitLines(text);
-    let cur: { key: string; start: number } | null = null;
-    for (let i = 0; i < lines.length; i++) {
-      const line = lines[i];
-      if (/^(?:---|\.\.\.)\s*$/.test(line.trim())) continue;
-      const match = line.match(/^((?:"[^"\n]+"|'[^'\n]+'|[^\s#][^:\n]*)):/);
-      if (match) {
-        if (cur) entries.push({ key: cur.key, start: cur.start, end: i });
-        const rawKey = match[1].trim().replace(/^['"]|['"]$/g, '');
-        cur = { key: rawKey.toLowerCase(), start: i };
-      }
-    }
-    if (cur) entries.push({ key: cur.key, start: cur.start, end: lines.length });
+function lineAtOffset(offsets: number[], pos: number): number {
+  const lineCount = Math.max(1, offsets.length - 1);
+  const clamped = Math.max(0, Math.min(pos, offsets[lineCount]));
+  let lo = 0, hi = lineCount - 1;
+  while (lo < hi) {
+    const mid = (lo + hi + 1) >> 1;
+    if (offsets[mid] <= clamped) lo = mid;
+    else hi = mid - 1;
   }
-  return entries;
+  return lo;
+}
+
+function bibEntrySpans(file: string, text: string): { key: string; start: number; end: number }[] {
+  if (!/\.(?:bib|ya?ml)$/i.test(file)) return [];
+  return entrySpans(text, file).map(({ key, span: [start, end] }) => ({ key, start, end }));
 }
 
 function unitOldLineSpan(unit: NoteUnit): [number, number] | null {
@@ -301,7 +190,10 @@ function unitSpansInFullFile(unit: NoteUnit, text: string, side: 'new' | 'old', 
   const startLine = side === 'new' ? unit.new_start : unit.old_start;
   if (!startLine || startLine < 1 || startLine - 1 >= lineOffsets.length) return null;
   const first = lineOffsets[startLine - 1];
-  const last = first + expected.length;
+  const endLine = side === 'new' ? unit.new_end : unit.old_end;
+  const last = unit.truncated && endLine && endLine >= startLine && endLine < lineOffsets.length
+    ? lineOffsets[endLine]
+    : first + expected.length;
   const ok = first >= 0 && last >= first && last <= text.length
     && (unit.truncated ? text.slice(first, first + expected.length) === expected : text.slice(first, last) === expected);
   return ok ? [[first, last]] : null;
@@ -980,6 +872,14 @@ function projectTurnRemoved(
   if (!removedOps.length) return { ids: [], occurrences: [] };
   const nextLineOffsets = lineOffsetsOf(nextFile);
   const baseLineOffsets = baseFile !== undefined ? lineOffsetsOf(baseFile) : null;
+  const prevLineOffsets = bib ? lineOffsetsOf(prevFile) : null;
+  const declaredKeys = bib ? (() => {
+    const rLineA = lineAtOffset(prevLineOffsets!, rStart);
+    const rLineB = rEnd > rStart ? lineAtOffset(prevLineOffsets!, rEnd - 1) + 1 : rLineA;
+    return bibKeysAtLines(file, prevFile, rLineA, rLineB).filter(Boolean);
+  })() : [];
+  const declaredTrim = prevFile.slice(rStart, rEnd).trim();
+  const nextEntryKeys = bib ? new Set(bibEntrySpans(file, nextFile).map(entry => entry.key).filter(Boolean)) : null;
   const hitSet = new Set<string>();
   for (const unit of pool) {
     const spans = unitSpansInFullFile(unit, nextFile, 'new', nextLineOffsets);
@@ -990,30 +890,33 @@ function projectTurnRemoved(
         ? (unitSpansInFullFile(unit, baseFile, 'old', baseLineOffsets!)?.map(([oa, ob]) => baseFile.slice(oa, ob)) ?? [unit.old_text])
         : [unit.old_text])
       : null;
-    const oldEntryKeys = oldParts
-      ? new Set(oldParts.flatMap(part => bibEntrySpans(file, part).map(entry => entry.key)).filter(Boolean))
-      : null;
-    const matchesOp = spans.some(([s, e]) => removedOps.some(([, a, b, x, y]) => {
+    const oldEntryKeys = bib ? (() => {
+      if (baseFile !== undefined) {
+        const oldLineSpan = unitOldLineSpan(unit);
+        if (oldLineSpan) return new Set(bibKeysAtLines(file, baseFile, oldLineSpan[0], oldLineSpan[1]).filter(Boolean));
+      }
+      return new Set(oldParts!.flatMap(part => bibEntrySpans(file, part).map(entry => entry.key)).filter(Boolean));
+    })() : null;
+    // For bibliography removals, verify the specifically declared removed slice
+    // (not an unrelated neighbor merged into the same line-diff op) actually belongs
+    // to the unit's baseline (`oldEntryKeys` / `oldParts`).
+    const bibDeclaredMatchesUnit = (): boolean => {
+      if (!bib) return true;
+      if (declaredKeys.length > 0) {
+        if (!declaredKeys.some(key => oldEntryKeys!.has(key))) return false;
+        if (declaredTrim && oldParts!.some(part => part.includes(declaredTrim))) return true;
+        return declaredKeys.some(key => oldEntryKeys!.has(key) && !nextEntryKeys!.has(key));
+      }
+      return Boolean(declaredTrim && oldParts!.some(part => part.includes(declaredTrim)));
+    };
+    const matchesOp = spans.some(([s, e]) => removedOps.some(([, , , x, y]) => {
       if (x === y) {
         if (unit.whole_file && unit.new_text === '' && nextFile === '' && s === 0 && e === 0 && x === 0) return true;
         if (unitUnchangedFromPrev) return false;
-        if (s === e) return s === x;
-        if (bib) {
-          if (x < s || x > e) return false;
-          // For bibliography zero-width deletions adjacent to or inside a merged
-          // replacement span, verify the deleted text or entry key actually existed
-          // in the unit's baseline (`old_text`) so reverting a Round 1 insertion
-          // never credits neighbors while genuine original deletions still link.
-          const deletedRaw = prevFile.slice(a, b);
-          const deletedTrim = deletedRaw.trim();
-          if (!deletedTrim) return false;
-          if (oldParts!.some(part => part.includes(deletedTrim))) return true;
-          const deletedKeys = bibEntrySpans(file, deletedRaw).map(entry => entry.key).filter(Boolean);
-          return deletedKeys.length > 0 && deletedKeys.some(key => oldEntryKeys!.has(key));
-        }
-        return s <= x && x <= e;
+        if (s === e) return s === x && bibDeclaredMatchesUnit();
+        return s <= x && x <= e && bibDeclaredMatchesUnit();
       }
-      return rangesOverlap(x, y, s, e);
+      return rangesOverlap(x, y, s, e) && bibDeclaredMatchesUnit();
     }));
     if (matchesOp) hitSet.add(unit.id);
   }
@@ -1025,6 +928,8 @@ export interface DeclaredEditTurnContext {
   turnInputFiles?: ReadonlyMap<string, string>;
   shiftedInputFiles?: ReadonlySet<string>;
   unchangedUnitIds?: ReadonlySet<string>;
+  unreadableProposedFiles?: ReadonlySet<string>;
+  unreadableBaselineFiles?: ReadonlySet<string>;
 }
 
 export function matchDeclaredEdits(
@@ -1035,7 +940,7 @@ export function matchDeclaredEdits(
 ): Set<string> {
   const matched = new Set<string>();
   if (!edits?.length) return matched;
-  const changed = detail.units.filter(unit => unit.old_text !== unit.new_text);
+  const changed = detail.units.filter(isChangedUnit);
   for (const edit of edits) {
     const inFile = changed.filter(unit => unit.file === edit.file);
     if (!inFile.length) continue;
@@ -1059,14 +964,20 @@ export function matchDeclaredEdits(
     }
     const allowReverse = !edit.baseHash;
     const fullFileText = proposedFiles?.get(edit.file);
-    const rawNew = edit.text ? snippetOccurrences(pool, edit.text, 'new', inFile, edit.textSpan, allowReverse, fullFileText) : { ids: [], occurrences: [] };
+    const unreadableProposed = Boolean(turnContext?.unreadableProposedFiles?.has(edit.file));
+    const unreadableBaseline = Boolean(turnContext?.unreadableBaselineFiles?.has(edit.file));
+    const rawNew = edit.text && !unreadableProposed
+      ? snippetOccurrences(pool, edit.text, 'new', inFile, edit.textSpan, allowReverse, fullFileText)
+      : { ids: [], occurrences: [] };
     let rawOld: SnippetMatches = { ids: [], occurrences: [] };
     if (edit.removed) {
       if (canUseBaselineRemoved) {
-        rawOld = snippetOccurrences(pool, edit.removed, 'old', inFile, edit.removedSpan, allowReverse, baseFileText);
+        if (!unreadableBaseline) {
+          rawOld = snippetOccurrences(pool, edit.removed, 'old', inFile, edit.removedSpan, allowReverse, baseFileText);
+        }
       } else {
         const turnPrev = turnContext?.turnInputFiles?.get(edit.file);
-        if (turnPrev !== undefined && fullFileText !== undefined) {
+        if (turnPrev !== undefined && fullFileText !== undefined && !unreadableProposed) {
           if (edit.baseHash) {
             // Worker deletion whose baseHash matches the verified turn input file:
             // project its exact range/snippet through the turn diff onto cumulative units.
@@ -1285,11 +1196,12 @@ export function matchOptionEdits(
   detail: NoteRound,
   existingIds?: ReadonlySet<string>,
   proposedFiles?: ReadonlyMap<string, string>,
+  unreadableFiles?: ReadonlySet<string>,
 ): Set<string> {
   const matched = new Set<string>();
   const entry = options?.find(item => item.note === noteNumber);
   if (!entry?.options?.length) return matched;
-  const changed = detail.units.filter(unit => unit.old_text !== unit.new_text);
+  const changed = detail.units.filter(isChangedUnit);
   const changedById = new Map(changed.map(unit => [unit.id, unit]));
   for (const option of entry.options) {
     if (!option.edits?.length) continue;
@@ -1306,6 +1218,7 @@ export function matchOptionEdits(
       const find = typeof edit.find === 'string' ? edit.find : '';
       const replace = typeof edit.replace === 'string' ? edit.replace : '';
       if (!file || !find.trim() || replace.includes('\0')) { optionValid = false; break; }
+      if (unreadableFiles?.has(file)) { optionValid = false; break; }
       const inFile = changed.filter(unit => unit.file === file);
       if (!inFile.length) { optionValid = false; break; }
       const diffs = textEdits(find, replace);
@@ -1418,6 +1331,7 @@ export function matchOptionEdits(
     // When full proposed source blobs are available, run the exact `preparedOptionEdits`
     // + `parseNoteOptions` final-save checks on the candidate units' file set so no
     // unprojectable or oversized (>20,000 char) option can ever expand note membership.
+    if (unreadableFiles?.size && [...candidateFileSet].some(file => unreadableFiles.has(file))) continue;
     let validatedWithFullFiles = false;
     if (proposedFiles?.size) {
       const candidateFiles = new Map<string, string>();
@@ -1483,7 +1397,7 @@ export function matchNoteChanges(
   const blocks = changeBlocks(detail);
   let ambiguousSource = false;
   const matches = blocks.flatMap<NoteChange>((block, stop) => {
-    const known = (block.units || []).map(id => units.get(id)).filter(unit => Boolean(unit) && unit!.old_text !== unit!.new_text) as NoteRound['units'];
+    const known = (block.units || []).map(id => units.get(id)).filter((unit): unit is NoteUnit => Boolean(unit) && isChangedUnit(unit!));
     // Manuscript positions refer to the source before this revision. Review
     // selections refer to an older proposal, so prefer their actual PDF text.
     const source = anchor.round === undefined ? known.filter(unit => anchor.sources.some(place => place.file === unit.file && Math.max(place.lines[0], unit.old_start) <= Math.min(place.lines[1], unit.old_end))) : [];
@@ -1518,7 +1432,7 @@ export function matchNoteChanges(
   const combined: NoteChange[] = [];
   blocks.forEach((block, stop) => {
     const existing = byStop.get(stop);
-    const knownIds = (block.units || []).filter(id => units.has(id) && units.get(id)!.old_text !== units.get(id)!.new_text);
+    const knownIds = (block.units || []).filter(id => units.has(id) && isChangedUnit(units.get(id)!));
     const declaredInBlock = knownIds.filter(id => declaredIds.has(id));
     if (!existing && !declaredInBlock.length) return;
     const merged = existing ? [...new Set([...existing.units, ...declaredInBlock])] : declaredInBlock;
@@ -1698,8 +1612,10 @@ export async function taskNoteResults(task: Task, items: TimelineItem[], runs: R
     const noteEntry = run?.noteOptions?.find(entry => entry.note === result.index + 1);
     const canReadAfterBlobs = Boolean(task.worktree && detail.after && /^[a-f0-9]{40,64}$/.test(detail.after));
     const canReadBeforeBlobs = Boolean(task.worktree && detail.before && /^[a-f0-9]{40,64}$/.test(detail.before));
-    const roundFiles = new Set(detail.units.filter(unit => unit.old_text !== unit.new_text).map(unit => unit.file));
+    const roundFiles = new Set(detail.units.filter(isChangedUnit).map(unit => unit.file));
     let proposedFiles: Map<string, string> | undefined;
+    const unreadableProposedFiles = new Set<string>();
+    const unreadableBaselineFiles = new Set<string>();
     let turnContext: DeclaredEditTurnContext | undefined;
     if (canReadAfterBlobs && (explicitEdits?.length || noteEntry?.options?.length)) {
       const needed = new Set<string>();
@@ -1716,6 +1632,7 @@ export async function taskNoteResults(task: Task, items: TimelineItem[], runs: R
         await Promise.all([...needed].map(async file => {
           const content = await readProposedBlob(detail.after!, file);
           if (content !== null) loaded.set(file, content);
+          else unreadableProposedFiles.add(file);
         }));
         if (loaded.size) proposedFiles = loaded;
       }
@@ -1728,6 +1645,7 @@ export async function taskNoteResults(task: Task, items: TimelineItem[], runs: R
         await Promise.all([...removedFiles].map(async file => {
           const content = await readProposedBlob(detail.before!, file);
           if (content !== null) baselineFiles.set(file, content);
+          else unreadableBaselineFiles.add(file);
         }));
       }
       const turnInputFiles = new Map<string, string>();
@@ -1743,16 +1661,30 @@ export async function taskNoteResults(task: Task, items: TimelineItem[], runs: R
         const canReadPrevAfter = Boolean(task.worktree && prevDetail?.after && /^[a-f0-9]{40,64}$/.test(prevDetail.after));
         const canReadPrevBefore = Boolean(task.worktree && prevDetail?.before && /^[a-f0-9]{40,64}$/.test(prevDetail.before));
         if (prevDetail && prevDetail.round === origin - 1 && Array.isArray(prevDetail.units)) {
-          const prevHashes = uniqueHashes(prevDetail);
-          for (const unit of detail.units) {
-            if (!removedFiles.has(unit.file)) continue;
-            const matchedPrevId = unit.hash ? prevHashes.get(unit.hash) : null;
-            const matchedPrev = (matchedPrevId ? prevDetail.units.find(p => p.id === matchedPrevId) : undefined)
-              ?? prevDetail.units.find(p => p.file === unit.file && p.old_text === unit.old_text && p.new_text === unit.new_text
-                && p.old_start === unit.old_start && p.old_end === unit.old_end);
-            if (matchedPrev && (prevDecisions[matchedPrev.id] || 'pending') === 'pending') {
-              unchangedUnitIds.add(unit.id);
+          // Verify strict 1-to-1 location-verified correspondence before marking a
+          // cumulative unit unchanged from the prior round so repeated deletions on
+          // the same line or newly duplicated paragraphs are never suppressed.
+          const prevPending = prevDetail.units.filter(p => removedFiles.has(p.file) && (prevDecisions[p.id] || 'pending') === 'pending');
+          const nextCandidates = detail.units.filter(u => removedFiles.has(u.file));
+          const pairs: { prevId: string; nextId: string }[] = [];
+          for (const unit of nextCandidates) {
+            for (const prev of prevPending) {
+              if (prev.file !== unit.file || prev.old_text !== unit.old_text || prev.new_text !== unit.new_text) continue;
+              if (prev.hash && unit.hash && prev.hash !== unit.hash) continue;
+              const verified = await verifyCarriedLocation(
+                client, task, readProposedBlob, origin - 1, prevDetail.before, prev, origin, detail.before, unit,
+              );
+              if (verified) pairs.push({ prevId: prev.id, nextId: unit.id });
             }
+          }
+          const prevCounts = new Map<string, number>();
+          const nextCounts = new Map<string, number>();
+          for (const { prevId, nextId } of pairs) {
+            prevCounts.set(prevId, (prevCounts.get(prevId) ?? 0) + 1);
+            nextCounts.set(nextId, (nextCounts.get(nextId) ?? 0) + 1);
+          }
+          for (const { prevId, nextId } of pairs) {
+            if (prevCounts.get(prevId) === 1 && nextCounts.get(nextId) === 1) unchangedUnitIds.add(nextId);
           }
         }
         await Promise.all([...removedFiles].map(async file => {
@@ -1800,6 +1732,13 @@ export async function taskNoteResults(task: Task, items: TimelineItem[], runs: R
         };
       }
     }
+    if (unreadableProposedFiles.size || unreadableBaselineFiles.size) {
+      turnContext = {
+        ...turnContext,
+        ...(unreadableProposedFiles.size ? { unreadableProposedFiles } : {}),
+        ...(unreadableBaselineFiles.size ? { unreadableBaselineFiles } : {}),
+      };
+    }
     result.changes = matchNoteChanges(result.note, detail, decisions, continued, explicitEdits, proposedFiles, turnContext);
     // Merge verified varied-span projections from prepared note options so companion edits
     // (such as pure deletions alongside a matched replacement) stay linked with the note.
@@ -1807,17 +1746,25 @@ export async function taskNoteResults(task: Task, items: TimelineItem[], runs: R
       const existingIds = new Set(result.changes.flatMap(change => change.units));
       if (canReadAfterBlobs && noteEntry?.options?.length && existingIds.size) {
         const unitById = new Map(detail.units.map(unit => [unit.id, unit]));
-        const extra = [...new Set([...existingIds].map(id => unitById.get(id)?.file).filter((f): f is string => typeof f === 'string' && f.length > 0 && !proposedFiles?.has(f)))];
+        const extra = [...new Set([...existingIds].map(id => unitById.get(id)?.file).filter((f): f is string => typeof f === 'string' && f.length > 0 && !proposedFiles?.has(f) && !unreadableProposedFiles.has(f)))];
         if (extra.length) {
           const loaded = proposedFiles ?? new Map<string, string>();
           await Promise.all(extra.map(async file => {
             const content = await readProposedBlob(detail.after!, file);
             if (content !== null) loaded.set(file, content);
+            else unreadableProposedFiles.add(file);
           }));
           if (loaded.size) proposedFiles = loaded;
         }
       }
-      const optionUnits = matchOptionEdits(run.noteOptions, result.index + 1, detail, existingIds.size ? existingIds : undefined, proposedFiles);
+      const optionUnits = matchOptionEdits(
+        run.noteOptions,
+        result.index + 1,
+        detail,
+        existingIds.size ? existingIds : undefined,
+        proposedFiles,
+        unreadableProposedFiles.size ? unreadableProposedFiles : undefined,
+      );
       if (optionUnits.size) {
         const missing = [...optionUnits].filter(id => !existingIds.has(id));
         if (missing.length) {
