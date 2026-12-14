@@ -39,25 +39,81 @@ function lineDiffOps(prev: string, next: string): Op[] {
     .map(([tag, i, j, x, y]): Op => [tag, l[i], l[j], r[x], r[y]]);
 }
 
-/** Token-refined diff for bibliography files: refines each same-entry line replacement
- *  with `bibTokenEdits` so unchanged headers/fields on the same line are excluded without
- *  ever cross-aligning tokens across different bibliography entries. */
+/** Refine a bibliography line-replace op to token-level changed spans. When the op mixes
+ *  unchanged/modified shared entries with adjacent added or deleted entries (e.g. editing
+ *  entry `a` while appending `b` or deleting `alpha` beside `gamma`), align entries by key
+ *  so each shared entry is refined independently without cross-aligning different entries. */
+function refineBibReplaceOp(file: string, oldSlice: string, newSlice: string, oldBase: number, newBase: number): Op[] | null {
+  const oldEntries = bibEntrySpans(file, oldSlice);
+  const newEntries = bibEntrySpans(file, newSlice);
+  const oldKeys = oldEntries.map(e => e.key);
+  const newKeys = newEntries.map(e => e.key);
+  if (oldKeys.length === newKeys.length && oldKeys.every((k, i) => k === newKeys[i])) {
+    const sub = bibTokenEdits(oldSlice, newSlice);
+    return sub.length ? sub.map(([t, a, b, x, y]): Op => [t, oldBase + a, oldBase + b, newBase + x, newBase + y]) : null;
+  }
+  if (!oldKeys.length || !newKeys.length) return null;
+  const oldOff = lineOffsetsOf(oldSlice), newOff = lineOffsetsOf(newSlice);
+  const spansOf = (entries: BibEntrySpan[], offsets: number[]) => {
+    const out: { key: string; start: number; end: number }[] = [];
+    for (const e of entries) {
+      if (!e.key || e.start < 0 || e.end < e.start || e.end >= offsets.length) return null;
+      const start = offsets[e.start], end = offsets[e.end];
+      if (out.length && start < out.at(-1)!.end) return null;
+      out.push({ key: e.key, start, end });
+    }
+    return out;
+  };
+  const oldSpans = spansOf(oldEntries, oldOff);
+  const newSpans = spansOf(newEntries, newOff);
+  if (!oldSpans || !newSpans) return null;
+  const out: Op[] = [];
+  const emitSegment = (oa: number, ob: number, na: number, nb: number, refine: boolean) => {
+    const oSeg = oldSlice.slice(oa, ob), nSeg = newSlice.slice(na, nb);
+    if (oSeg === nSeg) return;
+    if (!oSeg) { out.push(['insert', oldBase + oa, oldBase + ob, newBase + na, newBase + nb]); return; }
+    if (!nSeg) { out.push(['delete', oldBase + oa, oldBase + ob, newBase + na, newBase + nb]); return; }
+    if (refine) {
+      for (const [t, sa, sb, sx, sy] of bibTokenEdits(oSeg, nSeg)) {
+        out.push([t, oldBase + oa + sa, oldBase + oa + sb, newBase + na + sx, newBase + na + sy]);
+      }
+    } else {
+      out.push(['replace', oldBase + oa, oldBase + ob, newBase + na, newBase + nb]);
+    }
+  };
+  let oPos = 0, nPos = 0;
+  for (const [tag, i1, i2, j1, j2] of opcodes(oldKeys, newKeys)) {
+    if (tag === 'equal') {
+      for (let k = 0; k < i2 - i1; k++) {
+        const oe = oldSpans[i1 + k], ne = newSpans[j1 + k];
+        emitSegment(oPos, oe.start, nPos, ne.start, false);
+        emitSegment(oe.start, oe.end, ne.start, ne.end, true);
+        oPos = oe.end;
+        nPos = ne.end;
+      }
+    } else {
+      const oEnd = i2 > i1 ? oldSpans[i2 - 1].end : oPos;
+      const nEnd = j2 > j1 ? newSpans[j2 - 1].end : nPos;
+      emitSegment(oPos, oEnd, nPos, nEnd, false);
+      oPos = oEnd;
+      nPos = nEnd;
+    }
+  }
+  emitSegment(oPos, oldSlice.length, nPos, newSlice.length, false);
+  return out.length ? out : null;
+}
+
+/** Token-refined diff for bibliography files: refines each shared-entry replacement
+ *  independently so unchanged headers/fields are excluded even alongside adjacent
+ *  entry additions or deletions. */
 function bibDiffOps(file: string, prev: string, next: string): Op[] {
   const out: Op[] = [];
   for (const op of lineDiffOps(prev, next)) {
     if (op[0] === 'replace') {
-      const oldSlice = prev.slice(op[1], op[2]);
-      const newSlice = next.slice(op[3], op[4]);
-      const oldKeys = bibEntrySpans(file, oldSlice).map(e => e.key);
-      const newKeys = bibEntrySpans(file, newSlice).map(e => e.key);
-      if (oldKeys.length === newKeys.length && oldKeys.every((k, i) => k === newKeys[i])) {
-        const sub = bibTokenEdits(oldSlice, newSlice);
-        if (sub.length) {
-          for (const [tag, sa, sb, sx, sy] of sub) {
-            out.push([tag, op[1] + sa, op[1] + sb, op[3] + sx, op[3] + sy]);
-          }
-          continue;
-        }
+      const refined = refineBibReplaceOp(file, prev.slice(op[1], op[2]), next.slice(op[3], op[4]), op[1], op[3]);
+      if (refined?.length) {
+        out.push(...refined);
+        continue;
       }
     }
     out.push(op);
@@ -265,14 +321,17 @@ function reconstructTurnInput(
   return text;
 }
 
-/** Map a review unit onto its individual changed character spans inside the full
- *  file (`text`), preserving per-op granularity for multi-hunk bibliography entries
- *  so unchanged intervening fields are never credited as changed. */
-function unitSpansInFullFile(unit: NoteUnit, text: string, side: 'new' | 'old', lineOffsets: number[], refineBib = true): [number, number][] | null {
+type TaggedSpan = { start: number; end: number; tag: Op[0] };
+
+/** Map a review unit onto its individual changed character spans (with op tags) inside
+ *  the full file (`text`), preserving per-op granularity for multi-hunk bibliography
+ *  entries so unchanged intervening fields are never credited as changed. */
+function unitSpanEntriesInFullFile(unit: NoteUnit, text: string, side: 'new' | 'old', lineOffsets: number[], refineBib = true): TaggedSpan[] | null {
   const expected = side === 'new' ? unit.new_text : unit.old_text;
+  const fallbackTag: Op[0] = unit.old_text === '' ? 'insert' : unit.new_text === '' ? 'delete' : 'replace';
   if (unit.whole_file) {
     const ok = expected === '' ? text === '' : (unit.truncated ? text.startsWith(expected) : text === expected);
-    return ok ? [[0, text.length]] : null;
+    return ok ? [{ start: 0, end: text.length, tag: fallbackTag }] : null;
   }
   if (unit.text_ops?.length) {
     const first = side === 'new' ? unit.text_ops[0][3] : unit.text_ops[0][1];
@@ -280,7 +339,7 @@ function unitSpansInFullFile(unit: NoteUnit, text: string, side: 'new' | 'old', 
     const ok = first >= 0 && last >= first && last <= text.length
       && (unit.truncated ? text.slice(first, first + expected.length) === expected : text.slice(first, last) === expected);
     if (!ok) return null;
-    return unit.text_ops.map(op => side === 'new' ? [op[3], op[4]] : [op[1], op[2]]);
+    return unit.text_ops.map(op => side === 'new' ? { start: op[3], end: op[4], tag: op[0] } : { start: op[1], end: op[2], tag: op[0] });
   }
   if (unit.ops?.length) {
     const lineA = side === 'new' ? unit.ops[0][3] : unit.ops[0][1];
@@ -294,14 +353,13 @@ function unitSpansInFullFile(unit: NoteUnit, text: string, side: 'new' | 'old', 
     const oldBaseLine = unit.ops[0][1], newBaseLine = unit.ops[0][3];
     const oldLines = refineBib && !unit.truncated && unit.old_text ? splitLines(unit.old_text) : null;
     const newLines = refineBib && !unit.truncated && unit.new_text ? splitLines(unit.new_text) : null;
-    const spans: [number, number][] = [];
+    const spans: TaggedSpan[] = [];
     for (const op of nonEqualOps) {
       const a = side === 'new' ? op[3] : op[1];
       const b = side === 'new' ? op[4] : op[2];
       if (a < 0 || b < a || b >= lineOffsets.length) return null;
-      // Refine each line replacement independently to token-level changed spans so
-      // unchanged/restored sibling fields on the same line (including within multi-hunk
-      // bibliography entries) are never treated as changed.
+      // Refine each line replacement independently (including shared entries alongside
+      // adjacent additions/deletions) so unchanged/restored fields are excluded.
       if (
         refineBib && !unit.truncated && op[0] === 'replace' && oldLines && newLines
         && op[1] >= oldBaseLine && op[2] - oldBaseLine <= oldLines.length
@@ -310,22 +368,18 @@ function unitSpansInFullFile(unit: NoteUnit, text: string, side: 'new' | 'old', 
         const oldSlice = oldLines.slice(op[1] - oldBaseLine, op[2] - oldBaseLine).join('');
         const newSlice = newLines.slice(op[3] - newBaseLine, op[4] - newBaseLine).join('');
         const expectedSlice = side === 'new' ? newSlice : oldSlice;
-        const oldSliceKeys = bibEntrySpans(unit.file, oldSlice).map(e => e.key);
-        const newSliceKeys = bibEntrySpans(unit.file, newSlice).map(e => e.key);
-        const sameEntries = oldSliceKeys.length === newSliceKeys.length
-          && oldSliceKeys.every((k, i) => k === newSliceKeys[i]);
-        if (sameEntries && oldSlice && newSlice && expectedSlice === text.slice(lineOffsets[a], lineOffsets[b])) {
+        if (oldSlice && newSlice && expectedSlice === text.slice(lineOffsets[a], lineOffsets[b])) {
           const baseOff = lineOffsets[a];
-          const subOps = bibTokenEdits(oldSlice, newSlice);
-          if (subOps.length) {
-            for (const sub of subOps) {
-              spans.push(side === 'new' ? [baseOff + sub[3], baseOff + sub[4]] : [baseOff + sub[1], baseOff + sub[2]]);
+          const refined = refineBibReplaceOp(unit.file, oldSlice, newSlice, side === 'old' ? baseOff : 0, side === 'new' ? baseOff : 0);
+          if (refined?.length) {
+            for (const sub of refined) {
+              spans.push(side === 'new' ? { start: sub[3], end: sub[4], tag: sub[0] } : { start: sub[1], end: sub[2], tag: sub[0] });
             }
             continue;
           }
         }
       }
-      spans.push([lineOffsets[a], lineOffsets[b]]);
+      spans.push({ start: lineOffsets[a], end: lineOffsets[b], tag: op[0] });
     }
     return spans;
   }
@@ -338,7 +392,12 @@ function unitSpansInFullFile(unit: NoteUnit, text: string, side: 'new' | 'old', 
     : first + expected.length;
   const ok = first >= 0 && last >= first && last <= text.length
     && (unit.truncated ? text.slice(first, first + expected.length) === expected : text.slice(first, last) === expected);
-  return ok ? [[first, last]] : null;
+  return ok ? [{ start: first, end: last, tag: fallbackTag }] : null;
+}
+
+function unitSpansInFullFile(unit: NoteUnit, text: string, side: 'new' | 'old', lineOffsets: number[], refineBib = true): [number, number][] | null {
+  const entries = unitSpanEntriesInFullFile(unit, text, side, lineOffsets, refineBib);
+  return entries ? entries.map(item => [item.start, item.end]) : null;
 }
 
 // Only the fields needed to trace notes; the review engine owns the full format.
@@ -1200,17 +1259,43 @@ function projectTurnRemoved(
     }
     return parsedMemo;
   };
+  let basePrevEqualSpans: [number, number][] | null = null;
+  const overlapsBaselineEqual = (ra: number, rb: number): boolean => {
+    if (baseFile === undefined) return false;
+    if (!basePrevEqualSpans) {
+      basePrevEqualSpans = [];
+      let po = 0;
+      for (const [, , , pa, pb] of bibDiffOps(file, baseFile, prevFile)) {
+        if (pa > po) basePrevEqualSpans.push([po, pa]);
+        po = pb;
+      }
+      if (prevFile.length > po) basePrevEqualSpans.push([po, prevFile.length]);
+    }
+    return basePrevEqualSpans.some(([ea, eb]) => {
+      const lo = Math.max(ra, ea), hi = Math.min(rb, eb);
+      return hi > lo && /[\p{L}\p{N}_]/u.test(prevFile.slice(lo, hi));
+    });
+  };
   const hitSet = new Set<string>();
   for (const unit of pool) {
-    const spans = unitSpansInFullFile(unit, nextFile, 'new', nextLineOffsets, true);
+    const spans = unitSpanEntriesInFullFile(unit, nextFile, 'new', nextLineOffsets, true);
     if (!spans?.length) continue;
     const unitUnchangedFromPrev = Boolean(unchangedUnitIds?.has(unit.id));
-    const matchesPos = spans.some(([s, e]) => removedOps.some(([, , , x, y]) => {
+    const matchesPos = spans.some(({ start: s, end: e, tag }) => removedOps.some(([, a, b, x, y]) => {
       if (x === y) {
         if (unit.whole_file && unit.new_text === '' && nextFile === '' && s === 0 && e === 0 && x === 0) return true;
         if (unitUnchangedFromPrev) return false;
         if (s === e) return s === x;
-        return s <= x && x <= e;
+        if (s < x && x < e) return true;
+        if (x === s || x === e) {
+          // Outer boundary of a non-empty span: pure insertions allow trimming, while
+          // bibliography replacements require the deleted range in `prevFile` to have
+          // removed surviving baseline text (preventing reverted Round 1 words adjacent
+          // to a rename like `draft Second Study` -> `Second Study` from claiming it).
+          if (!bib || tag === 'insert') return true;
+          return overlapsBaselineEqual(Math.max(rStart, a), Math.min(rEnd, b));
+        }
+        return false;
       }
       return rangesOverlap(x, y, s, e);
     }));

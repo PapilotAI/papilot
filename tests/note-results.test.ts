@@ -3241,4 +3241,69 @@ test('Pass 17 regressions: multi-hunk bib refinement, @string macros, and unchan
     [insRound2.units[0].id],
     'actual DOI trimming on a continuing Round 1 insertion still links',
   );
+
+  // Pass 19 Finding 1: Reverted words directly adjacent to a surviving rename on either boundary
+  // (`First Study` -> `draft Second Study` -> `Second Study` and `Study First` -> `Study Second draft` -> `Study Second`)
+  // must not claim the surviving rename, while genuine adjacent baseline deletions still link.
+  for (const [label, bText, r1Text, r2Text] of [
+    ['prefix-adjacent', '@article{a, title={First Study}}\n', '@article{a, title={draft Second Study}}\n', '@article{a, title={Second Study}}\n'],
+    ['suffix-adjacent', '@article{a, title={Study First}}\n', '@article{a, title={Study Second draft}}\n', '@article{a, title={Study Second}}\n'],
+  ] as const) {
+    const round2 = mkBibRound(2, bText, r2Text);
+    const worker = declaredLinksFromDiff(1, { 'refs.bib': r1Text }, { 'refs.bib': r2Text })[0]?.edits ?? [];
+    const turnCtx = {
+      baselineFiles: new Map([['refs.bib', bText]]),
+      turnInputFiles: new Map([['refs.bib', r1Text]]),
+      shiftedInputFiles: new Set(['refs.bib']),
+    };
+    assert.deepEqual(
+      [...matchDeclaredEdits([{ file: 'refs.bib', removed: 'draft' }], round2, new Map([['refs.bib', r2Text]]), turnCtx)],
+      [],
+      `reverted ${label} word adjacent to surviving rename must not claim rename (ordinary)`,
+    );
+    assert.deepEqual(
+      [...matchDeclaredEdits(worker, round2, new Map([['refs.bib', r2Text]]), turnCtx)],
+      [],
+      `reverted ${label} word adjacent to surviving rename must not claim rename (worker)`,
+    );
+  }
+  for (const [label, bText, r1Text, r2Text] of [
+    ['prefix-baseline-delete', '@article{a, title={Old First Study}}\n', '@article{a, title={Old Second Study}}\n', '@article{a, title={Second Study}}\n'],
+    ['suffix-baseline-delete', '@article{a, title={Study First Old}}\n', '@article{a, title={Study Second Old}}\n', '@article{a, title={Study Second}}\n'],
+  ] as const) {
+    const round2 = mkBibRound(2, bText, r2Text);
+    const turnCtx = {
+      baselineFiles: new Map([['refs.bib', bText]]),
+      turnInputFiles: new Map([['refs.bib', r1Text]]),
+      shiftedInputFiles: new Set(['refs.bib']),
+    };
+    assert.deepEqual(
+      [...matchDeclaredEdits([{ file: 'refs.bib', removed: 'Old' }], round2, new Map([['refs.bib', r2Text]]), turnCtx)],
+      [round2.units[0].id],
+      `genuine ${label} adjacent to surviving rename must still link`,
+    );
+  }
+
+  // Pass 19 Finding 2: Appending a new entry `b` while removing a reverted DOI from `a`
+  // must still refine shared entry `a` independently so unchanged header `@article{a, year=`
+  // cannot match `c001`.
+  const adjInsBase = '@article{a, year={2020}}\n';
+  const adjInsR1 = '@article{a, year={2021}, doi={10.1234/fake}}\n';
+  const adjInsR2 = '@article{a, year={2021}}\n@article{b, year={2022}}\n';
+  const adjInsRound2 = mkBibRound(2, adjInsBase, adjInsR2);
+  const adjInsCtx = {
+    baselineFiles: new Map([['refs.bib', adjInsBase]]),
+    turnInputFiles: new Map([['refs.bib', adjInsR1]]),
+    shiftedInputFiles: new Set(['refs.bib']),
+  };
+  assert.deepEqual(
+    [...matchDeclaredEdits([{ file: 'refs.bib', removed: '@article{a, year=' }], adjInsRound2, new Map([['refs.bib', adjInsR2]]), adjInsCtx)],
+    [],
+    'unchanged header beside an appended bibliography entry must not claim c001',
+  );
+  assert.deepEqual(
+    [...matchDeclaredEdits([{ file: 'refs.bib', removed: '10.1234/fake' }], adjInsRound2, new Map([['refs.bib', adjInsR2]]), adjInsCtx)],
+    [],
+    'reverted DOI removal beside an appended bibliography entry must not claim c001',
+  );
 });
