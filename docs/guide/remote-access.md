@@ -4,6 +4,8 @@ By default, each account can link one computer for remote access. The host keeps
 
 If you already linked multiple hosts, they can all reconnect. Once you remove a host, the current limit applies if you link it again. To switch to a new host on the default limit, remove all existing hosts under **Settings → Papilot Connect → Linked computers** first. Removing a host ends remote access to it and keeps its local files.
 
+You can remove an online computer without shutting it down first. If Papilot asks you to retry, check **Linked computers** and retry only if the computer is still listed.
+
 ## Headless Linux servers with Papilot Connect
 
 To run Papilot on a headless workstation, GPU node, or remote Linux server without a local browser or desktop environment:
