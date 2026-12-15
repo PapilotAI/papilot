@@ -182,11 +182,17 @@ export function createCompiler() {
     active = undefined;
     return { document, log: answer.log, error: answer.error };
   }
+  let disposed = false;
+  async function warmup() {
+    await loaded;
+    if (!disposed && !active) send({ type: 'warmup' });
+  }
   function dispose() {
+    disposed = true;
     cancel();
     ready();
     frame.remove();
     window.removeEventListener('message', receive);
   }
-  return { compile, cancel, dispose };
+  return { compile, warmup, cancel, dispose };
 }

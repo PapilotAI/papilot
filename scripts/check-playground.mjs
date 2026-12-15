@@ -41,7 +41,9 @@ async function mockCompiler(page) {
   await page.route(compilerUrl, route => route.fulfill({ contentType: 'text/html', body: `<script>
   window.jobs = new Map();
   window.cancelled = [];
+  window.warmups = 0;
   onmessage = ({ data, origin }) => {
+    if (data.type === 'warmup') { window.warmups++; return; }
     if (data.type === 'cancel') { cancelled.push(data.id); return; }
     if (data.type !== 'compile') return;
     const { id } = data;
@@ -93,7 +95,7 @@ x1,${line}:25100000,9801482
   await sharedLine.click({ position: { x: box.width * 0.52, y: box.height / 2 } });
   await expect(field.locator('.cm-source-flash').first()).toContainText('Your manuscript stays');
   await expect(frame).toHaveCount(0);
-  assert.deepEqual(compilerRequests, [], 'no compiler or paper assets on startup or source open');
+  compilerRequests.length = 0;
   await save(edited);
   await waiting();
   await expect(frame).toHaveCount(1);
@@ -190,7 +192,7 @@ const markersFit = () => page.locator('.note-tag').evaluateAll(elements => {
     boxes.slice(index + 1).every(other => box.right <= other.left || other.right <= box.left || box.bottom + 3 <= other.top || other.bottom + 3 <= box.top));
 });
 try {
-  await checkPdfLifecycle(browser, origin);
+  await checkPdfLifecycle(browser, origin, mockCompiler);
   await page.goto(origin + '/demo');
   assert.ok(['/demo', '/demo/'].includes(new URL(page.url()).pathname));
   await expect(page.getByRole('region', { name: 'Demo', exact: true })).toBeVisible();
@@ -209,6 +211,9 @@ try {
   await expect(banner.getByRole('button')).toHaveCount(5);
   await expect(page.getByText('Playground', { exact: true })).toHaveCount(0);
   await expect(page.locator('.task-row')).toHaveCount(3);
+  await expect(page.locator('iframe[title="LaTeX compiler"]')).toHaveCount(1);
+  await expect.poll(() => page.frame({ url: compilerUrl }).evaluate(() => window.warmups)).toBe(1);
+  assert.ok(compilerRequests.includes(compilerUrl), 'desktop startup warms up the compiler iframe');
   // Hover and keyboard focus must keep every part of a menu command legible.
   for (const colorScheme of ['light', 'dark']) {
     await page.emulateMedia({ colorScheme });
@@ -501,6 +506,7 @@ try {
   await page.screenshot({ path: 'test-results/playground-mobile-diff.png' });
   await Promise.all([page.waitForEvent('load'), reset.click()]);
   await expect(page.getByRole('region', { name: 'PDF preview', exact: true })).toBeVisible();
+  await expect(page.locator('iframe[title="LaTeX compiler"]')).toHaveCount(0);
   await page.setViewportSize({ width: 1440, height: 1000 });
   await expect(input).toHaveValue('');
   await showSidebar();
@@ -552,7 +558,7 @@ try {
   await Promise.all([page.waitForEvent('load'), reset.click()]);
   await expect(input).toBeVisible();
   await expect(git).toHaveCount(0);
-  await expect(page.locator('iframe[title="LaTeX compiler"]')).toHaveCount(0);
+  await expect(page.locator('.manuscript-note[role="status"]')).toHaveCount(0);
   await expect(page.locator('.pdf-view .textLayer').first()).toContainText('Papilot brings');
   await page.locator('.sidebar').getByRole('button', { name: /^Version Management/ }).click();
   await expect(git.locator('.git-file')).toHaveCount(0);
@@ -569,7 +575,7 @@ try {
   await page.keyboard.insertText('% Unsaved draft');
   await Promise.all([page.waitForEvent('load'), reset.click()]);
   await expect(page.locator('.pdf-view .textLayer').first()).toContainText('Papilot brings');
-  await expect(page.locator('iframe[title="LaTeX compiler"]')).toHaveCount(0);
+  await expect(page.locator('.manuscript-note[role="status"]')).toHaveCount(0);
   assert.deepEqual(await page.evaluate(() => Object.keys(localStorage).filter(key => key.startsWith('playground:papilot:source-draft:playground-paper:'))), []);
   await page.setViewportSize({ width: 390, height: 844 });
   await expect(banner).toBeVisible();
