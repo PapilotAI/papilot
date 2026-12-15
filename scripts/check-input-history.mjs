@@ -254,9 +254,26 @@ try {
   assert.ok((await caretOf(input)).start < longRun.length);
   await input.fill('');
 
-  // Send a 2-line soft-wrapped prompt (no newlines), recall it, step down to visual line 2 col 0,
-  // verify ArrowUp returns to line 1 instead of switching history, and ArrowDown from line 2 restores draft.
-  const twoLineWrapped = 'Soft wrapped prompt with enough words to span two visual lines cleanly in the composer box.';
+  // Send a prompt sized to wrap across exactly 2 visual lines under the active OS font,
+  // recall it, step down to visual line 2 col 0, verify ArrowUp returns to line 1 instead
+  // of switching history, and verify ArrowDown from visual line 2 col 0 restores the draft.
+  const twoLineWrapped = await input.evaluate(el => {
+    const previous = el.value;
+    el.value = 'word';
+    el.style.height = 'auto';
+    const oneLine = el.scrollHeight;
+    let text = 'Soft wrapped prompt';
+    while (text.length < 400) {
+      text += ' word';
+      el.value = text;
+      el.style.height = 'auto';
+      if (el.scrollHeight > oneLine + 4) break;
+    }
+    el.value = previous;
+    el.style.height = 'auto';
+    el.style.height = `${el.scrollHeight}px`;
+    return text + ' end.';
+  });
   await input.fill(twoLineWrapped);
   await input.press('Enter');
   await expect.poll(() => messages.length).toBe(4);
