@@ -331,15 +331,11 @@ function extract(
     if (layers.length === 1) return layers[0].app;
     const sorted = layers.slice().sort((a, b) => a.order - b.order);
     const base = sorted[0];
-    let out = base.app,
-      prevApp = base.app,
-      prevDx = 0,
-      prevDy = 0;
+    let out = base.app;
     for (let i = 1; i < sorted.length; i++) {
       const layer = sorted[i],
         dx = Math.round((layer.origin[0] - base.origin[0]) * 100 + 1e-3) / 100,
         dy = Math.round((layer.origin[1] - base.origin[1]) * 100 + 1e-3) / 100;
-      if (dx === prevDx && dy === prevDy && layer.app === prevApp) continue;
       out = createHash("sha256")
         .update(out)
         .update("\0")
@@ -347,9 +343,6 @@ function extract(
         .update("\0")
         .update(layer.app)
         .digest("hex");
-      prevApp = layer.app;
-      prevDx = dx;
-      prevDy = dy;
     }
     return out;
   };
@@ -485,7 +478,7 @@ function extract(
           continue;
         const matches = new Int32Array(cur.run.length).fill(-1);
         let matchedVisible = false,
-          hasUnmatched = false;
+          hasDisplacedTwin = false;
         const c0 = cur.run[0],
           p0 = prev.run[0],
           dx0 = c0 && p0 ? Math.abs(c0.origin[0] - p0.origin[0]) : Infinity,
@@ -521,11 +514,14 @@ function extract(
           const used = new Set<number>();
           let baseDx: number | undefined,
             baseDy: number | undefined;
-          for (let j = curFirst; j <= curLast; j++) {
-            if (!cur.shapes[j]) continue;
+          const startJ = sameOriginOnly ? 0 : curFirst,
+            endJ = sameOriginOnly ? cur.run.length - 1 : curLast;
+          for (let j = startJ; j <= endJ; j++) {
+            if (!sameOriginOnly && !cur.shapes[j]) continue;
             const c = cur.run[j];
             for (let k = 0; k < prev.run.length; k++) {
               if (used.has(k)) continue;
+              if (sameOriginOnly && !cur.shapes[j] && !prev.shapes[k]) continue;
               const p = prev.run[k],
                 dx = c.origin[0] - p.origin[0],
                 dy = c.origin[1] - p.origin[1],
@@ -553,17 +549,33 @@ function extract(
                 break;
               }
             }
-            if (matches[j] < 0) hasUnmatched = true;
+            if (sameOriginOnly && matches[j] < 0 && cur.shapes[j]) {
+              // Defer to the displaced pass if `prev` holds a slightly shifted
+              // twin of this glyph (e.g. tracked `0.02 Tc` overprint), while
+              // still letting genuinely new same-origin glyphs extend `prev`.
+              if (
+                prev.run.some((p, k) => {
+                  if (used.has(k) || p.text !== c.text) return false;
+                  const odx = Math.abs(c.origin[0] - p.origin[0]),
+                    ody = Math.abs(c.origin[1] - p.origin[1]),
+                    tol = Math.max(0.55, Math.min(p.size, c.size) * 0.1);
+                  return odx <= tol && ody <= tol;
+                })
+              )
+                hasDisplacedTwin = true;
+            }
           }
         }
-        if (!matchedVisible || (sameOriginOnly && hasUnmatched)) continue;
+        if (!matchedVisible || (sameOriginOnly && hasDisplacedTwin)) continue;
         let lastMatched = -1;
-        for (let j = curFirst; j <= curLast; j++) {
-          const k = matches[j],
-            shape = cur.shapes[j],
-            curLayers = cur.layers[j];
-          if (k < 0 || !shape || !curLayers.length) continue;
+        for (let j = 0; j < cur.run.length; j++) {
+          const k = matches[j];
+          if (k < 0) continue;
           lastMatched = k;
+          if (j < curFirst || j > curLast) continue;
+          const shape = cur.shapes[j],
+            curLayers = cur.layers[j];
+          if (!shape || !curLayers.length) continue;
           const prevShape = prev.shapes[k],
             c = cur.run[j],
             p = prev.run[k];
@@ -590,7 +602,7 @@ function extract(
         for (let j = curFirst; j <= curLast; j++) {
           if (matches[j] >= 0 || !cur.shapes[j]) continue;
           let nextMatch = -1;
-          for (let j2 = j + 1; j2 <= curLast; j2++) {
+          for (let j2 = j + 1; j2 < cur.run.length; j2++) {
             if (matches[j2] >= 0) {
               nextMatch = matches[j2];
               break;

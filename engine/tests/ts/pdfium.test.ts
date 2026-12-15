@@ -1713,4 +1713,33 @@ it("keeps merged clipped appearances bounded, distinguishes clip height, preserv
       (c) => c.effect.kind !== "visual",
     ),
   ).toEqual([]);
+
+  // Round 22 #1: repeated translucent overprint increases opacity and produces
+  // a visual change.
+  const halfOp =
+      "q /Half gs 0 0 45 300 re W n 1 0 0 rg BT /F 36 Tf 30 200 Td (H) Tj ET Q",
+    halfOnce = pdf(`BT /F 36 Tf 30 200 Td (H) Tj ET\n${halfOp}`, gsRes),
+    halfTwice = pdf(
+      `BT /F 36 Tf 30 200 Td (H) Tj ET\n${halfOp}\n${halfOp}`,
+      gsRes,
+    );
+  expect(changesOf(build(halfOnce), build(halfTwice), []).length).toBeGreaterThan(
+    0,
+  );
+
+  // Round 22 #2: shorter clipped prefix `(i)` + longer same-origin clipped
+  // complement `(input)` reassemble before merging with displaced `(input)`.
+  const extBase = pdf(
+      "BT /F 9 Tf 31 200 Td (input) Tj ET\n" +
+        "q 0 0 31 300 re W n BT /F 9 Tf 30 200 Td (input) Tj ET Q\n" +
+        "q 31 0 250 300 re W n BT /F 9 Tf 30 200 Td (input) Tj ET Q",
+    ),
+    extShort = pdf(
+      "BT /F 9 Tf 31 200 Td (input) Tj ET\n" +
+        "q 0 0 31 300 re W n BT /F 9 Tf 30 200 Td (i) Tj ET Q\n" +
+        "q 31 0 250 300 re W n BT /F 9 Tf 30 200 Td (input) Tj ET Q",
+    );
+  expect(extShort.page(0).lines.map((l) => l.text)).toEqual(["input"]);
+  expect(extShort.page(0).search("input")).toHaveLength(1);
+  expect(changesOf(build(extBase), build(extShort), [])).toEqual([]);
 });
