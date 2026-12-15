@@ -2554,4 +2554,73 @@ it("keeps merged clipped appearances bounded, distinguishes clip height, preserv
     expect(actual.page(0).search("input")).toHaveLength(1);
     expect(changesOf(build(ctrl), build(actual), [])).toEqual([]);
   }
+
+  // Round 36 #1: repeated narrow letters (`alligator` + `all` in both orders,
+  // and leading-narrow `lligator` + `llig`) match at the run offset instead of
+  // greedily stealing an adjacent `l`.
+  for (const [actualStream, ctrlStream] of [
+    [
+      "BT /F 9 Tf 31 200 Td (alligator) Tj ET\nBT /F 9 Tf 30 200 Td (all) Tj ET",
+      "BT /F 9 Tf 31 200 Td (alligator) Tj ET\nq 0 0 39 300 re W n BT /F 9 Tf 30 200 Td (alligator) Tj ET Q",
+    ],
+    [
+      "BT /F 9 Tf 30 200 Td (all) Tj ET\nBT /F 9 Tf 31 200 Td (alligator) Tj ET",
+      "q 0 0 39 300 re W n BT /F 9 Tf 30 200 Td (alligator) Tj ET Q\nBT /F 9 Tf 31 200 Td (alligator) Tj ET",
+    ],
+  ]) {
+    const actual = pdf(actualStream),
+      ctrl = pdf(ctrlStream);
+    expect(actual.page(0).lines.map((l) => l.text)).toEqual(["alligator"]);
+    expect(actual.page(0).search("alligator")).toHaveLength(1);
+    expect(changesOf(build(ctrl), build(actual), [])).toEqual([]);
+  }
+  const leadNarrow = pdf(
+    "BT /F 9 Tf 31 200 Td (lligator) Tj ET\nBT /F 9 Tf 30 200 Td (llig) Tj ET",
+  );
+  expect(leadNarrow.page(0).lines.map((l) => l.text)).toEqual(["lligator"]);
+  expect(leadNarrow.page(0).search("lligator")).toHaveLength(1);
+
+  // Round 36 #2: whole-run matching rejects distinct scaled letters (`25 Tz`
+  // `(Ai)@30` + `[(A) -110 (i)]@30.6`) whose per-slot drift exceeds a quarter width.
+  const r36ScaledActual = pdf(
+      "BT /F 20 Tf 30 200 Td 25 Tz (Ai) Tj ET\n" +
+        "BT /F 20 Tf 30.6 200 Td 25 Tz [(A) -110 (i)] TJ ET",
+    ),
+    r36ScaledCtrl = pdf(
+      "BT /F 20 Tf 30 200 Td 25 Tz (Ai) Tj ET\n" +
+        "BT /F 20 Tf 30.6 200 Td 25 Tz (A) Tj ET\n" +
+        "BT /F 20 Tf 34.485 200 Td 25 Tz (i) Tj ET",
+    );
+  expect(r36ScaledActual.page(0).lines.map((l) => l.text)).toEqual(["Aii"]);
+  expect(r36ScaledActual.page(0).search("Aii")).toHaveLength(1);
+  expect(
+    changesOf(build(r36ScaledCtrl), build(r36ScaledActual), []),
+  ).toEqual([]);
+
+  // Round 36 #3: an interior glyph (`B@42`) filling a clipped gap in an
+  // earlier run (`0..42 54..100 (AXC)`) splices into reading order (`ABC`).
+  const r36GapActual = new PdfDocument(
+      pdfBytes(
+        [
+          "q 0 0 42 300 re 54 0 100 300 re W n BT /F 20 Tf 30 200 Td (AXC) Tj ET Q\n" +
+            "BT /F 20 Tf 42 200 Td (B) Tj ET",
+        ],
+        [300, 300],
+        "Courier",
+      ),
+    ),
+    r36GapCtrl = new PdfDocument(
+      pdfBytes(
+        [
+          "q 0 0 42 300 re 54 0 100 300 re W n BT /F 20 Tf 30 200 Td (ABC) Tj ET Q\n" +
+            "BT /F 20 Tf 42 200 Td (B) Tj ET",
+        ],
+        [300, 300],
+        "Courier",
+      ),
+    );
+  documents.push(r36GapActual, r36GapCtrl);
+  expect(r36GapActual.page(0).lines.map((l) => l.text)).toEqual(["ABC"]);
+  expect(r36GapActual.page(0).search("ABC")).toHaveLength(1);
+  expect(changesOf(build(r36GapCtrl), build(r36GapActual), [])).toEqual([]);
 });
