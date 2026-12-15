@@ -37,6 +37,9 @@ const assistantMarkdown = [
   '```latex',
   longCode,
   '```',
+  '',
+  '```',
+  '```',
 ].join('\n');
 
 const task = {
@@ -132,7 +135,9 @@ try {
   await placeChatFull(page);
 
   const blocks = page.locator('.markdown-code');
-  await expect(blocks).toHaveCount(3);
+  await expect(blocks).toHaveCount(4);
+  // Empty fenced block renders without a Copy button.
+  await expect(blocks.nth(3).locator('.markdown-code-copy')).toHaveCount(0);
 
   // Inline code does not get a copy button, and <pre> never contains button text.
   const preTexts = await page.locator('.markdown-code pre').allTextContents();
@@ -157,46 +162,40 @@ try {
   await firstBlock.hover();
   await expect(firstButton).toHaveCSS('opacity', '1');
 
-  // Short 1-line block: button meets >= 24x24 target size and does not collide with code text.
+  // Short 1-line block: button meets >= 24x24 target size and sits in its own non-overlapping action row above <pre>.
   const shortGeometry = await firstBlock.evaluate(block => {
     const button = block.querySelector('.markdown-code-copy').getBoundingClientRect();
-    const code = block.querySelector('pre code');
-    const range = document.createRange();
-    range.selectNodeContents(code);
-    const textRect = range.getBoundingClientRect();
+    const pre = block.querySelector('pre').getBoundingClientRect();
     const blockRect = block.getBoundingClientRect();
     return {
       button: { left: button.left, right: button.right, top: button.top, bottom: button.bottom, width: button.width, height: button.height },
-      text: { left: textRect.left, right: textRect.right, top: textRect.top, bottom: textRect.bottom },
+      pre: { top: pre.top, bottom: pre.bottom },
       block: { left: blockRect.left, right: blockRect.right, top: blockRect.top, bottom: blockRect.bottom },
     };
   });
   assert.ok(shortGeometry.button.width >= 24 && shortGeometry.button.height >= 24, `Target too small: ${JSON.stringify(shortGeometry.button)}`);
-  assert.ok(shortGeometry.text.right <= shortGeometry.button.left - 4, `Short block text collides with Copy button: ${JSON.stringify(shortGeometry)}`);
+  assert.ok(shortGeometry.button.bottom <= shortGeometry.pre.top + 1, `Short block Copy button overlaps <pre>: ${JSON.stringify(shortGeometry)}`);
   assert.ok(shortGeometry.button.top >= shortGeometry.block.top && shortGeometry.button.bottom <= shortGeometry.block.bottom, `Button escapes block: ${JSON.stringify(shortGeometry)}`);
 
-  // Long horizontally scrolling block: scrolls horizontally and final character clears the Copy button at max scroll.
+  // Long horizontally scrolling block: scrolls horizontally and action bar never overlaps <pre> even in wide locales (German failure / Japanese success).
   const longBlock = blocks.nth(2);
   await longBlock.hover();
   await expect(longBlock.locator('.markdown-code-copy')).toHaveCSS('opacity', '1');
   const longGeometry = await longBlock.evaluate(block => {
     const pre = block.querySelector('pre');
-    const code = pre.querySelector('code');
     const overflows = pre.scrollWidth > pre.clientWidth;
     pre.scrollLeft = pre.scrollWidth;
     const button = block.querySelector('.markdown-code-copy').getBoundingClientRect();
-    const range = document.createRange();
-    range.selectNodeContents(code);
-    const textRect = range.getBoundingClientRect();
+    const preRect = pre.getBoundingClientRect();
     return {
       overflows,
       scrollLeft: pre.scrollLeft,
-      buttonLeft: button.left,
-      textRightAtEnd: textRect.right,
+      buttonBottom: button.bottom,
+      preTop: preRect.top,
     };
   });
   assert.equal(longGeometry.overflows, true, 'Long code block should overflow horizontally');
-  assert.ok(longGeometry.textRightAtEnd <= longGeometry.buttonLeft - 4, `Long block end text collides with Copy button when scrolled right: ${JSON.stringify(longGeometry)}`);
+  assert.ok(longGeometry.buttonBottom <= longGeometry.preTop + 1, `Long block Copy button overlaps <pre>: ${JSON.stringify(longGeometry)}`);
 
   // Click Copy on all three blocks and verify exact copied text and feedback.
   await firstBlock.hover();
@@ -235,13 +234,31 @@ try {
   const writes = await page.evaluate(() => window.__clipboardWrites);
   assert.deepEqual(writes, [shortCode, shortCode, multilineCode, longCode]);
 
-  // Failure path: shows Copy failed and announces in live region without disabling button.
+  // Failure path: shows Copy failed and announces in live region without disabling button,
+  // AND preserves keyboard focus on the Copy button after the HTTP execCommand fallback runs.
   await page.evaluate(() => window.__setClipboardFail(true));
-  await blocks.nth(2).locator('.markdown-code-copy').click();
-  await expect(blocks.nth(2).locator('.markdown-code-copy')).toHaveAttribute('data-failed', '');
-  await expect(blocks.nth(2).locator('.markdown-code-copy')).toHaveText('Copy failed');
-  await expect(blocks.nth(2).locator('.markdown-code-copy')).toBeEnabled();
+  const longCopyBtn = blocks.nth(2).locator('.markdown-code-copy');
+  await longCopyBtn.focus();
+  await longCopyBtn.press('Enter');
+  await expect(longCopyBtn).toHaveAttribute('data-failed', '');
+  await expect(longCopyBtn).toHaveText('Copy failed');
+  await expect(longCopyBtn).toBeEnabled();
+  await expect(longCopyBtn).toBeFocused();
   await expect(blocks.nth(2).locator('[role="status"]')).toHaveText('Copy failed');
+  // Verify wide localized feedback (German) stays above <pre> without overlapping at max scroll.
+  await page.evaluate(() => {
+    localStorage.setItem('papilot:language', 'de');
+    window.dispatchEvent(new StorageEvent('storage', { key: 'papilot:language', newValue: 'de' }));
+  });
+  await expect(longCopyBtn).toContainText('Kopieren');
+  const deRect = await blocks.nth(2).evaluate(block => {
+    const pre = block.querySelector('pre');
+    pre.scrollLeft = pre.scrollWidth;
+    const btn = block.querySelector('.markdown-code-copy').getBoundingClientRect();
+    const preRect = pre.getBoundingClientRect();
+    return { btnBottom: btn.bottom, preTop: preRect.top };
+  });
+  assert.ok(deRect.btnBottom <= deRect.preTop + 1, `German failure label overlaps <pre>: ${JSON.stringify(deRect)}`);
   await page.evaluate(() => window.__setClipboardFail(false));
 
   // Live language switch updates already-rendered memoized Markdown code block buttons.
@@ -283,8 +300,9 @@ try {
     await mobilePage.goto(origin);
     await mobilePage.locator('.view-selector').getByRole('button', { name: 'Chat', exact: true }).click();
     const mobileBlocks = mobilePage.locator('.markdown-code');
-    await expect(mobileBlocks).toHaveCount(3);
+    await expect(mobileBlocks).toHaveCount(4);
     await expect(mobileBlocks.first()).toBeVisible();
+    await expect(mobileBlocks.nth(3).locator('.markdown-code-copy')).toHaveCount(0);
 
     for (let i = 0; i < 3; i++) {
       const block = mobileBlocks.nth(i);

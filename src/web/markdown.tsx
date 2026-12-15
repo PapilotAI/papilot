@@ -28,11 +28,21 @@ const CODE_COPY_FAILED_RESET_MS = 2200;
 // execute immediately or insert an extra blank line.
 export const codeBlockText = (text: string) => text.replace(/\r?\n$/, '');
 
+function extractNodeText(node: ReactNode): string {
+  if (typeof node === 'string' || typeof node === 'number') return String(node);
+  if (Array.isArray(node)) return node.map(extractNodeText).join('');
+  if (node && typeof node === 'object' && 'props' in node) {
+    return extractNodeText((node as { props?: { children?: ReactNode } }).props?.children);
+  }
+  return '';
+}
+
 let lastCodeCopyAnnouncement = '';
 
 function CodeBlock({ children }: { children?: ReactNode }) {
   // The reply around it is memoized, so its labels follow language switches.
   useLanguage();
+  const hasCode = codeBlockText(extractNodeText(children)).length > 0;
   const preRef = useRef<HTMLPreElement>(null);
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const mountedRef = useRef(true);
@@ -77,7 +87,7 @@ function CodeBlock({ children }: { children?: ReactNode }) {
 
   return (
     <div className="markdown-code">
-      <div className="markdown-code-actions">
+      {hasCode && <div className="markdown-code-actions">
         <button
           type="button"
           className="markdown-code-copy"
@@ -90,7 +100,7 @@ function CodeBlock({ children }: { children?: ReactNode }) {
           <span>{label}</span>
         </button>
         <span className="sr-only" role="status">{announcement}</span>
-      </div>
+      </div>}
       <pre ref={preRef} tabIndex={0}>{children}</pre>
     </div>
   );
