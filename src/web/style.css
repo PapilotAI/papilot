@@ -1292,14 +1292,14 @@ progress.pdf-preparing::-moz-progress-bar{background:none}
 .modal>p{margin:0 0 12px;font-size:13px;line-height:1.55}
 .modal>p.modal-description{margin:-4px 0 16px;font-size:12.5px;color:var(--text-2)}
 .modal form>label{display:block;margin-bottom:14px;font-size:12px;font-weight:500;line-height:1.4;color:var(--text-2)}
-.modal input:not(:where(.agent-picker-panel *, .connect-clerk-embed *)),.modal textarea,.modal select{display:block;width:100%;height:34px;margin-top:6px;padding:0 10px;border:1px solid transparent;border-radius:8px;background:var(--field-bg,var(--bg-muted));color:var(--text);font-size:13px;font-weight:400;box-shadow:none;transition:background-color .15s,border-color .15s,box-shadow .15s}
-.modal input:not(:where(.agent-picker-panel *, .connect-clerk-embed *)):hover,.modal textarea:hover,.modal select:hover{border-color:var(--line)}
-.modal input:not(:where(.agent-picker-panel *, .connect-clerk-embed *)):focus,.modal textarea:focus,.modal select:focus{border-color:var(--accent);background:var(--bg);box-shadow:0 0 0 3px color-mix(in srgb,var(--accent) 18%,transparent)}
-.modal input:not(:where(.agent-picker-panel *, .connect-clerk-embed *))::placeholder,.modal textarea::placeholder{color:var(--text-3)}
+:where(.modal) input:not(:where(.agent-picker-panel *, .connect-clerk-embed *)),:where(.modal) textarea,:where(.modal) select{display:block;width:100%;height:34px;margin-top:6px;padding:0 10px;border:1px solid transparent;border-radius:8px;background:var(--field-bg,var(--bg-muted));color:var(--text);font-size:13px;font-weight:400;box-shadow:none;transition:background-color .15s,border-color .15s,box-shadow .15s}
+:where(.modal) input:not(:where(.agent-picker-panel *, .connect-clerk-embed *)):hover,:where(.modal) textarea:hover,:where(.modal) select:hover{border-color:var(--line)}
+:where(.modal) input:not(:where(.agent-picker-panel *, .connect-clerk-embed *)):focus,:where(.modal) textarea:focus,:where(.modal) select:focus{border-color:var(--accent);background:var(--bg);box-shadow:0 0 0 3px color-mix(in srgb,var(--accent) 18%,transparent)}
+:where(.modal) input:not(:where(.agent-picker-panel *, .connect-clerk-embed *))::placeholder,:where(.modal) textarea::placeholder{color:var(--text-3)}
 .modal .button-row{flex-wrap:wrap;margin-top:8px;padding-top:10px;gap:8px}
-.modal .button{height:32px;padding:0 14px;border-radius:8px;font-size:13px}
-.modal .button.secondary{background:var(--sidebar-hover,var(--bg-muted));border-color:transparent;color:var(--text)}
-.modal .button.secondary:hover:not(:disabled){background:var(--bg-hover)}
+:where(.modal) .button{height:32px;padding:0 14px;border-radius:8px;font-size:13px}
+:where(.modal) .button.secondary{background:var(--sidebar-hover,var(--bg-muted));border-color:transparent;color:var(--text)}
+:where(.modal) .button.secondary:hover:not(:disabled){background:var(--bg-hover)}
 .delete-dialog>p{color:var(--text-2);overflow-wrap:anywhere}
 .delete-dialog .delete-task-name{padding:8px 12px;border-radius:var(--r-md);background:var(--bg-muted);color:var(--text);font-weight:500}
 .bulk-task-backdrop:modal,.bulk-task-backdrop::backdrop{overscroll-behavior:contain}
@@ -1521,12 +1521,12 @@ progress.pdf-preparing::-moz-progress-bar{background:none}
   .task-search:focus-within{background:var(--bg);box-shadow:var(--ring)}
   .task-search input{font-size:16px}
   .task-row .more-button{width:36px;height:36px;border-radius:9px}
-  .task-row .task-pin{min-inline-size:36px;min-block-size:36px;border-radius:9px}
+  .task-row .task-pin{width:auto;height:auto;min-inline-size:40px;min-block-size:40px;border-radius:9px}
   .task-rename input{height:42px;font-size:16px}
   .message-action{height:36px}
   .tool-item summary{min-height:38px}
   .request-card button,.question input,.connection-banner>button,.agent-connection>button,.agent-connection-actions>.button,.jump-latest{min-height:44px}
-  .delete-dialog .button,.modal .button{min-height:38px;height:auto;border-radius:10px}
+  :where(.delete-dialog,.modal) .button{min-height:44px;height:auto;border-radius:10px}
   .question input,.manual-prompt-field,.modal input:not(:where(.agent-picker-panel *, .connect-clerk-embed *)){font-size:16px}
   .modal-backdrop{top:var(--viewport-top,0px);bottom:auto;height:var(--viewport-height,100dvh);padding:0;align-items:flex-end}
   .modal-backdrop:has(.settings-dialog){padding:0}
