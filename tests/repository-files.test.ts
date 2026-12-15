@@ -505,6 +505,7 @@ test('repositoryFiles detects wrapper/split TeX roots, marks other TeX files com
     fs.writeFileSync(path.join(repo, 'commented-only.tex'), '% \\input{main}\nLine \\\\% \\input{main}\nJust notes.\n');
     fs.writeFileSync(path.join(repo, 'linebreak-input.tex'), 'Line\\\\\\input{main}\n');
     fs.writeFileSync(path.join(repo, 'outside-input.tex'), '\\input{../outside}\n');
+    fs.writeFileSync(path.join(repo, 'invalid-includes.tex'), `\\input{main.tex/sub}\n\\input{${'a'.repeat(260)}}\n`);
     fs.writeFileSync(path.join(repo, 'deferred-wrapper.tex'), '\\input{created-later}\n');
     fs.writeFileSync(path.join(repo, 'cycle-a.tex'), '\\input{cycle-b}\n');
     fs.writeFileSync(path.join(repo, 'cycle-b.tex'), '\\input{cycle-a}\n');
@@ -530,6 +531,7 @@ test('repositoryFiles detects wrapper/split TeX roots, marks other TeX files com
     assert.deepEqual(byPath.get('body.tex'), { path: 'body.tex', compilable: true });
     assert.deepEqual(byPath.get('commented-only.tex'), { path: 'commented-only.tex', compilable: true });
     assert.deepEqual(byPath.get('outside-input.tex'), { path: 'outside-input.tex', compilable: true });
+    assert.deepEqual(byPath.get('invalid-includes.tex'), { path: 'invalid-includes.tex', compilable: true });
     assert.deepEqual(byPath.get('deferred-wrapper.tex'), { path: 'deferred-wrapper.tex', compilable: true });
     assert.deepEqual(byPath.get('cycle-a.tex'), { path: 'cycle-a.tex', compilable: true });
     assert.deepEqual(byPath.get('sections/intro.tex'), { path: 'sections/intro.tex', compilable: true });

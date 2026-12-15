@@ -21,14 +21,16 @@ const execute = promisify(execFile);
 const roots = new Map<string, { deps: { file: string; stamp: string }[]; root: boolean }>();
 const fileStamp = (root: string, file: string) => {
   if (!file || file.startsWith('/') || /[\\\x00-\x1f:]/.test(file)) return '';
-  let current = root, info: fs.Stats | undefined;
-  for (const part of file.split('/')) {
-    if (!part || part === '.' || part === '..') return '';
-    current = path.join(current, part);
-    info = fs.lstatSync(current, { throwIfNoEntry: false });
-    if (!info || info.isSymbolicLink()) return '';
-  }
-  return info?.isFile() ? `${info.ino}:${info.mtimeMs}:${info.size}` : '';
+  try {
+    let current = root, info: fs.Stats | undefined;
+    for (const part of file.split('/')) {
+      if (!part || part === '.' || part === '..') return '';
+      current = path.join(current, part);
+      info = fs.lstatSync(current, { throwIfNoEntry: false });
+      if (!info || info.isSymbolicLink()) return '';
+    }
+    return info?.isFile() ? `${info.ino}:${info.mtimeMs}:${info.size}` : '';
+  } catch { return ''; }
 };
 /** Whether `file` is a root document as it is on disk now. */
 export function rootDocument(root: string, file: string) {

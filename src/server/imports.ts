@@ -132,7 +132,7 @@ export function inspectRootDocument(root: string, file: unknown): { root: boolea
   while (queue.length) {
     const current = queue.shift()!;
     let text: string;
-    try { text = stripTexComments(sourceHead(path.join(root, current.file))); } catch { continue; }
+    try { text = stripTexComments(sourceHead(path.join(root, current.file))); } catch { complete = false; continue; }
     if (!hasClass && /\\documentclass\b/.test(text)) hasClass = true;
     if (!hasBegin && /\\begin\s*\{document\}/.test(text)) hasBegin = true;
     if (hasClass && hasBegin) return { root: true, deps: [...deps], complete };
