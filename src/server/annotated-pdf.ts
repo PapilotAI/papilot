@@ -223,9 +223,12 @@ const bounds = (m: Matrix | number[], [x0, y0, x1, y1]: number[]) => {
   const points = [apply(m, x0, y0), apply(m, x1, y0), apply(m, x0, y1), apply(m, x1, y1)];
   return [Math.min(...points.map(p => p[0])), Math.min(...points.map(p => p[1])), Math.max(...points.map(p => p[0])), Math.max(...points.map(p => p[1]))] as Rect;
 };
-// Map the displayed crop's top-left coordinates back to PDF user space.
+// Map the displayed crop (CropBox intersected with MediaBox) back to PDF space.
 function geometry(page: PDFPage) {
-  const { x, y, width, height } = page.getCropBox();
+  const crop = page.getCropBox(), media = page.getMediaBox();
+  const x = Math.max(crop.x, media.x), y = Math.max(crop.y, media.y);
+  const width = Math.max(0, Math.min(crop.x + crop.width, media.x + media.width) - x);
+  const height = Math.max(0, Math.min(crop.y + crop.height, media.y + media.height) - y);
   const rotation = (page.getRotation().angle % 360 + 360) % 360;
   const toPdf: Matrix = rotation === 90 ? [0, 1, 1, 0, x, y]
     : rotation === 180 ? [-1, 0, 0, 1, x + width, y]

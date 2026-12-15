@@ -12,6 +12,7 @@ import {
 } from "./pdfium.ts";
 import {
   glyphShapes,
+  hasGlyphInk,
   pageMatrix,
   pageObjects,
   transform,
@@ -199,13 +200,15 @@ function extract(
       ),
     );
     // Some fonts paint a symbol encoded as a space. PDFium can drop the
-    // entire object from the text page. Preserve its physical position.
+    // entire object from the text page. Preserve its physical position only
+    // when it actually paints visible ink inside the displayed page.
     if (
       !run.some((c) => c.text.trim()) &&
       intersects(rect, bounds) &&
       rect[2] > rect[0] &&
       rect[3] > rect[1] &&
-      pdf.FPDFTextObj_GetTextRenderMode(id) !== 3
+      pdf.FPDFTextObj_GetTextRenderMode(id) !== 3 &&
+      hasGlyphInk(document, page, object, intersect(rect, bounds))
     ) {
       run.splice(0, run.length, {
         text: "\ufffd",
@@ -284,8 +287,9 @@ function extract(
       previous = c;
     }
   }
+  const visible = lines.filter((line) => line.text.trim());
   const blocks: TextBlock[] = [];
-  for (const line of lines) {
+  for (const line of visible) {
     let word: Word | null = null;
     for (const char of line.chars) {
       if (/\s/u.test(char.text)) word = null;
@@ -313,7 +317,7 @@ function extract(
     } else
       blocks.push({ lines: [line], rect: line.rect, text: line.text + "\n" });
   }
-  return { lines, words, blocks, ink: ink.sort((a, b) => a[1] - b[1]) };
+  return { lines: visible, words, blocks, ink: ink.sort((a, b) => a[1] - b[1]) };
 }
 
 export class PdfPage {

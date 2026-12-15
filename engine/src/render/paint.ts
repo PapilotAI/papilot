@@ -344,7 +344,10 @@ export function paintChanges(
     page: number,
     render: () => Raster,
   ) => {
-    if (!map.has(page)) map.set(page, render());
+    if (!map.has(page)) {
+      if (map.size >= 2) map.delete(map.keys().next().value!);
+      map.set(page, render());
+    }
     return map.get(page)!;
   };
   const sameSlice = (
@@ -376,30 +379,46 @@ export function paintChanges(
   // both paint and glyph anchors makes composition symmetric: either
   // the graphic or its text can move into/out of the other's coverage.
   for (const anchor of anchors) {
-    let aa = touched(anchor.before, indexA),
-      bb = touched(anchor.after, indexB);
-    if (!aa.length && !bb.length) {
-      if (anchor.before.appearance !== anchor.after.appearance) continue;
-      aa = backdropsA.get(anchor.before.page) ?? [];
-      bb = backdropsB.get(anchor.after.page) ?? [];
-      if (!aa.length && !bb.length) continue;
+    const fgA = touched(anchor.before, indexA),
+      fgB = touched(anchor.after, indexB);
+    let aa = fgA,
+      bb = fgB;
+    if (anchor.before.appearance === anchor.after.appearance) {
+      const bgA = backdropsA.get(anchor.before.page) ?? [],
+        bgB = backdropsB.get(anchor.after.page) ?? [];
+      if (bgA.length) aa = [...fgA, ...bgA];
+      if (bgB.length) bb = [...fgB, ...bgB];
     }
-    const equalFull = sameBox(anchor.before.rect, anchor.after.rect)
-      ? sameSlice(
-          cached(fullA, anchor.before.page, () =>
-            old.page(anchor.before.page).raster(left[anchor.before.page].bounds, 2),
-          ),
-          cached(fullB, anchor.after.page, () =>
-            next.page(anchor.after.page).raster(right[anchor.after.page].bounds, 2),
-          ),
-          anchor.before.rect,
-          sameFullPage,
-          `${anchor.before.page}:${anchor.after.page}`,
-        )
-      : sameRaster(
-          old.page(anchor.before.page).raster(anchor.before.rect, 2, false, true),
-          next.page(anchor.after.page).raster(anchor.after.rect, 2, false, true),
-        );
+    if (!aa.length && !bb.length) continue;
+    let equalFull: boolean;
+    if (sameBox(anchor.before.rect, anchor.after.rect)) {
+      equalFull = sameSlice(
+        cached(fullA, anchor.before.page, () =>
+          old.page(anchor.before.page).raster(left[anchor.before.page].bounds, 2),
+        ),
+        cached(fullB, anchor.after.page, () =>
+          next.page(anchor.after.page).raster(right[anchor.after.page].bounds, 2),
+        ),
+        anchor.before.rect,
+        sameFullPage,
+        `${anchor.before.page}:${anchor.after.page}`,
+      );
+    } else {
+      // Normalize displaced glyph crop dimensions so floating-point rounding
+      // differences on moved identical glyphs do not produce a 1px mismatch.
+      const br = anchor.before.rect,
+        ar = anchor.after.rect,
+        w = Math.max(br[2] - br[0], ar[2] - ar[0]),
+        h = Math.max(br[3] - br[1], ar[3] - ar[1]);
+      equalFull = sameRaster(
+        old
+          .page(anchor.before.page)
+          .raster([br[0], br[1], br[0] + w, br[1] + h], 2, false, true),
+        next
+          .page(anchor.after.page)
+          .raster([ar[0], ar[1], ar[0] + w, ar[1] + h], 2, false, true),
+      );
+    }
     if (equalFull) continue;
     // Changed glyph shapes/colours already belong to the text layer;
     // unchanged glyphs with changed compositing belong to this layer.
@@ -438,6 +457,8 @@ export function paintChanges(
       contextB.add(j);
     }
   }
+  fullA.clear();
+  fullB.clear();
   // Compare interacting paints in the later paint's local frame. A
   // uniform backdrop covering that entire frame stays the same when the
   // foreground moves; partial occlusion and stacking changes do not.
@@ -551,6 +572,8 @@ export function paintChanges(
   };
   interactions(a, [...paired.keys()], (i) => i);
   interactions(b, [...reverse.keys()], (i) => reverse.get(i)!);
+  paintA.clear();
+  paintB.clear();
   // An exporter can split one compound path into several paint calls.
   // Compare the composed candidate ink before choosing strip boundaries,
   // so operator granularity cannot manufacture a visible change.
@@ -624,22 +647,28 @@ export function paintChanges(
       omitted.get(page)!.push(id);
     }
     const groups = coalesce(
-      [...selected].map((i) => ({
-        page: items[i].page,
-        rect:
-          items[i].backdrop && context.has(i) && frames.has(items[i].page)
-            ? frames.get(items[i].page)!
-            : frames.has(items[i].page)
-              ? union(items[i].rect, frames.get(items[i].page)!)
-              : moving.has(i)
-                ? items[i].rect
-                : joint.find(
-                    (group) =>
-                      group.page === items[i].page &&
-                      overlaps(group.rect, items[i].rect),
-                  )!.rect,
-        context: context.has(i),
-      })),
+      [...selected].map((i) => {
+        const matchedBackdrop =
+          items[i].backdrop &&
+          (items === a ? paired.has(i) : reverse.has(i)) &&
+          !moving.has(i);
+        return {
+          page: items[i].page,
+          rect:
+            matchedBackdrop && context.has(i) && frames.has(items[i].page)
+              ? frames.get(items[i].page)!
+              : frames.has(items[i].page)
+                ? union(items[i].rect, frames.get(items[i].page)!)
+                : moving.has(i)
+                  ? items[i].rect
+                  : joint.find(
+                      (group) =>
+                        group.page === items[i].page &&
+                        overlaps(group.rect, items[i].rect),
+                    )!.rect,
+          context: context.has(i),
+        };
+      }),
     );
     return groups
       .sort(

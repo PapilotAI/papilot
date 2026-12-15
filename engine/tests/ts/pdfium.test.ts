@@ -332,15 +332,50 @@ it("compares stationary overlapping strokes in linear time without quadratic re-
 });
 
 it("detects blend-mode changes for text over a full-page uniform backdrop", () => {
-  const scene = (mode: string) => {
+  const scene = (mode: string, backdrop = "0 0 1", border = "") => {
     const doc = pdf(
-      "0 0 1 rg 0 0 300 300 re f /BM gs 1 0 0 rg BT /F 24 Tf 60 150 Td (TEST) Tj ET",
+      `${backdrop} rg 0 0 300 300 re f ${border} /BM gs 1 0 0 rg BT /F 24 Tf 60 150 Td (TEST) Tj ET`,
       () => ({ ExtGState: { BM: { Type: "ExtGState", BM: mode } } }),
     );
     return { document: doc } as Build;
   };
   expect(changesOf(scene("Normal"), scene("Multiply"), []).length).toBeGreaterThan(0);
   expect(changesOf(scene("Normal"), scene("Normal"), [])).toEqual([]);
+  // Also when a foreground graphic overlaps the blended text.
+  const frame = "0 G 2 w 40 120 160 100 re S";
+  expect(
+    changesOf(scene("Normal", "0 0 1", frame), scene("Multiply", "0 0 1", frame), []).length,
+  ).toBeGreaterThan(0);
+  // Recoloring the full-page backdrop keeps the full-page clip instead of shrinking to the text.
+  const recolor = changesOf(scene("Normal", "0 0 1"), scene("Normal", "0 1 0"), []);
+  expect(recolor).toHaveLength(1);
+  const paintEffect = recolor[0].effect;
+  expect(paintEffect.kind).toBe("paint");
+  if (paintEffect.kind === "paint")
+    expect(paintEffect.before[0].clip).toEqual([0, 0, 300, 300]);
+});
+
+it("does not manufacture paint diffs when unchanged text reflows over a uniform backdrop", () => {
+  const make = (content: string) =>
+    ({ document: pdf(`0.9 g 0 0 300 300 re f 0 g ${content}`) }) as Build;
+  const before = make("BT /F 12 Tf 20 220 Td (A thing is fun) Tj ET"),
+    after = make("BT /F 12 Tf 20 220 Td (A thing) Tj ET BT /F 12 Tf 20 200 Td (is fun) Tj ET");
+  expect(changesOf(before, after, []).filter((c) => c.effect.kind === "paint")).toEqual([]);
+});
+
+it("does not synthesize replacement glyphs from whitespace or cropped blank runs", async () => {
+  const source = await PDFDocument.create(),
+    page = source.addPage([300, 300]);
+  page.setCropBox(50, 50, 200, 200);
+  page.drawText("A    ", { x: 38, y: 150, size: 16 });
+  const cropped = new PdfDocument(await source.save());
+  documents.push(cropped);
+  expect(cropped.page(0).text()).toBe("");
+  expect(cropped.page(0).lines).toEqual([]);
+
+  const oblique = pdf("BT /F 1 Tf 8 8 -8 8 40 150 Tm (ONE) Tj (  ) Tj (TWO) Tj ET");
+  expect(oblique.page(0).text()).not.toContain("\ufffd");
+  expect(oblique.page(0).words.map((w) => w.text)).toEqual(["ONE", "TWO"]);
 });
 
 it("clusters obliquely rotated text along its baseline", () => {

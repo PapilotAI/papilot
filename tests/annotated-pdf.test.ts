@@ -173,6 +173,32 @@ test('overflow links stay on their own page when pages share an indirect Annots 
   assert.equal(output.length, 3);
 });
 
+test('exported highlights align with displayed text when CropBox extends beyond MediaBox', async t => {
+  const source = await PDFDocument.create();
+  const page = source.addPage([300, 300]);
+  page.setCropBox(50, 50, 300, 300);
+  page.drawText('MARK', { x: 80, y: 150, size: 16 });
+  const raw = await source.save();
+  const base = new PdfDocument(raw);
+  t.after(() => base.close());
+  const p = base.page(0);
+  assert.deepEqual(p.bounds, [0, 0, 250, 250]);
+  const [hit] = p.search('MARK');
+  const rect: Rect = [hit[0] / p.width, hit[1] / p.height, hit[2] / p.width, hit[3] / p.height];
+  const exported = await annotatePdf(raw, [{ page: 0, rect, rects: [rect], comment: 'Check alignment' }]);
+  const out = new PdfDocument(exported);
+  t.after(() => out.close());
+  const op = out.page(0), [outHit] = op.search('MARK');
+  const { pixels, stride } = op.raster(op.bounds, 1);
+  const cx = Math.round((outHit[0] + outHit[2]) / 2), cy = Math.round((outHit[1] + outHit[3]) / 2);
+  let blueTint = 0;
+  for (let y = Math.floor(outHit[1]); y <= Math.ceil(outHit[3]); y++) {
+    const at = y * stride + cx * 3;
+    if (pixels[at + 2] > pixels[at] + 20) blueTint++;
+  }
+  assert.ok(blueTint > 0, `expected highlight over MARK around (${cx},${cy})`);
+});
+
 test('a PDF without notes is returned as it is', async () => {
   assert.equal(await annotatePdf(input, []), input);
   assert.equal(await annotatePdf(input, [{ page: 999, rect: [0, 0, 1, 1], comment: 'gone' }]), input);

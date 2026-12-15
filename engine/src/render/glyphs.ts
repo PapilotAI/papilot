@@ -113,6 +113,48 @@ export function darkDrawing({ type, id }: PageObject) {
   });
 }
 
+function localMatrix(parent: Matrix): Matrix {
+  const [a, b, c, d, e, f] = parent,
+    det = a * d - b * c;
+  return [
+    d / det,
+    b / det,
+    -c / det,
+    -a / det,
+    (c * f - d * e) / det,
+    (a * f - b * e) / det,
+  ];
+}
+
+export function hasGlyphInk(
+  document: number,
+  page: number,
+  object: PageObject,
+  box: Rect,
+) {
+  const bitmap = pdf.FPDFTextObj_GetRenderedBitmap(document, page, object.id, 1);
+  if (!bitmap) return false;
+  try {
+    const local = localMatrix(object.parent),
+      rect = transform(local, object.rect),
+      [l, b, r, t] = transform(local, box),
+      width = pdf.FPDFBitmap_GetWidth(bitmap),
+      height = pdf.FPDFBitmap_GetHeight(bitmap),
+      stride = pdf.FPDFBitmap_GetStride(bitmap),
+      pixels = bitmapBytes(bitmap),
+      left = Math.max(0, Math.floor(l) - Math.floor(rect[0]) - 1),
+      right = Math.min(width, Math.ceil(r) - Math.floor(rect[0]) + 1),
+      top = Math.max(0, Math.floor(b) - Math.floor(rect[1]) - 1),
+      bottom = Math.min(height, Math.ceil(t) - Math.floor(rect[1]) + 1);
+    for (let y = top; y < bottom; y++)
+      for (let x = left; x < right; x++)
+        if (pixels[y * stride + x * 4 + 3]) return true;
+    return false;
+  } finally {
+    pdf.FPDFBitmap_Destroy(bitmap);
+  }
+}
+
 // A Unicode value need not identify the painted glyph. Sample the actual
 // text object, including custom encodings, Type 3 fonts and missing mappings.
 export function glyphShapes(
@@ -121,22 +163,10 @@ export function glyphShapes(
   object: PageObject,
   boxes: Rect[],
 ) {
-  const {
-    id,
-    matrix,
-    parent: [a, b, c, d, e, f],
-  } = object;
+  const { id, matrix, parent } = object;
   // The text bitmap is local to its enclosing Form (before page rotation).
   // Invert the parent transform and flip the PDF y axis for its scanlines.
-  const det = a * d - b * c;
-  const local: Matrix = [
-    d / det,
-    b / det,
-    -c / det,
-    -a / det,
-    (c * f - d * e) / det,
-    (a * f - b * e) / det,
-  ];
+  const local = localMatrix(parent);
   const rect = transform(local, object.rect);
   const attributes = buffer(16, (p) => {
     pdf.FPDFTextObj_GetFontSize(id, p);
