@@ -624,7 +624,7 @@ it("distinguishes comments and rewrapping from paragraph changes", () => {
   );
   expect(typesetWords("one\n\ntwo\n")).not.toEqual(typesetWords("one two\n"));
 });
-it("emits one clean 3× PNG with selectable text and a separate highlight", () => {
+it("emits one clean vector SVG with selectable text and a separate highlight", () => {
   const doc = document(["A changed word"]),
     folder = fs.mkdtempSync(path.join(os.tmpdir(), "review-strip-"));
   folders.push(folder);
@@ -638,20 +638,22 @@ it("emits one clean 3× PNG with selectable text and a separate highlight", () =
   )!;
   expect(strip.text?.map((l) => l.text).join(" ")).toBe("A changed word");
   expect(strip.height).toBe(80);
-  expect(strip.src).toMatch(/\.png$/);
+  expect(strip.src).toMatch(/\.svg$/);
   expect(strip.clean).toBe(strip.src);
   expect(fs.readdirSync(folder)).toEqual([strip.src]);
-  const png = fs.readFileSync(path.join(folder, strip.src));
-  expect([png.readUInt32BE(16), png.readUInt32BE(20)]).toEqual([1800, 240]);
-  expect(png).toEqual(doc.page(0).png([0, 20, 600, 100]));
+  const svg = fs.readFileSync(path.join(folder, strip.src), "utf8");
+  expect(svg).toContain('viewBox="0 20 600 80"');
+  expect(svg).toContain('width="600" height="80"');
+  expect(svg).toEqual(doc.page(0).svg([0, 20, 600, 100]));
   expect(stripHtml(strip)).toContain('fill="#1f8c52"');
   expect(doc.page(0).text()).toBe("A changed word");
 });
 it("writes strips a browser can parse when a glyph maps to a control character", () => {
   const doc = new PdfDocument(pdfBytes(["BT /F1 12 Tf 30 50 Td (37) Tj ET"], [200, 100], "ZapfDingbats"));
   documents.push(doc);
-  const page = doc.page(0), png = page.png();
-  expect(png.subarray(0,8).toString("hex")).toBe("89504e470d0a1a0a");
+  const page = doc.page(0), svg = page.svg();
+  expect(svg).toContain("<svg ");
+  expect(svg).not.toMatch(/[\x00-\x08\x0b\x0c\x0e-\x1f]/);
   expect(page.raster(page.bounds).pixels.some(v => v < 128)).toBe(true);
 });
 it("keeps a moved float outside the edit and pairs relocated sentences", () => {

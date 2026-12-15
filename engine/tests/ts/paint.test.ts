@@ -313,9 +313,11 @@ it.each([20, 290])(
       const image = view.after[0];
       expect(image.left ?? 0).toBeLessThanOrEqual(5);
       expect((image.left ?? 0) + image.width).toBeGreaterThanOrEqual(5 + width);
-      const png = fs.readFileSync(path.join(folder, image.src));
-      expect(png.readUInt32BE(16)).toBe(Math.ceil(3 * image.width));
-      expect(png.readUInt32BE(20)).toBe(Math.ceil(3 * image.height));
+      const svg = fs.readFileSync(path.join(folder, image.src), "utf8");
+      expect(svg).toContain(
+        `viewBox="${image.left ?? 0} ${image.top ?? 0} ${image.width} ${image.height}"`,
+      );
+      expect(svg).toContain(`width="${image.width}" height="${image.height}"`);
       const pixels = next
         .page(0)
         .raster(

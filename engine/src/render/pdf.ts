@@ -23,6 +23,12 @@ import {
   type Matrix,
 } from "./glyphs.ts";
 import type { Rect, Span } from "../types.ts";
+import {
+  openSvgDocument,
+  closeSvgDocument,
+  renderPageSvg,
+  cropSvg,
+} from "./svg.ts";
 
 export const union = (a: Rect, b: Rect): Rect => [
   Math.min(a[0], b[0]),
@@ -389,12 +395,14 @@ export class PdfPage {
   private content?: ReturnType<typeof extract>;
   private items?: PageObject[];
   private shapes?: Rect[];
+  private fullSvg?: string;
   bounds: Rect;
   constructor(
     private document: number,
     private handle: number,
     public number: number,
     public label: string,
+    private renderSvg: () => string,
   ) {
     this.bounds = [
       0,
@@ -725,6 +733,9 @@ export class PdfPage {
     const { width, height, pixels } = this.raster(clip, scale, false, true, false, true);
     return encodePng(width, height, pixels);
   }
+  svg(clip: Rect = this.bounds) {
+    return cropSvg((this.fullSvg ??= this.renderSvg()), clip);
+  }
   close() {
     pdf.FPDF_ClosePage(this.handle);
   }
@@ -733,10 +744,13 @@ export class PdfPage {
 export class PdfDocument {
   private handle = 0;
   private data: number;
+  private size: number;
+  private svgHandle = -1;
   private pages = new Map<number, PdfPage>();
   private bookmarks?: OutlineEntry[];
   constructor(input: string | Uint8Array) {
     const bytes = typeof input === "string" ? fs.readFileSync(input) : input;
+    this.size = bytes.length;
     this.data = malloc(bytes.length);
     if (!this.data) throw new Error("PDFium could not allocate document data");
     try {
@@ -749,6 +763,13 @@ export class PdfDocument {
     } finally {
       if (!this.handle) free(this.data);
     }
+  }
+  private pageSvg(number: number) {
+    if (this.svgHandle < 0)
+      this.svgHandle = openSvgDocument(
+        heap.HEAPU8.subarray(this.data, this.data + this.size),
+      );
+    return renderPageSvg(this.svgHandle, number);
   }
   get length() {
     return pdf.FPDF_GetPageCount(this.handle);
@@ -770,6 +791,7 @@ export class PdfDocument {
             handle,
             number,
             this.pageLabel(number) || String(number + 1),
+            () => this.pageSvg(number),
           ),
         );
       } finally {
@@ -889,6 +911,10 @@ export class PdfDocument {
     try {
       for (const page of this.pages.values()) page.close();
     } finally {
+      if (this.svgHandle >= 0) {
+        closeSvgDocument(this.svgHandle);
+        this.svgHandle = -1;
+      }
       pdf.FPDF_CloseDocument(this.handle);
       free(this.data);
     }

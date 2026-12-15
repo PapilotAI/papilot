@@ -545,10 +545,10 @@ export class Strips {
       marks.filter((mark) => mark.kind !== "context"),
       page.words,
     );
-    const png = page.png(clip),
-      digest = createHash("sha256").update(png).digest("hex").slice(0, 12),
-      clean = `s${String(++this.count).padStart(4, "0")}-${digest}.png`;
-    fs.writeFileSync(path.join(this.out, clean), png);
+    const svg = page.svg(clip),
+      digest = createHash("sha256").update(svg).digest("hex").slice(0, 12),
+      clean = `s${String(++this.count).padStart(4, "0")}-${digest}.svg`;
+    fs.writeFileSync(path.join(this.out, clean), svg);
     const overlay = marks.flatMap(({ kind, rect }): Mark[] => {
       const [x, y, r, b] = intersect(rect, clip);
       if (r <= x || b <= y) return [];

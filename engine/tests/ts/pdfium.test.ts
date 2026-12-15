@@ -518,3 +518,20 @@ it("scopes relative-movement paint frames per PDF coordinate frame", () => {
     true,
   );
 });
+
+it("exports cropped vector SVGs with normalized CropBox and page rotation", async () => {
+  const source = await PDFDocument.create(),
+    page = source.addPage([400, 200]);
+  page.setCropBox(40, 20, 320, 160);
+  page.setRotation(degrees(90));
+  page.drawText("Vector strip", { x: 60, y: 80, size: 14 });
+  const doc = new PdfDocument(await source.save());
+  documents.push(doc);
+  const full = doc.page(0).svg();
+  expect(full).toContain('viewBox="0 0 160 320"');
+  expect(full).toContain('width="160" height="320"');
+  expect(full).toContain("<path ");
+  const cropped = doc.page(0).svg([10, 20, 150, 120]);
+  expect(cropped).toContain('viewBox="10 20 140 100"');
+  expect(cropped).toContain('width="140" height="100"');
+});

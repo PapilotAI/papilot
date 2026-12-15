@@ -26,6 +26,10 @@ test('notices cover runtime and browser dependencies, nested notices and bundled
   }
   const pdfium = notices.find(item => item.name === '@embedpdf/pdfium')!;
   assert.equal(pdfium.notices.find(file => file.name === 'LICENSE.pdfium')!.text, fs.readFileSync('node_modules/@embedpdf/pdfium/LICENSE.pdfium', 'utf8').trim());
+  const hayro = notices.find(item => item.name === 'hayro-svg')!;
+  assert.equal(hayro.license, 'MIT OR Apache-2.0');
+  assert.ok(hayro.notices.some(file => file.name === 'LICENSE-MIT'));
+  assert.ok(hayro.notices.some(file => file.name === 'hayro-font/assets/LICENSE_FOXIT'));
   const pdfjs = notices.find(item => item.name === 'pdfjs-dist')!;
   assert.equal(pdfjs.license, 'Apache-2.0');
   assert.ok(pdfjs.notices.some(item => item.name === 'standard_fonts/LICENSE_FOXIT'));
