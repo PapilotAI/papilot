@@ -74,13 +74,19 @@ Final page after recompilation.
       localStorage.setItem('papilot:language', 'en');
       localStorage.setItem('papilot:theme', theme);
       Object.defineProperty(navigator, 'platform', { value: platform, configurable: true });
-      // Allow tests to delay PDF.js GetDestination worker requests deterministically.
+      // Allow tests to delay PDF.js GetDestination and GetTextContent worker requests deterministically.
       window.__delayPdfDestMs = 0;
+      window.__delayPdfTextMs = 0;
       const origPostMessage = Worker.prototype.postMessage;
       Worker.prototype.postMessage = function (message, ...rest) {
-        const delay = Number(window.__delayPdfDestMs || 0);
-        if (delay > 0 && message && typeof message === 'object' && message.action === 'GetDestination') {
-          setTimeout(() => origPostMessage.call(this, message, ...rest), delay);
+        const destDelay = Number(window.__delayPdfDestMs || 0);
+        if (destDelay > 0 && message && typeof message === 'object' && message.action === 'GetDestination') {
+          setTimeout(() => origPostMessage.call(this, message, ...rest), destDelay);
+          return;
+        }
+        const textDelay = Number(window.__delayPdfTextMs || 0);
+        if (textDelay > 0 && message && typeof message === 'object' && message.action === 'GetTextContent') {
+          setTimeout(() => origPostMessage.call(this, message, ...rest), textDelay);
           return;
         }
         return origPostMessage.call(this, message, ...rest);
@@ -142,7 +148,7 @@ Final page after recompilation.
             key: currentKey,
             document: currentDocument,
             pages: currentPages,
-            ...(withNotesAndProblems ? { problems: { errors: 0, warnings: 1, minor: 0 } } : {}),
+            ...(withNotesAndProblems ? { problems: { errors: 0, warnings: 2, minor: 0 } } : {}),
           },
           annotations,
         });
@@ -152,7 +158,10 @@ Final page after recompilation.
           status: 'ready',
           key: currentKey,
           log: true,
-          problems: [{ kind: 'other', severity: 'warning', message: 'Nearby right-side warning', file: 'main.tex', line: 5, page: 0, rect: [0.68, 0.09, 0.88, 0.12] }],
+          problems: [
+            { kind: 'other', severity: 'warning', message: 'Nearby right-side warning', file: 'main.tex', line: 5, page: 0, rect: [0.68, 0.09, 0.88, 0.12] },
+            { kind: 'other', severity: 'warning', message: 'Page two smooth warning', file: 'main.tex', line: 42, page: 1, rect: [0.15, 0.25, 0.45, 0.29] },
+          ],
         });
       }
       if (url.pathname.endsWith('/manuscript.pdf')) return route.fulfill({ contentType: 'application/pdf', body: currentPdf });
@@ -234,6 +243,21 @@ Final page after recompilation.
     await page.waitForTimeout(150);
     await expect(back).toBeDisabled();
 
+    // R2-2: Pressing Back immediately during a smooth showPlace jump to a page-2
+    // warning cancels the smooth scroll, returns to page 1, and preserves Forward to page 2.
+    await toolbar.locator('.problems-button').click();
+    await page.getByRole('dialog', { name: 'Compilation problems' }).getByText('Page two smooth warning').click();
+    await back.click();
+    await page.waitForTimeout(250);
+    await expect(pageNumber).toHaveValue('1');
+    await expect(back).toBeDisabled();
+    await expect(forward).toBeEnabled();
+    await forward.click();
+    await expect(pageNumber).toHaveValue('2');
+    await back.click();
+    await expect(pageNumber).toHaveValue('1');
+    await expect(back).toBeDisabled();
+
     // Far note on page 4 DOES push a Back entry; stepping Back returns to page 1.
     await toolbar.getByRole('button', { name: /^My notes/ }).click();
     await page.getByRole('complementary', { name: 'PDF note library' }).getByRole('button', { name: 'Show note 2 on the page', exact: true }).click();
@@ -258,8 +282,47 @@ Final page after recompilation.
     await expect(back).toBeDisabled();
     await expect(forward).toBeEnabled();
 
+    // R2-3: Nearby same-page Find (match already ~7px from current scrollTop) must NOT
+    // push a spurious Back entry or clear existing Forward history.
+    await forward.click();
+    await expect.poll(() => container.evaluate(el => el.scrollTop)).toBeGreaterThan(300);
+    const matchTop = await container.evaluate(el => el.scrollTop);
+    await back.click();
+    await expect.poll(() => container.evaluate(el => el.scrollTop)).toBeLessThan(80);
+    await expect(forward).toBeEnabled();
+    await container.evaluate((el, target) => { el.scrollTop = target + 7; }, matchTop);
+    await page.waitForTimeout(100);
+    await page.locator('.pdf-rail').getByRole('button', { name: 'Find in PDF', exact: true }).click();
+    await findInput.fill('SamePageBottomToken');
+    await page.waitForTimeout(150);
+    await expect(back).toBeDisabled();
+    await expect(forward).toBeEnabled();
+    await page.getByRole('button', { name: 'Close search', exact: true }).click();
+    await container.evaluate(el => { el.scrollTop = 0; });
+    await page.waitForTimeout(100);
+
     // Internal link jump: page 1 -> page 2.
     await links.nth(0).click();
+    await expect(pageNumber).toHaveValue('2');
+    await expect(back).toBeEnabled();
+    await expect(forward).toBeDisabled();
+
+    // R2-1: Delayed Find resolving after an immediate Back must NOT scroll to the
+    // stale Find match or discard Forward history.
+    await page.locator('.pdf-rail').getByRole('button', { name: 'Find in PDF', exact: true }).click();
+    await page.evaluate(() => { window.__delayPdfTextMs = 350; });
+    await findInput.fill('UniqueFindToken');
+    await back.click();
+    await expect(pageNumber).toHaveValue('1');
+    await expect(back).toBeDisabled();
+    await expect(forward).toBeEnabled();
+    await page.waitForTimeout(600);
+    await page.evaluate(() => { window.__delayPdfTextMs = 0; });
+    await expect(pageNumber).toHaveValue('1');
+    await expect(back).toBeDisabled();
+    await expect(forward).toBeEnabled();
+    await page.getByRole('button', { name: 'Close search', exact: true }).click();
+    await forward.click();
     await expect(pageNumber).toHaveValue('2');
     await expect(back).toBeEnabled();
     await expect(forward).toBeDisabled();

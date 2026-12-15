@@ -4,6 +4,10 @@ Notable changes to Papilot, newest first. The format follows [Keep a Changelog](
 
 ## [Unreleased]
 
+### Added
+
+- Navigate back and forward across PDF jumps (internal links, Contents outline, page entry, Find matches, anchors, notes, and source-to-PDF jumps) with toolbar buttons, `⌘[` / `⌘]` (macOS), `Alt+←` / `Alt+→`, and mouse Back/Forward side buttons across all PDF viewers.
+
 ## [0.17.2] - 2026-12-15
 
 Switch the PDF review and export stack from MuPDF to permissive libraries (PDFium, hayro-svg, and pdf-lib), download an on-demand **Lightweight Git** fallback when system Git is missing, pre-compile Side-by-Side review PDFs in the background, scope `Cmd/Ctrl+Z` undo cleanly to the focused panel, and refine workspace navigation, Papilot Connect, and the browser LaTeX demo. See the [release notes](docs/releases/0.17.2/release-notes.md) for update instructions.
