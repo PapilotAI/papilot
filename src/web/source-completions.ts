@@ -1,6 +1,14 @@
 import { pickedCompletion, type Completion, type CompletionContext, type CompletionResult, type CompletionSource } from '@codemirror/autocomplete';
-import type { Text } from '@codemirror/state';
+import { Transaction, type Text } from '@codemirror/state';
 import type { EditorView } from '@codemirror/view';
+import {
+  completionModeFor,
+  extractTexLabels,
+  extractTexMacros,
+  isUnescapedBackslash,
+  stripTexComments,
+  type CompletionMode,
+} from '../latex-completions.ts';
 import type {
   SourceCompletionBibEntry,
   SourceCompletionContext,
@@ -8,25 +16,15 @@ import type {
   SourceCompletionMacro,
 } from '../shared.ts';
 
+export { completionModeFor, isUnescapedBackslash, type CompletionMode };
+
 // Context-aware LaTeX and Typst completions for the CodeMirror source editor.
 // Activates only inside explicit markup contexts (\cite{, \ref{, \begin{,
 // \end{, \includegraphics{, \input{, \include{, \command, and Typst @key /
 // #func) so ordinary prose never triggers popups.
 
-export type CompletionMode = 'latex' | 'typst' | 'none';
-
-const LATEX_EXTENSIONS = new Set(['.tex', '.ltx', '.sty', '.cls', '.dtx', '.ins', '.tikz', '.pgf']);
-const TYPST_EXTENSIONS = new Set(['.typ']);
-
-export function completionModeFor(file: string | undefined): CompletionMode {
-  if (!file) return 'latex';
-  const dot = file.lastIndexOf('.');
-  if (dot < 0) return 'latex';
-  const ext = file.slice(dot).toLowerCase();
-  if (TYPST_EXTENSIONS.has(ext)) return 'typst';
-  if (LATEX_EXTENSIONS.has(ext)) return 'latex';
-  return 'none';
-}
+const MAX_LIVE_SCAN_BYTES = 512 * 1024;
+const LIVE_WINDOW_RADIUS = 64 * 1024;
 
 const COMMON_ENVIRONMENTS: readonly string[] = [
   'figure', 'figure*', 'table', 'table*', 'tabular', 'equation', 'equation*',
@@ -73,6 +71,7 @@ const COMMON_LATEX_COMMANDS: readonly BuiltinCommand[] = [
   { label: '\\includegraphics', args: 1, detail: 'figure', retrigger: true },
   { label: '\\input', args: 1, detail: 'file', retrigger: true },
   { label: '\\include', args: 1, detail: 'file', retrigger: true },
+  { label: '\\subfile', args: 1, detail: 'file', retrigger: true },
   // Citations & cross-references
   { label: '\\cite', args: 1, detail: 'citation', retrigger: true },
   { label: '\\citep', args: 1, detail: 'citation', retrigger: true },
@@ -118,6 +117,7 @@ const COMMON_LATEX_COMMANDS: readonly BuiltinCommand[] = [
   { label: '\\href', args: 2 },
   { label: '\\newcommand', args: 2 },
   { label: '\\renewcommand', args: 2 },
+  { label: '\\providecommand', args: 2 },
   { label: '\\DeclareMathOperator', args: 2 },
   // Math operators & constructs
   { label: '\\frac', args: 2, detail: 'math' },
@@ -275,11 +275,6 @@ export function shouldActivateAfterCompletion(completion: Completion): boolean {
   return RETRIGGER_COMMANDS.has(completion.label);
 }
 
-function stripTexComments(text: string): string {
-  return text.replace(/(^|[^\\])((?:\\\\)*)%[^\r\n]*/g, (match, before: string, slashes: string) =>
-    before + slashes + ' '.repeat(match.length - before.length - slashes.length));
-}
-
 function insideTexComment(linePrefix: string): boolean {
   for (let i = 0; i < linePrefix.length; i++) {
     if (linePrefix[i] !== '%') continue;
@@ -302,61 +297,22 @@ function insideTypstLineComment(linePrefix: string): boolean {
 }
 
 export function scanBufferLabels(text: string, file = ''): SourceCompletionLabel[] {
-  const clean = stripTexComments(text);
-  const labels: SourceCompletionLabel[] = [];
-  const seen = new Set<string>();
-  const lines = clean.split(/\r?\n/);
-  const pattern = /\\label\s*\{([^{}\r\n]+)\}/g;
-  for (let index = 0; index < lines.length; index++) {
-    const line = lines[index];
-    pattern.lastIndex = 0;
-    for (let match; (match = pattern.exec(line)); ) {
-      const label = match[1].trim();
-      if (!label || seen.has(label)) continue;
-      seen.add(label);
-      labels.push({ label, file, line: index + 1 });
-    }
-  }
-  return labels;
+  return extractTexLabels(text, file);
 }
 
-export function scanBufferMacros(text: string): SourceCompletionMacro[] {
-  const clean = stripTexComments(text);
-  const macros: SourceCompletionMacro[] = [];
-  const seen = new Set<string>();
-  const add = (name: string, args?: number) => {
-    if (!name || name.includes('@') || seen.has(name)) return;
-    seen.add(name);
-    macros.push(args && args > 0 ? { name, args } : { name });
-  };
-
-  const newcommand = /\\(?:re|provide)?newcommand\*?\s*(?:\{\s*(\\[A-Za-z@]+)\s*\}|(\\[A-Za-z@]+))\s*(?:\[\s*(\d+)\s*\])?/g;
-  for (let match; (match = newcommand.exec(clean)); ) {
-    const name = match[1] || match[2];
-    const args = match[3] ? Number.parseInt(match[3], 10) : 0;
-    add(name, Number.isFinite(args) ? args : 0);
-  }
-
-  const mathOp = /\\DeclareMathOperator\*?\s*\{\s*(\\[A-Za-z@]+)\s*\}/g;
-  for (let match; (match = mathOp.exec(clean)); ) add(match[1], 0);
-
-  const defPattern = /\\(?:[gex])?def\s*(\\[A-Za-z@]+)\s*((?:#\d)*)/g;
-  for (let match; (match = defPattern.exec(clean)); ) {
-    const params = match[2] ? match[2].match(/#\d/g)?.length ?? 0 : 0;
-    add(match[1], params);
-  }
-  return macros;
+export function scanBufferMacros(text: string, file?: string): SourceCompletionMacro[] {
+  return extractTexMacros(text, file);
 }
 
 export function scanBufferEnvironments(text: string): string[] {
   return [...countBufferEnvironments(text).keys()];
 }
 
-function countBufferEnvironments(text: string): Map<string, number> {
-  const clean = stripTexComments(text);
+function countBufferEnvironments(text: string, clean = stripTexComments(text)): Map<string, number> {
   const counts = new Map<string, number>();
   const pattern = /\\(?:begin|end)\s*\{([A-Za-z0-9*_-]+)\}/g;
   for (let match; (match = pattern.exec(clean)); ) {
+    if (!isUnescapedBackslash(clean, match.index)) continue;
     const name = match[1].trim();
     if (name) counts.set(name, (counts.get(name) ?? 0) + 1);
   }
@@ -369,6 +325,7 @@ export function findOpenEnvironment(textBefore: string): string | null {
   const stack: string[] = [];
   const pattern = /\\(begin|end)\s*\{([A-Za-z0-9*_-]+)\}/g;
   for (let match; (match = pattern.exec(clean)); ) {
+    if (!isUnescapedBackslash(clean, match.index)) continue;
     const kind = match[1], env = match[2];
     if (kind === 'begin') {
       stack.push(env);
@@ -382,38 +339,71 @@ export function findOpenEnvironment(textBefore: string): string | null {
 }
 
 /** Whether `textAfter` already contains an unmatched `\end{env}` for the
- *  `\begin{env}` currently being completed. */
-export function isEnvironmentClosed(textAfter: string, env: string): boolean {
-  const clean = stripTexComments(textAfter);
+ *  `\begin{env}` currently being completed, accounting for all open ancestor
+ *  `\begin{env}` environments in `textBefore`. */
+export function isEnvironmentClosed(textAfter: string, env: string, textBefore = ''): boolean {
   const escaped = env.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   const pattern = new RegExp(`\\\\(begin|end)\\s*\\{${escaped}\\}`, 'g');
-  let depth = 0;
-  for (let match; (match = pattern.exec(clean)); ) {
-    if (match[1] === 'begin') depth++;
-    else if (depth === 0) return true;
-    else depth--;
+
+  let openBefore = 0;
+  if (textBefore) {
+    const cleanBefore = stripTexComments(textBefore);
+    for (let match; (match = pattern.exec(cleanBefore)); ) {
+      if (!isUnescapedBackslash(cleanBefore, match.index)) continue;
+      if (match[1] === 'begin') openBefore++;
+      else if (openBefore > 0) openBefore--;
+    }
   }
-  return false;
+
+  pattern.lastIndex = 0;
+  const cleanAfter = stripTexComments(textAfter);
+  let depth = 0;
+  let unmatchedEnds = 0;
+  for (let match; (match = pattern.exec(cleanAfter)); ) {
+    if (!isUnescapedBackslash(cleanAfter, match.index)) continue;
+    if (match[1] === 'begin') depth++;
+    else if (depth > 0) depth--;
+    else unmatchedEnds++;
+  }
+  return unmatchedEnds > openBefore;
 }
 
 interface BufferScan {
   labels: SourceCompletionLabel[];
   macros: SourceCompletionMacro[];
   environments: Map<string, number>;
+  truncated: boolean;
 }
 const bufferCache = new WeakMap<Text, { file: string; scan: BufferScan }>();
 
-function scanBuffer(doc: Text, file: string): BufferScan {
-  const cached = bufferCache.get(doc);
-  if (cached && cached.file === file) return cached.scan;
-  const text = doc.toString();
-  const scan: BufferScan = {
-    labels: scanBufferLabels(text, file),
-    macros: scanBufferMacros(text),
-    environments: countBufferEnvironments(text),
+function scanBuffer(doc: Text, file: string, pos: number): BufferScan {
+  if (doc.length <= MAX_LIVE_SCAN_BYTES) {
+    const cached = bufferCache.get(doc);
+    if (cached && cached.file === file) return cached.scan;
+    const text = doc.toString();
+    const clean = stripTexComments(text);
+    const scan: BufferScan = {
+      labels: extractTexLabels(text, file, 1, clean),
+      macros: extractTexMacros(text, file || undefined, clean),
+      environments: countBufferEnvironments(text, clean),
+      truncated: false,
+    };
+    bufferCache.set(doc, { file, scan });
+    return scan;
+  }
+
+  // On very large documents (>512 KiB), scan only a bounded window around the
+  // cursor so keystrokes stay fast while server metadata fills in the rest.
+  const winStartLine = doc.lineAt(Math.max(0, pos - LIVE_WINDOW_RADIUS));
+  const winEndLine = doc.lineAt(Math.min(doc.length, pos + LIVE_WINDOW_RADIUS));
+  const text = doc.sliceString(winStartLine.from, winEndLine.to);
+  const clean = stripTexComments(text);
+  return {
+    labels: extractTexLabels(text, file, winStartLine.number, clean),
+    macros: extractTexMacros(text, file || undefined, clean),
+    environments: countBufferEnvironments(text, clean),
+    truncated: true,
   };
-  bufferCache.set(doc, { file, scan });
-  return scan;
 }
 
 function truncate(text: string, max: number): string {
@@ -428,13 +418,45 @@ function bibDetail(entry: SourceCompletionBibEntry): string | undefined {
   return parts.length ? parts.join(' · ') : undefined;
 }
 
-function commaSlice(inner: string, pos: number): { from: number; used: Set<string> } {
-  const lastComma = inner.lastIndexOf(',');
-  const before = lastComma >= 0 ? inner.slice(0, lastComma) : '';
-  const after = lastComma >= 0 ? inner.slice(lastComma + 1) : inner;
+function tokenEnd(lineSuffix: string, pos: number, pattern: RegExp): number {
+  const match = pattern.exec(lineSuffix);
+  return match ? pos + match[0].length : pos;
+}
+
+function commaSlice(
+  innerBefore: string,
+  lineSuffix: string,
+  pos: number,
+  to: number,
+): { from: number; used: Set<string> } {
+  const lastComma = innerBefore.lastIndexOf(',');
+  const before = lastComma >= 0 ? innerBefore.slice(0, lastComma) : '';
+  const after = lastComma >= 0 ? innerBefore.slice(lastComma + 1) : innerBefore;
   const leading = after.length - after.trimStart().length;
   const used = new Set(before.split(',').map(part => part.trim()).filter(Boolean));
+  const trailing = lineSuffix.slice(to - pos);
+  const closeIdx = trailing.indexOf('}');
+  const afterCurrent = closeIdx >= 0 ? trailing.slice(0, closeIdx) : trailing;
+  const nextComma = afterCurrent.indexOf(',');
+  if (nextComma >= 0) {
+    for (const part of afterCurrent.slice(nextComma + 1).split(',')) {
+      const trimmed = part.trim();
+      if (trimmed) used.add(trimmed);
+    }
+  }
   return { from: pos - (after.length - leading), used };
+}
+
+function pathRelativeToBase(file: string, baseDir: string | undefined): string {
+  if (!file || !baseDir) return file;
+  const normalizedBase = baseDir.replace(/\\/g, '/').replace(/^\/+|\/+$/g, '');
+  if (!normalizedBase) return file;
+  if (file.startsWith(`${normalizedBase}/`)) return file.slice(normalizedBase.length + 1);
+  const fromParts = normalizedBase.split('/');
+  const toParts = file.split('/');
+  let shared = 0;
+  while (shared < fromParts.length && shared < toParts.length && fromParts[shared] === toParts[shared]) shared++;
+  return [...Array<string>(fromParts.length - shared).fill('..'), ...toParts.slice(shared)].join('/');
 }
 
 function applyCommand(args: number) {
@@ -446,14 +468,18 @@ function applyCommand(args: number) {
       view.dispatch({
         changes: { from, to, insert },
         selection: { anchor: from + completion.label.length + 1 },
-        annotations: pickedCompletion.of(completion),
+        annotations: [pickedCompletion.of(completion), Transaction.userEvent.of('input.complete')],
       });
       return;
     }
     view.dispatch({
       changes: { from, to, insert: completion.label },
       selection: { anchor: from + completion.label.length },
-      annotations: pickedCompletion.of(completion),
+      // Avoid spuriously re-opening command completions when completing a
+      // retrigger command right before an existing `{` or `[`.
+      annotations: args > 0
+        ? pickedCompletion.of(completion)
+        : [pickedCompletion.of(completion), Transaction.userEvent.of('input.complete')],
     });
   };
 }
@@ -463,25 +489,31 @@ function applyBeginEnvironment(view: EditorView, completion: Completion, from: n
   const doc = view.state.doc;
   const hasCloseBrace = doc.sliceString(to, to + 1) === '}';
   const end = hasCloseBrace ? to + 1 : to;
-  const textAfter = doc.sliceString(end);
-  if (isEnvironmentClosed(textAfter, env)) {
+  const line = doc.lineAt(from);
+  const lineBeforeFrom = line.text.slice(0, from - line.from);
+  const beginMatch = /\\begin\s*\{$/.exec(lineBeforeFrom);
+  const beginStart = beginMatch && isUnescapedBackslash(lineBeforeFrom, beginMatch.index)
+    ? from - beginMatch[0].length
+    : from;
+  const textBefore = doc.sliceString(Math.max(0, beginStart - MAX_LIVE_SCAN_BYTES), beginStart);
+  const textAfter = doc.sliceString(end, Math.min(doc.length, end + MAX_LIVE_SCAN_BYTES));
+  if (isEnvironmentClosed(textAfter, env, textBefore)) {
     const insert = `${env}}`;
     view.dispatch({
       changes: { from, to: end, insert },
       selection: { anchor: from + insert.length },
-      annotations: pickedCompletion.of(completion),
+      annotations: [pickedCompletion.of(completion), Transaction.userEvent.of('input.complete')],
     });
     return;
   }
-  const lineText = doc.lineAt(from).text;
-  const indent = /^\s*/.exec(lineText)?.[0] ?? '';
+  const indent = /^\s*/.exec(line.text)?.[0] ?? '';
   const innerIndent = `${indent}  `;
   const insert = `${env}}\n${innerIndent}\n${indent}\\end{${env}}`;
   const cursor = from + env.length + 2 + innerIndent.length;
   view.dispatch({
     changes: { from, to: end, insert },
     selection: { anchor: cursor },
-    annotations: pickedCompletion.of(completion),
+    annotations: [pickedCompletion.of(completion), Transaction.userEvent.of('input.complete')],
   });
 }
 
@@ -493,7 +525,7 @@ function applyEndEnvironment(view: EditorView, completion: Completion, from: num
   view.dispatch({
     changes: { from, to: end, insert },
     selection: { anchor: from + insert.length },
-    annotations: pickedCompletion.of(completion),
+    annotations: [pickedCompletion.of(completion), Transaction.userEvent.of('input.complete')],
   });
 }
 
@@ -508,9 +540,22 @@ const REF_RE = /\\(?:eq|c|C|auto|page|name|v|f|cpage|Cpage|sub)?ref\*?\s*\{([^{}
 const GRAPHICS_RE = /\\includegraphics\*?(?:\s*\[[^\]]*\])?\s*\{([^{}]*)$/;
 const INPUT_RE = /\\(input|include|subfile)\s*\{([^{}]*)$/;
 const ENV_RE = /\\(begin|end)\s*\{([A-Za-z0-9*_-]*)$/;
-const COMMAND_RE = /(?:^|[^\\])(?:\\\\)*(\\[A-Za-z]*)$/;
+const COMMAND_RE = /(\\[A-Za-z]*)$/;
 const TYPST_CITE_RE = /(?:^|[\s(\[{,;—–-])(@[A-Za-z0-9_.:-]*)$/;
 const TYPST_FUNC_RE = /(?:^|[\s(\[{,;])(#[A-Za-z0-9_-]*)$/;
+
+const KEY_SUFFIX_RE = /^[^\s,{}\]]*/;
+const PATH_SUFFIX_RE = /^[^{}\]\s]*/;
+const ENV_SUFFIX_RE = /^[A-Za-z0-9*_-]*/;
+const CMD_SUFFIX_RE = /^[A-Za-z]*/;
+const TYPST_CITE_SUFFIX_RE = /^[A-Za-z0-9_.:-]*/;
+const TYPST_FUNC_SUFFIX_RE = /^[A-Za-z0-9_-]*/;
+
+function matchLatexPrefix(linePrefix: string, pattern: RegExp): RegExpExecArray | null {
+  const match = pattern.exec(linePrefix);
+  if (!match) return null;
+  return isUnescapedBackslash(linePrefix, match.index) ? match : null;
+}
 
 function latexComplete(
   context: CompletionContext,
@@ -518,15 +563,18 @@ function latexComplete(
   currentFile: string,
 ): CompletionResult | null {
   const line = context.state.doc.lineAt(context.pos);
-  const linePrefix = line.text.slice(0, context.pos - line.from);
+  const offset = context.pos - line.from;
+  const linePrefix = line.text.slice(0, offset);
+  const lineSuffix = line.text.slice(offset);
   if (!context.explicit && insideTexComment(linePrefix)) return null;
 
   // 1. \cite{...} / \citep{...} / \citet{...} / \autocite{...} / \textcite{...} / \parencite{...}
-  const citeMatch = CITE_RE.exec(linePrefix);
+  const citeMatch = matchLatexPrefix(linePrefix, CITE_RE);
   if (citeMatch) {
     const entries = project?.bibliography ?? [];
     if (!entries.length) return null;
-    const { from, used } = commaSlice(citeMatch[1], context.pos);
+    const to = tokenEnd(lineSuffix, context.pos, KEY_SUFFIX_RE);
+    const { from, used } = commaSlice(citeMatch[1], lineSuffix, context.pos, to);
     const options: Completion[] = entries
       .filter(entry => !used.has(entry.key))
       .map(entry => ({
@@ -534,14 +582,15 @@ function latexComplete(
         type: 'constant',
         detail: bibDetail(entry),
       }));
-    return options.length ? { from, options, validFor: /^[^\s,{}]*$/ } : null;
+    return options.length ? { from, to, options, validFor: /^[^\s,{}\]]*$/ } : null;
   }
 
   // 2. \ref{...} / \eqref{...} / \cref{...} / \Cref{...} / \autoref{...} / \pageref{...} / \nameref{...}
-  const refMatch = REF_RE.exec(linePrefix);
+  const refMatch = matchLatexPrefix(linePrefix, REF_RE);
   if (refMatch) {
-    const { from, used } = commaSlice(refMatch[1], context.pos);
-    const buffer = scanBuffer(context.state.doc, currentFile);
+    const to = tokenEnd(lineSuffix, context.pos, KEY_SUFFIX_RE);
+    const { from, used } = commaSlice(refMatch[1], lineSuffix, context.pos, to);
+    const buffer = scanBuffer(context.state.doc, currentFile, context.pos);
     const merged: SourceCompletionLabel[] = [];
     const seen = new Set<string>();
     for (const item of buffer.labels) {
@@ -550,7 +599,7 @@ function latexComplete(
       merged.push(item);
     }
     for (const item of project?.labels ?? []) {
-      if (currentFile && item.file === currentFile) continue;
+      if (!buffer.truncated && currentFile && item.file === currentFile) continue;
       if (used.has(item.label) || seen.has(item.label)) continue;
       seen.add(item.label);
       merged.push(item);
@@ -560,52 +609,57 @@ function latexComplete(
       type: 'variable',
       detail: item.file || undefined,
     }));
-    return options.length ? { from, options, validFor: /^[^\s,{}]*$/ } : null;
+    return options.length ? { from, to, options, validFor: /^[^\s,{}\]]*$/ } : null;
   }
 
   // 3a. \includegraphics[...]{...}
-  const graphicsMatch = GRAPHICS_RE.exec(linePrefix);
+  const graphicsMatch = matchLatexPrefix(linePrefix, GRAPHICS_RE);
   if (graphicsMatch) {
     const figures = project?.figures ?? [];
     if (!figures.length) return null;
     const from = context.pos - graphicsMatch[1].length;
+    const to = tokenEnd(lineSuffix, context.pos, PATH_SUFFIX_RE);
     const options: Completion[] = figures.map(file => ({
       label: file,
       type: 'text',
       detail: fileExtensionTag(file),
     }));
-    return { from, options, validFor: /^[^{}\s]*$/ };
+    return { from, to, options, validFor: /^[^{}\]\s]*$/ };
   }
 
-  // 3b. \input{...} / \include{...}
-  const inputMatch = INPUT_RE.exec(linePrefix);
+  // 3b. \input{...} / \include{...} / \subfile{...}
+  const inputMatch = matchLatexPrefix(linePrefix, INPUT_RE);
   if (inputMatch) {
     const cmd = inputMatch[1];
-    const texFiles = (project?.texFiles ?? []).filter(file => !currentFile || file !== currentFile);
+    const currentRel = pathRelativeToBase(currentFile, project?.baseDir);
+    const texFiles = (project?.texFiles ?? []).filter(file => !currentRel || file !== currentRel);
     if (!texFiles.length) return null;
     const from = context.pos - inputMatch[2].length;
+    const to = tokenEnd(lineSuffix, context.pos, PATH_SUFFIX_RE);
     const options: Completion[] = texFiles.map(file => ({
       label: file,
       type: 'text',
       apply: cmd === 'include' ? file.replace(/\.tex$/i, '') : file,
       detail: 'TeX',
     }));
-    return { from, options, validFor: /^[^{}\s]*$/ };
+    return { from, to, options, validFor: /^[^{}\]\s]*$/ };
   }
 
   // 4. \begin{...} / \end{...}
-  const envMatch = ENV_RE.exec(linePrefix);
+  const envMatch = matchLatexPrefix(linePrefix, ENV_RE);
   if (envMatch) {
     const kind = envMatch[1];
     const typed = envMatch[2];
     const from = context.pos - typed.length;
-    const hasCloseBrace = context.state.doc.sliceString(context.pos, context.pos + 1) === '}';
-    const buffer = scanBuffer(context.state.doc, currentFile);
+    const to = tokenEnd(lineSuffix, context.pos, ENV_SUFFIX_RE);
+    const fullTyped = context.state.doc.sliceString(from, to);
+    const hasCloseBrace = context.state.doc.sliceString(to, to + 1) === '}';
+    const buffer = scanBuffer(context.state.doc, currentFile, context.pos);
     const seen = new Set<string>();
     const names: string[] = [];
     for (const [name, count] of buffer.environments) {
       // Ignore the unfinished partial environment currently being typed inside \begin{...|}.
-      if (hasCloseBrace && name === typed && count <= 1) continue;
+      if (hasCloseBrace && name === fullTyped && count <= 1) continue;
       if (seen.has(name)) continue;
       seen.add(name);
       names.push(name);
@@ -615,7 +669,10 @@ function latexComplete(
       seen.add(name);
       names.push(name);
     }
-    const openEnv = kind === 'end' ? findOpenEnvironment(context.state.doc.sliceString(0, context.pos - envMatch[0].length)) : null;
+    const endCmdStart = context.pos - envMatch[0].length;
+    const openEnv = kind === 'end'
+      ? findOpenEnvironment(context.state.doc.sliceString(Math.max(0, endCmdStart - MAX_LIVE_SCAN_BYTES), endCmdStart))
+      : null;
     if (openEnv && !seen.has(openEnv)) names.unshift(openEnv);
     const options: Completion[] = names.map(name => ({
       label: name,
@@ -623,11 +680,11 @@ function latexComplete(
       ...(openEnv === name ? { boost: 99, detail: 'open' } : {}),
       apply: kind === 'begin' ? applyBeginEnvironment : applyEndEnvironment,
     }));
-    return { from, options, validFor: /^[A-Za-z0-9*_-]*$/ };
+    return { from, to, options, validFor: /^[A-Za-z0-9*_-]*$/ };
   }
 
   // 5. \command (curated LaTeX commands + project & live-buffer custom macros)
-  const cmdMatch = COMMAND_RE.exec(linePrefix);
+  const cmdMatch = matchLatexPrefix(linePrefix, COMMAND_RE);
   if (cmdMatch) {
     const token = cmdMatch[1];
     // Require at least one letter after `\` for automatic typing activation so
@@ -635,12 +692,13 @@ function latexComplete(
     // explicit Ctrl+Space / Cmd+I.
     if (token.length < 2 && !context.explicit) return null;
     const from = context.pos - token.length;
-    const buffer = scanBuffer(context.state.doc, currentFile);
+    const to = tokenEnd(lineSuffix, context.pos, CMD_SUFFIX_RE);
+    const buffer = scanBuffer(context.state.doc, currentFile, context.pos);
     const options: Completion[] = [];
     const seen = new Set<string>();
 
-    for (const macro of [...buffer.macros, ...(project?.macros ?? [])]) {
-      if (seen.has(macro.name)) continue;
+    const addMacro = (macro: SourceCompletionMacro) => {
+      if (seen.has(macro.name)) return;
       seen.add(macro.name);
       const args = macro.args ?? 0;
       options.push({
@@ -650,6 +708,12 @@ function latexComplete(
         boost: 10,
         apply: applyCommand(args),
       });
+    };
+
+    for (const macro of buffer.macros) addMacro(macro);
+    for (const macro of project?.macros ?? []) {
+      if (!buffer.truncated && currentFile && macro.file === currentFile) continue;
+      addMacro(macro);
     }
 
     for (const cmd of COMMON_LATEX_COMMANDS) {
@@ -663,7 +727,7 @@ function latexComplete(
       });
     }
 
-    return { from, options, validFor: /^\\[A-Za-z]*$/ };
+    return { from, to, options, validFor: /^\\[A-Za-z]*$/ };
   }
 
   return null;
@@ -674,7 +738,9 @@ function typstComplete(
   project: SourceCompletionContext | null,
 ): CompletionResult | null {
   const line = context.state.doc.lineAt(context.pos);
-  const linePrefix = line.text.slice(0, context.pos - line.from);
+  const offset = context.pos - line.from;
+  const linePrefix = line.text.slice(0, offset);
+  const lineSuffix = line.text.slice(offset);
   if (!context.explicit && insideTypstLineComment(linePrefix)) return null;
 
   const citeMatch = TYPST_CITE_RE.exec(linePrefix);
@@ -683,12 +749,14 @@ function typstComplete(
     if (!entries.length) return null;
     const token = citeMatch[1];
     const from = context.pos - token.length;
+    const rawSuffix = TYPST_CITE_SUFFIX_RE.exec(lineSuffix)?.[0] ?? '';
+    const to = context.pos + rawSuffix.replace(/[.:]+$/, '').length;
     const options: Completion[] = entries.map(entry => ({
       label: `@${entry.key}`,
       type: 'constant',
       detail: bibDetail(entry),
     }));
-    return { from, options, validFor: /^@[A-Za-z0-9_.:-]*$/ };
+    return { from, to, options, validFor: /^@[A-Za-z0-9_.:-]*$/ };
   }
 
   const funcMatch = TYPST_FUNC_RE.exec(linePrefix);
@@ -696,12 +764,13 @@ function typstComplete(
     const token = funcMatch[1];
     if (token.length < 2 && !context.explicit) return null;
     const from = context.pos - token.length;
+    const to = tokenEnd(lineSuffix, context.pos, TYPST_FUNC_SUFFIX_RE);
     const options: Completion[] = COMMON_TYPST_FUNCTIONS.map(fn => ({
       label: fn.label,
       type: 'function',
       detail: fn.detail,
     }));
-    return { from, options, validFor: /^#[A-Za-z0-9_-]*$/ };
+    return { from, to, options, validFor: /^#[A-Za-z0-9_-]*$/ };
   }
 
   return null;

@@ -2046,16 +2046,24 @@ export async function buildApp(options: AppOptions) {
     const project = store.project(request.params.id), q = request.query;
     return placeSource(manuscripts, project.id, String(q.key || ''), q.file, q.start, q.end, q.near);
   });
-  app.get<{ Params: { id: string }; Querystring: { taskId?: string } }>('/api/projects/:id/manuscript/completions', project(), async request => {
+  app.get<{ Params: { id: string }; Querystring: { taskId?: string; document?: string } }>('/api/projects/:id/manuscript/completions', project(), async request => {
     const current = store.project(request.params.id);
     let root = current.path;
+    let taskDoc: string | undefined;
     const taskId = request.query.taskId;
     if (taskId) {
       const found = store.task(taskId);
       if (found.projectId !== current.id) throw Object.assign(new Error('Invalid task ID.'), { statusCode: 403 });
-      if (found.worktree && fs.existsSync(found.worktree)) root = found.worktree;
+      if (!found.worktree || !fs.statSync(found.worktree, { throwIfNoEntry: false })?.isDirectory()) {
+        return { bibliography: [], labels: [], macros: [], figures: [], texFiles: [] };
+      }
+      root = found.worktree;
+      taskDoc = found.document;
     }
-    return sourceCompletions(root);
+    const requestedDoc = typeof request.query.document === 'string' && request.query.document.trim()
+      ? request.query.document.trim()
+      : (taskId ? taskDoc : await manuscripts.document(current.id, root));
+    return sourceCompletions(root, requestedDoc ? { document: requestedDoc } : undefined);
   });
   // Notes are not automatically included in prompts. Explicit annotation-management
   // requests can also use the task-scoped paper tools to access manuscript notes.

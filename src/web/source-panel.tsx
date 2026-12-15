@@ -11,6 +11,7 @@ import { isPlayground } from './playground-mode.ts';
 import { findPicked, lineSpan } from './source-match.ts';
 import { personName, usePresence } from './overleaf-presence.ts';
 import { openPopout, type Popout } from './popout-window.ts';
+import { completionModeFor } from '../latex-completions.ts';
 import './source-panel.css';
 
 // Editing the manuscript's LaTeX by hand. A click on the PDF, or a change
@@ -164,7 +165,11 @@ export function useSourceEdit({ api, projectId, taskId, version, build, head, pd
   const refreshCompletions = () => {
     if (!projectId || isPlayground) return;
     const owner = ++completionRequest.current, ownerScope = scope;
-    const route = `/projects/${encodeURIComponent(projectId)}/manuscript/completions${taskId ? `?taskId=${encodeURIComponent(taskId)}` : ''}`;
+    const params = new URLSearchParams();
+    if (taskId) params.set('taskId', taskId);
+    if (build?.document) params.set('document', build.document);
+    const queryString = params.toString();
+    const route = `/projects/${encodeURIComponent(projectId)}/manuscript/completions${queryString ? `?${queryString}` : ''}`;
     void api<SourceCompletionContext>(route).then(data => {
       if (completionRequest.current !== owner || currentScope.current !== ownerScope) return;
       completions.current = data;
@@ -202,11 +207,12 @@ export function useSourceEdit({ api, projectId, taskId, version, build, head, pd
     editor.current?.setCompletions(null);
     return () => { actions.current.flushDraft(); };
   }, [scope]);
-  const editOpen = Boolean(edit);
+  const openFile = edit?.file?.file;
+  const needsCompletions = Boolean(openFile) && completionModeFor(openFile) !== 'none';
   useEffect(() => {
-    if (!editOpen) return;
+    if (!needsCompletions) return;
     refreshCompletions();
-  }, [editOpen, scope, build?.workingTree, head, version]);
+  }, [needsCompletions, scope, build?.workingTree, build?.document, head, version]);
   // Flush any pending unsaved draft before page hide or reload, even within the
   // typing debounce window.
   useEffect(() => {
@@ -560,7 +566,7 @@ export function useSourceEdit({ api, projectId, taskId, version, build, head, pd
       // Trigger an immediate manuscript refresh so saves made from a task or
       // pop-out window track compilation without waiting for SSE.
       if (compile && here) window.dispatchEvent(new Event('papilot:manuscript'));
-      if (here) refreshCompletions();
+      if (here && completionModeFor(saved.file) !== 'none') refreshCompletions();
     } catch (error) { update(value => ({ ...value, saving: false, ...(request.current === owner && currentScope.current === scope ? { error: message(error) } : {}) })); }
     finally { saving.current = false; }
   }

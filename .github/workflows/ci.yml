@@ -242,6 +242,9 @@ jobs:
       - name: manuscript-source
         if: ${{ !cancelled() }}
         run: node --import tsx scripts/check-manuscript-source.mjs
+      - name: source-completions
+        if: ${{ !cancelled() }}
+        run: node --import tsx scripts/check-source-completions.mjs
       - name: repository-files
         if: ${{ !cancelled() }}
         run: node --import tsx scripts/check-repository-files.mjs

@@ -1,7 +1,10 @@
 // Context-aware LaTeX code completion in the CodeMirror source editor:
 // verifies \cite{, \ref{ (including live unsaved labels), \begin{ (inserting
-// matching \end{env}), no-spam on prose, Escape dismissing the popup before
-// closing a clean source panel, light/dark styling, and pop-out windows.
+// matching \end{env}, including nested same-name environments), command
+// acceptance retriggering argument popups (\cit + Tab, \beg + Enter),
+// backslash parity (\\cite{ and \\begin{ never trigger), no-spam on prose,
+// skipping completions fetch for Markdown files, Escape dismissing the popup
+// before closing a clean source panel, light/dark styling, and pop-out windows.
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -21,6 +24,7 @@ class InertAgent extends EventEmitter { ready = false; close() {} }
 const root = path.join(temp, 'paper');
 const intro = path.join(root, 'sections/intro.tex');
 const method = path.join(root, 'sections/method.tex');
+const notes = path.join(root, 'notes.md');
 const git = (...args) => execFileSync('git', args, { cwd: root, stdio: ['ignore', 'pipe', 'pipe'] }).toString().trim();
 
 fs.mkdirSync(path.join(root, 'sections'), { recursive: true });
@@ -36,6 +40,10 @@ fs.writeFileSync(
 fs.writeFileSync(
   method,
   '\\section{Method}\\label{sec:method}\nSee \\cite{} for details.\n',
+);
+fs.writeFileSync(
+  notes,
+  '# Draft Notes\nSome markdown notes.\n',
 );
 fs.writeFileSync(
   path.join(root, 'refs.bib'),
@@ -74,11 +82,15 @@ const context = await browser.newContext({ locale: 'en-US', viewport: { width: 1
 const page = await context.newPage();
 page.setDefaultTimeout(20000);
 const errors = [];
+let completionsRequests = 0;
 const watch = target => {
   target.on('pageerror', error => errors.push(error.message));
   target.on('console', message => { if (message.type() === 'error') errors.push(message.text()); });
 };
 watch(page);
+page.on('request', req => {
+  if (new URL(req.url()).pathname === '/api/projects/paper/manuscript/completions') completionsRequests++;
+});
 page.on('response', response => { if (response.status() >= 500) errors.push(`${response.status()} ${response.url()}`); });
 fs.mkdirSync('test-results', { recursive: true });
 const shot = name => page.screenshot({ path: `test-results/source-completions-${name}.png` });
@@ -90,29 +102,51 @@ try {
   await page.goto(origin);
 
   const fileMenu = page.locator('.sidebar').getByRole('button', { name: /^Files/ });
-  const completionsLoaded = page.waitForResponse(res => res.status() === 200 && new URL(res.url()).pathname === '/api/projects/paper/manuscript/completions');
-  await fileMenu.click();
   const files = page.getByRole('list', { name: 'Repository files' });
-  await files.getByRole('button', { name: 'sections', exact: true }).click();
-  await files.getByRole('button', { name: 'intro.tex', exact: true }).click();
-  await completionsLoaded;
-
   const panel = page.locator('.source-panel');
   const field = panel.getByRole('textbox', { name: 'Edit source' });
   const tooltip = page.locator('.cm-tooltip-autocomplete');
   const tabs = page.getByRole('tablist', { name: 'Side panels' });
+
+  // 0. Opening a Markdown file must NOT fire GET /manuscript/completions.
+  await fileMenu.click();
+  await files.getByRole('button', { name: 'notes.md', exact: true }).click();
+  await expect(field).toContainText('Draft Notes');
+  await page.waitForTimeout(250);
+  assert.equal(completionsRequests, 0, 'Markdown file does not trigger manuscript/completions fetch');
+
+  // Now open a LaTeX file: completions fetch runs once.
+  const completionsLoaded = page.waitForResponse(res => res.status() === 200 && new URL(res.url()).pathname === '/api/projects/paper/manuscript/completions');
+  await fileMenu.click();
+  await files.getByRole('button', { name: 'sections', exact: true }).click();
+  await files.getByRole('button', { name: 'intro.tex', exact: true }).click();
+  await completionsLoaded;
   await expect(field).toContainText('Pelicans glide');
 
-  // 1. Plain English prose must never trigger the completion popup.
+  // 1. Plain English prose and escaped line-break commands (\\cite{, \\begin{) must never trigger completions.
   await field.click();
   await page.keyboard.press('ControlOrMeta+End');
   await page.keyboard.type('Plain prose without markup.');
-  await page.waitForTimeout(250);
+  await page.waitForTimeout(200);
   await expect(tooltip).toHaveCount(0);
 
-  // 2. \cite{ triggers bibliography completions with year/title detail (light & dark screenshots).
   await page.keyboard.press('Enter');
-  await page.keyboard.type('\\cite{');
+  await page.keyboard.type('Line\\\\cite{');
+  await page.waitForTimeout(200);
+  await expect(tooltip).toHaveCount(0);
+
+  await page.keyboard.press('Enter');
+  await page.keyboard.type('Line\\\\begin{');
+  await page.waitForTimeout(200);
+  await expect(tooltip).toHaveCount(0);
+
+  // 2. Accepting \cit via Tab inserts \cite{|} and immediately opens citation suggestions.
+  await page.keyboard.press('Enter');
+  await page.keyboard.type('\\cit');
+  await expect(tooltip).toBeVisible();
+  await expect(tooltip).toContainText('\\cite');
+  await page.waitForTimeout(100);
+  await page.keyboard.press('Tab');
   await expect(tooltip).toBeVisible();
   await expect(tooltip).toContainText('vaswani2017');
   await expect(tooltip).toContainText('2017 · Attention Is All You Need');
@@ -126,16 +160,17 @@ try {
   await page.emulateMedia({ colorScheme: 'light' });
   await expect.poll(() => page.evaluate(() => document.documentElement.dataset.theme)).toBe('light');
 
-  // Filter & accept \cite{vaswani2017.
+  // Filter & accept \cite{vaswani2017}.
   await page.keyboard.type('vas');
   await expect(tooltip.locator('li[role="option"]')).toHaveCount(1);
   await page.waitForTimeout(100);
   await page.keyboard.press('Enter');
   await expect(tooltip).toHaveCount(0);
-  await expect.poll(() => editorText(field)).toContain('\\cite{vaswani2017');
+  await expect.poll(() => editorText(field)).toContain('\\cite{vaswani2017}');
 
   // 3. \ref{ merges live unsaved labels from current buffer with labels from other files.
-  await page.keyboard.type('}\\label{sec:live}');
+  await page.keyboard.press('End');
+  await page.keyboard.type('\\label{sec:live}');
   await page.keyboard.press('Enter');
   await page.keyboard.type('\\ref{');
   await expect(tooltip).toBeVisible();
@@ -149,17 +184,34 @@ try {
   await expect(tooltip).toHaveCount(0);
   await expect.poll(() => editorText(field)).toContain('\\ref{sec:method');
 
-  // 4. \begin{ inserts matching \end{env} and places cursor neatly between them.
+  // 4. Accepting \beg via Enter inserts \begin{|} and immediately opens environment suggestions,
+  //    and nested same-name environments (inner itemize inside outer itemize) each get their own \end{itemize}.
   await page.keyboard.type('}');
   await page.keyboard.press('Enter');
-  await page.keyboard.type('\\begin{ali');
+  await page.keyboard.type('\\beg');
   await expect(tooltip).toBeVisible();
-  await expect(tooltip).toContainText('align');
+  await expect(tooltip).toContainText('\\begin');
+  await page.waitForTimeout(100);
+  await page.keyboard.press('Enter');
+  await expect(tooltip).toBeVisible();
+  await expect(tooltip).toContainText('figure');
+  await page.keyboard.type('itemiz');
+  await expect(tooltip).toContainText('itemize');
   await page.waitForTimeout(100);
   await page.keyboard.press('Enter');
   await expect(tooltip).toHaveCount(0);
-  await page.keyboard.type('x = 1');
-  await expect.poll(() => editorText(field)).toContain('\\begin{align}\n  x = 1\n\\end{align}');
+  await page.keyboard.type('\\item outer');
+  await page.keyboard.press('Enter');
+  await page.keyboard.type('\\begin{itemiz');
+  await expect(tooltip).toBeVisible();
+  await expect(tooltip).toContainText('itemize');
+  await page.waitForTimeout(100);
+  await page.keyboard.press('Enter');
+  await expect(tooltip).toHaveCount(0);
+  await page.keyboard.type('\\item inner');
+  await expect.poll(() => editorText(field)).toContain(
+    '\\begin{itemize}\n  \\item outer\n  \\begin{itemize}\n    \\item inner\n  \\end{itemize}\n\\end{itemize}',
+  );
 
   // 5. Pop-out window: completions appear and Escape dismisses the popup without closing.
   const popOut = tabs.getByRole('button', { name: 'Open in a new window', exact: true });
@@ -168,7 +220,7 @@ try {
   await popup.setViewportSize({ width: 820, height: 700 });
   const outField = popup.getByRole('textbox', { name: 'Edit source' });
   const outTooltip = popup.locator('.cm-tooltip-autocomplete');
-  await expect(outField).toContainText('\\end{align}');
+  await expect(outField).toContainText('\\end{itemize}');
   await outField.click();
   await popup.keyboard.press('ControlOrMeta+End');
   await popup.keyboard.press('Enter');
@@ -201,7 +253,7 @@ try {
   await expect(panel, 'a second Escape closes the clean source panel').toHaveCount(0);
 
   assert.deepEqual(errors, []);
-  console.log('PASS: source editor LaTeX completions trigger on \\cite{, \\ref{, \\begin{, stay silent in prose, work in pop-out windows, and Escape dismisses the popup before closing the panel');
+  console.log('PASS: source editor LaTeX completions trigger on \\cit+Tab, \\beg+Enter, nested same-name environments, \\ref{, ignore \\\\cite{/\\\\begin{ and prose, skip completions fetch for Markdown, work in pop-out windows, and Escape dismisses the popup before closing the panel');
 } catch (error) {
   if (errors.length) console.error('Page errors:', errors);
   await shot('failure').catch(() => {});
