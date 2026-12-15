@@ -29,7 +29,7 @@ const LOCAL = { host: '127.0.0.1:7274' };
 class FakeAgent extends EventEmitter { ready = false; async request() { return {}; } respond() {} reject() {} close() {} }
 const task = (id: string, projectId: string): Task => ({ id, projectId, name: 'p-' + id, title: id, instructions: 'Edit.', worktree: '/unused', threadId: null, turnId: null, model: null, status: 'reviewing', createdAt: 1, updatedAt: 1, feedbackCursor: 0, error: null, review: null });
 
-async function fixture(latexInstallation: AppOptions['latexInstallation'] = async () => ({ distribution: 'MacTeX', version: '2025', path: '/usr/local/texlive/2025' }), overrides: ConstructorParameters<typeof Workspace>[3] = {}) {
+async function fixture(latexInstallation: AppOptions['latexInstallation'] = async () => ({ distribution: 'MacTeX', version: '2025', path: '/usr/local/texlive/2025' }), overrides: ConstructorParameters<typeof Workspace>[3] = {}, appOverrides: Partial<AppOptions> = {}) {
   const store = new Store(':memory:'), dist = fs.mkdtempSync(path.join(os.tmpdir(), 'papilot-app-'));
   fs.writeFileSync(path.join(dist, 'index.html'), '<html>app</html>');
   fs.writeFileSync(path.join(dist, '.env'), 'SECRET=1');
@@ -48,7 +48,7 @@ async function fixture(latexInstallation: AppOptions['latexInstallation'] = asyn
   const systemRequirements = async (): Promise<SystemRequirements> => ({ platform: 'linux', checks: [{ id: 'git', ok: true }, { id: 'latexmk', ok: false }, { id: 'synctex', ok: false }, { id: 'tex-engine', ok: false }] });
   const shared = { store, workspace, updates, diagnostics, systemRequirements, latexInstallation, phitexVersion: async () => '1.0.4', manuscripts: new Manuscripts(), csrf: 'local-csrf', serialGit: gitQueue(), dist, version: '9.9.9', connectReview: async () => review };
   const listener = { kind: 'local' as const, port: 7274, publicOrigin: PUBLIC, owner: 'owner@example' };
-  const local = await buildApp({ ...shared, listener });
+  const local = await buildApp({ ...shared, ...appOverrides, listener });
   const state = (await local.inject({ url: '/api/state', headers: LOCAL })).json();
   const as = { ...LOCAL, origin: 'http://127.0.0.1:7274', 'x-papilot-token': state.csrf };
   return { updates, diagnosticRequests, manuscripts: shared.manuscripts, store, workspace, review, local, listener, state, as, async close() { updates.close(); await local.close(); workspace.close(); store.close(); fs.rmSync(dist, { recursive: true }); } };
@@ -2674,7 +2674,7 @@ echo "$tag" >> "${done}"
 });
 
 test('manuscript warm-up caps and filters tasks, yields to navigation, and HTTP lifecycle routes manage speculation', { skip: process.platform === 'win32' && 'uses a POSIX shell script', timeout: 60000 }, async () => {
-  const f = await fixture();
+  const f = await fixture(undefined, {}, { warmRetryMs: 120 });
   const base = fs.mkdtempSync(path.join(os.tmpdir(), 'papilot-spec-lifecycle-'));
   const bin = path.join(base, 'bin'), root = path.join(base, 'paper'), moved = path.join(base, 'paper-moved');
   const startedDir = path.join(base, 'started'), gateDir = path.join(base, 'gates'), doneLog = path.join(base, 'done');
@@ -2687,6 +2687,7 @@ test('manuscript warm-up caps and filters tasks, yields to navigation, and HTTP 
   const revByTag: Record<string, string> = {};
   const engine = http.createServer(async (req, res) => {
     const url = req.url || '';
+    res.setHeader('Connection', 'close');
     res.setHeader('Content-Type', 'application/json');
     if (url === '/api/tasks/p-race/rounds/1') {
       markRaceRound1Hit();
@@ -2728,7 +2729,7 @@ echo "$tag" >> "${doneLog}"
     git(root, 'init', '-q');
     fs.mkdirSync(path.join(root, '.git/papilot'), { recursive: true });
     fs.writeFileSync(path.join(root, '.git/papilot/settings.json'), JSON.stringify({ main: 'main.tex', engine: 'pdflatex' }));
-    for (let i = 0; i <= 10; i++) {
+    for (let i = 0; i <= 14; i++) {
       const tag = `V${i}`;
       fs.writeFileSync(path.join(root, 'main.tex'), `\\documentclass{article}\\begin{document}${tag}\\end{document}\n`);
       git(root, 'add', '-A');
@@ -2812,41 +2813,304 @@ echo "$tag" >> "${doneLog}"
     await new Promise<void>(resolve => engine.listen(0, '127.0.0.1', resolve));
     f.review.url = `http://127.0.0.1:${(engine.address() as { port: number }).port}`;
 
-    // 1. Race manuscript warm-up against an explicit GET of p-race round 1.
+    // 1. Race manuscript warm-up against an explicit GET of p-race round 1:
+    //    - warm-up yields only the conflicting `before` side of p-race round 2 (warming its `after` V8),
+    //    - top-12 candidates warm sequentially in exact descending `updatedAt` order,
+    //    - archived and genuinely finished tasks never fetch metadata,
+    //    - releasing p-race round 1 compiles V10, and once finished, deferred warm-up recovers p-race round 2 `before` (V9).
+    roundMap.set('/api/tasks/p-race/rounds/2', { before: revByTag.V9, after: revByTag.V8, build: { key: '2'.repeat(32), targets: ['ch1'] } });
+    openGate('V8');
+    openGate('V9');
     openGate('V10');
     const raceNavReq = f.local.inject({ url: '/review/paper/api/tasks/p-race/rounds/1', headers: LOCAL });
     await raceRound1Hit;
     const ms1 = await f.local.inject({ url: '/api/projects/paper/manuscript', headers: LOCAL });
     assert.equal(ms1.statusCode, 200, ms1.body);
-    // Wait for the 11 un-busy top-12 cap tasks (p-cap-03..p-cap-13) to fetch metadata.
-    for (let i = 0; i < 200 && fetchedRoutes.filter(r => r.startsWith('/api/tasks/p-cap-')).length < 11; i++) {
+    // Wait for the 11 un-busy top-12 cap tasks (p-cap-13 down to p-cap-03) to fetch metadata sequentially.
+    for (let i = 0; i < 300 && fetchedRoutes.filter(r => r.startsWith('/api/tasks/p-cap-')).length < 11; i++) {
       await new Promise(r => setTimeout(r, 15));
     }
     const capRoutes = fetchedRoutes.filter(r => r.includes('/rounds/'));
     assert.equal(capRoutes.includes('/api/tasks/p-archived/rounds/1'), false, 'archived task metadata was never fetched');
     assert.equal(capRoutes.includes('/api/tasks/p-finished/rounds/1'), false, 'finished task metadata was never fetched');
-    assert.equal(capRoutes.includes('/api/tasks/p-race/rounds/2'), false, 'warm-up yielded to in-flight older-round navigation');
     assert.equal(capRoutes.includes('/api/tasks/p-cap-01/rounds/1'), false, 'task outside top-12 updatedAt cap was skipped');
     assert.equal(capRoutes.includes('/api/tasks/p-cap-02/rounds/1'), false, 'task outside top-12 updatedAt cap was skipped');
-    for (let i = 3; i <= 13; i++) {
-      const pad = String(i).padStart(2, '0');
-      assert.equal(capRoutes.includes(`/api/tasks/p-cap-${pad}/rounds/1`), true, `expected top-12 task p-cap-${pad} to be warmed`);
-    }
-    // Releasing p-race round 1 succeeds and compiles V10 (was not discarded by warm-up).
+    assert.deepEqual(
+      capRoutes.filter(r => r.startsWith('/api/tasks/p-cap-')),
+      Array.from({ length: 11 }, (_, idx) => `/api/tasks/p-cap-${String(13 - idx).padStart(2, '0')}/rounds/1`),
+      'top-12 cap tasks warmed sequentially in exact descending updatedAt order',
+    );
+    await waitDone('V8');
+    assert.equal(completed().includes('V9'), false, 'conflicting before side V9 yielded while round 1 navigation was in flight');
+    // Releasing p-race round 1 succeeds and compiles V10 (was not discarded by warm-up),
+    // then deferred warm-up automatically resumes and compiles round 2 before (V9).
     releaseRaceRound1();
     const raceNavRes = await raceNavReq;
     assert.equal(raceNavRes.statusCode, 200);
     await waitDone('V10');
+    await waitDone('V9');
 
-    // Repeated manuscript GET does not re-warm already-warmed project.
+    // Repeated manuscript GET does not re-warm already-warmed rounds.
     const countBeforeSecondMs = fetchedRoutes.length;
     const ms2 = await f.local.inject({ url: '/api/projects/paper/manuscript', headers: LOCAL });
     assert.equal(ms2.statusCode, 200);
     await new Promise(r => setTimeout(r, 80));
-    assert.equal(fetchedRoutes.length, countBeforeSecondMs, 'repeated manuscript GET did not re-warm');
+    assert.equal(fetchedRoutes.length, countBeforeSecondMs, 'repeated manuscript GET did not re-warm completed rounds');
+
+    // Passive refresh with unchanged review state preserves task updatedAt.
+    const cap13Before = f.store.task('t-cap-13');
+    const prevReviewGet = f.review.get;
+    f.review.get = async (route: string) => {
+      if (route === '/api/tasks/p-cap-13') return { state: 'reviewing', round: 1, counts: { pending: 1 }, ready: undefined, deferred: undefined, delivery: undefined, reconciliation: null } as any;
+      if (route === '/api/tasks/p-cap-13/state') return { task: 'p-cap-13', csrf: 'tok', closed: false, decisions: {}, comments: [] } as any;
+      return prevReviewGet(route);
+    };
+    f.store.updateTask('t-cap-13', { review: { state: 'reviewing', round: 1, counts: { pending: 1 }, ready: undefined, job: undefined, unsent: 0, comments: 0, files: [] }, deferred: false, delivery: undefined, reconciliation: null } as any);
+    setUpdatedAt('t-cap-13', 113);
+    await f.workspace.refresh('t-cap-13');
+    assert.equal(f.store.task('t-cap-13').updatedAt, 113, 'passive unchanged refresh preserved updatedAt');
+    f.review.get = prevReviewGet;
 
     // Remove cap tasks so remaining lifecycle assertions are isolated.
     for (const entry of f.store.tasks().filter(t => t.projectId === 'paper')) f.store.deleteTask(entry.id);
+
+    // 1b. Transient warm-up failure and pending rendering automatically retry with backoff;
+    //     concurrent multi-project polling does NOT reopen exhausted retries, while a
+    //     genuine per-project revisit after cooldown + idle gap reopens the retry budget.
+    f.store.saveTask(makeTask('t-retry-err', 'p-retry-err') as any);
+    let errAttempts = 0, pendAttempts = 0;
+    const baseReviewGet = f.review.get;
+    f.review.get = async (route: string) => {
+      if (route === '/api/tasks/p-retry-err/rounds/1') {
+        errAttempts++;
+        if (errAttempts === 1) throw new Error('ECONNREFUSED');
+        return { before: revByTag.V7, after: revByTag.V0, build: { key: '7'.repeat(32), targets: ['ch1'] } } as any;
+      }
+      if (route === '/api/tasks/p-retry-pend/rounds/1') {
+        pendAttempts++;
+        if (pendAttempts <= 3) return { before: revByTag.V7, after: revByTag.V0, rendering: 'pending' } as any;
+        return { before: revByTag.V7, after: revByTag.V0, sourceOnly: true } as any;
+      }
+      return baseReviewGet(route);
+    };
+    openGate('V0');
+    openGate('V7');
+    assert.equal((await f.local.inject({ url: '/api/projects/paper/manuscript', headers: LOCAL })).statusCode, 200);
+    await waitDone('V7');
+    assert.equal(errAttempts, 2, 'transient fetch error retried automatically');
+    f.store.deleteTask('t-retry-err');
+
+    // Now test pending rendering retries with continuous multi-project polling (no subprocess compile delay).
+    f.store.saveTask(makeTask('t-retry-pend', 'p-retry-pend') as any);
+    const pollOtherDir = path.join(base, 'paper-poll-other');
+    fs.mkdirSync(pollOtherDir);
+    f.store.saveProject({ id: 'paper-poll-other', name: 'Other', path: pollOtherDir, createdAt: 1 });
+    assert.equal((await f.local.inject({ url: '/api/projects/paper/manuscript', headers: LOCAL })).statusCode, 200);
+    for (let i = 0; i < 300 && pendAttempts < 3; i++) {
+      await new Promise(r => setTimeout(r, 15));
+      assert.equal((await f.local.inject({ url: '/api/projects/paper/manuscript', headers: LOCAL })).statusCode, 200);
+      assert.equal((await f.local.inject({ url: '/api/projects/paper-poll-other/manuscript', headers: LOCAL })).statusCode, 200);
+    }
+    assert.equal(pendAttempts, 3, 'pending rendering stopped after 3 bounded automatic attempts');
+    // Continue polling both projects every 15ms (<< 180ms revisit gap) well past the 360ms cooldown: must NOT reopen retries.
+    for (let i = 0; i < 24; i++) {
+      await new Promise(r => setTimeout(r, 15));
+      assert.equal((await f.local.inject({ url: '/api/projects/paper/manuscript', headers: LOCAL })).statusCode, 200);
+      assert.equal((await f.local.inject({ url: '/api/projects/paper-poll-other/manuscript', headers: LOCAL })).statusCode, 200);
+    }
+    f.store.removeProject('paper-poll-other');
+    assert.equal(pendAttempts, 3, 'concurrent multi-project manuscript polling did not reopen exhausted retries');
+    // Wait past the per-project revisit gap (>= 180ms) and revisit manuscript -> reopens retry budget.
+    await new Promise(r => setTimeout(r, 210));
+    assert.equal((await f.local.inject({ url: '/api/projects/paper/manuscript', headers: LOCAL })).statusCode, 200);
+    for (let i = 0; i < 200 && pendAttempts < 4; i++) await new Promise(r => setTimeout(r, 15));
+    assert.equal(pendAttempts, 4, 'genuine revisit after cooldown reopened retry budget');
+    f.review.get = baseReviewGet;
+    f.store.deleteTask('t-retry-pend');
+
+    // 1c. A delayed stale `sourceOnly` warm-up completion resolving AFTER an in-place
+    //     repair publication (while a follow-up is queued) must NOT re-mark the round
+    //     warmed; the subsequent `unchanged` settle recovers and compiles the repaired round.
+    f.store.saveTask(makeTask('t-settle', 'p-settle', { review: { state: 'reviewing', round: 2, counts: { pending: 1 } } }) as any);
+    let settleOutcome: 'published' | 'unchanged' = 'published';
+    let repairedRound2 = false;
+    let markStaleSourceOnlyHit!: () => void;
+    let releaseStaleSourceOnly!: () => void;
+    const staleSourceOnlyHit = new Promise<void>(resolve => { markStaleSourceOnlyHit = resolve; });
+    const waitStaleSourceOnly = new Promise<void>(resolve => { releaseStaleSourceOnly = resolve; });
+    const baseReviewPost = f.review.post;
+    f.review.post = async (route: string) => (route.endsWith('/publish') ? { job: `job-settle-${settleOutcome}` } : baseReviewPost(route)) as any;
+    f.review.get = async (route: string) => {
+      if (route.startsWith('/api/jobs/job-settle-')) return { status: 'done', outcome: settleOutcome, round: settleOutcome === 'published' ? 2 : null } as any;
+      if (route === '/api/tasks/p-settle') return { state: 'reviewing', round: 2, counts: { pending: 1 }, ready: true } as any;
+      if (route === '/api/tasks/p-settle/rounds/2') {
+        if (!repairedRound2) {
+          markStaleSourceOnlyHit();
+          await waitStaleSourceOnly;
+          return { before: revByTag.V11, after: revByTag.V0, sourceOnly: true } as any;
+        }
+        return { before: revByTag.V11, after: revByTag.V0, build: { key: '8'.repeat(32), targets: ['ch1'] } } as any;
+      }
+      return baseReviewGet(route);
+    };
+    // Start warming round 2 while sourceOnly and hold its response open.
+    assert.equal((await f.local.inject({ url: '/api/projects/paper/manuscript', headers: LOCAL })).statusCode, 200);
+    await staleSourceOnlyHit;
+    // Repair round 2 in place while a follow-up run is queued (invalidating warm state
+    // and cancelling the stale in-flight warm-up).
+    repairedRound2 = true;
+    f.store.saveRun({ id: 'run-queued', taskId: 't-settle', requestKey: 'rk-q', prompt: 'check', status: 'queued', createdAt: 1, finishedAt: null } as any);
+    await f.workspace.publish('t-settle');
+    assert.equal(f.store.task('t-settle').status, 'queued');
+    assert.equal(completed().includes('V11'), false, 'queued task skipped speculation on initial publish');
+    // Follow-up settles `unchanged` BEFORE the delayed stale `sourceOnly` response
+    // resolves: settlement must NOT be blocked by the stale warm-up's reservations.
+    f.store.saveRun({ id: 'run-queued', taskId: 't-settle', requestKey: 'rk-q', prompt: 'check', status: 'completed', createdAt: 1, finishedAt: 2 } as any);
+    f.store.updateTask('t-settle', { status: 'idle' });
+    settleOutcome = 'unchanged';
+    openGate('V11');
+    await f.workspace.publish('t-settle');
+    assert.equal(f.store.task('t-settle').status, 'reviewing');
+    await waitDone('V11');
+    // Releasing the delayed stale `sourceOnly` response afterwards leaves state clean.
+    releaseStaleSourceOnly();
+    await new Promise(r => setTimeout(r, 30));
+    f.review.get = baseReviewGet;
+    f.review.post = baseReviewPost;
+    f.store.deleteTask('t-settle');
+
+    // 1d. Unsuccessful (404) navigation response still wakes deferred warm-up after
+    //     releasing its reservation, and >512 rounds across >42 projects terminates
+    //     without looping indefinitely.
+    let release404!: () => void;
+    let mark404Hit!: () => void;
+    const hit404 = new Promise<void>(resolve => { mark404Hit = resolve; });
+    const wait404 = new Promise<void>(resolve => { release404 = resolve; });
+    const engine404 = http.createServer(async (req, res) => {
+      res.setHeader('Connection', 'close');
+      if (req.url === '/api/tasks/p-wake404/rounds/99') {
+        mark404Hit();
+        await wait404;
+        res.statusCode = 404;
+        res.setHeader('Content-Type', 'application/json');
+        res.end('{"error":"not found"}');
+        return;
+      }
+      res.statusCode = 404;
+      res.end('{}');
+    });
+    const prevEngineUrl = f.review.url;
+    await new Promise<void>(resolve => engine404.listen(0, '127.0.0.1', resolve));
+    f.review.url = `http://127.0.0.1:${(engine404.address() as { port: number }).port}`;
+    try {
+      f.store.saveTask(makeTask('t-wake404', 'p-wake404', { review: { state: 'reviewing', round: 1, counts: { pending: 1 } } }) as any);
+      f.review.get = async (route: string) => {
+        if (route === '/api/tasks/p-wake404/rounds/1') {
+          return { before: revByTag.V12, after: revByTag.V0, build: { key: '9'.repeat(32), targets: ['ch1'] } } as any;
+        }
+        return baseReviewGet(route);
+      };
+      openGate('V12');
+      const req404 = f.local.inject({ url: '/review/paper/api/tasks/p-wake404/rounds/99', headers: LOCAL });
+      await hit404;
+      assert.equal((await f.local.inject({ url: '/api/projects/paper/manuscript', headers: LOCAL })).statusCode, 200);
+      await new Promise(r => setTimeout(r, 80));
+      assert.equal(completed().includes('V12'), false, 'before side V12 yielded while 404 navigation held reservation');
+      release404();
+      assert.equal((await req404).statusCode, 404);
+      await waitDone('V12');
+      f.store.deleteTask('t-wake404');
+
+      // Deferred restore in an unvisited project during an in-flight 404 navigation
+      // also registers the project so releasing the 404 wakes and compiles the restored task.
+      const unvisitedDir = path.join(base, 'unvisited');
+      fs.cpSync(root, unvisitedDir, { recursive: true });
+      f.store.saveProject({ id: 'unvisited', name: 'Unvisited', path: unvisitedDir, createdAt: 1 });
+      f.store.saveTask(makeTask('t-unv-rest', 'p-wake404', { projectId: 'unvisited', worktree: unvisitedDir, archivedAt: 10, review: { state: 'reviewing', round: 1, counts: { pending: 1 } } }) as any);
+      let release404b!: () => void;
+      let mark404bHit!: () => void;
+      const hit404b = new Promise<void>(resolve => { mark404bHit = resolve; });
+      const wait404b = new Promise<void>(resolve => { release404b = resolve; });
+      const engine404b = http.createServer(async (req, res) => {
+        res.setHeader('Connection', 'close');
+        if (req.url === '/api/tasks/p-wake404/rounds/98') {
+          mark404bHit();
+          await wait404b;
+          res.statusCode = 404;
+          res.setHeader('Content-Type', 'application/json');
+          res.end('{"error":"not found"}');
+          return;
+        }
+        res.statusCode = 404;
+        res.end('{}');
+      });
+      await new Promise<void>(resolve => engine404b.listen(0, '127.0.0.1', resolve));
+      f.review.url = `http://127.0.0.1:${(engine404b.address() as { port: number }).port}`;
+      try {
+        f.review.get = async (route: string) => {
+          if (route === '/api/tasks/p-wake404/rounds/1') {
+            return { before: revByTag.V13, after: revByTag.V14, build: { key: 'a'.repeat(32), targets: ['ch1'] } } as any;
+          }
+          return baseReviewGet(route);
+        };
+        openGate('V13');
+        const req404b = f.local.inject({ url: '/review/unvisited/api/tasks/p-wake404/rounds/98', headers: LOCAL });
+        await hit404b;
+        const restUnv = await f.local.inject({ method: 'POST', url: '/api/tasks/t-unv-rest/archive', headers: f.as, payload: { archived: false } });
+        assert.equal(restUnv.statusCode, 200, restUnv.body);
+        // Wait for restored task's `after` build (V14) to start while `before` yields to the 404.
+        await waitStartedPid('V14');
+        assert.equal(completed().includes('V13'), false, 'restored task yielded before side while 404 held reservation');
+        // Finish the 404 BEFORE V14 completes so the 404 wake runs before restore returns 'busy';
+        // once V14 finishes, restore's own 'busy' follow-up drain must still compile V13.
+        release404b();
+        assert.equal((await req404b).statusCode, 404);
+        await new Promise(r => setTimeout(r, 40));
+        openGate('V14');
+        await waitDone('V14');
+        await waitDone('V13');
+      } finally {
+        release404b();
+        engine404b.close();
+        f.store.deleteTask('t-unv-rest');
+        f.store.removeProject('unvisited');
+      }
+    } finally {
+      release404();
+      engine404.close();
+      f.review.url = prevEngineUrl;
+      f.review.get = baseReviewGet;
+    }
+
+    // >512 eligible rounds across 45 visited projects must terminate cleanly without eviction loops.
+    const bulkFetched = new Map<string, number>();
+    f.review.get = async (route: string) => {
+      if (route.startsWith('/api/tasks/p-bulk-')) {
+        bulkFetched.set(route, (bulkFetched.get(route) ?? 0) + 1);
+        return { before: revByTag.V0, after: revByTag.V0, sourceOnly: true } as any;
+      }
+      return baseReviewGet(route);
+    };
+    for (let p = 0; p < 45; p++) {
+      const pid = `bulk-p-${p}`, pDir = path.join(base, pid);
+      fs.mkdirSync(pDir);
+      f.store.saveProject({ id: pid, name: pid, path: pDir, createdAt: 1 });
+      for (let t = 0; t < 12; t++) {
+        f.store.saveTask(makeTask(`t-bulk-${p}-${t}`, `p-bulk-${p}-${t}`, { projectId: pid, worktree: pDir }) as any);
+      }
+      assert.equal((await f.local.inject({ url: `/api/projects/${pid}/manuscript`, headers: LOCAL })).statusCode, 200);
+    }
+    // Wait for the capped warm-up drain (at most 32 projects * 12 tasks = 384 routes) to settle.
+    for (let i = 0; i < 200 && bulkFetched.size < 32 * 12; i++) await new Promise(r => setTimeout(r, 15));
+    await new Promise(r => setTimeout(r, 80));
+    const maxPerRoute = Math.max(0, ...bulkFetched.values());
+    assert.ok(bulkFetched.size >= 32 * 12 && maxPerRoute <= 2, `expected bounded warm-up without infinite eviction loop, saw max ${maxPerRoute} fetches/route across ${bulkFetched.size} routes`);
+    for (let p = 0; p < 45; p++) {
+      const pid = `bulk-p-${p}`;
+      for (let t = 0; t < 12; t++) f.store.deleteTask(`t-bulk-${p}-${t}`);
+      f.store.removeProject(pid);
+    }
+    f.review.get = baseReviewGet;
 
     // 2. Legacy ignored archive ({ archived: true, finished: true }) must NOT cancel speculation;
     //    real archive ({ archived: true }) cancels it; restore ({ archived: false }) warms it again.
@@ -2906,11 +3170,14 @@ echo "$tag" >> "${doneLog}"
     await waitKilled(v4Pid, 'V4 on accepted deletion');
     assert.equal(completed().includes('V4'), false);
 
-    // 4. Project relocation cancels running speculation for the old root;
-    //    project removal cancels running speculation for the removed root.
+    // 4. No-op project relocation to the same canonical path leaves speculation
+    //    running; real relocation cancels the old root; removal cancels the removed root.
     roundMap.set('/api/tasks/p-life/rounds/3', { before: revByTag.V5, after: revByTag.V0, build: { key: 'e'.repeat(32), targets: ['ch1'] } });
     assert.equal((await f.local.inject({ url: '/review/paper/api/tasks/p-life/rounds/3', headers: LOCAL })).statusCode, 200);
     const v5Pid = await waitStartedPid('V5');
+    const noopMove = await f.local.inject({ method: 'POST', url: '/api/projects/paper/path', headers: f.as, payload: { path: path.join(root, '.') } });
+    assert.equal(noopMove.statusCode, 200, noopMove.body);
+    assert.equal(isAlive(v5Pid), true, 'no-op relocation to same canonical path left V5 running');
     fs.cpSync(root, moved, { recursive: true });
     const moveRes = await f.local.inject({ method: 'POST', url: '/api/projects/paper/path', headers: f.as, payload: { path: moved } });
     assert.equal(moveRes.statusCode, 200, moveRes.body);

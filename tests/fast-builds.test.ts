@@ -1121,14 +1121,18 @@ mkdir -p build && printf '%%PDF-1.4 %s\\n' "$tag" > build/main.pdf
     const queued22 = speculateRoundPapers(f.root, r22, ['before'], owner, undefined, { task: 'promo-queued' });
     // Let norm21 and queued22 finish adopt() and enter normalWaiters behind V20.
     await new Promise(r => setTimeout(r, 80));
-    // Promote the already-queued V22 to urgent.
-    await speculateRoundPapers(f.root, r22, ['before'], owner, undefined, { task: 'promo-queued', urgent: true });
+    // Promote the already-queued V22 to urgent (awaits completion instead of resolving early).
+    let promo22Settled = false;
+    const promo22 = speculateRoundPapers(f.root, r22, ['before'], owner, undefined, { task: 'promo-queued', urgent: true }).then(res => { promo22Settled = true; return res; });
     // Start V23 normally (with builds[] so it awaits async adopt()) and IMMEDIATELY
-    // promote it synchronously while adopt() is still in flight.
+    // promote it synchronously while adopt() is still in flight; make V23 fail transiently
+    // (SIGTERM) to verify same-key promotion propagates delayed failure instead of reporting done.
+    fs.writeFileSync(`${failOnceFlag}-term-V23`, '');
     const adopt23 = speculateRoundPapers(f.root, r23, ['before'], owner, undefined, { task: 'promo-adopt' });
-    await speculateRoundPapers(f.root, r23, ['before'], owner, undefined, { task: 'promo-adopt', urgent: true });
-    // Wait for V23's adopt() to complete and queue in urgentWaiters.
+    const promo23 = speculateRoundPapers(f.root, r23, ['before'], owner, undefined, { task: 'promo-adopt', urgent: true });
+    // Wait for V23's adopt() to complete and queue in navigation queue.
     await new Promise(r => setTimeout(r, 80));
+    assert.equal(promo22Settled, false, 'same-key promotion waits for compilation to finish');
     openGate('V20');
     await waitStarted('V22');
     assert.ok(!fs.existsSync(path.join(startedDir, 'V21')), 'promoted queued V22 ran before normal V21');
@@ -1138,7 +1142,9 @@ mkdir -p build && printf '%%PDF-1.4 %s\\n' "$tag" > build/main.pdf
     openGate('V23');
     await waitStarted('V21');
     openGate('V21');
-    await Promise.all([hold20, norm21, queued22, adopt23]);
+    const [, , , promo22Res, , promo23Res] = await Promise.all([hold20, norm21, queued22, promo22, adopt23, promo23]);
+    assert.deepEqual(promo22Res, { yielded: false, failed: false });
+    assert.deepEqual(promo23Res, { yielded: false, failed: true }, 'same-key promotion propagated delayed transient failure');
 
     // 10. Multiple urgent waiters preserve strict FIFO order (no reversal).
     const v24 = f.commit({ 'main.tex': document('V24.\n') });
@@ -1175,31 +1181,39 @@ mkdir -p build && printf '%%PDF-1.4 %s\\n' "$tag" > build/main.pdf
     await Promise.all([hold24, u1, u2, u3, u4]);
     assert.deepEqual(fifoOrder, ['V25', 'V26', 'V27', 'V28']);
 
-    // 11. `ifIdle: true` warm-up yields to pending navigation reservations and
-    //     already-running work, and resumes warming once the task is idle again.
+    // 11. `ifIdle: true` warm-up yields per-side to pending navigation
+    //     reservations and running navigation builds (warming the un-conflicting
+    //     other side while reporting `'busy'`), and resumes once idle again.
     const v29 = f.commit({ 'main.tex': document('V29.\n') });
     const v30 = f.commit({ 'main.tex': document('V30.\n') });
-    const r29 = plainRound(v29, v0), r30 = plainRound(v30, v0);
+    const v36 = f.commit({ 'main.tex': document('V36.\n') });
+    const r29 = plainRound(v29, v0), r30 = plainRound(v30, v36);
     let warmConnectCalls = 0;
     const warmConnect = async () => { warmConnectCalls++; return { get: async () => r30 as any }; };
-    // (a) Yield to an in-flight navigation reservation before its response arrives.
+    // (a) Conflicting side yields without calling connect; requesting both sides
+    //     warms only the non-conflicting `after` side (V36) and returns 'busy'.
     const navGens = reserveRoundSpeculation(f.root, ['before'], owner, 'idle-task');
-    await speculateRound(warmConnect, f.root, 'idle-task', 2, ['after', 'before'], owner, { ifIdle: true });
-    assert.equal(warmConnectCalls, 0, 'ifIdle warm-up yielded to pending navigation reservation');
+    assert.equal(await speculateRound(warmConnect, f.root, 'idle-task', 2, ['before'], owner, { ifIdle: true, priority: 'warmup' }), 'busy');
+    assert.equal(warmConnectCalls, 0, 'ifIdle warm-up yielded to pending navigation reservation on same side');
+    openGate('V36');
+    assert.equal(await speculateRound(warmConnect, f.root, 'idle-task', 2, ['after', 'before'], owner, { ifIdle: true, priority: 'warmup' }), 'busy');
+    assert.equal(warmConnectCalls, 1, 'ifIdle warm-up still warmed non-conflicting after side');
+    assert.equal(runs().filter(r => r === 'V36').length, 1);
+    assert.equal(runs().filter(r => r === 'V30').length, 0, 'conflicting before side did not start');
     // (b) Navigation resolves and starts V29; releasing reservation leaves active slot;
-    //     ifIdle warm-up still yields and never aborts V29.
-    const navRun = speculateRoundPapers(f.root, r29, ['before'], owner, navGens, { task: 'idle-task', urgent: true });
+    //     ifIdle warm-up still yields on `before` and never aborts V29.
+    const navRun = speculateRoundPapers(f.root, r29, ['before'], owner, navGens, { task: 'idle-task', priority: 'navigation' });
     releaseRoundSpeculation(f.root, navGens, owner, 'idle-task');
     await waitStarted('V29');
-    await speculateRound(warmConnect, f.root, 'idle-task', 2, ['after', 'before'], owner, { ifIdle: true });
-    assert.equal(warmConnectCalls, 0, 'ifIdle warm-up yielded to running navigation build');
+    assert.equal(await speculateRound(warmConnect, f.root, 'idle-task', 2, ['before'], owner, { ifIdle: true, priority: 'warmup' }), 'busy');
+    assert.equal(warmConnectCalls, 1, 'ifIdle warm-up yielded to running navigation build');
     openGate('V29');
     await navRun;
     assert.equal(runs().filter(r => r === 'V29').length, 1);
-    // (c) Once idle again, ifIdle warm-up runs normally (generation was cleaned up).
+    // (c) Once idle again, ifIdle warm-up reuses cached round metadata, compiles V30, and returns 'done'.
     openGate('V30');
-    await speculateRound(warmConnect, f.root, 'idle-task', 2, ['before'], owner, { ifIdle: true });
-    assert.equal(warmConnectCalls, 1, 'ifIdle warm-up ran once task returned to idle');
+    assert.equal(await speculateRound(warmConnect, f.root, 'idle-task', 2, ['before'], owner, { ifIdle: true, priority: 'warmup' }), 'done');
+    assert.equal(warmConnectCalls, 1, 'ifIdle warm-up reused cached round metadata without a redundant fetch');
     assert.equal(runs().filter(r => r === 'V30').length, 1);
 
     // 12. cancelProjectSpeculations() cancels running builds and pending
@@ -1260,10 +1274,46 @@ mkdir -p build && printf '%%PDF-1.4 %s\\n' "$tag" > build/main.pdf
       manyReservations.push([name, reserveRoundSpeculation(f.root, ['after', 'before'], owner, name)]);
     }
     let unexpectedWarmCalls = 0;
-    await speculateRound(async () => { unexpectedWarmCalls++; return { get: async () => r30 as any }; }, f.root, 'live-nav', 2, ['after', 'before'], owner, { ifIdle: true });
+    assert.equal(await speculateRound(async () => { unexpectedWarmCalls++; return { get: async () => r30 as any }; }, f.root, 'live-nav', 2, ['before'], owner, { ifIdle: true }), 'busy');
     assert.equal(unexpectedWarmCalls, 0, 'live reservation survived >512 unrelated concurrent reservations');
     for (const [name, gens] of manyReservations) releaseRoundSpeculation(f.root, gens, owner, name);
     releaseRoundSpeculation(f.root, liveNav, owner, 'live-nav');
+
+    // 15. Three-tier scheduling priority: navigation > publish > warmup, and
+    //     demotion when a navigation caller leaves a shared warmup build.
+    const v37 = f.commit({ 'main.tex': document('V37.\n') });
+    const v38 = f.commit({ 'main.tex': document('V38.\n') });
+    const v39 = f.commit({ 'main.tex': document('V39.\n') });
+    const v40 = f.commit({ 'main.tex': document('V40.\n') });
+    const v41 = f.commit({ 'main.tex': document('V41.\n') });
+    const hold37 = speculateRoundPapers(f.root, plainRound(v37, v0), ['before'], owner, undefined, { task: 'tier-hold' });
+    await waitStarted('V37');
+    const warm38 = speculateRoundPapers(f.root, plainRound(v38, v0), ['before'], owner, undefined, { task: 'tier-warm', priority: 'warmup' });
+    await new Promise(r => setTimeout(r, 10));
+    // Owner2 joins warm38 at navigation priority, then leaves to request V41 at
+    // navigation priority: warm38 must demote back to warmup behind publish V39 and V41.
+    const navJoin38 = speculateRoundPapers(f.root, plainRound(v38, v0), ['before'], owner2, undefined, { task: 'tier-nav-leave', priority: 'navigation' });
+    await new Promise(r => setTimeout(r, 10));
+    const pub39 = speculateRoundPapers(f.root, plainRound(v39, v0), ['before'], owner, undefined, { task: 'tier-pub', priority: 'publish' });
+    await new Promise(r => setTimeout(r, 10));
+    const nav40 = speculateRoundPapers(f.root, plainRound(v40, v0), ['before'], owner, undefined, { task: 'tier-nav', priority: 'navigation' });
+    await new Promise(r => setTimeout(r, 10));
+    const nav41 = speculateRoundPapers(f.root, plainRound(v41, v0), ['before'], owner2, undefined, { task: 'tier-nav-leave', priority: 'navigation' });
+    await new Promise(r => setTimeout(r, 10));
+    const tierOrder: string[] = [];
+    openGate('V37');
+    for (const expected of ['V40', 'V41', 'V39', 'V38']) {
+      let started: string | undefined;
+      for (let i = 0; i < 400 && !started; i++) {
+        started = ['V38', 'V39', 'V40', 'V41'].find(t => !tierOrder.includes(t) && fs.existsSync(path.join(startedDir, t)));
+        if (!started) await new Promise(r => setTimeout(r, 10));
+      }
+      assert.equal(started, expected, `expected ${expected} next in tier order, got ${started}`);
+      tierOrder.push(started!);
+      openGate(started!);
+    }
+    await Promise.all([hold37, warm38, navJoin38, pub39, nav40, nav41]);
+    assert.deepEqual(tierOrder, ['V40', 'V41', 'V39', 'V38']);
     cancelSpeculativePapers(owner3, true);
   } finally {
     setSpeculativeConcurrency(undefined);
@@ -1309,5 +1359,37 @@ test('a partial chapter round with baselineErrors compiles the before PDF with p
     cancelSpeculativePapers(owner, true);
     if (previousData === undefined) delete process.env.PAPILOT_DATA; else process.env.PAPILOT_DATA = previousData;
     f.close();
+  }
+});
+
+test('speculative round metadata outcomes, per-side idle yielding, and project cancellation work cross-platform', async () => {
+  const { speculateRound, reserveRoundSpeculation, releaseRoundSpeculation, cancelProjectSpeculations, cancelSpeculativePapers } = await import('../src/server/pdf.ts');
+  const owner = {};
+  const winRoot = 'C:\\Users\\author\\paper';
+  const siblingRoot = 'C:\\Users\\author\\paper-2';
+  try {
+    // Transient connect error reports 'failed'; rendering reports 'pending'; sourceOnly reports 'done'.
+    assert.equal(await speculateRound(async () => { throw new Error('ECONNREFUSED'); }, winRoot, 'task-a', 1, ['after', 'before'], owner, { ifIdle: true, priority: 'warmup' }), 'failed');
+    assert.equal(await speculateRound(async () => ({ get: async () => ({ before: 'a', after: 'b', rendering: 'running' }) as any }), winRoot, 'task-a', 1, ['after', 'before'], owner, { ifIdle: true, priority: 'warmup' }), 'pending');
+    assert.equal(await speculateRound(async () => ({ get: async () => ({ before: 'a', after: 'b', sourceOnly: true }) as any }), winRoot, 'task-a', 1, ['after', 'before'], owner, { ifIdle: true, priority: 'warmup' }), 'done');
+
+    // Reserving `before` yields only `before` for ifIdle while allowing `after` to run.
+    const navBefore = reserveRoundSpeculation(winRoot, ['before'], owner, 'task-b');
+    assert.equal(await speculateRound(async () => ({ get: async () => ({ before: 'a', after: 'b', sourceOnly: true }) as any }), winRoot, 'task-b', 2, ['before'], owner, { ifIdle: true, priority: 'warmup' }), 'busy');
+    let afterChecked = false;
+    assert.equal(await speculateRound(async () => ({ get: async () => { afterChecked = true; return { before: 'a', after: 'b', markdown: true } as any; } }), winRoot, 'task-b', 2, ['after', 'before'], owner, { ifIdle: true, priority: 'warmup' }), 'done');
+    assert.equal(afterChecked, true, 'non-conflicting side still ran');
+    releaseRoundSpeculation(winRoot, navBefore, owner, 'task-b');
+
+    // cancelProjectSpeculations clears winRoot reservations without disturbing siblingRoot.
+    const resWin = reserveRoundSpeculation(winRoot, ['before'], owner, 'task-c');
+    const resSib = reserveRoundSpeculation(siblingRoot, ['before'], owner, 'task-c');
+    cancelProjectSpeculations(owner, winRoot);
+    assert.equal(await speculateRound(async () => ({ get: async () => ({ before: 'a', after: 'b', sourceOnly: true }) as any }), winRoot, 'task-c', 1, ['before'], owner, { ifIdle: true }), 'done');
+    assert.equal(await speculateRound(async () => ({ get: async () => ({ before: 'a', after: 'b', sourceOnly: true }) as any }), siblingRoot, 'task-c', 1, ['before'], owner, { ifIdle: true }), 'busy');
+    releaseRoundSpeculation(winRoot, resWin, owner, 'task-c');
+    releaseRoundSpeculation(siblingRoot, resSib, owner, 'task-c');
+  } finally {
+    cancelSpeculativePapers(owner, true);
   }
 });
