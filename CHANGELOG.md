@@ -4,20 +4,30 @@ Notable changes to Papilot, newest first. The format follows [Keep a Changelog](
 
 ## [Unreleased]
 
+## [0.17.2] - 2026-12-15
+
+Switch the PDF review and export stack from MuPDF to permissive libraries (PDFium, hayro-svg, and pdf-lib), download an on-demand **Lightweight Git** fallback when system Git is missing, pre-compile Side-by-Side review PDFs in the background, scope `Cmd/Ctrl+Z` undo cleanly to the focused panel, and refine workspace navigation, Papilot Connect, and the browser LaTeX demo. See the [release notes](docs/releases/0.17.2/release-notes.md) for update instructions.
+
 ### Added
 
-- Download a verified **Lightweight Git** fallback (`dugite-native`) on demand from **Settings → Git** (or the Windows desktop environment chooser) when system Git is missing, with live download progress, cancellation, CDN mirror fallback, live switching between System Git and Lightweight Git without restarting, and one-click removal.
-- The [online demo](https://papilot.ai/demo/) now compiles LaTeX in your browser. Edit the example source, jump between the PDF and source, and inspect errors and the raw build log.
+- Download a verified **Lightweight Git** fallback (`dugite-native`) on demand from **Settings → Git** (or the Windows desktop environment chooser) when system Git is missing, with live download progress, cancellation, CDN mirror fallback, live switching between System Git and Lightweight Git without restarting, and one-click removal. ([#472](https://github.com/PapilotAI/papilot/pull/472))
+- Speculatively pre-compile complete before/after PDFs in the background after a review round publishes (and reuse full baseline seeds for partial chapter rounds) so switching to **Side-by-Side** review opens without waiting for a cold build. ([#474](https://github.com/PapilotAI/papilot/pull/474))
+- The [online demo](https://papilot.ai/demo/) now compiles LaTeX in your browser, warms up the compiler on desktop page load, and shows cold-start TeX download progress on the compile button. Edit the example source, jump between the PDF and source, and inspect errors and the raw build log. ([#468](https://github.com/PapilotAI/papilot/pull/468), [#469](https://github.com/PapilotAI/papilot/pull/469), [#470](https://github.com/PapilotAI/papilot/pull/470))
 
 ### Changed
 
-- PDF reviews now use PDFium and hayro-svg. Exported notes use TeX Gyre Pagella X and draw additional characters, including Chinese, Japanese and Korean, from fonts installed on the Papilot host.
-- Refined the workspace sidebar header, files menu trigger, and modal dialogs: removed redundant horizontal divider lines in the sidebar, moved the **Files** trigger to a dedicated folder button beside the document switcher, right-aligned the Manuscript note count, and updated dialogs with borderless headers, inset filled inputs, and flush mobile bottom sheets.
-- Papilot Connect now includes one remote host computer per account by default. Previously linked computers can still reconnect. Phones and browsers used to access a host do not count toward the limit.
+- Replace `mupdf` (AGPL-3.0-or-later) with `@embedpdf/pdfium`, `hayro-svg` WASM, and `pdf-lib` across PDF diffing, vector SVG review strips, and note export, removing all GPL/AGPL runtime dependencies from Papilot. Exported notes use TeX Gyre Pagella X and draw additional characters, including Chinese, Japanese and Korean, from fonts installed on the Papilot host. ([#473](https://github.com/PapilotAI/papilot/pull/473))
+- Refined the workspace sidebar header, files menu trigger, and modal dialogs: removed redundant horizontal divider lines in the sidebar, moved the **Files** trigger to a dedicated folder button beside the document switcher, right-aligned the Manuscript note count, and updated dialogs with borderless headers, inset filled inputs, and flush mobile bottom sheets. ([#471](https://github.com/PapilotAI/papilot/pull/471))
+- Papilot Connect now includes one remote host computer per account by default. Previously linked computers can still reconnect. Phones and browsers used to access a host do not count toward the limit. ([#466](https://github.com/PapilotAI/papilot/pull/466))
 
 ### Fixed
 
-- You can remove a computer from Papilot Connect while it is online. If tunnel cleanup fails, Papilot checks whether the computer is still linked before asking you to retry.
+- Scope `Cmd/Ctrl+Z` and `Cmd/Ctrl+Shift+Z` undo/redo strictly to the focused panel so undoing inside Task Review reverses Accept/Reject decisions without leaking into draft annotations, unrelated chat tabs, or manuscript notes, and keep Task Source from stealing focus when auto-advancing between changes. ([#475](https://github.com/PapilotAI/papilot/pull/475))
+- You can remove a computer from Papilot Connect while it is online. If tunnel cleanup fails, Papilot checks whether the computer is still linked before asking you to retry. ([#467](https://github.com/PapilotAI/papilot/pull/467))
+
+### Updates
+
+Upgrading the desktop app from 0.17.0 or 0.17.1 uses the full 0.17.2 desktop installer because the PDF runtime dependencies and desktop environment chooser changed. Desktop 0.17.0 and 0.17.1 can download and install 0.17.2 directly from **Settings → Updates**; earlier versions can install the matching 0.17.2 package from GitHub Releases or Homebrew, Scoop, WinGet, APT, or AUR. CLI/server installations update with `npm install -g papilot@0.17.2`.
 
 ## [0.17.1] - 2026-12-14
 
@@ -937,7 +947,8 @@ The first release on npm.
 - A Git panel to diff files, commit the chosen ones, and fetch, pull or push.
 - Remote access through Tailscale, and a background service on macOS.
 
-[Unreleased]: https://github.com/PapilotAI/papilot/compare/v0.17.1...HEAD
+[Unreleased]: https://github.com/PapilotAI/papilot/compare/v0.17.2...HEAD
+[0.17.2]: https://github.com/PapilotAI/papilot/compare/v0.17.1...v0.17.2
 [0.17.1]: https://github.com/PapilotAI/papilot/compare/v0.17.0...v0.17.1
 [0.17.0]: https://github.com/PapilotAI/papilot/compare/v0.16.0...v0.17.0
 [0.16.0]: https://github.com/PapilotAI/papilot/compare/v0.15.0...v0.16.0
