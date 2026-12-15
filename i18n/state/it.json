@@ -1482,11 +1482,6 @@
     "textHash": "09e603cdcb7162b08d583ff435f580e5a9979c3935b576f17b63abd50f0a740c",
     "model": "manual"
   },
-  "Compiling LaTeX…": {
-    "revision": "076ce0d86e1a401284f885a4ad62ef3a356bfefe1f81c85dab68df48bb9217f3",
-    "textHash": "016e3fbfe92cb3fdfe54ca91ace7276abddfe100e8431ff427099e98a9e2288e",
-    "model": "codex"
-  },
   "Compiling the PDF…": {
     "revision": "6ad5f990de74d6b77a9ad1bfd49590f127e41f92028efb31abd71546725b4ac8",
     "textHash": "d82896d8ff9b565ff877a23867b0c48bbcc88575e867b2b4b914bee97b466d1b",
@@ -2374,7 +2369,7 @@
     "model": "Gemini 4 Carbon (Medium)"
   },
   "Downloading TeX packages…": {
-    "revision": "4bc81a25d19b039e4d203fb66f2caaedb9e97933c696abb32c35f27dd3037a10",
+    "revision": "b254e5bb0b421432d1b86b5458d8afec4157f206ec6c6c0b777e1cc1f3770d55",
     "textHash": "1f49a1551dbe558c5da2d98fa467e450a81ca752f07faaccf1780cb4dd8323c9",
     "model": "codex"
   },
@@ -3034,7 +3029,7 @@
     "model": "gemini-4-argon-medium"
   },
   "Initializing LaTeX compiler…": {
-    "revision": "156f118f52d9fdc84fe1ed25b8ccaee383dcdf6c4c8f262699a7ed8552023541",
+    "revision": "0f12f2d162bec3ef402f08348ae849386cbc628cadc31f9adb3462cc6b29eee6",
     "textHash": "de1fec6c44f9fbfb2f0fb8ab6e8cdd2b9793a639828c363a7647b5f43e091dde",
     "model": "codex"
   },

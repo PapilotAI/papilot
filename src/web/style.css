@@ -69,6 +69,13 @@ code{font-family:var(--mono);font-variant-ligatures:none}
 .compile-button[data-state="unknown"]:hover,.compile-button[data-state="idle"]:hover{background:var(--bg-hover)}
 .compile-button[aria-busy="true"]{color:var(--accent);opacity:1}
 .compile-button .spinner{width:16px;height:16px;border-color:var(--accent-line);border-top-color:currentColor}
+button.icon-button.compile-button-pill{width:auto;gap:5px;padding:0 8px;border-radius:999px;background:var(--accent-soft);color:var(--accent)}
+button.icon-button.compile-button-pill:hover:not(:disabled){background:var(--accent-soft);color:var(--accent)}
+button.icon-button.compile-button-pill>svg.compile-ring{width:14px;height:14px;transform:rotate(-90deg);flex-shrink:0}
+.compile-ring circle{fill:none;stroke-width:1.75}
+.compile-ring-track{stroke:var(--accent-line)}
+.compile-ring-fill{stroke:currentColor;stroke-linecap:round;transition:stroke-dashoffset .2s ease}
+.compile-percent{font-size:11px;font-weight:500;line-height:1;font-variant-numeric:tabular-nums}
 .spinner{display:inline-block;width:14px;height:14px;border:2px solid var(--line-strong);border-top-color:var(--text-2);border-radius:50%;animation:spin .8s linear infinite;flex-shrink:0}
 .spinner.light{border-color:rgb(255 255 255/.35);border-top-color:#fff}
 .spinner.large{width:22px;height:22px}

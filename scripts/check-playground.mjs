@@ -78,7 +78,12 @@ x1,${line}:25100000,9801482
   const trigger = page.locator('.compile-button'), field = page.locator('.source-panel .cm-content');
   const word = page.locator('.pdf-view .textLayer span', { hasText: 'Mark the PDF.' }).first();
   const frame = page.locator('iframe[title="LaTeX compiler"]');
-  const waiting = () => expect(page.locator('.manuscript-note[role="status"]')).toContainText('Downloading TeX packages… · 42%');
+  const waiting = async () => {
+    await expect(trigger).toHaveAttribute('data-downloading', 'true');
+    await expect(trigger).toContainText('42%');
+    await expect(trigger).toHaveAttribute('title', /Downloading TeX packages… · 42%/);
+    await expect(page.locator('.manuscript-note[role="status"]')).toHaveCount(0);
+  };
   const save = async value => {
     await field.click();
     await page.keyboard.press('ControlOrMeta+a');
@@ -139,11 +144,15 @@ x1,${line}:25100000,9801482
   assert.deepEqual(await bridge.evaluate(() => cancelled), [old]);
   const replacement = await bridge.evaluate(() => request.id);
   await bridge.evaluate(({ old, replacement, log, baseline }) => {
-    jobs.get(replacement).progress('compile', 73);
+    jobs.get(replacement).progress('download', 73);
     jobs.get(old).progress('download', 99);
     jobs.get(old).finish({ pdf: baseline, log });
   }, { old, replacement, log, baseline });
-  await expect(page.locator('.manuscript-note[role="status"]')).toHaveText('Compiling LaTeX… · 73%');
+  await expect(trigger).toContainText('73%');
+  await expect(trigger).toHaveAttribute('title', /Downloading TeX packages… · 73%/);
+  await bridge.evaluate(replacement => jobs.get(replacement).progress('compile'), replacement);
+  await expect(trigger).not.toHaveAttribute('data-downloading', 'true');
+  await expect(page.locator('.manuscript-note[role="status"]')).toHaveCount(0);
   await expect(trigger).toHaveAttribute('data-state', 'building');
   const warning = "(./main.tex\nLaTeX Warning: Reference `new' on page 1 undefined on input line 3.\n)";
   await bridge.evaluate(({ replacement, result }) => jobs.get(replacement).finish(result), { replacement, result: { ...success, log: warning } });
@@ -558,6 +567,7 @@ try {
   await Promise.all([page.waitForEvent('load'), reset.click()]);
   await expect(input).toBeVisible();
   await expect(git).toHaveCount(0);
+  await expect(page.locator('.compile-button[data-downloading="true"]')).toHaveCount(0);
   await expect(page.locator('.manuscript-note[role="status"]')).toHaveCount(0);
   await expect(page.locator('.pdf-view .textLayer').first()).toContainText('Papilot brings');
   await page.locator('.sidebar').getByRole('button', { name: /^Version Management/ }).click();
@@ -570,11 +580,12 @@ try {
   const source = page.locator('.source-panel .cm-content');
   await expect(source).toContainText('Papilot brings');
   await page.locator('.compile-button').click();
-  await expect(page.locator('.manuscript-note[role="status"]')).toContainText('42%');
+  await expect(page.locator('.compile-button')).toContainText('42%');
   await source.press('ControlOrMeta+Home');
   await page.keyboard.insertText('% Unsaved draft');
   await Promise.all([page.waitForEvent('load'), reset.click()]);
   await expect(page.locator('.pdf-view .textLayer').first()).toContainText('Papilot brings');
+  await expect(page.locator('.compile-button[data-downloading="true"]')).toHaveCount(0);
   await expect(page.locator('.manuscript-note[role="status"]')).toHaveCount(0);
   assert.deepEqual(await page.evaluate(() => Object.keys(localStorage).filter(key => key.startsWith('playground:papilot:source-draft:playground-paper:'))), []);
   await page.setViewportSize({ width: 390, height: 844 });
@@ -613,7 +624,7 @@ try {
     await mockCompiler(tab);
     await tab.goto(origin + '/demo');
     await tab.locator('.compile-button').click();
-    await expect(tab.locator('.manuscript-note[role="status"]')).toContainText('42%');
+    await expect(tab.locator('.compile-button')).toContainText('42%');
     await tab.frame({ url: compilerUrl }).evaluate(pdf => jobs.get(request.id).finish({ pdf, log: 'Success' }), pdf);
     await expect(tab.locator('.compile-button')).toHaveAttribute('data-state', 'ready');
     await expect(tab.locator('.pdf-view .textLayer').first()).toContainText('Mark the PDF.');

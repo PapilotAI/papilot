@@ -70,7 +70,7 @@ export function createPlaygroundData(storage: Store, version: string, pdfKey: st
     notify();
   }
   async function compile() {
-    const id = uuid(), startedAt = now();
+    const id = uuid();
     const next: ManuscriptBuild = { status: 'building', current: false, document: 'main.tex', key: build.key, pages: build.pages, builtAt: build.builtAt, tree: tree(local.repository) };
     build = next;
     notify();
@@ -84,10 +84,7 @@ export function createPlaygroundData(storage: Store, version: string, pdfKey: st
     }
     try {
       compiler ??= makeCompiler();
-      const result = await compiler.compile(id, { ...local.repository.working }, ({ phase, percent }) => {
-        next.progress = { step: 'tex', pass: 0, pages: 0, total: null, startedAt, phase, percent };
-        notify();
-      });
+      const result = await compiler.compile(id, { ...local.repository.working });
       if (!result || !stillCurrent()) return;
       const { document, log, error } = result;
       setBuildLog(log);

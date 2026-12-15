@@ -634,7 +634,7 @@ export interface ManuscriptBuild { status: 'building' | 'ready' | 'failed'; key?
   /** In the demo, Git can change the working tree without starting a build. */
   workingTree?: string;
   /** The working tree this build compiles or compiled, failed or not. */
-  tree?: string; problems?: BuildProblemCounts; progress?: BuildProgress & { phase?: 'init' | 'download' | 'compile'; percent?: number };
+  tree?: string; problems?: BuildProblemCounts; progress?: BuildProgress;
   /** The root document whose PDF `key` is. */
   document?: string }
 // What the last finished build reported. Errors can accompany a usable PDF; warnings are

@@ -3,10 +3,11 @@ import { bytesToHex } from '@noble/hashes/utils.js';
 import type { BaseCanvasFactory } from 'pdfjs-dist/types/src/display/canvas_factory';
 import type { Annotation } from '../../shared.ts';
 import { mergeLines, type Rect } from '../note-geometry.ts';
+import { setDemoDownloadProgress } from '../playground-mode.ts';
 import { parseSyncTeX } from './synctex.ts';
 
 interface Result { type: 'result'; id: string; success: boolean; pdf?: ArrayBuffer; synctex?: ArrayBuffer; log: string; error?: string }
-interface Progress { type: 'progress'; id: string; phase: 'init' | 'download' | 'compile'; percent?: number }
+interface Progress { type: 'progress'; id: string; phase: 'init' | 'download' | 'compile' | 'ready'; percent?: number }
 type Message = { type: 'ready' } | Progress | Result;
 declare global { interface Window { __papilotDemoCompilerUrl?: string } }
 
@@ -137,7 +138,7 @@ export function createCompiler() {
   frame.title = 'LaTeX compiler';
   frame.hidden = true;
   frame.src = url.href;
-  let active: { id: string; progress: (message: Progress) => void; finish: (result?: Result) => void } | undefined;
+  let active: { id: string; finish: (result?: Result) => void } | undefined;
   let ready!: () => void;
   const loaded = new Promise<void>((resolve, reject) => {
     const timer = setTimeout(() => reject(new Error('The LaTeX compiler did not load.')), 30000);
@@ -146,9 +147,12 @@ export function createCompiler() {
   function receive({ source, origin, data }: MessageEvent<Message>) {
     if (source !== frame.contentWindow || origin === 'null' || origin !== url.origin || !data) return;
     if (data.type === 'ready') ready();
-    else if (active && data.id === active.id) {
-      if (data.type === 'progress') active.progress(data);
-      if (data.type === 'result') active.finish(data);
+    else if (data.type === 'progress' && (data.id === 'warmup' || (active && data.id === active.id))) {
+      if (data.phase === 'init' || data.phase === 'download') setDemoDownloadProgress({ phase: data.phase, percent: data.percent });
+      else setDemoDownloadProgress(null);
+    } else if (data.type === 'result' && active && data.id === active.id) {
+      setDemoDownloadProgress(null);
+      active.finish(data);
     }
   }
   window.addEventListener('message', receive);
@@ -156,6 +160,7 @@ export function createCompiler() {
   const send = (message: unknown) => frame.contentWindow!.postMessage(message, url.origin);
   function cancel() {
     if (!active) return;
+    setDemoDownloadProgress(null);
     send({ type: 'cancel', id: active.id });
     active.finish();
     active = undefined;
@@ -164,9 +169,9 @@ export function createCompiler() {
   const assets = Promise.all(inputs.map(async name => ({
     path: 'assets/' + name, content: await (await paperAsset(name)).arrayBuffer(),
   })));
-  async function compile(id: string, files: Record<string, string>, progress: (message: Progress) => void) {
+  async function compile(id: string, files: Record<string, string>) {
     cancel();
-    const result = new Promise<Result | undefined>(finish => { active = { id, progress, finish }; });
+    const result = new Promise<Result | undefined>(finish => { active = { id, finish }; });
     const [images] = await Promise.all([assets, loaded]);
     if (active?.id !== id) return;
     const { 'main.tex': input, ...other } = files;
@@ -189,6 +194,7 @@ export function createCompiler() {
   }
   function dispose() {
     disposed = true;
+    setDemoDownloadProgress(null);
     cancel();
     ready();
     frame.remove();
