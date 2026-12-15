@@ -20,6 +20,7 @@ test('explicit documents compile independently without changing the standalone s
   fs.writeFileSync(path.join(root, 'main.tex'), '\\documentclass{article}\n\\input{body}\n');
   fs.writeFileSync(path.join(root, 'body.tex'), '\\begin{document}\nOriginal paper.\n\\end{document}\n');
   fs.writeFileSync(path.join(root, 'slides/main.tex'), '\\documentclass{article}\n\\begin{document}\nSeparate slides.\\undefinedcommand\n\\end{document}\n');
+  fs.writeFileSync(path.join(root, 'README.md'), '# Notes\n');
   const git = (...args: string[]) => execFileSync('git', args, { cwd: root, encoding: 'utf8' }).trim();
   git('init', '-q'); git('add', '.'); git('-c', 'user.name=Test', '-c', 'user.email=test@localhost', 'commit', '-qm', 'Initial');
   writeSettings(root, { main: 'main.tex', engine: 'pdflatex', halt_on_error: false });
@@ -37,6 +38,7 @@ test('explicit documents compile independently without changing the standalone s
     const listing = await api(base + '/files');
     assert.equal(listing.document, 'main.tex');
     assert.deepEqual(listing.files.filter((file: { root?: boolean }) => file.root).map((file: { path: string }) => file.path), ['main.tex', 'slides/main.tex']);
+    assert.deepEqual(listing.files.filter((file: { compilable?: boolean }) => file.compilable).map((file: { path: string }) => file.path), ['body.tex']);
     const settle = async (main?: string) => {
       for (let attempt = 0; attempt < 800; attempt++) {
         const state = await api<Manuscript>(document(main));
@@ -97,7 +99,7 @@ test('explicit documents compile independently without changing the standalone s
     await Promise.all([settle('main.tex'), settle('slides/main.tex')]);
     assert.deepEqual(readSettings(root), settings);
     assert.equal(git('rev-parse', 'HEAD'), head); assert.equal(git('diff', '--cached', '--name-only'), '');
-    for (const file of ['body.tex', '../outside.tex']) {
+    for (const file of ['README.md', '../outside.tex']) {
       const invalid = await app.inject({ url: document(file), headers: { host: 'localhost:7274' } });
       assert.equal(invalid.statusCode, 400, file);
     }

@@ -542,7 +542,7 @@ test('checkDocument and noteDocumentFilter support compiled/current Markdown doc
 
     // 1. Current Markdown document passes checkDocument; unrelated README.md is still rejected.
     assert.equal(await checkDocument(root, 'essay.md'), 'essay.md');
-    await assert.rejects(() => checkDocument(root, 'README.md'), /Choose a Typst file/);
+    await assert.rejects(() => checkDocument(root, 'README.md'), /Choose a TeX or Typst file/);
 
     // 2. While essay.md is current, notes belonging to essay.md do not leak into a query for main.tex.
     const filterOnTexWhileMdCurrent = await noteDocumentFilter(root, 'main.tex');

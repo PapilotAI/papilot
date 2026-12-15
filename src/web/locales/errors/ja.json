@@ -43,7 +43,7 @@
   "Choose Zotero's data directory, the folder with zotero.sqlite and storage.": "Zotero のデータディレクトリ（zotero.sqlite と storage を含むフォルダー）を選択してください。",
   "Choose a Markdown file.": "Markdownファイルを選択してください。",
   "Choose a Pi provider and model.": "Pi のプロバイダーとモデルを選択してください。",
-  "Choose a Typst file, or a TeX file with \\documentclass and \\begin{document}.": "Typstファイル、または \\documentclass と \\begin{document} を含むTeXファイルを選択してください。",
+  "Choose a TeX or Typst file inside this repository.": "このリポジトリ内の TeX または Typst ファイルを選択してください。",
   "Choose a browser.": "ブラウザーを選択してください。",
   "Choose a citation to forget.": "除外する引用を選択してください。",
   "Choose a file with a valid name.": "有効な名前のファイルを選択してください。",

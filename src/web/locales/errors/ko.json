@@ -43,7 +43,7 @@
   "Choose Zotero's data directory, the folder with zotero.sqlite and storage.": "zotero.sqlite와 storage가 포함된 Zotero 데이터 디렉터리를 선택하세요.",
   "Choose a Markdown file.": "Markdown 파일을 선택하세요.",
   "Choose a Pi provider and model.": "Pi 공급자와 모델을 선택하세요.",
-  "Choose a Typst file, or a TeX file with \\documentclass and \\begin{document}.": "Typst 파일 또는 \\documentclass 및 \\begin{document}가 포함된 TeX 파일을 선택하세요.",
+  "Choose a TeX or Typst file inside this repository.": "이 저장소 내의 TeX 또는 Typst 파일을 선택하세요.",
   "Choose a browser.": "브라우저를 선택해 주세요.",
   "Choose a citation to forget.": "기억을 해제할 인용을 선택하세요.",
   "Choose a file with a valid name.": "유효한 이름의 파일을 선택하세요.",

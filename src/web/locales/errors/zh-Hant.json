@@ -43,7 +43,7 @@
   "Choose Zotero's data directory, the folder with zotero.sqlite and storage.": "請選擇 Zotero 的資料目錄，即包含 zotero.sqlite 與 storage 的資料夾。",
   "Choose a Markdown file.": "請選擇 Markdown 檔案。",
   "Choose a Pi provider and model.": "請選擇 Pi 的模型供應商和模型。",
-  "Choose a Typst file, or a TeX file with \\documentclass and \\begin{document}.": "請選擇 Typst 檔案，或包含 \\documentclass 與 \\begin{document} 的 TeX 檔案。",
+  "Choose a TeX or Typst file inside this repository.": "請選擇此儲存庫內的 TeX 或 Typst 檔案。",
   "Choose a browser.": "請選擇瀏覽器。",
   "Choose a citation to forget.": "請選擇要忽略的文獻引用。",
   "Choose a file with a valid name.": "請選擇名稱有效的檔案。",

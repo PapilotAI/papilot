@@ -22,8 +22,9 @@ class InertAgent extends EventEmitter { ready = false; close() {} }
 const root = path.join(temp, 'paper');
 const git = (...args) => execFileSync('git', args, { cwd: root, stdio: ['ignore', 'pipe', 'pipe'] }).toString().trim();
 const write = (file, text) => { fs.mkdirSync(path.dirname(path.join(root, file)), { recursive: true }); fs.writeFileSync(path.join(root, file), text); };
-// A thesis, its chapter, and a response letter beside it in one repository.
-write('thesis/main.tex', '\\documentclass{article}\n\\begin{document}\n\\input{sections/intro}\n\\end{document}\n');
+// A thesis, its wrapper entry file, a chapter, and a response letter beside it in one repository.
+write('thesis/main.tex', '\\documentclass{article}\n\\begin{document}\n\\ifdefined\\printmode Print edition. \\fi\\input{sections/intro}\n\\end{document}\n');
+write('thesis/print.tex', '\\def\\printmode{1}\n\\input{main}\n');
 write('thesis/sections/intro.tex', 'Pelicans glide over the water.\n');
 write('letter/response.tex', '\\documentclass{article}\n\\begin{document}\nWe thank the reviewers.\n\\end{document}\n');
 write('figures/plot.png', Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==', 'base64'));
@@ -184,7 +185,32 @@ try {
   await menu.click();
   await expect(files.getByRole('button', { name: 'intro.tex', exact: true })).toHaveAttribute('aria-current', 'true');
   await expect(files.getByRole('button', { name: 'intro.tex', exact: true })).toBeFocused();
+  // A non-root TeX file hides its compile button at rest and reveals it on hover/focus.
+  const introRow = row('intro.tex'), introPlay = introRow.getByRole('button', { name: 'Compile intro.tex', exact: true });
+  await expect.poll(() => introPlay.evaluate(button => getComputedStyle(button).opacity)).toBe('1');
+  await files.getByRole('button', { name: 'main.tex', exact: true }).focus();
+  await expect.poll(() => introPlay.evaluate(button => getComputedStyle(button).opacity)).toBe('0');
+  await introRow.hover();
+  await expect.poll(() => introPlay.evaluate(button => getComputedStyle(button).opacity)).toBe('1');
+  await shot('hover-tex');
+  // A wrapper TeX file (\input{main}) is recognized as a root document with an always-visible compile button.
+  const printPlay = files.getByRole('button', { name: 'Compile print.tex', exact: true });
+  await expect(printPlay).toBeVisible();
+  expect(await printPlay.evaluate(button => getComputedStyle(button).opacity)).toBe('1');
+  await files.getByRole('button', { name: 'intro.tex', exact: true }).focus();
   await shot('open');
+
+  // Compile the wrapper entry file and verify the built PDF reflects its macro definition.
+  await printPlay.click();
+  await expect(word('Print')).toBeVisible({ timeout: 60000 });
+  await expect(menu).toHaveAttribute('aria-label', 'Files · print.tex');
+  await menu.click();
+  await expect(row('print.tex').getByRole('img', { name: 'Compiled document' })).toBeVisible();
+  await files.getByRole('button', { name: 'Compile main.tex', exact: true }).click();
+  await expect(word('Pelicans')).toBeVisible({ timeout: 60000 });
+  await expect(word('Print')).toHaveCount(0);
+  await expect(menu).toHaveAttribute('aria-label', 'Files · main.tex');
+  await menu.click();
 
   // The letter compiles instead of the thesis, from its row.
   await files.getByRole('button', { name: 'letter', exact: true }).click();
@@ -239,9 +265,9 @@ try {
   await expect.poll(async () => (await api('/projects/paper/manuscript')).annotations.map(note => note.comment)).toEqual(['Thesis note']);
   await expect.poll(() => store.annotations('paper')[0].document).toBe('thesis/thesis.tex');
   git('mv', 'thesis/thesis.tex', 'thesis/main.tex');
-  // Only root documents compile.
-  await assert.rejects(api('/projects/paper/document', { main: 'thesis/sections/intro.tex' }), /documentclass/);
-  await assert.rejects(api('/projects/paper/document', { main: '../outside.tex' }), /documentclass/);
+  // Non-document files and paths outside the repository still cannot compile.
+  await assert.rejects(api('/projects/paper/document', { main: 'figures/plot.png' }), /TeX or Typst/);
+  await assert.rejects(api('/projects/paper/document', { main: '../outside.tex' }), /TeX or Typst/);
   // Settings edited by hand to name the letter while the thesis PDF shows:
   // choosing the thesis puts it back in the settings.
   await api('/projects/paper/manuscript', {});

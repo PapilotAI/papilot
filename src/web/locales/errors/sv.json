@@ -43,7 +43,7 @@
   "Choose Zotero's data directory, the folder with zotero.sqlite and storage.": "Välj Zoteros datakatalog, mappen som innehåller zotero.sqlite och storage.",
   "Choose a Markdown file.": "Välj en Markdown-fil.",
   "Choose a Pi provider and model.": "Välj en leverantör och modell för Pi.",
-  "Choose a Typst file, or a TeX file with \\documentclass and \\begin{document}.": "Välj en Typst-fil eller en TeX-fil med \\documentclass och \\begin{document}.",
+  "Choose a TeX or Typst file inside this repository.": "Välj en TeX- eller Typst-fil i detta arkiv.",
   "Choose a browser.": "Välj en webbläsare.",
   "Choose a citation to forget.": "Välj en referens att glömma.",
   "Choose a file with a valid name.": "Välj en fil med ett giltigt namn.",

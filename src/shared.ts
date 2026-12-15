@@ -726,9 +726,10 @@ export const isTaskReviewNote = (note: Annotation) => Boolean(note.aiReview && !
 export interface NoteSection { id: string; title: string; level: number; notes: string[] }
 /** Normalized gutter and full-width bands on a page with two columns. */
 export interface PageReadingLayout { gutter: number; spanning: [number, number][] }
-// The repository's files, as Git sees them, with the TeX files that are root
-// documents, and the one the paper compiles (null when none is chosen yet).
-export interface RepositoryFile { path: string; root?: true }
+// The repository's files, as Git sees them, with recognized root documents,
+// other compilable TeX/Typst files, and the one the paper compiles (null when
+// none is chosen yet).
+export interface RepositoryFile { path: string; root?: true; compilable?: true }
 export interface RepositoryFiles { document: string | null; files: RepositoryFile[]; folders?: string[] }
 /** A display-only position; the task's original annotation stays unchanged. */
 export interface InFlightMark { note: Annotation; taskId: string; title: string; status: TaskStatus; ready?: true }
