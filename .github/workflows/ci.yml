@@ -366,6 +366,9 @@ jobs:
       - name: skills
         if: ${{ !cancelled() }}
         run: node --import tsx scripts/check-skills.mjs
+      - name: input-history
+        if: ${{ !cancelled() }}
+        run: node scripts/check-input-history.mjs
       - name: source-edit
         if: ${{ !cancelled() }}
         run: node --import tsx scripts/check-source-edit.mjs

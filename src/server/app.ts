@@ -33,6 +33,7 @@ import type { Library } from './library.ts';
 import { plain } from '../../engine/src/core/verify.ts';
 import { type Manuscripts, gitAbortMerge, gitCommit, gitDiff, gitDiscard, gitFinishMerge, gitIgnore, gitRemote, gitStage, gitStatus, gitSync } from './manuscript.ts';
 import { gitHistory, gitVersion, gitVersionDiff, gitRestoreVersion, versionHash } from './git-history.ts';
+import { ServerInputHistory } from './input-history.ts';
 import { locateSource, placeCompiledSource, placeSource, readFile, saveSource } from './manuscript-source.ts';
 import { compileTypstPreview } from './typst-preview.ts';
 import { captureAnchor, resolveAnchors, isSourceAnchor } from './manuscript-anchors.ts';
@@ -75,6 +76,7 @@ import { isConnectTunnelRequest } from './security.ts';
 const importsByWorkspace = new WeakMap<Workspace, PaperImports>();
 const overleafByWorkspace = new WeakMap<Workspace, OverleafService>();
 const creationsByWorkspace = new WeakMap<Workspace, PaperCreations>();
+const inputHistoryByStore = new WeakMap<Store, ServerInputHistory>();
 function commitMessageLanguage(value: unknown): CommitMessageLanguage {
   if (value === undefined) return 'auto';
   if (!isCommitMessageLanguage(value)) throw new Error('Choose a supported commit message language.');
@@ -226,6 +228,8 @@ export interface AppOptions {
 export async function buildApp(options: AppOptions) {
   const { listener, store, workspace, manuscripts, serialGit } = options, connectReview = options.connectReview || reviewClient;
   const changes = options.changes || new Changes(fs.mkdtempSync(path.join(os.tmpdir(), 'papilot-changes-')));
+  let inputHistory = inputHistoryByStore.get(store);
+  if (!inputHistory) { inputHistory = new ServerInputHistory(store.file); inputHistoryByStore.set(store, inputHistory); }
   const diagnostics = options.diagnostics || new Diagnostics();
   let imports = importsByWorkspace.get(workspace);
   if (!imports) { imports = new PaperImports(manuscripts, DATA, root => Boolean(workspace.projectByPath(root))); importsByWorkspace.set(workspace, imports); }
@@ -594,6 +598,7 @@ export async function buildApp(options: AppOptions) {
     } : undefined;
     const body = JSON.stringify({
       ...workspace.snapshot(),
+      inputHistory: inputHistory.entries(),
       ...(options.singlePaper ? { singlePaper: true as const } : {}),
       ...(host ? { host } : {}),
       ...(connectState ? { connect: connectState } : {}),
@@ -1106,7 +1111,10 @@ export async function buildApp(options: AppOptions) {
       }
     }
     const document = b.document === undefined ? undefined : await checkDocument(store.project(projectId).path, b.document);
-    return workspace.createTask({ id, projectId, document, noteContexts, ...(reviewing ? { prepareReview: (worktree: string, document?: string) => manuscripts.captureReview(store.project(projectId).path, worktree, id, document) } : {}), title: string(b.title, 'Task title', 120), permissions: b.permissions, instructions: skill || annotations?.length || attachments.length ? optional(b.instructions, 'Instructions') : string(b.instructions, 'Instructions'), skill, annotations, groupInstructions, attachments, agent: agent(b.agent), model: typeof b.model === 'string' ? b.model : undefined, effort: effort(b.effort), serviceTier: b.serviceTier === undefined ? undefined : string(b.serviceTier, 'Service tier', 64) });
+    const instructions = skill || annotations?.length || attachments.length ? optional(b.instructions, 'Instructions') : string(b.instructions, 'Instructions');
+    const created = await workspace.createTask({ id, projectId, document, noteContexts, ...(reviewing ? { prepareReview: (worktree: string, document?: string) => manuscripts.captureReview(store.project(projectId).path, worktree, id, document) } : {}), title: string(b.title, 'Task title', 120), permissions: b.permissions, instructions, skill, annotations, groupInstructions, attachments, agent: agent(b.agent), model: typeof b.model === 'string' ? b.model : undefined, effort: effort(b.effort), serviceTier: b.serviceTier === undefined ? undefined : string(b.serviceTier, 'Service tier', 64) });
+    if (instructions.trim()) inputHistory.record(instructions);
+    return created;
   });
   // Retry for a task whose preparation failed; it answers at once as well.
   app.post<{ Params: { id: string } }>('/api/tasks/:id/prepare', task, request => workspace.retryTask(request.params.id));
@@ -1456,7 +1464,11 @@ export async function buildApp(options: AppOptions) {
       }, Infinity);
       reviewNotes = pages.notes; attachments.push(...pages.attachments);
     }
-    return workspace.enqueue(task.id, text, string(b.requestKey, 'Request ID', 100), true, { skill, feedback, reviewNotes, attachments, returnedNotes });
+    const requestKey = string(b.requestKey, 'Request ID', 100);
+    const existingRun = Boolean(store.runByKey(requestKey));
+    const result = await workspace.enqueue(task.id, text, requestKey, true, { skill, feedback, reviewNotes, attachments, returnedNotes });
+    if (!existingRun && !feedback && text.trim()) inputHistory.record(text);
+    return result;
   });
   app.get<{ Params: { id: string } }>('/api/tasks/:id/manual-prompt', task, request => workspace.manualPrompt(request.params.id));
   app.post<{ Params: { id: string } }>('/api/tasks/:id/manual-github-sync', task, request => {
