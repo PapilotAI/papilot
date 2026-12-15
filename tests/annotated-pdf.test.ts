@@ -138,6 +138,23 @@ test('cropped pages grow to the displayed right at every rotation and keep the m
   }
 });
 
+test('notes stay on their own page when pages share a Contents array and Resources dictionary', async t => {
+  const source = await PDFDocument.create(), ctx = source.context;
+  const page0 = source.addPage([400, 400]), page1 = source.addPage([400, 400]);
+  const sharedResources = ctx.register(ctx.obj({ Font: { F1: { Type: 'Font', Subtype: 'Type1', BaseFont: 'Helvetica' } } }));
+  const sharedContents = ctx.register(ctx.obj([ctx.register(ctx.stream('BT /F1 12 Tf 40 300 Td (Shared body) Tj ET'))]));
+  for (const page of [page0, page1]) {
+    page.node.set(PDFName.of('Resources'), sharedResources);
+    page.node.set(PDFName.of('Contents'), sharedContents);
+  }
+  const bytes = await annotatePdf(await source.save(), [{ page: 0, rect: [0.1, 0.2, 0.4, 0.3], comment: 'Only on first page' }]);
+  const output = new PdfDocument(bytes);
+  t.after(() => output.close());
+  assert.match(text(output, 0), /Only on first page/);
+  assert.doesNotMatch(text(output, 1), /Only on first page/);
+  assert.match(text(output, 1), /Shared body/);
+});
+
 test('a PDF without notes is returned as it is', async () => {
   assert.equal(await annotatePdf(input, []), input);
   assert.equal(await annotatePdf(input, [{ page: 999, rect: [0, 0, 1, 1], comment: 'gone' }]), input);

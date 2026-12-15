@@ -87,7 +87,7 @@ interface Glyph extends Character {
   space: boolean;
 }
 
-function readGlyphs(text: number, matrix: Matrix) {
+function readGlyphs(text: number, matrix: Matrix, scales: Map<number, number>) {
   const runs = new Map<number, Glyph[]>();
   let space = false;
   buffer(32, (p) => {
@@ -116,7 +116,7 @@ function readGlyphs(text: number, matrix: Matrix) {
         matrix,
         Array.from(new Float32Array(view(p).buffer, p, 4)) as Rect,
       );
-      const size = pdf.FPDFText_GetFontSize(text, i);
+      const size = pdf.FPDFText_GetFontSize(text, i) * (scales.get(id) ?? 1);
       if (!runs.has(id)) runs.set(id, []);
       const run = runs.get(id)!,
         last = run.at(-1);
@@ -171,12 +171,17 @@ function extract(
   page: number,
   objects: PageObject[],
   matrix: Matrix,
+  bounds: Rect,
 ) {
+  const scales = new Map<number, number>();
+  for (const object of objects)
+    if (object.type === TEXT)
+      scales.set(object.id, Math.hypot(object.matrix[2], object.matrix[3]) || 1);
   const text = pdf.FPDFText_LoadPage(page);
   if (!text) throw new Error("PDFium could not load page text");
   let runs;
   try {
-    runs = readGlyphs(text, matrix);
+    runs = readGlyphs(text, matrix, scales);
   } finally {
     pdf.FPDFText_ClosePage(text);
   }
@@ -187,11 +192,12 @@ function extract(
   for (const object of objects) {
     if (object.type !== TEXT) continue;
     const { id, rect, matrix: m } = object;
-    const run = runs.get(id) ?? [];
+    const run = (runs.get(id) ?? []).filter((c) => intersects(c.rect, bounds));
     // Some fonts paint a symbol encoded as a space. PDFium can drop the
     // entire object from the text page. Preserve its physical position.
     if (
       !run.some((c) => c.text.trim()) &&
+      intersects(rect, bounds) &&
       rect[2] > rect[0] &&
       rect[3] > rect[1] &&
       pdf.FPDFTextObj_GetTextRenderMode(id) !== 3
@@ -316,8 +322,13 @@ export class PdfPage {
     ];
     this.matrix = pageMatrix(handle);
   }
-  pagePoint(x: number, y: number) {
-    return point(this.matrix, x, y);
+  destPoint(pdfX: number | null, pdfY: number | null) {
+    const [dx, dy] = point(this.matrix, pdfX ?? 0, pdfY ?? 0);
+    const swapped = this.matrix[0] === 0;
+    return {
+      x: (swapped ? pdfY : pdfX) !== null ? dx : 0,
+      y: (swapped ? pdfX : pdfY) !== null ? dy : 0,
+    };
   }
   get objects() {
     return (this.items ??= pageObjects(this.handle, this.bounds, this.matrix));
@@ -328,6 +339,7 @@ export class PdfPage {
       this.handle,
       this.objects,
       this.matrix,
+      this.bounds,
     ));
   }
   get lines() {
@@ -685,27 +697,23 @@ export class PdfDocument {
         ),
         v = view(p);
       if (xyz) {
-        const [x, y] = pos.pagePoint(
-          v.getFloat32(12, true),
-          v.getFloat32(16, true),
-        );
         return {
           page,
-          x: v.getInt32(0, true) ? x : 0,
-          y: v.getInt32(4, true) ? y : 0,
+          ...pos.destPoint(
+            v.getInt32(0, true) ? v.getFloat32(12, true) : null,
+            v.getInt32(4, true) ? v.getFloat32(16, true) : null,
+          ),
         };
       }
       const mode = pdf.FPDFDest_GetView(dest, p, p + 4),
         coords = new Float32Array(heap.HEAPU8.buffer, p + 4, 4);
       // FitH/FitBH, FitV/FitBV and FitR supply the top or left separately.
       if (mode === 3 || mode === 7)
-        return { page, x: 0, y: pos.pagePoint(0, coords[0])[1] };
+        return { page, ...pos.destPoint(null, coords[0]) };
       if (mode === 4 || mode === 8)
-        return { page, x: pos.pagePoint(coords[0], 0)[0], y: 0 };
-      if (mode === 5) {
-        const [x, y] = pos.pagePoint(coords[0], coords[3]);
-        return { page, x, y };
-      }
+        return { page, ...pos.destPoint(coords[0], null) };
+      if (mode === 5)
+        return { page, ...pos.destPoint(coords[0], coords[3]) };
       return { page, x: 0, y: 0 };
     });
   }

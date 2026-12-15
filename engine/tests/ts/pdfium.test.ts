@@ -215,3 +215,65 @@ it("places named bookmarks and text in the rotated crop box", async () => {
   const rect = printed.search("Testing")[0];
   expect(printed.raster(rect, 2, true).pixels.some((v) => v < 100)).toBe(true);
 });
+
+it("detects blend-mode changes between overlapping matched shapes", () => {
+  const scene = (mode: string) =>
+    pdf(
+      "0 0 1 rg 40 40 120 120 re f /BM gs 1 0 0 rg 80 80 120 120 re f",
+      () => ({ ExtGState: { BM: { Type: "ExtGState", BM: mode } } }),
+    );
+  expect(paintChanges(scene("Normal"), scene("Multiply"))).toHaveLength(1);
+  expect(paintChanges(scene("Normal"), scene("Normal"))).toEqual([]);
+});
+
+it("uses effective scaled font size for matrix-scaled text", () => {
+  const doc = pdf(
+    "BT /F 1 Tf 12 0 0 12 30 210 Tm (test here) Tj ET\n" +
+      "q 12 0 0 12 30 150 cm BT /F 1 Tf (ctm scaled) Tj ET Q",
+  );
+  const lines = doc.page(0).lines.map((line) => line.text);
+  expect(lines).toEqual(["test here", "ctm scaled"]);
+});
+
+it("excludes text wholly outside the displayed CropBox", async () => {
+  const make = async (hidden: string) => {
+    const source = await PDFDocument.create(),
+      page = source.addPage([300, 300]);
+    page.setCropBox(50, 50, 200, 200);
+    page.drawText("Visible", { x: 80, y: 150, size: 12 });
+    page.drawText(hidden, { x: 80, y: 265, size: 12 });
+    const doc = new PdfDocument(await source.save());
+    documents.push(doc);
+    return doc;
+  };
+  const a = await make("Hidden A"),
+    b = await make("Hidden B");
+  expect(a.page(0).text()).toBe("Visible");
+  expect(b.page(0).text()).toBe("Visible");
+});
+
+it("transforms rotated bookmark destinations when one coordinate is omitted", async () => {
+  const source = await PDFDocument.create(),
+    page = source.addPage([310, 420]),
+    ctx = source.context;
+  page.setCropBox(10, 20, 300, 400);
+  page.setRotation(degrees(90));
+  const xyz = ctx.register(ctx.obj([page.ref, "XYZ", 40, null, null])),
+    fith = ctx.register(ctx.obj([page.ref, "FitH", 250])),
+    second = ctx.register(ctx.obj({ Title: PDFString.of("FitH"), Dest: fith })),
+    first = ctx.register(
+      ctx.obj({ Title: PDFString.of("XYZ"), Dest: xyz, Next: second }),
+    );
+  source.catalog.set(
+    PDFName.of("Outlines"),
+    ctx.obj({ Count: 2, First: first, Last: second }),
+  );
+  const doc = new PdfDocument(await source.save());
+  documents.push(doc);
+  expect(doc.outline.map((entry) => ({ title: entry.title, y: entry.y }))).toEqual([
+    { title: "XYZ", y: 30 },
+    { title: "FitH", y: 0 },
+  ]);
+  expect(doc.destination(doc.outline[0].uri)).toEqual({ page: 0, x: 0, y: 30 });
+  expect(doc.destination(doc.outline[1].uri)).toEqual({ page: 0, x: 230, y: 0 });
+});

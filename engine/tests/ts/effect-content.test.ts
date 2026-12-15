@@ -1,6 +1,5 @@
-import { heap, pdf } from "../../src/render/pdfium.ts";
 import { pdfBytes } from "../pdf.ts";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, expect, it } from "vitest";
 import { PdfDocument } from "../../src/render/pdf.ts";
 import {
   allDifferences,
@@ -156,26 +155,37 @@ it("reports color and font changes independently of unchanged words and wrapping
   }
 });
 it("checks actual glyphs when distinct fonts report the same name", () => {
-  const old = build([["The statement remains readable."]]),
-    next = build(
-      [["The statement remains readable."]],
-      "0 0 0",
-      "Helvetica-Bold",
-    ),
-    name = vi
-      .spyOn(pdf, "FPDFFont_GetBaseFontName")
-      .mockImplementation((_font, ptr, size) => {
-        const shared = Buffer.from("SharedFont\0");
-        if (size >= shared.length) heap.HEAPU8.set(shared, ptr);
-        return shared.length;
-      });
-  try {
-    expect(
-      allDifferences(words(old), words(next)).some((e) => e.kind === "visual"),
-    ).toBe(true);
-  } finally {
-    name.mockRestore();
-  }
+  const sameNamedFont = (glyphProgram: string) => {
+    const document = new PdfDocument(
+      pdfBytes(["BT /F 16 Tf 40 500 Td (A) Tj ET"], [600, 600], "Helvetica", (ctx) => ({
+        Font: {
+          F: {
+            Type: "Font",
+            Subtype: "Type3",
+            Name: "SharedFont",
+            FontBBox: [0, 0, 700, 700],
+            FontMatrix: [0.001, 0, 0, 0.001, 0, 0],
+            CharProcs: { A: ctx.register(ctx.stream(`700 0 d0 ${glyphProgram}`)) },
+            Encoding: { Type: "Encoding", Differences: [65, "A"] },
+            FirstChar: 65,
+            LastChar: 65,
+            Widths: [700],
+            Resources: {},
+            ToUnicode: ctx.register(
+              ctx.stream("begincmap\n1 begincodespacerange\n<00> <FF>\nendcodespacerange\n1 beginbfchar\n<41> <0041>\nendbfchar\nendcmap"),
+            ),
+          },
+        },
+      })),
+    );
+    documents.push(document);
+    return { document } as Build;
+  };
+  const old = sameNamedFont("0 0 600 700 re f"),
+    next = sameNamedFont("0 0 250 700 re f");
+  expect(
+    allDifferences(words(old), words(next)).some((e) => e.kind === "visual"),
+  ).toBe(true);
 });
 it("does not report a font change when the visible ink is unchanged", () => {
   expect(

@@ -411,27 +411,27 @@ export function paintChanges(
       changedB.add(y);
       return;
     }
-    // Containment alone is not enough: a translucent foreground can pick
-    // up a different part of a non-uniform backdrop after moving.
-    if (
-      oldOverlap &&
-      newOverlap &&
-      (a[i].rect[0] - a[j].rect[0] !== b[x].rect[0] - b[y].rect[0] ||
-        a[i].rect[1] - a[j].rect[1] !== b[x].rect[1] - b[y].rect[1])
-    ) {
+    // Containment and isolated fingerprints are not enough: a translucent
+    // foreground can pick up a different part of a backdrop after moving,
+    // and a blend-mode change only shows where two objects overlap.
+    if (oldOverlap && newOverlap) {
       const oi = a[i].order > a[j].order ? i : j,
-        ni = paired.get(oi)!,
-        op = a[oi],
-        np = b[ni],
-        p = raster(left[op.page], op.rect),
-        q = raster(right[np.page], np.rect);
-      if (
-        p.width !== q.width ||
-        p.height !== q.height ||
-        p.pixels.some((v, k) => v !== q.pixels[k])
-      ) {
-        changedA.add(oi);
-        changedB.add(ni);
+        ni = paired.get(oi)!;
+      if (!changedA.has(oi) || !changedB.has(ni)) {
+        const rA = intersect(a[i].rect, a[j].rect),
+          rB = intersect(b[x].rect, b[y].rect);
+        if (rA[2] > rA[0] && rA[3] > rA[1] && rB[2] > rB[0] && rB[3] > rB[1]) {
+          const p = raster(left[a[oi].page], rA),
+            q = raster(right[b[ni].page], rB);
+          if (
+            p.width !== q.width ||
+            p.height !== q.height ||
+            p.pixels.some((v, k) => v !== q.pixels[k])
+          ) {
+            changedA.add(oi);
+            changedB.add(ni);
+          }
+        }
       }
     }
   };

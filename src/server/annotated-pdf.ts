@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import fontkit, { type Font } from '@pdf-lib/fontkit';
-import { drawObject, PDFDocument, PDFName, type PDFFont, type PDFPage } from 'pdf-lib';
+import { PDFArray, PDFDict, PDFDocument, PDFName, type PDFFont, type PDFObject, type PDFPage } from 'pdf-lib';
 import { GROUP_COLORS, canonicalGroup, type NoteGroup } from '../note-groups.ts';
 
 type Rect = [number, number, number, number];
@@ -362,10 +362,33 @@ export async function annotatePdf(input: Uint8Array, notes: ExportNote[]): Promi
   }));
   const draw = (page: PDFPage, canvas: Canvas, matrix: Matrix) => {
     const { w, h } = geometry(page);
-    const form = ctx.flateStream(canvas.toString(), {
+    const formRef = ctx.register(ctx.flateStream(canvas.toString(), {
       Type: 'XObject', Subtype: 'Form', BBox: [0, 0, w, h], Matrix: matrix, Resources: resources,
-    });
-    page.pushOperators(drawObject(page.node.newXObject('Notes', ctx.register(form))));
+    }));
+    const existingRes = page.node.Resources();
+    const pageRes = existingRes ? existingRes.clone(ctx) : ctx.obj({});
+    const existingXObj = pageRes.lookupMaybe(PDFName.of('XObject'), PDFDict);
+    const xObjects = existingXObj ? existingXObj.clone(ctx) : ctx.obj({});
+    let xName = 'PplNotes';
+    for (let i = 1; xObjects.has(PDFName.of(xName)); i++) xName = `PplNotes${i}`;
+    xObjects.set(PDFName.of(xName), formRef);
+    pageRes.set(PDFName.of('XObject'), xObjects);
+    page.node.set(PDFName.of('Resources'), pageRes);
+    const existingContents = page.node.get(PDFName.of('Contents'));
+    const streams: PDFObject[] = [];
+    if (existingContents) {
+      const resolved = ctx.lookup(existingContents);
+      if (resolved instanceof PDFArray) {
+        for (let i = 0; i < resolved.size(); i++) streams.push(resolved.get(i));
+      } else {
+        streams.push(existingContents);
+      }
+    }
+    const nextContents = ctx.obj([
+      ...(streams.length ? [ctx.register(ctx.stream('q\n')), ...streams, ctx.register(ctx.stream('\nQ\n'))] : []),
+      ctx.register(ctx.stream(`/${xName} Do\n`)),
+    ]);
+    page.node.set(PDFName.of('Contents'), nextContents);
   };
   for (const { index, canvas, toPdf, box: [x, y, right, top] } of drawn) {
     const page = pdf.getPage(index);
