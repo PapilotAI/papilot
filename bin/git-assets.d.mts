@@ -45,7 +45,10 @@ export function detectSystemGit(env?: NodeJS.ProcessEnv, platform?: NodeJS.Platf
 export function hasWorkingSystemGit(env?: NodeJS.ProcessEnv, platform?: NodeJS.Platform, options?: { probe?: GitProbe; dataDir?: string; skipDir?: string }): Promise<boolean>;
 export function readGitPreference(dataDir: string): 'auto' | 'managed';
 export function writeGitPreference(dataDir: string, source: 'auto' | 'managed'): void;
-export function removeManagedGit(dataDir: string): void;
+export function removeManagedGit(dataDir: string, options?: {
+  rename?: (oldPath: string, newPath: string) => void;
+  rm?: (targetPath: string, options?: { recursive?: boolean; force?: boolean; maxRetries?: number }) => void;
+}): void;
 export function installedManagedGitDir(dataDir: string, platform?: NodeJS.Platform, version?: string): string | null;
 export function withManagedGit(env: NodeJS.ProcessEnv, dataDir: string, options?: {
   platform?: NodeJS.Platform;

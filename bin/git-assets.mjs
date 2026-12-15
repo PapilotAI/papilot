@@ -327,17 +327,31 @@ export function writeGitPreference(dataDir, source) {
   }
 }
 
-export function removeManagedGit(dataDir) {
+function sweepQuarantinedGitDirs(parentDir, rm = fs.rmSync) {
+  try {
+    for (const entry of fs.readdirSync(parentDir)) {
+      if (!entry.startsWith('.git-removing-')) continue;
+      rm(path.join(parentDir, entry), { recursive: true, force: true });
+    }
+  } catch { /* best-effort cleanup */ }
+}
+
+export function removeManagedGit(dataDir, options = {}) {
   if (!dataDir) return;
   const rootDir = managedGitRoot(dataDir);
   if (!fs.existsSync(rootDir)) return;
-  // Remove installed binaries and caches first so a Windows file lock fails
-  // before deleting preference.json.
-  for (const entry of fs.readdirSync(rootDir)) {
-    if (entry === 'preference.json') continue;
-    fs.rmSync(path.join(rootDir, entry), { recursive: true, force: true, maxRetries: 5 });
-  }
-  fs.rmSync(rootDir, { recursive: true, force: true, maxRetries: 5 });
+  const rename = options.rename ?? fs.renameSync;
+  const rm = options.rm ?? fs.rmSync;
+  // Atomically quarantine the installation root before deleting files so a
+  // locked file (e.g. on Windows) fails without partially deleting an active
+  // installation.
+  const parentDir = path.dirname(rootDir);
+  const quarantineDir = path.join(parentDir, `.git-removing-${randomUUID()}`);
+  rename(rootDir, quarantineDir);
+  try {
+    rm(quarantineDir, { recursive: true, force: true, maxRetries: 5 });
+  } catch { /* best-effort cleanup; active installation path is already removed */ }
+  sweepQuarantinedGitDirs(parentDir, rm);
 }
 
 export function installedManagedGitDir(dataDir, platform = process.platform, version = MANAGED_GIT_VERSION) {
@@ -710,6 +724,7 @@ export async function installManagedGit(options) {
       }
     }
   } catch { /* best-effort cleanup */ }
+  sweepQuarantinedGitDirs(path.dirname(rootDir));
 
   return {
     directory: targetDir,

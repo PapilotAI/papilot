@@ -15,7 +15,9 @@ import {
   managedGitBinary,
   managedGitDir,
   managedGitEnvironment,
+  managedGitRoot,
   readGitPreference,
+  removeManagedGit,
   restoreSystemGitEnvironment,
   verifyGitArchive,
   withManagedGit,
@@ -103,11 +105,13 @@ test('withManagedGit prefers working system Git, skips macOS stub, and activates
     fs.writeFileSync(file, '#!/bin/sh\necho "git version 2.56.1"\n', { mode: 0o755 });
   }
 
-  // Missing system Git activates managed Git.
-  const fallback = await withManagedGit({ PATH: '' }, dataDir, { platform: 'linux', arch: 'x64', probe: async () => true });
+  // Missing system Git activates managed Git using the native host platform layout.
+  const hostPlatform = process.platform;
+  const fallback = await withManagedGit({ PATH: '' }, dataDir, { platform: hostPlatform, arch: process.arch, probe: async () => true });
   assert.equal(fallback.source, 'managed');
   assert.equal(fallback.directory, dir);
-  assert.ok(fallback.env.PATH!.startsWith(path.join(dir, 'bin')));
+  const expectedBinDir = hostPlatform === 'win32' ? path.win32.join(dir, 'cmd') : path.posix.join(dir, 'bin');
+  assert.ok(fallback.env.PATH!.startsWith(expectedBinDir));
 
   // Working system Git wins over managed Git.
   if (process.platform !== 'win32') {
@@ -746,13 +750,16 @@ test('reinstalling managed Git preserves preference.json and overlapping forced 
   fs.writeFileSync(sysGit, hostPlatform === 'win32' ? 'fixture' : '#!/bin/sh\necho "git version 2.49.0"\n', { mode: 0o755 });
   const env: NodeJS.ProcessEnv = { PATH: sysDir };
   let releaseSystemProbe!: () => void;
+  let markSystemProbeStarted!: () => void;
   const systemProbeGate = new Promise<void>(resolve => { releaseSystemProbe = resolve; });
+  const systemProbeStarted = new Promise<void>(resolve => { markSystemProbeStarted = resolve; });
   const installer = new ManagedGitInstaller(dataDir, {
     env,
     platform: hostPlatform,
     arch: hostArch,
     probe: async file => {
       if (file === sysGit) {
+        markSystemProbeStarted();
         await systemProbeGate;
         return true;
       }
@@ -760,6 +767,7 @@ test('reinstalling managed Git preserves preference.json and overlapping forced 
     },
   });
   const first = installer.install({ force: false });
+  await systemProbeStarted;
   const second = installer.install({ force: true });
   assert.equal(first, second);
   releaseSystemProbe();
@@ -767,4 +775,57 @@ test('reinstalling managed Git preserves preference.json and overlapping forced 
   assert.equal(result.source, 'managed');
   assert.equal(env.PAPILOT_MANAGED_GIT_DIR, hostManagedDir);
   assert.equal(readGitPreference(dataDir), 'managed');
+});
+
+test('removeManagedGit quarantines atomically so locked-file or partial-deletion failures never leave a broken active Git', async t => {
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'papilot-git-quarantine-'));
+  t.after(() => {
+    try { fs.chmodSync(path.join(dataDir, 'tools'), 0o700); } catch { /* ignore */ }
+    fs.rmSync(dataDir, { recursive: true, force: true });
+  });
+  const dir = managedGitDir(dataDir, 'v2.56.1');
+  const bin = managedGitBinary(dir, process.platform);
+  fs.mkdirSync(path.dirname(bin), { recursive: true });
+  fs.writeFileSync(bin, process.platform === 'win32' ? 'fixture' : '#!/bin/sh\necho "git version 2.56.1"\n', { mode: 0o755 });
+  writeGitPreference(dataDir, 'managed');
+
+  // 1. If atomic quarantine rename fails (e.g. Windows EBUSY lock), nothing is deleted.
+  assert.throws(
+    () => removeManagedGit(dataDir, {
+      rename: () => { throw Object.assign(new Error('EBUSY: resource busy or locked'), { code: 'EBUSY' }); },
+    }),
+    /EBUSY/,
+  );
+  assert.equal(fs.existsSync(bin), true);
+  assert.equal(readGitPreference(dataDir), 'managed');
+
+  // 2. If ManagedGitInstaller.remove() fails before quarantine completes, active env stays intact.
+  if (process.platform !== 'win32' && typeof process.getuid === 'function' && process.getuid() !== 0) {
+    const toolsDir = path.dirname(managedGitRoot(dataDir));
+    const env: NodeJS.ProcessEnv = { PATH: '/usr/bin' };
+    applyManagedGitEnvironment(env, dir, process.platform, process.arch);
+    const installer = new ManagedGitInstaller(dataDir, { env, platform: process.platform, arch: process.arch, probe: async () => true });
+    fs.chmodSync(toolsDir, 0o500);
+    try {
+      await assert.rejects(() => installer.remove(), /EACCES|EPERM/);
+      assert.equal(env.PAPILOT_MANAGED_GIT_DIR, dir);
+      assert.equal(fs.existsSync(bin), true);
+      assert.equal(readGitPreference(dataDir), 'managed');
+    } finally {
+      fs.chmodSync(toolsDir, 0o700);
+    }
+  }
+
+  // 3. If quarantine rename succeeds but rm fails, active path is already gone and quarantine is cleaned on retry.
+  removeManagedGit(dataDir, {
+    rm: () => { throw Object.assign(new Error('EPERM: locked during cleanup'), { code: 'EPERM' }); },
+  });
+  assert.equal(fs.existsSync(managedGitRoot(dataDir)), false);
+  const toolsDir = path.dirname(managedGitRoot(dataDir));
+  const quarantined = fs.readdirSync(toolsDir).filter(name => name.startsWith('.git-removing-'));
+  assert.equal(quarantined.length, 1);
+  // A subsequent removal sweeps leftover quarantine directories.
+  fs.mkdirSync(managedGitRoot(dataDir), { recursive: true });
+  removeManagedGit(dataDir);
+  assert.deepEqual(fs.readdirSync(toolsDir).filter(name => name.startsWith('.git-removing-')), []);
 });
