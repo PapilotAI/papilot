@@ -275,12 +275,13 @@ export function ReviewNotes({ doc, task, onComment, railSlot, railController, re
       });
       Array.from(doc.querySelectorAll<HTMLElement>('.paper-slice:not(.compare-reading)')).forEach((slice) => {
         const pageEl = slice.closest<HTMLElement>('.paper-page');
+        const partial = Boolean(slice.closest('.paper[data-partial="true"]'));
         const page = Number(pageEl?.dataset.page ?? 0);
         const pageLabel = pageEl?.dataset.pageLabel || String(page + 1);
         const left = Number(slice.dataset.left ?? 0), top = Number(slice.dataset.top ?? 0), right = Number(slice.dataset.right ?? 0), bottom = Number(slice.dataset.bottom ?? 0);
         const width = Number(pageEl?.dataset.pdfWidth ?? 0), height = Number(pageEl?.dataset.pdfHeight ?? 0);
-        const key = `${docRound}:slice:${page}:${left}:${top}:${right}:${bottom}`;
-        targets.push({ strip: slice, key, round: docRound, kind: 'slice', page, pageLabel, sliceBox: { left, top, right, bottom, width, height } });
+        const key = `${docRound}:slice:${partial ? 'partial:' : ''}${page}:${left}:${top}:${right}:${bottom}`;
+        targets.push({ strip: slice, key, round: docRound, kind: 'slice', ...(partial ? {} : { page }), pageLabel, sliceBox: { left, top, right, bottom, width, height } });
       });
       const activeStrips = new Set(targets.map(item => item.strip));
       for (const [strip, layer] of mounted) if (!activeStrips.has(strip)) { layer.element.remove(); mounted.delete(strip); changed = true; }
@@ -295,7 +296,7 @@ export function ReviewNotes({ doc, task, onComment, railSlot, railController, re
     };
     scan();
     const observer = new MutationObserver(scan);
-    observer.observe(doc.documentElement, { childList: true, subtree: true, attributes: true, attributeFilter: ['src', 'data-papilot-round'] });
+    observer.observe(doc.documentElement, { childList: true, subtree: true, attributes: true, attributeFilter: ['src', 'data-papilot-round', 'data-partial'] });
     let timer: ReturnType<typeof setTimeout>;
     const textLayerOf = (node: Node | null) => {
       const el = elementAt(node);

@@ -98,3 +98,25 @@ test('a review note with noImage locates LaTeX via SyncTeX without attaching a p
   assert.doesNotMatch(prompt, /Page image:/);
   assert.match(prompt, /1\. Round 1 · PDF page 2 · Before · sections\/intro\.tex lines 12–15/);
 });
+
+test('pre-revision SyncTeX fallback labels before-revision lines in context without polluting anchor.sources', async () => {
+  const notes: NoteSummary[] = [
+    {
+      id: 'deleted-before-note',
+      where: 'Round 1 · PDF page 2 · Before',
+      quote: 'deleted sentence',
+      comment: 'Bring this back',
+      paper: { page: 1, rects: [[0.1, 0.2, 0.5, 0.24]], round: 1, side: 'before', noImage: true },
+    },
+  ];
+  const { notes: sent, attachments } = await withNotePages(notes, {
+    pdf: async () => pdf,
+    locate: async () => ({ compiled: { file: 'sections/old.tex', lines: [8, 10] } }),
+    render: async () => { throw new Error('must not render'); },
+    attach: async () => { throw new Error('must not attach'); },
+  }, 10);
+  assert.deepEqual(attachments, []);
+  assert.equal(sent[0].where, 'Round 1 · PDF page 2 · Before');
+  assert.deepEqual(sent[0].anchor?.sources, []);
+  assert.deepEqual(sent[0].context, ['Before-revision LaTeX source (lines shifted or edited in current file): sections/old.tex lines 8–10']);
+});

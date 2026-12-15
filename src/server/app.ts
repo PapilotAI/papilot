@@ -1237,8 +1237,9 @@ export async function buildApp(options: AppOptions) {
           if (paper.round) {
             const build = await fullPaperSource(connectReview, project.path, task.name, paper.round, paper.side ?? 'after');
             const located = await manuscripts.locateBuild(build, paper.page, rect, paper.rects, quote, task.worktree ?? undefined);
-            const found = located?.source ?? located?.compiled;
-            return found ? { file: found.file, lines: found.lines } : null;
+            if (located?.source) return { file: located.source.file, lines: located.source.lines };
+            if (located?.compiled) return { compiled: { file: located.compiled.file, lines: located.compiled.lines } };
+            return null;
           }
           if (!paper.key || !task.worktree) return null;
           const located = await manuscripts.locateShown(task.projectId, paper.key, paper.page, rect, paper.rects, quote, task.worktree);
@@ -2147,17 +2148,18 @@ export async function buildApp(options: AppOptions) {
     const pdf = before ? await fullPaperPdf(connectReview, project.path, name, round, 'before')
       : request.query.build !== undefined ? await paperBuildPdf(connectReview, project.path, name, round, request.query.build)
       : pass === null ? await fullPaperPdf(connectReview, project.path, name, round, 'after') : await paperPassPdf(connectReview, project.path, name, round, pass);
+    const svg = await manuscripts.pageSvg(pdf, page);
+    if (!svg) return reply.code(404).send({ error: 'Review resource not found.' });
     reply.header('X-Content-Type-Options', 'nosniff').header('Content-Security-Policy', "default-src 'none'; img-src data:; style-src 'unsafe-inline'; sandbox");
     if (request.query.build === undefined && pass === null) {
       const stat = await fs.promises.stat(pdf).catch(() => null);
       if (stat) {
-        const etag = `"${stat.size.toString(16)}-${Math.trunc(stat.mtimeMs).toString(16)}"`;
+        const etag = `"${stat.size.toString(16)}-${Math.trunc(stat.mtimeMs).toString(16)}-${page}"`;
         reply.header('ETag', etag).header('Cache-Control', 'private, no-cache');
-        if (request.headers['if-none-match'] === etag) return reply.code(304).send();
+        const inm = request.headers['if-none-match'];
+        if (typeof inm === 'string' && inm.split(',').some(tag => { const clean = tag.trim().replace(/^W\//i, ''); return clean === '*' || clean === etag; })) return reply.code(304).send();
       } else reply.header('Cache-Control', 'no-store');
     } else reply.header('Cache-Control', request.query.build !== undefined ? 'private, max-age=31536000, immutable' : 'no-store');
-    const svg = await manuscripts.pageSvg(pdf, page);
-    if (!svg) return reply.code(404).send({ error: 'Review resource not found.' });
     return reply.type('image/svg+xml; charset=utf-8').send(svg);
   });
   app.get<{ Params: { projectId: string; name: string; round: string }; Querystring: { after?: string } }>('/review/:projectId/pdf/:name/:round/passes', { config: { resource: { project: 'projectId' } } }, async (request, reply) => {

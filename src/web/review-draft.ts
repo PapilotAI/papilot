@@ -155,7 +155,7 @@ export const useReviewDraft = (taskId: string) => {
 };
 export const reviewNoteSummary = (note: ReviewNote): NoteSummary => ({
   id: note.id, ...(note.returned ? { returnedFrom: { original: note.returned.original, createdAt: note.returned.createdAt } } : {}), ...(note.group ? { group: note.group } : {}), ...(note.kind ? { kind: note.kind } : {}), ...(note.stamp ? { stamp: note.stamp } : {}),
-  where: note.where + (note.region ? ` · Region in displayed strip: ${note.rects[0].map(v => `${Math.round(v * 100)}%`).join(', ')}` : ''),
+  where: note.where + (note.region && !note.paper ? ` · Region in displayed strip: ${note.rects[0].map(v => `${Math.round(v * 100)}%`).join(', ')}` : ''),
   quote: note.quote, comment: note.comment.trim(), anchor: note.returned?.anchor ?? { ...noteAnchor(note), ...(note.round ? { round: note.round } : {}) },
   ...(note.paper ? { paper: note.paper } : {}),
 });

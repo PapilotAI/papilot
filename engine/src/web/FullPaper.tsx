@@ -278,6 +278,38 @@ function Pages({
     cropSpan = cropped && crop ? Math.max(0.01, crop[2] - crop[0]) : 1,
     paperStyle: CSSProperties | undefined = cropped && crop ? { ["--paper-crop-scale" as string]: (1 / cropSpan).toFixed(4), ["--paper-crop-shift" as string]: crop[0].toFixed(4), ["--papilot-crop-left" as string]: `${crop[0] * 100}%` } : undefined;
   useEffect(() => paint(box.current!, paper, scrollRoot.current), [paper, scrollRoot, cropSpan]);
+  // Align each change strip's horizontal crop with its actual page coordinates,
+  // so two-column strips crop only the outer page margin and never clip text.
+  useLayoutEffect(() => {
+    const root = box.current;
+    if (!root) return;
+    const cLeft = cropped && crop ? crop[0] * paper.width : 0,
+      cRight = cropped && crop ? crop[2] * paper.width : paper.width;
+    root.querySelectorAll<HTMLElement>(".side .pdf-strip").forEach((strip) => {
+      if (!cropped || !crop) {
+        strip.style.removeProperty("--paper-crop-scale");
+        strip.style.removeProperty("--paper-crop-shift");
+        strip.style.removeProperty("--papilot-crop-left");
+        return;
+      }
+      const sLeft = Number(strip.dataset.stripLeft ?? 0),
+        sWidth = Number(strip.dataset.stripWidth ?? paper.width);
+      if (!(sWidth > 0)) return;
+      const visLeft = Math.max(sLeft, cLeft),
+        visRight = Math.min(sLeft + sWidth, cRight);
+      if (visRight <= visLeft + 1) {
+        strip.style.setProperty("--paper-crop-scale", "1");
+        strip.style.setProperty("--paper-crop-shift", "0");
+        strip.style.setProperty("--papilot-crop-left", "0%");
+        return;
+      }
+      const relShift = (visLeft - sLeft) / sWidth,
+        relSpan = Math.max(0.01, (visRight - visLeft) / sWidth);
+      strip.style.setProperty("--paper-crop-scale", (1 / relSpan).toFixed(4));
+      strip.style.setProperty("--paper-crop-shift", relShift.toFixed(4));
+      strip.style.setProperty("--papilot-crop-left", `${relShift * 100}%`);
+    });
+  }, [paper, cropped, crop?.[0], crop?.[2]]);
   // The pages exist now: the selected change can be scrolled to, before
   // they are painted.
   useLayoutEffect(() => {
@@ -312,7 +344,7 @@ function Pages({
     </div>
   );
   return (
-    <div className="paper" ref={box} data-cropped={cropped || undefined} style={paperStyle}>
+    <div className="paper" ref={box} data-cropped={cropped || undefined} data-partial={preparing ? "true" : undefined} style={paperStyle}>
       {paper.before.map((c) => (
         <Fragment key={c.index}>{render(c.block, c.index)}</Fragment>
       ))}

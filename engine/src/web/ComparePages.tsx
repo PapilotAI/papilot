@@ -389,7 +389,7 @@ function paint(container: HTMLElement, docs: { before: Doc; after: Doc }, root: 
         entry.task = page.render({ canvas, viewport });
         await entry.task.promise;
         if (stopped || alive.get(element) !== entry) { canvas.width = canvas.height = 0; return; }
-        host.querySelectorAll(":scope > canvas").forEach((old) => old.remove());
+        host.querySelectorAll<HTMLCanvasElement>(":scope > canvas").forEach((old) => { old.remove(); old.width = old.height = 0; });
         entry.canvas = canvas;
         host.prepend(canvas);
       }
@@ -466,6 +466,7 @@ function paint(container: HTMLElement, docs: { before: Doc; after: Doc }, root: 
     observer.disconnect(); resized.disconnect();
     dprQuery?.removeEventListener("change", onDprChange);
     document.removeEventListener("pointerup", selected);
+    pages().forEach(release);
     for (const element of [...alive.keys()]) release(element);
   };
 }
