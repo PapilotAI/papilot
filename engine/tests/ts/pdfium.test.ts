@@ -2798,4 +2798,119 @@ it("keeps merged clipped appearances bounded, distinguishes clip height, preserv
   const t0 = performance.now();
   expect(r38PerfDoc.page(0).lines.map((l) => l.text)).toEqual([`${dots}end`]);
   expect(performance.now() - t0).toBeLessThan(300);
+
+  // Round 39 #1: shared prefix `sk` does not let disjoint `i@52` collapse into
+  // `i@50` (`[(ski) -100 (ng)]` + `[(sk) -100 (i)]` -> `skiing` in both orders).
+  const r39SkiSplit = pdf(
+    "BT /F 20 Tf 30 200 Td [(ski) -100 (ng)] TJ ET\n" +
+      "BT /F 20 Tf 30 200 Td (sk) Tj ET\n" +
+      "BT /F 20 Tf 52 200 Td (i) Tj ET",
+  );
+  for (const stream of [
+    "BT /F 20 Tf 30 200 Td [(ski) -100 (ng)] TJ ET\nBT /F 20 Tf 30 200 Td [(sk) -100 (i)] TJ ET",
+    "BT /F 20 Tf 30 200 Td [(sk) -100 (i)] TJ ET\nBT /F 20 Tf 30 200 Td [(ski) -100 (ng)] TJ ET",
+  ]) {
+    const actual = pdf(stream);
+    expect(actual.page(0).lines.map((l) => l.text)).toEqual(["skiing"]);
+    expect(actual.page(0).search("skiing")).toHaveLength(1);
+    expect(
+      changesOf(build(r39SkiSplit), build(actual), []).filter(
+        (c) => c.effect.kind !== "visual",
+      ),
+    ).toEqual([]);
+  }
+
+  // Round 39 #2: non-contiguous disjoint repeated letters (`[(i) -2510 (i)]`)
+  // do not collapse into `[(ski) -120 (ng ski) -120 (ng)]` in either order.
+  const r39TwoSkiCtrl = pdf(
+    "BT /F 20 Tf 30 200 Td [(ski) -120 (ng ski) -120 (ng)] TJ ET\n" +
+      "BT /F 20 Tf 52.4 200 Td (i) Tj ET\n" +
+      "BT /F 20 Tf 107.04 200 Td (i) Tj ET",
+  );
+  for (const stream of [
+    "BT /F 20 Tf 30 200 Td [(ski) -120 (ng ski) -120 (ng)] TJ ET\nBT /F 20 Tf 52.4 200 Td [(i) -2510 (i)] TJ ET",
+    "BT /F 20 Tf 52.4 200 Td [(i) -2510 (i)] TJ ET\nBT /F 20 Tf 30 200 Td [(ski) -120 (ng ski) -120 (ng)] TJ ET",
+  ]) {
+    const actual = pdf(stream);
+    expect(actual.page(0).lines.map((l) => l.text)).toEqual(["skiing skiing"]);
+    expect(actual.page(0).search("skiing skiing")).toHaveLength(1);
+    expect(changesOf(build(r39TwoSkiCtrl), build(actual), [])).toEqual([]);
+  }
+
+  // Round 39 #3 & #4: forward multi-fill (`[(A) -2400 (F)]` + `B` + `CDE`) and
+  // interleaved fills (`[(B) -600 (D)]` + `[(C) -600 (E)]` + `[(A) -2400 (F)]`)
+  // both reorder into `ABCDEF`.
+  const r39AbcdefCtrl = new PdfDocument(
+    pdfBytes(
+      ["BT /F 20 Tf 30 200 Td (ABCDEF) Tj ET"],
+      [300, 300],
+      "Courier",
+    ),
+  );
+  documents.push(r39AbcdefCtrl);
+  for (const stream of [
+    "BT /F 20 Tf 30 200 Td [(A) -2400 (F)] TJ ET\n" +
+      "BT /F 20 Tf 42 200 Td (B) Tj ET\n" +
+      "BT /F 20 Tf 54 200 Td (CDE) Tj ET",
+    "BT /F 20 Tf 42 200 Td [(B) -600 (D)] TJ ET\n" +
+      "BT /F 20 Tf 54 200 Td [(C) -600 (E)] TJ ET\n" +
+      "BT /F 20 Tf 30 200 Td [(A) -2400 (F)] TJ ET",
+  ]) {
+    const actual = new PdfDocument(pdfBytes([stream], [300, 300], "Courier"));
+    documents.push(actual);
+    expect(actual.page(0).lines.map((l) => l.text)).toEqual(["ABCDEF"]);
+    expect(actual.page(0).search("ABCDEF")).toHaveLength(1);
+    expect(changesOf(build(r39AbcdefCtrl), build(actual), [])).toEqual([]);
+  }
+
+  // Round 39 #5: duplicate anchor `(A)@30` before `[(A) -600 (C)]@30` still
+  // interleaves with earlier `(B)@42` into `ABC`.
+  const r39DupAnchorActual = new PdfDocument(
+      pdfBytes(
+        [
+          "BT /F 20 Tf 42 200 Td (B) Tj ET\n" +
+            "BT /F 20 Tf 30 200 Td (A) Tj ET\n" +
+            "BT /F 20 Tf 30 200 Td [(A) -600 (C)] TJ ET",
+        ],
+        [300, 300],
+        "Courier",
+      ),
+    ),
+    r39DupAnchorCtrl = new PdfDocument(
+      pdfBytes(
+        [
+          "BT /F 20 Tf 42 200 Td (B) Tj ET\n" +
+            "BT /F 20 Tf 30 200 Td [(A) -600 (C)] TJ ET\n" +
+            "BT /F 20 Tf 30 200 Td (A) Tj ET",
+        ],
+        [300, 300],
+        "Courier",
+      ),
+    );
+  documents.push(r39DupAnchorActual, r39DupAnchorCtrl);
+  expect(r39DupAnchorActual.page(0).lines.map((l) => l.text)).toEqual(["ABC"]);
+  expect(r39DupAnchorActual.page(0).search("ABC")).toHaveLength(1);
+  expect(
+    changesOf(build(r39DupAnchorCtrl), build(r39DupAnchorActual), []),
+  ).toEqual([]);
+
+  // Round 39 #6: explicit spaces in `(A  D)` overwritten by `B@42` and `C@54`
+  // are dropped when reordering into `ABCD`.
+  const r39OverSpaceActual = new PdfDocument(
+    pdfBytes(
+      [
+        "BT /F 20 Tf 42 200 Td (B) Tj ET\n" +
+          "BT /F 20 Tf 54 200 Td (C) Tj ET\n" +
+          "BT /F 20 Tf 30 200 Td (A  D) Tj ET",
+      ],
+      [300, 300],
+      "Courier",
+    ),
+  );
+  documents.push(r39OverSpaceActual);
+  expect(r39OverSpaceActual.page(0).lines.map((l) => l.text)).toEqual(["ABCD"]);
+  expect(r39OverSpaceActual.page(0).search("ABCD")).toHaveLength(1);
+  expect(
+    changesOf(build(r38MultiGapCtrl), build(r39OverSpaceActual), []),
+  ).toEqual([]);
 });

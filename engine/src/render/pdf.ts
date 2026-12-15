@@ -671,7 +671,10 @@ function extract(
             let count = 0,
               inkHits = 0,
               selfOverlap = 0,
-              rigidCount = 0;
+              rigidCount = 0,
+              hasContiguousRigid = false,
+              lastRigidJ = -1,
+              lastRigidK = -1;
             for (const j of curVisIdx) {
               const c = cur.run[j],
                 bucket = prevByText.get(c.text);
@@ -705,6 +708,8 @@ function extract(
                   ddx = Math.abs(dx - refDx),
                   ddy = Math.abs(dy - refDy);
                 if (odx > tol || ody > tol) continue;
+                const inkHit =
+                  (odx <= 0.01 && ody <= 0.01) || intersects(c.ink, p.ink);
                 const halfOk =
                   (odx <= 0.01 || odx < minW * 0.5) &&
                   (ody <= 0.01 || ody < minH * 0.5);
@@ -715,8 +720,9 @@ function extract(
                   ddy <= 0.05;
                 const driftOk =
                   halfOk &&
-                  (ddx <= 0.01 || ddx < minW * 0.5) &&
-                  (ddy <= 0.01 || ddy < minH * 0.5);
+                  inkHit &&
+                  (ddx <= 0.01 || ddx < minW * 0.25) &&
+                  (ddy <= 0.01 || ddy < minH * 0.25);
                 if (!rigidOk && !driftOk) continue;
                 const dist = Math.hypot(ddx, ddy);
                 if (dist < pickDist) {
@@ -730,7 +736,34 @@ function extract(
                 if (outMatches) outMatches[j] = pickK;
                 if (c.text.trim()) {
                   count++;
-                  if (pickRigid) rigidCount++;
+                  if (pickRigid) {
+                    rigidCount++;
+                    if (
+                      lastRigidJ >= 0 &&
+                      j === lastRigidJ + 1 &&
+                      pickK === lastRigidK + 1
+                    ) {
+                      const cPair = union(cur.run[lastRigidJ].ink, c.ink),
+                        pPair = union(
+                          prev.run[lastRigidK].ink,
+                          prev.run[pickK].ink,
+                        ),
+                        hit = intersect(cPair, pPair),
+                        cArea = (cPair[2] - cPair[0]) * (cPair[3] - cPair[1]),
+                        pArea = (pPair[2] - pPair[0]) * (pPair[3] - pPair[1]),
+                        hitArea =
+                          hit[2] > hit[0] && hit[3] > hit[1]
+                            ? (hit[2] - hit[0]) * (hit[3] - hit[1])
+                            : 0;
+                      if (hitArea >= Math.min(cArea, pArea) * 0.5)
+                        hasContiguousRigid = true;
+                    }
+                    lastRigidJ = j;
+                    lastRigidK = pickK;
+                  } else {
+                    lastRigidJ = -1;
+                    lastRigidK = -1;
+                  }
                 }
                 const p = prev.run[pickK],
                   odx = Math.abs(c.origin[0] - p.origin[0]),
@@ -753,9 +786,18 @@ function extract(
                   (ody <= 0.01 || ody < minH * 0.5)
                 )
                   selfOverlap++;
+              } else {
+                lastRigidJ = -1;
+                lastRigidK = -1;
               }
             }
-            return { count, inkHits, selfOverlap, rigidCount };
+            return {
+              count,
+              inkHits,
+              selfOverlap,
+              rigidCount,
+              hasContiguousRigid,
+            };
           };
           const candidates = new Map<
             string,
@@ -788,6 +830,7 @@ function extract(
               )
                 continue;
               const selfSeed =
+                ((odx <= 0.01 && ody <= 0.01) || intersects(c.ink, p.ink)) &&
                 (odx <= 0.01 || odx < minW * 0.5) &&
                 (ody <= 0.01 || ody < minH * 0.5);
               const key = `${Math.round(dx * 50)},${Math.round(dy * 50)}`;
@@ -805,10 +848,14 @@ function extract(
             if (res.count === 0) continue;
             // An isolated single-glyph displaced match requires real ink
             // overlap; non-self-overlapping seeds require at least two
-            // rigidly aligned glyphs (e.g. `ll@30` + `llama@31`).
+            // rigidly aligned glyphs that either overlap ink or form a
+            // contiguous overlapping substring (e.g. `ll@30` + `llama@31`).
             if (selfSeed) {
               if (res.count === 1 && res.inkHits === 0) continue;
-            } else if (res.rigidCount < 2) {
+            } else if (
+              res.rigidCount < 2 ||
+              (res.inkHits === 0 && !res.hasContiguousRigid)
+            ) {
               continue;
             }
             const score = res.count * 1000 + res.inkHits * 10 + res.selfOverlap;
@@ -896,9 +943,17 @@ function extract(
                 let hitMid = false;
                 for (let gi = mLo; gi <= mHi; gi++) {
                   if (!mid.shapes[gi] || !mid.run[gi].text.trim()) continue;
+                  // Runs painted after `prev` (`mi > pi`) block if they lie
+                  // anywhere between `prev` and `cur.run[j]`; runs painted
+                  // before `prev` (`mi < pi`) only block if they overlap
+                  // `cur.run[j]` itself (so `cur.run[j]` can still merge into
+                  // that earlier run, e.g. `A, B, C, AXC`, without blocking
+                  // reverse gap fills like `B, A, [(A) -600 (C)]`).
                   if (
-                    containsCenter(span, mid.run[gi].rect) &&
-                    !containsCenter(prevBox, mid.run[gi].rect)
+                    mi > pi
+                      ? containsCenter(span, mid.run[gi].rect) &&
+                        !containsCenter(prevBox, mid.run[gi].rect)
+                      : containsCenter(cur.run[j].rect, mid.run[gi].rect)
                   ) {
                     hitMid = true;
                     break;
@@ -1092,261 +1147,6 @@ function extract(
         mergedInto = true;
         break;
       }
-      if (!mergedInto && !sameOriginOnly) {
-        // Splice a run whose visible glyphs cleanly fill an interior gap
-        // between two consecutive visible glyphs of a same-baseline run, in
-        // either paint order (`AXC` then `B`, or `B` then `AXC`), preserving
-        // explicit spaces inside the filled run (`B C`).
-        const trySpliceGap = (
-          host: PreparedRun,
-          fill: PreparedRun,
-          hostIdx: number,
-          fillIdx: number,
-        ) => {
-          if (!intersects(fill.rect, host.rect) || !sameDir(fill, host))
-            return false;
-          const [fLo, fHi] = visibleSpan(fill.run, fill.shapes, fill.clipped),
-            fillVisIdx: number[] = [];
-          for (let j = fLo; j <= fHi; j++)
-            if (fill.shapes[j] && fill.run[j].text.trim()) fillVisIdx.push(j);
-          if (!fillVisIdx.length) return false;
-          const [hLo, hHi] = visibleSpan(host.run, host.shapes, host.clipped),
-            hostVisIdx: number[] = [];
-          for (let k = hLo; k <= hHi; k++)
-            if (host.shapes[k] && host.run[k].text.trim()) hostVisIdx.push(k);
-          if (hostVisIdx.length < 2) return false;
-          const [dux, duy] = host.dir;
-          for (let v = 0; v < hostVisIdx.length - 1; v++) {
-            const k1 = hostVisIdx[v],
-              k2 = hostVisIdx[v + 1],
-              p1 = host.run[k1],
-              p2 = host.run[k2],
-              pos1 = dux * p1.origin[0] + duy * p1.origin[1],
-              pos2 = dux * p2.origin[0] + duy * p2.origin[1],
-              em = Math.max(p1.size, p2.size, fill.run[fillVisIdx[0]].size);
-            if (Math.abs(pos2 - pos1) <= 0.01) continue;
-            const sign = pos2 > pos1 ? 1 : -1;
-            let fits = true;
-            for (const j of fillVisIdx) {
-              const c = fill.run[j],
-                dx = c.origin[0] - p1.origin[0],
-                dy = c.origin[1] - p1.origin[1],
-                perp = Math.abs(-duy * dx + dux * dy),
-                pos = dux * c.origin[0] + duy * c.origin[1];
-              if (
-                perp > em * 0.55 ||
-                sign * (pos - pos1) <= 0.01 ||
-                sign * (pos2 - pos) <= 0.01 ||
-                intersects(c.ink, p1.ink) ||
-                intersects(c.ink, p2.ink)
-              ) {
-                fits = false;
-                break;
-              }
-            }
-            if (!fits) continue;
-            const firstC = fill.run[fillVisIdx[0]],
-              lastC = fill.run[fillVisIdx[fillVisIdx.length - 1]],
-              alongX = Math.abs(dux) >= Math.abs(duy),
-              axis = alongX ? 0 : 1,
-              axisSign = (alongX ? dux : duy) * sign,
-              leftEdge =
-                axisSign > 0
-                  ? firstC.rect[axis] - p1.rect[axis + 2]
-                  : p1.rect[axis] - firstC.rect[axis + 2],
-              rightEdge =
-                axisSign > 0
-                  ? p2.rect[axis] - lastC.rect[axis + 2]
-                  : lastC.rect[axis] - p2.rect[axis + 2],
-              maxGap = em * 1.25;
-            if (leftEdge > maxGap || rightEdge > maxGap) continue;
-            const span = union(p1.rect, p2.rect);
-            let blocked = false;
-            for (let mi = 0; mi < out.length && !blocked; mi++) {
-              if (mi === hostIdx || mi === fillIdx) continue;
-              const mid = out[mi],
-                [mLo, mHi] = visibleSpan(mid.run, mid.shapes, mid.clipped);
-              for (let gi = mLo; gi <= mHi; gi++) {
-                if (!mid.shapes[gi] || !mid.run[gi].text.trim()) continue;
-                if (
-                  containsCenter(span, mid.run[gi].rect) &&
-                  !containsCenter(p1.rect, mid.run[gi].rect) &&
-                  !containsCenter(p2.rect, mid.run[gi].rect)
-                ) {
-                  blocked = true;
-                  break;
-                }
-              }
-            }
-            if (blocked) continue;
-            let at = k2;
-            for (let j = fLo; j <= fHi; j++) {
-              if (!fill.shapes[j]) continue;
-              host.run.splice(at, 0, fill.run[j]);
-              host.shapes.splice(at, 0, fill.shapes[j]);
-              host.layers.splice(at, 0, fill.layers[j]);
-              host.origins.splice(at, 0, fill.origins[j]);
-              at++;
-            }
-            host.rect = union(host.rect, fill.rect);
-            return true;
-          }
-          return false;
-        };
-        for (let pi = out.length - 1; pi >= 0; pi--) {
-          if (trySpliceGap(out[pi], cur, pi, -1)) {
-            mergedInto = true;
-            break;
-          }
-        }
-        if (!mergedInto) {
-          // Also collect and order multiple earlier runs that together fill a
-          // single interior gap of `cur` (e.g. `B@42`, `C@54`, `[(A) -1200 (D)]`).
-          const [hLo, hHi] = visibleSpan(cur.run, cur.shapes, cur.clipped),
-            hostVisIdx: number[] = [];
-          for (let k = hLo; k <= hHi; k++)
-            if (cur.shapes[k] && cur.run[k].text.trim()) hostVisIdx.push(k);
-          if (hostVisIdx.length >= 2) {
-            const [dux, duy] = cur.dir,
-              alongX = Math.abs(dux) >= Math.abs(duy),
-              axis = alongX ? 0 : 1,
-              toRemove = new Set<number>();
-            for (let v = hostVisIdx.length - 2; v >= 0; v--) {
-              const k1 = hostVisIdx[v],
-                k2 = hostVisIdx[v + 1],
-                p1 = cur.run[k1],
-                p2 = cur.run[k2],
-                pos1 = dux * p1.origin[0] + duy * p1.origin[1],
-                pos2 = dux * p2.origin[0] + duy * p2.origin[1];
-              if (Math.abs(pos2 - pos1) <= 0.01) continue;
-              const sign = pos2 > pos1 ? 1 : -1,
-                axisSign = (alongX ? dux : duy) * sign;
-              interface GapFill {
-                pi: number;
-                run: PreparedRun;
-                fLo: number;
-                fHi: number;
-                firstC: Glyph;
-                lastC: Glyph;
-                firstPos: number;
-              }
-              const fills: GapFill[] = [];
-              for (let pi = 0; pi < out.length; pi++) {
-                if (toRemove.has(pi)) continue;
-                const fill = out[pi];
-                if (!intersects(fill.rect, cur.rect) || !sameDir(fill, cur))
-                  continue;
-                const [fLo, fHi] = visibleSpan(
-                    fill.run,
-                    fill.shapes,
-                    fill.clipped,
-                  ),
-                  fillVisIdx: number[] = [];
-                for (let j = fLo; j <= fHi; j++)
-                  if (fill.shapes[j] && fill.run[j].text.trim())
-                    fillVisIdx.push(j);
-                if (!fillVisIdx.length) continue;
-                const em = Math.max(
-                  p1.size,
-                  p2.size,
-                  fill.run[fillVisIdx[0]].size,
-                );
-                let fits = true;
-                for (const j of fillVisIdx) {
-                  const c = fill.run[j],
-                    dx = c.origin[0] - p1.origin[0],
-                    dy = c.origin[1] - p1.origin[1],
-                    perp = Math.abs(-duy * dx + dux * dy),
-                    pos = dux * c.origin[0] + duy * c.origin[1];
-                  if (
-                    perp > em * 0.55 ||
-                    sign * (pos - pos1) <= 0.01 ||
-                    sign * (pos2 - pos) <= 0.01 ||
-                    intersects(c.ink, p1.ink) ||
-                    intersects(c.ink, p2.ink)
-                  ) {
-                    fits = false;
-                    break;
-                  }
-                }
-                if (!fits) continue;
-                const firstC = fill.run[fillVisIdx[0]],
-                  lastC = fill.run[fillVisIdx[fillVisIdx.length - 1]];
-                fills.push({
-                  pi,
-                  run: fill,
-                  fLo,
-                  fHi,
-                  firstC,
-                  lastC,
-                  firstPos:
-                    sign * (dux * firstC.origin[0] + duy * firstC.origin[1]),
-                });
-              }
-              if (!fills.length) continue;
-              fills.sort((a, b) => a.firstPos - b.firstPos);
-              const em = Math.max(
-                  p1.size,
-                  p2.size,
-                  ...fills.map((f) => f.firstC.size),
-                ),
-                maxGap = em * 1.25,
-                edgeGap = (a: Glyph, b: Glyph) =>
-                  axisSign > 0
-                    ? b.rect[axis] - a.rect[axis + 2]
-                    : a.rect[axis] - b.rect[axis + 2];
-              let chainOk =
-                edgeGap(p1, fills[0].firstC) <= maxGap &&
-                edgeGap(fills[fills.length - 1].lastC, p2) <= maxGap;
-              for (let fi = 0; fi < fills.length - 1 && chainOk; fi++) {
-                if (
-                  edgeGap(fills[fi].lastC, fills[fi + 1].firstC) > maxGap ||
-                  intersects(fills[fi].lastC.ink, fills[fi + 1].firstC.ink)
-                )
-                  chainOk = false;
-              }
-              if (!chainOk) continue;
-              const fillSet = new Set(fills.map((f) => f.pi)),
-                span = union(p1.rect, p2.rect);
-              let blocked = false;
-              for (let mi = 0; mi < out.length && !blocked; mi++) {
-                if (toRemove.has(mi) || fillSet.has(mi)) continue;
-                const mid = out[mi],
-                  [mLo, mHi] = visibleSpan(mid.run, mid.shapes, mid.clipped);
-                for (let gi = mLo; gi <= mHi; gi++) {
-                  if (!mid.shapes[gi] || !mid.run[gi].text.trim()) continue;
-                  if (
-                    containsCenter(span, mid.run[gi].rect) &&
-                    !containsCenter(p1.rect, mid.run[gi].rect) &&
-                    !containsCenter(p2.rect, mid.run[gi].rect)
-                  ) {
-                    blocked = true;
-                    break;
-                  }
-                }
-              }
-              if (blocked) continue;
-              let at = k2;
-              for (const f of fills) {
-                for (let j = f.fLo; j <= f.fHi; j++) {
-                  if (!f.run.shapes[j]) continue;
-                  cur.run.splice(at, 0, f.run.run[j]);
-                  cur.shapes.splice(at, 0, f.run.shapes[j]);
-                  cur.layers.splice(at, 0, f.run.layers[j]);
-                  cur.origins.splice(at, 0, f.run.origins[j]);
-                  at++;
-                }
-                cur.rect = union(cur.rect, f.run.rect);
-                toRemove.add(f.pi);
-              }
-            }
-            if (toRemove.size) {
-              for (let pi = out.length - 1; pi >= 0; pi--)
-                if (toRemove.has(pi)) out.splice(pi, 1);
-            }
-          }
-        }
-      }
       if (!mergedInto) out.push(cur);
     }
     return out;
@@ -1441,6 +1241,178 @@ function extract(
     }
   }
   if (absorbed.size) prepared = prepared.filter((r) => !absorbed.has(r));
+  // Reorder same-baseline runs whose visible spans strictly interleave or
+  // enclose one another (e.g. `A..F` + `B` + `CDE`, `B..D` + `C..E` + `A..F`,
+  // `B` + `C` + `(A  D)`, or `ski..ng ski..ng` + `[(i) -2510 (i)]`), dropping
+  // explicit spaces overwritten by non-space glyphs from another run.
+  if (prepared.length > 1) {
+    interface RunSpanInfo {
+      idx: number;
+      lo: number;
+      hi: number;
+      minPos: number;
+      maxPos: number;
+      em: number;
+      basePt: [number, number];
+      stepSign: number;
+    }
+    const infos: (RunSpanInfo | null)[] = prepared.map((r, idx) => {
+      const [lo, hi] = visibleSpan(r.run, r.shapes, r.clipped),
+        [dux, duy] = r.dir;
+      let minPos = Infinity,
+        maxPos = -Infinity,
+        em = 0,
+        firstPos: number | undefined,
+        lastPos: number | undefined,
+        basePt: [number, number] | undefined;
+      for (let i = lo; i <= hi; i++) {
+        if (!r.shapes[i] || !r.run[i].text.trim()) continue;
+        const c = r.run[i],
+          pos = dux * c.origin[0] + duy * c.origin[1];
+        if (pos < minPos) minPos = pos;
+        if (pos > maxPos) maxPos = pos;
+        if (c.size > em) em = c.size;
+        if (firstPos === undefined) {
+          firstPos = pos;
+          basePt = c.origin;
+        }
+        lastPos = pos;
+      }
+      if (firstPos === undefined || !basePt) return null;
+      const stepSign =
+        lastPos! < firstPos - 0.01
+          ? -1
+          : lastPos! > firstPos + 0.01
+            ? 1
+            : 0;
+      return { idx, lo, hi, minPos, maxPos, em, basePt, stepSign };
+    });
+    const parent = prepared.map((_, i) => i);
+    const find = (x: number): number =>
+      parent[x] === x ? x : (parent[x] = find(parent[x]));
+    const unite = (a: number, b: number) => {
+      const ra = find(a),
+        rb = find(b);
+      if (ra !== rb) parent[Math.max(ra, rb)] = Math.min(ra, rb);
+    };
+    for (let i = 0; i < prepared.length; i++) {
+      const a = infos[i];
+      if (!a) continue;
+      const [dux, duy] = prepared[i].dir;
+      for (let j = i + 1; j < prepared.length; j++) {
+        const b = infos[j];
+        if (!b || !sameDir(prepared[i], prepared[j])) continue;
+        const dx = b.basePt[0] - a.basePt[0],
+          dy = b.basePt[1] - a.basePt[1],
+          perp = Math.abs(-duy * dx + dux * dy);
+        if (perp > Math.max(a.em, b.em) * 0.55) continue;
+        const encloses =
+          (a.minPos < b.minPos - 0.01 && b.minPos < a.maxPos - 0.01) ||
+          (b.minPos < a.minPos - 0.01 && a.minPos < b.maxPos - 0.01);
+        if (encloses) unite(i, j);
+      }
+    }
+    const groups = new Map<number, number[]>();
+    for (let i = 0; i < prepared.length; i++) {
+      if (!infos[i]) continue;
+      const root = find(i);
+      let g = groups.get(root);
+      if (!g) {
+        g = [];
+        groups.set(root, g);
+      }
+      g.push(i);
+    }
+    const dropIndices = new Set<number>();
+    for (const members of groups.values()) {
+      if (members.length < 2) continue;
+      const host = prepared[members[0]],
+        [dux, duy] = host.dir,
+        hasNeg = members.some((m) => infos[m]!.stepSign < 0),
+        hasPos = members.some((m) => infos[m]!.stepSign > 0),
+        sign = hasNeg && !hasPos ? -1 : 1,
+        alongX = Math.abs(dux) >= Math.abs(duy),
+        axis = alongX ? 0 : 1,
+        axisSign = (alongX ? dux : duy) * sign;
+      interface ClusterSlot {
+        runIdx: number;
+        slotIdx: number;
+        glyph: Glyph;
+        shape: GlyphShape;
+        layers: GlyphLayer[];
+        origins: [number, number][];
+        pos: number;
+      }
+      const slots: ClusterSlot[] = [];
+      let em = 0;
+      for (const m of members) {
+        const r = prepared[m],
+          info = infos[m]!;
+        if (info.em > em) em = info.em;
+        for (let k = info.lo; k <= info.hi; k++) {
+          const shape = r.shapes[k];
+          if (!shape) continue;
+          const glyph = r.run[k];
+          slots.push({
+            runIdx: m,
+            slotIdx: k,
+            glyph,
+            shape,
+            layers: r.layers[k],
+            origins: r.origins[k],
+            pos: sign * (dux * glyph.origin[0] + duy * glyph.origin[1]),
+          });
+        }
+      }
+      const nonSpaces = slots.filter((s) => s.glyph.text.trim().length > 0);
+      const kept = slots.filter((s) => {
+        if (s.glyph.text.trim().length > 0) return true;
+        return !nonSpaces.some(
+          (ns) =>
+            ns.runIdx !== s.runIdx &&
+            containsCenter(ns.glyph.rect, s.glyph.rect),
+        );
+      });
+      const cmp = (a: ClusterSlot, b: ClusterSlot) =>
+        Math.abs(a.pos - b.pos) > 0.01
+          ? a.pos - b.pos
+          : a.runIdx - b.runIdx || a.slotIdx - b.slotIdx;
+      const sortedNonSpaces = [...nonSpaces].sort(cmp);
+      const maxGap = em * 1.25;
+      let chainOk = true;
+      for (let i = 0; i < sortedNonSpaces.length - 1; i++) {
+        const a = sortedNonSpaces[i],
+          b = sortedNonSpaces[i + 1],
+          gap =
+            axisSign > 0
+              ? b.glyph.rect[axis] - a.glyph.rect[axis + 2]
+              : a.glyph.rect[axis] - b.glyph.rect[axis + 2];
+        if (
+          gap > maxGap ||
+          (a.runIdx !== b.runIdx && intersects(a.glyph.ink, b.glyph.ink))
+        ) {
+          chainOk = false;
+          break;
+        }
+      }
+      if (!chainOk) continue;
+      kept.sort(cmp);
+      let rect: Rect = [...host.rect];
+      for (const m of members) rect = union(rect, prepared[m].rect);
+      prepared[members[0]] = {
+        ...host,
+        rect,
+        clipped: false,
+        run: kept.map((s) => s.glyph),
+        shapes: kept.map((s) => s.shape),
+        layers: kept.map((s) => s.layers),
+        origins: kept.map((s) => s.origins),
+      };
+      for (let i = 1; i < members.length; i++) dropIndices.add(members[i]);
+    }
+    if (dropIndices.size)
+      prepared = prepared.filter((_, i) => !dropIndices.has(i));
+  }
   let previous: Glyph | undefined;
   for (const item of prepared) {
     const { object, run, shapes, layers, clipped, dir } = item;
