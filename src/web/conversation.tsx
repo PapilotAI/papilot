@@ -13,6 +13,7 @@ import { AttachmentDraft, type UploadAttachment } from './attachment-draft.ts';
 import { DraftAttachments, MessageAttachments, useAttachmentDraft } from './attachments.tsx';
 import { CollaborationDispatchCard } from './collaboration-dispatch.tsx';
 import { ComposerDraft, pendingReviewFeedback, sendsMessage } from './composer.ts';
+import { InputHistoryNavigator, composerHistory, isOnFirstVisualLine, isOnLastVisualLine, isSingleVisualLine, taskPromptHistory } from './input-history.ts';
 import { ContextMeter } from './context-meter.tsx';
 import { ChangeSummary, FileDiffs } from './file-changes.tsx';
 import { errorText, locale, t, tn, useLanguage } from './i18n.ts';
@@ -52,9 +53,10 @@ export function createConversation(api: ConversationApi) {
   // Enter (see sendsMessage), and keeps its actions inside the same surface.
   // With skills, "/" opens the skill menu; the chosen skill sits above the text
   // as a chip, the text becomes optional, and Backspace in an empty box removes it.
-  function Composer({ label, value, placeholder, onChange, onSubmit, readOnly, autoFocus, inputRef, footer, action, large, skills, skill, onSkill, attachments, upload, filesDisabled, imageHint, reviewContent }: { reviewContent?: React.ReactNode; label: string; value: string; placeholder: string; onChange: (value: string) => void; onSubmit: () => void; readOnly?: boolean; autoFocus?: boolean; inputRef?: React.RefObject<HTMLTextAreaElement | null>; footer: React.ReactNode | ((attach: () => void) => React.ReactNode); action: React.ReactNode; attachments?: AttachmentDraft; upload?: UploadAttachment; filesDisabled?: boolean; imageHint?: boolean; large?: boolean; skills?: Skill[]; skill?: Skill | null; onSkill?: (skill: Skill | null) => void }) {
+  function Composer({ label, value, placeholder, onChange, onSubmit, readOnly, autoFocus, inputRef, footer, action, large, skills, skill, onSkill, attachments, upload, filesDisabled, imageHint, reviewContent, history }: { reviewContent?: React.ReactNode; label: string; value: string; placeholder: string; onChange: (value: string) => void; onSubmit: () => void; readOnly?: boolean; autoFocus?: boolean; inputRef?: React.RefObject<HTMLTextAreaElement | null>; footer: React.ReactNode | ((attach: () => void) => React.ReactNode); action: React.ReactNode; attachments?: AttachmentDraft; upload?: UploadAttachment; filesDisabled?: boolean; imageHint?: boolean; large?: boolean; skills?: Skill[]; skill?: Skill | null; onSkill?: (skill: Skill | null) => void; history?: () => readonly string[] }) {
     const fallback = useRef<HTMLTextAreaElement>(null), input = inputRef || fallback;
     const fileInput = useRef<HTMLInputElement>(null), dragDepth = useRef(0);
+    const historyNav = useRef(new InputHistoryNavigator()), pendingCaret = useRef<'up' | 'down' | null>(null);
     const [dragging, setDragging] = useState(false);
     const canAttach = Boolean(attachments && upload && !readOnly && !filesDisabled);
     function addFiles(files: File[]) { if (canAttach && files.length) { void attachments!.add(files, upload!); input.current?.focus(); } }
@@ -62,34 +64,73 @@ export function createConversation(api: ConversationApi) {
     const query = skills?.length && onSkill && !readOnly ? skillQuery(value) : null;
     const open = query !== null && dismissed !== value, matches = open ? matchSkills(skills!, query) : [];
     useEffect(() => setActive(0), [query]);
+    const hasHistory = Boolean(history);
+    useEffect(() => { if (!hasHistory) historyNav.current.reset(); }, [hasHistory]);
     // Escape closes the menu until the text changes.
     useEffect(() => { if (dismissed !== null && value !== dismissed) setDismissed(null); }, [value, dismissed]);
-    useLayoutEffect(() => { const element = input.current; if (!element) return; element.style.height = 'auto'; element.style.height = `${element.scrollHeight}px`; }, [input, value]);
+    useLayoutEffect(() => {
+      const element = input.current;
+      if (!element) return;
+      element.style.height = 'auto';
+      element.style.height = `${element.scrollHeight}px`;
+      const caret = pendingCaret.current;
+      if (caret) {
+        pendingCaret.current = null;
+        if (element.ownerDocument.activeElement === element) {
+          const pos = caret === 'up' && !isSingleVisualLine(element) ? 0 : value.length;
+          element.setSelectionRange(pos, pos);
+          element.scrollTop = pos === 0 ? 0 : element.scrollHeight;
+        }
+      }
+    }, [input, value]);
     useEffect(() => { if (autoFocus && !touch()) input.current?.focus(); }, [autoFocus, input]);
-    function pick(chosen: Skill) { onSkill?.(chosen); onChange(''); input.current?.focus(); }
+    function edit(next: string) { historyNav.current.reset(); onChange(next); }
+    function submitForm() { historyNav.current.reset(); onSubmit(); }
+    function pick(chosen: Skill) { onSkill?.(chosen); edit(''); input.current?.focus(); }
     function keyDown(e: React.KeyboardEvent<HTMLTextAreaElement>) {
-      if (open && !e.nativeEvent.isComposing && e.keyCode !== 229) {
+      const composing = e.nativeEvent.isComposing || e.keyCode === 229;
+      if (open && !composing) {
         if ((e.key === 'ArrowDown' || e.key === 'ArrowUp') && matches.length) { e.preventDefault(); setActive(index => (index + (e.key === 'ArrowDown' ? 1 : matches.length - 1)) % matches.length); return; }
         if ((e.key === 'Enter' || e.key === 'Tab') && !e.shiftKey && matches.length) { e.preventDefault(); pick(matches[Math.min(active, matches.length - 1)]); return; }
         if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); setDismissed(value); return; }
       }
+      if (history && !readOnly && !composing && !e.shiftKey && !e.ctrlKey && !e.altKey && !e.metaKey && (e.key === 'ArrowUp' || e.key === 'ArrowDown')) {
+        const area = e.currentTarget;
+        if (area.selectionStart === area.selectionEnd) {
+          if (e.key === 'ArrowUp' && isOnFirstVisualLine(area)) {
+            const result = historyNav.current.previous(value, history());
+            if (result) {
+              e.preventDefault();
+              if (result.changed) { pendingCaret.current = 'up'; onChange(result.value); }
+              return;
+            }
+          } else if (e.key === 'ArrowDown' && historyNav.current.active && isOnLastVisualLine(area)) {
+            const result = historyNav.current.next(value);
+            if (result) {
+              e.preventDefault();
+              if (result.changed) { pendingCaret.current = 'down'; onChange(result.value); }
+              return;
+            }
+          }
+        }
+      }
       if (e.key === 'Backspace' && skill && onSkill && !value && !readOnly) { e.preventDefault(); onSkill(null); return; }
-      if (sendsMessage(e.nativeEvent, touch())) { e.preventDefault(); onSubmit(); }
+      if (sendsMessage(e.nativeEvent, touch())) { e.preventDefault(); submitForm(); }
     }
     return <form className={'composer' + (large ? ' large' : '') + (dragging ? ' dragging' : '')}
       onDragEnter={event => { if (!event.dataTransfer.types.includes('Files')) return; event.preventDefault(); if (canAttach && ++dragDepth.current === 1) setDragging(true); }}
       onDragOver={event => { if (event.dataTransfer.types.includes('Files')) { event.preventDefault(); event.dataTransfer.dropEffect = canAttach ? 'copy' : 'none'; } }}
       onDragLeave={event => { if (!event.dataTransfer.types.includes('Files')) return; event.preventDefault(); if (--dragDepth.current <= 0) { dragDepth.current = 0; setDragging(false); } }}
       onDrop={event => { if (!event.dataTransfer.types.includes('Files')) return; event.preventDefault(); dragDepth.current = 0; setDragging(false); addFiles(Array.from(event.dataTransfer.files)); }}
-      onPaste={event => { const files = Array.from(event.clipboardData.files); if (files.length) { event.preventDefault(); addFiles(files); const text = event.clipboardData.getData('text/plain'); if (canAttach && text && input.current) { const area = input.current; onChange(value.slice(0, area.selectionStart) + text + value.slice(area.selectionEnd)); } } }}
-      onSubmit={e => { e.preventDefault(); onSubmit(); }} onPointerDown={e => { if (e.target === e.currentTarget) { e.preventDefault(); input.current?.focus(); } }}>
+      onPaste={event => { const files = Array.from(event.clipboardData.files); if (files.length) { event.preventDefault(); addFiles(files); const text = event.clipboardData.getData('text/plain'); if (canAttach && text && input.current) { const area = input.current; edit(value.slice(0, area.selectionStart) + text + value.slice(area.selectionEnd)); } } }}
+      onSubmit={e => { e.preventDefault(); submitForm(); }} onPointerDown={e => { if (e.target === e.currentTarget) { e.preventDefault(); input.current?.focus(); } }}>
       {reviewContent}
       {attachments && upload && <><input ref={fileInput} type="file" multiple hidden aria-label={t('Choose attachments')} disabled={!canAttach} onChange={event => { addFiles(Array.from(event.target.files || [])); event.target.value = ''; }}/><DraftAttachments draft={attachments} upload={upload} discard={file => { void api(`/projects/${file.projectId}/attachments/${file.id}/discard`, {}).catch(() => {}); }} disabled={readOnly || filesDisabled}/></>}
       {dragging && <div className="attachment-drop-hint">{t('Drop files to attach')}</div>}
       {imageHint && <p className="attachment-agent-hint">{t('Antigravity opens images through its file tools. For direct image input, choose Codex or Claude.')}</p>}
       {open && <SkillMenu id={menuId} skills={matches} active={active} onActive={setActive} onPick={pick}/>}
       {skill && <div className="composer-skill"><SkillChip skill={skill} onRemove={onSkill && !readOnly ? () => { onSkill(null); input.current?.focus(); } : undefined}/></div>}
-      <textarea ref={input} rows={1} aria-label={label} placeholder={skill ? (skill.source !== 'builtin' && skill.hint) || t('Details (optional)') : placeholder} value={value} readOnly={readOnly} onChange={e => onChange(e.target.value)} onKeyDown={keyDown}
+      <textarea ref={input} rows={1} aria-label={label} placeholder={skill ? (skill.source !== 'builtin' && skill.hint) || t('Details (optional)') : placeholder} value={value} readOnly={readOnly} onChange={e => edit(e.target.value)} onKeyDown={keyDown}
         {...(onSkill && skills?.length ? { 'aria-autocomplete': 'list' as const, 'aria-controls': open ? menuId : undefined, 'aria-activedescendant': open && matches.length ? `${menuId}-${Math.min(active, matches.length - 1)}` : undefined } : {})}/>
       <div className="composer-footer">{typeof footer === 'function' ? footer(() => fileInput.current?.click()) : footer}{action}</div>
     </form>;
@@ -341,12 +382,14 @@ export function createConversation(api: ConversationApi) {
         } catch (e) { reportError(e); }
         return;
       }
+      const submittedText = composer.text.trim();
       const submitted = reviewSubmission(reviewNotes.getSnapshot(), composer.text, skill?.id), attached = files.draft.getSnapshot().files;
-      const source = !composer.text.trim() && !skill && !attached.length && !submitted.notes.length && !submitted.instructions.trim() && feedbackCount ? 'feedback' : 'draft';
+      const source = !submittedText && !skill && !attached.length && !submitted.notes.length && !submitted.instructions.trim() && feedbackCount ? 'feedback' : 'draft';
       if (canSend) onInteract?.();
       reviewNotes.setBusy(true);
       try {
         if (await composer.submit(source, message => api('/tasks/' + task.id + '/messages', message), skill?.id, attached.map(file => file.id), submitted.notes.map(reviewNoteSummary), submitted.instructions)) {
+          if (source === 'draft' && submittedText) composerHistory.record(submittedText);
           reviewNotes.clear(submitted); files.draft.clear(attached); shouldFollow.current = true;
           if (skill) setSkill(current => current === skill ? null : current);
           refresh();
@@ -358,6 +401,7 @@ export function createConversation(api: ConversationApi) {
     // The draft re-renders this panel on every keystroke; the same elements let
     // React skip the conversation until its items change.
     const agent = agentName(task), activeAgent = workingAgentName(task), review = task.mode === 'review', root = task.worktree;
+    const taskPrompts = useMemo(() => taskPromptHistory(items), [items]);
     const thread = useMemo(() => {
       // Collaboration workers' steps belong under their delegation, not in the thread.
       const steps = new Map<string, TimelineItem[]>(), lines = new Set(items.map(item => item.id));
@@ -419,7 +463,7 @@ export function createConversation(api: ConversationApi) {
       </div></div>{!following && <button className="jump-latest" onClick={latest}><Icon name="arrowDown" size={14}/>{t('Latest messages')}</button>}</div>
       <div className="composer-wrap">
         {connection}
-        <Composer reviewContent={awaitingManual ? undefined : <ReviewDraftCards task={task} feedbackCount={feedbackCount} onReveal={onRevealQuote} onInteract={onInteract}/>} attachments={task.mode === 'review' || awaitingManual ? undefined : files.draft} upload={(file, signal) => { onInteract?.(); return uploadAttachment(task.projectId, file, signal); }} filesDisabled={sending || blocked || savingModel} imageHint={task.agent === 'antigravity' && files.files.some(file => file.mime.startsWith('image/'))} inputRef={input} label={awaitingManual ? t('Paste ChatGPT Pro’s reply') : t('Instructions for {agent}', { agent: agentName(task) })} value={draft} onChange={value => { composer.edit(value); if (value) onInteract?.(); }} onSubmit={() => void submit()} placeholder={awaitingManual ? t('Paste ChatGPT Pro’s reply here…') : task.mode === 'review' ? t('Ask for another review of this PDF version…') : active ? t('Queue instructions for the next turn…') : notes.notes.length || feedbackCount ? t('Add overall instructions (optional)') : t('Ask a question or request changes…')} skills={task.mode === 'review' || awaitingManual ? [] : skills.filter(skill => skill.output !== 'annotations')} skill={awaitingManual ? null : skill} onSkill={savingModel || awaitingManual ? undefined : value => { setSkill(value); if (value) onInteract?.(); }}
+        <Composer reviewContent={awaitingManual ? undefined : <ReviewDraftCards task={task} feedbackCount={feedbackCount} onReveal={onRevealQuote} onInteract={onInteract}/>} attachments={task.mode === 'review' || awaitingManual ? undefined : files.draft} upload={(file, signal) => { onInteract?.(); return uploadAttachment(task.projectId, file, signal); }} filesDisabled={sending || blocked || savingModel} imageHint={task.agent === 'antigravity' && files.files.some(file => file.mime.startsWith('image/'))} inputRef={input} label={awaitingManual ? t('Paste ChatGPT Pro’s reply') : t('Instructions for {agent}', { agent: agentName(task) })} value={draft} onChange={value => { composer.edit(value); if (value) onInteract?.(); }} onSubmit={() => void submit()} history={awaitingManual ? undefined : () => composerHistory.entries(taskPrompts)} placeholder={awaitingManual ? t('Paste ChatGPT Pro’s reply here…') : task.mode === 'review' ? t('Ask for another review of this PDF version…') : active ? t('Queue instructions for the next turn…') : notes.notes.length || feedbackCount ? t('Add overall instructions (optional)') : t('Ask a question or request changes…')} skills={task.mode === 'review' || awaitingManual ? [] : skills.filter(skill => skill.output !== 'annotations')} skill={awaitingManual ? null : skill} onSkill={savingModel || awaitingManual ? undefined : value => { setSkill(value); if (value) onInteract?.(); }}
           footer={attach => <div className="composer-options">
             {task.mode !== 'review' && !awaitingManual && <SkillPicker onAttach={attach} skills={skills.filter(skill => skill.output !== 'annotations')} selected={skill} disabled={sending || blocked || savingModel} onPick={value => { setSkill(value); if (value) onInteract?.(); input.current?.focus(); }}/>}
             {awaitingManual ? (

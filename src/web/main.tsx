@@ -22,6 +22,7 @@ import type { ChatgptProSettings as ChatgptProSettingsState, PendingRequest, Tas
 import { SkillPicker, skillName } from './skills.tsx';
 import { reviewDraft, useReviewDraft, reviewSubmission } from './review-draft.ts';
 import { ComposerDraft, sendsMessage, taskTitle, pendingReviewFeedback } from './composer.ts';
+import { composerHistory } from './input-history.ts';
 import { useAttachmentDraft } from './attachments.tsx';
 import type { Attachment, CollaborationSettings as CollaborationSettingsState, NoteResult, NoteReturnReceipt, NoteReturnState, RemovedNoteReturn } from '../shared.ts';
 import { ReadRequest, canStreamUpdates, mergeTimeline } from './refresh.ts';
@@ -1394,7 +1395,7 @@ function App() {
         token = next.csrf;
         setActiveEnvironmentId(next.connect?.activeRemote?.environmentId || next.connect?.environmentId || '');
         setOfflineMutationsBlocked('');
-        snapshotRef.current = next; setState(next); setConnectGate(null); setRemoteOffline(null); setOnline(true); setConnectionError('');
+        snapshotRef.current = next; if (Array.isArray(next.inputHistory)) composerHistory.sync(next.inputHistory); setState(next); setConnectGate(null); setRemoteOffline(null); setOnline(true); setConnectionError('');
         // Tell the author what changed while they were in another tab or app.
         if (previous && notifying() && (document.hidden || !document.hasFocus()) && !popoutFocused()) for (const alert of taskAlerts(previous, next, notificationState().events)) void notify(alert, id => { setSelected(id); setSidebar(false); setSettings(false); });
         for (const id of composers.current.keys()) if (!next.tasks.some(t => t.id === id)) { composers.current.delete(id); timelineCache.current.delete(id); browserStorage.removeItem('papilot:draft:' + id); }
@@ -1717,6 +1718,7 @@ function App() {
       // TaskFlight portals into this window, so skip it when the composer is in a pop-out.
       const source = input && input.ownerDocument === document ? input.getBoundingClientRect() : undefined;
       browserStorage.removeItem('papilot:new-task-request');
+      if (text) composerHistory.record(text);
       newFiles.draft.clear(files);
       const sameProject = currentProjectRef.current === target;
       setNewDraft(current => sameProject || current === submittedDraft ? '' : current);
@@ -2649,7 +2651,7 @@ function App() {
     <div className="new-task-compose">
     {missingAgent && <NoAgentNotice hosted={Boolean(state?.host)} message={missingReadOnlyAgent ? errorText(noReadOnlyAgent) : undefined} reconnecting={pendingActions.has('/reconnect')} onReconnect={() => void action('/reconnect')} onAdd={() => setSettings('agents')}/>}
     {suggestWriter && <WriterSuggestion ready={writerReady} onUse={() => { chooseModel('papilot', runtimes.papilot?.models.find(model => model.isDefault)?.id || ''); dismissWriter(); }} onSetUp={() => setSettings('agents')} onDismiss={dismissWriter}/>}
-    <Composer attachments={newSkill?.output === 'annotations' ? undefined : newFiles.draft} upload={(file, signal) => uploadAttachment(project!.id, file, signal)} imageHint={agentChoice === 'antigravity' && newFiles.files.some(file => file.mime.startsWith('image/'))} autoFocus inputRef={newTaskInput} label={t('Describe the revision')} value={newDraft} onChange={setNewDraft} readOnly={creating} onSubmit={() => void createTask()} placeholder={noteSelection.selected.length ? t('Add overall instructions (optional)') : t('Describe the revision')}
+    <Composer attachments={newSkill?.output === 'annotations' ? undefined : newFiles.draft} upload={(file, signal) => uploadAttachment(project!.id, file, signal)} imageHint={agentChoice === 'antigravity' && newFiles.files.some(file => file.mime.startsWith('image/'))} autoFocus inputRef={newTaskInput} label={t('Describe the revision')} value={newDraft} onChange={setNewDraft} readOnly={creating} onSubmit={() => void createTask()} history={() => composerHistory.entries()} placeholder={noteSelection.selected.length ? t('Add overall instructions (optional)') : t('Describe the revision')}
       skills={projectSkills} skill={newSkill} onSkill={setNewSkill}
       footer={attach => <div className="composer-options">
         <SkillPicker onAttach={newSkill?.output === 'annotations' ? undefined : attach} skills={projectSkills} selected={newSkill} disabled={creating} onPick={skill => { setNewSkill(skill); newTaskInput.current?.focus(); }}/>
