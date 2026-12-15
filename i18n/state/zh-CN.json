@@ -422,11 +422,6 @@
     "textHash": "586a31cb6adcea47e75550ff5c61501b13715db419c6e00c577a56a45b794aec",
     "model": "manual"
   },
-  "Compiling LaTeX…": {
-    "revision": "929d8ef61e828bf464fc7250a7df5021afdeed7aa3d7a7c649bfbe1c0076d7df",
-    "textHash": "2ae97a44c2a554e2148a8fd3d7fba24a68fb4d9c819ad9a9e6a3831b2e382289",
-    "model": "codex"
-  },
   "Confirm": {
     "revision": "578d1241ef8959f4f7f1c066287b9a2de2f43821765b45510cb873bd11a96f17",
     "textHash": "36f33adaf0942634a8ece1eec4a6f30d44dec73e1ef8704b29d983a57f2e09ae",
@@ -701,7 +696,7 @@
     "model": "Gemini 4 Carbon (Medium)"
   },
   "Downloading TeX packages…": {
-    "revision": "66f985a97c71183aa74f8abc5a65fb5c2b27f146b18d5638007377d030f7c4f3",
+    "revision": "f96eea2783bb0564d8d1f6331a7fd34aebf6bc3145a5243dae1a2111a20ccab1",
     "textHash": "d4d45713c878418bfa0bb1ba60d308a3fb83eee84cccc89aacdbf0f92f9e50e6",
     "model": "codex"
   },
@@ -901,7 +896,7 @@
     "model": "gemini-4-argon-medium"
   },
   "Initializing LaTeX compiler…": {
-    "revision": "b6c1442dac58ca4792bbcc05967b0ee3122c5397c5dff79257831a48833fe2a0",
+    "revision": "1749943d5e371e900581845f831a4d088ee779a3f2f9db137fa96901ce10bb88",
     "textHash": "56991194f1c614407a21c42645220b44664dee659913e5246f21d35e7cc2f63f",
     "model": "codex"
   },
