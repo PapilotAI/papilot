@@ -17,6 +17,7 @@ import {
   chooseDocument,
   createRepositoryFolder,
   deleteRepositoryEntry,
+  noteDocumentFilter,
   readRepositoryRawFile,
   renameRepositoryEntry,
   repositoryFiles,
@@ -578,6 +579,46 @@ test('repositoryFiles detects wrapper/split TeX roots, marks other TeX files com
     assert.equal(await chooseDocument(repo, 'main.tex'), true);
     const afterSwitchBack = new Map((await repositoryFiles(repo, 'main.tex')).map(item => [item.path, item]));
     assert.deepEqual(afterSwitchBack.get('sections/intro.tex'), { path: 'sections/intro.tex', root: true });
+
+    // Notes on an explicit non-root compilable TeX file stay isolated from main.tex even before chooseDocument.
+    const filterOnMain = await noteDocumentFilter(repo, 'main.tex');
+    assert.equal(filterOnMain({ document: 'preamble.tex' }), false);
+    assert.equal(filterOnMain({ document: 'main.tex' }), true);
+
+    // Truncated dependency lists (> MAX_ROOT_DEPS) skip caching so later target edits/creations are never stale.
+    const many = Array.from({ length: 40 }, (_, i) => `\\input{missing-${i}}`).join('\n');
+    fs.writeFileSync(path.join(repo, 'sub/many-inputs.tex'), `${many}\n\\input{late-root}\n`);
+    assert.equal(rootDocument(repo, 'sub/many-inputs.tex'), false);
+    fs.writeFileSync(path.join(repo, 'sub/late-root.tex'), originalMain);
+    assert.equal(rootDocument(repo, 'sub/many-inputs.tex'), true);
+    fs.rmSync(path.join(repo, 'sub/late-root.tex'));
+    assert.equal(rootDocument(repo, 'sub/many-inputs.tex'), false);
+
+    // Parent-directory symlinks invalidate cached rootDocument results, and symlinked compiledBefore/current entries stay non-root.
+    if (process.platform !== 'win32') {
+      fs.mkdirSync(path.join(repo, 'dir-swap'), { recursive: true });
+      fs.writeFileSync(path.join(repo, 'dir-swap/doc.tex'), originalMain);
+      fs.writeFileSync(path.join(repo, 'dir-wrapper.tex'), '\\input{dir-swap/doc}\n');
+      assert.equal(rootDocument(repo, 'dir-wrapper.tex'), true);
+      const movedOut = path.join(dir, 'dir-swap-outside');
+      fs.renameSync(path.join(repo, 'dir-swap'), movedOut);
+      fs.symlinkSync(movedOut, path.join(repo, 'dir-swap'));
+      assert.equal(rootDocument(repo, 'dir-wrapper.tex'), false);
+      assert.equal(rootDocument(repo, 'dir-swap/doc.tex'), false);
+      fs.unlinkSync(path.join(repo, 'dir-swap'));
+      fs.renameSync(movedOut, path.join(repo, 'dir-swap'));
+      assert.equal(rootDocument(repo, 'dir-wrapper.tex'), true);
+
+      // Replacing a compiledBefore/current entry with a symlink must not emit root: true.
+      const introFile = path.join(repo, 'sections/intro.tex');
+      const introContent = fs.readFileSync(introFile, 'utf8');
+      fs.unlinkSync(introFile);
+      fs.symlinkSync(path.join(repo, 'main.tex'), introFile);
+      const withSymlinkedCompiled = new Map((await repositoryFiles(repo, 'sections/intro.tex')).map(item => [item.path, item]));
+      assert.deepEqual(withSymlinkedCompiled.get('sections/intro.tex'), { path: 'sections/intro.tex' });
+      fs.unlinkSync(introFile);
+      fs.writeFileSync(introFile, introContent);
+    }
   } finally {
     fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   }

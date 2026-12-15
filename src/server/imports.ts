@@ -92,9 +92,9 @@ function stripTexComments(text: string) {
   return text.replace(/(\\[\s\S])|%[^\r\n]*/g, '$1');
 }
 
-function texIncludes(root: string, file: string, entryDir: string, text: string, deps: Set<string>): string[] {
+function texIncludes(root: string, file: string, entryDir: string, text: string, deps: Set<string>, onTruncate: () => void): string[] {
   const dir = path.posix.dirname(file), found = new Set<string>();
-  const bases = [...new Set([dir, entryDir, ''].map(base => base === '.' ? '' : base))];
+  const bases = [...new Set([entryDir, dir, ''].map(base => base === '.' ? '' : base))];
   const add = (raw: string) => {
     const cleaned = raw.trim().replace(/^["']|["']$/g, '').replace(/\\/g, '/');
     if (!cleaned || /[#~$]/.test(cleaned) || cleaned.startsWith('/')) return;
@@ -102,7 +102,9 @@ function texIncludes(root: string, file: string, entryDir: string, text: string,
     for (const base of bases) {
       const candidate = path.posix.normalize(base ? `${base}/${name}` : name);
       try { safeName(candidate); } catch { continue; }
-      if (deps.size < MAX_ROOT_DEPS) deps.add(candidate);
+      if (deps.has(candidate)) { /* already tracked */ }
+      else if (deps.size < MAX_ROOT_DEPS) deps.add(candidate);
+      else onTruncate();
       if (existingDocument(root, candidate)) {
         found.add(candidate);
         return;
@@ -120,10 +122,10 @@ function texIncludes(root: string, file: string, entryDir: string, text: string,
  *  files whose contents determined the answer (for mtime/size caching):
  *  any Typst file, or a TeX file that declares its class and begins the
  *  document directly or across local `\input`/`\include` files. */
-export function inspectRootDocument(root: string, file: unknown): { root: boolean; deps: string[] } {
-  if (!existingDocument(root, file)) return { root: false, deps: [] };
-  if (/\.typ$/i.test(file)) return { root: true, deps: [file] };
-  let hasClass = false, hasBegin = false;
+export function inspectRootDocument(root: string, file: unknown): { root: boolean; deps: string[]; complete: boolean } {
+  if (!existingDocument(root, file)) return { root: false, deps: [], complete: true };
+  if (/\.typ$/i.test(file)) return { root: true, deps: [file], complete: true };
+  let hasClass = false, hasBegin = false, complete = true;
   const entryDir = path.posix.dirname(file);
   const visited = new Set<string>([file]), deps = new Set<string>([file]);
   const queue: { file: string; depth: number }[] = [{ file, depth: 0 }];
@@ -133,15 +135,16 @@ export function inspectRootDocument(root: string, file: unknown): { root: boolea
     try { text = stripTexComments(sourceHead(path.join(root, current.file))); } catch { continue; }
     if (!hasClass && /\\documentclass\b/.test(text)) hasClass = true;
     if (!hasBegin && /\\begin\s*\{document\}/.test(text)) hasBegin = true;
-    if (hasClass && hasBegin) return { root: true, deps: [...deps] };
+    if (hasClass && hasBegin) return { root: true, deps: [...deps], complete };
     if (current.depth >= MAX_ROOT_DEPTH) continue;
-    for (const next of texIncludes(root, current.file, entryDir, text, deps)) {
-      if (visited.has(next) || visited.size >= MAX_ROOT_FILES) continue;
+    for (const next of texIncludes(root, current.file, entryDir, text, deps, () => { complete = false; })) {
+      if (visited.has(next)) continue;
+      if (visited.size >= MAX_ROOT_FILES) { complete = false; continue; }
       visited.add(next);
       queue.push({ file: next, depth: current.depth + 1 });
     }
   }
-  return { root: false, deps: [...deps] };
+  return { root: false, deps: [...deps], complete };
 }
 
 /** Whether a file of the folder is a root document: a TeX file that declares

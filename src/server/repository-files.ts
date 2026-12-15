@@ -18,24 +18,31 @@ import type { RepositoryFile } from '../shared.ts';
 const execute = promisify(execFile);
 // Whether each TeX file is a root document, by file and dependency stamps:
 // the browser reads the list each time it opens, and a thesis has many TeX files.
-const roots = new Map<string, { deps: { path: string; stamp: string }[]; root: boolean }>();
-const fileStamp = (fullPath: string) => {
-  const info = fs.lstatSync(fullPath, { throwIfNoEntry: false });
+const roots = new Map<string, { deps: { file: string; stamp: string }[]; root: boolean }>();
+const fileStamp = (root: string, file: string) => {
+  if (!file || file.startsWith('/') || /[\\\x00-\x1f:]/.test(file)) return '';
+  let current = root, info: fs.Stats | undefined;
+  for (const part of file.split('/')) {
+    if (!part || part === '.' || part === '..') return '';
+    current = path.join(current, part);
+    info = fs.lstatSync(current, { throwIfNoEntry: false });
+    if (!info || info.isSymbolicLink()) return '';
+  }
   return info?.isFile() ? `${info.ino}:${info.mtimeMs}:${info.size}` : '';
 };
 /** Whether `file` is a root document as it is on disk now. */
 export function rootDocument(root: string, file: string) {
-  const key = path.join(root, file);
-  if (!fileStamp(key)) return false;
-  const known = roots.get(key);
-  if (known && known.deps.every(dep => fileStamp(dep.path) === dep.stamp)) return known.root;
-  const { root: value, deps } = inspectRootDocument(root, file);
-  const stamped = (deps.length ? deps : [file]).map(dep => {
-    const full = path.join(root, dep);
-    return { path: full, stamp: fileStamp(full) };
-  });
-  roots.set(key, { deps: stamped, root: value });
-  if (roots.size > 5000) roots.delete(roots.keys().next().value!);
+  if (!fileStamp(root, file)) return false;
+  const key = path.join(root, file), known = roots.get(key);
+  if (known && known.deps.every(dep => fileStamp(root, dep.file) === dep.stamp)) return known.root;
+  const { root: value, deps, complete } = inspectRootDocument(root, file);
+  if (complete) {
+    const stamped = (deps.length ? deps : [file]).map(dep => ({ file: dep, stamp: fileStamp(root, dep) }));
+    roots.set(key, { deps: stamped, root: value });
+    if (roots.size > 5000) roots.delete(roots.keys().next().value!);
+  } else {
+    roots.delete(key);
+  }
   return value;
 }
 const config = () => import(pathToFileURL(path.join(ENGINE, 'src/core/config.ts')).href) as Promise<typeof import('../../engine/src/core/config.ts')>;
@@ -52,7 +59,7 @@ export async function noteDocumentFilter(root: string, document: string | null |
   let current: string | null = null;
   try { current = currentDocument(root, readSettings(root)); } catch { /* Missing or non-Git folder has no current document. */ }
   const before = await compiledBefore(root), elsewhere = new Map<string, boolean>();
-  const away = (file: string) => elsewhere.get(file) ?? elsewhere.set(file, before.has(file) || file === current ? existingSourceDocument(root, file) : rootDocument(root, file)).get(file)!;
+  const away = (file: string) => elsewhere.get(file) ?? elsewhere.set(file, before.has(file) || file === current ? existingSourceDocument(root, file) : existingDocument(root, file)).get(file)!;
   return (note: { document?: string }) => !note.document || note.document === document || !away(note.document);
 }
 
@@ -168,7 +175,7 @@ export async function repositoryFiles(root: string, current?: string): Promise<R
     // A tracked file deleted since is gone; a submodule is listed as one entry, a folder.
     if (!stat?.isFile()) continue;
     const validDoc = existingDocument(root, file);
-    const isRoot = file === current || before.has(file)
+    const isRoot = ((file === current || before.has(file)) && existingSourceDocument(root, file))
       || (validDoc && (/\.tex$/i.test(file) ? rootDocument(root, file) : !included.has(file)));
     if (isRoot) files.push({ path: file, root: true });
     else if (validDoc) files.push({ path: file, compilable: true });
