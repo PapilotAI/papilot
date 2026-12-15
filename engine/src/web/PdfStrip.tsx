@@ -460,9 +460,12 @@ export const PdfStrip = memo(function PdfStrip({
   };
   const onClick = (event: MouseEvent<HTMLDivElement>) => {
     if (!interactive || !onSelectUnit || stopIndex === undefined) return;
+    const target = event.target instanceof Element ? event.target : null;
+    if (target?.closest('.review-note-layer, .review-note-tag, .review-region-capture, .review-point-capture, .review-select-menu, .review-comment')) return;
+    if (["magic", "region", "point"].includes(document.documentElement.dataset.reviewTool || "")) return;
     // Double-click word selection or drag selection must keep text selection
     // uninterrupted and dismiss any popover opened on the first click.
-    if (event.detail > 1 || window.getSelection()?.toString().trim()) {
+    if (event.detail > 1 || window.getSelection()?.toString()) {
       if (activeUnit) onSelectUnit(stopIndex, null, side);
       return;
     }
