@@ -440,6 +440,12 @@ export const PdfView = forwardRef<PdfHandle, {
     pendingSmoothTarget.current = null;
     if (smoothTargetTimer.current !== undefined) { clearTimeout(smoothTargetTimer.current); smoothTargetTimer.current = undefined; }
   }
+  function trackSmoothTarget(target: PdfPosition | null) {
+    clearSmoothTarget();
+    if (!target) return;
+    pendingSmoothTarget.current = target;
+    smoothTargetTimer.current = window.setTimeout(() => { smoothTargetTimer.current = undefined; pendingSmoothTarget.current = null; }, 1200);
+  }
   function startNavigation(): number {
     pendingFindOrigin.current = null;
     clearSmoothTarget();
@@ -606,15 +612,12 @@ export const PdfView = forwardRef<PdfHandle, {
     box.scrollTo({ top, left: targetLeft, behavior: instant ? 'instant' : 'smooth' });
     if (from) {
       if (instant) recordJumpFrom(from);
-      else if (recordJump(from, smoothTarget) && smoothTarget) {
-        pendingSmoothTarget.current = smoothTarget;
-        smoothTargetTimer.current = window.setTimeout(() => { smoothTargetTimer.current = undefined; pendingSmoothTarget.current = null; }, 1200);
-      }
+      else if (recordJump(from, smoothTarget)) trackSmoothTarget(smoothTarget);
     }
     setFlash({ url: shownRef.current.url, page, rect, id: Date.now() });
   }
-  const historyApiRef = useRef({ startNavigation, capturePosition, navigate, navigateFrom, recordJump, recordJumpFrom, positionForScrollTarget, travel, revealPlace });
-  historyApiRef.current = { startNavigation, capturePosition, navigate, navigateFrom, recordJump, recordJumpFrom, positionForScrollTarget, travel, revealPlace };
+  const historyApiRef = useRef({ startNavigation, capturePosition, navigate, navigateFrom, recordJump, recordJumpFrom, positionForScrollTarget, trackSmoothTarget, travel, revealPlace });
+  historyApiRef.current = { startNavigation, capturePosition, navigate, navigateFrom, recordJump, recordJumpFrom, positionForScrollTarget, trackSmoothTarget, travel, revealPlace };
   const handle = useRef<PdfHandle | null>(null);
   useImperativeHandle(ref, () => handle.current = ({
     async save() { return await noteCard.current?.save() ?? true; },
@@ -652,7 +655,7 @@ export const PdfView = forwardRef<PdfHandle, {
       const targetTop = box.scrollTop + frame.top - box.getBoundingClientRect().top + note.rect[1] * frame.height - 96;
       const target = from ? historyApiRef.current.positionForScrollTarget(note.page, targetTop, box.scrollLeft, box, from) : null;
       box.scrollTo({ top: targetTop, behavior: 'smooth' });
-      if (from) historyApiRef.current.recordJump(from, target);
+      if (from && historyApiRef.current.recordJump(from, target)) historyApiRef.current.trackSmoothTarget(target);
     },
     showPlace(page, rect, options) {
       const { url } = latest.current;
@@ -867,6 +870,7 @@ export const PdfView = forwardRef<PdfHandle, {
       e.preventDefault(); viewer.updateScale({ drawingDelay: 250, scaleFactor: Math.exp(-e.deltaY / 100), origin: [e.clientX, e.clientY] });
     };
     const clearSmooth = () => clearSmoothTarget();
+    const clearSmoothPointer = (e: PointerEvent) => { if (!pdfHistoryMouseButtonDirection(e.button)) clearSmoothTarget(); };
     let pinch: number | null = null;
     const spread = (t: TouchList) => Math.hypot(t[0].clientX - t[1].clientX, t[0].clientY - t[1].clientY);
     const touchStart = (e: TouchEvent) => { clearSmoothTarget(); if (e.touches.length === 2) pinch = spread(e.touches); };
@@ -880,7 +884,7 @@ export const PdfView = forwardRef<PdfHandle, {
     const touchEnd = (e: TouchEvent) => { if (e.touches.length < 2) pinch = null; };
     box.addEventListener('wheel', wheel, { passive: false });
     box.addEventListener('scrollend', clearSmooth);
-    box.addEventListener('pointerdown', clearSmooth);
+    box.addEventListener('pointerdown', clearSmoothPointer);
     box.addEventListener('touchstart', touchStart, { passive: true });
     box.addEventListener('touchmove', touchMove, { passive: false });
     box.addEventListener('touchend', touchEnd);
@@ -1034,7 +1038,7 @@ export const PdfView = forwardRef<PdfHandle, {
       box.removeEventListener('pointerdown', panStart); box.removeEventListener('pointermove', panMove); box.removeEventListener('pointerup', panEnd); box.removeEventListener('pointercancel', panEnd);
       box.removeEventListener('pointerdown', pressNote); box.removeEventListener('scroll', cancelPress);
       document.removeEventListener('pointermove', moveNote); document.removeEventListener('pointerup', releaseNote); document.removeEventListener('pointercancel', cancelPress);
-      box.removeEventListener('wheel', wheel); box.removeEventListener('scrollend', clearSmooth); box.removeEventListener('pointerdown', clearSmooth); box.removeEventListener('touchstart', touchStart); box.removeEventListener('touchmove', touchMove); box.removeEventListener('touchend', touchEnd);
+      box.removeEventListener('wheel', wheel); box.removeEventListener('scrollend', clearSmooth); box.removeEventListener('pointerdown', clearSmoothPointer); box.removeEventListener('touchstart', touchStart); box.removeEventListener('touchmove', touchMove); box.removeEventListener('touchend', touchEnd);
       viewer.setDocument(null); lifetime.abort(); closeDocument(loaded.current?.loadingTask); loaded.current = null; tools.current = null; layerMap.current.clear();
     };
   }, []);
@@ -1272,14 +1276,14 @@ export const PdfView = forwardRef<PdfHandle, {
         pendingFindOrigin.current = pendingFindOrigin.current ?? capturePosition();
       } else {
         pendingFindOrigin.current = null;
-        findGeneration.current = null;
+        findGeneration.current = -1;
       }
     } else {
-      findGeneration.current = text.trim() ? navGeneration.current : null;
+      findGeneration.current = text.trim() ? navGeneration.current : -1;
     }
     tools.current?.bus.dispatch('find', { source: null, type: again ? 'again' : '', query: text, caseSensitive: false, entireWord: false, highlightAll: true, findPrevious: previous, matchDiacritics: false });
   }
-  function closeFind() { pendingFindOrigin.current = null; findGeneration.current = null; setFindOpen(false); setQuery(''); setMatches({ current: 0, total: 0 }); setNotFound(false); tools.current?.bus.dispatch('findbarclose', { source: null }); }
+  function closeFind() { pendingFindOrigin.current = null; findGeneration.current = -1; setFindOpen(false); setQuery(''); setMatches({ current: 0, total: 0 }); setNotFound(false); tools.current?.bus.dispatch('findbarclose', { source: null }); }
   function clearSelection() { document.getSelection()?.removeAllRanges(); picking.current?.reset(); setSelection(null); }
   const selected = (value: Selection): Target => ({ page: value.page, rect: bounds(value.rects), rects: value.rects, quote: value.quote });
   // Saved at once, without a card: a color group's mark, a deletion, a quick note.

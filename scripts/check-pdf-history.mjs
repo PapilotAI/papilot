@@ -77,6 +77,7 @@ Final page after recompilation.
       // Allow tests to delay PDF.js GetDestination and GetTextContent worker requests deterministically.
       window.__delayPdfDestMs = 0;
       window.__delayPdfTextMs = 0;
+      window.__delayedPdfTextCount = 0;
       const origPostMessage = Worker.prototype.postMessage;
       Worker.prototype.postMessage = function (message, ...rest) {
         const destDelay = Number(window.__delayPdfDestMs || 0);
@@ -86,6 +87,7 @@ Final page after recompilation.
         }
         const textDelay = Number(window.__delayPdfTextMs || 0);
         if (textDelay > 0 && message && typeof message === 'object' && message.action === 'GetTextContent') {
+          window.__delayedPdfTextCount += 1;
           setTimeout(() => origPostMessage.call(this, message, ...rest), textDelay);
           return;
         }
@@ -115,7 +117,8 @@ Final page after recompilation.
     const version = { hash: '1111111111111111111111111111111111111111', message: 'Saved draft', author: 'Test', date: 1700000000000 };
     const annotations = withNotesAndProblems ? [
       { id: 'note-near', key: 'build-1', document: 'main.tex', page: 0, rect: [0.68, 0.08, 0.88, 0.12], rects: [[0.68, 0.08, 0.88, 0.12]], quote: 'Opening text', comment: 'Nearby right-column note', createdAt: 1 },
-      { id: 'note-far', key: 'build-1', document: 'main.tex', page: 3, rect: [0.15, 0.15, 0.45, 0.2], rects: [[0.15, 0.15, 0.45, 0.2]], quote: 'Discussion content', comment: 'Far page four note', createdAt: 2 },
+      { id: 'note-mid', key: 'build-1', document: 'main.tex', page: 1, rect: [0.15, 0.25, 0.45, 0.29], rects: [[0.15, 0.25, 0.45, 0.29]], quote: 'Page two note', comment: 'Smooth page two note', createdAt: 2 },
+      { id: 'note-far', key: 'build-1', document: 'main.tex', page: 3, rect: [0.15, 0.15, 0.45, 0.2], rects: [[0.15, 0.15, 0.45, 0.2]], quote: 'Discussion content', comment: 'Far page four note', createdAt: 3 },
     ] : [];
 
     await page.route('**/api/**', async route => {
@@ -243,8 +246,9 @@ Final page after recompilation.
     await page.waitForTimeout(150);
     await expect(back).toBeDisabled();
 
-    // R2-2: Pressing Back immediately during a smooth showPlace jump to a page-2
-    // warning cancels the smooth scroll, returns to page 1, and preserves Forward to page 2.
+    // R2-2 / R3-2: Pressing toolbar Back OR Mouse4 Back immediately during a smooth
+    // showPlace jump to a page-2 warning cancels the smooth scroll, returns to page 1,
+    // and preserves Forward to page 2.
     await toolbar.locator('.problems-button').click();
     await page.getByRole('dialog', { name: 'Compilation problems' }).getByText('Page two smooth warning').click();
     await back.click();
@@ -258,9 +262,38 @@ Final page after recompilation.
     await expect(pageNumber).toHaveValue('1');
     await expect(back).toBeDisabled();
 
-    // Far note on page 4 DOES push a Back entry; stepping Back returns to page 1.
+    // Mouse4 side button during smooth warning jump must also preserve Forward.
+    await toolbar.locator('.problems-button').click();
+    await page.getByRole('dialog', { name: 'Compilation problems' }).getByText('Page two smooth warning').click();
+    await expect(back).toBeEnabled();
+    await container.evaluate(el => {
+      el.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, cancelable: true, button: 3 }));
+      el.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true, button: 3 }));
+      el.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, cancelable: true, button: 3 }));
+    });
+    await page.waitForTimeout(250);
+    await expect(pageNumber).toHaveValue('1');
+    await expect(back).toBeDisabled();
+    await expect(forward).toBeEnabled();
+
+    // R3-3: Smooth goToNote jump to a page-2 note followed by immediate Back must
+    // preserve Forward and not discard history.
     await toolbar.getByRole('button', { name: /^My notes/ }).click();
     await page.getByRole('complementary', { name: 'PDF note library' }).getByRole('button', { name: 'Show note 2 on the page', exact: true }).click();
+    await back.click();
+    await page.waitForTimeout(250);
+    await expect(pageNumber).toHaveValue('1');
+    await expect(back).toBeDisabled();
+    await expect(forward).toBeEnabled();
+    await forward.click();
+    await expect(pageNumber).toHaveValue('2');
+    await back.click();
+    await expect(pageNumber).toHaveValue('1');
+    await expect(back).toBeDisabled();
+
+    // Far note on page 4 DOES push a Back entry; stepping Back returns to page 1.
+    await toolbar.getByRole('button', { name: /^My notes/ }).click();
+    await page.getByRole('complementary', { name: 'PDF note library' }).getByRole('button', { name: 'Show note 3 on the page', exact: true }).click();
     await expect(back).toBeEnabled();
     await back.click();
     await expect(pageNumber).toHaveValue('1');
@@ -282,8 +315,8 @@ Final page after recompilation.
     await expect(back).toBeDisabled();
     await expect(forward).toBeEnabled();
 
-    // R2-3: Nearby same-page Find (match already ~7px from current scrollTop) must NOT
-    // push a spurious Back entry or clear existing Forward history.
+    // R2-3 / R3-4: Nearby same-page Find (match already ~7px from current scrollTop) must NOT
+    // push a spurious Back entry or clear existing Forward history once the match actually renders.
     await forward.click();
     await expect.poll(() => container.evaluate(el => el.scrollTop)).toBeGreaterThan(300);
     const matchTop = await container.evaluate(el => el.scrollTop);
@@ -294,6 +327,8 @@ Final page after recompilation.
     await page.waitForTimeout(100);
     await page.locator('.pdf-rail').getByRole('button', { name: 'Find in PDF', exact: true }).click();
     await findInput.fill('SamePageBottomToken');
+    await expect(page.locator('.pdf-find-count')).toHaveText('1 of 1');
+    await expect(page.locator('.textLayer .highlight.selected').first()).toBeVisible();
     await page.waitForTimeout(150);
     await expect(back).toBeDisabled();
     await expect(forward).toBeEnabled();
@@ -303,26 +338,6 @@ Final page after recompilation.
 
     // Internal link jump: page 1 -> page 2.
     await links.nth(0).click();
-    await expect(pageNumber).toHaveValue('2');
-    await expect(back).toBeEnabled();
-    await expect(forward).toBeDisabled();
-
-    // R2-1: Delayed Find resolving after an immediate Back must NOT scroll to the
-    // stale Find match or discard Forward history.
-    await page.locator('.pdf-rail').getByRole('button', { name: 'Find in PDF', exact: true }).click();
-    await page.evaluate(() => { window.__delayPdfTextMs = 350; });
-    await findInput.fill('UniqueFindToken');
-    await back.click();
-    await expect(pageNumber).toHaveValue('1');
-    await expect(back).toBeDisabled();
-    await expect(forward).toBeEnabled();
-    await page.waitForTimeout(600);
-    await page.evaluate(() => { window.__delayPdfTextMs = 0; });
-    await expect(pageNumber).toHaveValue('1');
-    await expect(back).toBeDisabled();
-    await expect(forward).toBeEnabled();
-    await page.getByRole('button', { name: 'Close search', exact: true }).click();
-    await forward.click();
     await expect(pageNumber).toHaveValue('2');
     await expect(back).toBeEnabled();
     await expect(forward).toBeDisabled();
@@ -526,6 +541,31 @@ Final page after recompilation.
     await expect(pageNumber).toHaveValue('1');
     await expect(forward).toBeEnabled();
   } finally { await mobile.page.close(); }
+
+  // 5. R3-1 / R3-4: Fresh viewer delayed Find extraction (never cached yet) -> immediate Back -> close Find
+  // must stay on page 1 with Forward preserved even after delayed extraction resolves.
+  const delayed = await open({ theme: 'light' });
+  try {
+    const { page, back, forward, pageNumber, links } = delayed;
+    await links.nth(0).click();
+    await expect(pageNumber).toHaveValue('2');
+    await expect(back).toBeEnabled();
+    await page.locator('.pdf-rail').getByRole('button', { name: 'Find in PDF', exact: true }).click();
+    await page.evaluate(() => { window.__delayPdfTextMs = 450; window.__delayedPdfTextCount = 0; });
+    await page.getByRole('textbox', { name: 'Search the PDF', exact: true }).fill('UniqueFindToken');
+    await expect.poll(() => page.evaluate(() => window.__delayedPdfTextCount), { timeout: 3000 }).toBeGreaterThan(0);
+    await back.click();
+    await expect(pageNumber).toHaveValue('1');
+    await expect(back).toBeDisabled();
+    await expect(forward).toBeEnabled();
+    // Close Find while delayed extraction is still in flight.
+    await page.getByRole('button', { name: 'Close search', exact: true }).click();
+    await page.waitForTimeout(800);
+    await page.evaluate(() => { window.__delayPdfTextMs = 0; });
+    await expect(pageNumber).toHaveValue('1');
+    await expect(back).toBeDisabled();
+    await expect(forward).toBeEnabled();
+  } finally { await delayed.page.close(); }
 
   // 4. Finding 8: Narrow mobile viewport (320x568) stays on a single row after navigation.
   const narrow = await open({ theme: 'light', viewport: { width: 320, height: 568 }, isMobile: true, hasTouch: true });
