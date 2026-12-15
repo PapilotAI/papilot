@@ -245,6 +245,14 @@ export function paintChanges(
     movements.get(key)!.push([i, j]);
   }
   for (const pairs of movements.values()) {
+    for (const [i, j] of pairs) {
+      if (a[i].backdrop && b[j].backdrop && a[i].page !== b[j].page) {
+        changedA.add(i);
+        changedB.add(j);
+        movingA.add(i);
+        movingB.add(j);
+      }
+    }
     const anchored = pairs.filter(([i, j]) => !a[i].backdrop || !b[j].backdrop),
       delta = ([i, j]: [number, number]) => [
         b[j].rect[0] - a[i].rect[0],

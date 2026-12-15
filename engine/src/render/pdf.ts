@@ -189,28 +189,51 @@ function extract(
   const lines: Line[] = [],
     words: Word[] = [],
     ink: Rect[] = [];
-  const extractedTextRects = objects
-    .filter(
-      (o) => o.type === TEXT && runs.get(o.id)?.some((c) => c.text.trim()),
-    )
-    .map((o) => o.rect);
-  const overprintsExtracted = (rect: Rect) => {
+  const extractedText = objects.filter(
+    (o) => o.type === TEXT && runs.get(o.id)?.some((c) => c.text.trim()),
+  );
+  const overprints = new Map<number, [number, number][]>();
+  const findOverprintOwner = (rect: Rect) => {
     const area = (rect[2] - rect[0]) * (rect[3] - rect[1]);
-    return (
-      area > 0 &&
-      extractedTextRects.some((other) => {
-        const hit = intersect(rect, other);
-        return (
-          hit[2] > hit[0] &&
-          hit[3] > hit[1] &&
-          (hit[2] - hit[0]) * (hit[3] - hit[1]) >= area * 0.5
-        );
-      })
-    );
+    if (area <= 0) return undefined;
+    return extractedText.find((other) => {
+      const hit = intersect(rect, other.rect);
+      return (
+        hit[2] > hit[0] &&
+        hit[3] > hit[1] &&
+        (hit[2] - hit[0]) * (hit[3] - hit[1]) >= area * 0.5
+      );
+    });
   };
-  let previous: Glyph | undefined;
+  const suppressedOverprints = new Set<number>();
   for (const object of objects) {
     if (object.type !== TEXT) continue;
+    const { id, rect } = object;
+    const run = (runs.get(id) ?? []).filter((c) =>
+      intersects(
+        c.ink[2] > c.ink[0] && c.ink[3] > c.ink[1] ? c.ink : c.rect,
+        bounds,
+      ),
+    );
+    if (run.some((c) => c.text.trim()) || !intersects(rect, bounds)) continue;
+    const owner = findOverprintOwner(rect);
+    if (
+      owner &&
+      pdf.FPDFTextObj_GetTextRenderMode(id) !== 3 &&
+      hasGlyphInk(document, page, object, intersect(rect, bounds))
+    ) {
+      suppressedOverprints.add(id);
+      const list = overprints.get(owner.id) ?? [];
+      list.push([
+        Math.round((rect[0] - owner.rect[0]) * 100) / 100,
+        Math.round((rect[1] - owner.rect[1]) * 100) / 100,
+      ]);
+      overprints.set(owner.id, list);
+    }
+  }
+  let previous: Glyph | undefined;
+  for (const object of objects) {
+    if (object.type !== TEXT || suppressedOverprints.has(object.id)) continue;
     const { id, rect, matrix: m } = object;
     const run = (runs.get(id) ?? []).filter((c) =>
       intersects(
@@ -220,15 +243,13 @@ function extract(
     );
     // Some fonts paint a symbol encoded as a space. PDFium can drop the
     // entire object from the text page. Preserve its physical position only
-    // when it actually paints visible ink inside the displayed page and is
-    // not a simulated-bold overprint of an already-extracted run.
+    // when it actually paints visible ink inside the displayed page.
     if (
       !run.some((c) => c.text.trim()) &&
       intersects(rect, bounds) &&
       rect[2] > rect[0] &&
       rect[3] > rect[1] &&
       pdf.FPDFTextObj_GetTextRenderMode(id) !== 3 &&
-      !overprintsExtracted(rect) &&
       hasGlyphInk(document, page, object, intersect(rect, bounds))
     ) {
       run.splice(0, run.length, {
@@ -241,12 +262,13 @@ function extract(
       });
     }
     if (!run.length) continue;
+    const extraInk = overprints.get(id);
     const shapes = glyphShapes(
       document,
       page,
       object,
       run.map((c) => c.ink),
-    );
+    ).map((shape) => (extraInk ? JSON.stringify([shape, extraInk]) : shape));
     const len = Math.hypot(m[0], m[1]) || 1,
       ux = m[0] / len,
       uy = m[1] / len,

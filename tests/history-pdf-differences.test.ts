@@ -22,6 +22,9 @@ test('cancelling history comparisons releases their worker and leaves other PDF 
   const before = pdf(root, 'before', [line('First result.')]), after = pdf(root, 'after', [line('Revised result.')]);
   const compare = (signal?: AbortSignal) => reader.differences(before, after, 'main.tex', '', signal);
   const active = new AbortController(), queued = new AbortController();
+  // Drain any startup worker notification queued on nextTick (e.g. tsx loader on Node 24)
+  // before listening for the comparison worker created below.
+  await new Promise<void>(resolve => setImmediate(resolve));
   const started = once(process, 'worker');
   const first = compare(active.signal);
   const [worker] = await started;
