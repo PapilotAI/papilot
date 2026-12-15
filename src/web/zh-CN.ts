@@ -905,4 +905,11 @@ export const zhCN: Record<string, string> = {
   "Show in document": "在文档中定位",
   "Document edits": "文档修改",
   "Document maps": "文档结构图",
+  "Find in chat": "在对话中查找",
+  "Annotate": "批注",
+  "Add a comment…": "添加评论…",
+  "Chat annotation": "对话批注",
+  "{n} chat annotations": "{n} 条对话批注",
+  "Chat annotations": "对话批注",
+  "Annotated excerpts": "已批注的片段",
 };

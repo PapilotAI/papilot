@@ -228,6 +228,11 @@
     "textHash": "5f04598896184a911e7a137321e99397e65fe65c7bac99f67cc715d313fbe032",
     "model": "gemini-4-argon-medium"
   },
+  "Add a comment…": {
+    "revision": "4a053a1e36bd88fc1d5df94d36933cb093f831af3d4c76472234c6a76f81aa57",
+    "textHash": "366833fe3fad66afb45111d0433609740bb936bbcf9c9343a9c513e105116610",
+    "model": "curated"
+  },
   "Add account": {
     "revision": "c1f8af7d31577113b943be8f233ed0f289c34e986bfc4943aa23dc5c9db12dff",
     "textHash": "f825e303485115345fc15aa034e002b10e2166e7cc057677d30837b194ce3e9d",
@@ -488,10 +493,20 @@
     "textHash": "02b8bf7d16c32438c98e72e671c824cd7612c55a8da84369da4cdc2d512e89e3",
     "model": "manual"
   },
+  "Annotate": {
+    "revision": "ee1ad8f5fdfc006d28b71fdaa3da779cd154c2168bd9006787a6d824e9fb7cd3",
+    "textHash": "f2919800070f144e44a9179faa4a5dcf0fca6ed31c4ad90dff746eaa2bee6fb3",
+    "model": "curated"
+  },
   "Annotate PDFs, delegate revisions to AI, and review typeset diffs.": {
     "revision": "58d0a561729500c081b0ad339340509e9675e222319634d12550ad44755afb77",
     "textHash": "0256342d1218665302c9df82baf9bf765d762a25e56933af1744e77f48929b33",
     "model": "manual"
+  },
+  "Annotated excerpts": {
+    "revision": "8c59cf1d4c7fab5ea3f93d4455be6369766f97a57684d400baa35b4b3d948f53",
+    "textHash": "325050995b8e3b26381f7bab9fada6a55043860a887514f048dff2970311027f",
+    "model": "curated"
   },
   "Annotation group color": {
     "revision": "1c7276372627bde490c6173655b489863abe878da66a47e2eb411c0546fdf14e",
@@ -903,7 +918,7 @@
     "model": "gemini-4-argon-medium"
   },
   "Chat": {
-    "revision": "40973335919552f45fc5105c289ea6af812afbfb8ae5c25a6c02df018c313431",
+    "revision": "f20bb2aae3bec2fa423ddddce1d390cf863b68ded99296fbc9298c3afa1e99b7",
     "textHash": "8717c4a8b887ab1d430cf59edfc4c60d751d2678dfd2b3ef37225ae03fb311fb",
     "model": "gemini-4-argon-medium"
   },
@@ -911,6 +926,16 @@
     "revision": "fe662df68a59339587f4ad82bd47eef8b79b8c1ad69c0af739977748ae1125b0",
     "textHash": "cbcfdec445224ca09d451fbecfbf7010f28270b379869e444188730293dbae12",
     "model": "gemini-4-argon-medium"
+  },
+  "Chat annotation": {
+    "revision": "a0a155f35c8983e1a372b669154a3dac7598dc35d5d46a24d1fc071eab5c800d",
+    "textHash": "c3e1e2892191cc4b52b88c1a56c8a41585f15e1536009d4122ddead110f82b47",
+    "model": "curated"
+  },
+  "Chat annotations": {
+    "revision": "960205c7549e24f78af14d49c56eeb9139abe0464e25b85034b9a509e4d8c1b3",
+    "textHash": "c3e1e2892191cc4b52b88c1a56c8a41585f15e1536009d4122ddead110f82b47",
+    "model": "curated"
   },
   "Check": {
     "revision": "2c04eed2bd753081a4379370133c7ff51928c75790772975372815b8121e3f66",
@@ -1218,7 +1243,7 @@
     "model": "Gemini 4 Carbon (Medium)"
   },
   "Close search": {
-    "revision": "946c6714d1273ed87928637f4f8241e5620511e0eca2331e556660bdcb5b4ef4",
+    "revision": "d1853013555e905dc895068c2083d12e9e3ab9147647f429dc50d7c38f341274",
     "textHash": "d5868003c32abbd6d78374d2011e818df6ec8aef066e5f9c2e7b2c93b6a27446",
     "model": "gemini-4-argon-medium"
   },
@@ -2673,6 +2698,11 @@
     "textHash": "43f744576de05e99ef8842e22b46f832096207df3ef60e93fa4e0c58909e3486",
     "model": "gemini-4-argon-medium"
   },
+  "Find in chat": {
+    "revision": "a4ce9307b8ec9daba4f61911423aaa8f2df2e2fdf64d3f03ea50162f5455572d",
+    "textHash": "0e1cb0679b2dcae18f8ca9cd01a18c6d621fa6970723efc02d5c9567db83e178",
+    "model": "curated"
+  },
   "Find openly available PDFs of these cited works and add each to Papilot's library with library_add. Use legal copies only: the authors' or their institutions' pages, preprint servers, repositories and publishers' open-access pages; never shadow libraries such as Sci-Hub or LibGen. Papilot keeps a PDF only when its first page shows the work's full title or DOI. Do not edit any file. Report which works you added and where each copy came from, and which you could not find.": {
     "revision": "0a8ef89d899c45401c6c8870eb2271f1524c968616976772875e9d4c356fac38",
     "textHash": "5620b45f417f5a602f69a29a45805d746214eadfaa74cb5a58c87f0099e840ab",
@@ -3809,7 +3839,7 @@
     "model": "codex"
   },
   "Next match": {
-    "revision": "43f092b6c4a4127a5d7d072732ffdaef9f56754c967af33a1c593d28baddb16a",
+    "revision": "b41ed3b399b9b26a200b35902e01c2c00f54a92c7f64c843c5f3e77ad80e4052",
     "textHash": "140f903facbd5feae4ed71052ac09293bbaa0a5f58a5402e2a10d7c4235ef5f2",
     "model": "gemini-4-argon-medium"
   },
@@ -3944,7 +3974,7 @@
     "model": "gemini-4-argon-medium"
   },
   "No matches": {
-    "revision": "7577dd2d4bec4ac541110d0d1bf3c551308b1049b5231033935f6527ad853653",
+    "revision": "edc7b8ea4e2897e67f5e60495771218b31986ecb88c26e5088066bb79cc6d70f",
     "textHash": "89aec813be13932c9b96e273e2207cf4a32d60e929b77a472d16b3fb79bddef0",
     "model": "gemini-4-argon-medium"
   },
@@ -4844,7 +4874,7 @@
     "model": "codex"
   },
   "Previous match": {
-    "revision": "502819db88e71d4f8c6f68fba0b292794419e946fcd662481207b1a60ccee914",
+    "revision": "483c430a56a6cddd8d58f81d02dcbeabf72655fec270c234fe1c2aff25b19cf9",
     "textHash": "d9a9ba2e0c6e59708eaab05046efce099242f9fce67e982167c6f21676123967",
     "model": "gemini-4-argon-medium"
   },
@@ -7838,7 +7868,7 @@
     "model": "Gemini 4 Carbon (Medium)"
   },
   "You": {
-    "revision": "2b47b198e1bcc02fb3d09caaaabadb22e859d4a43a9d7d47b805442d9d58b785",
+    "revision": "9ec85bba75bb7be3a6b45b4d02829412d135a9a5376935c1e72ea714eb95306b",
     "textHash": "1098bbe54520ab2a367cb44888f829c7bb843cf525e6721b99f022c9953abd4d",
     "model": "gemini-4-argon-medium"
   },
@@ -8243,7 +8273,7 @@
     "model": "gemini-4-argon-medium"
   },
   "{current} of {total}": {
-    "revision": "00fc34222006bdf526dd70b594d5ee4f18c39550768dc404ab759a34be5a8bf9",
+    "revision": "8e0c7a527b9d0f9431f04055f1db919f70441a02e9cbf546ddc7b7fdc6c3df7c",
     "textHash": "5c620d06a765e41b56936797ca2ec8898d2c15bce940d09341eb2e13f9d34c6b",
     "model": "manual"
   },
@@ -8406,6 +8436,11 @@
     "revision": "aa9bf66a986a0464035ae7ebc4ecc97e02c2b5ca98da5da9b29e5b1f87df2861",
     "textHash": "308c458dd3189629c3d0895c74a8a76a551198c18f74b2d0010cd7938a1f1be5",
     "model": "gemini-4-argon-medium"
+  },
+  "{n} chat annotations": {
+    "revision": "2e55f8880cd53cee9e9e7241f62e50e97f4a61dce785b3f06db7b4d3302c9201",
+    "textHash": "7ba06823c075cda2ab1415669ca59687fa6894bf82b19251df8ef7ab028c2c77",
+    "model": "curated"
   },
   "{n} cited work": {
     "revision": "337680d0051364d61b922199424adf85eede5a7fd4a3abfa1ebf4291312cf68e",

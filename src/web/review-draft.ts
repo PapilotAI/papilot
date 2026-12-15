@@ -1,5 +1,6 @@
 import { useSyncExternalStore } from 'react';
-import type { MarkKind, NoteSummary } from '../shared.ts';
+import type { ChatPlace, MarkKind, NoteSummary } from '../shared.ts';
+export type { ChatPlace } from '../shared.ts';
 import { canonicalGroup, type NoteGroup } from '../note-groups.ts';
 import type { Rect } from './note-geometry.ts';
 import { noteAnchor } from '../notes.ts';
@@ -8,7 +9,7 @@ import { browserStorage } from './storage.ts';
 // A passage commented on a whole page rather than a change's strip: the PDF it
 // was on (a review round's, the manuscript preview's or a build's) and where.
 export type PaperPlace = { page: number; rects: Rect[]; round?: number; side?: 'before' | 'after'; key?: string; build?: string; noImage?: boolean };
-export type ReviewMark = { returned?: { original: string; createdAt: number; groupInstruction?: string; anchor?: NoteSummary['anchor'] }; paper?: PaperPlace; group?: NoteGroup; kind?: MarkKind; stamp?: string; strip: string; round: number; stop?: number; where: string; quote: string; rects: Rect[]; region: boolean; whole?: boolean; changes?: string[]; option?: { note: string; id: string; label: string; kind: 'comment' | 'reject' } };
+export type ReviewMark = { returned?: { original: string; createdAt: number; groupInstruction?: string; anchor?: NoteSummary['anchor'] }; paper?: PaperPlace; chat?: ChatPlace; group?: NoteGroup; kind?: MarkKind; stamp?: string; strip: string; round: number; stop?: number; where: string; quote: string; rects: Rect[]; region: boolean; whole?: boolean; changes?: string[]; option?: { note: string; id: string; label: string; kind: 'comment' | 'reject' } };
 export type ReviewNote = ReviewMark & { id: string; comment: string };
 export type ReviewComment = { round: number; stop: number; changes?: string[]; scope?: { where: string; quote: string }; whole?: { where: string; quote: string } };
 // A comment from the review's own control. Its words come from the review,
@@ -158,6 +159,7 @@ export const reviewNoteSummary = (note: ReviewNote): NoteSummary => ({
   where: note.where + (note.region && !note.paper ? ` · Region in displayed strip: ${note.rects[0].map(v => `${Math.round(v * 100)}%`).join(', ')}` : ''),
   quote: note.quote, comment: note.comment.trim(), anchor: note.returned?.anchor ?? { ...noteAnchor(note), ...(note.round ? { round: note.round } : {}) },
   ...(note.paper ? { paper: note.paper } : {}),
+  ...(note.chat ? { chat: note.chat } : {}),
 });
 
 // Unwritten individual comments remain drafts. A color group's shared direction

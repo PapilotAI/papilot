@@ -578,6 +578,29 @@ body.moving-panel{-webkit-user-select:none;user-select:none}
 .panel-tools .view-selector>button,.review-lead .view-selector>button,.review-placeholder-toolbar .view-selector>button{padding:0 8px}
 .panel-tools .view-selector>button>span,.review-lead .view-selector>button>span,.review-placeholder-toolbar .view-selector>button>span{display:none}
 .conversation-history{position:relative;display:flex;flex-direction:column;flex:1;min-height:0}
+.chat-find input::-webkit-search-cancel-button{-webkit-appearance:none;appearance:none}
+.chat-find-trigger{min-inline-size:28px;min-block-size:28px;border-radius:8px;color:var(--text-3);transition:background-color .12s,color .12s}
+.chat-find-trigger:hover,.chat-find-trigger[aria-pressed="true"]{background:var(--bg-muted);color:var(--text)}
+.chat-find-trigger:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.chat-annotate-pill{position:absolute;z-index:6;display:inline-flex;align-items:center;gap:6px;min-inline-size:28px;min-block-size:28px;padding:0 10px;border:0;border-radius:8px;background:var(--primary);color:#fff;font-size:12px;font-weight:500;white-space:nowrap;box-shadow:var(--float);pointer-events:auto;cursor:pointer;animation:pdf-action-in .14s var(--ease)}
+.chat-annotate-pill:hover{background:var(--primary-hover)}
+.chat-annotate-pill:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+::highlight(chat-search){background-color:#fde68a;color:#1e1e1e}
+::highlight(chat-search-current){background-color:#f59e0b;color:#111111;text-decoration:underline}
+::highlight(chat-annotation){background-color:#dbeafe;color:#1e1e1e;text-decoration:underline;text-decoration-color:#0b8af0}
+::highlight(chat-annotation-flash){background-color:#93c5fd;color:#111111;text-decoration:underline}
+:root[data-theme="dark"] ::highlight(chat-search){background-color:#6b4f12;color:#ffffff}
+:root[data-theme="dark"] ::highlight(chat-search-current){background-color:#f59e0b;color:#111111;text-decoration:underline}
+:root[data-theme="dark"] ::highlight(chat-annotation){background-color:#1e3f66;color:#f0f0f0;text-decoration:underline;text-decoration-color:#3aa6ff}
+:root[data-theme="dark"] ::highlight(chat-annotation-flash){background-color:#2b5c94;color:#ffffff;text-decoration:underline}
+/* Fallbacks when CSS Custom Highlight API is unavailable, plus reveal flash cue. */
+[data-chat-search-match="hit"]{box-shadow:inset 3px 0 0 var(--amber);border-radius:var(--r-sm)}
+[data-chat-search-match="current"]{box-shadow:inset 3px 0 0 var(--amber),0 0 0 1px var(--amber-line);background:color-mix(in srgb,var(--amber-soft) 55%,transparent);border-radius:var(--r-sm)}
+.message[data-chat-annotated="true"] .message-body{box-shadow:inset 3px 0 0 var(--accent);padding-left:10px;border-radius:var(--r-sm)}
+@keyframes chat-reveal-pulse{0%{box-shadow:0 0 0 2px var(--accent)}100%{box-shadow:0 0 0 2px transparent}}
+.message[data-chat-reveal="true"]{border-radius:var(--r-md);animation:chat-reveal-pulse 1.5s var(--ease)}
+@media(prefers-reduced-motion:reduce){.chat-find-trigger,.chat-annotate-pill,.message[data-chat-reveal="true"]{transition:none;animation:none}}
+@media(forced-colors:active){.chat-find-trigger,.chat-annotate-pill{border:1px solid ButtonText}}
 .messages{flex:1;min-height:0;overflow:auto;padding:16px 16px 12px;overscroll-behavior:contain}
 .thread{max-width:760px;margin:0 auto;display:flex;flex-direction:column}
 .message{margin:0 0 14px;min-width:0}
@@ -1509,6 +1532,8 @@ progress.pdf-preparing::-moz-progress-bar{background:none}
   .pdf-container .pdfViewer{padding:10px 6px 76px}
   .pdf-container .pdfViewer.removePageBorders .page{margin-bottom:12px;border-radius:6px}
   .add-note{height:40px;font-size:14px}
+  .chat-annotate-pill{min-block-size:40px;padding:0 14px;font-size:14px}
+  .chat-find-trigger{min-inline-size:36px;min-block-size:36px}
   /* The drawer keeps the desktop sidebar's flat sections, with touch-sized rows. */
   .sidebar-header{min-height:52px;padding:6px 10px 4px;gap:4px}
   .manuscript-link,.git-link{min-height:44px;border-radius:10px;padding:0 12px}

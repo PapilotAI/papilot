@@ -6,6 +6,7 @@ import { createPortal } from 'react-dom';
 import type { Task } from '../shared.ts';
 import { useReviewDraft } from './review-draft.ts';
 import { ReviewNotes } from './review-notes.tsx';
+import { isFindShortcut, markFindRegion, pdfOwnsFind, trackFindScope } from './find-scope.ts';
 import { Icon } from './icons.tsx';
 import themeStyles from './theme.css?inline';
 import { syncAppearance } from './appearance.ts';
@@ -358,18 +359,20 @@ export function ReviewFrame({ task, changesOf, tools, lead, completion, onCommen
   const shortcutsRef = useRef(shortcuts); shortcutsRef.current = shortcuts;
   useEffect(() => {
     if (!readingPdf || !ready) return;
+    trackFindScope(viewport.current?.ownerDocument ?? window.document);
     let focusFrame: number | undefined;
+    const rememberFrame = () => markFindRegion(viewport.current);
     const key = (event: KeyboardEvent) => {
       if (event.defaultPrevented || !frame.current?.clientHeight) return;
+      const inFrame = event.currentTarget === document?.defaultView;
       if (event.metaKey || event.ctrlKey) {
         // Only find: Ctrl/⌘ +/−/0 stay with the window zoom.
-        if (event.key.toLowerCase() === 'f') { event.preventDefault(); if (findInput.current) findInput.current.select(); else setFindOpen(true); }
+        if (isFindShortcut(event) && (inFrame || pdfOwnsFind(viewport.current, event))) { event.preventDefault(); if (findInput.current) findInput.current.select(); else setFindOpen(true); }
         return;
       }
       if (event.repeat || event.isComposing || event.keyCode === 229 || event.altKey || !anchorControls.current) return;
       const target = event.target as Element | null;
       if (target?.closest('input,textarea,select,[contenteditable]:not([contenteditable="false"]),[role="textbox"],[role="combobox"],[role="dialog"],[role="menu"],[role="listbox"]')) return;
-      const inFrame = event.currentTarget === document?.defaultView;
       if (!inFrame && !viewport.current?.contains(window.document.activeElement)) return;
       if ([window.document, document].some(d => d?.querySelector('dialog[open],[aria-modal="true"],[popover]:popover-open:not(.rail-tip)'))) return;
       if (shortcutAction(event, shortcutsRef.current)) return;
@@ -383,7 +386,14 @@ export function ReviewFrame({ task, changesOf, tools, lead, completion, onCommen
       }
     };
     window.addEventListener('keydown', key); document?.defaultView?.addEventListener('keydown', key);
-    return () => { window.removeEventListener('keydown', key); document?.defaultView?.removeEventListener('keydown', key); if (focusFrame !== undefined) cancelAnimationFrame(focusFrame); };
+    document?.addEventListener('pointerdown', rememberFrame, true);
+    document?.addEventListener('focusin', rememberFrame, true);
+    return () => {
+      window.removeEventListener('keydown', key); document?.defaultView?.removeEventListener('keydown', key);
+      document?.removeEventListener('pointerdown', rememberFrame, true);
+      document?.removeEventListener('focusin', rememberFrame, true);
+      if (focusFrame !== undefined) cancelAnimationFrame(focusFrame);
+    };
   }, [document, readingPdf, ready]);
   useEffect(() => {
     setReader(null);
