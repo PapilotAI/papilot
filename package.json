@@ -39,6 +39,7 @@
     "src/web/fonts/TeXGyrePagellaX-Bold.otf",
     "src/shared.ts",
     "src/latex-log.ts",
+    "src/latex-completions.ts",
     "src/skill-icons.ts",
     "src/skill-metadata.ts",
     "src/notes.ts",

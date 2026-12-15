@@ -14,6 +14,7 @@ import {
   isEnvironmentClosed,
   isUnescapedBackslash,
   latexCompletionSource,
+  liveScanWindow,
   scanBufferLabels,
   scanBufferMacros,
   shouldActivateAfterCompletion,
@@ -38,10 +39,10 @@ const SAMPLE_CONTEXT: SourceCompletionContext = {
     { label: 'eq:loss', file: 'sections/method.tex', line: 28 },
   ],
   macros: [
-    { name: '\\R', file: 'macros.sty' },
-    { name: '\\norm', args: 1, file: 'macros.sty' },
-    { name: '\\argmax', file: 'macros.sty' },
-    { name: '\\staleMacro', args: 1, file: 'sections/intro.tex' },
+    { name: '\\R', file: 'macros.sty', line: 1 },
+    { name: '\\norm', args: 1, file: 'macros.sty', line: 2 },
+    { name: '\\argmax', file: 'macros.sty', line: 3 },
+    { name: '\\staleMacro', args: 1, file: 'sections/intro.tex', line: 2 },
   ],
   figures: ['figures/arch.pdf', 'figures/plot.png', 'figures/diagram.svg'],
   texFiles: ['main.tex', 'sections/intro.tex', 'sections/method.tex'],
@@ -149,16 +150,30 @@ test('citation commands complete project bibliography keys including multi-key l
   assert.deepEqual(multi.options.map(o => o.label), ['devlin2019', 'knuth1984'], 'already-cited key is omitted');
 });
 
-test('mid-token completion replaces the full token cleanly across all completion contexts', () => {
-  // 1. \cite{vas|wani2017}
-  const citeDoc = '\\cite{vaswani2017}';
-  const citePos = '\\cite{vas'.length;
-  const citeRes = query(citeDoc, { pos: citePos });
-  assert.ok(citeRes && 'options' in citeRes);
-  assert.equal(citeRes.from, '\\cite{'.length);
-  assert.equal(citeRes.to, '\\cite{vaswani2017'.length);
-  const citeApplied = applyCompletion(citeDoc, citeRes.options.find(o => o.label === 'vaswani2017')!, citeRes.from, citeRes.to!);
-  assert.equal(citeApplied.doc, '\\cite{vaswani2017}');
+test('package.json files array includes src/latex-completions.ts for npm publishing', () => {
+  const pkg = JSON.parse(fs.readFileSync(path.resolve('package.json'), 'utf8')) as { files?: string[] };
+  assert.ok(Array.isArray(pkg.files), 'package.json has a files array');
+  assert.ok(pkg.files.includes('src/latex-completions.ts'), 'package.json files includes src/latex-completions.ts');
+});
+
+test('mid-token completion keeps to at cursor for prefix filtering while replacing the full token cleanly', () => {
+  // 1. \cite{vas|bad}: to stays at cursor so CodeMirror filters by "vas", and apply replaces "vasbad".
+  const citeBadDoc = '\\cite{vasbad}';
+  const citeBadPos = '\\cite{vas'.length;
+  const citeBadRes = query(citeBadDoc, { pos: citeBadPos });
+  assert.ok(citeBadRes && 'options' in citeBadRes);
+  assert.equal(citeBadRes.from, '\\cite{'.length);
+  assert.equal(citeBadRes.to, citeBadPos, 'to must not extend past cursor');
+  const vasOpt = citeBadRes.options.find(o => o.label === 'vaswani2017')!;
+  assert.equal(applyCompletion(citeBadDoc, vasOpt, citeBadRes.from, citeBadRes.to!).doc, '\\cite{vaswani2017}');
+
+  // Typing an additional character while the completion result stays open via validFor still replaces cleanly.
+  const citeTypedDoc = '\\cite{vaswbad}';
+  assert.equal(
+    applyCompletion(citeTypedDoc, vasOpt, citeBadRes.from, citeBadPos + 1).doc,
+    '\\cite{vaswani2017}',
+    'dynamic suffix replacement stays aligned after typing more prefix characters',
+  );
 
   // 2. Multi-key \cite{foo, vas|wani2017, bar}
   const multiDoc = '\\cite{devlin2019, vaswani2017, knuth1984}';
@@ -166,64 +181,84 @@ test('mid-token completion replaces the full token cleanly across all completion
   const multiRes = query(multiDoc, { pos: multiPos });
   assert.ok(multiRes && 'options' in multiRes);
   assert.equal(multiRes.from, '\\cite{devlin2019, '.length);
-  assert.equal(multiRes.to, '\\cite{devlin2019, vaswani2017'.length);
+  assert.equal(multiRes.to, multiPos);
   assert.deepEqual(multiRes.options.map(o => o.label), ['vaswani2017'], 'both leading and trailing keys in list are marked used');
   const multiApplied = applyCompletion(multiDoc, multiRes.options[0], multiRes.from, multiRes.to!);
   assert.equal(multiApplied.doc, '\\cite{devlin2019, vaswani2017, knuth1984}');
 
-  // 3. \begin{item|ize}
-  const envDoc = '\\begin{itemize}';
+  // 3. \begin{item|bad} and \end{cen|bad}
+  const envDoc = '\\begin{itembad}';
   const envPos = '\\begin{item'.length;
   const envRes = query(envDoc, { pos: envPos });
   assert.ok(envRes && 'options' in envRes);
   assert.equal(envRes.from, '\\begin{'.length);
-  assert.equal(envRes.to, '\\begin{itemize'.length);
+  assert.equal(envRes.to, envPos);
   const itemizeOpt = envRes.options.find(o => o.label === 'itemize')!;
   const envApplied = applyCompletion(envDoc, itemizeOpt, envRes.from, envRes.to!);
   assert.equal(envApplied.doc, '\\begin{itemize}\n  \n\\end{itemize}');
 
-  // 4. \ref{fig:ov|erview}
-  const refDoc = '\\ref{fig:overview}';
+  const endEnvDoc = '\\begin{center}\n  x\n\\end{cenbad}';
+  const endEnvPos = endEnvDoc.lastIndexOf('cen') + 'cen'.length;
+  const endEnvRes = query(endEnvDoc, { pos: endEnvPos });
+  assert.ok(endEnvRes && 'options' in endEnvRes);
+  assert.equal(endEnvRes.to, endEnvPos);
+  const centerOpt = endEnvRes.options.find(o => o.label === 'center')!;
+  assert.equal(applyCompletion(endEnvDoc, centerOpt, endEnvRes.from, endEnvRes.to!).doc, '\\begin{center}\n  x\n\\end{center}');
+
+  // 4. \ref{fig:ov|bad}
+  const refDoc = '\\ref{fig:ovbad}';
   const refPos = '\\ref{fig:ov'.length;
   const refRes = query(refDoc, { pos: refPos });
   assert.ok(refRes && 'options' in refRes);
   assert.equal(refRes.from, '\\ref{'.length);
-  assert.equal(refRes.to, '\\ref{fig:overview'.length);
+  assert.equal(refRes.to, refPos);
   const refApplied = applyCompletion(refDoc, refRes.options.find(o => o.label === 'fig:overview')!, refRes.from, refRes.to!);
   assert.equal(refApplied.doc, '\\ref{fig:overview}');
 
-  // 5. \includegraphics{fig|ures/plot.png}, \input{sec|tions/method.tex}, \sec|tion
+  // 5. \includegraphics{fig|ures/plot.png}, \input{sec|tions/method.tex}, \include{sec|tions/method.tex}, \sec|tion
   const figDoc = '\\includegraphics{figures/plot.png}';
-  const figRes = query(figDoc, { pos: '\\includegraphics{fig'.length });
+  const figPos = '\\includegraphics{fig'.length;
+  const figRes = query(figDoc, { pos: figPos });
   assert.ok(figRes && 'options' in figRes);
-  assert.equal(figRes.to, '\\includegraphics{figures/plot.png'.length);
+  assert.equal(figRes.to, figPos);
   assert.equal(applyCompletion(figDoc, figRes.options.find(o => o.label === 'figures/arch.pdf')!, figRes.from, figRes.to!).doc, '\\includegraphics{figures/arch.pdf}');
 
   const inpDoc = '\\input{sections/method.tex}';
-  const inpRes = query(inpDoc, { pos: '\\input{sec'.length, file: 'main.tex' });
+  const inpPos = '\\input{sec'.length;
+  const inpRes = query(inpDoc, { pos: inpPos, file: 'main.tex' });
   assert.ok(inpRes && 'options' in inpRes);
-  assert.equal(inpRes.to, '\\input{sections/method.tex'.length);
+  assert.equal(inpRes.to, inpPos);
   assert.equal(applyCompletion(inpDoc, inpRes.options.find(o => o.label === 'sections/intro.tex')!, inpRes.from, inpRes.to!).doc, '\\input{sections/intro.tex}');
 
+  const incDoc = '\\include{sections/method.tex}';
+  const incPos = '\\include{sec'.length;
+  const incRes = query(incDoc, { pos: incPos, file: 'main.tex' });
+  assert.ok(incRes && 'options' in incRes);
+  assert.equal(incRes.to, incPos);
+  assert.equal(applyCompletion(incDoc, incRes.options.find(o => o.label === 'sections/intro.tex')!, incRes.from, incRes.to!).doc, '\\include{sections/intro}');
+
   const cmdDoc = '\\section{Intro}';
-  const cmdRes = query(cmdDoc, { pos: '\\sec'.length });
+  const cmdPos = '\\sec'.length;
+  const cmdRes = query(cmdDoc, { pos: cmdPos });
   assert.ok(cmdRes && 'options' in cmdRes);
   assert.equal(cmdRes.from, 0);
-  assert.equal(cmdRes.to, '\\section'.length);
+  assert.equal(cmdRes.to, cmdPos);
   const cmdApplied = applyCompletion(cmdDoc, cmdRes.options.find(o => o.label === '\\subsection')!, cmdRes.from, cmdRes.to!);
   assert.equal(cmdApplied.doc, '\\subsection{Intro}', 'does not duplicate braces or leave trailing command suffix');
 
-  // 6. Typst @vas|wani2017 and #fig|ure
-  const typstCite = 'See @vaswani2017.';
-  const typstCiteRes = query(typstCite, { pos: 'See @vas'.length, file: 'main.typ' });
+  // 6. Typst @vas|bad. and #fig|ure(body)
+  const typstCite = 'See @vasbad.';
+  const typstCitePos = 'See @vas'.length;
+  const typstCiteRes = query(typstCite, { pos: typstCitePos, file: 'main.typ' });
   assert.ok(typstCiteRes && 'options' in typstCiteRes);
-  assert.equal(typstCiteRes.to, 'See @vaswani2017'.length);
-  assert.equal(applyCompletion(typstCite, typstCiteRes.options.find(o => o.label === '@devlin2019')!, typstCiteRes.from, typstCiteRes.to!).doc, 'See @devlin2019.');
+  assert.equal(typstCiteRes.to, typstCitePos);
+  assert.equal(applyCompletion(typstCite, typstCiteRes.options.find(o => o.label === '@vaswani2017')!, typstCiteRes.from, typstCiteRes.to!).doc, 'See @vaswani2017.');
 
   const typstFn = '#figure(body)';
-  const typstFnRes = query(typstFn, { pos: '#fig'.length, file: 'main.typ' });
+  const typstFnPos = '#fig'.length;
+  const typstFnRes = query(typstFn, { pos: typstFnPos, file: 'main.typ' });
   assert.ok(typstFnRes && 'options' in typstFnRes);
-  assert.equal(typstFnRes.to, '#figure'.length);
+  assert.equal(typstFnRes.to, typstFnPos);
   assert.equal(applyCompletion(typstFn, typstFnRes.options.find(o => o.label === '#table')!, typstFnRes.from, typstFnRes.to!).doc, '#table(body)');
 });
 
@@ -443,12 +478,12 @@ test('shared label and macro scanners support \\providecommand, reject \\provide
   assert.deepEqual(extractTexLabels(tex, 'a.tex'), [{ label: 'sec:methods', file: 'a.tex', line: 2 }]);
   assert.deepEqual(scanBufferLabels(tex, 'a.tex'), [{ label: 'sec:methods', file: 'a.tex', line: 2 }]);
   const expectedMacros = [
-    { name: '\\vecx', args: 1, file: 'a.tex' },
-    { name: '\\foo', args: 2, file: 'a.tex' },
-    { name: '\\barx', args: 1, file: 'a.tex' },
-    { name: '\\baz', file: 'a.tex' },
-    { name: '\\softmax', file: 'a.tex' },
-    { name: '\\pair', args: 2, file: 'a.tex' },
+    { name: '\\vecx', args: 1, file: 'a.tex', line: 4 },
+    { name: '\\foo', args: 2, file: 'a.tex', line: 5 },
+    { name: '\\barx', args: 1, file: 'a.tex', line: 6 },
+    { name: '\\baz', file: 'a.tex', line: 7 },
+    { name: '\\softmax', file: 'a.tex', line: 9 },
+    { name: '\\pair', args: 2, file: 'a.tex', line: 11 },
   ];
   assert.deepEqual(extractTexMacros(tex, 'a.tex'), expectedMacros);
   assert.deepEqual(scanBufferMacros(tex, 'a.tex'), expectedMacros);
@@ -473,6 +508,68 @@ test('bounded live buffer scanning stays fast on very large buffers while preser
   assert.ok(labels.includes('sec:intro'), 'server-indexed labels for current file are preserved when live scan is windowed');
   assert.ok(labels.includes('fig:arch'), 'server-indexed labels from other files are included');
   assert.ok(elapsedMs < 200, `bounded scan on ~8 MiB document stayed fast (${elapsedMs.toFixed(1)}ms)`);
+});
+
+test('large-buffer scan strictly clamps slice offsets on a 1 MiB single line', () => {
+  const hugeLine = `\\label{sec:start-of-huge-line} ${'a'.repeat(1024 * 1024)} \\label{sec:end-of-huge-line} \\ref{`;
+  const state = EditorState.create({ doc: hugeLine });
+  assert.equal(state.doc.lines, 1);
+
+  const endWin = liveScanWindow(state.doc, hugeLine.length);
+  assert.equal(endWin.to - endWin.from, 64 * 1024, 'slice at end of 1 MiB single line is strictly clamped to 64 KiB');
+  assert.equal(endWin.coveredLines, null, 'partially sliced single line is not marked as completely covered');
+
+  const midWin = liveScanWindow(state.doc, 512 * 1024);
+  assert.equal(midWin.to - midWin.from, 128 * 1024, 'slice in middle of 1 MiB single line is strictly clamped to ±64 KiB');
+
+  const source = latexCompletionSource(() => null, () => 'big.tex');
+  const started = performance.now();
+  const res = source(new CompletionContext(state, hugeLine.length, false));
+  const elapsedMs = performance.now() - started;
+
+  assert.ok(res && 'options' in res);
+  const labels = res.options.map(o => o.label);
+  assert.ok(labels.includes('sec:end-of-huge-line'), 'nearby label at end of 1 MiB line is discovered');
+  assert.ok(!labels.includes('sec:start-of-huge-line'), 'label at start of 1 MiB line is outside clamped window');
+  assert.ok(elapsedMs < 150, `completion at end of 1 MiB single line stayed fast (${elapsedMs.toFixed(1)}ms)`);
+});
+
+test('large-buffer windowed scan removes deleted macros and labels inside the scanned window while keeping distant ones', () => {
+  // Construct a ~530,000-character document (> 512 KiB) where line 2 holds a distant
+  // valid macro/label and a line near the cursor previously held \staleMacro / sec:staleNear.
+  const fillerLine = 'Ordinary manuscript prose filling space between distant and nearby sections.\n';
+  const fillerCount = 7000; // 7000 * 77 = 539,000 chars
+  const doc = `\\newcommand{\\distantMacro}{D}\n\\label{sec:distant}\n${fillerLine.repeat(fillerCount)}Near cursor line\n\\st`;
+  assert.ok(doc.length > 524_288, `expected > 512 KiB doc, got ${doc.length}`);
+
+  const totalLines = doc.split('\n').length;
+  const nearDeletedLine = totalLines - 1;
+  const largeContext: SourceCompletionContext = {
+    bibliography: [],
+    labels: [
+      { label: 'sec:distant', file: 'sections/intro.tex', line: 2 },
+      { label: 'sec:staleNear', file: 'sections/intro.tex', line: nearDeletedLine },
+    ],
+    macros: [
+      { name: '\\distantMacro', file: 'sections/intro.tex', line: 1 },
+      { name: '\\staleMacro', args: 1, file: 'sections/intro.tex', line: nearDeletedLine },
+    ],
+    figures: [],
+    texFiles: [],
+  };
+
+  const cmdRes = query(doc, { pos: doc.length, file: 'sections/intro.tex', context: largeContext });
+  assert.ok(cmdRes && 'options' in cmdRes);
+  const cmdLabels = cmdRes.options.map(o => o.label);
+  assert.ok(!cmdLabels.includes('\\staleMacro'), 'deleted macro inside scanned window is removed immediately');
+  assert.ok(cmdLabels.includes('\\distantMacro'), 'distant valid macro outside scanned window is preserved');
+
+  const refDoc = `${doc.slice(0, -3)}\\ref{`;
+  const refRes = query(refDoc, { pos: refDoc.length, file: 'sections/intro.tex', context: largeContext });
+  assert.ok(refRes && 'options' in refRes);
+  const refLabels = refRes.options.map(o => o.label);
+  assert.ok(!refLabels.includes('sec:staleNear'), 'deleted label inside scanned window is removed immediately');
+  assert.ok(refLabels.includes('sec:distant'), 'distant valid label outside scanned window is preserved');
 });
 
 test('server sourceCompletions scans bib, Hayagriva yaml, labels, macros with provenance, figures, and enforces symlink/gitignore guards', async () => {
@@ -517,9 +614,9 @@ test('server sourceCompletions scans bib, Hayagriva yaml, labels, macros with pr
     ]);
     assert.deepEqual(result.labels, [{ label: 'sec:intro', file: 'sections/intro.tex', line: 1 }]);
     assert.deepEqual(result.macros, [
-      { name: '\\diag', file: 'macros.sty' },
-      { name: '\\myVec', args: 1, file: 'main.tex' },
-      { name: '\\eps', file: 'main.tex' },
+      { name: '\\diag', file: 'macros.sty', line: 1 },
+      { name: '\\myVec', args: 1, file: 'main.tex', line: 2 },
+      { name: '\\eps', file: 'main.tex', line: 3 },
     ]);
     assert.deepEqual(result.figures, ['figures/chart.png']);
     assert.deepEqual(result.texFiles, ['main.tex', 'sections/intro.tex']);

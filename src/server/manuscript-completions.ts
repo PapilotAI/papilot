@@ -475,9 +475,9 @@ export async function sourceCompletions(
         if (TEX_EXT.test(target.rel)) {
           const clean = stripTexComments(text);
           next.labels = extractTexLabels(text, target.rel, 1, clean);
-          next.macros = extractTexMacros(text, target.rel, clean);
+          next.macros = extractTexMacros(text, target.rel, 1, clean);
         } else if (MACRO_EXT.test(target.rel)) {
-          next.macros = extractTexMacros(text, target.rel);
+          next.macros = extractTexMacros(text, target.rel, 1);
         } else if (BIB_EXT.test(target.rel) && parser) {
           next.bib = toBibEntries(parser.parseBib(text, target.rel));
         } else if (YAML_EXT.test(target.rel) && parser && parser.isHayagrivaText(text)) {

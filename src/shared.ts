@@ -752,7 +752,7 @@ export interface SourceFile { file: string; revision: string; text: string; base
 // Project-scoped completion metadata for the LaTeX/Typst source editor.
 export interface SourceCompletionBibEntry { key: string; title?: string; author?: string; year?: string }
 export interface SourceCompletionLabel { label: string; file: string; line?: number }
-export interface SourceCompletionMacro { name: string; args?: number; file?: string }
+export interface SourceCompletionMacro { name: string; args?: number; file?: string; line?: number }
 export interface SourceCompletionContext {
   bibliography: SourceCompletionBibEntry[];
   labels: SourceCompletionLabel[];

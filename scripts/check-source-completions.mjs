@@ -31,7 +31,16 @@ fs.mkdirSync(path.join(root, 'sections'), { recursive: true });
 fs.mkdirSync(path.join(root, 'figures'), { recursive: true });
 fs.writeFileSync(
   path.join(root, 'main.tex'),
-  '\\documentclass{article}\n\\newcommand{\\myScore}[1]{\\mathbf{#1}}\n\\begin{document}\n\\input{sections/intro}\n\\input{sections/method}\n\\end{document}\n',
+  [
+    '\\documentclass{article}',
+    '\\newcommand{\\myScore}[1]{\\mathbf{#1}}',
+    '\\begin{document}',
+    '\\input{sections/method.tex}',
+    '\\includegraphics{figures/plot.png}',
+    '\\cite{vasbad}',
+    '\\end{document}',
+    '',
+  ].join('\n'),
 );
 fs.writeFileSync(
   intro,
@@ -61,7 +70,11 @@ fs.writeFileSync(
   ].join('\n') + '\n',
 );
 fs.writeFileSync(
-  path.join(root, 'figures/arch.png'),
+  path.join(root, 'figures/arch.pdf'),
+  Buffer.from('%PDF-1.4\n%%EOF\n'),
+);
+fs.writeFileSync(
+  path.join(root, 'figures/plot.png'),
   Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=', 'base64'),
 );
 git('init', '-q'); git('config', 'user.name', 'Test'); git('config', 'user.email', 'test@localhost');
@@ -234,7 +247,53 @@ try {
   await popup.locator('.popout-source-header').getByRole('button', { name: 'Move back to the main window' }).click();
   await expect.poll(() => popup.isClosed()).toBe(true);
 
-  // 6. On a CLEAN file (unsaved === false), Escape first closes an open completion
+  // 6. Mid-token completion filtering & full-token replacement in real CodeMirror:
+  //    prefix before cursor filters options while accepting replaces the full token suffix.
+  await fileMenu.click();
+  await files.getByRole('button', { name: 'main.tex', exact: true }).click();
+  await expect(field).toContainText('\\includegraphics{figures/plot.png}');
+
+  const moveCursorToLineOffset = async (lineText, offset) => {
+    await field.locator('.cm-line', { hasText: lineText }).click();
+    await page.keyboard.press('Home');
+    for (let i = 0; i < offset; i++) await page.keyboard.press('ArrowRight');
+  };
+
+  // 6a. \includegraphics{fig|ures/plot.png} offers BOTH figures/plot.png and figures/arch.pdf.
+  await moveCursorToLineOffset('\\includegraphics{figures/plot.png}', '\\includegraphics{fig'.length);
+  await page.keyboard.press('Control+Space');
+  await expect(tooltip).toBeVisible();
+  await expect(tooltip).toContainText('figures/plot.png');
+  await expect(tooltip).toContainText('figures/arch.pdf');
+  await page.waitForTimeout(100);
+  await tooltip.locator('li[role="option"]', { hasText: 'figures/arch.pdf' }).click();
+  await expect(tooltip).toHaveCount(0);
+  await expect.poll(() => editorText(field)).toContain('\\includegraphics{figures/arch.pdf}');
+  assert.ok(!(await editorText(field)).includes('plot.png'), 'mid-token figure replacement leaves no trailing suffix');
+
+  // 6b. \input{sec|tions/method.tex} still offers sections/intro.tex and replaces the full path.
+  await moveCursorToLineOffset('\\input{sections/method.tex}', '\\input{sec'.length);
+  await page.keyboard.press('Control+Space');
+  await expect(tooltip).toBeVisible();
+  await expect(tooltip).toContainText('sections/intro.tex');
+  await page.waitForTimeout(100);
+  await tooltip.locator('li[role="option"]', { hasText: 'sections/intro.tex' }).click();
+  await expect(tooltip).toHaveCount(0);
+  await expect.poll(() => editorText(field)).toContain('\\input{sections/intro.tex}');
+  assert.ok(!(await editorText(field)).includes('method.tex'), 'mid-token input replacement leaves no trailing suffix');
+
+  // 6c. \cite{vas|bad} still offers vaswani2017 and produces \cite{vaswani2017} with no leftover "bad".
+  await moveCursorToLineOffset('\\cite{vasbad}', '\\cite{vas'.length);
+  await page.keyboard.press('Control+Space');
+  await expect(tooltip).toBeVisible();
+  await expect(tooltip).toContainText('vaswani2017');
+  await page.waitForTimeout(100);
+  await page.keyboard.press('Enter');
+  await expect(tooltip).toHaveCount(0);
+  await expect.poll(() => editorText(field)).toContain('\\cite{vaswani2017}');
+  assert.ok(!(await editorText(field)).includes('bad'), 'mid-token citation replacement leaves no leftover suffix');
+
+  // 7. On a CLEAN file (unsaved === false), Escape first closes an open completion
   // popup WITHOUT closing the source panel; a second Escape closes the panel.
   await fileMenu.click();
   await files.getByRole('button', { name: 'method.tex', exact: true }).click();
