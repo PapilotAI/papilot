@@ -443,11 +443,18 @@ function extract(
         const c = cur.run[j];
         for (let k = 0; k < prev.run.length; k++) {
           if (used.has(k)) continue;
-          const p = prev.run[k];
+          const p = prev.run[k],
+            odx = Math.abs(p.origin[0] - c.origin[0]),
+            ody = Math.abs(p.origin[1] - c.origin[1]),
+            tol = Math.max(0.55, Math.min(p.size, c.size) * 0.1),
+            minW = Math.min(p.rect[2] - p.rect[0], c.rect[2] - c.rect[0]),
+            minH = Math.min(p.rect[3] - p.rect[1], c.rect[3] - c.rect[1]);
           if (
             p.text === c.text &&
-            Math.abs(p.origin[0] - c.origin[0]) < 0.5 &&
-            Math.abs(p.origin[1] - c.origin[1]) < 0.5
+            odx <= tol &&
+            ody <= tol &&
+            (odx <= 0.01 || odx < minW * 0.5) &&
+            (ody <= 0.01 || ody < minH * 0.5)
           ) {
             matches[j] = k;
             used.add(k);
@@ -473,8 +480,8 @@ function extract(
           prev.shapes[k] = shape;
           prev.appearances[k] = app;
         } else {
-          const dx = Math.round((c.origin[0] - p.origin[0]) * 100) / 100,
-            dy = Math.round((c.origin[1] - p.origin[1]) * 100) / 100;
+          const dx = Math.round((c.origin[0] - p.origin[0]) * 100 + 1e-4) / 100,
+            dy = Math.round((c.origin[1] - p.origin[1]) * 100 + 1e-4) / 100;
           prev.run[k] = {
             ...p,
             rect: union(p.rect, c.rect),

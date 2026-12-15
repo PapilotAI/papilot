@@ -1339,7 +1339,50 @@ export function shownBy(
         effect.kind === "visual"
           ? placementOf(a, w, effect.old, effect.new)
           : [],
-      ]);
+      ]),
+    sameEffect = (change: Effect, piece: Effect) => {
+      if (identity(b, change) === identity(c, piece)) return true;
+      if (
+        JSON.stringify(b.tokens.slice(...change.new).map((t) => t.text)) !==
+          JSON.stringify(c.tokens.slice(...piece.new).map((t) => t.text)) ||
+        (change.kind === "visual" &&
+          JSON.stringify(placementOf(a, b, change.old, change.new)) !==
+            JSON.stringify(placementOf(a, c, piece.old, piece.new)))
+      )
+        return false;
+      const left = glyphsOf(b, change.new, true),
+        right = glyphsOf(c, piece.new, true);
+      if (!b.document || !c.document || left.length !== right.length)
+        return false;
+      return left.every((x, k) => {
+        const y = right[k];
+        if (x.appearance === y.appearance) return true;
+        if (!x.origin || !y.origin) return false;
+        const ax = x.origin,
+          ay = y.origin,
+          relative = (g: Glyph, at: number[]): Rect => [
+            g.rect[0] - at[0],
+            g.rect[1] - at[1],
+            g.rect[2] - at[0],
+            g.rect[3] - at[1],
+          ],
+          bounds = union(relative(x, ax), relative(y, ay)),
+          clip = (at: number[]): Rect => [
+            bounds[0] + at[0] - 1,
+            bounds[1] + at[1] - 1,
+            bounds[2] + at[0] + 1,
+            bounds[3] + at[1] + 1,
+          ];
+        return (
+          pixelDifference(
+            b.document!.page(x.page).raster(clip(ax), 2, false, true),
+            c.document!.page(y.page).raster(clip(ay), 2, false, true),
+            1,
+            0,
+          ) === 0
+        );
+      });
+    };
   const drawings = effects.some((effect) => effect.kind === "paint")
     ? paintChanges(
         old.document,
@@ -1398,7 +1441,7 @@ export function shownBy(
             change.kind === piece.kind &&
             change.old[0] === piece.old[0] &&
             change.old[1] === piece.old[1] &&
-            identity(b, change) === identity(c, piece),
+            sameEffect(change, piece),
         ),
       )
     );

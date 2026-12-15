@@ -302,11 +302,11 @@ fn eval_clipped_shape(
         bbox.y0 + vy1 as f64 * dy,
     );
     let mut h = base_hash;
-    // Include quantized origin-relative physical bounds (at 0.25pt resolution
+    // Include quantized origin-relative physical bounds (at 0.05pt resolution
     // with a tiny positive bias) so adaptive sampling scales cannot alias
-    // different physical clip sizes while fractional reflows never split on
-    // floating-point half-integer boundaries (e.g. 61.8 - 30.3 = 31.499999999999996).
-    let q = |v: f64| (v * 4.0 + 1e-4).round() as i32;
+    // different physical clip sizes (e.g. 70.4pt vs 70.6pt) while fractional
+    // reflows never split on exact tenth/half-point boundaries.
+    let q = |v: f64| (v * 20.0 + 1e-4).round() as i32;
     fnv1a_128_step(&mut h, &q(vis_rect.x0 - ox).to_le_bytes());
     fnv1a_128_step(&mut h, &q(vis_rect.y0 - oy).to_le_bytes());
     fnv1a_128_step(&mut h, &q(vis_rect.x1 - ox).to_le_bytes());

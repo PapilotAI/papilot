@@ -6,7 +6,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import { pdfBytes, type Resources } from "../pdf.ts";
 import { PdfDocument, PdfPage } from "../../src/render/pdf.ts";
 import { paintChanges } from "../../src/render/paint.ts";
-import { changesOf } from "../../src/render/effects.ts";
+import { changesOf, shownBy } from "../../src/render/effects.ts";
 import { Strips } from "../../src/render/inline.ts";
 import type { Build } from "../../src/render/locate.ts";
 
@@ -1481,4 +1481,48 @@ it("keeps merged clipped appearances bounded, distinguishes clip height, preserv
   expect(fracRed.page(0).lines[0].chars[0].appearance).toBe(
     fracRedMoved.page(0).lines[0].chars[0].appearance,
   );
+
+  // Round 15 #1: 0.2pt clip height change (70.4 vs 70.6) must still produce a diff.
+  const h704 = pdf("q 40 80 130 70.4 re W n BT /F 200 Tf 30 80 Td (H) Tj ET Q"),
+    h706 = pdf("q 40 80 130 70.6 re W n BT /F 200 Tf 30 80 Td (H) Tj ET Q");
+  expect(changesOf(build(h704), build(h706), []).length).toBeGreaterThan(0);
+
+  // Round 15 #2: boundary displacement (0.255pt) survives fractional reflow in shownBy.
+  const dispOld = pdf(
+      "BT /F 36 Tf 30 200 Td (HELLO) Tj ET\n" +
+        "q 0 0 80 300 re W n BT /F 36 Tf 30.255 200 Td (HELLO) Tj ET Q",
+    ),
+    dispRed = pdf(
+      "BT /F 36 Tf 30 200 Td (HELLO) Tj ET\n" +
+        "q 0 0 80 300 re W n 1 0 0 rg BT /F 36 Tf 30.255 200 Td (HELLO) Tj ET Q",
+    ),
+    dispRedMoved = pdf(
+      "BT /F 36 Tf 30.3 200 Td (HELLO) Tj ET\n" +
+        "q 0.3 0 80 300 re W n 1 0 0 rg BT /F 36 Tf 30.555 200 Td (HELLO) Tj ET Q",
+    ),
+    dispOldBuild = build(dispOld),
+    dispRedBuild = build(dispRed),
+    dispRedMovedBuild = build(dispRedMoved),
+    dispEffects = changesOf(dispOldBuild, dispRedMovedBuild, []).map(
+      (c) => c.effect,
+    );
+  expect(dispEffects.length).toBeGreaterThan(0);
+  expect(
+    shownBy(dispOldBuild, dispRedBuild, dispEffects, dispRedMovedBuild),
+  ).toEqual(dispEffects.map(() => true));
+
+  // Round 15 #3: 0.5pt simulated-bold duplicate behind a fully clipped copy
+  // merges without duplicating searchable text or inventing an insertion.
+  const boldPlain = pdf(
+      "BT /F 36 Tf 30 200 Td (HELLO) Tj ET\n" +
+        "BT /F 36 Tf 30.5 200 Td (HELLO) Tj ET",
+    ),
+    boldClipped = pdf(
+      "q 0 0 20 300 re W n BT /F 36 Tf 30 200 Td (HELLO) Tj ET Q\n" +
+        "BT /F 36 Tf 30 200 Td (HELLO) Tj ET\n" +
+        "BT /F 36 Tf 30.5 200 Td (HELLO) Tj ET",
+    );
+  expect(boldClipped.page(0).lines.map((l) => l.text)).toEqual(["HELLO"]);
+  expect(boldClipped.page(0).search("HELLO")).toHaveLength(1);
+  expect(changesOf(build(boldPlain), build(boldClipped), [])).toEqual([]);
 });
