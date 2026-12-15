@@ -2,6 +2,7 @@ import {
   Fragment,
   lazy,
   Suspense,
+  useCallback,
   useEffect,
   useLayoutEffect,
   useMemo,
@@ -41,6 +42,7 @@ const stateRoute = (round?: number | null) => {
 import { EFFECTS_EVENT, EFFECTS_STORAGE, readExpandedEffects } from "./effect-preferences.ts";
 import { LAYOUT_STORAGE, readLayout, saveLayout, type ReviewLayout } from "./layout-preference.ts";
 import { holdReader } from "./reader-handoff.ts";
+import type { PdfReaderCrop } from "./pdf-reader.ts";
 import { language, locale, t, tn, withLanguage } from "./i18n.ts";
 import {
   ConfirmReferences,
@@ -376,6 +378,10 @@ export function ReviewApp({
     return () => query.removeEventListener("change", changed);
   }, []);
   const [compareUnavailable, setCompareUnavailable] = useState(false);
+  const [pdfCrop, setPdfCrop] = useState<PdfReaderCrop>([0, 0, 1, 1]);
+  const applyPdfCrop = useCallback((next: PdfReaderCrop) => {
+    setPdfCrop((previous) => previous.every((value, index) => value === next[index]) ? previous : next);
+  }, []);
   // Side by side, the author may deselect every change.
   const nothingSelected = useRef(false);
   const selectUnitHandler = useRef<(stop: number, unit?: string, scroll?: boolean) => void>(() => {});
@@ -1509,10 +1515,11 @@ export function ReviewApp({
   }
   async function copy(index: number) {
     if (!detail || !state) return;
-    // Only text selected in this change describes it.
+    // Only text selected in this change describes it; side by side, text
+    // selected on either compared page describes it too.
     const selection = window.getSelection(),
-      change = document.querySelector(`.change[data-stop="${index}"]`),
-      selected = selection && change?.contains(selection.anchorNode) && change.contains(selection.focusNode) ? selection.toString().trim() : "",
+      container = document.querySelector(`.change[data-stop="${index}"]`) ?? (compare ? document.querySelector(".compare") : null),
+      selected = selection && container?.contains(selection.anchorNode) && container.contains(selection.focusNode) ? selection.toString().trim() : "",
       known = stops[index].units.map((id) => units.get(id)!).filter(Boolean);
     const reference = copyReference(
       state.title,
@@ -3095,6 +3102,8 @@ export function ReviewApp({
                       restorePlace={linkedChange < 0}
                       before={detail.pdfBefore!}
                       after={detail.pdf!}
+                      beforeSvg={detail.pdfBeforeSvg}
+                      afterSvg={detail.pdfSvg}
                       resource={resource}
                       files=""
                       changes={compareChanges}
@@ -3105,6 +3114,8 @@ export function ReviewApp({
                       onDeselected={(value) => { nothingSelected.current = value; }}
                       scrollRoot={paper}
                       readingPlace={`${placeKey}:compare:${detail.round}`}
+                      crop={pdfCrop}
+                      onCrop={applyPdfCrop}
                       onReady={(restored) => {
                         if (restored) return;
                         const article = paper.current?.querySelector<HTMLElement>(`[data-stop="${snapshot.current.current}"]`);
@@ -3127,6 +3138,8 @@ export function ReviewApp({
                   scrollRoot={paper}
                   place={`${placeKey}:pdf:${detail.round}`}
                   restorePlace={linkedChange < 0}
+                  crop={pdfCrop}
+                  onCrop={applyPdfCrop}
                   onReady={restored => {
                     if (restored) return;
                     const article = paper.current?.querySelector<HTMLElement>(

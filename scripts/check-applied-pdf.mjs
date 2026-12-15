@@ -221,7 +221,11 @@ try {
   await expect(pageNumber).toHaveValue('2');
   await reviewBar.getByRole('button', { name: 'Previous page', exact: true }).click();
   await expect(pageNumber).toHaveValue('1');
-  await reviewBar.getByRole('button', { name: 'Find in PDF', exact: true }).click();
+  const rail = page.getByRole('toolbar', { name: 'Marking tools' });
+  for (const name of ['Find in PDF', 'Crop margins', 'Anchors', 'Add anchor']) {
+    await expect(rail.getByRole('button', { name, exact: true })).toBeVisible();
+  }
+  await rail.getByRole('button', { name: 'Find in PDF', exact: true }).click();
   const search = page.getByRole('textbox', { name: 'Search the PDF', exact: true });
   await search.fill('Method');
   await expect(page.locator('.pdf-find-count')).toHaveText(/\d+ of [1-9]\d*/);

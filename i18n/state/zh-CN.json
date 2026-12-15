@@ -592,7 +592,7 @@
     "model": "Gemini 4 Carbon (Medium)"
   },
   "Crop margins": {
-    "revision": "6e5e39895a46548c76abb1952b02e219677e66b9ba6b94d0e6a61277b70281e3",
+    "revision": "d564031d24da47fc37cc6e987f644edabf27bdc9243fc7bb3e92cdfb82e0d9a7",
     "textHash": "09a0f095cad25eed057b8e028c4ae61b0bab4d7740f0833785fd9318844bf553",
     "model": "codex"
   },

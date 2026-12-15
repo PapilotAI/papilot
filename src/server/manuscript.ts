@@ -1509,6 +1509,12 @@ export class Manuscripts extends EventEmitter {
       return await resolveCachedPdf(folder, info);
     } catch { return null; }
   }
+  /** Renders one 0-based page of a compiled PDF to vector SVG off the event loop. */
+  pageSvg(pdf: string, page: number) { return this.pdfReader.svgPage(pdf, page); }
+  /** Where a mark on a compiled PDF build (such as a review round's before or after PDF) is in LaTeX, projected into `working`. */
+  async locateBuild(build: { pdf: string; root?: string; cwd?: string; sourceDir?: string }, page: number, rect: Rect, rects: Rect[], selected: string, working?: string) {
+    return this.pdfReader.locate({ pdf: build.pdf, page, rect, rects, selected, root: build.root, cwd: build.cwd, sourceDir: build.sourceDir, working });
+  }
   /** Where a mark on a manuscript preview PDF is, followed into `working`'s files. */
   async locateShown(projectId: string, key: string, page: number, rect: Rect, rects: Rect[], selected: string, working: string) {
     const { pdf, root, cwd, sourceDir } = this.compiled(projectId, key);

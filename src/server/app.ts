@@ -128,9 +128,11 @@ function notePaper(value: unknown, rounds: number): NonNullable<NoteSummary['pap
     return rect as [number, number, number, number];
   });
   if (paper.round !== undefined && (!Number.isSafeInteger(paper.round) || (paper.round as number) < 1 || (paper.round as number) > rounds)) throw invalid();
+  if (paper.side !== undefined && paper.side !== 'before' && paper.side !== 'after') throw invalid();
   if (paper.key !== undefined && (typeof paper.key !== 'string' || !/^[0-9a-f]{16,64}$/.test(paper.key))) throw invalid();
   if (paper.build !== undefined && (typeof paper.build !== 'string' || !/^[0-9a-f]{32}$/.test(paper.build))) throw invalid();
-  return { page: paper.page as number, rects, ...(paper.round ? { round: paper.round as number } : paper.key ? { key: paper.key as string } : paper.build ? { build: paper.build as string } : {}) };
+  if (paper.noImage !== undefined && typeof paper.noImage !== 'boolean') throw invalid();
+  return { page: paper.page as number, rects, ...(paper.round ? { round: paper.round as number } : paper.key ? { key: paper.key as string } : paper.build ? { build: paper.build as string } : {}), ...(paper.side ? { side: paper.side as 'before' | 'after' } : {}), ...(paper.noImage ? { noImage: true } : {}) };
 }
 function readQuickNotes(value: unknown): QuickNote[] {
   const valid = validateQuickNotes(value);
@@ -1229,10 +1231,17 @@ export async function buildApp(options: AppOptions) {
     if (reviewNotes?.some(note => note.paper)) {
       const project = store.project(task.projectId);
       const pages = await withNotePages(reviewNotes, {
-        pdf: async paper => paper.round ? retainedPaperPdf(connectReview, project.path, task.name, paper.round) : paper.key ? manuscripts.compiled(task.projectId, paper.key).pdf : paper.build ? manuscripts.buildPdf(project.path, paper.build) : null,
+        pdf: async paper => paper.round ? (paper.side === 'before' ? fullPaperPdf(connectReview, project.path, task.name, paper.round, 'before') : retainedPaperPdf(connectReview, project.path, task.name, paper.round)) : paper.key ? manuscripts.compiled(task.projectId, paper.key).pdf : paper.build ? manuscripts.buildPdf(project.path, paper.build) : null,
         locate: async (paper, quote) => {
-          if (!paper.key || !task.worktree) return null;
           const rect: [number, number, number, number] = [Math.min(...paper.rects.map(r => r[0])), Math.min(...paper.rects.map(r => r[1])), Math.max(...paper.rects.map(r => r[2])), Math.max(...paper.rects.map(r => r[3]))];
+          if (paper.round) {
+            const build = await fullPaperSource(connectReview, project.path, task.name, paper.round, paper.side ?? 'after');
+            const located = await manuscripts.locateBuild(build, paper.page, rect, paper.rects, quote, task.worktree ?? undefined);
+            if (located?.source) return { file: located.source.file, lines: located.source.lines };
+            if (located?.compiled) return { compiled: { file: located.compiled.file, lines: located.compiled.lines } };
+            return null;
+          }
+          if (!paper.key || !task.worktree) return null;
           const located = await manuscripts.locateShown(task.projectId, paper.key, paper.page, rect, paper.rects, quote, task.worktree);
           return located?.source ? { file: located.source.file, lines: located.source.lines } : null;
         },
@@ -2128,6 +2137,31 @@ export async function buildApp(options: AppOptions) {
       : pass === null ? await fullPaperPdf(connectReview, project.path, name, round, 'after') : await paperPassPdf(connectReview, project.path, name, round, pass);
     return reply.type('application/pdf').sendFile(path.basename(pdf), path.dirname(pdf), { cacheControl: false });
   });
+  app.get<{ Params: { projectId: string; name: string; round: string; page: string }; Querystring: { pass?: string; build?: string; version?: string } }>('/review/:projectId/pdf/:name/:round/page/:page', { config: { resource: { project: 'projectId' } } }, async (request, reply) => {
+    const project = store.project(request.params.projectId), name = request.params.name, round = Number(request.params.round);
+    const pageMatch = /^(\d+)\.svg$/.exec(request.params.page);
+    const page = pageMatch ? Number(pageMatch[1]) : -1;
+    const pass = request.query.pass === undefined ? null : Number(request.query.pass), before = request.query.version === 'before';
+    if (!/^[a-z0-9-]+$/.test(name) || !Number.isSafeInteger(round) || round < 1 || !Number.isSafeInteger(page) || page < 0
+      || (pass !== null && (!Number.isSafeInteger(pass) || pass < 1 || request.query.build !== undefined))
+      || (request.query.version !== undefined && (!before || pass !== null || request.query.build !== undefined))) return reply.code(404).send({ error: 'Review resource not found.' });
+    const pdf = before ? await fullPaperPdf(connectReview, project.path, name, round, 'before')
+      : request.query.build !== undefined ? await paperBuildPdf(connectReview, project.path, name, round, request.query.build)
+      : pass === null ? await fullPaperPdf(connectReview, project.path, name, round, 'after') : await paperPassPdf(connectReview, project.path, name, round, pass);
+    const svg = await manuscripts.pageSvg(pdf, page);
+    if (!svg) return reply.code(404).send({ error: 'Review resource not found.' });
+    reply.header('X-Content-Type-Options', 'nosniff').header('Content-Security-Policy', "default-src 'none'; img-src data:; style-src 'unsafe-inline'; sandbox");
+    if (request.query.build === undefined && pass === null) {
+      const stat = await fs.promises.stat(pdf).catch(() => null);
+      if (stat) {
+        const etag = `"${stat.size.toString(16)}-${Math.trunc(stat.mtimeMs).toString(16)}-${page}"`;
+        reply.header('ETag', etag).header('Cache-Control', 'private, no-cache');
+        const inm = request.headers['if-none-match'];
+        if (typeof inm === 'string' && inm.split(',').some(tag => { const clean = tag.trim().replace(/^W\//i, ''); return clean === '*' || clean === etag; })) return reply.code(304).send();
+      } else reply.header('Cache-Control', 'no-store');
+    } else reply.header('Cache-Control', request.query.build !== undefined ? 'private, max-age=31536000, immutable' : 'no-store');
+    return reply.type('image/svg+xml; charset=utf-8').send(svg);
+  });
   app.get<{ Params: { projectId: string; name: string; round: string }; Querystring: { after?: string } }>('/review/:projectId/pdf/:name/:round/passes', { config: { resource: { project: 'projectId' } } }, async (request, reply) => {
     const project = store.project(request.params.projectId), name = request.params.name, round = Number(request.params.round), after = Number(request.query.after ?? 0);
     if (!/^[a-z0-9-]+$/.test(name) || !Number.isSafeInteger(round) || round < 1 || !Number.isSafeInteger(after) || after < 0) return reply.code(404).send({ error: 'Review resource not found.' });
@@ -2216,7 +2250,13 @@ export async function buildApp(options: AppOptions) {
           // lets the review show the changes in the whole paper.
           if (roundRoute && response.ok) rememberRoundInfo(project.path, roundRoute[1], Number(roundRoute[2]), value, app, roundGenerations);
           if (roundRoute && response.ok && !(value as { rendering?: string }).rendering && !(value as { sourceOnly?: boolean }).sourceOnly && !(value as { markdown?: unknown }).markdown) {
-            Object.assign(value as object, { pdf: `${prefix}/pdf/${roundRoute[1]}/${roundRoute[2]}`, pdfBefore: `${prefix}/pdf/${roundRoute[1]}/${roundRoute[2]}?version=before`, passes: `${prefix}/pdf/${roundRoute[1]}/${roundRoute[2]}/passes` });
+            Object.assign(value as object, {
+              pdf: `${prefix}/pdf/${roundRoute[1]}/${roundRoute[2]}`,
+              pdfBefore: `${prefix}/pdf/${roundRoute[1]}/${roundRoute[2]}?version=before`,
+              pdfSvg: `${prefix}/pdf/${roundRoute[1]}/${roundRoute[2]}/page/{page}.svg`,
+              pdfBeforeSvg: `${prefix}/pdf/${roundRoute[1]}/${roundRoute[2]}/page/{page}.svg?version=before`,
+              passes: `${prefix}/pdf/${roundRoute[1]}/${roundRoute[2]}/passes`,
+            });
             // Pre-compile the round's old version in the background so switching
             // to the side-by-side comparison does not wait on a fresh compile.
             void speculateRoundPapers(project.path, value, ['before'], app, roundGenerations);
