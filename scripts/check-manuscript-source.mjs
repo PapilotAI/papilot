@@ -108,7 +108,7 @@ try {
   await shot('encoding-error');
   await close.click();
 
-  const fileMenu = page.locator('.manuscript-row').getByRole('button', { name: /^Files/ });
+  const fileMenu = page.locator('.sidebar').getByRole('button', { name: /^Files/ });
   await fileMenu.click();
   const files = page.getByRole('list', { name: 'Repository files' });
   const sections = files.getByRole('button', { name: 'sections', exact: true });

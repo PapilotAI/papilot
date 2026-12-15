@@ -11,6 +11,7 @@ Notable changes to Papilot, newest first. The format follows [Keep a Changelog](
 
 ### Changed
 
+- Refined the workspace sidebar header, files menu trigger, and modal dialogs: removed redundant horizontal divider lines in the sidebar, moved the **Files** trigger to a dedicated folder button beside the document switcher, right-aligned the Manuscript note count, and updated dialogs with borderless headers, inset filled inputs, and flush mobile bottom sheets.
 - Papilot Connect now includes one remote host computer per account by default. Previously linked computers can still reconnect. Phones and browsers used to access a host do not count toward the limit.
 
 ### Fixed

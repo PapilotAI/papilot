@@ -394,7 +394,7 @@ try {
   assert.equal((await (await fetch(`${origin}/api/state`)).json()).projects.length, 3);
   // The source editor opens in a framed window of its own, at the interface
   // size, and opens again where it was last closed.
-  await page.locator('.manuscript-row').getByRole('button', { name: /^(Files|文件)/ }).click();
+  await page.locator('.sidebar').getByRole('button', { name: /^(Files|文件)/ }).click();
   await page.getByRole('list', { name: /^(Repository files|仓库文件)$/ }).getByRole('button', { name: 'main.tex', exact: true }).click();
   const sourceField = page.locator('.source-panel').getByRole('textbox');
   await expect(sourceField).toContainText('Local paper.');
@@ -451,14 +451,14 @@ try {
   await closeTabMenu(floated);
   await expect.poll(() => floated.isClosed()).toBe(true);
   await expect(page.locator('[data-tab="source"]')).toHaveCount(0);
-  await page.locator('.manuscript-row').getByRole('button', { name: /^(Files|文件)/ }).click();
+  await page.locator('.sidebar').getByRole('button', { name: /^(Files|文件)/ }).click();
   await page.getByRole('list', { name: /^(Repository files|仓库文件)$/ }).getByRole('button', { name: 'main.tex', exact: true }).click();
   await expect(sourceField).toContainText('% Keep close-tab draft');
   await expect(group.locator('[data-tab="source"]')).toHaveCount(1);
   await closeTabMenu(page);
   await expect(page.locator('[data-tab="source"]')).toHaveCount(0);
   assert.equal(await application.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].isVisible()), true);
-  await page.locator('.manuscript-row').getByRole('button', { name: /^(Files|文件)/ }).click();
+  await page.locator('.sidebar').getByRole('button', { name: /^(Files|文件)/ }).click();
   await page.getByRole('list', { name: /^(Repository files|仓库文件)$/ }).getByRole('button', { name: 'main.tex', exact: true }).click();
   await expect(sourceField).toContainText('% Keep close-tab draft');
   await expect(page.locator('.panel-float')).toHaveCount(0);
@@ -546,7 +546,7 @@ try {
     // At 1.25 a small screen's window is too narrow for the task list, which
     // holds the file menu; the saved interface size stays as it is.
     await window.evaluate(() => window.papilotDesktop.setZoom(1));
-    await window.locator('.manuscript-row').getByRole('button', { name: /^(Files|文件)/ }).click();
+    await window.locator('.sidebar').getByRole('button', { name: /^(Files|文件)/ }).click();
     await window.getByRole('list', { name: /^(Repository files|仓库文件)$/ }).getByRole('button', { name: 'main.tex', exact: true }).click();
     const [popup] = await Promise.all([application.waitForEvent('window'), window.getByRole('button', { name: /^(Open in a new window|在新窗口中打开)$/ }).click()]);
     await expect(popup.locator('.popout-root').getByRole('textbox')).toContainText('\\documentclass');
