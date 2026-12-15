@@ -53,3 +53,48 @@ test('a comment on the PDF reader goes to the agent with its page image and sour
   assert.deepEqual(full.attachments, []);
   assert.doesNotMatch(full.notes[0].context!.join('\n'), /Page image/);
 });
+
+test('a review note with noImage locates LaTeX via SyncTeX without attaching a page image', async () => {
+  const locatedSides: Array<'before' | 'after' | undefined> = [];
+  let rendered = 0, attached = 0;
+  const notes: NoteSummary[] = [
+    {
+      id: 'before-note',
+      where: 'Round 1 · PDF page 2 · Before',
+      quote: 'original phrasing',
+      comment: 'Keep the original sentence',
+      context: ['Color group instruction: Preserve technical terms'],
+      paper: { page: 1, rects: [[0.15, 0.25, 0.55, 0.28]], round: 1, side: 'before', noImage: true },
+    },
+    {
+      id: 'unlocated-note',
+      where: 'Round 1 · PDF page 3 · After',
+      quote: '',
+      comment: 'Check figure margin',
+      paper: { page: 2, rects: [[0.2, 0.4, 0.8, 0.6]], round: 1, side: 'after', noImage: true },
+    },
+  ];
+  const { notes: sent, attachments } = await withNotePages(notes, {
+    pdf: async () => pdf,
+    locate: async paper => {
+      locatedSides.push(paper.side);
+      return paper.side === 'before' ? { file: 'sections/intro.tex', lines: [12, 15] } : null;
+    },
+    render: async () => { rendered++; return Buffer.from('png'); },
+    attach: async () => { attached++; return 'unexpected'; },
+  }, 10);
+  assert.deepEqual(locatedSides, ['before', 'after']);
+  assert.equal(rendered, 0);
+  assert.equal(attached, 0);
+  assert.deepEqual(attachments, []);
+  assert.equal(sent[0].where, 'Round 1 · PDF page 2 · Before · sections/intro.tex lines 12–15');
+  assert.deepEqual(sent[0].anchor?.sources, [{ file: 'sections/intro.tex', lines: [12, 15] }]);
+  assert.deepEqual(sent[0].context, ['Color group instruction: Preserve technical terms']);
+  // When SyncTeX cannot locate a region, fall back to page coordinates without an image.
+  assert.equal(sent[1].where, 'Round 1 · PDF page 3 · After');
+  assert.deepEqual(sent[1].context, ['Marked lines on the page (left, top, right, bottom): 20%, 40%, 80%, 60%']);
+  const prompt = reviewNotesInstructions(sent);
+  assert.doesNotMatch(prompt, /attached page image/);
+  assert.doesNotMatch(prompt, /Page image:/);
+  assert.match(prompt, /1\. Round 1 · PDF page 2 · Before · sections\/intro\.tex lines 12–15/);
+});

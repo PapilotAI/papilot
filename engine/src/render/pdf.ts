@@ -2363,7 +2363,7 @@ export class PdfDocument {
       pdf.FPDF_CloseDocument(clone);
     }
   }
-  private pageSvg(number: number) {
+  pageSvg(number: number) {
     if (this.svgHandle < 0) {
       const synthesized = this.svgDocumentBytes();
       if (synthesized) this.svgHandle = openSvgDocument(synthesized);

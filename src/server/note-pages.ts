@@ -55,10 +55,11 @@ export async function withNotePages(notes: NoteSummary[], host: NotePageHost, ro
   const result = await Promise.all(notes.map(async (note, index) => {
     const paper = note.paper;
     if (!paper) return note;
-    const where = [note.where], context = [`Marked lines on the page (left, top, right, bottom): ${percent(bounds(paper.rects))}`];
+    const where = [note.where], context = [...(note.context || [])];
     const source = await host.locate(paper, note.quote).catch(() => null);
     if (source) where.push(`${source.file} ${lines(source.lines)}`);
-    if (index < room) {
+    if (!paper.noImage || !source) context.push(`Marked lines on the page (left, top, right, bottom): ${percent(bounds(paper.rects))}`);
+    if (!paper.noImage && index < room) {
       const pdf = await host.pdf(paper).catch(() => null);
       const png = pdf ? await host.render(pdf, paper.page, paper.rects).catch(() => null) : null;
       const name = `comment-${index + 1}-page-${paper.page + 1}.png`;
@@ -70,7 +71,7 @@ export async function withNotePages(notes: NoteSummary[], host: NotePageHost, ro
       }
     }
     const sources = [...(note.anchor?.sources || []), ...(source ? [source] : [])];
-    return { ...note, where: where.join(' · '), context, anchor: { ...note.anchor, sources } };
+    return { ...note, where: where.join(' · '), ...(context.length ? { context } : {}), anchor: { ...note.anchor, sources } };
   }));
   return { notes: result, attachments: attachments.filter(Boolean) };
 }

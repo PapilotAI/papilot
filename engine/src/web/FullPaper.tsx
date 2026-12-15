@@ -5,6 +5,7 @@ import {
   useMemo,
   useRef,
   useState,
+  type CSSProperties,
   type ReactNode,
   type RefObject,
 } from "react";
@@ -17,6 +18,7 @@ import { t } from "./i18n.ts";
 import { paperPlan, type Cut, type PlacedChange } from "./paper.ts";
 import { cMapData } from "./pdf-cmaps.ts";
 import { fullPaperReader } from './full-paper-reader.ts';
+import type { PdfReaderCrop } from './pdf-reader.ts';
 import { CompilationErrors } from './CompilationErrors.tsx';
 
 // Built assets share one folder, and a host such as Papilot serves the viewer
@@ -41,6 +43,7 @@ interface Paper {
   pdf: PDFDocumentProxy;
   width: number;
   height: number;
+  labels: string[] | null;
   pages: Cut[][];
   before: PlacedChange[];
 }
@@ -72,6 +75,8 @@ export function FullPaper({
   place,
   restorePlace = true,
   active = true,
+  crop,
+  onCrop,
   resource,
 }: {
   url: string;
@@ -88,6 +93,8 @@ export function FullPaper({
   /** False while another view is shown: the PDF stays loaded, its pages are
    *  not rendered. */
   active?: boolean;
+  crop?: PdfReaderCrop;
+  onCrop?: (crop: PdfReaderCrop) => void;
 }) {
   const [loaded, setLoaded] = useState<Loaded | null>(null),
     [error, setError] = useState(""),
@@ -171,6 +178,7 @@ export function FullPaper({
         pdf: loaded.pdf,
         width: loaded.width,
         height: loaded.height,
+        labels: loaded.labels,
         ...paperPlan({
           count: loaded.pdf.numPages,
           labels: loaded.labels,
@@ -217,6 +225,8 @@ export function FullPaper({
         scrollRoot={scrollRoot}
         place={place}
         restorePlace={restorePlace}
+        crop={crop}
+        onCrop={onCrop}
         onReady={restored => {
           if (!announced.current) {
             announced.current = true;
@@ -243,6 +253,8 @@ function Pages({
   place,
   restorePlace,
   preparing,
+  crop,
+  onCrop,
 }: {
   paper: Paper;
   render: (block: ChangeBlock, index: number) => ReactNode;
@@ -252,15 +264,24 @@ function Pages({
   restorePlace: boolean;
   /** Since when the complete PDF has compiled while this earlier one shows. */
   preparing?: number;
+  crop?: PdfReaderCrop;
+  onCrop?: (crop: PdfReaderCrop) => void;
 }) {
   const box = useRef<HTMLDivElement>(null),
-    ready = useRef(onReady);
+    ready = useRef(onReady),
+    cropRef = useRef(crop),
+    onCropRef = useRef(onCrop);
   ready.current = onReady;
-  useEffect(() => paint(box.current!, paper, scrollRoot.current), [paper, scrollRoot]);
+  cropRef.current = crop;
+  onCropRef.current = onCrop;
+  const cropped = Boolean(crop && (crop[0] > 0 || crop[2] < 1)),
+    cropSpan = cropped && crop ? Math.max(0.01, crop[2] - crop[0]) : 1,
+    paperStyle: CSSProperties | undefined = cropped && crop ? { ["--paper-crop-scale" as string]: (1 / cropSpan).toFixed(4), ["--paper-crop-shift" as string]: crop[0].toFixed(4), ["--papilot-crop-left" as string]: `${crop[0] * 100}%` } : undefined;
+  useEffect(() => paint(box.current!, paper, scrollRoot.current), [paper, scrollRoot, cropSpan]);
   // The pages exist now: the selected change can be scrolled to, before
   // they are painted.
   useLayoutEffect(() => {
-    const reader = fullPaperReader(box.current!, scrollRoot.current!, paper.pdf, place, restorePlace, preparing);
+    const reader = fullPaperReader(box.current!, scrollRoot.current!, paper.pdf, place, restorePlace, preparing, { crop: cropRef.current, onCrop: (next) => onCropRef.current?.(next) });
     ready.current(reader.restored);
     return () => reader.dispose();
   }, [paper, place, restorePlace, preparing]);
@@ -283,6 +304,7 @@ function Pages({
               top: `${(top - cut.top) / (cut.bottom - cut.top) * 100}%`,
               width: `${(right - left) / paper.width * 100}%`,
               height: `${(bottom - top) / (cut.bottom - cut.top) * 100}%`,
+              ...(cropped && crop ? { ["--papilot-crop-left" as string]: `${Math.max(0, (crop[0] * paper.width - left) / Math.max(1, right - left)) * 100}%` } : {}),
             }}
           />
         ))}
@@ -290,12 +312,12 @@ function Pages({
     </div>
   );
   return (
-    <div className="paper" ref={box}>
+    <div className="paper" ref={box} data-cropped={cropped || undefined} style={paperStyle}>
       {paper.before.map((c) => (
         <Fragment key={c.index}>{render(c.block, c.index)}</Fragment>
       ))}
       {paper.pages.map((cuts, page) => (
-        <section className="paper-page" data-page={page} data-reader-page={page} data-pdf-width={paper.width} data-pdf-height={paper.height} key={page}>
+        <section className="paper-page" data-page={page} data-page-label={paper.labels?.[page] ?? String(page + 1)} data-reader-page={page} data-pdf-width={paper.width} data-pdf-height={paper.height} key={page}>
           {cuts.map((cut, i) => (
             <div key={i} data-reading-anchor={`${page}:${i}`} data-pdf-top={cut.top} data-pdf-bottom={cut.bottom}>
               {cut.shown.map(c => (
@@ -389,7 +411,9 @@ function paint(container: HTMLElement, paper: Paper, root: HTMLElement | null) {
       const slices = Array.from(element.querySelectorAll<HTMLElement>(".paper-slice")),
         cssWidth = element.querySelector<HTMLElement>(".paper-band")?.clientWidth || element.clientWidth,
         size = page.getViewport({ scale: 1 }),
-        scale = (cssWidth * Math.min(window.devicePixelRatio || 1, 3)) / size.width,
+        dpr = Math.max(window.devicePixelRatio || 1, 1),
+        targetPixels = Math.min(4096, Math.max(cssWidth * dpr, cssWidth * 2, 1400)),
+        scale = Math.min(4, targetPixels / size.width),
         viewport = page.getViewport({ scale }),
         source = document.createElement("canvas");
       source.width = Math.floor(viewport.width);
@@ -459,10 +483,23 @@ function paint(container: HTMLElement, paper: Paper, root: HTMLElement | null) {
     pump();
   });
   resized.observe(container);
+  let dprQuery: MediaQueryList | null = null;
+  const watchDpr = () => {
+    dprQuery?.removeEventListener("change", onDprChange);
+    dprQuery = window.matchMedia(`(resolution: ${window.devicePixelRatio || 1}dppx)`);
+    dprQuery.addEventListener("change", onDprChange);
+  };
+  const onDprChange = () => {
+    watchDpr();
+    for (const [index, entry] of [...alive]) { entry.task?.cancel(); alive.delete(index); }
+    pump();
+  };
+  watchDpr();
   return () => {
     stopped = true;
     observer.disconnect();
     resized.disconnect();
+    dprQuery?.removeEventListener("change", onDprChange);
     document.removeEventListener("pointerup", selected);
     // The canvases stay for the next version, or go with the page.
     for (const entry of alive.values()) entry.task?.cancel();

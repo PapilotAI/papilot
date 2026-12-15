@@ -646,8 +646,8 @@ export function cancelSpeculativePapers(owner: object = defaultOwner, close = fa
 }
 
 /** The sources and PDF of the same completed review build, for SyncTeX. */
-export async function fullPaperSource(connect: Connect, root: string, name: string, round: number) {
-  const { key, document } = await fullPaperBuild(connect, root, name, round, 'after');
+export async function fullPaperSource(connect: Connect, root: string, name: string, round: number, side: 'before' | 'after' = 'after') {
+  const { key, document } = await fullPaperBuild(connect, root, name, round, side);
   const b = await builder(root, document), compiled = await b.completed(key);
   if (!compiled) throw notFound();
   return { key, pdf: compiled.pdf, root: compiled.root, ...(compiled.cwd ? { cwd: compiled.cwd } : {}), sourceDir: b.project.source_dir || '' };

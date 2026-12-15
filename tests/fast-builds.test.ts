@@ -298,6 +298,11 @@ test('task source maps to the exact PDF of its published document', { skip: (!te
     const connect = async () => ({ get: async <T>() => ({ before, after, document: slides }) as T });
     const build = await fullPaperSource(connect, f.root, 'task', 1);
     assert.equal(build.pdf, await paperBuildPdf(connect, f.root, 'task', 1, build.key));
+    const beforeBuild = await fullPaperSource(connect, f.root, 'task', 1, 'before');
+    assert.equal(beforeBuild.pdf, await paperBuildPdf(connect, f.root, 'task', 1, beforeBuild.key, 'before'));
+    assert.notEqual(beforeBuild.key, build.key);
+    const beforeLocated = await reader.locate({ pdf: beforeBuild.pdf, page: 0, rect: [0.1, 0.1, 0.9, 0.5], rects: [[0.1, 0.1, 0.9, 0.5]], selected: 'The original slide.', root: beforeBuild.root, cwd: beforeBuild.cwd, sourceDir: beforeBuild.sourceDir, working: worktree });
+    assert.equal((beforeLocated?.source ?? beforeLocated?.compiled)?.file, slides);
     const result = await placeCompiledSource(reader, build, slides, 4, 5, 0, undefined, worktree);
     assert.equal(result.place?.page, 1);
     assert.match(fs.readFileSync(path.join(f.root, slides), 'utf8'), /The original slide/);

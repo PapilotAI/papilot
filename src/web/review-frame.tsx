@@ -1,7 +1,7 @@
 import { isPlayground } from './playground-mode.ts';
 import taskCommitStyles from './task-commit.css?inline';
 import memoryNudgeStyles from './memory-nudge.css?inline';
-import { useEffect, useImperativeHandle, useRef, useState, type ReactNode, type Ref, type RefObject } from 'react';
+import { useEffect, useImperativeHandle, useRef, useState, type ComponentProps, type ReactNode, type Ref, type RefObject } from 'react';
 import { createPortal } from 'react-dom';
 import type { Task } from '../shared.ts';
 import { useReviewDraft } from './review-draft.ts';
@@ -18,6 +18,11 @@ import { connectWorkspaceKeys } from './workspace-switch.ts';
 import { installReviewScroll } from './review-scroll.ts';
 import { EFFECTS_EVENT, loadIndirectChanges, useIndirectChanges } from './effect-preferences.ts';
 import { PdfContents, PdfPageControls, PdfFind, PdfFindButton } from './pdf-controls.tsx';
+import { PdfAnchors, type PdfAnchorsHandle } from './pdf-anchors.tsx';
+import { PdfCropDialog } from './pdf-crop-dialog.tsx';
+import { isCropped, readPdfCrop, savePdfCrop, type PdfCrop } from './pdf-crop.ts';
+import type { PdfToolRailHandle } from './pdf-tool-rail.tsx';
+import { shortcutAction } from '../../engine/src/web/shortcuts.ts';
 import { PDF_READER_COMMAND, PDF_READER_STATE, type PdfReaderCommand, type PdfReaderState } from '../../engine/src/web/pdf-reader.ts';
 import { CURRENT_CHANGE_EVENT, DECIDE_EVENT, OPEN_SOURCE_EVENT, RETRY_COMPARISON_EVENT, REVIEW_ACTION_EVENT, REVIEW_CHANGES_EVENT, SELECT_SOURCE_EVENT, SOURCE_SAVED_EVENT, UNDO_EVENT, type CurrentChange, type DecideChange, type OpenSource, type ReviewChanges, type SourceSaved } from '../../engine/src/web/review-events.ts';
 import { registerReviewFrame, setReviewSubScope } from './undo-router.ts';
@@ -329,6 +334,12 @@ export function ReviewFrame({ task, changesOf, tools, lead, completion, onCommen
   const [findOpen, setFindOpen] = useState(false), [query, setQuery] = useState('');
   const findInput = useRef<HTMLInputElement>(null);
   const currentFind = useRef({ open: findOpen, query }); currentFind.current = { open: findOpen, query };
+  const place = task ? 'task-pdf:' + task.id : changesOf ? 'changes-pdf:' + changesOf : undefined;
+  const [crop, setCrop] = useState<PdfCrop>(() => readPdfCrop(place));
+  const cropRef = useRef(crop); cropRef.current = crop;
+  useEffect(() => { setCrop(readPdfCrop(place)); }, [place]);
+  const [cropping, setCropping] = useState(false);
+  const anchorControls = useRef<PdfAnchorsHandle>(null), railControls = useRef<PdfToolRailHandle>(null);
   const readingPdf = fullPaper;
   // While the round's comparison renders again, PDF controls that were shown
   // keep their place, disabled, so the toolbar does not change rows.
@@ -340,19 +351,39 @@ export function ReviewFrame({ task, changesOf, tools, lead, completion, onCommen
   const pdfControls = readingPdf || (paperPending && keptControls);
   const readerCommand = (detail: PdfReaderCommand) => document?.defaultView?.dispatchEvent(new CustomEvent(PDF_READER_COMMAND, { detail }));
   const closeFind = () => { setFindOpen(false); setQuery(''); readerCommand({ type: 'closeFind' }); };
-  useEffect(() => { if (!readingPdf) { setFindOpen(false); setQuery(''); } }, [readingPdf]);
+  useEffect(() => { if (!readingPdf) { setFindOpen(false); setQuery(''); setCropping(false); } }, [readingPdf]);
   const [phase, setPhase] = useState<'loading' | 'ready' | 'slow' | 'error'>('loading');
   const [paperError, setPaperError] = useState(false);
   const ready = phase === 'ready';
+  const shortcutsRef = useRef(shortcuts); shortcutsRef.current = shortcuts;
   useEffect(() => {
     if (!readingPdf || !ready) return;
+    let focusFrame: number | undefined;
     const key = (event: KeyboardEvent) => {
-      if (!(event.metaKey || event.ctrlKey) || event.defaultPrevented || !frame.current?.clientHeight) return;
-      // Only find: Ctrl/⌘ +/−/0 stay with the window zoom.
-      if (event.key.toLowerCase() === 'f') { event.preventDefault(); if (findInput.current) findInput.current.select(); else setFindOpen(true); }
+      if (event.defaultPrevented || !frame.current?.clientHeight) return;
+      if (event.metaKey || event.ctrlKey) {
+        // Only find: Ctrl/⌘ +/−/0 stay with the window zoom.
+        if (event.key.toLowerCase() === 'f') { event.preventDefault(); if (findInput.current) findInput.current.select(); else setFindOpen(true); }
+        return;
+      }
+      if (event.repeat || event.isComposing || event.keyCode === 229 || event.altKey || !anchorControls.current) return;
+      const target = event.target as Element | null;
+      if (target?.closest('input,textarea,select,[contenteditable]:not([contenteditable="false"]),[role="textbox"],[role="combobox"],[role="dialog"],[role="menu"],[role="listbox"]')) return;
+      const inFrame = event.currentTarget === document?.defaultView;
+      if (!inFrame && !viewport.current?.contains(window.document.activeElement)) return;
+      if ([window.document, document].some(d => d?.querySelector('dialog[open],[aria-modal="true"],[popover]:popover-open:not(.rail-tip)'))) return;
+      if (shortcutAction(event, shortcutsRef.current)) return;
+      const lower = event.key.toLowerCase();
+      if (lower === 'b') {
+        event.preventDefault(); railControls.current?.expand();
+        if (event.shiftKey) anchorControls.current.add();
+        else focusFrame = requestAnimationFrame(() => anchorControls.current?.focus());
+      } else if (!event.shiftKey && (lower === '[' || lower === ']')) {
+        event.preventDefault(); anchorControls.current.travel(lower === '[' ? -1 : 1);
+      }
     };
     window.addEventListener('keydown', key); document?.defaultView?.addEventListener('keydown', key);
-    return () => { window.removeEventListener('keydown', key); document?.defaultView?.removeEventListener('keydown', key); };
+    return () => { window.removeEventListener('keydown', key); document?.defaultView?.removeEventListener('keydown', key); if (focusFrame !== undefined) cancelAnimationFrame(focusFrame); };
   }, [document, readingPdf, ready]);
   useEffect(() => {
     setReader(null);
@@ -362,6 +393,7 @@ export function ReviewFrame({ task, changesOf, tools, lead, completion, onCommen
     const update = (event: Event) => {
       const next = (event as CustomEvent<PdfReaderState | null>).detail, starting = Boolean(next) && !active;
       active = Boolean(next); setReader(next);
+      if (starting && isCropped(cropRef.current)) target.dispatchEvent(new CustomEvent(PDF_READER_COMMAND, { detail: { type: 'crop', crop: cropRef.current } }));
       // A new round or compilation pass replaces the search controller while
       // the host's search field stays open. Replay its query once per reader.
       const find = currentFind.current;
@@ -371,6 +403,9 @@ export function ReviewFrame({ task, changesOf, tools, lead, completion, onCommen
     target.dispatchEvent(new CustomEvent(PDF_READER_COMMAND, { detail: { type: 'state' } }));
     return () => target.removeEventListener(PDF_READER_STATE, update);
   }, [document]);
+  useEffect(() => {
+    if (readingPdf && reader) readerCommand({ type: 'crop', crop });
+  }, [document, readingPdf, Boolean(reader), crop]);
   const [railSlot, setRailSlot] = useState<HTMLDivElement | null>(null);
   const frame = useRef<HTMLIFrameElement>(null), viewport = useRef<HTMLDivElement>(null);
   const readyRef = useRef(ready); readyRef.current = ready;
@@ -672,6 +707,12 @@ export function ReviewFrame({ task, changesOf, tools, lead, completion, onCommen
     sync(); paper.addEventListener('scroll', sync, { passive: true });
     return () => { paper.removeEventListener('scroll', sync); root.removeAttribute('data-papilot-scrolled'); };
   }, [document, slot]);
+  const hasRail = Boolean(task && onComment && !markdownReview);
+  const findTool = (className: string) => <PdfFindButton className={className} open={findOpen} disabled={!readingPdf} onClick={() => findOpen ? closeFind() : setFindOpen(true)}/>;
+  const cropTool = (className: string) => <button type="button" className={className + ' pdf-crop-toggle' + (isCropped(crop) ? ' active' : '')} aria-label={t('Crop margins')} title={t('Crop margins')} aria-haspopup="dialog" disabled={!readingPdf || !reader?.pdf} onClick={() => setCropping(true)}><Icon name="crop" size={16}/></button>;
+  const anchorTools = pdfControls && place ? <PdfAnchors key={place} ref={anchorControls} place={place} pages={readingPdf ? reader?.pages || 0 : 0} ready={readingPdf && Boolean(reader?.capture)} title={reader?.outline[reader?.section ?? -1]?.title}
+    prepare={() => {}} capture={async () => reader?.capture?.() ?? null}
+    jump={target => { readerCommand({ type: 'jump', page: target.page, left: target.left, top: target.top }); document?.defaultView?.focus(); }}/> : null;
   return <div ref={viewport} data-undo-scope={task ? 'review' : changesOf ? 'changes' : undefined} data-undo-task={task?.id} data-undo-project={changesOf} className={'review-viewport' + (ready ? '' : ' review-pending') + (keepPdf ? ' keeps-pdf' : '')} aria-busy={!ready} aria-hidden={!ready && keepPdf && phase === 'loading' ? true : undefined}>
     <iframe ref={frame} key={`${attempt}:${shown}:${linkedRound || ''}:${focusSequence || ''}`} title={task ? (markdownReview ? t('{title} change review', { title: task.title }) : t('{title} PDF change review', { title: task.title })) : (markdownReview ? t('Uncommitted changes') : t('Uncommitted changes in the PDF'))} src={task ? reviewUrl(task, linkedRound, linkedChange) : changesUrl(changesOf!)} onLoad={loaded} onError={() => setPhase('error')} className="review-frame" aria-hidden={!ready} tabIndex={ready ? 0 : -1}/>
     {task && ready && <ReviewNoteConnections doc={document} round={linkedRound || task.review?.round || 0}/>}
@@ -680,14 +721,20 @@ export function ReviewFrame({ task, changesOf, tools, lead, completion, onCommen
       {(lead || pdfControls) && <div ref={leading} className="review-lead">{lead}{pdfControls && <PdfContents outline={readingPdf ? reader?.outline || [] : []} section={reader?.section ?? -1} ready={readingPdf && Boolean(reader)} onSelect={item => readerCommand({ type: 'outline', index: reader!.outline.indexOf(item) })}/>}</div>}
       <div ref={toolbar} className="review-tools">
         {pdfControls && <PdfPageControls page={readingPdf ? reader?.page || 1 : 1} pages={readingPdf ? reader?.pages || 0 : 0} zoom={reader?.zoom || { value: 'page-width', scale: 1 }} preparing={reader?.preparing} onPage={page => readerCommand({ type: 'page', page })} onZoom={value => readerCommand({ type: 'zoom', value })} onZoomBy={factor => readerCommand({ type: 'zoomBy', factor })}/>}
-        {pdfControls && <PdfFindButton open={findOpen} disabled={!readingPdf} onClick={() => findOpen ? closeFind() : setFindOpen(true)}/>}
-        {task && onComment && !markdownReview && <ReviewNotes railSlot={railSlot} doc={ready && !noteLinks?.preview ? document : null} task={task} onComment={onComment}/>}
+        {pdfControls && !hasRail && <>{findTool('icon-button')}{cropTool('icon-button')}</>}
+        {hasRail && <ReviewNotes railSlot={railSlot} railController={railControls} readingTools={pdfControls ? findTool('rail-tool') : undefined} endTools={pdfControls ? cropTool('rail-tool') : undefined} anchors={anchorTools} compactReadingTools={pdfControls && !anchorTools ? findTool('icon-button') : undefined} compactEndTools={pdfControls && !anchorTools ? cropTool('icon-button') : undefined} doc={ready && !noteLinks?.preview ? document : null} task={task!} onComment={onComment!}/>}
         {tools}
       </div>
       {readingPdf && findOpen && <PdfFind inputRef={findInput} query={query} matches={reader?.find || { current: 0, total: 0 }} notFound={reader?.find?.notFound || false} onQuery={value => { setQuery(value); readerCommand({ type: 'find', query: value, again: false, previous: false }); }} onNext={previous => readerCommand({ type: 'find', query, again: true, previous })} onClose={closeFind}/>}
       {dragHoles.map((hole, index) => <span key={index} className="review-bar-hole" style={hole}/>)}
     </div>
-    {task && onComment && !markdownReview && <div ref={setRailSlot} data-undo-scope="draft" data-undo-task={task.id} className="review-marking-rail"/>}
+    {hasRail && <div ref={setRailSlot} data-undo-scope="draft" data-undo-task={task!.id} className="review-marking-rail"/>}
+    {/* Root and engine/ ship separate pdfjs-dist copies with identical runtime PDFDocumentProxy objects. */}
+    {cropping && reader?.pdf && <PdfCropDialog document={reader.pdf as unknown as ComponentProps<typeof PdfCropDialog>['document']} page={reader.page || 1} crop={crop} onApply={next => { setCrop(next); savePdfCrop(place, next); readerCommand({ type: 'crop', crop: next }); }} onClose={() => {
+      setCropping(false);
+      const buttons = viewport.current?.querySelectorAll<HTMLButtonElement>('.pdf-crop-toggle');
+      [...buttons || []].find(button => button.getClientRects().length)?.focus({ preventScroll: true });
+    }}/>}
     {slot && completion ? createPortal(completion, slot) : null}
     {!ready && (!keepPdf || phase !== 'loading') && <div className="review-loading"><p role={phase === 'error' ? 'alert' : 'status'}>{markdownReview ? (phase === 'error' ? t('The review could not be loaded.') : phase === 'slow' ? t('The review is taking longer than expected.') : t('Loading…')) : phase === 'error' ? t('The PDF review could not be loaded.') : phase === 'slow' ? t('The PDF review is taking longer than expected.') : t('Loading PDF review…')}</p>{paperError && <button className="button secondary" onClick={() => document?.querySelector<HTMLButtonElement>('.paper-status[role="alert"] button')?.click()}>{t('Changes')}</button>}{phase !== 'loading' && <button className="button secondary" onClick={() => { setPhase('loading'); setAttempt(value => value + 1); }}>{t('Reload review')}</button>}</div>}
   </div>;
