@@ -189,6 +189,25 @@ function extract(
   const lines: Line[] = [],
     words: Word[] = [],
     ink: Rect[] = [];
+  const extractedTextRects = objects
+    .filter(
+      (o) => o.type === TEXT && runs.get(o.id)?.some((c) => c.text.trim()),
+    )
+    .map((o) => o.rect);
+  const overprintsExtracted = (rect: Rect) => {
+    const area = (rect[2] - rect[0]) * (rect[3] - rect[1]);
+    return (
+      area > 0 &&
+      extractedTextRects.some((other) => {
+        const hit = intersect(rect, other);
+        return (
+          hit[2] > hit[0] &&
+          hit[3] > hit[1] &&
+          (hit[2] - hit[0]) * (hit[3] - hit[1]) >= area * 0.5
+        );
+      })
+    );
+  };
   let previous: Glyph | undefined;
   for (const object of objects) {
     if (object.type !== TEXT) continue;
@@ -201,13 +220,15 @@ function extract(
     );
     // Some fonts paint a symbol encoded as a space. PDFium can drop the
     // entire object from the text page. Preserve its physical position only
-    // when it actually paints visible ink inside the displayed page.
+    // when it actually paints visible ink inside the displayed page and is
+    // not a simulated-bold overprint of an already-extracted run.
     if (
       !run.some((c) => c.text.trim()) &&
       intersects(rect, bounds) &&
       rect[2] > rect[0] &&
       rect[3] > rect[1] &&
       pdf.FPDFTextObj_GetTextRenderMode(id) !== 3 &&
+      !overprintsExtracted(rect) &&
       hasGlyphInk(document, page, object, intersect(rect, bounds))
     ) {
       run.splice(0, run.length, {

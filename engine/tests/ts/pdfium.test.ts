@@ -353,6 +353,37 @@ it("detects blend-mode changes for text over a full-page uniform backdrop", () =
   expect(paintEffect.kind).toBe("paint");
   if (paintEffect.kind === "paint")
     expect(paintEffect.before[0].clip).toEqual([0, 0, 300, 300]);
+
+  // Swapping full-page backdrops across two pages keeps full-page clips on both pages.
+  const twoPage = (c0: string, c1: string) => {
+    const doc = new PdfDocument(
+      pdfBytes(
+        [
+          `${c0} rg 0 0 300 300 re f 0 g BT /F 18 Tf 40 240 Td (Heading One) Tj ET`,
+          `${c1} rg 0 0 300 300 re f 0 g BT /F 18 Tf 40 240 Td (Heading Two) Tj ET`,
+        ],
+        [300, 300],
+      ),
+    );
+    documents.push(doc);
+    return { document: doc } as Build;
+  };
+  const swapped = changesOf(twoPage("0 0 1", "0 1 0"), twoPage("0 1 0", "0 0 1"), [])
+    .map((c) => c.effect)
+    .filter((e) => e.kind === "paint");
+  expect(swapped.length).toBeGreaterThanOrEqual(2);
+  for (const effect of swapped)
+    expect(effect.before[0].clip).toEqual([0, 0, 300, 300]);
+});
+
+it("does not synthesize replacement glyphs for simulated-bold overprints", () => {
+  const doc = pdf(
+    "BT /F 12 Tf 40 200 Td (Bold text) Tj ET\n" +
+      "BT /F 12 Tf 40.25 200 Td (Bold text) Tj ET\n" +
+      "BT /F 12 Tf 40.5 200 Td (Bold text) Tj ET",
+  );
+  expect(doc.page(0).text()).toBe("Bold text");
+  expect(doc.page(0).lines.map((l) => l.text)).toEqual(["Bold text"]);
 });
 
 it("does not manufacture paint diffs when unchanged text reflows over a uniform backdrop", () => {

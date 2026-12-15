@@ -648,10 +648,12 @@ export function paintChanges(
     }
     const groups = coalesce(
       [...selected].map((i) => {
-        const matchedBackdrop =
-          items[i].backdrop &&
-          (items === a ? paired.has(i) : reverse.has(i)) &&
-          !moving.has(i);
+        const partner = items === a ? paired.get(i) : reverse.get(i),
+          matchedBackdrop =
+            items[i].backdrop &&
+            partner !== undefined &&
+            (items === a ? b[partner].page : a[partner].page) === items[i].page &&
+            !moving.has(i);
         return {
           page: items[i].page,
           rect:
