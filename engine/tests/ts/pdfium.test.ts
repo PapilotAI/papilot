@@ -1158,3 +1158,167 @@ it("keeps shared annotation appearance streams independent when counter-rotating
     expect(sharedSvg).toBe(separateSvg);
   }
 });
+
+it("handles multi-duplicate clips, complementary clips, triangular clips, narrow fragments, hairlines, and NoRotate matrix/stacking", async () => {
+  const build = (document: PdfDocument) =>
+    ({
+      document,
+      sync: {
+        pageAt: () => [],
+        find: () => null,
+        lineOf: () => null,
+        search: () => [],
+      },
+      source: { file: () => [] },
+    }) as unknown as Build;
+
+  // Finding 1: two fully clipped duplicates do not suppress a visible third copy.
+  const triple = (color: string) =>
+    pdf(
+      `q 0 0 20 300 re W n BT /F 36 Tf 30 200 Td (HELLO) Tj ET Q
+q 0 0 20 300 re W n BT /F 36 Tf 30 200 Td (HELLO) Tj ET Q
+${color} rg BT /F 36 Tf 30 200 Td (HELLO) Tj ET`,
+    );
+  const t1 = triple("1 0 0"),
+    t2 = triple("0 0 1");
+  expect(t1.page(0).text().trim()).toBe("HELLO");
+  expect(t1.page(0).search("HELLO")).toHaveLength(1);
+  expect(
+    changesOf(build(t1), build(t2), []).some((c) => c.effect.kind === "visual"),
+  ).toBe(true);
+
+  // Finding 2: complementary clips merge split characters without duplicating text.
+  const split = pdf(
+    "q 0 0 73 300 re W n BT /F 36 Tf 30 200 Td (HELLO) Tj ET Q q 73 0 227 300 re W n BT /F 36 Tf 30 200 Td (HELLO) Tj ET Q",
+  );
+  const whole = pdf("BT /F 36 Tf 30 200 Td (HELLO) Tj ET");
+  expect(split.page(0).text().trim()).toBe("HELLO");
+  expect(split.page(0).search("HELLO")).toHaveLength(1);
+  expect(
+    changesOf(build(split), build(whole), []).filter(
+      (c) => c.effect.kind !== "visual",
+    ),
+  ).toEqual([]);
+  expect(changesOf(build(split), build(split), [])).toEqual([]);
+
+  // Finding 3: triangular clip excludes text outside the triangle.
+  const triA = pdf(
+      "q 0 0 m 300 0 l 300 300 l 0 0 l h W n BT /F 36 Tf 30 200 Td (HELLO) Tj ET Q",
+    ),
+    triB = pdf(
+      "q 0 0 m 300 0 l 300 300 l 0 0 l h W n BT /F 36 Tf 30 200 Td (WORLD) Tj ET Q",
+    );
+  expect(triA.page(0).text().trim()).toBe("");
+  expect(changesOf(build(triA), build(triB), [])).toEqual([]);
+
+  // Finding 4: narrow 1pt clipped fragment of a 200pt glyph is preserved.
+  expect(
+    changesOf(
+      build(pdf("q 51 0 1 300 re W n 1 0 0 rg BT /F 200 Tf 30 80 Td (H) Tj ET Q")),
+      build(pdf("q 51 0 1 300 re W n 0 0 1 rg BT /F 200 Tf 30 80 Td (H) Tj ET Q")),
+      [],
+    ).some((c) => c.effect.kind === "visual"),
+  ).toBe(true);
+
+  // Finding 5: clipped zero-width hairline stroke is preserved.
+  expect(
+    changesOf(
+      build(pdf("q 0 0 45 300 re W n 0 w 1 0 0 RG BT /F 36 Tf 1 Tr 30 200 Td (H) Tj ET Q")),
+      build(pdf("q 0 0 45 300 re W n 0 w 0 0 1 RG BT /F 36 Tf 1 Tr 30 200 Td (H) Tj ET Q")),
+      [],
+    ).some((c) => c.effect.kind === "visual"),
+  ).toBe(true);
+
+  // Finding 6: NoRotate annotation with non-identity /AP /Matrix renders inside its clip box.
+  for (const mat of [
+    [0, 1, -1, 0, 16, 0],
+    [1, 0, 0, -1, 0, 16],
+  ]) {
+    const src = await PDFDocument.create(),
+      pg = src.addPage([200, 200]),
+      ctx = src.context;
+    pg.setRotation(degrees(90));
+    const ap = ctx.register(
+      ctx.stream("1 0 0 rg 0 8 32 8 re f 0 0 1 rg 0 0 32 8 re f", {
+        Type: "XObject",
+        Subtype: "Form",
+        BBox: [0, 0, 32, 16],
+        Matrix: mat,
+        Resources: {},
+      }),
+    );
+    pg.node.set(
+      PDFName.of("Annots"),
+      ctx.obj([
+        ctx.register(
+          ctx.obj({
+            Type: "Annot",
+            Subtype: "Square",
+            Rect: [65, 84, 97, 100],
+            F: 20,
+            AP: { N: ap },
+          }),
+        ),
+      ]),
+    );
+    const doc = new PdfDocument(await src.save());
+    documents.push(doc);
+    const svg = doc.page(0).svg();
+    expect(svg).toContain("#ff0000");
+    expect(svg).toContain("#0000ff");
+    expect(svg).toContain("M100,81 L132,81 L132,65 L100,65 Z");
+    // Ensure the inner /AP clip path also lands inside [100..132, 65..81], not outside it.
+    expect(svg).not.toContain("L84,49");
+    expect(svg).not.toContain("L132,97");
+  }
+
+  // Finding 7: NoRotate annotation drawn after an ordinary annotation stays on top in SVG order.
+  const stackSrc = await PDFDocument.create(),
+    stackPg = stackSrc.addPage([200, 200]),
+    sctx = stackSrc.context;
+  stackPg.setRotation(degrees(90));
+  const greenAp = sctx.register(
+      sctx.stream("0 1 0 rg 0 0 32 16 re f", {
+        Type: "XObject",
+        Subtype: "Form",
+        BBox: [0, 0, 32, 16],
+        Resources: {},
+      }),
+    ),
+    redAp = sctx.register(
+      sctx.stream("1 0 0 rg 0 0 32 16 re f", {
+        Type: "XObject",
+        Subtype: "Form",
+        BBox: [0, 0, 32, 16],
+        Resources: {},
+      }),
+    );
+  stackPg.node.set(
+    PDFName.of("Annots"),
+    sctx.obj([
+      sctx.register(
+        sctx.obj({
+          Type: "Annot",
+          Subtype: "Square",
+          Rect: [65, 100, 81, 132],
+          F: 4,
+          AP: { N: greenAp },
+        }),
+      ),
+      sctx.register(
+        sctx.obj({
+          Type: "Annot",
+          Subtype: "Square",
+          Rect: [65, 84, 97, 100],
+          F: 20,
+          AP: { N: redAp },
+        }),
+      ),
+    ]),
+  );
+  const stackDoc = new PdfDocument(await stackSrc.save());
+  documents.push(stackDoc);
+  const stackSvg = stackDoc.page(0).svg();
+  expect(stackSvg.indexOf("#00ff00")).toBeGreaterThan(-1);
+  expect(stackSvg.indexOf("#ff0000")).toBeGreaterThan(stackSvg.indexOf("#00ff00"));
+});

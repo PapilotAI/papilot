@@ -5,12 +5,15 @@ use std::sync::Arc;
 
 use hayro_interpret::font::{Glyph, GlyphRun};
 use hayro_interpret::kurbo::{
-    Affine, BezPath, Cap, Join, PathEl, Point, Rect, Shape, Stroke, StrokeOpts, stroke as expand_stroke,
+    Affine, BezPath, Cap, Join, PathEl, Point, Rect, Shape, Stroke, StrokeOpts,
+    stroke as expand_stroke,
 };
 use hayro_interpret::{
     BlendMode, ClipPath, Context, Device, DrawMode, DrawProps, FillRule, Image, ImageDrawProps,
     InterpreterCache, InterpreterSettings, SoftMask, StrokeProps, TransformExt, interpret_page,
 };
+use hayro_syntax::object::{Array, Dict, MaybeRef, Name, Object, ObjectIdentifier, Rect as PdfRect, Stream};
+use hayro_syntax::page::Rotation;
 
 // Single-threaded WASM module: store open documents by handle and last output buffer.
 thread_local! {
@@ -154,35 +157,84 @@ fn is_axis_aligned_rect(path: &BezPath, bbox: Rect) -> bool {
         return false;
     }
     let eps = 1e-3;
-    let is_corner = |p: Point| {
-        ((p.x - bbox.x0).abs() <= eps || (p.x - bbox.x1).abs() <= eps)
-            && ((p.y - bbox.y0).abs() <= eps || (p.y - bbox.y1).abs() <= eps)
+    let corner_mask = |p: Point| -> Option<u8> {
+        let cx = if (p.x - bbox.x0).abs() <= eps {
+            0u8
+        } else if (p.x - bbox.x1).abs() <= eps {
+            1u8
+        } else {
+            return None;
+        };
+        let cy = if (p.y - bbox.y0).abs() <= eps {
+            0u8
+        } else if (p.y - bbox.y1).abs() <= eps {
+            2u8
+        } else {
+            return None;
+        };
+        Some(1u8 << (cx | cy))
+    };
+    let axis_aligned = |a: Point, b: Point| {
+        (a.x - b.x).abs() <= eps || (a.y - b.y).abs() <= eps
     };
     let mut subpaths = 0u32;
     let mut lines = 0u32;
+    let mut seen_corners = 0u8;
+    let mut start: Option<Point> = None;
+    let mut prev: Option<Point> = None;
     for el in path.elements() {
         match *el {
             PathEl::MoveTo(p) => {
                 subpaths += 1;
-                if subpaths > 1 || !is_corner(p) {
+                let Some(mask) = corner_mask(p) else {
+                    return false;
+                };
+                if subpaths > 1 {
                     return false;
                 }
+                seen_corners |= mask;
+                start = Some(p);
+                prev = Some(p);
             }
             PathEl::LineTo(p) => {
                 lines += 1;
-                if lines > 4 || !is_corner(p) {
+                let (Some(mask), Some(a)) = (corner_mask(p), prev) else {
+                    return false;
+                };
+                if lines > 4 || !axis_aligned(a, p) {
+                    return false;
+                }
+                seen_corners |= mask;
+                prev = Some(p);
+            }
+            PathEl::ClosePath => {
+                if let (Some(a), Some(s)) = (prev, start)
+                    && !axis_aligned(a, s)
+                {
                     return false;
                 }
             }
-            PathEl::ClosePath => {}
             PathEl::QuadTo(_, _) | PathEl::CurveTo(_, _, _) => return false,
         }
     }
-    subpaths == 1 && (lines == 3 || lines == 4)
+    if let (Some(a), Some(s)) = (prev, start)
+        && !axis_aligned(a, s)
+    {
+        return false;
+    }
+    subpaths == 1 && (lines == 3 || lines == 4) && seen_corners == 0b1111
 }
 
-fn stroke_style(sp: &StrokeProps) -> Stroke {
-    let mut s = Stroke::new(sp.line_width as f64)
+fn stroke_style(sp: &StrokeProps, props_transform: Affine) -> Stroke {
+    let width = if sp.line_width > 0.0 {
+        sp.line_width as f64
+    } else {
+        // PDF 1.7 §8.4.3.2: line width 0 paints a 1-device-pixel hairline.
+        let [a, b, c, d, _, _] = props_transform.as_coeffs();
+        let scale = (a.hypot(b)).max(c.hypot(d)).max(1e-3);
+        1.0 / (3.0 * scale)
+    };
+    let mut s = Stroke::new(width)
         .with_caps(sp.line_cap)
         .with_join(sp.line_join)
         .with_miter_limit(sp.miter_limit as f64);
@@ -208,25 +260,23 @@ fn eval_clipped_shape(
     if bbox.width() <= 0.0 || bbox.height() <= 0.0 {
         return None;
     }
-    let max_dim = bbox.width().max(bbox.height());
-    let scale = if max_dim * 3.0 > 120.0 {
-        120.0 / max_dim
-    } else {
-        3.0
-    };
-    let ix0 = (bbox.x0 * scale).floor() as i32;
-    let iy0 = (bbox.y0 * scale).floor() as i32;
-    let ix1 = (bbox.x1 * scale).ceil() as i32;
-    let iy1 = (bbox.y1 * scale).ceil() as i32;
+    // Scale each axis independently so narrow clipped strips (e.g. 1pt x 144pt)
+    // keep full 3x sampling across their narrow dimension while bounding total work.
+    let scale_x = (120.0 / bbox.width()).min(3.0).max(1.0 / bbox.width());
+    let scale_y = (120.0 / bbox.height()).min(3.0).max(1.0 / bbox.height());
+    let ix0 = (bbox.x0 * scale_x).floor() as i32;
+    let iy0 = (bbox.y0 * scale_y).floor() as i32;
+    let ix1 = (bbox.x1 * scale_x).ceil() as i32;
+    let iy1 = (bbox.y1 * scale_y).ceil() as i32;
     let mut vx0 = i32::MAX;
     let mut vy0 = i32::MAX;
     let mut vx1 = i32::MIN;
     let mut vy1 = i32::MIN;
     let mut bits: Vec<(i32, i32)> = Vec::new();
     for y in iy0..iy1 {
-        let py = (y as f64 + 0.5) / scale;
+        let py = (y as f64 + 0.5) / scale_y;
         for x in ix0..ix1 {
-            let px = (x as f64 + 0.5) / scale;
+            let px = (x as f64 + 0.5) / scale_x;
             let pt = Point::new(px, py);
             if !clips.iter().all(|c| c.contains_point(pt)) {
                 continue;
@@ -244,8 +294,8 @@ fn eval_clipped_shape(
         return None;
     }
     let mut h = base_hash;
-    let rx = vx0 - (ox * scale).round() as i32;
-    let ry = vy0 - (oy * scale).round() as i32;
+    let rx = vx0 - (ox * scale_x).round() as i32;
+    let ry = vy0 - (oy * scale_y).round() as i32;
     fnv1a_128_step(&mut h, &(vx1 - vx0).to_le_bytes());
     fnv1a_128_step(&mut h, &(vy1 - vy0).to_le_bytes());
     fnv1a_128_step(&mut h, &rx.to_le_bytes());
@@ -255,10 +305,10 @@ fn eval_clipped_shape(
         fnv1a_128_step(&mut h, &(y - vy0).to_le_bytes());
     }
     let vis_rect = Rect::new(
-        vx0 as f64 / scale,
-        vy0 as f64 / scale,
-        vx1 as f64 / scale,
-        vy1 as f64 / scale,
+        vx0 as f64 / scale_x,
+        vy0 as f64 / scale_y,
+        vx1 as f64 / scale_x,
+        vy1 as f64 / scale_y,
     );
     Some((h, vis_rect))
 }
@@ -332,7 +382,12 @@ impl GlyphCollector {
             DrawMode::Stroke(sp) | DrawMode::FillAndStroke(_, sp) => {
                 let mut local = outline.clone();
                 local.apply_affine(glyph_transform);
-                let mut stroked = expand_stroke(&local, &stroke_style(sp), &StrokeOpts::default(), 0.25);
+                let mut stroked = expand_stroke(
+                    &local,
+                    &stroke_style(sp, props_transform),
+                    &StrokeOpts::default(),
+                    0.25,
+                );
                 stroked.apply_affine(props_transform);
                 let sbbox = stroked.bounding_box();
                 let clipped = !self.clips.iter().all(|c| c.covers_rect(sbbox))
@@ -486,12 +541,212 @@ pub extern "C" fn wasm_dealloc(ptr: *mut u8, len: usize) {
     unsafe { dealloc(ptr, layout) }
 }
 
+fn find_last_startxref(bytes: &[u8]) -> Option<usize> {
+    let needle = b"startxref";
+    let pos = bytes.windows(needle.len()).rposition(|w| w == needle)?;
+    let rest = &bytes[pos + needle.len()..];
+    let s = std::str::from_utf8(rest).ok()?;
+    s.split_whitespace().next()?.parse::<usize>().ok()
+}
+
+fn appearance_ref<'a>(annot: &Dict<'a>) -> Option<(hayro_syntax::object::ObjRef, Stream<'a>)> {
+    let ap = annot.get::<Dict<'a>>(b"AP")?;
+    if let Some(MaybeRef::Ref(r)) = ap.get_raw::<Stream<'a>>(b"N")
+        && let Some(s) = ap.get::<Stream<'a>>(b"N")
+    {
+        return Some((r, s));
+    }
+    if let Some(sub) = ap.get::<Dict<'a>>(b"N") {
+        let key = annot.get::<Name<'a>>(b"AS")?;
+        if let Some(MaybeRef::Ref(r)) = sub.get_raw::<Stream<'a>>(key.as_ref())
+            && let Some(s) = sub.get::<Stream<'a>>(key.as_ref())
+        {
+            return Some((r, s));
+        }
+    }
+    None
+}
+
+// hayro-interpret ignores the PDF NoRotate annotation flag (bit 5 = 0x10).
+// When a rotated page has visible NoRotate annotations, append a standard
+// PDF incremental update wrapping each NoRotate annotation's /AP /N stream
+// in its own fresh Form XObject with exact PDF 1.7 §12.5.3 placement and
+// counter-rotation. Original shared /AP streams, arbitrary /AP /Matrix, and
+// exact /Annots stacking order are all preserved untouched.
+fn rewrite_norotate_annots(bytes: &[u8], pdf: &hayro_syntax::Pdf) -> Option<Vec<u8>> {
+    struct Target {
+        annot_id: u32,
+        annot_gen: i32,
+        flags: u32,
+        ap_ref: hayro_syntax::object::ObjRef,
+        ap_bbox: Rect,
+        ap_matrix: Affine,
+        rect: [f64; 4],
+        rot: u8,
+    }
+    let mut targets: Vec<Target> = Vec::new();
+    for page in pdf.pages().iter() {
+        let rot = match page.rotation() {
+            Rotation::None => continue,
+            Rotation::Horizontal => 1u8,
+            Rotation::Flipped => 2u8,
+            Rotation::FlippedHorizontal => 3u8,
+        };
+        let Some(annots) = page.raw().get::<Array<'_>>(b"Annots") else {
+            continue;
+        };
+        for item in annots.raw_iter() {
+            let MaybeRef::Ref(annot_ref) = item else {
+                continue;
+            };
+            let Some(annot) = pdf
+                .xref()
+                .get::<Dict<'_>>(ObjectIdentifier::new(annot_ref.obj_number, annot_ref.gen_number))
+            else {
+                continue;
+            };
+            let flags = annot.get::<u32>(b"F").unwrap_or(0);
+            if flags & 0x22 != 0 || flags & 0x10 == 0 {
+                continue;
+            }
+            let Some(pdf_rect) = annot.get::<PdfRect>(b"Rect") else {
+                continue;
+            };
+            let Some((ap_ref, ap_stream)) = appearance_ref(&annot) else {
+                continue;
+            };
+            let ap_dict = ap_stream.dict();
+            let Some(bbox) = ap_dict.get::<PdfRect>(b"BBox") else {
+                continue;
+            };
+            let ap_matrix = ap_dict
+                .get::<[f64; 6]>(b"Matrix")
+                .map(Affine::new)
+                .unwrap_or(Affine::IDENTITY);
+            targets.push(Target {
+                annot_id: annot_ref.obj_number,
+                annot_gen: annot_ref.gen_number,
+                flags,
+                ap_ref,
+                ap_bbox: Rect::new(bbox.x0, bbox.y0, bbox.x1, bbox.y1),
+                ap_matrix,
+                rect: [pdf_rect.x0, pdf_rect.y0, pdf_rect.x1, pdf_rect.y1],
+                rot,
+            });
+        }
+    }
+    if targets.is_empty() {
+        return None;
+    }
+    let prev_xref = find_last_startxref(bytes)?;
+    let root = pdf.xref().root_id();
+    let mut max_obj = root.obj_number;
+    for t in &targets {
+        max_obj = max_obj.max(t.annot_id).max(t.ap_ref.obj_number);
+    }
+    // Scan for any larger /Size in trailer/xref dicts so our new wrapper object
+    // IDs never collide with existing objects.
+    let size_needle = b"/Size";
+    for (idx, w) in bytes.windows(size_needle.len()).enumerate() {
+        if w == size_needle
+            && let Ok(s) = std::str::from_utf8(&bytes[idx + size_needle.len()..bytes.len().min(idx + 32)])
+            && let Some(tok) = s.split_whitespace().next()
+            && let Ok(n) = tok.trim_end_matches(|c: char| !c.is_ascii_digit()).parse::<u32>()
+        {
+            max_obj = max_obj.max(n);
+        }
+    }
+    let mut next_id = max_obj + 1;
+    while pdf.xref().get::<Object<'_>>(ObjectIdentifier::new(next_id, 0)).is_some() {
+        next_id += 1;
+    }
+
+    let mut out = bytes.to_vec();
+    if !out.ends_with(b"\n") {
+        out.push(b'\n');
+    }
+    let mut entries: Vec<(u32, i32, usize)> = Vec::new();
+    for t in targets {
+        let l = t.rect[0].min(t.rect[2]);
+        let r = t.rect[0].max(t.rect[2]);
+        let b = t.rect[1].min(t.rect[3]);
+        let top = t.rect[1].max(t.rect[3]);
+        let w = r - l;
+        let h = top - b;
+        if w <= 0.0 || h <= 0.0 {
+            continue;
+        }
+        let tb = transform_rect(t.ap_matrix, t.ap_bbox);
+        let sx = if tb.width() > 0.0 { w / tb.width() } else { 1.0 };
+        let sy = if tb.height() > 0.0 { h / tb.height() } else { 1.0 };
+        let tx = -tb.x0 * sx;
+        let ty = -tb.y0 * sy;
+        let (ca, cb, cc, cd, new_rect) = match t.rot {
+            1 => (0, 1, -1, 0, [l, top, l + h, top + w]),
+            2 => (-1, 0, 0, -1, [l - w, top, l, top + h]),
+            _ => (0, -1, 1, 0, [l - h, top - w, l, top]),
+        };
+        let wrapper_id = next_id;
+        next_id += 1;
+        let stream_body = format!("q {sx} 0 0 {sy} {tx} {ty} cm /A Do Q");
+        let wrapper_off = out.len();
+        out.extend_from_slice(
+            format!(
+                "{wrapper_id} 0 obj\n<< /Type /XObject /Subtype /Form /BBox [0 0 {w} {h}] /Matrix [{ca} {cb} {cc} {cd} 0 0] /Resources << /XObject << /A {} {} R >> >> /Length {} >>\nstream\n{stream_body}\nendstream\nendobj\n",
+                t.ap_ref.obj_number,
+                t.ap_ref.gen_number,
+                stream_body.len(),
+            )
+            .as_bytes(),
+        );
+        entries.push((wrapper_id, 0, wrapper_off));
+
+        let annot_off = out.len();
+        out.extend_from_slice(
+            format!(
+                "{} {} obj\n<< /Type /Annot /F {} /Rect [{} {} {} {}] /AP << /N {wrapper_id} 0 R >> >>\nendobj\n",
+                t.annot_id,
+                t.annot_gen,
+                t.flags & !0x10,
+                new_rect[0],
+                new_rect[1],
+                new_rect[2],
+                new_rect[3],
+            )
+            .as_bytes(),
+        );
+        entries.push((t.annot_id, t.annot_gen, annot_off));
+    }
+    if entries.is_empty() {
+        return None;
+    }
+    entries.sort_by_key(|&(id, _, _)| id);
+    let xref_off = out.len();
+    out.extend_from_slice(b"xref\n");
+    for (id, gen_num, off) in entries {
+        out.extend_from_slice(format!("{id} 1\n{off:010} {gen_num:05} n \n").as_bytes());
+    }
+    out.extend_from_slice(
+        format!(
+            "trailer\n<< /Size {next_id} /Root {} {} R /Prev {prev_xref} >>\nstartxref\n{xref_off}\n%%EOF\n",
+            root.obj_number, root.gen_number,
+        )
+        .as_bytes(),
+    );
+    Some(out)
+}
+
 #[unsafe(no_mangle)]
 pub extern "C" fn doc_open(ptr: *const u8, len: usize) -> i32 {
     let bytes = unsafe { std::slice::from_raw_parts(ptr, len) }.to_vec();
-    let Ok(pdf) = hayro_syntax::Pdf::new(Arc::new(bytes)) else {
+    let Ok(mut pdf) = hayro_syntax::Pdf::new(Arc::new(bytes.clone())) else {
         return -1;
     };
+    if let Some(updated) = rewrite_norotate_annots(&bytes, &pdf)
+        && let Ok(reopened) = hayro_syntax::Pdf::new(Arc::new(updated))
+    {
+        pdf = reopened;
+    }
     DOCS.with(|docs| {
         let mut docs = docs.borrow_mut();
         for (i, slot) in docs.iter_mut().enumerate() {

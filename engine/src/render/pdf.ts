@@ -217,42 +217,53 @@ function extract(
   const lines: Line[] = [],
     words: Word[] = [],
     ink: Rect[] = [];
-  // If a clipped text object overlaps a duplicate text object that PDFium
-  // suppressed, re-extract with those clipped objects hidden so the visible
-  // duplicate gets its own true glyph origins, widths and rectangles.
-  const overlappingClipped = objects.filter((o) => {
-    if (o.type !== TEXT || !o.clipped) return false;
-    if (!runs.get(o.id)?.some((c) => c.text.trim())) return false;
-    return objects.some(
-      (other) =>
-        other.type === TEXT &&
-        other.id !== o.id &&
-        !runs.get(other.id)?.some((c) => c.text.trim()) &&
-        intersects(o.rect, other.rect),
-    );
-  });
-  if (overlappingClipped.length) {
-    let hidden = 0;
-    try {
-      for (const o of overlappingClipped) {
+  // If clipped text objects overlap duplicate text objects that PDFium
+  // suppressed (even across multiple stacked clipped copies), iteratively hide
+  // the clipped objects that already got runs so every overlapped copy gets
+  // its own true PDFium glyph origins, widths and rectangles.
+  const hiddenClipped: PageObject[] = [];
+  try {
+    for (;;) {
+      const toHide = objects.filter((o) => {
+        if (o.type !== TEXT || !o.clipped || hiddenClipped.includes(o))
+          return false;
+        if (!runs.get(o.id)?.some((c) => c.text.trim())) return false;
+        return objects.some(
+          (other) =>
+            other.type === TEXT &&
+            other.id !== o.id &&
+            !runs.get(other.id)?.some((c) => c.text.trim()) &&
+            intersects(o.rect, other.rect),
+        );
+      });
+      if (!toHide.length) break;
+      for (const o of toHide) {
         pdf.FPDFPageObj_SetIsActive(o.id, false);
-        hidden++;
+        hiddenClipped.push(o);
       }
       const unclippedText = pdf.FPDFText_LoadPage(page);
+      let added = false;
       if (unclippedText) {
         try {
           const extra = readGlyphs(unclippedText, matrix, scales);
           for (const [id, run] of extra) {
-            if (!runs.get(id)?.some((c) => c.text.trim()) && run.some((c) => c.text.trim()))
+            if (
+              !runs.get(id)?.some((c) => c.text.trim()) &&
+              run.some((c) => c.text.trim())
+            ) {
               runs.set(id, run);
+              added = true;
+            }
           }
         } finally {
           pdf.FPDFText_ClosePage(unclippedText);
         }
       }
-    } finally {
-      while (hidden) pdf.FPDFPageObj_SetIsActive(overlappingClipped[--hidden].id, true);
+      if (!added) break;
     }
+  } finally {
+    for (let i = hiddenClipped.length - 1; i >= 0; i--)
+      pdf.FPDFPageObj_SetIsActive(hiddenClipped[i].id, true);
   }
   const extractedText = objects.filter(
     (o) => o.type === TEXT && runs.get(o.id)?.some((c) => c.text.trim()),
@@ -361,43 +372,6 @@ function extract(
       (clip) => renderIsolated(id, clip),
       bounds,
     );
-    // If this clipped object's surviving glyphs duplicate an overlapping
-    // unclipped text object at the same positions, record them as overprint
-    // appearance on the unclipped owner rather than emitting duplicate text.
-    if (object.clipped) {
-      const owner = findOverprintOwner(rect, id, true);
-      if (owner && !owner.clipped) {
-        const ownerRun = runs.get(owner.id) ?? [];
-        const covered = run.every((c, i) => {
-          if (!shapes[i] || !c.text.trim()) return true;
-          return ownerRun.some(
-            (o) =>
-              o.text === c.text &&
-              Math.abs(o.origin[0] - c.origin[0]) < 0.5 &&
-              Math.abs(o.origin[1] - c.origin[1]) < 0.5,
-          );
-        });
-        if (covered) {
-          const surviving = shapes
-            .map((s, i) =>
-              s && run[i].text.trim()
-                ? ([
-                    Math.round((run[i].origin[0] - owner.rect[0]) * 100) / 100,
-                    Math.round((run[i].origin[1] - owner.rect[1]) * 100) / 100,
-                    s.appearance,
-                  ] as [number, number, string])
-                : null,
-            )
-            .filter((x): x is [number, number, string] => x !== null);
-          if (surviving.length) {
-            const list = overprints.get(owner.id) ?? [];
-            list.push(...surviving);
-            overprints.set(owner.id, list);
-          }
-          continue;
-        }
-      }
-    }
     const len = Math.hypot(m[0], m[1]) || 1,
       ux = m[0] / len,
       uy = m[1] / len,
@@ -420,6 +394,33 @@ function extract(
         appearance = extraInk
           ? JSON.stringify([shape.appearance, extraInk])
           : shape.appearance;
+      // Merge duplicate characters emitted at the exact same origin (e.g.
+      // complementary clip splits like 0..73 + 73..300 or partial clipped
+      // overprints) instead of duplicating text.
+      if (hiddenClipped.length && c.text.trim()) {
+        let merged = false;
+        for (let li = lines.length - 1; li >= 0 && !merged; li--) {
+          const existingLine = lines[li];
+          for (const ec of existingLine.chars) {
+            if (
+              ec.text === c.text &&
+              ec.origin &&
+              Math.abs(ec.origin[0] - c.origin[0]) < 0.5 &&
+              Math.abs(ec.origin[1] - c.origin[1]) < 0.5
+            ) {
+              ec.rect = union(ec.rect, charRect);
+              existingLine.rect = union(existingLine.rect, charRect);
+              if (ec.appearance !== appearance)
+                ec.appearance = JSON.stringify([ec.appearance, appearance]);
+              if (charInk[3] > charInk[1]) ink.push(charInk);
+              previous = c;
+              merged = true;
+              break;
+            }
+          }
+        }
+        if (merged) continue;
+      }
       const last = previous,
         dx = last ? c.origin[0] - last.origin[0] : 0,
         dy = last ? c.origin[1] - last.origin[1] : 0,
@@ -1008,10 +1009,6 @@ export class PdfDocument {
         return false;
       return true;
     };
-    const needsNoRotate = (annot: number, rot: number) =>
-      rot !== 0 &&
-      (pdf.FPDFAnnot_GetFlags(annot) & 0x10) !== 0 &&
-      couldHaveVisibleAnnot(annot);
     const count = this.length;
     let shouldInspectClone = false;
     for (let i = 0; i < count && !shouldInspectClone; i++) {
@@ -1019,7 +1016,6 @@ export class PdfDocument {
         page = existing ? existing.handle : pdf.FPDF_LoadPage(this.handle, i);
       if (!page) continue;
       try {
-        const rot = pdf.FPDFPage_GetRotation(page) & 3;
         const annots = pdf.FPDFPage_GetAnnotCount(page);
         for (let j = 0; j < annots; j++) {
           const annot = pdf.FPDFPage_GetAnnot(page, j);
@@ -1028,10 +1024,9 @@ export class PdfDocument {
             // Once FPDF_ANNOT has rendered on `this.handle`, PDFium may have
             // synthesized /AP in memory that is absent from the raw bytes.
             if (
-              needsNoRotate(annot, rot) ||
-              (this.renderedAnnots
+              this.renderedAnnots
                 ? couldHaveVisibleAnnot(annot)
-                : needsAppearance(annot))
+                : needsAppearance(annot)
             ) {
               shouldInspectClone = true;
               break;
@@ -1045,90 +1040,35 @@ export class PdfDocument {
       }
     }
     if (!shouldInspectClone) return null;
-    // Synthesize missing vector appearance streams and counter-rotate NoRotate
-    // annotations on a temporary clone from the original bytes so hayro-svg
-    // renders them accurately without mutating the document used for diffing.
+    // Synthesize missing vector appearance streams on a temporary clone from
+    // the original bytes so hayro-svg renders visible annotations without
+    // mutating the document used for diffing.
     const clone = pdf.FPDF_LoadMemDocument(this.data, this.size, "");
     if (!clone) return null;
     try {
-      let modified = false;
+      let generated = false;
       for (let i = 0; i < count; i++) {
         const page = pdf.FPDF_LoadPage(clone, i);
         if (!page) continue;
         try {
-          const rot = pdf.FPDFPage_GetRotation(page) & 3;
           const annots = pdf.FPDFPage_GetAnnotCount(page);
-          let pageModified = false;
           for (let j = 0; j < annots; j++) {
             const annot = pdf.FPDFPage_GetAnnot(page, j);
             if (!annot) continue;
             try {
               if (needsAppearance(annot)) {
                 pdf.EPDFAnnot_GenerateAppearance(annot);
-                modified = true;
-              }
-              // hayro-interpret ignores the PDF NoRotate flag (0x10); stamp each
-              // NoRotate appearance into the page content stream via an isolated
-              // Form XObject at its exact PDF 1.7 §12.5.3 upright transform so
-              // shared /AP streams are never mutated and ordinary annotations stay untouched.
-              if (needsNoRotate(annot, rot)) {
-                const apDoc = pdf.EPDFAnnot_ExportAppearanceAsDocument(annot);
-                if (apDoc) {
-                  try {
-                    const apPage = pdf.FPDF_LoadPage(apDoc, 0);
-                    if (apPage) {
-                      const apW = pdf.FPDF_GetPageWidthF(apPage) || 1,
-                        apH = pdf.FPDF_GetPageHeightF(apPage) || 1;
-                      pdf.FPDF_ClosePage(apPage);
-                      buffer(16, (p) => {
-                        if (!pdf.FPDFAnnot_GetRect(annot, p)) return;
-                        const [l, t, r, b] = new Float32Array(
-                          view(p).buffer,
-                          p,
-                          4,
-                        );
-                        const w = Math.abs(r - l),
-                          h = Math.abs(t - b),
-                          sx = w / apW,
-                          sy = h / apH,
-                          xobj = pdf.FPDF_NewXObjectFromPage(clone, apDoc, 0);
-                        if (!xobj) return;
-                        try {
-                          const form = pdf.FPDF_NewFormObjectFromXObject(xobj);
-                          if (!form) return;
-                          if (rot === 1)
-                            pdf.FPDFPageObj_Transform(form, 0, sx, -sy, 0, l + h, t);
-                          else if (rot === 2)
-                            pdf.FPDFPageObj_Transform(form, -sx, 0, 0, -sy, l, t + h);
-                          else
-                            pdf.FPDFPageObj_Transform(form, 0, -sx, sy, 0, l - h, t);
-                          pdf.FPDFPage_InsertObject(page, form);
-                          pdf.FPDFAnnot_SetFlags(
-                            annot,
-                            pdf.FPDFAnnot_GetFlags(annot) | 2,
-                          );
-                          pageModified = true;
-                          modified = true;
-                        } finally {
-                          pdf.FPDF_CloseXObject(xobj);
-                        }
-                      });
-                    }
-                  } finally {
-                    pdf.FPDF_CloseDocument(apDoc);
-                  }
-                }
+                generated = true;
               }
             } finally {
               pdf.FPDFPage_CloseAnnot(annot);
             }
           }
-          if (pageModified) pdf.FPDFPage_GenerateContent(page);
         } finally {
           pdf.FPDF_ClosePage(page);
         }
       }
-      if (!modified) return null;
+      if (!generated) return null;
       const writer = pdf.PDFiumExt_OpenFileWriter();
       try {
         if (!pdf.FPDF_SaveAsCopy(clone, writer, 0)) return null;
