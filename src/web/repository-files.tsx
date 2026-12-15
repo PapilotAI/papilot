@@ -252,18 +252,20 @@ export function RepositoryFilesMenu({ api, projectId, version, shownDocument, ed
     window.addEventListener('resize', dismiss);
     return () => window.removeEventListener('resize', dismiss);
   }, [shown]);
-  // Beside the sidebar, as Research Tools opens, level with the Manuscript row.
+  // Beside the sidebar, level with the Files trigger in the sidebar header.
   const focusFrom = useRef<Element | null>(null);
   function show() {
     setStatus(null); setActionError(null);
-    const element = panel.current!, box = (trigger.current!.closest('.manuscript-row') || trigger.current!).getBoundingClientRect();
+    const element = panel.current!;
+    const triggerBox = trigger.current!.getBoundingClientRect();
+    const sideBox = (trigger.current!.closest('.sidebar') || trigger.current!).getBoundingClientRect();
     element.style.maxHeight = '';
     element.showPopover();
     focusFrom.current = element.ownerDocument.activeElement;
     if (!window.matchMedia('(max-width: 680px)').matches) {
-      const right = box.right + 6, left = box.left - element.offsetWidth - 6;
+      const right = sideBox.right + 6, left = sideBox.left - element.offsetWidth - 6;
       element.style.left = `${right + element.offsetWidth <= window.innerWidth - 8 || left < 8 ? Math.max(8, Math.min(right, window.innerWidth - element.offsetWidth - 8)) : left}px`;
-      const top = Math.max(8, Math.min(box.top - 5, window.innerHeight - element.offsetHeight - 8));
+      const top = Math.max(8, Math.min(triggerBox.top - 5, window.innerHeight - element.offsetHeight - 8));
       // Folders opened later grow it down to the window's edge, then it scrolls.
       element.style.top = `${top}px`; element.style.maxHeight = `${window.innerHeight - top - 8}px`;
     } else { element.style.left = ''; element.style.top = ''; }
@@ -459,12 +461,12 @@ export function RepositoryFilesMenu({ api, projectId, version, shownDocument, ed
       const list = Array.from(event.target.files || []).map(file => ({ file, path: file.webkitRelativePath || file.name }));
       void uploadItems(list, uploadDir.current);
     }}/>
-    <button ref={trigger} type="button" className="repo-files-trigger" aria-label={label} title={named ? `${t('Files')} · ${named}` : label} aria-expanded={shown} aria-controls={id}
+    <button ref={trigger} type="button" className="icon-button repo-files-trigger" aria-label={label} title={named ? `${t('Files')} · ${named}` : label} aria-expanded={shown} aria-controls={id}
       popoverTarget={id}
       onDragOver={event => { if (event.dataTransfer.types.includes('Files')) { event.preventDefault(); event.dataTransfer.dropEffect = 'copy'; } }}
       onDrop={event => void handleDrop(event, '')}
       onClick={event => { event.preventDefault(); if (panel.current?.matches(':popover-open')) close(); else show(); }}>
-      {name ? <span className="repo-files-name">{name}</span> : <Icon name="folder" size={14}/>}<Icon name="chevronDown" size={12}/>
+      <Icon name="folder" size={16}/>
     </button>
     <div ref={panel} id={id} popover="auto" className={'repo-files-panel' + (dropTarget === '' ? ' drop-target' : '')}
       onToggle={event => { const isOpen = (event.nativeEvent as ToggleEvent).newState === 'open'; setShown(isOpen); if (!isOpen) { setDropTarget(null); setCreatingFolder(false); setRenaming(null); } }}

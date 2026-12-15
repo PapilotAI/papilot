@@ -362,10 +362,10 @@ try {
   await page.locator('.pdf-view .page[data-page-number="2"]').waitFor();
   const saved = name => page.evaluate(name => JSON.parse(localStorage.getItem('papilot:places') || '{}')[`pdf:paper:${name}`], name);
   const switchDocument = async name => {
-    const menu = page.locator('.manuscript-row').getByRole('button', { name: /^Files/ });
+    const menu = page.locator('.sidebar').getByRole('button', { name: /^Files/ });
     await menu.click();
     await page.getByRole('list', { name: 'Repository files' }).getByRole('button', { name: `Compile ${name}`, exact: true }).click();
-    await expect(menu).toHaveText(name);
+    await expect(menu).toHaveAttribute('aria-label', `Files · ${name}`);
     await page.locator('.pdf-view .page[data-page-number="2"]').waitFor();
   };
   const previousMainPlace = await saved('main.tex');

@@ -2,8 +2,16 @@
 export const isPlayground = import.meta.env?.MODE === 'playground';
 export function requestPlaygroundDownload() { window.dispatchEvent(new Event('papilot:playground-download')); }
 
+export type DemoDownloadProgress = { phase: 'init' | 'download'; percent?: number } | null;
 const pdfs = new Map<string, string>();
 let logUrl = '';
+let downloadProgress: DemoDownloadProgress = null;
+export function demoDownloadProgress() { return downloadProgress; }
+export function setDemoDownloadProgress(next: DemoDownloadProgress) {
+  if (downloadProgress?.phase === next?.phase && downloadProgress?.percent === next?.percent) return;
+  downloadProgress = next;
+  globalThis.dispatchEvent?.(new Event('papilot:playground-compiler'));
+}
 export function registerPdf(key: string, pdf: Blob) {
   if (pdfs.has(key)) return;
   // The viewer keeps showing the previous document while PDF.js opens the next.
@@ -22,6 +30,7 @@ export function clearBuildAssets() {
   for (const url of pdfs.values()) URL.revokeObjectURL(url);
   pdfs.clear();
   setBuildLog('');
+  setDemoDownloadProgress(null);
 }
 export function playgroundLogUrl() { return logUrl; }
 export function pdfAsset(url: string) {

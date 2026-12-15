@@ -22,7 +22,7 @@ import type { Store } from './store.ts';
 import type { TaskNoteContext, Workspace } from './workspace.ts';
 import { WriterAgent } from './writer/agent.ts';
 import { AGENT_TURN, reviewClient, retryReviewRead, allowedReviewRoute, rewriteReviewHtml, rewriteReviewJson, confirmedReviewResponse, annotateReviewState, taskRoute } from './review.ts';
-import { fullPaperPdf, fullPaperSource, nextPaperPass, paperBuildPdf, paperPassPdf, retainedPaperBuild, retainedPaperPdf } from './pdf.ts';
+import { cancelSpeculativePapers, fullPaperPdf, fullPaperSource, nextPaperPass, paperBuildPdf, paperPassPdf, rememberRoundInfo, reserveRoundSpeculation, retainedPaperBuild, retainedPaperPdf, speculateRound, speculateRoundPapers } from './pdf.ts';
 import { withNotePages } from './note-pages.ts';
 import { type ChangeAction, Changes } from './changes.ts';
 import { citationChecks, citationSuggestions, citations, currentSuggestions, confirmEntry, forgetFinding, library, libraryInputs, libraryReport, recordFinding, stopLibrary } from './references.ts';
@@ -62,7 +62,8 @@ import { registerAiReviewRoutes } from './ai-review-routes.ts';
 import { resolveReviewPdf } from './ai-review.ts';
 import { detectLatex, detectPhitex } from './latex-installation.ts';
 import { readCompiler, writeCompiler } from '../../engine/src/core/config.ts';
-import { systemRequirements } from './system-requirements.ts';
+import { clearSystemRequirementsCache, systemRequirements } from './system-requirements.ts';
+import { ManagedGitInstaller, type ManagedGitInstallResult } from './managed-git.ts';
 import { findExecutable } from '../../bin/agent-paths.mjs';
 import { OverleafService } from './overleaf/service.ts';
 import { registerOverleafRoutes } from './overleaf/routes.ts';
@@ -209,6 +210,7 @@ export interface AppOptions {
   latexInstallation?: typeof detectLatex;
   phitexVersion?: typeof detectPhitex;
   systemRequirements?: typeof systemRequirements;
+  gitInstaller?: Pick<ManagedGitInstaller, 'supported' | 'installing' | 'install'> & Partial<Pick<ManagedGitInstaller, 'status' | 'progress' | 'inspect' | 'switchSource' | 'remove' | 'cancel'>>;
   overleaf?: OverleafService;
   library?: Library;
   singlePaper?: boolean;
@@ -463,7 +465,79 @@ export async function buildApp(options: AppOptions) {
       ...(status ? { busy: { computing: status.computing || manuscripts.busyForUpdate || changes.busyForUpdate || serialGit.busy || updating, waitingForUser: status.waitingForUser } } : {}),
     };
   });
-  app.get('/api/runtime/requirements', () => (options.systemRequirements || systemRequirements)());
+  const gitInstaller = options.gitInstaller ?? new ManagedGitInstaller(DATA);
+  const gitInstallStatus = () => (gitInstaller.status ? gitInstaller.status() : {
+    supported: gitInstaller.supported,
+    installing: gitInstaller.installing,
+    progress: gitInstaller.progress ?? null,
+  });
+  const readRequirements = async () => {
+    const [report, inspected] = await Promise.all([
+      (options.systemRequirements || systemRequirements)(),
+      gitInstaller.inspect ? gitInstaller.inspect() : Promise.resolve(null),
+    ]);
+    const status = gitInstallStatus();
+    return {
+      ...report,
+      gitInstall: {
+        ...report.gitInstall,
+        supported: status.supported,
+        ...(inspected || {}),
+        installing: status.installing,
+        ...(status.progress ? { progress: status.progress } : {}),
+      },
+    };
+  };
+  app.get('/api/runtime/requirements', () => readRequirements());
+  app.get('/api/runtime/git/status', () => gitInstallStatus());
+  app.post('/api/runtime/git/install', async (request, reply) => {
+    if (!isLocalRequest(request.headers, listener.port)) {
+      return reply.code(403).send({ error: 'Git can only be installed from this computer.' });
+    }
+    const force = Boolean((request.body as { force?: unknown } | null)?.force);
+    try {
+      const result: ManagedGitInstallResult = await gitInstaller.install({ force });
+      clearSystemRequirementsCache();
+      return { ...result, requirements: await readRequirements() };
+    } catch (error) {
+      if ((error as { code?: string } | null)?.code === 'GIT_DOWNLOAD_CANCELED') {
+        return reply.code(409).send({ error: 'Git download was canceled.', code: 'GIT_DOWNLOAD_CANCELED' });
+      }
+      throw error;
+    }
+  });
+  app.post('/api/runtime/git/source', async (request, reply) => {
+    if (!isLocalRequest(request.headers, listener.port)) {
+      return reply.code(403).send({ error: 'Git can only be installed from this computer.' });
+    }
+    const source = (request.body as { source?: unknown } | null)?.source;
+    if (source !== 'system' && source !== 'managed') {
+      return reply.code(400).send({ error: 'Choose system or managed Git.' });
+    }
+    if (!gitInstaller.switchSource) {
+      return reply.code(400).send({ error: 'Switching Git is not supported on this host.' });
+    }
+    const result = await gitInstaller.switchSource(source);
+    clearSystemRequirementsCache();
+    return { ...result, requirements: await readRequirements() };
+  });
+  app.post('/api/runtime/git/cancel', async (request, reply) => {
+    if (!isLocalRequest(request.headers, listener.port)) {
+      return reply.code(403).send({ error: 'Git can only be installed from this computer.' });
+    }
+    return { ok: true, canceled: Boolean(gitInstaller.cancel?.()) };
+  });
+  app.post('/api/runtime/git/remove', async (request, reply) => {
+    if (!isLocalRequest(request.headers, listener.port)) {
+      return reply.code(403).send({ error: 'Git can only be installed from this computer.' });
+    }
+    if (!gitInstaller.remove) {
+      return reply.code(400).send({ error: 'Removing lightweight Git is not supported on this host.' });
+    }
+    const result = await gitInstaller.remove();
+    clearSystemRequirementsCache();
+    return { ...result, requirements: await readRequirements() };
+  });
   // Detection starts host processes. All tabs and personal remote connections
   // share one budget and one in-flight probe; polling other routes is unaffected.
   await app.register(async latex => {
@@ -1066,8 +1140,24 @@ export async function buildApp(options: AppOptions) {
   };
   // A task's final selection: predict what applying it writes.
   const decided = (taskId: string) => { if (store.findTask(taskId)) predict(taskId); };
+  // Once a review round finishes publishing, pre-compile its full PDFs in the
+  // background (reusing existing full builds or chapter seeds when possible) so
+  // the stacked and side-by-side views are ready when opened.
+  const published = (taskId: string, round: number) => {
+    const current = store.findTask(taskId);
+    if (!current || current.mode === 'review' || current.status !== 'reviewing' || !Number.isSafeInteger(round) || round < 1) return;
+    try {
+      const project = store.project(current.projectId);
+      void speculateRound(connectReview, project.path, current.name, round, ['after', 'before'], app);
+    } catch { /* The project is gone. */ }
+  };
   workspace.on('decided', decided);
-  app.addHook('onClose', async () => { workspace.off('decided', decided); });
+  workspace.on('published', published);
+  app.addHook('onClose', async () => {
+    workspace.off('decided', decided);
+    workspace.off('published', published);
+    cancelSpeculativePapers(app, true);
+  });
   app.post<{ Params: { id: string } }>('/api/tasks/:id/predict', task, request => {
     predict(store.task(request.params.id).id);
     return { ok: true };
@@ -2049,6 +2139,10 @@ export async function buildApp(options: AppOptions) {
       const project = store.project(request.params.projectId);
       const route = '/' + request.params['*'];
       if (route.includes('..') || !allowedReviewRoute(route, request.method)) return reply.code(404).send({ error: 'Review resource not found.' });
+      // Reserve the navigation's speculation generation before awaiting upstream
+      // so a slower earlier round response cannot cancel a newer round's build.
+      const roundRoute = request.method === 'GET' ? /^\/api\/tasks\/([a-z0-9-]+)\/rounds\/(\d+)$/.exec(route) : null;
+      const roundGenerations = roundRoute ? reserveRoundSpeculation(project.path, ['before'], app) : undefined;
       const client = await connectReview(project.path);
       if (request.method === 'POST') {
         if (!equals(String(request.headers['x-review-token'] || ''), client.token)) return reply.code(403).send({ error: 'This review page has expired. Refresh it and try again.' });
@@ -2120,9 +2214,13 @@ export async function buildApp(options: AppOptions) {
           }
           // A round's new version as one complete PDF, which Papilot compiles,
           // lets the review show the changes in the whole paper.
-          const round = request.method === 'GET' && response.ok ? /^\/api\/tasks\/([a-z0-9-]+)\/rounds\/(\d+)$/.exec(route) : null;
-          if (round && !(value as { rendering?: string }).rendering && !(value as { sourceOnly?: boolean }).sourceOnly && !(value as { markdown?: unknown }).markdown)
-            Object.assign(value as object, { pdf: `${prefix}/pdf/${round[1]}/${round[2]}`, pdfBefore: `${prefix}/pdf/${round[1]}/${round[2]}?version=before`, passes: `${prefix}/pdf/${round[1]}/${round[2]}/passes` });
+          if (roundRoute && response.ok) rememberRoundInfo(project.path, roundRoute[1], Number(roundRoute[2]), value, app, roundGenerations);
+          if (roundRoute && response.ok && !(value as { rendering?: string }).rendering && !(value as { sourceOnly?: boolean }).sourceOnly && !(value as { markdown?: unknown }).markdown) {
+            Object.assign(value as object, { pdf: `${prefix}/pdf/${roundRoute[1]}/${roundRoute[2]}`, pdfBefore: `${prefix}/pdf/${roundRoute[1]}/${roundRoute[2]}?version=before`, passes: `${prefix}/pdf/${roundRoute[1]}/${roundRoute[2]}/passes` });
+            // Pre-compile the round's old version in the background so switching
+            // to the side-by-side comparison does not wait on a fresh compile.
+            void speculateRoundPapers(project.path, value, ['before'], app, roundGenerations);
+          }
           return rewriteReviewJson(value, prefix);
         }
         if (reviewTask && writesFiles) throw new Error('The review engine returned an unexpected response. Select Check status before continuing.');

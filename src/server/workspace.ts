@@ -2636,6 +2636,7 @@ ${['antigravity', 'zcode'].includes(runAgent) ? 'Use file tools for manuscript e
       this.store.updateTask(taskId, { pendingBuild: merged });
       return merged;
     };
+    let publishedRound: number | null = null;
     try {
       for (;;) {
         if (this.closing) return;
@@ -2667,8 +2668,9 @@ ${['antigravity', 'zcode'].includes(runAgent) ? 'Use file tools for manuscript e
         if (current.status === 'done' || current.status === 'completed' || current.status === 'succeeded') {
           // Freeze the result round for these instructions. Later follow-ups
           // have their own results and cannot silently replace these links.
+          publishedRound = current.outcome === 'empty' || current.outcome === 'unchanged' ? null : current.round ?? summary.round ?? null;
           this.store.transaction(() => {
-            for (const run of this.store.runs().filter(run => pending.runs.includes(run.id))) this.store.saveRun({ ...run, reviewRound: current.outcome === 'empty' || current.outcome === 'unchanged' ? null : current.round ?? summary.round ?? null });
+            for (const run of this.store.runs().filter(run => pending.runs.includes(run.id))) this.store.saveRun({ ...run, reviewRound: publishedRound });
           });
           for (const run of this.store.runs().filter(run => pending.runs.includes(run.id) && run.noteOptions?.length))
             await savePreparedNoteOptions(this.store, { ...this.store.task(taskId), status: 'reviewing' }, run, client!);
@@ -2696,6 +2698,7 @@ ${['antigravity', 'zcode'].includes(runAgent) ? 'Use file tools for manuscript e
         await delay(1500);
       }
       await this.refresh(taskId);
+      if (!this.closing && publishedRound) this.emit('published', taskId, publishedRound);
       this.prepareOptions(this.store.task(taskId), client!);
     } catch (e) {
       if (this.closing) return;

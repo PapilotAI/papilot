@@ -42,8 +42,13 @@ async function mockCompiler(page) {
   window.jobs = new Map();
   window.cancelled = [];
   window.warmups = 0;
+  window.warmup = null;
   onmessage = ({ data, origin }) => {
-    if (data.type === 'warmup') { window.warmups++; return; }
+    if (data.type === 'warmup') {
+      window.warmups++;
+      window.warmup = (phase, percent) => parent.postMessage({ type: 'progress', id: 'warmup', phase, percent }, origin);
+      return;
+    }
     if (data.type === 'cancel') { cancelled.push(data.id); return; }
     if (data.type !== 'compile') return;
     const { id } = data;
@@ -61,6 +66,7 @@ async function mockCompiler(page) {
 }
 await mockCompiler(page);
 const pdf = fs.readFileSync('examples/playground-paper/preview/example-clarity/revised.pdf', 'base64');
+const baseline = fs.readFileSync('examples/playground-paper/preview/main.pdf', 'base64');
 
 async function checkCompiler() {
   const original = fs.readFileSync('examples/playground-paper/main.tex', 'utf8');
@@ -78,7 +84,13 @@ x1,${line}:25100000,9801482
   const trigger = page.locator('.compile-button'), field = page.locator('.source-panel .cm-content');
   const word = page.locator('.pdf-view .textLayer span', { hasText: 'Mark the PDF.' }).first();
   const frame = page.locator('iframe[title="LaTeX compiler"]');
-  const waiting = () => expect(page.locator('.manuscript-note[role="status"]')).toContainText('Downloading TeX packages… · 42%');
+  const waiting = async () => {
+    await expect(trigger).toHaveAttribute('data-downloading', 'true');
+    await expect(trigger).toContainText('42%');
+    await expect(trigger).toHaveAttribute('title', /Downloading TeX packages… · 42%/);
+    await expect(page.locator('progress.sr-only')).toHaveAttribute('value', '42');
+    await expect(page.locator('.manuscript-note[role="status"]')).toHaveCount(0);
+  };
   const save = async value => {
     await field.click();
     await page.keyboard.press('ControlOrMeta+a');
@@ -126,7 +138,6 @@ x1,${line}:25100000,9801482
   await page.keyboard.press('Escape');
   await save(original);
   await waiting();
-  const baseline = fs.readFileSync('examples/playground-paper/preview/main.pdf', 'base64');
   await bridge.evaluate(result => jobs.get(request.id).finish(result), { ...success, pdf: baseline });
   await expect(trigger).toHaveAttribute('data-state', 'ready');
   await expect(page.locator('.pdf-view .textLayer').first()).toContainText('Papilot brings');
@@ -139,11 +150,16 @@ x1,${line}:25100000,9801482
   assert.deepEqual(await bridge.evaluate(() => cancelled), [old]);
   const replacement = await bridge.evaluate(() => request.id);
   await bridge.evaluate(({ old, replacement, log, baseline }) => {
-    jobs.get(replacement).progress('compile', 73);
+    jobs.get(replacement).progress('download', 73);
     jobs.get(old).progress('download', 99);
     jobs.get(old).finish({ pdf: baseline, log });
   }, { old, replacement, log, baseline });
-  await expect(page.locator('.manuscript-note[role="status"]')).toHaveText('Compiling LaTeX… · 73%');
+  await expect(trigger).toContainText('73%');
+  await expect(trigger).toHaveAttribute('title', /Downloading TeX packages… · 73%/);
+  await bridge.evaluate(replacement => jobs.get(replacement).progress('compile'), replacement);
+  await expect(trigger).not.toHaveAttribute('data-downloading', 'true');
+  await expect(page.locator('progress.sr-only')).toHaveCount(0);
+  await expect(page.locator('.manuscript-note[role="status"]')).toHaveCount(0);
   await expect(trigger).toHaveAttribute('data-state', 'building');
   const warning = "(./main.tex\nLaTeX Warning: Reference `new' on page 1 undefined on input line 3.\n)";
   await bridge.evaluate(({ replacement, result }) => jobs.get(replacement).finish(result), { replacement, result: { ...success, log: warning } });
@@ -214,6 +230,71 @@ try {
   await expect(page.locator('iframe[title="LaTeX compiler"]')).toHaveCount(1);
   await expect.poll(() => page.frame({ url: compilerUrl }).evaluate(() => window.warmups)).toBe(1);
   assert.ok(compilerRequests.includes(compilerUrl), 'desktop startup warms up the compiler iframe');
+  // Exercise background warmup progress, accessibility semantics, contrast, completion/failure clearing, and joining via click.
+  {
+    const bridge = page.frame({ url: compilerUrl });
+    const compileTrigger = page.locator('.compile-button'), progressBar = page.locator('progress.sr-only');
+    await bridge.evaluate(() => window.warmup('init'));
+    await expect(compileTrigger).toHaveAttribute('data-downloading', 'true');
+    await expect(compileTrigger).toBeEnabled();
+    await expect(compileTrigger).not.toHaveClass(/compile-button-pill/);
+    await expect(progressBar).toHaveAttribute('aria-label', 'Initializing LaTeX compiler…');
+    await expect(progressBar).toHaveAttribute('max', '100');
+    assert.equal(await progressBar.getAttribute('value'), null);
+    await bridge.evaluate(() => window.warmup('download', 0));
+    await expect(compileTrigger).toHaveClass(/compile-button-pill/);
+    await expect(compileTrigger).toContainText('0%');
+    await expect(progressBar).toHaveAttribute('aria-label', 'Downloading TeX packages…');
+    await expect(progressBar).toHaveAttribute('value', '0');
+    await expect(compileTrigger).toBeEnabled();
+    await bridge.evaluate(() => window.warmup('download', 42));
+    await expect(compileTrigger).toContainText('42%');
+    await expect(progressBar).toHaveAttribute('value', '42');
+    await expect(compileTrigger).toBeEnabled();
+    fs.mkdirSync('test-results', { recursive: true });
+    for (const colorScheme of ['light', 'dark']) {
+      await page.emulateMedia({ colorScheme });
+      await expect(page.locator('html')).toHaveAttribute('data-theme', colorScheme);
+      await expect.poll(() => compileTrigger.evaluate(element => {
+        const channels = color => color.match(/[\d.]+/g).map(Number);
+        const luminance = rgb => rgb.slice(0, 3).map(value => {
+          const channel = value / 255;
+          return channel <= 0.04045 ? channel / 12.92 : ((channel + 0.055) / 1.055) ** 2.4;
+        }).reduce((sum, value, index) => sum + value * [0.2126, 0.7152, 0.0722][index], 0);
+        const bg = channels(getComputedStyle(element).backgroundColor);
+        const fg = channels(getComputedStyle(element.querySelector('.compile-percent')).color);
+        if ((bg[3] ?? 1) < 0.99 || (fg[3] ?? 1) < 0.99) return 0;
+        const background = luminance(bg), foreground = luminance(fg);
+        return (Math.max(foreground, background) + 0.05) / (Math.min(foreground, background) + 0.05);
+      }), { message: `${colorScheme}: compile-percent contrast must be >= 4.5` }).toBeGreaterThanOrEqual(4.5);
+      await page.screenshot({ path: `test-results/compile-pill-${colorScheme}.png` });
+    }
+    await page.emulateMedia({ colorScheme: 'light' });
+    // Background warmup completion or failure emits ready and clears progress cleanly.
+    await bridge.evaluate(() => window.warmup('ready'));
+    await expect(compileTrigger).not.toHaveAttribute('data-downloading', 'true');
+    await expect(progressBar).toHaveCount(0);
+    await expect(compileTrigger).toHaveAttribute('data-state', 'ready');
+    await expect(compileTrigger).toBeEnabled();
+    // Clicking the pill mid-warmup joins the download, advances to 100%, transitions to compile, and finishes cleanly.
+    await bridge.evaluate(() => window.warmup('download', 42));
+    await expect(compileTrigger).toContainText('42%');
+    await expect(compileTrigger).toBeEnabled();
+    await compileTrigger.click();
+    await expect(compileTrigger).toBeDisabled();
+    await expect(compileTrigger).toHaveAttribute('data-state', 'building');
+    await expect.poll(() => bridge.evaluate(() => Boolean(window.request))).toBe(true);
+    await bridge.evaluate(() => jobs.get(request.id).progress('download', 100));
+    await expect(compileTrigger).toContainText('100%');
+    await expect(progressBar).toHaveAttribute('value', '100');
+    await bridge.evaluate(() => jobs.get(request.id).progress('compile'));
+    await expect(compileTrigger).not.toHaveAttribute('data-downloading', 'true');
+    await expect(progressBar).toHaveCount(0);
+    await expect(compileTrigger).toHaveAttribute('data-state', 'building');
+    await bridge.evaluate(pdfData => jobs.get(request.id).finish({ pdf: pdfData, log: 'Output written on main.pdf (2 pages).' }), baseline);
+    await expect(compileTrigger).toHaveAttribute('data-state', 'ready');
+    await expect(compileTrigger).toBeEnabled();
+  }
   // Hover and keyboard focus must keep every part of a menu command legible.
   for (const colorScheme of ['light', 'dark']) {
     await page.emulateMedia({ colorScheme });
@@ -558,8 +639,18 @@ try {
   await Promise.all([page.waitForEvent('load'), reset.click()]);
   await expect(input).toBeVisible();
   await expect(git).toHaveCount(0);
+  await expect(page.locator('.compile-button[data-downloading="true"]')).toHaveCount(0);
+  await expect(page.locator('progress.sr-only')).toHaveCount(0);
   await expect(page.locator('.manuscript-note[role="status"]')).toHaveCount(0);
   await expect(page.locator('.pdf-view .textLayer').first()).toContainText('Papilot brings');
+  // Reset during an active background warmup clears the pill and progress semantics cleanly.
+  await expect.poll(() => page.frame({ url: compilerUrl })?.evaluate(() => window.warmups)).toBe(1);
+  await page.frame({ url: compilerUrl }).evaluate(() => window.warmup('download', 42));
+  await expect(page.locator('.compile-button')).toContainText('42%');
+  await expect(page.locator('progress.sr-only')).toHaveAttribute('value', '42');
+  await Promise.all([page.waitForEvent('load'), reset.click()]);
+  await expect(page.locator('.compile-button[data-downloading="true"]')).toHaveCount(0);
+  await expect(page.locator('progress.sr-only')).toHaveCount(0);
   await page.locator('.sidebar').getByRole('button', { name: /^Version Management/ }).click();
   await expect(git.locator('.git-file')).toHaveCount(0);
   await expect(git.locator('.git-version-row')).toHaveCount(3);
@@ -570,11 +661,12 @@ try {
   const source = page.locator('.source-panel .cm-content');
   await expect(source).toContainText('Papilot brings');
   await page.locator('.compile-button').click();
-  await expect(page.locator('.manuscript-note[role="status"]')).toContainText('42%');
+  await expect(page.locator('.compile-button')).toContainText('42%');
   await source.press('ControlOrMeta+Home');
   await page.keyboard.insertText('% Unsaved draft');
   await Promise.all([page.waitForEvent('load'), reset.click()]);
   await expect(page.locator('.pdf-view .textLayer').first()).toContainText('Papilot brings');
+  await expect(page.locator('.compile-button[data-downloading="true"]')).toHaveCount(0);
   await expect(page.locator('.manuscript-note[role="status"]')).toHaveCount(0);
   assert.deepEqual(await page.evaluate(() => Object.keys(localStorage).filter(key => key.startsWith('playground:papilot:source-draft:playground-paper:'))), []);
   await page.setViewportSize({ width: 390, height: 844 });
@@ -597,6 +689,44 @@ try {
   await expect(download).toBeVisible();
   await download.getByRole('button', { name: 'Close', exact: true }).click();
   await expect(input).toHaveValue('Run my own custom task');
+  // Narrow mobile navigation must never overflow with long translations, a selected-note badge, and the 100% pill.
+  {
+    const mobile = await browser.newContext({ viewport: { width: 390, height: 844 }, locale: 'fr-FR' });
+    mobile.on('request', request => { if (new URL(request.url()).pathname.includes('/api/')) apiRequests.push(request.url()); });
+    const tab = await mobile.newPage();
+    tab.on('pageerror', error => errors.push(error.message));
+    tab.on('response', response => { if (response.status() >= 400) failed.push(`${response.status()} ${response.url()}`); });
+    await mockCompiler(tab);
+    await tab.goto(origin + '/demo');
+    await expect(tab.locator('.view-selector')).toContainText('Nouvelle tâche');
+    await tab.locator('.note-tag[data-note="note-quick"]').click();
+    await tab.locator('.note-send').click();
+    await expect(tab.locator('.view-selector .view-count')).toBeVisible();
+    await tab.locator('.compile-button').click();
+    await expect.poll(() => tab.frame({ url: compilerUrl })?.evaluate(() => Boolean(window.request))).toBe(true);
+    await tab.frame({ url: compilerUrl }).evaluate(() => jobs.get(request.id).progress('download', 100));
+    await expect(tab.locator('.compile-button')).toContainText('100%');
+    await expect(tab.locator('progress.sr-only')).toHaveAttribute('value', '100');
+    for (const width of [360, 375, 390]) {
+      await tab.setViewportSize({ width, height: 844 });
+      const fits = await tab.evaluate(() => {
+        const nav = document.querySelector('.workspace-navigation');
+        const selector = nav.querySelector('.view-selector').getBoundingClientRect();
+        const badge = nav.querySelector('.view-count').getBoundingClientRect();
+        const pill = nav.querySelector('.compile-button-pill').getBoundingClientRect();
+        const end = nav.querySelector('.workspace-nav-end').getBoundingClientRect();
+        return {
+          docFits: document.documentElement.scrollWidth <= innerWidth,
+          navFits: nav.scrollWidth <= nav.clientWidth,
+          pillFits: pill.left >= selector.right - 0.5 && pill.right <= end.right + 0.5 && end.right <= innerWidth + 0.5,
+          badgeVisible: badge.width > 0 && badge.right <= selector.right + 0.5,
+        };
+      });
+      assert.deepEqual(fits, { docFits: true, navFits: true, pillFits: true, badgeVisible: true }, `fr ${width}px mobile navigation fits with 100% pill`);
+      if (width === 360) await tab.screenshot({ path: 'test-results/playground-mobile-fr-pill-360.png' });
+    }
+    await mobile.close();
+  }
   // A review iframe must use the same tab-local state as its parent, even when
   // durable storage is denied or has no space. Remounting it preserves decisions.
   for (const failure of ['blocked', 'full']) {
@@ -613,7 +743,7 @@ try {
     await mockCompiler(tab);
     await tab.goto(origin + '/demo');
     await tab.locator('.compile-button').click();
-    await expect(tab.locator('.manuscript-note[role="status"]')).toContainText('42%');
+    await expect(tab.locator('.compile-button')).toContainText('42%');
     await tab.frame({ url: compilerUrl }).evaluate(pdf => jobs.get(request.id).finish({ pdf, log: 'Success' }), pdf);
     await expect(tab.locator('.compile-button')).toHaveAttribute('data-state', 'ready');
     await expect(tab.locator('.pdf-view .textLayer').first()).toContainText('Mark the PDF.');

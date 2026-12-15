@@ -157,8 +157,8 @@ export function ComparePages({ active, restorePlace = true, before, after, resou
     return () => { document.removeEventListener("pointerdown", outside); document.removeEventListener("keydown", escape); };
   }, [shown, active]);
   const choose = (index: number) => { onSelect(index); setDeselected(false); setPanel(index); };
-  // Nothing loads until the view is shown: a review that stays stacked never
-  // compiles or opens the old version.
+  // The browser does not fetch or open the old PDF until the view is shown;
+  // the server may still pre-compile it in the background.
   const [wanted, setWanted] = useState(active);
   useEffect(() => { if (active) setWanted(true); }, [active]);
   useEffect(() => {

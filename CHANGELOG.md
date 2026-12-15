@@ -6,12 +6,13 @@ Notable changes to Papilot, newest first. The format follows [Keep a Changelog](
 
 ### Added
 
+- Download a verified **Lightweight Git** fallback (`dugite-native`) on demand from **Settings → Git** (or the Windows desktop environment chooser) when system Git is missing, with live download progress, cancellation, CDN mirror fallback, live switching between System Git and Lightweight Git without restarting, and one-click removal.
 - The [online demo](https://papilot.ai/demo/) now compiles LaTeX in your browser. Edit the example source, jump between the PDF and source, and inspect errors and the raw build log.
 
 ### Changed
 
-- PDF reviews now use PDFium. Exported notes use TeX Gyre Pagella X and draw additional characters, including Chinese, Japanese and Korean, from fonts installed on the Papilot host.
-
+- PDF reviews now use PDFium and hayro-svg. Exported notes use TeX Gyre Pagella X and draw additional characters, including Chinese, Japanese and Korean, from fonts installed on the Papilot host.
+- Refined the workspace sidebar header, files menu trigger, and modal dialogs: removed redundant horizontal divider lines in the sidebar, moved the **Files** trigger to a dedicated folder button beside the document switcher, right-aligned the Manuscript note count, and updated dialogs with borderless headers, inset filled inputs, and flush mobile bottom sheets.
 - Papilot Connect now includes one remote host computer per account by default. Previously linked computers can still reconnect. Phones and browsers used to access a host do not count toward the limit.
 
 ### Fixed

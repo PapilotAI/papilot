@@ -838,7 +838,7 @@
     "model": "gemini-4-argon-medium"
   },
   "Cancel": {
-    "revision": "a9e50c34c5dbb2bb3cd60e1593ff06e5e8326e046c6c0a938c7f821845a74acb",
+    "revision": "5fb7932853046ed1fcd006e187255d48b7c4f9224f59cc67bfff8f4a24c0454b",
     "textHash": "2cd0f3be8738a86cede1a1452f874f31d569864bbb00cacd4130990f4610cb5c",
     "model": "Gemini 4 Carbon (Medium)"
   },
@@ -1481,11 +1481,6 @@
     "revision": "c263bc014fb89b275ceffd62d920cc5968f9bab3404f44e95254f34d82c35964",
     "textHash": "c07ef593d8f435d06bf884fd4af9766e8e9c07763572c8c81f07c7eb0ccbbeec",
     "model": "manual"
-  },
-  "Compiling LaTeX…": {
-    "revision": "c8796a4820ae1e97d26882d4d1a111a859c1a0cbbf19be7aa00858b843876560",
-    "textHash": "c9d13daabb9c3269fa7d92c9c22a534ad7ff19a006ad1f19f1e69b86c9f946ac",
-    "model": "codex"
   },
   "Compiling the PDF…": {
     "revision": "2572319116e00644e91deedb19b8622fcfb5881d832573599ae7ee69a011a1bf",
@@ -2374,7 +2369,7 @@
     "model": "Gemini 4 Carbon (Medium)"
   },
   "Downloading TeX packages…": {
-    "revision": "f411e2a68c87a9f23787652926f15c6a84ba4cc24745a25305435bcc8bc130b7",
+    "revision": "2622185d875b5ebd3a47c3ae1ea3c25d4675699f44faf2b0c0086c4961a512f7",
     "textHash": "fe0a15261ab9f34ddbcaf6d3f3b38e782355a75008046baeef3d491b3481ab27",
     "model": "codex"
   },
@@ -3034,7 +3029,7 @@
     "model": "gemini-4-argon-medium"
   },
   "Initializing LaTeX compiler…": {
-    "revision": "1b93e74fe1f0a5dffc24c979f57d980b568b7d56931598a6966de0a1bdbc5250",
+    "revision": "49fab9176ec8220f694e1257df53be1ee2e30ff9ac4401f6567fd3da1fa59c3d",
     "textHash": "374e7d0de2935334da6de639d70f10e395e728f785f689c38d725391cbc528aa",
     "model": "codex"
   },
@@ -7588,7 +7583,7 @@
     "model": "gemini-4-argon-medium"
   },
   "Version history": {
-    "revision": "4becd89ef6efaf3ad3dbd79e9f9f99ae7260b2085277c5ce31af35c026299e0e",
+    "revision": "901c1ac118a3eeec035dae54d261b1155f53bac6a6adba7e7026c09cb661410d",
     "textHash": "b3c073b478c98d26d87365b82a40304ae5cc49749d5fac8c91b37f0509d27c83",
     "model": "gemini-4-argon-medium"
   },

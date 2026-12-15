@@ -483,9 +483,33 @@ export interface RuntimeStatus { hidden?: boolean; hiddenModels?: string[]; perm
 export type AgentSettingsChange = { agent: AgentId; enabled?: boolean; hiddenModels?: string[] } | { reset: true };
 export interface DiagnosticCheck { id: string; ok: boolean; severity: 'error' | 'warn' | 'info'; detail: string; fix: string | null }
 // A compact summary of the host tools required to work on papers.
+export interface GitInstallProgress {
+  phase: 'downloading' | 'extracting' | 'verifying';
+  downloaded: number;
+  total: number;
+}
+export interface GitInstallStatus {
+  supported: boolean;
+  installing: boolean;
+  version?: string;
+  progress?: GitInstallProgress | null;
+}
 export interface SystemRequirements {
   platform: string;
   checks: { id: 'git' | 'latexmk' | 'synctex' | 'tex-engine'; ok: boolean; failureReason?: 'timeout' | 'failed' }[];
+  gitInstall?: {
+    supported: boolean;
+    installing?: boolean;
+    source?: 'system' | 'managed';
+    version?: string;
+    activeVersion?: string;
+    activePath?: string;
+    systemAvailable?: boolean;
+    systemVersion?: string;
+    systemPath?: string;
+    managedInstalled?: boolean;
+    progress?: GitInstallProgress | null;
+  };
 }
 export interface LatexInstallation {
   distribution: 'MacTeX' | 'BasicTeX' | 'TeX Live' | 'MiKTeX' | null;
@@ -634,7 +658,7 @@ export interface ManuscriptBuild { status: 'building' | 'ready' | 'failed'; key?
   /** In the demo, Git can change the working tree without starting a build. */
   workingTree?: string;
   /** The working tree this build compiles or compiled, failed or not. */
-  tree?: string; problems?: BuildProblemCounts; progress?: BuildProgress & { phase?: 'init' | 'download' | 'compile'; percent?: number };
+  tree?: string; problems?: BuildProblemCounts; progress?: BuildProgress;
   /** The root document whose PDF `key` is. */
   document?: string }
 // What the last finished build reported. Errors can accompany a usable PDF; warnings are
