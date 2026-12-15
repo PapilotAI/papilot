@@ -2629,8 +2629,308 @@ echo "$tag" >> "${done}"
     await waitTags(['V1', 'V2', 'V3', 'V5']);
     await new Promise(r => setTimeout(r, 150));
     assert.ok(!completed().includes('V4'), 'late out-of-order round GET did not start stale V4 speculation');
+
+    // 5. Opening a project's manuscript warms pre-existing un-opened reviewing tasks
+    //    (skipping archived and finished tasks) without cancelling sibling tasks.
+    fs.writeFileSync(path.join(root, 'main.tex'), '\\documentclass{article}\\begin{document}V6\\end{document}\n');
+    git('add', '-A'); git('commit', '-qm', 'V6');
+    const rev6 = git('rev-parse', 'HEAD');
+    fs.writeFileSync(path.join(root, 'main.tex'), '\\documentclass{article}\\begin{document}V7\\end{document}\n');
+    git('add', '-A'); git('commit', '-qm', 'V7');
+    const rev7 = git('rev-parse', 'HEAD');
+    fs.writeFileSync(path.join(root, 'main.tex'), '\\documentclass{article}\\begin{document}V8\\end{document}\n');
+    git('add', '-A'); git('commit', '-qm', 'V8');
+    const rev8 = git('rev-parse', 'HEAD');
+    f.store.saveTask({ id: 't-warm', projectId: 'paper', agent: 'codex', name: 'p-warm', title: 'Warm', instructions: '', worktree: root, threadId: null, turnId: null, model: null, status: 'reviewing', createdAt: 2, updatedAt: 2, feedbackCursor: 0, error: null, review: { state: 'reviewing', round: 1, counts: { pending: 1 } } } as any);
+    f.store.saveTask({ id: 't-archived', projectId: 'paper', agent: 'codex', name: 'p-archived', title: 'Archived', instructions: '', worktree: root, threadId: null, turnId: null, model: null, status: 'reviewing', createdAt: 1, updatedAt: 1, archivedAt: 5, feedbackCursor: 0, error: null, review: { state: 'reviewing', round: 1, counts: { pending: 1 } } } as any);
+    const prevReviewGet = f.review.get;
+    f.review.get = async (route: string) => {
+      if (route === '/api/tasks/p-warm/rounds/1') return { before: rev6, after: rev7, builds: [seedKey, '5'.repeat(32), '6'.repeat(32)], build: { key: '6'.repeat(32), targets: ['ch1'] } } as any;
+      if (route === '/api/tasks/p-archived/rounds/1') return { before: rev8, after: rev7, builds: [seedKey, '7'.repeat(32), '8'.repeat(32)], build: { key: '8'.repeat(32), targets: ['ch1'] } } as any;
+      return prevReviewGet(route);
+    };
+    f.manuscripts.state = async () => ({ build: { status: 'ready', current: true, key: 'k', tree: 't', pages: [], problems: [] }, git: { branch: 'main', dirty: false, files: [] } } as any);
+    f.manuscripts.reanchor = async (_id, _root, notes) => notes;
+    const msRes = await f.local.inject({ url: '/api/projects/paper/manuscript', headers: LOCAL });
+    assert.equal(msRes.statusCode, 200, msRes.body);
+    await waitTags(['V6', 'V7']);
+    const [warmBefore, warmAfter] = await Promise.all([
+      f.local.inject({ url: '/review/paper/pdf/p-warm/1?version=before', headers: LOCAL }),
+      f.local.inject({ url: '/review/paper/pdf/p-warm/1', headers: LOCAL }),
+    ]);
+    assert.equal(warmBefore.statusCode, 200);
+    assert.equal(warmBefore.body, '%PDF-1.4 V6\n');
+    assert.equal(warmAfter.statusCode, 200);
+    assert.equal(warmAfter.body, '%PDF-1.4 V7\n');
+    assert.ok(!completed().includes('V8'), 'archived tasks are not speculatively warmed');
   } finally {
     releaseSlowRound3();
+    process.env.PATH = previousPath;
+    if (previousData === undefined) delete process.env.PAPILOT_DATA; else process.env.PAPILOT_DATA = previousData;
+    engine.close();
+    await f.close();
+    fs.rmSync(base, { recursive: true, force: true });
+  }
+});
+
+test('manuscript warm-up caps and filters tasks, yields to navigation, and HTTP lifecycle routes manage speculation', { skip: process.platform === 'win32' && 'uses a POSIX shell script', timeout: 60000 }, async () => {
+  const f = await fixture();
+  const base = fs.mkdtempSync(path.join(os.tmpdir(), 'papilot-spec-lifecycle-'));
+  const bin = path.join(base, 'bin'), root = path.join(base, 'paper'), moved = path.join(base, 'paper-moved');
+  const startedDir = path.join(base, 'started'), gateDir = path.join(base, 'gates'), doneLog = path.join(base, 'done');
+  const previousPath = process.env.PATH, previousData = process.env.PAPILOT_DATA;
+  process.env.PAPILOT_DATA = path.join(base, 'data');
+  let releaseRaceRound1!: () => void;
+  let markRaceRound1Hit!: () => void;
+  const raceRound1Hit = new Promise<void>(resolve => { markRaceRound1Hit = resolve; });
+  const slowRaceRound1 = new Promise<void>(resolve => { releaseRaceRound1 = resolve; });
+  const revByTag: Record<string, string> = {};
+  const engine = http.createServer(async (req, res) => {
+    const url = req.url || '';
+    res.setHeader('Content-Type', 'application/json');
+    if (url === '/api/tasks/p-race/rounds/1') {
+      markRaceRound1Hit();
+      await slowRaceRound1;
+      res.end(JSON.stringify({ before: revByTag.V10, after: revByTag.V0, build: { key: '1'.repeat(32), targets: ['ch1'] } }));
+      return;
+    }
+    const m = /^\/api\/tasks\/([a-z0-9-]+)\/rounds\/(\d+)$/.exec(url);
+    if (m) {
+      const detail = await f.review.get(url);
+      res.end(JSON.stringify(detail));
+      return;
+    }
+    res.statusCode = 404;
+    res.end('{}');
+  });
+  try {
+    fs.mkdirSync(bin);
+    fs.mkdirSync(startedDir);
+    fs.mkdirSync(gateDir);
+    fs.writeFileSync(path.join(bin, 'pdflatex'), '#!/bin/sh\necho "pdfTeX 3.14 (fake)"\n', { mode: 0o755 });
+    fs.writeFileSync(path.join(bin, 'latexmk'), `#!/bin/sh
+tag=$(sed -n 's/.*\\(V[0-9][0-9]*\\).*/\\1/p' main.tex | head -n 1)
+out=""
+for arg in "$@"; do
+  case "$arg" in -outdir=*) out="\${arg#-outdir=}" ;; esac
+done
+printf '%s\\n' "$$" > "${startedDir}/$tag"
+while [ ! -f "${gateDir}/$tag" ] && [ ! -f "${gateDir}/all" ]; do
+  sleep 0.02
+done
+mkdir -p "$out"
+printf '%%PDF-1.4 %s\\n' "$tag" > "$out/main.pdf"
+echo "$tag" >> "${doneLog}"
+`, { mode: 0o755 });
+    process.env.PATH = `${bin}${path.delimiter}${previousPath}`;
+    fs.mkdirSync(root);
+    const git = (cwd: string, ...args: string[]) => execFileSync('git', ['-C', cwd, '-c', 'user.name=Test', '-c', 'user.email=test@localhost', ...args], { encoding: 'utf8' }).trim();
+    git(root, 'init', '-q');
+    fs.mkdirSync(path.join(root, '.git/papilot'), { recursive: true });
+    fs.writeFileSync(path.join(root, '.git/papilot/settings.json'), JSON.stringify({ main: 'main.tex', engine: 'pdflatex' }));
+    for (let i = 0; i <= 10; i++) {
+      const tag = `V${i}`;
+      fs.writeFileSync(path.join(root, 'main.tex'), `\\documentclass{article}\\begin{document}${tag}\\end{document}\n`);
+      git(root, 'add', '-A');
+      git(root, 'commit', '-qm', tag);
+      revByTag[tag] = git(root, 'rev-parse', 'HEAD');
+    }
+    const openGate = (tag: string) => fs.writeFileSync(path.join(gateDir, tag), '');
+    const waitStartedPid = async (tag: string) => {
+      const file = path.join(startedDir, tag);
+      for (let i = 0; i < 600; i++) {
+        if (fs.existsSync(file)) {
+          const pid = Number(fs.readFileSync(file, 'utf8').trim());
+          if (Number.isInteger(pid) && pid > 0) return pid;
+        }
+        await new Promise(r => setTimeout(r, 20));
+      }
+      assert.fail(`expected ${tag} compiler process to start`);
+    };
+    const isAlive = (pid: number) => {
+      try { process.kill(pid, 0); return true; } catch { return false; }
+    };
+    const waitKilled = async (pid: number, label: string) => {
+      for (let i = 0; i < 400 && isAlive(pid); i++) await new Promise(r => setTimeout(r, 15));
+      assert.equal(isAlive(pid), false, `expected ${label} (pid ${pid}) to be terminated`);
+    };
+    const completed = () => (fs.existsSync(doneLog) ? fs.readFileSync(doneLog, 'utf8').trim().split('\n').filter(Boolean) : []);
+    const waitDone = async (tag: string) => {
+      for (let i = 0; i < 600 && !completed().includes(tag); i++) await new Promise(r => setTimeout(r, 20));
+      assert.ok(completed().includes(tag), `expected ${tag} to finish, saw [${completed().join(', ')}]`);
+    };
+
+    f.store.saveProject({ id: 'paper', name: 'Paper', path: root, createdAt: 1 });
+    f.manuscripts.state = async () => ({ build: { status: 'ready', current: true, key: 'k', tree: 't', pages: [], problems: [] }, git: { branch: 'main', dirty: false, files: [] } } as any);
+    f.manuscripts.reanchor = async (_id, _root, notes) => notes;
+
+    // Seed: archived task, genuinely finished task, 13 active reviewing tasks (updatedAt 101..113),
+    // plus p-race (round 2, updatedAt 200) whose older round 1 is being opened explicitly.
+    const makeTask = (id: string, name: string, extra: Record<string, unknown> = {}) => ({
+      id, projectId: 'paper', agent: 'codex', name, title: name, instructions: '', worktree: root,
+      threadId: null, turnId: null, model: null, status: 'reviewing', createdAt: 1, updatedAt: 1,
+      feedbackCursor: 0, error: null, review: { state: 'reviewing', round: 1, counts: { pending: 1 } },
+      ...extra,
+    });
+    const setUpdatedAt = (id: string, ts: number) => {
+      const taskObj = { ...f.store.task(id), updatedAt: ts };
+      (f.store as any).db.prepare('UPDATE tasks SET data=? WHERE id=?').run(JSON.stringify(taskObj), id);
+    };
+    f.store.saveTask(makeTask('t-arch', 'p-archived', { archivedAt: 10 }) as any);
+    setUpdatedAt('t-arch', 300);
+    f.store.saveTask(makeTask('t-fin', 'p-finished', { review: { state: 'done', round: 1, files: [], counts: { pending: 0, accepted: 1 }, unsent: 0, comments: 0 } }) as any);
+    setUpdatedAt('t-fin', 300);
+    f.store.saveTask(makeTask('t-race', 'p-race', { review: { state: 'reviewing', round: 2, counts: { pending: 1 } } }) as any);
+    setUpdatedAt('t-race', 200);
+    for (let i = 1; i <= 13; i++) {
+      const pad = String(i).padStart(2, '0');
+      f.store.saveTask(makeTask(`t-cap-${pad}`, `p-cap-${pad}`) as any);
+      setUpdatedAt(`t-cap-${pad}`, 100 + i);
+    }
+
+    const fetchedRoutes: string[] = [];
+    const roundMap = new Map<string, unknown>();
+    f.review.get = async (route: string) => {
+      fetchedRoutes.push(route);
+      if (roundMap.has(route)) return roundMap.get(route) as any;
+      if (route === '/api/tasks') return [] as any;
+      if (/^\/api\/tasks\/[a-z0-9-]+$/.test(route)) {
+        const name = route.split('/')[3];
+        return { task: name, worktree: fs.existsSync(moved) ? moved : root } as any;
+      }
+      if (/^\/api\/tasks\/[a-z0-9-]+\/state$/.test(route)) {
+        const name = route.split('/')[3];
+        return { task: name, csrf: 'tok', closed: true, decisions: {} } as any;
+      }
+      // Cap warm-up tasks return sourceOnly so they verify metadata fetching without compiling.
+      if (/^\/api\/tasks\/p-cap-\d+\/rounds\/1$/.test(route)) {
+        return { before: revByTag.V0, after: revByTag.V0, sourceOnly: true } as any;
+      }
+      return {} as any;
+    };
+    f.review.post = async () => ({ ok: true }) as any;
+    await new Promise<void>(resolve => engine.listen(0, '127.0.0.1', resolve));
+    f.review.url = `http://127.0.0.1:${(engine.address() as { port: number }).port}`;
+
+    // 1. Race manuscript warm-up against an explicit GET of p-race round 1.
+    openGate('V10');
+    const raceNavReq = f.local.inject({ url: '/review/paper/api/tasks/p-race/rounds/1', headers: LOCAL });
+    await raceRound1Hit;
+    const ms1 = await f.local.inject({ url: '/api/projects/paper/manuscript', headers: LOCAL });
+    assert.equal(ms1.statusCode, 200, ms1.body);
+    // Wait for the 11 un-busy top-12 cap tasks (p-cap-03..p-cap-13) to fetch metadata.
+    for (let i = 0; i < 200 && fetchedRoutes.filter(r => r.startsWith('/api/tasks/p-cap-')).length < 11; i++) {
+      await new Promise(r => setTimeout(r, 15));
+    }
+    const capRoutes = fetchedRoutes.filter(r => r.includes('/rounds/'));
+    assert.equal(capRoutes.includes('/api/tasks/p-archived/rounds/1'), false, 'archived task metadata was never fetched');
+    assert.equal(capRoutes.includes('/api/tasks/p-finished/rounds/1'), false, 'finished task metadata was never fetched');
+    assert.equal(capRoutes.includes('/api/tasks/p-race/rounds/2'), false, 'warm-up yielded to in-flight older-round navigation');
+    assert.equal(capRoutes.includes('/api/tasks/p-cap-01/rounds/1'), false, 'task outside top-12 updatedAt cap was skipped');
+    assert.equal(capRoutes.includes('/api/tasks/p-cap-02/rounds/1'), false, 'task outside top-12 updatedAt cap was skipped');
+    for (let i = 3; i <= 13; i++) {
+      const pad = String(i).padStart(2, '0');
+      assert.equal(capRoutes.includes(`/api/tasks/p-cap-${pad}/rounds/1`), true, `expected top-12 task p-cap-${pad} to be warmed`);
+    }
+    // Releasing p-race round 1 succeeds and compiles V10 (was not discarded by warm-up).
+    releaseRaceRound1();
+    const raceNavRes = await raceNavReq;
+    assert.equal(raceNavRes.statusCode, 200);
+    await waitDone('V10');
+
+    // Repeated manuscript GET does not re-warm already-warmed project.
+    const countBeforeSecondMs = fetchedRoutes.length;
+    const ms2 = await f.local.inject({ url: '/api/projects/paper/manuscript', headers: LOCAL });
+    assert.equal(ms2.statusCode, 200);
+    await new Promise(r => setTimeout(r, 80));
+    assert.equal(fetchedRoutes.length, countBeforeSecondMs, 'repeated manuscript GET did not re-warm');
+
+    // Remove cap tasks so remaining lifecycle assertions are isolated.
+    for (const entry of f.store.tasks().filter(t => t.projectId === 'paper')) f.store.deleteTask(entry.id);
+
+    // 2. Legacy ignored archive ({ archived: true, finished: true }) must NOT cancel speculation;
+    //    real archive ({ archived: true }) cancels it; restore ({ archived: false }) warms it again.
+    f.store.saveTask(makeTask('t-life', 'p-life') as any);
+    roundMap.set('/api/tasks/p-life/rounds/1', { before: revByTag.V1, after: revByTag.V0, build: { key: 'a'.repeat(32), targets: ['ch1'] } });
+    assert.equal((await f.local.inject({ url: '/review/paper/api/tasks/p-life/rounds/1', headers: LOCAL })).statusCode, 200);
+    const v1Pid = await waitStartedPid('V1');
+    const legacyArch = await f.local.inject({ method: 'POST', url: '/api/tasks/t-life/archive', headers: f.as, payload: { archived: true, finished: true } });
+    assert.equal(legacyArch.statusCode, 200, legacyArch.body);
+    assert.equal(legacyArch.json().archivedAt ?? null, null, 'legacy finished archive was ignored');
+    assert.equal(isAlive(v1Pid), true, 'legacy ignored archive left V1 running');
+    openGate('V1');
+    await waitDone('V1');
+
+    // Real archive cancels running V2.
+    roundMap.set('/api/tasks/p-life/rounds/2', { before: revByTag.V2, after: revByTag.V0, build: { key: 'b'.repeat(32), targets: ['ch1'] } });
+    f.store.updateTask('t-life', { review: { state: 'reviewing', round: 2, counts: { pending: 1 } } });
+    assert.equal((await f.local.inject({ url: '/review/paper/api/tasks/p-life/rounds/2', headers: LOCAL })).statusCode, 200);
+    const v2Pid = await waitStartedPid('V2');
+    const realArch = await f.local.inject({ method: 'POST', url: '/api/tasks/t-life/archive', headers: f.as, payload: { archived: true } });
+    assert.equal(realArch.statusCode, 200, realArch.body);
+    assert.ok(realArch.json().archivedAt, 'real archive set archivedAt');
+    await waitKilled(v2Pid, 'V2 on archive');
+    assert.equal(completed().includes('V2'), false);
+
+    // Publication finishing while the task is archived must NOT restart speculation.
+    const fetchesBeforeArchivedPub = fetchedRoutes.length;
+    f.workspace.emit('published', 't-life', 2);
+    await new Promise(r => setTimeout(r, 80));
+    assert.equal(fetchedRoutes.length, fetchesBeforeArchivedPub, 'published event for archived task did not restart speculation');
+
+    // Restoring t-life warms round 2 again (now with V2 gate open; after=V0 also opens).
+    openGate('V0');
+    openGate('V2');
+    const restoreRes = await f.local.inject({ method: 'POST', url: '/api/tasks/t-life/archive', headers: f.as, payload: { archived: false } });
+    assert.equal(restoreRes.statusCode, 200, restoreRes.body);
+    await waitDone('V2');
+
+    // 3. Rejected deletion must NOT cancel speculation; accepted deletion DOES cancel it.
+    f.store.saveTask(makeTask('t-del', 'p-del') as any);
+    roundMap.set('/api/tasks/p-del/rounds/1', { before: revByTag.V3, after: revByTag.V0, build: { key: 'c'.repeat(32), targets: ['ch1'] } });
+    assert.equal((await f.local.inject({ url: '/review/paper/api/tasks/p-del/rounds/1', headers: LOCAL })).statusCode, 200);
+    const v3Pid = await waitStartedPid('V3');
+    f.store.updateTask('t-del', { status: 'running' });
+    const rejectedDel = await f.local.inject({ method: 'POST', url: '/api/tasks/t-del/delete', headers: f.as, payload: { confirm: true } });
+    assert.equal(rejectedDel.statusCode, 400, rejectedDel.body);
+    assert.equal(isAlive(v3Pid), true, 'rejected deletion left V3 running');
+    openGate('V3');
+    await waitDone('V3');
+
+    f.store.updateTask('t-del', { status: 'reviewing' });
+    roundMap.set('/api/tasks/p-del/rounds/2', { before: revByTag.V4, after: revByTag.V0, build: { key: 'd'.repeat(32), targets: ['ch1'] } });
+    assert.equal((await f.local.inject({ url: '/review/paper/api/tasks/p-del/rounds/2', headers: LOCAL })).statusCode, 200);
+    const v4Pid = await waitStartedPid('V4');
+    const acceptedDel = await f.local.inject({ method: 'POST', url: '/api/tasks/t-del/delete', headers: f.as, payload: { confirm: true } });
+    assert.equal(acceptedDel.statusCode, 200, acceptedDel.body);
+    await waitKilled(v4Pid, 'V4 on accepted deletion');
+    assert.equal(completed().includes('V4'), false);
+
+    // 4. Project relocation cancels running speculation for the old root;
+    //    project removal cancels running speculation for the removed root.
+    roundMap.set('/api/tasks/p-life/rounds/3', { before: revByTag.V5, after: revByTag.V0, build: { key: 'e'.repeat(32), targets: ['ch1'] } });
+    assert.equal((await f.local.inject({ url: '/review/paper/api/tasks/p-life/rounds/3', headers: LOCAL })).statusCode, 200);
+    const v5Pid = await waitStartedPid('V5');
+    fs.cpSync(root, moved, { recursive: true });
+    const moveRes = await f.local.inject({ method: 'POST', url: '/api/projects/paper/path', headers: f.as, payload: { path: moved } });
+    assert.equal(moveRes.statusCode, 200, moveRes.body);
+    await waitKilled(v5Pid, 'V5 on project relocation');
+    assert.equal(completed().includes('V5'), false);
+
+    roundMap.set('/api/tasks/p-life/rounds/4', { before: revByTag.V6, after: revByTag.V0, build: { key: 'f'.repeat(32), targets: ['ch1'] } });
+    assert.equal((await f.local.inject({ url: '/review/paper/api/tasks/p-life/rounds/4', headers: LOCAL })).statusCode, 200);
+    const v6Pid = await waitStartedPid('V6');
+    const removeRes = await f.local.inject({ method: 'POST', url: '/api/projects/paper/remove', headers: f.as, payload: {} });
+    assert.equal(removeRes.statusCode, 200, removeRes.body);
+    await waitKilled(v6Pid, 'V6 on project removal');
+    assert.equal(completed().includes('V6'), false);
+
+    // Repeated project removal stays idempotent.
+    const removeAgain = await f.local.inject({ method: 'POST', url: '/api/projects/paper/remove', headers: f.as, payload: {} });
+    assert.equal(removeAgain.statusCode, 200, removeAgain.body);
+  } finally {
+    releaseRaceRound1();
+    fs.writeFileSync(path.join(gateDir, 'all'), '');
     process.env.PATH = previousPath;
     if (previousData === undefined) delete process.env.PAPILOT_DATA; else process.env.PAPILOT_DATA = previousData;
     engine.close();

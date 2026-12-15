@@ -22,7 +22,7 @@ import type { Store } from './store.ts';
 import type { TaskNoteContext, Workspace } from './workspace.ts';
 import { WriterAgent } from './writer/agent.ts';
 import { AGENT_TURN, reviewClient, retryReviewRead, allowedReviewRoute, rewriteReviewHtml, rewriteReviewJson, confirmedReviewResponse, annotateReviewState, taskRoute } from './review.ts';
-import { cancelSpeculativePapers, fullPaperPdf, fullPaperSource, nextPaperPass, paperBuildPdf, paperPassPdf, rememberRoundInfo, reserveRoundSpeculation, retainedPaperBuild, retainedPaperPdf, speculateRound, speculateRoundPapers } from './pdf.ts';
+import { cancelProjectSpeculations, cancelSpeculativePapers, cancelTaskSpeculations, fullPaperPdf, fullPaperSource, nextPaperPass, paperBuildPdf, paperPassPdf, releaseRoundSpeculation, rememberRoundInfo, reserveRoundSpeculation, retainedPaperBuild, retainedPaperPdf, speculateRound, speculateRoundPapers } from './pdf.ts';
 import { withNotePages } from './note-pages.ts';
 import { type ChangeAction, Changes } from './changes.ts';
 import { citationChecks, citationSuggestions, citations, currentSuggestions, confirmEntry, forgetFinding, library, libraryInputs, libraryReport, recordFinding, stopLibrary } from './references.ts';
@@ -889,17 +889,42 @@ export async function buildApp(options: AppOptions) {
   app.post<{ Params: { id: string } }>('/api/imports/:id/finish', request => { requireMultiPaper(); return imports!.finish(request.params.id, (root, name) => workspace.addProject(root, name)); });
   app.post<{ Params: { id: string } }>('/api/projects/:id/rename', project(), request => workspace.renameProject(request.params.id, string((request.body as any).name, 'Paper name', 120)));
   const paperIdle = (id: string) => { if (manuscripts.busyForProject(id) || changes.busyForProject(id)) throw Object.assign(new Error('Wait for this paper’s PDF build to finish before changing its path or removing it.'), { statusCode: 409 }); };
-  const forgetPaper = (id: string) => { manuscripts.forgetProject(id); changes.forgetProject(id); documentSync.unwatch(id); };
+  const warmedProjects = new Set<string>();
+  const WARM_REVIEW_TASKS = 12;
+  const warmProjectReviews = (projectId: string) => {
+    if (warmedProjects.has(projectId)) return;
+    let currentProject;
+    try { currentProject = store.project(projectId); } catch { return; }
+    if (!fs.existsSync(currentProject.path)) return;
+    warmedProjects.add(projectId);
+    const candidates = store.tasks()
+      .filter(entry => entry.projectId === projectId && entry.status === 'reviewing' && !entry.archivedAt
+        && entry.mode !== 'review' && entry.mode !== 'citations' && !taskFinished(entry)
+        && Number.isSafeInteger(entry.review?.round) && (entry.review?.round ?? 0) >= 1)
+      .sort((a, b) => b.updatedAt - a.updatedAt)
+      .slice(0, WARM_REVIEW_TASKS);
+    for (const candidate of candidates) {
+      void speculateRound(connectReview, currentProject.path, candidate.name, candidate.review!.round!, ['after', 'before'], app, { ifIdle: true });
+    }
+  };
+  const forgetPaper = (id: string, previousPath?: string) => {
+    warmedProjects.delete(id);
+    if (previousPath) cancelProjectSpeculations(app, previousPath);
+    manuscripts.forgetProject(id);
+    changes.forgetProject(id);
+    documentSync.unwatch(id);
+  };
   app.post<{ Params: { id: string } }>('/api/projects/:id/path', async request => {
     requireMultiPaper();
-    const id = request.params.id, body = request.body as any;
+    const id = request.params.id, body = request.body as any, previousPath = store.findProject(id)?.path;
     const result = await workspace.changeProjectPath(id, string(body?.path, 'Repository path', 4000), () => paperIdle(id), body?.name === undefined ? undefined : string(body.name, 'Paper name', 120));
-    forgetPaper(id); documentSync.watch(store.project(id)); overleaf.moved(id); return result;
+    forgetPaper(id, previousPath); documentSync.watch(store.project(id)); overleaf.moved(id); return result;
   });
   app.post<{ Params: { id: string } }>('/api/projects/:id/remove', request => {
     requireMultiPaper();
-    const id = request.params.id, result = workspace.removeProject(id, () => paperIdle(id));
-    forgetPaper(id); overleaf.removed(id); return result;
+    const id = request.params.id, previousPath = store.findProject(id)?.path;
+    const result = workspace.removeProject(id, () => paperIdle(id));
+    forgetPaper(id, previousPath); overleaf.removed(id); return result;
   });
   // A skill's name: what the author typed after "/".
   const skillName = (value: unknown) => typeof value === 'string' && /^[a-z0-9][a-z0-9-]{0,47}$/.test(value) ? value : undefined;
@@ -1145,7 +1170,7 @@ export async function buildApp(options: AppOptions) {
   // the stacked and side-by-side views are ready when opened.
   const published = (taskId: string, round: number) => {
     const current = store.findTask(taskId);
-    if (!current || current.mode === 'review' || current.status !== 'reviewing' || !Number.isSafeInteger(round) || round < 1) return;
+    if (!current || current.archivedAt || current.mode === 'review' || current.mode === 'citations' || current.status !== 'reviewing' || !Number.isSafeInteger(round) || round < 1) return;
     try {
       const project = store.project(current.projectId);
       void speculateRound(connectReview, project.path, current.name, round, ['after', 'before'], app);
@@ -1314,7 +1339,24 @@ export async function buildApp(options: AppOptions) {
     store.setTaskPinned(request.params.id, pinned);
     return { pinned };
   });
-  app.post<{ Params: { id: string } }>('/api/tasks/:id/archive', task, request => workspace.archiveTask(request.params.id, (request.body as any)?.archived, (request.body as any)?.finished === true));
+  app.post<{ Params: { id: string } }>('/api/tasks/:id/archive', task, request => {
+    const current = store.findTask(request.params.id), wasArchived = Boolean(current?.archivedAt);
+    const archived = (request.body as any)?.archived;
+    const result = workspace.archiveTask(request.params.id, archived, (request.body as any)?.finished === true);
+    if (current) {
+      const nowArchived = Boolean(result?.archivedAt);
+      try {
+        const projectPath = store.project(current.projectId).path;
+        if (!wasArchived && nowArchived) {
+          cancelTaskSpeculations(app, projectPath, current.name);
+        } else if (wasArchived && !nowArchived && result.status === 'reviewing' && result.mode !== 'review' && result.mode !== 'citations'
+          && !taskFinished(result) && Number.isSafeInteger(result.review?.round) && (result.review?.round ?? 0) >= 1 && fs.existsSync(projectPath)) {
+          void speculateRound(connectReview, projectPath, result.name, result.review!.round!, ['after', 'before'], app, { ifIdle: true });
+        }
+      } catch { /* The project is gone. */ }
+    }
+    return result;
+  });
   app.post<{ Params: { id: string } }>('/api/tasks/:id/interrupt', task, request => workspace.interrupt(request.params.id).then(() => ({ ok: true })));
   app.post<{ Params: { id: string } }>('/api/tasks/:id/workers/stop', task, request => { workspace.stopWorker(request.params.id, string((request.body as any)?.item, 'Worker')); return { ok: true }; });
   // Deleting a task that is already gone succeeds, so a lost response can be retried; a hidden one answers the same.
@@ -1324,9 +1366,16 @@ export async function buildApp(options: AppOptions) {
     if (!/^[\w-]{1,100}-\d\.png$/.test(file) || !fs.existsSync(path.join(dir, file))) return reply.code(404).send({ error: 'This page is no longer available.' });
     return reply.type('image/png').header('Cache-Control', 'private, max-age=31536000, immutable').sendFile(file, dir, { cacheControl: false });
   });
-  app.post<{ Params: { id: string } }>('/api/tasks/:id/delete', { config: { resource: { task: 'id' } } }, request => {
+  app.post<{ Params: { id: string } }>('/api/tasks/:id/delete', { config: { resource: { task: 'id' } } }, async request => {
     if ((request.body as any)?.confirm !== true) throw new Error('Confirm permanent task deletion before continuing.');
-    return workspace.deleteTask(request.params.id);
+    const current = store.findTask(request.params.id);
+    let projectPath: string | undefined;
+    if (current) {
+      try { projectPath = store.project(current.projectId).path; } catch { /* The project is gone. */ }
+    }
+    const result = await workspace.deleteTask(request.params.id);
+    if (current && projectPath) cancelTaskSpeculations(app, projectPath, current.name);
+    return result;
   });
   app.post<{ Params: { id: string } }>('/api/tasks/:id/reconcile', task, async request => {
     const task = store.task(request.params.id), pending = task.pendingReview;
@@ -1342,7 +1391,10 @@ export async function buildApp(options: AppOptions) {
     void workspace.publish(task.id); return { ok: true };
   });
   // The manuscript preview compiles each paper's working tree and reports its Git status.
-  app.get<{ Params: { id: string } }>('/api/projects/:id/manuscript', project(), async request => manuscript(request.params.id, false, await requestedDocument(request)));
+  app.get<{ Params: { id: string } }>('/api/projects/:id/manuscript', project(), async request => {
+    warmProjectReviews(request.params.id);
+    return manuscript(request.params.id, false, await requestedDocument(request));
+  });
   app.get<{ Params: { id: string } }>('/api/projects/:id/git', project(), request => gitStatus(store.project(request.params.id).path));
   // The paper's library: every bibliography entry, its problems, its online
   // check and its PDF. Online, missing PDFs are looked for; Zotero's are
@@ -2140,10 +2192,12 @@ export async function buildApp(options: AppOptions) {
       const route = '/' + request.params['*'];
       if (route.includes('..') || !allowedReviewRoute(route, request.method)) return reply.code(404).send({ error: 'Review resource not found.' });
       // Reserve the navigation's speculation generation before awaiting upstream
-      // so a slower earlier round response cannot cancel a newer round's build.
+      // so a slower earlier round response cannot cancel a newer round's build
+      // of the same task.
       const roundRoute = request.method === 'GET' ? /^\/api\/tasks\/([a-z0-9-]+)\/rounds\/(\d+)$/.exec(route) : null;
-      const roundGenerations = roundRoute ? reserveRoundSpeculation(project.path, ['before'], app) : undefined;
-      const client = await connectReview(project.path);
+      const roundGenerations = roundRoute ? reserveRoundSpeculation(project.path, ['before'], app, roundRoute[1]) : undefined;
+      try {
+        const client = await connectReview(project.path);
       if (request.method === 'POST') {
         if (!equals(String(request.headers['x-review-token'] || ''), client.token)) return reply.code(403).send({ error: 'This review page has expired. Refresh it and try again.' });
       }
@@ -2217,9 +2271,9 @@ export async function buildApp(options: AppOptions) {
           if (roundRoute && response.ok) rememberRoundInfo(project.path, roundRoute[1], Number(roundRoute[2]), value, app, roundGenerations);
           if (roundRoute && response.ok && !(value as { rendering?: string }).rendering && !(value as { sourceOnly?: boolean }).sourceOnly && !(value as { markdown?: unknown }).markdown) {
             Object.assign(value as object, { pdf: `${prefix}/pdf/${roundRoute[1]}/${roundRoute[2]}`, pdfBefore: `${prefix}/pdf/${roundRoute[1]}/${roundRoute[2]}?version=before`, passes: `${prefix}/pdf/${roundRoute[1]}/${roundRoute[2]}/passes` });
-            // Pre-compile the round's old version in the background so switching
-            // to the side-by-side comparison does not wait on a fresh compile.
-            void speculateRoundPapers(project.path, value, ['before'], app, roundGenerations);
+            // Pre-compile the round's old version at the front of the background
+            // queue so switching to side-by-side does not wait behind other tasks.
+            void speculateRoundPapers(project.path, value, ['before'], app, roundGenerations, { task: roundRoute[1], urgent: true });
           }
           return rewriteReviewJson(value, prefix);
         }
@@ -2254,7 +2308,10 @@ export async function buildApp(options: AppOptions) {
           data: { action: 'comment', count, source: 'task', projectName: project.name },
         });
       }
-      return annotateReviewState(result, store.tasks().filter(task => task.projectId === project.id));
+        return annotateReviewState(result, store.tasks().filter(task => task.projectId === project.id));
+      } finally {
+        if (roundRoute && roundGenerations) releaseRoundSpeculation(project.path, roundGenerations, app, roundRoute[1]);
+      }
     },
   });
 

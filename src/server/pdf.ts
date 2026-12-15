@@ -52,12 +52,16 @@ const speculativeFailures = new Map<string, number>();
 const REMEMBERED_FAILURES = 64;
 const TRANSIENT_FAILURE_MS = 30_000;
 const defaultOwner = {};
-// Per server/owner and (project root, side), the one speculative build in flight
-// and a monotonic generation counter so late metadata fetches cannot supersede
-// newer navigation.
+// Per server/owner and (project root, task, side), the one speculative build in
+// flight and a monotonic generation counter so late metadata fetches cannot
+// supersede newer navigation within the same task, while distinct tasks in the
+// same paper never cancel each other.
 const activeSpeculations = new WeakMap<object, Map<string, { key: string; stop: AbortController }>>();
 const ownerGenerations = new WeakMap<object, Map<string, number>>();
 const closedOwners = new WeakSet<object>();
+let nextGeneration = 1;
+const speculationSlot = (root: string, task: string | undefined, side: 'before' | 'after') =>
+  JSON.stringify([root, task ?? '', side]);
 const ownerSpeculations = (owner: object) => {
   let slots = activeSpeculations.get(owner);
   if (!slots) activeSpeculations.set(owner, (slots = new Map()));
@@ -69,20 +73,47 @@ const generationMap = (owner: object) => {
   return map;
 };
 const reserveGeneration = (owner: object, slot: string) => {
-  const map = generationMap(owner), next = (map.get(slot) ?? 0) + 1;
+  const map = generationMap(owner), next = nextGeneration++;
+  map.delete(slot);
   map.set(slot, next);
   return next;
 };
+const releaseGeneration = (owner: object, slot: string, expected: number) => {
+  const map = ownerGenerations.get(owner);
+  if (!map || map.get(slot) !== expected) return;
+  map.delete(slot);
+  if (map.size === 0) ownerGenerations.delete(owner);
+};
 const currentGeneration = (owner: object, slot: string) => ownerGenerations.get(owner)?.get(slot) ?? 0;
+const isTaskSpeculationActive = (owner: object, root: string, task?: string) => {
+  const gens = ownerGenerations.get(owner), slots = activeSpeculations.get(owner);
+  for (const side of ['after', 'before'] as const) {
+    const slot = speculationSlot(root, task, side);
+    if (gens?.has(slot) || slots?.has(slot)) return true;
+  }
+  return false;
+};
 
 /** Reserves speculation generations before an async round-detail read so an
  *  out-of-order response cannot cancel a newer navigation's speculation. */
-export function reserveRoundSpeculation(root: string, sides: readonly ('before' | 'after')[] = ['before'], owner: object = defaultOwner) {
+export function reserveRoundSpeculation(root: string, sides: readonly ('before' | 'after')[] = ['before'], owner: object = defaultOwner, task?: string, ifIdle = false) {
   const generations = new Map<'before' | 'after', number>();
+  if (ifIdle && isTaskSpeculationActive(owner, root, task)) return generations;
   for (const side of sides) {
-    if (!generations.has(side)) generations.set(side, reserveGeneration(owner, JSON.stringify([root, side])));
+    if (generations.has(side)) continue;
+    const slot = speculationSlot(root, task, side);
+    generations.set(side, reserveGeneration(owner, slot));
   }
   return generations;
+}
+
+/** Releases completed reservation tokens once their async metadata fetch has
+ *  handed off to `speculateRoundPapers` or failed, avoiding stale retention
+ *  while preserving superseded checks against globally monotonic tokens. */
+export function releaseRoundSpeculation(root: string, generations: ReadonlyMap<'before' | 'after', number>, owner: object = defaultOwner, task?: string) {
+  for (const [side, expected] of generations) {
+    releaseGeneration(owner, speculationSlot(root, task, side), expected);
+  }
 }
 
 // Shared speculative executions keyed by paperKey so multiple owners (or rapid
@@ -91,6 +122,8 @@ interface SharedSpeculation {
   stop: AbortController;
   signals: Set<AbortSignal>;
   done: Promise<void>;
+  urgent: boolean;
+  promote?: () => void;
 }
 const speculativeByKey = new Map<string, SharedSpeculation>();
 
@@ -115,7 +148,11 @@ function attachSharedSignal(shared: SharedSpeculation, signal: AbortSignal) {
 const DEFAULT_SPECULATIVE_CONCURRENCY = process.platform === 'win32' ? 1 : 2;
 let speculativeConcurrency = DEFAULT_SPECULATIVE_CONCURRENCY;
 let runningSpeculations = 0;
-const speculativeWaiters: (() => void)[] = [];
+interface SpeculativeWaiter {
+  grant: (release: () => void) => void;
+}
+const urgentWaiters: SpeculativeWaiter[] = [];
+const normalWaiters: SpeculativeWaiter[] = [];
 
 /** Overrides the concurrent speculative build cap (pass undefined to reset). */
 export function setSpeculativeConcurrency(limit?: number) {
@@ -123,31 +160,7 @@ export function setSpeculativeConcurrency(limit?: number) {
   drainSpeculativeWaiters();
 }
 
-function drainSpeculativeWaiters() {
-  while (runningSpeculations < speculativeConcurrency && speculativeWaiters.length) {
-    speculativeWaiters.shift()!();
-  }
-}
-
-async function acquireSpeculativeSlot(signal: AbortSignal): Promise<(() => void) | null> {
-  while (runningSpeculations >= speculativeConcurrency) {
-    if (signal.aborted) return null;
-    await new Promise<void>(resolve => {
-      const wake = () => {
-        signal.removeEventListener('abort', onAbort);
-        resolve();
-      };
-      const onAbort = () => {
-        const index = speculativeWaiters.indexOf(wake);
-        if (index >= 0) speculativeWaiters.splice(index, 1);
-        resolve();
-      };
-      speculativeWaiters.push(wake);
-      signal.addEventListener('abort', onAbort, { once: true });
-    });
-  }
-  if (signal.aborted) return null;
-  runningSpeculations++;
+function makeSlotRelease() {
   let released = false;
   return () => {
     if (released) return;
@@ -155,6 +168,58 @@ async function acquireSpeculativeSlot(signal: AbortSignal): Promise<(() => void)
     runningSpeculations = Math.max(0, runningSpeculations - 1);
     drainSpeculativeWaiters();
   };
+}
+
+function drainSpeculativeWaiters() {
+  while (runningSpeculations < speculativeConcurrency) {
+    const next = urgentWaiters.shift() ?? normalWaiters.shift();
+    if (!next) break;
+    runningSpeculations++;
+    next.grant(makeSlotRelease());
+  }
+}
+
+async function acquireSpeculativeSlot(signal: AbortSignal, urgent = false, onWaiter?: (promote: (() => void) | undefined) => void): Promise<(() => void) | null> {
+  if (signal.aborted) return null;
+  if (runningSpeculations < speculativeConcurrency) {
+    runningSpeculations++;
+    return makeSlotRelease();
+  }
+  return new Promise<(() => void) | null>(resolve => {
+    let settled = false;
+    const waiter: SpeculativeWaiter = {
+      grant: release => {
+        if (settled) { release(); return; }
+        settled = true;
+        onWaiter?.(undefined);
+        signal.removeEventListener('abort', onAbort);
+        resolve(release);
+      },
+    };
+    const remove = () => {
+      const u = urgentWaiters.indexOf(waiter);
+      if (u >= 0) urgentWaiters.splice(u, 1);
+      const n = normalWaiters.indexOf(waiter);
+      if (n >= 0) normalWaiters.splice(n, 1);
+    };
+    const onAbort = () => {
+      if (settled) return;
+      settled = true;
+      onWaiter?.(undefined);
+      remove();
+      resolve(null);
+    };
+    (urgent ? urgentWaiters : normalWaiters).push(waiter);
+    onWaiter?.(() => {
+      if (settled) return;
+      const n = normalWaiters.indexOf(waiter);
+      if (n >= 0) {
+        normalWaiters.splice(n, 1);
+        urgentWaiters.push(waiter);
+      }
+    });
+    signal.addEventListener('abort', onAbort, { once: true });
+  });
 }
 
 let engineBuildModule: Promise<typeof import('../../engine/src/core/build.ts')> | null = null;
@@ -351,7 +416,7 @@ export function rememberRoundInfo(
 ) {
   if (owner && generations) {
     for (const [side, expected] of generations) {
-      if (currentGeneration(owner, JSON.stringify([root, side])) !== expected) return;
+      if (currentGeneration(owner, speculationSlot(root, name, side)) !== expected) return;
     }
   }
   const key = roundCacheKey(root, name, round), info = toRoundInfo(detail);
@@ -498,138 +563,234 @@ const rememberFailure = (key: string, error: Error) => {
   if (speculativeFailures.size > REMEMBERED_FAILURES) speculativeFailures.delete(speculativeFailures.keys().next().value!);
 };
 
+export interface SpeculateRoundOptions {
+  /** Task name scoping supersession so parallel tasks in the same paper queue
+   *  instead of cancelling each other. */
+  task?: string;
+  /** Place this request at the front of the speculative queue (e.g. when the
+   *  user opens a review round) without cancelling already-running tasks. */
+  urgent?: boolean;
+  /** Yield to any existing navigation/publication reservation or active work for
+   *  this task (used by background startup/restore warm-up). */
+  ifIdle?: boolean;
+}
+
 /** Pre-compiles complete review PDFs in the background (e.g. `before` for
  *  side-by-side pages) so opening or toggling the view does not wait on TeX.
- *  A newer speculation for the same project and side replaces the earlier one,
- *  leaving any build pinned by an explicit reader or still wanted by another
- *  speculative caller untouched. */
+ *  A newer speculation for the same task and side replaces the earlier one,
+ *  leaving other tasks' builds and any build pinned by an explicit reader or
+ *  still wanted by another speculative caller untouched. */
 export async function speculateRoundPapers(
   root: string,
   detail: unknown,
   sides: readonly ('before' | 'after')[] = ['before'],
   owner: object = defaultOwner,
   generations?: ReadonlyMap<'before' | 'after', number>,
+  options?: SpeculateRoundOptions,
 ) {
   if (closedOwners.has(owner)) return;
   const info = toRoundInfo(detail);
   if (!info || info.rendering || info.sourceOnly || info.markdown) return;
+  const rawTask = (detail as { task?: unknown } | null)?.task;
+  const taskName = options?.task ?? (typeof rawTask === 'string' && rawTask ? rawTask : undefined);
+  const urgent = Boolean(options?.urgent);
+  const ifIdle = Boolean(options?.ifIdle);
   const slots = ownerSpeculations(owner);
   const wanted: ('before' | 'after')[] = [];
   for (const side of sides) {
     if (side === 'before' && info.before === info.after) continue;
     if (!wanted.includes(side)) wanted.push(side);
   }
-  await Promise.all(wanted.map(async side => {
-    const slot = JSON.stringify([root, side]);
-    const expectedGen = generations?.get(side);
-    if (expectedGen !== undefined) {
-      if (currentGeneration(owner, slot) !== expectedGen) return;
-    } else {
-      reserveGeneration(owner, slot);
+  if (wanted.length === 0) return;
+  if (generations && ifIdle) {
+    for (const [side, expected] of generations) {
+      if (currentGeneration(owner, speculationSlot(root, taskName, side)) !== expected) return;
     }
-    const revision = info[side], buildKey = roundBuildKey(info, side), pastErrors = pastErrorsForSide(info, side);
-    const key = paperKey(root, revision, buildKey, info.document, pastErrors);
-    const previous = slots.get(slot);
-    if (previous?.key === key && !previous.stop.signal.aborted) return;
-    const stop = new AbortController(), entry = { key, stop };
-    slots.set(slot, entry);
-    let replaced = false;
-    const replace = () => { if (!replaced) { replaced = true; previous?.stop.abort(); } };
-    try {
-      // Join an existing shared speculative task for the same key synchronously
-      // (whether adopting, queued behind the semaphore, or compiling) so two
-      // owners or rapid A -> B -> A never duplicate slots or abort shared work.
-      let shared = speculativeByKey.get(key);
-      if (shared?.stop.signal.aborted) {
-        speculativeByKey.delete(key);
-        shared = undefined;
+  }
+  let localGenerations: Map<'before' | 'after', number> | undefined;
+  if (!generations) {
+    localGenerations = reserveRoundSpeculation(root, wanted, owner, taskName, ifIdle);
+    if (localGenerations.size === 0) return;
+  }
+  const activeGenerations = generations ?? localGenerations!;
+  try {
+    await Promise.all(wanted.map(async side => {
+      const slot = speculationSlot(root, taskName, side);
+      const expectedGen = activeGenerations.get(side);
+      if (expectedGen === undefined || currentGeneration(owner, slot) !== expectedGen) return;
+      const revision = info[side], buildKey = roundBuildKey(info, side), pastErrors = pastErrorsForSide(info, side);
+      const key = paperKey(root, revision, buildKey, info.document, pastErrors);
+      const previous = slots.get(slot);
+      if (previous && !previous.stop.signal.aborted) {
+        if (previous.key === key) {
+          if (urgent) {
+            const activeShared = speculativeByKey.get(key);
+            if (activeShared) { activeShared.urgent = true; activeShared.promote?.(); }
+          }
+          return;
+        }
+        if (ifIdle) return;
       }
-      if (shared) {
-        attachSharedSignal(shared, stop.signal);
-        replace();
-        await shared.done;
-        return;
-      }
-      // Also join an already in-flight Paper synchronously before any await.
-      const inFlight = papers.get(key);
-      if (inFlight && !inFlight.pdf && !inFlight.failure && !inFlight.stop?.signal.aborted) {
-        const joined = preparePaper(root, revision, 'background', false, buildKey, info.document, { signal: stop.signal, onKey: replace, pastErrors });
-        await joined.done;
-        if (joined.failure && !stop.signal.aborted) rememberFailure(key, joined.failure);
-        return;
-      }
-      const sharedStop = new AbortController();
-      let finishShared!: () => void;
-      const createdShared: SharedSpeculation = {
-        stop: sharedStop,
-        signals: new Set(),
-        done: new Promise<void>(resolve => { finishShared = resolve; }),
-      };
-      attachSharedSignal(createdShared, stop.signal);
-      speculativeByKey.set(key, createdShared);
-      let releaseSlot: (() => void) | null = null;
+      const stop = new AbortController(), entry = { key, stop };
+      slots.set(slot, entry);
+      let replaced = false;
+      const replace = () => { if (!replaced) { replaced = true; previous?.stop.abort(); } };
+      // Propagate cancellation synchronously down the predecessor chain so
+      // cancelling a task/project while a replacement is still in `adopt()`
+      // also aborts the queued predecessor immediately.
+      if (previous) stop.signal.addEventListener('abort', replace, { once: true });
       try {
-        await adopt(root, revision, info, side);
-        if (sharedStop.signal.aborted) return replace();
-        const existing = papers.get(key);
-        if (existing && !existing.failure && !existing.stop?.signal.aborted) {
-          if (existing.pdf) {
-            if (await available(existing)) return replace();
-            if (papers.get(key) === existing) papers.delete(key);
-          } else {
-            const joined = preparePaper(root, revision, 'background', false, buildKey, info.document, { signal: sharedStop.signal, onKey: replace, pastErrors });
-            await joined.done;
-            if (joined.failure && !sharedStop.signal.aborted) rememberFailure(key, joined.failure);
-            return;
-          }
+        // Join an existing shared speculative task for the same key synchronously
+        // (whether adopting, queued behind the semaphore, or compiling) so two
+        // owners or rapid A -> B -> A never duplicate slots or abort shared work.
+        let shared = speculativeByKey.get(key);
+        if (shared?.stop.signal.aborted) {
+          speculativeByKey.delete(key);
+          shared = undefined;
         }
-        if (isSpeculativelySuppressed(key) || sharedStop.signal.aborted) return replace();
-        // When every speculative slot is full (e.g. concurrency 1 on Windows),
-        // cancel the superseded speculation now so it frees its slot instead of
-        // making the newer request wait behind it.
-        if (runningSpeculations >= speculativeConcurrency) replace();
-        releaseSlot = await acquireSpeculativeSlot(sharedStop.signal);
-        if (!releaseSlot || sharedStop.signal.aborted) return replace();
-        // Recheck failure suppression and in-flight papers after waiting on capacity.
-        if (isSpeculativelySuppressed(key)) return replace();
-        const afterWait = papers.get(key);
-        if (afterWait && !afterWait.failure && !afterWait.stop?.signal.aborted) {
-          if (afterWait.pdf && await available(afterWait)) return replace();
-          if (!afterWait.pdf) {
-            const joined = preparePaper(root, revision, 'background', false, buildKey, info.document, { signal: sharedStop.signal, onKey: replace, pastErrors });
-            await joined.done;
-            if (joined.failure && !sharedStop.signal.aborted) rememberFailure(key, joined.failure);
-            return;
-          }
+        if (shared) {
+          attachSharedSignal(shared, stop.signal);
+          if (urgent) { shared.urgent = true; shared.promote?.(); }
+          replace();
+          await shared.done;
+          return;
         }
-        const paper = preparePaper(root, revision, 'background', false, buildKey, info.document, { signal: sharedStop.signal, onKey: replace, pastErrors });
-        await paper.done;
-        if (paper.failure && !sharedStop.signal.aborted) rememberFailure(key, paper.failure);
+        // Also join an already in-flight Paper synchronously before any await.
+        const inFlight = papers.get(key);
+        if (inFlight && !inFlight.pdf && !inFlight.failure && !inFlight.stop?.signal.aborted) {
+          const joined = preparePaper(root, revision, 'background', false, buildKey, info.document, { signal: stop.signal, onKey: replace, pastErrors });
+          await joined.done;
+          if (joined.failure && !stop.signal.aborted) rememberFailure(key, joined.failure);
+          return;
+        }
+        const sharedStop = new AbortController();
+        let finishShared!: () => void;
+        const createdShared: SharedSpeculation = {
+          stop: sharedStop,
+          signals: new Set(),
+          done: new Promise<void>(resolve => { finishShared = resolve; }),
+          urgent,
+        };
+        attachSharedSignal(createdShared, stop.signal);
+        speculativeByKey.set(key, createdShared);
+        let releaseSlot: (() => void) | null = null;
+        try {
+          await adopt(root, revision, info, side);
+          if (sharedStop.signal.aborted) return replace();
+          const existing = papers.get(key);
+          if (existing && !existing.failure && !existing.stop?.signal.aborted) {
+            if (existing.pdf) {
+              if (await available(existing)) return replace();
+              if (papers.get(key) === existing) papers.delete(key);
+            } else {
+              const joined = preparePaper(root, revision, 'background', false, buildKey, info.document, { signal: sharedStop.signal, onKey: replace, pastErrors });
+              await joined.done;
+              if (joined.failure && !sharedStop.signal.aborted) rememberFailure(key, joined.failure);
+              return;
+            }
+          }
+          if (isSpeculativelySuppressed(key) || sharedStop.signal.aborted) return replace();
+          // When every speculative slot is full (e.g. concurrency 1 on Windows),
+          // cancel this task's superseded speculation now so it frees its slot
+          // instead of making the newer round wait behind it.
+          if (runningSpeculations >= speculativeConcurrency) replace();
+          releaseSlot = await acquireSpeculativeSlot(sharedStop.signal, createdShared.urgent, promote => { createdShared.promote = promote; });
+          if (!releaseSlot || sharedStop.signal.aborted) return replace();
+          // Recheck failure suppression and in-flight papers after waiting on capacity.
+          if (isSpeculativelySuppressed(key)) return replace();
+          const afterWait = papers.get(key);
+          if (afterWait && !afterWait.failure && !afterWait.stop?.signal.aborted) {
+            if (afterWait.pdf && await available(afterWait)) return replace();
+            if (!afterWait.pdf) {
+              const joined = preparePaper(root, revision, 'background', false, buildKey, info.document, { signal: sharedStop.signal, onKey: replace, pastErrors });
+              await joined.done;
+              if (joined.failure && !sharedStop.signal.aborted) rememberFailure(key, joined.failure);
+              return;
+            }
+          }
+          const paper = preparePaper(root, revision, 'background', false, buildKey, info.document, { signal: sharedStop.signal, onKey: replace, pastErrors });
+          await paper.done;
+          if (paper.failure && !sharedStop.signal.aborted) rememberFailure(key, paper.failure);
+        } finally {
+          createdShared.promote = undefined;
+          releaseSlot?.();
+          if (speculativeByKey.get(key) === createdShared) speculativeByKey.delete(key);
+          finishShared();
+        }
+      } catch {
+        /* A build that fails here fails again, and is reported, when opened. */
       } finally {
-        releaseSlot?.();
-        if (speculativeByKey.get(key) === createdShared) speculativeByKey.delete(key);
-        finishShared();
+        if (previous) stop.signal.removeEventListener('abort', replace);
+        replace();
+        if (slots.get(slot) === entry) slots.delete(slot);
       }
-    } catch {
-      /* A build that fails here fails again, and is reported, when opened. */
-    } finally {
-      replace();
-      if (slots.get(slot) === entry) slots.delete(slot);
-    }
-  }));
+    }));
+  } finally {
+    if (localGenerations) releaseRoundSpeculation(root, localGenerations, owner, taskName);
+  }
 }
 
 /** Fetches fresh round metadata and pre-compiles its complete PDFs in the background. */
-export async function speculateRound(connect: Connect, root: string, name: string, round: number, sides: readonly ('before' | 'after')[] = ['after', 'before'], owner: object = defaultOwner) {
+export async function speculateRound(
+  connect: Connect,
+  root: string,
+  name: string,
+  round: number,
+  sides: readonly ('before' | 'after')[] = ['after', 'before'],
+  owner: object = defaultOwner,
+  options?: Pick<SpeculateRoundOptions, 'urgent' | 'ifIdle'>,
+) {
   if (closedOwners.has(owner)) return;
-  const generations = reserveRoundSpeculation(root, sides, owner);
+  const generations = reserveRoundSpeculation(root, sides, owner, name, Boolean(options?.ifIdle));
+  if (generations.size === 0) return;
   try {
     // Re-publishing can replace a round in place (e.g. after repairing a broken
-    // baseline); always refresh cached round metadata on publication.
-    rounds.delete(roundCacheKey(root, name, round));
+    // baseline); always refresh cached round metadata on explicit publication.
+    if (!options?.ifIdle) rounds.delete(roundCacheKey(root, name, round));
     const info = await roundInfo(connect, root, name, round);
-    await speculateRoundPapers(root, info, sides, owner, generations);
+    await speculateRoundPapers(root, info, sides, owner, generations, { ...options, task: name });
   } catch { /* The round or review server is not ready yet. */ }
+  finally {
+    releaseRoundSpeculation(root, generations, owner, name);
+  }
+}
+
+/** Cancels purely speculative PDF builds for a single task (e.g. when deleted or archived). */
+export function cancelTaskSpeculations(owner: object, root: string, task: string) {
+  const gens = ownerGenerations.get(owner);
+  const slots = activeSpeculations.get(owner);
+  for (const side of ['after', 'before'] as const) {
+    const slot = speculationSlot(root, task, side);
+    gens?.delete(slot);
+    const active = slots?.get(slot);
+    if (active) {
+      active.stop.abort();
+      slots!.delete(slot);
+    }
+  }
+  if (gens?.size === 0) ownerGenerations.delete(owner);
+  if (slots?.size === 0) activeSpeculations.delete(owner);
+}
+
+/** Cancels purely speculative PDF builds for an entire project root (e.g. when removed or relocated). */
+export function cancelProjectSpeculations(owner: object, root: string) {
+  const prefix = JSON.stringify([root]).slice(0, -1) + ',';
+  const gens = ownerGenerations.get(owner);
+  if (gens) {
+    for (const [slot] of [...gens]) {
+      if (slot.startsWith(prefix)) gens.delete(slot);
+    }
+    if (gens.size === 0) ownerGenerations.delete(owner);
+  }
+  const slots = activeSpeculations.get(owner);
+  if (slots) {
+    for (const [slot, active] of [...slots]) {
+      if (!slot.startsWith(prefix)) continue;
+      active.stop.abort();
+      slots.delete(slot);
+    }
+    if (slots.size === 0) activeSpeculations.delete(owner);
+  }
 }
 
 /** Stops every purely speculative PDF build started for `owner`. When `close`
@@ -637,12 +798,12 @@ export async function speculateRound(connect: Connect, root: string, name: strin
  *  owner are ignored too. */
 export function cancelSpeculativePapers(owner: object = defaultOwner, close = false) {
   if (close) closedOwners.add(owner);
-  const gens = ownerGenerations.get(owner);
-  if (gens) for (const [slot, gen] of gens) gens.set(slot, gen + 1);
+  ownerGenerations.delete(owner);
   const slots = activeSpeculations.get(owner);
   if (!slots) return;
   for (const { stop } of slots.values()) stop.abort();
   slots.clear();
+  activeSpeculations.delete(owner);
 }
 
 /** The sources and PDF of the same completed review build, for SyncTeX. */
