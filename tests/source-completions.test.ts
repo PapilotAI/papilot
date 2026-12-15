@@ -275,6 +275,49 @@ test('mid-token completion keeps to at cursor for prefix filtering while replaci
     'unclosed \\input inside outer group does not consume text up to outer closing brace',
   );
 
+  // Multiline outer group + unclosed inner \input must not delete trailing prose.
+  const multilineUnclosed = '\\emph{See\n\\input{sec in the draft}';
+  const multilineUnclosedPos = '\\emph{See\n\\input{sec'.length;
+  const multilineUnclosedRes = query(multilineUnclosed, { pos: multilineUnclosedPos, file: 'main.tex' });
+  assert.ok(multilineUnclosedRes && 'options' in multilineUnclosedRes);
+  assert.equal(
+    applyCompletion(multilineUnclosed, multilineUnclosedRes.options.find(o => o.label === 'sections/method.tex')!, multilineUnclosedRes.from, multilineUnclosedRes.to!).doc,
+    '\\emph{See\n\\input{sections/method.tex in the draft}',
+    'multiline outer group keeps trailing prose when inner \\input is unclosed',
+  );
+
+  // Multiline outer group whose closing brace is on the next line still replaces a closed spaced path.
+  const multilineClosedFig = '\\emph{\\includegraphics{figures/old plot.png}\n}';
+  const multilineClosedPos = '\\emph{\\includegraphics{fig'.length;
+  const multilineClosedRes = query(multilineClosedFig, { pos: multilineClosedPos });
+  assert.ok(multilineClosedRes && 'options' in multilineClosedRes);
+  assert.equal(
+    applyCompletion(multilineClosedFig, multilineClosedRes.options.find(o => o.label === 'figures/arch.pdf')!, multilineClosedRes.from, multilineClosedRes.to!).doc,
+    '\\emph{\\includegraphics{figures/arch.pdf}\n}',
+    'closed spaced path inside multiline outer group replaces full path cleanly',
+  );
+
+  // Braces inside LaTeX % comments must not affect brace balance.
+  const commentedBraceFig = '% {\n\\includegraphics{figures/old plot.png} % }\n';
+  const commentedBracePos = '% {\n\\includegraphics{fig'.length;
+  const commentedBraceRes = query(commentedBraceFig, { pos: commentedBracePos });
+  assert.ok(commentedBraceRes && 'options' in commentedBraceRes);
+  assert.equal(
+    applyCompletion(commentedBraceFig, commentedBraceRes.options.find(o => o.label === 'figures/arch.pdf')!, commentedBraceRes.from, commentedBraceRes.to!).doc,
+    '% {\n\\includegraphics{figures/arch.pdf} % }\n',
+    'commented braces do not confuse path replacement',
+  );
+
+  const commentedCloseUnclosed = '\\input{sec in prose % }\n';
+  const commentedClosePos = '\\input{sec'.length;
+  const commentedCloseRes = query(commentedCloseUnclosed, { pos: commentedClosePos, file: 'main.tex' });
+  assert.ok(commentedCloseRes && 'options' in commentedCloseRes);
+  assert.equal(
+    applyCompletion(commentedCloseUnclosed, commentedCloseRes.options.find(o => o.label === 'sections/method.tex')!, commentedCloseRes.from, commentedCloseRes.to!).doc,
+    '\\input{sections/method.tex in prose % }\n',
+    'closing brace inside comment does not trigger spaced-path replacement',
+  );
+
   // Pathological >1024-char unbroken suffix must NOT perform a partial 1024-char truncation.
   const longSuffix = 'x'.repeat(1025);
   const longCiteDoc = `\\cite{vas${longSuffix}}`;
@@ -679,6 +722,17 @@ test('large-buffer windowed scan maps saved lines through edits: keeps shifted s
   assert.ok(refLabels.includes('sec:surviving'), 'shifted surviving label outside live scan is preserved');
   assert.ok(!refLabels.includes('sec:staleNear'), 'deleted near-cursor label is removed');
   assert.ok(!refLabels.includes('sec:staleEof'), 'deleted EOF label is removed');
+
+  // Ordinary Find & Replace (`input.replace` without clearCompletionOrigin effect) must preserve line mapping.
+  const replacedState = refState.update({
+    changes: { from: 0, to: 1, insert: '\\' },
+    userEvent: 'input.replace',
+  }).state;
+  const afterReplaceRes = source(new CompletionContext(replacedState, replacedState.doc.length, false));
+  assert.ok(afterReplaceRes && 'options' in afterReplaceRes);
+  const afterReplaceLabels = afterReplaceRes.options.map(o => o.label);
+  assert.ok(afterReplaceLabels.includes('sec:surviving'), 'Find & Replace preserves shifted surviving label');
+  assert.ok(!afterReplaceLabels.includes('sec:staleEof'), 'Find & Replace does not resurrect deleted EOF label');
 
   // Pending save-refresh origin promotes cleanly even when edits arrive mid-fetch.
   const savedState = refState.update({ effects: beginCompletionOriginRefresh.of() }).state;

@@ -174,9 +174,9 @@ export function useSourceEdit({ api, projectId, taskId, version, build, head, pd
     void api<SourceCompletionContext>(route).then(data => {
       if (completionRequest.current !== owner || currentScope.current !== ownerScope) return;
       completions.current = data;
-      editor.current?.setCompletions(data, fromSave);
+      editor.current?.setCompletions(data);
     }, () => {
-      if (fromSave && completionRequest.current === owner && currentScope.current === ownerScope) {
+      if (completionRequest.current === owner && currentScope.current === ownerScope) {
         editor.current?.discardCompletionRefresh();
       }
     });

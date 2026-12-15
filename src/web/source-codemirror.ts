@@ -11,6 +11,7 @@ import { personHue } from './overleaf-presence.ts';
 import { editorFontSize, onEditorFontSize } from './editor-font.ts';
 import {
   beginCompletionOriginRefresh,
+  clearCompletionOrigin,
   commitCompletionOriginRefresh,
   completionOriginField,
   discardCompletionOriginRefresh,
@@ -562,9 +563,10 @@ export class SourceCodeEditor {
   }
 
   /** Updates project-scoped metadata used by LaTeX/Typst completions. */
-  setCompletions(context: SourceCompletionContext | null, promoteOrigin = false) {
+  setCompletions(context: SourceCompletionContext | null) {
     this.completionContext = context;
-    if (promoteOrigin) this.view.dispatch({ effects: commitCompletionOriginRefresh.of() });
+    if (context) this.view.dispatch({ effects: commitCompletionOriginRefresh.of() });
+    else this.view.dispatch({ effects: discardCompletionOriginRefresh.of() });
   }
 
   /** Shows a file, with a fresh undo history, beside its last commit. */
@@ -617,7 +619,7 @@ export class SourceCodeEditor {
   }
 
   /** Replaces the whole text as one edit, which the author can undo. */
-  replace(text: string) { this.view.dispatch({ changes: { from: 0, to: this.view.state.doc.length, insert: text }, userEvent: 'input.replace' }); }
+  replace(text: string) { this.view.dispatch({ changes: { from: 0, to: this.view.state.doc.length, insert: text }, userEvent: 'input.replace', effects: clearCompletionOrigin.of() }); }
 
   setReadOnly(readOnly: boolean) { this.view.dispatch({ effects: this.editable.reconfigure(EditorState.readOnly.of(readOnly)) }); }
 

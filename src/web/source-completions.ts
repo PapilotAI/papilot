@@ -391,6 +391,7 @@ export interface CompletionOriginState {
 export const beginCompletionOriginRefresh = StateEffect.define<void>();
 export const commitCompletionOriginRefresh = StateEffect.define<void>();
 export const discardCompletionOriginRefresh = StateEffect.define<void>();
+export const clearCompletionOrigin = StateEffect.define<void>();
 
 /** Tracks edits made since the last saved document whose line numbers appear in
  *  server `SourceCompletionContext` so windowed large-buffer scans accurately
@@ -403,16 +404,14 @@ export const completionOriginField = StateField.define<CompletionOriginState>({
   update(value, tr) {
     let { current, pending } = value;
     if (tr.docChanged) {
-      if (tr.isUserEvent('input.replace')) {
-        current = null;
-        pending = null;
-      } else {
-        if (current) current = { baseDoc: current.baseDoc, changes: current.changes.composeDesc(tr.changes) };
-        if (pending) pending = { baseDoc: pending.baseDoc, changes: pending.changes.composeDesc(tr.changes) };
-      }
+      if (current) current = { baseDoc: current.baseDoc, changes: current.changes.composeDesc(tr.changes) };
+      if (pending) pending = { baseDoc: pending.baseDoc, changes: pending.changes.composeDesc(tr.changes) };
     }
     for (const effect of tr.effects) {
-      if (effect.is(beginCompletionOriginRefresh)) {
+      if (effect.is(clearCompletionOrigin)) {
+        current = null;
+        pending = null;
+      } else if (effect.is(beginCompletionOriginRefresh)) {
         pending = { baseDoc: tr.state.doc, changes: ChangeSet.empty(tr.state.doc.length).desc };
       } else if (effect.is(commitCompletionOriginRefresh)) {
         if (pending) {
@@ -693,16 +692,18 @@ const TYPST_FUNC_RE = /(?:^|[\s(\[{,;])(#[A-Za-z0-9_-]*)$/;
 
 const KEY_SUFFIX_RE = /^[^\s,{}\]]*/;
 const PATH_UNCLOSED_SUFFIX_RE = /^[^\s{}\]\r\n]*/;
-const PATH_CLOSED_SUFFIX_RE = /^[^\\{}\]\r\n]*(?=\})/;
+const PATH_CLOSED_SUFFIX_RE = /^[^\\%{}\]\r\n]*(?=\})/;
 const ENV_SUFFIX_RE = /^[A-Za-z0-9*_-]*/;
 const CMD_SUFFIX_RE = /^[A-Za-z]*/;
 const TYPST_CITE_SUFFIX_RE = /^[A-Za-z0-9_.:-]*/;
 const TYPST_FUNC_SUFFIX_RE = /^[A-Za-z0-9_-]*/;
+const BRACE_BALANCE_WINDOW = 4096;
 
 /** Computes the replacement end offset for a brace-delimited path argument.
  *  Consumes whitespace-separated path segments (e.g. `figures/old plot.png`)
- *  only when the argument itself has a matching closing `}` on the line;
- *  otherwise stops at whitespace so unfinished arguments never delete prose. */
+ *  only when the argument itself has a matching closing `}` (accounting for
+ *  multiline enclosing groups and `%` comments); otherwise stops at whitespace
+ *  so unfinished arguments never delete prose. */
 function pathSuffixEnd(doc: Text, pos: number, from: number): number {
   const line = doc.lineAt(pos);
   const probeEnd = Math.min(line.to, pos + MAX_TOKEN_SUFFIX + 2);
@@ -710,10 +711,13 @@ function pathSuffixEnd(doc: Text, pos: number, from: number): number {
   const closed = PATH_CLOSED_SUFFIX_RE.exec(lineSuffix);
   if (closed) {
     if (closed[0].length > MAX_TOKEN_SUFFIX) return pos;
-    // Confirm the closing `}` closes this argument rather than an enclosing group
-    // (e.g. `\emph{See \input{sec| in the draft}`).
-    const prefixStart = Math.max(line.from, from - MAX_LINE_SCAN);
-    const beforeArg = doc.sliceString(prefixStart, Math.max(prefixStart, from - 1));
+    // Confirm the closing `}` closes this argument rather than an enclosing
+    // single-line or multiline group (ignoring `%` comments and escaped braces).
+    const beforeEnd = Math.max(0, from - 1);
+    const beforeStart = Math.max(0, beforeEnd - BRACE_BALANCE_WINDOW);
+    const lineStart = doc.lineAt(beforeStart).from;
+    const beforeSliceStart = beforeStart - lineStart <= LIVE_LINE_NUDGE ? lineStart : beforeStart;
+    const beforeArg = stripTexComments(doc.sliceString(beforeSliceStart, beforeEnd));
     let openOuter = 0;
     for (let i = 0; i < beforeArg.length; i++) {
       const ch = beforeArg[i];
@@ -721,11 +725,12 @@ function pathSuffixEnd(doc: Text, pos: number, from: number): number {
       if (ch === '{') openOuter++;
       else if (ch === '}' && openOuter > 0) openOuter--;
     }
-    const restOfLine = doc.sliceString(pos, Math.min(line.to, pos + MAX_LINE_SCAN));
+    const afterEnd = Math.min(doc.length, pos + BRACE_BALANCE_WINDOW);
+    const afterText = stripTexComments(doc.sliceString(pos, afterEnd));
     let closeAfter = 0;
     let depthAfter = 0;
-    for (let i = 0; i < restOfLine.length; i++) {
-      const ch = restOfLine[i];
+    for (let i = 0; i < afterText.length; i++) {
+      const ch = afterText[i];
       if (ch === '\\') { i++; continue; }
       if (ch === '{') depthAfter++;
       else if (ch === '}') {
