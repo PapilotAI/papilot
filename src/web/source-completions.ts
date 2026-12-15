@@ -716,9 +716,17 @@ function pathSuffixEnd(doc: Text, pos: number, from: number): number {
     const beforeEnd = Math.max(0, from - 1);
     const beforeStart = Math.max(0, beforeEnd - BRACE_BALANCE_WINDOW);
     const startLine = doc.lineAt(beforeStart);
-    const beforeSliceStart = beforeStart - startLine.from <= LIVE_LINE_NUDGE
-      ? startLine.from
-      : Math.min(beforeEnd, startLine.to + 1);
+    let beforeSliceStart: number;
+    if (beforeStart - startLine.from <= LIVE_LINE_NUDGE) {
+      beforeSliceStart = startLine.from;
+    } else if (
+      startLine.number < line.number
+      && /^\s*%/.test(doc.sliceString(startLine.from, Math.min(startLine.to, startLine.from + LIVE_LINE_NUDGE)))
+    ) {
+      beforeSliceStart = Math.min(beforeEnd, startLine.to + 1);
+    } else {
+      beforeSliceStart = beforeStart;
+    }
     const beforeArg = stripTexComments(doc.sliceString(beforeSliceStart, beforeEnd));
     let openOuter = 0;
     for (let i = 0; i < beforeArg.length; i++) {

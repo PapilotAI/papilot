@@ -340,6 +340,28 @@ test('mid-token completion keeps to at cursor for prefix filtering while replaci
     'long truncated preceding comment does not distort brace balance',
   );
 
+  // A very long non-comment line (>4 KiB) followed by an enclosing group + unclosed \input
+  // (both single-line and multiline) must still see the opening '{' and preserve trailing prose.
+  const longSameLineDoc = `${'x'.repeat(4700)}\\emph{See \\input{sec in the draft}`;
+  const longSameLinePos = longSameLineDoc.indexOf('\\input{sec') + '\\input{sec'.length;
+  const longSameLineRes = query(longSameLineDoc, { pos: longSameLinePos, file: 'main.tex' });
+  assert.ok(longSameLineRes && 'options' in longSameLineRes);
+  assert.equal(
+    applyCompletion(longSameLineDoc, longSameLineRes.options.find(o => o.label === 'sections/method.tex')!, longSameLineRes.from, longSameLineRes.to!).doc,
+    `${'x'.repeat(4700)}\\emph{See \\input{sections/method.tex in the draft}`,
+    'long single line preserves enclosing group and trailing prose',
+  );
+
+  const longMultiLineDoc = `${'x'.repeat(4700)}\\emph{See\n\\input{sec in the draft}`;
+  const longMultiLinePos = longMultiLineDoc.indexOf('\\input{sec') + '\\input{sec'.length;
+  const longMultiLineRes = query(longMultiLineDoc, { pos: longMultiLinePos, file: 'main.tex' });
+  assert.ok(longMultiLineRes && 'options' in longMultiLineRes);
+  assert.equal(
+    applyCompletion(longMultiLineDoc, longMultiLineRes.options.find(o => o.label === 'sections/method.tex')!, longMultiLineRes.from, longMultiLineRes.to!).doc,
+    `${'x'.repeat(4700)}\\emph{See\n\\input{sections/method.tex in the draft}`,
+    'long preceding non-comment line preserves enclosing group and trailing prose',
+  );
+
   // Pathological >1024-char unbroken suffix must NOT perform a partial 1024-char truncation.
   const longSuffix = 'x'.repeat(1025);
   const longCiteDoc = `\\cite{vas${longSuffix}}`;
