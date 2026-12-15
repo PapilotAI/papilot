@@ -319,10 +319,14 @@ Final page after recompilation.
     await expect.poll(() => container.evaluate(el => el.scrollTop)).toBeLessThan(80);
     await expect(back).toBeDisabled();
 
-    // Far note on page 4 DOES push a Back entry; keyboard Meta+[ returns to page 1 immediately.
+    // Far note on page 4 DOES push a Back entry; even after the page-4 non-modal note card
+    // mounts and takes focus, keyboard Meta+[ still returns to page 1 immediately.
     await toolbar.getByRole('button', { name: /^My notes/ }).click();
     await page.getByRole('complementary', { name: 'PDF note library' }).getByRole('button', { name: 'Show note 3 on the page', exact: true }).click();
     await expect(back).toBeEnabled();
+    const note3Card = page.getByRole('dialog', { name: 'PDF note 3', exact: true });
+    await expect(note3Card).toBeVisible();
+    await expect(note3Card).toBeFocused();
     await page.keyboard.press('Meta+BracketLeft');
     await expect(pageNumber).toHaveValue('1');
     await expect(back).toBeDisabled();

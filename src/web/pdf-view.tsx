@@ -1203,7 +1203,7 @@ export const PdfView = forwardRef<PdfHandle, {
       if (!direction) return;
       const focus = document.activeElement;
       if (typing(event.target) || !focus || !root.current?.contains(focus) || dialogOwnsKeys(root.current)
-        || (event.target instanceof Element && event.target.closest('[role="dialog"],[role="menu"],[role="listbox"],.stamp-wheel'))) return;
+        || (event.target instanceof Element && event.target.closest('[role="dialog"]:not(.pdf-note-card),[role="menu"],[role="listbox"],.stamp-wheel'))) return;
       event.preventDefault();
       historyApiRef.current.travel(direction);
     };
