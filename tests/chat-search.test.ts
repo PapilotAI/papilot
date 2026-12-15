@@ -390,6 +390,24 @@ test('readNotesInstructions round-trips multiline numbered-list chat excerpts an
       comment: 'Focus on step 1 first.\n\n1. Start with the base case.',
     },
   ]);
+
+  // Legacy Markdown and PDF quotations preserve literal 4-space indentation,
+  // while chat excerpts round-trip indented code lines losslessly as well.
+  const legacyMarkdown = 'Revise the document according to these notes the author marked on the rendered Markdown page.\n\n1. notes.md lines 10–12\n   Marked text: "if ok:\n    print(ok)"\n   Note: Keep this snippet.';
+  assert.deepEqual(readNotesInstructions(legacyMarkdown), [
+    { where: 'notes.md lines 10–12', quote: 'if ok:\n    print(ok)', comment: 'Keep this snippet.' },
+  ]);
+  const indentedChat = reviewNotesInstructions([
+    {
+      where: 'Chat · Codex',
+      quote: 'if ok:\n    print(ok)',
+      comment: 'Explain this branch.',
+      chat: { itemId: 'a2', speaker: 'Codex', createdAt: 200, startOffset: 0, endOffset: 20 },
+    },
+  ]);
+  assert.deepEqual(readNotesInstructions(indentedChat), [
+    { where: 'Chat · Codex', quote: 'if ok:\n    print(ok)', comment: 'Explain this branch.' },
+  ]);
 });
 
 test('find-scope restricts remembered region fallback to neutral focus and clears on outside interaction', () => {

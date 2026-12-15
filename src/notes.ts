@@ -20,7 +20,7 @@ const heading = (note: NoteSummary) => `${note.where}${note.group ? ` · Color g
 const isChatSummary = (note: Pick<NoteSummary, 'chat' | 'where'>) => Boolean(note.chat) || /^Chat · /i.test(note.where);
 const indentContinuation = (value: string) => value.replace(/\n/g, '\n    ');
 const indentContext = (line: string) => `   ${indentContinuation(line)}`;
-const marked = (note: Pick<NoteSummary, 'kind' | 'quote'> & Partial<Pick<NoteSummary, 'chat' | 'where'>>, markdown = false) => note.kind === 'point' ? `${POINT}${indentContinuation(note.quote)}"` : note.quote ? `${isChatSummary({ chat: note.chat, where: note.where ?? '' }) ? CHAT_QUOTE : markdown ? MARKDOWN_QUOTE : QUOTE}${indentContinuation(note.quote)}"` : REGION;
+const marked = (note: Pick<NoteSummary, 'kind' | 'quote'> & Partial<Pick<NoteSummary, 'chat' | 'where'>>, markdown = false) => note.kind === 'point' ? `${POINT}${note.quote}"` : note.quote ? isChatSummary({ chat: note.chat, where: note.where ?? '' }) ? `${CHAT_QUOTE}${indentContinuation(note.quote)}"` : `${markdown ? MARKDOWN_QUOTE : QUOTE}${note.quote}"` : REGION;
 const comment = (note: Pick<NoteSummary, 'kind' | 'comment'>) => (note.kind === 'delete' ? note.comment.trim() ? REPLACE + note.comment.trim() : DELETE : note.comment.trim()).replace(/\n/g, '\n   ');
 
 const noteWhere = (note: Annotation) => {
@@ -125,7 +125,8 @@ export function readNotesInstructions(text: string): NoteSummary[] | null {
     const legacy = where.endsWith(' · Color group: Blue');
     const group = legacy ? 'blue' : NOTE_GROUPS.find(group => where.endsWith(` · Color group: ${GROUP_NAMES[group]}`));
     if (group) where = where.slice(0, -` · Color group: ${legacy ? 'Blue' : GROUP_NAMES[group]}`.length);
-    const quote = mark === REGION ? '' : mark.slice((point ? POINT : quotePrefix!).length, -1).replace(/\n {4}/g, '\n');
+    const rawQuote = mark === REGION ? '' : mark.slice((point ? POINT : quotePrefix!).length, -1);
+    const quote = quotePrefix === CHAT_QUOTE ? rawQuote.replace(/\n {4}/g, '\n') : rawQuote;
     notes.push({ ...(context.length ? { context } : {}), ...(group ? { group } : {}), ...(deleting ? { kind: 'delete' as const } : point ? { kind: 'point' as const } : {}), ...(stamp ? { stamp: stamp[1] } : {}), where, quote, comment: text });
   }
   return notes.length ? notes : null;
