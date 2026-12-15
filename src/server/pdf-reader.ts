@@ -45,7 +45,7 @@ export class PdfReader {
    *  open PDF and SyncTeX index as `locate`. */
   placePassage(request: PassageRequest): Promise<SourcePlace | null> { return this.call('placePassage', request); }
   differences(before: BuildInfo, after: BuildInfo, main: string, sourceDir: string, signal?: AbortSignal): Promise<GitPdfComparison['differences']> {
-    // MuPDF cannot process a cancellation message during a synchronous diff.
+    // PDFium cannot process a cancellation message during a synchronous diff.
     // Give it one worker, with only the active job posted so terminating it
     // never interrupts another comparison or an interactive outline read.
     return new Promise((resolve, reject) => {

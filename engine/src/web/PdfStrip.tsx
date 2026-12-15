@@ -234,6 +234,27 @@ function selectionPoint(node: Node, offset: number): () => [Node, number] {
     return [line, line.childNodes.length];
   };
 }
+export function StripMarks({ image, focus }: { image: Strip; focus?: string[] }) {
+  const overlay: (Mark & { unit?: string })[] | undefined = focus
+    ? image.marks?.filter(mark => focus.includes(mark.unit))
+    : image.overlay;
+  if (!overlay?.length) return null;
+  return (
+    <svg className="pdf-focus-marks" viewBox={`0 0 ${image.width} ${image.height}`} aria-hidden="true">
+      {overlay.map(({ rect: [x, y, right, bottom], kind, unit }, i) => {
+        const color = kind === "removed" ? "#c72938" : kind === "moved" ? "#2563c9" : "#1f8c52";
+        return (
+          <g key={i} data-unit={unit}>
+            <rect x={x} y={y} width={right - x} height={bottom - y} fill={color}
+              fillOpacity={!focus && kind === "moved" ? ".14" : ".18"} />
+            {kind === "removed" && <path d={`M ${x} ${y + (bottom - y) * .55} H ${right}`} stroke={color} strokeWidth=".45" />}
+          </g>
+        );
+      })}
+    </svg>
+  );
+}
+
 export const PdfStrip = memo(function PdfStrip({
   image,
   base,
@@ -413,9 +434,8 @@ export const PdfStrip = memo(function PdfStrip({
       selectableUnits &&
       [...selectableUnits].some((id) => (unitStates[id] ?? "pending") !== "pending"),
   );
-  // Swap to the clean image only when partial decisions or an active selection
-  // need to dim/resolve individual units; hover alone draws a zero-flicker ring
-  // directly over the baked strip image.
+  // Hover adds a ring over the ordinary marks. Only a selection or partial
+  // decision replaces those marks with individually styled unit marks.
   const useCleanForUnits = interactive && (Boolean(activeUnit) || hasPartialDecision);
   const showUnitOverlay = interactive && (useCleanForUnits || Boolean(hoveredUnit));
   const hitUnit = (clientX: number, clientY: number): string | null => {
@@ -504,13 +524,7 @@ export const PdfStrip = memo(function PdfStrip({
         draggable={false}
         aria-hidden={Boolean(image.text?.length)}
       />
-      {focus && !clean && <svg className="pdf-focus-marks" viewBox={`0 0 ${image.width} ${image.height}`} aria-hidden="true">
-        {(image.marks || []).filter(mark => focus.includes(mark.unit)).map((mark, i) => {
-          const [x, y, right, bottom] = mark.rect, color = mark.kind === "removed" ? "#c72938" : mark.kind === "moved" ? "#2563c9" : "#1f8c52";
-          return <g key={i} data-unit={mark.unit}><rect x={x} y={y} width={right - x} height={bottom - y} fill={color} fillOpacity=".18"/>
-            {mark.kind === "removed" && <path d={`M ${x} ${y + (bottom - y) * .55} H ${right}`} stroke={color} strokeWidth=".45"/>}</g>;
-        })}
-      </svg>}
+      {!clean && !useCleanForUnits && <StripMarks image={image} focus={focus} />}
       {showUnitOverlay && (
         <svg className="pdf-unit-marks" viewBox={`0 0 ${image.width} ${image.height}`} aria-hidden="true">
           {visibleMarks.map((mark, i) => {

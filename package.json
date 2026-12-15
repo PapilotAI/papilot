@@ -35,6 +35,8 @@
   "files": [
     "bin",
     "src/server",
+    "src/web/fonts/TeXGyrePagellaX-Regular.otf",
+    "src/web/fonts/TeXGyrePagellaX-Bold.otf",
     "src/shared.ts",
     "src/latex-log.ts",
     "src/skill-icons.ts",
@@ -96,11 +98,13 @@
     "test:playground": "npm run build:playground && node --import tsx --test tests/playground.test.ts && node scripts/check-playground.mjs"
   },
   "dependencies": {
+    "@embedpdf/pdfium": "2.15.1",
     "@fastify/compress": "^9.3.0",
     "@fastify/multipart": "10.1.9",
     "@fastify/rate-limit": "^11.2.2",
     "@fastify/static": "^11.0.0",
     "@mariozechner/pi-coding-agent": "0.73.1",
+    "@pdf-lib/fontkit": "1.1.1",
     "@unified-latex/unified-latex-types": "^1.8.4",
     "@unified-latex/unified-latex-util-arguments": "^1.8.4",
     "@unified-latex/unified-latex-util-parse": "^1.8.4",
@@ -110,8 +114,8 @@
     "fastify": "^5.12.8",
     "https-proxy-agent": "^9.1.0",
     "ipaddr.js": "^2.5.0",
-    "mupdf": "1.28.6",
     "parse5": "^8.1.1",
+    "pdf-lib": "1.17.1",
     "proper-lockfile": "^4.1.2",
     "proxy-from-env": "^2.1.0",
     "tar-stream": "^3.2.2",

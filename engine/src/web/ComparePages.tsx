@@ -3,6 +3,7 @@ import * as pdfjs from "pdfjs-dist";
 import type { PDFDocumentProxy, RenderTask } from "pdfjs-dist";
 import type { Strip } from "../types.ts";
 import { t } from "./i18n.ts";
+import { StripMarks } from "./PdfStrip.tsx";
 import { CMapData } from "./FullPaper.tsx";
 import { alignPages, BAR_HEIGHT, BAR_SPACING, freeSlot, locator, scope, type PagePair, type PlacedChange } from "./paper.ts";
 import { fullPaperReader } from "./full-paper-reader.ts";
@@ -209,6 +210,7 @@ export function ComparePages({ active, restorePlace = true, before, after, resou
             }}
             onClick={() => choose(index)}>
             {strip.src && <img src={files + strip.src} alt="" draggable={false} />}
+            <StripMarks image={strip} />
             {(() => {
               // A light shade over exactly the change's lines.
               const [x0, y0, x1, y1] = scope(strip);

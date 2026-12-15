@@ -3,7 +3,7 @@ import crypto from 'node:crypto';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { Plugin } from 'vite';
-import * as mupdf from 'mupdf';
+import { PdfDocument } from '../engine/src/render/pdf.ts';
 
 // Serve the committed, pre-rendered example and real diff strips. Website
 // builds require neither TeX nor an application server.
@@ -22,15 +22,14 @@ export function playgroundAssets(): Plugin {
   assets.set('paper-assets/review.png', fs.readFileSync(path.join(showcase, 'hero.png')));
   assets.set('paper-assets/notes.png', fs.readFileSync(path.join(showcase, 'notes-app.png')));
   const source = fs.readFileSync(file);
-  const document = mupdf.Document.openDocument(source, 'application/pdf');
+  const document = new PdfDocument(source);
   const pages: [number, number][] = [];
   try {
-    for (let index = 0; index < document.countPages(); index++) {
-      const page = document.loadPage(index);
-      try { const [x0, y0, x1, y1] = page.getBounds(); pages.push([x1 - x0, y1 - y0]); }
-      finally { page.destroy(); }
+    for (let index = 0; index < document.length; index++) {
+      const page = document.page(index);
+      pages.push([page.width, page.height]);
     }
-  } finally { document.destroy(); }
+  } finally { document.close(); }
   const metadata = { key: crypto.createHash('sha256').update(source).digest('hex'), pages };
   return {
     name: 'playground-paper',

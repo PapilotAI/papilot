@@ -139,7 +139,7 @@ runs on every push to `main`, and CI checks the playground on changes. The
 version comes from `package.json`. The PDF, diff strips and review data live in
 `examples/playground-paper/preview/`. Both the PDF viewer and the diff viewer use
 the application's components, with an in-browser transport in place of HTTP.
-Website builds read PDF dimensions with MuPDF and package the preview,
+Website builds read PDF dimensions with PDFium and package the preview,
 committed artwork from `examples/playground-paper/assets/` and two PNGs from
 `docs/assets/readme-showcase/`. The five files under `paper-assets/` load on
 demand. Website builds require no TeX, librsvg or review engine server.

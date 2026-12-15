@@ -194,7 +194,7 @@ export async function previewMixedBlock(
           ...strip,
           src: cleanSrc,
           clean: cleanSrc,
-          marks: undefined,
+          overlay: undefined, marks: undefined,
         };
       });
       const result: MixedPreviewResult = {

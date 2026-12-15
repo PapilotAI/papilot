@@ -18,7 +18,7 @@ const server = http.createServer((request, response) => {
   const file = path.resolve(root, '.' + pathname, pathname.endsWith('/') ? 'index.html' : '');
   if (!file.startsWith(root + path.sep) || !fs.existsSync(file)) { response.writeHead(404).end(); return; }
   if (fs.statSync(file).isDirectory()) { response.writeHead(301, { Location: pathname + '/' }).end(); return; }
-  const mime = { '.html': 'text/html', '.js': 'text/javascript', '.mjs': 'text/javascript', '.css': 'text/css', '.pdf': 'application/pdf', '.svg': 'image/svg+xml', '.json': 'application/json' };
+  const mime = { '.html': 'text/html', '.js': 'text/javascript', '.mjs': 'text/javascript', '.css': 'text/css', '.pdf': 'application/pdf', '.svg': 'image/svg+xml', '.png': 'image/png', '.json': 'application/json' };
   response.setHeader('Content-Type', mime[path.extname(file)] || 'application/octet-stream');
   fs.createReadStream(file).pipe(response);
 });

@@ -22,6 +22,7 @@ The **Marking tools** rail sits beside the PDF on desktop and floats along the b
 
 - **Shared `My notes` list**: all saved annotations are stored on your Papilot host, shared across devices on the same server, and listed in **My notes** with their mapped LaTeX source. Sort them by **Original order**, **PDF position** or **Newest first**.
 - **Quote single notes or whole sections**: click the right arrow on any note to quote it into **New task**, or use **Add to task** in the **My notes** header to select all notes in a specific paper section (and its subsections) at once.
+- **Export PDF with notes** adds your comments in the right margin and links long comments to their full text at the end. For Chinese, Japanese or Korean comments, install a matching font on the Papilot host (for example, `fonts-noto-cjk` on Ubuntu). Unsupported characters appear as question marks.
 - **Clear safely**: **Clear all annotations…** (trash icon) clears unsent annotations on the active document with confirmation and one-click **Undo**.
 
 ## Reading helpers
