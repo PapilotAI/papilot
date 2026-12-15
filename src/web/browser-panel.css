@@ -84,11 +84,18 @@
   cursor: default;
 }
 
+.browser-action-btn.is-active,
+.browser-action-btn[aria-pressed="true"] {
+  border-color: var(--accent);
+  background: var(--accent-soft, color-mix(in srgb, var(--accent) 14%, var(--bg)));
+  color: var(--accent);
+}
+
 .browser-action-label {
   display: none;
 }
 
-@container (min-width: 440px) {
+@container (min-width: 520px) {
   .browser-action-label {
     display: inline;
   }
@@ -145,7 +152,8 @@
   color: var(--text);
 }
 
-.browser-banner-control {
+.browser-banner-control,
+.browser-banner-picker {
   background: var(--accent-soft, color-mix(in srgb, var(--accent) 10%, var(--bg)));
   border-block-end-color: color-mix(in srgb, var(--accent) 28%, var(--line));
 }

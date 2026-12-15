@@ -153,6 +153,22 @@ function showWindow() {
     if (closedWindow) browser?.detachHost(closedWindow);
     for (const [child, remember] of popouts) { remember(); child.destroy(); }
   });
+  window.webContents.on('context-menu', (_event, params) => {
+    if (!params.isEditable && !params.selectionText.trim()) return;
+    const template: Electron.MenuItemConstructorOptions[] = params.isEditable
+      ? [
+        { role: 'undo', enabled: params.editFlags.canUndo },
+        { role: 'redo', enabled: params.editFlags.canRedo },
+        { type: 'separator' },
+        { role: 'cut', enabled: params.editFlags.canCut },
+        { role: 'copy', enabled: params.editFlags.canCopy },
+        { role: 'paste', enabled: params.editFlags.canPaste },
+        { role: 'pasteAndMatchStyle', enabled: params.editFlags.canPaste },
+        { role: 'selectAll', enabled: params.editFlags.canSelectAll },
+      ]
+      : [{ role: 'copy' }];
+    Menu.buildFromTemplate(template).popup({ window: window || undefined });
+  });
   browser?.attachHost(window);
   window.once('ready-to-show', () => window?.show());
   void window.loadURL(origin).catch(error => { if (!quitting) dialog.showErrorBox('Could not open Papilot', String(error)); });
@@ -278,6 +294,30 @@ else {
         if (window && !window.isDestroyed() && !window.webContents.isDestroyed()) {
           window.webContents.send('papilot:browser:download', record);
         }
+      },
+      onContextCapture: request => {
+        if (!window || window.isDestroyed() || window.webContents.isDestroyed()) return;
+        if (request.kind === 'picker') {
+          window.webContents.send('papilot:browser:start-picker', {
+            projectId: request.projectId,
+            tabId: request.tabId,
+          });
+          return;
+        }
+        if (!browserAutomation) return;
+        void browserAutomation
+          .captureElementAtPointForUser(request.projectId, request.tabId, request.x, request.y, request.preferMedia)
+          .then(result => {
+            if (result.status !== 'picked') return;
+            if (window && !window.isDestroyed() && !window.webContents.isDestroyed()) {
+              window.webContents.send('papilot:browser:captured-resource', {
+                projectId: request.projectId,
+                tabId: request.tabId,
+                capture: result.capture,
+              });
+            }
+          })
+          .catch(() => {});
       },
     });
     browserAutomation = new BrowserAutomation({
@@ -417,6 +457,16 @@ else {
         ...(typeof raw.maxResults === 'number' && Number.isInteger(raw.maxResults) ? { maxResults: Math.max(1, Math.min(40, raw.maxResults)) } : {}),
         ...(typeof raw.maxChars === 'number' && Number.isInteger(raw.maxChars) ? { maxChars: Math.max(500, Math.min(32_000, raw.maxChars)) } : {}),
       });
+    });
+    ipcMain.handle('papilot:browser:pick-element', async (event, projectId: unknown, tabId: unknown) => {
+      if (!appPage(event) || !browserAutomation || !isValidBrowserKey(projectId) || !isValidBrowserKey(tabId)) {
+        return { status: 'cancelled' };
+      }
+      return browserAutomation.pickElementForUser(projectId, tabId);
+    });
+    ipcMain.handle('papilot:browser:cancel-picker', async (event, projectId: unknown, tabId: unknown) => {
+      if (!appPage(event) || !browserAutomation || !isValidBrowserKey(projectId) || !isValidBrowserKey(tabId)) return;
+      await browserAutomation.cancelPickerForUser(projectId, tabId);
     });
     ipcMain.on('papilot:window', (event, action: unknown) => {
       if (!window || event.sender !== window.webContents || event.senderFrame !== window.webContents.mainFrame) return;

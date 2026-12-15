@@ -552,7 +552,7 @@ export function PanelGroups({ panels, tabs, enabled, middle, lead, title, label,
   useEffect(() => {
     for (const entry of shown) {
       const tab = docOf(entry.group.id).getElementById(tabDomId(uid + '-tab', entry.selected));
-      tab?.scrollIntoView({ block: 'nearest', inline: 'nearest', container: 'nearest' } as ScrollIntoViewOptions);
+      (tab?.closest('.panel-tab') ?? tab)?.scrollIntoView({ block: 'nearest', inline: 'nearest', container: 'nearest' } as ScrollIntoViewOptions);
     }
   }, [fronts]);
   const portals = mounted.map(tab => createPortal(tab.content, hostFor(tab.id, enabled ? docOf(groupFor.get(tab.id) || '') : document), tab.id));

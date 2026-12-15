@@ -24,7 +24,9 @@ import { reviewDraft, useReviewDraft, reviewSubmission } from './review-draft.ts
 import { ComposerDraft, sendsMessage, taskTitle, pendingReviewFeedback } from './composer.ts';
 import { composerHistory } from './input-history.ts';
 import { useAttachmentDraft } from './attachments.tsx';
-import type { Attachment, CollaborationSettings as CollaborationSettingsState, NoteResult, NoteReturnReceipt, NoteReturnState, RemovedNoteReturn } from '../shared.ts';
+import { getBrowserResourceDraft } from './browser-resource-draft.ts';
+import { BrowserResourceActionsProvider, useBrowserResourceDraft } from './browser-resources.tsx';
+import type { Attachment, BrowserResource, CollaborationSettings as CollaborationSettingsState, NoteResult, NoteReturnReceipt, NoteReturnState, RemovedNoteReturn } from '../shared.ts';
 import { ReadRequest, canStreamUpdates, mergeTimeline } from './refresh.ts';
 import { browserStorage, getActiveRemoteScope, setActiveRemoteScope, storageKey } from './storage.ts';
 import { requestId } from './request-id.ts';
@@ -98,6 +100,7 @@ import { NOTE_RETURN_HISTORY, NoteResultsProvider } from './note-results.tsx';
 import { PanelGroups, usePanelLayout, type PanelTab } from './panel-groups.tsx';
 import { browserTab, browserTabId, chatTab, chatTask, frontTab, groupOf, NEW_TASK, openTab, SOURCE, TASK_SOURCE } from './panel-layout.ts';
 import { BrowserTabView, browserTabLabel, type BrowserPdfImportState } from './browser-panel.tsx';
+import { buildElementResource, safeHttpUrl, type BrowserResourceCapture } from './browser-workflows.ts';
 import type { BrowserDownloadRecord, ProjectBrowserSnapshot } from '../../desktop/browser/types.ts';
 import type { BrowserControlSnapshot, BrowserPendingDialog } from '../../desktop/browser/protocol.ts';
 import { POPOUT_VISIBILITY, focusedDocument, popoutFocused, popoutVisible } from './popout-window.ts';
@@ -1570,6 +1573,7 @@ function App() {
     if (firstSetupVisit.current && tool && !document.querySelector('dialog[open]')) setSettings(tool);
   }, [requirements.report]);
   const newFiles = useAttachmentDraft(`papilot:files:new:${project?.id || projectId}`);
+  const newBrowserResources = useBrowserResourceDraft(`papilot:browser-resources:new:${project?.id || projectId}`);
   const tasks = state?.tasks.filter(t => !project || t.projectId === project.id) || [];
   const listedTasks = tasks.filter(task => Boolean(task.archivedAt) === showArchived);
   const pinnedTaskIds = state?.pinnedTaskIds;
@@ -1729,11 +1733,11 @@ function App() {
     if (missingAgent) return;
     const submittedDraft = newDraft, text = submittedDraft.trim(), target = project?.id || projectId, skill = newSkill;
     const reviewing = skill?.output === 'annotations';
-    const attached = reviewing ? [] : noteSelection.selected, files = reviewing ? [] : newFiles.draft.getSnapshot().files;
+    const attached = reviewing ? [] : noteSelection.selected, files = reviewing ? [] : newFiles.draft.getSnapshot().files, browserResources = reviewing ? [] : newBrowserResources.draft.getSnapshot().resources, browserResourceInputs = reviewing ? [] : newBrowserResources.draft.toInputs();
     const groupInstructions = groupDrafts.forNotes(attached);
-    if ((!text && !skill && !files.length && !attached.some(actionable) && !Object.keys(groupInstructions).length) || (!text && !skill && groupsWithoutInstructions(attached, groupInstructions).length > 0) || (!reviewing && newFiles.draft.getSnapshot().blocked) || creating || marking || noteEditing || reviewNoteBusy || history.busy || !target) return;
+    if ((!text && !skill && !files.length && !browserResources.length && !attached.some(actionable) && !Object.keys(groupInstructions).length) || (!text && !skill && groupsWithoutInstructions(attached, groupInstructions).length > 0) || (!reviewing && (newFiles.draft.getSnapshot().blocked || newBrowserResources.draft.getSnapshot().blocked)) || creating || marking || noteEditing || reviewNoteBusy || history.busy || !target) return;
     if (isPlayground) {
-      if (!text && !skill && !files.length && !Object.keys(groupInstructions).length && attached.length) await openPreparedTask(undefined, attached.map(note => note.id));
+      if (!text && !skill && !files.length && !browserResources.length && !Object.keys(groupInstructions).length && attached.length) await openPreparedTask(undefined, attached.map(note => note.id));
       else requestPlaygroundDownload();
       return;
     }
@@ -1743,9 +1747,9 @@ function App() {
     setCreating(true); setCreateError('');
     try {
       // The ID is kept until creation succeeds, so a retried request cannot create a second task.
-      const title = skill ? (text ? `${skillName(skill)}: ${taskTitle(text)}` : skillName(skill)).slice(0, 120) : text ? taskTitle(text) : attached.length === 1 ? taskTitle(attached[0].comment || (attached[0].group && groupInstructions[canonicalGroup(attached[0].group)]) || '') : attached.length ? t('Address {n} PDF notes', { n: attached.length }) : files[0].name.slice(0, 120);
-      const body = { projectId: target, title, instructions: text, ...(skill ? { skill: skill.id } : {}), ...(attached.length ? { annotations: [...submittedNotes] } : {}), ...(Object.keys(groupInstructions).length ? { groupInstructions } : {}), ...(files.length ? { attachments: files.map(file => file.id) } : {}), agent: agent.agent, model: agent.model, effort: agent.effort, serviceTier: agent.serviceTier, permissions: reviewing ? 'workspace' : effectivePermissions };
-      const id = requestId(browserStorage, 'papilot:new-task-request', JSON.stringify([target, text, skill?.id || '', [...submittedNotes], groupInstructions, files.map(file => file.id)]), uuid);
+      const title = skill ? (text ? `${skillName(skill)}: ${taskTitle(text)}` : skillName(skill)).slice(0, 120) : text ? taskTitle(text) : attached.length === 1 ? taskTitle(attached[0].comment || (attached[0].group && groupInstructions[canonicalGroup(attached[0].group)]) || '') : attached.length ? t('Address {n} PDF notes', { n: attached.length }) : browserResources.length ? browserResources[0]!.title.slice(0, 120) : files[0].name.slice(0, 120);
+      const body = { projectId: target, title, instructions: text, ...(skill ? { skill: skill.id } : {}), ...(attached.length ? { annotations: [...submittedNotes] } : {}), ...(Object.keys(groupInstructions).length ? { groupInstructions } : {}), ...(files.length ? { attachments: files.map(file => file.id) } : {}), ...(browserResourceInputs.length ? { browserResources: browserResourceInputs } : {}), agent: agent.agent, model: agent.model, effort: agent.effort, serviceTier: agent.serviceTier, permissions: reviewing ? 'workspace' : effectivePermissions };
+      const id = requestId(browserStorage, 'papilot:new-task-request', JSON.stringify([target, text, skill?.id || '', [...submittedNotes], groupInstructions, files.map(file => file.id), ...(browserResourceInputs.length ? [browserResourceInputs.map(item => item.id)] : [])]), uuid);
       // The task answers at once and gets its manuscript copy in the background.
       const created = await api<Task>('/tasks', { ...body, id });
       // TaskFlight portals into this window, so skip it when the composer is in a pop-out.
@@ -1753,6 +1757,7 @@ function App() {
       browserStorage.removeItem('papilot:new-task-request');
       if (text) composerHistory.record(text);
       newFiles.draft.clear(files);
+      newBrowserResources.draft.clear(browserResources);
       const sameProject = currentProjectRef.current === target;
       setNewDraft(current => sameProject || current === submittedDraft ? '' : current);
       if (sameProject) { setNewSkill(null); setTaskSearch(''); setShowArchived(false); }
@@ -2080,6 +2085,8 @@ function App() {
     // New task comes forward among the panels, where the draft is.
     setSelected(''); setPage('manuscript'); showManuscriptPanel('task'); setRegion(false);
   };
+  const attachBrowserResourceRef = useRef<(targetProjectId: string, capture: BrowserResourceCapture) => void>(() => {});
+  const [browserPickerTriggers, setBrowserPickerTriggers] = useState<Record<string, number>>({});
   // What the paper's checked citations and suggestions do: a quote opens the
   // cited work in the Library, a suggestion becomes a task draft or goes.
   const evidenceActions: EvidenceActions = {
@@ -2509,6 +2516,17 @@ function App() {
       if (!isPdf) return;
       setBrowserPdfs(current => ({ ...current, [record.tabId!]: record }));
     });
+    const unsubCaptured = api.onCapturedResource?.(payload => {
+      if (!alive || payload.projectId !== activeProjectId || !payload.capture) return;
+      attachBrowserResourceRef.current(payload.projectId, buildElementResource(payload.capture));
+    });
+    const unsubStartPicker = api.onStartPicker?.(payload => {
+      if (!alive || payload.projectId !== activeProjectId || !payload.tabId) return;
+      setPage(current => current === 'manuscript' ? current : 'manuscript');
+      panelsRef.current.setHidden(false);
+      panelsRef.current.reveal(browserTab(payload.tabId));
+      setBrowserPickerTriggers(current => ({ ...current, [payload.tabId]: (current[payload.tabId] ?? 0) + 1 }));
+    });
     return () => {
       alive = false;
       unsubState();
@@ -2516,6 +2534,8 @@ function App() {
       unsubDialogs();
       unsubReveal();
       unsubDownload();
+      unsubCaptured?.();
+      unsubStartPicker?.();
     };
   }, [activeProjectId]);
   const currentBrowserTabs = project && browserSnapshot?.projectId === project.id ? browserSnapshot.tabs : [];
@@ -2813,13 +2833,13 @@ function App() {
     <div className="new-task-compose">
     {missingAgent && <NoAgentNotice hosted={Boolean(state?.host)} message={missingReadOnlyAgent ? errorText(noReadOnlyAgent) : undefined} reconnecting={pendingActions.has('/reconnect')} onReconnect={() => void action('/reconnect')} onAdd={() => setSettings('agents')}/>}
     {suggestWriter && <WriterSuggestion ready={writerReady} onUse={() => { chooseModel('papilot', runtimes.papilot?.models.find(model => model.isDefault)?.id || ''); dismissWriter(); }} onSetUp={() => setSettings('agents')} onDismiss={dismissWriter}/>}
-    <Composer attachments={newSkill?.output === 'annotations' ? undefined : newFiles.draft} upload={(file, signal) => uploadAttachment(project!.id, file, signal)} imageHint={agentChoice === 'antigravity' && newFiles.files.some(file => file.mime.startsWith('image/'))} autoFocus inputRef={newTaskInput} label={t('Describe the revision')} value={newDraft} onChange={setNewDraft} readOnly={creating} onSubmit={() => void createTask()} history={() => composerHistory.entries()} placeholder={noteSelection.selected.length ? t('Add overall instructions (optional)') : t('Describe the revision')}
+    <Composer attachments={newSkill?.output === 'annotations' ? undefined : newFiles.draft} browserResources={newSkill?.output === 'annotations' ? undefined : newBrowserResources.draft} upload={(file, signal) => uploadAttachment(project!.id, file, signal)} imageHint={agentChoice === 'antigravity' && (newFiles.files.some(file => file.mime.startsWith('image/')) || newBrowserResources.hasImages)} autoFocus inputRef={newTaskInput} label={t('Describe the revision')} value={newDraft} onChange={setNewDraft} readOnly={creating} onSubmit={() => void createTask()} history={() => composerHistory.entries()} placeholder={noteSelection.selected.length ? t('Add overall instructions (optional)') : t('Describe the revision')}
       skills={projectSkills} skill={newSkill} onSkill={setNewSkill}
       footer={attach => <div className="composer-options">
         <SkillPicker onAttach={newSkill?.output === 'annotations' ? undefined : attach} skills={projectSkills} selected={newSkill} disabled={creating} onPick={skill => { setNewSkill(skill); newTaskInput.current?.focus(); }}/>
         {agentOptions(creating)}
       </div>}
-      action={<button className="send-button" type="submit" aria-label={t('Start task')} title={missingGroupDirections ? t('Add instructions to the selected color groups above.') : t('Start task (Enter)')} disabled={missingAgent || creating || reviewNoteBusy || noteEditing || history.busy || (newSkill?.output !== 'annotations' && (newFiles.blocked || marking > 0 || missingGroupDirections)) || (!newDraft.trim() && !newSkill && !newFiles.files.length && !noteSelection.selected.some(actionable) && !Object.keys(groupDirections).length)} aria-busy={creating}>{creating ? <span className="spinner light"/> : <Icon name="arrowUp" size={18}/>}</button>}/>
+      action={<button className="send-button" type="submit" aria-label={t('Start task')} title={missingGroupDirections ? t('Add instructions to the selected color groups above.') : t('Start task (Enter)')} disabled={missingAgent || creating || reviewNoteBusy || noteEditing || history.busy || (newSkill?.output !== 'annotations' && (newFiles.blocked || newBrowserResources.blocked || marking > 0 || missingGroupDirections)) || (!newDraft.trim() && !newSkill && !newFiles.files.length && !newBrowserResources.resources.length && !noteSelection.selected.some(actionable) && !Object.keys(groupDirections).length)} aria-busy={creating}>{creating ? <span className="spinner light"/> : <Icon name="arrowUp" size={18}/>}</button>}/>
     {createError && <p className="inline-error" role="alert">{createError}</p>}
     {PlaygroundPresets && <Suspense fallback={null}><PlaygroundPresets selected={noteSelection.selected} open={id => openPreparedTask(id)} disabled={creating}/></Suspense>}
     {runtimes[agentChoice]?.usage && <UsageSummary agent={agentLabel(agentChoice)} usage={runtimes[agentChoice]!.usage!}/>}
@@ -3008,6 +3028,66 @@ function App() {
       }));
     }
   };
+  const isPanelTabVisible = (tabId: string) => {
+    if (mobile || !panelsShown) return false;
+    const group = groupOf(panels.layout, tabId);
+    if (!group || !inFront(tabId)) return false;
+    return Boolean(panels.popouts[group.id]) || (!panels.hidden && (narrow || !panels.filled || panels.filled === group.id));
+  };
+  const openBrowserResourceSource = (resource: BrowserResource) => {
+    const safeUrl = safeHttpUrl(resource.url);
+    if (desktopBrowser && project) {
+      if (resource.tabId && currentBrowserTabs.some(tab => tab.tabId === resource.tabId)) {
+        if (page !== 'manuscript') setPage('manuscript');
+        panels.setHidden(false);
+        panels.reveal(browserTab(resource.tabId));
+        return;
+      }
+      if (safeUrl) void openNewBrowserTab(safeUrl);
+      return;
+    }
+    if (safeUrl) window.open(safeUrl, '_blank', 'noopener,noreferrer');
+  };
+  const attachBrowserResource = (targetProjectId: string, capture: BrowserResourceCapture) => {
+    if (activeProjectIdRef.current !== targetProjectId) return;
+    const upload = (picked: File, signal: AbortSignal) => uploadAttachment(targetProjectId, picked, signal);
+    const activeEditableTask = task
+      && task.projectId === targetProjectId
+      && task.mode !== 'review'
+      && task.mode !== 'citations'
+      && !['deleting', 'uncertain'].includes(task.status)
+      && task.manualTurn?.status !== 'awaiting_reply'
+      && Boolean(groupOf(panelsRef.current.layout, chatTab(task.id)))
+      ? task
+      : null;
+
+    if (activeEditableTask && capture.resource.kind !== 'reviews') {
+      const targetTab = chatTab(activeEditableTask.id);
+      const targetDraft = getBrowserResourceDraft(`papilot:browser-resources:task:${activeEditableTask.id}`, browserStorage);
+      void targetDraft.add(capture.resource, capture.pngData ? { pngData: capture.pngData, pngFilename: capture.pngFilename, upload } : undefined);
+      panelsRef.current.keep(targetTab);
+      if (!isPanelTabVisible(targetTab)) {
+        panelsRef.current.setHidden(false);
+        panelsRef.current.reveal(targetTab);
+      }
+      return;
+    }
+
+    if (newSkill?.output === 'annotations') setNewSkill(null);
+    const targetDraft = getBrowserResourceDraft(`papilot:browser-resources:new:${targetProjectId}`, browserStorage);
+    void targetDraft.add(capture.resource, capture.pngData ? { pngData: capture.pngData, pngFilename: capture.pngFilename, upload } : undefined);
+    if (capture.instruction) {
+      setNewDraft(current => current.trim() ? current : capture.instruction!);
+    }
+    if (!isPanelTabVisible(NEW_TASK)) {
+      setSelected(''); setPage('manuscript'); showManuscriptPanel('task'); setRegion(false);
+    }
+  };
+  attachBrowserResourceRef.current = attachBrowserResource;
+  const stableAttachBrowserResource = useCallback((capture: BrowserResourceCapture) => {
+    const pid = activeProjectIdRef.current;
+    if (pid) attachBrowserResourceRef.current(pid, capture);
+  }, []);
   const panelTabs: PanelTab[] = panelsShown && project ? [
     { id: NEW_TASK, label: t('New task'), icon: 'compose', pinned: true, keep: true, attributes: { 'data-task-home': '' },
       badge: noteSelection.selected.length > 0 ? <span className="count" aria-hidden="true">{noteSelection.selected.length}</span> : undefined,
@@ -3065,7 +3145,8 @@ function App() {
             });
           }}
           onOpenLibrary={() => { setSelected(''); setPage('library'); }}
-          onDraftTask={text => { if (activeProjectIdRef.current === project.id) draftInvestigation(text); }}
+          onAttachResource={stableAttachBrowserResource}
+          pickerTrigger={browserPickerTriggers[item.tabId] ?? 0}
         />,
       };
     }),
@@ -3098,7 +3179,7 @@ function App() {
     : null;
   const clerkPublishableKey = isPlayground || state?.host ? '' : (state?.connect?.clerkPublishableKey || connectGate?.clerkPublishableKey || '');
   const connectRemoteSession = Boolean(connectGate?.remote || state?.connect?.remote);
-  return <ConnectAuthProvider publishableKey={clerkPublishableKey} clerkJwtTemplate={state?.connect?.clerkJwtTemplate || connectGate?.clerkJwtTemplate || 'papilot-relay'} dark={theme.resolved === 'dark'} remote={connectRemoteSession} api={isPlayground || state?.host ? undefined : api}>{!isPlayground && !state?.host && !connectGated && <SettingsSyncAgent connect={state?.connect} api={api} onChanged={async () => { await refresh(true); }} />}{connectGate && !connectGate.authenticated ? <ConnectSignInGate bootstrap={connectGate} onAuthenticated={() => { const nextGate = connectGateRef.current ? { ...connectGateRef.current, authenticated: true } : null; connectGateRef.current = nextGate; setConnectGate(nextGate); }}/> : <NoteResultsProvider onDecisionReturns={receipts => {
+  return <ConnectAuthProvider publishableKey={clerkPublishableKey} clerkJwtTemplate={state?.connect?.clerkJwtTemplate || connectGate?.clerkJwtTemplate || 'papilot-relay'} dark={theme.resolved === 'dark'} remote={connectRemoteSession} api={isPlayground || state?.host ? undefined : api}>{!isPlayground && !state?.host && !connectGated && <SettingsSyncAgent connect={state?.connect} api={api} onChanged={async () => { await refresh(true); }} />}{connectGate && !connectGate.authenticated ? <ConnectSignInGate bootstrap={connectGate} onAuthenticated={() => { const nextGate = connectGateRef.current ? { ...connectGateRef.current, authenticated: true } : null; connectGateRef.current = nextGate; setConnectGate(nextGate); }}/> : <BrowserResourceActionsProvider onOpenSource={openBrowserResourceSource}><NoteResultsProvider onDecisionReturns={receipts => {
     const fresh = task ? applyReviewReturns(task.id, receipts) : new Set<string>();
     if (fresh.size) void refresh(true);
     return fresh;
@@ -3290,7 +3371,7 @@ function App() {
 
     {manuscriptSource.portal}
     {taskSource.portal}
-  </div></NoteResultsProvider>}</ConnectAuthProvider>;
+  </div></NoteResultsProvider></BrowserResourceActionsProvider>}</ConnectAuthProvider>;
 }
 
 function Root() {

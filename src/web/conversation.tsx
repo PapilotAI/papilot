@@ -11,6 +11,8 @@ import { AgentPicker } from './agent-picker.tsx';
 import { BrandIcon } from './brand-icon.tsx';
 import { AttachmentDraft, type UploadAttachment } from './attachment-draft.ts';
 import { DraftAttachments, MessageAttachments, useAttachmentDraft } from './attachments.tsx';
+import { BrowserResourceDraft } from './browser-resource-draft.ts';
+import { DraftBrowserResources, MessageBrowserResources, useBrowserResourceDraft } from './browser-resources.tsx';
 import { CollaborationDispatchCard } from './collaboration-dispatch.tsx';
 import { ComposerDraft, pendingReviewFeedback, sendsMessage } from './composer.ts';
 import { InputHistoryNavigator, composerHistory, isOnFirstVisualLine, isOnLastVisualLine, isSingleVisualLine, taskPromptHistory } from './input-history.ts';
@@ -57,7 +59,7 @@ export function createConversation(api: ConversationApi) {
   // Enter (see sendsMessage), and keeps its actions inside the same surface.
   // With skills, "/" opens the skill menu; the chosen skill sits above the text
   // as a chip, the text becomes optional, and Backspace in an empty box removes it.
-  function Composer({ label, value, placeholder, onChange, onSubmit, readOnly, autoFocus, inputRef, footer, action, large, skills, skill, onSkill, attachments, upload, filesDisabled, imageHint, reviewContent, history }: { reviewContent?: React.ReactNode; label: string; value: string; placeholder: string; onChange: (value: string, fromHistory?: boolean) => void; onSubmit: () => void; readOnly?: boolean; autoFocus?: boolean; inputRef?: React.RefObject<HTMLTextAreaElement | null>; footer: React.ReactNode | ((attach: () => void) => React.ReactNode); action: React.ReactNode; attachments?: AttachmentDraft; upload?: UploadAttachment; filesDisabled?: boolean; imageHint?: boolean; large?: boolean; skills?: Skill[]; skill?: Skill | null; onSkill?: (skill: Skill | null) => void; history?: () => readonly string[] }) {
+  function Composer({ label, value, placeholder, onChange, onSubmit, readOnly, autoFocus, inputRef, footer, action, large, skills, skill, onSkill, attachments, browserResources, upload, filesDisabled, imageHint, reviewContent, history }: { reviewContent?: React.ReactNode; label: string; value: string; placeholder: string; onChange: (value: string, fromHistory?: boolean) => void; onSubmit: () => void; readOnly?: boolean; autoFocus?: boolean; inputRef?: React.RefObject<HTMLTextAreaElement | null>; footer: React.ReactNode | ((attach: () => void) => React.ReactNode); action: React.ReactNode; attachments?: AttachmentDraft; browserResources?: BrowserResourceDraft; upload?: UploadAttachment; filesDisabled?: boolean; imageHint?: boolean; large?: boolean; skills?: Skill[]; skill?: Skill | null; onSkill?: (skill: Skill | null) => void; history?: () => readonly string[] }) {
     const fallback = useRef<HTMLTextAreaElement>(null), input = inputRef || fallback;
     const fileInput = useRef<HTMLInputElement>(null), dragDepth = useRef(0);
     const historyNav = useRef(new InputHistoryNavigator()), pendingCaret = useRef<'up' | 'down' | null>(null);
@@ -128,6 +130,7 @@ export function createConversation(api: ConversationApi) {
       onPaste={event => { const files = Array.from(event.clipboardData.files); if (files.length) { event.preventDefault(); addFiles(files); const text = event.clipboardData.getData('text/plain'); if (canAttach && text && input.current) { const area = input.current; edit(value.slice(0, area.selectionStart) + text + value.slice(area.selectionEnd)); } } }}
       onSubmit={e => { e.preventDefault(); onSubmit(); }} onPointerDown={e => { if (e.target === e.currentTarget) { e.preventDefault(); input.current?.focus(); } }}>
       {reviewContent}
+      {browserResources && <DraftBrowserResources draft={browserResources} upload={upload} discard={file => { void api(`/projects/${file.projectId}/attachments/${file.id}/discard`, {}).catch(() => {}); }} disabled={readOnly || filesDisabled}/>}
       {attachments && upload && <><input ref={fileInput} type="file" multiple hidden aria-label={t('Choose attachments')} disabled={!canAttach} onChange={event => { addFiles(Array.from(event.target.files || [])); event.target.value = ''; }}/><DraftAttachments draft={attachments} upload={upload} discard={file => { void api(`/projects/${file.projectId}/attachments/${file.id}/discard`, {}).catch(() => {}); }} disabled={readOnly || filesDisabled}/></>}
       {dragging && <div className="attachment-drop-hint">{t('Drop files to attach')}</div>}
       {imageHint && <p className="attachment-agent-hint">{t('Antigravity opens images through its file tools. For direct image input, choose Codex or Claude.')}</p>}
@@ -208,6 +211,7 @@ export function createConversation(api: ConversationApi) {
         <ol className="sent-notes">{entries.map(({ note, index }) => renderNote(note, index))}</ol>
       </GroupCard>)}
       <ol className="sent-notes">{notes.map((note, index) => !note.group && renderNote(note, index))}</ol>
+      <MessageBrowserResources resources={item.meta?.browserResources}/>
       <MessageAttachments files={item.meta?.attachments}/>
       {item.meta?.feedback && <details className="feedback-attachment"><summary><Icon name="paper" size={13}/>{t('With review feedback')}</summary><FeedbackDetails feedback={item.meta.feedback}/></details>}
     </div></article>;
@@ -239,6 +243,7 @@ export function createConversation(api: ConversationApi) {
     </div></article>;
     return <article className="message user" data-item-id={item.id} data-speaker={speaker} data-created-at={String(item.createdAt)} aria-label={senderLabel(sender, item.createdAt)}><SenderName sender={sender}/><div className="message-body" title={time(item.createdAt)}>
       {skill && <SkillChip skill={skill}/>}{skill && item.text ? '\n' : ''}{item.text}
+      <MessageBrowserResources resources={item.meta?.browserResources}/>
       <MessageAttachments files={item.meta?.attachments}/>
       {feedback && <details className="feedback-attachment"><summary><Icon name="paper" size={13}/>{t('With review feedback')}</summary><FeedbackDetails feedback={feedback}/></details>}
     </div></article>;
@@ -333,6 +338,7 @@ export function createConversation(api: ConversationApi) {
     const [savingPermissions, setSavingPermissions] = useState(false);
     const { text: draft, sending } = useSyncExternalStore(composer.subscribe, composer.getSnapshot);
     const files = useAttachmentDraft(`papilot:files:task:${task.id}`);
+    const browserResources = useBrowserResourceDraft(`papilot:browser-resources:task:${task.id}`);
     const [skill, setSkill] = useState<Skill | null>(() => skills.find(item => item.id === browserStorage.getItem('papilot:draft-skill:' + task.id)) || null);
     const restoringSkill = useRef(browserStorage.getItem('papilot:draft-skill:' + task.id));
     useEffect(() => {
@@ -401,9 +407,9 @@ export function createConversation(api: ConversationApi) {
     const readyReview = reviewSubmission(notes, draft, skill?.id);
     const emptyNotes = notes.notes.length - readyReview.notes.length;
     const manualRefreshKey = `${manualSettingsVersion}:${AGENT_IDS.map(id => `${id}:${runtimes[id]?.connected ? 1 : 0}${runtimes[id]?.authenticated ? 1 : 0}${runtimes[id]?.hidden ? 1 : 0}`).join(',')}`;
-    const canSend = awaitingManual ? Boolean(draft.trim()) : Boolean(draft.trim() || skill || files.files.length || readyReview.notes.length || readyReview.instructions.trim() || feedbackCount);
+    const canSend = awaitingManual ? Boolean(draft.trim()) : Boolean(draft.trim() || skill || files.files.length || browserResources.resources.length || readyReview.notes.length || readyReview.instructions.trim() || feedbackCount);
     async function submit() {
-      if (savingPermissions || savingModel || composer.sending || ['uncertain', 'deleting'].includes(task.status) || task.preparation || (!awaitingManual && files.draft.getSnapshot().blocked)) return;
+      if (savingPermissions || savingModel || composer.sending || ['uncertain', 'deleting'].includes(task.status) || task.preparation || (!awaitingManual && (files.draft.getSnapshot().blocked || browserResources.draft.getSnapshot().blocked))) return;
       if (isPlayground && canSend) { requestPlaygroundDownload(); return; }
       if (awaitingManual) {
         const chosenExecutor = manualOverride ?? fallbackManualExecutor;
@@ -419,15 +425,15 @@ export function createConversation(api: ConversationApi) {
         } catch (e) { reportError(e); }
         return;
       }
-      const submitted = reviewSubmission(reviewNotes.getSnapshot(), composer.text, skill?.id), attached = files.draft.getSnapshot().files;
-      const source = !composer.text.trim() && !skill && !attached.length && !submitted.notes.length && !submitted.instructions.trim() && feedbackCount ? 'feedback' : 'draft';
+      const submitted = reviewSubmission(reviewNotes.getSnapshot(), composer.text, skill?.id), attached = files.draft.getSnapshot().files, capturedResources = browserResources.draft.getSnapshot().resources, resourceInputs = browserResources.draft.toInputs();
+      const source = !composer.text.trim() && !skill && !attached.length && !capturedResources.length && !submitted.notes.length && !submitted.instructions.trim() && feedbackCount ? 'feedback' : 'draft';
       if (canSend) onInteract?.();
       reviewNotes.setBusy(true);
       try {
         let sentText = '';
-        if (await composer.submit(source, message => { sentText = message.text; return api('/tasks/' + task.id + '/messages', message); }, skill?.id, attached.map(file => file.id), submitted.notes.map(reviewNoteSummary), submitted.instructions)) {
+        if (await composer.submit(source, message => { sentText = message.text; return api('/tasks/' + task.id + '/messages', message); }, skill?.id, attached.map(file => file.id), submitted.notes.map(reviewNoteSummary), submitted.instructions, resourceInputs)) {
           if (source === 'draft' && sentText) composerHistory.record(sentText);
-          reviewNotes.clear(submitted); files.draft.clear(attached); shouldFollow.current = true;
+          reviewNotes.clear(submitted); files.draft.clear(attached); browserResources.draft.clear(capturedResources); shouldFollow.current = true;
           if (skill) setSkill(current => current === skill ? null : current);
           refresh();
         }
@@ -772,7 +778,7 @@ export function createConversation(api: ConversationApi) {
       </div></div>{canAnnotateChat && <ChatSelectionAction selection={chatSelection} host={historyRef.current} scroller={scroller.current} onAnnotate={annotateSelection}/>}{!following && <button className="jump-latest" onClick={latest}><Icon name="arrowDown" size={14}/>{t('Latest messages')}</button>}</div>
       <div className="composer-wrap">
         {connection}
-        <Composer reviewContent={awaitingManual ? undefined : <ReviewDraftCards task={task} feedbackCount={feedbackCount} onReveal={onRevealQuote} onRevealChat={revealChatTarget} onInteract={onInteract}/>} attachments={task.mode === 'review' || awaitingManual ? undefined : files.draft} upload={(file, signal) => { onInteract?.(); return uploadAttachment(task.projectId, file, signal); }} filesDisabled={sending || blocked || savingModel} imageHint={task.agent === 'antigravity' && files.files.some(file => file.mime.startsWith('image/'))} inputRef={input} label={awaitingManual ? t('Paste ChatGPT Pro’s reply') : t('Instructions for {agent}', { agent: agentName(task) })} value={draft} onChange={(value, fromHistory) => { composer.edit(value); if (value && !fromHistory) onInteract?.(); }} onSubmit={() => void submit()} history={awaitingManual ? undefined : () => composerHistory.entries(taskPrompts)} placeholder={awaitingManual ? t('Paste ChatGPT Pro’s reply here…') : task.mode === 'review' ? t('Ask for another review of this PDF version…') : active ? t('Queue instructions for the next turn…') : notes.notes.length || feedbackCount ? t('Add overall instructions (optional)') : t('Ask a question or request changes…')} skills={task.mode === 'review' || awaitingManual ? [] : skills.filter(skill => skill.output !== 'annotations')} skill={awaitingManual ? null : skill} onSkill={savingModel || awaitingManual ? undefined : value => { setSkill(value); if (value) onInteract?.(); }}
+        <Composer reviewContent={awaitingManual ? undefined : <ReviewDraftCards task={task} feedbackCount={feedbackCount} onReveal={onRevealQuote} onRevealChat={revealChatTarget} onInteract={onInteract}/>} attachments={task.mode === 'review' || awaitingManual ? undefined : files.draft} browserResources={task.mode === 'review' || awaitingManual ? undefined : browserResources.draft} upload={(file, signal) => { onInteract?.(); return uploadAttachment(task.projectId, file, signal); }} filesDisabled={sending || blocked || savingModel} imageHint={task.agent === 'antigravity' && (files.files.some(file => file.mime.startsWith('image/')) || browserResources.hasImages)} inputRef={input} label={awaitingManual ? t('Paste ChatGPT Pro’s reply') : t('Instructions for {agent}', { agent: agentName(task) })} value={draft} onChange={(value, fromHistory) => { composer.edit(value); if (value && !fromHistory) onInteract?.(); }} onSubmit={() => void submit()} history={awaitingManual ? undefined : () => composerHistory.entries(taskPrompts)} placeholder={awaitingManual ? t('Paste ChatGPT Pro’s reply here…') : task.mode === 'review' ? t('Ask for another review of this PDF version…') : active ? t('Queue instructions for the next turn…') : notes.notes.length || feedbackCount ? t('Add overall instructions (optional)') : t('Ask a question or request changes…')} skills={task.mode === 'review' || awaitingManual ? [] : skills.filter(skill => skill.output !== 'annotations')} skill={awaitingManual ? null : skill} onSkill={savingModel || awaitingManual ? undefined : value => { setSkill(value); if (value) onInteract?.(); }}
           footer={attach => <div className="composer-options">
             {task.mode !== 'review' && !awaitingManual && <SkillPicker onAttach={attach} skills={skills.filter(skill => skill.output !== 'annotations')} selected={skill} disabled={sending || blocked || savingModel} onPick={value => { setSkill(value); if (value) onInteract?.(); input.current?.focus(); }}/>}
             {awaitingManual ? (
@@ -795,7 +801,7 @@ export function createConversation(api: ConversationApi) {
                 }}
               />
             ) : (
-              <TaskModelPicker refreshUsage={refreshUsage} task={task} runtime={runtime} runtimes={runtimes} disabled={sending || blocked || savingPermissions || files.blocked || notes.busy} reconnecting={reconnecting} onReconnect={onReconnect} save={settings => { onInteract?.(); return api<Task>(`/tasks/${task.id}/model`, settings); }} onSaving={setSavingModel} refresh={refresh} reportError={reportError}
+              <TaskModelPicker refreshUsage={refreshUsage} task={task} runtime={runtime} runtimes={runtimes} disabled={sending || blocked || savingPermissions || files.blocked || browserResources.blocked || notes.busy} reconnecting={reconnecting} onReconnect={onReconnect} save={settings => { onInteract?.(); return api<Task>(`/tasks/${task.id}/model`, settings); }} onSaving={setSavingModel} refresh={refresh} reportError={reportError}
                 switchAgent={async settings => {
                   if (isPlayground) { requestPlaygroundDownload(); return; }
                   onInteract?.();
@@ -808,7 +814,7 @@ export function createConversation(api: ConversationApi) {
             {items.length > 0 && <button type="button" className={'icon-button chat-find-trigger' + (searchOpen ? ' active' : '')} aria-label={t('Find in chat')} aria-pressed={searchOpen} title={t('Find in chat')} onClick={() => searchOpen ? closeSearch() : openSearch()}><Icon name="search" size={14}/></button>}
             <ContextMeter usage={task.context}/>
             {active && <button type="button" className="send-button stop" aria-label={t('Pause task')} title={t('Pause {agent}', { agent: activeAgent })} disabled={pausing} aria-busy={pausing} onClick={pause}><Icon name="stop" size={18}/></button>}
-            {(!active || awaitingManual || draft.trim() || skill || files.entries.length || notes.notes.length || feedbackCount || sending) && <button aria-label={awaitingManual ? t('Send reply to local agent') : t('Send instructions')} title={t('Send (Enter) · New line (Shift+Enter)')} disabled={!canSend || (!awaitingManual && files.blocked) || sending || savingModel || savingPermissions || blocked || Boolean(task.preparation)} className="send-button" type="submit"><Icon name="arrowUp" size={18}/></button>}
+            {(!active || awaitingManual || draft.trim() || skill || files.entries.length || browserResources.entries.length || notes.notes.length || feedbackCount || sending) && <button aria-label={awaitingManual ? t('Send reply to local agent') : t('Send instructions')} title={t('Send (Enter) · New line (Shift+Enter)')} disabled={!canSend || (!awaitingManual && (files.blocked || browserResources.blocked)) || sending || savingModel || savingPermissions || blocked || Boolean(task.preparation)} className="send-button" type="submit"><Icon name="arrowUp" size={18}/></button>}
           </div>}/>
         {hint && <p className="composer-hint" role="status">{hint}</p>}
       </div>

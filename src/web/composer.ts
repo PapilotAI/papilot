@@ -1,11 +1,11 @@
-import type { NoteSummary, ReviewSummary } from '../shared.ts';
+import type { BrowserResourceInput, NoteSummary, ReviewSummary } from '../shared.ts';
 import { requestId } from './request-id.ts';
 export { reviewInstructions } from '../conversation.ts';
 export { sendsMessage } from '../../engine/src/web/send-key.ts';
 
 type DraftStorage = Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>;
 // Feedback sends the unsent review updates on their own; a skill runs with or without text.
-export type Message = { text: string; requestKey: string; feedback?: true; skill?: string; attachments?: string[]; notes?: NoteSummary[] };
+export type Message = { text: string; requestKey: string; feedback?: true; skill?: string; attachments?: string[]; browserResources?: BrowserResourceInput[]; notes?: NoteSummary[] };
 
 // The server counts undelivered feedback events, excluding those already queued.
 // Older summaries only report decision totals; a confirmed zero takes precedence.
@@ -46,18 +46,18 @@ export class ComposerDraft {
     this.changed();
   }
 
-  async submit(source: 'draft' | 'feedback', send: (message: Message) => Promise<unknown>, skill?: string, attachments: string[] = [], notes: NoteSummary[] = [], instructions = ''): Promise<boolean> {
+  async submit(source: 'draft' | 'feedback', send: (message: Message) => Promise<unknown>, skill?: string, attachments: string[] = [], notes: NoteSummary[] = [], instructions = '', browserResources: BrowserResourceInput[] = []): Promise<boolean> {
     const draftText = this.text;
     const text = source === 'draft' ? [draftText.trim(), instructions.trim()].filter(Boolean).join('\n\n') : '';
-    if (this.sending || (source === 'draft' && !text.trim() && !skill && !attachments.length && !notes.length)) return false;
+    if (this.sending || (source === 'draft' && !text.trim() && !skill && !attachments.length && !browserResources.length && !notes.length)) return false;
     const requestStorage = this.key + (source === 'draft' ? ':request' : ':feedback-request');
-    this.requestKeys[source] = requestId(this.storage, requestStorage, JSON.stringify([text.trim(), skill || '', attachments, notes]), this.newId);
+    this.requestKeys[source] = requestId(this.storage, requestStorage, JSON.stringify([text.trim(), skill || '', attachments, notes, ...(browserResources.length ? [browserResources.map(r => r.id)] : [])]), this.newId);
     this.sending = true; this.sendingSource = source;
     this.changed();
     const revision = this.revision;
     const requestKey = this.requestKeys[source], savedRequest = this.storage.getItem(requestStorage);
     try {
-      await send({ text: text.trim(), requestKey, ...(source === 'feedback' ? { feedback: true as const } : {}), ...(notes.length ? { notes } : {}), ...(skill ? { skill } : {}), ...(source === 'draft' && attachments.length ? { attachments } : {}) });
+      await send({ text: text.trim(), requestKey, ...(source === 'feedback' ? { feedback: true as const } : {}), ...(notes.length ? { notes } : {}), ...(skill ? { skill } : {}), ...(source === 'draft' && attachments.length ? { attachments } : {}), ...(source === 'draft' && browserResources.length ? { browserResources } : {}) });
       if (this.storage.getItem(requestStorage) === savedRequest) this.storage.removeItem(requestStorage);
       if (source === 'draft' && this.revision === revision) {
         // A task can be reopened while its previous request is still pending.

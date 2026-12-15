@@ -2,7 +2,13 @@ import './browser-panel.css';
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type FormEvent, type KeyboardEvent as ReactKeyboardEvent } from 'react';
 import { Icon } from './icons.tsx';
 import { t } from './i18n.ts';
-import { buildPaperClipDraft, buildRebuttalDraft, classifyBrowserUrl } from './browser-workflows.ts';
+import {
+  buildElementResource,
+  buildPaperResource,
+  buildRebuttalResource,
+  classifyBrowserUrl,
+  type BrowserResourceCapture,
+} from './browser-workflows.ts';
 import type { BrowserDownloadRecord, BrowserTabAction, BrowserTabState } from '../../desktop/browser/types.ts';
 import type { BrowserActivityKey, BrowserControlTabState, BrowserPendingDialog } from '../../desktop/browser/protocol.ts';
 
@@ -58,7 +64,7 @@ function activityLabel(activity: BrowserActivityKey | undefined): string {
   }
 }
 
-type ToolbarControlId = 'back' | 'forward' | 'reload' | 'send' | 'new';
+type ToolbarControlId = 'back' | 'forward' | 'reload' | 'pick' | 'send' | 'new';
 
 function cleanIpcError(error: unknown): string {
   const raw = error instanceof Error ? error.message : String(error);
@@ -88,7 +94,8 @@ export function BrowserTabView({
   onShowDownload,
   onDismissDownload,
   onOpenLibrary,
-  onDraftTask,
+  onAttachResource,
+  pickerTrigger = 0,
 }: {
   projectId: string;
   tab: BrowserTabState;
@@ -104,7 +111,8 @@ export function BrowserTabView({
   onShowDownload?: (download: BrowserDownloadRecord) => void;
   onDismissDownload?: (downloadId: string) => void;
   onOpenLibrary?: () => void;
-  onDraftTask?: (text: string) => void;
+  onAttachResource?: (capture: BrowserResourceCapture) => void;
+  pickerTrigger?: number;
 }) {
   const api = window.papilotDesktop?.browser;
   const addressId = useId();
@@ -113,6 +121,7 @@ export function BrowserTabView({
   const [editingAddress, setEditingAddress] = useState(false);
   const [navError, setNavError] = useState('');
   const [clipping, setClipping] = useState(false);
+  const [picking, setPicking] = useState(false);
   const [clipNotice, setClipNotice] = useState<{ kind: 'info' | 'error'; message: string } | null>(null);
   const [focusedControl, setFocusedControl] = useState<ToolbarControlId>('back');
   const [poppedOut, setPoppedOut] = useState(false);
@@ -124,6 +133,8 @@ export function BrowserTabView({
   const lastLayoutKey = useRef('');
   const syncRaf = useRef<number | null>(null);
   const clipSeqRef = useRef(0);
+  const pickSeqRef = useRef(0);
+  const handledPickerTriggerRef = useRef(pickerTrigger);
 
   useEffect(() => {
     if (!editingAddress) setAddress(tab.url);
@@ -131,12 +142,16 @@ export function BrowserTabView({
 
   useEffect(() => {
     clipSeqRef.current += 1;
+    pickSeqRef.current += 1;
     setClipping(false);
+    setPicking(false);
     setClipNotice(null);
     return () => {
       clipSeqRef.current += 1;
+      pickSeqRef.current += 1;
+      void api?.cancelPicker?.(projectId, tab.tabId);
     };
-  }, [projectId, tab.tabId, tab.url]);
+  }, [api, projectId, tab.tabId, tab.url]);
 
   useEffect(() => {
     setPromptValue(activeDialog?.defaultValue ?? '');
@@ -239,8 +254,6 @@ export function BrowserTabView({
     void api.action(projectId, tab.tabId, action);
   };
 
-  if (!api) return null;
-
   const canGoBack = Boolean(tab.canGoBack);
   const canGoForward = Boolean(tab.canGoForward);
   const loading = Boolean(tab.loading);
@@ -249,12 +262,77 @@ export function BrowserTabView({
   const controlDetail = activityLabel(control?.activity);
   const pageCategory = classifyBrowserUrl(tab.url);
   const isReviewPage = pageCategory === 'review';
-  const showSendAction = Boolean(onDraftTask && pageCategory && api.academicSnapshot);
+  const showPickAction = Boolean(onAttachResource && pageCategory && api?.pickElement);
+  const showSendAction = Boolean(onAttachResource && pageCategory && api?.academicSnapshot);
   const actionDisabled = loading || clipping;
-  const controlOrder: ToolbarControlId[] = showSendAction
-    ? ['back', 'forward', 'reload', 'send', 'new']
-    : ['back', 'forward', 'reload', 'new'];
+  const controlOrder: ToolbarControlId[] = [
+    'back',
+    'forward',
+    'reload',
+    ...(showPickAction ? ['pick' as const] : []),
+    ...(showSendAction ? ['send' as const] : []),
+    'new',
+  ];
   const activeControl: ToolbarControlId = controlOrder.includes(focusedControl) ? focusedControl : 'back';
+
+  const cancelPicker = useCallback(() => {
+    pickSeqRef.current += 1;
+    setPicking(false);
+    void api?.cancelPicker?.(projectId, tab.tabId);
+  }, [api, projectId, tab.tabId]);
+
+  const startPicker = useCallback(async (options?: { allowWhileLoading?: boolean }) => {
+    if (picking) {
+      cancelPicker();
+      return;
+    }
+    if (!api?.pickElement || !onAttachResource || !pageCategory || clipping) return;
+    if (loading && !options?.allowWhileLoading) return;
+    const seq = ++pickSeqRef.current;
+    setPicking(true);
+    setClipNotice(null);
+    try {
+      const result = await api.pickElement(projectId, tab.tabId);
+      if (pickSeqRef.current !== seq) return;
+      if (result?.status === 'picked' && result.capture) {
+        onAttachResource(buildElementResource(result.capture));
+      }
+    } catch (error) {
+      if (pickSeqRef.current !== seq) return;
+      setClipNotice({ kind: 'error', message: userFacingSnapshotError(error) });
+    } finally {
+      if (pickSeqRef.current === seq) setPicking(false);
+    }
+  }, [api, cancelPicker, clipping, loading, onAttachResource, pageCategory, picking, projectId, tab.tabId]);
+
+  // Cancel any active picker if this tab becomes hidden or popped out.
+  useEffect(() => {
+    if (picking && (!visible || poppedOut)) {
+      cancelPicker();
+    }
+  }, [cancelPicker, picking, poppedOut, visible]);
+
+  // Allow Esc to cancel picker even when focus stayed on the Papilot toolbar.
+  useEffect(() => {
+    if (!picking) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        cancelPicker();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown, true);
+    return () => window.removeEventListener('keydown', onKeyDown, true);
+  }, [cancelPicker, picking]);
+
+  useEffect(() => {
+    if (pickerTrigger > handledPickerTriggerRef.current) {
+      handledPickerTriggerRef.current = pickerTrigger;
+      if (!picking) void startPicker({ allowWhileLoading: true });
+    }
+  }, [pickerTrigger, picking, startPicker]);
+
+  if (!api) return null;
 
   const handleToolbarKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
     const entries = controlOrder
@@ -276,7 +354,12 @@ export function BrowserTabView({
   };
 
   const handleSendToPaper = async () => {
-    if (!api?.academicSnapshot || !onDraftTask || !pageCategory || actionDisabled) return;
+    if (!api?.academicSnapshot || !onAttachResource || !pageCategory || actionDisabled) return;
+    if (picking) {
+      pickSeqRef.current += 1;
+      setPicking(false);
+      void api.cancelPicker?.(projectId, tab.tabId);
+    }
     const seq = ++clipSeqRef.current;
     setClipping(true);
     setClipNotice(null);
@@ -298,15 +381,16 @@ export function BrowserTabView({
         return;
       }
       const hasReviews = Boolean(snapshot.reviews && snapshot.reviews.length > 0);
+      const ctx = { tabId: tab.tabId, favicon: tab.favicon, url: tab.url };
       if (hasReviews && (isReviewPage || snapshot.site === 'hotcrp')) {
-        onDraftTask(buildRebuttalDraft(snapshot));
+        onAttachResource(buildRebuttalResource(snapshot, ctx));
         return;
       }
-      onDraftTask(buildPaperClipDraft(snapshot));
+      onAttachResource(buildPaperResource(snapshot, ctx));
       if (isReviewPage) {
         setClipNotice({
           kind: 'info',
-          message: t('No reviews found on this page — sent paper details to New task.'),
+          message: t('No reviews found on this page — sent paper details as a browser resource.'),
         });
       }
     } catch (error) {
@@ -388,13 +472,33 @@ export function BrowserTabView({
           />
         </form>
 
+        {showPickAction && (
+          <button
+            ref={el => { navRefs.current.pick = el; }}
+            type="button"
+            className={'browser-action-btn' + (picking ? ' is-active' : '')}
+            aria-label={picking ? t('Cancel element picker') : t('Pick element or region')}
+            title={picking ? t('Cancel element picker (Esc)') : t('Pick a figure, card, or region on the page')}
+            aria-pressed={picking}
+            aria-disabled={(!picking && actionDisabled) || undefined}
+            tabIndex={activeControl === 'pick' ? 0 : -1}
+            onFocus={() => setFocusedControl('pick')}
+            onClick={() => void startPicker()}
+          >
+            <Icon name="region" size={14}/>
+            <span className="browser-action-label">
+              {picking ? t('Picking…') : t('Pick element')}
+            </span>
+          </button>
+        )}
+
         {showSendAction && (
           <button
             ref={el => { navRefs.current.send = el; }}
             type="button"
             className="browser-action-btn"
             aria-label={isReviewPage ? t('Import reviews') : t('Send to paper')}
-            title={isReviewPage ? t('Import reviews into a new rebuttal task') : t('Send paper details to a new task')}
+            title={isReviewPage ? t('Import reviews as a browser resource') : t('Add this page as a browser resource')}
             aria-disabled={actionDisabled || undefined}
             aria-busy={clipping || undefined}
             tabIndex={activeControl === 'send' ? 0 : -1}
@@ -421,6 +525,23 @@ export function BrowserTabView({
           <Icon name="plus" size={15}/>
         </button>
       </div>
+
+      {picking && (
+        <div className="browser-banner browser-banner-picker" role="status">
+          <Icon name="region" size={14}/>
+          <span className="browser-banner-text">
+            <strong>{t('Select a figure, element, or drag a region')}</strong>
+            <span className="browser-banner-detail">{t('↑ parent · Esc cancel')}</span>
+          </span>
+          <button
+            type="button"
+            className="button ghost compact browser-banner-btn"
+            onClick={() => cancelPicker()}
+          >
+            {t('Cancel')}
+          </button>
+        </div>
+      )}
 
       {clipNotice && (
         <div

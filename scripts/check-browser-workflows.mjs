@@ -171,6 +171,38 @@ function installDesktopBrowserMock(page) {
         async respondDialog() { return true; },
         async showDownload() { return true; },
         async readDownload() { return null; },
+        async pickElement(_projectId, tabId) {
+          // Minimal valid 1x1 blue PNG for deterministic thumbnail & dialog preview testing.
+          const pngBase64 = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkWPjfDwAEfQHzbpFsPDAAAAAElFTkSuQmCC';
+          const bin = atob(pngBase64);
+          const pngData = new Uint8Array(bin.length);
+          for (let i = 0; i < bin.length; i++) pngData[i] = bin.charCodeAt(i);
+          return {
+            status: 'picked',
+            capture: {
+              kind: 'figure',
+              title: 'Figure 3: Multi-scale sparse attention overview',
+              url: 'https://arxiv.org/abs/2401.12345',
+              host: 'arxiv.org',
+              site: 'arxiv',
+              tabId,
+              badge: 'Figure',
+              subtitle: 'arxiv.org · 640×380 · arXiv:2401.12345',
+              excerpt: 'Comparison of hierarchical sparse attention routing across sequence lengths.',
+              content: 'Source page: Fast Attention\n\nCaption: Figure 3: Multi-scale sparse attention overview',
+              pngData,
+              imageWidth: 640,
+              imageHeight: 380,
+              meta: {
+                arxiv: '2401.12345',
+                tagName: 'figure',
+                caption: 'Figure 3: Multi-scale sparse attention overview',
+                dimensions: { width: 640, height: 380 },
+              },
+            },
+          };
+        },
+        async cancelPicker() {},
         async academicSnapshot(_projectId, tabId) {
           if (tabId === 'tab-openreview') {
             return {
@@ -231,11 +263,27 @@ function installDesktopBrowserMock(page) {
 
 try {
   const context = await browser.newContext({ locale: 'en-US', viewport: { width: 1360, height: 840 } });
+  const uploadedAttachments = [];
   await context.route('**/api/**', route => {
-    const url = new URL(route.request().url());
+    const request = route.request();
+    const url = new URL(request.url());
     if (url.pathname === '/api/runtime/requirements') return route.fulfill({ json: readyRequirements });
     if (url.pathname === '/api/state') return route.fulfill({ json: state() });
     if (url.pathname === '/api/projects/paper/library') return route.fulfill({ json: report });
+    if (url.pathname === '/api/projects/paper/attachments' && request.method() === 'POST') {
+      const name = decodeURIComponent(request.headers()['x-papilot-filename'] || 'capture.png');
+      const body = request.postDataBuffer() || Buffer.alloc(0);
+      const id = `00000000-0000-4000-8000-${String(uploadedAttachments.length + 1).padStart(12, '0')}`;
+      const isPng = body.subarray(0, 4).equals(Buffer.from([137, 80, 78, 71]));
+      uploadedAttachments.push({ id, name, body, mime: isPng ? 'image/png' : 'application/octet-stream' });
+      return route.fulfill({ json: { id, projectId: 'paper', name, size: body.byteLength, mime: isPng ? 'image/png' : 'application/octet-stream' } });
+    }
+    if (url.pathname.startsWith('/api/projects/paper/attachments/') && request.method() === 'GET') {
+      const id = url.pathname.split('/').at(-1);
+      const found = uploadedAttachments.find(item => item.id === id);
+      if (found) return route.fulfill({ contentType: found.mime, body: found.body });
+      return route.fulfill({ status: 404 });
+    }
     if (url.pathname === '/api/updates') return route.fulfill({ json: { currentVersion: '0.16.0', latestVersion: '0.16.0', phase: 'idle' } });
     if (url.pathname === '/api/events') return route.fulfill({ contentType: 'text/event-stream', body: ': fixture\n\n' });
     if (url.pathname.endsWith('/skills')) return route.fulfill({ json: { skills: [] } });
@@ -253,18 +301,18 @@ try {
   await page.getByRole('tab', { name: /Sparse MoE Routing/ }).click();
   const importBtn = page.locator('.browser-action-btn', { hasText: 'Import reviews' });
   await importBtn.waitFor();
-  // Default ~335px panel collapses label via @container (min-width: 440px)
+  // Default ~335px panel collapses labels via @container (min-width: 520px)
   assert.equal(await importBtn.locator('.browser-action-label').isVisible(), false);
   await page.screenshot({ path: 'test-results/browser-workflows-openreview-light.png', animations: 'disabled' });
 
-  // Widen panel via its accessible separator and switch to dark mode to verify labeled button + dark contrast
+  // Widen panel via its accessible separator and switch to dark mode to verify labeled buttons + dark contrast
   await page.emulateMedia({ colorScheme: 'dark' });
   const resizer = page.getByRole('separator', { name: 'Resize side panels' });
   const box = await resizer.boundingBox();
   assert.ok(box, 'Side panel resizer should be visible');
   await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
   await page.mouse.down();
-  await page.mouse.move(box.x - 240, box.y + box.height / 2, { steps: 6 });
+  await page.mouse.move(box.x - 260, box.y + box.height / 2, { steps: 6 });
   await page.mouse.up();
   assert.equal(await importBtn.locator('.browser-action-label').isVisible(), true);
   await page.screenshot({ path: 'test-results/browser-workflows-openreview-dark.png', animations: 'disabled' });
@@ -273,26 +321,55 @@ try {
   await importBtn.click();
   const composer = page.locator('.composer textarea').first();
   await composer.waitFor();
+  const reviewsCard = page.locator('.composer-browser-resources .browser-resource-card[data-browser-resource="reviews"]');
+  await reviewsCard.waitFor();
+  assert.match(await reviewsCard.textContent() || '', /Sparse MoE Routing/);
+  assert.match(await reviewsCard.textContent() || '', /OpenReview · 1 review/);
+  // Must NOT create generic .md file chips or raw XML in the textarea!
+  assert.equal(await page.locator('.composer-attachments .attachment').count(), 0);
   const rebuttalText = await composer.inputValue();
-  assert.match(rebuttalText, /<browser-capture type="peer-reviews" untrusted="true">/);
-  assert.match(rebuttalText, /Reviewer_X9k2/);
-  assert.match(rebuttalText, /Missing 70B scale ablation\./);
-  await composer.fill('');
+  assert.match(rebuttalText, /Address these peer reviews/);
+  assert.doesNotMatch(rebuttalText, /<browser-capture/);
+  assert.equal(uploadedAttachments.length, 0);
 
-  // 2. arXiv tab -> "Send to paper" button & grounded reference clip with BibTeX
+  // 2. arXiv tab -> "Pick element" captures a first-class Figure Browser Resource with visual PNG thumbnail
+  await page.getByRole('tab', { name: /Fast Attention/ }).click();
+  const pickBtn = page.locator('.browser-action-btn', { hasText: 'Pick element' });
+  await pickBtn.waitFor();
+  await pickBtn.click();
+  const figureCard = page.locator('.composer-browser-resources .browser-resource-card[data-browser-resource="figure"]');
+  await figureCard.waitFor();
+  assert.match(await figureCard.textContent() || '', /Figure 3: Multi-scale sparse attention overview/);
+  assert.equal(uploadedAttachments.length, 1);
+  assert.equal(uploadedAttachments[0].mime, 'image/png');
+  assert.equal(await figureCard.locator('.browser-resource-thumb.is-visual img').count(), 1);
+
+  // 3. arXiv tab -> "Send to paper" adds a Paper Browser Resource card without overwriting existing draft text
   await page.getByRole('tab', { name: /Fast Attention/ }).click();
   const sendBtn = page.locator('.browser-action-btn', { hasText: 'Send to paper' });
   await sendBtn.waitFor();
   await sendBtn.click();
-  const clipText = await composer.inputValue();
-  assert.match(clipText, /<browser-capture type="reference" untrusted="true">/);
-  assert.match(clipText, /Fast Attention/);
-  assert.match(clipText, /@article\{lovelace2024fast/);
-  await composer.fill('');
+  const paperCard = page.locator('.composer-browser-resources .browser-resource-card[data-browser-resource="paper"]');
+  await paperCard.waitFor();
+  assert.match(await paperCard.textContent() || '', /Fast Attention/);
+  assert.equal(await composer.inputValue(), rebuttalText);
+  assert.equal(await page.locator('.composer-attachments .attachment').count(), 0);
+  await page.screenshot({ path: 'test-results/browser-workflows-resources.png', animations: 'disabled' });
 
-  // 3. Blocked page -> localized user-facing error banner (no agent-directed copy leaked)
+  // 4. Clicking the Figure Browser Resource opens the native light-dismiss preview dialog, and "Open in browser" jumps back to its tab
+  await figureCard.locator('.browser-resource-main').click();
+  const previewDialog = page.locator('dialog.browser-resource-dialog[open]');
+  await previewDialog.waitFor();
+  assert.match(await previewDialog.textContent() || '', /Figure 3: Multi-scale sparse attention overview/);
+  assert.match(await previewDialog.textContent() || '', /arXiv:2401\.12345/);
+  await page.screenshot({ path: 'test-results/browser-workflows-resource-dialog.png', animations: 'disabled' });
+  await previewDialog.getByRole('button', { name: 'Open in browser' }).click();
+  await page.locator('.browser-address').waitFor();
+  assert.equal(await page.locator('.browser-address').inputValue(), 'https://arxiv.org/abs/2401.12345');
+
+  // 5. Blocked page -> localized user-facing error banner (no agent-directed copy leaked)
   await page.getByRole('tab', { name: /ACM Digital Library/ }).click();
-  await page.locator('.browser-action-btn').click();
+  await page.locator('.browser-action-btn', { hasText: 'Send to paper' }).click();
   const blockedAlert = page.locator('.browser-panel .browser-error[role="alert"]');
   await blockedAlert.waitFor();
   const blockedText = await blockedAlert.textContent();
@@ -300,16 +377,20 @@ try {
   assert.doesNotMatch(blockedText || '', /Ask the author/);
   await page.screenshot({ path: 'test-results/browser-workflows-blocked-error.png', animations: 'disabled' });
 
-  // 4. Blocking dialog error -> localized user-facing dialog message (no raw dialog_get leaked)
+  // 6. Blocking dialog error -> localized user-facing dialog message (no raw dialog_get leaked)
   await page.getByRole('tab', { name: /IEEE Xplore/ }).click();
-  await page.locator('.browser-action-btn').click();
+  await page.locator('.browser-action-btn', { hasText: 'Send to paper' }).click();
   const dialogAlert = page.locator('.browser-panel .browser-error[role="alert"]');
   await dialogAlert.waitFor();
   const dialogText = await dialogAlert.textContent();
   assert.match(dialogText || '', /Respond to the open page dialog first\./);
   assert.doesNotMatch(dialogText || '', /dialog_get/);
 
-  // 5. Library native Desktop (browserBridge: true) shows "Find 1 PDF via Built-in Browser…"
+  // Clear New task draft before testing Library PDF search draft
+  await page.getByRole('tab', { name: 'New task' }).click();
+  await composer.fill('');
+
+  // 7. Library native Desktop (browserBridge: true) shows "Find 1 PDF via Built-in Browser…"
   await page.locator('.sidebar .library-link').click();
   await page.locator('.library-panel').getByRole('button', { name: 'More library actions', exact: true }).click();
   const findInBrowserItem = page.getByRole('menuitem', { name: 'Find 1 PDF via Built-in Browser…' });

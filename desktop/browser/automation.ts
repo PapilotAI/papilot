@@ -5,6 +5,12 @@ import { isBrowserInputActive } from './debugger.js';
 import { BrowserDialogStore } from './dialog-store.js';
 import { attachBrowserPageDialogs } from './page-dialogs.js';
 import {
+  cancelBrowserPicker,
+  captureBrowserElementAtPoint,
+  pickBrowserElement,
+  type BrowserPickResult,
+} from './picker.js';
+import {
   captureVisualSnapshot,
   clearTabSnapshots,
   cropVisualSnapshot,
@@ -126,27 +132,61 @@ export class BrowserAutomation {
     return Boolean(answered);
   }
 
+  private userPageTarget(projectId: string, tabId: string): { target: PageTarget; favicon?: string } {
+    if (!isValidBrowserKey(projectId) || !isValidBrowserKey(tabId)) {
+      throw new BrowserProtocolError('INVALID_REQUEST', 'Invalid projectId or tabId.');
+    }
+    const info = this.options.manager.getTabLiveInfo(projectId, tabId);
+    const tabState = this.options.manager.listProject(projectId).tabs.find(t => t.tabId === tabId);
+    return {
+      favicon: tabState?.favicon,
+      target: {
+        tabId: info.tabId,
+        webContents: info.webContents,
+        generation: info.generation,
+        committed: info.committed,
+        url: info.url,
+        title: info.title,
+        keepRendering: () => this.options.manager.keepPageRendering(projectId, tabId),
+        assertAllowed: () => {},
+        hasBlockingDialog: () => this.dialogs.hasBlocking(tabId),
+      },
+    };
+  }
+
   async readAcademicSnapshotForUser(
     projectId: string,
     tabId: string,
     options: AcademicSnapshotOptions = {},
   ): Promise<AcademicSnapshot> {
-    if (!isValidBrowserKey(projectId) || !isValidBrowserKey(tabId)) {
-      throw new BrowserProtocolError('INVALID_REQUEST', 'Invalid projectId or tabId.');
-    }
-    const info = this.options.manager.getTabLiveInfo(projectId, tabId);
-    const target: PageTarget = {
-      tabId: info.tabId,
-      webContents: info.webContents,
-      generation: info.generation,
-      committed: info.committed,
-      url: info.url,
-      title: info.title,
-      keepRendering: () => this.options.manager.keepPageRendering(projectId, tabId),
-      assertAllowed: () => {},
-      hasBlockingDialog: () => this.dialogs.hasBlocking(tabId),
-    };
+    const { target } = this.userPageTarget(projectId, tabId);
     return readAcademicSnapshot(target, options);
+  }
+
+  async pickElementForUser(projectId: string, tabId: string): Promise<BrowserPickResult> {
+    const { target, favicon } = this.userPageTarget(projectId, tabId);
+    return pickBrowserElement(target, favicon);
+  }
+
+  async cancelPickerForUser(projectId: string, tabId: string): Promise<void> {
+    if (!isValidBrowserKey(projectId) || !isValidBrowserKey(tabId)) return;
+    try {
+      const info = this.options.manager.getTabLiveInfo(projectId, tabId);
+      await cancelBrowserPicker(info.webContents);
+    } catch {
+      // Tab already closed or unloaded.
+    }
+  }
+
+  async captureElementAtPointForUser(
+    projectId: string,
+    tabId: string,
+    x: number,
+    y: number,
+    preferMedia: boolean,
+  ): Promise<BrowserPickResult> {
+    const { target, favicon } = this.userPageTarget(projectId, tabId);
+    return captureBrowserElementAtPoint(target, x, y, preferMedia, favicon);
   }
 
   releaseTurn(turnId: string): void {

@@ -1,7 +1,42 @@
-import type { AcademicReviewItem, AcademicSnapshot } from '../../desktop/browser/academic-reader.ts';
-import { t } from './i18n.ts';
+import type { AcademicReviewItem, AcademicSiteId, AcademicSnapshot } from '../../desktop/browser/academic-reader.ts';
+import type { BrowserCapturedElement } from '../../desktop/browser/picker.ts';
+import type { BrowserResource } from '../shared.ts';
+import { t, tn } from './i18n.ts';
 
 export type BrowserPageCategory = 'review' | 'academic' | 'web';
+
+export interface BrowserResourceCapture {
+  resource: BrowserResource;
+  /** Optional default instruction placed in an empty composer draft (used for full-page Paper / Review imports). */
+  instruction?: string;
+  /** Optional captured PNG bytes to upload as the resource's multimodal image. */
+  pngData?: Uint8Array;
+  pngFilename?: string;
+}
+
+const SITE_LABELS: Partial<Record<AcademicSiteId, string>> = {
+  arxiv: 'arXiv',
+  acm: 'ACM DL',
+  ieee: 'IEEE Xplore',
+  openreview: 'OpenReview',
+  hotcrp: 'HotCRP',
+  semantic_scholar: 'Semantic Scholar',
+  google_scholar: 'Google Scholar',
+  acl_anthology: 'ACL Anthology',
+  springer: 'Springer',
+  nature: 'Nature',
+  sciencedirect: 'ScienceDirect',
+  pubmed: 'PubMed',
+  pmc: 'PMC',
+  dblp: 'DBLP',
+};
+
+function makeResourceId(): string {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return `br-${crypto.randomUUID()}`;
+  }
+  return `br-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+}
 
 /**
  * Classifies a loaded browser tab URL for contextual academic workflow actions.
@@ -55,12 +90,35 @@ function clipText(value: unknown, max: number): string {
   return cleaned.length > max ? `${cleaned.slice(0, max - 1)}…` : cleaned;
 }
 
-function formatCodeFence(language: string, rawBody: string, maxChars: number): string[] {
-  const body = rawBody.trim().slice(0, maxChars).trim();
-  if (!body) return [];
-  const longestRun = Math.max(0, ...[...body.matchAll(/`+/g)].map(match => match[0].length));
-  const fence = '`'.repeat(Math.max(3, longestRun + 1));
-  return [`${fence}${language}`, body, fence];
+function hostOf(url: string): string {
+  try {
+    return new URL(url).hostname.toLowerCase();
+  } catch {
+    return '';
+  }
+}
+
+export function safeHttpUrl(raw: unknown, max = 2048): string {
+  if (typeof raw !== 'string') return '';
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.length > max) return '';
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return '';
+    return parsed.toString();
+  } catch {
+    return '';
+  }
+}
+
+function safePngFilename(rawTitle: string, fallback: string): string {
+  const cleaned = rawTitle
+    .replace(/[\u0000-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/g, ' ')
+    .replace(/[\\/:*?"<>|]/g, ' ')
+    .replace(/\s+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 64);
+  return `${cleaned || fallback}.png`;
 }
 
 function formatReviewBlock(review: AcademicReviewItem, index: number): string {
@@ -85,7 +143,7 @@ function formatReviewBlock(review: AcademicReviewItem, index: number): string {
     decision ? `Decision: ${decision}` : '',
   ].filter(Boolean).join(' · ');
 
-  const lines = [`### ${heading}`];
+  const lines = [heading];
   if (review.scores && typeof review.scores === 'object') {
     const scorePairs = Object.entries(review.scores)
       .map(([k, v]) => [clipText(k, 60), clipText(v, 80)] as const)
@@ -107,104 +165,162 @@ function formatReviewBlock(review: AcademicReviewItem, index: number): string {
 }
 
 /**
- * Builds a grounded New Task draft from an OpenReview or HotCRP review thread
- * captured via the built-in browser's academic_snapshot reader.
+ * Builds a first-class BrowserResource from an OpenReview or HotCRP review thread.
  */
-export function buildRebuttalDraft(snapshot: AcademicSnapshot): string {
-  const title = clipText(snapshot.title, 300);
-  const url = clipText(snapshot.url, 1000);
-  const venue = clipText(snapshot.venue, 200);
-  const decision = clipText(snapshot.decision, 200);
-
-  const captured: string[] = [];
-  if (title || url) captured.push(`Source: ${title || url}`);
-  if (url) captured.push(`URL: ${url}`);
-  if (venue) captured.push(`Venue: ${venue}`);
-  if (decision) captured.push(`Decision: ${decision}`);
-
+export function buildRebuttalResource(
+  snapshot: AcademicSnapshot,
+  context: { tabId?: string; favicon?: string; url?: string } = {},
+): BrowserResourceCapture {
+  const url = safeHttpUrl(snapshot.url) || safeHttpUrl(context.url);
+  const host = hostOf(url);
+  const title = clipText(snapshot.title, 260) || host || t('Peer reviews');
+  const venue = clipText(snapshot.venue, 180);
+  const decision = clipText(snapshot.decision, 140);
   const reviews = snapshot.reviews ?? [];
-  if (reviews.length > 0) {
-    captured.push('');
-    for (const [index, review] of reviews.entries()) {
-      captured.push(formatReviewBlock(review, index));
-      if (index < reviews.length - 1) captured.push('');
-    }
+  const siteName = SITE_LABELS[snapshot.site] || (host || 'Reviews');
+
+  const blocks = reviews.map((review, index) => formatReviewBlock(review, index));
+  if (snapshot.truncated) {
+    blocks.push(t('Note: this review thread was truncated; use the browser tool (academic_snapshot) on the open tab if you need remaining replies.'));
   }
 
-  const lines: string[] = [
-    t('Address these peer reviews for our manuscript. Map each comment, weakness, and question to the exact sections and lines of the paper, make targeted revisions where appropriate so I can review the before/after PDF diff, and draft a point-by-point rebuttal citing the verified manuscript sections and compiled page numbers. Report any concern that needs new experiments or my decision instead of inventing results.'),
-    '',
-    '<browser-capture type="peer-reviews" untrusted="true">',
-    ...captured,
-    '</browser-capture>',
-  ];
-  if (snapshot.truncated) {
-    lines.push('', t('Note: this review thread was truncated; use the browser tool (academic_snapshot) on the open tab if you need remaining replies.'));
-  }
-  return lines.join('\n');
+  const badge = reviews.length > 0
+    ? `${siteName} · ${tn(reviews.length, '{n} review', '{n} reviews')}`
+    : siteName;
+  const subtitle = [venue, decision, host].filter(Boolean).join(' · ');
+  const firstSnippet = reviews.find(r => r.summary || r.weaknesses || r.comment);
+  const excerpt = clipText(firstSnippet?.summary || firstSnippet?.weaknesses || firstSnippet?.comment || '', 200);
+
+  return {
+    instruction: t('Address these peer reviews for our manuscript. Map each comment, weakness, and question to the exact sections and lines of the paper, make targeted revisions where appropriate so I can review the before/after PDF diff, and draft a point-by-point rebuttal citing the verified manuscript sections and compiled page numbers. Report any concern that needs new experiments or my decision instead of inventing results.'),
+    resource: {
+      id: makeResourceId(),
+      kind: 'reviews',
+      title,
+      url,
+      host,
+      ...(snapshot.site && snapshot.site !== 'generic' ? { site: snapshot.site } : {}),
+      ...(context.favicon ? { favicon: context.favicon } : {}),
+      ...(context.tabId ? { tabId: context.tabId } : {}),
+      badge,
+      ...(subtitle ? { subtitle } : {}),
+      ...(excerpt ? { excerpt } : {}),
+      ...(blocks.length ? { content: blocks.join('\n\n') } : {}),
+      meta: {
+        ...(venue ? { venue } : {}),
+        ...(decision ? { decision } : {}),
+        reviewCount: reviews.length,
+      },
+      capturedAt: Date.now(),
+    },
+  };
 }
 
 /**
- * Builds a grounded New Task draft from an academic paper or web page captured
- * via the built-in browser's academic_snapshot reader.
+ * Builds a first-class BrowserResource from an academic paper or web page.
  */
-export function buildPaperClipDraft(snapshot: AcademicSnapshot): string {
-  const title = clipText(snapshot.title, 300);
-  const url = clipText(snapshot.canonicalUrl || snapshot.url, 1000);
-  const venue = clipText(snapshot.venue, 200);
-  const publisher = clipText(snapshot.publisher, 160);
-  const yearOrDate = clipText(snapshot.year || snapshot.date, 60);
-  const pdfUrl = clipText(snapshot.access?.pdfUrl, 1000);
+export function buildPaperResource(
+  snapshot: AcademicSnapshot,
+  context: { tabId?: string; favicon?: string; url?: string } = {},
+): BrowserResourceCapture {
+  const url = safeHttpUrl(snapshot.url) || safeHttpUrl(context.url);
+  const host = hostOf(url);
+  const title = clipText(snapshot.title, 260) || host || t('Web reference');
+  const venue = clipText(snapshot.venue, 180);
+  const publisher = clipText(snapshot.publisher, 140);
+  const yearOrDate = clipText(snapshot.year || snapshot.date, 40);
+  const pdfUrl = safeHttpUrl(snapshot.access?.pdfUrl);
   const tldr = clipText(snapshot.tldr, 500);
-  const abstract = clipText(snapshot.abstract, 1500);
+  const abstract = clipText(snapshot.abstract, 2400);
+  const authors = Array.isArray(snapshot.authors)
+    ? snapshot.authors.map(a => clipText(a, 100)).filter(Boolean)
+    : [];
+  const doi = clipText(snapshot.identifiers?.doi, 160);
+  const arxiv = clipText(snapshot.identifiers?.arxiv, 80);
 
-  const captured: string[] = [];
-  if (title || url) captured.push(`Title: ${title || url}`);
-  if (Array.isArray(snapshot.authors) && snapshot.authors.length > 0) {
-    const cleanedAuthors = snapshot.authors.map(a => clipText(a, 100)).filter(Boolean);
-    if (cleanedAuthors.length > 0) {
-      const shown = cleanedAuthors.slice(0, 12).join(', ');
-      captured.push(`Authors: ${shown}${cleanedAuthors.length > 12 ? ', et al.' : ''}`);
-    }
-  }
-  const pub = [
-    venue,
-    publisher && publisher.toLowerCase() !== venue.toLowerCase() ? publisher : '',
+  const siteName = SITE_LABELS[snapshot.site] || '';
+  const badge = siteName || t('Web page');
+
+  const authorSummary = authors.length === 0 ? ''
+    : authors.length === 1 ? authors[0]!
+    : authors.length === 2 ? `${authors[0]} & ${authors[1]}`
+    : `${authors[0]} et al.`;
+  const subtitle = [
+    authorSummary,
+    venue || (publisher && publisher !== siteName ? publisher : ''),
     yearOrDate,
+    arxiv ? `arXiv:${arxiv}` : doi ? `DOI:${doi}` : '',
+    !venue && !authorSummary ? host : '',
   ].filter(Boolean).join(' · ');
-  if (pub) captured.push(`Published: ${pub}`);
 
-  if (snapshot.identifiers) {
-    const ids = Object.entries(snapshot.identifiers)
-      .map(([key, value]) => [clipText(key, 40), clipText(value, 160)] as const)
-      .filter(([key, value]) => Boolean(key && value))
-      .map(([key, value]) => `${key}: ${value}`);
-    if (ids.length > 0) captured.push(`IDs: ${ids.join(', ')}`);
-  }
-  if (url) captured.push(`URL: ${url}`);
-  if (pdfUrl) captured.push(`PDF: ${pdfUrl}`);
-  if (tldr) captured.push(`TL;DR: ${tldr}`);
+  const sections: string[] = [];
+  if (tldr) sections.push(`TL;DR:\n${tldr}`);
   if (Array.isArray(snapshot.highlights) && snapshot.highlights.length > 0) {
     const items = snapshot.highlights.map(item => clipText(item, 240)).filter(Boolean).slice(0, 6);
-    if (items.length > 0) {
-      captured.push('Highlights:', ...items.map(item => `- ${item}`));
-    }
+    if (items.length) sections.push(`Highlights:\n${items.map(item => `- ${item}`).join('\n')}`);
   }
-  if (abstract) {
-    captured.push('', `Abstract: ${abstract}`);
-  }
-  if (typeof snapshot.citation?.bibtex === 'string') {
-    const bibBlock = formatCodeFence('bibtex', snapshot.citation.bibtex, 2000);
-    if (bibBlock.length > 0) captured.push('', ...bibBlock);
+  if (abstract) sections.push(`Abstract:\n${abstract}`);
+  if (typeof snapshot.citation?.bibtex === 'string' && snapshot.citation.bibtex.trim()) {
+    sections.push(`BibTeX:\n${snapshot.citation.bibtex.trim().slice(0, 2000)}`);
   }
 
-  return [
-    t('Use this reference captured from the built-in browser. Check where it fits in the manuscript, verify its bibliography entry with add_reference when adding a new citation, and keep every claim faithful to the source.'),
-    '',
-    '<browser-capture type="reference" untrusted="true">',
-    ...captured,
-    '</browser-capture>',
-  ].join('\n');
+  return {
+    instruction: t('Use this reference captured from the built-in browser. Check where it fits in the manuscript, verify its bibliography entry with add_reference when adding a new citation, and keep every claim faithful to the source.'),
+    resource: {
+      id: makeResourceId(),
+      kind: 'paper',
+      title,
+      url,
+      host,
+      ...(snapshot.site && snapshot.site !== 'generic' ? { site: snapshot.site } : {}),
+      ...(context.favicon ? { favicon: context.favicon } : {}),
+      ...(context.tabId ? { tabId: context.tabId } : {}),
+      badge,
+      ...(subtitle ? { subtitle } : {}),
+      ...(tldr || abstract ? { excerpt: clipText(tldr || abstract, 220) } : {}),
+      ...(sections.length ? { content: sections.join('\n\n') } : {}),
+      meta: {
+        ...(authors.length ? { authors: authors.slice(0, 12) } : {}),
+        ...(venue ? { venue } : {}),
+        ...(publisher ? { publisher } : {}),
+        ...(yearOrDate ? { year: yearOrDate } : {}),
+        ...(doi ? { doi } : {}),
+        ...(arxiv ? { arxiv } : {}),
+        ...(pdfUrl ? { pdfUrl } : {}),
+      },
+      capturedAt: Date.now(),
+    },
+  };
+}
+
+/**
+ * Builds a first-class BrowserResource from an interactively picked figure,
+ * page element, card, or freeform region (including its captured PNG).
+ */
+export function buildElementResource(capture: BrowserCapturedElement): BrowserResourceCapture {
+  const filenameFallback = capture.kind === 'figure' ? 'browser-figure'
+    : capture.kind === 'region' ? 'browser-region'
+    : 'browser-element';
+  return {
+    pngData: capture.pngData,
+    pngFilename: safePngFilename(capture.title, filenameFallback),
+    resource: {
+      id: makeResourceId(),
+      kind: capture.kind,
+      title: capture.title,
+      url: capture.url,
+      host: capture.host,
+      ...(capture.site ? { site: capture.site } : {}),
+      ...(capture.favicon ? { favicon: capture.favicon } : {}),
+      tabId: capture.tabId,
+      ...(capture.badge ? { badge: capture.badge } : {}),
+      ...(capture.subtitle ? { subtitle: capture.subtitle } : {}),
+      ...(capture.excerpt ? { excerpt: capture.excerpt } : {}),
+      ...(capture.content ? { content: capture.content } : {}),
+      meta: capture.meta,
+      capturedAt: Date.now(),
+    },
+  };
 }
 
 export interface BrowserPdfSearchEntry {

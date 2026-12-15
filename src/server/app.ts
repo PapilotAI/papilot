@@ -57,6 +57,7 @@ import { assistantSummary } from './note-links.ts';
 import type { Updates } from './updates.ts';
 import { Diagnostics } from './diagnostics.ts';
 import { attachmentIds } from './attachments.ts';
+import { parseBrowserResources } from './browser-resources.ts';
 import { PaperImports, openFolder } from './imports.ts';
 import { DocumentSync, MARKDOWN_FILE, documentAssetPath } from './documents.ts';
 import { checkDocument, chooseDocument, createRepositoryFolder, deleteRepositoryEntry, noteDocumentFilter, readRepositoryRawFile, renameRepositoryEntry, repositoryFiles, repositoryFolders, revealRepositoryPath, uploadRepositoryFiles } from './repository-files.ts';
@@ -1117,7 +1118,7 @@ export async function buildApp(options: AppOptions) {
     return { skills: loadSkills(root).filter(skill => (!skill.formats || skill.formats.includes(format)) && !(format === 'markdown' && skill.output === 'annotations')).map(listedSkill) };
   });
   app.post('/api/tasks', { config: { resource: { project: 'projectId', from: 'body' } }, bodyLimit: 64 * 1024 * 1024 }, async request => {
-    const b = request.body as any, skill = skillName(b.skill), attachments = attachmentIds(b.attachments);
+    const b = request.body as any, skill = skillName(b.skill), attachments = attachmentIds(b.attachments), browserResources = parseBrowserResources(b.browserResources);
     if (b.annotations !== undefined && (!Array.isArray(b.annotations) || b.annotations.some((id: unknown) => typeof id !== 'string' || !id || id.length > 64))) throw new Error('Select valid PDF notes for this task.');
     const annotations: string[] | undefined = b.annotations, groupInstructions = parseGroupInstructions(b.groupInstructions);
     // A note written seconds ago may still be finding its source.
@@ -1141,8 +1142,8 @@ export async function buildApp(options: AppOptions) {
       }
     }
     const document = b.document === undefined ? undefined : await checkDocument(store.project(projectId).path, b.document);
-    const instructions = skill || annotations?.length || attachments.length ? optional(b.instructions, 'Instructions') : string(b.instructions, 'Instructions');
-    const created = await workspace.createTask({ id, projectId, document, noteContexts, ...(reviewing ? { prepareReview: (worktree: string, document?: string) => manuscripts.captureReview(store.project(projectId).path, worktree, id, document) } : {}), title: string(b.title, 'Task title', 120), permissions: b.permissions, instructions, skill, annotations, groupInstructions, attachments, agent: agent(b.agent), model: typeof b.model === 'string' ? b.model : undefined, effort: effort(b.effort), serviceTier: b.serviceTier === undefined ? undefined : string(b.serviceTier, 'Service tier', 64) });
+    const instructions = skill || annotations?.length || attachments.length || browserResources.length ? optional(b.instructions, 'Instructions') : string(b.instructions, 'Instructions');
+    const created = await workspace.createTask({ id, projectId, document, noteContexts, ...(reviewing ? { prepareReview: (worktree: string, document?: string) => manuscripts.captureReview(store.project(projectId).path, worktree, id, document) } : {}), title: string(b.title, 'Task title', 120), permissions: b.permissions, instructions, skill, annotations, groupInstructions, attachments, browserResources, agent: agent(b.agent), model: typeof b.model === 'string' ? b.model : undefined, effort: effort(b.effort), serviceTier: b.serviceTier === undefined ? undefined : string(b.serviceTier, 'Service tier', 64) });
     if (instructions.trim()) inputHistory.record(instructions);
     return created;
   });
@@ -1436,8 +1437,8 @@ export async function buildApp(options: AppOptions) {
   });
   app.post<{ Params: { id: string } }>('/api/tasks/:id/messages', { ...task, bodyLimit: 64 * 1024 * 1024 }, async request => {
     const b = request.body as any, task = store.task(request.params.id), feedback = b.feedback === true, name = skillName(b.skill);
-    const attachments = attachmentIds(b.attachments);
-    if (feedback && attachments.length) throw new Error('Send attachments with a message, separately from review feedback.');
+    const attachments = attachmentIds(b.attachments), browserResources = parseBrowserResources(b.browserResources);
+    if (feedback && (attachments.length || browserResources.length)) throw new Error('Send attachments or browser resources with a message, separately from review feedback.');
     const skill = name ? findSkill(store.project(task.projectId).path, name) : undefined;
     let reviewNotes: NoteSummary[] | undefined;
     const returnedNotes = new Map<string, number>();
@@ -1472,7 +1473,7 @@ export async function buildApp(options: AppOptions) {
         return { ...(groupInstruction ? { context: ['Color group instruction: ' + groupInstruction] } : {}), ...(paper ? { paper } : {}), ...(chat ? { chat } : {}), ...(noteId ? { id: string(noteId, 'Note ID', 100) } : {}), where: string(note.where, 'Note location'), quote: optional(note.quote, 'PDF text'), comment, ...(note.group ? { group: note.group } : {}), ...(note.kind ? { kind: note.kind } : {}), ...(stamp ? { stamp } : {}), ...(anchor ? { anchor: { sources, ...(anchor.round ? { round: anchor.round } : {}) } } : {}) };
       });
     }
-    const text = feedback || skill || reviewNotes || attachments.length ? optional(b.text, 'Revision instructions') : string(b.text, 'Revision instructions');
+    const text = feedback || skill || reviewNotes || attachments.length || browserResources.length ? optional(b.text, 'Revision instructions') : string(b.text, 'Revision instructions');
     // A comment on the task's PDF brings its page as an image, and its source lines.
     if (reviewNotes?.some(note => note.paper)) {
       const project = store.project(task.projectId);
@@ -1498,7 +1499,7 @@ export async function buildApp(options: AppOptions) {
     }
     const requestKey = string(b.requestKey, 'Request ID', 100);
     const existingRun = Boolean(store.runByKey(requestKey));
-    const result = await workspace.enqueue(task.id, text, requestKey, true, { skill, feedback, reviewNotes, attachments, returnedNotes });
+    const result = await workspace.enqueue(task.id, text, requestKey, true, { skill, feedback, reviewNotes, attachments, browserResources, returnedNotes });
     if (!existingRun && !feedback && text.trim()) inputHistory.record(text);
     return result;
   });

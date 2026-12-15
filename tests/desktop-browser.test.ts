@@ -17,6 +17,8 @@ import { readSafeDownloadPdf, reserveDownloadPath, resolveSafeDownloadPath } fro
 import { BrowserProtocolError, validateBrowserOperation } from '../desktop/browser/protocol.ts';
 import { BrowserControlTracker } from '../desktop/browser/control.ts';
 import { BrowserDialogStore } from '../desktop/browser/dialog-store.ts';
+import { buildBrowserContextMenuTemplate } from '../desktop/browser/context-menu.ts';
+import { buildInteractivePickerScript, buildPointCaptureScript } from '../desktop/browser/picker-script.ts';
 
 test('URL validation and normalization allows HTTP(S) and blocks unsafe schemes', () => {
   assert.equal(isAllowedBrowserUrl('https://arxiv.org/abs/2401.00001'), true);
@@ -361,4 +363,106 @@ test('BrowserDialogStore queues non-blocking dialogs, answers prompts, and drain
   assert.deepEqual(store.drainNotices('proj-a'), ['File picker cancelled.']);
   assert.deepEqual(store.drainNotices('proj-a'), []);
   store.dispose();
+});
+
+test('buildBrowserContextMenuTemplate builds link/image/selection/editable items and rejects unsafe URLs', () => {
+  const linkAndSelection = buildBrowserContextMenuTemplate(
+    {
+      x: 100,
+      y: 200,
+      pageURL: 'https://arxiv.org/abs/2401.12345',
+      linkURL: 'https://arxiv.org/pdf/2401.12345',
+      srcURL: '',
+      mediaType: 'none',
+      selectionText: 'Sparse & Fast Routing',
+      isEditable: false,
+    },
+    { canGoBack: true, canGoForward: false, isPackaged: true, canCaptureToPaper: true },
+  );
+  const ids = linkAndSelection.map(i => ('type' in i ? 'sep' : i.id));
+  assert.ok(ids.includes('open-link-tab'));
+  assert.ok(ids.includes('copy-link'));
+  assert.ok(ids.includes('send-element-to-paper'));
+  assert.ok(ids.includes('pick-element-for-paper'));
+  assert.ok(ids.includes('copy'));
+  assert.ok(ids.includes('search-scholar'));
+  assert.ok(ids.includes('back'));
+  assert.ok(ids.includes('copy-page-url'));
+  assert.ok(ids.includes('open-external'));
+  assert.equal(ids.includes('inspect'), false);
+  const copyItem = linkAndSelection.find(i => !('type' in i) && i.id === 'copy');
+  assert.equal(copyItem && !('type' in copyItem) ? copyItem.action.kind : null, 'copy');
+  const scholarItem = linkAndSelection.find(i => !('type' in i) && i.id === 'search-scholar');
+  assert.match(scholarItem && !('type' in scholarItem) ? scholarItem.label : '', /Sparse && Fast Routing/);
+  const backItem = linkAndSelection.find(i => !('type' in i) && i.id === 'back');
+  const fwdItem = linkAndSelection.find(i => !('type' in i) && i.id === 'forward');
+  assert.equal(backItem && !('type' in backItem) ? backItem.enabled : null, true);
+  assert.equal(fwdItem && !('type' in fwdItem) ? fwdItem.enabled : null, false);
+
+  // Image context menu offers direct "Send Image to Paper" + picker when canCaptureToPaper is enabled.
+  const imageMenu = buildBrowserContextMenuTemplate(
+    {
+      x: 42,
+      y: 84,
+      pageURL: 'https://arxiv.org/html/2401.12345',
+      linkURL: '',
+      srcURL: 'https://arxiv.org/html/2401.12345/fig1.png',
+      mediaType: 'image',
+      selectionText: '',
+      isEditable: false,
+    },
+    { canGoBack: false, canGoForward: false, isPackaged: true, canCaptureToPaper: true },
+  );
+  const imageIds = imageMenu.map(i => ('type' in i ? 'sep' : i.id));
+  assert.ok(imageIds.includes('send-image-to-paper'));
+  assert.ok(imageIds.includes('pick-element-for-paper'));
+  assert.equal(imageIds.includes('send-element-to-paper'), false);
+
+  // Unsafe javascript: / file: links and pages are never offered to open or capture.
+  const hostile = buildBrowserContextMenuTemplate(
+    {
+      x: 10,
+      y: 20,
+      pageURL: 'file:///etc/passwd',
+      linkURL: 'javascript:alert(1)',
+      srcURL: 'javascript:void(0)',
+      mediaType: 'image',
+      selectionText: '',
+      isEditable: true,
+      misspelledWord: 'atention',
+      dictionarySuggestions: ['attention'],
+      editFlags: { canUndo: true, canPaste: true },
+    },
+    { canGoBack: false, canGoForward: false, isPackaged: false, canCaptureToPaper: true },
+  );
+  const hostileIds = hostile.map(i => ('type' in i ? 'sep' : i.id));
+  assert.ok(hostileIds.includes('spell-0'));
+  assert.ok(hostileIds.includes('paste'));
+  assert.ok(hostileIds.includes('copy-image'));
+  assert.ok(hostileIds.includes('inspect'));
+  assert.equal(hostileIds.includes('send-image-to-paper'), false);
+  assert.equal(hostileIds.includes('send-element-to-paper'), false);
+  assert.equal(hostileIds.includes('pick-element-for-paper'), false);
+  assert.equal(hostileIds.includes('open-link-tab'), false);
+  assert.equal(hostileIds.includes('open-image-tab'), false);
+  assert.equal(hostileIds.includes('copy-page-url'), false);
+  assert.equal(hostileIds.includes('open-external'), false);
+});
+
+test('browser element & region picker isolated-world scripts compile cleanly with closed Shadow DOM and sensitive guards', () => {
+  const interactive = buildInteractivePickerScript();
+  const point = buildPointCaptureScript(120, 240, true);
+  assert.doesNotThrow(() => new Function(interactive));
+  assert.doesNotThrow(() => new Function(point));
+  assert.match(interactive, /attachShadow\(\{ mode: 'closed' \}\)/);
+  assert.match(interactive, /__papilotPickerCancel/);
+  assert.match(interactive, /dragstart/);
+  assert.match(interactive, /auxclick/);
+  assert.match(interactive, /pointercancel/);
+  assert.match(interactive, /containsVisibleSensitive/);
+  assert.match(interactive, /rectIntersectsSensitive/);
+  assert.match(interactive, /Number\(style\.opacity\) === 0/);
+  assert.match(interactive, /current-password/);
+  assert.match(point, /elementFromPoint/);
+  assert.match(point, /containsVisibleSensitive/);
 });
