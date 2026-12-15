@@ -205,6 +205,8 @@ function extract(
       );
     });
   };
+  const glyphPathCache = new Map<string, string | null>();
+  const outlineFonts = new Map<number, boolean>();
   const suppressedOverprints = new Set<number>();
   for (const object of objects) {
     if (object.type !== TEXT) continue;
@@ -227,7 +229,14 @@ function extract(
       list.push([
         Math.round((rect[0] - owner.rect[0]) * 100) / 100,
         Math.round((rect[1] - owner.rect[1]) * 100) / 100,
-        glyphShapes(document, page, object, [intersect(rect, bounds)])[0],
+        glyphShapes(
+          document,
+          page,
+          object,
+          [{ box: intersect(rect, bounds), code: 0 }],
+          glyphPathCache,
+          outlineFonts,
+        )[0],
       ]);
       overprints.set(owner.id, list);
     }
@@ -268,7 +277,15 @@ function extract(
       document,
       page,
       object,
-      run.map((c) => c.ink),
+      run.map((c) => {
+        const points = [...c.text];
+        return {
+          box: c.ink,
+          code: points.length === 1 ? points[0].codePointAt(0)! : 0,
+        };
+      }),
+      glyphPathCache,
+      outlineFonts,
     ).map((shape) => (extraInk ? JSON.stringify([shape, extraInk]) : shape));
     const len = Math.hypot(m[0], m[1]) || 1,
       ux = m[0] / len,
@@ -638,11 +655,17 @@ export class PdfPage {
       origin ? (n - 0.001) * scale : Math.floor(n * scale);
     const x = offset(clip[0]),
       y = offset(clip[1]),
-      width = Math.ceil(
-        origin ? (clip[2] - clip[0]) * scale : clip[2] * scale - x,
+      width = Math.max(
+        1,
+        Math.ceil(
+          origin ? (clip[2] - clip[0]) * scale - 1e-4 : clip[2] * scale - x,
+        ),
       ),
-      height = Math.ceil(
-        origin ? (clip[3] - clip[1]) * scale : clip[3] * scale - y,
+      height = Math.max(
+        1,
+        Math.ceil(
+          origin ? (clip[3] - clip[1]) * scale - 1e-4 : clip[3] * scale - y,
+        ),
       ),
       bitmap = pdf.FPDFBitmap_Create(width, height, 1);
     if (!bitmap)

@@ -470,3 +470,51 @@ it("renders visible PDF annotations in page PNGs while isolating paint analysis"
       red++;
   expect(red).toBeGreaterThan(5000);
 });
+
+it("keeps unchanged text appearance invariant across fractional horizontal shifts", () => {
+  const before = {
+      document: pdf("BT /F 12 Tf 427.680 200 Td (stays, alpha) Tj ET"),
+    } as Build,
+    after = {
+      document: pdf("BT /F 12 Tf 438.066 200 Td (stays. beta) Tj ET"),
+    } as Build;
+  const visual = changesOf(before, after, []).filter(
+    (c) => c.effect.kind === "visual",
+  );
+  expect(visual).toEqual([]);
+});
+
+it("ignores fractionally translated curved paths without 1px ceil rounding drift", () => {
+  const circle =
+    "1 0 0 rg 100 100 m 100 110 110 120 120 120 c 130 120 140 110 140 100 c 140 90 130 80 120 80 c 110 80 100 90 100 100 c f";
+  expect(
+    paintChanges(
+      pdf(`q 1 0 0 1 0 0 cm ${circle} Q`),
+      pdf(`q 1 0 0 1 0 12.783 cm ${circle} Q`),
+    ),
+  ).toEqual([]);
+});
+
+it("scopes relative-movement paint frames per PDF coordinate frame", () => {
+  const scene = (dyBox: number, color: string) =>
+    pdf(
+      `1 0 0 rg 40 240 40 20 re f 0 1 0 rg 40 ${180 + dyBox} 40 20 re f /F1 Do`,
+      (ctx) => ({
+        XObject: {
+          F1: ctx.register(
+            ctx.stream(`${color} rg 200 40 30 30 re f`, {
+              Type: "XObject",
+              Subtype: "Form",
+              BBox: [195, 35, 235, 75],
+              Resources: {},
+            }),
+          ),
+        },
+      }),
+    );
+  const effects = paintChanges(scene(0, "0 0 1"), scene(10, "1 1 0"));
+  expect(effects).toHaveLength(2);
+  expect(effects.every((e) => e.before[0].clip[2] - e.before[0].clip[0] < 100)).toBe(
+    true,
+  );
+});

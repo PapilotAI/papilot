@@ -236,8 +236,9 @@ export function paintChanges(
     changedB = new Set(b.map((_, i) => i).filter((i) => !used.has(i))),
     movingA = new Set<number>(),
     movingB = new Set<number>(),
-    framesA = new Map<number, Rect>(),
-    framesB = new Map<number, Rect>();
+    framesA = new Map<string, Rect>(),
+    framesB = new Map<string, Rect>(),
+    frameKey = (item: Operation) => JSON.stringify([item.page, item.frame]);
   const movements = new Map<string, [number, number][]>();
   for (const [i, j] of paired) {
     const key = JSON.stringify([a[i].page, a[i].frame, b[j].page, b[j].frame]);
@@ -271,13 +272,10 @@ export function paintChanges(
         // Relative movement stays in the common drawing coordinates,
         // even when the moved primitive never intersects another one.
         const rect = union(a[i].rect, b[j].rect),
-          put = (frames: Map<number, Rect>, page: number) =>
-            frames.set(
-              page,
-              frames.has(page) ? union(frames.get(page)!, rect) : rect,
-            );
-        put(framesA, a[i].page);
-        put(framesB, b[j].page);
+          put = (frames: Map<string, Rect>, key: string) =>
+            frames.set(key, frames.has(key) ? union(frames.get(key)!, rect) : rect);
+        put(framesA, frameKey(a[i]));
+        put(framesB, frameKey(b[j]));
       }
     }
   }
@@ -444,23 +442,24 @@ export function paintChanges(
           : anchor.before.rect,
       newRect =
         anchor.before.page === anchor.after.page ? oldRect : anchor.after.rect,
-      expand = (frames: Map<number, Rect>, page: number, rect: Rect) =>
+      expand = (frames: Map<string, Rect>, key: string, rect: Rect) =>
         frames.set(
-          page,
-          frames.has(page) ? union(frames.get(page)!, rect) : rect,
+          key,
+          frames.has(key) ? union(frames.get(key)!, rect) : rect,
         );
-    expand(framesA, anchor.before.page, oldRect);
-    expand(framesB, anchor.after.page, newRect);
     for (const i of aa) {
+      expand(framesA, frameKey(a[i]), oldRect);
       changedA.add(i);
       contextA.add(i);
       const j = paired.get(i);
       if (j !== undefined) {
+        expand(framesB, frameKey(b[j]), newRect);
         changedB.add(j);
         contextB.add(j);
       }
     }
     for (const j of bb) {
+      expand(framesB, frameKey(b[j]), newRect);
       changedB.add(j);
       contextB.add(j);
     }
@@ -657,6 +656,7 @@ export function paintChanges(
     const groups = coalesce(
       [...selected].map((i) => {
         const partner = items === a ? paired.get(i) : reverse.get(i),
+          key = frameKey(items[i]),
           matchedBackdrop =
             items[i].backdrop &&
             partner !== undefined &&
@@ -665,10 +665,10 @@ export function paintChanges(
         return {
           page: items[i].page,
           rect:
-            matchedBackdrop && context.has(i) && frames.has(items[i].page)
-              ? frames.get(items[i].page)!
-              : frames.has(items[i].page)
-                ? union(items[i].rect, frames.get(items[i].page)!)
+            matchedBackdrop && context.has(i) && frames.has(key)
+              ? frames.get(key)!
+              : frames.has(key)
+                ? union(items[i].rect, frames.get(key)!)
                 : moving.has(i)
                   ? items[i].rect
                   : joint.find(

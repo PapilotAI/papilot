@@ -155,19 +155,71 @@ export function hasGlyphInk(
   }
 }
 
-// A Unicode value need not identify the painted glyph. Sample the actual
-// text object, including custom encodings, Type 3 fonts and missing mappings.
+function hasOutlineFont(font: number, cache: Map<number, boolean>) {
+  const cached = cache.get(font);
+  if (cached !== undefined) return cached;
+  const ok =
+    font !== 0 &&
+    buffer(4, (p) =>
+      Boolean(pdf.FPDFFont_GetFontData(font, 0, 0, p)) &&
+      view(p).getUint32(0, true) > 0,
+    );
+  cache.set(font, ok);
+  return ok;
+}
+
+function glyphPathHash(
+  font: number,
+  code: number,
+  cache: Map<string, string | null>,
+  outlineFonts: Map<number, boolean>,
+) {
+  if (!hasOutlineFont(font, outlineFonts) || code <= 0x20 || code === 0xfffd)
+    return null;
+  const key = `${font}:${code}`;
+  const cached = cache.get(key);
+  if (cached !== undefined) return cached;
+  const path = pdf.FPDFFont_GetGlyphPath(font, code, 1000);
+  if (!path) {
+    cache.set(key, null);
+    return null;
+  }
+  const count = pdf.FPDFGlyphPath_CountGlyphSegments(path);
+  if (count <= 0) {
+    cache.set(key, null);
+    return null;
+  }
+  const hash = createHash("sha256");
+  buffer(16, (p) => {
+    const out = new Int32Array(4);
+    for (let i = 0; i < count; i++) {
+      const segment = pdf.FPDFGlyphPath_GetGlyphPathSegment(path, i);
+      pdf.FPDFPathSegment_GetPoint(segment, p, p + 4);
+      out[0] = pdf.FPDFPathSegment_GetType(segment);
+      out[1] = Math.round(view(p).getFloat32(0, true) * 1000);
+      out[2] = Math.round(view(p).getFloat32(4, true) * 1000);
+      out[3] = pdf.FPDFPathSegment_GetClose(segment) ? 1 : 0;
+      hash.update(new Uint8Array(out.buffer));
+    }
+  });
+  const digest = hash.digest("base64");
+  cache.set(key, digest);
+  return digest;
+}
+
+// A Unicode value need not identify the painted glyph. Prefer the font's
+// canonical glyph outline at the origin (translation- and neighbor-invariant),
+// falling back to the rendered text bitmap for Type 3 fonts, ligatures and
+// unmapped symbols.
 export function glyphShapes(
   document: number,
   page: number,
   object: PageObject,
-  boxes: Rect[],
+  glyphs: { box: Rect; code: number }[],
+  cache = new Map<string, string | null>(),
+  outlineFonts = new Map<number, boolean>(),
 ) {
   const { id, matrix, parent } = object;
-  // The text bitmap is local to its enclosing Form (before page rotation).
-  // Invert the parent transform and flip the PDF y axis for its scanlines.
-  const local = localMatrix(parent);
-  const rect = transform(local, object.rect);
   const attributes = buffer(16, (p) => {
     pdf.FPDFTextObj_GetFontSize(id, p);
     const size = view(p).getFloat32(0, true);
@@ -182,15 +234,30 @@ export function glyphShapes(
       color(id, true, p),
     ];
   });
+  const font = pdf.FPDFTextObj_GetFont(id);
+  const results = new Array<string | undefined>(glyphs.length).fill(undefined);
+  let needBitmap = false;
+  for (let i = 0; i < glyphs.length; i++) {
+    const outline = glyphPathHash(font, glyphs[i].code, cache, outlineFonts);
+    if (outline !== null) results[i] = JSON.stringify([attributes, outline]);
+    else needBitmap = true;
+  }
+  if (!needBitmap) return results as string[];
+  // The text bitmap is local to its enclosing Form (before page rotation).
+  // Invert the parent transform and flip the PDF y axis for its scanlines.
+  const local = localMatrix(parent);
+  const rect = transform(local, object.rect);
   const bitmap = pdf.FPDFTextObj_GetRenderedBitmap(document, page, id, 3);
-  if (!bitmap) return boxes.map(() => JSON.stringify([attributes, 0, 0, ""]));
+  if (!bitmap)
+    return results.map((r) => r ?? JSON.stringify([attributes, 0, 0, ""]));
   try {
     const width = pdf.FPDFBitmap_GetWidth(bitmap),
       height = pdf.FPDFBitmap_GetHeight(bitmap),
       stride = pdf.FPDFBitmap_GetStride(bitmap),
       pixels = bitmapBytes(bitmap);
-    return boxes.map((box) => {
-      const [l, b, r, t] = transform(local, box);
+    return results.map((existing, i) => {
+      if (existing !== undefined) return existing;
+      const [l, b, r, t] = transform(local, glyphs[i].box);
       const left = Math.max(0, Math.floor(l * 3) - Math.floor(rect[0] * 3) - 1),
         right = Math.min(width, Math.ceil(r * 3) - Math.floor(rect[0] * 3) + 1),
         top = Math.max(0, Math.floor(b * 3) - Math.floor(rect[1] * 3) - 1),
