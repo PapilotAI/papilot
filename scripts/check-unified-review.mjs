@@ -8,6 +8,7 @@ import Fastify from 'fastify';
 import staticFiles from '@fastify/static';
 import { chromium, expect } from './playwright.mjs';
 import { annotateReviewState, rewriteReviewHtml } from '../src/server/review.ts';
+import { PdfDocument } from '../engine/src/render/pdf.ts';
 
 fs.mkdirSync('test-results', { recursive: true });
 const server = Fastify();
@@ -44,7 +45,12 @@ function detail(round) {
   const ids = Object.keys(rounds[round]);
   const groups = round === 1 ? [['first'], ['second'], ['third', 'fourth']] : [['new']];
   const result = { task: 'flow', round, before: `before-${round}`, after: `after-${round}`, warnings: [], files: `${prefix}/files/flow/${round}/`,
-    ...(compareFixture && round === 1 ? { pdf: `${prefix}/files/flow/${round}/after.pdf`, pdfBefore: `${prefix}/files/flow/${round}/before.pdf` } : {}),
+    ...(compareFixture && round === 1 ? {
+      pdf: `${prefix}/files/flow/${round}/after.pdf`,
+      pdfBefore: `${prefix}/files/flow/${round}/before.pdf`,
+      pdfSvg: `${prefix}/files/flow/${round}/after-page-{page}.svg`,
+      pdfBeforeSvg: `${prefix}/files/flow/${round}/before-page-{page}.svg`,
+    } : {}),
     sections: [{ node: 'intro', title: 'Introduction', number: '1', blocks: groups.map((units, i) => ({ kind: 'change', units, identical: false, before: [image(`before-${i}`, `Original paragraph ${i + 1}.`, 80 + i * 160)], after: [image(`after-${i}`, `Revised paragraph ${i + 1}.`, 80 + i * 160)] })) }], loose: [],
     units: ids.map((id, i) => ({ id, file: 'main.tex', status: 'modified', kind: 'text', whole_file: false, ops: [], old_start: i + 1, old_end: i + 1, new_start: i + 1, new_end: i + 1, old_text: `Original paragraph ${i + 1}`, new_text: `Revised paragraph ${i + 1}`, truncated: false })) };
   if (effectFixture && round === 1) {
@@ -56,6 +62,9 @@ function detail(round) {
     Object.assign(result.sections[0].blocks[1], { before: [], after: [] });
   }
   if (compareFixture && round === 1) {
+    for (const block of result.sections[0].blocks) {
+      for (const s of [...block.before, ...block.after]) s.page = 1;
+    }
     const multiBlock = result.sections[0].blocks[2];
     const marks = [
       { kind: 'change', rect: [60, 40, 260, 62], unit: 'third' },
@@ -140,6 +149,14 @@ await page.route('**/review/**', async route => {
   if (relative.startsWith('/assets/')) return route.fulfill({ path: path.resolve('engine/dist/web' + relative), contentType: /\.(?:js|mjs)$/.test(relative) ? 'text/javascript' : relative.endsWith('.css') ? 'text/css' : 'font/otf' });
   if (relative.startsWith('/files/')) {
     if (relative.endsWith('.pdf')) return route.fulfill({ contentType: 'application/pdf', body: fs.readFileSync('tests/fixtures/outline.pdf') });
+    const svgPageMatch = /(?:before|after)-page-(\d+)\.svg$/.exec(relative);
+    if (svgPageMatch) {
+      const pdfDoc = new PdfDocument('tests/fixtures/outline.pdf');
+      try {
+        const svg = pdfDoc.page(Number(svgPageMatch[1])).svg();
+        return route.fulfill({ contentType: 'image/svg+xml; charset=utf-8', body: svg });
+      } finally { pdfDoc.close(); }
+    }
     return route.fulfill(reviewStrip());
   }
   const round = Number(url.searchParams.get('round') || latest);
@@ -362,6 +379,136 @@ try {
   await page.keyboard.press('a');
   await expect.poll(() => writes.length).toBe(writesBeforeCompareKey + 1);
   assert.deepEqual(writes.at(-1).changes, ['third', 'fourth'], 'Side-by-Side keyboard accept decides the full multi-unit block, not a single stale sub-unit');
+  // Side-by-Side left rail parity & full-page annotations (before & after pages):
+  const rail = page.getByRole('toolbar', { name: 'Marking tools' });
+  const railTool = name => rail.getByRole('button', { name, exact: true });
+  for (const name of ['Find in PDF', 'Magic pen', 'Note', 'Region', 'Sticky note', 'Delete', 'Select', 'Hand', 'Crop margins', 'Undo', 'Redo', 'Anchors', 'Add anchor']) {
+    await expect(railTool(name)).toBeVisible();
+  }
+  await expect.poll(() => viewer().locator('.compare-page[data-side="before"] img.compare-page-svg').count()).toBeGreaterThan(0);
+  await expect.poll(() => viewer().locator('.compare-page[data-side="after"] img.compare-page-svg').count()).toBeGreaterThan(0);
+  await expect.poll(() => viewer().locator('.compare-page img.compare-page-svg').evaluateAll(imgs => imgs.length > 0 && imgs.every(img => img.complete && img.naturalWidth > 0))).toBe(true);
+  await expect(viewer().locator('.compare-page canvas')).toHaveCount(0);
+  await expect.poll(() => viewer().locator('.compare-page[data-side="before"] .textLayer span').count()).toBeGreaterThan(0);
+  await expect.poll(() => viewer().locator('.compare-page[data-side="after"] .textLayer span').count()).toBeGreaterThan(0);
+  // Find from left rail works on side-by-side pages.
+  await railTool('Find in PDF').click();
+  const findInput = page.getByRole('textbox', { name: 'Search the PDF', exact: true });
+  await findInput.fill('Method');
+  await expect(page.locator('.pdf-find-count')).toHaveText(/\d+ of [1-9]\d*/);
+  await page.getByRole('button', { name: 'Close search', exact: true }).click();
+  // Anchors in left rail capture and persist current page/section position.
+  await railTool('Add anchor').click();
+  await railTool('Anchors').click();
+  await expect(page.getByRole('dialog', { name: 'Anchors' }).getByRole('listitem').first()).toBeVisible();
+  await page.keyboard.press('Escape');
+  // Crop margins dialog opens from left rail, previews and applies crop cleanly.
+  await railTool('Crop margins').click();
+  const cropDialog = page.getByRole('dialog', { name: 'Crop margins' });
+  await expect(cropDialog).toBeVisible();
+  await expect(cropDialog.getByRole('button', { name: 'Apply', exact: true })).toBeEnabled();
+  await cropDialog.getByRole('button', { name: 'Left margin' }).focus();
+  await page.keyboard.press('ArrowRight');
+  await cropDialog.getByRole('button', { name: 'Apply', exact: true }).click();
+  await expect(cropDialog).toHaveCount(0);
+  await expect(viewer().locator('.compare-page[data-cropped="true"]').first()).toBeVisible();
+  await railTool('Crop margins').click();
+  await page.getByRole('dialog', { name: 'Crop margins' }).getByRole('button', { name: 'Reset', exact: true }).click();
+  await expect(viewer().locator('.compare-page[data-cropped="true"]')).toHaveCount(0);
+  // Clear prior draft notes (saved and restored afterwards) before exercising all marking tools on side-by-side pages.
+  const priorDraft = await page.evaluate(() => {
+    const saved = localStorage.getItem('papilot:review-notes:review-flow-fixture');
+    localStorage.removeItem('papilot:review-notes:review-flow-fixture');
+    return saved;
+  });
+  await page.reload();
+  await expect.poll(() => viewer().locator('.compare-page[data-side="before"] img.compare-page-svg').count()).toBeGreaterThan(0);
+  await expect.poll(() => viewer().locator('.compare-page[data-side="after"] img.compare-page-svg').count()).toBeGreaterThan(0);
+  await expect.poll(() => viewer().locator('.compare-page img.compare-page-svg').evaluateAll(imgs => imgs.length > 0 && imgs.every(img => img.complete && img.naturalWidth > 0))).toBe(true);
+  await expect(viewer().locator('.compare-page canvas')).toHaveCount(0);
+  await expect.poll(() => viewer().locator('.compare-page[data-side="before"] .textLayer span').count()).toBeGreaterThan(0);
+  await expect.poll(() => viewer().locator('.compare-page[data-side="after"] .textLayer span').count()).toBeGreaterThan(0);
+  const selectCompareSpan = async (side, index = 0, firePointerUp = false) => {
+    await viewer().locator(`.compare-page[data-side="${side}"] .textLayer span`).filter({ hasText: /\S/ }).nth(index).evaluate((el, up) => {
+      const range = document.createRange(); range.selectNodeContents(el);
+      const selection = document.getSelection(); selection.removeAllRanges(); selection.addRange(range);
+      document.dispatchEvent(new Event('selectionchange'));
+      if (up) el.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, pointerType: 'mouse' }));
+    }, firePointerUp);
+  };
+  // 1) Select + Comment on the Before page.
+  await railTool('Select').click();
+  await selectCompareSpan('before', 0);
+  await viewer().locator('.review-select-menu button').click();
+  const inlineBox = viewer().getByRole('textbox', { name: 'Comment', exact: true });
+  await expect(inlineBox).toBeFocused();
+  await inlineBox.fill('Keep this before-side phrasing.');
+  await inlineBox.press('Enter');
+  await expect(page.locator('.review-draft-note')).toHaveCount(1);
+  await expect(page.locator('.review-draft-note').first()).toContainText('Before revision');
+  await expect(viewer().locator('.compare-page[data-side="before"] .review-note-mark')).toHaveCount(1);
+  // 2) Delete tool on the After page.
+  await railTool('Delete').click();
+  await selectCompareSpan('after', 0, true);
+  await expect(page.locator('.review-draft-note')).toHaveCount(2);
+  await expect(viewer().locator('.compare-page[data-side="after"] .review-note-mark[data-kind="delete"]')).toHaveCount(1);
+  // 3) Sticky note (point) tool on the After page.
+  await railTool('Sticky note').click();
+  await viewer().locator('.compare-page[data-side="after"] .review-point-capture').first().click({ position: { x: 80, y: 120 } });
+  await expect(page.locator('.review-draft-note')).toHaveCount(3);
+  await expect(viewer().locator('.compare-page[data-side="after"] .review-note-point')).toHaveCount(1);
+  await page.getByRole('textbox', { name: 'Comment 3', exact: true }).fill('Clarify this point.');
+  // 4) Region tool drag on the After page.
+  await railTool('Region').click();
+  const afterRegion = await viewer().locator('.compare-page[data-side="after"] .review-region-capture').first().boundingBox();
+  await page.mouse.move(afterRegion.x + 40, afterRegion.y + 40); await page.mouse.down();
+  await page.mouse.move(afterRegion.x + 180, afterRegion.y + 110, { steps: 6 }); await page.mouse.up();
+  await expect(page.locator('.review-draft-note')).toHaveCount(4);
+  await expect(viewer().locator('.compare-page[data-side="after"] .review-note-box')).toHaveCount(1);
+  await page.getByRole('textbox', { name: 'Comment 4', exact: true }).fill('Check spacing here.');
+  // 5) Magic pen locked stamp + status pill + point click on After page.
+  await railTool('Magic pen').click();
+  await railTool('Magic pen').click();
+  await page.getByRole('menuitemradio', { name: /Shorten/ }).click();
+  await expect(viewer().locator('.review-stamp-lock')).toBeVisible();
+  await viewer().locator('.compare-page[data-side="after"]').first().click({ position: { x: 140, y: 200 } });
+  await expect(page.locator('.review-draft-note')).toHaveCount(5);
+  await expect(page.locator('.review-draft-note').last()).toContainText('Shorten');
+  // Undo / Redo from the rail on side-by-side notes.
+  await railTool('Undo').click();
+  await expect(page.locator('.review-draft-note')).toHaveCount(4);
+  await railTool('Redo').click();
+  await expect(page.locator('.review-draft-note')).toHaveCount(5);
+  // Side-by-side notes carry their PDF side and request SyncTeX location without a page PNG.
+  const compareNotes = await page.evaluate(() => JSON.parse(localStorage.getItem('papilot:review-notes:review-flow-fixture') || '{}').notes || []);
+  assert.equal(compareNotes.length, 5);
+  assert.equal(compareNotes[0].paper?.side, 'before');
+  assert.equal(compareNotes[1].paper?.side, 'after');
+  assert.ok(compareNotes.every(note => note.paper?.noImage === true && note.paper?.round === 1), 'Side-by-side notes use SyncTeX without attaching page PNGs');
+  // Capture side-by-side annotations + left rail in light and dark modes for visual review.
+  await page.screenshot({ path: 'test-results/side-by-side-annotations-light.png' });
+  await page.emulateMedia({ colorScheme: 'dark' });
+  await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
+  await page.waitForTimeout(150);
+  await page.screenshot({ path: 'test-results/side-by-side-annotations-dark.png' });
+  await page.emulateMedia({ colorScheme: 'light' });
+  await expect(page.locator('html')).toHaveAttribute('data-theme', 'light');
+  // Unlock magic pen via button, re-lock, and verify switching to Select clears the lock pill too.
+  await viewer().locator('.review-stamp-lock button').click();
+  await expect(viewer().locator('.review-stamp-lock')).toHaveCount(0);
+  await railTool('Magic pen').click();
+  await page.getByRole('menuitemradio', { name: /Shorten/ }).click();
+  await expect(viewer().locator('.review-stamp-lock')).toBeVisible();
+  await railTool('Select').click();
+  await expect(viewer().locator('.review-stamp-lock')).toHaveCount(0);
+  await viewer().locator('.compare-page[data-side="after"] .compare-mark[data-stop="0"]').first().click({ position: { x: 100, y: 20 } });
+  await expect(viewer().locator('.compare-spot[data-stop="0"] .compare-panel')).toBeVisible();
+  // Restore prior draft & stacked layout before mobile check.
+  await page.evaluate((saved) => {
+    if (saved) localStorage.setItem('papilot:review-notes:review-flow-fixture', saved);
+    else localStorage.removeItem('papilot:review-notes:review-flow-fixture');
+    localStorage.removeItem('papilot:review-layout');
+  }, priorDraft);
   compareFixture = false;
   // Phone: comment selection opens Chat, and the quote brings the PDF back.
   latest = 1; delete rounds[2]; task.review.round = 1; update();

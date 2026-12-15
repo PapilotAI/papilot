@@ -245,7 +245,8 @@ test("side by side shows both versions' whole pages, paired with a blank page, a
     await expect(rows.nth(0).locator(".compare-page:not(.compare-blank)")).toHaveCount(2);
     await expect(rows.nth(1).locator('.compare-blank')).toHaveCount(1);
     await expect(rows.nth(1).locator('.compare-page[data-side="after"]')).toHaveCount(1);
-    await expect.poll(() => page.locator(".compare-page > canvas").count()).toBe(3);
+    await expect.poll(() => page.locator(".compare-page canvas").count()).toBe(3);
+    await expect.poll(() => page.locator(".compare-page .textLayer span").count()).toBeGreaterThan(0);
     // The change is marked on both pages, level with each other.
     const marks = page.locator(".compare-mark");
     await expect(marks.locator('rect[fill="#c72938"]')).toHaveCount(1);

@@ -1925,7 +1925,7 @@
     "model": "gemini-4-argon-medium"
   },
   "Crop margins": {
-    "revision": "db27257526a0b8934c1896ce3a86ad22d6e9e41b60c19e10c4f9f7e5e0ffd477",
+    "revision": "bba655a9d597a0ffc89afd668d9bfad839dbde986bd9372dc6b492d151eb762a",
     "textHash": "b5791812e22a7b2c847a2c0d156103240c81085bdee1ec95800cf503190ecdcb",
     "model": "codex"
   },
@@ -3469,7 +3469,7 @@
     "model": "gemini-4-argon-medium"
   },
   "Magic pen: {name}": {
-    "revision": "f7a4dbd3eb53ad6c8e718722f9952854abaa2e829d40c7833a9ffa694a14bbad",
+    "revision": "940dd49a050e51be10c31c352470fc6aee9d06b65a16c528f3e232fd8ce5b696",
     "textHash": "271942994f6a8a9a42e60f0a7916d864b6e823d0f6af390bd4c285da2816f388",
     "model": "Gemini 4 Carbon (Medium)"
   },
@@ -7268,12 +7268,12 @@
     "model": "gemini-4-argon-medium"
   },
   "Unlock (Esc)": {
-    "revision": "29ed35a24a342ca1e7aedd8cfd05baf4dc6099f95f04a533112d39cf6dcefc4b",
+    "revision": "1a77b8ed00e758c87d32eb72d017e68f8968c2d9724b2dbe71e7c65e0117e918",
     "textHash": "3e4cae7eb7175c7173b4e47a504fd6a70d0bd4827e68cdc66eb28994a4a11353",
     "model": "Gemini 4 Carbon (Medium)"
   },
   "Unlock quick note": {
-    "revision": "e5a50b936da14967c65d4a537113895887fba8678e2edca386185f03b9dc6b98",
+    "revision": "64fe034acca56bc6b04015144a1d0d0abb508ebb83962cf721ccb8235c17b9a1",
     "textHash": "255104a8445db648520588321359a6cc9b908f12f8e9762a21bdd6e1713c9d0a",
     "model": "Gemini 4 Carbon (Medium)"
   },

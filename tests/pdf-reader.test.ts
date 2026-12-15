@@ -125,3 +125,17 @@ test('a stopped reader refuses work, and an idle worker ends without keeping the
   await reader.stop();
   await assert.rejects(reader.locate({ pdf: paper, page: 0, rect, rects: [], selected: '' }), /shutting down/);
 });
+
+test('svgPage renders crisp vector SVG off the event loop and returns null out of range', { timeout: 120000 }, async () => {
+  const reader = new PdfReader();
+  try {
+    const svg = await reader.svgPage(paper, 0);
+    assert.ok(svg && svg.startsWith('<svg') && svg.includes('viewBox='), 'returns valid vector SVG');
+    // Cached repeat call returns the exact same SVG string.
+    assert.equal(await reader.svgPage(paper, 0), svg);
+    assert.equal(await reader.svgPage(paper, 999), null);
+    assert.equal(await reader.svgPage(path.resolve('tests/fixtures/does-not-exist.pdf'), 0), null);
+  } finally {
+    await reader.stop();
+  }
+});

@@ -40,11 +40,13 @@ export function markedPage({ PdfDocument, encodePng }: Renderer, pdf: string, in
 const percent = (rect: Rect) => rect.map(value => `${Math.round(value * 100)}%`).join(', ');
 const lines = ([start, end]: [number, number]) => start === end ? `line ${start}` : `lines ${start}–${end}`;
 
+export type NotePageLocation = { file: string; lines: [number, number] } | { compiled: { file: string; lines: [number, number] } };
+
 export interface NotePageHost {
   /** The PDF a note was made on, or null when it is no longer available. */
   pdf(paper: NonNullable<NoteSummary['paper']>): Promise<string | null>;
   /** Where the passage is in the task's files, when SyncTeX can tell. */
-  locate(paper: NonNullable<NoteSummary['paper']>, quote: string): Promise<{ file: string; lines: [number, number] } | null>;
+  locate(paper: NonNullable<NoteSummary['paper']>, quote: string): Promise<NotePageLocation | null>;
   render(pdf: string, page: number, rects: Rect[]): Promise<Buffer>;
   attach(name: string, png: Buffer): Promise<string>;
 }
@@ -55,10 +57,14 @@ export async function withNotePages(notes: NoteSummary[], host: NotePageHost, ro
   const result = await Promise.all(notes.map(async (note, index) => {
     const paper = note.paper;
     if (!paper) return note;
-    const where = [note.where], context = [`Marked lines on the page (left, top, right, bottom): ${percent(bounds(paper.rects))}`];
-    const source = await host.locate(paper, note.quote).catch(() => null);
+    const where = [note.where], context = [...(note.context || [])];
+    const located = await host.locate(paper, note.quote).catch(() => null);
+    const source = located && 'file' in located ? located : null;
+    const compiled = located && 'compiled' in located ? located.compiled : null;
     if (source) where.push(`${source.file} ${lines(source.lines)}`);
-    if (index < room) {
+    else if (compiled) context.push(`${paper.side === 'before' ? 'Before-revision' : 'Compiled'} LaTeX source (lines shifted or edited in current file): ${compiled.file} ${lines(compiled.lines)}`);
+    if (!paper.noImage || (!source && !compiled)) context.push(`Marked lines on the page (left, top, right, bottom): ${percent(bounds(paper.rects))}`);
+    if (!paper.noImage && index < room) {
       const pdf = await host.pdf(paper).catch(() => null);
       const png = pdf ? await host.render(pdf, paper.page, paper.rects).catch(() => null) : null;
       const name = `comment-${index + 1}-page-${paper.page + 1}.png`;
@@ -70,7 +76,7 @@ export async function withNotePages(notes: NoteSummary[], host: NotePageHost, ro
       }
     }
     const sources = [...(note.anchor?.sources || []), ...(source ? [source] : [])];
-    return { ...note, where: where.join(' · '), context, anchor: { ...note.anchor, sources } };
+    return { ...note, where: where.join(' · '), ...(context.length ? { context } : {}), anchor: { ...note.anchor, sources } };
   }));
   return { notes: result, attachments: attachments.filter(Boolean) };
 }
