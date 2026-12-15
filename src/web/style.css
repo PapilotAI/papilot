@@ -1290,13 +1290,13 @@ progress.pdf-preparing::-moz-progress-bar{background:none}
 .modal-close:hover:not(:disabled){background:var(--sidebar-hover);color:var(--text)}
 .modal>h2{display:flex;align-items:center;gap:8px;min-height:0;margin:0 0 10px;padding:18px 36px 0 0;border-bottom:0;font:600 15px/1.35 var(--sans);letter-spacing:-.015em;color:var(--text);overflow-wrap:anywhere}
 .modal>p{margin:0 0 12px;font-size:13px;line-height:1.55}
-.modal-description{margin:-4px 0 16px;font-size:12.5px;color:var(--text-3)}
+.modal>p.modal-description{margin:-4px 0 16px;font-size:12.5px;color:var(--text-2)}
 .modal form>label{display:block;margin-bottom:14px;font-size:12px;font-weight:500;line-height:1.4;color:var(--text-2)}
 .modal input:not(:where(.agent-picker-panel *, .connect-clerk-embed *)),.modal textarea,.modal select{display:block;width:100%;height:34px;margin-top:6px;padding:0 10px;border:1px solid transparent;border-radius:8px;background:var(--field-bg,var(--bg-muted));color:var(--text);font-size:13px;font-weight:400;box-shadow:none;transition:background-color .15s,border-color .15s,box-shadow .15s}
 .modal input:not(:where(.agent-picker-panel *, .connect-clerk-embed *)):hover,.modal textarea:hover,.modal select:hover{border-color:var(--line)}
 .modal input:not(:where(.agent-picker-panel *, .connect-clerk-embed *)):focus,.modal textarea:focus,.modal select:focus{border-color:var(--accent);background:var(--bg);box-shadow:0 0 0 3px color-mix(in srgb,var(--accent) 18%,transparent)}
 .modal input:not(:where(.agent-picker-panel *, .connect-clerk-embed *))::placeholder,.modal textarea::placeholder{color:var(--text-3)}
-.modal .button-row{margin-top:8px;padding-top:10px;gap:8px}
+.modal .button-row{flex-wrap:wrap;margin-top:8px;padding-top:10px;gap:8px}
 .modal .button{height:32px;padding:0 14px;border-radius:8px;font-size:13px}
 .modal .button.secondary{background:var(--sidebar-hover,var(--bg-muted));border-color:transparent;color:var(--text)}
 .modal .button.secondary:hover:not(:disabled){background:var(--bg-hover)}
@@ -1530,7 +1530,7 @@ progress.pdf-preparing::-moz-progress-bar{background:none}
   .question input,.manual-prompt-field,.modal input:not(:where(.agent-picker-panel *, .connect-clerk-embed *)){font-size:16px}
   .modal-backdrop{top:var(--viewport-top,0px);bottom:auto;height:var(--viewport-height,100dvh);padding:0;align-items:flex-end}
   .modal-backdrop:has(.settings-dialog){padding:0}
-  .modal{width:100%;max-height:92dvh;border-inline:0;border-bottom:0;border-radius:18px 18px 0 0;padding:0 18px calc(16px + env(safe-area-inset-bottom));box-shadow:0 -8px 32px rgb(0 0 0/.28)}
+  .modal{width:100%;max-height:min(92dvh,100%);border-inline:0;border-bottom:0;border-radius:18px 18px 0 0;padding:0 18px calc(16px + env(safe-area-inset-bottom));box-shadow:0 -8px 32px rgb(0 0 0/.28)}
   .modal-close{width:32px;height:32px;right:14px;top:14px;background:var(--sidebar-hover)}
   .modal>h2{font-size:16px;padding:18px 40px 0 0}
   .modal form>label{font-size:13px}
@@ -1573,7 +1573,7 @@ progress.pdf-preparing::-moz-progress-bar{background:none}
   .task-row:active,.nav-link:active,.add-project:active,.project-switcher:active,.action-menu>button:active,.action-menu>a:active,.answer-options button:active,.icon-button:active,.view-selector>button:active,.tool-item summary:active{background:var(--bg-hover)}
   .button:active:not(:disabled){transform:scale(.98)}
 }
-@media (forced-colors: active){.nav-link.active,.manuscript-link.active,.task-row.active{outline:1px solid Highlight;outline-offset:-1px}}
+@media (forced-colors: active){.nav-link,.task-row{border:1px solid transparent}.nav-link.active,.manuscript-link.active,.task-row.active{border-color:Highlight}}
 @media(prefers-reduced-motion:reduce){*{animation:none!important;scroll-behavior:auto!important;transition:none!important}}
 .task-delivery{flex-wrap:wrap;gap:8px}
 .task-delivery .commit-state{flex-basis:100%;color:var(--text-3);font-size:13px}

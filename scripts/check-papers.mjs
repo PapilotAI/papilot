@@ -85,8 +85,51 @@ try {
   await page.setViewportSize({ width: 320, height: 640 }); await page.getByRole('button', { name: 'Show task list', exact: true }).click();
   await edit('Relocated paper'); await page.emulateMedia({ colorScheme: 'dark' });
   await page.screenshot({ path: 'test-results/paper-edit-mobile.png', animations: 'disabled' });
+  const descriptionStyle = await dialog.locator('.modal-description').evaluate(el => {
+    const cs = getComputedStyle(el);
+    const probe = document.createElement('span');
+    probe.style.color = 'var(--text-2)';
+    document.body.append(probe);
+    const text2 = getComputedStyle(probe).color;
+    probe.remove();
+    return { color: cs.color, marginTop: cs.marginTop, text2 };
+  });
+  assert.equal(descriptionStyle.marginTop, '-4px', 'Modal description subtitle sits tightly under the title');
+  assert.equal(descriptionStyle.color, descriptionStyle.text2, 'Modal description keeps readable --text-2 contrast in dark mode');
   const saveBounds = await dialog.getByRole('button', { name: 'Save', exact: true }).boundingBox(), removeBounds = await dialog.getByRole('button', { name: 'Remove document', exact: true }).boundingBox();
   assert.ok(Math.abs(saveBounds.y - removeBounds.y) < 2, 'Mobile editor actions fit in one row');
+  // A software keyboard shrinking --viewport-height must keep the bottom sheet inside the visual viewport and scrollable.
+  const shrunk = await page.evaluate(() => {
+    document.documentElement.style.setProperty('--viewport-height', '200px');
+    const modal = document.querySelector('.modal.paper-dialog');
+    const title = modal.querySelector('h2').getBoundingClientRect();
+    const box = modal.getBoundingClientRect();
+    const row = modal.querySelector('.button-row');
+    const wrap = getComputedStyle(row).flexWrap;
+    const beforeScroll = modal.scrollTop;
+    modal.scrollTop = 100;
+    const afterScroll = modal.scrollTop;
+    modal.scrollTop = 0;
+    const { scrollHeight, clientHeight } = modal;
+    document.documentElement.style.removeProperty('--viewport-height');
+    return { top: box.top, bottom: box.bottom, titleTop: title.top, scrollHeight, clientHeight, scrolled: afterScroll > beforeScroll, wrap };
+  });
+  assert.ok(shrunk.top >= -0.5 && shrunk.bottom <= 201, `Bottom sheet stays inside keyboard-shrunk viewport: ${JSON.stringify(shrunk)}`);
+  assert.ok(shrunk.titleTop >= -0.5 && shrunk.scrollHeight > shrunk.clientHeight && shrunk.scrolled, `Bottom sheet keeps heading reachable and scrolls internally: ${JSON.stringify(shrunk)}`);
+  assert.equal(shrunk.wrap, 'wrap', 'Modal action rows wrap cleanly on narrow screens');
+  // Three-action commit-style rows wrap cleanly inside 320px without clipping past the left edge.
+  const wrappedButtons = await page.evaluate(() => {
+    const modal = document.querySelector('.modal');
+    const row = modal.querySelector('.button-row');
+    const extra = document.createElement('button');
+    extra.type = 'button'; extra.className = 'button secondary'; extra.textContent = 'Commit and push';
+    row.insertBefore(extra, row.lastElementChild);
+    const modalBox = modal.getBoundingClientRect();
+    const boxes = Array.from(row.querySelectorAll('button')).map(btn => btn.getBoundingClientRect());
+    extra.remove();
+    return { modalLeft: modalBox.left, modalRight: modalBox.right, minLeft: Math.min(...boxes.map(b => b.left)), maxRight: Math.max(...boxes.map(b => b.right)) };
+  });
+  assert.ok(wrappedButtons.minLeft >= wrappedButtons.modalLeft - 0.5 && wrappedButtons.maxRight <= wrappedButtons.modalRight + 0.5, `Wrapped 3-button modal row must not clip horizontally: ${JSON.stringify(wrappedButtons)}`);
   await name.fill('Unsaved draft');
   await dialog.getByRole('button', { name: 'Remove document', exact: true }).click();
   const confirmation = page.getByRole('dialog', { name: 'Remove document?', exact: true }); await confirmation.waitFor();
@@ -95,7 +138,22 @@ try {
   await confirmation.getByRole('button', { name: 'Cancel', exact: true }).click();
   assert.equal(await name.inputValue(), 'Unsaved draft'); assert.equal(state.projects.length, 2);
   await dialog.getByRole('button', { name: 'Cancel', exact: true }).click();
-  await page.setViewportSize({ width: 1280, height: 800 }); await page.emulateMedia({ colorScheme: 'light' });
+  await page.setViewportSize({ width: 1280, height: 800 }); await page.emulateMedia({ colorScheme: 'light', forcedColors: 'active' });
+  await switcher.focus();
+  let focusedManuscript = false;
+  for (let step = 0; step < 10; step++) {
+    await page.keyboard.press('Tab');
+    if (await page.locator('.manuscript-link').evaluate(el => el === document.activeElement)) { focusedManuscript = true; break; }
+  }
+  assert.equal(focusedManuscript, true, 'Keyboard Tab reaches active Manuscript item within 10 stops');
+  const forcedFocus = await page.locator('.manuscript-link').evaluate(el => {
+    const cs = getComputedStyle(el);
+    return { borderStyle: cs.borderTopStyle, outlineStyle: cs.outlineStyle, outlineWidth: cs.outlineWidth, focusVisible: el.matches(':focus-visible') };
+  });
+  assert.equal(forcedFocus.focusVisible, true, 'Keyboard Tab reaches active Manuscript item with :focus-visible');
+  assert.equal(forcedFocus.borderStyle, 'solid', 'Active sidebar item uses border in forced-colors mode');
+  assert.ok(forcedFocus.outlineStyle !== 'none' && forcedFocus.outlineWidth !== '1px', `Forced-colors focus ring remains distinct from selection border: ${JSON.stringify(forcedFocus)}`);
+  await page.emulateMedia({ colorScheme: 'light', forcedColors: 'none' });
   await edit('Relocated paper'); await dialog.getByRole('button', { name: 'Remove document', exact: true }).click();
   await confirmation.getByRole('button', { name: 'Remove from Papilot', exact: true }).click(); await confirmation.waitFor({ state: 'hidden' });
   assert.deepEqual(state.projects.map(p => p.id), ['alpha']); assert.ok(await switcher.isVisible());
