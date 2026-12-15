@@ -478,6 +478,7 @@ function extract(
           continue;
         const matches = new Int32Array(cur.run.length).fill(-1);
         let matchedVisible = false,
+          matchedAnchor = false,
           hasDisplacedTwin = false;
         const c0 = cur.run[0],
           p0 = prev.run[0],
@@ -514,11 +515,20 @@ function extract(
           const used = new Set<number>();
           let baseDx: number | undefined,
             baseDy: number | undefined;
-          for (let j = curFirst; j <= curLast; j++) {
-            if (!cur.shapes[j]) continue;
+          // In the same-origin pass, match all slots of `cur` (including
+          // clipped-out slots) so interior clipping gaps still anchor
+          // trailing insertions at the right index, while tracking whether
+          // any visible glyph of `cur` matched (`matchedVisible`) separately
+          // from clipped-out anchor matches (`matchedAnchor`).
+          const startJ = sameOriginOnly ? 0 : curFirst,
+            endJ = sameOriginOnly ? cur.run.length - 1 : curLast;
+          for (let j = startJ; j <= endJ; j++) {
+            const isVisibleSlot = j >= curFirst && j <= curLast && !!cur.shapes[j];
+            if (!sameOriginOnly && !isVisibleSlot) continue;
             const c = cur.run[j];
             for (let k = 0; k < prev.run.length; k++) {
               if (used.has(k)) continue;
+              if (sameOriginOnly && !isVisibleSlot && !prev.shapes[k]) continue;
               const p = prev.run[k],
                 dx = c.origin[0] - p.origin[0],
                 dy = c.origin[1] - p.origin[1],
@@ -542,11 +552,14 @@ function extract(
                   baseDx = dx;
                   baseDy = dy;
                 }
-                if (c.text.trim()) matchedVisible = true;
+                if (c.text.trim()) {
+                  if (isVisibleSlot) matchedVisible = true;
+                  else matchedAnchor = true;
+                }
                 break;
               }
             }
-            if (sameOriginOnly && matches[j] < 0) {
+            if (sameOriginOnly && matches[j] < 0 && isVisibleSlot) {
               // Defer to the displaced pass if `prev` holds a slightly shifted
               // twin of this glyph (e.g. tracked `0.02 Tc` overprint), while
               // still letting genuinely new same-origin glyphs extend `prev`.
@@ -563,14 +576,75 @@ function extract(
             }
           }
         }
-        if (!matchedVisible || (sameOriginOnly && hasDisplacedTwin)) continue;
+        let allowMerge = matchedVisible;
+        if (
+          !allowMerge &&
+          sameOriginOnly &&
+          matchedAnchor &&
+          (cur.clipped || prev.clipped)
+        ) {
+          // Only allow disjoint clipped fragments to merge via clipped-out
+          // anchor glyphs when no intervening run sits in the gap between
+          // their visible boxes.
+          const prevVis = visibleRect(prev.run, prev.shapes),
+            curVis = visibleRect(cur.run, cur.shapes);
+          let gap: Rect | null = null;
+          if (prevVis && curVis) {
+            if (curVis[0] > prevVis[2] + 0.5)
+              gap = [
+                prevVis[2],
+                Math.min(prevVis[1], curVis[1]),
+                curVis[0],
+                Math.max(prevVis[3], curVis[3]),
+              ];
+            else if (prevVis[0] > curVis[2] + 0.5)
+              gap = [
+                curVis[2],
+                Math.min(prevVis[1], curVis[1]),
+                prevVis[0],
+                Math.max(prevVis[3], curVis[3]),
+              ];
+            else if (curVis[1] > prevVis[3] + 0.5)
+              gap = [
+                Math.min(prevVis[0], curVis[0]),
+                prevVis[3],
+                Math.max(prevVis[2], curVis[2]),
+                curVis[1],
+              ];
+            else if (prevVis[1] > curVis[3] + 0.5)
+              gap = [
+                Math.min(prevVis[0], curVis[0]),
+                curVis[3],
+                Math.max(prevVis[2], curVis[2]),
+                prevVis[1],
+              ];
+          }
+          const blocked =
+            gap !== null &&
+            out.some((other) => {
+              if (other === prev) return false;
+              const ov = visibleRect(other.run, other.shapes);
+              if (!ov) return false;
+              const hit = intersect(ov, gap!),
+                ovArea = (ov[2] - ov[0]) * (ov[3] - ov[1]),
+                hitArea =
+                  hit[2] > hit[0] && hit[3] > hit[1]
+                    ? (hit[2] - hit[0]) * (hit[3] - hit[1])
+                    : 0;
+              return ovArea > 0 && hitArea >= ovArea * 0.5;
+            });
+          allowMerge = !blocked;
+        }
+        if (!allowMerge || (sameOriginOnly && hasDisplacedTwin)) continue;
         let lastMatched = -1;
-        for (let j = curFirst; j <= curLast; j++) {
-          const k = matches[j],
-            shape = cur.shapes[j],
-            curLayers = cur.layers[j];
-          if (k < 0 || !shape || !curLayers.length) continue;
+        for (let j = 0; j < cur.run.length; j++) {
+          const k = matches[j];
+          if (k < 0) continue;
           lastMatched = k;
+          if (j < curFirst || j > curLast) continue;
+          const shape = cur.shapes[j],
+            curLayers = cur.layers[j];
+          if (!shape || !curLayers.length) continue;
           const prevShape = prev.shapes[k],
             c = cur.run[j],
             p = prev.run[k];
@@ -597,7 +671,7 @@ function extract(
         for (let j = curFirst; j <= curLast; j++) {
           if (matches[j] >= 0 || !cur.shapes[j]) continue;
           let nextMatch = -1;
-          for (let j2 = j + 1; j2 <= curLast; j2++) {
+          for (let j2 = j + 1; j2 < cur.run.length; j2++) {
             if (matches[j2] >= 0) {
               nextMatch = matches[j2];
               break;

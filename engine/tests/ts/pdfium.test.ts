@@ -1765,4 +1765,44 @@ it("keeps merged clipped appearances bounded, distinguishes clip height, preserv
   expect(procOverlap.page(0).lines.map((l) => l.text)).toEqual(["processing"]);
   expect(procOverlap.page(0).search("processing")).toHaveLength(1);
   expect(changesOf(build(procControl), build(procOverlap), [])).toEqual([]);
+
+  // Round 24 #1: disjoint clipped prefix `(i)` (0..31.8) + clipped `(input)`
+  // (31.8..250) reassemble via clipped anchor before merging with displaced `input`.
+  const extDisjointBase = pdf(
+      "BT /F 9 Tf 31 200 Td (input) Tj ET\n" +
+        "q 0 0 31.8 300 re W n BT /F 9 Tf 30 200 Td (input) Tj ET Q\n" +
+        "q 31.8 0 250 300 re W n BT /F 9 Tf 30 200 Td (input) Tj ET Q",
+    ),
+    extDisjointShort = pdf(
+      "BT /F 9 Tf 31 200 Td (input) Tj ET\n" +
+        "q 0 0 31.8 300 re W n BT /F 9 Tf 30 200 Td (i) Tj ET Q\n" +
+        "q 31.8 0 250 300 re W n BT /F 9 Tf 30 200 Td (input) Tj ET Q",
+    );
+  expect(extDisjointShort.page(0).lines.map((l) => l.text)).toEqual(["input"]);
+  expect(extDisjointShort.page(0).search("input")).toHaveLength(1);
+  expect(
+    changesOf(build(extDisjointBase), build(extDisjointShort), []),
+  ).toEqual([]);
+
+  // Round 24 #2: interior clipping gap still anchors trailing glyphs after
+  // matched clipped-out slots (`process` + `p`..`ing` -> `processing`).
+  const gapDoc = (first: string) => {
+      const doc = new PdfDocument(
+        pdfBytes(
+          [
+            `q 30 0 84 300 re W n BT /F 20 Tf 30 200 Td (${first}) Tj ET Q\n` +
+              "q 30 0 12 300 re 114 0 36 300 re W n BT /F 20 Tf 30 200 Td (processing) Tj ET Q",
+          ],
+          [300, 300],
+          "Courier",
+        ),
+      );
+      documents.push(doc);
+      return doc;
+    },
+    gapShort = gapDoc("process"),
+    gapFull = gapDoc("processing");
+  expect(gapShort.page(0).lines.map((l) => l.text)).toEqual(["processing"]);
+  expect(gapShort.page(0).search("processing")).toHaveLength(1);
+  expect(changesOf(build(gapFull), build(gapShort), [])).toEqual([]);
 });
