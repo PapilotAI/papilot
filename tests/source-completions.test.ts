@@ -318,6 +318,28 @@ test('mid-token completion keeps to at cursor for prefix filtering while replaci
     'closing brace inside comment does not trigger spaced-path replacement',
   );
 
+  // Unclosed path directly before a LaTeX comment must never delete the comment.
+  const adjacentCommentUnclosed = '\\input{sec%note }';
+  const adjacentCommentPos = '\\input{sec'.length;
+  const adjacentCommentRes = query(adjacentCommentUnclosed, { pos: adjacentCommentPos, file: 'main.tex' });
+  assert.ok(adjacentCommentRes && 'options' in adjacentCommentRes);
+  assert.equal(
+    applyCompletion(adjacentCommentUnclosed, adjacentCommentRes.options.find(o => o.label === 'sections/method.tex')!, adjacentCommentRes.from, adjacentCommentRes.to!).doc,
+    '\\input{sections/method.tex%note }',
+    'unclosed path preserves adjacent LaTeX comment',
+  );
+
+  // A very long preceding comment line (>4 KiB) with '{' must not distort brace balance on the next line.
+  const longCommentDoc = `% ${'c'.repeat(4700)} {\n\\includegraphics{figures/old plot.png}`;
+  const longCommentPos = longCommentDoc.indexOf('\\includegraphics{fig') + '\\includegraphics{fig'.length;
+  const longCommentRes = query(longCommentDoc, { pos: longCommentPos });
+  assert.ok(longCommentRes && 'options' in longCommentRes);
+  assert.equal(
+    applyCompletion(longCommentDoc, longCommentRes.options.find(o => o.label === 'figures/arch.pdf')!, longCommentRes.from, longCommentRes.to!).doc,
+    `% ${'c'.repeat(4700)} {\n\\includegraphics{figures/arch.pdf}`,
+    'long truncated preceding comment does not distort brace balance',
+  );
+
   // Pathological >1024-char unbroken suffix must NOT perform a partial 1024-char truncation.
   const longSuffix = 'x'.repeat(1025);
   const longCiteDoc = `\\cite{vas${longSuffix}}`;

@@ -691,7 +691,7 @@ const TYPST_CITE_RE = /(?:^|[\s(\[{,;—–-])(@[A-Za-z0-9_.:-]*)$/;
 const TYPST_FUNC_RE = /(?:^|[\s(\[{,;])(#[A-Za-z0-9_-]*)$/;
 
 const KEY_SUFFIX_RE = /^[^\s,{}\]]*/;
-const PATH_UNCLOSED_SUFFIX_RE = /^[^\s{}\]\r\n]*/;
+const PATH_UNCLOSED_SUFFIX_RE = /^[^\s%{}\]\r\n]*/;
 const PATH_CLOSED_SUFFIX_RE = /^[^\\%{}\]\r\n]*(?=\})/;
 const ENV_SUFFIX_RE = /^[A-Za-z0-9*_-]*/;
 const CMD_SUFFIX_RE = /^[A-Za-z]*/;
@@ -715,8 +715,10 @@ function pathSuffixEnd(doc: Text, pos: number, from: number): number {
     // single-line or multiline group (ignoring `%` comments and escaped braces).
     const beforeEnd = Math.max(0, from - 1);
     const beforeStart = Math.max(0, beforeEnd - BRACE_BALANCE_WINDOW);
-    const lineStart = doc.lineAt(beforeStart).from;
-    const beforeSliceStart = beforeStart - lineStart <= LIVE_LINE_NUDGE ? lineStart : beforeStart;
+    const startLine = doc.lineAt(beforeStart);
+    const beforeSliceStart = beforeStart - startLine.from <= LIVE_LINE_NUDGE
+      ? startLine.from
+      : Math.min(beforeEnd, startLine.to + 1);
     const beforeArg = stripTexComments(doc.sliceString(beforeSliceStart, beforeEnd));
     let openOuter = 0;
     for (let i = 0; i < beforeArg.length; i++) {
