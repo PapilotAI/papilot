@@ -75,9 +75,11 @@ download dialogs remain available when an action needs the installed app, and of
 Open **Files** next to **Manuscript** and select `main.tex`, `assets/agents.tex`,
 `references.bib` or `README.md`. Save with **Cmd+S** or **Ctrl+S**, or choose
 **Recompile PDF** to build the saved files. The initial PDF is pre-rendered.
-The first build loads the compiler and TeX packages, which can take a while
-on a slow connection. Later builds reuse them in this tab. A new save
-cancels the previous build.
+On desktop viewports without Data Saver, the compiler iframe warms up in the
+background after the page opens so TeX packages download ahead of the first
+compile; on phones or with Data Saver enabled, it loads on demand. Later builds
+reuse the initialized runtime in this tab, and a new save cancels the previous
+build.
 
 Compilation runs in a hidden iframe served by
 [Papilot’s BusyTeX fork](https://github.com/PapilotAI/texlyre-busytex)

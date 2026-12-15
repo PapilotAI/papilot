@@ -263,6 +263,14 @@ export function createPlaygroundData(storage: Store, version: string, pdfKey: st
         persist(); return task(plans.find(plan => plan.id === id)!, 0);
       }
     }
+    if (path === '/playground/warmup' && body === undefined) {
+      compiler ??= makeCompiler();
+      const target = compiler;
+      void target.warmup?.().catch(() => {
+        if (compiler === target && build.status !== 'building') { target.dispose(); compiler = undefined; }
+      });
+      return { ok: true };
+    }
     if (path === '/playground/reset' && body !== undefined) {
       compiler?.dispose();
       compiler = undefined;

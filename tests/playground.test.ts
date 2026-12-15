@@ -28,7 +28,7 @@ function setup(now?: () => number, pending?: Promise<void>) {
   const storage = { keys: () => [...values.keys()], getItem: (key: string) => values.get(key) ?? null, setItem: (key: string, value: string) => { values.set(key, value); }, removeItem: (key: string) => { values.delete(key); } };
   return { storage, cancelled: () => cancelled, api: createPlaygroundData(storage, 'test', 'paper-hash', pages, now, () => ({
     async compile() { if (pending) await pending; return { document: { key: 'compiled', text, blob: new Blob(), pages: pages.slice(0, 1), sync: null }, log: '', error: undefined }; },
-    cancel() { cancelled++; }, dispose() {},
+    async warmup() {}, cancel() { cancelled++; }, dispose() {},
   })) };
 }
 const note = { key: 'paper-hash', page: 0, rect: [0.1, 0.2, 0.4, 0.3], comment: 'Clarify this claim.', quote: 'Example text', kind: 'point' };
@@ -413,6 +413,29 @@ test('point annotations preserve caret position instead of collapsing to the lin
   assert.ok(right.rect[0] > 0.65 && right.rect[0] === right.rect[2], `right caret stays right: ${right.rect}`);
   assert.ok(Math.abs(midWord.rect[0] - 0.5) < 0.001 && midWord.rect[0] === midWord.rect[2]);
   assert.ok(Math.abs(word.rect[0] - 0.5) < 0.001 && word.rects === undefined);
+});
+
+test('warmup reuses the compiler and disposes a failed warmup before the next compile', async () => {
+  const values = new Map<string, string>();
+  const storage = { getItem: (k: string) => values.get(k) ?? null, setItem: (k: string, v: string) => { values.set(k, v); } };
+  let created = 0, disposed = 0, failWarmup = true;
+  const api = createPlaygroundData(storage, 'test', 'paper-hash', pages, Date.now, () => {
+    created++;
+    return {
+      async warmup() { if (failWarmup) throw new Error('offline'); },
+      async compile() { return { document: { key: 'compiled', text: [], blob: new Blob(), pages, sync: null }, log: '', error: undefined }; },
+      cancel() {}, dispose() { disposed++; },
+    };
+  });
+  await api('/playground/warmup');
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(created, 1);
+  assert.equal(disposed, 1);
+  failWarmup = false;
+  await api('/playground/warmup');
+  await api(`${base}/manuscript`, {});
+  assert.equal(created, 2);
+  assert.equal(disposed, 1);
 });
 
 for (const action of ['reset in another tab', 'discard'] as const) {
