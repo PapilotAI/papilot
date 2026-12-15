@@ -217,6 +217,72 @@ function extract(
   const lines: Line[] = [],
     words: Word[] = [],
     ink: Rect[] = [];
+  const hasVisibleClippedInk = (object: PageObject) => {
+    const mode = pdf.FPDFTextObj_GetTextRenderMode(object.id);
+    if (mode === 3) return false;
+    const stroked = mode === 1 || mode === 2 || mode === 5 || mode === 6;
+    const strokePad = stroked
+      ? buffer(4, (p) => {
+          pdf.FPDFPageObj_GetStrokeWidth(object.id, p);
+          const w = view(p).getFloat32(0, true);
+          return w > 0
+            ? (w *
+                Math.max(
+                  Math.hypot(object.matrix[0], object.matrix[1]),
+                  Math.hypot(object.matrix[2], object.matrix[3]),
+                )) /
+                2 +
+                1
+            : 0;
+        })
+      : 0;
+    const clip = intersect(
+      [
+        object.rect[0] - strokePad,
+        object.rect[1] - strokePad,
+        object.rect[2] + strokePad,
+        object.rect[3] + strokePad,
+      ],
+      bounds,
+    );
+    if (clip[2] <= clip[0] || clip[3] <= clip[1]) return false;
+    const { pixels } = renderIsolated(object.id, clip);
+    for (let i = 3; i < pixels.length; i += 4) if (pixels[i] > 0) return true;
+    return false;
+  };
+  // If PDFium attached extracted text to a fully clipped object that overlaps
+  // a visible duplicate text object, transfer the run to the visible object
+  // and remember the dropped run so hayro's draw-order cursor stays aligned.
+  const droppedClippedRuns = new Map<number, Glyph[]>();
+  for (const object of objects) {
+    if (object.type !== TEXT || !object.clipped) continue;
+    const run = runs.get(object.id);
+    if (!run?.some((c) => c.text.trim())) continue;
+    if (hasVisibleClippedInk(object)) continue;
+    droppedClippedRuns.set(object.id, run);
+    runs.delete(object.id);
+    const area =
+      (object.rect[2] - object.rect[0]) * (object.rect[3] - object.rect[1]);
+    if (area <= 0) continue;
+    const replacement = objects.find((other) => {
+      if (
+        other.type !== TEXT ||
+        other.id === object.id ||
+        runs.get(other.id)?.some((c) => c.text.trim()) ||
+        pdf.FPDFTextObj_GetTextRenderMode(other.id) === 3
+      )
+        return false;
+      const hit = intersect(object.rect, other.rect);
+      if (
+        hit[2] <= hit[0] ||
+        hit[3] <= hit[1] ||
+        (hit[2] - hit[0]) * (hit[3] - hit[1]) < area * 0.5
+      )
+        return false;
+      return !other.clipped || hasVisibleClippedInk(other);
+    });
+    if (replacement) runs.set(replacement.id, run);
+  }
   const extractedText = objects.filter(
     (o) => o.type === TEXT && runs.get(o.id)?.some((c) => c.text.trim()),
   );
@@ -273,6 +339,14 @@ function extract(
   let previous: Glyph | undefined;
   for (const object of objects) {
     if (object.type !== TEXT || suppressedOverprints.has(object.id)) continue;
+    const dropped = droppedClippedRuns.get(object.id);
+    if (dropped) {
+      const runOutlines = outlines?.run();
+      for (const c of dropped)
+        if (c.origin && c.text.trim() && c.text !== "\ufffd")
+          runOutlines?.take(c.origin);
+      continue;
+    }
     const { id, rect, matrix: m } = object;
     const run = (runs.get(id) ?? []).filter((c) =>
       intersects(
@@ -926,6 +1000,10 @@ export class PdfDocument {
         return false;
       return true;
     };
+    const needsNoRotate = (annot: number, rot: number) =>
+      rot !== 0 &&
+      (pdf.FPDFAnnot_GetFlags(annot) & 0x10) !== 0 &&
+      couldHaveVisibleAnnot(annot);
     const count = this.length;
     let shouldInspectClone = false;
     for (let i = 0; i < count && !shouldInspectClone; i++) {
@@ -933,6 +1011,7 @@ export class PdfDocument {
         page = existing ? existing.handle : pdf.FPDF_LoadPage(this.handle, i);
       if (!page) continue;
       try {
+        const rot = pdf.FPDFPage_GetRotation(page) & 3;
         const annots = pdf.FPDFPage_GetAnnotCount(page);
         for (let j = 0; j < annots; j++) {
           const annot = pdf.FPDFPage_GetAnnot(page, j);
@@ -941,9 +1020,10 @@ export class PdfDocument {
             // Once FPDF_ANNOT has rendered on `this.handle`, PDFium may have
             // synthesized /AP in memory that is absent from the raw bytes.
             if (
-              this.renderedAnnots
+              needsNoRotate(annot, rot) ||
+              (this.renderedAnnots
                 ? couldHaveVisibleAnnot(annot)
-                : needsAppearance(annot)
+                : needsAppearance(annot))
             ) {
               shouldInspectClone = true;
               break;
@@ -957,17 +1037,18 @@ export class PdfDocument {
       }
     }
     if (!shouldInspectClone) return null;
-    // Synthesize vector appearance streams on a temporary clone from the
-    // original bytes so hayro-svg renders visible annotations without mutating
-    // the document used for diffing.
+    // Synthesize missing vector appearance streams and counter-rotate NoRotate
+    // annotations on a temporary clone from the original bytes so hayro-svg
+    // renders them accurately without mutating the document used for diffing.
     const clone = pdf.FPDF_LoadMemDocument(this.data, this.size, "");
     if (!clone) return null;
     try {
-      let generated = false;
+      let modified = false;
       for (let i = 0; i < count; i++) {
         const page = pdf.FPDF_LoadPage(clone, i);
         if (!page) continue;
         try {
+          const rot = pdf.FPDFPage_GetRotation(page) & 3;
           const annots = pdf.FPDFPage_GetAnnotCount(page);
           for (let j = 0; j < annots; j++) {
             const annot = pdf.FPDFPage_GetAnnot(page, j);
@@ -975,7 +1056,46 @@ export class PdfDocument {
             try {
               if (needsAppearance(annot)) {
                 pdf.EPDFAnnot_GenerateAppearance(annot);
-                generated = true;
+                modified = true;
+              }
+              // hayro-interpret ignores the PDF NoRotate flag (0x10); place the
+              // annotation rect and counter-rotate its /AP matrix on the clone so
+              // page rotation lands the appearance upright at the exact PDF 1.7 §12.5.3 box.
+              if (needsNoRotate(annot, rot)) {
+                buffer(24, (p) => {
+                  if (!pdf.FPDFAnnot_GetRect(annot, p)) return;
+                  const [l, t, r, b] = new Float32Array(view(p).buffer, p, 4);
+                  const w = Math.abs(r - l),
+                    h = Math.abs(t - b);
+                  const nextRect =
+                    rot === 1
+                      ? [l, t + w, l + h, t]
+                      : rot === 2
+                        ? [l - w, t + h, l, t]
+                        : [l - h, t, l, t - w];
+                  new Float32Array(view(p).buffer, p, 4).set(nextRect);
+                  pdf.FPDFAnnot_SetRect(annot, p);
+                  const hasMat = pdf.EPDFAnnot_GetAPMatrix(annot, 0, p);
+                  const m = hasMat
+                    ? Array.from(new Float32Array(view(p).buffer, p, 6))
+                    : [1, 0, 0, 1, 0, 0];
+                  const [ca, cb, cc, cd] =
+                    rot === 1
+                      ? [0, 1, -1, 0]
+                      : rot === 2
+                        ? [-1, 0, 0, -1]
+                        : [0, -1, 1, 0];
+                  new Float32Array(view(p).buffer, p, 6).set([
+                    ca * m[0] + cc * m[1],
+                    cb * m[0] + cd * m[1],
+                    ca * m[2] + cc * m[3],
+                    cb * m[2] + cd * m[3],
+                    ca * m[4] + cc * m[5],
+                    cb * m[4] + cd * m[5],
+                  ]);
+                  pdf.EPDFAnnot_SetAPMatrix(annot, 0, p);
+                  modified = true;
+                });
               }
             } finally {
               pdf.FPDFPage_CloseAnnot(annot);
@@ -985,7 +1105,7 @@ export class PdfDocument {
           pdf.FPDF_ClosePage(page);
         }
       }
-      if (!generated) return null;
+      if (!modified) return null;
       const writer = pdf.PDFiumExt_OpenFileWriter();
       try {
         if (!pdf.FPDF_SaveAsCopy(clone, writer, 0)) return null;

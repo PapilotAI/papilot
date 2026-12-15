@@ -975,5 +975,94 @@ it("renders AcroForm widgets in PNGs/paint diffs and places NoRotate annotations
     const plain = await makeRot(false),
       annotated = await makeRot(true);
     expect(paintChanges(plain, annotated).length).toBeGreaterThan(0);
+    const svg = annotated.page(0).svg();
+    const expectedOrigin =
+      rot === 90 ? "100 85" : rot === 180 ? "135 120" : "100 155";
+    expect(svg).toContain(`matrix(1 0 0 -1 ${expectedOrigin})`);
   }
+});
+
+it("preserves visible duplicates behind fully clipped text, detects fill-and-stroke and stroke-only clip changes, and ignores neighbor ink bleed", () => {
+  const build = (document: PdfDocument) =>
+    ({
+      document,
+      sync: {
+        pageAt: () => [],
+        find: () => null,
+        lineOf: () => null,
+        search: () => [],
+      },
+      source: { file: () => [] },
+    }) as unknown as Build;
+
+  // Finding 1: fully clipped duplicate HELLO must not suppress visible HELLO or steal its font digest.
+  const dupResources =
+    (fontName: string): Resources =>
+    () => ({
+      Font: {
+        F: { Type: "Font", Subtype: "Type1", BaseFont: fontName },
+        G: { Type: "Font", Subtype: "Type1", BaseFont: "Helvetica" },
+      },
+    });
+  const dupStream =
+    "q 0 0 20 300 re W n BT /G 36 Tf 30 200 Td (HELLO) Tj ET Q BT /F 36 Tf 30 200 Td (HELLO) Tj ET";
+  const dupBefore = pdf(dupStream, dupResources("Helvetica")),
+    dupAfter = pdf(dupStream, dupResources("Helvetica-Bold"));
+  expect(dupBefore.page(0).text().trim()).toBe("HELLO");
+  expect(dupAfter.page(0).text().trim()).toBe("HELLO");
+  expect(
+    changesOf(build(dupBefore), build(dupAfter), []).some(
+      (c) => c.effect.kind === "visual",
+    ),
+  ).toBe(true);
+
+  // Finding 2: fill-and-stroke (2 Tr / 6 Tr) detects dash, join, cap, miter, and dash-offset changes.
+  for (const [beforeStream, afterStream] of [
+    [
+      "q 3 w [] 0 d BT /F 36 Tf 2 Tr 30 200 Td (A) Tj ET Q",
+      "q 3 w [3 3] 0 d BT /F 36 Tf 2 Tr 30 200 Td (A) Tj ET Q",
+    ],
+    [
+      "q 3 w 0 j BT /F 36 Tf 2 Tr 30 200 Td (A) Tj ET Q",
+      "q 3 w 1 j BT /F 36 Tf 2 Tr 30 200 Td (A) Tj ET Q",
+    ],
+    [
+      "q 3 w [3 3] 0 d 0 J BT /F 36 Tf 2 Tr 30 200 Td (A) Tj ET Q",
+      "q 3 w [3 3] 0 d 1 J BT /F 36 Tf 2 Tr 30 200 Td (A) Tj ET Q",
+    ],
+    [
+      "q 3 w 1 M BT /F 36 Tf 2 Tr 30 200 Td (A) Tj ET Q",
+      "q 3 w 10 M BT /F 36 Tf 2 Tr 30 200 Td (A) Tj ET Q",
+    ],
+    [
+      "q 3 w [3 3] 0 d BT /F 36 Tf 2 Tr 30 200 Td (A) Tj ET Q",
+      "q 3 w [3 3] 2 d BT /F 36 Tf 2 Tr 30 200 Td (A) Tj ET Q",
+    ],
+    [
+      "q 3 w [] 0 d BT /F 36 Tf 6 Tr 30 200 Td (A) Tj ET Q",
+      "q 3 w [3 3] 0 d BT /F 36 Tf 6 Tr 30 200 Td (A) Tj ET Q",
+    ],
+  ]) {
+    expect(
+      changesOf(build(pdf(beforeStream)), build(pdf(afterStream)), []).some(
+        (c) => c.effect.kind === "visual",
+      ),
+    ).toBe(true);
+  }
+
+  // Finding 3: visible clipped stroke-only fragment outside unstroked glyph bounds is preserved.
+  expect(
+    changesOf(
+      build(pdf("q 0 0 31 300 re W n 10 w 1 0 0 RG BT /F 36 Tf 1 Tr 30 200 Td (H) Tj ET Q")),
+      build(pdf("q 0 0 31 300 re W n 10 w 0 0 1 RG BT /F 36 Tf 1 Tr 30 200 Td (H) Tj ET Q")),
+      [],
+    ).some((c) => c.effect.kind === "visual"),
+  ).toBe(true);
+
+  // Finding 4: neighboring A ink does not resurrect fully clipped V/Y.
+  const av = pdf("q 0 0 38 203 re W n BT /F 12 Tf 30 200 Td (AV) Tj ET Q"),
+    ay = pdf("q 0 0 38 203 re W n BT /F 12 Tf 30 200 Td (AY) Tj ET Q");
+  expect(av.page(0).text().trim()).toBe("A");
+  expect(ay.page(0).text().trim()).toBe("A");
+  expect(changesOf(build(av), build(ay), [])).toEqual([]);
 });

@@ -189,20 +189,35 @@ export function glyphShapes(
   pageBounds?: Rect,
 ) {
   const { id, matrix, parent, clipped } = object;
+  let renderMode = 0,
+    strokeWidth = 0;
   const attributes = buffer(16, (p) => {
     pdf.FPDFTextObj_GetFontSize(id, p);
     const size = view(p).getFloat32(0, true);
     pdf.FPDFPageObj_GetStrokeWidth(id, p);
-    const stroke = view(p).getFloat32(0, true);
+    strokeWidth = view(p).getFloat32(0, true);
+    renderMode = pdf.FPDFTextObj_GetTextRenderMode(id);
     return [
       matrix.slice(0, 4),
       size,
-      pdf.FPDFTextObj_GetTextRenderMode(id),
-      stroke,
+      renderMode,
+      strokeWidth,
       color(id, false, p),
       color(id, true, p),
     ];
   });
+  const stroked =
+    renderMode === 1 || renderMode === 2 || renderMode === 5 || renderMode === 6;
+  const strokePad =
+    stroked && strokeWidth > 0
+      ? (strokeWidth *
+          Math.max(
+            Math.hypot(matrix[0], matrix[1]),
+            Math.hypot(matrix[2], matrix[3]),
+          )) /
+          2 +
+        1
+      : 0;
   const results = new Array<string | null | undefined>(glyphs.length).fill(
     undefined,
   );
@@ -265,14 +280,20 @@ export function glyphShapes(
 
   if (clipped && renderClipped) {
     const scale = 3,
+      expanded: Rect = [
+        object.rect[0] - strokePad,
+        object.rect[1] - strokePad,
+        object.rect[2] + strokePad,
+        object.rect[3] + strokePad,
+      ],
       clip: Rect = pageBounds
         ? [
-            Math.max(object.rect[0], pageBounds[0]),
-            Math.max(object.rect[1], pageBounds[1]),
-            Math.min(object.rect[2], pageBounds[2]),
-            Math.min(object.rect[3], pageBounds[3]),
+            Math.max(expanded[0], pageBounds[0]),
+            Math.max(expanded[1], pageBounds[1]),
+            Math.min(expanded[2], pageBounds[2]),
+            Math.min(expanded[3], pageBounds[3]),
           ]
-        : object.rect;
+        : expanded;
     if (clip[2] <= clip[0] || clip[3] <= clip[1])
       return results.map((r, i) =>
         r !== undefined
@@ -289,10 +310,16 @@ export function glyphShapes(
       const g = glyphs[i];
       if (g.space) return JSON.stringify([attributes, 0, 0, ""]);
       const [l, t, r, b] = g.box;
-      const left = Math.max(0, Math.floor(l * scale - ox) - 1),
-        right = Math.min(raster.width, Math.ceil(r * scale - ox) + 1),
-        top = Math.max(0, Math.floor(t * scale - oy) - 1),
-        bottom = Math.min(raster.height, Math.ceil(b * scale - oy) + 1);
+      const left = Math.max(0, Math.floor((l - strokePad) * scale - ox)),
+        right = Math.min(
+          raster.width,
+          Math.ceil((r + strokePad) * scale - ox),
+        ),
+        top = Math.max(0, Math.floor((t - strokePad) * scale - oy)),
+        bottom = Math.min(
+          raster.height,
+          Math.ceil((b + strokePad) * scale - oy),
+        );
       const rel: [number, number] = g.origin
         ? [Math.round(g.origin[0] * scale - ox), Math.round(g.origin[1] * scale - oy)]
         : [0, 0];

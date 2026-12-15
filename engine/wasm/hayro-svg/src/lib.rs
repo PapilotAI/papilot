@@ -104,6 +104,10 @@ fn mix_mode(mut h: u128, mode: &DrawMode) -> u128 {
 struct GlyphCollector {
     out: Vec<u8>,
     cache: HashMap<u128, Option<u128>>,
+    // Track the immediately preceding Fill run so Fill+Stroke (2 Tr / 6 Tr),
+    // which hayro-interpret splits into Fill followed by Stroke at identical
+    // glyph origins, folds both into one digest instead of emitting two entries.
+    last_fill: Vec<(usize, f32, f32)>,
 }
 
 impl<'a> Device<'a> for GlyphCollector {
@@ -127,6 +131,7 @@ impl<'a> Device<'a> for GlyphCollector {
         if matches!(mode, DrawMode::Invisible) {
             return;
         }
+        let mut items: Vec<(f32, f32, u128)> = Vec::new();
         for pg in glyph_run.glyphs() {
             let Glyph::Outline(g) = &**pg else {
                 continue;
@@ -143,11 +148,37 @@ impl<'a> Device<'a> for GlyphCollector {
             let Some(digest) = digest else {
                 continue;
             };
-            let digest = mix_mode(digest, mode);
             let origin = (props.transform * pg.transform()).translation();
-            self.out.extend_from_slice(&(origin.x as f32).to_le_bytes());
-            self.out.extend_from_slice(&(origin.y as f32).to_le_bytes());
+            items.push((origin.x as f32, origin.y as f32, digest));
+        }
+        if let DrawMode::Stroke(sp) = mode
+            && !items.is_empty()
+            && items.len() == self.last_fill.len()
+            && items
+                .iter()
+                .zip(self.last_fill.iter())
+                .all(|((x, y, _), &(_, fx, fy))| (x - fx).abs() < 1e-3 && (y - fy).abs() < 1e-3)
+        {
+            for &(off, _, _) in &self.last_fill {
+                let mut h = u128::from_le_bytes(self.out[off + 8..off + 24].try_into().unwrap());
+                fnv1a_128_step(&mut h, &[12]);
+                mix_stroke(&mut h, sp);
+                self.out[off + 8..off + 24].copy_from_slice(&h.to_le_bytes());
+            }
+            self.last_fill.clear();
+            return;
+        }
+        self.last_fill.clear();
+        let record_fill = matches!(mode, DrawMode::Fill(_));
+        for (ox, oy, base) in items {
+            let off = self.out.len();
+            let digest = mix_mode(base, mode);
+            self.out.extend_from_slice(&ox.to_le_bytes());
+            self.out.extend_from_slice(&oy.to_le_bytes());
             self.out.extend_from_slice(&digest.to_le_bytes());
+            if record_fill {
+                self.last_fill.push((off, ox, oy));
+            }
         }
     }
     fn draw_image(&mut self, _image: Image<'a, '_>, _props: ImageDrawProps<'a>) {}
@@ -263,6 +294,7 @@ pub extern "C" fn page_glyphs(handle: i32, page_idx: usize) -> i32 {
         let mut device = GlyphCollector {
             out: Vec::new(),
             cache: HashMap::new(),
+            last_fill: Vec::new(),
         };
         interpret_page(page, &mut state, &mut device);
         Some(device.out)
