@@ -2251,4 +2251,138 @@ it("keeps merged clipped appearances bounded, distinguishes clip height, preserv
   expect(r32RevSkip.page(0).lines.map((l) => l.text)).toEqual(["processing"]);
   expect(r32RevSkip.page(0).search("processing")).toHaveLength(1);
   expect(changesOf(build(r32RevCtrl), build(r32RevSkip), [])).toEqual([]);
+
+  // Round 33 #1: distinct repeated narrow letters with disjoint visible ink
+  // (`(Ai)` + `[(A) -190 (i)]`) do not collapse via clipped `c0` sameOrigin.
+  const r33AiActual = pdf(
+      "BT /F 20 Tf 30 200 Td (Ai) Tj ET\n" +
+        "q 46 0 100 300 re W n BT /F 20 Tf 30 200 Td [(A) -190 (i)] TJ ET Q",
+    ),
+    r33AiCtrl = pdf(
+      "BT /F 20 Tf 30 200 Td (Ai) Tj ET\n" +
+        "q 46 0 100 300 re W n BT /F 20 Tf 30 200 Td [(X) -190 (i)] TJ ET Q",
+    );
+  expect(r33AiActual.page(0).lines.map((l) => l.text)).toEqual(["Aii"]);
+  expect(r33AiActual.page(0).search("Aii")).toHaveLength(1);
+  expect(changesOf(build(r33AiCtrl), build(r33AiActual), [])).toEqual([]);
+
+  // Round 33 #2: shared visible anchor (`A` in `AXC`) merges its layer into
+  // `A` without pulling unmatched `C` ahead of intervening `B` (both with and
+  // without a pre-existing `C`).
+  const r33SharedActual = new PdfDocument(
+      pdfBytes(
+        [
+          "BT /F 20 Tf 30 200 Td (A) Tj ET\n" +
+            "BT /F 20 Tf 42 200 Td (B) Tj ET\n" +
+            "q 0 0 42 300 re 54 0 100 300 re W n BT /F 20 Tf 30 200 Td (AXC) Tj ET Q",
+        ],
+        [300, 300],
+        "Courier",
+      ),
+    ),
+    r33SharedCtrl = new PdfDocument(
+      pdfBytes(
+        [
+          "BT /F 20 Tf 30 200 Td (A) Tj ET\n" +
+            "BT /F 20 Tf 42 200 Td (B) Tj ET\n" +
+            "BT /F 20 Tf 30 200 Td (A) Tj ET\n" +
+            "BT /F 20 Tf 54 200 Td (C) Tj ET",
+        ],
+        [300, 300],
+        "Courier",
+      ),
+    ),
+    r33SharedBoth = new PdfDocument(
+      pdfBytes(
+        [
+          "BT /F 20 Tf 30 200 Td (A) Tj ET\n" +
+            "BT /F 20 Tf 42 200 Td (B) Tj ET\n" +
+            "BT /F 20 Tf 54 200 Td (C) Tj ET\n" +
+            "q 0 0 42 300 re 54 0 100 300 re W n BT /F 20 Tf 30 200 Td (AXC) Tj ET Q",
+        ],
+        [300, 300],
+        "Courier",
+      ),
+    );
+  documents.push(r33SharedActual, r33SharedCtrl, r33SharedBoth);
+  expect(r33SharedActual.page(0).lines.map((l) => l.text)).toEqual(["ABC"]);
+  expect(r33SharedActual.page(0).search("ABC")).toHaveLength(1);
+  expect(
+    changesOf(build(r33SharedCtrl), build(r33SharedActual), []).filter(
+      (c) => c.effect.kind !== "visual",
+    ),
+  ).toEqual([]);
+  expect(r33SharedBoth.page(0).lines.map((l) => l.text)).toEqual(["ABC"]);
+  expect(r33SharedBoth.page(0).search("ABC")).toHaveLength(1);
+
+  // Round 33 #3: partial tracked overprints at 0.05 Tc and 0.06 Tc do not hit
+  // a floating-point boundary cliff.
+  for (const tc of [0.05, 0.06]) {
+    const trackedPartial = pdf(
+      `BT /F 9 Tf 30 200 Td (HELLO) Tj ET\n` +
+        `q 0 0 50 300 re W n BT /F 9 Tf 30 200 Td ${tc} Tc (HELL) Tj ET Q`,
+    );
+    expect(trackedPartial.page(0).lines.map((l) => l.text)).toEqual(["HELLO"]);
+    expect(trackedPartial.page(0).search("HELLO")).toHaveLength(1);
+    expect(
+      changesOf(build(trackedHelloPlain), build(trackedPartial), []).filter(
+        (c) => c.effect.kind !== "visual",
+      ),
+    ).toEqual([]);
+  }
+
+  // Round 33 #4: partial suppression of an earlier object (`input@30.5` /
+  // `30.25` followed by `(i)@30`, with or without a clipped third object)
+  // recovers full slots.
+  for (const x of [30.5, 30.25]) {
+    const earlierSupActual = pdf(
+        `BT /F 9 Tf ${x} 200 Td (input) Tj ET\n` +
+          "q 0 0 31.8 300 re W n BT /F 9 Tf 30 200 Td (i) Tj ET Q\n" +
+          "q 31.8 0 250 300 re W n BT /F 9 Tf 30 200 Td (input) Tj ET Q",
+      ),
+      earlierSupCtrl = pdf(
+        `BT /F 9 Tf ${x} 200 Td (input) Tj ET\n` +
+          "q 0 0 31.8 300 re W n BT /F 9 Tf 30 200 Td (input) Tj ET Q\n" +
+          "q 31.8 0 250 300 re W n BT /F 9 Tf 30 200 Td (input) Tj ET Q",
+      );
+    expect(earlierSupActual.page(0).lines.map((l) => l.text)).toEqual([
+      "input",
+    ]);
+    expect(earlierSupActual.page(0).search("input")).toHaveLength(1);
+    expect(changesOf(build(earlierSupCtrl), build(earlierSupActual), [])).toEqual(
+      [],
+    );
+  }
+  const unclippedPartial = pdf(
+    "BT /F 9 Tf 30.5 200 Td (input) Tj ET\nBT /F 9 Tf 30 200 Td (i) Tj ET",
+  );
+  expect(unclippedPartial.page(0).lines.map((l) => l.text)).toEqual(["input"]);
+  expect(unclippedPartial.page(0).search("input")).toHaveLength(1);
+
+  // Round 33 #5: right-anchor insertion steps backwards past unanchored skipped
+  // slots (`XBC` + `[(A) -600 (C)]` -> `ABC`).
+  const r33RightActual = new PdfDocument(
+      pdfBytes(
+        [
+          "q 42 0 100 300 re W n BT /F 20 Tf 30 200 Td (XBC) Tj ET Q\n" +
+            "BT /F 20 Tf 30 200 Td [(A) -600 (C)] TJ ET",
+        ],
+        [300, 300],
+        "Courier",
+      ),
+    ),
+    r33RightCtrl = new PdfDocument(
+      pdfBytes(
+        [
+          "q 42 0 100 300 re W n BT /F 20 Tf 30 200 Td (ABC) Tj ET Q\n" +
+            "BT /F 20 Tf 30 200 Td [(A) -600 (C)] TJ ET",
+        ],
+        [300, 300],
+        "Courier",
+      ),
+    );
+  documents.push(r33RightActual, r33RightCtrl);
+  expect(r33RightActual.page(0).lines.map((l) => l.text)).toEqual(["ABC"]);
+  expect(r33RightActual.page(0).search("ABC")).toHaveLength(1);
+  expect(changesOf(build(r33RightCtrl), build(r33RightActual), [])).toEqual([]);
 });
