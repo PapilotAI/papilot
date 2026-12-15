@@ -14,8 +14,7 @@ import { PdfToolRail, type PdfTool } from './pdf-tool-rail.tsx';
 import { loadStamps, useStamps, type Stamp } from './stamps.ts';
 import { StampWheel } from './stamp-wheel.tsx';
 import { useReviewToolKeys } from './review-tool-keys.ts';
-import { useNoteUndo } from './use-note-undo.ts';
-import { useNoteResults } from './note-results.tsx';
+import { setReviewSubScope } from './undo-router.ts';
 
 import { reviewCommentMark, reviewDraft, useReviewDraft, type ReviewComment, type ReviewMark as Mark } from './review-draft.ts';
 
@@ -82,19 +81,19 @@ function SelectionMenu({ doc, layer, selection, group, onAdd, children }: { doc:
 
 // A comment written beside the passage it is about; Enter adds both to the
 // chat's unsent message, Escape or a click elsewhere keeps what was written.
-function CommentPopover({ doc, onDone }: { doc: Document; onDone: (comment: string) => void }) {
+function CommentPopover({ doc, onDone }: { doc: Document; onDone: (comment: string, reason: 'submit' | 'escape' | 'outside') => void }) {
   const [text, setText] = useState(''), box = useRef<HTMLFormElement>(null), latest = useRef(text); latest.current = text;
   useEffect(() => {
-    const outside = (event: PointerEvent) => { if (!event.composedPath().includes(box.current!)) onDone(latest.current); };
+    const outside = (event: PointerEvent) => { if (!event.composedPath().includes(box.current!)) onDone(latest.current, 'outside'); };
     const timer = setTimeout(() => { doc.addEventListener('pointerdown', outside, true); document.addEventListener('pointerdown', outside, true); });
     return () => { clearTimeout(timer); doc.removeEventListener('pointerdown', outside, true); document.removeEventListener('pointerdown', outside, true); };
   }, [doc, onDone]);
-  return <form ref={box} className="review-comment" onSubmit={event => { event.preventDefault(); onDone(text); }}>
+  return <form ref={box} className="review-comment" onSubmit={event => { event.preventDefault(); onDone(text, 'submit'); }}>
     <textarea autoFocus rows={1} aria-label={t('Comment')} placeholder={t('What should change here?')} value={text} onChange={event => setText(event.target.value)}
       onKeyDown={event => {
         event.stopPropagation();
-        if (event.key === 'Escape') { event.preventDefault(); onDone(text); }
-        else if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) { event.preventDefault(); onDone(text); }
+        if (event.key === 'Escape') { event.preventDefault(); onDone(text, 'escape'); }
+        else if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) { event.preventDefault(); onDone(text, 'submit'); }
       }}/>
     <button type="submit" aria-label={t('Add to chat')} disabled={!text.trim()}><Icon name="arrowUp" size={15}/></button>
   </form>;
@@ -108,11 +107,18 @@ export function ReviewNotes({ doc, task, onComment, railSlot }: { railSlot: HTML
   const [selection, setSelection] = useState<Selected | null>(null);
   // A selection whose comment is being written beside it.
   const [composing, setComposing] = useState<Selected | null>(null);
-  const finishComment = useCallback((text: string) => {
-    setComposing(current => {
-      if (current && text.trim()) { const { handles: _, ...mark } = current; addRef.current(mark, text.trim(), false); onComment(); }
-      return null;
-    });
+  const composingRef = useRef<Selected | null>(null);
+  composingRef.current = composing;
+  const finishComment = useCallback((text: string, reason: 'submit' | 'escape' | 'outside') => {
+    const active = composingRef.current;
+    if (!active) return;
+    composingRef.current = null;
+    setComposing(null);
+    if (text.trim()) {
+      const { handles: _, ...mark } = active;
+      addRef.current(mark, text.trim(), false, reason !== 'outside');
+      onComment();
+    }
   }, [onComment]);
   const [group, setGroup] = useState<NoteGroup | null>(null);
   const activeGroup = useRef(group); activeGroup.current = group;
@@ -128,9 +134,6 @@ export function ReviewNotes({ doc, task, onComment, railSlot }: { railSlot: HTML
   const origin = useRef<{ layer: Layer; x: number; y: number } | null>(null);
   const current = useRef({ region, busy, tool, markSelection }); current.current = { region, busy, tool, markSelection };
   const touch = useRef<ReturnType<typeof touchSelection> | null>(null);
-  const replayReturn = useNoteResults()?.replayReturn;
-  useNoteUndo(() => replayReturn?.('undo') || (!busy && store.undo()),
-    doc, () => replayReturn?.('redo') || (!busy && store.redo()));
   useEffect(() => {
     if (!region || !doc) return;
     const cancel = (event: KeyboardEvent) => { if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); chooseTool('select'); setDrag(null); origin.current = null; } };
@@ -258,10 +261,11 @@ export function ReviewNotes({ doc, task, onComment, railSlot }: { railSlot: HTML
     return () => { doc?.removeEventListener('keydown', finish); document.removeEventListener('keydown', finish); };
   }, [doc]);
   const addRef = useRef(addGrouped); addRef.current = addGrouped;
-  function addGrouped(mark: Mark, comment = '', focus = true) {
+  function addGrouped(mark: Mark, comment = '', focus = true, claimUndoScope = true) {
     if (current.current.busy) return;
     const grouped = !mark.kind && !mark.stamp && ['note', 'region'].includes(current.current.tool) && activeGroup.current;
     store.add({ ...mark, ...(grouped ? { group: grouped } : {}) }, focus && !grouped, comment);
+    if (claimUndoScope) setReviewSubScope(task.id, { kind: 'draft' });
     touch.current?.reset(); setSelection(null); doc?.getSelection()?.removeAllRanges();
   }
   function markSelection({ handles: _, ...mark }: Selected, x?: number, y?: number) {
@@ -279,8 +283,8 @@ export function ReviewNotes({ doc, task, onComment, railSlot }: { railSlot: HTML
   }
   function edit(mark: Selected) { markSelection(mark); }
   function pickStamp(stamp: Stamp) {
-    if (wheel) addGrouped({ ...wheel.mark, stamp: stamp.label }, stamp.instruction, false);
     setWheel(null); doc?.defaultView?.focus();
+    if (wheel) addGrouped({ ...wheel.mark, stamp: stamp.label }, stamp.instruction, false);
   }
   // The standalone engine keeps its editor; embedded comments join this draft.
   useEffect(() => {
@@ -294,6 +298,7 @@ export function ReviewNotes({ doc, task, onComment, railSlot }: { railSlot: HTML
       const location = change?.querySelector<HTMLElement>('.change-where');
       const card = layer ? mark(layer, [], '', false) : change ? { strip: '', round: detail.round, where: `Round ${detail.round} · ${location?.dataset.location || location?.textContent || ''}`, rects: [], region: false, quote: '' } : null;
       store.add(reviewCommentMark(card, detail));
+      setReviewSubScope(task.id, { kind: 'draft' });
       onComment();
     };
     view.addEventListener('papilot:review:comment', comment);
@@ -310,12 +315,12 @@ export function ReviewNotes({ doc, task, onComment, railSlot }: { railSlot: HTML
     }
   }, [draft.reveal, layers, doc]);
   return <>
-    <span className="pdf-compact-tools">
+    <span className="pdf-compact-tools" data-undo-scope="draft" data-undo-task={task.id}>
       <GroupPicker value={group} onChange={chooseGroup} disabled={!doc || busy}/>
       <button type="button" className="icon-button region-toggle" aria-label={t('Mark region')} title={t('Mark region')} aria-pressed={region} disabled={!doc || busy} onClick={() => annotate(!region)}><Icon name="region" size={16}/></button>
     </span>
     {railSlot && createPortal(<PdfToolRail tool={tool} onTool={chooseTool} group={group} onGroup={chooseGroup} disabled={!doc || busy} suspended={!doc} stamps={stamps} locked={locked} onLock={setLocked}
-      history={{ canUndo: !busy && draft.canUndo, canRedo: !busy && draft.canRedo, undo: () => { store.undo(); }, redo: () => { store.redo(); } }}/>, railSlot)}
+      history={{ canUndo: !busy && draft.canUndo, canRedo: !busy && draft.canRedo, undo: () => { setReviewSubScope(task.id, { kind: 'draft' }); store.undo(); }, redo: () => { setReviewSubScope(task.id, { kind: 'draft' }); store.redo(); } }}/>, railSlot)}
     {wheel && <StampWheel x={wheel.x} y={wheel.y} stamps={stamps} onPick={pickStamp} onClose={() => { setWheel(null); doc?.defaultView?.focus(); }} onFree={() => { addGrouped(wheel.mark); setWheel(null); onComment(); }}/>}
     {doc && createPortal(<style>{styles + noteStyles + groupStyles}</style>, doc.head)}
     {layers.map(layer => createPortal(<Fragment>

@@ -154,6 +154,18 @@ try {
   await expect(side.locator('.cm-change-bar'), 'bars mark what the task changed').toHaveCount(3);
   await page.screenshot({ path: 'test-results/task-source-review.png' });
 
+  // Accepting in the review while Task Source is open follows the next change
+  // in the editor without stealing keyboard focus, so Cmd/Ctrl+Z undoes it.
+  await viewer.locator('[data-stop="0"] .change-number').click();
+  await viewer.locator('[data-stop="0"] button.accept').click();
+  await expect.poll(() => app.review.pageState(task.name).decisions.c001).toBe('accepted');
+  await expect(viewer.locator('.change.current')).toHaveAttribute('data-stop', '1');
+  await page.waitForTimeout(150);
+  await expect(field).not.toBeFocused();
+  await page.keyboard.press('ControlOrMeta+z');
+  await expect.poll(() => app.review.pageState(task.name).decisions.c001).toBe('pending');
+  await expect(viewer.locator('.change.current')).toHaveAttribute('data-stop', '0');
+
   // The caret on a change makes it the review's current change.
   await side.locator('.cm-line', { hasText: 'third paragraph' }).click();
   await expect(viewer.locator('.change.current')).toHaveAttribute('data-stop', '2');

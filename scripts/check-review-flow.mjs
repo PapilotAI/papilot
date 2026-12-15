@@ -378,14 +378,95 @@ try {
   await expect(viewer().locator('[data-stop="0"] .change-head')).toBeHidden();
   await expect(viewer().locator('.change.current button.accept')).toBeEnabled();
   await viewer().locator('.change.current .change-number').click();
-  // Note history takes precedence; after undoing the draft, the same key
-  // falls through to the review's decision history.
+  // Focus in the review undoes the review decision, leaving the draft note intact.
+  await page.keyboard.press('ControlOrMeta+z');
+  await expect.poll(() => rounds[1].first).toBe('pending');
+  await expect(commentBox).toHaveValue('b');
+  // An empty review-decision undo stack never falls through to delete draft notes.
+  await page.keyboard.press('ControlOrMeta+z');
+  await expect(commentBox).toHaveValue('b');
+  // Redo in the review does not mutate draft notes either.
+  await page.keyboard.press('ControlOrMeta+Shift+z');
+  await expect(commentBox).toHaveValue('b');
+  // Focusing the annotation rail or Chat panel undoes and redoes the draft note
+  // without touching review decisions.
+  await page.locator('.review-marking-rail').getByRole('button', { name: 'Region', exact: true }).focus();
   await page.keyboard.press('ControlOrMeta+z');
   await expect(commentBox).toHaveCount(0);
+  assert.equal(rounds[1].first, 'pending');
+  // Redo in the review iframe must never resurrect a redoable draft note.
+  await viewer().locator('.change.current .change-number').click();
+  await page.keyboard.press('ControlOrMeta+Shift+z');
+  await expect(commentBox).toHaveCount(0);
+  // With an empty draft stack and focus on the annotation rail, Accept stays safe.
+  await viewer().locator('.change.current .change-number').click();
+  await page.keyboard.press('b');
+  await expect.poll(() => rounds[1].first).toBe('accepted');
+  await page.locator('.review-marking-rail').getByRole('button', { name: 'Region', exact: true }).focus();
+  await page.keyboard.press('ControlOrMeta+z');
+  assert.equal(rounds[1].first, 'accepted', 'empty annotation stack on rail must not undo a review decision');
+  // Redo restores the draft note with its text intact, then undo review decision from the review card.
+  await page.keyboard.press('ControlOrMeta+Shift+z');
+  await expect(commentBox).toHaveValue('b');
   assert.equal(rounds[1].first, 'accepted');
+  await page.locator('.review-marking-rail').getByRole('button', { name: 'Region', exact: true }).focus();
+  await page.keyboard.press('ControlOrMeta+z');
+  await expect(commentBox).toHaveCount(0);
   await viewer().locator('.change.current .change-number').click();
   await page.keyboard.press('ControlOrMeta+z');
   await expect.poll(() => rounds[1].first).toBe('pending');
+  // Quick-mark on the review PDF switches the review surface to draft undo
+  // immediately, while pressing Accept or clicking another card switches back
+  // to decision undo even while the marking tool stays selected.
+  await page.locator('.review-marking-rail').getByRole('button', { name: 'Delete', exact: true }).click();
+  const markGlyph = viewer().locator('.change[data-stop="0"] .after .pdf-glyph').first();
+  const glyphBox = await markGlyph.boundingBox();
+  await page.mouse.move(glyphBox.x + 2, glyphBox.y + glyphBox.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(glyphBox.x + Math.max(20, glyphBox.width - 2), glyphBox.y + glyphBox.height / 2, { steps: 4 });
+  await page.mouse.up();
+  await expect(viewer().locator('.review-note-tag[data-kind="delete"]')).toHaveCount(1);
+  // Immediate Cmd/Ctrl+Z undoes the fresh delete mark without touching decisions.
+  await page.keyboard.press('ControlOrMeta+z');
+  await expect(viewer().locator('.review-note-tag[data-kind="delete"]')).toHaveCount(0);
+  // Redo restores the delete mark; focusing the note tag then pressing Accept
+  // still routes Cmd/Ctrl+Z to review decisions while keeping the mark intact.
+  await page.keyboard.press('ControlOrMeta+Shift+z');
+  await expect(viewer().locator('.review-note-tag[data-kind="delete"]')).toHaveCount(1);
+  await viewer().locator('.review-note-tag[data-kind="delete"]').focus();
+  await page.keyboard.press('b');
+  await expect.poll(() => rounds[1].first).toBe('accepted');
+  // Navigating to another change by clicking its PDF glyph while Delete stays
+  // selected also routes Cmd/Ctrl+Z to review decisions, not the delete mark.
+  await viewer().locator('.change[data-stop="1"] .after .pdf-glyph').first().click();
+  await expect(viewer().locator('.change.current')).toHaveAttribute('data-stop', '1');
+  await page.keyboard.press('ControlOrMeta+z');
+  await expect.poll(() => rounds[1].first).toBe('pending');
+  await expect(viewer().locator('.review-note-tag[data-kind="delete"]')).toHaveCount(1);
+  // Clean up the delete mark from the annotation rail before continuing.
+  await page.locator('.review-marking-rail').getByRole('button', { name: 'Undo', exact: true }).click();
+  await expect(viewer().locator('.review-note-tag[data-kind="delete"]')).toHaveCount(0);
+  await page.locator('.review-marking-rail').getByRole('button', { name: 'Select', exact: true }).click();
+  // Dismissing an inline comment by clicking a review card preserves review
+  // scope so Cmd/Ctrl+Z undoes Accept rather than deleting the saved comment.
+  await viewer().locator('.change[data-stop="0"] .change-number').click();
+  await page.keyboard.press('b');
+  await expect.poll(() => rounds[1].first).toBe('accepted');
+  await viewer().locator('.change[data-stop="1"] .after .pdf-glyph').first().evaluate(el => {
+    const range = document.createRange(); range.selectNodeContents(el);
+    const selection = document.getSelection(); selection.removeAllRanges(); selection.addRange(range);
+  });
+  await viewer().locator('.review-select-menu button').click();
+  const dismissComment = viewer().getByRole('textbox', { name: 'Comment', exact: true });
+  await expect(dismissComment).toBeFocused();
+  await dismissComment.fill('Keep after outside click');
+  await viewer().locator('.change[data-stop="1"] .change-number').click();
+  await expect(commentBox).toHaveValue('Keep after outside click');
+  await page.keyboard.press('ControlOrMeta+z');
+  await expect.poll(() => rounds[1].first).toBe('pending');
+  await expect(commentBox).toHaveValue('Keep after outside click');
+  await page.locator('.review-marking-rail').getByRole('button', { name: 'Undo', exact: true }).click();
+  await expect(commentBox).toHaveCount(0);
   await viewer().locator('.change.current .change-number').click();
   await page.keyboard.press('?');
   await shortcuts.waitFor();

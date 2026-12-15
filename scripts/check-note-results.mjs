@@ -441,7 +441,7 @@ try {
   await expect(toggle(inlineRejected)).toHaveAccessibleName('Note 2 · Undo return to manuscript');
   await page.screenshot({ path: 'test-results/note-return-undo-mobile.png', animations: 'disabled' });
 
-  // Undo return with retry & keyboard shortcut.
+  // Undo return with retry, button toggle, and keyboard shortcut inside the iframe.
   failUndo = true;
   await undoReturn(inlineRejected);
   await expect(inlineRejected.getByRole('alert')).toHaveText('Retry the undo.');
@@ -450,11 +450,26 @@ try {
   await expect.poll(flights).toEqual([outward, ['reverse', ...cardData]]);
   await expect(count()).toHaveText('0');
   await expect(toggle(inlineRejected)).toHaveAccessibleName('Note 2 · Return to manuscript');
+  // Keyboard undo/redo directly inside the iframe after returning a note.
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await takeBack(inlineRejected);
+  await expect(toggle(inlineRejected)).toHaveAccessibleName('Note 2 · Undo return to manuscript');
+  await page.keyboard.press('ControlOrMeta+z');
+  await expect(toggle(inlineRejected)).toHaveAccessibleName('Note 2 · Return to manuscript');
+  await page.keyboard.press('ControlOrMeta+Shift+z');
+  await expect(toggle(inlineRejected)).toHaveAccessibleName('Note 2 · Undo return to manuscript');
+  await undoReturn(inlineRejected);
+  await expect(toggle(inlineRejected)).toHaveAccessibleName('Note 2 · Return to manuscript');
 
-  // Re-return, inspect manuscript placement, and resubmit with another missed note.
+  // Re-return, undo and redo via keyboard shortcut while focused on the return
+  // action, then inspect manuscript placement and resubmit with another missed note.
   await page.emulateMedia({ reducedMotion: 'reduce' });
   await page.getByRole('button', { name: 'Chat', exact: true }).click();
   await takeBack(originalRow(1));
+  await expect(originalRow(1)).toHaveAttribute('data-returned', 'true');
+  await page.keyboard.press('ControlOrMeta+z');
+  await expect(originalRow(1)).not.toHaveAttribute('data-returned', 'true');
+  await page.keyboard.press('ControlOrMeta+Shift+z');
   await expect(originalRow(1)).toHaveAttribute('data-returned', 'true');
   await page.setViewportSize({ width: 1440, height: 900 });
   await page.locator('.manuscript-link').click();

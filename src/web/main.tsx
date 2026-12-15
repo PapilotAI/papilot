@@ -92,7 +92,7 @@ import { PermissionOptions } from './task-permissions.tsx';
 import { TaskFlight, type TaskFlightData } from './task-flight.tsx';
 import { returnNotes } from './note-flight.ts';
 import { UsageSummary, type RefreshUsage } from './usage.tsx';
-import { useNoteUndo } from './use-note-undo.ts';
+import { dispatchRegisteredChangesUndo, dispatchRegisteredReviewUndo, useUndoRouter, type UndoDirection, type UndoResult } from './undo-router.ts';
 import { NOTE_RETURN_HISTORY, NoteResultsProvider } from './note-results.tsx';
 import { PanelGroups, usePanelLayout, type PanelTab } from './panel-groups.tsx';
 import { chatTab, chatTask, frontTab, groupOf, NEW_TASK, openTab, SOURCE, TASK_SOURCE } from './panel-layout.ts';
@@ -1005,7 +1005,7 @@ function ManuscriptView({ evidenceActions, evidenceFocus, onEvidenceShown, shows
       <ReviewFrame key={'changes:' + project.id} changesOf={project.id} lead={switcher} tools={<>{commitButton(false)}{pageTools}</>} completion={commitButton(true)} onDecided={reloadGit}
         sources={review} onOpenSource={isPlayground ? undefined : request => { if (phone()) return false; source.reveal(request.file, request.lines, request.marks); showPanel('source'); return true; }}
         onCurrentChange={change => { if (!phone()) void source.follow(change, () => showPanel('source')); }}/>
-    </section> : <section ref={pages} className="manuscript-pages" aria-label={markdownDoc ? t('Document') : t('PDF preview')} aria-busy={!build || build.status === 'building'}>
+    </section> : <section ref={pages} className="manuscript-pages" data-undo-scope="manuscript" data-undo-project={project.id} aria-label={markdownDoc ? t('Document') : t('PDF preview')} aria-busy={!build || build.status === 'building'}>
       {!build?.key && <div className="pdf-toolbar manuscript-lead" role="toolbar" aria-label={markdownDoc ? t('Document controls') : t('PDF controls')}>{switcher}<div className="pdf-toolbar-spacer"/>{pdfTools}</div>}
       {error && <div className="manuscript-note error" role="alert">{error}</div>}
       {build?.status === 'failed' && (markdownDoc
@@ -1238,14 +1238,6 @@ function App() {
   const annotationHistory = useRef({ projectId, undo: [] as AnnotationChange[], redo: [] as AnnotationChange[], busy: false, uncertain: new Map<string | null, AnnotationBatch>() });
   if (annotationHistory.current.projectId !== projectId) annotationHistory.current = { projectId, undo: [], redo: [], busy: false, uncertain: new Map() };
   const history = annotationHistory.current;
-  const reviewUndoOrder = useRef(new Map<string, Map<string, number>>());
-  function recordReviewOperation(decision?: string, undone?: string) {
-    if (!task || (!decision && !undone)) return;
-    const actions = reviewUndoOrder.current.get(task.id) ?? new Map<string, number>();
-    if (decision && !actions.has(decision)) actions.set(decision, Date.now());
-    if (undone) actions.delete(undone);
-    reviewUndoOrder.current.set(task.id, actions);
-  }
   const [, refreshHistory] = useState(0);
   const historyChanged = () => { if (annotationHistory.current === history) refreshHistory(value => value + 1); };
   const recordAnnotation = (entry: AnnotationChange) => {
@@ -2253,21 +2245,26 @@ function App() {
     clear: target => changeAnnotationBatch(target),
     undo: () => { if (cleared) undoClear(cleared); },
   };
-  const replayAnnotation = (direction: 'undo' | 'redo') => {
+  const replayAnnotation = (
+    direction: UndoDirection,
+    request: { kind: 'manuscript'; projectId: string } | { kind: 'return'; taskId: string; noteId?: string },
+  ): UndoResult => {
     const entry = history[direction].at(-1);
-    if (!entry || (entry.kind !== 'return' ? !manuscriptOpen : !manuscriptOpen && entry.taskId !== task?.id)) return false;
-    if (entry.kind === 'return' && !manuscriptOpen) {
-      const actions = reviewUndoOrder.current.get(entry.taskId);
-      if ((actions && [...actions.values()].some(time => time > entry.time)) || reviewDraft(entry.taskId).newestUndo() > entry.time) return false;
+    if (!entry) return 'blocked';
+    if (request.kind === 'return') {
+      if (entry.kind !== 'return' || entry.taskId !== request.taskId || (request.noteId && entry.original.note.id !== request.noteId)) return 'blocked';
+    } else {
+      if (request.projectId !== history.projectId) return 'blocked';
+      if (entry.kind === 'return' && !manuscriptOpen) return 'blocked';
     }
     // The note panel can still be releasing focus after moving its rows.
     // Its group transaction has already unlocked the shared history.
     if (history.busy || creating || marking || reviewNoteBusy || noteWrites.current.size ||
-        (noteEditing && entry.kind !== 'groups' && entry.kind !== 'return')) return true;
+        (noteEditing && entry.kind !== 'groups' && entry.kind !== 'return')) return 'blocked';
     if (entry.kind === 'clear') {
-      if (direction !== 'undo' || entry.target.document !== batchDocument || uncertain) return false;
+      if (direction !== 'undo' || entry.target.document !== batchDocument || uncertain) return 'blocked';
       undoClear(entry);
-      return true;
+      return 'handled';
     }
     history.busy = true; historyChanged();
     setError('');
@@ -2317,14 +2314,29 @@ function App() {
       } catch (error) { reportError(error); }
       finally { history.busy = false; historyChanged(); }
     })();
-    return true;
+    return 'handled';
   };
   noteActions.history = {
     canUndo: !historyDisabled && history.undo.length > 0 && (history.undo.at(-1)?.kind !== 'clear' || (!uncertain && history.undo.at(-1) === cleared)),
     canRedo: Boolean(history.redo.length) && !historyDisabled,
-    undo: () => { replayAnnotation('undo'); }, redo: () => { replayAnnotation('redo'); },
+    undo: () => { replayAnnotation('undo', { kind: 'manuscript', projectId: history.projectId }); },
+    redo: () => { replayAnnotation('redo', { kind: 'manuscript', projectId: history.projectId }); },
   };
-  useNoteUndo(() => replayAnnotation('undo'), undefined, () => replayAnnotation('redo'));
+  useUndoRouter({
+    projectId: project?.id ?? '',
+    handlers: {
+      review: taskId => dispatchRegisteredReviewUndo(taskId),
+      changes: targetProjectId => dispatchRegisteredChangesUndo(targetProjectId),
+      draft: (taskId, direction) => {
+        const item = state?.tasks.find(other => other.id === taskId);
+        const store = reviewDraft(taskId);
+        if (item?.status === 'deleting' || store.getSnapshot().busy) return 'blocked';
+        return (direction === 'undo' ? store.undo() : store.redo()) ? 'handled' : 'blocked';
+      },
+      manuscript: (targetProjectId, direction) => replayAnnotation(direction, { kind: 'manuscript', projectId: targetProjectId }),
+      returnNote: (taskId, direction, noteId) => replayAnnotation(direction, { kind: 'return', taskId, noteId }),
+    },
+  });
 
   const waiting = state?.tasks.filter(t => t.status === 'waiting_input').length || 0;
   useEffect(() => { document.title = isPlayground ? 'Papilot Demo' : (waiting ? `(${waiting}) ` : '') + (task ? `${task.title} · Papilot` : gitOpen && project ? `${t('Version Management')} · ${project.name} · Papilot` : manuscriptOpen && project ? `${project.name} · Papilot` : 'Papilot'); }, [waiting, task?.title, manuscriptOpen, gitOpen, project?.name, uiLanguage]);
@@ -2801,7 +2813,7 @@ function App() {
     : null;
   const clerkPublishableKey = isPlayground || state?.host ? '' : (state?.connect?.clerkPublishableKey || connectGate?.clerkPublishableKey || '');
   const connectRemoteSession = Boolean(connectGate?.remote || state?.connect?.remote);
-  return <ConnectAuthProvider publishableKey={clerkPublishableKey} clerkJwtTemplate={state?.connect?.clerkJwtTemplate || connectGate?.clerkJwtTemplate || 'papilot-relay'} dark={theme.resolved === 'dark'} remote={connectRemoteSession} api={isPlayground || state?.host ? undefined : api}>{!isPlayground && !state?.host && !connectGated && <SettingsSyncAgent connect={state?.connect} api={api} onChanged={async () => { await refresh(true); }} />}{connectGate && !connectGate.authenticated ? <ConnectSignInGate bootstrap={connectGate} onAuthenticated={() => { const nextGate = connectGateRef.current ? { ...connectGateRef.current, authenticated: true } : null; connectGateRef.current = nextGate; setConnectGate(nextGate); }}/> : <NoteResultsProvider reviewOperation={recordReviewOperation} replayReturn={direction => history[direction].at(-1)?.kind === 'return' && replayAnnotation(direction)} onDecisionReturns={receipts => {
+  return <ConnectAuthProvider publishableKey={clerkPublishableKey} clerkJwtTemplate={state?.connect?.clerkJwtTemplate || connectGate?.clerkJwtTemplate || 'papilot-relay'} dark={theme.resolved === 'dark'} remote={connectRemoteSession} api={isPlayground || state?.host ? undefined : api}>{!isPlayground && !state?.host && !connectGated && <SettingsSyncAgent connect={state?.connect} api={api} onChanged={async () => { await refresh(true); }} />}{connectGate && !connectGate.authenticated ? <ConnectSignInGate bootstrap={connectGate} onAuthenticated={() => { const nextGate = connectGateRef.current ? { ...connectGateRef.current, authenticated: true } : null; connectGateRef.current = nextGate; setConnectGate(nextGate); }}/> : <NoteResultsProvider onDecisionReturns={receipts => {
     const fresh = task ? applyReviewReturns(task.id, receipts) : new Set<string>();
     if (fresh.size) void refresh(true);
     return fresh;
@@ -2810,7 +2822,7 @@ function App() {
     {project && <WorkspaceSwitcher key={project.id} active={task?.id ?? (manuscriptOpen ? '' : null)}
       items={[{ id: '', title: t('Manuscript') }, ...[...tasks].reverse().filter(item => item.status !== 'deleting' && (!item.archivedAt || item.id === task?.id)).map(item => ({ id: item.id, title: item.title }))]}
       onSelect={id => void switchWorkspace(id)}/>}
-    <aside ref={sidebarRef} role={narrow && sidebar ? 'dialog' : undefined} aria-modal={narrow && sidebar ? true : undefined} onKeyDown={e => { if (!narrow || !sidebar || modal || editingPaper) return; if (e.key === 'Escape') { e.preventDefault(); setSidebar(false); } else keepDialogFocus(e); }} id="task-sidebar" className={'sidebar ' + (sidebar ? 'is-open' : '')} aria-label={t('Documents and tasks')}>
+    <aside ref={sidebarRef} data-undo-scope="none" role={narrow && sidebar ? 'dialog' : undefined} aria-modal={narrow && sidebar ? true : undefined} onKeyDown={e => { if (!narrow || !sidebar || modal || editingPaper) return; if (e.key === 'Escape') { e.preventDefault(); setSidebar(false); } else keepDialogFocus(e); }} id="task-sidebar" className={'sidebar ' + (sidebar ? 'is-open' : '')} aria-label={t('Documents and tasks')}>
       {state?.host?.homeUrl ? <>
         <div className="sidebar-header has-host-nav">
           <a href={state.host.homeUrl} className="host-home-link host-brand-link" aria-label={t('All projects')} title={t('All projects')}><Icon name="arrowLeft" size={14}/><PapilotMark size={16} className="brand-mark"/><span>{t('All projects')}</span></a>

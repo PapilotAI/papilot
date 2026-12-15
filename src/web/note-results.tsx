@@ -10,6 +10,7 @@ import { browserStorage } from './storage.ts';
 import { NotePreviewCache } from './note-preview-cache.ts';
 import { viewOf } from './owner-window.ts';
 import { popoutDocuments } from './popout-window.ts';
+import { setDocumentReturnScope, setReviewSubScope } from './undo-router.ts';
 
 export interface NoteFocus { key: string; change: NoteChange; sequence: number; historical: boolean }
 type OptionsRequest = (id: string, key: string, body?: { round: number; option?: string; id?: string; accept?: boolean; reject?: boolean }) => Promise<NoteOptions>;
@@ -88,17 +89,15 @@ interface Links {
   focusNote: (key: string) => void;
   returns: Record<string, { pending: boolean; error?: string }>;
   returnNote?: (key: string, source: HTMLElement | null) => void;
-  reviewOperation?: (decision?: string, undone?: string) => void;
-  replayReturn?: (direction: 'undo' | 'redo') => boolean;
   confirmReturns: (receipts: NoteReturnReceipt[], source?: HTMLElement | null) => void;
   showChange: (key: string, change: NoteChange) => void; showNote: (key: string) => void;
 }
 const Context = createContext<Links | null>(null);
 export const useNoteResults = () => useContext(Context);
 
-export function NoteResultsProvider({ task, items, read, optionsRequest, previewRequest, returnRequest, replayReturn, reviewOperation, onDecisionReturns, openReview, openChat, children }: {
+export function NoteResultsProvider({ task, items, read, optionsRequest, previewRequest, returnRequest, onDecisionReturns, openReview, openChat, children }: {
   task?: Task; items: TimelineItem[]; read: (id: string) => Promise<{ notes: NoteResult[] }>;
-  optionsRequest?: OptionsRequest; previewRequest?: PreviewRequest; returnRequest?: ReturnRequest; replayReturn?: Links['replayReturn']; reviewOperation?: Links['reviewOperation']; onDecisionReturns?: (receipts: NoteReturnReceipt[]) => Set<string>; openReview: () => void; openChat: () => void; children: ReactNode;
+  optionsRequest?: OptionsRequest; previewRequest?: PreviewRequest; returnRequest?: ReturnRequest; onDecisionReturns?: (receipts: NoteReturnReceipt[]) => Set<string>; openReview: () => void; openChat: () => void; children: ReactNode;
 }) {
   const [notes, setNotes] = useState<NoteResult[]>([]), [error, setError] = useState(false), [loading, setLoading] = useState(false);
   const [selected, setSelected] = useState(''), [focus, setFocus] = useState<NoteFocus | null>(null);
@@ -221,8 +220,11 @@ export function NoteResultsProvider({ task, items, read, optionsRequest, preview
         const next = { ...current }; delete next[receipt.key]; return next;
       });
       const key = CSS.escape(receipt.key);
-      const frame = [...document.querySelectorAll<HTMLIFrameElement>('.review-frame')].find(frame => frame.getBoundingClientRect().height);
-      const row = document.querySelector<HTMLElement>(`[data-note-result="${key}"]`);
+      const taskAttr = CSS.escape(taskId);
+      const frame = [...document.querySelectorAll<HTMLIFrameElement>(`.review-viewport[data-undo-task="${taskAttr}"] .review-frame`)].find(frame => frame.getBoundingClientRect().height);
+      const row = [document, ...popoutDocuments()]
+        .map(doc => doc.querySelector<HTMLElement>(`[data-pane="${CSS.escape('chat:' + taskId)}"] [data-note-result="${key}"]`) || doc.querySelector<HTMLElement>(`[data-note-result="${key}"]`))
+        .find(Boolean) || null;
       confirmReturns([receipt], frame || row);
     };
     window.addEventListener(NOTE_RETURN_HISTORY, replayed);
@@ -246,7 +248,7 @@ export function NoteResultsProvider({ task, items, read, optionsRequest, preview
     // one decoded result and one promise for everyone waiting in this page.
     background ? () => { void previewRequest(id, key, round, option, retry, version, false).catch(() => {}); } : undefined)), cachedPreview: (id, key, round, option, version) => comparisonCache.peek(previewKey(id, key, round, option, version)), preview: preview?.round === task?.review?.round ? preview : null, setPreview, notes, loading, error, selected, reveal, focus, reload, showNote, focusNote,
     clearFocus: () => { setPreview(null); setFocus(null); setSelected(''); setAdvance(null); },
-    decisionSaved: decision => { setAdvance(decision); reload(); }, showChange, returns, confirmReturns, replayReturn, reviewOperation, returnNote: returnRequest && returnNote };
+    decisionSaved: decision => { setAdvance(decision); reload(); }, showChange, returns, confirmReturns, returnNote: returnRequest && returnNote };
 
   return <Context.Provider value={value}>{children}</Context.Provider>;
 }
@@ -259,7 +261,10 @@ export function NoteReturnAction({ noteKey }: { noteKey: string }) {
   const label = note.returned ? t('Undo return to manuscript') : t('Return to manuscript');
   return <span className="note-disposition">
     <span className="sr-only" role="status">{pending && !note.returned ? t('Returning…') : note.returned ? t('Returned to manuscript') : ''}</span>
-    <button type="button" className="icon-button note-return-toggle" data-returned={note.returned || undefined} aria-disabled={pending || undefined} aria-busy={pending || undefined} aria-label={`${t('Note {n}', { n: note.index + 1 })} · ${label}`} title={label}
+    <button type="button" className="icon-button note-return-toggle" data-returned={note.returned || undefined}
+      data-undo-scope={links.task?.id && note.note.id ? 'return' : undefined}
+      data-undo-task={links.task?.id} data-undo-note-id={note.note.id} data-undo-note-key={note.key}
+      aria-disabled={pending || undefined} aria-busy={pending || undefined} aria-label={`${t('Note {n}', { n: note.index + 1 })} · ${label}`} title={label}
       onClick={event => {
         event.stopPropagation();
         const found = event.currentTarget.closest<HTMLElement>('[data-note-result], .papilot-inline-note');
@@ -269,7 +274,12 @@ export function NoteReturnAction({ noteKey }: { noteKey: string }) {
         const source = inFrame
           ? [...window.document.querySelectorAll<HTMLIFrameElement>('.review-frame')].find(frame => frame.getBoundingClientRect().height) || null
           : found;
-        if (!pending) links.returnNote!(noteKey, source);
+        if (!pending) {
+          if (links.task?.id && note.note.id) {
+            setDocumentReturnScope(event.currentTarget.ownerDocument, found, links.task.id, note.note.id, note.key);
+          }
+          links.returnNote!(noteKey, source);
+        }
       }}><Icon name={note.returned ? 'manuscriptNote' : 'checkedManuscriptNote'}/></button>
   </span>;
 }
@@ -411,6 +421,7 @@ export function InlineNoteBar({ note }: { note: NoteResult }) {
   const decide = async (option: NoteOption, action: 'accept' | 'reject') => {
     if (!request || !task || !data || applying || locked) return;
     if (selected !== option.id) choose(option.id);
+    setReviewSubScope(task.id, { kind: 'review' });
     setApplying(true); setError('');
     try {
       if (requestId.current?.option !== option.id || requestId.current.action !== action)
@@ -420,7 +431,7 @@ export function InlineNoteBar({ note }: { note: NoteResult }) {
       requestId.current = null;
       const rejected = optionFeedback(option.id, 'reject'); if (rejected) draft.remove(rejected.id);
       browserStorage.removeItem(storageKey);
-      if ('options' in result) { links.reviewOperation?.(actionId); setData(result); setSelected(result.selected || 'current'); setApplying(false); }
+      if ('options' in result) { setData(result); setSelected(result.selected || 'current'); setApplying(false); }
       if ('noteReturn' in result && result.noteReturn) {
         const frame = [...window.document.querySelectorAll<HTMLIFrameElement>('.review-frame')].find(f => f.getBoundingClientRect().height) || null;
         links.confirmReturns([{ ...result.noteReturn, key: note.key }], frame);
