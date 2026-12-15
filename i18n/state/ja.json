@@ -718,6 +718,11 @@
     "textHash": "8fc7f899161b2076651a211a123ccbad0f7ad032c023f59aa3ffd06983e887b8",
     "model": "gemini-4-argon-medium"
   },
+  "Back in PDF": {
+    "revision": "698307e7d6508cdce20707b2f8b69dbb8c956b57d8c06592fd0cb377dfd56c9c",
+    "textHash": "c4d93085fdc8c3743227077510895226da144295043925588747dadd24048373",
+    "model": "manual"
+  },
   "Back to the library": {
     "revision": "b06818a8d690429778c0387115000156944fb25afd7597f4b7047e8def3314fb",
     "textHash": "4e9aa2f87ff9e45d2e8b2d08ca685f71703a755d4f843174e5d6b4347b6fb4e9",
@@ -2823,6 +2828,11 @@
     "textHash": "9dbd48a9b2d20e21ee5747f8f7a33be352900d15061d8607ddbb442524eaaef2",
     "model": "Gemini 4 Carbon (Medium)"
   },
+  "Forward in PDF": {
+    "revision": "5ede34708edb4f92055ec762881af65006e16293bb273300bbbdc53435f7bc4b",
+    "textHash": "06908d2493eced687b5218ee9e4b736d37483698e63a83ccda3e6c807088ac6a",
+    "model": "manual"
+  },
   "Found by an agent": {
     "revision": "603d510f893193c6700e6bf27b32aa75f06ddbaf588c1cedae62c840d5ec16c5",
     "textHash": "31273d9309cceb00d3ed9848651bee7db965654ccbde742943568ba8f81ba5e7",
@@ -4497,6 +4507,11 @@
     "revision": "d27681a5cc4100ffd2e6f6cd949c7cce7b173a7758ecb537f1edf847374ec282",
     "textHash": "f725acdd4937e02f4f414c031578b2e37e39274bf60bf8a7d54a601ea2365d13",
     "model": "gemini-4-argon-high"
+  },
+  "PDF navigation": {
+    "revision": "2b7d0a5c11ea6632e447d9a279fffe6b59ec9e95bd054380a3499b242602c091",
+    "textHash": "aa794f77fc29c6d920721430070019da6e8fc322d80ee50dae969d621c6189fd",
+    "model": "manual"
   },
   "PDF note library": {
     "revision": "a4b9b247aec4c829f45bf203debbea067fc7861d334193161bead88376615cac",

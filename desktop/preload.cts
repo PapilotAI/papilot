@@ -62,6 +62,12 @@ contextBridge.exposeInMainWorld('papilotDesktop', {
     ipcRenderer.on('papilot:zoom', receive);
     return () => { ipcRenderer.off('papilot:zoom', receive); };
   },
+  // Mouse side buttons / hardware app-command navigation forwarded to the PDF reader.
+  onNavigate: (listener: (direction: 'back' | 'forward') => void) => {
+    const receive = (_event: IpcRendererEvent, direction: unknown) => { if (direction === 'back' || direction === 'forward') listener(direction); };
+    ipcRenderer.on('papilot:navigate', receive);
+    return () => { ipcRenderer.off('papilot:navigate', receive); };
+  },
   // File › Open Paper… picks the folder in the main process and sends its path.
   onOpenFolder: (listener: (folder: string) => void) => {
     const receive = (_event: IpcRendererEvent, folder: unknown) => { if (typeof folder === 'string') listener(folder); };

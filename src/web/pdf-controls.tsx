@@ -13,6 +13,18 @@ export function PdfContents({ outline, section, ready = true, onSelect }: { outl
   </ActionMenu>;
 }
 
+export function PdfHistoryControls({ canBack, canForward, onBack, onForward }: {
+  canBack: boolean; canForward: boolean; onBack: () => void; onForward: () => void;
+}) {
+  const mac = typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigator.platform);
+  const backLabel = t('Back in PDF'), forwardLabel = t('Forward in PDF');
+  const backHint = mac ? '⌘[' : 'Alt+←', forwardHint = mac ? '⌘]' : 'Alt+→';
+  return <div className="pdf-history" role="group" aria-label={t('PDF navigation')} data-active={canBack || canForward || undefined}>
+    <button type="button" className="icon-button" aria-label={backLabel} title={`${backLabel} (${backHint})`} aria-keyshortcuts={mac ? 'Meta+[ Alt+ArrowLeft' : 'Alt+ArrowLeft'} disabled={!canBack} onClick={onBack}><Icon name="arrowLeft" size={15}/></button>
+    <button type="button" className="icon-button" aria-label={forwardLabel} title={`${forwardLabel} (${forwardHint})`} aria-keyshortcuts={mac ? 'Meta+] Alt+ArrowRight' : 'Alt+ArrowRight'} disabled={!canForward} onClick={onForward}><Icon name="arrowRight" size={15}/></button>
+  </div>;
+}
+
 // The complete PDF still compiles while an earlier version shows.
 function PdfPreparing({ since }: { since: number }) {
   const [now, setNow] = useState(() => Date.now());
