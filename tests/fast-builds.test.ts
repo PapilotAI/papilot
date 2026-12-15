@@ -735,3 +735,387 @@ test('decisions and commits let the review engine answer meanwhile, and concurre
     assert.equal(disk.repo.text(['rev-list', '--count', 'HEAD~1..HEAD']), '1');
   } finally { await disk.close(); }
 });
+
+test('a partial chapter round adopts its full baseline seed, refreshes repaired source-only rounds, and bounds adopted cache retention', { skip: process.platform === 'win32' && 'uses a POSIX shell script', timeout: 60000 }, async () => {
+  const { fullPaperPdf, speculateRound, cancelSpeculativePapers } = await import('../src/server/pdf.ts');
+  const f = paper({ 'main.tex': document('Base.\n') });
+  const bin = path.join(f.base, 'bin'), calls = path.join(f.base, 'calls'), previousPath = process.env.PATH, previousData = process.env.PAPILOT_DATA;
+  process.env.PAPILOT_DATA = path.join(f.base, 'data');
+  const owner = {};
+  try {
+    fs.mkdirSync(bin);
+    fs.writeFileSync(path.join(bin, 'pdflatex'), '#!/bin/sh\necho "pdfTeX 3.14 (fake)"\n', { mode: 0o755 });
+    fs.writeFileSync(path.join(bin, 'latexmk'), `#!/bin/sh\necho run >> "${calls}"\nmkdir -p build && printf '%%PDF-1.4\\n' > build/main.pdf\n`, { mode: 0o755 });
+    process.env.PATH = `${bin}${path.delimiter}${previousPath}`;
+    const project = loadProject(f.root), base = f.repo.rev('HEAD');
+    const rev1 = f.commit({ 'main.tex': document('Round 1.\n') }), rev2 = f.commit({ 'main.tex': document('Round 2.\n') });
+    const writeBuild = async (key: string, revision: string, label: string) => {
+      const folder = path.join(project.state, 'cache/builds', key), pdf = path.join(folder, `src/build/${label}.pdf`);
+      fs.mkdirSync(path.dirname(pdf), { recursive: true });
+      fs.writeFileSync(pdf, `%PDF-1.4 ${label}`);
+      fs.writeFileSync(path.join(folder, 'result.json'), JSON.stringify({ key, tree: await f.repo.treeIdAsync(revision, project.source_dir), targets: ['full'], root: path.join(folder, 'src'), cwd: path.join(folder, 'src'), pdf, seconds: 1, warnings: [] }));
+      return pdf;
+    };
+    const seedKey = '1'.repeat(32), old1 = '2'.repeat(32), next1 = '3'.repeat(32), old2 = '4'.repeat(32), next2 = '5'.repeat(32);
+    const seedPdf = await writeBuild(seedKey, base, 'seed');
+
+    const connect = async () => ({ get: async (route: string) => (
+      route.endsWith('/1')
+        ? { before: base, after: rev1, builds: [seedKey, old1, next1], build: { key: next1, targets: ['ch1'] } }
+        : { before: rev1, after: rev2, builds: [seedKey, old2, next2], build: { key: next2, targets: ['ch1'] } }
+    ) as any });
+    // Round 1's before matches the full baseline seed: zero TeX runs needed.
+    assert.equal(await fullPaperPdf(connect, f.root, 'seed-task', 1, 'before'), seedPdf);
+    assert.ok(!fs.existsSync(calls), 'adopting the baseline seed compiled nothing');
+    // Round 2's before diverged from the seed after accepting Round 1: compiles once.
+    const round2Before = await fullPaperPdf(connect, f.root, 'seed-task', 2, 'before');
+    assert.notEqual(round2Before, seedPdf);
+    assert.ok(fs.existsSync(round2Before));
+    assert.equal(fs.readFileSync(calls, 'utf8').trim().split('\n').length, 1);
+
+    // Same-round repair: a round initially published as sourceOnly is not cached
+    // across publications; once repaired, speculation and foreground adopt it.
+    const repairedOldKey = '6'.repeat(32), repairedNextKey = '7'.repeat(32);
+    const repairedOldPdf = await writeBuild(repairedOldKey, base, 'repaired-old');
+    const repairedNextPdf = await writeBuild(repairedNextKey, rev1, 'repaired-next');
+    let repaired = false, fetches = 0;
+    const repairConnect = async () => ({ get: async () => {
+      fetches++;
+      return (repaired
+        ? { before: base, after: rev1, builds: [repairedOldKey, repairedNextKey], build: { key: repairedNextKey, targets: ['full'] } }
+        : { before: base, after: rev1, sourceOnly: true, builds: [repairedNextKey], build: { key: repairedNextKey, targets: ['full'] } }) as any;
+    } });
+    await speculateRound(repairConnect, f.root, 'repair-same-round', 1, ['after', 'before'], owner);
+    assert.equal(fetches, 1);
+    assert.equal(fs.readFileSync(calls, 'utf8').trim().split('\n').length, 1, 'sourceOnly round starts no speculative compile');
+    repaired = true;
+    await speculateRound(repairConnect, f.root, 'repair-same-round', 1, ['after', 'before'], owner);
+    assert.equal(fetches, 2, 'repaired round re-fetches metadata instead of keeping stale sourceOnly');
+    assert.equal(await fullPaperPdf(repairConnect, f.root, 'repair-same-round', 1, 'before'), repairedOldPdf);
+    assert.equal(await fullPaperPdf(repairConnect, f.root, 'repair-same-round', 1, 'after'), repairedNextPdf);
+    assert.equal(fs.readFileSync(calls, 'utf8').trim().split('\n').length, 1, 'repaired round adopted both PDFs without recompiling');
+
+    // Overlapping metadata responses: a late sourceOnly response must not evict
+    // newer authoritative metadata stored by rememberRoundInfo(), including when
+    // guarded by a superseded navigation generation.
+    const { rememberRoundInfo, reserveRoundSpeculation } = await import('../src/server/pdf.ts');
+    let resolveLate!: (value: unknown) => void;
+    let lateFetches = 0;
+    const lateConnect = async () => ({ get: async () => (
+      lateFetches++ === 0
+        ? new Promise(resolve => { resolveLate = resolve; })
+        : { before: base, after: rev1, builds: [repairedOldKey, repairedNextKey], build: { key: repairedNextKey, targets: ['full'] } }
+    ) as any });
+    const pendingSpec = speculateRound(lateConnect, f.root, 'overlap-round', 1, ['before'], owner);
+    while (!resolveLate) await new Promise(r => setTimeout(r, 5));
+    const staleGen = reserveRoundSpeculation(f.root, ['before'], owner);
+    const freshGen = reserveRoundSpeculation(f.root, ['before'], owner);
+    rememberRoundInfo(f.root, 'overlap-round', 1, { before: base, after: rev1, builds: [repairedOldKey, repairedNextKey], build: { key: repairedNextKey, targets: ['full'] } }, owner, freshGen);
+    // Late same-round sourceOnly GET carrying staleGen must be ignored.
+    rememberRoundInfo(f.root, 'overlap-round', 1, { before: base, after: rev1, sourceOnly: true, builds: [repairedNextKey], build: { key: repairedNextKey, targets: ['full'] } }, owner, staleGen);
+    resolveLate({ before: base, after: rev1, sourceOnly: true, builds: [repairedNextKey], build: { key: repairedNextKey, targets: ['full'] } });
+    await pendingSpec;
+    assert.equal(await fullPaperPdf(lateConnect, f.root, 'overlap-round', 1, 'before'), repairedOldPdf);
+    assert.equal(lateFetches, 1, 'authoritative round metadata survived late sourceOnly responses');
+
+    // Adopted PDFs obey the 32-entry retention cap.
+    const keyOf = (n: number) => n.toString(16).padStart(32, '0');
+    const firstKey = keyOf(100);
+    const firstPdf = await writeBuild(firstKey, base, 'adopt-100');
+    const firstConnect = async () => ({ get: async () => ({ before: base, after: rev1, builds: [firstKey, keyOf(101)], build: { key: keyOf(101), targets: ['full'] } }) as any });
+    assert.equal(await fullPaperPdf(firstConnect, f.root, 'lru-first', 1, 'before'), firstPdf);
+    for (let i = 0; i < 34; i++) {
+      const k = keyOf(200 + i * 2), n = keyOf(201 + i * 2);
+      await writeBuild(k, base, `adopt-${200 + i * 2}`);
+      const c = async () => ({ get: async () => ({ before: base, after: rev1, builds: [k, n], build: { key: n, targets: ['full'] } }) as any });
+      await fullPaperPdf(c, f.root, `lru-${i}`, 1, 'before');
+    }
+    // Replace build 100's result.json target: if it was evicted from `papers`,
+    // reading it again re-adopts the updated PDF path instead of returning stale firstPdf.
+    const updatedFirstPdf = await writeBuild(firstKey, base, 'adopt-100-updated');
+    assert.equal(await fullPaperPdf(firstConnect, f.root, 'lru-first', 1, 'before'), updatedFirstPdf);
+  } finally {
+    cancelSpeculativePapers(owner, true);
+    process.env.PATH = previousPath;
+    if (previousData === undefined) delete process.env.PAPILOT_DATA; else process.env.PAPILOT_DATA = previousData;
+    f.close();
+  }
+});
+
+test('speculative round PDFs handle supersession, A->B->A, multi-owner sharing, pinning, no-retry promotion, and concurrency caps', { skip: process.platform === 'win32' && 'uses a POSIX shell script', timeout: 60000 }, async () => {
+  const { speculateRound, speculateRoundPapers, cancelSpeculativePapers, fullPaperPdf, nextPass, setSpeculativeConcurrency } = await import('../src/server/pdf.ts');
+  const f = paper({ 'main.tex': document('V0.\n') });
+  const bin = path.join(f.base, 'bin'), calls = path.join(f.base, 'calls'), activeLog = path.join(f.base, 'active'), peakFile = path.join(f.base, 'peak'), startedDir = path.join(f.base, 'started'), gateDir = path.join(f.base, 'gates'), failOnceFlag = path.join(f.base, 'fail-once'), previousPath = process.env.PATH, previousData = process.env.PAPILOT_DATA;
+  process.env.PAPILOT_DATA = path.join(f.base, 'data');
+  const owner = {}, owner2 = {};
+  try {
+    fs.mkdirSync(bin);
+    fs.mkdirSync(startedDir);
+    fs.mkdirSync(gateDir);
+    fs.writeFileSync(path.join(bin, 'pdflatex'), '#!/bin/sh\necho "pdfTeX 3.14 (fake)"\n', { mode: 0o755 });
+    // Fake latexmk tags each run by the document body (V0..V12), waits on its per-tag gate,
+    // tracks concurrent runs, and writes the tag into the PDF.
+    fs.writeFileSync(path.join(bin, 'latexmk'), `#!/bin/sh
+tag=$(sed -n 's/.*\\(V[0-9][0-9]*\\).*/\\1/p' main.tex | head -n 1)
+echo "$tag" >> "${calls}"
+mkdir -p "${activeLog}"
+touch "${activeLog}/$$"
+count=$(ls -1 "${activeLog}" | wc -l | tr -d ' ')
+prev=$(cat "${peakFile}" 2>/dev/null || echo 0)
+if [ "$count" -gt "$prev" ]; then echo "$count" > "${peakFile}"; fi
+cleanup() { rm -f "${activeLog}/$$"; }
+trap cleanup EXIT
+touch "${startedDir}/$tag"
+while [ ! -f "${gateDir}/$tag" ] && [ ! -f "${gateDir}/all" ]; do sleep 0.02; done
+if [ -f "${failOnceFlag}-term-$tag" ]; then
+  rm -f "${failOnceFlag}-term-$tag"
+  trap - EXIT
+  rm -f "${activeLog}/$$"
+  kill -TERM $$
+fi
+if [ -f "${failOnceFlag}-$tag" ]; then
+  rm -f "${failOnceFlag}-$tag"
+  echo "! Undefined control sequence." >&2
+  exit 1
+fi
+mkdir -p build && printf '%%PDF-1.4 %s\\n' "$tag" > build/main.pdf
+`, { mode: 0o755 });
+    process.env.PATH = `${bin}${path.delimiter}${previousPath}`;
+    const v0 = f.repo.rev('HEAD');
+    const v1 = f.commit({ 'main.tex': document('V1.\n') });
+    const v2 = f.commit({ 'main.tex': document('V2.\n') });
+    const v3 = f.commit({ 'main.tex': document('V3.\n') });
+    const v4 = f.commit({ 'main.tex': document('V4.\n') });
+    const v5 = f.commit({ 'main.tex': document('V5.\n') });
+    const runs = () => (fs.existsSync(calls) ? fs.readFileSync(calls, 'utf8').trim().split('\n').filter(Boolean) : []);
+    const waitStarted = async (tag: string) => {
+      const file = path.join(startedDir, tag);
+      for (let i = 0; i < 1200 && !fs.existsSync(file); i++) await new Promise(r => setTimeout(r, 25));
+      assert.ok(fs.existsSync(file), `timed out waiting for ${tag} to start`);
+    };
+    const openGate = (tag: string) => fs.writeFileSync(path.join(gateDir, tag), '');
+    const roundOf = (before: string, after: string, id: string) => ({
+      before, after, builds: ['0'.repeat(32), id.repeat(32), 'f'.repeat(32)], build: { key: 'f'.repeat(32), targets: ['ch1'] },
+    });
+
+    // Pending, source-only, and identical-revision rounds do not start compilation.
+    await speculateRoundPapers(f.root, { before: v0, after: v1, rendering: 'pending' }, ['before'], owner);
+    await speculateRoundPapers(f.root, { before: v0, after: v1, sourceOnly: true }, ['before'], owner);
+    await speculateRoundPapers(f.root, { before: v0, after: v1, markdown: true }, ['before'], owner);
+    await speculateRoundPapers(f.root, { before: v0, after: v0 }, ['before'], owner);
+    assert.deepEqual(runs(), []);
+
+    // 1. Real supersession (A -> B): starting B cancels unpinned A and finishes B.
+    const r0 = roundOf(v0, v1, '1'), r1 = roundOf(v1, v2, '2');
+    const specA = speculateRoundPapers(f.root, r0, ['before'], owner);
+    await waitStarted('V0');
+    const specB = speculateRoundPapers(f.root, r1, ['before'], owner);
+    await waitStarted('V1');
+    openGate('V1');
+    await Promise.all([specA, specB]);
+    assert.deepEqual(runs(), ['V0', 'V1']);
+
+    // 2. Rapid A -> B -> A navigation keeps A running instead of cancelling it.
+    const r2 = roundOf(v2, v3, '3'), r3 = roundOf(v3, v4, '4');
+    const navA1 = speculateRoundPapers(f.root, r2, ['before'], owner);
+    await waitStarted('V2');
+    // Immediately replace with B, then jump straight back to A before B finishes.
+    const navB = speculateRoundPapers(f.root, r3, ['before'], owner);
+    const navA2 = speculateRoundPapers(f.root, r2, ['before'], owner);
+    openGate('V2');
+    await Promise.all([navA1, navB, navA2]);
+    // V2 was only compiled once and completed cleanly.
+    const v2Connect = async () => ({ get: async () => r2 as any });
+    const v2Pdf = await fullPaperPdf(v2Connect, f.root, 'nav-task', 1, 'before');
+    assert.match(fs.readFileSync(v2Pdf, 'utf8'), /%PDF-1\.4 V2/);
+    assert.equal(runs().filter(r => r === 'V2').length, 1, 'A->B->A kept the original A build alive');
+
+    // 3. Multi-owner sharing + deterministic pinning + foreground immediately after abort.
+    const r4 = roundOf(v4, v5, '5');
+    fs.rmSync(path.join(startedDir, 'V4'), { force: true });
+    const share1 = speculateRoundPapers(f.root, r4, ['before'], owner);
+    await waitStarted('V4');
+    const share2 = speculateRoundPapers(f.root, r4, ['before'], owner2);
+    // Cancel owner1: owner2 still holds interest, so V4 stays alive.
+    cancelSpeculativePapers(owner);
+    let roundRead!: () => void;
+    const roundReady = new Promise<void>(resolve => { roundRead = resolve; });
+    const v4Connect = async () => ({ get: async () => { roundRead(); return r4 as any; } });
+    const fgV4 = fullPaperPdf(v4Connect, f.root, 'pin-task', 1, 'before');
+    await roundReady;
+    // Wait one microtask turn past adopt() so ready() has synchronously pinned V4.
+    await new Promise(resolve => setImmediate(resolve));
+    cancelSpeculativePapers(owner2);
+    openGate('V4');
+    const [v4Pdf] = await Promise.all([fgV4, share1, share2]);
+    assert.match(fs.readFileSync(v4Pdf, 'utf8'), /%PDF-1\.4 V4/);
+    assert.equal(runs().filter(r => r === 'V4').length, 1, 'multi-owner sharing and foreground pinning avoided restarting V4');
+
+    // 4. Foreground promotion (including pass following) of a failing speculative
+    //    build never spawns an ignored second retry; deterministic BuildError
+    //    suppresses repeat speculation until a foreground build recovers.
+    const rFail = roundOf(v5, v0, '6');
+    fs.writeFileSync(`${failOnceFlag}-V5`, '');
+    const specFail = speculateRoundPapers(f.root, rFail, ['before'], owner);
+    await waitStarted('V5');
+    const fgFollow = nextPass(f.root, v5, 0, 10000, '6'.repeat(32));
+    openGate('V5');
+    await assert.rejects(fgFollow, err => err instanceof Error && err.name === 'BuildError');
+    await specFail;
+    assert.equal(runs().filter(r => r === 'V5').length, 1, 'promoting a failing speculative build with follow must not trigger an ignored second attempt');
+    // Repeat speculation for the same deterministic BuildError is suppressed.
+    await speculateRoundPapers(f.root, rFail, ['before'], owner);
+    assert.equal(runs().filter(r => r === 'V5').length, 1, 'deterministic BuildError suppresses immediate repeat speculation');
+    // Subsequent foreground retry succeeds and clears failure suppression.
+    const failConnect = async () => ({ get: async () => rFail as any });
+    const recoveredPdf = await fullPaperPdf(failConnect, f.root, 'fail-task', 1, 'before');
+    assert.match(fs.readFileSync(recoveredPdf, 'utf8'), /%PDF-1\.4 V5/);
+    assert.equal(runs().filter(r => r === 'V5').length, 2);
+    // Once pruned from disk, speculation is allowed again because recovery cleared suppression.
+    fs.rmSync(recoveredPdf);
+    await speculateRoundPapers(f.root, rFail, ['before'], owner);
+    assert.equal(runs().filter(r => r === 'V5').length, 3, 'successful recovery cleared failure suppression');
+
+    // 5. Non-preemptive concurrency cap (Windows limit = 1):
+    //    - speculating both sides runs at most 1 speculative compile at a time;
+    //    - foreground bypasses the cap;
+    //    - two owners queued for the same key share interest without duplicating runs or retrying failures;
+    //    - superseding while at cap cancels the running build without deadlocking.
+    const v6 = f.commit({ 'main.tex': document('V6.\n') });
+    const v7 = f.commit({ 'main.tex': document('V7.\n') });
+    const v8 = f.commit({ 'main.tex': document('V8.\n') });
+    const v9 = f.commit({ 'main.tex': document('V9.\n') });
+    const v10 = f.commit({ 'main.tex': document('V10.\n') });
+    const v11 = f.commit({ 'main.tex': document('V11.\n') });
+    const v12 = f.commit({ 'main.tex': document('V12.\n') });
+    fs.rmSync(peakFile, { force: true });
+    setSpeculativeConcurrency(1);
+    const capRound = roundOf(v6, v7, '7');
+    const capRun = speculateRoundPapers(f.root, capRound, ['after', 'before'], owner);
+    // 'after' (V7) starts first; 'before' (V6) waits behind the concurrency=1 semaphore.
+    await waitStarted('V7');
+    await new Promise(r => setTimeout(r, 80));
+    assert.ok(!fs.existsSync(path.join(startedDir, 'V6')), 'second speculative side waits under non-preemptive concurrency cap');
+    // Meanwhile, an unrelated foreground build (V8) is NOT blocked by the speculative cap.
+    const fgConnect = async () => ({ get: async () => roundOf(v8, v0, '8') as any });
+    const fgV8 = fullPaperPdf(fgConnect, f.root, 'fg-during-cap', 1, 'before');
+    await waitStarted('V8');
+    openGate('V8');
+    assert.match(fs.readFileSync(await fgV8, 'utf8'), /%PDF-1\.4 V8/);
+    // Two owners queue for the same PDF (V9) while V7 holds the single slot;
+    // cancelling owner2 while queued leaves owner3's shared build intact (1 run total).
+    const owner3 = {}, r9 = roundOf(v9, v0, '9');
+    const q1 = speculateRoundPapers(f.root, r9, ['before'], owner2);
+    const q2 = speculateRoundPapers(f.root, r9, ['before'], owner3);
+    cancelSpeculativePapers(owner2);
+    openGate('V7');
+    await waitStarted('V6');
+    openGate('V6');
+    await capRun;
+    await waitStarted('V9');
+    openGate('V9');
+    await Promise.all([q1, q2]);
+    assert.equal(runs().filter(r => r === 'V9').length, 1, 'queued multi-owner speculation shared one build without restarting');
+
+    // Superseding at capacity=1 cancels V10 (whose gate is never opened) and runs V11 without deadlocking.
+    const r10 = roundOf(v10, v0, 'a'), r11 = roundOf(v11, v0, 'b');
+    const stuckAtCap = speculateRoundPapers(f.root, r10, ['before'], owner);
+    await waitStarted('V10');
+    const supersedeAtCap = speculateRoundPapers(f.root, r11, ['before'], owner);
+    await waitStarted('V11');
+    openGate('V11');
+    await Promise.all([stuckAtCap, supersedeAtCap]);
+    assert.equal(runs().filter(r => r === 'V11').length, 1, 'superseding at concurrency=1 freed the slot and completed');
+
+    // 6. Queued speculation under concurrency=1 does not retry a foreground build
+    //    that failed while the speculative request was waiting for capacity.
+    const v13 = f.commit({ 'main.tex': document('V13.\n') });
+    const v14 = f.commit({ 'main.tex': document('V14.\n') });
+    const rQueueFail = roundOf(v14, v13, 'd');
+    fs.writeFileSync(`${failOnceFlag}-V14`, '');
+    const queuedBoth = speculateRoundPapers(f.root, rQueueFail, ['after', 'before'], owner);
+    await waitStarted('V13');
+    // While V14 is queued behind V13, foreground runs V14 and fails deterministically.
+    const fgQueueFailConnect = async () => ({ get: async () => rQueueFail as any });
+    const fgV14 = fullPaperPdf(fgQueueFailConnect, f.root, 'queued-fg-fail', 1, 'before');
+    await waitStarted('V14');
+    openGate('V14');
+    await assert.rejects(fgV14, err => err instanceof Error && err.name === 'BuildError' && (err as { transient?: boolean }).transient === false);
+    // Releasing V13 frees the slot; queued V14 must NOT start a second compile.
+    openGate('V13');
+    await queuedBoth;
+    assert.equal(runs().filter(r => r === 'V14').length, 1, 'queued speculation did not retry a build that just failed in foreground');
+
+    // Signal-terminated compiler (SIGTERM -> failed (null)) is classified as transient.
+    const v15 = f.commit({ 'main.tex': document('V15.\n') });
+    const rTerm = roundOf(v15, v0, 'e');
+    fs.writeFileSync(`${failOnceFlag}-term-V15`, '');
+    openGate('V15');
+    await assert.rejects(
+      fullPaperPdf(async () => ({ get: async () => rTerm as any }), f.root, 'sigterm-task', 1, 'before'),
+      err => err instanceof Error && err.name === 'BuildError' && (err as { transient?: boolean }).transient === true,
+      'signal-terminated compiler must be classified as transient',
+    );
+
+    // 7. Delayed publication metadata cannot supersede newer navigation.
+    let resolveDelayed!: (value: unknown) => void;
+    const delayedConnect = async () => ({ get: async () => new Promise(resolve => { resolveDelayed = resolve; }) as any });
+    const stalePub = speculateRound(delayedConnect, f.root, 'delayed-pub', 1, ['before'], owner);
+    while (!resolveDelayed) await new Promise(r => setTimeout(r, 5));
+    const r12 = roundOf(v12, v0, 'c');
+    const newerNav = speculateRoundPapers(f.root, r12, ['before'], owner);
+    await waitStarted('V12');
+    // Stale publication resolves now with V10: must be discarded without aborting V12.
+    resolveDelayed(r10);
+    await stalePub;
+    openGate('V12');
+    await newerNav;
+    assert.equal(runs().filter(r => r === 'V10').length, 1, 'late publication metadata was discarded and did not restart V10');
+    assert.equal(runs().filter(r => r === 'V12').length, 1, 'newer navigation V12 completed undisturbed');
+    cancelSpeculativePapers(owner3, true);
+  } finally {
+    setSpeculativeConcurrency(undefined);
+    cancelSpeculativePapers(owner, true);
+    cancelSpeculativePapers(owner2, true);
+    fs.writeFileSync(path.join(gateDir, 'all'), '');
+    process.env.PATH = previousPath;
+    if (previousData === undefined) delete process.env.PAPILOT_DATA; else process.env.PAPILOT_DATA = previousData;
+    f.close();
+  }
+});
+
+test('a partial chapter round with baselineErrors compiles the before PDF with pastErrors recovery', { skip: !tex && 'needs latexmk and pdflatex', timeout: 180000 }, async () => {
+  const { fullPaperPdf, speculateRoundPapers, cancelSpeculativePapers } = await import('../src/server/pdf.ts');
+  const f = paper({
+    'main.tex': '\\documentclass{book}\n\\begin{document}\n\\include{a}\n\\include{b}\n\\end{document}\n',
+    'a.tex': '\\chapter{A}\nOriginal A.\n',
+    'b.tex': '\\chapter{B}\nOriginal B.\n',
+  });
+  const previousData = process.env.PAPILOT_DATA, owner = {};
+  process.env.PAPILOT_DATA = path.join(f.base, 'data');
+  try {
+    // Enable strict halt_on_error; accepted round introduced a recoverable error in chapter A.
+    f.write({ '.git/papilot/settings.json': JSON.stringify({ main: 'main.tex', engine: 'pdflatex', halt_on_error: true }) });
+    const brokenBefore = f.commit({ 'a.tex': '\\chapter{A}\nBroken \\undefinedmacro A.\n' });
+    const repairedAfter = f.commit({ 'a.tex': '\\chapter{A}\nRepaired A.\n' });
+    const detail = {
+      before: brokenBefore,
+      after: repairedAfter,
+      builds: ['1'.repeat(32), '2'.repeat(32), '3'.repeat(32)],
+      build: { key: '3'.repeat(32), targets: ['a'] },
+      baselineErrors: ['a.tex:2: Undefined control sequence.'],
+    };
+    const connect = async () => ({ get: async () => detail as any });
+    await speculateRoundPapers(f.root, detail, ['before'], owner);
+    const pdf = await fullPaperPdf(connect, f.root, 'past-errors-task', 2, 'before');
+    assert.ok(fs.existsSync(pdf));
+    // Strict after build still compiles normally without pastErrors.
+    const afterPdf = await fullPaperPdf(connect, f.root, 'past-errors-task', 2, 'after');
+    assert.ok(fs.existsSync(afterPdf));
+    assert.notEqual(pdf, afterPdf);
+  } finally {
+    cancelSpeculativePapers(owner, true);
+    if (previousData === undefined) delete process.env.PAPILOT_DATA; else process.env.PAPILOT_DATA = previousData;
+    f.close();
+  }
+});

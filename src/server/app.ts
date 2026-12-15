@@ -22,7 +22,7 @@ import type { Store } from './store.ts';
 import type { TaskNoteContext, Workspace } from './workspace.ts';
 import { WriterAgent } from './writer/agent.ts';
 import { AGENT_TURN, reviewClient, retryReviewRead, allowedReviewRoute, rewriteReviewHtml, rewriteReviewJson, confirmedReviewResponse, annotateReviewState, taskRoute } from './review.ts';
-import { fullPaperPdf, fullPaperSource, nextPaperPass, paperBuildPdf, paperPassPdf, retainedPaperBuild, retainedPaperPdf } from './pdf.ts';
+import { cancelSpeculativePapers, fullPaperPdf, fullPaperSource, nextPaperPass, paperBuildPdf, paperPassPdf, rememberRoundInfo, reserveRoundSpeculation, retainedPaperBuild, retainedPaperPdf, speculateRound, speculateRoundPapers } from './pdf.ts';
 import { withNotePages } from './note-pages.ts';
 import { type ChangeAction, Changes } from './changes.ts';
 import { citationChecks, citationSuggestions, citations, currentSuggestions, confirmEntry, forgetFinding, library, libraryInputs, libraryReport, recordFinding, stopLibrary } from './references.ts';
@@ -1140,8 +1140,24 @@ export async function buildApp(options: AppOptions) {
   };
   // A task's final selection: predict what applying it writes.
   const decided = (taskId: string) => { if (store.findTask(taskId)) predict(taskId); };
+  // Once a review round finishes publishing, pre-compile its full PDFs in the
+  // background (reusing existing full builds or chapter seeds when possible) so
+  // the stacked and side-by-side views are ready when opened.
+  const published = (taskId: string, round: number) => {
+    const current = store.findTask(taskId);
+    if (!current || current.mode === 'review' || current.status !== 'reviewing' || !Number.isSafeInteger(round) || round < 1) return;
+    try {
+      const project = store.project(current.projectId);
+      void speculateRound(connectReview, project.path, current.name, round, ['after', 'before'], app);
+    } catch { /* The project is gone. */ }
+  };
   workspace.on('decided', decided);
-  app.addHook('onClose', async () => { workspace.off('decided', decided); });
+  workspace.on('published', published);
+  app.addHook('onClose', async () => {
+    workspace.off('decided', decided);
+    workspace.off('published', published);
+    cancelSpeculativePapers(app, true);
+  });
   app.post<{ Params: { id: string } }>('/api/tasks/:id/predict', task, request => {
     predict(store.task(request.params.id).id);
     return { ok: true };
@@ -2123,6 +2139,10 @@ export async function buildApp(options: AppOptions) {
       const project = store.project(request.params.projectId);
       const route = '/' + request.params['*'];
       if (route.includes('..') || !allowedReviewRoute(route, request.method)) return reply.code(404).send({ error: 'Review resource not found.' });
+      // Reserve the navigation's speculation generation before awaiting upstream
+      // so a slower earlier round response cannot cancel a newer round's build.
+      const roundRoute = request.method === 'GET' ? /^\/api\/tasks\/([a-z0-9-]+)\/rounds\/(\d+)$/.exec(route) : null;
+      const roundGenerations = roundRoute ? reserveRoundSpeculation(project.path, ['before'], app) : undefined;
       const client = await connectReview(project.path);
       if (request.method === 'POST') {
         if (!equals(String(request.headers['x-review-token'] || ''), client.token)) return reply.code(403).send({ error: 'This review page has expired. Refresh it and try again.' });
@@ -2194,9 +2214,13 @@ export async function buildApp(options: AppOptions) {
           }
           // A round's new version as one complete PDF, which Papilot compiles,
           // lets the review show the changes in the whole paper.
-          const round = request.method === 'GET' && response.ok ? /^\/api\/tasks\/([a-z0-9-]+)\/rounds\/(\d+)$/.exec(route) : null;
-          if (round && !(value as { rendering?: string }).rendering && !(value as { sourceOnly?: boolean }).sourceOnly && !(value as { markdown?: unknown }).markdown)
-            Object.assign(value as object, { pdf: `${prefix}/pdf/${round[1]}/${round[2]}`, pdfBefore: `${prefix}/pdf/${round[1]}/${round[2]}?version=before`, passes: `${prefix}/pdf/${round[1]}/${round[2]}/passes` });
+          if (roundRoute && response.ok) rememberRoundInfo(project.path, roundRoute[1], Number(roundRoute[2]), value, app, roundGenerations);
+          if (roundRoute && response.ok && !(value as { rendering?: string }).rendering && !(value as { sourceOnly?: boolean }).sourceOnly && !(value as { markdown?: unknown }).markdown) {
+            Object.assign(value as object, { pdf: `${prefix}/pdf/${roundRoute[1]}/${roundRoute[2]}`, pdfBefore: `${prefix}/pdf/${roundRoute[1]}/${roundRoute[2]}?version=before`, passes: `${prefix}/pdf/${roundRoute[1]}/${roundRoute[2]}/passes` });
+            // Pre-compile the round's old version in the background so switching
+            // to the side-by-side comparison does not wait on a fresh compile.
+            void speculateRoundPapers(project.path, value, ['before'], app, roundGenerations);
+          }
           return rewriteReviewJson(value, prefix);
         }
         if (reviewTask && writesFiles) throw new Error('The review engine returned an unexpected response. Select Check status before continuing.');
