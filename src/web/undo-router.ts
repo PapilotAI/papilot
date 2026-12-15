@@ -51,7 +51,7 @@ const TRANSIENT_OVERLAY_SELECTOR = '[role="menu"], [role="listbox"], [popover], 
 const MODAL_SELECTOR = 'dialog[open], [aria-modal="true"]';
 const OPEN_OVERLAY_SELECTOR = 'dialog[open], [aria-modal="true"], [popover]:popover-open:not(.rail-tip):not([role="tooltip"]), .stamp-wheel-overlay';
 const REVIEW_DRAFT_IFRAME_SELECTOR = '.review-note-tag, .review-select-menu, .review-comment, .review-region-capture, .review-point-capture';
-const REVIEW_CONTROL_IFRAME_SELECTOR = '.change-head, .actions, .bar, .review-mode, .nav, .unit-chip, .note-options';
+const REVIEW_CONTROL_IFRAME_SELECTOR = '.change-head, .actions, .bar, .review-mode, .nav, .unit-chip, .note-options, .change-map';
 
 function asElement(node: EventTarget | null | undefined): Element | null {
   if (!node || typeof node !== 'object') return null;

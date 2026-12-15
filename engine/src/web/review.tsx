@@ -113,7 +113,7 @@ type Composer = {
 };
 // A decision shown at once and confirmed later: the change it was made on,
 // the toast for the review it completed, and a comment's stored draft.
-type Queued = QueuedDecision & { kind: Kind; stop: number; done: string; noteKey?: string; draft?: string };
+type Queued = QueuedDecision & { kind: Kind; stop: number; done: string; noteKey?: string; draft?: string; hadFocus?: boolean; focusToken?: number };
 const actionId = () =>
   crypto.randomUUID?.() || Array.from(crypto.getRandomValues(new Uint8Array(20)), byte => byte.toString(16).padStart(2, '0')).join('');
 function readStorage<T>(key: string, fallback: T): T {
@@ -266,6 +266,8 @@ export function ReviewApp({
     // How the current change was reached, for the workspace: picked by the
     // author, followed while scrolling, or asked for from the source editor.
     reached = useRef<CurrentChange["from"]>("scroll"),
+    interactionToken = useRef(0),
+    programmaticFocus = useRef(false),
     snapshot = useRef({ state, detail: publishedDetail, busy, composer, current, open: openSource }),
     // Polls again at once, after the last queued decision is confirmed.
     pollNow = useRef(() => {}),
@@ -581,7 +583,21 @@ export function ReviewApp({
     if (!response.ok) throw reviewResponseError(response.status, value.error || `HTTP ${response.status}`);
     return value as T;
   }
-  function select(index: number, scroll = true, focus = true, focusOnlyIfActive = false) {
+  useEffect(() => {
+    const bumpFocus = () => { if (!programmaticFocus.current) interactionToken.current++; };
+    const bumpPointer = () => { interactionToken.current++; };
+    document.addEventListener("focusin", bumpFocus, true);
+    document.addEventListener("pointerdown", bumpPointer, true);
+    return () => {
+      document.removeEventListener("focusin", bumpFocus, true);
+      document.removeEventListener("pointerdown", bumpPointer, true);
+    };
+  }, []);
+  function isEditableFocused() {
+    const active = document.activeElement;
+    return active instanceof HTMLElement && (active.matches("input,textarea,select") || active.isContentEditable);
+  }
+  function select(index: number, scroll = true, focus = true, guardToken?: number) {
     if (index < 0 || index >= stops.length) return;
     if (scroll && reached.current !== "source" && reached.current !== "advance") reached.current = "pick";
     if (scroll) returning.current = null;
@@ -597,7 +613,11 @@ export function ReviewApp({
           `[data-stop="${index}"]`,
         );
         if (article) reveal(article, "smooth");
-        if (focus && (!focusOnlyIfActive || document.hasFocus())) article?.focus({ preventScroll: true });
+        if (!focus || !article) return;
+        if (guardToken !== undefined && (!document.hasFocus() || interactionToken.current !== guardToken || isEditableFocused())) return;
+        programmaticFocus.current = true;
+        try { article.focus({ preventScroll: true }); }
+        finally { programmaticFocus.current = false; }
       });
     }
   }
@@ -1269,7 +1289,7 @@ export function ReviewApp({
       }
     }
     // The review moves on at once; the server confirms decisions in order.
-    const entry: Queued = { id: actionId(), kind, round: detail.round, changes: chosen, body, stop: current, done: "", ...(kind === "reject" && focused && noteFocus?.key ? { noteKey: noteFocus.key } : {}) };
+    const entry: Queued = { id: actionId(), kind, round: detail.round, changes: chosen, body, stop: current, done: "", hadFocus: focusAfter && document.hasFocus(), focusToken: interactionToken.current, ...(kind === "reject" && focused && noteFocus?.key ? { noteKey: noteFocus.key } : {}) };
     // A comment's draft stays stored until the server has the comment.
     if (kind === "comment" && composer) {
       entry.draft = composer.key;
@@ -1340,7 +1360,10 @@ export function ReviewApp({
         : error.message;
       setToast(message);
       // Back to the change whose decision failed, still undecided.
-      if (entry.round === snapshot.current.detail?.round && stops[entry.stop]) select(entry.stop);
+      if (entry.round === snapshot.current.detail?.round && stops[entry.stop]) {
+        reached.current = "advance";
+        select(entry.stop, true, Boolean(entry.hadFocus), entry.focusToken);
+      }
       if (entry.kind === "comment" && entry.draft && !snapshot.current.composer) { setDraft(entry.body); setComposer({ changes: entry.changes, stop: entry.stop, key: entry.draft }); }
       pollNow.current();
     },
@@ -1353,6 +1376,7 @@ export function ReviewApp({
     // The latest decision has not been sent yet: it is simply dropped, and
     // nothing reaches the server or compiles.
     const shouldFocus = document.hasFocus();
+    const token = interactionToken.current;
     const withdrawn = queue.current!.withdraw();
     if (withdrawn) {
       window.dispatchEvent(new CustomEvent<ReviewAction>(REVIEW_ACTION_EVENT, { detail: { kind: "undo" } }));
@@ -1360,7 +1384,7 @@ export function ReviewApp({
       setQueued(queue.current!.pending);
       if (withdrawn.draft) store(withdrawn.draft, withdrawn.body);
       setHistory(false);
-      if (withdrawn.round === detail?.round && stops[withdrawn.stop]) { reached.current = "advance"; select(withdrawn.stop, true, shouldFocus, true); }
+      if (withdrawn.round === detail?.round && stops[withdrawn.stop]) { reached.current = "advance"; select(withdrawn.stop, true, shouldFocus, token); }
       setToast(changes ? t("Revert undone. The changes are back in your files.") : t("Last decision undone. The restored changes need review again."));
       return;
     }
@@ -1392,7 +1416,7 @@ export function ReviewApp({
         s.units.some((id) => next.restored.includes(id)),
       );
       setHistory(false);
-      if (target >= 0) { reached.current = "advance"; select(target, true, shouldFocus && document.hasFocus(), true); }
+      if (target >= 0) { reached.current = "advance"; select(target, true, shouldFocus, token); }
       setToast(
         changes
           ? t("Revert undone. The changes are back in your files.")
@@ -2129,11 +2153,13 @@ export function ReviewApp({
         data-state={status}
         data-resolved={resolved}
         tabIndex={-1}
-        onClick={() => {
+        onClick={(event) => {
           if (!block.units.some(inFocus) || composer || (!expanded && reviewed)) return;
-          if (!window.getSelection()?.toString()) {
-            window.dispatchEvent(new CustomEvent<ReviewAction>(REVIEW_ACTION_EVENT, { detail: { kind: "pick" } }));
-          }
+          if (window.getSelection()?.toString()) return;
+          const target = event.target instanceof Element ? event.target : null;
+          if (target?.closest('.review-note-layer, .review-note-tag, .review-region-capture, .review-point-capture, .review-select-menu, .review-comment')) return;
+          if (document.documentElement.dataset.reviewTool === "magic" && target?.closest(".pdf-strip")) return;
+          window.dispatchEvent(new CustomEvent<ReviewAction>(REVIEW_ACTION_EVENT, { detail: { kind: "pick" } }));
           reached.current = "pick";
           if (index !== current) select(index, false);
           else announce(index, defaultUnitAt(index));
@@ -3187,7 +3213,10 @@ export function ReviewApp({
           decisions={decisions}
           current={current}
           disabled={Boolean(composer)}
-          onSelect={select}
+          onSelect={(index) => {
+            window.dispatchEvent(new CustomEvent<ReviewAction>(REVIEW_ACTION_EVENT, { detail: { kind: "pick" } }));
+            select(index);
+          }}
         />
       </div>
       {composer && (

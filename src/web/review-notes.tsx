@@ -326,9 +326,9 @@ export function ReviewNotes({ doc, task, onComment, railSlot }: { railSlot: HTML
     {layers.map(layer => createPortal(<Fragment>
       {draft.notes.filter(note => note.strip === layer.key).map(note => <Fragment key={note.id}>
         {note.rects.map((rect, i) => <div key={i} className={note.kind === 'point' ? 'review-note-point' : note.region ? 'review-note-box' : 'review-note-mark'} data-kind={note.kind} data-stamp={note.stamp} data-group={note.group} style={{ ...percent(rect), ...groupStyle(note.group) }}/>) }
-        <button className="review-note-tag" data-kind={note.kind} data-stamp={note.stamp} data-group={note.group} style={{ top: `${(note.rects[0]?.[1] || 0) * 100}%`, ...groupStyle(note.group) }} title={note.group ? t('Annotation groups') : note.comment} aria-label={t('Review note: {comment}', { comment: note.group ? groupName(note.group) : note.comment })} onClick={() => { store.focus(note.id); onComment(); }}>{draft.notes.indexOf(note) + 1}{note.stamp && <> · {note.stamp}</>}</button>
+        <button className="review-note-tag" data-kind={note.kind} data-stamp={note.stamp} data-group={note.group} style={{ top: `${(note.rects[0]?.[1] || 0) * 100}%`, ...groupStyle(note.group) }} title={note.group ? t('Annotation groups') : note.comment} aria-label={t('Review note: {comment}', { comment: note.group ? groupName(note.group) : note.comment })} onClick={event => { event.stopPropagation(); store.focus(note.id); onComment(); }}>{draft.notes.indexOf(note) + 1}{note.stamp && <> · {note.stamp}</>}</button>
       </Fragment>)}
-      {!busy && !hand && region && <div className="review-region-capture" onPointerDown={e => {
+      {!busy && !hand && region && <div className="review-region-capture" onClick={e => e.stopPropagation()} onPointerDown={e => {
         if (e.button !== 0) return;
         e.preventDefault(); e.stopPropagation(); e.currentTarget.setPointerCapture(e.pointerId);
         const box = layer.strip.getBoundingClientRect(), x = unit((e.clientX - box.left) / box.width), y = unit((e.clientY - box.top) / box.height);
@@ -340,6 +340,9 @@ export function ReviewNotes({ doc, task, onComment, railSlot }: { railSlot: HTML
       }} onPointerUp={e => {
         const start = origin.current; origin.current = null; setDrag(null);
         if (!start) return;
+        const suppressClick = (clickEvent: MouseEvent) => { clickEvent.stopPropagation(); };
+        doc?.addEventListener('click', suppressClick, { capture: true, once: true });
+        setTimeout(() => doc?.removeEventListener('click', suppressClick, true), 0);
         const box = start.layer.strip.getBoundingClientRect(), x = unit((e.clientX - box.left) / box.width), y = unit((e.clientY - box.top) / box.height);
         const rect: Rect = [Math.min(start.x, x), Math.min(start.y, y), Math.max(start.x, x), Math.max(start.y, y)];
         if ((rect[2] - rect[0]) * box.width < 4 || (rect[3] - rect[1]) * box.height < 4) return;
@@ -348,6 +351,7 @@ export function ReviewNotes({ doc, task, onComment, railSlot }: { railSlot: HTML
         edit(mark(start.layer, [rect], quote, true));
       }} onPointerCancel={() => { origin.current = null; setDrag(null); }}/>}
       {!busy && !hand && tool === 'point' && <div className="review-point-capture" onClick={event => {
+        event.stopPropagation();
         markSelection(pointMark(layer, event.clientX, event.clientY), event.clientX, event.clientY);
       }}/>}
       {drag?.key === layer.key && <div className="review-note-box" style={percent(drag.rect)}/>}

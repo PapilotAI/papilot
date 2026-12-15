@@ -1244,7 +1244,7 @@ function App() {
     if (annotationHistory.current !== history) return;
     history.undo.push(entry); history.redo = []; historyChanged();
   };
-  const noteEditVersion = useRef(0), noteWrites = useRef(new Map<string, { saved: Annotation; tail: Promise<void> }>());
+  const noteEditVersion = useRef(0), noteWrites = useRef(new Map<string, { saved: Annotation; tail: Promise<void> }>()), pendingReturns = useRef(new Set<string>());
   useEffect(() => { setNoteGroup(null); }, [projectId]);
   const [pdfNoteEditing, setNoteEditing] = useState(false);
   const [reviewNoteBusy, setReviewNoteBusy] = useState(false);
@@ -2259,7 +2259,7 @@ function App() {
     }
     // The note panel can still be releasing focus after moving its rows.
     // Its group transaction has already unlocked the shared history.
-    if (history.busy || creating || marking || reviewNoteBusy || noteWrites.current.size ||
+    if (history.busy || creating || marking || reviewNoteBusy || noteWrites.current.size || pendingReturns.current.size ||
         (noteEditing && entry.kind !== 'groups' && entry.kind !== 'return')) return 'blocked';
     if (entry.kind === 'clear') {
       if (direction !== 'undo' || entry.target.document !== batchDocument || uncertain) return 'blocked';
@@ -2696,41 +2696,50 @@ function App() {
     return affected;
   }
   async function changeReturnedNote(id: string, note: string, undoReturnAt?: number, clicked?: NoteResult, redo?: { replay: string; expected: number }) {
-    const route = `/tasks/${id}/notes/${encodeURIComponent(note)}`;
-    let result: NoteReturnState | undefined;
-    if (undoReturnAt === undefined) {
-      const replay = clicked ? returnClicks.current.get(route) ?? uuid() : undefined;
-      if (replay) returnClicks.current.set(route, replay);
-      const input = { receipt: true, replay, ...redo };
-      const save = () => api<Annotation & { moved?: boolean }>(route + '/return', input);
-      const copy = await save().catch(error => {
-        if (error instanceof TypeError && input.replay) return save();
-        throw error;
-      });
-      if (replay) returnClicks.current.delete(route);
-      if (redo && copy.moved === false) return { returned: false };
-      result = copy.deletedAt === undefined ? { returned: true, undoReturnAt: copy.taskId ? undefined : copy.createdAt } : { returned: false };
-      if (result.undoReturnAt !== undefined && rememberReturn(copy) && clicked && copy.moved !== false)
-        recordAnnotation({ kind: 'return', taskId: id, original: clicked, copyId: copy.id, createdAt: copy.createdAt, time: Date.now() });
-    } else {
-      const { removed, ...state } = await api<NoteReturnState & { removed?: string }>(route + '/undo-return', { createdAt: undoReturnAt });
-      if (removed && project && !forgetReturnedNote(id, {
-        id: removed, projectId: project.id, originalId: note, createdAt: undoReturnAt,
-      })) {
-        const displayed = latestManuscript.current.data?.annotations.find(copy => copy.id === removed);
-        const last = lastReturned.current.get(project.id);
-        const newer = Math.max(seenReturns.current.get(removed) ?? -1, displayed?.createdAt ?? -1, last?.id === removed ? last.createdAt : -1);
-        if (newer > undoReturnAt) result = { returned: true, undoReturnAt: newer };
-      }
-      if (removed && clicked && annotationHistory.current === history) {
-        const keep = (entry: AnnotationChange) => entry.kind !== 'return' || entry.copyId !== removed || entry.createdAt !== undoReturnAt;
-        history.undo = history.undo.filter(keep); history.redo = history.redo.filter(keep); historyChanged();
-      }
-      result ??= state;
+    const opKey = `${id}:${note}`;
+    if (clicked && (history.busy || pendingReturns.current.has(opKey))) {
+      return { returned: Boolean(clicked.returned), undoReturnAt: clicked.undoReturnAt };
     }
-    void refresh(true);
-    window.dispatchEvent(new Event('papilot:manuscript'));
-    return result;
+    pendingReturns.current.add(opKey);
+    try {
+      const route = `/tasks/${id}/notes/${encodeURIComponent(note)}`;
+      let result: NoteReturnState | undefined;
+      if (undoReturnAt === undefined) {
+        const replay = clicked ? returnClicks.current.get(route) ?? uuid() : undefined;
+        if (replay) returnClicks.current.set(route, replay);
+        const input = { receipt: true, replay, ...redo };
+        const save = () => api<Annotation & { moved?: boolean }>(route + '/return', input);
+        const copy = await save().catch(error => {
+          if (error instanceof TypeError && input.replay) return save();
+          throw error;
+        });
+        if (replay) returnClicks.current.delete(route);
+        if (redo && copy.moved === false) return { returned: false };
+        result = copy.deletedAt === undefined ? { returned: true, undoReturnAt: copy.taskId ? undefined : copy.createdAt } : { returned: false };
+        if (result.undoReturnAt !== undefined && rememberReturn(copy) && clicked && copy.moved !== false)
+          recordAnnotation({ kind: 'return', taskId: id, original: clicked, copyId: copy.id, createdAt: copy.createdAt, time: Date.now() });
+      } else {
+        const { removed, ...state } = await api<NoteReturnState & { removed?: string }>(route + '/undo-return', { createdAt: undoReturnAt });
+        if (removed && project && !forgetReturnedNote(id, {
+          id: removed, projectId: project.id, originalId: note, createdAt: undoReturnAt,
+        })) {
+          const displayed = latestManuscript.current.data?.annotations.find(copy => copy.id === removed);
+          const last = lastReturned.current.get(project.id);
+          const newer = Math.max(seenReturns.current.get(removed) ?? -1, displayed?.createdAt ?? -1, last?.id === removed ? last.createdAt : -1);
+          if (newer > undoReturnAt) result = { returned: true, undoReturnAt: newer };
+        }
+        if (removed && clicked && annotationHistory.current === history) {
+          const keep = (entry: AnnotationChange) => entry.kind !== 'return' || entry.copyId !== removed || entry.createdAt !== undoReturnAt;
+          history.undo = history.undo.filter(keep); history.redo = history.redo.filter(keep); historyChanged();
+        }
+        result ??= state;
+      }
+      void refresh(true);
+      window.dispatchEvent(new Event('papilot:manuscript'));
+      return result;
+    } finally {
+      pendingReturns.current.delete(opKey);
+    }
   }
   // A paper's note results load from its tasks, also in a chat of a task
   // that is not the open one.

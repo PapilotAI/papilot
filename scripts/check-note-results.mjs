@@ -41,7 +41,7 @@ const returned = new Map(), returnWrites = [], undoWrites = [], taskWrites = [];
 let releaseMissed;
 const missedGate = new Promise(resolve => { releaseMissed = resolve; });
 const optionWrites = [], optionReads = [], previewReads = [];
-let releaseBriefPreview;
+let releaseBriefPreview, holdUndoReturn = null;
 const briefPreviewWait = new Promise(resolve => { releaseBriefPreview = resolve; });
 let rejectFails = false;
 let comparisonVersion = 'initial';
@@ -71,6 +71,7 @@ await page.route('**/api/**', async route => {
     if (operation === 'undo-return') {
       const { createdAt } = route.request().postDataJSON();
       undoWrites.push({ id, createdAt });
+      if (holdUndoReturn) await holdUndoReturn;
       if (failUndo) return route.fulfill({ status: 503, json: { error: 'Retry the undo.' } });
       const copy = returned.get(id);
       assert.equal(createdAt, copy?.createdAt);
@@ -458,7 +459,17 @@ try {
   await expect(toggle(inlineRejected)).toHaveAccessibleName('Note 2 · Return to manuscript');
   await page.keyboard.press('ControlOrMeta+Shift+z');
   await expect(toggle(inlineRejected)).toHaveAccessibleName('Note 2 · Undo return to manuscript');
+  // Keyboard undo while a manual Undo-return request is in flight must not
+  // fire a duplicate /undo-return request.
+  const undoCountBeforeHold = undoWrites.length;
+  let releaseUndoReturn;
+  holdUndoReturn = new Promise(resolve => { releaseUndoReturn = resolve; });
   await undoReturn(inlineRejected);
+  await expect(toggle(inlineRejected)).toHaveAttribute('aria-busy', 'true');
+  await page.keyboard.press('ControlOrMeta+z');
+  await page.waitForTimeout(80);
+  assert.equal(undoWrites.length, undoCountBeforeHold + 1, 'keyboard undo must not duplicate an in-flight manual undo-return');
+  releaseUndoReturn(); holdUndoReturn = null;
   await expect(toggle(inlineRejected)).toHaveAccessibleName('Note 2 · Return to manuscript');
 
   // Re-return, undo and redo via keyboard shortcut while focused on the return

@@ -166,6 +166,33 @@ try {
   await expect.poll(() => app.review.pageState(task.name).decisions.c001).toBe('pending');
   await expect(viewer.locator('.change.current')).toHaveAttribute('data-stop', '0');
 
+  // Dragging a quick Delete mark on the PDF while Task Source has an unsaved
+  // edit must not transfer focus to CodeMirror, so Cmd/Ctrl+Z undoes the mark
+  // and leaves the unsaved source edit untouched.
+  await side.locator('.cm-line', { hasText: 'first paragraph' }).click();
+  await page.keyboard.type('DIRTY ');
+  await expect.poll(text).toContain('DIRTY ');
+  const deleteTool = page.locator('.review-marking-rail').getByRole('button', { name: 'Delete', exact: true });
+  await deleteTool.click();
+  await expect(deleteTool).toHaveAttribute('aria-pressed', 'true');
+  const markGlyph = viewer.locator('.change[data-stop="0"] .after .pdf-glyph').first();
+  await expect(markGlyph).toBeVisible();
+  await markGlyph.scrollIntoViewIfNeeded();
+  const glyphBox = await markGlyph.boundingBox();
+  await page.mouse.move(glyphBox.x + 2, glyphBox.y + glyphBox.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(glyphBox.x + Math.max(4, Math.min(glyphBox.width - 2, 120)), glyphBox.y + glyphBox.height / 2, { steps: 4 });
+  await page.mouse.up();
+  await expect(viewer.locator('.review-note-tag[data-kind="delete"]')).toHaveCount(1);
+  await expect(field).not.toBeFocused();
+  await page.keyboard.press('ControlOrMeta+z');
+  await expect(viewer.locator('.review-note-tag[data-kind="delete"]')).toHaveCount(0);
+  assert.ok((await text()).includes('DIRTY '), 'undoing a quick mark must not undo an unsaved Task Source edit');
+  await page.locator('.review-marking-rail').getByRole('button', { name: 'Select', exact: true }).click();
+  await side.locator('.cm-line', { hasText: 'DIRTY ' }).click();
+  await page.keyboard.press('ControlOrMeta+z');
+  await expect.poll(text).not.toContain('DIRTY ');
+
   // The caret on a change makes it the review's current change.
   await side.locator('.cm-line', { hasText: 'third paragraph' }).click();
   await expect(viewer.locator('.change.current')).toHaveAttribute('data-stop', '2');
