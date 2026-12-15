@@ -1249,8 +1249,10 @@ export async function buildApp(options: AppOptions) {
       }, Infinity);
       reviewNotes = pages.notes; attachments.push(...pages.attachments);
     }
-    const result = await workspace.enqueue(task.id, text, string(b.requestKey, 'Request ID', 100), true, { skill, feedback, reviewNotes, attachments, returnedNotes });
-    if (!feedback && text.trim()) inputHistory.record(text);
+    const requestKey = string(b.requestKey, 'Request ID', 100);
+    const existingRun = Boolean(store.runByKey(requestKey));
+    const result = await workspace.enqueue(task.id, text, requestKey, true, { skill, feedback, reviewNotes, attachments, returnedNotes });
+    if (!existingRun && !feedback && text.trim()) inputHistory.record(text);
     return result;
   });
   app.get<{ Params: { id: string } }>('/api/tasks/:id/manual-prompt', task, request => workspace.manualPrompt(request.params.id));

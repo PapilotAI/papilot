@@ -1,9 +1,14 @@
-import { isFeedbackPrompt } from '../conversation.ts';
+import { isFeedbackPrompt, mergeReviewPrompt } from '../conversation.ts';
 import { readNotesInstructions } from '../notes.ts';
 import type { TimelineItem } from '../shared.ts';
 
 const MAX_ENTRIES = 200;
 const MAX_ENTRY_CHARS = 20_000;
+
+interface OptimisticEntry {
+  text: string;
+  gen: number;
+}
 
 /**
  * Client-side view of prompt history persisted in .papilot/input-history.jsonl
@@ -12,18 +17,32 @@ const MAX_ENTRY_CHARS = 20_000;
  */
 export class InputHistory {
   private server: string[] = [];
-  private optimistic: string[] = [];
+  private optimistic: OptimisticEntry[] = [];
+  private gen = 0;
 
-  /** Replace the server-synced history list from /api/state. */
-  sync(entries: readonly string[]): void {
+  /** Monotonic generation incremented on optimistic writes so callers can reconcile snapshots by request start time. */
+  get generation(): number { return this.gen; }
+
+  /**
+   * Replace the server-synced history list from /api/state.
+   * When `startedGen` is provided (captured before the state request began), any
+   * optimistic entry recorded at or before `startedGen` is superseded by the response.
+   */
+  sync(entries: readonly string[], startedGen?: number): void {
     const next = entries
       .filter((item): item is string => typeof item === 'string' && item.trim().length > 0)
       .map(item => item.trim());
     const unchanged = next.length === this.server.length && next.every((item, index) => item === this.server[index]);
     this.server = next;
-    if (!unchanged) {
-      const present = new Set(next);
-      this.optimistic = this.optimistic.filter(item => !present.has(item));
+    if (startedGen !== undefined) {
+      this.optimistic = this.optimistic.filter(item => item.gen > startedGen);
+    } else if (!unchanged) {
+      if (!next.length) {
+        this.optimistic = [];
+      } else {
+        const present = new Set(next);
+        this.optimistic = this.optimistic.filter(item => !present.has(item.text));
+      }
     }
   }
 
@@ -31,20 +50,24 @@ export class InputHistory {
   record(text: string): void {
     const entry = text.trim();
     if (!entry || entry.length > MAX_ENTRY_CHARS) return;
-    this.optimistic = [...this.optimistic.filter(item => item !== entry), entry].slice(-MAX_ENTRIES);
+    // Already the newest persisted entry with no pending local writes: avoid creating a no-op optimistic entry.
+    if (!this.optimistic.length && this.server.at(-1) === entry) return;
+    const gen = ++this.gen;
+    this.optimistic = [...this.optimistic.filter(item => item.text !== entry), { text: entry, gen }].slice(-MAX_ENTRIES);
   }
 
-  /** Clear in-memory state (useful in tests). */
+  /** Clear in-memory state (e.g. when switching Connect remote environments or in tests). */
   clear(): void {
     this.server = [];
     this.optimistic = [];
+    this.gen++;
   }
 
   /** Chronological prompt list (oldest first, newest last), optionally seeded with earlier task prompts. */
   entries(extra: readonly string[] = []): string[] {
     const combined: string[] = [];
     const seen = new Set<string>();
-    const all = [...extra, ...this.server, ...this.optimistic];
+    const all = [...extra, ...this.server, ...this.optimistic.map(item => item.text)];
     for (let i = all.length - 1; i >= 0; i--) {
       const item = all[i].trim();
       if (!item || seen.has(item)) continue;
@@ -65,7 +88,7 @@ export function taskPromptHistory(items: readonly TimelineItem[]): string[] {
     if (item.type !== 'user') continue;
     if (item.meta?.author || item.meta?.build || item.meta?.sendsFeedback) continue;
     const text = item.text.trim();
-    if (!text || isFeedbackPrompt(text)) continue;
+    if (!text || isFeedbackPrompt(text) || text === mergeReviewPrompt) continue;
     if (!item.meta?.notes && readNotesInstructions(item.text)) continue;
     prompts.push(text);
   }
@@ -132,8 +155,8 @@ export class InputHistoryNavigator {
   }
 }
 
-// Measure visual line positions for soft-wrapped textareas without breaking
-// normal vertical cursor movement inside multiline or wrapped paragraphs.
+// Measure visual line positions for soft-wrapped textareas without injecting
+// synthetic characters that could alter hyphenation, break-word, or RTL/Arabic shaping.
 function measureCaretLines(textarea: HTMLTextAreaElement, pos: number) {
   const doc = textarea.ownerDocument;
   const view = doc.defaultView ?? window;
@@ -150,6 +173,7 @@ function measureCaretLines(textarea: HTMLTextAreaElement, pos: number) {
   mirror.style.whiteSpace = 'pre-wrap';
   mirror.style.overflowWrap = style.overflowWrap || 'break-word';
   mirror.style.wordBreak = style.wordBreak;
+  mirror.style.direction = style.direction;
   mirror.style.paddingTop = style.paddingTop;
   mirror.style.paddingRight = style.paddingRight;
   mirror.style.paddingBottom = style.paddingBottom;
@@ -166,22 +190,43 @@ function measureCaretLines(textarea: HTMLTextAreaElement, pos: number) {
   mirror.style.textTransform = style.textTransform;
   mirror.style.tabSize = style.tabSize;
 
-  // WORD JOINER (\u2060) has zero width and never introduces an artificial line break.
   const value = textarea.value;
-  const marker = () => { const span = doc.createElement('span'); span.textContent = '\u2060'; return span; };
-  const start = marker(), caret = marker(), end = marker();
-  mirror.append(start, doc.createTextNode(value.slice(0, pos)), caret, doc.createTextNode(value.slice(pos)), end);
+  const textNode = doc.createTextNode(value);
+  mirror.append(textNode);
   doc.body.append(mirror);
   try {
     const lineHeight = parseFloat(style.lineHeight) || (parseFloat(style.fontSize) || 13) * 1.2;
     const threshold = lineHeight * 0.5;
-    const startTop = start.offsetTop;
-    const caretTop = caret.offsetTop;
-    const endTop = end.offsetTop;
+    const range = doc.createRange();
+    const charTop = (index: number, edge: 'first' | 'last' = 'first') => {
+      let start = index, end = index + 1;
+      const code = value.charCodeAt(index);
+      if (code >= 0xd800 && code <= 0xdbff && end < value.length) end++;
+      else if (code >= 0xdc00 && code <= 0xdfff && start > 0) start--;
+      range.setStart(textNode, start);
+      range.setEnd(textNode, end);
+      const rects = range.getClientRects();
+      if (!rects.length) return null;
+      return rects[edge === 'last' ? rects.length - 1 : 0].top;
+    };
+    const firstTop = charTop(0, 'first');
+    const lastTop = charTop(value.length - 1, 'last');
+    if (firstTop === null || lastTop === null) {
+      return { singleLine: true, onFirstLine: true, onLastLine: true };
+    }
+    let caretTop: number;
+    if (pos <= 0) caretTop = firstTop;
+    else if (pos >= value.length) caretTop = lastTop;
+    else {
+      range.setStart(textNode, pos);
+      range.setEnd(textNode, pos);
+      const collapsed = range.getClientRects();
+      caretTop = collapsed.length ? collapsed[0].top : (charTop(pos, 'first') ?? charTop(pos - 1, 'last') ?? firstTop);
+    }
     return {
-      singleLine: Math.abs(endTop - startTop) < threshold,
-      onFirstLine: Math.abs(caretTop - startTop) < threshold,
-      onLastLine: Math.abs(endTop - caretTop) < threshold,
+      singleLine: Math.abs(lastTop - firstTop) < threshold,
+      onFirstLine: Math.abs(caretTop - firstTop) < threshold,
+      onLastLine: Math.abs(lastTop - caretTop) < threshold,
     };
   } finally {
     mirror.remove();

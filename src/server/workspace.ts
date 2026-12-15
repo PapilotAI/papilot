@@ -43,7 +43,7 @@ import { moveLegacyStates } from './state.ts';
 import { REFS } from '../../engine/src/core/git.ts';
 import { pathIdentity, realPath } from './real-path.ts';
 import { findSkill, type SkillFile } from './skills.ts';
-import { buildFixPrompt, reviewInstructions, skillPrompt, summarizeFeedback } from '../conversation.ts';
+import { buildFixPrompt, mergeReviewPrompt, reviewInstructions, skillPrompt, summarizeFeedback } from '../conversation.ts';
 import { reconciliationPrompt } from './reconcile.ts';
 import { commitMessageFrom, type CommitMessageLanguage } from '../commit.ts';
 import { LANGUAGES } from '../../engine/src/locales.ts';
@@ -3278,7 +3278,7 @@ ${['antigravity', 'zcode'].includes(runAgent) ? 'Use file tools for manuscript e
     return result;
   }
   private queueMergeSuggestion(taskId: string, merge: TaskReconciliation) {
-    return this.enqueue(taskId, 'The manuscript has changed in overlapping passages. Prepare a merge suggestion for me to review; keep the manuscript unchanged.', 'merge-review-' + merge.id, false, { merge });
+    return this.enqueue(taskId, mergeReviewPrompt, 'merge-review-' + merge.id, false, { merge });
   }
   // The conflict-resolution agent the author chose prepares a merge
   // suggestion in the task's conversation, where it can ask the author: the

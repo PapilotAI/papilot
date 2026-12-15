@@ -46,6 +46,7 @@ const items = [
   { id: 'u4', taskId: task.id, type: 'user', text: 'Check references in section 2', createdAt: 5 },
 ];
 const creates = [], messages = [];
+let failMessages = false;
 
 await page.route('**/api/**', async route => {
   const url = new URL(route.request().url()), json = data => route.fulfill({ json: data });
@@ -73,6 +74,7 @@ await page.route('**/api/**', async route => {
     return json(created);
   }
   if (url.pathname.endsWith('/messages')) {
+    if (failMessages) return route.fulfill({ status: 503, json: { error: 'Temporary failure' } });
     const body = route.request().postDataJSON(); messages.push(body);
     if (!body.feedback) recordServerHistory(body.text);
     items.push({ id: `u-sent-${messages.length}`, taskId: task.id, type: 'user', text: body.text, createdAt: Date.now() });
@@ -200,13 +202,56 @@ try {
   });
   await expect(input).toHaveValue('');
 
-  // 9. Skill slash menu keeps ArrowUp/ArrowDown priority when open.
+  // 9. Skill slash menu keeps ArrowUp/ArrowDown priority when typing,
+  //    but recalling a /polish history entry suppresses the menu so navigation is never trapped.
   await input.fill('/');
   await expect(page.getByRole('option')).toHaveCount(2);
   await input.press('ArrowUp');
   await expect(input).toHaveValue('/');
   await expect(page.getByRole('option', { name: /Proofread/ })).toHaveAttribute('aria-selected', 'true');
   await input.press('Escape');
+  await input.fill('/polish');
+  await expect(page.getByRole('option')).toHaveCount(1);
+  await input.press('Escape');
+  await expect(page.getByRole('listbox')).toHaveCount(0);
+  await input.press('Enter');
+  await expect.poll(() => messages.length).toBe(3);
+  assert.equal(messages[2].text, '/polish');
+  await expect(input).toHaveValue('');
+
+  // Recalling /polish from history must not open SkillMenu or trap ArrowUp.
+  await input.press('ArrowUp');
+  await expect(input).toHaveValue('/polish');
+  await expect(page.getByRole('listbox')).toHaveCount(0);
+  await input.press('ArrowUp');
+  await expect(input).toHaveValue(multi);
+  await input.press('ArrowDown');
+  await input.press('ArrowDown');
+  await input.press('ArrowDown');
+  await expect(input).toHaveValue('/polish');
+  await expect(page.getByRole('listbox')).toHaveCount(0);
+  await input.press('ArrowDown');
+  await expect(input).toHaveValue('');
+
+  // Failed submit while viewing history must preserve the saved draft for ArrowDown.
+  await input.fill('Unsent draft to keep');
+  await input.press('ArrowUp');
+  await expect(input).toHaveValue('/polish');
+  failMessages = true;
+  await input.press('Enter');
+  await expect(page.getByRole('alert')).toContainText('Temporary failure');
+  failMessages = false;
+  await input.press('ArrowDown');
+  await expect(input).toHaveValue('Unsent draft to keep');
+  await input.fill('');
+
+  // 9b. Break-word and hyphenated soft wraps preserve visual-line caret navigation.
+  const longRun = 'a'.repeat(220);
+  await input.fill(longRun);
+  await input.evaluate(el => el.setSelectionRange(el.value.length, el.value.length));
+  await input.press('ArrowUp');
+  await expect(input).toHaveValue(longRun);
+  assert.ok((await caretOf(input)).start < longRun.length);
   await input.fill('');
 
   // 10. New task composer shares history with chat composer and persists across reload.
@@ -216,9 +261,13 @@ try {
   await expect(newTask).toBeVisible();
   await newTask.click();
   await newTask.press('ArrowUp');
+  await expect(newTask).toHaveValue('/polish');
+  await expect(page.getByRole('listbox')).toHaveCount(0);
+  await newTask.press('ArrowUp');
   await expect(newTask).toHaveValue(multi);
   await newTask.press('ArrowUp');
   await expect(newTask).toHaveValue('Check references in section 2 and 3');
+  await newTask.press('ArrowDown');
   await newTask.press('ArrowDown');
   await newTask.press('ArrowDown');
   await expect(newTask).toHaveValue('');
@@ -246,7 +295,7 @@ try {
   await reloadedInput.press('ArrowUp');
   await expect(reloadedInput).toHaveValue('Create figure captions for section 4');
   await reloadedInput.press('ArrowUp');
-  await expect(reloadedInput).toHaveValue(multi);
+  await expect(reloadedInput).toHaveValue('/polish');
 
   assert.deepEqual(errors, []);
   console.log('PASS: CLI-style input history works across task chat and new-task composers');

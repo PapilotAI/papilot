@@ -5,7 +5,7 @@ import { EventEmitter } from 'node:events';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { reviewInstructions } from '../src/conversation.ts';
+import { mergeReviewPrompt, reviewInstructions } from '../src/conversation.ts';
 import { notesInstructions } from '../src/notes.ts';
 import { buildApp, gitQueue } from '../src/server/app.ts';
 import { ServerInputHistory } from '../src/server/input-history.ts';
@@ -159,8 +159,21 @@ test('buildApp records sent messages to .papilot/input-history.jsonl and serves 
     });
     assert.equal(send2.statusCode, 200, send2.body);
 
+    const send3 = await first.app.inject({
+      method: 'POST', url: '/api/tasks', headers: first.as,
+      payload: { id: randomUUID(), projectId: 'paper', title: 'Third task', instructions: 'Third prompt', agent: 'codex' },
+    });
+    assert.equal(send3.statusCode, 200, send3.body);
+
+    // Retrying req-2 idempotently must NOT re-record or reorder history.
+    const retrySend2 = await first.app.inject({
+      method: 'POST', url: '/api/tasks/task-1/messages', headers: first.as,
+      payload: { text: 'Line 1\nLine 2', requestKey: 'req-2' },
+    });
+    assert.equal(retrySend2.statusCode, 200, retrySend2.body);
+
     const after = (await first.app.inject({ url: '/api/state', headers: LOCAL })).json();
-    assert.deepEqual(after.inputHistory, ['Tighten the abstract', 'Line 1\nLine 2']);
+    assert.deepEqual(after.inputHistory, ['Tighten the abstract', 'Line 1\nLine 2', 'Third prompt']);
     assert.equal(fs.existsSync(path.join(dataDir, 'input-history.jsonl')), true);
   } finally {
     await first.close();
@@ -170,28 +183,37 @@ test('buildApp records sent messages to .papilot/input-history.jsonl and serves 
   const second = await openServer();
   try {
     const reopened = (await second.app.inject({ url: '/api/state', headers: LOCAL })).json();
-    assert.deepEqual(reopened.inputHistory, ['Tighten the abstract', 'Line 1\nLine 2']);
+    assert.deepEqual(reopened.inputHistory, ['Tighten the abstract', 'Line 1\nLine 2', 'Third prompt']);
   } finally {
     await second.close();
   }
 });
 
-test('InputHistory syncs from server state, keeps optimistic submits across stale polls, and merges task fallback', () => {
+test('InputHistory syncs from server state, reconciles optimistic submits by generation, and handles disk clears', () => {
   const history = new InputHistory();
   assert.deepEqual(history.entries(), []);
 
   history.sync(['Server 1', 'Server 2']);
   assert.deepEqual(history.entries(), ['Server 1', 'Server 2']);
 
-  // Optimistic record appears immediately and survives a stale identical /api/state poll.
+  // Re-submitting the newest entry does not create a sticky optimistic entry; external disk clear empties history.
+  history.record('Server 2');
+  history.sync([]);
+  assert.deepEqual(history.entries(), []);
+
+  history.sync(['Server 1', 'Server 2']);
+  const staleGen = history.generation;
+
+  // Optimistic record appears immediately and survives a stale /api/state poll started before record().
   history.record('Server 1');
   history.record('New prompt');
   assert.deepEqual(history.entries(), ['Server 2', 'Server 1', 'New prompt']);
-  history.sync(['Server 1', 'Server 2']);
+  history.sync(['Server 1', 'Server 2'], staleGen);
   assert.deepEqual(history.entries(), ['Server 2', 'Server 1', 'New prompt']);
 
-  // Fresh server state reconciles and clears the confirmed optimistic entries.
-  history.sync(['Server 2', 'Server 1', 'New prompt']);
+  // Fresh server state started after record() reconciles and clears the optimistic entries.
+  const freshGen = history.generation;
+  history.sync(['Server 2', 'Server 1', 'New prompt'], freshGen);
   assert.deepEqual(history.entries(), ['Server 2', 'Server 1', 'New prompt']);
 
   // Task fallback entries appear before server history without duplicates.
@@ -200,8 +222,15 @@ test('InputHistory syncs from server state, keeps optimistic submits across stal
     ['Older task prompt', 'Server 2', 'Server 1', 'New prompt'],
   );
 
-  // External clear on disk is reflected once synced.
-  history.sync([]);
+  // External clear on disk is reflected once synced, and clear() isolates remote scope switches.
+  history.record('Pending before clear');
+  const afterPendingGen = history.generation;
+  history.sync([], afterPendingGen);
+  assert.deepEqual(history.entries(), []);
+
+  history.sync(['Env A']);
+  history.record('Env A pending');
+  history.clear();
   assert.deepEqual(history.entries(), []);
 });
 
@@ -216,7 +245,8 @@ test('taskPromptHistory keeps only the author’s typed prompts', () => {
     { ...base, id: 'u5', type: 'user', text: reviewInstructions },
     { ...base, id: 'u6', type: 'user', text: notesInstructions([{ id: 'n1', projectId: 'p1', key: 'k1', page: 0, rect: [0, 0, 0.1, 0.1], quote: 'quote', comment: 'Fix typo', source: null, createdAt: 1 }]) },
     { ...base, id: 'u7', type: 'user', text: 'Focus on section 2', meta: { notes: [{ where: 'Page 2', quote: 'foo', comment: 'bar' }] } },
-    { ...base, id: 'u8', type: 'user', text: '   ' },
+    { ...base, id: 'u8', type: 'user', text: mergeReviewPrompt },
+    { ...base, id: 'u9', type: 'user', text: '   ' },
   ];
   assert.deepEqual(taskPromptHistory(items), ['Polish the abstract', 'Focus on section 2']);
 });

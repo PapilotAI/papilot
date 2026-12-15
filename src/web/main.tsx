@@ -1361,6 +1361,7 @@ function App() {
   const refresh = useCallback(async (fresh = false) => {
     try {
       if (fresh) snapshotRequest.cancel();
+      const historyGen = composerHistory.generation;
       const load = (signal: AbortSignal) => import.meta.env.MODE === 'playground' ? api<Snapshot & { csrf: string }>('/state', undefined, signal).then(value => ({ value, tag: '' }))
         : requestState<Snapshot & { csrf: string }>(token, snapshotRef.current && /^(W\/)?"/.test(snapshotText.current) ? snapshotText.current : '', signal);
       await snapshotRequest.run('state', load, ({ value: next, tag }) => {
@@ -1371,6 +1372,7 @@ function App() {
         const nextScope = next.connect?.activeRemote?.environmentId ?? null;
         if (!isPlayground && nextScope !== getActiveRemoteScope()) {
           setActiveRemoteScope(nextScope);
+          composerHistory.clear();
           const guardKey = 'papilot:scope-reloaded';
           const guardValue = nextScope ?? '__local__';
           try {
@@ -1395,7 +1397,7 @@ function App() {
         token = next.csrf;
         setActiveEnvironmentId(next.connect?.activeRemote?.environmentId || next.connect?.environmentId || '');
         setOfflineMutationsBlocked('');
-        snapshotRef.current = next; if (Array.isArray(next.inputHistory)) composerHistory.sync(next.inputHistory); setState(next); setConnectGate(null); setRemoteOffline(null); setOnline(true); setConnectionError('');
+        snapshotRef.current = next; if (Array.isArray(next.inputHistory)) composerHistory.sync(next.inputHistory, historyGen); setState(next); setConnectGate(null); setRemoteOffline(null); setOnline(true); setConnectionError('');
         // Tell the author what changed while they were in another tab or app.
         if (previous && notifying() && (document.hidden || !document.hasFocus()) && !popoutFocused()) for (const alert of taskAlerts(previous, next, notificationState().events)) void notify(alert, id => { setSelected(id); setSidebar(false); setSettings(false); });
         for (const id of composers.current.keys()) if (!next.tasks.some(t => t.id === id)) { composers.current.delete(id); timelineCache.current.delete(id); browserStorage.removeItem('papilot:draft:' + id); }

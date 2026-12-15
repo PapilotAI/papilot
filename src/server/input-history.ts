@@ -41,7 +41,7 @@ export class ServerInputHistory {
       }
       return;
     }
-    const nextStamp = `${stat.mtimeMs}:${stat.size}`;
+    const nextStamp = `${stat.ino}:${stat.mtimeMs}:${stat.ctimeMs}:${stat.size}`;
     if (this.loaded && nextStamp === this.stamp) return;
     try {
       const content = fs.readFileSync(this.file, 'utf8');
@@ -97,7 +97,7 @@ export class ServerInputHistory {
         try { fs.unlinkSync(tmp); } catch { /* best effort */ }
       }
       const stat = fs.statSync(this.file);
-      this.stamp = `${stat.mtimeMs}:${stat.size}`;
+      this.stamp = `${stat.ino}:${stat.mtimeMs}:${stat.ctimeMs}:${stat.size}`;
       this.loaded = true;
     } catch {
       try { fs.unlinkSync(tmp); } catch { /* best effort */ }
