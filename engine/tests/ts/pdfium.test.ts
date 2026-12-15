@@ -2623,4 +2623,81 @@ it("keeps merged clipped appearances bounded, distinguishes clip height, preserv
   expect(r36GapActual.page(0).lines.map((l) => l.text)).toEqual(["ABC"]);
   expect(r36GapActual.page(0).search("ABC")).toHaveLength(1);
   expect(changesOf(build(r36GapCtrl), build(r36GapActual), [])).toEqual([]);
+
+  // Round 37 #1: narrow-only partial displaced overprints (`ll@30` +
+  // `llama@30.9` in both paint orders) match by consensus displacement.
+  for (const [actualStream, ctrlStream] of [
+    [
+      "BT /F 9 Tf 30 200 Td (ll) Tj ET\nBT /F 9 Tf 30.9 200 Td (llama) Tj ET",
+      "q 0 0 33.8 300 re W n BT /F 9 Tf 30 200 Td (llama) Tj ET Q\nBT /F 9 Tf 30.9 200 Td (llama) Tj ET",
+    ],
+    [
+      "BT /F 9 Tf 30.9 200 Td (llama) Tj ET\nBT /F 9 Tf 30 200 Td (ll) Tj ET",
+      "BT /F 9 Tf 30.9 200 Td (llama) Tj ET\nq 0 0 33.8 300 re W n BT /F 9 Tf 30 200 Td (llama) Tj ET Q",
+    ],
+  ]) {
+    const actual = pdf(actualStream),
+      ctrl = pdf(ctrlStream);
+    expect(actual.page(0).lines.map((l) => l.text)).toEqual(["llama"]);
+    expect(actual.page(0).search("ll")).toHaveLength(1);
+    expect(changesOf(build(ctrl), build(actual), [])).toEqual([]);
+  }
+
+  // Round 37 #2: reverse paint order (`B@42` before `0..42 54..100 (AXC)`)
+  // also recovers interior gap reading order (`ABC`).
+  const r37RevGap = new PdfDocument(
+    pdfBytes(
+      [
+        "BT /F 20 Tf 42 200 Td (B) Tj ET\n" +
+          "q 0 0 42 300 re 54 0 100 300 re W n BT /F 20 Tf 30 200 Td (AXC) Tj ET Q",
+      ],
+      [300, 300],
+      "Courier",
+    ),
+  );
+  documents.push(r37RevGap);
+  expect(r37RevGap.page(0).lines.map((l) => l.text)).toEqual(["ABC"]);
+  expect(r37RevGap.page(0).search("ABC")).toHaveLength(1);
+  expect(changesOf(build(r36GapActual), build(r37RevGap), [])).toEqual([]);
+
+  // Round 37 #3: interior-gap splicing preserves explicit spaces inside the
+  // filled run (`[(A) -1800 (D)]` + `(B C)` -> `AB CD`).
+  const r37SpaceActual = new PdfDocument(
+      pdfBytes(
+        [
+          "BT /F 20 Tf 25 Tz 30 200 Td [(A) -1800 (D)] TJ ET\n" +
+            "BT /F 20 Tf 25 Tz 33 200 Td (B C) Tj ET",
+        ],
+        [300, 300],
+        "Courier",
+      ),
+    ),
+    r37SpaceCtrl = new PdfDocument(
+      pdfBytes(
+        ["BT /F 20 Tf 25 Tz 30 200 Td (AB CD) Tj ET"],
+        [300, 300],
+        "Courier",
+      ),
+    );
+  documents.push(r37SpaceActual, r37SpaceCtrl);
+  expect(r37SpaceActual.page(0).lines.map((l) => l.text)).toEqual(["AB CD"]);
+  expect(r37SpaceActual.page(0).search("AB CD")).toHaveLength(1);
+  expect(changesOf(build(r37SpaceCtrl), build(r37SpaceActual), [])).toEqual([]);
+
+  // Round 37 #4: scaled repeated letters (`25 Tz (Ai)@30` + `[(A) -50 (i)]@30.7`)
+  // do not merge non-self-overlapping narrow `i` via non-rigid drift (`0.25pt`).
+  const r37ScaledActual = pdf(
+      "BT /F 20 Tf 30 200 Td 25 Tz (Ai) Tj ET\n" +
+        "BT /F 20 Tf 30.7 200 Td 25 Tz [(A) -50 (i)] TJ ET",
+    ),
+    r37ScaledCtrl = pdf(
+      "BT /F 20 Tf 30 200 Td 25 Tz (Ai) Tj ET\n" +
+        "BT /F 20 Tf 30.7 200 Td 25 Tz (A) Tj ET\n" +
+        "BT /F 20 Tf 34.285 200 Td 25 Tz (i) Tj ET",
+    );
+  expect(r37ScaledActual.page(0).lines.map((l) => l.text)).toEqual(["Aii"]);
+  expect(r37ScaledActual.page(0).search("Aii")).toHaveLength(1);
+  expect(changesOf(build(r37ScaledCtrl), build(r37ScaledActual), [])).toEqual(
+    [],
+  );
 });
