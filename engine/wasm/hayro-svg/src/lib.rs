@@ -4,10 +4,10 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use hayro_interpret::font::{Glyph, GlyphRun};
-use hayro_interpret::kurbo::{BezPath, PathEl, Rect};
+use hayro_interpret::kurbo::{BezPath, Cap, Join, PathEl, Rect};
 use hayro_interpret::{
     BlendMode, ClipPath, Context, Device, DrawMode, DrawProps, Image, ImageDrawProps,
-    InterpreterCache, InterpreterSettings, SoftMask, TransformExt, interpret_page,
+    InterpreterCache, InterpreterSettings, SoftMask, StrokeProps, TransformExt, interpret_page,
 };
 
 // Single-threaded WASM module: store open documents by handle and last output buffer.
@@ -61,6 +61,46 @@ fn hash_outline(path: &BezPath) -> u128 {
     h
 }
 
+fn mix_stroke(h: &mut u128, sp: &StrokeProps) {
+    let q = |v: f32| ((v as f64) * 1000.0).round() as i64;
+    fnv1a_128_step(h, &q(sp.line_width).to_le_bytes());
+    let cap: u8 = match sp.line_cap {
+        Cap::Butt => 0,
+        Cap::Round => 1,
+        Cap::Square => 2,
+    };
+    let join: u8 = match sp.line_join {
+        Join::Miter => 0,
+        Join::Round => 1,
+        Join::Bevel => 2,
+    };
+    fnv1a_128_step(h, &[cap, join]);
+    fnv1a_128_step(h, &q(sp.miter_limit).to_le_bytes());
+    fnv1a_128_step(h, &q(sp.dash_offset).to_le_bytes());
+    fnv1a_128_step(h, &(sp.dash_array.len() as u32).to_le_bytes());
+    for &d in &sp.dash_array {
+        fnv1a_128_step(h, &q(d).to_le_bytes());
+    }
+}
+
+fn mix_mode(mut h: u128, mode: &DrawMode) -> u128 {
+    match mode {
+        DrawMode::Fill(_) => {
+            fnv1a_128_step(&mut h, &[10]);
+        }
+        DrawMode::Stroke(sp) => {
+            fnv1a_128_step(&mut h, &[11]);
+            mix_stroke(&mut h, sp);
+        }
+        DrawMode::FillAndStroke(_, sp) => {
+            fnv1a_128_step(&mut h, &[12]);
+            mix_stroke(&mut h, sp);
+        }
+        DrawMode::Invisible => {}
+    }
+    h
+}
+
 struct GlyphCollector {
     out: Vec<u8>,
     cache: HashMap<u128, Option<u128>>,
@@ -103,6 +143,7 @@ impl<'a> Device<'a> for GlyphCollector {
             let Some(digest) = digest else {
                 continue;
             };
+            let digest = mix_mode(digest, mode);
             let origin = (props.transform * pg.transform()).translation();
             self.out.extend_from_slice(&(origin.x as f32).to_le_bytes());
             self.out.extend_from_slice(&(origin.y as f32).to_le_bytes());

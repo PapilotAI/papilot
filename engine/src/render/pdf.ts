@@ -250,20 +250,22 @@ function extract(
       pdf.FPDFTextObj_GetTextRenderMode(id) !== 3 &&
       hasGlyphInk(document, page, object, intersect(rect, bounds))
     ) {
+      const shape = glyphShapes(
+        document,
+        page,
+        object,
+        [{ box: intersect(rect, bounds), outline: false }],
+        undefined,
+        (clip) => renderIsolated(id, clip),
+        bounds,
+      )[0];
+      if (!shape) continue;
       suppressedOverprints.add(id);
       const list = overprints.get(owner.id) ?? [];
       list.push([
         Math.round((rect[0] - owner.rect[0]) * 100) / 100,
         Math.round((rect[1] - owner.rect[1]) * 100) / 100,
-        glyphShapes(
-          document,
-          page,
-          object,
-          [{ box: intersect(rect, bounds), outline: false }],
-          undefined,
-          (clip) => renderIsolated(id, clip),
-          bounds,
-        )[0],
+        shape,
       ]);
       overprints.set(owner.id, list);
     }
@@ -304,21 +306,38 @@ function extract(
       document,
       page,
       object,
-      run.map((c) => ({
-        box: c.ink,
-        origin: c.origin,
-        outline: c.text.trim().length > 0 && c.text !== "\ufffd",
-      })),
+      run.map((c) => {
+        const space = c.text.trim().length === 0;
+        return {
+          box: c.ink,
+          origin: c.origin,
+          outline: !space && c.text !== "\ufffd",
+          space,
+        };
+      }),
       outlines,
       (clip) => renderIsolated(id, clip),
       bounds,
-    ).map((shape) => (extraInk ? JSON.stringify([shape, extraInk]) : shape));
+    ).map((shape) =>
+      shape && extraInk ? JSON.stringify([shape, extraInk]) : shape,
+    );
     const len = Math.hypot(m[0], m[1]) || 1,
       ux = m[0] / len,
       uy = m[1] / len,
       oblique = Math.abs(ux) > 1e-3 && Math.abs(uy) > 1e-3,
       along = Math.abs(m[0]) >= Math.abs(m[1]) ? 0 : 1;
-    for (const [i, c] of run.entries()) {
+    let firstVisible = 0,
+      lastVisible = run.length - 1;
+    if (object.clipped) {
+      while (firstVisible <= lastVisible && (!shapes[firstVisible] || !run[firstVisible].text.trim()))
+        firstVisible++;
+      while (lastVisible >= firstVisible && (!shapes[lastVisible] || !run[lastVisible].text.trim()))
+        lastVisible--;
+    }
+    for (let i = firstVisible; i <= lastVisible; i++) {
+      const c = run[i],
+        shape = shapes[i];
+      if (!shape) continue;
       const last = previous,
         dx = last ? c.origin[0] - last.origin[0] : 0,
         dy = last ? c.origin[1] - last.origin[1] : 0,
@@ -368,7 +387,7 @@ function extract(
         rect: c.rect,
         origin: c.origin,
         size: c.size,
-        appearance: shapes[i],
+        appearance: shape,
       });
       line.text += c.text;
       previous = c;
@@ -415,6 +434,7 @@ export class PdfPage {
   private content?: ReturnType<typeof extract>;
   private items?: PageObject[];
   private annots?: PageAnnotation[];
+  private hasWidgets?: boolean;
   private shapes?: Rect[];
   private fullSvg?: string;
   bounds: Rect;
@@ -426,6 +446,7 @@ export class PdfPage {
     private renderSvg: () => string,
     private getOutlines: () => GlyphOutlines | undefined,
     private onAnnotRender: () => void,
+    private getFormHandle: () => number,
   ) {
     this.bounds = [
       0,
@@ -452,15 +473,19 @@ export class PdfPage {
   get annotations(): PageAnnotation[] {
     if (this.annots) return this.annots;
     const list: PageAnnotation[] = [],
-      count = pdf.FPDFPage_GetAnnotCount(this.handle);
+      count = pdf.FPDFPage_GetAnnotCount(this.handle),
+      rotated = this.matrix[0] !== 1;
+    let widgets = false;
     for (let index = 0; index < count; index++) {
       const annot = pdf.FPDFPage_GetAnnot(this.handle, index);
       if (!annot) continue;
       try {
         const flags = pdf.FPDFAnnot_GetFlags(annot);
         if (flags & 0x22) continue;
+        const subtype = pdf.FPDFAnnot_GetSubtype(annot);
+        if (subtype === 20) widgets = true;
         if (
-          pdf.FPDFAnnot_GetSubtype(annot) === 2 &&
+          subtype === 2 &&
           !pdf.EPDFAnnot_HasAppearanceStream(annot, 0) &&
           !hasVisibleLinkBorder(annot)
         )
@@ -468,6 +493,15 @@ export class PdfPage {
         const rect = buffer(16, (p) => {
           if (!pdf.FPDFAnnot_GetRect(annot, p)) return null;
           const [l, t, r, b] = new Float32Array(view(p).buffer, p, 4);
+          // PDF 1.7 §12.5.3: NoRotate (bit 5 = 0x10) anchors the upper-left corner
+          // (l, t) on the rotated page and keeps width/height unrotated.
+          if (flags & 0x10 && rotated) {
+            const [ux, uy] = point(this.matrix, l, t);
+            return intersect(
+              [ux, uy, ux + Math.abs(r - l), uy + Math.abs(t - b)],
+              this.bounds,
+            );
+          }
           return intersect(this.destRect([l, b, r, t]), this.bounds);
         });
         if (!rect || rect[2] <= rect[0] || rect[3] <= rect[1]) continue;
@@ -476,7 +510,12 @@ export class PdfPage {
         pdf.FPDFPage_CloseAnnot(annot);
       }
     }
+    this.hasWidgets = widgets;
     return (this.annots = list);
+  }
+  private hasWidgetAnnotations() {
+    if (this.hasWidgets === undefined) void this.annotations;
+    return this.hasWidgets!;
   }
   private renderIsolatedObject(targetId: number, clip: Rect) {
     const hidden: number[] = [];
@@ -776,6 +815,21 @@ export class PdfPage {
           p + 24,
           annots ? 1 : 0,
         );
+        if (annots && this.hasWidgetAnnotations()) {
+          const form = this.getFormHandle();
+          if (form)
+            pdf.FPDF_FFLDraw(
+              form,
+              bitmap,
+              this.handle,
+              Math.round(-x),
+              Math.round(-y),
+              Math.round(this.bounds[2] * scale),
+              Math.round(this.bounds[3] * scale),
+              0,
+              1,
+            );
+        }
       });
       const bgra = bitmapBytes(bitmap),
         channels = gray ? 1 : alpha ? 4 : 3,
@@ -818,6 +872,9 @@ export class PdfDocument {
   private glyphFailed = false;
   private svgHandle = -1;
   private renderedAnnots = false;
+  private formInfo = 0;
+  private formHandle = 0;
+  private formPages = new Set<number>();
   private pages = new Map<number, PdfPage>();
   private bookmarks?: OutlineEntry[];
   constructor(input: string | Uint8Array) {
@@ -969,6 +1026,20 @@ export class PdfDocument {
       pdf.FPDF_GetPageLabel(this.handle, number, p, n),
     );
   }
+  private formHandleForPage(pageHandle: number) {
+    if (!this.formHandle) {
+      this.formInfo = pdf.PDFiumExt_OpenFormFillInfo();
+      this.formHandle = pdf.PDFiumExt_InitFormFillEnvironment(
+        this.handle,
+        this.formInfo,
+      );
+    }
+    if (this.formHandle && !this.formPages.has(pageHandle)) {
+      pdf.FORM_OnAfterLoadPage(pageHandle, this.formHandle);
+      this.formPages.add(pageHandle);
+    }
+    return this.formHandle;
+  }
   page(number: number) {
     if (!this.pages.has(number)) {
       const handle = pdf.FPDF_LoadPage(this.handle, number);
@@ -986,6 +1057,7 @@ export class PdfDocument {
             () => {
               this.renderedAnnots = true;
             },
+            () => this.formHandleForPage(handle),
           ),
         );
       } finally {
@@ -1103,8 +1175,21 @@ export class PdfDocument {
   }
   close() {
     try {
-      for (const page of this.pages.values()) page.close();
+      for (const page of this.pages.values()) {
+        if (this.formHandle && this.formPages.has(page.handle))
+          pdf.FORM_OnBeforeClosePage(page.handle, this.formHandle);
+        page.close();
+      }
     } finally {
+      this.formPages.clear();
+      if (this.formHandle) {
+        pdf.PDFiumExt_ExitFormFillEnvironment(this.formHandle);
+        this.formHandle = 0;
+      }
+      if (this.formInfo) {
+        pdf.PDFiumExt_CloseFormFillInfo(this.formInfo);
+        this.formInfo = 0;
+      }
       if (this.svgHandle >= 0 && this.svgHandle !== this.glyphHandle)
         closeSvgDocument(this.svgHandle);
       this.svgHandle = -1;

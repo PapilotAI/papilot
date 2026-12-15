@@ -113,7 +113,7 @@ export function pageGlyphOutlines(
                   Math.abs(entry.x - tx),
                   Math.abs(entry.y - ty),
                 );
-                if (d <= bestDist) {
+                if (d <= tol && (best === undefined || d < bestDist)) {
                   bestDist = d;
                   best = entry;
                 }

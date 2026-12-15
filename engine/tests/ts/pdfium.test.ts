@@ -707,6 +707,13 @@ endcmap`),
       build(pdf("q 0 0 65 300 re W n /X Do Q", formResources)),
       build(pdf("q 0 0 48 300 re W n /X Do Q", formResources)),
       [],
+    ).length,
+  ).toBeGreaterThan(0);
+  expect(
+    changesOf(
+      build(pdf("q 0 0 65 300 re W n /X Do Q", formResources)),
+      build(pdf("q 0 0 58 300 re W n /X Do Q", formResources)),
+      [],
     ).some((c) => c.effect.kind === "visual"),
   ).toBe(true);
 });
@@ -809,4 +816,164 @@ it("detects annotation-only paint changes, preserves SVG annotations after PNG r
   const linkDoc = new PdfDocument(await linkSrc.save());
   documents.push(linkDoc);
   expect(linkDoc.page(0).svg()).toContain("#ff0000");
+});
+
+it("handles overlapping glyphs, fully clipped runs, moving clip windows, and stroked text parameters", () => {
+  const build = (document: PdfDocument) =>
+    ({
+      document,
+      sync: {
+        pageAt: () => [],
+        find: () => null,
+        lineOf: () => null,
+        search: () => [],
+      },
+      source: { file: () => [] },
+    }) as unknown as Build;
+
+  // Finding 1: overlapping unclipped H and clipped A at identical origin (both draw orders).
+  const overlapResources =
+    (fontName: string): Resources =>
+    () => ({
+      Font: {
+        F: { Type: "Font", Subtype: "Type1", BaseFont: fontName },
+        G: { Type: "Font", Subtype: "Type1", BaseFont: "Helvetica" },
+      },
+    });
+  for (const stream of [
+    "BT /F 36 Tf 30 200 Td (H) Tj ET q 0 0 42 300 re W n BT /G 36 Tf 30 200 Td (A) Tj ET Q",
+    "q 0 0 42 300 re W n BT /G 36 Tf 30 200 Td (A) Tj ET Q BT /F 36 Tf 30 200 Td (H) Tj ET",
+  ]) {
+    expect(
+      changesOf(
+        build(pdf(stream, overlapResources("Helvetica"))),
+        build(pdf(stream, overlapResources("Helvetica-Bold"))),
+        [],
+      ).some((c) => c.effect.kind === "visual"),
+    ).toBe(true);
+  }
+
+  // Finding 2: fully clipped characters are excluded from text extraction, search, and strips.
+  const clipA = pdf("q 0 0 60 300 re W n BT /F 36 Tf 30 200 Td (ABC) Tj ET Q"),
+    clipB = pdf("q 0 0 60 300 re W n BT /F 36 Tf 30 200 Td (ABZ) Tj ET Q");
+  expect(clipA.page(0).text().trim()).toBe("AB");
+  expect(clipB.page(0).text().trim()).toBe("AB");
+  expect(changesOf(build(clipA), build(clipB), [])).toEqual([]);
+
+  const hidden = pdf("q 0 0 20 300 re W n BT /F 36 Tf 30 200 Td (ABC) Tj ET Q");
+  expect(hidden.page(0).lines).toEqual([]);
+  expect(hidden.page(0).search("ABC")).toEqual([]);
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "papilot-clip-strip-"));
+  try {
+    expect(new Strips(tmpDir).write(hidden, 0, 50, 130)).toBeNull();
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+
+  // Finding 4: stroked text detects dash, join, cap, and miter limit changes.
+  for (const [beforeStream, afterStream] of [
+    [
+      "q 3 w [] 0 d BT /F 36 Tf 1 Tr 30 200 Td (A) Tj ET Q",
+      "q 3 w [3 3] 0 d BT /F 36 Tf 1 Tr 30 200 Td (A) Tj ET Q",
+    ],
+    [
+      "q 3 w 0 j BT /F 36 Tf 1 Tr 30 200 Td (A) Tj ET Q",
+      "q 3 w 1 j BT /F 36 Tf 1 Tr 30 200 Td (A) Tj ET Q",
+    ],
+    [
+      "q 3 w [3 3] 0 d 0 J BT /F 36 Tf 1 Tr 30 200 Td (A) Tj ET Q",
+      "q 3 w [3 3] 0 d 1 J BT /F 36 Tf 1 Tr 30 200 Td (A) Tj ET Q",
+    ],
+    [
+      "q 3 w 1 M BT /F 36 Tf 1 Tr 30 200 Td (A) Tj ET Q",
+      "q 3 w 10 M BT /F 36 Tf 1 Tr 30 200 Td (A) Tj ET Q",
+    ],
+  ]) {
+    expect(
+      changesOf(build(pdf(beforeStream)), build(pdf(afterStream)), []).some(
+        (c) => c.effect.kind === "visual",
+      ),
+    ).toBe(true);
+  }
+
+  // Finding 6: moving a clip window within a glyph produces a visual difference.
+  expect(
+    changesOf(
+      build(
+        pdf(
+          "q 0 202 55 3 re 55 0 245 300 re W n BT /F 36 Tf 30 200 Td (HELLO) Tj ET Q",
+        ),
+      ),
+      build(
+        pdf(
+          "q 0 216 55 3 re 55 0 245 300 re W n BT /F 36 Tf 30 200 Td (HELLO) Tj ET Q",
+        ),
+      ),
+      [],
+    ).some((c) => c.effect.kind === "visual"),
+  ).toBe(true);
+});
+
+it("renders AcroForm widgets in PNGs/paint diffs and places NoRotate annotations accurately", async () => {
+  const makeCheck = async (checked: boolean) => {
+    const source = await PDFDocument.create(),
+      page = source.addPage([200, 200]),
+      box = source.getForm().createCheckBox("approved");
+    box.addToPage(page, { x: 30, y: 90, width: 24, height: 24 });
+    if (checked) box.check();
+    const doc = new PdfDocument(await source.save());
+    documents.push(doc);
+    return doc;
+  };
+  const unchecked = await makeCheck(false),
+    checked = await makeCheck(true);
+  expect(Buffer.compare(unchecked.page(0).png(), checked.page(0).png())).not.toBe(0);
+  expect(paintChanges(unchecked, checked).length).toBeGreaterThan(0);
+
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "papilot-widget-strip-"));
+  try {
+    expect(new Strips(tmpDir).write(checked, 0, 75, 125)).not.toBeNull();
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+
+  // Finding 5: NoRotate (F=20) annotations on 90/180/270 rotated pages.
+  for (const rot of [90, 180, 270]) {
+    const makeRot = async (withAnnot: boolean) => {
+      const source = await PDFDocument.create(),
+        page = source.addPage([200, 200]),
+        ctx = source.context;
+      page.setRotation(degrees(rot));
+      if (withAnnot) {
+        const ap = ctx.register(
+          ctx.stream("1 0 0 rg 0 0 20 20 re f", {
+            Type: "XObject",
+            Subtype: "Form",
+            BBox: [0, 0, 20, 20],
+            Resources: {},
+          }),
+        );
+        page.node.set(
+          PDFName.of("Annots"),
+          ctx.obj([
+            ctx.register(
+              ctx.obj({
+                Type: "Annot",
+                Subtype: "Square",
+                Rect: [65, 80, 85, 100],
+                F: 20,
+                AP: { N: ap },
+              }),
+            ),
+          ]),
+        );
+      }
+      const doc = new PdfDocument(await source.save());
+      documents.push(doc);
+      return doc;
+    };
+    const plain = await makeRot(false),
+      annotated = await makeRot(true);
+    expect(paintChanges(plain, annotated).length).toBeGreaterThan(0);
+  }
 });

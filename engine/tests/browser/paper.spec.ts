@@ -64,7 +64,7 @@ test("full-paper review preserves unchanged ink beside a column change", async (
         body: fs.readFileSync(path.join(folder, name)),
         contentType: name.endsWith(".pdf")
           ? "application/pdf"
-          : "image/png",
+          : "image/svg+xml",
       });
     });
     await page.route(
@@ -205,7 +205,7 @@ test("side by side shows both versions' whole pages, paired with a blank page, a
     await page.route("**/compare-fixture/*", async (route) => {
       const name = path.basename(new URL(route.request().url()).pathname);
       if (name === "old.pdf") oldRequests++;
-      await route.fulfill({ body: fs.readFileSync(path.join(folder, name)), contentType: name.endsWith(".pdf") ? "application/pdf" : "image/png" });
+      await route.fulfill({ body: fs.readFileSync(path.join(folder, name)), contentType: name.endsWith(".pdf") ? "application/pdf" : "image/svg+xml" });
     });
     await page.route(/\/api\/tasks\/tighten-design\/rounds\/\d+$/, async (route) => {
       const detail = (await (await route.fetch()).json()) as RoundDetail;

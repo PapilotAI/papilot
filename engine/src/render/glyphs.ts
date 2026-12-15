@@ -181,7 +181,7 @@ export function glyphShapes(
   document: number,
   page: number,
   object: PageObject,
-  glyphs: { box: Rect; origin?: [number, number]; outline: boolean }[],
+  glyphs: { box: Rect; origin?: [number, number]; outline: boolean; space?: boolean }[],
   outlines?: GlyphOutlines,
   renderClipped?: (
     clip: Rect,
@@ -203,8 +203,10 @@ export function glyphShapes(
       color(id, true, p),
     ];
   });
-  const results = new Array<string | undefined>(glyphs.length).fill(undefined);
-  const runOutlines = !clipped ? outlines?.run() : undefined;
+  const results = new Array<string | null | undefined>(glyphs.length).fill(
+    undefined,
+  );
+  const runOutlines = outlines?.run();
   let needBitmap = false;
   for (let i = 0; i < glyphs.length; i++) {
     const g = glyphs[i];
@@ -212,10 +214,10 @@ export function glyphShapes(
       runOutlines && g.origin && g.outline
         ? runOutlines.take(g.origin)
         : undefined;
-    if (digest) results[i] = JSON.stringify([attributes, digest]);
+    if (!clipped && digest) results[i] = JSON.stringify([attributes, digest]);
     else needBitmap = true;
   }
-  if (!needBitmap) return results as string[];
+  if (!needBitmap) return results as (string | null)[];
 
   const hashCrop = (
     pixels: Uint8Array,
@@ -224,6 +226,7 @@ export function glyphShapes(
     top: number,
     right: number,
     bottom: number,
+    relativeOrigin?: [number, number],
   ) => {
     // Discard transparent padding: the bitmap grid is rounded outwards
     // for the entire run and its edge shifts when surrounding text wraps.
@@ -239,15 +242,25 @@ export function glyphShapes(
         y0 = Math.min(y0, y);
         y1 = Math.max(y1, y + 1);
       }
+    if (relativeOrigin && (x1 <= x0 || y1 <= y0)) return null;
     const hash = createHash("sha256");
     for (let y = y0; y < y1; y++)
       hash.update(pixels.subarray(y * stride + x0 * 4, y * stride + x1 * 4));
-    return JSON.stringify([
-      attributes,
-      x1 - x0,
-      y1 - y0,
-      hash.digest("base64"),
-    ]);
+    return relativeOrigin
+      ? JSON.stringify([
+          attributes,
+          x1 - x0,
+          y1 - y0,
+          x0 - relativeOrigin[0],
+          y0 - relativeOrigin[1],
+          hash.digest("base64"),
+        ])
+      : JSON.stringify([
+          attributes,
+          x1 - x0,
+          y1 - y0,
+          hash.digest("base64"),
+        ]);
   };
 
   if (clipped && renderClipped) {
@@ -261,18 +274,29 @@ export function glyphShapes(
           ]
         : object.rect;
     if (clip[2] <= clip[0] || clip[3] <= clip[1])
-      return results.map((r) => r ?? JSON.stringify([attributes, 0, 0, ""]));
+      return results.map((r, i) =>
+        r !== undefined
+          ? r
+          : glyphs[i].space
+            ? JSON.stringify([attributes, 0, 0, ""])
+            : null,
+      );
     const raster = renderClipped(clip),
       ox = (clip[0] - 0.001) * scale,
       oy = (clip[1] - 0.001) * scale;
     return results.map((existing, i) => {
       if (existing !== undefined) return existing;
-      const [l, t, r, b] = glyphs[i].box;
+      const g = glyphs[i];
+      if (g.space) return JSON.stringify([attributes, 0, 0, ""]);
+      const [l, t, r, b] = g.box;
       const left = Math.max(0, Math.floor(l * scale - ox) - 1),
         right = Math.min(raster.width, Math.ceil(r * scale - ox) + 1),
         top = Math.max(0, Math.floor(t * scale - oy) - 1),
         bottom = Math.min(raster.height, Math.ceil(b * scale - oy) + 1);
-      return hashCrop(raster.pixels, raster.stride, left, top, right, bottom);
+      const rel: [number, number] = g.origin
+        ? [Math.round(g.origin[0] * scale - ox), Math.round(g.origin[1] * scale - oy)]
+        : [0, 0];
+      return hashCrop(raster.pixels, raster.stride, left, top, right, bottom, rel);
     });
   }
 
