@@ -155,6 +155,24 @@ test('notes stay on their own page when pages share a Contents array and Resourc
   assert.match(text(output, 1), /Shared body/);
 });
 
+test('overflow links stay on their own page when pages share an indirect Annots array', async t => {
+  const source = await PDFDocument.create(), ctx = source.context;
+  const page0 = source.addPage([400, 300]), page1 = source.addPage([400, 300]);
+  const sharedAnnots = ctx.register(ctx.obj([]));
+  page0.node.set(PDFName.of('Annots'), sharedAnnots);
+  page1.node.set(PDFName.of('Annots'), sharedAnnots);
+  const long = 'Long overflowing remark that exceeds a short margin card. '.repeat(20).trim();
+  const bytes = await annotatePdf(await source.save(), [{ page: 0, rect: [0.1, 0.2, 0.4, 0.3], comment: long }]);
+  const document = await PDFDocument.load(bytes);
+  assert.equal(document.getPageCount(), 3);
+  assert.equal(targets(document, 0).length, 1);
+  assert.equal(targets(document, 1).length, 0);
+  assert.equal(targets(document, 2).length, 1);
+  const output = new PdfDocument(bytes);
+  t.after(() => output.close());
+  assert.equal(output.length, 3);
+});
+
 test('a PDF without notes is returned as it is', async () => {
   assert.equal(await annotatePdf(input, []), input);
   assert.equal(await annotatePdf(input, [{ page: 999, rect: [0, 0, 1, 1], comment: 'gone' }]), input);

@@ -402,13 +402,20 @@ export async function annotatePdf(input: Uint8Array, notes: ExportNote[]): Promi
 
   // Both the clickable area and XYZ destination use native PDF coordinates.
   const drawing = (index: number) => index < count ? drawn[index].toPdf : sheetMatrix;
+  const clonedAnnots = new Set<number>();
   const link = (from: number, rect: Rect, to: number, y: number) => {
+    const source = pdf.getPage(from);
+    if (!clonedAnnots.has(from)) {
+      const existing = source.node.Annots();
+      if (existing) source.node.set(PDFName.of('Annots'), existing.clone(ctx));
+      clonedAnnots.add(from);
+    }
     const [left, top] = apply(drawing(to), 0, Math.max(0, y - 24));
     const annotation = ctx.obj({
       Type: 'Annot', Subtype: 'Link', Rect: bounds(drawing(from), rect), Border: [0, 0, 0],
       A: { S: 'GoTo', D: [pdf.getPage(to).ref, 'XYZ', left, top, null] },
     });
-    pdf.getPage(from).node.addAnnot(ctx.register(annotation));
+    source.node.addAnnot(ctx.register(annotation));
   };
   for (const { card, page, rect } of cut) {
     const full = targets.get(card)!;

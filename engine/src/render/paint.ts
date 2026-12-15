@@ -316,25 +316,91 @@ export function paintChanges(
       visit(index.get(glyph.page));
       return result;
     };
+  const backdropsA = new Map<number, number[]>(),
+    backdropsB = new Map<number, number[]>();
+  a.forEach((item, i) => {
+    if (!item.backdrop) return;
+    if (!backdropsA.has(item.page)) backdropsA.set(item.page, []);
+    backdropsA.get(item.page)!.push(i);
+  });
+  b.forEach((item, i) => {
+    if (!item.backdrop) return;
+    if (!backdropsB.has(item.page)) backdropsB.set(item.page, []);
+    backdropsB.get(item.page)!.push(i);
+  });
   const sameRaster = (x: Raster, y: Raster) =>
     x.width === y.width &&
     x.height === y.height &&
     x.channels === y.channels &&
-    x.pixels.every((v, i) => v === y.pixels[i]);
+    Buffer.compare(x.pixels, y.pixels) === 0;
+  const fullA = new Map<number, Raster>(),
+    fullB = new Map<number, Raster>(),
+    paintA = new Map<number, Raster>(),
+    paintB = new Map<number, Raster>(),
+    sameFullPage = new Map<string, boolean>(),
+    samePaintPage = new Map<string, boolean>();
+  const cached = (
+    map: Map<number, Raster>,
+    page: number,
+    render: () => Raster,
+  ) => {
+    if (!map.has(page)) map.set(page, render());
+    return map.get(page)!;
+  };
+  const sameSlice = (
+    x: Raster,
+    y: Raster,
+    rect: Rect,
+    whole: Map<string, boolean>,
+    key: string,
+  ) => {
+    if (!whole.has(key)) whole.set(key, sameRaster(x, y));
+    if (whole.get(key)) return true;
+    if (x.width !== y.width || x.height !== y.height || x.channels !== y.channels)
+      return false;
+    const x0 = Math.max(0, Math.floor(rect[0] * 2)),
+      y0 = Math.max(0, Math.floor(rect[1] * 2)),
+      x1 = Math.min(x.width, Math.ceil(rect[2] * 2)),
+      y1 = Math.min(x.height, Math.ceil(rect[3] * 2));
+    for (let row = y0; row < y1; row++) {
+      const start = row * x.stride + x0 * x.channels,
+        end = row * x.stride + x1 * x.channels;
+      if (Buffer.compare(x.pixels.subarray(start, end), y.pixels.subarray(start, end)) !== 0)
+        return false;
+    }
+    return true;
+  };
+  const sameBox = (rA: Rect, rB: Rect) =>
+    rA.every((v, k) => Math.abs(v - rB[k]) < 1e-6);
   // The text comparison supplies physical correspondences. Looking at
   // both paint and glyph anchors makes composition symmetric: either
   // the graphic or its text can move into/out of the other's coverage.
   for (const anchor of anchors) {
-    const aa = touched(anchor.before, indexA),
+    let aa = touched(anchor.before, indexA),
       bb = touched(anchor.after, indexB);
-    if (!aa.length && !bb.length) continue;
-    const p = old
-        .page(anchor.before.page)
-        .raster(anchor.before.rect, 2, false, true),
-      q = next
-        .page(anchor.after.page)
-        .raster(anchor.after.rect, 2, false, true);
-    if (sameRaster(p, q)) continue;
+    if (!aa.length && !bb.length) {
+      if (anchor.before.appearance !== anchor.after.appearance) continue;
+      aa = backdropsA.get(anchor.before.page) ?? [];
+      bb = backdropsB.get(anchor.after.page) ?? [];
+      if (!aa.length && !bb.length) continue;
+    }
+    const equalFull = sameBox(anchor.before.rect, anchor.after.rect)
+      ? sameSlice(
+          cached(fullA, anchor.before.page, () =>
+            old.page(anchor.before.page).raster(left[anchor.before.page].bounds, 2),
+          ),
+          cached(fullB, anchor.after.page, () =>
+            next.page(anchor.after.page).raster(right[anchor.after.page].bounds, 2),
+          ),
+          anchor.before.rect,
+          sameFullPage,
+          `${anchor.before.page}:${anchor.after.page}`,
+        )
+      : sameRaster(
+          old.page(anchor.before.page).raster(anchor.before.rect, 2, false, true),
+          next.page(anchor.after.page).raster(anchor.after.rect, 2, false, true),
+        );
+    if (equalFull) continue;
     // Changed glyph shapes/colours already belong to the text layer;
     // unchanged glyphs with changed compositing belong to this layer.
     if (
@@ -421,13 +487,39 @@ export function paintChanges(
         const rA = intersect(a[i].rect, a[j].rect),
           rB = intersect(b[x].rect, b[y].rect);
         if (rA[2] > rA[0] && rA[3] > rA[1] && rB[2] > rB[0] && rB[3] > rB[1]) {
-          const p = raster(left[a[oi].page], rA),
-            q = raster(right[b[ni].page], rB);
-          if (
-            p.width !== q.width ||
-            p.height !== q.height ||
-            p.pixels.some((v, k) => v !== q.pixels[k])
-          ) {
+          const equal = sameBox(rA, rB)
+            ? sameSlice(
+                cached(paintA, a[oi].page, () =>
+                  without(left[a[oi].page].text, () =>
+                    left[a[oi].page].source.raster(
+                      left[a[oi].page].bounds,
+                      2,
+                      false,
+                      false,
+                      true,
+                    ),
+                  ),
+                ),
+                cached(paintB, b[ni].page, () =>
+                  without(right[b[ni].page].text, () =>
+                    right[b[ni].page].source.raster(
+                      right[b[ni].page].bounds,
+                      2,
+                      false,
+                      false,
+                      true,
+                    ),
+                  ),
+                ),
+                rA,
+                samePaintPage,
+                `${a[oi].page}:${b[ni].page}`,
+              )
+            : sameRaster(
+                raster(left[a[oi].page], rA),
+                raster(right[b[ni].page], rB),
+              );
+          if (!equal) {
             changedA.add(oi);
             changedB.add(ni);
           }
@@ -534,15 +626,18 @@ export function paintChanges(
     const groups = coalesce(
       [...selected].map((i) => ({
         page: items[i].page,
-        rect: frames.has(items[i].page)
-          ? union(items[i].rect, frames.get(items[i].page)!)
-          : moving.has(i)
-            ? items[i].rect
-            : joint.find(
-                (group) =>
-                  group.page === items[i].page &&
-                  overlaps(group.rect, items[i].rect),
-              )!.rect,
+        rect:
+          items[i].backdrop && context.has(i) && frames.has(items[i].page)
+            ? frames.get(items[i].page)!
+            : frames.has(items[i].page)
+              ? union(items[i].rect, frames.get(items[i].page)!)
+              : moving.has(i)
+                ? items[i].rect
+                : joint.find(
+                    (group) =>
+                      group.page === items[i].page &&
+                      overlaps(group.rect, items[i].rect),
+                  )!.rect,
         context: context.has(i),
       })),
     );

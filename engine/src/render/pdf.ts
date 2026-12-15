@@ -192,7 +192,12 @@ function extract(
   for (const object of objects) {
     if (object.type !== TEXT) continue;
     const { id, rect, matrix: m } = object;
-    const run = (runs.get(id) ?? []).filter((c) => intersects(c.rect, bounds));
+    const run = (runs.get(id) ?? []).filter((c) =>
+      intersects(
+        c.ink[2] > c.ink[0] && c.ink[3] > c.ink[1] ? c.ink : c.rect,
+        bounds,
+      ),
+    );
     // Some fonts paint a symbol encoded as a space. PDFium can drop the
     // entire object from the text page. Preserve its physical position.
     if (
@@ -218,15 +223,24 @@ function extract(
       object,
       run.map((c) => c.ink),
     );
-    const along = Math.abs(m[0]) >= Math.abs(m[1]) ? 0 : 1,
-      across = 1 - along;
+    const len = Math.hypot(m[0], m[1]) || 1,
+      ux = m[0] / len,
+      uy = m[1] / len,
+      oblique = Math.abs(ux) > 1e-3 && Math.abs(uy) > 1e-3,
+      along = Math.abs(m[0]) >= Math.abs(m[1]) ? 0 : 1;
     for (const [i, c] of run.entries()) {
       const last = previous,
+        dx = last ? c.origin[0] - last.origin[0] : 0,
+        dy = last ? c.origin[1] - last.origin[1] : 0,
+        perp = Math.abs(-uy * dx + ux * dy),
+        step = ux * dx + uy * dy,
         gap = !last
           ? 0
-          : m[along] < 0
-            ? last.rect[along] - c.rect[along + 2]
-            : c.rect[along] - last.rect[along + 2],
+          : oblique
+            ? step
+            : m[along] < 0
+              ? last.rect[along] - c.rect[along + 2]
+              : c.rect[along] - last.rect[along + 2],
         em = Math.max(last?.size ?? 0, c.size);
       let line = lines.at(-1);
       // Keep inline scripts together with their base, but split independent
@@ -234,22 +248,25 @@ function extract(
       if (
         !line ||
         !last ||
-        Math.abs(c.origin[across] - last.origin[across]) > em * 0.55 ||
-        gap > em * 1.25 ||
-        gap < -em
+        perp > em * 0.55 ||
+        (oblique
+          ? step > em * 2.5 || step < -em * 0.5
+          : gap > em * 1.25 || gap < -em)
       ) {
         line = { text: "", chars: [], rect: c.rect };
         lines.push(line);
       } else {
         if (
-          (c.space || gap > em * 0.2) &&
+          (c.space || (!oblique && gap > em * 0.2)) &&
           last.text.trim() &&
           c.text.trim() &&
           gap > 0
         ) {
           const space: Rect = [...c.rect];
-          space[along] = Math.min(last.rect[along + 2], c.rect[along + 2]);
-          space[along + 2] = space[along] + gap;
+          if (!oblique) {
+            space[along] = Math.min(last.rect[along + 2], c.rect[along + 2]);
+            space[along + 2] = space[along] + gap;
+          }
           line.chars.push({ text: " ", rect: space });
           line.text += " ";
         }
@@ -329,6 +346,9 @@ export class PdfPage {
       x: (swapped ? pdfY : pdfX) !== null ? dx : 0,
       y: (swapped ? pdfX : pdfY) !== null ? dy : 0,
     };
+  }
+  destRect(rect: Rect) {
+    return transform(this.matrix, rect);
   }
   get objects() {
     return (this.items ??= pageObjects(this.handle, this.bounds, this.matrix));
@@ -564,6 +584,7 @@ export class PdfPage {
     gray = false,
     origin = false,
     alpha = false,
+    annots = false,
   ): Raster {
     const offset = (n: number) =>
       origin ? (n - 0.001) * scale : Math.floor(n * scale);
@@ -600,7 +621,13 @@ export class PdfPage {
           width,
           height,
         ]);
-        pdf.FPDF_RenderPageBitmapWithMatrix(bitmap, this.handle, p, p + 24, 0);
+        pdf.FPDF_RenderPageBitmapWithMatrix(
+          bitmap,
+          this.handle,
+          p,
+          p + 24,
+          annots ? 1 : 0,
+        );
       });
       const bgra = bitmapBytes(bitmap),
         channels = gray ? 1 : alpha ? 4 : 3,
@@ -624,7 +651,7 @@ export class PdfPage {
     }
   }
   png(clip: Rect = this.bounds, scale = 3) {
-    const { width, height, pixels } = this.raster(clip, scale, false, true);
+    const { width, height, pixels } = this.raster(clip, scale, false, true, false, true);
     return encodePng(width, height, pixels);
   }
   close() {
@@ -712,8 +739,10 @@ export class PdfDocument {
         return { page, ...pos.destPoint(null, coords[0]) };
       if (mode === 4 || mode === 8)
         return { page, ...pos.destPoint(coords[0], null) };
-      if (mode === 5)
-        return { page, ...pos.destPoint(coords[0], coords[3]) };
+      if (mode === 5) {
+        const [x, y] = pos.destRect([coords[0], coords[1], coords[2], coords[3]]);
+        return { page, x, y };
+      }
       return { page, x: 0, y: 0 };
     });
   }

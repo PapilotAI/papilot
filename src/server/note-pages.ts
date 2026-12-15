@@ -19,7 +19,7 @@ export function markedPage({ PdfDocument, encodePng }: Renderer, pdf: string, in
   try {
     if (index < 0 || index >= document.length) throw new Error('That page is not in the PDF.');
     const page = document.page(index);
-    const { width, height, stride, channels, pixels } = page.raster(page.bounds, SCALE);
+    const { width, height, stride, channels, pixels } = page.raster(page.bounds, SCALE, false, false, false, true);
     const paint = (x0: number, y0: number, x1: number, y1: number, color: [number, number, number], alpha: number) => {
       for (let y = Math.max(0, Math.floor(y0)); y < Math.min(height, Math.ceil(y1)); y++)
         for (let x = Math.max(0, Math.floor(x0)); x < Math.min(width, Math.ceil(x1)); x++) {

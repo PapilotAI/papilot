@@ -1,8 +1,10 @@
 import { PDFDocument, PDFName, PDFString, degrees } from "pdf-lib";
-import { afterEach, expect, it } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 import { pdfBytes, type Resources } from "../pdf.ts";
-import { PdfDocument } from "../../src/render/pdf.ts";
+import { PdfDocument, PdfPage } from "../../src/render/pdf.ts";
 import { paintChanges } from "../../src/render/paint.ts";
+import { changesOf } from "../../src/render/effects.ts";
+import type { Build } from "../../src/render/locate.ts";
 
 const documents: PdfDocument[] = [];
 afterEach(() => documents.splice(0).forEach((doc) => doc.close()));
@@ -250,6 +252,19 @@ it("excludes text wholly outside the displayed CropBox", async () => {
     b = await make("Hidden B");
   expect(a.page(0).text()).toBe("Visible");
   expect(b.page(0).text()).toBe("Visible");
+  // Also exclude text whose loose font box dips into the CropBox while all ink lies outside.
+  const near = async (label: string) => {
+    const source = await PDFDocument.create(),
+      page = source.addPage([300, 300]);
+    page.setCropBox(50, 50, 200, 200);
+    page.drawText("Visible", { x: 80, y: 150, size: 12 });
+    page.drawText(label, { x: 80, y: 251, size: 16 });
+    const doc = new PdfDocument(await source.save());
+    documents.push(doc);
+    return doc;
+  };
+  expect((await near("AAA")).page(0).text()).toBe("Visible");
+  expect((await near("BBB")).page(0).text()).toBe("Visible");
 });
 
 it("transforms rotated bookmark destinations when one coordinate is omitted", async () => {
@@ -276,4 +291,93 @@ it("transforms rotated bookmark destinations when one coordinate is omitted", as
   ]);
   expect(doc.destination(doc.outline[0].uri)).toEqual({ page: 0, x: 0, y: 30 });
   expect(doc.destination(doc.outline[1].uri)).toEqual({ page: 0, x: 230, y: 0 });
+});
+
+it("resolves rotated FitR destinations to the displayed rectangle top-left", async () => {
+  for (const [angle, expected] of [
+    [180, { page: 0, x: 150, y: 80 }],
+    [270, { page: 0, x: 170, y: 150 }],
+  ] as const) {
+    const source = await PDFDocument.create(),
+      page = source.addPage([310, 420]),
+      ctx = source.context;
+    page.setCropBox(10, 20, 300, 400);
+    page.setRotation(degrees(angle));
+    const fitr = ctx.register(ctx.obj([page.ref, "FitR", 40, 100, 160, 250])),
+      item = ctx.register(ctx.obj({ Title: PDFString.of("FitR"), Dest: fitr }));
+    source.catalog.set(
+      PDFName.of("Outlines"),
+      ctx.obj({ Count: 1, First: item, Last: item }),
+    );
+    const doc = new PdfDocument(await source.save());
+    documents.push(doc);
+    expect(doc.destination(doc.outline[0].uri)).toEqual(expected);
+  }
+});
+
+it("compares stationary overlapping strokes in linear time without quadratic re-rasterization", () => {
+  const strokes = Array.from(
+    { length: 40 },
+    (_, i) => `0 0 0 RG 1 w ${10 + i * 3} 10 m ${290 - i * 3} 290 l S`,
+  ).join("\n");
+  const a = pdf(strokes),
+    b = pdf(strokes),
+    spy = vi.spyOn(PdfPage.prototype, "raster");
+  try {
+    expect(paintChanges(a, b)).toEqual([]);
+    expect(spy.mock.calls.length).toBeLessThanOrEqual(82);
+  } finally {
+    spy.mockRestore();
+  }
+});
+
+it("detects blend-mode changes for text over a full-page uniform backdrop", () => {
+  const scene = (mode: string) => {
+    const doc = pdf(
+      "0 0 1 rg 0 0 300 300 re f /BM gs 1 0 0 rg BT /F 24 Tf 60 150 Td (TEST) Tj ET",
+      () => ({ ExtGState: { BM: { Type: "ExtGState", BM: mode } } }),
+    );
+    return { document: doc } as Build;
+  };
+  expect(changesOf(scene("Normal"), scene("Multiply"), []).length).toBeGreaterThan(0);
+  expect(changesOf(scene("Normal"), scene("Normal"), [])).toEqual([]);
+});
+
+it("clusters obliquely rotated text along its baseline", () => {
+  const doc = pdf("BT /F 1 Tf 8 8 -8 8 40 150 Tm (WWW) Tj ET");
+  expect(doc.page(0).lines.map((line) => line.text)).toEqual(["WWW"]);
+  expect(doc.page(0).search("WWW")).toHaveLength(1);
+});
+
+it("renders visible PDF annotations in page PNGs while isolating paint analysis", async () => {
+  const source = await PDFDocument.create(),
+    page = source.addPage([200, 200]),
+    ctx = source.context;
+  const ap = ctx.register(
+    ctx.stream("1 0 0 rg 0 0 100 100 re f", {
+      Type: "XObject",
+      Subtype: "Form",
+      BBox: [0, 0, 100, 100],
+      Resources: {},
+    }),
+  );
+  page.node.addAnnot(
+    ctx.register(
+      ctx.obj({
+        Type: "Annot",
+        Subtype: "Stamp",
+        Rect: [50, 50, 150, 150],
+        F: 4,
+        AP: { N: ap },
+      }),
+    ),
+  );
+  const doc = new PdfDocument(await source.save());
+  documents.push(doc);
+  const rendered = doc.page(0).raster([50, 50, 150, 150], 1, false, true, false, true);
+  let red = 0;
+  for (let i = 0; i < rendered.pixels.length; i += 3)
+    if (rendered.pixels[i] > 200 && rendered.pixels[i + 1] < 50 && rendered.pixels[i + 2] < 50)
+      red++;
+  expect(red).toBeGreaterThan(5000);
 });
