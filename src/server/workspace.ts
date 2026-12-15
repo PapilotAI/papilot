@@ -2479,6 +2479,12 @@ ${['antigravity', 'zcode'].includes(runAgent) ? 'Use file tools for manuscript e
       // So does the build held after the agent's turn for this action, and a
       // build whose connection was lost meanwhile.
       if (sourceBuild || this.store.task(task.id).pendingBuild) void this.resumeBuild(task.id);
+      else {
+        const settled = this.store.task(task.id);
+        if (!this.closing && settled.status === 'reviewing' && settled.review?.round) {
+          this.emit('published', task.id, settled.review.round, { settled: true });
+        }
+      }
       return this.store.task(task.id);
     } finally { this.reviewWrites.delete(task.id); this.schedule(); }
   }
@@ -2637,6 +2643,7 @@ ${['antigravity', 'zcode'].includes(runAgent) ? 'Use file tools for manuscript e
       return merged;
     };
     let publishedRound: number | null = null;
+    let lastOutcome: string | undefined;
     try {
       for (;;) {
         if (this.closing) return;
@@ -2668,6 +2675,7 @@ ${['antigravity', 'zcode'].includes(runAgent) ? 'Use file tools for manuscript e
         if (current.status === 'done' || current.status === 'completed' || current.status === 'succeeded') {
           // Freeze the result round for these instructions. Later follow-ups
           // have their own results and cannot silently replace these links.
+          lastOutcome = current.outcome;
           publishedRound = current.outcome === 'empty' || current.outcome === 'unchanged' ? null : current.round ?? summary.round ?? null;
           this.store.transaction(() => {
             for (const run of this.store.runs().filter(run => pending.runs.includes(run.id))) this.store.saveRun({ ...run, reviewRound: publishedRound });
@@ -2698,7 +2706,13 @@ ${['antigravity', 'zcode'].includes(runAgent) ? 'Use file tools for manuscript e
         await delay(1500);
       }
       await this.refresh(taskId);
-      if (!this.closing && publishedRound) this.emit('published', taskId, publishedRound);
+      if (!this.closing) {
+        if (publishedRound) this.emit('published', taskId, publishedRound);
+        else if (lastOutcome === 'unchanged') {
+          const settled = this.store.findTask(taskId);
+          if (settled?.status === 'reviewing' && settled.review?.round) this.emit('published', taskId, settled.review.round, { settled: true });
+        }
+      }
       this.prepareOptions(this.store.task(taskId), client!);
     } catch (e) {
       if (this.closing) return;
@@ -2792,7 +2806,16 @@ ${['antigravity', 'zcode'].includes(runAgent) ? 'Use file tools for manuscript e
       const current = this.store.task(taskId);
       if (current.status === 'deleting') return;
       const review = { state: summary.state, round: summary.round, counts: summary.counts, ready: summary.ready, job: current.review?.job, unsent, comments, files };
-      this.store.updateTask(taskId, { deferred, delivery, reconciliation, review });
+      // Preserve meaningful `updatedAt` timestamps during passive startup or
+      // background refreshes when nothing in the review snapshot changed.
+      if (
+        current.deferred !== deferred
+        || JSON.stringify(current.delivery ?? null) !== JSON.stringify(delivery ?? null)
+        || JSON.stringify(current.reconciliation ?? null) !== JSON.stringify(reconciliation ?? null)
+        || JSON.stringify(current.review ?? null) !== JSON.stringify(review)
+      ) {
+        this.store.updateTask(taskId, { deferred, delivery, reconciliation, review });
+      }
       if (!reconciliation && current.mergeReturn) this.returnFromMerge(taskId);
       this.announceSelection(current, review);
       // A task with nothing to save learns as its review finishes; one with a save step, as it is saved.

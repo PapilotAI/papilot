@@ -22,7 +22,7 @@ import type { Store } from './store.ts';
 import type { TaskNoteContext, Workspace } from './workspace.ts';
 import { WriterAgent } from './writer/agent.ts';
 import { AGENT_TURN, reviewClient, retryReviewRead, allowedReviewRoute, rewriteReviewHtml, rewriteReviewJson, confirmedReviewResponse, annotateReviewState, taskRoute } from './review.ts';
-import { cancelSpeculativePapers, fullPaperPdf, fullPaperSource, nextPaperPass, paperBuildPdf, paperPassPdf, rememberRoundInfo, reserveRoundSpeculation, retainedPaperBuild, retainedPaperPdf, speculateRound, speculateRoundPapers } from './pdf.ts';
+import { cancelProjectSpeculations, cancelSpeculativePapers, cancelTaskSpeculations, fullPaperPdf, fullPaperSource, invalidateRoundInfo, nextPaperPass, paperBuildPdf, paperPassPdf, releaseRoundSpeculation, rememberRoundInfo, reserveRoundSpeculation, retainedPaperBuild, retainedPaperPdf, speculateRound, speculateRoundPapers } from './pdf.ts';
 import { withNotePages } from './note-pages.ts';
 import { type ChangeAction, Changes } from './changes.ts';
 import { citationChecks, citationSuggestions, citations, currentSuggestions, confirmEntry, forgetFinding, library, libraryInputs, libraryReport, recordFinding, stopLibrary } from './references.ts';
@@ -218,6 +218,8 @@ export interface AppOptions {
   singlePaper?: boolean;
   hostChrome?: HostChromeConfig | null;
   connect?: ConnectService;
+  /** Base retry backoff for transient review warm-up failures (default 15 s). */
+  warmRetryMs?: number;
 }
 
 // Serve the local workspace, including authenticated personal Tailscale access.
@@ -891,17 +893,182 @@ export async function buildApp(options: AppOptions) {
   app.post<{ Params: { id: string } }>('/api/imports/:id/finish', request => { requireMultiPaper(); return imports!.finish(request.params.id, (root, name) => workspace.addProject(root, name)); });
   app.post<{ Params: { id: string } }>('/api/projects/:id/rename', project(), request => workspace.renameProject(request.params.id, string((request.body as any).name, 'Paper name', 120)));
   const paperIdle = (id: string) => { if (manuscripts.busyForProject(id) || changes.busyForProject(id)) throw Object.assign(new Error('Wait for this paper’s PDF build to finish before changing its path or removing it.'), { statusCode: 409 }); };
-  const forgetPaper = (id: string) => { manuscripts.forgetProject(id); changes.forgetProject(id); documentSync.unwatch(id); };
+  const warmProjects = new Set<string>();
+  const warmedRounds = new Set<string>();
+  const warmRetries = new Map<string, { attempts: number; retryAt: number }>();
+  const roundInvalidatedAt = new Map<string, number>();
+  const taskInvalidatedAt = new Map<string, number>();
+  const projectInvalidatedAt = new Map<string, number>();
+  const lastManuscriptSeen = new Map<string, number>();
+  const WARM_REVIEW_TASKS = 12;
+  const MAX_WARM_PROJECTS = 32;
+  const WARM_RETRY_MS = Math.max(10, options.warmRetryMs ?? 15_000);
+  const WARM_REVISIT_GAP_MS = Math.max(20, Math.round(WARM_RETRY_MS * 1.5));
+  const MAX_WARM_ATTEMPTS = 3;
+  let warmInvalidationSeq = 0;
+  let warming = false;
+  let warmAgain = false;
+  let appClosed = false;
+  let warmTimer: ReturnType<typeof setTimeout> | null = null;
+  let warmTimerAt = Infinity;
+  const warmRoundKey = (projectId: string, taskName: string, round: number) => JSON.stringify([projectId, taskName, round]);
+  const warmTaskKey = (projectId: string, taskName: string) => JSON.stringify([projectId, taskName]);
+  const setBoundedEpoch = (map: Map<string, number>, key: string) => {
+    map.delete(key);
+    map.set(key, ++warmInvalidationSeq);
+    if (map.size > 512) map.delete(map.keys().next().value!);
+  };
+  const isWarmStale = (projectId: string, taskName: string, key: string, epoch: number) =>
+    (projectInvalidatedAt.get(projectId) ?? 0) > epoch
+    || (taskInvalidatedAt.get(warmTaskKey(projectId, taskName)) ?? 0) > epoch
+    || (roundInvalidatedAt.get(key) ?? 0) > epoch;
+  const registerWarmProject = (projectId: string, prioritize = false) => {
+    if (prioritize) warmProjects.delete(projectId);
+    if (!warmProjects.has(projectId)) {
+      warmProjects.add(projectId);
+      if (warmProjects.size > MAX_WARM_PROJECTS) warmProjects.delete(warmProjects.keys().next().value!);
+    }
+  };
+  const markRoundWarmed = (key: string) => {
+    warmedRounds.delete(key);
+    warmedRounds.add(key);
+    if (warmedRounds.size > 512) warmedRounds.delete(warmedRounds.keys().next().value!);
+    warmRetries.delete(key);
+  };
+  const invalidateWarmRound = (key: string) => {
+    warmedRounds.delete(key);
+    warmRetries.delete(key);
+    setBoundedEpoch(roundInvalidatedAt, key);
+  };
+  const forgetTaskWarmup = (projectId: string, taskName: string) => {
+    setBoundedEpoch(taskInvalidatedAt, warmTaskKey(projectId, taskName));
+    const prefix = JSON.stringify([projectId, taskName]).slice(0, -1) + ',';
+    for (const key of [...warmedRounds]) if (key.startsWith(prefix)) warmedRounds.delete(key);
+    for (const key of [...warmRetries.keys()]) if (key.startsWith(prefix)) warmRetries.delete(key);
+  };
+  const forgetProjectWarmup = (projectId: string) => {
+    setBoundedEpoch(projectInvalidatedAt, projectId);
+    warmProjects.delete(projectId);
+    lastManuscriptSeen.delete(projectId);
+    const prefix = JSON.stringify([projectId]).slice(0, -1) + ',';
+    for (const key of [...warmedRounds]) if (key.startsWith(prefix)) warmedRounds.delete(key);
+    for (const key of [...warmRetries.keys()]) if (key.startsWith(prefix)) warmRetries.delete(key);
+  };
+  const recordWarmRetry = (key: string) => {
+    const attempts = (warmRetries.get(key)?.attempts ?? 0) + 1;
+    const retryAt = Date.now() + WARM_RETRY_MS * attempts;
+    warmRetries.set(key, { attempts, retryAt });
+    return { attempts, retryAt };
+  };
+  const scheduleWarmDrain = (delayMs: number) => {
+    if (appClosed) return;
+    const delay = Math.max(10, delayMs), targetAt = Date.now() + delay;
+    if (warmTimer && warmTimerAt <= targetAt) return;
+    if (warmTimer) clearTimeout(warmTimer);
+    warmTimerAt = targetAt;
+    warmTimer = setTimeout(() => {
+      warmTimer = null;
+      warmTimerAt = Infinity;
+      warmAgain = true;
+      void drainWarmup();
+    }, delay);
+    warmTimer.unref?.();
+  };
+  const eligibleWarmTasks = (projectId: string) => store.tasks()
+    .filter(entry => entry.projectId === projectId && entry.status === 'reviewing' && !entry.archivedAt
+      && entry.mode !== 'review' && entry.mode !== 'citations' && !taskFinished(entry)
+      && Number.isSafeInteger(entry.review?.round) && (entry.review?.round ?? 0) >= 1)
+    .sort((a, b) => b.updatedAt - a.updatedAt)
+    .slice(0, WARM_REVIEW_TASKS);
+  const drainWarmup = async () => {
+    if (warming || appClosed) return;
+    warming = true;
+    try {
+      do {
+        warmAgain = false;
+        const attemptedInPass = new Set<string>();
+        let nextRetryAt = Infinity;
+        while (!appClosed) {
+          const now = Date.now();
+          let picked: { project: { id: string; path: string }; task: { name: string }; round: number; key: string } | undefined;
+          // Prioritize the most recently opened paper first, warming one task at
+          // a time in exact `updatedAt` descending order so metadata fetches stay
+          // bounded and newly published rounds never wait behind a large backlog.
+          for (const projectId of [...warmProjects].reverse()) {
+            const currentProject = store.findProject(projectId);
+            if (!currentProject || !fs.existsSync(currentProject.path)) continue;
+            for (const candidate of eligibleWarmTasks(projectId)) {
+              const round = candidate.review!.round!, key = warmRoundKey(projectId, candidate.name, round);
+              if (warmedRounds.has(key) || attemptedInPass.has(key)) continue;
+              const retry = warmRetries.get(key);
+              if (retry) {
+                if (retry.attempts >= MAX_WARM_ATTEMPTS) continue;
+                if (retry.retryAt > now) { nextRetryAt = Math.min(nextRetryAt, retry.retryAt); continue; }
+              }
+              picked = { project: currentProject, task: candidate, round, key };
+              break;
+            }
+            if (picked) break;
+          }
+          if (!picked) break;
+          attemptedInPass.add(picked.key);
+          const epoch = warmInvalidationSeq;
+          const outcome = await speculateRound(connectReview, picked.project.path, picked.task.name, picked.round, ['after', 'before'], app, { ifIdle: true, priority: 'warmup' });
+          if (appClosed) break;
+          if (isWarmStale(picked.project.id, picked.task.name, picked.key, epoch)) { warmAgain = true; continue; }
+          if (outcome === 'done') markRoundWarmed(picked.key);
+          else if (outcome !== 'busy') {
+            const retry = recordWarmRetry(picked.key);
+            if (retry.attempts < MAX_WARM_ATTEMPTS) nextRetryAt = Math.min(nextRetryAt, retry.retryAt);
+          }
+        }
+        if (!appClosed && nextRetryAt < Infinity) scheduleWarmDrain(nextRetryAt - Date.now());
+      } while (warmAgain && !appClosed);
+    } finally {
+      warming = false;
+    }
+  };
+  const warmProjectReviews = (projectId: string) => {
+    const currentProject = store.findProject(projectId);
+    if (!currentProject || !fs.existsSync(currentProject.path)) return;
+    const now = Date.now(), lastSeen = lastManuscriptSeen.get(projectId) ?? 0;
+    // Use per-project inactivity rather than a server-wide active project so
+    // multiple tabs polling different papers every 5 s cannot reopen exhausted
+    // retries, while returning to a paper after an idle gap can recover.
+    const revisited = (now - lastSeen) >= WARM_REVISIT_GAP_MS;
+    lastManuscriptSeen.set(projectId, now);
+    registerWarmProject(projectId, true);
+    if (revisited) {
+      const prefix = JSON.stringify([projectId]).slice(0, -1) + ',';
+      for (const [key, retry] of [...warmRetries]) {
+        if (key.startsWith(prefix) && retry.attempts >= MAX_WARM_ATTEMPTS && retry.retryAt <= now) warmRetries.delete(key);
+      }
+    }
+    warmAgain = true;
+    void drainWarmup();
+  };
+  const forgetPaper = (id: string, previousPath?: string) => {
+    forgetProjectWarmup(id);
+    if (previousPath) cancelProjectSpeculations(app, previousPath);
+    manuscripts.forgetProject(id);
+    changes.forgetProject(id);
+    documentSync.unwatch(id);
+  };
   app.post<{ Params: { id: string } }>('/api/projects/:id/path', async request => {
     requireMultiPaper();
-    const id = request.params.id, body = request.body as any;
+    const id = request.params.id, body = request.body as any, previousPath = store.findProject(id)?.path;
     const result = await workspace.changeProjectPath(id, string(body?.path, 'Repository path', 4000), () => paperIdle(id), body?.name === undefined ? undefined : string(body.name, 'Paper name', 120));
-    forgetPaper(id); documentSync.watch(store.project(id)); overleaf.moved(id); return result;
+    const updatedPath = store.findProject(id)?.path;
+    if (previousPath && updatedPath && updatedPath !== previousPath) {
+      forgetPaper(id, previousPath); documentSync.watch(store.project(id)); overleaf.moved(id);
+    }
+    return result;
   });
   app.post<{ Params: { id: string } }>('/api/projects/:id/remove', request => {
     requireMultiPaper();
-    const id = request.params.id, result = workspace.removeProject(id, () => paperIdle(id));
-    forgetPaper(id); overleaf.removed(id); return result;
+    const id = request.params.id, previousPath = store.findProject(id)?.path;
+    const result = workspace.removeProject(id, () => paperIdle(id));
+    forgetPaper(id, previousPath); overleaf.removed(id); return result;
   });
   // A skill's name: what the author typed after "/".
   const skillName = (value: unknown) => typeof value === 'string' && /^[a-z0-9][a-z0-9-]{0,47}$/.test(value) ? value : undefined;
@@ -1142,20 +1309,59 @@ export async function buildApp(options: AppOptions) {
   };
   // A task's final selection: predict what applying it writes.
   const decided = (taskId: string) => { if (store.findTask(taskId)) predict(taskId); };
-  // Once a review round finishes publishing, pre-compile its full PDFs in the
-  // background (reusing existing full builds or chapter seeds when possible) so
-  // the stacked and side-by-side views are ready when opened.
-  const published = (taskId: string, round: number) => {
+  // Once a review round finishes publishing (or settles back into reviewing
+  // after a queued follow-up or reconciliation), pre-compile its full PDFs at
+  // `publish` priority ahead of historical warm-up so side-by-side opens are ready.
+  const published = (taskId: string, round: number, info?: { settled?: boolean }) => {
     const current = store.findTask(taskId);
-    if (!current || current.mode === 'review' || current.status !== 'reviewing' || !Number.isSafeInteger(round) || round < 1) return;
+    if (!current || !Number.isSafeInteger(round) || round < 1) return;
+    const key = warmRoundKey(current.projectId, current.name, round);
+    // A genuine republication can repair a round in place (e.g. source-only
+    // -> compiled). Invalidate prior warm state and round metadata before
+    // checking whether the task can speculate immediately so a later settle
+    // or restore does not deduplicate against stale state.
+    const eligible = !current.archivedAt && current.mode !== 'review' && current.mode !== 'citations' && current.status === 'reviewing' && !taskFinished(current);
+    if (!info?.settled) {
+      invalidateWarmRound(key);
+      const currentProject = store.findProject(current.projectId);
+      if (currentProject) {
+        invalidateRoundInfo(currentProject.path, current.name, round);
+        // Cancel any obsolete in-flight warm-up when the task cannot speculate
+        // immediately (e.g. queued follow-up) so a subsequent settlement is not
+        // blocked by stale reservations.
+        if (!eligible) cancelTaskSpeculations(app, currentProject.path, current.name);
+      }
+    }
+    if (!eligible) return;
+    if (info?.settled && warmedRounds.has(key)) return;
     try {
       const project = store.project(current.projectId);
-      void speculateRound(connectReview, project.path, current.name, round, ['after', 'before'], app);
+      if (!fs.existsSync(project.path)) return;
+      warmRetries.delete(key);
+      const epoch = warmInvalidationSeq;
+      void speculateRound(connectReview, project.path, current.name, round, ['after', 'before'], app, {
+        priority: 'publish',
+        ...(info?.settled ? { ifIdle: true } : {}),
+      }).then(outcome => {
+        if (appClosed || isWarmStale(current.projectId, current.name, key, epoch)) return;
+        if (outcome === 'done') markRoundWarmed(key);
+        else if (outcome === 'busy') {
+          registerWarmProject(current.projectId);
+          warmAgain = true;
+          void drainWarmup();
+        } else {
+          const retry = recordWarmRetry(key);
+          registerWarmProject(current.projectId);
+          if (retry.attempts < MAX_WARM_ATTEMPTS) scheduleWarmDrain(retry.retryAt - Date.now());
+        }
+      });
     } catch { /* The project is gone. */ }
   };
   workspace.on('decided', decided);
   workspace.on('published', published);
   app.addHook('onClose', async () => {
+    appClosed = true;
+    if (warmTimer) { clearTimeout(warmTimer); warmTimer = null; }
     workspace.off('decided', decided);
     workspace.off('published', published);
     cancelSpeculativePapers(app, true);
@@ -1323,7 +1529,40 @@ export async function buildApp(options: AppOptions) {
     store.setTaskPinned(request.params.id, pinned);
     return { pinned };
   });
-  app.post<{ Params: { id: string } }>('/api/tasks/:id/archive', task, request => workspace.archiveTask(request.params.id, (request.body as any)?.archived, (request.body as any)?.finished === true));
+  app.post<{ Params: { id: string } }>('/api/tasks/:id/archive', task, request => {
+    const current = store.findTask(request.params.id), wasArchived = Boolean(current?.archivedAt);
+    const archived = (request.body as any)?.archived;
+    const result = workspace.archiveTask(request.params.id, archived, (request.body as any)?.finished === true);
+    if (current) {
+      const nowArchived = Boolean(result?.archivedAt);
+      try {
+        const projectPath = store.project(current.projectId).path;
+        if (!wasArchived && nowArchived) {
+          forgetTaskWarmup(current.projectId, current.name);
+          cancelTaskSpeculations(app, projectPath, current.name);
+        } else if (wasArchived && !nowArchived && result.status === 'reviewing' && result.mode !== 'review' && result.mode !== 'citations'
+          && !taskFinished(result) && Number.isSafeInteger(result.review?.round) && (result.review?.round ?? 0) >= 1 && fs.existsSync(projectPath)) {
+          forgetTaskWarmup(current.projectId, result.name);
+          const round = result.review!.round!, key = warmRoundKey(current.projectId, result.name, round);
+          const epoch = warmInvalidationSeq;
+          void speculateRound(connectReview, projectPath, result.name, round, ['after', 'before'], app, { ifIdle: true, priority: 'warmup' }).then(outcome => {
+            if (appClosed || isWarmStale(current.projectId, result.name, key, epoch)) return;
+            if (outcome === 'done') markRoundWarmed(key);
+            else if (outcome === 'busy') {
+              registerWarmProject(current.projectId);
+              warmAgain = true;
+              void drainWarmup();
+            } else {
+              const retry = recordWarmRetry(key);
+              registerWarmProject(current.projectId);
+              if (retry.attempts < MAX_WARM_ATTEMPTS) scheduleWarmDrain(retry.retryAt - Date.now());
+            }
+          });
+        }
+      } catch { /* The project is gone. */ }
+    }
+    return result;
+  });
   app.post<{ Params: { id: string } }>('/api/tasks/:id/interrupt', task, request => workspace.interrupt(request.params.id).then(() => ({ ok: true })));
   app.post<{ Params: { id: string } }>('/api/tasks/:id/workers/stop', task, request => { workspace.stopWorker(request.params.id, string((request.body as any)?.item, 'Worker')); return { ok: true }; });
   // Deleting a task that is already gone succeeds, so a lost response can be retried; a hidden one answers the same.
@@ -1333,9 +1572,17 @@ export async function buildApp(options: AppOptions) {
     if (!/^[\w-]{1,100}-\d\.png$/.test(file) || !fs.existsSync(path.join(dir, file))) return reply.code(404).send({ error: 'This page is no longer available.' });
     return reply.type('image/png').header('Cache-Control', 'private, max-age=31536000, immutable').sendFile(file, dir, { cacheControl: false });
   });
-  app.post<{ Params: { id: string } }>('/api/tasks/:id/delete', { config: { resource: { task: 'id' } } }, request => {
+  app.post<{ Params: { id: string } }>('/api/tasks/:id/delete', { config: { resource: { task: 'id' } } }, async request => {
     if ((request.body as any)?.confirm !== true) throw new Error('Confirm permanent task deletion before continuing.');
-    return workspace.deleteTask(request.params.id);
+    const current = store.findTask(request.params.id);
+    let projectPath: string | undefined;
+    if (current) {
+      try { projectPath = store.project(current.projectId).path; } catch { /* The project is gone. */ }
+    }
+    const result = await workspace.deleteTask(request.params.id);
+    if (current) forgetTaskWarmup(current.projectId, current.name);
+    if (current && projectPath) cancelTaskSpeculations(app, projectPath, current.name);
+    return result;
   });
   app.post<{ Params: { id: string } }>('/api/tasks/:id/reconcile', task, async request => {
     const task = store.task(request.params.id), pending = task.pendingReview;
@@ -1351,7 +1598,10 @@ export async function buildApp(options: AppOptions) {
     void workspace.publish(task.id); return { ok: true };
   });
   // The manuscript preview compiles each paper's working tree and reports its Git status.
-  app.get<{ Params: { id: string } }>('/api/projects/:id/manuscript', project(), async request => manuscript(request.params.id, false, await requestedDocument(request)));
+  app.get<{ Params: { id: string } }>('/api/projects/:id/manuscript', project(), async request => {
+    warmProjectReviews(request.params.id);
+    return manuscript(request.params.id, false, await requestedDocument(request));
+  });
   app.get<{ Params: { id: string } }>('/api/projects/:id/git', project(), request => gitStatus(store.project(request.params.id).path));
   // The paper's library: every bibliography entry, its problems, its online
   // check and its PDF. Online, missing PDFs are looked for; Zotero's are
@@ -2174,10 +2424,13 @@ export async function buildApp(options: AppOptions) {
       const route = '/' + request.params['*'];
       if (route.includes('..') || !allowedReviewRoute(route, request.method)) return reply.code(404).send({ error: 'Review resource not found.' });
       // Reserve the navigation's speculation generation before awaiting upstream
-      // so a slower earlier round response cannot cancel a newer round's build.
+      // so a slower earlier round response cannot cancel a newer round's build
+      // of the same task.
       const roundRoute = request.method === 'GET' ? /^\/api\/tasks\/([a-z0-9-]+)\/rounds\/(\d+)$/.exec(route) : null;
-      const roundGenerations = roundRoute ? reserveRoundSpeculation(project.path, ['before'], app) : undefined;
-      const client = await connectReview(project.path);
+      const roundGenerations = roundRoute ? reserveRoundSpeculation(project.path, ['before'], app, roundRoute[1]) : undefined;
+      let navSpeculation: Promise<unknown> | undefined;
+      try {
+        const client = await connectReview(project.path);
       if (request.method === 'POST') {
         if (!equals(String(request.headers['x-review-token'] || ''), client.token)) return reply.code(403).send({ error: 'This review page has expired. Refresh it and try again.' });
       }
@@ -2257,9 +2510,9 @@ export async function buildApp(options: AppOptions) {
               pdfBeforeSvg: `${prefix}/pdf/${roundRoute[1]}/${roundRoute[2]}/page/{page}.svg?version=before`,
               passes: `${prefix}/pdf/${roundRoute[1]}/${roundRoute[2]}/passes`,
             });
-            // Pre-compile the round's old version in the background so switching
-            // to the side-by-side comparison does not wait on a fresh compile.
-            void speculateRoundPapers(project.path, value, ['before'], app, roundGenerations);
+            // Pre-compile the round's old version at navigation priority so
+            // switching to side-by-side jumps ahead of background builds.
+            navSpeculation = speculateRoundPapers(project.path, value, ['before'], app, roundGenerations, { task: roundRoute[1], priority: 'navigation' });
           }
           return rewriteReviewJson(value, prefix);
         }
@@ -2294,7 +2547,20 @@ export async function buildApp(options: AppOptions) {
           data: { action: 'comment', count, source: 'task', projectName: project.name },
         });
       }
-      return annotateReviewState(result, store.tasks().filter(task => task.projectId === project.id));
+        return annotateReviewState(result, store.tasks().filter(task => task.projectId === project.id));
+      } finally {
+        if (roundRoute && roundGenerations) {
+          releaseRoundSpeculation(project.path, roundGenerations, app, roundRoute[1]);
+          const wake = () => {
+            if (!appClosed && warmProjects.has(project.id)) {
+              warmAgain = true;
+              void drainWarmup();
+            }
+          };
+          if (navSpeculation) void navSpeculation.finally(wake);
+          else wake();
+        }
+      }
     },
   });
 
