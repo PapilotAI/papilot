@@ -19,7 +19,8 @@ import { installReviewScroll } from './review-scroll.ts';
 import { EFFECTS_EVENT, loadIndirectChanges, useIndirectChanges } from './effect-preferences.ts';
 import { PdfContents, PdfPageControls, PdfFind, PdfFindButton } from './pdf-controls.tsx';
 import { PDF_READER_COMMAND, PDF_READER_STATE, type PdfReaderCommand, type PdfReaderState } from '../../engine/src/web/pdf-reader.ts';
-import { CURRENT_CHANGE_EVENT, DECIDE_EVENT, OPEN_SOURCE_EVENT, RETRY_COMPARISON_EVENT, REVIEW_CHANGES_EVENT, SELECT_SOURCE_EVENT, SOURCE_SAVED_EVENT, UNDO_EVENT, type CurrentChange, type DecideChange, type OpenSource, type ReviewChanges, type SourceSaved } from '../../engine/src/web/review-events.ts';
+import { CURRENT_CHANGE_EVENT, DECIDE_EVENT, OPEN_SOURCE_EVENT, RETRY_COMPARISON_EVENT, REVIEW_ACTION_EVENT, REVIEW_CHANGES_EVENT, SELECT_SOURCE_EVENT, SOURCE_SAVED_EVENT, UNDO_EVENT, type CurrentChange, type DecideChange, type OpenSource, type ReviewChanges, type SourceSaved } from '../../engine/src/web/review-events.ts';
+import { registerReviewFrame, setReviewSubScope } from './undo-router.ts';
 
 // The viewer reads the interface language from its address.
 export const reviewUrl = (task: Pick<Task, 'projectId' | 'name'>, round?: number, change?: number) => `${isPlayground ? import.meta.env.BASE_URL + 'src/web/playground/review.html' : `/review/${task.projectId}/`}?task=${task.name}${round ? `&round=${round}${change === undefined ? '&history=1' : `&change=${change}`}` : ''}${language() === 'en' ? '' : `&lang=${language()}`}`;
@@ -371,7 +372,8 @@ export function ReviewFrame({ task, changesOf, tools, lead, completion, onCommen
     return () => target.removeEventListener(PDF_READER_STATE, update);
   }, [document]);
   const [railSlot, setRailSlot] = useState<HTMLDivElement | null>(null);
-  const frame = useRef<HTMLIFrameElement>(null);
+  const frame = useRef<HTMLIFrameElement>(null), viewport = useRef<HTMLDivElement>(null);
+  const readyRef = useRef(ready); readyRef.current = ready;
   const following = useRef(onCurrentChange); following.current = onCurrentChange;
   const opening = useRef(onOpenSource); opening.current = onOpenSource;
   const retrying = useRef(onRetryComparison); retrying.current = onRetryComparison;
@@ -390,12 +392,30 @@ export function ReviewFrame({ task, changesOf, tools, lead, completion, onCommen
       if (!retryBusyRef.current) retrying.current();
     };
     const changed = (event: Event) => changing.current?.((event as CustomEvent<ReviewChanges>).detail);
+    const reviewAction = () => { if (task?.id) setReviewSubScope(task.id, { kind: 'review' }); };
     view.addEventListener(CURRENT_CHANGE_EVENT, current);
     view.addEventListener(OPEN_SOURCE_EVENT, open);
     view.addEventListener(RETRY_COMPARISON_EVENT, retry);
     view.addEventListener(REVIEW_CHANGES_EVENT, changed);
-    return () => { view.removeEventListener(CURRENT_CHANGE_EVENT, current); view.removeEventListener(OPEN_SOURCE_EVENT, open); view.removeEventListener(RETRY_COMPARISON_EVENT, retry); view.removeEventListener(REVIEW_CHANGES_EVENT, changed); };
-  }, [document]);
+    view.addEventListener(REVIEW_ACTION_EVENT, reviewAction);
+    return () => { view.removeEventListener(CURRENT_CHANGE_EVENT, current); view.removeEventListener(OPEN_SOURCE_EVENT, open); view.removeEventListener(RETRY_COMPARISON_EVENT, retry); view.removeEventListener(REVIEW_CHANGES_EVENT, changed); view.removeEventListener(REVIEW_ACTION_EVENT, reviewAction); };
+  }, [document, task?.id]);
+  useEffect(() => {
+    if (!document) return;
+    return registerReviewFrame({
+      doc: document,
+      mode: task ? 'review' : 'changes',
+      taskId: task?.id,
+      projectId: changesOf,
+      ready: () => readyRef.current && Boolean(document.body),
+      dispatchUndo: () => {
+        if (!readyRef.current || !document.body) return 'blocked';
+        if (viewport.current?.querySelector('.note-options[aria-busy="true"]') || document.querySelector('.note-options[aria-busy="true"]')) return 'blocked';
+        document.defaultView?.dispatchEvent(new Event(UNDO_EVENT));
+        return 'handled';
+      },
+    });
+  }, [document, task?.id, changesOf]);
   useEffect(() => {
     if (!document) return;
     if (onRetryComparison) document.documentElement.dataset.papilotRetry = retryBusy ? 'busy' : '1';
@@ -554,7 +574,6 @@ export function ReviewFrame({ task, changesOf, tools, lead, completion, onCommen
         if (frame.current?.contentDocument !== doc) return;
         decided.current?.();
         const links = linksRef.current, detail = (event as CustomEvent).detail;
-        links?.reviewOperation?.(detail?.decision, detail?.undone);
         if (!links || !Array.isArray(detail?.noteReturns) || !detail.noteReturns.length) { links?.reload(); return; }
         links.confirmReturns(detail.noteReturns, frame.current);
       });
@@ -653,14 +672,7 @@ export function ReviewFrame({ task, changesOf, tools, lead, completion, onCommen
     sync(); paper.addEventListener('scroll', sync, { passive: true });
     return () => { paper.removeEventListener('scroll', sync); root.removeAttribute('data-papilot-scrolled'); };
   }, [document, slot]);
-  return <div onKeyDown={event => {
-    if (!ready || !task || !document?.body || event.defaultPrevented || event.repeat || event.nativeEvent.isComposing ||
-        !(event.ctrlKey || event.metaKey) || event.altKey || event.shiftKey || event.key.toLowerCase() !== 'z') return;
-    const target = event.target;
-    if (!(target instanceof HTMLElement) || target.isContentEditable || target.closest('input, textarea, select, [role="menu"], [role="textbox"]')) return;
-    event.preventDefault();
-    if (!event.currentTarget.querySelector('.note-options[aria-busy="true"]') && !document.querySelector('.note-options[aria-busy="true"]')) document.defaultView?.dispatchEvent(new Event(UNDO_EVENT));
-  }} className={'review-viewport' + (ready ? '' : ' review-pending') + (keepPdf ? ' keeps-pdf' : '')} aria-busy={!ready} aria-hidden={!ready && keepPdf && phase === 'loading' ? true : undefined}>
+  return <div ref={viewport} data-undo-scope={task ? 'review' : changesOf ? 'changes' : undefined} data-undo-task={task?.id} data-undo-project={changesOf} className={'review-viewport' + (ready ? '' : ' review-pending') + (keepPdf ? ' keeps-pdf' : '')} aria-busy={!ready} aria-hidden={!ready && keepPdf && phase === 'loading' ? true : undefined}>
     <iframe ref={frame} key={`${attempt}:${shown}:${linkedRound || ''}:${focusSequence || ''}`} title={task ? (markdownReview ? t('{title} change review', { title: task.title }) : t('{title} PDF change review', { title: task.title })) : (markdownReview ? t('Uncommitted changes') : t('Uncommitted changes in the PDF'))} src={task ? reviewUrl(task, linkedRound, linkedChange) : changesUrl(changesOf!)} onLoad={loaded} onError={() => setPhase('error')} className="review-frame" aria-hidden={!ready} tabIndex={ready ? 0 : -1}/>
     {task && ready && <ReviewNoteConnections doc={document} round={linkedRound || task.review?.round || 0}/>}
     {task && ready && <NoteLinkError/>}
@@ -675,7 +687,7 @@ export function ReviewFrame({ task, changesOf, tools, lead, completion, onCommen
       {readingPdf && findOpen && <PdfFind inputRef={findInput} query={query} matches={reader?.find || { current: 0, total: 0 }} notFound={reader?.find?.notFound || false} onQuery={value => { setQuery(value); readerCommand({ type: 'find', query: value, again: false, previous: false }); }} onNext={previous => readerCommand({ type: 'find', query, again: true, previous })} onClose={closeFind}/>}
       {dragHoles.map((hole, index) => <span key={index} className="review-bar-hole" style={hole}/>)}
     </div>
-    {task && onComment && !markdownReview && <div ref={setRailSlot} className="review-marking-rail"/>}
+    {task && onComment && !markdownReview && <div ref={setRailSlot} data-undo-scope="draft" data-undo-task={task.id} className="review-marking-rail"/>}
     {slot && completion ? createPortal(completion, slot) : null}
     {!ready && (!keepPdf || phase !== 'loading') && <div className="review-loading"><p role={phase === 'error' ? 'alert' : 'status'}>{markdownReview ? (phase === 'error' ? t('The review could not be loaded.') : phase === 'slow' ? t('The review is taking longer than expected.') : t('Loading…')) : phase === 'error' ? t('The PDF review could not be loaded.') : phase === 'slow' ? t('The PDF review is taking longer than expected.') : t('Loading PDF review…')}</p>{paperError && <button className="button secondary" onClick={() => document?.querySelector<HTMLButtonElement>('.paper-status[role="alert"] button')?.click()}>{t('Changes')}</button>}{phase !== 'loading' && <button className="button secondary" onClick={() => { setPhase('loading'); setAttempt(value => value + 1); }}>{t('Reload review')}</button>}</div>}
   </div>;

@@ -127,7 +127,6 @@ export class ReviewDraft {
     if (to === this.history) to.at(-1)!.time = Date.now();
     this.update({ notes, reveal: undefined }); return true;
   }
-  newestUndo() { return this.history.at(-1)?.time ?? 0; }
   undo() { return this.travel(this.history, this.future); }
   redo() { return this.travel(this.future, this.history); }
   setBusy(busy: boolean) { if (this.value.busy !== busy) this.update({ busy }); }

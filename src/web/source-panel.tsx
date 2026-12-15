@@ -381,9 +381,10 @@ export function useSourceEdit({ api, projectId, taskId, version, build, head, pd
     const followKey = `${change.stop}:${unit.id}`;
     const current = latest.current, again = followed.current === followKey;
     followed.current = followKey;
-    if (change.from === 'scroll') {
-      // An open editor follows the reading, without taking the keyboard
-      // from the author, and keeps unsaved changes to another file.
+    if (change.from === 'scroll' || change.from === 'advance') {
+      // An open editor follows reading and post-decision auto-advance without
+      // stealing keyboard focus from the review, and keeps unsaved edits to
+      // another file.
       const view = editor.current;
       if (again || !current?.file || !view || view.view.hasFocus || (current.file.file !== unit.file && dirty)) return;
       if (current.file.file === unit.file) { view.reveal(lines, { mark: marking, caret: false, marks: unit.lines }); return; }
