@@ -230,20 +230,12 @@ function extract(
   const suppressedTargets = textObjects.filter((o) => {
     const existing = runs.get(o.id);
     if (!existing?.some((c) => c.text.trim())) {
-      if (
-        !intersects(o.rect, bounds) ||
-        pdf.FPDFTextObj_GetTextRenderMode(o.id) === 3
-      )
-        return false;
-      const h = o.rect[3] - o.rect[1];
-      return textObjects.some((other) => {
-        if (other.id === o.id || !intersects(o.rect, other.rect)) return false;
-        if (o.clipped || other.clipped) return true;
-        const ov =
-          Math.min(o.rect[3], other.rect[3]) -
-          Math.max(o.rect[1], other.rect[1]);
-        return h > 0 && ov >= h * 0.5;
-      });
+      return textObjects.some(
+        (other) =>
+          other.id !== o.id &&
+          (o.clipped || other.clipped) &&
+          intersects(o.rect, other.rect),
+      );
     }
     // PDFium can also partially suppress characters in either an earlier or
     // later text object that overlaps another text object (e.g. `i` in
@@ -528,6 +520,24 @@ function extract(
   // merge displaced overprints whose visible ink overlaps by at least half.
   // Each slot retains its raw paint-ordered layers and hashes them once in
   // original PDF paint order after merging finishes.
+  // True when a newly placed predecessor sits close enough to `next` to close
+  // a stale PDFium-generated word space without erasing genuine tight spaces
+  // (PDFium's own generated-space threshold is ~0.12-0.14 em).
+  const closesSpace = (a: Glyph, b: Glyph, dir: [number, number]) => {
+    const [dux, duy] = dir,
+      em = Math.max(a.size, b.size);
+    if (Math.abs(dux) > 1e-3 && Math.abs(duy) > 1e-3) {
+      const step =
+        dux * (b.origin[0] - a.origin[0]) + duy * (b.origin[1] - a.origin[1]);
+      return Math.abs(step) <= em * 0.9;
+    }
+    const along = Math.abs(dux) >= Math.abs(duy) ? 0 : 1,
+      gap =
+        dir[along] < 0
+          ? a.rect[along] - b.rect[along + 2]
+          : b.rect[along] - a.rect[along + 2];
+    return gap <= em * 0.1;
+  };
   const mergeRuns = (items: PreparedRun[], sameOriginOnly: boolean) => {
     const out: PreparedRun[] = [];
     for (const cur of items) {
@@ -772,6 +782,13 @@ function extract(
                 if (odx > tol || ody > tol) continue;
                 const inkHit =
                   (odx <= 0.01 && ody <= 0.01) || intersects(c.ink, p.ink);
+                const pad = Math.min(minW, minH) * 0.04;
+                const nearInk =
+                  inkHit ||
+                  (c.ink[0] < p.ink[2] + pad &&
+                    c.ink[2] > p.ink[0] - pad &&
+                    c.ink[1] < p.ink[3] + pad &&
+                    c.ink[3] > p.ink[1] - pad);
                 const halfOk =
                   (odx <= 0.01 || odx < minW * 0.5) &&
                   (ody <= 0.01 || ody < minH * 0.5);
@@ -786,7 +803,7 @@ function extract(
                       ddy <= 0.1));
                 const driftOk =
                   halfOk &&
-                  inkHit &&
+                  nearInk &&
                   (ddx <= 0.01 || ddx < minW * 0.25) &&
                   (ddy <= 0.01 || ddy < minH * 0.25);
                 if (!rigidOk && !driftOk) continue;
@@ -922,23 +939,8 @@ function extract(
             bestScore = -1,
             bestDist = Infinity;
           for (const { dx, dy, selfSeed } of candidates.values()) {
-            let tracked = false;
-            let res = matchAtOffset(dx, dy, false);
-            if (
-              !selfSeed &&
-              res.inkHits === 0 &&
-              (res.rigidCount < 2 || !res.hasContiguousRigid)
-            ) {
-              const relaxed = matchAtOffset(dx, dy, true);
-              if (
-                relaxed.inkHits === 0 &&
-                relaxed.rigidCount >= 2 &&
-                relaxed.hasContiguousRigid
-              ) {
-                res = relaxed;
-                tracked = true;
-              }
-            }
+            const tracked = !selfSeed;
+            const res = matchAtOffset(dx, dy, tracked);
             if (res.count === 0) continue;
             // An isolated single-glyph displaced match requires real ink
             // overlap; non-self-overlapping seeds require at least two
@@ -1118,8 +1120,13 @@ function extract(
           )
             continue;
           if (!prevShape || !prev.layers[k].length) {
+            let prevVis = k - 1;
+            while (prevVis >= 0 && !prev.shapes[prevVis]) prevVis--;
             const staleSpace =
-              c.space && k > 0 && !(j > 0 && matches[j - 1] === k - 1);
+              c.space &&
+              prevVis >= 0 &&
+              !(j > 0 && matches[j - 1] === prevVis) &&
+              closesSpace(prev.run[prevVis], c, prev.dir);
             prev.run[k] = staleSpace ? { ...c, space: false } : c;
             prev.shapes[k] = shape;
             prev.layers[k] = [...curLayers];
@@ -1262,15 +1269,24 @@ function extract(
               }
             }
           }
+          let prevVis = at - 1;
+          while (prevVis >= 0 && !prev.shapes[prevVis]) prevVis--;
           const staleSpace =
-            c.space && at > 0 && !(j > 0 && anchors[j - 1] === at - 1);
+            c.space &&
+            prevVis >= 0 &&
+            !(j > 0 && anchors[j - 1] === prevVis) &&
+            closesSpace(prev.run[prevVis], c, prev.dir);
           prev.run.splice(at, 0, staleSpace ? { ...c, space: false } : c);
           prev.shapes.splice(at, 0, cur.shapes[j]);
           prev.layers.splice(at, 0, cur.layers[j]);
           prev.origins.splice(at, 0, cur.origins[j]);
           let nextVis = at + 1;
           while (nextVis < prev.run.length && !prev.shapes[nextVis]) nextVis++;
-          if (nextVis < prev.run.length && prev.run[nextVis].space)
+          if (
+            nextVis < prev.run.length &&
+            prev.run[nextVis].space &&
+            closesSpace(c, prev.run[nextVis], prev.dir)
+          )
             prev.run[nextVis] = { ...prev.run[nextVis], space: false };
           for (let m = 0; m < anchors.length; m++)
             if (anchors[m] >= at) anchors[m]++;
@@ -1635,12 +1651,7 @@ function extract(
             : s.runIdx === ordered[i - 1].runIdx &&
               s.slotIdx === ordered[i - 1].slotIdx + 1;
         if (samePred) return s.glyph;
-        if (
-          cluster.oblique &&
-          i > 0 &&
-          s.pos - ordered[i - 1].pos >
-            Math.max(s.glyph.size, ordered[i - 1].glyph.size) * 0.9
-        )
+        if (i > 0 && !closesSpace(ordered[i - 1].glyph, s.glyph, cluster.host.dir))
           return s.glyph;
         return { ...s.glyph, space: false };
       });

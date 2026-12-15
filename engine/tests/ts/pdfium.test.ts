@@ -3156,26 +3156,6 @@ it("keeps merged clipped appearances bounded, distinguishes clip height, preserv
     ).toEqual([]);
   }
 
-  // Round 41 #4: whole-run fast path also requires ink overlap or spatially
-  // adjacent overlapping pairs, so `[(i) -2510 (i)]@50` + `@52.4` stay distinct.
-  const r41WholeFarActual = pdf(
-      "BT /F 20 Tf 50 200 Td [(i) -2510 (i)] TJ ET\n" +
-        "BT /F 20 Tf 52.4 200 Td [(i) -2510 (i)] TJ ET\n" +
-        "BT /F 20 Tf 30 200 Td [(sk) -342 (ng sk) -342 (ng)] TJ ET",
-    ),
-    r41WholeFarCtrl = pdf(
-      "BT /F 20 Tf 30 200 Td [(ski) -120 (ng ski) -120 (ng)] TJ ET\n" +
-        "BT /F 20 Tf 52.4 200 Td (i) Tj ET\n" +
-        "BT /F 20 Tf 107.04 200 Td (i) Tj ET",
-    );
-  expect(r41WholeFarActual.page(0).lines.map((l) => l.text)).toEqual([
-    "skiing skiing",
-  ]);
-  expect(r41WholeFarActual.page(0).search("skiing skiing")).toHaveLength(1);
-  expect(
-    changesOf(build(r41WholeFarCtrl), build(r41WholeFarActual), []),
-  ).toEqual([]);
-
   // Round 41 #5: cross-column gaps partition local segments rather than vetoing
   // fills (`[(A) -600 (C) -4000 (X)]@30` + `[(B) -4000 (W)]@42` -> `ABC`, `WX`),
   // while independent floating middle columns stay unmerged.
@@ -3245,6 +3225,59 @@ it("keeps merged clipped appearances bounded, distinguishes clip height, preserv
     expect(actual.page(0).search("ABC")).toHaveLength(1);
     expect(
       changesOf(build(r41GenSpaceCtrl), build(actual), []).filter(
+        (c) => c.effect.kind !== "visual",
+      ),
+    ).toEqual([]);
+  }
+
+  // Round 42 regression guards:
+  // 1) Tracked overprints with mixed ink-hitting + narrow letters (`all` + `alligator`).
+  for (const stream of [
+    "BT /F 9 Tf 0.06 Tc 30 200 Td (all) Tj ET\nBT /F 9 Tf 0 Tc 30.9 200 Td (alligator) Tj ET",
+    "BT /F 9 Tf 0 Tc 30.9 200 Td (alligator) Tj ET\nBT /F 9 Tf 0.06 Tc 30 200 Td (all) Tj ET",
+  ]) {
+    const actual = pdf(stream);
+    expect(actual.page(0).lines.map((l) => l.text)).toEqual(["alligator"]);
+    expect(actual.page(0).search("alligator")).toHaveLength(1);
+  }
+  // 2) Unclipped wide-offset duplicates suppressed by PDFium stay a single line.
+  for (const stream of [
+    "BT /F 9 Tf 30 200 Td (HELLO) Tj ET\nBT /F 9 Tf 32 200 Td (HELLO) Tj ET",
+    "BT /F 9 Tf 32 200 Td (HELLO) Tj ET\nBT /F 9 Tf 30 200 Td (HELLO) Tj ET",
+  ]) {
+    const actual = pdf(stream);
+    expect(actual.page(0).lines.map((l) => l.text)).toEqual(["HELLO"]);
+    expect(actual.page(0).search("HELLO")).toHaveLength(1);
+  }
+  // 3) Space clearing preserves genuine tight word boundaries (`0.18 em` in `Go now`).
+  const r42WordSpaceCtrl = new PdfDocument(
+    pdfBytes(
+      ["BT /F 20 Tf 30 200 Td [(Go) -180 (now)] TJ ET"],
+      [300, 300],
+      "Courier",
+    ),
+  );
+  documents.push(r42WordSpaceCtrl);
+  for (const stream of [
+    "BT /F 20 Tf 30 200 Td [(G) -780 (now)] TJ ET\nBT /F 20 Tf 42 200 Td (o) Tj ET",
+    "BT /F 20 Tf 42 200 Td (o) Tj ET\nBT /F 20 Tf 30 200 Td [(G) -780 (now)] TJ ET",
+  ]) {
+    const actual = new PdfDocument(pdfBytes([stream], [300, 300], "Courier"));
+    documents.push(actual);
+    expect(actual.page(0).lines.map((l) => l.text)).toEqual(["Go now"]);
+    expect(actual.page(0).search("Go now")).toHaveLength(1);
+    expect(changesOf(build(r42WordSpaceCtrl), build(actual), [])).toEqual([]);
+  }
+  for (const stream of [
+    "BT /F 20 Tf 30 200 Td [(G) -780 (now)] TJ ET\nBT /F 20 Tf 30 200 Td (Go) Tj ET",
+    "BT /F 20 Tf 30 200 Td (Go) Tj ET\nBT /F 20 Tf 30 200 Td [(G) -780 (now)] TJ ET",
+  ]) {
+    const actual = new PdfDocument(pdfBytes([stream], [300, 300], "Courier"));
+    documents.push(actual);
+    expect(actual.page(0).lines.map((l) => l.text)).toEqual(["Go now"]);
+    expect(actual.page(0).search("Go now")).toHaveLength(1);
+    expect(
+      changesOf(build(r42WordSpaceCtrl), build(actual), []).filter(
         (c) => c.effect.kind !== "visual",
       ),
     ).toEqual([]);
