@@ -1896,6 +1896,8 @@ it("keeps merged clipped appearances bounded, distinguishes clip height, preserv
     },
     negShort = negFontDoc("process"),
     negFull = negFontDoc("processing");
+  expect(negShort.page(0).lines.map((l) => l.text)).toEqual(["processing"]);
+  expect(negShort.page(0).search("processing")).toHaveLength(1);
   expect(changesOf(build(negFull), build(negShort), [])).toEqual([]);
 
   // Round 27 #1: displaced 2-char overprint `(in)` is not mistaken for an
@@ -1935,4 +1937,46 @@ it("keeps merged clipped appearances bounded, distinguishes clip height, preserv
   expect(kernBack.page(0).lines.map((l) => l.text)).toEqual(["processing"]);
   expect(kernBack.page(0).search("processing")).toHaveLength(1);
   expect(changesOf(build(kernForward), build(kernBack), [])).toEqual([]);
+
+  // Round 28 #1: intervening run whose trailing accent shares the next glyph's
+  // origin (`qu´` before `e`) still blocks anchor merging.
+  const accentDoc = (tail: string) => {
+      const doc = new PdfDocument(
+        pdfBytes(
+          [
+            "BT /F 20 Tf 30 200 Td (communi) Tj ET\n" +
+              "BT /F 20 Tf 114 200 Td (qu\\302) Tj ET\n" +
+              `q 138 0 120 300 re W n BT /F 20 Tf 30 200 Td (${tail}) Tj ET Q`,
+          ],
+          [300, 300],
+          "Courier",
+        ),
+      );
+      documents.push(doc);
+      return doc;
+    },
+    accActual = accentDoc("communiXXe"),
+    accControl = accentDoc("XXXXXXXXXe");
+  expect(accActual.page(0).search("communiqu")).toHaveLength(1);
+  expect(changesOf(build(accControl), build(accActual), [])).toEqual([]);
+
+  // Round 28 #2: consistently reversed visible advances (`-24 Tc`) preserve
+  // insertion order when extending a clipped run.
+  const revTcDoc = (first: string) => {
+      const doc = new PdfDocument(
+        pdfBytes(
+          [
+            `q 42 0 258 300 re W n BT /F 20 Tf -24 Tc 114 200 Td (${first}) Tj ET Q\n` +
+              "q 0 0 42 300 re W n BT /F 20 Tf -24 Tc 114 200 Td (retupmoc) Tj ET Q",
+          ],
+          [300, 300],
+          "Courier",
+        ),
+      );
+      documents.push(doc);
+      return doc;
+    },
+    revShort = revTcDoc("retupmo"),
+    revFull = revTcDoc("retupmoc");
+  expect(changesOf(build(revFull), build(revShort), [])).toEqual([]);
 });

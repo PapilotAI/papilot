@@ -127,7 +127,8 @@ function readGlyphs(text: number, matrix: Matrix, scales: Map<number, number>) {
         matrix,
         Array.from(new Float32Array(view(p).buffer, p, 4)) as Rect,
       );
-      const size = pdf.FPDFText_GetFontSize(text, i) * (scales.get(id) ?? 1);
+      const size =
+        Math.abs(pdf.FPDFText_GetFontSize(text, i)) * (scales.get(id) ?? 1);
       if (!runs.has(id)) runs.set(id, []);
       const run = runs.get(id)!,
         last = run.at(-1);
@@ -581,9 +582,31 @@ function extract(
           fontSign = buffer(4, (p) => {
             pdf.FPDFTextObj_GetFontSize(prev.object.id, p);
             return view(p).getFloat32(0, true) < 0 ? -1 : 1;
-          }),
-          pux = (pm[0] / plen) * fontSign,
+          });
+        let pux = (pm[0] / plen) * fontSign,
           puy = (pm[1] / plen) * fontSign;
+        // Negative character spacing (e.g. `-24 Tc`) can reverse every visible
+        // glyph step even with positive font size; check visible consecutive
+        // steps so clipped-out TJ outliers cannot flip direction.
+        const visOf = (item: PreparedRun) =>
+          item.run.filter((_, i) => item.shapes[i] && item.run[i].text.trim());
+        const visPrev = visOf(prev),
+          visDir = visPrev.length >= 2 ? visPrev : visOf(cur);
+        if (visDir.length >= 2) {
+          let forward = 0,
+            backward = 0;
+          for (let i = 1; i < visDir.length; i++) {
+            const dot =
+              (visDir[i].origin[0] - visDir[i - 1].origin[0]) * pux +
+              (visDir[i].origin[1] - visDir[i - 1].origin[1]) * puy;
+            if (dot > 1e-3) forward++;
+            else if (dot < -1e-3) backward++;
+          }
+          if (backward > forward) {
+            pux = -pux;
+            puy = -puy;
+          }
+        }
         const originSpan = (item: PreparedRun): [number, number] | null => {
           let lo = Infinity,
             hi = -Infinity;
@@ -603,32 +626,35 @@ function extract(
           (cur.clipped || prev.clipped)
         ) {
           // Only allow disjoint clipped fragments to merge via clipped-out
-          // anchor glyphs when no intervening run on the same baseline lies
-          // wholly inside the gap between their visible origin spans
-          // (exact under rotation and for descenders like `_`, without
-          // mistaking displaced multi-glyph overprints for intervening runs).
+          // anchor glyphs when no intervening run on the same baseline stays
+          // within [edgeLo - 0.5, edgeHi + 0.5] with at least one glyph
+          // strictly inside (edgeLo + 0.5, edgeHi - 0.5). This blocks
+          // intervening words with combining marks sharing the next origin
+          // (e.g. `qu´` before `e`) without mistaking displaced overprints
+          // that extend past `cur` (e.g. `in@31`) for intervening runs.
           const pSpan = originSpan(prev),
             cSpan = originSpan(cur),
             refOrigin = prev.run[0]?.origin,
             em = prev.run[0]?.size ?? 10;
-          let gapLo = 0,
-            gapHi = -1;
+          let edgeLo = 0,
+            edgeHi = -1;
           if (pSpan && cSpan) {
             if (cSpan[0] > pSpan[1] + 1) {
-              gapLo = pSpan[1] + 0.5;
-              gapHi = cSpan[0] - 0.5;
+              edgeLo = pSpan[1];
+              edgeHi = cSpan[0];
             } else if (pSpan[0] > cSpan[1] + 1) {
-              gapLo = cSpan[1] + 0.5;
-              gapHi = pSpan[0] - 0.5;
+              edgeLo = cSpan[1];
+              edgeHi = pSpan[0];
             }
           }
           const blocked =
-            gapHi > gapLo &&
+            edgeHi > edgeLo + 1 &&
             refOrigin !== undefined &&
             out.some((other) => {
               if (other === prev) return false;
               let total = 0,
-                inGap = 0;
+                bounded = 0,
+                strictlyInside = 0;
               for (let i = 0; i < other.run.length; i++) {
                 if (!other.shapes[i] || !other.run[i].text.trim()) continue;
                 const o = other.run[i].origin;
@@ -638,9 +664,10 @@ function extract(
                 if (perp > Math.max(em, other.run[i].size) * 0.55) continue;
                 total++;
                 const v = pux * o[0] + puy * o[1];
-                if (v >= gapLo && v <= gapHi) inGap++;
+                if (v >= edgeLo - 0.5 && v <= edgeHi + 0.5) bounded++;
+                if (v >= edgeLo + 0.5 && v <= edgeHi - 0.5) strictlyInside++;
               }
-              return total > 0 && inGap === total;
+              return total > 0 && bounded === total && strictlyInside > 0;
             });
           allowMerge = !blocked;
         }
@@ -706,8 +733,12 @@ function extract(
     const { object, run, shapes, layers, clipped } = item;
     const { matrix: m } = object;
     const len = Math.hypot(m[0], m[1]) || 1,
-      ux = m[0] / len,
-      uy = m[1] / len,
+      fontSign = buffer(4, (p) => {
+        pdf.FPDFTextObj_GetFontSize(object.id, p);
+        return view(p).getFloat32(0, true) < 0 ? -1 : 1;
+      }),
+      ux = (m[0] / len) * fontSign,
+      uy = (m[1] / len) * fontSign,
       oblique = Math.abs(ux) > 1e-3 && Math.abs(uy) > 1e-3,
       along = Math.abs(m[0]) >= Math.abs(m[1]) ? 0 : 1;
     const [firstVisible, lastVisible] = visibleSpan(run, shapes, clipped);
@@ -727,7 +758,7 @@ function extract(
           ? 0
           : oblique
             ? step
-            : m[along] < 0
+            : m[along] * fontSign < 0
               ? last.rect[along] - c.rect[along + 2]
               : c.rect[along] - last.rect[along + 2],
         em = Math.max(last?.size ?? 0, c.size);
