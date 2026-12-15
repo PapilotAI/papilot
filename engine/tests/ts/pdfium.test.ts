@@ -2056,4 +2056,99 @@ it("keeps merged clipped appearances bounded, distinguishes clip height, preserv
   expect(changesOf(build(scaledRevFull), build(scaledRevShort), [])).toEqual(
     [],
   );
+
+  // Round 31 #1: TJ-skipped invisible slots (`[(proces) -600 (ing)]`) do not
+  // trigger anchor merges and reorder trailing text ahead of `s`.
+  const tjSkipActual = new PdfDocument(
+      pdfBytes(
+        [
+          "BT /F 20 Tf 30 200 Td (process) Tj ET\n" +
+            "q 114 0 170 300 re W n BT /F 20 Tf 30 200 Td [(proces) -600 (ing)] TJ ET Q",
+        ],
+        [300, 300],
+        "Courier",
+      ),
+    ),
+    tjSkipControl = new PdfDocument(
+      pdfBytes(
+        [
+          "BT /F 20 Tf 30 200 Td (process) Tj ET\n" +
+            "q 114 0 170 300 re W n BT /F 20 Tf 30 200 Td (processing) Tj ET Q",
+        ],
+        [300, 300],
+        "Courier",
+      ),
+    );
+  documents.push(tjSkipActual, tjSkipControl);
+  expect(tjSkipActual.page(0).lines.map((l) => l.text)).toEqual(["processing"]);
+  expect(tjSkipActual.page(0).search("processing")).toHaveLength(1);
+  expect(changesOf(build(tjSkipControl), build(tjSkipActual), [])).toEqual([]);
+
+  // Round 31 #2: rotated intervening `i` is never reordered even when axis-aligned
+  // bounding boxes overlap heavily.
+  const rotInterActual = pdf(
+      "0.8 0.6 -0.6 0.8 130 0 cm\n" +
+        "BT /F 20 Tf 30 200 Td (process) Tj ET\n" +
+        "BT /F 20 Tf 100.02 200 Td (i) Tj ET\n" +
+        "q 104.46 0 200 300 re W n BT /F 20 Tf 30 200 Td (processlng) Tj ET Q",
+    ),
+    rotInterControl = pdf(
+      "0.8 0.6 -0.6 0.8 130 0 cm\n" +
+        "BT /F 20 Tf 30 200 Td (process) Tj ET\n" +
+        "BT /F 20 Tf 100.02 200 Td (i) Tj ET\n" +
+        "q 104.46 0 200 300 re W n BT /F 20 Tf 30 200 Td [(xxxxxxxl) -1 (ng)] TJ ET Q",
+    );
+  expect(rotInterActual.page(0).lines.map((l) => l.text)).toEqual([
+    "processing",
+  ]);
+  expect(rotInterActual.page(0).search("processing")).toHaveLength(1);
+  expect(changesOf(build(rotInterControl), build(rotInterActual), [])).toEqual(
+    [],
+  );
+
+  // Additional edge cases: same-origin duplicate `(i)` + `(input)` + `(input)`,
+  // visible-prefix `p` with TJ-skipped or mismatched clipped slots, and
+  // same-length runs with large internal TJ shifts.
+  const sameOriginTriple = pdf(
+      "q 0 0 31.8 300 re W n BT /F 9 Tf 30 200 Td (i) Tj ET Q\n" +
+        "q 31.8 0 250 300 re W n BT /F 9 Tf 30 200 Td (input) Tj ET Q\n" +
+        "BT /F 9 Tf 30 200 Td (input) Tj ET",
+    ),
+    sameOriginTripleRef = pdf(
+      "q 0 0 31.8 300 re W n BT /F 9 Tf 30 200 Td (input) Tj ET Q\n" +
+        "q 31.8 0 250 300 re W n BT /F 9 Tf 30 200 Td (input) Tj ET Q\n" +
+        "BT /F 9 Tf 30 200 Td (input) Tj ET",
+    );
+  expect(sameOriginTriple.page(0).lines.map((l) => l.text)).toEqual(["input"]);
+  expect(sameOriginTriple.page(0).search("input")).toHaveLength(1);
+  expect(
+    changesOf(build(sameOriginTripleRef), build(sameOriginTriple), []),
+  ).toEqual([]);
+
+  const visiblePrefixSkip = new PdfDocument(
+      pdfBytes(
+        [
+          "q 30 0 84 300 re W n BT /F 20 Tf 30 200 Td (process) Tj ET Q\n" +
+            "q 30 0 12 300 re 114 0 36 300 re W n BT /F 20 Tf 30 200 Td [(proces) -600 (ing)] TJ ET Q",
+        ],
+        [300, 300],
+        "Courier",
+      ),
+    ),
+    visiblePrefixMismatch = new PdfDocument(
+      pdfBytes(
+        [
+          "q 30 0 84 300 re W n BT /F 20 Tf 30 200 Td (process) Tj ET Q\n" +
+            "q 30 0 12 300 re 114 0 36 300 re W n BT /F 20 Tf 30 200 Td (procesXing) Tj ET Q",
+        ],
+        [300, 300],
+        "Courier",
+      ),
+    );
+  documents.push(visiblePrefixSkip, visiblePrefixMismatch);
+  for (const doc of [visiblePrefixSkip, visiblePrefixMismatch]) {
+    expect(doc.page(0).lines.map((l) => l.text)).toEqual(["processing"]);
+    expect(doc.page(0).search("processing")).toHaveLength(1);
+    expect(changesOf(build(gapFull), build(doc), [])).toEqual([]);
+  }
 });

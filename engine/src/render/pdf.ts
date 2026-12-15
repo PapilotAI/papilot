@@ -380,9 +380,11 @@ function extract(
     rect: Rect;
     clipped: boolean;
     recovered: boolean;
+    dir: [number, number];
     run: Glyph[];
     shapes: (GlyphShape | null)[];
     layers: GlyphLayer[][];
+    origins: [number, number][][];
   }
   const rawPrepared: PreparedRun[] = [];
   let paintOrder = 0;
@@ -449,22 +451,31 @@ function extract(
           ]
         : [],
     );
+    const len = Math.hypot(m[0], m[1]) || 1,
+      fontSign = buffer(4, (p) => {
+        pdf.FPDFTextObj_GetFontSize(id, p);
+        return view(p).getFloat32(0, true) < 0 ? -1 : 1;
+      });
     rawPrepared.push({
       object,
       rect: [...rect],
       clipped: object.clipped,
       recovered: recovered.has(id),
+      dir: [(m[0] / len) * fontSign, (m[1] / len) * fontSign],
       run,
       shapes,
       layers,
+      origins: run.map((c) => [c.origin]),
     });
   }
+  const sameDir = (a: PreparedRun, b: PreparedRun) =>
+    a.dir[0] * b.dir[0] + a.dir[1] * b.dir[1] > 0.99;
   // Merge overlapping clipped/duplicate runs at the glyph-slot level before
   // line assembly in two passes: first reassemble exact same-origin splits
-  // (e.g. complementary clips) when all visible slots match, then merge
-  // displaced overprints whose visible ink overlaps by at least half. Each
-  // slot retains its raw paint-ordered layers and hashes them once in paint
-  // order after merging finishes.
+  // (identical runs or partial runs sharing at least one visible glyph), then
+  // merge displaced overprints whose visible ink overlaps by at least half.
+  // Each slot retains its raw paint-ordered layers and hashes them once in
+  // original PDF paint order after merging finishes.
   const mergeRuns = (items: PreparedRun[], sameOriginOnly: boolean) => {
     const out: PreparedRun[] = [];
     for (const cur of items) {
@@ -474,19 +485,22 @@ function extract(
         const prev = out[pi];
         if (
           (!cur.clipped && !prev.clipped && !cur.recovered) ||
-          !intersects(cur.rect, prev.rect)
+          !intersects(cur.rect, prev.rect) ||
+          !sameDir(cur, prev)
         )
           continue;
         const matches = new Int32Array(cur.run.length).fill(-1);
         let matchedVisible = false,
-          matchedAnchor = false,
           hasDisplacedTwin = false;
         const c0 = cur.run[0],
           p0 = prev.run[0],
-          dx0 = c0 && p0 ? Math.abs(c0.origin[0] - p0.origin[0]) : Infinity,
-          dy0 = c0 && p0 ? Math.abs(c0.origin[1] - p0.origin[1]) : Infinity,
+          dx0s = c0 && p0 ? c0.origin[0] - p0.origin[0] : Infinity,
+          dy0s = c0 && p0 ? c0.origin[1] - p0.origin[1] : Infinity,
+          dx0 = Math.abs(dx0s),
+          dy0 = Math.abs(dy0s),
           tol0 = c0 && p0 ? Math.max(0.55, Math.min(p0.size, c0.size) * 0.2) : 0,
-          sameOrigin = dx0 <= 0.01 && dy0 <= 0.01;
+          sameOrigin = dx0 <= 0.01 && dy0 <= 0.01,
+          slotTol = sameOrigin ? 0.05 : tol0;
         let visOverlap = sameOrigin;
         if (!visOverlap && !sameOriginOnly && dx0 <= tol0 && dy0 <= tol0) {
           const curVis = visibleRect(cur.run, cur.shapes),
@@ -505,22 +519,26 @@ function extract(
         if (
           cur.run.length === prev.run.length &&
           visOverlap &&
-          cur.run.every((c, j) => c.text === prev.run[j].text)
+          cur.run.every(
+            (c, j) =>
+              c.text === prev.run[j].text &&
+              Math.abs(c.origin[0] - prev.run[j].origin[0] - dx0s) <= slotTol &&
+              Math.abs(c.origin[1] - prev.run[j].origin[1] - dy0s) <= slotTol,
+          )
         ) {
-          for (let j = curFirst; j <= curLast; j++) {
-            if (!cur.shapes[j]) continue;
+          for (let j = 0; j < cur.run.length; j++) {
             matches[j] = j;
-            if (cur.run[j].text.trim()) matchedVisible = true;
+            if (j >= curFirst && j <= curLast && cur.shapes[j] && cur.run[j].text.trim())
+              matchedVisible = true;
           }
         } else {
           const used = new Set<number>();
           let baseDx: number | undefined,
             baseDy: number | undefined;
-          // In the same-origin pass, match all slots of `cur` (including
-          // clipped-out slots) so interior clipping gaps still anchor
-          // trailing insertions at the right index, while tracking whether
-          // any visible glyph of `cur` matched (`matchedVisible`) separately
-          // from clipped-out anchor matches (`matchedAnchor`).
+          // In the same-origin pass, match clipped-out slots solely to anchor
+          // interior gaps (e.g. `process` + `p..ing`), while requiring at least
+          // one visible glyph of `cur` to match (`matchedVisible`) so disjoint
+          // runs never pull trailing fragments ahead of intervening text.
           const startJ = sameOriginOnly ? 0 : curFirst,
             endJ = sameOriginOnly ? cur.run.length - 1 : curLast;
           for (let j = startJ; j <= endJ; j++) {
@@ -553,17 +571,11 @@ function extract(
                   baseDx = dx;
                   baseDy = dy;
                 }
-                if (c.text.trim()) {
-                  if (isVisibleSlot) matchedVisible = true;
-                  else matchedAnchor = true;
-                }
+                if (isVisibleSlot && c.text.trim()) matchedVisible = true;
                 break;
               }
             }
             if (sameOriginOnly && matches[j] < 0 && isVisibleSlot) {
-              // Defer to the displaced pass if `prev` holds a slightly shifted
-              // twin of this glyph (e.g. tracked `0.02 Tc` overprint), while
-              // still letting genuinely new same-origin glyphs extend `prev`.
               if (
                 prev.run.some((p, k) => {
                   if (used.has(k) || p.text !== c.text) return false;
@@ -576,89 +588,45 @@ function extract(
                 hasDisplacedTwin = true;
             }
           }
-        }
-        const pm = prev.object.matrix,
-          plen = Math.hypot(pm[0], pm[1]) || 1,
-          pux = pm[0] / plen,
-          puy = pm[1] / plen;
-        const originSpan = (item: PreparedRun): [number, number] | null => {
-          let lo = Infinity,
-            hi = -Infinity;
-          for (let i = 0; i < item.run.length; i++) {
-            if (!item.shapes[i] || !item.run[i].text.trim()) continue;
-            const v = pux * item.run[i].origin[0] + puy * item.run[i].origin[1];
-            if (v < lo) lo = v;
-            if (v > hi) hi = v;
-          }
-          return lo <= hi ? [lo, hi] : null;
-        };
-        const boxArea = (r: Rect) =>
-          r[2] > r[0] && r[3] > r[1] ? (r[2] - r[0]) * (r[3] - r[1]) : 0;
-        let allowMerge = matchedVisible;
-        if (
-          !allowMerge &&
-          sameOriginOnly &&
-          matchedAnchor &&
-          (cur.clipped || prev.clipped)
-        ) {
-          // Only allow disjoint clipped fragments to merge via clipped-out
-          // anchor glyphs when no intervening run on the same baseline stays
-          // within [edgeLo - 0.5, edgeHi + 0.5] with at least one glyph
-          // strictly inside (edgeLo + 0.5, edgeHi - 0.5). Exclude displaced
-          // overprints whose visible ink overlaps prev/cur by at least half
-          // (e.g. `-0.75 Tc (in)@31`), while keeping disjoint repeated letters
-          // (e.g. `i@102.7` in `waterskiing`) and combining-mark runs (`qu´`).
-          const pSpan = originSpan(prev),
-            cSpan = originSpan(cur),
-            pVis = visibleRect(prev.run, prev.shapes),
-            cVis = visibleRect(cur.run, cur.shapes),
-            refOrigin = prev.run[0]?.origin,
-            em = prev.run[0]?.size ?? 10;
-          let edgeLo = 0,
-            edgeHi = -1;
-          if (pSpan && cSpan) {
-            if (cSpan[0] > pSpan[1] + 1) {
-              edgeLo = pSpan[1];
-              edgeHi = cSpan[0];
-            } else if (pSpan[0] > cSpan[1] + 1) {
-              edgeLo = cSpan[1];
-              edgeHi = pSpan[0];
+          // For displaced partial merges, also link clipped-out slots at the
+          // matched offset so `prev.origins` records their slot origins.
+          if (
+            !sameOriginOnly &&
+            matchedVisible &&
+            baseDx !== undefined &&
+            baseDy !== undefined
+          ) {
+            for (let j = 0; j < cur.run.length; j++) {
+              if (matches[j] >= 0) continue;
+              const c = cur.run[j];
+              for (let k = 0; k < prev.run.length; k++) {
+                if (used.has(k) || prev.run[k].text !== c.text) continue;
+                if (
+                  Math.abs(c.origin[0] - prev.run[k].origin[0] - baseDx) < 0.05 &&
+                  Math.abs(c.origin[1] - prev.run[k].origin[1] - baseDy) < 0.05
+                ) {
+                  matches[j] = k;
+                  used.add(k);
+                  break;
+                }
+              }
             }
           }
-          const blocked =
-            edgeHi > edgeLo + 1 &&
-            refOrigin !== undefined &&
-            out.some((other) => {
-              if (other === prev) return false;
-              const oVis = visibleRect(other.run, other.shapes);
-              if (oVis) {
-                const oArea = boxArea(oVis),
-                  over =
-                    (pVis ? boxArea(intersect(oVis, pVis)) : 0) +
-                    (cVis ? boxArea(intersect(oVis, cVis)) : 0);
-                if (oArea > 0 && over >= oArea * 0.5) return false;
-              }
-              let total = 0,
-                bounded = 0,
-                strictlyInside = 0;
-              for (let i = 0; i < other.run.length; i++) {
-                if (!other.shapes[i] || !other.run[i].text.trim()) continue;
-                const g = other.run[i],
-                  o = g.origin;
-                const perp = Math.abs(
-                  -puy * (o[0] - refOrigin[0]) + pux * (o[1] - refOrigin[1]),
-                );
-                if (perp > Math.max(em, g.size) * 0.55) continue;
-                total++;
-                const v = pux * o[0] + puy * o[1];
-                if (v >= edgeLo - 0.5 && v <= edgeHi + 0.5) bounded++;
-                if (v >= edgeLo + 0.5 && v <= edgeHi - 0.5) strictlyInside++;
-              }
-              return total > 0 && bounded === total && strictlyInside > 0;
-            });
-          allowMerge = !blocked;
         }
-        if (!allowMerge || (sameOriginOnly && hasDisplacedTwin)) continue;
+        if (!matchedVisible || (sameOriginOnly && hasDisplacedTwin)) continue;
+        for (let j = 0; j < cur.run.length; j++) {
+          const k = matches[j];
+          if (k < 0) continue;
+          const co = cur.run[j].origin;
+          if (
+            !prev.origins[k].some(
+              (o) =>
+                Math.abs(o[0] - co[0]) <= 0.01 &&
+                Math.abs(o[1] - co[1]) <= 0.01,
+            )
+          )
+            prev.origins[k].push(co);
+        }
         for (let j = curFirst; j <= curLast; j++) {
           const k = matches[j],
             shape = cur.shapes[j],
@@ -668,6 +636,7 @@ function extract(
             c = cur.run[j],
             p = prev.run[k];
           if (!prevShape || !prev.layers[k].length) {
+            prev.run[k] = c;
             prev.shapes[k] = shape;
             prev.layers[k] = [...curLayers];
           } else {
@@ -686,24 +655,23 @@ function extract(
             prev.layers[k].push(...curLayers);
           }
         }
-        // Anchor unmatched visible glyphs using `cur.run`'s own logical
-        // reading order (plus origin-aligned invisible slots such as `X` in
-        // `procesXing`), independent of font size sign, horizontal scaling
-        // (`Tz`), negative character spacing (`Tc`), or combining accents.
+        // Anchor unmatched visible glyphs using `cur.run`'s logical order plus
+        // origin-aligned clipped slots (e.g. `X` in `procesXing`).
         const anchors = Int32Array.from(matches);
-        for (let j = 0; j < cur.run.length; j++) {
-          if (anchors[j] >= 0) continue;
-          const isVis = j >= curFirst && j <= curLast && !!cur.shapes[j];
-          if (isVis) continue;
-          const c = cur.run[j];
-          for (let k = 0; k < prev.run.length; k++) {
-            const p = prev.run[k];
-            if (
-              Math.abs(p.origin[0] - c.origin[0]) <= 0.01 &&
-              Math.abs(p.origin[1] - c.origin[1]) <= 0.01
-            ) {
-              anchors[j] = k;
-              break;
+        if (sameOriginOnly) {
+          for (let j = 0; j < cur.run.length; j++) {
+            if (anchors[j] >= 0) continue;
+            if (j >= curFirst && j <= curLast && cur.shapes[j]) continue;
+            const c = cur.run[j];
+            for (let k = 0; k < prev.run.length; k++) {
+              const p = prev.run[k];
+              if (
+                Math.abs(p.origin[0] - c.origin[0]) <= 0.01 &&
+                Math.abs(p.origin[1] - c.origin[1]) <= 0.01
+              ) {
+                anchors[j] = k;
+                break;
+              }
             }
           }
         }
@@ -720,6 +688,26 @@ function extract(
             for (let j1 = j - 1; j1 >= 0; j1--) {
               if (anchors[j1] >= 0) {
                 at = anchors[j1] + 1;
+                const [dux, duy] = prev.dir,
+                  prevPos =
+                    dux * prev.run[anchors[j1]].origin[0] +
+                    duy * prev.run[anchors[j1]].origin[1],
+                  curPos =
+                    dux * cur.run[j].origin[0] + duy * cur.run[j].origin[1];
+                while (at < prev.run.length) {
+                  let anchoredLater = false;
+                  for (let j2 = j + 1; j2 < cur.run.length; j2++) {
+                    if (anchors[j2] === at) {
+                      anchoredLater = true;
+                      break;
+                    }
+                  }
+                  if (anchoredLater) break;
+                  const atPos =
+                    dux * prev.run[at].origin[0] + duy * prev.run[at].origin[1];
+                  if (atPos > prevPos + 0.01 && atPos < curPos - 0.01) at++;
+                  else break;
+                }
                 break;
               }
             }
@@ -728,6 +716,7 @@ function extract(
           prev.run.splice(at, 0, cur.run[j]);
           prev.shapes.splice(at, 0, cur.shapes[j]);
           prev.layers.splice(at, 0, cur.layers[j]);
+          prev.origins.splice(at, 0, cur.origins[j]);
           for (let m = 0; m < anchors.length; m++)
             if (anchors[m] >= at) anchors[m]++;
           anchors[j] = at;
@@ -742,18 +731,101 @@ function extract(
     }
     return out;
   };
-  const prepared = mergeRuns(mergeRuns(rawPrepared, true), false);
+  let prepared = mergeRuns(mergeRuns(rawPrepared, true), false);
+  // Fold any remaining fragment whose visible glyphs all land on exact
+  // already-visible slot origins of another run (e.g. `0..31.8 (i)` whose
+  // complement `31.8..250 (input)` merged into `(input)@31` or `(input)@30`).
+  const visCount = (item: PreparedRun) => {
+    const [lo, hi] = visibleSpan(item.run, item.shapes, item.clipped);
+    let n = 0;
+    for (let i = lo; i <= hi; i++)
+      if (item.shapes[i] && item.run[i].text.trim()) n++;
+    return n;
+  };
+  const absorbed = new Set<PreparedRun>();
+  for (let ci = 0; ci < prepared.length; ci++) {
+    const cur = prepared[ci];
+    if (absorbed.has(cur)) continue;
+    const [curFirst, curLast] = visibleSpan(cur.run, cur.shapes, cur.clipped),
+      curVis = visCount(cur);
+    if (!curVis) continue;
+    for (let ti = 0; ti < prepared.length; ti++) {
+      const target = prepared[ti];
+      if (target === cur || absorbed.has(target) || !sameDir(cur, target))
+        continue;
+      if (ti > ci && visCount(target) <= curVis) continue;
+      const matches = new Int32Array(cur.run.length).fill(-1);
+      const used = new Set<number>();
+      let allMatched = true;
+      for (let j = curFirst; j <= curLast; j++) {
+        if (!cur.shapes[j]) continue;
+        const c = cur.run[j];
+        for (let k = 0; k < target.run.length; k++) {
+          if (
+            used.has(k) ||
+            !target.shapes[k] ||
+            target.run[k].text !== c.text ||
+            Math.abs(target.run[k].size - c.size) >
+              Math.max(0.5, Math.min(target.run[k].size, c.size) * 0.2)
+          )
+            continue;
+          if (
+            target.origins[k].some(
+              (o) =>
+                Math.abs(o[0] - c.origin[0]) <= 0.01 &&
+                Math.abs(o[1] - c.origin[1]) <= 0.01,
+            )
+          ) {
+            matches[j] = k;
+            used.add(k);
+            break;
+          }
+        }
+        if (matches[j] < 0) {
+          allMatched = false;
+          break;
+        }
+      }
+      if (!allMatched) continue;
+      for (let j = curFirst; j <= curLast; j++) {
+        const k = matches[j],
+          shape = cur.shapes[j],
+          curLayers = cur.layers[j];
+        if (k < 0 || !shape || !curLayers.length) continue;
+        const prevShape = target.shapes[k],
+          c = cur.run[j],
+          p = target.run[k];
+        if (!prevShape || !target.layers[k].length) {
+          target.run[k] = c;
+          target.shapes[k] = shape;
+          target.layers[k] = [...curLayers];
+        } else {
+          target.run[k] = {
+            ...p,
+            rect: union(p.rect, c.rect),
+            ink: union(p.ink, c.ink),
+          };
+          target.shapes[k] = {
+            appearance: prevShape.appearance,
+            bbox:
+              prevShape.bbox && shape.bbox
+                ? union(prevShape.bbox, shape.bbox)
+                : (prevShape.bbox ?? shape.bbox),
+          };
+          target.layers[k].push(...curLayers);
+        }
+      }
+      target.rect = union(target.rect, cur.rect);
+      absorbed.add(cur);
+      break;
+    }
+  }
+  if (absorbed.size) prepared = prepared.filter((r) => !absorbed.has(r));
   let previous: Glyph | undefined;
   for (const item of prepared) {
-    const { object, run, shapes, layers, clipped } = item;
+    const { object, run, shapes, layers, clipped, dir } = item;
     const { matrix: m } = object;
-    const len = Math.hypot(m[0], m[1]) || 1,
-      fontSign = buffer(4, (p) => {
-        pdf.FPDFTextObj_GetFontSize(object.id, p);
-        return view(p).getFloat32(0, true) < 0 ? -1 : 1;
-      }),
-      ux = (m[0] / len) * fontSign,
-      uy = (m[1] / len) * fontSign,
+    const [ux, uy] = dir,
       oblique = Math.abs(ux) > 1e-3 && Math.abs(uy) > 1e-3,
       along = Math.abs(m[0]) >= Math.abs(m[1]) ? 0 : 1;
     const [firstVisible, lastVisible] = visibleSpan(run, shapes, clipped);
@@ -773,7 +845,7 @@ function extract(
           ? 0
           : oblique
             ? step
-            : m[along] * fontSign < 0
+            : dir[along] < 0
               ? last.rect[along] - c.rect[along + 2]
               : c.rect[along] - last.rect[along + 2],
         em = Math.max(last?.size ?? 0, c.size);
