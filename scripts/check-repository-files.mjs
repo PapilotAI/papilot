@@ -98,10 +98,10 @@ try {
   await expect(page.locator('.manuscript .pdf-view .textLayer span', { hasText: 'Pelicans' }).first()).toBeVisible({ timeout: 60000 });
   const places = () => page.evaluate(() => Object.keys(JSON.parse(localStorage.getItem('papilot:places') || '{}')).filter(key => key.startsWith('pdf:')));
   await expect.poll(places).toEqual(['pdf:paper:thesis/main.tex']);
-  // The Manuscript row names the compiled document and opens the file menu.
-  const menu = page.locator('.manuscript-row').getByRole('button', { name: /^Files/ }), files = page.getByRole('list', { name: 'Repository files' });
+  // The sidebar header exposes the repository files trigger naming the compiled document.
+  const menu = page.locator('.sidebar').getByRole('button', { name: /^Files/ }), files = page.getByRole('list', { name: 'Repository files' });
   const row = name => files.locator('.repo-row.file', { has: page.getByRole('button', { name, exact: true }) });
-  await expect(menu).toHaveText('main.tex');
+  await expect(menu).toHaveAttribute('aria-label', 'Files · main.tex');
   await expect(files).toBeHidden();
   assert.equal(reads, 0, 'restoring a task or manuscript must not enumerate the repository');
   await menu.focus();
@@ -198,7 +198,7 @@ try {
   await expect(word('reviewers')).toBeVisible({ timeout: 60000 });
   await expect(word('Pelicans')).toHaveCount(0);
   await expect(files).toBeHidden();
-  await expect(menu).toHaveText('response.tex');
+  await expect(menu).toHaveAttribute('aria-label', 'Files · response.tex');
   await menu.click();
   await expect(row('response.tex').getByRole('img', { name: 'Compiled document' })).toBeVisible();
   const settings = JSON.parse(fs.readFileSync(path.join(root, '.git/papilot/settings.json'), 'utf8'));
@@ -228,7 +228,7 @@ try {
   // Back to the thesis: its PDF, from the cache, and its note.
   await files.getByRole('button', { name: 'Compile main.tex' }).click();
   await expect(word('Pelicans')).toBeVisible({ timeout: 60000 });
-  await expect(menu).toHaveText('main.tex');
+  await expect(menu).toHaveAttribute('aria-label', 'Files · main.tex');
   assert.deepEqual((await api('/projects/paper/manuscript')).annotations.map(note => note.comment), ['Thesis note']);
   assert.equal(engine.projectOf(letterTask).main, 'letter/response.tex');
   assert.ok(workspace.paperBuild(store.task('older')), 'the older task reads the thesis PDF again');
@@ -338,7 +338,7 @@ try {
   await page.route(noteRoute, route => route.fulfill({ status: 400, json: { error: 'The note could not be saved.' } }));
   await compileFromKeyboard('response.tex');
   await expect(notes.getByRole('alert')).toHaveText('The note could not be saved.');
-  await expect(menu).toHaveText('main.tex');
+  await expect(menu).toHaveAttribute('aria-label', 'Files · main.tex');
   await expect(edit).toHaveValue('Retained after a failed save');
   assert.equal((await api('/projects/paper/manuscript')).build.document, 'thesis/main.tex');
   await shot('document-switch-save-failed');
@@ -385,7 +385,7 @@ try {
   await compileFromKeyboard('response.tex');
   await expect(compose.getByRole('alert')).toHaveText('The note could not be saved.');
   await expect(compose.getByRole('textbox')).toHaveValue('New floating note retained on failure');
-  await expect(menu).toHaveText('main.tex');
+  await expect(menu).toHaveAttribute('aria-label', 'Files · main.tex');
   await shot('floating-note-save-failed');
   await page.unroute(createRoute);
   await compileFromKeyboard('response.tex');

@@ -52,9 +52,17 @@ try {
   releaseInitialState();
   const switcher = page.getByRole('button', { name: 'Document: Alpha paper', exact: true });
   await switcher.waitFor();
+  assert.equal(await switcher.getAttribute('title'), null, 'Document switcher omits redundant native tooltip');
+  const headerBorders = await page.locator('.sidebar').evaluate(sidebar => ({
+    header: getComputedStyle(sidebar.querySelector('.sidebar-header')).borderBottomWidth,
+    actions: getComputedStyle(sidebar.querySelector('.sidebar-actions')).borderBottomWidth,
+  }));
+  assert.deepEqual(headerBorders, { header: '0px', actions: '0px' }, 'Sidebar sections separate by spacing rather than horizontal rules');
   await checkSearchSpacing(page);
   async function edit(name) { await switcher.click(); await page.getByRole('menuitem', { name: `Edit ${name}`, exact: true }).click(); }
   await switcher.click(); await page.getByRole('menuitemradio', { name: 'Beta paper', exact: true }).waitFor();
+  const menuBox = await page.locator('.paper-menu').boundingBox();
+  assert.ok(menuBox && menuBox.width >= 260, `Paper menu keeps its full width despite compact trigger: ${JSON.stringify(menuBox)}`);
   assert.equal(await page.locator('.paper-menu [aria-haspopup="menu"]').count(), 0, 'Document edits have no submenu');
   await page.locator('.paper-menu').screenshot({ path: 'test-results/paper-menu.png', animations: 'disabled' });
   const betaEdit = page.getByRole('menuitem', { name: 'Edit Beta paper', exact: true });
