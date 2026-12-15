@@ -78,6 +78,8 @@ button:disabled{opacity:.5;cursor:default}
 .primary{background:var(--accent);border-color:var(--accent);color:#fff;font-weight:550;padding:9px 16px;white-space:nowrap}
 .primary:hover:not(:disabled){background:var(--accent-hover);border-color:var(--accent-hover)}
 #status{font-size:12px;line-height:1.55;white-space:pre-wrap;overflow-wrap:anywhere;margin:12px 0;color:var(--text-2)}
+.check-actions{display:flex;align-items:center;gap:10px;flex-wrap:wrap;justify-content:flex-end}
+.primary-link{font-weight:500}
 #status:empty{display:none}
 #status.error{color:var(--danger);background:var(--danger-soft);border-radius:7px;padding:10px 12px}
 footer{position:sticky;bottom:0;background:var(--canvas);border-top:1px solid var(--line);display:flex;align-items:center;justify-content:space-between;gap:16px;padding:16px 0 20px;margin-top:16px}

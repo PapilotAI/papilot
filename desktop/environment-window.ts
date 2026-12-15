@@ -1,12 +1,14 @@
-import { BrowserWindow, clipboard, ipcMain, shell, type IpcMainInvokeEvent } from 'electron';
+import { BrowserWindow, clipboard, ipcMain, net, shell, type IpcMainInvokeEvent } from 'electron';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { distributions, prepareWsl, validEnvironment, type Environment } from './wsl.js';
+import { createElectronFetch } from './desktop-update.js';
+import { installManagedGit } from './git-assets.mjs';
 
 import { inspectEnvironment, setupLinks, type SetupLink } from './environment-check.js';
 
 let opened: BrowserWindow | undefined;
-export function chooseEnvironment(options: { parent?: BrowserWindow; current: Environment | null; assets: string; root: string; error?: string; apply: (value: Environment) => Promise<void> }) {
+export function chooseEnvironment(options: { parent?: BrowserWindow; current: Environment | null; assets: string; root: string; data: string; error?: string; apply: (value: Environment) => Promise<void> }) {
   if (opened) { opened.focus(); return; }
   const file = fileURLToPath(new URL('./environment.html', import.meta.url));
   const page = new BrowserWindow({ title: 'Papilot · Environment', width: 820, height: 850, minWidth: 660, minHeight: 640,
@@ -26,14 +28,37 @@ export function chooseEnvironment(options: { parent?: BrowserWindow; current: En
     },
     inspect: async (_event, value: Environment) => {
       if (preparing || !validEnvironment(value)) throw new Error('Choose an environment after setup finishes.');
-      return inspectEnvironment(value, options.assets, options.root);
+      return inspectEnvironment(value, options.assets, options.root, options.data);
+    },
+    installGit: async () => {
+      if (preparing) throw new Error('Setup is already running.');
+      preparing = true;
+      preparation = new AbortController();
+      try {
+        let lastSent = 0;
+        await installManagedGit({
+          dataDir: options.data,
+          fetcher: createElectronFetch(requestOptions => net.request(requestOptions)),
+          signal: preparation.signal,
+          onPhase: phase => {
+            if (!page.isDestroyed()) page.webContents.send('papilot:environment:progress', `git:${phase}\n`);
+          },
+          onProgress: (downloaded, total) => {
+            const now = Date.now();
+            if (now - lastSent < 150 && downloaded !== total) return;
+            lastSent = now;
+            if (!page.isDestroyed()) page.webContents.send('papilot:environment:progress', `git:progress:${downloaded}:${total}\n`);
+          },
+        });
+        return true;
+      } finally { preparing = false; preparation = undefined; }
     },
     prepare: async (_event, distribution: string) => {
       if (preparing || typeof distribution !== 'string') throw new Error('Setup is already running.');
       preparing = true;
       preparation = new AbortController();
       try {
-        const report = await inspectEnvironment({ kind: 'wsl', distribution }, options.assets, options.root);
+        const report = await inspectEnvironment({ kind: 'wsl', distribution }, options.assets, options.root, options.data);
         if (!report.canPrepare) throw new Error('Install Linux Node.js 22.22+ and npm, then check again.');
         await prepareWsl(distribution, options.assets, text => { if (!page.isDestroyed()) page.webContents.send('papilot:environment:progress', text); }, preparation.signal); return true; }
       finally { preparing = false; preparation = undefined; }

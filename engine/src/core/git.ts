@@ -13,21 +13,24 @@ const IDENTITY = {
   GIT_COMMITTER_EMAIL: "papilot@localhost",
 };
 export class GitError extends Error {}
-let binary: string | undefined;
+let cachedBinary: { pathEnv: string; execPath: string; value: string } | undefined;
 export function gitBinary() {
-  if (binary) return binary;
-  binary = which("git") ?? "git";
+  const pathEnv = process.env.PATH ?? process.env.Path ?? "";
+  const execPath = process.env.GIT_EXEC_PATH ?? "";
+  if (cachedBinary && cachedBinary.pathEnv === pathEnv && cachedBinary.execPath === execPath) return cachedBinary.value;
+  let resolved = which("git") ?? "git";
   try {
     const candidate = path.join(
-      run(binary, ["--exec-path"]).stdout.toString().trim(),
+      run(resolved, ["--exec-path"]).stdout.toString().trim(),
       process.platform === "win32" ? "git.exe" : "git",
     );
     fs.accessSync(candidate, fs.constants.X_OK);
-    binary = candidate;
+    resolved = candidate;
   } catch {
     /* The PATH executable remains usable. */
   }
-  return binary;
+  cachedBinary = { pathEnv, execPath, value: resolved };
+  return resolved;
 }
 // A repository's Git directory, looked up once: every build and connection
 // asks for it, and each lookup would run Git. It is looked up again if the

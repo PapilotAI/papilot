@@ -165,7 +165,7 @@ else {
   void app.whenReady().then(async () => {
     const data = app.getPath('userData'), log = path.join(app.getPath('logs'), 'backend.log');
     const wslAssets = app.isPackaged ? path.join(process.resourcesPath, 'wsl') : path.resolve(fileURLToPath(new URL('../wsl', import.meta.url)));
-    const openEnvironment = (error?: string) => chooseEnvironment({ parent: window || undefined, current: readEnvironment(data), assets: wslAssets, root: app.isPackaged ? path.join(process.resourcesPath, 'server') : path.resolve(fileURLToPath(new URL('../..', import.meta.url))), error,
+    const openEnvironment = (error?: string) => chooseEnvironment({ parent: window || undefined, current: readEnvironment(data), assets: wslAssets, root: app.isPackaged ? path.join(process.resourcesPath, 'server') : path.resolve(fileURLToPath(new URL('../..', import.meta.url))), data, error,
       apply: async value => {
         if (backend && !await backend.idle()) throw new Error('Finish or stop running tasks and builds before switching environments.');
         saveEnvironment(data, value);

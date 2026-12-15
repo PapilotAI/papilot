@@ -55,14 +55,37 @@ function showChecks() {
     const title = document.createElement('div'); title.className = 'check-title'; title.textContent = labels[check.id];
     const detail = document.createElement('div'); detail.className = 'check-detail';
     detail.textContent = !report ? checking || discovering ? text('Checking…', '正在检测…') : text('Not checked. Try checking again.', '尚未完成检测，请重试。') : check.ready
-      ? check.detail || text('Tools found', '已检测到所需工具')
+      ? check.detail === 'managed' ? text('Lightweight Git installed for Papilot', '已为 Papilot 安装轻量 Git') : check.detail || text('Tools found', '已检测到所需工具')
       : guidance[check.id] + (check.id === 'tex' && check.detail ? text(' Missing: ', ' 缺少：') + check.detail : '');
     content.append(title, detail); row.append(symbol, content);
     if (report && !check.ready) {
+      const actions = document.createElement('div'); actions.className = 'check-actions';
+      if (check.id === 'git' && !linux && report.canDownloadGit && typeof api.installGit === 'function') {
+        const download = document.createElement('button'); download.type = 'button'; download.className = 'text-button primary-link';
+        download.disabled = preparing || opening;
+        download.textContent = preparing ? text('Downloading…', '正在下载…') : text('Download lightweight Git', '下载轻量 Git');
+        download.onclick = async () => {
+          if (preparing) return;
+          preparing = true; render(); showChecks();
+          status(text('Downloading lightweight Git…', '正在下载轻量 Git…'));
+          try {
+            await api.installGit();
+            status();
+            preparing = false;
+            await check();
+          } catch (error) {
+            preparing = false;
+            status(error.message || text('Could not download Git.', '无法下载 Git。'), true);
+            showChecks(); render();
+          }
+        };
+        actions.append(download);
+      }
       const button = document.createElement('button'); button.type = 'button'; button.className = 'text-button';
       button.textContent = text('Install guide ↗', '安装指南 ↗'); button.setAttribute('aria-label', text('Install ', '安装 ') + labels[check.id]);
       button.onclick = () => openHelp(check.id === 'node' ? 'node' : check.id === 'git' ? linux ? 'gitLinux' : 'gitWindows' : linux ? 'texLinux' : 'texWindows');
-      row.append(button);
+      actions.append(button);
+      row.append(actions);
     } else { const state = document.createElement('span'); state.className = 'check-state'; state.textContent = report ? text('Ready', '就绪') : ''; row.append(state); }
     $('checks').append(row);
   }
@@ -114,7 +137,23 @@ $('refresh').onclick = () => refresh();
 $('help').onclick = () => openHelp('wsl');
 $('copy-install').onclick = async () => { try { await api.copyInstall(); $('copy-install').textContent = text('Copied', '已复制'); } catch (error) { status(error.message, true); } };
 $('cancel').onclick = async () => { try { await api.cancel(); } catch (error) { status(error.message, true); } };
-api.onProgress(chunk => { $('log').textContent = ($('log').textContent + chunk).slice(-12000); $('log').scrollTop = $('log').scrollHeight; });
+api.onProgress(chunk => {
+  if (chunk.startsWith('git:')) {
+    const line = chunk.trim();
+    if (line === 'git:extracting') status(text('Extracting lightweight Git…', '正在解压轻量 Git…'));
+    else if (line === 'git:verifying') status(text('Verifying lightweight Git…', '正在验证轻量 Git…'));
+    else if (line.startsWith('git:progress:')) {
+      const [, , downloadedRaw, totalRaw] = line.split(':');
+      const downloaded = Number(downloadedRaw) || 0, total = Number(totalRaw) || 0;
+      const mb = value => `${(value / (1024 * 1024)).toFixed(1)} MB`;
+      status(total > 0
+        ? text(`Downloading lightweight Git… ${mb(downloaded)} / ${mb(total)} (${Math.min(100, Math.round(downloaded / total * 100))}%)`, `正在下载轻量 Git… ${mb(downloaded)} / ${mb(total)}（${Math.min(100, Math.round(downloaded / total * 100))}%）`)
+        : text(`Downloading lightweight Git… ${mb(downloaded)}`, `正在下载轻量 Git… ${mb(downloaded)}`));
+    }
+    return;
+  }
+  $('log').textContent = ($('log').textContent + chunk).slice(-12000); $('log').scrollTop = $('log').scrollHeight;
+});
 $('prepare').onclick = async () => {
   preparing = true; $('output').hidden = false; $('output').open = false; $('log').textContent = ''; render();
   status(text('Preparing Papilot in Linux. The first download may take a few minutes.', '正在 Linux 中准备 Papilot，首次下载可能需要几分钟。'));

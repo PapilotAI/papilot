@@ -6,6 +6,7 @@ Notable changes to Papilot, newest first. The format follows [Keep a Changelog](
 
 ### Added
 
+- Download a verified **Lightweight Git** fallback (`dugite-native`) on demand from **Settings → Git** (or the Windows desktop environment chooser) when system Git is missing, with live download progress, cancellation, CDN mirror fallback, live switching between System Git and Lightweight Git without restarting, and one-click removal.
 - The [online demo](https://papilot.ai/demo/) now compiles LaTeX in your browser. Edit the example source, jump between the PDF and source, and inspect errors and the raw build log.
 
 ### Changed

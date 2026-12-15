@@ -838,7 +838,7 @@
     "model": "gemini-4-argon-medium"
   },
   "Cancel": {
-    "revision": "7b219c242f638b42562fb521ac7b70db4bfd928a9e5d7e36a28eae02d9073af1",
+    "revision": "d6fdd0d5fe72a59db6cd8c2eab391f16866bb9e0f94f08dee5fbe84460ead972",
     "textHash": "fc965dadc98c1da59e4891362680ab2bec960b79ef4004a5c2ab84b6fef4af59",
     "model": "Gemini 4 Carbon (Medium)"
   },
@@ -7588,7 +7588,7 @@
     "model": "gemini-4-argon-medium"
   },
   "Version history": {
-    "revision": "6794724c0b2b4d8c0ff87320140098d2dc800ec8470f7a6bca3e6471cc50f7bd",
+    "revision": "d6527b5dea424989535e57a4a991bd96595c9e910b2a132f978e5bdb255497ce",
     "textHash": "cfdc1e1ac0712ce9838b6f0b827caf2e7f45426493edbb3a2e281e79d6add4ac",
     "model": "gemini-4-argon-medium"
   },
