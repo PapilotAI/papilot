@@ -428,38 +428,67 @@ function extract(
     for (let pi = prepared.length - 1; pi >= 0; pi--) {
       const prev = prepared[pi];
       if (
-        (!cur.clipped &&
-          !prev.clipped &&
-          !recovered.has(cur.object.id) &&
-          !recovered.has(prev.object.id)) ||
+        (!cur.clipped && !prev.clipped && !recovered.has(cur.object.id)) ||
         !intersects(cur.rect, prev.rect)
       )
         continue;
       const matches = new Int32Array(cur.run.length).fill(-1);
-      const used = new Set<number>();
       let matchedVisible = false;
-      for (let j = curFirst; j <= curLast; j++) {
-        if (!cur.shapes[j]) continue;
-        const c = cur.run[j];
-        for (let k = 0; k < prev.run.length; k++) {
-          if (used.has(k)) continue;
-          const p = prev.run[k],
-            odx = Math.abs(p.origin[0] - c.origin[0]),
-            ody = Math.abs(p.origin[1] - c.origin[1]),
-            tol = Math.max(0.55, Math.min(p.size, c.size) * 0.1),
-            minW = Math.min(p.rect[2] - p.rect[0], c.rect[2] - c.rect[0]),
-            minH = Math.min(p.rect[3] - p.rect[1], c.rect[3] - c.rect[1]);
-          if (
-            p.text === c.text &&
-            odx <= tol &&
-            ody <= tol &&
-            (odx <= 0.01 || odx < minW * 0.5) &&
-            (ody <= 0.01 || ody < minH * 0.5)
-          ) {
-            matches[j] = k;
-            used.add(k);
-            if (c.text.trim()) matchedVisible = true;
-            break;
+      // When both runs carry the exact same character sequence and overlap by
+      // at least half the run area (matching findOverprintOwner), pair slots
+      // 1-to-1 atomically so floating-point origin differences cannot straddle
+      // a per-glyph tolerance boundary mid-word.
+      const hit = intersect(cur.rect, prev.rect),
+        curArea = (cur.rect[2] - cur.rect[0]) * (cur.rect[3] - cur.rect[1]),
+        prevArea = (prev.rect[2] - prev.rect[0]) * (prev.rect[3] - prev.rect[1]),
+        hitArea =
+          hit[2] > hit[0] && hit[3] > hit[1]
+            ? (hit[2] - hit[0]) * (hit[3] - hit[1])
+            : 0;
+      if (
+        cur.run.length === prev.run.length &&
+        hitArea >= Math.min(curArea, prevArea) * 0.5 &&
+        cur.run.every((c, j) => c.text === prev.run[j].text)
+      ) {
+        for (let j = curFirst; j <= curLast; j++) {
+          if (!cur.shapes[j]) continue;
+          matches[j] = j;
+          if (cur.run[j].text.trim()) matchedVisible = true;
+        }
+      } else {
+        const used = new Set<number>();
+        let baseDx: number | undefined,
+          baseDy: number | undefined;
+        for (let j = curFirst; j <= curLast; j++) {
+          if (!cur.shapes[j]) continue;
+          const c = cur.run[j];
+          for (let k = 0; k < prev.run.length; k++) {
+            if (used.has(k)) continue;
+            const p = prev.run[k],
+              dx = c.origin[0] - p.origin[0],
+              dy = c.origin[1] - p.origin[1],
+              odx = Math.abs(dx),
+              ody = Math.abs(dy),
+              tol = Math.max(0.55, Math.min(p.size, c.size) * 0.1),
+              minW = Math.min(p.rect[2] - p.rect[0], c.rect[2] - c.rect[0]),
+              minH = Math.min(p.rect[3] - p.rect[1], c.rect[3] - c.rect[1]),
+              within =
+                baseDx !== undefined && baseDy !== undefined
+                  ? Math.abs(dx - baseDx) < 0.05 && Math.abs(dy - baseDy) < 0.05
+                  : odx <= tol &&
+                    ody <= tol &&
+                    (odx <= 0.01 || odx < minW * 0.5) &&
+                    (ody <= 0.01 || ody < minH * 0.5);
+            if (p.text === c.text && within) {
+              matches[j] = k;
+              used.add(k);
+              if (baseDx === undefined) {
+                baseDx = dx;
+                baseDy = dy;
+              }
+              if (c.text.trim()) matchedVisible = true;
+              break;
+            }
           }
         }
       }
@@ -480,8 +509,8 @@ function extract(
           prev.shapes[k] = shape;
           prev.appearances[k] = app;
         } else {
-          const dx = Math.round((c.origin[0] - p.origin[0]) * 100 + 1e-4) / 100,
-            dy = Math.round((c.origin[1] - p.origin[1]) * 100 + 1e-4) / 100;
+          const dx = Math.round((c.origin[0] - p.origin[0]) * 100 + 1e-3) / 100,
+            dy = Math.round((c.origin[1] - p.origin[1]) * 100 + 1e-3) / 100;
           prev.run[k] = {
             ...p,
             rect: union(p.rect, c.rect),
@@ -1052,6 +1081,15 @@ export class PdfPage {
       return { width, height, channels, stride, pixels };
     } finally {
       pdf.FPDFBitmap_Destroy(bitmap);
+    }
+  }
+  textRaster(clip: Rect = this.bounds, scale = 2, origin = true): Raster {
+    const hidden = this.objects.filter((o) => o.type !== TEXT);
+    for (const o of hidden) pdf.FPDFPageObj_SetIsActive(o.id, false);
+    try {
+      return this.raster(clip, scale, false, origin, false, false);
+    } finally {
+      for (const o of hidden) pdf.FPDFPageObj_SetIsActive(o.id, true);
     }
   }
   png(clip: Rect = this.bounds, scale = 3) {

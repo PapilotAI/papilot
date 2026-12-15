@@ -1525,4 +1525,61 @@ it("keeps merged clipped appearances bounded, distinguishes clip height, preserv
   expect(boldClipped.page(0).lines.map((l) => l.text)).toEqual(["HELLO"]);
   expect(boldClipped.page(0).search("HELLO")).toHaveLength(1);
   expect(changesOf(build(boldPlain), build(boldClipped), [])).toEqual([]);
+
+  // Round 16 #1: exact origin-relative clip geometry distinguishes 0.8pt even-odd
+  // cutout bands and 0.04pt height changes (70.48 vs 70.52).
+  const eoBase = pdf(
+      "q 40 80 130 120 re W* n BT /F 200 Tf 30 80 Td (H) Tj ET Q",
+    ),
+    eoCut = pdf(
+      "q 40 80 130 120 re 45 149.6 110 0.8 re W* n BT /F 200 Tf 30 80 Td (H) Tj ET Q",
+    );
+  expect(changesOf(build(eoBase), build(eoCut), []).length).toBeGreaterThan(0);
+  const h7048 = pdf(
+      "q 40 80 130 70.48 re W n BT /F 200 Tf 30 80 Td (H) Tj ET Q",
+    ),
+    h7052 = pdf("q 40 80 130 70.52 re W n BT /F 200 Tf 30 80 Td (H) Tj ET Q");
+  expect(changesOf(build(h7048), build(h7052), []).length).toBeGreaterThan(0);
+
+  // Round 16 #2: stationary nearby rule must not break shownBy reflow attribution.
+  const rule = "0 195 65 1 re f\n",
+    ruleOld = build(
+      pdf(
+        rule +
+          "BT /F 36 Tf 30 200 Td (HELLO) Tj ET\n" +
+          "q 0 0 80 300 re W n BT /F 36 Tf 30.255 200 Td (HELLO) Tj ET Q",
+      ),
+    ),
+    ruleRed = build(
+      pdf(
+        rule +
+          "BT /F 36 Tf 30 200 Td (HELLO) Tj ET\n" +
+          "q 0 0 80 300 re W n 1 0 0 rg BT /F 36 Tf 30.255 200 Td (HELLO) Tj ET Q",
+      ),
+    ),
+    ruleMoved = build(
+      pdf(
+        rule +
+          "BT /F 36 Tf 30.6 200 Td (HELLO) Tj ET\n" +
+          "q 0.6 0 80 300 re W n 1 0 0 rg BT /F 36 Tf 30.855 200 Td (HELLO) Tj ET Q",
+      ),
+    ),
+    ruleEffects = changesOf(ruleOld, ruleMoved, []).map((c) => c.effect);
+  expect(ruleEffects.length).toBeGreaterThan(0);
+  expect(shownBy(ruleOld, ruleRed, ruleEffects, ruleMoved)).toEqual(
+    ruleEffects.map(() => true),
+  );
+
+  // Round 16 #3: whole-run matching prevents mid-word splits at tolerance boundaries.
+  const smallPlain = pdf(
+      "BT /F 9 Tf 30 200 Td (HELLO) Tj ET\nBT /F 9 Tf 30.9 200 Td (HELLO) Tj ET",
+    ),
+    smallClipped = pdf(
+      "q 0 0 20 300 re W n BT /F 9 Tf 30 200 Td (HELLO) Tj ET Q\n" +
+        "BT /F 9 Tf 30 200 Td (HELLO) Tj ET\n" +
+        "BT /F 9 Tf 30.9 200 Td (HELLO) Tj ET",
+    );
+  expect(smallClipped.page(0).lines.map((l) => l.text)).toEqual(["HELLO"]);
+  expect(smallClipped.page(0).search("HELLO")).toHaveLength(1);
+  expect(changesOf(build(smallPlain), build(smallClipped), [])).toEqual([]);
 });

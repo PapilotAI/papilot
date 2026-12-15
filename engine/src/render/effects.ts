@@ -1375,8 +1375,8 @@ export function shownBy(
           ];
         return (
           pixelDifference(
-            b.document!.page(x.page).raster(clip(ax), 2, false, true),
-            c.document!.page(y.page).raster(clip(ay), 2, false, true),
+            b.document!.page(x.page).textRaster(clip(ax), 2, true),
+            c.document!.page(y.page).textRaster(clip(ay), 2, true),
             1,
             0,
           ) === 0

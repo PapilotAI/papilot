@@ -253,7 +253,8 @@ fn eval_clipped_shape(
     oy: f64,
     base_hash: u128,
 ) -> Option<(u128, Rect)> {
-    let mut bbox = shape.bounding_box().intersect(page_rect);
+    let shape_bbox = shape.bounding_box();
+    let mut bbox = shape_bbox.intersect(page_rect);
     for c in clips {
         bbox = bbox.intersect(c.bbox);
     }
@@ -274,7 +275,6 @@ fn eval_clipped_shape(
     let mut vy0 = i32::MAX;
     let mut vx1 = i32::MIN;
     let mut vy1 = i32::MIN;
-    let mut bits: Vec<(i32, i32)> = Vec::new();
     for y in 0..ny {
         let py = bbox.y0 + (y as f64 + 0.5) * dy;
         for x in 0..nx {
@@ -288,7 +288,6 @@ fn eval_clipped_shape(
                 vy0 = vy0.min(y);
                 vx1 = vx1.max(x + 1);
                 vy1 = vy1.max(y + 1);
-                bits.push((x, y));
             }
         }
     }
@@ -302,20 +301,68 @@ fn eval_clipped_shape(
         bbox.y0 + vy1 as f64 * dy,
     );
     let mut h = base_hash;
-    // Include quantized origin-relative physical bounds (at 0.05pt resolution
-    // with a tiny positive bias) so adaptive sampling scales cannot alias
-    // different physical clip sizes (e.g. 70.4pt vs 70.6pt) while fractional
-    // reflows never split on exact tenth/half-point boundaries.
-    let q = |v: f64| (v * 20.0 + 1e-4).round() as i32;
-    fnv1a_128_step(&mut h, &q(vis_rect.x0 - ox).to_le_bytes());
-    fnv1a_128_step(&mut h, &q(vis_rect.y0 - oy).to_le_bytes());
-    fnv1a_128_step(&mut h, &q(vis_rect.x1 - ox).to_le_bytes());
-    fnv1a_128_step(&mut h, &q(vis_rect.y1 - oy).to_le_bytes());
-    fnv1a_128_step(&mut h, &(vx1 - vx0).to_le_bytes());
-    fnv1a_128_step(&mut h, &(vy1 - vy0).to_le_bytes());
-    for (x, y) in bits {
-        fnv1a_128_step(&mut h, &(x - vx0).to_le_bytes());
-        fnv1a_128_step(&mut h, &(y - vy0).to_le_bytes());
+    // Hash exact active clip geometry relative to the glyph origin (ox, oy)
+    // at 0.001pt resolution so fine clip changes (such as a 0.8pt even-odd
+    // cutout band or 0.04pt height change) are never lost to sampling-grid
+    // aliasing, while remaining invariant when glyph and clip reflow together.
+    let q = |v: f64| (v * 1000.0 + 1e-3).round() as i64;
+    let mix_pt = |h: &mut u128, p: Point| {
+        fnv1a_128_step(h, &q(p.x - ox).to_le_bytes());
+        fnv1a_128_step(h, &q(p.y - oy).to_le_bytes());
+    };
+    for c in clips {
+        if c.covers_rect(shape_bbox) {
+            continue;
+        }
+        fnv1a_128_step(
+            &mut h,
+            &[match c.fill {
+                FillRule::NonZero => 1,
+                FillRule::EvenOdd => 2,
+            }],
+        );
+        if c.is_rect {
+            let r = c.bbox.intersect(shape_bbox);
+            fnv1a_128_step(&mut h, &[10]);
+            mix_pt(&mut h, Point::new(r.x0, r.y0));
+            mix_pt(&mut h, Point::new(r.x1, r.y1));
+        } else {
+            fnv1a_128_step(&mut h, &[11]);
+            for el in c.path.elements() {
+                match *el {
+                    PathEl::MoveTo(p) => {
+                        fnv1a_128_step(&mut h, &[1]);
+                        mix_pt(&mut h, p);
+                    }
+                    PathEl::LineTo(p) => {
+                        fnv1a_128_step(&mut h, &[2]);
+                        mix_pt(&mut h, p);
+                    }
+                    PathEl::QuadTo(p1, p2) => {
+                        fnv1a_128_step(&mut h, &[3]);
+                        mix_pt(&mut h, p1);
+                        mix_pt(&mut h, p2);
+                    }
+                    PathEl::CurveTo(p1, p2, p3) => {
+                        fnv1a_128_step(&mut h, &[4]);
+                        mix_pt(&mut h, p1);
+                        mix_pt(&mut h, p2);
+                        mix_pt(&mut h, p3);
+                    }
+                    PathEl::ClosePath => fnv1a_128_step(&mut h, &[5]),
+                }
+            }
+        }
+    }
+    if shape_bbox.x0 < page_rect.x0
+        || shape_bbox.y0 < page_rect.y0
+        || shape_bbox.x1 > page_rect.x1
+        || shape_bbox.y1 > page_rect.y1
+    {
+        let r = shape_bbox.intersect(page_rect);
+        fnv1a_128_step(&mut h, &[12]);
+        mix_pt(&mut h, Point::new(r.x0, r.y0));
+        mix_pt(&mut h, Point::new(r.x1, r.y1));
     }
     Some((h, vis_rect))
 }
