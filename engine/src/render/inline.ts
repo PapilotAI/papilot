@@ -534,7 +534,7 @@ export class Strips {
       !page.lines.some((line) =>
         line.chars.some((char) => containsCenter(clip, char.rect)),
       ) &&
-      page.raster(clip, 2, false, true).pixels.every((p) => p === 255)
+      page.raster(clip, 2, false, true, false, true).pixels.every((p) => p === 255)
     )
       return null;
     // Red and green say that words were removed or added; a light blue,

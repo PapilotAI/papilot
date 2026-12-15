@@ -4,6 +4,7 @@ import { TEXT } from "./glyphs.ts";
 import {
   intersect,
   union,
+  type PageAnnotation,
   type PdfDocument,
   type PdfPage,
   type Raster,
@@ -16,19 +17,21 @@ export interface PaintAnchor {
   before: { page: number; rect: Rect; appearance?: string };
   after: { page: number; rect: Rect; appearance?: string };
 }
+type PaintTarget = { id: number } | { annot: PageAnnotation };
 interface Operation {
   page: number;
   rect: Rect;
   frame: Rect;
   key: string;
   order: number;
-  id: number;
+  target: PaintTarget;
   backdrop: boolean;
 }
 interface PagePaint {
   bounds: Rect;
   source: PdfPage;
-  text: number[];
+  text: PaintTarget[];
+  hasAnnots: boolean;
   operations: Operation[];
 }
 const hash = (value: string | Uint8Array) =>
@@ -36,65 +39,112 @@ const hash = (value: string | Uint8Array) =>
 const overlaps = (a: Rect, b: Rect) =>
   a[0] <= b[2] && b[0] <= a[2] && a[1] <= b[3] && b[1] <= a[3];
 
-function active(id: number, visible: boolean) {
-  if (!pdf.FPDFPageObj_SetIsActive(id, visible))
-    throw new Error("Could not set PDF object visibility");
+function active(pageHandle: number, target: PaintTarget, visible: boolean) {
+  if ("id" in target) {
+    if (!pdf.FPDFPageObj_SetIsActive(target.id, visible))
+      throw new Error("Could not set PDF object visibility");
+    return;
+  }
+  const annot = pdf.FPDFPage_GetAnnot(pageHandle, target.annot.index);
+  if (!annot) return;
+  try {
+    pdf.FPDFAnnot_SetFlags(
+      annot,
+      visible ? target.annot.flags : target.annot.flags | 2,
+    );
+  } finally {
+    pdf.FPDFPage_CloseAnnot(annot);
+  }
 }
-function without<T>(ids: number[], render: () => T) {
+function without<T>(pageHandle: number, targets: PaintTarget[], render: () => T) {
   let hidden = 0;
   try {
-    for (const id of ids) {
-      active(id, false);
+    for (const target of targets) {
+      active(pageHandle, target, false);
       hidden++;
     }
     return render();
   } finally {
-    while (hidden) active(ids[--hidden], true);
+    while (hidden) active(pageHandle, targets[--hidden], true);
   }
 }
 function raster(layer: PagePaint, clip: Rect) {
-  return without(layer.text, () =>
-    layer.source.raster(clip, 2, false, true, true),
+  return without(layer.source.handle, layer.text, () =>
+    layer.source.raster(clip, 2, false, true, true, layer.hasAnnots),
   );
 }
 function collect(document: PdfDocument, page: number): PagePaint {
   const source = document.page(page),
-    { bounds, objects } = source,
-    text: number[] = [],
-    operations: Operation[] = [];
+    { bounds, objects, annotations } = source,
+    text: PaintTarget[] = [],
+    candidates: Operation[] = [];
   for (const [order, object] of objects.entries()) {
     const { id, type, frame } = object;
     if (type === TEXT) {
-      text.push(id);
+      text.push({ id });
       continue;
     }
     const rect = intersect(object.rect, bounds);
     if (rect[2] <= rect[0] || rect[3] <= rect[1]) continue;
-    operations.push({ id, page, order, rect, frame, key: "", backdrop: false });
+    candidates.push({
+      target: { id },
+      page,
+      order,
+      rect,
+      frame,
+      key: "",
+      backdrop: false,
+    });
   }
+  for (const [offset, annot] of annotations.entries()) {
+    candidates.push({
+      target: { annot },
+      page,
+      order: objects.length + offset,
+      rect: annot.rect,
+      frame: bounds,
+      key: "",
+      backdrop: false,
+    });
+  }
+  const operations: Operation[] = [];
   // Leave the enclosing Forms, masks and clipping state intact. Hide the
-  // leaves once and expose one at a time in a translation-independent crop.
-  if (operations.length)
-    without(
-      objects.map((o) => o.id),
-      () => {
-        for (const op of operations) {
-          active(op.id, true);
-          const image = source.raster(op.rect, 2, false, true, true);
-          op.key = hash(
-            JSON.stringify([image.width, image.height, hash(image.pixels)]),
-          );
-          // A uniform page supplies a viewport background, not coordinates
-          // inside a drawing. Test the actual isolated ink, including alpha.
-          op.backdrop =
-            op.rect.every((v, i) => v === bounds[i]) &&
-            image.pixels[3] > 0 &&
-            image.pixels.every((v, i) => v === image.pixels[i % 4]);
-          active(op.id, false);
+  // leaves and annotations once and expose one at a time in a translation-independent crop.
+  if (candidates.length) {
+    const allTargets: PaintTarget[] = [
+      ...objects.map((o) => ({ id: o.id })),
+      ...annotations.map((annot) => ({ annot })),
+    ];
+    without(source.handle, allTargets, () => {
+      for (const op of candidates) {
+        const isAnnot = "annot" in op.target;
+        active(source.handle, op.target, true);
+        const image = source.raster(op.rect, 2, false, true, true, isAnnot);
+        active(source.handle, op.target, false);
+        if (isAnnot) {
+          let hasInk = false;
+          for (let i = 3; i < image.pixels.length; i += 4)
+            if (image.pixels[i] > 0) {
+              hasInk = true;
+              break;
+            }
+          if (!hasInk) continue;
         }
-      },
-    );
-  return { source, bounds, text, operations };
+        op.key = hash(
+          JSON.stringify([image.width, image.height, hash(image.pixels)]),
+        );
+        // A uniform page supplies a viewport background, not coordinates
+        // inside a drawing. Test the actual isolated ink, including alpha.
+        op.backdrop =
+          op.rect.every((v, i) => v === bounds[i]) &&
+          image.pixels[3] > 0 &&
+          image.pixels.every((v, i) => v === image.pixels[i % 4]);
+        operations.push(op);
+      }
+    });
+  }
+  const hasAnnots = operations.some((op) => "annot" in op.target);
+  return { source, bounds, text, hasAnnots, operations };
 }
 
 interface Snapshot {
@@ -103,19 +153,19 @@ interface Snapshot {
   full: Raster;
   without: Raster;
   context: boolean;
-  omitted?: number[];
+  omitted?: PaintTarget[];
 }
 function snapshot(
   document: PdfDocument,
   page: number,
   layer: PagePaint,
   clip: Rect,
-  omitted?: number[],
+  omitted?: PaintTarget[],
   context = false,
 ): Snapshot {
   const source = document.page(page),
     paint = raster(layer, clip),
-    full = source.raster(clip, 2, false, true);
+    full = source.raster(clip, 2, false, true, false, layer.hasAnnots);
   return {
     area: {
       page,
@@ -133,7 +183,9 @@ function snapshot(
     paint,
     full,
     without: omitted
-      ? without(omitted, () => source.raster(clip, 2, false, true))
+      ? without(source.handle, omitted, () =>
+          source.raster(clip, 2, false, true, false, layer.hasAnnots),
+        )
       : full,
     context,
     omitted,
@@ -400,10 +452,28 @@ export function paintChanges(
     if (sameBox(anchor.before.rect, anchor.after.rect)) {
       equalFull = sameSlice(
         cached(fullA, anchor.before.page, () =>
-          old.page(anchor.before.page).raster(left[anchor.before.page].bounds, 2),
+          old
+            .page(anchor.before.page)
+            .raster(
+              left[anchor.before.page].bounds,
+              2,
+              false,
+              false,
+              false,
+              left[anchor.before.page].hasAnnots,
+            ),
         ),
         cached(fullB, anchor.after.page, () =>
-          next.page(anchor.after.page).raster(right[anchor.after.page].bounds, 2),
+          next
+            .page(anchor.after.page)
+            .raster(
+              right[anchor.after.page].bounds,
+              2,
+              false,
+              false,
+              false,
+              right[anchor.after.page].hasAnnots,
+            ),
         ),
         anchor.before.rect,
         sameFullPage,
@@ -419,10 +489,24 @@ export function paintChanges(
       equalFull = sameRaster(
         old
           .page(anchor.before.page)
-          .raster([br[0], br[1], br[0] + w, br[1] + h], 2, false, true),
+          .raster(
+            [br[0], br[1], br[0] + w, br[1] + h],
+            2,
+            false,
+            true,
+            false,
+            left[anchor.before.page].hasAnnots,
+          ),
         next
           .page(anchor.after.page)
-          .raster([ar[0], ar[1], ar[0] + w, ar[1] + h], 2, false, true),
+          .raster(
+            [ar[0], ar[1], ar[0] + w, ar[1] + h],
+            2,
+            false,
+            true,
+            false,
+            right[anchor.after.page].hasAnnots,
+          ),
       );
     }
     if (equalFull) continue;
@@ -518,24 +602,26 @@ export function paintChanges(
           const equal = sameBox(rA, rB)
             ? sameSlice(
                 cached(paintA, a[oi].page, () =>
-                  without(left[a[oi].page].text, () =>
+                  without(left[a[oi].page].source.handle, left[a[oi].page].text, () =>
                     left[a[oi].page].source.raster(
                       left[a[oi].page].bounds,
                       2,
                       false,
                       false,
                       true,
+                      left[a[oi].page].hasAnnots,
                     ),
                   ),
                 ),
                 cached(paintB, b[ni].page, () =>
-                  without(right[b[ni].page].text, () =>
+                  without(right[b[ni].page].source.handle, right[b[ni].page].text, () =>
                     right[b[ni].page].source.raster(
                       right[b[ni].page].bounds,
                       2,
                       false,
                       false,
                       true,
+                      right[b[ni].page].hasAnnots,
                     ),
                   ),
                 ),
@@ -647,11 +733,11 @@ export function paintChanges(
     const frames = items === a ? framesA : framesB,
       moving = items === a ? movingA : movingB,
       context = items === a ? contextA : contextB;
-    const omitted = new Map<number, number[]>();
+    const omitted = new Map<number, PaintTarget[]>();
     for (const i of selected) {
-      const { page, id } = items[i];
+      const { page, target } = items[i];
       if (!omitted.has(page)) omitted.set(page, []);
-      omitted.get(page)!.push(id);
+      omitted.get(page)!.push(target);
     }
     const groups = coalesce(
       [...selected].map((i) => {

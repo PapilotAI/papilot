@@ -19,7 +19,6 @@ import {
   point,
   darkDrawing,
   TEXT,
-  type GlyphPathInfo,
   type PageObject,
   type Matrix,
 } from "./glyphs.ts";
@@ -28,7 +27,9 @@ import {
   openSvgDocument,
   closeSvgDocument,
   renderPageSvg,
+  pageGlyphOutlines,
   cropSvg,
+  type GlyphOutlines,
 } from "./svg.ts";
 
 export const union = (a: Rect, b: Rect): Rect => [
@@ -174,12 +175,32 @@ function readGlyphs(text: number, matrix: Matrix, scales: Map<number, number>) {
   return runs;
 }
 
+export interface PageAnnotation {
+  index: number;
+  flags: number;
+  rect: Rect;
+}
+
+function hasVisibleLinkBorder(annot: number) {
+  if (pdf.FPDFAnnot_HasKey(annot, "BS"))
+    return buffer(4, (p) => {
+      pdf.EPDFAnnot_GetBorderStyle(annot, p);
+      return view(p).getFloat32(0, true) > 0;
+    });
+  return buffer(12, (p) => {
+    if (!pdf.FPDFAnnot_GetBorder(annot, p, p + 4, p + 8)) return true;
+    return view(p).getFloat32(8, true) > 0;
+  });
+}
+
 function extract(
   document: number,
   page: number,
   objects: PageObject[],
   matrix: Matrix,
   bounds: Rect,
+  outlines: GlyphOutlines | undefined,
+  renderIsolated: (id: number, clip: Rect) => Raster,
 ) {
   const scales = new Map<number, number>();
   for (const object of objects)
@@ -212,8 +233,6 @@ function extract(
       );
     });
   };
-  const glyphPathCache = new Map<string, GlyphPathInfo | null>();
-  const outlineFonts = new Map<number, boolean>();
   const suppressedOverprints = new Set<number>();
   for (const object of objects) {
     if (object.type !== TEXT) continue;
@@ -240,9 +259,10 @@ function extract(
           document,
           page,
           object,
-          [{ box: intersect(rect, bounds), code: 0 }],
-          glyphPathCache,
-          outlineFonts,
+          [{ box: intersect(rect, bounds), outline: false }],
+          undefined,
+          (clip) => renderIsolated(id, clip),
+          bounds,
         )[0],
       ]);
       overprints.set(owner.id, list);
@@ -284,16 +304,14 @@ function extract(
       document,
       page,
       object,
-      run.map((c) => {
-        const points = [...c.text];
-        return {
-          box: c.ink,
-          origin: c.origin,
-          code: points.length === 1 ? points[0].codePointAt(0)! : 0,
-        };
-      }),
-      glyphPathCache,
-      outlineFonts,
+      run.map((c) => ({
+        box: c.ink,
+        origin: c.origin,
+        outline: c.text.trim().length > 0 && c.text !== "\ufffd",
+      })),
+      outlines,
+      (clip) => renderIsolated(id, clip),
+      bounds,
     ).map((shape) => (extraInk ? JSON.stringify([shape, extraInk]) : shape));
     const len = Math.hypot(m[0], m[1]) || 1,
       ux = m[0] / len,
@@ -396,6 +414,7 @@ export class PdfPage {
   private matrix;
   private content?: ReturnType<typeof extract>;
   private items?: PageObject[];
+  private annots?: PageAnnotation[];
   private shapes?: Rect[];
   private fullSvg?: string;
   bounds: Rect;
@@ -405,6 +424,8 @@ export class PdfPage {
     public number: number,
     public label: string,
     private renderSvg: () => string,
+    private getOutlines: () => GlyphOutlines | undefined,
+    private onAnnotRender: () => void,
   ) {
     this.bounds = [
       0,
@@ -428,6 +449,49 @@ export class PdfPage {
   get objects() {
     return (this.items ??= pageObjects(this.handle, this.bounds, this.matrix));
   }
+  get annotations(): PageAnnotation[] {
+    if (this.annots) return this.annots;
+    const list: PageAnnotation[] = [],
+      count = pdf.FPDFPage_GetAnnotCount(this.handle);
+    for (let index = 0; index < count; index++) {
+      const annot = pdf.FPDFPage_GetAnnot(this.handle, index);
+      if (!annot) continue;
+      try {
+        const flags = pdf.FPDFAnnot_GetFlags(annot);
+        if (flags & 0x22) continue;
+        if (
+          pdf.FPDFAnnot_GetSubtype(annot) === 2 &&
+          !pdf.EPDFAnnot_HasAppearanceStream(annot, 0) &&
+          !hasVisibleLinkBorder(annot)
+        )
+          continue;
+        const rect = buffer(16, (p) => {
+          if (!pdf.FPDFAnnot_GetRect(annot, p)) return null;
+          const [l, t, r, b] = new Float32Array(view(p).buffer, p, 4);
+          return intersect(this.destRect([l, b, r, t]), this.bounds);
+        });
+        if (!rect || rect[2] <= rect[0] || rect[3] <= rect[1]) continue;
+        list.push({ index, flags, rect });
+      } finally {
+        pdf.FPDFPage_CloseAnnot(annot);
+      }
+    }
+    return (this.annots = list);
+  }
+  private renderIsolatedObject(targetId: number, clip: Rect) {
+    const hidden: number[] = [];
+    try {
+      for (const o of this.objects) {
+        if (o.id === targetId) continue;
+        pdf.FPDFPageObj_SetIsActive(o.id, false);
+        hidden.push(o.id);
+      }
+      return this.raster(clip, 3, false, true, true, false);
+    } finally {
+      for (let i = hidden.length - 1; i >= 0; i--)
+        pdf.FPDFPageObj_SetIsActive(hidden[i], true);
+    }
+  }
   private get layout() {
     return (this.content ??= extract(
       this.document,
@@ -435,6 +499,8 @@ export class PdfPage {
       this.objects,
       this.matrix,
       this.bounds,
+      this.getOutlines(),
+      (id, clip) => this.renderIsolatedObject(id, clip),
     ));
   }
   get lines() {
@@ -702,6 +768,7 @@ export class PdfPage {
           width,
           height,
         ]);
+        if (annots) this.onAnnotRender();
         pdf.FPDF_RenderPageBitmapWithMatrix(
           bitmap,
           this.handle,
@@ -747,7 +814,10 @@ export class PdfDocument {
   private handle = 0;
   private data: number;
   private size: number;
+  private glyphHandle = -1;
+  private glyphFailed = false;
   private svgHandle = -1;
+  private renderedAnnots = false;
   private pages = new Map<number, PdfPage>();
   private bookmarks?: OutlineEntry[];
   constructor(input: string | Uint8Array) {
@@ -766,24 +836,42 @@ export class PdfDocument {
       if (!this.handle) free(this.data);
     }
   }
-  private svgDocumentBytes(): Uint8Array {
-    const raw = () => heap.HEAPU8.subarray(this.data, this.data + this.size);
+  private rawBytes() {
+    return heap.HEAPU8.subarray(this.data, this.data + this.size);
+  }
+  private pageOutlines(number: number): GlyphOutlines | undefined {
+    if (this.glyphFailed) return undefined;
+    if (this.glyphHandle < 0) {
+      try {
+        this.glyphHandle = openSvgDocument(this.rawBytes());
+      } catch {
+        this.glyphFailed = true;
+        return undefined;
+      }
+    }
+    return pageGlyphOutlines(this.glyphHandle, number);
+  }
+  private svgDocumentBytes(): Uint8Array | null {
     const needsAppearance = (annot: number) => {
       if (pdf.FPDFAnnot_GetFlags(annot) & 0x22) return false;
       if (pdf.EPDFAnnot_HasAppearanceStream(annot, 0)) return false;
-      // Skip invisible borderless Link annotations (e.g. hyperref colorlinks).
-      if (pdf.FPDFAnnot_GetSubtype(annot) === 2) {
-        const visible = buffer(12, (p) => {
-          if (!pdf.FPDFAnnot_GetBorder(annot, p, p + 4, p + 8)) return true;
-          return view(p).getFloat32(8, true) > 0;
-        });
-        if (!visible) return false;
-      }
+      if (pdf.FPDFAnnot_GetSubtype(annot) === 2 && !hasVisibleLinkBorder(annot))
+        return false;
+      return true;
+    };
+    const couldHaveVisibleAnnot = (annot: number) => {
+      if (pdf.FPDFAnnot_GetFlags(annot) & 0x22) return false;
+      if (
+        pdf.FPDFAnnot_GetSubtype(annot) === 2 &&
+        !pdf.EPDFAnnot_HasAppearanceStream(annot, 0) &&
+        !hasVisibleLinkBorder(annot)
+      )
+        return false;
       return true;
     };
     const count = this.length;
-    let missing = false;
-    for (let i = 0; i < count && !missing; i++) {
+    let shouldInspectClone = false;
+    for (let i = 0; i < count && !shouldInspectClone; i++) {
       const existing = this.pages.get(i),
         page = existing ? existing.handle : pdf.FPDF_LoadPage(this.handle, i);
       if (!page) continue;
@@ -793,8 +881,14 @@ export class PdfDocument {
           const annot = pdf.FPDFPage_GetAnnot(page, j);
           if (!annot) continue;
           try {
-            if (needsAppearance(annot)) {
-              missing = true;
+            // Once FPDF_ANNOT has rendered on `this.handle`, PDFium may have
+            // synthesized /AP in memory that is absent from the raw bytes.
+            if (
+              this.renderedAnnots
+                ? couldHaveVisibleAnnot(annot)
+                : needsAppearance(annot)
+            ) {
+              shouldInspectClone = true;
               break;
             }
           } finally {
@@ -805,12 +899,14 @@ export class PdfDocument {
         if (!existing) pdf.FPDF_ClosePage(page);
       }
     }
-    if (!missing) return raw();
-    // Synthesize vector appearance streams on a temporary clone so hayro-svg
-    // renders visible annotations without mutating the document used for diffing.
+    if (!shouldInspectClone) return null;
+    // Synthesize vector appearance streams on a temporary clone from the
+    // original bytes so hayro-svg renders visible annotations without mutating
+    // the document used for diffing.
     const clone = pdf.FPDF_LoadMemDocument(this.data, this.size, "");
-    if (!clone) return raw();
+    if (!clone) return null;
     try {
+      let generated = false;
       for (let i = 0; i < count; i++) {
         const page = pdf.FPDF_LoadPage(clone, i);
         if (!page) continue;
@@ -820,7 +916,10 @@ export class PdfDocument {
             const annot = pdf.FPDFPage_GetAnnot(page, j);
             if (!annot) continue;
             try {
-              if (needsAppearance(annot)) pdf.EPDFAnnot_GenerateAppearance(annot);
+              if (needsAppearance(annot)) {
+                pdf.EPDFAnnot_GenerateAppearance(annot);
+                generated = true;
+              }
             } finally {
               pdf.FPDFPage_CloseAnnot(annot);
             }
@@ -829,13 +928,14 @@ export class PdfDocument {
           pdf.FPDF_ClosePage(page);
         }
       }
+      if (!generated) return null;
       const writer = pdf.PDFiumExt_OpenFileWriter();
       try {
-        if (!pdf.FPDF_SaveAsCopy(clone, writer, 0)) return raw();
+        if (!pdf.FPDF_SaveAsCopy(clone, writer, 0)) return null;
         const size = pdf.PDFiumExt_GetFileWriterSize(writer);
-        if (size <= 0) return raw();
+        if (size <= 0) return null;
         const out = malloc(size);
-        if (!out) return raw();
+        if (!out) return null;
         try {
           pdf.PDFiumExt_GetFileWriterData(writer, out, size);
           return heap.HEAPU8.slice(out, out + size);
@@ -850,8 +950,15 @@ export class PdfDocument {
     }
   }
   private pageSvg(number: number) {
-    if (this.svgHandle < 0)
-      this.svgHandle = openSvgDocument(this.svgDocumentBytes());
+    if (this.svgHandle < 0) {
+      const synthesized = this.svgDocumentBytes();
+      if (synthesized) this.svgHandle = openSvgDocument(synthesized);
+      else {
+        if (this.glyphHandle < 0)
+          this.glyphHandle = openSvgDocument(this.rawBytes());
+        this.svgHandle = this.glyphHandle;
+      }
+    }
     return renderPageSvg(this.svgHandle, number);
   }
   get length() {
@@ -875,6 +982,10 @@ export class PdfDocument {
             number,
             this.pageLabel(number) || String(number + 1),
             () => this.pageSvg(number),
+            () => this.pageOutlines(number),
+            () => {
+              this.renderedAnnots = true;
+            },
           ),
         );
       } finally {
@@ -994,9 +1105,12 @@ export class PdfDocument {
     try {
       for (const page of this.pages.values()) page.close();
     } finally {
-      if (this.svgHandle >= 0) {
+      if (this.svgHandle >= 0 && this.svgHandle !== this.glyphHandle)
         closeSvgDocument(this.svgHandle);
-        this.svgHandle = -1;
+      this.svgHandle = -1;
+      if (this.glyphHandle >= 0) {
+        closeSvgDocument(this.glyphHandle);
+        this.glyphHandle = -1;
       }
       pdf.FPDF_CloseDocument(this.handle);
       free(this.data);

@@ -8,6 +8,7 @@ interface HayroExports {
   doc_open(ptr: number, len: number): number;
   doc_close(handle: number): void;
   page_svg(handle: number, pageIndex: number): number;
+  page_glyphs(handle: number, pageIndex: number): number;
   output_ptr(): number;
   clear_output(): void;
 }
@@ -53,6 +54,80 @@ export function renderPageSvg(handle: number, pageIndex: number): string {
   } finally {
     api.clear_output();
   }
+}
+
+export interface GlyphOutlines {
+  run(): { take(origin: [number, number]): string | undefined };
+}
+
+export function pageGlyphOutlines(
+  handle: number,
+  pageIndex: number,
+): GlyphOutlines | undefined {
+  if (handle < 0) return undefined;
+  const api = hayro();
+  const length = api.page_glyphs(handle, pageIndex);
+  if (length < 0) return undefined;
+  const cell = 0.2,
+    tol = 0.1;
+  type Entry = { x: number; y: number; digest: string; used: boolean };
+  const grid = new Map<string, Entry[]>();
+  const key = (cx: number, cy: number) => `${cx}:${cy}`;
+  try {
+    const view = new DataView(api.memory.buffer, api.output_ptr(), length);
+    for (let off = 0; off + 24 <= length; off += 24) {
+      const x = view.getFloat32(off, true),
+        y = view.getFloat32(off + 4, true),
+        lo = view.getBigUint64(off + 8, true).toString(16).padStart(16, "0"),
+        hi = view.getBigUint64(off + 16, true).toString(16).padStart(16, "0"),
+        k = key(Math.floor(x / cell), Math.floor(y / cell));
+      let bucket = grid.get(k);
+      if (!bucket) {
+        bucket = [];
+        grid.set(k, bucket);
+      }
+      bucket.push({ x, y, digest: hi + lo, used: false });
+    }
+  } finally {
+    api.clear_output();
+  }
+  return {
+    run() {
+      let driftX = 0,
+        driftY = 0;
+      return {
+        take([ox, oy]: [number, number]) {
+          const tx = ox + driftX,
+            ty = oy + driftY,
+            cx = Math.floor(tx / cell),
+            cy = Math.floor(ty / cell);
+          let best: Entry | undefined,
+            bestDist = tol;
+          for (let dx = -1; dx <= 1; dx++)
+            for (let dy = -1; dy <= 1; dy++) {
+              const bucket = grid.get(key(cx + dx, cy + dy));
+              if (!bucket) continue;
+              for (const entry of bucket) {
+                if (entry.used) continue;
+                const d = Math.max(
+                  Math.abs(entry.x - tx),
+                  Math.abs(entry.y - ty),
+                );
+                if (d <= bestDist) {
+                  bestDist = d;
+                  best = entry;
+                }
+              }
+            }
+          if (!best) return undefined;
+          best.used = true;
+          driftX = best.x - ox;
+          driftY = best.y - oy;
+          return best.digest;
+        },
+      };
+    },
+  };
 }
 
 export function cropSvg(

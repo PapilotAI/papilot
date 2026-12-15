@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { bitmapBytes, buffer, pdf, view } from "./pdfium.ts";
+import type { GlyphOutlines } from "./svg.ts";
 import type { Rect } from "../types.ts";
 
 export const TEXT = 1,
@@ -171,125 +172,26 @@ export function hasGlyphInk(
   }
 }
 
-function hasOutlineFont(font: number, cache: Map<number, boolean>) {
-  const cached = cache.get(font);
-  if (cached !== undefined) return cached;
-  const ok =
-    font !== 0 &&
-    buffer(4, (p) =>
-      Boolean(pdf.FPDFFont_GetFontData(font, 0, 0, p)) &&
-      view(p).getUint32(0, true) > 0,
-    );
-  cache.set(font, ok);
-  return ok;
-}
-
-export interface GlyphPathInfo {
-  digest: string;
-  bounds: Rect;
-}
-
-function glyphPathInfo(
-  font: number,
-  code: number,
-  cache: Map<string, GlyphPathInfo | null>,
-  outlineFonts: Map<number, boolean>,
-) {
-  if (!hasOutlineFont(font, outlineFonts) || code <= 0x20 || code === 0xfffd)
-    return null;
-  const key = `${font}:${code}`;
-  const cached = cache.get(key);
-  if (cached !== undefined) return cached;
-  const path = pdf.FPDFFont_GetGlyphPath(font, code, 1000);
-  if (!path) {
-    cache.set(key, null);
-    return null;
-  }
-  const count = pdf.FPDFGlyphPath_CountGlyphSegments(path);
-  if (count <= 0) {
-    cache.set(key, null);
-    return null;
-  }
-  const hash = createHash("sha256");
-  let x0 = Infinity,
-    y0 = Infinity,
-    x1 = -Infinity,
-    y1 = -Infinity;
-  buffer(16, (p) => {
-    const out = new Int32Array(4);
-    for (let i = 0; i < count; i++) {
-      const segment = pdf.FPDFGlyphPath_GetGlyphPathSegment(path, i);
-      pdf.FPDFPathSegment_GetPoint(segment, p, p + 4);
-      const x = view(p).getFloat32(0, true),
-        y = view(p).getFloat32(4, true);
-      x0 = Math.min(x0, x);
-      y0 = Math.min(y0, y);
-      x1 = Math.max(x1, x);
-      y1 = Math.max(y1, y);
-      out[0] = pdf.FPDFPathSegment_GetType(segment);
-      out[1] = Math.round(x * 1000);
-      out[2] = Math.round(y * 1000);
-      out[3] = pdf.FPDFPathSegment_GetClose(segment) ? 1 : 0;
-      hash.update(new Uint8Array(out.buffer));
-    }
-  });
-  const info: GlyphPathInfo = {
-    digest: hash.digest("base64"),
-    bounds: [x0, y0, x1, y1],
-  };
-  cache.set(key, info);
-  return info;
-}
-
-function outlineMatchesBox(
-  bounds: Rect,
-  size: number,
-  matrix: Matrix,
-  origin: [number, number],
-  box: Rect,
-) {
-  const [a, b, c, d] = matrix,
-    [gx0, gy0, gx1, gy1] = bounds,
-    corners = [
-      [gx0 * size, gy0 * size],
-      [gx0 * size, gy1 * size],
-      [gx1 * size, gy0 * size],
-      [gx1 * size, gy1 * size],
-    ].map(([x, y]) => [a * x + c * y, b * x + d * y]),
-    px0 = Math.min(...corners.map((p) => p[0])),
-    py0 = Math.min(...corners.map((p) => p[1])),
-    px1 = Math.max(...corners.map((p) => p[0])),
-    py1 = Math.max(...corners.map((p) => p[1])),
-    em = size * Math.hypot(c, d) || 1;
-  return (
-    Math.max(
-      Math.abs(box[0] - origin[0] - px0),
-      Math.abs(box[1] - origin[1] - py0),
-      Math.abs(box[2] - origin[0] - px1),
-      Math.abs(box[3] - origin[1] - py1),
-    ) <=
-    0.015 * em
-  );
-}
-
-// A Unicode value need not identify the painted glyph. Prefer the font's
-// canonical glyph outline at the origin (translation- and neighbor-invariant)
-// when unclipped and consistent with the glyph's ink bounds, falling back to
-// the rendered text bitmap for Type 3 fonts, clips, duplicate ToUnicode
-// mappings, ligatures and unmapped symbols.
+// A Unicode value need not identify the painted glyph. Prefer hayro's
+// canonical outline digest (resolved from the PDF charcode/font, independent
+// of /ToUnicode and translation) for unclipped outline glyphs. Fall back to
+// isolated page rendering for clipped text (preserving enclosing Form clips)
+// and to the rendered text bitmap for Type 3 fonts and unmapped symbols.
 export function glyphShapes(
   document: number,
   page: number,
   object: PageObject,
-  glyphs: { box: Rect; origin?: [number, number]; code: number }[],
-  cache = new Map<string, GlyphPathInfo | null>(),
-  outlineFonts = new Map<number, boolean>(),
+  glyphs: { box: Rect; origin?: [number, number]; outline: boolean }[],
+  outlines?: GlyphOutlines,
+  renderClipped?: (
+    clip: Rect,
+  ) => { width: number; height: number; stride: number; pixels: Uint8Array },
+  pageBounds?: Rect,
 ) {
   const { id, matrix, parent, clipped } = object;
-  let size = 0;
   const attributes = buffer(16, (p) => {
     pdf.FPDFTextObj_GetFontSize(id, p);
-    size = view(p).getFloat32(0, true);
+    const size = view(p).getFloat32(0, true);
     pdf.FPDFPageObj_GetStrokeWidth(id, p);
     const stroke = view(p).getFloat32(0, true);
     return [
@@ -301,20 +203,79 @@ export function glyphShapes(
       color(id, true, p),
     ];
   });
-  const font = clipped ? 0 : pdf.FPDFTextObj_GetFont(id);
   const results = new Array<string | undefined>(glyphs.length).fill(undefined);
+  const runOutlines = !clipped ? outlines?.run() : undefined;
   let needBitmap = false;
   for (let i = 0; i < glyphs.length; i++) {
     const g = glyphs[i];
-    const info =
-      g.origin && !clipped
-        ? glyphPathInfo(font, g.code, cache, outlineFonts)
-        : null;
-    if (info && g.origin && outlineMatchesBox(info.bounds, size, matrix, g.origin, g.box))
-      results[i] = JSON.stringify([attributes, info.digest]);
+    const digest =
+      runOutlines && g.origin && g.outline
+        ? runOutlines.take(g.origin)
+        : undefined;
+    if (digest) results[i] = JSON.stringify([attributes, digest]);
     else needBitmap = true;
   }
   if (!needBitmap) return results as string[];
+
+  const hashCrop = (
+    pixels: Uint8Array,
+    stride: number,
+    left: number,
+    top: number,
+    right: number,
+    bottom: number,
+  ) => {
+    // Discard transparent padding: the bitmap grid is rounded outwards
+    // for the entire run and its edge shifts when surrounding text wraps.
+    let x0 = right,
+      x1 = left,
+      y0 = bottom,
+      y1 = top;
+    for (let y = top; y < bottom; y++)
+      for (let x = left; x < right; x++) {
+        if (!pixels[y * stride + x * 4 + 3]) continue;
+        x0 = Math.min(x0, x);
+        x1 = Math.max(x1, x + 1);
+        y0 = Math.min(y0, y);
+        y1 = Math.max(y1, y + 1);
+      }
+    const hash = createHash("sha256");
+    for (let y = y0; y < y1; y++)
+      hash.update(pixels.subarray(y * stride + x0 * 4, y * stride + x1 * 4));
+    return JSON.stringify([
+      attributes,
+      x1 - x0,
+      y1 - y0,
+      hash.digest("base64"),
+    ]);
+  };
+
+  if (clipped && renderClipped) {
+    const scale = 3,
+      clip: Rect = pageBounds
+        ? [
+            Math.max(object.rect[0], pageBounds[0]),
+            Math.max(object.rect[1], pageBounds[1]),
+            Math.min(object.rect[2], pageBounds[2]),
+            Math.min(object.rect[3], pageBounds[3]),
+          ]
+        : object.rect;
+    if (clip[2] <= clip[0] || clip[3] <= clip[1])
+      return results.map((r) => r ?? JSON.stringify([attributes, 0, 0, ""]));
+    const raster = renderClipped(clip),
+      ox = (clip[0] - 0.001) * scale,
+      oy = (clip[1] - 0.001) * scale;
+    return results.map((existing, i) => {
+      if (existing !== undefined) return existing;
+      const [l, t, r, b] = glyphs[i].box;
+      const left = Math.max(0, Math.floor(l * scale - ox) - 1),
+        right = Math.min(raster.width, Math.ceil(r * scale - ox) + 1),
+        top = Math.max(0, Math.floor(t * scale - oy) - 1),
+        bottom = Math.min(raster.height, Math.ceil(b * scale - oy) + 1);
+      return hashCrop(raster.pixels, raster.stride, left, top, right, bottom);
+    });
+  }
+
   // The text bitmap is local to its enclosing Form (before page rotation).
   // Invert the parent transform and flip the PDF y axis for its scanlines.
   const local = localMatrix(parent);
@@ -337,29 +298,7 @@ export function glyphShapes(
           height,
           Math.ceil(t * 3) - Math.floor(rect[1] * 3) + 1,
         );
-      // Discard transparent padding: the bitmap grid is rounded outwards
-      // for the entire run and its edge shifts when surrounding text wraps.
-      let x0 = right,
-        x1 = left,
-        y0 = bottom,
-        y1 = top;
-      for (let y = top; y < bottom; y++)
-        for (let x = left; x < right; x++) {
-          if (!pixels[y * stride + x * 4 + 3]) continue;
-          x0 = Math.min(x0, x);
-          x1 = Math.max(x1, x + 1);
-          y0 = Math.min(y0, y);
-          y1 = Math.max(y1, y + 1);
-        }
-      const hash = createHash("sha256");
-      for (let y = y0; y < y1; y++)
-        hash.update(pixels.subarray(y * stride + x0 * 4, y * stride + x1 * 4));
-      return JSON.stringify([
-        attributes,
-        x1 - x0,
-        y1 - y0,
-        hash.digest("base64"),
-      ]);
+      return hashCrop(pixels, stride, left, top, right, bottom);
     });
   } finally {
     pdf.FPDFBitmap_Destroy(bitmap);

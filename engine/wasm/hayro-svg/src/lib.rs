@@ -1,11 +1,117 @@
 use std::alloc::{Layout, alloc, dealloc};
 use std::cell::RefCell;
+use std::collections::HashMap;
 use std::sync::Arc;
 
-// Single-threaded WASM module: store open documents by handle and last SVG buffer.
+use hayro_interpret::font::{Glyph, GlyphRun};
+use hayro_interpret::kurbo::{BezPath, PathEl, Rect};
+use hayro_interpret::{
+    BlendMode, ClipPath, Context, Device, DrawMode, DrawProps, Image, ImageDrawProps,
+    InterpreterCache, InterpreterSettings, SoftMask, TransformExt, interpret_page,
+};
+
+// Single-threaded WASM module: store open documents by handle and last output buffer.
 thread_local! {
     static DOCS: RefCell<Vec<Option<hayro_syntax::Pdf>>> = const { RefCell::new(Vec::new()) };
     static LAST_OUT: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
+}
+
+fn fnv1a_128_step(h: &mut u128, bytes: &[u8]) {
+    const PRIME: u128 = 0x0000_0000_0100_0000_0000_0000_0000_013b;
+    for &b in bytes {
+        *h ^= b as u128;
+        *h = h.wrapping_mul(PRIME);
+    }
+}
+
+fn hash_outline(path: &BezPath) -> u128 {
+    let mut h: u128 = 0x6c62_272e_07bb_0142_62b8_2175_6295_c58d;
+    let push_pt = |h: &mut u128, x: f64, y: f64| {
+        let qx = (x * 1000.0).round() as i64;
+        let qy = (y * 1000.0).round() as i64;
+        fnv1a_128_step(h, &qx.to_le_bytes());
+        fnv1a_128_step(h, &qy.to_le_bytes());
+    };
+    for el in path.elements() {
+        match *el {
+            PathEl::MoveTo(p) => {
+                fnv1a_128_step(&mut h, &[1]);
+                push_pt(&mut h, p.x, p.y);
+            }
+            PathEl::LineTo(p) => {
+                fnv1a_128_step(&mut h, &[2]);
+                push_pt(&mut h, p.x, p.y);
+            }
+            PathEl::QuadTo(p1, p2) => {
+                fnv1a_128_step(&mut h, &[3]);
+                push_pt(&mut h, p1.x, p1.y);
+                push_pt(&mut h, p2.x, p2.y);
+            }
+            PathEl::CurveTo(p1, p2, p3) => {
+                fnv1a_128_step(&mut h, &[4]);
+                push_pt(&mut h, p1.x, p1.y);
+                push_pt(&mut h, p2.x, p2.y);
+                push_pt(&mut h, p3.x, p3.y);
+            }
+            PathEl::ClosePath => {
+                fnv1a_128_step(&mut h, &[5]);
+            }
+        }
+    }
+    h
+}
+
+struct GlyphCollector {
+    out: Vec<u8>,
+    cache: HashMap<u128, Option<u128>>,
+}
+
+impl<'a> Device<'a> for GlyphCollector {
+    fn draw_path(&mut self, _path: &BezPath, _props: DrawProps<'a>, _draw_mode: &DrawMode) {}
+    fn push_clip_path(&mut self, _clip_path: &ClipPath) {}
+    fn push_transparency_group(
+        &mut self,
+        _opacity: f32,
+        _mask: Option<SoftMask<'a>>,
+        _blend_mode: BlendMode,
+        _isolated: bool,
+        _knockout: bool,
+    ) {
+    }
+    fn draw_glyph_run(
+        &mut self,
+        glyph_run: &GlyphRun<'_, 'a>,
+        props: DrawProps<'a>,
+        mode: &DrawMode,
+    ) {
+        if matches!(mode, DrawMode::Invisible) {
+            return;
+        }
+        for pg in glyph_run.glyphs() {
+            let Glyph::Outline(g) = &**pg else {
+                continue;
+            };
+            let key = g.identifier().glyph_key();
+            let digest = *self.cache.entry(key).or_insert_with(|| {
+                let outline = g.outline();
+                if outline.elements().is_empty() {
+                    None
+                } else {
+                    Some(hash_outline(&outline))
+                }
+            });
+            let Some(digest) = digest else {
+                continue;
+            };
+            let origin = (props.transform * pg.transform()).translation();
+            self.out.extend_from_slice(&(origin.x as f32).to_le_bytes());
+            self.out.extend_from_slice(&(origin.y as f32).to_le_bytes());
+            self.out.extend_from_slice(&digest.to_le_bytes());
+        }
+    }
+    fn draw_image(&mut self, _image: Image<'a, '_>, _props: ImageDrawProps<'a>) {}
+    fn pop_clip(&mut self) {}
+    fn pop_transparency_group(&mut self) {}
 }
 
 #[unsafe(no_mangle)]
@@ -77,6 +183,48 @@ pub extern "C" fn page_svg(handle: i32, page_idx: usize) -> i32 {
             &hayro_svg::SvgRenderSettings::default(),
         );
         Some(svg.into_bytes())
+    });
+    match result {
+        Some(bytes) => {
+            let len = bytes.len() as i32;
+            LAST_OUT.with(|out| *out.borrow_mut() = bytes);
+            len
+        }
+        None => -1,
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn page_glyphs(handle: i32, page_idx: usize) -> i32 {
+    if handle < 0 {
+        return -1;
+    }
+    let result = DOCS.with(|docs| {
+        let docs = docs.borrow();
+        let Some(Some(pdf)) = docs.get(handle as usize) else {
+            return None;
+        };
+        let pages = pdf.pages();
+        let page = pages.get(page_idx)?;
+        let cache = InterpreterCache::new();
+        let mut state = Context::new(
+            page.initial_transform(true).to_kurbo(),
+            Rect::new(
+                0.0,
+                0.0,
+                page.render_dimensions().0 as f64,
+                page.render_dimensions().1 as f64,
+            ),
+            &cache,
+            page.xref(),
+            InterpreterSettings::default(),
+        );
+        let mut device = GlyphCollector {
+            out: Vec::new(),
+            cache: HashMap::new(),
+        };
+        interpret_page(page, &mut state, &mut device);
+        Some(device.out)
     });
     match result {
         Some(bytes) => {

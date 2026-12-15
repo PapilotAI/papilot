@@ -1,9 +1,13 @@
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import { PDFDocument, PDFName, PDFString, degrees } from "pdf-lib";
 import { afterEach, expect, it, vi } from "vitest";
 import { pdfBytes, type Resources } from "../pdf.ts";
 import { PdfDocument, PdfPage } from "../../src/render/pdf.ts";
 import { paintChanges } from "../../src/render/paint.ts";
 import { changesOf } from "../../src/render/effects.ts";
+import { Strips } from "../../src/render/inline.ts";
 import type { Build } from "../../src/render/locate.ts";
 
 const documents: PdfDocument[] = [];
@@ -631,4 +635,178 @@ it("ignores sub-pixel fractional translations near 1000pt coordinates without ce
     return doc;
   };
   expect(paintChanges(tall(930), tall(930.007))).toEqual([]);
+});
+
+it("detects same-bbox duplicate ToUnicode substitutions and parent Form clip changes", () => {
+  const build = (document: PdfDocument) =>
+    ({
+      document,
+      sync: {
+        pageAt: () => [],
+        find: () => null,
+        lineOf: () => null,
+        search: () => [],
+      },
+      source: { file: () => [] },
+    }) as unknown as Build;
+  const dupToUnicode: Resources = (ctx) => ({
+    Font: {
+      F: {
+        Type: "Font",
+        Subtype: "Type1",
+        BaseFont: "Helvetica",
+        ToUnicode: ctx.register(
+          ctx.stream(`begincmap
+1 begincodespacerange
+<00> <FF>
+endcodespacerange
+4 beginbfchar
+<48> <0048>
+<4E> <0048>
+<36> <0036>
+<39> <0036>
+endbfchar
+endcmap`),
+        ),
+      },
+    },
+  });
+  expect(
+    changesOf(
+      build(pdf("BT /F 36 Tf 30 200 Td (H) Tj ET", dupToUnicode)),
+      build(pdf("BT /F 36 Tf 30 200 Td (N) Tj ET", dupToUnicode)),
+      [],
+    ).some((c) => c.effect.kind === "visual"),
+  ).toBe(true);
+  expect(
+    changesOf(
+      build(pdf("BT /F 36 Tf 30 200 Td (6) Tj ET", dupToUnicode)),
+      build(pdf("BT /F 36 Tf 30 200 Td (9) Tj ET", dupToUnicode)),
+      [],
+    ).some((c) => c.effect.kind === "visual"),
+  ).toBe(true);
+
+  const formResources: Resources = (ctx) => ({
+    XObject: {
+      X: ctx.register(
+        ctx.stream("BT /F 36 Tf 30 200 Td (AB) Tj ET", {
+          Type: "XObject",
+          Subtype: "Form",
+          BBox: [0, 0, 300, 300],
+          Resources: {
+            Font: {
+              F: { Type: "Font", Subtype: "Type1", BaseFont: "Helvetica" },
+            },
+          },
+        }),
+      ),
+    },
+  });
+  expect(
+    changesOf(
+      build(pdf("q 0 0 65 300 re W n /X Do Q", formResources)),
+      build(pdf("q 0 0 48 300 re W n /X Do Q", formResources)),
+      [],
+    ).some((c) => c.effect.kind === "visual"),
+  ).toBe(true);
+});
+
+it("detects annotation-only paint changes, preserves SVG annotations after PNG rendering, and honors Link /BS borders", async () => {
+  const makeHighlight = async (opts: {
+    text: boolean;
+    annot: boolean;
+    explicitAp?: boolean;
+  }) => {
+    const source = await PDFDocument.create(),
+      page = source.addPage([200, 200]),
+      ctx = source.context;
+    if (opts.text) page.drawText("Highlighted", { x: 20, y: 100, size: 12 });
+    if (opts.annot) {
+      const annot = ctx.obj({
+        Type: "Annot",
+        Subtype: "Highlight",
+        Rect: [20, 96, 95, 114],
+        QuadPoints: [20, 114, 95, 114, 20, 96, 95, 96],
+        C: [1, 0, 0],
+        F: 4,
+      });
+      if (opts.explicitAp) {
+        annot.set(
+          PDFName.of("AP"),
+          ctx.obj({
+            N: ctx.register(
+              ctx.stream("1 0 0 rg 0 0 75 18 re f", {
+                Type: "XObject",
+                Subtype: "Form",
+                BBox: [0, 0, 75, 18],
+                Resources: {},
+              }),
+            ),
+          }),
+        );
+      }
+      page.node.set(PDFName.of("Annots"), ctx.obj([ctx.register(annot)]));
+    }
+    const doc = new PdfDocument(await source.save());
+    documents.push(doc);
+    return doc;
+  };
+
+  for (const text of [true, false]) {
+    for (const explicitAp of [true, false]) {
+      const base = await makeHighlight({ text, annot: false }),
+        next = await makeHighlight({ text, annot: true, explicitAp });
+      expect(paintChanges(base, next).length).toBeGreaterThan(0);
+    }
+  }
+
+  // Blank page with annotation-only highlight must emit a non-null SVG strip.
+  const blankAnnot = await makeHighlight({
+    text: false,
+    annot: true,
+    explicitAp: false,
+  });
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "papilot-strip-"));
+  try {
+    const strip = new Strips(tmpDir).write(blankAnnot, 0, 80, 115);
+    expect(strip).not.toBeNull();
+    expect(fs.readFileSync(path.join(tmpDir, strip!.clean), "utf8")).toContain(
+      'fill="#ff0000"',
+    );
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+
+  // Rendering PNG first must not lose missing-/AP annotations in subsequent SVG output.
+  const pngFirst = await makeHighlight({
+    text: true,
+    annot: true,
+    explicitAp: false,
+  });
+  pngFirst.page(0).png();
+  expect(pngFirst.page(0).svg()).toContain('fill="#ff0000"');
+
+  // Link annotation with Border [0 0 0] but visible /BS width must render in SVG.
+  const linkSrc = await PDFDocument.create(),
+    linkPage = linkSrc.addPage([200, 200]),
+    lctx = linkSrc.context;
+  linkPage.node.set(
+    PDFName.of("Annots"),
+    lctx.obj([
+      lctx.register(
+        lctx.obj({
+          Type: "Annot",
+          Subtype: "Link",
+          Rect: [50, 50, 150, 150],
+          Border: [0, 0, 0],
+          BS: { W: 3, S: PDFName.of("S") },
+          C: [1, 0, 0],
+          F: 4,
+        }),
+      ),
+    ]),
+  );
+  const linkDoc = new PdfDocument(await linkSrc.save());
+  documents.push(linkDoc);
+  expect(linkDoc.page(0).svg()).toContain("#ff0000");
 });

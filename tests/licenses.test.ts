@@ -37,6 +37,10 @@ test('notices cover runtime and browser dependencies, nested notices and bundled
   assert.ok(xmlwriter.notices.some(file => file.text.includes('Reizner Evgeniy')));
   const brotliDec = notices.find(item => item.name === 'brotli-decompressor')!;
   assert.ok(brotliDec.notices.some(file => file.text.includes('Dropbox')));
+  for (const name of ['dlmalloc', 'hashbrown', 'rust-std']) {
+    const entry = notices.find(item => item.name === name)!;
+    assert.ok(entry && entry.notices.length > 0, name);
+  }
   const pdfjs = notices.find(item => item.name === 'pdfjs-dist')!;
   assert.equal(pdfjs.license, 'Apache-2.0');
   assert.ok(pdfjs.notices.some(item => item.name === 'standard_fonts/LICENSE_FOXIT'));
