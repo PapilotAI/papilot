@@ -1,6 +1,8 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import type { PdfDocument } from '../../engine/src/render/pdf.ts';
+import { passageRects } from './annotation-placement.ts';
 import { countProblems, type BuildProblem } from '../shared.ts';
 import { parseLatexLog } from '../latex-log.ts';
 import { SynctexIndex, windowsEncoding, type SynctexOptions, type ViewResult } from '../../engine/src/render/synctex.ts';
@@ -167,27 +169,12 @@ export async function placeLines(index: SynctexIndex, source: string, lines: num
 
 /** Source lines of a compiled file, `input`, to place on its PDF. */
 export interface PassageRequest { pdf: string; input: string; lines: number[]; near: number; quote?: string; root?: string; cwd?: string }
-interface PassagePdf {
-  length: number;
-  raw: { loadPage(page: number): { getBounds(): number[]; destroy(): void } };
-  page(page: number): { raw: { search(needle: string, options: object): number[][][] } };
-}
 /** Where a passage of `request.input` printed on an open PDF. */
-export function placePassage(document: PassagePdf, index: SynctexIndex, { input, lines, near, quote }: PassageRequest) {
+export function placePassage(document: PdfDocument, index: SynctexIndex, { input, lines, near, quote }: PassageRequest) {
   return placeLines(index, input, lines, near, page => {
     if (!Number.isInteger(page) || page < 0 || page >= document.length) return null;
-    const raw = document.raw.loadPage(page);
-    try {
-      const bounds = raw.getBounds();
-      return { bounds, width: bounds[2] - bounds[0], height: bounds[3] - bounds[1], ...(quote === undefined ? {} : {
-        // Keep each search hit whole even when the quoted text wraps lines.
-        search: (needle: string) => document.page(page).raw.search(needle, {}).map(quads => {
-          const xs = quads.flatMap(q => [q[0], q[2], q[4], q[6]]), ys = quads.flatMap(q => [q[1], q[3], q[5], q[7]]);
-          return [Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)];
-        }),
-      }) };
-    }
-    finally { raw.destroy(); }
+    const loaded = document.page(page);
+    return { bounds: loaded.bounds, width: loaded.width, height: loaded.height, search: needle => passageRects(loaded, needle) };
   }, quote);
 }
 

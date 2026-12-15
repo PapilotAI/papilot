@@ -54,11 +54,16 @@ export function collectLicenses(root = projectRoot): LicenseNotice[] {
     seen.add(directory);
     const pkg = readPackage(directory);
     const key = `${pkg.name}@${pkg.version}`;
-    if (!packages.has(key)) packages.set(key, {
-      name: pkg.name, version: pkg.version, license: typeof pkg.license === 'string' ? pkg.license : pkg.license?.type || '',
-      url: repositoryUrl(pkg.repository) || `https://www.npmjs.com/package/${pkg.name}/v/${pkg.version}`,
-      notices: licenseFiles(directory),
-    });
+    if (!packages.has(key)) {
+      const notices = licenseFiles(directory);
+      // The fontkit fork's npm tarball omits the upstream MIT notice.
+      if (name === '@pdf-lib/fontkit') notices.push({ name: 'LICENSE', text: readText(path.join(root, 'scripts/LICENSE-fontkit.txt')) });
+      packages.set(key, {
+        name: pkg.name, version: pkg.version, license: typeof pkg.license === 'string' ? pkg.license : pkg.license?.type || '',
+        url: repositoryUrl(pkg.repository) || `https://www.npmjs.com/package/${pkg.name}/v/${pkg.version}`,
+        notices,
+      });
+    }
     for (const dep of Object.keys(pkg.dependencies || {})) visit(dep, directory, dep in (pkg.optionalDependencies || {}));
     for (const dep of Object.keys(pkg.optionalDependencies || {})) visit(dep, directory, true);
     for (const dep of Object.keys(pkg.peerDependencies || {})) {

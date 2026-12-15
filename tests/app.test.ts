@@ -1576,8 +1576,10 @@ test('the annotated PDF carries the paper\'s current notes and nothing else', as
     assert.equal(response.statusCode, 200);
     assert.equal(response.headers['content-type'], 'application/pdf');
     assert.match(String(response.headers['content-disposition']), /^attachment; filename=".+-annotated\.pdf"$/);
-    const mupdf = await import('mupdf');
-    const page = mupdf.Document.openDocument(response.rawPayload, 'application/pdf').loadPage(0).toStructuredText('').asText().replace(/\s+/g, ' ');
+    const { PdfDocument } = await import('../engine/src/render/pdf.ts');
+    const document = new PdfDocument(response.rawPayload);
+    const page = document.page(0).text().replace(/\s+/g, ' ');
+    document.close();
     assert.match(page, /Trim the abstract\./);
     assert.match(page, /Ada Lead with the contribution\./);
     for (const hidden of ['earlier build', 'Already sent', 'AI finding', 'Deleted.']) assert.ok(!page.includes(hidden), hidden);

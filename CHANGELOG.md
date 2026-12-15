@@ -10,6 +10,8 @@ Notable changes to Papilot, newest first. The format follows [Keep a Changelog](
 
 ### Changed
 
+- PDF reviews now use PDFium. Exported notes use TeX Gyre Pagella X and draw additional characters, including Chinese, Japanese and Korean, from fonts installed on the Papilot host.
+
 - Papilot Connect now includes one remote host computer per account by default. Previously linked computers can still reconnect. Phones and browsers used to access a host do not count toward the limit.
 
 ### Fixed

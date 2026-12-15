@@ -46,6 +46,8 @@ jobs:
       - run: node scripts/check-install-scripts.mjs
       - run: npm ci
       - run: npm run setup:review
+      - name: Install a system font for multilingual PDF export
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends fonts-noto-cjk
       - name: Install TeX for PDF integration tests
         if: matrix.node == 22
         uses: ./.github/actions/setup-tex

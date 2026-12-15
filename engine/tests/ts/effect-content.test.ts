@@ -1,5 +1,7 @@
+import { heap, pdf } from "../../src/render/pdfium.ts";
+import { pdfBytes } from "../pdf.ts";
 import { afterEach, expect, it, vi } from "vitest";
-import { mupdf, PdfDocument } from "../../src/render/pdf.ts";
+import { PdfDocument } from "../../src/render/pdf.ts";
 import {
   allDifferences,
   differences,
@@ -17,29 +19,20 @@ function build(
   fontName = "Helvetica",
   paint = 0,
 ) {
-  const raw = new mupdf.PDFDocument(),
-    font = new mupdf.Font(fontName),
-    ref = raw.addSimpleFont(font);
+  const streams: string[] = [];
   for (const lines of pages) {
     const content =
-        `BT /F 12 Tf ${paint} Tr ${color} rg 40 500 Td 20 TL ` +
-        lines
-          .map(
-            (line, i) =>
-              (i ? "T* " : "") + "(" + line.replace(/[()\\]/g, "\\$&") + ") Tj",
-          )
-          .join("\n") +
-        " ET",
-      page = raw.addPage([0, 0, 600, 600], 0, { Font: { F: ref } }, content);
-    raw.insertPage(-1, page);
-    page.destroy();
+      `BT /F 12 Tf ${paint} Tr ${color} rg 40 500 Td 20 TL ` +
+      lines
+        .map(
+          (line, i) =>
+            (i ? "T* " : "") + "(" + line.replace(/[()\\]/g, "\\$&") + ") Tj",
+        )
+        .join("\n") +
+      " ET";
+    streams.push(content);
   }
-  const buffer = raw.saveToBuffer(""),
-    document = new PdfDocument(buffer.asUint8Array());
-  buffer.destroy();
-  ref.destroy();
-  font.destroy();
-  raw.destroy();
+  const document = new PdfDocument(pdfBytes(streams, undefined, fontName));
   documents.push(document);
   return { document } as Build;
 }
@@ -58,23 +51,9 @@ const changedText = (a: Build, b: Build) => {
   }));
 };
 function math(content: string) {
-  const raw = new mupdf.PDFDocument(),
-    font = new mupdf.Font("Helvetica"),
-    ref = raw.addSimpleFont(font),
-    page = raw.addPage(
-      [0, 0, 600, 600],
-      0,
-      { Font: { F: ref } },
-      `BT /F 12 Tf 40 500 Td ${content} ET`,
-    );
-  raw.insertPage(-1, page);
-  const buffer = raw.saveToBuffer(""),
-    document = new PdfDocument(buffer.asUint8Array());
-  buffer.destroy();
-  page.destroy();
-  ref.destroy();
-  font.destroy();
-  raw.destroy();
+  const document = new PdfDocument(
+    pdfBytes([`BT /F 12 Tf 40 500 Td ${content} ET`]),
+  );
   documents.push(document);
   return { document } as Build;
 }
@@ -184,8 +163,12 @@ it("checks actual glyphs when distinct fonts report the same name", () => {
       "Helvetica-Bold",
     ),
     name = vi
-      .spyOn(mupdf.Font.prototype, "getName")
-      .mockReturnValue("SharedFont");
+      .spyOn(pdf, "FPDFFont_GetBaseFontName")
+      .mockImplementation((_font, ptr, size) => {
+        const shared = Buffer.from("SharedFont\0");
+        if (size >= shared.length) heap.HEAPU8.set(shared, ptr);
+        return shared.length;
+      });
   try {
     expect(
       allDifferences(words(old), words(next)).some((e) => e.kind === "visual"),

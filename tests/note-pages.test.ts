@@ -2,7 +2,9 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import * as mupdf from 'mupdf';
+import { PNG } from 'pdf-lib/cjs/utils/png.js';
+import { PdfDocument } from '../engine/src/render/pdf.ts';
+import { encodePng } from '../engine/src/render/pdfium.ts';
 import { markedPage, withNotePages } from '../src/server/note-pages.ts';
 import { reviewNotesInstructions } from '../src/notes.ts';
 import type { NoteSummary } from '../src/shared.ts';
@@ -10,19 +12,20 @@ import type { NoteSummary } from '../src/shared.ts';
 const pdf = path.join(path.dirname(fileURLToPath(import.meta.url)), 'fixtures/outline.pdf');
 
 test('a commented page is drawn with its passage highlighted and boxed', () => {
-  const png = markedPage(mupdf, pdf, 0, [[0.2, 0.3, 0.6, 0.33]]);
+  const png = markedPage({ PdfDocument, encodePng }, pdf, 0, [[0.2, 0.3, 0.6, 0.33]]);
   assert.deepEqual([...png.subarray(1, 4)], [...Buffer.from('PNG')]);
-  const image = mupdf.Image ? new mupdf.Image(png) : null, pixmap = image?.toPixmap();
-  if (pixmap) {
-    const width = pixmap.getWidth(), height = pixmap.getHeight(), n = Math.round(pixmap.getStride() / width), pixels = pixmap.getPixels();
-    const at = (x: number, y: number) => [...pixels.subarray(Math.round(y * height) * pixmap.getStride() + Math.round(x * width) * n, Math.round(y * height) * pixmap.getStride() + Math.round(x * width) * n + 3)];
-    // Inside the passage the page is tinted yellow: more red and green than blue.
-    const [r, g, b] = at(0.4, 0.315);
-    assert.ok(r > b + 40 && g > b + 20, `tinted ${[r, g, b]}`);
-    // Far from it, the page is as printed.
-    assert.deepEqual(at(0.9, 0.9), [255, 255, 255]);
-  }
-  assert.throws(() => markedPage(mupdf, pdf, 99, [[0, 0, 1, 1]]), /not in the PDF/);
+  const { width, height, rgbChannel } = PNG.load(png);
+  const at = (x: number, y: number) => {
+    const start = (Math.round(y * height) * width + Math.round(x * width)) * 3;
+    return [...rgbChannel.subarray(start, start + 3)];
+  };
+  // Inside the passage the page is tinted yellow: more red and green than blue.
+  const [r, g, b] = at(0.4, 0.315);
+  assert.ok(r > b + 40 && g > b + 20, `tinted ${[r, g, b]}`);
+  // Far from it, the page is as printed.
+  assert.deepEqual(at(0.9, 0.9), [255, 255, 255]);
+  assert.deepEqual(at(0.4, 0.3 - 8 / height), [220, 38, 38]);
+  assert.throws(() => markedPage({ PdfDocument, encodePng }, pdf, 99, [[0, 0, 1, 1]]), /not in the PDF/);
 });
 
 test('a comment on the PDF reader goes to the agent with its page image and source lines', async () => {

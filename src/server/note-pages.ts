@@ -1,4 +1,5 @@
-import fs from 'node:fs';
+import type { PdfDocument } from '../../engine/src/render/pdf.ts';
+import type { encodePng } from '../../engine/src/render/pdfium.ts';
 import type { NoteSummary } from '../shared.ts';
 
 // A comment made on the task's PDF reader reaches the agent with the page it
@@ -6,37 +7,34 @@ import type { NoteSummary } from '../shared.ts';
 // outlined, the passage's place on the page, and the source lines SyncTeX
 // finds for it.
 
+interface Renderer { PdfDocument: typeof PdfDocument; encodePng: typeof encodePng }
 type Rect = [number, number, number, number];
-type Mupdf = typeof import('mupdf');
 
 const SCALE = 1.5, PAD = 6, BORDER = 3;
 const bounds = (rects: Rect[]): Rect => [Math.min(...rects.map(r => r[0])), Math.min(...rects.map(r => r[1])), Math.max(...rects.map(r => r[2])), Math.max(...rects.map(r => r[3]))];
 
 /** Page `index` (0-based) of `pdf` as a PNG, with `rects` (fractions of the page) marked. */
-export function markedPage(mupdf: Mupdf, pdf: string, index: number, rects: Rect[]): Buffer {
-  const document = mupdf.Document.openDocument(fs.readFileSync(pdf), 'application/pdf');
+export function markedPage({ PdfDocument, encodePng }: Renderer, pdf: string, index: number, rects: Rect[]): Buffer {
+  const document = new PdfDocument(pdf);
   try {
-    if (index < 0 || index >= document.countPages()) throw new Error('That page is not in the PDF.');
-    const page = document.loadPage(index), pixmap = page.toPixmap([SCALE, 0, 0, SCALE, 0, 0], mupdf.ColorSpace.DeviceRGB, false, true);
-    try {
-      const width = pixmap.getWidth(), height = pixmap.getHeight(), stride = pixmap.getStride(), n = Math.round(stride / width);
-      const pixels = pixmap.getPixels();
-      const paint = (x0: number, y0: number, x1: number, y1: number, color: [number, number, number], alpha: number) => {
-        for (let y = Math.max(0, Math.floor(y0)); y < Math.min(height, Math.ceil(y1)); y++)
-          for (let x = Math.max(0, Math.floor(x0)); x < Math.min(width, Math.ceil(x1)); x++) {
-            const at = y * stride + x * n;
-            for (let c = 0; c < 3; c++) pixels[at + c] = Math.round(pixels[at + c] * (1 - alpha) + color[c] * alpha);
-          }
-      };
-      // The passage as a highlighter would mark it, and a box around it to find it at a glance.
-      for (const [x0, y0, x1, y1] of rects) paint(x0 * width, y0 * height, x1 * width, y1 * height, [255, 214, 0], 0.35);
-      const [x0, y0, x1, y1] = bounds(rects), left = x0 * width - PAD, top = y0 * height - PAD, right = x1 * width + PAD, bottom = y1 * height + PAD;
-      const red: [number, number, number] = [220, 38, 38];
-      paint(left - BORDER, top - BORDER, right + BORDER, top, red, 1); paint(left - BORDER, bottom, right + BORDER, bottom + BORDER, red, 1);
-      paint(left - BORDER, top, left, bottom, red, 1); paint(right, top, right + BORDER, bottom, red, 1);
-      return Buffer.from(pixmap.asPNG());
-    } finally { pixmap.destroy(); page.destroy(); }
-  } finally { document.destroy(); }
+    if (index < 0 || index >= document.length) throw new Error('That page is not in the PDF.');
+    const page = document.page(index);
+    const { width, height, stride, channels, pixels } = page.raster(page.bounds, SCALE);
+    const paint = (x0: number, y0: number, x1: number, y1: number, color: [number, number, number], alpha: number) => {
+      for (let y = Math.max(0, Math.floor(y0)); y < Math.min(height, Math.ceil(y1)); y++)
+        for (let x = Math.max(0, Math.floor(x0)); x < Math.min(width, Math.ceil(x1)); x++) {
+          const at = y * stride + x * channels;
+          for (let c = 0; c < 3; c++) pixels[at + c] = Math.round(pixels[at + c] * (1 - alpha) + color[c] * alpha);
+        }
+    };
+    // The passage as a highlighter would mark it, and a box around it to find it at a glance.
+    for (const [x0, y0, x1, y1] of rects) paint(x0 * width, y0 * height, x1 * width, y1 * height, [255, 214, 0], 0.35);
+    const [x0, y0, x1, y1] = bounds(rects), left = x0 * width - PAD, top = y0 * height - PAD, right = x1 * width + PAD, bottom = y1 * height + PAD;
+    const red: [number, number, number] = [220, 38, 38];
+    paint(left - BORDER, top - BORDER, right + BORDER, top, red, 1); paint(left - BORDER, bottom, right + BORDER, bottom + BORDER, red, 1);
+    paint(left - BORDER, top, left, bottom, red, 1); paint(right, top, right + BORDER, bottom, red, 1);
+    return encodePng(width, height, pixels);
+  } finally { document.close(); }
 }
 
 const percent = (rect: Rect) => rect.map(value => `${Math.round(value * 100)}%`).join(', ');
