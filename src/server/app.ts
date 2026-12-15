@@ -62,7 +62,8 @@ import { registerAiReviewRoutes } from './ai-review-routes.ts';
 import { resolveReviewPdf } from './ai-review.ts';
 import { detectLatex, detectPhitex } from './latex-installation.ts';
 import { readCompiler, writeCompiler } from '../../engine/src/core/config.ts';
-import { systemRequirements } from './system-requirements.ts';
+import { clearSystemRequirementsCache, systemRequirements } from './system-requirements.ts';
+import { ManagedGitInstaller, type ManagedGitInstallResult } from './managed-git.ts';
 import { findExecutable } from '../../bin/agent-paths.mjs';
 import { OverleafService } from './overleaf/service.ts';
 import { registerOverleafRoutes } from './overleaf/routes.ts';
@@ -209,6 +210,7 @@ export interface AppOptions {
   latexInstallation?: typeof detectLatex;
   phitexVersion?: typeof detectPhitex;
   systemRequirements?: typeof systemRequirements;
+  gitInstaller?: Pick<ManagedGitInstaller, 'supported' | 'installing' | 'install'> & Partial<Pick<ManagedGitInstaller, 'status' | 'progress' | 'inspect' | 'switchSource' | 'remove' | 'cancel'>>;
   overleaf?: OverleafService;
   library?: Library;
   singlePaper?: boolean;
@@ -463,7 +465,79 @@ export async function buildApp(options: AppOptions) {
       ...(status ? { busy: { computing: status.computing || manuscripts.busyForUpdate || changes.busyForUpdate || serialGit.busy || updating, waitingForUser: status.waitingForUser } } : {}),
     };
   });
-  app.get('/api/runtime/requirements', () => (options.systemRequirements || systemRequirements)());
+  const gitInstaller = options.gitInstaller ?? new ManagedGitInstaller(DATA);
+  const gitInstallStatus = () => (gitInstaller.status ? gitInstaller.status() : {
+    supported: gitInstaller.supported,
+    installing: gitInstaller.installing,
+    progress: gitInstaller.progress ?? null,
+  });
+  const readRequirements = async () => {
+    const [report, inspected] = await Promise.all([
+      (options.systemRequirements || systemRequirements)(),
+      gitInstaller.inspect ? gitInstaller.inspect() : Promise.resolve(null),
+    ]);
+    const status = gitInstallStatus();
+    return {
+      ...report,
+      gitInstall: {
+        ...report.gitInstall,
+        supported: status.supported,
+        ...(inspected || {}),
+        installing: status.installing,
+        ...(status.progress ? { progress: status.progress } : {}),
+      },
+    };
+  };
+  app.get('/api/runtime/requirements', () => readRequirements());
+  app.get('/api/runtime/git/status', () => gitInstallStatus());
+  app.post('/api/runtime/git/install', async (request, reply) => {
+    if (!isLocalRequest(request.headers, listener.port)) {
+      return reply.code(403).send({ error: 'Git can only be installed from this computer.' });
+    }
+    const force = Boolean((request.body as { force?: unknown } | null)?.force);
+    try {
+      const result: ManagedGitInstallResult = await gitInstaller.install({ force });
+      clearSystemRequirementsCache();
+      return { ...result, requirements: await readRequirements() };
+    } catch (error) {
+      if ((error as { code?: string } | null)?.code === 'GIT_DOWNLOAD_CANCELED') {
+        return reply.code(409).send({ error: 'Git download was canceled.', code: 'GIT_DOWNLOAD_CANCELED' });
+      }
+      throw error;
+    }
+  });
+  app.post('/api/runtime/git/source', async (request, reply) => {
+    if (!isLocalRequest(request.headers, listener.port)) {
+      return reply.code(403).send({ error: 'Git can only be installed from this computer.' });
+    }
+    const source = (request.body as { source?: unknown } | null)?.source;
+    if (source !== 'system' && source !== 'managed') {
+      return reply.code(400).send({ error: 'Choose system or managed Git.' });
+    }
+    if (!gitInstaller.switchSource) {
+      return reply.code(400).send({ error: 'Switching Git is not supported on this host.' });
+    }
+    const result = await gitInstaller.switchSource(source);
+    clearSystemRequirementsCache();
+    return { ...result, requirements: await readRequirements() };
+  });
+  app.post('/api/runtime/git/cancel', async (request, reply) => {
+    if (!isLocalRequest(request.headers, listener.port)) {
+      return reply.code(403).send({ error: 'Git can only be installed from this computer.' });
+    }
+    return { ok: true, canceled: Boolean(gitInstaller.cancel?.()) };
+  });
+  app.post('/api/runtime/git/remove', async (request, reply) => {
+    if (!isLocalRequest(request.headers, listener.port)) {
+      return reply.code(403).send({ error: 'Git can only be installed from this computer.' });
+    }
+    if (!gitInstaller.remove) {
+      return reply.code(400).send({ error: 'Removing lightweight Git is not supported on this host.' });
+    }
+    const result = await gitInstaller.remove();
+    clearSystemRequirementsCache();
+    return { ...result, requirements: await readRequirements() };
+  });
   // Detection starts host processes. All tabs and personal remote connections
   // share one budget and one in-flight probe; polling other routes is unaffected.
   await app.register(async latex => {

@@ -12,10 +12,14 @@ import { Updates, type DesktopInstallerAsset, type DesktopInstallerBridge } from
 import { readJson } from '../../bin/installation.mjs';
 import { DESKTOP_ASSET_SUFFIXES, UpdateCanceledError, type DesktopAssetKey } from '../../bin/update-download.mjs';
 import { desktopDemo } from './desktop-demo.ts';
+import { ensureManagedGitOnStartup } from './managed-git.ts';
 
 // One TeX pool for this installation: the review engines this server starts
 // inherit the folder, so their builds and the manuscript's share two slots.
 process.env.PAPILOT_TEX_POOL ||= path.join(DATA, 'tex-pool');
+// If the user previously downloaded Papilot's lightweight Git fallback and the
+// host still has no system Git, activate it before starting the runtime.
+await ensureManagedGitOnStartup(DATA);
 const { store, workspace, manuscripts, changes } = await createRuntime(DATA);
 const singlePaperPath = process.env.PAPILOT_SINGLE_PAPER?.trim();
 if (singlePaperPath) await ensureSinglePaper(workspace, singlePaperPath, process.env.PAPILOT_SINGLE_PAPER_NAME);

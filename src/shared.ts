@@ -483,9 +483,33 @@ export interface RuntimeStatus { hidden?: boolean; hiddenModels?: string[]; perm
 export type AgentSettingsChange = { agent: AgentId; enabled?: boolean; hiddenModels?: string[] } | { reset: true };
 export interface DiagnosticCheck { id: string; ok: boolean; severity: 'error' | 'warn' | 'info'; detail: string; fix: string | null }
 // A compact summary of the host tools required to work on papers.
+export interface GitInstallProgress {
+  phase: 'downloading' | 'extracting' | 'verifying';
+  downloaded: number;
+  total: number;
+}
+export interface GitInstallStatus {
+  supported: boolean;
+  installing: boolean;
+  version?: string;
+  progress?: GitInstallProgress | null;
+}
 export interface SystemRequirements {
   platform: string;
   checks: { id: 'git' | 'latexmk' | 'synctex' | 'tex-engine'; ok: boolean; failureReason?: 'timeout' | 'failed' }[];
+  gitInstall?: {
+    supported: boolean;
+    installing?: boolean;
+    source?: 'system' | 'managed';
+    version?: string;
+    activeVersion?: string;
+    activePath?: string;
+    systemAvailable?: boolean;
+    systemVersion?: string;
+    systemPath?: string;
+    managedInstalled?: boolean;
+    progress?: GitInstallProgress | null;
+  };
 }
 export interface LatexInstallation {
   distribution: 'MacTeX' | 'BasicTeX' | 'TeX Live' | 'MiKTeX' | null;

@@ -80,6 +80,7 @@ try {
 contextBridge.exposeInMainWorld('papilotEnvironment', {
   info: () => ipcRenderer.invoke('papilot:environment:info'),
   inspect: (value: unknown) => ipcRenderer.invoke('papilot:environment:inspect', value),
+  installGit: () => ipcRenderer.invoke('papilot:environment:installGit'),
   copyInstall: () => ipcRenderer.invoke('papilot:environment:copyInstall'),
   prepare: (distribution: string) => ipcRenderer.invoke('papilot:environment:prepare', distribution),
   cancel: () => ipcRenderer.invoke('papilot:environment:cancel'),
