@@ -514,14 +514,11 @@ function extract(
           const used = new Set<number>();
           let baseDx: number | undefined,
             baseDy: number | undefined;
-          const startJ = sameOriginOnly ? 0 : curFirst,
-            endJ = sameOriginOnly ? cur.run.length - 1 : curLast;
-          for (let j = startJ; j <= endJ; j++) {
-            if (!sameOriginOnly && !cur.shapes[j]) continue;
+          for (let j = curFirst; j <= curLast; j++) {
+            if (!cur.shapes[j]) continue;
             const c = cur.run[j];
             for (let k = 0; k < prev.run.length; k++) {
               if (used.has(k)) continue;
-              if (sameOriginOnly && !cur.shapes[j] && !prev.shapes[k]) continue;
               const p = prev.run[k],
                 dx = c.origin[0] - p.origin[0],
                 dy = c.origin[1] - p.origin[1],
@@ -549,7 +546,7 @@ function extract(
                 break;
               }
             }
-            if (sameOriginOnly && matches[j] < 0 && cur.shapes[j]) {
+            if (sameOriginOnly && matches[j] < 0) {
               // Defer to the displaced pass if `prev` holds a slightly shifted
               // twin of this glyph (e.g. tracked `0.02 Tc` overprint), while
               // still letting genuinely new same-origin glyphs extend `prev`.
@@ -568,14 +565,12 @@ function extract(
         }
         if (!matchedVisible || (sameOriginOnly && hasDisplacedTwin)) continue;
         let lastMatched = -1;
-        for (let j = 0; j < cur.run.length; j++) {
-          const k = matches[j];
-          if (k < 0) continue;
-          lastMatched = k;
-          if (j < curFirst || j > curLast) continue;
-          const shape = cur.shapes[j],
+        for (let j = curFirst; j <= curLast; j++) {
+          const k = matches[j],
+            shape = cur.shapes[j],
             curLayers = cur.layers[j];
-          if (!shape || !curLayers.length) continue;
+          if (k < 0 || !shape || !curLayers.length) continue;
+          lastMatched = k;
           const prevShape = prev.shapes[k],
             c = cur.run[j],
             p = prev.run[k];
@@ -602,7 +597,7 @@ function extract(
         for (let j = curFirst; j <= curLast; j++) {
           if (matches[j] >= 0 || !cur.shapes[j]) continue;
           let nextMatch = -1;
-          for (let j2 = j + 1; j2 < cur.run.length; j2++) {
+          for (let j2 = j + 1; j2 <= curLast; j2++) {
             if (matches[j2] >= 0) {
               nextMatch = matches[j2];
               break;

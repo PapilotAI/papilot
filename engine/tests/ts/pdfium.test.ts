@@ -1742,4 +1742,27 @@ it("keeps merged clipped appearances bounded, distinguishes clip height, preserv
   expect(extShort.page(0).lines.map((l) => l.text)).toEqual(["input"]);
   expect(extShort.page(0).search("input")).toHaveLength(1);
   expect(changesOf(build(extBase), build(extShort), [])).toEqual([]);
+
+  // Round 23 #1: clipped-out glyphs must not trigger same-origin merging and
+  // pull visible trailing glyphs ahead of an intervening run.
+  const courierDoc = (tail: string) => {
+      const doc = new PdfDocument(
+        pdfBytes(
+          [
+            "BT /F 20 Tf 30 200 Td (process) Tj ET\n" +
+              "BT /F 20 Tf 114 200 Td (i) Tj ET\n" +
+              `q 126 0 170 300 re W n BT /F 20 Tf 30 200 Td (${tail}) Tj ET Q`,
+          ],
+          [300, 300],
+          "Courier",
+        ),
+      );
+      documents.push(doc);
+      return doc;
+    },
+    procOverlap = courierDoc("processXng"),
+    procControl = courierDoc("XXXXXXXXng");
+  expect(procOverlap.page(0).lines.map((l) => l.text)).toEqual(["processing"]);
+  expect(procOverlap.page(0).search("processing")).toHaveLength(1);
+  expect(changesOf(build(procControl), build(procOverlap), [])).toEqual([]);
 });
