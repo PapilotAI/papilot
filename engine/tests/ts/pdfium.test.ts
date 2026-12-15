@@ -1441,4 +1441,44 @@ it("keeps merged clipped appearances bounded, distinguishes clip height, preserv
   expect(changesOf(build(interRed), build(interBlue), []).length).toBeGreaterThan(
     0,
   );
+
+  // Round 14 #1: recovered unclipped duplicate behind a fully clipped copy must
+  // still merge with its unclipped twin rather than duplicating text.
+  const clippedTwin = pdf(
+    "q 0 0 20 300 re W n BT /F 36 Tf 30 200 Td (HELLO) Tj ET Q\n" +
+      "BT /F 36 Tf 30 200 Td (HELLO) Tj ET\n" +
+      "BT /F 36 Tf 30 200 Td (HELLO) Tj ET",
+  );
+  const plainTwin = pdf(
+    "BT /F 36 Tf 30 200 Td (HELLO) Tj ET\nBT /F 36 Tf 30 200 Td (HELLO) Tj ET",
+  );
+  expect(clippedTwin.page(0).lines.map((l) => l.text)).toEqual(["HELLO"]);
+  expect(clippedTwin.page(0).search("HELLO")).toHaveLength(1);
+  expect(changesOf(build(plainTwin), build(clippedTwin), [])).toEqual([]);
+
+  // Round 14 #2: displaced clipped overprint with identical glyph digest must
+  // record its relative displacement so visual changes are detected.
+  const alignedOverprint = pdf(
+      "BT /F 36 Tf 30 200 Td (HELLO) Tj ET\n" +
+        "q 0 0 80 300 re W n BT /F 36 Tf 30 200 Td (HELLO) Tj ET Q",
+    ),
+    shiftedOverprint = pdf(
+      "BT /F 36 Tf 30 200 Td (HELLO) Tj ET\n" +
+        "q 0 0 80 300 re W n BT /F 36 Tf 30.4 200 Td (HELLO) Tj ET Q",
+    );
+  expect(
+    changesOf(build(alignedOverprint), build(shiftedOverprint), []).length,
+  ).toBeGreaterThan(0);
+
+  // Round 14 #3: fractional translation of a half-point clipped glyph keeps
+  // its appearance hash invariant so attribution survives reflow.
+  const fracRed = pdf(
+      "q 51 80 10.5 60 re W n 1 0 0 rg BT /F 200 Tf 30 80 Td (H) Tj ET Q",
+    ),
+    fracRedMoved = pdf(
+      "q 51.3 80 10.5 60 re W n 1 0 0 rg BT /F 200 Tf 30.3 80 Td (H) Tj ET Q",
+    );
+  expect(fracRed.page(0).lines[0].chars[0].appearance).toBe(
+    fracRedMoved.page(0).lines[0].chars[0].appearance,
+  );
 });

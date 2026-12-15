@@ -236,6 +236,7 @@ function extract(
           intersects(o.rect, other.rect),
       ),
   );
+  const recovered = new Set<number>();
   if (suppressedTargets.length) {
     for (const o of textObjects) pdf.FPDFPageObj_SetIsActive(o.id, false);
     try {
@@ -246,7 +247,10 @@ function extract(
           if (isolated) {
             try {
               const extra = readGlyphs(isolated, matrix, scales).get(target.id);
-              if (extra?.some((c) => c.text.trim())) runs.set(target.id, extra);
+              if (extra?.some((c) => c.text.trim())) {
+                runs.set(target.id, extra);
+                recovered.add(target.id);
+              }
             } finally {
               pdf.FPDFText_ClosePage(isolated);
             }
@@ -317,10 +321,16 @@ function extract(
       overprints.set(owner.id, list);
     }
   }
-  const combineAppearance = (a: string, b: string) =>
-    a === b
+  const combineAppearance = (a: string, b: string, dx: number, dy: number) =>
+    dx === 0 && dy === 0 && a === b
       ? a
-      : createHash("sha256").update(a).update("\0").update(b).digest("hex");
+      : createHash("sha256")
+          .update(a)
+          .update("\0")
+          .update(`${dx},${dy}`)
+          .update("\0")
+          .update(b)
+          .digest("hex");
   const visibleSpan = (
     run: Glyph[],
     shapes: (GlyphShape | null)[],
@@ -417,7 +427,13 @@ function extract(
     let mergedInto = false;
     for (let pi = prepared.length - 1; pi >= 0; pi--) {
       const prev = prepared[pi];
-      if ((!cur.clipped && !prev.clipped) || !intersects(cur.rect, prev.rect))
+      if (
+        (!cur.clipped &&
+          !prev.clipped &&
+          !recovered.has(cur.object.id) &&
+          !recovered.has(prev.object.id)) ||
+        !intersects(cur.rect, prev.rect)
+      )
         continue;
       const matches = new Int32Array(cur.run.length).fill(-1);
       const used = new Set<number>();
@@ -450,11 +466,20 @@ function extract(
         if (k < 0 || !shape || app === null) continue;
         lastMatched = k;
         const prevShape = prev.shapes[k],
-          prevApp = prev.appearances[k];
+          prevApp = prev.appearances[k],
+          c = cur.run[j],
+          p = prev.run[k];
         if (!prevShape || prevApp === null) {
           prev.shapes[k] = shape;
           prev.appearances[k] = app;
         } else {
+          const dx = Math.round((c.origin[0] - p.origin[0]) * 100) / 100,
+            dy = Math.round((c.origin[1] - p.origin[1]) * 100) / 100;
+          prev.run[k] = {
+            ...p,
+            rect: union(p.rect, c.rect),
+            ink: union(p.ink, c.ink),
+          };
           prev.shapes[k] = {
             appearance: prevShape.appearance,
             bbox:
@@ -462,7 +487,7 @@ function extract(
                 ? union(prevShape.bbox, shape.bbox)
                 : (prevShape.bbox ?? shape.bbox),
           };
-          prev.appearances[k] = combineAppearance(prevApp, app);
+          prev.appearances[k] = combineAppearance(prevApp, app, dx, dy);
         }
       }
       // Insert any unmatched visible slots in reading order relative to their

@@ -266,8 +266,8 @@ fn eval_clipped_shape(
     // when a clipped glyph and its clip move together during reflow.
     let scale_x = (120.0 / bbox.width()).min(3.0).max(1.0 / bbox.width());
     let scale_y = (120.0 / bbox.height()).min(3.0).max(1.0 / bbox.height());
-    let nx = ((bbox.width() * scale_x).ceil() as i32).max(1);
-    let ny = ((bbox.height() * scale_y).ceil() as i32).max(1);
+    let nx = ((bbox.width() * scale_x) - 1e-5).ceil().max(1.0) as i32;
+    let ny = ((bbox.height() * scale_y) - 1e-5).ceil().max(1.0) as i32;
     let dx = bbox.width() / nx as f64;
     let dy = bbox.height() / ny as f64;
     let mut vx0 = i32::MAX;
@@ -302,10 +302,11 @@ fn eval_clipped_shape(
         bbox.y0 + vy1 as f64 * dy,
     );
     let mut h = base_hash;
-    // Include quantized origin-relative physical bounds (at 3x pixel
-    // resolution) so adaptive per-axis sampling scales cannot alias clips
-    // with different physical widths or heights.
-    let q = |v: f64| (v * 3.0).round() as i32;
+    // Include quantized origin-relative physical bounds (at 0.25pt resolution
+    // with a tiny positive bias) so adaptive sampling scales cannot alias
+    // different physical clip sizes while fractional reflows never split on
+    // floating-point half-integer boundaries (e.g. 61.8 - 30.3 = 31.499999999999996).
+    let q = |v: f64| (v * 4.0 + 1e-4).round() as i32;
     fnv1a_128_step(&mut h, &q(vis_rect.x0 - ox).to_le_bytes());
     fnv1a_128_step(&mut h, &q(vis_rect.y0 - oy).to_le_bytes());
     fnv1a_128_step(&mut h, &q(vis_rect.x1 - ox).to_le_bytes());
