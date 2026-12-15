@@ -1849,4 +1849,52 @@ it("keeps merged clipped appearances bounded, distinguishes clip height, preserv
   expect(underActual.page(0).lines.map((l) => l.text)).toEqual(["account_id"]);
   expect(underActual.page(0).search("account_id")).toHaveLength(1);
   expect(changesOf(build(underControl), build(underActual), [])).toEqual([]);
+
+  // Round 26 #1: oblique/rotated intervening glyph is detected via origin
+  // projection without AABB corner inflation.
+  const obliqueDoc = (tail: string) => {
+      const doc = new PdfDocument(
+        pdfBytes(
+          [
+            "0.96 0.28 -0.28 0.96 60 0 cm\n" +
+              "BT /F 20 Tf 30 200 Td (process) Tj ET\n" +
+              "BT /F 20 Tf 114 200 Td (i) Tj ET\n" +
+              `q 126 0 170 300 re W n BT /F 20 Tf 30 200 Td (${tail}) Tj ET Q`,
+          ],
+          [300, 300],
+          "Courier",
+        ),
+      );
+      documents.push(doc);
+      return doc;
+    },
+    obliqueActual = obliqueDoc("processXng"),
+    obliqueControl = obliqueDoc("XXXXXXXXng");
+  expect(obliqueActual.page(0).lines.map((l) => l.text)).toEqual([
+    "processing",
+  ]);
+  expect(obliqueActual.page(0).search("processing")).toHaveLength(1);
+  expect(changesOf(build(obliqueControl), build(obliqueActual), [])).toEqual(
+    [],
+  );
+
+  // Round 26 #2: negative font size aligns baseline projection with actual
+  // glyph advance rather than reversing merged insertions.
+  const negFontDoc = (first: string) => {
+      const doc = new PdfDocument(
+        pdfBytes(
+          [
+            `q 0 0 114 300 re W n BT /F -20 Tf -1 0 0 -1 30 200 Tm (${first}) Tj ET Q\n` +
+              "q 114 0 170 300 re W n BT /F -20 Tf -1 0 0 -1 30 200 Tm (processing) Tj ET Q",
+          ],
+          [300, 300],
+          "Courier",
+        ),
+      );
+      documents.push(doc);
+      return doc;
+    },
+    negShort = negFontDoc("process"),
+    negFull = negFontDoc("processing");
+  expect(changesOf(build(negFull), build(negShort), [])).toEqual([]);
 });

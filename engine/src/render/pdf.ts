@@ -577,22 +577,28 @@ function extract(
           }
         }
         const pm = prev.object.matrix,
-          plen = Math.hypot(pm[0], pm[1]) || 1,
-          pux = pm[0] / plen,
+          plen = Math.hypot(pm[0], pm[1]) || 1;
+        let pux = pm[0] / plen,
           puy = pm[1] / plen;
-        const alongSpan = (item: PreparedRun): [number, number] | null => {
+        // Negative font sizes flip the actual glyph advance direction opposite
+        // to the text matrix axis; align (pux, puy) to actual glyph progression.
+        const dirRun = prev.run.length >= 2 ? prev.run : cur.run;
+        if (dirRun.length >= 2) {
+          const adx = dirRun[dirRun.length - 1].origin[0] - dirRun[0].origin[0],
+            ady = dirRun[dirRun.length - 1].origin[1] - dirRun[0].origin[1];
+          if (adx * pux + ady * puy < 0) {
+            pux = -pux;
+            puy = -puy;
+          }
+        }
+        const originSpan = (item: PreparedRun): [number, number] | null => {
           let lo = Infinity,
             hi = -Infinity;
           for (let i = 0; i < item.run.length; i++) {
-            const s = item.shapes[i];
-            if (!s || !item.run[i].text.trim()) continue;
-            const r = s.bbox ? union(item.run[i].rect, s.bbox) : item.run[i].rect;
-            for (const x of [r[0], r[2]])
-              for (const y of [r[1], r[3]]) {
-                const v = pux * x + puy * y;
-                if (v < lo) lo = v;
-                if (v > hi) hi = v;
-              }
+            if (!item.shapes[i] || !item.run[i].text.trim()) continue;
+            const v = pux * item.run[i].origin[0] + puy * item.run[i].origin[1];
+            if (v < lo) lo = v;
+            if (v > hi) hi = v;
           }
           return lo <= hi ? [lo, hi] : null;
         };
@@ -604,21 +610,22 @@ function extract(
           (cur.clipped || prev.clipped)
         ) {
           // Only allow disjoint clipped fragments to merge via clipped-out
-          // anchor glyphs when no intervening run on the same baseline sits
-          // in the gap between their visible spans (covers descenders like `_`).
-          const pSpan = alongSpan(prev),
-            cSpan = alongSpan(cur),
+          // anchor glyphs when no intervening run on the same baseline has
+          // visible glyph origins in the gap between their origin spans
+          // (exact under rotation and for descenders like `_`).
+          const pSpan = originSpan(prev),
+            cSpan = originSpan(cur),
             refOrigin = prev.run[0]?.origin,
             em = prev.run[0]?.size ?? 10;
           let gapLo = 0,
             gapHi = -1;
           if (pSpan && cSpan) {
-            if (cSpan[0] > pSpan[1] + 0.5) {
-              gapLo = pSpan[1];
-              gapHi = cSpan[0];
-            } else if (pSpan[0] > cSpan[1] + 0.5) {
-              gapLo = cSpan[1];
-              gapHi = pSpan[0];
+            if (cSpan[0] > pSpan[1] + 1) {
+              gapLo = pSpan[1] + 0.5;
+              gapHi = cSpan[0] - 0.5;
+            } else if (pSpan[0] > cSpan[1] + 1) {
+              gapLo = cSpan[1] + 0.5;
+              gapHi = pSpan[0] - 0.5;
             }
           }
           const blocked =
@@ -626,19 +633,20 @@ function extract(
             refOrigin !== undefined &&
             out.some((other) => {
               if (other === prev) return false;
-              const oOrigin = other.run.find((_, i) => other.shapes[i])?.origin;
-              if (!oOrigin) return false;
-              const perp = Math.abs(
-                -puy * (oOrigin[0] - refOrigin[0]) +
-                  pux * (oOrigin[1] - refOrigin[1]),
-              );
-              if (perp > Math.max(em, other.run[0]?.size ?? 0) * 0.55)
-                return false;
-              const oSpan = alongSpan(other);
-              if (!oSpan) return false;
-              const oLen = oSpan[1] - oSpan[0],
-                overlap = Math.min(oSpan[1], gapHi) - Math.max(oSpan[0], gapLo);
-              return oLen > 0 && overlap >= oLen * 0.5;
+              let total = 0,
+                inGap = 0;
+              for (let i = 0; i < other.run.length; i++) {
+                if (!other.shapes[i] || !other.run[i].text.trim()) continue;
+                const o = other.run[i].origin;
+                const perp = Math.abs(
+                  -puy * (o[0] - refOrigin[0]) + pux * (o[1] - refOrigin[1]),
+                );
+                if (perp > Math.max(em, other.run[i].size) * 0.55) continue;
+                total++;
+                const v = pux * o[0] + puy * o[1];
+                if (v >= gapLo && v <= gapHi) inGap++;
+              }
+              return total > 0 && inGap >= total * 0.5;
             });
           allowMerge = !blocked;
         }
