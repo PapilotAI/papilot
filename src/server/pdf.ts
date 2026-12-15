@@ -16,6 +16,17 @@ const RANK: Record<Priority, number> = { background: 0, normal: 1, foreground: 2
 interface Paper {
   priority: Priority;
   following: boolean;
+  // A real reader pinned this build so superseding speculation cannot abort it.
+  pinned: boolean;
+  // Active speculative callers holding interest in this build; it aborts only
+  // once unpinned and every speculative caller has released it.
+  speculators: Set<symbol>;
+  // Cancels a purely speculative build when nobody still needs it.
+  stop: AbortController | null;
+  // Attaches `onPass` to the queued/running engine build once its key is known.
+  followPass: (() => void) | null;
+  engineKey: string | null;
+  onPass: (preview: { pass: number; pdf: string }) => void;
   // The passes shown so far, by number, while the PDF compiled.
   passes: Map<number, string>;
   pdf: string | null;
@@ -28,15 +39,131 @@ interface Paper {
 const papers = new Map<string, Paper>();
 // The same revision can be published with different engines, source roots,
 // or fixed dates, and compile another root document of the repository. Each
-// round's build keeps its PDF and passes independent.
-const paperKey = (root: string, revision: string, buildKey?: string, document?: string) => JSON.stringify([root, revision, buildKey, document]);
+// round's build keeps its PDF and passes independent, and comparison-only
+// past-error recovery builds stay separate from strict builds.
+const paperKey = (root: string, revision: string, buildKey?: string, document?: string, pastErrors = false) =>
+  JSON.stringify(pastErrors ? [root, revision, buildKey, document, 'pastErrors'] : [root, revision, buildKey, document]);
 // Compiled papers are remembered for the passes they showed, a few at a time.
 const REMEMBERED = 32;
+// Speculative builds that failed to compile are suppressed until recovery:
+// deterministic BuildErrors stay suppressed for that exact round key until a
+// foreground build or adoption succeeds; transient errors back off briefly.
+const speculativeFailures = new Map<string, number>();
+const REMEMBERED_FAILURES = 64;
+const TRANSIENT_FAILURE_MS = 30_000;
+const defaultOwner = {};
+// Per server/owner and (project root, side), the one speculative build in flight
+// and a monotonic generation counter so late metadata fetches cannot supersede
+// newer navigation.
+const activeSpeculations = new WeakMap<object, Map<string, { key: string; stop: AbortController }>>();
+const ownerGenerations = new WeakMap<object, Map<string, number>>();
+const closedOwners = new WeakSet<object>();
+const ownerSpeculations = (owner: object) => {
+  let slots = activeSpeculations.get(owner);
+  if (!slots) activeSpeculations.set(owner, (slots = new Map()));
+  return slots;
+};
+const generationMap = (owner: object) => {
+  let map = ownerGenerations.get(owner);
+  if (!map) ownerGenerations.set(owner, (map = new Map()));
+  return map;
+};
+const reserveGeneration = (owner: object, slot: string) => {
+  const map = generationMap(owner), next = (map.get(slot) ?? 0) + 1;
+  map.set(slot, next);
+  return next;
+};
+const currentGeneration = (owner: object, slot: string) => ownerGenerations.get(owner)?.get(slot) ?? 0;
+
+/** Reserves speculation generations before an async round-detail read so an
+ *  out-of-order response cannot cancel a newer navigation's speculation. */
+export function reserveRoundSpeculation(root: string, sides: readonly ('before' | 'after')[] = ['before'], owner: object = defaultOwner) {
+  const generations = new Map<'before' | 'after', number>();
+  for (const side of sides) {
+    if (!generations.has(side)) generations.set(side, reserveGeneration(owner, JSON.stringify([root, side])));
+  }
+  return generations;
+}
+
+// Shared speculative executions keyed by paperKey so multiple owners (or rapid
+// A -> B -> A navigation) share one ref-counted lifecycle and one semaphore slot.
+interface SharedSpeculation {
+  stop: AbortController;
+  signals: Set<AbortSignal>;
+  done: Promise<void>;
+}
+const speculativeByKey = new Map<string, SharedSpeculation>();
+
+function attachSharedSignal(shared: SharedSpeculation, signal: AbortSignal) {
+  shared.signals.add(signal);
+  const release = () => {
+    if (!shared.signals.delete(signal)) return;
+    if (shared.signals.size === 0) shared.stop.abort();
+  };
+  if (signal.aborted) release();
+  else signal.addEventListener('abort', release, { once: true });
+  void shared.done.finally(() => {
+    signal.removeEventListener('abort', release);
+    shared.signals.delete(signal);
+  });
+}
+
+// Platforms without POSIX SIGSTOP preemption (Windows) cannot pause a running
+// background TeX process to lend its slot to foreground work. Cap concurrent
+// speculative compilations to 1 there so at least one TeX pool slot stays free
+// for interactive manuscript and review builds.
+const DEFAULT_SPECULATIVE_CONCURRENCY = process.platform === 'win32' ? 1 : 2;
+let speculativeConcurrency = DEFAULT_SPECULATIVE_CONCURRENCY;
+let runningSpeculations = 0;
+const speculativeWaiters: (() => void)[] = [];
+
+/** Overrides the concurrent speculative build cap (pass undefined to reset). */
+export function setSpeculativeConcurrency(limit?: number) {
+  speculativeConcurrency = limit === undefined ? DEFAULT_SPECULATIVE_CONCURRENCY : Math.max(1, Math.floor(limit));
+  drainSpeculativeWaiters();
+}
+
+function drainSpeculativeWaiters() {
+  while (runningSpeculations < speculativeConcurrency && speculativeWaiters.length) {
+    speculativeWaiters.shift()!();
+  }
+}
+
+async function acquireSpeculativeSlot(signal: AbortSignal): Promise<(() => void) | null> {
+  while (runningSpeculations >= speculativeConcurrency) {
+    if (signal.aborted) return null;
+    await new Promise<void>(resolve => {
+      const wake = () => {
+        signal.removeEventListener('abort', onAbort);
+        resolve();
+      };
+      const onAbort = () => {
+        const index = speculativeWaiters.indexOf(wake);
+        if (index >= 0) speculativeWaiters.splice(index, 1);
+        resolve();
+      };
+      speculativeWaiters.push(wake);
+      signal.addEventListener('abort', onAbort, { once: true });
+    });
+  }
+  if (signal.aborted) return null;
+  runningSpeculations++;
+  let released = false;
+  return () => {
+    if (released) return;
+    released = true;
+    runningSpeculations = Math.max(0, runningSpeculations - 1);
+    drainSpeculativeWaiters();
+  };
+}
+
+let engineBuildModule: Promise<typeof import('../../engine/src/core/build.ts')> | null = null;
+const loadBuildModule = () => (engineBuildModule ??= import(pathToFileURL(path.join(ENGINE, 'src/core/build.ts')).href));
 
 // A task compiles the root document it was started on (`document`).
 async function builder(root: string, document?: string) {
   const [{ Builder }, { Repo }, { projectFor }] = await Promise.all([
-    import(pathToFileURL(path.join(ENGINE, 'src/core/build.ts')).href),
+    loadBuildModule(),
     import(pathToFileURL(path.join(ENGINE, 'src/core/git.ts')).href),
     import(pathToFileURL(path.join(ENGINE, 'src/core/config.ts')).href),
   ]);
@@ -50,66 +177,208 @@ export interface PaperBuild { key: string; pdf: string; errors?: string[] }
 const resultOf = (paper: Paper): PaperBuild => ({ key: paper.key!, pdf: paper.pdf!, ...(paper.errors?.length ? { errors: paper.errors } : {}) });
 const available = (paper: Paper) => paper.pdf ? fs.promises.access(paper.pdf).then(() => true, () => false) : Promise.resolve(false);
 
-/** Starts compiling the complete PDF of `revision`, or has the build already
- *  under way run at `priority` and, with `follow`, show its passes. */
-export function preparePaper(root: string, revision: string, priority: Priority = 'normal', follow = false, buildKey?: string, document?: string): Paper {
-  const key = paperKey(root, revision, buildKey, document);
-  let paper = papers.get(key);
-  const compile = (target: Paper, wanted: Priority, watch: boolean) => builder(root, document).then(b => b.build(revision, ['full'], null, {
-    priority: wanted,
-    ...(watch ? {
-      pass: (preview: { pass: number; pdf: string }) => {
-        if (target.pdf || target.passes.has(preview.pass)) return;
-        target.passes.set(preview.pass, preview.pdf);
-        changed(target);
-      },
-    } : {}),
-  })) as Promise<PaperBuild>;
-  if (paper) {
-    papers.delete(key);
-    papers.set(key, paper);
-    if (!paper.pdf && !paper.failure && (RANK[priority] > RANK[paper.priority] || (follow && !paper.following))) {
-      if (RANK[priority] > RANK[paper.priority]) paper.priority = priority;
-      paper.following ||= follow;
-      void compile(paper, paper.priority, follow).catch(() => undefined);
-    }
-    return paper;
-  }
-  const created: Paper = { priority, following: follow, passes: new Map(), pdf: null, key: null, failure: null, done: Promise.resolve(), changed: new Set() };
-  created.done = compile(created, priority, follow).then(
-    result => { created.pdf = result.pdf; created.key = result.key; created.errors = result.errors; },
-    error => {
-      created.failure = error instanceof Error ? error : new Error(String(error));
-      // A later request compiles it again.
-      if (papers.get(key) === created) papers.delete(key);
-    },
-  ).finally(() => changed(created));
-  papers.set(key, created);
+function trimPapers() {
   for (const old of papers.keys()) {
     if (papers.size <= REMEMBERED) break;
     if (papers.get(old)!.pdf) papers.delete(old);
   }
+}
+
+function rememberPaper(key: string, paper: Paper) {
+  papers.delete(key);
+  papers.set(key, paper);
+  trimPapers();
+}
+
+function attachSpeculator(paper: Paper, signal: AbortSignal) {
+  const token = Symbol();
+  paper.speculators.add(token);
+  const release = () => {
+    if (!paper.speculators.delete(token)) return;
+    if (!paper.pinned && paper.speculators.size === 0) paper.stop?.abort();
+  };
+  if (signal.aborted) release();
+  else signal.addEventListener('abort', release, { once: true });
+  void paper.done.finally(() => {
+    signal.removeEventListener('abort', release);
+    paper.speculators.delete(token);
+  });
+}
+
+export interface PreparePaperOptions {
+  /** Cancels this build if no un-signalled caller pins it and every speculative caller leaves. */
+  signal?: AbortSignal;
+  /** Called once the underlying build key is queued, to replace a prior speculation. */
+  onKey?: (key: string) => void;
+  /** Continue past recoverable errors for a comparison-only baseline PDF. */
+  pastErrors?: boolean;
+}
+
+/** Starts compiling the complete PDF of `revision`, or has the build already
+ *  under way run at `priority` and, with `follow`, show its passes. */
+export function preparePaper(root: string, revision: string, priority: Priority = 'normal', follow = false, buildKey?: string, document?: string, options?: PreparePaperOptions): Paper {
+  const pastErrors = Boolean(options?.pastErrors);
+  const key = paperKey(root, revision, buildKey, document, pastErrors);
+  let paper = papers.get(key);
+  if (paper?.stop?.signal.aborted) {
+    papers.delete(key);
+    paper = undefined;
+  }
+  if (paper) {
+    rememberPaper(key, paper);
+    if (!options?.signal) paper.pinned = true;
+    else if (!paper.pdf && !paper.failure) {
+      attachSpeculator(paper, options.signal);
+      if (options.onKey) options.onKey(paper.engineKey ?? '');
+    }
+    if (!paper.pdf && !paper.failure) {
+      if (RANK[priority] > RANK[paper.priority]) {
+        paper.priority = priority;
+        void loadBuildModule().then(({ reprioritize }) => reprioritize()).catch(() => undefined);
+      }
+      if (follow && !paper.following) {
+        paper.following = true;
+        paper.followPass?.();
+      }
+    }
+    return paper;
+  }
+  const stop = options?.signal ? new AbortController() : null;
+  const created: Paper = {
+    priority,
+    following: follow,
+    pinned: !options?.signal,
+    speculators: new Set(),
+    stop,
+    followPass: null,
+    engineKey: null,
+    onPass: (preview: { pass: number; pdf: string }) => {
+      if (created.pdf || created.passes.has(preview.pass)) return;
+      created.passes.set(preview.pass, preview.pdf);
+      changed(created);
+    },
+    passes: new Map(),
+    pdf: null,
+    key: null,
+    failure: null,
+    done: Promise.resolve(),
+    changed: new Set(),
+  };
+  let signalDone!: () => void;
+  created.done = new Promise<void>(resolve => { signalDone = resolve; });
+  if (options?.signal && stop) attachSpeculator(created, options.signal);
+  rememberPaper(key, created);
+  void builder(root, document).then(b => b.build(revision, ['full'], null, {
+    priority: () => created.priority,
+    ...(stop ? { signal: stop.signal } : {}),
+    ...(pastErrors ? { pastErrors: true } : {}),
+    onKey: (engineKey: string) => {
+      created.engineKey = engineKey;
+      created.followPass = () => b.follow(engineKey, created.onPass);
+      if (!follow && created.following) created.followPass();
+      options?.onKey?.(engineKey);
+    },
+    ...(follow ? { pass: created.onPass } : {}),
+  }) as Promise<PaperBuild>).then(
+    result => {
+      created.pdf = result.pdf;
+      created.key = result.key;
+      created.errors = result.errors;
+      speculativeFailures.delete(key);
+      trimPapers();
+    },
+    error => {
+      created.failure = error instanceof Error ? error : new Error(String(error));
+      // Record non-cancelled build failures (including foreground ones) so any
+      // speculative request queued behind a concurrency cap does not immediately
+      // retry a build that just failed.
+      if (!stop?.signal.aborted && created.failure.name !== 'Cancelled' && created.failure.message !== 'No longer needed.')
+        rememberFailure(key, created.failure);
+      // A later request compiles it again.
+      if (papers.get(key) === created) papers.delete(key);
+    },
+  ).finally(() => {
+    signalDone();
+    changed(created);
+  });
   return created;
 }
 
-// Remember completed rounds; a pending round gains its build keys later.
+// Remember completed rounds; a pending or source-only round may be re-rendered
+// after the TeX environment is repaired and is not cached across publications.
 // Only the versions and builds: a round's detail also carries every change.
-interface RoundInfo { before: string; after: string; build?: { key: string; targets: string[] }; builds?: string[]; document?: string }
+export interface RoundInfo {
+  before: string;
+  after: string;
+  build?: { key: string; targets: string[] };
+  builds?: string[];
+  document?: string;
+  rendering?: string;
+  sourceOnly?: boolean;
+  markdown?: boolean;
+  baselineErrors?: boolean;
+}
+const roundBuildKey = (info: RoundInfo, side: 'before' | 'after') =>
+  side === 'before' ? info.builds?.at(-2) ?? info.build?.key : info.build?.key;
+const pastErrorsForSide = (info: RoundInfo, side: 'before' | 'after') =>
+  side === 'before' && Boolean(info.baselineErrors);
+const toRoundInfo = (detail: unknown): RoundInfo | null => {
+  const { before, after, build, builds, document, rendering, sourceOnly, markdown, baselineErrors } = (detail ?? {}) as Partial<RoundInfo> & { markdown?: unknown; baselineErrors?: unknown };
+  if (typeof before !== 'string' || typeof after !== 'string') return null;
+  const hasBaselineErrors = baselineErrors === true || (Array.isArray(baselineErrors) && baselineErrors.length > 0);
+  return {
+    before, after, build, builds,
+    ...(typeof document === 'string' ? { document } : {}),
+    ...(typeof rendering === 'string' ? { rendering } : {}),
+    ...(sourceOnly ? { sourceOnly: true } : {}),
+    ...(markdown ? { markdown: true } : {}),
+    ...(hasBaselineErrors ? { baselineErrors: true } : {}),
+  };
+};
 const rounds = new Map<string, Promise<RoundInfo>>();
+const roundCacheKey = (root: string, name: string, round: number) => JSON.stringify([root, name, round]);
+
+/** Updates or clears cached round metadata from an authoritative round response.
+ *  When `owner` and `generations` are supplied, stale out-of-order responses are
+ *  ignored so they cannot overwrite or evict newer metadata for the same round. */
+export function rememberRoundInfo(
+  root: string,
+  name: string,
+  round: number,
+  detail: unknown,
+  owner?: object,
+  generations?: ReadonlyMap<'before' | 'after', number>,
+) {
+  if (owner && generations) {
+    for (const [side, expected] of generations) {
+      if (currentGeneration(owner, JSON.stringify([root, side])) !== expected) return;
+    }
+  }
+  const key = roundCacheKey(root, name, round), info = toRoundInfo(detail);
+  if (!info || info.rendering || info.sourceOnly) {
+    rounds.delete(key);
+    return;
+  }
+  rounds.delete(key);
+  rounds.set(key, Promise.resolve(info));
+  if (rounds.size > 256) rounds.delete(rounds.keys().next().value!);
+}
+
 function roundInfo(connect: Connect, root: string, name: string, round: number) {
-  const key = JSON.stringify([root, name, round]);
+  const key = roundCacheKey(root, name, round);
   let found = rounds.get(key);
   if (!found) {
-    found = connect(root)
-      .then(client => client.get<RoundInfo & { rendering?: string }>(`${taskRoute(name)}/rounds/${round}`))
+    const request = connect(root)
+      .then(client => client.get<RoundInfo>(`${taskRoute(name)}/rounds/${round}`))
       .then((detail): RoundInfo => {
-        const { before, after, build, builds, document, rendering } = detail ?? {};
-        if (typeof before !== 'string' || typeof after !== 'string') throw notFound();
-        if (rendering) rounds.delete(key);
-        return { before, after, build, builds, ...(typeof document === 'string' ? { document } : {}) };
+        const info = toRoundInfo(detail);
+        if (!info) throw notFound();
+        if ((info.rendering || info.sourceOnly) && rounds.get(key) === request) rounds.delete(key);
+        return info;
       });
-    rounds.set(key, found);
-    found.catch(() => rounds.delete(key));
+    found = request;
+    rounds.set(key, request);
+    request.catch(() => { if (rounds.get(key) === request) rounds.delete(key); });
     if (rounds.size > 256) rounds.delete(rounds.keys().next().value!);
   }
   return found;
@@ -129,36 +398,61 @@ async function chaptersBuild(root: string, info: RoundInfo): Promise<PaperBuild 
 }
 const chaptersPdf = async (root: string, info: RoundInfo) => (await chaptersBuild(root, info))?.pdf ?? null;
 
-// A round that compiled the whole paper published its complete PDF of the
-// new version. The full paper shows that build rather than compiling the same
-// version again under another cache key, one without the round's fixed date.
+// A round that compiled the whole paper published its complete PDF of both
+// versions; a partial chapter round also compiled the full baseline seed
+// (`builds[0]`), which matches `before` whenever no earlier round was accepted.
+// Reuse those builds rather than compiling the same version again.
+const adoptCandidate = (info: RoundInfo, side: 'before' | 'after') => {
+  const full = JSON.stringify(info.build?.targets) === '["full"]';
+  if (side === 'after') return full ? info.build?.key : undefined;
+  if (full) return info.builds?.at(-2);
+  return info.builds && info.builds.length >= 3 ? info.builds[0] : undefined;
+};
 const adopting = new Map<string, Promise<void>>();
 function adopt(root: string, revision: string, info: RoundInfo, side: 'before' | 'after' = 'after') {
-  const keyForSide = side === 'before' ? info.builds?.at(-2) : info.build?.key;
-  const build = info.build && keyForSide ? { ...info.build, key: keyForSide } : undefined;
-  if (!build || JSON.stringify(build.targets) !== '["full"]' || !/^[0-9a-f]{32}$/.test(build.key)) return Promise.resolve();
-  const key = paperKey(root, revision, build.key, info.document);
-  if (papers.has(key)) return Promise.resolve();
+  const candidate = adoptCandidate(info, side);
+  if (!candidate || !/^[0-9a-f]{32}$/.test(candidate)) return Promise.resolve();
+  const key = paperKey(root, revision, roundBuildKey(info, side), info.document, pastErrorsForSide(info, side));
+  const existing = papers.get(key);
+  if (existing && !existing.stop?.signal.aborted) return Promise.resolve();
   let found = adopting.get(key);
   if (!found) {
     found = (async () => {
       const b = await builder(root, info.document);
-      const [published, tree] = await Promise.all([b.completed(build.key), b.repo.treeIdAsync(revision, b.project.source_dir)]);
+      const [published, tree] = await Promise.all([b.completed(candidate), b.repo.treeIdAsync(revision, b.project.source_dir)]);
       // Only that very version: a round's build of another tree, such as an
-      // empty round's baseline, is not this revision's PDF.
+      // empty round's baseline or a seed before accepted edits, is not this revision's PDF.
       if (!published || published.tree !== tree || JSON.stringify(published.targets) !== '["full"]') return;
-      if (papers.has(key)) return;
-      papers.set(key, { priority: 'foreground', following: false, passes: new Map(), pdf: published.pdf, key: published.key, errors: published.errors, failure: null, done: Promise.resolve(), changed: new Set() });
+      const current = papers.get(key);
+      if (current && !current.stop?.signal.aborted) return;
+      speculativeFailures.delete(key);
+      rememberPaper(key, {
+        priority: 'foreground',
+        following: false,
+        pinned: true,
+        speculators: new Set(),
+        stop: null,
+        followPass: null,
+        engineKey: published.key,
+        onPass: () => undefined,
+        passes: new Map(),
+        pdf: published.pdf,
+        key: published.key,
+        errors: published.errors,
+        failure: null,
+        done: Promise.resolve(),
+        changed: new Set(),
+      });
     })().catch(() => undefined).finally(() => adopting.delete(key));
     adopting.set(key, found);
   }
   return found;
 }
 
-async function ready(root: string, revision: string, follow = false, priority: Priority = 'foreground', buildKey?: string, document?: string) {
-  const key = paperKey(root, revision, buildKey, document);
+async function ready(root: string, revision: string, follow = false, priority: Priority = 'foreground', buildKey?: string, document?: string, pastErrors = false) {
+  const key = paperKey(root, revision, buildKey, document, pastErrors);
   for (let attempt = 0; ; attempt++) {
-    const paper = preparePaper(root, revision, priority, follow, buildKey, document);
+    const paper = preparePaper(root, revision, priority, follow, buildKey, document, pastErrors ? { pastErrors: true } : undefined);
     await paper.done;
     if (paper.failure) throw paper.failure;
     // The build cache may have removed an old PDF meanwhile.
@@ -171,12 +465,185 @@ async function ready(root: string, revision: string, follow = false, priority: P
 /** The complete PDF of a round's version, once it has compiled. */
 async function fullPaperBuild(connect: Connect, root: string, name: string, round: number, side: 'before' | 'after') {
   const info = await roundInfo(connect, root, name, round);
-  await adopt(root, info[side], info, side);
-  const buildKey = side === 'before' ? info.builds?.at(-2) ?? info.build?.key : info.build?.key;
-  return { ...await ready(root, info[side], false, 'foreground', buildKey, info.document), document: info.document };
+  const buildKey = roundBuildKey(info, side), pastErrors = pastErrorsForSide(info, side);
+  const key = paperKey(root, info[side], buildKey, info.document, pastErrors);
+  const existing = papers.get(key);
+  if (existing && !existing.stop?.signal.aborted) {
+    existing.pinned = true;
+  } else {
+    await adopt(root, info[side], info, side);
+  }
+  return { ...await ready(root, info[side], false, 'foreground', buildKey, info.document, pastErrors), document: info.document };
 }
 export const fullPaperPdf = async (connect: Connect, root: string, name: string, round: number, side: 'before' | 'after') =>
   (await fullPaperBuild(connect, root, name, round, side)).pdf;
+
+const isSpeculativelySuppressed = (key: string) => {
+  const until = speculativeFailures.get(key);
+  if (until === undefined) return false;
+  if (until <= Date.now()) {
+    speculativeFailures.delete(key);
+    return false;
+  }
+  return true;
+};
+
+const isDeterministicBuildFailure = (error: Error & { transient?: boolean }) =>
+  error.name === 'BuildError' && !error.transient;
+
+const rememberFailure = (key: string, error: Error) => {
+  const until = isDeterministicBuildFailure(error) ? Infinity : Date.now() + TRANSIENT_FAILURE_MS;
+  speculativeFailures.delete(key);
+  speculativeFailures.set(key, until);
+  if (speculativeFailures.size > REMEMBERED_FAILURES) speculativeFailures.delete(speculativeFailures.keys().next().value!);
+};
+
+/** Pre-compiles complete review PDFs in the background (e.g. `before` for
+ *  side-by-side pages) so opening or toggling the view does not wait on TeX.
+ *  A newer speculation for the same project and side replaces the earlier one,
+ *  leaving any build pinned by an explicit reader or still wanted by another
+ *  speculative caller untouched. */
+export async function speculateRoundPapers(
+  root: string,
+  detail: unknown,
+  sides: readonly ('before' | 'after')[] = ['before'],
+  owner: object = defaultOwner,
+  generations?: ReadonlyMap<'before' | 'after', number>,
+) {
+  if (closedOwners.has(owner)) return;
+  const info = toRoundInfo(detail);
+  if (!info || info.rendering || info.sourceOnly || info.markdown) return;
+  const slots = ownerSpeculations(owner);
+  const wanted: ('before' | 'after')[] = [];
+  for (const side of sides) {
+    if (side === 'before' && info.before === info.after) continue;
+    if (!wanted.includes(side)) wanted.push(side);
+  }
+  await Promise.all(wanted.map(async side => {
+    const slot = JSON.stringify([root, side]);
+    const expectedGen = generations?.get(side);
+    if (expectedGen !== undefined) {
+      if (currentGeneration(owner, slot) !== expectedGen) return;
+    } else {
+      reserveGeneration(owner, slot);
+    }
+    const revision = info[side], buildKey = roundBuildKey(info, side), pastErrors = pastErrorsForSide(info, side);
+    const key = paperKey(root, revision, buildKey, info.document, pastErrors);
+    const previous = slots.get(slot);
+    if (previous?.key === key && !previous.stop.signal.aborted) return;
+    const stop = new AbortController(), entry = { key, stop };
+    slots.set(slot, entry);
+    let replaced = false;
+    const replace = () => { if (!replaced) { replaced = true; previous?.stop.abort(); } };
+    try {
+      // Join an existing shared speculative task for the same key synchronously
+      // (whether adopting, queued behind the semaphore, or compiling) so two
+      // owners or rapid A -> B -> A never duplicate slots or abort shared work.
+      let shared = speculativeByKey.get(key);
+      if (shared?.stop.signal.aborted) {
+        speculativeByKey.delete(key);
+        shared = undefined;
+      }
+      if (shared) {
+        attachSharedSignal(shared, stop.signal);
+        replace();
+        await shared.done;
+        return;
+      }
+      // Also join an already in-flight Paper synchronously before any await.
+      const inFlight = papers.get(key);
+      if (inFlight && !inFlight.pdf && !inFlight.failure && !inFlight.stop?.signal.aborted) {
+        const joined = preparePaper(root, revision, 'background', false, buildKey, info.document, { signal: stop.signal, onKey: replace, pastErrors });
+        await joined.done;
+        if (joined.failure && !stop.signal.aborted) rememberFailure(key, joined.failure);
+        return;
+      }
+      const sharedStop = new AbortController();
+      let finishShared!: () => void;
+      const createdShared: SharedSpeculation = {
+        stop: sharedStop,
+        signals: new Set(),
+        done: new Promise<void>(resolve => { finishShared = resolve; }),
+      };
+      attachSharedSignal(createdShared, stop.signal);
+      speculativeByKey.set(key, createdShared);
+      let releaseSlot: (() => void) | null = null;
+      try {
+        await adopt(root, revision, info, side);
+        if (sharedStop.signal.aborted) return replace();
+        const existing = papers.get(key);
+        if (existing && !existing.failure && !existing.stop?.signal.aborted) {
+          if (existing.pdf) {
+            if (await available(existing)) return replace();
+            if (papers.get(key) === existing) papers.delete(key);
+          } else {
+            const joined = preparePaper(root, revision, 'background', false, buildKey, info.document, { signal: sharedStop.signal, onKey: replace, pastErrors });
+            await joined.done;
+            if (joined.failure && !sharedStop.signal.aborted) rememberFailure(key, joined.failure);
+            return;
+          }
+        }
+        if (isSpeculativelySuppressed(key) || sharedStop.signal.aborted) return replace();
+        // When every speculative slot is full (e.g. concurrency 1 on Windows),
+        // cancel the superseded speculation now so it frees its slot instead of
+        // making the newer request wait behind it.
+        if (runningSpeculations >= speculativeConcurrency) replace();
+        releaseSlot = await acquireSpeculativeSlot(sharedStop.signal);
+        if (!releaseSlot || sharedStop.signal.aborted) return replace();
+        // Recheck failure suppression and in-flight papers after waiting on capacity.
+        if (isSpeculativelySuppressed(key)) return replace();
+        const afterWait = papers.get(key);
+        if (afterWait && !afterWait.failure && !afterWait.stop?.signal.aborted) {
+          if (afterWait.pdf && await available(afterWait)) return replace();
+          if (!afterWait.pdf) {
+            const joined = preparePaper(root, revision, 'background', false, buildKey, info.document, { signal: sharedStop.signal, onKey: replace, pastErrors });
+            await joined.done;
+            if (joined.failure && !sharedStop.signal.aborted) rememberFailure(key, joined.failure);
+            return;
+          }
+        }
+        const paper = preparePaper(root, revision, 'background', false, buildKey, info.document, { signal: sharedStop.signal, onKey: replace, pastErrors });
+        await paper.done;
+        if (paper.failure && !sharedStop.signal.aborted) rememberFailure(key, paper.failure);
+      } finally {
+        releaseSlot?.();
+        if (speculativeByKey.get(key) === createdShared) speculativeByKey.delete(key);
+        finishShared();
+      }
+    } catch {
+      /* A build that fails here fails again, and is reported, when opened. */
+    } finally {
+      replace();
+      if (slots.get(slot) === entry) slots.delete(slot);
+    }
+  }));
+}
+
+/** Fetches fresh round metadata and pre-compiles its complete PDFs in the background. */
+export async function speculateRound(connect: Connect, root: string, name: string, round: number, sides: readonly ('before' | 'after')[] = ['after', 'before'], owner: object = defaultOwner) {
+  if (closedOwners.has(owner)) return;
+  const generations = reserveRoundSpeculation(root, sides, owner);
+  try {
+    // Re-publishing can replace a round in place (e.g. after repairing a broken
+    // baseline); always refresh cached round metadata on publication.
+    rounds.delete(roundCacheKey(root, name, round));
+    const info = await roundInfo(connect, root, name, round);
+    await speculateRoundPapers(root, info, sides, owner, generations);
+  } catch { /* The round or review server is not ready yet. */ }
+}
+
+/** Stops every purely speculative PDF build started for `owner`. When `close`
+ *  is true (e.g. on server shutdown), later late-arriving speculations for that
+ *  owner are ignored too. */
+export function cancelSpeculativePapers(owner: object = defaultOwner, close = false) {
+  if (close) closedOwners.add(owner);
+  const gens = ownerGenerations.get(owner);
+  if (gens) for (const [slot, gen] of gens) gens.set(slot, gen + 1);
+  const slots = activeSpeculations.get(owner);
+  if (!slots) return;
+  for (const { stop } of slots.values()) stop.abort();
+  slots.clear();
+}
 
 /** The sources and PDF of the same completed review build, for SyncTeX. */
 export async function fullPaperSource(connect: Connect, root: string, name: string, round: number) {

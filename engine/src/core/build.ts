@@ -33,10 +33,14 @@ export class BuildError extends Error {
     message: string,
     public details: string[] = [],
     public log?: string,
+    public transient = false,
   ) {
     super(message);
+    this.name = "BuildError";
   }
 }
+const isTransientBuildFailure = (failure: unknown) =>
+  failure instanceof Error && (!(failure instanceof ProcessError) || /ENOENT|timed out|stopping|no longer needs|failed \(null\)/i.test(failure.message));
 function tikzDirectory(file: string) {
   const parent = path.posix.dirname(file.replaceAll("\\", "/"));
   if (parent === "." || /[\x00-\x1f<>:"|?*]/.test(parent)) return null;
@@ -310,6 +314,7 @@ const active = new Set<Active>();
 // those who asked before it started compiling.
 interface Waiter { priority: WantedPriority; pass?: (preview: PassPreview) => void; progress?: (progress: BuildProgress) => void }
 const waiting = new Map<string, Set<Waiter>>();
+const followers = new Map<string, Set<(preview: PassPreview) => void>>();
 const building = new Map<string, Promise<BuildInfo>>();
 // Stops the compilation under way for a key, once nobody waits for it.
 const stops = new Map<string, AbortController>();
@@ -346,6 +351,20 @@ export function reprioritize() {
     if (priority === build.priority) continue;
     build.priority = priority;
     build.lease?.update();
+  }
+}
+function followBuild(scopeKey: string, pass: (preview: PassPreview) => void) {
+  let matched = false;
+  for (const build of active) {
+    if (build.key !== scopeKey) continue;
+    matched = true;
+    build.watchers.add(pass);
+    build.followed?.();
+  }
+  if (!matched && waiting.has(scopeKey)) {
+    let list = followers.get(scopeKey);
+    if (!list) followers.set(scopeKey, (list = new Set()));
+    list.add(pass);
   }
 }
 // This file is part of every build key, so a change to how builds run
@@ -555,6 +574,11 @@ export class Builder {
   private scopeKey(key: string) {
     return `${canonicalCache(this.cache)}\0${key}`;
   }
+  /** Attaches a pass watcher to a build already queued or running for `key`,
+   *  without queuing a second build attempt if it fails. */
+  follow(key: string, pass: (preview: PassPreview) => void) {
+    followBuild(this.scopeKey(key), pass);
+  }
   documentTexts(rev: string) {
     const files = this.repo
         .files(rev, this.project.doc_dir)
@@ -687,6 +711,9 @@ export class Builder {
       throw new BuildError(
         p.format !== "latex" ? TYPST_MISSING
           : p.compiler === "phitex" ? PHITEX_MISSING : `${p.engine} was not found. Install TeX Live (or MacTeX) with latexmk.`,
+        [],
+        undefined,
+        true,
       );
     }
     const tree = await this.repo.treeIdAsync(rev, p.source_dir),
@@ -773,6 +800,7 @@ export class Builder {
         if (!waiters.size) {
           if (waiting.get(scopeKey) === waiters) {
             waiting.delete(scopeKey);
+            followers.delete(scopeKey);
             stops.get(scopeKey)?.abort();
           }
         } else reprioritize();
@@ -859,6 +887,7 @@ export class Builder {
         if (!waiters.size) {
           if (waiting.get(scopeKey) === waiters) {
             waiting.delete(scopeKey);
+            followers.delete(scopeKey);
             stops.get(scopeKey)?.abort();
           }
         } else reprioritize();
@@ -895,7 +924,9 @@ export class Builder {
     const start = options.force ? null : (await this.closest(context, targets, tree)) ?? (partial ? (seed && { info: seed, date: null }) : "author" as const);
     const waiters = [...(waiting.get(requestKey) ?? [])],
       priority = waiters.reduce<BuildPriority>((top, w) => (RANK[current(w.priority)] > RANK[top] ? current(w.priority) : top), "background");
-    const run: Active = { key: requestKey, priority, paused: false, watchers: new Set(waiters.flatMap((w) => (w.pass ? [w.pass] : []))) };
+    const extra = followers.get(requestKey);
+    if (extra) followers.delete(requestKey);
+    const run: Active = { key: requestKey, priority, paused: false, watchers: new Set([...waiters.flatMap((w) => (w.pass ? [w.pass] : [])), ...(extra ?? [])]) };
     active.add(run);
     // Keep the latest update even when nobody initially requested progress:
     // another task or PDF view can join this shared compilation later.
@@ -1329,6 +1360,7 @@ export class Builder {
           : "LaTeX failed to compile.",
         details.length ? details : tail,
         kept,
+        isTransientBuildFailure(failure),
       );
     }
     const result: BuildInfo = {
@@ -1436,6 +1468,7 @@ export class Builder {
         failure?.message.includes("ENOENT") ? TYPST_MISSING : "Typst failed to compile.",
         errors.length ? errors : lines.filter(Boolean).slice(-25),
         kept,
+        isTransientBuildFailure(failure),
       );
     }
     try {
@@ -1604,6 +1637,7 @@ export class Builder {
         failure?.message.includes("ENOENT") ? PHITEX_MISSING : "LaTeX failed to compile.",
         details.length ? details : transcriptText.split("\n").slice(-25),
         kept,
+        isTransientBuildFailure(failure),
       );
     }
     const result: BuildInfo = {

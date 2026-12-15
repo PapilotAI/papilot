@@ -2497,3 +2497,142 @@ test('agent refresh and task retry routes validate CSRF, agent allowlists, and d
     assert.match(disallowed.json().error, /not enabled on this host/);
   } finally { await f.close(); }
 });
+
+test('review rounds speculatively pre-compile the before and after PDFs ahead of side-by-side opens', { skip: process.platform === 'win32' && 'uses a POSIX shell script', timeout: 60000 }, async () => {
+  const f = await fixture(), base = fs.mkdtempSync(path.join(os.tmpdir(), 'papilot-spec-side-')), root = path.join(base, 'paper');
+  const bin = path.join(base, 'bin'), done = path.join(base, 'done'), previousPath = process.env.PATH, previousData = process.env.PAPILOT_DATA;
+  process.env.PAPILOT_DATA = path.join(base, 'data');
+  let releaseSlowRound3!: () => void;
+  const slowRound3 = new Promise<void>(resolve => { releaseSlowRound3 = resolve; });
+  let slowRound3Started!: () => void;
+  const round3Hit = new Promise<void>(resolve => { slowRound3Started = resolve; });
+  const engine = http.createServer((request, response) => {
+    response.setHeader('Content-Type', 'application/json');
+    if (request.url?.endsWith('/rounds/1')) {
+      response.end(JSON.stringify({ task: 'p-paper', round: 1, before: rev1, after: rev2, builds: [seedKey, oldKey1, nextKey1], build: { key: nextKey1, targets: ['ch1'] }, units: [], sections: [], loose: [] }));
+      return;
+    }
+    if (request.url?.endsWith('/rounds/3')) {
+      slowRound3Started();
+      void slowRound3.then(() => {
+        response.end(JSON.stringify({ task: 'p-paper', round: 3, before: rev4, after: rev3, builds: [seedKey, oldKey3, nextKey3], build: { key: nextKey3, targets: ['ch1'] }, units: [], sections: [], loose: [] }));
+      });
+      return;
+    }
+    if (request.url?.endsWith('/rounds/4')) {
+      response.end(JSON.stringify({ task: 'p-paper', round: 4, before: rev5, after: rev3, builds: [seedKey, oldKey4, nextKey4], build: { key: nextKey4, targets: ['ch1'] }, units: [], sections: [], loose: [] }));
+      return;
+    }
+    response.end('{}');
+  });
+  let rev1 = '', rev2 = '', rev3 = '', rev4 = '', rev5 = '';
+  const seedKey = 'a'.repeat(32), oldKey1 = 'b'.repeat(32), nextKey1 = 'c'.repeat(32), oldKey2 = 'd'.repeat(32), nextKey2 = 'e'.repeat(32), oldKey3 = '1'.repeat(32), nextKey3 = '2'.repeat(32), oldKey4 = '3'.repeat(32), nextKey4 = '4'.repeat(32);
+  try {
+    fs.mkdirSync(bin, { recursive: true });
+    fs.writeFileSync(path.join(bin, 'pdflatex'), '#!/bin/sh\necho "pdfTeX 3.14 (fake)"\n', { mode: 0o755 });
+    // Fake latexmk embeds the revision tag into the PDF and records completion markers.
+    fs.writeFileSync(path.join(bin, 'latexmk'), `#!/bin/sh
+tag=$(sed -n 's/.*\\(V[0-9]\\).*/\\1/p' main.tex | head -n 1)
+mkdir -p build && printf '%%PDF-1.4 %s\\n' "$tag" > build/main.pdf
+echo "$tag" >> "${done}"
+`, { mode: 0o755 });
+    process.env.PATH = `${bin}${path.delimiter}${previousPath}`;
+    fs.mkdirSync(root);
+    const git = (...args: string[]) => execFileSync('git', ['-C', root, '-c', 'user.name=Test', '-c', 'user.email=test@localhost', ...args], { encoding: 'utf8' }).trim();
+    git('init', '-q');
+    fs.mkdirSync(path.join(root, '.git/papilot'), { recursive: true });
+    fs.writeFileSync(path.join(root, '.git/papilot/settings.json'), JSON.stringify({ main: 'main.tex', engine: 'pdflatex' }));
+    fs.writeFileSync(path.join(root, 'main.tex'), '\\documentclass{article}\\begin{document}V0\\end{document}\n');
+    git('add', '-A'); git('commit', '-qm', 'V0');
+    const rev0 = git('rev-parse', 'HEAD');
+    fs.writeFileSync(path.join(root, 'main.tex'), '\\documentclass{article}\\begin{document}V1\\end{document}\n');
+    git('add', '-A'); git('commit', '-qm', 'V1');
+    rev1 = git('rev-parse', 'HEAD');
+    fs.writeFileSync(path.join(root, 'main.tex'), '\\documentclass{article}\\begin{document}V2\\end{document}\n');
+    git('add', '-A'); git('commit', '-qm', 'V2');
+    rev2 = git('rev-parse', 'HEAD');
+    fs.writeFileSync(path.join(root, 'main.tex'), '\\documentclass{article}\\begin{document}V3\\end{document}\n');
+    git('add', '-A'); git('commit', '-qm', 'V3');
+    rev3 = git('rev-parse', 'HEAD');
+    fs.writeFileSync(path.join(root, 'main.tex'), '\\documentclass{article}\\begin{document}V4\\end{document}\n');
+    git('add', '-A'); git('commit', '-qm', 'V4');
+    rev4 = git('rev-parse', 'HEAD');
+    fs.writeFileSync(path.join(root, 'main.tex'), '\\documentclass{article}\\begin{document}V5\\end{document}\n');
+    git('add', '-A'); git('commit', '-qm', 'V5');
+    rev5 = git('rev-parse', 'HEAD');
+    // Seed belongs to V0, so Round 1 (before=V1) cannot adopt it and must compile V1.
+    const seedDir = path.join(root, '.git/papilot/cache/builds', seedKey), seedPdf = path.join(seedDir, 'src/build/main.pdf');
+    fs.mkdirSync(path.dirname(seedPdf), { recursive: true });
+    fs.writeFileSync(seedPdf, '%PDF-1.4 seed');
+    fs.writeFileSync(path.join(seedDir, 'result.json'), JSON.stringify({ key: seedKey, tree: git('rev-parse', `${rev0}^{tree}`), targets: ['full'], root: path.join(seedDir, 'src'), cwd: path.join(seedDir, 'src'), pdf: seedPdf, seconds: 1, warnings: [] }));
+
+    f.store.saveProject({ id: 'paper', name: 'Paper', path: root, createdAt: 1 });
+    f.store.saveTask({ id: 't-paper', projectId: 'paper', agent: 'codex', name: 'p-paper', title: 'Edit', instructions: '', worktree: root, threadId: null, turnId: null, model: null, status: 'reviewing', createdAt: 1, updatedAt: 1, feedbackCursor: 0, error: null, review: { state: 'reviewing', round: 1, counts: { pending: 1 } } } as any);
+    let publishOutcome: 'published' | 'empty' = 'published', publishRound = 2;
+    f.review.post = async (route: string) => (route.endsWith('/publish') ? { job: `job-${publishRound}-${publishOutcome}` } : {}) as any;
+    f.review.get = async (route: string) => {
+      if (route.startsWith('/api/jobs/')) return { status: 'done', outcome: publishOutcome, round: publishOutcome === 'empty' ? null : publishRound } as any;
+      if (route === '/api/tasks/p-paper') return { state: 'reviewing', round: publishRound, counts: { pending: 1 }, ready: true } as any;
+      if (route.endsWith('/rounds/1')) return { before: rev1, after: rev2, builds: [seedKey, oldKey1, nextKey1], build: { key: nextKey1, targets: ['ch1'] } } as any;
+      if (route.endsWith('/rounds/2')) return { before: rev2, after: rev3, builds: [seedKey, oldKey2, nextKey2], build: { key: nextKey2, targets: ['ch1'] } } as any;
+      return {} as any;
+    };
+    await new Promise<void>(resolve => engine.listen(0, '127.0.0.1', resolve));
+    f.review.url = `http://127.0.0.1:${(engine.address() as { port: number }).port}`;
+    const completed = () => (fs.existsSync(done) ? fs.readFileSync(done, 'utf8').trim().split('\n').filter(Boolean) : []);
+    const waitTags = async (tags: string[]) => {
+      for (let i = 0; i < 1200 && !tags.every(tag => completed().includes(tag)); i++) await new Promise(r => setTimeout(r, 25));
+      assert.ok(tags.every(tag => completed().includes(tag)), `expected ${tags.join(', ')} to finish, saw [${completed().join(', ')}]`);
+    };
+
+    // 1. Opening Round 1 triggers speculative compilation of `before` (V1).
+    const detail = await f.local.inject({ url: '/review/paper/api/tasks/p-paper/rounds/1', headers: LOCAL });
+    assert.equal(detail.statusCode, 200, detail.body);
+    await waitTags(['V1']);
+    const before1 = await f.local.inject({ url: detail.json().pdfBefore, headers: LOCAL });
+    assert.equal(before1.statusCode, 200, before1.body);
+    assert.equal(before1.body, '%PDF-1.4 V1\n');
+    assert.deepEqual(completed(), ['V1'], 'opening side-by-side reused the speculatively compiled before PDF');
+
+    // 2. Real Workspace.publish() with an empty outcome triggers no speculative compiles.
+    publishOutcome = 'empty';
+    await f.workspace.publish('t-paper');
+    await new Promise(r => setTimeout(r, 100));
+    assert.deepEqual(completed(), ['V1']);
+
+    // 3. Real Workspace.publish() for Round 2 (before=V2, after=V3) pre-compiles both sides.
+    publishOutcome = 'published';
+    publishRound = 2;
+    await f.workspace.publish('t-paper');
+    await waitTags(['V1', 'V2', 'V3']);
+    const [before2, after2] = await Promise.all([
+      f.local.inject({ url: '/review/paper/pdf/p-paper/2?version=before', headers: LOCAL }),
+      f.local.inject({ url: '/review/paper/pdf/p-paper/2', headers: LOCAL }),
+    ]);
+    assert.equal(before2.statusCode, 200);
+    assert.equal(before2.body, '%PDF-1.4 V2\n');
+    assert.equal(after2.statusCode, 200);
+    assert.equal(after2.body, '%PDF-1.4 V3\n');
+    assert.equal(completed().length, 3, 'both sides of the newly published round were already compiled ahead');
+
+    // 4. Out-of-order round navigation GETs: a slow earlier request (round 3 -> V4)
+    //    returning after a newer request (round 4 -> V5) must not speculate V4 or cancel V5.
+    const slowReq = f.local.inject({ url: '/review/paper/api/tasks/p-paper/rounds/3', headers: LOCAL });
+    await round3Hit;
+    const fastRes = await f.local.inject({ url: '/review/paper/api/tasks/p-paper/rounds/4', headers: LOCAL });
+    assert.equal(fastRes.statusCode, 200);
+    releaseSlowRound3();
+    const slowRes = await slowReq;
+    assert.equal(slowRes.statusCode, 200);
+    await waitTags(['V1', 'V2', 'V3', 'V5']);
+    await new Promise(r => setTimeout(r, 150));
+    assert.ok(!completed().includes('V4'), 'late out-of-order round GET did not start stale V4 speculation');
+  } finally {
+    releaseSlowRound3();
+    process.env.PATH = previousPath;
+    if (previousData === undefined) delete process.env.PAPILOT_DATA; else process.env.PAPILOT_DATA = previousData;
+    engine.close();
+    await f.close();
+    fs.rmSync(base, { recursive: true, force: true });
+  }
+});
