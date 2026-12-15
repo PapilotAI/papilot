@@ -1979,4 +1979,42 @@ it("keeps merged clipped appearances bounded, distinguishes clip height, preserv
     revShort = revTcDoc("retupmo"),
     revFull = revTcDoc("retupmoc");
   expect(changesOf(build(revFull), build(revShort), [])).toEqual([]);
+
+  // Round 29 #1: displaced overprint with negative Tc (`-0.75 Tc (in)`) does
+  // not block clipped `(i)` + `(in)` reassembly.
+  const negTcOverBase = pdf(
+      "BT /F 10 Tf -0.75 Tc 31 200 Td (in) Tj ET\n" +
+        "q 0 0 32 300 re W n BT /F 10 Tf 0 Tc 30 200 Td (in) Tj ET Q\n" +
+        "q 32 0 250 300 re W n BT /F 10 Tf 0 Tc 30 200 Td (in) Tj ET Q",
+    ),
+    negTcOverShort = pdf(
+      "BT /F 10 Tf -0.75 Tc 31 200 Td (in) Tj ET\n" +
+        "q 0 0 32 300 re W n BT /F 10 Tf 0 Tc 30 200 Td (i) Tj ET Q\n" +
+        "q 32 0 250 300 re W n BT /F 10 Tf 0 Tc 30 200 Td (in) Tj ET Q",
+    );
+  expect(negTcOverShort.page(0).lines.map((l) => l.text)).toEqual(["in"]);
+  expect(
+    changesOf(build(negTcOverBase), build(negTcOverShort), []),
+  ).toEqual([]);
+
+  // Round 29 #2: small backward accent-to-base step (`[(\302) 650 (e)]`) does
+  // not reverse the rest of the word (`ecole`).
+  const ecoleDoc = (first: string) => {
+      const doc = new PdfDocument(
+        pdfBytes(
+          [
+            `q 0 0 42 300 re W n BT /F 20 Tf 30 200 Td [(\\302) 650 (${first})] TJ ET Q\n` +
+              "q 42 0 250 300 re W n BT /F 20 Tf 18 200 Td [(X\\302) 650 (ecole)] TJ ET Q",
+          ],
+          [300, 300],
+          "Courier",
+        ),
+      );
+      documents.push(doc);
+      return doc;
+    },
+    ecoleShort = ecoleDoc("e"),
+    ecoleFull = ecoleDoc("ecole");
+  expect(ecoleShort.page(0).search("ecole")).toHaveLength(1);
+  expect(changesOf(build(ecoleFull), build(ecoleShort), [])).toEqual([]);
 });

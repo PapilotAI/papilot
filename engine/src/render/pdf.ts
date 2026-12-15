@@ -585,27 +585,26 @@ function extract(
           });
         let pux = (pm[0] / plen) * fontSign,
           puy = (pm[1] / plen) * fontSign;
-        // Negative character spacing (e.g. `-24 Tc`) can reverse every visible
-        // glyph step even with positive font size; check visible consecutive
-        // steps so clipped-out TJ outliers cannot flip direction.
-        const visOf = (item: PreparedRun) =>
-          item.run.filter((_, i) => item.shapes[i] && item.run[i].text.trim());
-        const visPrev = visOf(prev),
-          visDir = visPrev.length >= 2 ? visPrev : visOf(cur);
-        if (visDir.length >= 2) {
-          let forward = 0,
-            backward = 0;
-          for (let i = 1; i < visDir.length; i++) {
+        // Negative character spacing (e.g. `-24 Tc`) can reverse actual glyph
+        // advances even with positive font size; check significant visible
+        // character-advance steps across both runs so clipped-out TJ outliers
+        // and tiny accent-to-base adjustments cannot flip direction.
+        let stepSum = 0;
+        for (const item of [prev, cur]) {
+          const vis = item.run.filter(
+            (_, i) => item.shapes[i] && item.run[i].text.trim(),
+          );
+          for (let i = 1; i < vis.length; i++) {
             const dot =
-              (visDir[i].origin[0] - visDir[i - 1].origin[0]) * pux +
-              (visDir[i].origin[1] - visDir[i - 1].origin[1]) * puy;
-            if (dot > 1e-3) forward++;
-            else if (dot < -1e-3) backward++;
+              (vis[i].origin[0] - vis[i - 1].origin[0]) * pux +
+              (vis[i].origin[1] - vis[i - 1].origin[1]) * puy;
+            if (Math.abs(dot) > Math.max(vis[i].size, vis[i - 1].size) * 0.25)
+              stepSum += dot;
           }
-          if (backward > forward) {
-            pux = -pux;
-            puy = -puy;
-          }
+        }
+        if (stepSum < 0) {
+          pux = -pux;
+          puy = -puy;
         }
         const originSpan = (item: PreparedRun): [number, number] | null => {
           let lo = Infinity,
@@ -627,11 +626,11 @@ function extract(
         ) {
           // Only allow disjoint clipped fragments to merge via clipped-out
           // anchor glyphs when no intervening run on the same baseline stays
-          // within [edgeLo - 0.5, edgeHi + 0.5] with at least one glyph
-          // strictly inside (edgeLo + 0.5, edgeHi - 0.5). This blocks
+          // within [edgeLo - 0.5, edgeHi + 0.5] with at least one non-twin
+          // glyph strictly inside (edgeLo + 0.5, edgeHi - 0.5). This blocks
           // intervening words with combining marks sharing the next origin
           // (e.g. `qu´` before `e`) without mistaking displaced overprints
-          // that extend past `cur` (e.g. `in@31`) for intervening runs.
+          // (e.g. `in@31`, even with negative `Tc`) for intervening runs.
           const pSpan = originSpan(prev),
             cSpan = originSpan(cur),
             refOrigin = prev.run[0]?.origin,
@@ -647,6 +646,17 @@ function extract(
               edgeHi = pSpan[0];
             }
           }
+          const isTwinOfMerged = (g: Glyph) =>
+            [prev, cur].some((item) =>
+              item.run.some((m, i) => {
+                if (!item.shapes[i] || m.text !== g.text) return false;
+                const tol = Math.max(0.55, Math.min(m.size, g.size) * 0.2);
+                return (
+                  Math.abs(m.origin[0] - g.origin[0]) <= tol &&
+                  Math.abs(m.origin[1] - g.origin[1]) <= tol
+                );
+              }),
+            );
           const blocked =
             edgeHi > edgeLo + 1 &&
             refOrigin !== undefined &&
@@ -657,15 +667,21 @@ function extract(
                 strictlyInside = 0;
               for (let i = 0; i < other.run.length; i++) {
                 if (!other.shapes[i] || !other.run[i].text.trim()) continue;
-                const o = other.run[i].origin;
+                const g = other.run[i],
+                  o = g.origin;
                 const perp = Math.abs(
                   -puy * (o[0] - refOrigin[0]) + pux * (o[1] - refOrigin[1]),
                 );
-                if (perp > Math.max(em, other.run[i].size) * 0.55) continue;
+                if (perp > Math.max(em, g.size) * 0.55) continue;
                 total++;
                 const v = pux * o[0] + puy * o[1];
                 if (v >= edgeLo - 0.5 && v <= edgeHi + 0.5) bounded++;
-                if (v >= edgeLo + 0.5 && v <= edgeHi - 0.5) strictlyInside++;
+                if (
+                  v >= edgeLo + 0.5 &&
+                  v <= edgeHi - 0.5 &&
+                  !isTwinOfMerged(g)
+                )
+                  strictlyInside++;
               }
               return total > 0 && bounded === total && strictlyInside > 0;
             });
