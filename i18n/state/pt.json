@@ -1482,6 +1482,11 @@
     "textHash": "8886bb2acb2d43ae4ac0b684e617b312dd7c43aaccb39081239f9a858b1d80fb",
     "model": "manual"
   },
+  "Compiling LaTeX…": {
+    "revision": "1b3293184cbeb61ebd1b8d52ed60cad0e04cbff03bc9140e0b282b2b4aaced0a",
+    "textHash": "95a11d18bdacc997572e7a0937ab44dd5494f846d45a0660cf95c00a7ac566a3",
+    "model": "codex"
+  },
   "Compiling the PDF…": {
     "revision": "b42879a04dce54d863368182f1e65f6fec5f9943ecc60310a1531bc74ab8e7fd",
     "textHash": "1d8b9640c67e03a66a68e5de7f4270276d749908cdf7dbc976c38965a577be28",
@@ -2348,6 +2353,11 @@
     "textHash": "2801cb53f1fa6f085f4dbfb4480276d96876d7bc6f85995c2877c93a7a3975a1",
     "model": "gemini-4-argon-medium"
   },
+  "Download Papilot": {
+    "revision": "57323feb94ddcb572ecf69c51856179518f17cf9133e4201123e5e81e88af6c9",
+    "textHash": "03f454649af66a98e5d4ff546afd8130e70cbcfb1d0a888e3f35986c19f608ef",
+    "model": "codex"
+  },
   "Download desktop updates": {
     "revision": "7fa58bd0c166d72b3f07b0fe480f72facee313136a9063b4410a41d2971b5d67",
     "textHash": "195dc09f945dfbb093373e1def7ba1870a33455063c3dce0e6e1f2b85ac91dda",
@@ -2362,6 +2372,11 @@
     "revision": "10e06869e1059528a2be0983e7a8d0fba2b529d17dc2e3af3699284a7cf7fd5c",
     "textHash": "b14b214054d06826ab0f190a478f283ba759564f3d746602cd232deb35f3a958",
     "model": "Gemini 4 Carbon (Medium)"
+  },
+  "Downloading TeX packages…": {
+    "revision": "c87d72d60d66397ce746a8a0274537373011493b9f1b6c2b10bc638a604ef73b",
+    "textHash": "beb3d216c344e6a27fdb361834dc77ccfbd6cecc193186d225e9cfb0140ec81e",
+    "model": "codex"
   },
   "Downloading and building the selected GitHub commit…": {
     "revision": "66d9af0b194bf04148b3cb13a13b971c4051df3aec9398a1a8ba341bca24ad9b",
@@ -3017,6 +3032,11 @@
     "revision": "1659f6b9eb6b60de6699c6c23fbc514602a04ce9eb8a52af9fbd43282043af91",
     "textHash": "77bdcff7ac83c0e1c16846fee0e538b22e8074a67cd4b51eb6b65aed545acb02",
     "model": "gemini-4-argon-medium"
+  },
+  "Initializing LaTeX compiler…": {
+    "revision": "2936dc54d18d352509cb0466625922482803c474a38e4ca42f4f969d4f17ec89",
+    "textHash": "3abc91f51c48a0ac573ae146a506cf87b1320e731b71714cf900e4fc51d9fccf",
+    "model": "codex"
   },
   "Input": {
     "revision": "77fb2889258a3d7f826cb06c8fde07a5af1ef6a666135f0f7aecdbf6ffc35861",
@@ -5417,6 +5437,11 @@
     "textHash": "9a950aede84d03147d8c59dc2b71e5299600881a31858d2b07d53ad22a4d7eab",
     "model": "gemini-4-argon-medium"
   },
+  "Reset demo": {
+    "revision": "b8a75138578fad624a9960852da2a9cd531d892b8ec4a4f73e6cfa9d3baba044",
+    "textHash": "b4a3960e09a7fdf2cbe41decdc3dfc9612f1ba725c774b58106c560267f2ce30",
+    "model": "codex"
+  },
   "Reset to auto": {
     "revision": "d6e95c0c966191ec0f263159a3fc525567c103c566a8bca32e943f6efbd499f2",
     "textHash": "31ac5ec61e5100e90dbf57fcb89e0973131ecaee999863f50f6a814b5efbbeb0",
@@ -7057,6 +7082,11 @@
     "textHash": "e7145f723e94033199628a9fb6d4b7efb8797736b53fec2a86ff1b29f4bdc780",
     "model": "gemini-4-argon-medium"
   },
+  "This {demo} compiles LaTeX in your browser. {download} to run AI agents on your own paper.": {
+    "revision": "4b4d69287d4c15207c09e231df14707c92e3971d76bc157457e81c6da82523f2",
+    "textHash": "581d7083d080b67fcee811aab9a3bd4b940b0243b6a22ea5fac48387884c8053",
+    "model": "codex"
+  },
   "Time range": {
     "revision": "e949ca90f316c4e8995b24ba4a051fd553c7c49cf69702f4b4e2dbc81b353475",
     "textHash": "162459d223dc72e52fff07a8dcf0a97de1a9e2920d6d734e263698d6a1253644",
@@ -8081,6 +8111,11 @@
     "revision": "3c3c1964253fba5f113b9b0a81e4fb79d22f78ba3a069495b06dfe1c585386d4",
     "textHash": "98c093947bee5cf6d583227fbd4c51441745101ecd1a244ea05c225d8c2b1a93",
     "model": "gemini-4-argon-medium"
+  },
+  "static demo": {
+    "revision": "c39cbc46f9a007fdeb5708854c91153f9274bd11c39cc85a06d2a4d99360f2f4",
+    "textHash": "3a34a2b52182f46740d122c2aa52c512f6b9802d8fea4e99056fcef3c5929085",
+    "model": "codex"
   },
   "the same work as {keys} (same DOI).": {
     "revision": "87cc6c171b5e58e0533a127d3df0e49cea71f0182fa4aad6ecfd5efbcc58aaff",

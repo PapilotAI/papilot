@@ -3,7 +3,7 @@ import '../../engine/src/web/legacy-storage.ts';
 import { TaskDocument } from './task-document.tsx';
 import { getActiveEnvironmentId, requestApi, requestApiWithCredentials, requestState, setActiveEnvironmentId, setOfflineMutationsBlocked, setSwitchingMutationsBlocked } from './api.ts';
 import { agentLabel, agentsSettled, canReviewWith, chosenAgent, defaultOfferedModel, noAgent, offeredAgents, shownModels } from './agent-choice.ts';
-import { isPlayground, pdfAsset, wordAsset, requestPlaygroundDownload } from './playground-mode.ts';
+import { isPlayground, playgroundLogUrl, pdfAsset, wordAsset, requestPlaygroundDownload } from './playground-mode.ts';
 import { annotationGroupState, canonicalGroup, groupsWithoutInstructions, noteGroups, type NoteGroup } from '../note-groups.ts';
 import { NOTE_SORT_MODES, groupNoteEntries, isNoteSortMode, sortNoteEntries, type NoteSortMode } from '../note-sort.ts';
 import { GroupCard, GroupInstruction, GroupPicker } from './note-groups.tsx';
@@ -965,7 +965,7 @@ function ManuscriptView({ evidenceActions, evidenceFocus, onEvidenceShown, shows
   // The last build's problems sit beside Recompile and open only when asked;
   // in Changes, moving to a changed line in the editor shows its change.
   modeRef.current = mode;
-  const problemsButton = !markdownDoc && <ProblemsButton ref={problems} counts={build?.problems} status={build?.status} failureId={build?.failureId} pdfKey={build?.key} logUrl={`/api/projects/${project.id}/manuscript/log`} diagnose={!build?.document || /\.tex$/i.test(build.document) ? diagnoseBuild : undefined}
+  const problemsButton = !markdownDoc && <ProblemsButton ref={problems} counts={build?.problems} status={build?.status} failureId={build?.failureId} pdfKey={build?.key} logUrl={isPlayground ? playgroundLogUrl() : `/api/projects/${project.id}/manuscript/log`} diagnose={!build?.document || /\.tex$/i.test(build.document) ? diagnoseBuild : undefined}
     load={() => api<ManuscriptProblems>(`/projects/${project.id}/manuscript/problems`)}
     onJump={problem => { if (problem.page === undefined || !problem.rect) return; if (phone()) setView('pdf'); const { page, rect } = problem; requestAnimationFrame(() => pdf.current?.showPlace(page, rect)); }}
     onFix={onFixProblems && ((list, diagnosis) => {
@@ -985,6 +985,7 @@ function ManuscriptView({ evidenceActions, evidenceFocus, onEvidenceShown, shows
   const [outline, setOutline] = useState<OutlineItem[]>([]), [section, setSection] = useState(-1);
   const switcher = <>{navigation}<ModeSwitch mode={mode} onMode={async value => { if (await closeReadingNotes()) setMode(value); }}/>
   </>;
+  const progress = build?.progress;
   const numbered = notes.map((note, index) => ({ note, number: index + 1 }));
   const isPhone = useMedia('(max-width: 680px)');
   const phone = () => window.matchMedia('(max-width: 680px)').matches;
@@ -1007,6 +1008,10 @@ function ManuscriptView({ evidenceActions, evidenceFocus, onEvidenceShown, shows
     </section> : <section ref={pages} className="manuscript-pages" aria-label={markdownDoc ? t('Document') : t('PDF preview')} aria-busy={!build || build.status === 'building'}>
       {!build?.key && <div className="pdf-toolbar manuscript-lead" role="toolbar" aria-label={markdownDoc ? t('Document controls') : t('PDF controls')}>{switcher}<div className="pdf-toolbar-spacer"/>{pdfTools}</div>}
       {error && <div className="manuscript-note error" role="alert">{error}</div>}
+      {progress?.phase && <div className="manuscript-note" role="status">
+        {progress.phase === 'init' ? t('Initializing LaTeX compiler…') : progress.phase === 'download' ? t('Downloading TeX packages…') : t('Compiling LaTeX…')}
+        {progress.percent != null && ` · ${progress.percent}%`}
+      </div>}
       {build?.status === 'failed' && (markdownDoc
         ? <div className="manuscript-note error" role="alert"><pre>{build.error}</pre></div>
         : build.key
@@ -2608,8 +2613,10 @@ function App() {
       { label: t('Export PDF with notes'), icon: 'notes', ...(isPlayground ? { select: requestPlaygroundDownload } : { href: `/api/projects/${project.id}/manuscript/annotated.pdf?key=${pdfKey}`, download: true }), disabled: !hasNotes, title: hasNotes ? undefined : t('No notes on this PDF yet') },
     ]}><Icon name="share" size={16}/></ActionMenu>);
   // A Markdown document renders as it is saved; there is nothing to recompile.
+  const manuscriptBuild = manuscriptData.data?.build;
+  const compileStatus = manuscriptBuild?.status === 'ready' && !manuscriptBuild.current ? 'idle' : manuscriptBuild?.status;
   const manuscriptTools = project && !isMarkdownDoc && <>
-    <CompileButton key={project.id} label={t('Recompile PDF')} status={pendingManuscriptBuilds.has(project.id) ? 'building' : manuscriptData.error ? 'unknown' : manuscriptData.data?.build.status || 'unknown'} disabled={!manuscriptData.data && !manuscriptData.error} onCompile={async () => isPlayground ? requestPlaygroundDownload() : loadManuscript(project.id, true)}/>
+    <CompileButton key={project.id} label={t('Recompile PDF')} status={pendingManuscriptBuilds.has(project.id) ? 'building' : manuscriptData.error ? 'unknown' : compileStatus || 'unknown'} disabled={!manuscriptData.data && !manuscriptData.error} onCompile={() => loadManuscript(project.id, true)}/>
   </>;
   const manuscriptNavigation = manuscriptOpen && project && <>
     <div className="view-selector manuscript-view-selector" role="group" aria-label={t('Manuscript view')}>
@@ -2825,7 +2832,7 @@ function App() {
       </div>}
       <div className="sidebar-actions">
         {project && <>
-          <div className="manuscript-row"><button data-notes-home="manuscript" aria-label={t('Manuscript')} aria-description={countDescription} className={'nav-link manuscript-link' + (manuscriptOpen ? ' active' : '')} aria-current={manuscriptOpen ? 'page' : undefined} title={t('Switch tasks and manuscript') + ' (' + workspaceShortcutLabel + ')'} aria-keyshortcuts={workspaceModifier + '+`'} onClick={() => void switchWorkspace('')}><Icon name={project.origin ? 'paper' : 'pdf'} size={16}/><span className="nav-label">{t('Manuscript')}</span>{manuscriptCount}</button>{!isPlayground && gitAvailable && !project.origin && <RepositoryFilesMenu key={project.id} api={api} projectId={project.id} version={`${manuscriptData.data?.build?.tree}:${manuscriptData.data?.build?.document}`} shownDocument={manuscriptData.data?.build?.document ?? manuscriptData.data?.document} editing={manuscriptOpen ? editingFile : null} canReveal={nativeFolders || ['localhost', '127.0.0.1', '::1', '[::1]'].includes(location.hostname)} onOpen={openRepositoryFile} onCompile={compileDocument} onChanged={() => window.dispatchEvent(new Event('papilot:manuscript'))}/>}</div>
+          <div className="manuscript-row"><button data-notes-home="manuscript" aria-label={t('Manuscript')} aria-description={countDescription} className={'nav-link manuscript-link' + (manuscriptOpen ? ' active' : '')} aria-current={manuscriptOpen ? 'page' : undefined} title={t('Switch tasks and manuscript') + ' (' + workspaceShortcutLabel + ')'} aria-keyshortcuts={workspaceModifier + '+`'} onClick={() => void switchWorkspace('')}><Icon name={project.origin ? 'paper' : 'pdf'} size={16}/><span className="nav-label">{t('Manuscript')}</span>{manuscriptCount}</button>{gitAvailable && !project.origin && <RepositoryFilesMenu key={project.id} api={api} projectId={project.id} version={`${manuscriptData.data?.build?.tree}:${manuscriptData.data?.build?.document}`} shownDocument={manuscriptData.data?.build?.document ?? manuscriptData.data?.document} editing={manuscriptOpen ? editingFile : null} canReveal={!isPlayground && (nativeFolders || ['localhost', '127.0.0.1', '::1', '[::1]'].includes(location.hostname))} onOpen={openRepositoryFile} onCompile={compileDocument} onChanged={() => window.dispatchEvent(new Event('papilot:manuscript'))}/>}</div>
           {/* A Markdown document is one file whose history Papilot keeps itself. */}
           {!project.origin && <>
           <button className={'nav-link git-link' + (gitOpen ? ' active' : '')} disabled={!gitAvailable} aria-describedby={!gitAvailable ? 'git-install-hint' : undefined} aria-label={gitAvailable && projectGit?.files?.length ? t('Version Management, {n} changed', { n: projectGit.files.length }) : t('Version Management')} aria-current={gitOpen ? 'page' : undefined} title={gitAvailable ? t('Version management of the document') + '\n' + gitSummary(projectGit) : t('Install Git in this environment to use version management.')} onClick={openGit}><Icon name="restore" size={16}/><span className="nav-label">{t('Version Management')}</span><span className="nav-meta">{gitAvailable && projectGit?.files?.length ? <span className="count">{projectGit.files.length}</span> : null}</span></button>

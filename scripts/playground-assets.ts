@@ -15,6 +15,12 @@ export function playgroundAssets(): Plugin {
     const entry = path.join(directory, name);
     if (fs.statSync(entry).isFile() && /\.(pdf|svg|png|webp)$/.test(name)) assets.set(name === 'main.pdf' ? 'example.pdf' : 'fixtures/' + name.split(path.sep).join('/'), fs.readFileSync(entry));
   }
+  for (const name of ['wordmark.pdf', 'agents.pdf', 'agents.tex']) {
+    assets.set('paper-assets/' + name, fs.readFileSync(path.join(directory, '../assets', name)));
+  }
+  const showcase = path.resolve(directory, '../../../docs/assets/readme-showcase');
+  assets.set('paper-assets/review.png', fs.readFileSync(path.join(showcase, 'hero.png')));
+  assets.set('paper-assets/notes.png', fs.readFileSync(path.join(showcase, 'notes-app.png')));
   const source = fs.readFileSync(file);
   const document = mupdf.Document.openDocument(source, 'application/pdf');
   const pages: [number, number][] = [];
@@ -37,7 +43,7 @@ export function playgroundAssets(): Plugin {
         const name = url.startsWith(server.config.base) ? url.slice(server.config.base.length) : url.slice(1);
         const asset = assets.get(name);
         if (!asset) return next();
-        const mime: Record<string, string> = { '.pdf': 'application/pdf', '.svg': 'image/svg+xml', '.png': 'image/png', '.webp': 'image/webp' };
+        const mime: Record<string, string> = { '.tex': 'text/plain', '.pdf': 'application/pdf', '.svg': 'image/svg+xml', '.png': 'image/png', '.webp': 'image/webp' };
         response.setHeader('Content-Type', mime[path.extname(name)]); response.end(asset);
       });
     },

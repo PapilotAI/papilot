@@ -36,6 +36,7 @@
     "bin",
     "src/server",
     "src/shared.ts",
+    "src/latex-log.ts",
     "src/skill-icons.ts",
     "src/skill-metadata.ts",
     "src/notes.ts",
