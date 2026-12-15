@@ -1582,4 +1582,52 @@ it("keeps merged clipped appearances bounded, distinguishes clip height, preserv
   expect(smallClipped.page(0).lines.map((l) => l.text)).toEqual(["HELLO"]);
   expect(smallClipped.page(0).search("HELLO")).toHaveLength(1);
   expect(changesOf(build(smallPlain), build(smallClipped), [])).toEqual([]);
+
+  // Round 17 #1: distinct clipped copies whose unclipped rects overlap must not
+  // merge atomically when their origins are far apart.
+  const twoClipped = pdf(
+    "q 30 0 61 300 re W n BT /F 18 Tf 30 200 Td (HELLO WORLD AGAIN) Tj ET Q\n" +
+      "q 100 0 61 300 re W n BT /F 18 Tf 100 200 Td (HELLO WORLD AGAIN) Tj ET Q",
+  );
+  expect(twoClipped.page(0).search("HELLO")).toHaveLength(2);
+  expect(twoClipped.page(0).words.map((w) => w.text)).toEqual(["HELLO", "HELLO"]);
+
+  // Round 17 #2: alpha-aware textRaster distinguishes 50% white from opaque white
+  // on a black background inside shownBy.
+  const gsRes: Resources = (ctx) => ({
+    ExtGState: ctx.obj({ Half: ctx.obj({ ca: 0.5 }) }),
+  });
+  const bg = "0 0 0 rg 0 0 300 300 re f\n",
+    redOnBlack = build(
+      pdf(bg + "1 0 0 rg BT /F 36 Tf 30 200 Td (HELLO) Tj ET", gsRes),
+    ),
+    halfWhiteOnBlack = build(
+      pdf(bg + "/Half gs 1 1 1 rg BT /F 36 Tf 30 200 Td (HELLO) Tj ET", gsRes),
+    ),
+    fullWhiteOnBlack = build(
+      pdf(bg + "1 1 1 rg BT /F 36 Tf 30 200 Td (HELLO) Tj ET", gsRes),
+    ),
+    whiteEffects = changesOf(redOnBlack, fullWhiteOnBlack, []).map(
+      (c) => c.effect,
+    );
+  expect(whiteEffects.length).toBeGreaterThan(0);
+  expect(
+    shownBy(redOnBlack, halfWhiteOnBlack, whiteEffects, fullWhiteOnBlack),
+  ).toEqual(whiteEffects.map(() => false));
+
+  // Round 17 #3: non-rectangular clip strictly containing a glyph leaves the
+  // glyph unclipped so fractional reflow near a stationary rule emits no diff.
+  const triRuleA = build(
+      pdf(
+        "0 195 50 1 re f\n" +
+          "q 0 0 m 290 0 l 0 300 l h W n BT /F 36 Tf 30 200 Td (H) Tj ET Q",
+      ),
+    ),
+    triRuleB = build(
+      pdf(
+        "0 195 50 1 re f\n" +
+          "q 0 0 m 290 0 l 0 300 l h W n BT /F 36 Tf 30.6 200 Td (H) Tj ET Q",
+      ),
+    );
+  expect(changesOf(triRuleA, triRuleB, [])).toEqual([]);
 });

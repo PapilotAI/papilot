@@ -5,8 +5,8 @@ use std::sync::Arc;
 
 use hayro_interpret::font::{Glyph, GlyphRun};
 use hayro_interpret::kurbo::{
-    Affine, BezPath, Cap, Join, PathEl, Point, Rect, Shape, Stroke, StrokeOpts,
-    stroke as expand_stroke,
+    Affine, BezPath, Cap, Join, Line, ParamCurve, PathEl, PathSeg, Point, Rect, Shape, Stroke,
+    StrokeOpts, stroke as expand_stroke,
 };
 use hayro_interpret::{
     BlendMode, ClipPath, Context, Device, DrawMode, DrawProps, FillRule, Image, ImageDrawProps,
@@ -144,11 +144,86 @@ impl ClipEntry {
     }
 
     fn covers_rect(&self, r: Rect) -> bool {
-        self.is_rect
-            && self.bbox.x0 <= r.x0
-            && self.bbox.y0 <= r.y0
-            && self.bbox.x1 >= r.x1
-            && self.bbox.y1 >= r.y1
+        if self.bbox.x0 > r.x0
+            || self.bbox.y0 > r.y0
+            || self.bbox.x1 < r.x1
+            || self.bbox.y1 < r.y1
+        {
+            return false;
+        }
+        if self.is_rect {
+            return true;
+        }
+        // A general closed clip path covers `r` iff the center of `r` is inside
+        // the clip and no boundary segment of the clip intersects `r` (so the
+        // winding number is constant across the entire rectangle).
+        if !self.contains_point(r.center()) {
+            return false;
+        }
+        let expanded = r.inflate(1e-4, 1e-4);
+        let edges = [
+            Line::new((expanded.x0, expanded.y0), (expanded.x1, expanded.y0)),
+            Line::new((expanded.x1, expanded.y0), (expanded.x1, expanded.y1)),
+            Line::new((expanded.x1, expanded.y1), (expanded.x0, expanded.y1)),
+            Line::new((expanded.x0, expanded.y1), (expanded.x0, expanded.y0)),
+        ];
+        let seg_hits = |seg: PathSeg| -> bool {
+            let bb = seg.bounding_box();
+            if bb.x1 < expanded.x0
+                || bb.x0 > expanded.x1
+                || bb.y1 < expanded.y0
+                || bb.y0 > expanded.y1
+            {
+                return false;
+            }
+            if expanded.contains(seg.start()) || expanded.contains(seg.end()) {
+                return true;
+            }
+            if let PathSeg::Line(l) = seg
+                && ((l.p0.y - l.p1.y).abs() <= 1e-9 || (l.p0.x - l.p1.x).abs() <= 1e-9)
+            {
+                return true;
+            }
+            edges.iter().any(|&edge| {
+                seg.intersect_line(edge)
+                    .iter()
+                    .any(|hit| hit.line_t >= -1e-6 && hit.line_t <= 1.0 + 1e-6)
+            })
+        };
+        for seg in self.path.segments() {
+            if seg_hits(seg) {
+                return false;
+            }
+        }
+        // Also check implicit closing edges for subpaths without ClosePath.
+        let mut start: Option<Point> = None;
+        let mut prev: Option<Point> = None;
+        for el in self.path.elements() {
+            match *el {
+                PathEl::MoveTo(p) => {
+                    if let (Some(a), Some(s)) = (prev, start)
+                        && a.distance(s) > 1e-9
+                        && seg_hits(PathSeg::Line(Line::new(a, s)))
+                    {
+                        return false;
+                    }
+                    start = Some(p);
+                    prev = Some(p);
+                }
+                PathEl::LineTo(p) => prev = Some(p),
+                PathEl::QuadTo(_, p) | PathEl::CurveTo(_, _, p) => prev = Some(p),
+                PathEl::ClosePath => {
+                    prev = start;
+                }
+            }
+        }
+        if let (Some(a), Some(s)) = (prev, start)
+            && a.distance(s) > 1e-9
+            && seg_hits(PathSeg::Line(Line::new(a, s)))
+        {
+            return false;
+        }
+        true
     }
 }
 

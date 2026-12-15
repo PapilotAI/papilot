@@ -444,10 +444,27 @@ function extract(
         hitArea =
           hit[2] > hit[0] && hit[3] > hit[1]
             ? (hit[2] - hit[0]) * (hit[3] - hit[1])
+            : 0,
+        c0 = cur.run[0],
+        p0 = prev.run[0],
+        dx0 = c0 && p0 ? Math.abs(c0.origin[0] - p0.origin[0]) : Infinity,
+        dy0 = c0 && p0 ? Math.abs(c0.origin[1] - p0.origin[1]) : Infinity,
+        tol0 = c0 && p0 ? Math.max(0.55, Math.min(p0.size, c0.size) * 0.2) : 0,
+        minW0 =
+          c0 && p0
+            ? Math.min(p0.rect[2] - p0.rect[0], c0.rect[2] - c0.rect[0])
+            : 0,
+        minH0 =
+          c0 && p0
+            ? Math.min(p0.rect[3] - p0.rect[1], c0.rect[3] - c0.rect[1])
             : 0;
       if (
         cur.run.length === prev.run.length &&
         hitArea >= Math.min(curArea, prevArea) * 0.5 &&
+        dx0 <= tol0 &&
+        dy0 <= tol0 &&
+        (dx0 <= 0.01 || dx0 < minW0 * 0.5) &&
+        (dy0 <= 0.01 || dy0 < minH0 * 0.5) &&
         cur.run.every((c, j) => c.text === prev.run[j].text)
       ) {
         for (let j = curFirst; j <= curLast; j++) {
@@ -1087,7 +1104,7 @@ export class PdfPage {
     const hidden = this.objects.filter((o) => o.type !== TEXT);
     for (const o of hidden) pdf.FPDFPageObj_SetIsActive(o.id, false);
     try {
-      return this.raster(clip, scale, false, origin, false, false);
+      return this.raster(clip, scale, false, origin, true, false);
     } finally {
       for (const o of hidden) pdf.FPDFPageObj_SetIsActive(o.id, true);
     }

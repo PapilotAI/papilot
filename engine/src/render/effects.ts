@@ -1373,14 +1373,18 @@ export function shownBy(
             bounds[2] + at[0] + 1,
             bounds[3] + at[1] + 1,
           ];
-        return (
-          pixelDifference(
-            b.document!.page(x.page).textRaster(clip(ax), 2, true),
-            c.document!.page(y.page).textRaster(clip(ay), 2, true),
-            1,
-            0,
-          ) === 0
-        );
+        const ra = b.document!.page(x.page).textRaster(clip(ax), 2, true),
+          rb = c.document!.page(y.page).textRaster(clip(ay), 2, true);
+        if (
+          ra.width !== rb.width ||
+          ra.height !== rb.height ||
+          ra.channels !== rb.channels ||
+          ra.pixels.length !== rb.pixels.length
+        )
+          return false;
+        for (let i = 0; i < ra.pixels.length; i++)
+          if (ra.pixels[i] !== rb.pixels[i]) return false;
+        return true;
       });
     };
   const drawings = effects.some((effect) => effect.kind === "paint")
