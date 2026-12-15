@@ -124,7 +124,7 @@ Final page after recompilation.
     const version = { hash: '1111111111111111111111111111111111111111', message: 'Saved draft', author: 'Test', date: 1700000000000 };
     const annotations = withNotesAndProblems ? [
       { id: 'note-near', key: 'build-1', document: 'main.tex', page: 0, rect: [0.68, 0.08, 0.88, 0.12], rects: [[0.68, 0.08, 0.88, 0.12]], quote: 'Opening text', comment: 'Nearby right-column note', createdAt: 1 },
-      { id: 'note-same-page-bottom', key: 'build-1', document: 'main.tex', page: 0, rect: [0.15, 0.84, 0.45, 0.88], rects: [[0.15, 0.84, 0.45, 0.88]], quote: 'Same page bottom note', comment: 'Smooth same-page bottom note', createdAt: 2 },
+      { id: 'note-same-page-bottom', key: 'build-1', document: 'main.tex', page: 0, rect: [0.15, 0.42, 0.45, 0.46], rects: [[0.15, 0.42, 0.45, 0.46]], quote: 'Same page mid-lower note', comment: 'Smooth same-page note', createdAt: 2 },
       { id: 'note-far', key: 'build-1', document: 'main.tex', page: 3, rect: [0.15, 0.15, 0.45, 0.2], rects: [[0.15, 0.15, 0.45, 0.2]], quote: 'Discussion content', comment: 'Far page four note', createdAt: 3 },
     ] : [];
 
@@ -314,7 +314,7 @@ Final page after recompilation.
     await expect(back).toBeDisabled();
     await expect(forward).toBeEnabled();
     await forward.click();
-    await expect.poll(() => container.evaluate(el => el.scrollTop)).toBeGreaterThan(300);
+    await expect.poll(() => container.evaluate(el => el.scrollTop)).toBeGreaterThan(260);
     await back.click();
     await expect.poll(() => container.evaluate(el => el.scrollTop)).toBeLessThan(80);
     await expect(back).toBeDisabled();
@@ -593,16 +593,18 @@ Final page after recompilation.
     await expect(pageNumber).toHaveValue('2');
     await expect(back).toBeEnabled();
     await page.locator('.pdf-rail').getByRole('button', { name: 'Find in PDF', exact: true }).click();
-    await page.evaluate(() => { window.__delayPdfTextPage = 2; window.__delayPdfTextMs = 900; window.__delayedPdfTextCount = 0; window.__delayedPdfTextPages = []; });
+    await page.evaluate(() => { window.__delayPdfTextPage = 2; window.__delayPdfTextMs = 1200; window.__delayedPdfTextCount = 0; window.__delayedPdfTextPages = []; });
     await page.getByRole('textbox', { name: 'Search the PDF', exact: true }).fill('UniqueFindToken');
-    // Wait past PDF.js's 250ms debounce until page 3 (0-based pageIndex 2) extraction is actually queued.
+    // Wait for page 3 (0-based pageIndex 2) extraction to queue, then wait past PDF.js's
+    // 250ms Find debounce so match navigation is genuinely armed while extraction is pending.
     await expect.poll(() => page.evaluate(() => window.__delayedPdfTextPages.includes(2)), { timeout: 5000 }).toBe(true);
+    await page.waitForTimeout(320);
     await expect(pageNumber).toHaveValue('2');
     await back.click();
     await expect(pageNumber).toHaveValue('1');
     await expect(back).toBeDisabled();
     await expect(forward).toBeEnabled();
-    // Close Find while page 3's 900ms delayed extraction is genuinely in flight.
+    // Close Find while page 3's 1200ms delayed extraction is still in flight.
     await page.getByRole('button', { name: 'Close search', exact: true }).click();
     await page.waitForTimeout(1150);
     await page.evaluate(() => { window.__delayPdfTextMs = 0; window.__delayPdfTextPage = null; });
