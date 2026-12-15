@@ -172,11 +172,16 @@ export function hasGlyphInk(
   }
 }
 
+export interface GlyphShape {
+  appearance: string;
+  bbox?: Rect;
+}
+
 // A Unicode value need not identify the painted glyph. Prefer hayro's
 // canonical outline digest (resolved from the PDF charcode/font, independent
-// of /ToUnicode and translation) for unclipped outline glyphs. Fall back to
-// isolated page rendering for clipped text (preserving enclosing Form clips)
-// and to the rendered text bitmap for Type 3 fonts and unmapped symbols.
+// of /ToUnicode and translation, with exact per-glyph clip and stroke
+// evaluation) and fall back to isolated page rendering / text bitmaps only
+// for Type 3 fonts and unmapped symbols.
 export function glyphShapes(
   document: number,
   page: number,
@@ -187,7 +192,7 @@ export function glyphShapes(
     clip: Rect,
   ) => { width: number; height: number; stride: number; pixels: Uint8Array },
   pageBounds?: Rect,
-) {
+): (GlyphShape | null)[] {
   const { id, matrix, parent, clipped } = object;
   let renderMode = 0,
     strokeWidth = 0;
@@ -218,21 +223,31 @@ export function glyphShapes(
           2 +
         1
       : 0;
-  const results = new Array<string | null | undefined>(glyphs.length).fill(
+  const results = new Array<GlyphShape | null | undefined>(glyphs.length).fill(
     undefined,
   );
   const runOutlines = outlines?.run();
   let needBitmap = false;
   for (let i = 0; i < glyphs.length; i++) {
     const g = glyphs[i];
-    const digest =
+    const hit =
       runOutlines && g.origin && g.outline
         ? runOutlines.take(g.origin)
         : undefined;
-    if (!clipped && digest) results[i] = JSON.stringify([attributes, digest]);
-    else needBitmap = true;
+    if (hit) {
+      results[i] = hit.empty
+        ? null
+        : {
+            appearance: JSON.stringify([attributes, hit.digest]),
+            bbox: hit.bbox,
+          };
+    } else if (g.space) {
+      results[i] = { appearance: JSON.stringify([attributes, 0, 0, ""]) };
+    } else {
+      needBitmap = true;
+    }
   }
-  if (!needBitmap) return results as (string | null)[];
+  if (!needBitmap) return results as (GlyphShape | null)[];
 
   const hashCrop = (
     pixels: Uint8Array,
@@ -242,7 +257,7 @@ export function glyphShapes(
     right: number,
     bottom: number,
     relativeOrigin?: [number, number],
-  ) => {
+  ): GlyphShape | null => {
     // Discard transparent padding: the bitmap grid is rounded outwards
     // for the entire run and its edge shifts when surrounding text wraps.
     let x0 = right,
@@ -261,21 +276,23 @@ export function glyphShapes(
     const hash = createHash("sha256");
     for (let y = y0; y < y1; y++)
       hash.update(pixels.subarray(y * stride + x0 * 4, y * stride + x1 * 4));
-    return relativeOrigin
-      ? JSON.stringify([
-          attributes,
-          x1 - x0,
-          y1 - y0,
-          x0 - relativeOrigin[0],
-          y0 - relativeOrigin[1],
-          hash.digest("base64"),
-        ])
-      : JSON.stringify([
-          attributes,
-          x1 - x0,
-          y1 - y0,
-          hash.digest("base64"),
-        ]);
+    return {
+      appearance: relativeOrigin
+        ? JSON.stringify([
+            attributes,
+            x1 - x0,
+            y1 - y0,
+            x0 - relativeOrigin[0],
+            y0 - relativeOrigin[1],
+            hash.digest("base64"),
+          ])
+        : JSON.stringify([
+            attributes,
+            x1 - x0,
+            y1 - y0,
+            hash.digest("base64"),
+          ]),
+    };
   };
 
   if (clipped && renderClipped) {
@@ -295,20 +312,13 @@ export function glyphShapes(
           ]
         : expanded;
     if (clip[2] <= clip[0] || clip[3] <= clip[1])
-      return results.map((r, i) =>
-        r !== undefined
-          ? r
-          : glyphs[i].space
-            ? JSON.stringify([attributes, 0, 0, ""])
-            : null,
-      );
+      return results.map((r) => (r !== undefined ? r : null));
     const raster = renderClipped(clip),
       ox = (clip[0] - 0.001) * scale,
       oy = (clip[1] - 0.001) * scale;
     return results.map((existing, i) => {
       if (existing !== undefined) return existing;
       const g = glyphs[i];
-      if (g.space) return JSON.stringify([attributes, 0, 0, ""]);
       const [l, t, r, b] = g.box;
       const left = Math.max(0, Math.floor((l - strokePad) * scale - ox)),
         right = Math.min(
@@ -333,7 +343,9 @@ export function glyphShapes(
   const rect = transform(local, object.rect);
   const bitmap = pdf.FPDFTextObj_GetRenderedBitmap(document, page, id, 3);
   if (!bitmap)
-    return results.map((r) => r ?? JSON.stringify([attributes, 0, 0, ""]));
+    return results.map(
+      (r) => r ?? { appearance: JSON.stringify([attributes, 0, 0, ""]) },
+    );
   try {
     const width = pdf.FPDFBitmap_GetWidth(bitmap),
       height = pdf.FPDFBitmap_GetHeight(bitmap),

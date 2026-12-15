@@ -4,9 +4,11 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use hayro_interpret::font::{Glyph, GlyphRun};
-use hayro_interpret::kurbo::{BezPath, Cap, Join, PathEl, Rect};
+use hayro_interpret::kurbo::{
+    Affine, BezPath, Cap, Join, PathEl, Point, Rect, Shape, Stroke, StrokeOpts, stroke as expand_stroke,
+};
 use hayro_interpret::{
-    BlendMode, ClipPath, Context, Device, DrawMode, DrawProps, Image, ImageDrawProps,
+    BlendMode, ClipPath, Context, Device, DrawMode, DrawProps, FillRule, Image, ImageDrawProps,
     InterpreterCache, InterpreterSettings, SoftMask, StrokeProps, TransformExt, interpret_page,
 };
 
@@ -101,18 +103,261 @@ fn mix_mode(mut h: u128, mode: &DrawMode) -> u128 {
     h
 }
 
+const FLAG_CLIPPED_EMPTY: u32 = 0;
+const FLAG_HAS_BBOX: u32 = 1;
+const FLAG_UNCLIPPED: u32 = 2;
+
+struct ClipEntry {
+    path: BezPath,
+    fill: FillRule,
+    bbox: Rect,
+    is_rect: bool,
+}
+
+impl ClipEntry {
+    fn from_clip(clip: &ClipPath) -> Self {
+        let bbox = clip.path.bounding_box();
+        let is_rect = is_axis_aligned_rect(&clip.path, bbox);
+        Self {
+            path: clip.path.clone(),
+            fill: clip.fill,
+            bbox,
+            is_rect,
+        }
+    }
+
+    fn contains_point(&self, pt: Point) -> bool {
+        if !self.bbox.contains(pt) {
+            return false;
+        }
+        if self.is_rect {
+            return true;
+        }
+        let w = self.path.winding(pt);
+        match self.fill {
+            FillRule::NonZero => w != 0,
+            FillRule::EvenOdd => (w & 1) != 0,
+        }
+    }
+
+    fn covers_rect(&self, r: Rect) -> bool {
+        self.is_rect
+            && self.bbox.x0 <= r.x0
+            && self.bbox.y0 <= r.y0
+            && self.bbox.x1 >= r.x1
+            && self.bbox.y1 >= r.y1
+    }
+}
+
+fn is_axis_aligned_rect(path: &BezPath, bbox: Rect) -> bool {
+    if bbox.width() <= 0.0 || bbox.height() <= 0.0 {
+        return false;
+    }
+    let eps = 1e-3;
+    let is_corner = |p: Point| {
+        ((p.x - bbox.x0).abs() <= eps || (p.x - bbox.x1).abs() <= eps)
+            && ((p.y - bbox.y0).abs() <= eps || (p.y - bbox.y1).abs() <= eps)
+    };
+    let mut subpaths = 0u32;
+    let mut lines = 0u32;
+    for el in path.elements() {
+        match *el {
+            PathEl::MoveTo(p) => {
+                subpaths += 1;
+                if subpaths > 1 || !is_corner(p) {
+                    return false;
+                }
+            }
+            PathEl::LineTo(p) => {
+                lines += 1;
+                if lines > 4 || !is_corner(p) {
+                    return false;
+                }
+            }
+            PathEl::ClosePath => {}
+            PathEl::QuadTo(_, _) | PathEl::CurveTo(_, _, _) => return false,
+        }
+    }
+    subpaths == 1 && (lines == 3 || lines == 4)
+}
+
+fn stroke_style(sp: &StrokeProps) -> Stroke {
+    let mut s = Stroke::new(sp.line_width as f64)
+        .with_caps(sp.line_cap)
+        .with_join(sp.line_join)
+        .with_miter_limit(sp.miter_limit as f64);
+    if !sp.dash_array.is_empty() {
+        let dashes: Vec<f64> = sp.dash_array.iter().map(|&d| d as f64).collect();
+        s = s.with_dashes(sp.dash_offset as f64, dashes);
+    }
+    s
+}
+
+fn eval_clipped_shape(
+    shape: &BezPath,
+    clips: &[ClipEntry],
+    page_rect: Rect,
+    ox: f64,
+    oy: f64,
+    base_hash: u128,
+) -> Option<(u128, Rect)> {
+    let mut bbox = shape.bounding_box().intersect(page_rect);
+    for c in clips {
+        bbox = bbox.intersect(c.bbox);
+    }
+    if bbox.width() <= 0.0 || bbox.height() <= 0.0 {
+        return None;
+    }
+    let max_dim = bbox.width().max(bbox.height());
+    let scale = if max_dim * 3.0 > 120.0 {
+        120.0 / max_dim
+    } else {
+        3.0
+    };
+    let ix0 = (bbox.x0 * scale).floor() as i32;
+    let iy0 = (bbox.y0 * scale).floor() as i32;
+    let ix1 = (bbox.x1 * scale).ceil() as i32;
+    let iy1 = (bbox.y1 * scale).ceil() as i32;
+    let mut vx0 = i32::MAX;
+    let mut vy0 = i32::MAX;
+    let mut vx1 = i32::MIN;
+    let mut vy1 = i32::MIN;
+    let mut bits: Vec<(i32, i32)> = Vec::new();
+    for y in iy0..iy1 {
+        let py = (y as f64 + 0.5) / scale;
+        for x in ix0..ix1 {
+            let px = (x as f64 + 0.5) / scale;
+            let pt = Point::new(px, py);
+            if !clips.iter().all(|c| c.contains_point(pt)) {
+                continue;
+            }
+            if shape.winding(pt) != 0 {
+                vx0 = vx0.min(x);
+                vy0 = vy0.min(y);
+                vx1 = vx1.max(x + 1);
+                vy1 = vy1.max(y + 1);
+                bits.push((x, y));
+            }
+        }
+    }
+    if vx1 <= vx0 || vy1 <= vy0 {
+        return None;
+    }
+    let mut h = base_hash;
+    let rx = vx0 - (ox * scale).round() as i32;
+    let ry = vy0 - (oy * scale).round() as i32;
+    fnv1a_128_step(&mut h, &(vx1 - vx0).to_le_bytes());
+    fnv1a_128_step(&mut h, &(vy1 - vy0).to_le_bytes());
+    fnv1a_128_step(&mut h, &rx.to_le_bytes());
+    fnv1a_128_step(&mut h, &ry.to_le_bytes());
+    for (x, y) in bits {
+        fnv1a_128_step(&mut h, &(x - vx0).to_le_bytes());
+        fnv1a_128_step(&mut h, &(y - vy0).to_le_bytes());
+    }
+    let vis_rect = Rect::new(
+        vx0 as f64 / scale,
+        vy0 as f64 / scale,
+        vx1 as f64 / scale,
+        vy1 as f64 / scale,
+    );
+    Some((h, vis_rect))
+}
+
+fn transform_rect(m: Affine, r: Rect) -> Rect {
+    let p0 = m * Point::new(r.x0, r.y0);
+    let p1 = m * Point::new(r.x1, r.y0);
+    let p2 = m * Point::new(r.x0, r.y1);
+    let p3 = m * Point::new(r.x1, r.y1);
+    Rect::new(
+        p0.x.min(p1.x).min(p2.x).min(p3.x),
+        p0.y.min(p1.y).min(p2.y).min(p3.y),
+        p0.x.max(p1.x).max(p2.x).max(p3.x),
+        p0.y.max(p1.y).max(p2.y).max(p3.y),
+    )
+}
+
 struct GlyphCollector {
     out: Vec<u8>,
-    cache: HashMap<u128, Option<u128>>,
+    cache: HashMap<u128, Option<(Arc<BezPath>, Rect, u128)>>,
+    clips: Vec<ClipEntry>,
+    page_rect: Rect,
     // Track the immediately preceding Fill run so Fill+Stroke (2 Tr / 6 Tr),
     // which hayro-interpret splits into Fill followed by Stroke at identical
-    // glyph origins, folds both into one digest instead of emitting two entries.
+    // glyph origins, folds both into one record instead of emitting two entries.
     last_fill: Vec<(usize, f32, f32)>,
+}
+
+impl GlyphCollector {
+    fn write_record(&mut self, ox: f32, oy: f32, digest: u128, flags: u32, bbox: Rect) {
+        self.out.extend_from_slice(&ox.to_le_bytes());
+        self.out.extend_from_slice(&oy.to_le_bytes());
+        self.out.extend_from_slice(&digest.to_le_bytes());
+        self.out.extend_from_slice(&flags.to_le_bytes());
+        self.out.extend_from_slice(&(bbox.x0 as f32).to_le_bytes());
+        self.out.extend_from_slice(&(bbox.y0 as f32).to_le_bytes());
+        self.out.extend_from_slice(&(bbox.x1 as f32).to_le_bytes());
+        self.out.extend_from_slice(&(bbox.y1 as f32).to_le_bytes());
+    }
+
+    fn eval_glyph(
+        &self,
+        outline: &BezPath,
+        outline_bbox: Rect,
+        base_digest: u128,
+        props_transform: Affine,
+        glyph_transform: Affine,
+        mode: &DrawMode,
+    ) -> (u128, u32, Rect) {
+        let total = props_transform * glyph_transform;
+        let origin = total.translation();
+        let digest = mix_mode(base_digest, mode);
+        match mode {
+            DrawMode::Fill(_) => {
+                let bbox = transform_rect(total, outline_bbox);
+                let clipped = !self.clips.iter().all(|c| c.covers_rect(bbox))
+                    || bbox.x0 < self.page_rect.x0
+                    || bbox.y0 < self.page_rect.y0
+                    || bbox.x1 > self.page_rect.x1
+                    || bbox.y1 > self.page_rect.y1;
+                if !clipped {
+                    return (digest, FLAG_UNCLIPPED, Rect::ZERO);
+                }
+                let mut page_path = outline.clone();
+                page_path.apply_affine(total);
+                match eval_clipped_shape(&page_path, &self.clips, self.page_rect, origin.x, origin.y, digest) {
+                    Some((h, vis)) => (h, FLAG_HAS_BBOX, vis),
+                    None => (digest, FLAG_CLIPPED_EMPTY, Rect::ZERO),
+                }
+            }
+            DrawMode::Stroke(sp) | DrawMode::FillAndStroke(_, sp) => {
+                let mut local = outline.clone();
+                local.apply_affine(glyph_transform);
+                let mut stroked = expand_stroke(&local, &stroke_style(sp), &StrokeOpts::default(), 0.25);
+                stroked.apply_affine(props_transform);
+                let sbbox = stroked.bounding_box();
+                let clipped = !self.clips.iter().all(|c| c.covers_rect(sbbox))
+                    || sbbox.x0 < self.page_rect.x0
+                    || sbbox.y0 < self.page_rect.y0
+                    || sbbox.x1 > self.page_rect.x1
+                    || sbbox.y1 > self.page_rect.y1;
+                if !clipped {
+                    return (digest, FLAG_HAS_BBOX, sbbox.intersect(self.page_rect));
+                }
+                match eval_clipped_shape(&stroked, &self.clips, self.page_rect, origin.x, origin.y, digest) {
+                    Some((h, vis)) => (h, FLAG_HAS_BBOX, vis),
+                    None => (digest, FLAG_CLIPPED_EMPTY, Rect::ZERO),
+                }
+            }
+            DrawMode::Invisible => (digest, FLAG_CLIPPED_EMPTY, Rect::ZERO),
+        }
+    }
 }
 
 impl<'a> Device<'a> for GlyphCollector {
     fn draw_path(&mut self, _path: &BezPath, _props: DrawProps<'a>, _draw_mode: &DrawMode) {}
-    fn push_clip_path(&mut self, _clip_path: &ClipPath) {}
+    fn push_clip_path(&mut self, clip_path: &ClipPath) {
+        self.clips.push(ClipEntry::from_clip(clip_path));
+    }
     fn push_transparency_group(
         &mut self,
         _opacity: f32,
@@ -131,25 +376,39 @@ impl<'a> Device<'a> for GlyphCollector {
         if matches!(mode, DrawMode::Invisible) {
             return;
         }
-        let mut items: Vec<(f32, f32, u128)> = Vec::new();
+        let mut items: Vec<(f32, f32, u128, u32, Rect)> = Vec::new();
         for pg in glyph_run.glyphs() {
             let Glyph::Outline(g) = &**pg else {
                 continue;
             };
             let key = g.identifier().glyph_key();
-            let digest = *self.cache.entry(key).or_insert_with(|| {
-                let outline = g.outline();
-                if outline.elements().is_empty() {
-                    None
-                } else {
-                    Some(hash_outline(&outline))
-                }
-            });
-            let Some(digest) = digest else {
+            let cached = self
+                .cache
+                .entry(key)
+                .or_insert_with(|| {
+                    let path = g.outline();
+                    if path.elements().is_empty() {
+                        None
+                    } else {
+                        let bbox = path.bounding_box();
+                        let h = hash_outline(&path);
+                        Some((Arc::new(path), bbox, h))
+                    }
+                })
+                .clone();
+            let Some((outline, outline_bbox, base_digest)) = cached else {
                 continue;
             };
             let origin = (props.transform * pg.transform()).translation();
-            items.push((origin.x as f32, origin.y as f32, digest));
+            let (digest, flags, bbox) = self.eval_glyph(
+                &outline,
+                outline_bbox,
+                base_digest,
+                props.transform,
+                pg.transform(),
+                mode,
+            );
+            items.push((origin.x as f32, origin.y as f32, digest, flags, bbox));
         }
         if let DrawMode::Stroke(sp) = mode
             && !items.is_empty()
@@ -157,32 +416,55 @@ impl<'a> Device<'a> for GlyphCollector {
             && items
                 .iter()
                 .zip(self.last_fill.iter())
-                .all(|((x, y, _), &(_, fx, fy))| (x - fx).abs() < 1e-3 && (y - fy).abs() < 1e-3)
+                .all(|((x, y, _, _, _), &(_, fx, fy))| (x - fx).abs() < 1e-3 && (y - fy).abs() < 1e-3)
         {
-            for &(off, _, _) in &self.last_fill {
+            for ((_, _, s_digest, s_flags, s_bbox), &(off, _, _)) in
+                items.iter().zip(self.last_fill.iter())
+            {
                 let mut h = u128::from_le_bytes(self.out[off + 8..off + 24].try_into().unwrap());
+                let f_flags = u32::from_le_bytes(self.out[off + 24..off + 28].try_into().unwrap());
+                let f_bbox = Rect::new(
+                    f32::from_le_bytes(self.out[off + 28..off + 32].try_into().unwrap()) as f64,
+                    f32::from_le_bytes(self.out[off + 32..off + 36].try_into().unwrap()) as f64,
+                    f32::from_le_bytes(self.out[off + 36..off + 40].try_into().unwrap()) as f64,
+                    f32::from_le_bytes(self.out[off + 40..off + 44].try_into().unwrap()) as f64,
+                );
                 fnv1a_128_step(&mut h, &[12]);
                 mix_stroke(&mut h, sp);
+                fnv1a_128_step(&mut h, &s_digest.to_le_bytes());
+                fnv1a_128_step(&mut h, &s_flags.to_le_bytes());
+                let (merged_flags, merged_bbox) = match (f_flags, *s_flags) {
+                    (FLAG_CLIPPED_EMPTY, FLAG_CLIPPED_EMPTY) => (FLAG_CLIPPED_EMPTY, Rect::ZERO),
+                    (FLAG_CLIPPED_EMPTY, _) => (FLAG_HAS_BBOX, *s_bbox),
+                    (FLAG_HAS_BBOX, FLAG_CLIPPED_EMPTY) => (FLAG_HAS_BBOX, f_bbox),
+                    (FLAG_HAS_BBOX, FLAG_HAS_BBOX) => (FLAG_HAS_BBOX, f_bbox.union(*s_bbox)),
+                    (_, FLAG_HAS_BBOX) => (FLAG_HAS_BBOX, *s_bbox),
+                    (f, _) => (f, f_bbox),
+                };
                 self.out[off + 8..off + 24].copy_from_slice(&h.to_le_bytes());
+                self.out[off + 24..off + 28].copy_from_slice(&merged_flags.to_le_bytes());
+                self.out[off + 28..off + 32].copy_from_slice(&(merged_bbox.x0 as f32).to_le_bytes());
+                self.out[off + 32..off + 36].copy_from_slice(&(merged_bbox.y0 as f32).to_le_bytes());
+                self.out[off + 36..off + 40].copy_from_slice(&(merged_bbox.x1 as f32).to_le_bytes());
+                self.out[off + 40..off + 44].copy_from_slice(&(merged_bbox.y1 as f32).to_le_bytes());
             }
             self.last_fill.clear();
             return;
         }
         self.last_fill.clear();
         let record_fill = matches!(mode, DrawMode::Fill(_));
-        for (ox, oy, base) in items {
+        for (ox, oy, digest, flags, bbox) in items {
             let off = self.out.len();
-            let digest = mix_mode(base, mode);
-            self.out.extend_from_slice(&ox.to_le_bytes());
-            self.out.extend_from_slice(&oy.to_le_bytes());
-            self.out.extend_from_slice(&digest.to_le_bytes());
+            self.write_record(ox, oy, digest, flags, bbox);
             if record_fill {
                 self.last_fill.push((off, ox, oy));
             }
         }
     }
     fn draw_image(&mut self, _image: Image<'a, '_>, _props: ImageDrawProps<'a>) {}
-    fn pop_clip(&mut self) {}
+    fn pop_clip(&mut self) {
+        self.clips.pop();
+    }
     fn pop_transparency_group(&mut self) {}
 }
 
@@ -279,14 +561,15 @@ pub extern "C" fn page_glyphs(handle: i32, page_idx: usize) -> i32 {
         let pages = pdf.pages();
         let page = pages.get(page_idx)?;
         let cache = InterpreterCache::new();
+        let page_rect = Rect::new(
+            0.0,
+            0.0,
+            page.render_dimensions().0 as f64,
+            page.render_dimensions().1 as f64,
+        );
         let mut state = Context::new(
             page.initial_transform(true).to_kurbo(),
-            Rect::new(
-                0.0,
-                0.0,
-                page.render_dimensions().0 as f64,
-                page.render_dimensions().1 as f64,
-            ),
+            page_rect,
             &cache,
             page.xref(),
             InterpreterSettings::default(),
@@ -294,6 +577,8 @@ pub extern "C" fn page_glyphs(handle: i32, page_idx: usize) -> i32 {
         let mut device = GlyphCollector {
             out: Vec::new(),
             cache: HashMap::new(),
+            clips: Vec::new(),
+            page_rect,
             last_fill: Vec::new(),
         };
         interpret_page(page, &mut state, &mut device);

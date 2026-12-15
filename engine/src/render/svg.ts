@@ -56,8 +56,14 @@ export function renderPageSvg(handle: number, pageIndex: number): string {
   }
 }
 
+export interface GlyphOutline {
+  digest: string;
+  empty: boolean;
+  bbox?: Rect;
+}
+
 export interface GlyphOutlines {
-  run(): { take(origin: [number, number]): string | undefined };
+  run(): { take(origin: [number, number]): GlyphOutline | undefined };
 }
 
 export function pageGlyphOutlines(
@@ -70,23 +76,43 @@ export function pageGlyphOutlines(
   if (length < 0) return undefined;
   const cell = 0.2,
     tol = 0.1;
-  type Entry = { x: number; y: number; digest: string; used: boolean };
+  type Entry = {
+    x: number;
+    y: number;
+    outline: GlyphOutline;
+    used: boolean;
+  };
   const grid = new Map<string, Entry[]>();
   const key = (cx: number, cy: number) => `${cx}:${cy}`;
   try {
     const view = new DataView(api.memory.buffer, api.output_ptr(), length);
-    for (let off = 0; off + 24 <= length; off += 24) {
+    for (let off = 0; off + 44 <= length; off += 44) {
       const x = view.getFloat32(off, true),
         y = view.getFloat32(off + 4, true),
         lo = view.getBigUint64(off + 8, true).toString(16).padStart(16, "0"),
         hi = view.getBigUint64(off + 16, true).toString(16).padStart(16, "0"),
+        flags = view.getUint32(off + 24, true),
+        bbox: Rect | undefined =
+          flags === 1
+            ? [
+                view.getFloat32(off + 28, true),
+                view.getFloat32(off + 32, true),
+                view.getFloat32(off + 36, true),
+                view.getFloat32(off + 40, true),
+              ]
+            : undefined,
         k = key(Math.floor(x / cell), Math.floor(y / cell));
       let bucket = grid.get(k);
       if (!bucket) {
         bucket = [];
         grid.set(k, bucket);
       }
-      bucket.push({ x, y, digest: hi + lo, used: false });
+      bucket.push({
+        x,
+        y,
+        outline: { digest: hi + lo, empty: flags === 0, bbox },
+        used: false,
+      });
     }
   } finally {
     api.clear_output();
@@ -123,7 +149,7 @@ export function pageGlyphOutlines(
           best.used = true;
           driftX = best.x - ox;
           driftY = best.y - oy;
-          return best.digest;
+          return best.outline;
         },
       };
     },

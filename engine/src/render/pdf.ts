@@ -217,87 +217,63 @@ function extract(
   const lines: Line[] = [],
     words: Word[] = [],
     ink: Rect[] = [];
-  const hasVisibleClippedInk = (object: PageObject) => {
-    const mode = pdf.FPDFTextObj_GetTextRenderMode(object.id);
-    if (mode === 3) return false;
-    const stroked = mode === 1 || mode === 2 || mode === 5 || mode === 6;
-    const strokePad = stroked
-      ? buffer(4, (p) => {
-          pdf.FPDFPageObj_GetStrokeWidth(object.id, p);
-          const w = view(p).getFloat32(0, true);
-          return w > 0
-            ? (w *
-                Math.max(
-                  Math.hypot(object.matrix[0], object.matrix[1]),
-                  Math.hypot(object.matrix[2], object.matrix[3]),
-                )) /
-                2 +
-                1
-            : 0;
-        })
-      : 0;
-    const clip = intersect(
-      [
-        object.rect[0] - strokePad,
-        object.rect[1] - strokePad,
-        object.rect[2] + strokePad,
-        object.rect[3] + strokePad,
-      ],
-      bounds,
+  // If a clipped text object overlaps a duplicate text object that PDFium
+  // suppressed, re-extract with those clipped objects hidden so the visible
+  // duplicate gets its own true glyph origins, widths and rectangles.
+  const overlappingClipped = objects.filter((o) => {
+    if (o.type !== TEXT || !o.clipped) return false;
+    if (!runs.get(o.id)?.some((c) => c.text.trim())) return false;
+    return objects.some(
+      (other) =>
+        other.type === TEXT &&
+        other.id !== o.id &&
+        !runs.get(other.id)?.some((c) => c.text.trim()) &&
+        intersects(o.rect, other.rect),
     );
-    if (clip[2] <= clip[0] || clip[3] <= clip[1]) return false;
-    const { pixels } = renderIsolated(object.id, clip);
-    for (let i = 3; i < pixels.length; i += 4) if (pixels[i] > 0) return true;
-    return false;
-  };
-  // If PDFium attached extracted text to a fully clipped object that overlaps
-  // a visible duplicate text object, transfer the run to the visible object
-  // and remember the dropped run so hayro's draw-order cursor stays aligned.
-  const droppedClippedRuns = new Map<number, Glyph[]>();
-  for (const object of objects) {
-    if (object.type !== TEXT || !object.clipped) continue;
-    const run = runs.get(object.id);
-    if (!run?.some((c) => c.text.trim())) continue;
-    if (hasVisibleClippedInk(object)) continue;
-    droppedClippedRuns.set(object.id, run);
-    runs.delete(object.id);
-    const area =
-      (object.rect[2] - object.rect[0]) * (object.rect[3] - object.rect[1]);
-    if (area <= 0) continue;
-    const replacement = objects.find((other) => {
-      if (
-        other.type !== TEXT ||
-        other.id === object.id ||
-        runs.get(other.id)?.some((c) => c.text.trim()) ||
-        pdf.FPDFTextObj_GetTextRenderMode(other.id) === 3
-      )
-        return false;
-      const hit = intersect(object.rect, other.rect);
-      if (
-        hit[2] <= hit[0] ||
-        hit[3] <= hit[1] ||
-        (hit[2] - hit[0]) * (hit[3] - hit[1]) < area * 0.5
-      )
-        return false;
-      return !other.clipped || hasVisibleClippedInk(other);
-    });
-    if (replacement) runs.set(replacement.id, run);
+  });
+  if (overlappingClipped.length) {
+    let hidden = 0;
+    try {
+      for (const o of overlappingClipped) {
+        pdf.FPDFPageObj_SetIsActive(o.id, false);
+        hidden++;
+      }
+      const unclippedText = pdf.FPDFText_LoadPage(page);
+      if (unclippedText) {
+        try {
+          const extra = readGlyphs(unclippedText, matrix, scales);
+          for (const [id, run] of extra) {
+            if (!runs.get(id)?.some((c) => c.text.trim()) && run.some((c) => c.text.trim()))
+              runs.set(id, run);
+          }
+        } finally {
+          pdf.FPDFText_ClosePage(unclippedText);
+        }
+      }
+    } finally {
+      while (hidden) pdf.FPDFPageObj_SetIsActive(overlappingClipped[--hidden].id, true);
+    }
   }
   const extractedText = objects.filter(
     (o) => o.type === TEXT && runs.get(o.id)?.some((c) => c.text.trim()),
   );
   const overprints = new Map<number, [number, number, string][]>();
-  const findOverprintOwner = (rect: Rect) => {
+  const findOverprintOwner = (rect: Rect, excludeId = -1, preferUnclipped = false) => {
     const area = (rect[2] - rect[0]) * (rect[3] - rect[1]);
     if (area <= 0) return undefined;
-    return extractedText.find((other) => {
+    const match = (other: PageObject) => {
+      if (other.id === excludeId) return false;
       const hit = intersect(rect, other.rect);
       return (
         hit[2] > hit[0] &&
         hit[3] > hit[1] &&
         (hit[2] - hit[0]) * (hit[3] - hit[1]) >= area * 0.5
       );
-    });
+    };
+    return (
+      (preferUnclipped ? extractedText.find((o) => !o.clipped && match(o)) : undefined) ??
+      extractedText.find(match)
+    );
   };
   const suppressedOverprints = new Set<number>();
   for (const object of objects) {
@@ -310,7 +286,7 @@ function extract(
       ),
     );
     if (run.some((c) => c.text.trim()) || !intersects(rect, bounds)) continue;
-    const owner = findOverprintOwner(rect);
+    const owner = findOverprintOwner(rect, id, true);
     if (
       owner &&
       pdf.FPDFTextObj_GetTextRenderMode(id) !== 3 &&
@@ -331,7 +307,7 @@ function extract(
       list.push([
         Math.round((rect[0] - owner.rect[0]) * 100) / 100,
         Math.round((rect[1] - owner.rect[1]) * 100) / 100,
-        shape,
+        shape.appearance,
       ]);
       overprints.set(owner.id, list);
     }
@@ -339,14 +315,6 @@ function extract(
   let previous: Glyph | undefined;
   for (const object of objects) {
     if (object.type !== TEXT || suppressedOverprints.has(object.id)) continue;
-    const dropped = droppedClippedRuns.get(object.id);
-    if (dropped) {
-      const runOutlines = outlines?.run();
-      for (const c of dropped)
-        if (c.origin && c.text.trim() && c.text !== "\ufffd")
-          runOutlines?.take(c.origin);
-      continue;
-    }
     const { id, rect, matrix: m } = object;
     const run = (runs.get(id) ?? []).filter((c) =>
       intersects(
@@ -392,9 +360,44 @@ function extract(
       outlines,
       (clip) => renderIsolated(id, clip),
       bounds,
-    ).map((shape) =>
-      shape && extraInk ? JSON.stringify([shape, extraInk]) : shape,
     );
+    // If this clipped object's surviving glyphs duplicate an overlapping
+    // unclipped text object at the same positions, record them as overprint
+    // appearance on the unclipped owner rather than emitting duplicate text.
+    if (object.clipped) {
+      const owner = findOverprintOwner(rect, id, true);
+      if (owner && !owner.clipped) {
+        const ownerRun = runs.get(owner.id) ?? [];
+        const covered = run.every((c, i) => {
+          if (!shapes[i] || !c.text.trim()) return true;
+          return ownerRun.some(
+            (o) =>
+              o.text === c.text &&
+              Math.abs(o.origin[0] - c.origin[0]) < 0.5 &&
+              Math.abs(o.origin[1] - c.origin[1]) < 0.5,
+          );
+        });
+        if (covered) {
+          const surviving = shapes
+            .map((s, i) =>
+              s && run[i].text.trim()
+                ? ([
+                    Math.round((run[i].origin[0] - owner.rect[0]) * 100) / 100,
+                    Math.round((run[i].origin[1] - owner.rect[1]) * 100) / 100,
+                    s.appearance,
+                  ] as [number, number, string])
+                : null,
+            )
+            .filter((x): x is [number, number, string] => x !== null);
+          if (surviving.length) {
+            const list = overprints.get(owner.id) ?? [];
+            list.push(...surviving);
+            overprints.set(owner.id, list);
+          }
+          continue;
+        }
+      }
+    }
     const len = Math.hypot(m[0], m[1]) || 1,
       ux = m[0] / len,
       uy = m[1] / len,
@@ -412,6 +415,11 @@ function extract(
       const c = run[i],
         shape = shapes[i];
       if (!shape) continue;
+      const charRect = shape.bbox ? union(c.rect, shape.bbox) : c.rect,
+        charInk = shape.bbox ? union(c.ink, shape.bbox) : c.ink,
+        appearance = extraInk
+          ? JSON.stringify([shape.appearance, extraInk])
+          : shape.appearance;
       const last = previous,
         dx = last ? c.origin[0] - last.origin[0] : 0,
         dy = last ? c.origin[1] - last.origin[1] : 0,
@@ -436,7 +444,7 @@ function extract(
           ? step > em * 2.5 || step < -em * 0.5
           : gap > em * 1.25 || gap < -em)
       ) {
-        line = { text: "", chars: [], rect: c.rect };
+        line = { text: "", chars: [], rect: charRect };
         lines.push(line);
       } else {
         if (
@@ -453,15 +461,15 @@ function extract(
           line.chars.push({ text: " ", rect: space });
           line.text += " ";
         }
-        line.rect = union(line.rect, c.rect);
+        line.rect = union(line.rect, charRect);
       }
-      if (c.text.trim() && c.ink[3] > c.ink[1]) ink.push(c.ink);
+      if (c.text.trim() && charInk[3] > charInk[1]) ink.push(charInk);
       line.chars.push({
         text: c.text,
-        rect: c.rect,
+        rect: charRect,
         origin: c.origin,
         size: c.size,
-        appearance: shape,
+        appearance,
       });
       line.text += c.text;
       previous = c;
@@ -1050,6 +1058,7 @@ export class PdfDocument {
         try {
           const rot = pdf.FPDFPage_GetRotation(page) & 3;
           const annots = pdf.FPDFPage_GetAnnotCount(page);
+          let pageModified = false;
           for (let j = 0; j < annots; j++) {
             const annot = pdf.FPDFPage_GetAnnot(page, j);
             if (!annot) continue;
@@ -1058,49 +1067,63 @@ export class PdfDocument {
                 pdf.EPDFAnnot_GenerateAppearance(annot);
                 modified = true;
               }
-              // hayro-interpret ignores the PDF NoRotate flag (0x10); place the
-              // annotation rect and counter-rotate its /AP matrix on the clone so
-              // page rotation lands the appearance upright at the exact PDF 1.7 §12.5.3 box.
+              // hayro-interpret ignores the PDF NoRotate flag (0x10); stamp each
+              // NoRotate appearance into the page content stream via an isolated
+              // Form XObject at its exact PDF 1.7 §12.5.3 upright transform so
+              // shared /AP streams are never mutated and ordinary annotations stay untouched.
               if (needsNoRotate(annot, rot)) {
-                buffer(24, (p) => {
-                  if (!pdf.FPDFAnnot_GetRect(annot, p)) return;
-                  const [l, t, r, b] = new Float32Array(view(p).buffer, p, 4);
-                  const w = Math.abs(r - l),
-                    h = Math.abs(t - b);
-                  const nextRect =
-                    rot === 1
-                      ? [l, t + w, l + h, t]
-                      : rot === 2
-                        ? [l - w, t + h, l, t]
-                        : [l - h, t, l, t - w];
-                  new Float32Array(view(p).buffer, p, 4).set(nextRect);
-                  pdf.FPDFAnnot_SetRect(annot, p);
-                  const hasMat = pdf.EPDFAnnot_GetAPMatrix(annot, 0, p);
-                  const m = hasMat
-                    ? Array.from(new Float32Array(view(p).buffer, p, 6))
-                    : [1, 0, 0, 1, 0, 0];
-                  const [ca, cb, cc, cd] =
-                    rot === 1
-                      ? [0, 1, -1, 0]
-                      : rot === 2
-                        ? [-1, 0, 0, -1]
-                        : [0, -1, 1, 0];
-                  new Float32Array(view(p).buffer, p, 6).set([
-                    ca * m[0] + cc * m[1],
-                    cb * m[0] + cd * m[1],
-                    ca * m[2] + cc * m[3],
-                    cb * m[2] + cd * m[3],
-                    ca * m[4] + cc * m[5],
-                    cb * m[4] + cd * m[5],
-                  ]);
-                  pdf.EPDFAnnot_SetAPMatrix(annot, 0, p);
-                  modified = true;
-                });
+                const apDoc = pdf.EPDFAnnot_ExportAppearanceAsDocument(annot);
+                if (apDoc) {
+                  try {
+                    const apPage = pdf.FPDF_LoadPage(apDoc, 0);
+                    if (apPage) {
+                      const apW = pdf.FPDF_GetPageWidthF(apPage) || 1,
+                        apH = pdf.FPDF_GetPageHeightF(apPage) || 1;
+                      pdf.FPDF_ClosePage(apPage);
+                      buffer(16, (p) => {
+                        if (!pdf.FPDFAnnot_GetRect(annot, p)) return;
+                        const [l, t, r, b] = new Float32Array(
+                          view(p).buffer,
+                          p,
+                          4,
+                        );
+                        const w = Math.abs(r - l),
+                          h = Math.abs(t - b),
+                          sx = w / apW,
+                          sy = h / apH,
+                          xobj = pdf.FPDF_NewXObjectFromPage(clone, apDoc, 0);
+                        if (!xobj) return;
+                        try {
+                          const form = pdf.FPDF_NewFormObjectFromXObject(xobj);
+                          if (!form) return;
+                          if (rot === 1)
+                            pdf.FPDFPageObj_Transform(form, 0, sx, -sy, 0, l + h, t);
+                          else if (rot === 2)
+                            pdf.FPDFPageObj_Transform(form, -sx, 0, 0, -sy, l, t + h);
+                          else
+                            pdf.FPDFPageObj_Transform(form, 0, -sx, sy, 0, l - h, t);
+                          pdf.FPDFPage_InsertObject(page, form);
+                          pdf.FPDFAnnot_SetFlags(
+                            annot,
+                            pdf.FPDFAnnot_GetFlags(annot) | 2,
+                          );
+                          pageModified = true;
+                          modified = true;
+                        } finally {
+                          pdf.FPDF_CloseXObject(xobj);
+                        }
+                      });
+                    }
+                  } finally {
+                    pdf.FPDF_CloseDocument(apDoc);
+                  }
+                }
               }
             } finally {
               pdf.FPDFPage_CloseAnnot(annot);
             }
           }
+          if (pageModified) pdf.FPDFPage_GenerateContent(page);
         } finally {
           pdf.FPDF_ClosePage(page);
         }

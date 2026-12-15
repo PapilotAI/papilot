@@ -1065,4 +1065,96 @@ it("preserves visible duplicates behind fully clipped text, detects fill-and-str
   expect(av.page(0).text().trim()).toBe("A");
   expect(ay.page(0).text().trim()).toBe("A");
   expect(changesOf(build(av), build(ay), [])).toEqual([]);
+
+  // Round 11 Finding 1: changing only a fully clipped duplicate's font produces no diff.
+  const hiddenFontBefore = pdf(dupStream, () => ({
+      Font: {
+        F: { Type: "Font", Subtype: "Type1", BaseFont: "Helvetica" },
+        G: { Type: "Font", Subtype: "Type1", BaseFont: "Helvetica" },
+      },
+    })),
+    hiddenFontAfter = pdf(dupStream, () => ({
+      Font: {
+        F: { Type: "Font", Subtype: "Type1", BaseFont: "Helvetica" },
+        G: { Type: "Font", Subtype: "Type1", BaseFont: "Helvetica-Bold" },
+      },
+    }));
+  expect(changesOf(build(hiddenFontBefore), build(hiddenFontAfter), [])).toEqual([]);
+
+  // Round 11 Finding 2: partially clipped duplicate does not suppress remaining visible characters.
+  const partialDup = pdf(
+    "q 0 0 45 300 re W n BT /F 36 Tf 30 200 Td (HELLO) Tj ET Q BT /F 36 Tf 30 200 Td (HELLO) Tj ET",
+  );
+  expect(partialDup.page(0).text().trim()).toBe("HELLO");
+  expect(partialDup.page(0).search("HELLO")).toHaveLength(1);
+
+  // Round 11 Finding 3: kerned or stroked neighbor ink does not resurrect clipped characters.
+  const kernAV = pdf("q 0 0 38 203 re W n BT /F 12 Tf 30 200 Td [(A) 50 (V)] TJ ET Q"),
+    kernAY = pdf("q 0 0 38 203 re W n BT /F 12 Tf 30 200 Td [(A) 50 (Y)] TJ ET Q");
+  expect(kernAV.page(0).text().trim()).toBe("A");
+  expect(kernAY.page(0).text().trim()).toBe("A");
+  expect(changesOf(build(kernAV), build(kernAY), [])).toEqual([]);
+
+  const strokeAV = pdf("q 0 0 37 203 re W n 1 w BT /F 12 Tf 2 Tr 30 200 Td (AV) Tj ET Q"),
+    strokeAY = pdf("q 0 0 37 203 re W n 1 w BT /F 12 Tf 2 Tr 30 200 Td (AY) Tj ET Q");
+  expect(strokeAV.page(0).text().trim()).toBe("A");
+  expect(strokeAY.page(0).text().trim()).toBe("A");
+  expect(changesOf(build(strokeAV), build(strokeAY), [])).toEqual([]);
+
+  // Round 11 Finding 4: clipped stroke fragment outside unstroked glyph crop is detected.
+  expect(
+    changesOf(
+      build(pdf("q 0 0 28 300 re W n 12 w 1 0 0 RG BT /F 36 Tf 1 Tr 30 200 Td (H) Tj ET Q")),
+      build(pdf("q 0 0 28 300 re W n 12 w 0 0 1 RG BT /F 36 Tf 1 Tr 30 200 Td (H) Tj ET Q")),
+      [],
+    ).some((c) => c.effect.kind === "visual"),
+  ).toBe(true);
+
+  // Round 11 Finding 5: clipped mitered stroke tip extending past strokeWidth/2 is detected.
+  expect(
+    changesOf(
+      build(pdf("q 0 0 300 193 re W n 10 w 1 0 0 RG BT /F 36 Tf 1 Tr 30 200 Td (V) Tj ET Q")),
+      build(pdf("q 0 0 300 193 re W n 10 w 0 0 1 RG BT /F 36 Tf 1 Tr 30 200 Td (V) Tj ET Q")),
+      [],
+    ).some((c) => c.effect.kind === "visual"),
+  ).toBe(true);
+});
+
+it("keeps shared annotation appearance streams independent when counter-rotating NoRotate SVGs", async () => {
+  const make = async (rot: number, shared: boolean) => {
+    const source = await PDFDocument.create(),
+      page = source.addPage([200, 200]),
+      ctx = source.context;
+    page.setRotation(degrees(rot));
+    const mkAp = () =>
+      ctx.register(
+        ctx.stream("1 0 0 rg 0 8 32 8 re f 0 0 1 rg 0 0 32 8 re f", {
+          Type: "XObject",
+          Subtype: "Form",
+          BBox: [0, 0, 32, 16],
+          Resources: {},
+        }),
+      );
+    const ap1 = mkAp(),
+      ap2 = shared ? ap1 : mkAp(),
+      ap3 = shared ? ap1 : mkAp();
+    page.node.set(
+      PDFName.of("Annots"),
+      ctx.obj([
+        ctx.register(ctx.obj({ Type: "Annot", Subtype: "Square", Rect: [65, 84, 97, 100], F: 20, AP: { N: ap1 } })),
+        ctx.register(ctx.obj({ Type: "Annot", Subtype: "Square", Rect: [120, 124, 152, 140], F: 20, AP: { N: ap2 } })),
+        ctx.register(ctx.obj({ Type: "Annot", Subtype: "Square", Rect: [10, 10, 42, 26], F: 4, AP: { N: ap3 } })),
+      ]),
+    );
+    const doc = new PdfDocument(await source.save());
+    documents.push(doc);
+    return doc.page(0).svg();
+  };
+  for (const rot of [90, 180, 270]) {
+    const sharedSvg = await make(rot, true),
+      separateSvg = await make(rot, false);
+    expect(sharedSvg).toContain("#ff0000");
+    expect(sharedSvg).toContain("#0000ff");
+    expect(sharedSvg).toBe(separateSvg);
+  }
 });
