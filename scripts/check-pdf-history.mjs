@@ -77,7 +77,9 @@ Final page after recompilation.
       // Allow tests to delay PDF.js GetDestination and GetTextContent worker requests deterministically.
       window.__delayPdfDestMs = 0;
       window.__delayPdfTextMs = 0;
+      window.__delayPdfTextPage = null;
       window.__delayedPdfTextCount = 0;
+      window.__delayedPdfTextPages = [];
       const origPostMessage = Worker.prototype.postMessage;
       Worker.prototype.postMessage = function (message, ...rest) {
         const destDelay = Number(window.__delayPdfDestMs || 0);
@@ -87,9 +89,14 @@ Final page after recompilation.
         }
         const textDelay = Number(window.__delayPdfTextMs || 0);
         if (textDelay > 0 && message && typeof message === 'object' && message.action === 'GetTextContent') {
-          window.__delayedPdfTextCount += 1;
-          setTimeout(() => origPostMessage.call(this, message, ...rest), textDelay);
-          return;
+          const pageIndex = message.data && typeof message.data.pageIndex === 'number' ? message.data.pageIndex : null;
+          const targetPage = window.__delayPdfTextPage;
+          if (targetPage === null || pageIndex === targetPage) {
+            window.__delayedPdfTextCount += 1;
+            if (pageIndex !== null) window.__delayedPdfTextPages.push(pageIndex);
+            setTimeout(() => origPostMessage.call(this, message, ...rest), textDelay);
+            return;
+          }
         }
         return origPostMessage.call(this, message, ...rest);
       };
@@ -117,7 +124,7 @@ Final page after recompilation.
     const version = { hash: '1111111111111111111111111111111111111111', message: 'Saved draft', author: 'Test', date: 1700000000000 };
     const annotations = withNotesAndProblems ? [
       { id: 'note-near', key: 'build-1', document: 'main.tex', page: 0, rect: [0.68, 0.08, 0.88, 0.12], rects: [[0.68, 0.08, 0.88, 0.12]], quote: 'Opening text', comment: 'Nearby right-column note', createdAt: 1 },
-      { id: 'note-mid', key: 'build-1', document: 'main.tex', page: 1, rect: [0.15, 0.25, 0.45, 0.29], rects: [[0.15, 0.25, 0.45, 0.29]], quote: 'Page two note', comment: 'Smooth page two note', createdAt: 2 },
+      { id: 'note-same-page-bottom', key: 'build-1', document: 'main.tex', page: 0, rect: [0.15, 0.84, 0.45, 0.88], rects: [[0.15, 0.84, 0.45, 0.88]], quote: 'Same page bottom note', comment: 'Smooth same-page bottom note', createdAt: 2 },
       { id: 'note-far', key: 'build-1', document: 'main.tex', page: 3, rect: [0.15, 0.15, 0.45, 0.2], rects: [[0.15, 0.15, 0.45, 0.2]], quote: 'Discussion content', comment: 'Far page four note', createdAt: 3 },
     ] : [];
 
@@ -262,6 +269,22 @@ Final page after recompilation.
     await expect(pageNumber).toHaveValue('1');
     await expect(back).toBeDisabled();
 
+    // R4-1: Empty-stack Mouse5 (Forward) during a smooth warning jump must still
+    // preventDefault() WITHOUT canceling the smooth scroll or losing Back history.
+    await toolbar.locator('.problems-button').click();
+    await page.getByRole('dialog', { name: 'Compilation problems' }).getByText('Page two smooth warning').click();
+    await expect(back).toBeEnabled();
+    await expect(forward).toBeDisabled();
+    const emptyForwardDuringSmooth = await dispatchMouseSide(container, 4);
+    assert.deepEqual(emptyForwardDuringSmooth, { downPrevented: true, upPrevented: true, auxPrevented: true });
+    await expect(pageNumber).toHaveValue('2');
+    await expect(back).toBeEnabled();
+    await expect(forward).toBeDisabled();
+    await back.click();
+    await expect(pageNumber).toHaveValue('1');
+    await expect(back).toBeDisabled();
+    await expect(forward).toBeEnabled();
+
     // Mouse4 side button during smooth warning jump must also preserve Forward.
     await toolbar.locator('.problems-button').click();
     await page.getByRole('dialog', { name: 'Compilation problems' }).getByText('Page two smooth warning').click();
@@ -276,30 +299,36 @@ Final page after recompilation.
     await expect(back).toBeDisabled();
     await expect(forward).toBeEnabled();
 
-    // R3-3: Smooth goToNote jump to a page-2 note followed by immediate Back must
-    // preserve Forward and not discard history.
+    // R3-3 / R4-2 / R4-4: Smooth same-page goToNote jump (from top of page 1 to a bottom-of-page-1
+    // note, with no instant page-switch scroll) restores reader focus so Meta+[ immediately cancels
+    // the smooth scroll, returns to the top of page 1, and preserves Forward to the note.
+    await container.evaluate(el => { el.scrollTop = 20; });
+    await page.waitForTimeout(100);
     await toolbar.getByRole('button', { name: /^My notes/ }).click();
     await page.getByRole('complementary', { name: 'PDF note library' }).getByRole('button', { name: 'Show note 2 on the page', exact: true }).click();
-    await back.click();
+    await expect(back).toBeEnabled();
+    await page.keyboard.press('Meta+BracketLeft');
     await page.waitForTimeout(250);
+    await expect.poll(() => container.evaluate(el => el.scrollTop)).toBeLessThan(80);
     await expect(pageNumber).toHaveValue('1');
     await expect(back).toBeDisabled();
     await expect(forward).toBeEnabled();
     await forward.click();
-    await expect(pageNumber).toHaveValue('2');
+    await expect.poll(() => container.evaluate(el => el.scrollTop)).toBeGreaterThan(300);
     await back.click();
-    await expect(pageNumber).toHaveValue('1');
+    await expect.poll(() => container.evaluate(el => el.scrollTop)).toBeLessThan(80);
     await expect(back).toBeDisabled();
 
-    // Far note on page 4 DOES push a Back entry; stepping Back returns to page 1.
+    // Far note on page 4 DOES push a Back entry; keyboard Meta+[ returns to page 1 immediately.
     await toolbar.getByRole('button', { name: /^My notes/ }).click();
     await page.getByRole('complementary', { name: 'PDF note library' }).getByRole('button', { name: 'Show note 3 on the page', exact: true }).click();
     await expect(back).toBeEnabled();
-    await back.click();
+    await page.keyboard.press('Meta+BracketLeft');
     await expect(pageNumber).toHaveValue('1');
     await expect(back).toBeDisabled();
 
-    // Finding 3: Same-page Find jump (top of page 1 -> bottom of page 1) pushes a Back entry.
+    // Finding 3 & R4-2: Same-page Find jump (top of page 1 -> bottom of page 1) pushes a Back entry,
+    // and closing Find with either Close search button or Escape restores reader focus for Meta+[.
     await container.evaluate(el => { el.scrollTop = 20; });
     await page.waitForTimeout(100);
     await page.locator('.pdf-rail').getByRole('button', { name: 'Find in PDF', exact: true }).click();
@@ -309,9 +338,21 @@ Final page after recompilation.
     await expect(pageNumber).toHaveValue('1');
     await expect(back).toBeEnabled();
     await page.getByRole('button', { name: 'Close search', exact: true }).click();
-    await back.click();
+    await page.keyboard.press('Meta+BracketLeft');
     await expect.poll(() => container.evaluate(el => el.scrollTop)).toBeLessThan(80);
     await expect(pageNumber).toHaveValue('1');
+    await expect(back).toBeDisabled();
+    await expect(forward).toBeEnabled();
+
+    // Closing Find via Escape also restores reader focus so Meta+[ works immediately.
+    await page.locator('.pdf-rail').getByRole('button', { name: 'Find in PDF', exact: true }).click();
+    await findInput.fill('SamePageBottomToken');
+    await expect.poll(() => container.evaluate(el => el.scrollTop)).toBeGreaterThan(300);
+    await expect(back).toBeEnabled();
+    await page.keyboard.press('Escape');
+    await expect(findInput).toHaveCount(0);
+    await page.keyboard.press('Meta+BracketLeft');
+    await expect.poll(() => container.evaluate(el => el.scrollTop)).toBeLessThan(80);
     await expect(back).toBeDisabled();
     await expect(forward).toBeEnabled();
 
@@ -542,8 +583,9 @@ Final page after recompilation.
     await expect(forward).toBeEnabled();
   } finally { await mobile.page.close(); }
 
-  // 5. R3-1 / R3-4: Fresh viewer delayed Find extraction (never cached yet) -> immediate Back -> close Find
-  // must stay on page 1 with Forward preserved even after delayed extraction resolves.
+  // 5. R3-1 / R4-3: Fresh viewer delayed Find extraction (never cached yet) -> wait through PDF.js's
+  // 250ms Find debounce until page 3's GetTextContent (index 2, containing UniqueFindToken) is actually
+  // in flight -> Back -> Close Find -> wait for delayed extraction to resolve -> must stay on page 1.
   const delayed = await open({ theme: 'light' });
   try {
     const { page, back, forward, pageNumber, links } = delayed;
@@ -551,17 +593,19 @@ Final page after recompilation.
     await expect(pageNumber).toHaveValue('2');
     await expect(back).toBeEnabled();
     await page.locator('.pdf-rail').getByRole('button', { name: 'Find in PDF', exact: true }).click();
-    await page.evaluate(() => { window.__delayPdfTextMs = 450; window.__delayedPdfTextCount = 0; });
+    await page.evaluate(() => { window.__delayPdfTextPage = 2; window.__delayPdfTextMs = 900; window.__delayedPdfTextCount = 0; window.__delayedPdfTextPages = []; });
     await page.getByRole('textbox', { name: 'Search the PDF', exact: true }).fill('UniqueFindToken');
-    await expect.poll(() => page.evaluate(() => window.__delayedPdfTextCount), { timeout: 3000 }).toBeGreaterThan(0);
+    // Wait past PDF.js's 250ms debounce until page 3 (0-based pageIndex 2) extraction is actually queued.
+    await expect.poll(() => page.evaluate(() => window.__delayedPdfTextPages.includes(2)), { timeout: 5000 }).toBe(true);
+    await expect(pageNumber).toHaveValue('2');
     await back.click();
     await expect(pageNumber).toHaveValue('1');
     await expect(back).toBeDisabled();
     await expect(forward).toBeEnabled();
-    // Close Find while delayed extraction is still in flight.
+    // Close Find while page 3's 900ms delayed extraction is genuinely in flight.
     await page.getByRole('button', { name: 'Close search', exact: true }).click();
-    await page.waitForTimeout(800);
-    await page.evaluate(() => { window.__delayPdfTextMs = 0; });
+    await page.waitForTimeout(1150);
+    await page.evaluate(() => { window.__delayPdfTextMs = 0; window.__delayPdfTextPage = null; });
     await expect(pageNumber).toHaveValue('1');
     await expect(back).toBeDisabled();
     await expect(forward).toBeEnabled();

@@ -572,21 +572,20 @@ export const PdfView = forwardRef<PdfHandle, {
   }
   function travel(direction: 'back' | 'forward'): boolean {
     if (!pagesReady.current || !tools.current) return false;
+    const hasEntries = direction === 'back' ? jumpHistory.current.back.length > 0 : jumpHistory.current.forward.length > 0;
+    if (!hasEntries) return false;
     const smoothTarget = pendingSmoothTarget.current;
-    startNavigation();
-    if (container.current) container.current.scrollTo({ top: container.current.scrollTop, left: container.current.scrollLeft, behavior: 'instant' });
     const current = smoothTarget ?? capturePosition();
     const pageCount = loaded.current?.numPages ?? tools.current.viewer.pagesCount;
     const stepped = stepPdfHistory(jumpHistory.current, direction, current, { pageCount, threshold: jumpThreshold() });
     if (!stepped) {
-      const hadEntries = direction === 'back' ? jumpHistory.current.back.length > 0 : jumpHistory.current.forward.length > 0;
-      if (hadEntries) {
-        setJumpHistory(direction === 'back'
-          ? { ...jumpHistory.current, back: [] }
-          : { ...jumpHistory.current, forward: [] });
-      }
+      setJumpHistory(direction === 'back'
+        ? { ...jumpHistory.current, back: [] }
+        : { ...jumpHistory.current, forward: [] });
       return false;
     }
+    startNavigation();
+    if (container.current) container.current.scrollTo({ top: container.current.scrollTop, left: container.current.scrollLeft, behavior: 'instant' });
     setJumpHistory(stepped.history);
     navigatingHistory.current = true;
     try { restorePosition(stepped.target); }
@@ -656,6 +655,7 @@ export const PdfView = forwardRef<PdfHandle, {
       const target = from ? historyApiRef.current.positionForScrollTarget(note.page, targetTop, box.scrollLeft, box, from) : null;
       box.scrollTo({ top: targetTop, behavior: 'smooth' });
       if (from && historyApiRef.current.recordJump(from, target)) historyApiRef.current.trackSmoothTarget(target);
+      box.focus({ preventScroll: true });
     },
     showPlace(page, rect, options) {
       const { url } = latest.current;
@@ -1283,7 +1283,7 @@ export const PdfView = forwardRef<PdfHandle, {
     }
     tools.current?.bus.dispatch('find', { source: null, type: again ? 'again' : '', query: text, caseSensitive: false, entireWord: false, highlightAll: true, findPrevious: previous, matchDiacritics: false });
   }
-  function closeFind() { pendingFindOrigin.current = null; findGeneration.current = -1; setFindOpen(false); setQuery(''); setMatches({ current: 0, total: 0 }); setNotFound(false); tools.current?.bus.dispatch('findbarclose', { source: null }); }
+  function closeFind() { pendingFindOrigin.current = null; findGeneration.current = -1; setFindOpen(false); setQuery(''); setMatches({ current: 0, total: 0 }); setNotFound(false); tools.current?.bus.dispatch('findbarclose', { source: null }); container.current?.focus({ preventScroll: true }); }
   function clearSelection() { document.getSelection()?.removeAllRanges(); picking.current?.reset(); setSelection(null); }
   const selected = (value: Selection): Target => ({ page: value.page, rect: bounds(value.rects), rects: value.rects, quote: value.quote });
   // Saved at once, without a card: a color group's mark, a deletion, a quick note.
