@@ -9,7 +9,14 @@ import { tags } from '@lezer/highlight';
 import type { SourceCompletionContext } from '../shared.ts';
 import { personHue } from './overleaf-presence.ts';
 import { editorFontSize, onEditorFontSize } from './editor-font.ts';
-import { latexCompletionSource, shouldActivateAfterCompletion } from './source-completions.ts';
+import {
+  beginCompletionOriginRefresh,
+  commitCompletionOriginRefresh,
+  completionOriginField,
+  discardCompletionOriginRefresh,
+  latexCompletionSource,
+  shouldActivateAfterCompletion,
+} from './source-completions.ts';
 import { languageFor } from './source-languages.ts';
 
 // The source editor of the manuscript's source tab (LaTeX, Typst or Markdown), loaded when a source is
@@ -526,7 +533,7 @@ export class SourceCodeEditor {
         { key: 'Tab', run: acceptCompletion },
       ])),
       search({ top: false }), highlightSelectionMatches(), languageFor(file), syntaxHighlighting(highlight), EditorView.lineWrapping, theme, this.font.of(fontTheme(editorFontSize())),
-      this.editable.of(EditorState.readOnly.of(false)), changeBars(base, options.onChangeBar), focusField, flashField, this.review, authorsField, cursorsField, cursorsView,
+      this.editable.of(EditorState.readOnly.of(false)), changeBars(base, options.onChangeBar), completionOriginField, focusField, flashField, this.review, authorsField, cursorsField, cursorsView,
       EditorView.contentAttributes.of({ 'aria-label': options.label, spellcheck: 'false', autocapitalize: 'off', autocorrect: 'off' }),
       keymap.of([
         { key: 'Mod-s', preventDefault: true, run: () => { options.onSave(); return true; } },
@@ -544,9 +551,20 @@ export class SourceCodeEditor {
 
   get text() { return this.view.state.doc.toString(); }
 
+  /** Snapshots the saved buffer as the pending origin for an in-flight completion refresh. */
+  beginCompletionRefresh() {
+    this.view.dispatch({ effects: beginCompletionOriginRefresh.of() });
+  }
+
+  /** Discards a pending completion-origin snapshot if the refresh failed. */
+  discardCompletionRefresh() {
+    this.view.dispatch({ effects: discardCompletionOriginRefresh.of() });
+  }
+
   /** Updates project-scoped metadata used by LaTeX/Typst completions. */
-  setCompletions(context: SourceCompletionContext | null) {
+  setCompletions(context: SourceCompletionContext | null, promoteOrigin = false) {
     this.completionContext = context;
+    if (promoteOrigin) this.view.dispatch({ effects: commitCompletionOriginRefresh.of() });
   }
 
   /** Shows a file, with a fresh undo history, beside its last commit. */

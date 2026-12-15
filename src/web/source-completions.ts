@@ -6,7 +6,7 @@ import {
   type CompletionResult,
   type CompletionSource,
 } from '@codemirror/autocomplete';
-import { Transaction, type Text } from '@codemirror/state';
+import { ChangeSet, MapMode, StateEffect, StateField, Transaction, type ChangeDesc, type Text } from '@codemirror/state';
 import type { EditorView } from '@codemirror/view';
 import {
   completionModeFor,
@@ -378,6 +378,55 @@ export function isEnvironmentClosed(textAfter: string, env: string, textBefore =
   return unmatchedEnds > openBefore;
 }
 
+export interface CompletionOriginBucket {
+  baseDoc: Text;
+  changes: ChangeDesc;
+}
+
+export interface CompletionOriginState {
+  current: CompletionOriginBucket | null;
+  pending: CompletionOriginBucket | null;
+}
+
+export const beginCompletionOriginRefresh = StateEffect.define<void>();
+export const commitCompletionOriginRefresh = StateEffect.define<void>();
+export const discardCompletionOriginRefresh = StateEffect.define<void>();
+
+/** Tracks edits made since the last saved document whose line numbers appear in
+ *  server `SourceCompletionContext` so windowed large-buffer scans accurately
+ *  map surviving lines and detect deleted definitions without shifting errors. */
+export const completionOriginField = StateField.define<CompletionOriginState>({
+  create: state => ({
+    current: { baseDoc: state.doc, changes: ChangeSet.empty(state.doc.length).desc },
+    pending: null,
+  }),
+  update(value, tr) {
+    let { current, pending } = value;
+    if (tr.docChanged) {
+      if (tr.isUserEvent('input.replace')) {
+        current = null;
+        pending = null;
+      } else {
+        if (current) current = { baseDoc: current.baseDoc, changes: current.changes.composeDesc(tr.changes) };
+        if (pending) pending = { baseDoc: pending.baseDoc, changes: pending.changes.composeDesc(tr.changes) };
+      }
+    }
+    for (const effect of tr.effects) {
+      if (effect.is(beginCompletionOriginRefresh)) {
+        pending = { baseDoc: tr.state.doc, changes: ChangeSet.empty(tr.state.doc.length).desc };
+      } else if (effect.is(commitCompletionOriginRefresh)) {
+        if (pending) {
+          current = pending;
+          pending = null;
+        }
+      } else if (effect.is(discardCompletionOriginRefresh)) {
+        pending = null;
+      }
+    }
+    return current === value.current && pending === value.pending ? value : { current, pending };
+  },
+});
+
 export interface LiveScanWindow {
   from: number;
   to: number;
@@ -397,7 +446,7 @@ export function liveScanWindow(doc: Text, pos: number): LiveScanWindow {
   const from = rawFrom - startLine.from <= LIVE_LINE_NUDGE ? startLine.from : rawFrom;
   const to = endLine.to - rawTo <= LIVE_LINE_NUDGE ? endLine.to : rawTo;
   const coveredStart = from === startLine.from ? startLine.number : startLine.number + 1;
-  const coveredEnd = to === doc.length ? Infinity : (to === endLine.to ? endLine.number : endLine.number - 1);
+  const coveredEnd = to === endLine.to ? endLine.number : endLine.number - 1;
   return {
     from,
     to,
@@ -411,6 +460,8 @@ interface BufferScan {
   macros: SourceCompletionMacro[];
   environments: Map<string, number>;
   truncated: boolean;
+  windowFrom: number;
+  windowTo: number;
   coveredLines: readonly [number, number] | null;
 }
 const bufferCache = new WeakMap<Text, { file: string; scan: BufferScan }>();
@@ -426,6 +477,8 @@ function scanBuffer(doc: Text, file: string, pos: number): BufferScan {
       macros: extractTexMacros(text, file || undefined, 1, clean),
       environments: countBufferEnvironments(text, clean),
       truncated: false,
+      windowFrom: 0,
+      windowTo: doc.length,
       coveredLines: [1, doc.lines],
     };
     bufferCache.set(doc, { file, scan });
@@ -442,11 +495,14 @@ function scanBuffer(doc: Text, file: string, pos: number): BufferScan {
     macros: extractTexMacros(text, file || undefined, win.startLine, clean),
     environments: countBufferEnvironments(text, clean),
     truncated: true,
+    windowFrom: win.from,
+    windowTo: win.to,
     coveredLines: win.coveredLines,
   };
 }
 
 function isCoveredByScan(
+  origin: CompletionOriginBucket | null,
   buffer: BufferScan,
   currentFile: string,
   file: string | undefined,
@@ -454,7 +510,22 @@ function isCoveredByScan(
 ): boolean {
   if (!currentFile || file !== currentFile) return false;
   if (!buffer.truncated) return true;
-  if (!buffer.coveredLines || line === undefined) return false;
+  if (line === undefined) return false;
+  if (origin && line >= 1 && line <= origin.baseDoc.lines) {
+    const savedLine = origin.baseDoc.line(line);
+    if (savedLine.from < savedLine.to) {
+      const delFrom = origin.changes.mapPos(savedLine.from, 1, MapMode.TrackDel);
+      const delTo = origin.changes.mapPos(savedLine.to, -1, MapMode.TrackDel);
+      if (delFrom === null && delTo === null) return true;
+      const liveFrom = origin.changes.mapPos(savedLine.from, 1);
+      const liveTo = origin.changes.mapPos(savedLine.to, -1);
+      if (liveTo < liveFrom) return true;
+      return liveFrom >= buffer.windowFrom && liveTo <= buffer.windowTo;
+    }
+    const livePos = origin.changes.mapPos(savedLine.from, 1);
+    return livePos >= buffer.windowFrom && livePos <= buffer.windowTo;
+  }
+  if (!buffer.coveredLines) return false;
   return line >= buffer.coveredLines[0] && line <= buffer.coveredLines[1];
 }
 
@@ -621,11 +692,63 @@ const TYPST_CITE_RE = /(?:^|[\s(\[{,;—–-])(@[A-Za-z0-9_.:-]*)$/;
 const TYPST_FUNC_RE = /(?:^|[\s(\[{,;])(#[A-Za-z0-9_-]*)$/;
 
 const KEY_SUFFIX_RE = /^[^\s,{}\]]*/;
-const PATH_SUFFIX_RE = /^[^{}\]\r\n]*/;
+const PATH_UNCLOSED_SUFFIX_RE = /^[^\s{}\]\r\n]*/;
+const PATH_CLOSED_SUFFIX_RE = /^[^\\{}\]\r\n]*(?=\})/;
 const ENV_SUFFIX_RE = /^[A-Za-z0-9*_-]*/;
 const CMD_SUFFIX_RE = /^[A-Za-z]*/;
 const TYPST_CITE_SUFFIX_RE = /^[A-Za-z0-9_.:-]*/;
 const TYPST_FUNC_SUFFIX_RE = /^[A-Za-z0-9_-]*/;
+
+/** Computes the replacement end offset for a brace-delimited path argument.
+ *  Consumes whitespace-separated path segments (e.g. `figures/old plot.png`)
+ *  only when the argument itself has a matching closing `}` on the line;
+ *  otherwise stops at whitespace so unfinished arguments never delete prose. */
+function pathSuffixEnd(doc: Text, pos: number, from: number): number {
+  const line = doc.lineAt(pos);
+  const probeEnd = Math.min(line.to, pos + MAX_TOKEN_SUFFIX + 2);
+  const lineSuffix = doc.sliceString(pos, probeEnd);
+  const closed = PATH_CLOSED_SUFFIX_RE.exec(lineSuffix);
+  if (closed) {
+    if (closed[0].length > MAX_TOKEN_SUFFIX) return pos;
+    // Confirm the closing `}` closes this argument rather than an enclosing group
+    // (e.g. `\emph{See \input{sec| in the draft}`).
+    const prefixStart = Math.max(line.from, from - MAX_LINE_SCAN);
+    const beforeArg = doc.sliceString(prefixStart, Math.max(prefixStart, from - 1));
+    let openOuter = 0;
+    for (let i = 0; i < beforeArg.length; i++) {
+      const ch = beforeArg[i];
+      if (ch === '\\') { i++; continue; }
+      if (ch === '{') openOuter++;
+      else if (ch === '}' && openOuter > 0) openOuter--;
+    }
+    const restOfLine = doc.sliceString(pos, Math.min(line.to, pos + MAX_LINE_SCAN));
+    let closeAfter = 0;
+    let depthAfter = 0;
+    for (let i = 0; i < restOfLine.length; i++) {
+      const ch = restOfLine[i];
+      if (ch === '\\') { i++; continue; }
+      if (ch === '{') depthAfter++;
+      else if (ch === '}') {
+        if (depthAfter > 0) depthAfter--;
+        else closeAfter++;
+      }
+    }
+    if (closeAfter > openOuter) return pos + closed[0].length;
+  }
+  const open = PATH_UNCLOSED_SUFFIX_RE.exec(lineSuffix)?.[0] ?? '';
+  if (open.length > MAX_TOKEN_SUFFIX) return pos;
+  return pos + open.length;
+}
+
+function applyReplacePathSuffix(text?: string) {
+  return (view: EditorView, completion: Completion, from: number, to: number) => {
+    const end = pathSuffixEnd(view.state.doc, to, from);
+    view.dispatch({
+      ...insertCompletionText(view.state, text ?? completion.label, from, end),
+      annotations: pickedCompletion.of(completion),
+    });
+  };
+}
 
 const trimTypstCiteSuffix = (raw: string) => raw.replace(/[.:]+$/, '');
 
@@ -677,6 +800,7 @@ function latexComplete(
     const fullTo = tokenEnd(lineSuffix, context.pos, KEY_SUFFIX_RE);
     const { from, used } = commaSlice(refMatch[1], lineSuffix, context.pos, fullTo);
     const buffer = scanBuffer(context.state.doc, currentFile, context.pos);
+    const origin = context.state.field(completionOriginField, false)?.current ?? null;
     const merged: SourceCompletionLabel[] = [];
     const seen = new Set<string>();
     for (const item of buffer.labels) {
@@ -685,7 +809,7 @@ function latexComplete(
       merged.push(item);
     }
     for (const item of project?.labels ?? []) {
-      if (isCoveredByScan(buffer, currentFile, item.file, item.line)) continue;
+      if (isCoveredByScan(origin, buffer, currentFile, item.file, item.line)) continue;
       if (used.has(item.label) || seen.has(item.label)) continue;
       seen.add(item.label);
       merged.push(item);
@@ -706,8 +830,8 @@ function latexComplete(
     const figures = project?.figures ?? [];
     if (!figures.length) return null;
     const from = context.pos - graphicsMatch[1].length;
-    const fullTo = tokenEnd(lineSuffix, context.pos, PATH_SUFFIX_RE);
-    const apply = fullTo > context.pos ? applyReplaceSuffix(PATH_SUFFIX_RE) : undefined;
+    const hasSuffix = pathSuffixEnd(context.state.doc, context.pos, from) > context.pos;
+    const apply = hasSuffix ? applyReplacePathSuffix() : undefined;
     const options: Completion[] = figures.map(file => ({
       label: file,
       type: 'text',
@@ -725,14 +849,13 @@ function latexComplete(
     const texFiles = (project?.texFiles ?? []).filter(file => !currentRel || file !== currentRel);
     if (!texFiles.length) return null;
     const from = context.pos - inputMatch[2].length;
-    const fullTo = tokenEnd(lineSuffix, context.pos, PATH_SUFFIX_RE);
-    const hasSuffix = fullTo > context.pos;
+    const hasSuffix = pathSuffixEnd(context.state.doc, context.pos, from) > context.pos;
     const options: Completion[] = texFiles.map(file => {
       const insert = cmd === 'include' ? file.replace(/\.tex$/i, '') : file;
       return {
         label: file,
         type: 'text',
-        apply: hasSuffix ? applyReplaceSuffix(PATH_SUFFIX_RE, insert) : insert,
+        apply: hasSuffix ? applyReplacePathSuffix(insert) : insert,
         detail: 'TeX',
       };
     });
@@ -787,6 +910,7 @@ function latexComplete(
     if (token.length < 2 && !context.explicit) return null;
     const from = context.pos - token.length;
     const buffer = scanBuffer(context.state.doc, currentFile, context.pos);
+    const origin = context.state.field(completionOriginField, false)?.current ?? null;
     const options: Completion[] = [];
     const seen = new Set<string>();
 
@@ -805,7 +929,7 @@ function latexComplete(
 
     for (const macro of buffer.macros) addMacro(macro);
     for (const macro of project?.macros ?? []) {
-      if (isCoveredByScan(buffer, currentFile, macro.file, macro.line)) continue;
+      if (isCoveredByScan(origin, buffer, currentFile, macro.file, macro.line)) continue;
       addMacro(macro);
     }
 

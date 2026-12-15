@@ -9,7 +9,10 @@ import { EditorState, type Transaction, type TransactionSpec } from '@codemirror
 import { CompletionContext, pickedCompletion, type Completion } from '@codemirror/autocomplete';
 import type { EditorView } from '@codemirror/view';
 import {
+  beginCompletionOriginRefresh,
+  commitCompletionOriginRefresh,
   completionModeFor,
+  completionOriginField,
   findOpenEnvironment,
   isEnvironmentClosed,
   isUnescapedBackslash,
@@ -223,13 +226,20 @@ test('mid-token completion keeps to at cursor for prefix filtering while replaci
   assert.equal(figRes.to, figPos);
   assert.equal(applyCompletion(figDoc, figRes.options.find(o => o.label === 'figures/arch.pdf')!, figRes.from, figRes.to!).doc, '\\includegraphics{figures/arch.pdf}');
 
-  // Paths containing spaces must replace the entire path up to '}' without leaving trailing words.
+  // Paths containing spaces must replace the entire path up to '}' without leaving trailing words,
+  // while unfinished arguments (without a matching closing '}') must NOT delete following prose.
   const figSpaceDoc = '\\includegraphics{figures/old plot.png}';
   const figSpacePos = '\\includegraphics{fig'.length;
   const figSpaceRes = query(figSpaceDoc, { pos: figSpacePos });
   assert.ok(figSpaceRes && 'options' in figSpaceRes);
   assert.equal(figSpaceRes.to, figSpacePos);
   assert.equal(applyCompletion(figSpaceDoc, figSpaceRes.options.find(o => o.label === 'figures/arch.pdf')!, figSpaceRes.from, figSpaceRes.to!).doc, '\\includegraphics{figures/arch.pdf}');
+
+  const nestedClosedFig = '\\emph{\\includegraphics{figures/old plot.png}}';
+  const nestedClosedPos = '\\emph{\\includegraphics{fig'.length;
+  const nestedClosedRes = query(nestedClosedFig, { pos: nestedClosedPos });
+  assert.ok(nestedClosedRes && 'options' in nestedClosedRes);
+  assert.equal(applyCompletion(nestedClosedFig, nestedClosedRes.options.find(o => o.label === 'figures/arch.pdf')!, nestedClosedRes.from, nestedClosedRes.to!).doc, '\\emph{\\includegraphics{figures/arch.pdf}}');
 
   const inpDoc = '\\input{sections/method.tex}';
   const inpPos = '\\input{sec'.length;
@@ -244,6 +254,26 @@ test('mid-token completion keeps to at cursor for prefix filtering while replaci
   assert.ok(inpSpaceRes && 'options' in inpSpaceRes);
   assert.equal(inpSpaceRes.to, inpSpacePos);
   assert.equal(applyCompletion(inpSpaceDoc, inpSpaceRes.options.find(o => o.label === 'sections/intro.tex')!, inpSpaceRes.from, inpSpaceRes.to!).doc, '\\input{sections/intro.tex}');
+
+  const unclosedInp = '\\input{sec and the existing sentence continues.';
+  const unclosedInpPos = '\\input{sec'.length;
+  const unclosedInpRes = query(unclosedInp, { pos: unclosedInpPos, file: 'main.tex' });
+  assert.ok(unclosedInpRes && 'options' in unclosedInpRes);
+  assert.equal(
+    applyCompletion(unclosedInp, unclosedInpRes.options.find(o => o.label === 'sections/method.tex')!, unclosedInpRes.from, unclosedInpRes.to!).doc,
+    '\\input{sections/method.tex and the existing sentence continues.',
+    'unclosed \\input preserves following prose',
+  );
+
+  const nestedUnclosedInp = '\\emph{See \\input{sec in the draft}';
+  const nestedUnclosedPos = '\\emph{See \\input{sec'.length;
+  const nestedUnclosedRes = query(nestedUnclosedInp, { pos: nestedUnclosedPos, file: 'main.tex' });
+  assert.ok(nestedUnclosedRes && 'options' in nestedUnclosedRes);
+  assert.equal(
+    applyCompletion(nestedUnclosedInp, nestedUnclosedRes.options.find(o => o.label === 'sections/method.tex')!, nestedUnclosedRes.from, nestedUnclosedRes.to!).doc,
+    '\\emph{See \\input{sections/method.tex in the draft}',
+    'unclosed \\input inside outer group does not consume text up to outer closing brace',
+  );
 
   // Pathological >1024-char unbroken suffix must NOT perform a partial 1024-char truncation.
   const longSuffix = 'x'.repeat(1025);
@@ -544,7 +574,7 @@ test('large-buffer scan strictly clamps slice offsets on a 1 MiB single line', (
 
   const endWin = liveScanWindow(state.doc, hugeLine.length);
   assert.equal(endWin.to - endWin.from, 64 * 1024, 'slice at end of 1 MiB single line is strictly clamped to 64 KiB');
-  assert.deepEqual(endWin.coveredLines, [2, Infinity], 'partially sliced line 1 is excluded while deleted lines past EOF remain covered');
+  assert.equal(endWin.coveredLines, null, 'partially sliced single line is not marked as completely covered');
 
   const midWin = liveScanWindow(state.doc, 512 * 1024);
   assert.equal(midWin.to - midWin.from, 128 * 1024, 'slice in middle of 1 MiB single line is strictly clamped to ±64 KiB');
@@ -562,48 +592,103 @@ test('large-buffer scan strictly clamps slice offsets on a 1 MiB single line', (
   assert.ok(elapsedMs < 150, `completion at end of 1 MiB single line stayed fast (${elapsedMs.toFixed(1)}ms)`);
 });
 
-test('large-buffer windowed scan removes deleted macros and labels inside the scanned window while keeping distant ones', () => {
-  // Construct a ~530,000-character document (> 512 KiB) where line 2 holds a distant
-  // valid macro/label and a line near the cursor previously held \staleMacro / sec:staleNear.
+test('large-buffer windowed scan maps saved lines through edits: keeps shifted surviving definitions and drops deleted EOF/nearby definitions', () => {
+  // Construct a >600 KB saved document with:
+  // - distant definitions at lines 1-2
+  // - surviving definitions at lines 6050-6051 (which will shift to 5050-5051 after deleting 1,000 earlier lines)
+  // - trailing definitions at the last two lines (which will be deleted at EOF)
   const fillerLine = 'Ordinary manuscript prose filling space between distant and nearby sections.\n';
-  const fillerCount = 7000; // 7000 * 77 = 539,000 chars
-  const doc = `\\newcommand{\\distantMacro}{D}\n\\label{sec:distant}\n${fillerLine.repeat(fillerCount)}Near cursor line\n\\st`;
-  assert.ok(doc.length > 524_288, `expected > 512 KiB doc, got ${doc.length}`);
+  const linesBeforeSurviving = 6047; // lines 3..6049
+  const linesAfterSurviving = 1950;  // lines 6052..8001 (gives ~616 KB saved, ~539 KB after deleting 1,000 lines)
+  const savedDoc = [
+    '\\newcommand{\\distantMacro}{D}\n',
+    '\\label{sec:distant}\n',
+    fillerLine.repeat(linesBeforeSurviving),
+    '\\label{sec:surviving}\n',
+    '\\newcommand{\\survivingMacro}{S}\n',
+    fillerLine.repeat(linesAfterSurviving),
+    '\\newcommand{\\staleNearMacro}{N}\n',
+    '\\label{sec:staleNear}\n',
+    '\\newcommand{\\staleEofMacro}{E}\n',
+    '\\label{sec:staleEof}',
+  ].join('');
+  assert.ok(savedDoc.length > 600_000, `expected > 600 KB saved doc, got ${savedDoc.length}`);
 
-  const totalLines = doc.split('\n').length;
-  const nearDeletedLine = totalLines - 1;
-  const deletedAtEofLine1 = totalLines + 1;
-  const deletedAtEofLine2 = totalLines + 2;
+  let state = EditorState.create({ doc: savedDoc, extensions: [completionOriginField] });
+  const totalSavedLines = state.doc.lines;
+  const survivingLabelLine = 6050;
+  const survivingMacroLine = 6051;
+  assert.equal(state.doc.line(survivingLabelLine).text, '\\label{sec:surviving}');
+  assert.equal(state.doc.line(survivingMacroLine).text, '\\newcommand{\\survivingMacro}{S}');
+  const staleNearMacroLine = totalSavedLines - 3;
+  const staleNearLabelLine = totalSavedLines - 2;
+  const staleEofMacroLine = totalSavedLines - 1;
+  const staleEofLabelLine = totalSavedLines;
+
   const largeContext: SourceCompletionContext = {
     bibliography: [],
     labels: [
       { label: 'sec:distant', file: 'sections/intro.tex', line: 2 },
-      { label: 'sec:staleNear', file: 'sections/intro.tex', line: nearDeletedLine },
-      { label: 'sec:staleEof', file: 'sections/intro.tex', line: deletedAtEofLine2 },
+      { label: 'sec:surviving', file: 'sections/intro.tex', line: survivingLabelLine },
+      { label: 'sec:staleNear', file: 'sections/intro.tex', line: staleNearLabelLine },
+      { label: 'sec:staleEof', file: 'sections/intro.tex', line: staleEofLabelLine },
     ],
     macros: [
       { name: '\\distantMacro', file: 'sections/intro.tex', line: 1 },
-      { name: '\\staleMacro', args: 1, file: 'sections/intro.tex', line: nearDeletedLine },
-      { name: '\\staleEofMacro', args: 1, file: 'sections/intro.tex', line: deletedAtEofLine1 },
+      { name: '\\survivingMacro', file: 'sections/intro.tex', line: survivingMacroLine },
+      { name: '\\staleNearMacro', file: 'sections/intro.tex', line: staleNearMacroLine },
+      { name: '\\staleEofMacro', file: 'sections/intro.tex', line: staleEofMacroLine },
     ],
     figures: [],
     texFiles: [],
   };
 
-  const cmdRes = query(doc, { pos: doc.length, file: 'sections/intro.tex', context: largeContext });
+  // Delete 1,000 earlier lines (lines 100..1099), erase the near-EOF definitions, and delete the final 2 EOF lines.
+  const delEarlierFrom = state.doc.line(100).from;
+  const delEarlierTo = state.doc.line(1100).from;
+  const delNearFrom = state.doc.line(staleNearMacroLine).from;
+  const delEofTo = state.doc.length;
+  state = state.update({
+    changes: [
+      { from: delEarlierFrom, to: delEarlierTo, insert: '' },
+      { from: delNearFrom, to: delEofTo, insert: 'Near cursor line\n\\st' },
+    ],
+  }).state;
+
+  assert.ok(state.doc.length > 524_288, `edited doc remains > 512 KiB (${state.doc.length})`);
+  // Surviving definitions moved from 6050-6051 to 5050-5051, outside the live scan window around EOF (~6170..7000).
+  assert.equal(state.doc.line(5050).text, '\\label{sec:surviving}');
+  assert.equal(state.doc.line(5051).text, '\\newcommand{\\survivingMacro}{S}');
+
+  const source = latexCompletionSource(() => largeContext, () => 'sections/intro.tex');
+  const cmdRes = source(new CompletionContext(state, state.doc.length, false));
   assert.ok(cmdRes && 'options' in cmdRes);
   const cmdLabels = cmdRes.options.map(o => o.label);
-  assert.ok(!cmdLabels.includes('\\staleMacro'), 'deleted macro inside scanned window is removed immediately');
-  assert.ok(!cmdLabels.includes('\\staleEofMacro'), 'deleted macro at shortened EOF is removed immediately');
-  assert.ok(cmdLabels.includes('\\distantMacro'), 'distant valid macro outside scanned window is preserved');
+  assert.ok(cmdLabels.includes('\\distantMacro'), 'distant valid macro is preserved');
+  assert.ok(cmdLabels.includes('\\survivingMacro'), 'shifted surviving macro outside live scan is preserved');
+  assert.ok(!cmdLabels.includes('\\staleNearMacro'), 'deleted near-cursor macro is removed');
+  assert.ok(!cmdLabels.includes('\\staleEofMacro'), 'deleted EOF macro is removed');
 
-  const refDoc = `${doc.slice(0, -3)}\\ref{`;
-  const refRes = query(refDoc, { pos: refDoc.length, file: 'sections/intro.tex', context: largeContext });
+  const refState = state.update({
+    changes: { from: state.doc.length - 3, to: state.doc.length, insert: '\\ref{' },
+  }).state;
+  const refRes = source(new CompletionContext(refState, refState.doc.length, false));
   assert.ok(refRes && 'options' in refRes);
   const refLabels = refRes.options.map(o => o.label);
-  assert.ok(!refLabels.includes('sec:staleNear'), 'deleted label inside scanned window is removed immediately');
-  assert.ok(!refLabels.includes('sec:staleEof'), 'deleted label at shortened EOF is removed immediately');
-  assert.ok(refLabels.includes('sec:distant'), 'distant valid label outside scanned window is preserved');
+  assert.ok(refLabels.includes('sec:distant'), 'distant valid label is preserved');
+  assert.ok(refLabels.includes('sec:surviving'), 'shifted surviving label outside live scan is preserved');
+  assert.ok(!refLabels.includes('sec:staleNear'), 'deleted near-cursor label is removed');
+  assert.ok(!refLabels.includes('sec:staleEof'), 'deleted EOF label is removed');
+
+  // Pending save-refresh origin promotes cleanly even when edits arrive mid-fetch.
+  const savedState = refState.update({ effects: beginCompletionOriginRefresh.of() }).state;
+  const typedWhileFetching = savedState.update({
+    changes: { from: savedState.doc.length, to: savedState.doc.length, insert: 'x' },
+  }).state;
+  const committed = typedWhileFetching.update({ effects: commitCompletionOriginRefresh.of() }).state;
+  assert.equal(committed.field(completionOriginField).pending, null);
+  assert.equal(committed.field(completionOriginField).current?.baseDoc.length, savedState.doc.length);
+  assert.equal(committed.field(completionOriginField).current?.changes.newLength, typedWhileFetching.doc.length);
 });
 
 test('server sourceCompletions scans bib, Hayagriva yaml, labels, macros with provenance, figures, and enforces symlink/gitignore guards', async () => {

@@ -162,9 +162,10 @@ export function useSourceEdit({ api, projectId, taskId, version, build, head, pd
   const editor = useRef<SourceCodeEditor | null>(null), host = useRef<HTMLDivElement | null>(null);
   const completions = useRef<SourceCompletionContext | null>(null);
   const completionRequest = useRef(0);
-  const refreshCompletions = () => {
+  const refreshCompletions = (fromSave = false) => {
     if (!projectId || isPlayground) return;
     const owner = ++completionRequest.current, ownerScope = scope;
+    if (fromSave) editor.current?.beginCompletionRefresh();
     const params = new URLSearchParams();
     if (taskId) params.set('taskId', taskId);
     if (build?.document) params.set('document', build.document);
@@ -173,8 +174,12 @@ export function useSourceEdit({ api, projectId, taskId, version, build, head, pd
     void api<SourceCompletionContext>(route).then(data => {
       if (completionRequest.current !== owner || currentScope.current !== ownerScope) return;
       completions.current = data;
-      editor.current?.setCompletions(data);
-    }, () => undefined);
+      editor.current?.setCompletions(data, fromSave);
+    }, () => {
+      if (fromSave && completionRequest.current === owner && currentScope.current === ownerScope) {
+        editor.current?.discardCompletionRefresh();
+      }
+    });
   };
   // The file version the editor holds, the scope it belongs to, and what to show once it does.
   const shown = useRef<SourceFile | null>(null), shownScope = useRef(scope), pending = useRef<Reveal | null>(null);
@@ -566,7 +571,7 @@ export function useSourceEdit({ api, projectId, taskId, version, build, head, pd
       // Trigger an immediate manuscript refresh so saves made from a task or
       // pop-out window track compilation without waiting for SSE.
       if (compile && here) window.dispatchEvent(new Event('papilot:manuscript'));
-      if (here && completionModeFor(saved.file) !== 'none') refreshCompletions();
+      if (here && completionModeFor(saved.file) !== 'none') refreshCompletions(true);
     } catch (error) { update(value => ({ ...value, saving: false, ...(request.current === owner && currentScope.current === scope ? { error: message(error) } : {}) })); }
     finally { saving.current = false; }
   }
