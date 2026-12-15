@@ -189,10 +189,10 @@
     "textHash": "bbb05b3659363d7375c1639063bc527a31f79a50051f233847102e9ae9e266b5",
     "model": "manual"
   },
-  "Choose a Typst file, or a TeX file with \\documentclass and \\begin{document}.": {
-    "revision": "23728a5dae62dec313b4881241675d22fdfeed2ff1b1c83a389ee66693d09525",
-    "textHash": "b76fba7483c4ad8d9d10a075d68a89519c81cb4190822f37e59907f9111edb98",
-    "model": "gemini-4-neon-medium"
+  "Choose a TeX or Typst file inside this repository.": {
+    "revision": "8e6ac53ad237530ff6bc8fda2a8ac6395430cd612823aaaf90c4ac4ded843d43",
+    "textHash": "951859ba0163b351fae2c157f8ffe63d7d39bc2a4a7e35310e0d5e879871bcbe",
+    "model": "manual"
   },
   "Choose a browser.": {
     "revision": "5de62b4b278ec2391709956ee7c6f440a6028dc9b47449acd9866eb14522ba52",

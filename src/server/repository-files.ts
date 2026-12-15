@@ -6,7 +6,7 @@ import { pipeline } from 'node:stream/promises';
 import { promisify } from 'node:util';
 import { pathToFileURL } from 'node:url';
 import { ENGINE } from './paths.ts';
-import { existingSourceDocument, isRootDocument } from './imports.ts';
+import { existingDocument, existingSourceDocument, inspectRootDocument } from './imports.ts';
 import { imageType } from './attachments.ts';
 import { realPath } from './real-path.ts';
 import type { RepositoryFile } from '../shared.ts';
@@ -16,16 +16,25 @@ import type { RepositoryFile } from '../shared.ts';
 // streaming upload and file management inside the repository.
 
 const execute = promisify(execFile);
-// Whether each TeX file is a root document, by file and version: the browser
-// reads the list each time it opens, and a thesis has many TeX files.
-const roots = new Map<string, { stamp: string; root: boolean }>();
+// Whether each TeX file is a root document, by file and dependency stamps:
+// the browser reads the list each time it opens, and a thesis has many TeX files.
+const roots = new Map<string, { deps: { path: string; stamp: string }[]; root: boolean }>();
+const fileStamp = (fullPath: string) => {
+  const info = fs.lstatSync(fullPath, { throwIfNoEntry: false });
+  return info?.isFile() ? `${info.ino}:${info.mtimeMs}:${info.size}` : '';
+};
 /** Whether `file` is a root document as it is on disk now. */
-export function rootDocument(root: string, file: string, stat = fs.statSync(path.join(root, file), { throwIfNoEntry: false })) {
-  if (!stat?.isFile()) return false;
-  const key = path.join(root, file), stamp = `${stat.mtimeMs}:${stat.size}`, known = roots.get(key);
-  if (known?.stamp === stamp) return known.root;
-  const value = isRootDocument(root, file);
-  roots.set(key, { stamp, root: value });
+export function rootDocument(root: string, file: string) {
+  const key = path.join(root, file);
+  if (!fileStamp(key)) return false;
+  const known = roots.get(key);
+  if (known && known.deps.every(dep => fileStamp(dep.path) === dep.stamp)) return known.root;
+  const { root: value, deps } = inspectRootDocument(root, file);
+  const stamped = (deps.length ? deps : [file]).map(dep => {
+    const full = path.join(root, dep);
+    return { path: full, stamp: fileStamp(full) };
+  });
+  roots.set(key, { deps: stamped, root: value });
   if (roots.size > 5000) roots.delete(roots.keys().next().value!);
   return value;
 }
@@ -158,9 +167,12 @@ export async function repositoryFiles(root: string, current?: string): Promise<R
     const stat = stats[index];
     // A tracked file deleted since is gone; a submodule is listed as one entry, a folder.
     if (!stat?.isFile()) continue;
+    const validDoc = existingDocument(root, file);
     const isRoot = file === current || before.has(file)
-      || (/\.tex$/i.test(file) && rootDocument(root, file, stat)) || (/\.typ$/i.test(file) && !included.has(file));
-    files.push(isRoot ? { path: file, root: true } : { path: file });
+      || (validDoc && (/\.tex$/i.test(file) ? rootDocument(root, file) : !included.has(file)));
+    if (isRoot) files.push({ path: file, root: true });
+    else if (validDoc) files.push({ path: file, compilable: true });
+    else files.push({ path: file });
   }
   return files;
 }
@@ -324,8 +336,8 @@ async function typstIncluded(root: string, files: string[]) {
 /** Checks that `main` can be the root document the paper compiles. */
 export async function checkDocument(root: string, main: unknown): Promise<string> {
   const { currentDocument, readSettings, loadProject } = await config();
-  if (!existingSourceDocument(root, main) || !(isRootDocument(root, main) || (await compiledBefore(root)).has(main) || currentDocument(root, readSettings(root)) === main))
-    throw new Error('Choose a Typst file, or a TeX file with \\documentclass and \\begin{document}.');
+  if (!existingDocument(root, main) && !(existingSourceDocument(root, main) && ((await compiledBefore(root)).has(main) || currentDocument(root, readSettings(root)) === main)))
+    throw new Error('Choose a TeX or Typst file inside this repository.');
   loadProject(root, undefined, main);
   return main;
 }

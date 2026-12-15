@@ -13,10 +13,14 @@ import { buildApp, gitQueue } from '../src/server/app.ts';
 import { Updates } from '../src/server/updates.ts';
 import { Diagnostics } from '../src/server/diagnostics.ts';
 import {
+  checkDocument,
+  chooseDocument,
   createRepositoryFolder,
   deleteRepositoryEntry,
   readRepositoryRawFile,
   renameRepositoryEntry,
+  repositoryFiles,
+  rootDocument,
   safeProjectPath,
   uploadRepositoryFiles,
 } from '../src/server/repository-files.ts';
@@ -473,6 +477,107 @@ test('Windows .git guard blocks trailing-dot/space aliases and 8.3 short names o
 
     assert.equal(fs.existsSync(path.join(repo, '.git')), true);
     assert.equal(fs.readFileSync(path.join(repo, '.git', 'config'), 'utf8'), originalConfig);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+  }
+});
+
+test('repositoryFiles detects wrapper/split TeX roots, marks other TeX files compilable, and checkDocument allows any repository TeX/Typst file', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'papilot-tex-roots-'));
+  const repo = path.join(dir, 'paper');
+  fs.mkdirSync(repo, { recursive: true });
+  gitRepo(repo);
+  try {
+    // Wrapper entry files (braced and unbraced \input), split preamble/body, nested entry-dir resolution,
+    // backslash-escaped comments/commands, cycles, plain subfiles, and Typst files.
+    fs.writeFileSync(path.join(repo, 'Thesis-Print.tex'), '\\def\\printmode{1}\n\\input{main}\n');
+    fs.writeFileSync(path.join(repo, 'Thesis-Web.tex'), '\\PassOptionsToClass{web}{article}\n\\input main\n');
+    fs.writeFileSync(path.join(repo, 'preamble.tex'), '\\documentclass{article}\n\\usepackage{amsmath}\n');
+    fs.writeFileSync(path.join(repo, 'split-main.tex'), '\\input{preamble}\n\\begin{document}\nSplit\n\\end{document}\n');
+    fs.writeFileSync(path.join(repo, 'body.tex'), '\\begin{document}\nBody only\n\\end{document}\n');
+    fs.writeFileSync(path.join(repo, 'split-class.tex'), '\\documentclass{article}\n\\input{body}\n');
+    fs.mkdirSync(path.join(repo, 'sub'), { recursive: true });
+    fs.mkdirSync(path.join(repo, 'common'), { recursive: true });
+    fs.writeFileSync(path.join(repo, 'sub/wrapper.tex'), '\\input{common/mid}\n');
+    fs.writeFileSync(path.join(repo, 'common/mid.tex'), '\\input{target}\n');
+    fs.writeFileSync(path.join(repo, 'sub/target.tex'), '\\documentclass{article}\n\\begin{document}\nNested\n\\end{document}\n');
+    fs.writeFileSync(path.join(repo, 'commented-only.tex'), '% \\input{main}\nLine \\\\% \\input{main}\nJust notes.\n');
+    fs.writeFileSync(path.join(repo, 'linebreak-input.tex'), 'Line\\\\\\input{main}\n');
+    fs.writeFileSync(path.join(repo, 'outside-input.tex'), '\\input{../outside}\n');
+    fs.writeFileSync(path.join(repo, 'deferred-wrapper.tex'), '\\input{created-later}\n');
+    fs.writeFileSync(path.join(repo, 'cycle-a.tex'), '\\input{cycle-b}\n');
+    fs.writeFileSync(path.join(repo, 'cycle-b.tex'), '\\input{cycle-a}\n');
+    fs.mkdirSync(path.join(repo, 'sections'), { recursive: true });
+    fs.writeFileSync(path.join(repo, 'sections/intro.tex'), 'Intro paragraph.\n');
+    fs.writeFileSync(path.join(repo, 'paper.typ'), '#include "chapter.typ"\n');
+    fs.writeFileSync(path.join(repo, 'chapter.typ'), '= Chapter 1\n');
+    fs.writeFileSync(path.join(repo, 'README.md'), '# Notes\n');
+    fs.writeFileSync(path.join(repo, 'fig.png'), PNG);
+    fs.writeFileSync(path.join(dir, 'outside.tex'), '\\documentclass{article}\n\\begin{document}\nOutside\n\\end{document}\n');
+
+    const listed = await repositoryFiles(repo, 'main.tex');
+    const byPath = new Map(listed.map(item => [item.path, item]));
+    assert.deepEqual(byPath.get('main.tex'), { path: 'main.tex', root: true });
+    assert.deepEqual(byPath.get('Thesis-Print.tex'), { path: 'Thesis-Print.tex', root: true });
+    assert.deepEqual(byPath.get('Thesis-Web.tex'), { path: 'Thesis-Web.tex', root: true });
+    assert.deepEqual(byPath.get('split-main.tex'), { path: 'split-main.tex', root: true });
+    assert.deepEqual(byPath.get('split-class.tex'), { path: 'split-class.tex', root: true });
+    assert.deepEqual(byPath.get('sub/wrapper.tex'), { path: 'sub/wrapper.tex', root: true });
+    assert.deepEqual(byPath.get('linebreak-input.tex'), { path: 'linebreak-input.tex', root: true });
+    assert.deepEqual(byPath.get('paper.typ'), { path: 'paper.typ', root: true });
+    assert.deepEqual(byPath.get('preamble.tex'), { path: 'preamble.tex', compilable: true });
+    assert.deepEqual(byPath.get('body.tex'), { path: 'body.tex', compilable: true });
+    assert.deepEqual(byPath.get('commented-only.tex'), { path: 'commented-only.tex', compilable: true });
+    assert.deepEqual(byPath.get('outside-input.tex'), { path: 'outside-input.tex', compilable: true });
+    assert.deepEqual(byPath.get('deferred-wrapper.tex'), { path: 'deferred-wrapper.tex', compilable: true });
+    assert.deepEqual(byPath.get('cycle-a.tex'), { path: 'cycle-a.tex', compilable: true });
+    assert.deepEqual(byPath.get('sections/intro.tex'), { path: 'sections/intro.tex', compilable: true });
+    assert.deepEqual(byPath.get('chapter.typ'), { path: 'chapter.typ', compilable: true });
+    assert.deepEqual(byPath.get('README.md'), { path: 'README.md' });
+    assert.deepEqual(byPath.get('fig.png'), { path: 'fig.png' });
+
+    // Dependency stamp cache invalidates when an included target is edited, deleted, or created later.
+    assert.equal(rootDocument(repo, 'Thesis-Print.tex'), true);
+    const originalMain = fs.readFileSync(path.join(repo, 'main.tex'), 'utf8');
+    fs.writeFileSync(path.join(repo, 'main.tex'), '% no longer a root\nHello\n');
+    assert.equal(rootDocument(repo, 'Thesis-Print.tex'), false);
+    fs.rmSync(path.join(repo, 'main.tex'));
+    assert.equal(rootDocument(repo, 'Thesis-Print.tex'), false);
+    fs.writeFileSync(path.join(repo, 'main.tex'), originalMain);
+    assert.equal(rootDocument(repo, 'Thesis-Print.tex'), true);
+    assert.equal(rootDocument(repo, 'deferred-wrapper.tex'), false);
+    fs.writeFileSync(path.join(repo, 'created-later.tex'), originalMain);
+    assert.equal(rootDocument(repo, 'deferred-wrapper.tex'), true);
+
+    // Any existing repository TeX/Typst file can be chosen as main; non-documents and outside paths stay rejected.
+    assert.equal(await checkDocument(repo, 'Thesis-Print.tex'), 'Thesis-Print.tex');
+    assert.equal(await checkDocument(repo, 'sections/intro.tex'), 'sections/intro.tex');
+    assert.equal(await checkDocument(repo, 'chapter.typ'), 'chapter.typ');
+    await assert.rejects(() => checkDocument(repo, 'fig.png'), /Choose a TeX or Typst file/);
+    await assert.rejects(() => checkDocument(repo, 'README.md'), /Choose a TeX or Typst file/);
+    await assert.rejects(() => checkDocument(repo, '../outside.tex'), /Choose a TeX or Typst file/);
+    if (process.platform !== 'win32') {
+      fs.symlinkSync(path.join(repo, 'main.tex'), path.join(repo, 'linked.tex'));
+      fs.symlinkSync(path.join(repo, 'paper.typ'), path.join(repo, 'linked.typ'));
+      fs.writeFileSync(path.join(repo, 'includes-symlink.tex'), '\\input{linked}\n');
+      assert.equal(rootDocument(repo, 'includes-symlink.tex'), false);
+      await assert.rejects(() => checkDocument(repo, 'linked.tex'), /Choose a TeX or Typst file/);
+      await assert.rejects(() => checkDocument(repo, 'linked.typ'), /Choose a TeX or Typst file/);
+      const withSymlinks = new Map((await repositoryFiles(repo, 'main.tex')).map(item => [item.path, item]));
+      assert.deepEqual(withSymlinks.get('linked.tex'), { path: 'linked.tex' });
+      assert.deepEqual(withSymlinks.get('linked.typ'), { path: 'linked.typ' });
+      assert.deepEqual(withSymlinks.get('includes-symlink.tex'), { path: 'includes-symlink.tex', compilable: true });
+      fs.unlinkSync(path.join(repo, 'linked.tex'));
+      fs.unlinkSync(path.join(repo, 'linked.typ'));
+    }
+
+    // Compiling a non-root TeX file makes it root while current, and keeps it root via compiledBefore after switching back.
+    assert.equal(await chooseDocument(repo, 'sections/intro.tex'), true);
+    const whileCurrent = new Map((await repositoryFiles(repo, 'sections/intro.tex')).map(item => [item.path, item]));
+    assert.deepEqual(whileCurrent.get('sections/intro.tex'), { path: 'sections/intro.tex', root: true });
+    assert.equal(await chooseDocument(repo, 'main.tex'), true);
+    const afterSwitchBack = new Map((await repositoryFiles(repo, 'main.tex')).map(item => [item.path, item]));
+    assert.deepEqual(afterSwitchBack.get('sections/intro.tex'), { path: 'sections/intro.tex', root: true });
   } finally {
     fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   }

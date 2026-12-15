@@ -43,7 +43,7 @@
   "Choose Zotero's data directory, the folder with zotero.sqlite and storage.": "Wählen Sie das Zotero-Datenverzeichnis, den Ordner mit zotero.sqlite und storage.",
   "Choose a Markdown file.": "Wählen Sie eine Markdown-Datei aus.",
   "Choose a Pi provider and model.": "Wähle einen Pi-Anbieter und ein Modell.",
-  "Choose a Typst file, or a TeX file with \\documentclass and \\begin{document}.": "Wählen Sie eine Typst-Datei oder eine TeX-Datei mit \\documentclass und \\begin{document} aus.",
+  "Choose a TeX or Typst file inside this repository.": "Wählen Sie eine TeX- oder Typst-Datei in diesem Repository aus.",
   "Choose a browser.": "Wählen Sie einen Browser aus.",
   "Choose a citation to forget.": "Wählen Sie ein Zitat zum Verwerfen aus.",
   "Choose a file with a valid name.": "Wählen Sie eine Datei mit einem gültigen Namen aus.",

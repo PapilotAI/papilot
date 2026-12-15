@@ -436,10 +436,10 @@ export function RepositoryFilesMenu({ api, projectId, version, shownDocument, ed
             <Icon name={file.root ? 'pdf' : IMAGE.test(file.path) ? 'image' : 'paper'} size={14}/><span className="repo-name">{file.name}</span>
           </button>
           <span className="repo-row-actions">
-            {file.root && (current
+            {(file.root || file.compilable) && (current
               ? <span className="repo-state" role="img" aria-label={t('Compiled document')} title={t('Compiled document')}><Icon name="check" size={13}/></span>
               : switching === file.path ? <span className="repo-state"><span className="spinner" role="status" aria-label={t('Compiling the PDF…')}/></span>
-              : <button type="button" className="icon-button repo-compile" disabled={Boolean(switching)} aria-label={t('Compile {name}', { name: file.name })} title={t('Compile this document')} onClick={() => void compile(file.path)}><Icon name="compile" size={12}/></button>)}
+              : <button type="button" className={'icon-button repo-compile' + (file.root ? '' : ' repo-hover-action')} disabled={Boolean(switching)} aria-label={t('Compile {name}', { name: file.name })} title={t('Compile this document')} onClick={() => void compile(file.path)}><Icon name="compile" size={12}/></button>)}
             <button type="button" className="icon-button repo-hover-action" disabled={busy} aria-label={t('Rename {name}', { name: file.path })} title={t('Rename')} onClick={() => setRenaming({ path: file.path, value: file.path })}><Icon name="pen" size={12}/></button>
             <button type="button" className="icon-button repo-hover-action" disabled={busy} aria-label={t('Delete {name}', { name: file.path })} title={t('Delete')} onClick={() => { close(); setDeleting({ path: file.path, folder: false }); }}><Icon name="trash" size={12}/></button>
           </span>
