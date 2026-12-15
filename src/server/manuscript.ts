@@ -18,7 +18,7 @@ import type { Annotation, BuildProblem, BuildProgress, BuildRepairResult, GitDif
 import { ignorePattern } from '../commit.ts';
 import { PdfReader } from './pdf-reader.ts';
 import { buildHistoryPair } from './history-build.ts';
-import type { ExportNote } from './annotated-pdf.ts';
+import type { ExportNote, ExtractedAnnotation } from './annotated-pdf.ts';
 import { SynctexIndex } from '../../engine/src/render/synctex.ts';
 import { collectProblems, countProblems, typstProblems, locateProblems, scrubLog, sortProblems, syncViewFrom, type PassageRequest, type StoredProblem } from './build-problems.ts';
 import { parseLatexRepair } from './latex-repair.ts';
@@ -1476,10 +1476,27 @@ export class Manuscripts extends EventEmitter {
   async notePage(pdf: string, page: number, rects: Rect[]) {
     return markedPage(await engine(), pdf, page, rects);
   }
-  // The PDF with the paper's notes drawn on it, to share with people outside Papilot.
+  // The PDF with the paper's notes written as standard PDF annotations, to share with people outside Papilot.
   async annotatedPdf(projectId: string, key: string, notes: ExportNote[]) {
     const { annotatePdf } = await import('./annotated-pdf.ts');
     return annotatePdf(await fs.promises.readFile(this.pdf(projectId, key)), notes);
+  }
+  async extractPdfAnnotations(input: Uint8Array): Promise<ExtractedAnnotation[]> {
+    const { extractPdfAnnotations } = await import('./annotated-pdf.ts');
+    return extractPdfAnnotations(input);
+  }
+  currentKey(projectId: string): string | undefined {
+    const build = this.builds.get(this.existingSession(projectId));
+    return build?.key;
+  }
+  async pageCount(projectId: string, key: string): Promise<number> {
+    const build = this.builds.get(this.existingSession(projectId));
+    if (build?.key === key && build.pages?.length) return build.pages.length;
+    const pdfPath = this.pdf(projectId, key);
+    if (MARKDOWN_FILE.test(pdfPath)) return 0;
+    const { PDFDocument } = await import('pdf-lib');
+    const doc = await PDFDocument.load(await fs.promises.readFile(pdfPath), { updateMetadata: false });
+    return doc.getPageCount();
   }
 
   // A note keeps the text under the marked region and its LaTeX source, so it
@@ -1521,7 +1538,7 @@ export class Manuscripts extends EventEmitter {
     return this.pdfReader.locate({ pdf, page, rect, rects, selected, root, cwd, sourceDir, working });
   }
   async locate(projectId: string, key: string, page: number, rect: Rect, rects: Rect[] = [], selected = '', lines?: [number, number]): Promise<Located & { rect?: Rect }> {
-    const pdf = this.pdf(projectId, key), build = this.shownBuild(projectId, key)!;
+    const pdf = this.pdf(projectId, key), build = this.shownBuild(projectId, key);
     if (MARKDOWN_FILE.test(pdf)) {
       const quote = selected.replace(/\s+/g, ' ').trim();
       const builtLines = (await fs.promises.readFile(pdf, 'utf8')).replace(/\r\n?/g, '\n').split('\n');
@@ -1531,7 +1548,7 @@ export class Manuscripts extends EventEmitter {
         return [start, Math.max(start, Math.min(total, Math.trunc(b)))];
       };
       const initial: [number, number] | null = lines ? clamp(lines) : findMarkdownQuoteLines(builtLines, quote);
-      const file = build.document || path.basename(pdf);
+      const file = build?.document || path.basename(pdf);
       if (!initial) return { quote, source: null, rect: markdownLineRect([1, 1], total) };
       const compiled = { file, input: pdf, lines: initial };
       // Keep source lines and rect in the built snapshot (`key`) coordinate space
@@ -1543,7 +1560,7 @@ export class Manuscripts extends EventEmitter {
         rect: markdownLineRect(initial, total),
       };
     }
-    const located = await this.pdfReader.locate({ pdf, page, rect, rects, selected, root: build.root, cwd: build.cwd, sourceDir: build.sourceDir, working: this.roots.get(projectId) });
+    const located = await this.pdfReader.locate({ pdf, page, rect, rects, selected, root: build?.root, cwd: build?.cwd, sourceDir: build?.sourceDir, working: this.roots.get(projectId) });
     if (!located) throw Object.assign(new Error('That page is not part of the manuscript.'), { statusCode: 400 });
     return located;
   }

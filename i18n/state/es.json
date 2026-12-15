@@ -433,6 +433,11 @@
     "textHash": "aff4d19d6ee43b204bc26edea7c9b2e21d0ca188641d656ad0610ffee541cad1",
     "model": "gemini-4-argon-medium"
   },
+  "All annotations in this PDF are already present": {
+    "revision": "a1919b0784b2ec49b6c6682d46d77c06335b5e829cc5f6070dbf3f58e55dca4e",
+    "textHash": "b0fe2f50d5d6f7c9fadf30ba6979b2c820067e4facc3860dee7751e8ad542f23",
+    "model": "manual"
+  },
   "All documents": {
     "revision": "12d30919109d88c0a823ca045fee53c8fc64c2ea3209ef87ee3e6194518670c9",
     "textHash": "af55b86f54d4f3edde4f4e25ef3ee53205cb8f34d494c3432804ed92a69e1c16",
@@ -2333,6 +2338,11 @@
     "textHash": "bc61d82be8aab1b3708807b88d069c9b667a4b48e46d84ed0207b36a0baf7c3c",
     "model": "gemini-4-argon-medium"
   },
+  "Dismiss notice": {
+    "revision": "b0e26eaf6573f5aa84b5c92373d51e0d56bb1d67e4a5a2e2eb75f4b2e6a714db",
+    "textHash": "acbd3a8eb0f767a716516a67c6460a7d4987864ead67dc6284640843c843928e",
+    "model": "manual"
+  },
   "Distribution": {
     "revision": "99ff4c1b8076fc15efd389b832fdd5dc2578c8b4143c49d248b6ebb4de835dc3",
     "textHash": "4aa394220f8f8e7ea1af03134635846af0557a6dd95f3547be4ecd6d4d56ee91",
@@ -3033,6 +3043,11 @@
     "textHash": "bec0ce782dbff6eb38d22c2c9b917eeeb27c23d9f34735dbb6c1932ad2573578",
     "model": "codex"
   },
+  "Import notes from PDF…": {
+    "revision": "c3a5775fa7d468810a5506c1e872936d71043a6261c3dea06e09c56676a51191",
+    "textHash": "e3fc62f47be1b9e9bfffad5242b5f0a5ca9a7fe631421b5fe9856478d5af6543",
+    "model": "manual"
+  },
   "Import or open": {
     "revision": "5e4c9fd8e4b7a32583988bd322eb139fb28ece7c2bfd77658ef52b9e9f97ec95",
     "textHash": "505a3f408a9278e506e3ebb31ebefdd89369ada90129475a79ca10af2b16aef4",
@@ -3042,6 +3057,31 @@
     "revision": "1bcb6e197c932094146f4509ddb2306ed0abd7fcf2a286bac4546646f42216df",
     "textHash": "28563bb8d8220ed718516594e1f7d323604ed3f60022afcc00bd0e23850ddf4f",
     "model": "gemini-4-argon-medium"
+  },
+  "Imported {n} note": {
+    "revision": "320cf6409ac52f56e1ca4248949e39b4b22533e5387d6948e6f8ee54f55b66e7",
+    "textHash": "0e432e9ad3c0e8b09991299d6ccabab464b2a434ff776c03f174d2d0fc7c9dff",
+    "model": "manual"
+  },
+  "Imported {n} note ({duplicates} already present)": {
+    "revision": "c6ebcb5d906850603e27987537a2647cd1ccf5664745c475d9aff6a1ee32ae98",
+    "textHash": "f3764a76706fab87ab85f868be70b5b4f7203ce9a3e13229b93946d5de7ab88a",
+    "model": "manual"
+  },
+  "Imported {n} notes": {
+    "revision": "a25742da696cb6d86cf780705fbe5e27d294ad7ae3f6bc30bf15d2d0cfd653e0",
+    "textHash": "24c769a720c38e72dacacd66acbdab5ab29b1f2fcca2f78692da4fa9b8a0f906",
+    "model": "manual"
+  },
+  "Imported {n} notes ({duplicates} already present)": {
+    "revision": "9aadb09b556f3fd0c30aaba31073211c5833c105e174ee62a1380eff13ced0fa",
+    "textHash": "0e712aabb5a58f30b4d3b1cbfcf2ed19438f73fd5e262083a7f2457595b2723a",
+    "model": "manual"
+  },
+  "Importing notes from PDF…": {
+    "revision": "24d1603583520f760589b32c80f5cd30215cb95c4b645f29784489fb25a2f70f",
+    "textHash": "a789b4b8a0c6dedd3217204e695354c4ec583bd30d3b1f80a4c6d2734154310f",
+    "model": "manual"
   },
   "Improve clarity and flow, keeping the meaning": {
     "revision": "b48c713989deafddd41d03148201d812ff482da2d65bdc5ff12178cca8aed8e7",
@@ -3937,6 +3977,16 @@
     "revision": "6a0b6ce806d12563e732cc751c95bcc06e4291c3eefea90d2015af72fc47ad28",
     "textHash": "060bc0dfb75d4ee0fccd0d0b7d4204088929a75aa4c3ddd610c4539cff31f83b",
     "model": "gemini-4-argon-medium"
+  },
+  "No annotations found in this PDF": {
+    "revision": "50e666d94db3a4d9448d0ed8d71e01f3e85a3c61355c19f3ef31180768d05f09",
+    "textHash": "b9a929e8b58b2991690284bef1cc324a3c96cf7f1811654d7f01cbe9169d0d67",
+    "model": "manual"
+  },
+  "No annotations matched the pages of this PDF": {
+    "revision": "83346abbc72223e8f3dee3da56f940cb103f912d58668b1d9b0a99f6304e85b2",
+    "textHash": "3bedb2f39d8c6e38d3648072766d032445c36d4db87437ffe1fe435d5569f562",
+    "model": "manual"
   },
   "No archived tasks": {
     "revision": "c2c89cb7fdeed99a08b6812fe0b6c25e84beaf60a6fcb9ac91afdd0394ca4c82",

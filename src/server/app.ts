@@ -1,4 +1,5 @@
 import { PaperTools, searchPaper } from './paper-tools.ts';
+import type { ExtractedAnnotation } from './annotated-pdf.ts';
 import { buildActivityReport, type ActivityEventRow } from './activity.ts';
 import { canonicalGroup, isNoteGroup, regroupAnnotation, sameAnnotationGroup } from '../note-groups.ts';
 import { isCommitMessageLanguage, type CommitMessageLanguage } from '../commit.ts';
@@ -45,7 +46,7 @@ import { registerSkillRoutes } from './skill-routes.ts';
 import { SkillLibrary } from './skill-library.ts';
 import { registerMemoryRoutes } from './memory-routes.ts';
 import { type Listener, equals, getTunnelSession, guard } from './access.ts';
-import { isTaskReviewNote, isAgentId, isMarkKind, PRESET_QUICK_NOTES, QUICK_NOTE_LIMIT, validateQuickNotes, type AgentId, type Annotation, type EvidenceMark, type LibraryReport, type AnnotationBatch, type AnnotationBatchResult, type NoteReturnState, type NoteSummary, type QuickNote, type SourceFile, type Task } from '../shared.ts';
+import { isTaskReviewNote, isAgentId, isMarkKind, PRESET_QUICK_NOTES, QUICK_NOTE_LIMIT, validateQuickNotes, type AgentId, type Annotation, type EvidenceMark, type LibraryReport, type AnnotationBatch, type AnnotationBatchResult, type NoteReturnState, type NoteSummary, type PdfAnnotationImportResult, type QuickNote, type SourceFile, type Task } from '../shared.ts';
 import type { SourceFileRead } from '../../engine/src/types.ts';
 import { parseGroupInstructions } from '../note-groups.ts';
 import { noteOptionContext, noteOptionsKey, replacesProposal } from './note-options.ts';
@@ -2314,15 +2315,161 @@ export async function buildApp(options: AppOptions) {
   // Local images beside a Markdown document (or inside the project document's folder).
   app.get<{ Params: { id: string }; Querystring: { path?: string; doc?: string } }>('/api/projects/:id/manuscript/asset', project(), (request, reply) =>
     sendDocumentAsset(request.params.id, String(request.query.path || ''), reply, typeof request.query.doc === 'string' ? request.query.doc : undefined));
-  // The same build with the notes on it, as they are now.
+  // The same build with standard PDF annotations for its current notes.
   app.get<{ Params: { id: string }; Querystring: { key?: string } }>('/api/projects/:id/manuscript/annotated.pdf', project(), async (request, reply) => {
     const project = store.project(request.params.id), key = String(request.query.key || '');
     if (MARKDOWN_FILE.test(manuscripts.pdf(project.id, key))) throw Object.assign(new Error('This file is not a PDF.'), { statusCode: 404 });
     const notes = store.annotations(project.id).filter(note => !note.taskId && !isTaskReviewNote(note) && note.key === key)
-      // A deletion's card, if any, gives its replacement.
-      .map(note => ({ page: note.page, rect: note.rect, rects: note.rects, comment: note.kind === 'delete' && note.comment.trim() ? `→ ${note.comment}` : note.comment, group: note.group, review: Boolean(note.aiReview), author: note.author?.name, ...(note.kind === 'delete' ? { strike: true } : {}) }));
+      .map(note => ({
+        id: note.id,
+        page: note.page,
+        rect: note.rect,
+        rects: note.rects,
+        comment: note.comment,
+        group: note.group,
+        kind: note.kind,
+        stamp: note.stamp,
+        review: Boolean(note.aiReview),
+        author: note.author?.name,
+        ...(note.kind === 'delete' ? { strike: true } : {}),
+      }));
     const pdf = await manuscripts.annotatedPdf(project.id, key, notes);
     return reply.type('application/pdf').header('Content-Disposition', `attachment; filename="${pdfName(project.name, '-annotated')}"`).header('Cache-Control', 'no-store').send(Buffer.from(pdf.buffer, pdf.byteOffset, pdf.byteLength));
+  });
+  // Import standard ISO 32000 PDF annotations from an external or round-tripped PDF.
+  const MAX_IMPORT_PDF_BYTES = 50 * 1024 * 1024;
+  const sameRect = (a: [number, number, number, number], b: [number, number, number, number], tol = 0.005) =>
+    Math.abs(a[0] - b[0]) <= tol && Math.abs(a[1] - b[1]) <= tol && Math.abs(a[2] - b[2]) <= tol && Math.abs(a[3] - b[3]) <= tol;
+  const sameImportedNote = (candidate: ExtractedAnnotation, existing: Annotation): boolean => {
+    if (candidate.sourceId && candidate.sourceId === existing.id) return true;
+    if (candidate.page !== existing.page) return false;
+    if ((candidate.kind ?? '') !== (existing.kind ?? '')) return false;
+    if (candidate.comment.trim() !== existing.comment.trim()) return false;
+    if (candidate.kind === 'point') {
+      const cxA = (candidate.rect[0] + candidate.rect[2]) / 2, cyA = (candidate.rect[1] + candidate.rect[3]) / 2;
+      const cxB = (existing.rect[0] + existing.rect[2]) / 2, cyB = (existing.rect[1] + existing.rect[3]) / 2;
+      return Math.abs(cxA - cxB) <= 0.015 && Math.abs(cyA - cyB) <= 0.015;
+    }
+    const candRects = candidate.rects.length ? candidate.rects : [candidate.rect];
+    const existRects = existing.rects?.length ? existing.rects : [existing.rect];
+    if (candRects.length !== existRects.length) return false;
+    return candRects.every((rect, index) => sameRect(rect, existRects[index]));
+  };
+  const readBoundedStream = async (stream: NodeJS.ReadableStream, maxBytes: number): Promise<Buffer> => {
+    const chunks: Buffer[] = [];
+    let total = 0;
+    for await (const chunk of stream) {
+      const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+      total += buf.length;
+      if (total > maxBytes) {
+        if ('destroy' in stream && typeof (stream as { destroy?: () => void }).destroy === 'function') (stream as { destroy: () => void }).destroy();
+        throw Object.assign(new Error('This PDF file is too large to import.'), { statusCode: 413 });
+      }
+      chunks.push(buf);
+    }
+    return Buffer.concat(chunks, total);
+  };
+  app.register(async uploads => {
+    await uploads.register(multipart, { limits: { fileSize: MAX_IMPORT_PDF_BYTES, files: 1, parts: 4, fields: 2 } });
+    uploads.addContentTypeParser(['application/octet-stream', 'application/pdf'], (_request, payload, done) => done(null, payload));
+    uploads.post<{ Params: { id: string }; Querystring: { key?: string } }>('/api/projects/:id/manuscript/import-annotations', project(), async (request): Promise<PdfAnnotationImportResult> => {
+      const current = store.project(request.params.id);
+      const queryKey = typeof request.query.key === 'string' && request.query.key.trim() ? request.query.key.trim() : '';
+      if (queryKey) {
+        if (MARKDOWN_FILE.test(manuscripts.pdf(current.id, queryKey))) throw Object.assign(new Error('This file is not a PDF.'), { statusCode: 400 });
+      }
+      let fieldKey = '';
+      let pdfBytes: Buffer | null = null;
+      if (request.isMultipart()) {
+        try {
+          for await (const part of request.parts()) {
+            if (part.type === 'field') {
+              if (part.fieldname === 'key' && typeof part.value === 'string') fieldKey = part.value.trim();
+              continue;
+            }
+            if (pdfBytes) {
+              part.file.resume();
+              continue;
+            }
+            const buf = await readBoundedStream(part.file, MAX_IMPORT_PDF_BYTES);
+            if (part.file.truncated) throw Object.assign(new Error('This PDF file is too large to import.'), { statusCode: 413 });
+            pdfBytes = buf;
+          }
+        } catch (error: any) {
+          if (error?.statusCode) throw error;
+          if (error?.code === 'FST_REQ_FILE_TOO_LARGE') throw Object.assign(new Error('This PDF file is too large to import.'), { statusCode: 413 });
+          throw Object.assign(new Error('Upload a PDF file to import annotations.'), { statusCode: 400 });
+        }
+      } else if (request.body && typeof (request.body as NodeJS.ReadableStream).pipe === 'function') {
+        pdfBytes = await readBoundedStream(request.body as NodeJS.ReadableStream, MAX_IMPORT_PDF_BYTES);
+      } else {
+        throw Object.assign(new Error('Upload a PDF file to import annotations.'), { statusCode: 400 });
+      }
+      const key = string(queryKey || fieldKey || manuscripts.currentKey(current.id) || '', 'Preview key', 64);
+      const manuscriptPdf = manuscripts.pdf(current.id, key);
+      if (MARKDOWN_FILE.test(manuscriptPdf)) throw Object.assign(new Error('This file is not a PDF.'), { statusCode: 400 });
+      if (!pdfBytes || pdfBytes.length < 5 || pdfBytes.subarray(0, 5).toString('latin1') !== '%PDF-') {
+        throw Object.assign(new Error('This file is not a PDF.'), { statusCode: 400 });
+      }
+      let extracted: ExtractedAnnotation[];
+      try {
+        extracted = await manuscripts.extractPdfAnnotations(pdfBytes);
+      } catch {
+        throw Object.assign(new Error('Could not read annotations from this PDF.'), { statusCode: 400 });
+      }
+      const pages = await manuscripts.pageCount(current.id, key);
+      const active = store.annotations(current.id).filter(note => !note.taskId && !isTaskReviewNote(note) && note.key === key);
+      const document = manuscripts.documentOf(current.id, key);
+      const imported: Annotation[] = [];
+      let skippedDuplicates = 0;
+      let skippedOutOfRange = 0;
+      for (const item of extracted) {
+        if (item.page < 0 || item.page >= pages) {
+          skippedOutOfRange++;
+          continue;
+        }
+        if (active.some(existing => sameImportedNote(item, existing))) {
+          skippedDuplicates++;
+          continue;
+        }
+        let quote = '';
+        let source: Annotation['source'] = null;
+        try {
+          const located = await manuscripts.locate(current.id, key, item.page, item.rect, item.rects, '');
+          quote = located.quote || '';
+          source = located.source ?? null;
+        } catch {
+          // Keep the imported annotation even if text/SyncTeX lookup fails on an edge-case page.
+        }
+        const note = store.saveAnnotation({
+          id: randomUUID(),
+          projectId: current.id,
+          ...(document ? { document } : {}),
+          key,
+          page: item.page,
+          rect: item.rect,
+          ...(item.rects.length ? { rects: item.rects } : {}),
+          ...(item.group ? { group: item.group } : {}),
+          ...(item.kind ? { kind: item.kind } : {}),
+          ...(item.stamp ? { stamp: item.stamp } : {}),
+          ...(item.author ? { author: { id: 'pdf-import', name: item.author } } : {}),
+          comment: item.comment,
+          quote,
+          source,
+          createdAt: Date.now(),
+        });
+        store.recordActivity({
+          key: `note:${note.id}`,
+          at: note.createdAt,
+          kind: 'annotation_created',
+          projectId: current.id,
+          data: { source: 'author', ...(note.group ? { group: note.group } : {}), ...(note.kind ? { markKind: note.kind } : {}), projectName: current.name },
+        });
+        active.push(note);
+        imported.push(note);
+      }
+      return { imported, skippedDuplicates, skippedOutOfRange, totalFound: extracted.length };
+    });
   });
   app.post<{ Params: { id: string } }>('/api/requests/:id', { config: { resource: { request: 'id' } } }, request => { workspace.answer(request.params.id, request.body as any); return { ok: true }; });
 

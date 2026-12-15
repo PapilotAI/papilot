@@ -1,15 +1,13 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import test from 'node:test';
-import { degrees, PDFArray, PDFDict, PDFDocument, PDFName } from 'pdf-lib';
+import { degrees, PDFArray, PDFBool, PDFDict, PDFDocument, PDFHexString, PDFName, PDFNumber, PDFString } from 'pdf-lib';
 import { PdfDocument } from '../engine/src/render/pdf.ts';
-import { annotatePdf, type ExportNote } from '../src/server/annotated-pdf.ts';
+import { annotatePdf, decodePdfText, extractPdfAnnotations, type ExportNote } from '../src/server/annotated-pdf.ts';
 
 const input = fs.readFileSync('examples/papilot-paper/preview/main.pdf');
 type Rect = [number, number, number, number];
 
-// The rectangles of a phrase on a page, as fractions of the page, the way the
-// PDF view stores a text note.
 function mark(page: number, phrase: string): Rect[] {
   const loaded = original.page(page), [hit] = loaded.search(phrase);
   assert.ok(hit, phrase);
@@ -23,96 +21,171 @@ const note = (page: number, phrase: string, comment: string, extra: Partial<Expo
 const original = new PdfDocument(input);
 test.after(() => original.close());
 const text = (document: PdfDocument, page: number) => document.page(page).text().replace(/\s+/g, ' ');
+
+function pageAnnots(document: PDFDocument, page: number): PDFDict[] {
+  return (document.getPage(page).node.Annots()?.asArray() || [])
+    .map(ref => document.context.lookup(ref, PDFDict));
+}
+
 function links(document: PDFDocument, page: number) {
-  return (document.getPage(page).node.Annots()?.asArray() || []).map(ref => document.context.lookup(ref, PDFDict))
-    .filter(item => item.get(PDFName.of('Subtype')) === PDFName.of('Link'));
+  return pageAnnots(document, page).filter(item => item.get(PDFName.of('Subtype')) === PDFName.of('Link'));
 }
-function targets(document: PDFDocument, page: number) {
-  return links(document, page).flatMap(link => {
-    const action = link.lookup(PDFName.of('A'), PDFDict), dest = action.lookup(PDFName.of('D'));
-    if (!(dest instanceof PDFArray)) return [];
-    assert.equal(action.get(PDFName.of('S')), PDFName.of('GoTo'));
-    assert.equal(dest.get(1), PDFName.of('XYZ'));
-    const target = document.getPages().findIndex(page => page.ref === dest.get(0));
-    assert.ok(target >= 0);
-    return [target];
+
+function assertRectClose(actual: Rect, expected: Rect, tol = 0.002, label = 'rect') {
+  for (let i = 0; i < 4; i++) {
+    assert.ok(
+      Math.abs(actual[i] - expected[i]) <= tol,
+      `${label}[${i}]: expected ${expected[i]} ± ${tol}, got ${actual[i]}`,
+    );
+  }
+}
+
+test('standard PDF export keeps exact page dimensions, text, links and bookmarks while writing valid /Annots', async t => {
+  const highlightNote = note(3, 'Papilot organises the loop around three commitments.', 'Name the sections that implement each commitment. 🚀', {
+    id: 'n-highlight',
+    group: 'green',
+    author: 'Ada',
   });
-}
+  const cjkNote = note(3, 'Three commitments', '这里可以更具体一点：三个承诺分别对应哪一部分实现？🎉', {
+    id: 'n-cjk',
+    stamp: 'Clarify',
+  });
+  const strikeNote = note(3, 'unreviewed text cannot leak into the paper.', 'cannot reach the paper', {
+    id: 'n-strike',
+    kind: 'delete',
+    strike: true,
+  });
+  const regionNote: ExportNote = {
+    id: 'n-region',
+    page: 0,
+    rect: [0.15, 0.36, 0.85, 0.55],
+    comment: 'Trim the abstract. Ω Привет',
+    group: 'purple',
+  };
+  const pointNote: ExportNote = {
+    id: 'n-point',
+    page: 0,
+    rect: [0.494, 0.296, 0.506, 0.304],
+    kind: 'point',
+    comment: 'Check citation here 📌',
+    author: 'Grace',
+  };
 
-test('the notes are drawn beside the paper, which keeps its pages, text, links and bookmarks', async t => {
-  const bytes = await annotatePdf(input, [
-    note(3, 'Papilot organises the loop around three commitments.', 'Name the sections that implement each commitment.', { group: 'green', author: 'Ada' }),
-    note(3, 'Three commitments', '这里可以更具体一点：三个承诺分别对应哪一部分实现？'),
-    note(3, 'unreviewed text cannot leak into the paper.', '', { group: 'yellow' }),
-    { page: 0, rect: [0.15, 0.36, 0.85, 0.55], comment: 'Trim the abstract. Ω Привет' },
-  ]);
+  const bytes = await annotatePdf(input, [highlightNote, cjkNote, strikeNote, regionNote, pointNote]);
   const output = new PdfDocument(bytes);
   t.after(() => output.close());
-  assert.equal(output.length, original.length, 'no extra pages when every comment fits');
-  const [, , width, height] = original.page(3).bounds;
-  for (const page of [0, 3, 10]) {
-    const [, , w, h] = output.page(page).bounds;
-    assert.equal(h, height);
-    assert.equal(w, width + Math.round(width * 0.4), 'every page gets the same margin');
+
+  // Exact page count, exact dimensions, unchanged paper text, links and bookmarks.
+  assert.equal(output.length, original.length, 'page count must stay identical');
+  for (let p = 0; p < original.length; p++) {
+    assert.deepEqual(output.page(p).bounds, original.page(p).bounds, `page ${p} dimensions unchanged`);
   }
-  const page = text(output, 3);
-  assert.ok(page.includes(text(original, 3).slice(0, 200)), 'the paper text is unchanged');
-  assert.match(page, /Name the sections that implement each commitment\./);
-  assert.match(page, /Ada/);
-  assert.ok(page.replace(/ /g, '').includes('这里可以更具体一点：三个承诺分别对应哪一部分实现？'), 'CJK text wraps between characters');
-  assert.match(text(output, 0), /Trim the abstract\. Ω Привет/);
-  // A broken embedded font can still have a working Unicode map.
-  for (const phrase of ['这里可以', 'Name the sections', 'Ada']) {
-    const [box] = output.page(3).search(phrase);
-    assert.ok(box, phrase);
-    const { pixels } = output.page(3).raster(box, 3);
-    assert.ok(pixels.some(channel => channel < 140), `visible ink for ${phrase}`);
-  }
-  // Cards follow reading order.
-  assert.ok(page.indexOf('这里可以') < page.indexOf('Name the sections'));
-  assert.doesNotMatch(page, /unreviewed text cannot leak into the paper\..*unreviewed text/, 'cards do not repeat the marked text');
-  const before = links(await PDFDocument.load(input), 3), after = links(await PDFDocument.load(bytes), 3);
-  assert.ok(before.length > 0);
-  assert.deepEqual(after.map(String), before.map(String));
-  assert.deepEqual(output.outline, original.outline);
+  assert.equal(text(output, 3), text(original, 3), 'paper text is completely untouched');
+  assert.equal(text(output, 0), text(original, 0), 'page 0 text is completely untouched');
+  assert.deepEqual(output.outline, original.outline, 'bookmarks preserved');
+
+  const beforePdf = await PDFDocument.load(input);
+  const afterPdf = await PDFDocument.load(bytes);
+  const beforeLinks = links(beforePdf, 3), afterLinks = links(afterPdf, 3);
+  assert.ok(beforeLinks.length > 0);
+  assert.deepEqual(afterLinks.map(String), beforeLinks.map(String), 'existing Link annotations preserved');
+
+  // Inspect page 3 annotations directly in the PDF dictionary structure.
+  const p3Annots = pageAnnots(afterPdf, 3);
+  const byNm = (id: string) => p3Annots.find(dict => decodePdfText(dict.get(PDFName.of('NM')), afterPdf.context) === `papilot:${id}`);
+
+  const hDict = byNm('n-highlight');
+  assert.ok(hDict, 'Highlight annotation written');
+  assert.equal(hDict.get(PDFName.of('Subtype')), PDFName.of('Highlight'));
+  assert.equal(hDict.lookup(PDFName.of('F'), PDFNumber).asNumber(), 4, 'Print flag set');
+  assert.ok(hDict.get(PDFName.of('M')) instanceof PDFString, 'M date string set');
+  assert.ok(hDict.get(PDFName.of('Contents')) instanceof PDFHexString, 'Contents uses PDFHexString');
+  assert.equal(decodePdfText(hDict.get(PDFName.of('Contents')), afterPdf.context), 'Name the sections that implement each commitment. 🚀');
+  assert.equal(decodePdfText(hDict.get(PDFName.of('T')), afterPdf.context), 'Ada');
+  assert.equal(decodePdfText(hDict.get(PDFName.of('Subj')), afterPdf.context), 'Green');
+  const hQuads = hDict.lookup(PDFName.of('QuadPoints'), PDFArray);
+  assert.equal(hQuads.size(), 8, '8 numbers per quad');
+  // Standard PDF quad order: TL, TR, BL, BR in displayed orientation (for 0° rotation, y_top > y_bottom).
+  const q = Array.from({ length: 8 }, (_, i) => hQuads.lookup(i, PDFNumber).asNumber());
+  assert.ok(q[0] < q[2] && q[1] === q[3], 'TL and TR share top Y with left < right');
+  assert.ok(q[4] < q[6] && q[5] === q[7], 'BL and BR share bottom Y with left < right');
+  assert.ok(q[1] > q[5], 'top Y > bottom Y in upright PDF coordinates');
+  const hPopup = hDict.lookup(PDFName.of('Popup'), PDFDict);
+  assert.equal(hPopup.get(PDFName.of('Subtype')), PDFName.of('Popup'));
+  assert.equal(hPopup.get(PDFName.of('Open')), PDFBool.False);
+  assert.ok(hPopup.get(PDFName.of('Parent')), 'Popup references Parent');
+
+  const sDict = byNm('n-strike');
+  assert.ok(sDict, 'StrikeOut annotation written');
+  assert.equal(sDict.get(PDFName.of('Subtype')), PDFName.of('StrikeOut'));
+  assert.equal(sDict.lookup(PDFName.of('QuadPoints'), PDFArray).size(), 8);
+  const sColor = sDict.lookup(PDFName.of('C'), PDFArray);
+  assert.ok(sColor.lookup(0, PDFNumber).asNumber() > 0.8 && sColor.lookup(1, PDFNumber).asNumber() < 0.2, 'StrikeOut is red');
+
+  // Inspect page 0 annotations (/Square and /Text).
+  const p0Annots = pageAnnots(afterPdf, 0);
+  const p0ByNm = (id: string) => p0Annots.find(dict => decodePdfText(dict.get(PDFName.of('NM')), afterPdf.context) === `papilot:${id}`);
+
+  const sqDict = p0ByNm('n-region');
+  assert.ok(sqDict, 'Square annotation written');
+  assert.equal(sqDict.get(PDFName.of('Subtype')), PDFName.of('Square'));
+  const bs = sqDict.lookup(PDFName.of('BS'), PDFDict);
+  assert.equal(bs.lookup(PDFName.of('W'), PDFNumber).asNumber(), 1.5);
+  assert.ok(sqDict.lookup(PDFName.of('Popup'), PDFDict));
+
+  const ptDict = p0ByNm('n-point');
+  assert.ok(ptDict, 'Text sticky annotation written');
+  assert.equal(ptDict.get(PDFName.of('Subtype')), PDFName.of('Text'));
+  assert.equal(ptDict.get(PDFName.of('Name')), PDFName.of('Comment'));
+  assert.equal(ptDict.get(PDFName.of('Open')), PDFBool.False);
+  const ptRect = ptDict.lookup(PDFName.of('Rect'), PDFArray);
+  const ptW = ptRect.lookup(2, PDFNumber).asNumber() - ptRect.lookup(0, PDFNumber).asNumber();
+  const ptH = ptRect.lookup(3, PDFNumber).asNumber() - ptRect.lookup(1, PDFNumber).asNumber();
+  assert.ok(ptW >= 20 && ptW <= 24 && ptH >= 20 && ptH <= 24, `point box ~22pt, got ${ptW}x${ptH}`);
+
+  // Full export -> import round-trip verification.
+  const extracted = await extractPdfAnnotations(bytes);
+  assert.equal(extracted.length, 5);
+
+  const byId = new Map(extracted.map(item => [item.sourceId, item]));
+  const rtHighlight = byId.get('n-highlight')!;
+  assert.equal(rtHighlight.page, 3);
+  assert.equal(rtHighlight.kind, undefined);
+  assert.equal(rtHighlight.group, 'green');
+  assert.equal(rtHighlight.author, 'Ada');
+  assert.equal(rtHighlight.comment, 'Name the sections that implement each commitment. 🚀');
+  assertRectClose(rtHighlight.rects[0], highlightNote.rects![0], 0.001, 'highlight rect');
+
+  const rtCjk = byId.get('n-cjk')!;
+  assert.equal(rtCjk.comment, '这里可以更具体一点：三个承诺分别对应哪一部分实现？🎉');
+  assert.equal(rtCjk.stamp, 'Clarify');
+  assert.equal(rtCjk.group, undefined);
+
+  const rtStrike = byId.get('n-strike')!;
+  assert.equal(rtStrike.kind, 'delete');
+  assert.equal(rtStrike.comment, 'cannot reach the paper');
+  assert.equal(rtStrike.group, undefined);
+  assertRectClose(rtStrike.rects[0], strikeNote.rects![0], 0.001, 'strike rect');
+
+  const rtRegion = byId.get('n-region')!;
+  assert.equal(rtRegion.page, 0);
+  assert.equal(rtRegion.kind, undefined);
+  assert.deepEqual(rtRegion.rects, []);
+  assert.equal(rtRegion.group, 'purple');
+  assert.equal(rtRegion.comment, 'Trim the abstract. Ω Привет');
+  assertRectClose(rtRegion.rect, regionNote.rect, 0.001, 'region rect');
+
+  const rtPoint = byId.get('n-point')!;
+  assert.equal(rtPoint.page, 0);
+  assert.equal(rtPoint.kind, 'point');
+  assert.deepEqual(rtPoint.rects, []);
+  assert.equal(rtPoint.author, 'Grace');
+  assert.equal(rtPoint.comment, 'Check citation here 📌');
+  const cx = (rtPoint.rect[0] + rtPoint.rect[2]) / 2, cy = (rtPoint.rect[1] + rtPoint.rect[3]) / 2;
+  assert.ok(Math.abs(cx - 0.5) < 0.002 && Math.abs(cy - 0.3) < 0.002, `point center preserved: (${cx}, ${cy})`);
 });
 
-test('comments the margin cannot hold are printed in full after the paper and linked both ways', async t => {
-  const long = 'A long remark that wraps over many lines in the margin, so that a crowded page has to shorten it and print the rest at the end. '.repeat(3).trim();
-  const phrases = ['an algebra of edits', 'compatible edits commute', 'tight bounds', 'an estimate of the conflict rate', 'clustered edits', 'content-addressed build scheme', 'never recompiles', 'per-word runs bound the drift', 'turns a mark on the page', 'matches are unique', 'security model', 'model-based evaluation'];
-  const count = original.length;
-  const bytes = await annotatePdf(input, phrases.map(phrase => note(3, phrase, `${phrase}: ${long}`)));
-  const output = new PdfDocument(bytes);
-  t.after(() => output.close());
-  assert.ok(output.length > count);
-  const extra = Array.from({ length: output.length - count }, (_, index) => text(output, count + index)).join(' ');
-  // Every comment can be read in full, in the margin or after the paper.
-  for (const phrase of phrases) assert.ok(text(output, 3).includes(`${phrase}: ${long}`) || extra.includes(`${phrase}: ${long}`), phrase);
-  assert.ok(text(output, 3).includes('…'), 'the margin shortens some comments');
-  const document = await PDFDocument.load(bytes);
-  const forward = targets(document, 3).filter(page => page >= count);
-  assert.ok(forward.length > 0, 'a shortened card links to its full text');
-  const back = targets(document, count);
-  assert.ok(back.length > 0 && back.every(page => page === 3), 'the full text links back to the page');
-});
-
-test('a deletion is struck through in red, and a replacement is printed on its card', async t => {
-  const struck = note(3, 'Three commitments', '', { strike: true });
-  const bytes = await annotatePdf(input, [struck, note(3, 'unreviewed text cannot leak into the paper.', '→ cannot reach the paper', { strike: true })]);
-  const output = new PdfDocument(bytes);
-  t.after(() => output.close());
-  assert.match(text(output, 3), /→ cannot reach the paper/);
-  const { width: w, height: h } = original.page(3), scale = 2;
-  const page = output.page(3), { pixels, stride } = page.raster(page.bounds, scale);
-  const [a, b, c, d] = struck.rects![0], y = Math.round((b + (d - b) * 0.54) * h * scale);
-  const red = Array.from({ length: 20 }, (_, step) => Math.round((a + (c - a) * (step + 0.5) / 20) * w * scale) * 3 + y * stride)
-    .filter(at => pixels[at] > 180 && pixels[at + 1] < 90 && pixels[at + 2] < 90);
-  assert.ok(red.length >= 10, 'the line runs across the struck words');
-  const above = Math.round((b + (d - b) * 0.15) * h * scale) * stride + Math.round((a + c) / 2 * w * scale) * 3;
-  assert.ok(!(pixels[above] > 180 && pixels[above + 1] < 90), 'the words themselves are not highlighted');
-});
-
-test('cropped pages grow to the displayed right at every rotation and keep the marks over the paper', async t => {
+test('export and import round-trip accurately across all rotations (0/90/180/270) and CropBox offsets', async () => {
   const source = await PDFDocument.create();
   const rotations = [0, 90, 180, 270];
   for (const angle of rotations) {
@@ -120,83 +193,225 @@ test('cropped pages grow to the displayed right at every rotation and keep the m
     page.setCropBox(30, 40, 520, 680);
     page.setRotation(degrees(angle));
   }
-  const rect: Rect = [0.2, 0.3, 0.5, 0.4];
-  const bytes = await annotatePdf(await source.save(), rotations.map((angle, page) => ({ page, rect, rects: [rect], comment: `Angle ${angle}` })));
-  const output = new PdfDocument(bytes), pdf = await PDFDocument.load(bytes);
-  t.after(() => output.close());
+  // Add a 5th page where CropBox extends beyond MediaBox.
+  const clipped = source.addPage([300, 300]);
+  clipped.setCropBox(50, 50, 300, 300);
+
+  const highlightRect: Rect = [0.2, 0.3, 0.5, 0.4];
+  const squareRect: Rect = [0.6, 0.55, 0.85, 0.78];
+  const pointRect: Rect = [0.244, 0.746, 0.256, 0.754];
+
+  const notes: ExportNote[] = [
+    ...rotations.flatMap((angle, page): ExportNote[] => [
+      { id: `h-${angle}`, page, rect: highlightRect, rects: [highlightRect], comment: `Highlight ${angle}°` },
+      { id: `sq-${angle}`, page, rect: squareRect, comment: `Square ${angle}°`, group: 'orange' },
+      { id: `pt-${angle}`, page, rect: pointRect, kind: 'point', comment: `Point ${angle}°` },
+    ]),
+    { id: 'clipped-h', page: 4, rect: [0.1, 0.2, 0.6, 0.35], rects: [[0.1, 0.2, 0.6, 0.35]], comment: 'Clipped crop' },
+  ];
+
+  const raw = await source.save();
+  const exported = await annotatePdf(raw, notes);
+  const afterPdf = await PDFDocument.load(exported);
+
+  // Page boxes and rotations must be completely unchanged.
   for (const [index, angle] of rotations.entries()) {
-    const page = output.page(index), width = angle % 180 ? 680 : 520, height = angle % 180 ? 520 : 680;
-    assert.deepEqual(page.bounds, [0, 0, width + 210, height]);
-    assert.deepEqual(pdf.getPage(index).getMediaBox(), pdf.getPage(index).getCropBox());
-    const { pixels, stride } = page.raster(page.bounds, 1);
-    const at = (x: number, y: number) => [...pixels.slice(y * stride + x * 3, y * stride + x * 3 + 3)];
-    const [red, green, blue] = at(Math.round(width * 0.3), Math.round(height * 0.35));
-    assert.ok(red < green && green < blue && red > 150, `translucent blue highlight at ${angle}°`);
-    assert.deepEqual(at(width + 10, 10), [247, 246, 243]);
-    const [card] = page.search(`Angle ${angle}`);
-    assert.ok(card[0] > width && card[2] < page.width);
+    const p = afterPdf.getPage(index);
+    assert.deepEqual(p.getMediaBox(), { x: 0, y: 0, width: 612, height: 792 });
+    assert.deepEqual(p.getCropBox(), { x: 30, y: 40, width: 520, height: 680 });
+    assert.equal(p.getRotation().angle, angle);
   }
+  assert.deepEqual(afterPdf.getPage(4).getMediaBox(), { x: 0, y: 0, width: 300, height: 300 });
+  assert.deepEqual(afterPdf.getPage(4).getCropBox(), { x: 50, y: 50, width: 300, height: 300 });
+
+  const extracted = await extractPdfAnnotations(exported);
+  assert.equal(extracted.length, notes.length);
+  const byId = new Map(extracted.map(item => [item.sourceId, item]));
+
+  for (const [page, angle] of rotations.entries()) {
+    const h = byId.get(`h-${angle}`)!;
+    assert.equal(h.page, page);
+    assert.equal(h.comment, `Highlight ${angle}°`);
+    assertRectClose(h.rects[0], highlightRect, 0.002, `highlight ${angle}°`);
+
+    const sq = byId.get(`sq-${angle}`)!;
+    assert.equal(sq.page, page);
+    assert.equal(sq.group, 'orange');
+    assert.deepEqual(sq.rects, []);
+    assertRectClose(sq.rect, squareRect, 0.002, `square ${angle}°`);
+
+    const pt = byId.get(`pt-${angle}`)!;
+    assert.equal(pt.page, page);
+    assert.equal(pt.kind, 'point');
+    const cx = (pt.rect[0] + pt.rect[2]) / 2, cy = (pt.rect[1] + pt.rect[3]) / 2;
+    assert.ok(Math.abs(cx - 0.25) < 0.003 && Math.abs(cy - 0.75) < 0.003, `point ${angle}° center (${cx}, ${cy})`);
+  }
+
+  const clippedOut = byId.get('clipped-h')!;
+  assert.equal(clippedOut.page, 4);
+  assertRectClose(clippedOut.rects[0], [0.1, 0.2, 0.6, 0.35], 0.002, 'clipped crop');
 });
 
-test('notes stay on their own page when pages share a Contents array and Resources dictionary', async t => {
-  const source = await PDFDocument.create(), ctx = source.context;
-  const page0 = source.addPage([400, 400]), page1 = source.addPage([400, 400]);
-  const sharedResources = ctx.register(ctx.obj({ Font: { F1: { Type: 'Font', Subtype: 'Type1', BaseFont: 'Helvetica' } } }));
-  const sharedContents = ctx.register(ctx.obj([ctx.register(ctx.stream('BT /F1 12 Tf 40 300 Td (Shared body) Tj ET'))]));
-  for (const page of [page0, page1]) {
-    page.node.set(PDFName.of('Resources'), sharedResources);
-    page.node.set(PDFName.of('Contents'), sharedContents);
-  }
-  const bytes = await annotatePdf(await source.save(), [{ page: 0, rect: [0.1, 0.2, 0.4, 0.3], comment: 'Only on first page' }]);
-  const output = new PdfDocument(bytes);
-  t.after(() => output.close());
-  assert.match(text(output, 0), /Only on first page/);
-  assert.doesNotMatch(text(output, 1), /Only on first page/);
-  assert.match(text(output, 1), /Shared body/);
-});
-
-test('overflow links stay on their own page when pages share an indirect Annots array', async t => {
+test('shared indirect /Annots arrays stay isolated per page', async () => {
   const source = await PDFDocument.create(), ctx = source.context;
   const page0 = source.addPage([400, 300]), page1 = source.addPage([400, 300]);
   const sharedAnnots = ctx.register(ctx.obj([]));
   page0.node.set(PDFName.of('Annots'), sharedAnnots);
   page1.node.set(PDFName.of('Annots'), sharedAnnots);
-  const long = 'Long overflowing remark that exceeds a short margin card. '.repeat(20).trim();
-  const bytes = await annotatePdf(await source.save(), [{ page: 0, rect: [0.1, 0.2, 0.4, 0.3], comment: long }]);
-  const document = await PDFDocument.load(bytes);
-  assert.equal(document.getPageCount(), 3);
-  assert.equal(targets(document, 0).length, 1);
-  assert.equal(targets(document, 1).length, 0);
-  assert.equal(targets(document, 2).length, 1);
-  const output = new PdfDocument(bytes);
-  t.after(() => output.close());
-  assert.equal(output.length, 3);
+
+  const bytes = await annotatePdf(await source.save(), [{
+    id: 'only-p0',
+    page: 0,
+    rect: [0.1, 0.2, 0.4, 0.3],
+    comment: 'Only on page 0',
+  }]);
+  const extracted = await extractPdfAnnotations(bytes);
+  assert.equal(extracted.length, 1);
+  assert.equal(extracted[0].page, 0);
+  assert.equal(extracted[0].comment, 'Only on page 0');
 });
 
-test('exported highlights align with displayed text when CropBox extends beyond MediaBox', async t => {
-  const source = await PDFDocument.create();
-  const page = source.addPage([300, 300]);
-  page.setCropBox(50, 50, 300, 300);
-  page.drawText('MARK', { x: 80, y: 150, size: 16 });
-  const raw = await source.save();
-  const base = new PdfDocument(raw);
-  t.after(() => base.close());
-  const p = base.page(0);
-  assert.deepEqual(p.bounds, [0, 0, 250, 250]);
-  const [hit] = p.search('MARK');
-  const rect: Rect = [hit[0] / p.width, hit[1] / p.height, hit[2] / p.width, hit[3] / p.height];
-  const exported = await annotatePdf(raw, [{ page: 0, rect, rects: [rect], comment: 'Check alignment' }]);
-  const out = new PdfDocument(exported);
-  t.after(() => out.close());
-  const op = out.page(0), [outHit] = op.search('MARK');
-  const { pixels, stride } = op.raster(op.bounds, 1);
-  const cx = Math.round((outHit[0] + outHit[2]) / 2), cy = Math.round((outHit[1] + outHit[3]) / 2);
-  let blueTint = 0;
-  for (let y = Math.floor(outHit[1]); y <= Math.ceil(outHit[3]); y++) {
-    const at = y * stride + cx * 3;
-    if (pixels[at + 2] > pixels[at] + 20) blueTint++;
+test('extractPdfAnnotations imports external Preview/Acrobat/Zotero-style annotations, /IRT reply threads and encodings', async () => {
+  const doc = await PDFDocument.create();
+  const ctx = doc.context;
+  const page = doc.addPage([500, 1000]); // Simple math: x/500, (1000-y)/1000
+
+  // 1. Yellow Highlight with /QuadPoints (in Adobe order) + /IRT threaded replies (including reply-to-reply).
+  const hlRef = ctx.nextRef();
+  const hlDict = ctx.obj({
+    Type: 'Annot',
+    Subtype: 'Highlight',
+    Rect: [50, 800, 250, 850],
+    QuadPoints: [50, 850, 250, 850, 50, 800, 250, 800],
+    C: [1, 0.95, 0.2], // Preview yellow
+    T: PDFString.of('Alice'),
+    Subj: PDFString.of('Highlight'), // Should NOT become a stamp for external PDFs
+    Contents: PDFString.of('Check this \\(em\\204dash\\) and \\24050 caf\\351'), // PDFDocEncoding!
+  });
+  ctx.assign(hlRef, hlDict);
+
+  const reply1Ref = ctx.nextRef();
+  ctx.assign(reply1Ref, ctx.obj({
+    Type: 'Annot',
+    Subtype: 'Text',
+    Rect: [50, 800, 74, 824],
+    IRT: hlRef,
+    T: PDFString.of('Bob'),
+    Contents: PDFHexString.fromText('同意，这里需要补充说明。'), // UTF-16BE
+  }));
+
+  const reply2Ref = ctx.nextRef();
+  ctx.assign(reply2Ref, ctx.obj({
+    Type: 'Annot',
+    Subtype: 'Text',
+    Rect: [50, 800, 74, 824],
+    IRT: reply1Ref, // Reply to reply -> resolves to hlRef
+    Contents: PDFHexString.of('EFBBBF' + Buffer.from('UTF-8 BOM reply! 👍', 'utf8').toString('hex').toUpperCase()),
+  }));
+
+  // 2. Underline with missing /QuadPoints (falls back to /Rect) + UTF-16LE BOM string + blue color (ungrouped).
+  const utf16leBytes = Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from('UTF-16LE note 日本語', 'utf16le')]);
+  const ulRef = ctx.register(ctx.obj({
+    Type: 'Annot',
+    Subtype: 'Underline',
+    Rect: [100, 700, 300, 720],
+    C: [0.1, 0.4, 0.95], // Blue -> stays ungrouped
+    Contents: PDFHexString.of(utf16leBytes.toString('hex').toUpperCase()),
+  }));
+
+  // 3. StrikeOut with red color (red strikeout stays ungrouped, kind = 'delete').
+  const soRef = ctx.register(ctx.obj({
+    Type: 'Annot',
+    Subtype: 'StrikeOut',
+    Rect: [100, 600, 200, 620],
+    QuadPoints: [100, 600, 200, 600, 200, 620, 100, 620], // Alternate CCW vertex order
+    C: [1, 0.1, 0.1],
+    Contents: PDFString.of('Replace with clearer phrasing'),
+  }));
+
+  // 4. Square region with green color -> group 'green'.
+  const sqRef = ctx.register(ctx.obj({
+    Type: 'Annot',
+    Subtype: 'Square',
+    Rect: [50, 400, 450, 550],
+    C: [0.1, 0.8, 0.3],
+    Contents: PDFString.of('Redraw Figure 2'),
+  }));
+
+  // 5. Standalone Text sticky note -> kind 'point'.
+  const textRef = ctx.register(ctx.obj({
+    Type: 'Annot',
+    Subtype: 'Text',
+    Rect: [240, 290, 260, 310], // Center (250, 300) -> disp (0.5, 0.7)
+    Contents: PDFString.of('Add theorem proof'),
+    T: PDFString.of('Reviewer 2'),
+  }));
+
+  // 6. FreeText box -> region note.
+  const ftRef = ctx.register(ctx.obj({
+    Type: 'Annot',
+    Subtype: 'FreeText',
+    Rect: [300, 100, 450, 200],
+    Contents: PDFString.of('Margin callout'),
+  }));
+
+  // 7. Non-comment subtypes that must be ignored.
+  const linkRef = ctx.register(ctx.obj({ Type: 'Annot', Subtype: 'Link', Rect: [0, 0, 50, 50] }));
+  const popupRef = ctx.register(ctx.obj({ Type: 'Annot', Subtype: 'Popup', Rect: [0, 0, 100, 100], Parent: hlRef }));
+  const widgetRef = ctx.register(ctx.obj({ Type: 'Annot', Subtype: 'Widget', Rect: [0, 0, 50, 50], Contents: PDFString.of('ignored') }));
+  const emptyStickyRef = ctx.register(ctx.obj({ Type: 'Annot', Subtype: 'Text', Rect: [10, 10, 30, 30], Contents: PDFString.of('   ') }));
+
+  for (const ref of [hlRef, reply1Ref, reply2Ref, ulRef, soRef, sqRef, textRef, ftRef, linkRef, popupRef, widgetRef, emptyStickyRef]) {
+    page.node.addAnnot(ref);
   }
-  assert.ok(blueTint > 0, `expected highlight over MARK around (${cx},${cy})`);
+
+  const extracted = await extractPdfAnnotations(await doc.save());
+  assert.equal(extracted.length, 6, '6 comment annotations extracted; replies merged and non-comments ignored');
+
+  // 1. Highlight + merged replies + PDFDocEncoding
+  const hl = extracted[0];
+  assert.equal(hl.subtype, 'Highlight');
+  assert.equal(hl.group, 'yellow');
+  assert.equal(hl.stamp, undefined, 'external Subj Highlight not treated as stamp');
+  assert.equal(hl.author, 'Alice');
+  assert.equal(hl.comment, 'Check this (em—dash) and €50 café\n\nBob: 同意，这里需要补充说明。\n\nUTF-8 BOM reply! 👍');
+  assertRectClose(hl.rects[0], [0.1, 0.15, 0.5, 0.2], 0.001, 'hl rect');
+
+  // 2. Underline fallback + UTF-16LE + blue ungrouped
+  const ul = extracted[1];
+  assert.equal(ul.subtype, 'Underline');
+  assert.equal(ul.group, undefined);
+  assert.equal(ul.comment, 'UTF-16LE note 日本語');
+  assertRectClose(ul.rects[0], [0.2, 0.28, 0.6, 0.3], 0.001, 'ul rect');
+
+  // 3. StrikeOut
+  const so = extracted[2];
+  assert.equal(so.kind, 'delete');
+  assert.equal(so.group, undefined);
+  assert.equal(so.comment, 'Replace with clearer phrasing');
+  assertRectClose(so.rects[0], [0.2, 0.38, 0.4, 0.4], 0.001, 'so rect');
+
+  // 4. Square
+  const sq = extracted[3];
+  assert.equal(sq.subtype, 'Square');
+  assert.equal(sq.group, 'green');
+  assert.deepEqual(sq.rects, []);
+  assert.equal(sq.comment, 'Redraw Figure 2');
+  assertRectClose(sq.rect, [0.1, 0.45, 0.9, 0.6], 0.001, 'sq rect');
+
+  // 5. Sticky note
+  const pt = extracted[4];
+  assert.equal(pt.kind, 'point');
+  assert.equal(pt.author, 'Reviewer 2');
+  assert.equal(pt.comment, 'Add theorem proof');
+  const cx = (pt.rect[0] + pt.rect[2]) / 2, cy = (pt.rect[1] + pt.rect[3]) / 2;
+  assert.ok(Math.abs(cx - 0.5) < 0.002 && Math.abs(cy - 0.7) < 0.002);
+
+  // 6. FreeText
+  const ft = extracted[5];
+  assert.equal(ft.subtype, 'FreeText');
+  assert.equal(ft.comment, 'Margin callout');
+  assertRectClose(ft.rect, [0.6, 0.8, 0.9, 0.9], 0.001, 'ft rect');
 });
 
 test('a PDF without notes is returned as it is', async () => {

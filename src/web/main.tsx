@@ -18,7 +18,7 @@ import { createRoot } from 'react-dom/client';
 import { flushSync } from 'react-dom';
 import { ignorePattern } from '../commit.ts';
 import { effectiveServiceTier, modelServiceTier, AGENT_IDS, isAgentId, isManualAgent, isTaskReviewNote, taskFinished } from '../shared.ts';
-import type { ChatgptProSettings as ChatgptProSettingsState, PendingRequest, TaskCommitReview, CompilerChoice, LatexInstallation, ZoteroStatus, AgentId, Annotation, AnnotationGroupEdit, AnnotationGroupState, AnnotationBatch, AnnotationBatchResult, NoteSection, PageReadingLayout, BuildRepairResult, MarkKind, GitDiff, GitFile, GitOverview, GitStatus, Manuscript, ManuscriptProblems, Project, RuntimeStatus, Skill, Snapshot, Task, TimelineItem } from '../shared.ts';
+import type { ChatgptProSettings as ChatgptProSettingsState, PendingRequest, TaskCommitReview, CompilerChoice, LatexInstallation, ZoteroStatus, AgentId, Annotation, AnnotationGroupEdit, AnnotationGroupState, AnnotationBatch, AnnotationBatchResult, NoteSection, PageReadingLayout, BuildRepairResult, MarkKind, GitDiff, GitFile, GitOverview, GitStatus, Manuscript, ManuscriptProblems, PdfAnnotationImportResult, Project, RuntimeStatus, Skill, Snapshot, Task, TimelineItem } from '../shared.ts';
 import { SkillPicker, skillName } from './skills.tsx';
 import { reviewDraft, useReviewDraft, reviewSubmission } from './review-draft.ts';
 import { ComposerDraft, sendsMessage, taskTitle, pendingReviewFeedback } from './composer.ts';
@@ -1331,6 +1331,9 @@ function App() {
     window.addEventListener('papilot:playground-open', open);
     return () => window.removeEventListener('papilot:playground-open', open);
   }, []);
+  const importNotesInput = useRef<HTMLInputElement>(null);
+  const [importingNotes, setImportingNotes] = useState(false);
+  const [importNotice, setImportNotice] = useState('');
   const reportError = useCallback((e: unknown) => setError(e instanceof Error ? e.message : String(e)), []);
   const acceptSavedTask = useCallback((saved: Task) => {
     // A snapshot requested before the save must not restore the old permissions.
@@ -2616,6 +2619,37 @@ function App() {
     <CompileButton key={task.id} className="review-rebuild" label={fullPdfUrl ? t('Regenerate PDF comparison') : t('Generate PDF comparison')} status={task.status === 'building' ? 'building' : task.review?.job?.status === 'failed' || task.review?.state === 'build_failed' ? 'failed' : fullPdfUrl ? 'ready' : 'idle'} disabled={comparisonRetryBusy} onCompile={() => action('/tasks/' + task.id + '/publish')}/>
   </> : null;
 
+  useEffect(() => { setImportNotice(''); }, [project?.id]);
+  async function importPdfNotes(file: File) {
+    if (importingNotes || !project || !pdfKey) return;
+    setError('');
+    setImportNotice('');
+    setImportingNotes(true);
+    try {
+      const form = new FormData();
+      form.append('file', file);
+      const result = await api<PdfAnnotationImportResult>(`/projects/${project.id}/manuscript/import-annotations?key=${encodeURIComponent(pdfKey)}`, form);
+      await loadManuscript(project.id);
+      void refresh(true);
+      const count = result.imported.length;
+      if (count > 0 && result.skippedDuplicates > 0) {
+        setImportNotice(tn(count, 'Imported {n} note ({duplicates} already present)', 'Imported {n} notes ({duplicates} already present)', { duplicates: result.skippedDuplicates }));
+      } else if (count > 0) {
+        setImportNotice(tn(count, 'Imported {n} note', 'Imported {n} notes'));
+      } else if (result.skippedDuplicates > 0) {
+        setImportNotice(t('All annotations in this PDF are already present'));
+      } else if (result.skippedOutOfRange > 0) {
+        setImportNotice(t('No annotations matched the pages of this PDF'));
+      } else {
+        setImportNotice(t('No annotations found in this PDF'));
+      }
+    } catch (e) {
+      reportError(e);
+    } finally {
+      setImportingNotes(false);
+    }
+  }
+
   // i18n: menu button, shown as a share icon, for opening or exporting the compiled PDF
   const manuscriptShare = project && pdfKey && (isMarkdownDoc
     ? <button type="button" className="icon-button" aria-label={t('Print or save as PDF')} title={t('Print or save as PDF')} onClick={() => window.print()}><Icon name="print" size={16}/></button>
@@ -2623,6 +2657,7 @@ function App() {
       { label: t('Open PDF'), icon: 'external', href: pdfAsset(`/api/projects/${project.id}/manuscript.pdf?key=${pdfKey}`) },
       { label: t('Export PDF'), icon: 'download', href: pdfAsset(`/api/projects/${project.id}/manuscript.pdf?key=${pdfKey}&download=1`), download: true },
       { label: t('Export PDF with notes'), icon: 'notes', ...(isPlayground ? { select: requestPlaygroundDownload } : { href: `/api/projects/${project.id}/manuscript/annotated.pdf?key=${pdfKey}`, download: true }), disabled: !hasNotes, title: hasNotes ? undefined : t('No notes on this PDF yet') },
+      ...(!isPlayground ? [{ label: t('Import notes from PDF…'), icon: 'upload', select: () => importNotesInput.current?.click(), disabled: importingNotes }] : []),
     ]}><Icon name="share" size={16}/></ActionMenu>);
   // A Markdown document renders as it is saved; there is nothing to recompile.
   const [demoDownload, setDemoDownload] = useState<DemoDownloadProgress>(() => isPlayground ? demoDownloadProgress() : null);
@@ -2969,6 +3004,13 @@ function App() {
       : <WelcomeHome hosted={Boolean(state.host)} isPlayground={isPlayground} gitAvailable={gitAvailable} overleafSync={Boolean(overleafSync)} connect={state.connect} onCreatePaper={createProject} onBrowseTemplates={browseTemplates} onImportPaper={importProject} onTryExample={tryExample} onOpenConnect={openConnect} onSyncOverleaf={syncOverleaf}/>}
     </main>
     {error && !modal && <div role="alert" className="toast"><Icon name="alert" size={16}/><span>{error}</span><button className="icon-button" aria-label={t('Dismiss error')} onClick={() => setError('')}><Icon name="close" size={14}/></button></div>}
+    {!error && !modal && importingNotes && <div role="status" className="toast toast-status"><span className="spinner"/><span>{t('Importing notes from PDF…')}</span></div>}
+    {!error && !modal && !importingNotes && importNotice && <div role="status" className="toast toast-status"><Icon name="check" size={16}/><span>{importNotice}</span><button type="button" className="icon-button" aria-label={t('Dismiss notice')} onClick={() => setImportNotice('')}><Icon name="close" size={14}/></button></div>}
+    {!isPlayground && <input ref={importNotesInput} type="file" accept="application/pdf,.pdf" hidden onChange={event => {
+      const file = event.target.files?.[0];
+      event.target.value = '';
+      if (file) void importPdfNotes(file);
+    }}/>}
     {comparing && project && <HistoryComparison key={comparing.projectId + ':' + comparing.version.hash} projectId={project.id} version={comparing.version} api={api} onClose={() => setComparison(null)}
       build={manuscriptData.data?.build} read={manuscript.read} observe={observeComparison} notes={notes} active={activeNote} onSelect={note => setActiveNote(note.id)} onDeselect={() => setActiveNote('')}
       noteActions={pdfNoteActions(noteActions)} group={noteActions.group} onGroupChange={noteActions.setGroup}
