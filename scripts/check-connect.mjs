@@ -29,9 +29,10 @@ async function verifyLayout(page, label) {
 try {
   // 1. Settings -> Papilot Connect (unconfigured guidance state) in desktop light & dark, and mobile.
   for (const variant of [
-    { name: 'desktop-light', width: 1280, height: 800, theme: 'light' },
-    { name: 'desktop-dark', width: 1280, height: 800, theme: 'dark' },
-    { name: 'mobile-light', width: 390, height: 844, theme: 'light' },
+    { name: 'desktop-light', width: 1280, height: 800, theme: 'light', short: false },
+    { name: 'desktop-dark', width: 1280, height: 800, theme: 'dark', short: false },
+    { name: 'mobile-light', width: 390, height: 844, theme: 'light', short: false },
+    { name: 'mobile-landscape', width: 640, height: 360, theme: 'light', short: true },
   ]) {
     const context = await browser.newContext({ viewport: { width: variant.width, height: variant.height } });
     await context.addInitScript(theme => {
@@ -535,9 +536,10 @@ try {
 
   // 1c. Active task status row sits below the task list and above the Connect computer switcher.
   for (const variant of [
-    { name: 'desktop-light', width: 1280, height: 800, theme: 'light' },
-    { name: 'desktop-dark', width: 1280, height: 800, theme: 'dark' },
-    { name: 'mobile-light', width: 390, height: 844, theme: 'light' },
+    { name: 'desktop-light', width: 1280, height: 800, theme: 'light', short: false },
+    { name: 'desktop-dark', width: 1280, height: 800, theme: 'dark', short: false },
+    { name: 'mobile-light', width: 390, height: 844, theme: 'light', short: false },
+    { name: 'mobile-landscape', width: 640, height: 360, theme: 'light', short: true },
   ]) {
     const context = await browser.newContext({ viewport: { width: variant.width, height: variant.height } });
     await context.addInitScript(theme => {
@@ -692,6 +694,19 @@ try {
     assert.ok(listBox.y + listBox.height <= statusBox.y + 1, `Expected .task-list above .sidebar-status on ${variant.name}`);
     assert.ok(statusBox.y + statusBox.height <= envBox.y + 1, `Expected .sidebar-status above .connect-env-bar on ${variant.name}`);
     assert.ok(envBox.y + envBox.height <= footerBox.y + 1, `Expected .connect-env-bar above .sidebar-footer on ${variant.name}`);
+
+    const settingsButton = sidebarFooter.locator('.settings-link');
+    if (variant.short) {
+      assert.ok(listBox.height >= 80, `Expected usable .task-list height on short ${variant.name}, got ${listBox.height}`);
+      const sidebarScroll = await page.locator('.sidebar').evaluate(el => ({ scrollHeight: el.scrollHeight, clientHeight: el.clientHeight }));
+      assert.ok(sidebarScroll.scrollHeight > sidebarScroll.clientHeight, `Expected short sidebar to scroll vertically on ${variant.name}`);
+      await settingsButton.scrollIntoViewIfNeeded();
+      const settingsBox = await settingsButton.boundingBox();
+      assert.ok(settingsBox && settingsBox.y >= 0 && settingsBox.y + settingsBox.height <= variant.height + 1, `Expected Settings button reachable inside ${variant.name} viewport, got ${JSON.stringify(settingsBox)}`);
+    } else {
+      const settingsBox = await settingsButton.boundingBox();
+      assert.ok(settingsBox && settingsBox.y >= 0 && settingsBox.y + settingsBox.height <= variant.height + 1, `Expected Settings button visible inside ${variant.name} viewport, got ${JSON.stringify(settingsBox)}`);
+    }
 
     await verifyLayout(page, `connect-sidebar-active-${variant.name}`);
     await page.locator('.sidebar').screenshot({ path: path.join(screenshotsDir, `connect-sidebar-active-${variant.name}.png`), animations: 'disabled' });
