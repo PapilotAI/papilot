@@ -2913,4 +2913,154 @@ it("keeps merged clipped appearances bounded, distinguishes clip height, preserv
   expect(
     changesOf(build(r38MultiGapCtrl), build(r39OverSpaceActual), []),
   ).toEqual([]);
+
+  // Round 40 #1: clipped-slot drift requires real ink overlap so cleanup does
+  // not absorb a distinct `i@52` after `q 0..51.5 [(sk) -50 (i)]@31`.
+  const r40ClipSkiActual = pdf(
+      "BT /F 20 Tf 30 200 Td [(ski) -100 (ng)] TJ ET\n" +
+        "q 0 0 51.5 300 re W n BT /F 20 Tf 31 200 Td [(sk) -50 (i)] TJ ET Q\n" +
+        "BT /F 20 Tf 52 200 Td (i) Tj ET",
+    ),
+    r40ClipSkiCtrl = pdf(
+      "BT /F 20 Tf 30 200 Td [(ski) -100 (ng)] TJ ET\n" +
+        "q 0 0 51.5 300 re W n BT /F 20 Tf 31 200 Td (sk) Tj ET Q\n" +
+        "BT /F 20 Tf 52 200 Td (i) Tj ET",
+    );
+  expect(r40ClipSkiActual.page(0).lines.map((l) => l.text)).toEqual(["skiing"]);
+  expect(r40ClipSkiActual.page(0).search("skiing")).toHaveLength(1);
+  expect(changesOf(build(r40ClipSkiCtrl), build(r40ClipSkiActual), [])).toEqual(
+    [],
+  );
+
+  // Round 40 #2: slightly tracked simulated-bold prefix (`0.06 Tc (ll)@30` +
+  // `0 Tc (llama)@30.9` in both paint orders) merges to `llama`.
+  for (const [actualStream, ctrlStream] of [
+    [
+      "BT /F 9 Tf 0.06 Tc 30 200 Td (ll) Tj ET\nBT /F 9 Tf 0 Tc 30.9 200 Td (llama) Tj ET",
+      "q 0 0 33.8 300 re W n BT /F 9 Tf 0.06 Tc 30 200 Td (llama) Tj ET Q\nBT /F 9 Tf 0 Tc 30.9 200 Td (llama) Tj ET",
+    ],
+    [
+      "BT /F 9 Tf 0 Tc 30.9 200 Td (llama) Tj ET\nBT /F 9 Tf 0.06 Tc 30 200 Td (ll) Tj ET",
+      "BT /F 9 Tf 0 Tc 30.9 200 Td (llama) Tj ET\nq 0 0 33.8 300 re W n BT /F 9 Tf 0.06 Tc 30 200 Td (llama) Tj ET Q",
+    ],
+  ]) {
+    const actual = pdf(actualStream),
+      ctrl = pdf(ctrlStream);
+    expect(actual.page(0).lines.map((l) => l.text)).toEqual(["llama"]);
+    expect(actual.page(0).search("ll")).toHaveLength(1);
+    expect(changesOf(build(ctrl), build(actual), [])).toEqual([]);
+  }
+
+  // Round 40 #3: interleaved baseline sorting keeps backward-stepping accent +
+  // base pairs (`[(\302) 650 (e)]`) atomic in both paint orders (`´ecole`).
+  const r40AccentCtrl = new PdfDocument(
+    pdfBytes(
+      ["BT /F 20 Tf 30 200 Td [(\\302) 650 (ecole)] TJ ET"],
+      [300, 300],
+      "Courier",
+    ),
+  );
+  documents.push(r40AccentCtrl);
+  for (const stream of [
+    "BT /F 20 Tf 30 200 Td [(\\302) 650 (e) -600 (ole)] TJ ET\nBT /F 20 Tf 41 200 Td (c) Tj ET",
+    "BT /F 20 Tf 41 200 Td (c) Tj ET\nBT /F 20 Tf 30 200 Td [(\\302) 650 (e) -600 (ole)] TJ ET",
+  ]) {
+    const actual = new PdfDocument(pdfBytes([stream], [300, 300], "Courier"));
+    documents.push(actual);
+    expect(actual.page(0).search("ecole")).toHaveLength(1);
+    expect(changesOf(build(r40AccentCtrl), build(actual), [])).toEqual([]);
+  }
+
+  // Round 40 #4: an unrelated same-run column gap (`[(A) -600 (C) -4000 (X)]`)
+  // does not veto local interior gap recovery (`(B)@42` -> `["ABC", "X"]`).
+  const r40ColCtrl = new PdfDocument(
+      pdfBytes(
+        ["BT /F 20 Tf 30 200 Td [(ABC) -4000 (X)] TJ ET"],
+        [300, 300],
+        "Courier",
+      ),
+    ),
+    r40ColActual = new PdfDocument(
+      pdfBytes(
+        [
+          "BT /F 20 Tf 30 200 Td [(A) -600 (C) -4000 (X)] TJ ET\n" +
+            "BT /F 20 Tf 42 200 Td (B) Tj ET",
+        ],
+        [300, 300],
+        "Courier",
+      ),
+    );
+  documents.push(r40ColCtrl, r40ColActual);
+  expect(r40ColActual.page(0).lines.map((l) => l.text)).toEqual(["ABC", "X"]);
+  expect(r40ColActual.page(0).search("ABC")).toHaveLength(1);
+  expect(changesOf(build(r40ColCtrl), build(r40ColActual), [])).toEqual([]);
+
+  // Round 40 #5: whole-run matching requires real ink overlap for drifted slots
+  // (`[(ski) -100 (ng)]@30` + `[(sk) -50 (i) -50 (ng)]@31` -> `skiing`).
+  const r40WholeSkiActual = pdf(
+      "BT /F 20 Tf 30 200 Td [(ski) -100 (ng)] TJ ET\n" +
+        "BT /F 20 Tf 31 200 Td [(sk) -50 (i) -50 (ng)] TJ ET",
+    ),
+    r40WholeSkiCtrl = pdf(
+      "BT /F 20 Tf 30 200 Td [(ski) -100 (ng)] TJ ET\n" +
+        "BT /F 20 Tf 31 200 Td [(sk) -50 (i)] TJ ET\n" +
+        "BT /F 20 Tf 57.44 200 Td (ng) Tj ET",
+    );
+  expect(r40WholeSkiActual.page(0).lines.map((l) => l.text)).toEqual([
+    "skiing",
+  ]);
+  expect(r40WholeSkiActual.page(0).search("skiing")).toHaveLength(1);
+  expect(
+    changesOf(build(r40WholeSkiCtrl), build(r40WholeSkiActual), []),
+  ).toEqual([]);
+
+  // Round 40 #6: physically distant adjacent array slots (`[(ski) -2510 (i)]`
+  // + `[(i) -2510 (i)]`) do not satisfy contiguous rigid consensus.
+  const r40FarPairActual = pdf(
+      "BT /F 20 Tf 30 200 Td [(ski) -2510 (i)] TJ ET\n" +
+        "BT /F 20 Tf 52.4 200 Td [(i) -2510 (i)] TJ ET\n" +
+        "BT /F 20 Tf 56.84 200 Td [(ng sk) -342 (ng)] TJ ET",
+    ),
+    r40FarPairCtrl = pdf(
+      "BT /F 20 Tf 30 200 Td [(ski) -2510 (i)] TJ ET\n" +
+        "BT /F 20 Tf 52.4 200 Td (i) Tj ET\n" +
+        "BT /F 20 Tf 107.04 200 Td (i) Tj ET\n" +
+        "BT /F 20 Tf 56.84 200 Td [(ng sk) -342 (ng)] TJ ET",
+    );
+  expect(r40FarPairActual.page(0).lines.map((l) => l.text)).toEqual([
+    "skiing skiing",
+  ]);
+  expect(r40FarPairActual.page(0).search("skiing skiing")).toHaveLength(1);
+  expect(changesOf(build(r40FarPairCtrl), build(r40FarPairActual), [])).toEqual(
+    [],
+  );
+
+  // Round 40 #7: spaces overwritten during shared-anchor merging (`(A C)` +
+  // `(AB)` in both paint orders) are dropped cleanly -> `ABC`.
+  const r40OverAnchorCtrl = new PdfDocument(
+    pdfBytes(
+      [
+        "BT /F 20 Tf 30 200 Td (A C) Tj ET\n" +
+          "BT /F 20 Tf 30 200 Td (A) Tj ET\n" +
+          "BT /F 20 Tf 42 200 Td (B) Tj ET",
+      ],
+      [300, 300],
+      "Courier",
+    ),
+  );
+  documents.push(r40OverAnchorCtrl);
+  for (const stream of [
+    "BT /F 20 Tf 30 200 Td (A C) Tj ET\nBT /F 20 Tf 30 200 Td (AB) Tj ET",
+    "BT /F 20 Tf 30 200 Td (AB) Tj ET\nBT /F 20 Tf 30 200 Td (A C) Tj ET",
+  ]) {
+    const actual = new PdfDocument(pdfBytes([stream], [300, 300], "Courier"));
+    documents.push(actual);
+    expect(actual.page(0).lines.map((l) => l.text)).toEqual(["ABC"]);
+    expect(actual.page(0).search("ABC")).toHaveLength(1);
+    expect(
+      changesOf(build(r40OverAnchorCtrl), build(actual), []).filter(
+        (c) => c.effect.kind !== "visual",
+      ),
+    ).toEqual([]);
+  }
 });

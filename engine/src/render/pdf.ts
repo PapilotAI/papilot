@@ -570,6 +570,8 @@ function extract(
               ddy = Math.abs(dy - dy0s),
               minW = Math.min(p.rect[2] - p.rect[0], c.rect[2] - c.rect[0]),
               minH = Math.min(p.rect[3] - p.rect[1], c.rect[3] - c.rect[1]),
+              inkHit =
+                (odx <= 0.01 && ody <= 0.01) || intersects(c.ink, p.ink),
               halfOk =
                 (odx <= 0.01 || odx < minW * 0.5) &&
                 (ody <= 0.01 || ody < minH * 0.5),
@@ -580,6 +582,7 @@ function extract(
                 ddy <= 0.05,
               driftOk =
                 halfOk &&
+                inkHit &&
                 (ddx <= 0.01 || ddx < minW * 0.25) &&
                 (ddy <= 0.01 || ddy < minH * 0.25);
             return odx <= tol0 && ody <= tol0 && (rigidOk || driftOk);
@@ -716,8 +719,8 @@ function extract(
                 const rigidOk =
                   (odx <= 0.01 || odx < minW * 0.9) &&
                   (ody <= 0.01 || ody < minH * 0.9) &&
-                  ddx <= 0.05 &&
-                  ddy <= 0.05;
+                  ((ddx <= 0.05 && ddy <= 0.05) ||
+                    (halfOk && ddx <= 0.1 && ddy <= 0.1));
                 const driftOk =
                   halfOk &&
                   inkHit &&
@@ -743,20 +746,31 @@ function extract(
                       j === lastRigidJ + 1 &&
                       pickK === lastRigidK + 1
                     ) {
-                      const cPair = union(cur.run[lastRigidJ].ink, c.ink),
-                        pPair = union(
-                          prev.run[lastRigidK].ink,
-                          prev.run[pickK].ink,
-                        ),
-                        hit = intersect(cPair, pPair),
-                        cArea = (cPair[2] - cPair[0]) * (cPair[3] - cPair[1]),
-                        pArea = (pPair[2] - pPair[0]) * (pPair[3] - pPair[1]),
-                        hitArea =
-                          hit[2] > hit[0] && hit[3] > hit[1]
-                            ? (hit[2] - hit[0]) * (hit[3] - hit[1])
-                            : 0;
-                      if (hitArea >= Math.min(cArea, pArea) * 0.5)
-                        hasContiguousRigid = true;
+                      const cPrev = cur.run[lastRigidJ],
+                        pPrev = prev.run[lastRigidK],
+                        pCur = prev.run[pickK],
+                        em = Math.max(c.size, cPrev.size, pCur.size, pPrev.size),
+                        alongX = Math.abs(dux) >= Math.abs(duy),
+                        axis = alongX ? 0 : 1,
+                        cGap =
+                          Math.max(c.rect[axis], cPrev.rect[axis]) -
+                          Math.min(c.rect[axis + 2], cPrev.rect[axis + 2]),
+                        pGap =
+                          Math.max(pCur.rect[axis], pPrev.rect[axis]) -
+                          Math.min(pCur.rect[axis + 2], pPrev.rect[axis + 2]);
+                      if (cGap <= em * 0.25 && pGap <= em * 0.25) {
+                        const cPair = union(cPrev.ink, c.ink),
+                          pPair = union(pPrev.ink, pCur.ink),
+                          hit = intersect(cPair, pPair),
+                          cArea = (cPair[2] - cPair[0]) * (cPair[3] - cPair[1]),
+                          pArea = (pPair[2] - pPair[0]) * (pPair[3] - pPair[1]),
+                          hitArea =
+                            hit[2] > hit[0] && hit[3] > hit[1]
+                              ? (hit[2] - hit[0]) * (hit[3] - hit[1])
+                              : 0;
+                        if (hitArea >= Math.min(cArea, pArea) * 0.5)
+                          hasContiguousRigid = true;
+                      }
                     }
                     lastRigidJ = j;
                     lastRigidK = pickK;
@@ -900,6 +914,8 @@ function extract(
                     ),
                     ddx = Math.abs(dx - bestDx),
                     ddy = Math.abs(dy - bestDy),
+                    inkHit =
+                      (odx <= 0.01 && ody <= 0.01) || intersects(c.ink, p.ink),
                     halfOk =
                       (odx <= 0.01 || odx < minW * 0.5) &&
                       (ody <= 0.01 || ody < minH * 0.5),
@@ -910,6 +926,7 @@ function extract(
                       ddy <= 0.05,
                     driftOk =
                       halfOk &&
+                      inkHit &&
                       (ddx <= 0.01 || ddx < minW * 0.25) &&
                       (ddy <= 0.01 || ddy < minH * 0.25);
                   if (odx <= tol && ody <= tol && (rigidOk || driftOk)) {
@@ -1114,6 +1131,31 @@ function extract(
             }
           }
           if (at < 0) at = prev.run.length;
+          // Drop explicit spaces overwritten by a non-space glyph from the
+          // merged run (e.g. `(A C)` + `(AB)` -> `ABC` in either order).
+          const c = cur.run[j];
+          if (!c.text.trim()) {
+            if (
+              prev.run.some(
+                (p, k) =>
+                  prev.shapes[k] &&
+                  p.text.trim() &&
+                  containsCenter(p.rect, c.rect),
+              )
+            )
+              continue;
+          } else {
+            for (let k = 0; k < prev.run.length; k++) {
+              if (
+                prev.shapes[k] &&
+                !prev.run[k].text.trim() &&
+                containsCenter(c.rect, prev.run[k].rect)
+              ) {
+                prev.shapes[k] = null;
+                prev.layers[k] = [];
+              }
+            }
+          }
           prev.run.splice(at, 0, cur.run[j]);
           prev.shapes.splice(at, 0, cur.shapes[j]);
           prev.layers.splice(at, 0, cur.layers[j]);
@@ -1373,40 +1415,73 @@ function extract(
             containsCenter(ns.glyph.rect, s.glyph.rect),
         );
       });
-      const cmp = (a: ClusterSlot, b: ClusterSlot) =>
+      // Group consecutive same-run slots that step backward or stay at the
+      // same position (e.g. combining accents `[(\302) 650 (e)]`) into atomic
+      // units so global sorting never reverses an accent and its base.
+      interface ClusterUnit {
+        runIdx: number;
+        slotIdx: number;
+        pos: number;
+        slots: ClusterSlot[];
+      }
+      const makeUnits = (list: ClusterSlot[]) => {
+        const units: ClusterUnit[] = [];
+        for (const s of list) {
+          const prevUnit = units.at(-1);
+          if (
+            prevUnit &&
+            prevUnit.runIdx === s.runIdx &&
+            s.pos <= prevUnit.slots.at(-1)!.pos + 0.01
+          ) {
+            prevUnit.slots.push(s);
+            if (s.pos < prevUnit.pos) prevUnit.pos = s.pos;
+          } else {
+            units.push({
+              runIdx: s.runIdx,
+              slotIdx: s.slotIdx,
+              pos: s.pos,
+              slots: [s],
+            });
+          }
+        }
+        return units;
+      };
+      const cmpUnit = (a: ClusterUnit, b: ClusterUnit) =>
         Math.abs(a.pos - b.pos) > 0.01
           ? a.pos - b.pos
           : a.runIdx - b.runIdx || a.slotIdx - b.slotIdx;
-      const sortedNonSpaces = [...nonSpaces].sort(cmp);
+      const sortedNonSpaces = makeUnits(nonSpaces)
+        .sort(cmpUnit)
+        .flatMap((u) => u.slots);
       const maxGap = em * 1.25;
       let chainOk = true;
       for (let i = 0; i < sortedNonSpaces.length - 1; i++) {
         const a = sortedNonSpaces[i],
-          b = sortedNonSpaces[i + 1],
-          gap =
-            axisSign > 0
-              ? b.glyph.rect[axis] - a.glyph.rect[axis + 2]
-              : a.glyph.rect[axis] - b.glyph.rect[axis + 2];
-        if (
-          gap > maxGap ||
-          (a.runIdx !== b.runIdx && intersects(a.glyph.ink, b.glyph.ink))
-        ) {
+          b = sortedNonSpaces[i + 1];
+        if (a.runIdx === b.runIdx) continue;
+        const gap =
+          axisSign > 0
+            ? b.glyph.rect[axis] - a.glyph.rect[axis + 2]
+            : a.glyph.rect[axis] - b.glyph.rect[axis + 2];
+        if (gap > maxGap || intersects(a.glyph.ink, b.glyph.ink)) {
           chainOk = false;
           break;
         }
       }
       if (!chainOk) continue;
-      kept.sort(cmp);
+      const ordered = makeUnits(kept)
+        .sort(cmpUnit)
+        .flatMap((u) => u.slots);
       let rect: Rect = [...host.rect];
       for (const m of members) rect = union(rect, prepared[m].rect);
       prepared[members[0]] = {
         ...host,
         rect,
         clipped: false,
-        run: kept.map((s) => s.glyph),
-        shapes: kept.map((s) => s.shape),
-        layers: kept.map((s) => s.layers),
-        origins: kept.map((s) => s.origins),
+        run: ordered.map((s) => s.glyph),
+        shapes: ordered.map((s) => s.shape),
+        layers: ordered.map((s) => s.layers),
+        origins: ordered.map((s) => s.origins),
       };
       for (let i = 1; i < members.length; i++) dropIndices.add(members[i]);
     }
