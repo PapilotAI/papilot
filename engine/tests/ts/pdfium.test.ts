@@ -1687,4 +1687,30 @@ it("keeps merged clipped appearances bounded, distinguishes clip height, preserv
   expect(
     changesOf(build(splitBoldClipped), build(splitBoldClipped), []),
   ).toEqual([]);
+
+  // Round 21 #1: paint order is preserved when same-origin and displaced
+  // overprints interleave (ABC vs ACB).
+  const opA = "BT /F 36 Tf 30 200 Td (H) Tj ET",
+    opB = "q 0 0 1 rg BT /F 36 Tf 30.5 200 Td (H) Tj ET Q",
+    opC = "q 0 0 45 300 re W n 1 0 0 rg BT /F 36 Tf 30 200 Td (H) Tj ET Q",
+    orderABC = pdf(`${opA}\n${opB}\n${opC}`),
+    orderACB = pdf(`${opA}\n${opC}\n${opB}`);
+  expect(changesOf(build(orderABC), build(orderACB), []).length).toBeGreaterThan(
+    0,
+  );
+
+  // Round 21 #2: incomplete same-origin matches with slightly tracked chars
+  // defer to the displaced pass instead of duplicating glyphs.
+  const trackedPlain = pdf("BT /F 9 Tf 30 200 Td (ABC) Tj ET"),
+    trackedOver = pdf(
+      "BT /F 9 Tf 30 200 Td (ABC) Tj ET\n" +
+        "q 0 0 40 300 re W n BT /F 9 Tf 30 200 Td 0.02 Tc (AB) Tj ET Q",
+    );
+  expect(trackedOver.page(0).lines.map((l) => l.text)).toEqual(["ABC"]);
+  expect(trackedOver.page(0).search("ABC")).toHaveLength(1);
+  expect(
+    changesOf(build(trackedPlain), build(trackedOver), []).filter(
+      (c) => c.effect.kind !== "visual",
+    ),
+  ).toEqual([]);
 });

@@ -321,16 +321,38 @@ function extract(
       overprints.set(owner.id, list);
     }
   }
-  const combineAppearance = (a: string, b: string, dx: number, dy: number) =>
-    dx === 0 && dy === 0 && a === b
-      ? a
-      : createHash("sha256")
-          .update(a)
-          .update("\0")
-          .update(`${dx},${dy}`)
-          .update("\0")
-          .update(b)
-          .digest("hex");
+  interface GlyphLayer {
+    order: number;
+    origin: [number, number];
+    app: string;
+  }
+  const finalizeLayers = (layers: GlyphLayer[]): string | null => {
+    if (!layers.length) return null;
+    if (layers.length === 1) return layers[0].app;
+    const sorted = layers.slice().sort((a, b) => a.order - b.order);
+    const base = sorted[0];
+    let out = base.app,
+      prevApp = base.app,
+      prevDx = 0,
+      prevDy = 0;
+    for (let i = 1; i < sorted.length; i++) {
+      const layer = sorted[i],
+        dx = Math.round((layer.origin[0] - base.origin[0]) * 100 + 1e-3) / 100,
+        dy = Math.round((layer.origin[1] - base.origin[1]) * 100 + 1e-3) / 100;
+      if (dx === prevDx && dy === prevDy && layer.app === prevApp) continue;
+      out = createHash("sha256")
+        .update(out)
+        .update("\0")
+        .update(`${dx},${dy}`)
+        .update("\0")
+        .update(layer.app)
+        .digest("hex");
+      prevApp = layer.app;
+      prevDx = dx;
+      prevDy = dy;
+    }
+    return out;
+  };
   const visibleSpan = (
     run: Glyph[],
     shapes: (GlyphShape | null)[],
@@ -366,9 +388,10 @@ function extract(
     recovered: boolean;
     run: Glyph[];
     shapes: (GlyphShape | null)[];
-    appearances: (string | null)[];
+    layers: GlyphLayer[][];
   }
   const rawPrepared: PreparedRun[] = [];
+  let paintOrder = 0;
   for (const object of objects) {
     if (object.type !== TEXT || suppressedOverprints.has(object.id)) continue;
     const { id, rect, matrix: m } = object;
@@ -418,12 +441,19 @@ function extract(
       bounds,
     );
     if (object.clipped && !run.some((c, i) => shapes[i] && c.text.trim())) continue;
-    const appearances = shapes.map((s) =>
+    const order = paintOrder++;
+    const layers: GlyphLayer[][] = shapes.map((s, i) =>
       s
-        ? extraInk
-          ? JSON.stringify([s.appearance, extraInk])
-          : s.appearance
-        : null,
+        ? [
+            {
+              order,
+              origin: run[i].origin,
+              app: extraInk
+                ? JSON.stringify([s.appearance, extraInk])
+                : s.appearance,
+            },
+          ]
+        : [],
     );
     rawPrepared.push({
       object,
@@ -432,13 +462,15 @@ function extract(
       recovered: recovered.has(id),
       run,
       shapes,
-      appearances,
+      layers,
     });
   }
   // Merge overlapping clipped/duplicate runs at the glyph-slot level before
   // line assembly in two passes: first reassemble exact same-origin splits
-  // (e.g. complementary clips), then merge displaced overprints whose visible
-  // ink overlaps by at least half.
+  // (e.g. complementary clips) when all visible slots match, then merge
+  // displaced overprints whose visible ink overlaps by at least half. Each
+  // slot retains its raw paint-ordered layers and hashes them once in paint
+  // order after merging finishes.
   const mergeRuns = (items: PreparedRun[], sameOriginOnly: boolean) => {
     const out: PreparedRun[] = [];
     for (const cur of items) {
@@ -452,7 +484,8 @@ function extract(
         )
           continue;
         const matches = new Int32Array(cur.run.length).fill(-1);
-        let matchedVisible = false;
+        let matchedVisible = false,
+          hasUnmatched = false;
         const c0 = cur.run[0],
           p0 = prev.run[0],
           dx0 = c0 && p0 ? Math.abs(c0.origin[0] - p0.origin[0]) : Infinity,
@@ -520,26 +553,24 @@ function extract(
                 break;
               }
             }
+            if (matches[j] < 0) hasUnmatched = true;
           }
         }
-        if (!matchedVisible) continue;
+        if (!matchedVisible || (sameOriginOnly && hasUnmatched)) continue;
         let lastMatched = -1;
         for (let j = curFirst; j <= curLast; j++) {
           const k = matches[j],
             shape = cur.shapes[j],
-            app = cur.appearances[j];
-          if (k < 0 || !shape || app === null) continue;
+            curLayers = cur.layers[j];
+          if (k < 0 || !shape || !curLayers.length) continue;
           lastMatched = k;
           const prevShape = prev.shapes[k],
-            prevApp = prev.appearances[k],
             c = cur.run[j],
             p = prev.run[k];
-          if (!prevShape || prevApp === null) {
+          if (!prevShape || !prev.layers[k].length) {
             prev.shapes[k] = shape;
-            prev.appearances[k] = app;
+            prev.layers[k] = [...curLayers];
           } else {
-            const dx = Math.round((c.origin[0] - p.origin[0]) * 100 + 1e-3) / 100,
-              dy = Math.round((c.origin[1] - p.origin[1]) * 100 + 1e-3) / 100;
             prev.run[k] = {
               ...p,
               rect: union(p.rect, c.rect),
@@ -552,7 +583,7 @@ function extract(
                   ? union(prevShape.bbox, shape.bbox)
                   : (prevShape.bbox ?? shape.bbox),
             };
-            prev.appearances[k] = combineAppearance(prevApp, app, dx, dy);
+            prev.layers[k].push(...curLayers);
           }
         }
         let inserted = 0;
@@ -569,7 +600,7 @@ function extract(
             nextMatch >= 0 ? nextMatch + inserted : lastMatched + 1 + inserted;
           prev.run.splice(at, 0, cur.run[j]);
           prev.shapes.splice(at, 0, cur.shapes[j]);
-          prev.appearances.splice(at, 0, cur.appearances[j]);
+          prev.layers.splice(at, 0, cur.layers[j]);
           inserted++;
         }
         prev.rect = union(prev.rect, cur.rect);
@@ -585,7 +616,7 @@ function extract(
   const prepared = mergeRuns(mergeRuns(rawPrepared, true), false);
   let previous: Glyph | undefined;
   for (const item of prepared) {
-    const { object, run, shapes, appearances, clipped } = item;
+    const { object, run, shapes, layers, clipped } = item;
     const { matrix: m } = object;
     const len = Math.hypot(m[0], m[1]) || 1,
       ux = m[0] / len,
@@ -596,7 +627,7 @@ function extract(
     for (let i = firstVisible; i <= lastVisible; i++) {
       const c = run[i],
         shape = shapes[i],
-        appearance = appearances[i];
+        appearance = finalizeLayers(layers[i]);
       if (!shape || appearance === null) continue;
       const charRect = shape.bbox ? union(c.rect, shape.bbox) : c.rect,
         charInk = shape.bbox ? union(c.ink, shape.bbox) : c.ink;
