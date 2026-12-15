@@ -1657,4 +1657,13 @@ it("keeps merged clipped appearances bounded, distinguishes clip height, preserv
   expect(
     changesOf(build(openTriRed), build(openTriBlue), []).length,
   ).toBeGreaterThan(0);
+
+  // Round 19 #1: adjacent disjointly clipped glyphs whose unclipped runs overlap
+  // must remain distinct rather than merging atomically.
+  const adjacentClipped = pdf(
+    "q 30 0 4 300 re W n BT /F 20 Tf 30 200 Td (in) Tj ET Q\n" +
+      "q 34 0 4 300 re W n BT /F 20 Tf 34 200 Td (in) Tj ET Q",
+  );
+  expect(adjacentClipped.page(0).lines.map((l) => l.text)).toEqual(["ii"]);
+  expect(adjacentClipped.page(0).search("i")).toHaveLength(2);
 });

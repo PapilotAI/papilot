@@ -346,6 +346,19 @@ function extract(
     }
     return [first, last];
   };
+  const visibleRect = (
+    run: Glyph[],
+    shapes: (GlyphShape | null)[],
+  ): Rect | null => {
+    let box: Rect | null = null;
+    for (let i = 0; i < run.length; i++) {
+      const s = shapes[i];
+      if (!s || !run[i].text.trim()) continue;
+      const r = s.bbox ?? (run[i].ink[2] > run[i].ink[0] ? run[i].ink : run[i].rect);
+      box = box ? union(box, r) : [...r];
+    }
+    return box;
+  };
   interface PreparedRun {
     object: PageObject;
     rect: Rect;
@@ -434,27 +447,35 @@ function extract(
         continue;
       const matches = new Int32Array(cur.run.length).fill(-1);
       let matchedVisible = false;
-      // When both runs carry the exact same character sequence and overlap by
-      // at least half the run area (matching findOverprintOwner), pair slots
-      // 1-to-1 atomically so floating-point origin differences cannot straddle
-      // a per-glyph tolerance boundary mid-word.
-      const hit = intersect(cur.rect, prev.rect),
-        curArea = (cur.rect[2] - cur.rect[0]) * (cur.rect[3] - cur.rect[1]),
-        prevArea = (prev.rect[2] - prev.rect[0]) * (prev.rect[3] - prev.rect[1]),
-        hitArea =
-          hit[2] > hit[0] && hit[3] > hit[1]
-            ? (hit[2] - hit[0]) * (hit[3] - hit[1])
-            : 0,
-        c0 = cur.run[0],
+      // When both runs carry the exact same character sequence, pair slots
+      // 1-to-1 atomically if they share the exact same origin (complementary
+      // clip splits) OR their visible ink boxes overlap by at least half and
+      // their origin offset is within simulated-bold range (so disjoint
+      // clipped glyphs like adjacent `i`s never merge).
+      const c0 = cur.run[0],
         p0 = prev.run[0],
         dx0 = c0 && p0 ? Math.abs(c0.origin[0] - p0.origin[0]) : Infinity,
         dy0 = c0 && p0 ? Math.abs(c0.origin[1] - p0.origin[1]) : Infinity,
-        tol0 = c0 && p0 ? Math.max(0.55, Math.min(p0.size, c0.size) * 0.2) : 0;
+        tol0 = c0 && p0 ? Math.max(0.55, Math.min(p0.size, c0.size) * 0.2) : 0,
+        sameOrigin = dx0 <= 0.01 && dy0 <= 0.01;
+      let visOverlap = sameOrigin;
+      if (!visOverlap && dx0 <= tol0 && dy0 <= tol0) {
+        const curVis = visibleRect(cur.run, cur.shapes),
+          prevVis = visibleRect(prev.run, prev.shapes);
+        if (curVis && prevVis) {
+          const hit = intersect(curVis, prevVis),
+            curArea = (curVis[2] - curVis[0]) * (curVis[3] - curVis[1]),
+            prevArea = (prevVis[2] - prevVis[0]) * (prevVis[3] - prevVis[1]),
+            hitArea =
+              hit[2] > hit[0] && hit[3] > hit[1]
+                ? (hit[2] - hit[0]) * (hit[3] - hit[1])
+                : 0;
+          visOverlap = hitArea >= Math.min(curArea, prevArea) * 0.5;
+        }
+      }
       if (
         cur.run.length === prev.run.length &&
-        hitArea >= Math.min(curArea, prevArea) * 0.5 &&
-        dx0 <= tol0 &&
-        dy0 <= tol0 &&
+        visOverlap &&
         cur.run.every((c, j) => c.text === prev.run[j].text)
       ) {
         for (let j = curFirst; j <= curLast; j++) {
