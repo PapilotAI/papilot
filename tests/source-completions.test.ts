@@ -223,12 +223,39 @@ test('mid-token completion keeps to at cursor for prefix filtering while replaci
   assert.equal(figRes.to, figPos);
   assert.equal(applyCompletion(figDoc, figRes.options.find(o => o.label === 'figures/arch.pdf')!, figRes.from, figRes.to!).doc, '\\includegraphics{figures/arch.pdf}');
 
+  // Paths containing spaces must replace the entire path up to '}' without leaving trailing words.
+  const figSpaceDoc = '\\includegraphics{figures/old plot.png}';
+  const figSpacePos = '\\includegraphics{fig'.length;
+  const figSpaceRes = query(figSpaceDoc, { pos: figSpacePos });
+  assert.ok(figSpaceRes && 'options' in figSpaceRes);
+  assert.equal(figSpaceRes.to, figSpacePos);
+  assert.equal(applyCompletion(figSpaceDoc, figSpaceRes.options.find(o => o.label === 'figures/arch.pdf')!, figSpaceRes.from, figSpaceRes.to!).doc, '\\includegraphics{figures/arch.pdf}');
+
   const inpDoc = '\\input{sections/method.tex}';
   const inpPos = '\\input{sec'.length;
   const inpRes = query(inpDoc, { pos: inpPos, file: 'main.tex' });
   assert.ok(inpRes && 'options' in inpRes);
   assert.equal(inpRes.to, inpPos);
   assert.equal(applyCompletion(inpDoc, inpRes.options.find(o => o.label === 'sections/intro.tex')!, inpRes.from, inpRes.to!).doc, '\\input{sections/intro.tex}');
+
+  const inpSpaceDoc = '\\input{sections/old chapter.tex}';
+  const inpSpacePos = '\\input{sec'.length;
+  const inpSpaceRes = query(inpSpaceDoc, { pos: inpSpacePos, file: 'main.tex' });
+  assert.ok(inpSpaceRes && 'options' in inpSpaceRes);
+  assert.equal(inpSpaceRes.to, inpSpacePos);
+  assert.equal(applyCompletion(inpSpaceDoc, inpSpaceRes.options.find(o => o.label === 'sections/intro.tex')!, inpSpaceRes.from, inpSpaceRes.to!).doc, '\\input{sections/intro.tex}');
+
+  // Pathological >1024-char unbroken suffix must NOT perform a partial 1024-char truncation.
+  const longSuffix = 'x'.repeat(1025);
+  const longCiteDoc = `\\cite{vas${longSuffix}}`;
+  const longCitePos = '\\cite{vas'.length;
+  const longCiteRes = query(longCiteDoc, { pos: longCitePos });
+  assert.ok(longCiteRes && 'options' in longCiteRes);
+  assert.equal(
+    applyCompletion(longCiteDoc, longCiteRes.options.find(o => o.label === 'vaswani2017')!, longCiteRes.from, longCiteRes.to!).doc,
+    `\\cite{vaswani2017${longSuffix}}`,
+    'does not leave a partial 1-char remnant by truncating at 1024 chars',
+  );
 
   const incDoc = '\\include{sections/method.tex}';
   const incPos = '\\include{sec'.length;
@@ -517,10 +544,11 @@ test('large-buffer scan strictly clamps slice offsets on a 1 MiB single line', (
 
   const endWin = liveScanWindow(state.doc, hugeLine.length);
   assert.equal(endWin.to - endWin.from, 64 * 1024, 'slice at end of 1 MiB single line is strictly clamped to 64 KiB');
-  assert.equal(endWin.coveredLines, null, 'partially sliced single line is not marked as completely covered');
+  assert.deepEqual(endWin.coveredLines, [2, Infinity], 'partially sliced line 1 is excluded while deleted lines past EOF remain covered');
 
   const midWin = liveScanWindow(state.doc, 512 * 1024);
   assert.equal(midWin.to - midWin.from, 128 * 1024, 'slice in middle of 1 MiB single line is strictly clamped to ±64 KiB');
+  assert.equal(midWin.coveredLines, null, 'partially sliced single line not reaching EOF covers no complete lines');
 
   const source = latexCompletionSource(() => null, () => 'big.tex');
   const started = performance.now();
@@ -544,15 +572,19 @@ test('large-buffer windowed scan removes deleted macros and labels inside the sc
 
   const totalLines = doc.split('\n').length;
   const nearDeletedLine = totalLines - 1;
+  const deletedAtEofLine1 = totalLines + 1;
+  const deletedAtEofLine2 = totalLines + 2;
   const largeContext: SourceCompletionContext = {
     bibliography: [],
     labels: [
       { label: 'sec:distant', file: 'sections/intro.tex', line: 2 },
       { label: 'sec:staleNear', file: 'sections/intro.tex', line: nearDeletedLine },
+      { label: 'sec:staleEof', file: 'sections/intro.tex', line: deletedAtEofLine2 },
     ],
     macros: [
       { name: '\\distantMacro', file: 'sections/intro.tex', line: 1 },
       { name: '\\staleMacro', args: 1, file: 'sections/intro.tex', line: nearDeletedLine },
+      { name: '\\staleEofMacro', args: 1, file: 'sections/intro.tex', line: deletedAtEofLine1 },
     ],
     figures: [],
     texFiles: [],
@@ -562,6 +594,7 @@ test('large-buffer windowed scan removes deleted macros and labels inside the sc
   assert.ok(cmdRes && 'options' in cmdRes);
   const cmdLabels = cmdRes.options.map(o => o.label);
   assert.ok(!cmdLabels.includes('\\staleMacro'), 'deleted macro inside scanned window is removed immediately');
+  assert.ok(!cmdLabels.includes('\\staleEofMacro'), 'deleted macro at shortened EOF is removed immediately');
   assert.ok(cmdLabels.includes('\\distantMacro'), 'distant valid macro outside scanned window is preserved');
 
   const refDoc = `${doc.slice(0, -3)}\\ref{`;
@@ -569,6 +602,7 @@ test('large-buffer windowed scan removes deleted macros and labels inside the sc
   assert.ok(refRes && 'options' in refRes);
   const refLabels = refRes.options.map(o => o.label);
   assert.ok(!refLabels.includes('sec:staleNear'), 'deleted label inside scanned window is removed immediately');
+  assert.ok(!refLabels.includes('sec:staleEof'), 'deleted label at shortened EOF is removed immediately');
   assert.ok(refLabels.includes('sec:distant'), 'distant valid label outside scanned window is preserved');
 });
 

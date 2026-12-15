@@ -397,7 +397,7 @@ export function liveScanWindow(doc: Text, pos: number): LiveScanWindow {
   const from = rawFrom - startLine.from <= LIVE_LINE_NUDGE ? startLine.from : rawFrom;
   const to = endLine.to - rawTo <= LIVE_LINE_NUDGE ? endLine.to : rawTo;
   const coveredStart = from === startLine.from ? startLine.number : startLine.number + 1;
-  const coveredEnd = to === endLine.to ? endLine.number : endLine.number - 1;
+  const coveredEnd = to === doc.length ? Infinity : (to === endLine.to ? endLine.number : endLine.number - 1);
   return {
     from,
     to,
@@ -477,8 +477,11 @@ function tokenEnd(lineSuffix: string, pos: number, pattern: RegExp, trim?: (raw:
 
 function suffixEnd(doc: Text, pos: number, pattern: RegExp, trim?: (raw: string) => string): number {
   const line = doc.lineAt(pos);
-  const lineSuffix = doc.sliceString(pos, Math.min(line.to, pos + MAX_TOKEN_SUFFIX));
-  return tokenEnd(lineSuffix, pos, pattern, trim);
+  const probeEnd = Math.min(line.to, pos + MAX_TOKEN_SUFFIX + 1);
+  const lineSuffix = doc.sliceString(pos, probeEnd);
+  const raw = pattern.exec(lineSuffix)?.[0] ?? '';
+  if (raw.length > MAX_TOKEN_SUFFIX) return pos;
+  return pos + (trim ? trim(raw) : raw).length;
 }
 
 function applyReplaceSuffix(pattern: RegExp, text?: string, trim?: (raw: string) => string) {
@@ -618,7 +621,7 @@ const TYPST_CITE_RE = /(?:^|[\s(\[{,;—–-])(@[A-Za-z0-9_.:-]*)$/;
 const TYPST_FUNC_RE = /(?:^|[\s(\[{,;])(#[A-Za-z0-9_-]*)$/;
 
 const KEY_SUFFIX_RE = /^[^\s,{}\]]*/;
-const PATH_SUFFIX_RE = /^[^{}\]\s]*/;
+const PATH_SUFFIX_RE = /^[^{}\]\r\n]*/;
 const ENV_SUFFIX_RE = /^[A-Za-z0-9*_-]*/;
 const CMD_SUFFIX_RE = /^[A-Za-z]*/;
 const TYPST_CITE_SUFFIX_RE = /^[A-Za-z0-9_.:-]*/;
@@ -711,7 +714,7 @@ function latexComplete(
       detail: fileExtensionTag(file),
       ...(apply ? { apply } : {}),
     }));
-    return { from, to: context.pos, options, validFor: /^[^{}\]\s]*$/ };
+    return { from, to: context.pos, options, validFor: /^[^{}\]\r\n]*$/ };
   }
 
   // 3b. \input{...} / \include{...} / \subfile{...}
@@ -733,7 +736,7 @@ function latexComplete(
         detail: 'TeX',
       };
     });
-    return { from, to: context.pos, options, validFor: /^[^{}\]\s]*$/ };
+    return { from, to: context.pos, options, validFor: /^[^{}\]\r\n]*$/ };
   }
 
   // 4. \begin{...} / \end{...}
