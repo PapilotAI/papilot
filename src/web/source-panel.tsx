@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type RefObject } from 'react';
 import { createPortal } from 'react-dom';
-import type { BuildProblem, ManuscriptBuild, ManuscriptProblems, SourceFile, SourcePlace, SourceSave, TaskSourceSave } from '../shared.ts';
+import type { BuildProblem, ManuscriptBuild, ManuscriptProblems, SourceCompletionContext, SourceFile, SourcePlace, SourceSave, TaskSourceSave } from '../shared.ts';
 import type { PdfHandle, PdfPassage, Rect, Target } from './pdf-view.tsx';
 import type { CurrentChange, ReviewChanges } from '../../engine/src/web/review-events.ts';
 import type { SourceCodeEditor } from './source-codemirror.ts';
@@ -159,6 +159,18 @@ export function useSourceEdit({ api, projectId, taskId, version, build, head, pd
     else setDraft(current => current && (liveAll || current.file === liveFile) ? current : null);
   }, [liveFile, liveAll]);
   const editor = useRef<SourceCodeEditor | null>(null), host = useRef<HTMLDivElement | null>(null);
+  const completions = useRef<SourceCompletionContext | null>(null);
+  const completionRequest = useRef(0);
+  const refreshCompletions = () => {
+    if (!projectId || isPlayground) return;
+    const owner = ++completionRequest.current, ownerScope = scope;
+    const route = `/projects/${encodeURIComponent(projectId)}/manuscript/completions${taskId ? `?taskId=${encodeURIComponent(taskId)}` : ''}`;
+    void api<SourceCompletionContext>(route).then(data => {
+      if (completionRequest.current !== owner || currentScope.current !== ownerScope) return;
+      completions.current = data;
+      editor.current?.setCompletions(data);
+    }, () => undefined);
+  };
   // The file version the editor holds, the scope it belongs to, and what to show once it does.
   const shown = useRef<SourceFile | null>(null), shownScope = useRef(scope), pending = useRef<Reveal | null>(null);
   const request = useRef(0), saving = useRef(false), shownBuild = useRef(build); shownBuild.current = build;
@@ -186,8 +198,15 @@ export function useSourceEdit({ api, projectId, taskId, version, build, head, pd
   };
   useEffect(() => {
     setEdit(null); setDirty(false); setDraft(null); followed.current = ''; request.current++;
+    completions.current = null; completionRequest.current++;
+    editor.current?.setCompletions(null);
     return () => { actions.current.flushDraft(); };
   }, [scope]);
+  const editOpen = Boolean(edit);
+  useEffect(() => {
+    if (!editOpen) return;
+    refreshCompletions();
+  }, [editOpen, scope, build?.workingTree, head, version]);
   // Flush any pending unsaved draft before page hide or reload, even within the
   // typing debounce window.
   useEffect(() => {
@@ -234,6 +253,7 @@ export function useSourceEdit({ api, projectId, taskId, version, build, head, pd
         onCursor: line => actions.current.line(line), onChangeBar: line => actions.current.line(line),
         onDecide: (changes, action) => reviewing.current?.decide(changes, action),
       });
+      editor.current.setCompletions(completions.current);
       actions.current.sync();
     });
   }).current;
@@ -540,6 +560,7 @@ export function useSourceEdit({ api, projectId, taskId, version, build, head, pd
       // Trigger an immediate manuscript refresh so saves made from a task or
       // pop-out window track compilation without waiting for SSE.
       if (compile && here) window.dispatchEvent(new Event('papilot:manuscript'));
+      if (here) refreshCompletions();
     } catch (error) { update(value => ({ ...value, saving: false, ...(request.current === owner && currentScope.current === scope ? { error: message(error) } : {}) })); }
     finally { saving.current = false; }
   }

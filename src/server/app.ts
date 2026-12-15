@@ -35,6 +35,7 @@ import { type Manuscripts, gitAbortMerge, gitCommit, gitDiff, gitDiscard, gitFin
 import { gitHistory, gitVersion, gitVersionDiff, gitRestoreVersion, versionHash } from './git-history.ts';
 import { ServerInputHistory } from './input-history.ts';
 import { locateSource, placeCompiledSource, placeSource, readFile, saveSource } from './manuscript-source.ts';
+import { sourceCompletions } from './manuscript-completions.ts';
 import { compileTypstPreview } from './typst-preview.ts';
 import { captureAnchor, resolveAnchors, isSourceAnchor } from './manuscript-anchors.ts';
 import { gitOverview } from './git-overview.ts';
@@ -2044,6 +2045,17 @@ export async function buildApp(options: AppOptions) {
   app.get<{ Params: { id: string }; Querystring: { key?: string; file?: string; start?: string; end?: string; near?: string } }>('/api/projects/:id/manuscript/source/place', project(), request => {
     const project = store.project(request.params.id), q = request.query;
     return placeSource(manuscripts, project.id, String(q.key || ''), q.file, q.start, q.end, q.near);
+  });
+  app.get<{ Params: { id: string }; Querystring: { taskId?: string } }>('/api/projects/:id/manuscript/completions', project(), async request => {
+    const current = store.project(request.params.id);
+    let root = current.path;
+    const taskId = request.query.taskId;
+    if (taskId) {
+      const found = store.task(taskId);
+      if (found.projectId !== current.id) throw Object.assign(new Error('Invalid task ID.'), { statusCode: 403 });
+      if (found.worktree && fs.existsSync(found.worktree)) root = found.worktree;
+    }
+    return sourceCompletions(root);
   });
   // Notes are not automatically included in prompts. Explicit annotation-management
   // requests can also use the task-scoped paper tools to access manuscript notes.
