@@ -1666,4 +1666,25 @@ it("keeps merged clipped appearances bounded, distinguishes clip height, preserv
   );
   expect(adjacentClipped.page(0).lines.map((l) => l.text)).toEqual(["ii"]);
   expect(adjacentClipped.page(0).search("i")).toHaveLength(2);
+
+  // Round 20 #1: complementary clips of a simulated-bold twin reassemble before
+  // merging with the unclipped copy so the word is never duplicated.
+  const splitBoldPlain = pdf(
+      "BT /F 9 Tf 31 200 Td (input) Tj ET\nBT /F 9 Tf 30 200 Td (input) Tj ET",
+    ),
+    splitBoldClipped = pdf(
+      "BT /F 9 Tf 31 200 Td (input) Tj ET\n" +
+        "q 0 0 31.8 300 re W n BT /F 9 Tf 30 200 Td (input) Tj ET Q\n" +
+        "q 31.8 0 268.2 300 re W n BT /F 9 Tf 30 200 Td (input) Tj ET Q",
+    );
+  expect(splitBoldClipped.page(0).lines.map((l) => l.text)).toEqual(["input"]);
+  expect(splitBoldClipped.page(0).search("input")).toHaveLength(1);
+  expect(
+    changesOf(build(splitBoldPlain), build(splitBoldClipped), []).filter(
+      (c) => c.effect.kind !== "visual",
+    ),
+  ).toEqual([]);
+  expect(
+    changesOf(build(splitBoldClipped), build(splitBoldClipped), []),
+  ).toEqual([]);
 });

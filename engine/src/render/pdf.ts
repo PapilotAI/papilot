@@ -363,11 +363,12 @@ function extract(
     object: PageObject;
     rect: Rect;
     clipped: boolean;
+    recovered: boolean;
     run: Glyph[];
     shapes: (GlyphShape | null)[];
     appearances: (string | null)[];
   }
-  const prepared: PreparedRun[] = [];
+  const rawPrepared: PreparedRun[] = [];
   for (const object of objects) {
     if (object.type !== TEXT || suppressedOverprints.has(object.id)) continue;
     const { id, rect, matrix: m } = object;
@@ -424,162 +425,164 @@ function extract(
           : s.appearance
         : null,
     );
-    const cur: PreparedRun = {
+    rawPrepared.push({
       object,
       rect: [...rect],
       clipped: object.clipped,
+      recovered: recovered.has(id),
       run,
       shapes,
       appearances,
-    };
-    // Merge overlapping clipped/duplicate runs at the glyph-slot level before
-    // line assembly so complementary splits, partial clipped overprints, and
-    // spaces stay in reading order without duplicating text or growing
-    // appearance strings exponentially.
-    const [curFirst, curLast] = visibleSpan(cur.run, cur.shapes, cur.clipped);
-    let mergedInto = false;
-    for (let pi = prepared.length - 1; pi >= 0; pi--) {
-      const prev = prepared[pi];
-      if (
-        (!cur.clipped && !prev.clipped && !recovered.has(cur.object.id)) ||
-        !intersects(cur.rect, prev.rect)
-      )
-        continue;
-      const matches = new Int32Array(cur.run.length).fill(-1);
-      let matchedVisible = false;
-      // When both runs carry the exact same character sequence, pair slots
-      // 1-to-1 atomically if they share the exact same origin (complementary
-      // clip splits) OR their visible ink boxes overlap by at least half and
-      // their origin offset is within simulated-bold range (so disjoint
-      // clipped glyphs like adjacent `i`s never merge).
-      const c0 = cur.run[0],
-        p0 = prev.run[0],
-        dx0 = c0 && p0 ? Math.abs(c0.origin[0] - p0.origin[0]) : Infinity,
-        dy0 = c0 && p0 ? Math.abs(c0.origin[1] - p0.origin[1]) : Infinity,
-        tol0 = c0 && p0 ? Math.max(0.55, Math.min(p0.size, c0.size) * 0.2) : 0,
-        sameOrigin = dx0 <= 0.01 && dy0 <= 0.01;
-      let visOverlap = sameOrigin;
-      if (!visOverlap && dx0 <= tol0 && dy0 <= tol0) {
-        const curVis = visibleRect(cur.run, cur.shapes),
-          prevVis = visibleRect(prev.run, prev.shapes);
-        if (curVis && prevVis) {
-          const hit = intersect(curVis, prevVis),
-            curArea = (curVis[2] - curVis[0]) * (curVis[3] - curVis[1]),
-            prevArea = (prevVis[2] - prevVis[0]) * (prevVis[3] - prevVis[1]),
-            hitArea =
-              hit[2] > hit[0] && hit[3] > hit[1]
-                ? (hit[2] - hit[0]) * (hit[3] - hit[1])
-                : 0;
-          visOverlap = hitArea >= Math.min(curArea, prevArea) * 0.5;
+    });
+  }
+  // Merge overlapping clipped/duplicate runs at the glyph-slot level before
+  // line assembly in two passes: first reassemble exact same-origin splits
+  // (e.g. complementary clips), then merge displaced overprints whose visible
+  // ink overlaps by at least half.
+  const mergeRuns = (items: PreparedRun[], sameOriginOnly: boolean) => {
+    const out: PreparedRun[] = [];
+    for (const cur of items) {
+      const [curFirst, curLast] = visibleSpan(cur.run, cur.shapes, cur.clipped);
+      let mergedInto = false;
+      for (let pi = out.length - 1; pi >= 0; pi--) {
+        const prev = out[pi];
+        if (
+          (!cur.clipped && !prev.clipped && !cur.recovered) ||
+          !intersects(cur.rect, prev.rect)
+        )
+          continue;
+        const matches = new Int32Array(cur.run.length).fill(-1);
+        let matchedVisible = false;
+        const c0 = cur.run[0],
+          p0 = prev.run[0],
+          dx0 = c0 && p0 ? Math.abs(c0.origin[0] - p0.origin[0]) : Infinity,
+          dy0 = c0 && p0 ? Math.abs(c0.origin[1] - p0.origin[1]) : Infinity,
+          tol0 = c0 && p0 ? Math.max(0.55, Math.min(p0.size, c0.size) * 0.2) : 0,
+          sameOrigin = dx0 <= 0.01 && dy0 <= 0.01;
+        let visOverlap = sameOrigin;
+        if (!visOverlap && !sameOriginOnly && dx0 <= tol0 && dy0 <= tol0) {
+          const curVis = visibleRect(cur.run, cur.shapes),
+            prevVis = visibleRect(prev.run, prev.shapes);
+          if (curVis && prevVis) {
+            const hit = intersect(curVis, prevVis),
+              curArea = (curVis[2] - curVis[0]) * (curVis[3] - curVis[1]),
+              prevArea = (prevVis[2] - prevVis[0]) * (prevVis[3] - prevVis[1]),
+              hitArea =
+                hit[2] > hit[0] && hit[3] > hit[1]
+                  ? (hit[2] - hit[0]) * (hit[3] - hit[1])
+                  : 0;
+            visOverlap = hitArea >= Math.min(curArea, prevArea) * 0.5;
+          }
         }
-      }
-      if (
-        cur.run.length === prev.run.length &&
-        visOverlap &&
-        cur.run.every((c, j) => c.text === prev.run[j].text)
-      ) {
-        for (let j = curFirst; j <= curLast; j++) {
-          if (!cur.shapes[j]) continue;
-          matches[j] = j;
-          if (cur.run[j].text.trim()) matchedVisible = true;
-        }
-      } else {
-        const used = new Set<number>();
-        let baseDx: number | undefined,
-          baseDy: number | undefined;
-        for (let j = curFirst; j <= curLast; j++) {
-          if (!cur.shapes[j]) continue;
-          const c = cur.run[j];
-          for (let k = 0; k < prev.run.length; k++) {
-            if (used.has(k)) continue;
-            const p = prev.run[k],
-              dx = c.origin[0] - p.origin[0],
-              dy = c.origin[1] - p.origin[1],
-              odx = Math.abs(dx),
-              ody = Math.abs(dy),
-              tol = Math.max(0.55, Math.min(p.size, c.size) * 0.1),
-              minW = Math.min(p.rect[2] - p.rect[0], c.rect[2] - c.rect[0]),
-              minH = Math.min(p.rect[3] - p.rect[1], c.rect[3] - c.rect[1]),
-              within =
-                baseDx !== undefined && baseDy !== undefined
-                  ? Math.abs(dx - baseDx) < 0.05 && Math.abs(dy - baseDy) < 0.05
-                  : odx <= tol &&
-                    ody <= tol &&
-                    (odx <= 0.01 || odx < minW * 0.5) &&
-                    (ody <= 0.01 || ody < minH * 0.5);
-            if (p.text === c.text && within) {
-              matches[j] = k;
-              used.add(k);
-              if (baseDx === undefined) {
-                baseDx = dx;
-                baseDy = dy;
+        if (
+          cur.run.length === prev.run.length &&
+          visOverlap &&
+          cur.run.every((c, j) => c.text === prev.run[j].text)
+        ) {
+          for (let j = curFirst; j <= curLast; j++) {
+            if (!cur.shapes[j]) continue;
+            matches[j] = j;
+            if (cur.run[j].text.trim()) matchedVisible = true;
+          }
+        } else {
+          const used = new Set<number>();
+          let baseDx: number | undefined,
+            baseDy: number | undefined;
+          for (let j = curFirst; j <= curLast; j++) {
+            if (!cur.shapes[j]) continue;
+            const c = cur.run[j];
+            for (let k = 0; k < prev.run.length; k++) {
+              if (used.has(k)) continue;
+              const p = prev.run[k],
+                dx = c.origin[0] - p.origin[0],
+                dy = c.origin[1] - p.origin[1],
+                odx = Math.abs(dx),
+                ody = Math.abs(dy),
+                tol = Math.max(0.55, Math.min(p.size, c.size) * 0.1),
+                minW = Math.min(p.rect[2] - p.rect[0], c.rect[2] - c.rect[0]),
+                minH = Math.min(p.rect[3] - p.rect[1], c.rect[3] - c.rect[1]),
+                within = sameOriginOnly
+                  ? odx <= 0.01 && ody <= 0.01
+                  : baseDx !== undefined && baseDy !== undefined
+                    ? Math.abs(dx - baseDx) < 0.05 && Math.abs(dy - baseDy) < 0.05
+                    : odx <= tol &&
+                      ody <= tol &&
+                      (odx <= 0.01 || odx < minW * 0.5) &&
+                      (ody <= 0.01 || ody < minH * 0.5);
+              if (p.text === c.text && within) {
+                matches[j] = k;
+                used.add(k);
+                if (baseDx === undefined) {
+                  baseDx = dx;
+                  baseDy = dy;
+                }
+                if (c.text.trim()) matchedVisible = true;
+                break;
               }
-              if (c.text.trim()) matchedVisible = true;
-              break;
             }
           }
         }
-      }
-      if (!matchedVisible) continue;
-      // Merge matched slots in place first.
-      let lastMatched = -1;
-      for (let j = curFirst; j <= curLast; j++) {
-        const k = matches[j],
-          shape = cur.shapes[j],
-          app = cur.appearances[j];
-        if (k < 0 || !shape || app === null) continue;
-        lastMatched = k;
-        const prevShape = prev.shapes[k],
-          prevApp = prev.appearances[k],
-          c = cur.run[j],
-          p = prev.run[k];
-        if (!prevShape || prevApp === null) {
-          prev.shapes[k] = shape;
-          prev.appearances[k] = app;
-        } else {
-          const dx = Math.round((c.origin[0] - p.origin[0]) * 100 + 1e-3) / 100,
-            dy = Math.round((c.origin[1] - p.origin[1]) * 100 + 1e-3) / 100;
-          prev.run[k] = {
-            ...p,
-            rect: union(p.rect, c.rect),
-            ink: union(p.ink, c.ink),
-          };
-          prev.shapes[k] = {
-            appearance: prevShape.appearance,
-            bbox:
-              prevShape.bbox && shape.bbox
-                ? union(prevShape.bbox, shape.bbox)
-                : (prevShape.bbox ?? shape.bbox),
-          };
-          prev.appearances[k] = combineAppearance(prevApp, app, dx, dy);
-        }
-      }
-      // Insert any unmatched visible slots in reading order relative to their
-      // neighboring matched slots.
-      let inserted = 0;
-      for (let j = curFirst; j <= curLast; j++) {
-        if (matches[j] >= 0 || !cur.shapes[j]) continue;
-        let nextMatch = -1;
-        for (let j2 = j + 1; j2 <= curLast; j2++) {
-          if (matches[j2] >= 0) {
-            nextMatch = matches[j2];
-            break;
+        if (!matchedVisible) continue;
+        let lastMatched = -1;
+        for (let j = curFirst; j <= curLast; j++) {
+          const k = matches[j],
+            shape = cur.shapes[j],
+            app = cur.appearances[j];
+          if (k < 0 || !shape || app === null) continue;
+          lastMatched = k;
+          const prevShape = prev.shapes[k],
+            prevApp = prev.appearances[k],
+            c = cur.run[j],
+            p = prev.run[k];
+          if (!prevShape || prevApp === null) {
+            prev.shapes[k] = shape;
+            prev.appearances[k] = app;
+          } else {
+            const dx = Math.round((c.origin[0] - p.origin[0]) * 100 + 1e-3) / 100,
+              dy = Math.round((c.origin[1] - p.origin[1]) * 100 + 1e-3) / 100;
+            prev.run[k] = {
+              ...p,
+              rect: union(p.rect, c.rect),
+              ink: union(p.ink, c.ink),
+            };
+            prev.shapes[k] = {
+              appearance: prevShape.appearance,
+              bbox:
+                prevShape.bbox && shape.bbox
+                  ? union(prevShape.bbox, shape.bbox)
+                  : (prevShape.bbox ?? shape.bbox),
+            };
+            prev.appearances[k] = combineAppearance(prevApp, app, dx, dy);
           }
         }
-        const at =
-          nextMatch >= 0 ? nextMatch + inserted : lastMatched + 1 + inserted;
-        prev.run.splice(at, 0, cur.run[j]);
-        prev.shapes.splice(at, 0, cur.shapes[j]);
-        prev.appearances.splice(at, 0, cur.appearances[j]);
-        inserted++;
+        let inserted = 0;
+        for (let j = curFirst; j <= curLast; j++) {
+          if (matches[j] >= 0 || !cur.shapes[j]) continue;
+          let nextMatch = -1;
+          for (let j2 = j + 1; j2 <= curLast; j2++) {
+            if (matches[j2] >= 0) {
+              nextMatch = matches[j2];
+              break;
+            }
+          }
+          const at =
+            nextMatch >= 0 ? nextMatch + inserted : lastMatched + 1 + inserted;
+          prev.run.splice(at, 0, cur.run[j]);
+          prev.shapes.splice(at, 0, cur.shapes[j]);
+          prev.appearances.splice(at, 0, cur.appearances[j]);
+          inserted++;
+        }
+        prev.rect = union(prev.rect, cur.rect);
+        if (!cur.clipped) prev.clipped = false;
+        if (cur.recovered) prev.recovered = true;
+        mergedInto = true;
+        break;
       }
-      prev.rect = union(prev.rect, cur.rect);
-      if (!cur.clipped) prev.clipped = false;
-      mergedInto = true;
-      break;
+      if (!mergedInto) out.push(cur);
     }
-    if (!mergedInto) prepared.push(cur);
-  }
+    return out;
+  };
+  const prepared = mergeRuns(mergeRuns(rawPrepared, true), false);
   let previous: Glyph | undefined;
   for (const item of prepared) {
     const { object, run, shapes, appearances, clipped } = item;
