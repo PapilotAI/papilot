@@ -432,7 +432,7 @@ export function ReviewNotes({ doc, task, onComment, railSlot, railController, re
   }, [doc, layers, store, onComment]);
   const jumped = useRef<unknown>(null);
   useEffect(() => {
-    const focus = draft.reveal; if (!focus || !doc || jumped.current === focus) return;
+    const focus = draft.reveal; if (!focus || focus.note.chat || !doc || jumped.current === focus) return;
     const layer = layers.find(layer => layer.key === focus.note.strip);
     if (layer) {
       const target = layer.element.querySelector<HTMLElement>(`[data-note-id="${CSS.escape(focus.note.id)}"]`) ?? layer.strip;

@@ -28,7 +28,17 @@ export function ChatFind({
       : t('No matches')
     : '';
   return (
-    <search className="pdf-find chat-find" aria-label={t('Find in chat')}>
+    <search
+      className="pdf-find chat-find"
+      aria-label={t('Find in chat')}
+      onKeyDown={event => {
+        if (event.key === 'Escape' && !event.nativeEvent.isComposing && event.keyCode !== 229) {
+          event.preventDefault();
+          event.stopPropagation();
+          onClose();
+        }
+      }}
+    >
       <Icon name="search" size={15}/>
       <input
         ref={inputRef}
@@ -39,13 +49,9 @@ export function ChatFind({
         value={query}
         onChange={event => onQuery(event.target.value)}
         onKeyDown={event => {
-          if (event.key === 'Enter') {
+          if (event.key === 'Enter' && !event.nativeEvent.isComposing && event.keyCode !== 229) {
             event.preventDefault();
             onNext(event.shiftKey);
-          } else if (event.key === 'Escape') {
-            event.preventDefault();
-            event.stopPropagation();
-            onClose();
           }
         }}
       />

@@ -25,6 +25,13 @@ export function reviewCommentMark(card: ReviewMark | null, detail: ReviewComment
   } : { ...base, whole: true, stop: detail.stop, quote: wholeQuote };
 }
 const sameChanges = (a: string[] | undefined, b: string[] | undefined) => Boolean(a && b && a.length === b.length && a.every(id => b.includes(id)));
+const sameChatSpan = (a: ChatPlace | undefined, b: ChatPlace | undefined) => Boolean(
+  a && b
+  && a.itemId === b.itemId
+  && a.startOffset !== undefined && b.startOffset !== undefined
+  && a.endOffset !== undefined && b.endOffset !== undefined
+  && a.startOffset === b.startOffset && a.endOffset === b.endOffset,
+);
 type Snapshot = { notes: ReviewNote[]; instructions: string; editing?: { id: string; sequence: number }; reveal?: { note: ReviewNote; sequence: number }; busy: boolean; canUndo: boolean; canRedo: boolean };
 // HTTP tailnet addresses are not secure contexts, but still provide random bytes.
 const uuid = () => crypto.randomUUID?.() || Array.from(crypto.getRandomValues(new Uint8Array(16)), byte => byte.toString(16).padStart(2, '0')).join('');
@@ -82,10 +89,12 @@ export class ReviewDraft {
     if (this.value.busy) return;
     // Comment is an entry point to this change's overall discussion. Repeated
     // clicks reopen that draft; distinct quotations can still have separate notes.
-    const existing = this.value.notes.find(note => note.round === mark.round && (mark.returned ? note.returned?.original === mark.returned.original && note.returned.createdAt === mark.returned.createdAt : mark.option
-      ? note.option?.note === mark.option.note && note.option.id === mark.option.id && note.option.kind === mark.option.kind
-      : mark.changes ? note.stop === mark.stop && sameChanges(note.changes, mark.changes)
-      : mark.whole && note.whole && note.stop === mark.stop));
+    const existing = this.value.notes.find(note => mark.chat
+      ? sameChatSpan(note.chat, mark.chat)
+      : note.round === mark.round && (mark.returned ? note.returned?.original === mark.returned.original && note.returned.createdAt === mark.returned.createdAt : mark.option
+        ? note.option?.note === mark.option.note && note.option.id === mark.option.id && note.option.kind === mark.option.kind
+        : mark.changes ? note.stop === mark.stop && sameChanges(note.changes, mark.changes)
+        : mark.whole && note.whole && note.stop === mark.stop));
     if (existing) { if (focus) this.focus(existing.id); return existing.id; }
     const note = { ...mark, id: uuid(), comment };
     this.history.push({ action: 'add', note, index: this.value.notes.length, time: Date.now() }); this.future = [];

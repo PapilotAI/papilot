@@ -809,6 +809,64 @@ test('review marking tools reject invalid kinds and quick-note labels without we
   } finally { await f.close(); }
 });
 
+test('chat annotation validation accepts valid spans and rejects invalid offsets or simultaneous paper+chat locations', async () => {
+  const f = await fixture();
+  try {
+    const validChat = { itemId: 'assistant-1', speaker: 'Codex', createdAt: 1000, startOffset: 4, endOffset: 18 };
+    const validChatNoOffsets = { itemId: 'user-1', speaker: 'You', createdAt: 500 };
+    const validPaper = { page: 0, rects: [[0.1, 0.2, 0.4, 0.25]], noImage: true };
+    const base = { where: 'Chat · Codex', quote: 'Theorem 2 proof', comment: 'Expand this step.' };
+
+    const invalid = [
+      // Zero-length offset range
+      { ...base, chat: { ...validChat, startOffset: 5, endOffset: 5 } },
+      // Reversed offset range
+      { ...base, chat: { ...validChat, startOffset: 12, endOffset: 4 } },
+      // Negative offset
+      { ...base, chat: { ...validChat, startOffset: -1, endOffset: 5 } },
+      // Only one bound provided
+      { ...base, chat: { itemId: 'a1', speaker: 'Codex', createdAt: 1000, startOffset: 0 } },
+      { ...base, chat: { itemId: 'a1', speaker: 'Codex', createdAt: 1000, endOffset: 10 } },
+      // Non-integer offset
+      { ...base, chat: { ...validChat, startOffset: 1.5, endOffset: 4 } },
+      // Simultaneous paper and chat locations
+      { ...base, paper: validPaper, chat: validChat },
+    ];
+    for (const note of invalid) {
+      const rejected = await f.local.inject({
+        method: 'POST',
+        url: '/api/tasks/thesis-task/messages',
+        headers: f.as,
+        payload: { requestKey: 'invalid-chat-note', text: '', notes: [note] },
+      });
+      assert.equal(rejected.statusCode, 400, JSON.stringify({ note, response: rejected.json() }));
+      assert.equal(rejected.json().error, 'Invalid note location.');
+    }
+    assert.equal(f.store.runs().length, 0);
+    assert.equal(f.store.items('thesis-task').length, 0);
+
+    const accepted = await f.local.inject({
+      method: 'POST',
+      url: '/api/tasks/thesis-task/messages',
+      headers: f.as,
+      payload: {
+        requestKey: 'valid-chat-notes',
+        text: '',
+        notes: [
+          { ...base, id: 'c1', chat: validChat },
+          { where: 'Chat · You', quote: 'Check Lemma 1', comment: 'Verify edge case.', id: 'c2', chat: validChatNoOffsets },
+        ],
+      },
+    });
+    assert.equal(accepted.statusCode, 200, accepted.body);
+    assert.deepEqual(f.store.items('thesis-task')[0].meta?.notes, [
+      { ...base, id: 'c1', chat: validChat },
+      { where: 'Chat · You', quote: 'Check Lemma 1', comment: 'Verify edge case.', id: 'c2', chat: validChatNoOffsets },
+    ]);
+    assert.match(accepted.json().prompt, /Chat excerpt: "Theorem 2 proof"/);
+  } finally { await f.close(); }
+});
+
 test('review notes retain their anchors and link only to their own task result', async () => {
   const f = await fixture();
   try {

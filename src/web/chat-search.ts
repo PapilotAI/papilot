@@ -28,16 +28,48 @@ export interface ChatSelection {
   range: Range;
 }
 
-/** Case-insensitive non-overlapping substring matches within `text`. */
+/** Case-insensitive non-overlapping substring matches within `text`, mapped
+ *  back to exact original UTF-16 code-unit indices even when `toLowerCase()`
+ *  expands characters (e.g. `İ` -> `i\u0307`). */
 export function findTextMatches(text: string, query: string): TextMatch[] {
   const needle = query.trim().toLowerCase();
   if (!needle || !text) return [];
   const haystack = text.toLowerCase();
   const matches: TextMatch[] = [];
-  let index = haystack.indexOf(needle, 0);
+  if (haystack.length === text.length) {
+    let index = haystack.indexOf(needle, 0);
+    while (index !== -1) {
+      matches.push({ start: index, end: index + needle.length });
+      index = haystack.indexOf(needle, index + needle.length);
+    }
+    return matches;
+  }
+
+  const startMap: number[] = [];
+  const endMap: number[] = [];
+  let lower = '';
+  for (let i = 0; i < text.length; ) {
+    const cp = text.codePointAt(i)!;
+    const step = cp > 0xffff ? 2 : 1;
+    const piece = text.slice(i, i + step).toLowerCase();
+    lower += piece;
+    for (let k = 0; k < piece.length; k++) {
+      startMap.push(i);
+      endMap.push(i + step);
+    }
+    i += step;
+  }
+  const searchSource = lower.length === haystack.length ? haystack : lower;
+  let index = searchSource.indexOf(needle, 0);
   while (index !== -1) {
-    matches.push({ start: index, end: index + needle.length });
-    index = haystack.indexOf(needle, index + needle.length);
+    const start = startMap[index];
+    const end = endMap[index + needle.length - 1];
+    if (start !== undefined && end !== undefined && end > start) {
+      matches.push({ start, end });
+    }
+    let next = index + needle.length;
+    while (next < searchSource.length && startMap[next] < end) next++;
+    index = searchSource.indexOf(needle, next);
   }
   return matches;
 }
@@ -222,7 +254,23 @@ export function revealDetailsForRange(range: Range): boolean {
   return opened;
 }
 
-/** Smoothly scrolls `scroller` so `range` sits comfortably in view. */
+function firstVisibleRect(range: Range): DOMRect {
+  const rects = range.getClientRects?.();
+  if (rects) {
+    for (let i = 0; i < rects.length; i++) {
+      const r = rects[i];
+      if (r.width > 0 || r.height > 0) return r;
+    }
+  }
+  return range.getBoundingClientRect();
+}
+
+function isScrollableOverflow(value: string): boolean {
+  return value === 'auto' || value === 'scroll' || value === 'overlay';
+}
+
+/** Smoothly scrolls any nested scroll containers (e.g. `<pre>`, tables, code
+ *  blocks) and then `scroller` so `range` sits comfortably in view. */
 export function scrollRangeIntoView(
   scroller: HTMLElement,
   range: Range,
@@ -230,13 +278,45 @@ export function scrollRangeIntoView(
 ): void {
   const view = viewOf(scroller);
   const reducedMotion = view.matchMedia?.('(prefers-reduced-motion: reduce)').matches ?? false;
-  const matchRect = range.getBoundingClientRect();
+
+  // Reveal across independently scrollable ancestors inside `scroller` first
+  // so outer scroll measurements use the updated visible coordinates.
+  let current = elementOf(range.startContainer) as HTMLElement | null;
+  while (current && current !== scroller && scroller.contains(current)) {
+    const style = view.getComputedStyle?.(current);
+    const canScrollY = Boolean(style && isScrollableOverflow(style.overflowY)) && current.scrollHeight > current.clientHeight + 1;
+    const canScrollX = Boolean(style && isScrollableOverflow(style.overflowX)) && current.scrollWidth > current.clientWidth + 1;
+    if (canScrollY || canScrollX) {
+      const rect = firstVisibleRect(range);
+      if (rect.height > 0 || rect.width > 0) {
+        const box = current.getBoundingClientRect();
+        const padY = Math.min(8, current.clientHeight / 4);
+        const padX = Math.min(8, current.clientWidth / 4);
+        if (canScrollY && (rect.top < box.top + padY || rect.bottom > box.bottom - padY)) {
+          const maxTop = Math.max(0, current.scrollHeight - current.clientHeight);
+          current.scrollTop = Math.max(0, Math.min(maxTop, current.scrollTop + (rect.top - box.top) - current.clientHeight / 3));
+        }
+        if (canScrollX && (rect.left < box.left + padX || rect.right > box.right - padX)) {
+          const maxLeft = Math.max(0, current.scrollWidth - current.clientWidth);
+          current.scrollLeft = Math.max(0, Math.min(maxLeft, current.scrollLeft + (rect.left - box.left) - current.clientWidth / 3));
+        }
+      }
+    }
+    current = current.parentElement;
+  }
+
+  const matchRect = firstVisibleRect(range);
   const scrollerRect = scroller.getBoundingClientRect();
   if (matchRect.height > 0 || matchRect.width > 0) {
     const targetTop = Math.max(0, scroller.scrollTop + (matchRect.top - scrollerRect.top) - scroller.clientHeight / 3);
+    const canScrollX = scroller.scrollWidth > scroller.clientWidth + 1;
+    const needsLeft = canScrollX && (matchRect.left < scrollerRect.left + 8 || matchRect.right > scrollerRect.right - 8);
+    const targetLeft = needsLeft
+      ? Math.max(0, Math.min(scroller.scrollWidth - scroller.clientWidth, scroller.scrollLeft + (matchRect.left - scrollerRect.left) - scroller.clientWidth / 3))
+      : scroller.scrollLeft;
     const behavior: ScrollBehavior =
       reducedMotion || Math.abs(targetTop - scroller.scrollTop) > scroller.clientHeight * 2 ? 'instant' : 'smooth';
-    scroller.scrollTo({ top: targetTop, behavior });
+    scroller.scrollTo({ top: targetTop, ...(needsLeft ? { left: targetLeft } : {}), behavior });
     return;
   }
   const el =
@@ -249,7 +329,27 @@ export function scrollRangeIntoView(
 
 function elementOf(node: Node | null): Element | null {
   if (!node) return null;
-  return node.nodeType === Node.ELEMENT_NODE ? (node as Element) : node.parentElement;
+  return node.nodeType === 1 ? (node as Element) : node.parentElement;
+}
+
+/** True iff `(endContainer, endOffset)` sits at the very start of `boundary`
+ *  with zero meaningful text (or image) between the start of `boundary` and the endpoint. */
+export function isAtBoundaryStart(boundary: Element, endContainer: Node, endOffset: number): boolean {
+  if (endOffset !== 0 || !boundary.contains(endContainer)) return false;
+  let current: Node | null = endContainer;
+  while (current && current !== boundary) {
+    let prev = current.previousSibling;
+    while (prev) {
+      if ((prev.textContent ?? '').trim().length > 0) return false;
+      if (prev.nodeType === 1) {
+        const el = prev as Element;
+        if (el.tagName === 'IMG' || Boolean(el.querySelector?.('img'))) return false;
+      }
+      prev = prev.previousSibling;
+    }
+    current = current.parentNode;
+  }
+  return current === boundary;
 }
 
 /** Reads the current text selection inside `thread` if it lies within a single
@@ -266,10 +366,11 @@ export function readMessageSelection(thread: HTMLElement): ChatSelection | null 
 
   const startArticle = startEl.closest<HTMLElement>('.message[data-item-id]');
   const rawEndArticle = endEl.closest<HTMLElement>('.message[data-item-id]');
-  // Triple-clicking the final line of a message can land endContainer at offset 0 of the next sibling.
+  // Triple-clicking the final line of a message can land endContainer at offset 0 of the next sibling,
+  // but only accept that boundary when zero meaningful content precedes the endpoint in that sibling.
   const endArticle = rawEndArticle === startArticle
     ? rawEndArticle
-    : rawRange.endOffset === 0 && startArticle?.nextElementSibling?.contains(rawRange.endContainer)
+    : startArticle?.nextElementSibling && isAtBoundaryStart(startArticle.nextElementSibling, rawRange.endContainer, rawRange.endOffset)
       ? startArticle
       : rawEndArticle;
   if (!startArticle || startArticle !== endArticle) return null;

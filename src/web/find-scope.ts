@@ -1,6 +1,7 @@
 import { isNode } from './owner-window.ts';
 
 const FIND_REGION_SELECTOR = '.activity-panel, .pdf-view, .review-viewport, .source-panel, .cm-editor';
+const EDITABLE_SELECTOR = 'input, textarea, select, [contenteditable]:not([contenteditable="false"]), [role="textbox"], [role="combobox"], [role="searchbox"]';
 
 const trackedDocuments = new WeakSet<Document>();
 const lastRegionByDoc = new WeakMap<Document, Element>();
@@ -10,6 +11,17 @@ function asElement(target: EventTarget | null | undefined): Element | null {
   if (target.nodeType === 1) return target as Element;
   if (target.nodeType === 3) return target.parentElement;
   return null;
+}
+
+function isNeutralFocus(target: EventTarget | null | undefined, doc: Document): boolean {
+  if (!target || target === doc || target === doc.defaultView) return true;
+  const element = asElement(target);
+  return !element || element === doc.body || element === doc.documentElement;
+}
+
+function isEditableOutside(target: EventTarget | null | undefined, root: HTMLElement): boolean {
+  const element = asElement(target);
+  return Boolean(element && !root.contains(element) && element.closest(EDITABLE_SELECTOR));
 }
 
 function topmostOpenDialog(doc: Document): HTMLDialogElement | null {
@@ -42,6 +54,7 @@ export function trackFindScope(doc: Document | null | undefined): void {
   const remember = (event: Event) => {
     const region = findRegionFor(event.target, doc);
     if (region) lastRegionByDoc.set(doc, region);
+    else lastRegionByDoc.delete(doc);
   };
   doc.addEventListener('pointerdown', remember, true);
   doc.addEventListener('focusin', remember, true);
@@ -54,15 +67,17 @@ export function markFindRegion(region: Element | null | undefined): void {
   if (isRegionUsable(region, region.ownerDocument)) lastRegionByDoc.set(region.ownerDocument, region);
 }
 
-/** Resolves which findable panel currently owns Cmd/Ctrl+F in `doc`. */
+/** Resolves which findable panel currently owns Cmd/Ctrl+F in `doc`.
+ *  Falls back to the remembered region strictly when document focus is neutral
+ *  (`body`, `documentElement`, or `null`). */
 export function resolveFindRegion(doc: Document, target: EventTarget | null | undefined): Element | null {
   trackFindScope(doc);
   const direct = findRegionFor(target, doc);
   if (direct) return direct;
+  if (!isNeutralFocus(target, doc)) return null;
   const active = doc.activeElement;
-  if (active && active !== doc.body && active !== doc.documentElement) {
-    const focused = findRegionFor(active, doc);
-    if (focused) return focused;
+  if (!isNeutralFocus(active, doc)) {
+    return findRegionFor(active, doc);
   }
   const remembered = lastRegionByDoc.get(doc) ?? null;
   return isRegionUsable(remembered, doc) ? remembered : null;
@@ -79,8 +94,9 @@ export function chatOwnsFind(panel: HTMLElement | null, event: KeyboardEvent): b
   if (!isRegionUsable(panel, doc)) return false;
   const resolved = resolveFindRegion(doc, event.target);
   if (resolved) return resolved === panel;
+  if (!isNeutralFocus(event.target, doc) || !isNeutralFocus(doc.activeElement, doc)) return false;
   // In a popped-out chat window or chat-only view (no visible PDF/Review/Source),
-  // a single visible Chat panel owns Cmd/Ctrl+F by default.
+  // a single visible Chat panel owns Cmd/Ctrl+F by default when focus is neutral.
   const openDialog = topmostOpenDialog(doc);
   const scope: ParentNode = openDialog ?? doc;
   const others = Array.from(scope.querySelectorAll('.pdf-view, .review-viewport, .source-panel, .cm-editor'))
@@ -96,7 +112,7 @@ export function pdfOwnsFind(root: HTMLElement | null, event: KeyboardEvent): boo
   const doc = root.ownerDocument;
   if (!isRegionUsable(root, doc)) return false;
   const resolved = resolveFindRegion(doc, event.target);
-  if (!resolved) return true;
-  if (resolved === root || root.contains(resolved)) return true;
-  return false;
+  if (resolved) return resolved === root || root.contains(resolved);
+  if (isEditableOutside(event.target, root)) return false;
+  return true;
 }

@@ -318,7 +318,7 @@ export function ReviewFrame({ task, changesOf, tools, lead, completion, onCommen
   /** The changes the viewer reviews, and their decisions, whenever they change. */
   onChanges?: (changes: ReviewChanges) => void }) {
   const draft = useReviewDraft(task?.id || '');
-  const quoteFocus = draft.reveal;
+  const quoteFocus = draft.reveal && !draft.reveal.note.chat ? draft.reveal : undefined;
   const shortcuts = useShortcuts();
   const expandedEffects = useIndirectChanges();
   useEffect(loadIndirectChanges, []);

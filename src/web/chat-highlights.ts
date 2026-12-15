@@ -48,19 +48,22 @@ function syncHighlight(view: Window, name: ChatHighlightName): void {
   const HighlightClass = win.Highlight;
   if (!highlights || typeof HighlightClass !== 'function') return;
   const byOwner = registryByWindow.get(view)?.get(name);
-  const all: Range[] = [];
+  const entry = new HighlightClass();
+  let count = 0;
   if (byOwner) {
     for (const ranges of byOwner.values()) {
       for (const range of ranges) {
-        if (range.startContainer.isConnected && range.endContainer.isConnected) all.push(range);
+        if (range.startContainer.isConnected && range.endContainer.isConnected) {
+          entry.add(range);
+          count++;
+        }
       }
     }
   }
-  if (!all.length) {
+  if (!count) {
     highlights.delete(name);
     return;
   }
-  const entry = new HighlightClass(...all);
   entry.priority = PRIORITIES[name];
   highlights.set(name, entry);
 }

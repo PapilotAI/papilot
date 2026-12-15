@@ -38,9 +38,15 @@ const snapshot = {
 };
 const git = { remote: true, branch: 'main', upstream: 'origin/main', ahead: 0, behind: 0, head: { hash: 'abc1234', subject: 'Draft', date: 1 }, files: [] };
 
+const tallPreLines = [
+  'Compiled main.tex cleanly with spectral-radius diagnostic verified.',
+  ...Array.from({ length: 58 }, (_, i) => `Build output line ${i + 2}: processing section ${i + 2} diagnostics.`),
+  'Final diagnostic line 60: deep-pre-sentinel-token confirmed at bottom of log.',
+].join('\n');
+
 const makeItems = () => [
   { id: 'u1', taskId: task.id, type: 'user', text: 'Please tighten the convergence proof in Section 2 and keep Assumption 1 explicit.', createdAt: 1000 },
-  { id: 't1', taskId: task.id, type: 'command', text: 'latexmk -pdf main.tex', detail: 'Compiled main.tex cleanly with spectral-radius diagnostic verified.', status: 'completed', createdAt: 1500 },
+  { id: 't1', taskId: task.id, type: 'command', text: 'latexmk -pdf main.tex', detail: tallPreLines, status: 'completed', createdAt: 1500 },
   { id: 't2', taskId: task.id, type: 'tool', text: 'Read proofs.tex', detail: 'Verified Lemma 4 constants.', status: 'completed', createdAt: 1600 },
   { id: 'a1', taskId: task.id, type: 'assistant', text: 'I revised **Theorem 2** using the `Lyapunov` bound and made **Assumption 1** explicit.\n\nWe also verified that **Theorem 2** holds under non-convex stepsizes with a tighter leading constant.', createdAt: 2000 },
   ...Array.from({ length: 12 }, (_, i) => ({
@@ -53,12 +59,12 @@ const makeItems = () => [
   { id: 'a2', taskId: task.id, type: 'assistant', text: 'Final check: **Theorem 2** and the appendix notation now match Section 2.', createdAt: 5000 },
 ];
 
-async function setupRoutes(page, items, messages) {
+async function setupRoutes(page, items, messages, customSnapshot = snapshot) {
   await page.route('**/api/**', async route => {
     const url = new URL(route.request().url()), json = data => route.fulfill({ json: data });
-    if (url.pathname === '/api/updates') return json({ currentVersion: snapshot.version, latestVersion: null, phase: 'idle', checkedAt: 1, error: null, canUpdate: true });
+    if (url.pathname === '/api/updates') return json({ currentVersion: customSnapshot.version, latestVersion: null, phase: 'idle', checkedAt: 1, error: null, canUpdate: true });
     if (url.pathname === '/api/runtime/requirements') return json(readyRequirements);
-    if (url.pathname === '/api/state') return json(snapshot);
+    if (url.pathname === '/api/state') return json(customSnapshot);
     if (url.pathname === '/api/note-alternatives') return json({ noteAlternatives: true, noteAlternativeRange: 'few' });
     if (url.pathname === '/api/indirect-changes') return json({ indirectChanges: false });
     if (url.pathname === '/api/quick-notes') return json({ quickNotes: null });
@@ -190,12 +196,37 @@ try {
   const selectedLen = await chatFindInput.evaluate(el => el.selectionEnd - el.selectionStart);
   assert.equal(selectedLen, 'Theorem 2'.length);
 
-  // 1e. Searching inside collapsed <details class="tool-group"> auto-expands it.
+  // 1e. Searching inside collapsed <details class="tool-group"> auto-expands it,
+  // and searching a deep match inside a tall scrollable <pre> scrolls the <pre> into view.
   const toolGroup = chatPanel.locator('details.tool-group').first();
   assert.equal(await toolGroup.evaluate(el => el.open), false);
-  await chatFindInput.fill('spectral-radius');
+  await chatFindInput.fill('deep-pre-sentinel-token');
   await expect(chatPanel.locator('.chat-find .pdf-find-count')).toHaveText('1 of 1');
   assert.equal(await toolGroup.evaluate(el => el.open), true, 'collapsed tool-group should open when matched');
+  await expect.poll(async () => page.evaluate(() => {
+    const pre = document.querySelector('.tool-item pre');
+    const scroller = document.querySelector('.messages');
+    const current = CSS.highlights?.get('chat-search-current');
+    const range = current ? Array.from(current)[0] : null;
+    if (!pre || !scroller || !range) return null;
+    const preRect = pre.getBoundingClientRect();
+    const scrollerRect = scroller.getBoundingClientRect();
+    const matchRect = range.getBoundingClientRect();
+    return {
+      preScrollTop: pre.scrollTop,
+      preOverflow: pre.scrollHeight > pre.clientHeight,
+      visibleInPre: matchRect.top >= preRect.top - 2 && matchRect.bottom <= preRect.bottom + 2,
+      visibleInScroller: matchRect.top >= scrollerRect.top - 2 && matchRect.bottom <= scrollerRect.bottom + 2,
+      visibleInViewport: matchRect.top >= 0 && matchRect.bottom <= window.innerHeight,
+    };
+  })).toMatchObject({
+    preOverflow: true,
+    visibleInPre: true,
+    visibleInScroller: true,
+    visibleInViewport: true,
+  });
+  const preScrollTop = await page.locator('.tool-item pre').first().evaluate(el => el.scrollTop);
+  assert.ok(preScrollTop > 0, `expected <pre> scrollTop > 0, got ${preScrollTop}`);
 
   // 1f. No-match state disables Prev/Next.
   await chatFindInput.fill('nonexistent-xyz-term');
@@ -203,8 +234,15 @@ try {
   await expect(chatPanel.getByRole('button', { name: 'Next match' })).toBeDisabled();
   await expect(chatPanel.getByRole('button', { name: 'Previous match' })).toBeDisabled();
 
-  // 1g. Escape closes search, clears highlights, and restores focus to composer.
-  await chatFindInput.press('Escape');
+  // 1g. Escape closes search even when focus is on Next/Previous button (not <input>),
+  // clears highlights, and restores focus to composer.
+  await chatFindInput.fill('Theorem 2');
+  await expect(chatPanel.locator('.chat-find .pdf-find-count')).toHaveText('1 of 3');
+  const nextBtn = chatPanel.getByRole('button', { name: 'Next match' });
+  await nextBtn.click();
+  await expect(chatPanel.locator('.chat-find .pdf-find-count')).toHaveText('2 of 3');
+  await expect(nextBtn).toBeFocused();
+  await page.keyboard.press('Escape');
   await expect(chatPanel.locator('.chat-find')).toHaveCount(0);
   await expect(composerInput).toBeFocused();
   const clearedSearch = await page.evaluate(() => ({
@@ -220,7 +258,31 @@ try {
   await chatFindInput.press('Escape');
   await expect(chatPanel.locator('.chat-find')).toHaveCount(0);
 
+  // 1i. Focusing sidebar "Search tasks" after interacting with Chat must NOT open Chat Search or PDF Find.
+  const searchTasksInput = page.getByRole('searchbox', { name: 'Search tasks' });
+  await searchTasksInput.click();
+  await expect(searchTasksInput).toBeFocused();
+  await page.keyboard.press(`${modKey}+f`);
+  await expect(chatPanel.locator('.chat-find')).toHaveCount(0);
+  await expect(page.locator('.pdf-view .pdf-find')).toHaveCount(0);
+
   // === 2. Chat Text Annotation / Quoting ===
+  // 2.0. Cross-message selection ending at offset 0 of a later <strong> in the next message must NOT offer Annotate.
+  await page.evaluate(() => {
+    const prev = document.querySelector('.message[data-item-id="filler-11"] .message-body');
+    const nextStrong = document.querySelector('.message[data-item-id="a2"] .message-body strong');
+    if (!prev || !nextStrong || !prev.firstChild || !nextStrong.firstChild) throw new Error('Missing cross-message fixtures');
+    const range = document.createRange();
+    range.setStart(prev.firstChild, 0);
+    range.setEnd(nextStrong.firstChild, 0);
+    const sel = document.getSelection();
+    sel.removeAllRanges();
+    sel.addRange(range);
+    document.dispatchEvent(new Event('selectionchange'));
+  });
+  await page.waitForTimeout(80);
+  await expect(chatPanel.locator('.chat-annotate-pill')).toHaveCount(0);
+
   // 2a. Select text crossing inline markdown in assistant message a1.
   await selectSubstringInMessage(page, 'a1', 'Theorem 2 using the Lyapunov bound');
   const annotatePill = chatPanel.locator('.chat-annotate-pill');
@@ -236,7 +298,24 @@ try {
   await expect(draftCards.first().locator('.review-draft-location')).toContainText('Codex');
   await expect(draftCards.first().locator('blockquote')).toHaveText('Theorem 2 using the Lyapunov bound');
   await expect(draftCards.first().locator('textarea')).toBeFocused();
+
+  // Cmd/Ctrl+F directly inside the newly focused annotation textarea must open Chat Search
+  // (not be blocked by textarea keydown stopPropagation), and Escape returns focus to it.
+  await page.keyboard.press(`${modKey}+f`);
+  await expect(chatFindInput).toBeVisible();
+  await expect(chatFindInput).toBeFocused();
+  await page.keyboard.press('Escape');
+  await expect(chatPanel.locator('.chat-find')).toHaveCount(0);
+  await expect(draftCards.first().locator('textarea')).toBeFocused();
+
   await draftCards.first().locator('textarea').fill('State the Lyapunov constant explicitly.');
+
+  // Annotating the exact same passage again deduplicates instead of creating a duplicate card.
+  await selectSubstringInMessage(page, 'a1', 'Theorem 2 using the Lyapunov bound');
+  await expect(annotatePill).toBeVisible();
+  await annotatePill.click();
+  await expect(draftCards).toHaveCount(1);
+  await expect(draftCards.first().locator('textarea')).toHaveValue('State the Lyapunov constant explicitly.');
 
   const annoCount1 = await page.evaluate(() => CSS.highlights?.get('chat-annotation')?.size ?? 0);
   assert.equal(annoCount1, 1);
@@ -327,6 +406,61 @@ try {
   const overflow = await mobile.evaluate(() => document.documentElement.scrollWidth > window.innerWidth);
   assert.equal(overflow, false, 'Mobile viewport should not overflow horizontally');
   await mobile.close();
+
+  // === 4. Review iframe non-remount regression when revealing a chat annotation ===
+  const reviewPage = await browser.newPage({ locale: 'en-US', viewport: { width: 1440, height: 900 } });
+  reviewPage.on('pageerror', error => errors.push(`review-iframe: ${error.message}`));
+  const reviewTask = {
+    ...task,
+    id: 'chat-review-iframe-task',
+    name: 'p-chat-review-iframe',
+    status: 'reviewing',
+    review: { round: 1, state: 'reviewed', counts: { pending: 0, rejected: 1, accepted: 1 } },
+  };
+  const reviewSnapshot = { ...snapshot, tasks: [reviewTask] };
+  const reviewItems = makeItems().map(item => ({ ...item, taskId: reviewTask.id }));
+  let reviewFrameLoads = 0;
+  await setupRoutes(reviewPage, reviewItems, [], reviewSnapshot);
+  const reviewHtml = `<html><head><style>${fs.readFileSync('engine/src/web/style.css', 'utf8')}</style></head><body><header class="bar"><div class="identity"><span>Round 1</span></div><span class="meter">2 of 2 decided</span></header><main id="paper"><div class="document"><div class="sheet"><article class="change inline" data-stop="0" data-state="accepted" data-resolved="after"><header class="change-head"><span class="change-number">Change 1</span><span class="change-where">main.tex:1–5</span><span class="badge">accepted</span></header><div class="side after"><div class="pdf-strip" data-page="1" style="aspect-ratio:600/180"><img alt="" aria-hidden="true" width="600" height="180"><div class="pdf-text"><span class="pdf-text-line"><span class="pdf-glyph">Accepted text.</span></span></div></div></div></article></div></div></main></body></html>`;
+  await reviewPage.route('**/review/**', route => {
+    reviewFrameLoads++;
+    return route.fulfill({ contentType: 'text/html', body: reviewHtml });
+  });
+  await reviewPage.goto(origin);
+  await reviewPage.frameLocator('.review-frame').locator('.review-note-layer').first().waitFor({ state: 'attached' });
+  assert.equal(reviewFrameLoads, 1, 'review iframe should load once initially');
+
+  // Stamp sentinel on both the iframe DOM element and its contentWindow.
+  await reviewPage.evaluate(() => {
+    const iframe = document.querySelector('.review-frame');
+    window.__origReviewIframe = iframe;
+    iframe.contentWindow.__reviewSentinel = 'intact';
+  });
+
+  const reviewChat = reviewPage.locator('.activity-panel').first();
+  await selectSubstringInMessage(reviewPage, 'a1', 'Theorem 2 using the Lyapunov bound');
+  await expect(reviewChat.locator('.chat-annotate-pill')).toBeVisible();
+  await reviewChat.locator('.chat-annotate-pill').click();
+  const reviewDraftCards = reviewChat.locator('.review-draft-note');
+  await expect(reviewDraftCards).toHaveCount(1);
+
+  // Scroll chat to bottom, then click the chat annotation's reveal button.
+  await reviewChat.locator('.messages').evaluate(el => { el.scrollTop = el.scrollHeight; });
+  await reviewDraftCards.first().locator('.review-draft-location button').first().click();
+  await expect(reviewChat.locator('.message[data-item-id="a1"]')).toHaveAttribute('data-chat-reveal', 'true');
+  await reviewPage.waitForTimeout(150);
+
+  const iframeState = await reviewPage.evaluate(() => {
+    const iframe = document.querySelector('.review-frame');
+    return {
+      sameNode: iframe === window.__origReviewIframe,
+      sentinel: iframe?.contentWindow?.__reviewSentinel ?? null,
+    };
+  });
+  assert.equal(iframeState.sameNode, true, 'review iframe DOM node must NOT be remounted when revealing a chat annotation');
+  assert.equal(iframeState.sentinel, 'intact', 'review iframe contentWindow must NOT reload when revealing a chat annotation');
+  assert.equal(reviewFrameLoads, 1, 'review iframe route must NOT be re-requested');
+  await reviewPage.close();
 
   assert.deepEqual(errors, [], `Unexpected page errors: ${errors.join('; ')}`);
   console.log('Chat search and annotations UI check passed.');

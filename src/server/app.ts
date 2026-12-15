@@ -147,7 +147,7 @@ function noteChat(value: unknown): NonNullable<NoteSummary['chat']> {
   let offsets: { startOffset: number; endOffset: number } | undefined;
   if (chat.startOffset !== undefined || chat.endOffset !== undefined) {
     if (!Number.isSafeInteger(chat.startOffset) || !Number.isSafeInteger(chat.endOffset)
-      || (chat.startOffset as number) < 0 || (chat.endOffset as number) < (chat.startOffset as number)) throw invalid();
+      || (chat.startOffset as number) < 0 || (chat.endOffset as number) <= (chat.startOffset as number)) throw invalid();
     offsets = { startOffset: chat.startOffset as number, endOffset: chat.endOffset as number };
   }
   return { itemId, speaker, createdAt: chat.createdAt as number, ...offsets };
@@ -1454,6 +1454,7 @@ export async function buildApp(options: AppOptions) {
         });
         const paper = note.paper === undefined ? undefined : notePaper(note.paper, task.review?.round || 0);
         const chat = note.chat === undefined ? undefined : noteChat(note.chat);
+        if (paper && chat) throw new Error('Invalid note location.');
         return { ...(groupInstruction ? { context: ['Color group instruction: ' + groupInstruction] } : {}), ...(paper ? { paper } : {}), ...(chat ? { chat } : {}), ...(noteId ? { id: string(noteId, 'Note ID', 100) } : {}), where: string(note.where, 'Note location'), quote: optional(note.quote, 'PDF text'), comment, ...(note.group ? { group: note.group } : {}), ...(note.kind ? { kind: note.kind } : {}), ...(stamp ? { stamp } : {}), ...(anchor ? { anchor: { sources, ...(anchor.round ? { round: anchor.round } : {}) } } : {}) };
       });
     }
