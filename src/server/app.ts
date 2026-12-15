@@ -495,9 +495,16 @@ export async function buildApp(options: AppOptions) {
       return reply.code(403).send({ error: 'Git can only be installed from this computer.' });
     }
     const force = Boolean((request.body as { force?: unknown } | null)?.force);
-    const result: ManagedGitInstallResult = await gitInstaller.install({ force });
-    clearSystemRequirementsCache();
-    return { ...result, requirements: await readRequirements() };
+    try {
+      const result: ManagedGitInstallResult = await gitInstaller.install({ force });
+      clearSystemRequirementsCache();
+      return { ...result, requirements: await readRequirements() };
+    } catch (error) {
+      if ((error as { code?: string } | null)?.code === 'GIT_DOWNLOAD_CANCELED') {
+        return reply.code(409).send({ error: 'Git download was canceled.', code: 'GIT_DOWNLOAD_CANCELED' });
+      }
+      throw error;
+    }
   });
   app.post('/api/runtime/git/source', async (request, reply) => {
     if (!isLocalRequest(request.headers, listener.port)) {

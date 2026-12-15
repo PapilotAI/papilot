@@ -134,11 +134,12 @@ const savedHostEnvs = new WeakMap();
 
 function isInsideDir(candidate, rootDir, windows) {
   if (!candidate || !rootDir) return false;
-  const resolvedCandidate = path.resolve(candidate);
-  const resolvedRoot = path.resolve(rootDir);
+  const pathApi = windows ? path.win32 : path.posix;
+  const resolvedCandidate = pathApi.resolve(candidate);
+  const resolvedRoot = pathApi.resolve(rootDir);
   const normCandidate = windows ? resolvedCandidate.toLowerCase() : resolvedCandidate;
   const normRoot = windows ? resolvedRoot.toLowerCase() : resolvedRoot;
-  return normCandidate === normRoot || normCandidate.startsWith(normRoot + path.sep);
+  return normCandidate === normRoot || normCandidate.startsWith(normRoot + pathApi.sep);
 }
 
 function stripInheritedManagedEnv(env, platform = process.platform) {
@@ -182,10 +183,11 @@ export function originalSystemEnv(env = process.env, platform = process.platform
 // PATH alone. These paths follow desktop/dugite's git-environment.ts.
 export function managedGitEnvironment(env, directory, platform = process.platform, arch = process.arch) {
   const windows = platform === 'win32';
-  const prefix = windows ? path.join(directory, arch === 'arm64' ? 'clangarm64' : 'ucrt64') : directory;
+  const pathApi = windows ? path.win32 : path.posix;
+  const prefix = windows ? pathApi.join(directory, arch === 'arm64' ? 'clangarm64' : 'ucrt64') : directory;
   const binaries = windows
-    ? [path.join(directory, 'cmd'), path.join(prefix, 'bin'), path.join(directory, 'usr/bin')]
-    : [path.join(directory, 'bin')];
+    ? [pathApi.join(directory, 'cmd'), pathApi.join(prefix, 'bin'), pathApi.join(directory, 'usr/bin')]
+    : [pathApi.join(directory, 'bin')];
   const result = { ...env };
   const keys = Object.keys(env || {}).filter(key => key.toLowerCase() === 'path');
   if (windows) for (const key of keys) delete result[key];
@@ -201,14 +203,14 @@ export function managedGitEnvironment(env, directory, platform = process.platfor
     merged.push(dir);
   }
   result.PATH = merged.join(windows ? ';' : ':');
-  result.GIT_EXEC_PATH = path.join(prefix, 'libexec/git-core');
+  result.GIT_EXEC_PATH = pathApi.join(prefix, 'libexec/git-core');
   if (!windows) {
-    result.GIT_TEMPLATE_DIR ||= path.join(directory, 'share/git-core/templates');
-    result.GIT_CONFIG_SYSTEM ||= path.join(directory, 'etc/gitconfig');
+    result.GIT_TEMPLATE_DIR ||= pathApi.join(directory, 'share/git-core/templates');
+    result.GIT_CONFIG_SYSTEM ||= pathApi.join(directory, 'etc/gitconfig');
   }
   if (platform === 'linux') {
     result.PREFIX = directory;
-    result.GIT_SSL_CAINFO ||= path.join(directory, 'ssl/cacert.pem');
+    result.GIT_SSL_CAINFO ||= pathApi.join(directory, 'ssl/cacert.pem');
   }
   result.PAPILOT_MANAGED_GIT_DIR = directory;
   return result;
@@ -316,12 +318,26 @@ export function writeGitPreference(dataDir, source) {
     return;
   }
   fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
-  fs.writeFileSync(file, JSON.stringify({ source: 'managed' }) + '\n', { mode: 0o600 });
+  const temp = `${file}.${process.pid}.${randomUUID()}.tmp`;
+  try {
+    fs.writeFileSync(temp, JSON.stringify({ source: 'managed' }) + '\n', { mode: 0o600 });
+    fs.renameSync(temp, file);
+  } finally {
+    fs.rmSync(temp, { force: true });
+  }
 }
 
 export function removeManagedGit(dataDir) {
   if (!dataDir) return;
-  fs.rmSync(managedGitRoot(dataDir), { recursive: true, force: true, maxRetries: 5 });
+  const rootDir = managedGitRoot(dataDir);
+  if (!fs.existsSync(rootDir)) return;
+  // Remove installed binaries and caches first so a Windows file lock fails
+  // before deleting preference.json.
+  for (const entry of fs.readdirSync(rootDir)) {
+    if (entry === 'preference.json') continue;
+    fs.rmSync(path.join(rootDir, entry), { recursive: true, force: true, maxRetries: 5 });
+  }
+  fs.rmSync(rootDir, { recursive: true, force: true, maxRetries: 5 });
 }
 
 export function installedManagedGitDir(dataDir, platform = process.platform, version = MANAGED_GIT_VERSION) {
@@ -684,11 +700,14 @@ export async function installManagedGit(options) {
     if (fs.existsSync(stagingDir)) fs.rmSync(stagingDir, { recursive: true, force: true });
   }
 
-  // Prune older installed versions best-effort so repeated upgrades do not accumulate.
+  // Prune older installed version directories best-effort without touching preference.json or cache.
   try {
     for (const entry of fs.readdirSync(rootDir)) {
-      if (entry === asset.version || entry === 'cache' || entry.startsWith('.')) continue;
-      fs.rmSync(path.join(rootDir, entry), { recursive: true, force: true });
+      if (entry === asset.version || !/^v\d/.test(entry)) continue;
+      const full = path.join(rootDir, entry);
+      if (fs.statSync(full).isDirectory()) {
+        fs.rmSync(full, { recursive: true, force: true });
+      }
     }
   } catch { /* best-effort cleanup */ }
 

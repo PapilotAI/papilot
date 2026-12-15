@@ -125,7 +125,7 @@ export function createProxyAwareFetcher(env: NodeJS.ProcessEnv = process.env, ba
       if (init?.headers) {
         new Headers(init.headers).forEach((value, key) => { headers[key] = value; });
       }
-      const agent = new HttpsProxyAgent(proxy);
+      const agent = new HttpsProxyAgent(proxy, signal ? { signal } : undefined);
       let settled = false;
       const cleanup = () => {
         signal?.removeEventListener('abort', onAbort);
@@ -198,6 +198,10 @@ export function createProxyAwareFetcher(env: NodeJS.ProcessEnv = process.env, ba
         const reason = signal?.reason instanceof Error ? signal.reason : new DOMException('Request aborted', 'AbortError');
         req.destroy(reason);
         cleanup();
+        if (!settled) {
+          settled = true;
+          reject(reason);
+        }
       };
       signal?.addEventListener('abort', onAbort, { once: true });
       req.once('error', err => {
@@ -314,8 +318,8 @@ export class ManagedGitInstaller {
         if (!system.available) {
           throw new Error('No system Git installation was found on this computer.');
         }
-        restoreSystemGitEnvironment(env, platform);
         writeGitPreference(this.dataDir, 'auto');
+        restoreSystemGitEnvironment(env, platform);
         clearSystemRequirementsCache();
         this.options.onActivated?.();
         return { ok: true, source: 'system', ...(system.version ? { version: system.version } : {}) };
@@ -329,8 +333,8 @@ export class ManagedGitInstaller {
       if (!await check(managedGitBinary(existing, platform), ['--version'], candidateEnv)) {
         throw new Error('Lightweight Git is not installed.');
       }
-      applyManagedGitEnvironment(env, existing, platform, arch);
       writeGitPreference(this.dataDir, 'managed');
+      applyManagedGitEnvironment(env, existing, platform, arch);
       clearSystemRequirementsCache();
       this.options.onActivated?.();
       return { ok: true, source: 'managed', version: MANAGED_GIT_VERSION, directory: existing };
@@ -344,8 +348,8 @@ export class ManagedGitInstaller {
       const env = this.options.env ?? process.env;
       const platform = this.options.platform ?? process.platform;
       const probe = this.options.probe;
-      restoreSystemGitEnvironment(env, platform);
       removeManagedGit(this.dataDir);
+      restoreSystemGitEnvironment(env, platform);
       clearSystemRequirementsCache();
       this.options.onActivated?.();
       const system = await detectSystemGit(env, platform, { dataDir: this.dataDir, ...(probe ? { probe } : {}) });
@@ -383,16 +387,20 @@ export class ManagedGitInstaller {
     const arch = this.options.arch ?? process.arch;
     const probe = this.options.probe ?? probeGitExecutable;
     if (signal?.aborted) throw Object.assign(new Error('Git download was canceled.'), { code: 'GIT_DOWNLOAD_CANCELED' });
-    if (!this.activeForce && await hasWorkingSystemGit(env, platform, { probe, dataDir: this.dataDir })) {
-      return { ok: true, source: 'system' };
+    if (!this.activeForce) {
+      const hasSystem = await hasWorkingSystemGit(env, platform, { probe, dataDir: this.dataDir });
+      if (signal?.aborted) throw Object.assign(new Error('Git download was canceled.'), { code: 'GIT_DOWNLOAD_CANCELED' });
+      if (hasSystem && !this.activeForce) {
+        return { ok: true, source: 'system' };
+      }
     }
     const existing = installedManagedGitDir(this.dataDir, platform, MANAGED_GIT_VERSION);
     if (existing) {
       const candidateEnv = managedGitEnvironment(env, existing, platform, arch);
       if (await probe(managedGitBinary(existing, platform), ['--version'], candidateEnv)) {
         if (signal?.aborted) throw Object.assign(new Error('Git download was canceled.'), { code: 'GIT_DOWNLOAD_CANCELED' });
-        applyManagedGitEnvironment(env, existing, platform, arch);
         if (this.activeForce) writeGitPreference(this.dataDir, 'managed');
+        applyManagedGitEnvironment(env, existing, platform, arch);
         clearSystemRequirementsCache();
         this.options.onActivated?.();
         return { ok: true, source: 'managed', version: MANAGED_GIT_VERSION, directory: existing, fromCache: true };
@@ -420,8 +428,8 @@ export class ManagedGitInstaller {
       },
     });
     if (signal?.aborted) throw Object.assign(new Error('Git download was canceled.'), { code: 'GIT_DOWNLOAD_CANCELED' });
-    applyManagedGitEnvironment(env, installed.directory, platform, arch);
     if (this.activeForce) writeGitPreference(this.dataDir, 'managed');
+    applyManagedGitEnvironment(env, installed.directory, platform, arch);
     clearSystemRequirementsCache();
     this.options.onActivated?.();
     return {

@@ -50,17 +50,20 @@ export function ToolRequirement({ tool, state, online, showRecheck = true, insta
   const { report, busy, failed, recheck } = state;
   const radioId = useId();
   const [installing, setInstalling] = useState(false);
+  const [serverInstalling, setServerInstalling] = useState(false);
   const [canceling, setCanceling] = useState(false);
   const [acting, setActing] = useState<'system' | 'managed' | 'remove' | null>(null);
   const [actionError, setActionError] = useState('');
   const [progress, setProgress] = useState<GitInstallProgress | null>(null);
   const checks = report?.checks.filter(check => tool === 'git' ? check.id === 'git' : check.id !== 'git');
   const ok = checks?.every(check => check.ok);
-  useEffect(() => { if (!installing && !report?.gitInstall?.installing) setProgress(null); }, [installing, report?.gitInstall?.installing]);
+  const gitInfo = report?.gitInstall;
+  useEffect(() => {
+    setServerInstalling(Boolean(gitInfo?.installing));
+  }, [report, gitInfo?.installing]);
   const checkFailed = failed || checks?.some(check => check.failureReason);
   const partial = tool === 'latex' && checks?.some(check => check.ok);
-  const gitInfo = report?.gitInstall;
-  const gitDownloading = tool === 'git' && (installing || Boolean(gitInfo?.installing));
+  const gitDownloading = tool === 'git' && (installing || serverInstalling);
   const controlsDisabled = busy || gitDownloading || acting !== null || !online;
 
   useEffect(() => {
@@ -81,6 +84,7 @@ export function ToolRequirement({ tool, state, online, showRecheck = true, insta
         if (stopped) return;
         setProgress(next.progress ?? null);
         if (!next.installing && !installing) {
+          setServerInstalling(false);
           recheck();
           return;
         }
@@ -127,8 +131,9 @@ export function ToolRequirement({ tool, state, online, showRecheck = true, insta
     try {
       await installGit(options);
     } catch (error) {
+      const code = (error as { code?: string } | null)?.code;
       const message = error instanceof Error ? error.message : '';
-      if (!/canceled/i.test(message)) {
+      if (code !== 'GIT_DOWNLOAD_CANCELED' && !/canceled/i.test(message)) {
         setActionError(message || t('Could not download Git. Check your connection and try again.'));
       }
     } finally {

@@ -257,6 +257,27 @@ try {
   assert.equal(await windows.page.getByRole('link', { name: 'Install MacTeX' }).count(), 0);
   await windows.context.close();
 
+  // An externally-started Git download whose final requirements refresh fails must unlock Check again for manual recovery.
+  const external = await fixture({ platform: 'darwin' });
+  const extDialog = external.page.getByRole('dialog');
+  await status(extDialog, 'Not installed or unavailable');
+  external.scenario.report = report('darwin', all, { supported: true, installing: true, version: 'v2.56.1', progress: { phase: 'downloading', downloaded: 10 * 1024 * 1024, total: 60 * 1024 * 1024 } });
+  external.scenario.gitStatus = { supported: true, installing: true, progress: { phase: 'downloading', downloaded: 10 * 1024 * 1024, total: 60 * 1024 * 1024 } };
+  await extDialog.getByRole('button', { name: 'Check again', exact: true }).click();
+  await extDialog.locator('progress.requirement-progress-bar').waitFor();
+  assert.equal(await extDialog.getByRole('button', { name: 'Check again', exact: true }).isDisabled(), true);
+  // Install finishes on the server, but the completion requirements refresh fails.
+  external.scenario.failure = true;
+  external.scenario.gitStatus = { supported: true, installing: false, progress: null };
+  await status(extDialog, 'Check failed');
+  const recoverButton = extDialog.getByRole('button', { name: 'Check again', exact: true });
+  assert.equal(await recoverButton.isDisabled(), false);
+  external.scenario.failure = false;
+  external.scenario.report = report('darwin', all.filter(id => id !== 'git'), { supported: true, source: 'managed', version: 'v2.56.1', managedInstalled: true });
+  await recoverButton.click();
+  await status(extDialog, 'Ready');
+  await external.context.close();
+
   // Every supported translation is exercised at a phone width, including long labels.
   for (const language of ['zh-Hans', 'zh-Hant', 'ja', 'ko', 'de', 'fr', 'es', 'pt', 'it', 'sv']) {
     const locale = language === 'zh-Hans' ? 'zh-CN' : language;

@@ -59,7 +59,7 @@ export async function inspectEnvironment(environment: Environment, assets: strin
   const baseEnv = backendEnvironment(process.execPath, root, dataDir || root, inherited);
   const git = dataDir ? await withManagedGit(baseEnv, dataDir) : { env: baseEnv, source: findCommand('git', baseEnv) ? 'system' as const : 'none' as const, directory: null, version: null };
   const env = git.env;
-  const gitReady = git.source !== 'none' || Boolean(findCommand('git', env));
+  const gitReady = git.source !== 'none';
   const missing = ['latexmk', 'synctex'].filter(tool => !findCommand(tool, env));
   if (!['pdflatex', 'xelatex', 'lualatex'].some(tool => findCommand(tool, env))) missing.push('LaTeX');
   const bundled = fs.existsSync(path.resolve(root, '../runtime/bin/node.exe'));

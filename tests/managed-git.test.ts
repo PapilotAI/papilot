@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import http from 'node:http';
+import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
@@ -18,9 +19,10 @@ import {
   restoreSystemGitEnvironment,
   verifyGitArchive,
   withManagedGit,
+  writeGitPreference,
 } from '../bin/git-assets.mjs';
 import { tarCommand } from '../bin/agent-paths.mjs';
-import { ManagedGitInstaller, ensureManagedGitOnStartup } from '../src/server/managed-git.ts';
+import { ManagedGitInstaller, createProxyAwareFetcher, ensureManagedGitOnStartup } from '../src/server/managed-git.ts';
 import { buildApp, gitQueue } from '../src/server/app.ts';
 import { createRuntime } from '../src/server/runtime.ts';
 
@@ -64,9 +66,10 @@ test('gitDownloadUrls prefers env override, then CDN mirrors, then GitHub Releas
 });
 
 test('relocated Git environments configure helpers per platform and deduplicate PATH', () => {
-  const directory = path.resolve('with spaces', 'Git');
   const base = { PATH: '/tools', Path: 'C:\\tools', GIT_TEMPLATE_DIR: '/templates', GIT_SSL_CAINFO: '/company/ca.pem', GIT_CONFIG_SYSTEM: '/company/gitconfig' };
   for (const platform of ['darwin', 'linux', 'win32'] as const) for (const arch of ['x64', 'arm64'] as const) {
+    const pathApi = platform === 'win32' ? path.win32 : path.posix;
+    const directory = platform === 'win32' ? 'C:\\with spaces\\Git' : '/with spaces/Git';
     const env = managedGitEnvironment(base, directory, platform, arch);
     assert.equal(env.GIT_CONFIG_SYSTEM, base.GIT_CONFIG_SYSTEM);
     assert.equal(env.GIT_TEMPLATE_DIR, base.GIT_TEMPLATE_DIR);
@@ -74,19 +77,19 @@ test('relocated Git environments configure helpers per platform and deduplicate 
     assert.equal(env.PAPILOT_MANAGED_GIT_DIR, directory);
     if (platform === 'win32') {
       assert.equal(env.Path, undefined);
-      assert.equal(env.GIT_EXEC_PATH, path.join(directory, arch === 'arm64' ? 'clangarm64' : 'ucrt64', 'libexec/git-core'));
-      assert.ok(env.PATH!.includes(path.join(directory, 'usr/bin')));
+      assert.equal(env.GIT_EXEC_PATH, pathApi.join(directory, arch === 'arm64' ? 'clangarm64' : 'ucrt64', 'libexec/git-core'));
+      assert.ok(env.PATH!.includes(pathApi.join(directory, 'usr/bin')));
     } else {
-      assert.equal(env.GIT_EXEC_PATH, path.join(directory, 'libexec/git-core'));
+      assert.equal(env.GIT_EXEC_PATH, pathApi.join(directory, 'libexec/git-core'));
     }
     if (platform === 'linux') assert.equal(env.PREFIX, directory);
     // Repeated application does not duplicate prepended directories.
     const twice = managedGitEnvironment(env, directory, platform, arch);
     assert.equal(twice.PATH, env.PATH);
   }
-  const linux = managedGitEnvironment({}, directory, 'linux');
-  assert.equal(linux.GIT_TEMPLATE_DIR, path.join(directory, 'share/git-core/templates'));
-  assert.equal(linux.GIT_SSL_CAINFO, path.join(directory, 'ssl/cacert.pem'));
+  const linux = managedGitEnvironment({}, '/with spaces/Git', 'linux');
+  assert.equal(linux.GIT_TEMPLATE_DIR, '/with spaces/Git/share/git-core/templates');
+  assert.equal(linux.GIT_SSL_CAINFO, '/with spaces/Git/ssl/cacert.pem');
 });
 
 test('withManagedGit prefers working system Git, skips macOS stub, and activates managed fallback', async t => {
@@ -339,15 +342,24 @@ test('ManagedGitInstaller switches between system and lightweight Git and remove
 
 test('POST /api/runtime/git/install enforces local requests and returns updated requirements', async t => {
   const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'papilot-git-route-'));
-  t.after(() => fs.rmSync(dataDir, { recursive: true, force: true }));
   const runtime = await createRuntime(dataDir);
+  let app: Awaited<ReturnType<typeof buildApp>> | null = null;
   t.after(async () => {
-    await runtime.workspace.close();
-    runtime.store.close();
+    try {
+      await app?.close();
+    } finally {
+      try {
+        await runtime.workspace.close();
+      } finally {
+        runtime.store.close();
+        fs.rmSync(dataDir, { recursive: true, force: true, maxRetries: 5 });
+      }
+    }
   });
   let installed = false;
   let calls = 0;
-  const app = await buildApp({
+  let cancelNextInstall = false;
+  app = await buildApp({
     listener: { kind: 'local', port: 4321, publicOrigin: 'https://remote.example', owner: 'owner@example.com' },
     store: runtime.store,
     workspace: runtime.workspace,
@@ -381,6 +393,10 @@ test('POST /api/runtime/git/install enforces local requests and returns updated 
       },
       async install() {
         calls++;
+        if (cancelNextInstall) {
+          cancelNextInstall = false;
+          throw Object.assign(new Error('Git download was canceled.'), { code: 'GIT_DOWNLOAD_CANCELED' });
+        }
         installed = true;
         return { ok: true, source: 'managed', version: 'v2.56.1' };
       },
@@ -470,6 +486,23 @@ test('POST /api/runtime/git/install enforces local requests and returns updated 
   assert.equal(removed.statusCode, 200);
   assert.equal(removed.json().source, 'none');
   assert.equal(removed.json().requirements.checks[0].ok, false);
+
+  // Cancellation preserves a machine-readable code for non-English locales.
+  cancelNextInstall = true;
+  const canceled = await app.inject({
+    method: 'POST',
+    url: '/api/runtime/git/install',
+    remoteAddress: '127.0.0.1',
+    headers: {
+      host: '127.0.0.1:4321',
+      origin: 'http://127.0.0.1:4321',
+      'x-papilot-token': 'test-csrf',
+      'content-type': 'application/json',
+    },
+    payload: {},
+  });
+  assert.equal(canceled.statusCode, 409);
+  assert.equal(canceled.json().code, 'GIT_DOWNLOAD_CANCELED');
 });
 
 test('connectTimeoutMs only guards response headers and does not abort slow body streaming', async t => {
@@ -504,15 +537,13 @@ test('connectTimeoutMs only guards response headers and does not abort slow body
   assert.deepEqual(result.bytes, payload);
 });
 
-test('inherited managed Git env vars strip cleanly after restart and Windows Path is not doubled', async t => {
-  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'papilot-git-inherit-'));
-  t.after(() => fs.rmSync(dataDir, { recursive: true, force: true }));
-  const managedDir = path.join(dataDir, 'tools', 'git', 'v2.56.1');
+test('inherited managed Git env vars strip cleanly after restart and Windows Path is not doubled', async () => {
+  const managedDir = '/tmp/papilot-git-inherit/tools/git/v2.56.1';
   const inheritedEnv: NodeJS.ProcessEnv = {
-    PATH: `${path.join(managedDir, 'bin')}:/usr/local/bin:/usr/bin`,
-    GIT_EXEC_PATH: path.join(managedDir, 'libexec/git-core'),
-    GIT_TEMPLATE_DIR: path.join(managedDir, 'share/git-core/templates'),
-    GIT_CONFIG_SYSTEM: path.join(managedDir, 'etc/gitconfig'),
+    PATH: `${managedDir}/bin:/usr/local/bin:/usr/bin`,
+    GIT_EXEC_PATH: `${managedDir}/libexec/git-core`,
+    GIT_TEMPLATE_DIR: `${managedDir}/share/git-core/templates`,
+    GIT_CONFIG_SYSTEM: `${managedDir}/etc/gitconfig`,
     PREFIX: managedDir,
     GIT_SSL_CAINFO: '/etc/ssl/custom-ca.pem',
     PAPILOT_MANAGED_GIT_DIR: managedDir,
@@ -596,4 +627,144 @@ test('installManagedGit honors abort during verify and ManagedGitInstaller seria
   assert.equal(removedResult.source, 'none');
   assert.equal(env.PAPILOT_MANAGED_GIT_DIR, undefined);
   assert.equal(fs.existsSync(dir), false);
+});
+
+test('stalled HTTPS proxy CONNECT honors connectTimeoutMs, cancellation, and mirror fallback', async t => {
+  const sockets = new Set<net.Socket>();
+  const stalledProxy = net.createServer(socket => {
+    sockets.add(socket);
+    socket.on('close', () => sockets.delete(socket));
+    socket.on('data', () => { /* intentionally withhold CONNECT response */ });
+  });
+  await new Promise<void>(resolve => stalledProxy.listen(0, '127.0.0.1', resolve));
+  t.after(() => {
+    for (const s of sockets) s.destroy();
+    stalledProxy.close();
+  });
+  const { port: proxyPort } = stalledProxy.address() as { port: number };
+
+  const payload = Buffer.from('mirror-fallback-payload');
+  const sha256 = createHash('sha256').update(payload).digest('hex');
+  const manifest = {
+    repository: 'desktop/dugite-native',
+    version: 'v2.56.1',
+    mirrors: [],
+    assets: { 'darwin-arm64': { name: 'fixture.tar.gz', sha256 } },
+  };
+  const fetcher = createProxyAwareFetcher(
+    { HTTPS_PROXY: `http://127.0.0.1:${proxyPort}`, NO_PROXY: 'direct.papilot.test' },
+    (async (url: string | URL | Request) => {
+      const href = typeof url === 'string' ? url : url instanceof URL ? url.href : url.url;
+      if (href.startsWith('https://direct.papilot.test/')) return new Response(payload, { status: 200 });
+      throw new Error(`Unexpected direct fetch: ${href}`);
+    }) as typeof fetch,
+  );
+
+  // 1. Timeout aborts a stalled CONNECT promptly instead of hanging.
+  const startedAt = Date.now();
+  await assert.rejects(
+    () => downloadGitArchive({
+      platform: 'darwin',
+      arch: 'arm64',
+      manifest,
+      urls: ['https://stalled.papilot.test/fixture.tar.gz'],
+      fetcher,
+      connectTimeoutMs: 60,
+      timeoutMs: 300,
+    }),
+    (err: { code?: string }) => err.code === 'GIT_DOWNLOAD_TIMEOUT',
+  );
+  assert.ok(Date.now() - startedAt < 280, 'stalled CONNECT should fail on connectTimeoutMs');
+
+  // 2. Explicit AbortController cancels a stalled CONNECT immediately.
+  const controller = new AbortController();
+  setTimeout(() => controller.abort(), 40);
+  const cancelStart = Date.now();
+  await assert.rejects(
+    () => downloadGitArchive({
+      platform: 'darwin',
+      arch: 'arm64',
+      manifest,
+      urls: ['https://stalled.papilot.test/fixture.tar.gz'],
+      fetcher,
+      signal: controller.signal,
+      connectTimeoutMs: 5000,
+      timeoutMs: 5000,
+    }),
+    (err: { code?: string }) => err.code === 'GIT_DOWNLOAD_CANCELED',
+  );
+  assert.ok(Date.now() - cancelStart < 400, 'explicit cancel should abort stalled CONNECT promptly');
+
+  // 3. Mirror fallback succeeds on the second URL after the first stalls behind the proxy.
+  const fallback = await downloadGitArchive({
+    platform: 'darwin',
+    arch: 'arm64',
+    manifest,
+    urls: ['https://stalled.papilot.test/fixture.tar.gz', 'https://direct.papilot.test/fixture.tar.gz'],
+    fetcher,
+    connectTimeoutMs: 60,
+    timeoutMs: 1000,
+  });
+  assert.deepEqual(fallback.bytes, payload);
+  assert.equal(fallback.sourceUrl, 'https://direct.papilot.test/fixture.tar.gz');
+});
+
+test('reinstalling managed Git preserves preference.json and overlapping forced install activates managed Git', async t => {
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'papilot-git-pref-'));
+  t.after(() => fs.rmSync(dataDir, { recursive: true, force: true }));
+  const archive = createFixtureTarball(t, 'darwin');
+  const manifest = {
+    repository: 'desktop/dugite-native',
+    version: 'v2.56.1',
+    mirrors: [],
+    assets: { 'darwin-arm64': { name: 'fixture.tar.gz', sha256: archive.sha256 } },
+  };
+  writeGitPreference(dataDir, 'managed');
+  fs.mkdirSync(managedGitDir(dataDir, 'v2.55.0'), { recursive: true });
+  await installManagedGit({
+    dataDir,
+    platform: 'darwin',
+    arch: 'arm64',
+    manifest,
+    urls: ['https://cdn.papilot.test/fixture.tar.gz'],
+    fetcher: (async () => new Response(archive.bytes, { status: 200 })) as typeof fetch,
+    probe: async () => true,
+  });
+  assert.equal(readGitPreference(dataDir), 'managed');
+  assert.equal(fs.existsSync(managedGitDir(dataDir, 'v2.55.0')), false);
+
+  // Overlapping forced install arriving while a non-forced install probes system Git still activates managed Git.
+  const hostPlatform = process.platform;
+  const hostArch = process.arch;
+  const hostManagedDir = managedGitDir(dataDir, 'v2.56.1');
+  const hostManagedBin = managedGitBinary(hostManagedDir, hostPlatform);
+  fs.mkdirSync(path.dirname(hostManagedBin), { recursive: true });
+  fs.writeFileSync(hostManagedBin, hostPlatform === 'win32' ? 'fixture' : '#!/bin/sh\necho "git version 2.56.1"\n', { mode: 0o755 });
+  const sysDir = path.join(dataDir, 'sysbin');
+  fs.mkdirSync(sysDir, { recursive: true });
+  const sysGit = path.join(sysDir, hostPlatform === 'win32' ? 'git.exe' : 'git');
+  fs.writeFileSync(sysGit, hostPlatform === 'win32' ? 'fixture' : '#!/bin/sh\necho "git version 2.49.0"\n', { mode: 0o755 });
+  const env: NodeJS.ProcessEnv = { PATH: sysDir };
+  let releaseSystemProbe!: () => void;
+  const systemProbeGate = new Promise<void>(resolve => { releaseSystemProbe = resolve; });
+  const installer = new ManagedGitInstaller(dataDir, {
+    env,
+    platform: hostPlatform,
+    arch: hostArch,
+    probe: async file => {
+      if (file === sysGit) {
+        await systemProbeGate;
+        return true;
+      }
+      return true;
+    },
+  });
+  const first = installer.install({ force: false });
+  const second = installer.install({ force: true });
+  assert.equal(first, second);
+  releaseSystemProbe();
+  const result = await first;
+  assert.equal(result.source, 'managed');
+  assert.equal(env.PAPILOT_MANAGED_GIT_DIR, hostManagedDir);
+  assert.equal(readGitPreference(dataDir), 'managed');
 });
