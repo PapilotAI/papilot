@@ -227,16 +227,30 @@ function extract(
   // object), extract it with all other text objects temporarily inactive so
   // every overlapped copy gets its true PDFium origins, widths and boxes.
   const textObjects = objects.filter((o) => o.type === TEXT);
-  const suppressedTargets = textObjects.filter(
-    (o) =>
-      !runs.get(o.id)?.some((c) => c.text.trim()) &&
-      textObjects.some(
+  const suppressedTargets = textObjects.filter((o, oi) => {
+    const existing = runs.get(o.id);
+    if (!existing?.some((c) => c.text.trim())) {
+      return textObjects.some(
         (other) =>
           other.id !== o.id &&
           (o.clipped || other.clipped) &&
           intersects(o.rect, other.rect),
-      ),
-  );
+      );
+    }
+    // PDFium can also partially suppress characters in a later text object
+    // that overlap an earlier clipped/overlapping text object (e.g. `i` in
+    // `31.8..250 (input)` after `0..31.8 (i)`). Recover its full run when an
+    // earlier overlapping object paints a glyph inside `o.rect`.
+    for (let pi = 0; pi < oi; pi++) {
+      const other = textObjects[pi];
+      if (!(o.clipped || other.clipped) || !intersects(o.rect, other.rect))
+        continue;
+      const otherRun = runs.get(other.id);
+      if (otherRun?.some((c) => c.text.trim() && intersects(o.rect, c.ink)))
+        return true;
+    }
+    return false;
+  });
   const recovered = new Set<number>();
   if (suppressedTargets.length) {
     for (const o of textObjects) pdf.FPDFPageObj_SetIsActive(o.id, false);
@@ -247,10 +261,22 @@ function extract(
           const isolated = pdf.FPDFText_LoadPage(page);
           if (isolated) {
             try {
+              const existing = runs.get(target.id) ?? [];
               const extra = readGlyphs(isolated, matrix, scales).get(target.id);
-              if (extra?.some((c) => c.text.trim())) {
+              if (
+                extra?.some((c) => c.text.trim()) &&
+                extra.length > existing.length
+              ) {
+                if (
+                  existing.length > 0 &&
+                  existing[0].space &&
+                  extra[0].origin[0] === existing[0].origin[0] &&
+                  extra[0].origin[1] === existing[0].origin[1]
+                )
+                  extra[0].space = true;
                 runs.set(target.id, extra);
-                recovered.add(target.id);
+                if (!existing.some((c) => c.text.trim()) || !target.clipped)
+                  recovered.add(target.id);
               }
             } finally {
               pdf.FPDFText_ClosePage(isolated);
@@ -470,6 +496,15 @@ function extract(
   }
   const sameDir = (a: PreparedRun, b: PreparedRun) =>
     a.dir[0] * b.dir[0] + a.dir[1] * b.dir[1] > 0.99;
+  const visBox = (item: PreparedRun): Rect | null => {
+    const [lo, hi] = visibleSpan(item.run, item.shapes, item.clipped);
+    let box: Rect | null = null;
+    for (let i = lo; i <= hi; i++) {
+      if (!item.shapes[i] || !item.run[i].text.trim()) continue;
+      box = box ? union(box, item.run[i].rect) : [...item.run[i].rect];
+    }
+    return box;
+  };
   // Merge overlapping clipped/duplicate runs at the glyph-slot level before
   // line assembly in two passes: first reassemble exact same-origin splits
   // (identical runs or partial runs sharing at least one visible glyph), then
@@ -491,6 +526,7 @@ function extract(
           continue;
         const matches = new Int32Array(cur.run.length).fill(-1);
         let matchedVisible = false,
+          matchedBothVisible = false,
           hasDisplacedTwin = false;
         const c0 = cur.run[0],
           p0 = prev.run[0],
@@ -500,7 +536,7 @@ function extract(
           dy0 = Math.abs(dy0s),
           tol0 = c0 && p0 ? Math.max(0.55, Math.min(p0.size, c0.size) * 0.2) : 0,
           sameOrigin = dx0 <= 0.01 && dy0 <= 0.01,
-          slotTol = sameOrigin ? 0.05 : tol0;
+          slotTol = sameOriginOnly ? 0.01 : tol0;
         let visOverlap = sameOrigin;
         if (!visOverlap && !sameOriginOnly && dx0 <= tol0 && dy0 <= tol0) {
           const curVis = visibleRect(cur.run, cur.shapes),
@@ -528,13 +564,18 @@ function extract(
         ) {
           for (let j = 0; j < cur.run.length; j++) {
             matches[j] = j;
-            if (j >= curFirst && j <= curLast && cur.shapes[j] && cur.run[j].text.trim())
+            if (j >= curFirst && j <= curLast && cur.shapes[j] && cur.run[j].text.trim()) {
               matchedVisible = true;
+              if (prev.shapes[j]) matchedBothVisible = true;
+            }
           }
         } else {
           const used = new Set<number>();
-          let baseDx: number | undefined,
-            baseDy: number | undefined;
+          let firstDx: number | undefined,
+            firstDy: number | undefined,
+            prevDx: number | undefined,
+            prevDy: number | undefined,
+            prevJ = -1;
           // In the same-origin pass, match clipped-out slots solely to anchor
           // interior gaps (e.g. `process` + `p..ing`), while requiring at least
           // one visible glyph of `cur` to match (`matchedVisible`) so disjoint
@@ -553,25 +594,33 @@ function extract(
                 dy = c.origin[1] - p.origin[1],
                 odx = Math.abs(dx),
                 ody = Math.abs(dy),
-                tol = Math.max(0.55, Math.min(p.size, c.size) * 0.1),
+                tol = Math.max(0.55, Math.min(p.size, c.size) * 0.2),
                 minW = Math.min(p.rect[2] - p.rect[0], c.rect[2] - c.rect[0]),
                 minH = Math.min(p.rect[3] - p.rect[1], c.rect[3] - c.rect[1]),
+                stepDrift = Math.max(0.05, Math.abs(j - prevJ) * 0.05),
                 within = sameOriginOnly
                   ? odx <= 0.01 && ody <= 0.01
-                  : baseDx !== undefined && baseDy !== undefined
-                    ? Math.abs(dx - baseDx) < 0.05 && Math.abs(dy - baseDy) < 0.05
-                    : odx <= tol &&
-                      ody <= tol &&
-                      (odx <= 0.01 || odx < minW * 0.5) &&
-                      (ody <= 0.01 || ody < minH * 0.5);
+                  : odx <= tol &&
+                    ody <= tol &&
+                    (odx <= 0.01 || odx < minW * 0.5) &&
+                    (ody <= 0.01 || ody < minH * 0.5) &&
+                    (prevDx === undefined ||
+                      (Math.abs(dx - prevDx) <= stepDrift &&
+                        Math.abs(dy - prevDy!) <= stepDrift));
               if (p.text === c.text && within) {
                 matches[j] = k;
                 used.add(k);
-                if (baseDx === undefined) {
-                  baseDx = dx;
-                  baseDy = dy;
+                if (firstDx === undefined) {
+                  firstDx = dx;
+                  firstDy = dy;
                 }
-                if (isVisibleSlot && c.text.trim()) matchedVisible = true;
+                prevDx = dx;
+                prevDy = dy;
+                prevJ = j;
+                if (isVisibleSlot && c.text.trim()) {
+                  matchedVisible = true;
+                  if (prev.shapes[k]) matchedBothVisible = true;
+                }
                 break;
               }
             }
@@ -581,7 +630,7 @@ function extract(
                   if (used.has(k) || p.text !== c.text) return false;
                   const odx = Math.abs(c.origin[0] - p.origin[0]),
                     ody = Math.abs(c.origin[1] - p.origin[1]),
-                    tol = Math.max(0.55, Math.min(p.size, c.size) * 0.1);
+                    tol = Math.max(0.55, Math.min(p.size, c.size) * 0.2);
                   return odx <= tol && ody <= tol;
                 })
               )
@@ -593,8 +642,8 @@ function extract(
           if (
             !sameOriginOnly &&
             matchedVisible &&
-            baseDx !== undefined &&
-            baseDy !== undefined
+            firstDx !== undefined &&
+            firstDy !== undefined
           ) {
             for (let j = 0; j < cur.run.length; j++) {
               if (matches[j] >= 0) continue;
@@ -602,8 +651,8 @@ function extract(
               for (let k = 0; k < prev.run.length; k++) {
                 if (used.has(k) || prev.run[k].text !== c.text) continue;
                 if (
-                  Math.abs(c.origin[0] - prev.run[k].origin[0] - baseDx) < 0.05 &&
-                  Math.abs(c.origin[1] - prev.run[k].origin[1] - baseDy) < 0.05
+                  Math.abs(c.origin[0] - prev.run[k].origin[0] - firstDx) < 0.05 &&
+                  Math.abs(c.origin[1] - prev.run[k].origin[1] - firstDy) < 0.05
                 ) {
                   matches[j] = k;
                   used.add(k);
@@ -614,6 +663,25 @@ function extract(
           }
         }
         if (!matchedVisible || (sameOriginOnly && hasDisplacedTwin)) continue;
+        // When `cur` only matched clipped-out slots of `prev` (no shared
+        // visible ink), never pull `cur` backwards across an intervening
+        // visible run spanning between `prev` and `cur`.
+        if (!matchedBothVisible && pi < out.length - 1) {
+          const prevBox = visBox(prev),
+            curBox = visBox(cur);
+          if (prevBox && curBox) {
+            const span = union(prevBox, curBox);
+            let blocked = false;
+            for (let mi = pi + 1; mi < out.length; mi++) {
+              const midBox = visBox(out[mi]);
+              if (midBox && intersects(midBox, span)) {
+                blocked = true;
+                break;
+              }
+            }
+            if (blocked) continue;
+          }
+        }
         for (let j = 0; j < cur.run.length; j++) {
           const k = matches[j];
           if (k < 0) continue;
@@ -689,11 +757,11 @@ function extract(
               if (anchors[j1] >= 0) {
                 at = anchors[j1] + 1;
                 const [dux, duy] = prev.dir,
-                  prevPos =
-                    dux * prev.run[anchors[j1]].origin[0] +
-                    duy * prev.run[anchors[j1]].origin[1],
                   curPos =
                     dux * cur.run[j].origin[0] + duy * cur.run[j].origin[1];
+                let prevPos =
+                  dux * prev.run[anchors[j1]].origin[0] +
+                  duy * prev.run[anchors[j1]].origin[1];
                 while (at < prev.run.length) {
                   let anchoredLater = false;
                   for (let j2 = j + 1; j2 < cur.run.length; j2++) {
@@ -704,9 +772,17 @@ function extract(
                   }
                   if (anchoredLater) break;
                   const atPos =
-                    dux * prev.run[at].origin[0] + duy * prev.run[at].origin[1];
-                  if (atPos > prevPos + 0.01 && atPos < curPos - 0.01) at++;
-                  else break;
+                      dux * prev.run[at].origin[0] +
+                      duy * prev.run[at].origin[1],
+                    d1 = atPos - prevPos,
+                    d2 = curPos - atPos;
+                  if (
+                    (d1 > 0.01 && d2 > 0.01) ||
+                    (d1 < -0.01 && d2 < -0.01)
+                  ) {
+                    prevPos = atPos;
+                    at++;
+                  } else break;
                 }
                 break;
               }

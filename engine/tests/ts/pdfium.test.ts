@@ -2151,4 +2151,104 @@ it("keeps merged clipped appearances bounded, distinguishes clip height, preserv
     expect(doc.page(0).search("processing")).toHaveLength(1);
     expect(changesOf(build(gapFull), build(doc), [])).toEqual([]);
   }
+
+  // Round 32 #1: tracked overprints (`0.02 Tc`) do not duplicate letters when
+  // accumulated tracking exceeds 0.05pt (both same-length and partial runs).
+  const trackedHelloPlain = pdf("BT /F 9 Tf 30 200 Td (HELLO) Tj ET");
+  for (const over of [
+    "q 0 0 50 300 re W n BT /F 9 Tf 30 200 Td 0.02 Tc (HELLO) Tj ET Q",
+    "q 0 0 50 300 re W n BT /F 9 Tf 30 200 Td 0.02 Tc (HELL) Tj ET Q",
+  ]) {
+    const trackedDoc = pdf(`BT /F 9 Tf 30 200 Td (HELLO) Tj ET\n${over}`);
+    expect(trackedDoc.page(0).lines.map((l) => l.text)).toEqual(["HELLO"]);
+    expect(trackedDoc.page(0).search("HELLO")).toHaveLength(1);
+    expect(
+      changesOf(build(trackedHelloPlain), build(trackedDoc), []).filter(
+        (c) => c.effect.kind !== "visual",
+      ),
+    ).toEqual([]);
+  }
+
+  // Round 32 #2: all six paint orders of `(i)` + `31.8..(input)` + `(input)@31`
+  // recover PDFium's partially suppressed `i` slot and collapse to one `input`.
+  const r32A = "q 0 0 31.8 300 re W n BT /F 9 Tf 30 200 Td (i) Tj ET Q",
+    r32AFull = "q 0 0 31.8 300 re W n BT /F 9 Tf 30 200 Td (input) Tj ET Q",
+    r32B = "q 31.8 0 250 300 re W n BT /F 9 Tf 30 200 Td (input) Tj ET Q",
+    r32C = "BT /F 9 Tf 31 200 Td (input) Tj ET";
+  for (const perm of [
+    [0, 1, 2],
+    [0, 2, 1],
+    [1, 0, 2],
+    [1, 2, 0],
+    [2, 0, 1],
+    [2, 1, 0],
+  ]) {
+    const actual = pdf(perm.map((i) => [r32A, r32B, r32C][i]).join("\n")),
+      control = pdf(perm.map((i) => [r32AFull, r32B, r32C][i]).join("\n"));
+    expect(actual.page(0).lines.map((l) => l.text)).toEqual(["input"]);
+    expect(actual.page(0).search("input")).toHaveLength(1);
+    expect(changesOf(build(control), build(actual), [])).toEqual([]);
+  }
+
+  // Round 32 #3: hidden slots in an earlier clipped run (`AXC`) do not pull
+  // later visible text (`C`) ahead of intervening text (`B`).
+  const r32HiddenCtrl = new PdfDocument(
+    pdfBytes(
+      [
+        "q 0 0 42 300 re W n BT /F 20 Tf 30 200 Td (A) Tj ET Q\n" +
+          "BT /F 20 Tf 42 200 Td (B) Tj ET\n" +
+          "BT /F 20 Tf 54 200 Td (C) Tj ET",
+      ],
+      [300, 300],
+      "Courier",
+    ),
+  );
+  documents.push(r32HiddenCtrl);
+  for (const third of [
+    "BT /F 20 Tf 54 200 Td (C) Tj ET",
+    "q 54 0 100 300 re W n BT /F 20 Tf 30 200 Td (AXC) Tj ET Q",
+  ]) {
+    const r32Hidden = new PdfDocument(
+      pdfBytes(
+        [
+          "q 0 0 42 300 re W n BT /F 20 Tf 30 200 Td (AXC) Tj ET Q\n" +
+            "BT /F 20 Tf 42 200 Td (B) Tj ET\n" +
+            third,
+        ],
+        [300, 300],
+        "Courier",
+      ),
+    );
+    documents.push(r32Hidden);
+    expect(r32Hidden.page(0).lines.map((l) => l.text)).toEqual(["ABC"]);
+    expect(r32Hidden.page(0).search("ABC")).toHaveLength(1);
+    expect(changesOf(build(r32HiddenCtrl), build(r32Hidden), [])).toEqual([]);
+  }
+
+  // Round 32 #4: reversed advances (`50 Tz -24 Tc`) with a TJ-skipped slot
+  // advance monotonically along the negative step direction.
+  const r32RevSkip = new PdfDocument(
+      pdfBytes(
+        [
+          "q 54 0 200 300 re W n BT /F 20 Tf 50 Tz -24 Tc 90 200 Td (process) Tj ET Q\n" +
+            "q 90 0 6 300 re 0 0 54 300 re W n BT /F 20 Tf 50 Tz -24 Tc 90 200 Td [(proces) 600 (ing)] TJ ET Q",
+        ],
+        [300, 300],
+        "Courier",
+      ),
+    ),
+    r32RevCtrl = new PdfDocument(
+      pdfBytes(
+        [
+          "q 54 0 200 300 re W n BT /F 20 Tf 50 Tz -24 Tc 90 200 Td (process) Tj ET Q\n" +
+            "q 90 0 6 300 re 0 0 54 300 re W n BT /F 20 Tf 50 Tz -24 Tc 90 200 Td (processing) Tj ET Q",
+        ],
+        [300, 300],
+        "Courier",
+      ),
+    );
+  documents.push(r32RevSkip, r32RevCtrl);
+  expect(r32RevSkip.page(0).lines.map((l) => l.text)).toEqual(["processing"]);
+  expect(r32RevSkip.page(0).search("processing")).toHaveLength(1);
+  expect(changesOf(build(r32RevCtrl), build(r32RevSkip), [])).toEqual([]);
 });
