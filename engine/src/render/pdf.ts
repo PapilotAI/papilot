@@ -527,15 +527,9 @@ function extract(
       let mergedInto = false;
       for (let pi = out.length - 1; pi >= 0; pi--) {
         const prev = out[pi];
-        if (
-          (!cur.clipped && !prev.clipped && !cur.recovered && !prev.recovered) ||
-          !intersects(cur.rect, prev.rect) ||
-          !sameDir(cur, prev)
-        )
-          continue;
+        if (!intersects(cur.rect, prev.rect) || !sameDir(cur, prev)) continue;
         const matches = new Int32Array(cur.run.length).fill(-1);
         let matchedVisible = false,
-          matchedBothVisible = false,
           hasDisplacedTwin = false;
         const c0 = cur.run[0],
           p0 = prev.run[0],
@@ -584,10 +578,8 @@ function extract(
         ) {
           for (let j = 0; j < cur.run.length; j++) {
             matches[j] = j;
-            if (j >= curFirst && j <= curLast && cur.shapes[j] && cur.run[j].text.trim()) {
+            if (j >= curFirst && j <= curLast && cur.shapes[j] && cur.run[j].text.trim())
               matchedVisible = true;
-              if (prev.shapes[j]) matchedBothVisible = true;
-            }
           }
         } else {
           const used = new Set<number>();
@@ -605,7 +597,11 @@ function extract(
             const c = cur.run[j];
             for (let k = 0; k < prev.run.length; k++) {
               if (used.has(k)) continue;
-              if (sameOriginOnly && !isVisibleSlot && !prev.shapes[k]) continue;
+              if (
+                (!sameOriginOnly && !prev.shapes[k]) ||
+                (sameOriginOnly && !isVisibleSlot && !prev.shapes[k])
+              )
+                continue;
               const p = prev.run[k],
                 dx = c.origin[0] - p.origin[0],
                 dy = c.origin[1] - p.origin[1],
@@ -627,10 +623,7 @@ function extract(
                   firstDx = dx;
                   firstDy = dy;
                 }
-                if (isVisibleSlot && c.text.trim()) {
-                  matchedVisible = true;
-                  if (prev.shapes[k]) matchedBothVisible = true;
-                }
+                if (isVisibleSlot && c.text.trim()) matchedVisible = true;
                 break;
               }
             }
@@ -656,7 +649,11 @@ function extract(
             firstDy !== undefined
           ) {
             for (let j = 0; j < cur.run.length; j++) {
-              if (matches[j] >= 0) continue;
+              if (
+                matches[j] >= 0 ||
+                (j >= curFirst && j <= curLast && cur.shapes[j])
+              )
+                continue;
               const c = cur.run[j];
               for (let k = 0; k < prev.run.length; k++) {
                 if (used.has(k) || prev.run[k].text !== c.text) continue;
@@ -679,57 +676,58 @@ function extract(
           }
         }
         if (!matchedVisible || (sameOriginOnly && hasDisplacedTwin)) continue;
-        // When `cur` only matched clipped-out slots of `prev` (no shared
-        // visible ink), never pull `cur` backwards across an intervening
-        // visible run spanning between `prev` and `cur`.
-        if (!matchedBothVisible && pi < out.length - 1) {
-          const prevBox = visBox(prev),
-            curBox = visBox(cur);
-          if (prevBox && curBox) {
-            const span = union(prevBox, curBox);
-            let blocked = false;
-            for (let mi = pi + 1; mi < out.length; mi++) {
-              const midBox = visBox(out[mi]);
-              if (midBox && intersects(midBox, span)) {
-                blocked = true;
-                break;
-              }
-            }
-            if (blocked) continue;
-          }
-        }
-        // Check whether any unmatched visible glyph of `cur` would be pulled
-        // across a distinct intervening run already in `out` (e.g. `A`, `B`,
-        // `AXC` where `A` matches `out[0]` and `C` must stay after `B`).
-        const blockedUnmatched = new Set<number>();
+        // Check whether any newly introduced visible glyph of `cur` (either
+        // unmatched or matching a clipped-out slot of `prev`) would be pulled
+        // across a distinct intervening glyph already in `out` (e.g. `B`
+        // between `A` and `C`).
+        const blockedSlots = new Set<number>();
         if (out.length > 1) {
           const prevBox = visBox(prev);
           if (prevBox) {
             for (let j = curFirst; j <= curLast; j++) {
-              if (matches[j] >= 0 || !cur.shapes[j] || !cur.run[j].text.trim())
-                continue;
+              if (!cur.shapes[j] || !cur.run[j].text.trim()) continue;
+              const k = matches[j];
+              if (k >= 0 && prev.shapes[k]) continue;
               const span = union(prevBox, cur.run[j].rect);
               for (let mi = 0; mi < out.length; mi++) {
                 if (mi === pi) continue;
-                const midBox = visBox(out[mi]);
-                if (!midBox || !intersects(midBox, span)) continue;
-                const hit = intersect(midBox, prevBox),
-                  midArea = (midBox[2] - midBox[0]) * (midBox[3] - midBox[1]),
-                  hitArea =
-                    hit[2] > hit[0] && hit[3] > hit[1]
-                      ? (hit[2] - hit[0]) * (hit[3] - hit[1])
-                      : 0;
-                if (hitArea < midArea * 0.5) {
-                  blockedUnmatched.add(j);
+                const mid = out[mi],
+                  [mLo, mHi] = visibleSpan(mid.run, mid.shapes, mid.clipped);
+                let hitMid = false;
+                for (let gi = mLo; gi <= mHi; gi++) {
+                  if (!mid.shapes[gi] || !mid.run[gi].text.trim()) continue;
+                  if (
+                    containsCenter(span, mid.run[gi].rect) &&
+                    !containsCenter(prevBox, mid.run[gi].rect)
+                  ) {
+                    hitMid = true;
+                    break;
+                  }
+                }
+                if (hitMid) {
+                  blockedSlots.add(j);
                   break;
                 }
               }
             }
           }
         }
+        let hasUnblockedMatch = false;
+        for (let j = curFirst; j <= curLast; j++) {
+          if (
+            matches[j] >= 0 &&
+            cur.shapes[j] &&
+            cur.run[j].text.trim() &&
+            !blockedSlots.has(j)
+          ) {
+            hasUnblockedMatch = true;
+            break;
+          }
+        }
+        if (!hasUnblockedMatch) continue;
         for (let j = 0; j < cur.run.length; j++) {
           const k = matches[j];
-          if (k < 0) continue;
+          if (k < 0 || blockedSlots.has(j)) continue;
           const co = cur.run[j].origin;
           if (
             !prev.origins[k].some(
@@ -744,7 +742,8 @@ function extract(
           const k = matches[j],
             shape = cur.shapes[j],
             curLayers = cur.layers[j];
-          if (k < 0 || !shape || !curLayers.length) continue;
+          if (k < 0 || !shape || !curLayers.length || blockedSlots.has(j))
+            continue;
           const prevShape = prev.shapes[k],
             c = cur.run[j],
             p = prev.run[k];
@@ -789,7 +788,7 @@ function extract(
           }
         }
         for (let j = curFirst; j <= curLast; j++) {
-          if (matches[j] >= 0 || !cur.shapes[j] || blockedUnmatched.has(j))
+          if (matches[j] >= 0 || !cur.shapes[j] || blockedSlots.has(j))
             continue;
           const [dux, duy] = prev.dir,
             curPos = dux * cur.run[j].origin[0] + duy * cur.run[j].origin[1];
@@ -866,10 +865,10 @@ function extract(
             if (anchors[m] >= at) anchors[m]++;
           anchors[j] = at;
         }
-        if (blockedUnmatched.size) {
+        if (blockedSlots.size) {
           prev.rect = visBox(prev) ?? prev.rect;
           for (let j = curFirst; j <= curLast; j++) {
-            if (!blockedUnmatched.has(j)) {
+            if (!blockedSlots.has(j)) {
               cur.shapes[j] = null;
               cur.layers[j] = [];
             }

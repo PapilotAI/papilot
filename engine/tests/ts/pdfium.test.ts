@@ -2385,4 +2385,105 @@ it("keeps merged clipped appearances bounded, distinguishes clip height, preserv
   expect(r33RightActual.page(0).lines.map((l) => l.text)).toEqual(["ABC"]);
   expect(r33RightActual.page(0).search("ABC")).toHaveLength(1);
   expect(changesOf(build(r33RightCtrl), build(r33RightActual), [])).toEqual([]);
+
+  // Round 34 #1: scaled repeated letters (`25 Tz (Ai)` + `[(A) -190 (i)]`)
+  // do not collapse via clipped-slot recovery matching visible unmatched glyphs.
+  const r34ScaledActual = pdf(
+      "BT /F 20 Tf 30 200 Td 25 Tz (Ai) Tj ET\n" +
+        "BT /F 20 Tf 30 200 Td 25 Tz [(A) -190 (i)] TJ ET",
+    ),
+    r34ScaledCtrl = pdf(
+      "BT /F 20 Tf 30 200 Td 25 Tz (Ai) Tj ET\n" +
+        "BT /F 20 Tf 30 200 Td 25 Tz (A) Tj ET\n" +
+        "BT /F 20 Tf 34.285 200 Td 25 Tz (i) Tj ET",
+    );
+  expect(r34ScaledActual.page(0).lines.map((l) => l.text)).toEqual(["Aii"]);
+  expect(r34ScaledActual.page(0).search("Aii")).toHaveLength(1);
+  expect(
+    changesOf(build(r34ScaledCtrl), build(r34ScaledActual), []).filter(
+      (c) => c.effect.kind !== "visual",
+    ),
+  ).toEqual([]);
+
+  // Round 34 #2: an earlier neighboring run (`A@30.25`) grazing `B`'s loose
+  // edge does not block inserting `B` before `C` (`XXC` + `XBC`).
+  const r34NeighborActual = new PdfDocument(
+      pdfBytes(
+        [
+          "BT /F 20 Tf 30.25 200 Td (A) Tj ET\n" +
+            "q 54 0 100 300 re W n BT /F 20 Tf 30 200 Td (XXC) Tj ET Q\n" +
+            "q 42 0 100 300 re W n BT /F 20 Tf 30 200 Td (XBC) Tj ET Q",
+        ],
+        [300, 300],
+        "Courier",
+      ),
+    ),
+    r34NeighborCtrl = new PdfDocument(
+      pdfBytes(
+        [
+          "BT /F 20 Tf 30.25 200 Td (A) Tj ET\n" +
+            "q 54 0 100 300 re W n BT /F 20 Tf 30 200 Td (XBC) Tj ET Q\n" +
+            "q 42 0 100 300 re W n BT /F 20 Tf 30 200 Td (XBC) Tj ET Q",
+        ],
+        [300, 300],
+        "Courier",
+      ),
+    );
+  documents.push(r34NeighborActual, r34NeighborCtrl);
+  expect(r34NeighborActual.page(0).lines.map((l) => l.text)).toEqual(["ABC"]);
+  expect(r34NeighborActual.page(0).search("ABC")).toHaveLength(1);
+  expect(
+    changesOf(build(r34NeighborCtrl), build(r34NeighborActual), []),
+  ).toEqual([]);
+
+  // Round 34 #3: shared visible anchor (`A`) does not reorder a matched
+  // hidden slot (`C` in `0..42 (AXC)`) ahead of intervening `B`.
+  const r34HiddenMatchActual = new PdfDocument(
+      pdfBytes(
+        [
+          "q 0 0 42 300 re W n BT /F 20 Tf 30 200 Td (AXC) Tj ET Q\n" +
+            "BT /F 20 Tf 42 200 Td (B) Tj ET\n" +
+            "q 0 0 42 300 re 54 0 100 300 re W n BT /F 20 Tf 30 200 Td (AXC) Tj ET Q",
+        ],
+        [300, 300],
+        "Courier",
+      ),
+    ),
+    r34HiddenMatchCtrl = new PdfDocument(
+      pdfBytes(
+        [
+          "q 0 0 42 300 re W n BT /F 20 Tf 30 200 Td (AXX) Tj ET Q\n" +
+            "BT /F 20 Tf 42 200 Td (B) Tj ET\n" +
+            "q 0 0 42 300 re 54 0 100 300 re W n BT /F 20 Tf 30 200 Td (AXC) Tj ET Q",
+        ],
+        [300, 300],
+        "Courier",
+      ),
+    );
+  documents.push(r34HiddenMatchActual, r34HiddenMatchCtrl);
+  expect(r34HiddenMatchActual.page(0).lines.map((l) => l.text)).toEqual([
+    "ABC",
+  ]);
+  expect(r34HiddenMatchActual.page(0).search("ABC")).toHaveLength(1);
+  expect(
+    changesOf(build(r34HiddenMatchCtrl), build(r34HiddenMatchActual), []),
+  ).toEqual([]);
+
+  // Round 34 #4: unclipped partial displaced overprints (`(HELLO)@30.75` +
+  // `(HELL)@30`) merge identically to clipped equivalents.
+  const r34UnclippedActual = pdf(
+      "BT /F 9 Tf 30.75 200 Td (HELLO) Tj ET\n" +
+        "BT /F 9 Tf 30 200 Td (HELL) Tj ET",
+    ),
+    r34UnclippedCtrl = pdf(
+      "BT /F 9 Tf 30.75 200 Td (HELLO) Tj ET\n" +
+        "q 0 0 55 300 re W n BT /F 9 Tf 30 200 Td [(HELL) -1000 (O)] TJ ET Q",
+    );
+  expect(r34UnclippedActual.page(0).lines.map((l) => l.text)).toEqual([
+    "HELLO",
+  ]);
+  expect(r34UnclippedActual.page(0).search("HELL")).toHaveLength(1);
+  expect(
+    changesOf(build(r34UnclippedCtrl), build(r34UnclippedActual), []),
+  ).toEqual([]);
 });
