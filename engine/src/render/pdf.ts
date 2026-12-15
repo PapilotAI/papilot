@@ -627,16 +627,40 @@ function extract(
             }
           }
         } else {
-          // Displaced partial matching: find the consensus (dx, dy) offset
-          // seeded by self-overlapping visible pairs so narrow/repeated letters
-          // (`ll` + `llama`, `all` + `alligator`) align consistently without
-          // greedy slot stealing.
+          // Displaced partial matching: index `prev` visible glyphs by text
+          // and baseline projection, deduplicate candidate (dx, dy) offsets,
+          // and score each unique offset in O(N log N).
+          const [dux, duy] = prev.dir;
           const curVisIdx: number[] = [];
           for (let j = curFirst; j <= curLast; j++)
             if (cur.shapes[j]) curVisIdx.push(j);
-          const prevVisIdx: number[] = [];
-          for (let k = 0; k < prev.run.length; k++)
-            if (prev.shapes[k]) prevVisIdx.push(k);
+          const prevByText = new Map<string, { k: number; pos: number }[]>();
+          for (let k = 0; k < prev.run.length; k++) {
+            if (!prev.shapes[k]) continue;
+            const p = prev.run[k],
+              pos = dux * p.origin[0] + duy * p.origin[1];
+            let bucket = prevByText.get(p.text);
+            if (!bucket) {
+              bucket = [];
+              prevByText.set(p.text, bucket);
+            }
+            bucket.push({ k, pos });
+          }
+          for (const bucket of prevByText.values())
+            if (bucket.length > 1) bucket.sort((a, b) => a.pos - b.pos);
+          const lowerBound = (
+            bucket: { k: number; pos: number }[],
+            target: number,
+          ) => {
+            let lo = 0,
+              hi = bucket.length;
+            while (lo < hi) {
+              const mid = (lo + hi) >> 1;
+              if (bucket[mid].pos < target) lo = mid + 1;
+              else hi = mid;
+            }
+            return lo;
+          };
           const matchAtOffset = (
             refDx: number,
             refDy: number,
@@ -646,13 +670,24 @@ function extract(
             const seen = outUsed ?? new Set<number>();
             let count = 0,
               inkHits = 0,
-              selfOverlap = 0;
+              selfOverlap = 0,
+              rigidCount = 0;
             for (const j of curVisIdx) {
-              const c = cur.run[j];
+              const c = cur.run[j],
+                bucket = prevByText.get(c.text);
+              if (!bucket) continue;
+              const curPos = dux * c.origin[0] + duy * c.origin[1],
+                radius = Math.max(0.55, c.size * 0.25) * 1.5;
               let pickK = -1,
-                pickDist = Infinity;
-              for (const k of prevVisIdx) {
-                if (seen.has(k) || prev.run[k].text !== c.text) continue;
+                pickDist = Infinity,
+                pickRigid = false;
+              for (
+                let bi = lowerBound(bucket, curPos - radius);
+                bi < bucket.length && bucket[bi].pos <= curPos + radius;
+                bi++
+              ) {
+                const k = bucket[bi].k;
+                if (seen.has(k)) continue;
                 const p = prev.run[k],
                   dx = c.origin[0] - p.origin[0],
                   dy = c.origin[1] - p.origin[1],
@@ -687,12 +722,16 @@ function extract(
                 if (dist < pickDist) {
                   pickDist = dist;
                   pickK = k;
+                  pickRigid = rigidOk;
                 }
               }
               if (pickK >= 0) {
                 seen.add(pickK);
                 if (outMatches) outMatches[j] = pickK;
-                if (c.text.trim()) count++;
+                if (c.text.trim()) {
+                  count++;
+                  if (pickRigid) rigidCount++;
+                }
                 const p = prev.run[pickK],
                   odx = Math.abs(c.origin[0] - p.origin[0]),
                   ody = Math.abs(c.origin[1] - p.origin[1]),
@@ -716,18 +755,25 @@ function extract(
                   selfOverlap++;
               }
             }
-            return { count, inkHits, selfOverlap };
+            return { count, inkHits, selfOverlap, rigidCount };
           };
-          let bestDx: number | undefined,
-            bestDy: number | undefined,
-            bestScore = -1,
-            bestDist = Infinity;
+          const candidates = new Map<
+            string,
+            { dx: number; dy: number; selfSeed: boolean }
+          >();
           for (const j of curVisIdx) {
-            const c = cur.run[j];
-            for (const k of prevVisIdx) {
-              const p = prev.run[k];
-              if (p.text !== c.text) continue;
-              const dx = c.origin[0] - p.origin[0],
+            const c = cur.run[j],
+              bucket = prevByText.get(c.text);
+            if (!bucket) continue;
+            const curPos = dux * c.origin[0] + duy * c.origin[1],
+              radius = Math.max(0.55, c.size * 0.25) * 1.5;
+            for (
+              let bi = lowerBound(bucket, curPos - radius);
+              bi < bucket.length && bucket[bi].pos <= curPos + radius;
+              bi++
+            ) {
+              const p = prev.run[bucket[bi].k],
+                dx = c.origin[0] - p.origin[0],
                 dy = c.origin[1] - p.origin[1],
                 odx = Math.abs(dx),
                 ody = Math.abs(dy),
@@ -737,28 +783,50 @@ function extract(
               if (
                 odx > tol ||
                 ody > tol ||
-                (odx > 0.01 && odx >= minW * 0.5) ||
-                (ody > 0.01 && ody >= minH * 0.5)
+                (odx > 0.01 && odx >= minW * 0.9) ||
+                (ody > 0.01 && ody >= minH * 0.9)
               )
                 continue;
-              const res = matchAtOffset(dx, dy);
-              if (res.count === 0) continue;
-              const score = res.count * 1000 + res.inkHits * 10 + res.selfOverlap;
-              const dist = Math.hypot(dx, dy);
-              if (score > bestScore || (score === bestScore && dist < bestDist)) {
-                bestScore = score;
-                bestDist = dist;
-                bestDx = dx;
-                bestDy = dy;
-              }
+              const selfSeed =
+                (odx <= 0.01 || odx < minW * 0.5) &&
+                (ody <= 0.01 || ody < minH * 0.5);
+              const key = `${Math.round(dx * 50)},${Math.round(dy * 50)}`;
+              const prevCand = candidates.get(key);
+              if (!prevCand) candidates.set(key, { dx, dy, selfSeed });
+              else if (selfSeed) prevCand.selfSeed = true;
+            }
+          }
+          let bestDx: number | undefined,
+            bestDy: number | undefined,
+            bestScore = -1,
+            bestDist = Infinity;
+          for (const { dx, dy, selfSeed } of candidates.values()) {
+            const res = matchAtOffset(dx, dy);
+            if (res.count === 0) continue;
+            // An isolated single-glyph displaced match requires real ink
+            // overlap; non-self-overlapping seeds require at least two
+            // rigidly aligned glyphs (e.g. `ll@30` + `llama@31`).
+            if (selfSeed) {
+              if (res.count === 1 && res.inkHits === 0) continue;
+            } else if (res.rigidCount < 2) {
+              continue;
+            }
+            const score = res.count * 1000 + res.inkHits * 10 + res.selfOverlap;
+            const dist = Math.hypot(dx, dy);
+            if (score > bestScore || (score === bestScore && dist < bestDist)) {
+              bestScore = score;
+              bestDist = dist;
+              bestDx = dx;
+              bestDy = dy;
             }
           }
           if (bestDx !== undefined && bestDy !== undefined) {
             const used = new Set<number>();
             const res = matchAtOffset(bestDx, bestDy, matches, used);
             if (res.count > 0) matchedVisible = true;
-            // Link clipped-out slots at the matched run offset so
-            // `prev.origins` records their slot origins.
+            // Link clipped-out slots at the matched run offset using the same
+            // `rigidOk || driftOk` rule so `prev.origins` records genuine
+            // clipped counterparts without absorbing distinct scaled glyphs.
             if (matchedVisible) {
               for (let j = 0; j < cur.run.length; j++) {
                 if (
@@ -770,7 +838,11 @@ function extract(
                 for (let k = 0; k < prev.run.length; k++) {
                   if (used.has(k) || prev.run[k].text !== c.text) continue;
                   const p = prev.run[k],
-                    slotDrift = Math.max(0.1, Math.min(p.size, c.size) * 0.05),
+                    dx = c.origin[0] - p.origin[0],
+                    dy = c.origin[1] - p.origin[1],
+                    odx = Math.abs(dx),
+                    ody = Math.abs(dy),
+                    tol = Math.max(0.55, Math.min(p.size, c.size) * 0.2),
                     minW = Math.min(
                       p.rect[2] - p.rect[0],
                       c.rect[2] - c.rect[0],
@@ -779,12 +851,21 @@ function extract(
                       p.rect[3] - p.rect[1],
                       c.rect[3] - c.rect[1],
                     ),
-                    ddx = Math.abs(c.origin[0] - p.origin[0] - bestDx),
-                    ddy = Math.abs(c.origin[1] - p.origin[1] - bestDy);
-                  if (
-                    (ddx <= 0.01 || (ddx <= slotDrift && ddx < minW * 0.45)) &&
-                    (ddy <= 0.01 || (ddy <= slotDrift && ddy < minH * 0.45))
-                  ) {
+                    ddx = Math.abs(dx - bestDx),
+                    ddy = Math.abs(dy - bestDy),
+                    halfOk =
+                      (odx <= 0.01 || odx < minW * 0.5) &&
+                      (ody <= 0.01 || ody < minH * 0.5),
+                    rigidOk =
+                      (odx <= 0.01 || odx < minW * 0.9) &&
+                      (ody <= 0.01 || ody < minH * 0.9) &&
+                      ddx <= 0.05 &&
+                      ddy <= 0.05,
+                    driftOk =
+                      halfOk &&
+                      (ddx <= 0.01 || ddx < minW * 0.25) &&
+                      (ddy <= 0.01 || ddy < minH * 0.25);
+                  if (odx <= tol && ody <= tol && (rigidOk || driftOk)) {
                     matches[j] = k;
                     used.add(k);
                     break;
@@ -1119,8 +1200,150 @@ function extract(
           }
         }
         if (!mergedInto) {
-          for (let pi = out.length - 1; pi >= 0; pi--) {
-            if (trySpliceGap(cur, out[pi], -1, pi)) out.splice(pi, 1);
+          // Also collect and order multiple earlier runs that together fill a
+          // single interior gap of `cur` (e.g. `B@42`, `C@54`, `[(A) -1200 (D)]`).
+          const [hLo, hHi] = visibleSpan(cur.run, cur.shapes, cur.clipped),
+            hostVisIdx: number[] = [];
+          for (let k = hLo; k <= hHi; k++)
+            if (cur.shapes[k] && cur.run[k].text.trim()) hostVisIdx.push(k);
+          if (hostVisIdx.length >= 2) {
+            const [dux, duy] = cur.dir,
+              alongX = Math.abs(dux) >= Math.abs(duy),
+              axis = alongX ? 0 : 1,
+              toRemove = new Set<number>();
+            for (let v = hostVisIdx.length - 2; v >= 0; v--) {
+              const k1 = hostVisIdx[v],
+                k2 = hostVisIdx[v + 1],
+                p1 = cur.run[k1],
+                p2 = cur.run[k2],
+                pos1 = dux * p1.origin[0] + duy * p1.origin[1],
+                pos2 = dux * p2.origin[0] + duy * p2.origin[1];
+              if (Math.abs(pos2 - pos1) <= 0.01) continue;
+              const sign = pos2 > pos1 ? 1 : -1,
+                axisSign = (alongX ? dux : duy) * sign;
+              interface GapFill {
+                pi: number;
+                run: PreparedRun;
+                fLo: number;
+                fHi: number;
+                firstC: Glyph;
+                lastC: Glyph;
+                firstPos: number;
+              }
+              const fills: GapFill[] = [];
+              for (let pi = 0; pi < out.length; pi++) {
+                if (toRemove.has(pi)) continue;
+                const fill = out[pi];
+                if (!intersects(fill.rect, cur.rect) || !sameDir(fill, cur))
+                  continue;
+                const [fLo, fHi] = visibleSpan(
+                    fill.run,
+                    fill.shapes,
+                    fill.clipped,
+                  ),
+                  fillVisIdx: number[] = [];
+                for (let j = fLo; j <= fHi; j++)
+                  if (fill.shapes[j] && fill.run[j].text.trim())
+                    fillVisIdx.push(j);
+                if (!fillVisIdx.length) continue;
+                const em = Math.max(
+                  p1.size,
+                  p2.size,
+                  fill.run[fillVisIdx[0]].size,
+                );
+                let fits = true;
+                for (const j of fillVisIdx) {
+                  const c = fill.run[j],
+                    dx = c.origin[0] - p1.origin[0],
+                    dy = c.origin[1] - p1.origin[1],
+                    perp = Math.abs(-duy * dx + dux * dy),
+                    pos = dux * c.origin[0] + duy * c.origin[1];
+                  if (
+                    perp > em * 0.55 ||
+                    sign * (pos - pos1) <= 0.01 ||
+                    sign * (pos2 - pos) <= 0.01 ||
+                    intersects(c.ink, p1.ink) ||
+                    intersects(c.ink, p2.ink)
+                  ) {
+                    fits = false;
+                    break;
+                  }
+                }
+                if (!fits) continue;
+                const firstC = fill.run[fillVisIdx[0]],
+                  lastC = fill.run[fillVisIdx[fillVisIdx.length - 1]];
+                fills.push({
+                  pi,
+                  run: fill,
+                  fLo,
+                  fHi,
+                  firstC,
+                  lastC,
+                  firstPos:
+                    sign * (dux * firstC.origin[0] + duy * firstC.origin[1]),
+                });
+              }
+              if (!fills.length) continue;
+              fills.sort((a, b) => a.firstPos - b.firstPos);
+              const em = Math.max(
+                  p1.size,
+                  p2.size,
+                  ...fills.map((f) => f.firstC.size),
+                ),
+                maxGap = em * 1.25,
+                edgeGap = (a: Glyph, b: Glyph) =>
+                  axisSign > 0
+                    ? b.rect[axis] - a.rect[axis + 2]
+                    : a.rect[axis] - b.rect[axis + 2];
+              let chainOk =
+                edgeGap(p1, fills[0].firstC) <= maxGap &&
+                edgeGap(fills[fills.length - 1].lastC, p2) <= maxGap;
+              for (let fi = 0; fi < fills.length - 1 && chainOk; fi++) {
+                if (
+                  edgeGap(fills[fi].lastC, fills[fi + 1].firstC) > maxGap ||
+                  intersects(fills[fi].lastC.ink, fills[fi + 1].firstC.ink)
+                )
+                  chainOk = false;
+              }
+              if (!chainOk) continue;
+              const fillSet = new Set(fills.map((f) => f.pi)),
+                span = union(p1.rect, p2.rect);
+              let blocked = false;
+              for (let mi = 0; mi < out.length && !blocked; mi++) {
+                if (toRemove.has(mi) || fillSet.has(mi)) continue;
+                const mid = out[mi],
+                  [mLo, mHi] = visibleSpan(mid.run, mid.shapes, mid.clipped);
+                for (let gi = mLo; gi <= mHi; gi++) {
+                  if (!mid.shapes[gi] || !mid.run[gi].text.trim()) continue;
+                  if (
+                    containsCenter(span, mid.run[gi].rect) &&
+                    !containsCenter(p1.rect, mid.run[gi].rect) &&
+                    !containsCenter(p2.rect, mid.run[gi].rect)
+                  ) {
+                    blocked = true;
+                    break;
+                  }
+                }
+              }
+              if (blocked) continue;
+              let at = k2;
+              for (const f of fills) {
+                for (let j = f.fLo; j <= f.fHi; j++) {
+                  if (!f.run.shapes[j]) continue;
+                  cur.run.splice(at, 0, f.run.run[j]);
+                  cur.shapes.splice(at, 0, f.run.shapes[j]);
+                  cur.layers.splice(at, 0, f.run.layers[j]);
+                  cur.origins.splice(at, 0, f.run.origins[j]);
+                  at++;
+                }
+                cur.rect = union(cur.rect, f.run.rect);
+                toRemove.add(f.pi);
+              }
+            }
+            if (toRemove.size) {
+              for (let pi = out.length - 1; pi >= 0; pi--)
+                if (toRemove.has(pi)) out.splice(pi, 1);
+            }
           }
         }
       }

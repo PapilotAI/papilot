@@ -2700,4 +2700,102 @@ it("keeps merged clipped appearances bounded, distinguishes clip height, preserv
   expect(changesOf(build(r37ScaledCtrl), build(r37ScaledActual), [])).toEqual(
     [],
   );
+
+  // Round 38 #1: isolated single-glyph displaced match requires real ink
+  // overlap (`[(ski) -100 (ng)]` + `i@52` -> `skiing` in both paint orders).
+  const r38SkiCtrl = pdf("BT /F 20 Tf 30 200 Td [(ski) 122 (ing)] TJ ET");
+  for (const actualStream of [
+    "BT /F 20 Tf 30 200 Td [(ski) -100 (ng)] TJ ET\nBT /F 20 Tf 52 200 Td (i) Tj ET",
+    "BT /F 20 Tf 52 200 Td (i) Tj ET\nBT /F 20 Tf 30 200 Td [(ski) -100 (ng)] TJ ET",
+  ]) {
+    const actual = pdf(actualStream);
+    expect(actual.page(0).lines.map((l) => l.text)).toEqual(["skiing"]);
+    expect(actual.page(0).search("skiing")).toHaveLength(1);
+    expect(changesOf(build(r38SkiCtrl), build(actual), [])).toEqual([]);
+  }
+
+  // Round 38 #2: clipped-out slot origin recording applies the same rigid/drift
+  // rule so cleanup does not absorb a distinct scaled `i` (`[(A) -90 (i)]`).
+  const r38ScaledActual = pdf(
+      "BT /F 20 Tf 30 200 Td 25 Tz (Ai) Tj ET\n" +
+        "q 0 0 34 300 re W n BT /F 20 Tf 30.5 200 Td 25 Tz [(A) -90 (i)] TJ ET Q\n" +
+        "BT /F 20 Tf 34.285 200 Td 25 Tz (i) Tj ET",
+    ),
+    r38ScaledCtrl = pdf(
+      "BT /F 20 Tf 30 200 Td 25 Tz (Ai) Tj ET\n" +
+        "q 0 0 34 300 re W n BT /F 20 Tf 30.5 200 Td 25 Tz (A) Tj ET Q\n" +
+        "BT /F 20 Tf 34.285 200 Td 25 Tz (i) Tj ET",
+    );
+  expect(r38ScaledActual.page(0).lines.map((l) => l.text)).toEqual(["Aii"]);
+  expect(r38ScaledActual.page(0).search("Aii")).toHaveLength(1);
+  expect(changesOf(build(r38ScaledCtrl), build(r38ScaledActual), [])).toEqual(
+    [],
+  );
+
+  // Round 38 #3: reverse gap recovery collects and orders multiple earlier
+  // fills (`B@42`, `C@54`, `[(A) -1200 (D)]` -> `ABCD`).
+  const r38MultiGapActual = new PdfDocument(
+      pdfBytes(
+        [
+          "BT /F 20 Tf 42 200 Td (B) Tj ET\n" +
+            "BT /F 20 Tf 54 200 Td (C) Tj ET\n" +
+            "BT /F 20 Tf 30 200 Td [(A) -1200 (D)] TJ ET",
+        ],
+        [300, 300],
+        "Courier",
+      ),
+    ),
+    r38MultiGapCtrl = new PdfDocument(
+      pdfBytes(
+        [
+          "BT /F 20 Tf 30 200 Td [(A) -1200 (D)] TJ ET\n" +
+            "BT /F 20 Tf 42 200 Td (B) Tj ET\n" +
+            "BT /F 20 Tf 54 200 Td (C) Tj ET",
+        ],
+        [300, 300],
+        "Courier",
+      ),
+    );
+  documents.push(r38MultiGapActual, r38MultiGapCtrl);
+  expect(r38MultiGapActual.page(0).lines.map((l) => l.text)).toEqual(["ABCD"]);
+  expect(r38MultiGapActual.page(0).search("ABCD")).toHaveLength(1);
+  expect(
+    changesOf(build(r38MultiGapCtrl), build(r38MultiGapActual), []),
+  ).toEqual([]);
+
+  // Round 38 #4: narrow-only overprints at 1pt displacement (`ll@30` +
+  // `llama@31` in both paint orders) align via rigid multi-glyph consensus.
+  for (const [actualStream, ctrlStream] of [
+    [
+      "BT /F 9 Tf 30 200 Td (ll) Tj ET\nBT /F 9 Tf 31 200 Td (llama) Tj ET",
+      "q 0 0 33.8 300 re W n BT /F 9 Tf 30 200 Td (llama) Tj ET Q\nBT /F 9 Tf 31 200 Td (llama) Tj ET",
+    ],
+    [
+      "BT /F 9 Tf 31 200 Td (llama) Tj ET\nBT /F 9 Tf 30 200 Td (ll) Tj ET",
+      "BT /F 9 Tf 31 200 Td (llama) Tj ET\nq 0 0 33.8 300 re W n BT /F 9 Tf 30 200 Td (llama) Tj ET Q",
+    ],
+  ]) {
+    const actual = pdf(actualStream),
+      ctrl = pdf(ctrlStream);
+    expect(actual.page(0).lines.map((l) => l.text)).toEqual(["llama"]);
+    expect(actual.page(0).search("ll")).toHaveLength(1);
+    expect(changesOf(build(ctrl), build(actual), [])).toEqual([]);
+  }
+
+  // Round 38 #5: deduplicated/indexed consensus scoring avoids quadratic blowup
+  // on long repeated-character overprints (500 periods).
+  const dots = ".".repeat(500);
+  const r38PerfDoc = new PdfDocument(
+    pdfBytes(
+      [
+        `BT /F 8 Tf 50 Tz 30 200 Td (${dots}) Tj ET\n` +
+          `BT /F 8 Tf 50 Tz 30.25 200 Td (${dots}end) Tj ET`,
+      ],
+      [612, 792],
+    ),
+  );
+  documents.push(r38PerfDoc);
+  const t0 = performance.now();
+  expect(r38PerfDoc.page(0).lines.map((l) => l.text)).toEqual([`${dots}end`]);
+  expect(performance.now() - t0).toBeLessThan(300);
 });
