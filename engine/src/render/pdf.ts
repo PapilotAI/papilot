@@ -579,33 +579,8 @@ function extract(
         }
         const pm = prev.object.matrix,
           plen = Math.hypot(pm[0], pm[1]) || 1,
-          fontSign = buffer(4, (p) => {
-            pdf.FPDFTextObj_GetFontSize(prev.object.id, p);
-            return view(p).getFloat32(0, true) < 0 ? -1 : 1;
-          });
-        let pux = (pm[0] / plen) * fontSign,
-          puy = (pm[1] / plen) * fontSign;
-        // Negative character spacing (e.g. `-24 Tc`) can reverse actual glyph
-        // advances even with positive font size; check significant visible
-        // character-advance steps across both runs so clipped-out TJ outliers
-        // and tiny accent-to-base adjustments cannot flip direction.
-        let stepSum = 0;
-        for (const item of [prev, cur]) {
-          const vis = item.run.filter(
-            (_, i) => item.shapes[i] && item.run[i].text.trim(),
-          );
-          for (let i = 1; i < vis.length; i++) {
-            const dot =
-              (vis[i].origin[0] - vis[i - 1].origin[0]) * pux +
-              (vis[i].origin[1] - vis[i - 1].origin[1]) * puy;
-            if (Math.abs(dot) > Math.max(vis[i].size, vis[i - 1].size) * 0.25)
-              stepSum += dot;
-          }
-        }
-        if (stepSum < 0) {
-          pux = -pux;
-          puy = -puy;
-        }
+          pux = pm[0] / plen,
+          puy = pm[1] / plen;
         const originSpan = (item: PreparedRun): [number, number] | null => {
           let lo = Infinity,
             hi = -Infinity;
@@ -617,6 +592,8 @@ function extract(
           }
           return lo <= hi ? [lo, hi] : null;
         };
+        const boxArea = (r: Rect) =>
+          r[2] > r[0] && r[3] > r[1] ? (r[2] - r[0]) * (r[3] - r[1]) : 0;
         let allowMerge = matchedVisible;
         if (
           !allowMerge &&
@@ -626,13 +603,15 @@ function extract(
         ) {
           // Only allow disjoint clipped fragments to merge via clipped-out
           // anchor glyphs when no intervening run on the same baseline stays
-          // within [edgeLo - 0.5, edgeHi + 0.5] with at least one non-twin
-          // glyph strictly inside (edgeLo + 0.5, edgeHi - 0.5). This blocks
-          // intervening words with combining marks sharing the next origin
-          // (e.g. `qu´` before `e`) without mistaking displaced overprints
-          // (e.g. `in@31`, even with negative `Tc`) for intervening runs.
+          // within [edgeLo - 0.5, edgeHi + 0.5] with at least one glyph
+          // strictly inside (edgeLo + 0.5, edgeHi - 0.5). Exclude displaced
+          // overprints whose visible ink overlaps prev/cur by at least half
+          // (e.g. `-0.75 Tc (in)@31`), while keeping disjoint repeated letters
+          // (e.g. `i@102.7` in `waterskiing`) and combining-mark runs (`qu´`).
           const pSpan = originSpan(prev),
             cSpan = originSpan(cur),
+            pVis = visibleRect(prev.run, prev.shapes),
+            cVis = visibleRect(cur.run, cur.shapes),
             refOrigin = prev.run[0]?.origin,
             em = prev.run[0]?.size ?? 10;
           let edgeLo = 0,
@@ -646,22 +625,19 @@ function extract(
               edgeHi = pSpan[0];
             }
           }
-          const isTwinOfMerged = (g: Glyph) =>
-            [prev, cur].some((item) =>
-              item.run.some((m, i) => {
-                if (!item.shapes[i] || m.text !== g.text) return false;
-                const tol = Math.max(0.55, Math.min(m.size, g.size) * 0.2);
-                return (
-                  Math.abs(m.origin[0] - g.origin[0]) <= tol &&
-                  Math.abs(m.origin[1] - g.origin[1]) <= tol
-                );
-              }),
-            );
           const blocked =
             edgeHi > edgeLo + 1 &&
             refOrigin !== undefined &&
             out.some((other) => {
               if (other === prev) return false;
+              const oVis = visibleRect(other.run, other.shapes);
+              if (oVis) {
+                const oArea = boxArea(oVis),
+                  over =
+                    (pVis ? boxArea(intersect(oVis, pVis)) : 0) +
+                    (cVis ? boxArea(intersect(oVis, cVis)) : 0);
+                if (oArea > 0 && over >= oArea * 0.5) return false;
+              }
               let total = 0,
                 bounded = 0,
                 strictlyInside = 0;
@@ -676,12 +652,7 @@ function extract(
                 total++;
                 const v = pux * o[0] + puy * o[1];
                 if (v >= edgeLo - 0.5 && v <= edgeHi + 0.5) bounded++;
-                if (
-                  v >= edgeLo + 0.5 &&
-                  v <= edgeHi - 0.5 &&
-                  !isTwinOfMerged(g)
-                )
-                  strictlyInside++;
+                if (v >= edgeLo + 0.5 && v <= edgeHi - 0.5) strictlyInside++;
               }
               return total > 0 && bounded === total && strictlyInside > 0;
             });
@@ -715,23 +686,51 @@ function extract(
             prev.layers[k].push(...curLayers);
           }
         }
-        // Insert unmatched visible glyphs at their exact baseline position
-        // along `prev`'s reading axis so hidden mismatches never reorder text.
-        for (let j = curFirst; j <= curLast; j++) {
-          if (matches[j] >= 0 || !cur.shapes[j]) continue;
-          const cProj = pux * cur.run[j].origin[0] + puy * cur.run[j].origin[1];
-          let at = prev.run.length;
+        // Anchor unmatched visible glyphs using `cur.run`'s own logical
+        // reading order (plus origin-aligned invisible slots such as `X` in
+        // `procesXing`), independent of font size sign, horizontal scaling
+        // (`Tz`), negative character spacing (`Tc`), or combining accents.
+        const anchors = Int32Array.from(matches);
+        for (let j = 0; j < cur.run.length; j++) {
+          if (anchors[j] >= 0) continue;
+          const isVis = j >= curFirst && j <= curLast && !!cur.shapes[j];
+          if (isVis) continue;
+          const c = cur.run[j];
           for (let k = 0; k < prev.run.length; k++) {
-            const pProj =
-              pux * prev.run[k].origin[0] + puy * prev.run[k].origin[1];
-            if (pProj > cProj) {
-              at = k;
+            const p = prev.run[k];
+            if (
+              Math.abs(p.origin[0] - c.origin[0]) <= 0.01 &&
+              Math.abs(p.origin[1] - c.origin[1]) <= 0.01
+            ) {
+              anchors[j] = k;
               break;
             }
           }
+        }
+        for (let j = curFirst; j <= curLast; j++) {
+          if (matches[j] >= 0 || !cur.shapes[j]) continue;
+          let at = -1;
+          for (let j2 = j + 1; j2 < cur.run.length; j2++) {
+            if (anchors[j2] >= 0) {
+              at = anchors[j2];
+              break;
+            }
+          }
+          if (at < 0) {
+            for (let j1 = j - 1; j1 >= 0; j1--) {
+              if (anchors[j1] >= 0) {
+                at = anchors[j1] + 1;
+                break;
+              }
+            }
+          }
+          if (at < 0) at = prev.run.length;
           prev.run.splice(at, 0, cur.run[j]);
           prev.shapes.splice(at, 0, cur.shapes[j]);
           prev.layers.splice(at, 0, cur.layers[j]);
+          for (let m = 0; m < anchors.length; m++)
+            if (anchors[m] >= at) anchors[m]++;
+          anchors[j] = at;
         }
         prev.rect = union(prev.rect, cur.rect);
         if (!cur.clipped) prev.clipped = false;

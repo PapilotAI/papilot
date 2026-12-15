@@ -2017,4 +2017,43 @@ it("keeps merged clipped appearances bounded, distinguishes clip height, preserv
     ecoleFull = ecoleDoc("ecole");
   expect(ecoleShort.page(0).search("ecole")).toHaveLength(1);
   expect(changesOf(build(ecoleFull), build(ecoleShort), [])).toEqual([]);
+
+  // Round 30 #1: distinct repeated letter (`i` in `waterskiing`) with disjoint
+  // visible ink is not treated as a displaced twin of the preceding `i`.
+  const skiActual = pdf(
+      "BT /F 20 Tf 30 200 Td (waterski) Tj ET\n" +
+        "BT /F 20 Tf 102.7 200 Td (i) Tj ET\n" +
+        "q 107 0 190 300 re W n BT /F 20 Tf 30 200 Td [(waterski) -190 (ng)] TJ ET Q",
+    ),
+    skiControl = pdf(
+      "BT /F 20 Tf 30 200 Td (waterski) Tj ET\n" +
+        "BT /F 20 Tf 102.7 200 Td (i) Tj ET\n" +
+        "q 107 0 190 300 re W n BT /F 20 Tf 30 200 Td [(xxxxxxxl) -135 (ng)] TJ ET Q",
+    );
+  expect(skiActual.page(0).lines.map((l) => l.text)).toEqual(["waterskiing"]);
+  expect(skiActual.page(0).search("waterskiing")).toHaveLength(1);
+  expect(changesOf(build(skiControl), build(skiActual), [])).toEqual([]);
+
+  // Round 30 #2: horizontally scaled (`35 Tz`) reverse advances (`-24 Tc`)
+  // preserve logical insertion order without magnitude thresholds.
+  const scaledRevDoc = (first: string) => {
+      const doc = new PdfDocument(
+        pdfBytes(
+          [
+            `q 42 0 258 300 re W n BT /F 20 Tf 35 Tz -24 Tc 67.2 200 Td (${first}) Tj ET Q\n` +
+              "q 0 0 42 300 re W n BT /F 20 Tf 35 Tz -24 Tc 67.2 200 Td (retupmoc) Tj ET Q",
+          ],
+          [300, 300],
+          "Courier",
+        ),
+      );
+      documents.push(doc);
+      return doc;
+    },
+    scaledRevShort = scaledRevDoc("retupmo"),
+    scaledRevFull = scaledRevDoc("retupmoc");
+  expect(scaledRevShort.page(0).lines.map((l) => l.text)).toEqual(["retupmoc"]);
+  expect(changesOf(build(scaledRevFull), build(scaledRevShort), [])).toEqual(
+    [],
+  );
 });
