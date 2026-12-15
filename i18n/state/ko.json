@@ -1730,6 +1730,16 @@
     "textHash": "004dc07a9792b3bda29fda06bee3496a8490bd896f33511252e6fd58435f635e",
     "model": "gemini-4-argon-medium"
   },
+  "Copy code": {
+    "revision": "0bff1596949362c9b5f1d6655fde06d7b835ecfe5849f04360688cf9fca057fb",
+    "textHash": "2fd5fe4b1f06d61231b9141f7f3cce0c253a18419060451f771856b9d4f585c8",
+    "model": "manual"
+  },
+  "Copy failed": {
+    "revision": "4adda04d970d0e8674d22a8ab48da7f904dbf43d5540d2793a167ce26aea97b1",
+    "textHash": "0642e2d15469a3199cb694d6c0735cae549efa8665dee738fc7d91cb90fa605a",
+    "model": "manual"
+  },
   "Copy image": {
     "revision": "491c91dcbafa66dae3ed19f28cdc6258aa0338863211709d0c86283292a7d65b",
     "textHash": "42a667bc71b02bcdcd74bd8c64c399b2d5d33c896c6764727ca141ed649b3b66",

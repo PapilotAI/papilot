@@ -618,6 +618,27 @@ body.moving-panel{-webkit-user-select:none;user-select:none}
 .markdown code{font-size:.9em;background:var(--bg-muted);border-radius:4px;padding:1px 5px}
 .markdown pre{margin:0 0 10px;padding:10px 12px;background:var(--bg-subtle);border:1px solid var(--line);border-radius:var(--r-md);overflow:auto;font-size:12px;line-height:1.5}
 .markdown pre code{background:none;padding:0;font-size:inherit}
+.markdown-code{display:flex;flex-direction:column;margin:0 0 10px;background:var(--bg-subtle);border:1px solid var(--line);border-radius:var(--r-md)}
+.markdown-code-actions{display:flex;justify-content:flex-end;align-items:center;padding:2px 4px;border-bottom:1px solid color-mix(in srgb,var(--line) 70%,transparent);user-select:none;-webkit-user-select:none}
+.markdown-code pre{margin:0;padding:10px 12px;background:none;border:0;border-radius:0 0 calc(var(--r-md) - 1px) calc(var(--r-md) - 1px);overflow:auto;font-size:12px;line-height:1.5}
+.markdown-code pre:focus-visible{outline-offset:-2px}
+.markdown-code pre code{background:none;padding:0;font-size:inherit}
+.markdown-code-copy{display:inline-flex;align-items:center;justify-content:center;gap:5px;min-inline-size:44px;min-block-size:36px;padding:0 10px;border:1px solid transparent;border-radius:var(--r);background:transparent;color:var(--text-2);font-size:12px;font-weight:500;line-height:1;white-space:nowrap;user-select:none;-webkit-user-select:none;transition:opacity .15s,background-color .15s,border-color .15s,color .15s,transform .12s}
+.markdown-code-copy:hover{background:var(--bg-hover);color:var(--text)}
+.markdown-code-copy:active{background:var(--bg-active);transform:scale(.97)}
+.markdown-code-copy[data-copied]{color:var(--green)}
+.markdown-code-copy[data-failed]{color:var(--red)}
+@media(hover:hover){
+  .markdown-code{display:block;position:relative}
+  .markdown-code-actions{position:absolute;inset-block-start:6px;inset-inline-end:6px;z-index:1;padding:0;border-bottom:0}
+  .markdown-code pre{padding-block:10px;padding-inline:12px 0;border-radius:calc(var(--r-md) - 1px)}
+  .markdown-code pre code{display:block;width:max-content;min-width:100%;padding-inline-end:108px}
+  .markdown-code-copy{min-inline-size:24px;min-block-size:26px;padding:0 8px;border-color:var(--line);background:var(--raised);font-size:11.5px;box-shadow:var(--shadow-xs);opacity:0}
+  .markdown-code-copy:hover{background:var(--bg-hover);border-color:var(--line-hover);color:var(--text)}
+  .markdown-code-copy[data-copied]{border-color:color-mix(in srgb,var(--green) 40%,var(--line))}
+  .markdown-code-copy[data-failed]{border-color:var(--red-line)}
+  .markdown-code:hover .markdown-code-copy,.markdown-code:focus-within .markdown-code-copy,.markdown-code-copy:focus-visible,.markdown-code-copy[data-copied],.markdown-code-copy[data-failed]{opacity:1}
+}
 .markdown blockquote{margin:0 0 10px;padding-left:12px;border-left:3px solid var(--line-strong);color:var(--text-2)}
 .markdown hr{border:0;border-top:1px solid var(--line);margin:14px 0}
 .markdown a{color:var(--accent);text-underline-offset:.2em}
@@ -1568,6 +1589,12 @@ progress.pdf-preparing::-moz-progress-bar{background:none}
   .task-row .task-pin{width:auto;height:auto;min-inline-size:40px;min-block-size:40px;border-radius:9px}
   .task-rename input{height:42px;font-size:16px}
   .message-action{height:36px}
+  .markdown-code{display:flex;flex-direction:column}
+  .markdown-code-actions{position:static;display:flex;justify-content:flex-end;align-items:center;padding:2px 4px;border-bottom:1px solid color-mix(in srgb,var(--line) 70%,transparent)}
+  .markdown-code pre{padding:10px 12px;border-radius:0 0 calc(var(--r-md) - 1px) calc(var(--r-md) - 1px)}
+  .markdown-code pre code{display:inline;width:auto;min-width:0;padding-inline-end:0}
+  .markdown-code-copy{min-inline-size:44px;min-block-size:36px;padding:0 10px;border-color:transparent;background:transparent;font-size:12px;box-shadow:none;opacity:1}
+  .markdown-code-copy:hover,.markdown-code-copy[data-copied],.markdown-code-copy[data-failed]{border-color:transparent}
   .tool-item summary{min-height:38px}
   .request-card button,.question input,.connection-banner>button,.agent-connection>button,.agent-connection-actions>.button,.jump-latest{min-height:44px}
   :where(.delete-dialog,.modal) .button{min-height:44px;height:auto;border-radius:10px}
@@ -1629,8 +1656,9 @@ progress.pdf-preparing::-moz-progress-bar{background:none}
   .task-row:active,.nav-link:active,.add-project:active,.project-switcher:active,.action-menu>button:active,.action-menu>a:active,.answer-options button:active,.icon-button:active,.view-selector>button:active,.tool-item summary:active{background:var(--bg-hover)}
   .button:active:not(:disabled){transform:scale(.98)}
 }
-@media (forced-colors: active){.nav-link,.task-row{border:1px solid transparent}.nav-link.active,.manuscript-link.active,.task-row.active{border-color:Highlight}}
-@media(prefers-reduced-motion:reduce){*{animation:none!important;scroll-behavior:auto!important;transition:none!important}}
+@media(pointer:coarse){.markdown-code-copy{min-inline-size:44px;min-block-size:36px}}
+@media (forced-colors: active){.nav-link,.task-row{border:1px solid transparent}.nav-link.active,.manuscript-link.active,.task-row.active{border-color:Highlight}.markdown-code-copy{border-color:ButtonBorder;background:ButtonFace;color:ButtonText}.markdown-code-copy:focus-visible{outline:2px solid Highlight}.markdown-code-copy[data-copied],.markdown-code-copy[data-failed]{border-color:Highlight}}
+@media(prefers-reduced-motion:reduce){*{animation:none!important;scroll-behavior:auto!important;transition:none!important}.markdown-code-copy:active{transform:none}}
 .task-delivery{flex-wrap:wrap;gap:8px}
 .task-delivery .commit-state{flex-basis:100%;color:var(--text-3);font-size:13px}
 
