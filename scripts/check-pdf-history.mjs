@@ -9,8 +9,11 @@ import staticFiles from '@fastify/static';
 import { chromium, expect } from './playwright.mjs';
 
 // Automatic PDF jump navigation history: internal links, Contents, page input,
-// Find in PDF, toolbar buttons, keyboard shortcuts, mouse side buttons,
-// recompilation preservation/clamping, and clean mobile toolbar layout.
+// Find in PDF (same-page & cross-page), slow async destination race, nearby
+// notes / smooth showPlace suppression, toolbar buttons, keyboard shortcuts,
+// mouse side buttons (empty stack preventDefault & Electron app-command dedup
+// in both orders), hovered comparison sibling pane, recompilation coalescing,
+// dark theme, and 390px + 320px single-row mobile toolbar layout.
 const fixture = fs.mkdtempSync(path.join(os.tmpdir(), 'papilot-pdf-history-'));
 const server = Fastify();
 let browser;
@@ -21,9 +24,13 @@ try {
 \begin{document}
 \section{Introduction}
 Opening text on page one. See Equation~\eqref{eq:energy} and citation~\cite{reader}.
+
+\vspace*{0.55\textheight}
+\noindent SamePageBottomToken appears lower on page one.
 \clearpage
 \section{Equations}
 \begin{equation}\label{eq:energy}E = mc^2\end{equation}
+Jump onward to citation~\cite{reader}.
 \clearpage
 \section{Method}
 UniqueFindToken appears only on page three.
@@ -61,13 +68,36 @@ Final page after recompilation.
   browser = await chromium.launch({ channel: process.env.PAPILOT_BROWSER_CHANNEL || 'chrome', headless: true });
   const errors = [];
 
-  async function open({ theme = 'light', platform = 'MacIntel', viewport = { width: 1440, height: 900 }, isMobile = false, hasTouch = false } = {}) {
+  async function open({ theme = 'light', platform = 'MacIntel', viewport = { width: 1440, height: 900 }, isMobile = false, hasTouch = false, desktopBridge = false, withNotesAndProblems = false } = {}) {
     const page = await browser.newPage({ locale: 'en-US', viewport, isMobile, hasTouch });
-    await page.addInitScript(({ theme, platform }) => {
+    await page.addInitScript(({ theme, platform, desktopBridge }) => {
       localStorage.setItem('papilot:language', 'en');
       localStorage.setItem('papilot:theme', theme);
       Object.defineProperty(navigator, 'platform', { value: platform, configurable: true });
-    }, { theme, platform });
+      // Allow tests to delay PDF.js GetDestination worker requests deterministically.
+      window.__delayPdfDestMs = 0;
+      const origPostMessage = Worker.prototype.postMessage;
+      Worker.prototype.postMessage = function (message, ...rest) {
+        const delay = Number(window.__delayPdfDestMs || 0);
+        if (delay > 0 && message && typeof message === 'object' && message.action === 'GetDestination') {
+          setTimeout(() => origPostMessage.call(this, message, ...rest), delay);
+          return;
+        }
+        return origPostMessage.call(this, message, ...rest);
+      };
+      if (desktopBridge) {
+        const listeners = new Set();
+        window.papilotDesktop = {
+          onNavigate(listener) {
+            listeners.add(listener);
+            return () => listeners.delete(listener);
+          },
+        };
+        window.__emitDesktopNavigate = direction => {
+          for (const listener of [...listeners]) listener(direction);
+        };
+      }
+    }, { theme, platform, desktopBridge });
     page.on('pageerror', error => errors.push(error.message));
 
     let currentPdf = pdf5;
@@ -76,6 +106,11 @@ Final page after recompilation.
     let currentDocument = 'main.tex';
     const state = { version: 'test', projects: [{ id: 'paper', name: 'Paper', path: fixture }], tasks: [], requests: [], runtime: { connected: true, authenticated: true, models: [] } };
     const git = { branch: 'main', files: [] };
+    const version = { hash: '1111111111111111111111111111111111111111', message: 'Saved draft', author: 'Test', date: 1700000000000 };
+    const annotations = withNotesAndProblems ? [
+      { id: 'note-near', key: 'build-1', document: 'main.tex', page: 0, rect: [0.68, 0.08, 0.88, 0.12], rects: [[0.68, 0.08, 0.88, 0.12]], quote: 'Opening text', comment: 'Nearby right-column note', createdAt: 1 },
+      { id: 'note-far', key: 'build-1', document: 'main.tex', page: 3, rect: [0.15, 0.15, 0.45, 0.2], rects: [[0.15, 0.15, 0.45, 0.2]], quote: 'Discussion content', comment: 'Far page four note', createdAt: 2 },
+    ] : [];
 
     await page.route('**/api/**', async route => {
       const url = new URL(route.request().url()), json = value => route.fulfill({ json: value });
@@ -86,7 +121,40 @@ Final page after recompilation.
       if (url.pathname.endsWith('/files')) return json({ document: currentDocument, files: [{ path: 'main.tex', name: 'main.tex' }, { path: 'short.tex', name: 'short.tex' }] });
       if (url.pathname.endsWith('/skills')) return json({ skills: [] });
       if (url.pathname.endsWith('/git')) return json(git);
-      if (url.pathname.endsWith('/manuscript')) return json({ git, build: { status: 'ready', key: currentKey, document: currentDocument, pages: currentPages }, annotations: [] });
+      if (url.pathname.endsWith('/git/overview')) return json({ worktrees: [], commits: [], truncated: false });
+      if (url.pathname.endsWith('/git/history')) return json({ versions: [version], next: null });
+      if (url.pathname.endsWith(`/git/history/${version.hash}`)) return json({ version, files: [{ path: 'main.tex', status: 'M' }] });
+      if (url.pathname.endsWith(`/git/history/${version.hash}/compare`)) {
+        return json({
+          oldKey: 'old-build-1',
+          currentKey,
+          currentTree: 'tree-1',
+          document: 'main.tex',
+          differences: [{ before: [{ page: 0, rects: [[0.1, 0.1, 0.3, 0.13]] }], after: [{ page: 0, rects: [[0.1, 0.1, 0.3, 0.13]] }] }],
+        });
+      }
+      if (url.pathname.endsWith(`/git/history/${version.hash}/manuscript.pdf`)) return route.fulfill({ contentType: 'application/pdf', body: pdf5 });
+      if (url.pathname.endsWith('/manuscript')) {
+        return json({
+          git,
+          build: {
+            status: 'ready',
+            key: currentKey,
+            document: currentDocument,
+            pages: currentPages,
+            ...(withNotesAndProblems ? { problems: { errors: 0, warnings: 1, minor: 0 } } : {}),
+          },
+          annotations,
+        });
+      }
+      if (url.pathname.endsWith('/manuscript/problems')) {
+        return json({
+          status: 'ready',
+          key: currentKey,
+          log: true,
+          problems: [{ kind: 'other', severity: 'warning', message: 'Nearby right-side warning', file: 'main.tex', line: 5, page: 0, rect: [0.68, 0.09, 0.88, 0.12] }],
+        });
+      }
       if (url.pathname.endsWith('/manuscript.pdf')) return route.fulfill({ contentType: 'application/pdf', body: currentPdf });
       if (url.pathname.endsWith('/manuscript/words')) return route.fulfill({ status: 404, json: { error: 'Use PDF text' } });
       if (url.pathname === '/api/quick-notes') return json({ quickNotes: null });
@@ -111,6 +179,11 @@ Final page after recompilation.
         currentKey = 'build-2';
         currentPages = Array.from({ length: 2 }, () => [595, 842]);
       },
+      restoreLongPdf() {
+        currentPdf = pdf5;
+        currentKey = 'build-3';
+        currentPages = Array.from({ length: 5 }, () => [595, 842]);
+      },
       switchDocument() {
         currentDocument = 'short.tex';
         currentPdf = pdf2;
@@ -120,13 +193,70 @@ Final page after recompilation.
     };
   }
 
-  // 1. Desktop light: internal links, Contents, page input, Find, keyboard shortcuts, mouse side buttons, recompilation.
-  const desktop = await open({ theme: 'light', platform: 'MacIntel' });
+  // 1. Desktop light: empty-stack Mouse4/5 preventDefault, nearby notes/showPlace,
+  // same-page Find, slow async link race, links, Contents, page input focus restore,
+  // cross-page Find, Electron dedup (both orders), recompilation coalescing, hovered comparison pane.
+  const desktop = await open({ theme: 'light', platform: 'MacIntel', desktopBridge: true, withNotesAndProblems: true });
   try {
     const { page, toolbar, back, forward, pageNumber, container, links } = desktop;
     await expect(back).toBeDisabled();
     await expect(forward).toBeDisabled();
     assert.ok(await toolbar.evaluate(el => el.clientHeight < 55), 'Desktop PDF toolbar stays on one row');
+
+    const dispatchMouseSide = (target, button) => target.evaluate((el, button) => {
+      const down = new MouseEvent('mousedown', { bubbles: true, cancelable: true, button });
+      const up = new MouseEvent('mouseup', { bubbles: true, cancelable: true, button });
+      const aux = new MouseEvent('auxclick', { bubbles: true, cancelable: true, button });
+      el.dispatchEvent(down);
+      el.dispatchEvent(up);
+      el.dispatchEvent(aux);
+      return { downPrevented: down.defaultPrevented, upPrevented: up.defaultPrevented, auxPrevented: aux.defaultPrevented };
+    }, button);
+
+    // Finding 1: Mouse4/5 over an eligible PDF reader with empty Back/Forward stacks
+    // MUST still call preventDefault() so the browser never navigates away from Papilot.
+    const emptyBackMouse = await dispatchMouseSide(container, 3);
+    assert.deepEqual(emptyBackMouse, { downPrevented: true, upPrevented: true, auxPrevented: true });
+    const emptyForwardMouse = await dispatchMouseSide(container, 4);
+    assert.deepEqual(emptyForwardMouse, { downPrevented: true, upPrevented: true, auxPrevented: true });
+    await expect(pageNumber).toHaveValue('1');
+
+    // Finding 5: Nearby right-column note (`goToNote`) and smooth nearby `showPlace`
+    // must NOT create spurious Back entries.
+    await toolbar.getByRole('button', { name: /^My notes/ }).click();
+    await page.getByRole('complementary', { name: 'PDF note library' }).getByRole('button', { name: 'Show note 1 on the page', exact: true }).click();
+    await page.waitForTimeout(150);
+    await expect(back).toBeDisabled();
+
+    // Smooth showPlace from a nearby warning on page 1 must not push Back either.
+    await toolbar.locator('.problems-button').click();
+    await page.getByRole('dialog', { name: 'Compilation problems' }).getByText('Nearby right-side warning').click();
+    await page.waitForTimeout(150);
+    await expect(back).toBeDisabled();
+
+    // Far note on page 4 DOES push a Back entry; stepping Back returns to page 1.
+    await toolbar.getByRole('button', { name: /^My notes/ }).click();
+    await page.getByRole('complementary', { name: 'PDF note library' }).getByRole('button', { name: 'Show note 2 on the page', exact: true }).click();
+    await expect(back).toBeEnabled();
+    await back.click();
+    await expect(pageNumber).toHaveValue('1');
+    await expect(back).toBeDisabled();
+
+    // Finding 3: Same-page Find jump (top of page 1 -> bottom of page 1) pushes a Back entry.
+    await container.evaluate(el => { el.scrollTop = 20; });
+    await page.waitForTimeout(100);
+    await page.locator('.pdf-rail').getByRole('button', { name: 'Find in PDF', exact: true }).click();
+    const findInput = page.getByRole('textbox', { name: 'Search the PDF', exact: true });
+    await findInput.fill('SamePageBottomToken');
+    await expect.poll(() => container.evaluate(el => el.scrollTop)).toBeGreaterThan(300);
+    await expect(pageNumber).toHaveValue('1');
+    await expect(back).toBeEnabled();
+    await page.getByRole('button', { name: 'Close search', exact: true }).click();
+    await back.click();
+    await expect.poll(() => container.evaluate(el => el.scrollTop)).toBeLessThan(80);
+    await expect(pageNumber).toHaveValue('1');
+    await expect(back).toBeDisabled();
+    await expect(forward).toBeEnabled();
 
     // Internal link jump: page 1 -> page 2.
     await links.nth(0).click();
@@ -134,11 +264,23 @@ Final page after recompilation.
     await expect(back).toBeEnabled();
     await expect(forward).toBeDisabled();
 
-    // Toolbar Back -> page 1, Forward -> page 2.
+    // Finding 4: Slow async destination link followed by immediate Back must NOT
+    // override Back or mutate history when the stale destination resolves later.
+    const page2Link = page.locator('.page[data-page-number="2"] .linkAnnotation[data-internal-link] a').first();
+    await page2Link.waitFor();
+    await page.evaluate(() => { window.__delayPdfDestMs = 350; });
+    await page2Link.click();
     await back.click();
     await expect(pageNumber).toHaveValue('1');
     await expect(back).toBeDisabled();
     await expect(forward).toBeEnabled();
+    await page.waitForTimeout(550);
+    await page.evaluate(() => { window.__delayPdfDestMs = 0; });
+    await expect(pageNumber).toHaveValue('1');
+    await expect(back).toBeDisabled();
+    await expect(forward).toBeEnabled();
+
+    // Toolbar Forward -> page 2.
     await forward.click();
     await expect(pageNumber).toHaveValue('2');
     await expect(back).toBeEnabled();
@@ -169,7 +311,8 @@ Final page after recompilation.
     await page.keyboard.press('Alt+ArrowLeft');
     await expect(pageNumber).toHaveValue('4');
 
-    // Page input jump clears Forward stack.
+    // Finding 7: Page input Enter restores focus to .pdf-container so Cmd+[ immediately works,
+    // and clears Forward stack.
     await container.focus();
     await page.keyboard.press('Meta+[');
     await expect(pageNumber).toHaveValue('2');
@@ -179,42 +322,113 @@ Final page after recompilation.
     await expect(pageNumber).toHaveValue('5');
     await expect(back).toBeEnabled();
     await expect(forward).toBeDisabled();
+    await expect(container).toBeFocused();
+    // Immediately press Cmd+[ without re-focusing container.
+    await page.keyboard.press('Meta+[');
+    await expect(pageNumber).toHaveValue('2');
+    await page.keyboard.press('Meta+]');
+    await expect(pageNumber).toHaveValue('5');
 
-    // Find in PDF jump: page 5 -> page 3.
+    // Cross-page Find in PDF jump: page 5 -> page 3.
     await page.locator('.pdf-rail').getByRole('button', { name: 'Find in PDF', exact: true }).click();
-    const findInput = page.getByRole('textbox', { name: 'Search the PDF', exact: true });
-    await findInput.fill('UniqueFindToken');
+    await page.getByRole('textbox', { name: 'Search the PDF', exact: true }).fill('UniqueFindToken');
     await expect(pageNumber).toHaveValue('3');
     await page.getByRole('button', { name: 'Close search', exact: true }).click();
 
-    // Mouse side buttons (Mouse4 = button 3 Back, Mouse5 = button 4 Forward) with preventDefault.
-    const mouseNav = button => container.evaluate((el, button) => {
-      const down = new MouseEvent('mousedown', { bubbles: true, cancelable: true, button });
-      const up = new MouseEvent('mouseup', { bubbles: true, cancelable: true, button });
+    // Finding 2A: Deduplicate DOM mouse side-button events and Electron app-command
+    // in BOTH orders:
+    // Order A: mousedown -> app-command -> mouseup (back stack is [1, 2, 5], currently on 3 -> must step ONCE to 5).
+    const orderA = await container.evaluate(el => {
+      const down = new MouseEvent('mousedown', { bubbles: true, cancelable: true, button: 3 });
       el.dispatchEvent(down);
+      window.__emitDesktopNavigate('back');
+      const up = new MouseEvent('mouseup', { bubbles: true, cancelable: true, button: 3 });
       el.dispatchEvent(up);
       return { downPrevented: down.defaultPrevented, upPrevented: up.defaultPrevented };
-    }, button);
-    const backMouse = await mouseNav(3);
-    assert.deepEqual(backMouse, { downPrevented: true, upPrevented: true });
+    });
+    assert.deepEqual(orderA, { downPrevented: true, upPrevented: true });
     await expect(pageNumber).toHaveValue('5');
-    const forwardMouse = await mouseNav(4);
-    assert.deepEqual(forwardMouse, { downPrevented: true, upPrevented: true });
+
+    // Order B: mousedown -> mouseup -> app-command (back stack is [1, 2], currently on 5 -> must step ONCE to 2).
+    const orderB = await container.evaluate(el => {
+      const down = new MouseEvent('mousedown', { bubbles: true, cancelable: true, button: 3 });
+      el.dispatchEvent(down);
+      const up = new MouseEvent('mouseup', { bubbles: true, cancelable: true, button: 3 });
+      el.dispatchEvent(up);
+      window.__emitDesktopNavigate('back');
+      return { downPrevented: down.defaultPrevented, upPrevented: up.defaultPrevented };
+    });
+    assert.deepEqual(orderB, { downPrevented: true, upPrevented: true });
+    await expect(pageNumber).toHaveValue('2');
+
+    // Mouse5 Forward back to 5 and 3.
+    const fwd1 = await dispatchMouseSide(container, 4);
+    assert.deepEqual(fwd1, { downPrevented: true, upPrevented: true, auxPrevented: true });
+    await expect(pageNumber).toHaveValue('5');
+    const fwd2 = await dispatchMouseSide(container, 4);
+    assert.deepEqual(fwd2, { downPrevented: true, upPrevented: true, auxPrevented: true });
     await expect(pageNumber).toHaveValue('3');
 
-    // Recompiling the same document with fewer pages preserves & clamps history.
+    // Finding 6: Recompiling the same document with fewer pages preserves, clamps,
+    // coalesces duplicate stops, and skips equivalent clamped stops on Back.
+    // Stack before recompile: back = [1, 2, 5], current = 3 -> shrunk to 2 pages.
     desktop.recompileShorter();
     await page.evaluate(() => window.dispatchEvent(new Event('focus')));
     await expect(toolbar.locator('.pdf-pages')).toHaveText('/ 2');
     await expect(back).toBeEnabled();
+    // Scroll to the top of page 2 (equivalent to the clamped page-2 stop);
+    // clicking Back ONCE must skip all clamped page-2 duplicates and go straight to page 1.
+    await container.evaluate(el => {
+      const p2 = el.querySelector('.page[data-page-number="2"]');
+      if (p2) el.scrollTop = p2.offsetTop;
+    });
+    await page.waitForTimeout(100);
     await back.click();
-    await expect(pageNumber).toHaveValue('2');
+    await expect(pageNumber).toHaveValue('1');
+    await expect(back).toBeDisabled();
+
+    // Finding 2B: Hovered sibling pane inside History comparison dialog receives
+    // desktop papilot:navigate even while the other pane holds focus, while a
+    // blocking menu popover above it blocks navigation.
+    desktop.restoreLongPdf();
+    await page.locator('.git-link').click();
+    await page.locator('.git-detail-switcher').getByRole('button', { name: 'Version history', exact: true }).click();
+    await page.getByRole('button', { name: /Saved draft/ }).click();
+    await page.getByRole('button', { name: 'Compare with current draft', exact: true }).click();
+    const dialog = page.locator('dialog.history-comparison');
+    const past = dialog.getByRole('region', { name: 'Saved version' });
+    const current = dialog.getByRole('region', { name: 'Current draft' });
+    const pastPage = past.getByRole('textbox', { name: 'Page number', exact: true });
+    const currentPage = current.getByRole('textbox', { name: 'Page number', exact: true });
+    const pastLink = past.locator('.page[data-page-number="1"] .linkAnnotation[data-internal-link] a').first();
+    const currentLink = current.locator('.page[data-page-number="1"] .linkAnnotation[data-internal-link] a').first();
+    await pastLink.waitFor();
+    await currentLink.waitFor();
+    await pastLink.click();
+    await expect(pastPage).toHaveValue('2');
+    await currentLink.click();
+    await expect(currentPage).toHaveValue('2');
+    // Focus Current draft pane, then hover Saved version pane.
+    await current.locator('.pdf-container').focus();
+    await expect(current.locator('.pdf-container')).toBeFocused();
+    await past.locator('.pdf-container').hover();
+    await page.evaluate(() => window.__emitDesktopNavigate('back'));
+    await expect(pastPage).toHaveValue('1');
+    await expect(currentPage).toHaveValue('2');
+    // Opening a menu overlay blocks desktop navigation even while hovering Saved version.
+    await current.getByRole('button', { name: 'Contents', exact: true }).click();
+    await expect(page.getByRole('menu', { name: 'Contents', exact: true })).toBeVisible();
+    await past.locator('.pdf-container').hover({ force: true });
+    await page.evaluate(() => window.__emitDesktopNavigate('forward'));
+    await expect(pastPage).toHaveValue('1');
+    await page.keyboard.press('Escape');
+    await page.keyboard.press('Escape');
   } finally { await desktop.page.close(); }
 
   // 2. Desktop dark (non-macOS platform): Alt+ArrowLeft/Right work, Cmd+[ does not, dark styling verified.
   const dark = await open({ theme: 'dark', platform: 'Linux x86_64' });
   try {
-    const { page, toolbar, back, forward, pageNumber, container, links } = dark;
+    const { page, back, forward, pageNumber, container, links } = dark;
     await expect(back).toHaveAttribute('title', 'Back in PDF (Alt+←)');
     await expect(forward).toHaveAttribute('title', 'Forward in PDF (Alt+→)');
     await links.nth(1).click();
@@ -250,8 +464,37 @@ Final page after recompilation.
     await expect(forward).toBeEnabled();
   } finally { await mobile.page.close(); }
 
+  // 4. Finding 8: Narrow mobile viewport (320x568) stays on a single row after navigation.
+  const narrow = await open({ theme: 'light', viewport: { width: 320, height: 568 }, isMobile: true, hasTouch: true });
+  try {
+    const { page, toolbar, back, pageNumber, links } = narrow;
+    await expect(toolbar.locator('.pdf-history')).toBeHidden();
+    await links.nth(0).tap();
+    await expect(pageNumber).toHaveValue('2');
+    await expect(toolbar.locator('.pdf-history')).toBeVisible();
+    await expect(back).toBeEnabled();
+    const metrics = await toolbar.evaluate(el => {
+      const box = el.getBoundingClientRect();
+      const children = Array.from(el.children)
+        .filter(child => !child.classList.contains('pdf-toolbar-spacer'))
+        .map(child => child.getBoundingClientRect())
+        .filter(rect => rect.width > 0 && rect.height > 0);
+      const centers = children.map(rect => rect.top + rect.height / 2);
+      return {
+        height: box.height,
+        scrollWidth: el.scrollWidth,
+        clientWidth: el.clientWidth,
+        rowSpread: centers.length ? Math.max(...centers) - Math.min(...centers) : 0,
+      };
+    });
+    assert.ok(metrics.height <= 50, `320px toolbar stays on one row (height=${metrics.height})`);
+    assert.ok(metrics.rowSpread <= 6, `320px toolbar items align on a single row (spread=${metrics.rowSpread})`);
+    assert.ok(metrics.scrollWidth <= metrics.clientWidth + 1, `320px toolbar does not overflow horizontally (${metrics.scrollWidth} > ${metrics.clientWidth})`);
+    await page.screenshot({ path: 'test-results/pdf-history-mobile-320-active.png' });
+  } finally { await narrow.page.close(); }
+
   assert.deepEqual(errors, []);
-  console.log('PASS: PDF jump history works across links, Contents, page input, Find, toolbar buttons, keyboard shortcuts, mouse side buttons, recompilation, dark theme and mobile.');
+  console.log('PASS: PDF jump history works across links, same-page & cross-page Find, slow destination race, nearby notes, Contents, page input focus, toolbar buttons, keyboard shortcuts, mouse side buttons, Electron dedup, hovered comparison pane, recompilation coalescing, dark theme, and 390px/320px mobile.');
 } finally {
   await browser?.close();
   await server.close();

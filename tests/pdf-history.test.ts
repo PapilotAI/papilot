@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {
   PDF_HISTORY_LIMIT,
   clampPdfHistory,
+  createSideButtonDeduplicator,
   emptyPdfHistory,
   jumpThresholdForViewport,
   pdfDocumentIdentity,
@@ -77,7 +78,7 @@ describe('pdf jump navigation history', () => {
     assert.equal(bounded.back.at(-1)?.page, PDF_HISTORY_LIMIT + 15);
   });
 
-  it('clamps history entries when a recompiled PDF shrinks or resets when empty', () => {
+  it('clamps and coalesces history entries when a recompiled PDF shrinks or resets when empty', () => {
     const history = {
       back: [{ page: 1, left: 0, top: 700 }, { page: 9, left: 12, top: 400 }],
       forward: [{ page: 12, left: 4, top: 500 }],
@@ -90,10 +91,84 @@ describe('pdf jump navigation history', () => {
     assert.equal(clampPdfHistory(clamped, 5), clamped);
     assert.deepEqual(clampPdfHistory(history, 0), emptyPdfHistory());
 
+    // Stepping back skips clamped stops equivalent to the current position.
     const stepped = stepPdfHistory(history, 'back', { page: 10, left: 0, top: 300 }, { pageCount: 4 });
     assert.ok(stepped);
-    assert.equal(stepped.target.page, 4);
+    assert.deepEqual(stepped.target, { page: 1, left: 0, top: 700 });
+    assert.deepEqual(stepped.history.back, []);
     assert.equal(stepped.history.forward.at(-1)?.page, 4);
+  });
+
+  it('coalesces duplicate page-2 stops when 1 -> 3 -> 4 -> 5 shrinks to 2 pages', () => {
+    const p1 = { page: 1, left: 0, top: 720 };
+    const p3 = { page: 3, left: 0, top: 720 };
+    const p4 = { page: 4, left: 0, top: 720 };
+    const p5 = { page: 5, left: 0, top: 720 };
+    let history = emptyPdfHistory();
+    history = recordPdfJump(history, p1, p3);
+    history = recordPdfJump(history, p3, p4);
+    history = recordPdfJump(history, p4, p5);
+    assert.deepEqual(history.back, [p1, p3, p4]);
+
+    // Clamping to 2 pages coalesces adjacent equivalent page-2 entries.
+    const clamped = clampPdfHistory(history, 2);
+    assert.deepEqual(clamped, {
+      back: [p1, { page: 2, left: 0, top: 720 }],
+      forward: [],
+    });
+
+    // Stepping Back from clamped page 2 skips the equivalent page-2 stop and lands on page 1.
+    const back = stepPdfHistory(clamped, 'back', { page: 2, left: 0, top: 720 }, { pageCount: 2 });
+    assert.ok(back);
+    assert.deepEqual(back.target, p1);
+    assert.deepEqual(back.history, { back: [], forward: [{ page: 2, left: 0, top: 720 }] });
+
+    // Stepping Forward returns to page 2 without duplicates.
+    const forward = stepPdfHistory(back.history, 'forward', p1, { pageCount: 2 });
+    assert.ok(forward);
+    assert.deepEqual(forward.target, { page: 2, left: 0, top: 720 });
+    assert.deepEqual(forward.history, { back: [p1], forward: [] });
+
+    // Even without pre-clamping, stepPdfHistory skips equivalent stops and strips trailing duplicates.
+    const direct = stepPdfHistory(history, 'back', { page: 2, left: 0, top: 100 }, { pageCount: 2 });
+    assert.ok(direct);
+    assert.deepEqual(direct.target, { page: 2, left: 0, top: 720 });
+    assert.deepEqual(direct.history.back, [p1]);
+  });
+
+  it('deduplicates DOM mouse side buttons and Electron app-command in both orders', () => {
+    const dedup = createSideButtonDeduplicator(300);
+
+    // Order A: mousedown -> app-command -> mouseup (including a hold longer than windowMs).
+    dedup.onMouseDown('back', 1000);
+    assert.equal(dedup.shouldHandleDesktop('back', 1015), true);
+    assert.equal(dedup.shouldHandleMouseUp('back', 1600), false);
+
+    // Order B: mousedown -> mouseup -> app-command.
+    dedup.onMouseDown('back', 2000);
+    assert.equal(dedup.shouldHandleMouseUp('back', 2040), true);
+    assert.equal(dedup.shouldHandleDesktop('back', 2065), false);
+
+    // Rapid double-click in Order B steps twice (each pair cancels only its own twin).
+    dedup.onMouseDown('back', 2120);
+    assert.equal(dedup.shouldHandleMouseUp('back', 2150), true);
+    assert.equal(dedup.shouldHandleDesktop('back', 2170), false);
+
+    // Opposite direction immediately after is not swallowed.
+    dedup.onMouseDown('forward', 2200);
+    assert.equal(dedup.shouldHandleMouseUp('forward', 2230), true);
+
+    // Pure browser consecutive mouse clicks both fire without waiting for windowMs.
+    const browserDedup = createSideButtonDeduplicator(300);
+    browserDedup.onMouseDown('back', 100);
+    assert.equal(browserDedup.shouldHandleMouseUp('back', 130), true);
+    browserDedup.onMouseDown('back', 200);
+    assert.equal(browserDedup.shouldHandleMouseUp('back', 230), true);
+
+    // Pure desktop consecutive commands both fire.
+    const desktopDedup = createSideButtonDeduplicator(300);
+    assert.equal(desktopDedup.shouldHandleDesktop('back', 100), true);
+    assert.equal(desktopDedup.shouldHandleDesktop('back', 180), true);
   });
 
   it('returns null when stepping an empty stack and rejects invalid positions', () => {

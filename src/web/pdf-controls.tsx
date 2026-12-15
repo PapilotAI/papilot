@@ -54,7 +54,11 @@ export function PdfPageControls({ page, pages, zoom, preparing, onPage, onZoom, 
         if (e.key !== 'Enter') return;
         e.preventDefault();
         const number = Number.parseInt(input, 10);
-        if (Number.isFinite(number) && pages) onPage(Math.min(pages, Math.max(1, number)));
+        if (Number.isFinite(number) && pages) {
+          onPage(Math.min(pages, Math.max(1, number)));
+          const container = e.currentTarget.closest('.pdf-view')?.querySelector<HTMLElement>('.pdf-container');
+          if (container) { container.focus({ preventScroll: true }); return; }
+        }
         e.currentTarget.blur();
       }}/>
       <span className="pdf-pages">/ {pages || '–'}</span>

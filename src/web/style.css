@@ -1593,12 +1593,19 @@ progress.pdf-preparing::-moz-progress-bar{background:none}
   .workspace-navigation:has(.compile-button-pill) .view-selector>button>span{display:none}
   .workspace-navigation:has(.compile-button-pill) .view-selector>button{padding:0 11px}
 }
-/* On ultra-narrow phones (320px), collapse segmented text labels to icons and allow PDF toolbar wrap if crowded. */
+/* On ultra-narrow phones (320px), collapse segmented text labels to icons and tighten PDF toolbar controls so active navigation stays on one row. */
 @media(max-width:359px){
   .view-selector>button>span{display:none}
   .view-selector>button{padding:0 11px}
   .task-state-actions .button-label{display:none}
-  .pdf-toolbar:not(.review-host-bar):has(.pdf-contents-trigger){height:auto;min-height:42px;flex-wrap:wrap;padding:4px 6px}
+  .pdf-toolbar:not(.review-host-bar):has(.pdf-contents-trigger){height:auto;min-height:42px;flex-wrap:wrap;gap:2px;padding:4px}
+  .pdf-toolbar .pdf-modes>button{width:28px;height:28px}
+  .pdf-toolbar .pdf-contents-trigger{width:30px;height:32px}
+  .pdf-toolbar .icon-button{width:32px;height:32px}
+  .pdf-toolbar .pdf-history .icon-button{width:auto;height:auto;min-inline-size:30px;min-block-size:32px}
+  .pdf-toolbar .pdf-pager{padding:0 5px 0 2px;gap:0}
+  .pdf-toolbar .pdf-pager input{width:26px}
+  .pdf-toolbar .pdf-pages{min-width:16px;font-size:12px}
 }
 
 @keyframes pulse{50%{opacity:.35}}
