@@ -1805,4 +1805,48 @@ it("keeps merged clipped appearances bounded, distinguishes clip height, preserv
   expect(gapShort.page(0).lines.map((l) => l.text)).toEqual(["processing"]);
   expect(gapShort.page(0).search("processing")).toHaveLength(1);
   expect(changesOf(build(gapFull), build(gapShort), [])).toEqual([]);
+
+  // Round 25 #1: hidden mismatch (`procesXing`) still inserts trailing visible
+  // glyphs at their exact baseline position after `process` (`processing`).
+  const hiddenMismatch = (second: string) => {
+      const doc = new PdfDocument(
+        pdfBytes(
+          [
+            "BT /F 20 Tf 30 200 Td (process) Tj ET\n" +
+              `q 114 0 170 300 re W n BT /F 20 Tf 30 200 Td (${second}) Tj ET Q`,
+          ],
+          [300, 300],
+          "Courier",
+        ),
+      );
+      documents.push(doc);
+      return doc;
+    },
+    hmActual = hiddenMismatch("procesXing"),
+    hmControl = hiddenMismatch("processing");
+  expect(hmActual.page(0).lines.map((l) => l.text)).toEqual(["processing"]);
+  expect(hmActual.page(0).search("processing")).toHaveLength(1);
+  expect(changesOf(build(hmControl), build(hmActual), [])).toEqual([]);
+
+  // Round 25 #2: baseline gap guard detects low-ink intervening glyphs like `_`.
+  const underDoc = (tail: string) => {
+      const doc = new PdfDocument(
+        pdfBytes(
+          [
+            "BT /F 20 Tf 30 200 Td (account) Tj ET\n" +
+              "BT /F 20 Tf 114 200 Td (_) Tj ET\n" +
+              `q 126 0 170 300 re W n BT /F 20 Tf 30 200 Td (${tail}) Tj ET Q`,
+          ],
+          [300, 300],
+          "Courier",
+        ),
+      );
+      documents.push(doc);
+      return doc;
+    },
+    underActual = underDoc("accountXid"),
+    underControl = underDoc("XXXXXXXXid");
+  expect(underActual.page(0).lines.map((l) => l.text)).toEqual(["account_id"]);
+  expect(underActual.page(0).search("account_id")).toHaveLength(1);
+  expect(changesOf(build(underControl), build(underActual), [])).toEqual([]);
 });

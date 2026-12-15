@@ -576,6 +576,26 @@ function extract(
             }
           }
         }
+        const pm = prev.object.matrix,
+          plen = Math.hypot(pm[0], pm[1]) || 1,
+          pux = pm[0] / plen,
+          puy = pm[1] / plen;
+        const alongSpan = (item: PreparedRun): [number, number] | null => {
+          let lo = Infinity,
+            hi = -Infinity;
+          for (let i = 0; i < item.run.length; i++) {
+            const s = item.shapes[i];
+            if (!s || !item.run[i].text.trim()) continue;
+            const r = s.bbox ? union(item.run[i].rect, s.bbox) : item.run[i].rect;
+            for (const x of [r[0], r[2]])
+              for (const y of [r[1], r[3]]) {
+                const v = pux * x + puy * y;
+                if (v < lo) lo = v;
+                if (v > hi) hi = v;
+              }
+          }
+          return lo <= hi ? [lo, hi] : null;
+        };
         let allowMerge = matchedVisible;
         if (
           !allowMerge &&
@@ -584,67 +604,50 @@ function extract(
           (cur.clipped || prev.clipped)
         ) {
           // Only allow disjoint clipped fragments to merge via clipped-out
-          // anchor glyphs when no intervening run sits in the gap between
-          // their visible boxes.
-          const prevVis = visibleRect(prev.run, prev.shapes),
-            curVis = visibleRect(cur.run, cur.shapes);
-          let gap: Rect | null = null;
-          if (prevVis && curVis) {
-            if (curVis[0] > prevVis[2] + 0.5)
-              gap = [
-                prevVis[2],
-                Math.min(prevVis[1], curVis[1]),
-                curVis[0],
-                Math.max(prevVis[3], curVis[3]),
-              ];
-            else if (prevVis[0] > curVis[2] + 0.5)
-              gap = [
-                curVis[2],
-                Math.min(prevVis[1], curVis[1]),
-                prevVis[0],
-                Math.max(prevVis[3], curVis[3]),
-              ];
-            else if (curVis[1] > prevVis[3] + 0.5)
-              gap = [
-                Math.min(prevVis[0], curVis[0]),
-                prevVis[3],
-                Math.max(prevVis[2], curVis[2]),
-                curVis[1],
-              ];
-            else if (prevVis[1] > curVis[3] + 0.5)
-              gap = [
-                Math.min(prevVis[0], curVis[0]),
-                curVis[3],
-                Math.max(prevVis[2], curVis[2]),
-                prevVis[1],
-              ];
+          // anchor glyphs when no intervening run on the same baseline sits
+          // in the gap between their visible spans (covers descenders like `_`).
+          const pSpan = alongSpan(prev),
+            cSpan = alongSpan(cur),
+            refOrigin = prev.run[0]?.origin,
+            em = prev.run[0]?.size ?? 10;
+          let gapLo = 0,
+            gapHi = -1;
+          if (pSpan && cSpan) {
+            if (cSpan[0] > pSpan[1] + 0.5) {
+              gapLo = pSpan[1];
+              gapHi = cSpan[0];
+            } else if (pSpan[0] > cSpan[1] + 0.5) {
+              gapLo = cSpan[1];
+              gapHi = pSpan[0];
+            }
           }
           const blocked =
-            gap !== null &&
+            gapHi > gapLo &&
+            refOrigin !== undefined &&
             out.some((other) => {
               if (other === prev) return false;
-              const ov = visibleRect(other.run, other.shapes);
-              if (!ov) return false;
-              const hit = intersect(ov, gap!),
-                ovArea = (ov[2] - ov[0]) * (ov[3] - ov[1]),
-                hitArea =
-                  hit[2] > hit[0] && hit[3] > hit[1]
-                    ? (hit[2] - hit[0]) * (hit[3] - hit[1])
-                    : 0;
-              return ovArea > 0 && hitArea >= ovArea * 0.5;
+              const oOrigin = other.run.find((_, i) => other.shapes[i])?.origin;
+              if (!oOrigin) return false;
+              const perp = Math.abs(
+                -puy * (oOrigin[0] - refOrigin[0]) +
+                  pux * (oOrigin[1] - refOrigin[1]),
+              );
+              if (perp > Math.max(em, other.run[0]?.size ?? 0) * 0.55)
+                return false;
+              const oSpan = alongSpan(other);
+              if (!oSpan) return false;
+              const oLen = oSpan[1] - oSpan[0],
+                overlap = Math.min(oSpan[1], gapHi) - Math.max(oSpan[0], gapLo);
+              return oLen > 0 && overlap >= oLen * 0.5;
             });
           allowMerge = !blocked;
         }
         if (!allowMerge || (sameOriginOnly && hasDisplacedTwin)) continue;
-        let lastMatched = -1;
-        for (let j = 0; j < cur.run.length; j++) {
-          const k = matches[j];
-          if (k < 0) continue;
-          lastMatched = k;
-          if (j < curFirst || j > curLast) continue;
-          const shape = cur.shapes[j],
+        for (let j = curFirst; j <= curLast; j++) {
+          const k = matches[j],
+            shape = cur.shapes[j],
             curLayers = cur.layers[j];
-          if (!shape || !curLayers.length) continue;
+          if (k < 0 || !shape || !curLayers.length) continue;
           const prevShape = prev.shapes[k],
             c = cur.run[j],
             p = prev.run[k];
@@ -667,22 +670,23 @@ function extract(
             prev.layers[k].push(...curLayers);
           }
         }
-        let inserted = 0;
+        // Insert unmatched visible glyphs at their exact baseline position
+        // along `prev`'s reading axis so hidden mismatches never reorder text.
         for (let j = curFirst; j <= curLast; j++) {
           if (matches[j] >= 0 || !cur.shapes[j]) continue;
-          let nextMatch = -1;
-          for (let j2 = j + 1; j2 < cur.run.length; j2++) {
-            if (matches[j2] >= 0) {
-              nextMatch = matches[j2];
+          const cProj = pux * cur.run[j].origin[0] + puy * cur.run[j].origin[1];
+          let at = prev.run.length;
+          for (let k = 0; k < prev.run.length; k++) {
+            const pProj =
+              pux * prev.run[k].origin[0] + puy * prev.run[k].origin[1];
+            if (pProj > cProj) {
+              at = k;
               break;
             }
           }
-          const at =
-            nextMatch >= 0 ? nextMatch + inserted : lastMatched + 1 + inserted;
           prev.run.splice(at, 0, cur.run[j]);
           prev.shapes.splice(at, 0, cur.shapes[j]);
           prev.layers.splice(at, 0, cur.layers[j]);
-          inserted++;
         }
         prev.rect = union(prev.rect, cur.rect);
         if (!cur.clipped) prev.clipped = false;
