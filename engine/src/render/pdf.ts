@@ -19,6 +19,7 @@ import {
   point,
   darkDrawing,
   TEXT,
+  type GlyphPathInfo,
   type PageObject,
   type Matrix,
 } from "./glyphs.ts";
@@ -211,7 +212,7 @@ function extract(
       );
     });
   };
-  const glyphPathCache = new Map<string, string | null>();
+  const glyphPathCache = new Map<string, GlyphPathInfo | null>();
   const outlineFonts = new Map<number, boolean>();
   const suppressedOverprints = new Set<number>();
   for (const object of objects) {
@@ -287,6 +288,7 @@ function extract(
         const points = [...c.text];
         return {
           box: c.ink,
+          origin: c.origin,
           code: points.length === 1 ? points[0].codePointAt(0)! : 0,
         };
       }),
@@ -399,7 +401,7 @@ export class PdfPage {
   bounds: Rect;
   constructor(
     private document: number,
-    private handle: number,
+    readonly handle: number,
     public number: number,
     public label: string,
     private renderSvg: () => string,
@@ -666,13 +668,13 @@ export class PdfPage {
       width = Math.max(
         1,
         Math.ceil(
-          origin ? (clip[2] - clip[0]) * scale - 1e-4 : clip[2] * scale - x,
+          origin ? (clip[2] - clip[0]) * scale - 1e-3 : clip[2] * scale - x,
         ),
       ),
       height = Math.max(
         1,
         Math.ceil(
-          origin ? (clip[3] - clip[1]) * scale - 1e-4 : clip[3] * scale - y,
+          origin ? (clip[3] - clip[1]) * scale - 1e-3 : clip[3] * scale - y,
         ),
       ),
       bitmap = pdf.FPDFBitmap_Create(width, height, 1);
@@ -764,11 +766,92 @@ export class PdfDocument {
       if (!this.handle) free(this.data);
     }
   }
+  private svgDocumentBytes(): Uint8Array {
+    const raw = () => heap.HEAPU8.subarray(this.data, this.data + this.size);
+    const needsAppearance = (annot: number) => {
+      if (pdf.FPDFAnnot_GetFlags(annot) & 0x22) return false;
+      if (pdf.EPDFAnnot_HasAppearanceStream(annot, 0)) return false;
+      // Skip invisible borderless Link annotations (e.g. hyperref colorlinks).
+      if (pdf.FPDFAnnot_GetSubtype(annot) === 2) {
+        const visible = buffer(12, (p) => {
+          if (!pdf.FPDFAnnot_GetBorder(annot, p, p + 4, p + 8)) return true;
+          return view(p).getFloat32(8, true) > 0;
+        });
+        if (!visible) return false;
+      }
+      return true;
+    };
+    const count = this.length;
+    let missing = false;
+    for (let i = 0; i < count && !missing; i++) {
+      const existing = this.pages.get(i),
+        page = existing ? existing.handle : pdf.FPDF_LoadPage(this.handle, i);
+      if (!page) continue;
+      try {
+        const annots = pdf.FPDFPage_GetAnnotCount(page);
+        for (let j = 0; j < annots; j++) {
+          const annot = pdf.FPDFPage_GetAnnot(page, j);
+          if (!annot) continue;
+          try {
+            if (needsAppearance(annot)) {
+              missing = true;
+              break;
+            }
+          } finally {
+            pdf.FPDFPage_CloseAnnot(annot);
+          }
+        }
+      } finally {
+        if (!existing) pdf.FPDF_ClosePage(page);
+      }
+    }
+    if (!missing) return raw();
+    // Synthesize vector appearance streams on a temporary clone so hayro-svg
+    // renders visible annotations without mutating the document used for diffing.
+    const clone = pdf.FPDF_LoadMemDocument(this.data, this.size, "");
+    if (!clone) return raw();
+    try {
+      for (let i = 0; i < count; i++) {
+        const page = pdf.FPDF_LoadPage(clone, i);
+        if (!page) continue;
+        try {
+          const annots = pdf.FPDFPage_GetAnnotCount(page);
+          for (let j = 0; j < annots; j++) {
+            const annot = pdf.FPDFPage_GetAnnot(page, j);
+            if (!annot) continue;
+            try {
+              if (needsAppearance(annot)) pdf.EPDFAnnot_GenerateAppearance(annot);
+            } finally {
+              pdf.FPDFPage_CloseAnnot(annot);
+            }
+          }
+        } finally {
+          pdf.FPDF_ClosePage(page);
+        }
+      }
+      const writer = pdf.PDFiumExt_OpenFileWriter();
+      try {
+        if (!pdf.FPDF_SaveAsCopy(clone, writer, 0)) return raw();
+        const size = pdf.PDFiumExt_GetFileWriterSize(writer);
+        if (size <= 0) return raw();
+        const out = malloc(size);
+        if (!out) return raw();
+        try {
+          pdf.PDFiumExt_GetFileWriterData(writer, out, size);
+          return heap.HEAPU8.slice(out, out + size);
+        } finally {
+          free(out);
+        }
+      } finally {
+        pdf.PDFiumExt_CloseFileWriter(writer);
+      }
+    } finally {
+      pdf.FPDF_CloseDocument(clone);
+    }
+  }
   private pageSvg(number: number) {
     if (this.svgHandle < 0)
-      this.svgHandle = openSvgDocument(
-        heap.HEAPU8.subarray(this.data, this.data + this.size),
-      );
+      this.svgHandle = openSvgDocument(this.svgDocumentBytes());
     return renderPageSvg(this.svgHandle, number);
   }
   get length() {

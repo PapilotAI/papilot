@@ -65,8 +65,9 @@ export function cropSvg(
     y = Math.round(top * 1000) / 1000,
     end = svg.indexOf(">");
   if (end < 0) return svg;
-  const tag = svg
-    .slice(0, end + 1)
+  const selfClosing = svg[end - 1] === "/";
+  const open = svg
+    .slice(0, selfClosing ? end - 1 : end)
     .replace(/\s+(?:viewBox|width|height)="[^"]*"/g, "");
-  return `${tag.slice(0, -1)} viewBox="${x} ${y} ${width} ${height}" width="${width}" height="${height}">${svg.slice(end + 1)}`;
+  return `${open} viewBox="${x} ${y} ${width} ${height}" width="${width}" height="${height}"${selfClosing ? "/>" : ">"}${svg.slice(end + 1)}`;
 }

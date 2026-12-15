@@ -9,7 +9,7 @@
   "scripts": {
     "dev": "vite --host 127.0.0.1",
     "build": "tsc --noEmit && vite build",
-    "build:svg-wasm": "cargo build --manifest-path wasm/hayro-svg/Cargo.toml --target wasm32-unknown-unknown --release && node -e \"require('node:fs').copyFileSync('wasm/hayro-svg/target/wasm32-unknown-unknown/release/hayro_svg_wasm.wasm', 'src/render/hayro-svg.wasm')\"",
+    "build:svg-wasm": "cargo build --manifest-path wasm/hayro-svg/Cargo.toml --target wasm32-unknown-unknown --release && node -e \"require('node:fs').copyFileSync('wasm/hayro-svg/target/wasm32-unknown-unknown/release/hayro_svg_wasm.wasm', 'src/render/hayro-svg.wasm')\" && node wasm/hayro-svg/collect-notices.mjs",
     "typecheck": "tsc --noEmit",
     "test": "node ../scripts/with-test-worktrees.mjs test:unit",
     "test:unit": "vitest run",

@@ -61,11 +61,17 @@ export interface PageObject {
   frame: Rect;
   matrix: Matrix;
   parent: Matrix;
+  clipped: boolean;
+}
+function hasClipPath(id: number) {
+  const clip = pdf.FPDFPageObj_GetClipPath(id);
+  // PDFium returns -1 when no clip path is attached, 0 for a text-only clip, and >0 for path clips.
+  return clip !== 0 && pdf.FPDFClipPath_CountPaths(clip) >= 0;
 }
 export function pageObjects(page: number, bounds: Rect, matrix: Matrix) {
   const objects: PageObject[] = [];
   buffer(24, (ptr) => {
-    function visit(parent: number, m: Matrix, frame: Rect) {
+    function visit(parent: number, m: Matrix, frame: Rect, clipped: boolean) {
       const count = parent
         ? pdf.FPDFFormObj_CountObjects(parent)
         : pdf.FPDFPage_CountObjects(page);
@@ -73,7 +79,8 @@ export function pageObjects(page: number, bounds: Rect, matrix: Matrix) {
         const id = parent
             ? pdf.FPDFFormObj_GetObject(parent, i)
             : pdf.FPDFPage_GetObject(page, i),
-          type = pdf.FPDFPageObj_GetType(id);
+          type = pdf.FPDFPageObj_GetType(id),
+          itemClipped = clipped || hasClipPath(id);
         pdf.FPDFPageObj_GetBounds(id, ptr, ptr + 4, ptr + 8, ptr + 12);
         const [l, b, r, t] = new Float32Array(view(ptr).buffer, ptr, 4),
           rect = transform(m, [l, b, r, t]);
@@ -82,11 +89,20 @@ export function pageObjects(page: number, bounds: Rect, matrix: Matrix) {
             new Float32Array(view(ptr).buffer, ptr, 6),
           ) as Matrix,
           matrix = compose(m, local);
-        if (type === FORM) visit(id, matrix, rect);
-        else objects.push({ id, type, rect, frame, matrix, parent: m });
+        if (type === FORM) visit(id, matrix, rect, itemClipped);
+        else
+          objects.push({
+            id,
+            type,
+            rect,
+            frame,
+            matrix,
+            parent: m,
+            clipped: itemClipped,
+          });
       }
     }
-    visit(0, matrix, bounds);
+    visit(0, matrix, bounds, false);
   });
   return objects;
 }
@@ -168,10 +184,15 @@ function hasOutlineFont(font: number, cache: Map<number, boolean>) {
   return ok;
 }
 
-function glyphPathHash(
+export interface GlyphPathInfo {
+  digest: string;
+  bounds: Rect;
+}
+
+function glyphPathInfo(
   font: number,
   code: number,
-  cache: Map<string, string | null>,
+  cache: Map<string, GlyphPathInfo | null>,
   outlineFonts: Map<number, boolean>,
 ) {
   if (!hasOutlineFont(font, outlineFonts) || code <= 0x20 || code === 0xfffd)
@@ -190,39 +211,85 @@ function glyphPathHash(
     return null;
   }
   const hash = createHash("sha256");
+  let x0 = Infinity,
+    y0 = Infinity,
+    x1 = -Infinity,
+    y1 = -Infinity;
   buffer(16, (p) => {
     const out = new Int32Array(4);
     for (let i = 0; i < count; i++) {
       const segment = pdf.FPDFGlyphPath_GetGlyphPathSegment(path, i);
       pdf.FPDFPathSegment_GetPoint(segment, p, p + 4);
+      const x = view(p).getFloat32(0, true),
+        y = view(p).getFloat32(4, true);
+      x0 = Math.min(x0, x);
+      y0 = Math.min(y0, y);
+      x1 = Math.max(x1, x);
+      y1 = Math.max(y1, y);
       out[0] = pdf.FPDFPathSegment_GetType(segment);
-      out[1] = Math.round(view(p).getFloat32(0, true) * 1000);
-      out[2] = Math.round(view(p).getFloat32(4, true) * 1000);
+      out[1] = Math.round(x * 1000);
+      out[2] = Math.round(y * 1000);
       out[3] = pdf.FPDFPathSegment_GetClose(segment) ? 1 : 0;
       hash.update(new Uint8Array(out.buffer));
     }
   });
-  const digest = hash.digest("base64");
-  cache.set(key, digest);
-  return digest;
+  const info: GlyphPathInfo = {
+    digest: hash.digest("base64"),
+    bounds: [x0, y0, x1, y1],
+  };
+  cache.set(key, info);
+  return info;
+}
+
+function outlineMatchesBox(
+  bounds: Rect,
+  size: number,
+  matrix: Matrix,
+  origin: [number, number],
+  box: Rect,
+) {
+  const [a, b, c, d] = matrix,
+    [gx0, gy0, gx1, gy1] = bounds,
+    corners = [
+      [gx0 * size, gy0 * size],
+      [gx0 * size, gy1 * size],
+      [gx1 * size, gy0 * size],
+      [gx1 * size, gy1 * size],
+    ].map(([x, y]) => [a * x + c * y, b * x + d * y]),
+    px0 = Math.min(...corners.map((p) => p[0])),
+    py0 = Math.min(...corners.map((p) => p[1])),
+    px1 = Math.max(...corners.map((p) => p[0])),
+    py1 = Math.max(...corners.map((p) => p[1])),
+    em = size * Math.hypot(c, d) || 1;
+  return (
+    Math.max(
+      Math.abs(box[0] - origin[0] - px0),
+      Math.abs(box[1] - origin[1] - py0),
+      Math.abs(box[2] - origin[0] - px1),
+      Math.abs(box[3] - origin[1] - py1),
+    ) <=
+    0.015 * em
+  );
 }
 
 // A Unicode value need not identify the painted glyph. Prefer the font's
-// canonical glyph outline at the origin (translation- and neighbor-invariant),
-// falling back to the rendered text bitmap for Type 3 fonts, ligatures and
-// unmapped symbols.
+// canonical glyph outline at the origin (translation- and neighbor-invariant)
+// when unclipped and consistent with the glyph's ink bounds, falling back to
+// the rendered text bitmap for Type 3 fonts, clips, duplicate ToUnicode
+// mappings, ligatures and unmapped symbols.
 export function glyphShapes(
   document: number,
   page: number,
   object: PageObject,
-  glyphs: { box: Rect; code: number }[],
-  cache = new Map<string, string | null>(),
+  glyphs: { box: Rect; origin?: [number, number]; code: number }[],
+  cache = new Map<string, GlyphPathInfo | null>(),
   outlineFonts = new Map<number, boolean>(),
 ) {
-  const { id, matrix, parent } = object;
+  const { id, matrix, parent, clipped } = object;
+  let size = 0;
   const attributes = buffer(16, (p) => {
     pdf.FPDFTextObj_GetFontSize(id, p);
-    const size = view(p).getFloat32(0, true);
+    size = view(p).getFloat32(0, true);
     pdf.FPDFPageObj_GetStrokeWidth(id, p);
     const stroke = view(p).getFloat32(0, true);
     return [
@@ -234,12 +301,17 @@ export function glyphShapes(
       color(id, true, p),
     ];
   });
-  const font = pdf.FPDFTextObj_GetFont(id);
+  const font = clipped ? 0 : pdf.FPDFTextObj_GetFont(id);
   const results = new Array<string | undefined>(glyphs.length).fill(undefined);
   let needBitmap = false;
   for (let i = 0; i < glyphs.length; i++) {
-    const outline = glyphPathHash(font, glyphs[i].code, cache, outlineFonts);
-    if (outline !== null) results[i] = JSON.stringify([attributes, outline]);
+    const g = glyphs[i];
+    const info =
+      g.origin && !clipped
+        ? glyphPathInfo(font, g.code, cache, outlineFonts)
+        : null;
+    if (info && g.origin && outlineMatchesBox(info.bounds, size, matrix, g.origin, g.box))
+      results[i] = JSON.stringify([attributes, info.digest]);
     else needBitmap = true;
   }
   if (!needBitmap) return results as string[];

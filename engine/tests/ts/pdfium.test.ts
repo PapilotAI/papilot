@@ -535,3 +535,100 @@ it("exports cropped vector SVGs with normalized CropBox and page rotation", asyn
   expect(cropped).toContain('viewBox="10 20 140 100"');
   expect(cropped).toContain('width="140" height="100"');
 });
+
+it("detects visual glyph differences under duplicate ToUnicode mappings and text clip paths", () => {
+  const build = (document: PdfDocument) =>
+    ({
+      document,
+      sync: {
+        pageAt: () => [],
+        find: () => null,
+        lineOf: () => null,
+        search: () => [],
+      },
+      source: { file: () => [] },
+    }) as unknown as Build;
+  const dupToUnicode: Resources = (ctx) => ({
+    Font: {
+      F: {
+        Type: "Font",
+        Subtype: "Type1",
+        BaseFont: "Helvetica",
+        ToUnicode: ctx.register(
+          ctx.stream(`begincmap
+1 begincodespacerange
+<00> <FF>
+endcodespacerange
+2 beginbfchar
+<41> <0041>
+<42> <0041>
+endbfchar
+endcmap`),
+        ),
+      },
+    },
+  });
+  const duplicateChanges = changesOf(
+    build(pdf("BT /F 16 Tf 30 200 Td (A) Tj ET", dupToUnicode)),
+    build(pdf("BT /F 16 Tf 30 200 Td (B) Tj ET", dupToUnicode)),
+    [],
+  );
+  expect(duplicateChanges.some((c) => c.effect.kind === "visual")).toBe(true);
+
+  const clipChanges = changesOf(
+    build(pdf("BT /F 16 Tf 30 200 Td (AB) Tj ET")),
+    build(pdf("q 0 0 48 300 re W n BT /F 16 Tf 30 200 Td (AB) Tj ET Q")),
+    [],
+  );
+  expect(clipChanges.some((c) => c.effect.kind === "visual")).toBe(true);
+});
+
+it("generates vector appearances for visible annotations without /AP in SVG strips", async () => {
+  const make = async (annotated: boolean) => {
+    const source = await PDFDocument.create(),
+      page = source.addPage([200, 100]);
+    page.drawText("Highlighted", { x: 20, y: 50, size: 12 });
+    if (annotated) {
+      const annot = source.context.obj({
+        Type: "Annot",
+        Subtype: "Highlight",
+        Rect: [20, 46, 95, 64],
+        QuadPoints: [20, 64, 95, 64, 20, 46, 95, 46],
+        C: [1, 0, 0],
+        F: 4,
+      });
+      page.node.set(
+        PDFName.of("Annots"),
+        source.context.obj([source.context.register(annot)]),
+      );
+    }
+    const doc = new PdfDocument(await source.save());
+    documents.push(doc);
+    return doc.page(0).svg();
+  };
+  const plain = await make(false),
+    highlighted = await make(true);
+  expect(highlighted).not.toBe(plain);
+  expect(highlighted).toContain('fill="#ff0000"');
+});
+
+it("keeps self-closing root SVG elements well-formed when cropping", () => {
+  const doc = pdf("BT /F 12 Tf 3 Tr 40 200 Td (invisible) Tj ET");
+  const cropped = doc.page(0).svg([10, 20, 150, 120]);
+  expect(cropped.trim()).toMatch(/^<svg\b[^>]*\/>$/);
+  expect(cropped).not.toContain("/ viewBox=");
+  expect(cropped).toContain('viewBox="10 20 140 100"');
+});
+
+it("ignores sub-pixel fractional translations near 1000pt coordinates without ceil drift", () => {
+  const circle =
+    "1 0 0 rg 100 100 m 100 110 110 120 120 120 c 130 120 140 110 140 100 c 140 90 130 80 120 80 c 110 80 100 90 100 100 c f";
+  const tall = (dy: number) => {
+    const doc = new PdfDocument(
+      pdfBytes([`q 1 0 0 1 0 ${dy} cm ${circle} Q`], [300, 1200]),
+    );
+    documents.push(doc);
+    return doc;
+  };
+  expect(paintChanges(tall(930), tall(930.007))).toEqual([]);
+});
