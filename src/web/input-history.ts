@@ -211,22 +211,24 @@ function measureCaretLines(textarea: HTMLTextAreaElement, pos: number) {
     };
     const firstTop = charTop(0, 'first');
     const lastTop = charTop(value.length - 1, 'last');
-    if (firstTop === null || lastTop === null) {
-      return { singleLine: true, onFirstLine: true, onLastLine: true };
-    }
-    let caretTop: number;
+    let caretTop: number | null;
     if (pos <= 0) caretTop = firstTop;
     else if (pos >= value.length) caretTop = lastTop;
     else {
-      range.setStart(textNode, pos);
-      range.setEnd(textNode, pos);
-      const collapsed = range.getClientRects();
-      caretTop = collapsed.length ? collapsed[0].top : (charTop(pos, 'first') ?? charTop(pos - 1, 'last') ?? firstTop);
+      // Prefer the character starting at `pos`: at soft-wrap boundaries a collapsed
+      // Range returns two rects ([line1End, line2Start]), whereas the character at
+      // `pos` reliably reports the line the caret is on across Chrome, Firefox, and Safari.
+      caretTop = charTop(pos, 'first') ?? (() => {
+        range.setStart(textNode, pos);
+        range.setEnd(textNode, pos);
+        const collapsed = range.getClientRects();
+        return collapsed.length ? collapsed[collapsed.length - 1].top : null;
+      })() ?? charTop(pos - 1, 'last') ?? firstTop;
     }
     return {
-      singleLine: Math.abs(lastTop - firstTop) < threshold,
-      onFirstLine: Math.abs(caretTop - firstTop) < threshold,
-      onLastLine: Math.abs(lastTop - caretTop) < threshold,
+      singleLine: firstTop === null || lastTop === null ? true : Math.abs(lastTop - firstTop) < threshold,
+      onFirstLine: firstTop === null || caretTop === null ? true : Math.abs(caretTop - firstTop) < threshold,
+      onLastLine: lastTop === null || caretTop === null ? true : Math.abs(lastTop - caretTop) < threshold,
     };
   } finally {
     mirror.remove();

@@ -245,7 +245,7 @@ try {
   await expect(input).toHaveValue('Unsent draft to keep');
   await input.fill('');
 
-  // 9b. Break-word and hyphenated soft wraps preserve visual-line caret navigation.
+  // 9b. Break-word and soft-wrap boundaries (visual line 2 col 0) preserve vertical caret navigation.
   const longRun = 'a'.repeat(220);
   await input.fill(longRun);
   await input.evaluate(el => el.setSelectionRange(el.value.length, el.value.length));
@@ -254,6 +254,32 @@ try {
   assert.ok((await caretOf(input)).start < longRun.length);
   await input.fill('');
 
+  // Send a 2-line soft-wrapped prompt (no newlines), recall it, step down to visual line 2 col 0,
+  // verify ArrowUp returns to line 1 instead of switching history, and ArrowDown from line 2 restores draft.
+  const twoLineWrapped = 'Soft wrapped prompt with enough words to span two visual lines cleanly in the composer box.';
+  await input.fill(twoLineWrapped);
+  await input.press('Enter');
+  await expect.poll(() => messages.length).toBe(4);
+  await expect(input).toHaveValue('');
+
+  await input.press('ArrowUp');
+  await expect(input).toHaveValue(twoLineWrapped);
+  assert.deepEqual(await caretOf(input), { start: 0, end: 0, length: twoLineWrapped.length });
+  // Step down from visual line 1 col 0 -> lands at visual line 2 col 0 (the soft-wrap boundary).
+  await input.press('ArrowDown');
+  await expect(input).toHaveValue(twoLineWrapped);
+  const wrapBoundaryPos = (await caretOf(input)).start;
+  assert.ok(wrapBoundaryPos > 0 && wrapBoundaryPos < twoLineWrapped.length, `expected caret on visual line 2, got ${wrapBoundaryPos}`);
+  // ArrowUp from visual line 2 col 0 must move back to visual line 1 (not switch to /polish).
+  await input.press('ArrowUp');
+  await expect(input).toHaveValue(twoLineWrapped);
+  assert.equal((await caretOf(input)).start, 0);
+  // Step back to visual line 2 col 0, then ArrowDown from the last visual line restores the empty draft.
+  await input.press('ArrowDown');
+  await expect(input).toHaveValue(twoLineWrapped);
+  await input.press('ArrowDown');
+  await expect(input).toHaveValue('');
+
   // 10. New task composer shares history with chat composer and persists across reload.
   await page.locator('.manuscript-link').click();
   await page.getByRole('tab', { name: 'New task', exact: true }).click();
@@ -261,12 +287,15 @@ try {
   await expect(newTask).toBeVisible();
   await newTask.click();
   await newTask.press('ArrowUp');
+  await expect(newTask).toHaveValue(twoLineWrapped);
+  await newTask.press('ArrowUp');
   await expect(newTask).toHaveValue('/polish');
   await expect(page.getByRole('listbox')).toHaveCount(0);
   await newTask.press('ArrowUp');
   await expect(newTask).toHaveValue(multi);
   await newTask.press('ArrowUp');
   await expect(newTask).toHaveValue('Check references in section 2 and 3');
+  await newTask.press('ArrowDown');
   await newTask.press('ArrowDown');
   await newTask.press('ArrowDown');
   await newTask.press('ArrowDown');
@@ -295,7 +324,7 @@ try {
   await reloadedInput.press('ArrowUp');
   await expect(reloadedInput).toHaveValue('Create figure captions for section 4');
   await reloadedInput.press('ArrowUp');
-  await expect(reloadedInput).toHaveValue('/polish');
+  await expect(reloadedInput).toHaveValue(twoLineWrapped);
 
   assert.deepEqual(errors, []);
   console.log('PASS: CLI-style input history works across task chat and new-task composers');
