@@ -192,7 +192,7 @@ function extract(
   const extractedText = objects.filter(
     (o) => o.type === TEXT && runs.get(o.id)?.some((c) => c.text.trim()),
   );
-  const overprints = new Map<number, [number, number][]>();
+  const overprints = new Map<number, [number, number, string][]>();
   const findOverprintOwner = (rect: Rect) => {
     const area = (rect[2] - rect[0]) * (rect[3] - rect[1]);
     if (area <= 0) return undefined;
@@ -227,6 +227,7 @@ function extract(
       list.push([
         Math.round((rect[0] - owner.rect[0]) * 100) / 100,
         Math.round((rect[1] - owner.rect[1]) * 100) / 100,
+        glyphShapes(document, page, object, [intersect(rect, bounds)])[0],
       ]);
       overprints.set(owner.id, list);
     }

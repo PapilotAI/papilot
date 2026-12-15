@@ -395,6 +395,18 @@ it("does not synthesize replacement glyphs for simulated-bold overprints and det
       (c) => c.effect.kind === "visual",
     ),
   ).toBe(true);
+  const tinted = (rgb: string) =>
+    pdf(
+      `0.5 g BT /F 12 Tf 40 200 Td (Bold text) Tj ET\n` +
+        `${rgb} rg BT /F 12 Tf 40.5 200 Td (Bold text) Tj ET`,
+    );
+  expect(
+    changesOf(
+      { document: tinted("1 0 0") } as Build,
+      { document: tinted("0 0 1") } as Build,
+      [],
+    ).some((c) => c.effect.kind === "visual"),
+  ).toBe(true);
 });
 
 it("does not manufacture paint diffs when unchanged text reflows over a uniform backdrop", () => {
