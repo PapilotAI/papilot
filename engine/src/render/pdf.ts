@@ -640,14 +640,51 @@ function extract(
                 hasDisplacedTwin = true;
             }
           }
-          // For displaced partial merges, also link clipped-out slots at the
-          // matched offset so `prev.origins` records their slot origins.
+          // For displaced partial merges, link any remaining narrow visible
+          // glyphs (e.g. leading `i` in `(in)@30` over `(input)@31`) and
+          // clipped-out slots that sit at the already-matched run offset.
           if (
             !sameOriginOnly &&
             matchedVisible &&
             firstDx !== undefined &&
             firstDy !== undefined
           ) {
+            for (let j = curFirst; j <= curLast; j++) {
+              if (matches[j] >= 0 || !cur.shapes[j]) continue;
+              const c = cur.run[j];
+              for (let k = 0; k < prev.run.length; k++) {
+                if (
+                  used.has(k) ||
+                  !prev.shapes[k] ||
+                  prev.run[k].text !== c.text
+                )
+                  continue;
+                const p = prev.run[k],
+                  dx = c.origin[0] - p.origin[0],
+                  dy = c.origin[1] - p.origin[1],
+                  tol = Math.max(0.55, Math.min(p.size, c.size) * 0.2),
+                  minW = Math.min(
+                    p.rect[2] - p.rect[0],
+                    c.rect[2] - c.rect[0],
+                  ),
+                  minH = Math.min(
+                    p.rect[3] - p.rect[1],
+                    c.rect[3] - c.rect[1],
+                  ),
+                  ddx = Math.abs(dx - firstDx),
+                  ddy = Math.abs(dy - firstDy);
+                if (
+                  Math.abs(dx) <= tol &&
+                  Math.abs(dy) <= tol &&
+                  (ddx <= 0.01 || ddx < minW * 0.25) &&
+                  (ddy <= 0.01 || ddy < minH * 0.25)
+                ) {
+                  matches[j] = k;
+                  used.add(k);
+                  break;
+                }
+              }
+            }
             for (let j = 0; j < cur.run.length; j++) {
               if (
                 matches[j] >= 0 ||
@@ -657,15 +694,21 @@ function extract(
               const c = cur.run[j];
               for (let k = 0; k < prev.run.length; k++) {
                 if (used.has(k) || prev.run[k].text !== c.text) continue;
-                const slotDrift = Math.max(
-                  0.1,
-                  Math.min(prev.run[k].size, c.size) * 0.05,
-                );
+                const p = prev.run[k],
+                  slotDrift = Math.max(0.1, Math.min(p.size, c.size) * 0.05),
+                  minW = Math.min(
+                    p.rect[2] - p.rect[0],
+                    c.rect[2] - c.rect[0],
+                  ),
+                  minH = Math.min(
+                    p.rect[3] - p.rect[1],
+                    c.rect[3] - c.rect[1],
+                  ),
+                  ddx = Math.abs(c.origin[0] - p.origin[0] - firstDx),
+                  ddy = Math.abs(c.origin[1] - p.origin[1] - firstDy);
                 if (
-                  Math.abs(c.origin[0] - prev.run[k].origin[0] - firstDx) <=
-                    slotDrift &&
-                  Math.abs(c.origin[1] - prev.run[k].origin[1] - firstDy) <=
-                    slotDrift
+                  (ddx <= 0.01 || (ddx <= slotDrift && ddx < minW * 0.45)) &&
+                  (ddy <= 0.01 || (ddy <= slotDrift && ddy < minH * 0.45))
                 ) {
                   matches[j] = k;
                   used.add(k);
@@ -813,6 +856,7 @@ function extract(
                   d1 = nextPos - prevSlotPos,
                   d2 = prevSlotPos - curPos;
                 if (
+                  (Math.abs(d1) <= 0.01 && Math.abs(d2) > 0.01) ||
                   (d1 > 0.01 && d2 > 0.01) ||
                   (d1 < -0.01 && d2 < -0.01)
                 ) {
@@ -845,6 +889,7 @@ function extract(
                     d1 = atPos - prevPos,
                     d2 = curPos - atPos;
                   if (
+                    (Math.abs(d1) <= 0.01 && Math.abs(d2) > 0.01) ||
                     (d1 > 0.01 && d2 > 0.01) ||
                     (d1 < -0.01 && d2 < -0.01)
                   ) {

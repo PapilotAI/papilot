@@ -2486,4 +2486,72 @@ it("keeps merged clipped appearances bounded, distinguishes clip height, preserv
   expect(
     changesOf(build(r34UnclippedCtrl), build(r34UnclippedActual), []),
   ).toEqual([]);
+
+  // Round 35 #1: clipped-slot origin recovery respects scaled glyph widths
+  // (`25 Tz`) so cleanup does not absorb a distinct third `i` at 34.485.
+  const r35ScaledActual = pdf(
+      "BT /F 20 Tf 30 200 Td 25 Tz (Ai) Tj ET\n" +
+        "q 0 0 33.4 300 re W n BT /F 20 Tf 30.2 200 Td 25 Tz [(A) -190 (i)] TJ ET Q\n" +
+        "BT /F 20 Tf 34.485 200 Td 25 Tz (i) Tj ET",
+    ),
+    r35ScaledCtrl = pdf(
+      "BT /F 20 Tf 30 200 Td 25 Tz (Ai) Tj ET\n" +
+        "q 0 0 33.4 300 re W n BT /F 20 Tf 30.2 200 Td 25 Tz (A) Tj ET Q\n" +
+        "BT /F 20 Tf 34.485 200 Td 25 Tz (i) Tj ET",
+    );
+  expect(r35ScaledActual.page(0).lines.map((l) => l.text)).toEqual(["Aii"]);
+  expect(r35ScaledActual.page(0).search("Aii")).toHaveLength(1);
+  expect(changesOf(build(r35ScaledCtrl), build(r35ScaledActual), [])).toEqual(
+    [],
+  );
+
+  // Round 35 #2: hidden anchor (`X@42`) sharing an origin with an already-
+  // merged visible glyph (`B@42`) advances past `B` before inserting `C@54`.
+  const r35SameOriginActual = new PdfDocument(
+      pdfBytes(
+        [
+          "q 0 0 42 300 re W n BT /F 20 Tf 30 200 Td (AXX) Tj ET Q\n" +
+            "q 0 0 54 300 re W n BT /F 20 Tf 30 200 Td (ABC) Tj ET Q\n" +
+            "q 0 0 42 300 re 54 0 100 300 re W n BT /F 20 Tf 30 200 Td (AXC) Tj ET Q",
+        ],
+        [300, 300],
+        "Courier",
+      ),
+    ),
+    r35SameOriginCtrl = new PdfDocument(
+      pdfBytes(
+        [
+          "q 0 0 42 300 re W n BT /F 20 Tf 30 200 Td (AXX) Tj ET Q\n" +
+            "q 0 0 54 300 re W n BT /F 20 Tf 30 200 Td (ABC) Tj ET Q\n" +
+            "q 0 0 42 300 re 54 0 100 300 re W n BT /F 20 Tf 30 200 Td (ABC) Tj ET Q",
+        ],
+        [300, 300],
+        "Courier",
+      ),
+    );
+  documents.push(r35SameOriginActual, r35SameOriginCtrl);
+  expect(r35SameOriginActual.page(0).lines.map((l) => l.text)).toEqual(["ABC"]);
+  expect(r35SameOriginActual.page(0).search("ABC")).toHaveLength(1);
+  expect(
+    changesOf(build(r35SameOriginCtrl), build(r35SameOriginActual), []),
+  ).toEqual([]);
+
+  // Round 35 #3: partial displaced overprints (`(input)@31` + `(in)@30` in
+  // both orders) link narrow leading `i` via the matched run offset.
+  for (const [actualStream, ctrlStream] of [
+    [
+      "BT /F 9 Tf 31 200 Td (input) Tj ET\nBT /F 9 Tf 30 200 Td (in) Tj ET",
+      "BT /F 9 Tf 31 200 Td (input) Tj ET\nq 0 0 37 300 re W n BT /F 9 Tf 30 200 Td (input) Tj ET Q",
+    ],
+    [
+      "BT /F 9 Tf 30 200 Td (in) Tj ET\nBT /F 9 Tf 31 200 Td (input) Tj ET",
+      "q 0 0 37 300 re W n BT /F 9 Tf 30 200 Td (input) Tj ET Q\nBT /F 9 Tf 31 200 Td (input) Tj ET",
+    ],
+  ]) {
+    const actual = pdf(actualStream),
+      ctrl = pdf(ctrlStream);
+    expect(actual.page(0).lines.map((l) => l.text)).toEqual(["input"]);
+    expect(actual.page(0).search("input")).toHaveLength(1);
+    expect(changesOf(build(ctrl), build(actual), [])).toEqual([]);
+  }
 });
