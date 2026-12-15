@@ -1630,4 +1630,31 @@ it("keeps merged clipped appearances bounded, distinguishes clip height, preserv
       ),
     );
   expect(changesOf(triRuleA, triRuleB, [])).toEqual([]);
+
+  // Round 18 #1: simulated-bold duplicate starting with a narrow glyph ('i')
+  // merges atomically without duplicating text.
+  const narrowPlain = pdf(
+      "BT /F 9 Tf 30 200 Td (input) Tj ET\nBT /F 9 Tf 31 200 Td (input) Tj ET",
+    ),
+    narrowClipped = pdf(
+      "q 0 0 20 300 re W n BT /F 9 Tf 30 200 Td (input) Tj ET Q\n" +
+        "BT /F 9 Tf 30 200 Td (input) Tj ET\n" +
+        "BT /F 9 Tf 31 200 Td (input) Tj ET",
+    );
+  expect(narrowClipped.page(0).lines.map((l) => l.text)).toEqual(["input"]);
+  expect(narrowClipped.page(0).search("input")).toHaveLength(1);
+  expect(changesOf(build(narrowPlain), build(narrowClipped), [])).toEqual([]);
+
+  // Round 18 #2: implicitly closed non-rectangular clip (without `h`) keeps
+  // enclosed text searchable and detects color changes.
+  const openTriRed = pdf(
+      "q 0 0 m 290 0 l 0 300 l W n 1 0 0 rg BT /F 36 Tf 30 200 Td (H) Tj ET Q",
+    ),
+    openTriBlue = pdf(
+      "q 0 0 m 290 0 l 0 300 l W n 0 0 1 rg BT /F 36 Tf 30 200 Td (H) Tj ET Q",
+    );
+  expect(openTriRed.page(0).search("H")).toHaveLength(1);
+  expect(
+    changesOf(build(openTriRed), build(openTriBlue), []).length,
+  ).toBeGreaterThan(0);
 });

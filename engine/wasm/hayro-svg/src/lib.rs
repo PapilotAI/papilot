@@ -117,12 +117,51 @@ struct ClipEntry {
     is_rect: bool,
 }
 
+fn close_subpaths(path: &BezPath) -> BezPath {
+    let mut out = BezPath::new();
+    let mut open = false;
+    for el in path.elements() {
+        match *el {
+            PathEl::MoveTo(p) => {
+                if open {
+                    out.close_path();
+                }
+                out.move_to(p);
+                open = false;
+            }
+            PathEl::LineTo(p) => {
+                out.line_to(p);
+                open = true;
+            }
+            PathEl::QuadTo(p1, p2) => {
+                out.quad_to(p1, p2);
+                open = true;
+            }
+            PathEl::CurveTo(p1, p2, p3) => {
+                out.curve_to(p1, p2, p3);
+                open = true;
+            }
+            PathEl::ClosePath => {
+                out.close_path();
+                open = false;
+            }
+        }
+    }
+    if open {
+        out.close_path();
+    }
+    out
+}
+
 impl ClipEntry {
     fn from_clip(clip: &ClipPath) -> Self {
-        let bbox = clip.path.bounding_box();
-        let is_rect = is_axis_aligned_rect(&clip.path, bbox);
+        // PDF 1.7 §8.5.4: clipping paths implicitly close every open subpath
+        // before winding / even-odd evaluation.
+        let path = close_subpaths(&clip.path);
+        let bbox = path.bounding_box();
+        let is_rect = is_axis_aligned_rect(&path, bbox);
         Self {
-            path: clip.path.clone(),
+            path,
             fill: clip.fill,
             bbox,
             is_rect,
@@ -167,61 +206,30 @@ impl ClipEntry {
             Line::new((expanded.x1, expanded.y1), (expanded.x0, expanded.y1)),
             Line::new((expanded.x0, expanded.y1), (expanded.x0, expanded.y0)),
         ];
-        let seg_hits = |seg: PathSeg| -> bool {
+        for seg in self.path.segments() {
             let bb = seg.bounding_box();
             if bb.x1 < expanded.x0
                 || bb.x0 > expanded.x1
                 || bb.y1 < expanded.y0
                 || bb.y0 > expanded.y1
             {
-                return false;
+                continue;
             }
             if expanded.contains(seg.start()) || expanded.contains(seg.end()) {
-                return true;
+                return false;
             }
             if let PathSeg::Line(l) = seg
                 && ((l.p0.y - l.p1.y).abs() <= 1e-9 || (l.p0.x - l.p1.x).abs() <= 1e-9)
             {
-                return true;
+                return false;
             }
-            edges.iter().any(|&edge| {
+            if edges.iter().any(|&edge| {
                 seg.intersect_line(edge)
                     .iter()
                     .any(|hit| hit.line_t >= -1e-6 && hit.line_t <= 1.0 + 1e-6)
-            })
-        };
-        for seg in self.path.segments() {
-            if seg_hits(seg) {
+            }) {
                 return false;
             }
-        }
-        // Also check implicit closing edges for subpaths without ClosePath.
-        let mut start: Option<Point> = None;
-        let mut prev: Option<Point> = None;
-        for el in self.path.elements() {
-            match *el {
-                PathEl::MoveTo(p) => {
-                    if let (Some(a), Some(s)) = (prev, start)
-                        && a.distance(s) > 1e-9
-                        && seg_hits(PathSeg::Line(Line::new(a, s)))
-                    {
-                        return false;
-                    }
-                    start = Some(p);
-                    prev = Some(p);
-                }
-                PathEl::LineTo(p) => prev = Some(p),
-                PathEl::QuadTo(_, p) | PathEl::CurveTo(_, _, p) => prev = Some(p),
-                PathEl::ClosePath => {
-                    prev = start;
-                }
-            }
-        }
-        if let (Some(a), Some(s)) = (prev, start)
-            && a.distance(s) > 1e-9
-            && seg_hits(PathSeg::Line(Line::new(a, s)))
-        {
-            return false;
         }
         true
     }
