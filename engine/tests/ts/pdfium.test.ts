@@ -3063,4 +3063,190 @@ it("keeps merged clipped appearances bounded, distinguishes clip height, preserv
       ),
     ).toEqual([]);
   }
+
+  // Round 41 #1: tracked-narrow 0.1pt relaxation only applies to all-narrow
+  // runs without ink overlap, so `[(sk) -4 (i)]@31.92` does not collapse
+  // disjoint `i@52` into `i@50` of `[(ski) -100 (ng)]@30`.
+  const r41SkiCtrl = pdf(
+    "BT /F 20 Tf 30 200 Td [(ski) -100 (ng)] TJ ET\n" +
+      "BT /F 20 Tf 31.92 200 Td (sk) Tj ET\n" +
+      "BT /F 20 Tf 52 200 Td (i) Tj ET",
+  );
+  for (const stream of [
+    "BT /F 20 Tf 30 200 Td [(ski) -100 (ng)] TJ ET\nBT /F 20 Tf 31.92 200 Td [(sk) -4 (i)] TJ ET",
+    "BT /F 20 Tf 31.92 200 Td [(sk) -4 (i)] TJ ET\nBT /F 20 Tf 30 200 Td [(ski) -100 (ng)] TJ ET",
+  ]) {
+    const actual = pdf(stream);
+    expect(actual.page(0).lines.map((l) => l.text)).toEqual(["skiing"]);
+    expect(actual.page(0).search("skiing")).toHaveLength(1);
+    expect(
+      changesOf(build(r41SkiCtrl), build(actual), []).filter(
+        (c) => c.effect.kind !== "visual",
+      ),
+    ).toEqual([]);
+  }
+
+  // Round 41 #2: atomic accent grouping requires overlapping character cells so
+  // backward-stepped distinct letters (`[(A) -1200 (D) 1200 (C)]` + `(B)@42`)
+  // still sort cleanly into `ABCD` in both paint orders (even with 0.1pt gap).
+  const r41BackCtrl = new PdfDocument(
+    pdfBytes(["BT /F 20 Tf 30 200 Td (ABCD) Tj ET"], [300, 300], "Courier"),
+  );
+  documents.push(r41BackCtrl);
+  for (const stream of [
+    "BT /F 20 Tf 30 200 Td [(A) -1200 (D) 1200 (C)] TJ ET\nBT /F 20 Tf 42 200 Td (B) Tj ET",
+    "BT /F 20 Tf 42 200 Td (B) Tj ET\nBT /F 20 Tf 30 200 Td [(A) -1200 (D) 1200 (C)] TJ ET",
+  ]) {
+    const actual = new PdfDocument(pdfBytes([stream], [300, 300], "Courier"));
+    documents.push(actual);
+    expect(actual.page(0).lines.map((l) => l.text)).toEqual(["ABCD"]);
+    expect(actual.page(0).search("ABCD")).toHaveLength(1);
+    expect(changesOf(build(r41BackCtrl), build(actual), [])).toEqual([]);
+  }
+  const r41BackGapActual = new PdfDocument(
+      pdfBytes(
+        [
+          "BT /F 20 Tf 30 200 Td [(A) -1205 (D) 1205 (C)] TJ ET\n" +
+            "BT /F 20 Tf 42 200 Td (B) Tj ET",
+        ],
+        [300, 300],
+        "Courier",
+      ),
+    ),
+    r41BackGapCtrl = new PdfDocument(
+      pdfBytes(
+        ["BT /F 20 Tf 30 200 Td [(ABC) -5 (D)] TJ ET"],
+        [300, 300],
+        "Courier",
+      ),
+    );
+  documents.push(r41BackGapActual, r41BackGapCtrl);
+  expect(r41BackGapActual.page(0).lines.map((l) => l.text)).toEqual(["ABCD"]);
+  expect(changesOf(build(r41BackGapCtrl), build(r41BackGapActual), [])).toEqual(
+    [],
+  );
+
+  // Round 41 #3: spaces overwritten during `mergeRuns` are spliced out so a
+  // third run (`(A C)` + `(AB)` + `(A CD)`) never resurrects the space.
+  const r41ResurrectCtrl = new PdfDocument(
+    pdfBytes(
+      [
+        "BT /F 20 Tf 30 200 Td (A C) Tj ET\n" +
+          "BT /F 20 Tf 30 200 Td (AB) Tj ET\n" +
+          "BT /F 20 Tf 30 200 Td [(A) -600 (CD)] TJ ET",
+      ],
+      [300, 300],
+      "Courier",
+    ),
+  );
+  documents.push(r41ResurrectCtrl);
+  for (const stream of [
+    "BT /F 20 Tf 30 200 Td (A C) Tj ET\nBT /F 20 Tf 30 200 Td (AB) Tj ET\nBT /F 20 Tf 30 200 Td (A CD) Tj ET",
+    "BT /F 20 Tf 30 200 Td (A CD) Tj ET\nBT /F 20 Tf 30 200 Td (AB) Tj ET\nBT /F 20 Tf 30 200 Td (A C) Tj ET",
+    "BT /F 20 Tf 30 200 Td (AB) Tj ET\nBT /F 20 Tf 30 200 Td (A C) Tj ET\nBT /F 20 Tf 30 200 Td (A CD) Tj ET",
+  ]) {
+    const actual = new PdfDocument(pdfBytes([stream], [300, 300], "Courier"));
+    documents.push(actual);
+    expect(actual.page(0).lines.map((l) => l.text)).toEqual(["ABCD"]);
+    expect(actual.page(0).search("ABCD")).toHaveLength(1);
+    expect(
+      changesOf(build(r41ResurrectCtrl), build(actual), []).filter(
+        (c) => c.effect.kind !== "visual",
+      ),
+    ).toEqual([]);
+  }
+
+  // Round 41 #4: whole-run fast path also requires ink overlap or spatially
+  // adjacent overlapping pairs, so `[(i) -2510 (i)]@50` + `@52.4` stay distinct.
+  const r41WholeFarActual = pdf(
+      "BT /F 20 Tf 50 200 Td [(i) -2510 (i)] TJ ET\n" +
+        "BT /F 20 Tf 52.4 200 Td [(i) -2510 (i)] TJ ET\n" +
+        "BT /F 20 Tf 30 200 Td [(sk) -342 (ng sk) -342 (ng)] TJ ET",
+    ),
+    r41WholeFarCtrl = pdf(
+      "BT /F 20 Tf 30 200 Td [(ski) -120 (ng ski) -120 (ng)] TJ ET\n" +
+        "BT /F 20 Tf 52.4 200 Td (i) Tj ET\n" +
+        "BT /F 20 Tf 107.04 200 Td (i) Tj ET",
+    );
+  expect(r41WholeFarActual.page(0).lines.map((l) => l.text)).toEqual([
+    "skiing skiing",
+  ]);
+  expect(r41WholeFarActual.page(0).search("skiing skiing")).toHaveLength(1);
+  expect(
+    changesOf(build(r41WholeFarCtrl), build(r41WholeFarActual), []),
+  ).toEqual([]);
+
+  // Round 41 #5: cross-column gaps partition local segments rather than vetoing
+  // fills (`[(A) -600 (C) -4000 (X)]@30` + `[(B) -4000 (W)]@42` -> `ABC`, `WX`),
+  // while independent floating middle columns stay unmerged.
+  const r41TwoColCtrl = new PdfDocument(
+    pdfBytes(
+      ["BT /F 20 Tf 30 200 Td [(ABC) -3400 (WX)] TJ ET"],
+      [300, 300],
+      "Courier",
+    ),
+  );
+  documents.push(r41TwoColCtrl);
+  for (const stream of [
+    "BT /F 20 Tf 30 200 Td [(A) -600 (C) -4000 (X)] TJ ET\nBT /F 20 Tf 42 200 Td [(B) -4000 (W)] TJ ET",
+    "BT /F 20 Tf 42 200 Td [(B) -4000 (W)] TJ ET\nBT /F 20 Tf 30 200 Td [(A) -600 (C) -4000 (X)] TJ ET",
+  ]) {
+    const actual = new PdfDocument(pdfBytes([stream], [300, 300], "Courier"));
+    documents.push(actual);
+    expect(actual.page(0).lines.map((l) => l.text)).toEqual(["ABC", "WX"]);
+    expect(actual.page(0).search("ABC")).toHaveLength(1);
+    expect(actual.page(0).search("WX")).toHaveLength(1);
+    expect(changesOf(build(r41TwoColCtrl), build(actual), [])).toEqual([]);
+  }
+  const r41FloatCol = new PdfDocument(
+    pdfBytes(
+      [
+        "BT /F 20 Tf 30 200 Td [(Left) -5000 (Right)] TJ ET\n" +
+          "BT /F 20 Tf 115 200 Td (Mid) Tj ET",
+      ],
+      [300, 300],
+      "Courier",
+    ),
+  );
+  documents.push(r41FloatCol);
+  expect(r41FloatCol.page(0).lines.map((l) => l.text)).toEqual([
+    "Left",
+    "Right",
+    "Mid",
+  ]);
+
+  // Round 41 #6: stale PDFium-generated spaces are cleared when a gap is filled
+  // via interleaved clustering or `mergeRuns` (`[(A) -605 (C)]` + `(B)`/`(AB)`).
+  const r41GenSpaceCtrl = new PdfDocument(
+    pdfBytes(
+      ["BT /F 20 Tf 30 200 Td [(AB) -5 (C)] TJ ET"],
+      [300, 300],
+      "Courier",
+    ),
+  );
+  documents.push(r41GenSpaceCtrl);
+  for (const stream of [
+    "BT /F 20 Tf 30 200 Td [(A) -605 (C)] TJ ET\nBT /F 20 Tf 42 200 Td (B) Tj ET",
+    "BT /F 20 Tf 42 200 Td (B) Tj ET\nBT /F 20 Tf 30 200 Td [(A) -605 (C)] TJ ET",
+  ]) {
+    const actual = new PdfDocument(pdfBytes([stream], [300, 300], "Courier"));
+    documents.push(actual);
+    expect(actual.page(0).lines.map((l) => l.text)).toEqual(["ABC"]);
+    expect(actual.page(0).search("ABC")).toHaveLength(1);
+    expect(changesOf(build(r41GenSpaceCtrl), build(actual), [])).toEqual([]);
+  }
+  for (const stream of [
+    "BT /F 20 Tf 30 200 Td [(A) -605 (C)] TJ ET\nBT /F 20 Tf 30 200 Td (AB) Tj ET",
+    "BT /F 20 Tf 30 200 Td (AB) Tj ET\nBT /F 20 Tf 30 200 Td [(A) -605 (C)] TJ ET",
+  ]) {
+    const actual = new PdfDocument(pdfBytes([stream], [300, 300], "Courier"));
+    documents.push(actual);
+    expect(actual.page(0).lines.map((l) => l.text)).toEqual(["ABC"]);
+    expect(actual.page(0).search("ABC")).toHaveLength(1);
+    expect(
+      changesOf(build(r41GenSpaceCtrl), build(actual), []).filter(
+        (c) => c.effect.kind !== "visual",
+      ),
+    ).toEqual([]);
+  }
 });

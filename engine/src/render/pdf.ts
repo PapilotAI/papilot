@@ -230,12 +230,20 @@ function extract(
   const suppressedTargets = textObjects.filter((o) => {
     const existing = runs.get(o.id);
     if (!existing?.some((c) => c.text.trim())) {
-      return textObjects.some(
-        (other) =>
-          other.id !== o.id &&
-          (o.clipped || other.clipped) &&
-          intersects(o.rect, other.rect),
-      );
+      if (
+        !intersects(o.rect, bounds) ||
+        pdf.FPDFTextObj_GetTextRenderMode(o.id) === 3
+      )
+        return false;
+      const h = o.rect[3] - o.rect[1];
+      return textObjects.some((other) => {
+        if (other.id === o.id || !intersects(o.rect, other.rect)) return false;
+        if (o.clipped || other.clipped) return true;
+        const ov =
+          Math.min(o.rect[3], other.rect[3]) -
+          Math.max(o.rect[1], other.rect[1]);
+        return h > 0 && ov >= h * 0.5;
+      });
     }
     // PDFium can also partially suppress characters in either an earlier or
     // later text object that overlaps another text object (e.g. `i` in
@@ -554,7 +562,7 @@ function extract(
             visOverlap = hitArea >= Math.min(curArea, prevArea) * 0.5;
           }
         }
-        if (
+        let wholeMatch =
           cur.run.length === prev.run.length &&
           visOverlap &&
           cur.run.every((c, j) => {
@@ -586,8 +594,58 @@ function extract(
                 (ddx <= 0.01 || ddx < minW * 0.25) &&
                 (ddy <= 0.01 || ddy < minH * 0.25);
             return odx <= tol0 && ody <= tol0 && (rigidOk || driftOk);
-          })
-        ) {
+          });
+        if (wholeMatch && !sameOriginOnly) {
+          const [dux, duy] = prev.dir,
+            alongX = Math.abs(dux) >= Math.abs(duy),
+            axis = alongX ? 0 : 1;
+          let hasInkHit = false,
+            hasContiguous = false,
+            lastVis = -1;
+          for (let j = curFirst; j <= curLast; j++) {
+            if (!cur.shapes[j] || !prev.shapes[j] || !cur.run[j].text.trim()) {
+              lastVis = -1;
+              continue;
+            }
+            const c = cur.run[j],
+              p = prev.run[j],
+              odx = Math.abs(c.origin[0] - p.origin[0]),
+              ody = Math.abs(c.origin[1] - p.origin[1]);
+            if ((odx <= 0.01 && ody <= 0.01) || intersects(c.ink, p.ink)) {
+              hasInkHit = true;
+              break;
+            }
+            if (lastVis >= 0 && j === lastVis + 1) {
+              const cPrev = cur.run[lastVis],
+                pPrev = prev.run[lastVis],
+                em = Math.max(c.size, cPrev.size, p.size, pPrev.size),
+                cGap =
+                  Math.max(c.rect[axis], cPrev.rect[axis]) -
+                  Math.min(c.rect[axis + 2], cPrev.rect[axis + 2]),
+                pGap =
+                  Math.max(p.rect[axis], pPrev.rect[axis]) -
+                  Math.min(p.rect[axis + 2], pPrev.rect[axis + 2]);
+              if (cGap <= em * 0.25 && pGap <= em * 0.25) {
+                const cPair = union(cPrev.ink, c.ink),
+                  pPair = union(pPrev.ink, p.ink),
+                  hit = intersect(cPair, pPair),
+                  cArea = (cPair[2] - cPair[0]) * (cPair[3] - cPair[1]),
+                  pArea = (pPair[2] - pPair[0]) * (pPair[3] - pPair[1]),
+                  hitArea =
+                    hit[2] > hit[0] && hit[3] > hit[1]
+                      ? (hit[2] - hit[0]) * (hit[3] - hit[1])
+                      : 0;
+                if (hitArea >= Math.min(cArea, pArea) * 0.5) {
+                  hasContiguous = true;
+                  break;
+                }
+              }
+            }
+            lastVis = j;
+          }
+          if (!hasInkHit && !hasContiguous) wholeMatch = false;
+        }
+        if (wholeMatch) {
           for (let j = 0; j < cur.run.length; j++) {
             matches[j] = j;
             if (j >= curFirst && j <= curLast && cur.shapes[j] && cur.run[j].text.trim())
@@ -667,6 +725,7 @@ function extract(
           const matchAtOffset = (
             refDx: number,
             refDy: number,
+            allowTrackedNarrow: boolean,
             outMatches?: Int32Array,
             outUsed?: Set<number>,
           ) => {
@@ -720,7 +779,11 @@ function extract(
                   (odx <= 0.01 || odx < minW * 0.9) &&
                   (ody <= 0.01 || ody < minH * 0.9) &&
                   ((ddx <= 0.05 && ddy <= 0.05) ||
-                    (halfOk && ddx <= 0.1 && ddy <= 0.1));
+                    (allowTrackedNarrow &&
+                      halfOk &&
+                      !inkHit &&
+                      ddx <= 0.1 &&
+                      ddy <= 0.1));
                 const driftOk =
                   halfOk &&
                   inkHit &&
@@ -855,10 +918,27 @@ function extract(
           }
           let bestDx: number | undefined,
             bestDy: number | undefined,
+            bestTracked = false,
             bestScore = -1,
             bestDist = Infinity;
           for (const { dx, dy, selfSeed } of candidates.values()) {
-            const res = matchAtOffset(dx, dy);
+            let tracked = false;
+            let res = matchAtOffset(dx, dy, false);
+            if (
+              !selfSeed &&
+              res.inkHits === 0 &&
+              (res.rigidCount < 2 || !res.hasContiguousRigid)
+            ) {
+              const relaxed = matchAtOffset(dx, dy, true);
+              if (
+                relaxed.inkHits === 0 &&
+                relaxed.rigidCount >= 2 &&
+                relaxed.hasContiguousRigid
+              ) {
+                res = relaxed;
+                tracked = true;
+              }
+            }
             if (res.count === 0) continue;
             // An isolated single-glyph displaced match requires real ink
             // overlap; non-self-overlapping seeds require at least two
@@ -879,11 +959,18 @@ function extract(
               bestDist = dist;
               bestDx = dx;
               bestDy = dy;
+              bestTracked = tracked;
             }
           }
           if (bestDx !== undefined && bestDy !== undefined) {
             const used = new Set<number>();
-            const res = matchAtOffset(bestDx, bestDy, matches, used);
+            const res = matchAtOffset(
+              bestDx,
+              bestDy,
+              bestTracked,
+              matches,
+              used,
+            );
             if (res.count > 0) matchedVisible = true;
             // Link clipped-out slots at the matched run offset using the same
             // `rigidOk || driftOk` rule so `prev.origins` records genuine
@@ -1019,8 +1106,21 @@ function extract(
           const prevShape = prev.shapes[k],
             c = cur.run[j],
             p = prev.run[k];
+          if (
+            !c.text.trim() &&
+            prev.run.some(
+              (o, oi) =>
+                oi !== k &&
+                prev.shapes[oi] &&
+                o.text.trim() &&
+                containsCenter(o.rect, c.rect),
+            )
+          )
+            continue;
           if (!prevShape || !prev.layers[k].length) {
-            prev.run[k] = c;
+            const staleSpace =
+              c.space && k > 0 && !(j > 0 && matches[j - 1] === k - 1);
+            prev.run[k] = staleSpace ? { ...c, space: false } : c;
             prev.shapes[k] = shape;
             prev.layers[k] = [...curLayers];
           } else {
@@ -1132,7 +1232,7 @@ function extract(
           }
           if (at < 0) at = prev.run.length;
           // Drop explicit spaces overwritten by a non-space glyph from the
-          // merged run (e.g. `(A C)` + `(AB)` -> `ABC` in either order).
+          // merged run (e.g. `(A C)` + `(AB)` + `(A CD)` -> `ABCD`).
           const c = cur.run[j];
           if (!c.text.trim()) {
             if (
@@ -1145,21 +1245,33 @@ function extract(
             )
               continue;
           } else {
-            for (let k = 0; k < prev.run.length; k++) {
+            for (let k = prev.run.length - 1; k >= 0; k--) {
               if (
-                prev.shapes[k] &&
                 !prev.run[k].text.trim() &&
                 containsCenter(c.rect, prev.run[k].rect)
               ) {
-                prev.shapes[k] = null;
-                prev.layers[k] = [];
+                prev.run.splice(k, 1);
+                prev.shapes.splice(k, 1);
+                prev.layers.splice(k, 1);
+                prev.origins.splice(k, 1);
+                if (k < at) at--;
+                for (let m = 0; m < anchors.length; m++) {
+                  if (anchors[m] === k) anchors[m] = -1;
+                  else if (anchors[m] > k) anchors[m]--;
+                }
               }
             }
           }
-          prev.run.splice(at, 0, cur.run[j]);
+          const staleSpace =
+            c.space && at > 0 && !(j > 0 && anchors[j - 1] === at - 1);
+          prev.run.splice(at, 0, staleSpace ? { ...c, space: false } : c);
           prev.shapes.splice(at, 0, cur.shapes[j]);
           prev.layers.splice(at, 0, cur.layers[j]);
           prev.origins.splice(at, 0, cur.origins[j]);
+          let nextVis = at + 1;
+          while (nextVis < prev.run.length && !prev.shapes[nextVis]) nextVis++;
+          if (nextVis < prev.run.length && prev.run[nextVis].space)
+            prev.run[nextVis] = { ...prev.run[nextVis], space: false };
           for (let m = 0; m < anchors.length; m++)
             if (anchors[m] >= at) anchors[m]++;
           anchors[j] = at;
@@ -1366,119 +1478,179 @@ function extract(
       g.push(i);
     }
     const dropIndices = new Set<number>();
-    for (const members of groups.values()) {
-      if (members.length < 2) continue;
-      const host = prepared[members[0]],
-        [dux, duy] = host.dir,
-        hasNeg = members.some((m) => infos[m]!.stepSign < 0),
-        hasPos = members.some((m) => infos[m]!.stepSign > 0),
-        sign = hasNeg && !hasPos ? -1 : 1,
-        alongX = Math.abs(dux) >= Math.abs(duy),
-        axis = alongX ? 0 : 1,
-        axisSign = (alongX ? dux : duy) * sign;
-      interface ClusterSlot {
-        runIdx: number;
-        slotIdx: number;
-        glyph: Glyph;
-        shape: GlyphShape;
-        layers: GlyphLayer[];
-        origins: [number, number][];
-        pos: number;
-      }
-      const slots: ClusterSlot[] = [];
-      let em = 0;
-      for (const m of members) {
-        const r = prepared[m],
-          info = infos[m]!;
-        if (info.em > em) em = info.em;
-        for (let k = info.lo; k <= info.hi; k++) {
-          const shape = r.shapes[k];
-          if (!shape) continue;
-          const glyph = r.run[k];
-          slots.push({
-            runIdx: m,
-            slotIdx: k,
-            glyph,
-            shape,
-            layers: r.layers[k],
-            origins: r.origins[k],
-            pos: sign * (dux * glyph.origin[0] + duy * glyph.origin[1]),
+    interface ClusterSlot {
+      runIdx: number;
+      slotIdx: number;
+      glyph: Glyph;
+      shape: GlyphShape;
+      layers: GlyphLayer[];
+      origins: [number, number][];
+      pos: number;
+    }
+    interface ClusterUnit {
+      runIdx: number;
+      slotIdx: number;
+      pos: number;
+      slots: ClusterSlot[];
+    }
+    // Group consecutive same-run slots that step backward or stay at the
+    // same position AND overlap in character cell (e.g. combining accents
+    // `[(\302) 650 (e)]`) into atomic units so global sorting never reverses
+    // an accent and its base without capturing separated letters (`D` -> `C`).
+    const makeUnits = (list: ClusterSlot[]) => {
+      const units: ClusterUnit[] = [];
+      for (const s of list) {
+        const prevUnit = units.at(-1),
+          prevSlot = prevUnit?.slots.at(-1);
+        if (
+          prevUnit &&
+          prevSlot &&
+          prevUnit.runIdx === s.runIdx &&
+          s.pos <= prevSlot.pos + 0.01 &&
+          (containsCenter(prevSlot.glyph.rect, s.glyph.rect) ||
+            containsCenter(s.glyph.rect, prevSlot.glyph.rect))
+        ) {
+          prevUnit.slots.push(s);
+          if (s.pos < prevUnit.pos) prevUnit.pos = s.pos;
+        } else {
+          units.push({
+            runIdx: s.runIdx,
+            slotIdx: s.slotIdx,
+            pos: s.pos,
+            slots: [s],
           });
         }
       }
-      const nonSpaces = slots.filter((s) => s.glyph.text.trim().length > 0);
-      const kept = slots.filter((s) => {
-        if (s.glyph.text.trim().length > 0) return true;
-        return !nonSpaces.some(
-          (ns) =>
-            ns.runIdx !== s.runIdx &&
-            containsCenter(ns.glyph.rect, s.glyph.rect),
-        );
-      });
-      // Group consecutive same-run slots that step backward or stay at the
-      // same position (e.g. combining accents `[(\302) 650 (e)]`) into atomic
-      // units so global sorting never reverses an accent and its base.
-      interface ClusterUnit {
-        runIdx: number;
-        slotIdx: number;
-        pos: number;
-        slots: ClusterSlot[];
-      }
-      const makeUnits = (list: ClusterSlot[]) => {
-        const units: ClusterUnit[] = [];
-        for (const s of list) {
-          const prevUnit = units.at(-1);
-          if (
-            prevUnit &&
-            prevUnit.runIdx === s.runIdx &&
-            s.pos <= prevUnit.slots.at(-1)!.pos + 0.01
-          ) {
-            prevUnit.slots.push(s);
-            if (s.pos < prevUnit.pos) prevUnit.pos = s.pos;
-          } else {
-            units.push({
-              runIdx: s.runIdx,
-              slotIdx: s.slotIdx,
-              pos: s.pos,
-              slots: [s],
+      return units;
+    };
+    const cmpUnit = (a: ClusterUnit, b: ClusterUnit) =>
+      Math.abs(a.pos - b.pos) > 0.01
+        ? a.pos - b.pos
+        : a.runIdx - b.runIdx || a.slotIdx - b.slotIdx;
+    for (const rawMembers of groups.values()) {
+      if (rawMembers.length < 2) continue;
+      let members = rawMembers;
+      const buildCluster = (list: number[]) => {
+        const host = prepared[list[0]],
+          [dux, duy] = host.dir,
+          hasNeg = list.some((m) => infos[m]!.stepSign < 0),
+          hasPos = list.some((m) => infos[m]!.stepSign > 0),
+          sign = hasNeg && !hasPos ? -1 : 1,
+          alongX = Math.abs(dux) >= Math.abs(duy),
+          axis = alongX ? 0 : 1,
+          axisSign = (alongX ? dux : duy) * sign,
+          oblique = Math.abs(dux) > 1e-3 && Math.abs(duy) > 1e-3;
+        const slots: ClusterSlot[] = [];
+        let em = 0;
+        for (const m of list) {
+          const r = prepared[m],
+            info = infos[m]!;
+          if (info.em > em) em = info.em;
+          for (let k = info.lo; k <= info.hi; k++) {
+            const shape = r.shapes[k];
+            if (!shape) continue;
+            const glyph = r.run[k];
+            slots.push({
+              runIdx: m,
+              slotIdx: k,
+              glyph,
+              shape,
+              layers: r.layers[k],
+              origins: r.origins[k],
+              pos: sign * (dux * glyph.origin[0] + duy * glyph.origin[1]),
             });
           }
         }
-        return units;
+        const nonSpaces = slots.filter((s) => s.glyph.text.trim().length > 0);
+        const kept = slots.filter((s) => {
+          if (s.glyph.text.trim().length > 0) return true;
+          return !nonSpaces.some(
+            (ns) =>
+              ns.runIdx !== s.runIdx &&
+              containsCenter(ns.glyph.rect, s.glyph.rect),
+          );
+        });
+        const sortedNonSpaces = makeUnits(nonSpaces)
+          .sort(cmpUnit)
+          .flatMap((u) => u.slots);
+        return { host, axis, axisSign, oblique, em, kept, sortedNonSpaces };
       };
-      const cmpUnit = (a: ClusterUnit, b: ClusterUnit) =>
-        Math.abs(a.pos - b.pos) > 0.01
-          ? a.pos - b.pos
-          : a.runIdx - b.runIdx || a.slotIdx - b.slotIdx;
-      const sortedNonSpaces = makeUnits(nonSpaces)
-        .sort(cmpUnit)
-        .flatMap((u) => u.slots);
-      const maxGap = em * 1.25;
-      let chainOk = true;
-      for (let i = 0; i < sortedNonSpaces.length - 1; i++) {
-        const a = sortedNonSpaces[i],
-          b = sortedNonSpaces[i + 1];
-        if (a.runIdx === b.runIdx) continue;
-        const gap =
-          axisSign > 0
-            ? b.glyph.rect[axis] - a.glyph.rect[axis + 2]
-            : a.glyph.rect[axis] - b.glyph.rect[axis + 2];
-        if (gap > maxGap || intersects(a.glyph.ink, b.glyph.ink)) {
-          chainOk = false;
+      // Partition sorted non-spaces into local column segments separated by
+      // line-breaking gaps (`> maxGap`) and keep only runs that share at least
+      // one local segment with another run, so independent columns neither
+      // reorder nor veto unrelated local fills.
+      const findActiveRuns = (c: ReturnType<typeof buildCluster>) => {
+        const segMaxGap = c.oblique ? c.em * 2.5 : c.em * 1.25;
+        const active = new Set<number>();
+        const segRuns = new Set<number>();
+        const flush = () => {
+          if (segRuns.size >= 2) for (const r of segRuns) active.add(r);
+          segRuns.clear();
+        };
+        for (let i = 0; i < c.sortedNonSpaces.length; i++) {
+          const curSlot = c.sortedNonSpaces[i];
+          if (i > 0) {
+            const prevSlot = c.sortedNonSpaces[i - 1],
+              gap = c.oblique
+                ? curSlot.pos - prevSlot.pos
+                : c.axisSign > 0
+                  ? curSlot.glyph.rect[c.axis] - prevSlot.glyph.rect[c.axis + 2]
+                  : prevSlot.glyph.rect[c.axis] -
+                    curSlot.glyph.rect[c.axis + 2];
+            if (gap > segMaxGap) flush();
+          }
+          segRuns.add(curSlot.runIdx);
+        }
+        flush();
+        return active;
+      };
+      let cluster = buildCluster(members);
+      let activeRuns = findActiveRuns(cluster);
+      if (activeRuns.size < 2) continue;
+      if (activeRuns.size < members.length) {
+        members = members.filter((m) => activeRuns.has(m));
+        cluster = buildCluster(members);
+        activeRuns = findActiveRuns(cluster);
+        if (activeRuns.size < 2) continue;
+      }
+      let inkOk = true;
+      for (let i = 0; i < cluster.sortedNonSpaces.length - 1; i++) {
+        const a = cluster.sortedNonSpaces[i],
+          b = cluster.sortedNonSpaces[i + 1];
+        if (a.runIdx !== b.runIdx && intersects(a.glyph.ink, b.glyph.ink)) {
+          inkOk = false;
           break;
         }
       }
-      if (!chainOk) continue;
-      const ordered = makeUnits(kept)
+      if (!inkOk) continue;
+      const ordered = makeUnits(cluster.kept)
         .sort(cmpUnit)
         .flatMap((u) => u.slots);
-      let rect: Rect = [...host.rect];
+      const hostLo = infos[members[0]]!.lo;
+      const glyphs = ordered.map((s, i) => {
+        if (!s.glyph.space) return s.glyph;
+        const samePred =
+          i === 0
+            ? s.runIdx === members[0] && s.slotIdx === hostLo
+            : s.runIdx === ordered[i - 1].runIdx &&
+              s.slotIdx === ordered[i - 1].slotIdx + 1;
+        if (samePred) return s.glyph;
+        if (
+          cluster.oblique &&
+          i > 0 &&
+          s.pos - ordered[i - 1].pos >
+            Math.max(s.glyph.size, ordered[i - 1].glyph.size) * 0.9
+        )
+          return s.glyph;
+        return { ...s.glyph, space: false };
+      });
+      let rect: Rect = [...cluster.host.rect];
       for (const m of members) rect = union(rect, prepared[m].rect);
       prepared[members[0]] = {
-        ...host,
+        ...cluster.host,
         rect,
         clipped: false,
-        run: ordered.map((s) => s.glyph),
+        run: glyphs,
         shapes: ordered.map((s) => s.shape),
         layers: ordered.map((s) => s.layers),
         origins: ordered.map((s) => s.origins),
