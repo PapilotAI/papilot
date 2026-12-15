@@ -118,7 +118,6 @@ export function createPlaygroundData(storage: Store, version: string, pdfKey: st
       if (!problems.some(problem => problem.severity === 'error')) problems.unshift({ severity: 'error', kind: 'error', message: next.error });
     }
     next.problems = countProblems(problems);
-    delete next.progress;
     notify();
   }
   function source(file: string, range: [number, number] = [0, 1]): SourceFile {
