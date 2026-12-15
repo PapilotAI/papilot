@@ -1897,4 +1897,42 @@ it("keeps merged clipped appearances bounded, distinguishes clip height, preserv
     negShort = negFontDoc("process"),
     negFull = negFontDoc("processing");
   expect(changesOf(build(negFull), build(negShort), [])).toEqual([]);
+
+  // Round 27 #1: displaced 2-char overprint `(in)` is not mistaken for an
+  // intervening run between clipped `(i)` and `(in)`.
+  const twoCharBase = pdf(
+      "BT /F 10 Tf 31 200 Td (in) Tj ET\n" +
+        "q 0 0 32 300 re W n BT /F 10 Tf 30 200 Td (in) Tj ET Q\n" +
+        "q 32 0 250 300 re W n BT /F 10 Tf 30 200 Td (in) Tj ET Q",
+    ),
+    twoCharShort = pdf(
+      "BT /F 10 Tf 31 200 Td (in) Tj ET\n" +
+        "q 0 0 32 300 re W n BT /F 10 Tf 30 200 Td (i) Tj ET Q\n" +
+        "q 32 0 250 300 re W n BT /F 10 Tf 30 200 Td (in) Tj ET Q",
+    );
+  expect(twoCharShort.page(0).lines.map((l) => l.text)).toEqual(["in"]);
+  expect(twoCharShort.page(0).search("in")).toHaveLength(1);
+  expect(changesOf(build(twoCharBase), build(twoCharShort), [])).toEqual([]);
+
+  // Round 27 #2: clipped-out trailing TJ glyph with huge backward kerning
+  // (`[(process) 5000 (X)] TJ`) must not invert baseline direction.
+  const kernDoc = (kern: number) => {
+      const doc = new PdfDocument(
+        pdfBytes(
+          [
+            `q 28 0 86 300 re W n BT /F 20 Tf 30 200 Td [(process) ${kern} (X)] TJ ET Q\n` +
+              "q 114 0 170 300 re W n BT /F 20 Tf 30 200 Td (processing) Tj ET Q",
+          ],
+          [300, 300],
+          "Courier",
+        ),
+      );
+      documents.push(doc);
+      return doc;
+    },
+    kernBack = kernDoc(5000),
+    kernForward = kernDoc(-1000);
+  expect(kernBack.page(0).lines.map((l) => l.text)).toEqual(["processing"]);
+  expect(kernBack.page(0).search("processing")).toHaveLength(1);
+  expect(changesOf(build(kernForward), build(kernBack), [])).toEqual([]);
 });

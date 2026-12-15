@@ -577,20 +577,13 @@ function extract(
           }
         }
         const pm = prev.object.matrix,
-          plen = Math.hypot(pm[0], pm[1]) || 1;
-        let pux = pm[0] / plen,
-          puy = pm[1] / plen;
-        // Negative font sizes flip the actual glyph advance direction opposite
-        // to the text matrix axis; align (pux, puy) to actual glyph progression.
-        const dirRun = prev.run.length >= 2 ? prev.run : cur.run;
-        if (dirRun.length >= 2) {
-          const adx = dirRun[dirRun.length - 1].origin[0] - dirRun[0].origin[0],
-            ady = dirRun[dirRun.length - 1].origin[1] - dirRun[0].origin[1];
-          if (adx * pux + ady * puy < 0) {
-            pux = -pux;
-            puy = -puy;
-          }
-        }
+          plen = Math.hypot(pm[0], pm[1]) || 1,
+          fontSign = buffer(4, (p) => {
+            pdf.FPDFTextObj_GetFontSize(prev.object.id, p);
+            return view(p).getFloat32(0, true) < 0 ? -1 : 1;
+          }),
+          pux = (pm[0] / plen) * fontSign,
+          puy = (pm[1] / plen) * fontSign;
         const originSpan = (item: PreparedRun): [number, number] | null => {
           let lo = Infinity,
             hi = -Infinity;
@@ -610,9 +603,10 @@ function extract(
           (cur.clipped || prev.clipped)
         ) {
           // Only allow disjoint clipped fragments to merge via clipped-out
-          // anchor glyphs when no intervening run on the same baseline has
-          // visible glyph origins in the gap between their origin spans
-          // (exact under rotation and for descenders like `_`).
+          // anchor glyphs when no intervening run on the same baseline lies
+          // wholly inside the gap between their visible origin spans
+          // (exact under rotation and for descenders like `_`, without
+          // mistaking displaced multi-glyph overprints for intervening runs).
           const pSpan = originSpan(prev),
             cSpan = originSpan(cur),
             refOrigin = prev.run[0]?.origin,
@@ -646,7 +640,7 @@ function extract(
                 const v = pux * o[0] + puy * o[1];
                 if (v >= gapLo && v <= gapHi) inGap++;
               }
-              return total > 0 && inGap >= total * 0.5;
+              return total > 0 && inGap === total;
             });
           allowMerge = !blocked;
         }
