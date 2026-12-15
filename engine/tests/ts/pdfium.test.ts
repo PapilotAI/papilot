@@ -1322,3 +1322,123 @@ ${color} rg BT /F 36 Tf 30 200 Td (HELLO) Tj ET`,
   expect(stackSvg.indexOf("#00ff00")).toBeGreaterThan(-1);
   expect(stackSvg.indexOf("#ff0000")).toBeGreaterThan(stackSvg.indexOf("#00ff00"));
 });
+
+it("keeps merged clipped appearances bounded, distinguishes clip height, preserves reading order and spaces, handles intervening text, and rewrites direct NoRotate annotations", async () => {
+  const build = (document: PdfDocument) =>
+    ({
+      document,
+      sync: {
+        pageAt: () => [],
+        find: () => null,
+        lineOf: () => null,
+        search: () => [],
+      },
+      source: { file: () => [] },
+    }) as unknown as Build;
+
+  // Finding 1: 18 consecutive 1pt-wide clipped copies must keep appearance bounded.
+  const slices = (lastColor: string) =>
+    pdf(
+      Array.from(
+        { length: 18 },
+        (_, i) =>
+          `q ${45 + i} 0 1 300 re W n ${i === 17 ? lastColor : "0 0 0"} rg BT /F 200 Tf 30 80 Td (H) Tj ET Q`,
+      ).join("\n"),
+    );
+  const sliceBlack = slices("0 0 0"),
+    sliceRed = slices("1 0 0");
+  expect(sliceBlack.page(0).lines.map((l) => l.text)).toEqual(["H"]);
+  expect(
+    sliceBlack.page(0).lines[0].chars[0].appearance!.length,
+  ).toBeLessThanOrEqual(128);
+  expect(changesOf(build(sliceBlack), build(sliceRed), []).length).toBeGreaterThan(
+    0,
+  );
+
+  // Finding 2: changing a clipped glyph's physical height must be detected even
+  // when adaptive vertical sampling produces the same sample count.
+  const h60 = pdf("q 51 80 10 60 re W n BT /F 200 Tf 30 80 Td (H) Tj ET Q"),
+    h120 = pdf("q 51 80 10 120 re W n BT /F 200 Tf 30 80 Td (H) Tj ET Q"),
+    h60Moved = pdf("q 66 100 10 60 re W n BT /F 200 Tf 45 100 Td (H) Tj ET Q");
+  expect(changesOf(build(h60), build(h120), []).length).toBeGreaterThan(0);
+  expect(h60.page(0).lines[0].chars[0].appearance).toBe(
+    h60Moved.page(0).lines[0].chars[0].appearance,
+  );
+
+  // Finding 3: right-hand clipped copy before complete copy and reversed
+  // complementary clips must preserve reading order and searchability.
+  const rightThenFull = pdf(
+      "q 73 0 227 300 re W n BT /F 36 Tf 30 200 Td (HELLO) Tj ET Q\n" +
+        "BT /F 36 Tf 30 200 Td (HELLO) Tj ET",
+    ),
+    reversedSplit = pdf(
+      "q 73 0 227 300 re W n BT /F 36 Tf 30 200 Td (HELLO) Tj ET Q\n" +
+        "q 0 0 73 300 re W n BT /F 36 Tf 30 200 Td (HELLO) Tj ET Q",
+    );
+  for (const doc of [rightThenFull, reversedSplit]) {
+    expect(doc.page(0).lines.map((l) => l.text)).toEqual(["HELLO"]);
+    expect(doc.page(0).search("HELLO")).toHaveLength(1);
+  }
+
+  // Finding 4: partial clipped copy before complete phrase must not duplicate whitespace.
+  const partialPhrase = pdf(
+    "q 0 0 150 300 re W n BT /F 24 Tf 30 200 Td (HELLO WORLD) Tj ET Q\n" +
+      "BT /F 24 Tf 30 200 Td (HELLO WORLD) Tj ET",
+  );
+  expect(partialPhrase.page(0).lines.map((l) => l.text)).toEqual(["HELLO WORLD"]);
+  expect(partialPhrase.page(0).words.map((w) => w.text)).toEqual([
+    "HELLO",
+    "WORLD",
+  ]);
+
+  // Finding 5: direct NoRotate annotation dicts inside direct or indirect /Annots arrays.
+  for (const indirectArray of [false, true]) {
+    const src = await PDFDocument.create(),
+      pg = src.addPage([200, 200]),
+      ctx = src.context;
+    pg.setRotation(degrees(90));
+    const ap = ctx.register(
+      ctx.stream("1 0 0 rg 0 0 32 16 re f", {
+        Type: "XObject",
+        Subtype: "Form",
+        BBox: [0, 0, 32, 16],
+        Resources: {},
+      }),
+    );
+    const annots = ctx.obj([
+      ctx.obj({
+        Type: "Annot",
+        Subtype: "Square",
+        Rect: [65, 84, 97, 100],
+        F: 20,
+        AP: { N: ap },
+      }),
+    ]);
+    pg.node.set(
+      PDFName.of("Annots"),
+      indirectArray ? ctx.register(annots) : annots,
+    );
+    const doc = new PdfDocument(await src.save());
+    documents.push(doc);
+    const svg = doc.page(0).svg();
+    expect(svg).toContain("#ff0000");
+    expect(svg).toContain("M100,81 L132,81 L132,65 L100,65 Z");
+    expect(svg).not.toContain("M84,97");
+  }
+
+  // Finding 6: unrelated intervening text must not let a fully clipped copy
+  // suppress a later visible duplicate.
+  const intervening = (color: string) =>
+    pdf(
+      "q 0 0 20 300 re W n BT /F 36 Tf 30 200 Td (HELLO) Tj ET Q\n" +
+        "BT /F 36 Tf 30 100 Td (A) Tj ET\n" +
+        `${color} rg BT /F 36 Tf 30 200 Td (HELLO) Tj ET`,
+    );
+  const interRed = intervening("1 0 0"),
+    interBlue = intervening("0 0 1");
+  expect(interRed.page(0).lines.map((l) => l.text)).toEqual(["A", "HELLO"]);
+  expect(interRed.page(0).search("HELLO")).toHaveLength(1);
+  expect(changesOf(build(interRed), build(interBlue), []).length).toBeGreaterThan(
+    0,
+  );
+});

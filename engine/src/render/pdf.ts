@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import fs from "node:fs";
 import {
   pdf,
@@ -19,6 +20,7 @@ import {
   point,
   darkDrawing,
   TEXT,
+  type GlyphShape,
   type PageObject,
   type Matrix,
 } from "./glyphs.ts";
@@ -217,53 +219,45 @@ function extract(
   const lines: Line[] = [],
     words: Word[] = [],
     ink: Rect[] = [];
-  // If clipped text objects overlap duplicate text objects that PDFium
-  // suppressed (even across multiple stacked clipped copies), iteratively hide
-  // the clipped objects that already got runs so every overlapped copy gets
-  // its own true PDFium glyph origins, widths and rectangles.
-  const hiddenClipped: PageObject[] = [];
-  try {
-    for (;;) {
-      const toHide = objects.filter((o) => {
-        if (o.type !== TEXT || !o.clipped || hiddenClipped.includes(o))
-          return false;
-        if (!runs.get(o.id)?.some((c) => c.text.trim())) return false;
-        return objects.some(
-          (other) =>
-            other.type === TEXT &&
-            other.id !== o.id &&
-            !runs.get(other.id)?.some((c) => c.text.trim()) &&
-            intersects(o.rect, other.rect),
-        );
-      });
-      if (!toHide.length) break;
-      for (const o of toHide) {
-        pdf.FPDFPageObj_SetIsActive(o.id, false);
-        hiddenClipped.push(o);
-      }
-      const unclippedText = pdf.FPDFText_LoadPage(page);
-      let added = false;
-      if (unclippedText) {
+  // PDFium's CPDF_TextPage suppresses duplicate text objects by walking the
+  // page object list backwards (ignoring IsActive on earlier objects whenever
+  // m_CharList is non-empty). When any suppressed text object overlaps a
+  // clipped text object (or is itself clipped and overlaps another text
+  // object), extract it with all other text objects temporarily inactive so
+  // every overlapped copy gets its true PDFium origins, widths and boxes.
+  const textObjects = objects.filter((o) => o.type === TEXT);
+  const suppressedTargets = textObjects.filter(
+    (o) =>
+      !runs.get(o.id)?.some((c) => c.text.trim()) &&
+      textObjects.some(
+        (other) =>
+          other.id !== o.id &&
+          (o.clipped || other.clipped) &&
+          intersects(o.rect, other.rect),
+      ),
+  );
+  if (suppressedTargets.length) {
+    for (const o of textObjects) pdf.FPDFPageObj_SetIsActive(o.id, false);
+    try {
+      for (const target of suppressedTargets) {
+        pdf.FPDFPageObj_SetIsActive(target.id, true);
         try {
-          const extra = readGlyphs(unclippedText, matrix, scales);
-          for (const [id, run] of extra) {
-            if (
-              !runs.get(id)?.some((c) => c.text.trim()) &&
-              run.some((c) => c.text.trim())
-            ) {
-              runs.set(id, run);
-              added = true;
+          const isolated = pdf.FPDFText_LoadPage(page);
+          if (isolated) {
+            try {
+              const extra = readGlyphs(isolated, matrix, scales).get(target.id);
+              if (extra?.some((c) => c.text.trim())) runs.set(target.id, extra);
+            } finally {
+              pdf.FPDFText_ClosePage(isolated);
             }
           }
         } finally {
-          pdf.FPDFText_ClosePage(unclippedText);
+          pdf.FPDFPageObj_SetIsActive(target.id, false);
         }
       }
-      if (!added) break;
+    } finally {
+      for (const o of textObjects) pdf.FPDFPageObj_SetIsActive(o.id, true);
     }
-  } finally {
-    for (let i = hiddenClipped.length - 1; i >= 0; i--)
-      pdf.FPDFPageObj_SetIsActive(hiddenClipped[i].id, true);
   }
   const extractedText = objects.filter(
     (o) => o.type === TEXT && runs.get(o.id)?.some((c) => c.text.trim()),
@@ -323,7 +317,34 @@ function extract(
       overprints.set(owner.id, list);
     }
   }
-  let previous: Glyph | undefined;
+  const combineAppearance = (a: string, b: string) =>
+    a === b
+      ? a
+      : createHash("sha256").update(a).update("\0").update(b).digest("hex");
+  const visibleSpan = (
+    run: Glyph[],
+    shapes: (GlyphShape | null)[],
+    clipped: boolean,
+  ): [number, number] => {
+    let first = 0,
+      last = run.length - 1;
+    if (clipped) {
+      while (first <= last && (!shapes[first] || !run[first].text.trim()))
+        first++;
+      while (last >= first && (!shapes[last] || !run[last].text.trim()))
+        last--;
+    }
+    return [first, last];
+  };
+  interface PreparedRun {
+    object: PageObject;
+    rect: Rect;
+    clipped: boolean;
+    run: Glyph[];
+    shapes: (GlyphShape | null)[];
+    appearances: (string | null)[];
+  }
+  const prepared: PreparedRun[] = [];
   for (const object of objects) {
     if (object.type !== TEXT || suppressedOverprints.has(object.id)) continue;
     const { id, rect, matrix: m } = object;
@@ -372,55 +393,121 @@ function extract(
       (clip) => renderIsolated(id, clip),
       bounds,
     );
+    if (object.clipped && !run.some((c, i) => shapes[i] && c.text.trim())) continue;
+    const appearances = shapes.map((s) =>
+      s
+        ? extraInk
+          ? JSON.stringify([s.appearance, extraInk])
+          : s.appearance
+        : null,
+    );
+    const cur: PreparedRun = {
+      object,
+      rect: [...rect],
+      clipped: object.clipped,
+      run,
+      shapes,
+      appearances,
+    };
+    // Merge overlapping clipped/duplicate runs at the glyph-slot level before
+    // line assembly so complementary splits, partial clipped overprints, and
+    // spaces stay in reading order without duplicating text or growing
+    // appearance strings exponentially.
+    const [curFirst, curLast] = visibleSpan(cur.run, cur.shapes, cur.clipped);
+    let mergedInto = false;
+    for (let pi = prepared.length - 1; pi >= 0; pi--) {
+      const prev = prepared[pi];
+      if ((!cur.clipped && !prev.clipped) || !intersects(cur.rect, prev.rect))
+        continue;
+      const matches = new Int32Array(cur.run.length).fill(-1);
+      const used = new Set<number>();
+      let matchedVisible = false;
+      for (let j = curFirst; j <= curLast; j++) {
+        if (!cur.shapes[j]) continue;
+        const c = cur.run[j];
+        for (let k = 0; k < prev.run.length; k++) {
+          if (used.has(k)) continue;
+          const p = prev.run[k];
+          if (
+            p.text === c.text &&
+            Math.abs(p.origin[0] - c.origin[0]) < 0.5 &&
+            Math.abs(p.origin[1] - c.origin[1]) < 0.5
+          ) {
+            matches[j] = k;
+            used.add(k);
+            if (c.text.trim()) matchedVisible = true;
+            break;
+          }
+        }
+      }
+      if (!matchedVisible) continue;
+      // Merge matched slots in place first.
+      let lastMatched = -1;
+      for (let j = curFirst; j <= curLast; j++) {
+        const k = matches[j],
+          shape = cur.shapes[j],
+          app = cur.appearances[j];
+        if (k < 0 || !shape || app === null) continue;
+        lastMatched = k;
+        const prevShape = prev.shapes[k],
+          prevApp = prev.appearances[k];
+        if (!prevShape || prevApp === null) {
+          prev.shapes[k] = shape;
+          prev.appearances[k] = app;
+        } else {
+          prev.shapes[k] = {
+            appearance: prevShape.appearance,
+            bbox:
+              prevShape.bbox && shape.bbox
+                ? union(prevShape.bbox, shape.bbox)
+                : (prevShape.bbox ?? shape.bbox),
+          };
+          prev.appearances[k] = combineAppearance(prevApp, app);
+        }
+      }
+      // Insert any unmatched visible slots in reading order relative to their
+      // neighboring matched slots.
+      let inserted = 0;
+      for (let j = curFirst; j <= curLast; j++) {
+        if (matches[j] >= 0 || !cur.shapes[j]) continue;
+        let nextMatch = -1;
+        for (let j2 = j + 1; j2 <= curLast; j2++) {
+          if (matches[j2] >= 0) {
+            nextMatch = matches[j2];
+            break;
+          }
+        }
+        const at =
+          nextMatch >= 0 ? nextMatch + inserted : lastMatched + 1 + inserted;
+        prev.run.splice(at, 0, cur.run[j]);
+        prev.shapes.splice(at, 0, cur.shapes[j]);
+        prev.appearances.splice(at, 0, cur.appearances[j]);
+        inserted++;
+      }
+      prev.rect = union(prev.rect, cur.rect);
+      if (!cur.clipped) prev.clipped = false;
+      mergedInto = true;
+      break;
+    }
+    if (!mergedInto) prepared.push(cur);
+  }
+  let previous: Glyph | undefined;
+  for (const item of prepared) {
+    const { object, run, shapes, appearances, clipped } = item;
+    const { matrix: m } = object;
     const len = Math.hypot(m[0], m[1]) || 1,
       ux = m[0] / len,
       uy = m[1] / len,
       oblique = Math.abs(ux) > 1e-3 && Math.abs(uy) > 1e-3,
       along = Math.abs(m[0]) >= Math.abs(m[1]) ? 0 : 1;
-    let firstVisible = 0,
-      lastVisible = run.length - 1;
-    if (object.clipped) {
-      while (firstVisible <= lastVisible && (!shapes[firstVisible] || !run[firstVisible].text.trim()))
-        firstVisible++;
-      while (lastVisible >= firstVisible && (!shapes[lastVisible] || !run[lastVisible].text.trim()))
-        lastVisible--;
-    }
+    const [firstVisible, lastVisible] = visibleSpan(run, shapes, clipped);
     for (let i = firstVisible; i <= lastVisible; i++) {
       const c = run[i],
-        shape = shapes[i];
-      if (!shape) continue;
+        shape = shapes[i],
+        appearance = appearances[i];
+      if (!shape || appearance === null) continue;
       const charRect = shape.bbox ? union(c.rect, shape.bbox) : c.rect,
-        charInk = shape.bbox ? union(c.ink, shape.bbox) : c.ink,
-        appearance = extraInk
-          ? JSON.stringify([shape.appearance, extraInk])
-          : shape.appearance;
-      // Merge duplicate characters emitted at the exact same origin (e.g.
-      // complementary clip splits like 0..73 + 73..300 or partial clipped
-      // overprints) instead of duplicating text.
-      if (hiddenClipped.length && c.text.trim()) {
-        let merged = false;
-        for (let li = lines.length - 1; li >= 0 && !merged; li--) {
-          const existingLine = lines[li];
-          for (const ec of existingLine.chars) {
-            if (
-              ec.text === c.text &&
-              ec.origin &&
-              Math.abs(ec.origin[0] - c.origin[0]) < 0.5 &&
-              Math.abs(ec.origin[1] - c.origin[1]) < 0.5
-            ) {
-              ec.rect = union(ec.rect, charRect);
-              existingLine.rect = union(existingLine.rect, charRect);
-              if (ec.appearance !== appearance)
-                ec.appearance = JSON.stringify([ec.appearance, appearance]);
-              if (charInk[3] > charInk[1]) ink.push(charInk);
-              previous = c;
-              merged = true;
-              break;
-            }
-          }
-        }
-        if (merged) continue;
-      }
+        charInk = shape.bbox ? union(c.ink, shape.bbox) : c.ink;
       const last = previous,
         dx = last ? c.origin[0] - last.origin[0] : 0,
         dy = last ? c.origin[1] - last.origin[1] : 0,

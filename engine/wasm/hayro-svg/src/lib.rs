@@ -262,21 +262,23 @@ fn eval_clipped_shape(
     }
     // Scale each axis independently so narrow clipped strips (e.g. 1pt x 144pt)
     // keep full 3x sampling across their narrow dimension while bounding total work.
+    // Anchor the grid to (bbox.x0, bbox.y0) so sampling is translation-invariant
+    // when a clipped glyph and its clip move together during reflow.
     let scale_x = (120.0 / bbox.width()).min(3.0).max(1.0 / bbox.width());
     let scale_y = (120.0 / bbox.height()).min(3.0).max(1.0 / bbox.height());
-    let ix0 = (bbox.x0 * scale_x).floor() as i32;
-    let iy0 = (bbox.y0 * scale_y).floor() as i32;
-    let ix1 = (bbox.x1 * scale_x).ceil() as i32;
-    let iy1 = (bbox.y1 * scale_y).ceil() as i32;
+    let nx = ((bbox.width() * scale_x).ceil() as i32).max(1);
+    let ny = ((bbox.height() * scale_y).ceil() as i32).max(1);
+    let dx = bbox.width() / nx as f64;
+    let dy = bbox.height() / ny as f64;
     let mut vx0 = i32::MAX;
     let mut vy0 = i32::MAX;
     let mut vx1 = i32::MIN;
     let mut vy1 = i32::MIN;
     let mut bits: Vec<(i32, i32)> = Vec::new();
-    for y in iy0..iy1 {
-        let py = (y as f64 + 0.5) / scale_y;
-        for x in ix0..ix1 {
-            let px = (x as f64 + 0.5) / scale_x;
+    for y in 0..ny {
+        let py = bbox.y0 + (y as f64 + 0.5) * dy;
+        for x in 0..nx {
+            let px = bbox.x0 + (x as f64 + 0.5) * dx;
             let pt = Point::new(px, py);
             if !clips.iter().all(|c| c.contains_point(pt)) {
                 continue;
@@ -293,23 +295,27 @@ fn eval_clipped_shape(
     if vx1 <= vx0 || vy1 <= vy0 {
         return None;
     }
+    let vis_rect = Rect::new(
+        bbox.x0 + vx0 as f64 * dx,
+        bbox.y0 + vy0 as f64 * dy,
+        bbox.x0 + vx1 as f64 * dx,
+        bbox.y0 + vy1 as f64 * dy,
+    );
     let mut h = base_hash;
-    let rx = vx0 - (ox * scale_x).round() as i32;
-    let ry = vy0 - (oy * scale_y).round() as i32;
+    // Include quantized origin-relative physical bounds (at 3x pixel
+    // resolution) so adaptive per-axis sampling scales cannot alias clips
+    // with different physical widths or heights.
+    let q = |v: f64| (v * 3.0).round() as i32;
+    fnv1a_128_step(&mut h, &q(vis_rect.x0 - ox).to_le_bytes());
+    fnv1a_128_step(&mut h, &q(vis_rect.y0 - oy).to_le_bytes());
+    fnv1a_128_step(&mut h, &q(vis_rect.x1 - ox).to_le_bytes());
+    fnv1a_128_step(&mut h, &q(vis_rect.y1 - oy).to_le_bytes());
     fnv1a_128_step(&mut h, &(vx1 - vx0).to_le_bytes());
     fnv1a_128_step(&mut h, &(vy1 - vy0).to_le_bytes());
-    fnv1a_128_step(&mut h, &rx.to_le_bytes());
-    fnv1a_128_step(&mut h, &ry.to_le_bytes());
     for (x, y) in bits {
         fnv1a_128_step(&mut h, &(x - vx0).to_le_bytes());
         fnv1a_128_step(&mut h, &(y - vy0).to_le_bytes());
     }
-    let vis_rect = Rect::new(
-        vx0 as f64 / scale_x,
-        vy0 as f64 / scale_y,
-        vx1 as f64 / scale_x,
-        vy1 as f64 / scale_y,
-    );
     Some((h, vis_rect))
 }
 
@@ -567,16 +573,28 @@ fn appearance_ref<'a>(annot: &Dict<'a>) -> Option<(hayro_syntax::object::ObjRef,
     None
 }
 
+fn slice_span(container: &[u8], sub: &[u8]) -> Option<(usize, usize)> {
+    let base = container.as_ptr() as usize;
+    let start = sub.as_ptr() as usize;
+    let end = start.checked_add(sub.len())?;
+    let c_end = base.checked_add(container.len())?;
+    if start >= base && end <= c_end {
+        Some((start - base, end - base))
+    } else {
+        None
+    }
+}
+
 // hayro-interpret ignores the PDF NoRotate annotation flag (bit 5 = 0x10).
-// When a rotated page has visible NoRotate annotations, append a standard
-// PDF incremental update wrapping each NoRotate annotation's /AP /N stream
-// in its own fresh Form XObject with exact PDF 1.7 §12.5.3 placement and
-// counter-rotation. Original shared /AP streams, arbitrary /AP /Matrix, and
-// exact /Annots stacking order are all preserved untouched.
+// When a rotated page has visible NoRotate annotations (indirect or direct
+// dictionaries inside /Annots), append a standard PDF incremental update
+// wrapping each NoRotate annotation's /AP /N stream in its own fresh Form
+// XObject with exact PDF 1.7 §12.5.3 placement and counter-rotation. Original
+// shared /AP streams, arbitrary /AP /Matrix, and exact /Annots stacking order
+// are all preserved untouched.
 fn rewrite_norotate_annots(bytes: &[u8], pdf: &hayro_syntax::Pdf) -> Option<Vec<u8>> {
     struct Target {
-        annot_id: u32,
-        annot_gen: i32,
+        annot_id: Option<(u32, i32)>,
         flags: u32,
         ap_ref: hayro_syntax::object::ObjRef,
         ap_bbox: Rect,
@@ -584,7 +602,44 @@ fn rewrite_norotate_annots(bytes: &[u8], pdf: &hayro_syntax::Pdf) -> Option<Vec<
         rect: [f64; 4],
         rot: u8,
     }
+    struct DirectPagePatch<'a> {
+        annots_ref: Option<(u32, i32)>,
+        page_id: Option<(u32, i32)>,
+        page_data: &'a [u8],
+        annots_data: &'a [u8],
+        replacements: Vec<(usize, usize, usize)>,
+    }
+    let make_target = |annot_id: Option<(u32, i32)>, annot: &Dict<'_>, rot: u8| -> Option<Target> {
+        let flags = annot.get::<u32>(b"F").unwrap_or(0);
+        if flags & 0x22 != 0 || flags & 0x10 == 0 {
+            return None;
+        }
+        let pdf_rect = annot.get::<PdfRect>(b"Rect")?;
+        let w = (pdf_rect.x1 - pdf_rect.x0).abs();
+        let h = (pdf_rect.y1 - pdf_rect.y0).abs();
+        if w <= 0.0 || h <= 0.0 {
+            return None;
+        }
+        let (ap_ref, ap_stream) = appearance_ref(annot)?;
+        let ap_dict = ap_stream.dict();
+        let bbox = ap_dict.get::<PdfRect>(b"BBox")?;
+        let ap_matrix = ap_dict
+            .get::<[f64; 6]>(b"Matrix")
+            .map(Affine::new)
+            .unwrap_or(Affine::IDENTITY);
+        Some(Target {
+            annot_id,
+            flags,
+            ap_ref,
+            ap_bbox: Rect::new(bbox.x0, bbox.y0, bbox.x1, bbox.y1),
+            ap_matrix,
+            rect: [pdf_rect.x0, pdf_rect.y0, pdf_rect.x1, pdf_rect.y1],
+            rot,
+        })
+    };
     let mut targets: Vec<Target> = Vec::new();
+    let mut direct_patches: Vec<DirectPagePatch<'_>> = Vec::new();
+    let mut seen_indirect: std::collections::HashSet<(u32, i32)> = std::collections::HashSet::new();
     for page in pdf.pages().iter() {
         let rot = match page.rotation() {
             Rotation::None => continue,
@@ -595,44 +650,60 @@ fn rewrite_norotate_annots(bytes: &[u8], pdf: &hayro_syntax::Pdf) -> Option<Vec<
         let Some(annots) = page.raw().get::<Array<'_>>(b"Annots") else {
             continue;
         };
+        let annots_data = annots.data();
+        let mut page_replacements: Vec<(usize, usize, usize)> = Vec::new();
         for item in annots.raw_iter() {
-            let MaybeRef::Ref(annot_ref) = item else {
-                continue;
-            };
-            let Some(annot) = pdf
-                .xref()
-                .get::<Dict<'_>>(ObjectIdentifier::new(annot_ref.obj_number, annot_ref.gen_number))
-            else {
-                continue;
-            };
-            let flags = annot.get::<u32>(b"F").unwrap_or(0);
-            if flags & 0x22 != 0 || flags & 0x10 == 0 {
-                continue;
+            match item {
+                MaybeRef::Ref(annot_ref) => {
+                    let key = (annot_ref.obj_number, annot_ref.gen_number);
+                    if seen_indirect.contains(&key) {
+                        continue;
+                    }
+                    let Some(annot) = pdf
+                        .xref()
+                        .get::<Dict<'_>>(ObjectIdentifier::new(annot_ref.obj_number, annot_ref.gen_number))
+                    else {
+                        continue;
+                    };
+                    if let Some(target) = make_target(Some(key), &annot, rot) {
+                        seen_indirect.insert(key);
+                        targets.push(target);
+                    }
+                }
+                MaybeRef::NotRef(Object::Dict(annot)) => {
+                    let Some((start, end)) = slice_span(annots_data, annot.data()) else {
+                        continue;
+                    };
+                    if let Some(target) = make_target(None, &annot, rot) {
+                        let idx = targets.len();
+                        targets.push(target);
+                        page_replacements.push((start, end, idx));
+                    }
+                }
+                MaybeRef::NotRef(_) => {}
             }
-            let Some(pdf_rect) = annot.get::<PdfRect>(b"Rect") else {
-                continue;
-            };
-            let Some((ap_ref, ap_stream)) = appearance_ref(&annot) else {
-                continue;
-            };
-            let ap_dict = ap_stream.dict();
-            let Some(bbox) = ap_dict.get::<PdfRect>(b"BBox") else {
-                continue;
-            };
-            let ap_matrix = ap_dict
-                .get::<[f64; 6]>(b"Matrix")
-                .map(Affine::new)
-                .unwrap_or(Affine::IDENTITY);
-            targets.push(Target {
-                annot_id: annot_ref.obj_number,
-                annot_gen: annot_ref.gen_number,
-                flags,
-                ap_ref,
-                ap_bbox: Rect::new(bbox.x0, bbox.y0, bbox.x1, bbox.y1),
-                ap_matrix,
-                rect: [pdf_rect.x0, pdf_rect.y0, pdf_rect.x1, pdf_rect.y1],
-                rot,
-            });
+        }
+        if !page_replacements.is_empty() {
+            let annots_ref = page
+                .raw()
+                .get_ref(b"Annots")
+                .map(|r| (r.obj_number, r.gen_number));
+            let page_id = page
+                .raw()
+                .obj_id()
+                .map(|id| (id.obj_number, id.gen_number));
+            let page_data = page.raw().data();
+            if annots_ref.is_some()
+                || (page_id.is_some() && slice_span(page_data, annots_data).is_some())
+            {
+                direct_patches.push(DirectPagePatch {
+                    annots_ref,
+                    page_id,
+                    page_data,
+                    annots_data,
+                    replacements: page_replacements,
+                });
+            }
         }
     }
     if targets.is_empty() {
@@ -642,7 +713,18 @@ fn rewrite_norotate_annots(bytes: &[u8], pdf: &hayro_syntax::Pdf) -> Option<Vec<
     let root = pdf.xref().root_id();
     let mut max_obj = root.obj_number;
     for t in &targets {
-        max_obj = max_obj.max(t.annot_id).max(t.ap_ref.obj_number);
+        if let Some((aid, _)) = t.annot_id {
+            max_obj = max_obj.max(aid);
+        }
+        max_obj = max_obj.max(t.ap_ref.obj_number);
+    }
+    for p in &direct_patches {
+        if let Some((id, _)) = p.annots_ref {
+            max_obj = max_obj.max(id);
+        }
+        if let Some((id, _)) = p.page_id {
+            max_obj = max_obj.max(id);
+        }
     }
     // Scan for any larger /Size in trailer/xref dicts so our new wrapper object
     // IDs never collide with existing objects.
@@ -666,6 +748,7 @@ fn rewrite_norotate_annots(bytes: &[u8], pdf: &hayro_syntax::Pdf) -> Option<Vec<
         out.push(b'\n');
     }
     let mut entries: Vec<(u32, i32, usize)> = Vec::new();
+    let mut assigned_ids: Vec<(u32, i32)> = Vec::with_capacity(targets.len());
     for t in targets {
         let l = t.rect[0].min(t.rect[2]);
         let r = t.rect[0].max(t.rect[2]);
@@ -673,9 +756,6 @@ fn rewrite_norotate_annots(bytes: &[u8], pdf: &hayro_syntax::Pdf) -> Option<Vec<
         let top = t.rect[1].max(t.rect[3]);
         let w = r - l;
         let h = top - b;
-        if w <= 0.0 || h <= 0.0 {
-            continue;
-        }
         let tb = transform_rect(t.ap_matrix, t.ap_bbox);
         let sx = if tb.width() > 0.0 { w / tb.width() } else { 1.0 };
         let sy = if tb.height() > 0.0 { h / tb.height() } else { 1.0 };
@@ -701,12 +781,19 @@ fn rewrite_norotate_annots(bytes: &[u8], pdf: &hayro_syntax::Pdf) -> Option<Vec<
         );
         entries.push((wrapper_id, 0, wrapper_off));
 
+        let (aid, agen) = match t.annot_id {
+            Some(id) => id,
+            None => {
+                let id = next_id;
+                next_id += 1;
+                (id, 0)
+            }
+        };
+        assigned_ids.push((aid, agen));
         let annot_off = out.len();
         out.extend_from_slice(
             format!(
-                "{} {} obj\n<< /Type /Annot /F {} /Rect [{} {} {} {}] /AP << /N {wrapper_id} 0 R >> >>\nendobj\n",
-                t.annot_id,
-                t.annot_gen,
+                "{aid} {agen} obj\n<< /Type /Annot /F {} /Rect [{} {} {} {}] /AP << /N {wrapper_id} 0 R >> >>\nendobj\n",
                 t.flags & !0x10,
                 new_rect[0],
                 new_rect[1],
@@ -715,7 +802,39 @@ fn rewrite_norotate_annots(bytes: &[u8], pdf: &hayro_syntax::Pdf) -> Option<Vec<
             )
             .as_bytes(),
         );
-        entries.push((t.annot_id, t.annot_gen, annot_off));
+        entries.push((aid, agen, annot_off));
+    }
+    for mut patch in direct_patches {
+        patch.replacements.sort_by_key(|&(start, _, _)| start);
+        let mut new_annots = Vec::with_capacity(patch.annots_data.len() + 32);
+        let mut pos = 0usize;
+        for (start, end, target_idx) in patch.replacements {
+            if start < pos || end > patch.annots_data.len() {
+                continue;
+            }
+            new_annots.extend_from_slice(&patch.annots_data[pos..start]);
+            let (aid, agen) = assigned_ids[target_idx];
+            new_annots.extend_from_slice(format!(" {aid} {agen} R ").as_bytes());
+            pos = end;
+        }
+        new_annots.extend_from_slice(&patch.annots_data[pos..]);
+        if let Some((id, gen_num)) = patch.annots_ref {
+            let off = out.len();
+            out.extend_from_slice(format!("{id} {gen_num} obj\n[").as_bytes());
+            out.extend_from_slice(&new_annots);
+            out.extend_from_slice(b"]\nendobj\n");
+            entries.push((id, gen_num, off));
+        } else if let Some((id, gen_num)) = patch.page_id
+            && let Some((arr_start, arr_end)) = slice_span(patch.page_data, patch.annots_data)
+        {
+            let off = out.len();
+            out.extend_from_slice(format!("{id} {gen_num} obj\n").as_bytes());
+            out.extend_from_slice(&patch.page_data[..arr_start]);
+            out.extend_from_slice(&new_annots);
+            out.extend_from_slice(&patch.page_data[arr_end..]);
+            out.extend_from_slice(b"\nendobj\n");
+            entries.push((id, gen_num, off));
+        }
     }
     if entries.is_empty() {
         return None;
