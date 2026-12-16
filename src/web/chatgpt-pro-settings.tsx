@@ -4,7 +4,7 @@ import { agentOff, shownModels } from './agent-choice.ts';
 import { ChipSelect, type SelectOption } from './chip-select.tsx';
 import { EffortSlider } from './effort-slider.tsx';
 import { errorText, t } from './i18n.ts';
-import { formatModelSlug } from './model-search.ts';
+import { formatModelDisplayName, formatModelSlug } from './model-search.ts';
 
 export interface ChatgptProSettingsProps {
   enabled: boolean;
@@ -72,8 +72,8 @@ export function ChatgptProSettings({ enabled, online, runtimes, load, save }: Ch
       const models = shownModels(runtimes[agent], executor?.agent === agent ? executor.model : undefined);
       const fallback = models.find(model => model.isDefault);
       return [
-        { value: JSON.stringify([agent, '']), label: fallback ? `${fallback.name || formatModelSlug(fallback.id)} · ${t('Default')}` : t('Default model'), group: AGENT_NAMES[agent] },
-        ...models.map(model => ({ value: JSON.stringify([agent, model.id]), label: model.name || formatModelSlug(model.id), group: AGENT_NAMES[agent] })),
+        { value: JSON.stringify([agent, '']), label: fallback ? `${formatModelDisplayName(fallback)} · ${t('Default')}` : t('Default model'), group: AGENT_NAMES[agent] },
+        ...models.map(model => ({ value: JSON.stringify([agent, model.id]), label: formatModelDisplayName(model), group: AGENT_NAMES[agent] })),
       ];
     }),
   ];

@@ -319,6 +319,11 @@ export function formatModelSlug(id: string): string {
   return id;
 }
 
+/** Display name for a runtime model, unwrapping JSON-tuple wire IDs when echoed as name. */
+export function formatModelDisplayName(model: { id: string; name?: string | null }): string {
+  return !model.name || model.name === model.id ? formatModelSlug(model.id) : model.name;
+}
+
 /** Float starred models to the top of a provider's list while preserving relative order. */
 export function sortProviderModelsWithFavorites<T>(
   items: readonly T[],

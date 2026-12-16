@@ -39,6 +39,7 @@ try {
     };
     const state = { version: 'test', csrf: 'fixture', projects: [{ id: 'paper', name: 'Paper', path: '/tmp/paper', createdAt: 1 }], tasks: [], requests: [], runtime: runtimes.codex, runtimes, favoriteModels: [] };
     const changes = [];
+    let quickChoice = null;
     await context.addInitScript(language => {
       localStorage.setItem('papilot:language', language); localStorage.setItem('papilot:setup-seen', '1'); localStorage.setItem('papilot:project', 'paper');
       localStorage.setItem('papilot:agent', 'codex');
@@ -53,6 +54,13 @@ try {
         if (change.enabled !== undefined) { if (change.enabled) delete runtimes[change.agent].hidden; else runtimes[change.agent].hidden = true; }
         if (change.hiddenModels) { if (change.hiddenModels.length) runtimes[change.agent].hiddenModels = change.hiddenModels; else delete runtimes[change.agent].hiddenModels; }
         return route.fulfill({ json: { ok: true } });
+      }
+      if (pathname === '/api/quick-model') {
+        if (route.request().method() === 'POST') {
+          const body = route.request().postDataJSON();
+          quickChoice = body.agent === null ? null : { agent: body.agent, model: body.model ?? null, effort: body.effort ?? null };
+        }
+        return route.fulfill({ json: { choice: quickChoice } });
       }
       if (pathname === '/api/events') return route.fulfill({ contentType: 'text/event-stream', body: ': fixture\n\n' });
       if (pathname === '/api/runtime/requirements') return route.fulfill({ json: readyRequirements });
@@ -236,6 +244,15 @@ try {
       await dsThird.click();
       await dsFirst.click();
       assert.deepEqual(changes.at(-1), { agent: 'deepseek', hiddenModels: ['["opengateway","deepseek/deepseek-v4.1-flash-ultrafast"]'] });
+      // Settings → General Quick model selector unwraps JSON-tuple display names while saving the original wire ID.
+      await page.locator('[data-settings-page="general"]').click();
+      const quickSelect = page.getByRole('combobox', { name: 'Quick model', exact: true });
+      await quickSelect.click();
+      const quickOption = page.getByRole('option', { name: 'my-model', exact: true });
+      await expect(quickOption).toBeVisible();
+      await quickOption.click();
+      await expect(quickSelect).toHaveText('my-model');
+      assert.deepEqual(quickChoice, { agent: 'deepseek', model: '["gateway","my-model"]', effort: null });
     }
     await context.close();
   }

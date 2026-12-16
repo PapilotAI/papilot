@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  formatModelDisplayName,
   formatModelSlug,
   getDisplayModelName,
   getTriggerDisplayModelName,
@@ -87,6 +88,9 @@ test('formatModelSlug unwraps JSON-tuple wire IDs without changing ordinary slug
   assert.equal(formatModelSlug('openai/gpt-5.4'), 'openai/gpt-5.4');
   assert.equal(formatModelSlug('[not-json'), '[not-json');
   assert.equal(formatModelSlug('["only-one"]'), '["only-one"]');
+  assert.equal(formatModelDisplayName({ id: '["gateway","my-model"]', name: '["gateway","my-model"]' }), 'my-model');
+  assert.equal(formatModelDisplayName({ id: '["gateway","my-model"]', name: '' }), 'my-model');
+  assert.equal(formatModelDisplayName({ id: '["gateway","my-model"]', name: 'My Model' }), 'My Model');
 });
 
 test('sortProviderModelsWithFavorites floats starred models to top preserving relative order', () => {

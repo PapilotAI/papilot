@@ -19,6 +19,7 @@ import {
   useFavoriteModels,
 } from './agent-providers.ts';
 import {
+  formatModelDisplayName,
   formatModelSlug,
   getDisplayModelName,
   getTriggerDisplayModelName,
@@ -227,7 +228,7 @@ export function AgentPicker({
   const modelDisplayName = (agentId: AgentId, item?: { id: string; name: string }, agentLabel?: string) => {
     if (!item) return undefined;
     if (agentId === 'chatgpt' && item.id === 'chatgpt-pro' && agentLabel) return agentLabel;
-    return !item.name || item.name === item.id ? formatModelSlug(item.id) : item.name;
+    return formatModelDisplayName(item);
   };
   const fullModelName = modelDisplayName(agent, selected, agentName) || (model ? formatModelSlug(model) : '') || t('Default model');
   const triggerModelName = selected

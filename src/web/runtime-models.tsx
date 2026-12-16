@@ -3,7 +3,7 @@ import type { AgentId, AgentModel, FavoriteModel } from '../shared.ts';
 import { Icon } from './icons.tsx';
 import { t, tn } from './i18n.ts';
 import { isFavoriteModel } from './agent-providers.ts';
-import { formatModelSlug, rankModelPickerSearch, resolveModelShortName } from './model-search.ts';
+import { formatModelDisplayName, formatModelSlug, rankModelPickerSearch, resolveModelShortName } from './model-search.ts';
 
 // Faithful port of T3 ProviderModelsSection:
 // - Grouped vertical rows: Favorites (with ↑/↓ reorder), All, Hidden from picker
@@ -45,7 +45,7 @@ export function RuntimeModels({ agent, models, connected, hidden = [], favorites
   const matches = searching
     ? rankModelPickerSearch(listed, query, model => {
         const displaySlug = formatModelSlug(model.id);
-        const displayName = !model.name || model.name === model.id ? displaySlug : model.name;
+        const displayName = formatModelDisplayName(model);
         return {
           name: displayName,
           slug: displaySlug,
@@ -106,7 +106,7 @@ export function RuntimeModels({ agent, models, connected, hidden = [], favorites
                 group === 'hidden'
               );
               const displaySlug = formatModelSlug(model.id);
-              const label = !model.name || model.name === model.id ? displaySlug : model.name;
+              const label = formatModelDisplayName(model);
               const hasSlug = Boolean(label && displaySlug && label !== displaySlug);
               const caps: string[] = [];
               if (model.source) caps.push(model.source);
@@ -160,7 +160,7 @@ export function RuntimeModels({ agent, models, connected, hidden = [], favorites
         : <ul className="runtime-model-list">{matches.map(model => {
           const displaySlug = formatModelSlug(model.id);
           return <li key={model.id} title={displaySlug}>
-            <span>{model.name || displaySlug}</span>{model.isDefault && <small>{t('Default')}</small>}
+            <span>{formatModelDisplayName(model)}</span>{model.isDefault && <small>{t('Default')}</small>}
           </li>;
         })}</ul>}
       {searching && !matches.length && <p className="runtime-model-empty">{t('No models match “{query}”', { query: query.trim() })}</p>}
