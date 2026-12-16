@@ -1548,9 +1548,16 @@ test('Zotero cloud: incremental sync replaces stale cached attachment and newly 
     assert.ok(!asked.slice(askedBeforeRep).some(u => u.includes('ATT_OLD/file')), 'must not fetch stale ATT_OLD before incremental sync finishes');
     assert.ok(!asked.slice(askedBeforeRep).some(u => u.includes('openalex.org')), 'must not fall back to OpenAlex when replacement attachment succeeds');
 
+    // Unchecked short-title entry reports find: null on read-only GET so bulk Find PDFs remains available,
+    // and only becomes 'unidentified' after verification still produces no identifiers.
+    const shortTitle = entry('short', { title: 'Deep Sets' });
+    const beforeShort = library.status([shortTitle], { online: true, zotero: true, start: false, scope: 'paper' });
+    assert.equal(beforeShort.entries[shortTitle.id].find, null, 'unchecked short-title entry must stay unsearched (null) on GET');
+    const unverifiedShort = library.status([{ ...shortTitle, check: { status: 'unverified', via: 'title', checked: 1, differences: [], unavailable: [] } }], { online: true, zotero: true, start: false, scope: 'paper' });
+    assert.equal(unverifiedShort.entries[shortTitle.id].find, 'unidentified', 'verified-miss short-title entry without identifiers reports unidentified');
+
     // Short-title entry with no DOI/author/year initially has no known IDs; once verified with DOI 10.1000/deepsets,
     // continuation must check Zotero before falling back to OpenAlex.
-    const shortTitle = entry('short', { title: 'Deep Sets' });
     const shortCheck = {
       status: 'verified' as const,
       via: 'title' as const,
@@ -1568,6 +1575,56 @@ test('Zotero cloud: incremental sync replaces stale cached attachment and newly 
     const afterShort = library.status([{ ...shortTitle, check: shortCheck }], { online: true, zotero: true, start: false, scope: 'paper' });
     assert.equal(afterShort.entries[shortTitle.id].pdf?.source, 'zotero', 'short-title entry must match Zotero via newly verified DOI');
     assert.ok(!asked.slice(askedBeforeShort).some(u => u.includes('openalex.org')), 'newly verified DOI matching Zotero must not query OpenAlex');
+  } finally { library.stop(); fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('Zotero: a rejected or broken local PDF falls through to a refreshed cloud attachment sharing its DOI', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'papilot-zotero-shadow-'));
+  const home = path.join(dir, 'home');
+  fs.mkdirSync(home, { recursive: true });
+  const { data } = zotero(home);
+  // Corrupt the local attachment for 10.1145/3341716 so the local Zotero copy is declined.
+  fs.writeFileSync(path.join(data, 'storage', 'ATT00001', 'Zhao 2019.pdf'), 'not a pdf');
+  const asked: string[] = [];
+  let version = 1;
+  const fetch: typeof globalThis.fetch = async (input) => {
+    const url = String(input);
+    asked.push(url);
+    if (url.startsWith('https://api.zotero.org/keys/')) {
+      return new Response(JSON.stringify({ userID: 42, username: 'researcher', access: { user: { library: true } } }), { status: 200, headers: { 'content-type': 'application/json' } });
+    }
+    if (url.startsWith('https://api.zotero.org/users/42/items?')) {
+      const items = version === 1
+        ? [{ data: { key: 'ITEM0', itemType: 'journalArticle', title: 'Other', DOI: '10.1000/other', date: '2020' } }]
+        : [
+          { data: { key: 'ITEM_CLOUD', itemType: 'journalArticle', title: 'A Mechanical Formalization of Higher-Ranked Polymorphic Type Inference', DOI: '10.1145/3341716', date: '2019' } },
+          { data: { key: 'ATT_CLOUD', itemType: 'attachment', parentItem: 'ITEM_CLOUD', linkMode: 'imported_file', contentType: 'application/pdf', filename: 'zhao-cloud.pdf', md5: 'md5cloud' } },
+        ];
+      return new Response(JSON.stringify(items), { status: 200, headers: { 'content-type': 'application/json', 'last-modified-version': String(version), 'total-results': String(items.length) } });
+    }
+    if (url.startsWith('https://api.zotero.org/users/42/deleted?')) {
+      return new Response(JSON.stringify({ items: [] }), { status: 200, headers: { 'content-type': 'application/json' } });
+    }
+    if (url === 'https://api.zotero.org/users/42/items/ATT_CLOUD/file') {
+      return new Response(pdf('A Mechanical Formalization of Higher-Ranked Polymorphic Type Inference', '10.1145/3341716'), { status: 200, headers: { 'content-type': 'application/pdf' } });
+    }
+    if (url.startsWith('https://api.openalex.org/')) {
+      return new Response(JSON.stringify({ id: 'https://openalex.org/W777', title: 'Paywalled', open_access: { is_oa: false }, locations: [] }), { status: 200, headers: { 'content-type': 'application/json' } });
+    }
+    return new Response('not found', { status: 404 });
+  };
+  const library = new Library(path.join(dir, 'lib'), { snapshots, lookup, fetch, findZotero: () => findZotero(home, 'darwin', {}), sleep: async () => {} });
+  try {
+    await library.connectZotero('ZOTEROKEY');
+    await library.idle();
+    version = 2;
+    const zhao = entry('zhaoMechanical2019', { doi: '10.1145/3341716', title: 'A Mechanical Formalization of Higher-Ranked Polymorphic Type Inference' });
+    const askedBefore = asked.length;
+    library.status([zhao], { online: false, zotero: true, start: true, entry: zhao.id, scope: 'paper' });
+    await library.idle();
+    const after = library.status([zhao], { online: false, zotero: true, start: false, scope: 'paper' });
+    assert.equal(after.entries[zhao.id].pdf?.source, 'zotero', 'must fall through declined local Zotero item to cloud attachment sharing its DOI');
+    assert.ok(!asked.slice(askedBefore).some(u => u.includes('openalex.org')), 'must not query OpenAlex');
   } finally { library.stop(); fs.rmSync(dir, { recursive: true, force: true }); }
 });
 

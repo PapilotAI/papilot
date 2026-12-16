@@ -138,7 +138,7 @@ const sha256 = async (file: string) => {
   return hash.digest('hex');
 };
 const delay = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
-type ZoteroIndex = { stamp: string; byKey: Map<string, ZoteroItem>; byDoi: Map<string, ZoteroItem>; byArxiv: Map<string, ZoteroItem>; byTitle: Map<string, ZoteroItem[]> };
+type ZoteroIndex = { stamp: string; byKey: Map<string, ZoteroItem[]>; byDoi: Map<string, ZoteroItem[]>; byArxiv: Map<string, ZoteroItem[]>; byTitle: Map<string, ZoteroItem[]> };
 type LocalZotero = { stamp: string; dataDir: string; items: ZoteroItem[]; counts: { items: number; withPdf: number; citationKeys: number } };
 type Job = { id: string; run: () => Promise<void>; fail: () => void; settle: () => void };
 type Lane = 'local' | 'online' | 'account';
@@ -503,34 +503,45 @@ export class Library {
     const stamp = `${local?.stamp ?? ''}|${web?.stamp ?? ''}`;
     if (this.zotero?.stamp === stamp) return this.zotero;
     const index: ZoteroIndex = { stamp, byKey: new Map(), byDoi: new Map(), byArxiv: new Map(), byTitle: new Map() };
-    const add = <K>(map: Map<K, ZoteroItem>, key: K, item: ZoteroItem) => { if (!map.has(key)) map.set(key, item); };
+    const add = (map: Map<string, ZoteroItem[]>, key: string, item: ZoteroItem) => {
+      const list = map.get(key);
+      if (list) list.push(item); else map.set(key, [item]);
+    };
     for (const item of [...local?.items ?? [], ...web?.items ?? []]) {
       for (const key of item.citationKeys) add(index.byKey, key, item);
       if (item.doi) add(index.byDoi, item.doi, item);
       if (item.arxiv) add(index.byArxiv, item.arxiv, item);
       const title = compact(item.title);
-      if (title.length >= 12) index.byTitle.set(title, [...index.byTitle.get(title) ?? [], item]);
+      if (title.length >= 12) add(index.byTitle, title, item);
     }
     return this.zotero = index;
   }
   private isDeclined(file: string, id: string) { return (this.declined.get(`${file}|${id}`) ?? 0) > this.now; }
   /** The Zotero item that is this entry's work, and the PDF of it to use:
-   * one not declined, a main text before a supplement. */
+   * one not declined, a main text before a supplement, preferring local copies
+   * and falling through to subsequent matches when an item's files are declined. */
   private zoteroItem(index: ZoteroIndex, input: LibraryInput, known: Known) {
     // Two libraries can give unrelated works the same key, such as
     // smith2020, and two works the same title; identifiers that differ say
     // they are different works.
     const agrees = (item: ZoteroItem) => (!known.doi || !item.doi || item.doi === known.doi) && (!known.arxiv || !item.arxiv || item.arxiv === known.arxiv);
-    const keyed = index.byKey.get(input.key);
-    const item = (keyed && agrees(keyed) && titleScore(keyed.title, input.fields.title ?? '') >= 0.8 ? keyed : undefined)
-      ?? (known.doi && index.byDoi.get(known.doi)) ?? (known.arxiv && index.byArxiv.get(known.arxiv))
-      ?? (index.byTitle.get(known.title) ?? []).find(candidate => agrees(candidate) && (!known.year || !candidate.year || candidate.year === known.year));
-    if (!item) return null;
     const main = <T>(list: T[], name: (value: T) => string) => list.find(value => !/supp|appendix|slides|poster/i.test(name(value))) ?? list[0];
-    const files = item.pdfs.filter(file => !this.isDeclined(file, known.ids[0]));
-    if (files.length) return { item, file: main(files, file => path.basename(file)) };
-    const remote = (item.remote ?? []).filter(file => !this.isDeclined(file.url, known.ids[0]));
-    return remote.length ? { item, remote: main(remote, file => file.name) } : null;
+    const seen = new Set<ZoteroItem>();
+    const candidates = [
+      ...(index.byKey.get(input.key) ?? []).filter(item => agrees(item) && titleScore(item.title, input.fields.title ?? '') >= 0.8),
+      ...(known.doi ? index.byDoi.get(known.doi) ?? [] : []),
+      ...(known.arxiv ? index.byArxiv.get(known.arxiv) ?? [] : []),
+      ...(index.byTitle.get(known.title) ?? []).filter(candidate => agrees(candidate) && (!known.year || !candidate.year || candidate.year === known.year)),
+    ];
+    for (const item of candidates) {
+      if (seen.has(item)) continue;
+      seen.add(item);
+      const files = item.pdfs.filter(file => !this.isDeclined(file, known.ids[0]));
+      if (files.length) return { item, file: main(files, file => path.basename(file)) };
+      const remote = (item.remote ?? []).filter(file => !this.isDeclined(file.url, known.ids[0]));
+      if (remote.length) return { item, remote: main(remote, file => file.name) };
+    }
+    return null;
   }
   /** Zotero's own identifiers for a work, which serve other papers too. */
   private zoteroIds(item: ZoteroItem) {
@@ -888,6 +899,12 @@ export class Library {
           }
           pending++;
           entries[input.id] = { pdf: null, find: 'waiting', landing: null };
+          continue;
+        }
+        // An unchecked entry with a short title has not been verified yet; leave it
+        // unsearched (null) rather than 'unidentified' so bulk Find PDFs remains available.
+        if (!known.ids.length && known.title) {
+          entries[input.id] = { pdf: null, find: null, landing };
           continue;
         }
       }
