@@ -749,6 +749,18 @@ export interface Manuscript { git: GitStatus; build: ManuscriptBuild; document?:
 // round shows this very text, but for the rejected changes in `reverted`
 // whose text came back; its changes replaced parts of `before`.
 export interface SourceFile { file: string; revision: string; text: string; base: string | null; passage: [number, number]; focus: [number, number]; drifted: boolean; round?: number; before?: string | null; reviewed?: boolean; reverted?: string[]; worded?: Record<string, string>; authors?: SourceAuthor[] }
+// Project-scoped completion metadata for the LaTeX/Typst source editor.
+export interface SourceCompletionBibEntry { key: string; title?: string; author?: string; year?: string }
+export interface SourceCompletionLabel { label: string; file: string; line?: number }
+export interface SourceCompletionMacro { name: string; args?: number; file?: string; line?: number }
+export interface SourceCompletionContext {
+  bibliography: SourceCompletionBibEntry[];
+  labels: SourceCompletionLabel[];
+  macros: SourceCompletionMacro[];
+  figures: string[];
+  texFiles: string[];
+  baseDir?: string;
+}
 // A task's saved file, and the review after the save.
 export interface TaskSourceSave { source: SourceFile; state: unknown }
 // A saved file, the lines that changed, the working tree whose build shows
