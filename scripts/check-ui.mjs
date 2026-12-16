@@ -1853,6 +1853,7 @@ try {
   await page.getByRole('button', { name: /^Check the notation/ }).click();
   await input.waitFor();
   await renamedMenu.click(); await page.getByRole('menuitem', { name: 'Restore task', exact: true }).click();
+  await page.getByRole('button', { name: 'Show archived tasks', exact: true }).waitFor();
   await expect(page.locator('.task-link')).toHaveCount(2);
   assert.match(await page.locator('.task-link.active').innerText(), /Check the notation/);
   await renamedMenu.click(); await page.getByRole('menuitem', { name: 'Archive task', exact: true }).click();

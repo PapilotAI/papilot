@@ -6,6 +6,20 @@ import os from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
 const execFileAsync = promisify(execFile);
+async function processState(pid: string | number): Promise<string | null> {
+  const value = String(pid).trim();
+  if (!/^[1-9]\d*$/.test(value)) return null;
+  try {
+    const stat = (await execFileAsync('ps', ['-o', 'stat=', '-p', value])).stdout.trim();
+    return stat || null;
+  } catch (error) {
+    // `ps -p <pid>` exits with status 1 when the process does not exist.
+    if ((error as { code?: unknown } | null)?.code === 1) return null;
+    throw error;
+  }
+}
+const isStopped = (stat: string | null) => stat !== null && /T/.test(stat);
+const isRunning = (stat: string | null) => stat !== null && !/[TZ]/.test(stat);
 import { Repo } from '../engine/src/core/git.ts';
 import { Builder } from '../engine/src/core/build.ts';
 import { loadProject, saveBuildOverrides } from '../engine/src/core/config.ts';
@@ -125,7 +139,6 @@ test('a background build compiles beside another at full speed, lends its slot o
     process.env.PATH = `${bin}:${previousPath}`;
     process.env.PAPILOT_TEX_POOL = pool;
     const builder = new Builder(loadProject(f.root), f.repo), keyOf = (folder: string) => path.basename(path.dirname(folder));
-    const state = async (pid: string) => pid ? (await execFileAsync('ps', ['-o', 'stat=', '-p', pid]).catch(() => ({ stdout: '' }))).stdout.trim() : '';
     const waitFor = async (check: () => boolean | Promise<boolean>, timeoutMs = 30000) => {
       for (const end = Date.now() + timeoutMs; !(await check()) && Date.now() < end; ) await new Promise(r => setTimeout(r, 50));
       assert.ok(await check());
@@ -141,23 +154,23 @@ test('a background build compiles beside another at full speed, lends its slot o
     await waitFor(() => pids().length === 2);
     const [busy] = pids().filter(key => key !== speculative);
     await new Promise(r => setTimeout(r, 400));
-    assert.doesNotMatch(await state(pidOf(speculative)), /T/, 'a free slot is used at full speed');
+    assert.ok(isRunning(await processState(pidOf(speculative))), 'a free slot is used at full speed');
     // A third finds no free slot and borrows the background build's.
     const third = builder.build(f.commit({ 'main.tex': document('Third.\n') })); pending.push(third);
     await waitFor(() => pids().length === 3);
     const [borrower] = pids().filter(key => key !== speculative && key !== busy);
-    await waitFor(async () => /T/.test(await state(pidOf(speculative))));
+    await waitFor(async () => isStopped(await processState(pidOf(speculative))));
     // Someone starts waiting for the lent build: it gets its slot back, and
     // the borrower waits, stopped, for a slot of its own.
     f.repo.run(['checkout', '-q', 'HEAD~2']);
     const waiting = builder.build(f.repo.rev('HEAD'), ['full'], null, { priority: 'foreground' }); pending.push(waiting);
-    await waitFor(async () => !/T/.test(await state(pidOf(speculative))));
-    await waitFor(async () => /T/.test(await state(pidOf(borrower))));
+    await waitFor(async () => isRunning(await processState(pidOf(speculative))));
+    await waitFor(async () => isStopped(await processState(pidOf(borrower))));
     fs.writeFileSync(path.join(f.base, `go-${speculative}`), '');
     const [first, again] = await Promise.all([background, waiting]);
     assert.equal(first.key, again.key, 'the foreground request received the speculative build');
     // The borrower continues on the slot that became free.
-    await waitFor(async () => !/T/.test(await state(pidOf(borrower))));
+    await waitFor(async () => isRunning(await processState(pidOf(borrower))));
     fs.writeFileSync(path.join(f.base, `go-${busy}`), '');
     assert.equal(keyOf((await normal).root), busy);
     fs.writeFileSync(path.join(f.base, `go-${borrower}`), '');
@@ -182,7 +195,6 @@ test('a foreground waiter promotes recovery of a pruned preferred build and rece
   const pending: Promise<unknown>[] = [];
   fs.mkdirSync(bin); fs.mkdirSync(gates);
   const pids = () => fs.readdirSync(gates).filter(file => file.endsWith('.pid')).map(file => ({ key: file.slice(0, -4), pid: Number(fs.readFileSync(path.join(gates, file), 'utf8')) }));
-  const state = async (pid: number) => pid > 0 ? (await execFileAsync('ps', ['-o', 'stat=', '-p', String(pid)]).catch(() => ({ stdout: '' }))).stdout.trim() : '';
   const waitFor = async (check: () => boolean | Promise<boolean>, timeoutMs = 30000) => {
     for (const end = Date.now() + timeoutMs; !(await check()) && Date.now() < end; ) await new Promise(resolve => setTimeout(resolve, 50));
     assert.ok(await check());
@@ -216,10 +228,10 @@ echo result > build/main.pdf
     await waitFor(() => pids().length === 2);
     // Both compile, each on its own slot.
     await new Promise(resolve => setTimeout(resolve, 300));
-    assert.doesNotMatch(await state(target.pid), /T/);
+    assert.ok(isRunning(await processState(target.pid)));
     const progress: number[] = [];
     const foreground = builder.build(rev, ['full'], null, { priority: 'foreground', progress: value => progress.push(value.pass) }); pending.push(foreground);
-    await waitFor(async () => !/T/.test(await state(target.pid)));
+    await waitFor(async () => isRunning(await processState(target.pid)));
     await waitFor(() => progress.includes(1));
     fs.writeFileSync(path.join(gates, target.key + '.go'), '');
     const [recovered, shown] = await Promise.all([background, foreground]);
@@ -251,7 +263,6 @@ test('a build runs at the highest priority of everyone waiting for it, also of t
     process.env.PATH = `${bin}:${previousPath}`;
     process.env.PAPILOT_TEX_POOL = pool;
     const builder = new Builder(loadProject(f.root), f.repo), rev = f.repo.rev('HEAD');
-    const state = async (pid: string) => pid ? (await execFileAsync('ps', ['-o', 'stat=', '-p', pid]).catch(() => ({ stdout: '' }))).stdout.trim() : '';
     const waitFor = async (check: () => boolean | Promise<boolean>, timeoutMs = 30000) => {
       for (const end = Date.now() + timeoutMs; !(await check()) && Date.now() < end; ) await new Promise(r => setTimeout(r, 50));
       assert.ok(await check());
@@ -267,7 +278,7 @@ test('a build runs at the highest priority of everyone waiting for it, also of t
     const other = builder.build(f.commit({ 'main.tex': document('Other.\n') })); pending.push(other);
     await waitFor(() => pids().length === 2);
     await new Promise(r => setTimeout(r, 400));
-    assert.doesNotMatch(await state(pidOf(shared)), /T/, 'the build that someone waits for keeps compiling');
+    assert.ok(isRunning(await processState(pidOf(shared))), 'the build that someone waits for keeps compiling');
     for (const key of pids()) fs.writeFileSync(path.join(f.base, `go-${key}`), '');
     const [first, again] = await Promise.all([speculative, waiting, other]);
     assert.equal(first.key, again.key);

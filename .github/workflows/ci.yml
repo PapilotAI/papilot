@@ -106,6 +106,11 @@ jobs:
       - run: npm run i18n -- check
       - run: npm run i18n:check-app
       - run: npm run build
+      - name: Build static website on Node 24
+        if: matrix.node == 24
+        run: npm run site
+        env:
+          PAPILOT_SITE_STARS: 12345
       - name: Pack
         run: npm pack --ignore-scripts --dry-run
 
@@ -582,8 +587,13 @@ jobs:
           for version in 1.96.4 1.119.0; do
             echo "::group::VS Code $version"
             archive="$cache/vscode-$version-linux-x64.tar.gz"
+            if [ -s "$archive" ] && ! tar -tzf "$archive" >/dev/null 2>&1; then
+              echo "Cached VS Code $version archive is corrupt; redownloading"
+              rm -f "$archive"
+            fi
             if [ ! -s "$archive" ]; then
               curl --fail --location --retry 5 --retry-all-errors --retry-delay 2 "https://update.code.visualstudio.com/$version/linux-x64/stable" -o "$archive.tmp"
+              tar -tzf "$archive.tmp" >/dev/null
               mv "$archive.tmp" "$archive"
             fi
             editor="$RUNNER_TEMP/vscode-$version"

@@ -188,18 +188,35 @@ export async function repositoryFiles(root: string, current?: string): Promise<R
 
 const WINDOWS_RETRYABLE = new Set(['EPERM', 'EBUSY', 'EACCES']);
 
+export interface RenameRetryOptions {
+  platform?: NodeJS.Platform;
+  /** When false, refuses to overwrite a destination that appears before any attempt (including retries). */
+  overwrite?: boolean;
+  signal?: AbortSignal;
+}
+
 /** Renames a file, retrying transient Windows sharing violations (e.g. antivirus
  *  or concurrent background scanners holding a brief handle on the target). */
-export async function renameWithRetry(from: string, to: string, platform: NodeJS.Platform = process.platform): Promise<void> {
+export async function renameWithRetry(from: string, to: string, options: RenameRetryOptions = {}): Promise<void> {
+  const { platform = process.platform, overwrite = true, signal } = options;
   const attempts = platform === 'win32' ? 10 : 1;
   for (let attempt = 1; ; attempt++) {
+    signal?.throwIfAborted();
+    if (!overwrite && await fs.promises.lstat(to).catch(() => undefined)) {
+      throw new Error('A file or folder with that name already exists.');
+    }
     try {
       await fs.promises.rename(from, to);
       return;
     } catch (error) {
       const code = (error as NodeJS.ErrnoException | null)?.code;
       if (attempt >= attempts || !code || !WINDOWS_RETRYABLE.has(code)) throw error;
-      await new Promise(resolve => setTimeout(resolve, attempt * 25));
+      await new Promise<void>((resolve, reject) => {
+        if (signal?.aborted) { reject(signal.reason ?? Object.assign(new Error('The operation was aborted.'), { name: 'AbortError' })); return; }
+        const onAbort = () => { clearTimeout(timer); reject(signal?.reason ?? Object.assign(new Error('The operation was aborted.'), { name: 'AbortError' })); };
+        const timer = setTimeout(() => { signal?.removeEventListener('abort', onAbort); resolve(); }, attempt * 25);
+        signal?.addEventListener('abort', onAbort, { once: true });
+      });
     }
   }
 }
@@ -248,7 +265,7 @@ export async function uploadRepositoryFiles(
       if (existing?.isFile()) {
         await fs.promises.chmod(temp, existing.mode & 0o777).catch(() => undefined);
       }
-      await renameWithRetry(temp, abs);
+      await renameWithRetry(temp, abs, { signal });
       uploaded.push(rel);
     } catch (error) {
       await fs.promises.rm(temp, { force: true }).catch(() => undefined);
@@ -284,14 +301,14 @@ export async function renameRepositoryEntry(root: string, from: unknown, to: unk
   await fs.promises.mkdir(path.dirname(target.abs), { recursive: true });
   if (caseOnlySameEntry) {
     const hop = path.join(path.dirname(source.abs), `.papilot-rename-${randomUUID()}`);
-    await renameWithRetry(source.abs, hop);
-    try { await renameWithRetry(hop, target.abs); }
+    await renameWithRetry(source.abs, hop, { overwrite: false });
+    try { await renameWithRetry(hop, target.abs, { overwrite: false }); }
     catch (error) {
-      await renameWithRetry(hop, source.abs).catch(() => undefined);
+      await renameWithRetry(hop, source.abs, { overwrite: false }).catch(() => undefined);
       throw error;
     }
   } else {
-    await renameWithRetry(source.abs, target.abs);
+    await renameWithRetry(source.abs, target.abs, { overwrite: false });
   }
   return { from: source.rel, to: target.rel };
 }
