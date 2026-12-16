@@ -524,7 +524,7 @@ try {
   const settings = page.getByRole('button', { name: /^(Settings|设置)$/ });
   await checkDesktopNotifications(application, page, await (await fetch(`${origin}/api/state`)).json());
   await settings.click();
-  await page.getByRole('button', { name: /^(Updates|版本更新)$/ }).click();
+  await page.locator('[data-settings-page="about"]').click();
   const checkUpdate = page.getByRole('button', { name: /^(Check for updates|检查更新)$/ });
   if (packageManaged) {
     await expect(page.getByText(/^(Updates are managed outside Papilot\.|更新不由 Papilot 管理。)$/)).toBeVisible();
@@ -649,7 +649,7 @@ try {
     try {
       const { view, address } = await opened();
       await view.getByRole('button', { name: /^(Settings|设置)$/ }).click();
-      await view.getByRole('button', { name: /^(Updates|版本更新)$/ }).click();
+      await view.locator('[data-settings-page="about"]').click();
       const channel = view.getByRole('combobox', { name: /Update channel|更新通道/ });
       if (await selectedValue(channel) === 'dev') await view.getByRole('button', { name: /^(Check for updates|检查更新)$/ }).click();
       else await selectOption(channel, 'dev');
