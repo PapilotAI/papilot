@@ -1,9 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
+import { execFile, execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { promisify } from 'node:util';
+const execFileAsync = promisify(execFile);
 import { Repo } from '../engine/src/core/git.ts';
 import { Builder } from '../engine/src/core/build.ts';
 import { loadProject, saveBuildOverrides } from '../engine/src/core/config.ts';
@@ -113,51 +115,60 @@ test('a background build compiles beside another at full speed, lends its slot o
   const f = paper({ 'main.tex': document('Text.\n') });
   const bin = path.join(f.base, 'bin'), previousPath = process.env.PATH, previousPool = process.env.PAPILOT_TEX_POOL;
   const pool = fs.mkdtempSync(path.join(os.tmpdir(), 'papilot-pool-'));
+  const pending: Promise<unknown>[] = [];
   try {
     // A latexmk that records its process ID and finishes when told to, or
     // after a minute, so that a test stopped midway leaves nothing running.
     fs.mkdirSync(bin);
     fs.writeFileSync(path.join(bin, 'pdflatex'), '#!/bin/sh\necho "pdfTeX 3.14 (fake)"\n', { mode: 0o755 });
-    fs.writeFileSync(path.join(bin, 'latexmk'), `#!/bin/sh\necho $$ > "${f.base}/pid-$(basename "$(dirname "$PWD")")"\ni=0; while [ ! -e "${f.base}/go-$(basename "$(dirname "$PWD")")" ] && [ $i -lt 1200 ]; do sleep 0.05; i=$((i+1)); done\nmkdir -p build && echo pdf > build/main.pdf\n`, { mode: 0o755 });
+    fs.writeFileSync(path.join(bin, 'latexmk'), `#!/bin/sh\nkey=$(basename "$(dirname "$PWD")")\necho $$ > "${f.base}/tmp-pid-$key" && mv "${f.base}/tmp-pid-$key" "${f.base}/pid-$key"\ni=0; while [ ! -e "${f.base}/go-$key" ] && [ $i -lt 1200 ]; do sleep 0.05; i=$((i+1)); done\nmkdir -p build && echo pdf > build/main.pdf\n`, { mode: 0o755 });
     process.env.PATH = `${bin}:${previousPath}`;
     process.env.PAPILOT_TEX_POOL = pool;
     const builder = new Builder(loadProject(f.root), f.repo), keyOf = (folder: string) => path.basename(path.dirname(folder));
-    const state = (pid: string) => execFileSync('ps', ['-o', 'stat=', '-p', pid]).toString().trim();
-    const waitFor = async (check: () => boolean) => { for (let i = 0; i < 1200 && !check(); i++) await new Promise(r => setTimeout(r, 25)); assert.ok(check()); };
+    const state = async (pid: string) => pid ? (await execFileAsync('ps', ['-o', 'stat=', '-p', pid]).catch(() => ({ stdout: '' }))).stdout.trim() : '';
+    const waitFor = async (check: () => boolean | Promise<boolean>, timeoutMs = 30000) => {
+      for (const end = Date.now() + timeoutMs; !(await check()) && Date.now() < end; ) await new Promise(r => setTimeout(r, 50));
+      assert.ok(await check());
+    };
     const pidOf = (key: string) => { try { return fs.readFileSync(path.join(f.base, `pid-${key}`), 'utf8').trim(); } catch { return ''; } };
     const pids = () => fs.readdirSync(f.base).filter(n => n.startsWith('pid-')).map(n => n.slice(4));
-    const background = builder.build(f.repo.rev('HEAD'), ['full'], null, { priority: 'background' });
+    const background = builder.build(f.repo.rev('HEAD'), ['full'], null, { priority: 'background' }); pending.push(background);
     await waitFor(() => pids().length === 1);
     const [speculative] = pids();
     // Another build takes the free slot; both compile.
     const other = f.commit({ 'main.tex': document('Other.\n') });
-    const normal = builder.build(other);
+    const normal = builder.build(other); pending.push(normal);
     await waitFor(() => pids().length === 2);
     const [busy] = pids().filter(key => key !== speculative);
     await new Promise(r => setTimeout(r, 400));
-    assert.doesNotMatch(state(pidOf(speculative)), /T/, 'a free slot is used at full speed');
+    assert.doesNotMatch(await state(pidOf(speculative)), /T/, 'a free slot is used at full speed');
     // A third finds no free slot and borrows the background build's.
-    const third = builder.build(f.commit({ 'main.tex': document('Third.\n') }));
+    const third = builder.build(f.commit({ 'main.tex': document('Third.\n') })); pending.push(third);
     await waitFor(() => pids().length === 3);
     const [borrower] = pids().filter(key => key !== speculative && key !== busy);
-    await waitFor(() => /T/.test(state(pidOf(speculative))));
+    await waitFor(async () => /T/.test(await state(pidOf(speculative))));
     // Someone starts waiting for the lent build: it gets its slot back, and
     // the borrower waits, stopped, for a slot of its own.
     f.repo.run(['checkout', '-q', 'HEAD~2']);
-    const waiting = builder.build(f.repo.rev('HEAD'), ['full'], null, { priority: 'foreground' });
-    await waitFor(() => !/T/.test(state(pidOf(speculative))));
-    await waitFor(() => /T/.test(state(pidOf(borrower))));
+    const waiting = builder.build(f.repo.rev('HEAD'), ['full'], null, { priority: 'foreground' }); pending.push(waiting);
+    await waitFor(async () => !/T/.test(await state(pidOf(speculative))));
+    await waitFor(async () => /T/.test(await state(pidOf(borrower))));
     fs.writeFileSync(path.join(f.base, `go-${speculative}`), '');
     const [first, again] = await Promise.all([background, waiting]);
     assert.equal(first.key, again.key, 'the foreground request received the speculative build');
     // The borrower continues on the slot that became free.
-    await waitFor(() => !/T/.test(state(pidOf(borrower))));
+    await waitFor(async () => !/T/.test(await state(pidOf(borrower))));
     fs.writeFileSync(path.join(f.base, `go-${busy}`), '');
     assert.equal(keyOf((await normal).root), busy);
     fs.writeFileSync(path.join(f.base, `go-${borrower}`), '');
     await third;
   } finally {
-    for (const key of fs.readdirSync(f.base).filter(n => n.startsWith('pid-')).map(n => n.slice(4))) fs.writeFileSync(path.join(f.base, `go-${key}`), '');
+    for (const key of fs.readdirSync(f.base).filter(n => n.startsWith('pid-')).map(n => n.slice(4))) {
+      fs.writeFileSync(path.join(f.base, `go-${key}`), '');
+      const pid = Number(fs.readFileSync(path.join(f.base, `pid-${key}`), 'utf8').trim());
+      if (pid > 0) try { process.kill(-pid, 'SIGCONT'); } catch { /* Already finished. */ }
+    }
+    await Promise.allSettled(pending);
     process.env.PATH = previousPath;
     if (previousPool === undefined) delete process.env.PAPILOT_TEX_POOL; else process.env.PAPILOT_TEX_POOL = previousPool;
     f.close(); fs.rmSync(pool, { recursive: true, force: true });
@@ -166,17 +177,21 @@ test('a background build compiles beside another at full speed, lends its slot o
 
 test('a foreground waiter promotes recovery of a pruned preferred build and receives its progress', { skip: process.platform === 'win32' && 'uses POSIX signals', timeout: 60000 }, async () => {
   const f = paper({ 'main.tex': document('Original.\n') });
-  const bin = path.join(f.base, 'bin'), gates = path.join(f.base, 'gates'), previousPath = process.env.PATH, previousGates = process.env.PAPILOT_RECOVERY_GATES;
+  const bin = path.join(f.base, 'bin'), gates = path.join(f.base, 'gates'), previousPath = process.env.PATH, previousGates = process.env.PAPILOT_RECOVERY_GATES, previousPool = process.env.PAPILOT_TEX_POOL;
+  const pool = fs.mkdtempSync(path.join(os.tmpdir(), 'papilot-pool-'));
   const pending: Promise<unknown>[] = [];
   fs.mkdirSync(bin); fs.mkdirSync(gates);
   const pids = () => fs.readdirSync(gates).filter(file => file.endsWith('.pid')).map(file => ({ key: file.slice(0, -4), pid: Number(fs.readFileSync(path.join(gates, file), 'utf8')) }));
-  const state = (pid: number) => execFileSync('ps', ['-o', 'stat=', '-p', String(pid)]).toString().trim();
-  const waitFor = async (check: () => boolean) => { for (let i = 0; i < 1200 && !check(); i++) await new Promise(resolve => setTimeout(resolve, 25)); assert.ok(check()); };
+  const state = async (pid: number) => pid > 0 ? (await execFileAsync('ps', ['-o', 'stat=', '-p', String(pid)]).catch(() => ({ stdout: '' }))).stdout.trim() : '';
+  const waitFor = async (check: () => boolean | Promise<boolean>, timeoutMs = 30000) => {
+    for (const end = Date.now() + timeoutMs; !(await check()) && Date.now() < end; ) await new Promise(resolve => setTimeout(resolve, 50));
+    assert.ok(await check());
+  };
   try {
     fs.writeFileSync(path.join(bin, 'pdflatex'), '#!/bin/sh\necho "pdfTeX recovery test"\n', { mode: 0o755 });
     fs.writeFileSync(path.join(bin, 'latexmk'), `#!/bin/sh
 key=$(basename "$(dirname "$PWD")")
-echo $$ > "$PAPILOT_RECOVERY_GATES/$key.pid"
+echo $$ > "$PAPILOT_RECOVERY_GATES/$key.pid.tmp" && mv "$PAPILOT_RECOVERY_GATES/$key.pid.tmp" "$PAPILOT_RECOVERY_GATES/$key.pid"
 echo "Run number 1 of rule 'pdflatex'"
 if [ -f "$PAPILOT_RECOVERY_GATES/block" ]; then
   i=0; while [ ! -f "$PAPILOT_RECOVERY_GATES/$key.go" ] && [ $i -lt 1200 ]; do sleep 0.05; i=$((i+1)); done
@@ -186,6 +201,7 @@ echo result > build/main.pdf
 `, { mode: 0o755 });
     process.env.PATH = `${bin}${path.delimiter}${previousPath}`;
     process.env.PAPILOT_RECOVERY_GATES = gates;
+    process.env.PAPILOT_TEX_POOL = pool;
     const builder = new Builder(loadProject(f.root), f.repo), rev = f.repo.rev('HEAD');
     const first = await builder.build(rev), refreshed = await builder.build(rev, ['full'], null, { force: true });
     const other = f.commit({ 'main.tex': document('Other.\n') });
@@ -200,10 +216,10 @@ echo result > build/main.pdf
     await waitFor(() => pids().length === 2);
     // Both compile, each on its own slot.
     await new Promise(resolve => setTimeout(resolve, 300));
-    assert.doesNotMatch(state(target.pid), /T/);
+    assert.doesNotMatch(await state(target.pid), /T/);
     const progress: number[] = [];
     const foreground = builder.build(rev, ['full'], null, { priority: 'foreground', progress: value => progress.push(value.pass) }); pending.push(foreground);
-    await waitFor(() => !/T/.test(state(target.pid)));
+    await waitFor(async () => !/T/.test(await state(target.pid)));
     await waitFor(() => progress.includes(1));
     fs.writeFileSync(path.join(gates, target.key + '.go'), '');
     const [recovered, shown] = await Promise.all([background, foreground]);
@@ -218,37 +234,54 @@ echo result > build/main.pdf
     await Promise.allSettled(pending);
     if (previousPath === undefined) delete process.env.PATH; else process.env.PATH = previousPath;
     if (previousGates === undefined) delete process.env.PAPILOT_RECOVERY_GATES; else process.env.PAPILOT_RECOVERY_GATES = previousGates;
-    f.close();
+    if (previousPool === undefined) delete process.env.PAPILOT_TEX_POOL; else process.env.PAPILOT_TEX_POOL = previousPool;
+    f.close(); fs.rmSync(pool, { recursive: true, force: true });
   }
 });
 
 test('a build runs at the highest priority of everyone waiting for it, also of those who asked before it started', { skip: process.platform === 'win32' && 'uses POSIX signals', timeout: 60000 }, async () => {
   const f = paper({ 'main.tex': document('Text.\n') });
-  const bin = path.join(f.base, 'bin'), previousPath = process.env.PATH;
+  const bin = path.join(f.base, 'bin'), previousPath = process.env.PATH, previousPool = process.env.PAPILOT_TEX_POOL;
+  const pool = fs.mkdtempSync(path.join(os.tmpdir(), 'papilot-pool-'));
+  const pending: Promise<unknown>[] = [];
   try {
     fs.mkdirSync(bin);
     fs.writeFileSync(path.join(bin, 'pdflatex'), '#!/bin/sh\necho "pdfTeX 3.14 (fake)"\n', { mode: 0o755 });
-    fs.writeFileSync(path.join(bin, 'latexmk'), `#!/bin/sh\necho $$ > "${f.base}/pid-$(basename "$(dirname "$PWD")")"\ni=0; while [ ! -e "${f.base}/go-$(basename "$(dirname "$PWD")")" ] && [ $i -lt 1200 ]; do sleep 0.05; i=$((i+1)); done\nmkdir -p build && echo pdf > build/main.pdf\n`, { mode: 0o755 });
+    fs.writeFileSync(path.join(bin, 'latexmk'), `#!/bin/sh\nkey=$(basename "$(dirname "$PWD")")\necho $$ > "${f.base}/tmp-pid-$key" && mv "${f.base}/tmp-pid-$key" "${f.base}/pid-$key"\ni=0; while [ ! -e "${f.base}/go-$key" ] && [ $i -lt 1200 ]; do sleep 0.05; i=$((i+1)); done\nmkdir -p build && echo pdf > build/main.pdf\n`, { mode: 0o755 });
     process.env.PATH = `${bin}:${previousPath}`;
+    process.env.PAPILOT_TEX_POOL = pool;
     const builder = new Builder(loadProject(f.root), f.repo), rev = f.repo.rev('HEAD');
-    const state = (pid: string) => execFileSync('ps', ['-o', 'stat=', '-p', pid]).toString().trim();
-    const waitFor = async (check: () => boolean) => { for (let i = 0; i < 1200 && !check(); i++) await new Promise(r => setTimeout(r, 25)); assert.ok(check()); };
+    const state = async (pid: string) => pid ? (await execFileAsync('ps', ['-o', 'stat=', '-p', pid]).catch(() => ({ stdout: '' }))).stdout.trim() : '';
+    const waitFor = async (check: () => boolean | Promise<boolean>, timeoutMs = 30000) => {
+      for (const end = Date.now() + timeoutMs; !(await check()) && Date.now() < end; ) await new Promise(r => setTimeout(r, 50));
+      assert.ok(await check());
+    };
     const pidOf = (key: string) => { try { return fs.readFileSync(path.join(f.base, `pid-${key}`), 'utf8').trim(); } catch { return ''; } };
     const pids = () => fs.readdirSync(f.base).filter(n => n.startsWith('pid-')).map(n => n.slice(4));
     // Both ask at once, before anything compiles: whichever starts it, it is
     // the build someone waits for, and another build does not stop it.
-    const speculative = builder.build(rev, ['full'], null, { priority: 'background' });
-    const waiting = builder.build(rev, ['full'], null, { priority: 'foreground' });
+    const speculative = builder.build(rev, ['full'], null, { priority: 'background' }); pending.push(speculative);
+    const waiting = builder.build(rev, ['full'], null, { priority: 'foreground' }); pending.push(waiting);
     await waitFor(() => pids().length === 1);
     const [shared] = pids();
-    const other = builder.build(f.commit({ 'main.tex': document('Other.\n') }));
+    const other = builder.build(f.commit({ 'main.tex': document('Other.\n') })); pending.push(other);
     await waitFor(() => pids().length === 2);
     await new Promise(r => setTimeout(r, 400));
-    assert.doesNotMatch(state(pidOf(shared)), /T/, 'the build that someone waits for keeps compiling');
+    assert.doesNotMatch(await state(pidOf(shared)), /T/, 'the build that someone waits for keeps compiling');
     for (const key of pids()) fs.writeFileSync(path.join(f.base, `go-${key}`), '');
     const [first, again] = await Promise.all([speculative, waiting, other]);
     assert.equal(first.key, again.key);
-  } finally { process.env.PATH = previousPath; f.close(); }
+  } finally {
+    for (const key of fs.readdirSync(f.base).filter(n => n.startsWith('pid-')).map(n => n.slice(4))) {
+      fs.writeFileSync(path.join(f.base, `go-${key}`), '');
+      const pid = Number(fs.readFileSync(path.join(f.base, `pid-${key}`), 'utf8').trim());
+      if (pid > 0) try { process.kill(-pid, 'SIGCONT'); } catch { /* Already finished. */ }
+    }
+    await Promise.allSettled(pending);
+    process.env.PATH = previousPath;
+    if (previousPool === undefined) delete process.env.PAPILOT_TEX_POOL; else process.env.PAPILOT_TEX_POOL = previousPool;
+    f.close(); fs.rmSync(pool, { recursive: true, force: true });
+  }
 });
 
 test('the whole paper of a version compiles ahead, and the review shows each of its passes until the complete PDF is ready', { skip: !tex && 'needs latexmk and pdflatex', timeout: 180000 }, async () => {

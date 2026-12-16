@@ -1,22 +1,28 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { execFileSync, spawn, type ChildProcess } from "node:child_process";
+import { execFile, spawn, type ChildProcess } from "node:child_process";
 import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
+import { promisify } from "node:util";
 import { afterEach, beforeEach, expect, it } from "vitest";
 import { Lease, SLOTS } from "../../src/core/pool.ts";
 import { Builder } from "../../src/core/build.ts";
 import { Fixture } from "./helpers.ts";
 
+const execFileAsync = promisify(execFile);
 const posix = process.platform !== "win32";
 const ENGINE = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
-const until = async (check: () => boolean, ms = 10000) => {
-  for (const end = Date.now() + ms; !check() && Date.now() < end; ) await sleep(25);
-  expect(check()).toBe(true);
+const until = async (check: () => boolean | Promise<boolean>, ms = 10000) => {
+  for (const end = Date.now() + ms; !(await check()) && Date.now() < end; ) await sleep(50);
+  expect(await check()).toBe(true);
 };
-const stopped = (pid: number) => { try { return execFileSync("ps", ["-o", "stat=", "-p", String(pid)]).toString().trim().startsWith("T"); } catch { return false; } };
+const stopped = async (pid: number) => {
+  if (!pid) return false;
+  try { return (await execFileAsync("ps", ["-o", "stat=", "-p", String(pid)])).stdout.trim().startsWith("T"); }
+  catch { return false; }
+};
 let dir = "", previous: string | undefined, leases: Lease[] = [], children: ChildProcess[] = [], groups: number[] = [];
 const lease = (priority: "foreground" | "normal" | "background") => { const made = new Lease(() => priority); leases.push(made); return made; };
 // A stand-in compiler in its own process group, as latexmk runs.
@@ -74,9 +80,9 @@ it("lets background work use every free slot, and work someone waits for borrows
   const wanted = lease("normal");
   await wanted.ready;
   expect([wanted.borrowed, wanted.slot]).toEqual([true, another.slot]);
-  expect(stopped(group)).toBe(true);
+  expect(await stopped(group)).toBe(true);
   await wanted.release();
-  await until(() => !stopped(group));
+  await until(async () => !(await stopped(group)));
 });
 
 it("gives a free slot to the highest priority first, then to whoever waited longest", async () => {
@@ -102,14 +108,14 @@ it.skipIf(!posix)("stops another process's background run to lend its slot, and 
   const lender = await holder("background"), busy = lease("normal");
   await busy.ready;
   expect(busy.slot).not.toBe(lender.slot);
-  expect(stopped(lender.pgid)).toBe(false);
+  expect(await stopped(lender.pgid)).toBe(false);
   const urgent = lease("foreground");
   await urgent.ready;
   expect([urgent.borrowed, urgent.slot]).toEqual([true, lender.slot]);
   // Confirmed before the borrower runs.
-  expect(stopped(lender.pgid)).toBe(true);
+  expect(await stopped(lender.pgid)).toBe(true);
   await urgent.release();
-  await until(() => !stopped(lender.pgid));
+  await until(async () => !(await stopped(lender.pgid)));
 });
 
 it.skipIf(!posix)("lets normal work borrow a running background slot, and foreground work the newest normal one", async () => {
@@ -120,16 +126,16 @@ it.skipIf(!posix)("lets normal work borrow a running background slot, and foregr
   const normal = lease("normal");
   await normal.ready;
   expect([normal.borrowed, normal.slot]).toEqual([true, lender.slot]);
-  expect(stopped(lender.pgid)).toBe(true);
+  expect(await stopped(lender.pgid)).toBe(true);
   await normal.release();
-  await until(() => !stopped(lender.pgid));
+  await until(async () => !(await stopped(lender.pgid)));
   // Foreground work prefers the background run, the least important one.
   const urgent = lease("foreground");
   await urgent.ready;
   expect([urgent.borrowed, urgent.slot]).toEqual([true, lender.slot]);
-  expect(stopped(busyGroup)).toBe(false);
+  expect(await stopped(busyGroup)).toBe(false);
   await urgent.release();
-  await until(() => !stopped(lender.pgid));
+  await until(async () => !(await stopped(lender.pgid)));
 });
 
 it.skipIf(!posix)("stops the newest of two normal runs for foreground work", async () => {
@@ -143,10 +149,10 @@ it.skipIf(!posix)("stops the newest of two normal runs for foreground work", asy
   const urgent = lease("foreground");
   await urgent.ready;
   expect([urgent.borrowed, urgent.slot]).toEqual([true, newer.slot]);
-  expect(stopped(newerGroup)).toBe(true);
-  expect(stopped(olderGroup)).toBe(false);
+  expect(await stopped(newerGroup)).toBe(true);
+  expect(await stopped(olderGroup)).toBe(false);
   await urgent.release();
-  await until(() => !stopped(newerGroup));
+  await until(async () => !(await stopped(newerGroup)));
 });
 
 it.skipIf(!posix)("gives a borrowed slot back once its lender matters more, and continues when a slot is free again", async () => {
@@ -165,11 +171,11 @@ it.skipIf(!posix)("gives a borrowed slot back once its lender matters more, and 
   // Someone starts waiting for the lent build.
   wanted = "foreground";
   lender.update();
-  await until(() => borrower.revoked && stopped(borrowerGroup));
-  await until(() => !stopped(lenderGroup));
+  await until(async () => borrower.revoked && (await stopped(borrowerGroup)));
+  await until(async () => !(await stopped(lenderGroup)));
   // A free slot again: the borrower continues on it.
   await busy.release();
-  await until(() => !borrower.revoked && !stopped(borrowerGroup));
+  await until(async () => !borrower.revoked && !(await stopped(borrowerGroup)));
   expect([borrower.borrowed, borrower.slot >= 0]).toEqual([false, true]);
 });
 
@@ -180,9 +186,9 @@ it.skipIf(!posix)("continues a lent run when its borrower dies", async () => {
   await busy.ready;
   const borrower = await holder("foreground");
   expect([borrower.borrowed, borrower.slot]).toEqual([true, lender.slot]);
-  expect(stopped(pgid)).toBe(true);
+  expect(await stopped(pgid)).toBe(true);
   borrower.child.kill("SIGKILL");
-  await until(() => !stopped(pgid));
+  await until(async () => !(await stopped(pgid)));
   // The slot is the lender's again: it is not free for other work.
   const next = lease("background");
   let acquired = false;
@@ -205,7 +211,7 @@ it.skipIf(!posix)("takes over the slot of a process that crashed once its lease 
     await until(() => acquired, 15000);
     expect(waiting.slot).toBe(crashed.slot);
   } finally { delete process.env.PAPILOT_TEX_POOL_STALE; }
-});
+}, 20000);
 
 it.skipIf(!posix)("runs at most two latexmk at once when three builds start together", async () => {
   const f = new Fixture(), bin = path.join(f.base, "bin"), runs = path.join(f.base, "runs"), previousPath = process.env.PATH;
@@ -229,7 +235,7 @@ it.skipIf(!posix)("runs at most two latexmk at once when three builds start toge
     process.env.PATH = previousPath;
     await f.close();
   }
-});
+}, 20000);
 
 // pid 1 answers kill(1, 0) with EPERM, so it looks alive, as a process ID
 // that a crashed process left and the system has since reused.
@@ -316,7 +322,7 @@ it("ignores a borrow claim nobody keeps fresh, for a free slot and for its lende
   const pgid = compiler(lender);
   ghost(`borrow-${lender.slot}.json`, { id: "00dead00", pid: 1, pgid }, 0);
   await until(() => stopped(pgid));
-  await until(() => !stopped(pgid), 6000);
+  await until(async () => !(await stopped(pgid)), 6000);
 }), 20000);
 
 it.skipIf(!posix)("keeps a borrow for longer than a stale lock takes", () => staleAfter("2000", async () => {
@@ -326,9 +332,9 @@ it.skipIf(!posix)("keeps a borrow for longer than a stale lock takes", () => sta
   await urgent.ready;
   expect([urgent.borrowed, urgent.slot]).toEqual([true, lender.slot]);
   await sleep(3500);
-  expect(stopped(lender.pgid)).toBe(true);
+  expect(await stopped(lender.pgid)).toBe(true);
   await urgent.release();
-  await until(() => !stopped(lender.pgid));
+  await until(async () => !(await stopped(lender.pgid)));
 }), 20000);
 
 it.skipIf(!posix)("borrows a background slot whose stopped process group has an unreaped child", async () => {
@@ -342,9 +348,9 @@ it.skipIf(!posix)("borrows a background slot whose stopped process group has an 
   const urgent = lease("foreground");
   await urgent.ready;
   expect([urgent.borrowed, urgent.slot]).toEqual([true, lender.slot]);
-  expect(stopped(child.pid!)).toBe(true);
+  expect(await stopped(child.pid!)).toBe(true);
   await urgent.release();
-  await until(() => !stopped(child.pid!));
+  await until(async () => !(await stopped(child.pid!)));
 });
 
 it.skipIf(!posix)("runs a speculative build at full speed beside a round, and stops it only when the round's other side needs its slot", async () => {
@@ -353,7 +359,7 @@ it.skipIf(!posix)("runs a speculative build at full speed beside a round, and st
   // A latexmk that records its process ID and finishes when told to, or
   // after a minute, so that a test stopped midway leaves nothing running.
   fs.writeFileSync(path.join(bin, "pdflatex"), "#!/bin/sh\necho 'pdfTeX 3.14 (fake)'\n", { mode: 0o755 });
-  fs.writeFileSync(path.join(bin, "latexmk"), `#!/bin/sh\nkey=$(basename "$(dirname "$PWD")")\necho $$ > "${gates}/pid-$key"\ni=0; while [ ! -e "${gates}/go-$key" ] && [ ! -e "${gates}/stop" ] && [ $i -lt 1200 ]; do sleep 0.05; i=$((i+1)); done\nmkdir -p build && echo pdf > build/main.pdf\n`, { mode: 0o755 });
+  fs.writeFileSync(path.join(bin, "latexmk"), `#!/bin/sh\nkey=$(basename "$(dirname "$PWD")")\necho $$ > "${gates}/tmp-pid-$key" && mv "${gates}/tmp-pid-$key" "${gates}/pid-$key"\ni=0; while [ ! -e "${gates}/go-$key" ] && [ ! -e "${gates}/stop" ] && [ $i -lt 1200 ]; do sleep 0.05; i=$((i+1)); done\nmkdir -p build && echo pdf > build/main.pdf\n`, { mode: 0o755 });
   process.env.PATH = `${bin}${path.delimiter}${previousPath}`;
   const started = () => fs.readdirSync(gates).filter((name) => name.startsWith("pid-")).map((name) => name.slice(4));
   const pidOf = (key: string) => Number(fs.readFileSync(path.join(gates, `pid-${key}`), "utf8"));
@@ -373,19 +379,23 @@ it.skipIf(!posix)("runs a speculative build at full speed beside a round, and st
     await until(() => started().length === 2);
     // A free slot is used: nothing stops the speculative build.
     await sleep(500);
-    expect(stopped(pidOf(speculative))).toBe(false);
+    expect(await stopped(pidOf(speculative))).toBe(false);
     // The round's other side borrows the speculative build's slot.
     builds.push(builder.build(revisions[2]));
-    await until(() => started().length === 3);
-    expect(stopped(pidOf(speculative))).toBe(true);
+    await until(() => started().length === 3, 20000);
+    expect(await stopped(pidOf(speculative))).toBe(true);
     for (const key of started().filter((key) => key !== speculative)) go(key);
     await Promise.all(builds.slice(1));
-    await until(() => !stopped(pidOf(speculative)));
+    await until(async () => !(await stopped(pidOf(speculative))));
     go(speculative);
     await builds[0];
   } finally {
     fs.writeFileSync(path.join(gates, "stop"), "");
-    for (const key of fs.readdirSync(gates).filter((name) => name.startsWith("pid-")).map((name) => name.slice(4))) go(key);
+    for (const key of fs.readdirSync(gates).filter((name) => name.startsWith("pid-")).map((name) => name.slice(4))) {
+      go(key);
+      const pid = pidOf(key);
+      if (pid > 0) try { process.kill(-pid, "SIGCONT"); } catch { /* Already finished. */ }
+    }
     await Promise.allSettled(builds);
     process.env.PATH = previousPath;
     await f.close();

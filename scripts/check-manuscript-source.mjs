@@ -117,6 +117,7 @@ try {
   await expect(sourceAlert).toHaveText(encodingError);
   await close.click();
   fs.writeFileSync(intro, ORIGINAL);
+  await manuscripts.written('paper', root); await compiled();
 
   await fileMenu.click();
   await files.getByRole('button', { name: longName, exact: true }).click();
@@ -134,6 +135,7 @@ try {
   // Saved anchors bind to selected TeX, then update after actual recompilation.
   const anchors = page.getByRole('dialog', { name: 'Anchors', exact: true });
   const anchorButton = page.getByRole('button', { name: 'Anchors', exact: true });
+  await expect(page.getByRole('button', { name: 'Add anchor', exact: true })).toHaveAttribute('aria-disabled', 'false');
   await page.locator('.pdf-container').focus(); await page.keyboard.press('v');
   await expect(async () => {
     await word('pelicans').dblclick();

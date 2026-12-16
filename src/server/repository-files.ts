@@ -186,6 +186,24 @@ export async function repositoryFiles(root: string, current?: string): Promise<R
   return files;
 }
 
+const WINDOWS_RETRYABLE = new Set(['EPERM', 'EBUSY', 'EACCES']);
+
+/** Renames a file, retrying transient Windows sharing violations (e.g. antivirus
+ *  or concurrent background scanners holding a brief handle on the target). */
+export async function renameWithRetry(from: string, to: string, platform: NodeJS.Platform = process.platform): Promise<void> {
+  const attempts = platform === 'win32' ? 10 : 1;
+  for (let attempt = 1; ; attempt++) {
+    try {
+      await fs.promises.rename(from, to);
+      return;
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException | null)?.code;
+      if (attempt >= attempts || !code || !WINDOWS_RETRYABLE.has(code)) throw error;
+      await new Promise(resolve => setTimeout(resolve, attempt * 25));
+    }
+  }
+}
+
 /** Streams uploaded files directly into the repository root or `dir` without
  *  file-size, file-count or file-type caps. Existing files at the same path
  *  are replaced atomically. */
@@ -230,7 +248,7 @@ export async function uploadRepositoryFiles(
       if (existing?.isFile()) {
         await fs.promises.chmod(temp, existing.mode & 0o777).catch(() => undefined);
       }
-      await fs.promises.rename(temp, abs);
+      await renameWithRetry(temp, abs);
       uploaded.push(rel);
     } catch (error) {
       await fs.promises.rm(temp, { force: true }).catch(() => undefined);
@@ -266,14 +284,14 @@ export async function renameRepositoryEntry(root: string, from: unknown, to: unk
   await fs.promises.mkdir(path.dirname(target.abs), { recursive: true });
   if (caseOnlySameEntry) {
     const hop = path.join(path.dirname(source.abs), `.papilot-rename-${randomUUID()}`);
-    await fs.promises.rename(source.abs, hop);
-    try { await fs.promises.rename(hop, target.abs); }
+    await renameWithRetry(source.abs, hop);
+    try { await renameWithRetry(hop, target.abs); }
     catch (error) {
-      await fs.promises.rename(hop, source.abs).catch(() => undefined);
+      await renameWithRetry(hop, source.abs).catch(() => undefined);
       throw error;
     }
   } else {
-    await fs.promises.rename(source.abs, target.abs);
+    await renameWithRetry(source.abs, target.abs);
   }
   return { from: source.rel, to: target.rel };
 }
@@ -283,7 +301,7 @@ export async function deleteRepositoryEntry(root: string, target: unknown): Prom
   const { abs, rel } = safeProjectPath(root, target, { leafEntry: true });
   const existing = await fs.promises.lstat(abs).catch(() => undefined);
   if (!existing) throw Object.assign(new Error('This file or folder no longer exists.'), { statusCode: 404 });
-  await fs.promises.rm(abs, { recursive: true, force: true });
+  await fs.promises.rm(abs, { recursive: true, force: true, maxRetries: process.platform === 'win32' ? 10 : 0, retryDelay: 25 });
   return rel;
 }
 

@@ -20,6 +20,7 @@ import {
   noteDocumentFilter,
   readRepositoryRawFile,
   renameRepositoryEntry,
+  renameWithRetry,
   repositoryFiles,
   rootDocument,
   safeProjectPath,
@@ -623,5 +624,23 @@ test('repositoryFiles detects wrapper/split TeX roots, marks other TeX files com
     }
   } finally {
     fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+  }
+});
+
+test('renameWithRetry retries transient Windows sharing violations without masking POSIX errors', async () => {
+  const original = fs.promises.rename;
+  let calls = 0;
+  fs.promises.rename = (async () => {
+    calls++;
+    if (calls < 3) throw Object.assign(new Error('busy'), { code: calls === 1 ? 'EPERM' : 'EBUSY' });
+  }) as typeof fs.promises.rename;
+  try {
+    await renameWithRetry('from.tmp', 'to.png', 'win32');
+    assert.equal(calls, 3);
+    calls = 0;
+    await assert.rejects(() => renameWithRetry('from.tmp', 'to.png', 'linux'), { code: 'EPERM' });
+    assert.equal(calls, 1);
+  } finally {
+    fs.promises.rename = original;
   }
 });
