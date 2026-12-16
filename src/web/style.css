@@ -618,6 +618,24 @@ body.moving-panel{-webkit-user-select:none;user-select:none}
 .markdown code{font-size:.9em;background:var(--bg-muted);border-radius:4px;padding:1px 5px}
 .markdown pre{margin:0 0 10px;padding:10px 12px;background:var(--bg-subtle);border:1px solid var(--line);border-radius:var(--r-md);overflow:auto;font-size:12px;line-height:1.5}
 .markdown pre code{background:none;padding:0;font-size:inherit}
+.markdown-code{display:flex;flex-direction:column;margin:0 0 10px;background:var(--bg-subtle);border:1px solid var(--line);border-radius:var(--r-md);overflow:hidden}
+.markdown-code-actions{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:6px 6px 0 12px;user-select:none;-webkit-user-select:none}
+.markdown-code-lang{font-family:var(--mono);font-size:11px;line-height:1;color:var(--text-3);min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.markdown-code pre{margin:0;padding:10px 12px;background:none;border:0;border-radius:calc(var(--r-md) - 1px);overflow:auto;font-size:12px;line-height:1.5}
+.markdown-code-actions+pre{padding-top:6px;border-radius:0 0 calc(var(--r-md) - 1px) calc(var(--r-md) - 1px)}
+.markdown-code pre:focus-visible{outline-offset:-2px}
+.markdown-code pre code{background:none;padding:0;font-size:inherit}
+.markdown-code-copy{margin-inline-start:auto;display:inline-flex;align-items:center;justify-content:center;gap:5px;min-inline-size:44px;min-block-size:36px;padding:0 6px;border:1px solid transparent;border-radius:var(--r);background:transparent;color:var(--text-3);font-size:11.5px;font-weight:500;line-height:1;white-space:nowrap;user-select:none;-webkit-user-select:none;transition:background-color .15s,color .15s,transform .12s}
+.markdown-code-copy:hover{background:var(--bg-hover);color:var(--text)}
+.markdown-code-copy:active{background:var(--bg-active);transform:scale(.97)}
+.markdown-code-copy[data-copied]{color:var(--text)}
+.markdown-code-copy[data-copied]>svg{color:var(--green)}
+.markdown-code-copy[data-failed]{padding:0 8px;color:var(--text)}
+.markdown-code-copy[data-failed]>svg{color:var(--red)}
+@media(hover:hover){
+  .markdown-code-copy{min-inline-size:24px;min-block-size:24px;padding:0 4px}
+  .markdown-code-copy[data-failed]{padding:0 8px;background:color-mix(in srgb,var(--red) 10%,transparent)}
+}
 .markdown blockquote{margin:0 0 10px;padding-left:12px;border-left:3px solid var(--line-strong);color:var(--text-2)}
 .markdown hr{border:0;border-top:1px solid var(--line);margin:14px 0}
 .markdown a{color:var(--accent);text-underline-offset:.2em}
@@ -1568,6 +1586,8 @@ progress.pdf-preparing::-moz-progress-bar{background:none}
   .task-row .task-pin{width:auto;height:auto;min-inline-size:40px;min-block-size:40px;border-radius:9px}
   .task-rename input{height:42px;font-size:16px}
   .message-action{height:36px}
+  .markdown-code-actions{padding:2px 4px}
+  .markdown-code-copy{min-inline-size:44px;min-block-size:36px;padding:0 10px;font-size:12px;opacity:1}
   .tool-item summary{min-height:38px}
   .request-card button,.question input,.connection-banner>button,.agent-connection>button,.agent-connection-actions>.button,.jump-latest{min-height:44px}
   :where(.delete-dialog,.modal) .button{min-height:44px;height:auto;border-radius:10px}
@@ -1629,8 +1649,9 @@ progress.pdf-preparing::-moz-progress-bar{background:none}
   .task-row:active,.nav-link:active,.add-project:active,.project-switcher:active,.action-menu>button:active,.action-menu>a:active,.answer-options button:active,.icon-button:active,.view-selector>button:active,.tool-item summary:active{background:var(--bg-hover)}
   .button:active:not(:disabled){transform:scale(.98)}
 }
-@media (forced-colors: active){.nav-link,.task-row{border:1px solid transparent}.nav-link.active,.manuscript-link.active,.task-row.active{border-color:Highlight}}
-@media(prefers-reduced-motion:reduce){*{animation:none!important;scroll-behavior:auto!important;transition:none!important}}
+@media(pointer:coarse){.markdown-code-copy{min-inline-size:44px;min-block-size:36px}}
+@media (forced-colors: active){.nav-link,.task-row{border:1px solid transparent}.nav-link.active,.manuscript-link.active,.task-row.active{border-color:Highlight}.markdown-code-copy{border-color:ButtonBorder;background:ButtonFace;color:ButtonText}.markdown-code-copy:focus-visible{outline:2px solid Highlight}.markdown-code-copy[data-copied],.markdown-code-copy[data-failed]{border-color:Highlight}}
+@media(prefers-reduced-motion:reduce){*{animation:none!important;scroll-behavior:auto!important;transition:none!important}.markdown-code-copy:active{transform:none}}
 .task-delivery{flex-wrap:wrap;gap:8px}
 .task-delivery .commit-state{flex-basis:100%;color:var(--text-3);font-size:13px}
 

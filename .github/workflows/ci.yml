@@ -317,6 +317,9 @@ jobs:
       - name: reply-duplicates
         if: ${{ !cancelled() }}
         run: node --import tsx scripts/check-reply-duplicates.mjs
+      - name: markdown-code-copy
+        if: ${{ !cancelled() }}
+        run: node scripts/check-markdown-code-copy.mjs
       - name: review-notes
         if: ${{ !cancelled() }}
         run: node --import tsx scripts/check-review-notes.mjs
