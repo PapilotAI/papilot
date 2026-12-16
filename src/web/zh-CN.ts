@@ -361,7 +361,7 @@ export const zhCN: Record<string, string> = {
   'Agent settings': '智能体设置', 'Add skill': '添加技能', 'Fast': '快速', 'Fast mode': '快速模式',
   'Edit note': '编辑批注', 'Edit note {n}': '编辑批注 {n}', 'Edit note {n}: {comment}': '编辑批注 {n}：{comment}',
   'Next turn': '下轮生效',
-  'Save': '保存', 'Saving…': '正在保存…',
+  'Save': '保存', 'Saving…': '正在保存…', 'Read-only': '只读',
   'Retry linking changes': '重试关联修改',
   'Show note {n}: {comment}': '查看批注 {n}：{comment}', 'Note {n}': '批注 {n}',
   'No tasks yet': '暂无任务', 'No matching skills': '没有匹配的技能', "LaTeX, Typst, or Markdown document": "LaTeX、Typst 或 Markdown 文档",

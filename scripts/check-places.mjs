@@ -67,6 +67,11 @@ await page.route('**/api/**', async route => {
   if (url.pathname.endsWith('/manuscript/anchors/resolve')) return json(route.request().postDataJSON().anchors.map(anchor => ({ id: anchor.id, place: { page: anchor.near, rect: [.1, (anchor.source.lines[0] - 1) / 10000, .9, Math.min(1, anchor.source.lines[0] / 10000 + .02)] } })));
   if (url.pathname.endsWith('/items')) return json({ items });
   if (url.pathname.endsWith('/note-results')) return json({ notes: [] });
+  if (url.pathname.endsWith('/manuscript/completions')) return json({ labels: [], citations: [], files: [], commands: [] });
+  if (/\/tasks\/[^/]+\/source$/.test(url.pathname)) {
+    const file = url.searchParams.get('file') || 'paper/sections/method.tex';
+    return json({ file, round: 1, revision: 'a'.repeat(64), text: 'Before\nAfter\n', base: 'Before\n', before: 'Before\n', reviewed: false, reverted: [] });
+  }
   throw Error(`Unexpected request ${url.pathname}`);
 });
 await page.route('**/review/**', async route => {
@@ -201,10 +206,14 @@ try {
   await expect(page.getByRole('textbox', { name: 'Page number', exact: true })).toHaveValue('2');
   await expect.poll(() => scrollOf(paper())).toBeGreaterThan(500);
   const inlineSource = full.locator('.change.inline').first().getByRole('button', { name: /LaTeX/ });
-  await inlineSource.click();
-  await expect(full.locator('.change.inline .source').first()).toBeVisible();
+  await inlineSource.scrollIntoViewIfNeeded();
+  const fullBeforeSource = await scrollOf(paper());
   await inlineSource.click();
   await expect(full.locator('.change.inline .source')).toHaveCount(0);
+  await expect(page.locator('.source-panel .cm-editor')).toBeVisible();
+  await page.locator('[data-tab="task-source"] .panel-tab-close').click();
+  await expect(page.locator('.source-panel')).toHaveCount(0);
+  near(await scrollOf(paper()), fullBeforeSource, 'full PDF reading position after opening and closing task source', 6);
 
   // Fit and explicit zoom use the same picker in both readers.
   const chooseZoom = async label => {

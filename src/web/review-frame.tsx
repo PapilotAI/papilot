@@ -91,15 +91,14 @@ function compactReviewFrame(doc: Document, reserve: number, lead: number, change
     :root{--icon-minus:url("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2.6' stroke-linecap='round'><path d='M5 12h14'/></svg>");--icon-revert:url("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2.4' stroke-linecap='round' stroke-linejoin='round'><path d='M9 14 4 9l5-5'/><path d='M4 9h10.5a5.5 5.5 0 0 1 0 11H11'/></svg>")}
     .change-head .actions .unstage::before{content:"";flex:none;width:16px;height:16px;background:var(--text-2);-webkit-mask:var(--icon-minus) center/contain no-repeat;mask:var(--icon-minus) center/contain no-repeat}
     [data-mode=changes] .change-head .actions .reject{--icon:var(--icon-revert)}
-    /* Each edit's own decisions in the LaTeX view use the change bar's icons. */
-    .unit-actions button:is(.accept,.reject,.comment,.unstage){display:inline-flex;align-items:center;justify-content:center;width:28px;height:28px;padding:0;border:0;border-radius:5px;background:transparent;color:var(--text);font-size:0;flex:none;transition:background-color .15s}
-    .unit-actions button:is(.accept,.reject,.comment,.unstage)::before{content:"";flex:none;width:16px;height:16px;forced-color-adjust:none;-webkit-mask:var(--icon) center/contain no-repeat;mask:var(--icon) center/contain no-repeat}
-    .unit-actions .accept{--icon:var(--icon-check)}.unit-actions .reject{--icon:var(--icon-cross)}.unit-actions .comment{--icon:var(--icon-comment)}.unit-actions .unstage{--icon:var(--icon-minus)}
-    [data-mode=changes] .unit-actions .reject{--icon:var(--icon-revert)}
-    .unit-actions .accept::before{background:var(--green)}.unit-actions .reject::before{background:var(--red)}.unit-actions .comment::before{background:var(--accent)}.unit-actions .unstage::before{background:var(--text-2)}
-    .unit-actions .accept:hover:not(:disabled){background:var(--green-soft)}.unit-actions .reject:hover:not(:disabled){background:var(--red-soft)}.unit-actions .comment:hover:not(:disabled){background:var(--accent-soft)}.unit-actions .unstage:hover:not(:disabled){background:var(--bg-muted)}
-    :root[data-papilot-phone] .unit-actions button:is(.accept,.reject,.comment,.unstage){width:40px;height:36px}
-    :root[data-papilot-phone] .unit-actions button:is(.accept,.reject,.comment,.unstage)::before{width:18px;height:18px}
+    .edits-row-actions button:is(.accept,.reject,.comment,.unstage,.edits-row-source){display:inline-flex;align-items:center;justify-content:center;width:28px;height:28px;padding:0;border:0;border-radius:5px;background:transparent;color:var(--text);font-size:0;flex:none;transition:background-color .15s}
+    .edits-row-actions button:is(.accept,.reject,.comment,.unstage,.edits-row-source)::before{content:"";flex:none;width:16px;height:16px;forced-color-adjust:none;-webkit-mask:var(--icon) center/contain no-repeat;mask:var(--icon) center/contain no-repeat}
+    .edits-row-actions .accept{--icon:var(--icon-check)}.edits-row-actions .reject{--icon:var(--icon-cross)}.edits-row-actions .comment{--icon:var(--icon-comment)}.edits-row-actions .unstage{--icon:var(--icon-minus)}.edits-row-actions .edits-row-source{--icon:var(--icon-source)}
+    [data-mode=changes] .edits-row-actions .reject{--icon:var(--icon-revert)}
+    .edits-row-actions .accept::before{background:var(--green)}.edits-row-actions .reject::before{background:var(--red)}.edits-row-actions .comment::before{background:var(--accent)}.edits-row-actions .unstage::before,.edits-row-actions .edits-row-source::before{background:var(--text-2)}
+    .edits-row-actions .accept:hover:not(:disabled){background:var(--green-soft)}.edits-row-actions .reject:hover:not(:disabled){background:var(--red-soft)}.edits-row-actions .comment:hover:not(:disabled){background:var(--accent-soft)}.edits-row-actions .unstage:hover:not(:disabled),.edits-row-actions .edits-row-source:hover:not(:disabled){background:var(--bg-muted)}
+    :root[data-papilot-phone] .edits-row-actions button:is(.accept,.reject,.comment,.unstage,.edits-row-source){width:40px;height:36px}
+    :root[data-papilot-phone] .edits-row-actions button:is(.accept,.reject,.comment,.unstage,.edits-row-source)::before{width:18px;height:18px}
     .bar .ghost.undo{flex-shrink:0;white-space:nowrap}
     /* A single compact 32px row: location yields space to the change's controls. */
     .change-head{flex-wrap:nowrap;gap:4px;padding:2px 4px 2px 8px}
@@ -309,7 +308,7 @@ function useDragHoles(host: RefObject<HTMLElement | null>, frame: RefObject<HTML
 export interface ReviewSources { select: (file: string, line: number) => void; saved: (state: unknown, file: string, line: number) => void; decide: (round: number, changes: string[], action: string) => void }
 export function ReviewFrame({ task, changesOf, tools, lead, completion, onComment, onDecided, onReadyChange, keepPdf, onCurrentChange, sources, onOpenSource, onRetryComparison, retryBusy, onChanges }: { task?: Task; changesOf?: string; tools?: ReactNode; lead?: ReactNode; completion?: ReactNode; onComment?: () => void; onDecided?: () => void; onReadyChange?: (ready: boolean, round?: number) => void; keepPdf?: boolean;
   onCurrentChange?: (change: CurrentChange) => void; sources?: Ref<ReviewSources>;
-  /** Opens a change's source in the workspace's editor; false leaves it to the viewer's own. */
+  /** Opens a change's source in the workspace's editor. */
   onOpenSource?: (request: OpenSource) => boolean;
   /** Rebuilds the task's PDF comparison when requested from the viewer. */
   onRetryComparison?: () => void;
@@ -466,6 +465,11 @@ export function ReviewFrame({ task, changesOf, tools, lead, completion, onCommen
     if (onRetryComparison) document.documentElement.dataset.papilotRetry = retryBusy ? 'busy' : '1';
     else delete document.documentElement.dataset.papilotRetry;
   }, [document, Boolean(onRetryComparison), Boolean(retryBusy)]);
+  useEffect(() => {
+    if (!document) return;
+    if (onOpenSource) document.documentElement.dataset.papilotSource = '1';
+    else delete document.documentElement.dataset.papilotSource;
+  }, [document, Boolean(onOpenSource)]);
   useImperativeHandle(sources, () => ({
     select: (file, line) => document?.defaultView?.dispatchEvent(new CustomEvent(SELECT_SOURCE_EVENT, { detail: { file, line } })),
     saved: (state, file, line) => document?.defaultView?.dispatchEvent(new CustomEvent<SourceSaved>(SOURCE_SAVED_EVENT, { detail: { state: state as SourceSaved['state'], file, line } })),
@@ -665,7 +669,7 @@ export function ReviewFrame({ task, changesOf, tools, lead, completion, onCommen
       observer.current = new MutationObserver(records => {
         const relevant = records.some(record => record.type === 'attributes'
           ? record.target === doc.documentElement || (record.target as Element).matches('.comparison-waiting,.pdf-strip img')
-          : !(record.target as Element).closest?.('.pdf-text,.change-map,.latex-highlight'));
+          : !(record.target as Element).closest?.('.pdf-text,.change-map'));
         if (relevant) inspect();
       });
       observer.current.observe(doc.documentElement, { childList: true, subtree: true, attributes: true, attributeFilter: ['data-papilot-round', 'data-state', 'src'] });

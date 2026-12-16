@@ -89,7 +89,7 @@ async function readSource(root: string, file: string): Promise<Source> {
   catch { throw new Error('This file cannot be edited here.'); }
   let stat: fs.Stats;
   try { stat = fs.statSync(target); }
-  catch { throw Object.assign(new Error('This source file no longer exists.'), { statusCode: 404 }); }
+  catch { throw Object.assign(new Error('This source file no longer exists.'), { statusCode: 404, code: 'SOURCE_NOT_FOUND' }); }
   if (!stat.isFile()) throw new Error('This file cannot be edited here.');
   const data = fs.readFileSync(target), text = textOf(data);
   if (text === null) {

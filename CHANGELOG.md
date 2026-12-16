@@ -12,6 +12,7 @@ Notable changes to Papilot, newest first. The format follows [Keep a Changelog](
 
 ### Changed
 
+- Removed the legacy inline LaTeX source card (`SourceEditor` / `LatexInput`) from PDF review cards. Source inspection now routes all non-binary changes—including `.tex` files under `figures/`, whole-file edits, `.bib` files, CRLF files, and earlier rounds—to the workspace CodeMirror source panel across desktop, mobile, and the interactive demo, while hiding unavailable source buttons in standalone viewer mode.
 - Opening **Library** now stays read-only and does not automatically fetch online PDFs or metadata; start lookups on demand with **Find PDFs** (or per-work **Find PDF**), while keeping **Ask an agent to find…** as a backup. **Settings → Zotero** is unified into a card-based **Settings → Library** page covering both OpenAlex and Zotero.
 - **Export PDF with notes** now writes standard ISO 32000 PDF annotations (translucent `/Highlight`, `/StrikeOut`, `/Square`, `/Text`, `/Popup`, and UTF-16BE `/Contents`) without altering page dimensions, text, links, or bookmarks.
 - Redesigned the composer model picker with a left provider rail, synced favorite models (`Cmd/Ctrl+1–9` shortcuts), ranked cross-agent fuzzy search, a dedicated Thinking Level column, and a bottom Speed + Permissions footer.

@@ -748,10 +748,12 @@ try {
   await expect(viewer().locator('.bar .history')).toHaveCount(0);
   await expect(viewer().locator('.change-head:visible')).toHaveCount(1);
   await expect(viewer().locator('.change.current')).toHaveAttribute('data-stop', '2');
-  // Mixed decisions cannot be shown as an entirely accepted or rejected PDF strip.
-  await viewer().locator('.change.current').getByRole('button', { name: /LaTeX$/ }).click();
-  await viewer().locator('.source-unit').filter({ hasText: 'main.tex · lines 3–3' }).getByRole('button', { name: 'Accept', exact: true }).click();
-  await viewer().locator('.source-unit').filter({ hasText: 'main.tex · lines 4–4' }).getByRole('button', { name: 'Reject', exact: true }).click();
+  // Mixed decisions on an ordinary unannotated multi-edit block cannot be shown
+  // as an entirely accepted or rejected PDF strip.
+  await viewer().locator('.change.current .edits-toggle').click();
+  await expect(viewer().locator('.change.current .edits-panel')).toBeVisible();
+  await viewer().locator('.change.current .edits-row[data-unit="third"] button.accept').click();
+  await viewer().locator('.change.current .edits-row[data-unit="fourth"] button.reject').click();
   await expect(viewer().locator('.mixed-reviewed .side:visible')).toHaveCount(0);
   await expect(viewer().getByText('Reviewed changes · View in History', { exact: true })).toBeVisible();
   // A decided task offers both save choices.

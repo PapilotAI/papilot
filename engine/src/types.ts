@@ -665,6 +665,8 @@ export interface SourceFileRead {
   reverted: string[];
   /** Changes accepted in a note option's wording: the text the file has. */
   worded?: Record<string, string>;
+  /** True for immutable snapshots (such as earlier review rounds). */
+  readOnly?: boolean;
 }
 /** Replaces a whole file of a task, which must still be at `revision`, and
  *  reviews the result in a new round. `round` is the one the file was read in. */

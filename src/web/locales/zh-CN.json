@@ -524,6 +524,7 @@
   "Read {file}, lines {lines}": "读取了 {file} 第 {lines} 行",
   "Read {sections}": "读取了 {sections}",
   "Read {url}": "读取了 {url}",
+  "Read-only": "只读",
   "Read-only planning": "只读规划",
   "Reading…": "正在读取…",
   "Ready to sync": "准备就绪",

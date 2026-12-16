@@ -1545,6 +1545,11 @@
     "textHash": "f15fe1338131922b1c11038b5bd87302079a0134da98512ca51a363e0c4884a7",
     "model": "gemini-4-argon-medium"
   },
+  "Read-only": {
+    "revision": "db4086500ad00cc6458a3e029a46224162c73a9bd5a986b6d5a1d30cdbe648f4",
+    "textHash": "3b5ec3533b0e44856a0266eff1dcdc2886fa48be4a8c34aaf43c4bec211383e3",
+    "model": "manual"
+  },
   "Reading…": {
     "revision": "679a8e97973a7cb5c8646d278a124477270f15612fa2f6f5e6d48718bbb0f68a",
     "textHash": "86b6d0d63062ba81715ba82376104aa54f47edb20d8b5e8ddf399e04a57a7468",
