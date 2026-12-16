@@ -25,6 +25,29 @@ test('peek resolves real named/explicit PDF destinations and rejects unavailable
   } finally { await task.destroy(); }
 });
 
+test('citation anchors on the baseline keep the first line visible without ink from the next entry', async () => {
+  const source = await PDFDocument.create(), sheet = source.addPage();
+  sheet.drawText('First author', { x: 70, y: 180, size: 11 });
+  sheet.drawText('Second author', { x: 70, y: 164, size: 11 });
+  const names = [
+    PDFString.of('cite.first'), [sheet.ref, 'XYZ', 70, 180, null],
+    PDFString.of('cite.second'), [sheet.ref, 'XYZ', 70, 164, null],
+  ];
+  source.catalog.set(PDFName.of('Names'), source.context.obj({ Dests: { Names: names } }));
+  const task = getDocument({ data: await source.save(), useSystemFonts: true });
+  try {
+    const pdf = await task.promise, page = await pdf.getPage(1);
+    const destination = (await pdf.getDestination('cite.first'))!;
+    const end = await citationEnd(pdf, page, 'cite.first', destination);
+    assert.equal(end, 164);
+    const region = pdfPeekRegion(page, destination, 558, 330, await page.getTextContent(), end);
+    const row = (y: number) => region.viewport.convertToViewportPoint(70, y)[1];
+    assert.ok(region.top <= row(191), 'the full height above the first baseline fits');
+    assert.ok(region.top + region.height >= row(177), 'the descenders fit');
+    assert.ok(region.top + region.height <= row(175), 'the next entry starts outside the preview');
+  } finally { await task.destroy(); }
+});
+
 test('a final citation fits its lines without the preceding entry or page footer', async () => {
   const source = await PDFDocument.create();
   const first = source.addPage(), second = source.addPage();

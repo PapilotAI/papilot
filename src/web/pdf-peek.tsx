@@ -18,6 +18,21 @@ const internalLink = (target: EventTarget | null) => target instanceof Element
   ? target.closest<HTMLAnchorElement>('.linkAnnotation[data-internal-link] a[href*="#"]') : null;
 const redrawingLink = (link: HTMLAnchorElement) => Boolean(link.closest('.annotationLayer[hidden]'));
 
+// Annotations omit the prose between two uses of the same reference. Only
+// join successive lines when the link ends one line and starts the next.
+function wrapsCitation(link: HTMLAnchorElement, a: DOMRect, b: DOMRect) {
+  const layer = link.closest('.page')?.querySelector('.textLayer');
+  if (!layer) return b.left < a.left;
+  for (const span of layer.querySelectorAll('span')) {
+    if (span.firstElementChild || !span.textContent?.trim()) continue;
+    const rect = span.getBoundingClientRect(), middle = (rect.top + rect.bottom) / 2;
+    // Allow for small differences between glyph and annotation bounds.
+    if (middle > a.top && middle < a.bottom && rect.right > a.right + a.height / 4) return false;
+    if (middle > b.top && middle < b.bottom && rect.left < b.left - b.height / 4) return false;
+  }
+  return true;
+}
+
 // A single citation may have a separate PDF annotation for each line and
 // for the year. Walk only consecutive fragments, not every use of the key.
 function citationFragments(link: HTMLAnchorElement) {
@@ -34,7 +49,7 @@ function citationFragments(link: HTMLAnchorElement) {
       const [a, b] = forward ? [rect, next] : [next, rect];
       const gap = b.left - a.right, step = b.top - a.top;
       const sameLine = Math.abs(step) < a.height / 2 && Math.abs(gap) < a.height;
-      const wrap = step >= a.height / 2 && step < a.height * 1.6 && b.left < a.left;
+      const wrap = step >= a.height / 2 && step < a.height * 1.6 && b.left < a.right && wrapsCitation(link, a, b);
       if (!sameLine && !wrap) break;
       if (sameLine && gap > 0) {
         (forward ? other : links[0]).style.setProperty('--citation-gap', `${100 * gap / b.width}%`);

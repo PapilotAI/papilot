@@ -57,24 +57,31 @@ export function pdfPeekRegion(page: PDFPageProxy, destination: unknown[], width:
   else if (kind === 'FitV' || kind === 'FitBV') x = number(destination[2], x);
   else if (kind === 'FitR') { x = number(destination[2], x); y = number(destination[5], y); }
   if (end !== undefined && text) {
+    // The destination can be on the baseline itself. Use anchors to select
+    // the lines, then bound the padding by the neighboring text's ink.
+    let before = 0, after = full.height;
     const lines = text.items.flatMap(item => {
-      if (!('str' in item) || !item.str.trim() || item.transform[5] > y || item.transform[5] <= end) return [];
+      if (!('str' in item) || !item.str.trim()) return [];
       const [left, baseline] = full.convertToViewportPoint(item.transform[4], item.transform[5]);
-      return [{ left, baseline, right: left + item.width * page.userUnit, size: item.height * page.userUnit }];
+      const size = item.height * page.userUnit;
+      const top = baseline - size, bottom = baseline + size * 0.3;
+      if (item.transform[5] > y) { before = Math.max(before, bottom); return []; }
+      if (item.transform[5] <= end) { after = Math.min(after, top); return []; }
+      return [{ left, baseline, right: left + item.width * page.userUnit, size, top, bottom }];
     }).sort((a, b) => a.baseline - b.baseline);
     if (lines.length) {
-      const [, start] = full.convertToViewportPoint(x, y), [, limit] = full.convertToViewportPoint(x, end);
-      let low = lines[0].left, high = lines[0].right, last = lines[0];
+      let { left: low, right: high, top, bottom } = lines[0], last = lines[0];
       for (const line of lines) {
         // The final entry can be followed by a running footer.
         if (line.baseline - last.baseline > 2.5 * Math.max(last.size, line.size)) break;
+        top = Math.min(top, line.top); bottom = Math.max(bottom, line.bottom);
         low = Math.min(low, line.left); high = Math.max(high, line.right); last = line;
       }
       const scale = Math.min(viewport.scale, (width - 16) / (high - low));
-      if (scale > 0) {
+      if (scale > 0 && Math.max(before, top) < Math.min(after, bottom)) {
         const fitted = fullPageViewport(page, { scale });
-        const top = Math.max(start, lines[0].baseline - lines[0].size - 8 / scale);
-        const bottom = Math.min(limit, last.baseline + last.size * 0.3 + 8 / scale);
+        top = Math.max(before, top - 8 / scale);
+        bottom = Math.min(after, bottom + 8 / scale);
         const left = Math.max(0, Math.min((low + high) * scale / 2 - width / 2, fitted.width - width));
         return { viewport: fitted, left, top: top * scale, width, height: Math.min(height, (bottom - top) * scale) };
       }

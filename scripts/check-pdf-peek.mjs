@@ -29,6 +29,9 @@ Equation~\eqref{eq:energy}, Table~\ref{tab:results}, Figure~\ref{fig:plot}, cita
 \noindent A wrapped citation:\hfill\hyperlink{cite.reader}{Ada}\\
 \hyperlink{cite.reader}{Reader}~\hyperlink{cite.reader}{2026}; \hyperlink{cite.after}{Later}
 
+\noindent The first reference to \hyperlink{cite.before}{Earlier} ends here.\\
+See \hyperlink{cite.before}{Earlier} for a separate argument.
+
 \href{https://example.com}{External website}
 \clearpage
 \section{Equation}
@@ -179,6 +182,10 @@ Beta & 96.1 & 18 \\\hline
     await page.screenshot({ path: 'test-results/pdf-peek-wrapped.png' });
     await links.nth(7).hover();
     await expect.poll(highlighted).toEqual([7]);
+    await links.nth(8).hover();
+    assert.deepEqual(await highlighted(), [8], 'prose separates consecutive links to the same work');
+    await links.nth(9).hover();
+    assert.deepEqual(await highlighted(), [9], 'the second occurrence has its own highlight');
     await page.mouse.move(20, 20); await expect(peek).toBeHidden();
     await expect.poll(highlighted).toEqual([]);
     // The active marking tool must never handle the Alt-click first.
