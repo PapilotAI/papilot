@@ -28,8 +28,8 @@ The **Marking tools** rail sits beside the PDF on desktop and floats along the b
 
 ## Reading helpers
 
-- **Peek at references**: hover over an internal link (citation, equation, figure or section from `hyperref`) for 400 ms, Option-click (Alt-click), or focus it with the keyboard to preview the referenced target in place without losing your scroll position.
-- **Jump history (Back / Forward)**: jumping via an internal link, Contents entry, note, anchor, page number or search match records where you came from. Step back or forward with the toolbar arrows, `⌘[` / `⌘]` (macOS), `Alt+←` / `Alt+→`, or mouse Back/Forward side buttons.
+- **Peek at references** by hovering over an internal PDF link for 400 ms, Option-clicking (Alt-clicking), or focusing the link with the keyboard. Hovering over the author or year highlights the whole linked citation, even across a line break. For a single-column `hyperref` bibliography, Papilot shows the cited entry when the PDF identifies its boundaries. Other links show the area around the destination. Click **Context** in the preview header to scroll around the destination on that page. Click the header again to collapse it. From a focused link, press Tab and then Enter to expand. Hover over another link to switch previews, or press Escape to close without losing your place.
+- **Return after a jump.** Click the left arrow in the PDF toolbar to go back, even after a short jump to a rule on the same page. The right arrow appears when you can go forward. The reader remembers the last 50 stops across links, Contents, notes, anchors, page entries and search matches. You can also use `⌘[` / `⌘]` (macOS), `Alt+←` / `Alt+→`, or the side buttons on your mouse.
 - **Reading anchors**: click **+** at the end of the tool rail (or press `Shift+B`) to bookmark a passage; jump with numbered buttons or `[` and `]`. Anchors follow their `.tex` source even when edits move the passage to another page.
 - **Crop margins**: trim white page margins per device so two-column or wide margins fill narrow laptop or phone screens without altering your `.tex` geometry.
 

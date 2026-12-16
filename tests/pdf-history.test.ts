@@ -58,6 +58,37 @@ describe('pdf jump navigation history', () => {
     assert.deepEqual(horizontal.back, [a]);
   });
 
+  it('retains a short rule jump through a later Find jump and both directions of travel', () => {
+    const start = { page: 4, left: 0, top: 570 };
+    const rule = { ...start, top: 550 };
+    const match = { ...start, page: 6 };
+    const first = recordPdfJump(emptyPdfHistory(), start, rule, { explicit: true });
+    assert.equal(recordPdfJump(first, rule, rule, { explicit: true }), first);
+    const second = recordPdfJump(first, rule, match);
+    const back = stepPdfHistory(second, 'back', match)!;
+    assert.equal(back.target.top, rule.top);
+    const origin = stepPdfHistory(back.history, 'back', back.target)!;
+    assert.equal(origin.target.top, start.top);
+    const forward = stepPdfHistory(origin.history, 'forward', origin.target)!;
+    assert.equal(forward.target.top, rule.top);
+    assert.equal(stepPdfHistory(forward.history, 'forward', forward.target)?.target.page, match.page);
+  });
+
+  it('shares the 50-stop limit between Back and Forward for short link jumps', () => {
+    const point = (i: number) => ({ page: 1, left: 0, top: 700 - i * 5 });
+    let history = emptyPdfHistory();
+    for (let i = 0; i < 60; i++) history = recordPdfJump(history, point(i), point(i + 1), { explicit: true });
+    assert.equal(history.back.length, 50);
+    for (let i = 60; i > 10; i--) {
+      const step = stepPdfHistory(history, 'back', point(i))!;
+      assert.equal(step.target.top, point(i - 1).top);
+      history = step.history;
+      assert.equal(history.back.length + history.forward.length, 50);
+    }
+    assert.equal(stepPdfHistory(history, 'back', point(10)), null);
+    assert.equal(recordPdfJump(history, point(10), point(15), { explicit: true }).forward.length, 0);
+  });
+
   it('deduplicates adjacent similar Back entries and enforces the stack bound', () => {
     let history = emptyPdfHistory();
     const a1 = { page: 1, left: 0, top: 700 };

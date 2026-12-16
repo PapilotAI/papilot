@@ -1220,6 +1220,7 @@ button.collab-note-pill.is-linked:focus-visible{outline:2px solid var(--accent);
 .pdf-history{display:flex;align-items:center;gap:1px;flex-shrink:0}
 .pdf-toolbar .pdf-history .icon-button{width:auto;height:auto;min-inline-size:26px;min-block-size:28px;color:var(--text-2)}
 .pdf-toolbar .pdf-history .icon-button:disabled{opacity:.32}
+.pdf-toolbar .pdf-history .pdf-back:enabled{color:var(--accent-hover)}
 @media (hover: hover){.pdf-toolbar .pdf-history .icon-button:hover:not(:disabled){color:var(--text)}}
 @media (forced-colors: active){.pdf-toolbar .pdf-history .icon-button{color:ButtonText}.pdf-toolbar .pdf-history .icon-button:disabled{color:GrayText;opacity:1}}
 .pdf-pager{font-size:12px;color:var(--text-2)}
@@ -1239,7 +1240,6 @@ progress.pdf-preparing::-moz-progress-bar{background:none}
   html:not([data-desktop]) .pdf-toolbar .pdf-zoom,.pdf-toolbar .pdf-zoom>.icon-button,.review-host-bar.pdf-toolbar .pdf-pager>.icon-button{display:none}
 }
 @container (max-width:620px){.pdf-pager>.icon-button{display:none}}
-@container (max-width:560px){.pdf-history:not([data-active]){display:none}}
 @container (max-width:400px){.pdf-toolbar .pdf-modes>button{padding:0 6px}.pdf-pages{min-width:24px;padding-left:2px}}
 .pdf-find{display:flex;align-items:center;gap:6px;height:40px;padding:0 8px 0 14px;border-bottom:1px solid var(--line);background:var(--bg);flex-shrink:0}
 .pdf-find>svg{color:var(--text-3)}
@@ -1655,7 +1655,6 @@ progress.pdf-preparing::-moz-progress-bar{background:none}
   .pdf-modes>button{width:30px;height:28px;padding:0;border-radius:6px}
   .pdf-modes>button>span{display:none}
   .pdf-toolbar .icon-button{width:36px;height:36px;border-radius:var(--r-md)}
-  .pdf-history:not([data-active]){display:none}
   .pdf-toolbar .pdf-history .icon-button{width:auto;height:auto;min-inline-size:34px;min-block-size:34px;border-radius:var(--r-md)}
   .pdf-toolbar [data-notes-home] .notes-count,.pdf-toolbar .notes-received::after{top:2px;right:1px;min-width:15px;height:15px;padding:0 3.5px;font-size:9.5px;line-height:15px}
   .pdf-pager{height:30px;padding:0 7px 0 3px;border-radius:8px;background:var(--bg-muted);gap:1px}
