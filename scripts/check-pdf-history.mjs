@@ -382,10 +382,15 @@ Final page after recompilation.
     await page.waitForTimeout(100);
 
     // Internal link jump: page 1 -> page 2.
+    await expect(back.locator('span')).toBeHidden();
     await links.nth(0).click();
     await expect(pageNumber).toHaveValue('2');
     await expect(back).toBeEnabled();
     await expect(forward).toBeDisabled();
+
+    await expect(back.getByText('Back', { exact: true })).toBeVisible();
+    assert.ok(await toolbar.evaluate(el => el.clientHeight < 55), 'Back label fits on the desktop toolbar');
+    await toolbar.screenshot({ path: 'test-results/pdf-history-after-link.png' });
 
     // Finding 4: Slow async destination link followed by immediate Back must NOT
     // override Back or mutate history when the stale destination resolves later.
@@ -398,6 +403,7 @@ Final page after recompilation.
     await expect(back).toBeDisabled();
     await expect(forward).toBeEnabled();
     await page.waitForTimeout(550);
+    await expect(back.locator('span')).toBeHidden();
     await page.evaluate(() => { window.__delayPdfDestMs = 0; });
     await expect(pageNumber).toHaveValue('1');
     await expect(back).toBeDisabled();
@@ -578,6 +584,7 @@ Final page after recompilation.
     await expect(pageNumber).toHaveValue('2');
     await expect(toolbar.locator('.pdf-history')).toBeVisible();
     await expect(back).toBeEnabled();
+    await expect(back.getByText('Back', { exact: true })).toBeVisible();
     const toolbarBox = await toolbar.boundingBox(), backBox = await back.boundingBox();
     assert.ok(toolbarBox && toolbarBox.height <= 50, `Mobile toolbar stays compact (height=${toolbarBox?.height})`);
     assert.ok(backBox && backBox.width >= 34 && backBox.height >= 34, 'Mobile Back button keeps comfortable touch target');
