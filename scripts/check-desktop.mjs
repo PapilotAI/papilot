@@ -425,6 +425,7 @@ try {
   await expect(page.getByRole('menuitemradio', { name: /^(Open in a new window|在新窗口中打开)$/ })).toBeVisible();
   await expect(page.getByRole('menuitemradio', { name: /^(Float over the page|浮动在页面上方)$/ })).toHaveCount(0);
   await page.keyboard.press('Escape');
+  await expect(page.getByRole('menuitemradio', { name: /^(Open in a new window|在新窗口中打开)$/ })).toBeHidden();
   const sourceTab = page.locator('[data-tab="source"] [role=tab]'), from = await sourceTab.boundingBox(), pagesBox = await page.locator('.panel-middle').boundingBox();
   const [floated] = await Promise.all([application.waitForEvent('window'), (async () => {
     await page.mouse.move(from.x + from.width / 2, from.y + from.height / 2); await page.mouse.down();
