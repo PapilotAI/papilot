@@ -519,6 +519,8 @@ export function AddThemeDialog({
 
   async function handleFiles(files: readonly File[]) {
     if (files.length === 0) return;
+    const signal = sessionRef.current?.signal;
+    if (signal?.aborted) return;
     setJsonError('');
     setConflicts(null);
 
@@ -531,12 +533,14 @@ export function AddThemeDialog({
       setReadingFile(true);
       try {
         const text = await file.text();
+        if (signal?.aborted) return;
         setJsonText(text);
         setFileName(file.name);
       } catch {
+        if (signal?.aborted) return;
         setJsonError(t('Could not read that file. Paste the JSON below instead.'));
       } finally {
-        setReadingFile(false);
+        if (!signal?.aborted) setReadingFile(false);
       }
       return;
     }
@@ -547,12 +551,14 @@ export function AddThemeDialog({
       const papilotThemes: CustomTheme[] = [];
       const errors: string[] = [];
       for (const file of files) {
+        if (signal?.aborted) return;
         if (file.size > MAX_IMPORT_FILE_BYTES) {
           errors.push(`${file.name}: ${t('Theme files must be 256 KB or smaller.')}`);
           continue;
         }
         try {
           const text = await file.text();
+          if (signal?.aborted) return;
           const parsedRaw = parseJsonc(text);
           if (parsedRaw && typeof parsedRaw === 'object' && !Array.isArray(parsedRaw) && (parsedRaw as Record<string, unknown>).version === 1) {
             papilotThemes.push(parsePapilotThemeFile(parsedRaw));
@@ -565,6 +571,7 @@ export function AddThemeDialog({
         }
       }
 
+      if (signal?.aborted) return;
       const paired = vsCodeEntries.length > 0 ? pairImportedThemes(vsCodeEntries, undefined, 'imported') : [];
       const allIncoming = [...papilotThemes, ...paired];
       const existingIds = new Set(loadCustomThemes().map(item => item.id));
@@ -593,7 +600,7 @@ export function AddThemeDialog({
         onClose();
       }
     } finally {
-      setReadingFile(false);
+      if (!signal?.aborted) setReadingFile(false);
     }
   }
 

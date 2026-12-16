@@ -1,5 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { deflateRawSync } from 'node:zlib';
 import Fastify from 'fastify';
@@ -1353,5 +1355,115 @@ test('Fastify Open VSX theme routes return 200 on success and 400/502 JSON error
     assert.ok(!JSON.stringify(importLeak.json()).includes('SENSITIVE_INTERNAL_SECRET_12345'));
   } finally {
     await leakingApp.close();
+  }
+});
+
+test('Open VSX POST import succeeds over real localhost HTTP with an async preHandler hook', async () => {
+  const pkg = JSON.parse(fs.readFileSync(path.resolve('package.json'), 'utf8')) as { files?: string[] };
+  assert.ok(pkg.files?.includes('src/theme-import.ts'), 'package.json files allowlist must include src/theme-import.ts');
+
+  const vsixBytes = buildZip([
+    {
+      name: 'extension/package.json',
+      content: JSON.stringify({
+        publisher: 'acme',
+        name: 'aurora',
+        version: '1.0.0',
+        license: 'MIT',
+        displayName: 'Aurora Theme',
+        contributes: {
+          themes: [{ label: 'Aurora Dark', uiTheme: 'vs-dark', path: './themes/aurora.json' }],
+        },
+      }),
+    },
+    {
+      name: 'extension/themes/aurora.json',
+      content: JSON.stringify({
+        name: 'Aurora Dark',
+        type: 'dark',
+        colors: {
+          'editor.background': '#0f172a',
+          'editor.foreground': '#e2e8f0',
+          'focusBorder': '#38bdf8',
+        },
+      }),
+    },
+  ]);
+  const vsixSha = sha256Hex(vsixBytes);
+  let sawAbortedSignal = false;
+
+  const app = Fastify({ logger: false });
+  // Mirror app.ts:331 async preHandler so Node finishes consuming the POST body stream before the route runs.
+  app.addHook('preHandler', async () => {
+    await new Promise(resolve => setTimeout(resolve, 15));
+  });
+  registerThemeRoutes(app, {
+    fetchImpl: (async (url: string | URL | Request, init?: RequestInit) => {
+      if (init?.signal?.aborted) {
+        sawAbortedSignal = true;
+        throw new DOMException('Aborted', 'AbortError');
+      }
+      const href = typeof url === 'string' ? url : url instanceof URL ? url.href : url.url;
+      if (href.endsWith('/package.json')) {
+        return jsonResponse({
+          license: 'MIT',
+          contributes: { themes: [{ label: 'Aurora Dark', uiTheme: 'vs-dark', path: './themes/aurora.json' }] },
+        });
+      }
+      if (href.endsWith('.sha256')) {
+        return new Response(vsixSha, { status: 200, headers: { 'content-type': 'text/plain' } });
+      }
+      if (href.endsWith('.vsix')) {
+        return init?.method === 'HEAD'
+          ? new Response(null, { status: 200, headers: { 'content-length': String(vsixBytes.length) } })
+          : new Response(new Uint8Array(vsixBytes), { status: 200, headers: { 'content-type': 'application/octet-stream' } });
+      }
+      if (href.includes('/api/acme/aurora')) {
+        return jsonResponse({
+          namespace: 'acme',
+          name: 'aurora',
+          displayName: 'Aurora',
+          version: '1.0.0',
+          license: 'MIT',
+          files: {
+            manifest: 'https://open-vsx.org/files/acme/aurora/package.json',
+            download: 'https://open-vsx.org/files/acme/aurora/acme.aurora-1.0.0.vsix',
+            sha256: 'https://open-vsx.org/files/acme/aurora/acme.aurora-1.0.0.sha256',
+          },
+        });
+      }
+      if (href.includes('/api/acme/upstream-down')) {
+        return new Response('down', { status: 503 });
+      }
+      return new Response('not found', { status: 404 });
+    }) as typeof fetch,
+  });
+
+  await app.listen({ host: '127.0.0.1', port: 0 });
+  const address = app.server.address();
+  assert.ok(address && typeof address === 'object');
+  const origin = `http://127.0.0.1:${address.port}`;
+  try {
+    const okRes = await fetch(`${origin}/api/themes/openvsx/import`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ namespace: 'acme', name: 'aurora' }),
+    });
+    assert.equal(okRes.status, 200);
+    assert.equal(sawAbortedSignal, false);
+    const okBody = await okRes.json() as { collection: { id: string }; themes: Array<{ id: string }> };
+    assert.equal(okBody.collection.id, 'open-vsx:acme.aurora');
+    assert.equal(okBody.themes.length, 1);
+
+    const errRes = await fetch(`${origin}/api/themes/openvsx/import`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ namespace: 'acme', name: 'upstream-down' }),
+    });
+    assert.equal(errRes.status, 502);
+    const errBody = await errRes.json() as { error: string };
+    assert.ok(errBody.error);
+  } finally {
+    await app.close();
   }
 });

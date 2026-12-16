@@ -22,7 +22,7 @@
   --accent:#1b4ed8;--accent-hover:#1742b8;--accent-soft:rgb(27 78 216/.1);--accent-line:rgb(27 78 216/.3);--accent-fg:#ffffff;
   --primary:#1b4ed8;--primary-hover:#1742b8;--primary-fg:#ffffff;
   --switch-on:#1b4ed8;--switch-knob:#ffffff;
-  --green:#16a34a;--green-soft:#e6f6ec;--purple:#7c3aed;--purple-soft:#f3effb;--red:#fb2c36;--red-soft:#fcebec;--red-line:#f8c4b8;
+  --green:#15803d;--green-soft:#e6f6ec;--purple:#7c3aed;--purple-soft:#f3effb;--red:#cf222e;--red-soft:#fcebec;--red-line:#f8c4b8;
   --amber:#fe9a00;--amber-soft:#fcf4e8;--amber-line:#fcd99a;--amber-text:#bb4d00;
   --danger:#dc2626;--danger-hover:#b91c1c;
   /* Scale tokens: radii, typography, and standard control heights. */

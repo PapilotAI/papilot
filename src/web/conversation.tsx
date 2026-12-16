@@ -552,7 +552,9 @@ export function createConversation(api: ConversationApi) {
     const [savingQueuedEdit, setSavingQueuedEdit] = useState(false);
     const alternateModifier = useAlternateModifier(isRunning && !editingQueued, isMac, sendKey, panelRef);
     const dispatchMode = resolveComposerDispatchMode({ running: isRunning, defaultBehavior: followUpBehavior, alternateModifier });
+    const editingVersionRef = useRef(0);
     useEffect(() => {
+      editingVersionRef.current++;
       setEditingQueued(null);
       setEditingDraftText('');
       setBusyQueuedRunId(null);
@@ -564,12 +566,14 @@ export function createConversation(api: ConversationApi) {
         if (editingDraftText.trim() && editingDraftText.trim() !== editingQueued.text.trim() && !composer.text.trim()) {
           composer.edit(editingDraftText);
         }
+        editingVersionRef.current++;
         setEditingQueued(null);
         setEditingDraftText('');
       }
     }, [editingQueued, editingDraftText, queuedRuns, composer]);
     function beginEditQueued(run: QueuedRunSummary) {
       if (!run.editable || savingQueuedEdit) return;
+      editingVersionRef.current++;
       setEditingQueued(run);
       setEditingDraftText(run.text);
       viewOf(input.current).requestAnimationFrame(() => {
@@ -580,7 +584,8 @@ export function createConversation(api: ConversationApi) {
       });
     }
     function cancelEditQueued() {
-      if (!editingQueued) return;
+      if (!editingQueued || savingQueuedEdit) return;
+      editingVersionRef.current++;
       setEditingQueued(null);
       setEditingDraftText('');
       viewOf(input.current).requestAnimationFrame(() => input.current?.focus());
@@ -642,14 +647,17 @@ export function createConversation(api: ConversationApi) {
         if (savingQueuedEdit || blocked) return;
         const trimmed = editingDraftText.trim();
         if (!trimmed && !editingQueued.skill && !editingQueued.attachments?.length) return;
+        const submittedVersion = editingVersionRef.current;
         setSavingQueuedEdit(true);
         let patched = false;
         try {
           const editedRunId = editingQueued.id;
           await api(`/tasks/${encodeURIComponent(task.id)}/queue/${encodeURIComponent(editedRunId)}`, { text: trimmed }, undefined, undefined, undefined, 'PATCH');
           patched = true;
-          setEditingQueued(null);
-          setEditingDraftText('');
+          if (editingVersionRef.current === submittedVersion) {
+            setEditingQueued(null);
+            setEditingDraftText('');
+          }
           if (submitOptions?.alternate && isRunning) {
             await api(`/tasks/${encodeURIComponent(task.id)}/queue/${encodeURIComponent(editedRunId)}/promote`, {});
           }
@@ -1127,9 +1135,13 @@ export function createConversation(api: ConversationApi) {
           inputRef={input}
           label={editingQueued ? t('Edit queued message') : awaitingManual ? t('Paste ChatGPT Pro’s reply') : t('Instructions for {agent}', { agent: agentName(task) })}
           value={editingQueued ? editingDraftText : draft}
+          readOnly={Boolean(editingQueued && savingQueuedEdit)}
           onChange={(value, fromHistory) => {
-            if (editingQueued) setEditingDraftText(value);
-            else { composer.edit(value); if (value && !fromHistory) onInteract?.(); }
+            if (editingQueued) {
+              if (savingQueuedEdit) return;
+              editingVersionRef.current++;
+              setEditingDraftText(value);
+            } else { composer.edit(value); if (value && !fromHistory) onInteract?.(); }
           }}
           onSubmit={opts => void submit(opts)}
           history={awaitingManual || editingQueued ? undefined : () => composerHistory.entries(taskPrompts)}

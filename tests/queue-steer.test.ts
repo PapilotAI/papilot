@@ -506,3 +506,290 @@ test('queue REST endpoints return 404/409 appropriately and validate PATCH paylo
     f.close();
   }
 });
+
+test('deleting or reordering feedback-bearing queued runs preserves all feedback, and parallel enqueues do not duplicate it', async () => {
+  const feedbackItems = [{ id: 5, kind: 'comment', body: 'Fix theorem proof' }];
+  let feedbackDelay = 0;
+  const f = createFixture({
+    reviewHandler: async (_method, route) => {
+      if (route.includes('/feedback')) {
+        if (feedbackDelay > 0) await new Promise(resolve => setTimeout(resolve, feedbackDelay));
+        const after = Number(new URL(route, 'http://unused').searchParams.get('after'));
+        const remaining = feedbackItems.filter(item => item.id > after);
+        return { cursor: remaining.at(-1)?.id ?? after, feedback: remaining };
+      }
+      if (route.includes('/jobs/')) return { status: 'done', outcome: 'unchanged' };
+      if (route.endsWith('/publish')) return { job: 'job-1' };
+      return reviewSummary;
+    },
+  });
+  try {
+    await f.workspace.enqueue(f.task.id, 'Active turn', 'req-1', false);
+    await flushTurns();
+
+    // Case 1: Queue A with comment 5, then comment 6 arrives, queue B with comment 6, delete A -> B must deliver BOTH 5 & 6!
+    const qA = await f.workspace.enqueue(f.task.id, 'Handle comment 5', 'req-a', true);
+    assert.equal(qA.feedbackCursor, 5);
+    feedbackItems.push({ id: 6, kind: 'comment', body: 'Tighten appendix table' });
+    const qB = await f.workspace.enqueue(f.task.id, 'Handle comment 6', 'req-b', true);
+    assert.equal(qB.feedbackCursor, 6);
+
+    f.workspace.deleteQueuedRun(f.task.id, qA.id);
+    await f.completeTurn('turn-1', 'completed');
+    await flushTurns();
+
+    const starts = f.codex.calls.filter(c => c.method === 'turn/start');
+    assert.equal(starts.length, 2);
+    const secondPrompt = starts[1]!.params.input[0].text as string;
+    assert.match(secondPrompt, /Fix theorem proof/);
+    assert.match(secondPrompt, /Tighten appendix table/);
+    assert.equal(f.store.task(f.task.id).feedbackCursor, 6);
+
+    // Case 2: Reorder B2 ahead of A2 -> B2 delivers both 7 & 8; A2 does not duplicate 7.
+    feedbackItems.push({ id: 7, kind: 'comment', body: 'Clarify Lemma 2' });
+    const qA2 = await f.workspace.enqueue(f.task.id, 'Follow-up A2', 'req-a2', true);
+    feedbackItems.push({ id: 8, kind: 'comment', body: 'Check notation' });
+    const qB2 = await f.workspace.enqueue(f.task.id, 'Follow-up B2', 'req-b2', true);
+    f.workspace.reorderQueuedRun(f.task.id, qB2.id, { direction: 'up' });
+
+    await f.completeTurn('turn-2', 'completed');
+    await flushTurns();
+    const startsAfterB2 = f.codex.calls.filter(c => c.method === 'turn/start');
+    assert.equal(startsAfterB2.length, 3);
+    const b2Prompt = startsAfterB2[2]!.params.input[0].text as string;
+    assert.match(b2Prompt, /Clarify Lemma 2/);
+    assert.match(b2Prompt, /Check notation/);
+    assert.equal(f.store.task(f.task.id).feedbackCursor, 8);
+
+    await f.completeTurn('turn-3', 'completed');
+    await flushTurns();
+    const startsAfterA2 = f.codex.calls.filter(c => c.method === 'turn/start');
+    assert.equal(startsAfterA2.length, 4);
+    const a2Prompt = startsAfterA2[3]!.params.input[0].text as string;
+    assert.doesNotMatch(a2Prompt, /Clarify Lemma 2/);
+
+    // Case 3: Parallel enqueues with delayed feedback must serialize and capture comment 9 only once.
+    feedbackItems.push({ id: 9, kind: 'comment', body: 'Parallel note 9' });
+    feedbackDelay = 20;
+    const [p1, p2] = await Promise.all([
+      f.workspace.enqueue(f.task.id, 'Parallel 1', 'req-p1', true),
+      f.workspace.enqueue(f.task.id, 'Parallel 2', 'req-p2', true),
+    ]);
+    feedbackDelay = 0;
+    const cursors = [p1.feedbackCursor, p2.feedbackCursor].filter(v => v !== undefined);
+    assert.deepEqual(cursors, [9]);
+    assert.equal(Number(p1.prompt.includes('Parallel note 9')) + Number(p2.prompt.includes('Parallel note 9')), 1);
+  } finally {
+    f.close();
+  }
+});
+
+test('steer binds to originating turn attempt and clears if withdrawn before turn/start resolves', async () => {
+  // Part 1: Steer submitted during turn 1 with delayed feedback must NOT interrupt turn 2 if turn 1 completes first.
+  const feedbackGate = deferred<{ cursor: number; feedback: unknown[] }>();
+  let gatedOnce = false;
+  const f1 = createFixture({
+    reviewHandler: async (_method, route) => {
+      if (route.includes('/feedback')) {
+        if (!gatedOnce) {
+          gatedOnce = true;
+          return feedbackGate.promise;
+        }
+        return { cursor: 0, feedback: [] };
+      }
+      if (route.includes('/jobs/')) return { status: 'done', outcome: 'unchanged' };
+      if (route.endsWith('/publish')) return { job: 'job-1' };
+      return reviewSummary;
+    },
+  });
+  try {
+    await f1.workspace.enqueue(f1.task.id, 'Turn 1', 'req-1', false);
+    await flushTurns();
+    await f1.workspace.enqueue(f1.task.id, 'Turn 2 queued', 'req-2', false);
+
+    // Start steer during turn 1 (blocked on feedback)
+    const steerPromise = f1.workspace.enqueue(f1.task.id, 'Late steer for turn 1', 'req-steer', true, { dispatch: 'steer' });
+    await tick();
+
+    // Turn 1 finishes and Turn 2 starts before steer's feedback resolves
+    await f1.completeTurn('turn-1', 'completed');
+    await flushTurns();
+    assert.equal(f1.store.task(f1.task.id).turnId, 'turn-2');
+
+    feedbackGate.resolve({ cursor: 0, feedback: [] });
+    await steerPromise;
+    await flushTurns();
+    assert.equal(f1.codex.calls.filter(c => c.method === 'turn/interrupt').length, 0, 'stale steer must not interrupt turn 2');
+  } finally {
+    f1.close();
+  }
+
+  // Part 2: Steer submitted before turn/start acks and deleted before ack must NOT interrupt turn 1.
+  const f2 = createFixture();
+  try {
+    const startGate = deferred<{ turn: { id: string } }>();
+    f2.codex.customHandler = async (method) => {
+      if (method === 'turn/start') return startGate.promise;
+      if (method === 'turn/interrupt') return { ok: true };
+      return { thread: { id: 'thread-1' } };
+    };
+    await f2.workspace.enqueue(f2.task.id, 'Turn 1 slow ack', 'req-1', false);
+    await tick(); await tick();
+    const steerRun = await f2.workspace.enqueue(f2.task.id, 'Withdrawn steer', 'req-steer', false, { dispatch: 'steer' });
+    f2.workspace.deleteQueuedRun(f2.task.id, steerRun.id);
+
+    startGate.resolve({ turn: { id: 'turn-1' } });
+    await flushTurns();
+    assert.equal(f2.codex.calls.filter(c => c.method === 'turn/interrupt').length, 0, 'withdrawn steer must not interrupt turn 1');
+  } finally {
+    f2.close();
+  }
+});
+
+test('failed interrupt preserves queued runs, annotations, and attachments while task continues running', async () => {
+  const f = createFixture();
+  try {
+    f.codex.customHandler = async (method) => {
+      if (method === 'turn/start') return { turn: { id: `turn-${++f.codex.turnSeq}` } };
+      if (method === 'turn/interrupt') throw new Error('Agent refused interrupt');
+      return { thread: { id: 'thread-1' } };
+    };
+    const note: Annotation = {
+      id: 'note-keep', projectId: f.task.projectId, key: 'k1', page: 0, rect: [0, 0, 1, 1],
+      quote: 'Keep me', comment: 'Must survive failed pause', source: null, createdAt: 1,
+    };
+    f.store.saveAnnotation(note);
+    await f.workspace.enqueue(f.task.id, 'Active turn', 'req-1', false);
+    await flushTurns();
+
+    const file = await f.workspace.attachments.upload(f.task.projectId, 'keep.txt', Buffer.from('precious'));
+    const filePath = f.workspace.attachments.path(file);
+    const q1 = await f.workspace.enqueue(f.task.id, 'Queued work', 'req-q1', false, { notes: [note], attachments: [file.id] });
+
+    await assert.rejects(f.workspace.interrupt(f.task.id), /Agent refused interrupt/);
+    assert.equal(f.store.task(f.task.id).status, 'running');
+    assert.deepEqual(
+      f.workspace.snapshot().tasks.find(t => t.id === f.task.id)?.queuedRuns?.map(r => r.id),
+      [q1.id],
+    );
+    assert.equal(f.store.findAnnotation(f.task.projectId, note.id)?.taskId, f.task.id);
+    assert.equal(fs.existsSync(filePath), true);
+  } finally {
+    f.close();
+  }
+});
+
+test('steer preserves pinned initial run ahead of follow-ups, and deleting pinned initial run is rejected', async () => {
+  const f = createFixture();
+  try {
+    f.codex.ready = false;
+    const initial = await f.workspace.enqueue(f.task.id, 'Initial task prompt', 'req-init', false);
+    assert.equal(initial.queuedOnly, undefined);
+    const steer = await f.workspace.enqueue(f.task.id, 'Steer follow-up', 'req-steer', false, { dispatch: 'steer' });
+    assert.equal(steer.queuedOnly, true);
+
+    assert.throws(() => f.workspace.deleteQueuedRun(f.task.id, initial.id), (err: any) => err?.statusCode === 409);
+
+    f.codex.ready = true;
+    (f.workspace as any).schedule();
+    await flushTurns();
+    const starts = f.codex.calls.filter(c => c.method === 'turn/start');
+    assert.equal(starts.length, 1);
+    assert.match(starts[0]!.params.input[0].text, /Initial task prompt/);
+
+    await f.completeTurn('turn-1', 'completed');
+    await flushTurns();
+    const starts2 = f.codex.calls.filter(c => c.method === 'turn/start');
+    assert.equal(starts2.length, 2);
+    assert.match(starts2[1]!.params.input[0].text, /Steer follow-up/);
+  } finally {
+    f.close();
+  }
+});
+
+test('unexpected interruption holds queued runs, retry works after reorder, handoff preserves execution order, and cancelled annotations release cleanly', async () => {
+  // 1. Unexpected interruption without steer holds queue instead of auto-draining.
+  const f1 = createFixture();
+  try {
+    await f1.workspace.enqueue(f1.task.id, 'Active turn', 'req-1', false);
+    await flushTurns();
+    const q1 = await f1.workspace.enqueue(f1.task.id, 'Hold me', 'req-q1', false);
+
+    await f1.completeTurn('turn-1', 'interrupted');
+    await flushTurns();
+    assert.equal(f1.store.task(f1.task.id).status, 'interrupted');
+    assert.equal(f1.codex.calls.filter(c => c.method === 'turn/start').length, 1);
+    assert.deepEqual(f1.workspace.snapshot().tasks.find(t => t.id === f1.task.id)?.queuedRuns?.map(r => r.id), [q1.id]);
+  } finally {
+    f1.close();
+  }
+
+  // 2. Retry works when earlier-created run A fails after later-created run B succeeded (post-reorder).
+  const f2 = createFixture();
+  try {
+    await f2.workspace.enqueue(f2.task.id, 'Initial', 'req-1', false);
+    await flushTurns();
+    const qA = await f2.workspace.enqueue(f2.task.id, 'Run A', 'req-a', false);
+    const qB = await f2.workspace.enqueue(f2.task.id, 'Run B', 'req-b', false);
+    f2.workspace.reorderQueuedRun(f2.task.id, qB.id, { direction: 'up' });
+
+    await f2.completeTurn('turn-1', 'completed');
+    await flushTurns();
+    // B runs as turn-2 and completes with reply
+    f2.store.saveItem({ id: `${f2.task.id}:turn-2:msg`, taskId: f2.task.id, type: 'assistant', text: 'Reply for B', createdAt: Date.now() });
+    await f2.completeTurn('turn-2', 'completed');
+    await flushTurns();
+    // A runs as turn-3 and fails
+    await f2.completeTurn('turn-3', 'failed', { message: 'Run A failed' });
+    await flushTurns();
+
+    assert.equal(f2.store.task(f2.task.id).failedRunId, qA.id);
+    assert.equal(f2.workspace.snapshot().tasks.find(t => t.id === f2.task.id)?.canRetry, true);
+    f2.workspace.runtime.connected = true;
+    await f2.workspace.retryTurn(f2.task.id);
+    await flushTurns();
+    const starts = f2.codex.calls.filter(c => c.method === 'turn/start');
+    assert.equal(starts.length, 4);
+    assert.match(starts[3]!.params.input[0].text, /Run A/);
+
+    // Complete retried A with reply, then check handoffPrompt execution order: Initial -> B -> A
+    f2.store.saveItem({ id: `${f2.task.id}:turn-4:msg`, taskId: f2.task.id, type: 'assistant', text: 'Reply for A', createdAt: Date.now() });
+    await f2.completeTurn('turn-4', 'completed');
+    await flushTurns();
+    const handoff = (f2.workspace as any).handoffPrompt(f2.store.task(f2.task.id), { id: 'next' }) as string;
+    const idxB = handoff.indexOf('Run B');
+    const idxReplyB = handoff.indexOf('Reply for B');
+    const idxA = handoff.indexOf('Run A');
+    const idxReplyA = handoff.indexOf('Reply for A');
+    assert.ok(idxB >= 0 && idxReplyB > idxB && idxA > idxReplyB && idxReplyA > idxA, `Handoff must follow execution order B -> Reply B -> A -> Reply A:\n${handoff}`);
+  } finally {
+    f2.close();
+  }
+
+  // 3. Cancelled never-started run does not keep an annotation claimed after requeue + delete.
+  const f3 = createFixture();
+  try {
+    const note: Annotation = {
+      id: 'note-requeue', projectId: f3.task.projectId, key: 'k1', page: 0, rect: [0, 0, 1, 1],
+      quote: 'Requeue me', comment: 'Check ownership', source: null, createdAt: 1,
+    };
+    f3.store.saveAnnotation(note);
+    await f3.workspace.enqueue(f3.task.id, 'Active turn', 'req-1', false);
+    await flushTurns();
+
+    await f3.workspace.enqueue(f3.task.id, 'First queue', 'req-q1', false, { notes: [note] });
+    await f3.workspace.interrupt(f3.task.id);
+    assert.equal(f3.store.findAnnotation(f3.task.projectId, note.id)?.taskId, undefined);
+    await f3.completeTurn('turn-1', 'interrupted');
+    await flushTurns();
+
+    await f3.workspace.enqueue(f3.task.id, 'Second active', 'req-2', false);
+    await flushTurns();
+    const q2 = await f3.workspace.enqueue(f3.task.id, 'Second queue', 'req-q2', false, { notes: [note] });
+    assert.equal(f3.store.findAnnotation(f3.task.projectId, note.id)?.taskId, f3.task.id);
+    f3.workspace.deleteQueuedRun(f3.task.id, q2.id);
+    assert.equal(f3.store.findAnnotation(f3.task.projectId, note.id)?.taskId, undefined, 'cancelled never-started run must not keep annotation claimed');
+  } finally {
+    f3.close();
+  }
+});

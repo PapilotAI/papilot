@@ -76,6 +76,13 @@ function createMockState() {
     inputHistory: [],
   });
 
+  let patchGate = null;
+  function delayNextPatch() {
+    let release;
+    const promise = new Promise(resolve => { release = resolve; });
+    patchGate = { promise, release };
+    return () => release();
+  }
   async function install(page) {
     await page.route('**/api/**', async route => {
       const req = route.request();
@@ -125,6 +132,11 @@ function createMockState() {
         if (method === 'PATCH' && !action) {
           const body = req.postDataJSON();
           requests.push({ method, path: url.pathname, body });
+          if (patchGate) {
+            const gate = patchGate;
+            patchGate = null;
+            await gate.promise;
+          }
           const target = queuedRuns.find(r => r.id === runId);
           assert.ok(target, `Expected queued run ${runId} for PATCH`);
           target.text = String(body.text || '').trim();
@@ -167,6 +179,7 @@ function createMockState() {
     requests,
     getQueuedRuns: () => queuedRuns,
     setQueuedRuns: next => { queuedRuns = next; },
+    delayNextPatch,
     install,
   };
 }
@@ -304,7 +317,13 @@ try {
   await expect(tray.locator('.queued-run-item')).toHaveCount(4);
   await expect(composerInput).toHaveValue(prompts[3]);
   await composerInput.fill('Summarize the remaining limitations in two crisp sentences.');
+  const releasePatch = state.delayNextPatch();
   await composerInput.press('Enter');
+  // While PATCH is in flight, textarea must be read-only so typing cannot be silently dropped on resolve.
+  await expect(composerInput).toHaveAttribute('readonly', '');
+  await composerInput.pressSequentially(' SHOULD_NOT_TYPE');
+  await expect(composerInput).toHaveValue('Summarize the remaining limitations in two crisp sentences.');
+  releasePatch();
   await expect(tray.locator('.queued-run-bubble').last()).toContainText('Summarize the remaining limitations in two crisp sentences.');
   await expect(composerInput).toHaveValue('');
 

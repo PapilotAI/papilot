@@ -1180,7 +1180,7 @@ export function registerThemeRoutes(app: FastifyInstance, options: { fetchImpl?:
         };
         request.raw.on('aborted', abort);
         reply.raw.on('close', onClose);
-        if (request.raw.aborted || request.raw.destroyed || (reply.raw.destroyed && !reply.raw.writableFinished)) {
+        if (request.raw.aborted || (request.raw.destroyed && !request.raw.complete) || (reply.raw.destroyed && !reply.raw.writableFinished)) {
           abort();
         }
         try {
@@ -1222,7 +1222,7 @@ export function registerThemeRoutes(app: FastifyInstance, options: { fetchImpl?:
         };
         request.raw.on('aborted', abort);
         reply.raw.on('close', onClose);
-        if (request.raw.aborted || request.raw.destroyed || (reply.raw.destroyed && !reply.raw.writableFinished)) {
+        if (request.raw.aborted || (request.raw.destroyed && !request.raw.complete) || (reply.raw.destroyed && !reply.raw.writableFinished)) {
           abort();
         }
         try {
