@@ -773,6 +773,37 @@ test("cropping guards hidden decisions, rehomes cross-column changes, preserves 
     expect(Math.abs(jumpCheck.actual - jumpCheck.rightExpected)).toBeLessThan(4);
     expect(Math.abs(jumpCheck.leftExpected - jumpCheck.rightExpected)).toBeGreaterThan(15);
 
+    // Find for a cross-column continuation ("RIGHT LINE 01") must reveal its
+    // rendered after strip inside the left-column host card rather than an
+    // empty right-column cut.
+    await page.locator("#paper").evaluate((root) => {
+      root.scrollTop = 0;
+    });
+    await page.evaluate(() => {
+      window.dispatchEvent(
+        new CustomEvent("papilot:review:pdf-reader-command", {
+          detail: { type: "find", query: "RIGHT LINE 01", again: false, previous: false },
+        }),
+      );
+    });
+    await expect
+      .poll(() =>
+        page.evaluate(() => {
+          const root = document.getElementById("paper")!.getBoundingClientRect();
+          const strips = [...document.querySelectorAll<HTMLElement>('.paper .change[data-stop="2"] .side .pdf-strip[data-strip-side="after"]')];
+          const cont = strips[1]?.getBoundingClientRect();
+          return Boolean(cont && cont.bottom > root.top && cont.top < root.bottom);
+        }),
+      )
+      .toBe(true);
+    await page.evaluate(() => {
+      window.dispatchEvent(
+        new CustomEvent("papilot:review:pdf-reader-command", {
+          detail: { type: "closeFind" },
+        }),
+      );
+    });
+
     // R6-1 & R6-2: With all right-column changes accepted under [0.5, 0, 1, 1]
     // (current === -1), scroll away to the bottom and clear the crop -> pending
     // stop 0 must be revealed on both axes. Also verify horizontal reveal when
@@ -1083,19 +1114,27 @@ test("manual horizontal panning at high zoom switches selection to the visible c
     await expect.poll(() => decisionPayloads.length).toBe(1);
     expect(decisionPayloads[0].changes).toEqual(["u-pan-right"]);
     // Immediately interrupt auto-advance to u-pan-left (within < 200ms, inside
-    // the 800ms window) by panning horizontally away so u-pan-left is offscreen,
-    // and verify pressing A is blocked immediately.
+    // the 800ms window) by panning so ~80px of u-pan-left's trailing whitespace
+    // remains in the viewport while all its text is offscreen to the left, and
+    // verify pressing A is still blocked.
     await expect(page.locator('.paper .change[data-stop="0"]')).toHaveClass(/current/);
     await page.locator("#paper").evaluate((root) => {
       root.dispatchEvent(new WheelEvent("wheel", { deltaX: 600, bubbles: true }));
-      root.scrollLeft = root.scrollWidth;
+      const card = root.querySelector<HTMLElement>('.paper .change[data-stop="0"]')!;
+      const strip = card.querySelector<HTMLElement>(".side .pdf-strip")!;
+      const rBox = root.getBoundingClientRect(),
+        sBox = strip.getBoundingClientRect();
+      root.scrollLeft = root.scrollLeft + (sBox.right - rBox.left) - 80;
     });
     await expect
       .poll(() =>
         page.evaluate(() => {
           const root = document.getElementById("paper")!.getBoundingClientRect();
-          const card = document.querySelector<HTMLElement>('.paper .change[data-stop="0"]')!.getBoundingClientRect();
-          return card.right <= root.left;
+          const strip = document.querySelector<HTMLElement>('.paper .change[data-stop="0"] .side .pdf-strip')!;
+          const sBox = strip.getBoundingClientRect();
+          const tr = Number(strip.dataset.textRight ?? 1);
+          const textRight = sBox.left + tr * sBox.width;
+          return sBox.right > root.left + 60 && textRight <= root.left;
         }),
       )
       .toBe(true);

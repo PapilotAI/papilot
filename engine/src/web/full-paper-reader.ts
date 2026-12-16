@@ -160,19 +160,31 @@ export function fullPaperReader(container: HTMLElement, root: HTMLElement, pdf: 
     const current = visible[state.page - 1];
     const page = current?.fraction === 1 ? current.index : visible.sort((a, b) => b.fraction - a.fraction)[0]?.index ?? 0;
     const rootBox = root.getBoundingClientRect();
+    const isPdfXVisibleOnFullPage = (element: HTMLElement, x: number, pageWidth: number) => {
+      const crop = cropRange(pageWidth);
+      if (x < crop.left - 1 || x > crop.right + 1) return false;
+      const elemBox = element.getBoundingClientRect();
+      if (elemBox.width <= rootBox.width + 1) return true;
+      const minVis = Math.min(48, rootBox.width * 0.25);
+      const headingX = elemBox.left + ((x - crop.left) / crop.span) * elemBox.width;
+      const colRightPdf = x < pageWidth / 2 - 1 ? pageWidth / 2 : pageWidth;
+      const headingRight = elemBox.left + ((colRightPdf - crop.left) / crop.span) * elemBox.width;
+      return headingX < rootBox.right - minVis && headingRight > rootBox.left + minVis;
+    };
     if (activeColumn && activeColumn.page !== page) {
       activeColumn = null;
     } else if (activeColumn) {
       const activeEl = list[page];
       const activeWidth = Number(activeEl?.dataset.pdfWidth) || 0;
-      const activeVisible = activeEl
-        ? [...activeEl.querySelectorAll<HTMLElement>('[data-pdf-left]')].some(
+      const colBands = activeEl ? [...activeEl.querySelectorAll<HTMLElement>('[data-pdf-left]')] : [];
+      const activeVisible = colBands.length
+        ? colBands.some(
             item =>
               !item.closest('[hidden]') &&
               matchesX(item, activeColumn!.x, activeWidth) &&
               isBandHorizontallyReadable(item, rootBox, activeWidth),
           )
-        : false;
+        : Boolean(activeEl && activeWidth > 0 && isPdfXVisibleOnFullPage(activeEl, activeColumn.x, activeWidth));
       if (!activeVisible) activeColumn = null;
     }
     const outlineItemVisibleOnPage = (element: HTMLElement, item: typeof state.outline[number], band: HTMLElement | undefined) => {
@@ -181,7 +193,13 @@ export function fullPaperReader(container: HTMLElement, root: HTMLElement, pdf: 
         const crop = cropRange(pageWidth);
         if (item.left < crop.left - 1 || item.left > crop.right + 1) return false;
       }
-      if (!band || band.dataset.pdfLeft === undefined) return true;
+      if (!band || band.dataset.pdfLeft === undefined) {
+        if (item.left != null && pageWidth > 0) {
+          if (!isPdfXVisibleOnFullPage(element, item.left, pageWidth)) return false;
+          if (activeColumn && activeColumn.page === item.page - 1 && item.left >= pageWidth / 2 - 1 && activeColumn.x < pageWidth / 2 - 1) return false;
+        }
+        return true;
+      }
       if (item.left != null && !matchesX(band, item.left, pageWidth)) return false;
       if (!isBandHorizontallyReadable(band, rootBox, pageWidth)) return false;
       if (activeColumn && activeColumn.page === item.page - 1 && Number(band.dataset.pdfLeft) > activeColumn.x + 1) return false;

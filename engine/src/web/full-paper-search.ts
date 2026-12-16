@@ -33,7 +33,9 @@ export function fullPaperSearch(container: HTMLElement, root: HTMLElement, pdf: 
       if (!text.has(pageIndex)) text.set(pageIndex, pdf.getPage(pageIndex + 1).then(page => page.getTextContent({ disableNormalization: true })));
       const content = await text.get(pageIndex)!;
       if (!alive || version !== generation) return;
-      const slices = [...page.querySelectorAll<HTMLElement>('.paper-slice')];
+      const slices = [...page.querySelectorAll<HTMLElement>('.paper-slice')].filter(
+        slice => !slice.closest('[hidden]') && slice.dataset.blank !== 'true',
+      );
       const height = Number(page.dataset.pdfHeight);
       let offset = 0;
       for (const item of content.items) {
@@ -47,17 +49,60 @@ export function fullPaperSearch(container: HTMLElement, root: HTMLElement, pdf: 
           const left = item.transform[4] + item.width * Math.max(0, match - start) / item.str.length;
           const right = item.transform[4] + item.width * Math.min(item.str.length, match + lengths[index] - start) / item.str.length;
           const bottom = height - item.transform[5], top = bottom - item.height;
-          let target: HTMLElement | undefined;
+          const minOverlapX = Math.min(1, Math.max(0.01, (right - left) * 0.25)),
+            minOverlapY = Math.min(1, Math.max(0.01, (bottom - top) * 0.25));
+          const overlapArea = (ax0: number, ay0: number, ax1: number, ay1: number) => {
+            const dx = Math.min(ax1, right) - Math.max(ax0, left),
+              dy = Math.min(ay1, bottom) - Math.max(ay0, top);
+            return dx > 0 && dy > 0 ? dx * dy : 0;
+          };
+          const pageLabel = page.dataset.pageLabel;
+          const findMatchingStrip = (scope: ParentNode, requireLabel: boolean) => {
+            let best: { el: HTMLElement; area: number } | undefined;
+            for (const strip of scope.querySelectorAll<HTMLElement>('.pdf-strip[data-strip-side="after"]')) {
+              if (strip.closest('[hidden]')) continue;
+              if (requireLabel && strip.dataset.page !== pageLabel) continue;
+              const sTop = Number(strip.dataset.stripTop),
+                sHeight = Number(strip.dataset.stripHeight),
+                sLeft = Number(strip.dataset.stripLeft ?? 0),
+                sWidth = Number(strip.dataset.stripWidth ?? 0);
+              if (!Number.isFinite(sTop) || !(sWidth > 0) || !(sHeight > 0)) continue;
+              const area = overlapArea(sLeft, sTop, sLeft + sWidth, sTop + sHeight);
+              if (area > (best?.area ?? 0)) best = { el: strip, area };
+            }
+            return best;
+          };
+          const bestStrip =
+            findMatchingStrip(page, false) ||
+            (pageLabel ? findMatchingStrip(container, true) : undefined);
+          let bestSliceArea = 0;
           for (const slice of slices) {
-            const x0 = Number(slice.dataset.left), x1 = Number(slice.dataset.right), y0 = Number(slice.dataset.top), y1 = Number(slice.dataset.bottom);
-            const x = Math.max(x0, left), y = Math.max(y0, top), r = Math.min(x1, right), b = Math.min(y1, bottom);
-            if (r <= x || b <= y) continue;
-            const mark = container.ownerDocument.createElement('span');
-            mark.className = 'paper-find-mark' + (selectedMatch ? ' selected' : '');
-            Object.assign(mark.style, { left: `${(x - x0) / (x1 - x0) * 100}%`, top: `${(y - y0) / (y1 - y0) * 100}%`, width: `${(r - x) / (x1 - x0) * 100}%`, height: `${(b - y) / (y1 - y0) * 100}%` });
-            slice.append(mark); target ||= mark;
+            const area = overlapArea(
+              Number(slice.dataset.left),
+              Number(slice.dataset.top),
+              Number(slice.dataset.right),
+              Number(slice.dataset.bottom),
+            );
+            if (area > bestSliceArea) bestSliceArea = area;
           }
-          // A match in replaced lines points to their review row.
+          let target: HTMLElement | undefined;
+          // If a rendered after strip owns more of the match than any surviving
+          // PDF slice (avoiding small ascender overhangs into adjacent slices),
+          // resolve directly to that rendered strip.
+          if (bestStrip && bestStrip.area > bestSliceArea) {
+            target = bestStrip.el;
+          } else {
+            for (const slice of slices) {
+              const x0 = Number(slice.dataset.left), x1 = Number(slice.dataset.right), y0 = Number(slice.dataset.top), y1 = Number(slice.dataset.bottom);
+              const x = Math.max(x0, left), y = Math.max(y0, top), r = Math.min(x1, right), b = Math.min(y1, bottom);
+              if (r - x < minOverlapX || b - y < minOverlapY) continue;
+              const mark = container.ownerDocument.createElement('span');
+              mark.className = 'paper-find-mark' + (selectedMatch ? ' selected' : '');
+              Object.assign(mark.style, { left: `${(x - x0) / (x1 - x0) * 100}%`, top: `${(y - y0) / (y1 - y0) * 100}%`, width: `${(r - x) / (x1 - x0) * 100}%`, height: `${(b - y) / (y1 - y0) * 100}%` });
+              slice.append(mark); target ||= mark;
+            }
+            target ||= bestStrip?.el;
+          }
           target ||= [...page.querySelectorAll<HTMLElement>('[data-pdf-top]')].find(band =>
             !band.closest('[hidden]') &&
             Number(band.dataset.pdfTop) <= top && Number(band.dataset.pdfBottom) >= top &&
@@ -66,11 +111,27 @@ export function fullPaperSearch(container: HTMLElement, root: HTMLElement, pdf: 
             revealed = revealKey;
             const tBox = target.getBoundingClientRect(),
               rBox = root.getBoundingClientRect();
-            root.scrollTop += tBox.top - rBox.top - root.clientHeight / 3;
+            const isStrip = target.classList.contains('pdf-strip');
+            let matchTop = tBox.top;
+            if (isStrip) {
+              const sTop = Number(target.dataset.stripTop), sHeight = Number(target.dataset.stripHeight);
+              if (Number.isFinite(sTop) && sHeight > 0) {
+                matchTop = tBox.top + (Math.max(0, Math.min(sHeight, top - sTop)) / sHeight) * tBox.height;
+              }
+            }
+            root.scrollTop += matchTop - rBox.top - root.clientHeight / 3;
             if (root.scrollWidth > root.clientWidth + 1) {
               const pageWidth = Number(page.dataset.pdfWidth) || 0;
               let matchLeft = tBox.left, matchWidth = tBox.width;
-              if (!target.classList.contains('paper-find-mark')) {
+              if (isStrip) {
+                const sLeft = Number(target.dataset.stripLeft ?? 0), sWidth = Number(target.dataset.stripWidth ?? 0);
+                if (sWidth > 0) {
+                  const clampedL = Math.max(sLeft, Math.min(sLeft + sWidth, left));
+                  const clampedR = Math.max(clampedL, Math.min(sLeft + sWidth, right));
+                  matchLeft = tBox.left + ((clampedL - sLeft) / sWidth) * tBox.width;
+                  matchWidth = ((clampedR - clampedL) / sWidth) * tBox.width;
+                }
+              } else if (!target.classList.contains('paper-find-mark')) {
                 const col = target.closest<HTMLElement>('.paper-column');
                 const boxLeft = col?.dataset.boxLeft !== undefined
                   ? Number(col.dataset.boxLeft)

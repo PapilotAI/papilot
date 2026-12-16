@@ -722,18 +722,31 @@ export function ReviewApp({
       minVisible = Math.min(48, viewWidth * 0.25, itemWidth * 0.5);
     return overlap >= Math.max(1, minVisible);
   }
+  function stripContentBounds(strip: HTMLElement): { left: number; right: number } {
+    const sb = strip.getBoundingClientRect();
+    const tl = strip.dataset.textLeft !== undefined ? Number(strip.dataset.textLeft) : NaN;
+    const tr = strip.dataset.textRight !== undefined ? Number(strip.dataset.textRight) : NaN;
+    if (Number.isFinite(tl) && Number.isFinite(tr) && tr > tl && sb.width > 0) {
+      return {
+        left: sb.left + tl * sb.width,
+        right: sb.left + tr * sb.width,
+      };
+    }
+    return { left: sb.left, right: sb.right };
+  }
   function isCardHorizontallyReadable(article: HTMLElement, rootBox: DOMRect) {
     const artBox = article.getBoundingClientRect();
     if (!isHorizontallyReadable(artBox.left, artBox.right, rootBox.left, rootBox.right)) return false;
-    // A promoted full-width card can span the viewport while its rendered
-    // column strips sit entirely offscreen; require at least one visible strip.
+    // Require meaningful horizontal overlap with actual rendered strip content
+    // (using glyph bounds when present) so trailing margin/column whitespace
+    // never retains selection or enables keyboard decisions.
     const strips = [...article.querySelectorAll<HTMLElement>(".side .pdf-strip")].filter(
       (el) => !el.closest("[hidden]"),
     );
     if (!strips.length) return true;
     return strips.some((strip) => {
-      const sb = strip.getBoundingClientRect();
-      return isHorizontallyReadable(sb.left, sb.right, rootBox.left, rootBox.right);
+      const { left, right } = stripContentBounds(strip);
+      return isHorizontallyReadable(left, right, rootBox.left, rootBox.right);
     });
   }
   function reveal(article: HTMLElement, behavior: ScrollBehavior = "instant") {
@@ -751,9 +764,11 @@ export function ReviewApp({
     );
     const cardReadable = isCardHorizontallyReadable(article, rootBox);
     if (!cardReadable) {
-      const targetBox = (visibleStrips[0] ?? article).getBoundingClientRect();
+      const targetLeft = visibleStrips[0]
+        ? stripContentBounds(visibleStrips[0]).left
+        : artBox.left;
       const paddingLeft = parseFloat(getComputedStyle(root).paddingLeft) || 0;
-      left = Math.max(0, startLeft + targetBox.left - rootBox.left - paddingLeft);
+      left = Math.max(0, startLeft + targetLeft - rootBox.left - paddingLeft);
     } else if (!visibleStrips.length && artBox.left < rootBox.left) {
       const paddingLeft = parseFloat(getComputedStyle(root).paddingLeft) || 0;
       left = Math.max(0, startLeft + artBox.left - rootBox.left - paddingLeft);
