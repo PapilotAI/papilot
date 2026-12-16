@@ -34,6 +34,8 @@ try {
           { id: '["gateway-b","my-model"]', name: '["gateway-b","my-model"]', source: 'Gateway B', isDefault: false, efforts: [], defaultEffort: null },
           { id: '["gateway","no-src-model"]', name: '["gateway","no-src-model"]', isDefault: false, efforts: [], defaultEffort: null },
           { id: '["gateway-b","no-src-model"]', name: '["gateway-b","no-src-model"]', isDefault: false, efforts: [], defaultEffort: null },
+          { id: '["gateway","model-latest"]', name: 'Model', source: 'Gateway', isDefault: false, efforts: [], defaultEffort: null },
+          { id: '["gateway","model-2026"]', name: 'Model', source: 'Gateway', isDefault: false, efforts: [], defaultEffort: null },
         ]),
         account: 'Local DeepSeek configuration',
       },
@@ -96,6 +98,8 @@ try {
       await expect(option('my-model · Gateway · DeepSeek')).toHaveCount(1);
       await expect(option('no-src-model · gateway · DeepSeek')).toHaveCount(1);
       await expect(option('no-src-model · gateway-b · DeepSeek')).toHaveCount(1);
+      await expect(option('Model · model-latest · Gateway · DeepSeek')).toHaveCount(1);
+      await expect(option('Model · model-2026 · Gateway · DeepSeek')).toHaveCount(1);
       await option('my-model · Gateway · DeepSeek').click();
       await expect(picker).toContainText('my-model');
       assert.equal(await page.evaluate(() => localStorage.getItem('papilot:model:deepseek')), '["gateway","my-model"]');
@@ -153,6 +157,14 @@ try {
       await expect(models.locator('.runtime-model-star.is-favorite')).toHaveCount(2);
       const nameBox = await models.locator('.runtime-model-toggle>span:first-child').first().boundingBox();
       assert.ok(nameBox && nameBox.width >= 90, `mobile model name must remain readable, got ${nameBox?.width}px`);
+      // Non-colliding slugs stay hidden on mobile, while slugs needed to disambiguate same-provider rows stay visible.
+      await expect(models.locator('.runtime-model-toggle').nth(0).locator('.runtime-model-slug')).toBeHidden();
+      const mobileLatest = models.locator('.runtime-model-toggle').nth(6);
+      const mobile2026 = models.locator('.runtime-model-toggle').nth(7);
+      await expect(mobileLatest.locator('.runtime-model-slug')).toBeVisible();
+      await expect(mobile2026.locator('.runtime-model-slug')).toBeVisible();
+      assert.match(await mobileLatest.innerText(), /Model[\s\S]*model-latest[\s\S]*Gateway/);
+      assert.match(await mobile2026.innerText(), /Model[\s\S]*model-2026[\s\S]*Gateway/);
       assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth), false);
       await page.locator('.runtime-agent-detail').screenshot({ path: `test-results/agent-choices-deepseek-${width}-${dark ? 'dark' : 'light'}.png`, animations: 'disabled' });
     }
@@ -229,13 +241,16 @@ try {
       await page.screenshot({ path: `test-results/agent-choices-search-${width}.png`, animations: 'disabled' });
       // JSON-tuple wire IDs (DeepSeek Harness) display unwrapped slugs and group sources without exposing raw JSON.
       await card('deepseek').locator('.diagnostic-agent-button').click();
-      await expect(models.locator('.runtime-model-toggle')).toHaveCount(6);
+      await expect(models.locator('.runtime-model-toggle')).toHaveCount(8);
       const dsFirst = models.locator('.runtime-model-toggle').nth(0);
       const dsSecond = models.locator('.runtime-model-toggle').nth(1);
       const dsThird = models.locator('.runtime-model-toggle').nth(2);
       const dsFifth = models.locator('.runtime-model-toggle').nth(4);
       const dsSixth = models.locator('.runtime-model-toggle').nth(5);
+      const dsSeventh = models.locator('.runtime-model-toggle').nth(6);
+      const dsEighth = models.locator('.runtime-model-toggle').nth(7);
       await expect(dsFirst.locator('.runtime-model-slug')).toHaveText('deepseek/deepseek-v4.1-flash-ultrafast');
+      await expect(dsFirst.locator('.runtime-model-slug')).toBeVisible();
       await expect(dsFirst.locator('.runtime-model-meta')).toHaveText('OpenGateway');
       await expect(dsFirst).toHaveAttribute('title', 'deepseek/deepseek-v4.1-flash-ultrafast');
       await expect(dsSecond.locator('.runtime-model-slug')).toHaveCount(0);
@@ -254,6 +269,13 @@ try {
       await expect(dsSixth.locator('.runtime-model-meta')).toHaveText('gateway-b');
       await expect(dsSixth).toHaveAttribute('title', 'no-src-model · gateway-b');
       await expect(dsSixth).toHaveAttribute('aria-label', 'no-src-model · gateway-b');
+      // Same display name + same provider keeps distinguishing slugs visible even on narrow mobile widths.
+      await expect(dsSeventh.locator('.runtime-model-slug')).toBeVisible();
+      await expect(dsSeventh.locator('.runtime-model-slug')).toHaveText('model-latest');
+      await expect(dsEighth.locator('.runtime-model-slug')).toBeVisible();
+      await expect(dsEighth.locator('.runtime-model-slug')).toHaveText('model-2026');
+      assert.match(await dsSeventh.innerText(), /Model[\s\S]*model-latest[\s\S]*Gateway/);
+      assert.match(await dsEighth.innerText(), /Model[\s\S]*model-2026[\s\S]*Gateway/);
       await page.locator('.runtime-agent-detail').screenshot({ path: `test-results/agent-choices-deepseek-${width}.png`, animations: 'disabled' });
       await dsThird.click();
       assert.deepEqual(changes.at(-1), { agent: 'deepseek', hiddenModels: ['["gateway","my-model"]'] });

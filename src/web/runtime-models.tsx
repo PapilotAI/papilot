@@ -110,6 +110,9 @@ export function RuntimeModels({ agent, models, connected, hidden = [], favorites
               const source = formatModelSource(model, listed);
               const rowLabel = formatModelSelectLabel(model, listed);
               const hasSlug = Boolean(label && displaySlug && label !== displaySlug);
+              const needsSlug = hasSlug && listed.some(
+                other => other.id !== model.id && formatModelDisplayName(other) === label && formatModelSource(other, listed) === source,
+              );
               const caps: string[] = [];
               if (source) caps.push(source);
               if (model.serviceTiers?.length) caps.push(t('Fast mode'));
@@ -137,7 +140,7 @@ export function RuntimeModels({ agent, models, connected, hidden = [], favorites
                   ) : null}
                   <button
                     type="button"
-                    className="runtime-model-toggle"
+                    className={'runtime-model-toggle' + (needsSlug ? ' has-required-slug' : '')}
                     aria-label={rowLabel}
                     aria-pressed={shown}
                     disabled={!reported}
@@ -145,7 +148,7 @@ export function RuntimeModels({ agent, models, connected, hidden = [], favorites
                     onClick={() => toggle(model.id)}
                   >
                     <span>{label}</span>
-                    {hasSlug && <code className="runtime-model-slug">{displaySlug}</code>}
+                    {hasSlug && <code className={'runtime-model-slug' + (needsSlug ? ' is-required' : '')}>{displaySlug}</code>}
                     {caps.length > 0 && <small className="runtime-model-meta">{caps.join(' · ')}</small>}
                     <i className={'runtime-model-pill' + (shown ? ' is-on' : '')} aria-hidden="true"/>
                   </button>

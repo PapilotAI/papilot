@@ -335,7 +335,7 @@
 /* The label draws the field, so the dialog's own input box is reset inside it. */
 .settings-dialog .runtime-model-search input,.settings-dialog .runtime-model-search input:is(:hover,:focus){height:100%;margin:0;padding:0;border:0;border-radius:0;background:none;box-shadow:none;font-size:12px}
 .runtime-model-empty{margin:0;font-size:12px;color:var(--text-3)}
-@media(max-width:680px){.runtime-model-toggle{gap:6px}.runtime-model-toggle>span:first-child{flex:1 1 auto}.runtime-model-slug{display:none}.runtime-model-meta{max-width:38%;margin-left:0}}
+@media(max-width:680px){.runtime-model-toggle{gap:6px}.runtime-model-toggle:not(.has-required-slug)>span:first-child{flex:1 1 auto}.runtime-model-slug:not(.is-required){display:none}.runtime-model-meta{max-width:38%;margin-left:0}}
 @media(pointer:coarse){.runtime-model-toggle{min-height:36px;font-size:13.5px}.runtime-model-star{opacity:.75;min-width:32px;min-height:32px}.runtime-models-actions button{min-height:32px;font-size:13px}.settings-dialog .runtime-model-search{max-width:none;height:36px}.settings-dialog .runtime-model-search input:is(*,:focus){font-size:16px}}
 .runtime-agent-help{margin:0;font-size:12px;color:var(--text-2);overflow-wrap:anywhere}
 .runtime-agent-help p{margin:0 0 8px}
