@@ -39,7 +39,7 @@ import { useConnectAuth } from './connect/provider.tsx';
 import { initialsFor } from './host-account-menu.tsx';
 import type { ConnectState, HostChrome, OverleafState } from '../shared.ts';
 
-type SettingsPage = 'general' | 'connect' | 'connect-account' | 'appearance' | 'notifications' | 'review' | 'quickNotes' | 'shortcuts' | 'statistics' | 'about' | 'licenses' | 'agents' | 'git' | 'latex' | 'skills' | 'memory' | 'updates' | 'overleaf' | 'zotero' | 'experiments';
+type SettingsPage = 'general' | 'connect' | 'connect-account' | 'appearance' | 'notifications' | 'review' | 'quickNotes' | 'shortcuts' | 'statistics' | 'about' | 'licenses' | 'agents' | 'git' | 'latex' | 'skills' | 'memory' | 'updates' | 'overleaf' | 'library' | 'experiments';
 export type SettingsInitialPage = 'general' | 'connect' | 'shortcuts' | 'quickNotes' | 'statistics' | 'git' | 'git-conflicts' | 'latex' | 'agents' | 'memory' | 'updates';
 type SettingsEntry = { page: SettingsPage; label: string; icon: string; keywords?: string };
 
@@ -120,7 +120,7 @@ export function SettingsDialog({ theme, onTheme, resolved, appearance, onAppeara
       ...(showAgentsPage ? [{ page: 'agents' as const, label: t('Agents'), icon: 'terminal', keywords: `${t('Agent configuration')} ${t('Available models')} ${t('Usage & limits')}` }] : []),
       ...(showLatexPage ? [{ page: 'latex' as const, label: 'LaTeX', icon: 'paper', keywords: 'TeX Live MacTeX BasicTeX MiKTeX' }] : []),
       ...(overleaf ? [{ page: 'overleaf' as const, label: 'Overleaf', icon: 'overleaf', keywords: `${t('Sync with Overleaf…')} ${t('Sign in')} ${t('Sign out')}` }] : []),
-      ...(zotero ? [{ page: 'zotero' as const, label: 'Zotero', icon: 'zotero', keywords: `${t('Library')} ${t('Use PDFs from Zotero')} ${t('Zotero account')} ${t('API key')} Better BibTeX` }] : []),
+      ...(zotero ? [{ page: 'library' as const, label: t('Library'), icon: 'library', keywords: `OpenAlex Zotero ${t('Library')} ${t('OpenAlex API key')} ${t('Zotero API key')} ${t('Use PDFs from Zotero')} ${t('Zotero account')} ${t('API key')} Better BibTeX` }] : []),
     ] },
     { label: t('Application'), entries: [
       ...(showStatisticsPage ? [{ page: 'statistics' as const, label: t('Statistics'), icon: 'chart', keywords: `${t('Tokens')} ${t('Spend')} ${t('Agent runs')} ${t('Active hours')} ${t('Accept / Reject')} ${t('Annotations')} ${t('Daily breakdown')}` }] : []),
@@ -172,7 +172,7 @@ export function SettingsDialog({ theme, onTheme, resolved, appearance, onAppeara
           {visibleGroups.map(group => <section className="settings-category-group" key={group.label}>
             <h3>{group.label}</h3>
             {group.entries.map(entry => <button type="button" key={entry.label} className="settings-category" data-settings-page={entry.page} aria-current={entry.page === resolvedPage || (resolvedPage === 'licenses' && entry.page === 'about') ? 'page' : undefined} onClick={() => goTo(entry.page)}>
-              {entry.page === 'about' ? <PapilotMark size={18}/> : (entry.page === 'latex' || entry.page === 'git' || entry.page === 'overleaf' || entry.page === 'zotero') ? <BrandIcon name={entry.page} size={18}/> : <Icon name={entry.icon} size={18}/>}<span>{entry.label}</span>
+              {entry.page === 'about' ? <PapilotMark size={18}/> : (entry.page === 'latex' || entry.page === 'git' || entry.page === 'overleaf') ? <BrandIcon name={entry.page} size={18}/> : <Icon name={entry.icon} size={18}/>}<span>{entry.label}</span>
             </button>)}
           </section>)}
           {!showConnectNav && !visibleGroups.length && <p className="settings-search-empty">{t('No matching settings')}</p>}
@@ -203,7 +203,7 @@ export function SettingsDialog({ theme, onTheme, resolved, appearance, onAppeara
           {resolvedPage !== 'connect-account' && <button type="button" className="settings-back settings-mobile-back" onClick={browseCategories}><Icon name="chevronLeft" size={14}/>{t('Settings')}</button>}
           {resolvedPage === 'licenses' && <button type="button" className="settings-back" onClick={() => goTo('about')}><Icon name="chevronLeft" size={14}/>{t('About Papilot')}</button>}
           {resolvedPage === 'connect-account' && <button type="button" className="settings-back" onClick={() => goTo('connect')}><Icon name="chevronLeft" size={14}/>{t('Papilot Connect')}</button>}
-          <h2 id="settings-title" tabIndex={-1}>{(resolvedPage === 'latex' || resolvedPage === 'git' || resolvedPage === 'overleaf' || resolvedPage === 'zotero') && <BrandIcon name={resolvedPage} size={30}/>}{title}</h2>
+          <h2 id="settings-title" tabIndex={-1}>{(resolvedPage === 'latex' || resolvedPage === 'git' || resolvedPage === 'overleaf') && <BrandIcon name={resolvedPage} size={30}/>}{title}</h2>
           {resolvedPage === 'agents' && showAgentsPage && diagnostics && (
             <button
               type="button"
@@ -315,7 +315,7 @@ export function SettingsDialog({ theme, onTheme, resolved, appearance, onAppeara
         {resolvedPage === 'latex' && showLatexPage && diagnostics && <LatexSettings online={diagnostics.online} load={diagnostics.latex} requirements={requirements}/>}
         {resolvedPage === 'updates' && showUpdatesPage && updates && <UpdateSettings api={updates}/>}
         {resolvedPage === 'overleaf' && overleaf && <div className="settings-page"><OverleafAccounts api={overleaf.api} overleaf={overleaf.state}/></div>}
-        {resolvedPage === 'zotero' && zotero && <ZoteroSettings api={zotero} hosted={hosted}/>}
+        {resolvedPage === 'library' && zotero && <ZoteroSettings api={zotero} hosted={hosted}/>}
         {resolvedPage === 'skills' && skills && <SkillLibraryPanel {...skills} controls={skillControls} onClose={onClose}/>}
         {resolvedPage === 'statistics' && showStatisticsPage && activity && <ActivitySettings load={activity} initialProjectId={skills?.project?.id || diagnostics?.project?.id}/>}
         {resolvedPage === 'memory' && memory && <MemorySettings {...memory} hosted={hosted}/>}
