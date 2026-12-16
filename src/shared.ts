@@ -124,6 +124,7 @@ export interface Task {
   archivedAt?: number | null;
   error: string | null; review: ReviewSummary | null;
   pauseVersion?: number; pendingRunId?: string | null;
+  pendingSteer?: { targetAttempt: string; steerRunId: string } | null;
   pendingReview?: PendingReview | null;
   // Persist before submission so reconnects resume the same build and run links.
   pendingBuild?: PendingBuild | null;

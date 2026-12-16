@@ -303,7 +303,7 @@ export class Store extends EventEmitter {
       }
       for (const t of this.tasks().filter(t => ['running', 'waiting_input'].includes(t.status) || (t.mode === 'review' && t.status === 'building'))) {
         if (t.status === 'waiting_input' && t.manualTurn?.status === 'awaiting_reply') continue;
-        this.updateTask(t.id, { status: 'interrupted', turnId: null, ...(t.manualTurn ? { manualTurn: null } : {}), error: 'The server restarted and interrupted the previous turn. Continue in the same conversation.' });
+        this.updateTask(t.id, { status: 'interrupted', turnId: null, ...(t.manualTurn ? { manualTurn: null } : {}), ...(t.pendingSteer ? { pendingSteer: null } : {}), error: 'The server restarted and interrupted the previous turn. Continue in the same conversation.' });
       }
     });
   }

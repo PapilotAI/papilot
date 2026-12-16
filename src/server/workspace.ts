@@ -214,20 +214,52 @@ export class Workspace extends EventEmitter {
   private steering = new Map<string, { targetAttempt: string; steerRunId: string }>();
   private steeredInterrupt = new Map<string, { attempt: string; state: 'pending' | 'acked'; completedWhilePending?: boolean }>();
   private pausing = new Set<string>();
-  enqueueContext(taskId: string): { activeAttempt: string | null; pauseVersion: number; behindWork: boolean } {
+  private getPendingSteer(taskId: string): { targetAttempt: string; steerRunId: string } | null {
+    return this.steering.get(taskId) ?? this.store.findTask(taskId)?.pendingSteer ?? null;
+  }
+  private setPendingSteer(taskId: string, entry: { targetAttempt: string; steerRunId: string } | null) {
+    if (entry) this.steering.set(taskId, entry);
+    else this.steering.delete(taskId);
+    const task = this.store.findTask(taskId);
+    if (!task) return;
+    const same = entry
+      ? task.pendingSteer?.targetAttempt === entry.targetAttempt && task.pendingSteer?.steerRunId === entry.steerRunId
+      : !task.pendingSteer;
+    if (!same) this.store.updateTask(taskId, { pendingSteer: entry });
+  }
+  private clearPendingSteer(taskId: string) {
+    this.setPendingSteer(taskId, null);
+  }
+  private latestSettledRunSignature(taskId: string): { attempt: string | null; finishedAt: number | null } {
+    let latest: Run | null = null;
+    for (const run of this.store.runs()) {
+      if (run.taskId !== taskId || run.status === 'queued') continue;
+      if (!latest || (run.startedAt ?? run.createdAt) >= (latest.startedAt ?? latest.createdAt)) latest = run;
+    }
+    return latest ? { attempt: latest.attemptId || latest.id, finishedAt: latest.finishedAt ?? null } : { attempt: null, finishedAt: null };
+  }
+  enqueueContext(taskId: string): {
+    activeAttempt: string | null;
+    pauseVersion: number;
+    behindWork: boolean;
+    originHold: { status: 'failed' | 'interrupted'; failedRunId: string | null; lastAttempt: string | null; lastFinishedAt: number | null } | null;
+  } {
     const task = this.store.findTask(taskId);
     const active = this.active.get(taskId);
     const activeAttempt = active ? (active.attemptId || active.id) : null;
-    const behindWork = Boolean(activeAttempt) || Boolean(
-      task
-      && task.status !== 'failed'
-      && task.status !== 'interrupted'
-      && (BUSY.has(task.status) || this.store.queuedRunsForTask(taskId).length > 0 || this.enqueueChains.has(taskId)),
-    );
+    const isHeldStatus = task?.status === 'failed' || task?.status === 'interrupted';
+    const behindWork = Boolean(activeAttempt)
+      || this.enqueueChains.has(taskId)
+      || Boolean(task && !isHeldStatus && (BUSY.has(task.status) || this.store.queuedRunsForTask(taskId).length > 0));
+    const settled = isHeldStatus ? this.latestSettledRunSignature(taskId) : null;
+    const originHold = isHeldStatus && task
+      ? { status: task.status as 'failed' | 'interrupted', failedRunId: task.failedRunId ?? null, lastAttempt: settled!.attempt, lastFinishedAt: settled!.finishedAt }
+      : null;
     return {
       activeAttempt,
       pauseVersion: task?.pauseVersion || 0,
       behindWork,
+      originHold,
     };
   }
   private enqueueChains = new Map<string, Promise<void>>();
@@ -799,7 +831,7 @@ export class Workspace extends EventEmitter {
       if (this.runAgentOf(task) !== id) continue;
       this.stopWorkflow(taskId);
       if (task.threadId) { this.loaded.delete(task.threadId); this.codexUsage.forgetThread(task.threadId); }
-      this.earlyCompletions.delete(taskId); this.earlyRequests.delete(taskId); this.steering.delete(taskId); this.steeredInterrupt.delete(taskId); this.pausing.delete(taskId); this.active.delete(taskId);
+      this.earlyCompletions.delete(taskId); this.earlyRequests.delete(taskId); this.clearPendingSteer(taskId); this.steeredInterrupt.delete(taskId); this.pausing.delete(taskId); this.active.delete(taskId);
       const finishedAt = Date.now();
       this.store.saveRun({ ...run, status: 'interrupted', finishedAt });
       this.store.recordActivity({
@@ -1486,10 +1518,11 @@ export class Workspace extends EventEmitter {
   // feedback alone, or a build the agent broke. The chat keeps what happened;
   // the agent gets the prompt.
   // admit is a new task, saved with its first message (see createTask).
-  async enqueue(taskId: string, text: string, requestKey: string, includeFeedback = true, options: { attachments?: string[]; skill?: SkillFile; notes?: Annotation[]; groupInstructions?: GroupInstructions; reviewNotes?: NoteSummary[]; returnedNotes?: Map<string, number>; feedback?: boolean; build?: BuildFailure; merge?: TaskReconciliation; admit?: Task; dispatch?: FollowUpBehavior; origin?: { activeAttempt: string | null; pauseVersion: number; behindWork?: boolean } } = {}) {
+  async enqueue(taskId: string, text: string, requestKey: string, includeFeedback = true, options: { attachments?: string[]; skill?: SkillFile; notes?: Annotation[]; groupInstructions?: GroupInstructions; reviewNotes?: NoteSummary[]; returnedNotes?: Map<string, number>; feedback?: boolean; build?: BuildFailure; merge?: TaskReconciliation; admit?: Task; dispatch?: FollowUpBehavior; origin?: { activeAttempt: string | null; pauseVersion: number; behindWork?: boolean; originHold?: { status: 'failed' | 'interrupted'; failedRunId: string | null; lastAttempt: string | null; lastFinishedAt: number | null } | null } } = {}) {
     const origin = options.origin ?? this.enqueueContext(taskId);
     const initialActiveAttempt = origin.activeAttempt;
     const originatedBehindWork = origin.behindWork ?? Boolean(initialActiveAttempt);
+    const originHold = origin.originHold ?? null;
     const pauseVersion = options.admit ? (options.admit.pauseVersion || 0) : origin.pauseVersion;
     let shouldRefresh = false;
     const result = await this.withTaskEnqueueLock(taskId, async () => {
@@ -1574,7 +1607,13 @@ export class Workspace extends EventEmitter {
         this.store.saveAnnotation({ ...copy, taskId, comment: note.comment });
       }
       const existingQueued = sortQueuedRuns(this.store.queuedRunsForTask(taskId));
-      const heldByFailureOrInterrupt = originatedBehindWork && (current.status === 'failed' || current.status === 'interrupted');
+      const isCurrentlyHeld = current.status === 'failed' || current.status === 'interrupted';
+      let sameOriginHold = false;
+      if (isCurrentlyHeld && !originatedBehindWork && originHold && current.status === originHold.status && (current.failedRunId ?? null) === originHold.failedRunId) {
+        const latestSettled = this.latestSettledRunSignature(taskId);
+        sameOriginHold = latestSettled.attempt === originHold.lastAttempt && latestSettled.finishedAt === originHold.lastFinishedAt;
+      }
+      const heldByFailureOrInterrupt = isCurrentlyHeld && !sameOriginHold;
       const isBehindActive = !options.admit && !options.build && !options.merge && (BUSY.has(current.status) || this.active.has(taskId) || existingQueued.length > 0 || heldByFailureOrInterrupt);
       const wantsSteer = options.dispatch === 'steer' && isBehindActive;
       const pinnedQueued = existingQueued.filter(r => !r.queuedOnly);
@@ -1717,6 +1756,7 @@ export class Workspace extends EventEmitter {
         || this.reviewWrites.has(taskId)
         || this.publishing.has(taskId)
         || currentTask.delivery?.pending
+        || Boolean(currentTask.pendingBuild)
         || BUSY.has(currentTask.status)
         || currentTask.status === 'failed'
         || currentTask.status === 'interrupted'
@@ -1808,7 +1848,7 @@ export class Workspace extends EventEmitter {
     // If a feedback-only queued run's feedback was already delivered by an earlier turn, retire it cleanly without starting an empty turn.
     if (!(fresh.feedback?.length || fresh.build_error) && run.meta?.sendsFeedback && !(run.displayText?.trim()) && !run.meta?.skill && !run.attachments?.length && !run.meta?.notes?.length) {
       this.active.delete(task.id);
-      this.steering.delete(task.id);
+      this.clearPendingSteer(task.id);
       this.steeredInterrupt.delete(task.id);
       this.store.transaction(() => {
         if (run.queuedOnly) {
@@ -1858,7 +1898,7 @@ export class Workspace extends EventEmitter {
       // Preserve undelivered manual queued work on reconciliation failure so attachments/text/feedback are never lost.
       if (runAttempt(this.active.get(task.id)) !== runAttempt(run)) return;
       this.active.delete(task.id);
-      this.steering.delete(task.id);
+      this.clearPendingSteer(task.id);
       this.steeredInterrupt.delete(task.id);
       this.store.transaction(() => {
         const persisted = this.store.findRun(run.id);
@@ -1875,7 +1915,7 @@ export class Workspace extends EventEmitter {
     // so submitManualReply()'s executor prompt is never overwritten or interrupted by a pre-reply steer.
     const { feedbackBasePrompt: _fbp, feedbackAfter: _fa, manualPreparing: _mp, ...delivered } = reconciled;
     this.active.delete(task.id);
-    this.steering.delete(task.id);
+    this.clearPendingSteer(task.id);
     this.steeredInterrupt.delete(task.id);
     const committed = this.store.transaction(() => {
       const persisted = this.store.findRun(delivered.id);
@@ -2289,7 +2329,7 @@ ${['antigravity', 'zcode'].includes(runAgent) ? 'Use file tools for manuscript e
     const active = this.active.get(run.taskId);
     if (runAttempt(active) !== runAttempt(run)) return;
     this.stopWorkflow(run.taskId);
-    this.steering.delete(run.taskId);
+    this.clearPendingSteer(run.taskId);
     this.steeredInterrupt.delete(run.taskId);
     this.active.delete(run.taskId);
     this.earlyCompletions.delete(run.taskId); this.earlyRequests.delete(run.taskId);
@@ -2506,7 +2546,7 @@ ${['antigravity', 'zcode'].includes(runAgent) ? 'Use file tools for manuscript e
         else if (failure) { this.failRun(run, failure); return; }
       }
       this.stopWorkflow(task.id);
-      this.steering.delete(task.id);
+      this.clearPendingSteer(task.id);
       const currentAttempt = run.attemptId || run.id;
       const steerEntry = this.steeredInterrupt.get(task.id);
       let wasIntentionalInterrupt = false;
@@ -2785,8 +2825,8 @@ ${['antigravity', 'zcode'].includes(runAgent) ? 'Use file tools for manuscript e
     return this.paperTools(task, tool, args, current);
   }
   private flushPendingSteer(taskId: string, runAgent: AgentId, threadId: string | null, turnId: string, currentAttempt: string) {
-    const pendingSteer = this.steering.get(taskId);
-    this.steering.delete(taskId);
+    const pendingSteer = this.getPendingSteer(taskId);
+    this.clearPendingSteer(taskId);
     if (pendingSteer && pendingSteer.targetAttempt === currentAttempt && this.active.has(taskId)) {
       const steerRun = this.store.findRun(pendingSteer.steerRunId);
       if (steerRun && steerRun.taskId === taskId && steerRun.status === 'queued') {
@@ -2831,7 +2871,7 @@ ${['antigravity', 'zcode'].includes(runAgent) ? 'Use file tools for manuscript e
       if (!steerRun || steerRun.taskId !== taskId || steerRun.status !== 'queued') return;
       if (task.manualTurn?.status === 'awaiting_reply') return;
       if (!task.turnId) {
-        this.steering.set(taskId, { targetAttempt, steerRunId });
+        this.setPendingSteer(taskId, { targetAttempt, steerRunId });
         return;
       }
       const runAgent = this.runAgentOf(task);
@@ -2984,7 +3024,7 @@ ${['antigravity', 'zcode'].includes(runAgent) ? 'Use file tools for manuscript e
       this.releaseQueuedRunAnnotations(task, run, exclude);
       for (const fileId of this.exclusiveQueuedRunAttachmentIds(task, run, exclude)) attachmentsToRemove.add(fileId);
       this.store.deleteRun(runId);
-      if (this.steering.get(taskId)?.steerRunId === runId) this.steering.delete(taskId);
+      if (this.getPendingSteer(taskId)?.steerRunId === runId) this.clearPendingSteer(taskId);
       if (task.status === 'queued' && !this.active.has(taskId) && this.store.queuedRunsForTask(taskId).length === 0) {
         this.store.updateTask(taskId, { status: task.review ? 'reviewing' : 'idle' });
       }
@@ -3007,7 +3047,7 @@ ${['antigravity', 'zcode'].includes(runAgent) ? 'Use file tools for manuscript e
     if (!isManualWaiting && !isActiveTurn && task.status === 'uncertain') {
       throw new Error('Check the task status before pausing this turn.');
     }
-    this.steering.delete(taskId);
+    this.clearPendingSteer(taskId);
     this.steeredInterrupt.delete(taskId);
     const cancelQueuedRuns = (updateIdleStatus: boolean) => {
       const attachmentsToRemove = new Set<string>();
@@ -3149,15 +3189,18 @@ ${['antigravity', 'zcode'].includes(runAgent) ? 'Use file tools for manuscript e
         // turn or build still in progress ends on its own.
         const current = this.store.task(task.id), reached = current.pendingReview ?? pending;
         const going = this.active.has(task.id) || (this.publishing.has(task.id) && current.status === 'building');
+        const hasPendingBuild = sourceBuild || Boolean(current.pendingBuild);
         const held = reached.previousStatus === 'failed' || reached.previousStatus === 'interrupted';
         const status = going
           ? current.status
-          : held
-            ? reached.previousStatus
-            : this.store.runs().some(r => r.taskId === task.id && r.status === 'queued')
-              ? 'queued'
-              : reached.previousStatus;
-        this.store.updateTask(task.id, { pendingReview: null, status, error: !response.ok ? value.error || 'Check the review result before continuing.' : going ? null : reached.previousError ?? null });
+          : hasPendingBuild
+            ? 'building'
+            : held
+              ? reached.previousStatus
+              : this.store.runs().some(r => r.taskId === task.id && r.status === 'queued')
+                ? 'queued'
+                : reached.previousStatus;
+        this.store.updateTask(task.id, { pendingReview: null, status, error: !response.ok ? value.error || 'Check the review result before continuing.' : (going || hasPendingBuild) ? null : reached.previousError ?? null });
         if (response.ok) this.settleReviewNotes(task, pending);
         if (sourceBuild) this.rememberSourceBuild(task.id, value);
       });
@@ -3203,7 +3246,7 @@ ${['antigravity', 'zcode'].includes(runAgent) ? 'Use file tools for manuscript e
     this.reviewWriting.set(taskId, new Promise<void>(resolve => { written = resolve; }));
     // A turn ends before anyone checks an unconfirmed write: the turn's end
     // sets the status to return to, and a restart leaves the turn interrupted.
-    if (pending) this.store.updateTask(taskId, { pendingReview: { ...pending, previousStatus: turn ? 'interrupted' : task.status } });
+    if (pending) this.store.updateTask(taskId, { pendingReview: { ...pending, previousStatus: (turn && this.active.has(taskId)) ? 'interrupted' : task.status } });
     try {
       const result = await operation();
       const sourceBuild = Boolean(pending && startsBuild(pending.route, result)) && confirmedReviewResponse(200, result, task.name);

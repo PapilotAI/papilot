@@ -1375,3 +1375,175 @@ test('restart recovers manual pre-delivery claim, queued-origin enqueue preserve
     f3.close();
   }
 });
+
+test('newer failure holds delayed concurrent/retry enqueues, Check status resumes pendingBuild ahead of queue, deferred queued review keeps queued status, and uncertain steer persists across restart', async () => {
+  // 1. Starting from a failed task, concurrent A+B (B delayed) where A fails must hold B and preserve A's Retry;
+  //    likewise an explicit Retry that fails while B is pending must hold B and preserve Retry.
+  let bGate: ReturnType<typeof deferred<{ cursor: number; feedback: unknown[] }>> | null = null;
+  const f1 = createFixture({
+    reviewHandler: async (_method, route) => {
+      if (route.includes('/feedback') && bGate) {
+        const gate = bGate;
+        bGate = null;
+        return gate.promise;
+      }
+      return reviewSummary;
+    },
+  });
+  try {
+    f1.workspace.runtime.connected = true;
+    await f1.workspace.enqueue(f1.task.id, 'Initial fail', 'req-init-fail', false);
+    await flushTurns();
+    await f1.completeTurn('turn-1', 'failed', { message: 'Initial boom' });
+    await flushTurns();
+    assert.equal(f1.store.task(f1.task.id).status, 'failed');
+
+    // Concurrent A and delayed B on the failed task: A runs and fails before B commits.
+    const aPromise = f1.workspace.enqueue(f1.task.id, 'A after fail', 'req-fa', false);
+    bGate = deferred();
+    const firstBGate = bGate;
+    const bPromise = f1.workspace.enqueue(f1.task.id, 'B delayed behind A', 'req-fb', true);
+    const runA = await aPromise;
+    await flushTurns();
+    assert.equal(f1.store.task(f1.task.id).turnId, 'turn-2');
+    await f1.completeTurn('turn-2', 'failed', { message: 'A boom' });
+    await flushTurns();
+    firstBGate.resolve({ cursor: 0, feedback: [] });
+    await bPromise;
+    await flushTurns();
+    assert.equal(f1.store.task(f1.task.id).status, 'failed');
+    assert.equal(f1.store.task(f1.task.id).failedRunId, runA.id);
+    assert.equal(f1.workspace.snapshot().tasks.find(t => t.id === f1.task.id)?.canRetry, true);
+    assert.equal(f1.codex.calls.filter(c => c.method === 'turn/start').length, 2);
+
+    // Explicit Retry fails while a new delayed C is pending: C must not clear Retry's failure!
+    bGate = deferred();
+    const cGate = bGate;
+    const cPromise = f1.workspace.enqueue(f1.task.id, 'C delayed during retry', 'req-fc', true);
+    await tick();
+    await f1.workspace.retryTurn(f1.task.id);
+    await flushTurns();
+    assert.equal(f1.store.task(f1.task.id).turnId, 'turn-3');
+    await f1.completeTurn('turn-3', 'failed', { message: 'Retry boom' });
+    await flushTurns();
+    cGate.resolve({ cursor: 0, feedback: [] });
+    await cPromise;
+    await flushTurns();
+    assert.equal(f1.store.task(f1.task.id).status, 'failed');
+    assert.equal(f1.store.task(f1.task.id).failedRunId, runA.id);
+    assert.equal(f1.workspace.snapshot().tasks.find(t => t.id === f1.task.id)?.canRetry, true);
+    assert.equal(f1.codex.calls.filter(c => c.method === 'turn/start').length, 3);
+  } finally {
+    f1.close();
+  }
+
+  // 2. Check status resumes pendingBuild ahead of queued follow-up B (drain waits for build, then runs B).
+  let publishCalls = 0;
+  const f2 = createFixture({
+    reviewHandler: async (method, route) => {
+      if (method === 'POST' && route.endsWith('/publish')) { publishCalls++; return { job: 'job-resumed' }; }
+      if (route.includes('/jobs/')) return { status: 'done', outcome: 'unchanged' };
+      if (route.includes('/feedback')) return emptyFeedback;
+      return reviewSummary;
+    },
+  });
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = (async () => new Response(JSON.stringify({ task: 'p-task', csrf: 'tok', closed: false, decisions: {}, state: 'reviewing', round: 1, counts: { pending: 0 } }), { status: 200, headers: { 'content-type': 'application/json' } })) as typeof fetch;
+  try {
+    f2.store.updateTask(f2.task.id, { deferred: true });
+    await f2.workspace.enqueue(f2.task.id, 'Turn A', 'req-pb-a', false);
+    await flushTurns();
+    await f2.workspace.enqueue(f2.task.id, 'Turn B queued', 'req-pb-b', false);
+    // Simulate unconfirmed accept during A, followed by A completing into pendingBuild -> uncertain.
+    f2.store.updateTask(f2.task.id, {
+      status: 'uncertain',
+      pendingBuild: { requestId: 'req-build-1', runs: [], sendBack: false, restarts: 0 },
+      pendingReview: { route: '/tasks/p-task/decide', body: { id: 'act-pb', action: 'accept', changes: ['c1'] }, previousStatus: 'building' },
+    });
+    (f2.workspace as any).active.delete(f2.task.id);
+
+    await f2.workspace.reconcile(f2.task.id);
+    for (let i = 0; i < 40 && (f2.workspace as any).publishing.has(f2.task.id); i++) await new Promise(r => setTimeout(r, 5));
+    await flushTurns();
+    assert.equal(publishCalls, 1, 'Check status must resume pendingBuild before starting queued B');
+    assert.equal(f2.store.task(f2.task.id).pendingBuild, null);
+    assert.equal(f2.codex.calls.filter(c => c.method === 'turn/start').length, 2, 'queued B should start after resumed build completes');
+  } finally {
+    globalThis.fetch = originalFetch;
+    f2.close();
+  }
+
+  // 3. Unconfirmed accept on a deferred queued task (no active turn) preserves queued status instead of synthetic interrupted.
+  const f3 = createFixture();
+  globalThis.fetch = (async () => new Response(JSON.stringify({ task: 'p-task', csrf: 'tok', closed: false, decisions: {}, state: 'reviewing', round: 1, counts: { pending: 0 } }), { status: 200, headers: { 'content-type': 'application/json' } })) as typeof fetch;
+  try {
+    f3.store.updateTask(f3.task.id, { deferred: true });
+    (f3.workspace as any).agents.codex.ready = false;
+    await f3.workspace.enqueue(f3.task.id, 'Pinned queued turn', 'req-def-q', false);
+    assert.equal(f3.store.task(f3.task.id).status, 'queued');
+    await assert.rejects(() => f3.workspace.reviewWrite(
+      f3.task.id,
+      true,
+      async () => { throw new Error('network lost'); },
+      { route: '/tasks/p-task/decide', body: { id: 'act-q', action: 'accept', changes: ['c1'] } },
+      true,
+    ));
+    assert.equal(f3.store.task(f3.task.id).pendingReview?.previousStatus, 'queued');
+    (f3.workspace as any).agents.codex.ready = true;
+    await f3.workspace.reconcile(f3.task.id);
+    await flushTurns();
+    assert.equal(f3.codex.calls.filter(c => c.method === 'turn/start').length, 1, 'deferred queued initial run must drain after Check status');
+  } finally {
+    globalThis.fetch = originalFetch;
+    f3.close();
+  }
+
+  // 4. Pending steer on an uncertain start persists across SQLite restart and interrupts the recovered in-progress turn.
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'papilot-steer-restart-'));
+  const dbFile = path.join(tmpDir, 'state.db');
+  const f4 = createFixture({ dbFile, projectPath: tmpDir });
+  try {
+    const startGate = deferred<any>();
+    f4.codex.customHandler = async (method) => {
+      if (method === 'turn/start') return startGate.promise;
+      return {};
+    };
+    const uncertainRun = await f4.workspace.enqueue(f4.task.id, 'Uncertain start', 'req-us-1', false);
+    await tick(); await tick();
+    const steerRun = await f4.workspace.enqueue(f4.task.id, 'Steer before restart', 'req-us-steer', false, { dispatch: 'steer' });
+    startGate.reject(new Error('transport dropped'));
+    await flushTurns();
+    assert.equal(f4.store.task(f4.task.id).status, 'uncertain');
+    assert.deepEqual(f4.store.task(f4.task.id).pendingSteer, { targetAttempt: uncertainRun.attemptId || uncertainRun.id, steerRunId: steerRun.id });
+    f4.close();
+
+    // Reopen Store + fresh Workspace after restart and reconcile the in-progress turn.
+    const f4Reopened = createFixture({ dbFile, projectPath: tmpDir });
+    try {
+      f4Reopened.store.recover();
+      f4Reopened.codex.customHandler = async (method) => {
+        if (method === 'thread/read') {
+          return {
+            thread: {
+              id: 'thread-1',
+              status: { type: 'active' },
+              turns: [{ id: 'turn-after-restart', status: 'inProgress', items: [{ type: 'userMessage', clientId: uncertainRun.attemptId || uncertainRun.id }] }],
+            },
+          };
+        }
+        if (method === 'turn/interrupt') return { ok: true };
+        return {};
+      };
+      await f4Reopened.workspace.reconcile(f4.task.id);
+      await flushTurns();
+      const interrupts = f4Reopened.codex.calls.filter(c => c.method === 'turn/interrupt');
+      assert.equal(interrupts.length, 1, 'persisted pending steer must interrupt recovered turn after restart');
+      assert.equal(interrupts[0]!.params.turnId, 'turn-after-restart');
+      assert.equal(f4Reopened.store.task(f4.task.id).pendingSteer, null);
+    } finally {
+      f4Reopened.close();
+    }
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
