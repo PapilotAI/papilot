@@ -108,7 +108,12 @@ export function fullPaperReader(container: HTMLElement, root: HTMLElement, pdf: 
         item => item.closest('.paper-columns') === group && item.dataset.pdfLeft !== undefined && matchesX(item, activeColumn!.x, pageWidth),
       );
       if (preferred) band = preferred;
-    } else if (first && first.dataset.pdfLeft === undefined && activeColumn?.page === state.page - 1) {
+    } else if (
+      first &&
+      first.dataset.pdfLeft === undefined &&
+      activeColumn?.page === state.page - 1 &&
+      element.querySelector('[data-pdf-left]')
+    ) {
       activeColumn = null;
     }
     const bandX = (item: HTMLElement | undefined): number | null => {

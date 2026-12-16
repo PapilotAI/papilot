@@ -33,10 +33,29 @@ export function fullPaperSearch(container: HTMLElement, root: HTMLElement, pdf: 
       if (!text.has(pageIndex)) text.set(pageIndex, pdf.getPage(pageIndex + 1).then(page => page.getTextContent({ disableNormalization: true })));
       const content = await text.get(pageIndex)!;
       if (!alive || version !== generation) return;
-      const slices = [...page.querySelectorAll<HTMLElement>('.paper-slice')].filter(
-        slice => !slice.closest('[hidden]') && slice.dataset.blank !== 'true',
-      );
+      const allPages = [...container.querySelectorAll<HTMLElement>('[data-reader-page]')];
+      const hasRenderedBox = (el: HTMLElement) => {
+        if (el.closest('[hidden], [data-blank="true"]')) return false;
+        const b = el.getBoundingClientRect();
+        return b.width > 0 && b.height > 0;
+      };
+      const slices = [...page.querySelectorAll<HTMLElement>('.paper-slice')].filter(hasRenderedBox);
       const height = Number(page.dataset.pdfHeight);
+      const pageLabel = page.dataset.pageLabel;
+      const stripBelongsToPage = (strip: HTMLElement) => {
+        if (pageLabel && strip.dataset.page && strip.dataset.page !== pageLabel) return false;
+        const sp = strip.dataset.stripPage !== undefined ? Number(strip.dataset.stripPage) : NaN;
+        if (Number.isFinite(sp) && sp >= 1 && sp <= allPages.length) {
+          const targetPageEl = allPages[sp - 1];
+          // When physical page numbering aligns with the rendered PDF labels
+          // (full build), require exact physical page equality so duplicate
+          // labels or cross-page continuations never match the wrong page.
+          if (!strip.dataset.page || targetPageEl?.dataset.pageLabel === strip.dataset.page) {
+            return sp - 1 === pageIndex;
+          }
+        }
+        return Boolean(pageLabel && strip.dataset.page === pageLabel);
+      };
       let offset = 0;
       for (const item of content.items) {
         if (!('str' in item)) continue;
@@ -56,12 +75,10 @@ export function fullPaperSearch(container: HTMLElement, root: HTMLElement, pdf: 
               dy = Math.min(ay1, bottom) - Math.max(ay0, top);
             return dx > 0 && dy > 0 ? dx * dy : 0;
           };
-          const pageLabel = page.dataset.pageLabel;
-          const findMatchingStrip = (scope: ParentNode, requireLabel: boolean) => {
+          const findMatchingStrip = (scope: ParentNode) => {
             let best: { el: HTMLElement; area: number } | undefined;
             for (const strip of scope.querySelectorAll<HTMLElement>('.pdf-strip[data-strip-side="after"]')) {
-              if (strip.closest('[hidden]')) continue;
-              if (requireLabel && strip.dataset.page !== pageLabel) continue;
+              if (!hasRenderedBox(strip) || !stripBelongsToPage(strip)) continue;
               const sTop = Number(strip.dataset.stripTop),
                 sHeight = Number(strip.dataset.stripHeight),
                 sLeft = Number(strip.dataset.stripLeft ?? 0),
@@ -72,9 +89,7 @@ export function fullPaperSearch(container: HTMLElement, root: HTMLElement, pdf: 
             }
             return best;
           };
-          const bestStrip =
-            findMatchingStrip(page, false) ||
-            (pageLabel ? findMatchingStrip(container, true) : undefined);
+          const bestStrip = findMatchingStrip(page) || findMatchingStrip(container);
           let bestSliceArea = 0;
           for (const slice of slices) {
             const area = overlapArea(

@@ -512,6 +512,7 @@ export const PdfStrip = memo(function PdfStrip({
       ref={box}
       className="pdf-strip"
       data-page={image.label}
+      data-strip-page={image.page}
       data-strip-side={side}
       data-strip-left={image.left ?? 0}
       data-strip-top={image.top}

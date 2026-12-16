@@ -722,31 +722,44 @@ export function ReviewApp({
       minVisible = Math.min(48, viewWidth * 0.25, itemWidth * 0.5);
     return overlap >= Math.max(1, minVisible);
   }
-  function stripContentBounds(strip: HTMLElement): { left: number; right: number } {
+  function stripContentRect(strip: HTMLElement): { left: number; right: number; top: number; bottom: number; visible: boolean } {
     const sb = strip.getBoundingClientRect();
+    if (!(sb.width > 0 && sb.height > 0)) {
+      return { left: sb.left, right: sb.right, top: sb.top, bottom: sb.bottom, visible: false };
+    }
     const tl = strip.dataset.textLeft !== undefined ? Number(strip.dataset.textLeft) : NaN;
     const tr = strip.dataset.textRight !== undefined ? Number(strip.dataset.textRight) : NaN;
-    if (Number.isFinite(tl) && Number.isFinite(tr) && tr > tl && sb.width > 0) {
+    if (Number.isFinite(tl) && Number.isFinite(tr) && tr > tl) {
       return {
         left: sb.left + tl * sb.width,
         right: sb.left + tr * sb.width,
+        top: sb.top,
+        bottom: sb.bottom,
+        visible: true,
       };
     }
-    return { left: sb.left, right: sb.right };
+    return { left: sb.left, right: sb.right, top: sb.top, bottom: sb.bottom, visible: true };
   }
-  function isCardHorizontallyReadable(article: HTMLElement, rootBox: DOMRect) {
+  function isCardReadable(article: HTMLElement, rootBox: DOMRect, checkVertical = false) {
     const artBox = article.getBoundingClientRect();
+    if (!(artBox.width > 0 && artBox.height > 0)) return false;
     if (!isHorizontallyReadable(artBox.left, artBox.right, rootBox.left, rootBox.right)) return false;
-    // Require meaningful horizontal overlap with actual rendered strip content
-    // (using glyph bounds when present) so trailing margin/column whitespace
-    // never retains selection or enables keyboard decisions.
-    const strips = [...article.querySelectorAll<HTMLElement>(".side .pdf-strip")].filter(
-      (el) => !el.closest("[hidden]"),
-    );
+    if (checkVertical && (artBox.bottom <= rootBox.top || artBox.top >= rootBox.bottom)) return false;
+    // Require meaningful overlap with actual rendered strip content (excluding
+    // CSS-hidden strips) on both axes of the same strip when checking viewport
+    // readability, so an offscreen Before strip never authorizes decisions on a
+    // whitespace-only After strip.
+    const strips = [...article.querySelectorAll<HTMLElement>(".side .pdf-strip")].filter((el) => {
+      if (el.closest("[hidden]")) return false;
+      const b = el.getBoundingClientRect();
+      return b.width > 0 && b.height > 0;
+    });
     if (!strips.length) return true;
     return strips.some((strip) => {
-      const { left, right } = stripContentBounds(strip);
-      return isHorizontallyReadable(left, right, rootBox.left, rootBox.right);
+      const r = stripContentRect(strip);
+      if (!r.visible) return false;
+      if (!isHorizontallyReadable(r.left, r.right, rootBox.left, rootBox.right)) return false;
+      return !checkVertical || (r.bottom > rootBox.top && r.top < rootBox.bottom);
     });
   }
   function reveal(article: HTMLElement, behavior: ScrollBehavior = "instant") {
@@ -759,13 +772,15 @@ export function ReviewApp({
       artBox = article.getBoundingClientRect();
     const startLeft = root.scrollLeft;
     let left = startLeft;
-    const visibleStrips = [...article.querySelectorAll<HTMLElement>(".side .pdf-strip")].filter(
-      (el) => !el.closest("[hidden]"),
-    );
-    const cardReadable = isCardHorizontallyReadable(article, rootBox);
+    const visibleStrips = [...article.querySelectorAll<HTMLElement>(".side .pdf-strip")].filter((el) => {
+      if (el.closest("[hidden]")) return false;
+      const b = el.getBoundingClientRect();
+      return b.width > 0 && b.height > 0;
+    });
+    const cardReadable = isCardReadable(article, rootBox, false);
     if (!cardReadable) {
       const targetLeft = visibleStrips[0]
-        ? stripContentBounds(visibleStrips[0]).left
+        ? stripContentRect(visibleStrips[0]).left
         : artBox.left;
       const paddingLeft = parseFloat(getComputedStyle(root).paddingLeft) || 0;
       left = Math.max(0, startLeft + targetLeft - rootBox.left - paddingLeft);
@@ -1818,9 +1833,7 @@ export function ReviewApp({
           rootBox &&
           (!currentEl ||
             !currentBox ||
-            !isCardHorizontallyReadable(currentEl, rootBox) ||
-            currentBox.bottom <= rootBox.top ||
-            currentBox.top >= rootBox.bottom),
+            !isCardReadable(currentEl, rootBox, true)),
       );
       const currentHidden =
         current < 0 ||
@@ -1894,7 +1907,7 @@ export function ReviewApp({
     }
     const box = paper.current.getBoundingClientRect(),
       regions = [...paper.current.querySelectorAll<HTMLElement>("[data-stop]")]
-        .filter((article) => !article.closest("[hidden]") && navigation.includes(Number(article.dataset.stop)) && isCardHorizontallyReadable(article, box))
+        .filter((article) => !article.closest("[hidden]") && navigation.includes(Number(article.dataset.stop)) && isCardReadable(article, box, true))
         .map((article) => {
           const b = article.getBoundingClientRect();
           return {
