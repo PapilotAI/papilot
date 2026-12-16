@@ -673,7 +673,7 @@ test('concurrent deletion or active sending prevents import from resurrecting or
   }
 });
 
-test('unchanged large re-import uses indexed O(N) lookups instead of quadratic full-store reads', async () => {
+test('unchanged large re-import uses indexed O(N) lookups even with a preparing task and unnamed annotations', async () => {
   const f = await fixture();
   try {
     const onePage = await PDFDocument.create();
@@ -683,8 +683,28 @@ test('unchanged large re-import uses indexed O(N) lookups instead of quadratic f
     fs.writeFileSync(pdfPath, baseBytes);
     f.manuscripts.pdf = () => pdfPath;
 
+    // Seed a preparing task to verify annotationSending() does not re-scan tasks or annotations per item.
+    f.store.saveTask({
+      id: 'preparing-task-1',
+      projectId: 'paper',
+      name: 't-prep',
+      title: 'Preparing task',
+      instructions: 'Wait',
+      status: 'preparing',
+      agent: 'codex',
+      model: null,
+      worktree: '',
+      threadId: null,
+      turnId: null,
+      feedbackCursor: 0,
+      error: null,
+      review: null,
+      createdAt: 1,
+      updatedAt: 1,
+    });
+
     const count = 200;
-    const notes = Array.from({ length: count }, (_, i) => {
+    const namedNotes = Array.from({ length: count }, (_, i) => {
       const y = 0.05 + (i % 80) * 0.01;
       const saved = f.store.saveAnnotation({
         id: `bulk-${i}`,
@@ -706,28 +726,84 @@ test('unchanged large re-import uses indexed O(N) lookups instead of quadratic f
         comment: saved.comment,
       };
     });
-    const exported = await annotatePdf(baseBytes, notes);
+    const namedExported = await annotatePdf(baseBytes, namedNotes);
 
-    let fullReads = 0;
+    // Also build a 200-note UNNAMED PDF (no /NM) on the same page and seed matching stored notes.
+    const unnamedDoc = await PDFDocument.load(baseBytes);
+    const uPage = unnamedDoc.getPage(0);
+    for (let i = 0; i < count; i++) {
+      const y = 0.05 + (i % 80) * 0.01;
+      const pdfY0 = (1 - (y + 0.008)) * 1000;
+      const pdfY1 = (1 - y) * 1000;
+      uPage.node.addAnnot(unnamedDoc.context.register(unnamedDoc.context.obj({
+        Type: 'Annot',
+        Subtype: 'Highlight',
+        Rect: [50, pdfY0, 200, pdfY1],
+        QuadPoints: [50, pdfY1, 200, pdfY1, 50, pdfY0, 200, pdfY0],
+        C: [1, 0.95, 0.2],
+        Contents: PDFString.of(`Unnamed note ${i}`),
+      })));
+      f.store.saveAnnotation({
+        id: `unnamed-bulk-${i}`,
+        projectId: 'paper',
+        key: 'current',
+        page: 0,
+        rect: [0.1, y, 0.4, y + 0.008],
+        rects: [[0.1, y, 0.4, y + 0.008]],
+        group: 'yellow',
+        pdfImport: { subtype: 'Highlight' },
+        comment: `Unnamed note ${i}`,
+        quote: 'q',
+        source: null,
+        createdAt: count + i + 1,
+      });
+    }
+    const unnamedPdf = await unnamedDoc.save();
+
+    let fullAnnotationReads = 0;
+    let fullTaskReads = 0;
     const origAnnotations = f.store.annotations.bind(f.store);
+    const origTasks = f.store.tasks.bind(f.store);
     f.store.annotations = (...args: Parameters<Store['annotations']>) => {
-      fullReads++;
+      fullAnnotationReads++;
       return origAnnotations(...args);
     };
+    f.store.tasks = (...args: Parameters<Store['tasks']>) => {
+      fullTaskReads++;
+      return origTasks(...args);
+    };
 
-    const form = multipartPdf(exported);
-    const res = await f.local.inject({
+    const namedForm = multipartPdf(namedExported);
+    const res1 = await f.local.inject({
       method: 'POST',
       url: '/api/projects/paper/manuscript/annotations/import?key=current',
-      headers: { ...f.as, 'content-type': form.contentType },
-      payload: form.payload,
+      headers: { ...f.as, 'content-type': namedForm.contentType },
+      payload: namedForm.payload,
     });
-    assert.equal(res.statusCode, 200);
-    const body = res.json() as PdfAnnotationImportResult;
-    assert.equal(body.imported.length, 0);
-    assert.equal(body.updated.length, 0);
-    assert.equal(body.skippedDuplicates, count);
-    assert.equal(fullReads, 1, `expected 1 full store.annotations() read for ${count} unchanged notes, got ${fullReads}`);
+    assert.equal(res1.statusCode, 200);
+    const body1 = res1.json() as PdfAnnotationImportResult;
+    assert.equal(body1.imported.length, 0);
+    assert.equal(body1.updated.length, 0);
+    assert.equal(body1.skippedDuplicates, count);
+    assert.equal(fullAnnotationReads, 1, `named import with preparing task must do 1 full annotation read, got ${fullAnnotationReads}`);
+    assert.equal(fullTaskReads, 0, `named import with preparing task must do 0 full task reads, got ${fullTaskReads}`);
+
+    fullAnnotationReads = 0;
+    fullTaskReads = 0;
+    const unnamedForm = multipartPdf(unnamedPdf);
+    const res2 = await f.local.inject({
+      method: 'POST',
+      url: '/api/projects/paper/manuscript/annotations/import?key=current',
+      headers: { ...f.as, 'content-type': unnamedForm.contentType },
+      payload: unnamedForm.payload,
+    });
+    assert.equal(res2.statusCode, 200);
+    const body2 = res2.json() as PdfAnnotationImportResult;
+    assert.equal(body2.imported.length, 0);
+    assert.equal(body2.updated.length, 0);
+    assert.equal(body2.skippedDuplicates, count);
+    assert.equal(fullAnnotationReads, 1, `unnamed import with preparing task must do 1 full annotation read, got ${fullAnnotationReads}`);
+    assert.equal(fullTaskReads, 0, `unnamed import with preparing task must do 0 full task reads, got ${fullTaskReads}`);
   } finally {
     await f.close();
   }

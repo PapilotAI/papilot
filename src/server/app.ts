@@ -2437,11 +2437,19 @@ export async function buildApp(options: AppOptions) {
       }
       const pages = await manuscripts.pageCount(current.id, key);
       const sameKind = (a?: Annotation['kind'], b?: Annotation['kind']) => (a ?? '') === (b ?? '');
+      const unnamedBucketKey = (
+        page: number,
+        kind: Annotation['kind'],
+        group: Annotation['group'],
+        author: string | undefined,
+        hasRects: boolean,
+        comment: string,
+      ) => `${page}\0${kind ?? ''}\0${group ?? ''}\0${author?.trim() ?? ''}\0${hasRects ? 1 : 0}\0${normalizeComment(comment)}`;
       interface ActiveIndex {
         byId: Map<string, Annotation>;
         byImportId: Map<string, Annotation[]>;
         byReplyTo: Map<string, Annotation>;
-        unnamedByPage: Map<number, Annotation[]>;
+        unnamedByKey: Map<string, Annotation[]>;
       }
       const addToIndex = (index: ActiveIndex, note: Annotation) => {
         index.byId.set(note.id, note);
@@ -2456,16 +2464,24 @@ export async function buildApp(options: AppOptions) {
           else index.byImportId.set(bucketKey, [note]);
           return;
         }
-        const pageList = index.unnamedByPage.get(note.page);
-        if (pageList) pageList.push(note);
-        else index.unnamedByPage.set(note.page, [note]);
+        const bucketKey = unnamedBucketKey(
+          note.page,
+          note.kind,
+          note.group,
+          note.author?.name,
+          Boolean(note.rects?.length),
+          note.comment,
+        );
+        const list = index.unnamedByKey.get(bucketKey);
+        if (list) list.push(note);
+        else index.unnamedByKey.set(bucketKey, [note]);
       };
       const buildIndex = (list: Annotation[]): ActiveIndex => {
         const index: ActiveIndex = {
           byId: new Map(),
           byImportId: new Map(),
           byReplyTo: new Map(),
-          unnamedByPage: new Map(),
+          unnamedByKey: new Map(),
         };
         for (const note of list) addToIndex(index, note);
         return index;
@@ -2490,13 +2506,21 @@ export async function buildApp(options: AppOptions) {
           }
           return;
         }
-        const pageList = index.unnamedByPage.get(saved.page);
-        if (pageList) {
-          const idx = pageList.findIndex(entry => entry.id === saved.id);
-          if (idx >= 0) pageList[idx] = saved;
-          else pageList.push(saved);
+        const bucketKey = unnamedBucketKey(
+          saved.page,
+          saved.kind,
+          saved.group,
+          saved.author?.name,
+          Boolean(saved.rects?.length),
+          saved.comment,
+        );
+        const list = index.unnamedByKey.get(bucketKey);
+        if (list) {
+          const idx = list.findIndex(entry => entry.id === saved.id);
+          if (idx >= 0) list[idx] = saved;
+          else list.push(saved);
         } else {
-          index.unnamedByPage.set(saved.page, [saved]);
+          index.unnamedByKey.set(bucketKey, [saved]);
         }
       };
       const findIdentityMatch = (index: ActiveIndex, item: ExtractedAnnotation): Annotation | undefined => {
@@ -2516,13 +2540,21 @@ export async function buildApp(options: AppOptions) {
       };
       const findFallbackMatch = (index: ActiveIndex, item: ExtractedAnnotation): Annotation | undefined => {
         if (item.sourceId || item.externalId) return undefined;
-        const candidates = index.unnamedByPage.get(item.page);
+        const bucketKey = unnamedBucketKey(
+          item.page,
+          item.kind,
+          item.group,
+          item.author,
+          Boolean(item.rects.length),
+          item.comment,
+        );
+        const candidates = index.unnamedByKey.get(bucketKey);
         return candidates?.find(existing => sameExternalFallback(item, existing));
       };
       const recheckEditable = (noteId: string): Annotation | null => {
         let live: Annotation;
         try { live = store.annotation(current.id, noteId); } catch { return null; }
-        if (live.deletedAt !== undefined || live.taskId || isTaskReviewNote(live) || workspace.annotationSending(live.id) || live.key !== key) {
+        if (live.deletedAt !== undefined || live.taskId || isTaskReviewNote(live) || workspace.annotationSending(live.id, live) || live.key !== key) {
           return null;
         }
         return live;
@@ -2542,7 +2574,7 @@ export async function buildApp(options: AppOptions) {
         byId: new Map(initialIndex.byId),
         byImportId: new Map([...initialIndex.byImportId].map(([k, v]) => [k, [...v]])),
         byReplyTo: new Map(initialIndex.byReplyTo),
-        unnamedByPage: new Map([...initialIndex.unnamedByPage].map(([k, v]) => [k, [...v]])),
+        unnamedByKey: new Map([...initialIndex.unnamedByKey].map(([k, v]) => [k, [...v]])),
       };
       const document = manuscripts.documentOf(current.id, key);
       const imported: Annotation[] = [];
@@ -2559,68 +2591,39 @@ export async function buildApp(options: AppOptions) {
           continue;
         }
         const initialIdentity = findIdentityMatch(initialIndex, item);
-        const initialFallback = findFallbackMatch(initialIndex, item);
+        const initialFallback = initialIdentity ? undefined : findFallbackMatch(initialIndex, item);
         const initialMatch = initialIdentity ?? initialFallback;
-        // If a note matched at import start (named or unnamed) was deleted or
-        // started sending concurrently while locating an earlier item, never
-        // resurrect or recreate it under a new ID.
-        if (initialMatch && !recheckEditable(initialMatch.id)) {
-          skippedDuplicates++;
-          if (item.strikeoutReplies) skippedDuplicates++;
-          continue;
-        }
-        const identityMatch = findIdentityMatch(currentIndex, item);
-        const fallbackMatch = identityMatch ? undefined : findFallbackMatch(currentIndex, item);
-
         let parentNote: Annotation | null = null;
-        if (identityMatch) {
-          const live = recheckEditable(identityMatch.id);
+        if (initialMatch) {
+          // Single targeted live-state check: if a note matched at import start
+          // (named or unnamed) was deleted or started sending concurrently while
+          // locating an earlier item, never resurrect or recreate it.
+          const live = recheckEditable(initialMatch.id);
           if (!live) {
             skippedDuplicates++;
             if (item.strikeoutReplies) skippedDuplicates++;
             continue;
           }
           parentNote = live;
-          const nextComment = normalizeComment(item.comment);
-          const prevComment = normalizeComment(live.comment);
-          if (nextComment === prevComment || (!nextComment && live.kind !== 'delete' && Boolean(prevComment))) {
-            skippedDuplicates++;
+          if (initialIdentity) {
+            const nextComment = normalizeComment(item.comment);
+            const prevComment = normalizeComment(live.comment);
+            if (nextComment === prevComment || (!nextComment && live.kind !== 'delete' && Boolean(prevComment))) {
+              skippedDuplicates++;
+            } else {
+              const saved = store.saveAnnotation({ ...live, comment: item.comment });
+              updateIndexedNote(currentIndex, saved);
+              parentNote = saved;
+              updated.push(saved);
+            }
           } else {
-            const saved = store.saveAnnotation({ ...live, comment: item.comment });
-            updateIndexedNote(currentIndex, saved);
-            parentNote = saved;
-            updated.push(saved);
-          }
-        } else if (fallbackMatch) {
-          const live = recheckEditable(fallbackMatch.id);
-          if (!live) {
             skippedDuplicates++;
-            if (item.strikeoutReplies) skippedDuplicates++;
-            continue;
           }
-          parentNote = live;
-          skippedDuplicates++;
         } else {
-          let quote = '';
-          let source: Annotation['source'] = null;
-          try {
-            const located = await manuscripts.locate(current.id, key, item.page, item.rect, item.rects, '', undefined, { point: item.kind === 'point' });
-            quote = located.quote || '';
-            source = located.source ?? null;
-          } catch {
-            // Keep the imported annotation even if text/SyncTeX lookup fails on an edge-case page.
-          }
-          // Refresh live index after async locate() so concurrent creates/deletes are observed.
-          if (initialMatch && !recheckEditable(initialMatch.id)) {
-            skippedDuplicates++;
-            if (item.strikeoutReplies) skippedDuplicates++;
-            continue;
-          }
-          currentIndex = loadActiveIndex();
-          const lateIdentity = findIdentityMatch(currentIndex, item);
-          const lateFallback = lateIdentity ? undefined : findFallbackMatch(currentIndex, item);
-          if (lateIdentity) {
-            const live = recheckEditable(lateIdentity.id);
+          const identityMatch = findIdentityMatch(currentIndex, item);
+          const fallbackMatch = identityMatch ? undefined : findFallbackMatch(currentIndex, item);
+          if (identityMatch) {
+            const live = recheckEditable(identityMatch.id);
             if (!live) {
               skippedDuplicates++;
               if (item.strikeoutReplies) skippedDuplicates++;
@@ -2637,8 +2640,8 @@ export async function buildApp(options: AppOptions) {
               parentNote = saved;
               updated.push(saved);
             }
-          } else if (lateFallback) {
-            const live = recheckEditable(lateFallback.id);
+          } else if (fallbackMatch) {
+            const live = recheckEditable(fallbackMatch.id);
             if (!live) {
               skippedDuplicates++;
               if (item.strikeoutReplies) skippedDuplicates++;
@@ -2647,29 +2650,71 @@ export async function buildApp(options: AppOptions) {
             parentNote = live;
             skippedDuplicates++;
           } else {
-            const pdfImportId = item.externalId || (item.sourceId ? `papilot:${item.sourceId}` : undefined);
-            const note = store.saveAnnotation({
-              id: randomUUID(),
-              projectId: current.id,
-              ...(document ? { document } : {}),
-              key,
-              page: item.page,
-              rect: item.rect,
-              ...(item.rects.length ? { rects: item.rects } : {}),
-              ...(item.group ? { group: item.group } : {}),
-              ...(item.kind ? { kind: item.kind } : {}),
-              ...(item.stamp ? { stamp: item.stamp } : {}),
-              ...(item.author ? { author: { id: 'pdf-import', name: item.author } } : {}),
-              pdfImport: { ...(pdfImportId ? { id: pdfImportId } : {}), subtype: item.subtype },
-              comment: item.comment,
-              quote,
-              source,
-              createdAt: Date.now(),
-            });
-            recordCreated(note);
-            addToIndex(currentIndex, note);
-            parentNote = note;
-            imported.push(note);
+            let quote = '';
+            let source: Annotation['source'] = null;
+            try {
+              const located = await manuscripts.locate(current.id, key, item.page, item.rect, item.rects, '', undefined, { point: item.kind === 'point' });
+              quote = located.quote || '';
+              source = located.source ?? null;
+            } catch {
+              // Keep the imported annotation even if text/SyncTeX lookup fails on an edge-case page.
+            }
+            // Refresh live index after async locate() so concurrent creates/deletes are observed.
+            currentIndex = loadActiveIndex();
+            const lateIdentity = findIdentityMatch(currentIndex, item);
+            const lateFallback = lateIdentity ? undefined : findFallbackMatch(currentIndex, item);
+            if (lateIdentity) {
+              const live = recheckEditable(lateIdentity.id);
+              if (!live) {
+                skippedDuplicates++;
+                if (item.strikeoutReplies) skippedDuplicates++;
+                continue;
+              }
+              parentNote = live;
+              const nextComment = normalizeComment(item.comment);
+              const prevComment = normalizeComment(live.comment);
+              if (nextComment === prevComment || (!nextComment && live.kind !== 'delete' && Boolean(prevComment))) {
+                skippedDuplicates++;
+              } else {
+                const saved = store.saveAnnotation({ ...live, comment: item.comment });
+                updateIndexedNote(currentIndex, saved);
+                parentNote = saved;
+                updated.push(saved);
+              }
+            } else if (lateFallback) {
+              const live = recheckEditable(lateFallback.id);
+              if (!live) {
+                skippedDuplicates++;
+                if (item.strikeoutReplies) skippedDuplicates++;
+                continue;
+              }
+              parentNote = live;
+              skippedDuplicates++;
+            } else {
+              const pdfImportId = item.externalId || (item.sourceId ? `papilot:${item.sourceId}` : undefined);
+              const note = store.saveAnnotation({
+                id: randomUUID(),
+                projectId: current.id,
+                ...(document ? { document } : {}),
+                key,
+                page: item.page,
+                rect: item.rect,
+                ...(item.rects.length ? { rects: item.rects } : {}),
+                ...(item.group ? { group: item.group } : {}),
+                ...(item.kind ? { kind: item.kind } : {}),
+                ...(item.stamp ? { stamp: item.stamp } : {}),
+                ...(item.author ? { author: { id: 'pdf-import', name: item.author } } : {}),
+                pdfImport: { ...(pdfImportId ? { id: pdfImportId } : {}), subtype: item.subtype },
+                comment: item.comment,
+                quote,
+                source,
+                createdAt: Date.now(),
+              });
+              recordCreated(note);
+              addToIndex(currentIndex, note);
+              parentNote = note;
+              imported.push(note);
+            }
           }
         }
 
@@ -2678,11 +2723,7 @@ export async function buildApp(options: AppOptions) {
         if (item.strikeoutReplies && parentNote) {
           const replyText = item.strikeoutReplies;
           const initialReply = initialIndex.byReplyTo.get(parentNote.id);
-          if (initialReply && !recheckEditable(initialReply.id)) {
-            skippedDuplicates++;
-            continue;
-          }
-          const existingReply = currentIndex.byReplyTo.get(parentNote.id);
+          const existingReply = initialReply ?? currentIndex.byReplyTo.get(parentNote.id);
           if (existingReply) {
             const liveReply = recheckEditable(existingReply.id);
             if (!liveReply) {
