@@ -1672,8 +1672,10 @@ progress.pdf-preparing::-moz-progress-bar{background:none}
 .pdf-reading-notes-actions .section-note-trigger { min-height: 28px; padding-inline: 7px; color: var(--primary); }
 .pdf-reading-notes-actions :where(.icon-button){color:var(--text-2)}
 @media(pointer:fine){.pdf-reading-notes-head .icon-button{width:28px;height:28px}}
-.pdf-reading-notes .notes-panel{overflow:auto;padding:4px 8px 8px}
-.notes-empty{display:flex;justify-content:center;padding:24px 12px}
+.pdf-reading-notes .notes-panel{flex:1;min-height:0;overflow:auto;padding:4px 8px 8px}
+.pdf-reading-notes-foot{flex:none;padding:6px 8px;border-top:1px solid var(--line)}
+.pdf-reading-notes-foot .notes-import-trigger{width:100%;justify-content:center;color:var(--text-2);min-block-size:32px}
+.pdf-reading-notes-foot .notes-import-trigger:hover:not(:disabled){color:var(--text)}
 .notes-clear-trigger[aria-disabled=true]{opacity:.45;cursor:default;background:transparent}
 .notes-clear-status{display:flex;align-items:center;justify-content:space-between;gap:8px;flex:none;padding:2px 8px 2px 16px;border-bottom:1px solid var(--line);font-size:12px;color:var(--text-2)}
 .notes-clear-status>.button{color:var(--accent);min-block-size:28px}

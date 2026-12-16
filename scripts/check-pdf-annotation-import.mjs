@@ -316,24 +316,23 @@ try {
       await expect(page.getByRole('menuitem', { name: 'Import notes from PDF…', exact: true })).toHaveCount(0);
       await page.keyboard.press('Escape');
 
-      // Open My notes drawer: empty state exposes both header icon button and empty-state Import button.
+      // Open My notes drawer: footer exposes a clearly labeled Import notes from PDF… button.
       const libraryButton = page.getByRole('button', { name: /^My notes(?: · .+)?$/ });
       await libraryButton.click();
       const library = page.getByRole('complementary', { name: 'PDF note library' });
-      const headerImportBtn = library.locator('.notes-import-trigger');
-      const emptyImportBtn = library.locator('.notes-empty').getByRole('button', { name: 'Import notes from PDF…', exact: true });
-      await expect(headerImportBtn).toBeVisible();
-      await expect(headerImportBtn).toBeEnabled();
-      await expect(emptyImportBtn).toBeVisible();
+      const importBtn = library.locator('.pdf-reading-notes-foot .notes-import-trigger');
+      await expect(importBtn).toBeVisible();
+      await expect(importBtn).toBeEnabled();
+      await expect(importBtn).toHaveText('Import notes from PDF…');
 
       if (profile.name === 'desktop-light') {
         await page.screenshot({ animations: 'disabled', path: 'test-results/pdf-annotation-import-menu-desktop-light.png' });
       }
 
-      // Upload annotated PDF via the My notes empty-state Import button -> real Fastify POST /annotations/import.
+      // Upload annotated PDF via the My notes footer Import button -> real Fastify POST /annotations/import.
       const [chooser] = await Promise.all([
         page.waitForEvent('filechooser'),
-        emptyImportBtn.click(),
+        importBtn.click(),
       ]);
       await chooser.setFiles({
         name: 'coauthor-annotated.pdf',
@@ -349,11 +348,10 @@ try {
       await expect(page.locator('.note-layer .note-mark')).toHaveCount(1);
       await expect(page.locator('.note-layer .note-point')).toHaveCount(1);
 
-      // Both imported notes appear live inside My notes, empty-state CTA disappears, header Import stays available.
+      // Both imported notes appear live inside My notes, and footer Import stays visible.
       await expect(library.getByText('Clarify the introduction.')).toBeVisible();
       await expect(library.getByText('Verify notation here')).toBeVisible();
-      await expect(library.locator('.notes-empty')).toHaveCount(0);
-      await expect(headerImportBtn).toBeVisible();
+      await expect(importBtn).toBeVisible();
 
       await page.screenshot({ animations: 'disabled', path: `test-results/pdf-annotation-import-${profile.name}.png` });
 
@@ -363,10 +361,10 @@ try {
 
       // Exercise duplicate detection, round-trip reply updates, and partial page mismatch reporting on desktop-light.
       if (profile.name === 'desktop-light') {
-        // Re-import identical PDF via My notes header button -> all duplicates.
+        // Re-import identical PDF via My notes footer button -> all duplicates.
         const [reChooser] = await Promise.all([
           page.waitForEvent('filechooser'),
-          headerImportBtn.click(),
+          importBtn.click(),
         ]);
         await reChooser.setFiles({
           name: 'coauthor-annotated.pdf',
@@ -406,7 +404,7 @@ try {
 
         const [replyChooser] = await Promise.all([
           page.waitForEvent('filechooser'),
-          headerImportBtn.click(),
+          importBtn.click(),
         ]);
         await replyChooser.setFiles({
           name: 'replied.pdf',
@@ -421,7 +419,7 @@ try {
         // Partial page mismatch: 1 new note imported + 1 out-of-range note skipped.
         const [mismatchChooser] = await Promise.all([
           page.waitForEvent('filechooser'),
-          headerImportBtn.click(),
+          importBtn.click(),
         ]);
         await mismatchChooser.setFiles({
           name: 'partial-mismatch.pdf',
@@ -441,7 +439,7 @@ try {
         ]);
         const [outChooser] = await Promise.all([
           page.waitForEvent('filechooser'),
-          headerImportBtn.click(),
+          importBtn.click(),
         ]);
         await outChooser.setFiles({
           name: 'all-out-of-range.pdf',

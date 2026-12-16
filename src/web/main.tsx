@@ -744,9 +744,6 @@ function NotesPanel({ notes, sections = [], pageLayouts, currentKey, active, act
         <button type="button" className="icon-button notes-sort-trigger"
           data-sort={sortMode} aria-label={sortLabel} title={sortLabel}
           onClick={() => chooseSort(nextSort)}><Icon name={sortIcon} size={16}/></button>
-        {importNotes && <button type="button" className="icon-button notes-import-trigger"
-          aria-label={t('Import notes from PDF…')} title={t('Import notes from PDF…')}
-          disabled={importNotes.busy || selectionLocked} onClick={importNotes.onImport}><Icon name="upload" size={16}/></button>}
         {batch && <button type="button" className="icon-button notes-clear-trigger" aria-label={clearLabel} title={clearLabel}
           aria-disabled={clearDisabled} aria-haspopup="dialog" onClick={() => {
             if (!clearDisabled) setClearTarget(batch.uncertain || { document: batch.document, batch: uuid(), ids: clearable.map(note => note.id) });
@@ -767,9 +764,6 @@ function NotesPanel({ notes, sections = [], pageLayouts, currentKey, active, act
     </div>}
     <section ref={list} className="notes-panel" aria-label={t('PDF notes')}>
     {currentKey && notes.some(note => note.key !== currentKey) && <p className="note-placement-summary" role="status">{t('Some note positions need confirmation. Their original text and comments are kept.')}</p>}
-    {ownNotes.length === 0 && groups.length === 0 && unplacedSuggestions.length === 0 && importNotes && <div className="notes-empty">
-      <button type="button" className="button secondary compact" disabled={importNotes.busy || selectionLocked} onClick={importNotes.onImport}><Icon name="upload" size={14}/><span>{t('Import notes from PDF…')}</span></button>
-    </div>}
     {(ownNotes.length > 0 || groups.length > 0) && <section className="note-section" aria-label={t('My notes')}>
     {groups.map(({ group, entries }) => {
       const count = entries.filter(({ note }) => actions.selection.has(note.id)).length;
@@ -791,6 +785,12 @@ function NotesPanel({ notes, sections = [], pageLayouts, currentKey, active, act
     {cards.undo(selectionLocked)}
     {Object.entries(errors).filter(([id]) => !notes.some(note => note.id === id && !note.group)).map(([id, error]) => <p key={id} className="inline-error" role="alert">{error}</p>)}
     </section>
+    {importNotes && <div className="pdf-reading-notes-foot">
+      <button type="button" className="button ghost compact notes-import-trigger" disabled={importNotes.busy || selectionLocked} onClick={importNotes.onImport}>
+        <Icon name="fileImport" size={15}/>
+        <span>{t('Import notes from PDF…')}</span>
+      </button>
+    </div>}
     {batch && clearTarget && <ClearAnnotationsDialog target={clearTarget} name={clearTarget.document || batch.name}
       unconfirmed={batch.uncertain?.batch === clearTarget.batch}
       disabled={batch.disabled || selectionLocked || clearTarget.document !== batch.document} clear={batch.clear} onClose={() => setClearTarget(null)}/>}
