@@ -367,8 +367,8 @@ export async function buildApp(options: AppOptions) {
   app.addHook('onError', async request => { projectRequests.get(request)?.(); });
   await app.register(compress);
   app.setErrorHandler((error, _request, reply) => {
-    const { message, statusCode, errorValues } = error as Error & { statusCode?: number; errorValues?: Record<string, string | number> };
-    reply.code(statusCode || 400).send({ error: message, ...(errorValues && { errorValues }) });
+    const { message, statusCode, code, errorValues } = error as Error & { statusCode?: number; code?: string; errorValues?: Record<string, string | number> };
+    reply.code(statusCode || 400).send({ error: message, ...(typeof code === 'string' && code ? { code } : {}), ...(errorValues && { errorValues }) });
   });
   const skillLibrary = new SkillLibrary();
   registerSkillRoutes(app, store, skillLibrary);
@@ -1250,11 +1250,15 @@ export async function buildApp(options: AppOptions) {
   // it from the task's worktree and reviews a save in a new round; a save
   // waits like any review action that writes the task's files. The editor
   // works on \n line breaks, so a CRLF file shows no changes in its text.
-  const taskSource = (read: SourceFileRead): SourceFile => ({ file: read.file, revision: read.revision, text: read.text, base: read.base, round: read.round, before: read.before, reviewed: read.reviewed && !read.text.includes('\r'), reverted: read.reverted, ...(read.worded ? { worded: read.worded } : {}), passage: [0, 0], focus: [0, 0], drifted: false });
-  app.get<{ Params: { id: string }; Querystring: { file?: string } }>('/api/tasks/:id/source', task, async request => {
+  const taskSource = (read: SourceFileRead): SourceFile => ({ file: read.file, revision: read.revision, text: read.text, base: read.base, round: read.round, before: read.before, reviewed: read.reviewed && !read.text.includes('\r'), reverted: read.reverted, ...(read.worded ? { worded: read.worded } : {}), ...(read.readOnly ? { readOnly: true } : {}), passage: [0, 0], focus: [0, 0], drifted: false });
+  app.get<{ Params: { id: string }; Querystring: { file?: string; round?: number } }>('/api/tasks/:id/source', {
+    ...task,
+    schema: { querystring: { type: 'object', properties: { file: { type: 'string' }, round: { type: 'integer', minimum: 1 } } } },
+  }, async request => {
     const current = store.task(request.params.id), file = string(request.query.file, 'Source file', 1024);
+    const round = request.query.round;
     return retryReviewRead(connectReview, store.project(current.projectId).path, async client =>
-      taskSource(await client.get<SourceFileRead>(`${taskRoute(current.name)}/source/file?file=${encodeURIComponent(file)}`)));
+      taskSource(await client.get<SourceFileRead>(`${taskRoute(current.name)}/source/file?file=${encodeURIComponent(file)}${round !== undefined ? `&round=${round}` : ''}`)));
   });
   app.post<{ Params: { id: string } }>('/api/tasks/:id/source', { ...task, bodyLimit: 64 * 1024 * 1024 }, async request => {
     const current = store.task(request.params.id), project = store.project(current.projectId), b = (request.body || {}) as any;

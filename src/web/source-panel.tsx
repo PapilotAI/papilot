@@ -134,7 +134,8 @@ export function useSourceEdit({ api, projectId, taskId, version, build, head, pd
   // Coauthors on Overleaf, in a paper synced with it.
   const cursors = usePresence(taskId ? undefined : projectId), present = useRef(cursors); present.current = cursors;
   const authorsShown = useRef<SourceFile | null>(null);
-  const read = async (file: string) => normalize(await api<SourceFile>(taskId ? `/tasks/${taskId}/source?file=${encodeURIComponent(file)}` : `/projects/${projectId}/manuscript/source?file=${encodeURIComponent(file)}`));
+  const read = async (file: string, round?: number) => normalize(await api<SourceFile>(taskId ? `/tasks/${taskId}/source?file=${encodeURIComponent(file)}${round !== undefined ? `&round=${round}` : ''}` : `/projects/${projectId}/manuscript/source?file=${encodeURIComponent(file)}`));
+  const requestedRound = useRef<number | undefined>(undefined);
   const [edit, setEdit] = useState<Edit | null>(null);
   const latest = useRef(edit); latest.current = edit;
   // The task or paper the panel shows now; a save answered after a switch
@@ -206,8 +207,14 @@ export function useSourceEdit({ api, projectId, taskId, version, build, head, pd
     const owner = request.current;
     return (change: (edit: Edit) => Edit) => { if (request.current === owner) update(change); };
   };
+  const removedFile = useRef<{ file: string; scope: string } | null>(null);
+  const refreshToken = useRef(0);
+  const liveVersion = useRef('');
+  liveVersion.current = `${build?.workingTree ?? ''}:${build?.tree ?? ''}:${head ?? ''}:${version ?? ''}`;
   useEffect(() => {
     setEdit(null); setDirty(false); setDraft(null); followed.current = ''; request.current++;
+    refreshToken.current++;
+    removedFile.current = null;
     completions.current = null; completionRequest.current++;
     editor.current?.setCompletions(null);
     return () => { actions.current.flushDraft(); };
@@ -273,7 +280,11 @@ export function useSourceEdit({ api, projectId, taskId, version, build, head, pd
   function sync() {
     const view = editor.current, current = latest.current, file = current?.file;
     if (!view || !file) return;
-    const held = shown.current, loaded = !held || held.file !== file.file || shownScope.current !== scope || (held.revision !== file.revision && view.text !== file.text);
+    const held = shown.current;
+    const bufferChanged = !held || held.file !== file.file || shownScope.current !== scope
+      || Boolean(held.readOnly) !== Boolean(file.readOnly)
+      || (Boolean(held.readOnly) && held.round !== file.round);
+    const loaded = bufferChanged || (held.revision !== file.revision && view.text !== file.text);
     if (loaded) {
       // Cancel any pending rAF or debounce timer from the previous file so it cannot settle onto the new one.
       typing.current.window?.cancelAnimationFrame(typing.current.frame);
@@ -281,15 +292,13 @@ export function useSourceEdit({ api, projectId, taskId, version, build, head, pd
       typing.current.pending = undefined;
       clearTimeout(typing.current.timer);
       typing.current.timer = undefined;
-      // Another file keeps the draft of the one it replaces, when this editor edited it.
-      if (held && (held.file !== file.file || shownScope.current !== scope)) {
-        if (draftPending.current) {
-          keepDraft(shownScope.current, held, view.text, draftEditedAt.current);
-          draftPending.current = false;
-        }
+      // Switching file, scope, or live↔historical view keeps any unsaved edit of the replaced live buffer.
+      if (held && !held.readOnly && bufferChanged && draftPending.current) {
+        keepDraft(shownScope.current, held, view.text, draftEditedAt.current);
+        draftPending.current = false;
       }
       // A kept draft comes back as one edit over the file on disk, which ⌘Z undoes.
-      const draft = held?.file === file.file && shownScope.current === scope ? null : readDraft(scope, file);
+      const draft = file.readOnly || !bufferChanged ? null : readDraft(scope, file);
       view.load(file.text, file.base, file.file);
       if (draft !== null && draft !== file.text) {
         restoring.current = true;
@@ -299,8 +308,8 @@ export function useSourceEdit({ api, projectId, taskId, version, build, head, pd
     } else if (held.base !== file.base) view.setBase(file.base);
     shown.current = file;
     shownScope.current = scope;
-    view.setReadOnly(Boolean(current?.saving));
-    setDirty(view.text !== file.text);
+    view.setReadOnly(Boolean(current?.saving || file.readOnly));
+    setDirty(!file.readOnly && view.text !== file.text);
     syncDraft(file.file, view.text, view.text !== file.text);
     const reveal = pending.current;
     if (reveal) {
@@ -401,48 +410,74 @@ export function useSourceEdit({ api, projectId, taskId, version, build, head, pd
     update(current => ({ ...current, anchor: { page: place.page, rect: place.rect, marks: [place.rect] } }));
     return true;
   }
-  // Another file, or the same one at another version, replaces what is open
+  // Another file, or the same one at another version/mode, replaces what is open
   // only when it is not the version already there.
-  const replaces = (current: SourceFile | undefined, next: SourceFile) => current && current.file === next.file && current.revision === next.revision ? current : next;
+  const replaces = (current: SourceFile | undefined, next: SourceFile) =>
+    current && current.file === next.file && current.revision === next.revision && Boolean(current.readOnly) === Boolean(next.readOnly) && current.round === next.round
+      ? current
+      : next;
 
   // A change picked or followed in the Changes view.
   async function follow(change: CurrentChange, showTab: () => void) {
     if (change.from === 'source' || !change.units.length) return;
     const unit = change.units[0], lines: Lines = [Math.min(...unit.lines.map(range => range[0])), Math.max(...unit.lines.map(range => Math.max(range[1], range[0] + 1)))];
-    const followKey = `${change.stop}:${unit.id}`;
+    const round = change.historical ? change.round : undefined;
+    const sameRound = round === undefined ? requestedRound.current === undefined : requestedRound.current === round;
+    const followKey = `${round ?? 'live'}:${change.stop}:${unit.id}`;
     const current = latest.current, again = followed.current === followKey;
     followed.current = followKey;
     if (change.from === 'scroll' || change.from === 'advance') {
       // An open editor follows reading and post-decision auto-advance without
       // stealing keyboard focus from the review, and keeps unsaved edits to
-      // another file.
+      // another file or live buffer.
       const view = editor.current;
-      if (again || !current?.file || !view || view.view.hasFocus || (current.file.file !== unit.file && dirty)) return;
-      if (current.file.file === unit.file) { view.reveal(lines, { mark: marking, caret: false, marks: unit.lines }); return; }
+      if (again || !current?.file || !view || view.view.hasFocus || ((current.file.file !== unit.file || !sameRound) && dirty)) return;
+      if (current.file.file === unit.file && sameRound) { view.reveal(lines, { mark: marking, caret: false, marks: unit.lines }); return; }
     } else showTab();
-    await openAt(unit.file, { lines, mark: marking, caret: change.from === 'pick', marks: unit.lines, flash: change.from === 'pick' ? unit.lines : undefined });
+    await openAt(unit.file, { lines, mark: marking, caret: change.from === 'pick', marks: unit.lines, flash: change.from === 'pick' ? unit.lines : undefined }, round);
   }
 
   // Opens a file, or moves within the one open, and shows `reveal` there.
-  async function openAt(name: string, reveal: Reveal) {
-    const id = ++request.current;
-    if (latest.current?.file?.file === name) {
+  async function openAt(name: string, reveal: Reveal, round?: number) {
+    const sameRound = round === undefined ? requestedRound.current === undefined : requestedRound.current === round;
+    if (latest.current?.file?.file === name && sameRound) {
       update(value => ({ ...value, anchor: null, state: 'ready' }));
       show(reveal);
       return;
     }
+    const id = ++request.current, ownerScope = scope;
+    refreshToken.current++;
+    removedFile.current = null;
+    // Persist any pending live draft before switching file or live↔historical mode.
+    flushDraft();
+    requestedRound.current = round;
     setEdit(value => ({ anchor: null, state: 'loading', compile: value?.compile }));
-    try {
-      const file = await read(name);
-      if (id !== request.current) return;
-      pending.current = reveal;
-      update(value => ({ ...value, state: 'ready', file }));
-    } catch (error) { if (id === request.current) update(value => ({ ...value, state: 'failed', error: message(error) })); }
+    for (;;) {
+      const startedVersion = liveVersion.current;
+      try {
+        const file = await read(name, round);
+        if (id !== request.current || currentScope.current !== ownerScope) return;
+        if (round === undefined && liveVersion.current !== startedVersion) continue;
+        pending.current = reveal;
+        update(value => ({ ...value, state: 'ready', file }));
+        return;
+      } catch (error) {
+        if (id !== request.current || currentScope.current !== ownerScope) return;
+        if (round === undefined && liveVersion.current !== startedVersion) continue;
+        shown.current = null;
+        if (round === undefined && isMissingFileError(error)) removedFile.current = { file: name, scope: ownerScope };
+        update(value => ({ ...value, state: 'failed', error: message(error) }));
+        return;
+      }
+    }
   }
 
   function close() {
     // The draft is kept, or dropped, now: the editor goes with the tab.
     flushDraft();
+    requestedRound.current = undefined;
+    removedFile.current = null;
+    refreshToken.current++;
     request.current++; setEdit(null); setDirty(false); setDraft(null);
     pdf?.current?.focus();
   }
@@ -464,7 +499,7 @@ export function useSourceEdit({ api, projectId, taskId, version, build, head, pd
     clearTimeout(typing.current.timer);
     typing.current.timer = undefined;
     const view = editor.current, file = shown.current;
-    if (view && file && draftPending.current) {
+    if (view && file && !file.readOnly && draftPending.current) {
       keepDraft(shownScope.current, file, view.text, draftEditedAt.current);
       draftPending.current = false;
     }
@@ -527,7 +562,7 @@ export function useSourceEdit({ api, projectId, taskId, version, build, head, pd
   const lastSave = useRef<{ scope: string; file: string; revision: string; text: string; id: string } | null>(null);
   async function save(text = editor.current?.text) {
     const current = latest.current;
-    if (!current?.file || saving.current || text === undefined || text === current.file.text) return;
+    if (!current?.file || current.file.readOnly || saving.current || text === undefined || text === current.file.text) return;
     const { file } = current, before = shownBuild.current?.tree, beforeFailure = shownBuild.current?.failureId, owner = request.current, again = lastSave.current;
     const id = again && again.scope === scope && again.file === file.file && again.revision === file.revision && again.text === text ? again.id : uuid();
     lastSave.current = { scope, file: file.file, revision: file.revision, text, id };
@@ -557,7 +592,8 @@ export function useSourceEdit({ api, projectId, taskId, version, build, head, pd
       // same task or paper. After a switch, another task's file of the same
       // name and revision must keep its own text.
       const here = currentScope.current === scope;
-      if (here && shown.current?.file === saved.file) {
+      const liveShown = here && requestedRound.current === undefined && shown.current?.file === saved.file && !shown.current.readOnly;
+      if (liveShown) {
         typing.current.window?.cancelAnimationFrame(typing.current.frame);
         clearTimeout(typing.current.wait);
         typing.current.pending = undefined;
@@ -567,7 +603,12 @@ export function useSourceEdit({ api, projectId, taskId, version, build, head, pd
         shown.current = saved;
         shownScope.current = scope;
       }
-      update(value => ({ ...value, saving: false, ...(compile && here ? { compile } : {}), ...(here && value.file?.file === saved.file && (request.current === owner || value.file.revision === file.revision) ? { file: saved } : {}) }));
+      update(value => ({
+        ...value,
+        saving: false,
+        ...(compile && here ? { compile } : {}),
+        ...(here && requestedRound.current === undefined && value.file?.file === saved.file && !value.file.readOnly && (request.current === owner || value.file.revision === file.revision) ? { file: saved } : {}),
+      }));
       // Trigger an immediate manuscript refresh so saves made from a task or
       // pop-out window track compilation without waiting for SSE.
       if (compile && here) window.dispatchEvent(new Event('papilot:manuscript'));
@@ -581,6 +622,7 @@ export function useSourceEdit({ api, projectId, taskId, version, build, head, pd
   async function reload() {
     const current = latest.current?.file, owner = request.current, settle = settler();
     if (!current) return;
+    refreshToken.current++;
     try {
       const file = await read(current.file);
       if (request.current !== owner || currentScope.current !== scope) return;
@@ -596,6 +638,12 @@ export function useSourceEdit({ api, projectId, taskId, version, build, head, pd
     } catch (error) { settle(value => ({ ...value, error: message(error) })); }
   }
 
+  const isMissingFileError = (error: unknown) => {
+    if (!error || typeof error !== 'object') return false;
+    const detail = error as { code?: unknown; status?: unknown };
+    return detail.code === 'SOURCE_NOT_FOUND' || detail.status === 404;
+  };
+
   // Another editor, an applied task or a commit changed the file or its last
   // commit, or the task's review moved to a new round: an editor without
   // unsaved changes shows the new version.
@@ -603,17 +651,44 @@ export function useSourceEdit({ api, projectId, taskId, version, build, head, pd
     const { file: current, compile } = latest.current ?? {};
     if (compile && build?.workingTree && build.workingTree !== compile.tree)
       update(value => ({ ...value, compile: undefined }));
-    if (!current || dirty || saving.current) return;
+    if (saving.current || requestedRound.current !== undefined) return;
+    const token = ++refreshToken.current, owner = request.current, ownerScope = scope;
+    const isFresh = () => refreshToken.current === token && request.current === owner && currentScope.current === ownerScope && requestedRound.current === undefined;
+    // Recover an open added file if a rejected addition is restored by Undo.
+    if (!current && removedFile.current && removedFile.current.scope === scope && latest.current?.state === 'failed') {
+      const target = removedFile.current.file, settle = settler();
+      void read(target).then(file => {
+        if (!isFresh() || latest.current?.file) return;
+        removedFile.current = null;
+        shown.current = null;
+        settle(value => ({ ...value, state: 'ready', error: undefined, file }));
+      }, () => undefined);
+      return () => { refreshToken.current++; };
+    }
+    if (!current) return;
     const settle = settler();
     void read(current.file).then(file => {
+      if (!isFresh()) return;
       const now = latest.current?.file;
-      if (!now || now.file !== file.file) return;
+      if (!now || now.file !== file.file || Boolean(now.readOnly) !== Boolean(file.readOnly)) return;
       // Typing begun while the file was read keeps its text; saving it then
       // reports that the file changed.
-      if (file.revision !== now.revision && (unsaved() || saving.current)) return;
+      if (dirty || unsaved() || saving.current) return;
       if (file.revision !== now.revision || file.base !== now.base || file.round !== now.round || file.reviewed !== now.reviewed || String(file.reverted) !== String(now.reverted) || JSON.stringify(file.worded) !== JSON.stringify(now.worded))
         settle(value => value.file?.file === file.file ? { ...value, file } : value);
-    }, () => undefined);
+    }, error => {
+      if (!isFresh() || !isMissingFileError(error)) return;
+      const now = latest.current?.file;
+      if (!now || now.file !== current.file || now.readOnly) return;
+      // Preserve any unsaved draft before clearing the removed buffer so Undo can restore it.
+      flushDraft();
+      removedFile.current = { file: current.file, scope: ownerScope };
+      shown.current = null;
+      setDirty(false);
+      setDraft(null);
+      settle(value => value.file?.file === current.file ? { ...value, state: 'failed', error: message(error), file: undefined, compile: undefined } : value);
+    });
+    return () => { refreshToken.current++; };
   }, [build?.workingTree, build?.tree, head, version]);
 
   // Follow the build of the last save. It succeeded when its tree compiled,
@@ -715,8 +790,8 @@ export function useSourceEdit({ api, projectId, taskId, version, build, head, pd
     moved.current = popout;
     editor.current?.focus();
   }, [popout]);
-  const body = edit && <SourcePanel edit={edit} dirty={dirty} mount={mount} blocked={blocked} onClose={popout ? () => undefined : close}
-    onReload={() => void reload()} onJump={jump} onProblems={onProblems ?? (() => undefined)}/>;
+  const body = edit && <SourcePanel edit={edit} name={name} dirty={dirty} mount={mount} blocked={blocked} onClose={popout ? () => undefined : close}
+    onSave={() => void save()} onReload={() => void reload()} onJump={jump} onProblems={onProblems ?? (() => undefined)}/>;
   const dockBack = (focusMain = false) => { actions.current.flushDraft(); setPopout(null); if (focusMain) { onDockBack?.(); window.focus(); } };
   const portal = edit && popout ? createPortal(<div className="popout-source">
     <header className="popout-source-header">
@@ -732,7 +807,7 @@ export function useSourceEdit({ api, projectId, taskId, version, build, head, pd
     building: edit?.compile?.state === 'building',
     draft: draft ? { ...draft, building: Boolean(edit?.saving || edit?.compile?.state === 'building') } : null,
     /** Opens a file at lines, with `marks` within them standing out and flashing. */
-    reveal: (file: string, lines: Lines, marks: Lines[]) => void openAt(file, { lines, mark: marking, caret: true, marks, flash: marks }),
+    reveal: (file: string, lines: Lines, marks: Lines[], round?: number) => void openAt(file, { lines, mark: marking, caret: true, marks, flash: marks }, round),
     /** Opens a file at its start, or keeps the one open where it is; at a
      *  line (0-based), shows that line. */
     openFile: (file: string, line?: number) => {
@@ -757,19 +832,26 @@ export function useSourceEdit({ api, projectId, taskId, version, build, head, pd
   };
 }
 
-function SourcePanel({ edit, dirty, mount, blocked, onClose, onReload, onJump, onProblems }: {
+function SourcePanel({ edit, name, dirty, mount, blocked, onClose, onSave, onReload, onJump, onProblems }: {
   /** The browser refused the editor's own window. */
   blocked: boolean;
+  name: string;
   edit: Edit; dirty: boolean;
   mount: (element: HTMLDivElement | null) => void;
-  onClose: () => void; onReload: () => void;
+  onClose: () => void; onSave: () => void; onReload: () => void;
   onJump: (line: number) => void; onProblems: () => void;
 }) {
   const file = edit.file, compile = edit.compile;
-  return <section className="source-panel" aria-label={t('Edit source')} data-state={edit.state}
+  return <section className="source-panel" aria-label={t('Edit source')} data-state={edit.state} data-readonly={file?.readOnly || undefined}
     onKeyDown={event => {
       if (event.key === 'Escape' && !event.defaultPrevented && !dirty && !edit.saving) { event.preventDefault(); onClose(); }
     }}>
+    {file && <header className="source-panel-bar">
+      <span className="source-panel-file" title={file.file}>{name}</span>
+      {!file.readOnly && <button type="button" className="button primary compact source-panel-save" disabled={!dirty || Boolean(edit.saving)} aria-busy={Boolean(edit.saving) || undefined} onClick={onSave}>{edit.saving ? t('Saving…') : t('Save')}</button>}
+      <button type="button" className="icon-button source-panel-close" aria-label={t('Close')} title={t('Close')} onClick={onClose}><Icon name="close" size={16}/></button>
+    </header>}
+    {file?.readOnly && <p className="source-panel-note" role="status">{t('Read-only')}</p>}
     {file?.drifted && <p className="source-panel-note">{t('This passage changed after the PDF was compiled. It is shown as it is now.')}</p>}
     {edit.state === 'missing' && <p className="source-panel-message" role="status">{t('No source was found here. Click a line of text instead.')}</p>}
     {blocked && <p className="source-panel-error" role="alert">{t('Allow pop-ups for Papilot to open a window.')}</p>}

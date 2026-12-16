@@ -262,8 +262,11 @@ test("side by side shows both versions' whole pages, paired with a blank page, a
     const bar = page.getByRole("button", { name: "Change 1", exact: true }), decisions = page.locator(".compare-panel");
     await expect(page.locator(".compare-mark.current .compare-shade")).toHaveCount(2);
     await bar.click();
-    for (const name of ["Accept", "Reject", "Comment", "Copy reference", "Show LaTeX source"])
+    for (const name of ["Accept", "Reject", "Comment", "Copy reference"])
       await expect(decisions.getByRole("button", { name, exact: true })).toBeVisible();
+    await expect(decisions.getByRole("button", { name: "Show LaTeX source", exact: true })).toHaveCount(0);
+    await page.evaluate(() => { document.documentElement.dataset.papilotSource = "1"; });
+    await expect(decisions.getByRole("button", { name: "Show LaTeX source", exact: true })).toBeVisible();
     // A host that takes the comment over finds no change card in this view,
     // so the event names the whole change's place and text itself.
     // It quotes the words the stacked card's crops print.

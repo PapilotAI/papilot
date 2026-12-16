@@ -443,8 +443,13 @@ try {
   await expect(sentNotes.first()).toHaveText(originalNote);
   await expect(sentNotes.first().locator('button')).toHaveCount(0);
   await fillerCard.locator('.source-toggle').click();
-  await expect(fillerCard.locator('.source')).toContainText('of course,');
-  await fillerCard.locator('.source-toggle').click();
+  await expect(fillerCard.locator('.source')).toHaveCount(0);
+  await expect(page.locator('.source-panel .cm-editor')).toBeVisible();
+  await expect(page.locator('.source-panel')).toHaveAttribute('data-readonly', 'true');
+  await expect(page.locator('.source-panel .cm-content')).toContainText('Your manuscript stays under your control.');
+  await expect(page.locator('.source-panel .cm-content')).not.toContainText('of course,');
+  await page.locator('[data-tab="task-source"] .panel-tab-close').click();
+  await expect(page.locator('.source-panel')).toHaveCount(0);
   await page.screenshot({ path: 'test-results/demo-prepared-task.png' });
   await fillerCard.locator('.actions button.reject').click();
   const rejectedChange = fillerFrame.locator('.change[data-state="rejected"]');
@@ -514,8 +519,10 @@ try {
   assert.ok(rejectBox.x > acceptBox.x + acceptBox.width, 'each batch command has its own boundary');
   await expect(review.locator('.change.current .side.before img').first()).toBeVisible();
   await review.locator('.change.current').getByRole('button', { name: 'LaTeX', exact: true }).click();
-  await expect(review.locator('.change.current .source-code')).toBeVisible();
-  await review.locator('.change.current').getByRole('button', { name: 'LaTeX', exact: true }).click();
+  await expect(page.locator('.source-panel .cm-editor')).toBeVisible();
+  await expect(review.locator('.change.current .source')).toHaveCount(0);
+  await page.locator('[data-tab="task-source"] .panel-tab-close').click();
+  await expect(page.locator('.source-panel .cm-editor')).toHaveCount(0);
   await expect.poll(toolbarLines).toBe('44');
   await expect(page.locator('.review-host-bar .pdf-modes')).toHaveCount(0);
   await expect(review.locator('.view-switch')).toHaveCount(0);

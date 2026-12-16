@@ -4,6 +4,7 @@ import {
   Suspense,
   useCallback,
   useEffect,
+  useId,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -23,7 +24,6 @@ import type {
 } from "../types.ts";
 import { PdfStrip } from "./PdfStrip.tsx";
 import { MarkdownChange } from "./MarkdownChange.tsx";
-import { SourceEditor } from "./SourceEditor.tsx";
 import { ChangeMap } from "./ChangeMap.tsx";
 import { CompilationErrors } from "./CompilationErrors.tsx";
 import { sourceActionLabel, unavailableComparisonMessage, type UnavailableComparisonReason } from "./comparison-notice.ts";
@@ -72,7 +72,6 @@ import {
   stopState,
   STATUS,
   visibleStop,
-  wordDiff,
 } from "./model.ts";
 const KIND = {
   text: "Text",
@@ -156,7 +155,34 @@ function unitSnippet(unit: Unit | undefined) {
   const clip = (text: string, max = 28) => (text.length > max ? `${text.slice(0, max - 1)}…` : text);
   const oldText = clean(unit.old_text),
     newText = clean(unit.new_text);
-  if (oldText && newText) return `${clip(oldText)} → ${clip(newText)}`;
+  if (oldText && newText) {
+    // When edits share a long line prefix/suffix (such as two changes on the
+    // same line), trim matching context so each edit's own wording stands out.
+    if (oldText.length > 28 || newText.length > 28) {
+      let start = 0;
+      const limit = Math.min(oldText.length, newText.length);
+      while (start < limit && oldText[start] === newText[start]) start++;
+      if (start > 0 && start < limit) {
+        const space = oldText.lastIndexOf(" ", start);
+        start = space > 0 ? space + 1 : 0;
+      }
+      let endOld = oldText.length, endNew = newText.length;
+      while (endOld > start && endNew > start && oldText[endOld - 1] === newText[endNew - 1]) { endOld--; endNew--; }
+      if (endOld < oldText.length) {
+        const spaceOld = oldText.indexOf(" ", endOld);
+        const spaceNew = newText.indexOf(" ", endNew);
+        if (spaceOld > endOld && spaceNew > endNew) { endOld = spaceOld; endNew = spaceNew; }
+      }
+      const trimmedOld = oldText.slice(start, endOld).trim();
+      const trimmedNew = newText.slice(start, endNew).trim();
+      if (trimmedOld || trimmedNew) {
+        if (trimmedOld && trimmedNew) return `${clip(trimmedOld)} → ${clip(trimmedNew)}`;
+        if (trimmedNew) return `+ ${clip(trimmedNew, 40)}`;
+        return `− ${clip(trimmedOld, 40)}`;
+      }
+    }
+    return `${clip(oldText)} → ${clip(newText)}`;
+  }
   if (newText) return `+ ${clip(newText, 40)}`;
   if (oldText) return `− ${clip(oldText, 40)}`;
   return "";
@@ -216,11 +242,14 @@ export function ReviewApp({
     [toast, setToast] = useState(""),
     [noteFocus, setNoteFocus] = useState<{ key?: string; round: number; units: string[] | null } | null>(null),
     [noteGroups, setNoteGroups] = useState<{ round: number; groups: { key: string; units: string[] }[] } | null>(null),
-    [openSource, setOpenSource] = useState<Set<number>>(new Set()),
     [retryingComparison, setRetryingComparison] = useState(false),
     [hostRetry, setHostRetry] = useState<string>(
       () => (typeof document !== "undefined" ? document.documentElement.dataset.papilotRetry ?? "" : ""),
     ),
+    [hostSource, setHostSource] = useState<boolean>(
+      () => (typeof document !== "undefined" && document.documentElement.dataset.papilotSource === "1"),
+    ),
+    [openEditsStop, setOpenEditsStop] = useState<number | null>(null),
     // Places past the first few of each edit, keyed by round and edit.
     [more, setMore] = useState<
       Record<string, PlaceView[] | "loading" | { error: string }>
@@ -255,11 +284,12 @@ export function ReviewApp({
     [history, setHistory] = useState(
       (Boolean(pinned) && linkedChange < 0) || new URLSearchParams(location.search).has("history"),
     );
+  const editsIdPrefix = useId();
   const previewing = Boolean(optionPreview && optionPreview.round === publishedDetail?.round);
   const detail = publishedDetail;
   const previewNow = useRef(previewing); previewNow.current = previewing;
   const paper = useRef<HTMLElement>(null),
-    editedPlace = useRef<{ file: string; line: number; offset: number; paper: boolean; inline: boolean } | null>(null),
+    editedPlace = useRef<{ file: string; line: number; offset: number; paper: boolean } | null>(null),
     epoch = useRef(0),
     scrollUntil = useRef(0),
     // How far into the current change the author had read, restored once
@@ -270,7 +300,7 @@ export function ReviewApp({
     reached = useRef<CurrentChange["from"]>("scroll"),
     interactionToken = useRef(0),
     programmaticFocus = useRef(false),
-    snapshot = useRef({ state, detail: publishedDetail, busy, composer, current, open: openSource }),
+    snapshot = useRef({ state, detail: publishedDetail, busy, composer, current }),
     // Polls again at once, after the last queued decision is confirmed.
     pollNow = useRef(() => {}),
     failures = useRef(0),
@@ -397,8 +427,8 @@ export function ReviewApp({
       previewNow.current = Boolean(value);
       setOptionPreview(value);
       // Re-sending the current scope (including null) must not discard a
-      // source editor or dialog the author just opened outside the drawer.
-      if (transition) { setComposer(null); setConfirm(null); setOpenSource(new Set()); }
+      // dialog the author just opened outside the drawer.
+      if (transition) { setComposer(null); setConfirm(null); setOpenEditsStop(null); }
     };
     const pickUnit = (event: Event) => {
       const detail = (event as CustomEvent<{ stop: number; unit?: string; scroll?: boolean }>).detail;
@@ -421,7 +451,7 @@ export function ReviewApp({
   function showHelp() {
     if (window.dispatchEvent(new Event('papilot:review:help', { cancelable: true }))) setHelp(true);
   }
-  snapshot.current = { state, detail: publishedDetail, busy, composer, current, open: openSource };
+  snapshot.current = { state, detail: publishedDetail, busy, composer, current };
   // Changes accepted in a note option's wording, on the open latest round
   // where that wording's comparison can be shown with it.
   const variants = detail && state && detail.round === state.latest && !state.closed && !changes ? state.variants : undefined;
@@ -674,8 +704,12 @@ export function ReviewApp({
     lastAnnounced.current = key;
     const detailEvent: CurrentChange = {
       stop: index, from,
-      units: orderedIds.map((id) => units.get(id)).filter((unit): unit is NonNullable<typeof unit> => Boolean(unit && unit.kind === "text" && unit.status !== "deleted"))
-        .map((unit) => ({ id: unit.id, file: unit.file, lines: unitLines(unit) })),
+      ...(detail ? { round: detail.round } : {}),
+      ...(!latest ? { historical: true } : {}),
+      units: previewing
+        ? []
+        : orderedIds.map((id) => units.get(id)).filter((unit): unit is NonNullable<typeof unit> => Boolean(unit && hasCurrentText(unit)))
+          .map((unit) => ({ id: unit.id, file: unit.file, lines: unitLines(unit) })),
     };
     window.dispatchEvent(new CustomEvent(CURRENT_CHANGE_EVENT, { detail: detailEvent }));
   }
@@ -683,11 +717,12 @@ export function ReviewApp({
   // Reject, which decide them here as the buttons on the page do.
   function announceChanges() {
     if (!detail) return;
-    const changes: ReviewChanges["changes"] = detail.units.filter((unit) => unit.kind === "text" && unit.status !== "deleted" && unit.text_ops?.length)
+    const changes: ReviewChanges["changes"] = detail.units.filter((unit) => hasCurrentText(unit) && unit.text_ops?.length)
       .map((unit) => ({ id: unit.id, file: unit.file, ops: unit.text_ops!, decision: decisions[unit.id] ?? "pending", confirmed: state?.decisions?.[unit.id] ?? "pending" }));
+    const rejected = detail.units.filter((unit) => state?.decisions?.[unit.id] === "rejected").map((unit) => unit.id);
     const cards: ReviewChanges["stops"] = stops.map((stop, index) => ({ title: t("Change {n}", { n: index + 1 }), units: stop.units,
       actions: kinds(stop.units).map((kind) => ({ kind, label: label(kind), lock: actionLock(kind) ?? null })) }));
-    window.dispatchEvent(new CustomEvent<ReviewChanges>(REVIEW_CHANGES_EVENT, { detail: { round: detail.round, changes, stops: cards, labels: { before: t("Before"), after: t("After") } } }));
+    window.dispatchEvent(new CustomEvent<ReviewChanges>(REVIEW_CHANGES_EVENT, { detail: { round: detail.round, changes, rejected, stops: cards, labels: { before: t("Before"), after: t("After") } } }));
   }
   useEffect(announceChanges, [detail, decisions, state]);
   useEffect(() => {
@@ -708,23 +743,29 @@ export function ReviewApp({
     window.addEventListener(DECIDE_EVENT, chosen);
     return () => window.removeEventListener(DECIDE_EVENT, chosen);
   });
-  const hasCurrentText = (unit: Unit) => unit.kind === "text" && unit.status !== "deleted";
-  // A change's source, offered to the workspace's editor: true when it opened there.
+  const hasCurrentText = (unit: Unit) => {
+    if (unit.kind === "binary" || unit.status === "deleted") return false;
+    if (state?.closed) return false;
+    if (latest && unit.status === "added" && state?.decisions?.[unit.id] === "rejected" && !state?.queued?.includes(unit.id)) return false;
+    return true;
+  };
+  // Papilot's ReviewFrame (`data-papilot-source="1"`) supports read-only round
+  // snapshots for earlier rounds; direct `onOpenSource` hosts (VS Code) open
+  // live worktree files on disk, so they apply only to the latest round.
+  // Alternative-option previews render a synthetic candidate rather than a
+  // committed round or worktree file, so source actions stay suppressed there.
+  const hostSourceAvailable = Boolean(!state?.closed && !previewing && (hostSource || (onOpenSource && latest)));
+  // A change's source, opened in the host's editor: true when one handled it.
   function offerSource(chosen: Unit[]) {
-    if (!latest || !detail) return false;
+    if (!detail || !hostSourceAvailable) return false;
     const shown = chosen.filter(hasCurrentText);
     if (!shown.length) return false;
-    // The workspace's LaTeX editor requires character-level operations to
-    // place its cards, and its offsets do not count carriage returns.
-    if (!onOpenSource && shown.some((item) => !item.text_ops?.length || /\r/.test(item.old_text + item.new_text + (item.old_context?.text ?? "")))) return false;
     const unit = shown[0];
-    const marks = chosen.filter((item) => item.file === unit.file && item.kind === "text").flatMap(unitLines);
-    if (!marks.length) {
-      if (!onOpenSource) return false;
-      marks.push([Math.max(0, unit.new_start - 1), unit.new_end]);
-    }
+    const marks = chosen.filter((item) => item.file === unit.file && hasCurrentText(item)).flatMap(unitLines);
+    if (!marks.length) marks.push([Math.max(0, unit.new_start - 1), Math.max(unit.new_end, unit.new_start)]);
     const request: OpenSource = { round: detail.round, change: unit.id, file: unit.file, marks,
-      lines: [Math.min(...marks.map((range) => range[0])), Math.max(...marks.map((range) => Math.max(range[1], range[0] + 1)))] };
+      lines: [Math.min(...marks.map((range) => range[0])), Math.max(...marks.map((range) => Math.max(range[1], range[0] + 1)))],
+      ...(!latest ? { historical: true } : {}) };
     if (onOpenSource) { onOpenSource(request); return true; }
     // The editor shows the changes of the round it opens in.
     announceChanges();
@@ -756,7 +797,7 @@ export function ReviewApp({
     const saved = (event: Event) => {
       const { state: next, file, line } = (event as CustomEvent<SourceSaved>).detail;
       const article = paper.current?.querySelector<HTMLElement>(`[data-stop="${current}"]`);
-      editedPlace.current = { file, line: line + 1, offset: article ? past(article) : 0, paper: paperView, inline: false };
+      editedPlace.current = { file, line: line + 1, offset: article ? past(article) : 0, paper: paperView };
       epoch.current++; setState(next);
     };
     window.addEventListener(SOURCE_SAVED_EVENT, saved);
@@ -765,10 +806,13 @@ export function ReviewApp({
   const hostRetryTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   useEffect(() => {
     const root = document.documentElement;
-    const sync = () => setHostRetry(root.dataset.papilotRetry ?? "");
+    const sync = () => {
+      setHostRetry(root.dataset.papilotRetry ?? "");
+      setHostSource(root.dataset.papilotSource === "1");
+    };
     sync();
     const watcher = new MutationObserver(sync);
-    watcher.observe(root, { attributes: true, attributeFilter: ["data-papilot-retry"] });
+    watcher.observe(root, { attributes: true, attributeFilter: ["data-papilot-retry", "data-papilot-source"] });
     return () => {
       watcher.disconnect();
       if (hostRetryTimer.current) clearTimeout(hostRetryTimer.current);
@@ -813,7 +857,7 @@ export function ReviewApp({
             (next.round === previous.detail?.round && next.renderJob !== previous.detail?.renderJob) ||
             // The round's own comparison arrived, or failed.
             (next.round === previous.detail?.round && (next.rendering ?? null) !== (previous.detail?.rendering ?? null))));
-        if (changed && !snapshot.current.composer && !paper.current?.querySelector('.source-editor[data-dirty="true"]')) {
+        if (changed && !snapshot.current.composer) {
           const [loadedState, loaded] = await Promise.all([
             api<PageState>(stateRoute(target)),
             api<RoundDetail>(`/rounds/${target}`),
@@ -869,7 +913,7 @@ export function ReviewApp({
           setState(loadedState);
           setDetail(loaded);
           setCurrent(index);
-          setOpenSource(new Set(same ? [...previous.open].map(moved).filter((i) => i >= 0) : edited?.inline && index >= 0 ? [index] : []));
+          if (!same) setOpenEditsStop(null);
           editedPlace.current = null;
           if (same && index >= 0)
             requestAnimationFrame(() => {
@@ -1290,6 +1334,7 @@ export function ReviewApp({
     if (kind === "accept" && !confirmed) {
       const items = chosen.flatMap((id) => hazardsNow.current.get(id) ?? []);
       if (items.length) {
+        setOpenEditsStop(null);
         setConfirm({ kind, chosen, body, items });
         return false;
       }
@@ -1496,23 +1541,46 @@ export function ReviewApp({
       list.scrollLeft += chipRect.right - (listRect.right - pad);
     }
   }, [current, activeFocusedUnit, detail]);
-  function toggleSource(index: number) {
+  const sourceUnitsAt = (index: number): Unit[] => {
+    const stop = stops[index];
+    if (!stop) return [];
+    const focusedId = defaultUnitAt(index);
+    const ids = focusedId ? unitGroup(index, focusedId) : (focused ? stop.units.filter(inFocus) : stop.units);
+    return ids.map((id) => units.get(id)).filter((unit): unit is Unit => Boolean(unit && hasCurrentText(unit)));
+  };
+  function openSource(index: number) {
+    if (!hostSourceAvailable || !stops[index]) return;
+    const eligible = sourceUnitsAt(index);
+    if (!eligible.length) return;
     if (index !== current) {
       reached.current = "source";
       select(index, false);
     }
-    // A workspace with its own editor shows the source there, not on the page.
-    const focusedId = defaultUnitAt(index);
-    const sourceIds = focusedId ? unitGroup(index, focusedId) : (stops[index]?.units ?? []);
-    if (!openSource.has(index) && offerSource(sourceIds.map((id) => units.get(id)!).filter(Boolean))) return;
-    if (openSource.has(index)) editedPlace.current = null;
-    setOpenSource((previous) => {
-      const next = new Set(previous);
-      if (next.has(index)) next.delete(index);
-      else next.add(index);
-      return next;
-    });
+    offerSource(eligible);
   }
+  useEffect(() => {
+    if (openEditsStop === null) return;
+    const onPointerDown = (event: PointerEvent) => {
+      const target = event.target instanceof Element ? event.target : null;
+      if (target?.closest(`.change[data-stop="${openEditsStop}"] .edits-panel, .change[data-stop="${openEditsStop}"] .edits-toggle`)) return;
+      setOpenEditsStop(null);
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== "Escape" || confirm || help || composer) return;
+      if (document.querySelector('dialog[open], [role="alertdialog"], [role="dialog"]')) return;
+      event.preventDefault();
+      event.stopPropagation();
+      const closing = openEditsStop;
+      setOpenEditsStop(null);
+      requestAnimationFrame(() => paper.current?.querySelector<HTMLButtonElement>(`.change[data-stop="${closing}"] .edits-toggle`)?.focus());
+    };
+    window.addEventListener("pointerdown", onPointerDown, true);
+    window.addEventListener("keydown", onKeyDown, true);
+    return () => {
+      window.removeEventListener("pointerdown", onPointerDown, true);
+      window.removeEventListener("keydown", onKeyDown, true);
+    };
+  }, [openEditsStop, confirm, help, composer]);
   async function copy(index: number) {
     if (!detail || !state) return;
     // Only text selected in this change describes it; side by side, text
@@ -1601,6 +1669,7 @@ export function ReviewApp({
       if (!action || (changes && action === 'comment')) return;
       // Side by side with no change selected, a shortcut decides nothing.
       if (nothingSelected.current && ["accept", "reject", "comment", "source"].includes(action)) return;
+      if (action === "source" && (!hostSourceAvailable || !sourceUnitsAt(current).length)) return;
       event.preventDefault();
       const activeUnitGroup = focusedUnit
         ? unitGroup(current, focusedUnit)
@@ -1642,13 +1711,13 @@ export function ReviewApp({
       } else if (action === 'pending') {
         window.dispatchEvent(new CustomEvent<ReviewAction>(REVIEW_ACTION_EVENT, { detail: { kind: "pending" } }));
         select(nextPending(stops, decisions, current, focused));
-      } else if (action === 'source') toggleSource(current);
+      } else if (action === 'source') openSource(current);
       else if (action === 'undo') void undo();
       else if (action === 'help') showHelp();
     };
     window.addEventListener("keydown", listener);
     return () => window.removeEventListener("keydown", listener);
-  }, [state, queued, detail, current, busy, composer, draft, help, confirm, history, shortcuts, noteFocus, noteGroups, selectedUnit, optionPreview, compare]);
+  }, [state, queued, detail, current, busy, composer, draft, help, confirm, history, shortcuts, noteFocus, noteGroups, selectedUnit, optionPreview, compare, hostSource, onOpenSource, latest]);
   function onScroll() {
     if (
       !paper.current ||
@@ -1766,22 +1835,19 @@ export function ReviewApp({
           >
             {t("Copy reference")}
           </button>
-          <button
-            className="source-toggle"
-            title={[t("Show LaTeX source"), shortcuts.source.map(bindingLabel).join(" / ")].filter(Boolean).join(" · ")}
-            aria-label={t("Show LaTeX source")}
-            aria-keyshortcuts={shortcuts.source.join(" ")}
-            onClick={() => {
-              // The workspace opens it in its editor; on its own, the review
-              // shows the source in the stacked view, at this change.
-              if (offerSource(detail?.units.filter((unit) => units.includes(unit.id)) ?? [])) return;
-              saveLayout("stacked");
-              setChosenLayout("stacked");
-              setOpenSource((previous) => new Set(previous).add(index));
-            }}
-          >
-            LaTeX
-          </button>
+          {hostSourceAvailable && sourceUnitsAt(index).length > 0 && (
+            <button
+              className="source-toggle"
+              title={[detail?.markdown ? t("Show Markdown source") : t("Show LaTeX source"), shortcuts.source.map(bindingLabel).join(" / ")].filter(Boolean).join(" · ")}
+              aria-label={detail?.markdown ? t("Show Markdown source") : t("Show LaTeX source")}
+              aria-keyshortcuts={shortcuts.source.join(" ")}
+              onClick={() => {
+                offerSource(sourceUnitsAt(index));
+              }}
+            >
+              {detail?.markdown ? "Markdown" : "LaTeX"}
+            </button>
+          )}
         </nav>
       );
     return (
@@ -2073,12 +2139,11 @@ export function ReviewApp({
           : mixedPreview?.status === "ready" && mixedPreview.strips?.length
             ? "mixed"
             : resolvedSide(block.units, decisions) || (status === "commented" ? "after" : undefined),
-      source = openSource.has(index),
       hasStrips = block.before.length > 0 || block.after.length > 0,
       blockEffects = known.filter((u) => u.effects && firstStop.get(u.id) === index),
       hasEffects = blockEffects.length > 0,
       binaryOnly = known.length > 0 && known.every((u) => u.kind === "binary"),
-      hasSourceText = known.some((u) => u.kind !== "binary"),
+      canOpenSource = hostSourceAvailable && sourceUnitsAt(index).length > 0,
       // Changes to the Markdown document show rendered; edits to other files,
       // like a bibliography, show as source.
       markdown = detail?.markdown && known.some((u) => u.kind === "text" && u.file === detail.markdown!.file) ? detail.markdown : undefined,
@@ -2096,7 +2161,7 @@ export function ReviewApp({
         ? {
             reason: unavailableReason,
             message: unavailableComparisonMessage(unavailableReason),
-            sourceAction: hasSourceText,
+            sourceAction: canOpenSource,
           }
         : null,
       remarks = [
@@ -2118,6 +2183,7 @@ export function ReviewApp({
     const meta = blockUnitStatic.get(index),
       subUnits = meta?.subUnits ?? [],
       multiUnit = Boolean(meta && !block.waiting && !focused && !resolved && (!reviewed || expanded)),
+      showEditsMenu = known.length > 1 && (!multiUnit || subUnits.some((id) => (meta?.groupMembers.get(id)?.length ?? 1) > 1)),
       selectableSet = multiUnit ? meta!.selectableSet : undefined,
       activeUnit = multiUnit ? focusedUnitAt(index) : null,
       blockHoveredUnit = multiUnit && hoveredUnit?.stop === index ? hoveredUnit.unit : null,
@@ -2303,20 +2369,115 @@ export function ReviewApp({
           >
             {t("Copy reference")}
           </button>
-          <button
-            className={`link source-toggle ${source ? "active" : ""}`}
-            title={[detail?.markdown ? t('Show Markdown source') : t('Show LaTeX source'), shortcuts.source.map(bindingLabel).join(' / ')].filter(Boolean).join(' · ')}
-            aria-keyshortcuts={shortcuts.source.join(' ')}
-            aria-expanded={source}
-            onClick={(event) => { event.stopPropagation(); toggleSource(index); }}
-          >
-            {detail?.markdown
-              ? block.units.length > 1 ? t("{n} edits · Markdown", { n: block.units.length }) : "Markdown"
-              : block.units.length > 1
-                ? t("{n} edits · LaTeX", { n: block.units.length })
-                : "LaTeX"}
-          </button>
+          {showEditsMenu && (
+            <button
+              type="button"
+              className={`link edits-toggle${openEditsStop === index ? " active" : ""}`}
+              aria-expanded={openEditsStop === index}
+              aria-controls={`${editsIdPrefix}-${index}`}
+              onClick={(event) => {
+                event.stopPropagation();
+                if (index !== current) {
+                  reached.current = "pick";
+                  select(index, false);
+                }
+                setOpenEditsStop((prev) => (prev === index ? null : index));
+              }}
+            >
+              {t("{n} edits", { n: known.length })}
+            </button>
+          )}
+          {canOpenSource && (
+            <button
+              className="link source-toggle"
+              title={[detail?.markdown ? t('Show Markdown source') : t('Show LaTeX source'), shortcuts.source.map(bindingLabel).join(' / ')].filter(Boolean).join(' · ')}
+              aria-keyshortcuts={shortcuts.source.join(' ')}
+              onClick={(event) => { event.stopPropagation(); openSource(index); }}
+            >
+              {detail?.markdown
+                ? block.units.length > 1 ? t("{n} edits · Markdown", { n: block.units.length }) : "Markdown"
+                : block.units.length > 1
+                  ? t("{n} edits · LaTeX", { n: block.units.length })
+                  : "LaTeX"}
+            </button>
+          )}
         </header>
+        {showEditsMenu && openEditsStop === index && (
+          <div
+            id={`${editsIdPrefix}-${index}`}
+            className="edits-panel"
+            role="region"
+            aria-label={t("{n} edits", { n: known.length })}
+            onClick={(event) => event.stopPropagation()}
+          >
+            <ul className="edits-list">
+              {known.map((unit) => {
+                const unitDecision = decisions[unit.id] ?? "pending";
+                const unitEditable = hostSourceAvailable && hasCurrentText(unit);
+                const unitKinds = changes || unitDecision === "pending" ? kinds([unit.id]) : [];
+                const rowStart = unit.status === "deleted" ? unit.old_start : unit.new_start;
+                const rowEnd = unit.status === "deleted" ? unit.old_end : unit.new_end;
+                const rowLocation = `${unit.file.slice(unit.file.lastIndexOf("/") + 1)} · ${t("lines {start}–{end}", { start: rowStart, end: rowEnd })}`;
+                const snippet = unitSnippet(unit);
+                const rowLabel = snippet ? `${rowLocation} · ${snippet}` : rowLocation;
+                return (
+                  <li className="edits-row" key={unit.id} data-unit={unit.id} data-state={unitDecision}>
+                    <span className="edits-row-info">
+                      <span className="edits-row-location" title={unit.file}>
+                        {rowLocation}
+                      </span>
+                      {snippet && (
+                        <span className="edits-row-snippet" title={snippet}>
+                          {snippet}
+                        </span>
+                      )}
+                    </span>
+                    {unitDecision !== "pending" && (
+                      <span className="edits-row-state">{stateLabel(unitDecision)}</span>
+                    )}
+                    <span className="edits-row-actions">
+                      {unitKinds.map((kind) => (
+                        <button
+                          type="button"
+                          className={kind}
+                          key={kind}
+                          title={actionLock(kind) || `${label(kind)}: ${rowLabel}`}
+                          aria-label={`${label(kind)}: ${rowLabel}`}
+                          aria-describedby={actionLock(kind) ? "review-lock" : undefined}
+                          disabled={busy || !latest || Boolean(actionLock(kind))}
+                          onClick={(event) => {
+                            if (kind === "comment") {
+                              setOpenEditsStop(null);
+                              beginComposer([unit.id]);
+                            } else if (event.detail < 2) {
+                              void decide(kind, [unit.id]);
+                            }
+                          }}
+                        >
+                          {label(kind)}
+                        </button>
+                      ))}
+                      {unitEditable && (
+                        <button
+                          type="button"
+                          className="edits-row-source"
+                          title={`${detail?.markdown ? t("Show Markdown source") : t("Show LaTeX source")}: ${rowLabel}`}
+                          aria-label={`${detail?.markdown ? t("Show Markdown source") : t("Show LaTeX source")}: ${rowLabel}`}
+                          onClick={() => {
+                            setOpenEditsStop(null);
+                            offerSource([unit]);
+                          }}
+                        >
+                          {detail?.markdown ? "Markdown" : "LaTeX"}
+                        </button>
+                      )}
+                    </span>
+                  </li>
+                );
+              })}
+            </ul>
+          </div>
+        )}
         {known.some((u) => u.history?.length) && (
           <div className="histories">
             {known
@@ -2359,13 +2520,13 @@ export function ReviewApp({
                     {t("Retry comparison")}
                   </button>
                 )}
-                {hasSourceText && (
+                {canOpenSource && (
                   <button
                     type="button"
                     className="comparison-action"
-                    onClick={(event) => { event.stopPropagation(); toggleSource(index); }}
+                    onClick={(event) => { event.stopPropagation(); openSource(index); }}
                   >
-                    {sourceActionLabel(source)}
+                    {sourceActionLabel()}
                   </button>
                 )}
               </span>
@@ -2399,9 +2560,9 @@ export function ReviewApp({
                 <button
                   type="button"
                   className="comparison-action"
-                  onClick={(event) => { event.stopPropagation(); toggleSource(index); }}
+                  onClick={(event) => { event.stopPropagation(); openSource(index); }}
                 >
-                  {sourceActionLabel(source)}
+                  {sourceActionLabel()}
                 </button>
               </span>
             )}
@@ -2440,87 +2601,6 @@ export function ReviewApp({
               void references.confirm(id, on).catch((e) => setToast((e as Error).message))
             }
           />
-        )}
-        {source && (
-          <div className="source">
-            {known.map((unit) => (
-              <div
-                className="source-unit"
-                data-state={decisions[unit.id]}
-                key={unit.id}
-              >
-                <SourceEditor key={`${detail!.round}:${unit.id}`} task={task} round={detail!.round} change={unit.id} api={api}
-                  editable={Boolean(!previewing && state?.sourceEditing && !changes && !pinned && unit.kind !== "binary" && (!onOpenSource || hasCurrentText(unit)))}
-                  building={Boolean(state?.job && ["queued", "running"].includes(state.job.status))}
-                  locked={!latest ? t("A newer round is available. Reload the page.") : decisions[unit.id] === "rejected" ? t("This change was rejected. Undo that decision before editing it.") : actionLock("source") || (waiting.has(unit.id) && detail!.rendering !== "failed" ? t("PDF comparison in progress") : null)}
-                  onSaving={saving => { snapshot.current.busy = saving; setBusy(saving); }}
-                  onOpen={() => offerSource([unit])}
-                  onSaved={next => {
-                    const article = paper.current?.querySelector<HTMLElement>(`[data-stop="${index}"]`);
-                    editedPlace.current = { file: unit.file, line: unit.new_start, offset: article ? past(article) : 0, paper: paperView, inline: true };
-                    epoch.current++; setState(next);
-                  }}
-                  title={<span className="source-location" title={unit.file}>
-                    {unit.file.slice(unit.file.lastIndexOf("/") + 1)} ·{" "}
-                    {t("lines {start}–{end}", {
-                      start: unit.new_start,
-                      end: unit.new_end,
-                    })}
-                  </span>}
-                  actions={known.length > 1 && (
-                    <span className="unit-actions">
-                      <span className="unit-state">
-                        {decisions[unit.id] !== "pending"
-                          ? stateLabel(decisions[unit.id]).toLowerCase()
-                          : ""}
-                      </span>
-                      {(changes || decisions[unit.id] === "pending") &&
-                        kinds([unit.id]).map((kind) => (
-                          <button
-                            className={kind}
-                            key={kind}
-                            title={actionLock(kind) || label(kind)}
-                            aria-describedby={
-                              actionLock(kind) ? "review-lock" : undefined
-                            }
-                            disabled={
-                              busy || !latest || Boolean(actionLock(kind))
-                            }
-                            onClick={(event) =>
-                              kind === "comment"
-                                ? beginComposer([unit.id])
-                                : event.detail < 2 && void decide(kind, [unit.id])
-                            }
-                          >
-                            {label(kind)}
-                          </button>
-                        ))}
-                    </span>
-                  )}>
-                {unit.kind === "binary" ? (
-                  <p>{t("Binary file changed.")}</p>
-                ) : (
-                  <pre className="source-code">
-                    {wordDiff(unit.old_text, unit.new_text).map((part, i) =>
-                      part.type === "del" ? (
-                        <del key={i}>{part.text}</del>
-                      ) : part.type === "ins" ? (
-                        <ins key={i}>{part.text}</ins>
-                      ) : (
-                        <Fragment key={i}>{part.text}</Fragment>
-                      ),
-                    )}
-                  </pre>
-                )}
-                {unit.truncated && (
-                  <p className="muted">
-                    {t("Long change: the source is shortened.")}
-                  </p>
-                )}
-                </SourceEditor>
-              </div>
-            ))}
-          </div>
         )}
         {blockEffects.map((u) => effects(u, Boolean(resolved)))}
       </article>
@@ -3325,7 +3405,7 @@ export function ReviewApp({
                     [shortcuts.next.map(bindingLabel).join(' / '), "Next change"],
                     [shortcuts.previous.map(bindingLabel).join(' / '), "Previous change"],
                     [shortcuts.pending.map(bindingLabel).join(' / '), "Next unstaged"],
-                    [shortcuts.source.map(bindingLabel).join(' / '), "Show LaTeX source"],
+                    ...(hostSourceAvailable ? [[shortcuts.source.map(bindingLabel).join(' / '), "Show LaTeX source"]] : []),
                     [["⌘Z / Ctrl+Z", ...shortcuts.undo.map(bindingLabel)].join(' / '), "Undo revert"],
                     ["⌘C / Ctrl+C", "Copy selected PDF text"],
                   ]
@@ -3336,7 +3416,7 @@ export function ReviewApp({
                     [shortcuts.next.map(bindingLabel).join(' / '), "Next change"],
                     [shortcuts.previous.map(bindingLabel).join(' / '), "Previous change"],
                     [shortcuts.pending.map(bindingLabel).join(' / '), "Next undecided"],
-                    [shortcuts.source.map(bindingLabel).join(' / '), "Show LaTeX source"],
+                    ...(hostSourceAvailable ? [[shortcuts.source.map(bindingLabel).join(' / '), "Show LaTeX source"]] : []),
                     [["⌘Z / Ctrl+Z", ...shortcuts.undo.map(bindingLabel)].join(' / '), "Undo"],
                     ["⌘C / Ctrl+C", "Copy selected PDF text"],
                   ]

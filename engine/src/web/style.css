@@ -684,126 +684,97 @@ kbd {
   border-bottom: 1px solid var(--line);
   color: var(--text-2);
 }
-.source {
-  padding: 8px 12px 12px;
-  background: var(--bg);
-  border-top: 1px solid var(--line);
-  line-height: 1.45;
+/* Grouped multi-edit disclosure panel: per-edit decisions and file routing. */
+.edits-panel {
+  border-bottom: 1px solid var(--line);
+  background: var(--bg-subtle);
+  padding: 6px 12px;
 }
-.source-unit + .source-unit {
-  margin-top: 12px;
+.edits-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
 }
-.source-title {
+.edits-row {
   display: flex;
   align-items: center;
   gap: 8px;
-  min-height: 28px;
-  margin-bottom: 4px;
+  min-block-size: 28px;
+  font: 12px/1.4 var(--sans);
+}
+.edits-row-info {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  overflow: hidden;
+}
+.edits-row-location {
+  flex: 0 0 auto;
+  white-space: nowrap;
   font: 11px/1.45 var(--mono);
   color: var(--text-2);
 }
-.source-location { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.unit-actions {
-  margin-left: auto;
-  display: flex;
-  align-items: center;
-  gap: 2px;
-  font: 12px var(--sans);
+.edits-row-snippet {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text);
 }
-.unit-actions button {
-  height: 24px;
-  border: 1px solid var(--line);
-  background: var(--bg);
-  border-radius: 5px;
-  padding: 0 8px;
+.edits-row-state {
+  flex: none;
+  font-size: 11px;
   font-weight: 500;
+  color: var(--text-2);
 }
-.unit-actions button:not(:disabled):hover {
+.edits-row[data-state="accepted"] .edits-row-state { color: var(--green); }
+.edits-row[data-state="rejected"] .edits-row-state { color: var(--red); }
+.edits-row[data-state="commented"] .edits-row-state { color: var(--accent); }
+.edits-row-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex: none;
+}
+.edits-row-actions button {
+  min-block-size: 24px;
+  min-inline-size: 24px;
+  padding: 0 8px;
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  background: var(--bg);
+  color: var(--text);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+}
+.edits-row-actions button:hover:not(:disabled) {
   border-color: var(--line-hover);
   background: var(--bg-muted);
 }
-.unit-actions .accept {
-  color: var(--green);
+.edits-row-actions button:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
 }
-.unit-actions .reject {
-  color: var(--red);
+.edits-row-actions button:disabled {
+  opacity: 0.4;
+  cursor: default;
 }
-.unit-actions .comment {
-  color: var(--accent);
-}
-.unit-actions .unstage {
-  color: var(--text-2);
-}
-.unit-state {
-  font-size: 11px;
-  font-weight: 500;
-}
-.source-unit[data-state="accepted"] .unit-state {
-  color: var(--green);
-}
-.source-unit[data-state="rejected"] .unit-state {
-  color: var(--red);
-}
-.source-unit[data-state="commented"] .unit-state {
-  color: var(--accent);
-}
-.source-code {
-  margin: 0;
-  padding: 8px 12px;
-  background: var(--bg);
-  border: 1px solid var(--line);
-  border-radius: 8px;
-  font: 12px/20px var(--mono);
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
-  color: var(--text);
-  max-height: 420px;
-  overflow: auto;
-}
-.source-editor .source-title { flex-wrap: wrap; }
-.source-editor-actions { display: flex; flex: none; align-items: center; gap: 2px; margin-left: auto; }
-.source-editor .source-icon { display: inline-flex; align-items: center; justify-content: center; width: 28px; height: 28px; padding: 0; border: 0; border-radius: 5px; color: var(--text-2); background: transparent; cursor: pointer; transition: background-color .15s, color .15s; }
-.source-editor .source-icon:hover:not(:disabled) { background: var(--bg-muted); color: var(--text); }
-.source-editor .source-save,.source-editor .source-save:hover:not(:disabled) { color: var(--accent); }
-.source-editor .source-icon:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
-.source-icon[aria-busy="true"] svg { animation: source-spin 1s linear infinite; }
-@keyframes source-spin { to { transform: rotate(360deg); } }
-@media (prefers-reduced-motion: reduce) { .source-icon[aria-busy="true"] svg { animation: none; } }
-@media (pointer: coarse) { .source-editor .source-icon { width: 36px; height: 36px; } }
-.source-editor button:disabled { opacity: .4; cursor: default; }
-.source-editor-error { color: var(--red); font-size: 12px; white-space: pre-wrap; }
-.latex-input { position: relative; padding: 0; overflow: hidden; }
-.latex-input:focus-within { border-color: var(--accent); }
-.latex-input textarea,.latex-highlight { box-sizing: border-box; width: 100%; margin: 0; padding: 8px 12px; border: 0; border-radius: 0; font: inherit; font-variant-ligatures: none; letter-spacing: normal; tab-size: 2; white-space: pre-wrap; overflow-wrap: anywhere; word-break: normal; text-align: left; }
-.latex-input textarea { position: relative; display: block; resize: vertical; min-height: 38px; max-height: 418px; overflow: auto; color: transparent; -webkit-text-fill-color: transparent; caret-color: var(--text); background: transparent; outline: none; }
-.latex-input textarea::selection { background: color-mix(in srgb, var(--accent) 25%, transparent); color: transparent; }
-.latex-highlight { position: absolute; top: 0; left: 0; height: 100%; overflow: hidden; pointer-events: none; }
-.latex-highlight code { font: inherit; color: inherit; white-space: inherit; }
-.latex-command { color: #7042b2; }
-.latex-comment { color: #6b7480; }
-.latex-math { color: #126d65; }
-.latex-bracket { color: #a34920; }
-.latex-parameter { color: #a12a67; }
-:root[data-theme="dark"] .latex-command { color: #c7a7fa; }
-:root[data-theme="dark"] .latex-comment { color: #929ba8; }
-:root[data-theme="dark"] .latex-math { color: #7bd6c9; }
-:root[data-theme="dark"] .latex-bracket { color: #ecb384; }
-:root[data-theme="dark"] .latex-parameter { color: #eda5cb; }
-@media (forced-colors: active) {
-  .latex-highlight { visibility: hidden; }
-  .latex-input textarea { color: CanvasText; -webkit-text-fill-color: CanvasText; caret-color: CanvasText; }
-  .latex-input textarea::selection { color: HighlightText; background: Highlight; }
-}
-.source-code del {
-  background: var(--red-soft);
-  color: var(--red);
-  text-decoration: line-through;
-  text-decoration-color: color-mix(in srgb, var(--red) 60%, transparent);
-}
-.source-code ins {
-  background: var(--green-soft);
-  color: var(--green);
-  text-decoration: none;
+.edits-row-actions .accept { color: var(--green); }
+.edits-row-actions .reject { color: var(--red); }
+.edits-row-actions .comment { color: var(--accent); }
+.edits-row-actions .unstage { color: var(--text-2); }
+@media (pointer: coarse) {
+  .edits-row-actions button {
+    min-block-size: 36px;
+    min-inline-size: 36px;
+  }
 }
 
 /* Bibliography entries of a .bib change, every field shown, with what the
@@ -2008,9 +1979,9 @@ body {
   background: transparent;
 }
 .reviewed-change > .change-head,
+.reviewed-change > .edits-panel,
 .reviewed-change > .histories,
 .reviewed-change > .remark,
-.reviewed-change > .source,
 .reviewed-change > .caption,
 .reviewed-change > .comparison-waiting,
 .reviewed-change > .comparison-notice {

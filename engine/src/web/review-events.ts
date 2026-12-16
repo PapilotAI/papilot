@@ -11,6 +11,8 @@ export const CURRENT_CHANGE_EVENT = "papilot:review:current";
 export interface CurrentChange {
   stop: number;
   from: "pick" | "scroll" | "source" | "advance";
+  round?: number;
+  historical?: boolean;
   units: { id: string; file: string; lines: [number, number][] }[];
 }
 
@@ -19,12 +21,11 @@ export interface CurrentChange {
 export const SELECT_SOURCE_EVENT = "papilot:review:select-source";
 export interface SelectSource { file: string; line: number }
 
-/** The author asks to edit a change's source, sent on the viewer's `window`
- *  and cancelable: a workspace with its own editor cancels it and opens the
- *  file there, at `lines` (0-based, end excluded) with `marks` standing out;
- *  otherwise the change's lines open for editing in the viewer. */
+/** The author asks to inspect or edit a change's source, sent on the viewer's
+ *  `window` and cancelable: a workspace with its own editor cancels it and opens
+ *  the file there, at `lines` (0-based, end excluded) with `marks` standing out. */
 export const OPEN_SOURCE_EVENT = "latex-review:open-source";
-export interface OpenSource { round: number; change: string; file: string; lines: [number, number]; marks: [number, number][] }
+export interface OpenSource { round: number; change: string; file: string; lines: [number, number]; marks: [number, number][]; historical?: boolean }
 
 /** The text changes the viewer reviews, sent on its `window` whenever they
  *  or their decisions change: each change's file, its `text_ops` (offsets in
@@ -37,6 +38,9 @@ export const REVIEW_CHANGES_EVENT = "latex-review:changes";
 export interface ReviewChanges {
   round: number;
   changes: { id: string; file: string; ops: [string, number, number, number, number][]; decision: string; confirmed: string }[];
+  /** Every unit ID confirmed rejected in this round, including whole-file,
+   *  figure, bibliography and CRLF units that have no character overlays. */
+  rejected?: string[];
   stops: { title: string; units: string[]; actions: { kind: string; label: string; lock: string | null }[] }[];
   labels: { before: string; after: string };
 }
