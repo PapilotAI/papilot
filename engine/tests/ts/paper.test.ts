@@ -550,6 +550,29 @@ it("rehomes a multi-column change onto its visible continuation when cropping hi
     expect(npBand.columns[1].cuts.flatMap((c) => c.shown.map((s) => s.index))).toEqual([0]);
     expect(npBand.columns[1].cuts.some((c) => c.replaced && c.regions?.some((r) => r.stop === 0))).toBe(true);
   }
+  // A cross-page deletion whose second Before strip lived on a removed page 2
+  // left column still rehomes onto page 1's visible left column under both
+  // [0, 300] and narrow [30, 90] crops.
+  const crossPageDel = change(
+    0,
+    [],
+    [strip([310, 600, 560, 640], 1, "1"), strip([35, 80, 290, 120], 2, "2")],
+  );
+  for (const visibleX of [[0, 300], [30, 90]] as const) {
+    const cpdPlan = plan(
+      [crossPageDel],
+      1,
+      ["1"],
+      [{ page: 1, label: "1", split: 300, spanning: [] }],
+      visibleX,
+    );
+    const cpdBand = cpdPlan.pages[0][0];
+    expect(cpdBand.kind).toBe("columns");
+    if (cpdBand.kind === "columns") {
+      expect(cpdBand.columns[0].cuts.flatMap((c) => c.shown.map((s) => s.index))).toEqual([0]);
+      expect(cpdBand.columns[1].cuts.flatMap((c) => c.shown)).toEqual([]);
+    }
+  }
 });
 
 it("shows a multi-page change once and preserves source-only change placement", () => {

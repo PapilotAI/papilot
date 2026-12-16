@@ -1735,3 +1735,202 @@ test("side by side shows both versions' whole pages, paired with a blank page, a
     fs.rmSync(folder, { recursive: true, force: true });
   }
 });
+
+test("cross-page deletion with removed continuation page stays visible under left and narrow crops", async ({
+  page,
+}) => {
+  const folder = fs.mkdtempSync(path.join(os.tmpdir(), "review-cross-page-del-"));
+  let page1 = "",
+    page2 = "";
+  for (const [side, x] of [
+    ["LEFT", 35],
+    ["RIGHT", 335],
+  ] as const)
+    for (let row = 0; row < 16; row++) {
+      page1 += `BT /F1 10 Tf ${x} ${740 - row * 40} Td (${side} PAGE1 ${String(row).padStart(2, "0")} overlapping column body text) Tj ET\n`;
+      page2 += `BT /F1 10 Tf ${x} ${740 - row * 40} Td (${side} PAGE2 ${String(row).padStart(2, "0")} overlapping column deleted tail) Tj ET\n`;
+    }
+  const oldBytes = pdfBytes([page1, page2], [600, 800]),
+    newBytes = pdfBytes([page1], [600, 800]);
+  fs.writeFileSync(path.join(folder, "old.pdf"), oldBytes);
+  fs.writeFileSync(path.join(folder, "paper.pdf"), newBytes);
+  const oldDoc = new PdfDocument(oldBytes),
+    newDoc = new PdfDocument(newBytes);
+  let anchorBlock: ChangeBlock, delBlock: ChangeBlock, pageColumns: RoundDetail["pageColumns"];
+  try {
+    const p1Left = newDoc.page(0).search("LEFT PAGE1 02")[0],
+      p1Right = oldDoc.page(0).search("RIGHT PAGE1 12")[0],
+      p2Left = oldDoc.page(1).search("LEFT PAGE2 01")[0];
+    const rendered = renderDocument(
+      { document: oldDoc, outline: [] } as unknown as Build,
+      { document: newDoc, outline: [] } as unknown as Build,
+      [
+        {
+          id: "anchor-left",
+          file: "paper.tex",
+          comparison: "text",
+          aligned: true,
+          pairs: [
+            {
+              old: { page: 0, clip: p1Left, label: "1" },
+              new: { page: 0, clip: p1Left, label: "1" },
+              group: 0,
+              before_marks: [],
+              after_marks: [{ kind: "added", rect: p1Left }],
+            },
+          ],
+        },
+        {
+          id: "cross-del",
+          file: "paper.tex",
+          comparison: "text",
+          aligned: true,
+          pairs: [
+            {
+              old: { page: 0, clip: p1Right, label: "1" },
+              new: null,
+              group: 0,
+              before_marks: [{ kind: "removed", rect: p1Right }],
+              after_marks: [],
+            },
+            {
+              old: { page: 1, clip: p2Left, label: "2" },
+              new: null,
+              group: 0,
+              before_marks: [{ kind: "removed", rect: p2Left }],
+              after_marks: [],
+            },
+          ],
+        },
+      ],
+      new Strips(folder),
+      () => false,
+    );
+    [anchorBlock, delBlock] = rendered.loose;
+    pageColumns = rendered.pageColumns;
+    expect(delBlock.before).toHaveLength(2);
+    expect(delBlock.before.every((s) => s.width <= 304)).toBe(true);
+  } finally {
+    oldDoc.close();
+    newDoc.close();
+  }
+  const decisions: Record<string, string> = {
+    "u-anchor-left": "pending",
+    "u-cross-del": "pending",
+  };
+  let baseState: Record<string, unknown> | null = null;
+  try {
+    await page.route("**/cross-page-del-fixture/*", async (route) => {
+      const name = path.basename(new URL(route.request().url()).pathname);
+      await route.fulfill({
+        body: fs.readFileSync(path.join(folder, name)),
+        contentType: name.endsWith(".pdf") ? "application/pdf" : "image/svg+xml",
+      });
+    });
+    await page.route(/\/api\/tasks\/tighten-design\/decide$/, async (route) => {
+      const body = route.request().postDataJSON() as { changes: string[]; action: string };
+      for (const id of body.changes) decisions[id] = body.action === "reject" ? "rejected" : "accepted";
+      await route.fulfill({
+        status: 200,
+        json: { ...(baseState ?? {}), decisions: { ...decisions } },
+      });
+    });
+    await page.route(/\/api\/tasks\/tighten-design\/rounds\/\d+$/, async (route) => {
+      const detail = (await (await route.fetch()).json()) as RoundDetail;
+      const base = detail.units[0];
+      await route.fulfill({
+        json: {
+          ...detail,
+          units: [
+            {
+              ...base,
+              id: "u-anchor-left",
+              source: "anchor-left",
+              visual: "text" as const,
+              effects: undefined,
+            },
+            {
+              ...base,
+              id: "u-cross-del",
+              source: "cross-del",
+              visual: "text" as const,
+              effects: undefined,
+            },
+          ],
+          sections: [],
+          loose: [
+            { ...anchorBlock, units: ["u-anchor-left"] },
+            { ...delBlock, units: ["u-cross-del"] },
+          ],
+          pageColumns,
+          pdf: "/cross-page-del-fixture/paper.pdf",
+          pdfBefore: "/cross-page-del-fixture/old.pdf",
+          files: "/cross-page-del-fixture/",
+          passes: undefined,
+          references: undefined,
+          partial: false,
+          errors: [],
+        },
+      });
+    });
+    await page.route(/\/api\/tasks\/tighten-design\/state(\?.*)?$/, async (route) => {
+      const state = await (await route.fetch()).json();
+      baseState = state;
+      await route.fulfill({ json: { ...state, decisions: { ...decisions } } });
+    });
+
+    await page.setViewportSize({ width: 1200, height: 800 });
+    await page.goto("/?task=tighten-design");
+    await expect(page.locator('.paper .change[data-stop="1"]')).toBeVisible();
+
+    // Pending state under normal left crop [0, 0, 0.5, 1]: card rehomes to left
+    // column and remains visible.
+    await page.evaluate(() => {
+      window.dispatchEvent(
+        new CustomEvent("papilot:review:pdf-reader-command", {
+          detail: { type: "crop", crop: [0, 0, 0.5, 1] },
+        }),
+      );
+    });
+    await expect(page.locator('.paper-column[data-column="0"] .change[data-stop="1"]')).toBeVisible();
+
+    // Pending state under narrow left crop [0.05, 0, 0.15, 1] (60pt < 72pt):
+    // card is placed in left column but suppressed because it is pending.
+    await page.evaluate(() => {
+      window.dispatchEvent(
+        new CustomEvent("papilot:review:pdf-reader-command", {
+          detail: { type: "crop", crop: [0.05, 0, 0.15, 1] },
+        }),
+      );
+    });
+    await expect(page.locator('.paper-column[data-column="0"] .change[data-stop="1"]')).toBeHidden();
+
+    // Reject under normal left crop, then verify the rejected card stays
+    // visible under BOTH [0, 0, 0.5, 1] and narrow [0.05, 0, 0.15, 1].
+    await page.evaluate(() => {
+      window.dispatchEvent(
+        new CustomEvent("papilot:review:pdf-reader-command", {
+          detail: { type: "crop", crop: [0, 0, 0.5, 1] },
+        }),
+      );
+    });
+    const delCard = page.locator('.paper-column[data-column="0"] .change[data-stop="1"]');
+    await expect(delCard).toBeVisible();
+    await delCard.click();
+    await expect(delCard).toHaveClass(/current/);
+    await delCard.getByRole("button", { name: "Reject" }).click();
+    await expect(delCard).toHaveAttribute("data-state", "rejected");
+    await expect(delCard).toBeVisible();
+
+    await page.evaluate(() => {
+      window.dispatchEvent(
+        new CustomEvent("papilot:review:pdf-reader-command", {
+          detail: { type: "crop", crop: [0.05, 0, 0.15, 1] },
+        }),
+      );
+    });
+    await expect(delCard).toBeVisible();
+  } finally {
+    fs.rmSync(folder, { recursive: true, force: true });
+  }
+});

@@ -418,12 +418,20 @@ export function paperPlan({
       // deletions and stripless changes independent of a hidden or opposite
       // preceding column so cropping away `last` never hides them.
       const beforeStrips = !change.block.identical && !change.block.reflow ? change.block.before : [];
-      const resolvableBefore = beforeStrips
-        .map((strip) => ({ strip, page: strip.top === undefined ? -1 : find(strip) }))
-        .filter((item) => item.page >= 0);
+      const mappedBefore = beforeStrips.map((strip) => ({
+        strip,
+        page: strip.top === undefined ? -1 : find(strip),
+      }));
+      const firstResolvedBefore = mappedBefore.find((item) => item.page >= 0);
+      const beforeCandidates = firstResolvedBefore
+        ? mappedBefore.map(({ strip, page }) => ({
+            strip,
+            page: page >= 0 ? page : firstResolvedBefore.page,
+          }))
+        : [];
       const chosenBefore =
-        (visibleX && resolvableBefore.length > 1
-          ? resolvableBefore.find(({ strip, page }) => {
+        (visibleX && beforeCandidates.length > 1
+          ? beforeCandidates.find(({ strip, page }) => {
               const split = splitOf(page),
                 left = strip.left ?? 0,
                 right = left + strip.width,
@@ -433,7 +441,7 @@ export function paperPlan({
                     : -1;
               return isColumnHostable(col, page) && stripReadableInCrop(strip, visibleX[0], visibleX[1]);
             }) ??
-            resolvableBefore.find(({ strip, page }) => {
+            beforeCandidates.find(({ strip, page }) => {
               const split = splitOf(page),
                 left = strip.left ?? 0,
                 right = left + strip.width,
@@ -443,7 +451,7 @@ export function paperPlan({
                     : -1;
               return isColumnVisible(col, page) && stripReadableInCrop(strip, visibleX[0], visibleX[1]);
             })
-          : undefined) ?? resolvableBefore[0];
+          : undefined) ?? firstResolvedBefore;
       if (chosenBefore) {
         const { strip: firstBefore, page: beforePage } = chosenBefore;
         const split = splitOf(beforePage),
@@ -459,7 +467,7 @@ export function paperPlan({
         if (!last || last.page !== beforePage || beforeCol !== last.column || lastHidden) {
           // Anchor at a safe page edge rather than an arbitrary baseline Y so
           // a deletion never slices horizontally through revised PDF glyphs.
-          const y = firstBefore.top! < height / 2 ? 0 : height;
+          const y = (firstBefore.top ?? 0) < height / 2 ? 0 : height;
           const anchor: Footprint = {
             page: beforePage,
             top: y,
@@ -474,16 +482,20 @@ export function paperPlan({
         }
       }
       if (last) {
+        const otherCol: 0 | 1 = last.column === 0 ? 1 : 0;
         const lastHidden = Boolean(
           visibleX &&
             last.column >= 0 &&
-            !isColumnHostable(last.column, last.page) &&
+            (!isColumnVisible(last.column, last.page) ||
+              (!isColumnHostable(last.column, last.page) &&
+                (isColumnHostable(otherCol, last.page) || !beforeStrips.length))) &&
             blockReadableInCrop(change.block, visibleX[0], visibleX[1]),
         );
         if (lastHidden) {
-          const otherCol: 0 | 1 = last.column === 0 ? 1 : 0;
           const targetCol: -1 | 0 | 1 =
-            fitsColumn(change, last.page) && isColumnHostable(otherCol, last.page)
+            fitsColumn(change, last.page) &&
+            (isColumnHostable(otherCol, last.page) ||
+              (beforeStrips.length > 0 && isColumnVisible(otherCol, last.page)))
               ? otherCol
               : -1;
           const y = last.bottom < height / 2 ? 0 : height;
