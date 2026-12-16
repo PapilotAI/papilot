@@ -1641,7 +1641,9 @@ try {
   await choose('K3 · Kimi');
   assert.equal(await effortOption('High').getAttribute('aria-checked'), 'true');
   await effortOption('Max').click();
-  assert.deepEqual(await page.evaluate(() => [localStorage.getItem('papilot:agent'), localStorage.getItem('papilot:model:kimi'), JSON.parse(localStorage.getItem('papilot:model-preferences:' + JSON.stringify(['kimi', 'kimi/k3']))).effort]), ['kimi', 'kimi/k3', 'max']);
+  // Selecting a runtime's current default stores "" so future host default changes follow automatically,
+  // while per-model preferences still persist under the resolved model ID.
+  assert.deepEqual(await page.evaluate(() => [localStorage.getItem('papilot:agent'), localStorage.getItem('papilot:model:kimi'), JSON.parse(localStorage.getItem('papilot:model-preferences:' + JSON.stringify(['kimi', 'kimi/k3']))).effort]), ['kimi', '', 'max']);
   assert.equal(await speedGroup.count(), 0);
   await page.screenshot({ path: 'test-results/kimi-agent-settings.png', fullPage: true });
   // Only agents the host has are offered: one found later appears with the next state.
@@ -1658,7 +1660,7 @@ try {
   await option('Copilot model · Copilot').waitFor();
   await choose('Copilot model · Copilot');
   assert.equal(await effortOption('High').getAttribute('aria-checked'), 'true');
-  assert.deepEqual(await page.evaluate(() => [localStorage.getItem('papilot:agent'), localStorage.getItem('papilot:model:copilot')]), ['copilot', 'copilot-model']);
+  assert.deepEqual(await page.evaluate(() => [localStorage.getItem('papilot:agent'), localStorage.getItem('papilot:model:copilot')]), ['copilot', '']);
   assert.equal(await agentSettings.getByRole('group', { name: 'Copilot', exact: true }).locator('[data-brand=copilot]').count(), 1);
   await page.screenshot({ path: 'test-results/copilot-agent-settings.png', fullPage: true });
   snapshot.runtimes.grok = { installed: true, connected: true, authenticated: true, account: 'Local Grok configuration', error: null, models: [{ id: 'grok-model', name: 'Grok model', isDefault: true, efforts: ['low', 'high'], defaultEffort: 'low' }] };
@@ -1667,7 +1669,7 @@ try {
   await option('Grok model · Grok').waitFor();
   await choose('Grok model · Grok');
   assert.equal(await effortOption('High').getAttribute('aria-checked'), 'true');
-  assert.deepEqual(await page.evaluate(() => [localStorage.getItem('papilot:agent'), localStorage.getItem('papilot:model:grok')]), ['grok', 'grok-model']);
+  assert.deepEqual(await page.evaluate(() => [localStorage.getItem('papilot:agent'), localStorage.getItem('papilot:model:grok')]), ['grok', '']);
   assert.equal(await agentSettings.getByRole('group', { name: 'Grok', exact: true }).locator('[data-brand=grok]').count(), 1);
   await page.screenshot({ path: 'test-results/grok-agent-settings.png', fullPage: true });
   const claudeRuntime = structuredClone(snapshot.runtimes.claude);
