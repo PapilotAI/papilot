@@ -935,6 +935,7 @@ test("manual horizontal panning at high zoom switches selection to the visible c
     "u-pan-right": "pending",
   };
   let baseState: Record<string, unknown> | null = null;
+  let roundNumber = 1;
   let releasePdf: (() => void) | null = null;
   const pdfGate = new Promise<void>((resolve) => {
     releasePdf = resolve;
@@ -960,6 +961,7 @@ test("manual horizontal panning at high zoom switches selection to the visible c
     await page.route(/\/api\/tasks\/tighten-design\/rounds\/\d+$/, async (route) => {
       const response = await route.fetch(),
         detail = (await response.json()) as RoundDetail;
+      roundNumber = detail.round;
       const base = detail.units[0];
       await route.fulfill({
         json: {
@@ -1017,16 +1019,26 @@ test("manual horizontal panning at high zoom switches selection to the visible c
     await page.locator('.paper .change[data-stop="0"]').click();
     await expect(page.locator('.paper .change[data-stop="0"]')).toHaveClass(/current/);
     // Immediately interrupt during the 800ms programmatic scroll window by
-    // panning horizontally onto the vertically-overlapping right-column edit.
+    // panning horizontally so only a 5px sliver of the left card stays in the
+    // 480px viewport while the right card occupies the rest.
+    await page.locator("#paper").evaluate((root) => {
+      const leftCard = root.querySelector<HTMLElement>('.paper .change[data-stop="0"]')!;
+      const rightCard = root.querySelector<HTMLElement>('.paper .change[data-stop="1"]')!;
+      const rBox = root.getBoundingClientRect(),
+        lBox = leftCard.getBoundingClientRect(),
+        cBox = rightCard.getBoundingClientRect();
+      root.scrollLeft = root.scrollLeft + (lBox.right - rBox.left) - 5;
+      root.scrollTop = root.scrollTop + (cBox.top - rBox.top) - 100;
+    });
+    // onScroll must switch selection immediately from the 5px left sliver to
+    // the visible right card even inside the 800ms window.
+    await expect(page.locator('.paper .change[data-stop="1"]')).toHaveClass(/current/);
+    // Now pan fully onto the right card for the right-only bookmark check.
     await page.locator("#paper").evaluate((root) => {
       const rightCard = root.querySelector<HTMLElement>('.paper .change[data-stop="1"]')!;
       const rBox = root.getBoundingClientRect(), cBox = rightCard.getBoundingClientRect();
       root.scrollLeft = root.scrollLeft + (cBox.left - rBox.left);
-      root.scrollTop = root.scrollTop + (cBox.top - rBox.top) - 100;
     });
-    // onScroll must switch selection immediately from the now-offscreen left
-    // card to the visible right card even inside the 800ms window.
-    await expect(page.locator('.paper .change[data-stop="1"]')).toHaveClass(/current/);
 
     // High-zoom bookmark capture with right column exclusively visible must
     // capture left >= 300, and jumping back from scrollLeft = 0 must scroll
@@ -1166,6 +1178,37 @@ test("manual horizontal panning at high zoom switches selection to the visible c
     await expect
       .poll(() => page.locator("#paper").evaluate((root) => root.scrollLeft))
       .toBeGreaterThan(500);
+
+    // A source-editor comment request for a cropped-hidden left change must
+    // target that left change's own stop and quote, never the visible right card.
+    const commentTarget = await page.evaluate(async (round) => {
+      const detail = await new Promise<{ stop: number; changes: string[]; whole?: { quote?: string } } | null>((resolve) => {
+        const handler = (e: Event) => {
+          e.preventDefault();
+          window.removeEventListener("papilot:review:comment", handler);
+          resolve((e as CustomEvent).detail);
+        };
+        window.addEventListener("papilot:review:comment", handler);
+        window.dispatchEvent(
+          new CustomEvent("papilot:review:pdf-reader-command", {
+            detail: { type: "crop", crop: [0.5, 0, 1, 1] },
+          }),
+        );
+        setTimeout(() => {
+          window.dispatchEvent(
+            new CustomEvent("latex-review:decide", {
+              detail: { round, changes: ["u-pan-left"], action: "comment" },
+            }),
+          );
+        }, 80);
+        setTimeout(() => resolve(null), 1500);
+      });
+      return detail;
+    }, roundNumber);
+    expect(commentTarget).not.toBeNull();
+    expect(commentTarget!.stop).toBe(0);
+    expect(commentTarget!.changes).toEqual(["u-pan-left"]);
+    expect(commentTarget!.whole?.quote).toContain("LEFT PAN 04");
   } finally {
     fs.rmSync(folder, { recursive: true, force: true });
   }

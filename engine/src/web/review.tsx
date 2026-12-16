@@ -712,6 +712,16 @@ export function ReviewApp({
     const margin = parseFloat(getComputedStyle(article).scrollMarginTop) || 0;
     return root.getBoundingClientRect().top + padding + margin - article.getBoundingClientRect().top;
   }
+  // Require meaningful horizontal overlap before treating a card as onscreen
+  // so a few-pixel sliver of an adjacent column at high zoom neither retains
+  // selection nor permits keyboard decisions.
+  function isHorizontallyReadable(left: number, right: number, rootLeft: number, rootRight: number) {
+    const overlap = Math.max(0, Math.min(right, rootRight) - Math.max(left, rootLeft));
+    const itemWidth = Math.max(0, right - left),
+      viewWidth = Math.max(0, rootRight - rootLeft),
+      minVisible = Math.min(48, viewWidth * 0.25, itemWidth * 0.5);
+    return overlap >= Math.max(1, minVisible);
+  }
   function reveal(article: HTMLElement, behavior: ScrollBehavior = "instant") {
     const root = paper.current;
     if (!root) return;
@@ -815,14 +825,18 @@ export function ReviewApp({
       if (detail?.round !== round || !["accept", "reject", "comment"].includes(action)) return;
       const kind = action as Kind;
       if (kind !== "comment") { void decide(kind, targets(ids, kind), "", false, false); return; }
-      // A comment belongs to its card, which becomes current first.
+      // A comment belongs to its card, which becomes current first when visible.
       const index = stops.findIndex((stop) => stop.units.some((id) => ids.includes(id)));
+      if (index >= 0 && hiddenStopSet.has(index)) {
+        beginComposer(targets(ids, "comment"), index);
+        return;
+      }
       if (index >= 0 && index !== current && !request.again) {
         select(index);
         requestAnimationFrame(() => window.dispatchEvent(new CustomEvent(DECIDE_EVENT, { detail: { ...request, again: true } })));
         return;
       }
-      beginComposer(targets(ids, "comment"));
+      beginComposer(targets(ids, "comment"), index >= 0 ? index : current);
     };
     window.addEventListener(DECIDE_EVENT, chosen);
     return () => window.removeEventListener(DECIDE_EVENT, chosen);
@@ -1056,7 +1070,7 @@ export function ReviewApp({
     const timer = setTimeout(() => setToast(""), 6000);
     return () => clearTimeout(timer);
   }, [toast]);
-  function beginComposer(changes = targets(stops[current]?.units ?? [], "comment")) {
+  function beginComposer(changes = targets(stops[current]?.units ?? [], "comment"), stopIndex = current) {
     if (
       !latest ||
       !changes.length ||
@@ -1065,25 +1079,27 @@ export function ReviewApp({
       blocked("comment")
     )
       return;
-    const scoped = focused !== undefined || changes.length !== stops[current]?.units.length;
+    const stop = stops[stopIndex];
+    const scoped = focused !== undefined || changes.length !== stop?.units.length;
     const found = (ids: string[]) => ids.map(id => units.get(id)!).filter(Boolean);
     // The whole change's place and words, the same in every view: the words
     // its crops print as shown (revised, or removed for a deletion), else its
     // source. Unless every unit is known, the host names the change by number.
-    const ids = stops[current]?.units ?? changes, all = found(ids), revised = all.filter(unit => unit.new_text),
+    const ids = stop?.units ?? changes, all = found(ids), revised = all.filter(unit => unit.new_text),
       source = all.length > 0 && all.length === ids.length ? commentScope(revised.length ? revised : all) : undefined,
-      shown = placed[current] && compareChange(placed[current]).block,
+      shown = placed[stopIndex] && compareChange(placed[stopIndex]).block,
       deletes = all.length > 0 && !revised.length,
       printed = shown ? stripQuote(deletes || !shown.after.length ? shown.before : shown.after, source?.quote) : "";
     const event = new CustomEvent('papilot:review:comment', { cancelable: true, detail: {
-      round: detail?.round, stop: current, changes,
+      round: detail?.round, stop: stopIndex, changes,
       whole: { where: source?.where ?? "", quote: printed || source?.quote || "" },
       ...(scoped ? { scope: commentScope(found(changes)) } : {}),
     } });
     if (!window.dispatchEvent(event)) return;
+    if (stopIndex < 0 || hiddenStopSet.has(stopIndex)) return;
     const key = `papilot:review:${task}:draft:${detail?.round}:${changes.join(",")}`;
     setDraft(readStorage(key, ""));
-    setComposer({ changes, stop: current, key });
+    setComposer({ changes, stop: stopIndex, key });
   }
   function closeComposer(sent = false) {
     if (composer) store(composer.key, sent ? "" : draft);
@@ -1766,8 +1782,7 @@ export function ReviewApp({
           rootBox &&
           (!currentEl ||
             !currentBox ||
-            currentBox.right <= rootBox.left ||
-            currentBox.left >= rootBox.right ||
+            !isHorizontallyReadable(currentBox.left, currentBox.right, rootBox.left, rootBox.right) ||
             currentBox.bottom <= rootBox.top ||
             currentBox.top >= rootBox.bottom),
       );
@@ -1854,7 +1869,7 @@ export function ReviewApp({
             right: b.right,
           };
         })
-        .filter((r) => r.right > box.left && r.left < box.right);
+        .filter((r) => isHorizontallyReadable(r.left, r.right, box.left, box.right));
     const index = visibleStop(regions, current, box.top + 60, box.bottom - 100);
     // Side by side, reading on selects nothing: a change is selected by a
     // click or by moving to it.

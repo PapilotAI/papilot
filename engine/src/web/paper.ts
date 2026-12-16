@@ -41,6 +41,29 @@ export type PageBand =
       columns: [ColumnTrack, ColumnTrack];
     };
 
+// True when text line boxes show genuine two-column prose (mirroring pdf.ts
+// `twoColumns`), preventing single-column revised pages from being split when
+// backend pageColumns metadata is absent.
+export function inferTwoColumns(
+  boxes: readonly { rect: Rect; words: number }[],
+  width: number,
+  split = width / 2,
+): boolean {
+  const prose = boxes.filter(
+    (b) => b.words >= 5 && b.rect[2] - b.rect[0] > width * 0.25,
+  );
+  const left = prose.filter((b) => b.rect[2] < split),
+    right = prose.filter((b) => b.rect[0] > split);
+  return (
+    left.filter((a) =>
+      right.some(
+        (b) =>
+          Math.min(a.rect[3], b.rect[3]) - Math.max(a.rect[1], b.rect[1]) > 3,
+      ),
+    ).length >= 3 && 2 * (left.length + right.length) > prose.length
+  );
+}
+
 // Infer spanning [top, bottom] bands (titles, abstracts, wide figures/tables,
 // centered footers) from text line boxes when backend pageColumns metadata is
 // absent (e.g. older stored rounds or synthetic test fixtures).
@@ -290,6 +313,23 @@ export function paperPlan({
     }
   }
   const splitOf = (page: number) => resolvedColumns.get(page)?.split ?? width / 2;
+  const afterColumnPages = new Set<number>();
+  for (const change of changes) {
+    for (const strip of change.block.after) {
+      if (strip.top === undefined) continue;
+      const page = find(strip);
+      if (page < 0) continue;
+      const left = strip.left ?? 0,
+        right = left + strip.width;
+      if (stripColumn(left, right, splitOf(page)) >= 0) {
+        afterColumnPages.add(page);
+      }
+    }
+  }
+  // Only split a page on a baseline-only deletion when the revised page is
+  // confirmed to be two-column (by metadata, inference, or column After edits).
+  const hasTwoColumns = (page: number) =>
+    resolvedColumns.has(page) || afterColumnPages.has(page);
   const maxColWidth = (page: number) => {
     const split = splitOf(page);
     return Math.max(split, width - split) + 4;
@@ -335,7 +375,10 @@ export function paperPlan({
               const split = splitOf(page),
                 left = strip.left ?? 0,
                 right = left + strip.width,
-                col = fitsColumn(change, page) ? stripColumn(left, right, split) : -1;
+                col =
+                  hasTwoColumns(page) && fitsColumn(change, page)
+                    ? stripColumn(left, right, split)
+                    : -1;
               return isColumnHostable(col, page) && stripReadableInCrop(strip, visibleX[0], visibleX[1]);
             })
           : undefined) ?? resolvableBefore[0];
@@ -344,11 +387,14 @@ export function paperPlan({
         const split = splitOf(beforePage),
           left = firstBefore.left ?? 0,
           right = left + firstBefore.width,
-          beforeCol = fitsColumn(change, beforePage) ? stripColumn(left, right, split) : -1;
+          beforeCol =
+            hasTwoColumns(beforePage) && fitsColumn(change, beforePage)
+              ? stripColumn(left, right, split)
+              : -1;
         const lastHidden = Boolean(
           visibleX && last && last.column >= 0 && !isColumnHostable(last.column, last.page),
         );
-        if (beforeCol !== (last?.column ?? -1) || lastHidden) {
+        if (!last || last.page !== beforePage || beforeCol !== last.column || lastHidden) {
           const y = Math.min(height, Math.max(0, firstBefore.top!));
           const anchor: Footprint = {
             page: beforePage,

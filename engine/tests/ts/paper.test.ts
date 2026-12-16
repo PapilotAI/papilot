@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { alignPages, BAR_HEIGHT, BAR_SPACING, blockReadableInCrop, freeSlot, inferSpanning, locator, pageReferences, paperPlan, resolvePageColumns, scope, stripReadableInCrop, type PageBand, type PlacedChange } from "../../src/web/paper.ts";
+import { alignPages, BAR_HEIGHT, BAR_SPACING, blockReadableInCrop, freeSlot, inferSpanning, inferTwoColumns, locator, pageReferences, paperPlan, resolvePageColumns, scope, stripReadableInCrop, type PageBand, type PlacedChange } from "../../src/web/paper.ts";
 import type { PageColumnLayout, Rect, Strip } from "../../src/types.ts";
 
 const strip = ([left, top, right, bottom]: Rect, page = 1, label = String(page)): Strip => ({
@@ -418,7 +418,7 @@ it("keeps right-column deletions and stripless changes visible when a preceding 
     ],
     1,
     null,
-    undefined,
+    [{ page: 1, label: "1", split: 300, spanning: [] }],
     [300, 600],
   );
   const cdBand = crossDeletion.pages[0][0];
@@ -482,12 +482,43 @@ it("infers spanning title and footer bands while ignoring two-column prose", () 
     { rect: [45, 210, 295, 222] as Rect, words: 8 },
     { rect: [315, 210, 565, 222] as Rect, words: 8 },
     { rect: [45, 230, 295, 242] as Rect, words: 8 },
+    { rect: [315, 230, 565, 242] as Rect, words: 8 },
+    { rect: [45, 250, 295, 262] as Rect, words: 8 },
+    { rect: [315, 250, 565, 262] as Rect, words: 8 },
     { rect: [298, 760, 314, 772] as Rect, words: 1 },
   ];
+  expect(inferTwoColumns(boxes, 612, 306)).toBe(true);
+  expect(
+    inferTwoColumns(
+      [
+        { rect: [60, 100, 550, 114] as Rect, words: 12 },
+        { rect: [60, 120, 550, 134] as Rect, words: 12 },
+        { rect: [60, 140, 220, 154] as Rect, words: 5 },
+      ],
+      612,
+      306,
+    ),
+  ).toBe(false);
   expect(inferSpanning(boxes, 612, 306)).toEqual([
     [50, 105],
     [760, 772],
   ]);
+});
+
+it("keeps a baseline-only deletion full-width on an unconfirmed single-column revised page", () => {
+  const narrowDel = change(0, [], [strip([40, 240, 280, 260])]);
+  const singleCol = plan([narrowDel], 1, ["1"]);
+  expect(singleCol.before).toEqual([]);
+  expect(singleCol.pages[0]).toHaveLength(1);
+  expect(singleCol.pages[0][0].kind).toBe("full");
+  expect(allCuts(singleCol.pages[0]).flatMap((c) => c.shown.map((s) => s.index))).toEqual([0]);
+
+  const twoCol = plan([narrowDel], 1, ["1"], [{ page: 1, label: "1", split: 300, spanning: [] }]);
+  expect(twoCol.pages[0][0].kind).toBe("columns");
+  if (twoCol.pages[0][0].kind === "columns") {
+    expect(twoCol.pages[0][0].columns[0].cuts.flatMap((c) => c.shown.map((s) => s.index))).toEqual([0]);
+    expect(twoCol.pages[0][0].columns[1].cuts.flatMap((c) => c.shown)).toEqual([]);
+  }
 });
 
 it("pairs old and new pages by what they say, with blank pages where one version has more", () => {

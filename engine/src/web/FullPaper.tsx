@@ -14,7 +14,7 @@ type TextContent = Awaited<ReturnType<PDFPageProxy["getTextContent"]>>;
 import worker from "pdfjs-dist/build/pdf.worker.min.mjs?url";
 import type { ChangeBlock, PageColumnLayout, Rect } from "../types.ts";
 import { t } from "./i18n.ts";
-import { blockReadableInCrop, inferSpanning, locator, minColumnHostWidth, pageReferences, paperPlan, resolvePageColumns, stripReadableInCrop, type Cut, type PageBand, type PlacedChange } from "./paper.ts";
+import { blockReadableInCrop, inferSpanning, inferTwoColumns, locator, minColumnHostWidth, pageReferences, paperPlan, resolvePageColumns, stripReadableInCrop, type Cut, type PageBand, type PlacedChange } from "./paper.ts";
 import { cMapData } from "./pdf-cmaps.ts";
 import { fullPaperReader } from './full-paper-reader.ts';
 import type { PdfReaderCrop } from './pdf-reader.ts';
@@ -76,7 +76,13 @@ async function inferPageColumns(
     needed = new Set<number>(),
     split = width / 2;
   for (const change of changes) {
-    for (const strip of change.block.after) {
+    const strips =
+      change.block.after.length > 0
+        ? change.block.after
+        : !change.block.identical && !change.block.reflow
+          ? change.block.before
+          : [];
+    for (const strip of strips) {
       if (strip.top === undefined) continue;
       const page = find(strip);
       if (page < 0 || resolved.has(page) || existingInferred?.has(page)) continue;
@@ -131,6 +137,7 @@ async function inferPageColumns(
           boxes.push({ rect: [item.x0, item.y0, item.x1, item.y1], words: item.words, h: item.h });
         }
       }
+      if (!inferTwoColumns(boxes, viewport.width, viewport.width / 2)) continue;
       result.set(index, {
         page: index + 1,
         label: labels?.[index] ?? String(index + 1),
