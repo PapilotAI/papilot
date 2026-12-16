@@ -508,28 +508,30 @@ export function paperPlan({
         // cross-column edit), rehome the card onto that Before column while
         // keeping every After spot's revised-region exclusion intact.
         const beforeStrips = !change.block.identical && !change.block.reflow ? change.block.before : [];
-        const visibleBefore = beforeStrips
-          .map((strip) => {
-            const resolved = strip.top === undefined ? -1 : find(strip);
-            return { strip, page: resolved >= 0 ? resolved : planned[0].page };
-          })
-          .find(({ strip, page }) => {
-            const split = splitOf(page),
-              left = strip.left ?? 0,
-              right = left + strip.width,
-              col = hasTwoColumns(page) && fitsColumn(change, page) ? stripColumn(left, right, split) : -1;
-            return isColumnHostable(col, page) && stripReadableInCrop(strip, visibleX[0], visibleX[1]);
-          });
+        const beforeCandidates = beforeStrips.map((strip) => {
+          const resolved = strip.top === undefined ? -1 : find(strip);
+          const page = resolved >= 0 ? resolved : planned[0].page;
+          const split = splitOf(page),
+            left = strip.left ?? 0,
+            right = left + strip.width,
+            col = hasTwoColumns(page) && fitsColumn(change, page) ? stripColumn(left, right, split) : -1;
+          const colLeft = col === 0 ? 0 : col === 1 ? split : 0,
+            colRight = col === 0 ? split : col === 1 ? width : width,
+            colVisible = Math.min(colRight, visibleX[1]) - Math.max(colLeft, visibleX[0]) > 0.5;
+          return { strip, page, col, colVisible };
+        });
+        const visibleBefore =
+          beforeCandidates.find(
+            ({ strip, page, col }) =>
+              isColumnHostable(col, page) && stripReadableInCrop(strip, visibleX[0], visibleX[1]),
+          ) ??
+          beforeCandidates.find(
+            ({ strip, colVisible }) =>
+              colVisible && stripReadableInCrop(strip, visibleX[0], visibleX[1]),
+          );
         if (visibleBefore) {
           hostIndex = -1;
-          const { strip: firstBefore, page: beforePage } = visibleBefore;
-          const split = splitOf(beforePage),
-            left = firstBefore.left ?? 0,
-            right = left + firstBefore.width,
-            beforeCol =
-              hasTwoColumns(beforePage) && fitsColumn(change, beforePage)
-                ? stripColumn(left, right, split)
-                : -1;
+          const { strip: firstBefore, page: beforePage, col: beforeCol } = visibleBefore;
           const y = firstBefore.top !== undefined && firstBefore.top < height / 2 ? 0 : height;
           const anchor: Footprint = {
             page: beforePage,

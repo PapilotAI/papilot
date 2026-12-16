@@ -1539,6 +1539,40 @@ test("manual horizontal panning at high zoom switches selection to the visible c
         }),
       )
       .toBeGreaterThanOrEqual(280);
+
+    // Clicking the right column without scrolling must immediately refresh the
+    // handoff spot so switching to Side by side preserves the right column.
+    await page.evaluate(() => {
+      window.dispatchEvent(
+        new CustomEvent("papilot:review:pdf-reader-command", {
+          detail: { type: "zoom", value: "page-width" },
+        }),
+      );
+      window.dispatchEvent(
+        new CustomEvent("papilot:review:pdf-reader-command", {
+          detail: { type: "jump", page: 1, left: 0, top: 760 },
+        }),
+      );
+    });
+    await expect
+      .poll(() =>
+        page.evaluate(() => {
+          const st = (window as unknown as { lastReaderState?: { capture?: () => { page: number; left: number; top: number } | null } }).lastReaderState;
+          return st?.capture?.()?.left ?? -1;
+        }),
+      )
+      .toBeLessThan(10);
+    await page.locator('.paper-page[data-page="0"] .paper-column[data-column="1"]').first().click({ position: { x: 20, y: 20 } });
+    await sideToggle.click();
+    await expect(page.locator(".compare-row")).toHaveCount(2);
+    await expect
+      .poll(() =>
+        page.evaluate(() => {
+          const st = (window as unknown as { lastReaderState?: { capture?: () => { page: number; left: number; top: number } | null } }).lastReaderState;
+          return st?.capture?.()?.left ?? -1;
+        }),
+      )
+      .toBeGreaterThanOrEqual(280);
   } finally {
     fs.rmSync(folder, { recursive: true, force: true });
   }

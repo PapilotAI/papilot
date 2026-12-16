@@ -123,7 +123,10 @@ export function fullPaperReader(container: HTMLElement, root: HTMLElement, pdf: 
       first &&
       first.dataset.pdfLeft === undefined &&
       activeColumn?.page === state.page - 1 &&
-      element.querySelector('[data-pdf-left]')
+      element.querySelector('[data-pdf-left]') &&
+      !visibleBands.some(
+        item => item.dataset.pdfLeft !== undefined && matchesX(item, activeColumn!.x, pageWidth),
+      )
     ) {
       activeColumn = null;
     }
