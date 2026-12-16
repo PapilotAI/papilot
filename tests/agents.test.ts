@@ -1194,7 +1194,7 @@ test('Antigravity model probe does not retry a process timeout and stops wrapper
   try {
     let caught: any;
     await assert.rejects(
-      listAgyModels(args => execCommand(wrapper, args, { timeout: process.platform === 'win32' ? 2000 : 500 })),
+      listAgyModels(args => execCommand(wrapper, args, { timeout: process.platform === 'win32' ? 2000 : 1500 })),
       (error: any) => { caught = error; return Boolean(error?.timedOut); },
     );
     assert.equal(isAgyCatalogTimeout(caught), false);
