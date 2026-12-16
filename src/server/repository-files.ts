@@ -216,9 +216,12 @@ export async function renameWithRetry(from: string, to: string, options: RenameR
       const code = (error as NodeJS.ErrnoException | null)?.code;
       if (attempt >= attempts || !code || !WINDOWS_RETRYABLE.has(code)) throw error;
       await new Promise<void>((resolve, reject) => {
-        if (signal?.aborted) { reject(signal.reason ?? Object.assign(new Error('The operation was aborted.'), { name: 'AbortError' })); return; }
-        const onAbort = () => { clearTimeout(timer); reject(signal?.reason ?? Object.assign(new Error('The operation was aborted.'), { name: 'AbortError' })); };
+        const onAbort = () => {
+          clearTimeout(timer);
+          try { signal!.throwIfAborted(); } catch (abortError) { reject(abortError); }
+        };
         const timer = setTimeout(() => { signal?.removeEventListener('abort', onAbort); resolve(); }, attempt * 25);
+        if (signal?.aborted) { onAbort(); return; }
         signal?.addEventListener('abort', onAbort, { once: true });
       });
     }
