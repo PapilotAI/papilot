@@ -1286,7 +1286,10 @@ test('library HTTP routes keep GET read-only, isolate cross-project continuation
     await app.inject({ method: 'POST', url: '/api/projects/paperA/library/find', payload: {}, headers });
     await library.idle();
     assert.deepEqual(checkerCalls.map(call => call.ids), [['refs.bib#wadler']]);
-  } finally { await app.close(); library.stop(); fs.rmSync(dir, { recursive: true, force: true }); }
+  } finally {
+    await app.close(); workspace.close(); store.close(); library.stop();
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  }
 });
 
 test('explicit Find PDFs preserves lookup intent through Zotero first sync and rejected Zotero matches', async () => {
