@@ -1547,3 +1547,175 @@ test('newer failure holds delayed concurrent/retry enqueues, Check status resume
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test('Check status preserves awaiting_reply manual turn and uncertain turn steer across restart, and repeated build failures hold delayed enqueues', async () => {
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = (async () => new Response(JSON.stringify({ task: 'p-task', csrf: 'tok', closed: false, decisions: {}, state: 'reviewing', round: 1, counts: { pending: 0 } }), { status: 200, headers: { 'content-type': 'application/json' } })) as typeof fetch;
+
+  // 1. Check status preserves ChatGPT Pro awaiting_reply (both in-process and across SQLite restart) ahead of queued follow-up C.
+  const tmpManual = fs.mkdtempSync(path.join(os.tmpdir(), 'papilot-manual-review-'));
+  const manualDb = path.join(tmpManual, 'state.db');
+  const f1 = createFixture({ dbFile: manualDb, projectPath: tmpManual });
+  try {
+    f1.workspace.runtime.connected = true;
+    f1.store.updateTask(f1.task.id, { agent: 'chatgpt', status: 'idle', deferred: true });
+    (f1.workspace as any).runtimes.chatgpt.connected = true;
+    (f1.workspace as any).runtimes.chatgpt.authenticated = true;
+    (f1.workspace as any).agents.chatgpt.ready = true;
+
+    await f1.workspace.enqueue(f1.task.id, 'Manual A', 'req-ma', false);
+    await flushTurns();
+    f1.workspace.submitManualReply(f1.task.id, 'Reply A', 'rep-ma');
+    await flushTurns();
+    const runB = await f1.workspace.enqueue(f1.task.id, 'Manual B', 'req-mb', false);
+    const runC = await f1.workspace.enqueue(f1.task.id, 'Manual C', 'req-mc', false);
+    await f1.completeTurn('turn-1', 'completed');
+    await flushTurns();
+    assert.equal(f1.store.task(f1.task.id).status, 'waiting_input');
+    assert.equal(f1.store.task(f1.task.id).manualTurn?.runId, runB.id);
+
+    // Lose accept response -> Check status in-process must restore waiting_input for B without starting C.
+    f1.store.updateTask(f1.task.id, {
+      status: 'uncertain',
+      pendingReview: { route: '/tasks/p-task/decide', body: { id: 'act-m1', action: 'accept', changes: ['c1'] }, previousStatus: 'waiting_input' },
+    });
+    await f1.workspace.reconcile(f1.task.id);
+    await flushTurns();
+    assert.equal(f1.store.task(f1.task.id).status, 'waiting_input');
+    assert.equal(f1.store.task(f1.task.id).manualTurn?.runId, runB.id);
+    assert.equal(f1.store.findRun(runB.id)?.status, 'running');
+    assert.equal(f1.store.findRun(runC.id)?.status, 'queued');
+
+    // Same across SQLite restart + recover() -> B must NOT become interrupted, and Check status restores waiting_input for B.
+    f1.store.updateTask(f1.task.id, {
+      status: 'uncertain',
+      pendingReview: { route: '/tasks/p-task/decide', body: { id: 'act-m2', action: 'accept', changes: ['c1'] }, previousStatus: 'waiting_input' },
+    });
+    f1.close();
+
+    const f1Reopened = createFixture({ dbFile: manualDb, projectPath: tmpManual });
+    try {
+      f1Reopened.store.recover();
+      assert.equal(f1Reopened.store.findRun(runB.id)?.status, 'running', 'recover() must keep awaiting_reply manual run intact when pendingReview marks task uncertain');
+      (f1Reopened.workspace as any).runtimes.chatgpt.connected = true;
+      (f1Reopened.workspace as any).runtimes.chatgpt.authenticated = true;
+      (f1Reopened.workspace as any).agents.chatgpt.ready = true;
+      await f1Reopened.workspace.reconcile(f1.task.id);
+      await flushTurns();
+      assert.equal(f1Reopened.store.task(f1.task.id).status, 'waiting_input');
+      assert.equal(f1Reopened.store.task(f1.task.id).manualTurn?.runId, runB.id);
+      assert.equal(f1Reopened.store.findRun(runC.id)?.status, 'queued');
+    } finally {
+      f1Reopened.close();
+    }
+  } finally {
+    fs.rmSync(tmpManual, { recursive: true, force: true });
+  }
+
+  // 2. Combined uncertain turn + lost deferred accept across restart: Check status #1 replays review keeping uncertain,
+  //    Check status #2 runs thread/read and flushes pendingSteer via turn/interrupt.
+  const tmpCombined = fs.mkdtempSync(path.join(os.tmpdir(), 'papilot-combined-uncertain-'));
+  const combinedDb = path.join(tmpCombined, 'state.db');
+  const f2 = createFixture({ dbFile: combinedDb, projectPath: tmpCombined });
+  try {
+    f2.store.updateTask(f2.task.id, { deferred: true });
+    const startGate = deferred<any>();
+    f2.codex.customHandler = async (method) => {
+      if (method === 'turn/start') return startGate.promise;
+      return {};
+    };
+    const runA = await f2.workspace.enqueue(f2.task.id, 'Turn A uncertain', 'req-cu-a', false);
+    await tick(); await tick();
+    await f2.workspace.enqueue(f2.task.id, 'Steer B', 'req-cu-b', false, { dispatch: 'steer' });
+    await assert.rejects(() => f2.workspace.reviewWrite(
+      f2.task.id,
+      true,
+      async () => { throw new Error('accept lost'); },
+      { route: '/tasks/p-task/decide', body: { id: 'act-cu', action: 'accept', changes: ['c1'] } },
+      true,
+    ));
+    startGate.reject(new Error('start lost'));
+    await flushTurns();
+    f2.close();
+
+    const f2Reopened = createFixture({ dbFile: combinedDb, projectPath: tmpCombined });
+    try {
+      f2Reopened.store.recover();
+      f2Reopened.codex.customHandler = async (method) => {
+        if (method === 'thread/read') {
+          return {
+            thread: {
+              id: 'thread-1',
+              status: { type: 'active' },
+              turns: [{ id: 'turn-combined-rec', status: 'inProgress', items: [{ type: 'userMessage', clientId: runA.attemptId || runA.id }] }],
+            },
+          };
+        }
+        if (method === 'turn/interrupt') return { ok: true };
+        return {};
+      };
+      // Check status #1 replays pendingReview and keeps task uncertain for turn recovery.
+      await f2Reopened.workspace.reconcile(f2.task.id);
+      await flushTurns();
+      assert.equal(f2Reopened.store.task(f2.task.id).pendingReview, null);
+      assert.equal(f2Reopened.store.task(f2.task.id).status, 'uncertain');
+      assert.equal(f2Reopened.store.findRun(runA.id)?.status, 'uncertain');
+
+      // Check status #2 runs thread/read and flushes persisted pendingSteer via turn/interrupt.
+      await f2Reopened.workspace.reconcile(f2.task.id);
+      await flushTurns();
+      const interrupts = f2Reopened.codex.calls.filter(c => c.method === 'turn/interrupt');
+      assert.equal(interrupts.length, 1, 'second Check status must flush pendingSteer on recovered turn');
+      assert.equal(interrupts[0]!.params.turnId, 'turn-combined-rec');
+    } finally {
+      f2Reopened.close();
+    }
+  } finally {
+    fs.rmSync(tmpCombined, { recursive: true, force: true });
+    globalThis.fetch = originalFetch;
+  }
+
+  // 3. Repeated build failure increments holdVersion so a delayed enqueue from the earlier build failure does not clear the newer error.
+  let fbGate: ReturnType<typeof deferred<{ cursor: number; feedback: unknown[] }>> | null = null;
+  let buildAttempt = 0;
+  const f3 = createFixture({
+    reviewHandler: async (method, route) => {
+      if (route.includes('/feedback') && fbGate) {
+        const gate = fbGate;
+        fbGate = null;
+        return gate.promise;
+      }
+      if (method === 'POST' && route.endsWith('/publish')) return { job: `build-fail-${++buildAttempt}` };
+      if (route.includes('/jobs/')) return { status: 'failed', error: `Fatal build error #${buildAttempt}`, details: [] };
+      if (route.includes('/feedback')) return emptyFeedback;
+      return reviewSummary;
+    },
+  });
+  try {
+    // First build fails.
+    await f3.workspace.publish(f3.task.id);
+    assert.equal(f3.store.task(f3.task.id).status, 'failed');
+    assert.match(f3.store.task(f3.task.id).error || '', /Fatal build error #1/);
+
+    // Submit delayed enqueue B while on build failure #1.
+    fbGate = deferred();
+    const gate = fbGate;
+    const pendingB = f3.workspace.enqueue(f3.task.id, 'Follow-up after build 1', 'req-bf-b', true);
+    await tick();
+
+    // Retry build -> build #2 fails with a newer error (holdVersion increments).
+    await f3.workspace.publish(f3.task.id);
+    assert.equal(f3.store.task(f3.task.id).status, 'failed');
+    assert.match(f3.store.task(f3.task.id).error || '', /Fatal build error #2/);
+
+    // Release delayed B -> must stay held in queue without clearing build #2's error!
+    gate.resolve(emptyFeedback);
+    await pendingB;
+    await flushTurns();
+    assert.equal(f3.store.task(f3.task.id).status, 'failed');
+    assert.match(f3.store.task(f3.task.id).error || '', /Fatal build error #2/);
+    assert.equal(f3.codex.calls.filter(c => c.method === 'turn/start').length, 0);
+  } finally {
+    f3.close();
+  }
+});

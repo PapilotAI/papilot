@@ -175,7 +175,14 @@ export class Store extends EventEmitter {
     else this.db.prepare('INSERT INTO settings VALUES(?,?) ON CONFLICT(key) DO UPDATE SET data=excluded.data').run(key, JSON.stringify(value));
   }
   saveTask(t: Task) { t.updatedAt = Date.now(); this.db.prepare('INSERT INTO tasks VALUES(?,?,?) ON CONFLICT(id) DO UPDATE SET project_id=excluded.project_id, data=excluded.data').run(t.id, t.projectId, JSON.stringify(t)); this.emit('change'); return t; }
-  updateTask(id: string, update: Partial<Task>) { return this.saveTask({ ...this.task(id), ...update }); }
+  updateTask(id: string, update: Partial<Task>) {
+    const cur = this.task(id);
+    const next: Task = { ...cur, ...update };
+    if (update.holdVersion === undefined && (update.status === 'failed' || update.status === 'interrupted')) {
+      next.holdVersion = (cur.holdVersion || 0) + 1;
+    }
+    return this.saveTask(next);
+  }
   saveRun(r: Run) { this.db.prepare('INSERT INTO runs VALUES(?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET status=excluded.status,data=excluded.data').run(r.id, r.taskId, r.requestKey, r.status, JSON.stringify(r)); this.emit('change'); }
   runByKey(key: string) { const row = this.db.prepare('SELECT data FROM runs WHERE request_key=?').get(key) as { data: string } | undefined; return row ? JSON.parse(row.data) as Run : undefined; }
   items(taskId: string) { return (this.db.prepare('SELECT data FROM items WHERE task_id=? ORDER BY created,rowid').all(taskId) as { data: string }[]).map(r => JSON.parse(r.data) as TimelineItem); }
@@ -287,8 +294,9 @@ export class Store extends EventEmitter {
       for (const r of this.runs().filter(r => r.status === 'running')) {
         const task = this.findTask(r.taskId);
         // A manual relay turn waiting for a pasted ChatGPT Pro reply has no
-        // subprocess to lose across a restart; keep it waiting for the author.
-        if (task?.status === 'waiting_input' && task.manualTurn?.status === 'awaiting_reply' && task.manualTurn.runId === r.id) continue;
+        // subprocess to lose across a restart; keep it waiting even when a
+        // pending review check also marked the task uncertain.
+        if (task?.manualTurn?.status === 'awaiting_reply' && task.manualTurn.runId === r.id) continue;
         // A manual turn claimed for pre-delivery reconciliation has not been delivered yet;
         // restore it to the queue cleanly with its original payload and ordering.
         if (r.manualPreparing) {

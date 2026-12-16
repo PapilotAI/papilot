@@ -242,7 +242,7 @@ export class Workspace extends EventEmitter {
     activeAttempt: string | null;
     pauseVersion: number;
     behindWork: boolean;
-    originHold: { status: 'failed' | 'interrupted'; failedRunId: string | null; lastAttempt: string | null; lastFinishedAt: number | null } | null;
+    originHold: { status: 'failed' | 'interrupted'; holdVersion: number; failedRunId: string | null; lastAttempt: string | null; lastFinishedAt: number | null } | null;
   } {
     const task = this.store.findTask(taskId);
     const active = this.active.get(taskId);
@@ -253,7 +253,7 @@ export class Workspace extends EventEmitter {
       || Boolean(task && !isHeldStatus && (BUSY.has(task.status) || this.store.queuedRunsForTask(taskId).length > 0));
     const settled = isHeldStatus ? this.latestSettledRunSignature(taskId) : null;
     const originHold = isHeldStatus && task
-      ? { status: task.status as 'failed' | 'interrupted', failedRunId: task.failedRunId ?? null, lastAttempt: settled!.attempt, lastFinishedAt: settled!.finishedAt }
+      ? { status: task.status as 'failed' | 'interrupted', holdVersion: task.holdVersion || 0, failedRunId: task.failedRunId ?? null, lastAttempt: settled!.attempt, lastFinishedAt: settled!.finishedAt }
       : null;
     return {
       activeAttempt,
@@ -1518,7 +1518,7 @@ export class Workspace extends EventEmitter {
   // feedback alone, or a build the agent broke. The chat keeps what happened;
   // the agent gets the prompt.
   // admit is a new task, saved with its first message (see createTask).
-  async enqueue(taskId: string, text: string, requestKey: string, includeFeedback = true, options: { attachments?: string[]; skill?: SkillFile; notes?: Annotation[]; groupInstructions?: GroupInstructions; reviewNotes?: NoteSummary[]; returnedNotes?: Map<string, number>; feedback?: boolean; build?: BuildFailure; merge?: TaskReconciliation; admit?: Task; dispatch?: FollowUpBehavior; origin?: { activeAttempt: string | null; pauseVersion: number; behindWork?: boolean; originHold?: { status: 'failed' | 'interrupted'; failedRunId: string | null; lastAttempt: string | null; lastFinishedAt: number | null } | null } } = {}) {
+  async enqueue(taskId: string, text: string, requestKey: string, includeFeedback = true, options: { attachments?: string[]; skill?: SkillFile; notes?: Annotation[]; groupInstructions?: GroupInstructions; reviewNotes?: NoteSummary[]; returnedNotes?: Map<string, number>; feedback?: boolean; build?: BuildFailure; merge?: TaskReconciliation; admit?: Task; dispatch?: FollowUpBehavior; origin?: { activeAttempt: string | null; pauseVersion: number; behindWork?: boolean; originHold?: { status: 'failed' | 'interrupted'; holdVersion: number; failedRunId: string | null; lastAttempt: string | null; lastFinishedAt: number | null } | null } } = {}) {
     const origin = options.origin ?? this.enqueueContext(taskId);
     const initialActiveAttempt = origin.activeAttempt;
     const originatedBehindWork = origin.behindWork ?? Boolean(initialActiveAttempt);
@@ -1609,7 +1609,14 @@ export class Workspace extends EventEmitter {
       const existingQueued = sortQueuedRuns(this.store.queuedRunsForTask(taskId));
       const isCurrentlyHeld = current.status === 'failed' || current.status === 'interrupted';
       let sameOriginHold = false;
-      if (isCurrentlyHeld && !originatedBehindWork && originHold && current.status === originHold.status && (current.failedRunId ?? null) === originHold.failedRunId) {
+      if (
+        isCurrentlyHeld
+        && !originatedBehindWork
+        && originHold
+        && current.status === originHold.status
+        && (current.holdVersion || 0) === originHold.holdVersion
+        && (current.failedRunId ?? null) === originHold.failedRunId
+      ) {
         const latestSettled = this.latestSettledRunSignature(taskId);
         sameOriginHold = latestSettled.attempt === originHold.lastAttempt && latestSettled.finishedAt === originHold.lastFinishedAt;
       }
@@ -1756,7 +1763,9 @@ export class Workspace extends EventEmitter {
         || this.reviewWrites.has(taskId)
         || this.publishing.has(taskId)
         || currentTask.delivery?.pending
+        || Boolean(currentTask.pendingReview)
         || Boolean(currentTask.pendingBuild)
+        || currentTask.manualTurn?.status === 'awaiting_reply'
         || BUSY.has(currentTask.status)
         || currentTask.status === 'failed'
         || currentTask.status === 'interrupted'
@@ -3189,18 +3198,33 @@ ${['antigravity', 'zcode'].includes(runAgent) ? 'Use file tools for manuscript e
         // turn or build still in progress ends on its own.
         const current = this.store.task(task.id), reached = current.pendingReview ?? pending;
         const going = this.active.has(task.id) || (this.publishing.has(task.id) && current.status === 'building');
+        const pendingUncertainRun = current.pendingRunId ? this.store.findRun(current.pendingRunId) : undefined;
+        const hasUncertainTurn = Boolean(pendingUncertainRun && pendingUncertainRun.taskId === task.id && pendingUncertainRun.status === 'uncertain');
         const hasPendingBuild = sourceBuild || Boolean(current.pendingBuild);
+        const awaitingManualReply = current.manualTurn?.status === 'awaiting_reply';
         const held = reached.previousStatus === 'failed' || reached.previousStatus === 'interrupted';
-        const status = going
-          ? current.status
-          : hasPendingBuild
-            ? 'building'
-            : held
-              ? reached.previousStatus
-              : this.store.runs().some(r => r.taskId === task.id && r.status === 'queued')
-                ? 'queued'
-                : reached.previousStatus;
-        this.store.updateTask(task.id, { pendingReview: null, status, error: !response.ok ? value.error || 'Check the review result before continuing.' : (going || hasPendingBuild) ? null : reached.previousError ?? null });
+        const status = hasUncertainTurn
+          ? 'uncertain'
+          : going
+            ? current.status
+            : hasPendingBuild
+              ? 'building'
+              : awaitingManualReply
+                ? 'waiting_input'
+                : held
+                  ? reached.previousStatus
+                  : this.store.runs().some(r => r.taskId === task.id && r.status === 'queued')
+                    ? 'queued'
+                    : reached.previousStatus;
+        const uncertainTurnError = `${AGENT_NAMES[this.runAgentOf(current)]} did not confirm whether this turn started. Select Check status before continuing.`;
+        const nextError = !response.ok
+          ? value.error || 'Check the review result before continuing.'
+          : hasUncertainTurn
+            ? (reached.previousError || uncertainTurnError)
+            : (going || hasPendingBuild || awaitingManualReply)
+              ? null
+              : reached.previousError ?? null;
+        this.store.updateTask(task.id, { pendingReview: null, status, error: nextError });
         if (response.ok) this.settleReviewNotes(task, pending);
         if (sourceBuild) this.rememberSourceBuild(task.id, value);
       });
@@ -3278,10 +3302,11 @@ ${['antigravity', 'zcode'].includes(runAgent) ? 'Use file tools for manuscript e
   // response returns it. Returns whether the task waits for the check.
   private holdForReview(taskId: string, update: Partial<Task> & { status: Task['status'] }) {
     const task = this.store.task(taskId);
-    if (!task.pendingReview) { this.store.updateTask(taskId, update); return false; }
+    const holdBump = update.status === 'failed' || update.status === 'interrupted' ? { holdVersion: (task.holdVersion || 0) + 1 } : {};
+    if (!task.pendingReview) { this.store.updateTask(taskId, { ...update, ...holdBump }); return false; }
     const pendingReview = { ...task.pendingReview, previousStatus: update.status, previousError: 'error' in update ? update.error ?? null : task.error };
-    if (this.reviewWrites.has(taskId)) { this.store.updateTask(taskId, { ...update, pendingReview }); return false; }
-    this.store.updateTask(taskId, { ...update, status: 'uncertain', pendingReview, error: 'The review engine could not confirm this action. Select Check status before continuing.' });
+    if (this.reviewWrites.has(taskId)) { this.store.updateTask(taskId, { ...update, ...holdBump, pendingReview }); return false; }
+    this.store.updateTask(taskId, { ...update, ...holdBump, status: 'uncertain', pendingReview, error: 'The review engine could not confirm this action. Select Check status before continuing.' });
     return true;
   }
   // Source saves start a build in the engine. Track that exact job, including

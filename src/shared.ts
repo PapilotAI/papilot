@@ -123,7 +123,7 @@ export interface Task {
   status: TaskStatus; createdAt: number; updatedAt: number; feedbackCursor: number;
   archivedAt?: number | null;
   error: string | null; review: ReviewSummary | null;
-  pauseVersion?: number; pendingRunId?: string | null;
+  pauseVersion?: number; holdVersion?: number; pendingRunId?: string | null;
   pendingSteer?: { targetAttempt: string; steerRunId: string } | null;
   pendingReview?: PendingReview | null;
   // Persist before submission so reconnects resume the same build and run links.
