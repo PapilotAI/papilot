@@ -37,10 +37,12 @@ export function nextPending(
   decisions: Record<string, Decision>,
   current = -1,
   focused?: readonly string[],
+  hidden?: ReadonlySet<number>,
 ) {
   let waiting = -1;
   for (let step = 1; step <= stops.length; step++) {
     const index = ((current < 0 ? -1 : current) + step) % stops.length;
+    if (hidden?.has(index)) continue;
     if (pendingUnits(stops[index], decisions).some(id => !focused || focused.includes(id))) {
       if (!stops[index].waiting) return index;
       if (waiting < 0) waiting = index;

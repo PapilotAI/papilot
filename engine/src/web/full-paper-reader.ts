@@ -62,20 +62,42 @@ export function fullPaperReader(container: HTMLElement, root: HTMLElement, pdf: 
     view.dispatchEvent(new CustomEvent(PDF_READER_STATE, { detail: state }));
   };
   const search = fullPaperSearch(container, root, pdf, find => { state = { ...state, find }; announce(); });
+  let activeColumn: { page: number; x: number } | null = null;
+  const matchesX = (item: HTMLElement, x: number, pageWidth: number) => {
+    if (item.dataset.pdfLeft === undefined || item.dataset.pdfRight === undefined) return true;
+    const left = Number(item.dataset.pdfLeft), right = Number(item.dataset.pdfRight);
+    return x >= left && (x < right || right >= pageWidth - 0.5);
+  };
   // The page the controls show, and the line of it at the top of the view,
   // in PDF points from the page's top; its top when it starts lower down.
   const currentSpot = (): { page: number; y: number; x: number | null; height: number } | null => {
     const element = pages()[state.page - 1];
     if (!element) return null;
-    const height = Number(element.dataset.pdfHeight) || 0;
+    const height = Number(element.dataset.pdfHeight) || 0,
+      pageWidth = Number(element.dataset.pdfWidth) || 0;
     let y = 0, x: number | null = null;
+    const visibleBands = [...element.querySelectorAll<HTMLElement>('[data-pdf-top]')].filter(
+      item => !item.closest('[hidden]') && top(item) + item.offsetHeight > 0,
+    );
+    const first = visibleBands[0];
+    let band = first;
+    if (first && first.dataset.pdfLeft !== undefined && activeColumn && activeColumn.page === state.page - 1) {
+      const group = first.closest('.paper-columns');
+      const preferred = visibleBands.find(
+        item => item.closest('.paper-columns') === group && item.dataset.pdfLeft !== undefined && matchesX(item, activeColumn!.x, pageWidth),
+      );
+      if (preferred) band = preferred;
+    } else if (first && first.dataset.pdfLeft === undefined && activeColumn?.page === state.page - 1) {
+      activeColumn = null;
+    }
     if (top(element) < 0) {
-      const band = [...element.querySelectorAll<HTMLElement>('[data-pdf-top]')].find(item => !item.closest('[hidden]') && top(item) + item.offsetHeight > 0);
       const start = Number(band?.dataset.pdfTop ?? 0), end = Number(band?.dataset.pdfBottom ?? 0);
       if (band) {
         y = start + Math.max(0, Math.min(1, -top(band) / Math.max(1, band.offsetHeight))) * (end - start);
         if (band.dataset.pdfLeft !== undefined) x = Number(band.dataset.pdfLeft);
       }
+    } else if (band?.dataset.pdfLeft !== undefined) {
+      x = Number(band.dataset.pdfLeft);
     }
     return { page: state.page - 1, y, x, height };
   };
@@ -103,6 +125,7 @@ export function fullPaperReader(container: HTMLElement, root: HTMLElement, pdf: 
       if (element && destination(element, item.top) <= root.scrollTop + root.clientHeight * 0.4) section = index;
     });
     if (root.scrollTop + root.clientHeight >= root.scrollHeight - 2 && state.outline.length) section = state.outline.length - 1;
+    if (activeColumn && activeColumn.page !== page) activeColumn = null;
     state = { ...state, page: page + 1, section };
     announce();
     mark();
@@ -113,13 +136,13 @@ export function fullPaperReader(container: HTMLElement, root: HTMLElement, pdf: 
   function destination(element: HTMLElement, y: number | null, x: number | null = null) {
     const pageTop = root.scrollTop + top(element);
     if (y === null) return pageTop;
-    const height = Number(element.dataset.pdfHeight), fromTop = height - y;
+    const height = Number(element.dataset.pdfHeight), pageWidth = Number(element.dataset.pdfWidth) || 0, fromTop = height - y;
     const bands = [...element.querySelectorAll<HTMLElement>('[data-pdf-top]')].filter(item => !item.closest('[hidden]'));
     const band =
       (x !== null
         ? bands.find(item =>
             Number(item.dataset.pdfBottom) >= fromTop &&
-            (item.dataset.pdfLeft === undefined || (Number(item.dataset.pdfLeft) <= x && Number(item.dataset.pdfRight) >= x)))
+            matchesX(item, x, pageWidth))
         : undefined) ||
       bands.find(item => Number(item.dataset.pdfBottom) >= fromTop) ||
       bands.at(-1);
@@ -130,6 +153,7 @@ export function fullPaperReader(container: HTMLElement, root: HTMLElement, pdf: 
   const goTo = (page: number, y: number | null = null, x: number | null = null) => {
     const number = Math.max(1, Math.min(pdf.numPages, page)), element = pages()[number - 1];
     if (!element) return;
+    activeColumn = x !== null ? { page: number - 1, x } : null;
     state = { ...state, page: number };
     if (state.zoom.value === 'page-fit') resize();
     root.scrollTo({ top: destination(element, y, x), behavior: 'instant' });
@@ -225,9 +249,18 @@ export function fullPaperReader(container: HTMLElement, root: HTMLElement, pdf: 
   // Hosts may replay an open search in response to the initial state event.
   view.addEventListener(PDF_READER_COMMAND, command);
   resize(); observer.observe(root);
+  const trackColumn = (event: Event) => {
+    const target = event.target as Element | null;
+    const col = target?.closest<HTMLElement>('.paper-column');
+    const pageEl = col?.closest<HTMLElement>('[data-reader-page]');
+    if (col && pageEl && col.dataset.colLeft !== undefined) {
+      activeColumn = { page: Number(pageEl.dataset.readerPage), x: Number(col.dataset.colLeft) };
+    }
+  };
   if (handed) {
     const element = pages()[handed.page];
     if (element) {
+      if (handed.x != null) activeColumn = { page: handed.page, x: handed.x };
       root.scrollTop = destination(element, Number(element.dataset.pdfHeight) - handed.y, handed.x ?? null);
       // A line near the end of the page may leave the next page the most
       // visible here; then the page itself starts the view, so the controls
@@ -239,6 +272,8 @@ export function fullPaperReader(container: HTMLElement, root: HTMLElement, pdf: 
   }
   void readOutline(pdf).then(outline => { if (alive) { state = { ...state, outline }; update(); } }, () => {});
   view.addEventListener('pagehide', persist);
+  container.addEventListener('pointerdown', trackColumn, { passive: true });
+  container.addEventListener('focusin', trackColumn);
   root.addEventListener('scroll', scroll, { passive: true });
   root.addEventListener('wheel', wheel, { passive: false });
   root.addEventListener('touchstart', touchStart, { passive: true });
@@ -252,6 +287,7 @@ export function fullPaperReader(container: HTMLElement, root: HTMLElement, pdf: 
       // React may already have replaced the pages before effect cleanup runs.
       // Keep the last measured place, not a measurement of the new geometry.
       remember(); alive = false; clearTimeout(timer); cancelAnimationFrame(tick); observer.disconnect(); search.dispose();
+      container.removeEventListener('pointerdown', trackColumn); container.removeEventListener('focusin', trackColumn);
       root.removeEventListener('scroll', scroll); root.removeEventListener('wheel', wheel);
       root.removeEventListener('touchstart', touchStart); root.removeEventListener('touchmove', touchMove); root.removeEventListener('touchend', touchEnd); root.removeEventListener('touchcancel', touchEnd);
       view.removeEventListener(PDF_READER_COMMAND, command); view.removeEventListener('pagehide', persist);

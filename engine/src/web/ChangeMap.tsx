@@ -32,6 +32,7 @@ export function ChangeMap({
     .map((stop, index) => ({ stop, index }))
     .filter(({ stop }) => showReviewed || pendingUnits(stop, decisions).length)
     .map(({ index }) => index);
+  const rendered = visible.filter((index) => Boolean(regions[index]));
 
   useEffect(() => {
     const root = scrollRoot.current,
@@ -198,7 +199,7 @@ export function ChangeMap({
         aria-hidden="true"
       />
       {stops.map((stop, index) => {
-        if (!visible.includes(index)) return null;
+        if (!rendered.includes(index)) return null;
         const region = regions[index];
         if (!region) return null;
         const state = stopState(stop.units, decisions),
@@ -213,7 +214,7 @@ export function ChangeMap({
             aria-label={label}
             aria-current={index === current ? "location" : undefined}
             tabIndex={
-              index === (visible.includes(current) ? current : visible[0])
+              index === (rendered.includes(current) ? current : rendered[0])
                 ? 0
                 : -1
             }
@@ -223,13 +224,13 @@ export function ChangeMap({
             onKeyDown={(event) => {
               const target =
                 event.key === "ArrowDown"
-                  ? (visible[visible.indexOf(index) + 1] ?? index)
+                  ? (rendered[rendered.indexOf(index) + 1] ?? index)
                   : event.key === "ArrowUp"
-                    ? (visible[visible.indexOf(index) - 1] ?? index)
+                    ? (rendered[rendered.indexOf(index) - 1] ?? index)
                     : event.key === "Home"
-                      ? visible[0]
+                      ? rendered[0]
                       : event.key === "End"
-                        ? visible.at(-1)
+                        ? rendered.at(-1)
                         : null;
               if (target == null) return;
               event.preventDefault();

@@ -20,6 +20,8 @@ export interface Cut {
   // changes without new lines of their own that follow it.
   shown: PlacedChange[];
   context: Rect[];
+  /** True when change regions were carved out of this cut's band. */
+  replaced?: boolean;
 }
 
 export interface ColumnTrack {
@@ -75,16 +77,71 @@ export function inferSpanning(
   return bands;
 }
 
-// The page of this PDF that shows a strip of the round's PDF. A round may
-// compile only the changed chapters, so pages are matched by their labels,
-// moving forward through the paper.
-export function locator(count: number, labels: string[] | null) {
+// A page reference from the round's PDF (strip or pageColumns entry).
+export interface PageRef {
+  page: number;
+  label: string;
+}
+
+// The page of this PDF that shows a strip or column-layout entry of the
+// round's PDF. Full builds map directly by physical index when every reference's
+// physical page carries its exact label (preventing duplicate page labels like
+// ["1", "2", "1"] from colliding); partial-chapter builds align distinct source
+// pages forward through the full PDF's labels.
+export function locator(
+  count: number,
+  labels: string[] | null,
+  references?: readonly PageRef[],
+) {
+  if (!labels) {
+    return (ref: PageRef) => (ref.page - 1 >= 0 && ref.page - 1 < count ? ref.page - 1 : -1);
+  }
+  const exactPhysical =
+    references && references.length > 0
+      ? references.every((ref) => {
+          const idx = ref.page - 1;
+          return idx >= 0 && idx < count && labels[idx] === ref.label;
+        })
+      : false;
+  if (exactPhysical) {
+    return (ref: PageRef) => {
+      const idx = ref.page - 1;
+      return idx >= 0 && idx < count && labels[idx] === ref.label ? idx : -1;
+    };
+  }
+  const bySourcePage = new Map<number, number>();
   let cursor = 0;
-  return (strip: Strip) => {
-    if (!labels) return strip.page - 1 < count ? strip.page - 1 : -1;
+  if (references?.length) {
+    const distinct = new Map<number, string>();
+    for (const ref of references) {
+      if (!distinct.has(ref.page)) distinct.set(ref.page, ref.label);
+    }
+    for (const [srcPage, label] of [...distinct.entries()].sort((a, b) => a[0] - b[0])) {
+      let found = labels.indexOf(label, cursor);
+      if (found < 0) found = labels.indexOf(label, 0);
+      if (found >= 0) {
+        bySourcePage.set(srcPage, found);
+        cursor = found + 1;
+      }
+    }
+  }
+  return (ref: PageRef) => {
+    const known = bySourcePage.get(ref.page);
+    if (known !== undefined) return known;
+    if (!references?.length) {
+      const idx = ref.page - 1;
+      if (idx >= 0 && idx < count && labels[idx] === ref.label) {
+        bySourcePage.set(ref.page, idx);
+        return idx;
+      }
+    }
     for (const from of [cursor, 0]) {
-      const found = labels.indexOf(strip.label, from);
-      if (found >= 0) return (cursor = found);
+      const found = labels.indexOf(ref.label, from);
+      if (found >= 0) {
+        bySourcePage.set(ref.page, found);
+        cursor = found + 1;
+        return found;
+      }
     }
     return -1;
   };
@@ -103,49 +160,26 @@ function mergeSpans(spans: Span[]): Span[] {
   const out: Span[] = [];
   for (const [a, b] of sorted) {
     const prev = out.at(-1);
-    if (prev && a <= prev[1] + 0.5) prev[1] = Math.max(prev[1], b);
+    if (prev && a <= prev[1]) prev[1] = Math.max(prev[1], b);
     else out.push([a, b]);
   }
   return out;
 }
 
 // Resolve per-page column layouts from the rendered build onto the full PDF's
-// 0-based page indices. Matching advances forward so duplicate page labels
-// (e.g. ["1", "2", "1"]) map to distinct physical pages without colliding.
+// 0-based page indices using the same physical/label alignment as strip placement.
 export function resolvePageColumns(
   count: number,
   labels: string[] | null,
   entries?: readonly PageColumnLayout[],
+  find?: (ref: PageRef) => number,
 ): Map<number, PageColumnLayout> {
   const map = new Map<number, PageColumnLayout>();
   if (!entries?.length) return map;
-  if (!labels) {
-    for (const entry of entries) {
-      const idx = entry.page - 1;
-      if (idx >= 0 && idx < count) map.set(idx, entry);
-    }
-    return map;
-  }
-  // When every entry's physical page already carries its exact label in the
-  // full PDF (the common full-build case), map directly by physical index so
-  // duplicate labels never shift onto earlier pages.
-  const exactPhysical = entries.every((entry) => {
-    const idx = entry.page - 1;
-    return idx >= 0 && idx < count && labels[idx] === entry.label;
-  });
-  if (exactPhysical) {
-    for (const entry of entries) map.set(entry.page - 1, entry);
-    return map;
-  }
-  // Partial-chapter build: align entries forward through the full PDF's labels.
-  let cursor = 0;
+  const resolve = find ?? locator(count, labels, entries);
   for (const entry of entries) {
-    let found = labels.indexOf(entry.label, cursor);
-    if (found < 0) found = labels.indexOf(entry.label, 0);
-    if (found >= 0) {
-      map.set(found, entry);
-      cursor = found + 1;
-    }
+    const idx = resolve(entry);
+    if (idx >= 0 && idx < count) map.set(idx, entry);
   }
   return map;
 }
@@ -157,6 +191,8 @@ export function paperPlan({
   width,
   height,
   pageColumns,
+  inferredColumns,
+  visibleX,
 }: {
   count: number;
   labels: string[] | null;
@@ -164,6 +200,10 @@ export function paperPlan({
   width: number;
   height: number;
   pageColumns?: readonly PageColumnLayout[];
+  /** Fallback column layouts already indexed by 0-based full-PDF page index. */
+  inferredColumns?: ReadonlyMap<number, PageColumnLayout>;
+  /** Visible horizontal PDF range [visLeft, visRight] when cropping hides a column. */
+  visibleX?: readonly [number, number];
 }) {
   type Footprint = {
     page: number;
@@ -175,8 +215,17 @@ export function paperPlan({
   };
   const pages: Footprint[][] = Array.from({ length: count }, () => []),
     before: PlacedChange[] = [],
-    find = locator(count, labels),
-    resolvedColumns = resolvePageColumns(count, labels, pageColumns);
+    refs: PageRef[] = [
+      ...(pageColumns ?? []),
+      ...changes.flatMap((c) => c.block.after.filter((s) => s.top !== undefined)),
+    ],
+    find = locator(count, labels, refs),
+    resolvedColumns = resolvePageColumns(count, labels, pageColumns, find);
+  if (inferredColumns) {
+    for (const [pageIdx, entry] of inferredColumns) {
+      if (!resolvedColumns.has(pageIdx)) resolvedColumns.set(pageIdx, entry);
+    }
+  }
   const splitOf = (page: number) => resolvedColumns.get(page)?.split ?? width / 2;
   const maxColWidth = (page: number) => {
     const split = splitOf(page);
@@ -187,6 +236,13 @@ export function paperPlan({
     return [...change.block.before, ...change.block.after].every(
       (s) => s.width <= limit,
     );
+  };
+  const isColumnVisible = (column: -1 | 0 | 1, page: number) => {
+    if (!visibleX || column < 0) return true;
+    const split = splitOf(page),
+      colLeft = column === 0 ? 0 : split,
+      colRight = column === 0 ? split : width;
+    return Math.min(colRight, visibleX[1]) - Math.max(colLeft, visibleX[0]) > 0.5;
   };
   let last: Footprint | null = null;
   for (const change of changes) {
@@ -209,26 +265,46 @@ export function paperPlan({
       }
       continue;
     }
-    for (const [k, { strip, page }] of spots.entries()) {
+    const planned = spots.map(({ strip, page }) => {
       const top = Math.max(0, strip.top!),
         bottom = Math.min(height, strip.top! + strip.height),
         left = strip.left ?? 0,
         right = left + strip.width,
-        split = splitOf(page);
-      let column = stripColumn(left, right, split);
-      if (k === 0 && column >= 0 && !fitsColumn(change, page)) {
+        split = splitOf(page),
+        column = stripColumn(left, right, split);
+      return { page, top, bottom, left, right, column };
+    });
+    // When horizontal cropping hides the first spot's column of a multi-spot
+    // change, rehome the single actionable card onto its first visible spot so
+    // the visible continuation neither vanishes nor leaves a blank hole.
+    let hostIndex = 0;
+    const defaultHostCol =
+      planned[0].column >= 0 && !fitsColumn(change, planned[0].page)
+        ? -1
+        : planned[0].column;
+    if (
+      visibleX &&
+      planned.length > 1 &&
+      !isColumnVisible(defaultHostCol, planned[0].page)
+    ) {
+      const visibleSpot = planned.findIndex((p) => isColumnVisible(p.column, p.page));
+      if (visibleSpot >= 0) hostIndex = visibleSpot;
+    }
+    for (const [k, spot] of planned.entries()) {
+      let column = spot.column;
+      if (k === hostIndex && column >= 0 && !fitsColumn(change, spot.page)) {
         column = -1;
       }
       const cut: Footprint = {
-        page,
-        top,
-        bottom,
-        shown: k ? [] : [change],
-        regions: [[left, top, right, bottom]],
+        page: spot.page,
+        top: spot.top,
+        bottom: spot.bottom,
+        shown: k === hostIndex ? [change] : [],
+        regions: [[spot.left, spot.top, spot.right, spot.bottom]],
         column,
       };
-      pages[page].push(cut);
-      if (!k) last = cut;
+      pages[spot.page].push(cut);
+      if (k === hostIndex) last = cut;
     }
   }
   const buildCuts = (
@@ -238,7 +314,6 @@ export function paperPlan({
     xLeft: number,
     xRight: number,
     list: Footprint[],
-    isColumnTrack: boolean,
   ): Cut[] => {
     const merged: Footprint[] = [];
     for (const raw of list.sort((a, b) => a.top - b.top)) {
@@ -269,34 +344,27 @@ export function paperPlan({
       regions: Rect[] = [],
     ) => {
       if (bottom <= top && !shown.length) return;
-      let context: Rect[];
-      if (!regions.length) {
-        context = bottom > top ? [[xLeft, top, xRight, bottom]] : [];
-      } else if (isColumnTrack) {
-        // Inside a dedicated column track, the change replaces its full column
-        // band so no dangling empty outer-margin row renders beneath the card.
-        context = [];
-      } else {
-        const mid = (xLeft + xRight) / 2;
-        if (regions.every((r) => r[0] < mid && r[2] > mid)) {
-          // Every merged region genuinely spans across the page center, so the
-          // horizontal band is fully replaced without erasing opposite-column ink.
-          context = [];
-        } else {
-          context = partition(
-            [
-              { page, rect: [xLeft, top, xRight, bottom] as Rect, value: false },
-              ...regions.map((rect) => ({ page, rect, value: true })),
-            ],
-            (values) => (values.includes(true) ? undefined : false),
-          ).map((tile) => tile.rect);
-        }
-      }
+      // Always keep the exact geometric complement of change regions so no
+      // unchanged margin graphic, ruler, or opposite-column ink is ever erased.
+      const context: Rect[] = !regions.length
+        ? bottom > top
+          ? [[xLeft, top, xRight, bottom]]
+          : []
+        : bottom > top
+          ? partition(
+              [
+                { page, rect: [xLeft, top, xRight, bottom] as Rect, value: false },
+                ...regions.map((rect) => ({ page, rect, value: true })),
+              ],
+              (values) => (values.includes(true) ? undefined : false),
+            ).map((tile) => tile.rect)
+          : [];
       result.push({
         top,
         bottom,
         shown: shown.sort((a, b) => a.index - b.index),
         context,
+        ...(regions.length ? { replaced: true } : {}),
       });
     };
     let cursor = bandTop;
@@ -318,7 +386,7 @@ export function paperPlan({
             kind: "full",
             top: 0,
             bottom: height,
-            cuts: buildCuts(page, 0, height, 0, width, footprints, false),
+            cuts: buildCuts(page, 0, height, 0, width, footprints),
           },
         ];
       }
@@ -326,15 +394,30 @@ export function paperPlan({
         split = layout?.split ?? width / 2;
       let colFootprints = footprints.filter((f) => f.column >= 0);
       const fullFootprints = footprints.filter((f) => f.column < 0);
-      const rawSpans: Span[] = [
-        ...(layout?.spanning ?? []).map(
-          ([a, b]): Span => [Math.max(0, a), Math.min(height, b)],
+      // Only metadata spanning padding may be trimmed by <= 3pt against column
+      // footprints; actual full-width footprints are never trimmed.
+      const trimmedMeta: Span[] = [];
+      for (let [a, b] of mergeSpans(
+        (layout?.spanning ?? []).map(
+          ([y0, y1]): Span => [Math.max(0, y0), Math.min(height, y1)],
         ),
+      )) {
+        for (const fp of colFootprints) {
+          const overlap = Math.min(b, fp.bottom) - Math.max(a, fp.top);
+          if (overlap > 0 && overlap <= 3) {
+            if (fp.top >= a && fp.bottom > b) b = Math.min(b, fp.top);
+            else if (fp.bottom <= b && fp.top < a) a = Math.max(a, fp.bottom);
+          }
+        }
+        if (b > a) trimmedMeta.push([a, b]);
+      }
+      // Iterate to a fixed point so promoting any overlapping column footprint
+      // that expands a full-width barrier also promotes newly overlapped column
+      // footprints, without ever trimming or discarding an actual footprint.
+      let fullSpans = mergeSpans([
+        ...trimmedMeta,
         ...fullFootprints.map((f): Span => [f.top, f.bottom]),
-      ];
-      // Iterate to a fixed point so promoting a column footprint that expands
-      // a full-width barrier also promotes any newly overlapped column footprints.
-      let fullSpans = mergeSpans(rawSpans);
+      ]);
       let changed = true;
       while (changed) {
         changed = false;
@@ -342,22 +425,13 @@ export function paperPlan({
         for (let [a, b] of fullSpans) {
           const nextCol: Footprint[] = [];
           for (const fp of colFootprints) {
-            const overlap = Math.min(b, fp.bottom) - Math.max(a, fp.top);
-            if (overlap <= 0) {
-              nextCol.push(fp);
-              continue;
-            }
-            if (overlap <= 3 && fp.top >= a && fp.bottom > b) {
-              b = Math.min(b, fp.top);
-              nextCol.push(fp);
-            } else if (overlap <= 3 && fp.bottom <= b && fp.top < a) {
-              a = Math.max(a, fp.bottom);
-              nextCol.push(fp);
-            } else {
+            if (Math.min(b, fp.bottom) - Math.max(a, fp.top) > 0) {
               fullFootprints.push({ ...fp, column: -1 });
               a = Math.min(a, fp.top);
               b = Math.max(b, fp.bottom);
               changed = true;
+            } else {
+              nextCol.push(fp);
             }
           }
           colFootprints = nextCol;
@@ -371,7 +445,7 @@ export function paperPlan({
             kind: "full",
             top: 0,
             bottom: height,
-            cuts: buildCuts(page, 0, height, 0, width, fullFootprints, false),
+            cuts: buildCuts(page, 0, height, 0, width, fullFootprints),
           },
         ];
       }
@@ -442,7 +516,6 @@ export function paperPlan({
               0,
               width,
               inside,
-              false,
             ),
           };
         }
@@ -468,7 +541,6 @@ export function paperPlan({
                 0,
                 split,
                 leftItems,
-                true,
               ),
             },
             {
@@ -481,7 +553,6 @@ export function paperPlan({
                 split,
                 width,
                 rightItems,
-                true,
               ),
             },
           ],

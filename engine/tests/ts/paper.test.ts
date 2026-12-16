@@ -2,13 +2,13 @@ import { expect, it } from "vitest";
 import { alignPages, BAR_HEIGHT, BAR_SPACING, freeSlot, inferSpanning, paperPlan, resolvePageColumns, scope, type PageBand, type PlacedChange } from "../../src/web/paper.ts";
 import type { PageColumnLayout, Rect, Strip } from "../../src/types.ts";
 
-const strip = ([left, top, right, bottom]: Rect, page = 1): Strip => ({
+const strip = ([left, top, right, bottom]: Rect, page = 1, label = String(page)): Strip => ({
   left,
   top,
   width: right - left,
   height: bottom - top,
   page,
-  label: String(page),
+  label,
   src: "crop.svg",
   clean: "crop.svg",
 });
@@ -27,7 +27,8 @@ const plan = (
   count = 1,
   labels: string[] | null = null,
   pageColumns?: readonly PageColumnLayout[],
-) => paperPlan({ count, labels, changes, width: 600, height: 800, pageColumns });
+  visibleX?: readonly [number, number],
+) => paperPlan({ count, labels, changes, width: 600, height: 800, pageColumns, visibleX });
 
 const allCuts = (bands: PageBand[]) =>
   bands.flatMap((band) =>
@@ -169,6 +170,111 @@ it("resolves duplicate page labels to distinct physical pages without colliding"
   ]);
   expect(partial.get(0)?.spanning).toEqual([[50, 180]]);
   expect(partial.get(2)?.spanning).toEqual([[40, 90]]);
+});
+
+it("never trims an actual full-width footprint when overlapping a column change", () => {
+  // 2pt-tall left strip promoted by a full-width before strip overlaps a right strip.
+  const rects: Rect[] = [
+    [40, 100, 300, 102],
+    [300, 100, 560, 120],
+  ];
+  const result = plan([
+    change(0, [strip(rects[0])], [strip([0, 100, 600, 102])]),
+    change(1, [strip(rects[1])]),
+  ]);
+  expect(allCuts(result.pages[0]).flatMap((c) => c.shown.map((s) => s.index))).toEqual([0, 1]);
+  const context = allCuts(result.pages[0]).flatMap((c) => c.context);
+  // Every point in the overlapped band is covered strictly once (no dropped change or duplicated context).
+  for (let y = 100.5; y < 120; y += 1)
+    for (let x = 5; x < 600; x += 10)
+      expect(
+        [...rects, ...context].filter(
+          (r) => r[0] <= x && r[2] > x && r[1] <= y && r[3] > y,
+        ),
+      ).toHaveLength(1);
+});
+
+it("keeps exact horizontal complements in column and full-width cuts so margin graphics survive", () => {
+  // Strip starts at x=37, leaving outer margin [0, 37] where marginalia/graphics may sit.
+  const rect: Rect = [37, 190, 300, 210];
+  const result = plan([change(0, [strip(rect)])]);
+  const context = allCuts(result.pages[0]).flatMap((c) => c.context);
+  expect(
+    context.some((r) => r[0] <= 12 && r[2] >= 22 && r[1] <= 196 && r[3] >= 202),
+  ).toBe(true);
+  // Every point on the page is covered strictly once by change regions or context slices.
+  for (let y = 5; y < 800; y += 10)
+    for (let x = 5; x < 600; x += 10)
+      expect(
+        [rect, ...context].filter(
+          (r) => r[0] <= x && r[2] > x && r[1] <= y && r[3] > y,
+        ),
+      ).toHaveLength(1);
+});
+
+it("places strips on the right physical page when page labels repeat", () => {
+  const labels = ["1", "2", "1"];
+  const columns: PageColumnLayout[] = [
+    { page: 1, label: "1", split: 300, spanning: [[40, 160]] },
+    { page: 3, label: "1", split: 300, spanning: [[40, 90]] },
+  ];
+  // Change only on physical page 3 (second "1") must land on pages[2], not pages[0].
+  const onlyThird = plan([change(0, [strip([40, 200, 290, 230], 3, "1")])], 3, labels, columns);
+  expect(allCuts(onlyThird.pages[0]).flatMap((c) => c.shown)).toEqual([]);
+  expect(allCuts(onlyThird.pages[2]).flatMap((c) => c.shown.map((s) => s.index))).toEqual([0]);
+  expect(onlyThird.pages[2][0]).toMatchObject({ kind: "full", top: 0, bottom: 90 });
+
+  // Changes on both physical pages 1 and 3 must stay on their distinct physical pages.
+  const both = plan(
+    [
+      change(0, [strip([40, 200, 290, 230], 1, "1")]),
+      change(1, [strip([310, 200, 560, 230], 3, "1")]),
+    ],
+    3,
+    labels,
+    columns,
+  );
+  expect(allCuts(both.pages[0]).flatMap((c) => c.shown.map((s) => s.index))).toEqual([0]);
+  expect(allCuts(both.pages[1]).flatMap((c) => c.shown)).toEqual([]);
+  expect(allCuts(both.pages[2]).flatMap((c) => c.shown.map((s) => s.index))).toEqual([1]);
+
+  // Partial-chapter build aligns both strips and pageColumns through the same forward locator.
+  const partial = plan(
+    [
+      change(0, [strip([40, 200, 290, 230], 1, "1")]),
+      change(1, [strip([310, 200, 560, 230], 2, "1")]),
+    ],
+    4,
+    ["i", "1", "2", "1"],
+    [
+      { page: 1, label: "1", split: 300, spanning: [[40, 120]] },
+      { page: 2, label: "1", split: 300, spanning: [[40, 80]] },
+    ],
+  );
+  expect(allCuts(partial.pages[1]).flatMap((c) => c.shown.map((s) => s.index))).toEqual([0]);
+  expect(allCuts(partial.pages[3]).flatMap((c) => c.shown.map((s) => s.index))).toEqual([1]);
+  expect(partial.pages[3][0]).toMatchObject({ kind: "full", top: 0, bottom: 80 });
+});
+
+it("rehomes a multi-column change onto its visible continuation when cropping hides its host column", () => {
+  const multi = change(0, [
+    strip([40, 600, 290, 640]),
+    strip([310, 80, 560, 120]),
+  ]);
+  const uncropped = plan([multi]);
+  const uncroppedBand = uncropped.pages[0][0];
+  expect(uncroppedBand.kind).toBe("columns");
+  if (uncroppedBand.kind === "columns") {
+    expect(uncroppedBand.columns[0].cuts.flatMap((c) => c.shown.map((s) => s.index))).toEqual([0]);
+    expect(uncroppedBand.columns[1].cuts.flatMap((c) => c.shown)).toEqual([]);
+  }
+  const rightOnly = plan([multi], 1, null, undefined, [300, 600]);
+  const rightBand = rightOnly.pages[0][0];
+  expect(rightBand.kind).toBe("columns");
+  if (rightBand.kind === "columns") {
+    expect(rightBand.columns[0].cuts.flatMap((c) => c.shown)).toEqual([]);
+    expect(rightBand.columns[1].cuts.flatMap((c) => c.shown.map((s) => s.index))).toEqual([0]);
+  }
 });
 
 it("shows a multi-page change once and preserves source-only change placement", () => {

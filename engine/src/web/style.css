@@ -1106,6 +1106,9 @@ kbd {
   line-height: 0;
   overflow-x: clip;
 }
+.paper-context[data-blank="true"] {
+  display: none;
+}
 .paper-band {
   position: relative;
   width: 100%;

@@ -48,7 +48,8 @@ async function open(url: string, tasks: ReturnType<typeof pdfjs.getDocument>[], 
 }
 
 function place(doc: Doc, changes: PlacedChange[], side: Side): Placed[] {
-  const find = locator(doc.pdf.numPages, doc.labels), placed: Placed[] = [];
+  const refs = changes.flatMap(({ block }) => block.identical ? [] : block[side].filter((s) => s.top !== undefined));
+  const find = locator(doc.pdf.numPages, doc.labels, refs), placed: Placed[] = [];
   for (const { block, index } of changes) {
     // An unchanged passage that only moved or reflowed has nothing to mark.
     if (block.identical) continue;

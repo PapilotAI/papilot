@@ -14,7 +14,7 @@ type TextContent = Awaited<ReturnType<PDFPageProxy["getTextContent"]>>;
 import worker from "pdfjs-dist/build/pdf.worker.min.mjs?url";
 import type { ChangeBlock, PageColumnLayout, Rect } from "../types.ts";
 import { t } from "./i18n.ts";
-import { inferSpanning, locator, paperPlan, resolvePageColumns, type Cut, type PageBand, type PlacedChange } from "./paper.ts";
+import { inferSpanning, locator, paperPlan, resolvePageColumns, type Cut, type PageBand, type PageRef, type PlacedChange } from "./paper.ts";
 import { cMapData } from "./pdf-cmaps.ts";
 import { fullPaperReader } from './full-paper-reader.ts';
 import type { PdfReaderCrop } from './pdf-reader.ts';
@@ -67,17 +67,22 @@ async function inferPageColumns(
   labels: string[] | null,
   width: number,
   changes: PlacedChange[],
-  known?: readonly PageColumnLayout[],
-): Promise<PageColumnLayout[] | undefined> {
-  const find = locator(pdf.numPages, labels),
-    resolved = resolvePageColumns(pdf.numPages, labels, known),
+  pageColumns?: readonly PageColumnLayout[],
+  existingInferred?: ReadonlyMap<number, PageColumnLayout>,
+): Promise<Map<number, PageColumnLayout> | undefined> {
+  const refs: PageRef[] = [
+      ...(pageColumns ?? []),
+      ...changes.flatMap((c) => c.block.after.filter((s) => s.top !== undefined)),
+    ],
+    find = locator(pdf.numPages, labels, refs),
+    resolved = resolvePageColumns(pdf.numPages, labels, pageColumns, find),
     needed = new Set<number>(),
     split = width / 2;
   for (const change of changes) {
     for (const strip of change.block.after) {
       if (strip.top === undefined) continue;
       const page = find(strip);
-      if (page < 0 || resolved.has(page)) continue;
+      if (page < 0 || resolved.has(page) || existingInferred?.has(page)) continue;
       const left = strip.left ?? 0,
         right = left + strip.width;
       if (right <= split + 2 || left >= split - 2) {
@@ -86,7 +91,7 @@ async function inferPageColumns(
     }
   }
   if (!needed.size) return undefined;
-  const result: PageColumnLayout[] = [];
+  const result = new Map<number, PageColumnLayout>();
   for (const index of [...needed].sort((a, b) => a - b)) {
     try {
       const page = await pdf.getPage(index + 1),
@@ -129,7 +134,7 @@ async function inferPageColumns(
           boxes.push({ rect: [item.x0, item.y0, item.x1, item.y1], words: item.words, h: item.h });
         }
       }
-      result.push({
+      result.set(index, {
         page: index + 1,
         label: labels?.[index] ?? String(index + 1),
         split: Math.round((viewport.width / 2) * 100) / 100,
@@ -139,7 +144,7 @@ async function inferPageColumns(
       /* Fall back to default split without spanning bands. */
     }
   }
-  return result.length ? result : undefined;
+  return result.size ? result : undefined;
 }
 
 export function FullPaper({
@@ -152,6 +157,7 @@ export function FullPaper({
   scrollRoot,
   onReady,
   onUnavailable,
+  onHiddenStops,
   place,
   restorePlace = true,
   active = true,
@@ -169,6 +175,7 @@ export function FullPaper({
   scrollRoot: RefObject<HTMLElement | null>;
   onReady: (restored: boolean) => void;
   onUnavailable: () => void;
+  onHiddenStops?: (stops: number[]) => void;
   place: string;
   restorePlace?: boolean;
   /** False while another view is shown: the PDF stays loaded, its pages are
@@ -178,15 +185,17 @@ export function FullPaper({
   onCrop?: (crop: PdfReaderCrop) => void;
 }) {
   const [loaded, setLoaded] = useState<Loaded | null>(null),
-    [inferredColumns, setInferredColumns] = useState<PageColumnLayout[] | undefined>(undefined),
+    [inferredColumns, setInferredColumns] = useState<Map<number, PageColumnLayout> | undefined>(undefined),
     [error, setError] = useState(""),
     [started, setStarted] = useState(() => Date.now()),
     [now, setNow] = useState(() => Date.now()),
     shown = useRef<PDFDocumentProxy | null>(null),
     announced = useRef(false),
+    onHiddenStopsRef = useRef(onHiddenStops),
     // Where the change being reviewed was on screen before a newer version
     // replaced the pages, so that it stays there.
     anchor = useRef<{ stop: string; offset: number } | null>(null);
+  onHiddenStopsRef.current = onHiddenStops;
   useEffect(() => {
     let live = true;
     const stop = new AbortController(),
@@ -258,13 +267,12 @@ export function FullPaper({
   useEffect(() => {
     if (!loaded) return;
     let live = true;
-    const known = [...(pageColumns ?? []), ...(inferredColumns ?? [])];
-    void inferPageColumns(loaded.pdf, loaded.labels, loaded.width, changes, known).then((extra) => {
+    void inferPageColumns(loaded.pdf, loaded.labels, loaded.width, changes, pageColumns, inferredColumns).then((extra) => {
       if (live && extra) {
         setInferredColumns((prev) => {
-          const byPage = new Map((prev ?? []).map((entry) => [entry.page, entry]));
-          for (const entry of extra) byPage.set(entry.page, entry);
-          return [...byPage.values()].sort((a, b) => a.page - b.page);
+          const next = new Map(prev ?? []);
+          for (const [pageIdx, entry] of extra) next.set(pageIdx, entry);
+          return next;
         });
       }
     });
@@ -272,14 +280,29 @@ export function FullPaper({
       live = false;
     };
   }, [loaded, changes, pageColumns]);
-  const mergedColumns = useMemo(() => {
-    if (!pageColumns?.length && !inferredColumns?.length) return undefined;
-    if (!inferredColumns?.length) return pageColumns;
-    if (!pageColumns?.length) return inferredColumns;
-    const byPage = new Map(inferredColumns.map((entry) => [entry.page, entry]));
-    for (const entry of pageColumns) byPage.set(entry.page, entry);
-    return [...byPage.values()].sort((a, b) => a.page - b.page);
-  }, [inferredColumns, pageColumns]);
+  const cropped = Boolean(crop && (crop[0] > 0 || crop[2] < 1));
+  const visLeft = loaded && cropped && crop ? crop[0] * loaded.width : 0;
+  const visRight = loaded && cropped && crop ? crop[2] * loaded.width : (loaded?.width ?? 0);
+  // Only re-plan multi-spot change hosts when cropping actually hides a column,
+  // keeping ordinary margin crops free of plan churn.
+  const hiddenColumnCrop = useMemo<readonly [number, number] | undefined>(() => {
+    if (!loaded || !cropped) return undefined;
+    const splits = new Set<number>([loaded.width / 2]);
+    for (const entry of pageColumns ?? []) splits.add(entry.split);
+    if (inferredColumns) for (const entry of inferredColumns.values()) splits.add(entry.split);
+    for (const split of splits) {
+      if (
+        Math.min(split, visRight) - Math.max(0, visLeft) <= 0.5 ||
+        Math.min(loaded.width, visRight) - Math.max(split, visLeft) <= 0.5
+      ) {
+        return [visLeft, visRight];
+      }
+    }
+    return undefined;
+  }, [loaded, cropped, visLeft, visRight, pageColumns, inferredColumns]);
+  const hiddenCropKey = hiddenColumnCrop
+    ? `${Math.round(hiddenColumnCrop[0] * 10)}:${Math.round(hiddenColumnCrop[1] * 10)}`
+    : "";
   const paper = useMemo<Paper | null>(
     () =>
       loaded && {
@@ -293,11 +316,17 @@ export function FullPaper({
           changes,
           width: loaded.width,
           height: loaded.height,
-          pageColumns: mergedColumns,
+          pageColumns,
+          inferredColumns,
+          visibleX: hiddenColumnCrop,
         }),
       },
-    [loaded, changes, mergedColumns],
+    [loaded, changes, pageColumns, inferredColumns, hiddenCropKey],
   );
+  useEffect(() => {
+    if (!active || !paper) onHiddenStopsRef.current?.([]);
+  }, [active, paper]);
+  useEffect(() => () => onHiddenStopsRef.current?.([]), []);
   const preparing = (
     <>
       {t("Preparing the full PDF…")} <span className="paper-clock">{clock(now - started)}</span>
@@ -336,6 +365,7 @@ export function FullPaper({
         restorePlace={restorePlace}
         crop={crop}
         onCrop={onCrop}
+        onHiddenStops={onHiddenStops}
         onReady={restored => {
           if (!announced.current) {
             announced.current = true;
@@ -364,6 +394,7 @@ function Pages({
   preparing,
   crop,
   onCrop,
+  onHiddenStops,
 }: {
   paper: Paper;
   render: (block: ChangeBlock, index: number) => ReactNode;
@@ -375,19 +406,43 @@ function Pages({
   preparing?: number;
   crop?: PdfReaderCrop;
   onCrop?: (crop: PdfReaderCrop) => void;
+  onHiddenStops?: (stops: number[]) => void;
 }) {
   const box = useRef<HTMLDivElement>(null),
     ready = useRef(onReady),
     cropRef = useRef(crop),
-    onCropRef = useRef(onCrop);
+    onCropRef = useRef(onCrop),
+    onHiddenStopsRef = useRef(onHiddenStops);
   ready.current = onReady;
   cropRef.current = crop;
   onCropRef.current = onCrop;
+  onHiddenStopsRef.current = onHiddenStops;
   const cropped = Boolean(crop && (crop[0] > 0 || crop[2] < 1)),
     visLeft = cropped && crop ? crop[0] * paper.width : 0,
     visRight = cropped && crop ? crop[2] * paper.width : paper.width,
     visSpan = Math.max(1, visRight - visLeft),
     cropSpan = visSpan / Math.max(1, paper.width);
+  const hiddenStops = useMemo(() => {
+    const hidden: number[] = [];
+    for (const bands of paper.pages) {
+      for (const band of bands) {
+        if (band.kind !== "columns") continue;
+        for (const col of band.columns) {
+          const l = Math.max(col.left, visLeft),
+            r = Math.min(col.right, visRight);
+          if (r - l <= 0.5) {
+            for (const cut of col.cuts) {
+              for (const c of cut.shown) hidden.push(c.index);
+            }
+          }
+        }
+      }
+    }
+    return hidden.sort((a, b) => a - b);
+  }, [paper, visLeft, visRight]);
+  useEffect(() => {
+    onHiddenStopsRef.current?.(hiddenStops);
+  }, [hiddenStops]);
   useEffect(() => paint(box.current!, paper, scrollRoot.current, cropSpan), [paper, scrollRoot, visLeft, visRight, cropSpan]);
   // Size and position every change strip at true 1:1 PDF page scale inside its
   // full-width or single-column container, matching the surrounding PDF slices
@@ -421,10 +476,16 @@ function Pages({
           // margins cropped in its own source column before translating here.
           if (sLeft >= colRight - 2 || sLeft + sWidth <= colLeft + 2) {
             const ownColLeft = sLeft >= split - 2 ? split : 0,
-              ownColRight = sLeft >= split - 2 ? paper.width : split,
-              srcVisLeft = Math.max(ownColLeft, visLeft),
-              srcVisRight = Math.min(ownColRight, visRight),
-              srcClipLeft = Math.max(0, srcVisLeft - sLeft),
+              ownColRight = sLeft >= split - 2 ? paper.width : split;
+            let srcVisLeft = Math.max(ownColLeft, visLeft),
+              srcVisRight = Math.min(ownColRight, visRight);
+            // When the source column itself was cropped away (e.g. a rehomed
+            // multi-column change), show the strip unclipped in its new track.
+            if (srcVisRight <= srcVisLeft + 0.5) {
+              srcVisLeft = ownColLeft;
+              srcVisRight = ownColRight;
+            }
+            const srcClipLeft = Math.max(0, srcVisLeft - sLeft),
               srcClipRight = Math.max(0, sLeft + sWidth - srcVisRight),
               visibleWidth = Math.max(1, sWidth - srcClipLeft - srcClipRight);
             if (visibleWidth > boxSpan + 0.5) {
@@ -489,7 +550,7 @@ function Pages({
         }
       : { aspectRatio: `${colSpan} / ${cut.bottom - cut.top}` };
     return (
-      <div className="paper-context">
+      <div className="paper-context" data-beside-change={cut.replaced ? "true" : undefined}>
         <div className="paper-band" style={bandStyle}>
           {cut.context.map(([left, top, right, bottom]) => {
             const cropLeft = Math.max(0, (boxLeft - left) / Math.max(1, right - left));
@@ -595,8 +656,9 @@ function Pages({
 // the slice's own words only, placed where the page has them. pdf.js's
 // end-of-content box keeps a drag through empty space from selecting the
 // rest of the page, as its viewer does.
-async function text(content: TextContent, page: PDFPageProxy, slices: HTMLElement[], scale: number, entry: { layers: HTMLElement[] }, live: () => boolean) {
+async function text(content: TextContent, page: PDFPageProxy, slices: HTMLElement[], scale: number, entry: { layers: HTMLElement[] }, live: () => boolean): Promise<Set<HTMLElement>> {
   const viewport = page.getViewport({ scale });
+  const textSlices = new Set<HTMLElement>();
   for (const slice of slices) {
     const left = Number(slice.dataset.left) * scale, top = Number(slice.dataset.top) * scale,
       right = Number(slice.dataset.right) * scale, bottom = Number(slice.dataset.bottom) * scale;
@@ -608,13 +670,16 @@ async function text(content: TextContent, page: PDFPageProxy, slices: HTMLElemen
     });
     slice.querySelectorAll(".textLayer").forEach((layer) => layer.remove());
     if (!items.length) continue;
+    if (items.some((item) => "str" in item && item.str.trim().length > 0)) {
+      textSlices.add(slice);
+    }
     const layer = document.createElement("div");
     layer.className = "textLayer";
     layer.style.setProperty("--total-scale-factor", String(scale));
     layer.style.left = `${-left}px`;
     layer.style.top = `${-top}px`;
     await new pdfjs.TextLayer({ textContentSource: { ...content, items }, container: layer, viewport }).render();
-    if (!live()) return;
+    if (!live()) return textSlices;
     const end = document.createElement("div");
     end.className = "endOfContent";
     layer.append(end);
@@ -622,6 +687,20 @@ async function text(content: TextContent, page: PDFPageProxy, slices: HTMLElemen
     slice.append(layer);
     entry.layers.push(layer);
   }
+  return textSlices;
+}
+
+function hasCanvasInk(canvas: HTMLCanvasElement): boolean {
+  if (canvas.width < 1 || canvas.height < 1) return false;
+  const ctx = canvas.getContext("2d", { willReadFrequently: true });
+  if (!ctx) return false;
+  const { data } = ctx.getImageData(0, 0, canvas.width, canvas.height);
+  for (let i = 0; i < data.length; i += 4) {
+    if (data[i + 3] > 10 && (data[i] < 248 || data[i + 1] < 248 || data[i + 2] < 248)) {
+      return true;
+    }
+  }
+  return false;
 }
 
 // Paints each page into its slices while it is within about a screen and a
@@ -681,27 +760,52 @@ function paint(container: HTMLElement, paper: Paper, root: HTMLElement | null, c
       entry.task = page.render({ canvas: source, viewport });
       await entry.task.promise;
       if (stopped || alive.get(index) !== entry) return;
+      const inkedSlices = new Set<HTMLElement>();
       for (const slice of slices) {
         const top = Math.max(0, Math.round(Number(slice.dataset.top) * scale)),
           bottom = Math.min(source.height, Math.round(Number(slice.dataset.bottom) * scale)),
           left = Math.max(0, Math.round(Number(slice.dataset.left) * scale)),
           right = Math.min(source.width, Math.round(Number(slice.dataset.right) * scale));
         if (bottom - top < 1 || right - left < 1) continue;
+        const besideChange = Boolean(slice.closest(".paper-context[data-beside-change]"));
         const canvas = document.createElement("canvas");
         canvas.width = right - left;
         canvas.height = bottom - top;
-        canvas.getContext("2d")!.drawImage(source, left, top, right - left, bottom - top, 0, 0, right - left, bottom - top);
+        const ctx = besideChange
+          ? canvas.getContext("2d", { willReadFrequently: true })!
+          : canvas.getContext("2d")!;
+        ctx.drawImage(source, left, top, right - left, bottom - top, 0, 0, right - left, bottom - top);
         slice.querySelectorAll("canvas").forEach(free);
         slice.append(canvas);
         entry.canvases.push(canvas);
+        if (besideChange && hasCanvasInk(canvas)) inkedSlices.add(slice);
       }
       source.width = source.height = 0;
+      const besideContexts = Array.from(element.querySelectorAll<HTMLElement>(".paper-context[data-beside-change]"));
+      for (const ctxEl of besideContexts) {
+        const ctxSlices = Array.from(ctxEl.querySelectorAll<HTMLElement>(".paper-slice"));
+        if (ctxSlices.some((s) => inkedSlices.has(s))) {
+          delete ctxEl.dataset.blank;
+        }
+      }
       // Painted pages stay even if their words cannot be read.
       const live = () => !stopped && alive.get(index) === entry;
       try {
         if (!contents.has(index)) contents.set(index, page.getTextContent());
         const content = await contents.get(index)!;
-        if (live()) await text(content, page, slices, cssWidth / size.width, entry, live);
+        if (live()) {
+          const textSlices = await text(content, page, slices, cssWidth / size.width, entry, live);
+          if (live()) {
+            // Suppress residual margin slices beside a change only once both
+            // raster pixels and PDF text prove they carry no content.
+            for (const ctxEl of besideContexts) {
+              const ctxSlices = Array.from(ctxEl.querySelectorAll<HTMLElement>(".paper-slice"));
+              const hasContent = ctxSlices.some((s) => inkedSlices.has(s) || textSlices.has(s));
+              if (hasContent) delete ctxEl.dataset.blank;
+              else ctxEl.dataset.blank = "true";
+            }
+          }
+        }
       } catch (failure) {
         contents.delete(index);
         if (live()) console.error(failure);

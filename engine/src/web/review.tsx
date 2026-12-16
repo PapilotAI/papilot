@@ -412,6 +412,15 @@ export function ReviewApp({
   const applyPdfCrop = useCallback((next: PdfReaderCrop) => {
     setPdfCrop((previous) => previous.every((value, index) => value === next[index]) ? previous : next);
   }, []);
+  const [hiddenStops, setHiddenStops] = useState<number[]>([]);
+  const applyHiddenStops = useCallback((next: number[]) => {
+    setHiddenStops((previous) =>
+      previous.length === next.length && previous.every((value, index) => value === next[index])
+        ? previous
+        : next,
+    );
+  }, []);
+  const hiddenStopSet = useMemo(() => new Set(hiddenStops), [hiddenStops]);
   // Side by side, the author may deselect every change.
   const nothingSelected = useRef(false);
   const selectUnitHandler = useRef<(stop: number, unit?: string, scroll?: boolean) => void>(() => {});
@@ -543,7 +552,7 @@ export function ReviewApp({
           : [];
   const navigation = stops
     .map((stop, index) => ({ stop, index }))
-    .filter(({ stop, index }) => stop.units.some(inFocus) && (browsing || index === linkedChange || pendingUnits(stop, decisions).some(inFocus) || stop.units.some((id) => again.has(id))))
+    .filter(({ stop, index }) => !hiddenStopSet.has(index) && stop.units.some(inFocus) && (browsing || index === linkedChange || pendingUnits(stop, decisions).some(inFocus) || stop.units.some((id) => again.has(id))))
     .map(({ index }) => index);
   const adjacent = (index: number, direction: number) =>
     navigation[navigation.indexOf(index) + direction] ?? -1;
@@ -555,12 +564,19 @@ export function ReviewApp({
       )
     : [];
   useEffect(() => {
-    if (browsing || composer) return;
+    if (composer) return;
+    if (hiddenStopSet.has(current)) {
+      setCurrent(navigation[0] ?? -1);
+      return;
+    }
+    if (browsing) return;
     if (!navigation.includes(current)) setCurrent(navigation[0] ?? -1);
-  }, [decisions, history, composer, detail, noteFocus]);
+  }, [decisions, history, composer, detail, noteFocus, hiddenStopSet]);
   useEffect(() => {
-    if (changes && current < 0 && stops.length)
-      setCurrent(Math.max(nextPending(stops, decisions), 0));
+    if (changes && current < 0 && stops.length) {
+      const next = nextPending(stops, decisions, -1, undefined, hiddenStopSet);
+      setCurrent(next >= 0 ? next : (navigation[0] ?? -1));
+    }
   }, [detail]);
   // What a change without its comparison shows instead of Accept and Reject.
   const waitingLabel = () =>
@@ -634,7 +650,7 @@ export function ReviewApp({
     return active instanceof HTMLElement && (active.matches("input,textarea,select") || active.isContentEditable);
   }
   function select(index: number, scroll = true, focus = true, guardToken?: number) {
-    if (index < 0 || index >= stops.length) return;
+    if (index < 0 || index >= stops.length || hiddenStopSet.has(index)) return;
     if (scroll && reached.current !== "source" && reached.current !== "advance") reached.current = "pick";
     if (scroll) returning.current = null;
     setCurrent(index);
@@ -1347,7 +1363,7 @@ export function ReviewApp({
       closeComposer();
     }
     const after = withQueued(snapshot.current.state?.decisions ?? {}, [...queue.current!.pending, entry]);
-    const target = pendingUnits(stops[current], after).some(inFocus) ? current : nextPending(stops, after, current, focused);
+    const target = pendingUnits(stops[current], after).some(inFocus) && !hiddenStopSet.has(current) ? current : nextPending(stops, after, current, focused, hiddenStopSet);
     if (target < 0)
       entry.done = changes
         ? (kind === "accept" ? t("All changes are staged.") : "")
@@ -1667,8 +1683,13 @@ export function ReviewApp({
       }
       const action = shortcutAction(event, shortcuts);
       if (!action || (changes && action === 'comment')) return;
-      // Side by side with no change selected, a shortcut decides nothing.
-      if (nothingSelected.current && ["accept", "reject", "comment", "source"].includes(action)) return;
+      // Side by side with no change selected, or when cropping hides the
+      // current stop, a shortcut decides nothing.
+      const currentHidden =
+        current < 0 ||
+        hiddenStopSet.has(current) ||
+        Boolean(paper.current?.querySelector<HTMLElement>(`[data-stop="${current}"]`)?.closest("[hidden]"));
+      if ((nothingSelected.current || currentHidden) && ["accept", "reject", "comment", "source"].includes(action)) return;
       if (action === "source" && (!hostSourceAvailable || !sourceUnitsAt(current).length)) return;
       event.preventDefault();
       const activeUnitGroup = focusedUnit
@@ -1710,14 +1731,14 @@ export function ReviewApp({
         select(adjacent(current, -1));
       } else if (action === 'pending') {
         window.dispatchEvent(new CustomEvent<ReviewAction>(REVIEW_ACTION_EVENT, { detail: { kind: "pending" } }));
-        select(nextPending(stops, decisions, current, focused));
+        select(nextPending(stops, decisions, current, focused, hiddenStopSet));
       } else if (action === 'source') openSource(current);
       else if (action === 'undo') void undo();
       else if (action === 'help') showHelp();
     };
     window.addEventListener("keydown", listener);
     return () => window.removeEventListener("keydown", listener);
-  }, [state, queued, detail, current, busy, composer, draft, help, confirm, history, shortcuts, noteFocus, noteGroups, selectedUnit, optionPreview, compare, hostSource, onOpenSource, latest]);
+  }, [state, queued, detail, current, busy, composer, draft, help, confirm, history, shortcuts, noteFocus, noteGroups, selectedUnit, optionPreview, compare, hostSource, onOpenSource, latest, hiddenStopSet]);
   function onScroll() {
     if (
       !paper.current ||
@@ -1728,7 +1749,7 @@ export function ReviewApp({
       return;
     const box = paper.current.getBoundingClientRect(),
       regions = [...paper.current.querySelectorAll<HTMLElement>("[data-stop]")]
-        .filter((article) => navigation.includes(Number(article.dataset.stop)))
+        .filter((article) => !article.closest("[hidden]") && navigation.includes(Number(article.dataset.stop)))
         .map((article) => {
           const b = article.getBoundingClientRect();
           return {
@@ -1756,7 +1777,7 @@ export function ReviewApp({
         ? unitGroup(index, focusedUnit)
         : blockUnits,
       available = kinds(units),
-      remaining = nextPending(stops, decisions, current, focused),
+      remaining = nextPending(stops, decisions, current, focused, hiddenStopSet),
       waits = !changes && units.some((id) => waiting.has(id) && decisions[id] === "pending"),
       unitStatus = focusedUnit ? stopState(units, decisions) : "pending",
       optionActive = Boolean(
@@ -2983,7 +3004,7 @@ export function ReviewApp({
                 );
               } else {
                 setHistory(false);
-                setCurrent(nextPending(stops, decisions, -1, focused));
+                setCurrent(nextPending(stops, decisions, -1, focused, hiddenStopSet));
               }
             }}
           >
@@ -3221,6 +3242,7 @@ export function ReviewApp({
                   restorePlace={linkedChange < 0}
                   crop={pdfCrop}
                   onCrop={applyPdfCrop}
+                  onHiddenStops={applyHiddenStops}
                   onReady={restored => {
                     if (restored) return;
                     const article = paper.current?.querySelector<HTMLElement>(

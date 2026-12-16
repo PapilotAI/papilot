@@ -21,6 +21,9 @@ test("full-paper review preserves unchanged ink beside a column change", async (
   ] as const)
     for (let row = 0; row < 14; row++)
       content += `BT /F1 10 Tf ${x} ${530 - row * 26} Td (${side} ROW ${String(row).padStart(2, "0")} must remain fully readable) Tj ET\n`;
+  // Draw a black graphic rectangle in the left outer margin beside LEFT ROW 05
+  // (PDF y = 530 - 5*26 = 400 -> top-down y ≈ 196 on a 600pt-tall page).
+  content += "0 0 0 rg 12 396 10 8 re f\n";
   const bytes = pdfBytes([content]);
   fs.writeFileSync(path.join(folder, "paper.pdf"), bytes);
   const document = new PdfDocument(bytes);
@@ -193,6 +196,39 @@ test("full-paper review preserves unchanged ink beside a column change", async (
           }, unchanged),
         )
         .toBe(true);
+      // Unchanged margin graphic outside the column strip's text bounds must
+      // remain painted and visible (never suppressed as blank margin).
+      await expect
+        .poll(async () =>
+          page.locator(".paper-slice").evaluateAll((slices, rect) => {
+            const x = (rect[0] + rect[2]) / 2,
+              y = (rect[1] + rect[3]) / 2;
+            for (const element of slices) {
+              const box = element as HTMLElement;
+              if (box.closest('[data-blank="true"], [hidden]')) continue;
+              const left = Number(box.dataset.left ?? 0),
+                right = Number(box.dataset.right ?? 600),
+                top = Number(box.dataset.top),
+                bottom = Number(box.dataset.bottom);
+              if (x < left || x >= right || y < top || y >= bottom) continue;
+              const canvas = box.querySelector("canvas"),
+                context = canvas?.getContext("2d");
+              if (!canvas || !context || !canvas.width || !canvas.height) continue;
+              const x0 = Math.max(0, Math.floor(((rect[0] - left) / (right - left)) * canvas.width)),
+                y0 = Math.max(0, Math.floor(((rect[1] - top) / (bottom - top)) * canvas.height)),
+                x1 = Math.min(canvas.width, Math.ceil(((rect[2] - left) / (right - left)) * canvas.width)),
+                y1 = Math.min(canvas.height, Math.ceil(((rect[3] - top) / (bottom - top)) * canvas.height));
+              if (x1 <= x0 || y1 <= y0) continue;
+              const pixels = context.getImageData(x0, y0, x1 - x0, y1 - y0).data;
+              let dark = 0;
+              for (let i = 0; i < pixels.length; i += 4)
+                if (pixels[i] < 128 && pixels[i + 3] > 0) dark++;
+              if (dark > 5) return true;
+            }
+            return false;
+          }, [12, 196, 22, 204] as Rect),
+        )
+        .toBe(true);
       await page.screenshot({
         path: `.cache/browser-paper-columns-${width}.png`,
       });
@@ -299,6 +335,290 @@ test("full-paper review preserves unchanged ink beside a column change", async (
     await expect
       .poll(() => page.locator("#paper").evaluate((el) => el.scrollTop))
       .toBeGreaterThan(50);
+  } finally {
+    fs.rmSync(folder, { recursive: true, force: true });
+  }
+});
+
+test("cropping guards hidden decisions, rehomes cross-column changes, preserves right-column bookmarks, and keeps ChangeMap keyboard navigable", async ({
+  page,
+}) => {
+  const folder = fs.mkdtempSync(
+    path.join(os.tmpdir(), "review-paper-crop-nav-"),
+  );
+  let content = "";
+  for (const [side, x] of [
+    ["LEFT", 35],
+    ["RIGHT", 335],
+  ] as const)
+    for (let row = 0; row < 20; row++)
+      content += `BT /F1 10 Tf ${x} ${740 - row * 34} Td (${side} LINE ${String(row).padStart(2, "0")} sample prose content) Tj ET\n`;
+  const bytes = pdfBytes([content], [600, 800]);
+  fs.writeFileSync(path.join(folder, "paper.pdf"), bytes);
+  const pdfDoc = new PdfDocument(bytes);
+  let leftBlock: ChangeBlock,
+    rightBlock: ChangeBlock,
+    crossBlock: ChangeBlock,
+    pageColumns: RoundDetail["pageColumns"];
+  try {
+    const leftRect = pdfDoc.page(0).search("LEFT LINE 02")[0],
+      crossStart = pdfDoc.page(0).search("LEFT LINE 16")[0],
+      crossCont = pdfDoc.page(0).search("RIGHT LINE 01")[0],
+      rightRect = pdfDoc.page(0).search("RIGHT LINE 12")[0];
+    const build = { document: pdfDoc, outline: [] } as unknown as Build;
+    const rendered = renderDocument(
+      build,
+      build,
+      [
+        {
+          id: "left-only",
+          file: "paper.tex",
+          comparison: "text",
+          aligned: true,
+          pairs: [
+            {
+              old: { page: 0, clip: leftRect, label: "1" },
+              new: { page: 0, clip: leftRect, label: "1" },
+              group: 0,
+              before_marks: [],
+              after_marks: [{ kind: "added", rect: leftRect }],
+            },
+          ],
+        },
+        {
+          id: "cross-col",
+          file: "paper.tex",
+          comparison: "text",
+          aligned: true,
+          pairs: [
+            {
+              old: { page: 0, clip: crossStart, label: "1" },
+              new: { page: 0, clip: crossStart, label: "1" },
+              group: 0,
+              before_marks: [],
+              after_marks: [{ kind: "added", rect: crossStart }],
+            },
+            {
+              old: { page: 0, clip: crossCont, label: "1" },
+              new: { page: 0, clip: crossCont, label: "1" },
+              group: 0,
+              before_marks: [],
+              after_marks: [{ kind: "added", rect: crossCont }],
+            },
+          ],
+        },
+        {
+          id: "right-only",
+          file: "paper.tex",
+          comparison: "text",
+          aligned: true,
+          pairs: [
+            {
+              old: { page: 0, clip: rightRect, label: "1" },
+              new: { page: 0, clip: rightRect, label: "1" },
+              group: 0,
+              before_marks: [],
+              after_marks: [{ kind: "added", rect: rightRect }],
+            },
+          ],
+        },
+      ],
+      new Strips(folder),
+      () => false,
+    );
+    [leftBlock, crossBlock, rightBlock] = rendered.loose;
+    pageColumns = rendered.pageColumns;
+    expect(crossBlock.after).toHaveLength(2);
+  } finally {
+    pdfDoc.close();
+  }
+  const decisionPayloads: { changes: string[]; kind: string }[] = [];
+  try {
+    await page.route("**/crop-nav-fixture/*", async (route) => {
+      const name = path.basename(new URL(route.request().url()).pathname);
+      await route.fulfill({
+        body: fs.readFileSync(path.join(folder, name)),
+        contentType: name.endsWith(".pdf") ? "application/pdf" : "image/svg+xml",
+      });
+    });
+    await page.route(/\/api\/tasks\/tighten-design\/decisions$/, async (route) => {
+      decisionPayloads.push(route.request().postDataJSON());
+      await route.fulfill({ status: 200, json: {} });
+    });
+    await page.route(
+      /\/api\/tasks\/tighten-design\/rounds\/\d+$/,
+      async (route) => {
+        const response = await route.fetch(),
+          detail = (await response.json()) as RoundDetail;
+        const base = detail.units[0];
+        const units = [
+          { ...base, id: "u-left", visual: "text" as const, effects: undefined },
+          { ...base, id: "u-cross", visual: "text" as const, effects: undefined },
+          { ...base, id: "u-right", visual: "text" as const, effects: undefined },
+        ];
+        await route.fulfill({
+          json: {
+            ...detail,
+            units,
+            sections: [],
+            loose: [
+              { ...leftBlock, units: ["u-left"] },
+              { ...crossBlock, units: ["u-cross"] },
+              { ...rightBlock, units: ["u-right"] },
+            ],
+            pageColumns,
+            pdf: "/crop-nav-fixture/paper.pdf",
+            files: "/crop-nav-fixture/",
+            passes: undefined,
+            references: undefined,
+          },
+        });
+      },
+    );
+    await page.route(/\/api\/tasks\/tighten-design\/state$/, async (route) => {
+      const response = await route.fetch(),
+        state = await response.json();
+      await route.fulfill({
+        json: {
+          ...state,
+          decisions: {
+            "u-left": "pending",
+            "u-cross": "pending",
+            "u-right": "pending",
+          },
+        },
+      });
+    });
+    await page.setViewportSize({ width: 1280, height: 600 });
+    await page.goto("/?task=tighten-design");
+    await expect(page.locator('.paper .change[data-stop="0"]')).toBeVisible();
+    // Blank margin complement beside column changes collapses once painted.
+    await expect
+      .poll(() =>
+        page
+          .locator('.paper-context[data-beside-change="true"][data-blank="true"]')
+          .count(),
+      )
+      .toBeGreaterThan(0);
+
+    // Select stop 0 (left column), then crop to right column [0.5, 0, 1, 1].
+    await page.locator('.paper .change[data-stop="0"]').click();
+    await expect(page.locator('.paper .change[data-stop="0"]')).toHaveClass(/current/);
+    await page.evaluate(() => {
+      window.addEventListener("papilot:review:pdf-reader-state", (e) => {
+        (window as unknown as { lastReaderState: unknown }).lastReaderState = (e as CustomEvent).detail;
+      });
+      window.dispatchEvent(
+        new CustomEvent("papilot:review:pdf-reader-command", {
+          detail: { type: "state" },
+        }),
+      );
+      window.dispatchEvent(
+        new CustomEvent("papilot:review:pdf-reader-command", {
+          detail: { type: "crop", crop: [0.5, 0, 1, 1] },
+        }),
+      );
+    });
+    await expect(page.locator('.paper-column[data-column="0"]')).toBeHidden();
+    await expect(page.locator('.paper-column[data-column="1"]')).toBeVisible();
+
+    // R2-5: Cross-column change (stop 1) rehomes into the visible right column
+    // as a single actionable card (never dropped or duplicated).
+    await expect(page.locator('.paper-column[data-column="1"] .change[data-stop="1"]')).toBeVisible();
+    await expect(page.locator('.paper .change[data-stop="1"]')).toHaveCount(1);
+
+    // R2-3: Selection reconciles off the hidden left stop; pressing A never
+    // accepts hidden u-left.
+    await expect(page.locator('.paper .change[data-stop="0"]')).not.toHaveClass(/current/);
+    await expect(page.locator('.paper-column[data-column="1"] .change.current')).toHaveCount(1);
+
+    // R2-7: ChangeMap shows only the 2 visible right-column stops (1 & 2) with
+    // an active roving tabIndex=0 and working ArrowDown keyboard focus.
+    const marks = page.locator(".change-map-mark");
+    await expect(marks).toHaveCount(2);
+    await expect(page.locator('.change-map-mark[tabindex="0"]')).toHaveCount(1);
+    await page.locator('.change-map-mark[tabindex="0"]').focus();
+    const focusedBefore = await page.evaluate(
+      () => (document.activeElement as HTMLElement)?.dataset.stopIndex,
+    );
+    await page.keyboard.press("ArrowDown");
+    const focusedAfter = await page.evaluate(
+      () => (document.activeElement as HTMLElement)?.dataset.stopIndex,
+    );
+    expect(focusedBefore).toBe("1");
+    expect(focusedAfter).toBe("2");
+
+    // R2-3 continued: Press A while hidden stop 0 is cropped away -> must never
+    // send u-left in any decision payload.
+    await page.locator("#paper").focus();
+    await page.keyboard.press("a");
+    await page.waitForTimeout(200);
+    expect(decisionPayloads.some((p) => p.changes.includes("u-left"))).toBe(false);
+
+    // R2-6: Capture right-column bookmark while cropped at a y below left-only
+    // change 0 (so left and right columns have unequal scroll offsets once
+    // uncropped), clear crop, jump back, and verify it lands on the right
+    // column (not left column) and retains x>=300.
+    await page.locator("#paper").evaluate((el) => {
+      el.scrollTop = Math.round(el.scrollHeight * 0.45);
+    });
+    await page.waitForTimeout(150);
+    const captured = await page.evaluate(() => {
+      const st = (window as unknown as { lastReaderState?: { capture?: () => { page: number; left: number; top: number } | null } }).lastReaderState;
+      return st?.capture?.() ?? null;
+    });
+    expect(captured).not.toBeNull();
+    expect(captured!.left).toBeGreaterThanOrEqual(300);
+
+    await page.evaluate(() => {
+      window.dispatchEvent(
+        new CustomEvent("papilot:review:pdf-reader-command", {
+          detail: { type: "crop", crop: [0, 0, 1, 1] },
+        }),
+      );
+    });
+    await expect(page.locator('.paper-column[data-column="0"]')).toBeVisible();
+    await expect(page.locator('.paper-column[data-column="1"]')).toBeVisible();
+
+    // Jump to the captured right-column bookmark and verify it lands on the
+    // right column's scroll position and retains the right column on capture.
+    await page.evaluate((pos) => {
+      window.dispatchEvent(
+        new CustomEvent("papilot:review:pdf-reader-command", {
+          detail: { type: "jump", page: pos.page, left: pos.left, top: pos.top },
+        }),
+      );
+    }, captured!);
+    await expect
+      .poll(async () =>
+        page.evaluate(() => {
+          const st = (window as unknown as { lastReaderState?: { capture?: () => { page: number; left: number; top: number } | null } }).lastReaderState;
+          return st?.capture?.()?.left ?? -1;
+        }),
+      )
+      .toBeGreaterThanOrEqual(300);
+    // Compare actual scrollTop against the right-column band's position vs left column.
+    const jumpCheck = await page.evaluate((pos) => {
+      const root = document.getElementById("paper")!;
+      const pageEl = document.querySelector<HTMLElement>(".paper-page")!;
+      const height = Number(pageEl.dataset.pdfHeight);
+      const fromTop = height - pos.top;
+      const topOf = (el: HTMLElement) =>
+        root.scrollTop + el.getBoundingClientRect().top - root.getBoundingClientRect().top;
+      const expectedFor = (colIdx: number) => {
+        const bands = [...pageEl.querySelectorAll<HTMLElement>(`.paper-column[data-column="${colIdx}"] [data-pdf-top]`)];
+        const band = bands.find((b) => Number(b.dataset.pdfBottom) >= fromTop) ?? bands.at(-1)!;
+        const start = Number(band.dataset.pdfTop), end = Number(band.dataset.pdfBottom);
+        return topOf(band) + Math.max(0, Math.min(1, (fromTop - start) / Math.max(1, end - start))) * band.offsetHeight;
+      };
+      return {
+        actual: root.scrollTop,
+        leftExpected: expectedFor(0),
+        rightExpected: expectedFor(1),
+      };
+    }, captured!);
+    expect(Math.abs(jumpCheck.actual - jumpCheck.rightExpected)).toBeLessThan(4);
+    expect(Math.abs(jumpCheck.leftExpected - jumpCheck.rightExpected)).toBeGreaterThan(15);
   } finally {
     fs.rmSync(folder, { recursive: true, force: true });
   }
