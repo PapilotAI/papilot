@@ -900,8 +900,8 @@ test("manual horizontal panning at high zoom switches selection to the visible c
   const folder = fs.mkdtempSync(
     path.join(os.tmpdir(), "review-paper-horiz-pan-"),
   );
-  let oldContent = "",
-    content = "";
+  let oldContent = "BT /F1 12 Tf 120 775 Td (SPANNING TWO COLUMN PAPER TITLE ACROSS BOTH COLUMNS) Tj ET\n",
+    content = "BT /F1 12 Tf 120 775 Td (SPANNING TWO COLUMN PAPER TITLE ACROSS BOTH COLUMNS) Tj ET\n";
   for (const [side, x] of [
     ["LEFT", 35],
     ["RIGHT", 335],
@@ -1540,8 +1540,11 @@ test("manual horizontal panning at high zoom switches selection to the visible c
       )
       .toBeGreaterThanOrEqual(280);
 
-    // Clicking the right column without scrolling must immediately refresh the
-    // handoff spot so switching to Side by side preserves the right column.
+    // Clicking the right column beneath a visible spanning title without
+    // scrolling must immediately refresh the handoff spot so switching to Side
+    // by side preserves the right column.
+    expect(pageColumns?.[0]?.spanning.length ?? 0).toBeGreaterThan(0);
+    await expect(page.locator('.paper-page[data-page="0"] > [data-pdf-top]')).toHaveCount(1);
     await page.evaluate(() => {
       window.dispatchEvent(
         new CustomEvent("papilot:review:pdf-reader-command", {
@@ -1550,7 +1553,7 @@ test("manual horizontal panning at high zoom switches selection to the visible c
       );
       window.dispatchEvent(
         new CustomEvent("papilot:review:pdf-reader-command", {
-          detail: { type: "jump", page: 1, left: 0, top: 760 },
+          detail: { type: "jump", page: 1, left: 0, top: 795 },
         }),
       );
     });
@@ -1558,10 +1561,15 @@ test("manual horizontal panning at high zoom switches selection to the visible c
       .poll(() =>
         page.evaluate(() => {
           const st = (window as unknown as { lastReaderState?: { capture?: () => { page: number; left: number; top: number } | null } }).lastReaderState;
-          return st?.capture?.()?.left ?? -1;
+          const title = document.querySelector<HTMLElement>('.paper-page[data-page="0"] > [data-pdf-top]')?.getBoundingClientRect();
+          const root = document.getElementById("paper")!.getBoundingClientRect();
+          return {
+            left: st?.capture?.()?.left ?? -1,
+            titleVisible: Boolean(title && title.bottom > root.top + 1 && title.top < root.bottom),
+          };
         }),
       )
-      .toBeLessThan(10);
+      .toEqual({ left: 0, titleVisible: true });
     await page.locator('.paper-page[data-page="0"] .paper-column[data-column="1"]').first().click({ position: { x: 20, y: 20 } });
     await sideToggle.click();
     await expect(page.locator(".compare-row")).toHaveCount(2);

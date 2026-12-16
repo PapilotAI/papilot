@@ -303,10 +303,13 @@ export function FullPaper({
     let needsPlan = false;
     const parts: string[] = [];
     for (const split of splits) {
-      const leftOk = Math.min(split, visRight) - Math.max(0, visLeft) >= minColumnHostWidth(split),
-        rightOk = Math.min(loaded.width, visRight) - Math.max(split, visLeft) >= minColumnHostWidth(loaded.width - split);
+      const leftSpan = Math.min(split, visRight) - Math.max(0, visLeft),
+        rightSpan = Math.min(loaded.width, visRight) - Math.max(split, visLeft),
+        leftOk = leftSpan >= minColumnHostWidth(split),
+        rightOk = rightSpan >= minColumnHostWidth(loaded.width - split),
+        narrowVis = !leftOk && !rightOk ? `${leftSpan > 0.5 ? 1 : 0}${rightSpan > 0.5 ? 1 : 0}` : "";
       if (!leftOk || !rightOk) needsPlan = true;
-      parts.push(`${leftOk ? 1 : 0}${rightOk ? 1 : 0}`);
+      parts.push(`${leftOk ? 1 : 0}${rightOk ? 1 : 0}${narrowVis}`);
     }
     for (const change of changes) {
       const after = change.block.after;

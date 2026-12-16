@@ -380,6 +380,13 @@ export function paperPlan({
       colRight = column === 0 ? split : width;
     return Math.min(colRight, visibleX[1]) - Math.max(colLeft, visibleX[0]) >= minColumnHostWidth(colRight - colLeft);
   };
+  const isColumnVisible = (column: -1 | 0 | 1, page: number) => {
+    if (!visibleX || column < 0) return true;
+    const split = splitOf(page),
+      colLeft = column === 0 ? 0 : split,
+      colRight = column === 0 ? split : width;
+    return Math.min(colRight, visibleX[1]) - Math.max(colLeft, visibleX[0]) > 0.5;
+  };
   const isSpotHostable = (
     spot: { page: number; strip: Strip; left: number; right: number; column: -1 | 0 | 1 },
     effectiveCol: -1 | 0 | 1 = spot.column,
@@ -387,6 +394,16 @@ export function paperPlan({
     if (!visibleX || effectiveCol < 0) return true;
     return (
       isColumnHostable(effectiveCol, spot.page) &&
+      stripReadableInCrop(spot.strip, visibleX[0], visibleX[1])
+    );
+  };
+  const isSpotVisible = (
+    spot: { page: number; strip: Strip; left: number; right: number; column: -1 | 0 | 1 },
+    effectiveCol: -1 | 0 | 1 = spot.column,
+  ) => {
+    if (!visibleX || effectiveCol < 0) return true;
+    return (
+      isColumnVisible(effectiveCol, spot.page) &&
       stripReadableInCrop(spot.strip, visibleX[0], visibleX[1])
     );
   };
@@ -415,6 +432,16 @@ export function paperPlan({
                     ? stripColumn(left, right, split)
                     : -1;
               return isColumnHostable(col, page) && stripReadableInCrop(strip, visibleX[0], visibleX[1]);
+            }) ??
+            resolvableBefore.find(({ strip, page }) => {
+              const split = splitOf(page),
+                left = strip.left ?? 0,
+                right = left + strip.width,
+                col =
+                  hasTwoColumns(page) && fitsColumn(change, page)
+                    ? stripColumn(left, right, split)
+                    : -1;
+              return isColumnVisible(col, page) && stripReadableInCrop(strip, visibleX[0], visibleX[1]);
             })
           : undefined) ?? resolvableBefore[0];
       if (chosenBefore) {
@@ -494,19 +521,18 @@ export function paperPlan({
     // change, rehome the single actionable card onto its first visible spot so
     // the visible continuation neither vanishes nor leaves a blank hole.
     let hostIndex = 0;
-    const defaultHostCol =
-      planned[0].column >= 0 && !fitsColumn(change, planned[0].page)
-        ? -1
-        : planned[0].column;
-    if (visibleX && !isSpotHostable(planned[0], defaultHostCol)) {
-      const visibleSpot = planned.findIndex((p) => isSpotHostable(p));
-      if (visibleSpot >= 0) {
-        hostIndex = visibleSpot;
+    const effectiveCol = (spot: (typeof planned)[number]): -1 | 0 | 1 =>
+      spot.column >= 0 && !fitsColumn(change, spot.page) ? -1 : spot.column;
+    if (visibleX && !isSpotHostable(planned[0], effectiveCol(planned[0]))) {
+      const hostableSpot = planned.findIndex((p) => isSpotHostable(p, effectiveCol(p)));
+      if (hostableSpot >= 0) {
+        hostIndex = hostableSpot;
       } else {
-        // Every After spot is hidden by cropping; if a rendered Before strip
-        // sits in a hostable visible column (e.g. a rejected or pending
-        // cross-column edit), rehome the card onto that Before column while
-        // keeping every After spot's revised-region exclusion intact.
+        // Every After spot is outside a sufficiently wide host column. Prefer a
+        // hostable Before column first; if none exists under a narrow crop, fall
+        // back to a readable After continuation or Before strip in a visible
+        // column (>0.5pt) so rejected/partial cards never disappear while pending
+        // suppression in narrow columns remains enforced in FullPaper.
         const beforeStrips = !change.block.identical && !change.block.reflow ? change.block.before : [];
         const beforeCandidates = beforeStrips.map((strip) => {
           const resolved = strip.top === undefined ? -1 : find(strip);
@@ -515,23 +541,28 @@ export function paperPlan({
             left = strip.left ?? 0,
             right = left + strip.width,
             col = hasTwoColumns(page) && fitsColumn(change, page) ? stripColumn(left, right, split) : -1;
-          const colLeft = col === 0 ? 0 : col === 1 ? split : 0,
-            colRight = col === 0 ? split : col === 1 ? width : width,
-            colVisible = Math.min(colRight, visibleX[1]) - Math.max(colLeft, visibleX[0]) > 0.5;
-          return { strip, page, col, colVisible };
+          return { strip, page, col };
         });
-        const visibleBefore =
-          beforeCandidates.find(
-            ({ strip, page, col }) =>
-              isColumnHostable(col, page) && stripReadableInCrop(strip, visibleX[0], visibleX[1]),
-          ) ??
-          beforeCandidates.find(
-            ({ strip, colVisible }) =>
-              colVisible && stripReadableInCrop(strip, visibleX[0], visibleX[1]),
-          );
-        if (visibleBefore) {
+        const hostableBefore = beforeCandidates.find(
+          ({ strip, page, col }) =>
+            isColumnHostable(col, page) && stripReadableInCrop(strip, visibleX[0], visibleX[1]),
+        );
+        const visibleSpot = hostableBefore
+          ? -1
+          : planned.findIndex((p) => isSpotVisible(p, effectiveCol(p)));
+        const chosenBeforeFallback =
+          hostableBefore ??
+          (visibleSpot >= 0
+            ? undefined
+            : beforeCandidates.find(
+                ({ strip, page, col }) =>
+                  isColumnVisible(col, page) && stripReadableInCrop(strip, visibleX[0], visibleX[1]),
+              ));
+        if (visibleSpot >= 0) {
+          hostIndex = visibleSpot;
+        } else if (chosenBeforeFallback) {
           hostIndex = -1;
-          const { strip: firstBefore, page: beforePage, col: beforeCol } = visibleBefore;
+          const { strip: firstBefore, page: beforePage, col: beforeCol } = chosenBeforeFallback;
           const y = firstBefore.top !== undefined && firstBefore.top < height / 2 ? 0 : height;
           const anchor: Footprint = {
             page: beforePage,

@@ -509,6 +509,47 @@ it("rehomes a multi-column change onto its visible continuation when cropping hi
       expect(cpBand.columns[1].cuts.some((c) => c.replaced && c.regions?.some((r) => r.stop === 0))).toBe(true);
     }
   }
+  // Under a narrow right-column crop ([330, 390], < 72pt host minimum), both a
+  // cross-column deletion and a cross-column partial-rejection continuation
+  // rehome into the visible right column instead of staying trapped in the
+  // hidden left column.
+  const narrowDel = change(
+    0,
+    [],
+    [strip([35, 600, 290, 640]), strip([310, 80, 560, 120])],
+  );
+  const narrowDelPlan = plan(
+    [narrowDel],
+    1,
+    ["1"],
+    [{ page: 1, label: "1", split: 300, spanning: [] }],
+    [330, 390],
+  );
+  const ndBand = narrowDelPlan.pages[0][0];
+  expect(ndBand.kind).toBe("columns");
+  if (ndBand.kind === "columns") {
+    expect(ndBand.columns[0].cuts.flatMap((c) => c.shown)).toEqual([]);
+    expect(ndBand.columns[1].cuts.flatMap((c) => c.shown.map((s) => s.index))).toEqual([0]);
+  }
+  const narrowPartial = change(
+    0,
+    [strip([35, 600, 290, 640]), strip([310, 80, 560, 120])],
+    [strip([35, 600, 290, 640])],
+  );
+  const narrowPartialPlan = plan(
+    [narrowPartial],
+    1,
+    ["1"],
+    [{ page: 1, label: "1", split: 300, spanning: [] }],
+    [330, 390],
+  );
+  const npBand = narrowPartialPlan.pages[0][0];
+  expect(npBand.kind).toBe("columns");
+  if (npBand.kind === "columns") {
+    expect(npBand.columns[0].cuts.flatMap((c) => c.shown)).toEqual([]);
+    expect(npBand.columns[1].cuts.flatMap((c) => c.shown.map((s) => s.index))).toEqual([0]);
+    expect(npBand.columns[1].cuts.some((c) => c.replaced && c.regions?.some((r) => r.stop === 0))).toBe(true);
+  }
 });
 
 it("shows a multi-page change once and preserves source-only change placement", () => {
