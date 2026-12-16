@@ -531,14 +531,15 @@ jobs:
 
   vscode:
     name: VS Code extension (${{ matrix.target }})
-    needs: [changes]
-    if: ${{ !cancelled() && (needs.changes.result == 'success' || needs.changes.result == 'skipped') }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
-        include: ${{ fromJSON((github.event_name != 'pull_request' || needs.changes.outputs.vscode_arm64 == 'true') && '[{"target":"linux-x64","runner":"ubuntu-latest"},{"target":"darwin-arm64","runner":"macos-26"},{"target":"darwin-x64","runner":"macos-15-intel"}]' || '[{"target":"linux-x64","runner":"ubuntu-latest"},{"target":"darwin-x64","runner":"macos-15-intel"}]') }}
+        # GitHub's hosted macOS arm64 pool frequently cancels jobs during
+        # capacity crunches; PRs and main verify macOS on macos-15-intel, while
+        # Release (workflow_call) and manual dispatches also cover darwin-arm64.
+        include: ${{ fromJSON((github.event_name == 'workflow_call' || github.event_name == 'workflow_dispatch') && '[{"target":"linux-x64","runner":"ubuntu-latest"},{"target":"darwin-arm64","runner":"macos-26"},{"target":"darwin-x64","runner":"macos-15-intel"}]' || '[{"target":"linux-x64","runner":"ubuntu-latest"},{"target":"darwin-x64","runner":"macos-15-intel"}]') }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
@@ -666,8 +667,6 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       desktop: ${{ steps.scope.outputs.desktop }}
-      desktop_mac_arm64: ${{ steps.scope.outputs.desktop_mac_arm64 }}
-      vscode_arm64: ${{ steps.scope.outputs.vscode_arm64 }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -686,28 +685,8 @@ jobs:
           scope=$(bash scripts/desktop-scope.sh "$base")
           # Main gets the quick check; the nightly Desktop Dev build makes its installers.
           if [ "$GITHUB_EVENT_NAME" = push ] && [ "$scope" = installers ]; then scope=quick; fi
-          desktop_mac_arm64=false
-          vscode_arm64=false
-          if [ "$GITHUB_EVENT_NAME" != pull_request ]; then
-            desktop_mac_arm64=true
-            vscode_arm64=true
-          else
-            if [ "$scope" = installers ]; then desktop_mac_arm64=true; fi
-            while IFS= read -r file; do
-              case "$file" in
-                desktop/* | bin/* | scripts/desktop* | scripts/check-desktop* | scripts/check-environment-setup.mjs | package.json | package-lock.json | .github/workflows/desktop.yml | .github/workflows/ci.yml)
-                  desktop_mac_arm64=true ;;
-              esac
-              case "$file" in
-                vscode/* | bin/* | package.json | package-lock.json | engine/package-lock.json | .github/workflows/ci.yml)
-                  vscode_arm64=true ;;
-              esac
-            done < <(git diff --name-only --no-renames "$base" HEAD)
-          fi
-          echo "Desktop check: $scope (mac-arm64: $desktop_mac_arm64); VS Code darwin-arm64: $vscode_arm64"
+          echo "Desktop check: $scope"
           echo "desktop=$scope" >> "$GITHUB_OUTPUT"
-          echo "desktop_mac_arm64=$desktop_mac_arm64" >> "$GITHUB_OUTPUT"
-          echo "vscode_arm64=$vscode_arm64" >> "$GITHUB_OUTPUT"
 
   desktop:
     needs: changes
@@ -715,7 +694,9 @@ jobs:
     uses: ./.github/workflows/desktop.yml
     with:
       quick: ${{ needs.changes.outputs.desktop == 'quick' }}
-      mac_arm64: ${{ needs.changes.outputs.desktop_mac_arm64 == 'true' }}
+      # Keep macOS checks on macos-15-intel for PR and main CI; Desktop Dev,
+      # Release and manual runs verify Apple silicon on macos-26.
+      mac_arm64: false
 
   dependency-review:
     name: Dependency review
