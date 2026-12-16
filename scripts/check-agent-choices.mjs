@@ -34,8 +34,8 @@ try {
           { id: '["gateway-b","my-model"]', name: '["gateway-b","my-model"]', source: 'Gateway B', isDefault: false, efforts: [], defaultEffort: null },
           { id: '["gateway","no-src-model"]', name: '["gateway","no-src-model"]', isDefault: false, efforts: [], defaultEffort: null },
           { id: '["gateway-b","no-src-model"]', name: '["gateway-b","no-src-model"]', isDefault: false, efforts: [], defaultEffort: null },
-          { id: '["gateway","model-latest"]', name: 'Model', source: 'Gateway', isDefault: false, efforts: [], defaultEffort: null },
-          { id: '["gateway","model-2026"]', name: 'Model', source: 'Gateway', isDefault: false, efforts: [], defaultEffort: null },
+          { id: '["gateway","model-latest"]', name: 'Long Shared Model Display Name Edition', source: 'Gateway', isDefault: false, efforts: [], defaultEffort: null },
+          { id: '["gateway","model-2026"]', name: 'Long Shared Model Display Name Edition', source: 'Gateway', isDefault: false, efforts: [], defaultEffort: null },
         ]),
         account: 'Local DeepSeek configuration',
       },
@@ -98,8 +98,8 @@ try {
       await expect(option('my-model · Gateway · DeepSeek')).toHaveCount(1);
       await expect(option('no-src-model · gateway · DeepSeek')).toHaveCount(1);
       await expect(option('no-src-model · gateway-b · DeepSeek')).toHaveCount(1);
-      await expect(option('Model · model-latest · Gateway · DeepSeek')).toHaveCount(1);
-      await expect(option('Model · model-2026 · Gateway · DeepSeek')).toHaveCount(1);
+      await expect(option('Long Shared Model Display Name Edition · model-latest · Gateway · DeepSeek')).toHaveCount(1);
+      await expect(option('Long Shared Model Display Name Edition · model-2026 · Gateway · DeepSeek')).toHaveCount(1);
       await option('my-model · Gateway · DeepSeek').click();
       await expect(picker).toContainText('my-model');
       assert.equal(await page.evaluate(() => localStorage.getItem('papilot:model:deepseek')), '["gateway","my-model"]');
@@ -157,14 +157,16 @@ try {
       await expect(models.locator('.runtime-model-star.is-favorite')).toHaveCount(2);
       const nameBox = await models.locator('.runtime-model-toggle>span:first-child').first().boundingBox();
       assert.ok(nameBox && nameBox.width >= 90, `mobile model name must remain readable, got ${nameBox?.width}px`);
-      // Non-colliding slugs stay hidden on mobile, while slugs needed to disambiguate same-provider rows stay visible.
+      // Non-colliding slugs stay hidden on mobile, while slugs needed to disambiguate same-provider rows stay readable even with long shared names.
       await expect(models.locator('.runtime-model-toggle').nth(0).locator('.runtime-model-slug')).toBeHidden();
       const mobileLatest = models.locator('.runtime-model-toggle').nth(6);
       const mobile2026 = models.locator('.runtime-model-toggle').nth(7);
-      await expect(mobileLatest.locator('.runtime-model-slug')).toBeVisible();
-      await expect(mobile2026.locator('.runtime-model-slug')).toBeVisible();
-      assert.match(await mobileLatest.innerText(), /Model[\s\S]*model-latest[\s\S]*Gateway/);
-      assert.match(await mobile2026.innerText(), /Model[\s\S]*model-2026[\s\S]*Gateway/);
+      const latestSlugBox = await mobileLatest.locator('.runtime-model-slug').boundingBox();
+      const slug2026Box = await mobile2026.locator('.runtime-model-slug').boundingBox();
+      assert.ok(latestSlugBox && latestSlugBox.width >= 100 && latestSlugBox.height >= 10, `required mobile slug must stay readable, got ${JSON.stringify(latestSlugBox)}`);
+      assert.ok(slug2026Box && slug2026Box.width >= 100 && slug2026Box.height >= 10, `required mobile slug must stay readable, got ${JSON.stringify(slug2026Box)}`);
+      assert.match(await mobileLatest.innerText(), /Long Shared Model Display Name Edition[\s\S]*model-latest[\s\S]*Gateway/);
+      assert.match(await mobile2026.innerText(), /Long Shared Model Display Name Edition[\s\S]*model-2026[\s\S]*Gateway/);
       assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth), false);
       await page.locator('.runtime-agent-detail').screenshot({ path: `test-results/agent-choices-deepseek-${width}-${dark ? 'dark' : 'light'}.png`, animations: 'disabled' });
     }
@@ -269,13 +271,15 @@ try {
       await expect(dsSixth.locator('.runtime-model-meta')).toHaveText('gateway-b');
       await expect(dsSixth).toHaveAttribute('title', 'no-src-model · gateway-b');
       await expect(dsSixth).toHaveAttribute('aria-label', 'no-src-model · gateway-b');
-      // Same display name + same provider keeps distinguishing slugs visible even on narrow mobile widths.
-      await expect(dsSeventh.locator('.runtime-model-slug')).toBeVisible();
+      // Same display name + same provider keeps distinguishing slugs readable even with long shared display names.
+      const desktopLatestBox = await dsSeventh.locator('.runtime-model-slug').boundingBox();
+      const desktop2026Box = await dsEighth.locator('.runtime-model-slug').boundingBox();
+      assert.ok(desktopLatestBox && desktopLatestBox.width >= 100 && desktopLatestBox.height >= 10, `required desktop slug must stay readable, got ${JSON.stringify(desktopLatestBox)}`);
+      assert.ok(desktop2026Box && desktop2026Box.width >= 100 && desktop2026Box.height >= 10, `required desktop slug must stay readable, got ${JSON.stringify(desktop2026Box)}`);
       await expect(dsSeventh.locator('.runtime-model-slug')).toHaveText('model-latest');
-      await expect(dsEighth.locator('.runtime-model-slug')).toBeVisible();
       await expect(dsEighth.locator('.runtime-model-slug')).toHaveText('model-2026');
-      assert.match(await dsSeventh.innerText(), /Model[\s\S]*model-latest[\s\S]*Gateway/);
-      assert.match(await dsEighth.innerText(), /Model[\s\S]*model-2026[\s\S]*Gateway/);
+      assert.match(await dsSeventh.innerText(), /Long Shared Model Display Name Edition[\s\S]*model-latest[\s\S]*Gateway/);
+      assert.match(await dsEighth.innerText(), /Long Shared Model Display Name Edition[\s\S]*model-2026[\s\S]*Gateway/);
       await page.locator('.runtime-agent-detail').screenshot({ path: `test-results/agent-choices-deepseek-${width}.png`, animations: 'disabled' });
       await dsThird.click();
       assert.deepEqual(changes.at(-1), { agent: 'deepseek', hiddenModels: ['["gateway","my-model"]'] });
