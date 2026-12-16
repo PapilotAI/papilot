@@ -208,6 +208,7 @@
   "Invalid file path in upload.": "업로드의 파일 경로가 유효하지 않습니다.",
   "Invalid file path.": "잘못된 파일 경로입니다.",
   "Invalid kind of mark.": "유효하지 않은 표시 유형입니다.",
+  "Invalid library lookup request.": "잘못된 라이브러리 조회 요청입니다.",
   "Invalid line range.": "유효하지 않은 줄 범위입니다.",
   "Invalid link.": "유효하지 않은 링크입니다.",
   "Invalid local server port.": "유효하지 않은 로컬 서버 포트입니다.",

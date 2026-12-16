@@ -25,6 +25,7 @@ interface RateLimitPayload {
     daily_budget_usd?: unknown;
     daily_used_usd?: unknown;
     daily_remaining_usd?: unknown;
+    prepaid_balance_usd?: unknown;
     prepaid_remaining_usd?: unknown;
     resets_at?: unknown;
   };
@@ -55,7 +56,7 @@ export function parseOpenAlexRateLimit(body: unknown): { valid: boolean; budget:
     return { valid: false, budget: null };
   }
   const dailyUsedUsd = finite(limit?.daily_used_usd) ?? Math.max(0, dailyBudgetUsd - dailyRemainingUsd);
-  const prepaidRemainingUsd = finite(limit?.prepaid_remaining_usd) ?? 0;
+  const prepaidRemainingUsd = finite(limit?.prepaid_balance_usd) ?? finite(limit?.prepaid_remaining_usd) ?? 0;
   const resetsAt = typeof limit?.resets_at === 'string' && limit.resets_at ? limit.resets_at : null;
   return { valid: true, budget: { dailyBudgetUsd, dailyUsedUsd, dailyRemainingUsd, prepaidRemainingUsd, resetsAt } };
 }

@@ -474,7 +474,11 @@
 /* Library sources: modern rounded integration cards with progressive disclosure. */
 .settings-page.library-settings{gap:14px;padding-top:16px}
 .library-source-card{border:1px solid var(--line);border-radius:12px;background:var(--bg);overflow:hidden;transition:border-color .15s}
-.library-source-card.is-paused .library-source-rows{opacity:.52;transition:opacity .15s}
+.library-source-card.is-paused{border-style:dashed}
+.library-source-card.is-paused .library-source-badge.is-zotero{background:var(--bg-muted);--brand-color:var(--text-2);color:var(--text-2)}
+.library-source-card.is-paused .library-metrics>div.is-primary{background:var(--bg-subtle)}
+.library-source-card.is-paused .library-metrics>div.is-primary dt{color:var(--text-2)}
+.library-source-card.is-paused .library-metrics>div.is-primary dd{color:var(--text)}
 .library-source-head{display:flex;align-items:flex-start;gap:12px;padding:14px 16px}
 .library-source-badge{display:grid;place-items:center;flex:none;width:36px;height:36px;border-radius:10px;background:var(--bg-muted);color:var(--text-2)}
 .library-source-badge.is-openalex{background:var(--accent-soft);color:var(--accent)}

@@ -31,8 +31,8 @@ export function ZoteroSettings({ api, hosted = false }: { api: ZoteroApi; hosted
   const [zoteroDrawer, setZoteroDrawer] = useState(false);
   const [key, setKey] = useState(''), [busy, setBusy] = useState(false), [error, setError] = useState('');
   const keyInput = useRef<HTMLInputElement>(null), openalexInput = useRef<HTMLInputElement>(null);
-  const zoteroTitle = useId(), accountTitle = useId(), keyId = useId(), keyHelp = useId(), keyError = useId(), placeId = useId(), placeHelp = useId();
-  const openalexTitle = useId(), openalexKeyId = useId(), openalexKeyHelp = useId(), openalexKeyError = useId();
+  const zoteroTitle = useId(), accountTitle = useId(), keyId = useId(), keyHelp = useId(), keyError = useId(), placeId = useId(), placeHelp = useId(), zoteroDrawerId = useId();
+  const openalexTitle = useId(), openalexKeyId = useId(), openalexKeyHelp = useId(), openalexKeyError = useId(), openalexDrawerId = useId();
   // OpenAlex API key and daily usage budget.
   const [openalex, setOpenalex] = useState<OpenAlexStatus | null>(null), [openalexFailed, setOpenalexFailed] = useState(false), [openalexAttempt, setOpenalexAttempt] = useState(0);
   const [openalexDrawer, setOpenalexDrawer] = useState(false);
@@ -140,12 +140,12 @@ export function ZoteroSettings({ api, hosted = false }: { api: ZoteroApi; hosted
           <p>{t('Raises lookup limits and downloads OpenAlex cached open-access PDFs when publishers block direct access.')}</p>
         </div>
         <div className="library-source-actions">
-          {openalex?.configured ? <>
-            <button type="button" className="icon-button" aria-label={t('Refresh OpenAlex budget')} title={t('Refresh')} disabled={openalexBusy} onClick={() => setOpenalexAttempt(value => value + 1)}><Icon name="refresh" size={15}/></button>
-            <button type="button" className="button ghost compact library-source-danger" disabled={openalexBusy} onClick={() => void changeOpenAlex(api.openalexDisconnect)}>{t('Remove key')}</button>
-          </> : openalex && (openalexDrawer
-            ? <button type="button" className="button ghost compact" disabled={openalexBusy} onClick={() => { setOpenalexDrawer(false); setOpenalexError(''); }}>{t('Cancel')}</button>
-            : <button type="button" className="button secondary compact" aria-expanded={false} onClick={() => { setOpenalexError(''); setOpenalexDrawer(true); }}>{t('Add key')}</button>)}
+          {(openalex?.configured || openalexFailed) && <button type="button" className="icon-button" aria-label={t('Refresh OpenAlex budget')} title={t('Refresh')} disabled={openalexBusy} onClick={() => setOpenalexAttempt(value => value + 1)}><Icon name="refresh" size={15}/></button>}
+          {openalex?.configured ? <button type="button" className="button ghost compact library-source-danger" disabled={openalexBusy} onClick={() => void changeOpenAlex(api.openalexDisconnect)}>{t('Remove key')}</button>
+            : openalex && <button type="button" className={openalexDrawer ? 'button ghost compact' : 'button secondary compact'} aria-expanded={openalexDrawer} aria-controls={openalexDrawerId} disabled={openalexBusy} onClick={() => {
+              if (openalexDrawer) { setOpenalexDrawer(false); setOpenalexKey(''); setOpenalexError(''); }
+              else { setOpenalexError(''); setOpenalexDrawer(true); }
+            }}>{openalexDrawer ? t('Cancel') : t('Add key')}</button>}
         </div>
       </header>
 
@@ -167,7 +167,7 @@ export function ZoteroSettings({ api, hosted = false }: { api: ZoteroApi; hosted
       {openalex?.configured && openalex.problem && <p role="alert" className="library-source-banner is-warn"><Icon name="alert" size={14}/><span>{openalex.problem === 'revoked' ? t('OpenAlex no longer accepts this key. Remove it, then add a new key.') : t('Could not reach openalex.org. Try again.')}</span></p>}
       {openalex?.configured && openalexError && <p role="alert" className="library-source-banner is-warn"><Icon name="alert" size={14}/><span>{openalexError}</span></p>}
 
-      {openalex && !openalex.configured && openalexDrawer && <div className="library-source-drawer">
+      {openalex && !openalex.configured && openalexDrawer && <div id={openalexDrawerId} className="library-source-drawer">
         <form className="zotero-key" aria-labelledby={openalexTitle} noValidate onSubmit={connectOpenAlex}>
           <label htmlFor={openalexKeyId}>{t('OpenAlex API key')}</label>
           <div className="zotero-key-row">
@@ -265,16 +265,17 @@ export function ZoteroSettings({ api, hosted = false }: { api: ZoteroApi; hosted
               {hosted && <button type="button" className="icon-button" aria-label={t('Refresh')} title={t('Refresh')} disabled={!status && !failed} onClick={() => setAttempt(value => value + 1)}><Icon name="refresh" size={15}/></button>}
               {status && (account
                 ? <button type="button" className="button ghost compact library-source-danger" disabled={busy} onClick={() => void change(api.disconnect)}>{t('Disconnect')}</button>
-                : zoteroDrawer
-                  ? <button type="button" className="button ghost compact" disabled={busy} onClick={() => { setZoteroDrawer(false); setError(''); }}>{t('Cancel')}</button>
-                  : <button type="button" className="button secondary compact" aria-expanded={false} onClick={() => { setError(''); setZoteroDrawer(true); }}>{t('Connect account')}</button>)}
+                : <button type="button" className={zoteroDrawer ? 'button ghost compact' : 'button secondary compact'} aria-expanded={zoteroDrawer} aria-controls={zoteroDrawerId} disabled={busy} onClick={() => {
+                  if (zoteroDrawer) { setZoteroDrawer(false); setKey(''); setError(''); }
+                  else { setError(''); setZoteroDrawer(true); }
+                }}>{zoteroDrawer ? t('Cancel') : t('Connect account')}</button>)}
             </div>
           </div>
 
           {account?.problem && !account.syncing && <p role="alert" className="library-source-banner is-warn"><Icon name="alert" size={14}/><span>{account.problem === 'revoked' ? t('Zotero no longer accepts this key. Disconnect, then connect with a new key.') : t('Could not reach zotero.org. Papilot tries again the next time the library opens.')}</span></p>}
           {account && error && <p role="alert" className="library-source-banner is-warn"><Icon name="alert" size={14}/><span>{error}</span></p>}
 
-          {status && !account && zoteroDrawer && <div className="library-source-drawer">
+          {status && !account && zoteroDrawer && <div id={zoteroDrawerId} className="library-source-drawer">
             <form className="zotero-key" aria-labelledby={accountTitle} noValidate onSubmit={connect}>
               <label htmlFor={keyId}>{t('Zotero API key')}</label>
               <div className="zotero-key-row">

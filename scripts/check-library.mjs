@@ -307,10 +307,19 @@ try {
   await page.locator('[data-settings-page="library"]').click();
   await page.locator('.settings-content-library .library-metrics').first().waitFor();
   await page.screenshot({ path: 'test-results/library-zotero-settings.png', animations: 'disabled' });
-  // Clicking Add key opens the inline OpenAlex drawer; refused keys keep focus and valid keys show the budget bar without exposing the key.
-  await page.getByRole('button', { name: 'Add key', exact: true }).click();
+  // Clicking Add key opens the inline OpenAlex drawer with aria-expanded=true; canceling clears typed input; refused keys keep focus and valid keys show the budget bar without exposing the key.
+  const addKeyButton = page.getByRole('button', { name: 'Add key', exact: true });
+  assert.equal(await addKeyButton.getAttribute('aria-expanded'), 'false');
+  await addKeyButton.click();
   const oaField = page.getByLabel('OpenAlex API key', { exact: true });
   await oaField.waitFor();
+  await oaField.fill('TEMP_SECRET');
+  const oaCard = page.locator('.settings-content-library .library-source-card', { has: page.getByRole('heading', { name: 'OpenAlex' }) });
+  const oaCancel = oaCard.getByRole('button', { name: 'Cancel', exact: true });
+  assert.equal(await oaCancel.getAttribute('aria-expanded'), 'true');
+  await oaCancel.click();
+  await page.getByRole('button', { name: 'Add key', exact: true }).click();
+  assert.equal(await oaField.inputValue(), '', 'canceling clears unsaved API key input');
   await page.getByRole('button', { name: 'Save key', exact: true }).click();
   await page.getByText('Paste the API key you created on openalex.org.', { exact: true }).first().waitFor();
   assert.equal(await oaField.getAttribute('aria-invalid'), 'true');
@@ -320,7 +329,6 @@ try {
   assert.ok(await oaField.evaluate(input => input === document.activeElement), 'A refused OpenAlex key keeps focus in its field');
   await oaField.fill('OPENALEXKEY123');
   await oaField.press('Enter');
-  const oaCard = page.locator('.settings-content-library .library-source-card', { has: page.getByRole('heading', { name: 'OpenAlex' }) });
   await oaCard.getByText('$0.75 of $1.00 left', { exact: true }).waitFor();
   await oaCard.locator('progress.library-budget-bar').waitFor();
   assert.deepEqual(openalexKeys, ['WRONG_OA', 'OPENALEXKEY123']);

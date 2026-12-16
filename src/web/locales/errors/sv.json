@@ -208,6 +208,7 @@
   "Invalid file path in upload.": "Ogiltig filsökväg i uppladdningen.",
   "Invalid file path.": "Ogiltig filsökväg.",
   "Invalid kind of mark.": "Ogiltig typ av markering.",
+  "Invalid library lookup request.": "Ogiltig sökförfrågan för biblioteket.",
   "Invalid line range.": "Ogiltigt radintervall.",
   "Invalid link.": "Ogiltig länk.",
   "Invalid local server port.": "Ogiltig lokal serverport.",

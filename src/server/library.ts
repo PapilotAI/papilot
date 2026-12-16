@@ -38,7 +38,7 @@ interface Miss { at: number; landing: string | null; failed?: boolean; removed?:
 interface Candidate { url: string; source: LibrarySource; trusted: boolean; page?: boolean; openalexContent?: boolean; displayUrl?: string }
 interface Location { pdf_url?: string | null; landing_page_url?: string | null; source?: { type?: string } | null }
 interface Work { id?: string | null; title?: string | null; publication_year?: number | null; doi?: string | null; open_access?: { is_oa?: boolean; oa_url?: string | null } | null; best_oa_location?: Location | null; locations?: Location[]; has_content?: { pdf?: boolean | null } | null }
-interface RequestAuth { origins: string[]; headers: Record<string, string> }
+interface RequestAuth { origins: string[]; headers: Record<string, string>; bucket: string }
 /** What a request gave: a value, nothing (an answer that this address has
  * none), or 'unavailable' when the source could not be reached. */
 type Outcome<T> = T | null | 'unavailable';
@@ -170,10 +170,12 @@ export class Library {
   private openalexBudget: OpenAlexBudget | null = null;
   private openalexProblem: OpenAlexProblem | null = null;
   private openalexGeneration = 0;
-  // Entries the author asked to look up online that are still waiting on an
-  // online bibliography check to discover their DOI or arXiv identifier.
-  private awaiting = new Map<string, boolean>();
-  // Hosts that asked Papilot to back off, until when.
+  // Active POST-initiated continuations (waiting on ReferenceChecker, Zotero
+  // first sync, or Zotero match fallback), keyed by project scope + entry fingerprint.
+  private continuations = new Set<string>();
+  private continuationTasks = new Set<Promise<void>>();
+  private syncTask: Promise<void> | null = null;
+  // Hosts (or host+credential buckets for 429s) that asked Papilot to back off.
   private backoff = new Map<string, number>();
   private stopped = false;
 
@@ -287,13 +289,24 @@ export class Library {
       finally { this.queued.delete(job.id); this.lanes[lane].active = null; }
     }
   }
-  /** Settle once every queued job has run, for tests and shutdown. */
-  async idle() { while (Object.values(this.lanes).some(lane => lane.active || lane.queue.length)) await delay(10); }
-  stop() { this.stopped = true; for (const lane of Object.values(this.lanes)) lane.queue = []; this.db.close(); }
+  /** Settle once every queued job and continuation has run, for tests and shutdown. */
+  async idle() {
+    while (Object.values(this.lanes).some(lane => lane.active || lane.queue.length) || this.continuationTasks.size) {
+      if (this.continuationTasks.size) await Promise.all([...this.continuationTasks]);
+      else await delay(10);
+    }
+  }
+  stop() { this.stopped = true; for (const lane of Object.values(this.lanes)) lane.queue = []; this.continuations.clear(); this.db.close(); }
 
-  /** Whether the host of an address asked Papilot to back off, for now. */
-  private backingOff(url: string) {
-    try { return (this.backoff.get(new URL(url).hostname) ?? 0) > this.now; } catch { return false; }
+  private backoffKey(host: string, origin: string, auth?: RequestAuth) {
+    return `${host}|${auth && auth.origins.includes(origin) ? auth.bucket : 'anon'}`;
+  }
+  /** Whether the host (for 5xx) or credential bucket (for 429) asked Papilot to back off. */
+  private backingOff(url: string, auth?: RequestAuth) {
+    try {
+      const { hostname: host, origin } = new URL(url);
+      return (this.backoff.get(host) ?? 0) > this.now || (this.backoff.get(this.backoffKey(host, origin, auth)) ?? 0) > this.now;
+    } catch { return false; }
   }
   private async pace(host: string) {
     const wait = (this.last.get(host) ?? 0) + (PACE[host] ?? 1000) - this.now;
@@ -316,7 +329,7 @@ export class Library {
       for (let hop = 0; hop <= REDIRECTS; hop++) {
         if (!publicUrl(url)) return null;
         const { hostname: host, origin } = new URL(url);
-        if (this.backingOff(url)) return 'unavailable';
+        if (this.backingOff(url, auth)) return 'unavailable';
         // A name that resolves to this computer or its network, such as
         // localtest.me, is no public address either.
         if (!net.isIP(host.replace(/^\[|\]$/g, ''))) {
@@ -331,7 +344,13 @@ export class Library {
         try { response = await (this.options.fetch ?? fetch)(url, { headers, redirect: 'manual', signal: controller.signal }); }
         catch { return 'unavailable'; }
         const backoff = Number(response.headers.get('backoff') ?? response.headers.get('retry-after'));
-        if (backoff > 0) this.backoff.set(host, this.now + backoff * 1000);
+        if (backoff > 0) {
+          // 429 limits are scoped to the credential bucket (so anonymous rate
+          // limits never block validating or using a newly added API key);
+          // 5xx or non-429 backoff applies to the host.
+          const key = response.status === 429 ? this.backoffKey(host, origin, auth) : host;
+          this.backoff.set(key, this.now + backoff * 1000);
+        }
         const location = response.status >= 300 && response.status < 400 ? response.headers.get('location') : null;
         if (location) { await response.body?.cancel().catch(() => {}); url = new URL(location, url).href; continue; }
         if (response.status === 429 || response.status >= 500) return 'unavailable';
@@ -348,10 +367,12 @@ export class Library {
     }
   }
 
-  private zoteroAuth(key: string): RequestAuth { return { origins: [API], headers: { 'Zotero-API-Key': key, 'Zotero-API-Version': '3' } }; }
+  private zoteroAuth(key: string): RequestAuth {
+    return { origins: [API], headers: { 'Zotero-API-Key': key, 'Zotero-API-Version': '3' }, bucket: `zotero:${createHash('sha256').update(key).digest('hex').slice(0, 12)}` };
+  }
   private openalexAuth(key?: string): RequestAuth | undefined {
     const token = key ?? this.openalexAccount()?.key;
-    return token ? { origins: [OPENALEX_API, OPENALEX_CONTENT], headers: { Authorization: `Bearer ${token}` } } : undefined;
+    return token ? { origins: [OPENALEX_API, OPENALEX_CONTENT], headers: { Authorization: `Bearer ${token}` }, bucket: `openalex:${createHash('sha256').update(token).digest('hex').slice(0, 12)}` } : undefined;
   }
 
   /** A PDF downloaded into the library, or null when the address does not
@@ -626,8 +647,9 @@ export class Library {
       // later, leaves the question open.
       const url = candidate.page ? await this.pdfOnPage(candidate.url) : candidate.url;
       if (url === 'unavailable') { if (this.backingOff(candidate.url)) failed = true; continue; }
-      const got = url && await this.download(url, candidate.openalexContent ? this.openalexAuth() : undefined);
-      if (got === 'unavailable') { if (candidate.source === 'arxiv' || candidate.openalexContent || (url && this.backingOff(url))) failed = true; continue; }
+      const auth = candidate.openalexContent ? this.openalexAuth() : undefined;
+      const got = url && await this.download(url, auth);
+      if (got === 'unavailable') { if (candidate.source === 'arxiv' || candidate.openalexContent || (url && this.backingOff(url, auth))) failed = true; continue; }
       if (!got) continue;
       const { hash } = got;
       if (this.rejected(known.ids, hash)) { this.dropIfUnlinked(hash); continue; }
@@ -640,11 +662,69 @@ export class Library {
     this.missed(known.ids, { at: this.now, landing, ...(failed ? { failed: true } : {}) });
   }
 
-  /** Each entry's PDF, or why it has none, starting the work that finds
-   * the missing ones when asked: matching Zotero items, then looking online
-   * when start is true (defaults to online). With Zotero turned off, its files
-   * are no longer linked to any work. */
-  status(inputs: LibraryInput[], options: { online: boolean; zotero: boolean; start?: boolean; entry?: string; retry?: boolean; poll?: boolean; checking?: boolean }) {
+  private continuationKey(scope: string, input: LibraryInput, known: Known) {
+    return `${scope}|${input.id}|${known.ids.join(',')}|${compact(input.fields.title ?? '')}|${input.fields.year ?? input.fields.date ?? ''}`;
+  }
+  private trackContinuation(key: string, work: () => Promise<void>) {
+    if (this.stopped || this.continuations.has(key)) return;
+    this.continuations.add(key);
+    let task!: Promise<void>;
+    task = (async () => {
+      try { await work(); }
+      finally {
+        this.continuations.delete(key);
+        this.continuationTasks.delete(task);
+      }
+    })();
+    this.continuationTasks.add(task);
+  }
+  private scheduleOnline(input: LibraryInput, known: Known, retry: boolean, poll = false) {
+    if (this.stopped || this.linked(known) || !known.ids.length) return false;
+    const queue = `find:${known.ids[0] ?? input.id}`;
+    if (this.queued.has(queue)) return true;
+    const landing = known.doi ? `https://doi.org/${known.doi}` : known.arxiv ? `https://arxiv.org/abs/${known.arxiv}` : null;
+    const missed = retry ? null : this.miss(known.ids);
+    if (missed && (missed.failed ? poll || this.now - missed.at < RETRY_FAILED : this.now - missed.at < RETRY)) return false;
+    this.enqueue('online', queue, () => this.find(input, known), () => this.missed(known.ids, { at: this.now, landing, failed: true }));
+    return true;
+  }
+  private enqueueZoteroMatch(match: NonNullable<ReturnType<Library['zoteroItem']>>, known: Known, onDone?: () => void) {
+    const { item, file, remote } = match;
+    if (remote) {
+      this.enqueue('account', `zotero:${known.ids[0]}`, async () => {
+        try { await this.fromAccount(remote, item, known); } finally { onDone?.(); }
+      }, () => { this.declined.set(`${remote.url}|${known.ids[0]}`, this.now + RETRY_FAILED); onDone?.(); });
+      return;
+    }
+    const decline = () => { this.declined.set(`${file}|${known.ids[0]}`, Infinity); onDone?.(); };
+    this.enqueue('local', `zotero:${known.ids[0]}`, async () => {
+      try {
+        if (!this.useZotero()) return;
+        const hash = await this.fromZotero(file!);
+        if (this.rejected(known.ids, hash)) { this.declined.set(`${file}|${known.ids[0]}`, Infinity); return; }
+        this.link([...new Set([...known.ids, ...this.zoteroIds(item)])], hash, false);
+        await this.text(hash);
+      } finally { onDone?.(); }
+    }, decline);
+  }
+  private async continueOnlineLookup(input: LibraryInput, retry: boolean, poll: boolean, waitForCheck?: () => Promise<Record<string, ReferenceCheck>>) {
+    let current = input;
+    let known = identify(current);
+    if (!this.stopped && !this.linked(known) && !known.doi && !known.arxiv && !current.check && waitForCheck) {
+      const checks = await waitForCheck().catch(() => ({} as Record<string, ReferenceCheck>));
+      if (checks[current.id]) {
+        current = { ...current, check: checks[current.id] };
+        known = identify(current);
+      }
+    }
+    this.scheduleOnline(current, known, retry, poll);
+  }
+
+  /** Each entry's PDF, or why it has none, starting online lookups only when
+   * start is true (defaults to online). When start is false (GET / polls),
+   * this method strictly observes in-flight lookups and never starts new
+   * online requests. */
+  status(inputs: LibraryInput[], options: { online: boolean; zotero: boolean; start?: boolean; entry?: string; retry?: boolean; poll?: boolean; scope?: string; waitForCheck?: () => Promise<Record<string, ReferenceCheck>> }) {
     const entries: Record<string, LibraryEntry> = {};
     // A fresh look syncs the Zotero account; until its first sync, works
     // Zotero may have wait for it rather than being looked for elsewhere.
@@ -652,9 +732,12 @@ export class Library {
     const index = options.zotero ? this.zoteroIndex() : null;
     const firstSync = options.zotero && this.queued.has(this.syncId()) && !this.cache();
     const start = options.start ?? options.online;
+    const explicitStart = options.start === true;
+    const scope = options.scope ?? '';
     let pending = 0;
     for (const input of inputs) {
       const known = identify(input), queue = `find:${known.ids[0] ?? input.id}`;
+      const cKey = this.continuationKey(scope, input, known);
       if (!options.zotero) {
         for (const hash of this.linkedHashes(known.ids)) {
           const pdf = this.stored(hash);
@@ -666,7 +749,6 @@ export class Library {
       }
       const found = this.linked(known);
       if (found) {
-        this.awaiting.delete(input.id);
         const { pdf } = found;
         if (pdf.text === 'pending') {
           pending++;
@@ -676,64 +758,86 @@ export class Library {
         entries[input.id] = { pdf: { hash: found.hash, source: pdf.source, pages: pdf.pages, text: pdf.text, ...(pdf.url ? { url: pdf.url } : {}) }, find: null, landing: null };
         continue;
       }
+      const targeted = options.online && start && (!options.entry || options.entry === input.id);
+      const explicitTarget = options.online && explicitStart && (!options.entry || options.entry === input.id);
       const match = index && known.ids.length ? this.zoteroItem(index, input, known) : null;
       if (match) {
-        this.awaiting.delete(input.id);
-        const { item, file, remote } = match;
         pending++;
         entries[input.id] = { pdf: null, find: 'waiting', landing: null };
-        if (remote) {
-          this.enqueue('account', `zotero:${known.ids[0]}`, () => this.fromAccount(remote, item, known), () => { this.declined.set(`${remote.url}|${known.ids[0]}`, this.now + RETRY_FAILED); });
-          continue;
+        if (explicitTarget) {
+          this.trackContinuation(cKey, () => new Promise<void>(resolve => {
+            const zoteroQueueId = `zotero:${known.ids[0]}`;
+            if (this.queued.has(zoteroQueueId)) {
+              // Wait for the already-queued Zotero job, then fall back online if still unlinked.
+              void (async () => {
+                while (!this.stopped && this.queued.has(zoteroQueueId)) await delay(10);
+                if (!this.stopped && !this.linked(known)) await this.continueOnlineLookup(input, Boolean(options.retry), Boolean(options.poll), options.waitForCheck);
+                resolve();
+              })();
+              return;
+            }
+            this.enqueueZoteroMatch(match, known, () => {
+              void (async () => {
+                if (!this.stopped && !this.linked(known)) await this.continueOnlineLookup(input, Boolean(options.retry), Boolean(options.poll), options.waitForCheck);
+                resolve();
+              })();
+            });
+          }));
+        } else {
+          this.enqueueZoteroMatch(match, known);
         }
-        const decline = () => { this.declined.set(`${file}|${known.ids[0]}`, Infinity); };
-        this.enqueue('local', `zotero:${known.ids[0]}`, async () => {
-          if (!this.useZotero()) return;
-          const hash = await this.fromZotero(file!);
-          if (this.rejected(known.ids, hash)) { decline(); return; }
-          this.link([...new Set([...known.ids, ...this.zoteroIds(item)])], hash, false);
-          await this.text(hash);
-        }, decline);
         continue;
       }
-      if (firstSync && known.ids.length) { pending++; entries[input.id] = { pdf: null, find: 'waiting', landing: null }; continue; }
+      if (firstSync && known.ids.length) {
+        pending++;
+        entries[input.id] = { pdf: null, find: 'waiting', landing: null };
+        if (explicitTarget) {
+          const syncWait = this.syncTask;
+          this.trackContinuation(cKey, async () => {
+            if (syncWait) await syncWait;
+            if (this.stopped || this.linked(known)) return;
+            const refreshed = this.useZotero() ? this.zoteroIndex() : null;
+            const syncedMatch = refreshed ? this.zoteroItem(refreshed, input, known) : null;
+            if (syncedMatch) {
+              await new Promise<void>(resolve => this.enqueueZoteroMatch(syncedMatch, known, resolve));
+              if (this.stopped || this.linked(known)) return;
+            }
+            await this.continueOnlineLookup(input, Boolean(options.retry), Boolean(options.poll), options.waitForCheck);
+          });
+        }
+        continue;
+      }
       const landing = known.doi ? `https://doi.org/${known.doi}` : known.arxiv ? `https://arxiv.org/abs/${known.arxiv}` : null;
-      if (!options.online) { this.awaiting.delete(input.id); entries[input.id] = { pdf: null, find: 'off', landing }; continue; }
+      if (!options.online) { entries[input.id] = { pdf: null, find: 'off', landing }; continue; }
       if (this.queued.has(queue)) {
-        this.awaiting.delete(input.id);
         pending++;
         entries[input.id] = { pdf: null, find: this.lanes.online.active === queue ? 'searching' : 'waiting', landing };
         continue;
       }
-      const targeted = start && (!options.entry || options.entry === input.id);
-      // Without an identifier of its own, an entry asked to look online waits
-      // for the online check that may find its record, then is looked for by title.
+      if (this.continuations.has(cKey)) {
+        pending++;
+        entries[input.id] = { pdf: null, find: 'waiting', landing };
+        continue;
+      }
+      // Without an identifier of its own, an entry explicitly asked to look online
+      // waits for the online check in a POST-owned background continuation.
       if (!known.doi && !known.arxiv && !input.check) {
         if (targeted) {
-          this.awaiting.set(input.id, Boolean(options.retry));
+          if (options.waitForCheck) {
+            this.trackContinuation(cKey, () => this.continueOnlineLookup(input, Boolean(options.retry), Boolean(options.poll), options.waitForCheck));
+          }
           pending++;
           entries[input.id] = { pdf: null, find: 'waiting', landing: null };
           continue;
         }
-        if (this.awaiting.has(input.id)) {
-          if (options.checking) {
-            pending++;
-            entries[input.id] = { pdf: null, find: 'waiting', landing: null };
-            continue;
-          }
-        }
       }
-      const resumed = this.awaiting.has(input.id);
-      const shouldRetry = targeted ? Boolean(options.retry) : (this.awaiting.get(input.id) ?? false);
-      if (resumed) this.awaiting.delete(input.id);
-      const runNow = targeted || resumed;
       if (!known.ids.length) { entries[input.id] = { pdf: null, find: 'unidentified', landing }; continue; }
-      const missed = runNow && shouldRetry ? null : this.miss(known.ids);
-      if (missed && (!runNow || (missed.failed ? options.poll || this.now - missed.at < RETRY_FAILED : this.now - missed.at < RETRY))) {
+      const missed = targeted && options.retry ? null : this.miss(known.ids);
+      if (missed && (!targeted || (missed.failed ? options.poll || this.now - missed.at < RETRY_FAILED : this.now - missed.at < RETRY))) {
         entries[input.id] = { pdf: null, find: missed.failed ? 'unreachable' : missed.removed ? 'removed' : known.doi || known.arxiv || missed.landing ? 'paywalled' : 'unidentified', landing: missed.landing ?? landing };
         continue;
       }
-      if (!runNow) {
+      if (!targeted) {
         entries[input.id] = { pdf: null, find: null, landing };
         continue;
       }
@@ -921,13 +1025,27 @@ export class Library {
   syncZotero() {
     const account = this.account(), generation = this.generation;
     if (!account) return;
-    this.enqueue('account', this.syncId(), async () => {
-      const { cache, problem } = await syncAccount(account, this.cache(), this.zoteroGet, this.now);
-      // An account disconnected or replaced meanwhile keeps nothing.
-      if (this.generation !== generation) return;
-      this.syncProblem = problem;
-      if (cache) { this.accounts.saveCache(cache); this.cacheValue = cache; }
-    }, () => { this.syncProblem = 'unreachable'; });
+    const id = this.syncId();
+    if (this.queued.has(id)) return;
+    let settle!: () => void;
+    const task = new Promise<void>(resolve => { settle = resolve; });
+    this.syncTask = task;
+    this.enqueue('account', id, async () => {
+      try {
+        const { cache, problem } = await syncAccount(account, this.cache(), this.zoteroGet, this.now);
+        // An account disconnected or replaced meanwhile keeps nothing.
+        if (this.generation !== generation) return;
+        this.syncProblem = problem;
+        if (cache) { this.accounts.saveCache(cache); this.cacheValue = cache; }
+      } finally {
+        if (this.syncTask === task) this.syncTask = null;
+        settle();
+      }
+    }, () => {
+      this.syncProblem = 'unreachable';
+      if (this.syncTask === task) this.syncTask = null;
+      settle();
+    });
   }
   /** Connect the account an API key belongs to, in place of any other. */
   async connectZotero(key: string) {
@@ -1032,8 +1150,9 @@ export class Library {
   async connectOpenAlex(key: string): Promise<OpenAlexStatus> {
     const trimmed = key.trim();
     if (!trimmed || /\s/.test(trimmed)) throw Object.assign(new Error('OpenAlex does not accept this key. Check it and try again.'), { statusCode: 400 });
+    const generation = ++this.openalexGeneration;
     const { account, budget } = await checkOpenAlexKey(trimmed, this.openalexGet, this.now);
-    this.openalexGeneration++;
+    if (this.stopped || this.openalexGeneration !== generation) return this.openalexStatus(false);
     this.openalexAccounts.save(account);
     this.openalexAccountValue = account;
     this.openalexBudget = budget;

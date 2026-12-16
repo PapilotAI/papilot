@@ -208,6 +208,7 @@
   "Invalid file path in upload.": "アップロード内のファイルパスが無効です。",
   "Invalid file path.": "無効なファイルパスです。",
   "Invalid kind of mark.": "無効なマークの種類です。",
+  "Invalid library lookup request.": "無効なライブラリ検索リクエストです。",
   "Invalid line range.": "無効な行範囲です。",
   "Invalid link.": "無効なリンクです。",
   "Invalid local server port.": "無効なローカルサーバーポートです。",

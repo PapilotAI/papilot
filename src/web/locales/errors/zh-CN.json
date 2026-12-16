@@ -208,6 +208,7 @@
   "Invalid file path in upload.": "上传内容中的文件路径无效。",
   "Invalid file path.": "无效的文件路径。",
   "Invalid kind of mark.": "无效的标记类型。",
+  "Invalid library lookup request.": "无效的文献库查找请求。",
   "Invalid line range.": "行范围无效。",
   "Invalid link.": "无效的链接。",
   "Invalid local server port.": "无效的本地服务端口。",

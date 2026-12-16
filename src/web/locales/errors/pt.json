@@ -208,6 +208,7 @@
   "Invalid file path in upload.": "Caminho de arquivo inválido no envio.",
   "Invalid file path.": "Caminho de arquivo inválido.",
   "Invalid kind of mark.": "Tipo de marcação inválido.",
+  "Invalid library lookup request.": "Solicitação de busca na biblioteca inválida.",
   "Invalid line range.": "Intervalo de linhas inválido.",
   "Invalid link.": "Link inválido.",
   "Invalid local server port.": "Porta do servidor local inválida.",

@@ -208,6 +208,7 @@
   "Invalid file path in upload.": "Ungültiger Dateipfad im Upload.",
   "Invalid file path.": "Ungültiger Dateipfad.",
   "Invalid kind of mark.": "Ungültige Markierungsart.",
+  "Invalid library lookup request.": "Ungültige Bibliotheksabfrage.",
   "Invalid line range.": "Ungültiger Zeilenbereich.",
   "Invalid link.": "Ungültiger Link.",
   "Invalid local server port.": "Ungültiger lokaler Serverport.",

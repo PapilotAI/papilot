@@ -26,7 +26,7 @@ import { AGENT_TURN, reviewClient, retryReviewRead, allowedReviewRoute, rewriteR
 import { cancelProjectSpeculations, cancelSpeculativePapers, cancelTaskSpeculations, fullPaperPdf, fullPaperSource, invalidateRoundInfo, nextPaperPass, paperBuildPdf, paperPassPdf, releaseRoundSpeculation, rememberRoundInfo, reserveRoundSpeculation, retainedPaperBuild, retainedPaperPdf, speculateRound, speculateRoundPapers } from './pdf.ts';
 import { withNotePages } from './note-pages.ts';
 import { type ChangeAction, Changes } from './changes.ts';
-import { citationChecks, citationSuggestions, citations, currentSuggestions, confirmEntry, forgetFinding, library, libraryInputs, libraryReport, recordFinding, stopLibrary } from './references.ts';
+import { citationChecks, citationSuggestions, citations, currentSuggestions, confirmEntry, forgetFinding, library, libraryInputs, libraryReport, recordFinding, stopLibrary, type ReferenceCheckerLike } from './references.ts';
 import { QuickCitationChecks } from './citation-check.ts';
 import { evidenceMarks, pdfText, suggestionMarks } from './evidence-marks.ts';
 import type { ReviewSnapshot } from './ai-review.ts';
@@ -234,6 +234,7 @@ export interface AppOptions {
   gitInstaller?: Pick<ManagedGitInstaller, 'supported' | 'installing' | 'install'> & Partial<Pick<ManagedGitInstaller, 'status' | 'progress' | 'inspect' | 'switchSource' | 'remove' | 'cancel'>>;
   overleaf?: OverleafService;
   library?: Library;
+  referenceChecker?: ReferenceCheckerLike;
   singlePaper?: boolean;
   hostChrome?: HostChromeConfig | null;
   connect?: ConnectService;
@@ -1638,7 +1639,7 @@ export async function buildApp(options: AppOptions) {
   // check and its PDF. Online, missing PDFs are looked for; Zotero's are
   // used unless the author turned that off in Settings.
   type LibraryQuery = { online?: string; retry?: string; poll?: string };
-  const libraryOptions = (query: LibraryQuery) => ({ online: query.online === '1', zotero: papers().useZotero(), start: false, retry: query.retry === '1', poll: query.poll === '1' });
+  const libraryOptions = (query: LibraryQuery) => ({ online: query.online === '1', zotero: papers().useZotero(), start: false, retry: query.retry === '1', poll: query.poll === '1', checker: options.referenceChecker });
   // The Zotero libraries PDFs come from, for every paper: the one on this
   // host and the author's account, whose API key never leaves the server.
   app.get<{ Querystring: { sync?: string } }>('/api/library/zotero', request => papers().zoteroStatus(request.query.sync === '1'));
@@ -1716,11 +1717,24 @@ export async function buildApp(options: AppOptions) {
     return libraryReport(root, libraryOptions(request.query), papers());
   });
   app.post<{ Params: { id: string } }>('/api/projects/:id/library/find', project(), async request => {
-    const body = (request.body ?? {}) as { entry?: unknown; retry?: unknown };
-    const entry = typeof body.entry === 'string' && body.entry.trim() ? body.entry : undefined;
+    const raw = request.body;
+    if (raw !== undefined && raw !== null && (typeof raw !== 'object' || Array.isArray(raw))) {
+      throw Object.assign(new Error('Invalid library lookup request.'), { statusCode: 400 });
+    }
+    const body = (raw ?? {}) as { entry?: unknown; retry?: unknown };
+    let entry: string | undefined;
+    if (body.entry !== undefined) {
+      if (typeof body.entry !== 'string' || !body.entry.trim()) {
+        throw Object.assign(new Error('Invalid library lookup request.'), { statusCode: 400 });
+      }
+      entry = body.entry.trim();
+    }
+    if (body.retry !== undefined && typeof body.retry !== 'boolean') {
+      throw Object.assign(new Error('Invalid library lookup request.'), { statusCode: 400 });
+    }
     const retry = body.retry === true;
     const root = store.project(request.params.id).path;
-    return libraryReport(root, { online: true, zotero: papers().useZotero(), start: true, entry, retry }, papers());
+    return libraryReport(root, { online: true, zotero: papers().useZotero(), start: true, entry, retry, checker: options.referenceChecker }, papers());
   });
   // The checked citations of the paper's PDF named by key, as marks beside
   // their sentences. The PDF's lines are read once per build and kept; the

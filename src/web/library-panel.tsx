@@ -49,10 +49,18 @@ const isPdf = (file: File) => file.type === 'application/pdf' || /\.pdf$/i.test(
 export function useLibrary(projectId: string, version: string, load: Load, enabled = true) {
   const [report, setReport] = useState<LibraryReport | null>(null), [error, setError] = useState('');
   const [unmatched, setUnmatched] = useState<string[]>([]), [adding, setAdding] = useState(0);
-  const [round, setRound] = useState(0);
-  const activeProject = useRef(projectId), session = useRef(0);
-  if (activeProject.current !== projectId) { activeProject.current = projectId; session.current++; }
+  const [round, setRound] = useState(0), [pollEpoch, setPollEpoch] = useState(0);
+  const activeProject = useRef(projectId), session = useRef(0), reqSeq = useRef(0), appliedSeq = useRef(0);
+  if (activeProject.current !== projectId) { activeProject.current = projectId; session.current++; appliedSeq.current = reqSeq.current; }
   useEffect(() => { setReport(null); setError(''); setUnmatched([]); setAdding(0); }, [projectId]);
+  const applyReport = useCallback((owner: number, seq: number, next: LibraryReport, restartPoll = false) => {
+    if (session.current !== owner || seq < appliedSeq.current) return false;
+    appliedSeq.current = seq;
+    setReport(next);
+    setError('');
+    if (restartPoll && pending(next)) setPollEpoch(n => n + 1);
+    return true;
+  }, []);
   // Back from the editor or from Zotero, the files may have changed.
   useEffect(() => {
     if (!enabled) return;
@@ -63,46 +71,54 @@ export function useLibrary(projectId: string, version: string, load: Load, enabl
   useEffect(() => {
     if (!projectId || !enabled) return;
     let live = true;
+    const owner = session.current, seq = ++reqSeq.current;
     void load<LibraryReport>(`/projects/${projectId}/library?${options()}`).then(next => {
       if (!live) return;
-      setReport(next); setError('');
-    }, e => { if (live) setError(e instanceof Error ? e.message : String(e)); });
+      applyReport(owner, seq, next, true);
+    }, e => { if (live && session.current === owner && seq >= appliedSeq.current) setError(e instanceof Error ? e.message : String(e)); });
     return () => { live = false; };
-  }, [projectId, version, round, load, enabled]);
+  }, [projectId, version, round, load, enabled, applyReport]);
   const isPending = pending(report);
   useEffect(() => {
     if (!projectId || !enabled || !isPending) return;
-    let live = true, timer: ReturnType<typeof setTimeout> | undefined;
+    let live = true, timer: ReturnType<typeof setTimeout> | undefined, failures = 0;
+    const schedule = (ms: number) => { timer = setTimeout(() => void poll(), ms); };
     const poll = async () => {
+      const owner = session.current, seq = ++reqSeq.current;
       try {
         const next = await load<LibraryReport>(`/projects/${projectId}/library?${options()}&poll=1`);
-        if (!live) return;
-        setReport(next); setError('');
-        if (pending(next)) timer = setTimeout(() => void poll(), 1500);
-      } catch (e) { if (live) setError(e instanceof Error ? e.message : String(e)); }
+        if (!live || session.current !== owner) return;
+        failures = 0;
+        const applied = applyReport(owner, seq, next, false);
+        // Keep polling if this response is still pending, or if a newer response superseded it while pending.
+        if (applied ? pending(next) : true) schedule(1500);
+      } catch (e) {
+        if (!live || session.current !== owner) return;
+        if (seq >= appliedSeq.current) setError(e instanceof Error ? e.message : String(e));
+        failures++;
+        if (failures <= 5) schedule(Math.min(6000, 1500 * Math.pow(2, failures - 1)));
+      }
     };
-    timer = setTimeout(() => void poll(), 1500);
+    schedule(1500);
     return () => { live = false; clearTimeout(timer); };
-  }, [projectId, load, enabled, isPending]);
+  }, [projectId, load, enabled, isPending, pollEpoch, applyReport]);
   const refresh = useCallback(() => setRound(n => n + 1), []);
   const find = useCallback(async (entry?: string, retry = false) => {
-    const target = projectId, owner = session.current;
+    const target = projectId, owner = session.current, seq = ++reqSeq.current;
     try {
       const next = await load<LibraryReport>(`/projects/${target}/library/find`, { ...(entry ? { entry } : {}), ...(retry ? { retry: true } : {}) });
-      if (session.current !== owner) return;
-      setReport(next); setError('');
-    } catch (e) { if (session.current === owner) setError(e instanceof Error ? e.message : String(e)); }
-  }, [projectId, load]);
+      applyReport(owner, seq, next, true);
+    } catch (e) { if (session.current === owner && seq >= appliedSeq.current) setError(e instanceof Error ? e.message : String(e)); }
+  }, [projectId, load, applyReport]);
   return {
     report, error, unmatched, adding, refresh, load, find,
     lookAgain() { void find(undefined, true); },
     async confirm(id: string, on: boolean) {
-      const target = projectId, owner = session.current;
+      const target = projectId, owner = session.current, seq = ++reqSeq.current;
       try {
         const next = await load<LibraryReport>(`/projects/${target}/references/confirm?${options()}`, { id, confirmed: on });
-        if (session.current !== owner) return;
-        setReport(next); refresh();
-      } catch (e) { if (session.current === owner) setError(e instanceof Error ? e.message : String(e)); }
+        if (applyReport(owner, seq, next, true)) refresh();
+      } catch (e) { if (session.current === owner && seq >= appliedSeq.current) setError(e instanceof Error ? e.message : String(e)); }
     },
     /** Add PDFs: to the entry they are dropped on, or each to the entry its
      * first page names. */
@@ -128,18 +144,18 @@ export function useLibrary(projectId: string, version: string, load: Load, enabl
       } catch (e) { if (session.current === owner) setError(e instanceof Error ? e.message : String(e)); }
     },
     async forget(id: string, key: string) {
-      const target = projectId, owner = session.current;
+      const target = projectId, owner = session.current, seq = ++reqSeq.current;
       try {
         const next = await load<LibraryReport>(`/projects/${target}/citations/forget?${options()}`, { id, key });
-        if (session.current === owner) setReport(next);
-      } catch (e) { if (session.current === owner) setError(e instanceof Error ? e.message : String(e)); }
+        applyReport(owner, seq, next, false);
+      } catch (e) { if (session.current === owner && seq >= appliedSeq.current) setError(e instanceof Error ? e.message : String(e)); }
     },
     async dismissSuggestion(id: string) {
-      const target = projectId, owner = session.current;
+      const target = projectId, owner = session.current, seq = ++reqSeq.current;
       try {
         const next = await load<LibraryReport>(`/projects/${target}/citations/suggestions/dismiss?${options()}`, { id });
-        if (session.current === owner) setReport(next);
-      } catch (e) { if (session.current === owner) setError(e instanceof Error ? e.message : String(e)); }
+        applyReport(owner, seq, next, false);
+      } catch (e) { if (session.current === owner && seq >= appliedSeq.current) setError(e instanceof Error ? e.message : String(e)); }
     },
   };
 }
