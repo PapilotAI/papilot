@@ -55,7 +55,7 @@ import { canonicalGroup, groupsWithoutInstructions, parseGroupInstructions, type
 import { commitChanges, gitCommit, gitRemote, gitStatus, mergeConflicts, mergeInProgress, recentCommitSubjects } from './manuscript.ts';
 import { Memory, memoryDigest, memoryUpdate } from './memory.ts';
 import { MEMORY_EVIDENCE, MEMORY_LANGUAGE, MEMORY_LEARNING, MEMORY_SINCE, acceptedSuggestions, dismissedKey, evidenceHash, hasEvidence, learningPrompt, memoryLearningInstructions, taskEvidence, type EvidenceRecord, type MemoryEvidence } from './memory-learning.ts';
-import { AGENT_IDS, COLLABORATION_WORKERS, DEFAULT_COLLABORATION_CONFIG, defaultTaskPermissions, isAgentId, isCollaborationStrategy, isManualAgent, normalizeFavoriteModels, usesCodex, effectiveServiceTier, modelServiceTier, isTaskReviewNote, collaborationConfig, collaborationRoutes, type ChatgptProSettings, type CollaborationConfig, type CollaborationRole, type CollaborationRoute, type CollaborationRoutes, type CollaborationSettings, type CollaborationWorkerAgent, type FavoriteModel, type PreparedNoteOptions } from '../shared.ts';
+import { AGENT_IDS, COLLABORATION_WORKERS, DEFAULT_COLLABORATION_CONFIG, MAX_FAVORITE_MODELS, defaultTaskPermissions, isAgentId, isCollaborationStrategy, isManualAgent, normalizeFavoriteModels, usesCodex, effectiveServiceTier, modelServiceTier, isTaskReviewNote, collaborationConfig, collaborationRoutes, type ChatgptProSettings, type CollaborationConfig, type CollaborationRole, type CollaborationRoute, type CollaborationRoutes, type CollaborationSettings, type CollaborationWorkerAgent, type FavoriteModel, type PreparedNoteOptions } from '../shared.ts';
 import type { Project, HelperChoice, Task, TaskPermissions, Run, TimelineItem, PendingRequest, RuntimeStatus, Snapshot, PendingReview, PendingBuild, AgentModel, Usage, AgentId, MessageMeta, FeedbackSummary, BuildFailure, Annotation, NoteSummary, TaskReconciliation, TaskCommitReview, PageView, ToolPlace } from '../shared.ts';
 
 const execute = promisify(execFile);
@@ -295,11 +295,26 @@ export class Workspace extends EventEmitter {
   get favoriteModels(): FavoriteModel[] {
     const all = normalizeFavoriteModels(this.store.preference<unknown>('favorite-models'), null);
     if (!this.allowedAgents) return all;
-    return normalizeFavoriteModels(all.filter(item => this.isAgentAllowed(item.agent)));
+    return all.filter(item => this.isAgentAllowed(item.agent));
   }
   setFavoriteModels(models: FavoriteModel[]) {
-    const preserved = normalizeFavoriteModels(this.store.preference<unknown>('favorite-models'), null).filter(item => !this.isAgentAllowed(item.agent));
-    const allowed = normalizeFavoriteModels(models).filter(item => this.isAgentAllowed(item.agent));
+    const keyOf = (item: FavoriteModel) => `${item.providerId || item.agent}\0${item.model}`;
+    const existing = normalizeFavoriteModels(this.store.preference<unknown>('favorite-models'), null);
+    const preserved = existing.filter(item => !this.isAgentAllowed(item.agent));
+    const existingAllowedKeys = new Set(existing.filter(item => this.isAgentAllowed(item.agent)).map(keyOf));
+    const incomingAllowed = normalizeFavoriteModels(models, null).filter(item => this.isAgentAllowed(item.agent));
+    // Preserve already-stored entries across reorder/removal; enforce MAX_FAVORITE_MODELS only on new additions.
+    const keptExistingCount = incomingAllowed.filter(item => existingAllowedKeys.has(keyOf(item))).length;
+    let remainingNew = Math.max(0, MAX_FAVORITE_MODELS - keptExistingCount);
+    const allowed: FavoriteModel[] = [];
+    for (const item of incomingAllowed) {
+      if (existingAllowedKeys.has(keyOf(item))) {
+        allowed.push(item);
+      } else if (remainingNew > 0) {
+        allowed.push(item);
+        remainingNew--;
+      }
+    }
     const merged = normalizeFavoriteModels([...allowed, ...preserved], null);
     this.store.savePreference('favorite-models', merged.length ? merged : undefined);
     this.emit('change');
@@ -542,6 +557,11 @@ export class Workspace extends EventEmitter {
   private isCodexAutoThread(threadId: string) { return this.store.preference<boolean>(`codex-auto-thread:${threadId}`) === true; }
   private setCodexAutoThread(threadId: string, active: boolean) {
     this.store.savePreference(`codex-auto-thread:${threadId}`, active ? true : undefined);
+  }
+  private retireThread(threadId: string) {
+    this.loaded.delete(threadId);
+    this.setCodexAutoThread(threadId, false);
+    this.codexUsage.forgetThread(threadId);
   }
   // Whether rounds list each edit's changes elsewhere (Settings); buildApp
   // reads it from the saved preferences.
@@ -983,7 +1003,7 @@ export class Workspace extends EventEmitter {
         for (const task of tasks) {
           const worktree = worktrees.get(task.id)!;
           if (worktree !== pathIdentity(task.worktree)) {
-            if (task.threadId) { this.loaded.delete(task.threadId); this.codexUsage.forgetThread(task.threadId); }
+            if (task.threadId) this.retireThread(task.threadId);
             // A session in the old folder cannot continue; the next one is given its conversation.
             this.store.updateTask(task.id, { worktree, threadId: null, turnId: null, ...(task.threadId ? { handoff: true } : {}) });
           }
@@ -1001,7 +1021,7 @@ export class Workspace extends EventEmitter {
       const tasks = this.store.tasks().filter(task => task.projectId === id), ids = new Set(tasks.map(task => task.id));
       for (const [key, item] of this.liveItems) if (ids.has(item.taskId)) this.liveItems.delete(key);
       for (const [key, request] of this.requests) if (ids.has(request.taskId)) this.dropRequest(key);
-      for (const task of tasks) { if (task.threadId) { this.loaded.delete(task.threadId); this.codexUsage.forgetThread(task.threadId); } this.earlyCompletions.delete(task.id); this.earlyRequests.delete(task.id); }
+      for (const task of tasks) { if (task.threadId) this.retireThread(task.threadId); this.earlyCompletions.delete(task.id); this.earlyRequests.delete(task.id); }
       this.store.removeProject(id);
       return { ok: true };
     } finally { release(); }
@@ -1202,7 +1222,7 @@ export class Workspace extends EventEmitter {
     // The old session is no longer used; let its agent release it and the worktree.
     const sessionAgent = isManualAgent(from) ? task.manualExecutor?.agent ?? from : from;
     if (isManualAgent(from)) this.store.savePreference(`manual-prompt:${task.id}`, undefined);
-    if (task.threadId) { this.loaded.delete(task.threadId); this.setCodexAutoThread(task.threadId, false); void this.agents[sessionAgent].closeThread?.(task.threadId).catch(() => {}); }
+    if (task.threadId) { this.retireThread(task.threadId); void this.agents[sessionAgent].closeThread?.(task.threadId).catch(() => {}); }
     if (task.worktree) void this.agents[sessionAgent].closeWorktree?.(task.worktree).catch(() => {});
     return this.store.updateTask(task.id, { ...settings, threadId: null, turnId: null, viewPdf: undefined, context: null, manualTurn: null, manualExecutor: null, ...(conversation ? { handoff: true } : {}) });
   }
@@ -1242,7 +1262,7 @@ export class Workspace extends EventEmitter {
     const current = this.store.task(task.id);
     if (!current.handoff) return;
     if (completed || (turnId && this.store.items(task.id).some(item => item.id.startsWith(`${task.id}:${turnId}:`)))) { this.store.updateTask(task.id, { handoff: undefined }); return; }
-    if (current.threadId) { this.loaded.delete(current.threadId); void this.agents[this.runAgentOf(current)].closeThread?.(current.threadId).catch(() => {}); }
+    if (current.threadId) { this.retireThread(current.threadId); void this.agents[this.runAgentOf(current)].closeThread?.(current.threadId).catch(() => {}); }
     this.store.updateTask(task.id, { threadId: null });
   }
   // Retry after a failed preparation; any other task is returned as it is.
@@ -1709,8 +1729,7 @@ export class Workspace extends EventEmitter {
     const switchedExecutor = Boolean(task.manualExecutor && task.manualExecutor.agent !== exec.agent);
     if (switchedExecutor) {
       if (task.threadId) {
-        this.loaded.delete(task.threadId);
-        this.setCodexAutoThread(task.threadId, false);
+        this.retireThread(task.threadId);
         void this.agents[task.manualExecutor!.agent].closeThread?.(task.threadId).catch(() => {});
       }
       if (task.worktree) void this.agents[task.manualExecutor!.agent].closeWorktree?.(task.worktree).catch(() => {});
@@ -3563,7 +3582,7 @@ ${['antigravity', 'zcode'].includes(runAgent) ? 'Use file tools for manuscript e
       for (const [id, item] of this.liveItems) if (item.taskId === taskId) this.liveItems.delete(id);
       for (const [id, request] of this.requests) if (request.taskId === taskId) this.dropRequest(id);
       this.earlyCompletions.delete(taskId); this.earlyRequests.delete(taskId);
-      if (task.threadId) { this.loaded.delete(task.threadId); this.codexUsage.forgetThread(task.threadId); }
+      if (task.threadId) this.retireThread(task.threadId);
       // Notes the agent never received go back to the manuscript.
       if (unprepared) for (const { taskId: _, ...note } of this.store.annotations(task.projectId).filter(note => note.taskId === taskId)) this.store.saveAnnotation(note);
       this.reviewCopies.delete(taskId); this.announced.delete(taskId);

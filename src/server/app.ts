@@ -730,7 +730,7 @@ export async function buildApp(options: AppOptions) {
         && ((item as any).providerId === undefined || (typeof (item as any).providerId === 'string' && !(item as any).providerId.includes('\0') && (item as any).providerId.length <= 120)))) {
         return reply.code(400).send({ error: 'Send favoriteModels as a list of model entries.' });
       }
-      workspace.setFavoriteModels(normalizeFavoriteModels(favoriteModels));
+      workspace.setFavoriteModels(normalizeFavoriteModels(favoriteModels, null));
       return { ok: true };
     }
     if (!isAgentId(agent) || agent === 'collaboration' || agent === 'chatgpt') return reply.code(400).send({ error: 'Unknown agent.' });

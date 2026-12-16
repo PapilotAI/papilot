@@ -3637,10 +3637,31 @@ test('Codex auto reviewer reset survives interrupted starts, reconnects, and col
     await tick(); await tick();
     assert.equal(coldCodex.calls.find(c => c.method === 'thread/resume')?.params.approvalsReviewer, 'user', 'reconnect after disconnect must reset approvalsReviewer on thread/resume');
     assert.equal(coldCodex.calls.find(c => c.method === 'turn/start')?.params.approvalsReviewer, 'user', 'reconnect after disconnect must reset approvalsReviewer on turn/start');
+
+    // Case 5: Permanent thread retirement (deleteTask and removeProject) cleans up codex-auto-thread preferences.
+    await (restarted as any).notification({ method: 'turn/completed', params: { threadId: 'thread-disconnect-auto', turn: { id: 'turn-disc-auto', status: 'completed' } } }, 'codex');
+    await tick();
+    f.store.savePreference('codex-auto-thread:thread-delete-me', true);
+    f.store.updateTask(f.task.id, { status: 'idle', threadId: 'thread-delete-me', error: null });
+    const delReview: ReviewClient = {
+      url: 'http://unused',
+      token: 'test',
+      get: async <T>() => ({ ...pageState, closed: true }) as T,
+      post: async <T>() => ({ task: f.task.name, finished: true }) as T,
+    };
+    const delWs = new Workspace(f.store, coldCodex as unknown as Codex, async () => delReview);
+    try {
+      await delWs.deleteTask(f.task.id);
+      assert.equal(f.store.preference('codex-auto-thread:thread-delete-me'), undefined, 'deleteTask must retire codex-auto-thread marker');
+      f.store.saveTask({ ...f.task, id: 'task-remove-proj', threadId: 'thread-remove-proj', status: 'idle' });
+      f.store.savePreference('codex-auto-thread:thread-remove-proj', true);
+      delWs.removeProject(f.task.projectId);
+      assert.equal(f.store.preference('codex-auto-thread:thread-remove-proj'), undefined, 'removeProject must retire codex-auto-thread markers');
+    } finally { delWs.close(); }
   } finally { restarted?.close(); f.close(); }
 });
 
-test('restricted hosts preserve favorites belonging to non-allowed agents when updating favorites', () => {
+test('restricted hosts preserve favorites belonging to non-allowed agents across subsequent unrestricted edits', () => {
   const f = fixture();
   let restricted: Workspace | null = null;
   try {
@@ -3655,6 +3676,20 @@ test('restricted hosts preserve favorites belonging to non-allowed agents when u
     assert.equal(restricted.favoriteModels.length, 32);
     assert.equal(f.workspace.favoriteModels.some(item => item.agent === 'claude' && item.model === 'opus'), true, 'filling 32 allowed favorites must not evict preserved non-allowed favorites');
     assert.equal(f.workspace.favoriteModels.length, 33);
+
+    // Reordering two Codex entries on the unrestricted host preserves the 33rd (Claude) entry.
+    const current = f.workspace.favoriteModels;
+    const reordered = [current[1], current[0], ...current.slice(2)];
+    f.workspace.setFavoriteModels(reordered);
+    assert.equal(f.workspace.favoriteModels.length, 33);
+    assert.equal(f.workspace.favoriteModels[0].model, 'codex-model-2');
+    assert.equal(f.workspace.favoriteModels.some(item => item.agent === 'claude' && item.model === 'opus'), true, 'reordering on unrestricted host must not truncate preserved favorites');
+
+    // Adding a brand-new 34th entry while already at/above capacity is rejected without evicting Claude.
+    f.workspace.setFavoriteModels([...f.workspace.favoriteModels, { agent: 'codex', model: 'codex-model-33' }]);
+    assert.equal(f.workspace.favoriteModels.length, 33);
+    assert.equal(f.workspace.favoriteModels.some(item => item.model === 'codex-model-33'), false);
+    assert.equal(f.workspace.favoriteModels.some(item => item.agent === 'claude' && item.model === 'opus'), true);
   } finally { restricted?.close(); f.close(); }
 });
 

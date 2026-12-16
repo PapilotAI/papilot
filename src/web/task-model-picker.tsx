@@ -4,7 +4,7 @@ import { AGENT_IDS, defaultTaskPermissions, effectiveServiceTier, modelServiceTi
 import { AgentPicker } from './agent-picker.tsx';
 import { errorText, t } from './i18n.ts';
 import type { RefreshUsage } from './usage.tsx';
-import { readModelPreferences, readPermissionPreference, saveModelPreferences, savePermissionPreference } from './agent-preferences.ts';
+import { readModelPreferences, readPermissionPreference, saveModelPreferences } from './agent-preferences.ts';
 import { taskEffort } from './task-effort.ts';
 
 type Settings = Pick<Task, 'model' | 'effort' | 'serviceTier'>;
@@ -83,7 +83,6 @@ export function TaskModelPicker({ task, runtime, runtimes, disabled, reconnectin
     queue.current = queue.current.then(async () => {
       try {
         remember(saved.current);
-        if (task.mode !== 'review') savePermissionPreference(agent, task.permissions || defaultTaskPermissions(runtime?.permissionOptions));
         const model = nextRuntime?.models.find(model => id ? model.id === id : model.isDefault);
         const preference = readModelPreferences(nextAgent, id, model);
         await switchAgent({ agent: nextAgent, model: id, effort: preference ? taskEffort(preference.effort, model) : '',

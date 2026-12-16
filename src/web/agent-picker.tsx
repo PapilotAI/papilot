@@ -973,8 +973,8 @@ const optionDomId = (prefix: string, key: string) =>
                     ) {
                       event.preventDefault();
                       event.stopPropagation();
-                      if (activeChoice && !isSelected(activeChoice)) {
-                        choose(activeChoice, true);
+                      if (activeChoice && activeChoice.agent.value === agent && !isSelected(activeChoice)) {
+                        choose(activeChoice, true, true);
                       } else {
                         focusEffort();
                       }

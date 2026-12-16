@@ -54,11 +54,11 @@ export function savePermissionPreference(agent: AgentId, value: TaskPermissions,
   storage.setItem(permissionKey(agent), value); changed();
 }
 export function readFavoriteModels(storage: Storage = browserStorage): FavoriteModel[] {
-  try { return normalizeFavoriteModels(JSON.parse(storage.getItem(FAVORITES_KEY) || '[]')); }
+  try { return normalizeFavoriteModels(JSON.parse(storage.getItem(FAVORITES_KEY) || '[]'), null); }
   catch { return []; }
 }
 export function saveFavoriteModels(models: FavoriteModel[], storage: Storage = browserStorage) {
-  const normalized = normalizeFavoriteModels(models);
+  const normalized = normalizeFavoriteModels(models, null);
   if (normalized.length) storage.setItem(FAVORITES_KEY, JSON.stringify(normalized));
   else storage.removeItem(FAVORITES_KEY);
   changed();

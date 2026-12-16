@@ -1723,7 +1723,7 @@ function App() {
     void run();
   }, [api, refresh]);
   const persistFavorites = useCallback((next: FavoriteModel[]) => {
-    const normalized = normalizeFavoriteModels(next);
+    const normalized = normalizeFavoriteModels(next, null);
     favoritesRef.current = normalized;
     if (serverFavorites === undefined) {
       saveFavoriteModels(normalized);

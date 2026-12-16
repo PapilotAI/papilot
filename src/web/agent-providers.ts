@@ -33,7 +33,8 @@ export function toggleFavoriteModel(favorites: readonly FavoriteModel[], agent: 
   if (favorites.some(item => favoriteKey(item.agent, item.model, item.providerId) === key)) {
     return favorites.filter(item => favoriteKey(item.agent, item.model, item.providerId) !== key);
   }
-  return normalizeFavoriteModels([...favorites, { agent, ...(providerId && providerId !== agent ? { providerId } : {}), model }]).slice(0, MAX_FAVORITE_MODELS);
+  if (favorites.length >= MAX_FAVORITE_MODELS) return [...favorites];
+  return normalizeFavoriteModels([...favorites, { agent, ...(providerId && providerId !== agent ? { providerId } : {}), model }], null);
 }
 
 export function moveFavoriteModel(favorites: readonly FavoriteModel[], from: number, to: number): FavoriteModel[] {

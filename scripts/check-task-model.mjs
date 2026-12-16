@@ -151,9 +151,11 @@ try {
   await taskModelMenu.getByRole('combobox').press('Escape');
   await page.reload();
   await expect(taskSettings).toContainText('Fast model');
-  // Desktop Mod+1 favorite shortcut on a running Codex task must send stop: false so it never interrupts a running turn.
+  // Desktop Mod+1 favorite shortcut on a running Full access task must send stop: false and never overwrite saved Supervised permissions.
+  task.permissions = 'full';
   snapshot.favoriteModels = [{ agent: 'claude', model: 'opus' }];
   await page.evaluate(() => {
+    localStorage.setItem('papilot:permissions:codex', 'supervised');
     window.papilotDesktop = { platform: 'darwin' };
     window.dispatchEvent(new Event('online'));
   });
@@ -163,8 +165,15 @@ try {
   assert.equal(agentSwitches[0].agent, 'claude');
   assert.equal(agentSwitches[0].stop, false, 'desktop favorite shortcut must not pass stop: true');
   assert.equal(task.agent, 'codex', 'running Codex task must remain uninterrupted');
+  assert.equal(await page.evaluate(() => localStorage.getItem('papilot:permissions:codex')), 'supervised', 'rejected cross-agent shortcut must not overwrite saved permissions');
+  // Opening the picker with a cross-agent favorite highlighted and pressing ArrowRight must not interrupt the running task.
+  await taskSettings.click();
+  await taskModelMenu.getByRole('combobox').press('ArrowRight');
+  assert.equal(agentSwitches.length, 1, 'ArrowRight navigation must not trigger a cross-agent switch');
+  await page.keyboard.press('Escape');
+  delete task.permissions;
   delete snapshot.favoriteModels;
-  await page.evaluate(() => { delete window.papilotDesktop; window.dispatchEvent(new Event('online')); });
+  await page.evaluate(() => { localStorage.removeItem('papilot:permissions:codex'); delete window.papilotDesktop; window.dispatchEvent(new Event('online')); });
   await taskSettings.click();
   await expect(effortOption(taskEffort, 'Medium')).toHaveAttribute('aria-checked', 'true');
   await taskModelMenu.getByRole('option', { name: 'Deep model · Codex', exact: true }).last().click();
