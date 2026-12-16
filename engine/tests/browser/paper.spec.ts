@@ -24,13 +24,15 @@ test("full-paper review preserves unchanged ink beside a column change", async (
   const bytes = pdfBytes([content]);
   fs.writeFileSync(path.join(folder, "paper.pdf"), bytes);
   const document = new PdfDocument(bytes);
-  let block: ChangeBlock, unchanged: Rect;
+  let block: ChangeBlock,
+    unchanged: Rect,
+    pageColumns: RoundDetail["pageColumns"];
   try {
     expect(document.page(0).twoColumns).toBe(true);
     const rect = document.page(0).search("LEFT ROW 05")[0];
     unchanged = document.page(0).search("RIGHT ROW 05")[0];
     const build = { document, outline: [] } as unknown as Build;
-    block = renderDocument(
+    const rendered = renderDocument(
       build,
       build,
       [
@@ -52,8 +54,11 @@ test("full-paper review preserves unchanged ink beside a column change", async (
       ],
       new Strips(folder),
       () => false,
-    ).loose[0];
+    );
+    block = rendered.loose[0];
+    pageColumns = rendered.pageColumns;
     expect(block.after[0].width).toBeLessThan(300);
+    expect(pageColumns).toHaveLength(1);
   } finally {
     document.close();
   }
@@ -83,6 +88,7 @@ test("full-paper review preserves unchanged ink beside a column change", async (
             units: [unit],
             sections: [],
             loose: [{ ...block, units: [unit.id] }],
+            pageColumns,
             pdf: "/column-fixture/paper.pdf",
             files: "/column-fixture/",
             passes: undefined,
@@ -131,7 +137,7 @@ test("full-paper review preserves unchanged ink beside a column change", async (
         )
         .toEqual({
           fitsLeftHalf: true,
-          scaleRatio: expect.closeTo(1, 1),
+          scaleRatio: expect.closeTo(1, 2),
         });
       // Read the actual PDF canvas: the adjacent unchanged word must have
       // a visible owner and dark ink, including after a responsive repaint.
@@ -191,6 +197,108 @@ test("full-paper review preserves unchanged ink beside a column change", async (
         path: `.cache/browser-paper-columns-${width}.png`,
       });
     }
+    // Equal-width crop shifts (left column -> right column) must paint newly
+    // visible slices, keep slice identities stable for review notes, and omit
+    // hidden-column changes from the change map.
+    await page.setViewportSize({ width: 1280, height: 1000 });
+    const sliceKeysBefore = await page
+      .locator(".paper-slice")
+      .evaluateAll((els) =>
+        els.map((el) => {
+          const h = el as HTMLElement;
+          return `${h.dataset.left}:${h.dataset.top}:${h.dataset.right}:${h.dataset.bottom}`;
+        }),
+      );
+    await page.evaluate(() => {
+      window.dispatchEvent(
+        new CustomEvent("papilot:review:pdf-reader-command", {
+          detail: { type: "crop", crop: [0, 0, 0.5, 1] },
+        }),
+      );
+    });
+    await expect(page.locator('.paper-column[data-column="1"]')).toBeHidden();
+    await expect(page.locator(".change-map-mark")).toHaveCount(1);
+    await page.evaluate(() => {
+      window.dispatchEvent(
+        new CustomEvent("papilot:review:pdf-reader-command", {
+          detail: { type: "crop", crop: [0.5, 0, 1, 1] },
+        }),
+      );
+    });
+    await expect(page.locator('.paper-column[data-column="0"]')).toBeHidden();
+    await expect(page.locator('.paper-column[data-column="1"]')).toBeVisible();
+    await expect
+      .poll(() =>
+        page
+          .locator('.paper-column[data-column="1"] .paper-slice canvas')
+          .count(),
+      )
+      .toBeGreaterThan(0);
+    await expect
+      .poll(() =>
+        page
+          .locator('.paper-column[data-column="1"] .paper-slice .textLayer span')
+          .count(),
+      )
+      .toBeGreaterThan(0);
+    await expect(page.locator(".change-map-mark")).toHaveCount(0);
+    // Symmetric margin crop preserves uncropped slice identities for notes.
+    await page.evaluate(() => {
+      window.dispatchEvent(
+        new CustomEvent("papilot:review:pdf-reader-command", {
+          detail: { type: "crop", crop: [0.05, 0, 0.95, 1] },
+        }),
+      );
+    });
+    const sliceKeysAfter = await page
+      .locator(".paper-slice")
+      .evaluateAll((els) =>
+        els.map((el) => {
+          const h = el as HTMLElement;
+          return `${h.dataset.left}:${h.dataset.top}:${h.dataset.right}:${h.dataset.bottom}`;
+        }),
+      );
+    expect(sliceKeysAfter).toEqual(sliceKeysBefore);
+    // Cross-column continuation strip inside a left-column card must not have
+    // its interior text clipped by the left column's outer margin crop.
+    const continuationClip = await page.locator(".paper").evaluate((paper) => {
+      const side = paper.querySelector<HTMLElement>('.paper-column[data-column="0"] .side.after');
+      if (!side) return null;
+      const clone = side.querySelector<HTMLElement>(".pdf-strip")!.cloneNode(true) as HTMLElement;
+      clone.dataset.stripLeft = "300";
+      clone.dataset.stripWidth = "260";
+      side.append(clone);
+      return new Promise<{ width: number; visible: number }>((resolve) => {
+        requestAnimationFrame(() => {
+          const sBox = side.getBoundingClientRect(),
+            cBox = clone.getBoundingClientRect();
+          const visible = Math.max(0, Math.min(sBox.right, cBox.right) - Math.max(sBox.left, cBox.left));
+          clone.remove();
+          resolve({ width: cBox.width, visible });
+        });
+      });
+    });
+    expect(continuationClip).not.toBeNull();
+    expect(continuationClip!.visible / continuationClip!.width).toBeGreaterThan(0.99);
+    // Right-only crop jump must land on the visible right column band.
+    await page.evaluate(() => {
+      window.dispatchEvent(
+        new CustomEvent("papilot:review:pdf-reader-command", {
+          detail: { type: "crop", crop: [0.5, 0, 1, 1] },
+        }),
+      );
+    });
+    await expect(page.locator('.paper-column[data-column="1"]')).toBeVisible();
+    await page.evaluate(() => {
+      window.dispatchEvent(
+        new CustomEvent("papilot:review:pdf-reader-command", {
+          detail: { type: "jump", page: 1, left: 400, top: 200 },
+        }),
+      );
+    });
+    await expect
+      .poll(() => page.locator("#paper").evaluate((el) => el.scrollTop))
+      .toBeGreaterThan(50);
   } finally {
     fs.rmSync(folder, { recursive: true, force: true });
   }

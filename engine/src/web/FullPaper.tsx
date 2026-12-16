@@ -14,7 +14,7 @@ type TextContent = Awaited<ReturnType<PDFPageProxy["getTextContent"]>>;
 import worker from "pdfjs-dist/build/pdf.worker.min.mjs?url";
 import type { ChangeBlock, PageColumnLayout, Rect } from "../types.ts";
 import { t } from "./i18n.ts";
-import { inferSpanning, locator, paperPlan, type Cut, type PageBand, type PlacedChange } from "./paper.ts";
+import { inferSpanning, locator, paperPlan, resolvePageColumns, type Cut, type PageBand, type PlacedChange } from "./paper.ts";
 import { cMapData } from "./pdf-cmaps.ts";
 import { fullPaperReader } from './full-paper-reader.ts';
 import type { PdfReaderCrop } from './pdf-reader.ts';
@@ -67,27 +67,27 @@ async function inferPageColumns(
   labels: string[] | null,
   width: number,
   changes: PlacedChange[],
-  known?: Record<string, PageColumnLayout>,
-): Promise<Record<string, PageColumnLayout> | undefined> {
+  known?: readonly PageColumnLayout[],
+): Promise<PageColumnLayout[] | undefined> {
   const find = locator(pdf.numPages, labels),
+    resolved = resolvePageColumns(pdf.numPages, labels, known),
     needed = new Set<number>(),
     split = width / 2;
   for (const change of changes) {
     for (const strip of change.block.after) {
       if (strip.top === undefined) continue;
       const page = find(strip);
-      if (page < 0) continue;
+      if (page < 0 || resolved.has(page)) continue;
       const left = strip.left ?? 0,
         right = left + strip.width;
       if (right <= split + 2 || left >= split - 2) {
-        const key = labels?.[page] ?? String(page + 1);
-        if (!known?.[key] && !known?.[String(page + 1)]) needed.add(page);
+        needed.add(page);
       }
     }
   }
   if (!needed.size) return undefined;
-  const result: Record<string, PageColumnLayout> = {};
-  for (const index of needed) {
+  const result: PageColumnLayout[] = [];
+  for (const index of [...needed].sort((a, b) => a - b)) {
     try {
       const page = await pdf.getPage(index + 1),
         viewport = page.getViewport({ scale: 1 }),
@@ -129,16 +129,17 @@ async function inferPageColumns(
           boxes.push({ rect: [item.x0, item.y0, item.x1, item.y1], words: item.words, h: item.h });
         }
       }
-      const key = labels?.[index] ?? String(index + 1);
-      result[key] = {
+      result.push({
+        page: index + 1,
+        label: labels?.[index] ?? String(index + 1),
         split: Math.round((viewport.width / 2) * 100) / 100,
         spanning: inferSpanning(boxes, viewport.width, viewport.width / 2),
-      };
+      });
     } catch {
       /* Fall back to default split without spanning bands. */
     }
   }
-  return Object.keys(result).length ? result : undefined;
+  return result.length ? result : undefined;
 }
 
 export function FullPaper({
@@ -163,7 +164,7 @@ export function FullPaper({
   passes?: string;
   errors?: string[];
   changes: PlacedChange[];
-  pageColumns?: Record<string, PageColumnLayout>;
+  pageColumns?: readonly PageColumnLayout[];
   render: (block: ChangeBlock, index: number) => ReactNode;
   scrollRoot: RefObject<HTMLElement | null>;
   onReady: (restored: boolean) => void;
@@ -177,7 +178,7 @@ export function FullPaper({
   onCrop?: (crop: PdfReaderCrop) => void;
 }) {
   const [loaded, setLoaded] = useState<Loaded | null>(null),
-    [inferredColumns, setInferredColumns] = useState<Record<string, PageColumnLayout> | undefined>(undefined),
+    [inferredColumns, setInferredColumns] = useState<PageColumnLayout[] | undefined>(undefined),
     [error, setError] = useState(""),
     [started, setStarted] = useState(() => Date.now()),
     [now, setNow] = useState(() => Date.now()),
@@ -257,25 +258,28 @@ export function FullPaper({
   useEffect(() => {
     if (!loaded) return;
     let live = true;
-    void inferPageColumns(loaded.pdf, loaded.labels, loaded.width, changes, {
-      ...inferredColumns,
-      ...pageColumns,
-    }).then((extra) => {
+    const known = [...(pageColumns ?? []), ...(inferredColumns ?? [])];
+    void inferPageColumns(loaded.pdf, loaded.labels, loaded.width, changes, known).then((extra) => {
       if (live && extra) {
-        setInferredColumns((prev) => ({ ...prev, ...extra }));
+        setInferredColumns((prev) => {
+          const byPage = new Map((prev ?? []).map((entry) => [entry.page, entry]));
+          for (const entry of extra) byPage.set(entry.page, entry);
+          return [...byPage.values()].sort((a, b) => a.page - b.page);
+        });
       }
     });
     return () => {
       live = false;
     };
   }, [loaded, changes, pageColumns]);
-  const mergedColumns = useMemo(
-    () =>
-      inferredColumns || pageColumns
-        ? { ...inferredColumns, ...pageColumns }
-        : undefined,
-    [inferredColumns, pageColumns],
-  );
+  const mergedColumns = useMemo(() => {
+    if (!pageColumns?.length && !inferredColumns?.length) return undefined;
+    if (!inferredColumns?.length) return pageColumns;
+    if (!pageColumns?.length) return inferredColumns;
+    const byPage = new Map(inferredColumns.map((entry) => [entry.page, entry]));
+    for (const entry of pageColumns) byPage.set(entry.page, entry);
+    return [...byPage.values()].sort((a, b) => a.page - b.page);
+  }, [inferredColumns, pageColumns]);
   const paper = useMemo<Paper | null>(
     () =>
       loaded && {
@@ -384,7 +388,7 @@ function Pages({
     visRight = cropped && crop ? crop[2] * paper.width : paper.width,
     visSpan = Math.max(1, visRight - visLeft),
     cropSpan = visSpan / Math.max(1, paper.width);
-  useEffect(() => paint(box.current!, paper, scrollRoot.current, cropSpan), [paper, scrollRoot, cropSpan]);
+  useEffect(() => paint(box.current!, paper, scrollRoot.current, cropSpan), [paper, scrollRoot, visLeft, visRight, cropSpan]);
   // Size and position every change strip at true 1:1 PDF page scale inside its
   // full-width or single-column container, matching the surrounding PDF slices
   // whether margins are cropped or not.
@@ -397,28 +401,61 @@ function Pages({
           sWidth = Number(strip.dataset.stripWidth ?? paper.width);
         if (!(sWidth > 0)) return;
         const col = strip.closest<HTMLElement>(".paper-column");
-        let boxLeft = visLeft,
-          boxRight = visRight,
-          effectiveLeft = sLeft;
         if (col) {
-          boxLeft = Number(col.dataset.boxLeft ?? visLeft);
-          boxRight = Number(col.dataset.boxRight ?? visRight);
-          const colLeft = Number(col.dataset.colLeft ?? 0),
+          const boxLeft = Number(col.dataset.boxLeft ?? visLeft),
+            boxRight = Number(col.dataset.boxRight ?? visRight),
+            boxSpan = Math.max(1, boxRight - boxLeft),
+            colLeft = Number(col.dataset.colLeft ?? 0),
             colRight = Number(col.dataset.colRight ?? paper.width),
+            colSpan = Math.max(1, colRight - colLeft),
             split = Number(col.dataset.split ?? paper.width / 2);
-          // A continuation strip from the opposite column (e.g. a change wrapping
-          // across the column break) keeps its 1:1 width inside this column.
-          if (sLeft >= colRight - 2 || sLeft + sWidth <= colLeft + 2) {
-            const ownColLeft = sLeft >= split - 2 ? split : 0;
-            effectiveLeft =
-              colLeft +
-              Math.max(0, Math.min(colRight - colLeft - sWidth, sLeft - ownColLeft));
+          // A dynamically inserted wide preview (e.g. a spanning related-effect
+          // or option preview inside a column card) must fit instead of clipping.
+          if (sWidth > colSpan + 4) {
+            strip.style.setProperty("--strip-width", "100%");
+            strip.style.setProperty("--strip-left", "0%");
+            strip.style.removeProperty("--papilot-crop-left");
+            return;
           }
+          // A continuation or before strip from the opposite column clips only
+          // margins cropped in its own source column before translating here.
+          if (sLeft >= colRight - 2 || sLeft + sWidth <= colLeft + 2) {
+            const ownColLeft = sLeft >= split - 2 ? split : 0,
+              ownColRight = sLeft >= split - 2 ? paper.width : split,
+              srcVisLeft = Math.max(ownColLeft, visLeft),
+              srcVisRight = Math.min(ownColRight, visRight),
+              srcClipLeft = Math.max(0, srcVisLeft - sLeft),
+              srcClipRight = Math.max(0, sLeft + sWidth - srcVisRight),
+              visibleWidth = Math.max(1, sWidth - srcClipLeft - srcClipRight);
+            if (visibleWidth > boxSpan + 0.5) {
+              const scale = boxSpan / visibleWidth;
+              strip.style.setProperty("--strip-width", `${(sWidth * scale / boxSpan) * 100}%`);
+              strip.style.setProperty("--strip-left", `${(-srcClipLeft * scale / boxSpan) * 100}%`);
+            } else {
+              strip.style.setProperty("--strip-width", `${(sWidth / boxSpan) * 100}%`);
+              strip.style.setProperty("--strip-left", `${(-srcClipLeft / boxSpan) * 100}%`);
+            }
+            if (srcClipLeft > 0.5) {
+              strip.style.setProperty("--papilot-crop-left", `${(srcClipLeft / sWidth) * 100}%`);
+            } else {
+              strip.style.removeProperty("--papilot-crop-left");
+            }
+            return;
+          }
+          strip.style.setProperty("--strip-width", `${(sWidth / boxSpan) * 100}%`);
+          strip.style.setProperty("--strip-left", `${((sLeft - boxLeft) / boxSpan) * 100}%`);
+          const clippedLeft = Math.max(0, boxLeft - sLeft);
+          if (clippedLeft > 0.5) {
+            strip.style.setProperty("--papilot-crop-left", `${(clippedLeft / sWidth) * 100}%`);
+          } else {
+            strip.style.removeProperty("--papilot-crop-left");
+          }
+          return;
         }
-        const boxSpan = Math.max(1, boxRight - boxLeft);
+        const boxSpan = Math.max(1, visRight - visLeft);
         strip.style.setProperty("--strip-width", `${(sWidth / boxSpan) * 100}%`);
-        strip.style.setProperty("--strip-left", `${((effectiveLeft - boxLeft) / boxSpan) * 100}%`);
-        const clippedLeft = Math.max(0, boxLeft - effectiveLeft);
+        strip.style.setProperty("--strip-left", `${((sLeft - visLeft) / boxSpan) * 100}%`);
+        const clippedLeft = Math.max(0, visLeft - sLeft);
         if (clippedLeft > 0.5) {
           strip.style.setProperty("--papilot-crop-left", `${(clippedLeft / sWidth) * 100}%`);
         } else {
@@ -438,39 +475,42 @@ function Pages({
     ready.current(reader.restored);
     return () => reader.dispose();
   }, [paper, place, restorePlace, preparing]);
-  const context = (cut: Cut, boxLeft: number, boxRight: number) => {
-    const boxSpan = boxRight - boxLeft;
-    if (!cut.context.length || boxSpan <= 0.5 || cut.bottom <= cut.top) return null;
-    const slices = cut.context.flatMap(([left, top, right, bottom]) => {
-      const l = Math.max(left, boxLeft),
-        r = Math.min(right, boxRight);
-      return r - l > 0.5 && bottom - top > 0.1
-        ? [[l, top, r, bottom] as const]
-        : [];
-    });
-    if (!slices.length) return null;
+  // Keep each .paper-slice keyed and measured by its uncropped PDF coordinates
+  // so margin cropping preserves existing review-note anchors and text runs.
+  const context = (cut: Cut, colLeft: number, colRight: number, boxLeft: number, boxRight: number) => {
+    const colSpan = colRight - colLeft,
+      boxSpan = boxRight - boxLeft;
+    if (!cut.context.length || colSpan <= 0.5 || boxSpan <= 0.5 || cut.bottom <= cut.top) return null;
+    const bandStyle = boxLeft > colLeft + 0.01 || boxRight < colRight - 0.01
+      ? {
+          aspectRatio: `${colSpan} / ${cut.bottom - cut.top}`,
+          width: `${(colSpan / boxSpan) * 100}%`,
+          marginLeft: `${((colLeft - boxLeft) / boxSpan) * 100}%`,
+        }
+      : { aspectRatio: `${colSpan} / ${cut.bottom - cut.top}` };
     return (
       <div className="paper-context">
-        <div
-          className="paper-band"
-          style={{ aspectRatio: `${boxSpan} / ${cut.bottom - cut.top}` }}
-        >
-          {slices.map(([left, top, right, bottom]) => (
-            <div
-              key={`${left}:${top}:${right}:${bottom}`}
-              className="paper-slice"
-              data-left={left}
-              data-right={right}
-              data-top={top}
-              data-bottom={bottom}
-              style={{
-                left: `${((left - boxLeft) / boxSpan) * 100}%`,
-                top: `${((top - cut.top) / (cut.bottom - cut.top)) * 100}%`,
-                width: `${((right - left) / boxSpan) * 100}%`,
-                height: `${((bottom - top) / (cut.bottom - cut.top)) * 100}%`,
-              }}
-            />
-          ))}
+        <div className="paper-band" style={bandStyle}>
+          {cut.context.map(([left, top, right, bottom]) => {
+            const cropLeft = Math.max(0, (boxLeft - left) / Math.max(1, right - left));
+            return (
+              <div
+                key={`${left}:${top}:${right}:${bottom}`}
+                className="paper-slice"
+                data-left={left}
+                data-right={right}
+                data-top={top}
+                data-bottom={bottom}
+                style={{
+                  left: `${((left - colLeft) / colSpan) * 100}%`,
+                  top: `${((top - cut.top) / (cut.bottom - cut.top)) * 100}%`,
+                  width: `${((right - left) / colSpan) * 100}%`,
+                  height: `${((bottom - top) / (cut.bottom - cut.top)) * 100}%`,
+                  ...(cropLeft > 0 ? { ["--papilot-crop-left" as string]: `${cropLeft * 100}%` } : {}),
+                }}
+              />
+            );
+          })}
         </div>
       </div>
     );
@@ -490,7 +530,7 @@ function Pages({
                     {cut.shown.map((c) => (
                       <Fragment key={c.index}>{render(c.block, c.index)}</Fragment>
                     ))}
-                    {context(cut, visLeft, visRight)}
+                    {context(cut, 0, paper.width, visLeft, visRight)}
                   </div>
                 ))}
               </Fragment>
@@ -536,7 +576,7 @@ function Pages({
                           {cut.shown.map((c) => (
                             <Fragment key={c.index}>{render(c.block, c.index)}</Fragment>
                           ))}
-                          {context(cut, l, r)}
+                          {context(cut, col.left, col.right, l, r)}
                         </div>
                       ))}
                     </div>
@@ -563,7 +603,8 @@ async function text(content: TextContent, page: PDFPageProxy, slices: HTMLElemen
     const items = content.items.filter((item) => {
       if (!("str" in item)) return false;
       const [, , , , x, y] = pdfjs.Util.transform(viewport.transform, item.transform);
-      return x >= left - 1 && x < right && y > top && y <= bottom + 1;
+      const itemRight = x + Math.max(0, (item.width || 0) * scale);
+      return itemRight > left - 1 && x < right + 1 && y > top && y <= bottom + 1;
     });
     slice.querySelectorAll(".textLayer").forEach((layer) => layer.remove());
     if (!items.length) continue;

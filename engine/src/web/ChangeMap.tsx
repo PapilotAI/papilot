@@ -60,10 +60,12 @@ export function ChangeMap({
       const origin = root.getBoundingClientRect().top + root.clientTop,
         next: (Region | undefined)[] = new Array(stops.length);
       for (const article of root.querySelectorAll<HTMLElement>("[data-stop]")) {
+        if (article.closest("[hidden]")) continue;
         const stopIndex = Number(article.dataset.stop);
         if (!Number.isFinite(stopIndex) || stopIndex < 0 || stopIndex >= stops.length) continue;
-        const box = article.getBoundingClientRect(),
-          top = Math.max(
+        const box = article.getBoundingClientRect();
+        if (box.width === 0 && box.height === 0) continue;
+        const top = Math.max(
             0,
             ((box.top - origin + root.scrollTop) / extent) * trackHeight,
           );
@@ -106,6 +108,10 @@ export function ChangeMap({
       let relevant = false;
       for (const record of records) {
         if ((record.target as Element).closest?.(".pdf-text,.paper-slice,.paper-find-marks,.latex-highlight")) continue;
+        if (record.type === "attributes") {
+          relevant = true;
+          continue;
+        }
         for (const child of record.removedNodes) {
           if (!(child instanceof Element)) continue;
           unwatch(child);
@@ -123,7 +129,7 @@ export function ChangeMap({
       needsMeasure = true;
       schedule();
     });
-    mutations.observe(root, { childList: true, subtree: true });
+    mutations.observe(root, { childList: true, subtree: true, attributes: true, attributeFilter: ["hidden"] });
     root.addEventListener("scroll", schedule, { passive: true });
     schedule();
     return () => {

@@ -12,7 +12,7 @@ function read(key: string): Place | undefined {
 // Where the last reader was, on the new version's pages: the page and the
 // PDF line at the top of the view. Switching between the full paper and the
 // side-by-side pages opens the other view there.
-let spot: { pdf: string; round: string; page: number; y: number } | null = null;
+let spot: { pdf: string; round: string; page: number; y: number; x?: number | null } | null = null;
 // The round a reading place belongs to, whichever view keeps it: the full
 // paper's `…:pdf:N` and the side-by-side pages' `…:compare:N`. Only a switch
 // within a round hands its line on; a new round shows its own place.
@@ -33,7 +33,7 @@ export function fullPaperReader(container: HTMLElement, root: HTMLElement, pdf: 
   // The pages of the version read: the full paper's, or side by side the new
   // version's, beside the old one's.
   const pages = () => [...container.querySelectorAll<HTMLElement>('[data-reader-page]')];
-  const anchors = () => [...container.querySelectorAll<HTMLElement>('[data-reading-anchor]')];
+  const anchors = () => [...container.querySelectorAll<HTMLElement>('[data-reading-anchor]')].filter(item => !item.closest('[hidden]'));
   const top = (element: HTMLElement) => element.getBoundingClientRect().top - root.getBoundingClientRect().top;
   const capture = (): Place => {
     const list = anchors(), anchor = list.find(item => top(item) + item.offsetHeight > 0) || list.at(-1);
@@ -64,28 +64,31 @@ export function fullPaperReader(container: HTMLElement, root: HTMLElement, pdf: 
   const search = fullPaperSearch(container, root, pdf, find => { state = { ...state, find }; announce(); });
   // The page the controls show, and the line of it at the top of the view,
   // in PDF points from the page's top; its top when it starts lower down.
-  const currentSpot = (): { page: number; y: number; height: number } | null => {
+  const currentSpot = (): { page: number; y: number; x: number | null; height: number } | null => {
     const element = pages()[state.page - 1];
     if (!element) return null;
     const height = Number(element.dataset.pdfHeight) || 0;
-    let y = 0;
+    let y = 0, x: number | null = null;
     if (top(element) < 0) {
-      const band = [...element.querySelectorAll<HTMLElement>('[data-pdf-top]')].find(item => top(item) + item.offsetHeight > 0);
+      const band = [...element.querySelectorAll<HTMLElement>('[data-pdf-top]')].find(item => !item.closest('[hidden]') && top(item) + item.offsetHeight > 0);
       const start = Number(band?.dataset.pdfTop ?? 0), end = Number(band?.dataset.pdfBottom ?? 0);
-      if (band) y = start + Math.max(0, Math.min(1, -top(band) / Math.max(1, band.offsetHeight))) * (end - start);
+      if (band) {
+        y = start + Math.max(0, Math.min(1, -top(band) / Math.max(1, band.offsetHeight))) * (end - start);
+        if (band.dataset.pdfLeft !== undefined) x = Number(band.dataset.pdfLeft);
+      }
     }
-    return { page: state.page - 1, y, height };
+    return { page: state.page - 1, y, x, height };
   };
   const capturePosition = (): PdfReaderPosition | null => {
     const place = currentSpot();
     if (!place) return null;
-    return { page: place.page + 1, left: 0, top: Math.max(0, place.height - place.y) };
+    return { page: place.page + 1, left: place.x ?? 0, top: Math.max(0, place.height - place.y) };
   };
   state.capture = capturePosition;
   const mark = () => {
     const place = currentSpot();
     if (!place) return;
-    spot = { pdf: pdf.fingerprints[0] ?? '', round: roundOf(key), page: place.page, y: place.y };
+    spot = { pdf: pdf.fingerprints[0] ?? '', round: roundOf(key), page: place.page, y: place.y, x: place.x };
   };
   const update = () => {
     const list = pages();
@@ -104,24 +107,32 @@ export function fullPaperReader(container: HTMLElement, root: HTMLElement, pdf: 
     announce();
     mark();
   };
-  // Bookmarks use PDF coordinates. Find the surviving PDF band at that height;
-  // a heading replaced by a change lands at that change's before/after row.
-  function destination(element: HTMLElement, y: number | null) {
+  // Bookmarks use PDF coordinates. Find the surviving visible PDF band at that
+  // position (honoring column x when supplied); a heading replaced by a change
+  // lands at that change's before/after row.
+  function destination(element: HTMLElement, y: number | null, x: number | null = null) {
     const pageTop = root.scrollTop + top(element);
     if (y === null) return pageTop;
     const height = Number(element.dataset.pdfHeight), fromTop = height - y;
-    const bands = [...element.querySelectorAll<HTMLElement>('[data-pdf-top]')];
-    const band = bands.find(item => Number(item.dataset.pdfBottom) >= fromTop) || bands.at(-1);
+    const bands = [...element.querySelectorAll<HTMLElement>('[data-pdf-top]')].filter(item => !item.closest('[hidden]'));
+    const band =
+      (x !== null
+        ? bands.find(item =>
+            Number(item.dataset.pdfBottom) >= fromTop &&
+            (item.dataset.pdfLeft === undefined || (Number(item.dataset.pdfLeft) <= x && Number(item.dataset.pdfRight) >= x)))
+        : undefined) ||
+      bands.find(item => Number(item.dataset.pdfBottom) >= fromTop) ||
+      bands.at(-1);
     if (!band) return pageTop;
     const start = Number(band.dataset.pdfTop), end = Number(band.dataset.pdfBottom);
     return Math.max(pageTop, root.scrollTop + top(band) + Math.max(0, Math.min(1, (fromTop - start) / Math.max(1, end - start))) * band.offsetHeight);
   }
-  const goTo = (page: number, y: number | null = null) => {
+  const goTo = (page: number, y: number | null = null, x: number | null = null) => {
     const number = Math.max(1, Math.min(pdf.numPages, page)), element = pages()[number - 1];
     if (!element) return;
     state = { ...state, page: number };
     if (state.zoom.value === 'page-fit') resize();
-    root.scrollTo({ top: destination(element, y), behavior: 'instant' });
+    root.scrollTo({ top: destination(element, y, x), behavior: 'instant' });
     state = { ...state, page: number };
     root.focus({ preventScroll: true }); update();
   };
@@ -182,7 +193,7 @@ export function fullPaperReader(container: HTMLElement, root: HTMLElement, pdf: 
     const action = (event as CustomEvent<PdfReaderCommand>).detail;
     if (action.type === 'state') announce(true);
     else if (action.type === 'page') goTo(action.page);
-    else if (action.type === 'jump') goTo(action.page, action.top);
+    else if (action.type === 'jump') goTo(action.page, action.top, action.left ?? null);
     else if (action.type === 'outline') { const item = state.outline[action.index]; if (item) goTo(item.page, item.top); }
     else if (action.type === 'zoom') zoom(action.value);
     else if (action.type === 'zoomBy') zoom(String(Math.max(0.1, Math.min(10, state.zoom.scale * action.factor))));
@@ -217,7 +228,7 @@ export function fullPaperReader(container: HTMLElement, root: HTMLElement, pdf: 
   if (handed) {
     const element = pages()[handed.page];
     if (element) {
-      root.scrollTop = destination(element, Number(element.dataset.pdfHeight) - handed.y);
+      root.scrollTop = destination(element, Number(element.dataset.pdfHeight) - handed.y, handed.x ?? null);
       // A line near the end of the page may leave the next page the most
       // visible here; then the page itself starts the view, so the controls
       // show the same page as before the switch.

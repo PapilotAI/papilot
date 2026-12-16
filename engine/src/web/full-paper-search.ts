@@ -59,6 +59,7 @@ export function fullPaperSearch(container: HTMLElement, root: HTMLElement, pdf: 
           }
           // A match in replaced lines points to their review row.
           target ||= [...page.querySelectorAll<HTMLElement>('[data-pdf-top]')].find(band =>
+            !band.closest('[hidden]') &&
             Number(band.dataset.pdfTop) <= top && Number(band.dataset.pdfBottom) >= top &&
             (band.dataset.pdfLeft === undefined || (Number(band.dataset.pdfLeft) <= right && Number(band.dataset.pdfRight) >= left)));
           if (selectedMatch && target && revealed !== revealKey) {

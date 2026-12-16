@@ -492,21 +492,21 @@ kbd {
   position: relative;
   /* Short PDF strips still need room for the 11px label and its 4px insets. */
   min-height: 18px;
-  border-left: 2px solid transparent;
+  box-shadow: inset 2px 0 0 var(--side-bar, transparent);
   overflow-x: clip;
 }
 .side.before {
   background: var(--before);
-  border-left-color: var(--red);
+  --side-bar: var(--red);
 }
 .side.after {
   background: var(--after);
-  border-left-color: var(--green);
+  --side-bar: var(--green);
 }
 .side.after.identical {
   min-height: 0;
   background: transparent;
-  border-left-color: var(--line);
+  --side-bar: var(--line);
 }
 .side img {
   mix-blend-mode: multiply;
@@ -654,7 +654,7 @@ kbd {
 .change[data-resolved] .side {
   min-height: 0;
   background: transparent;
-  border-left-color: transparent;
+  --side-bar: transparent;
 }
 .change[data-resolved] .caption {
   display: none;
@@ -1104,6 +1104,7 @@ kbd {
 }
 .paper-context {
   line-height: 0;
+  overflow-x: clip;
 }
 .paper-band {
   position: relative;
@@ -1219,14 +1220,6 @@ kbd {
   right: auto;
   font-size: 10px;
   opacity: 0.85;
-}
-.paper-column[data-column="0"] .change-head .composer {
-  left: 8px;
-  right: auto;
-}
-.paper-column[data-column="1"] .change-head .composer {
-  right: 8px;
-  left: auto;
 }
 @container change-card (max-width: 520px) {
   .change-head {

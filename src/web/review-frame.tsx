@@ -187,7 +187,7 @@ function compactReviewFrame(doc: Document, reserve: number, lead: number, change
       .composer textarea{width:calc(100% - 32px);margin:0 16px;font-size:16px;min-height:76px;max-height:min(140px,30vh)}
       .composer-close,.composer-send{width:36px;height:36px}.composer-send svg{width:18px;height:18px}
       .composer-row{justify-content:flex-end;padding:8px 16px 16px}.composer-row .muted{display:none}
-      .sheet .side .pdf-strip,.sheet .context .pdf-strip{width:calc(100% * var(--pdf-crop-scale,1));margin-left:calc(-100% * var(--pdf-crop-scale,1) * var(--pdf-crop-shift,0))}
+      .sheet .side .pdf-strip:not([data-page-width]),.sheet .context .pdf-strip:not([data-page-width]){width:calc(100% * var(--pdf-crop-scale,1));margin-left:calc(-100% * var(--pdf-crop-scale,1) * var(--pdf-crop-shift,0))}
       .side,.context{overflow-x:clip}
     }
     /* Keep readable names and shortcut hints while drawing only the icons. */
@@ -244,6 +244,7 @@ function compactReviewFrame(doc: Document, reserve: number, lead: number, change
 function cropMargins(doc: Document) {
   let min = 1, max = 0;
   for (const strip of doc.querySelectorAll<HTMLElement>('.pdf-strip')) {
+    if (strip.dataset.pageWidth !== undefined) continue;
     // The renderer knows these edges before any text is laid out. Reading
     // them also includes the compact text layers outside the viewport.
     if (strip.dataset.textLeft !== undefined && strip.dataset.textRight !== undefined) {

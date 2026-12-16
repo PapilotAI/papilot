@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { alignPages, BAR_HEIGHT, BAR_SPACING, freeSlot, inferSpanning, paperPlan, scope, type PageBand, type PlacedChange } from "../../src/web/paper.ts";
+import { alignPages, BAR_HEIGHT, BAR_SPACING, freeSlot, inferSpanning, paperPlan, resolvePageColumns, scope, type PageBand, type PlacedChange } from "../../src/web/paper.ts";
 import type { PageColumnLayout, Rect, Strip } from "../../src/types.ts";
 
 const strip = ([left, top, right, bottom]: Rect, page = 1): Strip => ({
@@ -26,7 +26,7 @@ const plan = (
   changes: PlacedChange[],
   count = 1,
   labels: string[] | null = null,
-  pageColumns?: Record<string, PageColumnLayout>,
+  pageColumns?: readonly PageColumnLayout[],
 ) => paperPlan({ count, labels, changes, width: 600, height: 800, pageColumns });
 
 const allCuts = (bands: PageBand[]) =>
@@ -84,7 +84,7 @@ it("preserves spanning title/footer bands and left-then-right column reading ord
     ],
     1,
     ["1"],
-    { "1": { split: 300, spanning: [[50, 180], [760, 775]] } },
+    [{ page: 1, label: "1", split: 300, spanning: [[50, 180], [760, 775]] }],
   );
   expect(result.pages[0].map((b) => [b.kind, b.top, b.bottom])).toEqual([
     ["full", 0, 180],
@@ -103,13 +103,72 @@ it("keeps full-width edits in full bands beside column edits on the same page", 
     ],
     1,
     ["1"],
-    { "1": { split: 300, spanning: [[50, 180]] } },
+    [{ page: 1, label: "1", split: 300, spanning: [[50, 180]] }],
   );
   expect(result.pages[0].map((b) => [b.kind, b.top, b.bottom])).toEqual([
     ["full", 0, 180],
     ["columns", 180, 800],
   ]);
   expect(allCuts(result.pages[0]).flatMap((c) => c.shown.map((s) => s.index))).toEqual([0, 1]);
+});
+
+it("keeps every change and preserves opposite-column context after cascading barrier promotions", () => {
+  // Change 0 has a full-width before strip; Change 2 overlaps it and expands
+  // the barrier across Change 1. None may be dropped and no unchanged ink may vanish.
+  const rects: Rect[] = [
+    [0, 100, 300, 125],
+    [0, 140, 300, 160],
+    [300, 120, 600, 170],
+  ];
+  const result = plan([
+    change(0, [strip(rects[0])], [strip([0, 100, 600, 125])]),
+    change(1, [strip(rects[1])]),
+    change(2, [strip(rects[2])]),
+  ]);
+  const shown = allCuts(result.pages[0]).flatMap((c) => c.shown.map((s) => s.index));
+  expect(shown).toEqual([0, 1, 2]);
+  const context = allCuts(result.pages[0]).flatMap((c) => c.context);
+  const covers = (x: number, y: number) =>
+    context.filter((r) => r[0] <= x && r[2] > x && r[1] <= y && r[3] > y).length;
+  // Unchanged right-column ink beside Change 0 and left-column ink between Change 0 and 1 survive.
+  expect(covers(450, 110)).toBe(1);
+  expect(covers(150, 132)).toBe(1);
+  expect(covers(150, 165)).toBe(1);
+  // Every point on the page is covered exactly once by a change rect or a context slice.
+  for (let y = 5; y < 800; y += 10)
+    for (let x = 5; x < 600; x += 10)
+      expect(
+        [...rects, ...context].filter(
+          (r) => r[0] <= x && r[2] > x && r[1] <= y && r[3] > y,
+        ),
+      ).toHaveLength(1);
+});
+
+it("promotes a column host to full width when a wide deletion attaches to it", () => {
+  const result = plan([
+    change(0, [strip([30, 200, 280, 220])]),
+    change(1, [], [strip([0, 230, 600, 320])]),
+  ]);
+  expect(result.pages[0].every((b) => b.kind === "full")).toBe(true);
+  expect(allCuts(result.pages[0]).flatMap((c) => c.shown.map((s) => s.index))).toEqual([0, 1]);
+});
+
+it("resolves duplicate page labels to distinct physical pages without colliding", () => {
+  const entries: PageColumnLayout[] = [
+    { page: 1, label: "1", split: 300, spanning: [[50, 180]] },
+    { page: 3, label: "1", split: 300, spanning: [[40, 90]] },
+  ];
+  const full = resolvePageColumns(3, ["1", "2", "1"], entries);
+  expect(full.get(0)?.spanning).toEqual([[50, 180]]);
+  expect(full.has(1)).toBe(false);
+  expect(full.get(2)?.spanning).toEqual([[40, 90]]);
+  // Partial-chapter build whose page 1 & 2 correspond to labels "1" (page 0) and "1" (page 2).
+  const partial = resolvePageColumns(3, ["1", "2", "1"], [
+    { page: 1, label: "1", split: 300, spanning: [[50, 180]] },
+    { page: 2, label: "1", split: 300, spanning: [[40, 90]] },
+  ]);
+  expect(partial.get(0)?.spanning).toEqual([[50, 180]]);
+  expect(partial.get(2)?.spanning).toEqual([[40, 90]]);
 });
 
 it("shows a multi-page change once and preserves source-only change placement", () => {

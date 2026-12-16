@@ -1115,20 +1115,20 @@ export function renderDocument(
 }
 function collectPageColumns(
   document: PdfDocument,
-): Record<string, PageColumnLayout> | undefined {
-  const result: Record<string, PageColumnLayout> = {};
+): PageColumnLayout[] | undefined {
+  const result: PageColumnLayout[] = [];
   const round2 = (n: number) => Math.round(n * 100) / 100;
   for (let i = 0; i < document.length; i++) {
     const page = document.page(i);
     if (!page.twoColumns) continue;
-    const key = page.label || String(i + 1);
-    if (key in result) continue;
-    result[key] = {
+    result.push({
+      page: i + 1,
+      label: page.label || String(i + 1),
       split: round2(page.bounds[0] + page.width / 2),
       spanning: page.spanning.map(([a, b]): Span => [round2(a), round2(b)]),
-    };
+    });
   }
-  return Object.keys(result).length ? result : undefined;
+  return result.length ? result : undefined;
 }
 // Blocks of the same edits are one block; edits that remain in several
 // blocks say why. An edit is in several regions when its crops form

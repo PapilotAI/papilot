@@ -340,6 +340,10 @@ export interface PlaceView {
   with?: string[];
 }
 export interface PageColumnLayout {
+  /** 1-based physical page number in the rendered build. */
+  page: number;
+  /** Page label in the rendered build, for matching partial-chapter builds. */
+  label: string;
   /** Horizontal split point in PDF points between left and right columns. */
   split: number;
   /** Vertical [top, bottom] bands where content spans across the column gutter. */
@@ -350,8 +354,8 @@ export interface RenderedRound {
   sections: { node: string; number: string; title: string; blocks: Block[] }[];
   loose: ChangeBlock[];
   /** Two-column page geometry for revised PDF pages that have two columns,
-   *  keyed by page label. */
-  pageColumns?: Record<string, PageColumnLayout>;
+   *  in document order. */
+  pageColumns?: PageColumnLayout[];
   references?: References;
   /** Changes shown with an earlier round's comparison while the round
    * renders: the round and change that rendered it. */
