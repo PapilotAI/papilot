@@ -9,7 +9,7 @@
 .overleaf-sign-in { margin-top: 14px; display: grid; gap: 8px; justify-items: start; }
 .import-copy .overleaf-sign-in { margin: -8px 0 22px; }
 .overleaf-sign-in form { width: 100%; }
-.overleaf-help { margin-top: 8px; font-size: 12.5px; color: var(--text-2); }
+.overleaf-help { margin-top: 8px; font-size: var(--text-sm); color: var(--text-2); }
 .overleaf-browsers { display: flex; flex-wrap: wrap; gap: 8px; }
 .overleaf-paste { width: 100%; margin-top: 2px; }
 .overleaf-paste > form { margin-top: 12px; }
@@ -98,7 +98,11 @@ button.overleaf-person-file:focus-visible { outline: 2px solid var(--accent); ou
 .overleaf-footer .overleaf-stop, .overleaf-footer .danger { margin-right: auto; }
 .overleaf-footer .overleaf-stop { padding-inline: 0; color: var(--text-2); }
 .overleaf-footer .overleaf-stop:hover { color: var(--red); }
-.overleaf-add input { margin-top: 6px; max-width: 260px; }
+.settings-row.overleaf-add { flex-direction: column; align-items: stretch; gap: 16px; max-width: 480px; }
+.settings-row.overleaf-add .overleaf-sign-in { margin-top: 0; }
+.overleaf-add input { margin-top: 6px; max-width: 100%; height: 32px; background: var(--bg); border-color: var(--line-strong); border-radius: var(--r-md); box-shadow: 0 1px 2px rgb(0 0 0 / .03); }
+:root[data-theme="dark"] .overleaf-add input { background: var(--bg-muted); box-shadow: none; }
+.overleaf-add .overleaf-cookie-row .button { height: 32px; }
 
 @media (max-width: 520px) {
   .overleaf-versions { grid-template-columns: 1fr; }

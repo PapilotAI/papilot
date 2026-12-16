@@ -256,14 +256,20 @@ try {
       await page.emulateMedia({ colorScheme });
       await expect(page.locator('html')).toHaveAttribute('data-theme', colorScheme);
       await expect.poll(() => compileTrigger.evaluate(element => {
-        const channels = color => color.match(/[\d.]+/g).map(Number);
+        const canvas = document.createElement('canvas');
+        canvas.width = 1; canvas.height = 1;
+        const ctx = canvas.getContext('2d');
+        const paint = color => { ctx.fillStyle = color; ctx.fillRect(0, 0, 1, 1); return [...ctx.getImageData(0, 0, 1, 1).data]; };
+        const ancestors = [];
+        for (let cur = element; cur; cur = cur.parentElement) ancestors.push(cur);
+        ctx.fillStyle = '#ffffff'; ctx.fillRect(0, 0, 1, 1);
+        for (const cur of ancestors.reverse()) paint(getComputedStyle(cur).backgroundColor);
+        const bg = [...ctx.getImageData(0, 0, 1, 1).data];
+        const fg = paint(getComputedStyle(element.querySelector('.compile-percent')).color);
         const luminance = rgb => rgb.slice(0, 3).map(value => {
           const channel = value / 255;
           return channel <= 0.04045 ? channel / 12.92 : ((channel + 0.055) / 1.055) ** 2.4;
         }).reduce((sum, value, index) => sum + value * [0.2126, 0.7152, 0.0722][index], 0);
-        const bg = channels(getComputedStyle(element).backgroundColor);
-        const fg = channels(getComputedStyle(element.querySelector('.compile-percent')).color);
-        if ((bg[3] ?? 1) < 0.99 || (fg[3] ?? 1) < 0.99) return 0;
         const background = luminance(bg), foreground = luminance(fg);
         return (Math.max(foreground, background) + 0.05) / (Math.min(foreground, background) + 0.05);
       }), { message: `${colorScheme}: compile-percent contrast must be >= 4.5` }).toBeGreaterThanOrEqual(4.5);
@@ -306,13 +312,24 @@ try {
       else { await page.mouse.move(0, 0); await page.keyboard.press('Escape'); await page.getByRole('button', { name: 'Task list actions', exact: true }).press('ArrowDown'); }
       if (input === 'keyboard') await expect(command).toBeFocused();
       const colors = await command.evaluate(element => {
-        const luminance = color => color.match(/[\d.]+/g).slice(0, 3).map(value => {
-          const channel = Number(value) / 255;
+        const canvas = document.createElement('canvas');
+        canvas.width = 1; canvas.height = 1;
+        const ctx = canvas.getContext('2d');
+        const paint = color => { ctx.fillStyle = color; ctx.fillRect(0, 0, 1, 1); return [...ctx.getImageData(0, 0, 1, 1).data]; };
+        const ancestors = [];
+        for (let cur = element; cur; cur = cur.parentElement) ancestors.push(cur);
+        ctx.fillStyle = '#ffffff'; ctx.fillRect(0, 0, 1, 1);
+        for (const cur of ancestors.reverse()) paint(getComputedStyle(cur).backgroundColor);
+        const bgRgb = [...ctx.getImageData(0, 0, 1, 1).data];
+        const luminance = rgb => rgb.slice(0, 3).map(value => {
+          const channel = value / 255;
           return channel <= 0.04045 ? channel / 12.92 : ((channel + 0.055) / 1.055) ** 2.4;
         }).reduce((sum, value, index) => sum + value * [0.2126, 0.7152, 0.0722][index], 0);
-        const background = luminance(getComputedStyle(element).backgroundColor);
+        const background = luminance(bgRgb);
         return [element, ...element.querySelectorAll('svg, .menu-detail, .menu-hint')].map(child => {
-          const foreground = luminance(getComputedStyle(child).color);
+          ctx.fillStyle = `rgb(${bgRgb[0]}, ${bgRgb[1]}, ${bgRgb[2]})`;
+          ctx.fillRect(0, 0, 1, 1);
+          const foreground = luminance(paint(getComputedStyle(child).color));
           return (Math.max(foreground, background) + 0.05) / (Math.min(foreground, background) + 0.05);
         });
       });

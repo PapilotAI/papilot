@@ -11,8 +11,11 @@ import { parseSkill, SKILL_NAME } from '../skills.ts';
 
 export const SYNCED_CLIENT_PREFERENCE_KEYS = [
   'papilot:language',
+  'papilot:send-key',
+  'papilot:follow-up-behavior',
   'papilot:theme',
   'papilot:appearance',
+  'papilot:custom-themes',
   'papilot:editor-font-size',
   'papilot:notifications',
   'papilot:review:references',

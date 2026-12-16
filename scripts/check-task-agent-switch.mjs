@@ -107,7 +107,7 @@ try {
   await expect(opener).toBeDisabled();
   await expect(menu).not.toBeVisible();
   await expect(activity.locator('.composer-options').getByRole('status', { name: 'Saving…', exact: true })).toBeVisible();
-  await expect(page.getByRole('button', { name: 'Send instructions', exact: true })).toBeDisabled();
+  await expect(page.getByRole('button', { name: 'Queue message', exact: true })).toBeDisabled();
   assert.equal(switches.length, 0, 'The switch waits for the pending model save');
   releaseModel(); holdModel = null;
   await expect.poll(() => switches.length).toBe(1);

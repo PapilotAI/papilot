@@ -92,6 +92,10 @@ async function fixture({ platform = 'darwin', missing = all, existing = false, r
   return { page, context, scenario };
 }
 async function status(dialog, label) {
+  if (label === 'Ready') {
+    await dialog.locator('.requirement-status').waitFor({ state: 'detached' });
+    return;
+  }
   await dialog.locator('.requirement-status').getByText(label, { exact: true }).waitFor();
   assert.equal(await dialog.locator('.requirement-row').count(), 1, 'Each tool has its own settings page');
 }
@@ -109,11 +113,11 @@ try {
   assert.equal(await dialog.getByRole('link', { name: 'Install MacTeX' }).count(), 0);
   await dialog.getByRole('switch', { name: 'Show advanced Git features' }).check();
   await dialog.screenshot({ animations: 'disabled', path: 'test-results/setup-git-desktop.png' });
-  await dialog.getByRole('button', { name: 'Close', exact: true }).focus();
+  await dialog.getByRole('searchbox', { name: 'Search settings', exact: true }).focus();
   await f.page.keyboard.press('Shift+Tab');
   assert.equal(await dialog.getByRole('switch', { name: 'Show advanced Git features' }).evaluate(el => el === document.activeElement), true);
   await f.page.keyboard.press('Tab');
-  assert.equal(await dialog.getByRole('button', { name: 'Close', exact: true }).evaluate(el => el === document.activeElement), true);
+  assert.equal(await dialog.getByRole('searchbox', { name: 'Search settings', exact: true }).evaluate(el => el === document.activeElement), true);
   await f.page.keyboard.press('Escape');
   assert.equal(await dialog.count(), 0);
   await f.page.reload();

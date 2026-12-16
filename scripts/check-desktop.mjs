@@ -252,11 +252,13 @@ try {
     // and re-clicking it while Settings is open on another page switches back.
     await application.evaluate(({ Menu }) => Menu.getApplicationMenu().getMenuItemById('check-updates').click());
     await expect(settings).toBeVisible();
-    await expect(settings.locator('#settings-title')).toHaveText(/^(Updates|版本更新)$/);
+    await expect(settings.locator('#settings-title')).toHaveText(/^(General|常规|通用)$/);
+    await expect(settings.locator('#settings-updates')).toBeFocused();
     await settings.locator('[data-settings-page="git"]').click();
     await expect(settings.locator('#settings-title')).toHaveText('Git');
     await application.evaluate(({ Menu }) => Menu.getApplicationMenu().getMenuItemById('check-updates').click());
-    await expect(settings.locator('#settings-title')).toHaveText(/^(Updates|版本更新)$/);
+    await expect(settings.locator('#settings-title')).toHaveText(/^(General|常规|通用)$/);
+    await expect(settings.locator('#settings-updates')).toBeFocused();
     await close();
   }
   // Verify Electron's real net.request adapter handles 302 manual redirects (GitHub Releases pattern).
@@ -522,7 +524,7 @@ try {
   const settings = page.getByRole('button', { name: /^(Settings|设置)$/ });
   await checkDesktopNotifications(application, page, await (await fetch(`${origin}/api/state`)).json());
   await settings.click();
-  await page.getByRole('button', { name: /^(Updates|版本更新)$/ }).click();
+  await page.locator('[data-settings-page="general"]').click();
   const checkUpdate = page.getByRole('button', { name: /^(Check for updates|检查更新)$/ });
   if (packageManaged) {
     await expect(page.getByText(/^(Updates are managed outside Papilot\.|更新不由 Papilot 管理。)$/)).toBeVisible();
@@ -647,7 +649,7 @@ try {
     try {
       const { view, address } = await opened();
       await view.getByRole('button', { name: /^(Settings|设置)$/ }).click();
-      await view.getByRole('button', { name: /^(Updates|版本更新)$/ }).click();
+      await view.locator('[data-settings-page="general"]').click();
       const channel = view.getByRole('combobox', { name: /Update channel|更新通道/ });
       if (await selectedValue(channel) === 'dev') await view.getByRole('button', { name: /^(Check for updates|检查更新)$/ }).click();
       else await selectOption(channel, 'dev');

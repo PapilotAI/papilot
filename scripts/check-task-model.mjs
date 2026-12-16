@@ -223,7 +223,7 @@ try {
   await effortOption(taskEffort, 'High').click();
   await effortOption(taskEffort, 'Low').click();
   await expect(taskSettings).toContainText('Low');
-  await expect(page.getByRole('button', { name: 'Send instructions', exact: true })).toBeDisabled();
+  await expect(page.getByRole('button', { name: 'Queue message', exact: true })).toBeDisabled();
   releaseModel(); holdModel = null;
   await expect.poll(() => task.effort).toBe('low');
   modelFailure = true;
@@ -273,7 +273,7 @@ try {
   fs.mkdirSync('test-results', { recursive: true });
   await page.screenshot({ path: 'test-results/task-model-desktop.png' });
   await taskModelMenu.getByRole('combobox').press('Escape');
-  await page.getByRole('button', { name: 'Send instructions', exact: true }).click();
+  await page.getByRole('button', { name: 'Queue message', exact: true }).click();
   assert.equal(messages.length, 1);
   assert.equal(task.status, 'running'); assert.equal(task.threadId, 'thread'); assert.equal(task.turnId, 'turn');
   assert.ok(modelChanges.every(change => !('agent' in change)));

@@ -663,7 +663,7 @@ test('concurrent retries with one request key persist only one run and message',
   } finally { f.close(); }
 });
 
-test('parallel distinct messages cannot both occupy the one queued slot', async () => {
+test('parallel distinct messages queue cleanly in FIFO order without overwriting each other', async () => {
   const gate = deferred<typeof feedback>();
   const f = fixture(async () => gate.promise);
   try {
@@ -672,10 +672,12 @@ test('parallel distinct messages cannot both occupy the one queued slot', async 
     const results = Promise.allSettled([first, second]);
     gate.resolve(feedback);
     const settled = await results;
-    assert.equal(settled.filter(result => result.status === 'fulfilled').length, 1);
-    assert.equal(settled.filter(result => result.status === 'rejected').length, 1);
-    assert.equal(f.store.runs().length, 1);
+    assert.equal(settled.filter(result => result.status === 'fulfilled').length, 2);
+    assert.equal(f.store.runs().length, 2);
     assert.equal(f.store.items(f.task.id).length, 1);
+    const snap = f.workspace.snapshot().tasks.find(t => t.id === f.task.id);
+    assert.equal(snap?.queuedRuns?.length, 1);
+    assert.equal(snap?.queuedRuns?.[0]?.text, 'Second instruction.');
   } finally { f.close(); }
 });
 

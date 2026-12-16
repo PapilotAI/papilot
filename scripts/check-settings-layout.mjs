@@ -143,8 +143,8 @@ try {
         await page.evaluate(() => document.fonts.ready);
         if (width > 760) {
           const sidebar = await page.locator('.settings-sidebar').boundingBox();
-          const title = await page.locator('.settings-sidebar-title').boundingBox();
-          assert.ok(Math.abs(title.y - sidebar.y) <= 1, `${language}/${width}/${name}: scrolling to a category keeps the sidebar heading in place`);
+          const search = await page.locator('.settings-search').boundingBox();
+          assert.ok(search.y - sidebar.y <= 16, `${language}/${width}/${name}: scrolling to a category keeps the sidebar search pinned at top`);
         }
         const content = page.locator('.settings-content');
         const overflow = await content.evaluate(root => {
@@ -171,7 +171,7 @@ try {
           for (const colorScheme of ['light', 'dark']) {
             await page.emulateMedia({ colorScheme });
             await expect(page.locator('html')).toHaveAttribute('data-theme', colorScheme);
-            await expect(choice).toHaveCSS('background-color', colorScheme === 'dark' ? 'rgb(56, 56, 56)' : 'rgb(245, 245, 245)');
+            await expect(choice).toHaveCSS('background-color', colorScheme === 'dark' ? 'rgba(255, 255, 255, 0.04)' : 'rgb(255, 255, 255)');
             await page.screenshot({ animations: 'disabled', path: `test-results/settings-commit-language-${language}-${width}-${colorScheme}.png` });
           }
           await choice.click();

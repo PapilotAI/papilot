@@ -120,7 +120,8 @@ export function ZoteroSettings({ api, hosted = false }: { api: ZoteroApi; hosted
 
   const count = (n: number) => n.toLocaleString(locale());
   const local = status?.local, account = status?.account, zoteroOn = status?.use ?? true;
-  const sum = (field: 'items' | 'withPdf' | 'citationKeys') => count(account?.libraries.reduce((total, library) => total + library[field], 0) ?? 0);
+  const total = (field: 'items' | 'withPdf' | 'citationKeys') => account?.libraries.reduce((acc, library) => acc + library[field], 0) ?? 0;
+  const sum = (field: 'items' | 'withPdf' | 'citationKeys') => count(total(field));
   const names = account ? new Intl.ListFormat(locale(), { type: 'conjunction' }).format(account.libraries.map(library => library.name ?? t('My Library'))) : '';
   const budget = openalex?.budget ?? null;
   const budgetRatio = budget && budget.dailyBudgetUsd > 0 ? Math.max(0, Math.min(1, budget.dailyRemainingUsd / budget.dailyBudgetUsd)) : 1;
@@ -188,7 +189,7 @@ export function ZoteroSettings({ api, hosted = false }: { api: ZoteroApi; hosted
           <div className="library-source-title-row">
             <h3 id={zoteroTitle}>Zotero</h3>
           </div>
-          <p id="settings-zotero-detail">{t('Match bibliography entries with your Zotero libraries by citation key, DOI or title, and use their PDFs. Zotero is never changed.')}</p>
+          <p id="settings-zotero-detail">{t('Match bibliography entries by citation key, DOI, or title to use their PDFs.')}</p>
         </div>
         <div className="library-source-actions">
           <input id="settings-zotero" type="checkbox" role="switch" className="switch" aria-label={t('Use PDFs from Zotero')} aria-describedby="settings-zotero-detail" checked={zoteroOn} disabled={!status || switching} onChange={event => void switchUse(event.target.checked)}/>
@@ -211,7 +212,7 @@ export function ZoteroSettings({ api, hosted = false }: { api: ZoteroApi; hosted
                 : <>
                   <p className="library-path-line"><span className="sr-only">{t('Data directory')}: </span><code>{local.dataDir}</code></p>
                   {local.state === 'ready' && <dl className="library-metrics">
-                    <div className="is-primary"><dt>{t('Items with a PDF')}</dt><dd>{count(local.withPdf)}</dd></div>
+                    <div className={local.withPdf > 0 ? 'is-primary' : undefined}><dt>{t('Items with a PDF')}</dt><dd>{count(local.withPdf)}</dd></div>
                     <div><dt>{t('Items')}</dt><dd>{count(local.items)}</dd></div>
                     <div><dt>{t('Items with a citation key')}</dt><dd>{count(local.citationKeys)}</dd></div>
                   </dl>}
@@ -253,7 +254,7 @@ export function ZoteroSettings({ api, hosted = false }: { api: ZoteroApi; hosted
                 {account.libraries.length > 0 && <>
                   <p className="library-subrow-note"><span className="sr-only">{t('Libraries')}: </span>{names}</p>
                   <dl className="library-metrics">
-                    <div className="is-primary"><dt>{t('Items with a PDF')}</dt><dd>{sum('withPdf')}</dd></div>
+                    <div className={total('withPdf') > 0 ? 'is-primary' : undefined}><dt>{t('Items with a PDF')}</dt><dd>{sum('withPdf')}</dd></div>
                     <div><dt>{t('Items')}</dt><dd>{sum('items')}</dd></div>
                     <div><dt>{t('Items with a citation key')}</dt><dd>{sum('citationKeys')}</dd></div>
                   </dl>
