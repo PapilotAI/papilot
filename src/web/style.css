@@ -1217,20 +1217,10 @@ button.collab-note-pill.is-linked:focus-visible{outline:2px solid var(--accent);
 .pdf-toolbar:not(.review-host-bar):has(.pdf-contents-trigger){height:auto;min-height:var(--toolbar-height);flex-wrap:wrap;padding-block:4px}
 .pdf-toolbar-spacer{flex:1;min-width:0}
 .pdf-pager,.pdf-zoom{display:flex;align-items:center;gap:2px;flex-shrink:0}
-.pdf-history{--nav-size:26px;display:flex;align-items:center;gap:1px;flex-shrink:0}
-/* Use the spacer's room for Back without pushing other tools onto another row. */
-.pdf-history[data-active]{container:pdf-history / inline-size;flex:1 0 calc(2 * var(--nav-size) + 1px)}
-.pdf-history[data-active]+.pdf-toolbar-spacer{display:none}
-.pdf-toolbar .pdf-history .icon-button{width:auto;height:auto;min-inline-size:var(--nav-size);min-block-size:28px;color:var(--text-2)}
+.pdf-history{display:flex;align-items:center;gap:1px;flex-shrink:0}
+.pdf-toolbar .pdf-history .icon-button{width:auto;height:auto;min-inline-size:26px;min-block-size:28px;color:var(--text-2)}
 .pdf-toolbar .pdf-history .icon-button:disabled{opacity:.32}
-.pdf-toolbar .pdf-history .pdf-back:enabled{background:var(--accent-soft);color:var(--text);box-shadow:inset 0 0 0 1px var(--accent-line)}
-.pdf-back:enabled svg{color:var(--accent-hover)}
-.pdf-back span{display:none;font-size:12px;font-weight:500}
-@container pdf-history (min-width:118px){
-  .pdf-toolbar .pdf-back{padding-inline-start:7px}
-  .pdf-back span{display:inline;padding-inline:4px 8px}
-}
-@media (hover:hover){.pdf-toolbar .pdf-history .pdf-back:enabled:hover{background:var(--accent-line)}}
+.pdf-toolbar .pdf-history .pdf-back:enabled{color:var(--accent-hover)}
 @media (hover: hover){.pdf-toolbar .pdf-history .icon-button:hover:not(:disabled){color:var(--text)}}
 @media (forced-colors: active){.pdf-toolbar .pdf-history .icon-button{color:ButtonText}.pdf-toolbar .pdf-history .icon-button:disabled{color:GrayText;opacity:1}}
 .pdf-pager{font-size:12px;color:var(--text-2)}
@@ -1250,7 +1240,6 @@ progress.pdf-preparing::-moz-progress-bar{background:none}
   html:not([data-desktop]) .pdf-toolbar .pdf-zoom,.pdf-toolbar .pdf-zoom>.icon-button,.review-host-bar.pdf-toolbar .pdf-pager>.icon-button{display:none}
 }
 @container (max-width:620px){.pdf-pager>.icon-button{display:none}}
-@container (max-width:560px){.pdf-history:not([data-active]){display:none}}
 @container (max-width:400px){.pdf-toolbar .pdf-modes>button{padding:0 6px}.pdf-pages{min-width:24px;padding-left:2px}}
 .pdf-find{display:flex;align-items:center;gap:6px;height:40px;padding:0 8px 0 14px;border-bottom:1px solid var(--line);background:var(--bg);flex-shrink:0}
 .pdf-find>svg{color:var(--text-3)}
@@ -1666,9 +1655,7 @@ progress.pdf-preparing::-moz-progress-bar{background:none}
   .pdf-modes>button{width:30px;height:28px;padding:0;border-radius:6px}
   .pdf-modes>button>span{display:none}
   .pdf-toolbar .icon-button{width:36px;height:36px;border-radius:var(--r-md)}
-  .pdf-history:not([data-active]){display:none}
-  .pdf-history{--nav-size:34px}
-  .pdf-toolbar .pdf-history .icon-button{min-block-size:34px;border-radius:var(--r-md)}
+  .pdf-toolbar .pdf-history .icon-button{width:auto;height:auto;min-inline-size:34px;min-block-size:34px;border-radius:var(--r-md)}
   .pdf-toolbar [data-notes-home] .notes-count,.pdf-toolbar .notes-received::after{top:2px;right:1px;min-width:15px;height:15px;padding:0 3.5px;font-size:9.5px;line-height:15px}
   .pdf-pager{height:30px;padding:0 7px 0 3px;border-radius:8px;background:var(--bg-muted);gap:1px}
   .pdf-pager input{width:30px;height:26px;padding:0 2px;border:0;border-radius:6px;background:transparent;font-size:14px;font-weight:500;color:var(--text)}
@@ -1741,8 +1728,7 @@ progress.pdf-preparing::-moz-progress-bar{background:none}
   .pdf-toolbar .pdf-modes>button{width:28px;height:28px}
   .pdf-toolbar .pdf-contents-trigger{width:30px;height:32px}
   .pdf-toolbar .icon-button{width:32px;height:32px}
-  .pdf-history{--nav-size:30px}
-  .pdf-toolbar .pdf-history .icon-button{min-block-size:32px}
+  .pdf-toolbar .pdf-history .icon-button{width:auto;height:auto;min-inline-size:30px;min-block-size:32px}
   .pdf-toolbar .pdf-pager{padding:0 5px 0 2px;gap:0}
   .pdf-toolbar .pdf-pager input{width:26px}
   .pdf-toolbar .pdf-pages{min-width:16px;font-size:12px}

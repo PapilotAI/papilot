@@ -17,13 +17,12 @@ export function PdfHistoryControls({ canBack, canForward, onBack, onForward }: {
   canBack: boolean; canForward: boolean; onBack: () => void; onForward: () => void;
 }) {
   const mac = typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigator.platform);
-  const back = t('Back'), backLabel = t('Back in PDF'), forwardLabel = t('Forward in PDF');
+  if (!canBack && !canForward) return null;
+  const backLabel = t('Back in PDF'), forwardLabel = t('Forward in PDF');
   const backHint = mac ? '⌘[' : 'Alt+←', forwardHint = mac ? '⌘]' : 'Alt+→';
-  return <div className="pdf-history" role="group" aria-label={t('PDF navigation')} data-active={canBack || canForward || undefined}>
-    <button type="button" className="icon-button pdf-back" aria-label={backLabel.includes(back) ? backLabel : back} title={`${backLabel} (${backHint})`} aria-keyshortcuts={mac ? 'Meta+[ Alt+ArrowLeft' : 'Alt+ArrowLeft'} disabled={!canBack} onClick={onBack}>
-      <Icon name="arrowLeft" size={15}/><span>{back}</span>
-    </button>
-    <button type="button" className="icon-button" aria-label={forwardLabel} title={`${forwardLabel} (${forwardHint})`} aria-keyshortcuts={mac ? 'Meta+] Alt+ArrowRight' : 'Alt+ArrowRight'} disabled={!canForward} onClick={onForward}><Icon name="arrowRight" size={15}/></button>
+  return <div className="pdf-history" role="group" aria-label={t('PDF navigation')}>
+    <button type="button" className="icon-button pdf-back" aria-label={backLabel} title={`${backLabel} (${backHint})`} aria-keyshortcuts={mac ? 'Meta+[ Alt+ArrowLeft' : 'Alt+ArrowLeft'} disabled={!canBack} onClick={onBack}><Icon name="arrowLeft" size={15}/></button>
+    {canForward && <button type="button" className="icon-button" aria-label={forwardLabel} title={`${forwardLabel} (${forwardHint})`} aria-keyshortcuts={mac ? 'Meta+] Alt+ArrowRight' : 'Alt+ArrowRight'} onClick={onForward}><Icon name="arrowRight" size={15}/></button>}
   </div>;
 }
 

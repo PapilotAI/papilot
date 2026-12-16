@@ -465,9 +465,9 @@ export const PdfView = forwardRef<PdfHandle, {
     const box = container.current, viewer = tools.current?.viewer;
     return jumpThresholdForViewport(box?.clientHeight ?? 0, viewer?.currentScale ?? 1);
   }
-  function recordJump(from: PdfPosition | null | undefined, to: PdfPosition | null | undefined): boolean {
+  function recordJump(from: PdfPosition | null | undefined, to: PdfPosition | null | undefined, explicit = false): boolean {
     if (navigatingHistory.current || !pagesReady.current) return false;
-    const next = recordPdfJump(jumpHistory.current, from, to, { threshold: jumpThreshold() });
+    const next = recordPdfJump(jumpHistory.current, from, to, { threshold: jumpThreshold(), explicit });
     if (next === jumpHistory.current) return false;
     setJumpHistory(next);
     return true;
@@ -479,7 +479,7 @@ export const PdfView = forwardRef<PdfHandle, {
   function navigateFrom(from: PdfPosition | null, move: () => void) {
     const origin = from ?? capturePosition();
     move();
-    recordJumpFrom(origin);
+    recordJump(origin, capturePosition(), true);
   }
   function navigate(move: () => void) {
     startNavigation();

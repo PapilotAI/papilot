@@ -6,7 +6,7 @@ Notable changes to Papilot, newest first. The format follows [Keep a Changelog](
 
 ### Added
 
-- Expand **Context** in a PDF link preview to scroll around a citation, equation, figure or other destination without moving the main document. After following a link, click the highlighted **Back** button in the PDF toolbar to return to your reading position.
+- Expand **Context** in a PDF link preview to scroll around a citation, equation, figure or other destination without moving the main document. A left arrow returns to the original position even for short same-page links. The right arrow appears only when you can go forward.
 - Navigate back and forward across PDF jumps (internal links, Contents outline, page entry, Find matches, anchors, notes, and source-to-PDF jumps) with toolbar buttons, `⌘[` / `⌘]` (macOS), `Alt+←` / `Alt+→`, and mouse Back/Forward side buttons across all PDF viewers.
 - Import standard ISO 32000 PDF annotations (highlights, underlines, strikeouts, regions, sticky notes, free text, and `/IRT` reply threads) from annotated PDFs back onto the manuscript via **My notes → Import notes from PDF…**, with automatic quote extraction, SyncTeX source anchoring, round-trip reply updates, and duplicate/page-range reporting.
 - Configure an **OpenAlex API key** in **Settings → Library** (showing daily remaining budget and reset time) to raise OpenAlex lookup limits and fall back to OpenAlex Content API cached open-access PDFs when publishers block direct downloads.
