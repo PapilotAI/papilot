@@ -31,6 +31,7 @@ try {
           { id: '["opengateway","deepseek/deepseek-v4.1-flash-ultrafast"]', name: 'DeepSeek V4.1 Flash UltraFast', source: 'OpenGateway', isDefault: false, efforts: [], defaultEffort: null },
           { id: '["deepseek-official","deepseek-v4-flash"]', name: 'deepseek-v4-flash', source: 'DeepSeek', isDefault: true, efforts: ['off', 'low', 'high', 'max'], defaultEffort: 'high' },
           { id: '["gateway","my-model"]', name: '["gateway","my-model"]', source: 'Gateway', isDefault: false, efforts: [], defaultEffort: null },
+          { id: '["gateway-b","my-model"]', name: '["gateway-b","my-model"]', source: 'Gateway B', isDefault: false, efforts: [], defaultEffort: null },
         ]),
         account: 'Local DeepSeek configuration',
       },
@@ -224,7 +225,7 @@ try {
       await page.screenshot({ path: `test-results/agent-choices-search-${width}.png`, animations: 'disabled' });
       // JSON-tuple wire IDs (DeepSeek Harness) display unwrapped slugs and group sources without exposing raw JSON.
       await card('deepseek').locator('.diagnostic-agent-button').click();
-      await expect(models.locator('.runtime-model-toggle')).toHaveCount(3);
+      await expect(models.locator('.runtime-model-toggle')).toHaveCount(4);
       const dsFirst = models.locator('.runtime-model-toggle').nth(0);
       const dsSecond = models.locator('.runtime-model-toggle').nth(1);
       const dsThird = models.locator('.runtime-model-toggle').nth(2);
@@ -244,15 +245,21 @@ try {
       await dsThird.click();
       await dsFirst.click();
       assert.deepEqual(changes.at(-1), { agent: 'deepseek', hiddenModels: ['["opengateway","deepseek/deepseek-v4.1-flash-ultrafast"]'] });
-      // Settings → General Quick model selector unwraps JSON-tuple display names while saving the original wire ID.
+      // Settings → General Quick model selector disambiguates colliding JSON-tuple models by source while saving raw wire IDs.
       await page.locator('[data-settings-page="general"]').click();
       const quickSelect = page.getByRole('combobox', { name: 'Quick model', exact: true });
       await quickSelect.click();
-      const quickOption = page.getByRole('option', { name: 'my-model', exact: true });
-      await expect(quickOption).toBeVisible();
-      await quickOption.click();
-      await expect(quickSelect).toHaveText('my-model');
+      const quickOptionA = page.getByRole('option', { name: 'my-model · Gateway', exact: true });
+      const quickOptionB = page.getByRole('option', { name: 'my-model · Gateway B', exact: true });
+      await expect(quickOptionA).toBeVisible();
+      await expect(quickOptionB).toBeVisible();
+      await quickOptionA.click();
+      await expect(quickSelect).toHaveText('my-model · Gateway');
       assert.deepEqual(quickChoice, { agent: 'deepseek', model: '["gateway","my-model"]', effort: null });
+      await quickSelect.click();
+      await quickOptionB.click();
+      await expect(quickSelect).toHaveText('my-model · Gateway B');
+      assert.deepEqual(quickChoice, { agent: 'deepseek', model: '["gateway-b","my-model"]', effort: null });
     }
     await context.close();
   }

@@ -18,7 +18,7 @@ import {
   type RuntimeStatus,
 } from '../shared.ts';
 import type { SkillIcon } from '../skill-icons.ts';
-import { formatModelDisplayName, formatModelSlug } from './model-search.ts';
+import { formatModelSelectLabel, formatModelSlug } from './model-search.ts';
 import { BrandIcon } from './brand-icon.tsx';
 import { ChipSelect, type SelectOption } from './chip-select.tsx';
 import { EffortSlider } from './effort-slider.tsx';
@@ -86,7 +86,7 @@ function routeParts(route: CollaborationRoute | null | undefined, runtimes: Part
   if (!route) return null;
   const runtime = runtimes[route.agent];
   const model = route.model ? runtime?.models.find(item => item.id === route.model) : runtime?.models.find(item => item.isDefault);
-  const name = (model ? formatModelDisplayName(model) : '') || (route.model ? formatModelSlug(route.model) : '') || t('Default model');
+  const name = (model ? formatModelSelectLabel(model, runtime?.models || []) : '') || (route.model ? formatModelSlug(route.model) : '') || t('Default model');
   const fast = Boolean(route.serviceTier && route.serviceTier !== 'default');
   return { agent: route.agent, agentName: AGENT_NAMES[route.agent], name, effort: route.effort || null, fast, serviceTier: route.serviceTier || null, model };
 }
@@ -205,11 +205,11 @@ export function CollaborationSettings({ enabled, online, runtimes, load, save }:
       const fallback = visible.find(model => model.isDefault) || visible[0];
       options.push({
         value: JSON.stringify([agent, '']),
-        label: fallback ? `${formatModelDisplayName(fallback)} · ${t('Default')}` : t('Default model'),
+        label: fallback ? `${formatModelSelectLabel(fallback, visible)} · ${t('Default')}` : t('Default model'),
         group: AGENT_NAMES[agent],
       });
       for (const model of visible) {
-        options.push({ value: JSON.stringify([agent, model.id]), label: formatModelDisplayName(model), group: AGENT_NAMES[agent] });
+        options.push({ value: JSON.stringify([agent, model.id]), label: formatModelSelectLabel(model, visible), group: AGENT_NAMES[agent] });
       }
     }
     if (route) {

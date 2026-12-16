@@ -4,7 +4,7 @@ import type { AgentOption } from './agent-picker.tsx';
 import { shownModels } from './agent-choice.ts';
 import { ChipSelect } from './chip-select.tsx';
 import { t } from './i18n.ts';
-import { formatModelDisplayName, formatModelSlug } from './model-search.ts';
+import { formatModelSelectLabel, formatModelSlug } from './model-search.ts';
 
 export interface ModelDefaultSettingsProps {
   agents: AgentOption[];
@@ -27,7 +27,10 @@ function QuickModelSettings({ agents, api, single = false }: { agents: AgentOpti
   const [choice, setChoice] = useState<QuickModel | null | undefined>(undefined), [error, setError] = useState('');
   useEffect(() => { void api.load().then(result => setChoice(result.choice), failure => setError(failure instanceof Error ? failure.message : String(failure))); }, [api]);
   const options = [{ value: 'auto', label: t('Automatic') },
-    ...agents.flatMap(option => shownModels(option.runtime, choice?.agent === option.value ? choice.model ?? undefined : undefined).map(item => ({ value: JSON.stringify([option.value, item.id]), label: formatModelDisplayName(item), ...(single ? {} : { group: option.label }) })))];
+    ...agents.flatMap(option => {
+      const models = shownModels(option.runtime, choice?.agent === option.value ? choice.model ?? undefined : undefined);
+      return models.map(item => ({ value: JSON.stringify([option.value, item.id]), label: formatModelSelectLabel(item, models), ...(single ? {} : { group: option.label }) }));
+    })];
   const value = choice ? JSON.stringify([choice.agent, choice.model]) : 'auto';
   if (choice && !options.some(option => option.value === value)) options.push({ value, label: choice.model ? formatModelSlug(choice.model) : choice.agent, ...(single ? {} : { group: agents.find(option => option.value === choice.agent)?.label || choice.agent }) });
   const save = (next: QuickModel | null) => { setError(''); void api.save(next).then(result => setChoice(result.choice), failure => setError(failure instanceof Error ? failure.message : String(failure))); };

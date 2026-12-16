@@ -303,9 +303,9 @@ export function getTriggerDisplayModelName(
   return getDisplayModelName({ ...model, shortName }, { preferShortName: true });
 }
 
-/** Unwrap a JSON-tuple wire model ID (e.g. DeepSeek Harness's '["provider","model"]') into a readable slug. */
-export function formatModelSlug(id: string): string {
-  if (!id.startsWith('[')) return id;
+/** Parse a JSON-tuple wire model ID ('["provider","model"]') into [provider, slug], or null. */
+export function parseModelSlugTuple(id: string): [string, string] | null {
+  if (!id.startsWith('[')) return null;
   try {
     const parsed: unknown = JSON.parse(id);
     if (
@@ -313,15 +313,37 @@ export function formatModelSlug(id: string): string {
       parsed.length === 2 &&
       parsed.every((part): part is string => typeof part === 'string' && part.trim().length > 0)
     ) {
-      return parsed[1];
+      return [parsed[0], parsed[1]];
     }
   } catch { /* Not a JSON tuple; keep as-is. */ }
-  return id;
+  return null;
+}
+
+/** Unwrap a JSON-tuple wire model ID (e.g. DeepSeek Harness's '["provider","model"]') into a readable slug. */
+export function formatModelSlug(id: string): string {
+  return parseModelSlugTuple(id)?.[1] ?? id;
 }
 
 /** Display name for a runtime model, unwrapping JSON-tuple wire IDs when echoed as name. */
 export function formatModelDisplayName(model: { id: string; name?: string | null }): string {
   return !model.name || model.name === model.id ? formatModelSlug(model.id) : model.name;
+}
+
+/** Label for flat selectors: disambiguates colliding names with source or tuple provider. */
+export function formatModelSelectLabel(
+  model: { id: string; name?: string | null; source?: string | null },
+  siblings: readonly { id: string; name?: string | null; source?: string | null }[],
+): string {
+  const base = formatModelDisplayName(model);
+  const sameName = siblings.filter(other => other.id !== model.id && formatModelDisplayName(other) === base);
+  if (!sameName.length) return base;
+  const source = model.source?.trim() || '';
+  const tupleProvider = parseModelSlugTuple(model.id)?.[0] || '';
+  const sourceCollides = Boolean(source && sameName.some(other => (other.source?.trim() || '') === source));
+  const qualifier = sourceCollides && tupleProvider && tupleProvider !== source
+    ? `${source} (${tupleProvider})`
+    : (source || tupleProvider);
+  return qualifier && qualifier !== base ? `${base} · ${qualifier}` : base;
 }
 
 /** Float starred models to the top of a provider's list while preserving relative order. */

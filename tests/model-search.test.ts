@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   formatModelDisplayName,
+  formatModelSelectLabel,
   formatModelSlug,
   getDisplayModelName,
   getTriggerDisplayModelName,
@@ -91,6 +92,19 @@ test('formatModelSlug unwraps JSON-tuple wire IDs without changing ordinary slug
   assert.equal(formatModelDisplayName({ id: '["gateway","my-model"]', name: '["gateway","my-model"]' }), 'my-model');
   assert.equal(formatModelDisplayName({ id: '["gateway","my-model"]', name: '' }), 'my-model');
   assert.equal(formatModelDisplayName({ id: '["gateway","my-model"]', name: 'My Model' }), 'My Model');
+  const pair = [
+    { id: '["gateway","my-model"]', name: '["gateway","my-model"]', source: 'Gateway' },
+    { id: '["gateway-b","my-model"]', name: '["gateway-b","my-model"]', source: 'Gateway B' },
+  ];
+  assert.equal(formatModelSelectLabel(pair[0], pair), 'my-model · Gateway');
+  assert.equal(formatModelSelectLabel(pair[1], pair), 'my-model · Gateway B');
+  assert.equal(formatModelSelectLabel(pair[0], [pair[0]]), 'my-model');
+  const tupleOnlyPair = [
+    { id: '["gateway","my-model"]', name: '["gateway","my-model"]' },
+    { id: '["gateway-b","my-model"]', name: '["gateway-b","my-model"]' },
+  ];
+  assert.equal(formatModelSelectLabel(tupleOnlyPair[0], tupleOnlyPair), 'my-model · gateway');
+  assert.equal(formatModelSelectLabel(tupleOnlyPair[1], tupleOnlyPair), 'my-model · gateway-b');
 });
 
 test('sortProviderModelsWithFavorites floats starred models to top preserving relative order', () => {
