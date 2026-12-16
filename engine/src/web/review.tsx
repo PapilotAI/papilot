@@ -722,6 +722,20 @@ export function ReviewApp({
       minVisible = Math.min(48, viewWidth * 0.25, itemWidth * 0.5);
     return overlap >= Math.max(1, minVisible);
   }
+  function isCardHorizontallyReadable(article: HTMLElement, rootBox: DOMRect) {
+    const artBox = article.getBoundingClientRect();
+    if (!isHorizontallyReadable(artBox.left, artBox.right, rootBox.left, rootBox.right)) return false;
+    // A promoted full-width card can span the viewport while its rendered
+    // column strips sit entirely offscreen; require at least one visible strip.
+    const strips = [...article.querySelectorAll<HTMLElement>(".side .pdf-strip")].filter(
+      (el) => !el.closest("[hidden]"),
+    );
+    if (!strips.length) return true;
+    return strips.some((strip) => {
+      const sb = strip.getBoundingClientRect();
+      return isHorizontallyReadable(sb.left, sb.right, rootBox.left, rootBox.right);
+    });
+  }
   function reveal(article: HTMLElement, behavior: ScrollBehavior = "instant") {
     const root = paper.current;
     if (!root) return;
@@ -733,9 +747,18 @@ export function ReviewApp({
       minVisibleX = Math.min(48, rootBox.width * 0.25);
     const startLeft = root.scrollLeft;
     let left = startLeft;
-    if (artBox.right <= rootBox.left + minVisibleX || artBox.left >= rootBox.right - minVisibleX || artBox.left < rootBox.left) {
+    const focusStrip = !isCardHorizontallyReadable(article, rootBox)
+      ? [...article.querySelectorAll<HTMLElement>(".side .pdf-strip")].find((el) => !el.closest("[hidden]"))
+      : undefined;
+    const targetBox = focusStrip ? focusStrip.getBoundingClientRect() : artBox;
+    if (
+      focusStrip ||
+      targetBox.right <= rootBox.left + minVisibleX ||
+      targetBox.left >= rootBox.right - minVisibleX ||
+      targetBox.left < rootBox.left
+    ) {
       const paddingLeft = parseFloat(getComputedStyle(root).paddingLeft) || 0;
-      left = Math.max(0, startLeft + artBox.left - rootBox.left - paddingLeft);
+      left = Math.max(0, startLeft + targetBox.left - rootBox.left - paddingLeft);
     }
     const maxScrollLeft = Math.max(0, root.scrollWidth - root.clientWidth),
       clampedLeft = Math.min(left, maxScrollLeft);
@@ -1782,7 +1805,7 @@ export function ReviewApp({
           rootBox &&
           (!currentEl ||
             !currentBox ||
-            !isHorizontallyReadable(currentBox.left, currentBox.right, rootBox.left, rootBox.right) ||
+            !isCardHorizontallyReadable(currentEl, rootBox) ||
             currentBox.bottom <= rootBox.top ||
             currentBox.top >= rootBox.bottom),
       );
@@ -1858,18 +1881,15 @@ export function ReviewApp({
     }
     const box = paper.current.getBoundingClientRect(),
       regions = [...paper.current.querySelectorAll<HTMLElement>("[data-stop]")]
-        .filter((article) => !article.closest("[hidden]") && navigation.includes(Number(article.dataset.stop)))
+        .filter((article) => !article.closest("[hidden]") && navigation.includes(Number(article.dataset.stop)) && isCardHorizontallyReadable(article, box))
         .map((article) => {
           const b = article.getBoundingClientRect();
           return {
             index: Number(article.dataset.stop),
             top: b.top,
             bottom: b.bottom,
-            left: b.left,
-            right: b.right,
           };
-        })
-        .filter((r) => isHorizontallyReadable(r.left, r.right, box.left, box.right));
+        });
     const index = visibleStop(regions, current, box.top + 60, box.bottom - 100);
     // Side by side, reading on selects nothing: a change is selected by a
     // click or by moving to it.

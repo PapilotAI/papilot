@@ -1186,6 +1186,69 @@ test("manual horizontal panning at high zoom switches selection to the visible c
       .poll(() => page.locator("#paper").evaluate((root) => root.scrollLeft))
       .toBeGreaterThan(500);
 
+    // Find at 300% zoom from scrollLeft = 0 must scroll horizontally to reveal
+    // a right-column match instead of leaving it offscreen.
+    await page.locator("#paper").evaluate((root) => {
+      root.scrollTop = 0;
+      root.scrollLeft = 0;
+    });
+    await page.evaluate(() => {
+      window.dispatchEvent(
+        new CustomEvent("papilot:review:pdf-reader-command", {
+          detail: { type: "find", query: "RIGHT PAN 10", again: false, previous: false },
+        }),
+      );
+    });
+    await expect
+      .poll(() =>
+        page.evaluate(() => {
+          const root = document.getElementById("paper")!.getBoundingClientRect();
+          const mark = document.querySelector<HTMLElement>(".paper-find-mark.selected")?.getBoundingClientRect();
+          return Boolean(
+            mark &&
+              mark.right > root.left &&
+              mark.left < root.right &&
+              mark.bottom > root.top &&
+              mark.top < root.bottom,
+          );
+        }),
+      )
+      .toBe(true);
+    await page.evaluate(() => {
+      window.dispatchEvent(
+        new CustomEvent("papilot:review:pdf-reader-command", {
+          detail: { type: "closeFind" },
+        }),
+      );
+    });
+
+    // Near-half crop [0.49, 0, 1, 1] leaves only a 6pt left sliver; bookmark
+    // capture must ignore that sliver and report the visible right column.
+    await page.evaluate(() => {
+      window.dispatchEvent(
+        new CustomEvent("papilot:review:pdf-reader-command", {
+          detail: { type: "zoom", value: "page-width" },
+        }),
+      );
+      window.dispatchEvent(
+        new CustomEvent("papilot:review:pdf-reader-command", {
+          detail: { type: "crop", crop: [0.49, 0, 1, 1] },
+        }),
+      );
+    });
+    await page.locator("#paper").evaluate((root) => {
+      root.scrollTop = 200;
+      root.scrollLeft = 0;
+    });
+    await expect
+      .poll(() =>
+        page.evaluate(() => {
+          const st = (window as unknown as { lastReaderState?: { capture?: () => { page: number; left: number; top: number } | null } }).lastReaderState;
+          return st?.capture?.()?.left ?? -1;
+        }),
+      )
+      .toBeGreaterThanOrEqual(300);
+
     // A source-editor comment request for a cropped-hidden left change must
     // target that left change's own stop and quote, never the visible right card.
     const commentTarget = await page.evaluate(async (round) => {

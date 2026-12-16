@@ -1,6 +1,7 @@
 import type { PDFDocumentProxy } from 'pdfjs-dist';
 import { pdfZoom, PDF_ZOOM_STORAGE, readOutline, PDF_READER_COMMAND, PDF_READER_STATE, type PdfReaderCommand, type PdfReaderCrop, type PdfReaderPosition, type PdfReaderState } from './pdf-reader.ts';
 import { fullPaperSearch } from './full-paper-search.ts';
+import { minColumnHostWidth } from './paper.ts';
 import { clearSoon, keepControls } from './reader-handoff.ts';
 
 interface Place { anchor: string; offset: number; top: number; left: number; zoom: string }
@@ -68,6 +69,23 @@ export function fullPaperReader(container: HTMLElement, root: HTMLElement, pdf: 
     const left = Number(item.dataset.pdfLeft), right = Number(item.dataset.pdfRight);
     return x >= left && (x < right || right >= pageWidth - 0.5);
   };
+  const cropRange = (pageWidth: number) => {
+    const left = currentCrop ? currentCrop[0] * pageWidth : 0,
+      right = currentCrop ? currentCrop[2] * pageWidth : pageWidth;
+    return { left, right, span: Math.max(1, right - left) };
+  };
+  const isBandHorizontallyReadable = (item: HTMLElement, rootBox: DOMRect, pageWidth: number) => {
+    if (pageWidth > 0 && item.dataset.pdfLeft !== undefined && item.dataset.pdfRight !== undefined) {
+      const colLeft = Number(item.dataset.pdfLeft), colRight = Number(item.dataset.pdfRight);
+      const crop = cropRange(pageWidth);
+      const visSpan = Math.min(colRight, crop.right) - Math.max(colLeft, crop.left);
+      if (visSpan < minColumnHostWidth(colRight - colLeft)) return false;
+    }
+    const b = item.getBoundingClientRect();
+    const overlap = Math.max(0, Math.min(b.right, rootBox.right) - Math.max(b.left, rootBox.left));
+    const minVisible = Math.min(48, rootBox.width * 0.25, Math.max(0, b.width) * 0.5);
+    return overlap >= Math.max(1, minVisible);
+  };
   // The page the controls show, and the line of it at the top of the view,
   // in PDF points from the page's top; its top when it starts lower down.
   const currentSpot = (): { page: number; y: number; x: number | null; height: number } | null => {
@@ -80,12 +98,7 @@ export function fullPaperReader(container: HTMLElement, root: HTMLElement, pdf: 
     const verticallyVisible = [...element.querySelectorAll<HTMLElement>('[data-pdf-top]')].filter(
       item => !item.closest('[hidden]') && top(item) + item.offsetHeight > 0,
     );
-    const horizontallyVisible = verticallyVisible.filter(item => {
-      const b = item.getBoundingClientRect();
-      const overlap = Math.max(0, Math.min(b.right, rootBox.right) - Math.max(b.left, rootBox.left));
-      const minVisible = Math.min(48, rootBox.width * 0.25, Math.max(0, b.width) * 0.5);
-      return overlap >= Math.max(1, minVisible);
-    });
+    const horizontallyVisible = verticallyVisible.filter(item => isBandHorizontallyReadable(item, rootBox, pageWidth));
     const visibleBands = horizontallyVisible.length ? horizontallyVisible : verticallyVisible;
     const first = visibleBands[0];
     let band = first;
@@ -98,11 +111,6 @@ export function fullPaperReader(container: HTMLElement, root: HTMLElement, pdf: 
     } else if (first && first.dataset.pdfLeft === undefined && activeColumn?.page === state.page - 1) {
       activeColumn = null;
     }
-    const cropRange = (pageWidth: number) => {
-      const left = currentCrop ? currentCrop[0] * pageWidth : 0,
-        right = currentCrop ? currentCrop[2] * pageWidth : pageWidth;
-      return { left, right, span: Math.max(1, right - left) };
-    };
     const bandX = (item: HTMLElement | undefined): number | null => {
       if (!(pageWidth > 0)) return null;
       const crop = cropRange(pageWidth);
@@ -152,11 +160,33 @@ export function fullPaperReader(container: HTMLElement, root: HTMLElement, pdf: 
     const current = visible[state.page - 1];
     const page = current?.fraction === 1 ? current.index : visible.sort((a, b) => b.fraction - a.fraction)[0]?.index ?? 0;
     let section = -1;
+    const rootBox = root.getBoundingClientRect();
     state.outline.forEach((item, index) => {
-      const element = list[item.page - 1];
-      if (element && destination(element, item.top, item.left ?? null) <= root.scrollTop + root.clientHeight * 0.4) section = index;
+      const itemPage = item.page - 1, element = list[itemPage];
+      if (!element) return;
+      if (itemPage === page) {
+        const pageWidth = Number(element.dataset.pdfWidth) || 0;
+        const band = resolveBand(element, item.top, item.left ?? null);
+        if (band && band.dataset.pdfLeft !== undefined) {
+          if (!isBandHorizontallyReadable(band, rootBox, pageWidth)) return;
+          if (activeColumn && activeColumn.page === page && Number(band.dataset.pdfLeft) > activeColumn.x + 1) return;
+        }
+      }
+      if (destination(element, item.top, item.left ?? null) <= root.scrollTop + root.clientHeight * 0.4) section = index;
     });
-    if (root.scrollTop + root.clientHeight >= root.scrollHeight - 2 && state.outline.length) section = state.outline.length - 1;
+    if (root.scrollTop + root.clientHeight >= root.scrollHeight - 2 && state.outline.length) {
+      const lastItem = state.outline[state.outline.length - 1];
+      const lastEl = list[lastItem.page - 1];
+      const lastBand = lastEl ? resolveBand(lastEl, lastItem.top, lastItem.left ?? null) : undefined;
+      const lastWidth = Number(lastEl?.dataset.pdfWidth) || 0;
+      const lastSkipped = Boolean(
+        lastBand &&
+          lastBand.dataset.pdfLeft !== undefined &&
+          (!isBandHorizontallyReadable(lastBand, rootBox, lastWidth) ||
+            (activeColumn && activeColumn.page === lastItem.page - 1 && Number(lastBand.dataset.pdfLeft) > activeColumn.x + 1)),
+      );
+      if (!lastSkipped) section = state.outline.length - 1;
+    }
     if (activeColumn && activeColumn.page !== page) activeColumn = null;
     state = { ...state, page: page + 1, section };
     announce();

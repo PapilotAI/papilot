@@ -64,7 +64,21 @@ export function fullPaperSearch(container: HTMLElement, root: HTMLElement, pdf: 
             (band.dataset.pdfLeft === undefined || (Number(band.dataset.pdfLeft) <= right && Number(band.dataset.pdfRight) >= left)));
           if (selectedMatch && target && revealed !== revealKey) {
             revealed = revealKey;
-            root.scrollTop += target.getBoundingClientRect().top - root.getBoundingClientRect().top - root.clientHeight / 3;
+            const tBox = target.getBoundingClientRect(),
+              rBox = root.getBoundingClientRect();
+            root.scrollTop += tBox.top - rBox.top - root.clientHeight / 3;
+            if (root.scrollWidth > root.clientWidth + 1) {
+              const pageWidth = Number(page.dataset.pdfWidth) || 0;
+              let matchLeft = tBox.left, matchWidth = tBox.width;
+              if (!target.classList.contains('paper-find-mark') && target.dataset.pdfLeft === undefined && pageWidth > 0) {
+                matchLeft = tBox.left + (left / pageWidth) * tBox.width;
+                matchWidth = ((right - left) / pageWidth) * tBox.width;
+              }
+              if (matchLeft < rBox.left || matchLeft + matchWidth > rBox.right) {
+                const desired = root.scrollLeft + (matchLeft - rBox.left) - Math.max(16, (root.clientWidth - matchWidth) / 2);
+                root.scrollLeft = Math.max(0, Math.min(root.scrollWidth - root.clientWidth, desired));
+              }
+            }
           }
         }
       }
