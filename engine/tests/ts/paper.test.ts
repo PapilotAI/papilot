@@ -154,19 +154,20 @@ it("places wide deletions at full width without collapsing surrounding column tr
     change(2, [], [strip([0, 740, 600, 780])]),
   ]);
   expect(positioned.pages[0].map((b) => [b.kind, b.top, b.bottom])).toEqual([
-    ["columns", 0, 740],
-    ["full", 740, 800],
+    ["columns", 0, 800],
+    ["full", 800, 800],
   ]);
   expect(allCuts(positioned.pages[0]).flatMap((c) => c.shown.map((s) => s.index))).toEqual([0, 1, 2]);
   // Wide deletion at y=80 above the first left-column edit at y=200 must stay
-  // present in the plan without collapsing the column zone below it.
+  // present in the plan without collapsing the column zone below it or cutting
+  // through revised interior text.
   const aboveColumn = plan([
     change(0, [strip([30, 200, 280, 230])]),
     change(1, [], [strip([0, 80, 600, 120])]),
   ]);
   expect(aboveColumn.pages[0].map((b) => [b.kind, b.top, b.bottom])).toEqual([
-    ["full", 0, 80],
-    ["columns", 80, 800],
+    ["full", 0, 0],
+    ["columns", 0, 800],
   ]);
   expect(allCuts(aboveColumn.pages[0]).flatMap((c) => c.shown.map((s) => s.index))).toEqual([1, 0]);
   // Unpositioned wide deletion attached to a column change still promotes its host.
@@ -505,19 +506,23 @@ it("infers spanning title and footer bands while ignoring two-column prose", () 
   ]);
 });
 
-it("keeps a baseline-only deletion full-width on an unconfirmed single-column revised page", () => {
+it("keeps a baseline-only deletion full-width on an unconfirmed single-column revised page without cutting revised prose", () => {
   const narrowDel = change(0, [], [strip([40, 240, 280, 260])]);
   const singleCol = plan([narrowDel], 1, ["1"]);
   expect(singleCol.before).toEqual([]);
   expect(singleCol.pages[0]).toHaveLength(1);
   expect(singleCol.pages[0][0].kind).toBe("full");
   expect(allCuts(singleCol.pages[0]).flatMap((c) => c.shown.map((s) => s.index))).toEqual([0]);
+  // The entire revised page stays a single unbroken context slice (no cut at y=240).
+  expect(allCuts(singleCol.pages[0]).flatMap((c) => c.context)).toEqual([[0, 0, 600, 800]]);
 
   const twoCol = plan([narrowDel], 1, ["1"], [{ page: 1, label: "1", split: 300, spanning: [] }]);
   expect(twoCol.pages[0][0].kind).toBe("columns");
   if (twoCol.pages[0][0].kind === "columns") {
     expect(twoCol.pages[0][0].columns[0].cuts.flatMap((c) => c.shown.map((s) => s.index))).toEqual([0]);
+    expect(twoCol.pages[0][0].columns[0].cuts.flatMap((c) => c.context)).toEqual([[0, 0, 300, 800]]);
     expect(twoCol.pages[0][0].columns[1].cuts.flatMap((c) => c.shown)).toEqual([]);
+    expect(twoCol.pages[0][0].columns[1].cuts.flatMap((c) => c.context)).toEqual([[300, 0, 600, 800]]);
   }
 });
 

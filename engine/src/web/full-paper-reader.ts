@@ -82,7 +82,9 @@ export function fullPaperReader(container: HTMLElement, root: HTMLElement, pdf: 
     );
     const horizontallyVisible = verticallyVisible.filter(item => {
       const b = item.getBoundingClientRect();
-      return b.right > rootBox.left && b.left < rootBox.right;
+      const overlap = Math.max(0, Math.min(b.right, rootBox.right) - Math.max(b.left, rootBox.left));
+      const minVisible = Math.min(48, rootBox.width * 0.25, Math.max(0, b.width) * 0.5);
+      return overlap >= Math.max(1, minVisible);
     });
     const visibleBands = horizontallyVisible.length ? horizontallyVisible : verticallyVisible;
     const first = visibleBands[0];
@@ -152,7 +154,7 @@ export function fullPaperReader(container: HTMLElement, root: HTMLElement, pdf: 
     let section = -1;
     state.outline.forEach((item, index) => {
       const element = list[item.page - 1];
-      if (element && destination(element, item.top) <= root.scrollTop + root.clientHeight * 0.4) section = index;
+      if (element && destination(element, item.top, item.left ?? null) <= root.scrollTop + root.clientHeight * 0.4) section = index;
     });
     if (root.scrollTop + root.clientHeight >= root.scrollHeight - 2 && state.outline.length) section = state.outline.length - 1;
     if (activeColumn && activeColumn.page !== page) activeColumn = null;
@@ -296,7 +298,7 @@ export function fullPaperReader(container: HTMLElement, root: HTMLElement, pdf: 
     if (action.type === 'state') announce(true);
     else if (action.type === 'page') goTo(action.page);
     else if (action.type === 'jump') goTo(action.page, action.top, action.left ?? null);
-    else if (action.type === 'outline') { const item = state.outline[action.index]; if (item) goTo(item.page, item.top); }
+    else if (action.type === 'outline') { const item = state.outline[action.index]; if (item) goTo(item.page, item.top, item.left ?? null); }
     else if (action.type === 'zoom') zoom(action.value);
     else if (action.type === 'zoomBy') zoom(String(Math.max(0.1, Math.min(10, state.zoom.scale * action.factor))));
     else if (action.type === 'crop') options?.onCrop?.(action.crop);

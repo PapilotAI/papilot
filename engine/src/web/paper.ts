@@ -395,7 +395,9 @@ export function paperPlan({
           visibleX && last && last.column >= 0 && !isColumnHostable(last.column, last.page),
         );
         if (!last || last.page !== beforePage || beforeCol !== last.column || lastHidden) {
-          const y = Math.min(height, Math.max(0, firstBefore.top!));
+          // Anchor at a safe page edge rather than an arbitrary baseline Y so
+          // a deletion never slices horizontally through revised PDF glyphs.
+          const y = firstBefore.top! < height / 2 ? 0 : height;
           const anchor: Footprint = {
             page: beforePage,
             top: y,
@@ -422,10 +424,11 @@ export function paperPlan({
             fitsColumn(change, last.page) && isColumnHostable(otherCol, last.page)
               ? otherCol
               : -1;
+          const y = last.bottom < height / 2 ? 0 : height;
           pages[last.page].push({
             page: last.page,
-            top: last.bottom,
-            bottom: last.bottom,
+            top: y,
+            bottom: y,
             shown: [change],
             regions: [],
             column: targetCol,

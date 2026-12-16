@@ -1031,8 +1031,15 @@ test("manual horizontal panning at high zoom switches selection to the visible c
       root.scrollTop = root.scrollTop + (cBox.top - rBox.top) - 100;
     });
     // onScroll must switch selection immediately from the 5px left sliver to
-    // the visible right card even inside the 800ms window.
+    // the visible right card even inside the 800ms window, and bookmark capture
+    // must likewise ignore the 5px left sliver and report the right column.
     await expect(page.locator('.paper .change[data-stop="1"]')).toHaveClass(/current/);
+    const sliverCapture = await page.evaluate(() => {
+      const st = (window as unknown as { lastReaderState?: { capture?: () => { page: number; left: number; top: number } | null } }).lastReaderState;
+      return st?.capture?.() ?? null;
+    });
+    expect(sliverCapture).not.toBeNull();
+    expect(sliverCapture!.left).toBeGreaterThanOrEqual(300);
     // Now pan fully onto the right card for the right-only bookmark check.
     await page.locator("#paper").evaluate((root) => {
       const rightCard = root.querySelector<HTMLElement>('.paper .change[data-stop="1"]')!;
