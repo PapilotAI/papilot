@@ -1,3 +1,10 @@
+/* Match PDF.js link hover on each part of a wrapped citation. Paint the
+   inter-word space without expanding the links' click targets. */
+@media (forced-colors:none) {
+  .pdf-view .annotationLayer .linkAnnotation:not(.hasBorder)>a.pdf-citation-hover{background-color:rgb(255 255 0);opacity:.2}
+  .pdf-view .annotationLayer .linkAnnotation.hasBorder:has(>a.pdf-citation-hover){background-color:rgb(255 255 0 / .2)}
+  .pdf-citation-hover::before{content:"";position:absolute;inset:0 100% 0 auto;width:var(--citation-gap,0);background:inherit;pointer-events:none}
+}
 /* Popover promotes the panel to the top layer when supported. */
 .pdf-peek{position:fixed;inset:auto;margin:0;padding:0;box-sizing:border-box;z-index:100;overflow:hidden;border:1px solid var(--line);border-radius:9px;background:var(--bg);color:var(--text);box-shadow:0 6px 28px #0003;pointer-events:auto}
 .pdf-peek[hidden]{display:none}

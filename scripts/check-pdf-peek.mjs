@@ -26,6 +26,9 @@ Fixture sentence about references: check each target without leaving this line.
 
 Equation~\eqref{eq:energy}, Table~\ref{tab:results}, Figure~\ref{fig:plot}, citation~\cite{reader}.
 
+\noindent A wrapped citation:\hfill\hyperlink{cite.reader}{Ada}\\
+\hyperlink{cite.reader}{Reader}~\hyperlink{cite.reader}{2026}; \hyperlink{cite.after}{Later}
+
 \href{https://example.com}{External website}
 \clearpage
 \section{Equation}
@@ -53,7 +56,9 @@ Beta & 96.1 & 18 \\\hline
 \end{figure}
 \clearpage
 \begin{thebibliography}{42}
+\bibitem{before}Earlier Author. An unrelated paper. 2025.
 \bibitem{reader}Ada Reader. Reading references in context. 2026.
+\bibitem{after}Later Author. Another unrelated paper. 2027.
 \end{thebibliography}
 \end{document}
 `);
@@ -137,6 +142,12 @@ Beta & 96.1 & 18 \\\hline
       await links.nth(index).hover();
       await expect(peek.locator('canvas')).toBeVisible();
       await expect(peek.locator('canvas')).toHaveAttribute('aria-label', new RegExp(expected));
+      if (index === 3) {
+        await expect(links.nth(index)).not.toHaveAttribute('title');
+        await expect(links.nth(index)).toHaveAccessibleName(/2/);
+        await expect(peek.locator('canvas')).not.toHaveAttribute('aria-label', /Earlier|Later/);
+        assert.ok((await peek.boundingBox()).height < 120, 'a one-line citation gets a compact preview');
+      }
       await expect(peek.locator('.pdf-peek-label')).toHaveText(`Page ${index + 2}`);
       await expect(pageNumber).toHaveValue('1'); assert.deepEqual(await position(), initial);
       const pixels = await peek.locator('canvas').evaluate(el => {
@@ -148,6 +159,28 @@ Beta & 96.1 & 18 \\\hline
       await page.screenshot({ path: `test-results/pdf-peek-${index}.png` });
       await page.mouse.move(20, 20); await expect(peek).toBeHidden();
     }
+    // One citation can have separate annotations on successive lines. Its
+    // other occurrence on this page and the next citation stay unmarked.
+    const highlighted = () => links.evaluateAll(list => list.flatMap((link, i) =>
+      getComputedStyle(link).backgroundColor === 'rgb(255, 255, 0)' ? [i] : []));
+    await links.nth(5).hover();
+    await expect.poll(highlighted).toEqual([4, 5, 6]);
+    const citation = peek.locator('canvas');
+    await expect(citation).toHaveAttribute('aria-label', /Ada Reader/);
+    const firstRender = await citation.elementHandle();
+    await links.nth(6).hover();
+    await page.waitForTimeout(450);
+    assert.ok(await firstRender.evaluate(canvas => canvas.isConnected), 'moving from author to year keeps the same preview');
+    await expect.poll(highlighted).toEqual([4, 5, 6]);
+    await links.nth(4).hover();
+    await expect.poll(highlighted).toEqual([4, 5, 6]);
+    const lastPart = await links.nth(6).boundingBox();
+    assert.ok((await peek.boundingBox()).y >= lastPart.y + lastPart.height, 'the preview clears the second line');
+    await page.screenshot({ path: 'test-results/pdf-peek-wrapped.png' });
+    await links.nth(7).hover();
+    await expect.poll(highlighted).toEqual([7]);
+    await page.mouse.move(20, 20); await expect(peek).toBeHidden();
+    await expect.poll(highlighted).toEqual([]);
     // The active marking tool must never handle the Alt-click first.
     const rail = page.getByRole('toolbar', { name: 'Marking tools' });
     for (const tool of ['Magic pen', 'Edit source']) {
@@ -207,6 +240,11 @@ Beta & 96.1 & 18 \\\hline
       const rect = await peek.boundingBox(), viewport = page.viewportSize();
       assert.ok(rect.x >= 0 && rect.y >= 0 && rect.x + rect.width <= viewport.width && rect.y + rect.height <= viewport.height);
       await page.screenshot({ path: `test-results/pdf-peek-${options.theme || (options.fallback ? 'fallback' : 'mobile')}.png` });
+      await page.keyboard.press('Escape'); await expect(peek).toBeHidden();
+      await links.nth(3).click({ modifiers: ['Alt'] });
+      await expect(peek.locator('canvas')).toHaveAttribute('aria-label', /Ada Reader/);
+      await expect(peek.locator('canvas')).not.toHaveAttribute('aria-label', /Earlier|Later/);
+      await peek.screenshot({ path: 'test-results/pdf-peek-citation-' + (options.theme || (options.fallback ? 'fallback' : 'mobile')) + '.png' });
       await page.keyboard.press('Escape'); await expect(peek).toBeHidden();
       if (options.hasTouch) {
         await links.nth(0).tap(); await expect(pageNumber).toHaveValue('2');

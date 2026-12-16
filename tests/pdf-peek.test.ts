@@ -3,7 +3,7 @@ import test from 'node:test';
 import fs from 'node:fs';
 import { degrees, PDFDocument, PDFName, PDFNumber, PDFString } from 'pdf-lib';
 import { getDocument } from 'pdfjs-dist/legacy/build/pdf.mjs';
-import { pdfPeekRegion, resolvePdfDestination } from '../src/web/pdf-destination.ts';
+import { citationEnd, pdfPeekRegion, resolvePdfDestination } from '../src/web/pdf-destination.ts';
 import { cropDocument, fullPageViewport } from '../src/web/pdf-crop.ts';
 
 test('peek resolves real named/explicit PDF destinations and rejects unavailable pages', async () => {
@@ -22,6 +22,36 @@ test('peek resolves real named/explicit PDF destinations and rejects unavailable
     assert.equal(await resolvePdfDestination(document, 'missing-reference'), null);
     for (const page of [-1, document.numPages, 1.5, null, '1']) assert.equal(await resolvePdfDestination(document, [page, { name: 'Fit' }]), null);
     assert.equal((await resolvePdfDestination(document, [0, { name: 'Fit' }]))?.pageNumber, 1);
+  } finally { await task.destroy(); }
+});
+
+test('a final citation fits its lines without the preceding entry or page footer', async () => {
+  const source = await PDFDocument.create();
+  const first = source.addPage(), second = source.addPage();
+  first.drawText('Earlier entry', { x: 70, y: 144, size: 11 });
+  first.drawText('Author, Year. Title of the cited paper.', { x: 70, y: 116, size: 11 });
+  first.drawText('Second line', { x: 82, y: 100, size: 11 });
+  first.drawText('19', { x: 280, y: 36, size: 11 });
+  const names = [
+    PDFString.of('cite.last'), [first.ref, 'XYZ', 70, 132, null],
+    PDFString.of('cite.left'), [second.ref, 'XYZ', 70, 132, null],
+    PDFString.of('cite.right'), [second.ref, 'XYZ', 310, 132, null],
+  ];
+  source.catalog.set(PDFName.of('Names'), source.context.obj({ Dests: { Names: names } }));
+  const task = getDocument({ data: await source.save(), useSystemFonts: true });
+  try {
+    const pdf = await task.promise, page = await pdf.getPage(1);
+    const destination = (await pdf.getDestination('cite.last'))!;
+    const end = await citationEnd(pdf, page, 'cite.last', destination);
+    assert.equal(end, 0);
+    const region = pdfPeekRegion(page, destination, 210, 330, await page.getTextContent(), end);
+    const inside = (baseline: number) => {
+      const [, y] = region.viewport.convertToViewportPoint(70, baseline);
+      return region.top <= y && y < region.top + region.height;
+    };
+    assert.deepEqual([144, 116, 100, 36].map(inside), [false, true, true, false]);
+    assert.equal(await citationEnd(pdf, page, 'figure.1', destination), undefined);
+    assert.equal(await citationEnd(pdf, await pdf.getPage(2), 'cite.left', (await pdf.getDestination('cite.left'))!), undefined);
   } finally { await task.destroy(); }
 });
 

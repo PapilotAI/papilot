@@ -28,7 +28,7 @@ The **Marking tools** rail sits beside the PDF on desktop and floats along the b
 
 ## Reading helpers
 
-- **Peek at references**: hover over an internal link (citation, equation, figure or section from `hyperref`) for 400 ms, Option-click (Alt-click), or focus it with the keyboard to preview the referenced target in place without losing your scroll position.
+- **Peek at references** by hovering over an internal PDF link for 400 ms, Option-clicking (Alt-clicking), or focusing the link with the keyboard. Hovering over the author or year highlights the whole linked citation, even across a line break. For a single-column `hyperref` bibliography, Papilot shows the cited entry when the PDF identifies its boundaries. Other links show the area around the destination. Press Escape to close the preview without losing your place.
 - **Jump history (Back / Forward)**: jumping via an internal link, Contents entry, note, anchor, page number or search match records where you came from. Step back or forward with the toolbar arrows, `⌘[` / `⌘]` (macOS), `Alt+←` / `Alt+→`, or mouse Back/Forward side buttons.
 - **Reading anchors**: click **+** at the end of the tool rail (or press `Shift+B`) to bookmark a passage; jump with numbered buttons or `[` and `]`. Anchors follow their `.tex` source even when edits move the passage to another page.
 - **Crop margins**: trim white page margins per device so two-column or wide margins fill narrow laptop or phone screens without altering your `.tex` geometry.

@@ -1,11 +1,12 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState, type RefObject } from 'react';
 import type { PDFDocumentProxy, PDFPageProxy, RenderTask } from 'pdfjs-dist';
-import { pdfPeekRegion, resolvePdfDestination } from './pdf-destination.ts';
+import { citationEnd, pdfPeekRegion, resolvePdfDestination } from './pdf-destination.ts';
 import { t } from './i18n.ts';
 import './pdf-peek.css';
 
 type Target = {
   link: HTMLAnchorElement;
+  fragments: HTMLAnchorElement[];
   document: PDFDocumentProxy;
   sourcePage: HTMLElement;
   href: string;
@@ -16,6 +17,34 @@ type Size = { width: number; height: number; ratio: number };
 const internalLink = (target: EventTarget | null) => target instanceof Element
   ? target.closest<HTMLAnchorElement>('.linkAnnotation[data-internal-link] a[href*="#"]') : null;
 const redrawingLink = (link: HTMLAnchorElement) => Boolean(link.closest('.annotationLayer[hidden]'));
+
+// A single citation may have a separate PDF annotation for each line and
+// for the year. Walk only consecutive fragments, not every use of the key.
+function citationFragments(link: HTMLAnchorElement) {
+  const links = [link];
+  if (!link.hash.startsWith('#cite.')) return links;
+  for (const forward of [false, true]) {
+    let section = link.closest('.linkAnnotation');
+    let rect = link.getBoundingClientRect();
+    while (section) {
+      section = forward ? section.nextElementSibling : section.previousElementSibling;
+      const other = internalLink(section?.querySelector('a') ?? null);
+      if (!other || other.href !== link.href) break;
+      const next = other.getBoundingClientRect();
+      const [a, b] = forward ? [rect, next] : [next, rect];
+      const gap = b.left - a.right, step = b.top - a.top;
+      const sameLine = Math.abs(step) < a.height / 2 && Math.abs(gap) < a.height;
+      const wrap = step >= a.height / 2 && step < a.height * 1.6 && b.left < a.left;
+      if (!sameLine && !wrap) break;
+      if (sameLine && gap > 0) {
+        (forward ? other : links[0]).style.setProperty('--citation-gap', `${100 * gap / b.width}%`);
+      }
+      if (forward) links.push(other); else links.unshift(other);
+      rect = next;
+    }
+  }
+  return links;
+}
 
 // PDF.js owns the links. Delegate gestures so lazily rendered/replaced
 // annotation layers need no per-link handlers and ordinary clicks keep working.
@@ -32,11 +61,20 @@ export function PdfPeek({ container, document: pdf, disabled }: {
     const box = container.current;
     if (!box || disabled) return;
     let active: HTMLAnchorElement | null = null, timer: ReturnType<typeof setTimeout> | undefined;
+    let fragments: HTMLAnchorElement[] = [];
     let leaving: ReturnType<typeof setTimeout> | undefined, opened = false, displaced = false;
     let pointer: { x: number; y: number } | undefined;
     const recordPointer = (event: PointerEvent) => { pointer = { x: event.clientX, y: event.clientY }; };
     const stationary = (event: PointerEvent) => event.isTrusted && event.clientX === pointer?.x && event.clientY === pointer.y;
+    const clearFragments = () => {
+      for (const part of fragments) {
+        part.classList.remove('pdf-citation-hover');
+        part.style.removeProperty('--citation-gap');
+      }
+      fragments = [];
+    };
     const close = () => {
+      clearFragments();
       clearTimeout(timer); clearTimeout(leaving); active = null; opened = false; displaced = false; focusToRestore.current = null;
       setTarget(null);
     };
@@ -44,11 +82,13 @@ export function PdfPeek({ container, document: pdf, disabled }: {
       clearTimeout(leaving);
       if (link === active && opened) return;
       close(); active = link;
+      fragments = citationFragments(link);
+      if (fragments.length > 1) for (const part of fragments) part.classList.add('pdf-citation-hover');
       const show = () => {
         const sourcePage = link.closest<HTMLElement>('.page');
         if (active === link && sourcePage && box.contains(link)) {
           opened = true;
-          setTarget({ link, document: pdf, sourcePage, href: link.href, annotationId: link.dataset.elementId, close });
+          setTarget({ link, fragments, document: pdf, sourcePage, href: link.href, annotationId: link.dataset.elementId, close });
         }
       };
       if (immediate) show(); else timer = setTimeout(show, 400);
@@ -59,10 +99,11 @@ export function PdfPeek({ container, document: pdf, disabled }: {
       if (link && !(displaced && stationary(event) && link !== active)) {
         recordPointer(event);
         displaced = false;
+        if (opened && fragments.includes(link)) { clearTimeout(leaving); return; }
         open(link);
       }
     };
-    const within = (node: EventTarget | null) => node instanceof Node && (active?.contains(node) || panel.current?.contains(node));
+    const within = (node: EventTarget | null) => node instanceof Node && (fragments.some(part => part.contains(node)) || panel.current?.contains(node));
     const depart = () => {
       clearTimeout(timer); clearTimeout(leaving);
       // A small bridge lets the pointer enter the preview without flicker.
@@ -124,7 +165,7 @@ export function PdfPeek({ container, document: pdf, disabled }: {
       recordPointer(event);
     }, { passive: true, signal });
     window.addEventListener('blur', close, { signal });
-    return () => { abort.abort(); clearTimeout(timer); clearTimeout(leaving); };
+    return () => { abort.abort(); clearTimeout(timer); clearTimeout(leaving); clearFragments(); };
   }, [container, pdf, disabled]);
 
   const shown = !disabled && target?.document === pdf ? target : null;
@@ -160,7 +201,18 @@ export function PdfPeek({ container, document: pdf, disabled }: {
       }
       const anchorLeft = Math.max(viewLeft, rect.left), anchorRight = Math.min(viewRight, rect.right);
       const anchorTop = Math.max(viewTop, rect.top), anchorBottom = Math.min(viewBottom, rect.bottom);
-      const above = anchorTop - top - 2 * margin, below = bottom - anchorBottom - 2 * margin;
+      // Place the card beside the whole citation, but keep tracking the
+      // particular link that opened it for visibility and keyboard focus.
+      let groupLeft = anchorLeft, groupTop = anchorTop, groupBottom = anchorBottom;
+      for (const part of shown.fragments) {
+        if (part === link) continue;
+        const bounds = part.getBoundingClientRect();
+        if (bounds.right <= viewLeft || bounds.left >= viewRight || bounds.bottom <= viewTop || bounds.top >= viewBottom) continue;
+        groupLeft = Math.max(viewLeft, Math.min(groupLeft, bounds.left));
+        groupTop = Math.max(viewTop, Math.min(groupTop, bounds.top));
+        groupBottom = Math.min(viewBottom, Math.max(groupBottom, bounds.bottom));
+      }
+      const above = groupTop - top - 2 * margin, below = bottom - groupBottom - 2 * margin;
       const width = Math.floor(Math.min(560, right - left - 2 * margin));
       // Retain the current crop if it still fits on either side. Resize when
       // it runs out of room or the visual viewport itself changes size.
@@ -173,17 +225,18 @@ export function PdfPeek({ container, document: pdf, disabled }: {
         return false;
       }
 
-      const x = Math.max(left + margin, Math.min(anchorLeft, right - width - margin));
-      const y = below >= height ? anchorBottom + margin : anchorTop - height - margin;
+      const x = Math.max(left + margin, Math.min(groupLeft, right - width - margin));
+      const y = below >= height ? groupBottom + margin : groupTop - margin;
       const ratio = Math.min(window.devicePixelRatio || 1, 2);
       if (measuredSize?.width !== width || measuredSize.height !== height || measuredSize.ratio !== ratio) {
         measuredSize = { width, height, ratio };
         element.style.width = `${width}px`;
-        element.style.height = `${height}px`;
+        element.style.maxHeight = `${height}px`;
         setSize(measuredSize);
       }
       element.style.left = `${x}px`;
       element.style.top = `${y}px`;
+      element.style.transform = below >= height ? '' : 'translateY(-100%)';
       element.style.visibility = '';
       if (focusToRestore.current === link) {
         focusToRestore.current = null;
@@ -245,6 +298,7 @@ type Preview = {
   pageNumber: number;
   page: PDFPageProxy;
   destination: unknown[];
+  end?: number;
   content: Awaited<ReturnType<PDFPageProxy['getTextContent']>> | null;
 };
 
@@ -261,8 +315,11 @@ function PeekContent({ target, size }: { target: Target; size: Size }) {
       const resolved = await resolvePdfDestination(target.document, destination);
       if (!resolved) throw new Error('Invalid PDF destination');
       const page = await target.document.getPage(resolved.pageNumber);
-      const content = await page.getTextContent().catch(() => null);
-      if (!cancelled) setResult({ target, preview: { pageNumber: resolved.pageNumber, page, destination: resolved.explicit, content } });
+      const [content, end] = await Promise.all([
+        page.getTextContent().catch(() => null),
+        citationEnd(target.document, page, destination, resolved.explicit).catch(() => undefined),
+      ]);
+      if (!cancelled) setResult({ target, preview: { pageNumber: resolved.pageNumber, page, destination: resolved.explicit, content, end } });
     })().catch(() => { if (!cancelled) setResult({ target, preview: null }); });
     return () => { cancelled = true; };
   }, [target]);
@@ -287,7 +344,7 @@ function PeekExcerpt({ preview, size, label }: { preview: Preview; size: Size; l
       // Keep the last crop visible during a resize. A fresh canvas also
       // isolates the replacement from a cancelled PDF.js render.
       const output = document.createElement('canvas');
-      const region = pdfPeekRegion(page, destination, element.clientWidth, element.clientHeight - label.current!.offsetHeight, content);
+      const region = pdfPeekRegion(page, destination, element.clientWidth, size.height - 2 - label.current!.offsetHeight, content, preview.end);
       output.width = Math.ceil(region.width * ratio); output.height = Math.ceil(region.height * ratio);
       output.style.width = `${region.width}px`; output.style.height = `${region.height}px`;
       render = page.render({ canvas: output, viewport: region.viewport, transform: [ratio, 0, 0, ratio, -region.left * ratio, -region.top * ratio] });
