@@ -32,6 +32,10 @@ async function fixture(width, dark, language = 'en') {
     if (pathname === '/api/events') return route.fulfill({ contentType: 'text/event-stream', body: ': fixture\n\n' });
     if (pathname === '/api/runtime/requirements') return route.fulfill({ json: readyRequirements });
     if (pathname === '/api/diagnostics') return route.fulfill({ json: { checks: [], ok: true } });
+    if (pathname === '/api/quick-model') {
+      const body = route.request().method() === 'POST' ? route.request().postDataJSON() : null;
+      return route.fulfill({ json: { choice: body?.agent ? body : null } });
+    }
     if (pathname.startsWith('/api/updates')) return route.fulfill({ json: { currentVersion: 'test', phase: 'idle', canUpdate: false } });
     return route.fulfill({ json: {} });
   });
@@ -74,11 +78,11 @@ try {
     if (language === 'en') {
       if (width < 600) await page.locator('.settings-mobile-back').click();
       await page.locator('[data-settings-page="general"]').click();
-      const choice = page.getByRole('combobox', { name: 'Default model', exact: true });
-      await selectOption(choice, JSON.stringify(['pi', 'custom/research']));
-      assert.equal(await selectedValue(choice), JSON.stringify(['pi', 'custom/research']));
-      await expect(choice).toContainText('Pi');
-      await expect(page.getByRole('slider', { name: 'Default reasoning effort' })).toBeVisible();
+      await expect(page.getByRole('combobox', { name: 'Default model', exact: true })).toHaveCount(0);
+      const quick = page.getByRole('combobox', { name: 'Quick model', exact: true });
+      await selectOption(quick, JSON.stringify(['pi', 'custom/research']));
+      await expect(quick).toContainText('Research model');
+      assert.equal(await selectedValue(quick), JSON.stringify(['pi', 'custom/research']));
     }
     await f.context.close();
   }

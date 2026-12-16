@@ -13,6 +13,12 @@ Notable changes to Papilot, newest first. The format follows [Keep a Changelog](
 
 - **Export PDF with notes** now writes standard ISO 32000 PDF annotations (translucent `/Highlight`, `/StrikeOut`, `/Square`, `/Text`, `/Popup`, and UTF-16BE `/Contents`) without altering page dimensions, text, links, or bookmarks.
 
+### Changed
+
+- Redesigned the composer model picker with a left provider rail, synced favorite models (`Cmd/Ctrl+1–9` shortcuts), ranked cross-agent fuzzy search, a dedicated Thinking Level column, and a bottom Speed + Permissions footer.
+- Expanded agent permissions with **Supervised** and **Auto** tiers alongside **Workspace access** and **Full access**, defaulting to **Auto** when available and otherwise **Full access**, while rejecting unavailable saved modes instead of silently escalating them.
+- Redesigned **Settings → Agents** with a full-bleed master-detail layout, grouped Favorites / All / Hidden model lists, inline favorite ordering, and readable ACP model slugs, removing the redundant Default model and Default reasoning effort rows from **Settings → General**. ([#488](https://github.com/PapilotAI/papilot/pull/488))
+
 ## [0.17.2] - 2026-12-15
 
 Switch the PDF review and export stack from MuPDF to permissive libraries (PDFium, hayro-svg, and pdf-lib), download an on-demand **Lightweight Git** fallback when system Git is missing, pre-compile Side-by-Side review PDFs in the background, scope `Cmd/Ctrl+Z` undo cleanly to the focused panel, and refine workspace navigation, Papilot Connect, and the browser LaTeX demo. See the [release notes](docs/releases/0.17.2/release-notes.md) for update instructions.

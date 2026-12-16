@@ -370,6 +370,7 @@
   "Send enabled as true or false.": "enabled 必須為 true 或 false。",
   "Send enabled or hiddenModels.": "請傳送 enabled 或 hiddenModels。",
   "Send enabled, executor, or autoSyncGithub.": "請傳送 enabled、executor 或 autoSyncGithub。",
+  "Send favoriteModels as a list of model entries.": "請將 favoriteModels 作為模型項目清單傳送。",
   "Send hiddenModels as a list of model IDs.": "請將 hiddenModels 作為模型 ID 列表傳送。",
   "Send indirectChanges as true or false.": "請以 true 或 false 傳送 indirectChanges。",
   "Send noteAlternativeRange as few, balanced or many.": "請將 noteAlternativeRange 設為 few、balanced 或 many。",

@@ -46,7 +46,7 @@ import { registerSkillRoutes } from './skill-routes.ts';
 import { SkillLibrary } from './skill-library.ts';
 import { registerMemoryRoutes } from './memory-routes.ts';
 import { type Listener, equals, getTunnelSession, guard } from './access.ts';
-import { isTaskReviewNote, isAgentId, isMarkKind, PRESET_QUICK_NOTES, QUICK_NOTE_LIMIT, validateQuickNotes, type AgentId, type Annotation, type EvidenceMark, type LibraryReport, type AnnotationBatch, type AnnotationBatchResult, type NoteReturnState, type NoteSummary, type PdfAnnotationImportResult, type QuickNote, type SourceFile, type Task } from '../shared.ts';
+import { isTaskReviewNote, isAgentId, isMarkKind, normalizeFavoriteModels, PRESET_QUICK_NOTES, QUICK_NOTE_LIMIT, validateQuickNotes, type AgentId, type Annotation, type EvidenceMark, type LibraryReport, type AnnotationBatch, type AnnotationBatchResult, type NoteReturnState, type NoteSummary, type PdfAnnotationImportResult, type QuickNote, type SourceFile, type Task } from '../shared.ts';
 import type { SourceFileRead } from '../../engine/src/types.ts';
 import { parseGroupInstructions } from '../note-groups.ts';
 import { noteOptionContext, noteOptionsKey, replacesProposal } from './note-options.ts';
@@ -715,8 +715,25 @@ export async function buildApp(options: AppOptions) {
     return quickModelState();
   });
   app.post('/api/agent-settings', (request, reply) => {
-    const { agent, enabled, hiddenModels, reset } = (request.body as any) || {};
-    if (reset === true) { workspace.resetAgentSettings(); return { ok: true }; }
+    const { agent, enabled, hiddenModels, favoriteModels, reset } = (request.body as any) || {};
+    if (reset !== undefined) {
+      if (reset !== true || agent !== undefined || enabled !== undefined || hiddenModels !== undefined || favoriteModels !== undefined) {
+        return reply.code(400).send({ error: 'Unknown agent.' });
+      }
+      workspace.resetAgentSettings();
+      return { ok: true };
+    }
+    if (favoriteModels !== undefined) {
+      if (agent !== undefined || enabled !== undefined || hiddenModels !== undefined
+        || !Array.isArray(favoriteModels) || !favoriteModels.every(item => item && typeof item === 'object'
+        && isAgentId((item as any).agent)
+        && typeof (item as any).model === 'string' && Boolean((item as any).model.trim()) && !(item as any).model.includes('\0') && (item as any).model.length <= 300
+        && ((item as any).providerId === undefined || (typeof (item as any).providerId === 'string' && !(item as any).providerId.includes('\0') && (item as any).providerId.length <= 120)))) {
+        return reply.code(400).send({ error: 'Send favoriteModels as a list of model entries.' });
+      }
+      workspace.setFavoriteModels(normalizeFavoriteModels(favoriteModels, null));
+      return { ok: true };
+    }
     if (!isAgentId(agent) || agent === 'collaboration' || agent === 'chatgpt') return reply.code(400).send({ error: 'Unknown agent.' });
     if (enabled === undefined && hiddenModels === undefined) return reply.code(400).send({ error: 'Send enabled or hiddenModels.' });
     if (enabled !== undefined && typeof enabled !== 'boolean') return reply.code(400).send({ error: 'Send enabled as true or false.' });

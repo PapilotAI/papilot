@@ -176,10 +176,9 @@ try {
     await expect(accountCard).toContainText('42%');
     await expect(accountCard.locator('a[href="https://host.example/usage"]')).toBeVisible();
     await expect(accountCard.locator('a[href="https://host.example/account"]')).toBeVisible();
-    // Single-agent default model hides redundant "Papilot Writer · " prefix.
-    const defaultModelButton = settingsDialog.locator('.settings-model-select').first();
-    await expect(defaultModelButton).toContainText('Writer Pro');
-    assert.equal((await defaultModelButton.textContent()).includes('Papilot Writer'), false);
+    // Default model & effort live in the composer picker rather than Settings → General.
+    await expect(settingsDialog.getByRole('combobox', { name: 'Default model', exact: true })).toHaveCount(0);
+    await expect(settingsDialog.getByRole('slider', { name: 'Default reasoning effort', exact: true })).toHaveCount(0);
 
     // Desktop-only pages and sidebar footer are hidden in managed web mode.
     for (const hiddenPage of ['latex', 'agents', 'updates', 'experiments', 'statistics']) {

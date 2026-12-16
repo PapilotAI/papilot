@@ -370,6 +370,7 @@
   "Send enabled as true or false.": "Invia enabled come true o false.",
   "Send enabled or hiddenModels.": "Invia enabled o hiddenModels.",
   "Send enabled, executor, or autoSyncGithub.": "Invia enabled, executor o autoSyncGithub.",
+  "Send favoriteModels as a list of model entries.": "Invia favoriteModels come elenco di voci di modello.",
   "Send hiddenModels as a list of model IDs.": "Invia hiddenModels come elenco di ID modello.",
   "Send indirectChanges as true or false.": "Invia indirectChanges come true o false.",
   "Send noteAlternativeRange as few, balanced or many.": "Imposta noteAlternativeRange su few, balanced o many.",

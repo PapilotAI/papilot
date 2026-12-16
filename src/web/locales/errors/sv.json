@@ -370,6 +370,7 @@
   "Send enabled as true or false.": "Skicka enabled som true eller false.",
   "Send enabled or hiddenModels.": "Skicka enabled eller hiddenModels.",
   "Send enabled, executor, or autoSyncGithub.": "Skicka enabled, executor eller autoSyncGithub.",
+  "Send favoriteModels as a list of model entries.": "Skicka favoriteModels som en lista med modellposter.",
   "Send hiddenModels as a list of model IDs.": "Skicka hiddenModels som en lista med modell-ID:n.",
   "Send indirectChanges as true or false.": "Skicka indirectChanges som true eller false.",
   "Send noteAlternativeRange as few, balanced or many.": "Ange noteAlternativeRange som few, balanced eller many.",

@@ -183,6 +183,20 @@ test('changing data asks first, a declined change is not made, and commands need
   assert.ok(readOnly.includes('search_text') && !readOnly.includes('edit_file') && !readOnly.includes('run_command'));
 });
 
+test('supervised Writer requires per-command approval even inside chore mode', async () => {
+  const dir = paper();
+  try {
+    const declined = host(dir, { mode: () => 'supervised', chore: () => ({ reason: 'Check output' }), approve: async () => false });
+    await assert.rejects(call(writerTools(declined), 'run_command', { command: 'echo should-not-run > out.txt' }), /declined/);
+    assert.equal(fs.existsSync(path.join(dir, 'out.txt')), false);
+
+    const accepted = host(dir, { mode: () => 'supervised', chore: () => ({ reason: 'Check output' }) });
+    const out = await call(writerTools(accepted), 'run_command', { command: 'echo supervised-ok' });
+    assert.match(out, /supervised-ok/);
+    assert.deepEqual(accepted.approvals, ['Run shell command']);
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
 for (const scenario of ['timeout', 'cancel', 'cancel without pipes']) test(`chore commands stop their descendants on ${scenario}`, async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'papilot command ')), stop = new AbortController();
   const tools = writerTools(host(dir, { chore: () => ({ reason: 'Test cancellation' }) }));
