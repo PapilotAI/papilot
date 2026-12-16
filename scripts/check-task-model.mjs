@@ -151,14 +151,16 @@ try {
   await taskModelMenu.getByRole('combobox').press('Escape');
   await page.reload();
   await expect(taskSettings).toContainText('Fast model');
-  // Desktop Mod+1 favorite shortcut on a running Full access task must send stop: false and never overwrite saved Supervised permissions.
+  // Desktop Mod+1 favorite shortcut on a running Full access task must send stop: false and never overwrite saved permissions or model preferences.
   task.permissions = 'full';
   snapshot.favoriteModels = [{ agent: 'claude', model: 'opus' }];
-  await page.evaluate(() => {
+  const savedFastPref = JSON.stringify({ effort: 'xhigh', serviceTier: 'ultrafast' });
+  await page.evaluate(pref => {
     localStorage.setItem('papilot:permissions:codex', 'supervised');
+    localStorage.setItem('papilot:model-preferences:["codex","fast-model"]', pref);
     window.papilotDesktop = { platform: 'darwin' };
     window.dispatchEvent(new Event('online'));
-  });
+  }, savedFastPref);
   await page.getByRole('textbox', { name: 'Instructions for Codex' }).focus();
   await page.keyboard.press(process.platform === 'darwin' ? 'Meta+1' : 'Control+1');
   await expect.poll(() => agentSwitches.length).toBe(1);
@@ -166,6 +168,7 @@ try {
   assert.equal(agentSwitches[0].stop, false, 'desktop favorite shortcut must not pass stop: true');
   assert.equal(task.agent, 'codex', 'running Codex task must remain uninterrupted');
   assert.equal(await page.evaluate(() => localStorage.getItem('papilot:permissions:codex')), 'supervised', 'rejected cross-agent shortcut must not overwrite saved permissions');
+  assert.equal(await page.evaluate(() => localStorage.getItem('papilot:model-preferences:["codex","fast-model"]')), savedFastPref, 'rejected cross-agent shortcut must not overwrite saved model preferences');
   // Opening the picker with a cross-agent favorite highlighted and pressing ArrowRight must not interrupt the running task.
   await taskSettings.click();
   await taskModelMenu.getByRole('combobox').press('ArrowRight');
@@ -173,7 +176,12 @@ try {
   await page.keyboard.press('Escape');
   delete task.permissions;
   delete snapshot.favoriteModels;
-  await page.evaluate(() => { localStorage.removeItem('papilot:permissions:codex'); delete window.papilotDesktop; window.dispatchEvent(new Event('online')); });
+  await page.evaluate(() => {
+    localStorage.removeItem('papilot:permissions:codex');
+    localStorage.removeItem('papilot:model-preferences:["codex","fast-model"]');
+    delete window.papilotDesktop;
+    window.dispatchEvent(new Event('online'));
+  });
   await taskSettings.click();
   await expect(effortOption(taskEffort, 'Medium')).toHaveAttribute('aria-checked', 'true');
   await taskModelMenu.getByRole('option', { name: 'Deep model · Codex', exact: true }).last().click();
@@ -516,7 +524,16 @@ try {
   await choosePermission('Workspace access');
   await composer.keyboard.press('Escape');
   await submit('deep-model'); assert.equal(creates.at(-1).permissions, 'workspace');
-  defaults.runtime.permissionOptions.push({ value: 'full', label: 'Full access', detail: 'Approve all tools' });
+  // Startup with missing permissionOptions must preserve saved supervised permissions instead of submitting workspace.
+  const savedPermOptions = defaults.runtime.permissionOptions;
+  delete defaults.runtime.permissionOptions;
+  await composer.evaluate(() => {
+    localStorage.setItem('papilot:permissions:codex', 'supervised');
+    window.dispatchEvent(new Event('online'));
+  });
+  await submit('deep-model');
+  assert.equal(creates.at(-1).permissions, 'supervised', 'missing runtime permissionOptions must preserve saved supervised preference');
+  defaults.runtime.permissionOptions = [...savedPermOptions, { value: 'full', label: 'Full access', detail: 'Approve all tools' }];
   await composer.evaluate(() => window.dispatchEvent(new Event('online')));
   await newSettings.click();
   await choosePermission('Full access');

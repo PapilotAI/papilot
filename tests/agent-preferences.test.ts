@@ -51,10 +51,12 @@ test('permissions default to auto when offered, else full, and restore per-agent
   assert.equal(readPermissionPreference('codex', undefined, store), 'workspace');
   assert.equal(readPermissionPreference('codex', { ...fullOnly, permissionOptions: [] }, store), 'workspace');
   assert.equal(readPermissionPreference('codex', fullOnly, store), 'workspace', 'a temporary missing capability does not erase the choice');
-  // An unavailable saved permission is preserved instead of escalating to auto or full.
+  // An unavailable or not-yet-loaded saved permission is preserved instead of escalating to workspace, auto, or full.
   savePermissionPreference('claude', 'supervised', store);
   assert.equal(readPermissionPreference('claude', withAuto, store), 'supervised');
   assert.equal(readPermissionPreference('claude', fullOnly, store), 'supervised');
+  assert.equal(readPermissionPreference('claude', undefined, store), 'supervised');
+  assert.equal(readPermissionPreference('claude', { ...fullOnly, permissionOptions: [] }, store), 'supervised');
 });
 
 test('favorite models normalize, deduplicate, toggle, reorder, and persist cleanly', () => {

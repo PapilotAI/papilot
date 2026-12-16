@@ -82,12 +82,12 @@ export function TaskModelPicker({ task, runtime, runtimes, disabled, reconnectin
     // Finish any queued model edits before stopping the current turn.
     queue.current = queue.current.then(async () => {
       try {
-        remember(saved.current);
         const model = nextRuntime?.models.find(model => id ? model.id === id : model.isDefault);
         const preference = readModelPreferences(nextAgent, id, model);
         await switchAgent({ agent: nextAgent, model: id, effort: preference ? taskEffort(preference.effort, model) : '',
           ...(nextAgent === 'codex' ? { serviceTier: modelServiceTier(model, preference?.serviceTier) } : {}),
           permissions: nextPermissions, stop });
+        remember(saved.current);
       }
       catch (error) { reportError(error); }
       finally { switchPending.current = false; setSwitching(false); onSaving(false); refresh(); }
