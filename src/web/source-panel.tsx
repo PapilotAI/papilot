@@ -832,6 +832,19 @@ export function useSourceEdit({ api, projectId, taskId, version, build, head, pd
   };
 }
 
+const TOUCH_BAR_MEDIA = '(max-width: 680px), (pointer: coarse)';
+function useTouchBar() {
+  const [matches, setMatches] = useState(() => typeof window !== 'undefined' && window.matchMedia(TOUCH_BAR_MEDIA).matches);
+  useEffect(() => {
+    const query = window.matchMedia(TOUCH_BAR_MEDIA);
+    const onChange = () => setMatches(query.matches);
+    onChange();
+    query.addEventListener('change', onChange);
+    return () => query.removeEventListener('change', onChange);
+  }, []);
+  return matches;
+}
+
 function SourcePanel({ edit, name, dirty, mount, blocked, onClose, onSave, onReload, onJump, onProblems }: {
   /** The browser refused the editor's own window. */
   blocked: boolean;
@@ -841,12 +854,12 @@ function SourcePanel({ edit, name, dirty, mount, blocked, onClose, onSave, onRel
   onClose: () => void; onSave: () => void; onReload: () => void;
   onJump: (line: number) => void; onProblems: () => void;
 }) {
-  const file = edit.file, compile = edit.compile;
+  const file = edit.file, compile = edit.compile, touchBar = useTouchBar();
   return <section className="source-panel" aria-label={t('Edit source')} data-state={edit.state} data-readonly={file?.readOnly || undefined}
     onKeyDown={event => {
       if (event.key === 'Escape' && !event.defaultPrevented && !dirty && !edit.saving) { event.preventDefault(); onClose(); }
     }}>
-    {file && <header className="source-panel-bar">
+    {file && touchBar && <header className="source-panel-bar">
       <span className="source-panel-file" title={file.file}>{name}</span>
       {!file.readOnly && <button type="button" className="button primary compact source-panel-save" disabled={!dirty || Boolean(edit.saving)} aria-busy={Boolean(edit.saving) || undefined} onClick={onSave}>{edit.saving ? t('Saving…') : t('Save')}</button>}
       <button type="button" className="icon-button source-panel-close" aria-label={t('Close')} title={t('Close')} onClick={onClose}><Icon name="close" size={16}/></button>
