@@ -202,10 +202,14 @@ export async function renameWithRetry(from: string, to: string, options: RenameR
   const attempts = platform === 'win32' ? 10 : 1;
   for (let attempt = 1; ; attempt++) {
     signal?.throwIfAborted();
-    if (!overwrite && await fs.promises.lstat(to).catch(() => undefined)) {
-      throw new Error('A file or folder with that name already exists.');
-    }
     try {
+      if (!overwrite) {
+        const existing = await fs.promises.lstat(to).catch((err: NodeJS.ErrnoException) => {
+          if (err?.code === 'ENOENT') return undefined;
+          throw err;
+        });
+        if (existing) throw new Error('A file or folder with that name already exists.');
+      }
       await fs.promises.rename(from, to);
       return;
     } catch (error) {
@@ -300,11 +304,19 @@ export async function renameRepositoryEntry(root: string, from: unknown, to: unk
   if (existingTarget && !caseOnlySameEntry) throw new Error('A file or folder with that name already exists.');
   await fs.promises.mkdir(path.dirname(target.abs), { recursive: true });
   if (caseOnlySameEntry) {
-    const hop = path.join(path.dirname(source.abs), `.papilot-rename-${randomUUID()}`);
+    const hopName = `.papilot-rename-${randomUUID()}`;
+    const sourceDirRel = path.posix.dirname(source.rel);
+    const hopRel = sourceDirRel === '.' ? hopName : `${sourceDirRel}/${hopName}`;
+    const hop = path.join(path.dirname(source.abs), hopName);
     await renameWithRetry(source.abs, hop, { overwrite: false });
     try { await renameWithRetry(hop, target.abs, { overwrite: false }); }
     catch (error) {
-      await renameWithRetry(hop, source.abs, { overwrite: false }).catch(() => undefined);
+      try {
+        await renameWithRetry(hop, source.abs, { overwrite: false });
+      } catch {
+        const reason = error instanceof Error ? error.message : String(error);
+        throw new Error(`${reason} The original entry could not be restored and was preserved at “${hopRel}”.`, { cause: error });
+      }
       throw error;
     }
   } else {
