@@ -478,9 +478,40 @@ export interface Usage { plan: string | null; windows: UsageWindow[]; credits: {
 // hidden: collaboration mode is not enabled, or the author turned the agent
 // off in Settings → Agents. hiddenModels: models left out of the pickers.
 export interface RuntimeStatus { hidden?: boolean; hiddenModels?: string[]; permissionOptions?: TaskPermissionOption[]; supportsReadOnlyTasks?: false; canRefresh?: boolean; connected: boolean; authenticated: boolean; authenticationUnchecked?: true; account: string | null; error: string | null; models: AgentModel[]; usage?: Usage | null; installed?: boolean }
+// A starred agent/model entry shown in the Favorites rail and bound to Cmd/Ctrl+1..9.
+export interface FavoriteModel {
+  agent: AgentId;
+  /** Reserved for future multi-instance providers (defaults to agent). */
+  providerId?: string;
+  model: string;
+}
+export const MAX_FAVORITE_MODELS = 32;
+export function normalizeFavoriteModels(value: unknown): FavoriteModel[] {
+  if (!Array.isArray(value)) return [];
+  const seen = new Set<string>();
+  const out: FavoriteModel[] = [];
+  for (const entry of value) {
+    if (!entry || typeof entry !== 'object') continue;
+    const item = entry as Record<string, unknown>;
+    if (!isAgentId(item.agent)) continue;
+    if (typeof item.model !== 'string' || item.model.length > 300 || item.model.includes('\0')) continue;
+    const providerId = typeof item.providerId === 'string' && item.providerId.trim() && item.providerId.length <= 120 && !item.providerId.includes('\0')
+      ? item.providerId.trim() : undefined;
+    const key = `${providerId || item.agent}\0${item.model}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push({ agent: item.agent, ...(providerId && providerId !== item.agent ? { providerId } : {}), model: item.model });
+    if (out.length >= MAX_FAVORITE_MODELS) break;
+  }
+  return out;
+}
 // A change in Settings → Agents: turn an agent on or off, choose which of its
-// models the pickers offer, or turn every agent on and show every model.
-export type AgentSettingsChange = { agent: AgentId; enabled?: boolean; hiddenModels?: string[] } | { reset: true };
+// models the pickers offer, update starred favorites, or turn every agent on
+// and show every model.
+export type AgentSettingsChange =
+  | { agent: AgentId; enabled?: boolean; hiddenModels?: string[] }
+  | { favoriteModels: FavoriteModel[] }
+  | { reset: true };
 export interface DiagnosticCheck { id: string; ok: boolean; severity: 'error' | 'warn' | 'info'; detail: string; fix: string | null }
 // A compact summary of the host tools required to work on papers.
 export interface GitInstallProgress {
@@ -594,7 +625,7 @@ export interface ConnectState {
   activeRemote?: { environmentId: string; label: string } | null;
 }
 
-export interface Snapshot { projects: Project[]; manuscriptNoteCounts?: Record<string, number>; tasks: Task[]; pinnedTaskIds?: string[]; requests: PendingRequest[]; runtime: RuntimeStatus; runtimes?: Partial<Record<AgentId, RuntimeStatus>>; allowedAgents?: AgentId[]; singlePaper?: true; host?: HostChrome; connect?: ConnectState; version: string; gitAvailable?: boolean; overleaf?: OverleafState; inputHistory?: string[] }
+export interface Snapshot { projects: Project[]; manuscriptNoteCounts?: Record<string, number>; tasks: Task[]; pinnedTaskIds?: string[]; requests: PendingRequest[]; runtime: RuntimeStatus; runtimes?: Partial<Record<AgentId, RuntimeStatus>>; favoriteModels?: FavoriteModel[]; allowedAgents?: AgentId[]; singlePaper?: true; host?: HostChrome; connect?: ConnectState; version: string; gitAvailable?: boolean; overleaf?: OverleafState; inputHistory?: string[] }
 // Live synchronization of a paper folder with an Overleaf project. A conflict
 // is a passage (or whole file) both sides changed while Papilot was away:
 // Overleaf's version stayed, and the author's can be put back.

@@ -67,6 +67,7 @@ export function SettingsDialog({ theme, onTheme, resolved, appearance, onAppeara
     }
   }, [initialPage, initialPageSeq]);
   const [query, setQuery] = useState('');
+  const [refreshingAgents, setRefreshingAgents] = useState(false);
   const [environment, setEnvironment] = useState('');
   useEffect(() => { if (window.papilotDesktop?.platform === 'win32') void window.papilotDesktop.environment?.().then(setEnvironment); }, []);
   const [checkReferences, setCheckReferences] = useState(() => browserStorage.getItem(REFERENCE_CHECKS) !== 'off');
@@ -101,7 +102,7 @@ export function SettingsDialog({ theme, onTheme, resolved, appearance, onAppeara
   const showExperimentsPage = Boolean(!hosted && (diagnostics?.compiler || workflow || chatgptPro || window.papilotDesktop?.platform === 'darwin'));
   const groups: { label: string; entries: SettingsEntry[] }[] = [
     { label: t('Personal'), entries: [
-      { page: 'general', label: t('General'), icon: 'settings', keywords: `${t('Language')} ${t('Default model')} ${t('Default reasoning effort')}${showHostAccount ? ` ${t('Account')} ${t('Usage & limits')}` : ''}` },
+      { page: 'general', label: t('General'), icon: 'settings', keywords: `${t('Language')} ${t('Quick model')}${showHostAccount ? ` ${t('Account')} ${t('Usage & limits')}` : ''}` },
       { page: 'appearance', label: t('Appearance'), icon: 'sun', keywords: `${t('Light')} ${t('Dark')} ${t('System')} ${t('Theme')} ${t('Accent')} ${t('Background')} ${t('Foreground')} ${t('Interface size')} ${t('Text size')} ${t('Editor font size')}` },
       { page: 'notifications', label: t('Notifications'), icon: 'bell' },
       { page: 'shortcuts', label: t('Keyboard shortcuts'), icon: 'keyboard' },
@@ -202,6 +203,13 @@ export function SettingsDialog({ theme, onTheme, resolved, appearance, onAppeara
           {resolvedPage === 'licenses' && <button type="button" className="settings-back" onClick={() => goTo('about')}><Icon name="chevronLeft" size={14}/>{t('About Papilot')}</button>}
           {resolvedPage === 'connect-account' && <button type="button" className="settings-back" onClick={() => goTo('connect')}><Icon name="chevronLeft" size={14}/>{t('Papilot Connect')}</button>}
           <h2 id="settings-title" tabIndex={-1}>{(resolvedPage === 'latex' || resolvedPage === 'git' || resolvedPage === 'overleaf' || resolvedPage === 'zotero') && <BrandIcon name={resolvedPage} size={30}/>}{title}</h2>
+          {resolvedPage === 'agents' && showAgentsPage && diagnostics && (
+            <button type="button" className="runtime-providers-refresh" disabled={!diagnostics.online || refreshingAgents} aria-busy={refreshingAgents || undefined} onClick={() => {
+              if (refreshingAgents) return;
+              setRefreshingAgents(true);
+              void diagnostics.reconnect().catch(() => {}).finally(() => setRefreshingAgents(false));
+            }}><Icon name="refresh" size={13}/><span>{refreshingAgents ? t('Refreshing…') : t('Refresh status')}</span></button>
+          )}
         </header>
         {resolvedPage === 'general' && <div className="settings-page">
           {showHostAccount && host && <section className="settings-card settings-card-body settings-account-card" aria-label={t('Account')}>

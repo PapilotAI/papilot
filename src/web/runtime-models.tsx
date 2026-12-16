@@ -1,41 +1,173 @@
-import { useState } from 'react';
-import type { AgentModel } from '../shared.ts';
+import { Fragment, useState } from 'react';
+import type { AgentId, AgentModel, FavoriteModel } from '../shared.ts';
 import { Icon } from './icons.tsx';
-import { t } from './i18n.ts';
+import { t, tn } from './i18n.ts';
+import { isFavoriteModel } from './agent-providers.ts';
+import { formatModelSlug, rankModelPickerSearch, resolveModelShortName } from './model-search.ts';
 
-// An agent's models. With onHide, each one is a toggle for whether the
-// pickers offer it. A long catalog can be searched, and Show all and Hide all
-// then apply to the matches.
-export function RuntimeModels({ models, connected, hidden = [], onHide, onRefresh, refreshing = false }: { models: AgentModel[]; connected: boolean; hidden?: string[]; onHide?: (hidden: string[]) => void; onRefresh?: () => void; refreshing?: boolean }) {
-  const [expanded, setExpanded] = useState(false), [query, setQuery] = useState('');
-  const terms = onHide ? query.trim().toLocaleLowerCase().split(/\s+/).filter(Boolean) : [];
-  const matches = terms.length ? models.filter(model => terms.every(term => `${model.name} ${model.id}`.toLocaleLowerCase().includes(term))) : models;
-  const visible = expanded || terms.length ? matches : matches.slice(0, 6);
-  const hiddenCount = models.filter(model => hidden.includes(model.id)).length;
-  const matching = matches.map(model => model.id);
-  const toggle = (id: string) => onHide?.(hidden.includes(id) ? hidden.filter(item => item !== id) : [...hidden, id]);
-  const showAll = Boolean(onHide && connected && matching.some(id => hidden.includes(id)));
-  const hideAll = Boolean(onHide && connected && matching.some(id => !hidden.includes(id)));
+const ALIAS_SLUGS = new Set(['default', 'auto']);
+
+// Faithful port of T3 ProviderModelsSection:
+// - Grouped vertical rows: Favorites (with ↑/↓ reorder), All, Hidden from picker
+// - Anti-jump heldPlacements: toggling a single row dims it in place until bulk toggle or remount
+// - Inline filter bar, bulk Show all / Hide all, capability tags (Fast mode, No reasoning)
+export function RuntimeModels({ agent, models, connected, hidden = [], favorites = [], onHide, onToggleFavorite, onMoveFavorite, onRefresh, refreshing = false }: {
+  agent?: AgentId; models: AgentModel[]; connected: boolean; hidden?: string[]; favorites?: readonly FavoriteModel[];
+  onHide?: (hidden: string[]) => void; onToggleFavorite?: (modelId: string) => void;
+  onMoveFavorite?: (modelId: string, direction: -1 | 1) => void;
+  onRefresh?: () => void; refreshing?: boolean;
+}) {
+  const [query, setQuery] = useState('');
+  // A row toggled on its own keeps its placement until a bulk toggle or remount regroups the list.
+  const [heldPlacements, setHeldPlacements] = useState<ReadonlyMap<string, boolean>>(() => new Map());
+  const searching = Boolean(onHide && query.trim());
+  const isStarred = (id: string) => Boolean(agent && isFavoriteModel(favorites, agent, id));
+  const isHidden = (id: string) => hidden.includes(id);
+
+  // Favorites that the provider no longer reports still appear so their star can be cleared.
+  const reportedIds = new Set(models.map(model => model.id));
+  const agentFavorites = agent ? favorites.filter(entry => entry.agent === agent && entry.model) : [];
+  const unreportedFavorites: AgentModel[] = onHide
+    ? agentFavorites
+        .filter(entry => entry.model && !reportedIds.has(entry.model))
+        .map(entry => ({ id: entry.model, name: formatModelSlug(entry.model), isDefault: false, efforts: [], defaultEffort: null }))
+    : [];
+  const listed = [...models, ...unreportedFavorites];
+
+  const isPlacedHidden = (id: string) => heldPlacements.get(id) ?? isHidden(id);
+  const favoriteOrder = new Map(agentFavorites.map((entry, idx) => [entry.model, idx]));
+  const ordered = onHide && !searching
+    ? [
+        ...listed.filter(model => isStarred(model.id)).sort((a, b) => (favoriteOrder.get(a.id) ?? 0) - (favoriteOrder.get(b.id) ?? 0)),
+        ...listed.filter(model => !isStarred(model.id) && !isPlacedHidden(model.id)),
+        ...listed.filter(model => !isStarred(model.id) && isPlacedHidden(model.id)),
+      ]
+    : listed;
+
+  const matches = searching
+    ? rankModelPickerSearch(listed, query, model => {
+        const displaySlug = formatModelSlug(model.id);
+        return {
+          name: model.name || displaySlug,
+          slug: displaySlug,
+          shortName: agent ? resolveModelShortName({ name: model.name || displaySlug }, agent) : undefined,
+          subProvider: model.source,
+          driverKind: agent || '',
+          providerDisplayName: agent || '',
+          isFavorite: isStarred(model.id),
+        };
+      })
+    : ordered;
+
+  const hiddenCount = models.filter(model => isHidden(model.id)).length;
+  const favoriteModels = ordered.filter(model => isStarred(model.id));
+  const favoriteCount = favoriteModels.length;
+  // Reasoning is the norm, so only its absence is labeled, and only when other models have it.
+  const flagMissingReasoning = models.some(model => model.efforts.length > 0);
+  const matching = matches.filter(model => reportedIds.has(model.id)).map(model => model.id);
+  const toggle = (id: string) => {
+    setHeldPlacements(current => (current.has(id) ? current : new Map(current).set(id, isHidden(id))));
+    onHide?.(isHidden(id) ? hidden.filter(item => item !== id) : [...hidden, id]);
+  };
+  const showAll = Boolean(onHide && connected && matching.some(id => isHidden(id)));
+  const hideAll = Boolean(onHide && connected && matching.some(id => !isHidden(id)));
+
+  const groupOf = (model: AgentModel): 'favorite' | 'visible' | 'hidden' =>
+    isStarred(model.id) ? 'favorite' : isPlacedHidden(model.id) ? 'hidden' : 'visible';
+
   return <section className="runtime-agent-models" aria-label={t('Available models')}>
     <div className="runtime-models-head">
-      <h5>{t('Available models')}{connected && models.length > 0 && <small>{hiddenCount ? t('{shown} of {total}', { shown: models.length - hiddenCount, total: models.length }) : models.length}</small>}</h5>
+      <h5>
+        {t('Available models')}
+        {connected && models.length > 0 && <small>
+          {hiddenCount ? t('{shown} of {total}', { shown: models.length - hiddenCount, total: models.length }) : models.length}
+          {favoriteCount > 0 ? ` · ${tn(favoriteCount, '{n} favorite', '{n} favorites')}` : ''}
+        </small>}
+      </h5>
       {(showAll || hideAll || (connected && onRefresh)) && <div className="runtime-models-actions">
-        {showAll && <button type="button" onClick={() => onHide!(hidden.filter(id => !matching.includes(id)))}>{t('Show all')}</button>}
-        {hideAll && <button type="button" onClick={() => onHide!([...new Set([...hidden, ...matching])])}>{t('Hide all')}</button>}
+        {showAll && <button type="button" onClick={() => { setHeldPlacements(new Map()); onHide!(hidden.filter(id => !matching.includes(id))); }}>{t('Show all')}</button>}
+        {hideAll && <button type="button" onClick={() => { setHeldPlacements(new Map()); onHide!([...new Set([...hidden, ...matching])]); }}>{t('Hide all')}</button>}
         {connected && onRefresh && <button type="button" disabled={refreshing} aria-busy={refreshing || undefined} onClick={onRefresh}>{refreshing ? t('Refreshing…') : t('Refresh')}</button>}
       </div>}
     </div>
-    {!connected ? <p>{t('Connect and sign in to load the model list.')}</p> : !models.length ? <p>{t('This agent has not reported a model list. Its configured default can still be used.')}</p> : <>
-      {onHide && models.length > 6 && <label className="model-search runtime-model-search"><Icon name="search" size={13}/><input type="search" value={query} placeholder={t('Search models')} aria-label={t('Search models')} onChange={event => setQuery(event.target.value)}/></label>}
+    {!connected ? <p>{t('Connect and sign in to load the model list.')}</p> : !listed.length ? <p>{t('This agent has not reported a model list. Its configured default can still be used.')}</p> : <>
+      {onHide && models.length > 6 && <label className="model-search runtime-model-search"><Icon name="search" size={13}/><input type="search" value={query} placeholder={t('Search models')} aria-label={t('Search models')} onChange={event => setQuery(event.target.value)} onKeyDown={event => {
+        if (event.key === 'Escape' && query) { event.preventDefault(); event.stopPropagation(); setQuery(''); }
+      }}/></label>}
       {onHide
-        ? <div className="runtime-model-list runtime-model-toggles" role="group" aria-label={t('Models offered in the model picker')}>{visible.map(model => (
-          <button key={model.id} type="button" aria-pressed={!hidden.includes(model.id)} title={model.id} onClick={() => toggle(model.id)}><Icon name={hidden.includes(model.id) ? 'plus' : 'check'} size={12}/><span>{model.name || model.id}</span></button>
-        ))}</div>
-        : <ul className="runtime-model-list" tabIndex={expanded ? 0 : undefined}>{visible.map(model => <li key={model.id} title={model.id}>
-          <span>{model.name || model.id}</span>{model.isDefault && <small>{t('Default')}</small>}
-        </li>)}</ul>}
-      {terms.length > 0 && !matches.length && <p className="runtime-model-empty">{t('No models match “{query}”', { query: query.trim() })}</p>}
-      {!terms.length && models.length > 6 && <button type="button" className="runtime-model-more" aria-expanded={expanded} onClick={() => setExpanded(value => !value)}>{expanded ? t('Show fewer models') : t('Show {n} more models', { n: models.length - visible.length })}<Icon name={expanded ? 'chevronUp' : 'chevronDown'} size={13}/></button>}
+        ? <div className="runtime-model-list runtime-model-toggles" role="group" aria-label={t('Models offered in the model picker')}>
+            {matches.map((model, index) => {
+              const reported = reportedIds.has(model.id);
+              const shown = reported && !isHidden(model.id);
+              const starred = isStarred(model.id);
+              const group = groupOf(model);
+              const prev = matches[index - 1];
+              const startsGroup = !searching && (prev === undefined || groupOf(prev) !== group);
+              const showGroupHead = startsGroup && (
+                (group === 'favorite' && favoriteCount > 0) ||
+                (group === 'visible' && favoriteCount > 0) ||
+                group === 'hidden'
+              );
+              const displaySlug = formatModelSlug(model.id);
+              const label = model.name || displaySlug;
+              const hasSlug = Boolean(model.name && displaySlug && model.name !== displaySlug);
+              const caps: string[] = [];
+              if (model.source) caps.push(model.source);
+              if (model.serviceTiers?.length) caps.push(t('Fast mode'));
+              if (flagMissingReasoning && reported && !ALIAS_SLUGS.has(model.id) && model.efforts.length === 0) caps.push(t('No reasoning'));
+              const favIdx = starred ? favoriteModels.findIndex(item => item.id === model.id) : -1;
+              const canMoveUp = Boolean(onMoveFavorite && !searching && starred && favIdx > 0);
+              const canMoveDown = Boolean(onMoveFavorite && !searching && starred && favIdx >= 0 && favIdx < favoriteModels.length - 1);
+              return <Fragment key={model.id}>
+                {showGroupHead && (
+                  <div className="runtime-model-group-label">
+                    {group === 'favorite' ? t('Favorites') : group === 'hidden' ? t('Hidden from picker') : t('All')}
+                  </div>
+                )}
+                <div className={'runtime-model-chip runtime-model-row' + (shown ? '' : ' is-hidden')}>
+                  {onToggleFavorite ? (
+                    <button
+                      type="button"
+                      className={'runtime-model-star' + (starred ? ' is-favorite' : '')}
+                      aria-pressed={starred}
+                      aria-label={starred ? t('Remove {model} from favorites', { model: label }) : t('Add {model} to favorites', { model: label })}
+                      title={starred ? t('Remove from favorites') : t('Add to favorites')}
+                      onClick={() => onToggleFavorite(model.id)}
+                    >
+                      <Icon name={starred ? 'starFilled' : 'star'} size={12}/>
+                    </button>
+                  ) : null}
+                  <button
+                    type="button"
+                    className="runtime-model-toggle"
+                    aria-label={label}
+                    aria-pressed={shown}
+                    disabled={!reported}
+                    title={displaySlug}
+                    onClick={() => toggle(model.id)}
+                  >
+                    <span>{label}</span>
+                    {hasSlug && <code className="runtime-model-slug">{displaySlug}</code>}
+                    {caps.length > 0 && <small className="runtime-model-meta">{caps.join(' · ')}</small>}
+                    <i className={'runtime-model-pill' + (shown ? ' is-on' : '')} aria-hidden="true"/>
+                  </button>
+                  {starred && onMoveFavorite && !searching && favoriteCount > 1 && (
+                    <span className="runtime-model-move">
+                      <button type="button" className="icon-button" disabled={!canMoveUp} aria-label={t('Move {model} up', { model: label })} onClick={() => onMoveFavorite(model.id, -1)}><Icon name="chevronUp" size={12}/></button>
+                      <button type="button" className="icon-button" disabled={!canMoveDown} aria-label={t('Move {model} down', { model: label })} onClick={() => onMoveFavorite(model.id, 1)}><Icon name="chevronDown" size={12}/></button>
+                    </span>
+                  )}
+                </div>
+              </Fragment>;
+            })}
+          </div>
+        : <ul className="runtime-model-list">{matches.map(model => {
+          const displaySlug = formatModelSlug(model.id);
+          return <li key={model.id} title={displaySlug}>
+            <span>{model.name || displaySlug}</span>{model.isDefault && <small>{t('Default')}</small>}
+          </li>;
+        })}</ul>}
+      {searching && !matches.length && <p className="runtime-model-empty">{t('No models match “{query}”', { query: query.trim() })}</p>}
     </>}
   </section>;
 }

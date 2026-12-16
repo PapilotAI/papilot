@@ -2853,7 +2853,7 @@ test('the chosen conflict-resolution agent takes over a merge suggestion once it
     await wake();
     const merging = f.store.task(f.task.id);
     assert.equal(merging.agent, 'claude'); assert.equal(merging.model, 'opus'); assert.equal(merging.effort, 'high');
-    assert.equal(merging.permissions, 'full', 'the conflict agent starts from its own default permissions, not the task\'s');
+    assert.equal(merging.permissions, 'auto', 'the conflict agent starts from its own default permissions, not the task\'s');
     assert.equal(merging.handoff, true);
     assert.deepEqual(merging.mergeReturn, { agent: 'codex', model: 'codex-model', effort: 'xhigh' });
     assert.ok(claude.calls.some(call => call.method === 'turn/start'), 'the merge turn runs on the chosen agent');
@@ -3517,6 +3517,33 @@ for (const lifecycle of ['start', 'resume', 'loaded', 'fallback'] as const) {
   });
 }
 
+test('Codex auto permissions override approvalsReviewer to auto_review and reset to user when returning to workspace', async () => {
+  const f = fixture();
+  try {
+    f.codex.ready = true;
+    f.codex.taskPermissionConfig = Codex.prototype.taskPermissionConfig.bind(f.codex);
+    const sandbox = { type: 'workspaceWrite', writableRoots: ['/configured-root'], networkAccess: true, excludeTmpdirEnvVar: true, excludeSlashTmp: true };
+    f.codex.handler = async (method, params) => {
+      if (method === 'config/read') return { config: { approvals_reviewer: null } };
+      if (method === 'thread/start' && params.ephemeral) return { thread: { id: 'probe' }, sandbox, approvalPolicy: 'on-request' };
+      if (method === 'thread/unsubscribe') return {};
+      return method === 'turn/start' ? { turn: { id: 'turn-auto' } } : { thread: { id: 'thread' } };
+    };
+    f.store.updateTask(f.task.id, { permissions: 'auto' });
+    await f.workspace.enqueue(f.task.id, 'Run with auto.', 'codex-auto-1', false);
+    await tick(); await tick();
+    const firstTurn = f.codex.calls.filter(c => c.method === 'turn/start').at(-1)!;
+    assert.equal(firstTurn.params.approvalsReviewer, 'auto_review');
+    await (f.workspace as any).notification({ method: 'turn/completed', params: { threadId: 'thread', turn: { id: 'turn-auto', status: 'completed' } } }, 'codex');
+    await tick();
+    f.store.updateTask(f.task.id, { permissions: 'workspace' });
+    await f.workspace.enqueue(f.task.id, 'Run with workspace.', 'codex-auto-2', false);
+    await tick(); await tick();
+    const secondTurn = f.codex.calls.filter(c => c.method === 'turn/start').at(-1)!;
+    assert.equal(secondTurn.params.approvalsReviewer, 'user');
+  } finally { f.close(); }
+});
+
 test('loaded Codex turns re-read reviewer changes while switching permissions without a reconnect', async () => {
   const f = fixture();
   let reviewer = 'auto_review', root = '/configured-first';
@@ -3967,7 +3994,7 @@ test('switching agents keeps the task and hands its conversation to the first tu
     assert.equal(f.store.tasks().length, 1, 'No other task is created');
     assert.equal(task.id, f.task.id);
     assert.equal(task.agent, 'claude'); assert.equal(task.model, 'opus'); assert.equal(task.effort, 'high');
-    assert.equal(task.serviceTier, undefined); assert.equal(task.permissions, 'full');
+    assert.equal(task.serviceTier, undefined); assert.equal(task.permissions, 'auto');
     assert.equal(task.worktree, '/task-worktree'); assert.deepEqual(task.review, f.store.task(f.task.id).review);
     assert.equal(task.threadId, null); assert.equal(task.handoff, true);
     assert.deepEqual(f.store.items(f.task.id), items);

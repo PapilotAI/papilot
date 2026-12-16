@@ -55,7 +55,7 @@ import { canonicalGroup, groupsWithoutInstructions, parseGroupInstructions, type
 import { commitChanges, gitCommit, gitRemote, gitStatus, mergeConflicts, mergeInProgress, recentCommitSubjects } from './manuscript.ts';
 import { Memory, memoryDigest, memoryUpdate } from './memory.ts';
 import { MEMORY_EVIDENCE, MEMORY_LANGUAGE, MEMORY_LEARNING, MEMORY_SINCE, acceptedSuggestions, dismissedKey, evidenceHash, hasEvidence, learningPrompt, memoryLearningInstructions, taskEvidence, type EvidenceRecord, type MemoryEvidence } from './memory-learning.ts';
-import { AGENT_IDS, COLLABORATION_WORKERS, DEFAULT_COLLABORATION_CONFIG, defaultTaskPermissions, isAgentId, isCollaborationStrategy, isManualAgent, usesCodex, effectiveServiceTier, modelServiceTier, isTaskReviewNote, collaborationConfig, collaborationRoutes, type ChatgptProSettings, type CollaborationConfig, type CollaborationRole, type CollaborationRoute, type CollaborationRoutes, type CollaborationSettings, type CollaborationWorkerAgent, type PreparedNoteOptions } from '../shared.ts';
+import { AGENT_IDS, COLLABORATION_WORKERS, DEFAULT_COLLABORATION_CONFIG, defaultTaskPermissions, isAgentId, isCollaborationStrategy, isManualAgent, normalizeFavoriteModels, usesCodex, effectiveServiceTier, modelServiceTier, isTaskReviewNote, collaborationConfig, collaborationRoutes, type ChatgptProSettings, type CollaborationConfig, type CollaborationRole, type CollaborationRoute, type CollaborationRoutes, type CollaborationSettings, type CollaborationWorkerAgent, type FavoriteModel, type PreparedNoteOptions } from '../shared.ts';
 import type { Project, HelperChoice, Task, TaskPermissions, Run, TimelineItem, PendingRequest, RuntimeStatus, Snapshot, PendingReview, PendingBuild, AgentModel, Usage, AgentId, MessageMeta, FeedbackSummary, BuildFailure, Annotation, NoteSummary, TaskReconciliation, TaskCommitReview, PageView, ToolPlace } from '../shared.ts';
 
 const execute = promisify(execFile);
@@ -283,6 +283,14 @@ export class Workspace extends EventEmitter {
       const models = saved?.[id];
       return Array.isArray(models) && models.length ? [[id, models.filter((model): model is string => typeof model === 'string')]] : [];
     }));
+  }
+  get favoriteModels(): FavoriteModel[] {
+    return normalizeFavoriteModels(this.store.preference<unknown>('favorite-models')).filter(item => this.isAgentAllowed(item.agent));
+  }
+  setFavoriteModels(models: FavoriteModel[]) {
+    const normalized = normalizeFavoriteModels(models).filter(item => this.isAgentAllowed(item.agent));
+    this.store.savePreference('favorite-models', normalized.length ? normalized : undefined);
+    this.emit('change');
   }
   agentOff(id: AgentId) { return this.agentsOff.includes(id); }
   setAgentEnabled(id: AgentId, enabled: boolean) {
@@ -517,6 +525,7 @@ export class Workspace extends EventEmitter {
   // Async tools must never answer a request from an earlier connection.
   private connectionEpochs = new Map<AgentId, number>();
   private loaded = new Set<string>();
+  private codexAutoThreads = new Set<string>();
   // Whether rounds list each edit's changes elsewhere (Settings); buildApp
   // reads it from the saved preferences.
   indirectChanges: () => boolean = () => false;
@@ -721,7 +730,7 @@ export class Workspace extends EventEmitter {
       const retry = this.retryInfo(task, lastRuns.get(task.id));
       return retry ? { ...task, canRetry: true, retryAgent: retry.agent } : task;
     }) : rawTasks;
-    return { version: VERSION, projects: this.store.projects().map(withOrigin), manuscriptNoteCounts: this.store.manuscriptNoteCounts(), tasks, pinnedTaskIds: this.store.pinnedTaskIds(), requests: [...this.requests.values()].map(({ rpcId: _, agent: __, ...r }) => r), runtime: this.runtime, runtimes: this.runtimeStatus(), ...(this.allowedAgents ? { allowedAgents: [...this.allowedAgents] } : {}) };
+    return { version: VERSION, projects: this.store.projects().map(withOrigin), manuscriptNoteCounts: this.store.manuscriptNoteCounts(), tasks, pinnedTaskIds: this.store.pinnedTaskIds(), requests: [...this.requests.values()].map(({ rpcId: _, agent: __, ...r }) => r), runtime: this.runtime, runtimes: this.runtimeStatus(), favoriteModels: this.favoriteModels, ...(this.allowedAgents ? { allowedAgents: [...this.allowedAgents] } : {}) };
   }
   private retryInfo(task: Task, last?: { id: string; status: Run['status']; requestKey: string }) {
     if (task.status !== 'failed' || task.preparation || last?.status !== 'failed') return null;
@@ -1796,6 +1805,8 @@ ${['antigravity', 'zcode'].includes(runAgent) ? 'Use file tools for manuscript e
     const effectivePermissions = task.permissions && (!agentOptions.length || agentOptions.some(option => option.value === task.permissions))
       ? task.permissions
       : this.defaultPermissionsFor(runAgent);
+    const resetReviewer = task.threadId && this.codexAutoThreads.has(task.threadId) && !reviewer.approvalsReviewer ? { approvalsReviewer: 'user' as const } : {};
+    const effectiveReviewer = { ...resetReviewer, ...reviewer };
     const permissions = task.mode !== 'review' ? await agent.taskPermissionConfig?.(effectivePermissions, task.worktree) : undefined;
     if (runAttempt(this.active.get(task.id)) !== runAttempt(run)) return;
     // A new thread hears the author's memory in its instructions. Resumed
@@ -1812,7 +1823,7 @@ ${['antigravity', 'zcode'].includes(runAgent) ? 'Use file tools for manuscript e
       // others use the JSON client named in each turn's instructions.
       const mcp = this.paperTools && task.mode !== 'review' && !codex && runAgent !== 'papilot' && !isCollabV2 ? { command: process.execPath, args: [path.join(ROOT, 'bin/papilot-mcp.mjs'), this.toolBridge.file(task.id)] } : undefined;
       const effectiveModel = isCollabV2 ? (isCollaborationStrategy(task.model) ? task.model : 'balanced') : activeModel;
-      const options = (tool: boolean) => ({ cwd: task.worktree, approvalPolicy: 'on-request', sandbox: 'workspace-write', ...permissions?.thread, ...reviewer, ...(mcp ? { mcp } : {}), config: { web_search: 'live', 'sandbox_workspace_write.network_access': true }, developerInstructions: this.instructions(task, scope, tool, memory) + (isLegacyCollab ? '\n\n' + workflowInstructions(this.collaborationRoutes) : ''), ...(effectiveModel ? { model: effectiveModel } : {}) });
+      const options = (tool: boolean) => ({ cwd: task.worktree, approvalPolicy: 'on-request', sandbox: 'workspace-write', ...effectiveReviewer, ...permissions?.thread, ...(mcp ? { mcp } : {}), config: { web_search: 'live', 'sandbox_workspace_write.network_access': true }, developerInstructions: this.instructions(task, scope, tool, memory) + (isLegacyCollab ? '\n\n' + workflowInstructions(this.collaborationRoutes) : ''), ...(effectiveModel ? { model: effectiveModel } : {}) });
       let result;
       if (task.threadId) result = await agent.request('thread/resume', { ...options(viewPdf), threadId: task.threadId, excludeTurns: true });
       else {
@@ -1897,13 +1908,17 @@ ${['antigravity', 'zcode'].includes(runAgent) ? 'Use file tools for manuscript e
     const serviceTier = exec ? undefined : effectiveServiceTier(model, task.serviceTier);
     // Apply the native policy (including configured roots and tmp exclusions)
     // and the current worktree reviewer even on already-loaded threads.
-    try { result = await agent.request('turn/start', { threadId: task.threadId, input, cwd: task.worktree, ...permissions?.turn, ...reviewer, clientUserMessageId: runAttempt(run), ...(activeModel ? { model: activeModel } : {}), ...(effort ? { effort } : {}), ...(codex && serviceTier ? { serviceTier } : {}), ...(aiReview ? { aiReview } : {}), ...(attachmentPaths ? { attachmentPaths } : {}) }); }
+    try { result = await agent.request('turn/start', { threadId: task.threadId, input, cwd: task.worktree, ...effectiveReviewer, ...permissions?.turn, clientUserMessageId: runAttempt(run), ...(activeModel ? { model: activeModel } : {}), ...(effort ? { effort } : {}), ...(codex && serviceTier ? { serviceTier } : {}), ...(aiReview ? { aiReview } : {}), ...(attachmentPaths ? { attachmentPaths } : {}) }); }
     catch (error) {
       if (runAttempt(this.active.get(task.id)) !== runAttempt(run)) return;
       if (error instanceof RpcResponseError) throw error;
       this.store.saveRun({ ...run, status: 'uncertain' });
       this.store.updateTask(task.id, { status: 'uncertain', error: `${name} did not confirm whether this turn started. Select Check status before continuing. ` + errorText(error) });
       return;
+    }
+    if (codex && task.threadId) {
+      if (effectivePermissions === 'auto') this.codexAutoThreads.add(task.threadId);
+      else this.codexAutoThreads.delete(task.threadId);
     }
     if (runAttempt(this.active.get(task.id)) !== runAttempt(run)) return;
     // A cancelled queued message has not delivered its comments. Advance only

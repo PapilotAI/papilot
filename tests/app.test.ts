@@ -1307,18 +1307,24 @@ test('agents can be turned off, their models hidden, and both reset in settings'
   try {
     const owner = { ...LOCAL, origin: 'http://127.0.0.1:7274', 'x-papilot-token': 'local-csrf' };
     const post = (payload: object) => f.local.inject({ method: 'POST', url: '/api/agent-settings', headers: owner, payload });
-    const runtimes = async () => (await f.local.inject({ url: '/api/state', headers: LOCAL })).json().runtimes;
-    for (const payload of [{}, { agent: 'unknown', enabled: false }, { agent: 'collaboration', enabled: true }, { agent: 'claude' }, { agent: 'claude', enabled: 'no' }, { agent: 'claude', hiddenModels: 'opus' }, { agent: 'claude', hiddenModels: [''] }, { reset: 'yes' }])
+    const snapshot = async () => (await f.local.inject({ url: '/api/state', headers: LOCAL })).json();
+    const runtimes = async () => (await snapshot()).runtimes;
+    for (const payload of [{}, { agent: 'unknown', enabled: false }, { agent: 'collaboration', enabled: true }, { agent: 'claude' }, { agent: 'claude', enabled: 'no' }, { agent: 'claude', hiddenModels: 'opus' }, { agent: 'claude', hiddenModels: [''] }, { favoriteModels: 'bad' }, { favoriteModels: [{ agent: 'unknown', model: 'x' }] }, { reset: 'yes' }])
       assert.equal((await post(payload)).statusCode, 400, JSON.stringify(payload));
     assert.equal((await post({ agent: 'kimi', enabled: false })).statusCode, 200);
     assert.equal((await post({ agent: 'claude', hiddenModels: ['haiku'] })).statusCode, 200);
+    assert.equal((await post({ favoriteModels: [{ agent: 'codex', model: 'gpt-6' }, { agent: 'claude', model: 'opus' }, { agent: 'codex', model: 'gpt-6' }] })).statusCode, 200);
     let state = await runtimes();
     assert.equal(state.kimi.hidden, true);
     assert.deepEqual(state.claude.hiddenModels, ['haiku']);
+    assert.deepEqual((await snapshot()).favoriteModels, [{ agent: 'codex', model: 'gpt-6' }, { agent: 'claude', model: 'opus' }]);
     assert.equal((await post({ reset: true })).statusCode, 200);
     state = await runtimes();
     assert.equal(state.kimi.hidden, undefined);
     assert.equal(state.claude.hiddenModels, undefined);
+    assert.deepEqual((await snapshot()).favoriteModels, [{ agent: 'codex', model: 'gpt-6' }, { agent: 'claude', model: 'opus' }], 'resetting agent visibility preserves favorites');
+    assert.equal((await post({ favoriteModels: [] })).statusCode, 200);
+    assert.deepEqual((await snapshot()).favoriteModels, []);
   } finally { await f.close(); }
 });
 

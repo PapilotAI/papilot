@@ -26,10 +26,17 @@ try {
       codex: ready([model('sol', 'GPT-6.1 Sol', true), model('luna', 'GPT-6 Luna'), model('nova', 'GPT-6 Nova')]),
       claude: ready([model('opus', 'Opus 5.5', true), model('haiku', 'Haiku 5.5')]),
       kimi: ready([model('k3', 'Kimi K3', true)]),
+      deepseek: {
+        ...ready([
+          { id: '["opengateway","deepseek/deepseek-v4.1-flash-ultrafast"]', name: 'DeepSeek V4.1 Flash UltraFast', source: 'OpenGateway', isDefault: false, efforts: [], defaultEffort: null },
+          { id: '["deepseek-official","deepseek-v4-flash"]', name: 'deepseek-v4-flash', source: 'DeepSeek', isDefault: true, efforts: ['off', 'low', 'high', 'max'], defaultEffort: 'high' },
+        ]),
+        account: 'Local DeepSeek configuration',
+      },
       opencode: ready([model('big-pickle', 'Big Pickle', true), ...['deepseek/v4-pro', 'deepseek/v4-flash', 'google/gemini-3', 'google/gemini-3-flash', 'openai/gpt-6', 'openai/gpt-6-mini', 'qwen/qwen-4'].map(id => model(id, id))]),
       papilot: missing,
     };
-    const state = { version: 'test', csrf: 'fixture', projects: [{ id: 'paper', name: 'Paper', path: '/tmp/paper', createdAt: 1 }], tasks: [], requests: [], runtime: runtimes.codex, runtimes };
+    const state = { version: 'test', csrf: 'fixture', projects: [{ id: 'paper', name: 'Paper', path: '/tmp/paper', createdAt: 1 }], tasks: [], requests: [], runtime: runtimes.codex, runtimes, favoriteModels: [] };
     const changes = [];
     await context.addInitScript(language => {
       localStorage.setItem('papilot:language', language); localStorage.setItem('papilot:setup-seen', '1'); localStorage.setItem('papilot:project', 'paper');
@@ -41,6 +48,7 @@ try {
       if (pathname === '/api/agent-settings') {
         const change = route.request().postDataJSON(); changes.push(change);
         if (change.reset) for (const runtime of Object.values(runtimes)) { delete runtime.hidden; delete runtime.hiddenModels; }
+        if (change.favoriteModels !== undefined) state.favoriteModels = change.favoriteModels;
         if (change.enabled !== undefined) { if (change.enabled) delete runtimes[change.agent].hidden; else runtimes[change.agent].hidden = true; }
         if (change.hiddenModels) { if (change.hiddenModels.length) runtimes[change.agent].hiddenModels = change.hiddenModels; else delete runtimes[change.agent].hiddenModels; }
         return route.fulfill({ json: { ok: true } });
@@ -66,7 +74,11 @@ try {
     const option = name => menu.getByRole('option', { name, exact: true });
     if (desktop) {
       await picker.click();
-      for (const name of ['Haiku 5.5 · Claude', 'GPT-6 Luna · Codex', 'Kimi K3 · Kimi']) await expect(option(name)).toHaveCount(1);
+      await expect(option('GPT-6 Luna · Codex')).toHaveCount(1);
+      await menu.getByRole('tab', { name: 'Claude', exact: true }).click();
+      await expect(option('Haiku 5.5 · Claude')).toHaveCount(1);
+      await menu.getByRole('tab', { name: 'Kimi', exact: true }).click();
+      await expect(option('Kimi K3 · Kimi')).toHaveCount(1);
       await menu.press('Escape');
     }
     const openAgents = async () => {
@@ -94,15 +106,20 @@ try {
 
     await card('codex').locator('.diagnostic-agent-button').click();
     const models = page.locator('.runtime-agent-detail').getByRole('group');
-    await expect(models.getByRole('button')).toHaveCount(3);
+    await expect(models.locator('.runtime-model-toggle')).toHaveCount(3);
     await expect(models.locator('.runtime-model-default')).toHaveCount(0);
-    await expect(models.getByRole('button', { name: 'GPT-6.1 Sol' }), 'every model is toggleable, with no locked default').toHaveAttribute('aria-pressed', 'true');
-    await models.getByRole('button', { name: 'GPT-6 Luna' }).click();
-    await expect(models.getByRole('button', { name: 'GPT-6 Luna' })).toHaveAttribute('aria-pressed', 'false');
+    await expect(models.getByRole('button', { name: 'GPT-6.1 Sol', exact: true }), 'every model is toggleable, with no locked default').toHaveAttribute('aria-pressed', 'true');
+    // Star GPT-6.1 Sol from Settings → Agents and verify it groups into Favorites inside the model list.
+    await models.locator('.runtime-model-chip').first().locator('.runtime-model-star').click();
+    await expect(models.locator('.runtime-model-star.is-favorite')).toHaveCount(1);
+    assert.deepEqual(changes.at(-1), { favoriteModels: [{ agent: 'codex', model: 'sol' }] });
+    await models.getByRole('button', { name: 'GPT-6 Luna', exact: true }).click();
+    await expect(models.getByRole('button', { name: 'GPT-6 Luna', exact: true })).toHaveAttribute('aria-pressed', 'false');
     assert.deepEqual(changes.at(-1), { agent: 'codex', hiddenModels: ['luna'] });
     if (language === 'en') {
       await expect(choices).toContainText('1 agent off and 1 model hidden');
       await expect(page.locator('.runtime-agent-detail')).toContainText('2 of 3');
+      await expect(page.locator('.runtime-agent-detail')).toContainText('1 favorite');
     }
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth), false);
     await page.locator('.settings-content').evaluate(element => { element.scrollTop = 0; });
@@ -111,9 +128,14 @@ try {
     if (desktop) {
       await page.locator('.modal-close').click();
       await picker.click();
-      await expect(menu.getByRole('group', { name: 'Claude', exact: true }), 'an agent that is off leaves the picker').toHaveCount(0);
+      await expect(menu.getByRole('tab', { name: 'Claude', exact: true }), 'an agent that is off leaves the picker rail').toHaveCount(0);
+      await expect(option('GPT-6.1 Sol · Codex'), 'starred model opens directly in Favorites').toHaveCount(1);
+      await menu.getByRole('tab', { name: 'Codex', exact: true }).click();
       await expect(option('GPT-6 Luna · Codex'), 'a hidden model leaves the picker').toHaveCount(0);
-      for (const name of ['GPT-6.1 Sol · Codex', 'GPT-6 Nova · Codex', 'Kimi K3 · Kimi']) await expect(option(name)).toHaveCount(1);
+      for (const name of ['GPT-6.1 Sol · Codex', 'GPT-6 Nova · Codex']) await expect(option(name)).toHaveCount(1);
+      await menu.getByRole('tab', { name: 'Kimi', exact: true }).click();
+      await expect(option('Kimi K3 · Kimi')).toHaveCount(1);
+      await menu.getByRole('tab', { name: 'Favorites', exact: true }).click();
       await page.screenshot({ path: `test-results/agent-choices-picker-${width}.png`, animations: 'disabled' });
       await menu.press('Escape');
       await openAgents();
@@ -122,12 +144,13 @@ try {
       await expect(choices).toHaveCount(0);
       await expect(card('claude')).toHaveAttribute('data-availability', 'ready');
       await card('codex').locator('.diagnostic-agent-button').click();
-      await expect(models.getByRole('button', { name: 'GPT-6 Luna' })).toHaveAttribute('aria-pressed', 'true');
+      await expect(models.getByRole('button', { name: 'GPT-6 Luna', exact: true })).toHaveAttribute('aria-pressed', 'true');
       // Hiding only the default model removes it from the new-task picker and selects the next offered model.
-      await models.getByRole('button', { name: 'GPT-6.1 Sol' }).click();
-      await expect(models.getByRole('button', { name: 'GPT-6.1 Sol' })).toHaveAttribute('aria-pressed', 'false');
+      await models.getByRole('button', { name: 'GPT-6.1 Sol', exact: true }).click();
+      await expect(models.getByRole('button', { name: 'GPT-6.1 Sol', exact: true })).toHaveAttribute('aria-pressed', 'false');
       await page.locator('.modal-close').click();
-      await expect(picker).toContainText('GPT-6 Luna');
+      await expect(picker).toContainText('6 Luna');
+      await expect(picker).toHaveAttribute('aria-description', /GPT-6 Luna/);
       await picker.click();
       await expect(option('GPT-6.1 Sol · Codex'), 'a hidden default model leaves the new-task picker').toHaveCount(0);
       await expect(option('GPT-6 Luna · Codex')).toHaveCount(1);
@@ -135,8 +158,8 @@ try {
       await openAgents();
       await card('codex').locator('.diagnostic-agent-button').click();
       // Deselecting the remaining models turns the agent switch off; turning it back on restores all models.
-      await models.getByRole('button', { name: 'GPT-6 Luna' }).click();
-      await models.getByRole('button', { name: 'GPT-6 Nova' }).click();
+      await models.getByRole('button', { name: 'GPT-6 Luna', exact: true }).click();
+      await models.getByRole('button', { name: 'GPT-6 Nova', exact: true }).click();
       assert.deepEqual(changes.at(-1), { agent: 'codex', enabled: false, hiddenModels: [] });
       await expect(card('codex')).toHaveAttribute('data-availability', 'off');
       await expect(toggle('codex')).not.toBeChecked();
@@ -145,7 +168,7 @@ try {
       assert.deepEqual(changes.at(-1), { agent: 'codex', enabled: true });
       await expect(card('codex')).toHaveAttribute('data-availability', 'ready');
       await expect(toggle('codex')).toBeChecked();
-      await expect(models.getByRole('button', { pressed: true })).toHaveCount(3);
+      await expect(models.locator('.runtime-model-toggle[aria-pressed="true"]')).toHaveCount(3);
       // Hide all with no search filter turns the agent off too.
       await page.locator('.runtime-models-actions').getByRole('button', { name: 'Hide all' }).click();
       assert.deepEqual(changes.at(-1), { agent: 'codex', enabled: false, hiddenModels: [] });
@@ -153,18 +176,32 @@ try {
       await expect(toggle('codex')).not.toBeChecked();
       await toggle('codex').click();
       await expect(card('codex')).toHaveAttribute('data-availability', 'ready');
-      await expect(models.getByRole('button', { pressed: true })).toHaveCount(3);
+      await expect(models.locator('.runtime-model-toggle[aria-pressed="true"]')).toHaveCount(3);
       // A long catalog is searched, and Hide all then hides only the matches.
       await card('opencode').locator('.diagnostic-agent-button').click();
-      await expect(models.getByRole('button')).toHaveCount(6);
+      await expect(models.locator('.runtime-model-toggle')).toHaveCount(8);
       await page.getByRole('searchbox', { name: 'Search models' }).fill('deepseek');
-      await expect(models.getByRole('button')).toHaveCount(2);
+      await expect(models.locator('.runtime-model-toggle')).toHaveCount(2);
       await page.locator('.runtime-models-actions').getByRole('button', { name: 'Hide all' }).click();
       assert.deepEqual(changes.at(-1), { agent: 'opencode', hiddenModels: ['deepseek/v4-pro', 'deepseek/v4-flash'] });
       await expect(toggle('opencode')).toBeChecked();
       await page.getByRole('searchbox', { name: 'Search models' }).fill('');
       await expect(page.locator('.runtime-agent-detail')).toContainText('6 of 8');
       await page.screenshot({ path: `test-results/agent-choices-search-${width}.png`, animations: 'disabled' });
+      // JSON-tuple wire IDs (DeepSeek Harness) display unwrapped slugs and group sources without exposing raw JSON.
+      await card('deepseek').locator('.diagnostic-agent-button').click();
+      await expect(models.locator('.runtime-model-toggle')).toHaveCount(2);
+      const dsFirst = models.locator('.runtime-model-toggle').nth(0);
+      const dsSecond = models.locator('.runtime-model-toggle').nth(1);
+      await expect(dsFirst.locator('.runtime-model-slug')).toHaveText('deepseek/deepseek-v4.1-flash-ultrafast');
+      await expect(dsFirst.locator('.runtime-model-meta')).toHaveText('OpenGateway · No reasoning');
+      await expect(dsFirst).toHaveAttribute('title', 'deepseek/deepseek-v4.1-flash-ultrafast');
+      await expect(dsSecond.locator('.runtime-model-slug')).toHaveCount(0);
+      await expect(dsSecond.locator('.runtime-model-meta')).toHaveText('DeepSeek');
+      await expect(dsSecond).toHaveAttribute('title', 'deepseek-v4-flash');
+      await page.locator('.runtime-agent-detail').screenshot({ path: `test-results/agent-choices-deepseek-${width}.png`, animations: 'disabled' });
+      await dsFirst.click();
+      assert.deepEqual(changes.at(-1), { agent: 'deepseek', hiddenModels: ['["opengateway","deepseek/deepseek-v4.1-flash-ultrafast"]'] });
     }
     await context.close();
   }

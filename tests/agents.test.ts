@@ -984,9 +984,10 @@ for (const provider of ['claude-sdk', 'glm'] as const) {
         assert.equal(options.sandbox.failIfUnavailable, true);
       }
     }
-    assert.equal(agent.permissionOptions()[0].label, platform === 'win32' ? 'Accept edits' : 'Sandboxed edits');
-    assert.match(agent.permissionOptions()[0].detail, /Ask before/);
-    if (platform === 'win32') assert.match(agent.permissionOptions()[0].detail, /without a command sandbox/);
+    const workspaceOpt = agent.permissionOptions().find(o => o.value === 'workspace')!;
+    assert.equal(workspaceOpt.label, platform === 'win32' ? 'Accept edits' : 'Sandboxed edits');
+    assert.match(workspaceOpt.detail, /Ask before/);
+    if (platform === 'win32') assert.match(workspaceOpt.detail, /without a command sandbox/);
     agent.close();
   });
 
@@ -1028,9 +1029,10 @@ for (const platform of ['win32', 'darwin', 'linux'] as const) test(`Claude print
   const agent = new ClaudeAgent(async () => { throw new Error('SDK must not be used'); }, () => fake.bin, fake.launch as any, platform);
   try {
     await agent.start();
-    assert.equal(agent.permissionOptions()[0].label, platform === 'win32' ? 'Accept edits' : 'Sandboxed edits');
-    assert.match(agent.permissionOptions()[0].detail, /denied in print mode/);
-    if (platform === 'win32') assert.match(agent.permissionOptions()[0].detail, /without a command sandbox/);
+    const workspaceOpt = agent.permissionOptions().find(o => o.value === 'workspace')!;
+    assert.equal(workspaceOpt.label, platform === 'win32' ? 'Accept edits' : 'Sandboxed edits');
+    assert.match(workspaceOpt.detail, /denied in print mode/);
+    if (platform === 'win32') assert.match(workspaceOpt.detail, /without a command sandbox/);
     const { thread } = await agent.request('thread/start', { cwd: '/work' });
     for (const value of ['workspace', 'full', 'workspace', 'full'] as const) {
       const seen = events(agent);
@@ -1273,9 +1275,9 @@ test('Claude offers auto mode while GLM omits auto, and Antigravity allows readi
   const { defaultTaskPermissions } = await import('../src/shared.ts');
   const claude = new ClaudeAgent(undefined, () => null);
   const glm = new GlmAgent(undefined, {});
-  assert.deepEqual(claude.permissionOptions().map(o => o.value), ['workspace', 'auto', 'full']);
+  assert.deepEqual(claude.permissionOptions().map(o => o.value), ['supervised', 'workspace', 'auto', 'full']);
   assert.equal(defaultTaskPermissions(claude.permissionOptions()), 'auto');
-  assert.deepEqual(glm.permissionOptions().map(o => o.value), ['workspace', 'full']);
+  assert.deepEqual(glm.permissionOptions().map(o => o.value), ['supervised', 'workspace', 'full']);
   assert.equal(defaultTaskPermissions(glm.permissionOptions()), 'full');
 
   // Verify Claude CLI receives --permission-mode auto with sandbox disabled when auto is selected.

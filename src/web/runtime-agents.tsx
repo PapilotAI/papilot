@@ -9,9 +9,9 @@ import { UsageSummary } from './usage.tsx';
 import { agentSetup } from './agent-setup.ts';
 import { RuntimeModels } from './runtime-models.tsx';
 import { ActionMenu } from './action-menu.tsx';
-import { RuntimeCardGrid } from './runtime-card-grid.tsx';
 import { WriterSetup } from './writer-setup.tsx';
 import type { WriterAuth } from '../shared.ts';
+import { favoriteKey, moveFavoriteModel, useFavoriteModels } from './agent-providers.ts';
 
 function connectionInfo(id: AgentId) {
   const descriptions = {
@@ -48,9 +48,23 @@ function agentAvailability(online: boolean, runtime?: RuntimeStatus, off = false
   return runtime.error ? 'unavailable' : 'connecting';
 }
 
+// T3 ProviderInstanceCard: status dot appears only for warning/error states that need attention.
+function needsAttentionDot(availability: string) {
+  return availability === 'signin' || availability === 'limited' || availability === 'unavailable';
+}
+
 export function RuntimeAgents({ online, runtimes, allowedAgents, report, busy, checkFailed, checkAgain, reconnect, refreshAgent, writer, save }: { online: boolean; runtimes: Partial<Record<AgentId, RuntimeStatus>>; allowedAgents?: AgentId[]; report: DiagnosticReport | null; busy: boolean; checkFailed: boolean; checkAgain: () => void; reconnect: () => Promise<void>; refreshAgent?: (id: AgentId) => Promise<void>; writer?: <T = WriterAuth>(route: string, body?: unknown) => Promise<T>; save?: (change: AgentSettingsChange) => Promise<void> }) {
-  const [selected, setSelected] = useState<AgentId | null>(null);
+  const rank = (availability: string) => availability === 'ready' || availability === 'limited' ? 0 : availability === 'off' ? 2 : 1;
+  const visibleIds = allowedAgents ? AGENT_IDS.filter(id => allowedAgents.includes(id)) : AGENT_IDS;
+  const [selected, setSelected] = useState<AgentId | null>(() => {
+    const initial = visibleIds
+      .filter(id => id !== 'chatgpt' && (id !== 'collaboration' || runtimes.collaboration?.hidden === false))
+      .map(id => ({ id, availability: agentAvailability(online, runtimes[id], id !== 'collaboration' && Boolean(runtimes[id]?.hidden)) }))
+      .sort((a, b) => rank(a.availability) - rank(b.availability));
+    return initial[0]?.id ?? null;
+  });
   const names = useId();
+  const { favorites, setFavorites, toggleFavorite } = useFavoriteModels();
   // Choices being saved show at once, until the host reports them.
   const [pending, setPending] = useState<Record<string, { token: number; value: boolean | string[] }>>({});
   const [saveError, setSaveError] = useState(false), [resetting, setResetting] = useState(false);
@@ -87,7 +101,6 @@ export function RuntimeAgents({ online, runtimes, allowedAgents, report, busy, c
   const cards = useRef<Partial<Record<AgentId, HTMLButtonElement | null>>>({});
   const [reconnecting, setReconnecting] = useState(false), [reconnectError, setReconnectError] = useState(false);
   const labels = { ready: t('Ready'), limited: t('Limit reached'), missing: t('Not detected'), signin: t('Sign-in required'), unchecked: t('Sign-in not checked'), connecting: t('Connecting…'), unavailable: t('Unavailable'), unknown: t('Unknown'), off: t('Off') };
-  const icons = { ready: 'check', limited: 'alert', missing: 'minus', signin: 'key', unchecked: 'key', connecting: 'refresh', unavailable: 'alert', unknown: 'minus', off: 'pause' };
   const selectedRef = useRef(selected);
   selectedRef.current = selected;
   useEffect(() => { setReconnectError(false); }, [selected]);
@@ -106,8 +119,6 @@ export function RuntimeAgents({ online, runtimes, allowedAgents, report, busy, c
     try { await (id && refreshAgent ? refreshAgent(id) : reconnect()); } catch { if (selectedRef.current === target) setReconnectError(true); } finally { setReconnecting(false); }
   }
   // Ready agents first and agents that are off last.
-  const rank = (availability: string) => availability === 'ready' || availability === 'limited' ? 0 : availability === 'off' ? 2 : 1;
-  const visibleIds = allowedAgents ? AGENT_IDS.filter(id => allowedAgents.includes(id)) : AGENT_IDS;
   const agents = visibleIds.filter(id => id !== 'chatgpt' && (id !== 'collaboration' || runtimes.collaboration?.hidden === false)).map(id => {
     const availability = agentAvailability(online, runtimes[id], isOff(id));
     return { id, availability } as const;
@@ -120,10 +131,13 @@ export function RuntimeAgents({ online, runtimes, allowedAgents, report, busy, c
         // Collaboration mode is turned on and off in Settings → Experiments,
         // and an agent that is not on this host has nothing to turn off.
         const toggle = save && !singleAllowedAgent && id !== 'collaboration' && availability !== 'missing';
-        return <li key={id} className={'diagnostic-agent-card' + (toggle ? ' has-switch' : '')} data-agent={id} data-availability={availability}>
-          <button type="button" className="diagnostic-agent-button" ref={element => { cards.current[id] = element; }} aria-label={t('{agent} details', { agent: agentLabel(id) })} aria-describedby={`${names}-${id}-availability`} aria-expanded={selected === id} aria-controls={selected === id ? 'runtime-agent-detail' : undefined} title={availability === 'missing' ? agentSetup(id).reason : t('View installation, account, and usage')} onClick={() => selected === id ? close() : setSelected(id)} onKeyDown={event => { if (event.key === 'Escape' && selected === id) { event.preventDefault(); event.stopPropagation(); close(); } }}>
-            <div className="diagnostic-agent-heading"><BrandIcon name={id} size={28}/><h4 id={`${names}-${id}`}>{agentLabel(id)}{id === 'papilot' && <small className="diagnostic-agent-subtitle">{t('Based on Pi')}</small>}</h4></div>
-            <div className="diagnostic-agent-footer"><span id={`${names}-${id}-availability`} className={'diagnostic-availability ' + availability}><Icon name={icons[availability]} size={13}/>{labels[availability]}</span><span className="diagnostic-agent-chevron"><Icon name={selected === id ? 'chevronUp' : 'chevronDown'} size={14}/></span></div>
+        return <li key={id} className={'diagnostic-agent-card' + (toggle ? ' has-switch' : '') + (selected === id ? ' is-selected' : '')} data-agent={id} data-availability={availability}>
+          <button type="button" className="diagnostic-agent-button" ref={element => { cards.current[id] = element; }} aria-label={t('{agent} details', { agent: agentLabel(id) })} aria-describedby={`${names}-${id}-availability`} aria-expanded={selected === id} aria-controls={selected === id ? 'runtime-agent-detail' : undefined} title={availability === 'missing' ? agentSetup(id).reason : t('View installation, account, and usage')} onClick={() => setSelected(id)} onKeyDown={event => { if (event.key === 'Escape' && selected === id) { event.preventDefault(); event.stopPropagation(); close(); } }}>
+            <BrandIcon name={id} size={20}/>
+            <span className="diagnostic-agent-meta">
+              <span className="diagnostic-agent-heading"><h4 id={`${names}-${id}`}>{agentLabel(id)}{id === 'papilot' && <small className="diagnostic-agent-subtitle">{t('Based on Pi')}</small>}</h4></span>
+              <span id={`${names}-${id}-availability`} className={'diagnostic-availability ' + availability}>{needsAttentionDot(availability) && <span className="diagnostic-availability-dot" aria-hidden="true"/>}{labels[availability]}</span>
+            </span>
           </button>
           {toggle && <input type="checkbox" role="switch" className="switch diagnostic-agent-switch" aria-labelledby={`${names}-${id}`} disabled={!online || resetting} checked={!isOff(id)} onChange={event => toggleAgent(id, event.target.checked)}/>}
         </li>;
@@ -133,13 +147,26 @@ export function RuntimeAgents({ online, runtimes, allowedAgents, report, busy, c
           { label: t('Suggest an agent'), icon: 'chat', href: `${info.issues}/new?template=feature_request.yml&title=${encodeURIComponent('Agent support: ')}`, title: t('Opens in a new tab') },
           { label: t('Contribute an integration'), icon: 'code', href: `${info.repository}/compare`, title: t('Opens in a new tab') },
         ]}>
-          <div className="diagnostic-agent-heading"><Icon name="plus" size={28}/><h4>{t('Support more')}</h4></div>
-          <div className="diagnostic-agent-footer"><span className="diagnostic-agent-action">{t('Contribute')}<Icon name="chevronRight" size={14}/></span></div>
+          <Icon name="plus" size={15}/>
+          <span className="diagnostic-agent-meta"><h4>{t('Support more')}</h4></span>
+          <span className="diagnostic-agent-action"><Icon name="chevronRight" size={14}/></span>
         </ActionMenu>
       </li>] : []),
   ];
   const setupGuide = <a className="runtime-agent-guide" href={`${info.repository}/blob/main/docs/guide.md#agents`} target="_blank" rel="noopener noreferrer">{t('Setup guide')}<Icon name="external" size={12}/><span className="sr-only">{t('Opens in a new tab')}</span></a>;
   const modelChoices = (id: AgentId) => save && id !== 'collaboration' ? {
+    agent: id,
+    favorites,
+    onToggleFavorite: (modelId: string) => toggleFavorite(id, modelId),
+    onMoveFavorite: (modelId: string, direction: -1 | 1) => {
+      const agentFavs = favorites.filter(entry => entry.agent === id && entry.model);
+      const localIdx = agentFavs.findIndex(entry => entry.model === modelId);
+      const swapEntry = agentFavs[localIdx + direction];
+      if (localIdx < 0 || !swapEntry) return;
+      const from = favorites.findIndex(entry => favoriteKey(entry.agent, entry.model, entry.providerId) === favoriteKey(id, modelId));
+      const to = favorites.findIndex(entry => favoriteKey(entry.agent, entry.model, entry.providerId) === favoriteKey(swapEntry.agent, swapEntry.model, swapEntry.providerId));
+      if (from >= 0 && to >= 0) setFavorites(moveFavoriteModel(favorites, from, to));
+    },
     hidden: hiddenOf(id),
     onHide: (models: string[]) => {
       const list = runtimes[id]?.models || [];
@@ -150,62 +177,85 @@ export function RuntimeAgents({ online, runtimes, allowedAgents, report, busy, c
       }
     },
   } : {};
-  const drawer = selected && setup && <section className={'runtime-agent-detail runtime-agent-compact settings-card settings-card-body' + (selected === 'papilot' ? ' runtime-agent-writer' : '')} id="runtime-agent-detail" aria-labelledby="runtime-agent-title" onKeyDown={event => { if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); close(); } }}>
-      <header className="runtime-agent-header">
-        {selected === 'papilot' && <BrandIcon name="papilot" size={22}/>}
-        <h4 id="runtime-agent-title" tabIndex={-1}>{agentLabel(selected)}</h4>
-        {current && selected !== 'papilot' && !runtime.authenticationUnchecked && <span className="runtime-agent-account" aria-label={t('Account')}>{runtime.account || t('Signed in')}</span>}
-        <button type="button" className="icon-button" aria-label={t('Close agent details')} onClick={close}><Icon name="close" size={16}/></button>
-      </header>
-      {state === 'off' ? <p className="runtime-agent-note">{t('Off. Papilot does not start it or offer it for new tasks.')}</p> : selected === 'papilot' ? <>
-        {writer ? <WriterSetup writer={writer} online={online} runtime={runtime}/> : <p className="runtime-agent-note">{t('Connect to view account, models, and usage.')}</p>}
-        {runtime && !runtime.authenticated && runtime.error && !runtime.error.includes('Sign in with ChatGPT') && <section className="runtime-agent-help" aria-label={t('Set up this agent')}>
-          <p className="runtime-agent-error" role="alert">{errorText(runtime.error)}</p>
-          <div className="runtime-setup-actions"><button type="button" className="button secondary compact" disabled={!online || reconnecting} onClick={() => void retry()}><Icon name="refresh" size={13}/>{reconnecting ? t('Refreshing…') : t('Refresh')}</button></div>
-          {reconnectError && <p role="alert">{t('Could not reconnect. Check the server connection and try again.')}</p>}
-        </section>}
-        {current && <details className="writer-models"><summary>{t('Available models')}<span>{runtime.models.length}</span></summary><RuntimeModels key={selected} models={runtime.models} connected {...modelChoices(selected)} onRefresh={online && runtime.canRefresh ? () => void retry(selected) : undefined} refreshing={reconnecting}/>{reconnectError && <p role="alert">{t('Could not reconnect. Check the server connection and try again.')}</p>}</details>}
+  const drawer = selected && setup ? <section className={'runtime-agent-detail runtime-agent-compact' + (selected === 'papilot' ? ' runtime-agent-writer' : '')} id="runtime-agent-detail" aria-labelledby="runtime-agent-title" onKeyDown={event => { if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); close(); } }}>
+      <div className="runtime-provider-section runtime-provider-head-section">
+        <header className="runtime-agent-header">
+          <BrandIcon name={selected} size={22}/>
+          <div className="runtime-agent-title-wrap">
+            <h4 id="runtime-agent-title" tabIndex={-1}>{agentLabel(selected)}</h4>
+            <span className={'diagnostic-availability ' + state}>
+              {needsAttentionDot(state) && <span className="diagnostic-availability-dot" aria-hidden="true"/>}
+              <span>{labels[state]}</span>
+              {current && selected !== 'papilot' && !runtime.authenticationUnchecked ? <><span aria-hidden="true">·</span><span className="runtime-agent-account" aria-label={t('Account')}>{runtime.account || t('Signed in')}</span></> : null}
+            </span>
+          </div>
+          <button type="button" className="icon-button runtime-agent-close" aria-label={t('Close agent details')} onClick={close}><Icon name="close" size={14}/></button>
+        </header>
+      </div>
+      {state === 'off' ? <div className="runtime-provider-section"><p className="runtime-agent-note">{t('Off. Papilot does not start it or offer it for new tasks.')}</p></div> : selected === 'papilot' ? <>
+        <div className="runtime-provider-section">
+          {writer ? <WriterSetup writer={writer} online={online} runtime={runtime}/> : <p className="runtime-agent-note">{t('Connect to view account, models, and usage.')}</p>}
+          {runtime && !runtime.authenticated && runtime.error && !runtime.error.includes('Sign in with ChatGPT') && <section className="runtime-agent-help" aria-label={t('Set up this agent')}>
+            <p className="runtime-agent-error" role="alert">{errorText(runtime.error)}</p>
+            <div className="runtime-setup-actions"><button type="button" className="button secondary compact" disabled={!online || reconnecting} onClick={() => void retry()}><Icon name="refresh" size={13}/>{reconnecting ? t('Refreshing…') : t('Refresh')}</button></div>
+            {reconnectError && <p role="alert">{t('Could not reconnect. Check the server connection and try again.')}</p>}
+          </section>}
+        </div>
+        {current && <div className="runtime-provider-section"><details className="writer-models" open><summary>{t('Available models')}<span>{runtime.models.length}</span></summary><RuntimeModels key={selected} models={runtime.models} connected {...modelChoices(selected)} onRefresh={online && runtime.canRefresh ? () => void retry(selected) : undefined} refreshing={reconnecting}/>{reconnectError && <p role="alert">{t('Could not reconnect. Check the server connection and try again.')}</p>}</details></div>}
       </> : <>
-      {blocked && guidance && <section className="runtime-agent-help" aria-label={t('Set up this agent')}>
+      {blocked && guidance && <div className="runtime-provider-section"><section className="runtime-agent-help" aria-label={t('Set up this agent')}>
         <p className="runtime-agent-reason" title={runtime?.error || undefined}>{state === 'missing' ? checked?.ok ? t('The latest configuration check found this agent. Reconnect to refresh its live status.') : guidance.summary : state === 'signin' ? (selected === 'collaboration' ? (runtime?.error || guidance.summary) : t('Sign in on the Papilot host to continue.')) : runtime?.error || t('The agent could not connect. Check its setup and try again.')}</p>
         {state === 'missing' && !checked?.ok && <p>{guidance.steps[0]}</p>}
         {!(state === 'missing' && checked?.ok) && setup.command && <code className="runtime-agent-command">{setup.command}</code>}
         <div className="runtime-setup-actions"><button type="button" className="button secondary compact" disabled={!online || reconnecting} title={state === 'signin' ? t('Use the current {agent} sign-in on the Papilot host', { agent: agentLabel(selected) }) : undefined} onClick={() => void retry()}><Icon name="refresh" size={13}/>{reconnecting ? state === 'signin' ? t('Refreshing…') : t('Connecting…') : state === 'signin' ? t('Refresh') : t('Reconnect')}</button>{setupGuide}</div>
         {reconnectError && <p role="alert">{t('Could not reconnect. Check the server connection and try again.')}</p>}
-      </section>}
-      {current ? <><div className="runtime-agent-overview">
-        <RuntimeModels key={selected} models={runtime.models} connected {...modelChoices(selected)} onRefresh={online && runtime.canRefresh ? () => void retry(selected) : undefined} refreshing={reconnecting}/>
-        <section className="runtime-agent-usage">
-          <h5>{t('Usage & limits')}</h5>
-          {runtime.usage ? <UsageSummary usage={runtime.usage} agent={agentLabel(selected)} expanded/> : <p className="runtime-agent-note">{t('Usage not reported')}</p>}
-        </section>
-      </div>{reconnectError && <p role="alert">{t('Could not reconnect. Check the server connection and try again.')}</p>}</> : !blocked && <p className="runtime-agent-note">{t('Connect to view account, models, and usage.')}</p>}
-      <details key={selected + String(blocked)} className="runtime-agent-detection">
-        <summary><Icon name="terminal" size={14}/><span>{t('Installation & setup')}</span><Icon name="chevronDown" size={14}/></summary>
-        <div className="runtime-agent-installation">
-          <p>{setup.description}</p>
-          {blocked && guidance ? <>
-            <p>{state === 'missing' ? guidance.reason : state === 'signin' ? (selected === 'collaboration' ? guidance.reason : t('Papilot reached this agent, but could not confirm a signed-in account on this host.')) : t('Papilot could not establish a working connection to this agent. The latest connection error is shown below.')}</p>
-            {runtime?.error && <p className="runtime-agent-error">{errorText(runtime.error)}</p>}
-            {state === 'missing' && checked?.ok ? <p>{t('If the live status still disagrees with the check, restart Papilot under the same user and environment where you configured the agent.')}</p> : state === 'signin' ? <p>{selected === 'collaboration' ? guidance.steps[0] : selected === 'codex' ? t('Sign in as the user running Papilot, then select Refresh.') : t('Sign in as the user running Papilot, then restart Papilot.')}</p> : state === 'unavailable' ? <p>{t('Check the connection error above and the agent’s login, provider, and network settings on this host. Restart Papilot after changing credentials or executable paths.')}</p> : <ol>{guidance.steps.map(step => <li key={step}>{step}</li>)}</ol>}
-            <p><strong>{t('Already set up?')}</strong> {guidance.existing}</p>
-          </> : setup.command ? <><span className="runtime-agent-caption">{setup.key ? t('Environment variable') : t('Set up on the host')}</span><code className="runtime-agent-command">{setup.command}</code></> : null}
-          {selected !== 'collaboration' && <>
-            <div className="runtime-agent-check-heading"><h5>{t('Installation check')}</h5>{!busy && checked && <span className={`diagnostic-state ${checked.ok ? 'ok' : checked.severity === 'error' ? 'error' : checked.severity === 'warn' ? 'warn' : 'info'}`}>{checked.ok ? t('Passed') : checked.severity === 'error' ? t('Needs attention') : checked.severity === 'warn' ? t('Warning') : t('Not found')}</span>}</div>
-            {busy ? <p role="status">{t('Checking…')}</p> : checkFailed ? <p role="alert">{t('Could not complete the environment checks. Check the connection and try again.')}</p> : checked ? <><p>{checked.detail}</p>{!checked.ok && checked.fix && <p className="diagnostic-fix"><strong>{t('Suggested fix')}</strong>{checked.fix}</p>}</> : <p>{t('No installation details were returned. Run the checks again to refresh.')}</p>}
-            <div className="runtime-setup-actions"><button type="button" className="button secondary compact" disabled={busy || !online} onClick={checkAgain}><Icon name="refresh" size={13}/>{busy ? t('Checking…') : t('Check again')}</button>{!blocked && setupGuide}</div>
-          </>}
+      </section></div>}
+      {current ? <>
+        <div className="runtime-provider-section">
+          <RuntimeModels key={selected} models={runtime.models} connected {...modelChoices(selected)} onRefresh={online && runtime.canRefresh ? () => void retry(selected) : undefined} refreshing={reconnecting}/>
+          {reconnectError && <p role="alert">{t('Could not reconnect. Check the server connection and try again.')}</p>}
         </div>
-      </details>
+        <div className="runtime-provider-section">
+          <section className="runtime-agent-usage">
+            <h5>{t('Usage & limits')}</h5>
+            {runtime.usage ? <UsageSummary usage={runtime.usage} agent={agentLabel(selected)} expanded/> : <p className="runtime-agent-note">{t('Usage not reported')}</p>}
+          </section>
+        </div>
+      </> : !blocked && <div className="runtime-provider-section"><p className="runtime-agent-note">{t('Connect to view account, models, and usage.')}</p></div>}
+      <div className="runtime-provider-section">
+        <details key={selected + String(blocked)} className="runtime-agent-detection">
+          <summary><Icon name="terminal" size={14}/><span>{t('Installation & setup')}</span><Icon name="chevronDown" size={14}/></summary>
+          <div className="runtime-agent-installation">
+            <p>{setup.description}</p>
+            {blocked && guidance ? <>
+              <p>{state === 'missing' ? guidance.reason : state === 'signin' ? (selected === 'collaboration' ? guidance.reason : t('Papilot reached this agent, but could not confirm a signed-in account on this host.')) : t('Papilot could not establish a working connection to this agent. The latest connection error is shown below.')}</p>
+              {runtime?.error && <p className="runtime-agent-error">{errorText(runtime.error)}</p>}
+              {state === 'missing' && checked?.ok ? <p>{t('If the live status still disagrees with the check, restart Papilot under the same user and environment where you configured the agent.')}</p> : state === 'signin' ? <p>{selected === 'collaboration' ? guidance.steps[0] : selected === 'codex' ? t('Sign in as the user running Papilot, then select Refresh.') : t('Sign in as the user running Papilot, then restart Papilot.')}</p> : state === 'unavailable' ? <p>{t('Check the connection error above and the agent’s login, provider, and network settings on this host. Restart Papilot after changing credentials or executable paths.')}</p> : <ol>{guidance.steps.map(step => <li key={step}>{step}</li>)}</ol>}
+              <p><strong>{t('Already set up?')}</strong> {guidance.existing}</p>
+            </> : setup.command ? <><span className="runtime-agent-caption">{setup.key ? t('Environment variable') : t('Set up on the host')}</span><code className="runtime-agent-command">{setup.command}</code></> : null}
+            {selected !== 'collaboration' && <>
+              <div className="runtime-agent-check-heading"><h5>{t('Installation check')}</h5>{!busy && checked && <span className={`diagnostic-state ${checked.ok ? 'ok' : checked.severity === 'error' ? 'error' : checked.severity === 'warn' ? 'warn' : 'info'}`}>{checked.ok ? t('Passed') : checked.severity === 'error' ? t('Needs attention') : checked.severity === 'warn' ? t('Warning') : t('Not found')}</span>}</div>
+              {busy ? <p role="status">{t('Checking…')}</p> : checkFailed ? <p role="alert">{t('Could not complete the environment checks. Check the connection and try again.')}</p> : checked ? <><p>{checked.detail}</p>{!checked.ok && checked.fix && <p className="diagnostic-fix"><strong>{t('Suggested fix')}</strong>{checked.fix}</p>}</> : <p>{t('No installation details were returned. Run the checks again to refresh.')}</p>}
+              <div className="runtime-setup-actions"><button type="button" className="button secondary compact" disabled={busy || !online} onClick={checkAgain}><Icon name="refresh" size={13}/>{busy ? t('Checking…') : t('Check again')}</button>{!blocked && setupGuide}</div>
+            </>}
+          </div>
+        </details>
+      </div>
       </>}
-    </section>;
-  const selectedIndex = agents.findIndex(agent => agent.id === selected);
-  return <section aria-label={t('Agents')}>
-    {save && choices.length > 0 && <div className="runtime-agent-choices">
-      <span id={`${names}-choices`}>{choices.length > 1 ? t('{agents} and {models}', { agents: choices[0], models: choices[1] }) : choices[0]}</span>
-      <button type="button" className="button secondary compact" aria-describedby={`${names}-choices`} title={t('Turn every agent on and show every model')} disabled={!online || resetting} onClick={() => void reset()}><Icon name="restore" size={13}/>{t('Reset')}</button>
+    </section> : <div className="runtime-providers-empty"><p>{t('Select an agent to view models, usage, and setup.')}</p></div>;
+  return <section className="runtime-agents-root" aria-label={t('Agents')}>
+    {save && choices.length > 0 && <div className="runtime-providers-topbar">
+      <div className="runtime-agent-choices">
+        <span id={`${names}-choices`}>{choices.length > 1 ? t('{agents} and {models}', { agents: choices[0], models: choices[1] }) : choices[0]}</span>
+        <button type="button" className="button secondary compact" aria-describedby={`${names}-choices`} title={t('Turn every agent on and show every model')} disabled={!online || resetting} onClick={() => void reset()}><Icon name="restore" size={13}/>{t('Reset')}</button>
+      </div>
     </div>}
     {saveError && <p className="runtime-agent-save-error" role="alert">{t('Could not save the change. Check the server connection and try again.')}</p>}
-    <RuntimeCardGrid tiles={tiles} selectedIndex={selectedIndex} drawer={drawer}/>
+    <div className="runtime-providers-split">
+      <div className="runtime-providers-list">
+        <ul className="diagnostic-agent-grid">{tiles}</ul>
+      </div>
+      <div className="runtime-providers-detail">{drawer}</div>
+    </div>
   </section>;
 }

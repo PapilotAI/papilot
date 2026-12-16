@@ -1,11 +1,12 @@
 import { useSyncExternalStore } from 'react';
-import { AGENT_IDS, defaultTaskPermissions, type AgentId, type AgentModel, type RuntimeStatus, type TaskPermissions } from '../shared.ts';
+import { AGENT_IDS, defaultTaskPermissions, normalizeFavoriteModels, type AgentId, type AgentModel, type FavoriteModel, type RuntimeStatus, type TaskPermissions } from '../shared.ts';
 import { browserStorage } from './storage.ts';
 
 type Storage = Pick<typeof browserStorage, 'getItem' | 'setItem' | 'removeItem'>;
 export interface ModelPreferences { effort: string | null; serviceTier: string }
 const modelKey = (agent: AgentId, model: string) => 'papilot:model-preferences:' + JSON.stringify([agent, model]);
 const permissionKey = (agent: AgentId) => 'papilot:permissions:' + agent;
+const FAVORITES_KEY = 'papilot:favorite-models';
 
 // Older versions kept one effort/Fast choice per agent. Keep it with the
 // selected model (or the host default), before another model is selected.
@@ -48,6 +49,16 @@ export function readPermissionPreference(agent: AgentId, runtime?: RuntimeStatus
 }
 export function savePermissionPreference(agent: AgentId, value: TaskPermissions, storage: Storage = browserStorage) {
   storage.setItem(permissionKey(agent), value); changed();
+}
+export function readFavoriteModels(storage: Storage = browserStorage): FavoriteModel[] {
+  try { return normalizeFavoriteModels(JSON.parse(storage.getItem(FAVORITES_KEY) || '[]')); }
+  catch { return []; }
+}
+export function saveFavoriteModels(models: FavoriteModel[], storage: Storage = browserStorage) {
+  const normalized = normalizeFavoriteModels(models);
+  if (normalized.length) storage.setItem(FAVORITES_KEY, JSON.stringify(normalized));
+  else storage.removeItem(FAVORITES_KEY);
+  changed();
 }
 export function useAgentPreferenceChanges() {
   useSyncExternalStore(listener => { listeners.add(listener); return () => { listeners.delete(listener); }; }, () => revision);

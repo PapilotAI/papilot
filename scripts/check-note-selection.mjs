@@ -781,6 +781,7 @@ try {
   await expect(instruction('Yellow')).toHaveValue('Explain the reasoning step by step.');
   await expect(instruction('Purple')).toHaveValue('Shorten this wording.');
   await page.locator('.new-task-panel').getByRole('button', { name: 'Agent settings', exact: true }).click();
+  await page.getByRole('dialog', { name: 'Agent settings', exact: true }).getByRole('tab', { name: 'Claude', exact: true }).click();
   await page.getByRole('option', { name: / · Claude$/ }).first().click();
   await page.keyboard.press('Escape');
   await expect(prompt()).toHaveValue('');

@@ -4,7 +4,7 @@
    a rule as a top border image whose outset reaches the pane's edges without
    widening anything. Grouped boxes, where one is unavoidable, are .settings-card
    outside the page flow: 1px rule, 8px corners. */
-.modal.settings-dialog{--settings-gutter:24px;--settings-card-padding:16px;--settings-card-radius:8px;--settings-rule:linear-gradient(var(--line),var(--line)) 1 0 0/1px 0 0/0 var(--settings-gutter);display:grid;grid-template-columns:216px minmax(0,1fr);width:920px;height:min(680px,92dvh);padding:0;border:0;border-radius:var(--r-lg);background:var(--raised);overflow:hidden}
+.modal.settings-dialog{--settings-gutter:24px;--settings-card-padding:16px;--settings-card-radius:8px;--settings-rule:linear-gradient(var(--line),var(--line)) 1 0 0/1px 0 0/0 var(--settings-gutter);display:grid;grid-template-columns:216px minmax(0,1fr);width:min(1060px,calc(100vw - 32px));height:min(740px,92dvh);padding:0;border:0;border-radius:var(--r-lg);background:var(--raised);overflow:hidden}
 .settings-dialog>.modal-close{z-index:2;top:10px;right:10px}
 .settings-sidebar{display:flex;flex-direction:column;min-height:0;min-width:0;padding:0 8px 8px;background:var(--raised);border-right:1px solid var(--line);overflow:hidden}
 .settings-sidebar .settings-sidebar-title{display:flex;align-items:center;flex:none;min-height:48px;margin:0 -8px 8px;padding:0 16px;border-bottom:1px solid var(--line);font:500 14px/1.3 var(--sans);letter-spacing:0}
@@ -47,7 +47,7 @@
   :is(.settings-content,.skill-library-browse,.skill-library-detail,.skill-library-editor-body,.skill-library-preview,.skill-library-content):not(:hover):not(:focus-within){--settings-scroll-color:transparent}
 }
 @supports not selector(::-webkit-scrollbar){
-  :is(.settings-content,.skill-library-browse,.skill-library-detail,.skill-library-editor-body,.skill-library-preview,.skill-library-content){scrollbar-width:thin;scrollbar-color:var(--settings-scroll-color) transparent}
+  :is(.settings-content,.skill-library-browse,.skill-library-detail,.skill-library-editor-body,.skill-library-preview,.skill-library-content,.runtime-providers-list,.runtime-providers-detail,.runtime-model-list){scrollbar-width:thin;scrollbar-color:var(--settings-scroll-color) transparent}
 }
 /* The page title is the pane's 48px header; it stays put while rows scroll. */
 .settings-content .settings-content-header{position:sticky;top:0;z-index:1;display:flex;align-items:center;gap:4px;min-height:48px;margin:0 calc(-1 * var(--settings-gutter));padding:0 52px 0 var(--settings-gutter);border-bottom:1px solid var(--line);background:var(--raised)}
@@ -212,35 +212,45 @@
 @media(max-width:680px){.settings-card .settings-resource{min-height:56px}.settings-resource strong,.settings-project-license summary,.settings-license-item summary{font-size:14px}.settings-resource small,.settings-license-component small,.settings-license-count,.settings-credit,.settings-product p,.settings-intro{font-size:13px}.settings-license-component strong{font-size:14px}.settings-project-license summary,.settings-license-item summary{min-height:48px}.settings-license-search>svg{top:11px;left:10px;width:16px;height:16px}.settings-dialog .settings-license-search input{height:38px;padding-left:34px;font-size:16px}}
 @media(max-width:480px){.settings-product{gap:10px}.settings-product-name{flex-wrap:wrap}.settings-license-item summary{flex-wrap:wrap}.settings-license-item summary>.settings-license-component{flex-basis:calc(100% - 30px)}.settings-license-item summary>.settings-license-badge{order:2;max-width:100%}}
 
-/* Agents: a tile per agent, and the selected agent's details below its row. */
-.diagnostics-settings.settings-page{padding-top:16px}
-.diagnostic-agent-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;list-style:none;padding:0;margin:0}
-.diagnostic-agent-card{min-width:0;min-height:88px;list-style:none}
-.diagnostic-agent-button{display:flex;flex-direction:column;align-items:flex-start;gap:12px;width:100%;height:100%;min-width:0;padding:12px;border:1px solid var(--line);border-radius:var(--r-md);background:var(--bg);text-align:left;cursor:pointer;transition:border-color .15s,background-color .15s}
-.diagnostic-agent-button:hover{border-color:var(--line-hover);background:var(--bg-muted)}
-.diagnostic-agent-button:active{background:var(--bg-active)}
-.diagnostic-agent-button[aria-expanded=true]{border-color:var(--accent);background:var(--accent-soft)}
-.diagnostic-agent-button:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
-.diagnostic-agent-heading{display:flex;align-items:center;gap:8px;width:100%;min-width:0}
-.diagnostic-agent-heading .brand-icon{width:20px!important;height:20px!important}
-.diagnostic-agent-heading h4{margin:0;font-size:13px;font-weight:500;line-height:1.4;overflow-wrap:anywhere}
-.diagnostic-availability{display:inline-flex;align-items:center;gap:4px;max-width:100%;margin-top:auto;font-size:11px;line-height:1.45;color:var(--text-3);overflow-wrap:anywhere}
-.diagnostic-availability>svg{flex:none;width:12px;height:12px}
-.diagnostic-availability.ready{color:var(--green)}
+/* Agents: full-bleed master-detail layout inside Settings — borderless inset agent list on the left, clean divided sections on the right. */
+.settings-content-agents{display:flex;flex-direction:column;overflow:hidden;padding:0}
+.settings-content-agents .settings-content-header{flex:none;margin:0}
+.settings-content-agents>.diagnostics-settings.settings-page{flex:1;min-height:0;display:flex;flex-direction:column;padding:0}
+.runtime-agents-root{flex:1;min-height:0;display:flex;flex-direction:column}
+.runtime-providers-topbar{flex:none;display:flex;align-items:center;justify-content:space-between;gap:12px;min-height:36px;padding:4px 16px 4px 20px;border-bottom:1px solid color-mix(in srgb,var(--line) 65%,transparent);background:var(--raised)}
+.runtime-providers-refresh{flex:none;display:inline-flex;align-items:center;gap:5px;margin-left:auto;padding:3px 8px;border-radius:var(--r-sm);font-size:11.5px;color:var(--text-3);white-space:nowrap;transition:color .12s,background-color .12s}
+.runtime-providers-refresh:hover:not(:disabled){background:color-mix(in srgb,var(--text) 6%,transparent);color:var(--text)}
+.runtime-providers-refresh:disabled{opacity:.5;cursor:default}
+.runtime-providers-refresh[aria-busy=true]>svg{animation:spin .9s linear infinite}
+.runtime-providers-split{flex:1;min-height:0;display:grid;grid-template-columns:244px minmax(0,1fr);overflow:hidden;background:var(--bg)}
+.runtime-providers-list{min-width:0;min-height:0;overflow-y:auto;overscroll-behavior:contain;padding:8px;border-right:1px solid var(--line);background:var(--raised)}
+.runtime-providers-detail{min-width:0;min-height:0;overflow-y:auto;overscroll-behavior:contain;padding:0;background:var(--bg)}
+.runtime-providers-empty{display:flex;align-items:center;justify-content:center;height:100%;padding:24px;color:var(--text-3);font-size:12.5px}
+.diagnostic-agent-grid{display:flex;flex-direction:column;gap:2px;list-style:none;padding:0;margin:0}
+.diagnostic-agent-card{position:relative;min-width:0;list-style:none}
+.diagnostic-agent-button{display:flex;align-items:center;gap:10px;width:100%;min-height:48px;min-width:0;padding:7px 10px;border:0;border-radius:7px;background:var(--raised);text-align:left;cursor:pointer;transition:background-color .12s}
+.diagnostic-agent-button:hover{background:color-mix(in srgb,var(--text) 4.5%,var(--raised))}
+.diagnostic-agent-card.is-selected .diagnostic-agent-button{background:color-mix(in srgb,var(--text) 8%,var(--raised))}
+.diagnostic-agent-button:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
+.diagnostic-agent-button>.brand-icon{flex:none}
+.diagnostic-agent-meta{display:flex;flex-direction:column;gap:1px;min-width:0;flex:1}
+.diagnostic-agent-heading{display:flex;align-items:center;gap:6px;min-width:0}
+.diagnostic-agent-heading h4{margin:0;font-size:12.5px;font-weight:500;line-height:1.35;color:var(--text);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.diagnostic-availability{display:inline-flex;align-items:center;flex-wrap:wrap;gap:5px;max-width:100%;font-size:11px;line-height:1.35;color:var(--text-3);overflow-wrap:anywhere}
+.diagnostic-availability-dot{width:6px;height:6px;border-radius:999px;flex:none;background:currentColor}
+.diagnostic-availability.ready{color:var(--text-2)}
 .diagnostic-availability.unchecked{color:var(--text-2)}
 .diagnostic-availability.signin,.diagnostic-availability.limited{color:var(--amber-text)}
 .diagnostic-availability.unavailable{color:var(--red)}
 .diagnostic-availability.connecting{color:var(--accent)}
-.diagnostic-agent-card:is([data-availability=missing],[data-availability=unknown],[data-availability=off]) .diagnostic-agent-button:not([aria-expanded=true]):not(:hover){background:var(--bg-subtle)}
-/* An agent's switch sits in its tile's corner, beside the details button. */
-.diagnostic-agent-card.has-switch{position:relative}
-.diagnostic-agent-card.has-switch .diagnostic-agent-heading{padding-right:36px}
-.settings-dialog input.switch.diagnostic-agent-switch{position:absolute;top:14px;right:12px;margin:0}
-.diagnostic-agent-card[data-availability=off] .diagnostic-agent-heading{opacity:.55}
-.runtime-agent-choices{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px 12px;margin:0 0 12px;font-size:12px;color:var(--text-2)}
-.runtime-agent-save-error{margin:0 0 12px;font-size:12px;color:var(--red)}
-@media(max-width:1000px){.diagnostic-agent-grid{grid-template-columns:repeat(2,minmax(0,1fr))}}
-@media(max-width:680px){.diagnostic-agent-heading h4{font-size:14px}.diagnostic-availability{font-size:13px}.diagnostic-agent-card.has-switch .diagnostic-agent-heading{padding-right:48px}.settings-dialog input.switch.diagnostic-agent-switch{top:12px}.runtime-agent-choices{font-size:13px}}
+.diagnostic-agent-card.has-switch .diagnostic-agent-button{padding-right:44px}
+.settings-dialog input.switch.diagnostic-agent-switch{position:absolute;top:50%;right:10px;transform:translateY(-50%);margin:0}
+.diagnostic-agent-card[data-availability=off] .diagnostic-agent-button>.brand-icon,.diagnostic-agent-card[data-availability=off] .diagnostic-agent-meta,.diagnostic-agent-card[data-availability=missing] .diagnostic-agent-button>.brand-icon,.diagnostic-agent-card[data-availability=missing] .diagnostic-agent-meta{opacity:.55}
+.diagnostic-agent-card[data-availability=off]:hover .diagnostic-agent-button>.brand-icon,.diagnostic-agent-card[data-availability=off]:hover .diagnostic-agent-meta,.diagnostic-agent-card[data-availability=off].is-selected .diagnostic-agent-button>.brand-icon,.diagnostic-agent-card[data-availability=off].is-selected .diagnostic-agent-meta,.diagnostic-agent-card[data-availability=missing]:hover .diagnostic-agent-button>.brand-icon,.diagnostic-agent-card[data-availability=missing]:hover .diagnostic-agent-meta,.diagnostic-agent-card[data-availability=missing].is-selected .diagnostic-agent-button>.brand-icon,.diagnostic-agent-card[data-availability=missing].is-selected .diagnostic-agent-meta{opacity:1}
+.runtime-agent-choices{display:flex;align-items:center;flex-wrap:wrap;gap:8px 10px;margin:0;font-size:11.5px;color:var(--text-2)}
+.runtime-agent-save-error{margin:8px 20px 0;font-size:12px;color:var(--red)}
+@media(max-width:900px){.settings-content-agents{overflow:auto;padding:0 var(--settings-gutter) 24px}.settings-content-agents .settings-content-header{margin:0 calc(-1 * var(--settings-gutter))}.runtime-providers-topbar{padding:10px 0;border-bottom:0;background:transparent}.runtime-providers-split{flex:none;grid-template-columns:1fr;border:1px solid var(--line);border-radius:var(--settings-card-radius)}.runtime-providers-list{max-height:240px;border-right:0;border-bottom:1px solid var(--line)}.runtime-provider-section{padding:16px}}
+@media(max-width:680px){.diagnostic-agent-heading h4{font-size:14px}.diagnostic-availability{font-size:12.5px}.diagnostic-agent-card.has-switch .diagnostic-agent-button{padding-right:54px}.runtime-agent-choices{font-size:13px}}
 .diagnostic-state{display:inline-flex;align-items:center;gap:6px;font-size:12px;white-space:nowrap}
 .diagnostics-settings .ok{color:var(--green)}
 .diagnostics-settings .warn{color:var(--amber-text)}
@@ -251,12 +261,18 @@
 
 .runtime-agent-drawer{grid-column:1/-1;min-width:0;list-style:none;animation:runtime-agent-open .18s ease-out}
 .runtime-agent-detail{margin:0}
+.runtime-provider-section{padding:20px 28px}
+.runtime-provider-head-section{padding:20px 28px 10px}
+.runtime-provider-section+.runtime-provider-section{border-top:1px solid color-mix(in srgb,var(--line) 55%,transparent)}
+.runtime-provider-head-section+.runtime-provider-section{border-top:0;padding-top:10px}
 @keyframes runtime-agent-open{from{opacity:0;transform:translateY(-4px)}to{opacity:1;transform:translateY(0)}}
-@media(prefers-reduced-motion:reduce){.runtime-agent-drawer{animation:none}}
-.runtime-agent-header{display:flex;align-items:center;gap:8px;margin-bottom:16px}
-.runtime-agent-header>div{flex:1;min-width:0}
-.runtime-agent-header h4{margin:0 0 4px;font-size:14px;font-weight:500;outline:none;scroll-margin:24px}
-.runtime-agent-header>.icon-button{align-self:flex-start;color:var(--text-2)}
+@media(prefers-reduced-motion:reduce){.runtime-agent-drawer{animation:none}.runtime-providers-refresh[aria-busy=true]>svg{animation:none}}
+.runtime-agent-header{display:flex;align-items:center;gap:12px;margin:0}
+.runtime-agent-title-wrap{display:flex;flex-direction:column;gap:2px;min-width:0;flex:1}
+.runtime-agent-header h4{margin:0;font-size:15px;font-weight:600;line-height:1.3;outline:none;scroll-margin:24px}
+.runtime-agent-header .diagnostic-availability{font-size:12px}
+.runtime-agent-close{margin-left:auto;align-self:center;flex:none;color:var(--text-3);opacity:.38;transition:opacity .12s,color .12s,background-color .12s}
+.runtime-agent-close:is(:hover,:focus-visible){opacity:1;color:var(--text)}
 .runtime-agent-command{display:block;max-width:100%;margin:4px 0 12px;padding:6px 8px;background:var(--bg-muted);border-radius:var(--r);font:12px/1.6 var(--mono);overflow-wrap:anywhere;user-select:all}
 .runtime-agent-guide{display:inline-flex;align-items:center;gap:4px;font-size:12px;color:var(--accent);text-underline-offset:3px}
 .runtime-agent-usage{min-width:0}
@@ -269,63 +285,75 @@
 .runtime-agent-usage .usage-reset{grid-column:1/-1;font-size:11px}
 .runtime-agent-error{display:flex;align-items:flex-start;gap:8px;padding:8px 12px;border-radius:var(--r-md);background:var(--bg-muted);color:var(--text);font-size:12px;overflow-wrap:anywhere}
 .runtime-agent-error svg{flex:none;margin-top:2px;color:var(--red)}
-.runtime-agent-detection{border-top:1px solid var(--line);font-size:12px;color:var(--text-3)}
-.runtime-agent-detection summary{display:flex;align-items:center;gap:6px;min-height:28px;padding:12px 0 0;cursor:pointer;list-style:none}
+.runtime-agent-detection{font-size:12px;color:var(--text-3)}
+.runtime-agent-detection summary{display:flex;align-items:center;gap:6px;min-height:24px;padding:0;cursor:pointer;list-style:none}
 .runtime-agent-detection summary::-webkit-details-marker{display:none}
 .runtime-agent-detection summary>svg:last-child{margin-left:auto}
 .runtime-agent-detection[open] summary>svg:last-child{transform:rotate(180deg)}
 .runtime-agent-detection p{margin:12px 0 0;overflow-wrap:anywhere;white-space:pre-wrap}
 .runtime-agent-models{min-width:0}
-.runtime-agent-models h5{display:flex;align-items:center;gap:6px;margin:0 0 8px;font-size:12px;font-weight:500}
-.runtime-agent-models h5 small{color:var(--text-3);font-size:11px;font-weight:400}
+.runtime-agent-models h5{display:flex;align-items:center;gap:7px;margin:0 0 8px;font-size:12.5px;font-weight:600;color:var(--text)}
+.runtime-agent-models h5 small{color:var(--text-3);font-size:11.5px;font-weight:400}
 .runtime-agent-models>p{margin:0;font-size:12px;color:var(--text-3)}
-.runtime-model-list{display:flex;flex-wrap:wrap;gap:4px;list-style:none;margin:0;padding:0;max-height:220px;overflow:auto}
-.runtime-model-list li{display:inline-flex;align-items:center;gap:6px;min-width:0;max-width:100%;min-height:20px;padding:2px 6px;border-radius:var(--r);font-size:11px;line-height:1.45;background:var(--bg-muted)}
+/* T3 ProviderModelsSection: vertical grouped rows with hover-subtle star, display name + slug, capabilities, reorder, and monochrome switch. */
+.runtime-model-list{display:flex;flex-direction:column;gap:1px;list-style:none;margin:0;padding:0}
+.runtime-model-list li{display:flex;align-items:center;gap:8px;min-height:28px;padding:2px 8px;border-radius:var(--r);font-size:12px;line-height:1.4}
 .runtime-model-list li>span{min-width:0;overflow-wrap:anywhere}
-.runtime-model-list li>small{flex:none;font-size:10px;color:var(--text-3)}
-.runtime-models-head{display:flex;align-items:center;justify-content:space-between;gap:8px;margin:0 0 8px}
+.runtime-model-list li>small{flex:none;font-size:10.5px;color:var(--text-3)}
+.runtime-models-head{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;margin:0 0 10px}
 .runtime-agent-models .runtime-models-head h5{margin:0}
-.runtime-models-actions{display:flex;gap:12px}
-.runtime-models-actions button{font-size:12px;color:var(--accent)}
-.runtime-models-actions button:hover{text-decoration:underline;text-underline-offset:3px}
-/* Offered models are filled with a check; hidden ones are outlined and dimmed. */
-.runtime-model-toggles>button{display:inline-flex;align-items:center;gap:4px;min-width:0;max-width:100%;min-height:24px;padding:2px 8px 2px 6px;border-radius:var(--r);font-size:11px;line-height:1.45;background:var(--bg-muted);color:var(--text);text-align:left}
-.runtime-model-toggles>button>span{min-width:0;overflow-wrap:anywhere}
-.runtime-model-toggles>button>svg{flex:none;color:var(--accent)}
-.runtime-model-toggles>button:hover{background:var(--bg-active)}
-.runtime-model-toggles>button[aria-pressed=false]{background:transparent;color:var(--text-3);box-shadow:inset 0 0 0 1px var(--line)}
-.runtime-model-toggles>button[aria-pressed=false]:hover{background:var(--bg-muted);color:var(--text-2)}
-.runtime-model-toggles>button[aria-pressed=false]>svg{color:var(--text-3)}
-.settings-dialog .runtime-model-search{max-width:280px;margin:0 0 8px}
+.runtime-models-actions{display:flex;align-items:center;gap:4px}
+.runtime-models-actions button{padding:2px 7px;border-radius:var(--r-sm);font-size:11.5px;color:var(--text-3);transition:color .12s,background-color .12s}
+.runtime-models-actions button:hover:not(:disabled){background:color-mix(in srgb,var(--text) 6%,transparent);color:var(--text)}
+.runtime-model-group-label{padding:14px 6px 4px;font-size:10.5px;font-weight:500;letter-spacing:.01em;color:var(--text-3)}
+.runtime-model-group-label:first-child{padding-top:2px}
+.runtime-model-row{display:flex;align-items:center;gap:4px;min-height:30px;padding:0 4px;border-radius:6px;transition:background-color .1s}
+.runtime-model-row:hover{background:color-mix(in srgb,var(--text) 4.5%,transparent)}
+.runtime-model-row.is-hidden{opacity:.48}
+.runtime-model-row.is-hidden:hover{opacity:.85}
+.runtime-model-star{flex:none;display:inline-flex;align-items:center;justify-content:center;width:24px;height:24px;border-radius:var(--r-sm);color:var(--text-3);opacity:.38;transition:opacity .12s,color .12s,background-color .12s}
+.runtime-model-row:hover .runtime-model-star,.runtime-model-star:focus-visible{opacity:.85}
+.runtime-model-star:hover:not(:disabled){opacity:1;background:color-mix(in srgb,var(--text) 7%,transparent);color:var(--text)}
+.runtime-model-star.is-favorite{opacity:1;color:var(--amber-text)}
+.runtime-model-star:disabled{opacity:.3;cursor:default}
+.runtime-model-toggle{flex:1;min-width:0;display:flex;align-items:center;gap:8px;min-height:28px;padding:2px 4px;border-radius:var(--r-sm);font-size:12.5px;line-height:1.35;color:var(--text);text-align:left}
+.runtime-model-toggle>span:first-child{min-width:0;flex:0 1 auto;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.runtime-model-slug{min-width:0;flex:1 1 0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font:11px/1.3 var(--mono);color:color-mix(in srgb,var(--text-3) 82%,transparent)}
+.runtime-model-meta{flex:none;margin-left:auto;font-size:10.5px;color:var(--text-3);white-space:nowrap}
+.runtime-model-meta+.runtime-model-pill{margin-left:8px}
+.runtime-model-move{flex:none;display:inline-flex;align-items:center;gap:1px}
+.runtime-model-move .icon-button{width:20px;height:20px;border-radius:var(--r-sm);color:var(--text-3)}
+.runtime-model-move .icon-button:disabled{opacity:.3}
+.runtime-model-pill{flex:none;position:relative;margin-left:auto;width:28px;height:16px;border-radius:8px;background:var(--bg-active);transition:background-color .15s}
+.runtime-model-pill::after{content:"";position:absolute;top:2px;left:2px;width:12px;height:12px;border-radius:50%;background:#fff;box-shadow:0 1px 2px rgb(0 0 0/.25);transition:transform .15s var(--ease)}
+.runtime-model-pill.is-on{background:var(--accent)}
+.runtime-model-pill.is-on::after{transform:translateX(12px)}
+.runtime-model-toggle:focus-visible,.runtime-model-star:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
+.settings-dialog .runtime-model-search{max-width:240px;margin:0 0 10px;height:28px;padding:0 8px;border:1px solid transparent;border-radius:var(--r);background:var(--bg-muted)}
+.settings-dialog .runtime-model-search:focus-within{border-color:var(--accent);background:var(--bg)}
 /* The label draws the field, so the dialog's own input box is reset inside it. */
 .settings-dialog .runtime-model-search input,.settings-dialog .runtime-model-search input:is(:hover,:focus){height:100%;margin:0;padding:0;border:0;border-radius:0;background:none;box-shadow:none;font-size:12px}
 .runtime-model-empty{margin:0;font-size:12px;color:var(--text-3)}
-.runtime-model-toggles>button:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
-@media(pointer:coarse){.runtime-model-toggles>button{min-height:32px;font-size:13px}.runtime-models-actions button{min-height:32px;font-size:13px}.settings-dialog .runtime-model-search{max-width:none;height:36px}.settings-dialog .runtime-model-search input:is(*,:focus){font-size:16px}}
-.runtime-model-more{display:inline-flex;align-items:center;gap:4px;margin-top:8px;font-size:12px;color:var(--text-2)}
-.runtime-model-more:hover{color:var(--text)}
-.runtime-agent-help{margin:0 0 16px;font-size:12px;color:var(--text-2);overflow-wrap:anywhere}
+@media(pointer:coarse){.runtime-model-toggle{min-height:36px;font-size:13.5px}.runtime-model-star{opacity:.75;min-width:32px;min-height:32px}.runtime-models-actions button{min-height:32px;font-size:13px}.settings-dialog .runtime-model-search{max-width:none;height:36px}.settings-dialog .runtime-model-search input:is(*,:focus){font-size:16px}}
+.runtime-agent-help{margin:0;font-size:12px;color:var(--text-2);overflow-wrap:anywhere}
 .runtime-agent-help p{margin:0 0 8px}
 .runtime-setup-actions{display:flex;align-items:center;flex-wrap:wrap;gap:8px}
 
 .diagnostic-agent-footer{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;width:100%;margin-top:auto}
 .diagnostic-agent-footer .diagnostic-availability{margin-top:0}
-.diagnostic-agent-action{display:inline-flex;align-items:center;gap:4px;max-width:100%;margin-left:auto;font-size:11px;font-weight:500;color:var(--accent);overflow-wrap:anywhere}
+.diagnostic-agent-action{display:inline-flex;align-items:center;gap:4px;max-width:100%;margin-left:auto;font-size:11px;font-weight:500;color:var(--text-3);overflow-wrap:anywhere}
 .diagnostic-agent-action>svg{flex:none}
 .diagnostic-agent-chevron{display:inline-flex;margin-left:auto;color:var(--text-3)}
-.diagnostic-agent-button:hover .diagnostic-agent-chevron,.diagnostic-agent-button[aria-expanded=true] .diagnostic-agent-chevron{color:var(--accent)}
+.diagnostic-agent-button:hover .diagnostic-agent-chevron,.diagnostic-agent-button[aria-expanded=true] .diagnostic-agent-chevron{color:var(--text)}
 .runtime-agent-contribute>.menu-anchor{display:flex;width:100%;height:100%}
-.runtime-agent-contribute .diagnostic-agent-heading>svg{color:var(--text-3)}
+.runtime-agent-contribute .diagnostic-agent-button{min-height:42px;color:var(--text-3)}
+.runtime-agent-contribute .diagnostic-agent-button h4{color:var(--text-3);font-weight:400}
+.runtime-agent-contribute .diagnostic-agent-button:hover h4{color:var(--text)}
 @media(max-width:680px){.diagnostic-agent-action{font-size:13px}}
 
-.runtime-agent-compact .runtime-agent-header{gap:8px;margin-bottom:16px;align-items:center}
-.runtime-agent-compact .runtime-agent-header h4{margin:0;font-size:14px;line-height:1.4;flex:none}
 .runtime-agent-account{min-width:0;color:var(--text-3);font-size:12px;overflow-wrap:anywhere}
-.runtime-agent-compact .runtime-agent-header>.icon-button{margin-left:auto;align-self:center;flex:none}
-.runtime-agent-overview{display:grid;grid-template-columns:minmax(0,1.4fr) minmax(0,1fr);gap:24px;padding-bottom:16px}
-.runtime-agent-usage h5,.runtime-agent-check-heading h5{margin:0 0 8px;font-size:12px;font-weight:500}
-.runtime-agent-note{margin:0 0 16px;font-size:12px;color:var(--text-3)}
-.runtime-agent-usage>.runtime-agent-note{margin:0}
+.runtime-agent-usage h5,.runtime-agent-check-heading h5{margin:0 0 10px;font-size:12.5px;font-weight:600;color:var(--text)}
+.runtime-agent-note{margin:0;font-size:12px;color:var(--text-3)}
 .runtime-agent-reason{color:var(--text);display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
 .runtime-agent-help .runtime-agent-command{margin:8px 0 12px}
 .runtime-agent-help [role=alert]{margin:8px 0 0;color:var(--red)}
@@ -336,7 +364,6 @@
 .runtime-agent-installation .runtime-setup-actions{margin-top:12px}
 .runtime-agent-check-heading{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-top:16px}
 .runtime-agent-check-heading h5{margin:0}
-@media(max-width:760px){.runtime-agent-overview{grid-template-columns:1fr;gap:16px}}
 
 /* LaTeX: the installation as label/value rows. */
 .settings-tool-header{display:flex;align-items:center;gap:8px;margin-bottom:8px}
