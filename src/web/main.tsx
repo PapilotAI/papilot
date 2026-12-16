@@ -787,7 +787,7 @@ function NotesPanel({ notes, sections = [], pageLayouts, currentKey, active, act
     </section>
     {importNotes && <div className="pdf-reading-notes-foot">
       <button type="button" className="button ghost compact notes-import-trigger" disabled={importNotes.busy || selectionLocked} onClick={importNotes.onImport}>
-        <Icon name="fileImport" size={15}/>
+        <Icon name="download" size={14}/>
         <span>{t('Import notes from PDF…')}</span>
       </button>
     </div>}
