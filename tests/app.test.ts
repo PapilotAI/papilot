@@ -1645,12 +1645,25 @@ test('the annotated PDF carries the paper\'s current notes and nothing else', as
     assert.equal(response.headers['content-type'], 'application/pdf');
     assert.match(String(response.headers['content-disposition']), /^attachment; filename=".+-annotated\.pdf"$/);
     const { PdfDocument } = await import('../engine/src/render/pdf.ts');
+    const { extractPdfAnnotations } = await import('../src/server/annotated-pdf.ts');
+    const original = new PdfDocument(fs.readFileSync(pdf));
     const document = new PdfDocument(response.rawPayload);
-    const page = document.page(0).text().replace(/\s+/g, ' ');
-    document.close();
-    assert.match(page, /Trim the abstract\./);
-    assert.match(page, /Ada Lead with the contribution\./);
-    for (const hidden of ['earlier build', 'Already sent', 'AI finding', 'Deleted.']) assert.ok(!page.includes(hidden), hidden);
+    try {
+      assert.deepEqual(document.page(0).bounds, original.page(0).bounds, 'page dimensions stay unchanged');
+      assert.equal(document.page(0).text(), original.page(0).text(), 'paper text is unchanged');
+    } finally {
+      document.close();
+      original.close();
+    }
+    const extracted = await extractPdfAnnotations(response.rawPayload);
+    assert.equal(extracted.length, 2);
+    assert.deepEqual(extracted.map(item => ({ id: item.sourceId, comment: item.comment, author: item.author })), [
+      { id: 'mine', comment: 'Trim the abstract.', author: undefined },
+      { id: 'ada', comment: 'Lead with the contribution.', author: 'Ada' },
+    ]);
+    for (const hidden of ['earlier build', 'Already sent', 'AI finding', 'Deleted.']) {
+      assert.ok(extracted.every(item => !item.comment.includes(hidden)), hidden);
+    }
     assert.equal((await f.local.inject({ url: '/api/projects/thesis/manuscript/annotated.pdf?key=stale', headers: f.as })).statusCode, 404);
   } finally { await f.close(); }
 });

@@ -1,4 +1,5 @@
 import { PaperTools, searchPaper } from './paper-tools.ts';
+import type { ExtractedAnnotation } from './annotated-pdf.ts';
 import { buildActivityReport, type ActivityEventRow } from './activity.ts';
 import { canonicalGroup, isNoteGroup, regroupAnnotation, sameAnnotationGroup } from '../note-groups.ts';
 import { isCommitMessageLanguage, type CommitMessageLanguage } from '../commit.ts';
@@ -45,7 +46,7 @@ import { registerSkillRoutes } from './skill-routes.ts';
 import { SkillLibrary } from './skill-library.ts';
 import { registerMemoryRoutes } from './memory-routes.ts';
 import { type Listener, equals, getTunnelSession, guard } from './access.ts';
-import { isTaskReviewNote, isAgentId, isMarkKind, normalizeFavoriteModels, PRESET_QUICK_NOTES, QUICK_NOTE_LIMIT, validateQuickNotes, type AgentId, type Annotation, type EvidenceMark, type LibraryReport, type AnnotationBatch, type AnnotationBatchResult, type NoteReturnState, type NoteSummary, type QuickNote, type SourceFile, type Task } from '../shared.ts';
+import { isTaskReviewNote, isAgentId, isMarkKind, normalizeFavoriteModels, PRESET_QUICK_NOTES, QUICK_NOTE_LIMIT, validateQuickNotes, type AgentId, type Annotation, type EvidenceMark, type LibraryReport, type AnnotationBatch, type AnnotationBatchResult, type NoteReturnState, type NoteSummary, type PdfAnnotationImportResult, type QuickNote, type SourceFile, type Task } from '../shared.ts';
 import type { SourceFileRead } from '../../engine/src/types.ts';
 import { parseGroupInstructions } from '../note-groups.ts';
 import { noteOptionContext, noteOptionsKey, replacesProposal } from './note-options.ts';
@@ -2331,15 +2332,475 @@ export async function buildApp(options: AppOptions) {
   // Local images beside a Markdown document (or inside the project document's folder).
   app.get<{ Params: { id: string }; Querystring: { path?: string; doc?: string } }>('/api/projects/:id/manuscript/asset', project(), (request, reply) =>
     sendDocumentAsset(request.params.id, String(request.query.path || ''), reply, typeof request.query.doc === 'string' ? request.query.doc : undefined));
-  // The same build with the notes on it, as they are now.
+  // The same build with standard PDF annotations for its current notes.
   app.get<{ Params: { id: string }; Querystring: { key?: string } }>('/api/projects/:id/manuscript/annotated.pdf', project(), async (request, reply) => {
     const project = store.project(request.params.id), key = String(request.query.key || '');
     if (MARKDOWN_FILE.test(manuscripts.pdf(project.id, key))) throw Object.assign(new Error('This file is not a PDF.'), { statusCode: 404 });
     const notes = store.annotations(project.id).filter(note => !note.taskId && !isTaskReviewNote(note) && note.key === key)
-      // A deletion's card, if any, gives its replacement.
-      .map(note => ({ page: note.page, rect: note.rect, rects: note.rects, comment: note.kind === 'delete' && note.comment.trim() ? `→ ${note.comment}` : note.comment, group: note.group, review: Boolean(note.aiReview), author: note.author?.name, ...(note.kind === 'delete' ? { strike: true } : {}) }));
+      .map(note => ({
+        id: note.id,
+        page: note.page,
+        rect: note.rect,
+        rects: note.rects,
+        comment: note.comment,
+        group: note.group,
+        kind: note.kind,
+        stamp: note.stamp,
+        review: Boolean(note.aiReview),
+        author: note.author?.name,
+        ...(note.kind === 'delete' ? { strike: true } : {}),
+        ...(note.pdfImport?.replyTo ? { replyTo: note.pdfImport.replyTo } : {}),
+      }));
     const pdf = await manuscripts.annotatedPdf(project.id, key, notes);
     return reply.type('application/pdf').header('Content-Disposition', `attachment; filename="${pdfName(project.name, '-annotated')}"`).header('Cache-Control', 'no-store').send(Buffer.from(pdf.buffer, pdf.byteOffset, pdf.byteLength));
+  });
+  // Import standard ISO 32000 PDF annotations from an external or round-tripped PDF.
+  const MAX_IMPORT_PDF_BYTES = 50 * 1024 * 1024;
+  const normalizeComment = (text: string) => text.replace(/\r\n?/g, '\n').trim();
+  const sameRect = (a: [number, number, number, number], b: [number, number, number, number], tol = 0.005) =>
+    Math.abs(a[0] - b[0]) <= tol && Math.abs(a[1] - b[1]) <= tol && Math.abs(a[2] - b[2]) <= tol && Math.abs(a[3] - b[3]) <= tol;
+  const sameExternalFallback = (candidate: ExtractedAnnotation, existing: Annotation): boolean => {
+    if (existing.pdfImport?.id || existing.pdfImport?.replyTo) return false;
+    if (candidate.page !== existing.page) return false;
+    if ((candidate.kind ?? '') !== (existing.kind ?? '')) return false;
+    if ((candidate.group ?? '') !== (existing.group ?? '')) return false;
+    if ((candidate.author?.trim() ?? '') !== (existing.author?.name?.trim() ?? '')) return false;
+    if (Boolean(candidate.rects.length) !== Boolean(existing.rects?.length)) return false;
+    if (existing.pdfImport?.subtype && existing.pdfImport.subtype !== candidate.subtype) return false;
+    if (normalizeComment(candidate.comment) !== normalizeComment(existing.comment)) return false;
+    if (candidate.kind === 'point') {
+      const cxA = (candidate.rect[0] + candidate.rect[2]) / 2, cyA = (candidate.rect[1] + candidate.rect[3]) / 2;
+      const cxB = (existing.rect[0] + existing.rect[2]) / 2, cyB = (existing.rect[1] + existing.rect[3]) / 2;
+      return Math.abs(cxA - cxB) <= 0.015 && Math.abs(cyA - cyB) <= 0.015;
+    }
+    if (candidate.rects.length) {
+      const existRects = existing.rects!;
+      return candidate.rects.length === existRects.length && candidate.rects.every((rect, index) => sameRect(rect, existRects[index]));
+    }
+    return sameRect(candidate.rect, existing.rect);
+  };
+  const readBoundedStream = async (stream: NodeJS.ReadableStream, maxBytes: number): Promise<Buffer> => {
+    const chunks: Buffer[] = [];
+    let total = 0;
+    let exceeded = false;
+    for await (const chunk of stream) {
+      const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+      total += buf.length;
+      if (exceeded) continue;
+      if (total > maxBytes) {
+        exceeded = true;
+        chunks.length = 0;
+        continue;
+      }
+      chunks.push(buf);
+    }
+    if (exceeded) throw Object.assign(new Error('This PDF file is too large to import.'), { statusCode: 413 });
+    return Buffer.concat(chunks, total);
+  };
+  app.register(async uploads => {
+    await uploads.register(multipart, { limits: { fileSize: MAX_IMPORT_PDF_BYTES, files: 1, parts: 4, fields: 2 } });
+    uploads.addContentTypeParser(['application/octet-stream', 'application/pdf'], (_request, payload, done) => done(null, payload));
+    uploads.setErrorHandler((error, _request, reply) => {
+      const err = error as Error & { code?: string; statusCode?: number; errorValues?: Record<string, string | number> };
+      if (err.code === 'FST_ERR_CTP_BODY_TOO_LARGE' || err.code === 'FST_REQ_FILE_TOO_LARGE') {
+        return reply.code(413).send({ error: 'This PDF file is too large to import.' });
+      }
+      return reply.code(err.statusCode || 400).send({ error: err.message, ...(err.errorValues && { errorValues: err.errorValues }) });
+    });
+    uploads.post<{ Params: { id: string }; Querystring: { key?: string } }>('/api/projects/:id/manuscript/annotations/import', project(), async (request): Promise<PdfAnnotationImportResult> => {
+      const current = store.project(request.params.id);
+      const queryKey = typeof request.query.key === 'string' && request.query.key.trim() ? request.query.key.trim() : '';
+      if (queryKey) {
+        if (MARKDOWN_FILE.test(manuscripts.pdf(current.id, queryKey))) throw Object.assign(new Error('This file is not a PDF.'), { statusCode: 400 });
+      }
+      let fieldKey = '';
+      let pdfBytes: Buffer | null = null;
+      if (request.isMultipart()) {
+        try {
+          for await (const part of request.parts()) {
+            if (part.type === 'field') {
+              if (part.fieldname === 'key' && typeof part.value === 'string') fieldKey = part.value.trim();
+              continue;
+            }
+            if (pdfBytes) {
+              part.file.resume();
+              continue;
+            }
+            const buf = await readBoundedStream(part.file, MAX_IMPORT_PDF_BYTES);
+            if (part.file.truncated) throw Object.assign(new Error('This PDF file is too large to import.'), { statusCode: 413 });
+            pdfBytes = buf;
+          }
+        } catch (error: any) {
+          if (error?.statusCode) throw error;
+          if (error?.code === 'FST_REQ_FILE_TOO_LARGE') throw Object.assign(new Error('This PDF file is too large to import.'), { statusCode: 413 });
+          throw Object.assign(new Error('Upload a PDF file to import annotations.'), { statusCode: 400 });
+        }
+      } else if (request.body && typeof (request.body as NodeJS.ReadableStream).pipe === 'function') {
+        pdfBytes = await readBoundedStream(request.body as NodeJS.ReadableStream, MAX_IMPORT_PDF_BYTES);
+      } else {
+        throw Object.assign(new Error('Upload a PDF file to import annotations.'), { statusCode: 400 });
+      }
+      const key = string(queryKey || fieldKey || manuscripts.currentKey(current.id) || '', 'Preview key', 64);
+      const manuscriptPdf = manuscripts.pdf(current.id, key);
+      if (MARKDOWN_FILE.test(manuscriptPdf)) throw Object.assign(new Error('This file is not a PDF.'), { statusCode: 400 });
+      if (!pdfBytes || pdfBytes.length < 5 || pdfBytes.subarray(0, 5).toString('latin1') !== '%PDF-') {
+        throw Object.assign(new Error('This file is not a PDF.'), { statusCode: 400 });
+      }
+      let extracted: ExtractedAnnotation[];
+      try {
+        extracted = await manuscripts.extractPdfAnnotations(pdfBytes);
+      } catch {
+        throw Object.assign(new Error('Could not read annotations from this PDF.'), { statusCode: 400 });
+      }
+      const pages = await manuscripts.pageCount(current.id, key);
+      const sameKind = (a?: Annotation['kind'], b?: Annotation['kind']) => (a ?? '') === (b ?? '');
+      const unnamedBucketKey = (
+        page: number,
+        kind: Annotation['kind'],
+        group: Annotation['group'],
+        author: string | undefined,
+        hasRects: boolean,
+        comment: string,
+      ) => `${page}\0${kind ?? ''}\0${group ?? ''}\0${author?.trim() ?? ''}\0${hasRects ? 1 : 0}\0${normalizeComment(comment)}`;
+      interface ActiveIndex {
+        byId: Map<string, Annotation>;
+        byImportId: Map<string, Annotation[]>;
+        byReplyTo: Map<string, Annotation>;
+        unnamedByKey: Map<string, Annotation[]>;
+      }
+      const addToIndex = (index: ActiveIndex, note: Annotation) => {
+        index.byId.set(note.id, note);
+        if (note.pdfImport?.replyTo) {
+          if (note.kind !== 'delete') index.byReplyTo.set(note.pdfImport.replyTo, note);
+          return;
+        }
+        if (note.pdfImport?.id) {
+          const bucketKey = `${note.page}:${note.pdfImport.id}`;
+          const list = index.byImportId.get(bucketKey);
+          if (list) list.push(note);
+          else index.byImportId.set(bucketKey, [note]);
+          return;
+        }
+        const bucketKey = unnamedBucketKey(
+          note.page,
+          note.kind,
+          note.group,
+          note.author?.name,
+          Boolean(note.rects?.length),
+          note.comment,
+        );
+        const list = index.unnamedByKey.get(bucketKey);
+        if (list) list.push(note);
+        else index.unnamedByKey.set(bucketKey, [note]);
+      };
+      const buildIndex = (list: Annotation[]): ActiveIndex => {
+        const index: ActiveIndex = {
+          byId: new Map(),
+          byImportId: new Map(),
+          byReplyTo: new Map(),
+          unnamedByKey: new Map(),
+        };
+        for (const note of list) addToIndex(index, note);
+        return index;
+      };
+      const loadActiveIndex = () => buildIndex(
+        store.annotations(current.id).filter(note => note.deletedAt === undefined && !note.taskId && !isTaskReviewNote(note) && note.key === key),
+      );
+      const updateIndexedNote = (index: ActiveIndex, saved: Annotation) => {
+        const prev = index.byId.get(saved.id);
+        index.byId.set(saved.id, saved);
+        if (saved.pdfImport?.replyTo) {
+          if (saved.kind !== 'delete') index.byReplyTo.set(saved.pdfImport.replyTo, saved);
+          return;
+        }
+        if (saved.pdfImport?.id) {
+          const list = index.byImportId.get(`${saved.page}:${saved.pdfImport.id}`);
+          if (list) {
+            const idx = list.findIndex(entry => entry.id === saved.id);
+            if (idx >= 0) list[idx] = saved;
+            else list.push(saved);
+          } else {
+            index.byImportId.set(`${saved.page}:${saved.pdfImport.id}`, [saved]);
+          }
+          return;
+        }
+        const bucketKey = unnamedBucketKey(
+          saved.page,
+          saved.kind,
+          saved.group,
+          saved.author?.name,
+          Boolean(saved.rects?.length),
+          saved.comment,
+        );
+        if (prev && !prev.pdfImport?.id && !prev.pdfImport?.replyTo) {
+          const prevKey = unnamedBucketKey(
+            prev.page,
+            prev.kind,
+            prev.group,
+            prev.author?.name,
+            Boolean(prev.rects?.length),
+            prev.comment,
+          );
+          if (prevKey !== bucketKey) {
+            const oldList = index.unnamedByKey.get(prevKey);
+            if (oldList) {
+              const oldIdx = oldList.findIndex(entry => entry.id === prev.id);
+              if (oldIdx >= 0) oldList.splice(oldIdx, 1);
+              if (!oldList.length) index.unnamedByKey.delete(prevKey);
+            }
+          }
+        }
+        const list = index.unnamedByKey.get(bucketKey);
+        if (list) {
+          const idx = list.findIndex(entry => entry.id === saved.id);
+          if (idx >= 0) list[idx] = saved;
+          else list.push(saved);
+        } else {
+          index.unnamedByKey.set(bucketKey, [saved]);
+        }
+      };
+      const findIdentityMatch = (index: ActiveIndex, item: ExtractedAnnotation): Annotation | undefined => {
+        if (item.sourceId) {
+          // Match by exact Papilot note ID (including orphaned strikeout reply notes
+          // exported as standalone highlights), while enforcing compatible kind.
+          const direct = index.byId.get(item.sourceId);
+          if (direct && sameKind(item.kind, direct.kind)) return direct;
+          const foreign = index.byImportId.get(`${item.page}:papilot:${item.sourceId}`);
+          return foreign?.find(existing => sameKind(item.kind, existing.kind));
+        }
+        if (item.externalId) {
+          const list = index.byImportId.get(`${item.page}:${item.externalId}`);
+          return list?.find(existing => !existing.pdfImport?.replyTo && sameKind(item.kind, existing.kind));
+        }
+        return undefined;
+      };
+      const findFallbackMatch = (index: ActiveIndex, item: ExtractedAnnotation): Annotation | undefined => {
+        if (item.sourceId || item.externalId) return undefined;
+        const bucketKey = unnamedBucketKey(
+          item.page,
+          item.kind,
+          item.group,
+          item.author,
+          Boolean(item.rects.length),
+          item.comment,
+        );
+        const candidates = index.unnamedByKey.get(bucketKey);
+        return candidates?.find(existing => sameExternalFallback(item, existing));
+      };
+      const recheckEditable = (noteId: string): Annotation | null => {
+        let live: Annotation;
+        try { live = store.annotation(current.id, noteId); } catch { return null; }
+        if (live.deletedAt !== undefined || live.taskId || isTaskReviewNote(live) || workspace.annotationSending(live.id, live) || live.key !== key) {
+          return null;
+        }
+        return live;
+      };
+      const recordCreated = (note: Annotation) => {
+        store.recordActivity({
+          key: `note:${note.id}`,
+          at: note.createdAt,
+          kind: 'annotation_created',
+          projectId: current.id,
+          data: { source: 'author', ...(note.group ? { group: note.group } : {}), ...(note.kind ? { markKind: note.kind } : {}), projectName: current.name },
+        });
+      };
+
+      const initialIndex = loadActiveIndex();
+      let currentIndex: ActiveIndex = {
+        byId: new Map(initialIndex.byId),
+        byImportId: new Map([...initialIndex.byImportId].map(([k, v]) => [k, [...v]])),
+        byReplyTo: new Map(initialIndex.byReplyTo),
+        unnamedByKey: new Map([...initialIndex.unnamedByKey].map(([k, v]) => [k, [...v]])),
+      };
+      const document = manuscripts.documentOf(current.id, key);
+      const imported: Annotation[] = [];
+      const updated: Annotation[] = [];
+      let skippedDuplicates = 0;
+      let skippedOutOfRange = 0;
+      let totalFound = 0;
+      for (const item of extracted) {
+        totalFound++;
+        if (item.strikeoutReplies) totalFound++;
+        if (item.page < 0 || item.page >= pages) {
+          skippedOutOfRange++;
+          if (item.strikeoutReplies) skippedOutOfRange++;
+          continue;
+        }
+        const initialIdentity = findIdentityMatch(initialIndex, item);
+        const initialFallback = initialIdentity ? undefined : findFallbackMatch(initialIndex, item);
+        const initialMatch = initialIdentity ?? initialFallback;
+        let parentNote: Annotation | null = null;
+        let resolvedFromInitial = false;
+        if (initialMatch) {
+          // Single targeted live-state check: if a note matched at import start
+          // (named or unnamed) was deleted or started sending concurrently while
+          // locating an earlier item, never resurrect or recreate it.
+          const live = recheckEditable(initialMatch.id);
+          if (!live) {
+            skippedDuplicates++;
+            if (item.strikeoutReplies) skippedDuplicates++;
+            continue;
+          }
+          if (initialIdentity) {
+            resolvedFromInitial = true;
+            parentNote = live;
+            const nextComment = normalizeComment(item.comment);
+            const prevComment = normalizeComment(live.comment);
+            if (nextComment === prevComment || (!nextComment && live.kind !== 'delete' && Boolean(prevComment))) {
+              skippedDuplicates++;
+            } else {
+              const saved = store.saveAnnotation({ ...live, comment: item.comment });
+              updateIndexedNote(currentIndex, saved);
+              parentNote = saved;
+              updated.push(saved);
+            }
+          } else if (sameExternalFallback(item, live)) {
+            // Live note still matches all fallback attributes -> true duplicate.
+            resolvedFromInitial = true;
+            parentNote = live;
+            skippedDuplicates++;
+          }
+        }
+        if (!resolvedFromInitial) {
+          const identityMatch = findIdentityMatch(currentIndex, item);
+          const fallbackMatch = identityMatch ? undefined : findFallbackMatch(currentIndex, item);
+          if (identityMatch) {
+            const live = recheckEditable(identityMatch.id);
+            if (!live) {
+              skippedDuplicates++;
+              if (item.strikeoutReplies) skippedDuplicates++;
+              continue;
+            }
+            parentNote = live;
+            const nextComment = normalizeComment(item.comment);
+            const prevComment = normalizeComment(live.comment);
+            if (nextComment === prevComment || (!nextComment && live.kind !== 'delete' && Boolean(prevComment))) {
+              skippedDuplicates++;
+            } else {
+              const saved = store.saveAnnotation({ ...live, comment: item.comment });
+              updateIndexedNote(currentIndex, saved);
+              parentNote = saved;
+              updated.push(saved);
+            }
+          } else if (fallbackMatch) {
+            const live = recheckEditable(fallbackMatch.id);
+            if (!live) {
+              skippedDuplicates++;
+              if (item.strikeoutReplies) skippedDuplicates++;
+              continue;
+            }
+            parentNote = live;
+            skippedDuplicates++;
+          } else {
+            let quote = '';
+            let source: Annotation['source'] = null;
+            try {
+              const located = await manuscripts.locate(current.id, key, item.page, item.rect, item.rects, '', undefined, { point: item.kind === 'point' });
+              quote = located.quote || '';
+              source = located.source ?? null;
+            } catch {
+              // Keep the imported annotation even if text/SyncTeX lookup fails on an edge-case page.
+            }
+            // Refresh live index after async locate() so concurrent creates/deletes are observed.
+            currentIndex = loadActiveIndex();
+            const lateIdentity = findIdentityMatch(currentIndex, item);
+            const lateFallback = lateIdentity ? undefined : findFallbackMatch(currentIndex, item);
+            if (lateIdentity) {
+              const live = recheckEditable(lateIdentity.id);
+              if (!live) {
+                skippedDuplicates++;
+                if (item.strikeoutReplies) skippedDuplicates++;
+                continue;
+              }
+              parentNote = live;
+              const nextComment = normalizeComment(item.comment);
+              const prevComment = normalizeComment(live.comment);
+              if (nextComment === prevComment || (!nextComment && live.kind !== 'delete' && Boolean(prevComment))) {
+                skippedDuplicates++;
+              } else {
+                const saved = store.saveAnnotation({ ...live, comment: item.comment });
+                updateIndexedNote(currentIndex, saved);
+                parentNote = saved;
+                updated.push(saved);
+              }
+            } else if (lateFallback) {
+              const live = recheckEditable(lateFallback.id);
+              if (!live) {
+                skippedDuplicates++;
+                if (item.strikeoutReplies) skippedDuplicates++;
+                continue;
+              }
+              parentNote = live;
+              skippedDuplicates++;
+            } else {
+              const pdfImportId = item.externalId || (item.sourceId ? `papilot:${item.sourceId}` : undefined);
+              const note = store.saveAnnotation({
+                id: randomUUID(),
+                projectId: current.id,
+                ...(document ? { document } : {}),
+                key,
+                page: item.page,
+                rect: item.rect,
+                ...(item.rects.length ? { rects: item.rects } : {}),
+                ...(item.group ? { group: item.group } : {}),
+                ...(item.kind ? { kind: item.kind } : {}),
+                ...(item.stamp ? { stamp: item.stamp } : {}),
+                ...(item.author ? { author: { id: 'pdf-import', name: item.author } } : {}),
+                pdfImport: { ...(pdfImportId ? { id: pdfImportId } : {}), subtype: item.subtype },
+                comment: item.comment,
+                quote,
+                source,
+                createdAt: Date.now(),
+              });
+              recordCreated(note);
+              addToIndex(currentIndex, note);
+              parentNote = note;
+              imported.push(note);
+            }
+          }
+        }
+
+        // Handle any /IRT discussion replies attached to a /StrikeOut as a separate
+        // non-delete comment note linked structurally via `pdfImport.replyTo`.
+        if (item.strikeoutReplies && parentNote) {
+          const replyText = item.strikeoutReplies;
+          const initialReply = initialIndex.byReplyTo.get(parentNote.id);
+          const existingReply = initialReply ?? currentIndex.byReplyTo.get(parentNote.id);
+          if (existingReply) {
+            const liveReply = recheckEditable(existingReply.id);
+            if (!liveReply) {
+              skippedDuplicates++;
+            } else if (normalizeComment(replyText) === normalizeComment(liveReply.comment)) {
+              skippedDuplicates++;
+            } else {
+              const savedReply = store.saveAnnotation({ ...liveReply, comment: replyText });
+              updateIndexedNote(currentIndex, savedReply);
+              updated.push(savedReply);
+            }
+          } else {
+            const replyNote = store.saveAnnotation({
+              id: randomUUID(),
+              projectId: current.id,
+              ...(document ? { document } : {}),
+              key,
+              page: item.page,
+              rect: item.rect,
+              ...(item.rects.length ? { rects: item.rects } : {}),
+              ...(item.group ? { group: item.group } : {}),
+              pdfImport: { subtype: 'StrikeOutReply', replyTo: parentNote.id },
+              comment: replyText,
+              quote: parentNote.quote,
+              source: parentNote.source,
+              createdAt: Date.now(),
+            });
+            recordCreated(replyNote);
+            addToIndex(currentIndex, replyNote);
+            imported.push(replyNote);
+          }
+        }
+      }
+      return { imported, updated, skippedDuplicates, skippedOutOfRange, totalFound };
+    });
   });
   app.post<{ Params: { id: string } }>('/api/requests/:id', { config: { resource: { request: 'id' } } }, request => { workspace.answer(request.params.id, request.body as any); return { ok: true }; });
 

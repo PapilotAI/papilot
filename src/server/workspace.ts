@@ -1028,7 +1028,12 @@ export class Workspace extends EventEmitter {
   }
   // A task combines the author's words, an optional skill and selected PDF notes.
   // A note is being sent while the task that claimed it is being prepared.
-  annotationSending(id: string) {
+  annotationSending(id: string, note?: { taskId?: string }) {
+    if (note) {
+      if (!note.taskId) return false;
+      const task = this.store.findTask(note.taskId);
+      return Boolean(task && task.status === 'preparing');
+    }
     return this.store.tasks().some(task => task.status === 'preparing' && this.store.annotations(task.projectId).some(note => note.id === id && note.taskId === task.id));
   }
   // The task is saved at once, with its first message queued and its notes

@@ -281,6 +281,9 @@ jobs:
       - name: pdf-tools
         if: ${{ !cancelled() }}
         run: node --import tsx scripts/check-pdf-tools.mjs
+      - name: pdf-annotation-import
+        if: ${{ !cancelled() }}
+        run: node --import tsx scripts/check-pdf-annotation-import.mjs
       - name: pdf-crop
         if: ${{ !cancelled() }}
         run: node --import tsx scripts/check-pdf-crop.mjs
@@ -317,6 +320,9 @@ jobs:
       - name: reply-duplicates
         if: ${{ !cancelled() }}
         run: node --import tsx scripts/check-reply-duplicates.mjs
+      - name: markdown-code-copy
+        if: ${{ !cancelled() }}
+        run: node scripts/check-markdown-code-copy.mjs
       - name: review-notes
         if: ${{ !cancelled() }}
         run: node --import tsx scripts/check-review-notes.mjs

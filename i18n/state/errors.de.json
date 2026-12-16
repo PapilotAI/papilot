@@ -539,6 +539,11 @@
     "textHash": "46cc95b479fb3191ff34fcd1e7ac114b3295a61504ec5724c6496f098d07eb67",
     "model": "manual"
   },
+  "Could not read annotations from this PDF.": {
+    "revision": "99141770694dfd822dc41d8538fdeecde4e47f4232c97b3b41b4626e7167f48f",
+    "textHash": "b7355cc9cd79965fbf26ab8a37b7ae0ee8227917e792f46d3ff5bc45bc2f6e43",
+    "model": "manual"
+  },
   "Could not read personal memory for sync.": {
     "revision": "7358cf3ff6fad61c81f157489c8c7f9706d81180bf6827d95326ec7e6e0c937f",
     "textHash": "7cf590d5d0494c316162a3d3323f95ec732bada1ccf4efa6a119f1cdcc0ce2d4",
@@ -1962,6 +1967,11 @@
     "textHash": "f674360cc0643be264bd90d3477c70e473abeb020afd83a3f2cac27bcec23919",
     "model": "gemini-4-argon-medium"
   },
+  "This PDF file is too large to import.": {
+    "revision": "4c6fc0223cb847feab7126a68d18ec41e6049a8442413f72786a3c22369afd9b",
+    "textHash": "321b7e51cb6001710a21df6187fcc4d88b1821a897c1e93c08edb6f8cb088889",
+    "model": "manual"
+  },
   "This PDF has no selectable text to review.": {
     "revision": "8f5c414c7698db67e3987a934fa91e7dfd36ce4d02f78341a78ed569dd9fab72",
     "textHash": "f5dbf2ab0d9b6520f2a5b07a4b8f7eaf7e4dbc8c5a53c921b0739e442581ff1c",
@@ -2375,6 +2385,11 @@
     "revision": "658f019de7c72ce8f68db4b997bf3bf7c1cca59fdc71a0f6aabd28a58eb9d93b",
     "textHash": "21e12fef9ba6be135e16dc8a8d5dc6813c6574e8fafe06ffa5181c60cc695ec7",
     "model": "gemini-4-argon-medium"
+  },
+  "Upload a PDF file to import annotations.": {
+    "revision": "a47f6418b0f09699c58967362fa85eebb06725065173cc19c80ac4d840303bc7",
+    "textHash": "972774a4a9d2011527858ea5e5d20ca209c24307b75c187f7fdc0f35f22fea54",
+    "model": "manual"
   },
   "Upload a file as binary data.": {
     "revision": "28c4765ac3dd321ea34c8a94aac72c5c136a2dc96212780310450fe87adacdf9",
