@@ -573,7 +573,7 @@ export class Library {
     try {
       const head = Buffer.alloc(5);
       const { bytesRead } = await fh.read(head, 0, 5, 0);
-      if (bytesRead < 5 || !isPdf(head)) throw new Error('Not a PDF.');
+      if (bytesRead < 5 || !isPdf(head)) throw new Error('This file is not a PDF.');
     } finally { await fh.close(); }
     const row = this.db.prepare('SELECT size, mtime, hash FROM files WHERE path = ?').get(file) as { size: number; mtime: number; hash: string } | undefined;
     const hash = row && row.size === stat.size && row.mtime === stat.mtimeMs ? row.hash : await sha256(file);
