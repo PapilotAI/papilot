@@ -260,6 +260,7 @@ export async function provisional(
   loose.sort((a, b) => first(a) - first(b));
   result.sections = sections.filter((section) => section.blocks.length);
   result.loose = loose;
+  if (prior?.pageColumns) result.pageColumns = prior.pageColumns;
   if (prior?.references) {
     const entries = prior.references.entries
         .filter((entry) => (entry.units ?? [entry.unit]).every((id) => back.has(id)))

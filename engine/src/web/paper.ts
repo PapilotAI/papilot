@@ -1,4 +1,4 @@
-import type { ChangeBlock, Rect, Strip } from "../types.ts";
+import type { ChangeBlock, PageColumnLayout, Rect, Span, Strip } from "../types.ts";
 import { partition } from "../core/rectangles.ts";
 
 // A change block in the numbering of the changes view, for the full paper.
@@ -21,6 +21,60 @@ export interface Cut {
   shown: PlacedChange[];
   context: Rect[];
 }
+
+export interface ColumnTrack {
+  /** PDF x-range owned by this column: [0, split] or [split, width]. */
+  left: number;
+  right: number;
+  cuts: Cut[];
+}
+
+export type PageBand =
+  | { kind: "full"; top: number; bottom: number; cuts: Cut[] }
+  | {
+      kind: "columns";
+      top: number;
+      bottom: number;
+      split: number;
+      columns: [ColumnTrack, ColumnTrack];
+    };
+
+// Infer spanning [top, bottom] bands (titles, abstracts, wide figures/tables,
+// centered footers) from text line boxes when backend pageColumns metadata is
+// absent (e.g. older stored rounds or synthetic test fixtures).
+export function inferSpanning(
+  boxes: readonly { rect: Rect; words: number }[],
+  width: number,
+  split = width / 2,
+): Span[] {
+  const gutter = (r: Rect) => r[0] < split + 4 && r[2] > split - 4;
+  const inked: Span[] = boxes
+    .filter((b) => gutter(b.rect))
+    .map((b): Span => [b.rect[1], b.rect[3]])
+    .sort((a, b) => a[0] - b[0]);
+  if (!inked.length) return [];
+  const prose = boxes.filter(
+    (b) =>
+      (b.rect[2] <= split || b.rect[0] >= split) &&
+      b.words >= 5 &&
+      b.rect[2] - b.rect[0] > width * 0.25,
+  );
+  const bands: Span[] = [];
+  for (const [y0, y1] of inked) {
+    const last = bands.at(-1);
+    if (
+      last &&
+      (y0 <= last[1] ||
+        !prose.some((l) => l.rect[1] >= last[1] - 1 && l.rect[3] <= y0 + 1))
+    ) {
+      last[1] = Math.max(last[1], y1);
+    } else {
+      bands.push([y0, y1]);
+    }
+  }
+  return bands;
+}
+
 // The page of this PDF that shows a strip of the round's PDF. A round may
 // compile only the changed chapters, so pages are matched by their labels,
 // moving forward through the paper.
@@ -36,23 +90,54 @@ export function locator(count: number, labels: string[] | null) {
   };
 }
 
+function stripColumn(left: number, right: number, split: number): -1 | 0 | 1 {
+  if (right <= split + 2) return 0;
+  if (left >= split - 2) return 1;
+  return -1;
+}
+
+function mergeSpans(spans: Span[]): Span[] {
+  const sorted = spans
+    .filter(([a, b]) => b > a)
+    .sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+  const out: Span[] = [];
+  for (const [a, b] of sorted) {
+    const prev = out.at(-1);
+    if (prev && a <= prev[1] + 0.5) prev[1] = Math.max(prev[1], b);
+    else out.push([a, b]);
+  }
+  return out;
+}
+
 export function paperPlan({
   count,
   labels,
   changes,
   width,
   height,
+  pageColumns,
 }: {
   count: number;
   labels: string[] | null;
   changes: PlacedChange[];
   width: number;
   height: number;
+  pageColumns?: Record<string, PageColumnLayout>;
 }) {
-  type Footprint = Omit<Cut, "context"> & { regions: Rect[] };
+  type Footprint = {
+    top: number;
+    bottom: number;
+    shown: PlacedChange[];
+    regions: Rect[];
+    column: -1 | 0 | 1;
+  };
   const pages: Footprint[][] = Array.from({ length: count }, () => []),
     before: PlacedChange[] = [],
     find = locator(count, labels);
+  const pageLayout = (page: number): PageColumnLayout | undefined => {
+    const label = labels?.[page] ?? String(page + 1);
+    return pageColumns?.[label] ?? pageColumns?.[String(page + 1)];
+  };
   let last: Footprint | null = null;
   for (const change of changes) {
     const spots = change.block.after.map((strip) => ({
@@ -69,65 +154,283 @@ export function paperPlan({
     for (const [k, { strip, page }] of spots.entries()) {
       const top = Math.max(0, strip.top!),
         bottom = Math.min(height, strip.top! + strip.height),
-        left = strip.left ?? 0;
+        left = strip.left ?? 0,
+        right = left + strip.width,
+        layout = pageLayout(page),
+        split = layout?.split ?? width / 2;
+      let column = stripColumn(left, right, split);
+      if (k === 0 && column >= 0) {
+        // A change whose own before/after strips include a wide spanning element
+        // must stay full-width so no wide strip is squeezed into a single column.
+        const maxCol = Math.max(split, width - split) + 4;
+        const allFitColumn = [
+          ...change.block.before,
+          ...change.block.after,
+        ].every((s) => s.width <= maxCol);
+        if (!allFitColumn) column = -1;
+      }
       const cut: Footprint = {
         top,
         bottom,
         shown: k ? [] : [change],
-        regions: [[left, top, left + strip.width, bottom]],
+        regions: [[left, top, right, bottom]],
+        column,
       };
       pages[page].push(cut);
       if (!k) last = cut;
     }
   }
-  return {
-    before,
-    pages: pages.map((cuts, page): Cut[] => {
-      const merged: Footprint[] = [];
-      for (const cut of cuts.sort((a, b) => a.top - b.top)) {
-        const previous = merged.at(-1);
-        if (previous && cut.top <= previous.bottom) {
-          previous.bottom = Math.max(previous.bottom, cut.bottom);
-          previous.shown.push(...cut.shown);
-          previous.regions.push(...cut.regions);
-        } else
-          merged.push({
-            ...cut,
-            shown: [...cut.shown],
-            regions: [...cut.regions],
-          });
-      }
-      const result: Cut[] = [];
-      const band = (
-        top: number,
-        bottom: number,
-        shown: PlacedChange[] = [],
-        regions: Rect[] = [],
-      ) => {
-        if (bottom <= top && !shown.length) return;
-        result.push({
+  const buildCuts = (
+    page: number,
+    bandTop: number,
+    bandBottom: number,
+    xLeft: number,
+    xRight: number,
+    list: Footprint[],
+    isColumnTrack: boolean,
+  ): Cut[] => {
+    const merged: Footprint[] = [];
+    for (const raw of list.sort((a, b) => a.top - b.top)) {
+      const top = Math.max(bandTop, raw.top),
+        bottom = Math.min(bandBottom, raw.bottom);
+      if (bottom < top) continue;
+      const previous = merged.at(-1);
+      if (previous && top <= previous.bottom) {
+        previous.bottom = Math.max(previous.bottom, bottom);
+        previous.shown.push(...raw.shown);
+        previous.regions.push(...raw.regions);
+      } else {
+        merged.push({
           top,
           bottom,
-          shown: shown.sort((a, b) => a.index - b.index),
-          // A change removes its actual rectangle from the PDF, not the
-          // entire row. The same complement preserves columns and holes.
-          context: partition(
+          shown: [...raw.shown],
+          regions: [...raw.regions],
+          column: raw.column,
+        });
+      }
+    }
+    const result: Cut[] = [];
+    const emit = (
+      top: number,
+      bottom: number,
+      shown: PlacedChange[] = [],
+      regions: Rect[] = [],
+    ) => {
+      if (bottom <= top && !shown.length) return;
+      let context: Rect[];
+      if (!regions.length) {
+        context = bottom > top ? [[xLeft, top, xRight, bottom]] : [];
+      } else if (isColumnTrack) {
+        // Inside a dedicated column track, the change replaces its full column
+        // band so no dangling empty outer-margin row renders beneath the card.
+        context = [];
+      } else {
+        const minLeft = Math.min(...regions.map((r) => r[0])),
+          maxRight = Math.max(...regions.map((r) => r[2])),
+          mid = (xLeft + xRight) / 2;
+        if (minLeft < mid && maxRight > mid) {
+          // A full-width change spanning across the page center replaces its
+          // entire horizontal band cleanly without empty margin slivers.
+          context = [];
+        } else {
+          context = partition(
             [
-              { page, rect: [0, top, width, bottom] as Rect, value: false },
+              { page, rect: [xLeft, top, xRight, bottom] as Rect, value: false },
               ...regions.map((rect) => ({ page, rect, value: true })),
             ],
             (values) => (values.includes(true) ? undefined : false),
-          ).map((tile) => tile.rect),
-        });
+          ).map((tile) => tile.rect);
+        }
+      }
+      result.push({
+        top,
+        bottom,
+        shown: shown.sort((a, b) => a.index - b.index),
+        context,
+      });
+    };
+    let cursor = bandTop;
+    for (const cut of merged) {
+      emit(cursor, cut.top);
+      emit(cut.top, cut.bottom, cut.shown, cut.regions);
+      cursor = cut.bottom;
+    }
+    emit(cursor, bandBottom);
+    return result;
+  };
+  return {
+    before,
+    pages: pages.map((footprints, page): PageBand[] => {
+      const hasColumn = footprints.some((f) => f.column >= 0);
+      if (!hasColumn) {
+        return [
+          {
+            kind: "full",
+            top: 0,
+            bottom: height,
+            cuts: buildCuts(page, 0, height, 0, width, footprints, false),
+          },
+        ];
+      }
+      const layout = pageLayout(page),
+        split = layout?.split ?? width / 2;
+      let colFootprints = footprints.filter((f) => f.column >= 0);
+      const fullFootprints = footprints.filter((f) => f.column < 0);
+      const rawSpans: Span[] = [
+        ...(layout?.spanning ?? []).map(
+          ([a, b]): Span => [Math.max(0, a), Math.min(height, b)],
+        ),
+        ...fullFootprints.map((f): Span => [f.top, f.bottom]),
+      ];
+      // Trim spanning barriers that only graze a column change's vertical pad,
+      // and promote any column change that genuinely overlaps a full-width barrier.
+      const adjustedSpans: Span[] = [];
+      for (let [a, b] of mergeSpans(rawSpans)) {
+        const nextCol: Footprint[] = [];
+        for (const fp of colFootprints) {
+          const overlap = Math.min(b, fp.bottom) - Math.max(a, fp.top);
+          if (overlap <= 0) {
+            nextCol.push(fp);
+            continue;
+          }
+          if (overlap <= 3 && fp.top >= a && fp.bottom > b) {
+            b = Math.min(b, fp.top);
+            nextCol.push(fp);
+          } else if (overlap <= 3 && fp.bottom <= b && fp.top < a) {
+            a = Math.max(a, fp.bottom);
+            nextCol.push(fp);
+          } else {
+            fullFootprints.push({ ...fp, column: -1 });
+            a = Math.min(a, fp.top);
+            b = Math.max(b, fp.bottom);
+          }
+        }
+        colFootprints = nextCol;
+        if (b > a) adjustedSpans.push([a, b]);
+      }
+      if (!colFootprints.length) {
+        return [
+          {
+            kind: "full",
+            top: 0,
+            bottom: height,
+            cuts: buildCuts(page, 0, height, 0, width, fullFootprints, false),
+          },
+        ];
+      }
+      const fullSpans = mergeSpans(adjustedSpans);
+      // Absorb empty top/bottom margins outside column footprints into adjacent
+      // spanning barriers so headers/footers don't create empty column bands.
+      if (
+        fullSpans.length &&
+        fullSpans[0][0] > 0 &&
+        !colFootprints.some((f) => f.top < fullSpans[0][0])
+      ) {
+        fullSpans[0][0] = 0;
+      }
+      const tail = fullSpans.at(-1);
+      if (
+        tail &&
+        tail[1] < height &&
+        !colFootprints.some((f) => f.bottom > tail[1])
+      ) {
+        tail[1] = height;
+      }
+      // Partition [0, height] into alternating full-width and two-column zones,
+      // keeping zones without column changes as full-width bands.
+      const zones: { kind: "full" | "columns"; top: number; bottom: number }[] =
+        [];
+      const pushZone = (
+        kind: "full" | "columns",
+        top: number,
+        bottom: number,
+      ) => {
+        if (bottom <= top) return;
+        const prev = zones.at(-1);
+        if (prev && prev.kind === "full" && kind === "full") {
+          prev.bottom = bottom;
+        } else {
+          zones.push({ kind, top, bottom });
+        }
       };
       let cursor = 0;
-      for (const cut of merged) {
-        band(cursor, cut.top);
-        band(cut.top, cut.bottom, cut.shown, cut.regions);
-        cursor = cut.bottom;
+      for (const [a, b] of fullSpans) {
+        if (a > cursor) {
+          const hasCol = colFootprints.some(
+            (f) => f.bottom > cursor && f.top < a,
+          );
+          pushZone(hasCol ? "columns" : "full", cursor, a);
+        }
+        pushZone("full", a, b);
+        cursor = b;
       }
-      band(cursor, height);
-      return result;
+      if (cursor < height) {
+        const hasCol = colFootprints.some(
+          (f) => f.bottom > cursor && f.top < height,
+        );
+        pushZone(hasCol ? "columns" : "full", cursor, height);
+      }
+      return zones.map((zone): PageBand => {
+        if (zone.kind === "full") {
+          const inside = fullFootprints.filter(
+            (f) => f.bottom > zone.top && f.top < zone.bottom,
+          );
+          return {
+            kind: "full",
+            top: zone.top,
+            bottom: zone.bottom,
+            cuts: buildCuts(
+              page,
+              zone.top,
+              zone.bottom,
+              0,
+              width,
+              inside,
+              false,
+            ),
+          };
+        }
+        const leftItems = colFootprints.filter(
+          (f) => f.column === 0 && f.bottom > zone.top && f.top < zone.bottom,
+        );
+        const rightItems = colFootprints.filter(
+          (f) => f.column === 1 && f.bottom > zone.top && f.top < zone.bottom,
+        );
+        return {
+          kind: "columns",
+          top: zone.top,
+          bottom: zone.bottom,
+          split,
+          columns: [
+            {
+              left: 0,
+              right: split,
+              cuts: buildCuts(
+                page,
+                zone.top,
+                zone.bottom,
+                0,
+                split,
+                leftItems,
+                true,
+              ),
+            },
+            {
+              left: split,
+              right: width,
+              cuts: buildCuts(
+                page,
+                zone.top,
+                zone.bottom,
+                split,
+                width,
+                rightItems,
+                true,
+              ),
+            },
+          ],
+        };
+      });
     }),
   };
 }

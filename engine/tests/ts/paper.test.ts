@@ -1,6 +1,6 @@
 import { expect, it } from "vitest";
-import { alignPages, BAR_HEIGHT, BAR_SPACING, freeSlot, paperPlan, scope, type PlacedChange } from "../../src/web/paper.ts";
-import type { Rect, Strip } from "../../src/types.ts";
+import { alignPages, BAR_HEIGHT, BAR_SPACING, freeSlot, inferSpanning, paperPlan, scope, type PageBand, type PlacedChange } from "../../src/web/paper.ts";
+import type { PageColumnLayout, Rect, Strip } from "../../src/types.ts";
 
 const strip = ([left, top, right, bottom]: Rect, page = 1): Strip => ({
   left,
@@ -12,12 +12,12 @@ const strip = ([left, top, right, bottom]: Rect, page = 1): Strip => ({
   src: "crop.svg",
   clean: "crop.svg",
 });
-const change = (index: number, after: Strip[]): PlacedChange => ({
+const change = (index: number, after: Strip[], before: Strip[] = []): PlacedChange => ({
   index,
   block: {
     kind: "change",
     units: [String(index)],
-    before: [],
+    before,
     after,
     identical: false,
   },
@@ -26,11 +26,28 @@ const plan = (
   changes: PlacedChange[],
   count = 1,
   labels: string[] | null = null,
-) => paperPlan({ count, labels, changes, width: 600, height: 800 });
+  pageColumns?: Record<string, PageColumnLayout>,
+) => paperPlan({ count, labels, changes, width: 600, height: 800, pageColumns });
 
-it("keeps the adjacent column when a change occupies only one column", () => {
+const allCuts = (bands: PageBand[]) =>
+  bands.flatMap((band) =>
+    band.kind === "full"
+      ? band.cuts
+      : band.columns.flatMap((col) => col.cuts),
+  );
+
+it("keeps the adjacent column unbroken in its own track when a change occupies only one column", () => {
   const result = plan([change(0, [strip([30, 100, 280, 140])])]);
-  const context = result.pages[0].flatMap((p) => p.context ?? []);
+  expect(result.pages[0]).toHaveLength(1);
+  const band = result.pages[0][0];
+  expect(band.kind).toBe("columns");
+  if (band.kind !== "columns") return;
+  expect(band.columns[0].cuts.flatMap((c) => c.shown.map((s) => s.index))).toEqual([0]);
+  expect(band.columns[1].cuts.flatMap((c) => c.shown)).toEqual([]);
+  // Right column stays a single continuous unbroken context slice.
+  expect(band.columns[1].cuts).toHaveLength(1);
+  expect(band.columns[1].cuts[0].context).toEqual([[300, 0, 600, 800]]);
+  const context = allCuts(result.pages[0]).flatMap((p) => p.context);
   const covers = (x: number, y: number) =>
     context.filter((r) => r[0] < x && r[2] > x && r[1] < y && r[3] > y).length;
   expect(covers(400, 120)).toBe(1);
@@ -39,13 +56,13 @@ it("keeps the adjacent column when a change occupies only one column", () => {
   expect(covers(100, 200)).toBe(1);
 });
 
-it("covers every point once with context or changes when vertical ranges overlap", () => {
+it("covers every point once with context or changes when column vertical ranges overlap", () => {
   const rects: Rect[] = [
     [0, 100, 300, 200],
     [300, 150, 600, 250],
   ];
   const result = plan(rects.map((r, i) => change(i, [strip(r)])));
-  const context = result.pages[0].flatMap((p) => p.context ?? []);
+  const context = allCuts(result.pages[0]).flatMap((p) => p.context);
   for (let y = 5; y < 800; y += 10)
     for (let x = 5; x < 600; x += 10)
       expect(
@@ -53,9 +70,46 @@ it("covers every point once with context or changes when vertical ranges overlap
           (r) => r[0] <= x && r[2] > x && r[1] <= y && r[3] > y,
         ),
       ).toHaveLength(1);
-  expect(result.pages[0].flatMap((p) => p.shown.map((c) => c.index))).toEqual([
+  expect(allCuts(result.pages[0]).flatMap((p) => p.shown.map((c) => c.index))).toEqual([
     0, 1,
   ]);
+});
+
+it("preserves spanning title/footer bands and left-then-right column reading order", () => {
+  // Change 0 is at the bottom of the left column; Change 1 is higher up in the right column.
+  const result = plan(
+    [
+      change(0, [strip([40, 680, 300, 692])]),
+      change(1, [strip([300, 350, 560, 362])]),
+    ],
+    1,
+    ["1"],
+    { "1": { split: 300, spanning: [[50, 180], [760, 775]] } },
+  );
+  expect(result.pages[0].map((b) => [b.kind, b.top, b.bottom])).toEqual([
+    ["full", 0, 180],
+    ["columns", 180, 760],
+    ["full", 760, 800],
+  ]);
+  // DOM order follows left column then right column (0 then 1), never inverted by y.
+  expect(allCuts(result.pages[0]).flatMap((c) => c.shown.map((s) => s.index))).toEqual([0, 1]);
+});
+
+it("keeps full-width edits in full bands beside column edits on the same page", () => {
+  const result = plan(
+    [
+      change(0, [strip([100, 60, 500, 100])]),
+      change(1, [strip([40, 400, 300, 430])]),
+    ],
+    1,
+    ["1"],
+    { "1": { split: 300, spanning: [[50, 180]] } },
+  );
+  expect(result.pages[0].map((b) => [b.kind, b.top, b.bottom])).toEqual([
+    ["full", 0, 180],
+    ["columns", 180, 800],
+  ]);
+  expect(allCuts(result.pages[0]).flatMap((c) => c.shown.map((s) => s.index))).toEqual([0, 1]);
 });
 
 it("shows a multi-page change once and preserves source-only change placement", () => {
@@ -68,13 +122,28 @@ it("shows a multi-page change once and preserves source-only change placement", 
   const result = plan([first, across, last], 2, ["1", "2"]);
   expect(result.before.map((c) => c.index)).toEqual([0]);
   expect(
-    result.pages.flatMap((p) => p.flatMap((c) => c.shown.map((s) => s.index))),
+    result.pages.flatMap((p) => allCuts(p).flatMap((c) => c.shown.map((s) => s.index))),
   ).toEqual([1, 2]);
   expect(
-    result.pages[1]
-      .flatMap((p) => p.context ?? [])
+    allCuts(result.pages[1])
+      .flatMap((p) => p.context)
       .some((r) => r[0] <= 400 && r[2] >= 400 && r[1] <= 220 && r[3] >= 220),
   ).toBe(true);
+});
+
+it("infers spanning title and footer bands while ignoring two-column prose", () => {
+  const boxes = [
+    { rect: [110, 50, 500, 75] as Rect, words: 6 },
+    { rect: [150, 80, 460, 105] as Rect, words: 4 },
+    { rect: [45, 210, 295, 222] as Rect, words: 8 },
+    { rect: [315, 210, 565, 222] as Rect, words: 8 },
+    { rect: [45, 230, 295, 242] as Rect, words: 8 },
+    { rect: [298, 760, 314, 772] as Rect, words: 1 },
+  ];
+  expect(inferSpanning(boxes, 612, 306)).toEqual([
+    [50, 105],
+    [760, 772],
+  ]);
 });
 
 it("pairs old and new pages by what they say, with blank pages where one version has more", () => {

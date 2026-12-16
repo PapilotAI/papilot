@@ -102,7 +102,7 @@ function compactReviewFrame(doc: Document, reserve: number, lead: number, change
     .bar .ghost.undo{flex-shrink:0;white-space:nowrap}
     /* A single compact 32px row: location yields space to the change's controls. */
     .change-head{flex-wrap:nowrap;gap:4px;padding:2px 4px 2px 8px}
-    :root:not([data-papilot-phone]) .change{container:change-tools/inline-size}
+    :root:not([data-papilot-phone]) .change{container:change-tools change-card/inline-size}
     .change-head .dock,.change-head .actions{display:contents}
     .change-head .actions>.nav:first-child{order:1}.change-head .change-number{order:2}.change-head .actions>.nav:not(:first-child){order:3}
     .change-head .change-number{flex:0 0 auto;min-width:0;overflow:hidden;text-overflow:ellipsis}
@@ -146,6 +146,7 @@ function compactReviewFrame(doc: Document, reserve: number, lead: number, change
       .sheet{overflow:hidden}
       .change-map{right:3px;width:10px}
       .side.before::after,.side.after::after{content:none}
+      .paper-column .change:not([data-resolved]) .side:not(.identical),.paper[data-cropped] .change:not([data-resolved]) .side:not(.identical){padding-top:2px;padding-bottom:2px}
       .change-head{padding:4px 4px 4px 12px;min-height:44px;gap:6px}
       .change-head:has(.unit-chips){flex-wrap:wrap;row-gap:4px}
       .change-head .unit-chips{max-width:100%}
@@ -186,7 +187,7 @@ function compactReviewFrame(doc: Document, reserve: number, lead: number, change
       .composer textarea{width:calc(100% - 32px);margin:0 16px;font-size:16px;min-height:76px;max-height:min(140px,30vh)}
       .composer-close,.composer-send{width:36px;height:36px}.composer-send svg{width:18px;height:18px}
       .composer-row{justify-content:flex-end;padding:8px 16px 16px}.composer-row .muted{display:none}
-      .side .pdf-strip,.context .pdf-strip{width:calc(100% * var(--pdf-crop-scale,1));margin-left:calc(-100% * var(--pdf-crop-scale,1) * var(--pdf-crop-shift,0))}
+      .sheet .side .pdf-strip,.sheet .context .pdf-strip{width:calc(100% * var(--pdf-crop-scale,1));margin-left:calc(-100% * var(--pdf-crop-scale,1) * var(--pdf-crop-shift,0))}
       .side,.context{overflow-x:clip}
     }
     /* Keep readable names and shortcut hints while drawing only the icons. */
@@ -221,7 +222,9 @@ function compactReviewFrame(doc: Document, reserve: number, lead: number, change
        and keeping the right-edge change-map scrollbar accessible without covering card controls. */
     :root[data-papilot-reader] .change-map{right:4px}
     :root[data-papilot-reader] .change.inline .change-head{padding-right:22px}
+    :root[data-papilot-reader] .paper-column[data-column="0"] .change.inline .change-head{padding-right:4px}
     :root[data-papilot-reader] .change.inline .side::after{right:22px}
+    :root[data-papilot-reader] .paper-column .change.inline .side::after,:root[data-papilot-reader] .paper[data-cropped] .change.inline .side::after{right:auto}
     :root[data-papilot-reader][data-papilot-phone] .change.inline .change-head{padding-right:16px}
     :root[data-papilot-reader] .review-body>#paper{--paper-top:20px;padding:20px 0 56px}
     :root[data-papilot-reader] .paper-page{margin-bottom:20px}

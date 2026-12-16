@@ -500,6 +500,13 @@ export const PdfStrip = memo(function PdfStrip({
       onSelectUnit(stopIndex, null, side);
     }
   };
+  const fallbackScale: CSSProperties | undefined =
+    image.pageWidth && image.pageWidth > image.width + 1
+      ? {
+          ["--strip-width" as string]: `${(image.width / image.pageWidth) * 100}%`,
+          ["--strip-left" as string]: `${((image.left ?? 0) / image.pageWidth) * 100}%`,
+        }
+      : undefined;
   return (
     <div
       ref={box}
@@ -507,10 +514,11 @@ export const PdfStrip = memo(function PdfStrip({
       data-page={image.label}
       data-strip-left={image.left ?? 0}
       data-strip-width={image.width}
+      data-page-width={image.pageWidth}
       data-text-left={edges?.[0]}
       data-text-right={edges?.[1]}
       data-unit-hover={localHover ? "true" : undefined}
-      style={{ aspectRatio: `${image.width}/${image.height}` }}
+      style={{ aspectRatio: `${image.width}/${image.height}`, ...fallbackScale }}
       onPointerMove={interactive ? onPointerMove : undefined}
       onPointerLeave={interactive ? onPointerLeave : undefined}
       onPointerDown={interactive ? onPointerDown : undefined}

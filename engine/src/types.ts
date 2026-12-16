@@ -284,6 +284,8 @@ export interface Strip {
   top?: number;
   /** Where the strip starts across its page, when it shows one column. */
   left?: number;
+  /** Full PDF page width in points when the strip is narrower than its page. */
+  pageWidth?: number;
   page: number;
   label: string;
   text?: TextLine[];
@@ -337,10 +339,19 @@ export interface PlaceView {
   after: Strip[];
   with?: string[];
 }
+export interface PageColumnLayout {
+  /** Horizontal split point in PDF points between left and right columns. */
+  split: number;
+  /** Vertical [top, bottom] bands where content spans across the column gutter. */
+  spanning: Span[];
+}
 export interface RenderedRound {
   units: Record<string, VisualUnit>;
   sections: { node: string; number: string; title: string; blocks: Block[] }[];
   loose: ChangeBlock[];
+  /** Two-column page geometry for revised PDF pages that have two columns,
+   *  keyed by page label. */
+  pageColumns?: Record<string, PageColumnLayout>;
   references?: References;
   /** Changes shown with an earlier round's comparison while the round
    * renders: the round and change that rendered it. */

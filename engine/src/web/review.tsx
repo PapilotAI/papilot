@@ -3214,6 +3214,7 @@ export function ReviewApp({
                   passes={detail.passes}
                   errors={detail.revisedErrors}
                   changes={placed}
+                  pageColumns={detail.pageColumns}
                   render={(block, at) => change(block, at, true)}
                   scrollRoot={paper}
                   place={`${placeKey}:pdf:${detail.round}`}

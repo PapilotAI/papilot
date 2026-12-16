@@ -493,6 +493,7 @@ kbd {
   /* Short PDF strips still need room for the 11px label and its 4px insets. */
   min-height: 18px;
   border-left: 2px solid transparent;
+  overflow-x: clip;
 }
 .side.before {
   background: var(--before);
@@ -1180,14 +1181,80 @@ kbd {
 :is(.paper-slice, .compare-page) .textLayer[data-main-rotation="90"] { transform: rotate(90deg) translateY(-100%); }
 :is(.paper-slice, .compare-page) .textLayer[data-main-rotation="180"] { transform: rotate(180deg) translate(-100%, -100%); }
 :is(.paper-slice, .compare-page) .textLayer[data-main-rotation="270"] { transform: rotate(270deg) translateX(-100%); }
+.paper-columns {
+  display: grid;
+  align-items: start;
+}
+.paper-column {
+  min-width: 0;
+}
+.paper-column[hidden] {
+  display: none;
+}
+.paper-column .change.inline {
+  margin: 4px 0;
+  container: change-card change-tools / inline-size;
+}
+.paper-column[data-column="0"] .change.inline {
+  box-shadow: inset -1px 0 0 var(--line);
+}
+.paper-column[data-column="1"] .change.inline {
+  box-shadow: inset 1px 0 0 var(--line);
+}
+.paper-column .change.current {
+  z-index: 3;
+}
+.paper-column .change.reviewed-change {
+  box-shadow: none;
+}
+.paper-column .change:not([data-resolved]) .side:not(.identical),
+.paper[data-cropped] .change:not([data-resolved]) .side:not(.identical) {
+  padding-top: 15px;
+  padding-bottom: 3px;
+}
+.paper-column .change:not([data-resolved]) .side:not(.identical)::after,
+.paper[data-cropped] .change:not([data-resolved]) .side:not(.identical)::after {
+  top: 3px;
+  left: 8px;
+  right: auto;
+  font-size: 10px;
+  opacity: 0.85;
+}
+.paper-column[data-column="0"] .change-head .composer {
+  left: 8px;
+  right: auto;
+}
+.paper-column[data-column="1"] .change-head .composer {
+  right: 8px;
+  left: auto;
+}
+@container change-card (max-width: 520px) {
+  .change-head {
+    gap: 4px;
+    min-height: 28px;
+    padding: 2px 4px 2px 8px;
+  }
+  .change-head .change-where {
+    min-width: 0;
+  }
+  .change-head .actions button {
+    padding: 0 5px;
+  }
+  .change-head .link {
+    padding: 0 5px;
+  }
+}
+@container change-card (max-width: 340px) {
+  .change-number-full {
+    display: none;
+  }
+  .change-number-short {
+    display: inline;
+  }
+}
 .paper[data-cropped] .paper-context,
 .paper[data-cropped] .side {
   overflow-x: clip;
-}
-.paper[data-cropped] .paper-band,
-.paper[data-cropped] .side .pdf-strip {
-  width: calc(100% * var(--paper-crop-scale, 1));
-  margin-left: calc(-100% * var(--paper-crop-scale, 1) * var(--paper-crop-shift, 0));
 }
 .paper-find-mark{position:absolute;z-index:1;background:rgb(255 210 0 / .35);pointer-events:none}
 .paper-find-mark.selected{background:rgb(255 150 0 / .55);outline:1px solid #b76b00}
@@ -1883,7 +1950,8 @@ body {
 }
 .pdf-strip {
   position: relative;
-  width: 100%;
+  width: var(--strip-width, 100%);
+  margin-left: var(--strip-left, 0);
   container-type: inline-size;
   isolation: isolate;
   /* PDF images have light-mode source colors; the host's filter adapts them. */

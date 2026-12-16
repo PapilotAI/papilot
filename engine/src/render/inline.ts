@@ -9,6 +9,7 @@ import type {
   Heading,
   Mark,
   Op,
+  PageColumnLayout,
   Pair,
   Position,
   Rect,
@@ -573,14 +574,17 @@ export class Strips {
         return { text: chars.map((c) => c.text).join(""), chars };
       })
       .filter((line) => line.text.trim());
+    const stripWidth = Math.round((right - left) * 100) / 100,
+      fullWidth = Math.round(page.width * 100) / 100;
     return {
       src: clean,
       ...(overlay.length ? { overlay } : {}),
       clean,
-      width: Math.round((right - left) * 100) / 100,
+      width: stripWidth,
       height: Math.round((bottom - top) * 100) / 100,
       top: Math.round(top * 100) / 100,
       ...(left > 0 ? { left: Math.round(left * 100) / 100 } : {}),
+      ...(stripWidth < fullWidth - 1 ? { pageWidth: fullWidth } : {}),
       page: number + 1,
       label: page.label,
       text,
@@ -783,9 +787,10 @@ export function renderDocument(
   inputCards: Card[],
   strips: Strips,
   figureFiles: (file: string) => boolean,
-): Pick<RenderedRound, "sections" | "loose"> {
+): Pick<RenderedRound, "sections" | "loose" | "pageColumns"> {
   if (old.slides || next.slides)
     return renderSlides(old, next, inputCards, strips);
+  const pageColumns = collectPageColumns(next.document);
   const cards = structuredClone(inputCards);
   for (const node of next.outline) {
     const members = cards.filter((c) => c.context_node === node.id);
@@ -1103,7 +1108,27 @@ export function renderDocument(
   areas.forEach((area, index) => {
     if (!area.new.length) loose.push(change(index, []));
   });
-  return linkBlocks(rendered, loose, cards, old.document, next.document);
+  return {
+    ...linkBlocks(rendered, loose, cards, old.document, next.document),
+    ...(pageColumns ? { pageColumns } : {}),
+  };
+}
+function collectPageColumns(
+  document: PdfDocument,
+): Record<string, PageColumnLayout> | undefined {
+  const result: Record<string, PageColumnLayout> = {};
+  const round2 = (n: number) => Math.round(n * 100) / 100;
+  for (let i = 0; i < document.length; i++) {
+    const page = document.page(i);
+    if (!page.twoColumns) continue;
+    const key = page.label || String(i + 1);
+    if (key in result) continue;
+    result[key] = {
+      split: round2(page.bounds[0] + page.width / 2),
+      spanning: page.spanning.map(([a, b]): Span => [round2(a), round2(b)]),
+    };
+  }
+  return Object.keys(result).length ? result : undefined;
 }
 // Blocks of the same edits are one block; edits that remain in several
 // blocks say why. An edit is in several regions when its crops form

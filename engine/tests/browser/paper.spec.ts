@@ -108,6 +108,31 @@ test("full-paper review preserves unchanged ink beside a column change", async (
       .toBe(true);
     for (const width of [1440, 390]) {
       await page.setViewportSize({ width, height: 1000 });
+      // The column change must stay confined to the left column track and render
+      // its strip at true 1:1 PDF scale, matching the surrounding page slices.
+      await expect
+        .poll(async () =>
+          page.locator(".paper").evaluate((paper) => {
+            const pageEl = paper.querySelector<HTMLElement>(".paper-page"),
+              changeEl = paper.querySelector<HTMLElement>(".paper-column[data-column=\"0\"] .change"),
+              stripEl = changeEl?.querySelector<HTMLElement>(".side.after .pdf-strip");
+            if (!pageEl || !changeEl || !stripEl) return null;
+            const pageBox = pageEl.getBoundingClientRect(),
+              changeBox = changeEl.getBoundingClientRect(),
+              stripBox = stripEl.getBoundingClientRect(),
+              pdfWidth = Number(pageEl.dataset.pdfWidth || 600),
+              stripWidth = Number(stripEl.dataset.stripWidth || 0),
+              expectedWidth = (stripWidth / pdfWidth) * pageBox.width;
+            return {
+              fitsLeftHalf: changeBox.right <= pageBox.left + pageBox.width / 2 + 2,
+              scaleRatio: expectedWidth > 0 ? stripBox.width / expectedWidth : 0,
+            };
+          }),
+        )
+        .toEqual({
+          fitsLeftHalf: true,
+          scaleRatio: expect.closeTo(1, 1),
+        });
       // Read the actual PDF canvas: the adjacent unchanged word must have
       // a visible owner and dark ink, including after a responsive repaint.
       await expect

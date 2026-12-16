@@ -58,7 +58,9 @@ export function fullPaperSearch(container: HTMLElement, root: HTMLElement, pdf: 
             slice.append(mark); target ||= mark;
           }
           // A match in replaced lines points to their review row.
-          target ||= [...page.querySelectorAll<HTMLElement>('[data-pdf-top]')].find(band => Number(band.dataset.pdfTop) <= top && Number(band.dataset.pdfBottom) >= top);
+          target ||= [...page.querySelectorAll<HTMLElement>('[data-pdf-top]')].find(band =>
+            Number(band.dataset.pdfTop) <= top && Number(band.dataset.pdfBottom) >= top &&
+            (band.dataset.pdfLeft === undefined || (Number(band.dataset.pdfLeft) <= right && Number(band.dataset.pdfRight) >= left)));
           if (selectedMatch && target && revealed !== revealKey) {
             revealed = revealKey;
             root.scrollTop += target.getBoundingClientRect().top - root.getBoundingClientRect().top - root.clientHeight / 3;

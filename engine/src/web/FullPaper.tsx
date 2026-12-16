@@ -5,7 +5,6 @@ import {
   useMemo,
   useRef,
   useState,
-  type CSSProperties,
   type ReactNode,
   type RefObject,
 } from "react";
@@ -13,9 +12,9 @@ import * as pdfjs from "pdfjs-dist";
 import type { PDFDocumentProxy, PDFPageProxy, RenderTask } from "pdfjs-dist";
 type TextContent = Awaited<ReturnType<PDFPageProxy["getTextContent"]>>;
 import worker from "pdfjs-dist/build/pdf.worker.min.mjs?url";
-import type { ChangeBlock } from "../types.ts";
+import type { ChangeBlock, PageColumnLayout, Rect } from "../types.ts";
 import { t } from "./i18n.ts";
-import { paperPlan, type Cut, type PlacedChange } from "./paper.ts";
+import { inferSpanning, locator, paperPlan, type Cut, type PageBand, type PlacedChange } from "./paper.ts";
 import { cMapData } from "./pdf-cmaps.ts";
 import { fullPaperReader } from './full-paper-reader.ts';
 import type { PdfReaderCrop } from './pdf-reader.ts';
@@ -44,7 +43,7 @@ interface Paper {
   width: number;
   height: number;
   labels: string[] | null;
-  pages: Cut[][];
+  pages: PageBand[][];
   before: PlacedChange[];
 }
 
@@ -63,11 +62,91 @@ interface Loaded {
   errors?: string[];
 }
 
+async function inferPageColumns(
+  pdf: PDFDocumentProxy,
+  labels: string[] | null,
+  width: number,
+  changes: PlacedChange[],
+  known?: Record<string, PageColumnLayout>,
+): Promise<Record<string, PageColumnLayout> | undefined> {
+  const find = locator(pdf.numPages, labels),
+    needed = new Set<number>(),
+    split = width / 2;
+  for (const change of changes) {
+    for (const strip of change.block.after) {
+      if (strip.top === undefined) continue;
+      const page = find(strip);
+      if (page < 0) continue;
+      const left = strip.left ?? 0,
+        right = left + strip.width;
+      if (right <= split + 2 || left >= split - 2) {
+        const key = labels?.[page] ?? String(page + 1);
+        if (!known?.[key] && !known?.[String(page + 1)]) needed.add(page);
+      }
+    }
+  }
+  if (!needed.size) return undefined;
+  const result: Record<string, PageColumnLayout> = {};
+  for (const index of needed) {
+    try {
+      const page = await pdf.getPage(index + 1),
+        viewport = page.getViewport({ scale: 1 }),
+        content = await page.getTextContent();
+      const items: { x0: number; y0: number; x1: number; y1: number; h: number; words: number }[] = [];
+      for (const item of content.items) {
+        if (!("str" in item) || !item.str.trim()) continue;
+        const [, , , , x, baseline] = pdfjs.Util.transform(viewport.transform, item.transform);
+        const h = Math.max(Math.abs(item.height) || Math.hypot(item.transform[2], item.transform[3]) || 8, 1);
+        const w = Math.max(Math.abs(item.width), 0.5);
+        items.push({
+          x0: x,
+          y0: baseline - h,
+          x1: x + w,
+          y1: baseline,
+          h,
+          words: item.str.trim().split(/\s+/).length,
+        });
+      }
+      // Merge same-baseline runs separated by ordinary word spacing (never
+      // bridging a wider two-column gutter).
+      items.sort((a, b) => Math.round((a.y0 + a.y1) / 4) - Math.round((b.y0 + b.y1) / 4) || a.x0 - b.x0);
+      const boxes: { rect: Rect; words: number; h: number }[] = [];
+      for (const item of items) {
+        const prev = boxes.at(-1);
+        const overlap = prev ? Math.min(prev.rect[3], item.y1) - Math.max(prev.rect[1], item.y0) : 0;
+        const minH = prev ? Math.min(prev.h, item.h) : item.h;
+        const maxGap = Math.max(4, Math.max(prev?.h ?? item.h, item.h) * 0.65);
+        if (prev && overlap >= minH * 0.4 && item.x0 >= prev.rect[2] - 2 && item.x0 - prev.rect[2] <= maxGap) {
+          prev.rect = [
+            Math.min(prev.rect[0], item.x0),
+            Math.min(prev.rect[1], item.y0),
+            Math.max(prev.rect[2], item.x1),
+            Math.max(prev.rect[3], item.y1),
+          ];
+          prev.words += item.words;
+          prev.h = Math.max(prev.h, item.h);
+        } else {
+          boxes.push({ rect: [item.x0, item.y0, item.x1, item.y1], words: item.words, h: item.h });
+        }
+      }
+      const key = labels?.[index] ?? String(index + 1);
+      result[key] = {
+        split: Math.round((viewport.width / 2) * 100) / 100,
+        spanning: inferSpanning(boxes, viewport.width, viewport.width / 2),
+      };
+    } catch {
+      /* Fall back to default split without spanning bands. */
+    }
+  }
+  return Object.keys(result).length ? result : undefined;
+}
+
 export function FullPaper({
   url,
   passes,
   errors,
   changes,
+  pageColumns,
   render,
   scrollRoot,
   onReady,
@@ -84,6 +163,7 @@ export function FullPaper({
   passes?: string;
   errors?: string[];
   changes: PlacedChange[];
+  pageColumns?: Record<string, PageColumnLayout>;
   render: (block: ChangeBlock, index: number) => ReactNode;
   scrollRoot: RefObject<HTMLElement | null>;
   onReady: (restored: boolean) => void;
@@ -97,6 +177,7 @@ export function FullPaper({
   onCrop?: (crop: PdfReaderCrop) => void;
 }) {
   const [loaded, setLoaded] = useState<Loaded | null>(null),
+    [inferredColumns, setInferredColumns] = useState<Record<string, PageColumnLayout> | undefined>(undefined),
     [error, setError] = useState(""),
     [started, setStarted] = useState(() => Date.now()),
     [now, setNow] = useState(() => Date.now()),
@@ -127,6 +208,7 @@ export function FullPaper({
       anchor.current = root && current?.dataset.stop
         ? { stop: current.dataset.stop, offset: current.getBoundingClientRect().top - root.getBoundingClientRect().top }
         : null;
+      setInferredColumns(undefined);
       setLoaded({ pdf, width: first.width, height: first.height, labels, partial, errors });
     };
     void (async () => {
@@ -172,6 +254,28 @@ export function FullPaper({
     const timer = setInterval(() => setNow(Date.now()), 1000);
     return () => clearInterval(timer);
   }, [loaded, error]);
+  useEffect(() => {
+    if (!loaded) return;
+    let live = true;
+    void inferPageColumns(loaded.pdf, loaded.labels, loaded.width, changes, {
+      ...inferredColumns,
+      ...pageColumns,
+    }).then((extra) => {
+      if (live && extra) {
+        setInferredColumns((prev) => ({ ...prev, ...extra }));
+      }
+    });
+    return () => {
+      live = false;
+    };
+  }, [loaded, changes, pageColumns]);
+  const mergedColumns = useMemo(
+    () =>
+      inferredColumns || pageColumns
+        ? { ...inferredColumns, ...pageColumns }
+        : undefined,
+    [inferredColumns, pageColumns],
+  );
   const paper = useMemo<Paper | null>(
     () =>
       loaded && {
@@ -185,9 +289,10 @@ export function FullPaper({
           changes,
           width: loaded.width,
           height: loaded.height,
+          pageColumns: mergedColumns,
         }),
       },
-    [loaded, changes],
+    [loaded, changes, mergedColumns],
   );
   const preparing = (
     <>
@@ -275,41 +380,57 @@ function Pages({
   cropRef.current = crop;
   onCropRef.current = onCrop;
   const cropped = Boolean(crop && (crop[0] > 0 || crop[2] < 1)),
-    cropSpan = cropped && crop ? Math.max(0.01, crop[2] - crop[0]) : 1,
-    paperStyle: CSSProperties | undefined = cropped && crop ? { ["--paper-crop-scale" as string]: (1 / cropSpan).toFixed(4), ["--paper-crop-shift" as string]: crop[0].toFixed(4), ["--papilot-crop-left" as string]: `${crop[0] * 100}%` } : undefined;
-  useEffect(() => paint(box.current!, paper, scrollRoot.current), [paper, scrollRoot, cropSpan]);
-  // Align each change strip's horizontal crop with its actual page coordinates,
-  // so two-column strips crop only the outer page margin and never clip text.
+    visLeft = cropped && crop ? crop[0] * paper.width : 0,
+    visRight = cropped && crop ? crop[2] * paper.width : paper.width,
+    visSpan = Math.max(1, visRight - visLeft),
+    cropSpan = visSpan / Math.max(1, paper.width);
+  useEffect(() => paint(box.current!, paper, scrollRoot.current, cropSpan), [paper, scrollRoot, cropSpan]);
+  // Size and position every change strip at true 1:1 PDF page scale inside its
+  // full-width or single-column container, matching the surrounding PDF slices
+  // whether margins are cropped or not.
   useLayoutEffect(() => {
     const root = box.current;
     if (!root) return;
-    const cLeft = cropped && crop ? crop[0] * paper.width : 0,
-      cRight = cropped && crop ? crop[2] * paper.width : paper.width;
-    root.querySelectorAll<HTMLElement>(".side .pdf-strip").forEach((strip) => {
-      if (!cropped || !crop) {
-        strip.style.removeProperty("--paper-crop-scale");
-        strip.style.removeProperty("--paper-crop-shift");
-        strip.style.removeProperty("--papilot-crop-left");
-        return;
-      }
-      const sLeft = Number(strip.dataset.stripLeft ?? 0),
-        sWidth = Number(strip.dataset.stripWidth ?? paper.width);
-      if (!(sWidth > 0)) return;
-      const visLeft = Math.max(sLeft, cLeft),
-        visRight = Math.min(sLeft + sWidth, cRight);
-      if (visRight <= visLeft + 1) {
-        strip.style.setProperty("--paper-crop-scale", "1");
-        strip.style.setProperty("--paper-crop-shift", "0");
-        strip.style.setProperty("--papilot-crop-left", "0%");
-        return;
-      }
-      const relShift = (visLeft - sLeft) / sWidth,
-        relSpan = Math.max(0.01, (visRight - visLeft) / sWidth);
-      strip.style.setProperty("--paper-crop-scale", (1 / relSpan).toFixed(4));
-      strip.style.setProperty("--paper-crop-shift", relShift.toFixed(4));
-      strip.style.setProperty("--papilot-crop-left", `${relShift * 100}%`);
-    });
-  }, [paper, cropped, crop?.[0], crop?.[2]]);
+    const alignStrips = () => {
+      root.querySelectorAll<HTMLElement>(".side .pdf-strip").forEach((strip) => {
+        const sLeft = Number(strip.dataset.stripLeft ?? 0),
+          sWidth = Number(strip.dataset.stripWidth ?? paper.width);
+        if (!(sWidth > 0)) return;
+        const col = strip.closest<HTMLElement>(".paper-column");
+        let boxLeft = visLeft,
+          boxRight = visRight,
+          effectiveLeft = sLeft;
+        if (col) {
+          boxLeft = Number(col.dataset.boxLeft ?? visLeft);
+          boxRight = Number(col.dataset.boxRight ?? visRight);
+          const colLeft = Number(col.dataset.colLeft ?? 0),
+            colRight = Number(col.dataset.colRight ?? paper.width),
+            split = Number(col.dataset.split ?? paper.width / 2);
+          // A continuation strip from the opposite column (e.g. a change wrapping
+          // across the column break) keeps its 1:1 width inside this column.
+          if (sLeft >= colRight - 2 || sLeft + sWidth <= colLeft + 2) {
+            const ownColLeft = sLeft >= split - 2 ? split : 0;
+            effectiveLeft =
+              colLeft +
+              Math.max(0, Math.min(colRight - colLeft - sWidth, sLeft - ownColLeft));
+          }
+        }
+        const boxSpan = Math.max(1, boxRight - boxLeft);
+        strip.style.setProperty("--strip-width", `${(sWidth / boxSpan) * 100}%`);
+        strip.style.setProperty("--strip-left", `${((effectiveLeft - boxLeft) / boxSpan) * 100}%`);
+        const clippedLeft = Math.max(0, boxLeft - effectiveLeft);
+        if (clippedLeft > 0.5) {
+          strip.style.setProperty("--papilot-crop-left", `${(clippedLeft / sWidth) * 100}%`);
+        } else {
+          strip.style.removeProperty("--papilot-crop-left");
+        }
+      });
+    };
+    alignStrips();
+    const observer = new MutationObserver(alignStrips);
+    observer.observe(root, { childList: true, subtree: true });
+    return () => observer.disconnect();
+  }, [paper, visLeft, visRight]);
   // The pages exist now: the selected change can be scrolled to, before
   // they are painted.
   useLayoutEffect(() => {
@@ -317,47 +438,113 @@ function Pages({
     ready.current(reader.restored);
     return () => reader.dispose();
   }, [paper, place, restorePlace, preparing]);
-  const context = (cut: Cut) => cut.context.length > 0 && (
-    <div className="paper-context">
-      <div
-        className="paper-band"
-        style={{ aspectRatio: `${paper.width} / ${cut.bottom - cut.top}` }}
-      >
-        {cut.context.map(([left, top, right, bottom]) => (
-          <div
-            key={`${left}:${top}:${right}:${bottom}`}
-            className="paper-slice"
-            data-left={left}
-            data-right={right}
-            data-top={top}
-            data-bottom={bottom}
-            style={{
-              left: `${left / paper.width * 100}%`,
-              top: `${(top - cut.top) / (cut.bottom - cut.top) * 100}%`,
-              width: `${(right - left) / paper.width * 100}%`,
-              height: `${(bottom - top) / (cut.bottom - cut.top) * 100}%`,
-              ...(cropped && crop ? { ["--papilot-crop-left" as string]: `${Math.max(0, (crop[0] * paper.width - left) / Math.max(1, right - left)) * 100}%` } : {}),
-            }}
-          />
-        ))}
+  const context = (cut: Cut, boxLeft: number, boxRight: number) => {
+    const boxSpan = boxRight - boxLeft;
+    if (!cut.context.length || boxSpan <= 0.5 || cut.bottom <= cut.top) return null;
+    const slices = cut.context.flatMap(([left, top, right, bottom]) => {
+      const l = Math.max(left, boxLeft),
+        r = Math.min(right, boxRight);
+      return r - l > 0.5 && bottom - top > 0.1
+        ? [[l, top, r, bottom] as const]
+        : [];
+    });
+    if (!slices.length) return null;
+    return (
+      <div className="paper-context">
+        <div
+          className="paper-band"
+          style={{ aspectRatio: `${boxSpan} / ${cut.bottom - cut.top}` }}
+        >
+          {slices.map(([left, top, right, bottom]) => (
+            <div
+              key={`${left}:${top}:${right}:${bottom}`}
+              className="paper-slice"
+              data-left={left}
+              data-right={right}
+              data-top={top}
+              data-bottom={bottom}
+              style={{
+                left: `${((left - boxLeft) / boxSpan) * 100}%`,
+                top: `${((top - cut.top) / (cut.bottom - cut.top)) * 100}%`,
+                width: `${((right - left) / boxSpan) * 100}%`,
+                height: `${((bottom - top) / (cut.bottom - cut.top)) * 100}%`,
+              }}
+            />
+          ))}
+        </div>
       </div>
-    </div>
-  );
+    );
+  };
   return (
-    <div className="paper" ref={box} data-cropped={cropped || undefined} data-partial={preparing ? "true" : undefined} style={paperStyle}>
+    <div className="paper" ref={box} data-cropped={cropped || undefined} data-partial={preparing ? "true" : undefined}>
       {paper.before.map((c) => (
         <Fragment key={c.index}>{render(c.block, c.index)}</Fragment>
       ))}
-      {paper.pages.map((cuts, page) => (
+      {paper.pages.map((bands, page) => (
         <section className="paper-page" data-page={page} data-page-label={paper.labels?.[page] ?? String(page + 1)} data-reader-page={page} data-pdf-width={paper.width} data-pdf-height={paper.height} key={page}>
-          {cuts.map((cut, i) => (
-            <div key={i} data-reading-anchor={`${page}:${i}`} data-pdf-top={cut.top} data-pdf-bottom={cut.bottom}>
-              {cut.shown.map(c => (
-                <Fragment key={c.index}>{render(c.block, c.index)}</Fragment>
-              ))}
-              {context(cut)}
-            </div>
-          ))}
+          {bands.map((band, b) =>
+            band.kind === "full" ? (
+              <Fragment key={`band-${b}`}>
+                {band.cuts.map((cut, i) => (
+                  <div key={`${b}:${i}`} data-reading-anchor={`${page}:${b}:${i}`} data-pdf-top={cut.top} data-pdf-bottom={cut.bottom}>
+                    {cut.shown.map((c) => (
+                      <Fragment key={c.index}>{render(c.block, c.index)}</Fragment>
+                    ))}
+                    {context(cut, visLeft, visRight)}
+                  </div>
+                ))}
+              </Fragment>
+            ) : (() => {
+              const colBoxes = band.columns.map((col) => {
+                const l = Math.max(col.left, visLeft),
+                  r = Math.min(col.right, visRight);
+                return { col, l, r, span: Math.max(0, r - l) };
+              });
+              const visibleCols = colBoxes.filter((c) => c.span > 0.5);
+              if (!visibleCols.length) return null;
+              const gridTemplateColumns = visibleCols
+                .map((c) => `${(c.span / visSpan) * 100}%`)
+                .join(" ");
+              return (
+                <div
+                  className="paper-columns"
+                  key={`band-${b}`}
+                  data-split={band.split}
+                  style={{ gridTemplateColumns }}
+                >
+                  {colBoxes.map(({ col, l, r, span }, colIndex) => (
+                    <div
+                      key={colIndex}
+                      className="paper-column"
+                      data-column={colIndex}
+                      data-col-left={col.left}
+                      data-col-right={col.right}
+                      data-box-left={l}
+                      data-box-right={r}
+                      data-split={band.split}
+                      hidden={span <= 0.5 || undefined}
+                    >
+                      {col.cuts.map((cut, i) => (
+                        <div
+                          key={`${b}:${colIndex}:${i}`}
+                          data-reading-anchor={`${page}:${b}:${colIndex}:${i}`}
+                          data-pdf-top={cut.top}
+                          data-pdf-bottom={cut.bottom}
+                          data-pdf-left={col.left}
+                          data-pdf-right={col.right}
+                        >
+                          {cut.shown.map((c) => (
+                            <Fragment key={c.index}>{render(c.block, c.index)}</Fragment>
+                          ))}
+                          {context(cut, l, r)}
+                        </div>
+                      ))}
+                    </div>
+                  ))}
+                </div>
+              );
+            })(),
+          )}
         </section>
       ))}
     </div>
@@ -398,7 +585,7 @@ async function text(content: TextContent, page: PDFPageProxy, slices: HTMLElemen
 
 // Paints each page into its slices while it is within about a screen and a
 // half of the viewport, and frees the canvases again further away.
-function paint(container: HTMLElement, paper: Paper, root: HTMLElement | null) {
+function paint(container: HTMLElement, paper: Paper, root: HTMLElement | null, cropSpan: number) {
   const alive = new Map<number, { canvases: HTMLCanvasElement[]; layers: HTMLElement[]; task?: RenderTask }>(),
     // A page's words, read once for every repaint of this version.
     contents = new Map<number, Promise<TextContent>>(),
@@ -441,7 +628,7 @@ function paint(container: HTMLElement, paper: Paper, root: HTMLElement | null) {
       const page = await paper.pdf.getPage(index + 1);
       if (stopped || alive.get(index) !== entry) return;
       const slices = Array.from(element.querySelectorAll<HTMLElement>(".paper-slice")),
-        cssWidth = element.querySelector<HTMLElement>(".paper-band")?.clientWidth || element.clientWidth,
+        cssWidth = element.clientWidth / Math.max(0.01, cropSpan),
         size = page.getViewport({ scale: 1 }),
         dpr = Math.max(window.devicePixelRatio || 1, 1),
         targetPixels = Math.min(4096, Math.max(cssWidth * dpr, cssWidth * 2, 1400)),
