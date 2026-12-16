@@ -311,8 +311,8 @@ export function FullPaper({
     for (const change of changes) {
       const after = change.block.after;
       const afterReadable = after.map((s) => (stripReadableInCrop(s, visLeft, visRight) ? "1" : "0")).join("");
-      if (after.length > 1) {
-        if (afterReadable.includes("0") && afterReadable.includes("1")) needsPlan = true;
+      if (after.length > 0) {
+        if (after.length > 1 && afterReadable.includes("0") && afterReadable.includes("1")) needsPlan = true;
         parts.push(`a${change.index}:${afterReadable}`);
       }
       const before = !change.block.identical && !change.block.reflow ? change.block.before : [];

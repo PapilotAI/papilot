@@ -491,6 +491,21 @@ it("rehomes a multi-column change onto its visible continuation when cropping hi
     expect(lcBand.columns[1].cuts.flatMap((c) => c.shown)).toEqual([]);
     expect(lcBand.columns[1].cuts.some((c) => c.replaced && c.regions?.some((r) => r.stop === 0))).toBe(true);
   }
+  // Cross-page Before (on removed baseline page 2) with After on page 1 right
+  // column still rehomes onto page 1 left column under [0, 300] crop.
+  const crossPageSide = change(
+    0,
+    [strip([315, 100, 560, 125], 1, "1")],
+    [strip([35, 100, 280, 125], 2, "2")],
+  );
+  const cpCrop = plan([crossPageSide], 1, ["1"], [{ page: 1, label: "1", split: 300, spanning: [] }], [0, 300]);
+  const cpBand = cpCrop.pages[0][0];
+  expect(cpBand.kind).toBe("columns");
+  if (cpBand.kind === "columns") {
+    expect(cpBand.columns[0].cuts.flatMap((c) => c.shown.map((s) => s.index))).toEqual([0]);
+    expect(cpBand.columns[1].cuts.flatMap((c) => c.shown)).toEqual([]);
+    expect(cpBand.columns[1].cuts.some((c) => c.replaced && c.regions?.some((r) => r.stop === 0))).toBe(true);
+  }
 });
 
 it("shows a multi-page change once and preserves source-only change placement", () => {

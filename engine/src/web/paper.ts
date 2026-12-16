@@ -509,9 +509,11 @@ export function paperPlan({
         // keeping every After spot's revised-region exclusion intact.
         const beforeStrips = !change.block.identical && !change.block.reflow ? change.block.before : [];
         const visibleBefore = beforeStrips
-          .map((strip) => ({ strip, page: strip.top === undefined ? -1 : find(strip) }))
+          .map((strip) => {
+            const resolved = strip.top === undefined ? -1 : find(strip);
+            return { strip, page: resolved >= 0 ? resolved : planned[0].page };
+          })
           .find(({ strip, page }) => {
-            if (page < 0) return false;
             const split = splitOf(page),
               left = strip.left ?? 0,
               right = left + strip.width,
@@ -528,7 +530,7 @@ export function paperPlan({
               hasTwoColumns(beforePage) && fitsColumn(change, beforePage)
                 ? stripColumn(left, right, split)
                 : -1;
-          const y = firstBefore.top! < height / 2 ? 0 : height;
+          const y = firstBefore.top !== undefined && firstBefore.top < height / 2 ? 0 : height;
           const anchor: Footprint = {
             page: beforePage,
             top: y,

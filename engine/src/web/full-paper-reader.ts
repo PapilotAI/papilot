@@ -141,15 +141,25 @@ export function fullPaperReader(container: HTMLElement, root: HTMLElement, pdf: 
         return colLeft;
       }
       const elemBox = element.getBoundingClientRect();
+      const viewLeft =
+        elemBox.width > 1 && rootBox.left > elemBox.left + 1
+          ? Math.max(crop.left, Math.min(crop.right, crop.left + ((rootBox.left - elemBox.left) / elemBox.width) * crop.span))
+          : crop.left;
+      const viewRight =
+        elemBox.width > 1
+          ? Math.max(crop.left, Math.min(crop.right, crop.left + ((rootBox.right - elemBox.left) / elemBox.width) * crop.span))
+          : crop.right;
       if (
         activeColumn &&
         activeColumn.page === state.page - 1 &&
+        activeColumn.x >= viewLeft - 1 &&
+        activeColumn.x <= viewRight - 1 &&
         isPdfXVisibleOnFullPage(element, activeColumn.x, pageWidth, rootBox)
       ) {
         return Math.max(crop.left, Math.min(crop.right, activeColumn.x));
       }
       if (elemBox.width > 1 && rootBox.left > elemBox.left + 1) {
-        return Math.max(crop.left, Math.min(crop.right, crop.left + ((rootBox.left - elemBox.left) / elemBox.width) * crop.span));
+        return viewLeft;
       }
       return crop.left > 0.5 ? crop.left : null;
     };
@@ -413,6 +423,7 @@ export function fullPaperReader(container: HTMLElement, root: HTMLElement, pdf: 
     const pageEl = col?.closest<HTMLElement>('[data-reader-page]');
     if (col && pageEl && col.dataset.colLeft !== undefined) {
       activeColumn = { page: Number(pageEl.dataset.readerPage), x: Number(col.dataset.colLeft) };
+      mark();
     }
   };
   if (handed) {
