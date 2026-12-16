@@ -237,9 +237,11 @@ try {
   // ArrowUp again recalls older entry.
   await textarea.press('ArrowUp');
   await expect(textarea).toHaveValue('Tighten the abstract to under 180 words.');
-  // ArrowDown steps forward and restores the exact multi-line draft!
+  // ArrowDown from the end of the recalled prompt steps forward and restores the exact multi-line draft!
+  await textarea.evaluate(el => el.setSelectionRange(el.value.length, el.value.length));
   await textarea.press('ArrowDown');
   await expect(textarea).toHaveValue('Check all cross-references to Lemma 2.');
+  await textarea.evaluate(el => el.setSelectionRange(el.value.length, el.value.length));
   await textarea.press('ArrowDown');
   await expect(textarea).toHaveValue('Draft line 1\nDraft line 2');
 

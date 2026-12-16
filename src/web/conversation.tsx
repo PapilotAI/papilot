@@ -227,7 +227,7 @@ export function createConversation(api: ConversationApi) {
               if (result.changed) { pendingCaret.current = 'up'; setDismissed(result.value); onChange(result.value, true); }
               return;
             }
-          } else if (e.key === 'ArrowDown' && historyState.current.index !== -1 && isCaretOnLastLine(value, area.selectionEnd) && (area.selectionStart === 0 || isOnLastVisualLine(area))) {
+          } else if (e.key === 'ArrowDown' && historyState.current.index !== -1 && isCaretOnLastLine(value, area.selectionEnd) && isOnLastVisualLine(area)) {
             const result = stepPromptHistory({ direction: 'forward', state: historyState.current, value, entries: history() });
             if (result) {
               e.preventDefault();
