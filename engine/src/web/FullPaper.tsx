@@ -591,7 +591,18 @@ function Pages({
   const context = (cut: Cut, colLeft: number, colRight: number, boxLeft: number, boxRight: number) => {
     const colSpan = colRight - colLeft,
       boxSpan = boxRight - boxLeft;
-    if (!cut.context.length || colSpan <= 0.5 || boxSpan <= 0.5 || cut.bottom <= cut.top) return null;
+    // When cropping suppresses every replacement card owning a cut (e.g. a
+    // narrow <72pt crop that still shows readable glyphs), restore the full
+    // revised PDF slice so no revised text disappears.
+    const suppressed = Boolean(
+      cut.replaced &&
+        cut.stops?.length &&
+        cut.stops.every((index) => hiddenStopSet.has(index)),
+    );
+    const rects: Rect[] = suppressed
+      ? [[colLeft, cut.top, colRight, cut.bottom]]
+      : cut.context;
+    if (!rects.length || colSpan <= 0.5 || boxSpan <= 0.5 || cut.bottom <= cut.top) return null;
     const bandStyle = boxLeft > colLeft + 0.01 || boxRight < colRight - 0.01
       ? {
           aspectRatio: `${colSpan} / ${cut.bottom - cut.top}`,
@@ -600,9 +611,9 @@ function Pages({
         }
       : { aspectRatio: `${colSpan} / ${cut.bottom - cut.top}` };
     return (
-      <div className="paper-context" data-beside-change={cut.replaced ? "true" : undefined}>
+      <div className="paper-context" data-beside-change={cut.replaced && !suppressed ? "true" : undefined}>
         <div className="paper-band" style={bandStyle}>
-          {cut.context.map(([left, top, right, bottom]) => {
+          {rects.map(([left, top, right, bottom]) => {
             const cropLeft = Math.max(0, (boxLeft - left) / Math.max(1, right - left));
             return (
               <div

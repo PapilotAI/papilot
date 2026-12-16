@@ -1288,9 +1288,11 @@ test("manual horizontal panning at high zoom switches selection to the visible c
       )
       .toBeGreaterThanOrEqual(300);
 
-    // On a centered desktop page (1440px viewport) with a 35% left crop,
-    // u-pan-left's glyphs are clipped by .side's overflow boundary even though
-    // the card lies inside the viewport; keyboard A must remain blocked.
+    // On a centered desktop page (1440px viewport) with a 30.5% left crop
+    // (visLeft = 183pt), u-pan-left stays current, rendered, and vertically
+    // onscreen (blockReadableInCrop is true), while .side clips its glyphs to
+    // <48px even though the unclipped glyph box lies inside #paper; keyboard A
+    // must remain blocked strictly by the .side clipping intersection.
     await page.setViewportSize({ width: 1440, height: 900 });
     await page.evaluate(() => {
       window.dispatchEvent(
@@ -1300,15 +1302,88 @@ test("manual horizontal panning at high zoom switches selection to the visible c
       );
       window.dispatchEvent(
         new CustomEvent("papilot:review:pdf-reader-command", {
-          detail: { type: "crop", crop: [0.35, 0, 1, 1] },
+          detail: { type: "crop", crop: [0.305, 0, 1, 1] },
         }),
       );
     });
-    await page.waitForTimeout(120);
+    await expect(page.locator('.paper .change[data-stop="0"]')).toHaveClass(/current/);
+    await expect(page.locator('.paper .change[data-stop="0"]')).toBeVisible();
+    await expect
+      .poll(() =>
+        page.evaluate(() => {
+          const root = document.getElementById("paper")!.getBoundingClientRect();
+          const card = document.querySelector<HTMLElement>('.paper .change[data-stop="0"]');
+          const strip = card?.querySelector<HTMLElement>(".side .pdf-strip");
+          const side = strip?.closest<HTMLElement>(".side");
+          if (!card || !strip || !side) return null;
+          const cBox = card.getBoundingClientRect(),
+            sBox = strip.getBoundingClientRect(),
+            clip = side.getBoundingClientRect();
+          const tl = Number(strip.dataset.textLeft ?? 0),
+            tr = Number(strip.dataset.textRight ?? 1);
+          const rawLeft = sBox.left + tl * sBox.width,
+            rawRight = sBox.left + tr * sBox.width;
+          const unclippedInRoot = Math.max(0, Math.min(rawRight, root.right) - Math.max(rawLeft, root.left));
+          const clippedInRoot = Math.max(
+            0,
+            Math.min(Math.min(rawRight, clip.right), root.right) -
+              Math.max(Math.max(rawLeft, clip.left), root.left),
+          );
+          return {
+            verticalOnscreen: cBox.bottom > root.top && cBox.top < root.bottom,
+            unclippedInRoot,
+            clippedInRoot,
+          };
+        }),
+      )
+      .toMatchObject({ verticalOnscreen: true });
+    const clipMetrics = await page.evaluate(() => {
+      const root = document.getElementById("paper")!.getBoundingClientRect();
+      const strip = document.querySelector<HTMLElement>('.paper .change[data-stop="0"] .side .pdf-strip')!;
+      const side = strip.closest<HTMLElement>(".side")!;
+      const sBox = strip.getBoundingClientRect(),
+        clip = side.getBoundingClientRect();
+      const tl = Number(strip.dataset.textLeft ?? 0),
+        tr = Number(strip.dataset.textRight ?? 1);
+      const rawLeft = sBox.left + tl * sBox.width,
+        rawRight = sBox.left + tr * sBox.width;
+      return {
+        unclippedInRoot: Math.max(0, Math.min(rawRight, root.right) - Math.max(rawLeft, root.left)),
+        clippedInRoot: Math.max(
+          0,
+          Math.min(Math.min(rawRight, clip.right), root.right) -
+            Math.max(Math.max(rawLeft, clip.left), root.left),
+        ),
+      };
+    });
+    expect(clipMetrics.unclippedInRoot).toBeGreaterThanOrEqual(48);
+    expect(clipMetrics.clippedInRoot).toBeLessThan(48);
     await page.locator("#paper").focus();
     await page.keyboard.press("a");
     await page.waitForTimeout(150);
     expect(decisionPayloads).toHaveLength(1);
+
+    // Narrow <72pt crop [0.05, 0, 0.15, 1] suppresses the left-column card
+    // while keeping x=30..90pt visible; underlying revised PDF text for that
+    // cut must be restored into the PDF context instead of disappearing.
+    await page.evaluate(() => {
+      window.dispatchEvent(
+        new CustomEvent("papilot:review:pdf-reader-command", {
+          detail: { type: "crop", crop: [0.05, 0, 0.15, 1] },
+        }),
+      );
+    });
+    await expect(page.locator('.paper .change[data-stop="0"]')).toBeHidden();
+    await expect
+      .poll(() =>
+        page.evaluate(() => {
+          const text = [...document.querySelectorAll<HTMLElement>('.paper-page[data-page="0"] .paper-slice .textLayer')]
+            .map((el) => el.textContent ?? "")
+            .join(" ");
+          return text.includes("LEFT PAN 04");
+        }),
+      )
+      .toBe(true);
 
     // A source-editor comment request for a cropped-hidden left change must
     // target that left change's own stop and quote, never the visible right card.

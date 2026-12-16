@@ -22,6 +22,8 @@ export interface Cut {
   context: Rect[];
   /** True when change regions were carved out of this cut's band. */
   replaced?: boolean;
+  /** Change indices whose regions were carved out of this cut's band. */
+  stops?: number[];
 }
 
 export interface ColumnTrack {
@@ -320,6 +322,7 @@ export function paperPlan({
     bottom: number;
     shown: PlacedChange[];
     regions: Rect[];
+    stops: number[];
     column: -1 | 0 | 1;
   };
   const pages: Footprint[][] = Array.from({ length: count }, () => []),
@@ -424,6 +427,7 @@ export function paperPlan({
             bottom: y,
             shown: [change],
             regions: [],
+            stops: [],
             column: beforeCol,
           };
           pages[beforePage].push(anchor);
@@ -451,6 +455,7 @@ export function paperPlan({
             bottom: y,
             shown: [change],
             regions: [],
+            stops: [],
             column: targetCol,
           });
           continue;
@@ -502,6 +507,7 @@ export function paperPlan({
         bottom: spot.bottom,
         shown: k === hostIndex ? [change] : [],
         regions: [[spot.left, spot.top, spot.right, spot.bottom]],
+        stops: [change.index],
         column,
       };
       pages[spot.page].push(cut);
@@ -526,6 +532,7 @@ export function paperPlan({
         previous.bottom = Math.max(previous.bottom, bottom);
         previous.shown.push(...raw.shown);
         previous.regions.push(...raw.regions);
+        previous.stops.push(...raw.stops);
       } else {
         merged.push({
           page,
@@ -533,6 +540,7 @@ export function paperPlan({
           bottom,
           shown: [...raw.shown],
           regions: [...raw.regions],
+          stops: [...raw.stops],
           column: raw.column,
         });
       }
@@ -543,6 +551,7 @@ export function paperPlan({
       bottom: number,
       shown: PlacedChange[] = [],
       regions: Rect[] = [],
+      stops: number[] = [],
     ) => {
       if (bottom <= top && !shown.length) return;
       // Always keep the exact geometric complement of change regions so no
@@ -560,18 +569,19 @@ export function paperPlan({
               (values) => (values.includes(true) ? undefined : false),
             ).map((tile) => tile.rect)
           : [];
+      const uniqueStops = stops.length ? [...new Set(stops)].sort((a, b) => a - b) : [];
       result.push({
         top,
         bottom,
         shown: shown.sort((a, b) => a.index - b.index),
         context,
-        ...(regions.length ? { replaced: true } : {}),
+        ...(regions.length ? { replaced: true, stops: uniqueStops } : {}),
       });
     };
     let cursor = bandTop;
     for (const cut of merged) {
       emit(cursor, cut.top);
-      emit(cut.top, cut.bottom, cut.shown, cut.regions);
+      emit(cut.top, cut.bottom, cut.shown, cut.regions, cut.stops);
       cursor = cut.bottom;
     }
     emit(cursor, bandBottom);
