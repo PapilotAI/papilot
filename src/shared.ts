@@ -946,7 +946,7 @@ export interface CitationCheckState { phase?: 'citations' | 'sources'; output?: 
 /** A sentence of the paper that cites works, with what was found for each. */
 export interface CitingSentence { id: string; keys: string[]; file: string; line: number; section: string | null; sentence: string; findings: Record<string, CitationFinding> }
 export interface LibraryReport extends BibliographyReport {
-  library: { entries: Record<string, LibraryEntry>; pending: number };
+  library: { entries: Record<string, LibraryEntry>; pending: number; zoteroCloud?: boolean };
   citations: CitingSentence[];
   // Sentences citing nothing that a library work supports, and how many cite nothing.
   suggestions: CitationSuggestion[]; uncited: number;

@@ -1222,11 +1222,14 @@ test('library HTTP routes keep GET read-only, isolate cross-project continuation
     // Malformed POST /library/find payloads (including absent body and JSON null) return 400 and unknown entry IDs return 404.
     assert.equal((await app.inject({ method: 'POST', url: '/api/projects/paperA/library/find', headers })).statusCode, 400, 'absent body');
     assert.equal((await app.inject({ method: 'POST', url: '/api/projects/paperA/library/find', payload: 'null', headers: { ...headers, 'content-type': 'application/json' } })).statusCode, 400, 'JSON null body');
-    for (const bad of [{ entry: null }, { entry: 42 }, { entry: '' }, { entry: '   ' }, { retry: 'yes' }, ['refs.bib#wadler']]) {
+    for (const bad of [{ entry: null }, { entry: 42 }, { entry: '' }, { entry: '   ' }, { retry: 'yes' }, { online: 'yes' }, ['refs.bib#wadler']]) {
       assert.equal((await app.inject({ method: 'POST', url: '/api/projects/paperA/library/find', payload: bad, headers })).statusCode, 400, JSON.stringify(bad));
     }
     assert.equal((await app.inject({ method: 'POST', url: '/api/projects/paperA/library/find', payload: { entry: 'refs.bib#missing' }, headers })).statusCode, 404);
+    const offlineFind = (await app.inject({ method: 'POST', url: '/api/projects/paperA/library/find', payload: { online: false }, headers })).json();
+    assert.equal(offlineFind.library.entries['refs.bib#wadler'].find, 'off');
     assert.equal(fetched.length, 0);
+    assert.equal(checkerCalls.length, 0);
 
     // Anonymous 429 Retry-After on /works does not block validating and saving a new OpenAlex API key.
     blockAnon = true;
@@ -1410,4 +1413,110 @@ test('Zotero cloud: GET stays network-free, single-entry POST scopes remote down
     releaseSync();
     await library.idle();
   } finally { try { library.stop(); } catch { /* already stopped */ } fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('Zotero cloud: incremental sync finds newly added PDF on first click and supports Zotero-only lookups (online: false)', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'papilot-zotero-inc-'));
+  const asked: string[] = [];
+  let version = 1;
+  const fetch: typeof globalThis.fetch = async (input) => {
+    const url = String(input);
+    asked.push(url);
+    if (url.startsWith('https://api.zotero.org/keys/')) {
+      return new Response(JSON.stringify({ userID: 42, username: 'researcher', access: { user: { library: true } } }), { status: 200, headers: { 'content-type': 'application/json' } });
+    }
+    if (url.startsWith('https://api.zotero.org/users/42/items?')) {
+      const items = version === 1
+        ? [{ data: { key: 'ITEM0', itemType: 'journalArticle', title: 'Old Work', DOI: '10.1000/old', date: '2020' } }]
+        : version === 2
+          ? [
+            { data: { key: 'ITEM_INC', itemType: 'journalArticle', title: 'Newly Synced Work', DOI: '10.1000/inc', date: '2024' } },
+            { data: { key: 'ATT_INC', itemType: 'attachment', parentItem: 'ITEM_INC', linkMode: 'imported_file', contentType: 'application/pdf', filename: 'inc.pdf', md5: 'md5inc' } },
+          ]
+          : [
+            { data: { key: 'ITEM_OFF', itemType: 'journalArticle', title: 'Zotero Only Work', DOI: '10.1000/zonly', date: '2024' } },
+            { data: { key: 'ATT_OFF', itemType: 'attachment', parentItem: 'ITEM_OFF', linkMode: 'imported_file', contentType: 'application/pdf', filename: 'zonly.pdf', md5: 'md5zonly' } },
+          ];
+      return new Response(JSON.stringify(items), { status: 200, headers: { 'content-type': 'application/json', 'last-modified-version': String(version), 'total-results': String(items.length) } });
+    }
+    if (url.startsWith('https://api.zotero.org/users/42/deleted?')) {
+      return new Response(JSON.stringify({ items: [] }), { status: 200, headers: { 'content-type': 'application/json' } });
+    }
+    if (url === 'https://api.zotero.org/users/42/items/ATT_INC/file') {
+      return new Response(pdf('Newly Synced Work', '10.1000/inc'), { status: 200, headers: { 'content-type': 'application/pdf' } });
+    }
+    if (url === 'https://api.zotero.org/users/42/items/ATT_OFF/file') {
+      return new Response(pdf('Zotero Only Work', '10.1000/zonly'), { status: 200, headers: { 'content-type': 'application/pdf' } });
+    }
+    if (url.startsWith('https://api.openalex.org/')) {
+      return new Response(JSON.stringify({ id: 'https://openalex.org/W999', title: 'Paywalled', open_access: { is_oa: false }, locations: [] }), { status: 200, headers: { 'content-type': 'application/json' } });
+    }
+    return new Response('not found', { status: 404 });
+  };
+  const library = new Library(dir, { snapshots, lookup, fetch, findZotero: () => null, sleep: async () => {} });
+  try {
+    // Initial sync populates cache (version 1) without the new PDFs.
+    await library.connectZotero('ZOTEROKEY');
+    await library.idle();
+    const inc = entry('inc', { doi: '10.1000/inc', title: 'Newly Synced Work' });
+    const zonly = entry('zonly', { doi: '10.1000/zonly', title: 'Zotero Only Work' });
+    const missing = entry('missing', { doi: '10.1000/missing', title: 'Not In Zotero' });
+
+    // Version 2 adds ITEM_INC + ATT_INC on Zotero cloud.
+    version = 2;
+    const askedBeforeInc = asked.length;
+    const incStart = library.status([inc], { online: true, zotero: true, start: true, scope: 'paper' });
+    assert.equal(incStart.entries[inc.id].find, 'waiting');
+    assert.equal(incStart.zoteroCloud, true);
+    await library.idle();
+    const afterInc = library.status([inc], { online: true, zotero: true, start: false, scope: 'paper' });
+    assert.equal(afterInc.entries[inc.id].pdf?.source, 'zotero', 'incremental Zotero sync must deliver newly added PDF on first click');
+    assert.ok(!asked.slice(askedBeforeInc).some(u => u.includes('openalex.org')), 'must not query OpenAlex when incremental Zotero sync provides the PDF');
+
+    // Version 3 adds ITEM_OFF + ATT_OFF; lookup with online: false uses Zotero cloud only.
+    version = 3;
+    const askedBeforeZOnly = asked.length;
+    const zStart = library.status([zonly, missing], { online: false, zotero: true, start: true, scope: 'paper' });
+    assert.equal(zStart.entries[zonly.id].find, 'waiting');
+    assert.equal(zStart.entries[missing.id].find, 'waiting');
+    assert.equal(zStart.zoteroCloud, true);
+    // Mid-flight read-only poll with online: false keeps reporting waiting while continuation runs.
+    const midPoll = library.status([zonly, missing], { online: false, zotero: true, start: false, poll: true, scope: 'paper' });
+    assert.ok(midPoll.pending > 0, 'online: false poll must observe active Zotero continuation');
+    await library.idle();
+    const afterZOnly = library.status([zonly, missing], { online: false, zotero: true, start: false, scope: 'paper' });
+    assert.equal(afterZOnly.entries[zonly.id].pdf?.source, 'zotero', 'online: false Find must still download Zotero cloud PDFs');
+    assert.equal(afterZOnly.entries[missing.id].find, 'off', 'unmatched entry stays off when online: false');
+    assert.ok(!asked.slice(askedBeforeZOnly).some(u => u.includes('openalex.org')), 'online: false must make zero OpenAlex/online calls');
+  } finally { library.stop(); fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('libraryReport shares a single post-check lookup across multiple title-only continuations', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'papilot-shared-check-'));
+  const dataDir = path.join(dir, 'data');
+  const paperDir = path.join(dir, 'paper');
+  fs.mkdirSync(paperDir, { recursive: true });
+  execFileSync('git', ['init'], { cwd: paperDir, stdio: 'ignore' });
+  fs.writeFileSync(path.join(paperDir, 'main.tex'), '\\documentclass{article}\\begin{document}\\cite{a,b,c,d,e}\\bibliography{refs}\\end{document}\n');
+  fs.writeFileSync(path.join(paperDir, 'refs.bib'), ['a', 'b', 'c', 'd', 'e'].map(k => `@article{${k}, title={Title ${k}}, author={Author ${k}}, year={2024}}`).join('\n'));
+  const fetch: typeof globalThis.fetch = async () => new Response('not found', { status: 404 });
+  const library = new Library(dataDir, { snapshots, lookup, fetch, findZotero: () => null, sleep: async () => {} });
+  let releaseCheck!: () => void;
+  const checkGate = new Promise<void>(resolve => { releaseCheck = resolve; });
+  let postIdleLookups = 0;
+  let idleDone = false;
+  const fakeChecker = {
+    lookup(inputs: any[], start: boolean) {
+      if (idleDone && !start) postIdleLookups++;
+      return { checks: {}, pending: idleDone ? 0 : inputs.length };
+    },
+    async idle() { await checkGate; idleDone = true; },
+  };
+  try {
+    const started = await libraryReport(paperDir, { online: true, zotero: false, start: true, checker: fakeChecker }, library);
+    assert.equal(started.library.pending, 5);
+    releaseCheck();
+    await library.idle();
+    assert.equal(postIdleLookups, 1, 'all 5 title-only continuations must share a single post-check lookup');
+  } finally { library.stop(); fs.rmSync(dir, { recursive: true, force: true }); }
 });

@@ -51,19 +51,22 @@ export function useLibrary(projectId: string, version: string, load: Load, enabl
   const [unmatched, setUnmatched] = useState<string[]>([]), [adding, setAdding] = useState(0);
   const [round, setRound] = useState(0), [pollEpoch, setPollEpoch] = useState(0);
   const activeProject = useRef(projectId), session = useRef(0), reqSeq = useRef(0), appliedSeq = useRef(0);
-  // Mutations (POST find/confirm/forget/dismiss) take precedence over concurrent
-  // GET/focus reads so a fast idle GET cannot discard a slower POST response.
-  const mutationSeq = useRef(0), appliedMutationSeq = useRef(0), inFlightMutations = useRef(0);
+  // Mutations (POST find/confirm/add/remove/forget/dismiss) take precedence over
+  // concurrent GET/focus reads so a fast idle GET cannot discard a slower POST
+  // response; when mutations overlap or a read is deferred during a mutation, a
+  // single reconciliation read runs once the last mutation settles.
+  const mutationSeq = useRef(0), appliedMutationSeq = useRef(0), inFlightMutations = useRef(0), needsReconcile = useRef(false);
   if (activeProject.current !== projectId) {
     activeProject.current = projectId;
     session.current++;
     appliedSeq.current = reqSeq.current;
     appliedMutationSeq.current = mutationSeq.current;
     inFlightMutations.current = 0;
+    needsReconcile.current = false;
   }
   useEffect(() => { setReport(null); setError(''); setUnmatched([]); setAdding(0); }, [projectId]);
-  const applyRead = useCallback((owner: number, seq: number, startedMutation: number, startedDuringMutation: boolean, next: LibraryReport, restartPoll = false) => {
-    if (session.current !== owner || startedDuringMutation || inFlightMutations.current > 0 || startedMutation !== mutationSeq.current || seq < appliedSeq.current) return false;
+  const applyRead = useCallback((owner: number, seq: number, startedMutation: number, next: LibraryReport, restartPoll = false) => {
+    if (session.current !== owner || inFlightMutations.current > 0 || startedMutation !== mutationSeq.current || seq < appliedSeq.current) return false;
     appliedSeq.current = seq;
     setReport(next);
     setError('');
@@ -79,6 +82,22 @@ export function useLibrary(projectId: string, version: string, load: Load, enabl
     if (restartPoll && pending(next)) setPollEpoch(n => n + 1);
     return true;
   }, []);
+  const beginMutation = useCallback(() => {
+    const seq = ++reqSeq.current, mutSeq = ++mutationSeq.current;
+    if (inFlightMutations.current > 0) needsReconcile.current = true;
+    inFlightMutations.current++;
+    return { owner: session.current, seq, mutSeq };
+  }, []);
+  const finishMutation = useCallback((owner: number, reconcile = false) => {
+    if (session.current !== owner) return;
+    if (reconcile) needsReconcile.current = true;
+    inFlightMutations.current = Math.max(0, inFlightMutations.current - 1);
+    mutationSeq.current++;
+    if (inFlightMutations.current === 0 && needsReconcile.current) {
+      needsReconcile.current = false;
+      setRound(n => n + 1);
+    }
+  }, []);
   // Back from the editor or from Zotero, the files may have changed.
   useEffect(() => {
     if (!enabled) return;
@@ -88,12 +107,13 @@ export function useLibrary(projectId: string, version: string, load: Load, enabl
   }, [enabled]);
   useEffect(() => {
     if (!projectId || !enabled) return;
+    if (inFlightMutations.current > 0) { needsReconcile.current = true; return; }
     let live = true;
-    const owner = session.current, seq = ++reqSeq.current, startedMutation = mutationSeq.current, startedDuringMutation = inFlightMutations.current > 0;
+    const owner = session.current, seq = ++reqSeq.current, startedMutation = mutationSeq.current;
     void load<LibraryReport>(`/projects/${projectId}/library?${options()}`).then(next => {
       if (!live) return;
-      applyRead(owner, seq, startedMutation, startedDuringMutation, next, true);
-    }, e => { if (live && session.current === owner && !startedDuringMutation && inFlightMutations.current === 0 && startedMutation === mutationSeq.current && seq >= appliedSeq.current) setError(e instanceof Error ? e.message : String(e)); });
+      applyRead(owner, seq, startedMutation, next, true);
+    }, e => { if (live && session.current === owner && inFlightMutations.current === 0 && startedMutation === mutationSeq.current && seq >= appliedSeq.current) setError(e instanceof Error ? e.message : String(e)); });
     return () => { live = false; };
   }, [projectId, version, round, load, enabled, applyRead]);
   const isPending = pending(report);
@@ -102,17 +122,18 @@ export function useLibrary(projectId: string, version: string, load: Load, enabl
     let live = true, timer: ReturnType<typeof setTimeout> | undefined, failures = 0;
     const schedule = (ms: number) => { timer = setTimeout(() => void poll(), ms); };
     const poll = async () => {
-      const owner = session.current, seq = ++reqSeq.current, startedMutation = mutationSeq.current, startedDuringMutation = inFlightMutations.current > 0;
+      if (inFlightMutations.current > 0) { schedule(1500); return; }
+      const owner = session.current, seq = ++reqSeq.current, startedMutation = mutationSeq.current;
       try {
         const next = await load<LibraryReport>(`/projects/${projectId}/library?${options()}&poll=1`);
         if (!live || session.current !== owner) return;
         failures = 0;
-        const applied = applyRead(owner, seq, startedMutation, startedDuringMutation, next, false);
+        const applied = applyRead(owner, seq, startedMutation, next, false);
         // Keep polling if this response is still pending, or if a mutation overlapped it.
         if (applied ? pending(next) : true) schedule(1500);
       } catch (e) {
         if (!live || session.current !== owner) return;
-        if (!startedDuringMutation && inFlightMutations.current === 0 && startedMutation === mutationSeq.current && seq >= appliedSeq.current) setError(e instanceof Error ? e.message : String(e));
+        if (inFlightMutations.current === 0 && startedMutation === mutationSeq.current && seq >= appliedSeq.current) setError(e instanceof Error ? e.message : String(e));
         failures++;
         if (failures <= 5) schedule(Math.min(6000, 1500 * Math.pow(2, failures - 1)));
       }
@@ -122,66 +143,72 @@ export function useLibrary(projectId: string, version: string, load: Load, enabl
   }, [projectId, load, enabled, isPending, pollEpoch, applyRead]);
   const refresh = useCallback(() => setRound(n => n + 1), []);
   const find = useCallback(async (entry?: string, retry = false) => {
-    const target = projectId, owner = session.current, seq = ++reqSeq.current, mutSeq = ++mutationSeq.current;
-    inFlightMutations.current++;
+    const target = projectId, { owner, seq, mutSeq } = beginMutation();
     try {
-      const next = await load<LibraryReport>(`/projects/${target}/library/find`, { ...(entry ? { entry } : {}), ...(retry ? { retry: true } : {}) });
+      const next = await load<LibraryReport>(`/projects/${target}/library/find`, { online: online(), ...(entry ? { entry } : {}), ...(retry ? { retry: true } : {}) });
       applyMutation(owner, seq, mutSeq, next, true);
     } catch (e) { if (session.current === owner && mutSeq >= appliedMutationSeq.current) setError(e instanceof Error ? e.message : String(e)); }
-    finally { if (session.current === owner) { inFlightMutations.current = Math.max(0, inFlightMutations.current - 1); mutationSeq.current++; } }
-  }, [projectId, load, applyMutation]);
+    finally { finishMutation(owner); }
+  }, [projectId, load, beginMutation, applyMutation, finishMutation]);
   return {
     report, error, unmatched, adding, refresh, load, find,
     lookAgain() { void find(undefined, true); },
     async confirm(id: string, on: boolean) {
-      const target = projectId, owner = session.current, seq = ++reqSeq.current, mutSeq = ++mutationSeq.current;
-      inFlightMutations.current++;
+      const target = projectId, { owner, seq, mutSeq } = beginMutation();
+      let reconcile = false;
       try {
         const next = await load<LibraryReport>(`/projects/${target}/references/confirm?${options()}`, { id, confirmed: on });
-        if (applyMutation(owner, seq, mutSeq, next, true)) refresh();
+        reconcile = applyMutation(owner, seq, mutSeq, next, true);
       } catch (e) { if (session.current === owner && mutSeq >= appliedMutationSeq.current) setError(e instanceof Error ? e.message : String(e)); }
-      finally { if (session.current === owner) { inFlightMutations.current = Math.max(0, inFlightMutations.current - 1); mutationSeq.current++; } }
+      finally { finishMutation(owner, reconcile); }
     },
     /** Add PDFs: to the entry they are dropped on, or each to the entry its
      * first page names. */
     async add(files: File[], entry?: string) {
-      const target = projectId, owner = session.current;
+      const target = projectId;
       const pdfs = files.filter(isPdf), missed: string[] = files.filter(file => !isPdf(file)).map(file => file.name);
+      if (!pdfs.length) { setUnmatched(missed); return; }
+      const { owner, mutSeq } = beginMutation();
       setAdding(n => n + pdfs.length); setError('');
+      let uploaded = false;
       try {
         for (const file of pdfs) {
           try {
             const added = await load<{ entry: string | null }>(`/projects/${target}/library/pdf${entry ? `?entry=${encodeURIComponent(entry)}` : ''}`, file);
+            uploaded = true;
             if (!added.entry) missed.push(file.name);
-          } catch (e) { if (session.current === owner) setError(e instanceof Error ? e.message : String(e)); }
+          } catch (e) { if (session.current === owner && mutSeq >= appliedMutationSeq.current) setError(e instanceof Error ? e.message : String(e)); }
           finally { if (session.current === owner) setAdding(n => Math.max(0, n - 1)); }
         }
-      } finally { if (session.current === owner) { setUnmatched(missed); refresh(); } }
+      } finally {
+        if (session.current === owner) setUnmatched(missed);
+        finishMutation(owner, uploaded);
+      }
     },
     async remove(entry: string) {
-      const target = projectId, owner = session.current;
+      const target = projectId, { owner, mutSeq } = beginMutation();
+      let reconcile = false;
       try {
         await load(`/projects/${target}/library/remove`, { entry });
-        if (session.current === owner) refresh();
-      } catch (e) { if (session.current === owner) setError(e instanceof Error ? e.message : String(e)); }
+        reconcile = true;
+      } catch (e) { if (session.current === owner && mutSeq >= appliedMutationSeq.current) setError(e instanceof Error ? e.message : String(e)); }
+      finally { finishMutation(owner, reconcile); }
     },
     async forget(id: string, key: string) {
-      const target = projectId, owner = session.current, seq = ++reqSeq.current, mutSeq = ++mutationSeq.current;
-      inFlightMutations.current++;
+      const target = projectId, { owner, seq, mutSeq } = beginMutation();
       try {
         const next = await load<LibraryReport>(`/projects/${target}/citations/forget?${options()}`, { id, key });
         applyMutation(owner, seq, mutSeq, next, false);
       } catch (e) { if (session.current === owner && mutSeq >= appliedMutationSeq.current) setError(e instanceof Error ? e.message : String(e)); }
-      finally { if (session.current === owner) { inFlightMutations.current = Math.max(0, inFlightMutations.current - 1); mutationSeq.current++; } }
+      finally { finishMutation(owner); }
     },
     async dismissSuggestion(id: string) {
-      const target = projectId, owner = session.current, seq = ++reqSeq.current, mutSeq = ++mutationSeq.current;
-      inFlightMutations.current++;
+      const target = projectId, { owner, seq, mutSeq } = beginMutation();
       try {
         const next = await load<LibraryReport>(`/projects/${target}/citations/suggestions/dismiss?${options()}`, { id });
         applyMutation(owner, seq, mutSeq, next, false);
       } catch (e) { if (session.current === owner && mutSeq >= appliedMutationSeq.current) setError(e instanceof Error ? e.message : String(e)); }
-      finally { if (session.current === owner) { inFlightMutations.current = Math.max(0, inFlightMutations.current - 1); mutationSeq.current++; } }
+      finally { finishMutation(owner); }
     },
   };
 }
@@ -398,7 +425,8 @@ export function LibraryPanel({ projectId, data, onInvestigate, onCheck, place, f
   initial.current ??= todo.length ? 'todo' : 'all';
   const filter: Filter = view.filter ?? initial.current;
   const chosen = all.filter(included);
-  const unsearched = missing.filter(entry => !entries[entry.id]?.find);
+  const canLookup = online() || Boolean(report.library.zoteroCloud);
+  const unsearched = missing.filter(entry => !entries[entry.id]?.find || (Boolean(report.library.zoteroCloud) && entries[entry.id]?.find === 'off'));
   const lookAgain = missing.some(entry => ['paywalled', 'unreachable', 'removed'].includes(entries[entry.id]?.find ?? ''));
   const pick = (entry?: string) => { target.current = entry; picker.current?.click(); };
   const files = (event: DragEvent) => [...event.dataTransfer.items].some(item => item.kind === 'file');
@@ -468,7 +496,7 @@ export function LibraryPanel({ projectId, data, onInvestigate, onCheck, place, f
           </p>
         </div>
         <div className="library-actions">
-          {online() && unsearched.length > 0 && !busy && <button type="button" className="button secondary compact library-find" onClick={() => void data.find()}><Icon name="search" size={14}/>{t('Find PDFs')}</button>}
+          {canLookup && unsearched.length > 0 && !busy && <button type="button" className="button secondary compact library-find" onClick={() => void data.find()}><Icon name="search" size={14}/>{t('Find PDFs')}</button>}
           {(report.citations.length > 0 || (report.uncited ?? 0) > 0) && withPdf > 0 && onCheck && <button type="button" className="button secondary compact library-check" aria-label={t('Check citations')} onClick={onCheck}><Icon name="checklist" size={14}/>{t('Check')}</button>}
           <ActionMenu label={t('More library actions')} className="icon-button" actions={[
             ...(unfound.length > 0 ? [{ label: tn(unfound.length, 'Ask an agent to find {n} PDF…', 'Ask an agent to find {n} PDFs…'), icon: 'spark', select: () => findPdfs() }] : []),
@@ -579,7 +607,7 @@ function WorkDetail({ projectId, entry, state, report, sentences, item, opened, 
         <div className="library-work-actions">
           {pdf ? <button type="button" className="button secondary compact" data-opener={'open:' + entry.id} onClick={() => onRead(entry, pdf.hash, undefined, 'open:' + entry.id)}><Icon name="pdf" size={14}/>{t('Open PDF')}</button>
             : !entry.error && <>
-              {online() && !['waiting', 'searching'].includes(state?.find ?? '') && <button type="button" className="button secondary compact" aria-label={t('Find PDF for {key}', { key: entry.key })} onClick={onLookup}><Icon name="search" size={14}/>{t('Find PDF')}</button>}
+              {(online() || Boolean(report.library.zoteroCloud)) && !['waiting', 'searching'].includes(state?.find ?? '') && <button type="button" className="button secondary compact" aria-label={t('Find PDF for {key}', { key: entry.key })} onClick={onLookup}><Icon name="search" size={14}/>{t('Find PDF')}</button>}
               <button type="button" className="button secondary compact" aria-label={t('Add a PDF for {key}', { key: entry.key })} onClick={onAdd}><Icon name="plus" size={14}/>{t('Add PDF')}</button>
             </>}
           <ActionMenu label={t('More actions for {key}', { key: entry.key })} className="icon-button" actions={[

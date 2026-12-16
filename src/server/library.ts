@@ -754,7 +754,8 @@ export class Library {
     // Sync Zotero cloud only when network work is allowed (not on read-only GET).
     if (options.zotero && !options.poll && allowNetwork) this.syncZotero();
     const index = options.zotero ? this.zoteroIndex() : null;
-    const firstSync = options.zotero && this.queued.has(this.syncId()) && !this.cache();
+    const syncingZotero = options.zotero && this.queued.has(this.syncId());
+    const firstSync = syncingZotero && !this.cache();
     const start = options.start ?? options.online;
     const explicitStart = options.start === true;
     const scope = options.scope ?? '';
@@ -784,7 +785,8 @@ export class Library {
       }
       const entrySelected = !options.entry || options.entry === input.id;
       const targeted = options.online && start && entrySelected;
-      const explicitTarget = options.online && explicitStart && entrySelected;
+      const explicitSelected = explicitStart && entrySelected;
+      const explicitOnline = options.online && explicitSelected;
       const zoteroQueueId = known.ids.length ? `zotero:${known.ids[0]}` : null;
       const match = index && known.ids.length ? this.zoteroItem(index, input, known) : null;
       if (match) {
@@ -799,7 +801,7 @@ export class Library {
           pending++;
           entries[input.id] = { pdf: null, find: 'waiting', landing: null };
           const job = this.enqueueZoteroMatch(match, known);
-          if (explicitTarget) {
+          if (explicitOnline) {
             this.trackContinuation(cKey, async () => {
               await job;
               if (!this.stopped && !this.linked(known)) {
@@ -810,10 +812,10 @@ export class Library {
           continue;
         }
       }
-      if (firstSync && known.ids.length) {
+      if (syncingZotero && known.ids.length && (firstSync || explicitSelected)) {
         pending++;
         entries[input.id] = { pdf: null, find: 'waiting', landing: null };
-        if (explicitTarget) {
+        if (explicitSelected) {
           const syncWait = this.syncTask;
           this.trackContinuation(cKey, async () => {
             if (syncWait) await syncWait;
@@ -824,21 +826,28 @@ export class Library {
               await this.enqueueZoteroMatch(syncedMatch, known);
               if (this.stopped || this.linked(known)) return;
             }
-            await this.continueOnlineLookup(input, Boolean(options.retry), Boolean(options.poll), options.waitForCheck);
+            if (options.online) {
+              await this.continueOnlineLookup(input, Boolean(options.retry), Boolean(options.poll), options.waitForCheck);
+            }
           });
         }
         continue;
       }
       const landing = known.doi ? `https://doi.org/${known.doi}` : known.arxiv ? `https://arxiv.org/abs/${known.arxiv}` : null;
-      if (!options.online) { entries[input.id] = { pdf: null, find: 'off', landing }; continue; }
-      if (this.queued.has(queue)) {
+      if (zoteroQueueId && this.queued.has(zoteroQueueId)) {
         pending++;
-        entries[input.id] = { pdf: null, find: this.lanes.online.active === queue ? 'searching' : 'waiting', landing };
+        entries[input.id] = { pdf: null, find: 'waiting', landing };
         continue;
       }
       if (this.continuations.has(cKey)) {
         pending++;
         entries[input.id] = { pdf: null, find: 'waiting', landing };
+        continue;
+      }
+      if (!options.online) { entries[input.id] = { pdf: null, find: 'off', landing }; continue; }
+      if (this.queued.has(queue)) {
+        pending++;
+        entries[input.id] = { pdf: null, find: this.lanes.online.active === queue ? 'searching' : 'waiting', landing };
         continue;
       }
       // Without an identifier of its own, an entry explicitly asked to look online
@@ -867,7 +876,7 @@ export class Library {
       this.enqueue('online', queue, () => this.find(input, known), () => this.missed(known.ids, { at: this.now, landing, failed: true }));
       entries[input.id] = { pdf: null, find: this.lanes.online.active === queue ? 'searching' : 'waiting', landing };
     }
-    return { entries, pending };
+    return { entries, pending, ...(options.zotero && this.account() ? { zoteroCloud: true } : {}) };
   }
 
   // --- The author's own PDFs -----------------------------------------------

@@ -192,8 +192,9 @@ export async function libraryReport(root: string, options: LibraryOptions, store
     onlyMissing = new Set(initial.entries.filter(item => !store.pdfOf(item)).map(item => item.id));
   }
   const { result, inputs, looked, check, entries, sentences, uncited } = await libraryInputs(root, startOnline, options.retry, options.entry, onlyMissing, options.checker);
+  let checkedPromise: Promise<Record<string, ReferenceCheck>> | null = null;
   const waitForCheck = startOnline && check.idle
-    ? async () => { await check.idle!(); return check.lookup(inputs, false, false).checks; }
+    ? () => (checkedPromise ??= check.idle!().then(() => check.lookup(inputs, false, false).checks))
     : undefined;
   const found = store.status(entries, { ...options, start, scope: path.resolve(root), waitForCheck });
   const pdfOf = (key: string) => { const entry = result.entries.find(item => item.key === key); return (entry && found.entries[entry.id]?.pdf?.hash) ?? null; };

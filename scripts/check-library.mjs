@@ -178,10 +178,10 @@ try {
   assert.deepEqual(finds, [], 'opening the library does not trigger online PDF lookup');
   await panel.getByRole('button', { name: 'Find PDFs', exact: true }).click();
   await panel.getByText('Not open access', { exact: true }).first().waitFor();
-  assert.deepEqual(finds, [{}]);
+  assert.deepEqual(finds, [{ online: true }]);
   // A single work also has a direct Find PDF action.
   await panel.getByRole('button', { name: 'Find PDF for wadler', exact: true }).click();
-  assert.deepEqual(finds.at(-1), { entry: 'refs.bib#wadler', retry: true });
+  assert.deepEqual(finds.at(-1), { online: true, entry: 'refs.bib#wadler', retry: true });
   await page.screenshot({ path: 'test-results/library-missing.png', animations: 'disabled' });
 
   // A work's Add PDF gives the chosen file to that work.
