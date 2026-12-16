@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { alignPages, BAR_HEIGHT, BAR_SPACING, blockReadableInCrop, freeSlot, inferSpanning, inferTwoColumns, locator, pageReferences, paperPlan, resolvePageColumns, scope, stripMatchesPhysicalPage, stripReadableInCrop, type PageBand, type PlacedChange } from "../../src/web/paper.ts";
+import { alignPages, BAR_HEIGHT, BAR_SPACING, blockReadableInCrop, carveContext, freeSlot, inferSpanning, inferTwoColumns, locator, pageReferences, paperPlan, resolvePageColumns, scope, stripMatchesPhysicalPage, stripReadableInCrop, type PageBand, type PlacedChange } from "../../src/web/paper.ts";
 import type { PageColumnLayout, Rect, Strip } from "../../src/types.ts";
 
 const strip = ([left, top, right, bottom]: Rect, page = 1, label = String(page)): Strip => ({
@@ -256,6 +256,18 @@ it("never trims an actual full-width footprint when overlapping a column change"
     change(1, [strip(rects[1])]),
   ]);
   expect(allCuts(result.pages[0]).flatMap((c) => c.shown.map((s) => s.index))).toEqual([0, 1]);
+  // Merged cut preserves per-region stop ownership so hiding stop 0 restores
+  // stop 0's revised PDF region while keeping stop 1 carved out.
+  const mergedCut = allCuts(result.pages[0]).find((c) => c.replaced && c.regions && c.regions.length >= 2)!;
+  expect(mergedCut.regions?.map((r) => r.stop).sort((a, b) => a - b)).toEqual([0, 1]);
+  const partialRestore = carveContext(
+    0,
+    [0, mergedCut.top, 600, mergedCut.bottom],
+    mergedCut.regions!.filter((r) => r.stop !== 0).map((r) => r.rect),
+  );
+  // Left-column point inside stop 0 is restored; right-column point inside stop 1 stays carved out.
+  expect(partialRestore.some((r) => r[0] <= 150 && r[2] >= 150 && r[1] <= 101 && r[3] >= 101)).toBe(true);
+  expect(partialRestore.some((r) => r[0] <= 400 && r[2] >= 400 && r[1] <= 110 && r[3] >= 110)).toBe(false);
   const context = allCuts(result.pages[0]).flatMap((c) => c.context);
   // Every point in the overlapped band is covered strictly once (no dropped change or duplicated context).
   for (let y = 100.5; y < 120; y += 1)

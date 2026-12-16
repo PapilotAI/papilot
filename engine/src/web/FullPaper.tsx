@@ -14,7 +14,7 @@ type TextContent = Awaited<ReturnType<PDFPageProxy["getTextContent"]>>;
 import worker from "pdfjs-dist/build/pdf.worker.min.mjs?url";
 import type { ChangeBlock, PageColumnLayout, Rect } from "../types.ts";
 import { t } from "./i18n.ts";
-import { blockReadableInCrop, inferSpanning, inferTwoColumns, locator, minColumnHostWidth, pageReferences, paperPlan, resolvePageColumns, stripReadableInCrop, type Cut, type PageBand, type PlacedChange } from "./paper.ts";
+import { blockReadableInCrop, carveContext, inferSpanning, inferTwoColumns, locator, minColumnHostWidth, pageReferences, paperPlan, resolvePageColumns, stripReadableInCrop, type Cut, type PageBand, type PlacedChange } from "./paper.ts";
 import { cMapData } from "./pdf-cmaps.ts";
 import { fullPaperReader } from './full-paper-reader.ts';
 import type { PdfReaderCrop } from './pdf-reader.ts';
@@ -484,7 +484,7 @@ function Pages({
   useEffect(() => {
     onHiddenStopsRef.current?.(hiddenStops);
   }, [hiddenStops]);
-  useEffect(() => paint(box.current!, paper, scrollRoot.current, cropSpan), [paper, scrollRoot, visLeft, visRight, cropSpan]);
+  useEffect(() => paint(box.current!, paper, scrollRoot.current, cropSpan), [paper, scrollRoot, visLeft, visRight, cropSpan, hiddenStops]);
   // Size and position every change strip at true 1:1 PDF page scale inside its
   // full-width or single-column container, matching the surrounding PDF slices
   // whether margins are cropped or not.
@@ -588,20 +588,31 @@ function Pages({
   }, [cropKey]);
   // Keep each .paper-slice keyed and measured by its uncropped PDF coordinates
   // so margin cropping preserves existing review-note anchors and text runs.
-  const context = (cut: Cut, colLeft: number, colRight: number, boxLeft: number, boxRight: number) => {
+  const context = (page: number, cut: Cut, colLeft: number, colRight: number, boxLeft: number, boxRight: number) => {
     const colSpan = colRight - colLeft,
       boxSpan = boxRight - boxLeft;
-    // When cropping suppresses every replacement card owning a cut (e.g. a
-    // narrow <72pt crop that still shows readable glyphs), restore the full
-    // revised PDF slice so no revised text disappears.
-    const suppressed = Boolean(
-      cut.replaced &&
-        cut.stops?.length &&
-        cut.stops.every((index) => hiddenStopSet.has(index)),
+    // When cropping suppresses one or more replacement cards owning regions in
+    // this cut, carve out only the remaining visible replacements so suppressed
+    // regions retain their revised PDF canvas and text layer.
+    const hasSuppressed = Boolean(
+      cut.replaced && cut.regions?.some((r) => hiddenStopSet.has(r.stop)),
     );
-    const rects: Rect[] = suppressed
-      ? [[colLeft, cut.top, colRight, cut.bottom]]
+    const visibleRegions = hasSuppressed
+      ? cut.regions!.filter((r) => !hiddenStopSet.has(r.stop))
+      : cut.regions;
+    const rects: Rect[] = hasSuppressed
+      ? carveContext(
+          page,
+          [colLeft, cut.top, colRight, cut.bottom],
+          (visibleRegions ?? []).map((r) => r.rect),
+        )
       : cut.context;
+    const besideChange = Boolean(
+      cut.replaced && (!hasSuppressed || (visibleRegions && visibleRegions.length > 0)),
+    );
+    const contextKey = hasSuppressed
+      ? `s:${(visibleRegions ?? []).map((r) => r.stop).join(",")}`
+      : "c";
     if (!rects.length || colSpan <= 0.5 || boxSpan <= 0.5 || cut.bottom <= cut.top) return null;
     const bandStyle = boxLeft > colLeft + 0.01 || boxRight < colRight - 0.01
       ? {
@@ -611,7 +622,7 @@ function Pages({
         }
       : { aspectRatio: `${colSpan} / ${cut.bottom - cut.top}` };
     return (
-      <div className="paper-context" data-beside-change={cut.replaced && !suppressed ? "true" : undefined}>
+      <div key={contextKey} className="paper-context" data-beside-change={besideChange ? "true" : undefined}>
         <div className="paper-band" style={bandStyle}>
           {rects.map(([left, top, right, bottom]) => {
             const cropLeft = Math.max(0, (boxLeft - left) / Math.max(1, right - left));
@@ -660,7 +671,7 @@ function Pages({
                         <Fragment key={c.index}>{render(c.block, c.index)}</Fragment>
                       ),
                     )}
-                    {context(cut, 0, paper.width, visLeft, visRight)}
+                    {context(page, cut, 0, paper.width, visLeft, visRight)}
                   </div>
                 ))}
               </Fragment>
@@ -710,7 +721,7 @@ function Pages({
                               <Fragment key={c.index}>{render(c.block, c.index)}</Fragment>
                             ),
                           )}
-                          {context(cut, col.left, col.right, l, r)}
+                          {context(page, cut, col.left, col.right, l, r)}
                         </div>
                       ))}
                     </div>
@@ -854,6 +865,9 @@ function paint(container: HTMLElement, paper: Paper, root: HTMLElement | null, c
         if (besideChange && hasCanvasInk(canvas)) inkedSlices.add(slice);
       }
       source.width = source.height = 0;
+      for (const ctxEl of element.querySelectorAll<HTMLElement>(".paper-context:not([data-beside-change])")) {
+        delete ctxEl.dataset.blank;
+      }
       const besideContexts = Array.from(element.querySelectorAll<HTMLElement>(".paper-context[data-beside-change]"));
       for (const ctxEl of besideContexts) {
         const ctxSlices = Array.from(ctxEl.querySelectorAll<HTMLElement>(".paper-slice"));

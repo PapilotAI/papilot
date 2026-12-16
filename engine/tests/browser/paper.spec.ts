@@ -1377,10 +1377,23 @@ test("manual horizontal panning at high zoom switches selection to the visible c
     await expect
       .poll(() =>
         page.evaluate(() => {
-          const text = [...document.querySelectorAll<HTMLElement>('.paper-page[data-page="0"] .paper-slice .textLayer')]
-            .map((el) => el.textContent ?? "")
-            .join(" ");
-          return text.includes("LEFT PAN 04");
+          const slices = [...document.querySelectorAll<HTMLElement>('.paper-page[data-page="0"] .paper-slice')];
+          const hit = slices.find((el) => (el.querySelector(".textLayer")?.textContent ?? "").includes("LEFT PAN 04"));
+          if (!hit) return false;
+          const ctx = hit.closest<HTMLElement>(".paper-context");
+          const canvas = hit.querySelector<HTMLCanvasElement>("canvas");
+          const rect = canvas?.getBoundingClientRect();
+          return Boolean(
+            ctx &&
+              ctx.dataset.blank !== "true" &&
+              getComputedStyle(ctx).display !== "none" &&
+              canvas &&
+              canvas.width > 0 &&
+              canvas.height > 0 &&
+              rect &&
+              rect.width > 0 &&
+              rect.height > 0,
+          );
         }),
       )
       .toBe(true);

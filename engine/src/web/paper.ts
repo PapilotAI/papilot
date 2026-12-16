@@ -22,8 +22,21 @@ export interface Cut {
   context: Rect[];
   /** True when change regions were carved out of this cut's band. */
   replaced?: boolean;
-  /** Change indices whose regions were carved out of this cut's band. */
-  stops?: number[];
+  /** Change regions carved out of this cut, tagged with their owning stop index. */
+  regions?: { rect: Rect; stop: number }[];
+}
+
+// Compute the exact geometric complement of `regions` inside `bounds` on `page`.
+export function carveContext(page: number, bounds: Rect, regions: readonly Rect[]): Rect[] {
+  if (bounds[3] <= bounds[1] || bounds[2] <= bounds[0]) return [];
+  if (!regions.length) return [bounds];
+  return partition(
+    [
+      { page, rect: bounds, value: false },
+      ...regions.map((rect) => ({ page, rect, value: true })),
+    ],
+    (values) => (values.includes(true) ? undefined : false),
+  ).map((tile) => tile.rect);
 }
 
 export interface ColumnTrack {
@@ -321,8 +334,7 @@ export function paperPlan({
     top: number;
     bottom: number;
     shown: PlacedChange[];
-    regions: Rect[];
-    stops: number[];
+    regions: { rect: Rect; stop: number }[];
     column: -1 | 0 | 1;
   };
   const pages: Footprint[][] = Array.from({ length: count }, () => []),
@@ -427,7 +439,6 @@ export function paperPlan({
             bottom: y,
             shown: [change],
             regions: [],
-            stops: [],
             column: beforeCol,
           };
           pages[beforePage].push(anchor);
@@ -455,7 +466,6 @@ export function paperPlan({
             bottom: y,
             shown: [change],
             regions: [],
-            stops: [],
             column: targetCol,
           });
           continue;
@@ -506,8 +516,7 @@ export function paperPlan({
         top: spot.top,
         bottom: spot.bottom,
         shown: k === hostIndex ? [change] : [],
-        regions: [[spot.left, spot.top, spot.right, spot.bottom]],
-        stops: [change.index],
+        regions: [{ rect: [spot.left, spot.top, spot.right, spot.bottom], stop: change.index }],
         column,
       };
       pages[spot.page].push(cut);
@@ -532,7 +541,6 @@ export function paperPlan({
         previous.bottom = Math.max(previous.bottom, bottom);
         previous.shown.push(...raw.shown);
         previous.regions.push(...raw.regions);
-        previous.stops.push(...raw.stops);
       } else {
         merged.push({
           page,
@@ -540,7 +548,6 @@ export function paperPlan({
           bottom,
           shown: [...raw.shown],
           regions: [...raw.regions],
-          stops: [...raw.stops],
           column: raw.column,
         });
       }
@@ -550,38 +557,28 @@ export function paperPlan({
       top: number,
       bottom: number,
       shown: PlacedChange[] = [],
-      regions: Rect[] = [],
-      stops: number[] = [],
+      regions: { rect: Rect; stop: number }[] = [],
     ) => {
       if (bottom <= top && !shown.length) return;
       // Always keep the exact geometric complement of change regions so no
       // unchanged margin graphic, ruler, or opposite-column ink is ever erased.
-      const context: Rect[] = !regions.length
-        ? bottom > top
-          ? [[xLeft, top, xRight, bottom]]
-          : []
-        : bottom > top
-          ? partition(
-              [
-                { page, rect: [xLeft, top, xRight, bottom] as Rect, value: false },
-                ...regions.map((rect) => ({ page, rect, value: true })),
-              ],
-              (values) => (values.includes(true) ? undefined : false),
-            ).map((tile) => tile.rect)
-          : [];
-      const uniqueStops = stops.length ? [...new Set(stops)].sort((a, b) => a - b) : [];
+      const context = carveContext(
+        page,
+        [xLeft, top, xRight, bottom],
+        regions.map((r) => r.rect),
+      );
       result.push({
         top,
         bottom,
         shown: shown.sort((a, b) => a.index - b.index),
         context,
-        ...(regions.length ? { replaced: true, stops: uniqueStops } : {}),
+        ...(regions.length ? { replaced: true, regions } : {}),
       });
     };
     let cursor = bandTop;
     for (const cut of merged) {
       emit(cursor, cut.top);
-      emit(cut.top, cut.bottom, cut.shown, cut.regions, cut.stops);
+      emit(cut.top, cut.bottom, cut.shown, cut.regions);
       cursor = cut.bottom;
     }
     emit(cursor, bandBottom);
