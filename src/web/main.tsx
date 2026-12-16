@@ -17,8 +17,8 @@ import { StrictMode, Suspense, lazy, useCallback, type ComponentProps, useEffect
 import { createRoot } from 'react-dom/client';
 import { flushSync } from 'react-dom';
 import { ignorePattern } from '../commit.ts';
-import { effectiveServiceTier, modelServiceTier, AGENT_IDS, isAgentId, isManualAgent, isTaskReviewNote, taskFinished } from '../shared.ts';
-import type { ChatgptProSettings as ChatgptProSettingsState, PendingRequest, TaskCommitReview, CompilerChoice, LatexInstallation, OpenAlexStatus, ZoteroStatus, AgentId, Annotation, AnnotationGroupEdit, AnnotationGroupState, AnnotationBatch, AnnotationBatchResult, NoteSection, PageReadingLayout, BuildRepairResult, MarkKind, GitDiff, GitFile, GitOverview, GitStatus, Manuscript, ManuscriptProblems, PdfAnnotationImportResult, Project, RuntimeStatus, Skill, Snapshot, Task, TimelineItem } from '../shared.ts';
+import { effectiveServiceTier, modelServiceTier, normalizeFavoriteModels, AGENT_IDS, isAgentId, isManualAgent, isTaskReviewNote, taskFinished } from '../shared.ts';
+import type { ChatgptProSettings as ChatgptProSettingsState, FavoriteModel, PendingRequest, TaskCommitReview, CompilerChoice, LatexInstallation, OpenAlexStatus, ZoteroStatus, AgentId, Annotation, AnnotationGroupEdit, AnnotationGroupState, AnnotationBatch, AnnotationBatchResult, NoteSection, PageReadingLayout, BuildRepairResult, MarkKind, GitDiff, GitFile, GitOverview, GitStatus, Manuscript, ManuscriptProblems, PdfAnnotationImportResult, Project, RuntimeStatus, Skill, Snapshot, Task, TimelineItem } from '../shared.ts';
 import { SkillPicker, skillName } from './skills.tsx';
 import { reviewDraft, useReviewDraft, reviewSubmission } from './review-draft.ts';
 import { ComposerDraft, sendsMessage, taskTitle, pendingReviewFeedback } from './composer.ts';
@@ -86,9 +86,10 @@ import { notificationState, notify, notifying, subscribeNotifications, taskAlert
 import { Markdown } from './markdown.tsx';
 import { ComparisonProgress } from './comparison-progress.tsx';
 import { PapilotMark } from './papilot-mark.tsx';
-import { AgentConnectionNotice, AgentPicker, NoAgentNotice, WriterSuggestion } from './agent-picker.tsx';
+import { AGENT_PICKER_SHORTCUT_EVENT, AgentConnectionNotice, AgentPicker, NoAgentNotice, WriterSuggestion } from './agent-picker.tsx';
 import { taskEffort } from './task-effort.ts';
-import { readModelPreferences, readPermissionPreference, saveModelPreferences, savePermissionPreference, useAgentPreferenceChanges } from './agent-preferences.ts';
+import { readFavoriteModels, readModelPreferences, readPermissionPreference, saveFavoriteModels, saveModelPreferences, savePermissionPreference, useAgentPreferenceChanges } from './agent-preferences.ts';
+import { FavoriteModelsContext, favoriteShortcutIndex, pickerShortcutCommand, toggleFavoriteModel } from './agent-providers.ts';
 import { PermissionOptions } from './task-permissions.tsx';
 import { TaskFlight, type TaskFlightData } from './task-flight.tsx';
 import { returnNotes } from './note-flight.ts';
@@ -1690,15 +1691,136 @@ function App() {
   const remember = (change: Partial<{ effort: string; serviceTier: string }>) => {
     saveModelPreferences(agentChoice, agent.model, { ...pref, ...change });
   };
-  // One choice in the picker sets both the agent and its model.
+  // One choice in the picker sets both the agent and its model. Picking the
+  // runtime's current default stores "" so future host default changes follow automatically.
   const chooseModel = (id: AgentId, model: string) => {
+    const saved = !model || runtimes[id]?.models.find(item => item.id === model)?.isDefault ? '' : model;
     setAgentChoice(id); browserStorage.setItem('papilot:agent', id);
-    setAgentModels(current => ({ ...current, [id]: model })); browserStorage.setItem(`papilot:model:${id}`, model);
+    setAgentModels(current => ({ ...current, [id]: saved })); browserStorage.setItem(`papilot:model:${id}`, saved);
   };
-  const agentOptions = (disabled: boolean) => <AgentPicker refreshUsage={refreshUsage} disabled={disabled} noAgent={missingAgent} singleAgent={Boolean(state?.allowedAgents?.length === 1)} agent={agentChoice} model={agent.model} effort={agent.effort} serviceTier={agent.serviceTier}
+  const [pendingFavorites, setPendingFavorites] = useState<FavoriteModel[] | null>(null);
+  const serverFavorites = !isPlayground ? state?.favoriteModels : undefined;
+  const favorites = pendingFavorites ?? (serverFavorites !== undefined ? serverFavorites : readFavoriteModels());
+  const favoritesRef = useRef<FavoriteModel[]>(favorites);
+  favoritesRef.current = favorites;
+  const favoritesInFlight = useRef(false);
+  const favoritesDirty = useRef(false);
+  const flushFavorites = useCallback(() => {
+    if (favoritesInFlight.current) {
+      favoritesDirty.current = true;
+      return;
+    }
+    favoritesInFlight.current = true;
+    const run = async () => {
+      let failed = false;
+      try {
+        while (true) {
+          favoritesDirty.current = false;
+          failed = false;
+          const payload = favoritesRef.current;
+          try {
+            await api('/agent-settings', { favoriteModels: payload });
+          } catch (err) {
+            failed = true;
+            setError(err instanceof Error ? err.message : String(err));
+            if (!favoritesDirty.current) break;
+            continue;
+          }
+          if (!favoritesDirty.current) break;
+        }
+        if (!failed) await refresh(true);
+      } finally {
+        favoritesInFlight.current = false;
+        if (favoritesDirty.current) {
+          flushFavorites();
+        } else {
+          setPendingFavorites(null);
+        }
+      }
+    };
+    void run();
+  }, [api, refresh]);
+  const persistFavorites = useCallback((next: FavoriteModel[]) => {
+    const normalized = normalizeFavoriteModels(next, null);
+    favoritesRef.current = normalized;
+    if (serverFavorites === undefined) {
+      saveFavoriteModels(normalized);
+      return;
+    }
+    setPendingFavorites(normalized);
+    flushFavorites();
+  }, [serverFavorites, flushFavorites]);
+  const favoriteContext = useMemo(() => ({
+    favorites,
+    setFavorites: persistFavorites,
+    toggleFavorite: (id: AgentId, model: string, providerId?: string) => persistFavorites(toggleFavoriteModel(favoritesRef.current, id, model, providerId)),
+  }), [favorites, persistFavorites]);
+  // Global composer picker shortcuts:
+  // - Mod+Shift+M opens/toggles the focused/active composer's model picker
+  // - Mod+Shift+A opens the focused/active composer's permissions menu
+  // - Mod+1..9 switches favorites directly in Electron desktop (browsers reserve those for tabs),
+  //   routed through the focused/active composer's picker so task saves stay serialized
+  const shortcutState = useRef({ modalOpen: false });
+  shortcutState.current = {
+    modalOpen: Boolean(settings || modal || deleteTarget || bulkTarget || editingPaper || overleafOpen || mainChoice),
+  };
+  useEffect(() => {
+    const resolveComposerPickerTarget = (): HTMLButtonElement | null => {
+      const visibleButtons = [...document.querySelectorAll<HTMLButtonElement>('[data-agent-picker-composer="true"]')]
+        .filter(btn => btn.isConnected && btn.offsetParent !== null);
+      if (!visibleButtons.length) return null;
+      const openBtn = visibleButtons.find(btn => {
+        if (btn.disabled) return false;
+        const controls = btn.getAttribute('aria-controls');
+        const popover = controls ? document.getElementById(controls) : null;
+        return Boolean(popover?.matches(':popover-open'));
+      });
+      if (openBtn) return openBtn;
+      const focused = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+      if (focused) {
+        const container = focused.closest('.composer, .activity-panel, .new-task-panel');
+        if (container) {
+          const inFocused = visibleButtons.find(btn => container.contains(btn));
+          // Never fall through to another pane when the focused composer's picker is disabled.
+          if (inFocused) return inFocused.disabled ? null : inFocused;
+        }
+      }
+      const candidates = visibleButtons.filter(btn => !btn.disabled);
+      if (!candidates.length) return null;
+      if (candidates.length === 1) return candidates[0];
+      return candidates.find(btn => Boolean(btn.closest('#conversation-panel')))
+        || candidates.find(btn => Boolean(btn.closest('.new-task-panel')))
+        || candidates[0];
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || event.repeat || event.isComposing || event.keyCode === 229) return;
+      const cur = shortcutState.current;
+      const pickerCmd = pickerShortcutCommand(event);
+      if (pickerCmd === 'toggle' || pickerCmd === 'permissions') {
+        if (cur.modalOpen || document.querySelector('.modal-backdrop, dialog[open]')) return;
+        const targetBtn = resolveComposerPickerTarget();
+        if (!targetBtn) return;
+        const dispatched = new CustomEvent(AGENT_PICKER_SHORTCUT_EVENT, { detail: { command: pickerCmd }, cancelable: true });
+        if (!targetBtn.dispatchEvent(dispatched)) event.preventDefault();
+        return;
+      }
+      if (!window.papilotDesktop) return;
+      const slot = favoriteShortcutIndex(event);
+      if (slot < 0) return;
+      if (cur.modalOpen || document.querySelector('.modal-backdrop, dialog[open], [popover]:popover-open')) return;
+      const targetBtn = resolveComposerPickerTarget();
+      if (!targetBtn) return;
+      const dispatched = new CustomEvent(AGENT_PICKER_SHORTCUT_EVENT, { detail: { command: 'favorite', slot }, cancelable: true });
+      if (!targetBtn.dispatchEvent(dispatched)) event.preventDefault();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, []);
+  const agentOptions = (disabled: boolean) => <AgentPicker composerShortcut refreshUsage={refreshUsage} disabled={disabled} noAgent={missingAgent} singleAgent={Boolean(state?.allowedAgents?.length === 1)} agent={agentChoice} model={agent.model} effort={agent.effort} serviceTier={agent.serviceTier}
     agents={offered.map(id => ({ value: id, label: agentLabel(id), runtime: runtimes[id] }))}
     permissionMode={newSkill?.output !== 'annotations' ? effectivePermissions : undefined}
-    permissions={newSkill?.output !== 'annotations' && <PermissionOptions runtime={runtimes[agentChoice]} value={effectivePermissions} disabled={disabled} onChange={value => savePermissionPreference(agentChoice, value)}/>}
+    permissions={newSkill?.output !== 'annotations' && <PermissionOptions runtime={runtimes[agentChoice]} value={effectivePermissions} disabled={disabled} onChange={value => { savePermissionPreference(agentChoice, value); setCreateError(''); }}/>}
+    onAddProvider={isPlayground ? undefined : () => setSettings('agents')}
     reconnecting={pendingActions.has('/reconnect')} onReconnect={() => void action('/reconnect')} onSelect={chooseModel} onChange={remember}/>;
   async function openPreparedTask(preset?: string, annotations?: string[]) {
     if (creating) return;
@@ -1722,6 +1844,11 @@ function App() {
     if (isPlayground) {
       if (!text && !skill && !files.length && !Object.keys(groupInstructions).length && attached.length) await openPreparedTask(undefined, attached.map(note => note.id));
       else requestPlaygroundDownload();
+      return;
+    }
+    const permissionOptions = runtimes[agentChoice]?.permissionOptions;
+    if (!reviewing && permissionOptions?.length && !permissionOptions.some(option => option.value === effectivePermissions)) {
+      setCreateError(errorText('This agent does not support the selected permissions.'));
       return;
     }
     const input = newTaskInput.current, submittedNotes = new Set(attached.map(note => note.id));
@@ -2880,7 +3007,7 @@ function App() {
     : null;
   const clerkPublishableKey = isPlayground || state?.host ? '' : (state?.connect?.clerkPublishableKey || connectGate?.clerkPublishableKey || '');
   const connectRemoteSession = Boolean(connectGate?.remote || state?.connect?.remote);
-  return <ConnectAuthProvider publishableKey={clerkPublishableKey} clerkJwtTemplate={state?.connect?.clerkJwtTemplate || connectGate?.clerkJwtTemplate || 'papilot-relay'} dark={theme.resolved === 'dark'} remote={connectRemoteSession} api={isPlayground || state?.host ? undefined : api}>{!isPlayground && !state?.host && !connectGated && <SettingsSyncAgent connect={state?.connect} api={api} onChanged={async () => { await refresh(true); }} />}{connectGate && !connectGate.authenticated ? <ConnectSignInGate bootstrap={connectGate} onAuthenticated={() => { const nextGate = connectGateRef.current ? { ...connectGateRef.current, authenticated: true } : null; connectGateRef.current = nextGate; setConnectGate(nextGate); }}/> : <NoteResultsProvider onDecisionReturns={receipts => {
+  return <ConnectAuthProvider publishableKey={clerkPublishableKey} clerkJwtTemplate={state?.connect?.clerkJwtTemplate || connectGate?.clerkJwtTemplate || 'papilot-relay'} dark={theme.resolved === 'dark'} remote={connectRemoteSession} api={isPlayground || state?.host ? undefined : api}>{!isPlayground && !state?.host && !connectGated && <SettingsSyncAgent connect={state?.connect} api={api} onChanged={async () => { await refresh(true); }} />}{connectGate && !connectGate.authenticated ? <ConnectSignInGate bootstrap={connectGate} onAuthenticated={() => { const nextGate = connectGateRef.current ? { ...connectGateRef.current, authenticated: true } : null; connectGateRef.current = nextGate; setConnectGate(nextGate); }}/> : <FavoriteModelsContext.Provider value={favoriteContext}><NoteResultsProvider onDecisionReturns={receipts => {
     const fresh = task ? applyReviewReturns(task.id, receipts) : new Set<string>();
     if (fresh.size) void refresh(true);
     return fresh;
@@ -3040,7 +3167,7 @@ function App() {
       switchGitSource: async source => { try { await api('/runtime/git/source', { source }); await refresh(true); } finally { requirements.recheck(); } },
       removeManagedGit: async () => { try { await api('/runtime/git/remove', {}); await refresh(true); } finally { requirements.recheck(); } },
       gitInstallStatus: loadGitInstallStatus,
-    }} modelDefaults={{ agents: taskAgents.map(id => ({ value: id, label: agentLabel(id), runtime: runtimes[id] })), agent: defaultAgent, model: defaultSelection.chosen, effort: defaultSelection.agent.effort, onSelect: chooseModel, onEffort: effort => saveModelPreferences(defaultAgent, defaultSelection.agent.model, { ...defaultSelection.pref, effort }), ...(!isPlayground ? { quick: quickModelApi } : {}) }} updates={!isPlayground && !state?.host ? api : undefined} overleaf={!isPlayground ? { api, state: state?.overleaf } : undefined} zotero={!isPlayground ? zoteroApi : undefined} initialPage={settings} initialPageSeq={settingsNavSeq} theme={theme.theme} onTheme={theme.setTheme} resolved={theme.resolved} appearance={theme.appearance} onAppearance={theme.setAppearance} onClose={() => setSettings(false)} diagnostics={!isPlayground ? { online, runtimes, allowedAgents: state?.allowedAgents, project, check: checkDiagnostics, latex: detectLatexInstallation, ...(state?.host ? {} : { compiler: chooseCompiler }), reconnect: async () => { await api('/reconnect', {}); await refresh(true); }, refreshAgent: async id => { await api('/runtime/' + id + '/refresh', {}); await refresh(true); }, writer: (route: string, body?: unknown) => api('/writer' + route, body), agentSettings: async change => { await api('/agent-settings', change); await refresh(true); } } : undefined} skills={!isPlayground ? { project, api, onChanged: () => setSkillsRevision(value => value + 1) } : undefined}/>}
+    }} modelDefaults={{ agents: taskAgents.map(id => ({ value: id, label: agentLabel(id), runtime: runtimes[id] })), ...(!isPlayground ? { quick: quickModelApi } : {}) }} updates={!isPlayground && !state?.host ? api : undefined} overleaf={!isPlayground ? { api, state: state?.overleaf } : undefined} zotero={!isPlayground ? zoteroApi : undefined} initialPage={settings} initialPageSeq={settingsNavSeq} theme={theme.theme} onTheme={theme.setTheme} resolved={theme.resolved} appearance={theme.appearance} onAppearance={theme.setAppearance} onClose={() => setSettings(false)} diagnostics={!isPlayground ? { online, runtimes, allowedAgents: state?.allowedAgents, project, check: checkDiagnostics, latex: detectLatexInstallation, ...(state?.host ? {} : { compiler: chooseCompiler }), reconnect: async () => { await api('/reconnect', {}); await refresh(true); }, refreshAgent: async id => { await api('/runtime/' + id + '/refresh', {}); await refresh(true); }, writer: (route: string, body?: unknown) => api('/writer' + route, body), agentSettings: async change => { await api('/agent-settings', change); await refresh(true); } } : undefined} skills={!isPlayground ? { project, api, onChanged: () => setSkillsRevision(value => value + 1) } : undefined}/>}
     {deleteTarget && <DeleteTaskDialog task={state?.tasks.find(t => t.id === deleteTarget.id) || deleteTarget} submit={() => api('/tasks/' + deleteTarget.id + '/delete', { confirm: true })} onClose={() => setDeleteTarget(null)} onDeleted={() => taskDeleted(deleteTarget.id)} refresh={() => void refresh(true)}/>}
     {bulkTarget && <BulkTaskDialog target={bulkTarget}
       submit={target => api('/tasks/' + target.id + '/' + bulkTarget.action, bulkTarget.action === 'archive' ? { archived: true } : { confirm: true })}
@@ -3072,7 +3199,7 @@ function App() {
 
     {manuscriptSource.portal}
     {taskSource.portal}
-  </div></NoteResultsProvider>}</ConnectAuthProvider>;
+  </div></NoteResultsProvider></FavoriteModelsContext.Provider>}</ConnectAuthProvider>;
 }
 
 function Root() {

@@ -24,11 +24,11 @@ export function WriterSetup({ writer, online, runtime }: {
   const editorId = useId();
   const editor = useRef<HTMLDivElement>(null), providerButtons = useRef<Record<string, HTMLButtonElement | null>>({});
   const returnFocus = useRef<string | null>(null);
-  const selectedProvider = auth?.providers.find(provider => provider.id === selected);
-  const waiting = auth?.logins.some(login => login.status === 'waiting');
+  const selectedProvider = Array.isArray(auth?.providers) ? auth.providers.find(provider => provider.id === selected) : undefined;
+  const waiting = Array.isArray(auth?.logins) && auth.logins.some(login => login.status === 'waiting');
   useEffect(() => {
     let stopped = false;
-    const load = () => writer('/auth').then(value => { if (!stopped) { setAuth(value); setError(null); } }, e => { if (!stopped) setError(e instanceof Error ? e.message : String(e)); });
+    const load = () => writer('/auth').then(value => { if (!stopped) { setAuth(value && Array.isArray(value.providers) ? value : null); setError(null); } }, e => { if (!stopped) setError(e instanceof Error ? e.message : String(e)); });
     void load();
     const timer = waiting ? setInterval(load, 1500) : undefined;
     return () => { stopped = true; if (timer) clearInterval(timer); };
@@ -57,7 +57,7 @@ export function WriterSetup({ writer, online, runtime }: {
     setSelected(null);
     setError(null);
   }
-  if (!auth) return error ? <p className="runtime-agent-error" role="alert">{errorText(error)}</p> : <p className="runtime-agent-note" role="status">{t('Checking…')}</p>;
+  if (!auth || !Array.isArray(auth.providers)) return error ? <p className="runtime-agent-error" role="alert">{errorText(error)}</p> : <p className="runtime-agent-note" role="status">{t('Checking…')}</p>;
   const gatewayFailed = Boolean(auth.gatewayOnly && runtime && (!runtime.authenticated || runtime.error));
   const connected = auth.providers.filter(provider => provider.configured && !(provider.kind === 'gateway' && gatewayFailed)).length;
   const loginProviders = auth.providers.filter(provider => provider.kind === 'login');

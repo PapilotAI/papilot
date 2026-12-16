@@ -38,6 +38,7 @@ export const SYNCED_SERVER_PREFERENCE_KEYS = [
   'quick-model',
   'agents-off',
   'hidden-models',
+  'favorite-models',
   'collaboration',
   'collaboration-settings',
   CHATGPT_PRO_ENABLED,

@@ -318,6 +318,11 @@
     "textHash": "bc5607a2797beb57090bfd8de319de93ca38588e585a6d136a1e85c4a4892683",
     "model": "gemini-4-argon-medium"
   },
+  "Add to favorites": {
+    "revision": "c17c0df521b34e0bf8edf5b6f20956403220ff936c65cabf9184e97399fc533c",
+    "textHash": "2621b43dc271cf22825438665d1cfa070266434920132fa9dcd7650f94337c43",
+    "model": "manual"
+  },
   "Add to group": {
     "revision": "8b01aa8f3f754529445060615fdf6f0546837a796fb968167a0b69502034ab63",
     "textHash": "33beabfa5069e9d954234446e77b01f85c8699a90192f4479598290dd9a7cd02",
@@ -332,6 +337,11 @@
     "revision": "6727238fd1d3bd2e88f0547791cccf80235345ed3d8e5e6cad18656545ac53c5",
     "textHash": "d46e37be59ede7aa99e5d15c6640841fbcdf8107e44d46618a422d45a74889a3",
     "model": "Gemini 4 Carbon (Medium)"
+  },
+  "Add {model} to favorites": {
+    "revision": "d2a1b456e02bc1333624d351dff56aa4dcd0f1bceade7cbad8eb01b2658bc2ca",
+    "textHash": "3da9d42809ef1bb7db5bad7050c7258b9b7abce0412361aebd5828938320e316",
+    "model": "manual"
   },
   "Added": {
     "revision": "a51183570e55429cc243b21de68f326c902c7a4fd70e8da779507a7bd88bfa5f",
@@ -419,7 +429,7 @@
     "model": "gemini-4-argon-medium"
   },
   "Agents": {
-    "revision": "70d3555461fb7413e32b19dacdafefdd8818c51061697dac5665c35d989378e3",
+    "revision": "27ed6959033cd8538e6ab91ddd5c7d15e890ed1a9a3d7260634756f83e6ee2c1",
     "textHash": "f5bd54d6cd14ce2f99b42f50551e3dfef57ed1832ae5e55382ef7991382aed73",
     "model": "gemini-4-argon-medium"
   },
@@ -429,7 +439,7 @@
     "model": "manual"
   },
   "All": {
-    "revision": "12660e267b2730b6fce7c56d71ae67b8423cb5d76baa894f2ed584d4d5d4745e",
+    "revision": "64fe84897568a0d401519630bfb05a51ec4baa3f90997f7d7f560a39230a147a",
     "textHash": "372c61460a582cb132f60e8e45e8ff453195916fd48bacfc54566b4a520bcf23",
     "model": "gemini-4-argon-medium"
   },
@@ -688,6 +698,11 @@
     "textHash": "f8964cc7d04ae598ac96cf55adb17a86103fac2b7aa88d8d0ff9875befaf1793",
     "model": "gemini-4-argon-medium"
   },
+  "Ask before commands and file changes.": {
+    "revision": "aa7db33f1e63a7b6332b8681affaff4daef80cd64fa3d482414ce8d4c65c4599",
+    "textHash": "545b3d5a4444d60718ead89d97a39767f878c11a661aaa4ad203bfe1a7d906b9",
+    "model": "manual"
+  },
   "Ask for another review of this PDF version…": {
     "revision": "77c5df36ee5b7a890265c75cbfabb02a7dc137243b2fb5d4bd1565b74ebe4f3a",
     "textHash": "f8d8e4ba923caf3b52eb351a5f3098f473847872b84bb417a6d8025196e219f6",
@@ -706,11 +721,6 @@
   "Automatic": {
     "revision": "018072c159d36a168a24ad54a531919d487e95cc917c69c3f362878c363a29f5",
     "textHash": "1f4fde2e6c72608d5778046b253953c2e7a4c28dfde407cac8acdf4396198bbb",
-    "model": "gemini-4-argon-medium"
-  },
-  "Available levels depend on the selected model.": {
-    "revision": "41259387f1d395175cb34b1c46d7da32f9f9044103121189dd307a3334824f4e",
-    "textHash": "bf7734ab0bc4f042fd49a6f1d0fa37ab0e11796d13a823d5638f56529da3b97c",
     "model": "gemini-4-argon-medium"
   },
   "Available models": {
@@ -1703,7 +1713,7 @@
     "model": "gemini-4-argon-medium"
   },
   "Contribute": {
-    "revision": "c053613d49c8f929f7801cb28fb51954ff6072fffa8e632b115bfe1605ff1142",
+    "revision": "335f4ee07c176fe7f13af262c7c0026d132a610e14ded03a7ba4add34a69ff47",
     "textHash": "b041bf9ffeb25583732185c5fb941e31f9ad051480e39964656fcde9c58aba43",
     "model": "gemini-4-argon-medium"
   },
@@ -1901,9 +1911,8 @@
     "model": "gemini-4-argon-medium"
   },
   "Could not reconnect. Check the server connection and try again.": {
-    "revision": "99d001bb131b7163af50574be5fbca1ed603ba3e13f92fac60b08d119166aaf0",
-    "textHash": "024894a439dda53d5c142aed248410956648324d329d1bff034678f48ecd1b85",
-    "model": "gemini-4-argon-medium"
+    "revision": "df8447cc44558de5b9a9ad4a811d2c04faec2a395cbb48308c33d97ed346c15b",
+    "translation": "024894a439dda53d5c142aed248410956648324d329d1bff034678f48ecd1b85"
   },
   "Could not refresh the repository.": {
     "revision": "379d5c033dd7aec88426606f7a23bc84cb5a1cac987288ec918b9750da8c34e0",
@@ -2060,17 +2069,17 @@
     "model": "gemini-4-argon-medium"
   },
   "Default": {
-    "revision": "2aa9c5fcd7470d0f7d7d02cea34d1440f0df415192ea081d55cce039d3d97c5e",
+    "revision": "db35e82b90cb71e615f31620c1f7a012e58fa26a6a80a1271bf3b51d7158182e",
     "textHash": "ef6691545d2c5523efed00424407cb261aeb0037d165ca5792f7f8bac3381362",
     "model": "gemini-4-argon-medium"
   },
   "Default model": {
-    "revision": "e9c6b0fd595362ba8f952379c42f10222717653af00a86efed1c254e9a401e8e",
+    "revision": "94f6206c3a88b89cf3a7d3ec1dcac26ff38bafb1cb400f5b27b0f94c5d791c4b",
     "textHash": "be0d52b29512aea8645047f2b4ffa469b339fb816f9e05cd6286485ba979dd0d",
     "model": "gemini-4-argon-medium"
   },
   "Default reasoning effort": {
-    "revision": "e91e177b0f868452c59306311726c20c7a2fc83d05964691ba86f44f72787b98",
+    "revision": "632e9ed917df42d70fd3a99531dbb85401df7165523572b8ec76d9125d1664a0",
     "textHash": "43700a508781a11b35683ac8ed5a61e0acfe14165f8a06bd21c8d80ac003c139",
     "model": "gemini-4-argon-medium"
   },
@@ -2664,7 +2673,7 @@
     "model": "gemini-4-argon-medium"
   },
   "Fast mode": {
-    "revision": "7f3492f3c479dbcae0a5fe96c12e4d3189e86234040092511668b264ce625980",
+    "revision": "0ec35e8caa8b3459005ebb64014ea44ee1e8a5b37c2066bedc26729532a0cbd2",
     "textHash": "996085fb7a354e6eb0a0031a61bed6d96bff6b59bb4aafd67389517e3821d4b4",
     "model": "gemini-4-argon-medium"
   },
@@ -2672,6 +2681,11 @@
     "revision": "8b538a3941c8f737e36b04fc8770d1c6d996fd49f04f43300ceaedf2f0f29709",
     "textHash": "6ed91a305348840b85e03ff4ddcc906dac060d11325920fd4eee2830006888fd",
     "model": "gemini-4-argon-medium"
+  },
+  "Favorites": {
+    "revision": "5f3a6f943818366201e21c262f6b12cece812ef8374e03421db94840579bffad",
+    "textHash": "4fe245e0bc820a2e48151051edf5c0aa9a211aa89fa545b044d76bb28ae8d732",
+    "model": "manual"
   },
   "Feedback & issues": {
     "revision": "c684b62047006922b17daeade04b4ec420d3fe1b348a53f448beb3fd24bcdc14",
@@ -2962,6 +2976,11 @@
     "revision": "ea9682ecc50679557f18df8aa3a76bbf0af149e941df24cfa225350d8c0371ca",
     "textHash": "a21d19f54f270ad50d055e3defdb51bd3b3c147b4c716816830944bfe691079e",
     "model": "gemini-4-argon-medium"
+  },
+  "Hidden from picker": {
+    "revision": "f40c9d61cafc5bc5e83c1107752415e9ba3e60aa4d5cfcddd6705b77576898e8",
+    "textHash": "e389ac05d03a8cf257ec4b5208e1798abba2dc3fdb10c0756cd1c2d8a1b4fa3d",
+    "model": "manual"
   },
   "Hide all": {
     "revision": "e0f08669f5e03ac807d6f53044a0a9845c0006c0103f18cf7d8a27b6601bf0b7",
@@ -3714,9 +3733,14 @@
     "model": "gemini-4-argon-medium"
   },
   "Model default": {
-    "revision": "ed92c75982364845ee43949e79abab4924b2471c7dddfed7a925eb26fb4d198f",
+    "revision": "d0842a584df4ba7976eed5c5f43ff853f120989c3670617b18350f60cb2706e1",
     "textHash": "66d113fe7bcb43b861f93fb2bf9c533113157720c7eb6214941cca679a3dbe23",
     "model": "gemini-4-argon-medium"
+  },
+  "Model options": {
+    "revision": "b17a07616f80756ddce72ed01974d3b05c828c11bbe3d09be082a3c378bacb0e",
+    "textHash": "0c7cdf84813a69b73c87160f8b3c8aa0087e8f9f1263cb7b494b1daa89c4f4dd",
+    "model": "manual"
   },
   "Model output": {
     "revision": "a6b42010c90d5c2b38028a3aaeac23788c90d58639030eecf922d81ae5c17cd5",
@@ -3787,6 +3811,16 @@
     "revision": "79c133de94cd4b87829a8ac4d353412320572cae5eee574993b0cefefce85e26",
     "textHash": "02edfc2af12769bdd027a9c3af4497bd9c9c83a41bfc820331c508a589c1b6b5",
     "model": "Gemini 4 Carbon (Medium)"
+  },
+  "Move {model} down": {
+    "revision": "e696629899f6ef0fe1d1aaeacafea683e6c58895c1a747a0c6c5dea02602543e",
+    "textHash": "6c0d79cc3b1bbddb262614b02762b45beb6b94d00c2d3530b41513a658a926ad",
+    "model": "manual"
+  },
+  "Move {model} up": {
+    "revision": "206c4cf4644f6b4c84e09aa0f33ad14bab82e1d76cbb20724d355826c11af008",
+    "textHash": "cb0b5f21817031cc5950849212562f343bb45835eb2f3d63032322713fbdc936",
+    "model": "manual"
   },
   "Move {name}": {
     "revision": "8de0b0f7db1654238666773eb895bef192a25688191f1fd5e7727034d580b535",
@@ -4007,6 +4041,11 @@
     "revision": "aa718e91e9de89a1d6e3838302465a1c54f806d6a24ac7c5e76e6744d1a68871",
     "textHash": "4b03c5e937db4ae64373371e506fae5bcaa1e13ba89f3cf1e4914d0f91e1dfb8",
     "model": "gemini-4-argon-medium"
+  },
+  "No favorite models yet": {
+    "revision": "e110a379eaaa4c55a9550222c9d7980195e4a9c42c07b7391b6f43eab1201ebf",
+    "textHash": "bb46605ecb711734d49b81b7f020063ec71f6c4dff74ca62d28e662d03f365b5",
+    "model": "manual"
   },
   "No files found in this folder.": {
     "revision": "e37bf944445eafa392a3cba44535d5ee85c6607b6f15a39be6d5d3790402f323",
@@ -5079,7 +5118,7 @@
     "model": "gemini-4-argon-medium"
   },
   "Quick model": {
-    "revision": "d7906ef810b5d252f2634c29fbe41101a82eb5b86717daf4fbbab12a1762c9d4",
+    "revision": "038638af369589efe201311839b0cfbf8fb19609f53fd45d587565c6d14f4cc6",
     "textHash": "2ab282a213ee78a49aeb28087f0305b8788c38b88925944b2ef79123d8b6c32c",
     "model": "gemini-4-argon-medium"
   },
@@ -5189,7 +5228,7 @@
     "model": "curated"
   },
   "Reasoning effort": {
-    "revision": "b30b88d15d1ce5cd7fe174d7085347f19ca63a22c69acf26ce6522772671aeff",
+    "revision": "30066990dd2ffe8a0c42c0886e2ee6d4b7ea0cf9599e6f4dbcbc7e58a1030da6",
     "textHash": "610221a70ea28ec0d2006d9f2964400cb2c4c5c98bcf2041937da2c20ab2fe92",
     "model": "gemini-4-argon-medium"
   },
@@ -5258,13 +5297,18 @@
     "textHash": "91c8c3d63378d22970df3bcda91c533a12fc2ecf47db096252913b001d92bd85",
     "model": "gemini-4-argon-medium"
   },
+  "Refresh status": {
+    "revision": "31ef489820c724e8ece92bd292b2d94437ba8b2b08feee57d7adecb1799a566e",
+    "textHash": "adb215225a033b219493b3fbfba0a975d922f1d9b6872f7aa9ec5adedaa769d6",
+    "model": "manual"
+  },
   "Refresh worktrees and history": {
     "revision": "3da9e1777f375f4fa5782e8cfde29b11ae5d8454e8290dfd77242dbd1767ceff",
     "textHash": "fc871e9c262beb89ff82cc8ae8ce077caa2d6ab058d30bd96ee5c4b184eb48dd",
     "model": "gemini-4-argon-medium"
   },
   "Refreshing…": {
-    "revision": "0137966394678e32b095cf3c9cc7abe6076d554d2f809e9a826e6d8201af8d63",
+    "revision": "7f41bc48da8894dd8ecbd9768ff8e19de1017ca5e0829d470d781106ef4215f1",
     "textHash": "c47755e2fe3414bc8bee3a4694aeee283c98293cf7edc128459a3f7c6982736d",
     "model": "gemini-4-argon-medium"
   },
@@ -5363,6 +5407,11 @@
     "textHash": "2d91195393785760a15bb5081169a66a6dfbf5a6376cb72437ebefbf117122db",
     "model": "gemini-4-argon-medium"
   },
+  "Remove from favorites": {
+    "revision": "b32b2a18b4a5f1288085ba0c0b7a56d6f1acf9875c9b813d5d701e719f3457ad",
+    "textHash": "553d83cbdf6b4c7ad6587c66256a34f4163037528ccf4cdfe3bba9fda736f6b3",
+    "model": "manual"
+  },
   "Remove model {n} from {lane}": {
     "revision": "026f8619f156c1c2688f48e53ff89efe8eb2ac4d9e3cac14c760fb17cb99cc77",
     "textHash": "b16891139c60bca6c9e103afbbc1f9d12198e178fa11ae956ac2706b96c52e70",
@@ -5392,6 +5441,11 @@
     "revision": "7aa8ba1d0e52e6ca0947d70d0fa8806e3bf1196de639735df80c06dfe1a7bbc3",
     "textHash": "ea43b59f9f588fb0192bc1aa762643dadb495e3bc1c3a0289cc023b7c3f76ae6",
     "model": "curated"
+  },
+  "Remove {model} from favorites": {
+    "revision": "455272c1d5bba5faf59dc18164682062e7e793e96abebb52ceb548a17cd65e30",
+    "textHash": "b42347614a092f9aa3cb72e94b9094470fc3a326cbe6964e3944a166c506cb61",
+    "model": "manual"
   },
   "Removed": {
     "revision": "c1bbf034f6107f1892b027d17dbdfff506e80b9a2ccedd0fbf374c703124b8b9",
@@ -6027,6 +6081,11 @@
     "textHash": "657608ef8d2ffd42bb3c933e1f5cc6b8016724e2de12d714bd057f04af16e57e",
     "model": "gemini-4-argon-medium"
   },
+  "Select an agent to view models, usage, and setup.": {
+    "revision": "1edc190d3a591a9bf56dc683d209228bcf250ece567156713f7eec689a3e9f00",
+    "textHash": "71ea019cbe8175426091035f56cbeca1f23f63e24555e6a78a7916fd50e82148",
+    "model": "manual"
+  },
   "Select text to copy it or add a note from the button beside it.": {
     "revision": "d5bd826a22d448e2ab457f022c9047e5941d012efc3e56854a1ea47a9fedac9e",
     "textHash": "45b7349da4b289c172abf475f4d5f8bb819f168f0fde0f2e4ad7ae069fdb3004",
@@ -6227,11 +6286,6 @@
     "textHash": "4d492835011b49e908ce7056a4bbfd9fb4773f82f82a616f22391abcccd034c1",
     "model": "gemini-4-argon-medium"
   },
-  "Show fewer models": {
-    "revision": "68e03606c292cfbe0d069e8679a8ab40125b83d54f0f09d7b987f9bd343bb959",
-    "textHash": "3d46a91dc0697655f1e184a630a546cd938209cb85a4220d171a3c6afaafbdf2",
-    "model": "gemini-4-argon-medium"
-  },
   "Show in document": {
     "revision": "2fb97c9fdc3ec0c9d7d7822efa6add1aa1502e7482868c6dad870726cc99ee8c",
     "textHash": "817771b5ad2e5db584f53344ecd40b55c341f5c1c54d7390bd963034b08c750a",
@@ -6295,11 +6349,6 @@
   "Show task list": {
     "revision": "d7502afa8a69154c202451a62cea36062a943afe92bdf850765873f1d3dfc121",
     "textHash": "a0ae7afa52606e94079467dce695fd3b1ad915f1d4602d7b3ce7282d9a4da7c3",
-    "model": "gemini-4-argon-medium"
-  },
-  "Show {n} more models": {
-    "revision": "3e6b66f6485d593a53532091074152f57a408d04c2bc1d80fe081953de78b54c",
-    "textHash": "317d287f8a5083bdcfab76d9c2144701b94b84589d4d7b96eee025c2c5d07b47",
     "model": "gemini-4-argon-medium"
   },
   "Show {n} other problem": {
@@ -6521,6 +6570,11 @@
     "textHash": "220c869ff94ea76cf420b47d03a37ab11eaf0687594310c0fb178df24902b6e8",
     "model": "gemini-4-argon-medium"
   },
+  "Star models from any agent for quick access with shortcuts.": {
+    "revision": "46f4caa3d72da11c12d6fe539429a125c6dcd4eaa75edcdc86ed83bd6048b18a",
+    "textHash": "a2a58b58ae538ffd416cf15c413fc7df4779ce944f987d7e2b8a34695a59ad42",
+    "model": "manual"
+  },
   "Start": {
     "revision": "564e80806885c5219ebcc16a7939674a5dc0b711a96ff8d516f4c3db448ccac8",
     "textHash": "09d42dba98465e09a03d01835bd8d061317297e0a2af8bf4ec88a9255db86050",
@@ -6629,6 +6683,11 @@
   "Summary metrics": {
     "revision": "230a1bbd8a6d6b065e8c25b815283b9a6046d11299078898db0d547173c49781",
     "textHash": "c21045387c481af276cf4f74c2cc0e1f2a1e0c612d6e3af8292984f7f02f2be1",
+    "model": "manual"
+  },
+  "Supervised": {
+    "revision": "49fe64be48452489a4912373884cd3a8798e18a2ea67dc84e2d5c929793ebf7c",
+    "textHash": "07e3c91892055eecc3af013b00f656520797af5e645c9ef21ca4c0ad92f24cbb",
     "model": "manual"
   },
   "Support more": {
@@ -6999,6 +7058,11 @@
     "textHash": "504e90bc1a8fed48e3ac8e832d75fcee657d0e4decabedcf4331ffc22cba36cd",
     "model": "gemini-4-argon-medium"
   },
+  "Thinking level": {
+    "revision": "ecf180d78aafb17f783935134ff84fdfcbd08bddea77cb5beeb866dc68937aef",
+    "textHash": "c019cf0445f043cd59c36e771db989b1bccc5cf5c3988a86481da44d3393e08d",
+    "model": "manual"
+  },
   "Third-party licenses": {
     "revision": "3b8aedeb576ef74100e1f7f67276cb457d409b54508b88c2d323287b3766f149",
     "textHash": "814555a3919a9c09964c9ced8a905264e27cfdeee19770558e416c7be7ca2a12",
@@ -7075,11 +7139,6 @@
   "This key is reserved for the browser or text editing. Choose another shortcut.": {
     "revision": "7269d48d8c62fa53a26717afcd2447943a1f1fd8318b3d905b592cefd493ab3c",
     "textHash": "0b906d7d55dc1f2d69d1d909639123352de1dfceaa41ef900d5737041cb5b73b",
-    "model": "gemini-4-argon-medium"
-  },
-  "This model uses its own reasoning settings.": {
-    "revision": "491a452b41c107782931458f1671b77fbcf3c85b44af043a821a07d068c4ab2e",
-    "textHash": "2a87ff792f2c7c583a929a22a5412570146300be24fcd70e98cd975ec92e9a50",
     "model": "gemini-4-argon-medium"
   },
   "This passage changed after the PDF was compiled. It is shown as it is now.": {
@@ -7602,11 +7661,6 @@
     "textHash": "a5432fc5c191399cc89b32d9f7f0901914edef771c67c1298ec3827de728e6ca",
     "model": "gemini-4-argon-medium"
   },
-  "Used for new tasks. Saved in this browser.": {
-    "revision": "166e6767b6c93ff35a9bcde6f94bb704b7ab325c8bdd00db4184ad617e26b506",
-    "textHash": "0cbed972ea70ec602573bc80add6f70d8c5f12cdc8d9a7d6a2aec26002223286",
-    "model": "gemini-4-argon-medium"
-  },
   "User guide": {
     "revision": "06a4c38cc4e349246bdf9796db966ac0b3cfc57a7cd46be66aad5bedc1f4c7b4",
     "textHash": "a0c7894d59cc52a5bcbedbfbb48144e0b694def62f074494b57a6f3939e85e56",
@@ -7631,6 +7685,11 @@
     "revision": "e3b38032ccdabb7f1abce7850c51a30ea9c2b4761b441371164bdc892da57726",
     "textHash": "71a5a059898769eba7c73e2b28191382f98d92d1dc908d0b8524e22364096837",
     "model": "gemini-4-argon-medium"
+  },
+  "Uses model default settings": {
+    "revision": "f3e58099d73aea54a8db370e2280e35b15051b428005f0fe80121976034e7d68",
+    "textHash": "0a0237c89f887230b79e1f76ca402dba5bb88f3bdc5ff18a0fcfa217b5b7b939",
+    "model": "manual"
   },
   "Uses the Cursor SDK with CURSOR_API_KEY. Papilot installs the SDK on first use.": {
     "revision": "bfa36ad51a8e58bbe541f05aed5acb2240dc078ce4b31812c4923e5db62e87ff",
@@ -8606,6 +8665,16 @@
     "revision": "7354fcd35acd3a3781730e8a840705b4bd2668127be82fcb8c57b7c6aaa3a67a",
     "textHash": "378c9a8cbc8600105328b2c674d35adcf064bcabeebf6de685fdb38f020630ac",
     "model": "gemini-4-argon-medium"
+  },
+  "{n} favorite": {
+    "revision": "698ad96d0134c2383f4e3f43e6ab38c53dfa048eedfbedf0be85fb411024c666",
+    "textHash": "25bd8cb0977603213bca38cf62ead7b08b95f8eff3d7c2800dbbfe2528a307ca",
+    "model": "manual"
+  },
+  "{n} favorites": {
+    "revision": "69ee0b08a4d572e4783027df5d2bf165785184fcd26c6abc4a8535312fe5bab1",
+    "textHash": "789a91dd919b61b3ac63f1328a53d893fca65c0463187f96b7a22e4400498533",
+    "model": "manual"
   },
   "{n} file differs": {
     "revision": "bc7653782d7199f1702d223fec35cc7821fd7914e75438f881f222b54b2e6a2b",

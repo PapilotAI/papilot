@@ -1418,6 +1418,11 @@
     "textHash": "195c5166253a8c0be90427e663616ce58b32fa4398f2d0aa95d8cac90d457438",
     "model": "gemini-4-argon-medium"
   },
+  "Send favoriteModels as a list of model entries.": {
+    "revision": "7b0bb33f88bd6a78539885bdb0f1e0dcea3455ef847b680496735d14984735a0",
+    "textHash": "d0e0d06c606c92ed651361890fd9f2c0b916f557aeb4183a8631050ea44185dc",
+    "model": "manual"
+  },
   "Send hiddenModels as a list of model IDs.": {
     "revision": "488da5e71887135ee652f0392610b84404dca638c3d6c5d6d5acde7f1dc5f87a",
     "textHash": "7dfd473234557a5ca65ae6444f20b461bdbb19c6309541514a56ce4d08bf06f9",

@@ -373,6 +373,7 @@
   "Send enabled as true or false.": "enabled는 true 또는 false여야 합니다.",
   "Send enabled or hiddenModels.": "enabled 또는 hiddenModels를 전송하세요.",
   "Send enabled, executor, or autoSyncGithub.": "enabled, executor 또는 autoSyncGithub를 전송하세요.",
+  "Send favoriteModels as a list of model entries.": "favoriteModels는 모델 항목 목록으로 보내야 합니다.",
   "Send hiddenModels as a list of model IDs.": "hiddenModels를 모델 ID 목록으로 전송하세요.",
   "Send indirectChanges as true or false.": "indirectChanges는 true 또는 false로 전송하세요.",
   "Send noteAlternativeRange as few, balanced or many.": "noteAlternativeRange를 few, balanced 또는 many로 설정하세요.",

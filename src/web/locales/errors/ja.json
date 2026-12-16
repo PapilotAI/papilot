@@ -373,6 +373,7 @@
   "Send enabled as true or false.": "enabled に true または false を指定してください。",
   "Send enabled or hiddenModels.": "enabled または hiddenModels を指定してください。",
   "Send enabled, executor, or autoSyncGithub.": "enabled、executor、または autoSyncGithub を送信してください。",
+  "Send favoriteModels as a list of model entries.": "favoriteModels はモデル項目のリストとして送信してください。",
   "Send hiddenModels as a list of model IDs.": "hiddenModels はモデル ID のリストとして指定してください。",
   "Send indirectChanges as true or false.": "indirectChanges は true または false で送信してください。",
   "Send noteAlternativeRange as few, balanced or many.": "noteAlternativeRange を few、balanced、many のいずれかに設定してください。",
