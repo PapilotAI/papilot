@@ -1400,5 +1400,14 @@ test('Zotero cloud: GET stays network-free, single-entry POST scopes remote down
     library.status([dupA, other], { online: true, zotero: true, start: true, entry: other.id, scope: 'paper' });
     await library.idle();
     assert.equal(library.status([dupA, other], { online: true, zotero: true, start: false, scope: 'paper' }).entries[other.id].pdf?.source, 'zotero');
-  } finally { library.stop(); fs.rmSync(dir, { recursive: true, force: true }); }
+
+    // Replacement account queued behind an active sync settles cleanly on stop() without hanging idle().
+    syncGate = new Promise<void>(resolve => { releaseSync = resolve; });
+    await library.connectZotero('ZOTEROKEY2');
+    await library.connectZotero('ZOTEROKEY3');
+    library.status([entry('fresh', { doi: '10.1000/fresh', title: 'Fresh Work' })], { online: true, zotero: true, start: true, scope: 'paper' });
+    library.stop();
+    releaseSync();
+    await library.idle();
+  } finally { try { library.stop(); } catch { /* already stopped */ } fs.rmSync(dir, { recursive: true, force: true }); }
 });

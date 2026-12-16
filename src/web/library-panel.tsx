@@ -62,8 +62,8 @@ export function useLibrary(projectId: string, version: string, load: Load, enabl
     inFlightMutations.current = 0;
   }
   useEffect(() => { setReport(null); setError(''); setUnmatched([]); setAdding(0); }, [projectId]);
-  const applyRead = useCallback((owner: number, seq: number, startedMutation: number, next: LibraryReport, restartPoll = false) => {
-    if (session.current !== owner || inFlightMutations.current > 0 || startedMutation !== mutationSeq.current || seq < appliedSeq.current) return false;
+  const applyRead = useCallback((owner: number, seq: number, startedMutation: number, startedDuringMutation: boolean, next: LibraryReport, restartPoll = false) => {
+    if (session.current !== owner || startedDuringMutation || inFlightMutations.current > 0 || startedMutation !== mutationSeq.current || seq < appliedSeq.current) return false;
     appliedSeq.current = seq;
     setReport(next);
     setError('');
@@ -89,11 +89,11 @@ export function useLibrary(projectId: string, version: string, load: Load, enabl
   useEffect(() => {
     if (!projectId || !enabled) return;
     let live = true;
-    const owner = session.current, seq = ++reqSeq.current, startedMutation = mutationSeq.current;
+    const owner = session.current, seq = ++reqSeq.current, startedMutation = mutationSeq.current, startedDuringMutation = inFlightMutations.current > 0;
     void load<LibraryReport>(`/projects/${projectId}/library?${options()}`).then(next => {
       if (!live) return;
-      applyRead(owner, seq, startedMutation, next, true);
-    }, e => { if (live && session.current === owner && inFlightMutations.current === 0 && startedMutation === mutationSeq.current && seq >= appliedSeq.current) setError(e instanceof Error ? e.message : String(e)); });
+      applyRead(owner, seq, startedMutation, startedDuringMutation, next, true);
+    }, e => { if (live && session.current === owner && !startedDuringMutation && inFlightMutations.current === 0 && startedMutation === mutationSeq.current && seq >= appliedSeq.current) setError(e instanceof Error ? e.message : String(e)); });
     return () => { live = false; };
   }, [projectId, version, round, load, enabled, applyRead]);
   const isPending = pending(report);
@@ -102,17 +102,17 @@ export function useLibrary(projectId: string, version: string, load: Load, enabl
     let live = true, timer: ReturnType<typeof setTimeout> | undefined, failures = 0;
     const schedule = (ms: number) => { timer = setTimeout(() => void poll(), ms); };
     const poll = async () => {
-      const owner = session.current, seq = ++reqSeq.current, startedMutation = mutationSeq.current;
+      const owner = session.current, seq = ++reqSeq.current, startedMutation = mutationSeq.current, startedDuringMutation = inFlightMutations.current > 0;
       try {
         const next = await load<LibraryReport>(`/projects/${projectId}/library?${options()}&poll=1`);
         if (!live || session.current !== owner) return;
         failures = 0;
-        const applied = applyRead(owner, seq, startedMutation, next, false);
-        // Keep polling if this response is still pending, or if a mutation was in flight.
+        const applied = applyRead(owner, seq, startedMutation, startedDuringMutation, next, false);
+        // Keep polling if this response is still pending, or if a mutation overlapped it.
         if (applied ? pending(next) : true) schedule(1500);
       } catch (e) {
         if (!live || session.current !== owner) return;
-        if (inFlightMutations.current === 0 && startedMutation === mutationSeq.current && seq >= appliedSeq.current) setError(e instanceof Error ? e.message : String(e));
+        if (!startedDuringMutation && inFlightMutations.current === 0 && startedMutation === mutationSeq.current && seq >= appliedSeq.current) setError(e instanceof Error ? e.message : String(e));
         failures++;
         if (failures <= 5) schedule(Math.min(6000, 1500 * Math.pow(2, failures - 1)));
       }
@@ -128,7 +128,7 @@ export function useLibrary(projectId: string, version: string, load: Load, enabl
       const next = await load<LibraryReport>(`/projects/${target}/library/find`, { ...(entry ? { entry } : {}), ...(retry ? { retry: true } : {}) });
       applyMutation(owner, seq, mutSeq, next, true);
     } catch (e) { if (session.current === owner && mutSeq >= appliedMutationSeq.current) setError(e instanceof Error ? e.message : String(e)); }
-    finally { if (session.current === owner) inFlightMutations.current = Math.max(0, inFlightMutations.current - 1); }
+    finally { if (session.current === owner) { inFlightMutations.current = Math.max(0, inFlightMutations.current - 1); mutationSeq.current++; } }
   }, [projectId, load, applyMutation]);
   return {
     report, error, unmatched, adding, refresh, load, find,
@@ -140,7 +140,7 @@ export function useLibrary(projectId: string, version: string, load: Load, enabl
         const next = await load<LibraryReport>(`/projects/${target}/references/confirm?${options()}`, { id, confirmed: on });
         if (applyMutation(owner, seq, mutSeq, next, true)) refresh();
       } catch (e) { if (session.current === owner && mutSeq >= appliedMutationSeq.current) setError(e instanceof Error ? e.message : String(e)); }
-      finally { if (session.current === owner) inFlightMutations.current = Math.max(0, inFlightMutations.current - 1); }
+      finally { if (session.current === owner) { inFlightMutations.current = Math.max(0, inFlightMutations.current - 1); mutationSeq.current++; } }
     },
     /** Add PDFs: to the entry they are dropped on, or each to the entry its
      * first page names. */
@@ -172,7 +172,7 @@ export function useLibrary(projectId: string, version: string, load: Load, enabl
         const next = await load<LibraryReport>(`/projects/${target}/citations/forget?${options()}`, { id, key });
         applyMutation(owner, seq, mutSeq, next, false);
       } catch (e) { if (session.current === owner && mutSeq >= appliedMutationSeq.current) setError(e instanceof Error ? e.message : String(e)); }
-      finally { if (session.current === owner) inFlightMutations.current = Math.max(0, inFlightMutations.current - 1); }
+      finally { if (session.current === owner) { inFlightMutations.current = Math.max(0, inFlightMutations.current - 1); mutationSeq.current++; } }
     },
     async dismissSuggestion(id: string) {
       const target = projectId, owner = session.current, seq = ++reqSeq.current, mutSeq = ++mutationSeq.current;
@@ -181,7 +181,7 @@ export function useLibrary(projectId: string, version: string, load: Load, enabl
         const next = await load<LibraryReport>(`/projects/${target}/citations/suggestions/dismiss?${options()}`, { id });
         applyMutation(owner, seq, mutSeq, next, false);
       } catch (e) { if (session.current === owner && mutSeq >= appliedMutationSeq.current) setError(e instanceof Error ? e.message : String(e)); }
-      finally { if (session.current === owner) inFlightMutations.current = Math.max(0, inFlightMutations.current - 1); }
+      finally { if (session.current === owner) { inFlightMutations.current = Math.max(0, inFlightMutations.current - 1); mutationSeq.current++; } }
     },
   };
 }

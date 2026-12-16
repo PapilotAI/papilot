@@ -7,7 +7,7 @@ import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { createHash, randomUUID } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
-import { arxivOf, bibAuthors, compact, doiOf, plain, titleScore, type CheckInput } from '../../engine/src/core/verify.ts';
+import { arxivOf, bibAuthors, compact, doiOf, keyOf, plain, titleScore, type CheckInput } from '../../engine/src/core/verify.ts';
 import type { ReviewSnapshot } from './ai-review.ts';
 import { findZotero, readZotero, type RemoteFile, type ZoteroItem } from './zotero.ts';
 import { AccountStore, API, API_HOST, checkKey, syncAccount, webCounts, webItems, type Account, type Get, type SyncProblem, type WebCache } from './zotero-web.ts';
@@ -686,10 +686,11 @@ export class Library {
     this.missed(known.ids, { at: this.now, landing, ...(failed ? { failed: true } : {}) });
   }
 
-  /** Stable continuation key derived strictly from the project scope and raw
-   * BibTeX fields so a newly verified DOI never changes the key mid-lookup. */
+  /** Stable continuation key derived strictly from the project scope, entry ID,
+   * and raw BibTeX fields (via verify.ts's keyOf) so a newly verified DOI never
+   * changes the key mid-lookup while editing any identifier field creates a new one. */
   private continuationKey(scope: string, input: LibraryInput) {
-    return `${scope}|${input.id}|${compact(input.fields.title ?? '')}|${input.fields.year ?? input.fields.date ?? ''}|${compact(input.fields.author ?? input.fields.editor ?? '')}|${compact(input.fields.doi ?? '')}|${compact(input.fields.eprint ?? '')}`;
+    return `${scope}|${input.id}|${keyOf(input)}`;
   }
   private trackContinuation(key: string, work: () => Promise<void>) {
     if (this.stopped || this.continuations.has(key)) return;
@@ -1047,26 +1048,15 @@ export class Library {
     const account = this.account(), generation = this.generation;
     if (!account) return;
     const id = this.syncId();
-    if (this.queued.has(id)) return;
-    let settle!: () => void;
-    const task = new Promise<void>(resolve => { settle = resolve; });
+    const task = this.enqueue('account', id, async () => {
+      const { cache, problem } = await syncAccount(account, this.cache(), this.zoteroGet, this.now);
+      // An account disconnected or replaced meanwhile keeps nothing.
+      if (this.generation !== generation) return;
+      this.syncProblem = problem;
+      if (cache) { this.accounts.saveCache(cache); this.cacheValue = cache; }
+    }, () => { this.syncProblem = 'unreachable'; });
     this.syncTask = task;
-    this.enqueue('account', id, async () => {
-      try {
-        const { cache, problem } = await syncAccount(account, this.cache(), this.zoteroGet, this.now);
-        // An account disconnected or replaced meanwhile keeps nothing.
-        if (this.generation !== generation) return;
-        this.syncProblem = problem;
-        if (cache) { this.accounts.saveCache(cache); this.cacheValue = cache; }
-      } finally {
-        if (this.syncTask === task) this.syncTask = null;
-        settle();
-      }
-    }, () => {
-      this.syncProblem = 'unreachable';
-      if (this.syncTask === task) this.syncTask = null;
-      settle();
-    });
+    void task.finally(() => { if (this.syncTask === task) this.syncTask = null; });
   }
   /** Connect the account an API key belongs to, in place of any other. */
   async connectZotero(key: string) {
