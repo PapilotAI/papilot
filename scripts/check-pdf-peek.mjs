@@ -26,8 +26,8 @@ Fixture sentence about references: check each target without leaving this line.
 
 Equation~\eqref{eq:energy}, Table~\ref{tab:results}, Figure~\ref{fig:plot}, citation~\cite{reader}.
 
-\noindent A wrapped citation:\hfill\hyperlink{cite.reader}{Ada}\\
-\hyperlink{cite.reader}{Reader}~\hyperlink{cite.reader}{2026}; \hyperlink{cite.after}{Later}
+\noindent\makebox[.65\linewidth][s]{A wrapped citation:\hfill\hyperlink{cite.reader}{Ada}}\hspace{10pt}Side column\\
+\hyperlink{cite.reader}{Reader}~\hyperlink{cite.reader}{2026}; \hyperlink{cite.after}{Later}~\hyperlink{cite.after}{2027}
 
 \noindent The first reference to \hyperlink{cite.before}{Earlier} ends here.\\
 See \hyperlink{cite.before}{Earlier} for a separate argument.
@@ -180,12 +180,41 @@ Beta & 96.1 & 18 \\\hline
     const lastPart = await links.nth(6).boundingBox();
     assert.ok((await peek.boundingBox()).y >= lastPart.y + lastPart.height, 'the preview clears the second line');
     await page.screenshot({ path: 'test-results/pdf-peek-wrapped.png' });
+    const context = peek.getByRole('button', { name: /Context/ });
+    const content = peek.locator('.pdf-peek-content');
+    const originalButton = await context.boundingBox();
+    await expect(context).toHaveAttribute('aria-expanded', 'false');
+    await context.click();
+    await expect(context).toHaveAttribute('aria-expanded', 'true');
+    await expect(citation).toHaveAttribute('aria-label', /Earlier.*Ada Reader.*Later/);
+    await content.evaluate(el => Promise.all(el.getAnimations().map(animation => animation.finished)));
+    assert.deepEqual(await context.boundingBox(), originalButton, 'the toggle stays under the pointer');
+    assert.ok((await peek.boundingBox()).height > 120);
+    await page.screenshot({ path: 'test-results/pdf-peek-wrapped-expanded.png' });
+    await content.hover();
+    const scroll = await content.evaluate(el => el.scrollTop);
+    await page.mouse.wheel(0, 100);
+    await expect.poll(() => content.evaluate(el => el.scrollTop)).toBeGreaterThan(scroll);
+    assert.deepEqual(await position(), initial);
+    await context.click();
+    await expect(citation).not.toHaveAttribute('aria-label', /Earlier|Later/);
+    await expect(context).toHaveAttribute('aria-expanded', 'false');
+    await expect.poll(async () => (await peek.boundingBox()).height).toBeLessThan(120);
     await links.nth(7).hover();
-    await expect.poll(highlighted).toEqual([7]);
-    await links.nth(8).hover();
-    assert.deepEqual(await highlighted(), [8], 'prose separates consecutive links to the same work');
+    await expect.poll(highlighted).toEqual([7, 8]);
+    await expect(citation).toHaveAttribute('aria-label', /Later/);
+    await context.click();
+    await expect(citation).toHaveAttribute('aria-label', /Earlier.*Ada Reader.*Later/);
+    // A second hover must replace an expanded preview and all its highlights.
+    await links.nth(5).hover();
+    assert.deepEqual(await highlighted(), [4, 5, 6]);
+    await expect(context).toHaveAttribute('aria-expanded', 'false');
+    await expect(citation).toHaveAttribute('aria-label', /Ada Reader/);
+    await expect(citation).not.toHaveAttribute('aria-label', /Later/);
     await links.nth(9).hover();
-    assert.deepEqual(await highlighted(), [9], 'the second occurrence has its own highlight');
+    assert.deepEqual(await highlighted(), [9], 'prose separates consecutive links to the same work');
+    await links.nth(10).hover();
+    assert.deepEqual(await highlighted(), [10], 'the second occurrence has its own highlight');
     await page.mouse.move(20, 20); await expect(peek).toBeHidden();
     await expect.poll(highlighted).toEqual([]);
     // The active marking tool must never handle the Alt-click first.
@@ -223,7 +252,24 @@ Beta & 96.1 & 18 \\\hline
     await page.locator('.pdf-container').dispatchEvent('scroll');
     await expect(peek.locator('canvas')).toBeVisible();
     await expect(links.nth(0)).toBeFocused();
+    await page.keyboard.press('Tab'); await expect(context).toBeFocused();
+    await page.keyboard.press('Shift+Tab'); await expect(links.nth(0)).toBeFocused();
+    await page.keyboard.press('Tab'); await page.keyboard.press('Enter');
+    await expect(context).toHaveAttribute('aria-expanded', 'true');
+    await expect.poll(() => content.evaluate(el => el.scrollTop)).toBeGreaterThan(0);
+    await page.keyboard.press('Tab'); await expect(peek.getByRole('button', { name: 'Close' })).toBeFocused();
+    await page.keyboard.press('Tab'); await expect(content).toBeFocused();
+    const beforeSpace = await position(), beforeScroll = await content.evaluate(el => el.scrollTop);
+    await page.keyboard.press('Space');
+    await expect.poll(() => content.evaluate(el => el.scrollTop)).toBeGreaterThan(beforeScroll);
+    assert.deepEqual(await position(), beforeSpace);
+    await page.keyboard.press('Shift+Tab'); await page.keyboard.press('Enter');
+    await expect(peek).toBeHidden();
+    await expect(links.nth(0)).toBeFocused();
+    await page.keyboard.press('Tab'); await links.nth(0).focus();
+    await expect(context).toBeVisible(); await page.keyboard.press('Tab');
     await page.keyboard.press('Escape'); await expect(peek).toBeHidden();
+    await expect(links.nth(0)).toBeFocused();
     await links.nth(0).press('Enter'); await expect(pageNumber).toHaveValue('2');
     await pageNumber.fill('1'); await pageNumber.press('Enter');
     await links.nth(3).click(); await expect(pageNumber).toHaveValue('5');
@@ -247,9 +293,17 @@ Beta & 96.1 & 18 \\\hline
       const rect = await peek.boundingBox(), viewport = page.viewportSize();
       assert.ok(rect.x >= 0 && rect.y >= 0 && rect.x + rect.width <= viewport.width && rect.y + rect.height <= viewport.height);
       await page.screenshot({ path: `test-results/pdf-peek-${options.theme || (options.fallback ? 'fallback' : 'mobile')}.png` });
+      const context = peek.getByRole('button', { name: /Context/ });
+      await context.click();
+      await expect.poll(() => peek.locator('canvas').evaluate(el => el.clientHeight)).toBeGreaterThan(rect.height);
+      await peek.evaluate(el => Promise.all(el.getAnimations({ subtree: true }).map(animation => animation.finished)));
+      const expanded = await peek.boundingBox();
+      assert.ok(expanded.x >= 0 && expanded.y >= 0 && expanded.x + expanded.width <= viewport.width && expanded.y + expanded.height <= viewport.height);
+      await page.screenshot({ path: `test-results/pdf-peek-expanded-${options.theme || (options.fallback ? 'fallback' : 'mobile')}.png` });
       await page.keyboard.press('Escape'); await expect(peek).toBeHidden();
       await links.nth(3).click({ modifiers: ['Alt'] });
       await expect(peek.locator('canvas')).toHaveAttribute('aria-label', /Ada Reader/);
+      await expect(context).toHaveAttribute('aria-expanded', 'false');
       await expect(peek.locator('canvas')).not.toHaveAttribute('aria-label', /Earlier|Later/);
       await peek.screenshot({ path: 'test-results/pdf-peek-citation-' + (options.theme || (options.fallback ? 'fallback' : 'mobile')) + '.png' });
       await page.keyboard.press('Escape'); await expect(peek).toBeHidden();
@@ -337,7 +391,7 @@ Beta & 96.1 & 18 \\\hline
       assert.ok(beforeResize.x + beforeResize.width <= 820 - 7 && beforeResize.y >= 7);
       await expect(canvas).toBeVisible();
       await page.screenshot({ path: `test-results/pdf-peek-aligned-${fallback ? 'fallback' : 'popover'}.png` });
-      await expect.poll(() => canvas.evaluate(el => el.clientHeight)).toBe(beforeResize.height - 30);
+      await expect.poll(() => canvas.evaluate(el => el.clientHeight)).toBe(beforeResize.height - 36);
       const shortCanvas = await canvas.elementHandle();
       await box.evaluate(el => { el.scrollTop -= 4; });
       await expect.poll(async () => (await peek.boundingBox())?.y).toBeCloseTo(beforeResize.y + 4, 0);

@@ -1154,7 +1154,7 @@ export const PdfView = forwardRef<PdfHandle, {
     const keyDown = (event: KeyboardEvent) => {
       if (event.defaultPrevented || event.isComposing || event.keyCode === 229 || event.metaKey || event.ctrlKey || event.altKey || latest.current.readOnly || latest.current.suspended || !container.current?.clientHeight) return;
       const focus = document.activeElement;
-      if (typing(event.target) || (focus && focus !== document.body && !root.current?.contains(focus)) || dialogOwnsKeys(root.current)) return;
+      if (typing(event.target) || focus?.closest('.pdf-peek') || (focus && focus !== document.body && !root.current?.contains(focus)) || dialogOwnsKeys(root.current)) return;
       if (event.key === ' ') {
         if (focus?.closest('button,a,[role="button"]') || toolRef.current === 'hand' && !spaceRef.current.held) return;
         event.preventDefault();

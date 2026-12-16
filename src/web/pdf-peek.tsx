@@ -2,6 +2,7 @@ import { useEffect, useId, useLayoutEffect, useRef, useState, type RefObject } f
 import type { PDFDocumentProxy, PDFPageProxy, RenderTask } from 'pdfjs-dist';
 import { citationEnd, pdfPeekRegion, resolvePdfDestination } from './pdf-destination.ts';
 import { t } from './i18n.ts';
+import { Icon } from './icons.tsx';
 import './pdf-peek.css';
 
 type Target = {
@@ -26,9 +27,10 @@ function wrapsCitation(link: HTMLAnchorElement, a: DOMRect, b: DOMRect) {
   for (const span of layer.querySelectorAll('span')) {
     if (span.firstElementChild || !span.textContent?.trim()) continue;
     const rect = span.getBoundingClientRect(), middle = (rect.top + rect.bottom) / 2;
-    // Allow for small differences between glyph and annotation bounds.
-    if (middle > a.top && middle < a.bottom && rect.right > a.right + a.height / 4) return false;
-    if (middle > b.top && middle < b.bottom && rect.left < b.left - b.height / 4) return false;
+    // Look within a word space of the link, ignoring neighboring columns
+    // and small differences between glyph and annotation bounds.
+    if (middle > a.top && middle < a.bottom && rect.left <= a.right + a.height / 2 && rect.right > a.right + a.height / 4) return false;
+    if (middle > b.top && middle < b.bottom && rect.right >= b.left - b.height / 2 && rect.left < b.left - b.height / 4) return false;
   }
   return true;
 }
@@ -75,6 +77,7 @@ export function PdfPeek({ container, document: pdf, disabled }: {
     setTarget(null);
     const box = container.current;
     if (!box || disabled) return;
+    const popup = panel.current!;
     let active: HTMLAnchorElement | null = null, timer: ReturnType<typeof setTimeout> | undefined;
     let fragments: HTMLAnchorElement[] = [];
     let leaving: ReturnType<typeof setTimeout> | undefined, opened = false, displaced = false;
@@ -121,8 +124,9 @@ export function PdfPeek({ container, document: pdf, disabled }: {
     const within = (node: EventTarget | null) => node instanceof Node && (fragments.some(part => part.contains(node)) || panel.current?.contains(node));
     const depart = () => {
       clearTimeout(timer); clearTimeout(leaving);
+      if (popup.querySelector(':focus-visible')) return;
       // A small bridge lets the pointer enter the preview without flicker.
-      leaving = setTimeout(close, 100);
+      leaving = setTimeout(close, opened ? 280 : 100);
     };
     const out = (event: PointerEvent) => {
       if (!active || !within(event.target) || within(event.relatedTarget)) return;
@@ -153,9 +157,25 @@ export function PdfPeek({ container, document: pdf, disabled }: {
       } else close();
     };
     const key = (event: KeyboardEvent) => {
-      if (event.key === 'Escape' && active) { event.preventDefault(); event.stopPropagation(); close(); }
+      if (!active) return;
+      const inside = popup.contains(document.activeElement);
+      if (event.key === 'Escape') {
+        event.preventDefault(); event.stopPropagation();
+        if (inside) active.focus({ preventScroll: true });
+        close();
+      } else if (event.key === 'Tab' && opened) {
+        // The panel is outside the PDF.js tab order. Return to the source
+        // before a forward Tab so it continues to the next PDF link.
+        const controls = popup.querySelectorAll<HTMLElement>('button,[tabindex="0"]');
+        const button = controls[0], last = controls[controls.length - 1];
+        if (document.activeElement === active && !event.shiftKey && button) {
+          event.preventDefault(); button.focus({ preventScroll: true });
+        } else if (inside && document.activeElement === (event.shiftKey ? button : last)) {
+          if (event.shiftKey) event.preventDefault();
+          active.focus({ preventScroll: true });
+        }
+      }
     };
-    const popup = panel.current!;
     const abort = new AbortController(), signal = abort.signal;
     box.addEventListener('pointerover', over, { signal });
     box.addEventListener('pointerout', out, { signal });
@@ -246,9 +266,11 @@ export function PdfPeek({ container, document: pdf, disabled }: {
       if (measuredSize?.width !== width || measuredSize.height !== height || measuredSize.ratio !== ratio) {
         measuredSize = { width, height, ratio };
         element.style.width = `${width}px`;
-        element.style.maxHeight = `${height}px`;
         setSize(measuredSize);
       }
+      // Keep the controls at the edge nearest the link in both states.
+      element.toggleAttribute('data-above', below < height);
+      element.style.maxHeight = `${Math.floor(Math.min(520, below >= height ? below : above))}px`;
       element.style.left = `${x}px`;
       element.style.top = `${y}px`;
       element.style.transform = below >= height ? '' : 'translateY(-100%)';
@@ -304,8 +326,8 @@ export function PdfPeek({ container, document: pdf, disabled }: {
     };
   }, [shown, container, native, id]);
 
-  return <div ref={panel} id={id} className="pdf-peek" popover={native ? 'manual' : undefined} hidden={!shown} role="tooltip">
-    {shown && size && <PeekContent key={shown.href + ':' + shown.annotationId} target={shown} size={size}/>}
+  return <div ref={panel} className="pdf-peek" popover={native ? 'manual' : undefined} hidden={!shown} role="group" aria-label={t('Preview')}>
+    {shown && size && <PeekContent key={shown.href + ':' + shown.annotationId} target={shown} size={size} id={id}/>}
   </div>;
 }
 
@@ -317,7 +339,8 @@ type Preview = {
   content: Awaited<ReturnType<PDFPageProxy['getTextContent']>> | null;
 };
 
-function PeekContent({ target, size }: { target: Target; size: Size }) {
+function PeekContent({ target, size, id }: { target: Target; size: Size; id: string }) {
+  const [expanded, setExpanded] = useState(false);
   const [result, setResult] = useState<{ target: Target; preview: Preview | null }>();
   const label = useRef<HTMLDivElement>(null);
   useEffect(() => {
@@ -340,47 +363,94 @@ function PeekContent({ target, size }: { target: Target; size: Size }) {
   }, [target]);
   const preview = result?.target === target ? result.preview : undefined;
   return <>
-    <div ref={label} className="pdf-peek-label">{preview ? t('Page {page}', { page: preview.pageNumber }) : t('Preview')}</div>
-    {preview
-      ? <PeekExcerpt preview={preview} size={size} label={label}/>
-      : <div className="pdf-peek-message">{preview === null ? t('Preview unavailable') : t('Loading…')}</div>}
+    <div ref={label} className="pdf-peek-header">
+      {preview ? <>
+        <button type="button" className="pdf-peek-toggle" aria-expanded={expanded} aria-controls={id} onClick={() => setExpanded(value => !value)}>
+          <span className="pdf-peek-label">{t('Page {page}', { page: preview.pageNumber })}</span>
+          <span className="pdf-peek-action">{t('Context')}<Icon name="chevronDown" size={14}/></span>
+        </button>
+        <button type="button" className="pdf-peek-close" aria-label={t('Close')} onClick={event => {
+          if (event.detail === 0) target.link.focus({ preventScroll: true });
+          target.close();
+        }}><Icon name="close" size={15}/></button>
+      </> : <span className="pdf-peek-label">{t('Preview')}</span>}
+    </div>
+    <div id={id} className="pdf-peek-content" tabIndex={expanded ? 0 : undefined}>
+      {preview
+        ? <PeekExcerpt preview={preview} size={size} label={label} expanded={expanded}/>
+        : <div className="pdf-peek-message">{preview === null ? t('Preview unavailable') : t('Loading…')}</div>}
+    </div>
   </>;
 }
 
-function PeekExcerpt({ preview, size, label }: { preview: Preview; size: Size; label: RefObject<HTMLDivElement | null> }) {
+function PeekExcerpt({ preview, size, label, expanded }: {
+  preview: Preview; size: Size; label: RefObject<HTMLDivElement | null>; expanded: boolean;
+}) {
   const excerpt = useRef<HTMLDivElement>(null);
   const [status, setStatus] = useState<'loading' | 'ready' | 'error'>('loading');
   useEffect(() => {
-    let cancelled = false, render: RenderTask | undefined;
+    let cancelled = false, render: RenderTask | undefined, resize: Animation | undefined;
     void (async () => {
       const holder = excerpt.current!, element = holder.parentElement!;
       const { page, destination, content } = preview;
-      const { ratio } = size;
       // Keep the last crop visible during a resize. A fresh canvas also
       // isolates the replacement from a cancelled PDF.js render.
       const output = document.createElement('canvas');
-      const region = pdfPeekRegion(page, destination, element.clientWidth, size.height - 2 - label.current!.offsetHeight, content, preview.end);
-      output.width = Math.ceil(region.width * ratio); output.height = Math.ceil(region.height * ratio);
-      output.style.width = `${region.width}px`; output.style.height = `${region.height}px`;
-      render = page.render({ canvas: output, viewport: region.viewport, transform: [ratio, 0, 0, ratio, -region.left * ratio, -region.top * ratio] });
+      const region = pdfPeekRegion(page, destination, label.current!.clientWidth, size.height - 2 - label.current!.offsetHeight, content, preview.end);
+      // In context mode the crop defines the initial scroll position on the
+      // destination page. Bound the canvas allocation for oversized PDFs.
+      const { viewport } = region;
+      const { width, height, left, top } = expanded ? { width: viewport.width, height: viewport.height, left: 0, top: 0 } : region;
+      const ratio = Math.min(size.ratio, 16384 / Math.max(width, height), Math.sqrt(2 ** 24 / (width * height)));
+      output.width = Math.ceil(width * ratio); output.height = Math.ceil(height * ratio);
+      output.style.width = `${width}px`; output.style.height = `${height}px`;
+      render = page.render({ canvas: output, viewport, transform: [ratio, 0, 0, ratio, -left * ratio, -top * ratio] });
       await render.promise;
       if (cancelled) return;
       // Supply the excerpt to assistive technology without a live announcement
       // each time the pointer crosses a link.
       const text = content?.items.flatMap(item => {
         if (!('str' in item)) return [];
-        const [x, y] = region.viewport.convertToViewportPoint(item.transform[4], item.transform[5]);
-        return x + item.width * region.viewport.scale >= region.left && x <= region.left + region.width && y >= region.top && y <= region.top + region.height ? [item.str] : [];
+        const [x, y] = viewport.convertToViewportPoint(item.transform[4], item.transform[5]);
+        return x + item.width * viewport.scale >= left && x <= left + width && y >= top && y <= top + height ? [item.str] : [];
       }).join(' ');
       output.setAttribute('role', 'img');
       output.setAttribute('aria-label', text || t('Preview'));
+      const previous = holder.querySelector('canvas');
+      const wasExpanded = previous?.hasAttribute('data-context');
+      output.toggleAttribute('data-context', expanded);
+      const previousHeight = element.clientHeight;
+      const motion = previous && wasExpanded !== expanded && matchMedia('(prefers-reduced-motion: no-preference)').matches;
+      const timing = { duration: 160, easing: 'ease-out' };
+      const resizeTo = (next: number) => element.animate([{ height: `${previousHeight}px` }, { height: `${next}px` }], timing);
+      // Keep the full page in place during collapse so the shrinking area
+      // never shows a blank strip below the compact excerpt.
+      if (motion && !expanded) {
+        resize = resizeTo(height);
+        await resize.finished;
+        if (cancelled) return;
+      }
+      const scale = wasExpanded && previous ? height / previous.offsetHeight : 1;
+      const scrollLeft = element.scrollLeft, scrollTop = element.scrollTop;
       holder.replaceChildren(output);
+      element.style.height = `${height}px`;
+      const nextHeight = element.clientHeight;
+      if (expanded && wasExpanded) {
+        element.scrollTo(scrollLeft * scale, scrollTop * scale);
+      } else if (expanded) {
+        // Keep the type size and horizontal crop while revealing nearby lines.
+        element.scrollTo(region.left, region.top - (nextHeight - region.height) * 0.4);
+        if (motion) {
+          resize = resizeTo(nextHeight);
+          output.animate([{ transform: `translateY(${element.scrollTop - region.top}px)` }, { transform: 'none' }], timing);
+        }
+      }
       setStatus('ready');
     })().catch(() => {
       if (!cancelled && !excerpt.current?.firstChild) setStatus('error');
     });
-    return () => { cancelled = true; render?.cancel(); };
-  }, [preview, size, label]);
+    return () => { cancelled = true; render?.cancel(); resize?.cancel(); };
+  }, [preview, size, label, expanded]);
   return <>
     <div ref={excerpt}/>
     {status !== 'ready' && <div className="pdf-peek-message">{status === 'error' ? t('Preview unavailable') : t('Loading…')}</div>}
