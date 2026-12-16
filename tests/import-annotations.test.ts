@@ -1,13 +1,15 @@
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
 import fs from 'node:fs';
+import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
-import { PDFDocument, PDFHexString, PDFString } from 'pdf-lib';
+import { PDFDict, PDFDocument, PDFHexString, PDFName, PDFRef, PDFString } from 'pdf-lib';
 import { PdfDocument } from '../engine/src/render/pdf.ts';
+import { notesInstructions } from '../src/notes.ts';
 import { AGENT_IDS, type PdfAnnotationImportResult, type SystemRequirements } from '../src/shared.ts';
-import { annotatePdf } from '../src/server/annotated-pdf.ts';
+import { annotatePdf, decodePdfText } from '../src/server/annotated-pdf.ts';
 import { buildApp, gitQueue } from '../src/server/app.ts';
 import type { Codex } from '../src/server/codex.ts';
 import { Diagnostics } from '../src/server/diagnostics.ts';
@@ -56,6 +58,7 @@ async function fixture() {
     store,
     manuscripts,
     local,
+    listener,
     as,
     dist,
     async close() {
@@ -113,7 +116,7 @@ test('imports standard PDF annotations, extracts quotes, deduplicates on re-impo
       const form = multipartPdf(bytes);
       return f.local.inject({
         method: 'POST',
-        url: `/api/projects/paper/manuscript/import-annotations${query}`,
+        url: `/api/projects/paper/manuscript/annotations/import${query}`,
         headers: { ...f.as, 'content-type': form.contentType },
         payload: form.payload,
       });
@@ -125,6 +128,7 @@ test('imports standard PDF annotations, extracts quotes, deduplicates on re-impo
     const body1 = first.json() as PdfAnnotationImportResult;
     assert.equal(body1.totalFound, 3);
     assert.equal(body1.imported.length, 3);
+    assert.equal(body1.updated.length, 0);
     assert.equal(body1.skippedDuplicates, 0);
     assert.equal(body1.skippedOutOfRange, 0);
 
@@ -149,6 +153,7 @@ test('imports standard PDF annotations, extracts quotes, deduplicates on re-impo
     assert.equal(second.statusCode, 200);
     const body2 = second.json() as PdfAnnotationImportResult;
     assert.equal(body2.imported.length, 0);
+    assert.equal(body2.updated.length, 0);
     assert.equal(body2.skippedDuplicates, 3);
 
     // Export current notes via GET /annotated.pdf, then add 1 new external note to it and re-import.
@@ -169,6 +174,7 @@ test('imports standard PDF annotations, extracts quotes, deduplicates on re-impo
     const body3 = reimport.json() as PdfAnnotationImportResult;
     assert.equal(body3.totalFound, 4);
     assert.equal(body3.imported.length, 1);
+    assert.equal(body3.updated.length, 0);
     assert.equal(body3.skippedDuplicates, 3);
     assert.equal(body3.imported[0].comment, 'External reviewer comment 新增批注');
     assert.equal(body3.imported[0].author?.name, 'Reviewer 1');
@@ -208,7 +214,7 @@ test('skips out-of-range pages and rejects non-PDF, corrupt PDF, Markdown docume
       const form = multipartPdf(bytes);
       return f.local.inject({
         method: 'POST',
-        url: `/api/projects/paper/manuscript/import-annotations${query}`,
+        url: `/api/projects/paper/manuscript/annotations/import${query}`,
         headers: { ...f.as, 'content-type': form.contentType },
         payload: form.payload,
       });
@@ -219,6 +225,7 @@ test('skips out-of-range pages and rejects non-PDF, corrupt PDF, Markdown docume
     const rangeBody = rangeRes.json() as PdfAnnotationImportResult;
     assert.equal(rangeBody.totalFound, 3);
     assert.equal(rangeBody.imported.length, 1);
+    assert.equal(rangeBody.updated.length, 0);
     assert.equal(rangeBody.skippedOutOfRange, 2);
     assert.equal(rangeBody.imported[0].comment, 'In range');
 
@@ -240,6 +247,344 @@ test('skips out-of-range pages and rejects non-PDF, corrupt PDF, Markdown docume
     // Stale preview key -> 404
     const stale = await post(multiAnnotated, '?key=stale');
     assert.equal(stale.statusCode, 404);
+  } finally {
+    await f.close();
+  }
+});
+
+test('updates round-tripped Papilot notes with external /IRT replies/edits and separates StrikeOut replies cleanly', async () => {
+  const f = await fixture();
+  try {
+    f.manuscripts.pdf = (_id, key) => {
+      if (key !== 'current') throw Object.assign(new Error('Stale'), { statusCode: 404 });
+      return samplePdfPath;
+    };
+
+    const doc = new PdfDocument(samplePdfBytes);
+    const page3 = doc.page(3);
+    const [hit] = page3.search('Three commitments');
+    assert.ok(hit);
+    const normRect: [number, number, number, number] = [hit[0] / page3.width, hit[1] / page3.height, hit[2] / page3.width, hit[3] / page3.height];
+    doc.close();
+
+    // Seed an existing highlight note and an existing strikeout note in Papilot.
+    const hlNote = f.store.saveAnnotation({
+      id: 'hl-orig',
+      projectId: 'paper',
+      key: 'current',
+      page: 3,
+      rect: normRect,
+      rects: [normRect],
+      comment: 'Clarify this sentence.',
+      quote: 'Three commitments',
+      source: null,
+      createdAt: 1,
+    });
+    const strikeNote = f.store.saveAnnotation({
+      id: 'del-orig',
+      projectId: 'paper',
+      key: 'current',
+      page: 3,
+      rect: normRect,
+      rects: [normRect],
+      kind: 'delete',
+      comment: '',
+      quote: 'Three commitments',
+      source: null,
+      createdAt: 2,
+    });
+
+    // Export annotated PDF from Papilot.
+    const exportedRes = await f.local.inject({ url: '/api/projects/paper/manuscript/annotated.pdf?key=current', headers: f.as });
+    assert.equal(exportedRes.statusCode, 200);
+    const pdf = await PDFDocument.load(exportedRes.rawPayload);
+    const p3 = pdf.getPage(3);
+    const annots = p3.node.Annots()!;
+    let hlRef: PDFRef | undefined;
+    let strikeRef: PDFRef | undefined;
+    for (let i = 0; i < annots.size(); i++) {
+      const ref = annots.get(i);
+      if (!(ref instanceof PDFRef)) continue;
+      const dict = pdf.context.lookup(ref, PDFDict);
+      const nm = decodePdfText(dict.get(PDFName.of('NM')), pdf.context);
+      if (nm === `papilot:${hlNote.id}`) hlRef = ref;
+      if (nm === `papilot:${strikeNote.id}`) strikeRef = ref;
+    }
+    assert.ok(hlRef && strikeRef);
+
+    // External viewer adds an /IRT reply to the highlight AND an /IRT reply to the strikeout.
+    p3.node.addAnnot(pdf.context.register(pdf.context.obj({
+      Type: 'Annot',
+      Subtype: 'Text',
+      Rect: [50, 500, 72, 522],
+      IRT: hlRef,
+      T: PDFString.of('Bob'),
+      Contents: PDFHexString.fromText('Good point — let us expand section 2.'),
+    })));
+    p3.node.addAnnot(pdf.context.register(pdf.context.obj({
+      Type: 'Annot',
+      Subtype: 'Text',
+      Rect: [50, 500, 72, 522],
+      IRT: strikeRef,
+      T: PDFString.of('Sue'),
+      Contents: PDFHexString.fromText('Agreed!'),
+    })));
+
+    const upload = (bytes: Uint8Array) => {
+      const form = multipartPdf(bytes);
+      return f.local.inject({
+        method: 'POST',
+        url: '/api/projects/paper/manuscript/annotations/import?key=current',
+        headers: { ...f.as, 'content-type': form.contentType },
+        payload: form.payload,
+      });
+    };
+
+    const withReplies = await pdf.save();
+    const res1 = await upload(withReplies);
+    assert.equal(res1.statusCode, 200);
+    const body1 = res1.json() as PdfAnnotationImportResult;
+    // Highlight updated in place; strikeout unchanged (duplicate); strikeout reply imported as separate note!
+    assert.equal(body1.updated.length, 1);
+    assert.equal(body1.updated[0].id, hlNote.id);
+    assert.equal(body1.updated[0].comment, 'Clarify this sentence.\n\nBob: Good point — let us expand section 2.');
+    assert.equal(body1.imported.length, 1);
+    assert.equal(body1.imported[0].kind, undefined);
+    assert.equal(body1.imported[0].comment, 'Sue: Agreed!');
+    assert.equal(body1.skippedDuplicates, 1);
+
+    // Verify the strikeout note stayed pure delete (empty comment) and prompt never turns reply into replacement text.
+    const savedStrike = f.store.annotation('paper', strikeNote.id);
+    assert.equal(savedStrike.kind, 'delete');
+    assert.equal(savedStrike.comment, '');
+    const prompt = notesInstructions([savedStrike, body1.imported[0]]);
+    assert.ok(!prompt.includes('Replace the marked text with: Sue: Agreed!'));
+    assert.ok(prompt.includes('Note: Delete the marked text.'));
+    assert.ok(prompt.includes('Note: Sue: Agreed!'));
+
+    // Re-importing the exact same PDF must be 100% idempotent (zero updates, zero new imports).
+    const res2 = await upload(withReplies);
+    assert.equal(res2.statusCode, 200);
+    const body2 = res2.json() as PdfAnnotationImportResult;
+    assert.equal(body2.imported.length, 0);
+    assert.equal(body2.updated.length, 0);
+    assert.equal(body2.skippedDuplicates, 3);
+
+    // Adding a second reply in the external viewer updates the existing notes without duplicating earlier replies.
+    p3.node.addAnnot(pdf.context.register(pdf.context.obj({
+      Type: 'Annot',
+      Subtype: 'Text',
+      Rect: [50, 500, 72, 522],
+      IRT: hlRef,
+      T: PDFString.of('Carol'),
+      Contents: PDFHexString.fromText('Will do.'),
+    })));
+    p3.node.addAnnot(pdf.context.register(pdf.context.obj({
+      Type: 'Annot',
+      Subtype: 'Text',
+      Rect: [50, 500, 72, 522],
+      IRT: strikeRef,
+      T: PDFString.of('Dan'),
+      Contents: PDFHexString.fromText('Seconding.'),
+    })));
+    const res3 = await upload(await pdf.save());
+    assert.equal(res3.statusCode, 200);
+    const body3 = res3.json() as PdfAnnotationImportResult;
+    assert.equal(body3.imported.length, 0);
+    assert.equal(body3.updated.length, 2);
+    assert.equal(body3.skippedDuplicates, 1);
+    assert.equal(
+      f.store.annotation('paper', hlNote.id).comment,
+      'Clarify this sentence.\n\nBob: Good point — let us expand section 2.\n\nCarol: Will do.',
+    );
+    assert.equal(
+      f.store.annotation('paper', body1.imported[0].id).comment,
+      'Sue: Agreed!\n\nDan: Seconding.',
+    );
+  } finally {
+    await f.close();
+  }
+});
+
+test('preserves distinct external annotations (NM, author, color, Square vs Highlight) while staying idempotent', async () => {
+  const f = await fixture();
+  try {
+    const onePage = await PDFDocument.create();
+    onePage.addPage([500, 1000]);
+    const pdfPath = path.join(f.dist, 'distinct.pdf');
+    const baseBytes = await onePage.save();
+    fs.writeFileSync(pdfPath, baseBytes);
+    f.manuscripts.pdf = () => pdfPath;
+
+    const doc = await PDFDocument.load(baseBytes);
+    const ctx = doc.context;
+    const page = doc.getPage(0);
+    const rect = [50, 800, 250, 820];
+    const quads = [50, 820, 250, 820, 50, 800, 250, 800];
+
+    // 1 & 2: Identical coords, author, color, subtype, comment — but distinct /NM values!
+    page.node.addAnnot(ctx.register(ctx.obj({
+      Type: 'Annot', Subtype: 'Highlight', Rect: rect, QuadPoints: quads,
+      C: [1, 0.95, 0.2], T: PDFString.of('Alice'), NM: PDFString.of('ext-1'), Contents: PDFString.of('Same note'),
+    })));
+    page.node.addAnnot(ctx.register(ctx.obj({
+      Type: 'Annot', Subtype: 'Highlight', Rect: rect, QuadPoints: quads,
+      C: [1, 0.95, 0.2], T: PDFString.of('Alice'), NM: PDFString.of('ext-2'), Contents: PDFString.of('Same note'),
+    })));
+
+    // 3, 4, 5: No /NM, identical coords & comment — differing in author, color group, and subtype (Square vs Highlight).
+    page.node.addAnnot(ctx.register(ctx.obj({
+      Type: 'Annot', Subtype: 'Highlight', Rect: rect, QuadPoints: quads,
+      C: [1, 0.95, 0.2], T: PDFString.of('Alice'), Contents: PDFString.of('Check this'),
+    })));
+    page.node.addAnnot(ctx.register(ctx.obj({
+      Type: 'Annot', Subtype: 'Highlight', Rect: rect, QuadPoints: quads,
+      C: [0.1, 0.8, 0.3], T: PDFString.of('Bob'), Contents: PDFString.of('Check this'),
+    })));
+    page.node.addAnnot(ctx.register(ctx.obj({
+      Type: 'Annot', Subtype: 'Square', Rect: rect,
+      C: [1, 0.95, 0.2], T: PDFString.of('Alice'), Contents: PDFString.of('Check this'),
+    })));
+
+    const payloadBytes = await doc.save();
+    const upload = () => {
+      const form = multipartPdf(payloadBytes);
+      return f.local.inject({
+        method: 'POST',
+        url: '/api/projects/paper/manuscript/annotations/import?key=current',
+        headers: { ...f.as, 'content-type': form.contentType },
+        payload: form.payload,
+      });
+    };
+
+    const first = await upload();
+    assert.equal(first.statusCode, 200);
+    const body1 = first.json() as PdfAnnotationImportResult;
+    assert.equal(body1.totalFound, 5);
+    assert.equal(body1.imported.length, 5, 'all 5 distinct external annotations preserved');
+    assert.equal(body1.skippedDuplicates, 0);
+
+    const second = await upload();
+    assert.equal(second.statusCode, 200);
+    const body2 = second.json() as PdfAnnotationImportResult;
+    assert.equal(body2.imported.length, 0);
+    assert.equal(body2.updated.length, 0);
+    assert.equal(body2.skippedDuplicates, 5, 're-import is 100% idempotent');
+  } finally {
+    await f.close();
+  }
+});
+
+test('point annotations extract nearby-line quote with ‸ caret rather than a single character', async () => {
+  const f = await fixture();
+  try {
+    f.manuscripts.pdf = () => samplePdfPath;
+    const doc = new PdfDocument(samplePdfBytes);
+    const page3 = doc.page(3);
+    const [hit] = page3.search('Three commitments');
+    assert.ok(hit);
+    const cx = ((hit[0] + hit[2]) / 2) / page3.width;
+    const cy = ((hit[1] + hit[3]) / 2) / page3.height;
+    doc.close();
+
+    const pointPdf = await annotatePdf(samplePdfBytes, [{
+      page: 3,
+      rect: [cx - 0.006, cy - 0.004, cx + 0.006, cy + 0.004],
+      kind: 'point',
+      comment: 'Expand this heading.',
+    }]);
+
+    const form = multipartPdf(pointPdf);
+    const res = await f.local.inject({
+      method: 'POST',
+      url: '/api/projects/paper/manuscript/annotations/import?key=current',
+      headers: { ...f.as, 'content-type': form.contentType },
+      payload: form.payload,
+    });
+    assert.equal(res.statusCode, 200);
+    const body = res.json() as PdfAnnotationImportResult;
+    assert.equal(body.imported.length, 1);
+    const quote = body.imported[0].quote;
+    assert.ok(quote.includes('‸'), `expected caret ‸ in point quote, got ${JSON.stringify(quote)}`);
+    assert.match(quote, /Three/i, `expected line containing Three, got ${JSON.stringify(quote)}`);
+    assert.match(quote, /commitments/i, `expected line containing commitments, got ${JSON.stringify(quote)}`);
+  } finally {
+    await f.close();
+  }
+});
+
+test('oversized raw application/pdf and application/octet-stream uploads return HTTP 413 cleanly over real HTTP', async () => {
+  const f = await fixture();
+  try {
+    const onePage = await PDFDocument.create();
+    onePage.addPage([400, 600]);
+    const pdfPath = path.join(f.dist, 'one.pdf');
+    fs.writeFileSync(pdfPath, await onePage.save());
+    f.manuscripts.pdf = () => pdfPath;
+
+    await f.local.listen({ host: '127.0.0.1', port: 0 });
+    const port = (f.local.server.address() as { port: number }).port;
+    f.listener.port = port;
+
+    const sendRaw = (contentType: string, totalBytes: number, chunked = false) =>
+      new Promise<{ statusCode: number; body: string }>((resolve, reject) => {
+        const headers: http.OutgoingHttpHeaders = {
+          host: `127.0.0.1:${port}`,
+          origin: `http://127.0.0.1:${port}`,
+          'x-papilot-token': f.as['x-papilot-token'],
+          'content-type': contentType,
+        };
+        if (!chunked) headers['content-length'] = totalBytes;
+        let settled = false;
+        let gotResponse = false;
+        const finish = (err: Error | null, result?: { statusCode: number; body: string }) => {
+          if (settled) return;
+          settled = true;
+          if (err) reject(err);
+          else resolve(result!);
+        };
+        const req = http.request({
+          hostname: '127.0.0.1',
+          port,
+          method: 'POST',
+          path: '/api/projects/paper/manuscript/annotations/import?key=current',
+          headers,
+        }, res => {
+          gotResponse = true;
+          const chunks: Buffer[] = [];
+          res.on('data', chunk => chunks.push(Buffer.from(chunk)));
+          res.on('end', () => finish(null, { statusCode: res.statusCode || 0, body: Buffer.concat(chunks).toString('utf8') }));
+          res.on('error', err => finish(err));
+        });
+        req.on('error', err => finish(err));
+        // Stream 1 MiB chunks to exceed 50 MiB without huge memory spikes.
+        const chunk = Buffer.alloc(1024 * 1024, 0x20);
+        chunk.write('%PDF-1.7\n', 0, 'latin1');
+        let sent = 0;
+        const pump = () => {
+          while (sent < totalBytes && !settled && !gotResponse && !req.destroyed) {
+            const slice = sent === 0 ? chunk : chunk.subarray(0, Math.min(chunk.length, totalBytes - sent));
+            sent += slice.length;
+            if (!req.write(slice)) {
+              req.once('drain', pump);
+              return;
+            }
+          }
+          if (!settled && !gotResponse && !req.destroyed) req.end();
+        };
+        pump();
+      });
+
+    const oversized = 50 * 1024 * 1024 + 256 * 1024;
+    for (const contentType of ['application/pdf', 'application/octet-stream']) {
+      const res = await sendRaw(contentType, oversized, false);
+      assert.equal(res.statusCode, 413, `${contentType} with Content-Length must return HTTP 413`);
+      assert.equal(JSON.parse(res.body).error, 'This PDF file is too large to import.');
+
+      const chunkedRes = await sendRaw(contentType, oversized, true);
+      assert.equal(chunkedRes.statusCode, 413, `${contentType} chunked must return HTTP 413`);
+      assert.equal(JSON.parse(chunkedRes.body).error, 'This PDF file is too large to import.');
+    }
   } finally {
     await f.close();
   }

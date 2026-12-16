@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import test from 'node:test';
-import { degrees, PDFArray, PDFBool, PDFDict, PDFDocument, PDFHexString, PDFName, PDFNumber, PDFString } from 'pdf-lib';
+import { degrees, PDFArray, PDFBool, PDFDict, PDFDocument, PDFHexString, PDFName, PDFNumber, PDFStream, PDFString } from 'pdf-lib';
 import { PdfDocument } from '../engine/src/render/pdf.ts';
+import { notesInstructions } from '../src/notes.ts';
 import { annotatePdf, decodePdfText, extractPdfAnnotations, type ExportNote } from '../src/server/annotated-pdf.ts';
 
 const input = fs.readFileSync('examples/papilot-paper/preview/main.pdf');
@@ -121,6 +122,8 @@ test('standard PDF export keeps exact page dimensions, text, links and bookmarks
   assert.equal(sDict.lookup(PDFName.of('QuadPoints'), PDFArray).size(), 8);
   const sColor = sDict.lookup(PDFName.of('C'), PDFArray);
   assert.ok(sColor.lookup(0, PDFNumber).asNumber() > 0.8 && sColor.lookup(1, PDFNumber).asNumber() < 0.2, 'StrikeOut is red');
+  const sAp = sDict.lookup(PDFName.of('AP'), PDFDict);
+  assert.ok(sAp.lookup(PDFName.of('N')) instanceof PDFStream, 'StrikeOut writes an /AP /N Form XObject appearance stream');
 
   // Inspect page 0 annotations (/Square and /Text).
   const p0Annots = pageAnnots(afterPdf, 0);
@@ -417,4 +420,152 @@ test('extractPdfAnnotations imports external Preview/Acrobat/Zotero-style annota
 test('a PDF without notes is returned as it is', async () => {
   assert.equal(await annotatePdf(input, []), input);
   assert.equal(await annotatePdf(input, [{ page: 999, rect: [0, 0, 1, 1], comment: 'gone' }]), input);
+});
+
+test('exported StrikeOut /AP /N renders horizontal strokes in PDFium across 0/90/180/270 rotations and CropBox offsets', async t => {
+  const source = await PDFDocument.create();
+  const rotations = [0, 90, 180, 270];
+  for (const angle of rotations) {
+    const page = source.addPage([612, 792]);
+    page.setCropBox(30, 40, 520, 680);
+    page.setRotation(degrees(angle));
+  }
+  // Wide horizontal passage in displayed coordinates: width = 0.50 of page, height = 0.04 of page.
+  const strikeRect: Rect = [0.2, 0.4, 0.7, 0.44];
+  const exported = await annotatePdf(
+    await source.save(),
+    rotations.map((angle, page): ExportNote => ({
+      id: `strike-${angle}`,
+      page,
+      rect: strikeRect,
+      rects: [strikeRect],
+      comment: `Strike ${angle}`,
+      kind: 'delete',
+      strike: true,
+    })),
+  );
+
+  const rendered = new PdfDocument(exported);
+  t.after(() => rendered.close());
+
+  for (const [pageIndex, angle] of rotations.entries()) {
+    const page = rendered.page(pageIndex);
+    const raster = page.raster(page.bounds, 1, false, false, false, true);
+    let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity, count = 0;
+    for (let y = 0; y < raster.height; y++) {
+      for (let x = 0; x < raster.width; x++) {
+        const at = y * raster.stride + x * raster.channels;
+        const r = raster.pixels[at], g = raster.pixels[at + 1], b = raster.pixels[at + 2];
+        // StrikeOut color is #dc2626 (red channel dominant over green/blue).
+        if (r > 170 && g < 110 && b < 110) {
+          count++;
+          if (x < minX) minX = x;
+          if (x > maxX) maxX = x;
+          if (y < minY) minY = y;
+          if (y > maxY) maxY = y;
+        }
+      }
+    }
+    assert.ok(count > 50, `rotation ${angle}°: expected visible red strikeout pixels, got ${count}`);
+    const spanX = maxX - minX + 1;
+    const spanY = maxY - minY + 1;
+    assert.ok(
+      spanX > spanY * 10,
+      `rotation ${angle}°: strikeout must be horizontal (spanX=${spanX} vs spanY=${spanY})`,
+    );
+    const normX0 = minX / raster.width, normX1 = maxX / raster.width;
+    const normCy = ((minY + maxY) / 2) / raster.height;
+    assert.ok(Math.abs(normX0 - 0.2) < 0.03 && Math.abs(normX1 - 0.7) < 0.03, `rotation ${angle}° horizontal extent [${normX0.toFixed(3)}, ${normX1.toFixed(3)}]`);
+    assert.ok(Math.abs(normCy - 0.42) < 0.03, `rotation ${angle}° vertical center ${normCy.toFixed(3)}`);
+  }
+});
+
+test('StrikeOut /IRT replies are separated from delete replacement text so notesInstructions never treats replies as replacements', async () => {
+  const doc = await PDFDocument.create();
+  const ctx = doc.context;
+  const page = doc.addPage([500, 1000]);
+
+  // StrikeOut with empty body + /IRT reply from Sue
+  const strike1Ref = ctx.nextRef();
+  ctx.assign(strike1Ref, ctx.obj({
+    Type: 'Annot',
+    Subtype: 'StrikeOut',
+    NM: PDFHexString.fromText('papilot:del-1'),
+    Rect: [50, 800, 250, 820],
+    QuadPoints: [50, 820, 250, 820, 50, 800, 250, 800],
+    C: [0.86, 0.15, 0.15],
+    Contents: PDFString.of(''),
+  }));
+  const reply1Ref = ctx.register(ctx.obj({
+    Type: 'Annot',
+    Subtype: 'Text',
+    Rect: [50, 800, 74, 824],
+    IRT: strike1Ref,
+    T: PDFString.of('Sue'),
+    Contents: PDFString.of('Agreed!'),
+  }));
+
+  // StrikeOut with replacement body + /IRT reply from Bob
+  const strike2Ref = ctx.nextRef();
+  ctx.assign(strike2Ref, ctx.obj({
+    Type: 'Annot',
+    Subtype: 'StrikeOut',
+    NM: PDFString.of('ext-strike-2'),
+    Rect: [50, 700, 250, 720],
+    QuadPoints: [50, 720, 250, 720, 50, 700, 250, 700],
+    C: [0.86, 0.15, 0.15],
+    Contents: PDFString.of('concise phrasing'),
+  }));
+  const reply2Ref = ctx.register(ctx.obj({
+    Type: 'Annot',
+    Subtype: 'Text',
+    Rect: [50, 700, 74, 724],
+    IRT: strike2Ref,
+    T: PDFString.of('Bob'),
+    Contents: PDFString.of('Also double-check notation.'),
+  }));
+
+  for (const ref of [strike1Ref, reply1Ref, strike2Ref, reply2Ref]) page.node.addAnnot(ref);
+
+  const extracted = await extractPdfAnnotations(await doc.save());
+  assert.equal(extracted.length, 4);
+
+  const [del1, del1Replies, del2, del2Replies] = extracted;
+  assert.equal(del1.kind, 'delete');
+  assert.equal(del1.sourceId, 'del-1');
+  assert.equal(del1.comment, '');
+
+  assert.equal(del1Replies.kind, undefined);
+  assert.equal(del1Replies.externalId, 'papilot-replies:del-1');
+  assert.equal(del1Replies.comment, 'Sue: Agreed!');
+  assert.deepEqual(del1Replies.rects, del1.rects);
+
+  assert.equal(del2.kind, 'delete');
+  assert.equal(del2.externalId, 'ext-strike-2');
+  assert.equal(del2.comment, 'concise phrasing');
+
+  assert.equal(del2Replies.kind, undefined);
+  assert.equal(del2Replies.externalId, 'replies:ext-strike-2');
+  assert.equal(del2Replies.comment, 'Bob: Also double-check notation.');
+
+  // Verify the exact prompt produced by src/notes.ts.
+  const prompt = notesInstructions(extracted.map((item, i) => ({
+    id: `n-${i}`,
+    projectId: 'p',
+    key: 'k',
+    page: item.page,
+    rect: item.rect,
+    rects: item.rects,
+    ...(item.kind ? { kind: item.kind } : {}),
+    comment: item.comment,
+    quote: 'old wording',
+    source: null,
+    createdAt: i + 1,
+  })));
+  assert.ok(!prompt.includes('Replace the marked text with: Sue: Agreed!'), 'replies must never become replacement text');
+  assert.ok(!prompt.includes('Replace the marked text with: concise phrasing\n   \n   Bob:'), 'replies must never be appended to replacement text');
+  assert.ok(prompt.includes('Note: Delete the marked text.'));
+  assert.ok(prompt.includes('Note: Sue: Agreed!'));
+  assert.ok(prompt.includes('Note: Replace the marked text with: concise phrasing'));
+  assert.ok(prompt.includes('Note: Bob: Also double-check notation.'));
 });

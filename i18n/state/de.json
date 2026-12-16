@@ -3063,19 +3063,9 @@
     "textHash": "ec07e954b10a1eeaa545251abd2898a018745b600116ef5f13c0643927720458",
     "model": "manual"
   },
-  "Imported {n} note ({duplicates} already present)": {
-    "revision": "0f251aa44142c3707f0b55f58bd45a2db2641bf0e8048e3e4cebb83d6942455f",
-    "textHash": "f4897eac8c9de07a077b45d0e60d6d3322d8fef72a737c09e2ab6c7703f986ec",
-    "model": "manual"
-  },
   "Imported {n} notes": {
     "revision": "4241880776b069b6104ac22e4dd1759a8ebe8532a1999df2622ec515f144e437",
     "textHash": "10f14a258c611b94ecc85042da4876610343c4dad1ecdfb5eb59e34aba0c9c79",
-    "model": "manual"
-  },
-  "Imported {n} notes ({duplicates} already present)": {
-    "revision": "7b256d74f41a9cef9640ac51d7938cc3656b86b70345e57d5de31218c391f14f",
-    "textHash": "2c34459a7f6123a6ae8fbcde18427480a252d83c90dd10f075691bb9a791fc02",
     "model": "manual"
   },
   "Importing notes from PDF…": {
@@ -7487,6 +7477,16 @@
     "textHash": "4a6e5d24fd3d22ad4826043350cd7bb395e9154da6c70c771aff7bac02d08ad9",
     "model": "gemini-4-argon-medium"
   },
+  "Updated {n} note": {
+    "revision": "ad32c854e0cd5eb0b8667f57966a68cbe70a678a645abc94577a357aad1772ed",
+    "textHash": "873965bfe19799325e91b37b0ec1220b2aa02884c589c953a6415ca4b76c15cd",
+    "model": "manual"
+  },
+  "Updated {n} notes": {
+    "revision": "a63fe75ef5640602fbd886a133342122885f0b8233acfb17f2c5f74827d77df2",
+    "textHash": "151491e67d9c696a7c48868db394c683f30b176d52c57f4d1006f6207a4ae85d",
+    "model": "manual"
+  },
   "Updates": {
     "revision": "229dc957f70afd693b4b27031e2df10d18b79862c47abb79d70901d2f59f23e9",
     "textHash": "22e2bada8f1c65cd83f4ba976f0027c5dd7cb81d5d2199cd1b0130792841eef4",
@@ -8732,6 +8732,21 @@
     "textHash": "b513d8e777bb8f1ddddf268db5b54376bc4f0a76b4b211c845955e68e15a3b88",
     "model": "gemini-4-argon-medium"
   },
+  "{n} note already present": {
+    "revision": "278cef6776f6a16c0046f6c7ec9e6f40b7b9ec03822ebe84f8a1fe48427e850c",
+    "textHash": "7b03669396ac4179e5e36c9d882f37dd3891dab400a41bb68e73afe8e3293bc1",
+    "model": "manual"
+  },
+  "{n} note skipped (page out of range)": {
+    "revision": "ee8d08da41af9eb81127165ec76a06d5e2f0768a4fe4ebe917d3f0d84e6d0ec3",
+    "textHash": "3e3db8e69e864e75358e179c45ac833a058986ec74e012952dafa6c90022e147",
+    "model": "manual"
+  },
+  "{n} notes already present": {
+    "revision": "d34ed657ea560076732a4424c8152041dbb626093fe3d384f073865bc5bef847",
+    "textHash": "c46294d6508cc21964fc81dd8eefe0b74281e46096cda1b81eee9fa7127d90fe",
+    "model": "manual"
+  },
   "{n} notes on the PDF": {
     "revision": "4ce96b6eda7c662eaa2fd68450f62c16c61a890bfd95f072108e6d473f3f3e1f",
     "textHash": "157d2e8bb0c5e8ffb3e0f9fdf5d42ddf72a97e0dd133318df636242c9b064dee",
@@ -8741,6 +8756,11 @@
     "revision": "8990e407eee2e0486d2eb5a921336d75b6f1130afeb27b1698d7e789c32bde58",
     "textHash": "06ec7268a19c78c0fb146d078efbd887c9b6db8f98a87df587dfce19e5d9aab4",
     "model": "Gemini 4 Carbon (Medium)"
+  },
+  "{n} notes skipped (page out of range)": {
+    "revision": "92240848e2589618627f97867386157cc6ec3b00b0fb5c146933aae586d652cc",
+    "textHash": "26b0de5e037e4aa6632d51833c35d72a4a8b01a891dfb4dacaf4ea5bfffbbcc7",
+    "model": "manual"
   },
   "{n} page": {
     "revision": "d73b1e7dee0aa1a86208899ffeb64488a3e33b3d1842a374b3ab0d37fa2cddee",

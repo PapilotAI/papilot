@@ -1537,7 +1537,7 @@ export class Manuscripts extends EventEmitter {
     const { pdf, root, cwd, sourceDir } = this.compiled(projectId, key);
     return this.pdfReader.locate({ pdf, page, rect, rects, selected, root, cwd, sourceDir, working });
   }
-  async locate(projectId: string, key: string, page: number, rect: Rect, rects: Rect[] = [], selected = '', lines?: [number, number]): Promise<Located & { rect?: Rect }> {
+  async locate(projectId: string, key: string, page: number, rect: Rect, rects: Rect[] = [], selected = '', lines?: [number, number], options?: { point?: boolean }): Promise<Located & { rect?: Rect }> {
     const pdf = this.pdf(projectId, key), build = this.shownBuild(projectId, key);
     if (MARKDOWN_FILE.test(pdf)) {
       const quote = selected.replace(/\s+/g, ' ').trim();
@@ -1560,7 +1560,7 @@ export class Manuscripts extends EventEmitter {
         rect: markdownLineRect(initial, total),
       };
     }
-    const located = await this.pdfReader.locate({ pdf, page, rect, rects, selected, root: build?.root, cwd: build?.cwd, sourceDir: build?.sourceDir, working: this.roots.get(projectId) });
+    const located = await this.pdfReader.locate({ pdf, page, rect, rects, selected, ...(options?.point ? { point: true } : {}), root: build?.root, cwd: build?.cwd, sourceDir: build?.sourceDir, working: this.roots.get(projectId) });
     if (!located) throw Object.assign(new Error('That page is not part of the manuscript.'), { statusCode: 400 });
     return located;
   }

@@ -2628,21 +2628,25 @@ function App() {
     try {
       const form = new FormData();
       form.append('file', file);
-      const result = await api<PdfAnnotationImportResult>(`/projects/${project.id}/manuscript/import-annotations?key=${encodeURIComponent(pdfKey)}`, form);
+      const result = await api<PdfAnnotationImportResult>(`/projects/${project.id}/manuscript/annotations/import?key=${encodeURIComponent(pdfKey)}`, form);
       await loadManuscript(project.id);
       void refresh(true);
-      const count = result.imported.length;
-      if (count > 0 && result.skippedDuplicates > 0) {
-        setImportNotice(tn(count, 'Imported {n} note ({duplicates} already present)', 'Imported {n} notes ({duplicates} already present)', { duplicates: result.skippedDuplicates }));
-      } else if (count > 0) {
-        setImportNotice(tn(count, 'Imported {n} note', 'Imported {n} notes'));
-      } else if (result.skippedDuplicates > 0) {
-        setImportNotice(t('All annotations in this PDF are already present'));
-      } else if (result.skippedOutOfRange > 0) {
-        setImportNotice(t('No annotations matched the pages of this PDF'));
-      } else {
-        setImportNotice(t('No annotations found in this PDF'));
+      const importedCount = result.imported.length;
+      const updatedCount = result.updated.length;
+      const parts: string[] = [];
+      if (importedCount > 0) parts.push(tn(importedCount, 'Imported {n} note', 'Imported {n} notes'));
+      if (updatedCount > 0) parts.push(tn(updatedCount, 'Updated {n} note', 'Updated {n} notes'));
+      if (result.skippedDuplicates > 0) {
+        parts.push(parts.length > 0 || result.skippedOutOfRange > 0
+          ? tn(result.skippedDuplicates, '{n} note already present', '{n} notes already present')
+          : t('All annotations in this PDF are already present'));
       }
+      if (result.skippedOutOfRange > 0) {
+        parts.push(parts.length > 0
+          ? tn(result.skippedOutOfRange, '{n} note skipped (page out of range)', '{n} notes skipped (page out of range)')
+          : t('No annotations matched the pages of this PDF'));
+      }
+      setImportNotice(parts.length > 0 ? parts.join(' · ') : t('No annotations found in this PDF'));
     } catch (e) {
       reportError(e);
     } finally {

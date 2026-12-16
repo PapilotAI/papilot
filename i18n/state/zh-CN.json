@@ -920,19 +920,9 @@
     "textHash": "f74379b1c9b77c210edb0ba9667c77edcbab7815c916dde2d27334acba74e0e3",
     "model": "manual"
   },
-  "Imported {n} note ({duplicates} already present)": {
-    "revision": "b876a3f90dbb9c56a2847dcd1991355ac4f34b50f84f6d81c959e5c472c220e3",
-    "textHash": "e5ce25018ddbc6b9db2a106c7095b78f683427847a5a1491fa2c4dc23cfedcfa",
-    "model": "manual"
-  },
   "Imported {n} notes": {
     "revision": "16f1aa46f6e7b114d5f4e48b9b47b4e99284e54b68ed328561fa0205ae71538c",
     "textHash": "f74379b1c9b77c210edb0ba9667c77edcbab7815c916dde2d27334acba74e0e3",
-    "model": "manual"
-  },
-  "Imported {n} notes ({duplicates} already present)": {
-    "revision": "fdea13a4c7ea53c65fd83fefff27418186f9d1710669d9547148338d7d5a81d1",
-    "textHash": "e5ce25018ddbc6b9db2a106c7095b78f683427847a5a1491fa2c4dc23cfedcfa",
     "model": "manual"
   },
   "Importing notes from PDF…": {
@@ -2150,6 +2140,16 @@
     "textHash": "a81c7821233fbbb0f7bec69f6bd85e8fbb7c50af433e8f088b12dc826ed12d0d",
     "model": "curated"
   },
+  "Updated {n} note": {
+    "revision": "2c9eb470a24314f720f4ba82cd8ddf0bd9ee7f81ce96226dc3a96117d97ce2ef",
+    "textHash": "c75556e38a07bfd9f82f1b1d9fbcc2141c85e8682b1e30073ccac68fe8b29149",
+    "model": "manual"
+  },
+  "Updated {n} notes": {
+    "revision": "8ed37834c9b4e0263fbe7b81b1807b5910860331a409638bbc799085c0e8ccdf",
+    "textHash": "c75556e38a07bfd9f82f1b1d9fbcc2141c85e8682b1e30073ccac68fe8b29149",
+    "model": "manual"
+  },
   "Upload files": {
     "revision": "784fa769a3105121c8df64413fbcaa9075aa7a5af9a76ae89aafcaf3f0971f0f",
     "textHash": "bb5caa9c59767eb864f7427cfffd36e7356f88b8eee62c6040354551fcc559cb",
@@ -2474,6 +2474,26 @@
     "revision": "7a64a14031309ab9254b1c8c2fab2f1b692d75cb514103e3d463aa788389715b",
     "textHash": "7ad69fc2e398af5ea46e6cc5418db9d3d52952491fd3f2c2986931cc1276e177",
     "model": "gemini-4-argon-medium"
+  },
+  "{n} note already present": {
+    "revision": "f1dadc303ec8e029ccc99aa6a620295cb9f220732a09735ff519ed1e2790c43b",
+    "textHash": "a45eeec19194432ff85322698b9556a03857878cdd903bf573aafb4a0d7cac99",
+    "model": "manual"
+  },
+  "{n} note skipped (page out of range)": {
+    "revision": "5baba533bb91e4ea66fc1d6738a2a0e50003b0a8f93f963a02926ea82eebdfaf",
+    "textHash": "1f444b3ced0632bfb8f8833892513439e037b410294b87fadca375bcbb8a761f",
+    "model": "manual"
+  },
+  "{n} notes already present": {
+    "revision": "50ba7c2ce5a359039a8596fa5da43e73965baf625362918b0a74a855b33b96fb",
+    "textHash": "a45eeec19194432ff85322698b9556a03857878cdd903bf573aafb4a0d7cac99",
+    "model": "manual"
+  },
+  "{n} notes skipped (page out of range)": {
+    "revision": "107bb0223d5fda7feec0037dec82badfe35d991d8c4a12d01cff50769315ff64",
+    "textHash": "1f444b3ced0632bfb8f8833892513439e037b410294b87fadca375bcbb8a761f",
+    "model": "manual"
   },
   "{n} page": {
     "revision": "d5f7fbabf617d478a931571ac639694af2a15527ee298032689e0880e58d52da",

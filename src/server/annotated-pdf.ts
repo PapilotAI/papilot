@@ -45,6 +45,7 @@ export interface ExtractedAnnotation {
   stamp?: string;
   author?: string;
   sourceId?: string;
+  externalId?: string;
   subtype: string;
 }
 
@@ -147,6 +148,45 @@ function rectsToQuadPoints(rects: Rect[], w: number, h: number, toPdf: Matrix): 
   return { quadPoints, rect: [minX, minY, maxX, maxY] };
 }
 
+function buildStrikeOutAppearance(
+  sourceRects: Rect[],
+  w: number,
+  h: number,
+  toPdf: Matrix,
+  pdfRect: Rect,
+  color: Rgb,
+  ctx: PDFContext,
+): PDFRef | null {
+  const [rx0, ry0, rx1, ry1] = pdfRect;
+  const bw = round(rx1 - rx0, 3);
+  const bh = round(ry1 - ry0, 3);
+  if (bw <= 0 || bh <= 0) return null;
+
+  const ops: string[] = ['q', `${color[0]} ${color[1]} ${color[2]} RG`, '0 J'];
+  for (const raw of sourceRects) {
+    const [x0, y0, x1, y1] = sanitizeRect(raw);
+    const ym = (y0 + y1) / 2;
+    const start = apply(toPdf, x0 * w, ym * h);
+    const end = apply(toPdf, x1 * w, ym * h);
+    const lineHeight = (y1 - y0) * h;
+    const lineWidth = round(clamp(lineHeight * 0.08, 0.9, 2.2), 3);
+    const sx = round(start[0] - rx0, 3), sy = round(start[1] - ry0, 3);
+    const ex = round(end[0] - rx0, 3), ey = round(end[1] - ry0, 3);
+    ops.push(`${lineWidth} w ${sx} ${sy} m ${ex} ${ey} l S`);
+  }
+  ops.push('Q');
+
+  const stream = ctx.flateStream(ops.join('\n'), {
+    Type: 'XObject',
+    Subtype: 'Form',
+    FormType: 1,
+    BBox: [0, 0, bw, bh],
+    Matrix: [1, 0, 0, 1, 0, 0],
+    Resources: {},
+  });
+  return ctx.register(stream);
+}
+
 function popupRectFor(disp: Rect, w: number, h: number, toPdf: Matrix): Rect {
   const popW = Math.min(200, Math.max(80, w * 0.35));
   const popH = Math.min(120, Math.max(60, h * 0.2));
@@ -202,6 +242,7 @@ export async function annotatePdf(input: Uint8Array, notes: ExportNote[]): Promi
       let pdfRect: Rect;
       let quadPoints: number[] | undefined;
       let dispAnchor: Rect;
+      let strikeOutRects: Rect[] | undefined;
 
       if (isDelete) {
         subtype = 'StrikeOut';
@@ -209,6 +250,7 @@ export async function annotatePdf(input: Uint8Array, notes: ExportNote[]): Promi
         const quads = rectsToQuadPoints(sourceRects, w, h, toPdf);
         quadPoints = quads.quadPoints;
         pdfRect = quads.rect;
+        strikeOutRects = sourceRects;
         const first = sanitizeRect(sourceRects[0]);
         dispAnchor = [first[0] * w, first[1] * h, first[2] * w, first[3] * h];
       } else if (hasRects) {
@@ -251,6 +293,10 @@ export async function annotatePdf(input: Uint8Array, notes: ExportNote[]): Promi
       });
 
       if (quadPoints) annotDict.set(PDFName.of('QuadPoints'), ctx.obj(quadPoints));
+      if (subtype === 'StrikeOut' && strikeOutRects) {
+        const apRef = buildStrikeOutAppearance(strikeOutRects, w, h, toPdf, pdfRect, color, ctx);
+        if (apRef) annotDict.set(PDFName.of('AP'), ctx.obj({ N: apRef }));
+      }
       if (subtype === 'Square') annotDict.set(PDFName.of('BS'), ctx.obj({ W: 1.5 }));
       if (subtype === 'Text') {
         annotDict.set(PDFName.of('Name'), PDFName.of('Comment'));
@@ -622,14 +668,10 @@ export async function extractPdfAnnotations(input: Uint8Array): Promise<Extracte
 
       const replies = repliesByRoot.get(entry) || [];
       const replyLines = replies.map(reply => reply.author ? `${reply.author}: ${reply.text}` : reply.text);
-      const parts = [entry.comment, ...replyLines].filter(Boolean);
-      const comment = parts.join('\n\n');
-
-      // Skip empty sticky notes and empty FreeText boxes (nothing marked and no text).
-      if ((isText || isFreeText) && !comment) continue;
 
       const nm = decodePdfText(dict.get(PDFName.of('NM')), ctx).trim();
       const sourceId = nm.startsWith(PAPILOT_NM_PREFIX) ? nm.slice(PAPILOT_NM_PREFIX.length).trim() || undefined : undefined;
+      const externalId = !sourceId && nm ? nm : undefined;
       const subject = decodePdfText(dict.get(PDFName.of('Subj')), ctx).trim();
       const rawColor = readNumbers(dict.get(PDFName.of('C')), ctx);
 
@@ -643,6 +685,50 @@ export async function extractPdfAnnotations(input: Uint8Array): Promise<Extracte
         group = inferGroupFromColor(rawColor, subtype);
       }
 
+      if (isStrike) {
+        // Keep a /StrikeOut note's comment strictly to its own replacement body;
+        // Papilot treats `kind: 'delete'` comments literally as replacement text.
+        // Emit any /IRT discussion replies as a separate non-delete comment note
+        // at the same location with a deterministic identity so repeated imports
+        // stay idempotent and replies never become replacement instructions.
+        results.push({
+          page: pageIndex,
+          rect,
+          rects,
+          comment: entry.comment,
+          kind: 'delete',
+          ...(group ? { group } : {}),
+          ...(stamp ? { stamp } : {}),
+          ...(entry.author ? { author: entry.author } : {}),
+          ...(sourceId ? { sourceId } : {}),
+          ...(externalId ? { externalId } : {}),
+          subtype,
+        });
+        if (replyLines.length) {
+          const replyExternalId = sourceId
+            ? `papilot-replies:${sourceId}`
+            : externalId
+              ? `replies:${externalId}`
+              : undefined;
+          results.push({
+            page: pageIndex,
+            rect,
+            rects,
+            comment: replyLines.join('\n\n'),
+            ...(group ? { group } : {}),
+            ...(replyExternalId ? { externalId: replyExternalId } : {}),
+            subtype: 'StrikeOutReply',
+          });
+        }
+        continue;
+      }
+
+      const parts = [entry.comment, ...replyLines].filter(Boolean);
+      const comment = parts.join('\n\n');
+
+      // Skip empty sticky notes and empty FreeText boxes (nothing marked and no text).
+      if ((isText || isFreeText) && !comment) continue;
+
       results.push({
         page: pageIndex,
         rect,
@@ -653,6 +739,7 @@ export async function extractPdfAnnotations(input: Uint8Array): Promise<Extracte
         ...(stamp ? { stamp } : {}),
         ...(entry.author ? { author: entry.author } : {}),
         ...(sourceId ? { sourceId } : {}),
+        ...(externalId ? { externalId } : {}),
         subtype,
       });
     }

@@ -2338,41 +2338,62 @@ export async function buildApp(options: AppOptions) {
   });
   // Import standard ISO 32000 PDF annotations from an external or round-tripped PDF.
   const MAX_IMPORT_PDF_BYTES = 50 * 1024 * 1024;
+  const normalizeComment = (text: string) => text.replace(/\r\n?/g, '\n').trim();
   const sameRect = (a: [number, number, number, number], b: [number, number, number, number], tol = 0.005) =>
     Math.abs(a[0] - b[0]) <= tol && Math.abs(a[1] - b[1]) <= tol && Math.abs(a[2] - b[2]) <= tol && Math.abs(a[3] - b[3]) <= tol;
-  const sameImportedNote = (candidate: ExtractedAnnotation, existing: Annotation): boolean => {
-    if (candidate.sourceId && candidate.sourceId === existing.id) return true;
+  const sameExternalFallback = (candidate: ExtractedAnnotation, existing: Annotation): boolean => {
+    if (existing.pdfImport?.id) return false;
     if (candidate.page !== existing.page) return false;
     if ((candidate.kind ?? '') !== (existing.kind ?? '')) return false;
-    if (candidate.comment.trim() !== existing.comment.trim()) return false;
+    if ((candidate.group ?? '') !== (existing.group ?? '')) return false;
+    if ((candidate.author?.trim() ?? '') !== (existing.author?.name?.trim() ?? '')) return false;
+    if (Boolean(candidate.rects.length) !== Boolean(existing.rects?.length)) return false;
+    if (existing.pdfImport?.subtype && existing.pdfImport.subtype !== candidate.subtype) return false;
+    if (normalizeComment(candidate.comment) !== normalizeComment(existing.comment)) return false;
     if (candidate.kind === 'point') {
       const cxA = (candidate.rect[0] + candidate.rect[2]) / 2, cyA = (candidate.rect[1] + candidate.rect[3]) / 2;
       const cxB = (existing.rect[0] + existing.rect[2]) / 2, cyB = (existing.rect[1] + existing.rect[3]) / 2;
       return Math.abs(cxA - cxB) <= 0.015 && Math.abs(cyA - cyB) <= 0.015;
     }
-    const candRects = candidate.rects.length ? candidate.rects : [candidate.rect];
-    const existRects = existing.rects?.length ? existing.rects : [existing.rect];
-    if (candRects.length !== existRects.length) return false;
-    return candRects.every((rect, index) => sameRect(rect, existRects[index]));
+    if (candidate.rects.length) {
+      const existRects = existing.rects!;
+      return candidate.rects.length === existRects.length && candidate.rects.every((rect, index) => sameRect(rect, existRects[index]));
+    }
+    return sameRect(candidate.rect, existing.rect);
   };
+  const MAX_DRAIN_PDF_BYTES = MAX_IMPORT_PDF_BYTES * 4;
   const readBoundedStream = async (stream: NodeJS.ReadableStream, maxBytes: number): Promise<Buffer> => {
     const chunks: Buffer[] = [];
     let total = 0;
+    let exceeded = false;
     for await (const chunk of stream) {
       const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
       total += buf.length;
+      if (exceeded) {
+        if (total > MAX_DRAIN_PDF_BYTES) break;
+        continue;
+      }
       if (total > maxBytes) {
-        if ('destroy' in stream && typeof (stream as { destroy?: () => void }).destroy === 'function') (stream as { destroy: () => void }).destroy();
-        throw Object.assign(new Error('This PDF file is too large to import.'), { statusCode: 413 });
+        exceeded = true;
+        chunks.length = 0;
+        continue;
       }
       chunks.push(buf);
     }
+    if (exceeded) throw Object.assign(new Error('This PDF file is too large to import.'), { statusCode: 413 });
     return Buffer.concat(chunks, total);
   };
   app.register(async uploads => {
     await uploads.register(multipart, { limits: { fileSize: MAX_IMPORT_PDF_BYTES, files: 1, parts: 4, fields: 2 } });
     uploads.addContentTypeParser(['application/octet-stream', 'application/pdf'], (_request, payload, done) => done(null, payload));
-    uploads.post<{ Params: { id: string }; Querystring: { key?: string } }>('/api/projects/:id/manuscript/import-annotations', project(), async (request): Promise<PdfAnnotationImportResult> => {
+    uploads.setErrorHandler((error, _request, reply) => {
+      const err = error as Error & { code?: string; statusCode?: number; errorValues?: Record<string, string | number> };
+      if (err.code === 'FST_ERR_CTP_BODY_TOO_LARGE' || err.code === 'FST_REQ_FILE_TOO_LARGE') {
+        return reply.code(413).send({ error: 'This PDF file is too large to import.' });
+      }
+      return reply.code(err.statusCode || 400).send({ error: err.message, ...(err.errorValues && { errorValues: err.errorValues }) });
+    });
+    uploads.post<{ Params: { id: string }; Querystring: { key?: string } }>('/api/projects/:id/manuscript/annotations/import', project(), async (request): Promise<PdfAnnotationImportResult> => {
       const current = store.project(request.params.id);
       const queryKey = typeof request.query.key === 'string' && request.query.key.trim() ? request.query.key.trim() : '';
       if (queryKey) {
@@ -2421,6 +2442,7 @@ export async function buildApp(options: AppOptions) {
       const active = store.annotations(current.id).filter(note => !note.taskId && !isTaskReviewNote(note) && note.key === key);
       const document = manuscripts.documentOf(current.id, key);
       const imported: Annotation[] = [];
+      const updated: Annotation[] = [];
       let skippedDuplicates = 0;
       let skippedOutOfRange = 0;
       for (const item of extracted) {
@@ -2428,19 +2450,43 @@ export async function buildApp(options: AppOptions) {
           skippedOutOfRange++;
           continue;
         }
-        if (active.some(existing => sameImportedNote(item, existing))) {
+        let matchedIndex = -1;
+        if (item.sourceId) {
+          matchedIndex = active.findIndex(existing => existing.id === item.sourceId);
+          if (matchedIndex < 0) {
+            const foreignId = `papilot:${item.sourceId}`;
+            matchedIndex = active.findIndex(existing => existing.page === item.page && existing.pdfImport?.id === foreignId);
+          }
+        } else if (item.externalId) {
+          matchedIndex = active.findIndex(existing => existing.page === item.page && existing.pdfImport?.id === item.externalId);
+        }
+        if (matchedIndex >= 0) {
+          const existing = active[matchedIndex];
+          const nextComment = normalizeComment(item.comment);
+          const prevComment = normalizeComment(existing.comment);
+          if (nextComment === prevComment || (!nextComment && existing.kind !== 'delete' && Boolean(prevComment))) {
+            skippedDuplicates++;
+            continue;
+          }
+          const saved = store.saveAnnotation({ ...existing, comment: item.comment });
+          active[matchedIndex] = saved;
+          updated.push(saved);
+          continue;
+        }
+        if (!item.sourceId && !item.externalId && active.some(existing => sameExternalFallback(item, existing))) {
           skippedDuplicates++;
           continue;
         }
         let quote = '';
         let source: Annotation['source'] = null;
         try {
-          const located = await manuscripts.locate(current.id, key, item.page, item.rect, item.rects, '');
+          const located = await manuscripts.locate(current.id, key, item.page, item.rect, item.rects, '', undefined, { point: item.kind === 'point' });
           quote = located.quote || '';
           source = located.source ?? null;
         } catch {
           // Keep the imported annotation even if text/SyncTeX lookup fails on an edge-case page.
         }
+        const pdfImportId = item.externalId || (item.sourceId ? `papilot:${item.sourceId}` : undefined);
         const note = store.saveAnnotation({
           id: randomUUID(),
           projectId: current.id,
@@ -2453,6 +2499,7 @@ export async function buildApp(options: AppOptions) {
           ...(item.kind ? { kind: item.kind } : {}),
           ...(item.stamp ? { stamp: item.stamp } : {}),
           ...(item.author ? { author: { id: 'pdf-import', name: item.author } } : {}),
+          pdfImport: { ...(pdfImportId ? { id: pdfImportId } : {}), subtype: item.subtype },
           comment: item.comment,
           quote,
           source,
@@ -2468,7 +2515,7 @@ export async function buildApp(options: AppOptions) {
         active.push(note);
         imported.push(note);
       }
-      return { imported, skippedDuplicates, skippedOutOfRange, totalFound: extracted.length };
+      return { imported, updated, skippedDuplicates, skippedOutOfRange, totalFound: extracted.length };
     });
   });
   app.post<{ Params: { id: string } }>('/api/requests/:id', { config: { resource: { request: 'id' } } }, request => { workspace.answer(request.params.id, request.body as any); return { ok: true }; });
