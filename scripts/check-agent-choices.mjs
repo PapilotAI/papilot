@@ -195,7 +195,14 @@ try {
       await page.locator('.runtime-models-actions').getByRole('button', { name: 'Hide all' }).click();
       assert.deepEqual(changes.at(-1), { agent: 'opencode', hiddenModels: ['deepseek/v4-pro', 'deepseek/v4-flash'] });
       await expect(toggle('opencode')).toBeChecked();
+      // If a refresh shrinks the catalog to <= 6 models while a query is active, keep the search box visible to clear it.
+      const savedOpencodeModels = runtimes.opencode.models;
+      runtimes.opencode.models = savedOpencodeModels.slice(0, 4);
+      await page.evaluate(() => window.dispatchEvent(new Event('online')));
+      await expect(page.getByRole('searchbox', { name: 'Search models' })).toBeVisible();
       await page.getByRole('searchbox', { name: 'Search models' }).fill('');
+      runtimes.opencode.models = savedOpencodeModels;
+      await page.evaluate(() => window.dispatchEvent(new Event('online')));
       await expect(page.locator('.runtime-agent-detail')).toContainText('6 of 8');
       await page.screenshot({ path: `test-results/agent-choices-search-${width}.png`, animations: 'disabled' });
       // JSON-tuple wire IDs (DeepSeek Harness) display unwrapped slugs and group sources without exposing raw JSON.

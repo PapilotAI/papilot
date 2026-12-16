@@ -142,7 +142,7 @@ function lockBackgroundScroll(popup: HTMLElement | null) {
   const shouldAllowOverlayScroll = (target: EventTarget | null) =>
     isNode(target) &&
     target instanceof Element &&
-    Boolean(target.closest('[data-model-picker-content], [data-model-picker-effort], .task-permissions-menu'));
+    Boolean(target.closest('.agent-picker-columns, [data-model-picker-content], [data-model-picker-effort], .task-permissions-menu'));
   const preventWheel = (event: WheelEvent) => {
     if (!shouldAllowOverlayScroll(event.target)) event.preventDefault();
   };
@@ -415,16 +415,20 @@ export function AgentPicker({
   useEffect(() => {
     if (!open) return;
     const box = panel.current;
+    const view = viewOf(trigger.current);
     const dismiss = () => box?.hidePopover();
+    const openedTop = trigger.current?.getBoundingClientRect().top ?? 0;
     const scroll = (event: Event) => {
-      if (isNode(event.target) && event.target.contains(trigger.current) && !box?.contains(event.target)) dismiss();
+      if (view.matchMedia('(max-width: 680px)').matches) return;
+      if (!isNode(event.target) || !event.target.contains(trigger.current) || box?.contains(event.target)) return;
+      const top = trigger.current?.getBoundingClientRect().top ?? openedTop;
+      if (Math.abs(top - openedTop) > 1) dismiss();
     };
-    const observer = new (viewOf(trigger.current) as typeof window).ResizeObserver(() => {
+    const observer = new (view as typeof window).ResizeObserver(() => {
       if (box?.matches(':popover-open')) position();
     });
     if (box) observer.observe(box);
     const unlock = lockBackgroundScroll(box);
-    const view = viewOf(trigger.current);
     view.addEventListener('resize', dismiss);
     view.document.addEventListener('scroll', scroll, true);
     return () => {

@@ -1025,6 +1025,7 @@ button.collab-note-pill.is-linked:focus-visible{outline:2px solid var(--accent);
 .task-permissions-trigger:hover:not(:disabled),.task-permissions-trigger[aria-expanded=true]{background:color-mix(in srgb,var(--text) 9%,transparent);color:var(--text)}
 .task-permissions-trigger:focus-visible{outline:2px solid var(--accent);outline-offset:-1px}
 .task-permissions-trigger:disabled{opacity:.55;cursor:default}
+.task-permissions-trigger[data-unavailable=true]{color:var(--amber-text)}
 .task-permissions-trigger[data-mode=full]>svg:first-child,.task-permissions-trigger[data-mode=bypass]>svg:first-child,.task-permissions-trigger[data-mode=yolo]>svg:first-child,.task-permissions-trigger[data-mode=bypassPermissions]>svg:first-child{color:var(--text-2)}
 .task-permissions-label{white-space:nowrap}
 

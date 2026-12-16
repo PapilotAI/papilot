@@ -1891,9 +1891,8 @@
     "model": "gemini-4-argon-medium"
   },
   "Could not reconnect. Check the server connection and try again.": {
-    "revision": "640184dd52aa0e41b55ad4aa8cc2d0a97bd8255654b7983a1992897966a0f182",
-    "textHash": "b19d7bba5a7a3890f7b7176761ca761106f5df6fbdee714ea7491b3405373ecf",
-    "model": "gemini-4-argon-medium"
+    "revision": "96bb1876354abee28f0556ae1046507701f3e40c6151f59d6f26aa6031caf833",
+    "translation": "b19d7bba5a7a3890f7b7176761ca761106f5df6fbdee714ea7491b3405373ecf"
   },
   "Could not refresh the repository.": {
     "revision": "ea1c6a4b9fc46e5e2d65ff821044ed022aac822113ee446368717e25475a05c1",

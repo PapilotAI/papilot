@@ -48,6 +48,11 @@ await page.route('**/api/**', async route => {
     Object.assign(task, body, { model: body.model || null, effort: body.effort || null });
     return json(task);
   }
+  if (url.pathname.endsWith('/permissions')) {
+    const body = route.request().postDataJSON();
+    task.permissions = body.permissions;
+    return json(task);
+  }
   if (url.pathname.endsWith('/messages')) { messages.push(route.request().postDataJSON()); return json({ ok: true }); }
   if (url.pathname === '/api/quick-model') return route.fulfill({ json: { choice: null } });
   throw new Error(`Unexpected fixture request: ${url.pathname}`);
@@ -112,6 +117,29 @@ try {
   await expect(taskSpeed).toHaveCount(0);
   assert.equal(task.effort, null, 'incompatible Xhigh resets to model default');
   assert.equal(task.serviceTier, 'default');
+  // Selecting an unavailable saved permission mode on an existing task does not masquerade as another mode.
+  const prevStatus = task.status;
+  task.status = 'idle';
+  task.permissions = 'supervised';
+  runtime.permissionOptions = [
+    { value: 'workspace', label: 'Workspace access', detail: 'Write inside the task worktree' },
+    { value: 'full', label: 'Full access', detail: 'Approve all tools' },
+  ];
+  await page.evaluate(() => window.dispatchEvent(new Event('online')));
+  const taskPermTrigger = taskModelMenu.locator('[data-composer-permissions-trigger]');
+  await expect(taskPermTrigger).toContainText('Supervised');
+  await expect(taskPermTrigger).toHaveAttribute('data-unavailable', 'true');
+  await taskPermTrigger.click();
+  await expect(taskModelMenu.locator('.task-permissions-menu [role="menuitemradio"][aria-checked="true"]')).toHaveCount(0);
+  await taskModelMenu.locator('.task-permissions-menu [role="menuitemradio"][aria-label="Workspace access"]').click();
+  await expect.poll(() => task.permissions).toBe('workspace');
+  await taskSettings.click();
+  await expect(taskPermTrigger).toContainText('Workspace access');
+  await expect(taskPermTrigger).not.toHaveAttribute('data-unavailable', 'true');
+  delete runtime.permissionOptions;
+  delete task.permissions;
+  task.status = prevStatus;
+  await page.evaluate(() => window.dispatchEvent(new Event('online')));
   await taskModelMenu.getByRole('combobox').press('Escape');
   await page.reload();
   await expect(taskSettings).toContainText('Fast model');
@@ -299,15 +327,25 @@ try {
   }
   await expect(modelName).toHaveText('Deep model');
   await submit('deep-model');
-  // A failed config read leaves the default unknown; don't label either model.
-  await composer.evaluate(() => { localStorage.removeItem('papilot:model:codex'); });
+  // A failed config read leaves the default unknown; picking the model labeled Default restored dynamic default tracking.
   defaults.runtime.models[1].isDefault = false;
-  await composer.reload();
+  await composer.evaluate(() => window.dispatchEvent(new Event('online')));
   await expect(modelName).toHaveText('Default model');
   await composer.getByRole('textbox', { name: 'Describe the revision' }).fill('Revise the introduction.');
   {
     const unknown = await openComposerPicker();
     await expect(unknown.getByRole('option', { name: 'Default model · Codex', exact: true })).toHaveAttribute('aria-selected', 'true');
+    // Enter with zero search matches must not submit the enclosing composer, and IME Escape must not close the picker.
+    const createsBefore = creates.length;
+    const searchInput = unknown.getByRole('combobox');
+    await searchInput.fill('zzzz-no-such-model');
+    await searchInput.press('Enter');
+    assert.equal(creates.length, createsBefore, 'Enter with zero matches must not submit a task');
+    await searchInput.evaluate(el => {
+      el.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', keyCode: 229, bubbles: true, cancelable: true }));
+    });
+    await expect(unknown).toBeVisible();
+    await searchInput.fill('');
     await composer.keyboard.press('Escape');
   }
   await submit('');
@@ -447,6 +485,23 @@ try {
   await expect(effortOption(effortGroup, 'Xhigh')).toHaveAttribute('aria-checked', 'true');
   await expect(ultrafast).toHaveAttribute('aria-checked', 'true');
   await composer.screenshot({ path: 'test-results/model-preferences-mobile-dark.png', animations: 'disabled' });
+  // Short landscape viewport (568 x 320): model list stays visible and reachable instead of clipped below its container.
+  await composer.keyboard.press('Escape');
+  await expect(picker).toBeHidden();
+  await composer.setViewportSize({ width: 568, height: 320 });
+  await newSettings.click();
+  await expect(picker).toBeVisible();
+  const shortLayout = await picker.evaluate(el => {
+    const panelRect = el.getBoundingClientRect();
+    const listRect = el.querySelector('.model-list')?.getBoundingClientRect();
+    if (!listRect) return null;
+    const visibleTop = Math.max(panelRect.top, listRect.top);
+    const visibleBottom = Math.min(panelRect.bottom, listRect.bottom);
+    return { listTop: listRect.top, panelBottom: panelRect.bottom, visibleHeight: Math.max(0, visibleBottom - visibleTop) };
+  });
+  assert.ok(shortLayout && shortLayout.listTop < shortLayout.panelBottom && shortLayout.visibleHeight >= 40, `Expected visible model list on 568x320, got ${JSON.stringify(shortLayout)}`);
+  await expect(picker).toBeVisible();
+  await composer.screenshot({ path: 'test-results/model-preferences-short-landscape.png', animations: 'disabled' });
   assert.deepEqual(errors, []);
   await fresh.close();
   console.log('PASS: Configured defaults agree across composer, Settings and submitted models; explicit choices, reset and unknown defaults remain consistent');

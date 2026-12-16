@@ -1,7 +1,7 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import { defaultTaskPermissions, type RuntimeStatus, type Task, type TaskPermissions } from '../shared.ts';
 import { Icon } from './icons.tsx';
-import { t } from './i18n.ts';
+import { errorText, t } from './i18n.ts';
 import { savePermissionPreference } from './agent-preferences.ts';
 import { viewOf } from './owner-window.ts';
 
@@ -80,6 +80,18 @@ export function permissionIconName(value: TaskPermissions): string {
   return 'lock';
 }
 
+function fallbackPermissionLabel(value: TaskPermissions): string {
+  const labels: Record<string, string> = {
+    supervised: 'Supervised',
+    workspace: 'Workspace access',
+    paper: 'Paper access',
+    auto: 'Auto',
+    full: 'Full access',
+    plan: 'Plan',
+  };
+  return permissionText(labels[value] || value);
+}
+
 export function PermissionOptions({ runtime, value, disabled, hint, onChange }: { runtime?: RuntimeStatus; value: TaskPermissions; disabled?: boolean; hint?: string; onChange: (value: TaskPermissions) => void }) {
   const id = useId();
   const triggerRef = useRef<HTMLButtonElement>(null);
@@ -87,7 +99,9 @@ export function PermissionOptions({ runtime, value, disabled, hint, onChange }: 
   const [open, setOpen] = useState(false);
   const [previewMode, setPreviewMode] = useState<TaskPermissions | null>(null);
   const options = runtime?.permissionOptions || [];
-  const selected = options.find(option => option.value === value) || options[0];
+  const matched = options.find(option => option.value === value);
+  const unavailable = Boolean(value && !matched);
+  const selected = matched || (!value ? options[0] : undefined);
 
   function positionMenu() {
     const trigger = triggerRef.current, menu = menuRef.current;
@@ -112,13 +126,15 @@ export function PermissionOptions({ runtime, value, disabled, hint, onChange }: 
     if (disabled && open) menuRef.current?.hidePopover();
   }, [disabled, open]);
 
-  if (!options.length || !selected) return null;
+  if (!options.length) return null;
 
-  const selectedLabel = permissionText(selected.label);
-  const selectedDetail = permissionDetail(selected.detail);
-  const shown = options.find(option => option.value === (previewMode ?? selected.value)) || selected;
-  const shownLabel = permissionText(shown.label);
-  const shownDetail = permissionDetail(shown.detail);
+  const unavailableMessage = errorText('This agent does not support the selected permissions.');
+  const activeValue = selected?.value || value;
+  const selectedLabel = selected ? permissionText(selected.label) : fallbackPermissionLabel(value);
+  const selectedDetail = selected ? permissionDetail(selected.detail) : unavailableMessage;
+  const shown = previewMode ? options.find(option => option.value === previewMode) : selected;
+  const shownLabel = shown ? permissionText(shown.label) : selectedLabel;
+  const shownDetail = shown ? permissionDetail(shown.detail) : unavailableMessage;
 
   function openMenu() {
     if (disabled) return;
@@ -151,7 +167,8 @@ export function PermissionOptions({ runtime, value, disabled, hint, onChange }: 
       type="button"
       className="task-permissions-trigger"
       data-composer-permissions-trigger=""
-      data-mode={selected.value}
+      data-mode={activeValue}
+      data-unavailable={unavailable ? 'true' : undefined}
       disabled={disabled}
       aria-haspopup="menu"
       aria-expanded={open}
@@ -169,7 +186,7 @@ export function PermissionOptions({ runtime, value, disabled, hint, onChange }: 
         }
       }}
     >
-      <Icon name={permissionIconName(selected.value)} size={14}/>
+      <Icon name={permissionIconName(activeValue)} size={14}/>
       <span className="sr-only">{t('Permissions')}: </span>
       <span className="task-permissions-label">{selectedLabel}</span>
       <Icon name={open ? 'chevronDown' : 'chevronUp'} size={12}/>
@@ -227,7 +244,7 @@ export function PermissionOptions({ runtime, value, disabled, hint, onChange }: 
         <div className="task-permissions-heading">{t('Permissions')}</div>
         <div role="menu" aria-label={t('Permissions')} aria-orientation="horizontal" className="task-permissions-segmented">
           {options.map(option => {
-            const checked = selected.value === option.value;
+            const checked = Boolean(selected && selected.value === option.value);
             const optionLabel = permissionText(option.label);
             const detail = permissionDetail(option.detail);
             return <button
@@ -260,7 +277,7 @@ export function PermissionOptions({ runtime, value, disabled, hint, onChange }: 
           return detail ? <span key={option.value} id={`${id}-desc-${option.value}`} className="sr-only">{detail}</span> : null;
         })}
         <div className="task-permissions-preview" aria-hidden="true">
-          <span className={'task-permission-preview-title' + (shown.value === selected.value ? ' is-current' : '')}>{shownLabel}</span>
+          <span className={'task-permission-preview-title' + (shown && selected && shown.value === selected.value ? ' is-current' : '')}>{shownLabel}</span>
           <span className="task-permission-preview-detail">{shownDetail || '\u00A0'}</span>
         </div>
       </div>

@@ -3544,6 +3544,94 @@ test('Codex auto permissions override approvalsReviewer to auto_review and reset
   } finally { f.close(); }
 });
 
+test('Codex auto reviewer reset survives interrupted starts, reconnects, and cold resumes', async () => {
+  const f = fixture();
+  let restarted: Workspace | null = null;
+  try {
+    const sandbox = { type: 'workspaceWrite', writableRoots: ['/configured-root'], networkAccess: true, excludeTmpdirEnvVar: true, excludeSlashTmp: true };
+    f.codex.ready = true;
+    f.codex.taskPermissionConfig = Codex.prototype.taskPermissionConfig.bind(f.codex);
+    (f.workspace as any).loaded.clear();
+    f.store.updateTask(f.task.id, { threadId: null, permissions: 'auto' });
+    // Case 1: thread/start succeeds with auto_review, then turn/start fails with an uncertain transport error.
+    f.codex.handler = async (method, params) => {
+      if (method === 'config/read') return { config: { approvals_reviewer: null } };
+      if (method === 'thread/start' && params.ephemeral) return { thread: { id: 'probe' }, sandbox, approvalPolicy: 'on-request' };
+      if (method === 'thread/unsubscribe') return {};
+      if (method === 'thread/start') return { thread: { id: 'thread-interrupted' } };
+      if (method === 'turn/start') throw new Error('socket closed mid-turn');
+      return {};
+    };
+    await f.workspace.enqueue(f.task.id, 'Start auto turn.', 'codex-auto-interrupted', false);
+    await tick(); await tick();
+    assert.equal(f.store.task(f.task.id).threadId, 'thread-interrupted');
+    assert.equal(f.store.task(f.task.id).status, 'uncertain');
+
+    // Case 2: Cold resume in a fresh Workspace instance after restart, now switched to workspace.
+    f.store.updateTask(f.task.id, { status: 'idle', error: null, permissions: 'workspace' });
+    const coldCodex = new FakeCodex();
+    coldCodex.ready = true;
+    coldCodex.taskPermissionConfig = Codex.prototype.taskPermissionConfig.bind(coldCodex);
+    coldCodex.handler = async (method, params) => {
+      if (method === 'config/read') return { config: { approvals_reviewer: null } };
+      if (method === 'thread/start' && params.ephemeral) return { thread: { id: 'probe' }, sandbox, approvalPolicy: 'on-request' };
+      if (method === 'thread/unsubscribe') return {};
+      if (method === 'thread/resume') return { thread: { id: params.threadId } };
+      return { turn: { id: 'turn-reset' } };
+    };
+    const fakeReview: ReviewClient = {
+      url: 'http://unused',
+      token: 'test',
+      get: async <T>(route: string) => (route.includes('/feedback') ? feedback : route.includes('/jobs/') ? { status: 'done' } : summary) as T,
+      post: async <T>(route: string) => (route.endsWith('/publish') ? { job: 'job' } : summary) as T,
+    };
+    restarted = new Workspace(f.store, coldCodex as unknown as Codex, async () => fakeReview);
+    restarted.runtime.authenticated = true;
+    await restarted.enqueue(f.task.id, 'Resume with workspace.', 'codex-cold-resume', false);
+    await tick(); await tick();
+    const resumeCall = coldCodex.calls.find(c => c.method === 'thread/resume')!;
+    const turnCall = coldCodex.calls.find(c => c.method === 'turn/start')!;
+    assert.equal(resumeCall.params.approvalsReviewer, 'user', 'cold resume must reset approvalsReviewer on thread/resume');
+    assert.equal(turnCall.params.approvalsReviewer, 'user', 'cold resume must reset approvalsReviewer on turn/start');
+
+    // Case 3: An untracked thread whose thread/resume reports approvalsReviewer: 'auto_review' still resets on turn/start.
+    await (restarted as any).notification({ method: 'turn/completed', params: { threadId: 'thread-interrupted', turn: { id: 'turn-reset', status: 'completed' } } }, 'codex');
+    await tick();
+    (restarted as any).loaded.clear();
+    f.store.updateTask(f.task.id, { threadId: 'thread-legacy-auto', permissions: 'workspace' });
+    coldCodex.calls.length = 0;
+    coldCodex.handler = async (method, params) => {
+      if (method === 'config/read') return { config: { approvals_reviewer: null } };
+      if (method === 'thread/start' && params.ephemeral) return { thread: { id: 'probe' }, sandbox, approvalPolicy: 'on-request' };
+      if (method === 'thread/unsubscribe') return {};
+      if (method === 'thread/resume') return { thread: { id: params.threadId }, approvalsReviewer: 'auto_review' };
+      return { turn: { id: 'turn-legacy-reset' } };
+    };
+    await restarted.enqueue(f.task.id, 'Resume legacy auto thread.', 'codex-legacy-resume', false);
+    await tick(); await tick();
+    assert.equal(coldCodex.calls.find(c => c.method === 'turn/start')?.params.approvalsReviewer, 'user');
+  } finally { restarted?.close(); f.close(); }
+});
+
+test('restricted hosts preserve favorites belonging to non-allowed agents when updating favorites', () => {
+  const f = fixture();
+  let restricted: Workspace | null = null;
+  try {
+    f.workspace.setFavoriteModels([
+      { agent: 'claude', model: 'opus' },
+      { agent: 'codex', model: 'fast-model' },
+    ]);
+    restricted = new Workspace(f.store, f.codex as unknown as Codex, async () => ({ url: 'http://unused', token: 'test', get: async () => summary as any, post: async () => summary as any }), {}, ['codex']);
+    assert.deepEqual(restricted.favoriteModels, [{ agent: 'codex', model: 'fast-model' }]);
+    restricted.setFavoriteModels([{ agent: 'codex', model: 'deep-model' }]);
+    assert.deepEqual(restricted.favoriteModels, [{ agent: 'codex', model: 'deep-model' }]);
+    assert.deepEqual(f.workspace.favoriteModels, [
+      { agent: 'codex', model: 'deep-model' },
+      { agent: 'claude', model: 'opus' },
+    ]);
+  } finally { restricted?.close(); f.close(); }
+});
+
 test('saved supervised permissions reject turns when unavailable instead of escalating to full access', async () => {
   const f = fixture();
   try {
