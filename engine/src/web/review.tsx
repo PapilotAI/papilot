@@ -292,6 +292,7 @@ export function ReviewApp({
     editedPlace = useRef<{ file: string; line: number; offset: number; paper: boolean } | null>(null),
     epoch = useRef(0),
     scrollUntil = useRef(0),
+    scrollBounds = useRef<{ minX: number; maxX: number; minY: number; maxY: number } | null>(null),
     // How far into the current change the author had read, restored once
     // when the review reopens on it in the same view.
     returning = useRef<{ index: number; offset: number; paper: boolean } | null>(null),
@@ -682,6 +683,10 @@ export function ReviewApp({
     });
     if (scroll) {
       scrollUntil.current = Date.now() + 800;
+      if (paper.current) {
+        const x = paper.current.scrollLeft, y = paper.current.scrollTop;
+        scrollBounds.current = { minX: x, maxX: x, minY: y, maxY: y };
+      }
       requestAnimationFrame(() => {
         const article = paper.current?.querySelector<HTMLElement>(
           `[data-stop="${index}"]`,
@@ -713,13 +718,41 @@ export function ReviewApp({
     const rootBox = root.getBoundingClientRect(),
       artBox = article.getBoundingClientRect(),
       minVisibleX = Math.min(48, rootBox.width * 0.25);
-    let left = root.scrollLeft;
+    const startLeft = root.scrollLeft;
+    let left = startLeft;
     if (artBox.right <= rootBox.left + minVisibleX || artBox.left >= rootBox.right - minVisibleX || artBox.left < rootBox.left) {
       const paddingLeft = parseFloat(getComputedStyle(root).paddingLeft) || 0;
-      left = Math.max(0, root.scrollLeft + artBox.left - rootBox.left - paddingLeft);
+      left = Math.max(0, startLeft + artBox.left - rootBox.left - paddingLeft);
     }
-    root.scrollTo({ top: root.scrollTop - past(article) + offset, left, behavior });
+    const maxScrollLeft = Math.max(0, root.scrollWidth - root.clientWidth),
+      maxScrollTop = Math.max(0, root.scrollHeight - root.clientHeight),
+      startTop = root.scrollTop,
+      clampedLeft = Math.min(left, maxScrollLeft),
+      clampedTop = Math.max(0, Math.min(startTop - past(article) + offset, maxScrollTop));
+    scrollBounds.current = {
+      minX: Math.min(startLeft, clampedLeft),
+      maxX: Math.max(startLeft, clampedLeft),
+      minY: Math.min(startTop, clampedTop),
+      maxY: Math.max(startTop, clampedTop),
+    };
+    root.scrollTo({ top: clampedTop, left: clampedLeft, behavior });
   }
+  useEffect(() => {
+    const root = paper.current;
+    if (!root) return;
+    const cancelProgrammaticScroll = () => {
+      scrollUntil.current = 0;
+      scrollBounds.current = null;
+    };
+    root.addEventListener("wheel", cancelProgrammaticScroll, { passive: true });
+    root.addEventListener("touchstart", cancelProgrammaticScroll, { passive: true });
+    root.addEventListener("pointerdown", cancelProgrammaticScroll, { passive: true });
+    return () => {
+      root.removeEventListener("wheel", cancelProgrammaticScroll);
+      root.removeEventListener("touchstart", cancelProgrammaticScroll);
+      root.removeEventListener("pointerdown", cancelProgrammaticScroll);
+    };
+  }, [detail]);
   // The place within the current change is kept as the author reads on.
   function remember(index: number) {
     const article = paper.current?.querySelector<HTMLElement>(`[data-stop="${index}"]`);
@@ -1720,8 +1753,21 @@ export function ReviewApp({
         current >= 0
           ? paper.current?.querySelector<HTMLElement>(`[data-stop="${current}"]`) ?? null
           : null;
-      const rootBox = paper.current?.getBoundingClientRect();
+      const rootEl = paper.current;
+      const rootBox = rootEl?.getBoundingClientRect();
       const currentBox = currentEl?.getBoundingClientRect();
+      if (
+        rootEl &&
+        Date.now() < scrollUntil.current &&
+        scrollBounds.current &&
+        (rootEl.scrollLeft < scrollBounds.current.minX - 2 ||
+          rootEl.scrollLeft > scrollBounds.current.maxX + 2 ||
+          rootEl.scrollTop < scrollBounds.current.minY - 2 ||
+          rootEl.scrollTop > scrollBounds.current.maxY + 2)
+      ) {
+        scrollUntil.current = 0;
+        scrollBounds.current = null;
+      }
       const currentOffscreen = Boolean(
         !compare &&
           Date.now() >= scrollUntil.current &&
@@ -1788,13 +1834,22 @@ export function ReviewApp({
     return () => window.removeEventListener("keydown", listener);
   }, [state, queued, detail, current, busy, composer, draft, help, confirm, history, shortcuts, noteFocus, noteGroups, selectedUnit, optionPreview, compare, hostSource, onOpenSource, latest, hiddenStopSet]);
   function onScroll() {
-    if (
-      !paper.current ||
-      composer ||
-      Date.now() < scrollUntil.current ||
-      window.getSelection()?.toString()
-    )
-      return;
+    if (!paper.current || composer || window.getSelection()?.toString()) return;
+    if (Date.now() < scrollUntil.current) {
+      const bounds = scrollBounds.current;
+      if (
+        bounds &&
+        (paper.current.scrollLeft < bounds.minX - 2 ||
+          paper.current.scrollLeft > bounds.maxX + 2 ||
+          paper.current.scrollTop < bounds.minY - 2 ||
+          paper.current.scrollTop > bounds.maxY + 2)
+      ) {
+        scrollUntil.current = 0;
+        scrollBounds.current = null;
+      } else {
+        return;
+      }
+    }
     const box = paper.current.getBoundingClientRect(),
       regions = [...paper.current.querySelectorAll<HTMLElement>("[data-stop]")]
         .filter((article) => !article.closest("[hidden]") && navigation.includes(Number(article.dataset.stop)))

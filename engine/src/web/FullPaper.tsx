@@ -280,46 +280,42 @@ export function FullPaper({
   const cropped = Boolean(crop && (crop[0] > 0 || crop[2] < 1));
   const visLeft = loaded && cropped && crop ? crop[0] * loaded.width : 0;
   const visRight = loaded && cropped && crop ? crop[2] * loaded.width : (loaded?.width ?? 0);
-  // Pass visibleX to paperPlan whenever cropping either narrows a column below
-  // hostable width OR renders a multi-spot change's primary strip unreadable
-  // while a continuation remains readable (e.g. intermediate crops like 0.35),
-  // keeping ordinary outer-margin crops free of plan churn.
-  const hiddenColumnCrop = useMemo<readonly [number, number] | undefined>(() => {
+  // Compute a discrete hosting signature for visibleX so paperPlan only
+  // rebuilds when column hostability or multi-spot strip readability actually
+  // changes (avoiding plan churn when dragging crop handles slightly).
+  const cropPlan = useMemo<{ visibleX: readonly [number, number]; key: string } | undefined>(() => {
     if (!loaded || !cropped) return undefined;
-    const splits = new Set<number>([loaded.width / 2]);
-    for (const entry of pageColumns ?? []) splits.add(entry.split);
-    if (inferredColumns) for (const entry of inferredColumns.values()) splits.add(entry.split);
+    const splits = [...new Set<number>([
+      loaded.width / 2,
+      ...(pageColumns ?? []).map((entry) => entry.split),
+      ...(inferredColumns ? [...inferredColumns.values()].map((entry) => entry.split) : []),
+    ])].sort((a, b) => a - b);
+    let needsPlan = false;
+    const parts: string[] = [];
     for (const split of splits) {
-      const leftVis = Math.min(split, visRight) - Math.max(0, visLeft),
-        rightVis = Math.min(loaded.width, visRight) - Math.max(split, visLeft);
-      if (leftVis < minColumnHostWidth(split) || rightVis < minColumnHostWidth(loaded.width - split)) {
-        return [visLeft, visRight];
-      }
+      const leftOk = Math.min(split, visRight) - Math.max(0, visLeft) >= minColumnHostWidth(split),
+        rightOk = Math.min(loaded.width, visRight) - Math.max(split, visLeft) >= minColumnHostWidth(loaded.width - split);
+      if (!leftOk || !rightOk) needsPlan = true;
+      parts.push(`${leftOk ? 1 : 0}${rightOk ? 1 : 0}`);
     }
     for (const change of changes) {
       const after = change.block.after;
-      if (
-        after.length > 1 &&
-        !stripReadableInCrop(after[0], visLeft, visRight) &&
-        after.slice(1).some((s) => stripReadableInCrop(s, visLeft, visRight))
-      ) {
-        return [visLeft, visRight];
+      if (after.length > 1) {
+        const readable = after.map((s) => (stripReadableInCrop(s, visLeft, visRight) ? "1" : "0")).join("");
+        if (readable[0] === "0" && readable.includes("1")) needsPlan = true;
+        parts.push(`a${change.index}:${readable}`);
       }
       const before = !change.block.identical && !change.block.reflow ? change.block.before : [];
-      if (
-        !after.length &&
-        before.length > 1 &&
-        !stripReadableInCrop(before[0], visLeft, visRight) &&
-        before.slice(1).some((s) => stripReadableInCrop(s, visLeft, visRight))
-      ) {
-        return [visLeft, visRight];
+      if (!after.length && before.length > 1) {
+        const readable = before.map((s) => (stripReadableInCrop(s, visLeft, visRight) ? "1" : "0")).join("");
+        if (readable[0] === "0" && readable.includes("1")) needsPlan = true;
+        parts.push(`b${change.index}:${readable}`);
       }
     }
-    return undefined;
+    return needsPlan ? { visibleX: [visLeft, visRight], key: parts.join("|") } : undefined;
   }, [loaded, cropped, visLeft, visRight, pageColumns, inferredColumns, changes]);
-  const hiddenCropKey = hiddenColumnCrop
-    ? `${Math.round(hiddenColumnCrop[0] * 10)}:${Math.round(hiddenColumnCrop[1] * 10)}`
-    : "";
+  const hiddenColumnCrop = cropPlan?.visibleX;
+  const hiddenCropKey = cropPlan?.key ?? "";
   const paper = useMemo<Paper | null>(
     () =>
       loaded && {

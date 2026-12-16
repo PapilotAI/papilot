@@ -973,6 +973,14 @@ test("manual horizontal panning at high zoom switches selection to the visible c
     await page.goto("/?task=tighten-design");
     await expect(page.locator('.paper .change[data-stop="0"]')).toBeVisible();
     await page.evaluate(() => {
+      window.addEventListener("papilot:review:pdf-reader-state", (e) => {
+        (window as unknown as { lastReaderState: unknown }).lastReaderState = (e as CustomEvent).detail;
+      });
+      window.dispatchEvent(
+        new CustomEvent("papilot:review:pdf-reader-command", {
+          detail: { type: "state" },
+        }),
+      );
       window.dispatchEvent(
         new CustomEvent("papilot:review:pdf-reader-command", {
           detail: { type: "zoom", value: "3" },
@@ -981,26 +989,58 @@ test("manual horizontal panning at high zoom switches selection to the visible c
     });
     await page.locator('.paper .change[data-stop="0"]').click();
     await expect(page.locator('.paper .change[data-stop="0"]')).toHaveClass(/current/);
-    // Wait for programmatic scroll guard to expire, then manually pan horizontally
-    // onto the vertically-overlapping right-column edit.
-    await page.waitForTimeout(900);
+    // Immediately interrupt during the 800ms programmatic scroll window by
+    // panning horizontally onto the vertically-overlapping right-column edit.
     await page.locator("#paper").evaluate((root) => {
       const rightCard = root.querySelector<HTMLElement>('.paper .change[data-stop="1"]')!;
       const rBox = root.getBoundingClientRect(), cBox = rightCard.getBoundingClientRect();
       root.scrollLeft = root.scrollLeft + (cBox.left - rBox.left);
       root.scrollTop = root.scrollTop + (cBox.top - rBox.top) - 100;
     });
-    // onScroll must switch selection from the now-offscreen left card to the visible right card.
+    // onScroll must switch selection immediately from the now-offscreen left
+    // card to the visible right card even inside the 800ms window.
     await expect(page.locator('.paper .change[data-stop="1"]')).toHaveClass(/current/);
+
+    // High-zoom bookmark capture with right column exclusively visible must
+    // capture left >= 300, and jumping back from scrollLeft = 0 must scroll
+    // horizontally to reveal the right column.
+    const zoomedCapture = await page.evaluate(() => {
+      const st = (window as unknown as { lastReaderState?: { capture?: () => { page: number; left: number; top: number } | null } }).lastReaderState;
+      return st?.capture?.() ?? null;
+    });
+    expect(zoomedCapture).not.toBeNull();
+    expect(zoomedCapture!.left).toBeGreaterThanOrEqual(300);
+    await page.locator("#paper").evaluate((root) => {
+      root.scrollLeft = 0;
+    });
+    await page.evaluate((pos) => {
+      window.dispatchEvent(
+        new CustomEvent("papilot:review:pdf-reader-command", {
+          detail: { type: "jump", page: pos.page, left: pos.left, top: pos.top },
+        }),
+      );
+    }, zoomedCapture!);
+    await expect
+      .poll(() =>
+        page.evaluate(() => {
+          const root = document.getElementById("paper")!.getBoundingClientRect();
+          const rightCard = document.querySelector<HTMLElement>('.paper .change[data-stop="1"]')!.getBoundingClientRect();
+          return rightCard.right > root.left && rightCard.left < root.right;
+        }),
+      )
+      .toBe(true);
+
+    // Accept the visible right-column edit via keyboard.
     await page.locator("#paper").focus();
     await page.keyboard.press("a");
     await expect.poll(() => decisionPayloads.length).toBe(1);
     expect(decisionPayloads[0].changes).toEqual(["u-pan-right"]);
-    // After accepting u-pan-right, wait for auto-advance to u-pan-left, then pan
-    // horizontally away so u-pan-left is completely offscreen and verify A is blocked.
+    // Immediately interrupt auto-advance to u-pan-left (within < 200ms, inside
+    // the 800ms window) by panning horizontally away so u-pan-left is offscreen,
+    // and verify pressing A is blocked immediately.
     await expect(page.locator('.paper .change[data-stop="0"]')).toHaveClass(/current/);
-    await page.waitForTimeout(900);
     await page.locator("#paper").evaluate((root) => {
+      root.dispatchEvent(new WheelEvent("wheel", { deltaX: 600, bubbles: true }));
       root.scrollLeft = root.scrollWidth;
     });
     await expect

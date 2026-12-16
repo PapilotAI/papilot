@@ -74,11 +74,17 @@ export function fullPaperReader(container: HTMLElement, root: HTMLElement, pdf: 
     const element = pages()[state.page - 1];
     if (!element) return null;
     const height = Number(element.dataset.pdfHeight) || 0,
-      pageWidth = Number(element.dataset.pdfWidth) || 0;
+      pageWidth = Number(element.dataset.pdfWidth) || 0,
+      rootBox = root.getBoundingClientRect();
     let y = 0, x: number | null = null;
-    const visibleBands = [...element.querySelectorAll<HTMLElement>('[data-pdf-top]')].filter(
+    const verticallyVisible = [...element.querySelectorAll<HTMLElement>('[data-pdf-top]')].filter(
       item => !item.closest('[hidden]') && top(item) + item.offsetHeight > 0,
     );
+    const horizontallyVisible = verticallyVisible.filter(item => {
+      const b = item.getBoundingClientRect();
+      return b.right > rootBox.left && b.left < rootBox.right;
+    });
+    const visibleBands = horizontallyVisible.length ? horizontallyVisible : verticallyVisible;
     const first = visibleBands[0];
     let band = first;
     if (first && first.dataset.pdfLeft !== undefined && activeColumn && activeColumn.page === state.page - 1) {
@@ -150,13 +156,33 @@ export function fullPaperReader(container: HTMLElement, root: HTMLElement, pdf: 
     const start = Number(band.dataset.pdfTop), end = Number(band.dataset.pdfBottom);
     return Math.max(pageTop, root.scrollTop + top(band) + Math.max(0, Math.min(1, (fromTop - start) / Math.max(1, end - start))) * band.offsetHeight);
   }
+  function destinationLeft(element: HTMLElement, x: number | null): number | undefined {
+    if (x === null) return undefined;
+    const pageWidth = Number(element.dataset.pdfWidth) || 0;
+    if (!(pageWidth > 0)) return undefined;
+    const elemBox = element.getBoundingClientRect(), rootBox = root.getBoundingClientRect();
+    if (elemBox.width <= rootBox.width + 1) return undefined;
+    const bands = [...element.querySelectorAll<HTMLElement>('[data-pdf-top]')].filter(item => !item.closest('[hidden]'));
+    const colBand = bands.find(item => item.dataset.pdfLeft !== undefined && matchesX(item, x, pageWidth));
+    const targetBox = colBand ? colBand.getBoundingClientRect() : null;
+    const targetLeft = targetBox
+      ? targetBox.left
+      : elemBox.left + (x / pageWidth) * elemBox.width;
+    const targetRight = targetBox ? targetBox.right : targetLeft;
+    const minVisibleX = Math.min(48, rootBox.width * 0.25);
+    if (targetLeft >= rootBox.left && targetLeft < rootBox.right - minVisibleX) return undefined;
+    if (targetBox && targetLeft < rootBox.left && targetRight > rootBox.right) return undefined;
+    const paddingLeft = parseFloat(getComputedStyle(root).paddingLeft) || 0;
+    return Math.max(0, root.scrollLeft + targetLeft - rootBox.left - paddingLeft);
+  }
   const goTo = (page: number, y: number | null = null, x: number | null = null) => {
     const number = Math.max(1, Math.min(pdf.numPages, page)), element = pages()[number - 1];
     if (!element) return;
     activeColumn = x !== null ? { page: number - 1, x } : null;
     state = { ...state, page: number };
     if (state.zoom.value === 'page-fit') resize();
-    root.scrollTo({ top: destination(element, y, x), behavior: 'instant' });
+    const targetTop = destination(element, y, x), targetLeft = destinationLeft(element, x);
+    root.scrollTo({ top: targetTop, ...(targetLeft !== undefined ? { left: targetLeft } : {}), behavior: 'instant' });
     state = { ...state, page: number };
     root.focus({ preventScroll: true }); update();
   };
@@ -261,7 +287,9 @@ export function fullPaperReader(container: HTMLElement, root: HTMLElement, pdf: 
     const element = pages()[handed.page];
     if (element) {
       if (handed.x != null) activeColumn = { page: handed.page, x: handed.x };
+      const handedLeft = destinationLeft(element, handed.x ?? null);
       root.scrollTop = destination(element, Number(element.dataset.pdfHeight) - handed.y, handed.x ?? null);
+      if (handedLeft !== undefined) root.scrollLeft = handedLeft;
       // A line near the end of the page may leave the next page the most
       // visible here; then the page itself starts the view, so the controls
       // show the same page as before the switch.
