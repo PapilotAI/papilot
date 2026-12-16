@@ -3610,6 +3610,33 @@ test('Codex auto reviewer reset survives interrupted starts, reconnects, and col
     await restarted.enqueue(f.task.id, 'Resume legacy auto thread.', 'codex-legacy-resume', false);
     await tick(); await tick();
     assert.equal(coldCodex.calls.find(c => c.method === 'turn/start')?.params.approvalsReviewer, 'user');
+
+    // Case 4: Disconnecting mid-turn during Auto keeps the persisted marker so reconnecting under Workspace resets approvalsReviewer.
+    await (restarted as any).notification({ method: 'turn/completed', params: { threadId: 'thread-legacy-auto', turn: { id: 'turn-legacy-reset', status: 'completed' } } }, 'codex');
+    await tick();
+    f.store.updateTask(f.task.id, { threadId: 'thread-disconnect-auto', permissions: 'auto' });
+    (restarted as any).loaded.add('thread-disconnect-auto');
+    coldCodex.calls.length = 0;
+    coldCodex.handler = async (method, params) => {
+      if (method === 'config/read') return { config: { approvals_reviewer: null } };
+      if (method === 'thread/start' && params.ephemeral) return { thread: { id: 'probe' }, sandbox, approvalPolicy: 'on-request' };
+      if (method === 'thread/unsubscribe') return {};
+      if (method === 'thread/resume') return { thread: { id: params.threadId } };
+      return { turn: { id: 'turn-disc-auto' } };
+    };
+    await restarted.enqueue(f.task.id, 'Start auto before disconnect.', 'codex-disc-auto', false);
+    await tick(); await tick();
+    assert.equal(coldCodex.calls.find(c => c.method === 'turn/start')?.params.approvalsReviewer, 'auto_review');
+    (restarted as any).disconnected('codex', new Error('connection dropped'));
+    await tick();
+    coldCodex.ready = true;
+    restarted.runtimes.codex.connected = true;
+    f.store.updateTask(f.task.id, { status: 'idle', error: null, permissions: 'workspace' });
+    coldCodex.calls.length = 0;
+    await restarted.enqueue(f.task.id, 'Resume workspace after disconnect.', 'codex-disc-workspace', false);
+    await tick(); await tick();
+    assert.equal(coldCodex.calls.find(c => c.method === 'thread/resume')?.params.approvalsReviewer, 'user', 'reconnect after disconnect must reset approvalsReviewer on thread/resume');
+    assert.equal(coldCodex.calls.find(c => c.method === 'turn/start')?.params.approvalsReviewer, 'user', 'reconnect after disconnect must reset approvalsReviewer on turn/start');
   } finally { restarted?.close(); f.close(); }
 });
 
@@ -3623,12 +3650,11 @@ test('restricted hosts preserve favorites belonging to non-allowed agents when u
     ]);
     restricted = new Workspace(f.store, f.codex as unknown as Codex, async () => ({ url: 'http://unused', token: 'test', get: async () => summary as any, post: async () => summary as any }), {}, ['codex']);
     assert.deepEqual(restricted.favoriteModels, [{ agent: 'codex', model: 'fast-model' }]);
-    restricted.setFavoriteModels([{ agent: 'codex', model: 'deep-model' }]);
-    assert.deepEqual(restricted.favoriteModels, [{ agent: 'codex', model: 'deep-model' }]);
-    assert.deepEqual(f.workspace.favoriteModels, [
-      { agent: 'codex', model: 'deep-model' },
-      { agent: 'claude', model: 'opus' },
-    ]);
+    const fullCodexFavorites = Array.from({ length: 32 }, (_, idx) => ({ agent: 'codex' as const, model: `codex-model-${idx + 1}` }));
+    restricted.setFavoriteModels(fullCodexFavorites);
+    assert.equal(restricted.favoriteModels.length, 32);
+    assert.equal(f.workspace.favoriteModels.some(item => item.agent === 'claude' && item.model === 'opus'), true, 'filling 32 allowed favorites must not evict preserved non-allowed favorites');
+    assert.equal(f.workspace.favoriteModels.length, 33);
   } finally { restricted?.close(); f.close(); }
 });
 

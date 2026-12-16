@@ -488,7 +488,7 @@ export interface FavoriteModel {
   model: string;
 }
 export const MAX_FAVORITE_MODELS = 32;
-export function normalizeFavoriteModels(value: unknown): FavoriteModel[] {
+export function normalizeFavoriteModels(value: unknown, limit: number | null = MAX_FAVORITE_MODELS): FavoriteModel[] {
   if (!Array.isArray(value)) return [];
   const seen = new Set<string>();
   const out: FavoriteModel[] = [];
@@ -503,7 +503,7 @@ export function normalizeFavoriteModels(value: unknown): FavoriteModel[] {
     if (seen.has(key)) continue;
     seen.add(key);
     out.push({ agent: item.agent, ...(providerId && providerId !== item.agent ? { providerId } : {}), model: item.model });
-    if (out.length >= MAX_FAVORITE_MODELS) break;
+    if (limit !== null && out.length >= limit) break;
   }
   return out;
 }

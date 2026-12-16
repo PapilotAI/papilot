@@ -211,7 +211,7 @@ try {
       const dsFirst = models.locator('.runtime-model-toggle').nth(0);
       const dsSecond = models.locator('.runtime-model-toggle').nth(1);
       await expect(dsFirst.locator('.runtime-model-slug')).toHaveText('deepseek/deepseek-v4.1-flash-ultrafast');
-      await expect(dsFirst.locator('.runtime-model-meta')).toHaveText('OpenGateway · No reasoning');
+      await expect(dsFirst.locator('.runtime-model-meta')).toHaveText('OpenGateway');
       await expect(dsFirst).toHaveAttribute('title', 'deepseek/deepseek-v4.1-flash-ultrafast');
       await expect(dsSecond.locator('.runtime-model-slug')).toHaveCount(0);
       await expect(dsSecond.locator('.runtime-model-meta')).toHaveText('DeepSeek');

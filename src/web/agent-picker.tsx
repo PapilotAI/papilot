@@ -191,7 +191,7 @@ export function AgentPicker({
   serviceTier?: string;
   reconnecting: boolean;
   onReconnect: () => void;
-  onSelect: (agent: AgentId, model: string) => void;
+  onSelect: (agent: AgentId, model: string, options?: { shortcut?: boolean }) => void;
   onChange: (change: Partial<{ effort: string; serviceTier: string }>) => void;
   onAddProvider?: () => void;
   composerShortcut?: boolean;
@@ -512,9 +512,9 @@ export function AgentPicker({
     }
   }
 
-  function choose(choice: Choice, moveFocusToEffort = true) {
+  function choose(choice: Choice, moveFocusToEffort = true, shortcut = false) {
     if (disabled) return;
-    onSelect(choice.agent.value, choice.model);
+    onSelect(choice.agent.value, choice.model, shortcut ? { shortcut: true } : undefined);
     remember(choice.agent.value, choice.model);
     setActive(choice.key);
     if (moveFocusToEffort) {
@@ -548,7 +548,7 @@ export function AgentPicker({
       if (slot >= 0 && slot < openShortcutRef.current.visible.length) {
         event.preventDefault();
         event.stopPropagation();
-        openShortcutRef.current.choose(openShortcutRef.current.visible[slot]);
+        openShortcutRef.current.choose(openShortcutRef.current.visible[slot], true, true);
       }
     };
     view.addEventListener('keydown', onKeyDown, true);
@@ -574,7 +574,7 @@ const optionDomId = (prefix: string, key: string) =>
         const slot = detail.slot;
         if (typeof slot !== 'number' || slot < 0 || slot >= cur.favoriteChoices.length) return;
         event.preventDefault();
-        cur.choose(cur.favoriteChoices[slot], false);
+        cur.choose(cur.favoriteChoices[slot], false, true);
         return;
       }
       if (detail?.command === 'permissions') {

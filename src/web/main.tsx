@@ -1801,7 +1801,7 @@ function App() {
   const agentOptions = (disabled: boolean) => <AgentPicker composerShortcut refreshUsage={refreshUsage} disabled={disabled} noAgent={missingAgent} singleAgent={Boolean(state?.allowedAgents?.length === 1)} agent={agentChoice} model={agent.model} effort={agent.effort} serviceTier={agent.serviceTier}
     agents={offered.map(id => ({ value: id, label: agentLabel(id), runtime: runtimes[id] }))}
     permissionMode={newSkill?.output !== 'annotations' ? effectivePermissions : undefined}
-    permissions={newSkill?.output !== 'annotations' && <PermissionOptions runtime={runtimes[agentChoice]} value={effectivePermissions} disabled={disabled} onChange={value => savePermissionPreference(agentChoice, value)}/>}
+    permissions={newSkill?.output !== 'annotations' && <PermissionOptions runtime={runtimes[agentChoice]} value={effectivePermissions} disabled={disabled} onChange={value => { savePermissionPreference(agentChoice, value); setCreateError(''); }}/>}
     onAddProvider={isPlayground ? undefined : () => setSettings('agents')}
     reconnecting={pendingActions.has('/reconnect')} onReconnect={() => void action('/reconnect')} onSelect={chooseModel} onChange={remember}/>;
   async function openPreparedTask(preset?: string, annotations?: string[]) {
@@ -1826,6 +1826,11 @@ function App() {
     if (isPlayground) {
       if (!text && !skill && !files.length && !Object.keys(groupInstructions).length && attached.length) await openPreparedTask(undefined, attached.map(note => note.id));
       else requestPlaygroundDownload();
+      return;
+    }
+    const permissionOptions = runtimes[agentChoice]?.permissionOptions;
+    if (!reviewing && permissionOptions?.length && !permissionOptions.some(option => option.value === effectivePermissions)) {
+      setCreateError(errorText('This agent does not support the selected permissions.'));
       return;
     }
     const input = newTaskInput.current, submittedNotes = new Set(attached.map(note => note.id));

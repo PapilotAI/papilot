@@ -293,12 +293,14 @@ export class Workspace extends EventEmitter {
     }));
   }
   get favoriteModels(): FavoriteModel[] {
-    return normalizeFavoriteModels(this.store.preference<unknown>('favorite-models')).filter(item => this.isAgentAllowed(item.agent));
+    const all = normalizeFavoriteModels(this.store.preference<unknown>('favorite-models'), null);
+    if (!this.allowedAgents) return all;
+    return normalizeFavoriteModels(all.filter(item => this.isAgentAllowed(item.agent)));
   }
   setFavoriteModels(models: FavoriteModel[]) {
-    const preserved = normalizeFavoriteModels(this.store.preference<unknown>('favorite-models')).filter(item => !this.isAgentAllowed(item.agent));
+    const preserved = normalizeFavoriteModels(this.store.preference<unknown>('favorite-models'), null).filter(item => !this.isAgentAllowed(item.agent));
     const allowed = normalizeFavoriteModels(models).filter(item => this.isAgentAllowed(item.agent));
-    const merged = normalizeFavoriteModels([...allowed, ...preserved]);
+    const merged = normalizeFavoriteModels([...allowed, ...preserved], null);
     this.store.savePreference('favorite-models', merged.length ? merged : undefined);
     this.emit('change');
   }
@@ -715,7 +717,7 @@ export class Workspace extends EventEmitter {
       const task = this.store.task(taskId);
       if (this.runAgentOf(task) !== id) continue;
       this.stopWorkflow(taskId);
-      if (task.threadId) { this.loaded.delete(task.threadId); this.setCodexAutoThread(task.threadId, false); this.codexUsage.forgetThread(task.threadId); }
+      if (task.threadId) { this.loaded.delete(task.threadId); this.codexUsage.forgetThread(task.threadId); }
       this.earlyCompletions.delete(taskId); this.earlyRequests.delete(taskId); this.active.delete(taskId);
       const finishedAt = Date.now();
       this.store.saveRun({ ...run, status: 'interrupted', finishedAt });
@@ -981,7 +983,7 @@ export class Workspace extends EventEmitter {
         for (const task of tasks) {
           const worktree = worktrees.get(task.id)!;
           if (worktree !== pathIdentity(task.worktree)) {
-            if (task.threadId) { this.loaded.delete(task.threadId); this.setCodexAutoThread(task.threadId, false); this.codexUsage.forgetThread(task.threadId); }
+            if (task.threadId) { this.loaded.delete(task.threadId); this.codexUsage.forgetThread(task.threadId); }
             // A session in the old folder cannot continue; the next one is given its conversation.
             this.store.updateTask(task.id, { worktree, threadId: null, turnId: null, ...(task.threadId ? { handoff: true } : {}) });
           }
@@ -3561,7 +3563,7 @@ ${['antigravity', 'zcode'].includes(runAgent) ? 'Use file tools for manuscript e
       for (const [id, item] of this.liveItems) if (item.taskId === taskId) this.liveItems.delete(id);
       for (const [id, request] of this.requests) if (request.taskId === taskId) this.dropRequest(id);
       this.earlyCompletions.delete(taskId); this.earlyRequests.delete(taskId);
-      if (task.threadId) { this.loaded.delete(task.threadId); this.setCodexAutoThread(task.threadId, false); this.codexUsage.forgetThread(task.threadId); }
+      if (task.threadId) { this.loaded.delete(task.threadId); this.codexUsage.forgetThread(task.threadId); }
       // Notes the agent never received go back to the manuscript.
       if (unprepared) for (const { taskId: _, ...note } of this.store.annotations(task.projectId).filter(note => note.taskId === taskId)) this.store.saveAnnotation(note);
       this.reviewCopies.delete(taskId); this.announced.delete(taskId);

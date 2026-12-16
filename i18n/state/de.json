@@ -4072,11 +4072,6 @@
     "textHash": "fc4eb7d9ea1475bf1a89d611ec2af50c3b72dc12e6715d4c213aa7e2c15c1193",
     "model": "gemini-4-argon-medium"
   },
-  "No reasoning": {
-    "revision": "8e9a7a8e11fdcf873c4b19c27b5bf034c1335673f00971c8aabf9693505111a9",
-    "textHash": "b2c2c1e038fb4e9371046df872377f7630d3f84f59090ec2f2415a0d2335b6db",
-    "model": "manual"
-  },
   "No record in Crossref, DBLP or arXiv matches it.": {
     "revision": "29ce3b0b34a0a1356d8b13921af7823437b19d982a551a9d9425b79dbea00523",
     "textHash": "a87592cb24b631a81455fae4ee80caf823ca4ad0267280637b6827df2bfaaea6",

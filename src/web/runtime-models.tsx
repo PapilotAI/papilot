@@ -5,12 +5,10 @@ import { t, tn } from './i18n.ts';
 import { isFavoriteModel } from './agent-providers.ts';
 import { formatModelSlug, rankModelPickerSearch, resolveModelShortName } from './model-search.ts';
 
-const ALIAS_SLUGS = new Set(['default', 'auto']);
-
 // Faithful port of T3 ProviderModelsSection:
 // - Grouped vertical rows: Favorites (with ↑/↓ reorder), All, Hidden from picker
 // - Anti-jump heldPlacements: toggling a single row dims it in place until bulk toggle or remount
-// - Inline filter bar, bulk Show all / Hide all, capability tags (Fast mode, No reasoning)
+// - Inline filter bar, bulk Show all / Hide all, factual metadata tags (source, Fast mode)
 export function RuntimeModels({ agent, models, connected, hidden = [], favorites = [], onHide, onToggleFavorite, onMoveFavorite, onRefresh, refreshing = false }: {
   agent?: AgentId; models: AgentModel[]; connected: boolean; hidden?: string[]; favorites?: readonly FavoriteModel[];
   onHide?: (hidden: string[]) => void; onToggleFavorite?: (modelId: string) => void;
@@ -62,8 +60,6 @@ export function RuntimeModels({ agent, models, connected, hidden = [], favorites
   const hiddenCount = models.filter(model => isHidden(model.id)).length;
   const favoriteModels = ordered.filter(model => isStarred(model.id));
   const favoriteCount = favoriteModels.length;
-  // Reasoning is the norm, so only its absence is labeled, and only when other models have it.
-  const flagMissingReasoning = models.some(model => model.efforts.length > 0);
   const matching = matches.filter(model => reportedIds.has(model.id)).map(model => model.id);
   const toggle = (id: string) => {
     setHeldPlacements(current => (current.has(id) ? current : new Map(current).set(id, isHidden(id))));
@@ -114,7 +110,6 @@ export function RuntimeModels({ agent, models, connected, hidden = [], favorites
               const caps: string[] = [];
               if (model.source) caps.push(model.source);
               if (model.serviceTiers?.length) caps.push(t('Fast mode'));
-              if (flagMissingReasoning && reported && !ALIAS_SLUGS.has(model.id) && model.efforts.length === 0) caps.push(t('No reasoning'));
               const favIdx = starred ? favoriteModels.findIndex(item => item.id === model.id) : -1;
               const canMoveUp = Boolean(onMoveFavorite && !searching && starred && favIdx > 0);
               const canMoveDown = Boolean(onMoveFavorite && !searching && starred && favIdx >= 0 && favIdx < favoriteModels.length - 1);

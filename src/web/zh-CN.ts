@@ -372,7 +372,7 @@ export const zhCN: Record<string, string> = {
   'Add {model} to favorites': '将 {model} 加入收藏', 'Remove {model} from favorites': '将 {model} 移出收藏',
   'Move {model} up': '上移 {model}', 'Move {model} down': '下移 {model}',
   'No favorite models yet': '暂无收藏模型', 'Star models from any agent for quick access with shortcuts.': '在任意智能体中点亮星标即可收藏，并用快捷键快速切换。',
-  'Refresh status': '刷新状态', 'No reasoning': '无推理',
+  'Refresh status': '刷新状态',
   '{n} favorite': '{n} 个收藏', '{n} favorites': '{n} 个收藏',
   'Thinking level': '思考深度', 'Uses model default settings': '使用模型默认设置',
   'Fit width': '适合宽度', 'Fit page': '适合页面', 'What should change here?': '这里应该怎么改？', 'Add note': '添加批注',

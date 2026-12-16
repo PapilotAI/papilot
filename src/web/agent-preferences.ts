@@ -45,7 +45,10 @@ export function saveModelPreferences(agent: AgentId, model: string, value: Model
 }
 export function readPermissionPreference(agent: AgentId, runtime?: RuntimeStatus, storage: Storage = browserStorage): TaskPermissions {
   const value = storage.getItem(permissionKey(agent));
-  return value && runtime?.permissionOptions?.some(option => option.value === value) ? value : defaultTaskPermissions(runtime?.permissionOptions);
+  const options = runtime?.permissionOptions;
+  if (!options?.length || !value) return defaultTaskPermissions(options);
+  // Preserve an unavailable saved choice instead of silently escalating it to auto or full.
+  return value;
 }
 export function savePermissionPreference(agent: AgentId, value: TaskPermissions, storage: Storage = browserStorage) {
   storage.setItem(permissionKey(agent), value); changed();

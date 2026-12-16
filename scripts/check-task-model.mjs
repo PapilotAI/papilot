@@ -21,7 +21,7 @@ const runtime = { connected: true, authenticated: true, account: null, error: nu
   { id: 'deep-model', name: 'Deep model', isDefault: false, efforts: ['low', 'medium', 'high', 'xhigh'], defaultEffort: 'high', serviceTiers: ['priority', 'ultrafast'] },
 ] };
 const snapshot = { version: 'test', csrf: 'test', projects: [{ id: 'paper', name: 'Paper', path: '/tmp/paper', createdAt: 1 }], tasks: [task], requests: [], runtime, runtimes: { codex: runtime, claude: { ...runtime, models: [{ id: 'opus', name: 'Opus', isDefault: true, efforts: ['low', 'high'], defaultEffort: 'high' }] } } };
-const modelChanges = [], messages = [];
+const modelChanges = [], agentSwitches = [], messages = [];
 let modelFailure = false, holdModel, releaseModel;
 await context.addInitScript(() => {
   localStorage.setItem('papilot:task', 'fixture-task');
@@ -51,6 +51,14 @@ await page.route('**/api/**', async route => {
   if (url.pathname.endsWith('/permissions')) {
     const body = route.request().postDataJSON();
     task.permissions = body.permissions;
+    return json(task);
+  }
+  if (url.pathname.endsWith('/agent')) {
+    const body = route.request().postDataJSON(); agentSwitches.push(body);
+    if (!body.stop && task.status === 'running') {
+      return route.fulfill({ status: 400, json: { error: 'Confirm stopping the current turn before switching agents.' } });
+    }
+    Object.assign(task, { agent: body.agent, model: body.model || null, effort: body.effort || null, permissions: body.permissions });
     return json(task);
   }
   if (url.pathname.endsWith('/messages')) { messages.push(route.request().postDataJSON()); return json({ ok: true }); }
@@ -143,6 +151,20 @@ try {
   await taskModelMenu.getByRole('combobox').press('Escape');
   await page.reload();
   await expect(taskSettings).toContainText('Fast model');
+  // Desktop Mod+1 favorite shortcut on a running Codex task must send stop: false so it never interrupts a running turn.
+  snapshot.favoriteModels = [{ agent: 'claude', model: 'opus' }];
+  await page.evaluate(() => {
+    window.papilotDesktop = { platform: 'darwin' };
+    window.dispatchEvent(new Event('online'));
+  });
+  await page.getByRole('textbox', { name: 'Instructions for Codex' }).focus();
+  await page.keyboard.press(process.platform === 'darwin' ? 'Meta+1' : 'Control+1');
+  await expect.poll(() => agentSwitches.length).toBe(1);
+  assert.equal(agentSwitches[0].agent, 'claude');
+  assert.equal(agentSwitches[0].stop, false, 'desktop favorite shortcut must not pass stop: true');
+  assert.equal(task.agent, 'codex', 'running Codex task must remain uninterrupted');
+  delete snapshot.favoriteModels;
+  await page.evaluate(() => { delete window.papilotDesktop; window.dispatchEvent(new Event('online')); });
   await taskSettings.click();
   await expect(effortOption(taskEffort, 'Medium')).toHaveAttribute('aria-checked', 'true');
   await taskModelMenu.getByRole('option', { name: 'Deep model · Codex', exact: true }).last().click();
@@ -469,15 +491,27 @@ try {
   await composer.getByRole('textbox', { name: 'Describe the revision' }).fill('Use the default effort.');
   await submit('opus', 'claude');
   assert.equal(creates.at(-1).effort, ''); assert.equal(creates.at(-1).permissions, 'workspace');
-  // A removed permission option is not submitted, or copied to another agent.
+  // A removed permission option is preserved as unavailable and blocks submission until explicitly replaced.
   defaults.runtime.permissionOptions = defaults.runtime.permissionOptions.slice(0, 1);
   await composer.evaluate(() => window.dispatchEvent(new Event('online')));
   await pick('Deep model · Codex');
-  await expect(permTrigger).toContainText('Workspace access');
+  await expect(permTrigger).toContainText('Full access');
+  await expect(permTrigger).toHaveAttribute('data-unavailable', 'true');
+  await composer.keyboard.press('Escape');
+  const blockedCount = creates.length;
+  await composer.getByRole('textbox', { name: 'Describe the revision' }).fill('Blocked by unavailable permission.');
+  await composer.getByRole('button', { name: 'Start task', exact: true }).click();
+  await expect(composer.getByRole('alert')).toHaveText('This agent does not support the selected permissions.');
+  assert.equal(creates.length, blockedCount, 'unavailable saved permission must not submit');
+  await newSettings.click();
+  await choosePermission('Workspace access');
   await composer.keyboard.press('Escape');
   await submit('deep-model'); assert.equal(creates.at(-1).permissions, 'workspace');
   defaults.runtime.permissionOptions.push({ value: 'full', label: 'Full access', detail: 'Approve all tools' });
   await composer.evaluate(() => window.dispatchEvent(new Event('online')));
+  await newSettings.click();
+  await choosePermission('Full access');
+  await composer.keyboard.press('Escape');
   await composer.setViewportSize({ width: 390, height: 844 });
   await composer.emulateMedia({ colorScheme: 'dark' });
   await newSettings.click();
