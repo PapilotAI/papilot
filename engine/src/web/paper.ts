@@ -87,6 +87,15 @@ export interface PageRef {
 // a readable change card; narrower crops are treated as clipped gutter slivers.
 export const minColumnHostWidth = (colSpan: number) => Math.min(colSpan * 0.25, 72);
 
+// Strips that the inline change card actually displays (identical and reflow
+// blocks omit their Before side in review.tsx).
+export function renderedStrips(block: ChangeBlock): Strip[] {
+  return [
+    ...(!block.identical && !block.reflow ? block.before : []),
+    ...block.after,
+  ];
+}
+
 // True when a strip's actual content box (text glyphs when available, else the
 // strip box) retains enough visible width inside [visLeft, visRight] to be read
 // and acted on instead of exposing only trailing margin/gutter whitespace.
@@ -103,6 +112,18 @@ export function stripReadableInCrop(
     overlap = Math.min(contentRight, visRight) - Math.max(contentLeft, visLeft),
     minOverlap = Math.min(Math.max(0.5, contentWidth * 0.25), 24);
   return overlap >= minOverlap;
+}
+
+// True when a change card displays at least one strip with readable content
+// inside [visLeft, visRight], or has no displayed strips (source-only change).
+export function blockReadableInCrop(
+  block: ChangeBlock,
+  visLeft: number,
+  visRight: number,
+): boolean {
+  const strips = renderedStrips(block);
+  if (!strips.length) return true;
+  return strips.some((s) => stripReadableInCrop(s, visLeft, visRight));
 }
 
 // Shared round-page reference list for locator() so inline full-paper and
@@ -275,21 +296,22 @@ export function paperPlan({
   };
   const fitsColumn = (change: PlacedChange, page: number) => {
     const limit = maxColWidth(page);
-    return [...change.block.before, ...change.block.after].every(
-      (s) => s.width <= limit,
-    );
+    return renderedStrips(change.block).every((s) => s.width <= limit);
+  };
+  const isColumnHostable = (column: -1 | 0 | 1, page: number) => {
+    if (!visibleX || column < 0) return true;
+    const split = splitOf(page),
+      colLeft = column === 0 ? 0 : split,
+      colRight = column === 0 ? split : width;
+    return Math.min(colRight, visibleX[1]) - Math.max(colLeft, visibleX[0]) >= minColumnHostWidth(colRight - colLeft);
   };
   const isSpotHostable = (
     spot: { page: number; strip: Strip; left: number; right: number; column: -1 | 0 | 1 },
     effectiveCol: -1 | 0 | 1 = spot.column,
   ) => {
     if (!visibleX || effectiveCol < 0) return true;
-    const split = splitOf(spot.page),
-      colLeft = effectiveCol === 0 ? 0 : split,
-      colRight = effectiveCol === 0 ? split : width,
-      colVisSpan = Math.min(colRight, visibleX[1]) - Math.max(colLeft, visibleX[0]);
     return (
-      colVisSpan >= minColumnHostWidth(colRight - colLeft) &&
+      isColumnHostable(effectiveCol, spot.page) &&
       stripReadableInCrop(spot.strip, visibleX[0], visibleX[1])
     );
   };
@@ -300,9 +322,58 @@ export function paperPlan({
       page: strip.top === undefined ? -1 : find(strip),
     }));
     if (!spots.length || spots.some((s) => s.page < 0)) {
-      // No new lines here (a deletion), or none this PDF has: after the
-      // previous change, or before the paper when it is the first.
+      // No new lines here (a deletion), or none this PDF has. Keep readable
+      // deletions and stripless changes independent of a hidden or opposite
+      // preceding column so cropping away `last` never hides them.
+      const beforeStrips = !change.block.identical && !change.block.reflow ? change.block.before : [];
+      const firstBefore = beforeStrips[0];
+      const beforePage = firstBefore && firstBefore.top !== undefined ? find(firstBefore) : -1;
+      if (firstBefore && beforePage >= 0) {
+        const split = splitOf(beforePage),
+          left = firstBefore.left ?? 0,
+          right = left + firstBefore.width,
+          beforeCol = fitsColumn(change, beforePage) ? stripColumn(left, right, split) : -1;
+        const lastHidden = Boolean(
+          visibleX && last && last.column >= 0 && !isColumnHostable(last.column, last.page),
+        );
+        if (beforeCol !== (last?.column ?? -1) || lastHidden) {
+          const y = Math.min(height, Math.max(0, firstBefore.top!));
+          const anchor: Footprint = {
+            page: beforePage,
+            top: y,
+            bottom: y,
+            shown: [change],
+            regions: [],
+            column: beforeCol,
+          };
+          pages[beforePage].push(anchor);
+          last = anchor;
+          continue;
+        }
+      }
       if (last) {
+        const lastHidden = Boolean(
+          visibleX &&
+            last.column >= 0 &&
+            !isColumnHostable(last.column, last.page) &&
+            blockReadableInCrop(change.block, visibleX[0], visibleX[1]),
+        );
+        if (lastHidden) {
+          const otherCol: 0 | 1 = last.column === 0 ? 1 : 0;
+          const targetCol: -1 | 0 | 1 =
+            fitsColumn(change, last.page) && isColumnHostable(otherCol, last.page)
+              ? otherCol
+              : -1;
+          pages[last.page].push({
+            page: last.page,
+            top: last.bottom,
+            bottom: last.bottom,
+            shown: [change],
+            regions: [],
+            column: targetCol,
+          });
+          continue;
+        }
         last.shown.push(change);
         // A wide deletion attached to a column change cannot be squeezed into
         // half the page; promote the host footprint to full width.
@@ -460,6 +531,19 @@ export function paperPlan({
         }
         if (b > a) trimmedMeta.push([a, b]);
       }
+      const matchesZone = (
+        f: Footprint,
+        zoneTop: number,
+        zoneBottom: number,
+        isLastZone: boolean,
+      ) =>
+        f.bottom > f.top
+          ? f.bottom > zoneTop && f.top < zoneBottom
+          : f.top >= zoneTop && (isLastZone ? f.top <= zoneBottom : f.top < zoneBottom);
+      const overlapsSpan = (fp: Footprint, a: number, b: number) =>
+        fp.bottom > fp.top
+          ? Math.min(b, fp.bottom) - Math.max(a, fp.top) > 0
+          : fp.top >= a && (b >= height ? fp.top <= b : fp.top < b);
       // Iterate to a fixed point so promoting any overlapping column footprint
       // that expands a full-width barrier also promotes newly overlapped column
       // footprints, without ever trimming or discarding an actual footprint.
@@ -474,7 +558,7 @@ export function paperPlan({
         for (let [a, b] of fullSpans) {
           const nextCol: Footprint[] = [];
           for (const fp of colFootprints) {
-            if (Math.min(b, fp.bottom) - Math.max(a, fp.top) > 0) {
+            if (overlapsSpan(fp, a, b)) {
               fullFootprints.push({ ...fp, column: -1 });
               a = Math.min(a, fp.top);
               b = Math.max(b, fp.bottom);
@@ -511,7 +595,7 @@ export function paperPlan({
       if (
         tail &&
         tail[1] < height &&
-        !colFootprints.some((f) => f.bottom > tail[1])
+        !colFootprints.some((f) => f.bottom > tail[1] || (f.top === f.bottom && f.top >= tail[1]))
       ) {
         tail[1] = height;
       }
@@ -535,24 +619,41 @@ export function paperPlan({
       let cursor = 0;
       for (const [a, b] of fullSpans) {
         if (a > cursor) {
-          const hasCol = colFootprints.some(
-            (f) => f.bottom > cursor && f.top < a,
-          );
+          const hasCol = colFootprints.some((f) => matchesZone(f, cursor, a, false));
           pushZone(hasCol ? "columns" : "full", cursor, a);
         }
         pushZone("full", a, b);
         cursor = b;
       }
       if (cursor < height) {
-        const hasCol = colFootprints.some(
-          (f) => f.bottom > cursor && f.top < height,
-        );
+        const hasCol = colFootprints.some((f) => matchesZone(f, cursor, height, true));
         pushZone(hasCol ? "columns" : "full", cursor, height);
       }
-      return zones.map((zone): PageBand => {
+      // Ensure any zero-height fullFootprint (e.g. a full-width deletion anchor
+      // that fell inside a columns zone) stays placed inside a full zone.
+      if (
+        fullFootprints.some(
+          (f) =>
+            f.top === f.bottom &&
+            !zones.some(
+              (z, zi) => z.kind === "full" && matchesZone(f, z.top, z.bottom, zi === zones.length - 1),
+            ),
+        )
+      ) {
+        return [
+          {
+            kind: "full",
+            top: 0,
+            bottom: height,
+            cuts: buildCuts(page, 0, height, 0, width, [...fullFootprints, ...colFootprints]),
+          },
+        ];
+      }
+      return zones.map((zone, zoneIndex): PageBand => {
+        const isLastZone = zoneIndex === zones.length - 1;
         if (zone.kind === "full") {
-          const inside = fullFootprints.filter(
-            (f) => f.bottom > zone.top && f.top < zone.bottom,
+          const inside = fullFootprints.filter((f) =>
+            matchesZone(f, zone.top, zone.bottom, isLastZone),
           );
           return {
             kind: "full",
@@ -569,10 +670,10 @@ export function paperPlan({
           };
         }
         const leftItems = colFootprints.filter(
-          (f) => f.column === 0 && f.bottom > zone.top && f.top < zone.bottom,
+          (f) => f.column === 0 && matchesZone(f, zone.top, zone.bottom, isLastZone),
         );
         const rightItems = colFootprints.filter(
-          (f) => f.column === 1 && f.bottom > zone.top && f.top < zone.bottom,
+          (f) => f.column === 1 && matchesZone(f, zone.top, zone.bottom, isLastZone),
         );
         return {
           kind: "columns",

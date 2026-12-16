@@ -559,11 +559,9 @@ test("cropping guards hidden decisions, rehomes cross-column changes, preserves 
       )
       .toEqual({ rightVisible: true, unhiddenWithNote: true });
 
-    // Near-half crop [0.49, 0, 1, 1] leaves only a 6pt whitespace sliver on the
-    // left: select left stop 0 first, then crop to [0.49, 0, 1, 1] and verify
-    // left-only (stop 0) and promoted-left (stop 1) are both hidden, cross-col
-    // (stop 2) rehomes at full readable width, and keyboard A accepts u-cross
-    // (never u-left or u-promoted).
+    // Intermediate crop [0.35, 0, 1, 1] leaves 90pt on the left (past the end
+    // of left-column text): cross-column stop 2 must still rehome into the
+    // right column at full readable width instead of compressing into 90pt.
     await page.locator('.paper .change[data-stop="0"]').click();
     await expect(page.locator('.paper .change[data-stop="0"]')).toHaveClass(/current/);
     await page.evaluate(() => {
@@ -581,6 +579,24 @@ test("cropping guards hidden decisions, rehomes cross-column changes, preserves 
       );
       window.dispatchEvent(
         new CustomEvent("papilot:review:pdf-reader-command", {
+          detail: { type: "crop", crop: [0.35, 0, 1, 1] },
+        }),
+      );
+    });
+    await expect(page.locator('.paper-column[data-column="1"] .change[data-stop="2"]')).toBeVisible();
+    const intermediateWidth = await page
+      .locator('.paper-column[data-column="1"] .change[data-stop="2"] .side.after .pdf-strip')
+      .last()
+      .evaluate((el) => el.getBoundingClientRect().width);
+    expect(intermediateWidth).toBeGreaterThan(200);
+
+    // Near-half crop [0.49, 0, 1, 1] leaves only a 6pt whitespace sliver on the
+    // left: left-only (stop 0) and promoted-left (stop 1) are both hidden,
+    // cross-col (stop 2) rehomes at full readable width, reconciliation reveals
+    // stop 2 inside the scroll viewport, and keyboard A accepts u-cross.
+    await page.evaluate(() => {
+      window.dispatchEvent(
+        new CustomEvent("papilot:review:pdf-reader-command", {
           detail: { type: "crop", crop: [0.49, 0, 1, 1] },
         }),
       );
@@ -594,6 +610,17 @@ test("cropping guards hidden decisions, rehomes cross-column changes, preserves 
       .last()
       .evaluate((el) => el.getBoundingClientRect().width);
     expect(nearHalfWidth).toBeGreaterThan(200);
+    // Reconciled current change must be revealed inside the viewport before
+    // any keyboard decision is accepted.
+    await expect
+      .poll(() =>
+        page.evaluate(() => {
+          const root = document.getElementById("paper")!.getBoundingClientRect();
+          const card = document.querySelector<HTMLElement>('.paper .change[data-stop="2"]')?.getBoundingClientRect();
+          return Boolean(card && card.bottom > root.top && card.top < root.bottom);
+        }),
+      )
+      .toBe(true);
     // ChangeMap shows only the 2 visible right-column stops (2 & 3) with
     // an active roving tabIndex=0 and working ArrowDown keyboard focus.
     const marks = page.locator(".change-map-mark");

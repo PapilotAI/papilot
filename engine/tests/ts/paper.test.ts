@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { alignPages, BAR_HEIGHT, BAR_SPACING, freeSlot, inferSpanning, locator, pageReferences, paperPlan, resolvePageColumns, scope, stripReadableInCrop, type PageBand, type PlacedChange } from "../../src/web/paper.ts";
+import { alignPages, BAR_HEIGHT, BAR_SPACING, blockReadableInCrop, freeSlot, inferSpanning, locator, pageReferences, paperPlan, resolvePageColumns, scope, stripReadableInCrop, type PageBand, type PlacedChange } from "../../src/web/paper.ts";
 import type { PageColumnLayout, Rect, Strip } from "../../src/types.ts";
 
 const strip = ([left, top, right, bottom]: Rect, page = 1, label = String(page)): Strip => ({
@@ -288,11 +288,62 @@ it("treats trailing whitespace slivers as unreadable in crop while keeping real 
   // Figure strip without text still requires meaningful visible width.
   expect(stripReadableInCrop(strip([35, 100, 300, 120]), 294, 600)).toBe(false);
   expect(stripReadableInCrop(strip([35, 100, 565, 120]), 294, 600)).toBe(true);
+  // Reflow blocks omit Before in the inline viewer, so a right-column Before
+  // must not keep a clipped left-column After readable.
+  const reflowBlock = {
+    kind: "change" as const,
+    units: ["r"],
+    before: [strip([310, 100, 560, 120])],
+    after: [paddedLeft],
+    identical: false,
+    reflow: true,
+  };
+  expect(blockReadableInCrop(reflowBlock, 210, 600)).toBe(false);
+  expect(blockReadableInCrop({ ...reflowBlock, reflow: false }, 210, 600)).toBe(true);
 });
 
-it("rehomes a multi-column change onto its visible continuation when cropping hides or slivers its host column", () => {
+it("keeps right-column deletions and stripless changes visible when a preceding left-column host is cropped away", () => {
+  const result = plan(
+    [
+      change(0, [strip([35, 100, 290, 130])]),
+      change(1, [], [strip([310, 200, 560, 230])]),
+      change(2, [], []),
+    ],
+    1,
+    null,
+    undefined,
+    [300, 600],
+  );
+  const band = result.pages[0][0];
+  expect(band.kind).toBe("columns");
+  if (band.kind === "columns") {
+    expect(band.columns[0].cuts.flatMap((c) => c.shown.map((s) => s.index))).toEqual([0]);
+    expect(band.columns[1].cuts.flatMap((c) => c.shown.map((s) => s.index))).toEqual([1, 2]);
+  }
+  // Even a stripless change directly following a hidden left change moves into
+  // the visible right column instead of disappearing with the left host.
+  const striplessAfterLeft = plan(
+    [change(0, [strip([35, 100, 290, 130])]), change(1, [], [])],
+    1,
+    null,
+    undefined,
+    [300, 600],
+  );
+  const sBand = striplessAfterLeft.pages[0][0];
+  expect(sBand.kind).toBe("columns");
+  if (sBand.kind === "columns") {
+    expect(sBand.columns[0].cuts.flatMap((c) => c.shown.map((s) => s.index))).toEqual([0]);
+    expect(sBand.columns[1].cuts.flatMap((c) => c.shown.map((s) => s.index))).toEqual([1]);
+  }
+});
+
+it("rehomes a multi-column change onto its visible continuation when cropping hides, slivers, or deep-clips its host", () => {
+  const paddedLeft: Strip = {
+    ...strip([35, 600, 300, 640]),
+    text: [{ text: "LEFT", chars: [{ text: "LEFT", rect: [2, 2, 162, 14] }] }],
+  };
   const multi = change(0, [
-    strip([40, 600, 290, 640]),
+    paddedLeft,
     strip([310, 80, 560, 120]),
   ]);
   const uncropped = plan([multi]);
@@ -302,7 +353,7 @@ it("rehomes a multi-column change onto its visible continuation when cropping hi
     expect(uncroppedBand.columns[0].cuts.flatMap((c) => c.shown.map((s) => s.index))).toEqual([0]);
     expect(uncroppedBand.columns[1].cuts.flatMap((c) => c.shown)).toEqual([]);
   }
-  for (const visibleX of [[300, 600], [294, 600]] as const) {
+  for (const visibleX of [[300, 600], [294, 600], [210, 600]] as const) {
     const cropped = plan([multi], 1, null, undefined, visibleX);
     const band = cropped.pages[0][0];
     expect(band.kind).toBe("columns");

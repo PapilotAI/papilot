@@ -566,7 +566,17 @@ export function ReviewApp({
   useEffect(() => {
     if (composer) return;
     if (hiddenStopSet.has(current)) {
-      setCurrent(navigation[0] ?? -1);
+      const next = navigation[0] ?? -1;
+      setCurrent(next);
+      if (next >= 0) {
+        scrollUntil.current = Date.now() + 800;
+        const scrollToNext = () => {
+          const article = paper.current?.querySelector<HTMLElement>(`[data-stop="${next}"]`);
+          if (article && !article.closest("[hidden]")) reveal(article, "instant");
+        };
+        scrollToNext();
+        requestAnimationFrame(scrollToNext);
+      }
       return;
     }
     if (browsing) return;

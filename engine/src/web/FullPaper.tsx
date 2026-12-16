@@ -14,7 +14,7 @@ type TextContent = Awaited<ReturnType<PDFPageProxy["getTextContent"]>>;
 import worker from "pdfjs-dist/build/pdf.worker.min.mjs?url";
 import type { ChangeBlock, PageColumnLayout, Rect } from "../types.ts";
 import { t } from "./i18n.ts";
-import { inferSpanning, locator, minColumnHostWidth, pageReferences, paperPlan, resolvePageColumns, stripReadableInCrop, type Cut, type PageBand, type PlacedChange } from "./paper.ts";
+import { blockReadableInCrop, inferSpanning, locator, minColumnHostWidth, pageReferences, paperPlan, resolvePageColumns, stripReadableInCrop, type Cut, type PageBand, type PlacedChange } from "./paper.ts";
 import { cMapData } from "./pdf-cmaps.ts";
 import { fullPaperReader } from './full-paper-reader.ts';
 import type { PdfReaderCrop } from './pdf-reader.ts';
@@ -280,8 +280,10 @@ export function FullPaper({
   const cropped = Boolean(crop && (crop[0] > 0 || crop[2] < 1));
   const visLeft = loaded && cropped && crop ? crop[0] * loaded.width : 0;
   const visRight = loaded && cropped && crop ? crop[2] * loaded.width : (loaded?.width ?? 0);
-  // Only re-plan multi-spot change hosts when cropping hides or narrows a
-  // column below hostable width, keeping ordinary margin crops free of churn.
+  // Pass visibleX to paperPlan whenever cropping either narrows a column below
+  // hostable width OR renders a multi-spot change's primary strip unreadable
+  // while a continuation remains readable (e.g. intermediate crops like 0.35),
+  // keeping ordinary outer-margin crops free of plan churn.
   const hiddenColumnCrop = useMemo<readonly [number, number] | undefined>(() => {
     if (!loaded || !cropped) return undefined;
     const splits = new Set<number>([loaded.width / 2]);
@@ -294,8 +296,18 @@ export function FullPaper({
         return [visLeft, visRight];
       }
     }
+    for (const change of changes) {
+      const after = change.block.after;
+      if (
+        after.length > 1 &&
+        !stripReadableInCrop(after[0], visLeft, visRight) &&
+        after.slice(1).some((s) => stripReadableInCrop(s, visLeft, visRight))
+      ) {
+        return [visLeft, visRight];
+      }
+    }
     return undefined;
-  }, [loaded, cropped, visLeft, visRight, pageColumns, inferredColumns]);
+  }, [loaded, cropped, visLeft, visRight, pageColumns, inferredColumns, changes]);
   const hiddenCropKey = hiddenColumnCrop
     ? `${Math.round(hiddenColumnCrop[0] * 10)}:${Math.round(hiddenColumnCrop[1] * 10)}`
     : "";
@@ -419,15 +431,10 @@ function Pages({
     visSpan = Math.max(1, visRight - visLeft),
     cropSpan = visSpan / Math.max(1, paper.width);
   const hiddenStops = useMemo(() => {
-    const blockReadableInCrop = (block: ChangeBlock) => {
-      const strips = [...block.before, ...block.after];
-      if (!strips.length) return true;
-      return strips.some((s) => stripReadableInCrop(s, visLeft, visRight));
-    };
     const hidden = new Set<number>();
     if (cropped) {
       for (const c of paper.before) {
-        if (!blockReadableInCrop(c.block)) hidden.add(c.index);
+        if (!blockReadableInCrop(c.block, visLeft, visRight)) hidden.add(c.index);
       }
     }
     for (const bands of paper.pages) {
@@ -436,7 +443,7 @@ function Pages({
           if (!cropped) continue;
           for (const cut of band.cuts) {
             for (const c of cut.shown) {
-              if (!blockReadableInCrop(c.block)) hidden.add(c.index);
+              if (!blockReadableInCrop(c.block, visLeft, visRight)) hidden.add(c.index);
             }
           }
           continue;
@@ -447,7 +454,7 @@ function Pages({
             colReadable = r - l >= minColumnHostWidth(col.right - col.left);
           for (const cut of col.cuts) {
             for (const c of cut.shown) {
-              if (!colReadable || (cropped && !blockReadableInCrop(c.block))) {
+              if (!colReadable || (cropped && !blockReadableInCrop(c.block, visLeft, visRight))) {
                 hidden.add(c.index);
               }
             }
@@ -497,12 +504,13 @@ function Pages({
               ownColRight = sLeft >= split - 2 ? paper.width : split;
             let srcVisLeft = Math.max(ownColLeft, visLeft),
               srcVisRight = Math.min(ownColRight, visRight);
-            // When the source column itself was cropped away or narrowed to a
-            // sliver (e.g. a rehomed multi-column change), show the strip
-            // unclipped in its new track.
+            // When the source column itself was cropped away or deep-clipped
+            // (e.g. a rehomed multi-column change), show the strip unclipped
+            // in its new track rather than slicing away its content.
+            const rawVisible = Math.min(sLeft + sWidth, srcVisRight) - Math.max(sLeft, srcVisLeft);
             if (
               srcVisRight - srcVisLeft < minColumnHostWidth(ownColRight - ownColLeft) ||
-              Math.min(sLeft + sWidth, srcVisRight) - Math.max(sLeft, srcVisLeft) <= 0.5
+              rawVisible < Math.min(sWidth * 0.75, boxSpan)
             ) {
               srcVisLeft = ownColLeft;
               srcVisRight = ownColRight;
