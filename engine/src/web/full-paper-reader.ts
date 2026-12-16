@@ -96,20 +96,38 @@ export function fullPaperReader(container: HTMLElement, root: HTMLElement, pdf: 
     } else if (first && first.dataset.pdfLeft === undefined && activeColumn?.page === state.page - 1) {
       activeColumn = null;
     }
+    const cropRange = (pageWidth: number) => {
+      const left = currentCrop ? currentCrop[0] * pageWidth : 0,
+        right = currentCrop ? currentCrop[2] * pageWidth : pageWidth;
+      return { left, right, span: Math.max(1, right - left) };
+    };
+    const bandX = (item: HTMLElement | undefined): number | null => {
+      if (!(pageWidth > 0)) return null;
+      const crop = cropRange(pageWidth);
+      if (item?.dataset.pdfLeft !== undefined && item.dataset.pdfRight !== undefined) {
+        const colLeft = Math.max(Number(item.dataset.pdfLeft), crop.left),
+          colRight = Math.min(Number(item.dataset.pdfRight), crop.right),
+          colSpan = Math.max(1, colRight - colLeft),
+          box = item.getBoundingClientRect();
+        if (box.width > 1 && rootBox.left > box.left + 1) {
+          return Math.max(colLeft, Math.min(colRight, colLeft + ((rootBox.left - box.left) / box.width) * colSpan));
+        }
+        return colLeft;
+      }
+      const elemBox = element.getBoundingClientRect();
+      if (elemBox.width > rootBox.width + 1 && rootBox.left > elemBox.left + 1) {
+        return Math.max(crop.left, Math.min(crop.right, crop.left + ((rootBox.left - elemBox.left) / elemBox.width) * crop.span));
+      }
+      return crop.left > 0.5 ? crop.left : null;
+    };
     if (top(element) < 0) {
       const start = Number(band?.dataset.pdfTop ?? 0), end = Number(band?.dataset.pdfBottom ?? 0);
       if (band) {
         y = start + Math.max(0, Math.min(1, -top(band) / Math.max(1, band.offsetHeight))) * (end - start);
-        if (band.dataset.pdfLeft !== undefined) x = Number(band.dataset.pdfLeft);
+        x = bandX(band);
       }
-    } else if (band?.dataset.pdfLeft !== undefined) {
-      x = Number(band.dataset.pdfLeft);
-    }
-    if (x === null && pageWidth > 0) {
-      const elemBox = element.getBoundingClientRect();
-      if (elemBox.width > rootBox.width + 1 && rootBox.left > elemBox.left + 1) {
-        x = Math.max(0, Math.min(pageWidth, ((rootBox.left - elemBox.left) / elemBox.width) * pageWidth));
-      }
+    } else {
+      x = bandX(band);
     }
     return { page: state.page - 1, y, x, height };
   };
@@ -142,43 +160,57 @@ export function fullPaperReader(container: HTMLElement, root: HTMLElement, pdf: 
     announce();
     mark();
   };
-  // Bookmarks use PDF coordinates. Find the surviving visible PDF band at that
-  // position (honoring column x when supplied); a heading replaced by a change
-  // lands at that change's before/after row.
-  function destination(element: HTMLElement, y: number | null, x: number | null = null) {
-    const pageTop = root.scrollTop + top(element);
-    if (y === null) return pageTop;
-    const height = Number(element.dataset.pdfHeight), pageWidth = Number(element.dataset.pdfWidth) || 0, fromTop = height - y;
+  function resolveBand(element: HTMLElement, y: number | null, x: number | null = null) {
+    const height = Number(element.dataset.pdfHeight), pageWidth = Number(element.dataset.pdfWidth) || 0,
+      fromTop = y === null ? 0 : height - y;
     const bands = [...element.querySelectorAll<HTMLElement>('[data-pdf-top]')].filter(item => !item.closest('[hidden]'));
-    const band =
+    return (
       (x !== null
         ? bands.find(item =>
             Number(item.dataset.pdfBottom) >= fromTop &&
             matchesX(item, x, pageWidth))
         : undefined) ||
       bands.find(item => Number(item.dataset.pdfBottom) >= fromTop) ||
-      bands.at(-1);
+      bands.at(-1)
+    );
+  }
+  // Bookmarks use PDF coordinates. Find the surviving visible PDF band at that
+  // position (honoring column x when supplied); a heading replaced by a change
+  // lands at that change's before/after row.
+  function destination(element: HTMLElement, y: number | null, x: number | null = null) {
+    const pageTop = root.scrollTop + top(element);
+    if (y === null) return pageTop;
+    const height = Number(element.dataset.pdfHeight), fromTop = height - y;
+    const band = resolveBand(element, y, x);
     if (!band) return pageTop;
     const start = Number(band.dataset.pdfTop), end = Number(band.dataset.pdfBottom);
     return Math.max(pageTop, root.scrollTop + top(band) + Math.max(0, Math.min(1, (fromTop - start) / Math.max(1, end - start))) * band.offsetHeight);
   }
-  function destinationLeft(element: HTMLElement, x: number | null): number | undefined {
+  function destinationLeft(element: HTMLElement, y: number | null, x: number | null): number | undefined {
     if (x === null) return undefined;
     const pageWidth = Number(element.dataset.pdfWidth) || 0;
     if (!(pageWidth > 0)) return undefined;
     const elemBox = element.getBoundingClientRect(), rootBox = root.getBoundingClientRect();
     if (elemBox.width <= rootBox.width + 1) return undefined;
-    const bands = [...element.querySelectorAll<HTMLElement>('[data-pdf-top]')].filter(item => !item.closest('[hidden]'));
-    const colBand = bands.find(item => item.dataset.pdfLeft !== undefined && matchesX(item, x, pageWidth));
-    const targetBox = colBand ? colBand.getBoundingClientRect() : null;
-    const targetLeft = targetBox
-      ? targetBox.left
-      : elemBox.left + (x / pageWidth) * elemBox.width;
-    const targetRight = targetBox ? targetBox.right : targetLeft;
+    const cropLeft = currentCrop ? currentCrop[0] * pageWidth : 0,
+      cropRight = currentCrop ? currentCrop[2] * pageWidth : pageWidth,
+      cropSpan = Math.max(1, cropRight - cropLeft);
+    const band = resolveBand(element, y, x);
+    let targetLeft: number;
+    let isColRight = false;
+    if (band && band.dataset.pdfLeft !== undefined && band.dataset.pdfRight !== undefined) {
+      const colLeft = Math.max(Number(band.dataset.pdfLeft), cropLeft),
+        colRight = Math.min(Number(band.dataset.pdfRight), cropRight),
+        colSpan = Math.max(1, colRight - colLeft),
+        box = band.getBoundingClientRect();
+      isColRight = colLeft > cropLeft + 0.5;
+      targetLeft = box.left + (Math.max(0, Math.min(colSpan, x - colLeft)) / colSpan) * box.width;
+    } else {
+      targetLeft = elemBox.left + (Math.max(0, Math.min(cropSpan, x - cropLeft)) / cropSpan) * elemBox.width;
+    }
     const minVisibleX = Math.min(48, rootBox.width * 0.25);
     if (targetLeft >= rootBox.left && targetLeft < rootBox.right - minVisibleX) return undefined;
-    if (targetBox && targetLeft < rootBox.left && targetRight > rootBox.right) return undefined;
-    const paddingLeft = colBand && Number(colBand.dataset.pdfLeft) > 0
+    const paddingLeft = isColRight || x > cropLeft + 0.5
       ? 0
       : parseFloat(getComputedStyle(root).paddingLeft) || 0;
     return Math.max(0, root.scrollLeft + targetLeft - rootBox.left - paddingLeft);
@@ -189,7 +221,7 @@ export function fullPaperReader(container: HTMLElement, root: HTMLElement, pdf: 
     activeColumn = x !== null ? { page: number - 1, x } : null;
     state = { ...state, page: number };
     if (state.zoom.value === 'page-fit') resize();
-    const targetTop = destination(element, y, x), targetLeft = destinationLeft(element, x);
+    const targetTop = destination(element, y, x), targetLeft = destinationLeft(element, y, x);
     root.scrollTo({ top: targetTop, ...(targetLeft !== undefined ? { left: targetLeft } : {}), behavior: 'instant' });
     state = { ...state, page: number };
     root.focus({ preventScroll: true }); update();
@@ -295,8 +327,9 @@ export function fullPaperReader(container: HTMLElement, root: HTMLElement, pdf: 
     const element = pages()[handed.page];
     if (element) {
       if (handed.x != null) activeColumn = { page: handed.page, x: handed.x };
-      const handedLeft = destinationLeft(element, handed.x ?? null);
-      root.scrollTop = destination(element, Number(element.dataset.pdfHeight) - handed.y, handed.x ?? null);
+      const handedY = Number(element.dataset.pdfHeight) - handed.y;
+      const handedLeft = destinationLeft(element, handedY, handed.x ?? null);
+      root.scrollTop = destination(element, handedY, handed.x ?? null);
       if (handedLeft !== undefined) root.scrollLeft = handedLeft;
       // A line near the end of the page may leave the next page the most
       // visible here; then the page itself starts the view, so the controls
@@ -318,7 +351,11 @@ export function fullPaperReader(container: HTMLElement, root: HTMLElement, pdf: 
   root.addEventListener('touchcancel', touchEnd);
   return {
     restored: Boolean(restore && saved) || Boolean(handed),
-    setCrop(next?: PdfReaderCrop) { currentCrop = next; resize(); },
+    setCrop(next?: PdfReaderCrop) {
+      currentCrop = next;
+      if (documentBox.classList.contains('compare-view') || state.zoom.value === 'page-fit') resize();
+      else update();
+    },
     dispose() {
       // React may already have replaced the pages before effect cleanup runs.
       // Keep the last measured place, not a measurement of the new geometry.

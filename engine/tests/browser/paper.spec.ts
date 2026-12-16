@@ -935,9 +935,14 @@ test("manual horizontal panning at high zoom switches selection to the visible c
     "u-pan-right": "pending",
   };
   let baseState: Record<string, unknown> | null = null;
+  let releasePdf: (() => void) | null = null;
+  const pdfGate = new Promise<void>((resolve) => {
+    releasePdf = resolve;
+  });
   try {
     await page.route("**/horiz-pan-fixture/*", async (route) => {
       const name = path.basename(new URL(route.request().url()).pathname);
+      if (name.endsWith(".pdf")) await pdfGate;
       await route.fulfill({
         body: fs.readFileSync(path.join(folder, name)),
         contentType: name.endsWith(".pdf") ? "application/pdf" : "image/svg+xml",
@@ -986,6 +991,13 @@ test("manual horizontal panning at high zoom switches selection to the visible c
     });
     await page.setViewportSize({ width: 480, height: 600 });
     await page.goto("/?task=tighten-design");
+    // While the full PDF is still loading and no cards exist, keyboard A must
+    // not submit a decision.
+    await expect(page.locator(".paper-status")).toBeVisible();
+    await page.keyboard.press("a");
+    await page.waitForTimeout(150);
+    expect(decisionPayloads).toHaveLength(0);
+    releasePdf!();
     await expect(page.locator('.paper .change[data-stop="0"]')).toBeVisible();
     await page.evaluate(() => {
       window.addEventListener("papilot:review:pdf-reader-state", (e) => {
@@ -1109,6 +1121,51 @@ test("manual horizontal panning at high zoom switches selection to the visible c
     await expect
       .poll(() => page.locator("#paper").evaluate((root) => root.scrollLeft))
       .toBeGreaterThan(200);
+
+    // Cropped unchanged page 2 ([0.5, 0, 1, 1]) at 3x zoom must still capture
+    // PDF x >= 300 (relative to full page, not the cropped slice) so uncropping
+    // and jumping back restores the right half.
+    await page.evaluate(() => {
+      window.dispatchEvent(
+        new CustomEvent("papilot:review:pdf-reader-command", {
+          detail: { type: "crop", crop: [0.5, 0, 1, 1] },
+        }),
+      );
+    });
+    await page.locator("#paper").evaluate((root) => {
+      const page2 = root.querySelector<HTMLElement>('.paper-page[data-page="1"]')!;
+      const rBox = root.getBoundingClientRect(), pBox = page2.getBoundingClientRect();
+      root.scrollTop = root.scrollTop + (pBox.top - rBox.top) + 40;
+      root.scrollLeft = Math.round((root.scrollWidth - root.clientWidth) * 0.4);
+    });
+    await page.waitForTimeout(100);
+    const croppedPage2 = await page.evaluate(() => {
+      const st = (window as unknown as { lastReaderState?: { capture?: () => { page: number; left: number; top: number } | null } }).lastReaderState;
+      return st?.capture?.() ?? null;
+    });
+    expect(croppedPage2).not.toBeNull();
+    expect(croppedPage2!.page).toBe(2);
+    expect(croppedPage2!.left).toBeGreaterThan(320);
+    await page.evaluate(() => {
+      window.dispatchEvent(
+        new CustomEvent("papilot:review:pdf-reader-command", {
+          detail: { type: "crop", crop: [0, 0, 1, 1] },
+        }),
+      );
+    });
+    await page.locator("#paper").evaluate((root) => {
+      root.scrollLeft = 0;
+    });
+    await page.evaluate((pos) => {
+      window.dispatchEvent(
+        new CustomEvent("papilot:review:pdf-reader-command", {
+          detail: { type: "jump", page: pos.page, left: pos.left, top: pos.top },
+        }),
+      );
+    }, croppedPage2!);
+    await expect
+      .poll(() => page.locator("#paper").evaluate((root) => root.scrollLeft))
+      .toBeGreaterThan(500);
   } finally {
     fs.rmSync(folder, { recursive: true, force: true });
   }

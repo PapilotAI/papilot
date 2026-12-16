@@ -311,9 +311,7 @@ export function FullPaper({
         if (readable[0] === "0" && readable.includes("1")) needsPlan = true;
         parts.push(`b${change.index}:${readable}`);
       }
-      if (!after.length || after.some((s) => s.top === undefined)) {
-        parts.push(`u${change.index}:${blockReadableInCrop(change.block, visLeft, visRight) ? "1" : "0"}`);
-      }
+      parts.push(`u${change.index}:${blockReadableInCrop(change.block, visLeft, visRight) ? "1" : "0"}`);
     }
     return needsPlan ? { visibleX: [visLeft, visRight], key: parts.join("|") } : undefined;
   }, [loaded, cropped, visLeft, visRight, pageColumns, inferredColumns, changes]);
@@ -425,6 +423,7 @@ function Pages({
   onHiddenStops?: (stops: number[]) => void;
 }) {
   const box = useRef<HTMLDivElement>(null),
+    readerRef = useRef<ReturnType<typeof fullPaperReader> | null>(null),
     ready = useRef(onReady),
     cropRef = useRef(crop),
     onCropRef = useRef(onCrop),
@@ -433,6 +432,7 @@ function Pages({
   cropRef.current = crop;
   onCropRef.current = onCrop;
   onHiddenStopsRef.current = onHiddenStops;
+  const cropKey = crop ? crop.join(",") : "";
   const cropped = Boolean(crop && (crop[0] > 0 || crop[2] < 1)),
     visLeft = cropped && crop ? crop[0] * paper.width : 0,
     visRight = cropped && crop ? crop[2] * paper.width : paper.width,
@@ -571,9 +571,13 @@ function Pages({
   // they are painted.
   useLayoutEffect(() => {
     const reader = fullPaperReader(box.current!, scrollRoot.current!, paper.pdf, place, restorePlace, preparing, { crop: cropRef.current, onCrop: (next) => onCropRef.current?.(next) });
+    readerRef.current = reader;
     ready.current(reader.restored);
-    return () => reader.dispose();
+    return () => { readerRef.current = null; reader.dispose(); };
   }, [paper, place, restorePlace, preparing]);
+  useLayoutEffect(() => {
+    readerRef.current?.setCrop(cropRef.current);
+  }, [cropKey]);
   // Keep each .paper-slice keyed and measured by its uncropped PDF coordinates
   // so margin cropping preserves existing review-note anchors and text runs.
   const context = (cut: Cut, colLeft: number, colRight: number, boxLeft: number, boxRight: number) => {

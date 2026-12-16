@@ -1764,8 +1764,9 @@ export function ReviewApp({
       const currentOffscreen = Boolean(
         !compare &&
           rootBox &&
-          currentBox &&
-          (currentBox.right <= rootBox.left ||
+          (!currentEl ||
+            !currentBox ||
+            currentBox.right <= rootBox.left ||
             currentBox.left >= rootBox.right ||
             currentBox.bottom <= rootBox.top ||
             currentBox.top >= rootBox.bottom),
