@@ -250,7 +250,7 @@
 .runtime-agent-choices{display:flex;align-items:center;flex-wrap:wrap;gap:8px 10px;margin:0;font-size:11.5px;color:var(--text-2)}
 .runtime-agent-save-error{margin:8px 20px 0;font-size:12px;color:var(--red)}
 @media(max-width:900px){.settings-content-agents{overflow:auto;padding:0 var(--settings-gutter) 24px}.settings-content-agents .settings-content-header{margin:0 calc(-1 * var(--settings-gutter))}.runtime-providers-topbar{padding:10px 0;border-bottom:0;background:transparent}.runtime-providers-split{flex:none;grid-template-columns:1fr;border:1px solid var(--line);border-radius:var(--settings-card-radius)}.runtime-providers-list{max-height:240px;border-right:0;border-bottom:1px solid var(--line)}}
-@media(max-width:680px){.diagnostic-agent-heading h4{font-size:14px}.diagnostic-availability{font-size:12.5px}.diagnostic-agent-card.has-switch .diagnostic-agent-button{padding-right:54px}.runtime-agent-choices{font-size:13px}}
+@media(max-width:680px){.runtime-providers-refresh{min-width:32px;min-height:32px;padding:6px;justify-content:center}.runtime-providers-refresh>span{display:none}.diagnostic-agent-heading h4{font-size:14px}.diagnostic-availability{font-size:12.5px}.diagnostic-agent-card.has-switch .diagnostic-agent-button{padding-right:54px}.runtime-agent-choices{font-size:13px}}
 .diagnostic-state{display:inline-flex;align-items:center;gap:6px;font-size:12px;white-space:nowrap}
 .diagnostics-settings .ok{color:var(--green)}
 .diagnostics-settings .warn{color:var(--amber-text)}

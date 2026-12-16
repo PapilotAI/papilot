@@ -205,14 +205,22 @@ export function SettingsDialog({ theme, onTheme, resolved, appearance, onAppeara
           {resolvedPage === 'connect-account' && <button type="button" className="settings-back" onClick={() => goTo('connect')}><Icon name="chevronLeft" size={14}/>{t('Papilot Connect')}</button>}
           <h2 id="settings-title" tabIndex={-1}>{(resolvedPage === 'latex' || resolvedPage === 'git' || resolvedPage === 'overleaf' || resolvedPage === 'zotero') && <BrandIcon name={resolvedPage} size={30}/>}{title}</h2>
           {resolvedPage === 'agents' && showAgentsPage && diagnostics && (
-            <button type="button" className="runtime-providers-refresh" disabled={!diagnostics.online || refreshingAgents} aria-busy={refreshingAgents || undefined} onClick={() => {
-              if (refreshingAgents) return;
-              setRefreshingAgents(true);
-              setRefreshAgentsError('');
-              void diagnostics.reconnect()
-                .catch(() => setRefreshAgentsError(t('Could not reconnect. Check the server connection and try again.')))
-                .finally(() => setRefreshingAgents(false));
-            }}><Icon name="refresh" size={13}/><span>{refreshingAgents ? t('Refreshing…') : t('Refresh status')}</span></button>
+            <button
+              type="button"
+              className="runtime-providers-refresh"
+              aria-label={refreshingAgents ? t('Refreshing…') : t('Refresh status')}
+              title={refreshingAgents ? t('Refreshing…') : t('Refresh status')}
+              disabled={!diagnostics.online || refreshingAgents}
+              aria-busy={refreshingAgents || undefined}
+              onClick={() => {
+                if (refreshingAgents) return;
+                setRefreshingAgents(true);
+                setRefreshAgentsError('');
+                void diagnostics.reconnect()
+                  .catch(() => setRefreshAgentsError(t('Could not reconnect. Check the server connection and try again.')))
+                  .finally(() => setRefreshingAgents(false));
+              }}
+            ><Icon name="refresh" size={13}/><span>{refreshingAgents ? t('Refreshing…') : t('Refresh status')}</span></button>
           )}
         </header>
         {resolvedPage === 'general' && <div className="settings-page">

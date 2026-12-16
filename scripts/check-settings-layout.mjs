@@ -178,8 +178,8 @@ try {
           await expect(choice).toHaveAttribute('data-value', 'auto');
           await page.emulateMedia({ colorScheme: 'light' });
         }
-        if (language === 'en' && name === 'general' && [320, 1280].includes(width)) {
-          const slider = page.locator('.settings-effort input[type="range"]');
+        if (language === 'en' && name === 'review' && [320, 1280].includes(width)) {
+          const slider = page.locator('.settings-note-options input[type="range"]');
           for (const colorScheme of ['light', 'dark']) {
             await page.emulateMedia({ colorScheme });
             await expect(page.locator('html')).toHaveAttribute('data-theme', colorScheme);
