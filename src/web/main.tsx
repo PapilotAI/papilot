@@ -2642,9 +2642,7 @@ function App() {
           : t('All annotations in this PDF are already present'));
       }
       if (result.skippedOutOfRange > 0) {
-        parts.push(parts.length > 0
-          ? tn(result.skippedOutOfRange, '{n} note skipped (page out of range)', '{n} notes skipped (page out of range)')
-          : t('No annotations matched the pages of this PDF'));
+        parts.push(tn(result.skippedOutOfRange, '{n} note skipped (page out of range)', '{n} notes skipped (page out of range)'));
       }
       setImportNotice(parts.length > 0 ? parts.join(' · ') : t('No annotations found in this PDF'));
     } catch (e) {

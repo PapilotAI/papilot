@@ -990,7 +990,6 @@
   "No agent is set up on this computer yet. Add one, such as Codex or Claude Code, then select Reconnect.": "このコンピュータにはまだエージェントが設定されていません。Codex や Claude Code などのエージェントを追加してから「再接続」を選択してください。",
   "No annotation assignments.": "注釈の割り当てはありません。",
   "No annotations found in this PDF": "このPDFに注釈は見つかりませんでした",
-  "No annotations matched the pages of this PDF": "このPDFのページに一致する注釈はありませんでした",
   "No archived tasks": "アーカイブ済みのタスクはありません",
   "No changed passages or figures.": "変更された箇所や図はありません。",
   "No citation is flagged.": "要確認の引用はありません。",

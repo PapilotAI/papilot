@@ -426,6 +426,27 @@ try {
         await expect(statusToast).toBeVisible();
         await expect(statusToast).toContainText('Imported 1 note · 1 note skipped (page out of range)');
         await expect(page.locator('.note-layer .note-tag')).toHaveCount(3);
+
+        // All-out-of-range PDF: must report the exact numerical skipped count rather than a generic message.
+        const allOutOfRangeDoc = await PDFDocument.create();
+        for (let i = 0; i < 4; i++) allOutOfRangeDoc.addPage([612, 792]);
+        const allOutOfRangePdf = await annotatePdf(await allOutOfRangeDoc.save(), [
+          { page: 2, rect: [0.1, 0.2, 0.5, 0.24], rects: [[0.1, 0.2, 0.5, 0.24]], comment: 'Page 3 note' },
+          { page: 3, rect: [0.1, 0.2, 0.5, 0.24], rects: [[0.1, 0.2, 0.5, 0.24]], comment: 'Page 4 note' },
+        ]);
+        await shareButton.click();
+        const [outChooser] = await Promise.all([
+          page.waitForEvent('filechooser'),
+          page.getByRole('menuitem', { name: 'Import notes from PDF…', exact: true }).click(),
+        ]);
+        await outChooser.setFiles({
+          name: 'all-out-of-range.pdf',
+          mimeType: 'application/pdf',
+          buffer: Buffer.from(allOutOfRangePdf),
+        });
+        await expect(statusToast).toBeVisible();
+        await expect(statusToast).toContainText('2 notes skipped (page out of range)');
+        await expect(page.locator('.note-layer .note-tag')).toHaveCount(3);
       }
 
       assert.deepEqual(errors, []);

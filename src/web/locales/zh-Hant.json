@@ -990,7 +990,6 @@
   "No agent is set up on this computer yet. Add one, such as Codex or Claude Code, then select Reconnect.": "這台電腦上還沒有可用的智慧代理。請先新增一個，例如 Codex 或 Claude Code，然後選取「重新連線」。",
   "No annotation assignments.": "無標註指派。",
   "No annotations found in this PDF": "此 PDF 中找不到註解",
-  "No annotations matched the pages of this PDF": "此 PDF 中沒有與目前頁面相符的註解",
   "No archived tasks": "沒有已封存的任務",
   "No changed passages or figures.": "未發現變更的段落或圖形。",
   "No citation is flagged.": "沒有被標記的引用。",

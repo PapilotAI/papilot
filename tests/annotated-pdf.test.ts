@@ -528,44 +528,68 @@ test('StrikeOut /IRT replies are separated from delete replacement text so notes
   for (const ref of [strike1Ref, reply1Ref, strike2Ref, reply2Ref]) page.node.addAnnot(ref);
 
   const extracted = await extractPdfAnnotations(await doc.save());
-  assert.equal(extracted.length, 4);
+  assert.equal(extracted.length, 2);
 
-  const [del1, del1Replies, del2, del2Replies] = extracted;
+  const [del1, del2] = extracted;
   assert.equal(del1.kind, 'delete');
   assert.equal(del1.sourceId, 'del-1');
   assert.equal(del1.comment, '');
-
-  assert.equal(del1Replies.kind, undefined);
-  assert.equal(del1Replies.externalId, 'papilot-replies:del-1');
-  assert.equal(del1Replies.comment, 'Sue: Agreed!');
-  assert.deepEqual(del1Replies.rects, del1.rects);
+  assert.equal(del1.strikeoutReplies, 'Sue: Agreed!');
 
   assert.equal(del2.kind, 'delete');
   assert.equal(del2.externalId, 'ext-strike-2');
   assert.equal(del2.comment, 'concise phrasing');
+  assert.equal(del2.strikeoutReplies, 'Bob: Also double-check notation.');
 
-  assert.equal(del2Replies.kind, undefined);
-  assert.equal(del2Replies.externalId, 'replies:ext-strike-2');
-  assert.equal(del2Replies.comment, 'Bob: Also double-check notation.');
-
-  // Verify the exact prompt produced by src/notes.ts.
-  const prompt = notesInstructions(extracted.map((item, i) => ({
-    id: `n-${i}`,
-    projectId: 'p',
-    key: 'k',
-    page: item.page,
-    rect: item.rect,
-    rects: item.rects,
-    ...(item.kind ? { kind: item.kind } : {}),
-    comment: item.comment,
-    quote: 'old wording',
-    source: null,
-    createdAt: i + 1,
-  })));
+  // Verify the exact prompt produced by src/notes.ts when StrikeOut notes and their
+  // separate reply notes are saved by the importer.
+  const promptNotes = extracted.flatMap((item, i) => [
+    {
+      id: `n-${i}`,
+      projectId: 'p',
+      key: 'k',
+      page: item.page,
+      rect: item.rect,
+      rects: item.rects,
+      ...(item.kind ? { kind: item.kind } : {}),
+      comment: item.comment,
+      quote: 'old wording',
+      source: null,
+      createdAt: i * 2 + 1,
+    },
+    ...(item.strikeoutReplies ? [{
+      id: `n-${i}-reply`,
+      projectId: 'p',
+      key: 'k',
+      page: item.page,
+      rect: item.rect,
+      rects: item.rects,
+      comment: item.strikeoutReplies,
+      quote: 'old wording',
+      source: null,
+      createdAt: i * 2 + 2,
+    }] : []),
+  ]);
+  const prompt = notesInstructions(promptNotes);
   assert.ok(!prompt.includes('Replace the marked text with: Sue: Agreed!'), 'replies must never become replacement text');
   assert.ok(!prompt.includes('Replace the marked text with: concise phrasing\n   \n   Bob:'), 'replies must never be appended to replacement text');
   assert.ok(prompt.includes('Note: Delete the marked text.'));
   assert.ok(prompt.includes('Note: Sue: Agreed!'));
   assert.ok(prompt.includes('Note: Replace the marked text with: concise phrasing'));
   assert.ok(prompt.includes('Note: Bob: Also double-check notation.'));
+
+  // Re-exporting a strikeout together with its linked reply note emits the reply as an
+  // ISO 32000 /Text /IRT annotation on the parent /StrikeOut so re-extraction stays structured.
+  const baseDoc = await PDFDocument.create();
+  baseDoc.addPage([500, 1000]);
+  const reexported = await annotatePdf(await baseDoc.save(), [
+    { id: 'del-1', page: 0, rect: [0.1, 0.18, 0.5, 0.2], rects: [[0.1, 0.18, 0.5, 0.2]], kind: 'delete', strike: true, comment: '' },
+    { id: 'reply-1', page: 0, rect: [0.1, 0.18, 0.5, 0.2], rects: [[0.1, 0.18, 0.5, 0.2]], comment: 'Sue: Agreed!', replyTo: 'del-1' },
+  ]);
+  const reextracted = await extractPdfAnnotations(reexported);
+  assert.equal(reextracted.length, 1);
+  assert.equal(reextracted[0].sourceId, 'del-1');
+  assert.equal(reextracted[0].kind, 'delete');
+  assert.equal(reextracted[0].comment, '');
+  assert.equal(reextracted[0].strikeoutReplies, 'Sue: Agreed!');
 });

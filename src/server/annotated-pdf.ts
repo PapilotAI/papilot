@@ -31,6 +31,8 @@ export interface ExportNote {
   review?: boolean;
   author?: string;
   strike?: boolean;
+  /** Parent note ID when this note holds /IRT discussion replies for a strikeout. */
+  replyTo?: string;
 }
 
 // A standard PDF annotation extracted from an external or round-tripped PDF,
@@ -40,6 +42,9 @@ export interface ExtractedAnnotation {
   rect: Rect;
   rects: Rect[];
   comment: string;
+  /** Combined /IRT discussion replies for a /StrikeOut annotation, kept separate
+   *  from the strikeout's own replacement body. */
+  strikeoutReplies?: string;
   kind?: MarkKind;
   group?: NoteGroup;
   stamp?: string;
@@ -232,7 +237,24 @@ export async function annotatePdf(input: Uint8Array, notes: ExportNote[]): Promi
     const existingAnnots = page.node.Annots();
     if (existingAnnots) page.node.set(PDFName.of('Annots'), existingAnnots.clone(ctx));
 
+    // Export primary notes first so any strikeout discussion reply notes whose
+    // parent is on this page can be emitted as standard ISO 32000 /Text /IRT
+    // replies pointing to the parent strikeout rather than competing highlights.
+    const pageNoteIds = new Set(pageNotes.map(note => note.id?.trim()).filter((id): id is string => Boolean(id)));
+    const primaryNotes: ExportNote[] = [];
+    const linkedReplies: ExportNote[] = [];
     for (const note of pageNotes) {
+      const parentId = note.replyTo?.trim();
+      if (parentId && pageNoteIds.has(parentId) && parentId !== note.id?.trim()) {
+        linkedReplies.push(note);
+      } else {
+        primaryNotes.push(note);
+      }
+    }
+
+    const exportedById = new Map<string, { ref: PDFRef; pdfRect: Rect }>();
+
+    for (const note of primaryNotes) {
       const isDelete = Boolean(note.strike || note.kind === 'delete');
       const isPoint = note.kind === 'point';
       const hasRects = Boolean(note.rects?.length);
@@ -307,7 +329,10 @@ export async function annotatePdf(input: Uint8Array, notes: ExportNote[]): Promi
       const subject = subjectFor(note);
       if (subject) annotDict.set(PDFName.of('Subj'), PDFHexString.fromText(subject));
       const id = note.id?.trim();
-      if (id) annotDict.set(PDFName.of('NM'), PDFHexString.fromText(`${PAPILOT_NM_PREFIX}${id}`));
+      if (id) {
+        annotDict.set(PDFName.of('NM'), PDFHexString.fromText(`${PAPILOT_NM_PREFIX}${id}`));
+        exportedById.set(id, { ref: annotRef, pdfRect });
+      }
 
       const popupDict = ctx.obj({
         Type: 'Annot',
@@ -321,6 +346,27 @@ export async function annotatePdf(input: Uint8Array, notes: ExportNote[]): Promi
       ctx.assign(popupRef, popupDict);
       page.node.addAnnot(annotRef);
       page.node.addAnnot(popupRef);
+    }
+
+    for (const replyNote of linkedReplies) {
+      const parent = exportedById.get(replyNote.replyTo!.trim());
+      if (!parent || !replyNote.comment.trim()) continue;
+      const replyRef = ctx.nextRef();
+      const replyDict = ctx.obj({
+        Type: 'Annot',
+        Subtype: 'Text',
+        P: page.ref,
+        Rect: parent.pdfRect,
+        IRT: parent.ref,
+        RT: PDFName.of('R'),
+        F: PRINT_FLAG,
+        M: modified,
+        Contents: PDFHexString.fromText(replyNote.comment),
+      });
+      // Omit /T so author prefixes already embedded in `replyNote.comment`
+      // (e.g. "Sue: Agreed!") are preserved verbatim without double-prefixing.
+      ctx.assign(replyRef, replyDict);
+      page.node.addAnnot(replyRef);
     }
   }
 
@@ -688,14 +734,15 @@ export async function extractPdfAnnotations(input: Uint8Array): Promise<Extracte
       if (isStrike) {
         // Keep a /StrikeOut note's comment strictly to its own replacement body;
         // Papilot treats `kind: 'delete'` comments literally as replacement text.
-        // Emit any /IRT discussion replies as a separate non-delete comment note
-        // at the same location with a deterministic identity so repeated imports
-        // stay idempotent and replies never become replacement instructions.
+        // Carry any /IRT discussion replies structurally on `strikeoutReplies`
+        // so the importer links them directly to the parent deletion note without
+        // synthetic /NM strings that could collide with genuine external IDs.
         results.push({
           page: pageIndex,
           rect,
           rects,
           comment: entry.comment,
+          ...(replyLines.length ? { strikeoutReplies: replyLines.join('\n\n') } : {}),
           kind: 'delete',
           ...(group ? { group } : {}),
           ...(stamp ? { stamp } : {}),
@@ -704,22 +751,6 @@ export async function extractPdfAnnotations(input: Uint8Array): Promise<Extracte
           ...(externalId ? { externalId } : {}),
           subtype,
         });
-        if (replyLines.length) {
-          const replyExternalId = sourceId
-            ? `papilot-replies:${sourceId}`
-            : externalId
-              ? `replies:${externalId}`
-              : undefined;
-          results.push({
-            page: pageIndex,
-            rect,
-            rects,
-            comment: replyLines.join('\n\n'),
-            ...(group ? { group } : {}),
-            ...(replyExternalId ? { externalId: replyExternalId } : {}),
-            subtype: 'StrikeOutReply',
-          });
-        }
         continue;
       }
 
