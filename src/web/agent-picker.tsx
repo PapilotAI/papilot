@@ -219,6 +219,8 @@ export function AgentPicker({
   const [recent, setRecent] = useState(readRecent);
   const [rail, setRail] = useState<RailTab>(agent);
   const [indicatorPos, setIndicatorPos] = useState<{ axis: 'y' | 'x'; offset: number } | null>(null);
+  const pendingFocus = useRef<'effort' | 'search' | null>(null);
+  const [focusTick, setFocusTick] = useState(0);
   const { favorites, toggleFavorite } = useFavoriteModels();
 
   const single = singleAgent && agents.length === 1;
@@ -399,6 +401,17 @@ export function AgentPicker({
     if (open) position();
   }, [open, agent, model, selected, effectiveRail, searching, favoriteChoices.length]);
 
+  // Apply post-selection / post-tab-switch focus synchronously on commit instead of
+  // scheduling a dangling requestAnimationFrame that can steal focus from subsequent input.
+  useLayoutEffect(() => {
+    const target = pendingFocus.current;
+    if (!target) return;
+    pendingFocus.current = null;
+    if (!open) return;
+    if (target === 'effort') focusEffort();
+    else focusSearchInput();
+  }, [open, agent, model, selected, effectiveRail, focusTick]);
+
   // Measure the active rail tab so the animated blue selection indicator slides smoothly.
   useLayoutEffect(() => {
     if (!open || !showSidebar) {
@@ -522,7 +535,8 @@ export function AgentPicker({
     if (!keepFocusInRail) {
       const view = viewOf(panel.current);
       if (!view.matchMedia('(pointer: coarse)').matches) {
-        view.requestAnimationFrame(() => focusSearchInput());
+        pendingFocus.current = 'search';
+        setFocusTick(tick => tick + 1);
       }
     }
   }
@@ -535,7 +549,8 @@ export function AgentPicker({
     if (moveFocusToEffort) {
       const view = viewOf(panel.current);
       if (!view.matchMedia('(pointer: coarse)').matches) {
-        view.requestAnimationFrame(() => { focusEffort(); });
+        pendingFocus.current = 'effort';
+        setFocusTick(tick => tick + 1);
       }
     }
   }
@@ -823,6 +838,7 @@ const optionDomId = (prefix: string, key: string) =>
       }
       onToggle={event => {
         const shown = (event.nativeEvent as ToggleEvent).newState === 'open';
+        if (!shown) pendingFocus.current = null;
         setOpen(shown);
         const focused = trigger.current?.ownerDocument.activeElement;
         if (!shown && (!focused || focused === trigger.current?.ownerDocument.body || panel.current?.contains(focused))) {
