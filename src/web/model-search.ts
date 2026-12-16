@@ -337,13 +337,19 @@ export function formatModelSelectLabel(
   const base = formatModelDisplayName(model);
   const sameName = siblings.filter(other => other.id !== model.id && formatModelDisplayName(other) === base);
   if (!sameName.length) return base;
-  const source = model.source?.trim() || '';
+  const effectiveOf = (item: { id: string; source?: string | null }) =>
+    item.source?.trim() || parseModelSlugTuple(item.id)?.[0] || '';
   const tupleProvider = parseModelSlugTuple(model.id)?.[0] || '';
-  const sourceCollides = Boolean(source && sameName.some(other => (other.source?.trim() || '') === source));
-  const qualifier = sourceCollides && tupleProvider && tupleProvider !== source
-    ? `${source} (${tupleProvider})`
-    : (source || tupleProvider);
-  return qualifier && qualifier !== base ? `${base} · ${qualifier}` : base;
+  const effective = effectiveOf(model);
+  const qualifierCollides = Boolean(effective && sameName.some(other => effectiveOf(other) === effective));
+  if (qualifierCollides) {
+    if (tupleProvider && tupleProvider !== effective) return `${base} · ${effective} (${tupleProvider})`;
+    if (tupleProvider) return `${base} · ${tupleProvider}`;
+    return `${base} · ${model.id}`;
+  }
+  if (effective && effective !== base) return `${base} · ${effective}`;
+  if (tupleProvider && tupleProvider !== base) return `${base} · ${tupleProvider}`;
+  return `${base} · ${model.id}`;
 }
 
 /** Float starred models to the top of a provider's list while preserving relative order. */

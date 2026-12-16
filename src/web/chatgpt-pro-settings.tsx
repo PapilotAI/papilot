@@ -69,8 +69,12 @@ export function ChatgptProSettings({ enabled, online, runtimes, load, save }: Ch
   const options: SelectOption[] = [
     { value: 'auto', label: t('Automatic') },
     ...localAgents.flatMap(agent => {
-      const models = shownModels(runtimes[agent], executor?.agent === agent ? executor.model : undefined);
-      const fallback = models.find(model => model.isDefault);
+      const shown = shownModels(runtimes[agent], executor?.agent === agent ? executor.model : undefined);
+      const missingSaved = executor?.agent === agent && executor.model && !shown.some(model => model.id === executor.model)
+        ? [{ id: executor.model, name: executor.model }]
+        : [];
+      const models = [...shown, ...missingSaved];
+      const fallback = shown.find(model => model.isDefault);
       return [
         { value: JSON.stringify([agent, '']), label: fallback ? `${formatModelSelectLabel(fallback, models)} · ${t('Default')}` : t('Default model'), group: AGENT_NAMES[agent] },
         ...models.map(model => ({ value: JSON.stringify([agent, model.id]), label: formatModelSelectLabel(model, models), group: AGENT_NAMES[agent] })),

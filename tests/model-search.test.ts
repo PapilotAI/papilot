@@ -105,6 +105,13 @@ test('formatModelSlug unwraps JSON-tuple wire IDs without changing ordinary slug
   ];
   assert.equal(formatModelSelectLabel(tupleOnlyPair[0], tupleOnlyPair), 'my-model · gateway');
   assert.equal(formatModelSelectLabel(tupleOnlyPair[1], tupleOnlyPair), 'my-model · gateway-b');
+  // Source colliding with another model's tuple provider is disambiguated via the tuple provider.
+  const crossQualifierPair = [
+    { id: '["gateway","my-model"]', name: '["gateway","my-model"]', source: 'gateway-b' },
+    { id: '["gateway-b","my-model"]', name: '["gateway-b","my-model"]' },
+  ];
+  assert.equal(formatModelSelectLabel(crossQualifierPair[0], crossQualifierPair), 'my-model · gateway-b (gateway)');
+  assert.equal(formatModelSelectLabel(crossQualifierPair[1], crossQualifierPair), 'my-model · gateway-b');
 });
 
 test('sortProviderModelsWithFavorites floats starred models to top preserving relative order', () => {

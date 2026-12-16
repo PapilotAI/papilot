@@ -28,7 +28,11 @@ function QuickModelSettings({ agents, api, single = false }: { agents: AgentOpti
   useEffect(() => { void api.load().then(result => setChoice(result.choice), failure => setError(failure instanceof Error ? failure.message : String(failure))); }, [api]);
   const options = [{ value: 'auto', label: t('Automatic') },
     ...agents.flatMap(option => {
-      const models = shownModels(option.runtime, choice?.agent === option.value ? choice.model ?? undefined : undefined);
+      const shown = shownModels(option.runtime, choice?.agent === option.value ? choice.model ?? undefined : undefined);
+      const missingSaved = choice?.agent === option.value && choice.model && !shown.some(item => item.id === choice.model)
+        ? [{ id: choice.model, name: choice.model }]
+        : [];
+      const models = [...shown, ...missingSaved];
       return models.map(item => ({ value: JSON.stringify([option.value, item.id]), label: formatModelSelectLabel(item, models), ...(single ? {} : { group: option.label }) }));
     })];
   const value = choice ? JSON.stringify([choice.agent, choice.model]) : 'auto';

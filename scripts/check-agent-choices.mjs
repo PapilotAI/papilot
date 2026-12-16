@@ -260,6 +260,16 @@ try {
       await quickOptionB.click();
       await expect(quickSelect).toHaveText('my-model · Gateway B');
       assert.deepEqual(quickChoice, { agent: 'deepseek', model: '["gateway-b","my-model"]', effort: null });
+      // Removing the saved model from the catalog keeps it disambiguated from the remaining sibling.
+      const savedDeepSeekModels = runtimes.deepseek.models;
+      runtimes.deepseek.models = savedDeepSeekModels.filter(m => m.id !== '["gateway-b","my-model"]');
+      await page.evaluate(() => window.dispatchEvent(new Event('online')));
+      await expect(quickSelect).toHaveText('my-model · gateway-b');
+      await quickSelect.click();
+      await expect(page.getByRole('option', { name: 'my-model · Gateway', exact: true })).toBeVisible();
+      await expect(page.getByRole('option', { name: 'my-model · gateway-b', exact: true })).toBeVisible();
+      await page.keyboard.press('Escape');
+      runtimes.deepseek.models = savedDeepSeekModels;
     }
     await context.close();
   }
