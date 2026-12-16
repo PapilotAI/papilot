@@ -1,5 +1,7 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState, type RefObject } from 'react';
+import { flushSync } from 'react-dom';
 import type { PDFDocumentProxy, PDFPageProxy, RenderTask } from 'pdfjs-dist';
+import { continuesCitation } from './pdf-citation.ts';
 import { citationEnd, pdfPeekRegion, resolvePdfDestination } from './pdf-destination.ts';
 import { t } from './i18n.ts';
 import { Icon } from './icons.tsx';
@@ -19,20 +21,21 @@ const internalLink = (target: EventTarget | null) => target instanceof Element
   ? target.closest<HTMLAnchorElement>('.linkAnnotation[data-internal-link] a[href*="#"]') : null;
 const redrawingLink = (link: HTMLAnchorElement) => Boolean(link.closest('.annotationLayer[hidden]'));
 
-// Annotations omit the prose between two uses of the same reference. Only
-// join successive lines when the link ends one line and starts the next.
-function wrapsCitation(link: HTMLAnchorElement, a: DOMRect, b: DOMRect) {
+// Read the page geometry once for the entire walk, before applying highlights.
+function citationText(link: HTMLAnchorElement) {
   const layer = link.closest('.page')?.querySelector('.textLayer');
-  if (!layer) return b.left < a.left;
-  for (const span of layer.querySelectorAll('span')) {
-    if (span.firstElementChild || !span.textContent?.trim()) continue;
-    const rect = span.getBoundingClientRect(), middle = (rect.top + rect.bottom) / 2;
-    // Look within a word space of the link, ignoring neighboring columns
-    // and small differences between glyph and annotation bounds.
-    if (middle > a.top && middle < a.bottom && rect.left <= a.right + a.height / 2 && rect.right > a.right + a.height / 4) return false;
-    if (middle > b.top && middle < b.bottom && rect.right >= b.left - b.height / 2 && rect.left < b.left - b.height / 4) return false;
+  const spans = [];
+  const range = document.createRange();
+  for (const span of layer?.querySelectorAll('span') ?? []) {
+    const node = span.firstChild;
+    if (span.firstElementChild || !(node instanceof Text) || !node.data.trim()) continue;
+    spans.push({ text: node.data, rect: span.getBoundingClientRect(), bounds(start: number, end: number) {
+      range.setStart(node, start);
+      range.setEnd(node, end);
+      return range.getBoundingClientRect();
+    } });
   }
-  return true;
+  return { spans, width: layer?.getBoundingClientRect().width ?? 0 };
 }
 
 // A single citation may have a separate PDF annotation for each line and
@@ -40,6 +43,8 @@ function wrapsCitation(link: HTMLAnchorElement, a: DOMRect, b: DOMRect) {
 function citationFragments(link: HTMLAnchorElement) {
   const links = [link];
   if (!link.hash.startsWith('#cite.')) return links;
+  let text: ReturnType<typeof citationText> | undefined;
+  const gaps: [HTMLAnchorElement, number][] = [];
   for (const forward of [false, true]) {
     let section = link.closest('.linkAnnotation');
     let rect = link.getBoundingClientRect();
@@ -49,17 +54,14 @@ function citationFragments(link: HTMLAnchorElement) {
       if (!other || other.href !== link.href) break;
       const next = other.getBoundingClientRect();
       const [a, b] = forward ? [rect, next] : [next, rect];
-      const gap = b.left - a.right, step = b.top - a.top;
-      const sameLine = Math.abs(step) < a.height / 2 && Math.abs(gap) < a.height;
-      const wrap = step >= a.height / 2 && step < a.height * 1.6 && b.left < a.right && wrapsCitation(link, a, b);
-      if (!sameLine && !wrap) break;
-      if (sameLine && gap > 0) {
-        (forward ? other : links[0]).style.setProperty('--citation-gap', `${100 * gap / b.width}%`);
-      }
+      if (!continuesCitation(a, b, text ??= citationText(link))) break;
+      const gap = b.left - a.right;
+      if (gap > 0) gaps.push([forward ? other : links[0], 100 * gap / b.width]);
       if (forward) links.push(other); else links.unshift(other);
       rect = next;
     }
   }
+  for (const [part, gap] of gaps) part.style.setProperty('--citation-gap', String(gap) + '%');
   return links;
 }
 
@@ -143,6 +145,9 @@ export function PdfPeek({ container, document: pdf, disabled }: {
       if (link?.matches(':focus-visible')) open(link);
     };
     const blur = (event: FocusEvent) => {
+      // WebKit blurs the PDF on mouse-down without focusing the pressed
+      // button. Keep the panel mounted until it receives the click.
+      if (event.relatedTarget === null && popup.matches(':active')) return;
       // PDF.js can briefly hide the same link during a zoom or fit update.
       if (event.relatedTarget === null && active === event.target && active && opened && redrawingLink(active)) {
         focusToRestore.current = active;
@@ -164,15 +169,20 @@ export function PdfPeek({ container, document: pdf, disabled }: {
         if (inside) active.focus({ preventScroll: true });
         close();
       } else if (event.key === 'Tab' && opened) {
-        // The panel is outside the PDF.js tab order. Return to the source
-        // before a forward Tab so it continues to the next PDF link.
-        const controls = popup.querySelectorAll<HTMLElement>('button,[tabindex="0"]');
-        const button = controls[0], last = controls[controls.length - 1];
-        if (document.activeElement === active && !event.shiftKey && button) {
-          event.preventDefault(); button.focus({ preventScroll: true });
-        } else if (inside && document.activeElement === (event.shiftKey ? button : last)) {
-          if (event.shiftKey) event.preventDefault();
+        // WebKit can skip native buttons. Insert the controls in order
+        // immediately after the source link in both popover modes.
+        if (!inside && (document.activeElement !== active || event.shiftKey)) return;
+        const controls = [...popup.querySelectorAll<HTMLElement>('button,[tabindex="0"]')];
+        const index = controls.findIndex(control => control === document.activeElement);
+        const next = controls[index + (event.shiftKey ? -1 : 1)];
+        if (next || event.shiftKey) {
+          event.preventDefault();
+          (next ?? active).focus({ preventScroll: true });
+        } else if (inside) {
+          // Remove the panel from tab order before the default Tab from
+          // the link can re-enter it at the end of the PDF.
           active.focus({ preventScroll: true });
+          flushSync(close);
         }
       }
     };
@@ -335,7 +345,7 @@ type Preview = {
   pageNumber: number;
   page: PDFPageProxy;
   destination: unknown[];
-  end?: number;
+  end?: number | null;
   content: Awaited<ReturnType<PDFPageProxy['getTextContent']>> | null;
 };
 
