@@ -308,23 +308,32 @@ try {
       const shareButton = page.getByRole('button', { name: 'Share', exact: true });
       await expect(shareButton).toBeVisible();
 
-      // Open Share menu and verify both Export and Import entries are present.
+      // Open Share menu and verify Export stays in Share while Import is NOT in Share.
       await shareButton.click();
       const exportItem = page.getByRole('menuitem', { name: 'Export PDF with notes', exact: true });
-      const importItem = page.getByRole('menuitem', { name: 'Import notes from PDF…', exact: true });
       await expect(exportItem).toBeVisible();
       await expect(exportItem).toBeDisabled();
-      await expect(importItem).toBeVisible();
-      await expect(importItem).toBeEnabled();
+      await expect(page.getByRole('menuitem', { name: 'Import notes from PDF…', exact: true })).toHaveCount(0);
+      await page.keyboard.press('Escape');
+
+      // Open My notes drawer: empty state exposes both header icon button and empty-state Import button.
+      const libraryButton = page.getByRole('button', { name: /^My notes(?: · .+)?$/ });
+      await libraryButton.click();
+      const library = page.getByRole('complementary', { name: 'PDF note library' });
+      const headerImportBtn = library.locator('.notes-import-trigger');
+      const emptyImportBtn = library.locator('.notes-empty').getByRole('button', { name: 'Import notes from PDF…', exact: true });
+      await expect(headerImportBtn).toBeVisible();
+      await expect(headerImportBtn).toBeEnabled();
+      await expect(emptyImportBtn).toBeVisible();
 
       if (profile.name === 'desktop-light') {
         await page.screenshot({ animations: 'disabled', path: 'test-results/pdf-annotation-import-menu-desktop-light.png' });
       }
 
-      // Upload annotated PDF via the native file chooser -> real Fastify POST /annotations/import.
+      // Upload annotated PDF via the My notes empty-state Import button -> real Fastify POST /annotations/import.
       const [chooser] = await Promise.all([
         page.waitForEvent('filechooser'),
-        importItem.click(),
+        emptyImportBtn.click(),
       ]);
       await chooser.setFiles({
         name: 'coauthor-annotated.pdf',
@@ -332,7 +341,7 @@ try {
         buffer: Buffer.from(annotatedPdf),
       });
 
-      const statusToast = page.locator('.toast.toast-status[role="status"]');
+      const statusToast = library.locator('.notes-import-status[role="status"]');
       await expect(statusToast).toBeVisible();
       await expect(statusToast).toContainText('Imported 2 notes');
 
@@ -340,12 +349,11 @@ try {
       await expect(page.locator('.note-layer .note-mark')).toHaveCount(1);
       await expect(page.locator('.note-layer .note-point')).toHaveCount(1);
 
-      // Open My notes panel and verify both imported notes are listed.
-      const libraryButton = page.getByRole('button', { name: /^My notes(?: · .+)?$/ });
-      await libraryButton.click();
-      const library = page.getByRole('complementary', { name: 'PDF note library' });
+      // Both imported notes appear live inside My notes, empty-state CTA disappears, header Import stays available.
       await expect(library.getByText('Clarify the introduction.')).toBeVisible();
       await expect(library.getByText('Verify notation here')).toBeVisible();
+      await expect(library.locator('.notes-empty')).toHaveCount(0);
+      await expect(headerImportBtn).toBeVisible();
 
       await page.screenshot({ animations: 'disabled', path: `test-results/pdf-annotation-import-${profile.name}.png` });
 
@@ -355,11 +363,10 @@ try {
 
       // Exercise duplicate detection, round-trip reply updates, and partial page mismatch reporting on desktop-light.
       if (profile.name === 'desktop-light') {
-        // Re-import identical PDF -> all duplicates.
-        await shareButton.click();
+        // Re-import identical PDF via My notes header button -> all duplicates.
         const [reChooser] = await Promise.all([
           page.waitForEvent('filechooser'),
-          page.getByRole('menuitem', { name: 'Import notes from PDF…', exact: true }).click(),
+          headerImportBtn.click(),
         ]);
         await reChooser.setFiles({
           name: 'coauthor-annotated.pdf',
@@ -397,10 +404,9 @@ try {
         })));
         const repliedPdf = await exportedDoc.save();
 
-        await shareButton.click();
         const [replyChooser] = await Promise.all([
           page.waitForEvent('filechooser'),
-          page.getByRole('menuitem', { name: 'Import notes from PDF…', exact: true }).click(),
+          headerImportBtn.click(),
         ]);
         await replyChooser.setFiles({
           name: 'replied.pdf',
@@ -413,10 +419,9 @@ try {
         await expect(page.locator('.note-layer .note-tag')).toHaveCount(2);
 
         // Partial page mismatch: 1 new note imported + 1 out-of-range note skipped.
-        await shareButton.click();
         const [mismatchChooser] = await Promise.all([
           page.waitForEvent('filechooser'),
-          page.getByRole('menuitem', { name: 'Import notes from PDF…', exact: true }).click(),
+          headerImportBtn.click(),
         ]);
         await mismatchChooser.setFiles({
           name: 'partial-mismatch.pdf',
@@ -434,10 +439,9 @@ try {
           { page: 2, rect: [0.1, 0.2, 0.5, 0.24], rects: [[0.1, 0.2, 0.5, 0.24]], comment: 'Page 3 note' },
           { page: 3, rect: [0.1, 0.2, 0.5, 0.24], rects: [[0.1, 0.2, 0.5, 0.24]], comment: 'Page 4 note' },
         ]);
-        await shareButton.click();
         const [outChooser] = await Promise.all([
           page.waitForEvent('filechooser'),
-          page.getByRole('menuitem', { name: 'Import notes from PDF…', exact: true }).click(),
+          headerImportBtn.click(),
         ]);
         await outChooser.setFiles({
           name: 'all-out-of-range.pdf',
