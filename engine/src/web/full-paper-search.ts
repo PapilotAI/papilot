@@ -70,9 +70,25 @@ export function fullPaperSearch(container: HTMLElement, root: HTMLElement, pdf: 
             if (root.scrollWidth > root.clientWidth + 1) {
               const pageWidth = Number(page.dataset.pdfWidth) || 0;
               let matchLeft = tBox.left, matchWidth = tBox.width;
-              if (!target.classList.contains('paper-find-mark') && target.dataset.pdfLeft === undefined && pageWidth > 0) {
-                matchLeft = tBox.left + (left / pageWidth) * tBox.width;
-                matchWidth = ((right - left) / pageWidth) * tBox.width;
+              if (!target.classList.contains('paper-find-mark')) {
+                const col = target.closest<HTMLElement>('.paper-column');
+                const boxLeft = col?.dataset.boxLeft !== undefined
+                  ? Number(col.dataset.boxLeft)
+                  : target.dataset.pdfLeft !== undefined
+                    ? Number(target.dataset.pdfLeft)
+                    : Number(page.dataset.visLeft ?? 0);
+                const boxRight = col?.dataset.boxRight !== undefined
+                  ? Number(col.dataset.boxRight)
+                  : target.dataset.pdfRight !== undefined
+                    ? Number(target.dataset.pdfRight)
+                    : Number(page.dataset.visRight ?? pageWidth);
+                const boxSpan = boxRight - boxLeft;
+                if (boxSpan > 0) {
+                  const clampedL = Math.max(boxLeft, Math.min(boxRight, left));
+                  const clampedR = Math.max(clampedL, Math.min(boxRight, right));
+                  matchLeft = tBox.left + ((clampedL - boxLeft) / boxSpan) * tBox.width;
+                  matchWidth = ((clampedR - clampedL) / boxSpan) * tBox.width;
+                }
               }
               if (matchLeft < rBox.left || matchLeft + matchWidth > rBox.right) {
                 const desired = root.scrollLeft + (matchLeft - rBox.left) - Math.max(16, (root.clientWidth - matchWidth) / 2);

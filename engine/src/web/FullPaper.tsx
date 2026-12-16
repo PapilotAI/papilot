@@ -635,7 +635,7 @@ function Pages({
         ),
       )}
       {paper.pages.map((bands, page) => (
-        <section className="paper-page" data-page={page} data-page-label={paper.labels?.[page] ?? String(page + 1)} data-reader-page={page} data-pdf-width={paper.width} data-pdf-height={paper.height} key={page}>
+        <section className="paper-page" data-page={page} data-page-label={paper.labels?.[page] ?? String(page + 1)} data-reader-page={page} data-pdf-width={paper.width} data-pdf-height={paper.height} data-vis-left={visLeft} data-vis-right={visRight} key={page}>
           {bands.map((band, b) =>
             band.kind === "full" ? (
               <Fragment key={`band-${b}`}>

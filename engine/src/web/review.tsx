@@ -743,22 +743,20 @@ export function ReviewApp({
     let offset = 0;
     if (back && back.index === index && back.paper === paperView) { offset = back.offset; returning.current = null; }
     const rootBox = root.getBoundingClientRect(),
-      artBox = article.getBoundingClientRect(),
-      minVisibleX = Math.min(48, rootBox.width * 0.25);
+      artBox = article.getBoundingClientRect();
     const startLeft = root.scrollLeft;
     let left = startLeft;
-    const focusStrip = !isCardHorizontallyReadable(article, rootBox)
-      ? [...article.querySelectorAll<HTMLElement>(".side .pdf-strip")].find((el) => !el.closest("[hidden]"))
-      : undefined;
-    const targetBox = focusStrip ? focusStrip.getBoundingClientRect() : artBox;
-    if (
-      focusStrip ||
-      targetBox.right <= rootBox.left + minVisibleX ||
-      targetBox.left >= rootBox.right - minVisibleX ||
-      targetBox.left < rootBox.left
-    ) {
+    const visibleStrips = [...article.querySelectorAll<HTMLElement>(".side .pdf-strip")].filter(
+      (el) => !el.closest("[hidden]"),
+    );
+    const cardReadable = isCardHorizontallyReadable(article, rootBox);
+    if (!cardReadable) {
+      const targetBox = (visibleStrips[0] ?? article).getBoundingClientRect();
       const paddingLeft = parseFloat(getComputedStyle(root).paddingLeft) || 0;
       left = Math.max(0, startLeft + targetBox.left - rootBox.left - paddingLeft);
+    } else if (!visibleStrips.length && artBox.left < rootBox.left) {
+      const paddingLeft = parseFloat(getComputedStyle(root).paddingLeft) || 0;
+      left = Math.max(0, startLeft + artBox.left - rootBox.left - paddingLeft);
     }
     const maxScrollLeft = Math.max(0, root.scrollWidth - root.clientWidth),
       clampedLeft = Math.min(left, maxScrollLeft);

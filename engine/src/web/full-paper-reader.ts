@@ -159,18 +159,41 @@ export function fullPaperReader(container: HTMLElement, root: HTMLElement, pdf: 
     // most visible page, including at the end of a short PDF on a tall phone.
     const current = visible[state.page - 1];
     const page = current?.fraction === 1 ? current.index : visible.sort((a, b) => b.fraction - a.fraction)[0]?.index ?? 0;
-    let section = -1;
     const rootBox = root.getBoundingClientRect();
+    if (activeColumn && activeColumn.page !== page) {
+      activeColumn = null;
+    } else if (activeColumn) {
+      const activeEl = list[page];
+      const activeWidth = Number(activeEl?.dataset.pdfWidth) || 0;
+      const activeVisible = activeEl
+        ? [...activeEl.querySelectorAll<HTMLElement>('[data-pdf-left]')].some(
+            item =>
+              !item.closest('[hidden]') &&
+              matchesX(item, activeColumn!.x, activeWidth) &&
+              isBandHorizontallyReadable(item, rootBox, activeWidth),
+          )
+        : false;
+      if (!activeVisible) activeColumn = null;
+    }
+    const outlineItemVisibleOnPage = (element: HTMLElement, item: typeof state.outline[number], band: HTMLElement | undefined) => {
+      const pageWidth = Number(element.dataset.pdfWidth) || 0;
+      if (item.left != null && pageWidth > 0) {
+        const crop = cropRange(pageWidth);
+        if (item.left < crop.left - 1 || item.left > crop.right + 1) return false;
+      }
+      if (!band || band.dataset.pdfLeft === undefined) return true;
+      if (item.left != null && !matchesX(band, item.left, pageWidth)) return false;
+      if (!isBandHorizontallyReadable(band, rootBox, pageWidth)) return false;
+      if (activeColumn && activeColumn.page === item.page - 1 && Number(band.dataset.pdfLeft) > activeColumn.x + 1) return false;
+      return true;
+    };
+    let section = -1;
     state.outline.forEach((item, index) => {
       const itemPage = item.page - 1, element = list[itemPage];
       if (!element) return;
       if (itemPage === page) {
-        const pageWidth = Number(element.dataset.pdfWidth) || 0;
         const band = resolveBand(element, item.top, item.left ?? null);
-        if (band && band.dataset.pdfLeft !== undefined) {
-          if (!isBandHorizontallyReadable(band, rootBox, pageWidth)) return;
-          if (activeColumn && activeColumn.page === page && Number(band.dataset.pdfLeft) > activeColumn.x + 1) return;
-        }
+        if (!outlineItemVisibleOnPage(element, item, band)) return;
       }
       if (destination(element, item.top, item.left ?? null) <= root.scrollTop + root.clientHeight * 0.4) section = index;
     });
@@ -178,16 +201,8 @@ export function fullPaperReader(container: HTMLElement, root: HTMLElement, pdf: 
       const lastItem = state.outline[state.outline.length - 1];
       const lastEl = list[lastItem.page - 1];
       const lastBand = lastEl ? resolveBand(lastEl, lastItem.top, lastItem.left ?? null) : undefined;
-      const lastWidth = Number(lastEl?.dataset.pdfWidth) || 0;
-      const lastSkipped = Boolean(
-        lastBand &&
-          lastBand.dataset.pdfLeft !== undefined &&
-          (!isBandHorizontallyReadable(lastBand, rootBox, lastWidth) ||
-            (activeColumn && activeColumn.page === lastItem.page - 1 && Number(lastBand.dataset.pdfLeft) > activeColumn.x + 1)),
-      );
-      if (!lastSkipped) section = state.outline.length - 1;
+      if (lastEl && outlineItemVisibleOnPage(lastEl, lastItem, lastBand)) section = state.outline.length - 1;
     }
-    if (activeColumn && activeColumn.page !== page) activeColumn = null;
     state = { ...state, page: page + 1, section };
     announce();
     mark();
