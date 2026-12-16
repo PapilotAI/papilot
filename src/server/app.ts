@@ -2490,6 +2490,7 @@ export async function buildApp(options: AppOptions) {
         store.annotations(current.id).filter(note => note.deletedAt === undefined && !note.taskId && !isTaskReviewNote(note) && note.key === key),
       );
       const updateIndexedNote = (index: ActiveIndex, saved: Annotation) => {
+        const prev = index.byId.get(saved.id);
         index.byId.set(saved.id, saved);
         if (saved.pdfImport?.replyTo) {
           if (saved.kind !== 'delete') index.byReplyTo.set(saved.pdfImport.replyTo, saved);
@@ -2514,6 +2515,24 @@ export async function buildApp(options: AppOptions) {
           Boolean(saved.rects?.length),
           saved.comment,
         );
+        if (prev && !prev.pdfImport?.id && !prev.pdfImport?.replyTo) {
+          const prevKey = unnamedBucketKey(
+            prev.page,
+            prev.kind,
+            prev.group,
+            prev.author?.name,
+            Boolean(prev.rects?.length),
+            prev.comment,
+          );
+          if (prevKey !== bucketKey) {
+            const oldList = index.unnamedByKey.get(prevKey);
+            if (oldList) {
+              const oldIdx = oldList.findIndex(entry => entry.id === prev.id);
+              if (oldIdx >= 0) oldList.splice(oldIdx, 1);
+              if (!oldList.length) index.unnamedByKey.delete(prevKey);
+            }
+          }
+        }
         const list = index.unnamedByKey.get(bucketKey);
         if (list) {
           const idx = list.findIndex(entry => entry.id === saved.id);
@@ -2594,6 +2613,7 @@ export async function buildApp(options: AppOptions) {
         const initialFallback = initialIdentity ? undefined : findFallbackMatch(initialIndex, item);
         const initialMatch = initialIdentity ?? initialFallback;
         let parentNote: Annotation | null = null;
+        let resolvedFromInitial = false;
         if (initialMatch) {
           // Single targeted live-state check: if a note matched at import start
           // (named or unnamed) was deleted or started sending concurrently while
@@ -2604,8 +2624,9 @@ export async function buildApp(options: AppOptions) {
             if (item.strikeoutReplies) skippedDuplicates++;
             continue;
           }
-          parentNote = live;
           if (initialIdentity) {
+            resolvedFromInitial = true;
+            parentNote = live;
             const nextComment = normalizeComment(item.comment);
             const prevComment = normalizeComment(live.comment);
             if (nextComment === prevComment || (!nextComment && live.kind !== 'delete' && Boolean(prevComment))) {
@@ -2616,10 +2637,14 @@ export async function buildApp(options: AppOptions) {
               parentNote = saved;
               updated.push(saved);
             }
-          } else {
+          } else if (sameExternalFallback(item, live)) {
+            // Live note still matches all fallback attributes -> true duplicate.
+            resolvedFromInitial = true;
+            parentNote = live;
             skippedDuplicates++;
           }
-        } else {
+        }
+        if (!resolvedFromInitial) {
           const identityMatch = findIdentityMatch(currentIndex, item);
           const fallbackMatch = identityMatch ? undefined : findFallbackMatch(currentIndex, item);
           if (identityMatch) {

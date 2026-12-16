@@ -809,6 +809,79 @@ test('unchanged large re-import uses indexed O(N) lookups even with a preparing 
   }
 });
 
+test('named comment update followed by unnamed highlight with old comment imports both on first upload', async () => {
+  const f = await fixture();
+  try {
+    const onePage = await PDFDocument.create();
+    onePage.addPage([500, 1000]);
+    const pdfPath = path.join(f.dist, 'mixed-named-unnamed.pdf');
+    const baseBytes = await onePage.save();
+    fs.writeFileSync(pdfPath, baseBytes);
+    f.manuscripts.pdf = () => pdfPath;
+
+    const existing = f.store.saveAnnotation({
+      id: 'note-old-to-new',
+      projectId: 'paper',
+      key: 'current',
+      page: 0,
+      rect: [0.1, 0.18, 0.4, 0.2],
+      rects: [[0.1, 0.18, 0.4, 0.2]],
+      group: 'yellow',
+      comment: 'Old',
+      quote: 'q',
+      source: null,
+      createdAt: 1,
+    });
+
+    const doc = await PDFDocument.load(baseBytes);
+    const ctx = doc.context;
+    const page = doc.getPage(0);
+    const rect = [50, 800, 200, 820];
+    const quads = [50, 820, 200, 820, 50, 800, 200, 800];
+    // 1. Named Papilot highlight updating existing comment "Old" -> "New".
+    page.node.addAnnot(ctx.register(ctx.obj({
+      Type: 'Annot', Subtype: 'Highlight', NM: PDFString.of(`papilot:${existing.id}`),
+      Subj: PDFString.of('Yellow'),
+      Rect: rect, QuadPoints: quads, C: [1, 0.95, 0.2], Contents: PDFString.of('New'),
+    })));
+    // 2. Distinct UNNAMED highlight at the same coordinates with comment "Old".
+    page.node.addAnnot(ctx.register(ctx.obj({
+      Type: 'Annot', Subtype: 'Highlight',
+      Rect: rect, QuadPoints: quads, C: [1, 0.95, 0.2], Contents: PDFString.of('Old'),
+    })));
+    const payloadBytes = await doc.save();
+
+    const upload = () => {
+      const form = multipartPdf(payloadBytes);
+      return f.local.inject({
+        method: 'POST',
+        url: '/api/projects/paper/manuscript/annotations/import?key=current',
+        headers: { ...f.as, 'content-type': form.contentType },
+        payload: form.payload,
+      });
+    };
+
+    const res1 = await upload();
+    assert.equal(res1.statusCode, 200);
+    const body1 = res1.json() as PdfAnnotationImportResult;
+    assert.equal(body1.updated.length, 1, 'named note updated from Old to New');
+    assert.equal(body1.updated[0].id, existing.id);
+    assert.equal(body1.updated[0].comment, 'New');
+    assert.equal(body1.imported.length, 1, 'distinct unnamed highlight with Old comment imported on first upload');
+    assert.equal(body1.imported[0].comment, 'Old');
+    assert.equal(body1.skippedDuplicates, 0);
+
+    const res2 = await upload();
+    assert.equal(res2.statusCode, 200);
+    const body2 = res2.json() as PdfAnnotationImportResult;
+    assert.equal(body2.imported.length, 0);
+    assert.equal(body2.updated.length, 0);
+    assert.equal(body2.skippedDuplicates, 2, 're-import skips both notes cleanly');
+  } finally {
+    await f.close();
+  }
+});
+
 test('preserves distinct external annotations (NM, author, color, Square vs Highlight) while staying idempotent', async () => {
   const f = await fixture();
   try {
