@@ -137,6 +137,21 @@ function notePaper(value: unknown, rounds: number): NonNullable<NoteSummary['pap
   if (paper.noImage !== undefined && typeof paper.noImage !== 'boolean') throw invalid();
   return { page: paper.page as number, rects, ...(paper.round ? { round: paper.round as number } : paper.key ? { key: paper.key as string } : paper.build ? { build: paper.build as string } : {}), ...(paper.side ? { side: paper.side as 'before' | 'after' } : {}), ...(paper.noImage ? { noImage: true } : {}) };
 }
+function noteChat(value: unknown): NonNullable<NoteSummary['chat']> {
+  const chat = value as Record<string, unknown> | null, invalid = () => new Error('Invalid note location.');
+  if (!chat || typeof chat !== 'object') throw invalid();
+  const itemId = typeof chat.itemId === 'string' ? chat.itemId.trim() : '';
+  const speaker = typeof chat.speaker === 'string' ? chat.speaker.trim() : '';
+  if (!itemId || itemId.length > 200 || !speaker || speaker.length > 120) throw invalid();
+  if (!Number.isSafeInteger(chat.createdAt) || (chat.createdAt as number) < 0) throw invalid();
+  let offsets: { startOffset: number; endOffset: number } | undefined;
+  if (chat.startOffset !== undefined || chat.endOffset !== undefined) {
+    if (!Number.isSafeInteger(chat.startOffset) || !Number.isSafeInteger(chat.endOffset)
+      || (chat.startOffset as number) < 0 || (chat.endOffset as number) <= (chat.startOffset as number)) throw invalid();
+    offsets = { startOffset: chat.startOffset as number, endOffset: chat.endOffset as number };
+  }
+  return { itemId, speaker, createdAt: chat.createdAt as number, ...offsets };
+}
 function readQuickNotes(value: unknown): QuickNote[] {
   const valid = validateQuickNotes(value);
   if (!valid) throw new Error('Invalid quick notes.');
@@ -1438,7 +1453,9 @@ export async function buildApp(options: AppOptions) {
           return { file: string(source.file, 'Source file', 4096), lines: source.lines as [number, number] };
         });
         const paper = note.paper === undefined ? undefined : notePaper(note.paper, task.review?.round || 0);
-        return { ...(groupInstruction ? { context: ['Color group instruction: ' + groupInstruction] } : {}), ...(paper ? { paper } : {}), ...(noteId ? { id: string(noteId, 'Note ID', 100) } : {}), where: string(note.where, 'Note location'), quote: optional(note.quote, 'PDF text'), comment, ...(note.group ? { group: note.group } : {}), ...(note.kind ? { kind: note.kind } : {}), ...(stamp ? { stamp } : {}), ...(anchor ? { anchor: { sources, ...(anchor.round ? { round: anchor.round } : {}) } } : {}) };
+        const chat = note.chat === undefined ? undefined : noteChat(note.chat);
+        if (paper && chat) throw new Error('Invalid note location.');
+        return { ...(groupInstruction ? { context: ['Color group instruction: ' + groupInstruction] } : {}), ...(paper ? { paper } : {}), ...(chat ? { chat } : {}), ...(noteId ? { id: string(noteId, 'Note ID', 100) } : {}), where: string(note.where, 'Note location'), quote: optional(note.quote, 'PDF text'), comment, ...(note.group ? { group: note.group } : {}), ...(note.kind ? { kind: note.kind } : {}), ...(stamp ? { stamp } : {}), ...(anchor ? { anchor: { sources, ...(anchor.round ? { round: anchor.round } : {}) } } : {}) };
       });
     }
     const text = feedback || skill || reviewNotes || attachments.length ? optional(b.text, 'Revision instructions') : string(b.text, 'Revision instructions');
