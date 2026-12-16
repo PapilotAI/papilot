@@ -475,6 +475,22 @@ it("rehomes a multi-column change onto its visible continuation when cropping hi
       expect(band.columns[1].cuts.flatMap((c) => c.shown.map((s) => s.index))).toEqual([0]);
     }
   }
+  // Cross-column edit with Before in the left column and After in the right
+  // column rehomes onto the visible left column under [0, 300] crop while
+  // keeping the right-column revised-region exclusion intact.
+  const crossSide = change(
+    0,
+    [strip([315, 100, 560, 125])],
+    [strip([35, 100, 280, 125])],
+  );
+  const leftCrop = plan([crossSide], 1, null, [{ page: 1, label: "1", split: 300, spanning: [] }], [0, 300]);
+  const lcBand = leftCrop.pages[0][0];
+  expect(lcBand.kind).toBe("columns");
+  if (lcBand.kind === "columns") {
+    expect(lcBand.columns[0].cuts.flatMap((c) => c.shown.map((s) => s.index))).toEqual([0]);
+    expect(lcBand.columns[1].cuts.flatMap((c) => c.shown)).toEqual([]);
+    expect(lcBand.columns[1].cuts.some((c) => c.replaced && c.regions?.some((r) => r.stop === 0))).toBe(true);
+  }
 });
 
 it("shows a multi-page change once and preserves source-only change placement", () => {

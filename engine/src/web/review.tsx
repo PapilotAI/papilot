@@ -510,12 +510,20 @@ export function ReviewApp({
     // Queued decisions show as made until the server confirms or refuses them.
     decisions = useMemo(() => withQueued(state?.decisions ?? {}, queued), [state?.decisions, queued]),
     rejectedStopSet = useMemo(() => {
-      const out = new Set<number>();
+      const out = new Map<number, "before" | "partial">();
       stops.forEach((stop, index) => {
-        if (stop.units.some((id) => decisions[id] === "rejected")) out.add(index);
+        if (!stop.units.some((id) => decisions[id] === "rejected")) return;
+        const beforeOnly =
+          !history &&
+          index !== linkedChange &&
+          !focused?.some((id) => stop.units.includes(id)) &&
+          (changes
+            ? stopState(stop.units, decisions) === "rejected"
+            : resolvedSide(stop.units, decisions) === "before");
+        out.set(index, beforeOnly ? "before" : "partial");
       });
       return out;
-    }, [stops, decisions]),
+    }, [stops, decisions, history, linkedChange, focused, changes]),
     count = progress(decisions),
     undecided = Object.keys(decisions).filter(
       (id) => decisions[id] === "pending" && inFocus(id) && !waiting.has(id),

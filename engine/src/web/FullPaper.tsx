@@ -189,7 +189,7 @@ export function FullPaper({
   active?: boolean;
   crop?: PdfReaderCrop;
   onCrop?: (crop: PdfReaderCrop) => void;
-  rejectedStops?: ReadonlySet<number>;
+  rejectedStops?: ReadonlyMap<number, "before" | "partial">;
 }) {
   const [loaded, setLoaded] = useState<Loaded | null>(null),
     [inferredColumns, setInferredColumns] = useState<Map<number, PageColumnLayout> | undefined>(undefined),
@@ -310,15 +310,20 @@ export function FullPaper({
     }
     for (const change of changes) {
       const after = change.block.after;
+      const afterReadable = after.map((s) => (stripReadableInCrop(s, visLeft, visRight) ? "1" : "0")).join("");
       if (after.length > 1) {
-        const readable = after.map((s) => (stripReadableInCrop(s, visLeft, visRight) ? "1" : "0")).join("");
-        if (readable.includes("0") && readable.includes("1")) needsPlan = true;
-        parts.push(`a${change.index}:${readable}`);
+        if (afterReadable.includes("0") && afterReadable.includes("1")) needsPlan = true;
+        parts.push(`a${change.index}:${afterReadable}`);
       }
       const before = !change.block.identical && !change.block.reflow ? change.block.before : [];
-      if (before.length > 1) {
+      if (before.length > 0) {
         const readable = before.map((s) => (stripReadableInCrop(s, visLeft, visRight) ? "1" : "0")).join("");
-        if (readable.includes("0") && readable.includes("1")) needsPlan = true;
+        if (
+          (before.length > 1 && readable.includes("0") && readable.includes("1")) ||
+          (after.length > 0 && !afterReadable.includes("1") && readable.includes("1"))
+        ) {
+          needsPlan = true;
+        }
         parts.push(`b${change.index}:${readable}`);
       }
       parts.push(`u${change.index}:${blockReadableInCrop(change.block, visLeft, visRight) ? "1" : "0"}`);
@@ -432,7 +437,7 @@ function Pages({
   preparing?: number;
   crop?: PdfReaderCrop;
   onCrop?: (crop: PdfReaderCrop) => void;
-  rejectedStops?: ReadonlySet<number>;
+  rejectedStops?: ReadonlyMap<number, "before" | "partial">;
   onHiddenStops?: (stops: number[]) => void;
 }) {
   const box = useRef<HTMLDivElement>(null),
@@ -454,7 +459,9 @@ function Pages({
   const hiddenStops = useMemo(() => {
     const hidden = new Set<number>();
     const stopReadable = (c: PlacedChange) => {
-      if (rejectedStops?.has(c.index) && c.block.before.length) {
+      // Only fully rejected stops hide their After side; partially rejected
+      // stops still display both Before and After and check all rendered strips.
+      if (rejectedStops?.get(c.index) === "before" && c.block.before.length) {
         return c.block.before.some((s) => stripReadableInCrop(s, visLeft, visRight));
       }
       return blockReadableInCrop(c.block, visLeft, visRight);

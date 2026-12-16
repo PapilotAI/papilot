@@ -86,6 +86,17 @@ export function fullPaperReader(container: HTMLElement, root: HTMLElement, pdf: 
     const minVisible = Math.min(48, rootBox.width * 0.25, Math.max(0, b.width) * 0.5);
     return overlap >= Math.max(1, minVisible);
   };
+  const isPdfXVisibleOnFullPage = (element: HTMLElement, x: number, pageWidth: number, rootBox: DOMRect) => {
+    const crop = cropRange(pageWidth);
+    if (x < crop.left - 1 || x > crop.right + 1) return false;
+    const elemBox = element.getBoundingClientRect();
+    if (root.scrollWidth <= root.clientWidth + 1 && elemBox.width <= rootBox.width + 1) return true;
+    const minVis = Math.min(48, rootBox.width * 0.25);
+    const headingX = elemBox.left + ((x - crop.left) / crop.span) * elemBox.width;
+    const colRightPdf = x < pageWidth / 2 - 1 ? pageWidth / 2 : pageWidth;
+    const headingRight = elemBox.left + ((colRightPdf - crop.left) / crop.span) * elemBox.width;
+    return headingX < rootBox.right - minVis && headingRight > rootBox.left + minVis;
+  };
   // The page the controls show, and the line of it at the top of the view,
   // in PDF points from the page's top; its top when it starts lower down.
   const currentSpot = (): { page: number; y: number; x: number | null; height: number } | null => {
@@ -130,11 +141,15 @@ export function fullPaperReader(container: HTMLElement, root: HTMLElement, pdf: 
         return colLeft;
       }
       const elemBox = element.getBoundingClientRect();
+      if (
+        activeColumn &&
+        activeColumn.page === state.page - 1 &&
+        isPdfXVisibleOnFullPage(element, activeColumn.x, pageWidth, rootBox)
+      ) {
+        return Math.max(crop.left, Math.min(crop.right, activeColumn.x));
+      }
       if (elemBox.width > 1 && rootBox.left > elemBox.left + 1) {
         return Math.max(crop.left, Math.min(crop.right, crop.left + ((rootBox.left - elemBox.left) / elemBox.width) * crop.span));
-      }
-      if (activeColumn && activeColumn.page === state.page - 1) {
-        return Math.max(crop.left, Math.min(crop.right, activeColumn.x));
       }
       return crop.left > 0.5 ? crop.left : null;
     };
@@ -168,17 +183,6 @@ export function fullPaperReader(container: HTMLElement, root: HTMLElement, pdf: 
     const current = visible[state.page - 1];
     const page = current?.fraction === 1 ? current.index : visible.sort((a, b) => b.fraction - a.fraction)[0]?.index ?? 0;
     const rootBox = root.getBoundingClientRect();
-    const isPdfXVisibleOnFullPage = (element: HTMLElement, x: number, pageWidth: number) => {
-      const crop = cropRange(pageWidth);
-      if (x < crop.left - 1 || x > crop.right + 1) return false;
-      const elemBox = element.getBoundingClientRect();
-      if (root.scrollWidth <= root.clientWidth + 1 && elemBox.width <= rootBox.width + 1) return true;
-      const minVis = Math.min(48, rootBox.width * 0.25);
-      const headingX = elemBox.left + ((x - crop.left) / crop.span) * elemBox.width;
-      const colRightPdf = x < pageWidth / 2 - 1 ? pageWidth / 2 : pageWidth;
-      const headingRight = elemBox.left + ((colRightPdf - crop.left) / crop.span) * elemBox.width;
-      return headingX < rootBox.right - minVis && headingRight > rootBox.left + minVis;
-    };
     if (activeColumn && activeColumn.page !== page) {
       activeColumn = null;
     } else if (activeColumn) {
@@ -192,7 +196,7 @@ export function fullPaperReader(container: HTMLElement, root: HTMLElement, pdf: 
               matchesX(item, activeColumn!.x, activeWidth) &&
               isBandHorizontallyReadable(item, rootBox, activeWidth),
           )
-        : Boolean(activeEl && activeWidth > 0 && isPdfXVisibleOnFullPage(activeEl, activeColumn.x, activeWidth));
+        : Boolean(activeEl && activeWidth > 0 && isPdfXVisibleOnFullPage(activeEl, activeColumn.x, activeWidth, rootBox));
       if (!activeVisible) activeColumn = null;
     }
     const outlineItemVisibleOnPage = (element: HTMLElement, item: typeof state.outline[number], band: HTMLElement | undefined) => {
@@ -203,7 +207,7 @@ export function fullPaperReader(container: HTMLElement, root: HTMLElement, pdf: 
       }
       if (!band || band.dataset.pdfLeft === undefined) {
         if (item.left != null && pageWidth > 0) {
-          if (!isPdfXVisibleOnFullPage(element, item.left, pageWidth)) return false;
+          if (!isPdfXVisibleOnFullPage(element, item.left, pageWidth, rootBox)) return false;
           if (activeColumn && activeColumn.page === item.page - 1 && item.left >= pageWidth / 2 - 1 && activeColumn.x < pageWidth / 2 - 1) return false;
         }
         return true;

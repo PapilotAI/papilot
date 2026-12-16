@@ -913,6 +913,7 @@ test("manual horizontal panning at high zoom switches selection to the visible c
     }
   const oldBytes = pdfBytes([oldContent, content], [600, 800]),
     bytes = pdfBytes([content, content], [600, 800]);
+  fs.writeFileSync(path.join(folder, "old.pdf"), oldBytes);
   fs.writeFileSync(path.join(folder, "paper.pdf"), bytes);
   const oldPdfDoc = new PdfDocument(oldBytes),
     pdfDoc = new PdfDocument(bytes);
@@ -1016,6 +1017,7 @@ test("manual horizontal panning at high zoom switches selection to the visible c
             { ...rightBlock, units: ["u-pan-right"] },
           ],
           pageColumns,
+          pdfBefore: "/horiz-pan-fixture/old.pdf",
           pdf: "/horiz-pan-fixture/paper.pdf",
           files: "/horiz-pan-fixture/",
           passes: undefined,
@@ -1483,6 +1485,60 @@ test("manual horizontal panning at high zoom switches selection to the visible c
         }),
       )
       .toEqual({ beforeVisible: true, revisedResurrected: false });
+
+    // Switching from full paper (right column) to side-by-side at 150% zoom in
+    // a 1000px viewport and back must keep the right column visible and preserve
+    // its horizontal coordinate across the handoff.
+    await page.setViewportSize({ width: 1000, height: 700 });
+    await page.evaluate(() => {
+      window.dispatchEvent(
+        new CustomEvent("papilot:review:pdf-reader-command", {
+          detail: { type: "crop", crop: [0, 0, 1, 1] },
+        }),
+      );
+    });
+    await expect(page.locator(".paper[data-cropped]")).toHaveCount(0);
+    await page.evaluate(() => {
+      window.dispatchEvent(
+        new CustomEvent("papilot:review:pdf-reader-command", {
+          detail: { type: "zoom", value: "1.5" },
+        }),
+      );
+      window.dispatchEvent(
+        new CustomEvent("papilot:review:pdf-reader-command", {
+          detail: { type: "jump", page: 1, left: 300, top: 400 },
+        }),
+      );
+    });
+    await expect
+      .poll(() =>
+        page.evaluate(() => {
+          const st = (window as unknown as { lastReaderState?: { capture?: () => { page: number; left: number; top: number } | null } }).lastReaderState;
+          return st?.capture?.()?.left ?? -1;
+        }),
+      )
+      .toBeGreaterThanOrEqual(280);
+    const sideToggle = page.getByRole("button", { name: "Side by side" });
+    await sideToggle.click();
+    await expect(page.locator(".compare-row")).toHaveCount(2);
+    await expect
+      .poll(() =>
+        page.evaluate(() => {
+          const st = (window as unknown as { lastReaderState?: { capture?: () => { page: number; left: number; top: number } | null } }).lastReaderState;
+          return st?.capture?.()?.left ?? -1;
+        }),
+      )
+      .toBeGreaterThanOrEqual(280);
+    await sideToggle.click();
+    await expect(page.locator(".paper-page")).toHaveCount(2);
+    await expect
+      .poll(() =>
+        page.evaluate(() => {
+          const st = (window as unknown as { lastReaderState?: { capture?: () => { page: number; left: number; top: number } | null } }).lastReaderState;
+          return st?.capture?.()?.left ?? -1;
+        }),
+      )
+      .toBeGreaterThanOrEqual(280);
   } finally {
     fs.rmSync(folder, { recursive: true, force: true });
   }

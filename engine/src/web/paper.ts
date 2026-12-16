@@ -498,13 +498,49 @@ export function paperPlan({
       planned[0].column >= 0 && !fitsColumn(change, planned[0].page)
         ? -1
         : planned[0].column;
-    if (
-      visibleX &&
-      planned.length > 1 &&
-      !isSpotHostable(planned[0], defaultHostCol)
-    ) {
+    if (visibleX && !isSpotHostable(planned[0], defaultHostCol)) {
       const visibleSpot = planned.findIndex((p) => isSpotHostable(p));
-      if (visibleSpot >= 0) hostIndex = visibleSpot;
+      if (visibleSpot >= 0) {
+        hostIndex = visibleSpot;
+      } else {
+        // Every After spot is hidden by cropping; if a rendered Before strip
+        // sits in a hostable visible column (e.g. a rejected or pending
+        // cross-column edit), rehome the card onto that Before column while
+        // keeping every After spot's revised-region exclusion intact.
+        const beforeStrips = !change.block.identical && !change.block.reflow ? change.block.before : [];
+        const visibleBefore = beforeStrips
+          .map((strip) => ({ strip, page: strip.top === undefined ? -1 : find(strip) }))
+          .find(({ strip, page }) => {
+            if (page < 0) return false;
+            const split = splitOf(page),
+              left = strip.left ?? 0,
+              right = left + strip.width,
+              col = hasTwoColumns(page) && fitsColumn(change, page) ? stripColumn(left, right, split) : -1;
+            return isColumnHostable(col, page) && stripReadableInCrop(strip, visibleX[0], visibleX[1]);
+          });
+        if (visibleBefore) {
+          hostIndex = -1;
+          const { strip: firstBefore, page: beforePage } = visibleBefore;
+          const split = splitOf(beforePage),
+            left = firstBefore.left ?? 0,
+            right = left + firstBefore.width,
+            beforeCol =
+              hasTwoColumns(beforePage) && fitsColumn(change, beforePage)
+                ? stripColumn(left, right, split)
+                : -1;
+          const y = firstBefore.top! < height / 2 ? 0 : height;
+          const anchor: Footprint = {
+            page: beforePage,
+            top: y,
+            bottom: y,
+            shown: [change],
+            regions: [],
+            column: beforeCol,
+          };
+          pages[beforePage].push(anchor);
+          last = anchor;
+        }
+      }
     }
     for (const [k, spot] of planned.entries()) {
       let column = spot.column;
