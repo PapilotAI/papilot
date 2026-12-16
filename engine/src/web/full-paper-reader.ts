@@ -130,8 +130,11 @@ export function fullPaperReader(container: HTMLElement, root: HTMLElement, pdf: 
         return colLeft;
       }
       const elemBox = element.getBoundingClientRect();
-      if (elemBox.width > rootBox.width + 1 && rootBox.left > elemBox.left + 1) {
+      if (elemBox.width > 1 && rootBox.left > elemBox.left + 1) {
         return Math.max(crop.left, Math.min(crop.right, crop.left + ((rootBox.left - elemBox.left) / elemBox.width) * crop.span));
+      }
+      if (activeColumn && activeColumn.page === state.page - 1) {
+        return Math.max(crop.left, Math.min(crop.right, activeColumn.x));
       }
       return crop.left > 0.5 ? crop.left : null;
     };
@@ -169,7 +172,7 @@ export function fullPaperReader(container: HTMLElement, root: HTMLElement, pdf: 
       const crop = cropRange(pageWidth);
       if (x < crop.left - 1 || x > crop.right + 1) return false;
       const elemBox = element.getBoundingClientRect();
-      if (elemBox.width <= rootBox.width + 1) return true;
+      if (root.scrollWidth <= root.clientWidth + 1 && elemBox.width <= rootBox.width + 1) return true;
       const minVis = Math.min(48, rootBox.width * 0.25);
       const headingX = elemBox.left + ((x - crop.left) / crop.span) * elemBox.width;
       const colRightPdf = x < pageWidth / 2 - 1 ? pageWidth / 2 : pageWidth;
@@ -270,7 +273,7 @@ export function fullPaperReader(container: HTMLElement, root: HTMLElement, pdf: 
     const pageWidth = Number(element.dataset.pdfWidth) || 0;
     if (!(pageWidth > 0)) return undefined;
     const elemBox = element.getBoundingClientRect(), rootBox = root.getBoundingClientRect();
-    if (elemBox.width <= rootBox.width + 1) return undefined;
+    if (root.scrollWidth <= root.clientWidth + 1 && elemBox.width <= rootBox.width + 1) return undefined;
     const cropLeft = currentCrop ? currentCrop[0] * pageWidth : 0,
       cropRight = currentCrop ? currentCrop[2] * pageWidth : pageWidth,
       cropSpan = Math.max(1, cropRight - cropLeft);

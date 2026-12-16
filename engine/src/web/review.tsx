@@ -509,6 +509,13 @@ export function ReviewApp({
     ),
     // Queued decisions show as made until the server confirms or refuses them.
     decisions = useMemo(() => withQueued(state?.decisions ?? {}, queued), [state?.decisions, queued]),
+    rejectedStopSet = useMemo(() => {
+      const out = new Set<number>();
+      stops.forEach((stop, index) => {
+        if (stop.units.some((id) => decisions[id] === "rejected")) out.add(index);
+      });
+      return out;
+    }, [stops, decisions]),
     count = progress(decisions),
     undecided = Object.keys(decisions).filter(
       (id) => decisions[id] === "pending" && inFocus(id) && !waiting.has(id),
@@ -3410,6 +3417,7 @@ export function ReviewApp({
                   restorePlace={linkedChange < 0}
                   crop={pdfCrop}
                   onCrop={applyPdfCrop}
+                  rejectedStops={rejectedStopSet}
                   onHiddenStops={applyHiddenStops}
                   onReady={restored => {
                     if (restored) return;

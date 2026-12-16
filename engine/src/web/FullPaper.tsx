@@ -168,6 +168,7 @@ export function FullPaper({
   active = true,
   crop,
   onCrop,
+  rejectedStops,
   resource,
 }: {
   url: string;
@@ -188,6 +189,7 @@ export function FullPaper({
   active?: boolean;
   crop?: PdfReaderCrop;
   onCrop?: (crop: PdfReaderCrop) => void;
+  rejectedStops?: ReadonlySet<number>;
 }) {
   const [loaded, setLoaded] = useState<Loaded | null>(null),
     [inferredColumns, setInferredColumns] = useState<Map<number, PageColumnLayout> | undefined>(undefined),
@@ -387,6 +389,7 @@ export function FullPaper({
         restorePlace={restorePlace}
         crop={crop}
         onCrop={onCrop}
+        rejectedStops={rejectedStops}
         onHiddenStops={onHiddenStops}
         onReady={restored => {
           if (!announced.current) {
@@ -416,6 +419,7 @@ function Pages({
   preparing,
   crop,
   onCrop,
+  rejectedStops,
   onHiddenStops,
 }: {
   paper: Paper;
@@ -428,6 +432,7 @@ function Pages({
   preparing?: number;
   crop?: PdfReaderCrop;
   onCrop?: (crop: PdfReaderCrop) => void;
+  rejectedStops?: ReadonlySet<number>;
   onHiddenStops?: (stops: number[]) => void;
 }) {
   const box = useRef<HTMLDivElement>(null),
@@ -448,9 +453,15 @@ function Pages({
     cropSpan = visSpan / Math.max(1, paper.width);
   const hiddenStops = useMemo(() => {
     const hidden = new Set<number>();
+    const stopReadable = (c: PlacedChange) => {
+      if (rejectedStops?.has(c.index) && c.block.before.length) {
+        return c.block.before.some((s) => stripReadableInCrop(s, visLeft, visRight));
+      }
+      return blockReadableInCrop(c.block, visLeft, visRight);
+    };
     if (cropped) {
       for (const c of paper.before) {
-        if (!blockReadableInCrop(c.block, visLeft, visRight)) hidden.add(c.index);
+        if (!stopReadable(c)) hidden.add(c.index);
       }
     }
     for (const bands of paper.pages) {
@@ -459,7 +470,7 @@ function Pages({
           if (!cropped) continue;
           for (const cut of band.cuts) {
             for (const c of cut.shown) {
-              if (!blockReadableInCrop(c.block, visLeft, visRight)) hidden.add(c.index);
+              if (!stopReadable(c)) hidden.add(c.index);
             }
           }
           continue;
@@ -470,7 +481,8 @@ function Pages({
             colReadable = r - l >= minColumnHostWidth(col.right - col.left);
           for (const cut of col.cuts) {
             for (const c of cut.shown) {
-              if (!colReadable || (cropped && !blockReadableInCrop(c.block, visLeft, visRight))) {
+              const rejected = Boolean(rejectedStops?.has(c.index));
+              if ((!colReadable && !rejected) || (cropped && !stopReadable(c))) {
                 hidden.add(c.index);
               }
             }
@@ -479,7 +491,7 @@ function Pages({
       }
     }
     return [...hidden].sort((a, b) => a - b);
-  }, [paper, cropped, visLeft, visRight]);
+  }, [paper, cropped, visLeft, visRight, rejectedStops]);
   const hiddenStopSet = useMemo(() => new Set(hiddenStops), [hiddenStops]);
   useEffect(() => {
     onHiddenStopsRef.current?.(hiddenStops);
@@ -591,14 +603,17 @@ function Pages({
   const context = (page: number, cut: Cut, colLeft: number, colRight: number, boxLeft: number, boxRight: number) => {
     const colSpan = colRight - colLeft,
       boxSpan = boxRight - boxLeft;
-    // When cropping suppresses one or more replacement cards owning regions in
-    // this cut, carve out only the remaining visible replacements so suppressed
-    // regions retain their revised PDF canvas and text layer.
+    // When cropping suppresses one or more non-rejected replacement cards
+    // owning regions in this cut, carve out only the remaining visible (or
+    // rejected) replacements so suppressed non-rejected regions retain their
+    // revised PDF canvas and text layer without resurrecting rejected text.
+    const canRestore = (stop: number) =>
+      hiddenStopSet.has(stop) && !rejectedStops?.has(stop);
     const hasSuppressed = Boolean(
-      cut.replaced && cut.regions?.some((r) => hiddenStopSet.has(r.stop)),
+      cut.replaced && cut.regions?.some((r) => canRestore(r.stop)),
     );
     const visibleRegions = hasSuppressed
-      ? cut.regions!.filter((r) => !hiddenStopSet.has(r.stop))
+      ? cut.regions!.filter((r) => !canRestore(r.stop))
       : cut.regions;
     const rects: Rect[] = hasSuppressed
       ? carveContext(

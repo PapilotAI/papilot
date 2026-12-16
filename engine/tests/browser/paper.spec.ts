@@ -900,25 +900,33 @@ test("manual horizontal panning at high zoom switches selection to the visible c
   const folder = fs.mkdtempSync(
     path.join(os.tmpdir(), "review-paper-horiz-pan-"),
   );
-  let content = "";
+  let oldContent = "",
+    content = "";
   for (const [side, x] of [
     ["LEFT", 35],
     ["RIGHT", 335],
   ] as const)
-    for (let row = 0; row < 18; row++)
+    for (let row = 0; row < 18; row++) {
+      const label = side === "LEFT" && row === 4 ? "PREV" : side;
+      oldContent += `BT /F1 10 Tf ${x} ${740 - row * 36} Td (${label} PAN ${String(row).padStart(2, "0")} overlapping column line) Tj ET\n`;
       content += `BT /F1 10 Tf ${x} ${740 - row * 36} Td (${side} PAN ${String(row).padStart(2, "0")} overlapping column line) Tj ET\n`;
-  const bytes = pdfBytes([content, content], [600, 800]);
+    }
+  const oldBytes = pdfBytes([oldContent, content], [600, 800]),
+    bytes = pdfBytes([content, content], [600, 800]);
   fs.writeFileSync(path.join(folder, "paper.pdf"), bytes);
-  const pdfDoc = new PdfDocument(bytes);
+  const oldPdfDoc = new PdfDocument(oldBytes),
+    pdfDoc = new PdfDocument(bytes);
   let leftBlock: ChangeBlock,
     rightBlock: ChangeBlock,
     pageColumns: RoundDetail["pageColumns"];
   try {
-    const leftRect = pdfDoc.page(0).search("LEFT PAN 04")[0],
+    const oldLeftRect = oldPdfDoc.page(0).search("PREV PAN 04")[0],
+      leftRect = pdfDoc.page(0).search("LEFT PAN 04")[0],
       rightRect = pdfDoc.page(0).search("RIGHT PAN 04")[0];
-    const build = { document: pdfDoc, outline: [] } as unknown as Build;
+    const oldBuild = { document: oldPdfDoc, outline: [] } as unknown as Build,
+      build = { document: pdfDoc, outline: [] } as unknown as Build;
     const rendered = renderDocument(
-      build,
+      oldBuild,
       build,
       [
         {
@@ -928,10 +936,10 @@ test("manual horizontal panning at high zoom switches selection to the visible c
           aligned: true,
           pairs: [
             {
-              old: { page: 0, clip: leftRect, label: "1" },
+              old: { page: 0, clip: oldLeftRect, label: "1" },
               new: { page: 0, clip: leftRect, label: "1" },
               group: 0,
-              before_marks: [],
+              before_marks: [{ kind: "removed", rect: oldLeftRect }],
               after_marks: [{ kind: "added", rect: leftRect }],
             },
           ],
@@ -958,6 +966,7 @@ test("manual horizontal panning at high zoom switches selection to the visible c
     [leftBlock, rightBlock] = rendered.loose;
     pageColumns = rendered.pageColumns;
   } finally {
+    oldPdfDoc.close();
     pdfDoc.close();
   }
   const decisionPayloads: { changes: string[]; action: string }[] = [];
@@ -1428,6 +1437,52 @@ test("manual horizontal panning at high zoom switches selection to the visible c
     expect(commentTarget!.stop).toBe(0);
     expect(commentTarget!.changes).toEqual(["u-pan-left"]);
     expect(commentTarget!.whole?.quote).toContain("LEFT PAN 04");
+
+    // Rejecting u-pan-left and applying the same narrow [0.05, 0, 0.15, 1] crop
+    // must keep its original ("PREV PAN 04") Before strip visible and never
+    // resurrect the rejected revised ("LEFT PAN 04") PDF text.
+    await page.evaluate(() => {
+      window.dispatchEvent(
+        new CustomEvent("papilot:review:pdf-reader-command", {
+          detail: { type: "crop", crop: [0, 0, 1, 1] },
+        }),
+      );
+    });
+    await expect(page.locator('.paper .change[data-stop="0"]')).toBeVisible();
+    await page.locator('.paper .change[data-stop="0"] .actions button[aria-label="Reject"], .paper .change[data-stop="0"] button:has-text("Reject")').first().click();
+    await expect.poll(() => decisionPayloads.length).toBe(2);
+    expect(decisionPayloads[1]).toMatchObject({ changes: ["u-pan-left"], action: "reject" });
+    await page.evaluate(() => {
+      window.dispatchEvent(
+        new CustomEvent("papilot:review:pdf-reader-command", {
+          detail: { type: "crop", crop: [0.05, 0, 0.15, 1] },
+        }),
+      );
+    });
+    await expect(page.locator('.paper .change[data-stop="0"]')).toBeVisible();
+    await expect
+      .poll(() =>
+        page.evaluate(() => {
+          const card = document.querySelector<HTMLElement>('.paper .change[data-stop="0"]');
+          const beforeVisible = Boolean(
+            card &&
+              !card.closest("[hidden]") &&
+              (card.querySelector(".side.before")?.textContent ?? "").includes("PREV PAN 04"),
+          );
+          const revisedResurrected = [
+            ...document.querySelectorAll<HTMLElement>('.paper-page[data-page="0"] .paper-slice'),
+          ].some((el) => {
+            const ctx = el.closest<HTMLElement>(".paper-context");
+            return (
+              ctx &&
+              getComputedStyle(ctx).display !== "none" &&
+              (el.querySelector(".textLayer")?.textContent ?? "").includes("LEFT PAN 04")
+            );
+          });
+          return { beforeVisible, revisedResurrected };
+        }),
+      )
+      .toEqual({ beforeVisible: true, revisedResurrected: false });
   } finally {
     fs.rmSync(folder, { recursive: true, force: true });
   }
