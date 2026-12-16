@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { alignPages, BAR_HEIGHT, BAR_SPACING, freeSlot, inferSpanning, locator, paperPlan, resolvePageColumns, scope, type PageBand, type PlacedChange } from "../../src/web/paper.ts";
+import { alignPages, BAR_HEIGHT, BAR_SPACING, freeSlot, inferSpanning, locator, pageReferences, paperPlan, resolvePageColumns, scope, stripReadableInCrop, type PageBand, type PlacedChange } from "../../src/web/paper.ts";
 import type { PageColumnLayout, Rect, Strip } from "../../src/types.ts";
 
 const strip = ([left, top, right, bottom]: Rect, page = 1, label = String(page)): Strip => ({
@@ -265,6 +265,29 @@ it("places strips on the right physical page when page labels repeat", () => {
   expect(find({ page: 1, label: "1" })).toBe(0);
   expect(find({ page: 2, label: "1" })).toBe(2);
   expect(find({ page: 3, label: "1" })).toBe(-1);
+
+  // Shared pageReferences includes identical blocks so inline and compare views
+  // align duplicate labels on the same physical page.
+  const identicalOnP1: PlacedChange = {
+    index: 0,
+    block: { kind: "change", units: ["0"], before: [], after: [strip([40, 100, 560, 120], 1, "1")], identical: true },
+  };
+  const changedOnP2 = change(1, [strip([40, 200, 290, 230], 2, "1")]);
+  const sharedFind = locator(4, ["i", "1", "2", "1"], pageReferences([identicalOnP1, changedOnP2], "after"));
+  expect(sharedFind(changedOnP2.block.after[0])).toBe(3);
+});
+
+it("treats trailing whitespace slivers as unreadable in crop while keeping real content readable", () => {
+  const paddedLeft: Strip = {
+    ...strip([35, 100, 300, 120]),
+    text: [{ text: "LEFT", chars: [{ text: "LEFT", rect: [2, 2, 162, 14] }] }],
+  };
+  // At [0.49, 0, 1, 1] (x=294..600), only 6pt of trailing whitespace remains.
+  expect(stripReadableInCrop(paddedLeft, 294, 600)).toBe(false);
+  expect(stripReadableInCrop(paddedLeft, 36, 564)).toBe(true);
+  // Figure strip without text still requires meaningful visible width.
+  expect(stripReadableInCrop(strip([35, 100, 300, 120]), 294, 600)).toBe(false);
+  expect(stripReadableInCrop(strip([35, 100, 565, 120]), 294, 600)).toBe(true);
 });
 
 it("rehomes a multi-column change onto its visible continuation when cropping hides or slivers its host column", () => {

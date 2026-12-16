@@ -14,7 +14,7 @@ type TextContent = Awaited<ReturnType<PDFPageProxy["getTextContent"]>>;
 import worker from "pdfjs-dist/build/pdf.worker.min.mjs?url";
 import type { ChangeBlock, PageColumnLayout, Rect } from "../types.ts";
 import { t } from "./i18n.ts";
-import { inferSpanning, locator, minColumnHostWidth, paperPlan, resolvePageColumns, type Cut, type PageBand, type PageRef, type PlacedChange } from "./paper.ts";
+import { inferSpanning, locator, minColumnHostWidth, pageReferences, paperPlan, resolvePageColumns, stripReadableInCrop, type Cut, type PageBand, type PlacedChange } from "./paper.ts";
 import { cMapData } from "./pdf-cmaps.ts";
 import { fullPaperReader } from './full-paper-reader.ts';
 import type { PdfReaderCrop } from './pdf-reader.ts';
@@ -70,10 +70,7 @@ async function inferPageColumns(
   pageColumns?: readonly PageColumnLayout[],
   existingInferred?: ReadonlyMap<number, PageColumnLayout>,
 ): Promise<Map<number, PageColumnLayout> | undefined> {
-  const refs: PageRef[] = [
-      ...(pageColumns ?? []),
-      ...changes.flatMap((c) => c.block.after.filter((s) => s.top !== undefined)),
-    ],
+  const refs = pageReferences(changes, "after", pageColumns),
     find = locator(pdf.numPages, labels, refs),
     resolved = resolvePageColumns(pdf.numPages, labels, pageColumns, find),
     needed = new Set<number>(),
@@ -422,33 +419,35 @@ function Pages({
     visSpan = Math.max(1, visRight - visLeft),
     cropSpan = visSpan / Math.max(1, paper.width);
   const hiddenStops = useMemo(() => {
-    const stripVisibleInCrop = (block: ChangeBlock) => {
+    const blockReadableInCrop = (block: ChangeBlock) => {
       const strips = [...block.before, ...block.after];
       if (!strips.length) return true;
-      return strips.some((s) => {
-        const left = s.left ?? 0,
-          right = left + s.width;
-        return Math.min(right, visRight) - Math.max(left, visLeft) > 0.5;
-      });
+      return strips.some((s) => stripReadableInCrop(s, visLeft, visRight));
     };
     const hidden = new Set<number>();
+    if (cropped) {
+      for (const c of paper.before) {
+        if (!blockReadableInCrop(c.block)) hidden.add(c.index);
+      }
+    }
     for (const bands of paper.pages) {
       for (const band of bands) {
         if (band.kind === "full") {
           if (!cropped) continue;
           for (const cut of band.cuts) {
             for (const c of cut.shown) {
-              if (!stripVisibleInCrop(c.block)) hidden.add(c.index);
+              if (!blockReadableInCrop(c.block)) hidden.add(c.index);
             }
           }
           continue;
         }
         for (const col of band.columns) {
           const l = Math.max(col.left, visLeft),
-            r = Math.min(col.right, visRight);
+            r = Math.min(col.right, visRight),
+            colReadable = r - l >= minColumnHostWidth(col.right - col.left);
           for (const cut of col.cuts) {
             for (const c of cut.shown) {
-              if (r - l <= 0.5 || (cropped && !stripVisibleInCrop(c.block))) {
+              if (!colReadable || (cropped && !blockReadableInCrop(c.block))) {
                 hidden.add(c.index);
               }
             }
@@ -601,9 +600,13 @@ function Pages({
   };
   return (
     <div className="paper" ref={box} data-cropped={cropped || undefined} data-partial={preparing ? "true" : undefined}>
-      {paper.before.map((c) => (
-        <Fragment key={c.index}>{render(c.block, c.index)}</Fragment>
-      ))}
+      {paper.before.map((c) =>
+        hiddenStopSet.has(c.index) ? (
+          <div key={c.index} hidden>{render(c.block, c.index)}</div>
+        ) : (
+          <Fragment key={c.index}>{render(c.block, c.index)}</Fragment>
+        ),
+      )}
       {paper.pages.map((bands, page) => (
         <section className="paper-page" data-page={page} data-page-label={paper.labels?.[page] ?? String(page + 1)} data-reader-page={page} data-pdf-width={paper.width} data-pdf-height={paper.height} key={page}>
           {bands.map((band, b) =>

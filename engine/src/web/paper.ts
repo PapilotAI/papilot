@@ -87,6 +87,40 @@ export interface PageRef {
 // a readable change card; narrower crops are treated as clipped gutter slivers.
 export const minColumnHostWidth = (colSpan: number) => Math.min(colSpan * 0.25, 72);
 
+// True when a strip's actual content box (text glyphs when available, else the
+// strip box) retains enough visible width inside [visLeft, visRight] to be read
+// and acted on instead of exposing only trailing margin/gutter whitespace.
+export function stripReadableInCrop(
+  strip: Strip,
+  visLeft: number,
+  visRight: number,
+): boolean {
+  const stripLeft = strip.left ?? 0;
+  const [sx0, , sx1] = scope(strip);
+  const contentLeft = stripLeft + sx0,
+    contentRight = stripLeft + sx1,
+    contentWidth = Math.max(0, contentRight - contentLeft),
+    overlap = Math.min(contentRight, visRight) - Math.max(contentLeft, visLeft),
+    minOverlap = Math.min(Math.max(0.5, contentWidth * 0.25), 24);
+  return overlap >= minOverlap;
+}
+
+// Shared round-page reference list for locator() so inline full-paper and
+// side-by-side compare views resolve duplicate page labels identically,
+// including pages whose only strips belong to identical/moved blocks.
+export function pageReferences(
+  changes: readonly PlacedChange[],
+  side: "before" | "after",
+  pageColumns?: readonly PageColumnLayout[],
+): PageRef[] {
+  return [
+    ...(side === "after" ? (pageColumns ?? []) : []),
+    ...changes.flatMap(({ block }) =>
+      block[side].filter((s) => s.top !== undefined),
+    ),
+  ];
+}
+
 // The page of this PDF that shows a strip or column-layout entry of the
 // round's PDF. Full builds map directly by physical index when every reference's
 // physical page carries its exact label (preventing duplicate page labels like
@@ -226,10 +260,7 @@ export function paperPlan({
   };
   const pages: Footprint[][] = Array.from({ length: count }, () => []),
     before: PlacedChange[] = [],
-    refs: PageRef[] = [
-      ...(pageColumns ?? []),
-      ...changes.flatMap((c) => c.block.after.filter((s) => s.top !== undefined)),
-    ],
+    refs = pageReferences(changes, "after", pageColumns),
     find = locator(count, labels, refs),
     resolvedColumns = resolvePageColumns(count, labels, pageColumns, find);
   if (inferredColumns) {
@@ -249,16 +280,18 @@ export function paperPlan({
     );
   };
   const isSpotHostable = (
-    spot: { page: number; left: number; right: number; column: -1 | 0 | 1 },
+    spot: { page: number; strip: Strip; left: number; right: number; column: -1 | 0 | 1 },
     effectiveCol: -1 | 0 | 1 = spot.column,
   ) => {
     if (!visibleX || effectiveCol < 0) return true;
     const split = splitOf(spot.page),
       colLeft = effectiveCol === 0 ? 0 : split,
       colRight = effectiveCol === 0 ? split : width,
-      colVisSpan = Math.min(colRight, visibleX[1]) - Math.max(colLeft, visibleX[0]),
-      stripVisSpan = Math.min(spot.right, visibleX[1]) - Math.max(spot.left, visibleX[0]);
-    return colVisSpan >= minColumnHostWidth(colRight - colLeft) && stripVisSpan > 0.5;
+      colVisSpan = Math.min(colRight, visibleX[1]) - Math.max(colLeft, visibleX[0]);
+    return (
+      colVisSpan >= minColumnHostWidth(colRight - colLeft) &&
+      stripReadableInCrop(spot.strip, visibleX[0], visibleX[1])
+    );
   };
   let last: Footprint | null = null;
   for (const change of changes) {
@@ -288,7 +321,7 @@ export function paperPlan({
         right = left + strip.width,
         split = splitOf(page),
         column = stripColumn(left, right, split);
-      return { page, top, bottom, left, right, column };
+      return { page, strip, top, bottom, left, right, column };
     });
     // When horizontal cropping hides the first spot's column of a multi-spot
     // change, rehome the single actionable card onto its first visible spot so

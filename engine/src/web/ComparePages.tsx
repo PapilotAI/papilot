@@ -6,7 +6,7 @@ import type { PageColumnLayout, Strip } from "../types.ts";
 import { t } from "./i18n.ts";
 import { StripMarks } from "./PdfStrip.tsx";
 import { CMapData } from "./FullPaper.tsx";
-import { alignPages, BAR_HEIGHT, BAR_SPACING, freeSlot, locator, scope, type PagePair, type PlacedChange } from "./paper.ts";
+import { alignPages, BAR_HEIGHT, BAR_SPACING, freeSlot, locator, pageReferences, scope, type PagePair, type PlacedChange } from "./paper.ts";
 import { fullPaperReader } from "./full-paper-reader.ts";
 import type { PdfReaderCrop } from "./pdf-reader.ts";
 
@@ -48,10 +48,7 @@ async function open(url: string, tasks: ReturnType<typeof pdfjs.getDocument>[], 
 }
 
 function place(doc: Doc, changes: PlacedChange[], side: Side, pageColumns?: readonly PageColumnLayout[]): Placed[] {
-  const refs = [
-    ...(pageColumns ?? []),
-    ...changes.flatMap(({ block }) => block.identical ? [] : block[side].filter((s) => s.top !== undefined)),
-  ];
+  const refs = pageReferences(changes, side, pageColumns);
   const find = locator(doc.pdf.numPages, doc.labels, refs), placed: Placed[] = [];
   for (const { block, index } of changes) {
     // An unchanged passage that only moved or reflowed has nothing to mark.

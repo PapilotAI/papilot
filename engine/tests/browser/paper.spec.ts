@@ -559,10 +559,18 @@ test("cropping guards hidden decisions, rehomes cross-column changes, preserves 
       )
       .toEqual({ rightVisible: true, unhiddenWithNote: true });
 
-    // Near-half crop [0.49, 0, 1, 1] leaves a 6pt left sliver; cross-column
-    // change (stop 2) must rehome into the right column at full readable width
-    // instead of squashing its continuation into the 6pt sliver.
+    // Near-half crop [0.49, 0, 1, 1] leaves only a 6pt whitespace sliver on the
+    // left: select left stop 0 first, then crop to [0.49, 0, 1, 1] and verify
+    // left-only (stop 0) and promoted-left (stop 1) are both hidden, cross-col
+    // (stop 2) rehomes at full readable width, and keyboard A accepts u-cross
+    // (never u-left or u-promoted).
+    await page.locator('.paper .change[data-stop="0"]').click();
+    await expect(page.locator('.paper .change[data-stop="0"]')).toHaveClass(/current/);
     await page.evaluate(() => {
+      (window as unknown as { decidedCount: number }).decidedCount = 0;
+      window.addEventListener("papilot:review:decided", () => {
+        (window as unknown as { decidedCount: number }).decidedCount++;
+      });
       window.addEventListener("papilot:review:pdf-reader-state", (e) => {
         (window as unknown as { lastReaderState: unknown }).lastReaderState = (e as CustomEvent).detail;
       });
@@ -577,46 +585,15 @@ test("cropping guards hidden decisions, rehomes cross-column changes, preserves 
         }),
       );
     });
+    await expect(page.locator('.paper .change[data-stop="0"]')).toBeHidden();
+    await expect(page.locator('.paper .change[data-stop="1"]')).toBeHidden();
     await expect(page.locator('.paper-column[data-column="1"] .change[data-stop="2"]')).toBeVisible();
+    await expect(page.locator('.paper .change[data-stop="2"]')).toHaveCount(1);
     const nearHalfWidth = await page
       .locator('.paper-column[data-column="1"] .change[data-stop="2"] .side.after .pdf-strip')
       .last()
       .evaluate((el) => el.getBoundingClientRect().width);
     expect(nearHalfWidth).toBeGreaterThan(200);
-
-    // Clear crop, select left stop 0, then crop strictly to right column [0.5, 0, 1, 1].
-    await page.evaluate(() => {
-      window.dispatchEvent(
-        new CustomEvent("papilot:review:pdf-reader-command", {
-          detail: { type: "crop", crop: [0, 0, 1, 1] },
-        }),
-      );
-    });
-    await page.locator('.paper .change[data-stop="0"]').click();
-    await expect(page.locator('.paper .change[data-stop="0"]')).toHaveClass(/current/);
-    await page.evaluate(() => {
-      window.dispatchEvent(
-        new CustomEvent("papilot:review:pdf-reader-command", {
-          detail: { type: "crop", crop: [0.5, 0, 1, 1] },
-        }),
-      );
-    });
-    await expect(page.locator('.paper-column[data-column="0"]:not([hidden])')).toHaveCount(0);
-    await expect(page.locator('.paper-column[data-column="1"]:not([hidden])')).toHaveCount(2);
-
-    // Promoted left-only change (stop 1) in a full-width band is hidden too.
-    await expect(page.locator('.paper .change[data-stop="1"]')).toBeHidden();
-
-    // Cross-column change (stop 2) rehomes into the visible right column
-    // as a single actionable card (never dropped or duplicated).
-    await expect(page.locator('.paper-column[data-column="1"] .change[data-stop="2"]')).toBeVisible();
-    await expect(page.locator('.paper .change[data-stop="2"]')).toHaveCount(1);
-
-    // Selection reconciles off hidden left stops onto visible right-column stop.
-    await expect(page.locator('.paper .change[data-stop="0"]')).not.toHaveClass(/current/);
-    await expect(page.locator('.paper .change[data-stop="1"]')).not.toHaveClass(/current/);
-    await expect(page.locator('.paper-column[data-column="1"] .change.current')).toHaveCount(1);
-
     // ChangeMap shows only the 2 visible right-column stops (2 & 3) with
     // an active roving tabIndex=0 and working ArrowDown keyboard focus.
     const marks = page.locator(".change-map-mark");
@@ -633,16 +610,42 @@ test("cropping guards hidden decisions, rehomes cross-column changes, preserves 
     expect(focusedBefore).toBe("2");
     expect(focusedAfter).toBe("3");
 
-    // Keyboard A accepts visible u-cross, then visible u-right, NEVER accepts
-    // hidden u-left or u-promoted, and does not show a premature "All changes
-    // reviewed" completion toast while hidden pending changes remain.
+    // Press A during near-half crop [0.49, 0, 1, 1]: must accept reconciled
+    // visible u-cross, never hidden u-left or u-promoted.
     await page.locator("#paper").focus();
     await page.keyboard.press("a");
     await expect.poll(() => decisionPayloads.length).toBe(1);
+    await expect
+      .poll(() => page.evaluate(() => (window as unknown as { decidedCount: number }).decidedCount))
+      .toBe(1);
     expect(decisionPayloads[0].changes).toEqual(["u-cross"]);
+
+    // Crop strictly to right column [0.5, 0, 1, 1]: verify hidden columns and
+    // that accepting the last visible pending change (u-right) waits for
+    // completion without showing a premature "All changes reviewed" toast.
+    await page.evaluate(() => {
+      window.dispatchEvent(
+        new CustomEvent("papilot:review:pdf-reader-command", {
+          detail: { type: "crop", crop: [0.5, 0, 1, 1] },
+        }),
+      );
+    });
+    await expect(page.locator('.paper-column[data-column="0"]:not([hidden])')).toHaveCount(0);
+    await expect(page.locator('.paper-column[data-column="1"]:not([hidden])')).toHaveCount(2);
+    await expect(page.locator('.paper .change[data-stop="1"]')).toBeHidden();
+    await expect(page.locator('.paper .change[data-stop="0"]')).not.toHaveClass(/current/);
+    await expect(page.locator('.paper .change[data-stop="1"]')).not.toHaveClass(/current/);
+    await expect(page.locator('.paper-column[data-column="1"] .change.current')).toHaveCount(1);
+
+    await page.locator("#paper").focus();
     await page.keyboard.press("a");
     await expect.poll(() => decisionPayloads.length).toBe(2);
+    await expect
+      .poll(() => page.evaluate(() => (window as unknown as { decidedCount: number }).decidedCount))
+      .toBe(2);
+    await expect(page.getByRole("progressbar")).toHaveAttribute("aria-valuenow", "2");
     expect(decisionPayloads[1].changes).toEqual(["u-right"]);
+    await page.waitForTimeout(100);
     await expect(page.getByText("All changes reviewed")).toHaveCount(0);
     await page.keyboard.press("a");
     await page.waitForTimeout(200);
