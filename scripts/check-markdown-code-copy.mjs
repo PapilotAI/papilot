@@ -145,24 +145,17 @@ try {
     assert.doesNotMatch(preText, /\bCopy\b|\bCopied\b/);
   }
 
-  // Hover-reveal on pointer/hover device: hidden by opacity at rest, still reachable in tab order.
+  // Seamless T3-style header: subtle always-visible ghost icon button, language label, no horizontal divider line.
   await page.mouse.move(4, 4);
   const firstBlock = blocks.nth(0);
   const firstButton = firstBlock.locator('.markdown-code-copy');
-  await expect(firstButton).toHaveCSS('opacity', '0');
+  await expect(firstBlock.locator('.markdown-code-lang')).toHaveText('bash');
+  await expect(firstBlock.locator('.markdown-code-actions')).toHaveCSS('border-bottom-width', '0px');
+  await expect(firstButton).toBeVisible();
   await expect(firstButton).toHaveAccessibleName('Copy code');
+  await expect(firstButton).toHaveAttribute('title', 'Copy code');
 
-  // Keyboard focus on <pre> reveals the copy button via :focus-within.
-  await firstBlock.locator('pre').focus();
-  await expect(firstButton).toHaveCSS('opacity', '1');
-  await firstBlock.locator('pre').blur();
-  await expect(firstButton).toHaveCSS('opacity', '0');
-
-  // Hover reveals the button and clicking copies exact code text without trailing fence newline.
-  await firstBlock.hover();
-  await expect(firstButton).toHaveCSS('opacity', '1');
-
-  // Short 1-line block: button meets >= 24x24 target size and sits in its own non-overlapping action row above <pre>.
+  // Short 1-line block: button meets >= 24x24 target size and sits in its own seamless non-overlapping row above <pre>.
   const shortGeometry = await firstBlock.evaluate(block => {
     const button = block.querySelector('.markdown-code-copy').getBoundingClientRect();
     const pre = block.querySelector('pre').getBoundingClientRect();
@@ -177,10 +170,9 @@ try {
   assert.ok(shortGeometry.button.bottom <= shortGeometry.pre.top + 1, `Short block Copy button overlaps <pre>: ${JSON.stringify(shortGeometry)}`);
   assert.ok(shortGeometry.button.top >= shortGeometry.block.top && shortGeometry.button.bottom <= shortGeometry.block.bottom, `Button escapes block: ${JSON.stringify(shortGeometry)}`);
 
-  // Long horizontally scrolling block: scrolls horizontally and action bar never overlaps <pre> even in wide locales (German failure / Japanese success).
+  // Long horizontally scrolling block: scrolls horizontally and action row never overlaps <pre> even in wide locales.
   const longBlock = blocks.nth(2);
   await longBlock.hover();
-  await expect(longBlock.locator('.markdown-code-copy')).toHaveCSS('opacity', '1');
   const longGeometry = await longBlock.evaluate(block => {
     const pre = block.querySelector('pre');
     const overflows = pre.scrollWidth > pre.clientWidth;
@@ -197,21 +189,15 @@ try {
   assert.equal(longGeometry.overflows, true, 'Long code block should overflow horizontally');
   assert.ok(longGeometry.buttonBottom <= longGeometry.preTop + 1, `Long block Copy button overlaps <pre>: ${JSON.stringify(longGeometry)}`);
 
-  // Click Copy on all three blocks and verify exact copied text and feedback.
-  await firstBlock.hover();
+  // Click Copy on all three blocks and verify exact copied text and icon/status feedback.
   await firstButton.click();
   await expect(firstButton).toHaveAttribute('data-copied', '');
   await expect(firstButton).toHaveAccessibleName('Copied');
-  await expect(firstButton).toHaveText('Copied');
+  await expect(firstButton).toHaveAttribute('title', 'Copied');
   await expect(firstBlock.locator('[role="status"]')).toHaveText('Copied');
 
-  // Move pointer away: copied feedback stays visible until timeout resets it.
-  await page.mouse.move(4, 4);
-  await expect(firstButton).toHaveCSS('opacity', '1');
-
-  // Capture desktop light screenshot showing both Copied state (block 1) and hovered Copy state (block 2).
+  // Capture desktop light screenshot showing Copied state (block 1), idle icon state (block 2), and long block (block 3).
   await blocks.nth(1).hover();
-  await expect(blocks.nth(1).locator('.markdown-code-copy')).toHaveCSS('opacity', '1');
   await page.screenshot({ animations: 'disabled', path: 'test-results/markdown-code-copy-desktop-light.png' });
 
   // Wait for copied state on block 1 to reset cleanly.
@@ -220,15 +206,12 @@ try {
   await expect(firstBlock.locator('[role="status"]')).toHaveText('');
 
   // Repeat click alternates the status message with NBSP for VoiceOver repeated announcements.
-  await firstBlock.hover();
   await firstButton.click();
   const repeatAnnouncement = await firstBlock.locator('[role="status"]').textContent();
   assert.equal(repeatAnnouncement, 'Copied\u00a0');
 
   // Copy multiline & long blocks and verify exact text (no trailing extra newline, indentation preserved).
-  await blocks.nth(1).hover();
   await blocks.nth(1).locator('.markdown-code-copy').click();
-  await blocks.nth(2).hover();
   await blocks.nth(2).locator('.markdown-code-copy').click();
 
   const writes = await page.evaluate(() => window.__clipboardWrites);
@@ -267,7 +250,7 @@ try {
     window.dispatchEvent(new StorageEvent('storage', { key: 'papilot:language', newValue: 'zh-Hans' }));
   });
   await expect(blocks.nth(1).locator('.markdown-code-copy')).toHaveAccessibleName('复制代码', { timeout: 3000 });
-  await expect(blocks.nth(1).locator('.markdown-code-copy')).toHaveText('复制');
+  await expect(blocks.nth(1).locator('.markdown-code-copy')).toHaveAttribute('title', '复制代码');
   await page.evaluate(() => {
     localStorage.setItem('papilot:language', 'en');
     window.dispatchEvent(new StorageEvent('storage', { key: 'papilot:language', newValue: 'en' }));
@@ -277,10 +260,8 @@ try {
   // 2. Desktop dark mode screenshot.
   await page.emulateMedia({ colorScheme: 'dark' });
   await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
-  await blocks.nth(0).hover();
   await blocks.nth(0).locator('.markdown-code-copy').click();
   await blocks.nth(1).hover();
-  await expect(blocks.nth(1).locator('.markdown-code-copy')).toHaveCSS('opacity', '1');
   await page.screenshot({ animations: 'disabled', path: 'test-results/markdown-code-copy-desktop-dark.png' });
   await desktopContext.close();
 
@@ -307,7 +288,7 @@ try {
     for (let i = 0; i < 3; i++) {
       const block = mobileBlocks.nth(i);
       const button = block.locator('.markdown-code-copy');
-      await expect(button).toHaveCSS('opacity', '1');
+      await expect(button).toBeVisible();
       const rect = await block.evaluate(el => {
         const btn = el.querySelector('.markdown-code-copy').getBoundingClientRect();
         const pre = el.querySelector('pre').getBoundingClientRect();
@@ -324,7 +305,8 @@ try {
 
     // Tap Copy on block 0 on mobile and verify exact text copied.
     await mobileBlocks.nth(0).locator('.markdown-code-copy').click();
-    await expect(mobileBlocks.nth(0).locator('.markdown-code-copy')).toHaveText('Copied');
+    await expect(mobileBlocks.nth(0).locator('.markdown-code-copy')).toHaveAttribute('data-copied', '');
+    await expect(mobileBlocks.nth(0).locator('.markdown-code-copy')).toHaveAccessibleName('Copied');
     const mobileWrites = await mobilePage.evaluate(() => window.__clipboardWrites);
     assert.deepEqual(mobileWrites, [shortCode]);
 

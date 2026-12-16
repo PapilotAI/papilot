@@ -37,12 +37,31 @@ function extractNodeText(node: ReactNode): string {
   return '';
 }
 
+function extractCodeLanguage(node: ReactNode): string {
+  if (Array.isArray(node)) {
+    for (const child of node) {
+      const lang = extractCodeLanguage(child);
+      if (lang) return lang;
+    }
+    return '';
+  }
+  if (node && typeof node === 'object' && 'props' in node) {
+    const className = (node as { props?: { className?: unknown } }).props?.className;
+    if (typeof className === 'string') {
+      const match = /\blanguage-([^\s]+)/.exec(className);
+      if (match?.[1]) return match[1];
+    }
+  }
+  return '';
+}
+
 let lastCodeCopyAnnouncement = '';
 
 function CodeBlock({ children }: { children?: ReactNode }) {
   // The reply around it is memoized, so its labels follow language switches.
   useLanguage();
   const hasCode = codeBlockText(extractNodeText(children)).length > 0;
+  const language = extractCodeLanguage(children);
   const preRef = useRef<HTMLPreElement>(null);
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const mountedRef = useRef(true);
@@ -81,23 +100,24 @@ function CodeBlock({ children }: { children?: ReactNode }) {
     }, ok ? CODE_COPY_RESET_MS : CODE_COPY_FAILED_RESET_MS);
   }
 
-  const label = status === 'copied' ? t('Copied') : status === 'failed' ? t('Copy failed') : t('Copy');
   const ariaLabel = status === 'copied' ? t('Copied') : status === 'failed' ? t('Copy failed') : t('Copy code');
   const icon = status === 'copied' ? 'check' : status === 'failed' ? 'alert' : 'copy';
 
   return (
     <div className="markdown-code">
       {hasCode && <div className="markdown-code-actions">
+        {language && <span className="markdown-code-lang">{language}</span>}
         <button
           type="button"
           className="markdown-code-copy"
+          title={ariaLabel}
           aria-label={ariaLabel}
           data-copied={status === 'copied' ? '' : undefined}
           data-failed={status === 'failed' ? '' : undefined}
           onClick={event => void copy(event.currentTarget)}
         >
-          <Icon name={icon} size={14}/>
-          <span>{label}</span>
+          <Icon name={icon} size={13}/>
+          {status === 'failed' && <span>{t('Copy failed')}</span>}
         </button>
         <span className="sr-only" role="status">{announcement}</span>
       </div>}
