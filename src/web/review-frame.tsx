@@ -60,13 +60,13 @@ function compactReviewFrame(doc: Document, reserve: number, lead: number, change
        The surrounding toolbar and workspace keep the application's theme. */
     .document{--pdf-filter:var(--review-filter);--pdf-page:var(--review-page);--before:var(--review-before);--after:var(--review-after)}
     :root[data-theme="dark"][data-review-theme="light"] :is(.sheet,.paper-page,.document .change){
-      color-scheme:light;--bg:#ffffff;--bg-subtle:#fafafa;--bg-muted:#f5f5f5;--bg-hover:#f0f0f0;--bg-active:#e6e6e6;--canvas:#f5f5f5;--raised:#ffffff;--thumb:#ffffff;
-      --text:#1e1e1e;--text-2:#5e5e5e;--text-3:#8f8f8f;
-      --line:#e6e6e6;--line-strong:#d9d9d9;--line-hover:#c4c4c4;
-      --accent:#0b8af0;--accent-hover:#0a76d1;--accent-soft:#e5f3ff;--accent-line:#b3dbff;--primary:#0b8af0;--primary-hover:#0a76d1;
-      --green:#14a35a;--green-soft:#e6f6ec;--red:#e5482d;--red-soft:#fdede9;--red-line:#f8c4b8;
-      --amber-text:#a15c00;--amber-soft:#fff5e0;--amber-line:#fcd99a;
-      --scroll-thumb:rgb(0 0 0/.12);--scroll-hover:rgb(0 0 0/.2);--scroll-active:rgb(0 0 0/.34);
+      color-scheme:light;--bg:#fcfcfc;--bg-subtle:#fafafa;--bg-muted:#f4f4f5;--bg-hover:#ececef;--bg-active:#e4e4e7;--canvas:#fcfcfc;--raised:#ffffff;--thumb:#ffffff;
+      --text:#18181b;--text-2:#52525b;--text-3:#71717b;
+      --line:#e4e4e7;--line-strong:#d4d4d8;--line-hover:#a1a1aa;
+      --accent:#1b4ed8;--accent-hover:#1742b8;--accent-soft:rgb(27 78 216/.1);--accent-line:rgb(27 78 216/.3);--primary:#1b4ed8;--primary-hover:#1742b8;
+      --green:#15803d;--green-soft:#e6f6ec;--red:#cf222e;--red-soft:#fcebec;--red-line:#f8c4b8;
+      --amber-text:#bb4d00;--amber-soft:#fcf4e8;--amber-line:#fcd99a;
+      --scroll-thumb:rgb(24 24 27/.12);--scroll-hover:rgb(24 24 27/.22);--scroll-active:rgb(24 24 27/.34);
     }
     .review-body{margin-left:var(--papilot-rail,0px)}
     .bar{display:flex;align-items:center;height:var(--papilot-bar-height,44px);min-height:var(--papilot-bar-height,44px);margin-bottom:var(--papilot-find-height,0px);padding:0 max(12px,calc(var(--papilot-tools,0px) + 4px)) 0 calc(var(--papilot-lead,0px) + 12px);gap:8px;flex-wrap:nowrap;overflow:hidden}

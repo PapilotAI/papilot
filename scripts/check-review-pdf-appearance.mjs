@@ -73,18 +73,18 @@ try {
     const darkReview = theme === 'Dark' && (review === 'theme' || (review === 'pdf' && pdf === 'theme'));
     // Review overrides must leave the manuscript PDF and application theme alone.
     await expect(page.locator('html')).toHaveAttribute('data-theme', theme.toLowerCase());
-    assert.equal(await page.locator('html').evaluate(el => getComputedStyle(el).getPropertyValue('--pdf-filter').trim()), darkPaper ? 'invert(.84) hue-rotate(180deg)' : 'none');
+    assert.equal(await page.locator('html').evaluate(el => getComputedStyle(el).getPropertyValue('--pdf-filter').trim()), darkPaper ? 'invert(.92) hue-rotate(180deg)' : 'none');
     await expect(frame.locator('html')).toHaveAttribute('data-review-theme', darkReview ? 'dark' : 'light');
-    await expect(frame.locator('.sheet')).toHaveCSS('background-color', darkReview ? 'rgb(41, 41, 41)' : 'rgb(255, 255, 255)');
+    await expect(frame.locator('.sheet')).toHaveCSS('background-color', darkReview ? 'rgb(20, 20, 20)' : 'rgb(255, 255, 255)');
     await expect(diagnostics).toHaveText(detail.revisedErrors[0]);
     if (pdf === 'theme' && review === 'theme') await diagnostics.locator('..').screenshot({ path: `test-results/revised-errors-${theme.toLowerCase()}.png` });
     for (const kind of ['inline', 'standalone']) {
       const change = frame.locator('.change.' + kind).first();
-      await expect(change.locator('.side.before')).toHaveCSS('background-color', darkReview ? 'rgb(71, 39, 31)' : 'rgb(253, 237, 233)');
-      await expect(change.locator('.side.after')).toHaveCSS('background-color', darkReview ? 'rgb(30, 58, 42)' : 'rgb(230, 246, 236)');
-      await expect(change.locator('.pdf-strip img').first()).toHaveCSS('filter', darkReview ? 'invert(0.84) hue-rotate(180deg)' : 'none');
+      await expect(change.locator('.side.before')).toHaveCSS('background-color', darkReview ? 'rgb(48, 18, 20)' : 'rgb(252, 235, 236)');
+      await expect(change.locator('.side.after')).toHaveCSS('background-color', darkReview ? 'rgb(23, 51, 34)' : 'rgb(230, 246, 236)');
+      await expect(change.locator('.pdf-strip img').first()).toHaveCSS('filter', darkReview ? 'invert(0.92) hue-rotate(180deg)' : 'none');
       const selected = /\bcurrent\b/.test(await change.getAttribute('class'));
-      await expect(change.locator('.change-head')).toHaveCSS('background-color', darkReview ? (selected ? 'rgb(28, 58, 87)' : 'rgb(44, 44, 44)') : (selected ? 'rgb(229, 243, 255)' : 'rgb(255, 255, 255)'));
+      await expect(change.locator('.change-head')).toHaveCSS('background-color', darkReview ? (selected ? 'rgba(52, 107, 241, 0.16)' : 'rgb(0, 0, 0)') : (selected ? 'rgba(27, 78, 216, 0.1)' : 'rgb(252, 252, 252)'));
     }
     if (theme === 'Dark') await page.screenshot({ path: `test-results/review-appearance-pdf-${pdf}-review-${review}.png` });
   }

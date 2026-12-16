@@ -166,7 +166,7 @@ try {
   await page.mouse.move(1000, 250);
   await page.emulateMedia({ colorScheme: 'dark' });
   await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
-  await expect(expand()).toHaveCSS('background-color', 'rgb(51, 51, 51)');
+  await expect(expand()).toHaveCSS('background-color', 'rgb(17, 17, 17)');
   await page.screenshot({ path: 'test-results/pdf-tools-collapsed-dark.png' });
   await expand().focus();
   await page.keyboard.press('Enter');
