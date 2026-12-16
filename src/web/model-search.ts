@@ -329,7 +329,32 @@ export function formatModelDisplayName(model: { id: string; name?: string | null
   return !model.name || model.name === model.id ? formatModelSlug(model.id) : model.name;
 }
 
-/** Label for flat selectors: disambiguates colliding names with source or tuple provider. */
+/** Effective source label for picker/settings rows: uses model.source, falling back to tuple provider (or disambiguating colliding sources) when sibling names collide. */
+export function formatModelSource(
+  model: { id: string; name?: string | null; source?: string | null },
+  siblings: readonly { id: string; name?: string | null; source?: string | null }[],
+): string | undefined {
+  const explicit = model.source?.trim() || '';
+  const tupleProvider = parseModelSlugTuple(model.id)?.[0] || '';
+  const base = formatModelDisplayName(model);
+  const sameName = siblings.filter(other => other.id !== model.id && formatModelDisplayName(other) === base);
+  if (!sameName.length) return explicit || undefined;
+  const providerOf = (item: { id: string; source?: string | null }) =>
+    item.source?.trim() || parseModelSlugTuple(item.id)?.[0] || '';
+  const provider = explicit || tupleProvider;
+  if (!provider) return undefined;
+  if (
+    explicit &&
+    tupleProvider &&
+    tupleProvider !== explicit &&
+    sameName.some(other => providerOf(other) === provider && (parseModelSlugTuple(other.id)?.[0] || '') !== tupleProvider)
+  ) {
+    return `${explicit} (${tupleProvider})`;
+  }
+  return provider;
+}
+
+/** Label for flat selectors: progressively disambiguates colliding names without exposing raw JSON tuples. */
 export function formatModelSelectLabel(
   model: { id: string; name?: string | null; source?: string | null },
   siblings: readonly { id: string; name?: string | null; source?: string | null }[],
@@ -337,19 +362,40 @@ export function formatModelSelectLabel(
   const base = formatModelDisplayName(model);
   const sameName = siblings.filter(other => other.id !== model.id && formatModelDisplayName(other) === base);
   if (!sameName.length) return base;
-  const effectiveOf = (item: { id: string; source?: string | null }) =>
-    item.source?.trim() || parseModelSlugTuple(item.id)?.[0] || '';
-  const tupleProvider = parseModelSlugTuple(model.id)?.[0] || '';
-  const effective = effectiveOf(model);
-  const qualifierCollides = Boolean(effective && sameName.some(other => effectiveOf(other) === effective));
-  if (qualifierCollides) {
-    if (tupleProvider && tupleProvider !== effective) return `${base} · ${effective} (${tupleProvider})`;
-    if (tupleProvider) return `${base} · ${tupleProvider}`;
-    return `${base} · ${model.id}`;
+  const partsOf = (item: { id: string; name?: string | null; source?: string | null }) => {
+    const tuple = parseModelSlugTuple(item.id);
+    const tupleProvider = tuple?.[0] || '';
+    const slug = tuple?.[1] || item.id;
+    const source = item.source?.trim() || '';
+    const provider = source || tupleProvider;
+    const providerWithTuple = source && tupleProvider && tupleProvider !== source ? `${source} (${tupleProvider})` : provider;
+    return { provider, providerWithTuple, slug };
+  };
+  const tiers: ((item: { id: string; name?: string | null; source?: string | null }) => string)[] = [
+    item => {
+      const { provider } = partsOf(item);
+      return provider ? `${base} · ${provider}` : base;
+    },
+    item => {
+      const { providerWithTuple } = partsOf(item);
+      return providerWithTuple ? `${base} · ${providerWithTuple}` : base;
+    },
+    item => {
+      const { provider, slug } = partsOf(item);
+      const suffix = [provider, slug && slug !== base ? slug : ''].filter(Boolean).join(' · ');
+      return suffix ? `${base} · ${suffix}` : base;
+    },
+    item => {
+      const { providerWithTuple, slug } = partsOf(item);
+      const suffix = [providerWithTuple, slug && slug !== base ? slug : ''].filter(Boolean).join(' · ');
+      return suffix ? `${base} · ${suffix}` : base;
+    },
+  ];
+  for (const render of tiers) {
+    const label = render(model);
+    if (sameName.every(other => render(other) !== label)) return label;
   }
-  if (effective && effective !== base) return `${base} · ${effective}`;
-  if (tupleProvider && tupleProvider !== base) return `${base} · ${tupleProvider}`;
-  return `${base} · ${model.id}`;
+  return tiers[tiers.length - 1](model);
 }
 
 /** Float starred models to the top of a provider's list while preserving relative order. */

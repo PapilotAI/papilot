@@ -21,6 +21,7 @@ import {
 import {
   formatModelDisplayName,
   formatModelSlug,
+  formatModelSource,
   getDisplayModelName,
   getTriggerDisplayModelName,
   rankModelPickerSearch,
@@ -250,6 +251,7 @@ export function AgentPicker({
   // Every model of every agent that the author did not hide; an agent without a model list offers its default.
   const choicesFor = (option: AgentOption): Choice[] => {
     const items = option.runtime?.models || [];
+    const shown = shownModels(option.runtime, option.value === agent ? model : undefined);
     const raw: Choice[] = [
       ...((option.allowUnknownDefault ?? allowUnknownDefault) && !items.some(item => item.isDefault)
         ? [{
@@ -262,9 +264,10 @@ export function AgentPicker({
             recent: false,
           }]
         : []),
-      ...shownModels(option.runtime, option.value === agent ? model : undefined).map(item => {
+      ...shown.map(item => {
         const name = modelDisplayName(option.value, item, option.label) || formatModelSlug(item.id);
-        const displayName = getDisplayModelName({ name, subProvider: item.source });
+        const source = formatModelSource(item, shown);
+        const displayName = getDisplayModelName({ name, subProvider: source });
         const shortName = resolveModelShortName({ name }, option.value);
         return {
           key: `${option.value}\n${item.id}`,
@@ -273,10 +276,18 @@ export function AgentPicker({
           name,
           displayName,
           shortName,
-          source: item.source,
+          source,
           isDefault: item.isDefault,
           recent: false,
         };
+      }).map((choice, _, list) => {
+        const collides = list.some(
+          other => other.key !== choice.key && other.displayName === choice.displayName && other.source === choice.source,
+        );
+        if (!collides) return choice;
+        const slug = formatModelSlug(choice.model);
+        if (!slug || slug === choice.displayName) return choice;
+        return { ...choice, name: `${choice.name} · ${slug}`, displayName: `${choice.displayName} · ${slug}` };
       }),
     ];
     return raw;
@@ -1027,12 +1038,12 @@ const optionDomId = (prefix: string, key: string) =>
                 {railStarredChoices.length > 0 && (
                   <Fragment>{railStarredChoices.map(item => renderChoice(item, true))}</Fragment>
                 )}
-                {bySource(railUnstarredChoices).map(part => part.source
-                  ? <div key={part.source} role="group" aria-label={single ? part.source : `${railOption.label}, ${part.source}`} className="model-subgroup">
+                {bySource(railUnstarredChoices).map((part, idx) => part.source
+                  ? <div key={`${part.source}:${idx}`} role="group" aria-label={single ? part.source : `${railOption.label}, ${part.source}`} className="model-subgroup">
                       <div className="model-subgroup-head" aria-hidden="true">{part.source}</div>
                       {part.items.map(item => renderChoice(item, false))}
                     </div>
-                  : <Fragment key="">{part.items.map(item => renderChoice(item, false))}</Fragment>)}
+                  : <Fragment key={`:${idx}`}>{part.items.map(item => renderChoice(item, false))}</Fragment>)}
               </div> : null}
             </div>
           </div>

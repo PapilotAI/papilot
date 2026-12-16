@@ -4,6 +4,7 @@ import {
   formatModelDisplayName,
   formatModelSelectLabel,
   formatModelSlug,
+  formatModelSource,
   getDisplayModelName,
   getTriggerDisplayModelName,
   modelShortName,
@@ -112,6 +113,29 @@ test('formatModelSlug unwraps JSON-tuple wire IDs without changing ordinary slug
   ];
   assert.equal(formatModelSelectLabel(crossQualifierPair[0], crossQualifierPair), 'my-model · gateway-b (gateway)');
   assert.equal(formatModelSelectLabel(crossQualifierPair[1], crossQualifierPair), 'my-model · gateway-b');
+  // Same display name & same provider/source disambiguate via readable slug (never identical, never raw JSON).
+  const sameProviderPair = [
+    { id: '["gateway","model-latest"]', name: 'Model', source: 'Gateway' },
+    { id: '["gateway","model-2026"]', name: 'Model', source: 'Gateway' },
+  ];
+  assert.equal(formatModelSelectLabel(sameProviderPair[0], sameProviderPair), 'Model · Gateway · model-latest');
+  assert.equal(formatModelSelectLabel(sameProviderPair[1], sameProviderPair), 'Model · Gateway · model-2026');
+  // Provider matching slug never falls back to raw JSON tuple.
+  const sameSlugAsProvider = [
+    { id: '["deepseek","deepseek"]', name: '["deepseek","deepseek"]' },
+    { id: '["other","deepseek"]', name: '["other","deepseek"]' },
+  ];
+  assert.equal(formatModelSelectLabel(sameSlugAsProvider[0], sameSlugAsProvider), 'deepseek · deepseek');
+  assert.equal(formatModelSelectLabel(sameSlugAsProvider[1], sameSlugAsProvider), 'deepseek · other');
+  // formatModelSource falls back to tuple provider for colliding names without explicit source,
+  // and disambiguates colliding sources with different tuple providers while keeping same-provider pairs clean.
+  assert.equal(formatModelSource(tupleOnlyPair[0], tupleOnlyPair), 'gateway');
+  assert.equal(formatModelSource(tupleOnlyPair[1], tupleOnlyPair), 'gateway-b');
+  assert.equal(formatModelSource(tupleOnlyPair[0], [tupleOnlyPair[0]]), undefined);
+  assert.equal(formatModelSource(crossQualifierPair[0], crossQualifierPair), 'gateway-b (gateway)');
+  assert.equal(formatModelSource(crossQualifierPair[1], crossQualifierPair), 'gateway-b');
+  assert.equal(formatModelSource(sameProviderPair[0], sameProviderPair), 'Gateway');
+  assert.equal(formatModelSource(sameProviderPair[1], sameProviderPair), 'Gateway');
 });
 
 test('sortProviderModelsWithFavorites floats starred models to top preserving relative order', () => {

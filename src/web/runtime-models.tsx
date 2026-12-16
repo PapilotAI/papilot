@@ -3,7 +3,7 @@ import type { AgentId, AgentModel, FavoriteModel } from '../shared.ts';
 import { Icon } from './icons.tsx';
 import { t, tn } from './i18n.ts';
 import { isFavoriteModel } from './agent-providers.ts';
-import { formatModelDisplayName, formatModelSlug, rankModelPickerSearch, resolveModelShortName } from './model-search.ts';
+import { formatModelDisplayName, formatModelSelectLabel, formatModelSlug, formatModelSource, rankModelPickerSearch, resolveModelShortName } from './model-search.ts';
 
 // Faithful port of T3 ProviderModelsSection:
 // - Grouped vertical rows: Favorites (with ↑/↓ reorder), All, Hidden from picker
@@ -50,7 +50,7 @@ export function RuntimeModels({ agent, models, connected, hidden = [], favorites
           name: displayName,
           slug: displaySlug,
           shortName: agent ? resolveModelShortName({ name: displayName }, agent) : undefined,
-          subProvider: model.source,
+          subProvider: formatModelSource(model, listed),
           driverKind: agent || '',
           providerDisplayName: agent || '',
           isFavorite: isStarred(model.id),
@@ -107,9 +107,11 @@ export function RuntimeModels({ agent, models, connected, hidden = [], favorites
               );
               const displaySlug = formatModelSlug(model.id);
               const label = formatModelDisplayName(model);
+              const source = formatModelSource(model, listed);
+              const rowLabel = formatModelSelectLabel(model, listed);
               const hasSlug = Boolean(label && displaySlug && label !== displaySlug);
               const caps: string[] = [];
-              if (model.source) caps.push(model.source);
+              if (source) caps.push(source);
               if (model.serviceTiers?.length) caps.push(t('Fast mode'));
               const favIdx = starred ? favoriteModels.findIndex(item => item.id === model.id) : -1;
               const canMoveUp = Boolean(onMoveFavorite && !searching && starred && favIdx > 0);
@@ -126,7 +128,7 @@ export function RuntimeModels({ agent, models, connected, hidden = [], favorites
                       type="button"
                       className={'runtime-model-star' + (starred ? ' is-favorite' : '')}
                       aria-pressed={starred}
-                      aria-label={starred ? t('Remove {model} from favorites', { model: label }) : t('Add {model} to favorites', { model: label })}
+                      aria-label={starred ? t('Remove {model} from favorites', { model: rowLabel }) : t('Add {model} to favorites', { model: rowLabel })}
                       title={starred ? t('Remove from favorites') : t('Add to favorites')}
                       onClick={() => onToggleFavorite(model.id)}
                     >
@@ -136,10 +138,10 @@ export function RuntimeModels({ agent, models, connected, hidden = [], favorites
                   <button
                     type="button"
                     className="runtime-model-toggle"
-                    aria-label={label}
+                    aria-label={rowLabel}
                     aria-pressed={shown}
                     disabled={!reported}
-                    title={displaySlug}
+                    title={source && rowLabel !== label ? `${displaySlug} · ${source}` : displaySlug}
                     onClick={() => toggle(model.id)}
                   >
                     <span>{label}</span>
@@ -149,8 +151,8 @@ export function RuntimeModels({ agent, models, connected, hidden = [], favorites
                   </button>
                   {starred && onMoveFavorite && !searching && favoriteCount > 1 && (
                     <span className="runtime-model-move">
-                      <button type="button" className="icon-button" disabled={!canMoveUp} aria-label={t('Move {model} up', { model: label })} onClick={() => onMoveFavorite(model.id, -1)}><Icon name="chevronUp" size={12}/></button>
-                      <button type="button" className="icon-button" disabled={!canMoveDown} aria-label={t('Move {model} down', { model: label })} onClick={() => onMoveFavorite(model.id, 1)}><Icon name="chevronDown" size={12}/></button>
+                      <button type="button" className="icon-button" disabled={!canMoveUp} aria-label={t('Move {model} up', { model: rowLabel })} onClick={() => onMoveFavorite(model.id, -1)}><Icon name="chevronUp" size={12}/></button>
+                      <button type="button" className="icon-button" disabled={!canMoveDown} aria-label={t('Move {model} down', { model: rowLabel })} onClick={() => onMoveFavorite(model.id, 1)}><Icon name="chevronDown" size={12}/></button>
                     </span>
                   )}
                 </div>
@@ -159,8 +161,11 @@ export function RuntimeModels({ agent, models, connected, hidden = [], favorites
           </div>
         : <ul className="runtime-model-list">{matches.map(model => {
           const displaySlug = formatModelSlug(model.id);
-          return <li key={model.id} title={displaySlug}>
-            <span>{formatModelDisplayName(model)}</span>{model.isDefault && <small>{t('Default')}</small>}
+          const label = formatModelDisplayName(model);
+          const source = formatModelSource(model, listed);
+          const rowLabel = formatModelSelectLabel(model, listed);
+          return <li key={model.id} title={source && rowLabel !== label ? `${displaySlug} · ${source}` : displaySlug}>
+            <span>{rowLabel}</span>{model.isDefault && <small>{t('Default')}</small>}
           </li>;
         })}</ul>}
       {searching && !matches.length && <p className="runtime-model-empty">{t('No models match “{query}”', { query: query.trim() })}</p>}
