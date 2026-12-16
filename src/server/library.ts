@@ -566,9 +566,15 @@ export class Library {
     if (!this.claim(known, hash)) return;
     await this.text(hash);
   }
-  /** Register a file Zotero keeps, hashing it only when it changed. */
+  /** Register a file Zotero keeps, validating its PDF header and hashing it only when it changed. */
   private async fromZotero(file: string) {
     const stat = await fs.promises.stat(file);
+    const fh = await fs.promises.open(file, 'r');
+    try {
+      const head = Buffer.alloc(5);
+      const { bytesRead } = await fh.read(head, 0, 5, 0);
+      if (bytesRead < 5 || !isPdf(head)) throw new Error('Not a PDF.');
+    } finally { await fh.close(); }
     const row = this.db.prepare('SELECT size, mtime, hash FROM files WHERE path = ?').get(file) as { size: number; mtime: number; hash: string } | undefined;
     const hash = row && row.size === stat.size && row.mtime === stat.mtimeMs ? row.hash : await sha256(file);
     this.db.prepare('INSERT OR REPLACE INTO files(path, size, mtime, hash) VALUES (?, ?, ?, ?)').run(file, stat.size, stat.mtimeMs, hash);

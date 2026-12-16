@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { EventEmitter } from 'node:events';
 import { Readable } from 'node:stream';
 import { DatabaseSync } from 'node:sqlite';
@@ -1585,6 +1586,8 @@ test('Zotero: a rejected or broken local PDF falls through to a refreshed cloud 
   const { data } = zotero(home);
   // Corrupt the local attachment for 10.1145/3341716 so the local Zotero copy is declined.
   fs.writeFileSync(path.join(data, 'storage', 'ATT00001', 'Zhao 2019.pdf'), 'not a pdf');
+  const cloudBytes = pdf('A Mechanical Formalization of Higher-Ranked Polymorphic Type Inference', '10.1145/3341716', 'cloud copy');
+  const cloudHash = createHash('sha256').update(cloudBytes).digest('hex');
   const asked: string[] = [];
   let version = 1;
   const fetch: typeof globalThis.fetch = async (input) => {
@@ -1606,7 +1609,7 @@ test('Zotero: a rejected or broken local PDF falls through to a refreshed cloud 
       return new Response(JSON.stringify({ items: [] }), { status: 200, headers: { 'content-type': 'application/json' } });
     }
     if (url === 'https://api.zotero.org/users/42/items/ATT_CLOUD/file') {
-      return new Response(pdf('A Mechanical Formalization of Higher-Ranked Polymorphic Type Inference', '10.1145/3341716'), { status: 200, headers: { 'content-type': 'application/pdf' } });
+      return new Response(cloudBytes, { status: 200, headers: { 'content-type': 'application/pdf' } });
     }
     if (url.startsWith('https://api.openalex.org/')) {
       return new Response(JSON.stringify({ id: 'https://openalex.org/W777', title: 'Paywalled', open_access: { is_oa: false }, locations: [] }), { status: 200, headers: { 'content-type': 'application/json' } });
@@ -1623,7 +1626,9 @@ test('Zotero: a rejected or broken local PDF falls through to a refreshed cloud 
     library.status([zhao], { online: false, zotero: true, start: true, entry: zhao.id, scope: 'paper' });
     await library.idle();
     const after = library.status([zhao], { online: false, zotero: true, start: false, scope: 'paper' });
-    assert.equal(after.entries[zhao.id].pdf?.source, 'zotero', 'must fall through declined local Zotero item to cloud attachment sharing its DOI');
+    assert.ok(asked.slice(askedBefore).includes('https://api.zotero.org/users/42/items/ATT_CLOUD/file'), 'must download cloud attachment ATT_CLOUD after broken local PDF is declined');
+    assert.equal(after.entries[zhao.id].pdf?.source, 'zotero', 'must fall through broken local Zotero item to cloud attachment sharing its DOI');
+    assert.equal(after.entries[zhao.id].pdf?.hash, cloudHash, 'linked PDF must be the downloaded cloud copy, not the broken local file');
     assert.ok(!asked.slice(askedBefore).some(u => u.includes('openalex.org')), 'must not query OpenAlex');
   } finally { library.stop(); fs.rmSync(dir, { recursive: true, force: true }); }
 });
