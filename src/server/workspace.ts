@@ -817,15 +817,16 @@ export class Workspace extends EventEmitter {
     const candidates = rawTasks.filter(task => task.status === 'failed' && !task.preparation);
     const lastRuns = candidates.length ? this.store.latestRunStatus(candidates.map(task => task.id)) : null;
     const queuedByTask = new Map<string, Run[]>();
+    const pinnedQueuedTasks = new Set<string>();
     for (const run of this.store.queuedRuns()) {
-      if (!run.queuedOnly) continue;
+      if (!run.queuedOnly) { pinnedQueuedTasks.add(run.taskId); continue; }
       const list = queuedByTask.get(run.taskId);
       if (list) list.push(run); else queuedByTask.set(run.taskId, [run]);
     }
     const tasks = rawTasks.map(task => {
       const failedRun = task.failedRunId ? this.store.findRun(task.failedRunId) : undefined;
       const retryRun = task.failedRunId ? (failedRun && failedRun.taskId === task.id ? failedRun : undefined) : lastRuns?.get(task.id);
-      const retry = retryRun ? this.retryInfo(task, retryRun) : null;
+      const retry = retryRun ? this.retryInfo(task, retryRun, pinnedQueuedTasks.has(task.id)) : null;
       const queued = queuedByTask.get(task.id);
       const queuedRuns = queued?.length ? sortQueuedRuns(queued).map(queuedRunSummary) : undefined;
       if (!retry && !queuedRuns) return task;
@@ -837,10 +838,10 @@ export class Workspace extends EventEmitter {
     });
     return { version: VERSION, projects: this.store.projects().map(withOrigin), manuscriptNoteCounts: this.store.manuscriptNoteCounts(), tasks, pinnedTaskIds: this.store.pinnedTaskIds(), requests: [...this.requests.values()].map(({ rpcId: _, agent: __, resolve: ___, ...r }) => r), runtime: this.runtime, runtimes: this.runtimeStatus(), favoriteModels: this.favoriteModels, ...(this.allowedAgents ? { allowedAgents: [...this.allowedAgents] } : {}) };
   }
-  private retryInfo(task: Task, last?: { id: string; status: Run['status']; requestKey: string }) {
+  private retryInfo(task: Task, last?: { id: string; status: Run['status']; requestKey: string }, hasPinnedQueued = false) {
     if (task.status !== 'failed' || task.preparation || last?.status !== 'failed') return null;
     if (task.failedRunId !== undefined ? task.failedRunId !== last.id : task.review?.job?.status === 'failed') return null;
-    if (this.store.runs().some(r => r.taskId === task.id && r.status === 'queued' && !r.queuedOnly)) return null;
+    if (hasPinnedQueued) return null;
     const agent = this.agentOf(task);
     if (!this.isAgentAllowed(agent) || isManualAgent(agent)) return null;
     if (task.mode === 'review' && this.agents[agent].supportsReadOnlyTasks === false) return null;
@@ -1564,7 +1565,8 @@ export class Workspace extends EventEmitter {
         this.store.saveAnnotation({ ...copy, taskId, comment: note.comment });
       }
       const existingQueued = sortQueuedRuns(this.store.queuedRunsForTask(taskId));
-      const isBehindActive = !options.admit && !options.build && !options.merge && (BUSY.has(current.status) || this.active.has(taskId) || existingQueued.length > 0);
+      const heldByFailureOrInterrupt = Boolean(initialActiveAttempt) && (current.status === 'failed' || current.status === 'interrupted');
+      const isBehindActive = !options.admit && !options.build && !options.merge && (BUSY.has(current.status) || this.active.has(taskId) || existingQueued.length > 0 || heldByFailureOrInterrupt);
       const wantsSteer = options.dispatch === 'steer' && isBehindActive;
       const pinnedQueued = existingQueued.filter(r => !r.queuedOnly);
       const followUpQueued = existingQueued.filter(r => r.queuedOnly);
@@ -1606,7 +1608,7 @@ export class Workspace extends EventEmitter {
         if ((saved.taskId && saved.taskId !== taskId) || saved.deletedAt !== undefined) throw new Error('A selected PDF note is no longer available. Refresh the manuscript and try again.');
         this.store.saveAnnotation({ ...note, taskId });
       }
-      if (!BUSY.has(current.status)) this.store.updateTask(taskId, { status: 'queued', error: null, failedRunId: null });
+      if (!BUSY.has(current.status) && !heldByFailureOrInterrupt) this.store.updateTask(taskId, { status: 'queued', error: null, failedRunId: null });
       // Writing to an archived task brings it back to the task list.
       if (current.archivedAt && !options.build) this.store.updateTask(taskId, { archivedAt: null });
       const projectName = this.projectName(current.projectId);
@@ -1724,10 +1726,17 @@ export class Workspace extends EventEmitter {
         continue;
       }
       if (isManualAgent(agent)) {
-        const maxStartedAt = this.store.runs().filter(r => r.taskId === taskId).reduce((max, r) => Math.max(max, r.startedAt ?? 0), 0);
-        const started: Run = { ...run, status: 'running', startedAt: Math.max(Date.now(), maxStartedAt + 1) };
-        this.active.set(taskId, started);
-        void this.startManualTurn(started).catch(e => this.failRun(started, e));
+        const claimed = this.store.transaction(() => {
+          const freshRun = this.store.findRun(run.id);
+          if (!freshRun || freshRun.taskId !== taskId || freshRun.status !== 'queued') return null;
+          const maxStartedAt = this.store.runs().filter(r => r.taskId === taskId).reduce((max, r) => Math.max(max, r.startedAt ?? 0), 0);
+          const started: Run = { ...freshRun, status: 'running', startedAt: Math.max(Date.now(), maxStartedAt + 1) };
+          this.store.saveRun(started);
+          return started;
+        });
+        if (!claimed) continue;
+        this.active.set(taskId, claimed);
+        void this.startManualTurn(claimed).catch(e => this.failRun(claimed, e));
         continue;
       }
       const maxStartedAt = this.store.runs().filter(r => r.taskId === taskId).reduce((max, r) => Math.max(max, r.startedAt ?? 0), 0);
@@ -1787,6 +1796,25 @@ export class Workspace extends EventEmitter {
     if (this.closing || runAttempt(this.active.get(task.id)) !== runAttempt(run)) return null;
     const base = run.feedbackBasePrompt;
     const freshSummary = summarizeFeedback(fresh);
+    // If a feedback-only queued run's feedback was already delivered by an earlier turn, retire it cleanly without starting an empty turn.
+    if (!(fresh.feedback?.length || fresh.build_error) && run.meta?.sendsFeedback && !(run.displayText?.trim()) && !run.meta?.skill && !run.attachments?.length && !run.meta?.notes?.length) {
+      this.active.delete(task.id);
+      this.steering.delete(task.id);
+      this.steeredInterrupt.delete(task.id);
+      this.store.transaction(() => {
+        if (run.queuedOnly) this.store.deleteRun(run.id);
+        else this.store.saveRun({ ...run, status: 'completed', finishedAt: Date.now() });
+        const cur = this.store.task(task.id);
+        const hasMore = this.store.queuedRunsForTask(task.id).length > 0;
+        if (!hasMore && (cur.status === 'queued' || cur.status === 'running')) {
+          this.store.updateTask(task.id, { status: cur.review ? 'reviewing' : 'idle', turnId: null, pendingRunId: null });
+        } else if (hasMore && cur.status === 'running') {
+          this.store.updateTask(task.id, { status: 'queued', turnId: null, pendingRunId: null });
+        }
+      });
+      this.schedule();
+      return null;
+    }
     let updated: Run;
     if (fresh.feedback?.length || fresh.build_error) {
       const rebuilt = base + '\n\nPapilot review feedback (bound to the specified review round and source changes):\n' + JSON.stringify(fresh, null, 2);
@@ -1809,13 +1837,35 @@ export class Workspace extends EventEmitter {
     if (task.titleSource === 'prompt' && !task.titleGeneration) {
       try { this.requestTaskTitle(task.id); } catch { /* Naming remains optional when no local helper is ready. */ }
     }
-    const reconciled = await this.reconcileRunFeedback(task, run);
+    let reconciled: Run | null;
+    try {
+      reconciled = await this.reconcileRunFeedback(task, run);
+    } catch (error) {
+      // Preserve undelivered manual queued work on reconciliation failure so attachments/text/feedback are never lost.
+      if (runAttempt(this.active.get(task.id)) !== runAttempt(run)) return;
+      this.active.delete(task.id);
+      this.steering.delete(task.id);
+      this.steeredInterrupt.delete(task.id);
+      this.store.transaction(() => {
+        const persisted = this.store.findRun(run.id);
+        if (persisted && persisted.status === 'running') {
+          const { startedAt: _, ...restored } = persisted;
+          this.store.saveRun({ ...restored, status: 'queued' });
+        }
+        this.store.updateTask(task.id, { status: 'failed', failedRunId: null, turnId: null, pendingRunId: null, error: errorText(error) });
+      });
+      return;
+    }
     if (!reconciled || this.closing || runAttempt(this.active.get(task.id)) !== runAttempt(run)) return;
-    // Delivery happens as the manual turn enters awaiting_reply; clear reconciliation markers
-    // so submitManualReply()'s executor prompt is never overwritten later in startRun().
+    // Delivery happens as the manual turn enters awaiting_reply; clear reconciliation and pending steer markers
+    // so submitManualReply()'s executor prompt is never overwritten or interrupted by a pre-reply steer.
     const { feedbackBasePrompt: _fbp, feedbackAfter: _fa, ...delivered } = reconciled;
     this.active.delete(task.id);
-    this.store.transaction(() => {
+    this.steering.delete(task.id);
+    this.steeredInterrupt.delete(task.id);
+    const committed = this.store.transaction(() => {
+      const persisted = this.store.findRun(delivered.id);
+      if (!persisted || persisted.taskId !== task.id || persisted.status !== 'running') return false;
       const latest = this.store.task(task.id);
       this.store.saveRun(delivered);
       this.commitQueuedRunItem(latest, delivered);
@@ -1827,8 +1877,9 @@ export class Workspace extends EventEmitter {
         ...(delivered.feedbackCursor !== undefined ? { feedbackCursor: Math.max(latest.feedbackCursor, delivered.feedbackCursor) } : {}),
         manualTurn: { runId: delivered.id, status: 'awaiting_reply' },
       });
+      return true;
     });
-    if (this.chatgptProAutoSyncGithub && !this.committing.has(task.projectId)) {
+    if (committed && this.chatgptProAutoSyncGithub && !this.committing.has(task.projectId)) {
       void this.syncManualGithub(task.id).catch(() => {});
     }
   }
@@ -1953,7 +2004,7 @@ export class Workspace extends EventEmitter {
       if (task.worktree) void this.agents[task.manualExecutor!.agent].closeWorktree?.(task.worktree).catch(() => {});
     }
     const { feedbackBasePrompt: _fbp, feedbackAfter: _fa, ...cleanRun } = run;
-    const updatedRun: Run = { ...cleanRun, prompt: buildExecutorPrompt(run.prompt, trimmed), model: exec.model };
+    const updatedRun: Run = { ...cleanRun, attemptId: randomUUID(), prompt: buildExecutorPrompt(run.prompt, trimmed), model: exec.model };
     this.store.transaction(() => {
       this.store.saveItem({
         id: replyItemId,
@@ -2730,6 +2781,8 @@ ${['antigravity', 'zcode'].includes(runAgent) ? 'Use file tools for manuscript e
     return this.paperTools(task, tool, args, current);
   }
   private async sendSteerInterrupt(taskId: string, runAgent: AgentId, threadId: string | null, turnId: string, targetAttempt: string) {
+    const existing = this.steeredInterrupt.get(taskId);
+    if (existing && existing.attempt === targetAttempt) return;
     this.steeredInterrupt.set(taskId, { attempt: targetAttempt, state: 'pending' });
     this.stopWorkflow(taskId);
     for (const [key, request] of this.requests) if (request.taskId === taskId && request.resolve) this.dropRequest(key);
@@ -3014,7 +3067,7 @@ ${['antigravity', 'zcode'].includes(runAgent) ? 'Use file tools for manuscript e
     if (completion) {
       await this.notification(completion, runAgent);
     } else if (turn.status === 'inProgress' && thread.status?.type !== 'notLoaded') {
-      this.store.saveRun({ ...run, status: 'running' });
+      this.store.saveRun({ ...reconciledRun, status: 'running' });
       this.store.updateTask(taskId, { status: 'running' });
       const requests = this.earlyRequests.get(taskId) || [];
       this.earlyRequests.delete(taskId);

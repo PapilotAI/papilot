@@ -41,6 +41,11 @@ class FakeCodex extends EventEmitter {
   calls: { method: string; params: any }[] = [];
   customHandler?: (method: string, params: any) => Promise<any>;
   async request(method: string, params: any) {
+    if (method === 'thread/start' && params?.ephemeral) return { thread: { id: 'ephemeral-thread' } };
+    if (params?.threadId === 'ephemeral-thread') {
+      if (method === 'turn/start') return { turn: { id: 'ephemeral-turn' } };
+      return {};
+    }
     this.calls.push({ method, params });
     if (this.customHandler) return this.customHandler(method, params);
     if (method === 'turn/start') return { turn: { id: `turn-${++this.turnSeq}` } };
@@ -972,13 +977,18 @@ test('pause blocks waiting lock enqueue, partial feedback overlap is not duplica
 
   // 4. PDF-note steer with delayed locateShown() must NOT interrupt turn 2 if turn 1 finished first.
   const f4 = createFixture();
+  const locateEntered = deferred<void>();
   const locateGate = deferred<null>();
+  const validBuildKey = '0123456789abcdef';
   const manuscripts = Object.assign(new EventEmitter(), {
     busyForUpdate: false,
     document: async () => 'main.tex',
-    state: async () => ({ build: { key: 'b1' }, annotations: [] }),
+    state: async () => ({ build: { key: validBuildKey }, annotations: [] }),
     compiled: () => ({ pdf: null }),
-    locateShown: async () => locateGate.promise,
+    locateShown: async () => {
+      locateEntered.resolve();
+      return locateGate.promise;
+    },
     notePage: async () => null,
     refresh: async () => {},
   }) as unknown as Manuscripts;
@@ -1006,10 +1016,10 @@ test('pause blocks waiting lock enqueue, partial feedback overlap is not duplica
         text: 'Steer with PDF note',
         requestKey: 'req-pdf-steer',
         dispatch: 'steer',
-        reviewNotes: [{ where: 'p. 1', comment: 'Fix fig', paper: { key: 'b1', page: 0, rects: [[0, 0, 1, 1]] } }],
+        notes: [{ where: 'p. 1', comment: 'Fix fig', paper: { key: validBuildKey, page: 0, rects: [[0, 0, 1, 1]] } }],
       },
     });
-    await tick();
+    await locateEntered.promise;
 
     // Turn 1 finishes and Turn 2 starts while locateShown is still pending
     await f4.completeTurn('turn-1', 'completed');
@@ -1023,6 +1033,193 @@ test('pause blocks waiting lock enqueue, partial feedback overlap is not duplica
     assert.equal(f4.codex.calls.filter(c => c.method === 'turn/interrupt').length, 0, 'PDF-note steer originating on turn 1 must not interrupt turn 2');
   } finally {
     await app.close();
+    f4.close();
+  }
+});
+
+test('manual claim prevents delete/reappear, failed reconciliation preserves queued run, in-flight enqueue preserves failure/interrupt hold, and duplicate promote/feedback-only/reconcile behave cleanly', async () => {
+  // 1. Claimed manual follow-up rejects delete during reconciliation, and failed reconciliation keeps the message in the queue.
+  const feedbackItems = [{ id: 5, kind: 'comment', body: 'Manual note 5' }];
+  let reconcileGate: ReturnType<typeof deferred<any>> | null = null;
+  let gateRunId: string | null = null;
+  let f1StoreRef: Store | null = null;
+  const f1 = createFixture({
+    reviewHandler: async (_method, route) => {
+      if (route.includes('/feedback')) {
+        if (reconcileGate && (!gateRunId || f1StoreRef?.findRun(gateRunId)?.status === 'running')) {
+          const gate = reconcileGate;
+          reconcileGate = null;
+          return gate.promise;
+        }
+        const after = Number(new URL(route, 'http://unused').searchParams.get('after'));
+        const remaining = feedbackItems.filter(item => item.id > after);
+        return { cursor: remaining.at(-1)?.id ?? after, feedback: remaining };
+      }
+      if (route.includes('/jobs/')) return { status: 'done', outcome: 'unchanged' };
+      if (route.endsWith('/publish')) return { job: 'job-1' };
+      return reviewSummary;
+    },
+  });
+  f1StoreRef = f1.store;
+  try {
+    f1.workspace.runtime.connected = true;
+    f1.store.updateTask(f1.task.id, { agent: 'chatgpt', status: 'idle' });
+    (f1.workspace as any).runtimes.chatgpt.connected = true;
+    (f1.workspace as any).runtimes.chatgpt.authenticated = true;
+    (f1.workspace as any).agents.chatgpt.ready = true;
+
+    await f1.workspace.enqueue(f1.task.id, 'Manual turn 1', 'req-m1', false);
+    await flushTurns();
+    f1.workspace.submitManualReply(f1.task.id, 'Plan 1', 'reply-1');
+    await flushTurns();
+
+    // Queue mA (comment 5) and mB (comment 6), delete mA -> mB will need feedback reconciliation when turn-1 completes.
+    const mA = await f1.workspace.enqueue(f1.task.id, 'Manual A', 'req-mA', true);
+    feedbackItems.push({ id: 6, kind: 'comment', body: 'Manual note 6' });
+    const file = await f1.workspace.attachments.upload(f1.task.projectId, 'manual.txt', Buffer.from('keep'));
+    const mB = await f1.workspace.enqueue(f1.task.id, 'Manual B', 'req-mB', true, { attachments: [file.id] });
+    f1.workspace.deleteQueuedRun(f1.task.id, mA.id);
+
+    // Pause reconciliation mid-flight -> deleteQueuedRun must reject 409, AND steer during reconciliation must not interrupt executor!
+    gateRunId = mB.id;
+    const firstGate = deferred<any>();
+    reconcileGate = firstGate;
+    await f1.completeTurn('turn-1', 'completed');
+    await tick(); await tick();
+    assert.throws(() => f1.workspace.deleteQueuedRun(f1.task.id, mB.id), (err: any) => err?.statusCode === 409);
+
+    // Fail reconciliation -> mB stays recoverable in queued state with attachment intact!
+    firstGate.reject(new Error('Review server down'));
+    await flushTurns();
+    assert.equal(f1.store.task(f1.task.id).status, 'failed');
+    assert.deepEqual(f1.workspace.snapshot().tasks.find(t => t.id === f1.task.id)?.queuedRuns?.map(r => r.id), [mB.id]);
+    assert.equal(fs.existsSync(f1.workspace.attachments.path(file)), true);
+
+    // Explicit promote retries reconciliation and succeeds cleanly; pre-reply steer during reconciliation does not interrupt executor!
+    const secondGate = deferred<any>();
+    reconcileGate = secondGate;
+    await f1.workspace.promoteQueuedRun(f1.task.id, mB.id);
+    await tick(); await tick();
+    await f1.workspace.enqueue(f1.task.id, 'Steer while reconciling manual', 'req-m-steer', false, { dispatch: 'steer' });
+    secondGate.resolve({ cursor: 6, feedback: feedbackItems });
+    await flushTurns();
+    assert.equal(f1.store.task(f1.task.id).manualTurn?.status, 'awaiting_reply');
+
+    f1.workspace.submitManualReply(f1.task.id, 'Plan 2', 'reply-2');
+    await flushTurns();
+    assert.equal(f1.codex.calls.filter(c => c.method === 'turn/interrupt').length, 0, 'pre-reply steer must not interrupt manual executor');
+  } finally {
+    f1.close();
+  }
+
+  // 2. In-flight enqueue originating during an active turn preserves failure hold & Retry when that turn fails before enqueue commits.
+  const delayGate = deferred<{ cursor: number; feedback: unknown[] }>();
+  let gated = false;
+  const f2 = createFixture({
+    reviewHandler: async (_method, route) => {
+      if (route.includes('/feedback')) {
+        if (!gated) { gated = true; return delayGate.promise; }
+        return { cursor: 0, feedback: [] };
+      }
+      if (route.includes('/jobs/')) return { status: 'done', outcome: 'unchanged' };
+      if (route.endsWith('/publish')) return { job: 'job-1' };
+      return reviewSummary;
+    },
+  });
+  try {
+    f2.workspace.runtime.connected = true;
+    const t1 = await f2.workspace.enqueue(f2.task.id, 'Turn 1', 'req-1', false);
+    await flushTurns();
+    const pendingFollowUp = f2.workspace.enqueue(f2.task.id, 'Follow-up in flight', 'req-2', true);
+    await tick();
+    await f2.completeTurn('turn-1', 'failed', { message: 'Turn 1 boom' });
+    await flushTurns();
+    delayGate.resolve({ cursor: 0, feedback: [] });
+    await pendingFollowUp;
+    await flushTurns();
+    assert.equal(f2.store.task(f2.task.id).status, 'failed');
+    assert.equal(f2.store.task(f2.task.id).failedRunId, t1.id);
+    assert.equal(f2.workspace.snapshot().tasks.find(t => t.id === f2.task.id)?.canRetry, true);
+    assert.equal(f2.codex.calls.filter(c => c.method === 'turn/start').length, 1);
+  } finally {
+    f2.close();
+  }
+
+  // 3. Second promote coalesces acknowledged steer interrupt; consumed feedback-only queued run retires without launching an empty turn.
+  const f3Feedback = [{ id: 10, kind: 'comment', body: 'Comment 10' }];
+  const f3 = createFixture({
+    reviewHandler: async (_method, route) => {
+      if (route.includes('/feedback')) {
+        const after = Number(new URL(route, 'http://unused').searchParams.get('after'));
+        const remaining = f3Feedback.filter(item => item.id > after);
+        return { cursor: remaining.at(-1)?.id ?? after, feedback: remaining };
+      }
+      if (route.includes('/jobs/')) return { status: 'done', outcome: 'unchanged' };
+      if (route.endsWith('/publish')) return { job: 'job-1' };
+      return reviewSummary;
+    },
+  });
+  try {
+    await f3.workspace.enqueue(f3.task.id, 'Active turn', 'req-1', false);
+    await flushTurns();
+    const fbOnly = await f3.workspace.enqueue(f3.task.id, '', 'req-fb-only', true, { feedback: true });
+    f3Feedback.push({ id: 11, kind: 'comment', body: 'Comment 11' });
+    const textWithFb = await f3.workspace.enqueue(f3.task.id, 'Fix everything', 'req-text-fb', true);
+
+    // Promote textWithFb twice -> second promote coalesces without issuing a second turn/interrupt!
+    await f3.workspace.promoteQueuedRun(f3.task.id, textWithFb.id);
+    await f3.workspace.promoteQueuedRun(f3.task.id, textWithFb.id);
+    assert.equal(f3.codex.calls.filter(c => c.method === 'turn/interrupt').length, 1);
+
+    await f3.completeTurn('turn-1', 'interrupted');
+    await flushTurns();
+    // textWithFb runs as turn-2 with BOTH comments 10 & 11
+    const starts = f3.codex.calls.filter(c => c.method === 'turn/start');
+    assert.equal(starts.length, 2);
+    assert.match(starts[1]!.params.input[0].text, /Comment 10/);
+    assert.match(starts[1]!.params.input[0].text, /Comment 11/);
+
+    // Complete turn-2 -> fbOnly has zero remaining feedback, so it retires cleanly without starting turn-3!
+    await f3.completeTurn('turn-2', 'completed');
+    await flushTurns();
+    assert.equal(f3.codex.calls.filter(c => c.method === 'turn/start').length, 2, 'consumed feedback-only run must not start a redundant empty turn');
+    assert.equal(f3.store.findRun(fbOnly.id), undefined);
+  } finally {
+    f3.close();
+  }
+
+  // 4. Reconciling an uncertain still-running turn persists reconciledRun (turnId kept, feedbackBasePrompt cleared).
+  const f4 = createFixture({
+    reviewHandler: async (_method, route) => {
+      if (route.includes('/feedback')) return { cursor: 7, feedback: [{ id: 7, kind: 'comment', body: 'Note 7' }] };
+      return reviewSummary;
+    },
+  });
+  try {
+    f4.codex.customHandler = async (method) => {
+      if (method === 'turn/start') throw new Error('transport dropped');
+      if (method === 'thread/read') {
+        const activeRun = f4.store.runs().find(r => r.taskId === f4.task.id);
+        return {
+          thread: {
+            id: 'thread-1',
+            status: { type: 'active' },
+            turns: [{ id: 'turn-recovered', status: 'inProgress', items: [{ type: 'userMessage', clientId: activeRun?.attemptId || activeRun?.id }] }],
+          },
+        };
+      }
+      return {};
+    };
+    const uncertainRun = await f4.workspace.enqueue(f4.task.id, 'Uncertain turn', 'req-uncertain', true);
+    await flushTurns();
+    assert.equal(f4.store.task(f4.task.id).status, 'uncertain');
+    await f4.workspace.reconcile(f4.task.id);
+    const saved = f4.store.findRun(uncertainRun.id);
+    assert.equal(saved?.status, 'running');
+    assert.equal(saved?.turnId, 'turn-recovered');
+    assert.equal(saved?.feedbackBasePrompt, undefined);
+    assert.equal(saved?.feedbackAfter, undefined);
+  } finally {
     f4.close();
   }
 });
