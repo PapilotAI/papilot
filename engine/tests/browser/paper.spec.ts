@@ -669,6 +669,21 @@ test("cropping guards hidden decisions, rehomes cross-column changes, preserves 
     await expect(page.locator('.paper .change[data-stop="0"]')).not.toHaveClass(/current/);
     await expect(page.locator('.paper .change[data-stop="1"]')).not.toHaveClass(/current/);
     await expect(page.locator('.paper-column[data-column="1"] .change.current')).toHaveCount(1);
+    await expect
+      .poll(() =>
+        page.evaluate(() => {
+          const root = document.getElementById("paper")!.getBoundingClientRect();
+          const card = document.querySelector<HTMLElement>('.paper .change[data-stop="3"]')?.getBoundingClientRect();
+          return Boolean(
+            card &&
+              card.bottom > root.top &&
+              card.top < root.bottom &&
+              card.right > root.left &&
+              card.left < root.right,
+          );
+        }),
+      )
+      .toBe(true);
 
     await page.locator("#paper").focus();
     await page.keyboard.press("a");
@@ -861,7 +876,7 @@ test("manual horizontal panning at high zoom switches selection to the visible c
   ] as const)
     for (let row = 0; row < 18; row++)
       content += `BT /F1 10 Tf ${x} ${740 - row * 36} Td (${side} PAN ${String(row).padStart(2, "0")} overlapping column line) Tj ET\n`;
-  const bytes = pdfBytes([content], [600, 800]);
+  const bytes = pdfBytes([content, content], [600, 800]);
   fs.writeFileSync(path.join(folder, "paper.pdf"), bytes);
   const pdfDoc = new PdfDocument(bytes);
   let leftBlock: ChangeBlock,
@@ -1031,6 +1046,7 @@ test("manual horizontal panning at high zoom switches selection to the visible c
       .toBe(true);
 
     // Accept the visible right-column edit via keyboard.
+    await expect(page.locator('.paper .change[data-stop="1"]')).toHaveClass(/current/);
     await page.locator("#paper").focus();
     await page.keyboard.press("a");
     await expect.poll(() => decisionPayloads.length).toBe(1);
@@ -1056,6 +1072,43 @@ test("manual horizontal panning at high zoom switches selection to the visible c
     await page.keyboard.press("a");
     await page.waitForTimeout(200);
     expect(decisionPayloads).toHaveLength(1);
+
+    // High-zoom bookmark on an unchanged full-width page (page 2) with only
+    // the right half horizontally visible must still capture left >= 300 and
+    // restore horizontal scroll when jumping back from scrollLeft = 0.
+    await page.locator("#paper").evaluate((root) => {
+      const page2 = root.querySelector<HTMLElement>('.paper-page[data-page="1"]')!;
+      const rBox = root.getBoundingClientRect(), pBox = page2.getBoundingClientRect();
+      root.scrollTop = root.scrollTop + (pBox.top - rBox.top) + 40;
+      root.scrollLeft = root.scrollWidth;
+    });
+    await expect
+      .poll(async () =>
+        page.evaluate(() => {
+          const st = (window as unknown as { lastReaderState?: { page?: number; capture?: () => { page: number; left: number; top: number } | null } }).lastReaderState;
+          return st?.page === 2 ? (st.capture?.() ?? null) : null;
+        }),
+      )
+      .not.toBeNull();
+    const page2Capture = await page.evaluate(() => {
+      const st = (window as unknown as { lastReaderState?: { capture?: () => { page: number; left: number; top: number } | null } }).lastReaderState;
+      return st?.capture?.() ?? null;
+    });
+    expect(page2Capture!.page).toBe(2);
+    expect(page2Capture!.left).toBeGreaterThanOrEqual(250);
+    await page.locator("#paper").evaluate((root) => {
+      root.scrollLeft = 0;
+    });
+    await page.evaluate((pos) => {
+      window.dispatchEvent(
+        new CustomEvent("papilot:review:pdf-reader-command", {
+          detail: { type: "jump", page: pos.page, left: pos.left, top: pos.top },
+        }),
+      );
+    }, page2Capture!);
+    await expect
+      .poll(() => page.locator("#paper").evaluate((root) => root.scrollLeft))
+      .toBeGreaterThan(200);
   } finally {
     fs.rmSync(folder, { recursive: true, force: true });
   }

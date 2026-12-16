@@ -311,6 +311,9 @@ export function FullPaper({
         if (readable[0] === "0" && readable.includes("1")) needsPlan = true;
         parts.push(`b${change.index}:${readable}`);
       }
+      if (!after.length || after.some((s) => s.top === undefined)) {
+        parts.push(`u${change.index}:${blockReadableInCrop(change.block, visLeft, visRight) ? "1" : "0"}`);
+      }
     }
     return needsPlan ? { visibleX: [visLeft, visRight], key: parts.join("|") } : undefined;
   }, [loaded, cropped, visLeft, visRight, pageColumns, inferredColumns, changes]);

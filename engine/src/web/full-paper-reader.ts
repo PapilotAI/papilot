@@ -105,6 +105,12 @@ export function fullPaperReader(container: HTMLElement, root: HTMLElement, pdf: 
     } else if (band?.dataset.pdfLeft !== undefined) {
       x = Number(band.dataset.pdfLeft);
     }
+    if (x === null && pageWidth > 0) {
+      const elemBox = element.getBoundingClientRect();
+      if (elemBox.width > rootBox.width + 1 && rootBox.left > elemBox.left + 1) {
+        x = Math.max(0, Math.min(pageWidth, ((rootBox.left - elemBox.left) / elemBox.width) * pageWidth));
+      }
+    }
     return { page: state.page - 1, y, x, height };
   };
   const capturePosition = (): PdfReaderPosition | null => {
@@ -172,7 +178,9 @@ export function fullPaperReader(container: HTMLElement, root: HTMLElement, pdf: 
     const minVisibleX = Math.min(48, rootBox.width * 0.25);
     if (targetLeft >= rootBox.left && targetLeft < rootBox.right - minVisibleX) return undefined;
     if (targetBox && targetLeft < rootBox.left && targetRight > rootBox.right) return undefined;
-    const paddingLeft = parseFloat(getComputedStyle(root).paddingLeft) || 0;
+    const paddingLeft = colBand && Number(colBand.dataset.pdfLeft) > 0
+      ? 0
+      : parseFloat(getComputedStyle(root).paddingLeft) || 0;
     return Math.max(0, root.scrollLeft + targetLeft - rootBox.left - paddingLeft);
   }
   const goTo = (page: number, y: number | null = null, x: number | null = null) => {

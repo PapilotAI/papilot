@@ -292,7 +292,7 @@ export function ReviewApp({
     editedPlace = useRef<{ file: string; line: number; offset: number; paper: boolean } | null>(null),
     epoch = useRef(0),
     scrollUntil = useRef(0),
-    scrollBounds = useRef<{ minX: number; maxX: number; minY: number; maxY: number } | null>(null),
+    scrollTargetX = useRef<{ min: number; max: number } | null>(null),
     // How far into the current change the author had read, restored once
     // when the review reopens on it in the same view.
     returning = useRef<{ index: number; offset: number; paper: boolean } | null>(null),
@@ -572,21 +572,23 @@ export function ReviewApp({
     const cropChanged =
       prevHidden.size !== hiddenStopSet.size ||
       [...hiddenStopSet].some((index) => !prevHidden.has(index));
+    let frame = 0;
     const revealStop = (next: number) => {
       if (next < 0) return;
       scrollUntil.current = Date.now() + 800;
       const scrollToNext = () => {
         const article = paper.current?.querySelector<HTMLElement>(`[data-stop="${next}"]`);
-        if (article && !article.closest("[hidden]")) reveal(article, "instant");
+        if (!article || article.closest("[hidden]")) return false;
+        reveal(article, "instant");
+        return true;
       };
-      scrollToNext();
-      requestAnimationFrame(scrollToNext);
+      if (!scrollToNext()) frame = requestAnimationFrame(scrollToNext);
     };
     if (hiddenStopSet.has(current) || (cropChanged && current < 0 && navigation.length > 0)) {
       const next = navigation[0] ?? -1;
       setCurrent(next);
       revealStop(next);
-      return;
+      return () => cancelAnimationFrame(frame);
     }
     if (browsing) return;
     if (!navigation.includes(current)) {
@@ -594,6 +596,7 @@ export function ReviewApp({
       setCurrent(next);
       if (cropChanged && next >= 0) revealStop(next);
     }
+    return () => cancelAnimationFrame(frame);
   }, [decisions, history, composer, detail, noteFocus, hiddenStopSet]);
   useEffect(() => {
     if (changes && current < 0 && stops.length) {
@@ -684,8 +687,8 @@ export function ReviewApp({
     if (scroll) {
       scrollUntil.current = Date.now() + 800;
       if (paper.current) {
-        const x = paper.current.scrollLeft, y = paper.current.scrollTop;
-        scrollBounds.current = { minX: x, maxX: x, minY: y, maxY: y };
+        const x = paper.current.scrollLeft;
+        scrollTargetX.current = { min: x, max: x };
       }
       requestAnimationFrame(() => {
         const article = paper.current?.querySelector<HTMLElement>(
@@ -725,32 +728,34 @@ export function ReviewApp({
       left = Math.max(0, startLeft + artBox.left - rootBox.left - paddingLeft);
     }
     const maxScrollLeft = Math.max(0, root.scrollWidth - root.clientWidth),
-      maxScrollTop = Math.max(0, root.scrollHeight - root.clientHeight),
-      startTop = root.scrollTop,
-      clampedLeft = Math.min(left, maxScrollLeft),
-      clampedTop = Math.max(0, Math.min(startTop - past(article) + offset, maxScrollTop));
-    scrollBounds.current = {
-      minX: Math.min(startLeft, clampedLeft),
-      maxX: Math.max(startLeft, clampedLeft),
-      minY: Math.min(startTop, clampedTop),
-      maxY: Math.max(startTop, clampedTop),
+      clampedLeft = Math.min(left, maxScrollLeft);
+    scrollTargetX.current = {
+      min: Math.min(startLeft, clampedLeft),
+      max: Math.max(startLeft, clampedLeft),
     };
-    root.scrollTo({ top: clampedTop, left: clampedLeft, behavior });
+    root.scrollTo({ top: root.scrollTop - past(article) + offset, left: clampedLeft, behavior });
   }
   useEffect(() => {
     const root = paper.current;
     if (!root) return;
     const cancelProgrammaticScroll = () => {
       scrollUntil.current = 0;
-      scrollBounds.current = null;
+      scrollTargetX.current = null;
+    };
+    const onPointerDown = (event: PointerEvent) => {
+      const target = event.target as Element | null;
+      if (!target || target.closest("button, a, input, textarea, select")) return;
+      if (event.target === root || target.closest(".change-map")) {
+        cancelProgrammaticScroll();
+      }
     };
     root.addEventListener("wheel", cancelProgrammaticScroll, { passive: true });
     root.addEventListener("touchstart", cancelProgrammaticScroll, { passive: true });
-    root.addEventListener("pointerdown", cancelProgrammaticScroll, { passive: true });
+    document.addEventListener("pointerdown", onPointerDown, { capture: true, passive: true });
     return () => {
       root.removeEventListener("wheel", cancelProgrammaticScroll);
       root.removeEventListener("touchstart", cancelProgrammaticScroll);
-      root.removeEventListener("pointerdown", cancelProgrammaticScroll);
+      document.removeEventListener("pointerdown", onPointerDown, { capture: true });
     };
   }, [detail]);
   // The place within the current change is kept as the author reads on.
@@ -1747,8 +1752,8 @@ export function ReviewApp({
       }
       const action = shortcutAction(event, shortcuts);
       if (!action || (changes && action === 'comment')) return;
-      // Side by side with no change selected, or when cropping hides or manual
-      // scrolling/panning moves the current stop offscreen, a shortcut decides nothing.
+      // Side by side with no change selected, or when cropping hides or the
+      // current stop is outside the scroll viewport, a shortcut decides nothing.
       const currentEl =
         current >= 0
           ? paper.current?.querySelector<HTMLElement>(`[data-stop="${current}"]`) ?? null
@@ -1756,21 +1761,8 @@ export function ReviewApp({
       const rootEl = paper.current;
       const rootBox = rootEl?.getBoundingClientRect();
       const currentBox = currentEl?.getBoundingClientRect();
-      if (
-        rootEl &&
-        Date.now() < scrollUntil.current &&
-        scrollBounds.current &&
-        (rootEl.scrollLeft < scrollBounds.current.minX - 2 ||
-          rootEl.scrollLeft > scrollBounds.current.maxX + 2 ||
-          rootEl.scrollTop < scrollBounds.current.minY - 2 ||
-          rootEl.scrollTop > scrollBounds.current.maxY + 2)
-      ) {
-        scrollUntil.current = 0;
-        scrollBounds.current = null;
-      }
       const currentOffscreen = Boolean(
         !compare &&
-          Date.now() >= scrollUntil.current &&
           rootBox &&
           currentBox &&
           (currentBox.right <= rootBox.left ||
@@ -1836,16 +1828,14 @@ export function ReviewApp({
   function onScroll() {
     if (!paper.current || composer || window.getSelection()?.toString()) return;
     if (Date.now() < scrollUntil.current) {
-      const bounds = scrollBounds.current;
+      const targetX = scrollTargetX.current;
       if (
-        bounds &&
-        (paper.current.scrollLeft < bounds.minX - 2 ||
-          paper.current.scrollLeft > bounds.maxX + 2 ||
-          paper.current.scrollTop < bounds.minY - 2 ||
-          paper.current.scrollTop > bounds.maxY + 2)
+        targetX &&
+        (paper.current.scrollLeft < targetX.min - 2 ||
+          paper.current.scrollLeft > targetX.max + 2)
       ) {
         scrollUntil.current = 0;
-        scrollBounds.current = null;
+        scrollTargetX.current = null;
       } else {
         return;
       }
