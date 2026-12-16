@@ -224,8 +224,11 @@ export function AgentPicker({
   const runtime = current?.runtime, models = runtime?.models || [];
   const selected = model ? models.find(item => item.id === model) : models.find(item => item.isDefault);
   const agentName = current?.label || agent;
-  const modelDisplayName = (agentId: AgentId, item?: { id: string; name: string }, agentLabel?: string) =>
-    agentId === 'chatgpt' && item?.id === 'chatgpt-pro' && agentLabel ? agentLabel : item?.name;
+  const modelDisplayName = (agentId: AgentId, item?: { id: string; name: string }, agentLabel?: string) => {
+    if (!item) return undefined;
+    if (agentId === 'chatgpt' && item.id === 'chatgpt-pro' && agentLabel) return agentLabel;
+    return !item.name || item.name === item.id ? formatModelSlug(item.id) : item.name;
+  };
   const fullModelName = modelDisplayName(agent, selected, agentName) || (model ? formatModelSlug(model) : '') || t('Default model');
   const triggerModelName = selected
     ? getTriggerDisplayModelName({ name: fullModelName, subProvider: selected.source }, agent)
@@ -259,7 +262,7 @@ export function AgentPicker({
           }]
         : []),
       ...shownModels(option.runtime, option.value === agent ? model : undefined).map(item => {
-        const name = modelDisplayName(option.value, item, option.label) || item.name;
+        const name = modelDisplayName(option.value, item, option.label) || formatModelSlug(item.id);
         const displayName = getDisplayModelName({ name, subProvider: item.source });
         const shortName = resolveModelShortName({ name }, option.value);
         return {

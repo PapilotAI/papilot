@@ -30,6 +30,7 @@ try {
         ...ready([
           { id: '["opengateway","deepseek/deepseek-v4.1-flash-ultrafast"]', name: 'DeepSeek V4.1 Flash UltraFast', source: 'OpenGateway', isDefault: false, efforts: [], defaultEffort: null },
           { id: '["deepseek-official","deepseek-v4-flash"]', name: 'deepseek-v4-flash', source: 'DeepSeek', isDefault: true, efforts: ['off', 'low', 'high', 'max'], defaultEffort: 'high' },
+          { id: '["gateway","my-model"]', name: '["gateway","my-model"]', source: 'Gateway', isDefault: false, efforts: [], defaultEffort: null },
         ]),
         account: 'Local DeepSeek configuration',
       },
@@ -79,6 +80,14 @@ try {
       await expect(option('Haiku 5.5 · Claude')).toHaveCount(1);
       await menu.getByRole('tab', { name: 'Kimi', exact: true }).click();
       await expect(option('Kimi K3 · Kimi')).toHaveCount(1);
+      // JSON-tuple wire IDs echoed as display names unwrap in both picker options and trigger while keeping wire IDs.
+      await menu.getByRole('tab', { name: 'DeepSeek', exact: true }).click();
+      await expect(option('my-model · Gateway · DeepSeek')).toHaveCount(1);
+      await option('my-model · Gateway · DeepSeek').click();
+      await expect(picker).toContainText('my-model');
+      assert.equal(await page.evaluate(() => localStorage.getItem('papilot:model:deepseek')), '["gateway","my-model"]');
+      await menu.getByRole('tab', { name: 'Codex', exact: true }).click();
+      await option('GPT-6.1 Sol · Codex').click();
       await menu.press('Escape');
     }
     const openAgents = async () => {
@@ -207,16 +216,24 @@ try {
       await page.screenshot({ path: `test-results/agent-choices-search-${width}.png`, animations: 'disabled' });
       // JSON-tuple wire IDs (DeepSeek Harness) display unwrapped slugs and group sources without exposing raw JSON.
       await card('deepseek').locator('.diagnostic-agent-button').click();
-      await expect(models.locator('.runtime-model-toggle')).toHaveCount(2);
+      await expect(models.locator('.runtime-model-toggle')).toHaveCount(3);
       const dsFirst = models.locator('.runtime-model-toggle').nth(0);
       const dsSecond = models.locator('.runtime-model-toggle').nth(1);
+      const dsThird = models.locator('.runtime-model-toggle').nth(2);
       await expect(dsFirst.locator('.runtime-model-slug')).toHaveText('deepseek/deepseek-v4.1-flash-ultrafast');
       await expect(dsFirst.locator('.runtime-model-meta')).toHaveText('OpenGateway');
       await expect(dsFirst).toHaveAttribute('title', 'deepseek/deepseek-v4.1-flash-ultrafast');
       await expect(dsSecond.locator('.runtime-model-slug')).toHaveCount(0);
       await expect(dsSecond.locator('.runtime-model-meta')).toHaveText('DeepSeek');
       await expect(dsSecond).toHaveAttribute('title', 'deepseek-v4-flash');
+      await expect(dsThird.locator('> span').first()).toHaveText('my-model');
+      await expect(dsThird.locator('.runtime-model-slug')).toHaveCount(0);
+      await expect(dsThird.locator('.runtime-model-meta')).toHaveText('Gateway');
+      await expect(dsThird).toHaveAttribute('title', 'my-model');
       await page.locator('.runtime-agent-detail').screenshot({ path: `test-results/agent-choices-deepseek-${width}.png`, animations: 'disabled' });
+      await dsThird.click();
+      assert.deepEqual(changes.at(-1), { agent: 'deepseek', hiddenModels: ['["gateway","my-model"]'] });
+      await dsThird.click();
       await dsFirst.click();
       assert.deepEqual(changes.at(-1), { agent: 'deepseek', hiddenModels: ['["opengateway","deepseek/deepseek-v4.1-flash-ultrafast"]'] });
     }

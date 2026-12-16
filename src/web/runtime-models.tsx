@@ -45,10 +45,11 @@ export function RuntimeModels({ agent, models, connected, hidden = [], favorites
   const matches = searching
     ? rankModelPickerSearch(listed, query, model => {
         const displaySlug = formatModelSlug(model.id);
+        const displayName = !model.name || model.name === model.id ? displaySlug : model.name;
         return {
-          name: model.name || displaySlug,
+          name: displayName,
           slug: displaySlug,
-          shortName: agent ? resolveModelShortName({ name: model.name || displaySlug }, agent) : undefined,
+          shortName: agent ? resolveModelShortName({ name: displayName }, agent) : undefined,
           subProvider: model.source,
           driverKind: agent || '',
           providerDisplayName: agent || '',
@@ -105,8 +106,8 @@ export function RuntimeModels({ agent, models, connected, hidden = [], favorites
                 group === 'hidden'
               );
               const displaySlug = formatModelSlug(model.id);
-              const label = model.name || displaySlug;
-              const hasSlug = Boolean(model.name && displaySlug && model.name !== displaySlug);
+              const label = !model.name || model.name === model.id ? displaySlug : model.name;
+              const hasSlug = Boolean(label && displaySlug && label !== displaySlug);
               const caps: string[] = [];
               if (model.source) caps.push(model.source);
               if (model.serviceTiers?.length) caps.push(t('Fast mode'));
