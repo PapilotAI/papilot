@@ -382,7 +382,7 @@ Final page after recompilation.
     await page.waitForTimeout(100);
 
     // Internal link jump: page 1 -> page 2.
-    await expect(back.locator('span')).toBeHidden();
+    const forwardBeforeJump = await forward.boundingBox();
     await links.nth(0).click();
     await expect(pageNumber).toHaveValue('2');
     await expect(back).toBeEnabled();
@@ -403,7 +403,7 @@ Final page after recompilation.
     await expect(back).toBeDisabled();
     await expect(forward).toBeEnabled();
     await page.waitForTimeout(550);
-    await expect(back.locator('span')).toBeHidden();
+    assert.deepEqual(await forward.boundingBox(), forwardBeforeJump, 'Forward stays in place after Back');
     await page.evaluate(() => { window.__delayPdfDestMs = 0; });
     await expect(pageNumber).toHaveValue('1');
     await expect(back).toBeDisabled();
@@ -414,6 +414,7 @@ Final page after recompilation.
     await expect(pageNumber).toHaveValue('2');
     await expect(back).toBeEnabled();
     await expect(forward).toBeDisabled();
+    assert.deepEqual(await forward.boundingBox(), forwardBeforeJump, 'Forward stays in place after Forward');
 
     // Contents jump: page 2 -> page 4.
     await toolbar.getByRole('button', { name: 'Contents', exact: true }).click();

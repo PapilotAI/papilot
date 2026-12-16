@@ -1223,11 +1223,11 @@ button.collab-note-pill.is-linked:focus-visible{outline:2px solid var(--accent);
 .pdf-history[data-active]+.pdf-toolbar-spacer{display:none}
 .pdf-toolbar .pdf-history .icon-button{width:auto;height:auto;min-inline-size:var(--nav-size);min-block-size:28px;color:var(--text-2)}
 .pdf-toolbar .pdf-history .icon-button:disabled{opacity:.32}
-.pdf-toolbar .pdf-history .pdf-back:enabled{background:var(--accent-soft);color:var(--text);box-shadow:inset 0 0 0 1px var(--accent-line);font-size:12px;font-weight:500}
+.pdf-toolbar .pdf-history .pdf-back:enabled{background:var(--accent-soft);color:var(--text);box-shadow:inset 0 0 0 1px var(--accent-line)}
 .pdf-back:enabled svg{color:var(--accent-hover)}
-.pdf-back span{display:none}
+.pdf-back span{display:none;font-size:12px;font-weight:500}
 @container pdf-history (min-width:118px){
-  .pdf-toolbar .pdf-back:enabled{padding-inline-start:7px}
+  .pdf-toolbar .pdf-back{padding-inline-start:7px}
   .pdf-back span{display:inline;padding-inline:4px 8px}
 }
 @media (hover:hover){.pdf-toolbar .pdf-history .pdf-back:enabled:hover{background:var(--accent-line)}}
