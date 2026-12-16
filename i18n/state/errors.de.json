@@ -269,10 +269,20 @@
     "textHash": "09670eef2f918b542f9b0c7f8ffe962a433da7bf4283e762e2964bcdf0efb92e",
     "model": "gemini-4-argon-medium"
   },
+  "Choose a valid reorder direction.": {
+    "revision": "48ae4e8b63fe7b916335c66d2699c0a2a623f45998599b5a18651d90bc2675b6",
+    "textHash": "8d782d943d6d95c573f79c4b07296f4b4046985ad5390da907d117ea77fe46c2",
+    "model": "manual"
+  },
   "Choose a valid router model.": {
     "revision": "1329a6d59085082cee3715efb390c6e5ff1d85002534073345fc386aab98cba7",
     "textHash": "159b15054d9b0a68a519b2da2180541b4a0abb5832fa97d05f95d8399d13c22c",
     "model": "gemini-4-argon-medium"
+  },
+  "Choose a valid target queued message.": {
+    "revision": "e2c78e5f4993001217afaac8ec5c05405866b56f35b66149b05ce885795506c7",
+    "textHash": "292df28cf4734a68a7f2f9f970ce66c36d6eacfb74cfc5c937c43e7f0aa88a83",
+    "model": "manual"
   },
   "Choose a valid update channel.": {
     "revision": "cae0d369c835d5a3d0877b979801615d0cb77967ad40422eb94514b3daeba893",
@@ -664,6 +674,11 @@
     "textHash": "e17c0d2009ef095ace77b25b39b0c0e2810133c280e5ba69e897f1d5c34aa412",
     "model": "Gemini 4 Carbon (Medium)"
   },
+  "Enter revision instructions.": {
+    "revision": "28c2d8f8d862804b057520bceebb732c946c206a430aa74702dcd993ba2dbf7d",
+    "textHash": "15098c34cecb6a5a4306bf479078ac596a99aabb1379095208b0354843f14ce6",
+    "model": "manual"
+  },
   "Enter the address of the Overleaf server.": {
     "revision": "6a0d9502deec8dc1df9763163cd10fbf3f9d2a2a2d158986dd3d6621b6743ac2",
     "textHash": "b71c1d04e5294c6f0efc4f3a01d68e1ee70bff5b5c516d7440bc538a21daf49f",
@@ -778,6 +793,11 @@
     "revision": "3ba99da2b064c703bfd0fd6fc61381317bbd13374891423806bfb1a258c0438e",
     "textHash": "8971f1f45936875a28bb484b244853cb7434bb646b96821eccfc00e96bddaa02",
     "model": "gemini-4-argon-medium"
+  },
+  "Invalid dispatch mode.": {
+    "revision": "47fe449a6fb29fda0ae700848e9bb571384544a2dcdf58a65e78555285e85146",
+    "textHash": "7e32dc2b28f1d72eb0d22688540b5db83b89d9ba10592e6b3a9ca73eb9109180",
+    "model": "manual"
   },
   "Invalid file path in upload.": {
     "revision": "3fd621158eace8c6cfe4b168058470b7274342fcccb9ec0e392c2b2eb2539b67",
@@ -1492,6 +1512,11 @@
     "textHash": "9b15b0f821e778814bd5a81e58bae9c879c7959033083443c146457914704ec2",
     "model": "codex"
   },
+  "Specify how to reorder this queued message.": {
+    "revision": "1564fdc66a206edf8c45f228a463da6ca0400a77c260497d304726aecd4dbe2f",
+    "textHash": "b5e10f39222aa2077afebd8c1cffec522d998c3d84766d519049f6e95955076c",
+    "model": "manual"
+  },
   "Stage at least one change to commit.": {
     "revision": "fe63c9a955ba2347ae7b2fb8db33605b4fdf2d021d55481cb077e4335709b3a4",
     "textHash": "bc39d01580891875efab14978858b9d0f1d8cf0509d78d8cc29f295c68deabb1",
@@ -1531,6 +1556,11 @@
     "revision": "3545d0cdda583c6f7b158385ef817fea8de6a3eb8276b48042ed7e888b50f089",
     "textHash": "43863ec37c74015d0fb0ef5323db70e1c9e4d1ccf531cedb10ad1ed5afbe4e60",
     "model": "curated"
+  },
+  "Target queued message was not found.": {
+    "revision": "24aec62698eca40c342abf5a7d8d2e26696dffa1ca582bc6d9d1a29b9da5fa27",
+    "textHash": "a8910d7780bd841464d723ed5de199a4b3ed91a96f2f1aec3df1d0f264eea592",
+    "model": "manual"
   },
   "Task not found.": {
     "revision": "3ec89ea72e3ba6707f223e880f97cd696d47f51bf8d0d332f0d562b45026d024",
@@ -2200,6 +2230,21 @@
     "revision": "fd806d5e35f673d6351856b51de63379cb320b78e92fa6a51414cedb3f4511f5",
     "textHash": "66042ac562362dfc74061f22334c280e26d5e16e5168aeeff50529cd207fb45f",
     "model": "Gemini 4 Carbon (Medium)"
+  },
+  "This queued message cannot be edited.": {
+    "revision": "7e4eb75d407e62728a39f132e90374eb452d2e5f96f2c0bcb293718d5960ad7b",
+    "textHash": "5c26397d4146b4d52760cd624c4aa9669664c784172b3e2d540b8d06cd936cf1",
+    "model": "manual"
+  },
+  "This queued message is no longer queued.": {
+    "revision": "e904df5cb9066431b805c7040987cd6535d66a82387b0d08581ead90888409f7",
+    "textHash": "bb055c3b0ed43dd0b789a08165ee1535f4fa6578f57162c7a8ac3ed545a0dc8f",
+    "model": "manual"
+  },
+  "This queued message was not found.": {
+    "revision": "0e46e860cc299ba8b8bf5133b23b10ab9a6c9275a05d277a099c19e3e131a102",
+    "textHash": "d68def7371a8c8336cf0904db8895257bd464d1ec052e8daeb70bf40de7cfc74",
+    "model": "manual"
   },
   "This repository has no commits yet. Commit once to compare later changes in the PDF.": {
     "revision": "40a2ac0b5a143cd637f2f70ac0153b551caceea42630920ecb71c38376b09776",

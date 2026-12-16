@@ -437,7 +437,7 @@ export function ReviewNotes({ doc, task, onComment, railSlot, railController, re
     if (layer) {
       const target = layer.element.querySelector<HTMLElement>(`[data-note-id="${CSS.escape(focus.note.id)}"]`) ?? layer.strip;
       target.scrollIntoView({ block: 'center' });
-      target.animate([{ outline: '2px solid var(--primary)' }, { outline: '2px solid transparent' }], { duration: 1500 });
+      target.animate([{ outline: '2px solid var(--accent)' }, { outline: '2px solid transparent' }], { duration: 1500 });
       jumped.current = focus;
     }
   }, [draft.reveal, layers, doc]);

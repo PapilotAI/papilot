@@ -276,6 +276,7 @@ await page.route('**/api/**', async route => {
     return json(pending);
   }
   if (url.pathname === '/api/quick-model') return route.fulfill({ json: { choice: null } });
+  if (url.pathname === '/api/writer/auth') return json({ providers: [], logins: [] });
   throw new Error(`Unexpected fixture request: ${url.pathname}`);
 });
 await page.route('**/review/**', route => reviewFailure ? route.fulfill({ status: 503, json: { error: 'Review server unavailable.' } }) : reviewStarting ? route.fulfill({ contentType: 'text/html', body: '<html><head></head><body><div id="root"></div></body></html>' }) : route.fulfill({ contentType: 'text/html', body: '<html lang="en"><head></head><body><div class="bar">Review round 1</div><main id="paper"><h2>Introduction</h2><p>PDF review fixture</p></main></body></html>' }));
@@ -349,7 +350,7 @@ try {
     await settingsButton.click();
     await page.clock.runFor(300);
     const about = settingsDialog.getByRole('button', { name: 'About Papilot', exact: true });
-    await checkPapilotMark(about.locator('.papilot-mark'), 18, theme, sidebarMark);
+    await checkPapilotMark(about.locator('.papilot-mark'), 16, theme, sidebarMark);
     await about.click();
     await checkPapilotMark(settingsDialog.locator('.settings-product .papilot-mark'), 52, theme, sidebarMark);
     await page.screenshot({ path: `test-results/papilot-mark-about-desktop-${theme}.png` });
@@ -357,7 +358,7 @@ try {
     await checkPapilotMark(settingsDialog.locator('.settings-product .papilot-mark'), 52, theme, sidebarMark);
     await page.screenshot({ path: `test-results/papilot-mark-about-mobile-${theme}.png` });
     await settingsDialog.getByRole('button', { name: 'Settings', exact: true }).click();
-    await checkPapilotMark(about.locator('.papilot-mark'), 18, theme, sidebarMark);
+    await checkPapilotMark(about.locator('.papilot-mark'), 16, theme, sidebarMark);
     await page.screenshot({ path: `test-results/papilot-mark-navigation-mobile-${theme}.png` });
     await closeSettings();
     await page.getByRole('button', { name: 'Show task list', exact: true }).click();
@@ -370,7 +371,7 @@ try {
   await page.clock.runFor(300);
   assert.equal(await settingsDialog.getByRole('button', { name: /^(Sharing|Sign out)$/ }).count(), 0, 'Single-user settings have no collaboration controls');
   await page.screenshot({ path: 'test-results/settings-general-desktop.png' });
-  for (const [label, file] of [['Appearance', 'appearance'], ['Notifications', 'notifications'], ['Keyboard shortcuts', 'shortcuts'], ['About Papilot', 'about']]) {
+  for (const [label, file] of [['Appearance', 'appearance'], ['Keyboard shortcuts', 'shortcuts'], ['About Papilot', 'about']]) {
     await settingsDialog.getByRole('button', { name: label, exact: true }).click();
     assert.equal(await settingsDialog.locator('.settings-content').evaluate(el => el.scrollWidth > el.clientWidth), false);
     await page.screenshot({ path: `test-results/settings-${file}-desktop.png` });
@@ -415,12 +416,11 @@ try {
   diagnosticFailure = false;
   await diagnostics.getByRole('button', { name: 'Check again', exact: true }).click();
   await diagnostics.getByText('No installation details were returned. Run the checks again to refresh.', { exact: true }).waitFor();
-  await diagnostics.getByRole('button', { name: 'Close agent details' }).click();
+  await diagnostics.locator('.runtime-agent-detection').getByText('Installation & setup', { exact: true }).click();
   assert.deepEqual(diagnosticRequests, [{ projectId: task.projectId }, { projectId: task.projectId }]);
   assert.equal(await diagnostics.getByRole('heading', { name: 'Agent configuration', exact: true }).count(), 0);
-  assert.equal(await diagnostics.getByRole('button', { name: 'Check again', exact: true }).count(), 0);
   const agentCards = diagnostics.locator('.diagnostic-agent-card[data-agent]');
-  assert.deepEqual(await agentCards.locator('h4').allTextContents(), ['Codex', 'Claude', 'Papilot WriterBased on Pi', 'Pi', 'Cursor', 'Copilot', 'Grok', 'Antigravity', 'Kimi', 'GLM', 'ZCode', 'DeepSeek', 'Qwen', 'OpenCode', 'Qoder', 'CodeBuddy', 'WorkBuddy']);
+  assert.deepEqual(await agentCards.locator('.diagnostic-agent-name').allTextContents(), ['Papilot Writer', 'Codex', 'Claude', 'Pi', 'Cursor', 'Copilot', 'Grok', 'Antigravity', 'Kimi', 'GLM', 'ZCode', 'DeepSeek', 'Qwen', 'OpenCode', 'Qoder', 'CodeBuddy', 'WorkBuddy']);
   const availability = id => diagnostics.locator(`[data-agent="${id}"] .diagnostic-availability`);
   assert.equal(await availability('codex').innerText(), 'Ready');
   assert.equal(await availability('cursor').innerText(), 'Not detected');
@@ -450,7 +450,7 @@ try {
   assert.equal(await codexCard.evaluate(element => element === document.activeElement), true, 'Opening the drawer keeps focus on its trigger');
   assert.deepEqual((await agentDetail.locator('.runtime-model-list .runtime-model-toggle>span').allTextContents()).slice(0, 2), ['Fast model', 'Deep model']);
   assert.equal(await agentDetail.locator('.runtime-model-list .runtime-model-toggle').first().getAttribute('title'), 'fast-model');
-  assert.equal(await codexCard.getAttribute('aria-expanded'), 'true');
+  assert.equal(await codexCard.getAttribute('aria-current'), 'true');
   assert.equal(await agentDetail.getByRole('meter').getAttribute('aria-valuenow'), '83');
   await agentDetail.getByText('12,418 credits', { exact: true }).waitFor();
   assert.equal(await agentDetail.getByText('papilot codex login', { exact: true }).isVisible(), false);
@@ -473,10 +473,6 @@ try {
   stateFailure = false;
   await page.evaluate(() => window.dispatchEvent(new Event('online')));
   await agentDetail.getByRole('meter').waitFor();
-  await agentDetail.locator('#runtime-agent-title').focus();
-  await page.keyboard.press('Escape');
-  assert.equal(await agentDetail.count(), 0);
-  assert.equal(await codexCard.evaluate(element => element === document.activeElement), true);
   await diagnostics.getByRole('button', { name: 'Claude details', exact: true }).click();
   await agentDetail.getByText('Claude Max', { exact: true }).waitFor();
   await agentDetail.getByText('Usage not reported', { exact: true }).waitFor();
@@ -486,7 +482,6 @@ try {
   await agentDetail.getByText('Antigravity is not configured.', { exact: true }).waitFor();
   await agentDetail.locator('.runtime-agent-detection').getByText('Warning', { exact: true }).waitFor();
   await agentDetail.locator('.runtime-agent-detection .diagnostic-fix').filter({ hasText: 'Sign in to agy or choose another agent.' }).waitFor();
-  await agentDetail.getByRole('button', { name: 'Close agent details' }).click();
 
   await diagnostics.getByRole('button', { name: 'Cursor details', exact: true }).click();
   await agentDetail.getByText('Cursor SDK credentials were not detected.', { exact: true }).waitFor();
@@ -522,7 +517,6 @@ try {
   assert.equal(agentRefreshes.length, refreshesBeforeModel + 2);
   assert.equal(agentRefreshes.at(-1), 'cursor');
   snapshot.runtimes.cursor = originalCursor;
-  await agentDetail.getByRole('button', { name: 'Close agent details' }).click();
   await page.evaluate(() => window.dispatchEvent(new Event('online')));
   await availability('cursor').getByText('Not detected', { exact: true }).waitFor();
   snapshot.runtimes.copilot = { installed: false, connected: false, authenticated: false, account: null, error: null, models: [] };
@@ -534,7 +528,6 @@ try {
   await agentDetail.locator('.runtime-agent-detection').getByText('Installation & setup', { exact: true }).click();
   await agentDetail.getByText(/PAPILOT_COPILOT_BIN/).waitFor();
   await page.screenshot({ path: 'test-results/copilot-setup.png', animations: 'disabled' });
-  await agentDetail.getByRole('button', { name: 'Close agent details' }).click();
   snapshot.runtimes.grok = { installed: false, connected: false, authenticated: false, account: null, error: null, models: [] };
   await page.evaluate(() => window.dispatchEvent(new Event('online')));
   await availability('grok').getByText('Not detected', { exact: true }).waitFor();
@@ -544,7 +537,6 @@ try {
   await agentDetail.locator('.runtime-agent-detection').getByText('Installation & setup', { exact: true }).click();
   await agentDetail.getByText(/PAPILOT_GROK_BIN/).waitFor();
   await page.screenshot({ path: 'test-results/grok-setup.png', animations: 'disabled' });
-  await agentDetail.getByRole('button', { name: 'Close agent details' }).click();
   const checksBeforeLatex = diagnosticRequests.length;
   await diagnostics.getByRole('button', { name: 'LaTeX', exact: true }).click();
   await diagnostics.getByRole('heading', { name: 'MacTeX', exact: true }).waitFor();
@@ -590,7 +582,6 @@ try {
   await agentDetail.getByRole('meter').waitFor();
   assert.equal(await diagnostics.locator('.settings-content').evaluate(el => el.scrollWidth > el.clientWidth), false);
   await page.screenshot({ path: 'test-results/settings-agent-details-mobile.png', animations: 'disabled' });
-  await agentDetail.getByRole('button', { name: '关闭智能体详情' }).click();
   await page.locator('dialog[open]').getByRole('button', { name: '设置', exact: true }).click();
   await page.getByRole('button', { name: /关于 Papilot/ }).click();
   assert.equal(await page.getByRole('link', { name: /更新日志/ }).getAttribute('href'), 'https://github.com/PapilotAI/papilot/blob/main/CHANGELOG.md');
@@ -620,7 +611,7 @@ try {
   await page.emulateMedia({ colorScheme: 'light' });
   await themeIs('dark');
   assert.equal(await page.getByRole('textbox', { name: 'Instructions for Codex' }).inputValue(), 'Preserve this draft while changing appearance.');
-  assert.equal(await page.locator('.main').evaluate(el => getComputedStyle(el).backgroundColor), 'rgb(44, 44, 44)');
+  assert.equal(await page.locator('.main').evaluate(el => getComputedStyle(el).backgroundColor), 'rgb(0, 0, 0)');
   assert.equal(await page.locator('html').evaluate(el => getComputedStyle(el).colorScheme), 'dark');
   await page.reload();
   await settingsButton.click();
@@ -672,15 +663,15 @@ try {
     window.Notification = class { static permission = 'granted'; static requestPermission = async () => 'granted'; constructor(title, options) { window.shown.push({ title, body: options.body, tag: options.tag }); } close() {} };
   });
   await settingsButton.click();
-  await settingsDialog.getByRole('button', { name: 'Notifications', exact: true }).click();
-  const notifySwitch = settingsDialog.getByRole('switch', { name: 'Notifications' });
+  const notifySwitch = settingsDialog.getByRole('switch', { name: 'Notifications', exact: true });
   assert.equal(await notifySwitch.isChecked(), false);
-  for (const name of ['Input needed', 'Approval requests', 'Review ready', 'Task finished', 'Task errors']) {
-    assert.equal(await selectedValue(settingsDialog.getByRole('combobox', { name, exact: true })), 'push');
-  }
-  const reviewNotifications = settingsDialog.getByRole('combobox', { name: 'Review ready', exact: true });
-  await selectOption(reviewNotifications, 'off');
+  await expect(settingsDialog.locator('.settings-notification-event')).toHaveCount(0);
   await notifySwitch.check();
+  for (const name of ['Input needed', 'Approval requests', 'Review ready', 'Task finished', 'Task errors']) {
+    assert.equal(await settingsDialog.getByRole('switch', { name, exact: true }).isChecked(), true);
+  }
+  const reviewNotifications = settingsDialog.getByRole('switch', { name: 'Review ready', exact: true });
+  await reviewNotifications.uncheck();
   await settingsDialog.getByRole('button', { name: 'Send a test notification' }).click();
   await settingsDialog.getByText(/^Sent\./).waitFor();
   await closeSettings();
@@ -698,11 +689,11 @@ try {
   assert.equal((await page.evaluate(() => window.shown))[1].title, 'A task needs attention', 'Other scenarios still notify');
   await page.evaluate(() => { delete document.hasFocus; });
   await settingsButton.click();
-  await settingsDialog.getByRole('button', { name: 'Notifications', exact: true }).click();
   await notifySwitch.uncheck();
+  await expect(settingsDialog.locator('.settings-notification-event')).toHaveCount(0);
   await notifySwitch.check();
-  assert.equal(await selectedValue(reviewNotifications), 'off', 'The master switch preserves scenario choices');
-  await selectOption(reviewNotifications, 'push');
+  assert.equal(await reviewNotifications.isChecked(), false, 'The master switch preserves scenario choices');
+  await reviewNotifications.check();
   await closeSettings();
   await page.evaluate(() => { document.hasFocus = () => false; });
   fixtureTask.status = 'building';
@@ -714,18 +705,16 @@ try {
   assert.deepEqual((await page.evaluate(() => window.shown))[2], { title: 'Review ready · 3 changes to decide', body: 'Clarify the introduction', tag: 'papilot:fixture-task-0001' });
   await page.evaluate(() => { delete document.hasFocus; });
   await settingsButton.click();
-  await settingsDialog.getByRole('button', { name: 'Notifications', exact: true }).click();
-  await selectOption(reviewNotifications, 'off');
+  await reviewNotifications.uncheck();
   await page.reload();
   await settingsButton.click();
-  await settingsDialog.getByRole('button', { name: 'Notifications', exact: true }).click();
   assert.equal(await notifySwitch.isChecked(), true);
-  assert.equal(await selectedValue(reviewNotifications), 'off', 'Scenario choices survive reloads');
+  assert.equal(await reviewNotifications.isChecked(), false, 'Scenario choices survive reloads');
   // A change from another tab is reflected without reloading this one.
   const preferencesTab = await context.newPage();
   await preferencesTab.goto(`${origin}/favicon.png`);
   await preferencesTab.evaluate(() => localStorage.removeItem('papilot:notifications:review'));
-  await page.waitForFunction(() => document.querySelector('[role="combobox"][aria-label="Review ready"]').dataset.value === 'push');
+  await expect(reviewNotifications).toBeChecked();
   await preferencesTab.close();
   await page.screenshot({ path: 'test-results/settings-notifications-enabled-desktop.png' });
   await page.setViewportSize({ width: 390, height: 844 });
@@ -1991,7 +1980,7 @@ try {
       return containers.filter(selector => { const el = document.querySelector(selector); return el && el.clientWidth && el.scrollWidth > el.clientWidth + 1; });
     });
     assert.deepEqual(overflow, [], `overflow at ${width}px`);
-    const send = await page.getByRole('button', { name: 'Send instructions', exact: true }).boundingBox();
+    const send = await page.getByRole('button', { name: 'Queue message', exact: true }).boundingBox();
     assert.ok(send.x >= 0 && send.x + send.width <= width);
     if (width < 681) {
       await page.getByRole('button', { name: /Review/ }).first().click();
@@ -2219,10 +2208,11 @@ try {
 
   task.status = 'running';
   await page.evaluate(() => window.dispatchEvent(new Event('online')));
+  assert.equal(await page.getByRole('button', { name: 'Queue message', exact: true }).isEnabled(), true);
+  await input.fill('');
   const pauseButton = page.locator('.composer').getByRole('button', { name: 'Pause task' });
   await pauseButton.waitFor();
   assert.equal(await page.locator('.panel-strip').getByRole('button', { name: 'Pause task' }).count(), 0);
-  assert.equal(await page.getByRole('button', { name: 'Send instructions', exact: true }).isEnabled(), true);
   await selectWorkspaceView('Review');
   await page.locator('.review-tools').getByRole('button', { name: 'Pause task' }).waitFor();
   await selectWorkspaceView('Split');
@@ -2232,6 +2222,7 @@ try {
   await page.evaluate(() => window.dispatchEvent(new Event('online')));
   await pauseButton.waitFor();
   console.log('PASS: Pause sits in the composer while Codex works and moves to the review toolbar when the chat is hidden');
+  await input.fill('Draft to discard on delete.');
   await openDelete();
   const deleteDialog = page.getByRole('dialog', { name: 'Delete task?' });
   await deleteDialog.waitFor();

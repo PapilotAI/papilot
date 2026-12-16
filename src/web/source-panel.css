@@ -39,8 +39,8 @@
 @keyframes source-code-flash{0%{opacity:0}18%,42%{opacity:1}100%{opacity:0}}
 
 /* Beside "Add note", a selection also offers its LaTeX. */
-.add-source{position:absolute;z-index:2;transform:translate(6px,8px);display:inline-flex;align-items:center;justify-content:center;width:28px;height:28px;border:0;border-radius:8px;background:var(--primary);color:#fff;box-shadow:var(--float);pointer-events:auto;animation:pdf-action-in .14s var(--ease)}
-.add-source:hover{background:var(--primary-hover);color:#fff}
+.add-source{position:absolute;z-index:2;transform:translate(6px,8px);display:inline-flex;align-items:center;justify-content:center;width:28px;height:28px;border:0;border-radius:8px;background:var(--primary);color:var(--primary-fg);box-shadow:var(--float);pointer-events:auto;animation:pdf-action-in .14s var(--ease)}
+.add-source:hover{background:var(--primary-hover);color:var(--primary-fg)}
 
 .tool-source .pdf-container .page{cursor:text}
 @media(prefers-reduced-motion:reduce){.add-source,.source-panel .cm-source-flash::after{animation:none}}

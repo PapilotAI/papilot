@@ -252,11 +252,13 @@ try {
     // and re-clicking it while Settings is open on another page switches back.
     await application.evaluate(({ Menu }) => Menu.getApplicationMenu().getMenuItemById('check-updates').click());
     await expect(settings).toBeVisible();
-    await expect(settings.locator('#settings-title')).toHaveText(/^(Updates|版本更新)$/);
+    await expect(settings.locator('#settings-title')).toHaveText(/^(General|常规|通用)$/);
+    await expect(settings.locator('#settings-updates')).toBeFocused();
     await settings.locator('[data-settings-page="git"]').click();
     await expect(settings.locator('#settings-title')).toHaveText('Git');
     await application.evaluate(({ Menu }) => Menu.getApplicationMenu().getMenuItemById('check-updates').click());
-    await expect(settings.locator('#settings-title')).toHaveText(/^(Updates|版本更新)$/);
+    await expect(settings.locator('#settings-title')).toHaveText(/^(General|常规|通用)$/);
+    await expect(settings.locator('#settings-updates')).toBeFocused();
     await close();
   }
   // Verify Electron's real net.request adapter handles 302 manual redirects (GitHub Releases pattern).

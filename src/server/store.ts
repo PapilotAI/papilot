@@ -90,6 +90,10 @@ export class Store extends EventEmitter {
     if (result.changes) this.emit('change');
   }
   runs() { return this.rows<Run>('runs'); }
+  findRun(id: string) { const row = this.db.prepare('SELECT data FROM runs WHERE id=?').get(id) as { data: string } | undefined; return row ? JSON.parse(row.data) as Run : undefined; }
+  queuedRuns() { return (this.db.prepare("SELECT data FROM runs WHERE status='queued' ORDER BY rowid").all() as { data: string }[]).map(r => JSON.parse(r.data) as Run); }
+  queuedRunsForTask(taskId: string) { return (this.db.prepare("SELECT data FROM runs WHERE task_id=? AND status='queued' ORDER BY rowid").all(taskId) as { data: string }[]).map(r => JSON.parse(r.data) as Run); }
+  deleteRun(id: string) { const result = this.db.prepare('DELETE FROM runs WHERE id=?').run(id); if (result.changes) this.emit('change'); return result.changes > 0; }
   lastRun(taskId: string) {
     const row = this.db.prepare('SELECT data FROM runs WHERE task_id=? ORDER BY rowid DESC LIMIT 1').get(taskId) as { data: string } | undefined;
     return row ? JSON.parse(row.data) as Run : undefined;

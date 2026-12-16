@@ -45,8 +45,9 @@ import { documentFormat } from './paper-format.ts';
 import { registerSkillRoutes } from './skill-routes.ts';
 import { SkillLibrary } from './skill-library.ts';
 import { registerMemoryRoutes } from './memory-routes.ts';
+import { registerThemeRoutes } from './themes.ts';
 import { type Listener, equals, getTunnelSession, guard } from './access.ts';
-import { isTaskReviewNote, isAgentId, isMarkKind, normalizeFavoriteModels, PRESET_QUICK_NOTES, QUICK_NOTE_LIMIT, validateQuickNotes, type AgentId, type Annotation, type EvidenceMark, type LibraryReport, type AnnotationBatch, type AnnotationBatchResult, type NoteReturnState, type NoteSummary, type PdfAnnotationImportResult, type QuickNote, type SourceFile, type Task } from '../shared.ts';
+import { isTaskReviewNote, isAgentId, isMarkKind, normalizeFavoriteModels, PRESET_QUICK_NOTES, QUICK_NOTE_LIMIT, validateQuickNotes, type AgentId, type Annotation, type EvidenceMark, type FollowUpBehavior, type LibraryReport, type AnnotationBatch, type AnnotationBatchResult, type NoteReturnState, type NoteSummary, type PdfAnnotationImportResult, type QuickNote, type SourceFile, type Task } from '../shared.ts';
 import type { SourceFileRead } from '../../engine/src/types.ts';
 import { parseGroupInstructions } from '../note-groups.ts';
 import { noteOptionContext, noteOptionsKey, replacesProposal } from './note-options.ts';
@@ -374,6 +375,7 @@ export async function buildApp(options: AppOptions) {
   registerSkillRoutes(app, store, skillLibrary);
   registerMemoryRoutes(app, store, () => workspace.memory, refreshManuscript);
   registerAiReviewRoutes(app, store, manuscripts);
+  registerThemeRoutes(app);
   const project = (param = 'id') => ({ config: { resource: { project: param } } }), task = { config: { resource: { task: 'id' } } };
   registerOverleafRoutes(app, overleaf, () => project(), request => isLocalRequest(request.headers, listener.port));
   if (options.connect) {
@@ -1505,11 +1507,47 @@ export async function buildApp(options: AppOptions) {
       }, Infinity);
       reviewNotes = pages.notes; attachments.push(...pages.attachments);
     }
+    let dispatch: FollowUpBehavior | undefined;
+    if (b.dispatch !== undefined) {
+      if (b.dispatch !== 'queue' && b.dispatch !== 'steer') throw new Error('Invalid dispatch mode.');
+      dispatch = b.dispatch;
+    }
     const requestKey = string(b.requestKey, 'Request ID', 100);
     const existingRun = Boolean(store.runByKey(requestKey));
-    const result = await workspace.enqueue(task.id, text, requestKey, true, { skill, feedback, reviewNotes, attachments, returnedNotes });
+    const result = await workspace.enqueue(task.id, text, requestKey, true, { skill, feedback, reviewNotes, attachments, returnedNotes, dispatch });
     if (!existingRun && !feedback && text.trim()) inputHistory.record(text);
     return result;
+  });
+  app.patch<{ Params: { id: string; runId: string } }>('/api/tasks/:id/queue/:runId', task, request => {
+    if (!request.body || typeof request.body !== 'object' || Array.isArray(request.body)) {
+      throw new Error('Enter revision instructions.');
+    }
+    const b = request.body as Record<string, unknown>;
+    if (typeof b.text !== 'string' || b.text.length > 200_000 || b.text.includes('\0')) {
+      throw new Error('Enter revision instructions.');
+    }
+    const run = workspace.editQueuedRun(request.params.id, request.params.runId, b.text);
+    return { ok: true, run };
+  });
+  app.post<{ Params: { id: string; runId: string } }>('/api/tasks/:id/queue/:runId/reorder', task, request => {
+    const b = request.body && typeof request.body === 'object' && !Array.isArray(request.body)
+      ? (request.body as Record<string, unknown>)
+      : {};
+    if (b.direction !== undefined) {
+      if (b.direction !== 'up' && b.direction !== 'down') throw new Error('Choose a valid reorder direction.');
+      return { ok: true, queuedRuns: workspace.reorderQueuedRun(request.params.id, request.params.runId, { direction: b.direction }) };
+    }
+    if ('beforeRunId' in b) {
+      if (b.beforeRunId !== null && typeof b.beforeRunId !== 'string') throw new Error('Choose a valid target queued message.');
+      return { ok: true, queuedRuns: workspace.reorderQueuedRun(request.params.id, request.params.runId, { beforeRunId: b.beforeRunId }) };
+    }
+    throw new Error('Specify how to reorder this queued message.');
+  });
+  app.post<{ Params: { id: string; runId: string } }>('/api/tasks/:id/queue/:runId/promote', task, request => {
+    return workspace.promoteQueuedRun(request.params.id, request.params.runId);
+  });
+  app.delete<{ Params: { id: string; runId: string } }>('/api/tasks/:id/queue/:runId', task, request => {
+    return workspace.deleteQueuedRun(request.params.id, request.params.runId);
   });
   app.get<{ Params: { id: string } }>('/api/tasks/:id/manual-prompt', task, request => workspace.manualPrompt(request.params.id));
   app.post<{ Params: { id: string } }>('/api/tasks/:id/manual-github-sync', task, request => {

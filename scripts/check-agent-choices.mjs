@@ -286,31 +286,36 @@ try {
       await dsThird.click();
       await dsFirst.click();
       assert.deepEqual(changes.at(-1), { agent: 'deepseek', hiddenModels: ['["opengateway","deepseek/deepseek-v4.1-flash-ultrafast"]'] });
-      // Settings → General Quick model selector disambiguates colliding JSON-tuple models by source while saving raw wire IDs.
+      // Settings → General Quick model picker uses AgentPicker, disambiguates colliding JSON-tuple models by source while saving raw wire IDs.
       await page.locator('[data-settings-page="general"]').click();
-      const quickSelect = page.getByRole('combobox', { name: 'Quick model', exact: true });
-      await quickSelect.click();
-      const quickOptionA = page.getByRole('option', { name: 'my-model · Gateway', exact: true });
-      const quickOptionB = page.getByRole('option', { name: 'my-model · Gateway B', exact: true });
+      const autoQuick = page.getByRole('switch', { name: 'Choose quick model automatically', exact: true });
+      await expect(autoQuick).toBeEnabled();
+      if (await autoQuick.isChecked()) await autoQuick.uncheck();
+      const quickTrigger = page.getByRole('button', { name: /^Quick model/ });
+      await quickTrigger.click();
+      const quickDialog = page.getByRole('dialog', { name: 'Quick model', exact: true });
+      await quickDialog.getByRole('tab', { name: 'DeepSeek', exact: true }).click();
+      const quickOptionA = quickDialog.getByRole('option', { name: 'my-model · Gateway · DeepSeek', exact: true });
+      const quickOptionB = quickDialog.getByRole('option', { name: 'my-model · Gateway B · DeepSeek', exact: true });
       await expect(quickOptionA).toBeVisible();
       await expect(quickOptionB).toBeVisible();
       await quickOptionA.click();
-      await expect(quickSelect).toHaveText('my-model · Gateway');
       assert.deepEqual(quickChoice, { agent: 'deepseek', model: '["gateway","my-model"]', effort: null });
-      await quickSelect.click();
+      await quickTrigger.click();
+      await quickDialog.getByRole('tab', { name: 'DeepSeek', exact: true }).click();
       await quickOptionB.click();
-      await expect(quickSelect).toHaveText('my-model · Gateway B');
       assert.deepEqual(quickChoice, { agent: 'deepseek', model: '["gateway-b","my-model"]', effort: null });
-      // Removing the saved model from the catalog keeps it disambiguated from the remaining sibling.
+      // Removing the saved model from the catalog keeps it visible and disambiguated from the remaining sibling.
       const savedDeepSeekModels = runtimes.deepseek.models;
       runtimes.deepseek.models = savedDeepSeekModels.filter(m => m.id !== '["gateway-b","my-model"]');
       await page.evaluate(() => window.dispatchEvent(new Event('online')));
-      await expect(quickSelect).toHaveText('my-model · gateway-b');
-      await quickSelect.click();
-      await expect(page.getByRole('option', { name: 'my-model · Gateway', exact: true })).toBeVisible();
-      await expect(page.getByRole('option', { name: 'my-model · gateway-b', exact: true })).toBeVisible();
+      await quickTrigger.click();
+      await quickDialog.getByRole('tab', { name: 'DeepSeek', exact: true }).click();
+      await expect(quickDialog.getByRole('option', { name: 'my-model · Gateway · DeepSeek', exact: true })).toBeVisible();
+      await expect(quickDialog.getByRole('option', { name: 'my-model · gateway-b · DeepSeek', exact: true })).toBeVisible();
       await page.keyboard.press('Escape');
       runtimes.deepseek.models = savedDeepSeekModels;
+      await autoQuick.check();
     }
     await context.close();
   }

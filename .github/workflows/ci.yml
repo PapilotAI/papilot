@@ -74,6 +74,7 @@ jobs:
         run: npm --prefix engine run test:browser
       - run: npm run i18n -- check
       - run: npm run i18n:check-app
+      - run: npm run test:tokens
       - run: npm run build
       # Checks the generated UI demos and local asset links before main.
       - run: npm run site
@@ -385,6 +386,18 @@ jobs:
       - name: chat-search-annotations
         if: ${{ !cancelled() }}
         run: node --import tsx scripts/check-chat-search-annotations.mjs
+      - name: timeline-minimap
+        if: ${{ !cancelled() }}
+        run: node scripts/check-timeline-minimap.mjs
+      - name: queue-steer
+        if: ${{ !cancelled() }}
+        run: node scripts/check-queue-steer.mjs
+      - name: composer
+        if: ${{ !cancelled() }}
+        run: node scripts/check-composer.mjs
+      - name: sidebar-cards
+        if: ${{ !cancelled() }}
+        run: node scripts/check-sidebar-cards.mjs
       - name: system-requirements
         if: ${{ !cancelled() }}
         run: node --import tsx scripts/check-system-requirements.mjs

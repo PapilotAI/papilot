@@ -6,12 +6,16 @@ Notable changes to Papilot, newest first. The format follows [Keep a Changelog](
 
 ### Added
 
+- Queue or steer follow-up prompts while an agent turn is running: manage queued messages directly above the composer (edit, reorder, send now, or delete) and choose **Queue** or **Steer** follow-up behavior in **Settings → General**.
+- Create custom color themes and import VS Code / Open VSX themes in **Settings → Appearance**, with live preview and sync across the workspace and PDF review viewer.
+- Jump quickly between user turns in long conversations with a right-edge timeline minimap rail and hover preview popover.
 - Navigate back and forward across PDF jumps (internal links, Contents outline, page entry, Find matches, anchors, notes, and source-to-PDF jumps) with toolbar buttons, `⌘[` / `⌘]` (macOS), `Alt+←` / `Alt+→`, and mouse Back/Forward side buttons across all PDF viewers.
 - Import standard ISO 32000 PDF annotations (highlights, underlines, strikeouts, regions, sticky notes, free text, and `/IRT` reply threads) from annotated PDFs back onto the manuscript via **My notes → Import notes from PDF…**, with automatic quote extraction, SyncTeX source anchoring, round-trip reply updates, and duplicate/page-range reporting.
 - Configure an **OpenAlex API key** in **Settings → Library** (showing daily remaining budget and reset time) to raise OpenAlex lookup limits and fall back to OpenAlex Content API cached open-access PDFs when publishers block direct downloads.
 
 ### Changed
 
+- Unified the workspace, Settings, review viewer, and desktop environment dialog under a cohesive neutral-zinc and flat-cobalt design language (`docs/design-language.md`), with compact 2-line task cards and muted agent icons in the sidebar, refreshed colorful brand icons, an aligned 2-column **Papilot Writer** API key and **Custom API** form, a neutral monochrome tunnel meter in **Papilot Connect**, and a refined composer toolbar with circular send/stop actions and `Enter` / `⌘/Ctrl+Enter` send-key support.
 - Removed the legacy inline LaTeX source card (`SourceEditor` / `LatexInput`) from PDF review cards. Source inspection now routes all non-binary changes—including `.tex` files under `figures/`, whole-file edits, `.bib` files, CRLF files, and earlier rounds—to the workspace CodeMirror source panel across desktop, mobile, and the interactive demo, while hiding unavailable source buttons in standalone viewer mode.
 - Opening **Library** now stays read-only and does not automatically fetch online PDFs or metadata; start lookups on demand with **Find PDFs** (or per-work **Find PDF**), while keeping **Ask an agent to find…** as a backup. **Settings → Zotero** is unified into a card-based **Settings → Library** page covering both OpenAlex and Zotero.
 - **Export PDF with notes** now writes standard ISO 32000 PDF annotations (translucent `/Highlight`, `/StrikeOut`, `/Square`, `/Text`, `/Popup`, and UTF-16BE `/Contents`) without altering page dimensions, text, links, or bookmarks.
