@@ -848,6 +848,179 @@ test("cropping guards hidden decisions, rehomes cross-column changes, preserves 
   }
 });
 
+test("manual horizontal panning at high zoom switches selection to the visible column and guards offscreen decisions", async ({
+  page,
+}) => {
+  const folder = fs.mkdtempSync(
+    path.join(os.tmpdir(), "review-paper-horiz-pan-"),
+  );
+  let content = "";
+  for (const [side, x] of [
+    ["LEFT", 35],
+    ["RIGHT", 335],
+  ] as const)
+    for (let row = 0; row < 18; row++)
+      content += `BT /F1 10 Tf ${x} ${740 - row * 36} Td (${side} PAN ${String(row).padStart(2, "0")} overlapping column line) Tj ET\n`;
+  const bytes = pdfBytes([content], [600, 800]);
+  fs.writeFileSync(path.join(folder, "paper.pdf"), bytes);
+  const pdfDoc = new PdfDocument(bytes);
+  let leftBlock: ChangeBlock,
+    rightBlock: ChangeBlock,
+    pageColumns: RoundDetail["pageColumns"];
+  try {
+    const leftRect = pdfDoc.page(0).search("LEFT PAN 04")[0],
+      rightRect = pdfDoc.page(0).search("RIGHT PAN 04")[0];
+    const build = { document: pdfDoc, outline: [] } as unknown as Build;
+    const rendered = renderDocument(
+      build,
+      build,
+      [
+        {
+          id: "pan-left",
+          file: "paper.tex",
+          comparison: "text",
+          aligned: true,
+          pairs: [
+            {
+              old: { page: 0, clip: leftRect, label: "1" },
+              new: { page: 0, clip: leftRect, label: "1" },
+              group: 0,
+              before_marks: [],
+              after_marks: [{ kind: "added", rect: leftRect }],
+            },
+          ],
+        },
+        {
+          id: "pan-right",
+          file: "paper.tex",
+          comparison: "text",
+          aligned: true,
+          pairs: [
+            {
+              old: { page: 0, clip: rightRect, label: "1" },
+              new: { page: 0, clip: rightRect, label: "1" },
+              group: 0,
+              before_marks: [],
+              after_marks: [{ kind: "added", rect: rightRect }],
+            },
+          ],
+        },
+      ],
+      new Strips(folder),
+      () => false,
+    );
+    [leftBlock, rightBlock] = rendered.loose;
+    pageColumns = rendered.pageColumns;
+  } finally {
+    pdfDoc.close();
+  }
+  const decisionPayloads: { changes: string[]; action: string }[] = [];
+  const decisions: Record<string, string> = {
+    "u-pan-left": "pending",
+    "u-pan-right": "pending",
+  };
+  let baseState: Record<string, unknown> | null = null;
+  try {
+    await page.route("**/horiz-pan-fixture/*", async (route) => {
+      const name = path.basename(new URL(route.request().url()).pathname);
+      await route.fulfill({
+        body: fs.readFileSync(path.join(folder, name)),
+        contentType: name.endsWith(".pdf") ? "application/pdf" : "image/svg+xml",
+      });
+    });
+    await page.route(/\/api\/tasks\/tighten-design\/decide$/, async (route) => {
+      const body = route.request().postDataJSON() as { changes: string[]; action: string };
+      decisionPayloads.push(body);
+      for (const id of body.changes) decisions[id] = body.action === "reject" ? "rejected" : "accepted";
+      await route.fulfill({
+        status: 200,
+        json: { ...(baseState ?? {}), decisions: { ...decisions } },
+      });
+    });
+    await page.route(/\/api\/tasks\/tighten-design\/rounds\/\d+$/, async (route) => {
+      const response = await route.fetch(),
+        detail = (await response.json()) as RoundDetail;
+      const base = detail.units[0];
+      await route.fulfill({
+        json: {
+          ...detail,
+          units: [
+            { ...base, id: "u-pan-left", visual: "text" as const, effects: undefined },
+            { ...base, id: "u-pan-right", visual: "text" as const, effects: undefined },
+          ],
+          sections: [],
+          loose: [
+            { ...leftBlock, units: ["u-pan-left"] },
+            { ...rightBlock, units: ["u-pan-right"] },
+          ],
+          pageColumns,
+          pdf: "/horiz-pan-fixture/paper.pdf",
+          files: "/horiz-pan-fixture/",
+          passes: undefined,
+          references: undefined,
+        },
+      });
+    });
+    await page.route(/\/api\/tasks\/tighten-design\/state(\?.*)?$/, async (route) => {
+      const response = await route.fetch(),
+        state = await response.json();
+      baseState = state;
+      await route.fulfill({
+        json: { ...state, decisions: { ...decisions } },
+      });
+    });
+    await page.setViewportSize({ width: 480, height: 600 });
+    await page.goto("/?task=tighten-design");
+    await expect(page.locator('.paper .change[data-stop="0"]')).toBeVisible();
+    await page.evaluate(() => {
+      window.dispatchEvent(
+        new CustomEvent("papilot:review:pdf-reader-command", {
+          detail: { type: "zoom", value: "3" },
+        }),
+      );
+    });
+    await page.locator('.paper .change[data-stop="0"]').click();
+    await expect(page.locator('.paper .change[data-stop="0"]')).toHaveClass(/current/);
+    // Wait for programmatic scroll guard to expire, then manually pan horizontally
+    // onto the vertically-overlapping right-column edit.
+    await page.waitForTimeout(900);
+    await page.locator("#paper").evaluate((root) => {
+      const rightCard = root.querySelector<HTMLElement>('.paper .change[data-stop="1"]')!;
+      const rBox = root.getBoundingClientRect(), cBox = rightCard.getBoundingClientRect();
+      root.scrollLeft = root.scrollLeft + (cBox.left - rBox.left);
+      root.scrollTop = root.scrollTop + (cBox.top - rBox.top) - 100;
+    });
+    // onScroll must switch selection from the now-offscreen left card to the visible right card.
+    await expect(page.locator('.paper .change[data-stop="1"]')).toHaveClass(/current/);
+    await page.locator("#paper").focus();
+    await page.keyboard.press("a");
+    await expect.poll(() => decisionPayloads.length).toBe(1);
+    expect(decisionPayloads[0].changes).toEqual(["u-pan-right"]);
+    // After accepting u-pan-right, wait for auto-advance to u-pan-left, then pan
+    // horizontally away so u-pan-left is completely offscreen and verify A is blocked.
+    await expect(page.locator('.paper .change[data-stop="0"]')).toHaveClass(/current/);
+    await page.waitForTimeout(900);
+    await page.locator("#paper").evaluate((root) => {
+      root.scrollLeft = root.scrollWidth;
+    });
+    await expect
+      .poll(() =>
+        page.evaluate(() => {
+          const root = document.getElementById("paper")!.getBoundingClientRect();
+          const card = document.querySelector<HTMLElement>('.paper .change[data-stop="0"]')!.getBoundingClientRect();
+          return card.right <= root.left;
+        }),
+      )
+      .toBe(true);
+    await page.locator("#paper").focus();
+    await page.keyboard.press("a");
+    await page.waitForTimeout(200);
+    expect(decisionPayloads).toHaveLength(1);
+  } finally {
+    fs.rmSync(folder, { recursive: true, force: true });
+  }
+});
+
 test("side by side shows both versions' whole pages, paired with a blank page, and a change's bar opens its decisions", async ({ page }) => {
   const folder = fs.mkdtempSync(path.join(os.tmpdir(), "review-compare-pages-"));
   // The old version has one page; the new one rewords a line and adds a page.

@@ -690,9 +690,12 @@ export function paperPlan({
         if (zone.kind === "full") {
           const inside = fullFootprints.filter((f) => {
             if (claimedFull.has(f)) return false;
+            // Zero-height anchors (such as wide deletions) may be merged onto
+            // either endpoint of an adjacent full band, so match inclusively
+            // while `claimedFull` guarantees strictly-once placement.
             const hit =
-              zone.top === zone.bottom
-                ? f.top === zone.top && f.bottom === zone.top
+              f.top === f.bottom
+                ? f.top >= zone.top && f.top <= zone.bottom
                 : matchesZone(f, zone.top, zone.bottom, isLastZone);
             if (hit) claimedFull.add(f);
             return hit;

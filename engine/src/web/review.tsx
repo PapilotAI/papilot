@@ -1714,12 +1714,29 @@ export function ReviewApp({
       }
       const action = shortcutAction(event, shortcuts);
       if (!action || (changes && action === 'comment')) return;
-      // Side by side with no change selected, or when cropping hides the
-      // current stop, a shortcut decides nothing.
+      // Side by side with no change selected, or when cropping hides or manual
+      // scrolling/panning moves the current stop offscreen, a shortcut decides nothing.
+      const currentEl =
+        current >= 0
+          ? paper.current?.querySelector<HTMLElement>(`[data-stop="${current}"]`) ?? null
+          : null;
+      const rootBox = paper.current?.getBoundingClientRect();
+      const currentBox = currentEl?.getBoundingClientRect();
+      const currentOffscreen = Boolean(
+        !compare &&
+          Date.now() >= scrollUntil.current &&
+          rootBox &&
+          currentBox &&
+          (currentBox.right <= rootBox.left ||
+            currentBox.left >= rootBox.right ||
+            currentBox.bottom <= rootBox.top ||
+            currentBox.top >= rootBox.bottom),
+      );
       const currentHidden =
         current < 0 ||
         hiddenStopSet.has(current) ||
-        Boolean(paper.current?.querySelector<HTMLElement>(`[data-stop="${current}"]`)?.closest("[hidden]"));
+        Boolean(currentEl?.closest("[hidden]")) ||
+        currentOffscreen;
       if ((nothingSelected.current || currentHidden) && ["accept", "reject", "comment", "source"].includes(action)) return;
       if (action === "source" && (!hostSourceAvailable || !sourceUnitsAt(current).length)) return;
       event.preventDefault();
@@ -1787,8 +1804,11 @@ export function ReviewApp({
             index: Number(article.dataset.stop),
             top: b.top,
             bottom: b.bottom,
+            left: b.left,
+            right: b.right,
           };
-        });
+        })
+        .filter((r) => r.right > box.left && r.left < box.right);
     const index = visibleStop(regions, current, box.top + 60, box.bottom - 100);
     // Side by side, reading on selects nothing: a change is selected by a
     // click or by moving to it.

@@ -158,6 +158,17 @@ it("places wide deletions at full width without collapsing surrounding column tr
     ["full", 740, 800],
   ]);
   expect(allCuts(positioned.pages[0]).flatMap((c) => c.shown.map((s) => s.index))).toEqual([0, 1, 2]);
+  // Wide deletion at y=80 above the first left-column edit at y=200 must stay
+  // present in the plan without collapsing the column zone below it.
+  const aboveColumn = plan([
+    change(0, [strip([30, 200, 280, 230])]),
+    change(1, [], [strip([0, 80, 600, 120])]),
+  ]);
+  expect(aboveColumn.pages[0].map((b) => [b.kind, b.top, b.bottom])).toEqual([
+    ["full", 0, 80],
+    ["columns", 80, 800],
+  ]);
+  expect(allCuts(aboveColumn.pages[0]).flatMap((c) => c.shown.map((s) => s.index))).toEqual([1, 0]);
   // Unpositioned wide deletion attached to a column change still promotes its host.
   const unpositioned = plan([
     change(0, [strip([30, 200, 280, 220])]),
@@ -165,6 +176,54 @@ it("places wide deletions at full width without collapsing surrounding column tr
   ]);
   expect(unpositioned.pages[0].every((b) => b.kind === "full")).toBe(true);
   expect(allCuts(unpositioned.pages[0]).flatMap((c) => c.shown.map((s) => s.index))).toEqual([0, 1]);
+});
+
+it("places every change strictly once across seeded combinations of column edits, wide deletions, spanning bands, and crops", () => {
+  let seed = 42;
+  const rand = () => {
+    seed = (seed * 1664525 + 1013904223) >>> 0;
+    return seed / 0x100000000;
+  };
+  for (let trial = 0; trial < 200; trial++) {
+    const count = 1 + Math.floor(rand() * 6);
+    const changes: PlacedChange[] = [];
+    for (let i = 0; i < count; i++) {
+      const kind = Math.floor(rand() * 5);
+      const y = [0, 80, 150, 200, 350, 500, 740, 800][Math.floor(rand() * 8)];
+      const h = Math.min(800 - y, 20 + Math.floor(rand() * 30));
+      if (kind === 0 && h > 0) {
+        changes.push(change(i, [strip([30, y, 285, y + h])]));
+      } else if (kind === 1 && h > 0) {
+        changes.push(change(i, [strip([315, y, 570, y + h])]));
+      } else if (kind === 2 && h > 0) {
+        changes.push(change(i, [strip([20, y, 580, y + h])]));
+      } else if (kind === 3) {
+        // Positioned wide deletion (including at y=0, y=80, y=800).
+        changes.push(change(i, [], [strip([0, y, 600, Math.min(800, y + 30)])]));
+      } else {
+        // Stripless or opposite-column deletion.
+        changes.push(
+          change(i, [], rand() < 0.5 ? [] : [strip([315, y, 570, Math.min(800, y + 25)])]),
+        );
+      }
+    }
+    const spanning: [number, number][] =
+      rand() < 0.5 ? [[40, 120], [720, 760]] : [];
+    const visibleX: readonly [number, number] | undefined =
+      rand() < 0.3 ? [300, 600] : rand() < 0.3 ? [0, 300] : undefined;
+    const result = plan(
+      changes,
+      1,
+      ["1"],
+      spanning.length ? [{ page: 1, label: "1", split: 300, spanning }] : undefined,
+      visibleX,
+    );
+    const placed = [
+      ...result.before.map((c) => c.index),
+      ...allCuts(result.pages[0]).flatMap((c) => c.shown.map((s) => s.index)),
+    ].sort((a, b) => a - b);
+    expect(placed).toEqual(Array.from({ length: count }, (_, i) => i));
+  }
 });
 
 it("resolves duplicate page labels to distinct physical pages without colliding", () => {
