@@ -35,6 +35,7 @@ import { type Manuscripts, gitAbortMerge, gitCommit, gitDiff, gitDiscard, gitFin
 import { gitHistory, gitVersion, gitVersionDiff, gitRestoreVersion, versionHash } from './git-history.ts';
 import { ServerInputHistory } from './input-history.ts';
 import { locateSource, placeCompiledSource, placeSource, readFile, saveSource } from './manuscript-source.ts';
+import { sourceCompletions } from './manuscript-completions.ts';
 import { compileTypstPreview } from './typst-preview.ts';
 import { captureAnchor, resolveAnchors, isSourceAnchor } from './manuscript-anchors.ts';
 import { gitOverview } from './git-overview.ts';
@@ -135,6 +136,21 @@ function notePaper(value: unknown, rounds: number): NonNullable<NoteSummary['pap
   if (paper.build !== undefined && (typeof paper.build !== 'string' || !/^[0-9a-f]{32}$/.test(paper.build))) throw invalid();
   if (paper.noImage !== undefined && typeof paper.noImage !== 'boolean') throw invalid();
   return { page: paper.page as number, rects, ...(paper.round ? { round: paper.round as number } : paper.key ? { key: paper.key as string } : paper.build ? { build: paper.build as string } : {}), ...(paper.side ? { side: paper.side as 'before' | 'after' } : {}), ...(paper.noImage ? { noImage: true } : {}) };
+}
+function noteChat(value: unknown): NonNullable<NoteSummary['chat']> {
+  const chat = value as Record<string, unknown> | null, invalid = () => new Error('Invalid note location.');
+  if (!chat || typeof chat !== 'object') throw invalid();
+  const itemId = typeof chat.itemId === 'string' ? chat.itemId.trim() : '';
+  const speaker = typeof chat.speaker === 'string' ? chat.speaker.trim() : '';
+  if (!itemId || itemId.length > 200 || !speaker || speaker.length > 120) throw invalid();
+  if (!Number.isSafeInteger(chat.createdAt) || (chat.createdAt as number) < 0) throw invalid();
+  let offsets: { startOffset: number; endOffset: number } | undefined;
+  if (chat.startOffset !== undefined || chat.endOffset !== undefined) {
+    if (!Number.isSafeInteger(chat.startOffset) || !Number.isSafeInteger(chat.endOffset)
+      || (chat.startOffset as number) < 0 || (chat.endOffset as number) <= (chat.startOffset as number)) throw invalid();
+    offsets = { startOffset: chat.startOffset as number, endOffset: chat.endOffset as number };
+  }
+  return { itemId, speaker, createdAt: chat.createdAt as number, ...offsets };
 }
 function readQuickNotes(value: unknown): QuickNote[] {
   const valid = validateQuickNotes(value);
@@ -1448,7 +1464,9 @@ export async function buildApp(options: AppOptions) {
           return { file: string(source.file, 'Source file', 4096), lines: source.lines as [number, number] };
         });
         const paper = note.paper === undefined ? undefined : notePaper(note.paper, task.review?.round || 0);
-        return { ...(groupInstruction ? { context: ['Color group instruction: ' + groupInstruction] } : {}), ...(paper ? { paper } : {}), ...(noteId ? { id: string(noteId, 'Note ID', 100) } : {}), where: string(note.where, 'Note location'), quote: optional(note.quote, 'PDF text'), comment, ...(note.group ? { group: note.group } : {}), ...(note.kind ? { kind: note.kind } : {}), ...(stamp ? { stamp } : {}), ...(anchor ? { anchor: { sources, ...(anchor.round ? { round: anchor.round } : {}) } } : {}) };
+        const chat = note.chat === undefined ? undefined : noteChat(note.chat);
+        if (paper && chat) throw new Error('Invalid note location.');
+        return { ...(groupInstruction ? { context: ['Color group instruction: ' + groupInstruction] } : {}), ...(paper ? { paper } : {}), ...(chat ? { chat } : {}), ...(noteId ? { id: string(noteId, 'Note ID', 100) } : {}), where: string(note.where, 'Note location'), quote: optional(note.quote, 'PDF text'), comment, ...(note.group ? { group: note.group } : {}), ...(note.kind ? { kind: note.kind } : {}), ...(stamp ? { stamp } : {}), ...(anchor ? { anchor: { sources, ...(anchor.round ? { round: anchor.round } : {}) } } : {}) };
       });
     }
     const text = feedback || skill || reviewNotes || attachments.length ? optional(b.text, 'Revision instructions') : string(b.text, 'Revision instructions');
@@ -2055,6 +2073,25 @@ export async function buildApp(options: AppOptions) {
   app.get<{ Params: { id: string }; Querystring: { key?: string; file?: string; start?: string; end?: string; near?: string } }>('/api/projects/:id/manuscript/source/place', project(), request => {
     const project = store.project(request.params.id), q = request.query;
     return placeSource(manuscripts, project.id, String(q.key || ''), q.file, q.start, q.end, q.near);
+  });
+  app.get<{ Params: { id: string }; Querystring: { taskId?: string; document?: string } }>('/api/projects/:id/manuscript/completions', project(), async request => {
+    const current = store.project(request.params.id);
+    let root = current.path;
+    let taskDoc: string | undefined;
+    const taskId = request.query.taskId;
+    if (taskId) {
+      const found = store.task(taskId);
+      if (found.projectId !== current.id) throw Object.assign(new Error('Invalid task ID.'), { statusCode: 403 });
+      if (!found.worktree || !fs.statSync(found.worktree, { throwIfNoEntry: false })?.isDirectory()) {
+        return { bibliography: [], labels: [], macros: [], figures: [], texFiles: [] };
+      }
+      root = found.worktree;
+      taskDoc = found.document;
+    }
+    const requestedDoc = typeof request.query.document === 'string' && request.query.document.trim()
+      ? request.query.document.trim()
+      : (taskId ? taskDoc : await manuscripts.document(current.id, root));
+    return sourceCompletions(root, requestedDoc ? { document: requestedDoc } : undefined);
   });
   // Notes are not automatically included in prompts. Explicit annotation-management
   // requests can also use the task-scoped paper tools to access manuscript notes.

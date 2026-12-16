@@ -30,6 +30,7 @@ import { PdfCropDialog } from './pdf-crop-dialog.tsx';
 import { PdfSelectionActions } from './pdf-selection-actions.tsx';
 import { PdfPeek } from './pdf-peek.tsx';
 import { resolvePdfDestination } from './pdf-destination.ts';
+import { isFindShortcut, pdfOwnsFind, trackFindScope } from './find-scope.ts';
 
 pdfjs.GlobalWorkerOptions.workerSrc = worker;
 const CMapData = cMapData(import.meta.glob<string>('../../node_modules/pdfjs-dist/cmaps/*.bcmap', { eager: true, import: 'default', query: '?url&no-inline' }));
@@ -876,12 +877,13 @@ export const PdfView = forwardRef<PdfHandle, {
   }, [props.active, shown.url, loading]);
 
   useEffect(() => {
+    trackFindScope(root.current?.ownerDocument ?? document);
     const key = (e: KeyboardEvent) => {
-      const viewer = tools.current?.viewer, mod = e.metaKey || e.ctrlKey;
+      const viewer = tools.current?.viewer;
       if (!viewer || e.defaultPrevented || latest.current.suspended || !container.current?.clientHeight || dialogOwnsKeys(root.current)) return;
       // Ctrl/⌘ +/−/0 stay with the window zoom, as in other apps; the PDF
       // zooms with its toolbar, a pinch or Ctrl/⌘ + scroll.
-      if (mod && e.key.toLowerCase() === 'f') { e.preventDefault(); if (findInput.current) findInput.current.select(); else setFindOpen(true); }
+      if (isFindShortcut(e) && pdfOwnsFind(root.current, e)) { e.preventDefault(); if (findInput.current) findInput.current.select(); else setFindOpen(true); }
     };
     document.addEventListener('keydown', key);
     return () => document.removeEventListener('keydown', key);

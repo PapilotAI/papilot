@@ -177,9 +177,11 @@ export interface PageView { index: number; label: string | null; file: string }
 // those as what they are rather than as the prompt the agent receives.
 // Papilot itself sends the agent a build its own edits broke.
 export interface NoteAnchor { sources: { file: string; lines: [number, number] }[]; round?: number }
+export interface ChatPlace { itemId: string; speaker: string; createdAt: number; startOffset?: number; endOffset?: number }
 // paper: where a note made in the task's PDF reader was, so its page can be
-// shown to the agent; context: what the agent is told beyond its location.
-export interface NoteSummary { group?: NoteGroup; kind?: MarkKind; stamp?: string; where: string; quote: string; comment: string; id?: string; anchor?: NoteAnchor; context?: string[]; paper?: { page: number; rects: [number, number, number, number][]; round?: number; side?: 'before' | 'after'; key?: string; build?: string; noImage?: boolean } }
+// shown to the agent; chat: where a note made on a chat message was;
+// context: what the agent is told beyond its location.
+export interface NoteSummary { group?: NoteGroup; kind?: MarkKind; stamp?: string; where: string; quote: string; comment: string; id?: string; anchor?: NoteAnchor; context?: string[]; paper?: { page: number; rects: [number, number, number, number][]; round?: number; side?: 'before' | 'after'; key?: string; build?: string; noImage?: boolean }; chat?: ChatPlace }
 export interface NoteChange { round: number; stop: number; units: string[]; state: 'pending' | 'accepted' | 'rejected' | 'commented' | 'mixed'; match: 'source' | 'quote' | 'agent' }
 export interface NoteReturnState { returned: boolean; undoReturnAt?: number }
 export interface RemovedNoteReturn { id: string; projectId: string; createdAt: number; originalId: string }
@@ -780,6 +782,18 @@ export interface Manuscript { git: GitStatus; build: ManuscriptBuild; document?:
 // round shows this very text, but for the rejected changes in `reverted`
 // whose text came back; its changes replaced parts of `before`.
 export interface SourceFile { file: string; revision: string; text: string; base: string | null; passage: [number, number]; focus: [number, number]; drifted: boolean; round?: number; before?: string | null; reviewed?: boolean; reverted?: string[]; worded?: Record<string, string>; authors?: SourceAuthor[] }
+// Project-scoped completion metadata for the LaTeX/Typst source editor.
+export interface SourceCompletionBibEntry { key: string; title?: string; author?: string; year?: string }
+export interface SourceCompletionLabel { label: string; file: string; line?: number }
+export interface SourceCompletionMacro { name: string; args?: number; file?: string; line?: number }
+export interface SourceCompletionContext {
+  bibliography: SourceCompletionBibEntry[];
+  labels: SourceCompletionLabel[];
+  macros: SourceCompletionMacro[];
+  figures: string[];
+  texFiles: string[];
+  baseDir?: string;
+}
 // A task's saved file, and the review after the save.
 export interface TaskSourceSave { source: SourceFile; state: unknown }
 // A saved file, the lines that changed, the working tree whose build shows

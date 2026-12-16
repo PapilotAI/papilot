@@ -3032,14 +3032,14 @@ function App() {
           </div>
         </div>;
       }) : <div className="task-list-empty" role="status">{searchTerms.length ? t('No matching tasks') : showArchived ? t('No archived tasks') : t('No tasks yet')}</div>}</nav>
+      <div className="sidebar-status">
+        {state && (!online || running > 0) && <div className={'host-status' + (online ? '' : ' reconnecting')} role="status" title={online ? t('Connected') : t('Reconnecting')}>
+          <span className={'connection-dot' + (online ? ' connected' : '')} aria-hidden="true"/>
+          <span className="host-state">{!online ? t('Reconnecting') : tn(running, '{n} active task', '{n} active tasks')}</span>
+        </div>}
+      </div>
       {state?.connect && !state.host && !isPlayground && <ConnectEnvironmentSwitcher connect={state.connect} api={api} onError={reportError}/>}
       <div className="sidebar-footer">
-        <div className="sidebar-status">
-          {state && (!online || running > 0) && <div className={'host-status' + (online ? '' : ' reconnecting')} role="status" title={online ? t('Connected') : t('Reconnecting')}>
-            <span className={'connection-dot' + (online ? ' connected' : '')} aria-hidden="true"/>
-            <span className="host-state">{!online ? t('Reconnecting') : tn(running, '{n} active task', '{n} active tasks')}</span>
-          </div>}
-        </div>
         {state?.host && (state.host.user || state.host.accountUrl || state.host.billingUrl || state.host.logoutUrl)
           ? <HostAccountMenu host={state.host} onOpenSettings={openSettings}/>
           : <>

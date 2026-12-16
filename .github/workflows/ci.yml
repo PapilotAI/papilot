@@ -242,6 +242,9 @@ jobs:
       - name: manuscript-source
         if: ${{ !cancelled() }}
         run: node --import tsx scripts/check-manuscript-source.mjs
+      - name: source-completions
+        if: ${{ !cancelled() }}
+        run: node --import tsx scripts/check-source-completions.mjs
       - name: repository-files
         if: ${{ !cancelled() }}
         run: node --import tsx scripts/check-repository-files.mjs
@@ -369,6 +372,9 @@ jobs:
       - name: input-history
         if: ${{ !cancelled() }}
         run: node scripts/check-input-history.mjs
+      - name: chat-search-annotations
+        if: ${{ !cancelled() }}
+        run: node --import tsx scripts/check-chat-search-annotations.mjs
       - name: source-edit
         if: ${{ !cancelled() }}
         run: node --import tsx scripts/check-source-edit.mjs
