@@ -1491,6 +1491,86 @@ test('Zotero cloud: incremental sync finds newly added PDF on first click and su
   } finally { library.stop(); fs.rmSync(dir, { recursive: true, force: true }); }
 });
 
+test('Zotero cloud: incremental sync replaces stale cached attachment and newly verified DOIs check Zotero before OpenAlex', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'papilot-zotero-r5-'));
+  const asked: string[] = [];
+  let version = 1;
+  const fetch: typeof globalThis.fetch = async (input) => {
+    const url = String(input);
+    asked.push(url);
+    if (url.startsWith('https://api.zotero.org/keys/')) {
+      return new Response(JSON.stringify({ userID: 42, username: 'researcher', access: { user: { library: true } } }), { status: 200, headers: { 'content-type': 'application/json' } });
+    }
+    if (url.startsWith('https://api.zotero.org/users/42/items?')) {
+      const items = version === 1
+        ? [
+          { data: { key: 'ITEM_REP', itemType: 'journalArticle', title: 'Replaced Attachment Work', DOI: '10.1000/rep', date: '2024' } },
+          { data: { key: 'ATT_OLD', itemType: 'attachment', parentItem: 'ITEM_REP', linkMode: 'imported_file', contentType: 'application/pdf', filename: 'old.pdf', md5: 'md5old' } },
+          { data: { key: 'ITEM_SHORT', itemType: 'journalArticle', title: 'Deep Sets Full Zotero Title', DOI: '10.1000/deepsets', date: '2017' } },
+          { data: { key: 'ATT_SHORT', itemType: 'attachment', parentItem: 'ITEM_SHORT', linkMode: 'imported_file', contentType: 'application/pdf', filename: 'deepsets.pdf', md5: 'md5short' } },
+        ]
+        : [
+          { data: { key: 'ATT_NEW', itemType: 'attachment', parentItem: 'ITEM_REP', linkMode: 'imported_file', contentType: 'application/pdf', filename: 'new.pdf', md5: 'md5new' } },
+        ];
+      return new Response(JSON.stringify(items), { status: 200, headers: { 'content-type': 'application/json', 'last-modified-version': String(version), 'total-results': String(items.length) } });
+    }
+    if (url.startsWith('https://api.zotero.org/users/42/deleted?')) {
+      return new Response(JSON.stringify({ items: version === 1 ? [] : ['ATT_OLD'] }), { status: 200, headers: { 'content-type': 'application/json' } });
+    }
+    if (url === 'https://api.zotero.org/users/42/items/ATT_OLD/file') {
+      return new Response('gone', { status: 404 });
+    }
+    if (url === 'https://api.zotero.org/users/42/items/ATT_NEW/file') {
+      return new Response(pdf('Replaced Attachment Work', '10.1000/rep'), { status: 200, headers: { 'content-type': 'application/pdf' } });
+    }
+    if (url === 'https://api.zotero.org/users/42/items/ATT_SHORT/file') {
+      return new Response(pdf('Deep Sets', '10.1000/deepsets'), { status: 200, headers: { 'content-type': 'application/pdf' } });
+    }
+    if (url.startsWith('https://api.openalex.org/')) {
+      return new Response(JSON.stringify({ id: 'https://openalex.org/W888', title: 'Paywalled', open_access: { is_oa: false }, locations: [] }), { status: 200, headers: { 'content-type': 'application/json' } });
+    }
+    return new Response('not found', { status: 404 });
+  };
+  const library = new Library(dir, { snapshots, lookup, fetch, findZotero: () => null, sleep: async () => {} });
+  try {
+    // Version 1 populates cache with ATT_OLD for ITEM_REP and ATT_SHORT for ITEM_SHORT.
+    await library.connectZotero('ZOTEROKEY');
+    await library.idle();
+
+    // Version 2 replaces ATT_OLD with ATT_NEW on Zotero cloud.
+    version = 2;
+    const rep = entry('rep', { doi: '10.1000/rep', title: 'Replaced Attachment Work' });
+    const askedBeforeRep = asked.length;
+    library.status([rep], { online: true, zotero: true, start: true, entry: rep.id, scope: 'paper' });
+    await library.idle();
+    const afterRep = library.status([rep], { online: true, zotero: true, start: false, scope: 'paper' });
+    assert.equal(afterRep.entries[rep.id].pdf?.source, 'zotero', 'must download replacement attachment ATT_NEW on first click');
+    assert.ok(!asked.slice(askedBeforeRep).some(u => u.includes('ATT_OLD/file')), 'must not fetch stale ATT_OLD before incremental sync finishes');
+    assert.ok(!asked.slice(askedBeforeRep).some(u => u.includes('openalex.org')), 'must not fall back to OpenAlex when replacement attachment succeeds');
+
+    // Short-title entry with no DOI/author/year initially has no known IDs; once verified with DOI 10.1000/deepsets,
+    // continuation must check Zotero before falling back to OpenAlex.
+    const shortTitle = entry('short', { title: 'Deep Sets' });
+    const shortCheck = {
+      status: 'verified' as const,
+      via: 'title' as const,
+      checked: 1,
+      differences: [],
+      unavailable: [],
+      record: { source: 'crossref' as const, title: 'Deep Sets', authors: ['Zaheer'], year: 2017, venue: 'NeurIPS', doi: '10.1000/deepsets', url: 'https://doi.org/10.1000/deepsets' },
+    };
+    const askedBeforeShort = asked.length;
+    library.status([shortTitle], {
+      online: true, zotero: true, start: true, entry: shortTitle.id, scope: 'paper',
+      waitForCheck: async () => ({ [shortTitle.id]: shortCheck }),
+    });
+    await library.idle();
+    const afterShort = library.status([{ ...shortTitle, check: shortCheck }], { online: true, zotero: true, start: false, scope: 'paper' });
+    assert.equal(afterShort.entries[shortTitle.id].pdf?.source, 'zotero', 'short-title entry must match Zotero via newly verified DOI');
+    assert.ok(!asked.slice(askedBeforeShort).some(u => u.includes('openalex.org')), 'newly verified DOI matching Zotero must not query OpenAlex');
+  } finally { library.stop(); fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
 test('libraryReport shares a single post-check lookup across multiple title-only continuations', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'papilot-shared-check-'));
   const dataDir = path.join(dir, 'data');

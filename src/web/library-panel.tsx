@@ -68,6 +68,7 @@ export function useLibrary(projectId: string, version: string, load: Load, enabl
   const applyRead = useCallback((owner: number, seq: number, startedMutation: number, next: LibraryReport, restartPoll = false) => {
     if (session.current !== owner || inFlightMutations.current > 0 || startedMutation !== mutationSeq.current || seq < appliedSeq.current) return false;
     appliedSeq.current = seq;
+    needsReconcile.current = false;
     setReport(next);
     setError('');
     if (restartPoll && pending(next)) setPollEpoch(n => n + 1);
@@ -94,7 +95,6 @@ export function useLibrary(projectId: string, version: string, load: Load, enabl
     inFlightMutations.current = Math.max(0, inFlightMutations.current - 1);
     mutationSeq.current++;
     if (inFlightMutations.current === 0 && needsReconcile.current) {
-      needsReconcile.current = false;
       setRound(n => n + 1);
     }
   }, []);

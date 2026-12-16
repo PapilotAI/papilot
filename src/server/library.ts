@@ -731,17 +731,32 @@ export class Library {
       await this.text(hash);
     }, decline);
   }
-  private async continueOnlineLookup(input: LibraryInput, retry: boolean, poll: boolean, waitForCheck?: () => Promise<Record<string, ReferenceCheck>>) {
+  private async continueOnlineLookup(input: LibraryInput, options: { zotero: boolean; retry: boolean; poll: boolean; waitForCheck?: () => Promise<Record<string, ReferenceCheck>>; syncWait?: Promise<void> | null }) {
     let current = input;
     let known = identify(current);
-    if (!this.stopped && !this.linked(known) && !known.doi && !known.arxiv && !current.check && waitForCheck) {
-      const checks = await waitForCheck().catch(() => ({} as Record<string, ReferenceCheck>));
+    let updated = false;
+    if (!this.stopped && !this.linked(known) && !known.doi && !known.arxiv && !current.check && options.waitForCheck) {
+      const checks = await options.waitForCheck().catch(() => ({} as Record<string, ReferenceCheck>));
       if (checks[current.id]) {
         current = { ...current, check: checks[current.id] };
         known = identify(current);
+        updated = true;
       }
     }
-    this.scheduleOnline(current, known, retry, poll);
+    if (this.stopped || this.linked(known)) return;
+    // Newly verified identifiers (DOI/arXiv) may match a Zotero item that a
+    // short or differing title could not match earlier.
+    if (updated && options.zotero && this.useZotero() && known.ids.length) {
+      if (options.syncWait) await options.syncWait;
+      if (this.stopped || this.linked(known)) return;
+      const refreshed = this.zoteroIndex();
+      const syncedMatch = refreshed ? this.zoteroItem(refreshed, current, known) : null;
+      if (syncedMatch) {
+        await this.enqueueZoteroMatch(syncedMatch, known);
+        if (this.stopped || this.linked(known)) return;
+      }
+    }
+    this.scheduleOnline(current, known, options.retry, options.poll);
   }
 
   /** Each entry's PDF, or why it has none, starting online or remote Zotero
@@ -786,10 +801,11 @@ export class Library {
       const entrySelected = !options.entry || options.entry === input.id;
       const targeted = options.online && start && entrySelected;
       const explicitSelected = explicitStart && entrySelected;
-      const explicitOnline = options.online && explicitSelected;
       const zoteroQueueId = known.ids.length ? `zotero:${known.ids[0]}` : null;
       const match = index && known.ids.length ? this.zoteroItem(index, input, known) : null;
-      if (match) {
+      // When an incremental or first Zotero sync is running for an explicit Find,
+      // wait for sync to finish before downloading a potentially stale cached remote attachment.
+      if (match && !(match.remote && syncingZotero && explicitSelected)) {
         if (match.remote && (!allowNetwork || !entrySelected)) {
           if (zoteroQueueId && this.queued.has(zoteroQueueId)) {
             pending++;
@@ -801,11 +817,23 @@ export class Library {
           pending++;
           entries[input.id] = { pdf: null, find: 'waiting', landing: null };
           const job = this.enqueueZoteroMatch(match, known);
-          if (explicitOnline) {
+          if (explicitSelected) {
+            const syncWait = syncingZotero ? this.syncTask : null;
             this.trackContinuation(cKey, async () => {
               await job;
-              if (!this.stopped && !this.linked(known)) {
-                await this.continueOnlineLookup(input, Boolean(options.retry), Boolean(options.poll), options.waitForCheck);
+              if (this.stopped || this.linked(known)) return;
+              if (syncWait) {
+                await syncWait;
+                if (this.stopped || this.linked(known)) return;
+                const refreshed = this.useZotero() ? this.zoteroIndex() : null;
+                const syncedMatch = refreshed ? this.zoteroItem(refreshed, input, known) : null;
+                if (syncedMatch) {
+                  await this.enqueueZoteroMatch(syncedMatch, known);
+                  if (this.stopped || this.linked(known)) return;
+                }
+              }
+              if (options.online) {
+                await this.continueOnlineLookup(input, { zotero: options.zotero, retry: Boolean(options.retry), poll: Boolean(options.poll), waitForCheck: options.waitForCheck, syncWait });
               }
             });
           }
@@ -827,7 +855,7 @@ export class Library {
               if (this.stopped || this.linked(known)) return;
             }
             if (options.online) {
-              await this.continueOnlineLookup(input, Boolean(options.retry), Boolean(options.poll), options.waitForCheck);
+              await this.continueOnlineLookup(input, { zotero: options.zotero, retry: Boolean(options.retry), poll: Boolean(options.poll), waitForCheck: options.waitForCheck });
             }
           });
         }
@@ -855,7 +883,8 @@ export class Library {
       if (!known.doi && !known.arxiv && !input.check) {
         if (targeted) {
           if (options.waitForCheck) {
-            this.trackContinuation(cKey, () => this.continueOnlineLookup(input, Boolean(options.retry), Boolean(options.poll), options.waitForCheck));
+            const syncWait = syncingZotero ? this.syncTask : null;
+            this.trackContinuation(cKey, () => this.continueOnlineLookup(input, { zotero: options.zotero, retry: Boolean(options.retry), poll: Boolean(options.poll), waitForCheck: options.waitForCheck, syncWait }));
           }
           pending++;
           entries[input.id] = { pdf: null, find: 'waiting', landing: null };
