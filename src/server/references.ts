@@ -134,13 +134,18 @@ export async function stopLibrary() {
   await stopping?.snapshots.stop();
 }
 
-export interface LibraryOptions { online: boolean; zotero: boolean; retry?: boolean; poll?: boolean }
+export interface LibraryOptions { online: boolean; zotero: boolean; start?: boolean; entry?: string; retry?: boolean; poll?: boolean }
 /** The paper's entries with the online checks already made, which say
  * which work an entry without an identifier is. */
-export async function libraryInputs(root: string, online: boolean, retry = false) {
+export async function libraryInputs(root: string, online: boolean, retry = false, entry?: string) {
   const { result, inputs, sentences, uncited } = await report(root);
-  const looked = (await checker()).lookup(inputs, online, retry);
-  const keys = new Map(result.entries.map(entry => [entry.id, entry.key]));
+  const check = await checker();
+  if (online && entry) {
+    const target = inputs.find(item => item.id === entry);
+    if (target) check.lookup([target], true, retry);
+  }
+  const looked = check.lookup(inputs, online && !entry, retry);
+  const keys = new Map(result.entries.map(item => [item.id, item.key]));
   return { result, inputs, looked, sentences, uncited, entries: inputs.map(input => ({ ...input, key: keys.get(input.id) ?? '', check: looked.checks[input.id] })) as LibraryInput[] };
 }
 
@@ -167,11 +172,12 @@ export async function recordFinding(root: string, record: CitationRecord, store 
   return recordCitation(sentences, entries, store, await citationChecks(root), record, Date.now(), undefined, task);
 }
 
-/** The bibliography with every entry's PDF, starting the work that finds
- * missing PDFs. Online, entries are also checked against their records. */
+/** The bibliography with every entry's PDF, starting online lookups only when
+ * requested (start defaults to online). */
 export async function libraryReport(root: string, options: LibraryOptions, store = library()): Promise<LibraryReport> {
-  const { result, inputs, looked, entries, sentences, uncited } = await libraryInputs(root, options.online, options.retry);
-  const found = store.status(entries, options);
+  const start = options.start ?? options.online;
+  const { result, inputs, looked, entries, sentences, uncited } = await libraryInputs(root, Boolean(options.online && start), options.retry, options.entry);
+  const found = store.status(entries, { ...options, start, checking: looked.pending > 0 });
   const pdfOf = (key: string) => { const entry = result.entries.find(item => item.key === key); return (entry && found.entries[entry.id]?.pdf?.hash) ?? null; };
   return { ...result, ...looked, confirmed: (await confirmations(root)).of(inputs), library: found, citations: citingReport(sentences, (await citationChecks(root)).all(), pdfOf),
     suggestions: await currentSuggestions(root, uncited, pdfOf), uncited: uncited.length };

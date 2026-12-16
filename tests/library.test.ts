@@ -1000,3 +1000,187 @@ test('a check also suggests a library work for a sentence that cites nothing, an
     assert.equal((await app.inject({ method: 'POST', url: '/api/projects/paper/citations/suggestions/dismiss?online=0', headers: h.headers, payload: {} })).statusCode, 400);
   } finally { await h.close(app); }
 });
+
+test('OpenAlex API key is verified, kept on the server, sent only to OpenAlex origins, and enables Content API PDF fallback', async () => {
+  const dir = temporary('library-openalex');
+  const seen: { url: string; auth: string | null }[] = [];
+  const fetch: NonNullable<ConstructorParameters<typeof Library>[1]['fetch']> = async (url, init) => {
+    const headers = init?.headers as Record<string, string> | undefined;
+    const auth = headers?.Authorization ?? null;
+    seen.push({ url, auth });
+    if (url === 'https://api.openalex.org/rate-limit') {
+      if (auth === 'Bearer OA_GOOD_KEY') {
+        return new Response(JSON.stringify({
+          api_key: 'OA_GOOD_KEY',
+          rate_limit: { daily_budget_usd: 1.0, daily_used_usd: 0.2, daily_remaining_usd: 0.8, prepaid_remaining_usd: 0.0, resets_at: '2026-12-17T00:00:00.000Z' },
+        }), { status: 200, headers: { 'content-type': 'application/json' } });
+      }
+      return new Response(JSON.stringify({ error: 'Invalid API key' }), { status: 401, headers: { 'content-type': 'application/json' } });
+    }
+    if (url.startsWith('https://api.openalex.org/works/doi:10.1000%2Fblocked')) {
+      return new Response(JSON.stringify({
+        id: 'https://openalex.org/W2741809807',
+        title: 'Blocked by Publisher',
+        publication_year: 2024,
+        doi: 'https://doi.org/10.1000/blocked',
+        open_access: { is_oa: true, oa_url: 'https://publisher.example/blocked' },
+        best_oa_location: { pdf_url: 'https://publisher.example/blocked.pdf', landing_page_url: 'https://publisher.example/blocked', source: { type: 'journal' } },
+        locations: [{ pdf_url: 'https://publisher.example/blocked.pdf', landing_page_url: 'https://publisher.example/blocked', source: { type: 'journal' } }],
+        has_content: { pdf: true },
+      }), { status: 200, headers: { 'content-type': 'application/json' } });
+    }
+    if (url.startsWith('https://publisher.example/')) {
+      return new Response('<html>blocked</html>', { status: 403, headers: { 'content-type': 'text/html' } });
+    }
+    if (url === 'https://content.openalex.org/works/W2741809807.pdf') {
+      if (auth !== 'Bearer OA_GOOD_KEY') return new Response('unauthorized', { status: 401 });
+      return new Response(null, { status: 302, headers: { location: 'https://storage.example/cached-w2741809807.pdf' } });
+    }
+    if (url === 'https://storage.example/cached-w2741809807.pdf') {
+      return new Response(pdf('Blocked by Publisher', 'DOI: 10.1000/blocked'), { status: 200, headers: { 'content-type': 'application/pdf' } });
+    }
+    if (url.startsWith('https://api.openalex.org/works/doi:10.1000%2Ffree')) {
+      return new Response(JSON.stringify({
+        id: 'https://openalex.org/W999999',
+        title: 'Free Direct Copy',
+        publication_year: 2024,
+        doi: 'https://doi.org/10.1000/free',
+        open_access: { is_oa: true },
+        best_oa_location: { pdf_url: 'https://repo.example/free.pdf', source: { type: 'repository' } },
+        locations: [{ pdf_url: 'https://repo.example/free.pdf', source: { type: 'repository' } }],
+        has_content: { pdf: true },
+      }), { status: 200, headers: { 'content-type': 'application/json' } });
+    }
+    if (url === 'https://repo.example/free.pdf') {
+      return new Response(pdf('Free Direct Copy', '10.1000/free'), { status: 200, headers: { 'content-type': 'application/pdf' } });
+    }
+    return new Response('not found', { status: 404 });
+  };
+  const library = new Library(dir, { snapshots, lookup, fetch, sleep: async () => {} });
+  try {
+    assert.deepEqual(await library.openalexStatus(), { configured: false, savedAt: null, budget: null, problem: null });
+    await assert.rejects(() => library.connectOpenAlex('BAD_KEY'), /OpenAlex does not accept this key/);
+    const connected = await library.connectOpenAlex('OA_GOOD_KEY');
+    assert.equal(connected.configured, true);
+    assert.equal(connected.budget?.dailyRemainingUsd, 0.8);
+    assert.equal(connected.budget?.dailyBudgetUsd, 1.0);
+    assert.equal(connected.problem, null);
+    assert.ok(!JSON.stringify(connected).includes('OA_GOOD_KEY'));
+
+    const blocked = entry('blocked', { doi: '10.1000/blocked', title: 'Blocked by Publisher' });
+    const free = entry('free', { doi: '10.1000/free', title: 'Free Direct Copy' });
+    library.status([blocked, free], { online: true, zotero: false, start: true });
+    await library.idle();
+    const after = library.status([blocked, free], { online: true, zotero: false, start: false });
+    assert.equal(after.entries['refs.bib#blocked'].pdf?.source, 'open-access');
+    assert.equal(after.entries['refs.bib#blocked'].pdf?.url, 'https://doi.org/10.1000/blocked');
+    assert.equal(after.entries['refs.bib#free'].pdf?.source, 'open-access');
+    // The free repository copy succeeds first without hitting content.openalex.org.
+    assert.ok(!seen.some(item => item.url === 'https://content.openalex.org/works/W999999.pdf'));
+    // Authorization header goes only to api.openalex.org and content.openalex.org, never to redirect targets or publishers.
+    for (const item of seen) {
+      const origin = new URL(item.url).origin;
+      if (origin === 'https://api.openalex.org' || origin === 'https://content.openalex.org') {
+        assert.ok(item.auth?.startsWith('Bearer '), item.url);
+      } else {
+        assert.equal(item.auth, null, `key must never leak to ${item.url}`);
+      }
+    }
+    assert.deepEqual(library.disconnectOpenAlex(), { configured: false, savedAt: null, budget: null, problem: null });
+  } finally { library.stop(); fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('manual lookup: opening the library does not fetch online until Find PDFs is explicitly requested', async () => {
+  const dir = temporary('library-manual');
+  const fetched: string[] = [];
+  const fetch: NonNullable<ConstructorParameters<typeof Library>[1]['fetch']> = async url => {
+    fetched.push(url);
+    if (url === 'https://export.arxiv.org/pdf/2203.01835') {
+      return new Response(pdf('Gradual Typing for All, Again'), { status: 200, headers: { 'content-type': 'application/pdf' } });
+    }
+    if (url === 'https://export.arxiv.org/pdf/2401.00001') {
+      return new Response(pdf('Second ArXiv Work'), { status: 200, headers: { 'content-type': 'application/pdf' } });
+    }
+    return new Response('not found', { status: 404 });
+  };
+  const library = new Library(dir, { snapshots, lookup, fetch, sleep: async () => {} });
+  try {
+    const first = entry('gradual', { eprint: '2203.01835', archiveprefix: 'arXiv', title: 'Gradual Typing for All, Again' });
+    const second = entry('second', { eprint: '2401.00001', archiveprefix: 'arXiv', title: 'Second ArXiv Work' });
+    // Opening the library (start: false) makes zero network calls and leaves entries idle.
+    const opened = library.status([first, second], { online: true, zotero: false, start: false });
+    await library.idle();
+    assert.equal(fetched.length, 0);
+    assert.equal(opened.pending, 0);
+    assert.equal(opened.entries[first.id].find, null);
+    assert.equal(opened.entries[second.id].find, null);
+
+    // Asking to look up one entry fetches only that entry.
+    const single = library.status([first, second], { online: true, zotero: false, start: true, entry: first.id, retry: true });
+    assert.equal(single.pending, 1);
+    assert.ok(['waiting', 'searching'].includes(single.entries[first.id].find ?? ''));
+    assert.equal(single.entries[second.id].find, null);
+    await library.idle();
+    const afterSingle = library.status([first, second], { online: true, zotero: false, start: false });
+    assert.equal(afterSingle.entries[first.id].pdf?.source, 'arxiv');
+    assert.equal(afterSingle.entries[second.id].pdf, null);
+    assert.equal(afterSingle.entries[second.id].find, null);
+    assert.deepEqual(fetched, ['https://export.arxiv.org/pdf/2203.01835']);
+
+    // Asking to look up the rest fetches the remaining entry.
+    library.status([first, second], { online: true, zotero: false, start: true });
+    await library.idle();
+    const afterAll = library.status([first, second], { online: true, zotero: false, start: false });
+    assert.equal(afterAll.entries[second.id].pdf?.source, 'arxiv');
+  } finally { library.stop(); fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('library HTTP routes keep GET read-only and expose POST /library/find and OpenAlex key endpoints', async () => {
+  const dir = temporary('library-routes-manual'), paper = path.join(dir, 'paper');
+  fs.mkdirSync(paper, { recursive: true });
+  fs.writeFileSync(path.join(paper, 'main.tex'), '\\documentclass{article}\\begin{document}\\cite{wadler}\\bibliography{refs}\\end{document}\n');
+  fs.writeFileSync(path.join(paper, 'refs.bib'), '@article{wadler, title={Linear types can change the world!}, author={Philip Wadler}, year={1990}, doi={10.1000/wadler}}\n');
+  execFileSync('git', ['init', '-q'], { cwd: paper });
+  const store = new Store(path.join(dir, 'state.sqlite'));
+  class Agent extends EventEmitter { ready = false; async request() { return {}; } start = async () => {}; respond() {} reject() {} close() {} }
+  const review = { url: 'http://unused', token: '', get: async () => ({ cursor: 0, feedback: [] }) as any, post: async () => ({ worktree: paper }) as any };
+  const workspace = new Workspace(store, new Agent() as any, async () => review, { claude: new Agent() as any, antigravity: new Agent() as any });
+  store.saveProject({ id: 'paper', name: 'Paper', path: paper, createdAt: 1 });
+  const fetched: string[] = [];
+  const fetch: NonNullable<ConstructorParameters<typeof Library>[1]['fetch']> = async (url, init) => {
+    fetched.push(url);
+    const auth = (init?.headers as Record<string, string> | undefined)?.Authorization ?? null;
+    if (url === 'https://api.openalex.org/rate-limit') {
+      return auth === 'Bearer GOOD_OA'
+        ? new Response(JSON.stringify({ api_key: 'GOOD_OA', rate_limit: { daily_budget_usd: 1.0, daily_used_usd: 0.0, daily_remaining_usd: 1.0, prepaid_remaining_usd: 0.0, resets_at: '2026-12-17T00:00:00.000Z' } }), { status: 200, headers: { 'content-type': 'application/json' } })
+        : new Response('bad', { status: 401 });
+    }
+    return new Response('not found', { status: 404 });
+  };
+  const library = new Library(path.join(dir, 'library'), { snapshots, lookup, fetch, findZotero: () => null, sleep: async () => {} });
+  const app = await buildApp({ listener: { kind: 'local', port: 7274, publicOrigin: '', owner: '' }, store, workspace, manuscripts: new Manuscripts(), csrf: 'token', serialGit: gitQueue(), dist: null, version: 'test', connectReview: async () => review, library });
+  const headers = { host: '127.0.0.1:7274', origin: 'http://127.0.0.1:7274', 'x-papilot-token': 'token' };
+  try {
+    // GET /library?online=1 does NOT trigger external lookups.
+    const opened = (await app.inject({ method: 'GET', url: '/api/projects/paper/library?online=1', headers })).json();
+    await library.idle();
+    assert.equal(fetched.length, 0);
+    assert.equal(opened.library.pending, 0);
+    assert.equal(opened.library.entries['refs.bib#wadler'].find, null);
+
+    // OpenAlex key routes enforce CSRF and validate the key.
+    assert.deepEqual((await app.inject({ method: 'GET', url: '/api/library/openalex', headers })).json(), { configured: false, savedAt: null, budget: null, problem: null });
+    assert.equal((await app.inject({ method: 'POST', url: '/api/library/openalex/key', payload: { key: 'GOOD_OA' }, headers: { ...headers, 'x-papilot-token': 'wrong' } })).statusCode, 403);
+    assert.equal((await app.inject({ method: 'POST', url: '/api/library/openalex/key', payload: { key: 'BAD_OA' }, headers })).statusCode, 400);
+    const saved = (await app.inject({ method: 'POST', url: '/api/library/openalex/key', payload: { key: 'GOOD_OA' }, headers })).json();
+    assert.equal(saved.configured, true);
+    assert.equal(saved.budget.dailyRemainingUsd, 1);
+    assert.deepEqual((await app.inject({ method: 'POST', url: '/api/library/openalex/key/remove', payload: {}, headers })).json(), { configured: false, savedAt: null, budget: null, problem: null });
+
+    // POST /library/find explicitly starts the online lookup.
+    const started = (await app.inject({ method: 'POST', url: '/api/projects/paper/library/find', payload: { entry: 'refs.bib#wadler', retry: true }, headers })).json();
+    assert.equal(started.library.pending, 1);
+    await library.idle();
+    assert.ok(fetched.some(url => url.startsWith('https://api.openalex.org/works/doi:10.1000%2Fwadler')));
+  } finally { await app.close(); library.stop(); fs.rmSync(dir, { recursive: true, force: true }); }
+});

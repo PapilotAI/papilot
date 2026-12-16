@@ -8,9 +8,11 @@ Notable changes to Papilot, newest first. The format follows [Keep a Changelog](
 
 - Navigate back and forward across PDF jumps (internal links, Contents outline, page entry, Find matches, anchors, notes, and source-to-PDF jumps) with toolbar buttons, `⌘[` / `⌘]` (macOS), `Alt+←` / `Alt+→`, and mouse Back/Forward side buttons across all PDF viewers.
 - Import standard ISO 32000 PDF annotations (highlights, underlines, strikeouts, regions, sticky notes, free text, and `/IRT` reply threads) from annotated PDFs back onto the manuscript via **My notes → Import notes from PDF…**, with automatic quote extraction, SyncTeX source anchoring, round-trip reply updates, and duplicate/page-range reporting.
+- Configure an **OpenAlex API key** in **Settings → Library** (showing daily remaining budget and reset time) to raise OpenAlex lookup limits and fall back to OpenAlex Content API cached open-access PDFs when publishers block direct downloads.
 
 ### Changed
 
+- Opening **Library** now stays read-only and does not automatically fetch online PDFs or metadata; start lookups on demand with **Find PDFs** (or per-work **Find PDF**), while keeping **Ask an agent to find…** as a backup. **Settings → Zotero** is unified into a card-based **Settings → Library** page covering both OpenAlex and Zotero.
 - **Export PDF with notes** now writes standard ISO 32000 PDF annotations (translucent `/Highlight`, `/StrikeOut`, `/Square`, `/Text`, `/Popup`, and UTF-16BE `/Contents`) without altering page dimensions, text, links, or bookmarks.
 
 ## [0.17.2] - 2026-12-15

@@ -18,7 +18,7 @@ import { createRoot } from 'react-dom/client';
 import { flushSync } from 'react-dom';
 import { ignorePattern } from '../commit.ts';
 import { effectiveServiceTier, modelServiceTier, AGENT_IDS, isAgentId, isManualAgent, isTaskReviewNote, taskFinished } from '../shared.ts';
-import type { ChatgptProSettings as ChatgptProSettingsState, PendingRequest, TaskCommitReview, CompilerChoice, LatexInstallation, ZoteroStatus, AgentId, Annotation, AnnotationGroupEdit, AnnotationGroupState, AnnotationBatch, AnnotationBatchResult, NoteSection, PageReadingLayout, BuildRepairResult, MarkKind, GitDiff, GitFile, GitOverview, GitStatus, Manuscript, ManuscriptProblems, PdfAnnotationImportResult, Project, RuntimeStatus, Skill, Snapshot, Task, TimelineItem } from '../shared.ts';
+import type { ChatgptProSettings as ChatgptProSettingsState, PendingRequest, TaskCommitReview, CompilerChoice, LatexInstallation, OpenAlexStatus, ZoteroStatus, AgentId, Annotation, AnnotationGroupEdit, AnnotationGroupState, AnnotationBatch, AnnotationBatchResult, NoteSection, PageReadingLayout, BuildRepairResult, MarkKind, GitDiff, GitFile, GitOverview, GitStatus, Manuscript, ManuscriptProblems, PdfAnnotationImportResult, Project, RuntimeStatus, Skill, Snapshot, Task, TimelineItem } from '../shared.ts';
 import { SkillPicker, skillName } from './skills.tsx';
 import { reviewDraft, useReviewDraft, reviewSubmission } from './review-draft.ts';
 import { ComposerDraft, sendsMessage, taskTitle, pendingReviewFeedback } from './composer.ts';
@@ -140,6 +140,9 @@ const zoteroApi: ZoteroApi = {
   disconnect: () => api<ZoteroStatus>('/library/zotero/account/remove', {}),
   use: use => api<ZoteroStatus>('/library/zotero/use', { use }),
   locate: dataDir => api<ZoteroStatus>('/library/zotero/location', { dataDir }),
+  openalexLoad: (refresh, signal) => api<OpenAlexStatus>(`/library/openalex${refresh ? '?refresh=1' : ''}`, undefined, signal),
+  openalexConnect: key => api<OpenAlexStatus>('/library/openalex/key', { key }),
+  openalexDisconnect: () => api<OpenAlexStatus>('/library/openalex/key/remove', {}),
   folders: api,
 };
 const chooseCompiler = (compiler?: CompilerChoice['compiler']) => api<CompilerChoice>('/runtime/compiler', compiler ? { compiler } : undefined);

@@ -44,12 +44,12 @@ const pending = (report: LibraryReport | null) => Boolean(report && (report.pend
 const hasPdf = (report: LibraryReport, entry: BibliographyEntry) => Boolean(report.library.entries[entry.id]?.pdf);
 const isPdf = (file: File) => file.type === 'application/pdf' || /\.pdf$/i.test(file.name);
 
-/** The library's data: read when the files change, and polled while PDFs
- * are being found or read. */
+/** The library's data: read when the files change without starting online
+ * lookups automatically, and polled while requested lookups or PDF reads run. */
 export function useLibrary(projectId: string, version: string, load: Load, enabled = true) {
   const [report, setReport] = useState<LibraryReport | null>(null), [error, setError] = useState('');
   const [unmatched, setUnmatched] = useState<string[]>([]), [adding, setAdding] = useState(0);
-  const retry = useRef(false), [round, setRound] = useState(0);
+  const [round, setRound] = useState(0);
   const activeProject = useRef(projectId), session = useRef(0);
   if (activeProject.current !== projectId) { activeProject.current = projectId; session.current++; }
   useEffect(() => { setReport(null); setError(''); setUnmatched([]); setAdding(0); }, [projectId]);
@@ -62,25 +62,40 @@ export function useLibrary(projectId: string, version: string, load: Load, enabl
   }, [enabled]);
   useEffect(() => {
     if (!projectId || !enabled) return;
+    let live = true;
+    void load<LibraryReport>(`/projects/${projectId}/library?${options()}`).then(next => {
+      if (!live) return;
+      setReport(next); setError('');
+    }, e => { if (live) setError(e instanceof Error ? e.message : String(e)); });
+    return () => { live = false; };
+  }, [projectId, version, round, load, enabled]);
+  const isPending = pending(report);
+  useEffect(() => {
+    if (!projectId || !enabled || !isPending) return;
     let live = true, timer: ReturnType<typeof setTimeout> | undefined;
-    // Follow-up polls say so: sources that could not be reached are asked
-    // again on a fresh look, not on every poll.
-    const poll = async (following = false) => {
-      const again = retry.current; retry.current = false;
+    const poll = async () => {
       try {
-        const next = await load<LibraryReport>(`/projects/${projectId}/library?${options()}${again ? '&retry=1' : ''}${following ? '&poll=1' : ''}`);
+        const next = await load<LibraryReport>(`/projects/${projectId}/library?${options()}&poll=1`);
         if (!live) return;
         setReport(next); setError('');
-        if (pending(next)) timer = setTimeout(() => void poll(true), 1500);
+        if (pending(next)) timer = setTimeout(() => void poll(), 1500);
       } catch (e) { if (live) setError(e instanceof Error ? e.message : String(e)); }
     };
-    void poll();
+    timer = setTimeout(() => void poll(), 1500);
     return () => { live = false; clearTimeout(timer); };
-  }, [projectId, version, round, load, enabled]);
+  }, [projectId, load, enabled, isPending]);
   const refresh = useCallback(() => setRound(n => n + 1), []);
+  const find = useCallback(async (entry?: string, retry = false) => {
+    const target = projectId, owner = session.current;
+    try {
+      const next = await load<LibraryReport>(`/projects/${target}/library/find`, { ...(entry ? { entry } : {}), ...(retry ? { retry: true } : {}) });
+      if (session.current !== owner) return;
+      setReport(next); setError('');
+    } catch (e) { if (session.current === owner) setError(e instanceof Error ? e.message : String(e)); }
+  }, [projectId, load]);
   return {
-    report, error, unmatched, adding, refresh, load,
-    lookAgain() { retry.current = true; refresh(); },
+    report, error, unmatched, adding, refresh, load, find,
+    lookAgain() { void find(undefined, true); },
     async confirm(id: string, on: boolean) {
       const target = projectId, owner = session.current;
       try {
@@ -341,7 +356,8 @@ export function LibraryPanel({ projectId, data, onInvestigate, onCheck, place, f
   initial.current ??= todo.length ? 'todo' : 'all';
   const filter: Filter = view.filter ?? initial.current;
   const chosen = all.filter(included);
-  const lookAgain = missing.some(entry => ['paywalled', 'unreachable'].includes(entries[entry.id]?.find ?? ''));
+  const unsearched = missing.filter(entry => !entries[entry.id]?.find);
+  const lookAgain = missing.some(entry => ['paywalled', 'unreachable', 'removed'].includes(entries[entry.id]?.find ?? ''));
   const pick = (entry?: string) => { target.current = entry; picker.current?.click(); };
   const files = (event: DragEvent) => [...event.dataTransfer.items].some(item => item.kind === 'file');
   const drop = (entry?: string) => ({
@@ -410,6 +426,7 @@ export function LibraryPanel({ projectId, data, onInvestigate, onCheck, place, f
           </p>
         </div>
         <div className="library-actions">
+          {online() && unsearched.length > 0 && !busy && <button type="button" className="button secondary compact library-find" onClick={() => void data.find()}><Icon name="search" size={14}/>{t('Find PDFs')}</button>}
           {(report.citations.length > 0 || (report.uncited ?? 0) > 0) && withPdf > 0 && onCheck && <button type="button" className="button secondary compact library-check" aria-label={t('Check citations')} onClick={onCheck}><Icon name="checklist" size={14}/>{t('Check')}</button>}
           <ActionMenu label={t('More library actions')} className="icon-button" actions={[
             ...(unfound.length > 0 ? [{ label: tn(unfound.length, 'Ask an agent to find {n} PDF…', 'Ask an agent to find {n} PDFs…'), icon: 'spark', select: () => findPdfs() }] : []),
@@ -475,7 +492,7 @@ export function LibraryPanel({ projectId, data, onInvestigate, onCheck, place, f
             opened={opened} onOpened={(id, on) => setOpened(present => ({ ...present, [id]: on }))}
             suggested={suggestions.filter(item => item.key === selected.entry!.key)} onCite={suggestion => onInvestigate(citeRequest(suggestion))} onDismissSuggestion={id => void data.dismissSuggestion(id)}
             onRead={read} onAdd={() => pick(selected.entry!.id)} onRemove={() => void data.remove(selected.entry!.id)} onConfirm={on => void data.confirm(selected.entry!.id, on)}
-            onForget={(id, key) => void data.forget(id, key)} onCheck={() => checkCitations(selected.entry!.key)} onFind={() => findPdfs(selected.entry!)}/>
+            onForget={(id, key) => void data.forget(id, key)} onCheck={() => checkCitations(selected.entry!.key)} onFind={() => findPdfs(selected.entry!)} onLookup={() => void data.find(selected.entry!.id, true)}/>
           : <div className="library-work"><h2 className="library-work-title">{selected.item!.label}</h2>{selected.item!.problems.map((problem, i) => <p key={i} className="library-problem">{problem}</p>)}</div>}
       </section>
     </div>
@@ -484,12 +501,12 @@ export function LibraryPanel({ projectId, data, onInvestigate, onCheck, place, f
 
 // The selected work: its first page, what it is, where its PDF came from,
 // and each sentence of the paper citing it with what the work says.
-function WorkDetail({ projectId, entry, state, report, sentences, item, opened, onOpened, suggested, onCite, onDismissSuggestion, onRead, onAdd, onRemove, onConfirm, onForget, onCheck, onFind }: {
+function WorkDetail({ projectId, entry, state, report, sentences, item, opened, onOpened, suggested, onCite, onDismissSuggestion, onRead, onAdd, onRemove, onConfirm, onForget, onCheck, onFind, onLookup }: {
   projectId: string; entry: BibliographyEntry; state?: LibraryEntry; report: LibraryReport; sentences: CitingSentence[]; item?: Item;
   opened: Record<string, boolean>; onOpened: (id: string, on: boolean) => void;
   suggested: CitationSuggestion[]; onCite: (suggestion: CitationSuggestion) => void; onDismissSuggestion: (id: string) => void;
   onRead: (entry: BibliographyEntry, hash: string, passage?: PdfPassage, from?: string) => void; onAdd: () => void; onRemove: () => void; onConfirm: (on: boolean) => void;
-  onForget: (id: string, key: string) => void; onCheck: () => void; onFind: () => void;
+  onForget: (id: string, key: string) => void; onCheck: () => void; onFind: () => void; onLookup: () => void;
 }) {
   const pdf = state?.pdf, check: ReferenceCheck | undefined = report.checks[entry.id], confirmed = entry.id in report.confirmed;
   const status = pdfState(state), authors = authorsOf(entry), doi = value(entry, 'doi');
@@ -519,7 +536,10 @@ function WorkDetail({ projectId, entry, state, report, sentences, item, opened, 
         </p>
         <div className="library-work-actions">
           {pdf ? <button type="button" className="button secondary compact" data-opener={'open:' + entry.id} onClick={() => onRead(entry, pdf.hash, undefined, 'open:' + entry.id)}><Icon name="pdf" size={14}/>{t('Open PDF')}</button>
-            : !entry.error && <button type="button" className="button secondary compact" aria-label={t('Add a PDF for {key}', { key: entry.key })} onClick={onAdd}><Icon name="plus" size={14}/>{t('Add PDF')}</button>}
+            : !entry.error && <>
+              {online() && !['waiting', 'searching'].includes(state?.find ?? '') && <button type="button" className="button secondary compact" aria-label={t('Find PDF for {key}', { key: entry.key })} onClick={onLookup}><Icon name="search" size={14}/>{t('Find PDF')}</button>}
+              <button type="button" className="button secondary compact" aria-label={t('Add a PDF for {key}', { key: entry.key })} onClick={onAdd}><Icon name="plus" size={14}/>{t('Add PDF')}</button>
+            </>}
           <ActionMenu label={t('More actions for {key}', { key: entry.key })} className="icon-button" actions={[
             ...(!pdf && !entry.error && readable(value(entry, 'title')) ? [{ label: t('Ask an agent to find it…'), icon: 'spark', select: onFind }] : []),
             ...(pdf?.url ? [{ label: t('Open where the PDF came from'), icon: 'external', href: pdf.url }] : []),

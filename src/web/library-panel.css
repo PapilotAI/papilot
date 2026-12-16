@@ -233,4 +233,4 @@
 .library-counts>[data-kind=flagged]::before{background:var(--red)}
 .library-counts>[data-kind=suggested]::before{background:var(--accent)}
 .library-counts>[data-kind=supported]::before{background:var(--green)}
-.library-check{white-space:nowrap}
+.library-check,.library-find{white-space:nowrap}
