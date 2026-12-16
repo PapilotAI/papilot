@@ -1219,7 +1219,9 @@ test('library HTTP routes keep GET read-only, isolate cross-project continuation
     assert.equal(opened.library.pending, 0);
     assert.equal(opened.library.entries['refs.bib#wadler'].find, null);
 
-    // Malformed POST /library/find payloads return 400 and unknown entry IDs return 404.
+    // Malformed POST /library/find payloads (including absent body and JSON null) return 400 and unknown entry IDs return 404.
+    assert.equal((await app.inject({ method: 'POST', url: '/api/projects/paperA/library/find', headers })).statusCode, 400, 'absent body');
+    assert.equal((await app.inject({ method: 'POST', url: '/api/projects/paperA/library/find', payload: 'null', headers: { ...headers, 'content-type': 'application/json' } })).statusCode, 400, 'JSON null body');
     for (const bad of [{ entry: null }, { entry: 42 }, { entry: '' }, { entry: '   ' }, { retry: 'yes' }, ['refs.bib#wadler']]) {
       assert.equal((await app.inject({ method: 'POST', url: '/api/projects/paperA/library/find', payload: bad, headers })).statusCode, 400, JSON.stringify(bad));
     }
@@ -1257,6 +1259,13 @@ test('library HTTP routes keep GET read-only, isolate cross-project continuation
     assert.equal(openedB.library.entries['refs.bib#titled'].find, null);
     assert.equal(openedB.library.pending, 0);
     assert.equal(fetched.length, fetchedBeforeB, 'Project B GET must not start online lookups or steal Project A continuation');
+
+    // Even if `titled` already gets a verified DOI while `check.idle()` still waits on an unrelated check,
+    // Project A's GET continues to report pending > 0 (stable continuation key) so polling never stops early.
+    checkResults['Alpha Title Only Work'] = verified('10.1000/alpha');
+    const midPollA = (await app.inject({ method: 'GET', url: '/api/projects/paperA/library?online=1&poll=1', headers })).json();
+    assert.equal(midPollA.library.entries['refs.bib#titled'].find, 'waiting');
+    assert.ok(midPollA.library.pending > 0);
 
     // Releasing Project A's ReferenceChecker finishes Project A's continuation in the background without needing a GET poll.
     releaseCheck();
@@ -1308,4 +1317,88 @@ test('explicit Find PDFs preserves lookup intent through Zotero first sync and r
       assert.deepEqual(fetched, ['https://export.arxiv.org/pdf/2203.01835']);
     } finally { reopened.stop(); }
   } finally { fs.rmSync(home, { recursive: true, force: true }); fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('Zotero cloud: GET stays network-free, single-entry POST scopes remote downloads, and duplicate DOIs during firstSync settle without hanging', async () => {
+  const dir = temporary('library-zotero-firstsync');
+  let releaseSync!: () => void;
+  let syncGate: Promise<void> | null = null;
+  const asked: string[] = [];
+  const fetch: NonNullable<ConstructorParameters<typeof Library>[1]['fetch']> = async url => {
+    asked.push(url);
+    if (url === 'https://api.zotero.org/keys/current') {
+      return new Response(JSON.stringify({ userID: 42, username: 'researcher', access: { user: { library: true } } }), { status: 200, headers: { 'content-type': 'application/json' } });
+    }
+    if (url.startsWith('https://api.zotero.org/users/42/items?')) {
+      if (syncGate) await syncGate;
+      return new Response(JSON.stringify([
+        { data: { key: 'ITEM1', itemType: 'journalArticle', title: 'Shared DOI Work', DOI: '10.1000/shared', date: '2024', citationKey: 'shared1' } },
+        { data: { key: 'ATT1', itemType: 'attachment', parentItem: 'ITEM1', linkMode: 'imported_file', contentType: 'application/pdf', filename: 'shared.pdf', md5: 'md5shared' } },
+        { data: { key: 'ITEM2', itemType: 'journalArticle', title: 'Other Cloud Work', DOI: '10.1000/other', date: '2024', citationKey: 'other1' } },
+        { data: { key: 'ATT2', itemType: 'attachment', parentItem: 'ITEM2', linkMode: 'imported_file', contentType: 'application/pdf', filename: 'other.pdf', md5: 'md5other' } },
+      ]), { status: 200, headers: { 'content-type': 'application/json', 'last-modified-version': '1', 'total-results': '4' } });
+    }
+    if (url.startsWith('https://api.zotero.org/users/42/deleted?')) {
+      return new Response(JSON.stringify({ items: [] }), { status: 200, headers: { 'content-type': 'application/json' } });
+    }
+    if (url === 'https://api.zotero.org/users/42/items/ATT1/file') {
+      // Missing from Zotero storage -> must fall back online cleanly for both duplicate entries.
+      return new Response('not found', { status: 404 });
+    }
+    if (url === 'https://api.zotero.org/users/42/items/ATT2/file') {
+      return new Response(pdf('Other Cloud Work', '10.1000/other'), { status: 200, headers: { 'content-type': 'application/pdf' } });
+    }
+    if (url.startsWith('https://api.openalex.org/works/doi:10.1000%2Fshared')) {
+      return new Response(JSON.stringify({
+        id: 'https://openalex.org/W555555', title: 'Shared DOI Work', publication_year: 2024, doi: 'https://doi.org/10.1000/shared',
+        open_access: { is_oa: true }, best_oa_location: { pdf_url: 'https://repo.example/shared.pdf', source: { type: 'repository' } },
+        locations: [{ pdf_url: 'https://repo.example/shared.pdf', source: { type: 'repository' } }],
+      }), { status: 200, headers: { 'content-type': 'application/json' } });
+    }
+    if (url === 'https://repo.example/shared.pdf') {
+      return new Response(pdf('Shared DOI Work', '10.1000/shared'), { status: 200, headers: { 'content-type': 'application/pdf' } });
+    }
+    return new Response('not found', { status: 404 });
+  };
+  const library = new Library(dir, { snapshots, lookup, fetch, findZotero: () => null, sleep: async () => {} });
+  try {
+    const dupA = entry('sharedA', { doi: '10.1000/shared', title: 'Shared DOI Work' });
+    const dupB = entry('sharedB', { doi: '10.1000/shared', title: 'Shared DOI Work' });
+    const other = entry('other1', { doi: '10.1000/other', title: 'Other Cloud Work' });
+
+    // Gate the first Zotero sync right when connectZotero triggers it.
+    syncGate = new Promise<void>(resolve => { releaseSync = resolve; });
+    await library.connectZotero('ZOTEROKEY');
+    // Explicit bulk start during firstSync with TWO entries sharing the same DOI.
+    const started = library.status([dupA, dupB], { online: true, zotero: true, start: true, scope: 'paper' });
+    assert.equal(started.entries[dupA.id].find, 'waiting');
+    assert.equal(started.entries[dupB.id].find, 'waiting');
+    releaseSync();
+    syncGate = null;
+    // Must not hang when both entries share the deduplicated Zotero job, and must fall back online.
+    await library.idle();
+    const afterSync = library.status([dupA, dupB, other], { online: true, zotero: true, start: false, scope: 'paper' });
+    assert.equal(afterSync.entries[dupA.id].pdf?.source, 'open-access');
+    assert.equal(afterSync.entries[dupB.id].pdf?.source, 'open-access');
+    assert.equal(afterSync.entries[other.id].pdf, null);
+    assert.equal(afterSync.entries[other.id].find, null);
+    assert.ok(!asked.some(url => url.includes('ATT2/file')), 'read-only GET must not download Zotero cloud PDFs');
+
+    // Read-only GET must not fire syncZotero or remote downloads either.
+    const askedBeforeGet = asked.length;
+    library.status([dupA, dupB, other], { online: true, zotero: true, start: false, scope: 'paper' });
+    await library.idle();
+    assert.equal(asked.length, askedBeforeGet, 'GET (start: false) triggers zero Zotero cloud network calls');
+
+    // Single-entry POST for dupA must NOT download unrelated Zotero cloud PDF for `other`.
+    const askedBeforeSingle = asked.length;
+    library.status([dupA, other], { online: true, zotero: true, start: true, entry: dupA.id, scope: 'paper' });
+    await library.idle();
+    assert.ok(!asked.slice(askedBeforeSingle).some(url => url.includes('ATT2/file')), 'single-entry POST must not download unrelated Zotero remote matches');
+
+    // Explicit single-entry POST for `other` DOES download its Zotero cloud PDF.
+    library.status([dupA, other], { online: true, zotero: true, start: true, entry: other.id, scope: 'paper' });
+    await library.idle();
+    assert.equal(library.status([dupA, other], { online: true, zotero: true, start: false, scope: 'paper' }).entries[other.id].pdf?.source, 'zotero');
+  } finally { library.stop(); fs.rmSync(dir, { recursive: true, force: true }); }
 });

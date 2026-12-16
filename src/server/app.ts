@@ -1718,10 +1718,10 @@ export async function buildApp(options: AppOptions) {
   });
   app.post<{ Params: { id: string } }>('/api/projects/:id/library/find', project(), async request => {
     const raw = request.body;
-    if (raw !== undefined && raw !== null && (typeof raw !== 'object' || Array.isArray(raw))) {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
       throw Object.assign(new Error('Invalid library lookup request.'), { statusCode: 400 });
     }
-    const body = (raw ?? {}) as { entry?: unknown; retry?: unknown };
+    const body = raw as { entry?: unknown; retry?: unknown };
     let entry: string | undefined;
     if (body.entry !== undefined) {
       if (typeof body.entry !== 'string' || !body.entry.trim()) {
