@@ -48,6 +48,7 @@
     "src/conversation.ts",
     "src/commit.ts",
     "src/task-caption.ts",
+    "src/theme-import.ts",
     "skills",
     "dist",
     "scripts/demo.ts",
