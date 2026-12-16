@@ -21,7 +21,8 @@ test('fenced code blocks render an accessible Copy button outside <pre> while in
   const html = render('Run `npm test` or use:\n\n```latex\n\\section{Intro}\n```\n\n```bash\nnpm run build\n```');
   assert.equal((html.match(/class="markdown-code"/g) || []).length, 2);
   assert.equal((html.match(/class="markdown-code-copy"/g) || []).length, 2);
-  assert.equal((html.match(/type="button" class="markdown-code-copy" aria-label="Copy code"/g) || []).length, 2);
+  assert.equal((html.match(/type="button" class="markdown-code-copy" title="Copy code" aria-label="Copy code"/g) || []).length, 2);
+  assert.equal((html.match(/class="markdown-code-lang"/g) || []).length, 2);
   assert.equal((html.match(/role="status"/g) || []).length, 2);
   // Inline code stays plain <code> without a copy button wrapper.
   assert.match(html, /<p>Run <code>npm test<\/code> or use:<\/p>/);
@@ -39,13 +40,11 @@ test('code block copy button labels follow interface language switches', () => {
   try {
     setLanguage('zh-Hans');
     const zh = render('```tex\n\\alpha\n```');
-    assert.match(zh, /aria-label="复制代码"/);
-    assert.match(zh, />复制<\/span><\/button>/);
+    assert.match(zh, /title="复制代码" aria-label="复制代码"/);
 
     setLanguage('de');
     const de = render('```tex\n\\alpha\n```');
-    assert.match(de, /aria-label="Code kopieren"/);
-    assert.match(de, />Kopieren<\/span><\/button>/);
+    assert.match(de, /title="Code kopieren" aria-label="Code kopieren"/);
   } finally {
     setLanguage('en');
   }
