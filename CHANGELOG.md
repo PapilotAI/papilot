@@ -7,6 +7,11 @@ Notable changes to Papilot, newest first. The format follows [Keep a Changelog](
 ### Added
 
 - Navigate back and forward across PDF jumps (internal links, Contents outline, page entry, Find matches, anchors, notes, and source-to-PDF jumps) with toolbar buttons, `⌘[` / `⌘]` (macOS), `Alt+←` / `Alt+→`, and mouse Back/Forward side buttons across all PDF viewers.
+- Import standard ISO 32000 PDF annotations (highlights, underlines, strikeouts, regions, sticky notes, free text, and `/IRT` reply threads) from annotated PDFs back onto the manuscript via **My notes → Import notes from PDF…**, with automatic quote extraction, SyncTeX source anchoring, round-trip reply updates, and duplicate/page-range reporting.
+
+### Changed
+
+- **Export PDF with notes** now writes standard ISO 32000 PDF annotations (translucent `/Highlight`, `/StrikeOut`, `/Square`, `/Text`, `/Popup`, and UTF-16BE `/Contents`) without altering page dimensions, text, links, or bookmarks.
 
 ## [0.17.2] - 2026-12-15
 

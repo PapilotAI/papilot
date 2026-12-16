@@ -93,6 +93,11 @@
     "textHash": "ff732da63b13e6c678bf232f3324a59bb07fb263be5889f354dfb858c1ce6cb3",
     "model": "gemini-4-argon-medium"
   },
+  "All annotations in this PDF are already present": {
+    "revision": "4b594ce97621f9922a624750d3dc888d18891fa8cd9b3a7135df555fd3556e7f",
+    "textHash": "85f4a1ad0ee00f75a37d26e3ba4bca8940235617a5e19188ee84fd7234e5cb2e",
+    "model": "manual"
+  },
   "All projects": {
     "revision": "ddea781917352db4c371691f81e24efe6975bf299e9b5a739d46de464006439f",
     "textHash": "c7a4e66eb765582e060d7d5dcf02d886e13e322b7aaa9ac38e1481cc2132fb33",
@@ -680,6 +685,11 @@
     "textHash": "6e90ac940752ebf13ab2d29a0d0d635ea9596d2e6d112962644b3d3dcb364eee",
     "model": "gemini-4-argon-medium"
   },
+  "Dismiss notice": {
+    "revision": "4e27f7e654fedfb5ed58e258133ad9a25dd2e831f414bcf849dd48d533d41d1b",
+    "textHash": "d301bc1258334c7c70efe8fd3ce59b45d587e6c4d50c56568453478ba217db64",
+    "model": "manual"
+  },
   "Document controls": {
     "revision": "59de64ecdd4289b6ebc864a66a94bfe12874ce3b56866b37399731a09a5b0f1d",
     "textHash": "3e2974fbea03a66083b690ab3c4a366950a37135fb12bf76f7fff174d8339f22",
@@ -895,9 +905,29 @@
     "textHash": "88002634bd8ddc57afe58aa3a737c4a01de570143ca80715c4496c1affc435ac",
     "model": "codex"
   },
+  "Import notes from PDF…": {
+    "revision": "9f84ff4d4118fbb2ed0ecc300745da939a0debd45a4ba7c282b56a2cda718dff",
+    "textHash": "4eb9acda14c404a4f0974fcf7beb00948bc269eaf1351f502a1bea8ec457dc9f",
+    "model": "manual"
+  },
   "Import or open": {
     "revision": "afec91baf5ed6ad802629886f6c6c49bb7914322b722788af0860df689505432",
     "textHash": "b9743b4b4fcac4e86222de548769608b738f06d543d066c9c7240c43d893dc96",
+    "model": "manual"
+  },
+  "Imported {n} note": {
+    "revision": "4c4c5aaefc9804749c176399beefaf14de2b699e3605140efb3a48c1c636e0d4",
+    "textHash": "f74379b1c9b77c210edb0ba9667c77edcbab7815c916dde2d27334acba74e0e3",
+    "model": "manual"
+  },
+  "Imported {n} notes": {
+    "revision": "16f1aa46f6e7b114d5f4e48b9b47b4e99284e54b68ed328561fa0205ae71538c",
+    "textHash": "f74379b1c9b77c210edb0ba9667c77edcbab7815c916dde2d27334acba74e0e3",
+    "model": "manual"
+  },
+  "Importing notes from PDF…": {
+    "revision": "623c7c290ebf2a7bd59f06888370b335f12331cccd99da9b6d0f23b8b8e6ef5e",
+    "textHash": "02103f71b45fa63c52475613d173a58964183d75caf917604d35dc3c5dd78106",
     "model": "manual"
   },
   "In the PDFs": {
@@ -1139,6 +1169,11 @@
     "revision": "07c91342801f80e24159c5c1e04f721b0c559ea07141509c6479fd08bb3fadd3",
     "textHash": "9cd709b562be686ed52a7ffa9deb725ec63c47a139e0d0f769adb087aa1c682c",
     "model": "gemini-4-argon-medium"
+  },
+  "No annotations found in this PDF": {
+    "revision": "68c489329a48f6f6d5f98f09854670d7760c9279d2ddba89a7399cacf2e0a063",
+    "textHash": "dddb10015358ff81a6f0da6721a763890c4932e2ea98ea1d36d821b90555cc29",
+    "model": "manual"
   },
   "No changed passages or figures.": {
     "revision": "cffee36af3db52cb25bc3e55e4a3837a8b26dfa7d236fb074996e3ca399e8662",
@@ -2100,6 +2135,16 @@
     "textHash": "a81c7821233fbbb0f7bec69f6bd85e8fbb7c50af433e8f088b12dc826ed12d0d",
     "model": "curated"
   },
+  "Updated {n} note": {
+    "revision": "2c9eb470a24314f720f4ba82cd8ddf0bd9ee7f81ce96226dc3a96117d97ce2ef",
+    "textHash": "c75556e38a07bfd9f82f1b1d9fbcc2141c85e8682b1e30073ccac68fe8b29149",
+    "model": "manual"
+  },
+  "Updated {n} notes": {
+    "revision": "8ed37834c9b4e0263fbe7b81b1807b5910860331a409638bbc799085c0e8ccdf",
+    "textHash": "c75556e38a07bfd9f82f1b1d9fbcc2141c85e8682b1e30073ccac68fe8b29149",
+    "model": "manual"
+  },
   "Upload files": {
     "revision": "784fa769a3105121c8df64413fbcaa9075aa7a5af9a76ae89aafcaf3f0971f0f",
     "textHash": "bb5caa9c59767eb864f7427cfffd36e7356f88b8eee62c6040354551fcc559cb",
@@ -2424,6 +2469,26 @@
     "revision": "7a64a14031309ab9254b1c8c2fab2f1b692d75cb514103e3d463aa788389715b",
     "textHash": "7ad69fc2e398af5ea46e6cc5418db9d3d52952491fd3f2c2986931cc1276e177",
     "model": "gemini-4-argon-medium"
+  },
+  "{n} note already present": {
+    "revision": "f1dadc303ec8e029ccc99aa6a620295cb9f220732a09735ff519ed1e2790c43b",
+    "textHash": "a45eeec19194432ff85322698b9556a03857878cdd903bf573aafb4a0d7cac99",
+    "model": "manual"
+  },
+  "{n} note skipped (page out of range)": {
+    "revision": "5baba533bb91e4ea66fc1d6738a2a0e50003b0a8f93f963a02926ea82eebdfaf",
+    "textHash": "1f444b3ced0632bfb8f8833892513439e037b410294b87fadca375bcbb8a761f",
+    "model": "manual"
+  },
+  "{n} notes already present": {
+    "revision": "50ba7c2ce5a359039a8596fa5da43e73965baf625362918b0a74a855b33b96fb",
+    "textHash": "a45eeec19194432ff85322698b9556a03857878cdd903bf573aafb4a0d7cac99",
+    "model": "manual"
+  },
+  "{n} notes skipped (page out of range)": {
+    "revision": "107bb0223d5fda7feec0037dec82badfe35d991d8c4a12d01cff50769315ff64",
+    "textHash": "1f444b3ced0632bfb8f8833892513439e037b410294b87fadca375bcbb8a761f",
+    "model": "manual"
   },
   "{n} page": {
     "revision": "d5f7fbabf617d478a931571ac639694af2a15527ee298032689e0880e58d52da",
