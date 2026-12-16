@@ -287,6 +287,9 @@ jobs:
       - name: pdf-floating-links
         if: ${{ !cancelled() }}
         run: node --import tsx scripts/check-pdf-floating-links.mjs
+      - name: pdf-history
+        if: ${{ !cancelled() }}
+        run: node --import tsx scripts/check-pdf-history.mjs
       - name: pdf-peek
         if: ${{ !cancelled() }}
         run: node --import tsx scripts/check-pdf-peek.mjs
@@ -297,6 +300,7 @@ jobs:
           name: pdf-floating-links
           path: |
             test-results/pdf-floating-*.png
+            test-results/pdf-history-*.png
             test-results/pdf-peek-*.png
             test-results/clear-annotations-*.png
           if-no-files-found: ignore
