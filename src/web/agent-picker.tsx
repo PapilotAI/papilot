@@ -552,7 +552,7 @@ export function AgentPicker({
   }, [open]);
 
 const optionDomId = (prefix: string, key: string) =>
-  `${prefix}-${key.replace(/[^a-zA-Z0-9_-]/g, ch => `_${ch.codePointAt(0)!.toString(16)}_`)}`;
+  `${prefix}-${key.replace(/[^a-zA-Z0-9-]/g, ch => `_${ch.codePointAt(0)!.toString(16)}_`)}`;
 
 // Listen to targeted composer Mod+Shift+M / Mod+Shift+A / Mod+1..9 shortcut events dispatched on this trigger button.
   const composerHandlerRef = useRef({ show, choose, favoriteChoices, open, disabled, noAgent });
@@ -800,7 +800,7 @@ const optionDomId = (prefix: string, key: string) =>
         'agent-picker-panel' +
         (single ? ' is-single-agent' : '') +
         (!showSidebar && !single ? ' is-searching' : '') +
-        (permission ? ' has-permissions' : '')
+        (permissions ? ' has-permissions' : '')
       }
       onToggle={event => {
         const shown = (event.nativeEvent as ToggleEvent).newState === 'open';
@@ -811,6 +811,7 @@ const optionDomId = (prefix: string, key: string) =>
         }
       }}
       onKeyDown={event => {
+        if (event.nativeEvent.isComposing || event.keyCode === 229) return;
         if (event.key === 'Escape') {
           event.preventDefault();
           event.stopPropagation();
@@ -978,9 +979,9 @@ const optionDomId = (prefix: string, key: string) =>
                     if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
                       event.preventDefault();
                       move(event.key === 'ArrowDown' ? 1 : -1);
-                    } else if (event.key === 'Enter' && activeChoice) {
+                    } else if (event.key === 'Enter') {
                       event.preventDefault();
-                      choose(activeChoice, true);
+                      if (activeChoice) choose(activeChoice, true);
                     }
                   }}
                 />

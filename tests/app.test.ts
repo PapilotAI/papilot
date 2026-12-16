@@ -1377,6 +1377,9 @@ test('agents can be turned off, their models hidden, and both reset in settings'
     assert.equal(state.kimi.hidden, true);
     assert.deepEqual(state.claude.hiddenModels, ['haiku']);
     assert.deepEqual((await snapshot()).favoriteModels, [{ agent: 'codex', model: 'gpt-6' }, { agent: 'claude', model: 'opus' }]);
+    assert.equal((await post({ reset: true, favoriteModels: 'bad' })).statusCode, 400, 'mixed reset payloads must be rejected without resetting');
+    state = await runtimes();
+    assert.equal(state.kimi.hidden, true);
     assert.equal((await post({ reset: true })).statusCode, 200);
     state = await runtimes();
     assert.equal(state.kimi.hidden, undefined);

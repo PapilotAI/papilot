@@ -296,8 +296,10 @@ export class Workspace extends EventEmitter {
     return normalizeFavoriteModels(this.store.preference<unknown>('favorite-models')).filter(item => this.isAgentAllowed(item.agent));
   }
   setFavoriteModels(models: FavoriteModel[]) {
-    const normalized = normalizeFavoriteModels(models).filter(item => this.isAgentAllowed(item.agent));
-    this.store.savePreference('favorite-models', normalized.length ? normalized : undefined);
+    const preserved = normalizeFavoriteModels(this.store.preference<unknown>('favorite-models')).filter(item => !this.isAgentAllowed(item.agent));
+    const allowed = normalizeFavoriteModels(models).filter(item => this.isAgentAllowed(item.agent));
+    const merged = normalizeFavoriteModels([...allowed, ...preserved]);
+    this.store.savePreference('favorite-models', merged.length ? merged : undefined);
     this.emit('change');
   }
   agentOff(id: AgentId) { return this.agentsOff.includes(id); }
@@ -533,7 +535,12 @@ export class Workspace extends EventEmitter {
   // Async tools must never answer a request from an earlier connection.
   private connectionEpochs = new Map<AgentId, number>();
   private loaded = new Set<string>();
-  private codexAutoThreads = new Set<string>();
+  // Persisted per Codex thread ID so an interrupted start, reconnect, or cold
+  // resume still knows to reset approvalsReviewer back to 'user' when leaving auto.
+  private isCodexAutoThread(threadId: string) { return this.store.preference<boolean>(`codex-auto-thread:${threadId}`) === true; }
+  private setCodexAutoThread(threadId: string, active: boolean) {
+    this.store.savePreference(`codex-auto-thread:${threadId}`, active ? true : undefined);
+  }
   // Whether rounds list each edit's changes elsewhere (Settings); buildApp
   // reads it from the saved preferences.
   indirectChanges: () => boolean = () => false;
@@ -708,7 +715,7 @@ export class Workspace extends EventEmitter {
       const task = this.store.task(taskId);
       if (this.runAgentOf(task) !== id) continue;
       this.stopWorkflow(taskId);
-      if (task.threadId) { this.loaded.delete(task.threadId); this.codexUsage.forgetThread(task.threadId); }
+      if (task.threadId) { this.loaded.delete(task.threadId); this.setCodexAutoThread(task.threadId, false); this.codexUsage.forgetThread(task.threadId); }
       this.earlyCompletions.delete(taskId); this.earlyRequests.delete(taskId); this.active.delete(taskId);
       const finishedAt = Date.now();
       this.store.saveRun({ ...run, status: 'interrupted', finishedAt });
@@ -974,7 +981,7 @@ export class Workspace extends EventEmitter {
         for (const task of tasks) {
           const worktree = worktrees.get(task.id)!;
           if (worktree !== pathIdentity(task.worktree)) {
-            if (task.threadId) { this.loaded.delete(task.threadId); this.codexUsage.forgetThread(task.threadId); }
+            if (task.threadId) { this.loaded.delete(task.threadId); this.setCodexAutoThread(task.threadId, false); this.codexUsage.forgetThread(task.threadId); }
             // A session in the old folder cannot continue; the next one is given its conversation.
             this.store.updateTask(task.id, { worktree, threadId: null, turnId: null, ...(task.threadId ? { handoff: true } : {}) });
           }
@@ -1193,7 +1200,7 @@ export class Workspace extends EventEmitter {
     // The old session is no longer used; let its agent release it and the worktree.
     const sessionAgent = isManualAgent(from) ? task.manualExecutor?.agent ?? from : from;
     if (isManualAgent(from)) this.store.savePreference(`manual-prompt:${task.id}`, undefined);
-    if (task.threadId) { this.loaded.delete(task.threadId); void this.agents[sessionAgent].closeThread?.(task.threadId).catch(() => {}); }
+    if (task.threadId) { this.loaded.delete(task.threadId); this.setCodexAutoThread(task.threadId, false); void this.agents[sessionAgent].closeThread?.(task.threadId).catch(() => {}); }
     if (task.worktree) void this.agents[sessionAgent].closeWorktree?.(task.worktree).catch(() => {});
     return this.store.updateTask(task.id, { ...settings, threadId: null, turnId: null, viewPdf: undefined, context: null, manualTurn: null, manualExecutor: null, ...(conversation ? { handoff: true } : {}) });
   }
@@ -1701,6 +1708,7 @@ export class Workspace extends EventEmitter {
     if (switchedExecutor) {
       if (task.threadId) {
         this.loaded.delete(task.threadId);
+        this.setCodexAutoThread(task.threadId, false);
         void this.agents[task.manualExecutor!.agent].closeThread?.(task.threadId).catch(() => {});
       }
       if (task.worktree) void this.agents[task.manualExecutor!.agent].closeWorktree?.(task.worktree).catch(() => {});
@@ -1821,23 +1829,29 @@ ${['antigravity', 'zcode'].includes(runAgent) ? 'Use file tools for manuscript e
     } else {
       effectivePermissions = this.defaultPermissionsFor(runAgent);
     }
-    const resetReviewer = task.threadId && this.codexAutoThreads.has(task.threadId) && !reviewer.approvalsReviewer ? { approvalsReviewer: 'user' as const } : {};
-    const effectiveReviewer = { ...resetReviewer, ...reviewer };
+    const codex = usesCodex(runAgent);
+    let resetReviewer = codex && task.threadId && effectivePermissions !== 'auto' && this.isCodexAutoThread(task.threadId) && !reviewer.approvalsReviewer
+      ? { approvalsReviewer: 'user' as const }
+      : {};
+    let effectiveReviewer = { ...resetReviewer, ...reviewer };
     const permissions = task.mode !== 'review' ? await agent.taskPermissionConfig?.(effectivePermissions, task.worktree) : undefined;
     if (runAttempt(this.active.get(task.id)) !== runAttempt(run)) return;
+    // Record auto_review before sending any thread/resume or turn/start so an
+    // interrupted start, reconnect, or restart still resets back to 'user'.
+    if (codex && task.threadId && effectivePermissions === 'auto') this.setCodexAutoThread(task.threadId, true);
     // A new thread hears the author's memory in its instructions. Resumed
     // threads keep their first instructions under most agents, so a change
     // since then reaches them at the start of the next turn instead.
     const memory = this.memoryPrompt(task);
     if (!task.threadId || !this.loaded.has(task.threadId)) {
       // Codex threads get the view_pdf tool when they start, and keep it when resumed.
-      const scope = task.mode === 'review' ? [] : await this.reviewScope(task), codex = usesCodex(runAgent) || isLegacyCollab;
+      const scope = task.mode === 'review' ? [] : await this.reviewScope(task), usesCodexTools = codex || isLegacyCollab;
       const freshThread = !task.threadId;
       // A Markdown document has no PDF to look at.
-      let viewPdf = task.mode !== 'review' && codex && documentFormat(this.paperRoot(task), task.document) !== 'markdown' && (task.threadId ? Boolean(task.viewPdf) : !this.noViewPdf);
+      let viewPdf = task.mode !== 'review' && usesCodexTools && documentFormat(this.paperRoot(task), task.document) !== 'markdown' && (task.threadId ? Boolean(task.viewPdf) : !this.noViewPdf);
       // Agents that start MCP servers get Papilot's tools natively; the
       // others use the JSON client named in each turn's instructions.
-      const mcp = this.paperTools && task.mode !== 'review' && !codex && runAgent !== 'papilot' && !isCollabV2 ? { command: process.execPath, args: [path.join(ROOT, 'bin/papilot-mcp.mjs'), this.toolBridge.file(task.id)] } : undefined;
+      const mcp = this.paperTools && task.mode !== 'review' && !usesCodexTools && runAgent !== 'papilot' && !isCollabV2 ? { command: process.execPath, args: [path.join(ROOT, 'bin/papilot-mcp.mjs'), this.toolBridge.file(task.id)] } : undefined;
       const effectiveModel = isCollabV2 ? (isCollaborationStrategy(task.model) ? task.model : 'balanced') : activeModel;
       const options = (tool: boolean) => ({ cwd: task.worktree, approvalPolicy: 'on-request', sandbox: 'workspace-write', ...effectiveReviewer, ...permissions?.thread, ...(mcp ? { mcp } : {}), config: { web_search: 'live', 'sandbox_workspace_write.network_access': true }, developerInstructions: this.instructions(task, scope, tool, memory) + (isLegacyCollab ? '\n\n' + workflowInstructions(this.collaborationRoutes) : ''), ...(effectiveModel ? { model: effectiveModel } : {}) });
       let result;
@@ -1851,7 +1865,15 @@ ${['antigravity', 'zcode'].includes(runAgent) ? 'Use file tools for manuscript e
           result = await agent.request('thread/start', options(false));
         }
       }
-      if (freshThread && codex && result?.thread?.id) this.codexUsage.seedThread(result.thread.id);
+      if (codex && result?.thread?.id) {
+        if (freshThread) this.codexUsage.seedThread(result.thread.id);
+        if (effectivePermissions === 'auto') this.setCodexAutoThread(result.thread.id, true);
+        else if (result.approvalsReviewer === 'auto_review' && !reviewer.approvalsReviewer) {
+          this.setCodexAutoThread(result.thread.id, true);
+          resetReviewer = { approvalsReviewer: 'user' as const };
+          effectiveReviewer = { ...resetReviewer, ...reviewer };
+        }
+      }
       if (runAttempt(this.active.get(task.id)) !== runAttempt(run)) return;
       // Settings can change while the agent loads. Keep this turn's snapshot,
       // and never overwrite a newer choice with the thread's resolved model.
@@ -1917,7 +1939,6 @@ ${['antigravity', 'zcode'].includes(runAgent) ? 'Use file tools for manuscript e
     const models = this.runtimes[runAgent].models;
     const model = activeModel ? models.find(model => model.id === activeModel) : models.find(model => model.isDefault);
     // Explicit defaults replace a previous turn's reasoning override.
-    const codex = usesCodex(runAgent);
     const effort = activeEffort || (codex ? model?.defaultEffort : undefined);
     // A catalog refresh can remove an accelerated speed from an existing task.
     // Keep the saved choice and preserve host inheritance for tasks without one.
@@ -1932,9 +1953,8 @@ ${['antigravity', 'zcode'].includes(runAgent) ? 'Use file tools for manuscript e
       this.store.updateTask(task.id, { status: 'uncertain', error: `${name} did not confirm whether this turn started. Select Check status before continuing. ` + errorText(error) });
       return;
     }
-    if (codex && task.threadId) {
-      if (effectivePermissions === 'auto') this.codexAutoThreads.add(task.threadId);
-      else this.codexAutoThreads.delete(task.threadId);
+    if (codex && task.threadId && effectivePermissions !== 'auto') {
+      this.setCodexAutoThread(task.threadId, false);
     }
     if (runAttempt(this.active.get(task.id)) !== runAttempt(run)) return;
     // A cancelled queued message has not delivered its comments. Advance only
@@ -2254,7 +2274,7 @@ ${['antigravity', 'zcode'].includes(runAgent) ? 'Use file tools for manuscript e
     };
     if (isPaperTool(tool)) {
       try {
-        const result = await this.invokePaperTool(task, tool, args, () => Boolean(current()));
+        const result = await this.invokePaperTool(task, tool, args, () => Boolean(current()), message.id);
         reply(true, JSON.stringify(result));
       } catch (error) { reply(false, errorText(error)); }
       return;
@@ -2386,7 +2406,7 @@ ${['antigravity', 'zcode'].includes(runAgent) ? 'Use file tools for manuscript e
     this.requests.delete(id);
     if (![...this.requests.values()].some(r => r.taskId === request.taskId)) this.store.updateTask(request.taskId, { status: 'running' });
   }
-  private async invokePaperTool(task: Task, tool: string, args: unknown, current: () => boolean) {
+  private async invokePaperTool(task: Task, tool: string, args: unknown, current: () => boolean, originRpcId?: string | number) {
     if (!this.paperTools) throw agentToolError('Paper tools are unavailable.');
     if (task.mode !== 'review' && task.permissions === 'supervised' && MEMORY_WRITE_TOOLS.has(tool)) {
       const scope = typeof (args as { scope?: unknown } | null)?.scope === 'string' ? (args as { scope: string }).scope : 'paper';
@@ -2398,7 +2418,7 @@ ${['antigravity', 'zcode'].includes(runAgent) ? 'Use file tools for manuscript e
         this.requests.set(id, {
           id,
           taskId: task.id,
-          rpcId: id,
+          rpcId: originRpcId ?? id,
           agent: this.runAgentOf(task),
           method: 'item/fileChange/requestApproval',
           params: {
@@ -3541,7 +3561,7 @@ ${['antigravity', 'zcode'].includes(runAgent) ? 'Use file tools for manuscript e
       for (const [id, item] of this.liveItems) if (item.taskId === taskId) this.liveItems.delete(id);
       for (const [id, request] of this.requests) if (request.taskId === taskId) this.dropRequest(id);
       this.earlyCompletions.delete(taskId); this.earlyRequests.delete(taskId);
-      if (task.threadId) { this.loaded.delete(task.threadId); this.codexUsage.forgetThread(task.threadId); }
+      if (task.threadId) { this.loaded.delete(task.threadId); this.setCodexAutoThread(task.threadId, false); this.codexUsage.forgetThread(task.threadId); }
       // Notes the agent never received go back to the manuscript.
       if (unprepared) for (const { taskId: _, ...note } of this.store.annotations(task.projectId).filter(note => note.taskId === taskId)) this.store.saveAnnotation(note);
       this.reviewCopies.delete(taskId); this.announced.delete(taskId);

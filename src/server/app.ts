@@ -715,7 +715,13 @@ export async function buildApp(options: AppOptions) {
   });
   app.post('/api/agent-settings', (request, reply) => {
     const { agent, enabled, hiddenModels, favoriteModels, reset } = (request.body as any) || {};
-    if (reset === true) { workspace.resetAgentSettings(); return { ok: true }; }
+    if (reset !== undefined) {
+      if (reset !== true || agent !== undefined || enabled !== undefined || hiddenModels !== undefined || favoriteModels !== undefined) {
+        return reply.code(400).send({ error: 'Unknown agent.' });
+      }
+      workspace.resetAgentSettings();
+      return { ok: true };
+    }
     if (favoriteModels !== undefined) {
       if (agent !== undefined || enabled !== undefined || hiddenModels !== undefined
         || !Array.isArray(favoriteModels) || !favoriteModels.every(item => item && typeof item === 'object'

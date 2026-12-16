@@ -1673,10 +1673,12 @@ function App() {
   const remember = (change: Partial<{ effort: string; serviceTier: string }>) => {
     saveModelPreferences(agentChoice, agent.model, { ...pref, ...change });
   };
-  // One choice in the picker sets both the agent and its model.
+  // One choice in the picker sets both the agent and its model. Picking the
+  // runtime's current default stores "" so future host default changes follow automatically.
   const chooseModel = (id: AgentId, model: string) => {
+    const saved = !model || runtimes[id]?.models.find(item => item.id === model)?.isDefault ? '' : model;
     setAgentChoice(id); browserStorage.setItem('papilot:agent', id);
-    setAgentModels(current => ({ ...current, [id]: model })); browserStorage.setItem(`papilot:model:${id}`, model);
+    setAgentModels(current => ({ ...current, [id]: saved })); browserStorage.setItem(`papilot:model:${id}`, saved);
   };
   const [pendingFavorites, setPendingFavorites] = useState<FavoriteModel[] | null>(null);
   const serverFavorites = !isPlayground ? state?.favoriteModels : undefined;
@@ -1692,27 +1694,28 @@ function App() {
     }
     favoritesInFlight.current = true;
     const run = async () => {
-      let hadError = false;
+      let failed = false;
       try {
         while (true) {
           favoritesDirty.current = false;
+          failed = false;
           const payload = favoritesRef.current;
           try {
             await api('/agent-settings', { favoriteModels: payload });
           } catch (err) {
-            hadError = true;
+            failed = true;
             setError(err instanceof Error ? err.message : String(err));
-            break;
+            if (!favoritesDirty.current) break;
+            continue;
           }
           if (!favoritesDirty.current) break;
         }
-        if (!hadError) await refresh(true);
+        if (!failed) await refresh(true);
       } finally {
         favoritesInFlight.current = false;
-        if (favoritesDirty.current && !hadError) {
+        if (favoritesDirty.current) {
           flushFavorites();
         } else {
-          favoritesDirty.current = false;
           setPendingFavorites(null);
         }
       }
@@ -1745,10 +1748,11 @@ function App() {
   };
   useEffect(() => {
     const resolveComposerPickerTarget = (): HTMLButtonElement | null => {
-      const candidates = [...document.querySelectorAll<HTMLButtonElement>('[data-agent-picker-composer="true"]')]
-        .filter(btn => btn.isConnected && !btn.disabled && btn.offsetParent !== null);
-      if (!candidates.length) return null;
-      const openBtn = candidates.find(btn => {
+      const visibleButtons = [...document.querySelectorAll<HTMLButtonElement>('[data-agent-picker-composer="true"]')]
+        .filter(btn => btn.isConnected && btn.offsetParent !== null);
+      if (!visibleButtons.length) return null;
+      const openBtn = visibleButtons.find(btn => {
+        if (btn.disabled) return false;
         const controls = btn.getAttribute('aria-controls');
         const popover = controls ? document.getElementById(controls) : null;
         return Boolean(popover?.matches(':popover-open'));
@@ -1758,10 +1762,13 @@ function App() {
       if (focused) {
         const container = focused.closest('.composer, .activity-panel, .new-task-panel');
         if (container) {
-          const inFocused = candidates.find(btn => container.contains(btn));
-          if (inFocused) return inFocused;
+          const inFocused = visibleButtons.find(btn => container.contains(btn));
+          // Never fall through to another pane when the focused composer's picker is disabled.
+          if (inFocused) return inFocused.disabled ? null : inFocused;
         }
       }
+      const candidates = visibleButtons.filter(btn => !btn.disabled);
+      if (!candidates.length) return null;
       if (candidates.length === 1) return candidates[0];
       return candidates.find(btn => Boolean(btn.closest('#conversation-panel')))
         || candidates.find(btn => Boolean(btn.closest('.new-task-panel')))

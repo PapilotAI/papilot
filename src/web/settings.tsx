@@ -68,6 +68,7 @@ export function SettingsDialog({ theme, onTheme, resolved, appearance, onAppeara
   }, [initialPage, initialPageSeq]);
   const [query, setQuery] = useState('');
   const [refreshingAgents, setRefreshingAgents] = useState(false);
+  const [refreshAgentsError, setRefreshAgentsError] = useState('');
   const [environment, setEnvironment] = useState('');
   useEffect(() => { if (window.papilotDesktop?.platform === 'win32') void window.papilotDesktop.environment?.().then(setEnvironment); }, []);
   const [checkReferences, setCheckReferences] = useState(() => browserStorage.getItem(REFERENCE_CHECKS) !== 'off');
@@ -207,7 +208,10 @@ export function SettingsDialog({ theme, onTheme, resolved, appearance, onAppeara
             <button type="button" className="runtime-providers-refresh" disabled={!diagnostics.online || refreshingAgents} aria-busy={refreshingAgents || undefined} onClick={() => {
               if (refreshingAgents) return;
               setRefreshingAgents(true);
-              void diagnostics.reconnect().catch(() => {}).finally(() => setRefreshingAgents(false));
+              setRefreshAgentsError('');
+              void diagnostics.reconnect()
+                .catch(() => setRefreshAgentsError(t('Could not reconnect. Check the server connection and try again.')))
+                .finally(() => setRefreshingAgents(false));
             }}><Icon name="refresh" size={13}/><span>{refreshingAgents ? t('Refreshing…') : t('Refresh status')}</span></button>
           )}
         </header>
@@ -275,7 +279,10 @@ export function SettingsDialog({ theme, onTheme, resolved, appearance, onAppeara
         {resolvedPage === 'about' && <AboutSettings onLicenses={() => goTo('licenses')}/>}
         {resolvedPage === 'experiments' && showExperimentsPage && <ExperimentSettings compiler={diagnostics?.compiler} workflow={workflow} chatgptPro={chatgptPro} online={diagnostics?.online ?? workflow?.online ?? chatgptPro?.online ?? true}/>}
         {resolvedPage === 'licenses' && <LicenseSettings/>}
-        {resolvedPage === 'agents' && showAgentsPage && diagnostics && <DiagnosticsSettings {...diagnostics}/>}
+        {resolvedPage === 'agents' && showAgentsPage && diagnostics && <>
+          {refreshAgentsError && <p className="runtime-agent-save-error" role="alert">{refreshAgentsError}</p>}
+          <DiagnosticsSettings {...diagnostics}/>
+        </>}
         {resolvedPage === 'git' && <div className="settings-page">
           {!hosted && requirements && <section className="settings-card settings-card-body"><ToolRequirement tool="git" {...requirements}/></section>}
           {!(hosted && singleAgent) && <section id="git-conflict-agent" className="settings-card" tabIndex={-1} aria-label={t('Conflict-resolution agent')}>

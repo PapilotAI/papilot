@@ -91,7 +91,7 @@ export function RuntimeModels({ agent, models, connected, hidden = [], favorites
       </div>}
     </div>
     {!connected ? <p>{t('Connect and sign in to load the model list.')}</p> : !listed.length ? <p>{t('This agent has not reported a model list. Its configured default can still be used.')}</p> : <>
-      {onHide && models.length > 6 && <label className="model-search runtime-model-search"><Icon name="search" size={13}/><input type="search" value={query} placeholder={t('Search models')} aria-label={t('Search models')} onChange={event => setQuery(event.target.value)} onKeyDown={event => {
+      {onHide && (models.length > 6 || query.length > 0) && <label className="model-search runtime-model-search"><Icon name="search" size={13}/><input type="search" value={query} placeholder={t('Search models')} aria-label={t('Search models')} onChange={event => setQuery(event.target.value)} onKeyDown={event => {
         if (event.key === 'Escape' && query) { event.preventDefault(); event.stopPropagation(); setQuery(''); }
       }}/></label>}
       {onHide

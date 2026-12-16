@@ -3592,6 +3592,16 @@ test('supervised mode requires interactive approval before file-mutating paper m
     f.workspace.answer(secondReq.id, { decision: 'accept' });
     assert.deepEqual(await acceptedPromise, { added: true });
     assert.equal(writes.length, 1);
+
+    // Individual tool cancellation via serverRequest/resolved cancels the pending approval and restores running status.
+    const cancelledPromise = (f.workspace as any).invokePaperTool(f.store.task(f.task.id), 'memory_add', { scope: 'paper', text: 'Never write this.' }, () => true, 'tool-rpc-42');
+    await tick();
+    assert.equal(f.store.task(f.task.id).status, 'waiting_input');
+    await (f.workspace as any).notification({ method: 'serverRequest/resolved', params: { threadId: 'thread-sup', requestId: 'tool-rpc-42' } }, 'codex');
+    await assert.rejects(cancelledPromise, /declined/);
+    assert.equal([...f.workspace.requests.values()].some(r => r.taskId === f.task.id), false);
+    assert.equal(f.store.task(f.task.id).status, 'running');
+    assert.equal(writes.length, 1);
   } finally { f.close(); }
 });
 
