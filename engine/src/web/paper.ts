@@ -326,9 +326,21 @@ export function paperPlan({
       // deletions and stripless changes independent of a hidden or opposite
       // preceding column so cropping away `last` never hides them.
       const beforeStrips = !change.block.identical && !change.block.reflow ? change.block.before : [];
-      const firstBefore = beforeStrips[0];
-      const beforePage = firstBefore && firstBefore.top !== undefined ? find(firstBefore) : -1;
-      if (firstBefore && beforePage >= 0) {
+      const resolvableBefore = beforeStrips
+        .map((strip) => ({ strip, page: strip.top === undefined ? -1 : find(strip) }))
+        .filter((item) => item.page >= 0);
+      const chosenBefore =
+        (visibleX && resolvableBefore.length > 1
+          ? resolvableBefore.find(({ strip, page }) => {
+              const split = splitOf(page),
+                left = strip.left ?? 0,
+                right = left + strip.width,
+                col = fitsColumn(change, page) ? stripColumn(left, right, split) : -1;
+              return isColumnHostable(col, page) && stripReadableInCrop(strip, visibleX[0], visibleX[1]);
+            })
+          : undefined) ?? resolvableBefore[0];
+      if (chosenBefore) {
+        const { strip: firstBefore, page: beforePage } = chosenBefore;
         const split = splitOf(beforePage),
           left = firstBefore.left ?? 0,
           right = left + firstBefore.width,
@@ -570,6 +582,30 @@ export function paperPlan({
           colFootprints = nextCol;
           if (b > a) nextSpans.push([a, b]);
         }
+        // Promote any column footprint that strictly straddles or shares the y
+        // of a zero-height full-width anchor (e.g. a wide deletion) so the
+        // anchor splits cleanly between column tracks without collapsing the page.
+        const pointYs = [
+          ...new Set(
+            fullFootprints.filter((f) => f.top === f.bottom).map((f) => f.top),
+          ),
+        ];
+        if (pointYs.length) {
+          const nextCol: Footprint[] = [];
+          for (const fp of colFootprints) {
+            const hitsPoint = pointYs.some((y) =>
+              fp.bottom > fp.top ? fp.top < y && fp.bottom > y : fp.top === y,
+            );
+            if (hitsPoint) {
+              fullFootprints.push({ ...fp, column: -1 });
+              if (fp.bottom > fp.top) nextSpans.push([fp.top, fp.bottom]);
+              changed = true;
+            } else {
+              nextCol.push(fp);
+            }
+          }
+          colFootprints = nextCol;
+        }
         fullSpans = mergeSpans(nextSpans);
       }
       if (!colFootprints.length) {
@@ -600,61 +636,67 @@ export function paperPlan({
         tail[1] = height;
       }
       // Partition [0, height] into alternating full-width and two-column zones,
-      // keeping zones without column changes as full-width bands.
+      // splitting around zero-height full-width anchors (such as wide deletions)
+      // so surrounding column tracks remain intact.
       const zones: { kind: "full" | "columns"; top: number; bottom: number }[] =
         [];
       const pushZone = (
         kind: "full" | "columns",
         top: number,
         bottom: number,
+        allowZeroFull = false,
       ) => {
-        if (bottom <= top) return;
+        if (bottom < top || (bottom === top && !(allowZeroFull && kind === "full"))) return;
         const prev = zones.at(-1);
         if (prev && prev.kind === "full" && kind === "full") {
-          prev.bottom = bottom;
+          prev.bottom = Math.max(prev.bottom, bottom);
         } else {
           zones.push({ kind, top, bottom });
         }
       };
+      const zeroFullYs = [
+        ...new Set(
+          fullFootprints.filter((f) => f.top === f.bottom).map((f) => f.top),
+        ),
+      ].sort((a, b) => a - b);
+      const pushGap = (start: number, end: number, isTail: boolean) => {
+        const splits = zeroFullYs.filter(
+          (y) => y >= start && (isTail ? y <= end : y < end),
+        );
+        let g = start;
+        for (const y of splits) {
+          if (y > g) {
+            const hasCol = colFootprints.some((f) => matchesZone(f, g, y, false));
+            pushZone(hasCol ? "columns" : "full", g, y);
+          }
+          pushZone("full", y, y, true);
+          g = y;
+        }
+        if (g < end) {
+          const hasCol = colFootprints.some((f) => matchesZone(f, g, end, isTail));
+          pushZone(hasCol ? "columns" : "full", g, end);
+        }
+      };
       let cursor = 0;
       for (const [a, b] of fullSpans) {
-        if (a > cursor) {
-          const hasCol = colFootprints.some((f) => matchesZone(f, cursor, a, false));
-          pushZone(hasCol ? "columns" : "full", cursor, a);
-        }
+        if (a > cursor) pushGap(cursor, a, false);
         pushZone("full", a, b);
         cursor = b;
       }
-      if (cursor < height) {
-        const hasCol = colFootprints.some((f) => matchesZone(f, cursor, height, true));
-        pushZone(hasCol ? "columns" : "full", cursor, height);
-      }
-      // Ensure any zero-height fullFootprint (e.g. a full-width deletion anchor
-      // that fell inside a columns zone) stays placed inside a full zone.
-      if (
-        fullFootprints.some(
-          (f) =>
-            f.top === f.bottom &&
-            !zones.some(
-              (z, zi) => z.kind === "full" && matchesZone(f, z.top, z.bottom, zi === zones.length - 1),
-            ),
-        )
-      ) {
-        return [
-          {
-            kind: "full",
-            top: 0,
-            bottom: height,
-            cuts: buildCuts(page, 0, height, 0, width, [...fullFootprints, ...colFootprints]),
-          },
-        ];
-      }
+      if (cursor < height) pushGap(cursor, height, true);
+      const claimedFull = new Set<Footprint>();
       return zones.map((zone, zoneIndex): PageBand => {
         const isLastZone = zoneIndex === zones.length - 1;
         if (zone.kind === "full") {
-          const inside = fullFootprints.filter((f) =>
-            matchesZone(f, zone.top, zone.bottom, isLastZone),
-          );
+          const inside = fullFootprints.filter((f) => {
+            if (claimedFull.has(f)) return false;
+            const hit =
+              zone.top === zone.bottom
+                ? f.top === zone.top && f.bottom === zone.top
+                : matchesZone(f, zone.top, zone.bottom, isLastZone);
+            if (hit) claimedFull.add(f);
+            return hit;
+          });
           return {
             kind: "full",
             top: zone.top,

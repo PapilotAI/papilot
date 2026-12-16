@@ -610,14 +610,20 @@ test("cropping guards hidden decisions, rehomes cross-column changes, preserves 
       .last()
       .evaluate((el) => el.getBoundingClientRect().width);
     expect(nearHalfWidth).toBeGreaterThan(200);
-    // Reconciled current change must be revealed inside the viewport before
-    // any keyboard decision is accepted.
+    // Reconciled current change must be revealed inside the viewport on BOTH
+    // axes before any keyboard decision is accepted.
     await expect
       .poll(() =>
         page.evaluate(() => {
           const root = document.getElementById("paper")!.getBoundingClientRect();
           const card = document.querySelector<HTMLElement>('.paper .change[data-stop="2"]')?.getBoundingClientRect();
-          return Boolean(card && card.bottom > root.top && card.top < root.bottom);
+          return Boolean(
+            card &&
+              card.bottom > root.top &&
+              card.top < root.bottom &&
+              card.right > root.left &&
+              card.left < root.right,
+          );
         }),
       )
       .toBe(true);
@@ -751,6 +757,92 @@ test("cropping guards hidden decisions, rehomes cross-column changes, preserves 
     }, captured!);
     expect(Math.abs(jumpCheck.actual - jumpCheck.rightExpected)).toBeLessThan(4);
     expect(Math.abs(jumpCheck.leftExpected - jumpCheck.rightExpected)).toBeGreaterThan(15);
+
+    // R6-1 & R6-2: With all right-column changes accepted under [0.5, 0, 1, 1]
+    // (current === -1), scroll away to the bottom and clear the crop -> pending
+    // stop 0 must be revealed on both axes. Also verify horizontal reveal when
+    // zoomed to 300% in a 480px viewport.
+    await page.evaluate(() => {
+      window.dispatchEvent(
+        new CustomEvent("papilot:review:pdf-reader-command", {
+          detail: { type: "crop", crop: [0.5, 0, 1, 1] },
+        }),
+      );
+    });
+    await expect(page.locator('.paper .change.current')).toHaveCount(0);
+    await page.locator("#paper").evaluate((el) => {
+      el.scrollTop = el.scrollHeight;
+    });
+    await page.evaluate(() => {
+      window.dispatchEvent(
+        new CustomEvent("papilot:review:pdf-reader-command", {
+          detail: { type: "crop", crop: [0, 0, 1, 1] },
+        }),
+      );
+    });
+    await expect(page.locator('.paper .change[data-stop="0"]')).toHaveClass(/current/);
+    await expect
+      .poll(() =>
+        page.evaluate(() => {
+          const root = document.getElementById("paper")!.getBoundingClientRect();
+          const card = document.querySelector<HTMLElement>('.paper .change[data-stop="0"]')?.getBoundingClientRect();
+          return Boolean(
+            card &&
+              card.bottom > root.top &&
+              card.top < root.bottom &&
+              card.right > root.left &&
+              card.left < root.right,
+          );
+        }),
+      )
+      .toBe(true);
+
+    // Zoom to 300% at 480px width and verify horizontal reveal brings the
+    // selected card inside the horizontal viewport.
+    await page.setViewportSize({ width: 480, height: 600 });
+    await page.evaluate(() => {
+      window.dispatchEvent(
+        new CustomEvent("papilot:review:pdf-reader-command", {
+          detail: { type: "zoom", value: "3" },
+        }),
+      );
+    });
+    await page.locator("#paper").evaluate((el) => {
+      el.scrollLeft = el.scrollWidth;
+    });
+    await page.evaluate(() => {
+      window.dispatchEvent(
+        new CustomEvent("papilot:review:pdf-reader-command", {
+          detail: { type: "crop", crop: [0.5, 0, 1, 1] },
+        }),
+      );
+    });
+    await expect(page.locator('.paper .change.current')).toHaveCount(0);
+    await page.locator("#paper").evaluate((el) => {
+      el.scrollLeft = el.scrollWidth;
+    });
+    await page.evaluate(() => {
+      window.dispatchEvent(
+        new CustomEvent("papilot:review:pdf-reader-command", {
+          detail: { type: "crop", crop: [0, 0, 1, 1] },
+        }),
+      );
+    });
+    await expect
+      .poll(() =>
+        page.evaluate(() => {
+          const root = document.getElementById("paper")!.getBoundingClientRect();
+          const card = document.querySelector<HTMLElement>('.paper .change[data-stop="0"]')?.getBoundingClientRect();
+          return Boolean(
+            card &&
+              card.bottom > root.top &&
+              card.top < root.bottom &&
+              card.right > root.left &&
+              card.left < root.right,
+          );
+        }),
+      )
+      .toBe(true);
   } finally {
     fs.rmSync(folder, { recursive: true, force: true });
   }

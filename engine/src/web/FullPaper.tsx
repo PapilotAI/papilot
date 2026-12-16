@@ -305,6 +305,15 @@ export function FullPaper({
       ) {
         return [visLeft, visRight];
       }
+      const before = !change.block.identical && !change.block.reflow ? change.block.before : [];
+      if (
+        !after.length &&
+        before.length > 1 &&
+        !stripReadableInCrop(before[0], visLeft, visRight) &&
+        before.slice(1).some((s) => stripReadableInCrop(s, visLeft, visRight))
+      ) {
+        return [visLeft, visRight];
+      }
     }
     return undefined;
   }, [loaded, cropped, visLeft, visRight, pageColumns, inferredColumns, changes]);

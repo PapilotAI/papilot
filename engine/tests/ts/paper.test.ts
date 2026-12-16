@@ -145,13 +145,26 @@ it("keeps every change and preserves opposite-column context after cascading bar
       ).toHaveLength(1);
 });
 
-it("promotes a column host to full width when a wide deletion attaches to it", () => {
-  const result = plan([
-    change(0, [strip([30, 200, 280, 220])]),
-    change(1, [], [strip([0, 230, 600, 320])]),
+it("places wide deletions at full width without collapsing surrounding column tracks, and promotes hosts for unpositioned wide deletions", () => {
+  // Positioned wide deletion at y=740 keeps left (y=650) and right (y=80)
+  // edits in their column tracks and preserves reading order [0, 1, 2].
+  const positioned = plan([
+    change(0, [strip([30, 650, 280, 680])]),
+    change(1, [strip([320, 80, 560, 110])]),
+    change(2, [], [strip([0, 740, 600, 780])]),
   ]);
-  expect(result.pages[0].every((b) => b.kind === "full")).toBe(true);
-  expect(allCuts(result.pages[0]).flatMap((c) => c.shown.map((s) => s.index))).toEqual([0, 1]);
+  expect(positioned.pages[0].map((b) => [b.kind, b.top, b.bottom])).toEqual([
+    ["columns", 0, 740],
+    ["full", 740, 800],
+  ]);
+  expect(allCuts(positioned.pages[0]).flatMap((c) => c.shown.map((s) => s.index))).toEqual([0, 1, 2]);
+  // Unpositioned wide deletion attached to a column change still promotes its host.
+  const unpositioned = plan([
+    change(0, [strip([30, 200, 280, 220])]),
+    change(1, [], [{ ...strip([0, 230, 600, 320]), top: undefined }]),
+  ]);
+  expect(unpositioned.pages[0].every((b) => b.kind === "full")).toBe(true);
+  expect(allCuts(unpositioned.pages[0]).flatMap((c) => c.shown.map((s) => s.index))).toEqual([0, 1]);
 });
 
 it("resolves duplicate page labels to distinct physical pages without colliding", () => {
@@ -334,6 +347,26 @@ it("keeps right-column deletions and stripless changes visible when a preceding 
   if (sBand.kind === "columns") {
     expect(sBand.columns[0].cuts.flatMap((c) => c.shown.map((s) => s.index))).toEqual([0]);
     expect(sBand.columns[1].cuts.flatMap((c) => c.shown.map((s) => s.index))).toEqual([1]);
+  }
+  // Cross-column deletion (left + right Before strips) anchors onto its
+  // readable right-column strip when the left column is cropped away.
+  const crossDeletion = plan(
+    [
+      change(0, [], [
+        strip([35, 600, 290, 640]),
+        strip([310, 80, 560, 120]),
+      ]),
+    ],
+    1,
+    null,
+    undefined,
+    [300, 600],
+  );
+  const cdBand = crossDeletion.pages[0][0];
+  expect(cdBand.kind).toBe("columns");
+  if (cdBand.kind === "columns") {
+    expect(cdBand.columns[0].cuts.flatMap((c) => c.shown)).toEqual([]);
+    expect(cdBand.columns[1].cuts.flatMap((c) => c.shown.map((s) => s.index))).toEqual([0]);
   }
 });
 

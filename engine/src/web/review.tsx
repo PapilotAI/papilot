@@ -563,24 +563,36 @@ export function ReviewApp({
           : [],
       )
     : [];
+  const prevHiddenStops = useRef(hiddenStopSet);
   useEffect(() => {
+    const prevHidden = prevHiddenStops.current;
+    prevHiddenStops.current = hiddenStopSet;
     if (composer) return;
-    if (hiddenStopSet.has(current)) {
+    const cropChanged =
+      prevHidden.size !== hiddenStopSet.size ||
+      [...hiddenStopSet].some((index) => !prevHidden.has(index));
+    const revealStop = (next: number) => {
+      if (next < 0) return;
+      scrollUntil.current = Date.now() + 800;
+      const scrollToNext = () => {
+        const article = paper.current?.querySelector<HTMLElement>(`[data-stop="${next}"]`);
+        if (article && !article.closest("[hidden]")) reveal(article, "instant");
+      };
+      scrollToNext();
+      requestAnimationFrame(scrollToNext);
+    };
+    if (hiddenStopSet.has(current) || (cropChanged && current < 0 && navigation.length > 0)) {
       const next = navigation[0] ?? -1;
       setCurrent(next);
-      if (next >= 0) {
-        scrollUntil.current = Date.now() + 800;
-        const scrollToNext = () => {
-          const article = paper.current?.querySelector<HTMLElement>(`[data-stop="${next}"]`);
-          if (article && !article.closest("[hidden]")) reveal(article, "instant");
-        };
-        scrollToNext();
-        requestAnimationFrame(scrollToNext);
-      }
+      revealStop(next);
       return;
     }
     if (browsing) return;
-    if (!navigation.includes(current)) setCurrent(navigation[0] ?? -1);
+    if (!navigation.includes(current)) {
+      const next = navigation[0] ?? -1;
+      setCurrent(next);
+      if (cropChanged && next >= 0) revealStop(next);
+    }
   }, [decisions, history, composer, detail, noteFocus, hiddenStopSet]);
   useEffect(() => {
     if (changes && current < 0 && stops.length) {
@@ -698,7 +710,15 @@ export function ReviewApp({
     const index = Number(article.dataset.stop), back = returning.current;
     let offset = 0;
     if (back && back.index === index && back.paper === paperView) { offset = back.offset; returning.current = null; }
-    root.scrollTo({ top: root.scrollTop - past(article) + offset, behavior });
+    const rootBox = root.getBoundingClientRect(),
+      artBox = article.getBoundingClientRect(),
+      minVisibleX = Math.min(48, rootBox.width * 0.25);
+    let left = root.scrollLeft;
+    if (artBox.right <= rootBox.left + minVisibleX || artBox.left >= rootBox.right - minVisibleX || artBox.left < rootBox.left) {
+      const paddingLeft = parseFloat(getComputedStyle(root).paddingLeft) || 0;
+      left = Math.max(0, root.scrollLeft + artBox.left - rootBox.left - paddingLeft);
+    }
+    root.scrollTo({ top: root.scrollTop - past(article) + offset, left, behavior });
   }
   // The place within the current change is kept as the author reads on.
   function remember(index: number) {
