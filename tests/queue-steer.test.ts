@@ -1180,15 +1180,20 @@ test('manual claim prevents delete/reappear, failed reconciliation preserves que
     assert.match(starts[1]!.params.input[0].text, /Comment 11/);
 
     // Complete turn-2 -> fbOnly has zero remaining feedback, so it retires cleanly without starting turn-3!
+    const revBeforeRetire = f3.store.itemsSince(f3.task.id).revision;
     await f3.completeTurn('turn-2', 'completed');
     await flushTurns();
     assert.equal(f3.codex.calls.filter(c => c.method === 'turn/start').length, 2, 'consumed feedback-only run must not start a redundant empty turn');
     assert.equal(f3.store.findRun(fbOnly.id), undefined);
+    assert.equal(f3.store.item(f3.task.id, fbOnly.id), undefined, 'retired feedback-only run must not leave a phantom timeline item');
+    assert.equal(f3.store.itemsSince(f3.task.id, revBeforeRetire).items.some(i => i.id === fbOnly.id), false);
+    const fbActivity = f3.store.activityEvent(`turn:${fbOnly.attemptId || fbOnly.id}`);
+    assert.ok(!fbActivity || fbActivity.undoneAt !== null, 'retired feedback-only run must not leave a running agent_turn activity');
   } finally {
     f3.close();
   }
 
-  // 4. Reconciling an uncertain still-running turn persists reconciledRun (turnId kept, feedbackBasePrompt cleared).
+  // 4. Reconciling an uncertain still-running turn persists reconciledRun AND flushes any pending steer.
   const f4 = createFixture({
     reviewHandler: async (_method, route) => {
       if (route.includes('/feedback')) return { cursor: 7, feedback: [{ id: 7, kind: 'comment', body: 'Note 7' }] };
@@ -1196,10 +1201,11 @@ test('manual claim prevents delete/reappear, failed reconciliation preserves que
     },
   });
   try {
+    const startGate = deferred<any>();
     f4.codex.customHandler = async (method) => {
-      if (method === 'turn/start') throw new Error('transport dropped');
+      if (method === 'turn/start') return startGate.promise;
       if (method === 'thread/read') {
-        const activeRun = f4.store.runs().find(r => r.taskId === f4.task.id);
+        const activeRun = f4.store.runs().find(r => r.taskId === f4.task.id && r.status === 'uncertain');
         return {
           thread: {
             id: 'thread-1',
@@ -1208,18 +1214,164 @@ test('manual claim prevents delete/reappear, failed reconciliation preserves que
           },
         };
       }
+      if (method === 'turn/interrupt') return { ok: true };
       return {};
     };
     const uncertainRun = await f4.workspace.enqueue(f4.task.id, 'Uncertain turn', 'req-uncertain', true);
+    await tick(); await tick();
+    // Submit a steer while turn/start is still pending, then drop transport so turn becomes uncertain.
+    await f4.workspace.enqueue(f4.task.id, 'Steer during uncertain start', 'req-uncertain-steer', false, { dispatch: 'steer' });
+    startGate.reject(new Error('transport dropped'));
     await flushTurns();
     assert.equal(f4.store.task(f4.task.id).status, 'uncertain');
+    assert.equal(f4.codex.calls.filter(c => c.method === 'turn/interrupt').length, 0);
+
     await f4.workspace.reconcile(f4.task.id);
+    await flushTurns();
     const saved = f4.store.findRun(uncertainRun.id);
     assert.equal(saved?.status, 'running');
     assert.equal(saved?.turnId, 'turn-recovered');
     assert.equal(saved?.feedbackBasePrompt, undefined);
     assert.equal(saved?.feedbackAfter, undefined);
+    const interrupts = f4.codex.calls.filter(c => c.method === 'turn/interrupt');
+    assert.equal(interrupts.length, 1, 'recovering an uncertain in-progress turn must flush pending steer');
+    assert.equal(interrupts[0]!.params.turnId, 'turn-recovered');
   } finally {
     f4.close();
+  }
+});
+
+test('restart recovers manual pre-delivery claim, queued-origin enqueue preserves failure hold, and review reconcile keeps failure/interrupt hold', async () => {
+  // 1. Restart during manual feedback reconciliation restores the claimed run to queued without losing payload or attachment.
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'papilot-manual-recover-'));
+  const dbFile = path.join(tmpDir, 'state.db');
+  const feedbackItems = [{ id: 5, kind: 'comment', body: 'Note 5' }];
+  let reconcileGate: ReturnType<typeof deferred<any>> | null = null;
+  let gateRunId: string | null = null;
+  let storeRef: Store | null = null;
+  const f1 = createFixture({
+    dbFile,
+    projectPath: tmpDir,
+    reviewHandler: async (_method, route) => {
+      if (route.includes('/feedback')) {
+        if (reconcileGate && gateRunId && storeRef?.findRun(gateRunId)?.status === 'running') {
+          const gate = reconcileGate;
+          reconcileGate = null;
+          return gate.promise;
+        }
+        const after = Number(new URL(route, 'http://unused').searchParams.get('after'));
+        const remaining = feedbackItems.filter(item => item.id > after);
+        return { cursor: remaining.at(-1)?.id ?? after, feedback: remaining };
+      }
+      if (route.includes('/jobs/')) return { status: 'done', outcome: 'unchanged' };
+      if (route.endsWith('/publish')) return { job: 'job-1' };
+      return reviewSummary;
+    },
+  });
+  storeRef = f1.store;
+  try {
+    f1.workspace.runtime.connected = true;
+    f1.store.updateTask(f1.task.id, { agent: 'chatgpt', status: 'idle' });
+    (f1.workspace as any).runtimes.chatgpt.connected = true;
+    (f1.workspace as any).runtimes.chatgpt.authenticated = true;
+    (f1.workspace as any).agents.chatgpt.ready = true;
+
+    await f1.workspace.enqueue(f1.task.id, 'Manual 1', 'req-mr1', false);
+    await flushTurns();
+    f1.workspace.submitManualReply(f1.task.id, 'Reply 1', 'rep-mr1');
+    await flushTurns();
+
+    const mA = await f1.workspace.enqueue(f1.task.id, 'Manual A', 'req-mrA', true);
+    feedbackItems.push({ id: 6, kind: 'comment', body: 'Note 6' });
+    const att = await f1.workspace.attachments.upload(f1.task.projectId, 'keep.txt', Buffer.from('preserve'));
+    const mB = await f1.workspace.enqueue(f1.task.id, 'Manual B', 'req-mrB', true, { attachments: [att.id] });
+    f1.workspace.deleteQueuedRun(f1.task.id, mA.id);
+
+    gateRunId = mB.id;
+    reconcileGate = deferred();
+    await f1.completeTurn('turn-1', 'completed');
+    await tick(); await tick();
+    assert.equal(f1.store.findRun(mB.id)?.manualPreparing, true);
+    f1.close();
+
+    const reopened = new Store(dbFile);
+    try {
+      reopened.recover();
+      const restored = reopened.findRun(mB.id);
+      assert.equal(restored?.status, 'queued');
+      assert.equal(restored?.manualPreparing, undefined);
+      assert.equal(restored?.queuedOnly, true);
+      assert.equal(restored?.displayText, 'Manual B');
+      assert.equal(restored?.attachments?.[0]?.id, att.id);
+      assert.equal(restored?.queueOrder, mB.queueOrder);
+    } finally {
+      reopened.close();
+    }
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+
+  // 2. Enqueue originating while task is queued (before A starts) preserves failure/interruption hold when A fails before B commits.
+  const bGate = deferred<{ cursor: number; feedback: unknown[] }>();
+  let gated = false;
+  const f2 = createFixture({
+    reviewHandler: async (_method, route) => {
+      if (route.includes('/feedback')) {
+        if (!gated) { gated = true; return bGate.promise; }
+        return { cursor: 0, feedback: [] };
+      }
+      return reviewSummary;
+    },
+  });
+  try {
+    f2.workspace.runtime.connected = true;
+    const runA = await f2.workspace.enqueue(f2.task.id, 'Turn A', 'req-qa', false);
+    // Before drain starts A (task is still queued, activeAttempt is null), submit B with delayed feedback.
+    assert.equal(f2.store.task(f2.task.id).status, 'queued');
+    const pendingB = f2.workspace.enqueue(f2.task.id, 'Turn B behind queued A', 'req-qb', true);
+    await flushTurns();
+    // A starts and fails before B's feedback resolves.
+    assert.equal(f2.store.task(f2.task.id).turnId, 'turn-1');
+    await f2.completeTurn('turn-1', 'failed', { message: 'A failed' });
+    await flushTurns();
+    bGate.resolve({ cursor: 0, feedback: [] });
+    await pendingB;
+    await flushTurns();
+
+    assert.equal(f2.store.task(f2.task.id).status, 'failed');
+    assert.equal(f2.store.task(f2.task.id).failedRunId, runA.id);
+    assert.equal(f2.workspace.snapshot().tasks.find(t => t.id === f2.task.id)?.canRetry, true);
+    assert.equal(f2.codex.calls.filter(c => c.method === 'turn/start').length, 1);
+  } finally {
+    f2.close();
+  }
+
+  // 3. Review reconciliation (Check status) preserves failed/interrupted hold even when queued follow-up B exists.
+  const f3 = createFixture();
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = (async () => new Response(JSON.stringify({ task: 'p-task', csrf: 'tok', closed: false, decisions: {}, state: 'reviewing', round: 1, counts: { pending: 0 } }), { status: 200, headers: { 'content-type': 'application/json' } })) as typeof fetch;
+  try {
+    f3.workspace.runtime.connected = true;
+    const runA = await f3.workspace.enqueue(f3.task.id, 'Active A', 'req-ra', false);
+    await flushTurns();
+    const runB = await f3.workspace.enqueue(f3.task.id, 'Queued B', 'req-rb', false);
+    f3.store.updateTask(f3.task.id, {
+      status: 'uncertain',
+      failedRunId: runA.id,
+      pendingReview: { route: '/tasks/p-task/decide', body: { id: 'act-1', action: 'accept', changes: ['c1'] }, previousStatus: 'failed', previousError: 'Turn A failed' },
+    });
+    f3.store.saveRun({ ...f3.store.findRun(runA.id)!, status: 'failed', finishedAt: Date.now() });
+    (f3.workspace as any).active.delete(f3.task.id);
+
+    await f3.workspace.reconcile(f3.task.id);
+    await flushTurns();
+    assert.equal(f3.store.task(f3.task.id).status, 'failed', 'Check status must keep failed hold instead of auto-draining queued B');
+    assert.equal(f3.store.task(f3.task.id).failedRunId, runA.id);
+    assert.equal(f3.workspace.snapshot().tasks.find(t => t.id === f3.task.id)?.canRetry, true);
+    assert.deepEqual(f3.workspace.snapshot().tasks.find(t => t.id === f3.task.id)?.queuedRuns?.map(r => r.id), [runB.id]);
+    assert.equal(f3.codex.calls.filter(c => c.method === 'turn/start').length, 1);
+  } finally {
+    globalThis.fetch = originalFetch;
+    f3.close();
   }
 });

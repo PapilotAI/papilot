@@ -188,9 +188,10 @@ export class Store extends EventEmitter {
   private readonly boot = randomUUID().slice(0, 8);
   private revision = 0;
   private itemRevisions = new Map<string, Map<string, number>>();
+  private itemResyncAt = new Map<string, number>();
   itemsSince(taskId: string, since?: string): { items: TimelineItem[]; revision: string; partial?: true } {
     const revision = `${this.boot}:${this.revision}`, match = /^([0-9a-f]{8}):(\d{1,15})$/.exec(since || ''), after = match ? Number(match[2]) : NaN;
-    if (!match || match[1] !== this.boot || after > this.revision) return { items: this.items(taskId), revision };
+    if (!match || match[1] !== this.boot || after > this.revision || after < (this.itemResyncAt.get(taskId) ?? 0)) return { items: this.items(taskId), revision };
     const changed = [...this.itemRevisions.get(taskId) || []].filter(([, at]) => at > after).map(([id]) => id);
     if (changed.length > 500) return { items: this.items(taskId), revision };
     const items = changed.length ? (this.db.prepare(`SELECT data FROM items WHERE task_id=? AND id IN (${changed.map(() => '?').join()}) ORDER BY created,rowid`).all(taskId, ...changed) as { data: string }[]).map(r => JSON.parse(r.data) as TimelineItem) : [];
@@ -202,6 +203,14 @@ export class Store extends EventEmitter {
     if (!revisions) this.itemRevisions.set(item.taskId, revisions = new Map());
     revisions.set(item.id, ++this.revision);
     this.emit('change');
+  }
+  deleteItem(taskId: string, id: string) {
+    const deleted = this.db.prepare('DELETE FROM items WHERE task_id=? AND id=?').run(taskId, id).changes > 0;
+    if (!deleted) return false;
+    this.itemRevisions.get(taskId)?.delete(id);
+    this.itemResyncAt.set(taskId, ++this.revision);
+    this.emit('change');
+    return true;
   }
   saveReviewInput(taskId: string, snapshot: ReviewSnapshot) { this.db.prepare('INSERT INTO ai_review_inputs VALUES(?,?) ON CONFLICT(task_id) DO UPDATE SET data=excluded.data').run(taskId, JSON.stringify(snapshot)); }
   reviewInput(taskId: string): ReviewSnapshot {
@@ -262,6 +271,7 @@ export class Store extends EventEmitter {
       this.db.prepare('DELETE FROM settings WHERE key=?').run(`manual-prompt:${id}`);
     });
     this.itemRevisions.delete(id);
+    this.itemResyncAt.delete(id);
     this.emit('change');
   }
   // A turn that ended without finishing its steps leaves none of them running.
@@ -279,6 +289,13 @@ export class Store extends EventEmitter {
         // A manual relay turn waiting for a pasted ChatGPT Pro reply has no
         // subprocess to lose across a restart; keep it waiting for the author.
         if (task?.status === 'waiting_input' && task.manualTurn?.status === 'awaiting_reply' && task.manualTurn.runId === r.id) continue;
+        // A manual turn claimed for pre-delivery reconciliation has not been delivered yet;
+        // restore it to the queue cleanly with its original payload and ordering.
+        if (r.manualPreparing) {
+          const { startedAt: _, manualPreparing: _mp, ...restored } = r;
+          this.saveRun({ ...restored, status: 'queued' });
+          continue;
+        }
         const finishedAt = Date.now();
         this.saveRun({ ...r, status: 'interrupted', finishedAt });
         this.settleSteps(r.taskId);
