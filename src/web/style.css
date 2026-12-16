@@ -85,7 +85,7 @@ button.icon-button.compile-button-pill>svg.compile-ring{width:14px;height:14px;t
 .main{height:100dvh;min-height:0;min-width:0;flex:1;display:flex;flex-direction:column;overflow:hidden;background:var(--bg)}
 
 /* Sidebar */
-.sidebar{width:240px;flex-shrink:0;background:var(--sidebar);border-right:1px solid var(--line);padding:0 10px 8px;display:flex;flex-direction:column;height:100dvh}
+.sidebar{width:240px;flex-shrink:0;background:var(--sidebar);border-right:1px solid var(--line);padding:0 10px 8px;display:flex;flex-direction:column;height:100dvh;overflow-y:auto;overflow-x:hidden}
 .sidebar-collapsed>.sidebar{display:none}
 .sidebar-header{display:flex;align-items:center;gap:2px;min-height:var(--toolbar-height);flex-shrink:0;padding:6px 10px 4px;margin:0 -10px}
 .sidebar-header>.menu-anchor:not(.repo-files-anchor){display:flex;flex:0 1 auto;min-width:0;max-width:100%}
@@ -140,6 +140,7 @@ button.icon-button.compile-button-pill>svg.compile-ring{width:14px;height:14px;t
 .paper-tools-menu{min-width:240px}
 .add-project{border:1px solid transparent;min-height:28px;margin-bottom:0;background:var(--sidebar-hover);color:var(--text)}
 .task-list{overflow:auto;flex:1;margin:0 -4px;padding:2px 4px}
+@media(max-height:500px){.task-list{min-block-size:96px}}
 .task-row{position:relative;display:flex;align-items:center;gap:2px;min-width:0;margin-bottom:1px;border-radius:6px;transition:background-color .12s,box-shadow .12s}
 .task-row:hover{--task-row-background:var(--sidebar-hover);background:var(--sidebar-hover)}
 .task-row.active{--task-row-background:var(--sidebar-active);background:var(--sidebar-active);box-shadow:var(--sidebar-active-shadow)}
@@ -265,8 +266,9 @@ button.icon-button.compile-button-pill>svg.compile-ring{width:14px;height:14px;t
   .host-account-popover::backdrop{background:var(--scrim)}
   .host-account-menu>button,.host-account-menu>a{min-height:44px;font-size:15px;padding:6px 12px;gap:12px;border-radius:10px}
 }
-.sidebar-status{grid-column:1/-1;display:flex;align-items:center;gap:12px;min-width:0;padding-right:6px}
+.sidebar-status{display:flex;align-items:center;gap:12px;flex-shrink:0;min-inline-size:0;padding-block:6px;padding-inline:8px}
 .sidebar-status:empty{display:none}
+.sidebar-status:not(:empty)+.sidebar-footer{margin-block-start:0}
 .host-status{display:flex;align-items:center;gap:6px;min-width:0;font-size:11px;color:var(--text-3)}
 .host-status.reconnecting{color:var(--amber-text)}
 .connection-dot{width:6px;height:6px;flex-shrink:0;border-radius:50%;background:currentColor}
@@ -1513,6 +1515,7 @@ progress.pdf-preparing::-moz-progress-bar{background:none}
   .manuscript-link.active,.git-link.active{background:var(--sidebar-active);color:var(--text);font-weight:500;box-shadow:var(--sidebar-active-shadow)}
   .manuscript-link.active>svg,.git-link.active>svg{color:var(--accent)}
   .sidebar-footer{padding:8px 0 0 4px}
+  .sidebar-status:not(:empty)+.sidebar-footer:not(:has(.host-account)){padding-block-start:0}
   .sidebar-footer .brand{min-height:44px}
   .sidebar-footer .update-badge{min-height:44px}
   .sidebar .icon-button{width:36px;height:36px;border-radius:9px}
