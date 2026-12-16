@@ -2436,20 +2436,88 @@ export async function buildApp(options: AppOptions) {
         throw Object.assign(new Error('Could not read annotations from this PDF.'), { statusCode: 400 });
       }
       const pages = await manuscripts.pageCount(current.id, key);
-      const liveActive = () => store.annotations(current.id).filter(note => note.deletedAt === undefined && !note.taskId && !isTaskReviewNote(note) && note.key === key);
-      const initialActive = liveActive();
       const sameKind = (a?: Annotation['kind'], b?: Annotation['kind']) => (a ?? '') === (b ?? '');
-      const findIdentityMatch = (list: Annotation[], item: ExtractedAnnotation): Annotation | undefined => {
+      interface ActiveIndex {
+        byId: Map<string, Annotation>;
+        byImportId: Map<string, Annotation[]>;
+        byReplyTo: Map<string, Annotation>;
+        unnamedByPage: Map<number, Annotation[]>;
+      }
+      const addToIndex = (index: ActiveIndex, note: Annotation) => {
+        index.byId.set(note.id, note);
+        if (note.pdfImport?.replyTo) {
+          if (note.kind !== 'delete') index.byReplyTo.set(note.pdfImport.replyTo, note);
+          return;
+        }
+        if (note.pdfImport?.id) {
+          const bucketKey = `${note.page}:${note.pdfImport.id}`;
+          const list = index.byImportId.get(bucketKey);
+          if (list) list.push(note);
+          else index.byImportId.set(bucketKey, [note]);
+          return;
+        }
+        const pageList = index.unnamedByPage.get(note.page);
+        if (pageList) pageList.push(note);
+        else index.unnamedByPage.set(note.page, [note]);
+      };
+      const buildIndex = (list: Annotation[]): ActiveIndex => {
+        const index: ActiveIndex = {
+          byId: new Map(),
+          byImportId: new Map(),
+          byReplyTo: new Map(),
+          unnamedByPage: new Map(),
+        };
+        for (const note of list) addToIndex(index, note);
+        return index;
+      };
+      const loadActiveIndex = () => buildIndex(
+        store.annotations(current.id).filter(note => note.deletedAt === undefined && !note.taskId && !isTaskReviewNote(note) && note.key === key),
+      );
+      const updateIndexedNote = (index: ActiveIndex, saved: Annotation) => {
+        index.byId.set(saved.id, saved);
+        if (saved.pdfImport?.replyTo) {
+          if (saved.kind !== 'delete') index.byReplyTo.set(saved.pdfImport.replyTo, saved);
+          return;
+        }
+        if (saved.pdfImport?.id) {
+          const list = index.byImportId.get(`${saved.page}:${saved.pdfImport.id}`);
+          if (list) {
+            const idx = list.findIndex(entry => entry.id === saved.id);
+            if (idx >= 0) list[idx] = saved;
+            else list.push(saved);
+          } else {
+            index.byImportId.set(`${saved.page}:${saved.pdfImport.id}`, [saved]);
+          }
+          return;
+        }
+        const pageList = index.unnamedByPage.get(saved.page);
+        if (pageList) {
+          const idx = pageList.findIndex(entry => entry.id === saved.id);
+          if (idx >= 0) pageList[idx] = saved;
+          else pageList.push(saved);
+        } else {
+          index.unnamedByPage.set(saved.page, [saved]);
+        }
+      };
+      const findIdentityMatch = (index: ActiveIndex, item: ExtractedAnnotation): Annotation | undefined => {
         if (item.sourceId) {
-          const direct = list.find(existing => !existing.pdfImport?.replyTo && existing.id === item.sourceId && sameKind(item.kind, existing.kind));
-          if (direct) return direct;
-          const foreignId = `papilot:${item.sourceId}`;
-          return list.find(existing => !existing.pdfImport?.replyTo && existing.page === item.page && existing.pdfImport?.id === foreignId && sameKind(item.kind, existing.kind));
+          // Match by exact Papilot note ID (including orphaned strikeout reply notes
+          // exported as standalone highlights), while enforcing compatible kind.
+          const direct = index.byId.get(item.sourceId);
+          if (direct && sameKind(item.kind, direct.kind)) return direct;
+          const foreign = index.byImportId.get(`${item.page}:papilot:${item.sourceId}`);
+          return foreign?.find(existing => sameKind(item.kind, existing.kind));
         }
         if (item.externalId) {
-          return list.find(existing => !existing.pdfImport?.replyTo && existing.page === item.page && existing.pdfImport?.id === item.externalId && sameKind(item.kind, existing.kind));
+          const list = index.byImportId.get(`${item.page}:${item.externalId}`);
+          return list?.find(existing => !existing.pdfImport?.replyTo && sameKind(item.kind, existing.kind));
         }
         return undefined;
+      };
+      const findFallbackMatch = (index: ActiveIndex, item: ExtractedAnnotation): Annotation | undefined => {
+        if (item.sourceId || item.externalId) return undefined;
+        const candidates = index.unnamedByPage.get(item.page);
+        return candidates?.find(existing => sameExternalFallback(item, existing));
       };
       const recheckEditable = (noteId: string): Annotation | null => {
         let live: Annotation;
@@ -2468,6 +2536,14 @@ export async function buildApp(options: AppOptions) {
           data: { source: 'author', ...(note.group ? { group: note.group } : {}), ...(note.kind ? { markKind: note.kind } : {}), projectName: current.name },
         });
       };
+
+      const initialIndex = loadActiveIndex();
+      let currentIndex: ActiveIndex = {
+        byId: new Map(initialIndex.byId),
+        byImportId: new Map([...initialIndex.byImportId].map(([k, v]) => [k, [...v]])),
+        byReplyTo: new Map(initialIndex.byReplyTo),
+        unnamedByPage: new Map([...initialIndex.unnamedByPage].map(([k, v]) => [k, [...v]])),
+      };
       const document = manuscripts.documentOf(current.id, key);
       const imported: Annotation[] = [];
       const updated: Annotation[] = [];
@@ -2482,19 +2558,19 @@ export async function buildApp(options: AppOptions) {
           if (item.strikeoutReplies) skippedOutOfRange++;
           continue;
         }
-        const activeNow = liveActive();
-        const initialMatch = findIdentityMatch(initialActive, item);
-        const identityMatch = findIdentityMatch(activeNow, item);
-        // If a note matched at import start was deleted/sent concurrently while
-        // locating an earlier item, never resurrect or re-import it.
+        const initialIdentity = findIdentityMatch(initialIndex, item);
+        const initialFallback = findFallbackMatch(initialIndex, item);
+        const initialMatch = initialIdentity ?? initialFallback;
+        // If a note matched at import start (named or unnamed) was deleted or
+        // started sending concurrently while locating an earlier item, never
+        // resurrect or recreate it under a new ID.
         if (initialMatch && !recheckEditable(initialMatch.id)) {
           skippedDuplicates++;
           if (item.strikeoutReplies) skippedDuplicates++;
           continue;
         }
-        const fallbackMatch = !item.sourceId && !item.externalId
-          ? activeNow.find(existing => sameExternalFallback(item, existing))
-          : undefined;
+        const identityMatch = findIdentityMatch(currentIndex, item);
+        const fallbackMatch = identityMatch ? undefined : findFallbackMatch(currentIndex, item);
 
         let parentNote: Annotation | null = null;
         if (identityMatch) {
@@ -2511,6 +2587,7 @@ export async function buildApp(options: AppOptions) {
             skippedDuplicates++;
           } else {
             const saved = store.saveAnnotation({ ...live, comment: item.comment });
+            updateIndexedNote(currentIndex, saved);
             parentNote = saved;
             updated.push(saved);
           }
@@ -2533,17 +2610,15 @@ export async function buildApp(options: AppOptions) {
           } catch {
             // Keep the imported annotation even if text/SyncTeX lookup fails on an edge-case page.
           }
-          // Re-check against live store after async locate().
+          // Refresh live index after async locate() so concurrent creates/deletes are observed.
           if (initialMatch && !recheckEditable(initialMatch.id)) {
             skippedDuplicates++;
             if (item.strikeoutReplies) skippedDuplicates++;
             continue;
           }
-          const freshAfterLocate = liveActive();
-          const lateIdentity = findIdentityMatch(freshAfterLocate, item);
-          const lateFallback = !item.sourceId && !item.externalId
-            ? freshAfterLocate.find(existing => sameExternalFallback(item, existing))
-            : undefined;
+          currentIndex = loadActiveIndex();
+          const lateIdentity = findIdentityMatch(currentIndex, item);
+          const lateFallback = lateIdentity ? undefined : findFallbackMatch(currentIndex, item);
           if (lateIdentity) {
             const live = recheckEditable(lateIdentity.id);
             if (!live) {
@@ -2558,6 +2633,7 @@ export async function buildApp(options: AppOptions) {
               skippedDuplicates++;
             } else {
               const saved = store.saveAnnotation({ ...live, comment: item.comment });
+              updateIndexedNote(currentIndex, saved);
               parentNote = saved;
               updated.push(saved);
             }
@@ -2591,6 +2667,7 @@ export async function buildApp(options: AppOptions) {
               createdAt: Date.now(),
             });
             recordCreated(note);
+            addToIndex(currentIndex, note);
             parentNote = note;
             imported.push(note);
           }
@@ -2600,16 +2677,12 @@ export async function buildApp(options: AppOptions) {
         // non-delete comment note linked structurally via `pdfImport.replyTo`.
         if (item.strikeoutReplies && parentNote) {
           const replyText = item.strikeoutReplies;
-          const initialReply = initialActive.find(
-            existing => existing.pdfImport?.replyTo === parentNote!.id && existing.kind !== 'delete',
-          );
+          const initialReply = initialIndex.byReplyTo.get(parentNote.id);
           if (initialReply && !recheckEditable(initialReply.id)) {
             skippedDuplicates++;
             continue;
           }
-          const existingReply = liveActive().find(
-            existing => existing.pdfImport?.replyTo === parentNote!.id && existing.kind !== 'delete',
-          );
+          const existingReply = currentIndex.byReplyTo.get(parentNote.id);
           if (existingReply) {
             const liveReply = recheckEditable(existingReply.id);
             if (!liveReply) {
@@ -2618,6 +2691,7 @@ export async function buildApp(options: AppOptions) {
               skippedDuplicates++;
             } else {
               const savedReply = store.saveAnnotation({ ...liveReply, comment: replyText });
+              updateIndexedNote(currentIndex, savedReply);
               updated.push(savedReply);
             }
           } else {
@@ -2637,6 +2711,7 @@ export async function buildApp(options: AppOptions) {
               createdAt: Date.now(),
             });
             recordCreated(replyNote);
+            addToIndex(currentIndex, replyNote);
             imported.push(replyNote);
           }
         }

@@ -528,6 +528,28 @@ test('strikeout replies without /NM stay linked across updates and never collide
     assert.equal(body2.imported.length, 0, 'no duplicate reply note created for no-/NM strikeout');
     assert.equal(body2.updated.length, 1);
     assert.equal(body2.updated[0].comment, 'Sue: First reply.\n\nDan: Second reply.');
+
+    // Orphaned strikeout reply round-trip: delete the parent strikeout, export the remaining
+    // reply note, and re-import — must stay idempotent without duplicating the reply note.
+    const noNmParent = body1.imported.find(n => n.kind === 'delete' && !n.pdfImport?.id)!;
+    assert.ok(noNmParent);
+    const delParentRes = await f.local.inject({
+      method: 'POST',
+      url: `/api/projects/paper/annotations/${noNmParent.id}/delete`,
+      headers: f.as,
+    });
+    assert.equal(delParentRes.statusCode, 200);
+    const orphanExportRes = await f.local.inject({
+      method: 'GET',
+      url: '/api/projects/paper/manuscript/annotated.pdf?key=current',
+      headers: LOCAL,
+    });
+    assert.equal(orphanExportRes.statusCode, 200);
+    const orphanReimport = await upload(orphanExportRes.rawPayload);
+    assert.equal(orphanReimport.statusCode, 200);
+    const orphanBody = orphanReimport.json() as PdfAnnotationImportResult;
+    assert.equal(orphanBody.imported.length, 0, 'orphaned strikeout reply does not duplicate on round-trip');
+    assert.equal(orphanBody.updated.length, 0);
   } finally {
     await f.close();
   }
@@ -567,9 +589,26 @@ test('concurrent deletion or active sending prevents import from resurrecting or
       source: null,
       createdAt: 2,
     });
+    // Also save an UNNAMED external strikeout (no pdfImport.id) to verify concurrent deletion
+    // does not resurrect unnamed fallback-matched annotations under a new ID.
+    const unnamedDoomed = f.store.saveAnnotation({
+      id: 'unnamed-doomed-strike',
+      projectId: 'paper',
+      key: 'current',
+      page: 0,
+      rect: [0.1, 0.48, 0.4, 0.5],
+      rects: [[0.1, 0.48, 0.4, 0.5]],
+      kind: 'delete',
+      pdfImport: { subtype: 'StrikeOut' },
+      comment: '',
+      quote: 'q',
+      source: null,
+      createdAt: 3,
+    });
 
     // Build a PDF with: (1) a brand-new external highlight (triggers async locate),
-    // (2) doomed-note with an updated comment, and (3) sending-note with an updated comment.
+    // (2) doomed-note with an updated comment, (3) sending-note with an updated comment,
+    // and (4) the unnamed strikeout matching `unnamedDoomed`.
     const doc = await PDFDocument.load(baseBytes);
     const ctx = doc.context;
     const page = doc.getPage(0);
@@ -588,20 +627,27 @@ test('concurrent deletion or active sending prevents import from resurrecting or
       Rect: [50, 660, 200, 700], QuadPoints: [50, 700, 200, 700, 50, 660, 200, 660],
       C: [1, 0.95, 0.2], Contents: PDFString.of('Updated while sending'),
     })));
+    page.node.addAnnot(ctx.register(ctx.obj({
+      Type: 'Annot', Subtype: 'StrikeOut',
+      Rect: [50, 500, 200, 520], QuadPoints: [50, 520, 200, 520, 50, 500, 200, 500],
+      C: [0.86, 0.15, 0.15], Contents: PDFString.of(''),
+    })));
 
-    // Simulate deleting `doomed-note` concurrently while item 1 awaits manuscripts.locate(),
-    // and mark `sending-note` as currently sending.
+    // Simulate deleting both `doomed-note` and `unnamed-doomed-strike` concurrently while item 1
+    // awaits manuscripts.locate(), and mark `sending-note` as currently sending.
     const origLocate = f.manuscripts.locate.bind(f.manuscripts);
     let deletedDuringLocate = false;
     f.manuscripts.locate = async (...args: Parameters<Manuscripts['locate']>) => {
       if (!deletedDuringLocate) {
         deletedDuringLocate = true;
-        const delRes = await f.local.inject({
-          method: 'POST',
-          url: `/api/projects/paper/annotations/${doomed.id}/delete`,
-          headers: f.as,
-        });
-        assert.equal(delRes.statusCode, 200);
+        for (const id of [doomed.id, unnamedDoomed.id]) {
+          const delRes = await f.local.inject({
+            method: 'POST',
+            url: `/api/projects/paper/annotations/${id}/delete`,
+            headers: f.as,
+          });
+          assert.equal(delRes.statusCode, 200);
+        }
       }
       return origLocate(...args);
     };
@@ -617,10 +663,71 @@ test('concurrent deletion or active sending prevents import from resurrecting or
     });
     assert.equal(res.statusCode, 200);
     const body = res.json() as PdfAnnotationImportResult;
-    assert.equal(body.imported.length, 1, 'only the brand-new note was imported');
+    assert.equal(body.imported.length, 1, 'only the brand-new note was imported (deleted unnamed strikeout not recreated)');
     assert.equal(body.updated.length, 0, 'neither deleted nor sending note was mutated');
-    assert.ok(f.store.annotation('paper', doomed.id).deletedAt !== undefined, 'deleted note stayed deleted');
+    assert.ok(f.store.annotation('paper', doomed.id).deletedAt !== undefined, 'deleted named note stayed deleted');
+    assert.ok(f.store.annotation('paper', unnamedDoomed.id).deletedAt !== undefined, 'deleted unnamed note stayed deleted');
     assert.equal(f.store.annotation('paper', sending.id).comment, 'Sending text', 'sending note was not overwritten');
+  } finally {
+    await f.close();
+  }
+});
+
+test('unchanged large re-import uses indexed O(N) lookups instead of quadratic full-store reads', async () => {
+  const f = await fixture();
+  try {
+    const onePage = await PDFDocument.create();
+    onePage.addPage([500, 1000]);
+    const pdfPath = path.join(f.dist, 'bulk.pdf');
+    const baseBytes = await onePage.save();
+    fs.writeFileSync(pdfPath, baseBytes);
+    f.manuscripts.pdf = () => pdfPath;
+
+    const count = 200;
+    const notes = Array.from({ length: count }, (_, i) => {
+      const y = 0.05 + (i % 80) * 0.01;
+      const saved = f.store.saveAnnotation({
+        id: `bulk-${i}`,
+        projectId: 'paper',
+        key: 'current',
+        page: 0,
+        rect: [0.1, y, 0.4, y + 0.008],
+        rects: [[0.1, y, 0.4, y + 0.008]],
+        comment: `Bulk note ${i}`,
+        quote: 'q',
+        source: null,
+        createdAt: i + 1,
+      });
+      return {
+        id: saved.id,
+        page: 0,
+        rect: saved.rect,
+        rects: saved.rects,
+        comment: saved.comment,
+      };
+    });
+    const exported = await annotatePdf(baseBytes, notes);
+
+    let fullReads = 0;
+    const origAnnotations = f.store.annotations.bind(f.store);
+    f.store.annotations = (...args: Parameters<Store['annotations']>) => {
+      fullReads++;
+      return origAnnotations(...args);
+    };
+
+    const form = multipartPdf(exported);
+    const res = await f.local.inject({
+      method: 'POST',
+      url: '/api/projects/paper/manuscript/annotations/import?key=current',
+      headers: { ...f.as, 'content-type': form.contentType },
+      payload: form.payload,
+    });
+    assert.equal(res.statusCode, 200);
+    const body = res.json() as PdfAnnotationImportResult;
+    assert.equal(body.imported.length, 0);
+    assert.equal(body.updated.length, 0);
+    assert.equal(body.skippedDuplicates, count);
+    assert.equal(fullReads, 1, `expected 1 full store.annotations() read for ${count} unchanged notes, got ${fullReads}`);
   } finally {
     await f.close();
   }
