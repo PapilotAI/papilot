@@ -23,6 +23,7 @@ declare global {
       onOpenTask?(listener: (taskId: string) => void): () => void;
       setZoom?(factor: number): void;
       onZoom?(listener: (direction: 'in' | 'out' | 'reset') => void): () => void;
+      onNavigate?(listener: (direction: 'back' | 'forward') => void): () => void;
     };
   }
 }

@@ -131,6 +131,13 @@ function showWindow() {
     if (new URL(url).origin !== origin) { event.preventDefault(); external(url); }
   });
   window.webContents.on('will-attach-webview', event => event.preventDefault());
+  // Forward hardware/mouse browser-back & browser-forward commands to the
+  // renderer's PDF jump history instead of navigating the desktop shell.
+  window.on('app-command', (event, command) => {
+    if (command !== 'browser-backward' && command !== 'browser-forward') return;
+    event.preventDefault();
+    window?.webContents.send('papilot:navigate', command === 'browser-backward' ? 'back' : 'forward');
+  });
   // macOS keeps tasks running after Close. Keep their notification observer too.
   window.on('close', event => {
     if (process.platform === 'darwin' && !quitting) { event.preventDefault(); window?.hide(); }

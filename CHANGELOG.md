@@ -4,6 +4,10 @@ Notable changes to Papilot, newest first. The format follows [Keep a Changelog](
 
 ## [Unreleased]
 
+### Added
+
+- Navigate back and forward across PDF jumps (internal links, Contents outline, page entry, Find matches, anchors, notes, and source-to-PDF jumps) with toolbar buttons, `⌘[` / `⌘]` (macOS), `Alt+←` / `Alt+→`, and mouse Back/Forward side buttons across all PDF viewers.
+
 ### Changed
 
 - Redesigned the composer model picker with a left provider rail, synced favorite models (`Cmd/Ctrl+1–9` shortcuts), ranked cross-agent fuzzy search, a dedicated Thinking Level column, and a bottom Speed + Permissions footer.
