@@ -114,7 +114,10 @@ test('standard PDF export keeps exact page dimensions, text, links and bookmarks
   const hPopup = hDict.lookup(PDFName.of('Popup'), PDFDict);
   assert.equal(hPopup.get(PDFName.of('Subtype')), PDFName.of('Popup'));
   assert.equal(hPopup.get(PDFName.of('Open')), PDFBool.False);
+  assert.equal(hPopup.lookup(PDFName.of('F'), PDFNumber).asNumber(), 4, 'Popup Print flag set');
   assert.ok(hPopup.get(PDFName.of('Parent')), 'Popup references Parent');
+  assert.ok(hDict.lookup(PDFName.of('CA'), PDFNumber).asNumber() < 0.6, 'Highlight sets translucent /CA opacity');
+  assert.equal(hDict.get(PDFName.of('AP')), undefined, 'Highlight omits custom /AP so viewers render native highlight + note badge');
 
   const sDict = byNm('n-strike');
   assert.ok(sDict, 'StrikeOut annotation written');
@@ -122,8 +125,8 @@ test('standard PDF export keeps exact page dimensions, text, links and bookmarks
   assert.equal(sDict.lookup(PDFName.of('QuadPoints'), PDFArray).size(), 8);
   const sColor = sDict.lookup(PDFName.of('C'), PDFArray);
   assert.ok(sColor.lookup(0, PDFNumber).asNumber() > 0.8 && sColor.lookup(1, PDFNumber).asNumber() < 0.2, 'StrikeOut is red');
-  const sAp = sDict.lookup(PDFName.of('AP'), PDFDict);
-  assert.ok(sAp.lookup(PDFName.of('N')) instanceof PDFStream, 'StrikeOut writes an /AP /N Form XObject appearance stream');
+  assert.equal(sDict.get(PDFName.of('AP')), undefined, '0-deg StrikeOut omits custom /AP so macOS Preview shows its note badge');
+  assert.ok(sDict.lookup(PDFName.of('Popup'), PDFDict), 'Commented StrikeOut attaches a Popup');
 
   // Inspect page 0 annotations (/Square and /Text).
   const p0Annots = pageAnnots(afterPdf, 0);
@@ -207,6 +210,7 @@ test('export and import round-trip accurately across all rotations (0/90/180/270
   const notes: ExportNote[] = [
     ...rotations.flatMap((angle, page): ExportNote[] => [
       { id: `h-${angle}`, page, rect: highlightRect, rects: [highlightRect], comment: `Highlight ${angle}°` },
+      { id: `so-${angle}`, page, rect: [0.2, 0.45, 0.5, 0.5], rects: [[0.2, 0.45, 0.5, 0.5]], kind: 'delete', strike: true, comment: angle === 0 ? '' : `Strike ${angle}°` },
       { id: `sq-${angle}`, page, rect: squareRect, comment: `Square ${angle}°`, group: 'orange' },
       { id: `pt-${angle}`, page, rect: pointRect, kind: 'point', comment: `Point ${angle}°` },
     ]),
@@ -217,12 +221,22 @@ test('export and import round-trip accurately across all rotations (0/90/180/270
   const exported = await annotatePdf(raw, notes);
   const afterPdf = await PDFDocument.load(exported);
 
-  // Page boxes and rotations must be completely unchanged.
+  // Page boxes and rotations must be completely unchanged; rotated StrikeOuts emit /AP /N
+  // while commentless StrikeOuts omit empty Popups.
   for (const [index, angle] of rotations.entries()) {
     const p = afterPdf.getPage(index);
     assert.deepEqual(p.getMediaBox(), { x: 0, y: 0, width: 612, height: 792 });
     assert.deepEqual(p.getCropBox(), { x: 30, y: 40, width: 520, height: 680 });
     assert.equal(p.getRotation().angle, angle);
+    const so = pageAnnots(afterPdf, index).find(d => decodePdfText(d.get(PDFName.of('NM')), afterPdf.context) === `papilot:so-${angle}`);
+    assert.ok(so, `StrikeOut ${angle}° written`);
+    if (angle === 0) {
+      assert.equal(so.get(PDFName.of('AP')), undefined, '0° StrikeOut omits /AP');
+      assert.equal(so.get(PDFName.of('Popup')), undefined, 'commentless StrikeOut omits empty /Popup');
+    } else {
+      assert.ok(so.lookup(PDFName.of('AP'), PDFDict).lookup(PDFName.of('N')) instanceof PDFStream, `${angle}° StrikeOut writes /AP /N`);
+      assert.ok(so.lookup(PDFName.of('Popup'), PDFDict), `${angle}° commented StrikeOut attaches /Popup`);
+    }
   }
   assert.deepEqual(afterPdf.getPage(4).getMediaBox(), { x: 0, y: 0, width: 300, height: 300 });
   assert.deepEqual(afterPdf.getPage(4).getCropBox(), { x: 50, y: 50, width: 300, height: 300 });

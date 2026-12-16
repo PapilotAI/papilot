@@ -65,19 +65,35 @@ const round = (value: number, places = 4) => {
 const rgb = (hex: string): Rgb => [1, 3, 5].map(at => round(parseInt(hex.slice(at, at + 2), 16) / 255, 4)) as Rgb;
 
 const NOTE_BLUE = rgb('#2563eb');
+const HIGHLIGHT_YELLOW = rgb('#fde047');
+const STICKY_YELLOW = rgb('#facc15');
 const REVIEW_AMBER = rgb('#d97706');
 const DELETE_RED = rgb('#dc2626');
 
 const PAPILOT_NM_PREFIX = 'papilot:';
 const PRINT_FLAG = 4; // ISO 32000-1 Table 165, bit 3 (Print)
+const HIGHLIGHT_ALPHA = 0.45;
 const POINT_ICON_SIZE = 22; // Standard ~20-24pt sticky note box
 const POINT_HALF_X = 0.006;
 const POINT_HALF_Y = 0.004;
 
-function noteColor(note: ExportNote): Rgb {
-  if (note.strike || note.kind === 'delete') return DELETE_RED;
-  if (note.group) return rgb(GROUP_COLORS[canonicalGroup(note.group)]);
-  if (note.review) return REVIEW_AMBER;
+function blendTowardWhite(color: Rgb, amount: number): Rgb {
+  return [
+    round(color[0] + (1 - color[0]) * amount, 4),
+    round(color[1] + (1 - color[1]) * amount, 4),
+    round(color[2] + (1 - color[2]) * amount, 4),
+  ];
+}
+
+function noteColor(note: ExportNote, subtype?: 'Highlight' | 'StrikeOut' | 'Square' | 'Text'): Rgb {
+  if (note.strike || note.kind === 'delete' || subtype === 'StrikeOut') return DELETE_RED;
+  if (note.group) {
+    const base = rgb(GROUP_COLORS[canonicalGroup(note.group)]);
+    return subtype === 'Highlight' ? blendTowardWhite(base, 0.4) : base;
+  }
+  if (note.review) return subtype === 'Highlight' ? blendTowardWhite(REVIEW_AMBER, 0.45) : REVIEW_AMBER;
+  if (subtype === 'Highlight') return HIGHLIGHT_YELLOW;
+  if (subtype === 'Text') return STICKY_YELLOW;
   return NOTE_BLUE;
 }
 
@@ -117,7 +133,7 @@ function geometry(page: PDFPage) {
     : rotation === 270 ? [0, -1, -1, 0, x + width, y + height]
     : [1, 0, 0, -1, x, y + height];
   const fromPdf = invert(toPdf);
-  return rotation % 180 ? { w: height, h: width, toPdf, fromPdf } : { w: width, h: height, toPdf, fromPdf };
+  return rotation % 180 ? { w: height, h: width, rotation, toPdf, fromPdf } : { w: width, h: height, rotation, toPdf, fromPdf };
 }
 
 const clamp = (value: number, min: number, max: number) => Math.max(min, Math.min(max, value));
@@ -229,7 +245,7 @@ export async function annotatePdf(input: Uint8Array, notes: ExportNote[]): Promi
 
   for (const [pageIndex, pageNotes] of byPage) {
     const page = pdf.getPage(pageIndex);
-    const { w, h, toPdf } = geometry(page);
+    const { w, h, rotation, toPdf } = geometry(page);
     if (w <= 0 || h <= 0) continue;
 
     // Clone any existing /Annots array so shared indirect arrays between pages
@@ -258,13 +274,12 @@ export async function annotatePdf(input: Uint8Array, notes: ExportNote[]): Promi
       const isDelete = Boolean(note.strike || note.kind === 'delete');
       const isPoint = note.kind === 'point';
       const hasRects = Boolean(note.rects?.length);
-      const color = noteColor(note);
 
       let subtype: 'Highlight' | 'StrikeOut' | 'Square' | 'Text';
       let pdfRect: Rect;
       let quadPoints: number[] | undefined;
       let dispAnchor: Rect;
-      let strikeOutRects: Rect[] | undefined;
+      let markupRects: Rect[] | undefined;
 
       if (isDelete) {
         subtype = 'StrikeOut';
@@ -272,7 +287,7 @@ export async function annotatePdf(input: Uint8Array, notes: ExportNote[]): Promi
         const quads = rectsToQuadPoints(sourceRects, w, h, toPdf);
         quadPoints = quads.quadPoints;
         pdfRect = quads.rect;
-        strikeOutRects = sourceRects;
+        markupRects = sourceRects;
         const first = sanitizeRect(sourceRects[0]);
         dispAnchor = [first[0] * w, first[1] * h, first[2] * w, first[3] * h];
       } else if (hasRects) {
@@ -280,6 +295,7 @@ export async function annotatePdf(input: Uint8Array, notes: ExportNote[]): Promi
         const quads = rectsToQuadPoints(note.rects!, w, h, toPdf);
         quadPoints = quads.quadPoints;
         pdfRect = quads.rect;
+        markupRects = note.rects!;
         const first = sanitizeRect(note.rects![0]);
         dispAnchor = [first[0] * w, first[1] * h, first[2] * w, first[3] * h];
       } else if (isPoint) {
@@ -299,8 +315,10 @@ export async function annotatePdf(input: Uint8Array, notes: ExportNote[]): Promi
         pdfRect = bounds(toPdf, dispAnchor);
       }
 
+      const color = noteColor(note, subtype);
+      const hasComment = note.comment.trim().length > 0;
       const annotRef = ctx.nextRef();
-      const popupRef = ctx.nextRef();
+      const popupRef = hasComment ? ctx.nextRef() : null;
 
       const annotDict = ctx.obj({
         Type: 'Annot',
@@ -311,12 +329,19 @@ export async function annotatePdf(input: Uint8Array, notes: ExportNote[]): Promi
         F: PRINT_FLAG,
         M: modified,
         Contents: PDFHexString.fromText(note.comment),
-        Popup: popupRef,
+        ...(popupRef ? { Popup: popupRef } : {}),
       });
 
       if (quadPoints) annotDict.set(PDFName.of('QuadPoints'), ctx.obj(quadPoints));
-      if (subtype === 'StrikeOut' && strikeOutRects) {
-        const apRef = buildStrikeOutAppearance(strikeOutRects, w, h, toPdf, pdfRect, color, ctx);
+      if (subtype !== 'Square') annotDict.set(PDFName.of('Border'), ctx.obj([0, 0, 0]));
+      if (subtype === 'Highlight') {
+        annotDict.set(PDFName.of('CA'), PDFNumber.of(HIGHLIGHT_ALPHA));
+      }
+      if (subtype === 'StrikeOut' && markupRects && rotation !== 0) {
+        // PDF.js draws rotated StrikeOut lines vertically without an explicit /AP /N;
+        // on standard 0° pages, omitting /AP lets macOS Preview display its clickable
+        // note badge alongside the strikeout while PDF.js still draws horizontally.
+        const apRef = buildStrikeOutAppearance(markupRects, w, h, toPdf, pdfRect, color, ctx);
         if (apRef) annotDict.set(PDFName.of('AP'), ctx.obj({ N: apRef }));
       }
       if (subtype === 'Square') annotDict.set(PDFName.of('BS'), ctx.obj({ W: 1.5 }));
@@ -334,18 +359,25 @@ export async function annotatePdf(input: Uint8Array, notes: ExportNote[]): Promi
         exportedById.set(id, { ref: annotRef, pdfRect });
       }
 
-      const popupDict = ctx.obj({
-        Type: 'Annot',
-        Subtype: 'Popup',
-        Rect: popupRectFor(dispAnchor, w, h, toPdf),
-        Parent: annotRef,
-        Open: PDFBool.False,
-      });
-
       ctx.assign(annotRef, annotDict);
-      ctx.assign(popupRef, popupDict);
       page.node.addAnnot(annotRef);
-      page.node.addAnnot(popupRef);
+
+      if (popupRef) {
+        const popupDict = ctx.obj({
+          Type: 'Annot',
+          Subtype: 'Popup',
+          Rect: popupRectFor(dispAnchor, w, h, toPdf),
+          Parent: annotRef,
+          Open: PDFBool.False,
+          F: PRINT_FLAG,
+          M: modified,
+          C: color,
+          Border: [0, 0, 0],
+          DA: PDFString.of('/Helvetica 11 Tf 0 g'),
+        });
+        ctx.assign(popupRef, popupDict);
+        page.node.addAnnot(popupRef);
+      }
     }
 
     for (const replyNote of linkedReplies) {
