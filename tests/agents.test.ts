@@ -1300,6 +1300,9 @@ test('Claude offers auto mode while GLM omits auto, and Antigravity allows readi
     }) as any);
     cliAgent.ready = true;
     Object.assign(cliAgent, { cli: 'claude' });
+    // Print-mode Claude CLI cannot prompt interactively, so Supervised is omitted and rejected.
+    assert.equal(cliAgent.permissionOptions().some(o => o.value === 'supervised'), false);
+    await assert.rejects(cliAgent.taskPermissionConfig('supervised'), /does not support/);
     const seen = events(cliAgent);
     const { thread } = await cliAgent.request('thread/start', { cwd: dir, taskPermissions: 'auto' });
     await cliAgent.request('turn/start', { threadId: thread.id, input: [{ type: 'text', text: 'Hello' }] });
@@ -1309,6 +1312,36 @@ test('Claude offers auto mode while GLM omits auto, and Antigravity allows readi
     const settingsIdx = cliLaunches[0].indexOf('--settings');
     assert.deepEqual(JSON.parse(cliLaunches[0][settingsIdx + 1]).sandbox, { enabled: false });
     cliAgent.close();
+
+    // SDK Claude & GLM disable autoAllowBashIfSandboxed in Supervised mode so commands ask for approval.
+    const sdkOptions: any[] = [];
+    const makeSdk = (agent: ClaudeAgent) => {
+      Object.assign(agent, {
+        load: async () => (({ options }: any) => {
+          sdkOptions.push(options);
+          return (async function* () {
+            yield { type: 'system', subtype: 'init', session_id: 'sdk-s1' };
+            yield { type: 'result', subtype: 'success', is_error: false, session_id: 'sdk-s1' };
+          })();
+        }),
+        ready: true,
+      });
+    };
+    const sdkClaude = new ClaudeAgent(undefined, () => null, undefined, 'darwin');
+    const sdkGlm = new GlmAgent(undefined, { ZHIPU_API_KEY: 'test' }, 'darwin');
+    makeSdk(sdkClaude);
+    makeSdk(sdkGlm);
+    for (const agent of [sdkClaude, sdkGlm]) {
+      const seenSdk = events(agent);
+      const t = (await agent.request('thread/start', { cwd: dir, taskPermissions: 'supervised' })).thread;
+      await agent.request('turn/start', { threadId: t.id, input: [{ type: 'text', text: 'Run check' }] });
+      assert.equal((await completed(seenSdk)).status, 'completed');
+      const opts = sdkOptions.at(-1)!;
+      assert.equal(opts.permissionMode, 'default');
+      assert.equal(opts.sandbox.enabled, true);
+      assert.equal(opts.sandbox.autoAllowBashIfSandboxed, false);
+      agent.close();
+    }
 
     // Antigravity non-full mode grants read_file(...) for non-image attachmentPaths as well as images.
     const csv = path.join(dir, 'results.csv');

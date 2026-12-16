@@ -494,7 +494,7 @@ export function normalizeFavoriteModels(value: unknown): FavoriteModel[] {
     if (!entry || typeof entry !== 'object') continue;
     const item = entry as Record<string, unknown>;
     if (!isAgentId(item.agent)) continue;
-    if (typeof item.model !== 'string' || item.model.length > 300 || item.model.includes('\0')) continue;
+    if (typeof item.model !== 'string' || !item.model.trim() || item.model.length > 300 || item.model.includes('\0')) continue;
     const providerId = typeof item.providerId === 'string' && item.providerId.trim() && item.providerId.length <= 120 && !item.providerId.includes('\0')
       ? item.providerId.trim() : undefined;
     const key = `${providerId || item.agent}\0${item.model}`;

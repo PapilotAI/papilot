@@ -124,6 +124,16 @@ try {
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth), false);
     await page.locator('.settings-content').evaluate(element => { element.scrollTop = 0; });
     await page.screenshot({ path: `test-results/agent-choices-${width}-${dark ? 'dark' : 'light'}-${language}.png`, animations: 'disabled' });
+    if (!desktop && language === 'en') {
+      await card('deepseek').locator('.diagnostic-agent-button').click();
+      await models.locator('.runtime-model-chip').nth(0).locator('.runtime-model-star').click();
+      await models.locator('.runtime-model-chip').nth(1).locator('.runtime-model-star').click();
+      await expect(models.locator('.runtime-model-star.is-favorite')).toHaveCount(2);
+      const nameBox = await models.locator('.runtime-model-toggle>span:first-child').first().boundingBox();
+      assert.ok(nameBox && nameBox.width >= 90, `mobile model name must remain readable, got ${nameBox?.width}px`);
+      assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth), false);
+      await page.locator('.runtime-agent-detail').screenshot({ path: `test-results/agent-choices-deepseek-${width}-${dark ? 'dark' : 'light'}.png`, animations: 'disabled' });
+    }
 
     if (desktop) {
       await page.locator('.modal-close').click();

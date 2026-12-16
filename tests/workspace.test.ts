@@ -3544,6 +3544,57 @@ test('Codex auto permissions override approvalsReviewer to auto_review and reset
   } finally { f.close(); }
 });
 
+test('saved supervised permissions reject turns when unavailable instead of escalating to full access', async () => {
+  const f = fixture();
+  try {
+    f.codex.ready = true;
+    f.codex.permissionOptions = () => [
+      { value: 'workspace', label: 'Workspace access', detail: '' },
+      { value: 'full', label: 'Full access', detail: '' },
+    ];
+    f.store.updateTask(f.task.id, { permissions: 'supervised' });
+    await f.workspace.enqueue(f.task.id, 'Edit paper.', 'supervised-unavailable', false);
+    await tick(); await tick();
+    assert.equal(f.codex.calls.filter(c => c.method === 'turn/start').length, 0);
+    const updated = f.store.task(f.task.id);
+    assert.equal(updated.status, 'failed');
+    assert.match(updated.error || '', /does not support the selected permissions/i);
+  } finally { f.close(); }
+});
+
+test('supervised mode requires interactive approval before file-mutating paper memory tools run', async () => {
+  const f = fixture();
+  try {
+    const writes: string[] = [];
+    f.workspace.paperTools = async (_task, tool, args) => {
+      writes.push(`${tool}:${JSON.stringify(args)}`);
+      return { added: true };
+    };
+    f.store.updateTask(f.task.id, { permissions: 'supervised', threadId: 'thread-sup', turnId: 'turn-sup', status: 'running' });
+    (f.workspace as any).active.set(f.task.id, { id: 'run-sup', taskId: f.task.id, requestKey: 'k-sup', prompt: 'Remember', status: 'running', createdAt: 1 });
+
+    // Declined memory_add must not execute.
+    const declinedPromise = (f.workspace as any).invokePaperTool(f.store.task(f.task.id), 'memory_add', { scope: 'paper', text: 'Use US English.' }, () => true);
+    await tick();
+    const firstReq = [...f.workspace.requests.values()].find(r => r.taskId === f.task.id);
+    assert.ok(firstReq, 'supervised memory_add must create an approval request');
+    assert.equal(firstReq.method, 'item/fileChange/requestApproval');
+    assert.equal(f.store.task(f.task.id).status, 'waiting_input');
+    f.workspace.answer(firstReq.id, { decision: 'decline' });
+    await assert.rejects(declinedPromise, /declined/);
+    assert.deepEqual(writes, []);
+
+    // Accepted memory_add executes cleanly.
+    const acceptedPromise = (f.workspace as any).invokePaperTool(f.store.task(f.task.id), 'memory_add', { scope: 'shared', text: 'Use US English.' }, () => true);
+    await tick();
+    const secondReq = [...f.workspace.requests.values()].find(r => r.taskId === f.task.id);
+    assert.ok(secondReq);
+    f.workspace.answer(secondReq.id, { decision: 'accept' });
+    assert.deepEqual(await acceptedPromise, { added: true });
+    assert.equal(writes.length, 1);
+  } finally { f.close(); }
+});
+
 test('loaded Codex turns re-read reviewer changes while switching permissions without a reconnect', async () => {
   const f = fixture();
   let reviewer = 'auto_review', root = '/configured-first';

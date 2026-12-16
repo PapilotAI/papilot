@@ -58,6 +58,8 @@ test('favorite models normalize, deduplicate, toggle, reorder, and persist clean
   assert.deepEqual(readFavoriteModels(store), []);
   const seeded = normalizeFavoriteModels([
     { agent: 'codex', model: 'deep' },
+    { agent: 'codex', model: '' },
+    { agent: 'codex', model: '   ' },
     { agent: 'codex', model: 'deep' },
     { agent: 'unknown', model: 'bad' },
     { agent: 'claude', model: 'opus' },

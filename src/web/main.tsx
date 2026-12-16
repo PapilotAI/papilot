@@ -17,7 +17,7 @@ import { StrictMode, Suspense, lazy, useCallback, type ComponentProps, useEffect
 import { createRoot } from 'react-dom/client';
 import { flushSync } from 'react-dom';
 import { ignorePattern } from '../commit.ts';
-import { defaultTaskPermissions, effectiveServiceTier, modelServiceTier, normalizeFavoriteModels, AGENT_IDS, isAgentId, isManualAgent, isTaskReviewNote, taskFinished } from '../shared.ts';
+import { effectiveServiceTier, modelServiceTier, normalizeFavoriteModels, AGENT_IDS, isAgentId, isManualAgent, isTaskReviewNote, taskFinished } from '../shared.ts';
 import type { ChatgptProSettings as ChatgptProSettingsState, FavoriteModel, PendingRequest, TaskCommitReview, CompilerChoice, LatexInstallation, ZoteroStatus, AgentId, Annotation, AnnotationGroupEdit, AnnotationGroupState, AnnotationBatch, AnnotationBatchResult, NoteSection, PageReadingLayout, BuildRepairResult, MarkKind, GitDiff, GitFile, GitOverview, GitStatus, Manuscript, ManuscriptProblems, Project, RuntimeStatus, Skill, Snapshot, Task, TimelineItem } from '../shared.ts';
 import { SkillPicker, skillName } from './skills.tsx';
 import { reviewDraft, useReviewDraft, reviewSubmission } from './review-draft.ts';
@@ -1679,83 +1679,118 @@ function App() {
     setAgentModels(current => ({ ...current, [id]: model })); browserStorage.setItem(`papilot:model:${id}`, model);
   };
   const [pendingFavorites, setPendingFavorites] = useState<FavoriteModel[] | null>(null);
-  const favoritesToken = useRef(0);
   const serverFavorites = !isPlayground ? state?.favoriteModels : undefined;
   const favorites = pendingFavorites ?? (serverFavorites !== undefined ? serverFavorites : readFavoriteModels());
+  const favoritesRef = useRef<FavoriteModel[]>(favorites);
+  favoritesRef.current = favorites;
+  const favoritesInFlight = useRef(false);
+  const favoritesDirty = useRef(false);
+  const flushFavorites = useCallback(() => {
+    if (favoritesInFlight.current) {
+      favoritesDirty.current = true;
+      return;
+    }
+    favoritesInFlight.current = true;
+    const run = async () => {
+      let hadError = false;
+      try {
+        while (true) {
+          favoritesDirty.current = false;
+          const payload = favoritesRef.current;
+          try {
+            await api('/agent-settings', { favoriteModels: payload });
+          } catch (err) {
+            hadError = true;
+            setError(err instanceof Error ? err.message : String(err));
+            break;
+          }
+          if (!favoritesDirty.current) break;
+        }
+        if (!hadError) await refresh(true);
+      } finally {
+        favoritesInFlight.current = false;
+        if (favoritesDirty.current && !hadError) {
+          flushFavorites();
+        } else {
+          favoritesDirty.current = false;
+          setPendingFavorites(null);
+        }
+      }
+    };
+    void run();
+  }, [api, refresh]);
   const persistFavorites = useCallback((next: FavoriteModel[]) => {
     const normalized = normalizeFavoriteModels(next);
+    favoritesRef.current = normalized;
     if (serverFavorites === undefined) {
       saveFavoriteModels(normalized);
       return;
     }
-    const token = ++favoritesToken.current;
     setPendingFavorites(normalized);
-    void api('/agent-settings', { favoriteModels: normalized })
-      .then(() => refresh(true))
-      .catch(err => setError(err instanceof Error ? err.message : String(err)))
-      .finally(() => { if (favoritesToken.current === token) setPendingFavorites(null); });
-  }, [serverFavorites, api, refresh]);
+    flushFavorites();
+  }, [serverFavorites, flushFavorites]);
   const favoriteContext = useMemo(() => ({
     favorites,
     setFavorites: persistFavorites,
-    toggleFavorite: (id: AgentId, model: string, providerId?: string) => persistFavorites(toggleFavoriteModel(favorites, id, model, providerId)),
+    toggleFavorite: (id: AgentId, model: string, providerId?: string) => persistFavorites(toggleFavoriteModel(favoritesRef.current, id, model, providerId)),
   }), [favorites, persistFavorites]);
   // Global composer picker shortcuts:
-  // - Mod+Shift+M opens/toggles the active composer's model picker
-  // - Mod+Shift+A opens the active composer's permissions menu
-  // - Mod+1..9 switches favorites directly in Electron desktop (browsers reserve those for tabs)
-  const shortcutState = useRef({ favorites, offered, runtimes, task, chooseModel, modalOpen: false });
+  // - Mod+Shift+M opens/toggles the focused/active composer's model picker
+  // - Mod+Shift+A opens the focused/active composer's permissions menu
+  // - Mod+1..9 switches favorites directly in Electron desktop (browsers reserve those for tabs),
+  //   routed through the focused/active composer's picker so task saves stay serialized
+  const shortcutState = useRef({ modalOpen: false });
   shortcutState.current = {
-    favorites, offered, runtimes, task, chooseModel,
     modalOpen: Boolean(settings || modal || deleteTarget || bulkTarget || editingPaper || overleafOpen || mainChoice),
   };
   useEffect(() => {
+    const resolveComposerPickerTarget = (): HTMLButtonElement | null => {
+      const candidates = [...document.querySelectorAll<HTMLButtonElement>('[data-agent-picker-composer="true"]')]
+        .filter(btn => btn.isConnected && !btn.disabled && btn.offsetParent !== null);
+      if (!candidates.length) return null;
+      const openBtn = candidates.find(btn => {
+        const controls = btn.getAttribute('aria-controls');
+        const popover = controls ? document.getElementById(controls) : null;
+        return Boolean(popover?.matches(':popover-open'));
+      });
+      if (openBtn) return openBtn;
+      const focused = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+      if (focused) {
+        const container = focused.closest('.composer, .activity-panel, .new-task-panel');
+        if (container) {
+          const inFocused = candidates.find(btn => container.contains(btn));
+          if (inFocused) return inFocused;
+        }
+      }
+      if (candidates.length === 1) return candidates[0];
+      return candidates.find(btn => Boolean(btn.closest('#conversation-panel')))
+        || candidates.find(btn => Boolean(btn.closest('.new-task-panel')))
+        || candidates[0];
+    };
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.defaultPrevented || event.repeat || event.isComposing || event.keyCode === 229) return;
       const cur = shortcutState.current;
       const pickerCmd = pickerShortcutCommand(event);
       if (pickerCmd === 'toggle' || pickerCmd === 'permissions') {
         if (cur.modalOpen || document.querySelector('.modal-backdrop, dialog[open]')) return;
-        event.preventDefault();
-        window.dispatchEvent(new CustomEvent(AGENT_PICKER_SHORTCUT_EVENT, { detail: { command: pickerCmd } }));
+        const targetBtn = resolveComposerPickerTarget();
+        if (!targetBtn) return;
+        const dispatched = new CustomEvent(AGENT_PICKER_SHORTCUT_EVENT, { detail: { command: pickerCmd }, cancelable: true });
+        if (!targetBtn.dispatchEvent(dispatched)) event.preventDefault();
         return;
       }
       if (!window.papilotDesktop) return;
       const slot = favoriteShortcutIndex(event);
       if (slot < 0) return;
       if (cur.modalOpen || document.querySelector('.modal-backdrop, dialog[open], [popover]:popover-open')) return;
-      const active = cur.favorites.filter(entry => {
-        if (!cur.offered.includes(entry.agent)) return false;
-        const rt = cur.runtimes[entry.agent];
-        if (!entry.model) return Boolean(rt);
-        return shownModels(rt).some(item => item.id === entry.model);
-      });
-      const target = active[slot];
-      if (!target) return;
-      event.preventDefault();
-      const activeTask = cur.task;
-      if (activeTask && activeTask.mode !== 'review' && !isManualAgent(activeTask.agent) && !activeTask.preparation) {
-        const currentAgent = activeTask.agent || 'codex';
-        const nextRuntime = cur.runtimes[target.agent];
-        const nextModel = nextRuntime?.models.find(item => target.model ? item.id === target.model : item.isDefault);
-        const nextPref = readModelPreferences(target.agent, target.model, nextModel);
-        const effort = nextPref ? taskEffort(nextPref.effort, nextModel) : '';
-        const serviceTier = target.agent === 'codex' ? (modelServiceTier(nextModel, nextPref?.serviceTier) || 'default') : undefined;
-        if (target.agent === currentAgent) {
-          void api<Task>(`/tasks/${activeTask.id}/model`, { model: target.model, effort, ...(serviceTier ? { serviceTier } : {}) })
-            .then(() => refresh(true), err => setError(err instanceof Error ? err.message : String(err)));
-        } else {
-          savePermissionPreference(currentAgent, activeTask.permissions || defaultTaskPermissions(cur.runtimes[currentAgent]?.permissionOptions));
-          void api<Task>(`/tasks/${activeTask.id}/agent`, { agent: target.agent, model: target.model, effort, ...(serviceTier ? { serviceTier } : {}), permissions: readPermissionPreference(target.agent, nextRuntime), stop: true })
-            .then(() => refresh(true), err => setError(err instanceof Error ? err.message : String(err)));
-        }
-      } else {
-        cur.chooseModel(target.agent, target.model);
-      }
+      const targetBtn = resolveComposerPickerTarget();
+      if (!targetBtn) return;
+      const dispatched = new CustomEvent(AGENT_PICKER_SHORTCUT_EVENT, { detail: { command: 'favorite', slot }, cancelable: true });
+      if (!targetBtn.dispatchEvent(dispatched)) event.preventDefault();
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [api, refresh]);
+  }, []);
   const agentOptions = (disabled: boolean) => <AgentPicker composerShortcut refreshUsage={refreshUsage} disabled={disabled} noAgent={missingAgent} singleAgent={Boolean(state?.allowedAgents?.length === 1)} agent={agentChoice} model={agent.model} effort={agent.effort} serviceTier={agent.serviceTier}
     agents={offered.map(id => ({ value: id, label: agentLabel(id), runtime: runtimes[id] }))}
     permissionMode={newSkill?.output !== 'annotations' ? effectivePermissions : undefined}

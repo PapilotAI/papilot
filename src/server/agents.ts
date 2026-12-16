@@ -212,7 +212,7 @@ const allowed = (thread: Thread) => [...(thread.webSearch ? ['WebSearch', 'WebFe
 export class ClaudeAgent extends Adapter {
   permissionOptions(): TaskPermissionOption[] {
     return [
-      { value: 'supervised', label: 'Supervised', detail: 'Ask before commands and file changes.' },
+      ...(!this.cli ? [{ value: 'supervised', label: 'Supervised', detail: 'Ask before commands and file changes.' }] : []),
       { value: 'workspace', label: this.platform === 'win32' ? 'Accept edits' : 'Sandboxed edits', detail: this.platform === 'win32'
         ? this.cli
           ? 'Automatically approve edits without a command sandbox. Other permission requests are denied in print mode.'
@@ -237,7 +237,7 @@ export class ClaudeAgent extends Adapter {
     // WSL runs the Linux backend and retains the strict sandbox configuration.
     return { permissionMode: full ? 'bypassPermissions' as const : auto ? 'auto' as const : supervised ? 'default' as const : 'acceptEdits' as const,
       ...(full ? { allowDangerouslySkipPermissions: true } : {}),
-      sandbox: full || auto || this.platform === 'win32' ? { enabled: false } : { enabled: true, failIfUnavailable: true, autoAllowBashIfSandboxed: true, allowUnsandboxedCommands: false,
+      sandbox: full || auto || this.platform === 'win32' ? { enabled: false } : { enabled: true, failIfUnavailable: true, autoAllowBashIfSandboxed: !supervised, allowUnsandboxedCommands: false,
         ...(thread.webSearch ? { network: { allowedDomains: ['*'] } } : {}) } };
   }
   protected name = 'Claude';

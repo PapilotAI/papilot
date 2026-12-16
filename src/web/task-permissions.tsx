@@ -227,7 +227,7 @@ export function PermissionOptions({ runtime, value, disabled, hint, onChange }: 
         <div className="task-permissions-heading">{t('Permissions')}</div>
         <div role="menu" aria-label={t('Permissions')} aria-orientation="horizontal" className="task-permissions-segmented">
           {options.map(option => {
-            const checked = value === option.value;
+            const checked = selected.value === option.value;
             const optionLabel = permissionText(option.label);
             const detail = permissionDetail(option.detail);
             return <button

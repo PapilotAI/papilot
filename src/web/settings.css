@@ -249,7 +249,7 @@
 .diagnostic-agent-card[data-availability=off]:hover .diagnostic-agent-button>.brand-icon,.diagnostic-agent-card[data-availability=off]:hover .diagnostic-agent-meta,.diagnostic-agent-card[data-availability=off].is-selected .diagnostic-agent-button>.brand-icon,.diagnostic-agent-card[data-availability=off].is-selected .diagnostic-agent-meta,.diagnostic-agent-card[data-availability=missing]:hover .diagnostic-agent-button>.brand-icon,.diagnostic-agent-card[data-availability=missing]:hover .diagnostic-agent-meta,.diagnostic-agent-card[data-availability=missing].is-selected .diagnostic-agent-button>.brand-icon,.diagnostic-agent-card[data-availability=missing].is-selected .diagnostic-agent-meta{opacity:1}
 .runtime-agent-choices{display:flex;align-items:center;flex-wrap:wrap;gap:8px 10px;margin:0;font-size:11.5px;color:var(--text-2)}
 .runtime-agent-save-error{margin:8px 20px 0;font-size:12px;color:var(--red)}
-@media(max-width:900px){.settings-content-agents{overflow:auto;padding:0 var(--settings-gutter) 24px}.settings-content-agents .settings-content-header{margin:0 calc(-1 * var(--settings-gutter))}.runtime-providers-topbar{padding:10px 0;border-bottom:0;background:transparent}.runtime-providers-split{flex:none;grid-template-columns:1fr;border:1px solid var(--line);border-radius:var(--settings-card-radius)}.runtime-providers-list{max-height:240px;border-right:0;border-bottom:1px solid var(--line)}.runtime-provider-section{padding:16px}}
+@media(max-width:900px){.settings-content-agents{overflow:auto;padding:0 var(--settings-gutter) 24px}.settings-content-agents .settings-content-header{margin:0 calc(-1 * var(--settings-gutter))}.runtime-providers-topbar{padding:10px 0;border-bottom:0;background:transparent}.runtime-providers-split{flex:none;grid-template-columns:1fr;border:1px solid var(--line);border-radius:var(--settings-card-radius)}.runtime-providers-list{max-height:240px;border-right:0;border-bottom:1px solid var(--line)}}
 @media(max-width:680px){.diagnostic-agent-heading h4{font-size:14px}.diagnostic-availability{font-size:12.5px}.diagnostic-agent-card.has-switch .diagnostic-agent-button{padding-right:54px}.runtime-agent-choices{font-size:13px}}
 .diagnostic-state{display:inline-flex;align-items:center;gap:6px;font-size:12px;white-space:nowrap}
 .diagnostics-settings .ok{color:var(--green)}
@@ -265,6 +265,7 @@
 .runtime-provider-head-section{padding:20px 28px 10px}
 .runtime-provider-section+.runtime-provider-section{border-top:1px solid color-mix(in srgb,var(--line) 55%,transparent)}
 .runtime-provider-head-section+.runtime-provider-section{border-top:0;padding-top:10px}
+@media(max-width:900px){.runtime-provider-section{padding:16px}.runtime-provider-head-section{padding:16px 16px 10px}}
 @keyframes runtime-agent-open{from{opacity:0;transform:translateY(-4px)}to{opacity:1;transform:translateY(0)}}
 @media(prefers-reduced-motion:reduce){.runtime-agent-drawer{animation:none}.runtime-providers-refresh[aria-busy=true]>svg{animation:none}}
 .runtime-agent-header{display:flex;align-items:center;gap:12px;margin:0}
@@ -319,7 +320,7 @@
 .runtime-model-toggle{flex:1;min-width:0;display:flex;align-items:center;gap:8px;min-height:28px;padding:2px 4px;border-radius:var(--r-sm);font-size:12.5px;line-height:1.35;color:var(--text);text-align:left}
 .runtime-model-toggle>span:first-child{min-width:0;flex:0 1 auto;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .runtime-model-slug{min-width:0;flex:1 1 0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font:11px/1.3 var(--mono);color:color-mix(in srgb,var(--text-3) 82%,transparent)}
-.runtime-model-meta{flex:none;margin-left:auto;font-size:10.5px;color:var(--text-3);white-space:nowrap}
+.runtime-model-meta{flex:0 1 auto;min-width:0;max-width:45%;overflow:hidden;text-overflow:ellipsis;margin-left:auto;font-size:10.5px;color:var(--text-3);white-space:nowrap}
 .runtime-model-meta+.runtime-model-pill{margin-left:8px}
 .runtime-model-move{flex:none;display:inline-flex;align-items:center;gap:1px}
 .runtime-model-move .icon-button{width:20px;height:20px;border-radius:var(--r-sm);color:var(--text-3)}
@@ -334,6 +335,7 @@
 /* The label draws the field, so the dialog's own input box is reset inside it. */
 .settings-dialog .runtime-model-search input,.settings-dialog .runtime-model-search input:is(:hover,:focus){height:100%;margin:0;padding:0;border:0;border-radius:0;background:none;box-shadow:none;font-size:12px}
 .runtime-model-empty{margin:0;font-size:12px;color:var(--text-3)}
+@media(max-width:680px){.runtime-model-toggle{gap:6px}.runtime-model-toggle>span:first-child{flex:1 1 auto}.runtime-model-slug{display:none}.runtime-model-meta{max-width:38%;margin-left:0}}
 @media(pointer:coarse){.runtime-model-toggle{min-height:36px;font-size:13.5px}.runtime-model-star{opacity:.75;min-width:32px;min-height:32px}.runtime-models-actions button{min-height:32px;font-size:13px}.settings-dialog .runtime-model-search{max-width:none;height:36px}.settings-dialog .runtime-model-search input:is(*,:focus){font-size:16px}}
 .runtime-agent-help{margin:0;font-size:12px;color:var(--text-2);overflow-wrap:anywhere}
 .runtime-agent-help p{margin:0 0 8px}

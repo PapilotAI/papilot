@@ -701,11 +701,15 @@ export async function buildApp(options: AppOptions) {
     const { agent, enabled, hiddenModels, favoriteModels, reset } = (request.body as any) || {};
     if (reset === true) { workspace.resetAgentSettings(); return { ok: true }; }
     if (favoriteModels !== undefined) {
-      if (!Array.isArray(favoriteModels) || !favoriteModels.every(item => item && typeof item === 'object' && isAgentId((item as any).agent) && typeof (item as any).model === 'string' && !(item as any).model.includes('\0') && (item as any).model.length <= 300)) {
+      if (agent !== undefined || enabled !== undefined || hiddenModels !== undefined
+        || !Array.isArray(favoriteModels) || !favoriteModels.every(item => item && typeof item === 'object'
+        && isAgentId((item as any).agent)
+        && typeof (item as any).model === 'string' && Boolean((item as any).model.trim()) && !(item as any).model.includes('\0') && (item as any).model.length <= 300
+        && ((item as any).providerId === undefined || (typeof (item as any).providerId === 'string' && !(item as any).providerId.includes('\0') && (item as any).providerId.length <= 120)))) {
         return reply.code(400).send({ error: 'Send favoriteModels as a list of model entries.' });
       }
       workspace.setFavoriteModels(normalizeFavoriteModels(favoriteModels));
-      if (agent === undefined) return { ok: true };
+      return { ok: true };
     }
     if (!isAgentId(agent) || agent === 'collaboration' || agent === 'chatgpt') return reply.code(400).send({ error: 'Unknown agent.' });
     if (enabled === undefined && hiddenModels === undefined) return reply.code(400).send({ error: 'Send enabled or hiddenModels.' });

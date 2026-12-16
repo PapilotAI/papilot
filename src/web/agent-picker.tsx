@@ -551,19 +551,30 @@ export function AgentPicker({
     return () => view.removeEventListener('keydown', onKeyDown, true);
   }, [open]);
 
-  // Listen to global composer Mod+Shift+M / Mod+Shift+A shortcut broadcasts.
-  const composerHandlerRef = useRef({ show, open, disabled, noAgent });
-  composerHandlerRef.current = { show, open, disabled, noAgent };
+const optionDomId = (prefix: string, key: string) =>
+  `${prefix}-${key.replace(/[^a-zA-Z0-9_-]/g, ch => `_${ch.codePointAt(0)!.toString(16)}_`)}`;
+
+// Listen to targeted composer Mod+Shift+M / Mod+Shift+A / Mod+1..9 shortcut events dispatched on this trigger button.
+  const composerHandlerRef = useRef({ show, choose, favoriteChoices, open, disabled, noAgent });
+  composerHandlerRef.current = { show, choose, favoriteChoices, open, disabled, noAgent };
   useEffect(() => {
     if (!composerShortcut) return;
-    const view = viewOf(trigger.current);
+    const btn = trigger.current;
+    if (!btn) return;
     const onShortcut = (event: Event) => {
-      const detail = (event as CustomEvent<{ command?: 'toggle' | 'permissions' }>).detail;
-      const btn = trigger.current;
-      if (!btn || !btn.isConnected || btn.offsetParent === null) return;
+      const detail = (event as CustomEvent<{ command?: 'toggle' | 'permissions' | 'favorite'; slot?: number }>).detail;
+      if (!btn.isConnected || btn.offsetParent === null) return;
       const cur = composerHandlerRef.current;
       if (cur.disabled || cur.noAgent) return;
+      if (detail?.command === 'favorite') {
+        const slot = detail.slot;
+        if (typeof slot !== 'number' || slot < 0 || slot >= cur.favoriteChoices.length) return;
+        event.preventDefault();
+        cur.choose(cur.favoriteChoices[slot], false);
+        return;
+      }
       if (detail?.command === 'permissions') {
+        event.preventDefault();
         if (panel.current?.matches(':popover-open')) {
           panel.current.querySelector<HTMLButtonElement>('[data-composer-permissions-trigger]')?.click();
         } else {
@@ -571,6 +582,7 @@ export function AgentPicker({
         }
         return;
       }
+      event.preventDefault();
       if (panel.current?.matches(':popover-open')) {
         panel.current.hidePopover();
         btn.focus();
@@ -578,8 +590,8 @@ export function AgentPicker({
         cur.show();
       }
     };
-    view.addEventListener(AGENT_PICKER_SHORTCUT_EVENT, onShortcut);
-    return () => view.removeEventListener(AGENT_PICKER_SHORTCUT_EVENT, onShortcut);
+    btn.addEventListener(AGENT_PICKER_SHORTCUT_EVENT, onShortcut);
+    return () => btn.removeEventListener(AGENT_PICKER_SHORTCUT_EVENT, onShortcut);
   }, [composerShortcut]);
 
   function move(step: number) {
@@ -667,9 +679,9 @@ export function AgentPicker({
     const optionLabel = [choice.name, choice.source, single ? '' : choice.agent.label]
       .filter((part, index, all) => part && all.indexOf(part) === index)
       .join(' · ');
-    const starred = isFavoriteModel(favorites, choice.agent.value, choice.model);
+    const starred = Boolean(choice.model) && isFavoriteModel(favorites, choice.agent.value, choice.model);
     const shortcut = jumpLabelByKey.get(choice.key) || '';
-    const optionId = `${id}-${choice.key.replace(/\W/g, '_')}`;
+    const optionId = optionDomId(id, choice.key);
     const starOnHoverOnly = inFavoritesTab;
     return <div
       key={choice.key}
@@ -710,26 +722,29 @@ export function AgentPicker({
         </span>
       </div>
       <div className="model-row-actions">
-        <button
-          type="button"
-          className={'model-star' + (starred ? ' is-favorite' : '') + (starOnHoverOnly ? ' hover-only' : '')}
-          aria-pressed={starred}
-          aria-label={
-            starred
-              ? t('Remove {model} from favorites', { model: choice.displayName })
-              : t('Add {model} to favorites', { model: choice.displayName })
-          }
-          title={starred ? t('Remove from favorites') : t('Add to favorites')}
-          onClick={event => {
-            event.stopPropagation();
-            toggleFavorite(choice.agent.value, choice.model);
-          }}
-          onKeyDown={event => {
-            if (event.key !== 'Escape') event.stopPropagation();
-          }}
-        >
-          <Icon name={starred ? 'starFilled' : 'star'} size={13}/>
-        </button>
+        {choice.model ? (
+          <button
+            type="button"
+            tabIndex={choice.key === active ? 0 : -1}
+            className={'model-star' + (starred ? ' is-favorite' : '') + (starOnHoverOnly ? ' hover-only' : '')}
+            aria-pressed={starred}
+            aria-label={
+              starred
+                ? t('Remove {model} from favorites', { model: choice.displayName })
+                : t('Add {model} to favorites', { model: choice.displayName })
+            }
+            title={starred ? t('Remove from favorites') : t('Add to favorites')}
+            onClick={event => {
+              event.stopPropagation();
+              toggleFavorite(choice.agent.value, choice.model);
+            }}
+            onKeyDown={event => {
+              if (event.key !== 'Escape') event.stopPropagation();
+            }}
+          >
+            <Icon name={starred ? 'starFilled' : 'star'} size={13}/>
+          </button>
+        ) : null}
         {shortcut && <kbd className="model-option-shortcut" aria-hidden="true">{shortcut}</kbd>}
       </div>
     </div>;
@@ -827,6 +842,7 @@ export function AgentPicker({
                 <button
                   type="button"
                   role="tab"
+                  tabIndex={effectiveRail === 'favorites' ? 0 : -1}
                   className="agent-rail-tab"
                   aria-selected={effectiveRail === 'favorites'}
                   aria-label={t('Favorites')}
@@ -847,6 +863,7 @@ export function AgentPicker({
                       key={option.value}
                       type="button"
                       role="tab"
+                      tabIndex={selectedTab ? 0 : -1}
                       className={'agent-rail-tab' + (kind !== 'ready' ? ' is-unavailable' : '')}
                       aria-selected={selectedTab}
                       aria-label={statusText ? `${option.label} · ${statusText}` : option.label}
@@ -896,7 +913,7 @@ export function AgentPicker({
                   aria-expanded="true"
                   aria-controls={`${id}-list`}
                   aria-autocomplete="list"
-                  aria-activedescendant={activeChoice ? `${id}-${activeChoice.key.replace(/\W/g, '_')}` : undefined}
+                  aria-activedescendant={activeChoice ? optionDomId(id, activeChoice.key) : undefined}
                   onChange={event => {
                     const nextQuery = event.target.value;
                     setQuery(nextQuery);
@@ -1028,6 +1045,7 @@ export function AgentPicker({
             {hasEffort ? <div className="agent-option-section">
               <div className="agent-option-list" role="radiogroup" aria-label={t('Reasoning effort')}>
                 {selected!.efforts.map((item, idx) => {
+                  const hasChecked = Boolean(currentEffort && selected!.efforts.includes(currentEffort));
                   const checked = currentEffort === item;
                   const isDefault = selected!.defaultEffort === item;
                   const levelLabel = effortName(item);
@@ -1036,7 +1054,7 @@ export function AgentPicker({
                     type="button"
                     role="radio"
                     aria-checked={checked}
-                    tabIndex={checked || (!currentEffort && idx === 0) ? 0 : -1}
+                    tabIndex={checked || (!hasChecked && idx === 0) ? 0 : -1}
                     className="agent-option-item"
                     data-effort={item}
                     data-effort-row=""

@@ -98,6 +98,7 @@ export function accountUsage(response: any): Usage | null {
 const BUSY = new Set(['preparing', 'running', 'waiting_input', 'building', 'uncertain', 'deleting']);
 // Review builds that fail on the agent's own edits (see the review engine's
 // publish.ts), and the request keys of the turns that send them back to it.
+const MEMORY_WRITE_TOOLS = new Set(['memory_add', 'memory_update', 'memory_remove']);
 const FIXABLE = /^(Some edits are outside the task scope|The revised document could not be compiled)/;
 const BUILD_FIX = 'build-fix-';
 // The tool Papilot gives Codex threads for looking at the typeset paper. The
@@ -171,7 +172,14 @@ export class Workspace extends EventEmitter {
   runtimes = Object.fromEntries(AGENTS.map(id => [id, blankRuntime()])) as Record<AgentId, RuntimeStatus>;
   runtime = this.runtimes.codex;
   agents: Record<AgentId, AgentRuntime>;
-  requests = new Map<string, PendingRequest & { rpcId: string | number; agent: AgentId }>();
+  requests = new Map<string, PendingRequest & { rpcId: string | number; agent: AgentId; resolve?: (response: unknown) => void }>();
+  private dropRequest(key: string) {
+    const request = this.requests.get(key);
+    if (!request) return false;
+    this.requests.delete(key);
+    request.resolve?.({ decision: 'cancel' });
+    return true;
+  }
   private active = new Map<string, Run>();
   private codexUsage = new CodexUsageTracker();
   workflowGenerate: WorkflowGenerate = (worker, prompt, signal, edit, step, activity, options) => runWorkflowHelper(worker, prompt, signal, edit, step, undefined, activity, options);
@@ -695,7 +703,7 @@ export class Workspace extends EventEmitter {
     this.connectionEpochs.set(id, (this.connectionEpochs.get(id) || 0) + 1);
     this.woken.delete(id);
     this.runtimes[id].connected = false; this.runtimes[id].error = errorText(e);
-    for (const [key, request] of this.requests) if (request.agent === id) this.requests.delete(key);
+    for (const [key, request] of this.requests) if (request.agent === id) this.dropRequest(key);
     for (const [taskId, run] of this.active) {
       const task = this.store.task(taskId);
       if (this.runAgentOf(task) !== id) continue;
@@ -730,7 +738,7 @@ export class Workspace extends EventEmitter {
       const retry = this.retryInfo(task, lastRuns.get(task.id));
       return retry ? { ...task, canRetry: true, retryAgent: retry.agent } : task;
     }) : rawTasks;
-    return { version: VERSION, projects: this.store.projects().map(withOrigin), manuscriptNoteCounts: this.store.manuscriptNoteCounts(), tasks, pinnedTaskIds: this.store.pinnedTaskIds(), requests: [...this.requests.values()].map(({ rpcId: _, agent: __, ...r }) => r), runtime: this.runtime, runtimes: this.runtimeStatus(), favoriteModels: this.favoriteModels, ...(this.allowedAgents ? { allowedAgents: [...this.allowedAgents] } : {}) };
+    return { version: VERSION, projects: this.store.projects().map(withOrigin), manuscriptNoteCounts: this.store.manuscriptNoteCounts(), tasks, pinnedTaskIds: this.store.pinnedTaskIds(), requests: [...this.requests.values()].map(({ rpcId: _, agent: __, resolve: ___, ...r }) => r), runtime: this.runtime, runtimes: this.runtimeStatus(), favoriteModels: this.favoriteModels, ...(this.allowedAgents ? { allowedAgents: [...this.allowedAgents] } : {}) };
   }
   private retryInfo(task: Task, last?: { id: string; status: Run['status']; requestKey: string }) {
     if (task.status !== 'failed' || task.preparation || last?.status !== 'failed') return null;
@@ -983,7 +991,7 @@ export class Workspace extends EventEmitter {
       check();
       const tasks = this.store.tasks().filter(task => task.projectId === id), ids = new Set(tasks.map(task => task.id));
       for (const [key, item] of this.liveItems) if (ids.has(item.taskId)) this.liveItems.delete(key);
-      for (const [key, request] of this.requests) if (ids.has(request.taskId)) this.requests.delete(key);
+      for (const [key, request] of this.requests) if (ids.has(request.taskId)) this.dropRequest(key);
       for (const task of tasks) { if (task.threadId) { this.loaded.delete(task.threadId); this.codexUsage.forgetThread(task.threadId); } this.earlyCompletions.delete(task.id); this.earlyRequests.delete(task.id); }
       this.store.removeProject(id);
       return { ok: true };
@@ -1802,9 +1810,17 @@ ${['antigravity', 'zcode'].includes(runAgent) ? 'Use file tools for manuscript e
     this.store.updateTask(task.id, { status: 'running', turnId: null, error: null, failedRunId: null });
     const reviewer = await this.approvalReviewer(task);
     const agentOptions = agent.permissionOptions?.() || [];
-    const effectivePermissions = task.permissions && (!agentOptions.length || agentOptions.some(option => option.value === task.permissions))
-      ? task.permissions
-      : this.defaultPermissionsFor(runAgent);
+    let effectivePermissions: TaskPermissions;
+    if (task.mode === 'review') {
+      effectivePermissions = 'workspace';
+    } else if (task.permissions) {
+      if (agentOptions.length && !agentOptions.some(option => option.value === task.permissions)) {
+        throw new Error('This agent does not support the selected permissions.');
+      }
+      effectivePermissions = task.permissions;
+    } else {
+      effectivePermissions = this.defaultPermissionsFor(runAgent);
+    }
     const resetReviewer = task.threadId && this.codexAutoThreads.has(task.threadId) && !reviewer.approvalsReviewer ? { approvalsReviewer: 'user' as const } : {};
     const effectiveReviewer = { ...resetReviewer, ...reviewer };
     const permissions = task.mode !== 'review' ? await agent.taskPermissionConfig?.(effectivePermissions, task.worktree) : undefined;
@@ -1885,7 +1901,7 @@ ${['antigravity', 'zcode'].includes(runAgent) ? 'Use file tools for manuscript e
       const current = () => !this.closing && agent.ready && runAttempt(this.active.get(task.id)) === runAttempt(run) && this.connectionEpochs.get(runAgent) === epoch;
       paperInstructions = '\n\n' + paperToolInstructions;
       if (runAgent !== 'papilot') {
-        const file = await this.toolBridge.open(task.id, current, (tool, args) => this.paperTools!(this.store.task(task.id), tool, args, current));
+        const file = await this.toolBridge.open(task.id, current, (tool, args) => this.invokePaperTool(this.store.task(task.id), tool, args, current));
         // JSON quoting is for the model to see arguments, never executed as shell code here.
         paperInstructions += `\nUse native paper tools when available (the papilot MCP server's tools). Otherwise run the local JSON client: ${JSON.stringify(process.execPath)} ${JSON.stringify(path.join(ROOT, 'bin/paper-tools.mjs'))} ${JSON.stringify(file)} TOOL JSON. Use help for schemas; pass @FILE or - (stdin) to avoid shell quoting of comments. The session file is private; do not print it. It works only during this turn.`;
       }
@@ -2123,7 +2139,7 @@ ${['antigravity', 'zcode'].includes(runAgent) ? 'Use file tools for manuscript e
       const buffered = this.earlyRequests.get(task.id);
       if (buffered) this.earlyRequests.set(task.id, buffered.filter(request => String(request.id) !== String(p.requestId)));
       let removed = false;
-      for (const [key, request] of this.requests) if (request.taskId === task.id && String(request.rpcId) === String(p.requestId)) { this.requests.delete(key); removed = true; }
+      for (const [key, request] of this.requests) if (request.taskId === task.id && String(request.rpcId) === String(p.requestId)) { this.dropRequest(key); removed = true; }
       if (removed && task.status === 'waiting_input' && ![...this.requests.values()].some(r => r.taskId === task.id) && this.active.has(task.id)) this.store.updateTask(task.id, { status: 'running' });
       this.emit('change');
     } else if (method === 'turn/completed') {
@@ -2163,7 +2179,7 @@ ${['antigravity', 'zcode'].includes(runAgent) ? 'Use file tools for manuscript e
         }
       }
       this.active.delete(task.id);
-      for (const [key, r] of this.requests) if (r.taskId === task.id) this.requests.delete(key);
+      for (const [key, r] of this.requests) if (r.taskId === task.id) this.dropRequest(key);
       const status = p.turn.status === 'completed' ? 'completed' : p.turn.status === 'interrupted' ? 'interrupted' : 'failed';
       const finishedAt = Date.now(), latestTask = this.store.findTask(task.id) || task;
       const savedRun = this.store.runByKey(run.requestKey);
@@ -2238,8 +2254,7 @@ ${['antigravity', 'zcode'].includes(runAgent) ? 'Use file tools for manuscript e
     };
     if (isPaperTool(tool)) {
       try {
-        if (!this.paperTools) throw agentToolError('Paper tools are unavailable.');
-        const result = await this.paperTools(task, tool, args, () => Boolean(current()));
+        const result = await this.invokePaperTool(task, tool, args, () => Boolean(current()));
         reply(true, JSON.stringify(result));
       } catch (error) { reply(false, errorText(error)); }
       return;
@@ -2366,9 +2381,43 @@ ${['antigravity', 'zcode'].includes(runAgent) ? 'Use file tools for manuscript e
         ? { permissions: input.decision === 'accept' ? request.params.permissions : {}, scope: 'turn' }
         : { decision: input.decision };
     }
-    this.agents[request.agent].respond(request.rpcId, response);
+    if (request.resolve) request.resolve(response);
+    else this.agents[request.agent].respond(request.rpcId, response);
     this.requests.delete(id);
     if (![...this.requests.values()].some(r => r.taskId === request.taskId)) this.store.updateTask(request.taskId, { status: 'running' });
+  }
+  private async invokePaperTool(task: Task, tool: string, args: unknown, current: () => boolean) {
+    if (!this.paperTools) throw agentToolError('Paper tools are unavailable.');
+    if (task.mode !== 'review' && task.permissions === 'supervised' && MEMORY_WRITE_TOOLS.has(tool)) {
+      const scope = typeof (args as { scope?: unknown } | null)?.scope === 'string' ? (args as { scope: string }).scope : 'paper';
+      const targetPath = scope === 'shared' ? '.papilot/memory.md' : scope === 'personal' ? '~/.papilot/memory.md' : '.papilot/memory.local.md';
+      const actionLabel = tool === 'memory_remove' ? 'Remove writing preference' : tool === 'memory_update' ? 'Update writing preference' : 'Save writing preference';
+      const id = randomUUID();
+      const decision = await new Promise<string>(resolve => {
+        if (!current()) { resolve('cancel'); return; }
+        this.requests.set(id, {
+          id,
+          taskId: task.id,
+          rpcId: id,
+          agent: this.runAgentOf(task),
+          method: 'item/fileChange/requestApproval',
+          params: {
+            threadId: task.threadId || task.id,
+            turnId: task.turnId || '',
+            reason: 'Supervised mode asks before changing files or running commands.',
+            command: `${actionLabel} (${targetPath})`,
+            paths: [targetPath],
+          },
+          createdAt: Date.now(),
+          resolve: value => resolve(typeof (value as { decision?: unknown } | null)?.decision === 'string' ? (value as { decision: string }).decision : 'cancel'),
+        });
+        this.store.updateTask(task.id, { status: 'waiting_input' });
+      });
+      if (!current() || decision !== 'accept') {
+        throw agentToolError('The author declined this action. Do not retry it; continue without it or ask the author how to proceed.');
+      }
+    }
+    return this.paperTools(task, tool, args, current);
   }
   async interrupt(taskId: string) {
     const task = this.store.task(taskId);
@@ -2389,6 +2438,7 @@ ${['antigravity', 'zcode'].includes(runAgent) ? 'Use file tools for manuscript e
       const runAgent = this.runAgentOf(task);
       if (!task.turnId) throw new Error(`${AGENT_NAMES[runAgent]} is starting. Try pausing again in a moment.`);
       this.stopWorkflow(taskId);
+      for (const [key, request] of this.requests) if (request.taskId === taskId && request.resolve) this.dropRequest(key);
       await this.agents[runAgent].request('turn/interrupt', { threadId: task.threadId, turnId: task.turnId });
     } else if (task.status === 'uncertain') throw new Error('Check the task status before pausing this turn.');
     else this.store.updateTask(taskId, { status: 'interrupted', ...(task.manualTurn ? { manualTurn: null } : {}) });
@@ -3489,7 +3539,7 @@ ${['antigravity', 'zcode'].includes(runAgent) ? 'Use file tools for manuscript e
       // The review engine owns worktree cleanup. Drop Papilot's attachments
       // and records only after it has acknowledged finishing the task.
       for (const [id, item] of this.liveItems) if (item.taskId === taskId) this.liveItems.delete(id);
-      for (const [id, request] of this.requests) if (request.taskId === taskId) this.requests.delete(id);
+      for (const [id, request] of this.requests) if (request.taskId === taskId) this.dropRequest(id);
       this.earlyCompletions.delete(taskId); this.earlyRequests.delete(taskId);
       if (task.threadId) { this.loaded.delete(task.threadId); this.codexUsage.forgetThread(task.threadId); }
       // Notes the agent never received go back to the manuscript.
@@ -3507,6 +3557,7 @@ ${['antigravity', 'zcode'].includes(runAgent) ? 'Use file tools for manuscript e
   close() {
     this.closing = true;
     this.toolBridge.close();
+    for (const key of [...this.requests.keys()]) this.dropRequest(key);
     for (const taskId of this.workflowStops.keys()) this.stopWorkflow(taskId);
     for (const stop of this.helperStops) stop();
     for (const timer of this.usageTimers.values()) clearTimeout(timer);
