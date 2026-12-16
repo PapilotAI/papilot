@@ -353,15 +353,20 @@ test("cropping guards hidden decisions, rehomes cross-column changes, preserves 
   ] as const)
     for (let row = 0; row < 20; row++)
       content += `BT /F1 10 Tf ${x} ${740 - row * 34} Td (${side} LINE ${String(row).padStart(2, "0")} sample prose content) Tj ET\n`;
+  // Paint a faint #fafafa rectangle in the right outer margin beside RIGHT LINE 12
+  // (PDF y = 740 - 12*34 = 332) to verify faint graphics are never suppressed.
+  content += "0.9804 0.9804 0.9804 rg 572 328 14 12 re f\n";
   const bytes = pdfBytes([content], [600, 800]);
   fs.writeFileSync(path.join(folder, "paper.pdf"), bytes);
   const pdfDoc = new PdfDocument(bytes);
   let leftBlock: ChangeBlock,
+    promotedLeftBlock: ChangeBlock,
     rightBlock: ChangeBlock,
     crossBlock: ChangeBlock,
     pageColumns: RoundDetail["pageColumns"];
   try {
     const leftRect = pdfDoc.page(0).search("LEFT LINE 02")[0],
+      promotedRect = pdfDoc.page(0).search("LEFT LINE 06")[0],
       crossStart = pdfDoc.page(0).search("LEFT LINE 16")[0],
       crossCont = pdfDoc.page(0).search("RIGHT LINE 01")[0],
       rightRect = pdfDoc.page(0).search("RIGHT LINE 12")[0];
@@ -382,6 +387,21 @@ test("cropping guards hidden decisions, rehomes cross-column changes, preserves 
               group: 0,
               before_marks: [],
               after_marks: [{ kind: "added", rect: leftRect }],
+            },
+          ],
+        },
+        {
+          id: "promoted-left",
+          file: "paper.tex",
+          comparison: "text",
+          aligned: true,
+          pairs: [
+            {
+              old: { page: 0, clip: promotedRect, label: "1" },
+              new: { page: 0, clip: promotedRect, label: "1" },
+              group: 0,
+              before_marks: [],
+              after_marks: [{ kind: "added", rect: promotedRect }],
             },
           ],
         },
@@ -426,13 +446,25 @@ test("cropping guards hidden decisions, rehomes cross-column changes, preserves 
       new Strips(folder),
       () => false,
     );
-    [leftBlock, crossBlock, rightBlock] = rendered.loose;
-    pageColumns = rendered.pageColumns;
+    [leftBlock, promotedLeftBlock, crossBlock, rightBlock] = rendered.loose;
+    // Mark a spanning band across LEFT LINE 06 so promotedLeftBlock is placed
+    // in a full-width band while its strips remain strictly in the left half.
+    pageColumns = (rendered.pageColumns ?? []).map((entry) => ({
+      ...entry,
+      spanning: [...entry.spanning, [promotedRect[1] - 4, promotedRect[3] + 4]],
+    }));
     expect(crossBlock.after).toHaveLength(2);
   } finally {
     pdfDoc.close();
   }
-  const decisionPayloads: { changes: string[]; kind: string }[] = [];
+  const decisionPayloads: { changes: string[]; action: string }[] = [];
+  const decisions: Record<string, string> = {
+    "u-left": "pending",
+    "u-promoted": "pending",
+    "u-cross": "pending",
+    "u-right": "pending",
+  };
+  let baseState: Record<string, unknown> | null = null;
   try {
     await page.route("**/crop-nav-fixture/*", async (route) => {
       const name = path.basename(new URL(route.request().url()).pathname);
@@ -441,9 +473,17 @@ test("cropping guards hidden decisions, rehomes cross-column changes, preserves 
         contentType: name.endsWith(".pdf") ? "application/pdf" : "image/svg+xml",
       });
     });
-    await page.route(/\/api\/tasks\/tighten-design\/decisions$/, async (route) => {
-      decisionPayloads.push(route.request().postDataJSON());
-      await route.fulfill({ status: 200, json: {} });
+    await page.route(/\/api\/tasks\/tighten-design\/decide$/, async (route) => {
+      const body = route.request().postDataJSON() as { changes: string[]; action: string };
+      decisionPayloads.push(body);
+      for (const id of body.changes) decisions[id] = body.action === "reject" ? "rejected" : "accepted";
+      await route.fulfill({
+        status: 200,
+        json: {
+          ...(baseState ?? {}),
+          decisions: { ...decisions },
+        },
+      });
     });
     await page.route(
       /\/api\/tasks\/tighten-design\/rounds\/\d+$/,
@@ -453,6 +493,7 @@ test("cropping guards hidden decisions, rehomes cross-column changes, preserves 
         const base = detail.units[0];
         const units = [
           { ...base, id: "u-left", visual: "text" as const, effects: undefined },
+          { ...base, id: "u-promoted", visual: "text" as const, effects: undefined },
           { ...base, id: "u-cross", visual: "text" as const, effects: undefined },
           { ...base, id: "u-right", visual: "text" as const, effects: undefined },
         ];
@@ -463,6 +504,7 @@ test("cropping guards hidden decisions, rehomes cross-column changes, preserves 
             sections: [],
             loose: [
               { ...leftBlock, units: ["u-left"] },
+              { ...promotedLeftBlock, units: ["u-promoted"] },
               { ...crossBlock, units: ["u-cross"] },
               { ...rightBlock, units: ["u-right"] },
             ],
@@ -475,24 +517,23 @@ test("cropping guards hidden decisions, rehomes cross-column changes, preserves 
         });
       },
     );
-    await page.route(/\/api\/tasks\/tighten-design\/state$/, async (route) => {
+    await page.route(/\/api\/tasks\/tighten-design\/state(\?.*)?$/, async (route) => {
       const response = await route.fetch(),
         state = await response.json();
+      baseState = state;
       await route.fulfill({
         json: {
           ...state,
-          decisions: {
-            "u-left": "pending",
-            "u-cross": "pending",
-            "u-right": "pending",
-          },
+          decisions: { ...decisions },
         },
       });
     });
     await page.setViewportSize({ width: 1280, height: 600 });
     await page.goto("/?task=tighten-design");
     await expect(page.locator('.paper .change[data-stop="0"]')).toBeVisible();
-    // Blank margin complement beside column changes collapses once painted.
+    // Blank margin complement beside pure-white column changes collapses once
+    // painted, while the faint #fafafa graphic beside right-only stop 3 stays
+    // visible AND adding a review note point unhides a blank margin via :has().
     await expect
       .poll(() =>
         page
@@ -500,10 +541,27 @@ test("cropping guards hidden decisions, rehomes cross-column changes, preserves 
           .count(),
       )
       .toBeGreaterThan(0);
+    await expect
+      .poll(async () =>
+        page.evaluate(() => {
+          const rightStop = document.querySelector<HTMLElement>('.paper .change[data-stop="3"]');
+          const rightCtx = rightStop?.parentElement?.querySelector<HTMLElement>(".paper-context[data-beside-change]");
+          const blankCtx = document.querySelector<HTMLElement>('.paper-context[data-beside-change="true"][data-blank="true"]');
+          if (!rightCtx || !blankCtx) return null;
+          const rightVisible = getComputedStyle(rightCtx).display !== "none" && !rightCtx.dataset.blank;
+          const point = document.createElement("div");
+          point.className = "review-note-point";
+          blankCtx.querySelector(".paper-slice")?.append(point);
+          const unhiddenWithNote = getComputedStyle(blankCtx).display !== "none";
+          point.remove();
+          return { rightVisible, unhiddenWithNote };
+        }),
+      )
+      .toEqual({ rightVisible: true, unhiddenWithNote: true });
 
-    // Select stop 0 (left column), then crop to right column [0.5, 0, 1, 1].
-    await page.locator('.paper .change[data-stop="0"]').click();
-    await expect(page.locator('.paper .change[data-stop="0"]')).toHaveClass(/current/);
+    // Near-half crop [0.49, 0, 1, 1] leaves a 6pt left sliver; cross-column
+    // change (stop 2) must rehome into the right column at full readable width
+    // instead of squashing its continuation into the 6pt sliver.
     await page.evaluate(() => {
       window.addEventListener("papilot:review:pdf-reader-state", (e) => {
         (window as unknown as { lastReaderState: unknown }).lastReaderState = (e as CustomEvent).detail;
@@ -515,24 +573,51 @@ test("cropping guards hidden decisions, rehomes cross-column changes, preserves 
       );
       window.dispatchEvent(
         new CustomEvent("papilot:review:pdf-reader-command", {
+          detail: { type: "crop", crop: [0.49, 0, 1, 1] },
+        }),
+      );
+    });
+    await expect(page.locator('.paper-column[data-column="1"] .change[data-stop="2"]')).toBeVisible();
+    const nearHalfWidth = await page
+      .locator('.paper-column[data-column="1"] .change[data-stop="2"] .side.after .pdf-strip')
+      .last()
+      .evaluate((el) => el.getBoundingClientRect().width);
+    expect(nearHalfWidth).toBeGreaterThan(200);
+
+    // Clear crop, select left stop 0, then crop strictly to right column [0.5, 0, 1, 1].
+    await page.evaluate(() => {
+      window.dispatchEvent(
+        new CustomEvent("papilot:review:pdf-reader-command", {
+          detail: { type: "crop", crop: [0, 0, 1, 1] },
+        }),
+      );
+    });
+    await page.locator('.paper .change[data-stop="0"]').click();
+    await expect(page.locator('.paper .change[data-stop="0"]')).toHaveClass(/current/);
+    await page.evaluate(() => {
+      window.dispatchEvent(
+        new CustomEvent("papilot:review:pdf-reader-command", {
           detail: { type: "crop", crop: [0.5, 0, 1, 1] },
         }),
       );
     });
-    await expect(page.locator('.paper-column[data-column="0"]')).toBeHidden();
-    await expect(page.locator('.paper-column[data-column="1"]')).toBeVisible();
+    await expect(page.locator('.paper-column[data-column="0"]:not([hidden])')).toHaveCount(0);
+    await expect(page.locator('.paper-column[data-column="1"]:not([hidden])')).toHaveCount(2);
 
-    // R2-5: Cross-column change (stop 1) rehomes into the visible right column
+    // Promoted left-only change (stop 1) in a full-width band is hidden too.
+    await expect(page.locator('.paper .change[data-stop="1"]')).toBeHidden();
+
+    // Cross-column change (stop 2) rehomes into the visible right column
     // as a single actionable card (never dropped or duplicated).
-    await expect(page.locator('.paper-column[data-column="1"] .change[data-stop="1"]')).toBeVisible();
-    await expect(page.locator('.paper .change[data-stop="1"]')).toHaveCount(1);
+    await expect(page.locator('.paper-column[data-column="1"] .change[data-stop="2"]')).toBeVisible();
+    await expect(page.locator('.paper .change[data-stop="2"]')).toHaveCount(1);
 
-    // R2-3: Selection reconciles off the hidden left stop; pressing A never
-    // accepts hidden u-left.
+    // Selection reconciles off hidden left stops onto visible right-column stop.
     await expect(page.locator('.paper .change[data-stop="0"]')).not.toHaveClass(/current/);
+    await expect(page.locator('.paper .change[data-stop="1"]')).not.toHaveClass(/current/);
     await expect(page.locator('.paper-column[data-column="1"] .change.current')).toHaveCount(1);
 
-    // R2-7: ChangeMap shows only the 2 visible right-column stops (1 & 2) with
+    // ChangeMap shows only the 2 visible right-column stops (2 & 3) with
     // an active roving tabIndex=0 and working ArrowDown keyboard focus.
     const marks = page.locator(".change-map-mark");
     await expect(marks).toHaveCount(2);
@@ -545,22 +630,39 @@ test("cropping guards hidden decisions, rehomes cross-column changes, preserves 
     const focusedAfter = await page.evaluate(
       () => (document.activeElement as HTMLElement)?.dataset.stopIndex,
     );
-    expect(focusedBefore).toBe("1");
-    expect(focusedAfter).toBe("2");
+    expect(focusedBefore).toBe("2");
+    expect(focusedAfter).toBe("3");
 
-    // R2-3 continued: Press A while hidden stop 0 is cropped away -> must never
-    // send u-left in any decision payload.
+    // Keyboard A accepts visible u-cross, then visible u-right, NEVER accepts
+    // hidden u-left or u-promoted, and does not show a premature "All changes
+    // reviewed" completion toast while hidden pending changes remain.
     await page.locator("#paper").focus();
     await page.keyboard.press("a");
+    await expect.poll(() => decisionPayloads.length).toBe(1);
+    expect(decisionPayloads[0].changes).toEqual(["u-cross"]);
+    await page.keyboard.press("a");
+    await expect.poll(() => decisionPayloads.length).toBe(2);
+    expect(decisionPayloads[1].changes).toEqual(["u-right"]);
+    await expect(page.getByText("All changes reviewed")).toHaveCount(0);
+    await page.keyboard.press("a");
     await page.waitForTimeout(200);
-    expect(decisionPayloads.some((p) => p.changes.includes("u-left"))).toBe(false);
+    expect(decisionPayloads).toHaveLength(2);
+    expect(
+      decisionPayloads.some(
+        (p) => p.changes.includes("u-left") || p.changes.includes("u-promoted"),
+      ),
+    ).toBe(false);
 
-    // R2-6: Capture right-column bookmark while cropped at a y below left-only
-    // change 0 (so left and right columns have unequal scroll offsets once
-    // uncropped), clear crop, jump back, and verify it lands on the right
-    // column (not left column) and retains x>=300.
-    await page.locator("#paper").evaluate((el) => {
-      el.scrollTop = Math.round(el.scrollHeight * 0.45);
+    // Capture right-column bookmark while cropped at y=200 (below pending
+    // left-only change 0 in the first columns zone, where left and right
+    // columns have unequal scroll offsets once uncropped), clear crop, jump
+    // back, and verify it lands on the right column and retains x>=300.
+    await page.evaluate(() => {
+      window.dispatchEvent(
+        new CustomEvent("papilot:review:pdf-reader-command", {
+          detail: { type: "jump", page: 1, left: 300, top: 600 },
+        }),
+      );
     });
     await page.waitForTimeout(150);
     const captured = await page.evaluate(() => {
@@ -577,8 +679,8 @@ test("cropping guards hidden decisions, rehomes cross-column changes, preserves 
         }),
       );
     });
-    await expect(page.locator('.paper-column[data-column="0"]')).toBeVisible();
-    await expect(page.locator('.paper-column[data-column="1"]')).toBeVisible();
+    await expect(page.locator('.paper-column[data-column="0"]:not([hidden])')).toHaveCount(2);
+    await expect(page.locator('.paper-column[data-column="1"]:not([hidden])')).toHaveCount(2);
 
     // Jump to the captured right-column bookmark and verify it lands on the
     // right column's scroll position and retains the right column on capture.

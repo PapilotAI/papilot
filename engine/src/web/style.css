@@ -1106,7 +1106,7 @@ kbd {
   line-height: 0;
   overflow-x: clip;
 }
-.paper-context[data-blank="true"] {
+.paper-context[data-blank="true"]:not(:has(.review-note-mark, .review-note-box, .review-note-point, .review-note-tag)) {
   display: none;
 }
 .paper-band {

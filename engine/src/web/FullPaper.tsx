@@ -14,7 +14,7 @@ type TextContent = Awaited<ReturnType<PDFPageProxy["getTextContent"]>>;
 import worker from "pdfjs-dist/build/pdf.worker.min.mjs?url";
 import type { ChangeBlock, PageColumnLayout, Rect } from "../types.ts";
 import { t } from "./i18n.ts";
-import { inferSpanning, locator, paperPlan, resolvePageColumns, type Cut, type PageBand, type PageRef, type PlacedChange } from "./paper.ts";
+import { inferSpanning, locator, minColumnHostWidth, paperPlan, resolvePageColumns, type Cut, type PageBand, type PageRef, type PlacedChange } from "./paper.ts";
 import { cMapData } from "./pdf-cmaps.ts";
 import { fullPaperReader } from './full-paper-reader.ts';
 import type { PdfReaderCrop } from './pdf-reader.ts';
@@ -283,18 +283,17 @@ export function FullPaper({
   const cropped = Boolean(crop && (crop[0] > 0 || crop[2] < 1));
   const visLeft = loaded && cropped && crop ? crop[0] * loaded.width : 0;
   const visRight = loaded && cropped && crop ? crop[2] * loaded.width : (loaded?.width ?? 0);
-  // Only re-plan multi-spot change hosts when cropping actually hides a column,
-  // keeping ordinary margin crops free of plan churn.
+  // Only re-plan multi-spot change hosts when cropping hides or narrows a
+  // column below hostable width, keeping ordinary margin crops free of churn.
   const hiddenColumnCrop = useMemo<readonly [number, number] | undefined>(() => {
     if (!loaded || !cropped) return undefined;
     const splits = new Set<number>([loaded.width / 2]);
     for (const entry of pageColumns ?? []) splits.add(entry.split);
     if (inferredColumns) for (const entry of inferredColumns.values()) splits.add(entry.split);
     for (const split of splits) {
-      if (
-        Math.min(split, visRight) - Math.max(0, visLeft) <= 0.5 ||
-        Math.min(loaded.width, visRight) - Math.max(split, visLeft) <= 0.5
-      ) {
+      const leftVis = Math.min(split, visRight) - Math.max(0, visLeft),
+        rightVis = Math.min(loaded.width, visRight) - Math.max(split, visLeft);
+      if (leftVis < minColumnHostWidth(split) || rightVis < minColumnHostWidth(loaded.width - split)) {
         return [visLeft, visRight];
       }
     }
@@ -423,23 +422,43 @@ function Pages({
     visSpan = Math.max(1, visRight - visLeft),
     cropSpan = visSpan / Math.max(1, paper.width);
   const hiddenStops = useMemo(() => {
-    const hidden: number[] = [];
+    const stripVisibleInCrop = (block: ChangeBlock) => {
+      const strips = [...block.before, ...block.after];
+      if (!strips.length) return true;
+      return strips.some((s) => {
+        const left = s.left ?? 0,
+          right = left + s.width;
+        return Math.min(right, visRight) - Math.max(left, visLeft) > 0.5;
+      });
+    };
+    const hidden = new Set<number>();
     for (const bands of paper.pages) {
       for (const band of bands) {
-        if (band.kind !== "columns") continue;
+        if (band.kind === "full") {
+          if (!cropped) continue;
+          for (const cut of band.cuts) {
+            for (const c of cut.shown) {
+              if (!stripVisibleInCrop(c.block)) hidden.add(c.index);
+            }
+          }
+          continue;
+        }
         for (const col of band.columns) {
           const l = Math.max(col.left, visLeft),
             r = Math.min(col.right, visRight);
-          if (r - l <= 0.5) {
-            for (const cut of col.cuts) {
-              for (const c of cut.shown) hidden.push(c.index);
+          for (const cut of col.cuts) {
+            for (const c of cut.shown) {
+              if (r - l <= 0.5 || (cropped && !stripVisibleInCrop(c.block))) {
+                hidden.add(c.index);
+              }
             }
           }
         }
       }
     }
-    return hidden.sort((a, b) => a - b);
-  }, [paper, visLeft, visRight]);
+    return [...hidden].sort((a, b) => a - b);
+  }, [paper, cropped, visLeft, visRight]);
+  const hiddenStopSet = useMemo(() => new Set(hiddenStops), [hiddenStops]);
   useEffect(() => {
     onHiddenStopsRef.current?.(hiddenStops);
   }, [hiddenStops]);
@@ -479,9 +498,13 @@ function Pages({
               ownColRight = sLeft >= split - 2 ? paper.width : split;
             let srcVisLeft = Math.max(ownColLeft, visLeft),
               srcVisRight = Math.min(ownColRight, visRight);
-            // When the source column itself was cropped away (e.g. a rehomed
-            // multi-column change), show the strip unclipped in its new track.
-            if (srcVisRight <= srcVisLeft + 0.5) {
+            // When the source column itself was cropped away or narrowed to a
+            // sliver (e.g. a rehomed multi-column change), show the strip
+            // unclipped in its new track.
+            if (
+              srcVisRight - srcVisLeft < minColumnHostWidth(ownColRight - ownColLeft) ||
+              Math.min(sLeft + sWidth, srcVisRight) - Math.max(sLeft, srcVisLeft) <= 0.5
+            ) {
               srcVisLeft = ownColLeft;
               srcVisRight = ownColRight;
             }
@@ -588,9 +611,13 @@ function Pages({
               <Fragment key={`band-${b}`}>
                 {band.cuts.map((cut, i) => (
                   <div key={`${b}:${i}`} data-reading-anchor={`${page}:${b}:${i}`} data-pdf-top={cut.top} data-pdf-bottom={cut.bottom}>
-                    {cut.shown.map((c) => (
-                      <Fragment key={c.index}>{render(c.block, c.index)}</Fragment>
-                    ))}
+                    {cut.shown.map((c) =>
+                      hiddenStopSet.has(c.index) ? (
+                        <div key={c.index} hidden>{render(c.block, c.index)}</div>
+                      ) : (
+                        <Fragment key={c.index}>{render(c.block, c.index)}</Fragment>
+                      ),
+                    )}
                     {context(cut, 0, paper.width, visLeft, visRight)}
                   </div>
                 ))}
@@ -634,9 +661,13 @@ function Pages({
                           data-pdf-left={col.left}
                           data-pdf-right={col.right}
                         >
-                          {cut.shown.map((c) => (
-                            <Fragment key={c.index}>{render(c.block, c.index)}</Fragment>
-                          ))}
+                          {cut.shown.map((c) =>
+                            span > 0.5 && hiddenStopSet.has(c.index) ? (
+                              <div key={c.index} hidden>{render(c.block, c.index)}</div>
+                            ) : (
+                              <Fragment key={c.index}>{render(c.block, c.index)}</Fragment>
+                            ),
+                          )}
                           {context(cut, col.left, col.right, l, r)}
                         </div>
                       ))}
@@ -696,7 +727,7 @@ function hasCanvasInk(canvas: HTMLCanvasElement): boolean {
   if (!ctx) return false;
   const { data } = ctx.getImageData(0, 0, canvas.width, canvas.height);
   for (let i = 0; i < data.length; i += 4) {
-    if (data[i + 3] > 10 && (data[i] < 248 || data[i + 1] < 248 || data[i + 2] < 248)) {
+    if (data[i + 3] > 0 && (data[i] < 255 || data[i + 1] < 255 || data[i + 2] < 255)) {
       return true;
     }
   }
@@ -796,11 +827,14 @@ function paint(container: HTMLElement, paper: Paper, root: HTMLElement | null, c
         if (live()) {
           const textSlices = await text(content, page, slices, cssWidth / size.width, entry, live);
           if (live()) {
-            // Suppress residual margin slices beside a change only once both
-            // raster pixels and PDF text prove they carry no content.
+            // Suppress residual margin slices beside a change only once raster
+            // pixels, PDF text, and review-note layers prove they carry nothing.
             for (const ctxEl of besideContexts) {
               const ctxSlices = Array.from(ctxEl.querySelectorAll<HTMLElement>(".paper-slice"));
-              const hasContent = ctxSlices.some((s) => inkedSlices.has(s) || textSlices.has(s));
+              const hasAnnotation = Boolean(
+                ctxEl.querySelector(".review-note-mark, .review-note-box, .review-note-point, .review-note-tag"),
+              );
+              const hasContent = hasAnnotation || ctxSlices.some((s) => inkedSlices.has(s) || textSlices.has(s));
               if (hasContent) delete ctxEl.dataset.blank;
               else ctxEl.dataset.blank = "true";
             }

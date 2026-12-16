@@ -2,7 +2,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperti
 import * as pdfjs from "pdfjs-dist";
 import type { PDFDocumentProxy, PDFPageProxy, RenderTask } from "pdfjs-dist";
 type TextContent = Awaited<ReturnType<PDFPageProxy["getTextContent"]>>;
-import type { Strip } from "../types.ts";
+import type { PageColumnLayout, Strip } from "../types.ts";
 import { t } from "./i18n.ts";
 import { StripMarks } from "./PdfStrip.tsx";
 import { CMapData } from "./FullPaper.tsx";
@@ -47,8 +47,11 @@ async function open(url: string, tasks: ReturnType<typeof pdfjs.getDocument>[], 
   return { pdf, width: first.width, height: first.height, labels: await pdf.getPageLabels().catch(() => null), words: pages.map((page) => page.words), sizes: pages.map((page) => page.size) };
 }
 
-function place(doc: Doc, changes: PlacedChange[], side: Side): Placed[] {
-  const refs = changes.flatMap(({ block }) => block.identical ? [] : block[side].filter((s) => s.top !== undefined));
+function place(doc: Doc, changes: PlacedChange[], side: Side, pageColumns?: readonly PageColumnLayout[]): Placed[] {
+  const refs = [
+    ...(pageColumns ?? []),
+    ...changes.flatMap(({ block }) => block.identical ? [] : block[side].filter((s) => s.top !== undefined)),
+  ];
   const find = locator(doc.pdf.numPages, doc.labels, refs), placed: Placed[] = [];
   for (const { block, index } of changes) {
     // An unchanged passage that only moved or reflowed has nothing to mark.
@@ -75,8 +78,8 @@ function barSpan(index: number, b: number | null, a: number | null, oldLines: Ma
 }
 
 // Where each change prints on both versions' pages, and its bar's extent.
-function layout(docs: { before: Doc; after: Doc }, changes: PlacedChange[], pairs: PagePair[]) {
-  const old = place(docs.before, changes, "before"), next = place(docs.after, changes, "after");
+function layout(docs: { before: Doc; after: Doc }, changes: PlacedChange[], pairs: PagePair[], pageColumns?: readonly PageColumnLayout[]) {
+  const old = place(docs.before, changes, "before"), next = place(docs.after, changes, "after", pageColumns);
   // Each change's lines on a page, as a share of the page's height: where
   // its bar in the middle column runs.
   const extents = (list: Placed[], doc: Doc) => {
@@ -107,7 +110,7 @@ function layout(docs: { before: Doc; after: Doc }, changes: PlacedChange[], pair
   return { old, next, oldLines, newLines };
 }
 
-export function ComparePages({ active, restorePlace = true, before, after, beforeSvg, afterSvg, resource, files, changes, current, states, controls, onSelect, onDeselected, scrollRoot, readingPlace, crop, onCrop, onReady, onUnavailable }: {
+export function ComparePages({ active, restorePlace = true, before, after, beforeSvg, afterSvg, resource, files, changes, pageColumns, current, states, controls, onSelect, onDeselected, scrollRoot, readingPlace, crop, onCrop, onReady, onUnavailable }: {
   /** False while the full paper is shown: both PDFs stay loaded, their pages
    *  are not rendered. */
   active: boolean;
@@ -124,6 +127,7 @@ export function ComparePages({ active, restorePlace = true, before, after, befor
   /** Where the changes' comparison crops are. */
   files: string;
   changes: PlacedChange[];
+  pageColumns?: readonly PageColumnLayout[];
   current: number;
   /** Each change's decision state, for its marks. */
   states: (index: number) => string;
@@ -215,7 +219,7 @@ export function ComparePages({ active, restorePlace = true, before, after, befor
   // The pages are paired once per pair of PDFs, and the changes placed once
   // per round: a click re-renders the view without either.
   const pairs = useMemo(() => docs && alignPages(docs.before.words, docs.after.words), [docs]);
-  const marks = useMemo(() => docs && pairs && layout(docs, changes, pairs), [docs, changes, pairs]);
+  const marks = useMemo(() => docs && pairs && layout(docs, changes, pairs, pageColumns), [docs, changes, pairs, pageColumns]);
   if (!active) return null;
   if (error) return <p className="empty" role="alert">{error}</p>;
   // Not the full paper's loading status: the review stays shown meanwhile.

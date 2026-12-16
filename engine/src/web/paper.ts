@@ -83,11 +83,15 @@ export interface PageRef {
   label: string;
 }
 
+// Minimum visible width (in PDF points) required for a column track to host
+// a readable change card; narrower crops are treated as clipped gutter slivers.
+export const minColumnHostWidth = (colSpan: number) => Math.min(colSpan * 0.25, 72);
+
 // The page of this PDF that shows a strip or column-layout entry of the
 // round's PDF. Full builds map directly by physical index when every reference's
 // physical page carries its exact label (preventing duplicate page labels like
 // ["1", "2", "1"] from colliding); partial-chapter builds align distinct source
-// pages forward through the full PDF's labels.
+// pages monotonically forward without backward wraparound or collisions.
 export function locator(
   count: number,
   labels: string[] | null,
@@ -110,6 +114,7 @@ export function locator(
     };
   }
   const bySourcePage = new Map<number, number>();
+  const claimed = new Set<number>();
   let cursor = 0;
   if (references?.length) {
     const distinct = new Map<number, string>();
@@ -117,10 +122,10 @@ export function locator(
       if (!distinct.has(ref.page)) distinct.set(ref.page, ref.label);
     }
     for (const [srcPage, label] of [...distinct.entries()].sort((a, b) => a[0] - b[0])) {
-      let found = labels.indexOf(label, cursor);
-      if (found < 0) found = labels.indexOf(label, 0);
+      const found = labels.indexOf(label, cursor);
       if (found >= 0) {
         bySourcePage.set(srcPage, found);
+        claimed.add(found);
         cursor = found + 1;
       }
     }
@@ -128,19 +133,25 @@ export function locator(
   return (ref: PageRef) => {
     const known = bySourcePage.get(ref.page);
     if (known !== undefined) return known;
-    if (!references?.length) {
-      const idx = ref.page - 1;
-      if (idx >= 0 && idx < count && labels[idx] === ref.label) {
-        bySourcePage.set(ref.page, idx);
-        return idx;
-      }
+    if (references?.length) return -1;
+    // Ad-hoc calls without a reference list: accept an unclaimed exact physical
+    // match, otherwise search monotonically within neighbor bounds.
+    const idx = ref.page - 1;
+    if (idx >= 0 && idx < count && labels[idx] === ref.label && !claimed.has(idx)) {
+      bySourcePage.set(ref.page, idx);
+      claimed.add(idx);
+      return idx;
     }
-    for (const from of [cursor, 0]) {
-      const found = labels.indexOf(ref.label, from);
-      if (found >= 0) {
-        bySourcePage.set(ref.page, found);
-        cursor = found + 1;
-        return found;
+    let minIdx = 0, maxIdx = count;
+    for (const [srcPage, mapped] of bySourcePage) {
+      if (srcPage < ref.page) minIdx = Math.max(minIdx, mapped + 1);
+      else if (srcPage > ref.page) maxIdx = Math.min(maxIdx, mapped);
+    }
+    for (let i = minIdx; i < maxIdx; i++) {
+      if (labels[i] === ref.label && !claimed.has(i)) {
+        bySourcePage.set(ref.page, i);
+        claimed.add(i);
+        return i;
       }
     }
     return -1;
@@ -237,12 +248,17 @@ export function paperPlan({
       (s) => s.width <= limit,
     );
   };
-  const isColumnVisible = (column: -1 | 0 | 1, page: number) => {
-    if (!visibleX || column < 0) return true;
-    const split = splitOf(page),
-      colLeft = column === 0 ? 0 : split,
-      colRight = column === 0 ? split : width;
-    return Math.min(colRight, visibleX[1]) - Math.max(colLeft, visibleX[0]) > 0.5;
+  const isSpotHostable = (
+    spot: { page: number; left: number; right: number; column: -1 | 0 | 1 },
+    effectiveCol: -1 | 0 | 1 = spot.column,
+  ) => {
+    if (!visibleX || effectiveCol < 0) return true;
+    const split = splitOf(spot.page),
+      colLeft = effectiveCol === 0 ? 0 : split,
+      colRight = effectiveCol === 0 ? split : width,
+      colVisSpan = Math.min(colRight, visibleX[1]) - Math.max(colLeft, visibleX[0]),
+      stripVisSpan = Math.min(spot.right, visibleX[1]) - Math.max(spot.left, visibleX[0]);
+    return colVisSpan >= minColumnHostWidth(colRight - colLeft) && stripVisSpan > 0.5;
   };
   let last: Footprint | null = null;
   for (const change of changes) {
@@ -285,9 +301,9 @@ export function paperPlan({
     if (
       visibleX &&
       planned.length > 1 &&
-      !isColumnVisible(defaultHostCol, planned[0].page)
+      !isSpotHostable(planned[0], defaultHostCol)
     ) {
-      const visibleSpot = planned.findIndex((p) => isColumnVisible(p.column, p.page));
+      const visibleSpot = planned.findIndex((p) => isSpotHostable(p));
       if (visibleSpot >= 0) hostIndex = visibleSpot;
     }
     for (const [k, spot] of planned.entries()) {

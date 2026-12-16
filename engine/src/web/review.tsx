@@ -1364,7 +1364,8 @@ export function ReviewApp({
     }
     const after = withQueued(snapshot.current.state?.decisions ?? {}, [...queue.current!.pending, entry]);
     const target = pendingUnits(stops[current], after).some(inFocus) && !hiddenStopSet.has(current) ? current : nextPending(stops, after, current, focused, hiddenStopSet);
-    if (target < 0)
+    const anyPending = nextPending(stops, after, current, focused);
+    if (target < 0 && anyPending < 0)
       entry.done = changes
         ? (kind === "accept" ? t("All changes are staged.") : "")
         : focused ? t("Review complete") : t("All changes reviewed. Your decisions are saved.");
@@ -3208,6 +3209,7 @@ export function ReviewApp({
                       resource={resource}
                       files=""
                       changes={compareChanges}
+                      pageColumns={detail.pageColumns}
                       current={current}
                       states={(at) => stopState(stops[at]?.units ?? [], decisions)}
                       controls={(at) => actionBar(at, true)}

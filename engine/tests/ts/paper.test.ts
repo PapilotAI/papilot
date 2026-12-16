@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { alignPages, BAR_HEIGHT, BAR_SPACING, freeSlot, inferSpanning, paperPlan, resolvePageColumns, scope, type PageBand, type PlacedChange } from "../../src/web/paper.ts";
+import { alignPages, BAR_HEIGHT, BAR_SPACING, freeSlot, inferSpanning, locator, paperPlan, resolvePageColumns, scope, type PageBand, type PlacedChange } from "../../src/web/paper.ts";
 import type { PageColumnLayout, Rect, Strip } from "../../src/types.ts";
 
 const strip = ([left, top, right, bottom]: Rect, page = 1, label = String(page)): Strip => ({
@@ -254,9 +254,20 @@ it("places strips on the right physical page when page labels repeat", () => {
   expect(allCuts(partial.pages[1]).flatMap((c) => c.shown.map((s) => s.index))).toEqual([0]);
   expect(allCuts(partial.pages[3]).flatMap((c) => c.shown.map((s) => s.index))).toEqual([1]);
   expect(partial.pages[3][0]).toMatchObject({ kind: "full", top: 0, bottom: 80 });
+
+  // Locator must never wrap backward or collide distinct source pages when
+  // repeated labels exceed available occurrences.
+  const find = locator(3, ["1", "2", "1"], [
+    { page: 1, label: "1" },
+    { page: 2, label: "1" },
+    { page: 3, label: "1" },
+  ]);
+  expect(find({ page: 1, label: "1" })).toBe(0);
+  expect(find({ page: 2, label: "1" })).toBe(2);
+  expect(find({ page: 3, label: "1" })).toBe(-1);
 });
 
-it("rehomes a multi-column change onto its visible continuation when cropping hides its host column", () => {
+it("rehomes a multi-column change onto its visible continuation when cropping hides or slivers its host column", () => {
   const multi = change(0, [
     strip([40, 600, 290, 640]),
     strip([310, 80, 560, 120]),
@@ -268,12 +279,14 @@ it("rehomes a multi-column change onto its visible continuation when cropping hi
     expect(uncroppedBand.columns[0].cuts.flatMap((c) => c.shown.map((s) => s.index))).toEqual([0]);
     expect(uncroppedBand.columns[1].cuts.flatMap((c) => c.shown)).toEqual([]);
   }
-  const rightOnly = plan([multi], 1, null, undefined, [300, 600]);
-  const rightBand = rightOnly.pages[0][0];
-  expect(rightBand.kind).toBe("columns");
-  if (rightBand.kind === "columns") {
-    expect(rightBand.columns[0].cuts.flatMap((c) => c.shown)).toEqual([]);
-    expect(rightBand.columns[1].cuts.flatMap((c) => c.shown.map((s) => s.index))).toEqual([0]);
+  for (const visibleX of [[300, 600], [294, 600]] as const) {
+    const cropped = plan([multi], 1, null, undefined, visibleX);
+    const band = cropped.pages[0][0];
+    expect(band.kind).toBe("columns");
+    if (band.kind === "columns") {
+      expect(band.columns[0].cuts.flatMap((c) => c.shown)).toEqual([]);
+      expect(band.columns[1].cuts.flatMap((c) => c.shown.map((s) => s.index))).toEqual([0]);
+    }
   }
 });
 
