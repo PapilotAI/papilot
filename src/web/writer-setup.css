@@ -62,12 +62,12 @@
 .writer-custom-api>.writer-model-settings,
 .writer-custom-api>.writer-probe-status,
 .writer-custom-api>.writer-error{grid-column:1 / -1}
-.settings-dialog .writer-custom-api :is(input,select){box-sizing:border-box;width:100%;min-width:0;height:28px;margin:0;padding:0 9px;border:1px solid var(--line);border-radius:var(--r-md);background:var(--raised);box-shadow:0 1px 2px rgb(0 0 0/.04),inset 0 -1px 0 rgb(0 0 0/.03);font-size:12.5px;line-height:1.35;color:var(--text);transition:border-color .14s var(--ease),background-color .14s var(--ease),box-shadow .14s var(--ease)}
-:root[data-theme="dark"] .settings-dialog .writer-custom-api :is(input,select){background:rgb(255 255 255/.04);box-shadow:inset 0 1px 0 rgb(255 255 255/.05)}
+.settings-dialog .writer-custom-api :is(input,select){box-sizing:border-box;width:100%;min-width:0;height:28px;margin:0;padding:0 9px;border:1px solid var(--line);border-radius:var(--r-md);background-color:var(--raised);box-shadow:0 1px 2px rgb(0 0 0/.04),inset 0 -1px 0 rgb(0 0 0/.03);font-size:12.5px;line-height:1.35;color:var(--text);transition:border-color .14s var(--ease),background-color .14s var(--ease),box-shadow .14s var(--ease)}
+:root[data-theme="dark"] .settings-dialog .writer-custom-api :is(input,select){background-color:rgb(255 255 255/.04);box-shadow:inset 0 1px 0 rgb(255 255 255/.05)}
 .settings-dialog .writer-custom-api :is(input,select):hover:not(:disabled){border-color:var(--line-strong)}
 .settings-dialog .writer-custom-api select{appearance:none;-webkit-appearance:none;padding-right:26px;background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%23888888' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");background-repeat:no-repeat;background-position:right 8px center;background-size:12px 12px}
-.settings-dialog .writer-custom-api :is(input,select):focus{border-color:var(--accent);background:var(--raised);box-shadow:0 0 0 2px color-mix(in srgb,var(--accent) 16%,transparent)}
-:root[data-theme="dark"] .settings-dialog .writer-custom-api :is(input,select):focus{background:rgb(255 255 255/.06)}
+.settings-dialog .writer-custom-api :is(input,select):focus{border-color:var(--accent);background-color:var(--raised);box-shadow:0 0 0 2px color-mix(in srgb,var(--accent) 16%,transparent)}
+:root[data-theme="dark"] .settings-dialog .writer-custom-api :is(input,select):focus{background-color:rgb(255 255 255/.06)}
 .settings-dialog .writer-model-settings input[type=number]{appearance:textfield;-moz-appearance:textfield;font-variant-numeric:tabular-nums}
 .settings-dialog .writer-model-settings input[type=number]::-webkit-inner-spin-button,
 .settings-dialog .writer-model-settings input[type=number]::-webkit-outer-spin-button{-webkit-appearance:none;margin:0}

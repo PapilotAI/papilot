@@ -329,6 +329,12 @@ try {
       await f.page.locator('.writer-provider').last().click();
       await f.page.locator('.writer-custom-api summary').click();
       await fits(f.page, `${language}/${width}/custom-api`);
+      if (language === 'en' && width === 1280) {
+        const apiSelect = f.page.locator('.writer-custom-api select').first();
+        assert.notEqual(await apiSelect.evaluate(el => getComputedStyle(el).backgroundImage), 'none', 'Custom API select chevron must remain visible in light mode');
+        await apiSelect.focus();
+        assert.notEqual(await apiSelect.evaluate(el => getComputedStyle(el).backgroundImage), 'none', 'Custom API select chevron must remain visible on focus in light mode');
+      }
       if (language === 'zh-Hans') {
         await f.page.locator('.writer-custom-api').screenshot({ animations: 'disabled', path: `test-results/custom-api-${width}.png` });
       }
@@ -346,6 +352,12 @@ try {
     await f.page.locator('.writer-provider').last().click();
     await f.page.locator('.writer-custom-api summary').click();
     await fits(f.page, `${language}/dark/custom-api`);
+    if (language === 'en') {
+      const darkSelect = f.page.locator('.writer-custom-api select').first();
+      assert.notEqual(await darkSelect.evaluate(el => getComputedStyle(el).backgroundImage), 'none', 'Custom API select chevron must remain visible in dark mode');
+      await darkSelect.focus();
+      assert.notEqual(await darkSelect.evaluate(el => getComputedStyle(el).backgroundImage), 'none', 'Custom API select chevron must remain visible on focus in dark mode');
+    }
     if (language === 'zh-Hans') await f.page.locator('.writer-custom-api').screenshot({ animations: 'disabled', path: 'test-results/custom-api-dark.png' });
     await f.context.close();
   }

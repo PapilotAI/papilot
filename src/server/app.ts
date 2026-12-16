@@ -1483,6 +1483,7 @@ export async function buildApp(options: AppOptions) {
         return { ...(groupInstruction ? { context: ['Color group instruction: ' + groupInstruction] } : {}), ...(paper ? { paper } : {}), ...(chat ? { chat } : {}), ...(noteId ? { id: string(noteId, 'Note ID', 100) } : {}), where: string(note.where, 'Note location'), quote: optional(note.quote, 'PDF text'), comment, ...(note.group ? { group: note.group } : {}), ...(note.kind ? { kind: note.kind } : {}), ...(stamp ? { stamp } : {}), ...(anchor ? { anchor: { sources, ...(anchor.round ? { round: anchor.round } : {}) } } : {}) };
       });
     }
+    const enqueueOrigin = workspace.enqueueContext(task.id);
     const text = feedback || skill || reviewNotes || attachments.length ? optional(b.text, 'Revision instructions') : string(b.text, 'Revision instructions');
     // A comment on the task's PDF brings its page as an image, and its source lines.
     if (reviewNotes?.some(note => note.paper)) {
@@ -1514,7 +1515,7 @@ export async function buildApp(options: AppOptions) {
     }
     const requestKey = string(b.requestKey, 'Request ID', 100);
     const existingRun = Boolean(store.runByKey(requestKey));
-    const result = await workspace.enqueue(task.id, text, requestKey, true, { skill, feedback, reviewNotes, attachments, returnedNotes, dispatch });
+    const result = await workspace.enqueue(task.id, text, requestKey, true, { skill, feedback, reviewNotes, attachments, returnedNotes, dispatch, origin: enqueueOrigin });
     if (!existingRun && !feedback && text.trim()) inputHistory.record(text);
     return result;
   });
