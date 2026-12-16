@@ -8,6 +8,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { Store } from '../src/server/store.ts';
+import { Memory } from '../src/server/memory.ts';
 import { Workspace, accountUsage, acceptedFiles, agentModel, lightModel } from '../src/server/workspace.ts';
 import { findSkill } from '../src/server/skills.ts';
 import { reviewInstructions } from '../src/conversation.ts';
@@ -3733,11 +3734,15 @@ test('supervised mode requires interactive approval before file-mutating paper m
     await assert.rejects(declinedPromise, /declined/);
     assert.deepEqual(writes, []);
 
-    // Accepted memory_add executes cleanly.
-    const acceptedPromise = (f.workspace as any).invokePaperTool(f.store.task(f.task.id), 'memory_add', { scope: 'shared', text: 'Use US English.' }, () => true);
+    // Accepted memory_add executes cleanly, and personal scope displays the configured memory file path.
+    const customMemoryPath = path.join('/custom/memory/dir', 'prefs.md');
+    f.workspace.memory = new Memory({ user: '/custom/memory/dir', file: 'prefs.md' });
+    const acceptedPromise = (f.workspace as any).invokePaperTool(f.store.task(f.task.id), 'memory_add', { scope: 'personal', text: 'Use US English.' }, () => true);
     await tick();
     const secondReq = [...f.workspace.requests.values()].find(r => r.taskId === f.task.id);
     assert.ok(secondReq);
+    assert.deepEqual(secondReq.params.paths, [customMemoryPath]);
+    assert.ok(String(secondReq.params.command).includes(customMemoryPath));
     f.workspace.answer(secondReq.id, { decision: 'accept' });
     assert.deepEqual(await acceptedPromise, { added: true });
     assert.equal(writes.length, 1);

@@ -2431,7 +2431,8 @@ ${['antigravity', 'zcode'].includes(runAgent) ? 'Use file tools for manuscript e
     if (!this.paperTools) throw agentToolError('Paper tools are unavailable.');
     if (task.mode !== 'review' && task.permissions === 'supervised' && MEMORY_WRITE_TOOLS.has(tool)) {
       const scope = typeof (args as { scope?: unknown } | null)?.scope === 'string' ? (args as { scope: string }).scope : 'paper';
-      const targetPath = scope === 'shared' ? '.papilot/memory.md' : scope === 'personal' ? '~/.papilot/memory.md' : '.papilot/memory.local.md';
+      const personalPath = path.join(this.memory.roots.user, this.memory.roots.file || 'memory.md');
+      const targetPath = scope === 'shared' ? '.papilot/memory.md' : scope === 'personal' ? personalPath : '.papilot/memory.local.md';
       const actionLabel = tool === 'memory_remove' ? 'Remove writing preference' : tool === 'memory_update' ? 'Update writing preference' : 'Save writing preference';
       const id = randomUUID();
       const decision = await new Promise<string>(resolve => {

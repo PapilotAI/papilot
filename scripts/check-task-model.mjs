@@ -22,7 +22,7 @@ const runtime = { connected: true, authenticated: true, account: null, error: nu
 ] };
 const snapshot = { version: 'test', csrf: 'test', projects: [{ id: 'paper', name: 'Paper', path: '/tmp/paper', createdAt: 1 }], tasks: [task], requests: [], runtime, runtimes: { codex: runtime, claude: { ...runtime, models: [{ id: 'opus', name: 'Opus', isDefault: true, efforts: ['low', 'high'], defaultEffort: 'high' }] } } };
 const modelChanges = [], agentSwitches = [], messages = [];
-let modelFailure = false, holdModel, releaseModel;
+let modelFailure = false, holdModel, releaseModel, holdAgentSwitch, releaseAgentSwitch;
 await context.addInitScript(() => {
   localStorage.setItem('papilot:task', 'fixture-task');
   localStorage.setItem('papilot:recent-models', JSON.stringify([{ agent: 'claude', model: 'opus' }]));
@@ -59,6 +59,7 @@ await page.route('**/api/**', async route => {
       return route.fulfill({ status: 400, json: { error: 'Confirm stopping the current turn before switching agents.' } });
     }
     Object.assign(task, { agent: body.agent, model: body.model || null, effort: body.effort || null, permissions: body.permissions });
+    if (holdAgentSwitch) await holdAgentSwitch;
     return json(task);
   }
   if (url.pathname.endsWith('/messages')) { messages.push(route.request().postDataJSON()); return json({ ok: true }); }
@@ -182,6 +183,25 @@ try {
     delete window.papilotDesktop;
     window.dispatchEvent(new Event('online'));
   });
+  // A delayed successful cross-agent switch where a state refresh updates task to the destination model first must not write the destination model under the outgoing agent.
+  holdAgentSwitch = new Promise(resolve => { releaseAgentSwitch = resolve; });
+  await taskSettings.click();
+  await taskModelMenu.getByRole('tab', { name: 'Claude', exact: true }).click();
+  await taskModelMenu.getByRole('option', { name: 'Opus · Claude', exact: true }).click();
+  await expect.poll(() => agentSwitches.length).toBe(2);
+  // Trigger a state refresh while /agent is still in flight (task already reflects Claude opus on the server).
+  await page.evaluate(() => window.dispatchEvent(new Event('online')));
+  await expect(taskSettings).toContainText('Opus');
+  releaseAgentSwitch(); holdAgentSwitch = null;
+  await expect(taskSettings).toBeEnabled();
+  assert.equal(await page.evaluate(() => localStorage.getItem('papilot:model-preferences:["codex","opus"]')), null, 'outgoing agent must not record destination model when state refreshes before /agent resolves');
+  // Restore Codex fast-model for subsequent assertions.
+  Object.assign(task, { agent: 'codex', model: 'fast-model', effort: 'medium', serviceTier: 'default' });
+  await page.evaluate(() => {
+    localStorage.removeItem('papilot:model-preferences:["codex","fast-model"]');
+    window.dispatchEvent(new Event('online'));
+  });
+  await expect(taskSettings).toContainText('Fast model');
   await taskSettings.click();
   await expect(effortOption(taskEffort, 'Medium')).toHaveAttribute('aria-checked', 'true');
   await taskModelMenu.getByRole('option', { name: 'Deep model · Codex', exact: true }).last().click();
@@ -567,5 +587,6 @@ try {
   console.log('PASS: Configured defaults agree across composer, Settings and submitted models; explicit choices, reset and unknown defaults remain consistent');
 } finally {
   releaseModel?.();
+  releaseAgentSwitch?.();
   await browser.close(); await server.close();
 }
