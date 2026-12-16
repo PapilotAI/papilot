@@ -255,6 +255,26 @@ function mergeSpans(spans: Span[]): Span[] {
   return out;
 }
 
+// Match a rendered strip against a physical 0-based PDF page index using the
+// planner's resolved page locator when available (preventing cross-page or
+// duplicate-label partial-build continuations from matching the wrong page).
+export function stripMatchesPhysicalPage(
+  strip: { page?: number; label?: string },
+  pageIndex: number,
+  pageLabel?: string,
+  resolvePage?: (ref: PageRef) => number,
+): boolean {
+  const label = strip.label ?? "";
+  if (resolvePage && strip.page !== undefined && Number.isFinite(strip.page)) {
+    return resolvePage({ page: strip.page, label }) === pageIndex;
+  }
+  if (pageLabel && label && label !== pageLabel) return false;
+  if (strip.page !== undefined && Number.isFinite(strip.page)) {
+    return strip.page - 1 === pageIndex;
+  }
+  return Boolean(pageLabel && label === pageLabel);
+}
+
 // Resolve per-page column layouts from the rendered build onto the full PDF's
 // 0-based page indices using the same physical/label alignment as strip placement.
 export function resolvePageColumns(
@@ -559,6 +579,7 @@ export function paperPlan({
   };
   return {
     before,
+    resolvePage: find,
     pages: pages.map((footprints, page): PageBand[] => {
       const hasColumn = footprints.some((f) => f.column >= 0);
       if (!hasColumn) {

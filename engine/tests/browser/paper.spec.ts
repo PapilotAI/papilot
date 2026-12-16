@@ -1288,6 +1288,28 @@ test("manual horizontal panning at high zoom switches selection to the visible c
       )
       .toBeGreaterThanOrEqual(300);
 
+    // On a centered desktop page (1440px viewport) with a 35% left crop,
+    // u-pan-left's glyphs are clipped by .side's overflow boundary even though
+    // the card lies inside the viewport; keyboard A must remain blocked.
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.evaluate(() => {
+      window.dispatchEvent(
+        new CustomEvent("papilot:review:pdf-reader-command", {
+          detail: { type: "zoom", value: "1" },
+        }),
+      );
+      window.dispatchEvent(
+        new CustomEvent("papilot:review:pdf-reader-command", {
+          detail: { type: "crop", crop: [0.35, 0, 1, 1] },
+        }),
+      );
+    });
+    await page.waitForTimeout(120);
+    await page.locator("#paper").focus();
+    await page.keyboard.press("a");
+    await page.waitForTimeout(150);
+    expect(decisionPayloads).toHaveLength(1);
+
     // A source-editor comment request for a cropped-hidden left change must
     // target that left change's own stop and quote, never the visible right card.
     const commentTarget = await page.evaluate(async (round) => {

@@ -43,6 +43,7 @@ interface Paper {
   width: number;
   height: number;
   labels: string[] | null;
+  resolvePage: (ref: { page: number; label: string }) => number;
   pages: PageBand[][];
   before: PlacedChange[];
 }
@@ -577,7 +578,7 @@ function Pages({
   // The pages exist now: the selected change can be scrolled to, before
   // they are painted.
   useLayoutEffect(() => {
-    const reader = fullPaperReader(box.current!, scrollRoot.current!, paper.pdf, place, restorePlace, preparing, { crop: cropRef.current, onCrop: (next) => onCropRef.current?.(next) });
+    const reader = fullPaperReader(box.current!, scrollRoot.current!, paper.pdf, place, restorePlace, preparing, { crop: cropRef.current, onCrop: (next) => onCropRef.current?.(next), resolvePage: paper.resolvePage });
     readerRef.current = reader;
     ready.current(reader.restored);
     return () => { readerRef.current = null; reader.dispose(); };

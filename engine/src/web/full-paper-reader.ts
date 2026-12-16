@@ -21,7 +21,7 @@ const roundOf = (key: string) => key.replace(/:(pdf|compare):(\d+)$/, ':$2');
 
 // The review opens PDF pages to insert before/after rows. Keep its rendering,
 // but adapt those pages to the same navigation contract as the manuscript.
-export function fullPaperReader(container: HTMLElement, root: HTMLElement, pdf: PDFDocumentProxy, key: string, restore: boolean, preparing?: number, options?: { crop?: PdfReaderCrop; onCrop?: (crop: PdfReaderCrop) => void }) {
+export function fullPaperReader(container: HTMLElement, root: HTMLElement, pdf: PDFDocumentProxy, key: string, restore: boolean, preparing?: number, options?: { crop?: PdfReaderCrop; onCrop?: (crop: PdfReaderCrop) => void; resolvePage?: (ref: { page: number; label: string }) => number }) {
   const document = container.ownerDocument, view = document.defaultView!;
   const documentBox = container.closest<HTMLElement>('.document')!;
   // The other view was read here a moment ago: this one opens at that line.
@@ -62,7 +62,7 @@ export function fullPaperReader(container: HTMLElement, root: HTMLElement, pdf: 
     keepControls();
     view.dispatchEvent(new CustomEvent(PDF_READER_STATE, { detail: state }));
   };
-  const search = fullPaperSearch(container, root, pdf, find => { state = { ...state, find }; announce(); });
+  const search = fullPaperSearch(container, root, pdf, find => { state = { ...state, find }; announce(); }, options?.resolvePage);
   let activeColumn: { page: number; x: number } | null = null;
   const matchesX = (item: HTMLElement, x: number, pageWidth: number) => {
     if (item.dataset.pdfLeft === undefined || item.dataset.pdfRight === undefined) return true;

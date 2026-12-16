@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { alignPages, BAR_HEIGHT, BAR_SPACING, blockReadableInCrop, freeSlot, inferSpanning, inferTwoColumns, locator, pageReferences, paperPlan, resolvePageColumns, scope, stripReadableInCrop, type PageBand, type PlacedChange } from "../../src/web/paper.ts";
+import { alignPages, BAR_HEIGHT, BAR_SPACING, blockReadableInCrop, freeSlot, inferSpanning, inferTwoColumns, locator, pageReferences, paperPlan, resolvePageColumns, scope, stripMatchesPhysicalPage, stripReadableInCrop, type PageBand, type PlacedChange } from "../../src/web/paper.ts";
 import type { PageColumnLayout, Rect, Strip } from "../../src/types.ts";
 
 const strip = ([left, top, right, bottom]: Rect, page = 1, label = String(page)): Strip => ({
@@ -348,6 +348,14 @@ it("places strips on the right physical page when page labels repeat", () => {
   const changedOnP2 = change(1, [strip([40, 200, 290, 230], 2, "1")]);
   const sharedFind = locator(4, ["i", "1", "2", "1"], pageReferences([identicalOnP1, changedOnP2], "after"));
   expect(sharedFind(changedOnP2.block.after[0])).toBe(3);
+
+  // Find reuses paperPlan's resolved page mapping so a partial-build strip on
+  // source page 2 ("1") matches strictly physical page 4 (index 3), never page 2.
+  const partialPlan = plan([identicalOnP1, changedOnP2], 4, ["i", "1", "2", "1"]);
+  expect(stripMatchesPhysicalPage({ page: 2, label: "1" }, 3, "1", partialPlan.resolvePage)).toBe(true);
+  expect(stripMatchesPhysicalPage({ page: 2, label: "1" }, 1, "1", partialPlan.resolvePage)).toBe(false);
+  expect(stripMatchesPhysicalPage({ page: 1, label: "1" }, 1, "1", partialPlan.resolvePage)).toBe(true);
+  expect(stripMatchesPhysicalPage({ page: 1, label: "1" }, 3, "1", partialPlan.resolvePage)).toBe(false);
 });
 
 it("treats trailing whitespace slivers as unreadable in crop while keeping real content readable", () => {

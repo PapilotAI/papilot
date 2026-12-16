@@ -715,30 +715,40 @@ export function ReviewApp({
   // Require meaningful horizontal overlap before treating a card as onscreen
   // so a few-pixel sliver of an adjacent column at high zoom neither retains
   // selection nor permits keyboard decisions.
-  function isHorizontallyReadable(left: number, right: number, rootLeft: number, rootRight: number) {
+  function isHorizontallyReadable(
+    left: number,
+    right: number,
+    rootLeft: number,
+    rootRight: number,
+    fullWidth = right - left,
+  ) {
     const overlap = Math.max(0, Math.min(right, rootRight) - Math.max(left, rootLeft));
-    const itemWidth = Math.max(0, right - left),
+    const itemWidth = Math.max(0, fullWidth),
       viewWidth = Math.max(0, rootRight - rootLeft),
       minVisible = Math.min(48, viewWidth * 0.25, itemWidth * 0.5);
     return overlap >= Math.max(1, minVisible);
   }
-  function stripContentRect(strip: HTMLElement): { left: number; right: number; top: number; bottom: number; visible: boolean } {
+  function stripContentRect(strip: HTMLElement): { left: number; right: number; top: number; bottom: number; fullWidth: number; visible: boolean } {
     const sb = strip.getBoundingClientRect();
     if (!(sb.width > 0 && sb.height > 0)) {
-      return { left: sb.left, right: sb.right, top: sb.top, bottom: sb.bottom, visible: false };
+      return { left: sb.left, right: sb.right, top: sb.top, bottom: sb.bottom, fullWidth: 0, visible: false };
     }
     const tl = strip.dataset.textLeft !== undefined ? Number(strip.dataset.textLeft) : NaN;
     const tr = strip.dataset.textRight !== undefined ? Number(strip.dataset.textRight) : NaN;
+    let left = sb.left, right = sb.right, top = sb.top, bottom = sb.bottom;
     if (Number.isFinite(tl) && Number.isFinite(tr) && tr > tl) {
-      return {
-        left: sb.left + tl * sb.width,
-        right: sb.left + tr * sb.width,
-        top: sb.top,
-        bottom: sb.bottom,
-        visible: true,
-      };
+      left = sb.left + tl * sb.width;
+      right = sb.left + tr * sb.width;
     }
-    return { left: sb.left, right: sb.right, top: sb.top, bottom: sb.bottom, visible: true };
+    const fullWidth = Math.max(0, right - left);
+    const clip = strip.closest<HTMLElement>(".side")?.getBoundingClientRect();
+    if (clip) {
+      left = Math.max(left, clip.left);
+      right = Math.min(right, clip.right);
+      top = Math.max(top, clip.top);
+      bottom = Math.min(bottom, clip.bottom);
+    }
+    return { left, right, top, bottom, fullWidth, visible: right > left && bottom > top };
   }
   function isCardReadable(article: HTMLElement, rootBox: DOMRect, checkVertical = false) {
     const artBox = article.getBoundingClientRect();
@@ -746,9 +756,8 @@ export function ReviewApp({
     if (!isHorizontallyReadable(artBox.left, artBox.right, rootBox.left, rootBox.right)) return false;
     if (checkVertical && (artBox.bottom <= rootBox.top || artBox.top >= rootBox.bottom)) return false;
     // Require meaningful overlap with actual rendered strip content (excluding
-    // CSS-hidden strips) on both axes of the same strip when checking viewport
-    // readability, so an offscreen Before strip never authorizes decisions on a
-    // whitespace-only After strip.
+    // CSS-hidden strips and clipping against .side's overflow boundary) on both
+    // axes of the same strip when checking viewport readability.
     const strips = [...article.querySelectorAll<HTMLElement>(".side .pdf-strip")].filter((el) => {
       if (el.closest("[hidden]")) return false;
       const b = el.getBoundingClientRect();
@@ -758,7 +767,7 @@ export function ReviewApp({
     return strips.some((strip) => {
       const r = stripContentRect(strip);
       if (!r.visible) return false;
-      if (!isHorizontallyReadable(r.left, r.right, rootBox.left, rootBox.right)) return false;
+      if (!isHorizontallyReadable(r.left, r.right, rootBox.left, rootBox.right, r.fullWidth)) return false;
       return !checkVertical || (r.bottom > rootBox.top && r.top < rootBox.bottom);
     });
   }

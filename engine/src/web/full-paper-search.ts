@@ -1,9 +1,10 @@
 import type { PDFDocumentProxy } from 'pdfjs-dist';
 import { EventBus, FindState, PDFFindController, SimpleLinkService } from 'pdfjs-dist/web/pdf_viewer.mjs';
+import { stripMatchesPhysicalPage } from './paper.ts';
 
 // Use PDF.js's matching engine in both readers (including accents and matches
 // spanning text runs). The review maps the results into its surviving slices.
-export function fullPaperSearch(container: HTMLElement, root: HTMLElement, pdf: PDFDocumentProxy, onChange: (state: { current: number; total: number; notFound: boolean }) => void) {
+export function fullPaperSearch(container: HTMLElement, root: HTMLElement, pdf: PDFDocumentProxy, onChange: (state: { current: number; total: number; notFound: boolean }) => void, resolvePage?: (ref: { page: number; label: string }) => number) {
   const bus = new EventBus();
   class Links extends SimpleLinkService {
     override get pagesCount() { return pdf.numPages; }
@@ -33,7 +34,6 @@ export function fullPaperSearch(container: HTMLElement, root: HTMLElement, pdf: 
       if (!text.has(pageIndex)) text.set(pageIndex, pdf.getPage(pageIndex + 1).then(page => page.getTextContent({ disableNormalization: true })));
       const content = await text.get(pageIndex)!;
       if (!alive || version !== generation) return;
-      const allPages = [...container.querySelectorAll<HTMLElement>('[data-reader-page]')];
       const hasRenderedBox = (el: HTMLElement) => {
         if (el.closest('[hidden], [data-blank="true"]')) return false;
         const b = el.getBoundingClientRect();
@@ -42,20 +42,16 @@ export function fullPaperSearch(container: HTMLElement, root: HTMLElement, pdf: 
       const slices = [...page.querySelectorAll<HTMLElement>('.paper-slice')].filter(hasRenderedBox);
       const height = Number(page.dataset.pdfHeight);
       const pageLabel = page.dataset.pageLabel;
-      const stripBelongsToPage = (strip: HTMLElement) => {
-        if (pageLabel && strip.dataset.page && strip.dataset.page !== pageLabel) return false;
-        const sp = strip.dataset.stripPage !== undefined ? Number(strip.dataset.stripPage) : NaN;
-        if (Number.isFinite(sp) && sp >= 1 && sp <= allPages.length) {
-          const targetPageEl = allPages[sp - 1];
-          // When physical page numbering aligns with the rendered PDF labels
-          // (full build), require exact physical page equality so duplicate
-          // labels or cross-page continuations never match the wrong page.
-          if (!strip.dataset.page || targetPageEl?.dataset.pageLabel === strip.dataset.page) {
-            return sp - 1 === pageIndex;
-          }
-        }
-        return Boolean(pageLabel && strip.dataset.page === pageLabel);
-      };
+      const stripBelongsToPage = (strip: HTMLElement) =>
+        stripMatchesPhysicalPage(
+          {
+            page: strip.dataset.stripPage !== undefined ? Number(strip.dataset.stripPage) : undefined,
+            label: strip.dataset.page,
+          },
+          pageIndex,
+          pageLabel,
+          resolvePage,
+        );
       let offset = 0;
       for (const item of content.items) {
         if (!('str' in item)) continue;
