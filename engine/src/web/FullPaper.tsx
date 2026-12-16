@@ -302,13 +302,13 @@ export function FullPaper({
       const after = change.block.after;
       if (after.length > 1) {
         const readable = after.map((s) => (stripReadableInCrop(s, visLeft, visRight) ? "1" : "0")).join("");
-        if (readable[0] === "0" && readable.includes("1")) needsPlan = true;
+        if (readable.includes("0") && readable.includes("1")) needsPlan = true;
         parts.push(`a${change.index}:${readable}`);
       }
       const before = !change.block.identical && !change.block.reflow ? change.block.before : [];
-      if (!after.length && before.length > 1) {
+      if (before.length > 1) {
         const readable = before.map((s) => (stripReadableInCrop(s, visLeft, visRight) ? "1" : "0")).join("");
-        if (readable[0] === "0" && readable.includes("1")) needsPlan = true;
+        if (readable.includes("0") && readable.includes("1")) needsPlan = true;
         parts.push(`b${change.index}:${readable}`);
       }
       parts.push(`u${change.index}:${blockReadableInCrop(change.block, visLeft, visRight) ? "1" : "0"}`);

@@ -167,6 +167,15 @@ export function fullPaperReader(container: HTMLElement, root: HTMLElement, pdf: 
     return (
       (x !== null
         ? bands.find(item =>
+            Number(item.dataset.pdfTop) <= fromTop &&
+            Number(item.dataset.pdfBottom) >= fromTop &&
+            matchesX(item, x, pageWidth))
+        : undefined) ||
+      bands.find(item =>
+        Number(item.dataset.pdfTop) <= fromTop &&
+        Number(item.dataset.pdfBottom) >= fromTop) ||
+      (x !== null
+        ? bands.find(item =>
             Number(item.dataset.pdfBottom) >= fromTop &&
             matchesX(item, x, pageWidth))
         : undefined) ||
@@ -223,12 +232,15 @@ export function fullPaperReader(container: HTMLElement, root: HTMLElement, pdf: 
     if (state.zoom.value === 'page-fit') resize();
     const targetTop = destination(element, y, x), targetLeft = destinationLeft(element, y, x);
     root.scrollTo({ top: targetTop, ...(targetLeft !== undefined ? { left: targetLeft } : {}), behavior: 'instant' });
+    position = capture();
     state = { ...state, page: number };
     root.focus({ preventScroll: true }); update();
   };
   let currentCrop = options?.crop;
+  let lastSize: [number, number] | null = null;
   const resize = () => {
     if (!root.clientWidth || !root.clientHeight) return;
+    lastSize = [root.clientWidth, root.clientHeight];
     // ResizeObserver runs after layout changes; measure on scroll, before a
     // toolbar wraps or the pane changes width, rather than at that late point.
     const keep = initialized ? position : restore ? saved : undefined;
@@ -311,7 +323,10 @@ export function fullPaperReader(container: HTMLElement, root: HTMLElement, pdf: 
     pinch = distance;
   };
   const touchEnd = () => { pinch = null; };
-  const observer = new ResizeObserver(resize);
+  const observer = new ResizeObserver(() => {
+    if (lastSize && lastSize[0] === root.clientWidth && lastSize[1] === root.clientHeight) return;
+    resize();
+  });
   // Hosts may replay an open search in response to the initial state event.
   view.addEventListener(PDF_READER_COMMAND, command);
   resize(); observer.observe(root);
