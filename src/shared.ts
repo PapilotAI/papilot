@@ -3,6 +3,46 @@ import { isSkillIcon, type SkillIcon } from './skill-icons.ts';
 export type TaskStatus = 'preparing' | 'idle' | 'queued' | 'running' | 'waiting_input' | 'building' | 'reviewing' | 'interrupted' | 'failed' | 'uncertain' | 'deleting';
 export interface Project { id: string; name: string; path: string; createdAt: number; /** For a Markdown document, the author's file that Papilot's copy follows. */ origin?: string }
 export interface Attachment { id: string; projectId: string; name: string; size: number; mime: string }
+export type BrowserResourceKind = 'figure' | 'element' | 'region' | 'paper' | 'reviews';
+export interface BrowserResourceMeta {
+  authors?: string[];
+  venue?: string;
+  publisher?: string;
+  year?: string;
+  doi?: string;
+  arxiv?: string;
+  pdfUrl?: string;
+  decision?: string;
+  reviewCount?: number;
+  tagName?: string;
+  role?: string;
+  selector?: string;
+  caption?: string;
+  alt?: string;
+  imgSrc?: string;
+  dimensions?: { width: number; height: number };
+}
+export interface BrowserResource {
+  id: string;
+  kind: BrowserResourceKind;
+  title: string;
+  url: string;
+  host: string;
+  site?: string;
+  favicon?: string;
+  tabId?: string;
+  /** Captured visual PNG stored in Papilot's project attachments store (native multimodal input + thumbnail). */
+  image?: Attachment;
+  subtitle?: string;
+  badge?: string;
+  excerpt?: string;
+  /** Structured reference body (element text with LaTeX, BibTeX/abstract, or peer reviews). */
+  content?: string;
+  meta?: BrowserResourceMeta;
+  capturedAt: number;
+}
+/** Wire representation sent by the client when submitting a message or new task. */
+export type BrowserResourceInput = Omit<BrowserResource, 'image'> & { imageAttachmentId?: string };
 export type UpdateChannel = 'stable' | 'dev';
 export interface UpdateProgress {
   downloaded: number;
@@ -251,7 +291,7 @@ export interface CollaborationRaceResultMeta {
   synthesized?: boolean;
 }
 // request: the author's own overall request sent with notes, which the prompt otherwise only embeds.
-export interface MessageMeta { attachments?: Attachment[]; skill?: { id: string; name: string; icon?: SkillIcon }; notes?: NoteSummary[]; request?: string; groupInstructions?: GroupInstructions; feedback?: FeedbackSummary; sendsFeedback?: boolean; build?: BuildFailure; author?: Author; advisor?: string; dispatch?: CollaborationDispatchMeta; raceResult?: CollaborationRaceResultMeta }
+export interface MessageMeta { attachments?: Attachment[]; browserResources?: BrowserResource[]; skill?: { id: string; name: string; icon?: SkillIcon }; notes?: NoteSummary[]; request?: string; groupInstructions?: GroupInstructions; feedback?: FeedbackSummary; sendsFeedback?: boolean; build?: BuildFailure; author?: Author; advisor?: string; dispatch?: CollaborationDispatchMeta; raceResult?: CollaborationRaceResultMeta }
 // Historical attribution on messages and notes from older shared workspaces.
 export interface Author { id: string; name: string }
 // A failed review build as the engine reports it; log is the compiler log's path.
@@ -641,7 +681,7 @@ export interface ConnectState {
   activeRemote?: { environmentId: string; label: string } | null;
 }
 
-export interface Snapshot { projects: Project[]; manuscriptNoteCounts?: Record<string, number>; tasks: Task[]; pinnedTaskIds?: string[]; requests: PendingRequest[]; runtime: RuntimeStatus; runtimes?: Partial<Record<AgentId, RuntimeStatus>>; favoriteModels?: FavoriteModel[]; allowedAgents?: AgentId[]; singlePaper?: true; host?: HostChrome; connect?: ConnectState; version: string; gitAvailable?: boolean; overleaf?: OverleafState; inputHistory?: string[] }
+export interface Snapshot { projects: Project[]; manuscriptNoteCounts?: Record<string, number>; tasks: Task[]; pinnedTaskIds?: string[]; requests: PendingRequest[]; runtime: RuntimeStatus; runtimes?: Partial<Record<AgentId, RuntimeStatus>>; favoriteModels?: FavoriteModel[]; allowedAgents?: AgentId[]; singlePaper?: true; host?: HostChrome; connect?: ConnectState; version: string; gitAvailable?: boolean; browserBridge?: boolean; overleaf?: OverleafState; inputHistory?: string[] }
 // Live synchronization of a paper folder with an Overleaf project. A conflict
 // is a passage (or whole file) both sides changed while Papilot was away:
 // Overleaf's version stayed, and the author's can be put back.

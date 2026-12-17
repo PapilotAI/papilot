@@ -26,7 +26,7 @@ export const PAPER_TOOLS = [
   { type: 'function', name: 'annotation_restore', description: 'Restore a deleted manuscript annotation. Find its ID and current revision using annotations_list with includeDeleted: true.', inputSchema: schema({ id: string, revision: string }, ['id', 'revision']) },
   { type: 'function', name: 'library_list', description: 'List the works this paper cites, from its bibliography, with whether Papilot\'s library has each one\'s PDF. Use a work\'s key with library_search and library_read.', inputSchema: schema({ cursor: integer }) },
   { type: 'function', name: 'library_search', description: 'Search the PDFs of the works this paper cites for literal text (case insensitive, across line breaks); give key to search one work. Returns small excerpts with the work\'s key, page and line anchors, and a continuation cursor. Check what a cited work actually says before citing or describing it.', inputSchema: schema({ query: string, key: string, cursor: string }, ['query']) },
-  { type: 'function', name: 'library_add', description: 'Add the PDF of a cited work that library_list shows without one, from a direct link to an openly available copy: the authors\' or their institution\'s pages, a preprint server, a repository, or the publisher\'s open-access page; never a shadow library such as Sci-Hub or LibGen. Papilot downloads it and keeps it only when its first page shows the work\'s full title or DOI, and says why when it does not.', inputSchema: schema({ key: string, url: string }, ['key', 'url']) },
+  { type: 'function', name: 'library_add', description: 'Add the PDF of a cited work that library_list shows without one, either from a direct public link (url) to an openly available copy, or from a PDF legitimately downloaded through Papilot Desktop\'s built-in browser (browserDownloadId from browser get_downloads, using the author\'s institutional session or publisher access). Never use shadow libraries such as Sci-Hub or LibGen. Papilot keeps a PDF only when its first page shows the work\'s full title or DOI, and says why when it does not.', inputSchema: schema({ key: string, url: string, browserDownloadId: string }, ['key']) },
   { type: 'function', name: 'citations_list', description: 'List the sentences of the paper that cite works, in reading order: an ID, the file, line and section, the sentence as plain text with citations as [key], and for each cited work whether the library has its PDF and the verdict already recorded. Give key to list only the sentences citing one work, and unchecked: true to list only those with a work still to check. Use the IDs with citation_record.', inputSchema: schema({ cursor: integer, key: string, unchecked: { type: 'boolean' } }) },
   { type: 'function', name: 'citation_record', description: 'Record whether a cited work supports a sentence that cites it: supported (the work says this), partial (it supports part of the claim, or a weaker or narrower version), unsupported (it does not say this, or says otherwise), or unclear (its text does not settle it, for example a figure, or a result it only cites). Give the passages of the work that show it as evidence, each as start and end line anchors on the work\'s PDF from library_search or library_read; Papilot quotes those lines. Supported and partial need evidence. note says briefly why, in the language the author writes to you in.', inputSchema: schema({ id: string, key: string, verdict: { type: 'string', enum: ['supported', 'partial', 'unsupported', 'unclear'] }, evidence: { type: 'array', items: schema({ start: string, end: string }, ['start', 'end']) }, note: string }, ['id', 'key', 'verdict', 'note']) },
   { type: 'function', name: 'library_read', description: 'Read a small range of a cited work\'s PDF by its key, from a line anchor returned by library_search, a page number, or the returned next cursor.', inputSchema: schema({ key: string, start: string, offset: integer, page: { type: 'integer', minimum: 1 } }, ['key']) },
@@ -48,6 +48,7 @@ export interface MemoryAccess { memory: () => Memory; changed: (projectId: strin
 export interface LibraryAccess {
   works: (projectId: string) => Promise<LibraryWork[]>;
   add: (projectId: string, key: string, url: string) => Promise<{ pages: number | null }>;
+  addBrowserDownload?: (projectId: string, key: string, downloadId: string) => Promise<{ pages: number | null }>;
   citations: (projectId: string) => Promise<CitingSentence[]>;
   record: (projectId: string, record: { id: string; key: string; verdict: string; evidence: { start: string; end: string }[]; note: string }, taskId?: string) => Promise<CitationFinding>;
 }
@@ -154,8 +155,22 @@ export class PaperTools {
       } catch (failure) { throw agentToolError((failure as Error).message); }
     }
     if (tool === 'library_add') {
-      const work = find(text(args, 'key')), url = text(args, 'url');
+      const work = find(text(args, 'key'));
       if (work.pdf) throw agentToolError(`${work.key} already has a PDF in the library.`);
+      const hasUrl = args.url !== undefined;
+      const hasDownload = args.browserDownloadId !== undefined;
+      if (hasUrl === hasDownload) {
+        throw agentToolError('Provide either url or browserDownloadId (not both).');
+      }
+      if (hasDownload) {
+        const downloadId = text(args, 'browserDownloadId');
+        if (!this.library.addBrowserDownload) {
+          throw agentToolError('Importing PDFs from the built-in browser requires native Papilot Desktop with the browser bridge enabled.');
+        }
+        try { return { key: work.key, added: true, ...await this.library.addBrowserDownload(task.projectId, work.key, downloadId) }; }
+        catch (failure) { throw agentToolError((failure as Error).message); }
+      }
+      const url = text(args, 'url');
       try { return { key: work.key, added: true, ...await this.library.add(task.projectId, work.key, url) }; }
       catch (failure) { throw agentToolError((failure as Error).message); }
     }

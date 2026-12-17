@@ -7,6 +7,7 @@
 }
 
 .browser-panel {
+  container-type: inline-size;
   display: flex;
   flex-direction: column;
   height: 100%;
@@ -51,15 +52,62 @@
 }
 
 .browser-nav-btn:focus-visible,
+.browser-action-btn:focus-visible,
 .browser-shortcut:focus-visible {
   outline: 1px solid var(--accent);
   outline-offset: -1px;
+}
+
+.browser-action-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  flex: none;
+  min-inline-size: var(--control-height);
+  min-block-size: var(--control-height);
+  padding-inline: 8px;
+  border: 1px solid var(--line);
+  border-radius: var(--r);
+  background: var(--raised);
+  color: var(--text);
+  font: inherit;
+  font-size: var(--text-sm);
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.browser-action-btn[aria-disabled="true"] {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.browser-action-btn.is-active,
+.browser-action-btn[aria-pressed="true"] {
+  border-color: var(--accent-line);
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.browser-action-label {
+  display: none;
+}
+
+@container (min-width: 520px) {
+  .browser-action-label {
+    display: inline;
+  }
 }
 
 @media (hover: hover) {
   .browser-nav-btn:not([aria-disabled="true"]):hover {
     background: var(--bg-hover);
     color: var(--text);
+  }
+  .browser-action-btn:not([aria-disabled="true"]):hover {
+    border-color: var(--line-strong);
+    background: var(--bg-hover);
   }
   .browser-shortcut:hover {
     border-color: var(--line-strong);
@@ -106,7 +154,8 @@
   color: var(--text);
 }
 
-.browser-banner-control {
+.browser-banner-control,
+.browser-banner-picker {
   background: var(--accent-soft);
   border-block-end-color: var(--accent-line);
 }
@@ -300,13 +349,15 @@
 
 @media (prefers-reduced-motion: no-preference) {
   .browser-nav-btn,
+  .browser-action-btn,
   .browser-shortcut {
     transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease;
   }
 }
 
 @media (pointer: coarse) {
-  .browser-nav-btn {
+  .browser-nav-btn,
+  .browser-action-btn {
     min-inline-size: 36px;
     min-block-size: 36px;
   }
@@ -314,7 +365,8 @@
 
 @media (forced-colors: active) {
   .browser-shortcut,
-  .browser-address {
+  .browser-address,
+  .browser-action-btn {
     border-color: ButtonText;
   }
 }

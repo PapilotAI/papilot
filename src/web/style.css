@@ -455,10 +455,9 @@ body.moving-panel{-webkit-user-select:none;user-select:none}
 .panel-group[hidden]{display:none}
 .panel-strip{display:flex;align-items:center;gap:2px;height:var(--toolbar-height);min-width:0;padding:0 4px;border-bottom:1px solid var(--line);flex-shrink:0;container:panel-strip/inline-size}
 .panel-tabs{display:flex;align-items:center;align-self:stretch;flex:1;min-width:0;gap:2px;padding:0 4px}
-/* The tabs after the pinned ones, as a browser's: they share the width,
-   narrowing together down to their icons, then scroll with a fade at each
-   edge that has more tabs beyond it. */
-.panel-tabs-scroll{display:flex;align-items:center;align-self:stretch;flex:1;min-width:0;gap:2px;overflow-x:auto;scrollbar-width:none;scroll-padding-inline:24px}
+/* The tabs after the pinned ones keep a readable minimum width and scroll
+   horizontally with a fade at each edge that has more tabs beyond it. */
+.panel-tabs-scroll{display:flex;align-items:center;align-self:stretch;flex:1;min-width:0;gap:2px;overflow-x:auto;overscroll-behavior-x:contain;scrollbar-width:none;scroll-padding-inline:24px}
 .panel-tabs-scroll::-webkit-scrollbar{display:none}
 .panel-tab[data-pinned]+.panel-tabs-scroll:has(>*){margin-inline-start:3px;padding-inline-start:5px;background:linear-gradient(var(--line),var(--line)) 0 50%/1px 16px no-repeat}
 @property --tab-fade-start{syntax:"<length>";inherits:false;initial-value:0px}
@@ -473,7 +472,7 @@ body.moving-panel{-webkit-user-select:none;user-select:none}
 @keyframes panel-tabs-fade-end{from{--tab-fade-end:var(--tab-fade)}}
 /* A tab and its buttons, as one text tab like its neighbours: a dot while
    unsaved, a cross under the pointer or keyboard. */
-.panel-tab{container:panel-tab/inline-size;position:relative;display:flex;flex:0 1 180px;min-inline-size:48px;align-items:center;border-radius:var(--r);color:var(--text-3);transition:color .15s,opacity .15s}
+.panel-tab{container:panel-tab/inline-size;position:relative;display:flex;flex:0 1 176px;min-inline-size:min(116px,100%);align-items:center;border-radius:var(--r);color:var(--text-3);transition:color .15s,opacity .15s}
 .panel-tab:hover{color:var(--text-2)}
 .panel-tab[data-selected]{color:var(--text)}
 /* A thin line between two tabs in the back, as a browser's. */

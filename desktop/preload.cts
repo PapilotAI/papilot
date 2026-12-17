@@ -98,6 +98,12 @@ contextBridge.exposeInMainWorld('papilotDesktop', {
       ipcRenderer.invoke('papilot:browser:show-download', projectId, downloadId),
     readDownload: (projectId: string, downloadId: string) =>
       ipcRenderer.invoke('papilot:browser:read-download', projectId, downloadId),
+    academicSnapshot: (projectId: string, tabId: string, options?: { includeFullText?: boolean; includeReviews?: boolean; includeReferences?: boolean; sectionQuery?: string; maxResults?: number; maxChars?: number }) =>
+      ipcRenderer.invoke('papilot:browser:academic-snapshot', projectId, tabId, options),
+    pickElement: (projectId: string, tabId: string) =>
+      ipcRenderer.invoke('papilot:browser:pick-element', projectId, tabId),
+    cancelPicker: (projectId: string, tabId: string) =>
+      ipcRenderer.invoke('papilot:browser:cancel-picker', projectId, tabId),
     onState: (listener: (snapshot: unknown) => void) => {
       const receive = (_event: IpcRendererEvent, snapshot: unknown) => listener(snapshot);
       ipcRenderer.on('papilot:browser:state', receive);
@@ -122,6 +128,16 @@ contextBridge.exposeInMainWorld('papilotDesktop', {
       const receive = (_event: IpcRendererEvent, payload: unknown) => listener(payload);
       ipcRenderer.on('papilot:browser:reveal-tab', receive);
       return () => { ipcRenderer.off('papilot:browser:reveal-tab', receive); };
+    },
+    onCapturedResource: (listener: (payload: unknown) => void) => {
+      const receive = (_event: IpcRendererEvent, payload: unknown) => listener(payload);
+      ipcRenderer.on('papilot:browser:captured-resource', receive);
+      return () => { ipcRenderer.off('papilot:browser:captured-resource', receive); };
+    },
+    onStartPicker: (listener: (payload: unknown) => void) => {
+      const receive = (_event: IpcRendererEvent, payload: unknown) => listener(payload);
+      ipcRenderer.on('papilot:browser:start-picker', receive);
+      return () => { ipcRenderer.off('papilot:browser:start-picker', receive); };
     },
   },
 });

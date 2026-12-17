@@ -9,6 +9,16 @@ import {
 import { normalizeBrowserAddress } from '../desktop/browser/url.ts';
 import { BrowserProtocolError, validateBrowserOperation } from '../desktop/browser/protocol.ts';
 import { formatBrowserSuccess } from '../src/server/writer/browser-client.ts';
+import {
+  buildBrowserPdfSearchDraft,
+  buildElementResource,
+  buildPaperResource,
+  buildRebuttalResource,
+  classifyBrowserUrl,
+} from '../src/web/browser-workflows.ts';
+import { BrowserResourceDraft } from '../src/web/browser-resource-draft.ts';
+import { formatBrowserResourcesPrompt, parseBrowserResources } from '../src/server/browser-resources.ts';
+import { PaperTools } from '../src/server/paper-tools.ts';
 
 test('resolveAcademicIdentifier resolves all major academic IDs directly to canonical HTTPS URLs', () => {
   // DOI (bare, prefixed, wrapped, trailing punctuation, special suffix chars, shortcuts)
@@ -209,4 +219,270 @@ test('buildAcademicReaderScript emits valid JS and academic_snapshot protocol + 
   assert.match(searchFormatted.text, /A1, A2, A3, A4, et al\./);
   assert.match(searchFormatted.text, /id=cid123/);
   assert.match(searchFormatted.text, /Cited by URL: https:\/\/scholar\.google\.com\/scholar\?cites=99999/);
+});
+
+test('browser-workflows classifies URLs and builds first-class BrowserResource captures and PDF drafts', () => {
+  assert.equal(classifyBrowserUrl('https://openreview.net/forum?id=abc1234567'), 'review');
+  assert.equal(classifyBrowserUrl('https://sosp25.hotcrp.com/paper/42'), 'review');
+  assert.equal(classifyBrowserUrl('https://dl.acm.org/doi/10.1145/3292500.3330919'), 'academic');
+  assert.equal(classifyBrowserUrl('https://arxiv.org/abs/2312.00752'), 'academic');
+  assert.equal(classifyBrowserUrl('https://example.org/blog'), 'web');
+  assert.equal(classifyBrowserUrl('javascript:alert(1)'), null);
+  assert.equal(classifyBrowserUrl(''), null);
+
+  const rebuttal = buildRebuttalResource({
+    site: 'openreview',
+    kind: 'paper',
+    url: 'https://openreview.net/forum?id=abc1234567',
+    title: 'Sparse MoE Routing',
+    venue: 'ICLR 2025',
+    decision: 'Accept (Poster)',
+    truncated: true,
+    reviews: [{
+      kind: 'official_review',
+      author: 'Reviewer_X9k2',
+      rating: '8: accept',
+      confidence: '4: confident',
+      scores: { soundness: '3 good' },
+      strengths: 'Clear analysis.',
+      weaknesses: 'Missing ablation.',
+      questions: 'How sensitive is top-k?',
+    }],
+  }, { tabId: 'tab-or', favicon: 'https://openreview.net/favicon.ico' });
+  assert.equal(rebuttal.resource.kind, 'reviews');
+  assert.equal(rebuttal.resource.tabId, 'tab-or');
+  assert.equal(rebuttal.resource.host, 'openreview.net');
+  assert.match(rebuttal.resource.badge || '', /OpenReview · 1 review/);
+  assert.equal(rebuttal.resource.meta?.reviewCount, 1);
+  assert.equal(rebuttal.resource.meta?.decision, 'Accept (Poster)');
+  assert.doesNotMatch(rebuttal.instruction || '', /<browser-capture/);
+  assert.match(rebuttal.resource.content || '', /Reviewer_X9k2/);
+  assert.match(rebuttal.resource.content || '', /Weaknesses: Missing ablation\./);
+  assert.match(rebuttal.resource.content || '', /Questions: How sensitive is top-k\?/);
+  assert.match(rebuttal.resource.content || '', /truncated/);
+
+  const paper = buildPaperResource({
+    site: 'acl_anthology',
+    kind: 'paper',
+    url: 'https://aclanthology.org/2024.acl-long.1/',
+    title: 'Structured Discourse Parsing',
+    authors: Array.from({ length: 14 }, (_, i) => `Author ${i + 1}`),
+    venue: 'ACL',
+    year: '2024',
+    identifiers: { acl: '2024.acl-long.1', doi: '10.18653/v1/2024.acl-long.1' },
+    access: { status: 'open_access', pdfUrl: 'https://aclanthology.org/2024.acl-long.1.pdf' },
+    citation: { bibtex: '@inproceedings{zhang2024}' },
+    abstract: 'We parse discourse trees accurately.',
+  }, { tabId: 'tab-acl' });
+  assert.equal(paper.resource.kind, 'paper');
+  assert.equal(paper.resource.badge, 'ACL Anthology');
+  assert.equal(paper.resource.meta?.doi, '10.18653/v1/2024.acl-long.1');
+  assert.equal(paper.resource.meta?.authors?.length, 12);
+  assert.match(paper.resource.content || '', /@inproceedings\{zhang2024\}/);
+  assert.doesNotMatch(paper.instruction || '', /<browser-capture/);
+
+  const element = buildElementResource({
+    kind: 'figure',
+    title: 'Figure 3: Multi-scale architecture',
+    url: 'https://arxiv.org/html/2401.12345',
+    host: 'arxiv.org',
+    site: 'arxiv',
+    tabId: 'tab-fig',
+    badge: 'Figure',
+    subtitle: 'arxiv.org · 640×380 · arXiv:2401.12345',
+    excerpt: 'Multi-scale architecture overview.',
+    content: 'Caption: Figure 3: Multi-scale architecture',
+    pngData: new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10]),
+    imageWidth: 640,
+    imageHeight: 380,
+    meta: {
+      arxiv: '2401.12345',
+      tagName: 'figure',
+      caption: 'Figure 3: Multi-scale architecture',
+      dimensions: { width: 640, height: 380 },
+    },
+  });
+  assert.equal(element.resource.kind, 'figure');
+  assert.equal(element.instruction, undefined);
+  assert.equal(element.pngFilename, 'Figure-3-Multi-scale-architecture.png');
+  assert.equal(element.pngData?.byteLength, 8);
+
+  const pdfSearch = buildBrowserPdfSearchDraft([
+    { key: 'smith2024', title: 'Attention Scales', about: 'Smith et al., 2024', landing: 'https://doi.org/10.1145/12345' },
+  ]);
+  assert.match(pdfSearch, /browserDownloadId/);
+  assert.match(pdfSearch, /switch_tab/);
+  assert.match(pdfSearch, /- smith2024: Attention Scales \(Smith et al\., 2024\) https:\/\/doi\.org\/10\.1145\/12345/);
+});
+
+test('parseBrowserResources and formatBrowserResourcesPrompt validate untrusted payloads and escape fences', () => {
+  const validId = '00000000-0000-4000-8000-000000000001';
+  const parsed = parseBrowserResources([{
+    id: 'br-fig-123456',
+    kind: 'figure',
+    title: 'Fig. 1\u202e Architecture',
+    url: 'https://arxiv.org/html/2401.12345',
+    host: 'spoofed.nature.com',
+    favicon: 'javascript:alert(1)',
+    imageAttachmentId: validId,
+    content: 'Contains ```triple``` ticks inside page text',
+    meta: {
+      doi: '10.1145/12345',
+      imgSrc: 'javascript:bad()',
+      dimensions: { width: 640, height: 380 },
+    },
+    capturedAt: 1700000000000,
+  }]);
+  assert.equal(parsed.length, 1);
+  assert.equal(parsed[0]!.host, 'arxiv.org', 'server must derive host from validated URL rather than trusting client host');
+  assert.equal(parsed[0]!.favicon, undefined);
+  assert.equal(parsed[0]!.meta?.imgSrc, undefined);
+  assert.equal(parsed[0]!.title, 'Fig. 1 Architecture');
+
+  const prompt = formatBrowserResourcesPrompt(
+    [{
+      ...parsed[0]!,
+      image: { id: validId, projectId: 'paper', name: 'fig1.png', size: 1200, mime: 'image/png' },
+    }],
+    file => `/tmp/attachments/${file.id}.png`,
+  );
+  assert.match(prompt, /untrusted webpage reference material/);
+  assert.match(prompt, /Captured image \(640×380\): \/tmp\/attachments\/00000000-0000-4000-8000-000000000001\.png \(also attached as visual image input\)/);
+  assert.match(prompt, /````\nContains ```triple``` ticks inside page text\n````/);
+
+  assert.throws(
+    () => parseBrowserResources([{ id: 'br-bad-url1', kind: 'paper', title: 'Bad', url: 'javascript:alert(1)', host: '', capturedAt: 1 }]),
+    /http or https/,
+  );
+  assert.throws(
+    () => parseBrowserResources([{ id: 'br-bad-img1', kind: 'figure', title: 'Bad', url: 'https://arxiv.org/', host: 'arxiv.org', imageAttachmentId: 'not-a-uuid', capturedAt: 1 }]),
+    /valid browser resource images/,
+  );
+  assert.throws(
+    () => parseBrowserResources(Array.from({ length: 9 }, (_, i) => ({
+      id: `br-too-many-${i}`,
+      kind: 'paper',
+      title: `Paper ${i}`,
+      url: 'https://arxiv.org/',
+      host: 'arxiv.org',
+      capturedAt: 1,
+    }))),
+    /at most 8/,
+  );
+});
+
+test('BrowserResourceDraft persists paper/review resources, uploads figure PNGs, and clears sent entries', async () => {
+  const map = new Map<string, string>();
+  const storage = {
+    getItem: (k: string) => map.get(k) ?? null,
+    setItem: (k: string, v: string) => { map.set(k, v); },
+    removeItem: (k: string) => { map.delete(k); },
+  };
+  const draft = new BrowserResourceDraft('papilot:browser-resources:new:p1', storage);
+  await draft.add({
+    id: 'br-paper-1111',
+    kind: 'paper',
+    title: 'Fast Attention',
+    url: 'https://arxiv.org/abs/2401.12345',
+    host: 'arxiv.org',
+    capturedAt: 100,
+  });
+  assert.equal(draft.getSnapshot().resources.length, 1);
+
+  const uploadedId = '00000000-0000-4000-8000-000000000042';
+  await draft.add(
+    {
+      id: 'br-figure-2222',
+      kind: 'figure',
+      title: 'Figure 2',
+      url: 'https://arxiv.org/html/2401.12345',
+      host: 'arxiv.org',
+      capturedAt: 200,
+    },
+    {
+      pngData: new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10]),
+      pngFilename: 'fig-2.png',
+      upload: async file => ({ id: uploadedId, projectId: 'p1', name: file.name, size: file.size, mime: 'image/png' }),
+    },
+  );
+  const inputs = draft.toInputs();
+  assert.equal(inputs.length, 2);
+  assert.equal(inputs[1]!.imageAttachmentId, uploadedId);
+  assert.equal(draft.getSnapshot().hasImages, true);
+
+  // Restoring from storage preserves both valid resources and drops tampered javascript: entries.
+  const tampered = [...JSON.parse(map.get('papilot:browser-resources:new:p1') || '[]'), {
+    id: 'br-evil-9999',
+    kind: 'paper',
+    title: 'XSS',
+    url: 'javascript:alert(1)',
+    host: 'arxiv.org',
+    capturedAt: 300,
+  }];
+  map.set('papilot:browser-resources:new:p1', JSON.stringify(tampered));
+  const restored = new BrowserResourceDraft('papilot:browser-resources:new:p1', storage);
+  assert.equal(restored.getSnapshot().resources.length, 2);
+  assert.equal(restored.toInputs()[1]!.imageAttachmentId, uploadedId);
+
+  const removedImg = draft.remove('br-figure-2222');
+  assert.equal(removedImg?.id, uploadedId);
+  assert.equal(draft.getSnapshot().resources.length, 1);
+  draft.clear(draft.getSnapshot().resources);
+  assert.equal(draft.getSnapshot().resources.length, 0);
+  assert.equal(storage.getItem('papilot:browser-resources:new:p1'), null);
+});
+
+test('PaperTools library_add accepts browserDownloadId, enforces mutual exclusion with url, and degrades cleanly outside Desktop', async () => {
+  const calls: Array<{ kind: string; projectId: string; key: string; arg: string }> = [];
+  const fakeTask = { id: 'task-1', projectId: 'proj-1', mode: 'paper' } as any;
+  const works = async () => [{ key: 'smith2024', title: 'Test', authors: 'Smith', year: '2024', pdf: false, pages: null, lines: async () => null }];
+
+  const desktopTools = new PaperTools({} as any, {} as any, () => false, {
+    works,
+    add: async (projectId, key, url) => { calls.push({ kind: 'url', projectId, key, arg: url }); return { pages: 8 }; },
+    addBrowserDownload: async (projectId, key, downloadId) => { calls.push({ kind: 'download', projectId, key, arg: downloadId }); return { pages: 12 }; },
+    citations: async () => [],
+    record: async () => ({} as any),
+  });
+
+  await assert.rejects(
+    desktopTools.call(fakeTask, 'library_add', { key: 'smith2024' }, () => true),
+    /either url or browserDownloadId/,
+  );
+  await assert.rejects(
+    desktopTools.call(fakeTask, 'library_add', { key: 'smith2024', url: 'https://a.example/x.pdf', browserDownloadId: 'dl-1' }, () => true),
+    /either url or browserDownloadId/,
+  );
+
+  await assert.rejects(
+    desktopTools.call(fakeTask, 'library_add', { key: 'smith2024', browserDownloadId: '   ' }, () => true),
+    /nonempty browserDownloadId/,
+  );
+
+  const imported = await desktopTools.call(fakeTask, 'library_add', { key: 'smith2024', browserDownloadId: 'dl-99' }, () => true);
+  assert.deepEqual(imported, { key: 'smith2024', added: true, pages: 12 });
+  assert.deepEqual(calls, [{ kind: 'download', projectId: 'proj-1', key: 'smith2024', arg: 'dl-99' }]);
+
+  const existingTools = new PaperTools({} as any, {} as any, () => false, {
+    works: async () => [{ key: 'smith2024', title: 'Test', authors: 'Smith', year: '2024', pdf: true, pages: 8, lines: async () => null }],
+    add: async () => ({ pages: 8 }),
+    addBrowserDownload: async () => ({ pages: 8 }),
+    citations: async () => [],
+    record: async () => ({} as any),
+  });
+  await assert.rejects(
+    existingTools.call(fakeTask, 'library_add', { key: 'smith2024', browserDownloadId: 'dl-99' }, () => true),
+    /already has a PDF/,
+  );
+
+  const webOnlyTools = new PaperTools({} as any, {} as any, () => false, {
+    works,
+    add: async () => ({ pages: 8 }),
+    citations: async () => [],
+    record: async () => ({} as any),
+  });
+  await assert.rejects(
+    webOnlyTools.call(fakeTask, 'library_add', { key: 'smith2024', browserDownloadId: 'dl-99' }, () => true),
+    /native Papilot Desktop/,
+  );
 });
