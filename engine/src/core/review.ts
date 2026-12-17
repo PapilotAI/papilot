@@ -454,6 +454,7 @@ export class Review {
       ...(rendering ? { rendering } : {}),
       sections: render.sections,
       loose: render.loose,
+      ...(render.pageColumns ? { pageColumns: render.pageColumns } : {}),
       warnings: round.summary.warnings ?? [],
       ...(round.summary.baselineErrors?.length ? { baselineErrors: round.summary.baselineErrors } : {}),
       ...(round.summary.revisedErrors?.length ? { revisedErrors: round.summary.revisedErrors } : {}),

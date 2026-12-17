@@ -292,6 +292,7 @@ export function ReviewApp({
     editedPlace = useRef<{ file: string; line: number; offset: number; paper: boolean } | null>(null),
     epoch = useRef(0),
     scrollUntil = useRef(0),
+    scrollTargetX = useRef<{ min: number; max: number } | null>(null),
     // How far into the current change the author had read, restored once
     // when the review reopens on it in the same view.
     returning = useRef<{ index: number; offset: number; paper: boolean } | null>(null),
@@ -412,6 +413,15 @@ export function ReviewApp({
   const applyPdfCrop = useCallback((next: PdfReaderCrop) => {
     setPdfCrop((previous) => previous.every((value, index) => value === next[index]) ? previous : next);
   }, []);
+  const [hiddenStops, setHiddenStops] = useState<number[]>([]);
+  const applyHiddenStops = useCallback((next: number[]) => {
+    setHiddenStops((previous) =>
+      previous.length === next.length && previous.every((value, index) => value === next[index])
+        ? previous
+        : next,
+    );
+  }, []);
+  const hiddenStopSet = useMemo(() => new Set(hiddenStops), [hiddenStops]);
   // Side by side, the author may deselect every change.
   const nothingSelected = useRef(false);
   const selectUnitHandler = useRef<(stop: number, unit?: string, scroll?: boolean) => void>(() => {});
@@ -499,6 +509,21 @@ export function ReviewApp({
     ),
     // Queued decisions show as made until the server confirms or refuses them.
     decisions = useMemo(() => withQueued(state?.decisions ?? {}, queued), [state?.decisions, queued]),
+    rejectedStopSet = useMemo(() => {
+      const out = new Map<number, "before" | "partial">();
+      stops.forEach((stop, index) => {
+        if (!stop.units.some((id) => decisions[id] === "rejected")) return;
+        const beforeOnly =
+          !history &&
+          index !== linkedChange &&
+          !focused?.some((id) => stop.units.includes(id)) &&
+          (changes
+            ? stopState(stop.units, decisions) === "rejected"
+            : resolvedSide(stop.units, decisions) === "before");
+        out.set(index, beforeOnly ? "before" : "partial");
+      });
+      return out;
+    }, [stops, decisions, history, linkedChange, focused, changes]),
     count = progress(decisions),
     undecided = Object.keys(decisions).filter(
       (id) => decisions[id] === "pending" && inFocus(id) && !waiting.has(id),
@@ -543,7 +568,7 @@ export function ReviewApp({
           : [];
   const navigation = stops
     .map((stop, index) => ({ stop, index }))
-    .filter(({ stop, index }) => stop.units.some(inFocus) && (browsing || index === linkedChange || pendingUnits(stop, decisions).some(inFocus) || stop.units.some((id) => again.has(id))))
+    .filter(({ stop, index }) => !hiddenStopSet.has(index) && stop.units.some(inFocus) && (browsing || index === linkedChange || pendingUnits(stop, decisions).some(inFocus) || stop.units.some((id) => again.has(id))))
     .map(({ index }) => index);
   const adjacent = (index: number, direction: number) =>
     navigation[navigation.indexOf(index) + direction] ?? -1;
@@ -554,13 +579,45 @@ export function ReviewApp({
           : [],
       )
     : [];
+  const prevHiddenStops = useRef(hiddenStopSet);
   useEffect(() => {
-    if (browsing || composer) return;
-    if (!navigation.includes(current)) setCurrent(navigation[0] ?? -1);
-  }, [decisions, history, composer, detail, noteFocus]);
+    const prevHidden = prevHiddenStops.current;
+    prevHiddenStops.current = hiddenStopSet;
+    if (composer) return;
+    const cropChanged =
+      prevHidden.size !== hiddenStopSet.size ||
+      [...hiddenStopSet].some((index) => !prevHidden.has(index));
+    let frame = 0;
+    const revealStop = (next: number) => {
+      if (next < 0) return;
+      scrollUntil.current = Date.now() + 800;
+      const scrollToNext = () => {
+        const article = paper.current?.querySelector<HTMLElement>(`[data-stop="${next}"]`);
+        if (!article || article.closest("[hidden]")) return false;
+        reveal(article, "instant");
+        return true;
+      };
+      if (!scrollToNext()) frame = requestAnimationFrame(scrollToNext);
+    };
+    if (hiddenStopSet.has(current) || (cropChanged && current < 0 && navigation.length > 0)) {
+      const next = navigation[0] ?? -1;
+      setCurrent(next);
+      revealStop(next);
+      return () => cancelAnimationFrame(frame);
+    }
+    if (browsing) return;
+    if (!navigation.includes(current)) {
+      const next = navigation[0] ?? -1;
+      setCurrent(next);
+      if (cropChanged && next >= 0) revealStop(next);
+    }
+    return () => cancelAnimationFrame(frame);
+  }, [decisions, history, composer, detail, noteFocus, hiddenStopSet]);
   useEffect(() => {
-    if (changes && current < 0 && stops.length)
-      setCurrent(Math.max(nextPending(stops, decisions), 0));
+    if (changes && current < 0 && stops.length) {
+      const next = nextPending(stops, decisions, -1, undefined, hiddenStopSet);
+      setCurrent(next >= 0 ? next : (navigation[0] ?? -1));
+    }
   }, [detail]);
   // What a change without its comparison shows instead of Accept and Reject.
   const waitingLabel = () =>
@@ -634,7 +691,7 @@ export function ReviewApp({
     return active instanceof HTMLElement && (active.matches("input,textarea,select") || active.isContentEditable);
   }
   function select(index: number, scroll = true, focus = true, guardToken?: number) {
-    if (index < 0 || index >= stops.length) return;
+    if (index < 0 || index >= stops.length || hiddenStopSet.has(index)) return;
     if (scroll && reached.current !== "source" && reached.current !== "advance") reached.current = "pick";
     if (scroll) returning.current = null;
     setCurrent(index);
@@ -644,6 +701,10 @@ export function ReviewApp({
     });
     if (scroll) {
       scrollUntil.current = Date.now() + 800;
+      if (paper.current) {
+        const x = paper.current.scrollLeft;
+        scrollTargetX.current = { min: x, max: x };
+      }
       requestAnimationFrame(() => {
         const article = paper.current?.querySelector<HTMLElement>(
           `[data-stop="${index}"]`,
@@ -666,14 +727,122 @@ export function ReviewApp({
     const margin = parseFloat(getComputedStyle(article).scrollMarginTop) || 0;
     return root.getBoundingClientRect().top + padding + margin - article.getBoundingClientRect().top;
   }
+  // Require meaningful horizontal overlap before treating a card as onscreen
+  // so a few-pixel sliver of an adjacent column at high zoom neither retains
+  // selection nor permits keyboard decisions.
+  function isHorizontallyReadable(
+    left: number,
+    right: number,
+    rootLeft: number,
+    rootRight: number,
+    fullWidth = right - left,
+  ) {
+    const overlap = Math.max(0, Math.min(right, rootRight) - Math.max(left, rootLeft));
+    const itemWidth = Math.max(0, fullWidth),
+      viewWidth = Math.max(0, rootRight - rootLeft),
+      minVisible = Math.min(48, viewWidth * 0.25, itemWidth * 0.5);
+    return overlap >= Math.max(1, minVisible);
+  }
+  function stripContentRect(strip: HTMLElement): { left: number; right: number; top: number; bottom: number; fullWidth: number; visible: boolean } {
+    const sb = strip.getBoundingClientRect();
+    if (!(sb.width > 0 && sb.height > 0)) {
+      return { left: sb.left, right: sb.right, top: sb.top, bottom: sb.bottom, fullWidth: 0, visible: false };
+    }
+    const tl = strip.dataset.textLeft !== undefined ? Number(strip.dataset.textLeft) : NaN;
+    const tr = strip.dataset.textRight !== undefined ? Number(strip.dataset.textRight) : NaN;
+    let left = sb.left, right = sb.right, top = sb.top, bottom = sb.bottom;
+    if (Number.isFinite(tl) && Number.isFinite(tr) && tr > tl) {
+      left = sb.left + tl * sb.width;
+      right = sb.left + tr * sb.width;
+    }
+    const fullWidth = Math.max(0, right - left);
+    const clip = strip.closest<HTMLElement>(".side")?.getBoundingClientRect();
+    if (clip) {
+      left = Math.max(left, clip.left);
+      right = Math.min(right, clip.right);
+      top = Math.max(top, clip.top);
+      bottom = Math.min(bottom, clip.bottom);
+    }
+    return { left, right, top, bottom, fullWidth, visible: right > left && bottom > top };
+  }
+  function isCardReadable(article: HTMLElement, rootBox: DOMRect, checkVertical = false) {
+    const artBox = article.getBoundingClientRect();
+    if (!(artBox.width > 0 && artBox.height > 0)) return false;
+    if (!isHorizontallyReadable(artBox.left, artBox.right, rootBox.left, rootBox.right)) return false;
+    if (checkVertical && (artBox.bottom <= rootBox.top || artBox.top >= rootBox.bottom)) return false;
+    // Require meaningful overlap with actual rendered strip content (excluding
+    // CSS-hidden strips and clipping against .side's overflow boundary) on both
+    // axes of the same strip when checking viewport readability.
+    const strips = [...article.querySelectorAll<HTMLElement>(".side .pdf-strip")].filter((el) => {
+      if (el.closest("[hidden]")) return false;
+      const b = el.getBoundingClientRect();
+      return b.width > 0 && b.height > 0;
+    });
+    if (!strips.length) return true;
+    return strips.some((strip) => {
+      const r = stripContentRect(strip);
+      if (!r.visible) return false;
+      if (!isHorizontallyReadable(r.left, r.right, rootBox.left, rootBox.right, r.fullWidth)) return false;
+      return !checkVertical || (r.bottom > rootBox.top && r.top < rootBox.bottom);
+    });
+  }
   function reveal(article: HTMLElement, behavior: ScrollBehavior = "instant") {
     const root = paper.current;
     if (!root) return;
     const index = Number(article.dataset.stop), back = returning.current;
     let offset = 0;
     if (back && back.index === index && back.paper === paperView) { offset = back.offset; returning.current = null; }
-    root.scrollTo({ top: root.scrollTop - past(article) + offset, behavior });
+    const rootBox = root.getBoundingClientRect(),
+      artBox = article.getBoundingClientRect();
+    const startLeft = root.scrollLeft;
+    let left = startLeft;
+    const visibleStrips = [...article.querySelectorAll<HTMLElement>(".side .pdf-strip")].filter((el) => {
+      if (el.closest("[hidden]")) return false;
+      const b = el.getBoundingClientRect();
+      return b.width > 0 && b.height > 0;
+    });
+    const cardReadable = isCardReadable(article, rootBox, false);
+    if (!cardReadable) {
+      const targetLeft = visibleStrips[0]
+        ? stripContentRect(visibleStrips[0]).left
+        : artBox.left;
+      const paddingLeft = parseFloat(getComputedStyle(root).paddingLeft) || 0;
+      left = Math.max(0, startLeft + targetLeft - rootBox.left - paddingLeft);
+    } else if (!visibleStrips.length && artBox.left < rootBox.left) {
+      const paddingLeft = parseFloat(getComputedStyle(root).paddingLeft) || 0;
+      left = Math.max(0, startLeft + artBox.left - rootBox.left - paddingLeft);
+    }
+    const maxScrollLeft = Math.max(0, root.scrollWidth - root.clientWidth),
+      clampedLeft = Math.min(left, maxScrollLeft);
+    scrollTargetX.current = {
+      min: Math.min(startLeft, clampedLeft),
+      max: Math.max(startLeft, clampedLeft),
+    };
+    root.scrollTo({ top: root.scrollTop - past(article) + offset, left: clampedLeft, behavior });
   }
+  useEffect(() => {
+    const root = paper.current;
+    if (!root) return;
+    const cancelProgrammaticScroll = () => {
+      scrollUntil.current = 0;
+      scrollTargetX.current = null;
+    };
+    const onPointerDown = (event: PointerEvent) => {
+      const target = event.target as Element | null;
+      if (!target || target.closest("button, a, input, textarea, select")) return;
+      if (event.target === root || target.closest(".change-map")) {
+        cancelProgrammaticScroll();
+      }
+    };
+    root.addEventListener("wheel", cancelProgrammaticScroll, { passive: true });
+    root.addEventListener("touchstart", cancelProgrammaticScroll, { passive: true });
+    document.addEventListener("pointerdown", onPointerDown, { capture: true, passive: true });
+    return () => {
+      root.removeEventListener("wheel", cancelProgrammaticScroll);
+      root.removeEventListener("touchstart", cancelProgrammaticScroll);
+      document.removeEventListener("pointerdown", onPointerDown, { capture: true });
+    };
+  }, [detail]);
   // The place within the current change is kept as the author reads on.
   function remember(index: number) {
     const article = paper.current?.querySelector<HTMLElement>(`[data-stop="${index}"]`);
@@ -731,14 +900,18 @@ export function ReviewApp({
       if (detail?.round !== round || !["accept", "reject", "comment"].includes(action)) return;
       const kind = action as Kind;
       if (kind !== "comment") { void decide(kind, targets(ids, kind), "", false, false); return; }
-      // A comment belongs to its card, which becomes current first.
+      // A comment belongs to its card, which becomes current first when visible.
       const index = stops.findIndex((stop) => stop.units.some((id) => ids.includes(id)));
+      if (index >= 0 && hiddenStopSet.has(index)) {
+        beginComposer(targets(ids, "comment"), index);
+        return;
+      }
       if (index >= 0 && index !== current && !request.again) {
         select(index);
         requestAnimationFrame(() => window.dispatchEvent(new CustomEvent(DECIDE_EVENT, { detail: { ...request, again: true } })));
         return;
       }
-      beginComposer(targets(ids, "comment"));
+      beginComposer(targets(ids, "comment"), index >= 0 ? index : current);
     };
     window.addEventListener(DECIDE_EVENT, chosen);
     return () => window.removeEventListener(DECIDE_EVENT, chosen);
@@ -972,7 +1145,7 @@ export function ReviewApp({
     const timer = setTimeout(() => setToast(""), 6000);
     return () => clearTimeout(timer);
   }, [toast]);
-  function beginComposer(changes = targets(stops[current]?.units ?? [], "comment")) {
+  function beginComposer(changes = targets(stops[current]?.units ?? [], "comment"), stopIndex = current) {
     if (
       !latest ||
       !changes.length ||
@@ -981,25 +1154,27 @@ export function ReviewApp({
       blocked("comment")
     )
       return;
-    const scoped = focused !== undefined || changes.length !== stops[current]?.units.length;
+    const stop = stops[stopIndex];
+    const scoped = focused !== undefined || changes.length !== stop?.units.length;
     const found = (ids: string[]) => ids.map(id => units.get(id)!).filter(Boolean);
     // The whole change's place and words, the same in every view: the words
     // its crops print as shown (revised, or removed for a deletion), else its
     // source. Unless every unit is known, the host names the change by number.
-    const ids = stops[current]?.units ?? changes, all = found(ids), revised = all.filter(unit => unit.new_text),
+    const ids = stop?.units ?? changes, all = found(ids), revised = all.filter(unit => unit.new_text),
       source = all.length > 0 && all.length === ids.length ? commentScope(revised.length ? revised : all) : undefined,
-      shown = placed[current] && compareChange(placed[current]).block,
+      shown = placed[stopIndex] && compareChange(placed[stopIndex]).block,
       deletes = all.length > 0 && !revised.length,
       printed = shown ? stripQuote(deletes || !shown.after.length ? shown.before : shown.after, source?.quote) : "";
     const event = new CustomEvent('papilot:review:comment', { cancelable: true, detail: {
-      round: detail?.round, stop: current, changes,
+      round: detail?.round, stop: stopIndex, changes,
       whole: { where: source?.where ?? "", quote: printed || source?.quote || "" },
       ...(scoped ? { scope: commentScope(found(changes)) } : {}),
     } });
     if (!window.dispatchEvent(event)) return;
+    if (stopIndex < 0 || hiddenStopSet.has(stopIndex)) return;
     const key = `papilot:review:${task}:draft:${detail?.round}:${changes.join(",")}`;
     setDraft(readStorage(key, ""));
-    setComposer({ changes, stop: current, key });
+    setComposer({ changes, stop: stopIndex, key });
   }
   function closeComposer(sent = false) {
     if (composer) store(composer.key, sent ? "" : draft);
@@ -1347,8 +1522,9 @@ export function ReviewApp({
       closeComposer();
     }
     const after = withQueued(snapshot.current.state?.decisions ?? {}, [...queue.current!.pending, entry]);
-    const target = pendingUnits(stops[current], after).some(inFocus) ? current : nextPending(stops, after, current, focused);
-    if (target < 0)
+    const target = pendingUnits(stops[current], after).some(inFocus) && !hiddenStopSet.has(current) ? current : nextPending(stops, after, current, focused, hiddenStopSet);
+    const anyPending = nextPending(stops, after, current, focused);
+    if (target < 0 && anyPending < 0)
       entry.done = changes
         ? (kind === "accept" ? t("All changes are staged.") : "")
         : focused ? t("Review complete") : t("All changes reviewed. Your decisions are saved.");
@@ -1667,8 +1843,28 @@ export function ReviewApp({
       }
       const action = shortcutAction(event, shortcuts);
       if (!action || (changes && action === 'comment')) return;
-      // Side by side with no change selected, a shortcut decides nothing.
-      if (nothingSelected.current && ["accept", "reject", "comment", "source"].includes(action)) return;
+      // Side by side with no change selected, or when cropping hides or the
+      // current stop is outside the scroll viewport, a shortcut decides nothing.
+      const currentEl =
+        current >= 0
+          ? paper.current?.querySelector<HTMLElement>(`[data-stop="${current}"]`) ?? null
+          : null;
+      const rootEl = paper.current;
+      const rootBox = rootEl?.getBoundingClientRect();
+      const currentBox = currentEl?.getBoundingClientRect();
+      const currentOffscreen = Boolean(
+        !compare &&
+          rootBox &&
+          (!currentEl ||
+            !currentBox ||
+            !isCardReadable(currentEl, rootBox, true)),
+      );
+      const currentHidden =
+        current < 0 ||
+        hiddenStopSet.has(current) ||
+        Boolean(currentEl?.closest("[hidden]")) ||
+        currentOffscreen;
+      if ((nothingSelected.current || currentHidden) && ["accept", "reject", "comment", "source"].includes(action)) return;
       if (action === "source" && (!hostSourceAvailable || !sourceUnitsAt(current).length)) return;
       event.preventDefault();
       const activeUnitGroup = focusedUnit
@@ -1710,25 +1906,32 @@ export function ReviewApp({
         select(adjacent(current, -1));
       } else if (action === 'pending') {
         window.dispatchEvent(new CustomEvent<ReviewAction>(REVIEW_ACTION_EVENT, { detail: { kind: "pending" } }));
-        select(nextPending(stops, decisions, current, focused));
+        select(nextPending(stops, decisions, current, focused, hiddenStopSet));
       } else if (action === 'source') openSource(current);
       else if (action === 'undo') void undo();
       else if (action === 'help') showHelp();
     };
     window.addEventListener("keydown", listener);
     return () => window.removeEventListener("keydown", listener);
-  }, [state, queued, detail, current, busy, composer, draft, help, confirm, history, shortcuts, noteFocus, noteGroups, selectedUnit, optionPreview, compare, hostSource, onOpenSource, latest]);
+  }, [state, queued, detail, current, busy, composer, draft, help, confirm, history, shortcuts, noteFocus, noteGroups, selectedUnit, optionPreview, compare, hostSource, onOpenSource, latest, hiddenStopSet]);
   function onScroll() {
-    if (
-      !paper.current ||
-      composer ||
-      Date.now() < scrollUntil.current ||
-      window.getSelection()?.toString()
-    )
-      return;
+    if (!paper.current || composer || window.getSelection()?.toString()) return;
+    if (Date.now() < scrollUntil.current) {
+      const targetX = scrollTargetX.current;
+      if (
+        targetX &&
+        (paper.current.scrollLeft < targetX.min - 2 ||
+          paper.current.scrollLeft > targetX.max + 2)
+      ) {
+        scrollUntil.current = 0;
+        scrollTargetX.current = null;
+      } else {
+        return;
+      }
+    }
     const box = paper.current.getBoundingClientRect(),
       regions = [...paper.current.querySelectorAll<HTMLElement>("[data-stop]")]
-        .filter((article) => navigation.includes(Number(article.dataset.stop)))
+        .filter((article) => !article.closest("[hidden]") && navigation.includes(Number(article.dataset.stop)) && isCardReadable(article, box, true))
         .map((article) => {
           const b = article.getBoundingClientRect();
           return {
@@ -1756,7 +1959,7 @@ export function ReviewApp({
         ? unitGroup(index, focusedUnit)
         : blockUnits,
       available = kinds(units),
-      remaining = nextPending(stops, decisions, current, focused),
+      remaining = nextPending(stops, decisions, current, focused, hiddenStopSet),
       waits = !changes && units.some((id) => waiting.has(id) && decisions[id] === "pending"),
       unitStatus = focusedUnit ? stopState(units, decisions) : "pending",
       optionActive = Boolean(
@@ -2983,7 +3186,7 @@ export function ReviewApp({
                 );
               } else {
                 setHistory(false);
-                setCurrent(nextPending(stops, decisions, -1, focused));
+                setCurrent(nextPending(stops, decisions, -1, focused, hiddenStopSet));
               }
             }}
           >
@@ -3187,6 +3390,7 @@ export function ReviewApp({
                       resource={resource}
                       files=""
                       changes={compareChanges}
+                      pageColumns={detail.pageColumns}
                       current={current}
                       states={(at) => stopState(stops[at]?.units ?? [], decisions)}
                       controls={(at) => actionBar(at, true)}
@@ -3214,12 +3418,15 @@ export function ReviewApp({
                   passes={detail.passes}
                   errors={detail.revisedErrors}
                   changes={placed}
+                  pageColumns={detail.pageColumns}
                   render={(block, at) => change(block, at, true)}
                   scrollRoot={paper}
                   place={`${placeKey}:pdf:${detail.round}`}
                   restorePlace={linkedChange < 0}
                   crop={pdfCrop}
                   onCrop={applyPdfCrop}
+                  rejectedStops={rejectedStopSet}
+                  onHiddenStops={applyHiddenStops}
                   onReady={restored => {
                     if (restored) return;
                     const article = paper.current?.querySelector<HTMLElement>(

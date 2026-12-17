@@ -26,6 +26,7 @@ Notable changes to Papilot, newest first. The format follows [Keep a Changelog](
 
 ### Fixed
 
+- Fixed inline full-paper review on two-column manuscripts: changes inside a column now expand strictly within their own column track at true 1:1 PDF scale without splitting the opposite column, reversing left-then-right reading order, or overlapping `Before`/`After` labels, while spanning titles, figures (`figure*`), tables (`table*`), and footers stay full-width.
 - Highlight a whole `hyperref` citation when hovering over its author or year, even across a line break. The preview stays clear of the highlight, hides the duplicate browser tooltip and focuses on the cited entry in single-column bibliographies.
 
 ## [0.17.2] - 2026-12-15

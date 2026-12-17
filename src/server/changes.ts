@@ -267,9 +267,10 @@ export class Changes {
       ...(round.pdf ? { pdf: `/review/${projectId}/changes/pdf/${round.number}` } : {}),
       ...(round.markdown ? { markdown: round.markdown } : {}),
       ...(render.references ? { references: render.references } : {}),
+      ...(render.pageColumns?.length ? { pageColumns: render.pageColumns } : {}),
     };
   }
-  private rendered(round: Round): { units: Record<string, object>; sections: unknown[]; loose: unknown[]; references?: unknown } {
+  private rendered(round: Round): { units: Record<string, object>; sections: unknown[]; loose: unknown[]; references?: unknown; pageColumns?: unknown[] } {
     try { return JSON.parse(fs.readFileSync(path.join(round.folder, 'round.json'), 'utf8')); } catch { return { units: {}, sections: [], loose: [] }; } // An empty comparison has no render.
   }
 

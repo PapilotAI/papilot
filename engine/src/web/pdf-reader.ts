@@ -1,7 +1,7 @@
 import type { PDFDocumentProxy } from 'pdfjs-dist';
 
 // Shared by the manuscript reader and the PDF with inline review changes.
-export interface OutlineItem { title: string; level: number; dest: unknown; page: number; top: number | null }
+export interface OutlineItem { title: string; level: number; dest: unknown; page: number; top: number | null; left?: number | null }
 export const DEFAULT_PDF_ZOOM = 'page-width';
 export const PDF_ZOOM_STORAGE = 'papilot:pdf-zoom';
 export const PDF_ZOOM_STEPS = [0.5, 0.75, 1, 1.25, 1.5, 2, 3, 4];
@@ -14,13 +14,14 @@ export async function readOutline(document: PDFDocumentProxy) {
   async function walk(nodes: Awaited<ReturnType<PDFDocumentProxy['getOutline']>> | undefined, level: number) {
     for (const node of nodes || []) {
       const dest = typeof node.dest === 'string' ? await document.getDestination(node.dest).catch(() => null) : node.dest;
-      let page = 0, top: number | null = null;
+      let page = 0, top: number | null = null, left: number | null = null;
       if (Array.isArray(dest) && dest[0] !== undefined && dest[0] !== null) {
         page = typeof dest[0] === 'number' ? dest[0] + 1 : await document.getPageIndex(dest[0]).then(index => index + 1, () => 0);
         const kind = (dest[1] as { name?: string } | undefined)?.name;
         top = kind === 'XYZ' && typeof dest[3] === 'number' ? dest[3] : (kind === 'FitH' || kind === 'FitBH') && typeof dest[2] === 'number' ? dest[2] : null;
+        left = (kind === 'XYZ' || kind === 'FitV' || kind === 'FitBV') && typeof dest[2] === 'number' ? dest[2] : null;
       }
-      if (page) items.push({ title: node.title.trim(), level, dest: node.dest, page, top });
+      if (page) items.push({ title: node.title.trim(), level, dest: node.dest, page, top, ...(left !== null ? { left } : {}) });
       await walk(node.items, level + 1);
     }
   }
