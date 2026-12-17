@@ -12,6 +12,7 @@ import { overleafSignIn } from './overleaf-sign-in.js';
 import { typelessControl } from './typeless-control.js';
 import { detectWindowButtons, windowButtonsArgument, type WindowButtons } from './window-buttons.js';
 import { isPopout, isZoom, popoutBounds, popoutPlaces, slimPopout, trafficLights } from './popout-windows.js';
+import { asBrowserBounds, BrowserAutomation, BrowserBridgeServer, BrowserManager, isValidBrowserKey, readSafeDownloadPdf, resolveSafeDownloadPath, type BrowserTabAction } from './browser/index.js';
 
 const nix = process.env.PAPILOT_INSTALL_METHOD === 'nix';
 const packageUpdates = process.env.PAPILOT_DESKTOP_PACKAGE_UPDATES === '1' ||
@@ -21,6 +22,9 @@ app.setName('Papilot');
 if (process.platform === 'win32') app.setAppUserModelId('ai.papilot.desktop');
 if (process.env.PAPILOT_DESKTOP_DATA) app.setPath('userData', path.resolve(process.env.PAPILOT_DESKTOP_DATA));
 let window: BrowserWindow | null = null;
+let browser: BrowserManager | null = null;
+let browserAutomation: BrowserAutomation | null = null;
+let browserBridge: BrowserBridgeServer | null = null;
 let backend: ReturnType<typeof startBackend> | Awaited<ReturnType<typeof startWsl>> | undefined;
 let environment: Environment = { kind: 'native' };
 let quitting = false, stopping = false, stopped = false, switching = false, origin = '';
@@ -143,7 +147,13 @@ function showWindow() {
     if (process.platform === 'darwin' && !quitting) { event.preventDefault(); window?.hide(); }
   });
   // Destroying skips a pop-out's close event, so its place is saved first.
-  window.on('closed', () => { window = null; for (const [child, remember] of popouts) { remember(); child.destroy(); } });
+  window.on('closed', () => {
+    const closedWindow = window;
+    window = null;
+    if (closedWindow) browser?.detachHost(closedWindow);
+    for (const [child, remember] of popouts) { remember(); child.destroy(); }
+  });
+  browser?.attachHost(window);
   window.once('ready-to-show', () => window?.show());
   void window.loadURL(origin).catch(error => { if (!quitting) dialog.showErrorBox('Could not open Papilot', String(error)); });
 }
@@ -160,6 +170,12 @@ else {
   app.on('window-all-closed', () => { if (process.platform !== 'darwin') app.quit(); });
   app.on('before-quit', event => {
     quitting = true;
+    browserBridge?.close();
+    browserBridge = null;
+    browserAutomation?.dispose();
+    browserAutomation = null;
+    browser?.dispose();
+    browser = null;
     notifications.close();
     if (stopped || !backend) return;
     event.preventDefault();
@@ -248,6 +264,134 @@ else {
     ipcMain.on('papilot:zoomed', (event, factor: unknown) => {
       if (!window || event.sender !== window.webContents || event.senderFrame !== window.webContents.mainFrame || !isZoom(factor)) return;
       for (const child of popouts.keys()) if (!child.isDestroyed()) { child.webContents.setZoomFactor(factor); if (slimPopouts.has(child)) child.setWindowButtonPosition(trafficLights(factor)); }
+      browser?.syncHostZoom();
+    });
+    browser = new BrowserManager({
+      userDataDir: data,
+      downloadsDir: () => app.getPath('downloads'),
+      onProjectStateChange: snapshot => {
+        if (window && !window.isDestroyed() && !window.webContents.isDestroyed()) {
+          window.webContents.send('papilot:browser:state', snapshot);
+        }
+      },
+      onDownloadChange: record => {
+        if (window && !window.isDestroyed() && !window.webContents.isDestroyed()) {
+          window.webContents.send('papilot:browser:download', record);
+        }
+      },
+    });
+    browserAutomation = new BrowserAutomation({
+      manager: browser,
+      onControlChange: snapshot => {
+        if (window && !window.isDestroyed() && !window.webContents.isDestroyed()) {
+          window.webContents.send('papilot:browser:control', snapshot);
+        }
+      },
+      onDialogsChange: (projectId, dialogs) => {
+        if (window && !window.isDestroyed() && !window.webContents.isDestroyed()) {
+          window.webContents.send('papilot:browser:dialogs', { projectId, dialogs });
+        }
+      },
+      onRevealTab: (projectId, tabId) => {
+        if (window && !window.isDestroyed() && !window.webContents.isDestroyed()) {
+          window.webContents.send('papilot:browser:reveal-tab', { projectId, tabId });
+        }
+      },
+    });
+    let bridgeEndpoint: { url: string; token: string } | null = null;
+    if (environment.kind === 'native') {
+      browserBridge = new BrowserBridgeServer({
+        run: (projectId, turnId, request, signal) => browserAutomation!.run(projectId, turnId, request, signal),
+        releaseTurn: turnId => browserAutomation!.releaseTurn(turnId),
+      });
+      bridgeEndpoint = await browserBridge.start();
+    }
+    const MAX_LIBRARY_IMPORT_BYTES = 100 * 1024 * 1024;
+    const VALID_BROWSER_ACTIONS = new Set<BrowserTabAction>(['back', 'forward', 'reload', 'stop']);
+    ipcMain.handle('papilot:browser:list', (event, projectId: unknown) => {
+      if (!appPage(event) || !browser || !isValidBrowserKey(projectId)) return { projectId: '', tabs: [], activeTabId: null };
+      return browser.listProject(projectId);
+    });
+    ipcMain.handle('papilot:browser:create-tab', async (event, projectId: unknown, options: unknown) => {
+      if (!appPage(event) || !browser || !isValidBrowserKey(projectId)) throw new Error('Invalid browser request.');
+      const raw = options && typeof options === 'object' ? options as Record<string, unknown> : {};
+      return browser.createTab(projectId, {
+        ...(typeof raw.url === 'string' ? { url: raw.url } : {}),
+        ...(typeof raw.background === 'boolean' ? { background: raw.background } : {}),
+      });
+    });
+    ipcMain.handle('papilot:browser:select-tab', (event, projectId: unknown, tabId: unknown) => {
+      if (!appPage(event) || !browser || !isValidBrowserKey(projectId) || !isValidBrowserKey(tabId)) throw new Error('Invalid browser request.');
+      return browser.selectTab(projectId, tabId);
+    });
+    ipcMain.handle('papilot:browser:close-tab', (event, projectId: unknown, tabId: unknown) => {
+      if (!appPage(event) || !browser || !isValidBrowserKey(projectId) || !isValidBrowserKey(tabId)) throw new Error('Invalid browser request.');
+      return browser.closeTab(projectId, tabId);
+    });
+    ipcMain.handle('papilot:browser:navigate', async (event, projectId: unknown, tabId: unknown, address: unknown) => {
+      if (!appPage(event) || !browser || !isValidBrowserKey(projectId) || !isValidBrowserKey(tabId) || typeof address !== 'string') {
+        throw new Error('Invalid browser request.');
+      }
+      return browser.navigate(projectId, tabId, address);
+    });
+    ipcMain.handle('papilot:browser:action', (event, projectId: unknown, tabId: unknown, action: unknown) => {
+      if (!appPage(event) || !browser || !isValidBrowserKey(projectId) || !isValidBrowserKey(tabId) || !VALID_BROWSER_ACTIONS.has(action as BrowserTabAction)) {
+        throw new Error('Invalid browser request.');
+      }
+      return browser.tabAction(projectId, tabId, action as BrowserTabAction);
+    });
+    ipcMain.handle('papilot:browser:set-layout', (event, rawLayout: unknown) => {
+      if (!appPage(event) || !browser || !rawLayout || typeof rawLayout !== 'object') return;
+      const raw = rawLayout as Record<string, unknown>;
+      const bounds = asBrowserBounds(raw.bounds) ?? { x: 0, y: 0, width: 0, height: 0 };
+      browser.setPanelLayout({
+        projectId: isValidBrowserKey(raw.projectId) ? raw.projectId : null,
+        tabId: isValidBrowserKey(raw.tabId) ? raw.tabId : null,
+        visible: raw.visible === true,
+        occluded: raw.occluded === true,
+        bounds,
+      });
+    });
+    ipcMain.handle('papilot:browser:downloads', (event, projectId: unknown) => {
+      if (!appPage(event) || !browser) return [];
+      return browser.listDownloads(isValidBrowserKey(projectId) ? projectId : undefined);
+    });
+    ipcMain.handle('papilot:browser:control-state', (event, projectId: unknown) => {
+      if (!appPage(event) || !browserAutomation || !isValidBrowserKey(projectId)) return { projectId: '', tabs: [] };
+      return browserAutomation.getControlSnapshot(projectId);
+    });
+    ipcMain.handle('papilot:browser:take-over', (event, projectId: unknown, tabId: unknown) => {
+      if (!appPage(event) || !browserAutomation || !isValidBrowserKey(projectId)) return { projectId: '', tabs: [] };
+      return browserAutomation.takeOver(projectId, isValidBrowserKey(tabId) ? tabId : undefined);
+    });
+    ipcMain.handle('papilot:browser:dialogs', (event, projectId: unknown) => {
+      if (!appPage(event) || !browserAutomation || !isValidBrowserKey(projectId)) return [];
+      return browserAutomation.getDialogs(projectId);
+    });
+    ipcMain.handle('papilot:browser:dialog-respond', async (event, projectId: unknown, dialogId: unknown, accept: unknown, text: unknown) => {
+      if (!appPage(event) || !browserAutomation || !isValidBrowserKey(projectId) || typeof dialogId !== 'string' || typeof accept !== 'boolean') {
+        return false;
+      }
+      return browserAutomation.respondDialog(projectId, dialogId, accept, typeof text === 'string' ? text : undefined);
+    });
+    ipcMain.handle('papilot:browser:show-download', (event, projectId: unknown, downloadId: unknown) => {
+      if (!appPage(event) || !browser || !isValidBrowserKey(projectId) || !isValidBrowserKey(downloadId)) return false;
+      const record = browser.getDownload(projectId, downloadId);
+      if (!record || record.status !== 'completed') return false;
+      const safePath = resolveSafeDownloadPath(app.getPath('downloads'), record.savePath);
+      if (!safePath) return false;
+      shell.showItemInFolder(safePath);
+      return true;
+    });
+    ipcMain.handle('papilot:browser:read-download', (event, projectId: unknown, downloadId: unknown) => {
+      if (!appPage(event) || !browser || !isValidBrowserKey(projectId) || !isValidBrowserKey(downloadId)) return null;
+      const record = browser.getDownload(projectId, downloadId);
+      if (!record || record.status !== 'completed') return null;
+      const isPdf = record.mimeType.toLowerCase().includes('pdf') || record.filename.toLowerCase().endsWith('.pdf') || Boolean(record.savePath?.toLowerCase().endsWith('.pdf'));
+      if (!isPdf) return null;
+      const bytes = readSafeDownloadPdf(app.getPath('downloads'), record.savePath, MAX_LIBRARY_IMPORT_BYTES);
+      if (!bytes) return null;
+      return { filename: record.filename || path.basename(record.savePath || 'download.pdf'), data: bytes };
     });
     ipcMain.on('papilot:window', (event, action: unknown) => {
       if (!window || event.sender !== window.webContents || event.senderFrame !== window.webContents.mainFrame) return;
@@ -339,6 +483,10 @@ else {
         env.PAPILOT_DESKTOP_ASSET_KEY = installerAssetKey;
       }
       if (directAssetKey) env.PAPILOT_DESKTOP_DIRECT_ASSET_KEY = directAssetKey;
+      if (bridgeEndpoint?.url && bridgeEndpoint.token) {
+        env.PAPILOT_BROWSER_BRIDGE_URL = bridgeEndpoint.url;
+        env.PAPILOT_BROWSER_BRIDGE_TOKEN = bridgeEndpoint.token;
+      }
       return env;
     };
     session.defaultSession.setPermissionRequestHandler((_contents, _permission, callback) => callback(false));

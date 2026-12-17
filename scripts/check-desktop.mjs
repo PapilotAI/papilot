@@ -13,6 +13,7 @@ import { findCommand } from '../engine/src/core/platform.mjs';
 import { _electron as electron, expect } from './playwright.mjs';
 import { selectOption, selectedValue } from './select.mjs';
 import { checkDesktopNotifications } from './check-desktop-notifications.mjs';
+import { checkDesktopBrowser, checkDesktopBrowserRestart } from './check-desktop-browser.mjs';
 import { checkWindowsHitRegions } from './check-desktop-windows.mjs';
 import { assertInstalledTools } from './desktop-requirements.mjs';
 
@@ -93,7 +94,7 @@ async function dismissInitialSetup(page) {
     await expect(setup).toHaveCount(0);
   }
 }
-let application, origin;
+let application, origin, browserCheck;
 try {
   application = await launch();
   assert.equal(await application.evaluate(() => process.arch), process.arch);
@@ -539,6 +540,7 @@ try {
   fs.mkdirSync('test-results', { recursive: true });
   await page.screenshot({ path: `test-results/desktop-${packaged ? 'packaged' : 'dev'}.png` });
   assert.deepEqual(errors, []);
+  browserCheck = await checkDesktopBrowser(application, page, data, `test-results/desktop-browser-${packaged ? 'packaged' : 'dev'}.png`);
   // View › Zoom In steps the saved interface size, which zooms the whole window.
   await zoomMenu('zoom-in'); await zoomMenu('zoom-in');
   await expect.poll(zoomFactor).toBeCloseTo(1.25);
@@ -570,6 +572,8 @@ try {
   const reopened = await application.firstWindow({ timeout: 90000 });
   await reopened.waitForURL(origin + '/');
   assert.equal(await reopened.evaluate(() => localStorage.getItem('papilot:desktop-smoke')), 'keep draft', 'Local preferences survive a desktop restart');
+  await checkDesktopBrowserRestart(application, reopened, browserCheck);
+  browserCheck = null;
   await expect.poll(zoomFactor, { message: 'Interface size survives a desktop restart' }).toBeCloseTo(1.25);
   await openSource(reopened);
   assert.deepEqual((await popoutWindow()).bounds, quitPlace, 'a pop-out closed with the main window reopens where it was');
@@ -691,6 +695,7 @@ try {
   }
   console.log(`Desktop smoke passed (${packaged ? 'packaged app' : 'development'}, ${health.version}).`);
 } finally {
+  await browserCheck?.fixture.close();
   await application?.close();
   fs.rmSync(data, { recursive: true, force: true });
 }

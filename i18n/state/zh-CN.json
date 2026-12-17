@@ -1986,7 +1986,7 @@
     "model": "manual"
   },
   "Show in folder": {
-    "revision": "39ca38cc5ff6633ab0dfde273ab447fcafcc5b2cca3f31b8c7be054b9b508d0a",
+    "revision": "7fadc5ceecbd7c88d57ae5f29cf612fbf161a10df4a7ba6cc50e79ac4e380788",
     "textHash": "037c31ec9ecfbba78632c79c7e94923a2622769f883b27345b992342c21f528f",
     "model": "Gemini 4 Carbon (Medium)"
   },
@@ -2874,5 +2874,10 @@
     "revision": "8f225cd7fb5321a8fdcd091a43c6ffb24172a3479cbbaab13e2f11bbdda51862",
     "textHash": "84fc6fd53738322f2acc40079fd6bae5d6f4d5f5c683ca6958e7cfdf9a05ffa8",
     "model": "codex"
+  },
+  "Dismiss": {
+    "revision": "0fa8b66814598d9b6d945275efdb188edb24f4c42a636cede427d1b543dd2bbe",
+    "textHash": "6e90ac940752ebf13ab2d29a0d0d635ea9596d2e6d112962644b3d3dcb364eee",
+    "model": "gemini-4-argon-medium"
   }
 }

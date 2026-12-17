@@ -74,6 +74,56 @@ contextBridge.exposeInMainWorld('papilotDesktop', {
     ipcRenderer.on('papilot:open-folder', receive);
     return () => { ipcRenderer.off('papilot:open-folder', receive); };
   },
+  browser: {
+    list: (projectId: string) => ipcRenderer.invoke('papilot:browser:list', projectId),
+    createTab: (projectId: string, options?: { url?: string; background?: boolean }) =>
+      ipcRenderer.invoke('papilot:browser:create-tab', projectId, options),
+    selectTab: (projectId: string, tabId: string) =>
+      ipcRenderer.invoke('papilot:browser:select-tab', projectId, tabId),
+    closeTab: (projectId: string, tabId: string) =>
+      ipcRenderer.invoke('papilot:browser:close-tab', projectId, tabId),
+    navigate: (projectId: string, tabId: string, address: string) =>
+      ipcRenderer.invoke('papilot:browser:navigate', projectId, tabId, address),
+    action: (projectId: string, tabId: string, action: 'back' | 'forward' | 'reload' | 'stop') =>
+      ipcRenderer.invoke('papilot:browser:action', projectId, tabId, action),
+    setLayout: (layout: { projectId: string | null; tabId: string | null; visible: boolean; occluded?: boolean; bounds: { x: number; y: number; width: number; height: number } }) =>
+      ipcRenderer.invoke('papilot:browser:set-layout', layout),
+    downloads: (projectId?: string) => ipcRenderer.invoke('papilot:browser:downloads', projectId),
+    controlState: (projectId: string) => ipcRenderer.invoke('papilot:browser:control-state', projectId),
+    takeOver: (projectId: string, tabId?: string) => ipcRenderer.invoke('papilot:browser:take-over', projectId, tabId),
+    dialogs: (projectId: string) => ipcRenderer.invoke('papilot:browser:dialogs', projectId),
+    respondDialog: (projectId: string, dialogId: string, accept: boolean, text?: string) =>
+      ipcRenderer.invoke('papilot:browser:dialog-respond', projectId, dialogId, accept, text),
+    showDownload: (projectId: string, downloadId: string) =>
+      ipcRenderer.invoke('papilot:browser:show-download', projectId, downloadId),
+    readDownload: (projectId: string, downloadId: string) =>
+      ipcRenderer.invoke('papilot:browser:read-download', projectId, downloadId),
+    onState: (listener: (snapshot: unknown) => void) => {
+      const receive = (_event: IpcRendererEvent, snapshot: unknown) => listener(snapshot);
+      ipcRenderer.on('papilot:browser:state', receive);
+      return () => { ipcRenderer.off('papilot:browser:state', receive); };
+    },
+    onDownload: (listener: (record: unknown) => void) => {
+      const receive = (_event: IpcRendererEvent, record: unknown) => listener(record);
+      ipcRenderer.on('papilot:browser:download', receive);
+      return () => { ipcRenderer.off('papilot:browser:download', receive); };
+    },
+    onControl: (listener: (snapshot: unknown) => void) => {
+      const receive = (_event: IpcRendererEvent, snapshot: unknown) => listener(snapshot);
+      ipcRenderer.on('papilot:browser:control', receive);
+      return () => { ipcRenderer.off('papilot:browser:control', receive); };
+    },
+    onDialogs: (listener: (payload: unknown) => void) => {
+      const receive = (_event: IpcRendererEvent, payload: unknown) => listener(payload);
+      ipcRenderer.on('papilot:browser:dialogs', receive);
+      return () => { ipcRenderer.off('papilot:browser:dialogs', receive); };
+    },
+    onRevealTab: (listener: (payload: unknown) => void) => {
+      const receive = (_event: IpcRendererEvent, payload: unknown) => listener(payload);
+      ipcRenderer.on('papilot:browser:reveal-tab', receive);
+      return () => { ipcRenderer.off('papilot:browser:reveal-tab', receive); };
+    },
+  },
 });
 
 // Apply the saved interface size before the page first paints, so the window
