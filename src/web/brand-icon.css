@@ -20,6 +20,11 @@
 :where(.brand-icon[data-brand=mistral]){--brand-color:#f28c28}
 :where(.brand-icon[data-brand=minimax]){--brand-color:#f23f5d}
 :where(.brand-icon[data-brand=arxiv]){--brand-color:#b31b1b}
+:where(.brand-icon[data-brand=googlescholar]){--brand-color:#4285f4}
+:where(.brand-icon[data-brand=openreview]){--brand-color:#8c1b13}
+:where(.brand-icon[data-brand=semanticscholar]){--brand-color:#1857b6}
+:where(.brand-icon[data-brand=ieee]){--brand-color:#00629b}
+:where(.brand-icon[data-brand=acm]){--brand-color:#0085ca}
 :where(.brand-icon[data-brand=overleaf]){--brand-color:#04652f}
 :where(.brand-icon[data-brand=zotero]){--brand-color:#cc2936}
 
@@ -44,6 +49,11 @@
 :where(:root[data-theme="dark"] .brand-icon[data-brand=mistral]){--brand-color:#fb923c}
 :where(:root[data-theme="dark"] .brand-icon[data-brand=minimax]){--brand-color:#fb5b75}
 :where(:root[data-theme="dark"] .brand-icon[data-brand=arxiv]){--brand-color:#f87171}
+:where(:root[data-theme="dark"] .brand-icon[data-brand=googlescholar]){--brand-color:#60a5fa}
+:where(:root[data-theme="dark"] .brand-icon[data-brand=openreview]){--brand-color:#f87171}
+:where(:root[data-theme="dark"] .brand-icon[data-brand=semanticscholar]){--brand-color:#60a5fa}
+:where(:root[data-theme="dark"] .brand-icon[data-brand=ieee]){--brand-color:#38bdf8}
+:where(:root[data-theme="dark"] .brand-icon[data-brand=acm]){--brand-color:#38bdf8}
 :where(:root[data-theme="dark"] .brand-icon[data-brand=overleaf]){--brand-color:#34d399}
 :where(:root[data-theme="dark"] .brand-icon[data-brand=zotero]){--brand-color:#fb7185}
 

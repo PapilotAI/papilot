@@ -386,6 +386,23 @@ try {
   assert.match(dialogText || '', /Respond to the open page dialog first\./);
   assert.doesNotMatch(dialogText || '', /dialog_get/);
 
+  // 6b. New blank browser tab renders crisp aligned start page with icons and no prose wall (light & dark)
+  await page.locator('.browser-toolbar .browser-nav-btn[aria-label="New browser tab"]').click();
+  await page.locator('.browser-start .browser-shortcuts').waitFor();
+  assert.equal(await page.locator('.browser-start p').count(), 0, 'Start page should not render a long prose block');
+  assert.equal(await page.locator('.browser-start .browser-start-mark').count(), 1);
+  const shortcuts = page.locator('.browser-shortcut');
+  assert.equal(await shortcuts.count(), 6);
+  assert.equal(await page.locator('.browser-shortcut .brand-icon').count(), 6);
+  const heights = await shortcuts.evaluateAll(nodes => nodes.map(node => Math.round(node.getBoundingClientRect().height)));
+  assert.equal(new Set(heights).size, 1, `All browser shortcut cards should have equal height, got ${JSON.stringify(heights)}`);
+  await page.locator('.browser-panel').screenshot({ path: 'test-results/browser-workflows-start-light.png', animations: 'disabled' });
+  await page.emulateMedia({ colorScheme: 'dark' });
+  await page.evaluate(() => document.documentElement.setAttribute('data-theme', 'dark'));
+  await page.locator('.browser-panel').screenshot({ path: 'test-results/browser-workflows-start-dark.png', animations: 'disabled' });
+  await page.emulateMedia({ colorScheme: 'light' });
+  await page.evaluate(() => document.documentElement.setAttribute('data-theme', 'light'));
+
   // Clear New task draft before testing Library PDF search draft
   await page.getByRole('tab', { name: 'New task' }).click();
   await composer.fill('');
