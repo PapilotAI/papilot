@@ -108,6 +108,7 @@ export class WriterAgent extends Adapter {
 
   permissionOptions(): TaskPermissionOption[] {
     return [
+      { value: 'supervised', label: 'Supervised', detail: 'Ask before commands and file changes.' },
       { value: 'workspace', label: 'Paper edits', detail: 'Read, edit manuscript and BibTeX files, compile, view pages and add verified references without asking. Ask before other files change, files are moved or deleted, and before chore mode runs shell commands.' },
       { value: 'full', label: 'Full access', detail: 'Never ask: read external folders and run every edit, copy, deletion and shell command without approval.' },
     ];
@@ -320,7 +321,7 @@ export class WriterAgent extends Adapter {
 
   private async open(threadId: string, thread: Thread, model: Model<Api>): Promise<Live> {
     const known = this.live.get(threadId);
-    const mode: WriterMode = thread.readOnly ? 'read-only' : thread.permissions === 'full' ? 'full' : 'paper';
+    const mode: WriterMode = thread.readOnly ? 'read-only' : thread.permissions === 'full' ? 'full' : thread.permissions === 'supervised' ? 'supervised' : 'paper';
     const hasBrowser = Boolean(!thread.ephemeral && thread.projectId && desktopBrowserConfig(this.options.env || process.env));
     if (known && known.cwd === thread.cwd && known.projectId === thread.projectId && known.hasBrowser === hasBrowser && (known.mode === 'read-only') === (mode === 'read-only')) {
       if (known.mode !== mode) { known.mode = mode; this.activate(known); }

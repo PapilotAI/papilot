@@ -7,7 +7,7 @@ import type { Task } from '../shared.ts';
 import { Icon } from './icons.tsx';
 import styles from './review-notes.css?inline';
 import noteStyles from './note-controls.css?inline';
-import { mergeLines, type Rect } from './note-geometry.ts';
+import { mergeLines, projectSliceNote, type Rect, type SliceBox } from './note-geometry.ts';
 import { touchSelection } from './touch-select.ts';
 import { t } from './i18n.ts';
 import { PdfToolRail, type PdfTool, type PdfToolRailHandle } from './pdf-tool-rail.tsx';
@@ -19,7 +19,6 @@ import { setReviewSubScope } from './undo-router.ts';
 
 import { reviewCommentMark, reviewDraft, useReviewDraft, type ReviewComment, type ReviewMark as Mark } from './review-draft.ts';
 
-type SliceBox = { left: number; top: number; right: number; bottom: number; width: number; height: number };
 type Layer = {
   strip: HTMLElement;
   element: HTMLElement;
@@ -27,6 +26,8 @@ type Layer = {
   round: number;
   kind: 'strip' | 'compare' | 'slice';
   page?: number;
+  partial?: boolean;
+  slicePage?: number;
   pageLabel?: string;
   side?: 'before' | 'after';
   sliceBox?: SliceBox;
@@ -257,7 +258,7 @@ export function ReviewNotes({ doc, task, onComment, railSlot, railController, re
     const scan = () => {
       let changed = false;
       const docRound = Number(doc.documentElement.dataset.papilotRound || task.review?.round || 0);
-      const targets: { strip: HTMLElement; key: string; round: number; kind: Layer['kind']; page?: number; pageLabel?: string; side?: 'before' | 'after'; sliceBox?: SliceBox }[] = [];
+      const targets: { strip: HTMLElement; key: string; round: number; kind: Layer['kind']; page?: number; partial?: boolean; slicePage?: number; pageLabel?: string; side?: 'before' | 'after'; sliceBox?: SliceBox }[] = [];
       Array.from(doc.querySelectorAll<HTMLElement>('.pdf-strip')).forEach((strip, index) => {
         const src = strip.querySelector('img')?.getAttribute('src') || '';
         const round = Number(src.match(/\/files\/[^/]+\/(\d+)\//)?.[1] || docRound);
@@ -281,7 +282,7 @@ export function ReviewNotes({ doc, task, onComment, railSlot, railController, re
         const left = Number(slice.dataset.left ?? 0), top = Number(slice.dataset.top ?? 0), right = Number(slice.dataset.right ?? 0), bottom = Number(slice.dataset.bottom ?? 0);
         const width = Number(pageEl?.dataset.pdfWidth ?? 0), height = Number(pageEl?.dataset.pdfHeight ?? 0);
         const key = `${docRound}:slice:${partial ? 'partial:' : ''}${page}:${left}:${top}:${right}:${bottom}`;
-        targets.push({ strip: slice, key, round: docRound, kind: 'slice', ...(partial ? {} : { page }), pageLabel, sliceBox: { left, top, right, bottom, width, height } });
+        targets.push({ strip: slice, key, round: docRound, kind: 'slice', ...(partial ? { partial: true } : { page }), slicePage: page, pageLabel, sliceBox: { left, top, right, bottom, width, height } });
       });
       const activeStrips = new Set(targets.map(item => item.strip));
       for (const [strip, layer] of mounted) if (!activeStrips.has(strip)) { layer.element.remove(); mounted.delete(strip); changed = true; }
@@ -430,14 +431,26 @@ export function ReviewNotes({ doc, task, onComment, railSlot, railController, re
     view.addEventListener('papilot:review:comment', comment);
     return () => view.removeEventListener('papilot:review:comment', comment);
   }, [doc, layers, store, onComment]);
+  const layerKeys = new Set(layers.map(layer => layer.key));
+  const primaryLayer = new Map<string, string>();
+  for (const note of draft.notes) {
+    if (layerKeys.has(note.strip)) {
+      primaryLayer.set(note.id, note.strip);
+      continue;
+    }
+    const first = layers.find(layer => projectSliceNote(note, layer, false) !== null);
+    if (first) primaryLayer.set(note.id, first.key);
+  }
   const jumped = useRef<unknown>(null);
   useEffect(() => {
     const focus = draft.reveal; if (!focus || focus.note.chat || !doc || jumped.current === focus) return;
-    const layer = layers.find(layer => layer.key === focus.note.strip);
+    const exact = layerKeys.has(focus.note.strip);
+    const layer = layers.find(layer => layer.key === focus.note.strip)
+      ?? layers.find(layer => projectSliceNote(focus.note, layer, exact) !== null);
     if (layer) {
       const target = layer.element.querySelector<HTMLElement>(`[data-note-id="${CSS.escape(focus.note.id)}"]`) ?? layer.strip;
       target.scrollIntoView({ block: 'center' });
-      target.animate([{ outline: '2px solid var(--primary)' }, { outline: '2px solid transparent' }], { duration: 1500 });
+      target.animate([{ outline: '2px solid var(--accent)' }, { outline: '2px solid transparent' }], { duration: 1500 });
       jumped.current = focus;
     }
   }, [draft.reveal, layers, doc]);
@@ -455,9 +468,12 @@ export function ReviewNotes({ doc, task, onComment, railSlot, railController, re
     {wheel && <StampWheel x={wheel.x} y={wheel.y} stamps={stamps} onPick={pickStamp} onClose={() => { setWheel(null); doc?.defaultView?.focus(); }} onFree={() => { addGrouped(wheel.mark); setWheel(null); onComment(); }}/>}
     {doc && createPortal(<style>{styles + noteStyles + groupStyles}</style>, doc.head)}
     {layers.map(layer => createPortal(<Fragment>
-      {draft.notes.filter(note => note.strip === layer.key).map(note => <Fragment key={note.id}>
-        {note.rects.map((rect, i) => <div key={i} className={note.kind === 'point' ? 'review-note-point' : note.region ? 'review-note-box' : 'review-note-mark'} data-note-id={i === 0 ? note.id : undefined} data-kind={note.kind} data-stamp={note.stamp} data-group={note.group} style={{ ...percent(rect), ...groupStyle(note.group) }}/>) }
-        <button className="review-note-tag" data-kind={note.kind} data-stamp={note.stamp} data-group={note.group} style={{ top: `${(note.rects[0]?.[1] || 0) * 100}%`, ...groupStyle(note.group) }} title={note.group ? t('Annotation groups') : note.comment} aria-label={t('Review note: {comment}', { comment: note.group ? groupName(note.group) : note.comment })} onClick={event => { event.stopPropagation(); store.focus(note.id); onComment(); }}>{draft.notes.indexOf(note) + 1}{note.stamp && <> · {note.stamp}</>}</button>
+      {draft.notes.flatMap(note => {
+        const rects = projectSliceNote(note, layer, layerKeys.has(note.strip));
+        return rects ? [{ note, rects }] : [];
+      }).map(({ note, rects }) => <Fragment key={note.id}>
+        {rects.map((rect, i) => <div key={i} className={note.kind === 'point' ? 'review-note-point' : note.region ? 'review-note-box' : 'review-note-mark'} data-note-id={i === 0 ? note.id : undefined} data-kind={note.kind} data-stamp={note.stamp} data-group={note.group} style={{ ...percent(rect), ...groupStyle(note.group) }}/>) }
+        {primaryLayer.get(note.id) === layer.key && <button className="review-note-tag" data-kind={note.kind} data-stamp={note.stamp} data-group={note.group} style={{ top: `${(rects[0]?.[1] || 0) * 100}%`, ...groupStyle(note.group) }} title={note.group ? t('Annotation groups') : note.comment} aria-label={t('Review note: {comment}', { comment: note.group ? groupName(note.group) : note.comment })} onClick={event => { event.stopPropagation(); store.focus(note.id); onComment(); }}>{draft.notes.indexOf(note) + 1}{note.stamp && <> · {note.stamp}</>}</button>}
       </Fragment>)}
       {!busy && !hand && region && <div className="review-region-capture" onClick={e => e.stopPropagation()} onPointerDown={e => {
         if (e.button !== 0) return;

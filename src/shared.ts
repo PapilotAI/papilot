@@ -111,6 +111,17 @@ export interface ManualGithubRemote { name: string; repository: string; url: str
 export interface ManualGithubSynced { remote: string; repository: string; branch: string; commit: string; url: string; reusedRemote: boolean }
 export interface ManualGithubContext { remotes: ManualGithubRemote[]; synced: ManualGithubSynced | null; syncing: boolean; autoSync: boolean; syncError?: string | null }
 export interface ChatgptProSettings { enabled: boolean; executor: HelperChoice | null; autoSyncGithub: boolean }
+export type FollowUpBehavior = 'queue' | 'steer';
+export interface QueuedRunSummary {
+  id: string;
+  text: string;
+  createdAt: number;
+  skill?: MessageMeta['skill'];
+  attachments?: Attachment[];
+  notesCount?: number;
+  sendsFeedback?: boolean;
+  editable: boolean;
+}
 export interface Task {
   /** Active manual relay turn for ChatGPT Pro (web). */
   manualTurn?: ManualTurn | null;
@@ -152,7 +163,8 @@ export interface Task {
   status: TaskStatus; createdAt: number; updatedAt: number; feedbackCursor: number;
   archivedAt?: number | null;
   error: string | null; review: ReviewSummary | null;
-  pauseVersion?: number; pendingRunId?: string | null;
+  pauseVersion?: number; holdVersion?: number; pendingRunId?: string | null;
+  pendingSteer?: { targetAttempt: string; steerRunId: string } | null;
   pendingReview?: PendingReview | null;
   // Persist before submission so reconnects resume the same build and run links.
   pendingBuild?: PendingBuild | null;
@@ -164,6 +176,8 @@ export interface Task {
   retryAgent?: AgentId;
   /** The run ID that produced the current failed status, or null when another operation failed. */
   failedRunId?: string | null;
+  /** Follow-up runs queued behind an active turn, in execution order. */
+  queuedRuns?: QueuedRunSummary[];
 }
 // A task the author is through with, so the saved result can offer archiving:
 // every change of its last result is decided, no comment or rejection
@@ -181,7 +195,7 @@ export function taskFinished(task: Task) {
 // or the published round. Older runs omit it. model is the one the turn started
 // with; usage records keep it when the task's model changes during the turn.
 // startedAt: when Papilot sent the run to its agent; a run cancelled while queued has none.
-export interface Run { workflowAudit?: { fingerprint: string; report: string; files: string[] }; id: string; attemptId?: string; taskId: string; requestKey: string; prompt: string; reviewRequestOnly?: true; model?: string | null; attachments?: Attachment[]; feedbackCursor?: number; status: 'queued' | 'running' | 'completed' | 'failed' | 'interrupted' | 'uncertain'; createdAt: number; startedAt?: number; finishedAt: number | null; reviewRound?: number | null; noteRounds?: Record<number, number>; noteOptionsRequested?: boolean; noteOptions?: PreparedNoteOptions[]; noteLinksRequested?: boolean; noteLinks?: DeclaredNoteLink[] }
+export interface Run { workflowAudit?: { fingerprint: string; report: string; files: string[] }; id: string; attemptId?: string; turnId?: string; taskId: string; requestKey: string; prompt: string; displayText?: string; meta?: MessageMeta; queueOrder?: number; queuedOnly?: boolean; manualPreparing?: boolean; reviewRequestOnly?: true; model?: string | null; attachments?: Attachment[]; feedbackCursor?: number; feedbackAfter?: number; feedbackBasePrompt?: string; status: 'queued' | 'running' | 'completed' | 'failed' | 'interrupted' | 'uncertain'; createdAt: number; startedAt?: number; finishedAt: number | null; reviewRound?: number | null; noteRounds?: Record<number, number>; noteOptionsRequested?: boolean; noteOptions?: PreparedNoteOptions[]; noteLinksRequested?: boolean; noteLinks?: DeclaredNoteLink[] }
 /** One part of what fills the context window; ids are named in the web app. */
 export interface ContextPart { id: string; tokens: number }
 /** breakdown: the parts, when the agent can tell them apart, adding up to the window. */
@@ -520,9 +534,40 @@ export interface Usage { plan: string | null; windows: UsageWindow[]; credits: {
 // hidden: collaboration mode is not enabled, or the author turned the agent
 // off in Settings → Agents. hiddenModels: models left out of the pickers.
 export interface RuntimeStatus { hidden?: boolean; hiddenModels?: string[]; permissionOptions?: TaskPermissionOption[]; supportsReadOnlyTasks?: false; canRefresh?: boolean; connected: boolean; authenticated: boolean; authenticationUnchecked?: true; account: string | null; error: string | null; models: AgentModel[]; usage?: Usage | null; installed?: boolean }
+// A starred agent/model entry shown in the Favorites rail and bound to Cmd/Ctrl+1..9.
+export interface FavoriteModel {
+  agent: AgentId;
+  /** Reserved for future multi-instance providers (defaults to agent). */
+  providerId?: string;
+  model: string;
+}
+export const MAX_FAVORITE_MODELS = 32;
+export function normalizeFavoriteModels(value: unknown, limit: number | null = MAX_FAVORITE_MODELS): FavoriteModel[] {
+  if (!Array.isArray(value)) return [];
+  const seen = new Set<string>();
+  const out: FavoriteModel[] = [];
+  for (const entry of value) {
+    if (!entry || typeof entry !== 'object') continue;
+    const item = entry as Record<string, unknown>;
+    if (!isAgentId(item.agent)) continue;
+    if (typeof item.model !== 'string' || !item.model.trim() || item.model.length > 300 || item.model.includes('\0')) continue;
+    const providerId = typeof item.providerId === 'string' && item.providerId.trim() && item.providerId.length <= 120 && !item.providerId.includes('\0')
+      ? item.providerId.trim() : undefined;
+    const key = `${providerId || item.agent}\0${item.model}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push({ agent: item.agent, ...(providerId && providerId !== item.agent ? { providerId } : {}), model: item.model });
+    if (limit !== null && out.length >= limit) break;
+  }
+  return out;
+}
 // A change in Settings → Agents: turn an agent on or off, choose which of its
-// models the pickers offer, or turn every agent on and show every model.
-export type AgentSettingsChange = { agent: AgentId; enabled?: boolean; hiddenModels?: string[] } | { reset: true };
+// models the pickers offer, update starred favorites, or turn every agent on
+// and show every model.
+export type AgentSettingsChange =
+  | { agent: AgentId; enabled?: boolean; hiddenModels?: string[] }
+  | { favoriteModels: FavoriteModel[] }
+  | { reset: true };
 export interface DiagnosticCheck { id: string; ok: boolean; severity: 'error' | 'warn' | 'info'; detail: string; fix: string | null }
 // A compact summary of the host tools required to work on papers.
 export interface GitInstallProgress {
@@ -636,7 +681,7 @@ export interface ConnectState {
   activeRemote?: { environmentId: string; label: string } | null;
 }
 
-export interface Snapshot { projects: Project[]; manuscriptNoteCounts?: Record<string, number>; tasks: Task[]; pinnedTaskIds?: string[]; requests: PendingRequest[]; runtime: RuntimeStatus; runtimes?: Partial<Record<AgentId, RuntimeStatus>>; allowedAgents?: AgentId[]; singlePaper?: true; host?: HostChrome; connect?: ConnectState; version: string; gitAvailable?: boolean; browserBridge?: boolean; overleaf?: OverleafState; inputHistory?: string[] }
+export interface Snapshot { projects: Project[]; manuscriptNoteCounts?: Record<string, number>; tasks: Task[]; pinnedTaskIds?: string[]; requests: PendingRequest[]; runtime: RuntimeStatus; runtimes?: Partial<Record<AgentId, RuntimeStatus>>; favoriteModels?: FavoriteModel[]; allowedAgents?: AgentId[]; singlePaper?: true; host?: HostChrome; connect?: ConnectState; version: string; gitAvailable?: boolean; browserBridge?: boolean; overleaf?: OverleafState; inputHistory?: string[] }
 // Live synchronization of a paper folder with an Overleaf project. A conflict
 // is a passage (or whole file) both sides changed while Papilot was away:
 // Overleaf's version stayed, and the author's can be put back.
@@ -791,7 +836,7 @@ export interface Manuscript { git: GitStatus; build: ManuscriptBuild; document?:
 // review round that shows it, which a save continues; `reviewed` says that
 // round shows this very text, but for the rejected changes in `reverted`
 // whose text came back; its changes replaced parts of `before`.
-export interface SourceFile { file: string; revision: string; text: string; base: string | null; passage: [number, number]; focus: [number, number]; drifted: boolean; round?: number; before?: string | null; reviewed?: boolean; reverted?: string[]; worded?: Record<string, string>; authors?: SourceAuthor[] }
+export interface SourceFile { file: string; revision: string; text: string; base: string | null; passage: [number, number]; focus: [number, number]; drifted: boolean; round?: number; before?: string | null; reviewed?: boolean; reverted?: string[]; worded?: Record<string, string>; readOnly?: boolean; authors?: SourceAuthor[] }
 // Project-scoped completion metadata for the LaTeX/Typst source editor.
 export interface SourceCompletionBibEntry { key: string; title?: string; author?: string; year?: string }
 export interface SourceCompletionLabel { label: string; file: string; line?: number }
@@ -986,7 +1031,7 @@ export interface CitationCheckState { phase?: 'citations' | 'sources'; output?: 
 /** A sentence of the paper that cites works, with what was found for each. */
 export interface CitingSentence { id: string; keys: string[]; file: string; line: number; section: string | null; sentence: string; findings: Record<string, CitationFinding> }
 export interface LibraryReport extends BibliographyReport {
-  library: { entries: Record<string, LibraryEntry>; pending: number };
+  library: { entries: Record<string, LibraryEntry>; pending: number; zoteroCloud?: boolean };
   citations: CitingSentence[];
   // Sentences citing nothing that a library work supports, and how many cite nothing.
   suggestions: CitationSuggestion[]; uncited: number;
@@ -1000,3 +1045,7 @@ export interface LibraryReport extends BibliographyReport {
 export type ZoteroLocal = ({ state: 'missing' } | { state: 'unreadable'; dataDir: string } | { state: 'ready'; dataDir: string; items: number; withPdf: number; citationKeys: number }) & { chosen: string | null };
 export interface ZoteroAccountStatus { username: string; libraries: { name: string | null; items: number; withPdf: number; citationKeys: number }[]; syncing: boolean; synced: number | null; problem: 'revoked' | 'unreachable' | null }
 export interface ZoteroStatus { local: ZoteroLocal; account: ZoteroAccountStatus | null; use: boolean }
+// OpenAlex API key and daily usage budget, kept on the server for higher
+// search limits and OpenAlex Content API cached PDFs.
+export interface OpenAlexBudget { dailyBudgetUsd: number; dailyUsedUsd: number; dailyRemainingUsd: number; prepaidRemainingUsd: number; resetsAt: string | null }
+export interface OpenAlexStatus { configured: boolean; savedAt: number | null; budget: OpenAlexBudget | null; problem: 'revoked' | 'unreachable' | null }

@@ -298,7 +298,7 @@ try {
   await tab('chat:ask-1').focus();
   assert.equal(await closeTabRequest(page), true);
   await expect(tab('chat:ask-1')).toHaveCount(0);
-  await expect(home.locator('[role=tab][aria-selected=true]')).toBeFocused();
+  await expect(home.locator('.panel-strip [role=tab][aria-selected=true]')).toBeFocused();
   // Reopen ask-1 as preview, promote via the tab context menu, then open ask-2 as preview beside it.
   await page.locator('.task-row', { hasText: 'Explain each section' }).locator('.task-link').click();
   await expect(page.locator('[data-tab="chat:ask-1"]')).toHaveAttribute('data-preview');

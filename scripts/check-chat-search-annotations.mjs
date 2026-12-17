@@ -138,6 +138,9 @@ try {
   const chatPanel = page.locator('.activity-panel').first();
   const composerInput = page.getByRole('textbox', { name: 'Instructions for Codex' });
   await expect(composerInput).toBeVisible();
+  // Desktop composer stays clean: no Find in chat button inside composer or visible on fine-pointer desktop.
+  await expect(chatPanel.locator('.composer-actions .chat-find-trigger')).toHaveCount(0);
+  await expect(chatPanel.locator('.chat-find-trigger')).toBeHidden();
   await expect(page.locator('.pdf-container .page').first()).toBeVisible();
 
   // 1a. Focus inside PDF viewer -> Cmd/Ctrl+F opens PDF Find, NOT Chat Search.

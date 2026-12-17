@@ -4,6 +4,7 @@ import {
   Suspense,
   useCallback,
   useEffect,
+  useId,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -23,7 +24,6 @@ import type {
 } from "../types.ts";
 import { PdfStrip } from "./PdfStrip.tsx";
 import { MarkdownChange } from "./MarkdownChange.tsx";
-import { SourceEditor } from "./SourceEditor.tsx";
 import { ChangeMap } from "./ChangeMap.tsx";
 import { CompilationErrors } from "./CompilationErrors.tsx";
 import { sourceActionLabel, unavailableComparisonMessage, type UnavailableComparisonReason } from "./comparison-notice.ts";
@@ -72,7 +72,6 @@ import {
   stopState,
   STATUS,
   visibleStop,
-  wordDiff,
 } from "./model.ts";
 const KIND = {
   text: "Text",
@@ -156,7 +155,34 @@ function unitSnippet(unit: Unit | undefined) {
   const clip = (text: string, max = 28) => (text.length > max ? `${text.slice(0, max - 1)}…` : text);
   const oldText = clean(unit.old_text),
     newText = clean(unit.new_text);
-  if (oldText && newText) return `${clip(oldText)} → ${clip(newText)}`;
+  if (oldText && newText) {
+    // When edits share a long line prefix/suffix (such as two changes on the
+    // same line), trim matching context so each edit's own wording stands out.
+    if (oldText.length > 28 || newText.length > 28) {
+      let start = 0;
+      const limit = Math.min(oldText.length, newText.length);
+      while (start < limit && oldText[start] === newText[start]) start++;
+      if (start > 0 && start < limit) {
+        const space = oldText.lastIndexOf(" ", start);
+        start = space > 0 ? space + 1 : 0;
+      }
+      let endOld = oldText.length, endNew = newText.length;
+      while (endOld > start && endNew > start && oldText[endOld - 1] === newText[endNew - 1]) { endOld--; endNew--; }
+      if (endOld < oldText.length) {
+        const spaceOld = oldText.indexOf(" ", endOld);
+        const spaceNew = newText.indexOf(" ", endNew);
+        if (spaceOld > endOld && spaceNew > endNew) { endOld = spaceOld; endNew = spaceNew; }
+      }
+      const trimmedOld = oldText.slice(start, endOld).trim();
+      const trimmedNew = newText.slice(start, endNew).trim();
+      if (trimmedOld || trimmedNew) {
+        if (trimmedOld && trimmedNew) return `${clip(trimmedOld)} → ${clip(trimmedNew)}`;
+        if (trimmedNew) return `+ ${clip(trimmedNew, 40)}`;
+        return `− ${clip(trimmedOld, 40)}`;
+      }
+    }
+    return `${clip(oldText)} → ${clip(newText)}`;
+  }
   if (newText) return `+ ${clip(newText, 40)}`;
   if (oldText) return `− ${clip(oldText, 40)}`;
   return "";
@@ -216,11 +242,14 @@ export function ReviewApp({
     [toast, setToast] = useState(""),
     [noteFocus, setNoteFocus] = useState<{ key?: string; round: number; units: string[] | null } | null>(null),
     [noteGroups, setNoteGroups] = useState<{ round: number; groups: { key: string; units: string[] }[] } | null>(null),
-    [openSource, setOpenSource] = useState<Set<number>>(new Set()),
     [retryingComparison, setRetryingComparison] = useState(false),
     [hostRetry, setHostRetry] = useState<string>(
       () => (typeof document !== "undefined" ? document.documentElement.dataset.papilotRetry ?? "" : ""),
     ),
+    [hostSource, setHostSource] = useState<boolean>(
+      () => (typeof document !== "undefined" && document.documentElement.dataset.papilotSource === "1"),
+    ),
+    [openEditsStop, setOpenEditsStop] = useState<number | null>(null),
     // Places past the first few of each edit, keyed by round and edit.
     [more, setMore] = useState<
       Record<string, PlaceView[] | "loading" | { error: string }>
@@ -255,13 +284,15 @@ export function ReviewApp({
     [history, setHistory] = useState(
       (Boolean(pinned) && linkedChange < 0) || new URLSearchParams(location.search).has("history"),
     );
+  const editsIdPrefix = useId();
   const previewing = Boolean(optionPreview && optionPreview.round === publishedDetail?.round);
   const detail = publishedDetail;
   const previewNow = useRef(previewing); previewNow.current = previewing;
   const paper = useRef<HTMLElement>(null),
-    editedPlace = useRef<{ file: string; line: number; offset: number; paper: boolean; inline: boolean } | null>(null),
+    editedPlace = useRef<{ file: string; line: number; offset: number; paper: boolean } | null>(null),
     epoch = useRef(0),
     scrollUntil = useRef(0),
+    scrollTargetX = useRef<{ min: number; max: number } | null>(null),
     // How far into the current change the author had read, restored once
     // when the review reopens on it in the same view.
     returning = useRef<{ index: number; offset: number; paper: boolean } | null>(null),
@@ -270,7 +301,7 @@ export function ReviewApp({
     reached = useRef<CurrentChange["from"]>("scroll"),
     interactionToken = useRef(0),
     programmaticFocus = useRef(false),
-    snapshot = useRef({ state, detail: publishedDetail, busy, composer, current, open: openSource }),
+    snapshot = useRef({ state, detail: publishedDetail, busy, composer, current }),
     // Polls again at once, after the last queued decision is confirmed.
     pollNow = useRef(() => {}),
     failures = useRef(0),
@@ -382,6 +413,15 @@ export function ReviewApp({
   const applyPdfCrop = useCallback((next: PdfReaderCrop) => {
     setPdfCrop((previous) => previous.every((value, index) => value === next[index]) ? previous : next);
   }, []);
+  const [hiddenStops, setHiddenStops] = useState<number[]>([]);
+  const applyHiddenStops = useCallback((next: number[]) => {
+    setHiddenStops((previous) =>
+      previous.length === next.length && previous.every((value, index) => value === next[index])
+        ? previous
+        : next,
+    );
+  }, []);
+  const hiddenStopSet = useMemo(() => new Set(hiddenStops), [hiddenStops]);
   // Side by side, the author may deselect every change.
   const nothingSelected = useRef(false);
   const selectUnitHandler = useRef<(stop: number, unit?: string, scroll?: boolean) => void>(() => {});
@@ -397,8 +437,8 @@ export function ReviewApp({
       previewNow.current = Boolean(value);
       setOptionPreview(value);
       // Re-sending the current scope (including null) must not discard a
-      // source editor or dialog the author just opened outside the drawer.
-      if (transition) { setComposer(null); setConfirm(null); setOpenSource(new Set()); }
+      // dialog the author just opened outside the drawer.
+      if (transition) { setComposer(null); setConfirm(null); setOpenEditsStop(null); }
     };
     const pickUnit = (event: Event) => {
       const detail = (event as CustomEvent<{ stop: number; unit?: string; scroll?: boolean }>).detail;
@@ -421,7 +461,7 @@ export function ReviewApp({
   function showHelp() {
     if (window.dispatchEvent(new Event('papilot:review:help', { cancelable: true }))) setHelp(true);
   }
-  snapshot.current = { state, detail: publishedDetail, busy, composer, current, open: openSource };
+  snapshot.current = { state, detail: publishedDetail, busy, composer, current };
   // Changes accepted in a note option's wording, on the open latest round
   // where that wording's comparison can be shown with it.
   const variants = detail && state && detail.round === state.latest && !state.closed && !changes ? state.variants : undefined;
@@ -469,6 +509,21 @@ export function ReviewApp({
     ),
     // Queued decisions show as made until the server confirms or refuses them.
     decisions = useMemo(() => withQueued(state?.decisions ?? {}, queued), [state?.decisions, queued]),
+    rejectedStopSet = useMemo(() => {
+      const out = new Map<number, "before" | "partial">();
+      stops.forEach((stop, index) => {
+        if (!stop.units.some((id) => decisions[id] === "rejected")) return;
+        const beforeOnly =
+          !history &&
+          index !== linkedChange &&
+          !focused?.some((id) => stop.units.includes(id)) &&
+          (changes
+            ? stopState(stop.units, decisions) === "rejected"
+            : resolvedSide(stop.units, decisions) === "before");
+        out.set(index, beforeOnly ? "before" : "partial");
+      });
+      return out;
+    }, [stops, decisions, history, linkedChange, focused, changes]),
     count = progress(decisions),
     undecided = Object.keys(decisions).filter(
       (id) => decisions[id] === "pending" && inFocus(id) && !waiting.has(id),
@@ -513,7 +568,7 @@ export function ReviewApp({
           : [];
   const navigation = stops
     .map((stop, index) => ({ stop, index }))
-    .filter(({ stop, index }) => stop.units.some(inFocus) && (browsing || index === linkedChange || pendingUnits(stop, decisions).some(inFocus) || stop.units.some((id) => again.has(id))))
+    .filter(({ stop, index }) => !hiddenStopSet.has(index) && stop.units.some(inFocus) && (browsing || index === linkedChange || pendingUnits(stop, decisions).some(inFocus) || stop.units.some((id) => again.has(id))))
     .map(({ index }) => index);
   const adjacent = (index: number, direction: number) =>
     navigation[navigation.indexOf(index) + direction] ?? -1;
@@ -524,13 +579,45 @@ export function ReviewApp({
           : [],
       )
     : [];
+  const prevHiddenStops = useRef(hiddenStopSet);
   useEffect(() => {
-    if (browsing || composer) return;
-    if (!navigation.includes(current)) setCurrent(navigation[0] ?? -1);
-  }, [decisions, history, composer, detail, noteFocus]);
+    const prevHidden = prevHiddenStops.current;
+    prevHiddenStops.current = hiddenStopSet;
+    if (composer) return;
+    const cropChanged =
+      prevHidden.size !== hiddenStopSet.size ||
+      [...hiddenStopSet].some((index) => !prevHidden.has(index));
+    let frame = 0;
+    const revealStop = (next: number) => {
+      if (next < 0) return;
+      scrollUntil.current = Date.now() + 800;
+      const scrollToNext = () => {
+        const article = paper.current?.querySelector<HTMLElement>(`[data-stop="${next}"]`);
+        if (!article || article.closest("[hidden]")) return false;
+        reveal(article, "instant");
+        return true;
+      };
+      if (!scrollToNext()) frame = requestAnimationFrame(scrollToNext);
+    };
+    if (hiddenStopSet.has(current) || (cropChanged && current < 0 && navigation.length > 0)) {
+      const next = navigation[0] ?? -1;
+      setCurrent(next);
+      revealStop(next);
+      return () => cancelAnimationFrame(frame);
+    }
+    if (browsing) return;
+    if (!navigation.includes(current)) {
+      const next = navigation[0] ?? -1;
+      setCurrent(next);
+      if (cropChanged && next >= 0) revealStop(next);
+    }
+    return () => cancelAnimationFrame(frame);
+  }, [decisions, history, composer, detail, noteFocus, hiddenStopSet]);
   useEffect(() => {
-    if (changes && current < 0 && stops.length)
-      setCurrent(Math.max(nextPending(stops, decisions), 0));
+    if (changes && current < 0 && stops.length) {
+      const next = nextPending(stops, decisions, -1, undefined, hiddenStopSet);
+      setCurrent(next >= 0 ? next : (navigation[0] ?? -1));
+    }
   }, [detail]);
   // What a change without its comparison shows instead of Accept and Reject.
   const waitingLabel = () =>
@@ -604,7 +691,7 @@ export function ReviewApp({
     return active instanceof HTMLElement && (active.matches("input,textarea,select") || active.isContentEditable);
   }
   function select(index: number, scroll = true, focus = true, guardToken?: number) {
-    if (index < 0 || index >= stops.length) return;
+    if (index < 0 || index >= stops.length || hiddenStopSet.has(index)) return;
     if (scroll && reached.current !== "source" && reached.current !== "advance") reached.current = "pick";
     if (scroll) returning.current = null;
     setCurrent(index);
@@ -614,6 +701,10 @@ export function ReviewApp({
     });
     if (scroll) {
       scrollUntil.current = Date.now() + 800;
+      if (paper.current) {
+        const x = paper.current.scrollLeft;
+        scrollTargetX.current = { min: x, max: x };
+      }
       requestAnimationFrame(() => {
         const article = paper.current?.querySelector<HTMLElement>(
           `[data-stop="${index}"]`,
@@ -636,14 +727,122 @@ export function ReviewApp({
     const margin = parseFloat(getComputedStyle(article).scrollMarginTop) || 0;
     return root.getBoundingClientRect().top + padding + margin - article.getBoundingClientRect().top;
   }
+  // Require meaningful horizontal overlap before treating a card as onscreen
+  // so a few-pixel sliver of an adjacent column at high zoom neither retains
+  // selection nor permits keyboard decisions.
+  function isHorizontallyReadable(
+    left: number,
+    right: number,
+    rootLeft: number,
+    rootRight: number,
+    fullWidth = right - left,
+  ) {
+    const overlap = Math.max(0, Math.min(right, rootRight) - Math.max(left, rootLeft));
+    const itemWidth = Math.max(0, fullWidth),
+      viewWidth = Math.max(0, rootRight - rootLeft),
+      minVisible = Math.min(48, viewWidth * 0.25, itemWidth * 0.5);
+    return overlap >= Math.max(1, minVisible);
+  }
+  function stripContentRect(strip: HTMLElement): { left: number; right: number; top: number; bottom: number; fullWidth: number; visible: boolean } {
+    const sb = strip.getBoundingClientRect();
+    if (!(sb.width > 0 && sb.height > 0)) {
+      return { left: sb.left, right: sb.right, top: sb.top, bottom: sb.bottom, fullWidth: 0, visible: false };
+    }
+    const tl = strip.dataset.textLeft !== undefined ? Number(strip.dataset.textLeft) : NaN;
+    const tr = strip.dataset.textRight !== undefined ? Number(strip.dataset.textRight) : NaN;
+    let left = sb.left, right = sb.right, top = sb.top, bottom = sb.bottom;
+    if (Number.isFinite(tl) && Number.isFinite(tr) && tr > tl) {
+      left = sb.left + tl * sb.width;
+      right = sb.left + tr * sb.width;
+    }
+    const fullWidth = Math.max(0, right - left);
+    const clip = strip.closest<HTMLElement>(".side")?.getBoundingClientRect();
+    if (clip) {
+      left = Math.max(left, clip.left);
+      right = Math.min(right, clip.right);
+      top = Math.max(top, clip.top);
+      bottom = Math.min(bottom, clip.bottom);
+    }
+    return { left, right, top, bottom, fullWidth, visible: right > left && bottom > top };
+  }
+  function isCardReadable(article: HTMLElement, rootBox: DOMRect, checkVertical = false) {
+    const artBox = article.getBoundingClientRect();
+    if (!(artBox.width > 0 && artBox.height > 0)) return false;
+    if (!isHorizontallyReadable(artBox.left, artBox.right, rootBox.left, rootBox.right)) return false;
+    if (checkVertical && (artBox.bottom <= rootBox.top || artBox.top >= rootBox.bottom)) return false;
+    // Require meaningful overlap with actual rendered strip content (excluding
+    // CSS-hidden strips and clipping against .side's overflow boundary) on both
+    // axes of the same strip when checking viewport readability.
+    const strips = [...article.querySelectorAll<HTMLElement>(".side .pdf-strip")].filter((el) => {
+      if (el.closest("[hidden]")) return false;
+      const b = el.getBoundingClientRect();
+      return b.width > 0 && b.height > 0;
+    });
+    if (!strips.length) return true;
+    return strips.some((strip) => {
+      const r = stripContentRect(strip);
+      if (!r.visible) return false;
+      if (!isHorizontallyReadable(r.left, r.right, rootBox.left, rootBox.right, r.fullWidth)) return false;
+      return !checkVertical || (r.bottom > rootBox.top && r.top < rootBox.bottom);
+    });
+  }
   function reveal(article: HTMLElement, behavior: ScrollBehavior = "instant") {
     const root = paper.current;
     if (!root) return;
     const index = Number(article.dataset.stop), back = returning.current;
     let offset = 0;
     if (back && back.index === index && back.paper === paperView) { offset = back.offset; returning.current = null; }
-    root.scrollTo({ top: root.scrollTop - past(article) + offset, behavior });
+    const rootBox = root.getBoundingClientRect(),
+      artBox = article.getBoundingClientRect();
+    const startLeft = root.scrollLeft;
+    let left = startLeft;
+    const visibleStrips = [...article.querySelectorAll<HTMLElement>(".side .pdf-strip")].filter((el) => {
+      if (el.closest("[hidden]")) return false;
+      const b = el.getBoundingClientRect();
+      return b.width > 0 && b.height > 0;
+    });
+    const cardReadable = isCardReadable(article, rootBox, false);
+    if (!cardReadable) {
+      const targetLeft = visibleStrips[0]
+        ? stripContentRect(visibleStrips[0]).left
+        : artBox.left;
+      const paddingLeft = parseFloat(getComputedStyle(root).paddingLeft) || 0;
+      left = Math.max(0, startLeft + targetLeft - rootBox.left - paddingLeft);
+    } else if (!visibleStrips.length && artBox.left < rootBox.left) {
+      const paddingLeft = parseFloat(getComputedStyle(root).paddingLeft) || 0;
+      left = Math.max(0, startLeft + artBox.left - rootBox.left - paddingLeft);
+    }
+    const maxScrollLeft = Math.max(0, root.scrollWidth - root.clientWidth),
+      clampedLeft = Math.min(left, maxScrollLeft);
+    scrollTargetX.current = {
+      min: Math.min(startLeft, clampedLeft),
+      max: Math.max(startLeft, clampedLeft),
+    };
+    root.scrollTo({ top: root.scrollTop - past(article) + offset, left: clampedLeft, behavior });
   }
+  useEffect(() => {
+    const root = paper.current;
+    if (!root) return;
+    const cancelProgrammaticScroll = () => {
+      scrollUntil.current = 0;
+      scrollTargetX.current = null;
+    };
+    const onPointerDown = (event: PointerEvent) => {
+      const target = event.target as Element | null;
+      if (!target || target.closest("button, a, input, textarea, select")) return;
+      if (event.target === root || target.closest(".change-map")) {
+        cancelProgrammaticScroll();
+      }
+    };
+    root.addEventListener("wheel", cancelProgrammaticScroll, { passive: true });
+    root.addEventListener("touchstart", cancelProgrammaticScroll, { passive: true });
+    document.addEventListener("pointerdown", onPointerDown, { capture: true, passive: true });
+    return () => {
+      root.removeEventListener("wheel", cancelProgrammaticScroll);
+      root.removeEventListener("touchstart", cancelProgrammaticScroll);
+      document.removeEventListener("pointerdown", onPointerDown, { capture: true });
+    };
+  }, [detail]);
   // The place within the current change is kept as the author reads on.
   function remember(index: number) {
     const article = paper.current?.querySelector<HTMLElement>(`[data-stop="${index}"]`);
@@ -674,8 +873,12 @@ export function ReviewApp({
     lastAnnounced.current = key;
     const detailEvent: CurrentChange = {
       stop: index, from,
-      units: orderedIds.map((id) => units.get(id)).filter((unit): unit is NonNullable<typeof unit> => Boolean(unit && unit.kind === "text" && unit.status !== "deleted"))
-        .map((unit) => ({ id: unit.id, file: unit.file, lines: unitLines(unit) })),
+      ...(detail ? { round: detail.round } : {}),
+      ...(!latest ? { historical: true } : {}),
+      units: previewing
+        ? []
+        : orderedIds.map((id) => units.get(id)).filter((unit): unit is NonNullable<typeof unit> => Boolean(unit && hasCurrentText(unit)))
+          .map((unit) => ({ id: unit.id, file: unit.file, lines: unitLines(unit) })),
     };
     window.dispatchEvent(new CustomEvent(CURRENT_CHANGE_EVENT, { detail: detailEvent }));
   }
@@ -683,11 +886,12 @@ export function ReviewApp({
   // Reject, which decide them here as the buttons on the page do.
   function announceChanges() {
     if (!detail) return;
-    const changes: ReviewChanges["changes"] = detail.units.filter((unit) => unit.kind === "text" && unit.status !== "deleted" && unit.text_ops?.length)
+    const changes: ReviewChanges["changes"] = detail.units.filter((unit) => hasCurrentText(unit) && unit.text_ops?.length)
       .map((unit) => ({ id: unit.id, file: unit.file, ops: unit.text_ops!, decision: decisions[unit.id] ?? "pending", confirmed: state?.decisions?.[unit.id] ?? "pending" }));
+    const rejected = detail.units.filter((unit) => state?.decisions?.[unit.id] === "rejected").map((unit) => unit.id);
     const cards: ReviewChanges["stops"] = stops.map((stop, index) => ({ title: t("Change {n}", { n: index + 1 }), units: stop.units,
       actions: kinds(stop.units).map((kind) => ({ kind, label: label(kind), lock: actionLock(kind) ?? null })) }));
-    window.dispatchEvent(new CustomEvent<ReviewChanges>(REVIEW_CHANGES_EVENT, { detail: { round: detail.round, changes, stops: cards, labels: { before: t("Before"), after: t("After") } } }));
+    window.dispatchEvent(new CustomEvent<ReviewChanges>(REVIEW_CHANGES_EVENT, { detail: { round: detail.round, changes, rejected, stops: cards, labels: { before: t("Before"), after: t("After") } } }));
   }
   useEffect(announceChanges, [detail, decisions, state]);
   useEffect(() => {
@@ -696,35 +900,45 @@ export function ReviewApp({
       if (detail?.round !== round || !["accept", "reject", "comment"].includes(action)) return;
       const kind = action as Kind;
       if (kind !== "comment") { void decide(kind, targets(ids, kind), "", false, false); return; }
-      // A comment belongs to its card, which becomes current first.
+      // A comment belongs to its card, which becomes current first when visible.
       const index = stops.findIndex((stop) => stop.units.some((id) => ids.includes(id)));
+      if (index >= 0 && hiddenStopSet.has(index)) {
+        beginComposer(targets(ids, "comment"), index);
+        return;
+      }
       if (index >= 0 && index !== current && !request.again) {
         select(index);
         requestAnimationFrame(() => window.dispatchEvent(new CustomEvent(DECIDE_EVENT, { detail: { ...request, again: true } })));
         return;
       }
-      beginComposer(targets(ids, "comment"));
+      beginComposer(targets(ids, "comment"), index >= 0 ? index : current);
     };
     window.addEventListener(DECIDE_EVENT, chosen);
     return () => window.removeEventListener(DECIDE_EVENT, chosen);
   });
-  const hasCurrentText = (unit: Unit) => unit.kind === "text" && unit.status !== "deleted";
-  // A change's source, offered to the workspace's editor: true when it opened there.
+  const hasCurrentText = (unit: Unit) => {
+    if (unit.kind === "binary" || unit.status === "deleted") return false;
+    if (state?.closed) return false;
+    if (latest && unit.status === "added" && state?.decisions?.[unit.id] === "rejected" && !state?.queued?.includes(unit.id)) return false;
+    return true;
+  };
+  // Papilot's ReviewFrame (`data-papilot-source="1"`) supports read-only round
+  // snapshots for earlier rounds; direct `onOpenSource` hosts (VS Code) open
+  // live worktree files on disk, so they apply only to the latest round.
+  // Alternative-option previews render a synthetic candidate rather than a
+  // committed round or worktree file, so source actions stay suppressed there.
+  const hostSourceAvailable = Boolean(!state?.closed && !previewing && (hostSource || (onOpenSource && latest)));
+  // A change's source, opened in the host's editor: true when one handled it.
   function offerSource(chosen: Unit[]) {
-    if (!latest || !detail) return false;
+    if (!detail || !hostSourceAvailable) return false;
     const shown = chosen.filter(hasCurrentText);
     if (!shown.length) return false;
-    // The workspace's LaTeX editor requires character-level operations to
-    // place its cards, and its offsets do not count carriage returns.
-    if (!onOpenSource && shown.some((item) => !item.text_ops?.length || /\r/.test(item.old_text + item.new_text + (item.old_context?.text ?? "")))) return false;
     const unit = shown[0];
-    const marks = chosen.filter((item) => item.file === unit.file && item.kind === "text").flatMap(unitLines);
-    if (!marks.length) {
-      if (!onOpenSource) return false;
-      marks.push([Math.max(0, unit.new_start - 1), unit.new_end]);
-    }
+    const marks = chosen.filter((item) => item.file === unit.file && hasCurrentText(item)).flatMap(unitLines);
+    if (!marks.length) marks.push([Math.max(0, unit.new_start - 1), Math.max(unit.new_end, unit.new_start)]);
     const request: OpenSource = { round: detail.round, change: unit.id, file: unit.file, marks,
-      lines: [Math.min(...marks.map((range) => range[0])), Math.max(...marks.map((range) => Math.max(range[1], range[0] + 1)))] };
+      lines: [Math.min(...marks.map((range) => range[0])), Math.max(...marks.map((range) => Math.max(range[1], range[0] + 1)))],
+      ...(!latest ? { historical: true } : {}) };
     if (onOpenSource) { onOpenSource(request); return true; }
     // The editor shows the changes of the round it opens in.
     announceChanges();
@@ -756,7 +970,7 @@ export function ReviewApp({
     const saved = (event: Event) => {
       const { state: next, file, line } = (event as CustomEvent<SourceSaved>).detail;
       const article = paper.current?.querySelector<HTMLElement>(`[data-stop="${current}"]`);
-      editedPlace.current = { file, line: line + 1, offset: article ? past(article) : 0, paper: paperView, inline: false };
+      editedPlace.current = { file, line: line + 1, offset: article ? past(article) : 0, paper: paperView };
       epoch.current++; setState(next);
     };
     window.addEventListener(SOURCE_SAVED_EVENT, saved);
@@ -765,10 +979,13 @@ export function ReviewApp({
   const hostRetryTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   useEffect(() => {
     const root = document.documentElement;
-    const sync = () => setHostRetry(root.dataset.papilotRetry ?? "");
+    const sync = () => {
+      setHostRetry(root.dataset.papilotRetry ?? "");
+      setHostSource(root.dataset.papilotSource === "1");
+    };
     sync();
     const watcher = new MutationObserver(sync);
-    watcher.observe(root, { attributes: true, attributeFilter: ["data-papilot-retry"] });
+    watcher.observe(root, { attributes: true, attributeFilter: ["data-papilot-retry", "data-papilot-source"] });
     return () => {
       watcher.disconnect();
       if (hostRetryTimer.current) clearTimeout(hostRetryTimer.current);
@@ -813,7 +1030,7 @@ export function ReviewApp({
             (next.round === previous.detail?.round && next.renderJob !== previous.detail?.renderJob) ||
             // The round's own comparison arrived, or failed.
             (next.round === previous.detail?.round && (next.rendering ?? null) !== (previous.detail?.rendering ?? null))));
-        if (changed && !snapshot.current.composer && !paper.current?.querySelector('.source-editor[data-dirty="true"]')) {
+        if (changed && !snapshot.current.composer) {
           const [loadedState, loaded] = await Promise.all([
             api<PageState>(stateRoute(target)),
             api<RoundDetail>(`/rounds/${target}`),
@@ -869,7 +1086,7 @@ export function ReviewApp({
           setState(loadedState);
           setDetail(loaded);
           setCurrent(index);
-          setOpenSource(new Set(same ? [...previous.open].map(moved).filter((i) => i >= 0) : edited?.inline && index >= 0 ? [index] : []));
+          if (!same) setOpenEditsStop(null);
           editedPlace.current = null;
           if (same && index >= 0)
             requestAnimationFrame(() => {
@@ -928,7 +1145,7 @@ export function ReviewApp({
     const timer = setTimeout(() => setToast(""), 6000);
     return () => clearTimeout(timer);
   }, [toast]);
-  function beginComposer(changes = targets(stops[current]?.units ?? [], "comment")) {
+  function beginComposer(changes = targets(stops[current]?.units ?? [], "comment"), stopIndex = current) {
     if (
       !latest ||
       !changes.length ||
@@ -937,25 +1154,27 @@ export function ReviewApp({
       blocked("comment")
     )
       return;
-    const scoped = focused !== undefined || changes.length !== stops[current]?.units.length;
+    const stop = stops[stopIndex];
+    const scoped = focused !== undefined || changes.length !== stop?.units.length;
     const found = (ids: string[]) => ids.map(id => units.get(id)!).filter(Boolean);
     // The whole change's place and words, the same in every view: the words
     // its crops print as shown (revised, or removed for a deletion), else its
     // source. Unless every unit is known, the host names the change by number.
-    const ids = stops[current]?.units ?? changes, all = found(ids), revised = all.filter(unit => unit.new_text),
+    const ids = stop?.units ?? changes, all = found(ids), revised = all.filter(unit => unit.new_text),
       source = all.length > 0 && all.length === ids.length ? commentScope(revised.length ? revised : all) : undefined,
-      shown = placed[current] && compareChange(placed[current]).block,
+      shown = placed[stopIndex] && compareChange(placed[stopIndex]).block,
       deletes = all.length > 0 && !revised.length,
       printed = shown ? stripQuote(deletes || !shown.after.length ? shown.before : shown.after, source?.quote) : "";
     const event = new CustomEvent('papilot:review:comment', { cancelable: true, detail: {
-      round: detail?.round, stop: current, changes,
+      round: detail?.round, stop: stopIndex, changes,
       whole: { where: source?.where ?? "", quote: printed || source?.quote || "" },
       ...(scoped ? { scope: commentScope(found(changes)) } : {}),
     } });
     if (!window.dispatchEvent(event)) return;
+    if (stopIndex < 0 || hiddenStopSet.has(stopIndex)) return;
     const key = `papilot:review:${task}:draft:${detail?.round}:${changes.join(",")}`;
     setDraft(readStorage(key, ""));
-    setComposer({ changes, stop: current, key });
+    setComposer({ changes, stop: stopIndex, key });
   }
   function closeComposer(sent = false) {
     if (composer) store(composer.key, sent ? "" : draft);
@@ -1290,6 +1509,7 @@ export function ReviewApp({
     if (kind === "accept" && !confirmed) {
       const items = chosen.flatMap((id) => hazardsNow.current.get(id) ?? []);
       if (items.length) {
+        setOpenEditsStop(null);
         setConfirm({ kind, chosen, body, items });
         return false;
       }
@@ -1302,8 +1522,9 @@ export function ReviewApp({
       closeComposer();
     }
     const after = withQueued(snapshot.current.state?.decisions ?? {}, [...queue.current!.pending, entry]);
-    const target = pendingUnits(stops[current], after).some(inFocus) ? current : nextPending(stops, after, current, focused);
-    if (target < 0)
+    const target = pendingUnits(stops[current], after).some(inFocus) && !hiddenStopSet.has(current) ? current : nextPending(stops, after, current, focused, hiddenStopSet);
+    const anyPending = nextPending(stops, after, current, focused);
+    if (target < 0 && anyPending < 0)
       entry.done = changes
         ? (kind === "accept" ? t("All changes are staged.") : "")
         : focused ? t("Review complete") : t("All changes reviewed. Your decisions are saved.");
@@ -1496,23 +1717,46 @@ export function ReviewApp({
       list.scrollLeft += chipRect.right - (listRect.right - pad);
     }
   }, [current, activeFocusedUnit, detail]);
-  function toggleSource(index: number) {
+  const sourceUnitsAt = (index: number): Unit[] => {
+    const stop = stops[index];
+    if (!stop) return [];
+    const focusedId = defaultUnitAt(index);
+    const ids = focusedId ? unitGroup(index, focusedId) : (focused ? stop.units.filter(inFocus) : stop.units);
+    return ids.map((id) => units.get(id)).filter((unit): unit is Unit => Boolean(unit && hasCurrentText(unit)));
+  };
+  function openSource(index: number) {
+    if (!hostSourceAvailable || !stops[index]) return;
+    const eligible = sourceUnitsAt(index);
+    if (!eligible.length) return;
     if (index !== current) {
       reached.current = "source";
       select(index, false);
     }
-    // A workspace with its own editor shows the source there, not on the page.
-    const focusedId = defaultUnitAt(index);
-    const sourceIds = focusedId ? unitGroup(index, focusedId) : (stops[index]?.units ?? []);
-    if (!openSource.has(index) && offerSource(sourceIds.map((id) => units.get(id)!).filter(Boolean))) return;
-    if (openSource.has(index)) editedPlace.current = null;
-    setOpenSource((previous) => {
-      const next = new Set(previous);
-      if (next.has(index)) next.delete(index);
-      else next.add(index);
-      return next;
-    });
+    offerSource(eligible);
   }
+  useEffect(() => {
+    if (openEditsStop === null) return;
+    const onPointerDown = (event: PointerEvent) => {
+      const target = event.target instanceof Element ? event.target : null;
+      if (target?.closest(`.change[data-stop="${openEditsStop}"] .edits-panel, .change[data-stop="${openEditsStop}"] .edits-toggle`)) return;
+      setOpenEditsStop(null);
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== "Escape" || confirm || help || composer) return;
+      if (document.querySelector('dialog[open], [role="alertdialog"], [role="dialog"]')) return;
+      event.preventDefault();
+      event.stopPropagation();
+      const closing = openEditsStop;
+      setOpenEditsStop(null);
+      requestAnimationFrame(() => paper.current?.querySelector<HTMLButtonElement>(`.change[data-stop="${closing}"] .edits-toggle`)?.focus());
+    };
+    window.addEventListener("pointerdown", onPointerDown, true);
+    window.addEventListener("keydown", onKeyDown, true);
+    return () => {
+      window.removeEventListener("pointerdown", onPointerDown, true);
+      window.removeEventListener("keydown", onKeyDown, true);
+    };
+  }, [openEditsStop, confirm, help, composer]);
   async function copy(index: number) {
     if (!detail || !state) return;
     // Only text selected in this change describes it; side by side, text
@@ -1599,8 +1843,29 @@ export function ReviewApp({
       }
       const action = shortcutAction(event, shortcuts);
       if (!action || (changes && action === 'comment')) return;
-      // Side by side with no change selected, a shortcut decides nothing.
-      if (nothingSelected.current && ["accept", "reject", "comment", "source"].includes(action)) return;
+      // Side by side with no change selected, or when cropping hides or the
+      // current stop is outside the scroll viewport, a shortcut decides nothing.
+      const currentEl =
+        current >= 0
+          ? paper.current?.querySelector<HTMLElement>(`[data-stop="${current}"]`) ?? null
+          : null;
+      const rootEl = paper.current;
+      const rootBox = rootEl?.getBoundingClientRect();
+      const currentBox = currentEl?.getBoundingClientRect();
+      const currentOffscreen = Boolean(
+        !compare &&
+          rootBox &&
+          (!currentEl ||
+            !currentBox ||
+            !isCardReadable(currentEl, rootBox, true)),
+      );
+      const currentHidden =
+        current < 0 ||
+        hiddenStopSet.has(current) ||
+        Boolean(currentEl?.closest("[hidden]")) ||
+        currentOffscreen;
+      if ((nothingSelected.current || currentHidden) && ["accept", "reject", "comment", "source"].includes(action)) return;
+      if (action === "source" && (!hostSourceAvailable || !sourceUnitsAt(current).length)) return;
       event.preventDefault();
       const activeUnitGroup = focusedUnit
         ? unitGroup(current, focusedUnit)
@@ -1641,25 +1906,32 @@ export function ReviewApp({
         select(adjacent(current, -1));
       } else if (action === 'pending') {
         window.dispatchEvent(new CustomEvent<ReviewAction>(REVIEW_ACTION_EVENT, { detail: { kind: "pending" } }));
-        select(nextPending(stops, decisions, current, focused));
-      } else if (action === 'source') toggleSource(current);
+        select(nextPending(stops, decisions, current, focused, hiddenStopSet));
+      } else if (action === 'source') openSource(current);
       else if (action === 'undo') void undo();
       else if (action === 'help') showHelp();
     };
     window.addEventListener("keydown", listener);
     return () => window.removeEventListener("keydown", listener);
-  }, [state, queued, detail, current, busy, composer, draft, help, confirm, history, shortcuts, noteFocus, noteGroups, selectedUnit, optionPreview, compare]);
+  }, [state, queued, detail, current, busy, composer, draft, help, confirm, history, shortcuts, noteFocus, noteGroups, selectedUnit, optionPreview, compare, hostSource, onOpenSource, latest, hiddenStopSet]);
   function onScroll() {
-    if (
-      !paper.current ||
-      composer ||
-      Date.now() < scrollUntil.current ||
-      window.getSelection()?.toString()
-    )
-      return;
+    if (!paper.current || composer || window.getSelection()?.toString()) return;
+    if (Date.now() < scrollUntil.current) {
+      const targetX = scrollTargetX.current;
+      if (
+        targetX &&
+        (paper.current.scrollLeft < targetX.min - 2 ||
+          paper.current.scrollLeft > targetX.max + 2)
+      ) {
+        scrollUntil.current = 0;
+        scrollTargetX.current = null;
+      } else {
+        return;
+      }
+    }
     const box = paper.current.getBoundingClientRect(),
       regions = [...paper.current.querySelectorAll<HTMLElement>("[data-stop]")]
-        .filter((article) => navigation.includes(Number(article.dataset.stop)))
+        .filter((article) => !article.closest("[hidden]") && navigation.includes(Number(article.dataset.stop)) && isCardReadable(article, box, true))
         .map((article) => {
           const b = article.getBoundingClientRect();
           return {
@@ -1687,7 +1959,7 @@ export function ReviewApp({
         ? unitGroup(index, focusedUnit)
         : blockUnits,
       available = kinds(units),
-      remaining = nextPending(stops, decisions, current, focused),
+      remaining = nextPending(stops, decisions, current, focused, hiddenStopSet),
       waits = !changes && units.some((id) => waiting.has(id) && decisions[id] === "pending"),
       unitStatus = focusedUnit ? stopState(units, decisions) : "pending",
       optionActive = Boolean(
@@ -1766,22 +2038,19 @@ export function ReviewApp({
           >
             {t("Copy reference")}
           </button>
-          <button
-            className="source-toggle"
-            title={[t("Show LaTeX source"), shortcuts.source.map(bindingLabel).join(" / ")].filter(Boolean).join(" · ")}
-            aria-label={t("Show LaTeX source")}
-            aria-keyshortcuts={shortcuts.source.join(" ")}
-            onClick={() => {
-              // The workspace opens it in its editor; on its own, the review
-              // shows the source in the stacked view, at this change.
-              if (offerSource(detail?.units.filter((unit) => units.includes(unit.id)) ?? [])) return;
-              saveLayout("stacked");
-              setChosenLayout("stacked");
-              setOpenSource((previous) => new Set(previous).add(index));
-            }}
-          >
-            LaTeX
-          </button>
+          {hostSourceAvailable && sourceUnitsAt(index).length > 0 && (
+            <button
+              className="source-toggle"
+              title={[detail?.markdown ? t("Show Markdown source") : t("Show LaTeX source"), shortcuts.source.map(bindingLabel).join(" / ")].filter(Boolean).join(" · ")}
+              aria-label={detail?.markdown ? t("Show Markdown source") : t("Show LaTeX source")}
+              aria-keyshortcuts={shortcuts.source.join(" ")}
+              onClick={() => {
+                offerSource(sourceUnitsAt(index));
+              }}
+            >
+              {detail?.markdown ? "Markdown" : "LaTeX"}
+            </button>
+          )}
         </nav>
       );
     return (
@@ -2073,12 +2342,11 @@ export function ReviewApp({
           : mixedPreview?.status === "ready" && mixedPreview.strips?.length
             ? "mixed"
             : resolvedSide(block.units, decisions) || (status === "commented" ? "after" : undefined),
-      source = openSource.has(index),
       hasStrips = block.before.length > 0 || block.after.length > 0,
       blockEffects = known.filter((u) => u.effects && firstStop.get(u.id) === index),
       hasEffects = blockEffects.length > 0,
       binaryOnly = known.length > 0 && known.every((u) => u.kind === "binary"),
-      hasSourceText = known.some((u) => u.kind !== "binary"),
+      canOpenSource = hostSourceAvailable && sourceUnitsAt(index).length > 0,
       // Changes to the Markdown document show rendered; edits to other files,
       // like a bibliography, show as source.
       markdown = detail?.markdown && known.some((u) => u.kind === "text" && u.file === detail.markdown!.file) ? detail.markdown : undefined,
@@ -2096,7 +2364,7 @@ export function ReviewApp({
         ? {
             reason: unavailableReason,
             message: unavailableComparisonMessage(unavailableReason),
-            sourceAction: hasSourceText,
+            sourceAction: canOpenSource,
           }
         : null,
       remarks = [
@@ -2118,6 +2386,7 @@ export function ReviewApp({
     const meta = blockUnitStatic.get(index),
       subUnits = meta?.subUnits ?? [],
       multiUnit = Boolean(meta && !block.waiting && !focused && !resolved && (!reviewed || expanded)),
+      showEditsMenu = known.length > 1 && (!multiUnit || subUnits.some((id) => (meta?.groupMembers.get(id)?.length ?? 1) > 1)),
       selectableSet = multiUnit ? meta!.selectableSet : undefined,
       activeUnit = multiUnit ? focusedUnitAt(index) : null,
       blockHoveredUnit = multiUnit && hoveredUnit?.stop === index ? hoveredUnit.unit : null,
@@ -2303,20 +2572,115 @@ export function ReviewApp({
           >
             {t("Copy reference")}
           </button>
-          <button
-            className={`link source-toggle ${source ? "active" : ""}`}
-            title={[detail?.markdown ? t('Show Markdown source') : t('Show LaTeX source'), shortcuts.source.map(bindingLabel).join(' / ')].filter(Boolean).join(' · ')}
-            aria-keyshortcuts={shortcuts.source.join(' ')}
-            aria-expanded={source}
-            onClick={(event) => { event.stopPropagation(); toggleSource(index); }}
-          >
-            {detail?.markdown
-              ? block.units.length > 1 ? t("{n} edits · Markdown", { n: block.units.length }) : "Markdown"
-              : block.units.length > 1
-                ? t("{n} edits · LaTeX", { n: block.units.length })
-                : "LaTeX"}
-          </button>
+          {showEditsMenu && (
+            <button
+              type="button"
+              className={`link edits-toggle${openEditsStop === index ? " active" : ""}`}
+              aria-expanded={openEditsStop === index}
+              aria-controls={`${editsIdPrefix}-${index}`}
+              onClick={(event) => {
+                event.stopPropagation();
+                if (index !== current) {
+                  reached.current = "pick";
+                  select(index, false);
+                }
+                setOpenEditsStop((prev) => (prev === index ? null : index));
+              }}
+            >
+              {t("{n} edits", { n: known.length })}
+            </button>
+          )}
+          {canOpenSource && (
+            <button
+              className="link source-toggle"
+              title={[detail?.markdown ? t('Show Markdown source') : t('Show LaTeX source'), shortcuts.source.map(bindingLabel).join(' / ')].filter(Boolean).join(' · ')}
+              aria-keyshortcuts={shortcuts.source.join(' ')}
+              onClick={(event) => { event.stopPropagation(); openSource(index); }}
+            >
+              {detail?.markdown
+                ? block.units.length > 1 ? t("{n} edits · Markdown", { n: block.units.length }) : "Markdown"
+                : block.units.length > 1
+                  ? t("{n} edits · LaTeX", { n: block.units.length })
+                  : "LaTeX"}
+            </button>
+          )}
         </header>
+        {showEditsMenu && openEditsStop === index && (
+          <div
+            id={`${editsIdPrefix}-${index}`}
+            className="edits-panel"
+            role="region"
+            aria-label={t("{n} edits", { n: known.length })}
+            onClick={(event) => event.stopPropagation()}
+          >
+            <ul className="edits-list">
+              {known.map((unit) => {
+                const unitDecision = decisions[unit.id] ?? "pending";
+                const unitEditable = hostSourceAvailable && hasCurrentText(unit);
+                const unitKinds = changes || unitDecision === "pending" ? kinds([unit.id]) : [];
+                const rowStart = unit.status === "deleted" ? unit.old_start : unit.new_start;
+                const rowEnd = unit.status === "deleted" ? unit.old_end : unit.new_end;
+                const rowLocation = `${unit.file.slice(unit.file.lastIndexOf("/") + 1)} · ${t("lines {start}–{end}", { start: rowStart, end: rowEnd })}`;
+                const snippet = unitSnippet(unit);
+                const rowLabel = snippet ? `${rowLocation} · ${snippet}` : rowLocation;
+                return (
+                  <li className="edits-row" key={unit.id} data-unit={unit.id} data-state={unitDecision}>
+                    <span className="edits-row-info">
+                      <span className="edits-row-location" title={unit.file}>
+                        {rowLocation}
+                      </span>
+                      {snippet && (
+                        <span className="edits-row-snippet" title={snippet}>
+                          {snippet}
+                        </span>
+                      )}
+                    </span>
+                    {unitDecision !== "pending" && (
+                      <span className="edits-row-state">{stateLabel(unitDecision)}</span>
+                    )}
+                    <span className="edits-row-actions">
+                      {unitKinds.map((kind) => (
+                        <button
+                          type="button"
+                          className={kind}
+                          key={kind}
+                          title={actionLock(kind) || `${label(kind)}: ${rowLabel}`}
+                          aria-label={`${label(kind)}: ${rowLabel}`}
+                          aria-describedby={actionLock(kind) ? "review-lock" : undefined}
+                          disabled={busy || !latest || Boolean(actionLock(kind))}
+                          onClick={(event) => {
+                            if (kind === "comment") {
+                              setOpenEditsStop(null);
+                              beginComposer([unit.id]);
+                            } else if (event.detail < 2) {
+                              void decide(kind, [unit.id]);
+                            }
+                          }}
+                        >
+                          {label(kind)}
+                        </button>
+                      ))}
+                      {unitEditable && (
+                        <button
+                          type="button"
+                          className="edits-row-source"
+                          title={`${detail?.markdown ? t("Show Markdown source") : t("Show LaTeX source")}: ${rowLabel}`}
+                          aria-label={`${detail?.markdown ? t("Show Markdown source") : t("Show LaTeX source")}: ${rowLabel}`}
+                          onClick={() => {
+                            setOpenEditsStop(null);
+                            offerSource([unit]);
+                          }}
+                        >
+                          {detail?.markdown ? "Markdown" : "LaTeX"}
+                        </button>
+                      )}
+                    </span>
+                  </li>
+                );
+              })}
+            </ul>
+          </div>
+        )}
         {known.some((u) => u.history?.length) && (
           <div className="histories">
             {known
@@ -2359,13 +2723,13 @@ export function ReviewApp({
                     {t("Retry comparison")}
                   </button>
                 )}
-                {hasSourceText && (
+                {canOpenSource && (
                   <button
                     type="button"
                     className="comparison-action"
-                    onClick={(event) => { event.stopPropagation(); toggleSource(index); }}
+                    onClick={(event) => { event.stopPropagation(); openSource(index); }}
                   >
-                    {sourceActionLabel(source)}
+                    {sourceActionLabel()}
                   </button>
                 )}
               </span>
@@ -2399,9 +2763,9 @@ export function ReviewApp({
                 <button
                   type="button"
                   className="comparison-action"
-                  onClick={(event) => { event.stopPropagation(); toggleSource(index); }}
+                  onClick={(event) => { event.stopPropagation(); openSource(index); }}
                 >
-                  {sourceActionLabel(source)}
+                  {sourceActionLabel()}
                 </button>
               </span>
             )}
@@ -2440,87 +2804,6 @@ export function ReviewApp({
               void references.confirm(id, on).catch((e) => setToast((e as Error).message))
             }
           />
-        )}
-        {source && (
-          <div className="source">
-            {known.map((unit) => (
-              <div
-                className="source-unit"
-                data-state={decisions[unit.id]}
-                key={unit.id}
-              >
-                <SourceEditor key={`${detail!.round}:${unit.id}`} task={task} round={detail!.round} change={unit.id} api={api}
-                  editable={Boolean(!previewing && state?.sourceEditing && !changes && !pinned && unit.kind !== "binary" && (!onOpenSource || hasCurrentText(unit)))}
-                  building={Boolean(state?.job && ["queued", "running"].includes(state.job.status))}
-                  locked={!latest ? t("A newer round is available. Reload the page.") : decisions[unit.id] === "rejected" ? t("This change was rejected. Undo that decision before editing it.") : actionLock("source") || (waiting.has(unit.id) && detail!.rendering !== "failed" ? t("PDF comparison in progress") : null)}
-                  onSaving={saving => { snapshot.current.busy = saving; setBusy(saving); }}
-                  onOpen={() => offerSource([unit])}
-                  onSaved={next => {
-                    const article = paper.current?.querySelector<HTMLElement>(`[data-stop="${index}"]`);
-                    editedPlace.current = { file: unit.file, line: unit.new_start, offset: article ? past(article) : 0, paper: paperView, inline: true };
-                    epoch.current++; setState(next);
-                  }}
-                  title={<span className="source-location" title={unit.file}>
-                    {unit.file.slice(unit.file.lastIndexOf("/") + 1)} ·{" "}
-                    {t("lines {start}–{end}", {
-                      start: unit.new_start,
-                      end: unit.new_end,
-                    })}
-                  </span>}
-                  actions={known.length > 1 && (
-                    <span className="unit-actions">
-                      <span className="unit-state">
-                        {decisions[unit.id] !== "pending"
-                          ? stateLabel(decisions[unit.id]).toLowerCase()
-                          : ""}
-                      </span>
-                      {(changes || decisions[unit.id] === "pending") &&
-                        kinds([unit.id]).map((kind) => (
-                          <button
-                            className={kind}
-                            key={kind}
-                            title={actionLock(kind) || label(kind)}
-                            aria-describedby={
-                              actionLock(kind) ? "review-lock" : undefined
-                            }
-                            disabled={
-                              busy || !latest || Boolean(actionLock(kind))
-                            }
-                            onClick={(event) =>
-                              kind === "comment"
-                                ? beginComposer([unit.id])
-                                : event.detail < 2 && void decide(kind, [unit.id])
-                            }
-                          >
-                            {label(kind)}
-                          </button>
-                        ))}
-                    </span>
-                  )}>
-                {unit.kind === "binary" ? (
-                  <p>{t("Binary file changed.")}</p>
-                ) : (
-                  <pre className="source-code">
-                    {wordDiff(unit.old_text, unit.new_text).map((part, i) =>
-                      part.type === "del" ? (
-                        <del key={i}>{part.text}</del>
-                      ) : part.type === "ins" ? (
-                        <ins key={i}>{part.text}</ins>
-                      ) : (
-                        <Fragment key={i}>{part.text}</Fragment>
-                      ),
-                    )}
-                  </pre>
-                )}
-                {unit.truncated && (
-                  <p className="muted">
-                    {t("Long change: the source is shortened.")}
-                  </p>
-                )}
-                </SourceEditor>
-              </div>
-            ))}
-          </div>
         )}
         {blockEffects.map((u) => effects(u, Boolean(resolved)))}
       </article>
@@ -2903,7 +3186,7 @@ export function ReviewApp({
                 );
               } else {
                 setHistory(false);
-                setCurrent(nextPending(stops, decisions, -1, focused));
+                setCurrent(nextPending(stops, decisions, -1, focused, hiddenStopSet));
               }
             }}
           >
@@ -3107,6 +3390,7 @@ export function ReviewApp({
                       resource={resource}
                       files=""
                       changes={compareChanges}
+                      pageColumns={detail.pageColumns}
                       current={current}
                       states={(at) => stopState(stops[at]?.units ?? [], decisions)}
                       controls={(at) => actionBar(at, true)}
@@ -3134,12 +3418,15 @@ export function ReviewApp({
                   passes={detail.passes}
                   errors={detail.revisedErrors}
                   changes={placed}
+                  pageColumns={detail.pageColumns}
                   render={(block, at) => change(block, at, true)}
                   scrollRoot={paper}
                   place={`${placeKey}:pdf:${detail.round}`}
                   restorePlace={linkedChange < 0}
                   crop={pdfCrop}
                   onCrop={applyPdfCrop}
+                  rejectedStops={rejectedStopSet}
+                  onHiddenStops={applyHiddenStops}
                   onReady={restored => {
                     if (restored) return;
                     const article = paper.current?.querySelector<HTMLElement>(
@@ -3325,7 +3612,7 @@ export function ReviewApp({
                     [shortcuts.next.map(bindingLabel).join(' / '), "Next change"],
                     [shortcuts.previous.map(bindingLabel).join(' / '), "Previous change"],
                     [shortcuts.pending.map(bindingLabel).join(' / '), "Next unstaged"],
-                    [shortcuts.source.map(bindingLabel).join(' / '), "Show LaTeX source"],
+                    ...(hostSourceAvailable ? [[shortcuts.source.map(bindingLabel).join(' / '), "Show LaTeX source"]] : []),
                     [["⌘Z / Ctrl+Z", ...shortcuts.undo.map(bindingLabel)].join(' / '), "Undo revert"],
                     ["⌘C / Ctrl+C", "Copy selected PDF text"],
                   ]
@@ -3336,7 +3623,7 @@ export function ReviewApp({
                     [shortcuts.next.map(bindingLabel).join(' / '), "Next change"],
                     [shortcuts.previous.map(bindingLabel).join(' / '), "Previous change"],
                     [shortcuts.pending.map(bindingLabel).join(' / '), "Next undecided"],
-                    [shortcuts.source.map(bindingLabel).join(' / '), "Show LaTeX source"],
+                    ...(hostSourceAvailable ? [[shortcuts.source.map(bindingLabel).join(' / '), "Show LaTeX source"]] : []),
                     [["⌘Z / Ctrl+Z", ...shortcuts.undo.map(bindingLabel)].join(' / '), "Undo"],
                     ["⌘C / Ctrl+C", "Copy selected PDF text"],
                   ]

@@ -104,26 +104,41 @@ export class SourceEdits {
     });
   }
 
-  /** A whole file of the task, for an editor beside the review. */
-  readFile(name: string, file: string): SourceFileRead {
-    const task = this.app.tasks.get(name), round = this.app.review.latestRound(name);
-    if (!round) throw new Error("This task has no review yet.");
-    const current = readBytes(safePath(task.worktree, file));
-    if (current === null) throw new Error("This source file no longer exists.");
+  /** A whole file of the task, for an editor beside the review. Passing an
+   *  earlier `roundNumber` returns that round's immutable snapshot read-only. */
+  readFile(name: string, file: string, roundNumber?: number): SourceFileRead {
+    const task = this.app.tasks.get(name), latest = this.app.review.latestRound(name);
+    if (!latest) throw new Error("This task has no review yet.");
+    // Validate `file` against path traversal even for historical Git blobs.
+    const worktreePath = safePath(task.worktree, file);
+    if (roundNumber !== undefined && roundNumber !== latest.number) {
+      const round = this.app.review.round(name, roundNumber);
+      const after = this.app.repo.blob(round.after, file), before = this.app.repo.blob(round.before, file);
+      if (after === null) throw Object.assign(new Error("This source file no longer exists in that round."), { statusCode: 404, code: "SOURCE_NOT_FOUND" });
+      const rawText = textOf(after);
+      if (rawText === null) throw new Error("This file is not text that can be viewed here.");
+      const rawBefore = before ? textOf(before) : null;
+      const editorBefore = rawBefore === null ? null : stripBom(rawBefore);
+      return { round: round.number, file, revision: revision(after), text: stripBom(rawText), base: editorBefore, before: editorBefore, reviewed: false, reverted: [], readOnly: true };
+    }
+    const round = latest;
+    const current = readBytes(worktreePath);
+    if (current === null) throw Object.assign(new Error("This source file no longer exists."), { statusCode: 404, code: "SOURCE_NOT_FOUND" });
     const rawText = textOf(current);
     if (rawText === null) throw new Error("This file is not text that can be edited here.");
     const text = stripBom(rawText);
     const base = this.app.repo.blob(task.base, file), before = this.app.repo.blob(round.before, file), after = this.app.repo.blob(round.after, file);
     const rawBase = base ? textOf(base) : null, rawBefore = before ? textOf(before) : null;
     const editorBase = rawBase === null ? null : stripBom(rawBase), editorBefore = rawBefore === null ? null : stripBom(rawBefore);
-    // The editor omits a leading UTF-8 BOM (restored on save by fileBytes),
-    // which shifts character offsets by 1 relative to unit.text_ops. Omit
-    // inline review overlays on BOM files, matching CRLF handling.
-    if (hasBom(current) || hasBom(before) || hasBom(after)) {
+    // The editor omits a leading UTF-8 BOM and normalizes CRLF to LF (both
+    // restored on save by fileBytes), which shifts character offsets relative
+    // to unit.text_ops. Omit inline review overlays on BOM or CRLF files.
+    const hasCrlf = (data: Buffer | null) => Boolean(data && data.includes(Buffer.from("\r\n")));
+    if (hasBom(current) || hasBom(before) || hasBom(after) || hasCrlf(current) || hasCrlf(before) || hasCrlf(after)) {
       return { round: round.number, file, revision: revision(current), text, base: editorBase, before: editorBefore, reviewed: false, reverted: [] };
     }
     // A reject puts its text back in the worktree without a new round.
-    const decisions = this.app.review.decisions(name, round), rejected = round.units.filter(unit => unit.file === file && unit.kind === "text" && decisions[unit.id] === "rejected");
+    const decisions = this.app.review.decisions(name, round), rejected = round.units.filter(unit => unit.file === file && unit.kind !== "binary" && decisions[unit.id] === "rejected");
     let reviewed = Boolean(after) && same(current, after), reverted: string[] = [];
     if (!reviewed && after && before && rejected.length && !rejected.some(unit => unit.whole_file) && same(current, revertUnits(before, after, rejected))) {
       reviewed = true; reverted = rejected.map(unit => unit.id);

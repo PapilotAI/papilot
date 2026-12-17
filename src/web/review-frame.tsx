@@ -60,13 +60,13 @@ function compactReviewFrame(doc: Document, reserve: number, lead: number, change
        The surrounding toolbar and workspace keep the application's theme. */
     .document{--pdf-filter:var(--review-filter);--pdf-page:var(--review-page);--before:var(--review-before);--after:var(--review-after)}
     :root[data-theme="dark"][data-review-theme="light"] :is(.sheet,.paper-page,.document .change){
-      color-scheme:light;--bg:#ffffff;--bg-subtle:#fafafa;--bg-muted:#f5f5f5;--bg-hover:#f0f0f0;--bg-active:#e6e6e6;--canvas:#f5f5f5;--raised:#ffffff;--thumb:#ffffff;
-      --text:#1e1e1e;--text-2:#5e5e5e;--text-3:#8f8f8f;
-      --line:#e6e6e6;--line-strong:#d9d9d9;--line-hover:#c4c4c4;
-      --accent:#0b8af0;--accent-hover:#0a76d1;--accent-soft:#e5f3ff;--accent-line:#b3dbff;--primary:#0b8af0;--primary-hover:#0a76d1;
-      --green:#14a35a;--green-soft:#e6f6ec;--red:#e5482d;--red-soft:#fdede9;--red-line:#f8c4b8;
-      --amber-text:#a15c00;--amber-soft:#fff5e0;--amber-line:#fcd99a;
-      --scroll-thumb:rgb(0 0 0/.12);--scroll-hover:rgb(0 0 0/.2);--scroll-active:rgb(0 0 0/.34);
+      color-scheme:light;--bg:#fcfcfc;--bg-subtle:#fafafa;--bg-muted:#f4f4f5;--bg-hover:#ececef;--bg-active:#e4e4e7;--canvas:#fcfcfc;--raised:#ffffff;--thumb:#ffffff;
+      --text:#18181b;--text-2:#52525b;--text-3:#71717b;
+      --line:#e4e4e7;--line-strong:#d4d4d8;--line-hover:#a1a1aa;
+      --accent:#1b4ed8;--accent-hover:#1742b8;--accent-soft:rgb(27 78 216/.1);--accent-line:rgb(27 78 216/.3);--primary:#1b4ed8;--primary-hover:#1742b8;
+      --green:#15803d;--green-soft:#e6f6ec;--red:#cf222e;--red-soft:#fcebec;--red-line:#f8c4b8;
+      --amber-text:#bb4d00;--amber-soft:#fcf4e8;--amber-line:#fcd99a;
+      --scroll-thumb:rgb(24 24 27/.12);--scroll-hover:rgb(24 24 27/.22);--scroll-active:rgb(24 24 27/.34);
     }
     .review-body{margin-left:var(--papilot-rail,0px)}
     .bar{display:flex;align-items:center;height:var(--papilot-bar-height,44px);min-height:var(--papilot-bar-height,44px);margin-bottom:var(--papilot-find-height,0px);padding:0 max(12px,calc(var(--papilot-tools,0px) + 4px)) 0 calc(var(--papilot-lead,0px) + 12px);gap:8px;flex-wrap:nowrap;overflow:hidden}
@@ -91,19 +91,18 @@ function compactReviewFrame(doc: Document, reserve: number, lead: number, change
     :root{--icon-minus:url("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2.6' stroke-linecap='round'><path d='M5 12h14'/></svg>");--icon-revert:url("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2.4' stroke-linecap='round' stroke-linejoin='round'><path d='M9 14 4 9l5-5'/><path d='M4 9h10.5a5.5 5.5 0 0 1 0 11H11'/></svg>")}
     .change-head .actions .unstage::before{content:"";flex:none;width:16px;height:16px;background:var(--text-2);-webkit-mask:var(--icon-minus) center/contain no-repeat;mask:var(--icon-minus) center/contain no-repeat}
     [data-mode=changes] .change-head .actions .reject{--icon:var(--icon-revert)}
-    /* Each edit's own decisions in the LaTeX view use the change bar's icons. */
-    .unit-actions button:is(.accept,.reject,.comment,.unstage){display:inline-flex;align-items:center;justify-content:center;width:28px;height:28px;padding:0;border:0;border-radius:5px;background:transparent;color:var(--text);font-size:0;flex:none;transition:background-color .15s}
-    .unit-actions button:is(.accept,.reject,.comment,.unstage)::before{content:"";flex:none;width:16px;height:16px;forced-color-adjust:none;-webkit-mask:var(--icon) center/contain no-repeat;mask:var(--icon) center/contain no-repeat}
-    .unit-actions .accept{--icon:var(--icon-check)}.unit-actions .reject{--icon:var(--icon-cross)}.unit-actions .comment{--icon:var(--icon-comment)}.unit-actions .unstage{--icon:var(--icon-minus)}
-    [data-mode=changes] .unit-actions .reject{--icon:var(--icon-revert)}
-    .unit-actions .accept::before{background:var(--green)}.unit-actions .reject::before{background:var(--red)}.unit-actions .comment::before{background:var(--accent)}.unit-actions .unstage::before{background:var(--text-2)}
-    .unit-actions .accept:hover:not(:disabled){background:var(--green-soft)}.unit-actions .reject:hover:not(:disabled){background:var(--red-soft)}.unit-actions .comment:hover:not(:disabled){background:var(--accent-soft)}.unit-actions .unstage:hover:not(:disabled){background:var(--bg-muted)}
-    :root[data-papilot-phone] .unit-actions button:is(.accept,.reject,.comment,.unstage){width:40px;height:36px}
-    :root[data-papilot-phone] .unit-actions button:is(.accept,.reject,.comment,.unstage)::before{width:18px;height:18px}
+    .edits-row-actions button:is(.accept,.reject,.comment,.unstage,.edits-row-source){display:inline-flex;align-items:center;justify-content:center;width:28px;height:28px;padding:0;border:0;border-radius:5px;background:transparent;color:var(--text);font-size:0;flex:none;transition:background-color .15s}
+    .edits-row-actions button:is(.accept,.reject,.comment,.unstage,.edits-row-source)::before{content:"";flex:none;width:16px;height:16px;forced-color-adjust:none;-webkit-mask:var(--icon) center/contain no-repeat;mask:var(--icon) center/contain no-repeat}
+    .edits-row-actions .accept{--icon:var(--icon-check)}.edits-row-actions .reject{--icon:var(--icon-cross)}.edits-row-actions .comment{--icon:var(--icon-comment)}.edits-row-actions .unstage{--icon:var(--icon-minus)}.edits-row-actions .edits-row-source{--icon:var(--icon-source)}
+    [data-mode=changes] .edits-row-actions .reject{--icon:var(--icon-revert)}
+    .edits-row-actions .accept::before{background:var(--green)}.edits-row-actions .reject::before{background:var(--red)}.edits-row-actions .comment::before{background:var(--accent)}.edits-row-actions .unstage::before,.edits-row-actions .edits-row-source::before{background:var(--text-2)}
+    .edits-row-actions .accept:hover:not(:disabled){background:var(--green-soft)}.edits-row-actions .reject:hover:not(:disabled){background:var(--red-soft)}.edits-row-actions .comment:hover:not(:disabled){background:var(--accent-soft)}.edits-row-actions .unstage:hover:not(:disabled),.edits-row-actions .edits-row-source:hover:not(:disabled){background:var(--bg-muted)}
+    :root[data-papilot-phone] .edits-row-actions button:is(.accept,.reject,.comment,.unstage,.edits-row-source){width:40px;height:36px}
+    :root[data-papilot-phone] .edits-row-actions button:is(.accept,.reject,.comment,.unstage,.edits-row-source)::before{width:18px;height:18px}
     .bar .ghost.undo{flex-shrink:0;white-space:nowrap}
     /* A single compact 32px row: location yields space to the change's controls. */
     .change-head{flex-wrap:nowrap;gap:4px;padding:2px 4px 2px 8px}
-    :root:not([data-papilot-phone]) .change{container:change-tools/inline-size}
+    :root:not([data-papilot-phone]) .change{container:change-tools change-card/inline-size}
     .change-head .dock,.change-head .actions{display:contents}
     .change-head .actions>.nav:first-child{order:1}.change-head .change-number{order:2}.change-head .actions>.nav:not(:first-child){order:3}
     .change-head .change-number{flex:0 0 auto;min-width:0;overflow:hidden;text-overflow:ellipsis}
@@ -147,6 +146,7 @@ function compactReviewFrame(doc: Document, reserve: number, lead: number, change
       .sheet{overflow:hidden}
       .change-map{right:3px;width:10px}
       .side.before::after,.side.after::after{content:none}
+      .paper-column .change:not([data-resolved]) .side:not(.identical),.paper[data-cropped] .change:not([data-resolved]) .side:not(.identical){padding-top:2px;padding-bottom:2px}
       .change-head{padding:4px 4px 4px 12px;min-height:44px;gap:6px}
       .change-head:has(.unit-chips){flex-wrap:wrap;row-gap:4px}
       .change-head .unit-chips{max-width:100%}
@@ -187,7 +187,7 @@ function compactReviewFrame(doc: Document, reserve: number, lead: number, change
       .composer textarea{width:calc(100% - 32px);margin:0 16px;font-size:16px;min-height:76px;max-height:min(140px,30vh)}
       .composer-close,.composer-send{width:36px;height:36px}.composer-send svg{width:18px;height:18px}
       .composer-row{justify-content:flex-end;padding:8px 16px 16px}.composer-row .muted{display:none}
-      .side .pdf-strip,.context .pdf-strip{width:calc(100% * var(--pdf-crop-scale,1));margin-left:calc(-100% * var(--pdf-crop-scale,1) * var(--pdf-crop-shift,0))}
+      .sheet .side .pdf-strip:not([data-page-width]),.sheet .context .pdf-strip:not([data-page-width]){width:calc(100% * var(--pdf-crop-scale,1));margin-left:calc(-100% * var(--pdf-crop-scale,1) * var(--pdf-crop-shift,0))}
       .side,.context{overflow-x:clip}
     }
     /* Keep readable names and shortcut hints while drawing only the icons. */
@@ -222,7 +222,9 @@ function compactReviewFrame(doc: Document, reserve: number, lead: number, change
        and keeping the right-edge change-map scrollbar accessible without covering card controls. */
     :root[data-papilot-reader] .change-map{right:4px}
     :root[data-papilot-reader] .change.inline .change-head{padding-right:22px}
+    :root[data-papilot-reader] .paper-column[data-column="0"] .change.inline .change-head{padding-right:4px}
     :root[data-papilot-reader] .change.inline .side::after{right:22px}
+    :root[data-papilot-reader] .paper-column .change.inline .side::after,:root[data-papilot-reader] .paper[data-cropped] .change.inline .side::after{right:auto}
     :root[data-papilot-reader][data-papilot-phone] .change.inline .change-head{padding-right:16px}
     :root[data-papilot-reader] .review-body>#paper{--paper-top:20px;padding:20px 0 56px}
     :root[data-papilot-reader] .paper-page{margin-bottom:20px}
@@ -242,6 +244,7 @@ function compactReviewFrame(doc: Document, reserve: number, lead: number, change
 function cropMargins(doc: Document) {
   let min = 1, max = 0;
   for (const strip of doc.querySelectorAll<HTMLElement>('.pdf-strip')) {
+    if (strip.dataset.pageWidth !== undefined) continue;
     // The renderer knows these edges before any text is laid out. Reading
     // them also includes the compact text layers outside the viewport.
     if (strip.dataset.textLeft !== undefined && strip.dataset.textRight !== undefined) {
@@ -309,7 +312,7 @@ function useDragHoles(host: RefObject<HTMLElement | null>, frame: RefObject<HTML
 export interface ReviewSources { select: (file: string, line: number) => void; saved: (state: unknown, file: string, line: number) => void; decide: (round: number, changes: string[], action: string) => void }
 export function ReviewFrame({ task, changesOf, tools, lead, completion, onComment, onDecided, onReadyChange, keepPdf, onCurrentChange, sources, onOpenSource, onRetryComparison, retryBusy, onChanges }: { task?: Task; changesOf?: string; tools?: ReactNode; lead?: ReactNode; completion?: ReactNode; onComment?: () => void; onDecided?: () => void; onReadyChange?: (ready: boolean, round?: number) => void; keepPdf?: boolean;
   onCurrentChange?: (change: CurrentChange) => void; sources?: Ref<ReviewSources>;
-  /** Opens a change's source in the workspace's editor; false leaves it to the viewer's own. */
+  /** Opens a change's source in the workspace's editor. */
   onOpenSource?: (request: OpenSource) => boolean;
   /** Rebuilds the task's PDF comparison when requested from the viewer. */
   onRetryComparison?: () => void;
@@ -466,6 +469,11 @@ export function ReviewFrame({ task, changesOf, tools, lead, completion, onCommen
     if (onRetryComparison) document.documentElement.dataset.papilotRetry = retryBusy ? 'busy' : '1';
     else delete document.documentElement.dataset.papilotRetry;
   }, [document, Boolean(onRetryComparison), Boolean(retryBusy)]);
+  useEffect(() => {
+    if (!document) return;
+    if (onOpenSource) document.documentElement.dataset.papilotSource = '1';
+    else delete document.documentElement.dataset.papilotSource;
+  }, [document, Boolean(onOpenSource)]);
   useImperativeHandle(sources, () => ({
     select: (file, line) => document?.defaultView?.dispatchEvent(new CustomEvent(SELECT_SOURCE_EVENT, { detail: { file, line } })),
     saved: (state, file, line) => document?.defaultView?.dispatchEvent(new CustomEvent<SourceSaved>(SOURCE_SAVED_EVENT, { detail: { state: state as SourceSaved['state'], file, line } })),
@@ -665,7 +673,7 @@ export function ReviewFrame({ task, changesOf, tools, lead, completion, onCommen
       observer.current = new MutationObserver(records => {
         const relevant = records.some(record => record.type === 'attributes'
           ? record.target === doc.documentElement || (record.target as Element).matches('.comparison-waiting,.pdf-strip img')
-          : !(record.target as Element).closest?.('.pdf-text,.change-map,.latex-highlight'));
+          : !(record.target as Element).closest?.('.pdf-text,.change-map'));
         if (relevant) inspect();
       });
       observer.current.observe(doc.documentElement, { childList: true, subtree: true, attributes: true, attributeFilter: ['data-papilot-round', 'data-state', 'src'] });
