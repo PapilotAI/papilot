@@ -17,6 +17,7 @@ export const BROWSER_OPERATIONS = [
   'reload',
   'wait_for_load',
   'get_downloads',
+  'academic_snapshot',
   'text_snapshot',
   'elements_snapshot',
   'visual_snapshot',
@@ -251,12 +252,157 @@ export function formatBrowserFailure(result: BrowserOperationFailure): string {
   return `[${result.code}] ${result.message}${formatPendingDialogs(result.pendingDialogs)}${formatNotices(result.notices)}`;
 }
 
+function formatAcademicSnapshot(data: Record<string, unknown>): string {
+  const site = String(data.site || 'generic');
+  const kind = String(data.kind || 'unknown');
+  const title = String(data.title || '(untitled)');
+  const url = String(data.url || '');
+  const lines: string[] = [`Academic snapshot [${site} · ${kind}] — ${title}`, `URL: ${url}`];
+
+  if (kind === 'blocked') {
+    lines.push(`Blocked (${String(data.blockedReason || 'unknown')}): ${String(data.blockedMessage || 'Verification or sign-in required.')}`);
+    return lines.join('\n');
+  }
+
+  if (Array.isArray(data.authors) && data.authors.length) {
+    lines.push(`Authors: ${(data.authors as string[]).join(', ')}`);
+  }
+  const venue = String(data.venue || '').trim();
+  const publisher = String(data.publisher || '').trim();
+  const pubParts = [
+    venue,
+    publisher && publisher.toLowerCase() !== venue.toLowerCase() ? publisher : '',
+    data.year || data.date,
+    data.volume ? `vol. ${data.volume}` : '',
+    data.issue ? `no. ${data.issue}` : '',
+    data.pages ? `pp. ${data.pages}` : '',
+  ]
+    .map(v => String(v || '').trim()).filter(Boolean);
+  if (pubParts.length) lines.push(`Published: ${pubParts.join(' · ')}`);
+  if (data.decision) lines.push(`Decision: ${String(data.decision)}`);
+
+  if (data.identifiers && typeof data.identifiers === 'object') {
+    const idPairs = Object.entries(data.identifiers as Record<string, unknown>)
+      .filter(([, v]) => Boolean(v))
+      .map(([k, v]) => `${k}=${String(v)}`);
+    if (idPairs.length) lines.push(`IDs: ${idPairs.join(', ')}`);
+  }
+
+  if (data.access && typeof data.access === 'object') {
+    const acc = data.access as Record<string, unknown>;
+    const accParts = [`status=${String(acc.status || 'unknown')}`];
+    if (acc.institutionName) accParts.push(`institution=${String(acc.institutionName)}`);
+    if (acc.pdfUrl) accParts.push(`pdf=${String(acc.pdfUrl)}`);
+    if (acc.htmlUrl) accParts.push(`html=${String(acc.htmlUrl)}`);
+    if (acc.sourceUrl) accParts.push(`src=${String(acc.sourceUrl)}`);
+    lines.push(`Access: ${accParts.join(' | ')}`);
+    if (Array.isArray(acc.externalLinks) && acc.externalLinks.length) {
+      const ext = (acc.externalLinks as Array<{ label?: string; url?: string }>)
+        .map(x => `${x.label || 'Link'}: ${x.url || ''}`).join(' ; ');
+      lines.push(`External links: ${ext}`);
+    }
+  }
+
+  if (data.citation && typeof data.citation === 'object') {
+    const cit = data.citation as Record<string, unknown>;
+    const citParts: string[] = [];
+    if (cit.citationCount !== undefined) citParts.push(`citedBy=${cit.citationCount}`);
+    if (cit.downloadCount !== undefined) citParts.push(`downloads=${cit.downloadCount}`);
+    if (cit.bibtexUrl) citParts.push(`bibtexUrl=${cit.bibtexUrl}`);
+    if (cit.risUrl) citParts.push(`risUrl=${cit.risUrl}`);
+    if (citParts.length) lines.push(`Citation: ${citParts.join(' | ')}`);
+    if (typeof cit.bibtex === 'string' && cit.bibtex.trim()) {
+      lines.push(`\nBibTeX:\n${cit.bibtex.trim()}`);
+    }
+  }
+
+  if (data.comments) lines.push(`Comments: ${String(data.comments)}`);
+  if (Array.isArray(data.subjects) && data.subjects.length) lines.push(`Subjects: ${(data.subjects as string[]).join('; ')}`);
+  if (Array.isArray(data.keywords) && data.keywords.length) lines.push(`Keywords: ${(data.keywords as string[]).join(', ')}`);
+  if (Array.isArray(data.versions) && data.versions.length) lines.push(`Versions: ${(data.versions as string[]).join(' | ')}`);
+  if (Array.isArray(data.supplementaryLinks) && data.supplementaryLinks.length) {
+    const sup = (data.supplementaryLinks as Array<{ label?: string; url?: string }>)
+      .map(x => `${x.label || 'Link'}: ${x.url || ''}`).join(' ; ');
+    lines.push(`Links: ${sup}`);
+  }
+  if (data.tldr) lines.push(`\nTL;DR: ${String(data.tldr)}`);
+  if (Array.isArray(data.highlights) && data.highlights.length) {
+    lines.push('\nHighlights:\n' + (data.highlights as string[]).map(h => `- ${h}`).join('\n'));
+  }
+  if (data.abstract) lines.push(`\nAbstract:\n${String(data.abstract)}`);
+
+  if (Array.isArray(data.sections) && data.sections.length) {
+    lines.push('\nSections:');
+    for (const sec of data.sections as Array<{ id?: string; heading?: string; level?: number; text?: string; charCount?: number }>) {
+      lines.push(`- [${sec.id || ''}] ${'#'.repeat(Math.max(1, Math.min(4, sec.level || 2)))} ${sec.heading || ''} (${sec.charCount ?? 0} chars)`);
+      if (sec.text) lines.push(sec.text);
+    }
+  }
+
+  if (Array.isArray(data.reviews) && data.reviews.length) {
+    lines.push(`\nReviews & Discussion (${data.reviews.length}):`);
+    for (const rev of data.reviews as Array<Record<string, unknown>>) {
+      const headParts = [rev.kind, rev.author, rev.rating ? `rating=${rev.rating}` : '', rev.confidence ? `confidence=${rev.confidence}` : '', rev.decision ? `decision=${rev.decision}` : '']
+        .filter(Boolean).map(String);
+      lines.push(`\n### ${headParts.join(' · ')}`);
+      if (rev.scores && typeof rev.scores === 'object') {
+        const sc = Object.entries(rev.scores as Record<string, unknown>).map(([k, v]) => `${k}=${v}`).join(', ');
+        if (sc) lines.push(`Scores: ${sc}`);
+      }
+      if (rev.summary) lines.push(`Summary: ${String(rev.summary)}`);
+      if (rev.strengths) lines.push(`Strengths: ${String(rev.strengths)}`);
+      if (rev.weaknesses) lines.push(`Weaknesses: ${String(rev.weaknesses)}`);
+      if (rev.questions) lines.push(`Questions: ${String(rev.questions)}`);
+      if (rev.comment) lines.push(`Comment: ${String(rev.comment)}`);
+    }
+  }
+
+  if (Array.isArray(data.results) && data.results.length) {
+    lines.push(`\nSearch Results (${data.results.length}):`);
+    for (const item of data.results as Array<Record<string, unknown>>) {
+      const badge = item.badge ? `${item.badge} ` : '';
+      const rawAuthors = Array.isArray(item.authors) ? (item.authors as string[]) : [];
+      const authorLabel = rawAuthors.length
+        ? `${rawAuthors.slice(0, 4).join(', ')}${rawAuthors.length > 4 ? ', et al.' : ''}`
+        : '';
+      const meta = [
+        authorLabel,
+        item.venue,
+        item.year,
+        item.citedBy !== undefined ? `cited by ${item.citedBy}` : '',
+        item.openAccess ? 'OA' : '',
+        item.id ? `id=${String(item.id)}` : '',
+      ].filter(Boolean).join(' · ');
+      lines.push(`${item.index ?? '-'}. ${badge}${String(item.title || '')}`);
+      if (meta) lines.push(`   ${meta}`);
+      if (item.url) lines.push(`   URL: ${String(item.url)}`);
+      if (item.pdfUrl) lines.push(`   PDF: ${String(item.pdfUrl)}`);
+      if (item.citedByUrl) lines.push(`   Cited by URL: ${String(item.citedByUrl)}`);
+      if (item.snippet) lines.push(`   ${String(item.snippet)}`);
+    }
+  }
+
+  if (Array.isArray(data.references) && data.references.length) {
+    lines.push(`\nReferences (${data.references.length}):`);
+    for (const [i, ref] of (data.references as string[]).entries()) {
+      lines.push(`${i + 1}. ${ref}`);
+    }
+  }
+
+  if (data.truncated) lines.push('\n(output truncated; use sectionQuery or includeFullText/includeReferences to inspect specific parts)');
+  return lines.join('\n');
+}
+
 export function formatBrowserSuccess(result: BrowserOperationSuccess): {
   text: string;
   image?: { data: string; mimeType: 'image/png' };
 } {
   const suffix = `${formatPendingDialogs(result.pendingDialogs)}${formatNotices(result.notices)}`;
   const data = result.data;
+
+  if (result.operation === 'academic_snapshot') {
+    return { text: `${formatAcademicSnapshot(data)}${suffix}` };
+  }
 
   if (result.operation === 'text_snapshot' && Array.isArray(data.blocks)) {
     const blocks = data.blocks as BrowserTextBlock[];

@@ -712,8 +712,8 @@ export function writerTools(host: ToolHost): ToolDefinition[] {
       name: 'browser',
       label: 'Browser',
       description: 'Control Papilot Desktop\'s built-in browser for this paper. Tabs belong to this document and stay alive in the background even when hidden; sign-in sessions persist globally across papers. Choose one "operation":\n'
-        + '- Tabs & nav: get_state, create_tab (url?, background?), activate_tab (tabId), switch_tab (tabId — also reveals tab to user), close_tab (tabId), release_tab (tabId?), navigate (url, tabId?), go_back, go_forward, reload, wait_for_load (state?, timeoutMs?), get_downloads (limit?)\n'
-        + '- Reading: text_snapshot (scope?: viewport|document|element, snapshotId?, ref?, cursor?, maxChars?), elements_snapshot (scope?: viewport|document, role?, text?, cursor?, limit?, maxChars?), visual_snapshot, visual_crop (snapshotId, x, y, width, height), wait_for (kind: text|element|url, ...)\n'
+        + '- Tabs & nav: get_state, create_tab (url?, background?), activate_tab (tabId), switch_tab (tabId — also reveals tab to user), close_tab (tabId), release_tab (tabId?), navigate (url — supports direct academic IDs like 10.1145/..., arXiv:2401.12345, openreview:<id>, ieee:<id>, acl:<id>, pmid:<id>, PMC..., s2:<hex>, dblp:conf/..., tabId?), go_back, go_forward, reload, wait_for_load (state?, timeoutMs?), get_downloads (limit?)\n'
+        + '- Reading: academic_snapshot (preferred on academic sites — strips noise and extracts metadata, PDF/BibTeX links, access/paywall status, OpenReview/HotCRP reviews, search cards, and optional full-text sections), text_snapshot (scope?: viewport|document|element, snapshotId?, ref?, cursor?, maxChars?), elements_snapshot (scope?: viewport|document, role?, text?, cursor?, limit?, maxChars?), visual_snapshot, visual_crop (snapshotId, x, y, width, height), wait_for (kind: text|element|url, ...)\n'
         + '- Interaction: element_click, element_fill (value), element_type (text, replace?), element_select (value?|label?), element_set_checked (checked), element_press_key (keys), element_scroll_into_view, visual_click (snapshotId, x, y), visual_scroll (deltaY, deltaX?, snapshotId?, x?, y?), visual_type (text, replace?), visual_press_key (keys)\n'
         + '- Dialogs: dialog_get, dialog_respond (dialogId, accept, text?)\n'
         + 'Start with get_state or create_tab. Most page operations default to the active tab if tabId is omitted. Stop immediately if BROWSER_USER_TAKEOVER is returned.',
@@ -725,8 +725,13 @@ export function writerTools(host: ToolHost): ToolDefinition[] {
           description: 'The browser operation to perform.',
         }),
         tabId: Type.Optional(Type.String({ description: 'Target tab ID (defaults to this project\'s active tab when omitted).' })),
-        url: Type.Optional(Type.String({ description: 'URL or address for create_tab, navigate, or wait_for(kind="url").' })),
+        url: Type.Optional(Type.String({ description: 'URL, search query, or academic identifier (DOI, arXiv, openreview:<id>, ieee:<id>, acm:<id>, acl:<id>, pmid:<id>, PMC..., s2:<hex>, dblp:...) for create_tab, navigate, or wait_for(kind="url").' })),
         background: Type.Optional(Type.Boolean({ description: 'For create_tab: keep current active tab unchanged.' })),
+        includeFullText: Type.Optional(Type.Boolean({ description: 'For academic_snapshot: include full text of extracted sections (default false returns outline only).' })),
+        includeReviews: Type.Optional(Type.Boolean({ description: 'For academic_snapshot: include OpenReview/HotCRP reviews and discussion (default true).' })),
+        includeReferences: Type.Optional(Type.Boolean({ description: 'For academic_snapshot: include reference list when present on page.' })),
+        sectionQuery: Type.Optional(Type.String({ description: 'For academic_snapshot: heading substring or section id to expand full text for matching sections only.' })),
+        maxResults: Type.Optional(Type.Integer({ minimum: 1, maximum: 40, description: 'For academic_snapshot on search pages: max search results to return.' })),
         state: Type.Optional(Type.String({ description: 'For wait_for_load (committed|dom_ready|complete) or wait_for (present|absent|visible|hidden|enabled).' })),
         timeoutMs: Type.Optional(Type.Integer({ minimum: 100, maximum: 120_000 })),
         limit: Type.Optional(Type.Integer({ minimum: 1, maximum: 200 })),
@@ -763,7 +768,7 @@ export function writerTools(host: ToolHost): ToolDefinition[] {
         if (!result.ok) throw toolError(formatBrowserFailure(result));
         const formatted = formatBrowserSuccess(result);
         const content: Array<{ type: 'text'; text: string } | { type: 'image'; data: string; mimeType: string }> = [
-          { type: 'text', text: formatted.text },
+          { type: 'text', text: clip(formatted.text, 40_000) },
         ];
         if (formatted.image) {
           content.push({ type: 'image', data: formatted.image.data, mimeType: formatted.image.mimeType });

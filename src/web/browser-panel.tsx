@@ -291,7 +291,7 @@ export function BrowserTabView({
             type="text"
             className="browser-address"
             value={address}
-            placeholder={t('Enter URL or search academic sites…')}
+            placeholder={t('Enter URL, DOI, arXiv ID, or search…')}
             spellCheck={false}
             autoComplete="off"
             onFocus={event => {

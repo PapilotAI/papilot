@@ -18,6 +18,7 @@ import {
   performVisualPressKey,
   performVisualScroll,
   performVisualType,
+  readAcademicSnapshot,
   readElementsSnapshot,
   readTextSnapshot,
   waitForPageCondition,
@@ -400,6 +401,20 @@ export class BrowserAutomation {
           throw new BrowserProtocolError('DIALOG_NOT_FOUND', `No pending dialog "${request.dialogId}" found in this project. Call dialog_get to inspect active dialogs.`);
         }
         return { tabId: answered.tabId, data: { answered } };
+      }
+
+      case 'academic_snapshot': {
+        const tabId = this.resolveTargetTabId(projectId, request.tabId);
+        claimTab(tabId);
+        const snap = await readAcademicSnapshot(this.pageTarget(projectId, tabId, turnId), {
+          includeFullText: request.includeFullText,
+          includeReviews: request.includeReviews,
+          includeReferences: request.includeReferences,
+          sectionQuery: request.sectionQuery,
+          maxResults: request.maxResults,
+          maxChars: request.maxChars,
+        }, signal);
+        return { tabId, data: snap as unknown as Record<string, unknown> };
       }
 
       case 'text_snapshot': {
