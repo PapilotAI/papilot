@@ -1,3 +1,4 @@
+import '../../engine/src/web/legacy-polyfills.ts';
 import { createConversation, agentName, workingAgentName, ACTIVE, preparingLabel, touch } from './conversation.tsx';
 import { parseMessageLinkHash } from './message-actions.ts';
 import { clearTaskStashStorage } from './composer-stash.ts';
