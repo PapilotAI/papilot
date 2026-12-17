@@ -1,0 +1,90 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import { PRESETS, appearanceVariables, DEFAULT_APPEARANCE } from '../src/web/appearance.ts';
+
+function read(relPath) {
+  return fs.readFileSync(path.resolve(relPath), 'utf8');
+}
+
+function parseRootBlock(css, selectorPattern) {
+  const match = css.match(selectorPattern);
+  assert.ok(match, `Missing CSS block matching ${selectorPattern}`);
+  const vars = {};
+  for (const [, name, value] of match[1].matchAll(/(--[a-z0-9-]+)\s*:\s*([^;]+);/gi)) {
+    vars[name] = value.trim().replace(/\s+/g, ' ');
+  }
+  return vars;
+}
+
+const themeCss = read('src/web/theme.css');
+const engineCss = read('engine/src/web/style.css');
+
+const lightThemeVars = parseRootBlock(themeCss, /:root\s*\{([\s\S]*?)\}/);
+const darkThemeVars = parseRootBlock(themeCss, /:root\[data-theme="dark"\]\s*\{([\s\S]*?)\}/);
+const engineLightVars = parseRootBlock(engineCss, /:root\s*\{([\s\S]*?)\}/);
+
+// 1. Keep shared light tokens synchronized between workspace and review viewer.
+for (const token of ['--bg', '--canvas', '--bg-muted', '--text', '--text-2', '--text-3', '--accent', '--primary', '--primary-hover', '--primary-fg', '--green', '--red', '--r-sm', '--r', '--r-md', '--r-lg']) {
+  assert.equal(engineLightVars[token], lightThemeVars[token], `engine/src/web/style.css ${token} should match src/web/theme.css`);
+}
+
+// 2. Keep default appearance preset synchronized with theme.css in both modes.
+const lightVars = appearanceVariables(DEFAULT_APPEARANCE, 'light');
+const darkVars = appearanceVariables(DEFAULT_APPEARANCE, 'dark');
+for (const token of ['--bg', '--sidebar', '--canvas', '--bg-muted', '--text', '--text-2', '--text-3', '--primary', '--primary-hover', '--primary-fg', '--switch-on', '--switch-knob', '--accent']) {
+  assert.equal(lightVars[token], lightThemeVars[token], `appearanceVariables(light) ${token} should match theme.css`);
+  assert.equal(darkVars[token], darkThemeVars[token], `appearanceVariables(dark) ${token} should match theme.css dark`);
+}
+
+// 3. Every preset must define valid light & dark hex colors and preview triples.
+for (const [id, spec] of Object.entries(PRESETS)) {
+  for (const mode of ['light', 'dark']) {
+    for (const key of ['background', 'foreground', 'accent', 'primary']) {
+      assert.match(spec[mode][key], /^#[0-9a-f]{6}$/i, `Preset ${id}.${mode}.${key} must be 6-digit hex`);
+    }
+    for (const key of ['canvas', 'accent', 'action']) {
+      assert.match(spec[mode].preview[key], /^#[0-9a-f]{6}$/i, `Preset ${id}.${mode}.preview.${key} must be 6-digit hex`);
+    }
+  }
+}
+
+// 4. Guard against hardcoded white text on var(--primary), which breaks dark monochrome buttons.
+const cssDirs = ['src/web', 'engine/src/web'];
+const violations = [];
+for (const dir of cssDirs) {
+  for (const entry of fs.readdirSync(path.resolve(dir), { withFileTypes: true })) {
+    if (!entry.isFile() || !entry.name.endsWith('.css')) continue;
+    const file = path.join(dir, entry.name);
+    const content = read(file);
+    for (const match of content.matchAll(/\{[^{}]*background\s*:\s*var\(--primary(?:-hover)?\)[^{}]*color\s*:\s*#fff(?:fff)?\b[^{}]*\}/gi)) {
+      violations.push(`${file}: ${match[0].slice(0, 120)}`);
+    }
+  }
+}
+assert.deepEqual(violations, [], `Hardcoded white text on var(--primary) found:\n${violations.join('\n')}`);
+
+// 5. Enforce WCAG AA (>= 4.5:1) contrast for semantic text tokens against base and raised surfaces.
+function hexLuminance(hex) {
+  const m = /^#([0-9a-f]{6})$/i.exec(hex);
+  assert.ok(m, `Expected 6-digit hex color, got ${hex}`);
+  const rgb = [0, 2, 4].map(i => parseInt(m[1].slice(i, i + 2), 16) / 255)
+    .map(c => c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4);
+  return rgb[0] * 0.2126 + rgb[1] * 0.7152 + rgb[2] * 0.0722;
+}
+function contrastRatio(a, b) {
+  const l1 = hexLuminance(a), l2 = hexLuminance(b);
+  return (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
+}
+for (const [mode, vars] of [['light', lightThemeVars], ['dark', darkThemeVars]]) {
+  for (const fgToken of ['--text', '--text-2', '--green', '--red', '--danger', '--amber-text']) {
+    for (const bgToken of ['--bg', '--raised']) {
+      const ratio = contrastRatio(vars[fgToken], vars[bgToken]);
+      assert.ok(ratio >= 4.5, `${mode} ${fgToken} (${vars[fgToken]}) on ${bgToken} (${vars[bgToken]}) has contrast ${ratio.toFixed(2)}:1 < 4.5:1`);
+    }
+  }
+  const primaryRatio = contrastRatio(vars['--primary-fg'], vars['--primary']);
+  assert.ok(primaryRatio >= 4.5, `${mode} --primary-fg (${vars['--primary-fg']}) on --primary (${vars['--primary']}) has contrast ${primaryRatio.toFixed(2)}:1 < 4.5:1`);
+}
+
+console.log(`PASS: Design tokens synced across theme.css, appearance.ts (${Object.keys(PRESETS).length} presets), and engine/src/web/style.css`);

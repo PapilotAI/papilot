@@ -94,6 +94,12 @@ export class Attachments {
     const rows = this.store.db.prepare("SELECT data FROM attachments WHERE json_extract(data, '$.taskId')=?").all(taskId) as { data: string }[];
     for (const row of rows) this.remove(JSON.parse(row.data));
   }
+  removeIfTask(projectId: string, id: string, taskId: string) {
+    const row = this.store.db.prepare('SELECT data FROM attachments WHERE id=? AND project_id=?').get(id, projectId) as { data: string } | undefined;
+    if (!row) return;
+    const file: SavedAttachment = JSON.parse(row.data);
+    if (file.taskId === taskId) this.remove(file);
+  }
   private pruneOldDrafts(projectId: string) {
     const rows = this.store.db.prepare('SELECT data FROM attachments WHERE project_id=?').all(projectId) as { data: string }[];
     for (const row of rows) {

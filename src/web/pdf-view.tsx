@@ -465,9 +465,9 @@ export const PdfView = forwardRef<PdfHandle, {
     const box = container.current, viewer = tools.current?.viewer;
     return jumpThresholdForViewport(box?.clientHeight ?? 0, viewer?.currentScale ?? 1);
   }
-  function recordJump(from: PdfPosition | null | undefined, to: PdfPosition | null | undefined): boolean {
+  function recordJump(from: PdfPosition | null | undefined, to: PdfPosition | null | undefined, explicit = false): boolean {
     if (navigatingHistory.current || !pagesReady.current) return false;
-    const next = recordPdfJump(jumpHistory.current, from, to, { threshold: jumpThreshold() });
+    const next = recordPdfJump(jumpHistory.current, from, to, { threshold: jumpThreshold(), explicit });
     if (next === jumpHistory.current) return false;
     setJumpHistory(next);
     return true;
@@ -479,7 +479,7 @@ export const PdfView = forwardRef<PdfHandle, {
   function navigateFrom(from: PdfPosition | null, move: () => void) {
     const origin = from ?? capturePosition();
     move();
-    recordJumpFrom(origin);
+    recordJump(origin, capturePosition(), true);
   }
   function navigate(move: () => void) {
     startNavigation();
@@ -790,8 +790,18 @@ export const PdfView = forwardRef<PdfHandle, {
       if (!layer) { layer = document.createElement('div'); layer.className = 'note-layer'; layerMap.current.set(pageNumber, layer); setLayers(new Map(layerMap.current)); }
       Object.assign(layer.style, cropLayerStyle(cropRef.current));
       if (layer.parentElement !== div) div.append(layer);
+      return div;
     };
-    bus.on('pagerendered', attach); bus.on('textlayerrendered', attach); bus.on('annotationlayerrendered', attach);
+    bus.on('pagerendered', attach); bus.on('textlayerrendered', attach);
+    bus.on('annotationlayerrendered', (event: Parameters<typeof attach>[0]) => {
+      const page: HTMLElement | undefined = attach(event);
+      // PDF.js puts the underlying words in title on otherwise empty links.
+      // Keep their accessible name without a browser tooltip over PdfPeek.
+      for (const link of page?.querySelectorAll<HTMLAnchorElement>('.linkAnnotation[data-internal-link] a[href*="#"][title]') ?? []) {
+        if (!link.hasAttribute('aria-label') && !link.hasAttribute('aria-labelledby') && !link.textContent) link.ariaLabel = link.title;
+        link.removeAttribute('title');
+      }
+    });
     // Coming back to this PDF opens it where the author left it, as soon as
     // its pages have a size (a hidden panel has none yet).
     const place = latest.current.place;
@@ -1144,7 +1154,7 @@ export const PdfView = forwardRef<PdfHandle, {
     const keyDown = (event: KeyboardEvent) => {
       if (event.defaultPrevented || event.isComposing || event.keyCode === 229 || event.metaKey || event.ctrlKey || event.altKey || latest.current.readOnly || latest.current.suspended || !container.current?.clientHeight) return;
       const focus = document.activeElement;
-      if (typing(event.target) || (focus && focus !== document.body && !root.current?.contains(focus)) || dialogOwnsKeys(root.current)) return;
+      if (typing(event.target) || focus?.closest('.pdf-peek') || (focus && focus !== document.body && !root.current?.contains(focus)) || dialogOwnsKeys(root.current)) return;
       if (event.key === ' ') {
         if (focus?.closest('button,a,[role="button"]') || toolRef.current === 'hand' && !spaceRef.current.held) return;
         event.preventDefault();

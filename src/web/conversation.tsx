@@ -5,15 +5,20 @@ import { aiReviewSummary, isFeedbackPrompt } from '../conversation.ts';
 import { noteGroups } from '../note-groups.ts';
 import { readNotesInstructions, type NoteSummary } from '../notes.ts';
 import { AGENT_IDS, isManualAgent } from '../shared.ts';
-import type { AgentId, Attachment, Author, FeedbackSummary, PendingRequest, RuntimeStatus, Skill, Task, TimelineItem } from '../shared.ts';
+import type { AgentId, Attachment, Author, FeedbackSummary, FollowUpBehavior, PendingRequest, QueuedRunSummary, RuntimeStatus, Skill, Task, TimelineItem } from '../shared.ts';
+import type { ApiMethod } from './api.ts';
 import { agentLabel, defaultOfferedModel, offeredAgents } from './agent-choice.ts';
 import { AgentPicker } from './agent-picker.tsx';
 import { BrandIcon } from './brand-icon.tsx';
 import { AttachmentDraft, type UploadAttachment } from './attachment-draft.ts';
 import { DraftAttachments, MessageAttachments, useAttachmentDraft } from './attachments.tsx';
 import { CollaborationDispatchCard } from './collaboration-dispatch.tsx';
-import { ComposerDraft, pendingReviewFeedback, sendsMessage } from './composer.ts';
-import { InputHistoryNavigator, composerHistory, isOnFirstVisualLine, isOnLastVisualLine, isSingleVisualLine, taskPromptHistory } from './input-history.ts';
+import { ComposerDraft, INITIAL_PROMPT_HISTORY_STATE, isCaretOnFirstLine, isCaretOnLastLine, isImeComposing, isInteractiveComposerTarget, pendingReviewFeedback, resetPromptHistory, resolveComposerEscapeAction, sendsMessage, stepPromptHistory, type PromptHistoryState } from './composer.ts';
+import './composer.css';
+import { isAlternateDispatchModifier, isAlternateSubmitKey, isMacPlatform, resolveComposerDispatchMode, useAlternateModifier, useFollowUpBehavior } from './composer-dispatch.ts';
+import { loadSendKeyPreference, useSendKeyPreference } from './send-key-preferences.ts';
+import { QueuedRunsControl } from './queued-runs.tsx';
+import { composerHistory, isOnFirstVisualLine, isOnLastVisualLine, isSingleVisualLine, taskPromptHistory } from './input-history.ts';
 import { ContextMeter } from './context-meter.tsx';
 import { ChangeSummary, FileDiffs } from './file-changes.tsx';
 import { errorText, locale, t, tn, useLanguage } from './i18n.ts';
@@ -40,6 +45,8 @@ import { clearChatHighlights, setChatHighlights } from './chat-highlights.ts';
 import { findThreadMatches, readMessageSelection, resolveChatAnnotationRange, revealDetailsForRange, scrollRangeIntoView, type ChatSearchMatch, type ChatSelection } from './chat-search.ts';
 import { ChatFind, ChatSelectionAction } from './chat-search.tsx';
 import { chatOwnsFind, isFindShortcut, trackFindScope } from './find-scope.ts';
+import { deriveTimelineMinimapItems, TIMELINE_MINIMAP_MIN_ITEMS, TIMELINE_MINIMAP_TARGET_OFFSET, type TimelineMinimapItem } from './timeline-minimap.ts';
+import { TimelineMinimap } from './timeline-minimap.tsx';
 export const agentName = (task: Task) => agentLabel(task.agent || 'codex') || 'Codex';
 export const workingAgentName = (task: Task) => task.manualTurn?.executor?.agent ? agentLabel(task.manualTurn.executor.agent) : agentName(task);
 export const ACTIVE = ['running', 'waiting_input', 'queued'];
@@ -47,36 +54,80 @@ export const preparingLabel = (task: Task) => task.mode === 'review' ? t('Prepar
 export const touch = () => window.matchMedia('(pointer: coarse)').matches;
 function time(timestamp: number) { return new Date(timestamp).toLocaleTimeString(locale(), { hour: '2-digit', minute: '2-digit' }); }
 const PlaygroundProgress = import.meta.env.MODE === 'playground' ? lazy(() => import('./playground/progress.tsx').then(module => ({ default: module.PlaygroundProgress }))) : null;
-export type ConversationApi = <T = any>(route: string, body?: unknown, signal?: AbortSignal) => Promise<T>;
+export type ConversationApi = <T = any>(route: string, body?: unknown, signal?: AbortSignal, wait?: number, priority?: RequestPriority, method?: ApiMethod) => Promise<T>;
 
 /** The standalone workspace and embedded clients share the same conversation. */
 export function createConversation(api: ConversationApi) {
   const refreshUsage: RefreshUsage = async agent => import.meta.env.MODE === 'playground' ? null : (await api(`/runtime/${agent}/usage`, {})).usage;
   const uploadAttachment = (projectId: string, file: File, signal: AbortSignal) => api<Attachment>(`/projects/${projectId}/attachments`, file, signal);
+  const preventPointerFocus = (event: React.PointerEvent<HTMLElement>) => {
+    const form = event.currentTarget.closest('form.composer');
+    const active = event.currentTarget.ownerDocument.activeElement;
+    if (form && active && form.contains(active)) event.preventDefault();
+  };
+
   // One composer for new tasks and follow-ups: grows with its text, sends on
   // Enter (see sendsMessage), and keeps its actions inside the same surface.
   // With skills, "/" opens the skill menu; the chosen skill sits above the text
   // as a chip, the text becomes optional, and Backspace in an empty box removes it.
-  function Composer({ label, value, placeholder, onChange, onSubmit, readOnly, autoFocus, inputRef, footer, action, large, skills, skill, onSkill, attachments, upload, filesDisabled, imageHint, reviewContent, history }: { reviewContent?: React.ReactNode; label: string; value: string; placeholder: string; onChange: (value: string, fromHistory?: boolean) => void; onSubmit: () => void; readOnly?: boolean; autoFocus?: boolean; inputRef?: React.RefObject<HTMLTextAreaElement | null>; footer: React.ReactNode | ((attach: () => void) => React.ReactNode); action: React.ReactNode; attachments?: AttachmentDraft; upload?: UploadAttachment; filesDisabled?: boolean; imageHint?: boolean; large?: boolean; skills?: Skill[]; skill?: Skill | null; onSkill?: (skill: Skill | null) => void; history?: () => readonly string[] }) {
+  function Composer({ label, value, placeholder, onChange, onSubmit, readOnly, autoFocus, inputRef, footer, action, large, skills, skill, onSkill, attachments, upload, filesDisabled, imageHint, reviewContent, history, editingQueued, onCancelEdit, onEditLatestQueued, onSteerHeadQueued }: { reviewContent?: React.ReactNode; editingQueued?: boolean; onCancelEdit?: () => void; onEditLatestQueued?: () => boolean; onSteerHeadQueued?: () => boolean; label: string; value: string; placeholder: string; onChange: (value: string, fromHistory?: boolean) => void; onSubmit: (options?: { alternate?: boolean }) => void; readOnly?: boolean; autoFocus?: boolean; inputRef?: React.RefObject<HTMLTextAreaElement | null>; footer: React.ReactNode | ((attach: () => void) => React.ReactNode); action: React.ReactNode; attachments?: AttachmentDraft; upload?: UploadAttachment; filesDisabled?: boolean; imageHint?: boolean; large?: boolean; skills?: Skill[]; skill?: Skill | null; onSkill?: (skill: Skill | null) => void; history?: () => readonly string[] }) {
+    const formRef = useRef<HTMLFormElement>(null);
     const fallback = useRef<HTMLTextAreaElement>(null), input = inputRef || fallback;
     const fileInput = useRef<HTMLInputElement>(null), dragDepth = useRef(0);
-    const historyNav = useRef(new InputHistoryNavigator()), pendingCaret = useRef<'up' | 'down' | null>(null);
+    const historyState = useRef<PromptHistoryState>(INITIAL_PROMPT_HISTORY_STATE), pendingCaret = useRef<'up' | 'down' | null>(null);
     const [dragging, setDragging] = useState(false);
     const canAttach = Boolean(attachments && upload && !readOnly && !filesDisabled);
+    const hasFiles = (transfer: DataTransfer | null) => Boolean(transfer && Array.from(transfer.types ?? []).includes('Files'));
     function addFiles(files: File[]) { if (canAttach && files.length) { void attachments!.add(files, upload!); input.current?.focus(); } }
     const menuId = useId(), [dismissed, setDismissed] = useState<string | null>(null), [active, setActive] = useState(0);
     const query = skills?.length && onSkill && !readOnly ? skillQuery(value) : null;
     const open = query !== null && dismissed !== value, matches = open ? matchSkills(skills!, query) : [];
     useEffect(() => setActive(0), [query]);
     const hasHistory = Boolean(history);
-    useEffect(() => { if (!hasHistory) historyNav.current.reset(); }, [hasHistory]);
+    useEffect(() => { if (!hasHistory) historyState.current = resetPromptHistory(); }, [hasHistory]);
+    useEffect(() => {
+      if (historyState.current.index !== -1 && value !== historyState.current.current) {
+        historyState.current = resetPromptHistory();
+      }
+    }, [value]);
     // Escape closes the menu until the text changes.
     useEffect(() => { if (dismissed !== null && value !== dismissed) setDismissed(null); }, [value, dismissed]);
+    useEffect(() => {
+      if (!canAttach && dragging) { dragDepth.current = 0; setDragging(false); }
+    }, [canAttach, dragging]);
+    useEffect(() => {
+      if (!dragging) return;
+      const view = viewOf(formRef.current);
+      const resetDrag = () => { dragDepth.current = 0; setDragging(false); };
+      view.addEventListener('blur', resetDrag);
+      view.addEventListener('dragend', resetDrag);
+      view.addEventListener('drop', resetDrag);
+      return () => {
+        view.removeEventListener('blur', resetDrag);
+        view.removeEventListener('dragend', resetDrag);
+        view.removeEventListener('drop', resetDrag);
+      };
+    }, [dragging]);
+    const syncHeight = useCallback((area: HTMLTextAreaElement) => {
+      const view = viewOf(area) as Window & typeof globalThis;
+      const supportsFieldSizing = typeof view.CSS?.supports === 'function' && view.CSS.supports('field-sizing', 'content');
+      if (supportsFieldSizing) {
+        if (area.style.height) area.style.height = '';
+        return;
+      }
+      if (!area.value) {
+        area.style.height = '';
+        return;
+      }
+      const prevScrollTop = area.scrollTop;
+      area.style.height = 'auto';
+      area.style.height = `${area.scrollHeight}px`;
+      area.scrollTop = prevScrollTop;
+    }, []);
     useLayoutEffect(() => {
       const element = input.current;
       if (!element) return;
-      element.style.height = 'auto';
-      element.style.height = `${element.scrollHeight}px`;
+      syncHeight(element);
       const caret = pendingCaret.current;
       if (caret) {
         pendingCaret.current = null;
@@ -86,47 +137,124 @@ export function createConversation(api: ConversationApi) {
           element.scrollTop = pos === 0 ? 0 : element.scrollHeight;
         }
       }
-    }, [input, value]);
+    }, [input, value, syncHeight]);
+    useEffect(() => {
+      const element = input.current;
+      if (!element) return;
+      const view = viewOf(element) as Window & typeof globalThis;
+      if (typeof view.ResizeObserver !== 'function') return;
+      let lastWidth = element.clientWidth;
+      const observer = new view.ResizeObserver(() => {
+        const width = element.clientWidth;
+        if (width === lastWidth) return;
+        lastWidth = width;
+        syncHeight(element);
+      });
+      observer.observe(element);
+      return () => observer.disconnect();
+    }, [input, syncHeight]);
     useEffect(() => { if (autoFocus && !touch()) input.current?.focus(); }, [autoFocus, input]);
-    function edit(next: string) { historyNav.current.reset(); onChange(next); }
+    function edit(next: string) { historyState.current = resetPromptHistory(); onChange(next); }
     function pick(chosen: Skill) { onSkill?.(chosen); edit(''); input.current?.focus(); }
+    function focusAtEnd(area: HTMLTextAreaElement) {
+      area.focus({ preventScroll: true });
+      const end = area.value.length;
+      area.setSelectionRange(end, end);
+    }
+    function surfacePointerDown(e: React.PointerEvent<HTMLFormElement>) {
+      if (e.button !== 0 || readOnly) return;
+      const target = e.target as Element | null;
+      const area = input.current;
+      const textareaFocused = Boolean(area && e.currentTarget.ownerDocument.activeElement === area);
+      if (target?.closest?.('.send-button')) {
+        if (textareaFocused) e.preventDefault();
+        return;
+      }
+      if (textareaFocused && (e.target === e.currentTarget || target?.matches?.('.composer-footer, .composer-options, .composer-actions, .composer-skill'))) {
+        e.preventDefault();
+      }
+    }
+    function surfaceClick(e: React.MouseEvent<HTMLFormElement>) {
+      const area = input.current;
+      if (!area || readOnly || isInteractiveComposerTarget(e.target)) return;
+      const selection = viewOf(e.currentTarget).getSelection();
+      if (selection && !selection.isCollapsed && selection.toString().length > 0) {
+        const inside = (selection.anchorNode && e.currentTarget.contains(selection.anchorNode))
+          || (selection.focusNode && e.currentTarget.contains(selection.focusNode));
+        if (inside) return;
+      }
+      focusAtEnd(area);
+    }
     function keyDown(e: React.KeyboardEvent<HTMLTextAreaElement>) {
-      const composing = e.nativeEvent.isComposing || e.keyCode === 229;
-      if (open && !composing) {
-        if ((e.key === 'ArrowDown' || e.key === 'ArrowUp') && matches.length) { e.preventDefault(); setActive(index => (index + (e.key === 'ArrowDown' ? 1 : matches.length - 1)) % matches.length); return; }
+      const composing = isImeComposing(e.nativeEvent);
+      if (e.key === 'Escape') {
+        const escapeAction = resolveComposerEscapeAction({
+          composing,
+          menuOpen: open,
+          editingQueued: Boolean(editingQueued && onCancelEdit),
+        });
+        if (escapeAction === 'close-menu') {
+          e.preventDefault();
+          e.stopPropagation();
+          setDismissed(value);
+          input.current?.focus();
+          return;
+        }
+        if (escapeAction === 'cancel-edit') {
+          e.preventDefault();
+          e.stopPropagation();
+          onCancelEdit?.();
+          input.current?.focus();
+          return;
+        }
+        return;
+      }
+      if (open && !composing && !e.altKey && !e.metaKey && !e.ctrlKey) {
+        if ((e.key === 'ArrowDown' || e.key === 'ArrowUp') && !e.shiftKey && matches.length) { e.preventDefault(); setActive(index => (index + (e.key === 'ArrowDown' ? 1 : matches.length - 1)) % matches.length); return; }
         if ((e.key === 'Enter' || e.key === 'Tab') && !e.shiftKey && matches.length) { e.preventDefault(); pick(matches[Math.min(active, matches.length - 1)]); return; }
-        if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); setDismissed(value); return; }
+      }
+      if (e.key === 'ArrowUp' && !value && !readOnly && !composing && !e.shiftKey && !e.ctrlKey && !e.altKey && !e.metaKey && onEditLatestQueued) {
+        if (onEditLatestQueued()) { e.preventDefault(); return; }
       }
       if (history && !readOnly && !composing && !e.shiftKey && !e.ctrlKey && !e.altKey && !e.metaKey && (e.key === 'ArrowUp' || e.key === 'ArrowDown')) {
         const area = e.currentTarget;
         if (area.selectionStart === area.selectionEnd) {
-          if (e.key === 'ArrowUp' && isOnFirstVisualLine(area)) {
-            const result = historyNav.current.previous(value, history());
+          if (e.key === 'ArrowUp' && isCaretOnFirstLine(value, area.selectionStart) && isOnFirstVisualLine(area)) {
+            const result = stepPromptHistory({ direction: 'backward', state: historyState.current, value, entries: history() });
             if (result) {
               e.preventDefault();
+              historyState.current = result.state;
               if (result.changed) { pendingCaret.current = 'up'; setDismissed(result.value); onChange(result.value, true); }
               return;
             }
-          } else if (e.key === 'ArrowDown' && historyNav.current.active && isOnLastVisualLine(area)) {
-            const result = historyNav.current.next(value);
+          } else if (e.key === 'ArrowDown' && historyState.current.index !== -1 && isCaretOnLastLine(value, area.selectionEnd) && isOnLastVisualLine(area)) {
+            const result = stepPromptHistory({ direction: 'forward', state: historyState.current, value, entries: history() });
             if (result) {
               e.preventDefault();
+              historyState.current = result.state;
               if (result.changed) { pendingCaret.current = 'down'; setDismissed(result.value); onChange(result.value, true); }
               return;
             }
           }
         }
       }
-      if (e.key === 'Backspace' && skill && onSkill && !value && !readOnly) { e.preventDefault(); onSkill(null); return; }
-      if (sendsMessage(e.nativeEvent, touch())) { e.preventDefault(); onSubmit(); }
+      if (e.key === 'Backspace' && !composing && skill && onSkill && !value && !readOnly) { e.preventDefault(); onSkill(null); return; }
+      if (e.key === 'Enter' && !composing && !editingQueued && !value.trim() && !e.shiftKey && !e.altKey && isAlternateDispatchModifier(e.nativeEvent, isMacPlatform()) && onSteerHeadQueued) {
+        if (onSteerHeadQueued()) { e.preventDefault(); return; }
+      }
+      if (!composing && sendsMessage(e.nativeEvent, touch())) {
+        e.preventDefault();
+        const alternate = isAlternateSubmitKey(e.nativeEvent, loadSendKeyPreference(), isMacPlatform());
+        onSubmit({ alternate });
+      }
     }
-    return <form className={'composer' + (large ? ' large' : '') + (dragging ? ' dragging' : '')}
-      onDragEnter={event => { if (!event.dataTransfer.types.includes('Files')) return; event.preventDefault(); if (canAttach && ++dragDepth.current === 1) setDragging(true); }}
-      onDragOver={event => { if (event.dataTransfer.types.includes('Files')) { event.preventDefault(); event.dataTransfer.dropEffect = canAttach ? 'copy' : 'none'; } }}
-      onDragLeave={event => { if (!event.dataTransfer.types.includes('Files')) return; event.preventDefault(); if (--dragDepth.current <= 0) { dragDepth.current = 0; setDragging(false); } }}
-      onDrop={event => { if (!event.dataTransfer.types.includes('Files')) return; event.preventDefault(); dragDepth.current = 0; setDragging(false); addFiles(Array.from(event.dataTransfer.files)); }}
+    return <form ref={formRef} className={'composer' + (large ? ' large' : '') + (dragging ? ' dragging' : '') + (editingQueued ? ' editing-queued' : '')}
+      onDragEnter={event => { if (!hasFiles(event.dataTransfer)) return; event.preventDefault(); if (canAttach && ++dragDepth.current === 1) setDragging(true); }}
+      onDragOver={event => { if (hasFiles(event.dataTransfer)) { event.preventDefault(); event.dataTransfer.dropEffect = canAttach ? 'copy' : 'none'; } }}
+      onDragLeave={event => { if (!hasFiles(event.dataTransfer)) return; event.preventDefault(); if (--dragDepth.current <= 0) { dragDepth.current = 0; setDragging(false); } }}
+      onDrop={event => { if (!hasFiles(event.dataTransfer)) return; event.preventDefault(); dragDepth.current = 0; setDragging(false); addFiles(Array.from(event.dataTransfer.files)); }}
       onPaste={event => { const files = Array.from(event.clipboardData.files); if (files.length) { event.preventDefault(); addFiles(files); const text = event.clipboardData.getData('text/plain'); if (canAttach && text && input.current) { const area = input.current; edit(value.slice(0, area.selectionStart) + text + value.slice(area.selectionEnd)); } } }}
-      onSubmit={e => { e.preventDefault(); onSubmit(); }} onPointerDown={e => { if (e.target === e.currentTarget) { e.preventDefault(); input.current?.focus(); } }}>
+      onSubmit={e => { e.preventDefault(); onSubmit(); }} onPointerDown={surfacePointerDown} onClick={surfaceClick}>
       {reviewContent}
       {attachments && upload && <><input ref={fileInput} type="file" multiple hidden aria-label={t('Choose attachments')} disabled={!canAttach} onChange={event => { addFiles(Array.from(event.target.files || [])); event.target.value = ''; }}/><DraftAttachments draft={attachments} upload={upload} discard={file => { void api(`/projects/${file.projectId}/attachments/${file.id}/discard`, {}).catch(() => {}); }} disabled={readOnly || filesDisabled}/></>}
       {dragging && <div className="attachment-drop-hint">{t('Drop files to attach')}</div>}
@@ -328,6 +456,7 @@ export function createConversation(api: ConversationApi) {
     /** The open task's chat, which the page's controls name; others are chats in tabs beside it. */
     primary?: boolean; errorActions?: React.ReactNode; onRevealQuote: () => void; task: Task; runtime?: RuntimeStatus; reconnecting: boolean; onReconnect: () => void; skills: Skill[]; composer: ComposerDraft; answerDrafts: Map<string, Record<string, string>>; items: TimelineItem[]; loading: boolean; loadError: string; retry: () => void; requests: PendingRequest[]; refresh: () => void; onTaskSaved: (task: Task) => void; reportError: (e: unknown) => void; pause: () => void; pausing: boolean; openReview?: () => void; feedback?: React.ReactNode; connection?: React.ReactNode }) {
     const input = useRef<HTMLTextAreaElement>(null);
+    const lang = useLanguage();
     const reviewNotes = reviewDraft(task.id), notes = useReviewDraft(task.id);
     const [savingModel, setSavingModel] = useState(false);
     const [savingPermissions, setSavingPermissions] = useState(false);
@@ -364,6 +493,8 @@ export function createConversation(api: ConversationApi) {
     // was following the latest messages opens at the end, as before.
     const place = 'chat:' + task.id, back = useRef(readPlace<number>(place));
     const shouldFollow = useRef(back.current === undefined);
+    const jumpingUpRef = useRef(false);
+    const jumpTimerRef = useRef<number | null>(null);
     const [following, setFollowing] = useState(back.current === undefined);
     // A hidden chat (the Review tab on a phone) has no size yet; it goes back when shown.
     const settled = useRef(false); settled.current = !loading && items.length > 0;
@@ -376,7 +507,15 @@ export function createConversation(api: ConversationApi) {
     useLayoutEffect(goBack, [items, requests, loading]);
     const noteResults = useNoteResults();
     useLayoutEffect(() => { if (noteResults?.selected) { back.current = undefined; shouldFollow.current = false; setFollowing(false); } }, [noteResults?.selected, noteResults?.reveal]);
-    function latest() { back.current = undefined; shouldFollow.current = true; setFollowing(true); if (scroller.current) scroller.current.scrollTop = scroller.current.scrollHeight; }
+    function clearJumpingUp() {
+      jumpingUpRef.current = false;
+      if (jumpTimerRef.current !== null) {
+        viewOf(scroller.current).clearTimeout(jumpTimerRef.current);
+        jumpTimerRef.current = null;
+      }
+    }
+    useEffect(() => clearJumpingUp, [task.id]);
+    function latest() { clearJumpingUp(); back.current = undefined; shouldFollow.current = true; setFollowing(true); if (scroller.current) scroller.current.scrollTop = scroller.current.scrollHeight; }
     const awaitingManual = task.status === 'waiting_input' && task.manualTurn?.status === 'awaiting_reply';
     const [manualExecutor, setManualExecutor] = useState<ManualExecutorPreview | null | undefined>(undefined);
     const [manualOverride, setManualOverride] = useState<{ agent: AgentId; model: string; effort: string } | null>(null);
@@ -390,7 +529,8 @@ export function createConversation(api: ConversationApi) {
       ? { agent: readyLocalExecutor, model: defaultOfferedModel(runtimes[readyLocalExecutor])?.id || '', effort: '' }
       : null;
     const effectiveManualExecutor = manualOverride ?? (manualExecutor ? { agent: manualExecutor.agent, model: manualExecutor.model || '', effort: manualExecutor.effort || '' } : fallbackManualExecutor);
-    useEffect(() => { if (shouldFollow.current && !searchOpenRef.current && !scroller.current?.querySelector(':popover-open')) latest(); }, [items, requests, awaitingManual]);
+    const queuedRuns = task.queuedRuns ?? [];
+    useEffect(() => { if (shouldFollow.current && !searchOpenRef.current && !scroller.current?.querySelector(':popover-open')) latest(); }, [items, requests, awaitingManual, queuedRuns.length]);
     useEffect(() => {
       if (!scroller.current) return;
       // Made by the scroller's own window, which may be the chat's pop-out.
@@ -401,8 +541,133 @@ export function createConversation(api: ConversationApi) {
     const readyReview = reviewSubmission(notes, draft, skill?.id);
     const emptyNotes = notes.notes.length - readyReview.notes.length;
     const manualRefreshKey = `${manualSettingsVersion}:${AGENT_IDS.map(id => `${id}:${runtimes[id]?.connected ? 1 : 0}${runtimes[id]?.authenticated ? 1 : 0}${runtimes[id]?.hidden ? 1 : 0}`).join(',')}`;
-    const canSend = awaitingManual ? Boolean(draft.trim()) : Boolean(draft.trim() || skill || files.files.length || readyReview.notes.length || readyReview.instructions.trim() || feedbackCount);
-    async function submit() {
+    const active = ACTIVE.includes(task.status), blocked = ['uncertain', 'deleting'].includes(task.status);
+    const isRunning = !awaitingManual && (active || task.status === 'building');
+    const followUpBehavior = useFollowUpBehavior();
+    const sendKey = useSendKeyPreference();
+    const isMac = isMacPlatform();
+    const [editingQueued, setEditingQueued] = useState<QueuedRunSummary | null>(null);
+    const [editingDraftText, setEditingDraftText] = useState('');
+    const [busyQueuedRunId, setBusyQueuedRunId] = useState<string | null>(null);
+    const [savingQueuedEdit, setSavingQueuedEdit] = useState(false);
+    const alternateModifier = useAlternateModifier(isRunning && !editingQueued, isMac, sendKey, panelRef);
+    const dispatchMode = resolveComposerDispatchMode({ running: isRunning, defaultBehavior: followUpBehavior, alternateModifier });
+    const editingVersionRef = useRef(0);
+    useEffect(() => {
+      editingVersionRef.current++;
+      setEditingQueued(null);
+      setEditingDraftText('');
+      setBusyQueuedRunId(null);
+    }, [task.id]);
+    useEffect(() => {
+      if (!editingQueued) return;
+      if (!queuedRuns.some(item => item.id === editingQueued.id)) {
+        // Mirror T3 recoverQueuedMessageEdit: preserve modified edit into an empty draft, otherwise leave draft untouched.
+        if (editingDraftText.trim() && editingDraftText.trim() !== editingQueued.text.trim() && !composer.text.trim()) {
+          composer.edit(editingDraftText);
+        }
+        editingVersionRef.current++;
+        setEditingQueued(null);
+        setEditingDraftText('');
+      }
+    }, [editingQueued, editingDraftText, queuedRuns, composer]);
+    function beginEditQueued(run: QueuedRunSummary) {
+      if (!run.editable || savingQueuedEdit) return;
+      editingVersionRef.current++;
+      setEditingQueued(run);
+      setEditingDraftText(run.text);
+      viewOf(input.current).requestAnimationFrame(() => {
+        const area = input.current;
+        if (!area) return;
+        area.focus();
+        area.setSelectionRange(area.value.length, area.value.length);
+      });
+    }
+    function cancelEditQueued() {
+      if (!editingQueued || savingQueuedEdit) return;
+      editingVersionRef.current++;
+      setEditingQueued(null);
+      setEditingDraftText('');
+      viewOf(input.current).requestAnimationFrame(() => input.current?.focus());
+    }
+    function editLatestQueued() {
+      if (editingQueued || savingQueuedEdit || busyQueuedRunId !== null || awaitingManual || blocked) return false;
+      const latest = [...queuedRuns].reverse().find(item => item.editable);
+      if (!latest) return false;
+      beginEditQueued(latest);
+      return true;
+    }
+    const hasComposerDraft = awaitingManual
+      ? Boolean(draft.trim())
+      : Boolean(draft.trim() || skill || files.files.length || readyReview.notes.length || readyReview.instructions.trim());
+    const hasSendableContent = Boolean(hasComposerDraft || (!awaitingManual && feedbackCount));
+    const canSend = editingQueued
+      ? Boolean(editingDraftText.trim() || editingQueued.skill || editingQueued.attachments?.length)
+      : hasSendableContent;
+    function steerHeadQueued() {
+      if (hasSendableContent || editingQueued || savingQueuedEdit || busyQueuedRunId !== null || awaitingManual || blocked) return false;
+      const head = queuedRuns[0];
+      if (!head) return false;
+      void promoteQueued(head.id);
+      return true;
+    }
+    async function promoteQueued(runId: string) {
+      if (busyQueuedRunId !== null) return;
+      setBusyQueuedRunId(runId);
+      try {
+        await api(`/tasks/${encodeURIComponent(task.id)}/queue/${encodeURIComponent(runId)}/promote`, {});
+        refresh();
+      } catch (e) { reportError(e); }
+      finally { setBusyQueuedRunId(null); }
+    }
+    async function reorderQueued(runId: string, direction: 'up' | 'down') {
+      if (busyQueuedRunId !== null) return;
+      setBusyQueuedRunId(runId);
+      try {
+        await api(`/tasks/${encodeURIComponent(task.id)}/queue/${encodeURIComponent(runId)}/reorder`, { direction });
+        refresh();
+      } catch (e) { reportError(e); }
+      finally { setBusyQueuedRunId(null); }
+    }
+    async function removeQueued(runId: string) {
+      if (busyQueuedRunId !== null) return;
+      setBusyQueuedRunId(runId);
+      try {
+        await api(`/tasks/${encodeURIComponent(task.id)}/queue/${encodeURIComponent(runId)}`, undefined, undefined, undefined, undefined, 'DELETE');
+        if (editingQueued?.id === runId) {
+          setEditingQueued(null);
+          setEditingDraftText('');
+        }
+        refresh();
+      } catch (e) { reportError(e); }
+      finally { setBusyQueuedRunId(null); }
+    }
+    async function submit(submitOptions?: { alternate?: boolean }) {
+      if (editingQueued) {
+        if (savingQueuedEdit || blocked) return;
+        const trimmed = editingDraftText.trim();
+        if (!trimmed && !editingQueued.skill && !editingQueued.attachments?.length) return;
+        const submittedVersion = editingVersionRef.current;
+        setSavingQueuedEdit(true);
+        let patched = false;
+        try {
+          const editedRunId = editingQueued.id;
+          await api(`/tasks/${encodeURIComponent(task.id)}/queue/${encodeURIComponent(editedRunId)}`, { text: trimmed }, undefined, undefined, undefined, 'PATCH');
+          patched = true;
+          if (editingVersionRef.current === submittedVersion) {
+            setEditingQueued(null);
+            setEditingDraftText('');
+          }
+          if (submitOptions?.alternate && isRunning) {
+            await api(`/tasks/${encodeURIComponent(task.id)}/queue/${encodeURIComponent(editedRunId)}/promote`, {});
+          }
+        } catch (e) { reportError(e); }
+        finally {
+          setSavingQueuedEdit(false);
+          if (patched) refresh();
+        }
+        return;
+      }
       if (savingPermissions || savingModel || composer.sending || ['uncertain', 'deleting'].includes(task.status) || task.preparation || (!awaitingManual && files.draft.getSnapshot().blocked)) return;
       if (isPlayground && canSend) { requestPlaygroundDownload(); return; }
       if (awaitingManual) {
@@ -421,11 +686,17 @@ export function createConversation(api: ConversationApi) {
       }
       const submitted = reviewSubmission(reviewNotes.getSnapshot(), composer.text, skill?.id), attached = files.draft.getSnapshot().files;
       const source = !composer.text.trim() && !skill && !attached.length && !submitted.notes.length && !submitted.instructions.trim() && feedbackCount ? 'feedback' : 'draft';
+      const resolvedMode = resolveComposerDispatchMode({
+        running: isRunning,
+        defaultBehavior: followUpBehavior,
+        alternateModifier: Boolean(submitOptions?.alternate),
+      });
+      const dispatch: FollowUpBehavior | undefined = resolvedMode === 'send' ? undefined : resolvedMode;
       if (canSend) onInteract?.();
       reviewNotes.setBusy(true);
       try {
         let sentText = '';
-        if (await composer.submit(source, message => { sentText = message.text; return api('/tasks/' + task.id + '/messages', message); }, skill?.id, attached.map(file => file.id), submitted.notes.map(reviewNoteSummary), submitted.instructions)) {
+        if (await composer.submit(source, message => { sentText = message.text; return api('/tasks/' + task.id + '/messages', message); }, skill?.id, attached.map(file => file.id), submitted.notes.map(reviewNoteSummary), submitted.instructions, dispatch)) {
           if (source === 'draft' && sentText) composerHistory.record(sentText);
           reviewNotes.clear(submitted); files.draft.clear(attached); shouldFollow.current = true;
           if (skill) setSkill(current => current === skill ? null : current);
@@ -434,7 +705,6 @@ export function createConversation(api: ConversationApi) {
       } catch (e) { reportError(e); }
       finally { reviewNotes.setBusy(false); }
     }
-    const active = ACTIVE.includes(task.status), blocked = ['uncertain', 'deleting'].includes(task.status);
     const canAnnotateChat = task.mode !== 'review' && !awaitingManual && !blocked && !notes.busy;
 
     const clearSearchFallbackMarks = useCallback(() => {
@@ -709,6 +979,43 @@ export function createConversation(api: ConversationApi) {
     // React skip the conversation until its items change.
     const agent = agentName(task), activeAgent = workingAgentName(task), review = task.mode === 'review', root = task.worktree;
     const taskPrompts = useMemo(() => taskPromptHistory(items), [items]);
+    const minimapItems = useMemo(() => deriveTimelineMinimapItems(items, {
+      reviewMode: review,
+      labels: {
+        notes: t('PDF annotations'),
+        chatAnnotations: t('Chat annotations'),
+        buildFailed: t('Build failed'),
+        reviewFeedback: t('Review feedback'),
+        userMessage: t('User message'),
+      },
+    }), [items, review, lang]);
+    const hasMinimap = minimapItems.length >= TIMELINE_MINIMAP_MIN_ITEMS;
+    const jumpToTurn = useCallback((item: TimelineMinimapItem) => {
+      const box = scroller.current;
+      const threadEl = threadRef.current;
+      if (!box || !threadEl) return;
+      const target = threadEl.querySelector<HTMLElement>(`.message.user[data-item-id="${CSS.escape(item.id)}"]`);
+      if (!target) return;
+      const boxRect = box.getBoundingClientRect();
+      const targetRect = target.getBoundingClientRect();
+      const maxTop = Math.max(0, box.scrollHeight - box.clientHeight);
+      const nextTop = Math.max(0, Math.min(maxTop, box.scrollTop + (targetRect.top - boxRect.top) - TIMELINE_MINIMAP_TARGET_OFFSET));
+      back.current = undefined;
+      const nearEnd = box.scrollHeight - nextTop - box.clientHeight < 90;
+      const reduced = viewOf(box).matchMedia?.('(prefers-reduced-motion: reduce)').matches ?? false;
+      clearJumpingUp();
+      if (!nearEnd && !reduced && Math.abs(box.scrollTop - nextTop) > 1) {
+        jumpingUpRef.current = true;
+        jumpTimerRef.current = viewOf(box).setTimeout(() => {
+          jumpingUpRef.current = false;
+          jumpTimerRef.current = null;
+        }, 800);
+      }
+      shouldFollow.current = nearEnd;
+      setFollowing(nearEnd);
+      savePlace(place, nearEnd ? undefined : Math.round(nextTop));
+      box.scrollTo({ top: nextTop, behavior: reduced ? 'instant' : 'smooth' });
+    }, [place]);
     const thread = useMemo(() => {
       // Collaboration workers' steps belong under their delegation, not in the thread.
       const steps = new Map<string, TimelineItem[]>(), lines = new Set(items.map(item => item.id));
@@ -749,14 +1056,42 @@ export function createConversation(api: ConversationApi) {
         return edits.length ? [shown, <ChangeSummary key={turn + ':changes'} items={edits}/>] : [shown];
       });
     }, [items, review, agent, root, active, revealChatTarget]);
+    const showStopOnly = active && !awaitingManual && !hasSendableContent && !editingQueued && !sending;
+    const showStopBesideSubmit = active && !awaitingManual && !showStopOnly && (pausing || (!hasComposerDraft && !editingQueued && !sending && Boolean(feedbackCount)));
+    const submitIcon = editingQueued ? 'check' : dispatchMode === 'queue' ? 'listPlus' : dispatchMode === 'steer' ? 'cornerUpRight' : 'arrowUp';
+    const submitAriaLabel = editingQueued
+      ? t('Update queued message')
+      : awaitingManual
+        ? t('Send reply to local agent')
+        : dispatchMode === 'queue'
+          ? t('Queue message')
+          : dispatchMode === 'steer'
+            ? t('Steer message')
+            : t('Send instructions');
+    const submitTitle = editingQueued
+      ? t('Update queued message')
+      : isRunning
+        ? (followUpBehavior === 'queue'
+          ? (sendKey === 'mod-enter'
+            ? (isMac ? t('Click to queue · ⇧⌘Enter or ⌘-click to steer') : t('Click to queue · Shift+Ctrl+Enter or Ctrl-click to steer'))
+            : (isMac ? t('Click to queue · ⌘Enter or ⌘-click to steer') : t('Click to queue · Ctrl+Enter or Ctrl-click to steer')))
+          : (sendKey === 'mod-enter'
+            ? (isMac ? t('Click to steer · ⇧⌘Enter or ⌘-click to queue') : t('Click to steer · Shift+Ctrl+Enter or Ctrl-click to queue'))
+            : (isMac ? t('Click to steer · ⌘Enter or ⌘-click to queue') : t('Click to steer · Ctrl+Enter or Ctrl-click to queue'))))
+        : (sendKey === 'mod-enter'
+          ? (isMac ? t('Send (⌘Enter) · New line (Enter)') : t('Send (Ctrl+Enter) · New line (Enter)'))
+          : t('Send (Enter) · New line (Shift+Enter)'));
     const hint = task.status === 'deleting' ? t('This task is being deleted') : task.status === 'uncertain' ? t('Check task status before sending') : task.preparation ? t('Send more instructions once the task has started.') : sending ? t('Sending…')
       : awaitingManual ? (effectiveManualExecutor ? t('Sending asks {agent} to apply the edits in this task.', { agent: agentLabel(effectiveManualExecutor.agent) }) : manualExecutor === null ? t('Connect a local agent in Settings → Agents to apply replies.') : '')
-      : emptyNotes ? canSend ? tn(emptyNotes, '{n} empty comment will stay in drafts', '{n} empty comments will stay in drafts') : t('Write a comment or message to send.') : active ? t('{agent} is working · new instructions run next', { agent: activeAgent }) : '';
+      : emptyNotes ? canSend ? tn(emptyNotes, '{n} empty comment will stay in drafts', '{n} empty comments will stay in drafts') : t('Write a comment or message to send.') : '';
+    const editingSkill: Skill | null = editingQueued?.skill
+      ? { id: editingQueued.skill.id, name: editingQueued.skill.name, ...(editingQueued.skill.icon ? { icon: editingQueued.skill.icon } : {}), description: '', hint: '', source: 'builtin' }
+      : null;
     // The chat's tab, among the side panels' (panel-groups.tsx), names it.
     return <section ref={panelRef} id={primary ? 'conversation-panel' : undefined} className="activity-panel" aria-label={t('{agent} conversation', { agent: agentName(task) })}>
-      <div ref={historyRef} className="conversation-history">
+      <div ref={historyRef} className={hasMinimap ? 'conversation-history has-minimap' : 'conversation-history'}>
         {searchOpen && <ChatFind inputRef={searchInputRef} query={searchQuery} matches={{ current: searchTotal ? searchIndex + 1 : 0, total: searchTotal }} onQuery={setSearchQuery} onNext={previous => jumpToSearchMatch(searchIndex + (previous ? -1 : 1))} onClose={closeSearch}/>}
-        <div className="messages" ref={scroller} onScroll={() => { if (scroller.current && back.current === undefined) { const el = scroller.current; shouldFollow.current = el.scrollHeight - el.scrollTop - el.clientHeight < 90; setFollowing(shouldFollow.current); savePlace(place, shouldFollow.current ? undefined : Math.round(el.scrollTop)); } }}><div ref={threadRef} className="thread">
+        <div className="messages" ref={scroller} onWheel={clearJumpingUp} onPointerDown={clearJumpingUp} onScroll={() => { if (scroller.current && back.current === undefined) { const el = scroller.current; const nearEnd = el.scrollHeight - el.scrollTop - el.clientHeight < 90; if (jumpingUpRef.current) { if (!nearEnd) clearJumpingUp(); else return; } shouldFollow.current = nearEnd; setFollowing(nearEnd); savePlace(place, nearEnd ? undefined : Math.round(el.scrollTop)); } }}><div ref={threadRef} className="thread">
         {loading && <p className="muted" role="status">{t('Loading conversation…')}</p>}
         {loadError && <div className="conversation-error" role="alert"><p>{loadError}</p><button className="button secondary compact" onClick={retry}>{t('Retry conversation')}</button></div>}
         {relatedTasks.map(related => <p className="restart-link" key={related.id}>{related.id === task.restart?.taskId ? t('Restarted from') : t('Replacement task')}: <button type="button" onClick={() => onOpenTask(related.id)}>{related.title}</button></p>)}
@@ -764,17 +1099,58 @@ export function createConversation(api: ConversationApi) {
         {awaitingManual && <ManualTurnCard key={task.manualTurn!.runId} taskId={task.id} runId={task.manualTurn!.runId} api={api} refreshKey={manualRefreshKey} onExecutor={setManualExecutor}/>}
         {requests.map(r => <RequestCard key={r.id} request={r} agent={activeAgent} answerDrafts={answerDrafts} onDone={refresh} onInteract={onInteract}/>)}
         {task.status === 'running' && <div className="working"><span className="working-dots"><i/><i/><i/></span>{t('{agent} is working on this task', { agent: activeAgent })}</div>}
+        {!awaitingManual && (
+          <QueuedRunsControl
+            queuedRuns={queuedRuns}
+            isRunning={isRunning}
+            isMac={isMac}
+            editingRunId={editingQueued?.id ?? null}
+            busyRunId={busyQueuedRunId}
+            disabled={blocked || savingQueuedEdit}
+            onPromote={runId => void promoteQueued(runId)}
+            onEdit={beginEditQueued}
+            onCancelEdit={cancelEditQueued}
+            onReorder={(runId, direction) => void reorderQueued(runId, direction)}
+            onRemove={runId => void removeQueued(runId)}
+          />
+        )}
         {task.status === 'queued' && <p className="muted">{t('Task saved. Waiting for an available {agent} session.', { agent: agentName(task) })}</p>}
         {task.status === 'preparing' && <p className="muted" role="status">{preparingLabel(task)}</p>}
         {openReview && task.status === 'reviewing' && task.review?.counts?.pending ? <div className="review-ready"><Icon name="paper" size={16}/><span>{tn(task.review.counts.pending, '{n} change to review', '{n} changes to review')}</span><button className="button secondary compact" onClick={openReview}>{t('Open review')}</button></div> : null}
         {feedback}
         {task.error && <div className="task-error"><Icon name="alert" size={16}/><div><strong>{t('This step needs attention')}</strong><p>{errorText(task.error)}</p>{errorActions}</div></div>}
-      </div></div>{canAnnotateChat && <ChatSelectionAction selection={chatSelection} host={historyRef.current} scroller={scroller.current} onAnnotate={annotateSelection}/>}{!following && <button className="jump-latest" onClick={latest}><Icon name="arrowDown" size={14}/>{t('Latest messages')}</button>}</div>
+      </div></div>{hasMinimap && <TimelineMinimap items={minimapItems} scrollerRef={scroller} threadRef={threadRef} onJump={jumpToTurn}/>}{items.length > 0 && !searchOpen && <button type="button" className="icon-button chat-find-trigger" aria-label={t('Find in chat')} title={t('Find in chat')} onClick={openSearch}><Icon name="search" size={15}/></button>}{canAnnotateChat && <ChatSelectionAction selection={chatSelection} host={historyRef.current} scroller={scroller.current} onAnnotate={annotateSelection}/>}{!following && <button className="jump-latest" onClick={latest}><Icon name="arrowDown" size={14}/>{t('Latest messages')}</button>}</div>
       <div className="composer-wrap">
         {connection}
-        <Composer reviewContent={awaitingManual ? undefined : <ReviewDraftCards task={task} feedbackCount={feedbackCount} onReveal={onRevealQuote} onRevealChat={revealChatTarget} onInteract={onInteract}/>} attachments={task.mode === 'review' || awaitingManual ? undefined : files.draft} upload={(file, signal) => { onInteract?.(); return uploadAttachment(task.projectId, file, signal); }} filesDisabled={sending || blocked || savingModel} imageHint={task.agent === 'antigravity' && files.files.some(file => file.mime.startsWith('image/'))} inputRef={input} label={awaitingManual ? t('Paste ChatGPT Pro’s reply') : t('Instructions for {agent}', { agent: agentName(task) })} value={draft} onChange={(value, fromHistory) => { composer.edit(value); if (value && !fromHistory) onInteract?.(); }} onSubmit={() => void submit()} history={awaitingManual ? undefined : () => composerHistory.entries(taskPrompts)} placeholder={awaitingManual ? t('Paste ChatGPT Pro’s reply here…') : task.mode === 'review' ? t('Ask for another review of this PDF version…') : active ? t('Queue instructions for the next turn…') : notes.notes.length || feedbackCount ? t('Add overall instructions (optional)') : t('Ask a question or request changes…')} skills={task.mode === 'review' || awaitingManual ? [] : skills.filter(skill => skill.output !== 'annotations')} skill={awaitingManual ? null : skill} onSkill={savingModel || awaitingManual ? undefined : value => { setSkill(value); if (value) onInteract?.(); }}
+        <Composer
+          editingQueued={Boolean(editingQueued)}
+          onCancelEdit={cancelEditQueued}
+          onEditLatestQueued={editLatestQueued}
+          onSteerHeadQueued={steerHeadQueued}
+          reviewContent={editingQueued ? (editingQueued.attachments?.length ? <MessageAttachments files={editingQueued.attachments}/> : undefined) : awaitingManual ? undefined : <ReviewDraftCards task={task} feedbackCount={feedbackCount} onReveal={onRevealQuote} onRevealChat={revealChatTarget} onInteract={onInteract}/>}
+          attachments={task.mode === 'review' || awaitingManual || editingQueued ? undefined : files.draft}
+          upload={(file, signal) => { onInteract?.(); return uploadAttachment(task.projectId, file, signal); }}
+          filesDisabled={sending || blocked || savingModel || savingQueuedEdit}
+          imageHint={!editingQueued && task.agent === 'antigravity' && files.files.some(file => file.mime.startsWith('image/'))}
+          inputRef={input}
+          label={editingQueued ? t('Edit queued message') : awaitingManual ? t('Paste ChatGPT Pro’s reply') : t('Instructions for {agent}', { agent: agentName(task) })}
+          value={editingQueued ? editingDraftText : draft}
+          readOnly={Boolean(editingQueued && savingQueuedEdit)}
+          onChange={(value, fromHistory) => {
+            if (editingQueued) {
+              if (savingQueuedEdit) return;
+              editingVersionRef.current++;
+              setEditingDraftText(value);
+            } else { composer.edit(value); if (value && !fromHistory) onInteract?.(); }
+          }}
+          onSubmit={opts => void submit(opts)}
+          history={awaitingManual || editingQueued ? undefined : () => composerHistory.entries(taskPrompts)}
+          placeholder={editingQueued ? t('Edit queued message…') : awaitingManual ? t('Paste ChatGPT Pro’s reply here…') : task.mode === 'review' ? t('Ask for another review of this PDF version…') : isRunning ? (followUpBehavior === 'steer' ? t('Steer or queue instructions…') : t('Queue instructions for the next turn…')) : notes.notes.length || feedbackCount ? t('Add overall instructions (optional)') : t('Ask a question or request changes…')}
+          skills={task.mode === 'review' || awaitingManual || editingQueued ? [] : skills.filter(skill => skill.output !== 'annotations')}
+          skill={editingQueued ? editingSkill : awaitingManual ? null : skill}
+          onSkill={savingModel || awaitingManual || editingQueued ? undefined : value => { setSkill(value); if (value) onInteract?.(); }}
           footer={attach => <div className="composer-options">
-            {task.mode !== 'review' && !awaitingManual && <SkillPicker onAttach={attach} skills={skills.filter(skill => skill.output !== 'annotations')} selected={skill} disabled={sending || blocked || savingModel} onPick={value => { setSkill(value); if (value) onInteract?.(); input.current?.focus(); }}/>}
+            {task.mode !== 'review' && !awaitingManual && !editingQueued && <SkillPicker onAttach={attach} skills={skills.filter(skill => skill.output !== 'annotations')} selected={skill} disabled={sending || blocked || savingModel} onPick={value => { setSkill(value); if (value) onInteract?.(); input.current?.focus(); }}/>}
             {awaitingManual ? (
               <AgentPicker
                 label={t('Local agent for edits')}
@@ -795,20 +1171,41 @@ export function createConversation(api: ConversationApi) {
                 }}
               />
             ) : (
-              <TaskModelPicker refreshUsage={refreshUsage} task={task} runtime={runtime} runtimes={runtimes} disabled={sending || blocked || savingPermissions || files.blocked || notes.busy} reconnecting={reconnecting} onReconnect={onReconnect} save={settings => { onInteract?.(); return api<Task>(`/tasks/${task.id}/model`, settings); }} onSaving={setSavingModel} refresh={refresh} reportError={reportError}
+              <TaskModelPicker refreshUsage={refreshUsage} task={task} runtime={runtime} runtimes={runtimes} disabled={sending || blocked || savingPermissions || files.blocked || notes.busy || Boolean(editingQueued)} reconnecting={reconnecting} onReconnect={onReconnect} save={settings => { onInteract?.(); return api<Task>(`/tasks/${task.id}/model`, settings); }} onSaving={setSavingModel} refresh={refresh} reportError={reportError}
                 switchAgent={async settings => {
                   if (isPlayground) { requestPlaygroundDownload(); return; }
                   onInteract?.();
                   onTaskSaved(await api<Task>(`/tasks/${task.id}/agent`, settings));
                 }}
-                permissions={<TaskPermissionOptions task={task} runtime={runtime} disabled={sending || blocked || savingModel} save={permissions => { onInteract?.(); return api<Task>(`/tasks/${task.id}/permissions`, { permissions }); }} onSaved={onTaskSaved} onSaving={setSavingPermissions} refresh={refresh} reportError={reportError}/>}/>
+                permissions={<TaskPermissionOptions task={task} runtime={runtime} disabled={sending || blocked || savingModel || Boolean(editingQueued)} save={permissions => { onInteract?.(); return api<Task>(`/tasks/${task.id}/permissions`, { permissions }); }} onSaved={onTaskSaved} onSaving={setSavingPermissions} refresh={refresh} reportError={reportError}/>}/>
             )}
           </div>}
           action={<div className="composer-actions">
-            {items.length > 0 && <button type="button" className={'icon-button chat-find-trigger' + (searchOpen ? ' active' : '')} aria-label={t('Find in chat')} aria-pressed={searchOpen} title={t('Find in chat')} onClick={() => searchOpen ? closeSearch() : openSearch()}><Icon name="search" size={14}/></button>}
             <ContextMeter usage={task.context}/>
-            {active && <button type="button" className="send-button stop" aria-label={t('Pause task')} title={t('Pause {agent}', { agent: activeAgent })} disabled={pausing} aria-busy={pausing} onClick={pause}><Icon name="stop" size={18}/></button>}
-            {(!active || awaitingManual || draft.trim() || skill || files.entries.length || notes.notes.length || feedbackCount || sending) && <button aria-label={awaitingManual ? t('Send reply to local agent') : t('Send instructions')} title={t('Send (Enter) · New line (Shift+Enter)')} disabled={!canSend || (!awaitingManual && files.blocked) || sending || savingModel || savingPermissions || blocked || Boolean(task.preparation)} className="send-button" type="submit"><Icon name="arrowUp" size={18}/></button>}
+            {showStopOnly ? (
+              <button type="button" className="send-button stop stop-active" aria-label={t('Pause task')} title={t('Pause {agent}', { agent: activeAgent })} disabled={pausing} aria-busy={pausing} onPointerDown={preventPointerFocus} onClick={pause}><Icon name="stop" size={18}/></button>
+            ) : (
+              <>
+                <button
+                  aria-label={submitAriaLabel}
+                  title={submitTitle}
+                  data-dispatch-mode={editingQueued ? 'edit' : dispatchMode}
+                  disabled={editingQueued ? (!canSend || savingQueuedEdit || blocked) : (!canSend || (!awaitingManual && files.blocked) || sending || savingModel || savingPermissions || blocked || Boolean(task.preparation))}
+                  className="send-button"
+                  type="submit"
+                  onPointerDown={preventPointerFocus}
+                  onClick={event => {
+                    event.preventDefault();
+                    void submit({ alternate: isAlternateDispatchModifier(event.nativeEvent, isMac) });
+                  }}
+                >
+                  <Icon name={submitIcon} size={editingQueued || isRunning ? 15 : 18}/>
+                </button>
+                {showStopBesideSubmit && (
+                  <button type="button" className="send-button stop stop-active" aria-label={t('Pause task')} title={t('Pause {agent}', { agent: activeAgent })} disabled={pausing} aria-busy={pausing} onPointerDown={preventPointerFocus} onClick={pause}><Icon name="stop" size={18}/></button>
+                )}
+              </>
+            )}
           </div>}/>
         {hint && <p className="composer-hint" role="status">{hint}</p>}
       </div>

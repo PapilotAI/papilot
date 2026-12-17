@@ -582,3 +582,67 @@ test('mock Git restores as a new version and refuses to discard unsaved changes'
   assert.deepEqual(restored.versions.slice(1), history.versions);
   await assert.rejects(api(route + '/restore', body), /Refresh/);
 });
+test('example task source reconstructs exact proposed files across all tasks, reflects reject/undo, stays stable after Git commits, and clears task drafts on reset', async () => {
+  const { api, storage } = setup();
+  const exampleIds = [
+    'example-clarity', 'example-math', 'example-note-opening', 'example-note-choice',
+    'example-note-filler', 'example-note-quick', 'example-note-math', 'example-note-ending',
+  ];
+
+  // Every prepared task's source file must replace its exact old_text with new_text
+  // without clobbering surrounding lines, and expose aligned round line spans.
+  for (const id of exampleIds) {
+    const round = await api<{ units: { id: string; file: string; old_text: string; new_text: string; new_start: number; new_end: number }[] }>(`/playground-reviews/${id}/rounds/1`);
+    const files = [...new Set(round.units.map(unit => unit.file))];
+    for (const file of files) {
+      const source = await api<SourceFile>(`/tasks/${id}/source?file=${encodeURIComponent(file)}`);
+      assert.equal(source.file, file);
+      assert.equal(source.readOnly, true);
+      assert.equal(source.reviewed, false);
+      const lines = source.text.split('\n');
+      for (const unit of round.units.filter(item => item.file === file)) {
+        const expected = unit.new_text.replace(/\n$/, '');
+        const original = unit.old_text.replace(/\n$/, '');
+        assert.ok(source.text.includes(expected), `${id}/${unit.id} includes proposed text`);
+        if (original && !expected.includes(original)) {
+          assert.ok(!source.text.includes(original), `${id}/${unit.id} removes replaced original text`);
+        }
+        const span = lines.slice(unit.new_start - 1, unit.new_end).join('\n');
+        assert.equal(span, expected, `${id}/${unit.id} aligned round lines match proposed text`);
+      }
+    }
+  }
+
+  // Committing mock manuscript edits must not shift or corrupt prepared task sources.
+  const clarityBeforeCommit = await api<SourceFile>('/tasks/example-clarity/source?file=main.tex');
+  await editExample(api, 'main.tex', text => '% Prepended manuscript line\n' + text);
+  await api(`${base}/git/stage`, { paths: ['main.tex'], stage: true });
+  await api(`${base}/git/commit`, { message: 'Prepend comment', staged: true });
+  const clarityAfterCommit = await api<SourceFile>('/tasks/example-clarity/source?file=main.tex');
+  assert.equal(clarityAfterCommit.text, clarityBeforeCommit.text);
+  assert.equal(clarityAfterCommit.before, clarityBeforeCommit.before);
+  assert.ok(clarityAfterCommit.text.includes('\\includegraphics'), 'unrelated lines stay intact');
+
+  // Rejecting and undoing updates the reconstructed task source accurately.
+  await api('/playground-reviews/example-clarity/decide', { id: 'rej-1', round: 1, action: 'reject', changes: ['c001'] });
+  const afterReject = await api<SourceFile>('/tasks/example-clarity/source?file=main.tex');
+  assert.match(afterReject.text, /Papilot brings PDF notes/);
+  assert.doesNotMatch(afterReject.text, /Mark the PDF\. Let your agent edit the LaTeX\./);
+  assert.match(afterReject.text, /Accept, reject, or request another pass/);
+  await api('/playground-reviews/example-clarity/undo', { id: 'rej-1' });
+  const afterUndo = await api<SourceFile>('/tasks/example-clarity/source?file=main.tex');
+  assert.equal(afterUndo.text, clarityBeforeCommit.text);
+
+  // Saving a prepared task source still requires downloading the desktop app.
+  await assert.rejects(
+    api('/tasks/example-clarity/source', { id: 'save-1', round: 1, file: 'main.tex', revision: afterUndo.revision, text: afterUndo.text }),
+    PlaygroundDownloadRequired,
+  );
+
+  // Resetting the playground clears both manuscript and task source draft keys.
+  storage.setItem('papilot:source-draft:task:example-clarity:main.tex', JSON.stringify({ revision: afterUndo.revision, text: 'stale draft' }));
+  storage.setItem('papilot:source-draft:playground-paper:main.tex', JSON.stringify({ revision: 'r', text: 'stale paper draft' }));
+  await api('/playground/reset', {});
+  assert.equal(storage.getItem('papilot:source-draft:task:example-clarity:main.tex'), null);
+  assert.equal(storage.getItem('papilot:source-draft:playground-paper:main.tex'), null);
+});

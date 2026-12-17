@@ -561,13 +561,14 @@ export function PanelGroups({ panels, tabs, enabled, middle, lead, title, label,
   // empty space: a press that travels a few pixels picks it up; Escape puts
   // it back. A press that never travels still clicks what it pressed.
   const [drag, setDrag] = useState<{ subject: Subject; target: Target | null } | null>(null);
+  const dragged = useRef<{ subject: Subject; target: Target | null } | null>(null);
   const moving = useRef<{ subject: Subject; pointer: number; element: Element; x: number; y: number; dx: number; dy: number; width: number; height: number; started: boolean } | null>(null);
   const moved = useRef(false), listening = useRef<AbortController | null>(null);
   useEffect(() => () => { listening.current?.abort(); document.body.classList.remove('resizing', 'resizing-rows', 'moving-panel'); }, []);
   const cancelMove = () => {
     const move = moving.current;
     if (move?.element.hasPointerCapture(move.pointer)) move.element.releasePointerCapture(move.pointer);
-    moving.current = null; listening.current?.abort(); listening.current = null; setDrag(null);
+    moving.current = null; dragged.current = null; listening.current?.abort(); listening.current = null; setDrag(null);
     document.body.classList.remove('resizing', 'moving-panel');
     // The click that ends a drag comes next, if at all.
     setTimeout(() => { moved.current = false; });
@@ -688,7 +689,9 @@ export function PanelGroups({ panels, tabs, enabled, middle, lead, title, label,
       document.body.classList.add('resizing', 'moving-panel');
       try { move.element.setPointerCapture(move.pointer); } catch { /* the press already ended */ }
     }
-    setDrag({ subject: move.subject, target: targetAt(event, move) });
+    const next = { subject: move.subject, target: targetAt(event, move) };
+    dragged.current = next;
+    setDrag(next);
   };
   handlers.current.end = event => {
     const move = moving.current, target = dragged.current?.target;
@@ -696,7 +699,6 @@ export function PanelGroups({ panels, tabs, enabled, middle, lead, title, label,
     if (event.type === 'pointerup' && move.started && target) drop(move.subject, target, event, move);
     cancelMove();
   };
-  const dragged = useRef(drag); dragged.current = drag;
   const startMove = (event: ReactPointerEvent<HTMLElement>, subject: Subject) => {
     // In a window of its own, a group's tabs move out of it; the window
     // itself moves the group.

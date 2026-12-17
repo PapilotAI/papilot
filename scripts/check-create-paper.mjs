@@ -372,7 +372,14 @@ try {
     assert.equal(Boolean(requests.at(-1).example), scenario === 'pending-example');
     assert.equal(requests.at(-1).parent, '/home/author');
     if (!scenario.startsWith('pending')) {
+      // Switching back to Templates while unavailable triggers an automatic
+      // retry; let that offline attempt settle before testing manual Retry.
+      const autoRetry = scenario === 'saved'
+        ? page.waitForEvent('requestfailed', request => new URL(request.url()).pathname === '/api/universe')
+        : page.waitForResponse('**/api/universe');
       await dialog.getByRole('tab', { name: 'Templates', exact: true }).click();
+      await autoRetry;
+      await notice.waitFor();
       recover = true;
       const response = page.waitForResponse('**/api/universe');
       await dialog.getByRole('button', { name: 'Retry', exact: true }).focus(); await page.keyboard.press('Enter');

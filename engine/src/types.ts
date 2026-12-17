@@ -284,6 +284,8 @@ export interface Strip {
   top?: number;
   /** Where the strip starts across its page, when it shows one column. */
   left?: number;
+  /** Full PDF page width in points when the strip is narrower than its page. */
+  pageWidth?: number;
   page: number;
   label: string;
   text?: TextLine[];
@@ -337,10 +339,23 @@ export interface PlaceView {
   after: Strip[];
   with?: string[];
 }
+export interface PageColumnLayout {
+  /** 1-based physical page number in the rendered build. */
+  page: number;
+  /** Page label in the rendered build, for matching partial-chapter builds. */
+  label: string;
+  /** Horizontal split point in PDF points between left and right columns. */
+  split: number;
+  /** Vertical [top, bottom] bands where content spans across the column gutter. */
+  spanning: Span[];
+}
 export interface RenderedRound {
   units: Record<string, VisualUnit>;
   sections: { node: string; number: string; title: string; blocks: Block[] }[];
   loose: ChangeBlock[];
+  /** Two-column page geometry for revised PDF pages that have two columns,
+   *  in document order. */
+  pageColumns?: PageColumnLayout[];
   references?: References;
   /** Changes shown with an earlier round's comparison while the round
    * renders: the round and change that rendered it. */
@@ -665,6 +680,8 @@ export interface SourceFileRead {
   reverted: string[];
   /** Changes accepted in a note option's wording: the text the file has. */
   worded?: Record<string, string>;
+  /** True for immutable snapshots (such as earlier review rounds). */
+  readOnly?: boolean;
 }
 /** Replaces a whole file of a task, which must still be at `revision`, and
  *  reviews the result in a new round. `round` is the one the file was read in. */
